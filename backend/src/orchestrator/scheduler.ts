@@ -1,3 +1,4 @@
+import { pollGlucose } from '../services/glucose.js';
 import type { Ctx } from '../ctx.js';
 import { withTx } from '../db.js';
 import { DAY_MS } from '../domain/time.js';
@@ -19,6 +20,8 @@ export interface TickReport {
   checkoutsExpired: number;
   waitlistInvited: number;
   health: { checked: number; unhealthy: number };
+  /** skróty glukozy odświeżone / nieudane (panel „Dziś”) */
+  glucose?: { polled: number; failed: number };
   emails: { sent: number; failed: number };
   webhooksSwept: number;
   recovered: number;
@@ -57,6 +60,8 @@ export async function runSchedulerTick(ctx: Ctx): Promise<TickReport> {
   await safe('jobSweep', async () => { rep.recovered = await sweepLostJobs(ctx); });
   await safe('idempotencyPurge', async () => { rep.idempotencyPurged = await purgeExpiredIdempotencyKeys(ctx); });
   await safe('outbox', async () => { rep.emails = await flushOutbox(ctx); });
+  // ostatnie: najdłuższe (sieć do instancji), ograniczone budżetem czasu – nie opóźnia zadań rozliczeniowych
+  await safe('glucose', async () => { rep.glucose = await pollGlucose(ctx); });
   return rep;
 }
 

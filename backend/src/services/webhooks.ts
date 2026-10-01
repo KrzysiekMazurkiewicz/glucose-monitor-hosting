@@ -154,11 +154,35 @@ async function findSub(tx: Tx, ctx: Ctx, obj: Obj, extraMetaPaths: Array<Obj | u
 const isStale = (sub: SubRow, created: Date) => !!sub.last_event_at && created.getTime() < sub.last_event_at.getTime();
 const maxDate = (a: Date | null | undefined, b: Date | null | undefined) => (!a ? b ?? null : !b ? a : a.getTime() >= b.getTime() ? a : b);
 
+/** metadata płatności niezależnie od miejsca (faktura: subscription_details / parent.subscription_details; PI i sesja: metadata) */
+const metaOf = (obj: Obj): Obj => ({ ...(obj.parent?.subscription_details?.metadata ?? {}), ...(obj.subscription_details?.metadata ?? {}), ...(obj.metadata ?? {}) });
+
+/**
+ * Przejście z okresu próbnego na płatny plan (POST /v1/me/upgrade): wpłata z gh_kind=upgrade przełącza plan, tryb rozliczeń i metodę
+ * PRZED zaksięgowaniem – kwota jest wtedy porównywana z nowym planem. Tylko darmowy → płatny; kolejne faktury tej samej subskrypcji
+ * (te same metadata) niczego już nie zmieniają.
+ */
+async function applyUpgrade(ctx: Ctx, tx: Tx, sub: SubRow, meta: Obj, paid: { amount: number; currency: string }): Promise<SubRow> {
+  const target = meta.gh_kind === 'upgrade' && typeof meta.gh_plan_id === 'string' ? meta.gh_plan_id : null;
+  if (!target || target === sub.plan_id) return sub;
+  const [from, plan] = await Promise.all([getPlan(tx, sub.plan_id), getPlan(tx, target)]);
+  if (!plan || plan.price_minor === 0 || (from && from.price_minor > 0)) return sub;
+  // kwota nie ta: plan zostaje, wpłata trafia do manual_review (niezgodność z planem bieżącym)
+  if (paid.amount !== plan.price_minor || paid.currency.toUpperCase() !== plan.currency) return sub;
+  const now = ctx.clock.now();
+  const mode = meta.gh_billing_mode === 'recurring' ? 'recurring' : 'manual_renewal';
+  await setCols(tx, sub.id, { plan_id: plan.id, billing_mode: mode, payment_method: typeof meta.gh_method === 'string' ? meta.gh_method : null, updated_at: now }, true);
+  await audit(tx, now, { actorType: 'provider', action: 'subscription.upgraded', entityType: 'subscription', entityId: sub.id, meta: { from: sub.plan_id, to: plan.id, billingMode: mode } });
+  return (await lockSub(tx, sub.id)) ?? sub;
+}
+
 // ---- checkout.session.completed: tylko wiązanie z subskrypcją u dostawcy (dowód płatności = invoice.paid / payment_intent.succeeded)
 async function onCheckoutCompleted(ctx: Ctx, tx: Tx, _a: AfterCommit, obj: Obj, created: Date): Promise<HandlerResult> {
   const sub = await findSub(tx, ctx, obj);
   if (!sub) return { status: 'ignored', reason: 'subscription_not_found' };
   if (obj.mode !== 'subscription' || typeof obj.subscription !== 'string') return { status: 'ignored', reason: 'not_subscription_mode' };
+  // druga opłacona sesja przejścia na płatny plan = druga subskrypcja u dostawcy: nie podpinamy, support ją anuluje i zwraca
+  if (metaOf(obj).gh_kind === 'upgrade' && sub.provider_sub_id && sub.provider_sub_id !== obj.subscription) return { status: 'manual_review', reason: 'duplicate_provider_subscription', subVersionAfter: sub.version };
   if (isStale(sub, created) && sub.provider_sub_id) return { status: 'skipped_stale' };
   const set: Record<string, unknown> = {};
   if (!sub.provider_sub_id) set.provider_sub_id = obj.subscription;
@@ -292,8 +316,12 @@ async function emailOf(tx: Tx, accountId: string): Promise<string> {
 const epoch = (n: unknown) => (typeof n === 'number' ? new Date(n * 1000) : null);
 
 async function onInvoicePaid(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Obj, created: Date, force: boolean, eventRowId: number): Promise<HandlerResult> {
-  const sub = await findSub(tx, ctx, obj);
-  if (!sub) return { status: 'ignored', reason: 'subscription_not_found' };
+  const found = await findSub(tx, ctx, obj);
+  if (!found) return { status: 'ignored', reason: 'subscription_not_found' };
+  const meta = metaOf(obj);
+  if (meta.gh_kind === 'upgrade' && found.provider_sub_id && typeof obj.subscription === 'string' && obj.subscription !== found.provider_sub_id)
+    return { status: 'manual_review', reason: 'upgrade_for_other_provider_subscription', subVersionAfter: found.version };
+  const sub = await applyUpgrade(ctx, tx, found, meta, { amount: Number(obj.total_excluding_tax ?? obj.amount_paid ?? 0), currency: String(obj.currency ?? '') });
   const line = obj.lines?.data?.[0];
   const periodEnd = epoch(line?.period?.end);
   const amount = Number(obj.total_excluding_tax ?? obj.amount_paid ?? 0);
@@ -307,8 +335,9 @@ async function onInvoicePaid(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Obj, cre
 async function onPaymentIntentSucceeded(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Obj, created: Date, force: boolean, eventRowId: number): Promise<HandlerResult> {
   if (obj.invoice) return { status: 'ignored', reason: 'covered_by_invoice_paid' };
   if (obj.metadata?.gh_billing_mode !== 'manual_renewal') return { status: 'ignored', reason: 'not_manual_renewal_payment' };
-  const sub = await findSub(tx, ctx, obj);
-  if (!sub) return { status: 'ignored', reason: 'subscription_not_found' };
+  const found = await findSub(tx, ctx, obj);
+  if (!found) return { status: 'ignored', reason: 'subscription_not_found' };
+  const sub = await applyUpgrade(ctx, tx, found, metaOf(obj), { amount: Number(obj.amount_received ?? obj.amount ?? 0), currency: String(obj.currency ?? '') });
   if (sub.billing_mode !== 'manual_renewal') return { status: 'manual_review', reason: 'billing_mode_conflict', subVersionAfter: sub.version };
   const kind = obj.metadata?.gh_kind === 'renewal' ? 'manual_renewal' : 'initial';
   return recordPaymentAndApply(ctx, tx, after, sub, {

@@ -1,11 +1,12 @@
 import type { FastifyInstance } from 'fastify';
 import type { Ctx } from '../../ctx.js';
 import {
-  cancelSubscription, checkout, getSubscriptionView, listBackups, listInstances, renew, requestAccountDeletion, requestInstanceRestart,
+  cancelSubscription, checkout, getSubscriptionView, listBackups, listInstances, listPayments, renew, requestAccountDeletion, requestInstanceRestart, upgrade,
 } from '../../services/customer.js';
+import { getGlucoseView } from '../../services/glucose.js';
 import { withIdempotency } from '../../services/idempotency.js';
 import { ProblemError } from '../../services/errors.js';
-import { checkoutBody, deleteMeBody, renewBody, subscriptionQuery } from '../schemas.js';
+import { checkoutBody, deleteMeBody, renewBody, subscriptionQuery, upgradeBody } from '../schemas.js';
 import { principalOf } from '../app.js';
 
 const idemHeader = (h: unknown) => (Array.isArray(h) ? h[0] : (h as string | undefined));
@@ -71,4 +72,20 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
   });
 
   app.get('/v1/me/backups', async (req) => listBackups(ctx, principalOf(req).accountId, subOf(req.query)));
+
+  // okres próbny → płatny plan tej samej instancji (Idempotency-Key wymagany, wybrana instancja należy do żądania)
+  app.post('/v1/me/upgrade', async (req, reply) => {
+    const accountId = principalOf(req).accountId;
+    const body = upgradeBody.parse(req.body ?? {});
+    const subscriptionId = subOf(req.query);
+    const key = idemHeader(req.headers['idempotency-key']);
+    const r = await withIdempotency(ctx, { scope: accountId, endpoint: 'POST /v1/me/upgrade', key, body: subscriptionId ? { ...body, subscriptionId } : body, required: true }, () => upgrade(ctx, accountId, body.planId, body.method, key, subscriptionId));
+    if (r.replayed) reply.header('idempotent-replayed', 'true');
+    return reply.status(r.status).send(r.body);
+  });
+
+  app.get('/v1/me/payments', async (req) => listPayments(ctx, principalOf(req).accountId));
+
+  // skróty glukozy wszystkich instancji konta (pobiera je orchestrator; tu tylko odczyt z bazy)
+  app.get('/v1/me/glucose', async (req) => getGlucoseView(ctx, principalOf(req).accountId));
 }

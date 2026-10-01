@@ -48,6 +48,9 @@ Kolejność zadań: `overdue` (koniec okresu manual_renewal bez wpłaty) → `gr
 Każde zadanie w osobnym `try/catch` – awaria jednego nie blokuje pozostałych; błędy trafiają do raportu ticku i logu. Każda zmiana pod `FOR UPDATE`, więc dwa równoległe ticki nie zdublują efektu. **Zalecany jeden orchestrator na węzeł.**
 Wszystkie terminy liczone z wstrzykiwanego zegara (`Clock`) – w testach `FakeClock`.
 
+## Skróty glukozy (`src/services/glucose.ts`, zadanie `glucose` w ticku)
+Orchestrator to jedyny proces w sieci instancji, więc to on czyta Nightscouta (`http://ns-<subdomena>:1337`, nagłówek `api-secret` = sha1 sekretu): co tick dla każdej działającej instancji tego hosta (najdawniej odświeżane najpierw, 4 naraz, budżet 40 s) – odczyty i wpisy z 24 h oraz 5 ostatnich devicestatus; co 30 min także 14 dni odczytów (statystyki) i wiek sensora / wkłucia / insuliny. Wynik trafia do `glucose_snapshots` (jeden wiersz na instancję), `GET /v1/me/glucose` tylko go czyta. Błąd pobrania zapisuje `error`/`error_at` i zostawia ostatnie dane. Purge kasuje skrót. W trybie fake'ów (dev/staging bez Dockera) dane daje `FakeNightscoutReader`.
+
 ## Backup (`src/backup/`)
 
 - Nocny (`BACKUP_HOUR_UTC`, domyślnie 02 UTC): dla każdej instancji `running`/`stopped` z bazą: `mongodump --archive --gzip` **tylko bazy tenanta, na jego danych uwierzytelniających** → `openssl enc -aes-256-cbc -pbkdf2 -iter 600000` (hasło `BACKUP_PASSPHRASE`) → S3 (`backups/<instanceId>/<czas>.archive.enc`), wiersz w `backups` z `sha256` niezaszyfrowanego dumpu.

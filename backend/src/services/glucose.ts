@@ -1,0 +1,311 @@
+import type { Ctx } from '../ctx.js';
+
+/*
+ * Glukoza dla panelu klienta („Dziś”, „Start”). Orchestrator co tick pobiera z Nightscouta każdej działającej instancji
+ * ostatnie 24 h odczytów, wpisy (posiłki, insulina, ruch, notatki) i najnowszy devicestatus (pętla, baterie);
+ * co 30 min także 14 dni odczytów na statystyki i wiek sensora / wkłucia. Wynik (skrót) trafia do glucose_snapshots.
+ * API tylko czyta skrót – nie ma trasy do instancji. Funkcje build* są czyste (testy jednostkowe).
+ */
+
+export type Direction = 'DoubleUp' | 'SingleUp' | 'FortyFiveUp' | 'Flat' | 'FortyFiveDown' | 'SingleDown' | 'DoubleDown' | null;
+/** [czas epoch ms, mg/dL, kierunek] – rosnąco w czasie */
+export type Reading = [number, number, Direction];
+export interface Treatment { at: number; kind: 'meal' | 'insulin' | 'activity' | 'note'; carbs?: number; insulin?: number; minutes?: number; text?: string }
+export interface LoopState { app: string; at: number; iob: number | null; cob: number | null; basalRate: number | null; basalMinutesLeft: number | null; forecast: number[] }
+export interface DeviceState { uploaderBattery: number | null; pumpBattery: number | null; pumpReservoir: number | null; sensorStartedAt: number | null; siteChangedAt: number | null; insulinChangedAt: number | null }
+export interface Stats14 { from: number; to: number; readings: number; expected: number; bands: [number, number, number, number, number]; mean: number | null; gmi: number | null; cv: number | null; nights: { total: number; calm: number } }
+export interface GlucoseSnapshot {
+  readings: Reading[];
+  treatments: Treatment[];
+  loop: LoopState | null;
+  device: DeviceState;
+  stats14: Stats14 | null;
+}
+
+const DAY = 86_400_000;
+const DIRECTIONS = new Set(['DoubleUp', 'SingleUp', 'FortyFiveUp', 'Flat', 'FortyFiveDown', 'SingleDown', 'DoubleDown']);
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+const time = (v: unknown): number | null => {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'string') {
+    const t = Date.parse(v);
+    return Number.isFinite(t) ? t : null;
+  }
+  return null;
+};
+const round1 = (n: number) => Math.round(n * 10) / 10;
+
+/** entries (sgv) → odczyty rosnąco, bez duplikatów czasu i wartości spoza 20–600 mg/dL */
+export function buildReadings(entries: unknown): Reading[] {
+  if (!Array.isArray(entries)) return [];
+  const byTime = new Map<number, Reading>();
+  for (const e of entries as Record<string, unknown>[]) {
+    if (!e || (e.type !== undefined && e.type !== 'sgv')) continue;
+    const v = num(e.sgv);
+    const t = time(e.date) ?? time(e.dateString);
+    if (v === null || t === null || v < 20 || v > 600) continue;
+    const d = typeof e.direction === 'string' && DIRECTIONS.has(e.direction) ? (e.direction as Direction) : null;
+    byTime.set(t, [t, Math.round(v), d]);
+  }
+  return [...byTime.values()].sort((a, b) => a[0] - b[0]);
+}
+
+/** treatments → znaczniki na wykresie (posiłek / insulina / ruch / notatka); techniczne wpisy (bazy, zmiany sprzętu) pominięte */
+export function buildTreatments(raw: unknown): Treatment[] {
+  if (!Array.isArray(raw)) return [];
+  const out: Treatment[] = [];
+  for (const r of raw as Record<string, unknown>[]) {
+    if (!r) continue;
+    const at = time(r.created_at) ?? time(r.date) ?? time(r.mills);
+    if (at === null) continue;
+    const type = String(r.eventType ?? '');
+    const carbs = num(r.carbs);
+    const insulin = num(r.insulin);
+    if (carbs && carbs > 0) out.push({ at, kind: 'meal', carbs: Math.round(carbs) });
+    if (insulin && insulin > 0) out.push({ at, kind: 'insulin', insulin: round1(insulin) });
+    if (/exercise|activity/i.test(type)) out.push({ at, kind: 'activity', ...(num(r.duration) ? { minutes: Math.round(num(r.duration)!) } : {}) });
+    else if (/^(note|announcement)$/i.test(type) && typeof r.notes === 'string' && r.notes.trim()) out.push({ at, kind: 'note', text: r.notes.trim().slice(0, 120) });
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+/** najnowszy devicestatus z pętlą: AAPS / OpenAPS (`openaps`) albo Loop (`loop`) */
+export function buildLoop(devicestatus: unknown, now: number): LoopState | null {
+  if (!Array.isArray(devicestatus)) return null;
+  const list = (devicestatus as Record<string, any>[]).filter(Boolean).sort((a, b) => (time(b.created_at) ?? 0) - (time(a.created_at) ?? 0));
+  for (const ds of list) {
+    const at = time(ds.created_at);
+    if (at === null) continue;
+    if (ds.openaps) {
+      const o = ds.openaps;
+      const iobRaw = Array.isArray(o.iob) ? o.iob[0] : o.iob;
+      const sug = o.suggested ?? {};
+      const enacted = o.enacted ?? {};
+      const pred = sug.predBGs ?? {};
+      const series: unknown = pred.COB ?? pred.UAM ?? pred.IOB ?? pred.ZT;
+      return {
+        app: /androidaps/i.test(String(ds.device ?? '')) ? 'AAPS' : 'OpenAPS',
+        at,
+        iob: num(iobRaw?.iob) !== null ? round1(num(iobRaw.iob)!) : null,
+        cob: num(sug.COB) !== null ? Math.round(num(sug.COB)!) : null,
+        ...basal(enacted, now),
+        forecast: forecast(series),
+      };
+    }
+    if (ds.loop) {
+      const l = ds.loop;
+      return {
+        app: 'Loop',
+        at,
+        iob: num(l.iob?.iob) !== null ? round1(num(l.iob.iob)!) : null,
+        cob: num(l.cob?.cob) !== null ? Math.round(num(l.cob.cob)!) : null,
+        ...basal(l.enacted ?? {}, now),
+        forecast: forecast(l.predicted?.values),
+      };
+    }
+  }
+  return null;
+}
+
+function basal(enacted: Record<string, unknown>, now: number): { basalRate: number | null; basalMinutesLeft: number | null } {
+  const rate = num(enacted.rate);
+  const duration = num(enacted.duration);
+  const at = time(enacted.timestamp) ?? time(enacted.created_at);
+  if (rate === null) return { basalRate: null, basalMinutesLeft: null };
+  const left = duration !== null && at !== null ? Math.max(0, Math.round(duration - (now - at) / 60_000)) : null;
+  return { basalRate: Math.round(rate * 100) / 100, basalMinutesLeft: left };
+}
+
+/** prognoza na ~30 min (7 punktów co 5 min), mg/dL */
+function forecast(series: unknown): number[] {
+  if (!Array.isArray(series)) return [];
+  return series.slice(0, 7).map(num).filter((v): v is number => v !== null && v >= 20 && v <= 600).map(Math.round);
+}
+
+/** baterie (z najnowszego devicestatus, który je ma) i wiek sprzętu (z najnowszych wpisów Sensor Start / Site Change / Insulin Change) */
+export function buildDevice(devicestatus: unknown, ages: { sensor?: unknown; site?: unknown; insulin?: unknown }, previous?: DeviceState | null): DeviceState {
+  const list = Array.isArray(devicestatus) ? (devicestatus as Record<string, any>[]).filter(Boolean).sort((a, b) => (time(b.created_at) ?? 0) - (time(a.created_at) ?? 0)) : [];
+  const first = <T>(f: (d: Record<string, any>) => T | null): T | null => {
+    for (const d of list) {
+      const v = f(d);
+      if (v !== null && v !== undefined) return v;
+    }
+    return null;
+  };
+  const pct = (v: unknown) => {
+    const n = num(v);
+    return n === null ? null : Math.max(0, Math.min(100, Math.round(n)));
+  };
+  const latest = (raw: unknown) => (Array.isArray(raw) && raw[0] ? time((raw[0] as Record<string, unknown>).created_at) : null);
+  return {
+    uploaderBattery: first((d) => pct(d.uploader?.battery ?? d.uploaderBattery)),
+    pumpBattery: first((d) => pct(d.pump?.battery?.percent)),
+    pumpReservoir: first((d) => (num(d.pump?.reservoir) !== null ? round1(num(d.pump.reservoir)!) : null)),
+    // wiek sprzętu odświeżany co 30 min: między przeliczeniami zostaje poprzednia wartość
+    sensorStartedAt: ages.sensor !== undefined ? latest(ages.sensor) : previous?.sensorStartedAt ?? null,
+    siteChangedAt: ages.site !== undefined ? latest(ages.site) : previous?.siteChangedAt ?? null,
+    insulinChangedAt: ages.insulin !== undefined ? latest(ages.insulin) : previous?.insulinChangedAt ?? null,
+  };
+}
+
+/** lokalna data i godzina w strefie instancji */
+function localParts(fmt: Intl.DateTimeFormat, t: number): { day: string; hour: number } {
+  const parts = Object.fromEntries(fmt.formatToParts(new Date(t)).map((p) => [p.type, p.value]));
+  return { day: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour) % 24 };
+}
+
+/** statystyki 14 dni: 5 zakresów (cele ADA), średnia, GMI, CV, % aktywności sensora, noce (00–06) i noce bez niskiego (<70) */
+export function buildStats(readings: Reading[], from: number, to: number, timeZone: string): Stats14 {
+  const r = readings.filter(([t]) => t >= from && t <= to);
+  const expected = Math.max(1, Math.floor((to - from) / 300_000));
+  const bands: [number, number, number, number, number] = [0, 0, 0, 0, 0];
+  let sum = 0;
+  for (const [, v] of r) {
+    sum += v;
+    bands[v < 54 ? 0 : v < 70 ? 1 : v <= 180 ? 2 : v <= 250 ? 3 : 4] += 1;
+  }
+  const n = r.length;
+  const pctBands = bands.map((b) => (n ? round1((b / n) * 100) : 0)) as Stats14['bands'];
+  const mean = n ? sum / n : null;
+  const sd = n > 1 && mean !== null ? Math.sqrt(r.reduce((a, [, v]) => a + (v - mean) ** 2, 0) / (n - 1)) : null;
+  let fmt: Intl.DateTimeFormat;
+  try {
+    fmt = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' });
+  } catch {
+    fmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'UTC', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' });
+  }
+  const nights = new Map<string, boolean>(); // dzień → spokojna (bez odczytu < 70)
+  for (const [t, v] of r) {
+    const { day, hour } = localParts(fmt, t);
+    if (hour >= 6) continue;
+    nights.set(day, (nights.get(day) ?? true) && v >= 70);
+  }
+  return {
+    from, to, readings: n, expected,
+    bands: pctBands,
+    mean: mean !== null ? Math.round(mean) : null,
+    gmi: mean !== null ? round1(3.31 + 0.02392 * mean) : null,
+    cv: sd !== null && mean ? round1((sd / mean) * 100) : null,
+    nights: { total: nights.size, calm: [...nights.values()].filter(Boolean).length },
+  };
+}
+
+const enc = encodeURIComponent;
+const STATS_EVERY_MS = 30 * 60_000;
+const TICK_BUDGET_MS = 40_000;
+const CONCURRENCY = 4;
+
+interface PollRow { id: string; subdomain: string; api_secret_enc: string; settings: Record<string, any>; created_at: Date; data: GlucoseSnapshot | null; stats_at: Date | null }
+
+/** Zadanie orchestratora: odśwież skróty instancji tego hosta (najdawniej odświeżane najpierw, w budżecie czasu ticku). */
+export async function pollGlucose(ctx: Ctx, opts: { budgetMs?: number } = {}): Promise<{ polled: number; failed: number }> {
+  const reader = ctx.nightscout;
+  if (!reader) return { polled: 0, failed: 0 };
+  const rows = (await ctx.db.query(
+    `SELECT i.id, i.subdomain, i.api_secret_enc, i.settings, i.created_at, g.data, g.stats_at
+       FROM instances i LEFT JOIN glucose_snapshots g ON g.instance_id = i.id
+      WHERE i.status = 'running' AND i.host_id = $1 AND i.api_secret_enc IS NOT NULL
+      ORDER BY g.fetched_at NULLS FIRST, i.id LIMIT 200`,
+    [ctx.config.hostId],
+  )).rows as PollRow[];
+  const started = Date.now();
+  const budget = opts.budgetMs ?? TICK_BUDGET_MS;
+  let polled = 0;
+  let failed = 0;
+  let next = 0;
+  const worker = async () => {
+    while (next < rows.length && Date.now() - started < budget) {
+      const row = rows[next++]!;
+      try {
+        await pollOne(ctx, row);
+        polled++;
+      } catch (e) {
+        failed++;
+        await ctx.db.query(
+          `INSERT INTO glucose_snapshots(instance_id, error, error_at, updated_at) VALUES ($1,$2,$3,$3)
+           ON CONFLICT (instance_id) DO UPDATE SET error=EXCLUDED.error, error_at=EXCLUDED.error_at, updated_at=EXCLUDED.updated_at`,
+          [row.id, (e as Error).message.slice(0, 300), ctx.clock.now()],
+        );
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, rows.length) }, worker));
+  return { polled, failed };
+}
+
+async function pollOne(ctx: Ctx, row: PollRow): Promise<void> {
+  const now = ctx.clock.now();
+  const nowMs = now.getTime();
+  const apiSecret = ctx.secretBox.decrypt(row.api_secret_enc, `instances.api_secret:${row.id}`);
+  const ns = (path: string) => ctx.nightscout!.get({ subdomain: row.subdomain, apiSecret }, path);
+  const since24 = nowMs - DAY;
+  const [entries, treatments, devicestatus] = await Promise.all([
+    ns(`/api/v1/entries/sgv.json?count=400&find[date][$gte]=${since24}`),
+    ns(`/api/v1/treatments.json?count=300&find[created_at][$gte]=${enc(new Date(since24).toISOString())}`),
+    ns('/api/v1/devicestatus.json?count=5'),
+  ]);
+  const statsDue = !row.stats_at || nowMs - row.stats_at.getTime() >= STATS_EVERY_MS;
+  let stats14 = row.data?.stats14 ?? null;
+  let ages: { sensor?: unknown; site?: unknown; insulin?: unknown } = {};
+  if (statsDue) {
+    const from = Math.max(nowMs - 14 * DAY, row.created_at.getTime());
+    const [e14, sensor, sensorChange, site, insulin] = await Promise.all([
+      ns(`/api/v1/entries/sgv.json?count=4500&find[date][$gte]=${from}`),
+      ns(`/api/v1/treatments.json?count=1&find[eventType]=${enc('Sensor Start')}`),
+      ns(`/api/v1/treatments.json?count=1&find[eventType]=${enc('Sensor Change')}`),
+      ns(`/api/v1/treatments.json?count=1&find[eventType]=${enc('Site Change')}`),
+      ns(`/api/v1/treatments.json?count=1&find[eventType]=${enc('Insulin Change')}`),
+    ]);
+    const tz = typeof row.settings?.timezone === 'string' ? row.settings.timezone : 'Europe/Warsaw';
+    stats14 = buildStats(buildReadings(e14), from, nowMs, tz);
+    const newest = [sensor, sensorChange].flatMap((x) => (Array.isArray(x) ? x : [])).sort((a: any, b: any) => (time(b?.created_at) ?? 0) - (time(a?.created_at) ?? 0));
+    ages = { sensor: newest, site, insulin };
+  }
+  const data: GlucoseSnapshot = {
+    readings: buildReadings(entries).filter(([t]) => t >= since24),
+    treatments: buildTreatments(treatments).filter((x) => x.at >= since24),
+    loop: buildLoop(devicestatus, nowMs),
+    device: buildDevice(devicestatus, ages, row.data?.device ?? null),
+    stats14,
+  };
+  await ctx.db.query(
+    `INSERT INTO glucose_snapshots(instance_id, data, fetched_at, stats_at, error, error_at, updated_at) VALUES ($1,$2,$3,$4,NULL,NULL,$3)
+     ON CONFLICT (instance_id) DO UPDATE SET data=EXCLUDED.data, fetched_at=EXCLUDED.fetched_at,
+       stats_at=COALESCE(EXCLUDED.stats_at, glucose_snapshots.stats_at), error=NULL, error_at=NULL, updated_at=EXCLUDED.updated_at`,
+    [row.id, JSON.stringify(data), now, statsDue ? now : null],
+  );
+}
+
+/** GET /v1/me/glucose – skróty wszystkich instancji konta (od najstarszej), bez danych technicznych i tekstu błędów. */
+export async function getGlucoseView(ctx: Ctx, accountId: string) {
+  const rows = (await ctx.db.query(
+    `SELECT s.id AS subscription_id, i.id AS instance_id, i.subdomain, i.status AS instance_status, i.settings,
+            g.data, g.fetched_at, g.error_at
+       FROM subscriptions s
+       JOIN instances i ON i.subscription_id = s.id AND i.status <> 'deleted'
+       LEFT JOIN glucose_snapshots g ON g.instance_id = i.id
+      WHERE s.account_id = $1 AND s.status <> 'deleted'
+      ORDER BY s.created_at, s.id`,
+    [accountId],
+  )).rows;
+  return {
+    items: rows.map((r) => {
+      const data = (r.data ?? null) as Partial<GlucoseSnapshot> | null;
+      const units = r.settings?.instanceSettings?.units ?? r.settings?.units ?? 'mg/dl';
+      return {
+        subscriptionId: r.subscription_id as string,
+        instanceId: r.instance_id as string,
+        subdomain: r.subdomain as string,
+        units: units === 'mmol' ? 'mmol' : 'mg/dl',
+        /** pobieranie zawodzi od ostatniego udanego razu (instancja nieosiągalna) */
+        unreachable: !!r.error_at && (!r.fetched_at || (r.error_at as Date).getTime() > (r.fetched_at as Date).getTime()),
+        fetchedAt: r.fetched_at ? (r.fetched_at as Date).toISOString() : null,
+        readings: data?.readings ?? [],
+        treatments: data?.treatments ?? [],
+        loop: data?.loop ?? null,
+        device: data?.device ?? null,
+        stats14: data?.stats14 ?? null,
+      };
+    }),
+  };
+}

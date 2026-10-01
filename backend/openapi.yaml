@@ -360,6 +360,55 @@ paths:
         '403': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/upgrade:
+    post:
+      tags: [me]
+      summary: Przejście z okresu próbnego (plan za 0) na płatny plan – sesja płatności dla istniejącej instancji
+      description: |
+        Wymaga `Idempotency-Key`. Plan zmienia dopiero webhook wpłaty (`invoice.paid` dla `recurring`, `payment_intent.succeeded` dla `manual_renewal`) z metadanymi `gh_kind=upgrade` i `gh_plan_id`; kwota musi równać się cenie planu docelowego (inaczej plan zostaje, a wpłata trafia do `manual_review`).
+        Powrót z płatności: `CHECKOUT_SUCCESS_URL_TEMPLATE` z `ctx=upgrade`.
+        Błędy: 404 `plan_not_found` (plan nieznany, nieaktywny albo darmowy; także w trybie testowym `FREE_PLAN_ONLY_TEST_MODE`), 404 `subscription_not_found`, 409 `already_paid_plan` (instancja już na płatnym planie), 409 `upgrade_pending` (płatność przejścia przypięta u dostawcy, webhook w drodze), 409 `upgrade_not_allowed` (stan inny niż active/past_due/suspended albo retencja), 409 `suspended_by_admin`, 422 `method_not_available` / `currency_not_supported_for_method`.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }, { $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, additionalProperties: false, required: [planId], properties: { planId: { type: string, maxLength: 64 }, method: { enum: [card, blik, paypal, p24, sepa_debit], default: card } } } } }
+      responses:
+        '201': { description: Sesja płatności, headers: { Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' } }, content: { application/json: { schema: { type: object, required: [subscriptionId, planId, payment], properties: { subscriptionId: { type: string, format: uuid }, planId: { type: string }, payment: { $ref: '#/components/schemas/PaymentInfo' } } } } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/payments:
+    get:
+      tags: [me]
+      summary: Wpłaty konta u dostawcy płatności (od najnowszej, max 100; bez wewnętrznych zapisów okresu próbnego)
+      description: '`status`: `succeeded`, `failed`, `refunded` albo `pending` (wpłata w sprawdzeniu po stronie obsługi).'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Payments' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/glucose:
+    get:
+      tags: [me]
+      summary: Skróty glukozy wszystkich instancji konta (ostatnie 24 h, pętla, sprzęt, statystyki 14 dni)
+      description: |
+        Orchestrator co minutę pobiera z Nightscouta każdej działającej instancji odczyty, wpisy i devicestatus i zapisuje skrót; ten endpoint tylko go czyta (API nie łączy się z instancjami).
+        Wartości glukozy zawsze w mg/dL; `units` = jednostki wybrane w instancji (do wyświetlania). `unreachable=true` – ostatnie pobranie się nie udało (pokazywane są wcześniejsze dane). Statystyki 14 dni odświeżane co 30 min.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/GlucoseView' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/webhooks/stripe:
     post:
       tags: [webhooks]
@@ -595,7 +644,7 @@ components:
         status: { type: integer }
         code:
           type: string
-          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA. 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`, 400 `idempotency_key_invalid`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu.
+          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA. 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`, 400 `idempotency_key_invalid`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu.
         detail: { type: string }
         instance: { type: string }
         errors:
@@ -841,6 +890,59 @@ components:
       properties:
         subscription: { $ref: '#/components/schemas/Subscription' }
         instance: { oneOf: [{ $ref: '#/components/schemas/Instance' }, { type: 'null' }] }
+    Payments:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, kind, amountMinor, currency, status, createdAt]
+            properties:
+              id: { type: string, format: uuid }
+              subscriptionId: { type: [string, 'null'], format: uuid }
+              kind: { type: string }
+              method: { type: [string, 'null'] }
+              amountMinor: { type: integer }
+              currency: { type: string }
+              status: { enum: [succeeded, failed, refunded, pending] }
+              periodStart: { type: [string, 'null'], format: date-time }
+              periodEnd: { type: [string, 'null'], format: date-time }
+              createdAt: { type: string, format: date-time }
+    GlucoseView:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [subscriptionId, instanceId, subdomain, units, unreachable, fetchedAt, readings, treatments, loop, device, stats14]
+            properties:
+              subscriptionId: { type: string, format: uuid }
+              instanceId: { type: string, format: uuid }
+              subdomain: { type: string }
+              units: { enum: [mg/dl, mmol] }
+              unreachable: { type: boolean }
+              fetchedAt: { type: [string, 'null'], format: date-time }
+              readings:
+                type: array
+                description: '[czas epoch ms, mg/dL, kierunek albo null], rosnąco'
+                items: { type: array, minItems: 3, maxItems: 3, items: {} }
+              treatments:
+                type: array
+                items: { type: object, required: [at, kind], properties: { at: { type: integer }, kind: { enum: [meal, insulin, activity, note] }, carbs: { type: number }, insulin: { type: number }, minutes: { type: integer }, text: { type: string } } }
+              loop:
+                type: [object, 'null']
+                properties: { app: { type: string }, at: { type: integer }, iob: { type: [number, 'null'] }, cob: { type: [number, 'null'] }, basalRate: { type: [number, 'null'] }, basalMinutesLeft: { type: [integer, 'null'] }, forecast: { type: array, items: { type: number } } }
+              device:
+                type: [object, 'null']
+                properties: { uploaderBattery: { type: [integer, 'null'] }, pumpBattery: { type: [integer, 'null'] }, pumpReservoir: { type: [number, 'null'] }, sensorStartedAt: { type: [integer, 'null'] }, siteChangedAt: { type: [integer, 'null'] }, insulinChangedAt: { type: [integer, 'null'] } }
+              stats14:
+                type: [object, 'null']
+                description: 'bands = % odczytów <54, 54–69, 70–180, 181–250, >250 mg/dL; gmi = 3.31 + 0.02392 × średnia; nights = noce (00–06 w strefie instancji) i noce bez odczytu < 70'
+                properties: { from: { type: integer }, to: { type: integer }, readings: { type: integer }, expected: { type: integer }, bands: { type: array, items: { type: number } }, mean: { type: [integer, 'null'] }, gmi: { type: [number, 'null'] }, cv: { type: [number, 'null'] }, nights: { type: object, properties: { total: { type: integer }, calm: { type: integer } } } }
     Backups:
       type: object
       properties:

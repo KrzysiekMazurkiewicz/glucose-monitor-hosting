@@ -57,6 +57,8 @@ Nie zapisujemy surowego zdarzenia Stripe (mogłoby zawierać dane karty, `billin
 | `charge.dispute.created` | audyt + `manual_review` (decyzja człowieka) |
 | *inne* (`customer.created`, `payment_method.attached`, `mandate.updated`, …) | zapisane w `webhook_events`, status `ignored` (nie trzeba ich wyłączać u Stripe) |
 
+Przejście z okresu próbnego na płatny plan (`POST /v1/me/upgrade`): sesja płatności z metadanymi `gh_kind=upgrade` i `gh_plan_id`. Plan (oraz `billing_mode` i `payment_method`) zmienia dopiero `invoice.paid` / `payment_intent.succeeded` z tymi metadanymi, w tej samej transakcji przed zapisaniem wpłaty – i tylko gdy kwota i waluta równają się cenie planu docelowego (inaczej plan zostaje, wpłata = `manual_review`). Druga opłacona sesja przejścia z inną subskrypcją u dostawcy ⇒ `manual_review` (`duplicate_provider_subscription` / `upgrade_for_other_provider_subscription`).
+
 Identyfikacja subskrypcji: `metadata.gh_subscription_id` (ustawiane przez nas w Checkout/Subscription/PaymentIntent), a w drugiej kolejności `provider_sub_id`.
 
 ## Konfiguracja Stripe (do wykonania ręcznie, poza tym repo)

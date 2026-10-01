@@ -20,7 +20,7 @@ export class StripePaymentProvider implements PaymentProvider {
   }
 
   async createCheckout(i: CheckoutRequest): Promise<CheckoutSession> {
-    const meta = { gh_subscription_id: i.subscriptionId, gh_account_id: i.accountId, gh_billing_mode: i.billingMode, gh_method: i.method, gh_kind: i.kind };
+    const meta = { gh_subscription_id: i.subscriptionId, gh_account_id: i.accountId, gh_billing_mode: i.billingMode, gh_method: i.method, gh_kind: i.kind, ...(i.targetPlanId ? { gh_plan_id: i.targetPlanId } : {}) };
     const common: any = { customer: i.customerId, success_url: i.successUrl, cancel_url: i.cancelUrl, client_reference_id: i.subscriptionId, metadata: meta };
     let params: Stripe.Checkout.SessionCreateParams;
     if (i.billingMode === 'recurring') {

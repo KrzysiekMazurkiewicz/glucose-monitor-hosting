@@ -2,7 +2,7 @@ import type { AppConfig } from './config.js';
 import type { Db } from './db.js';
 import type { Clock } from './domain/time.js';
 import type { SecretBox } from './crypto/secretbox.js';
-import type { ContainerRuntime, JobQueue, Mailer, MongoAdmin, ObjectStorage, PaymentProvider, RouteWriter } from './ports.js';
+import type { ContainerRuntime, JobQueue, Mailer, MongoAdmin, NightscoutReader, ObjectStorage, PaymentProvider, RouteWriter } from './ports.js';
 
 export interface Logger {
   info(obj: unknown, msg?: string): void;
@@ -25,6 +25,8 @@ export interface Ctx {
   /** Routing Traefika przez file provider (TRAEFIK_MODE=file); brak = routing przez etykiety kontenera. */
   routes?: RouteWriter;
   storage: ObjectStorage;
+  /** Odczyty glukozy z instancji (panel „Dziś”). Tylko orchestrator (i tryby fake); brak = zadanie pobierania pominięte. */
+  nightscout?: NightscoutReader;
   log: Logger;
   sleep: (ms: number) => Promise<void>;
   /** Test seam: wołany po każdym kroku sagi; wyjątek = symulowany crash procesu (bez rollbacku). */
