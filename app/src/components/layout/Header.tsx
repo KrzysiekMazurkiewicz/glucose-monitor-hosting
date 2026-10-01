@@ -83,7 +83,7 @@ export function Header() {
 
   return (
     <header className="sticky top-0 z-40 border-b border-border/80 bg-background/80 backdrop-blur-md supports-[not(backdrop-filter:blur(1px))]:bg-background/95" data-testid="site-header">
-      <div className="wrap flex h-16 flex-nowrap items-center gap-2 sm:gap-3">
+      <div className="wrap flex h-16 flex-nowrap items-center gap-2 max-[379px]:px-3 sm:gap-3">
         <Link
           to="/"
           aria-label={`${config.brand} – ${t('nav_home')}`}
@@ -91,7 +91,7 @@ export function Header() {
         >
           <LogoMark />
           <LogoText />
-          <BetaTag />
+          <BetaTag className="max-[339px]:hidden" />
         </Link>
 
         <nav aria-label={t('nav_main')} className="ml-2 hidden min-w-0 flex-1 flex-nowrap items-center gap-0.5 lg:flex xl:ml-4">
@@ -100,7 +100,7 @@ export function Header() {
           ))}
         </nav>
 
-        <div className="ml-auto flex shrink-0 flex-nowrap items-center gap-1.5 sm:gap-2 lg:ml-0">
+        <div className="ml-auto flex shrink-0 flex-nowrap items-center gap-1.5 max-[379px]:gap-1 sm:gap-2 lg:ml-0">
           <LanguageMenu />
           <button
             type="button"
@@ -117,18 +117,19 @@ export function Header() {
               type="button"
               onClick={() => void doSignOut()}
               title={t('signout_hint')}
-              className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'hidden w-11 whitespace-nowrap px-0 lg:inline-flex xl:w-[7.5rem]')}
+              className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'hidden w-11 whitespace-nowrap px-0 lg:inline-flex')}
             >
-              <LogOut aria-hidden="true" className="h-5 w-5 xl:hidden" />
-              <span className="sr-only xl:not-sr-only">{t('signout')}</span>
+              <LogOut aria-hidden="true" className="h-5 w-5" />
+              <span className="sr-only">{t('signout')}</span>
             </button>
           ) : (
             <Link
               to="/login"
-              className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'hidden w-11 whitespace-nowrap px-0 no-underline lg:inline-flex xl:w-[7.5rem]')}
+              title={t('signin')}
+              className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'hidden w-11 whitespace-nowrap px-0 no-underline lg:inline-flex')}
             >
-              <LogIn aria-hidden="true" className="h-5 w-5 xl:hidden" />
-              <span className="sr-only xl:not-sr-only">{t('signin')}</span>
+              <LogIn aria-hidden="true" className="h-5 w-5" />
+              <span className="sr-only">{t('signin')}</span>
             </Link>
           )}
           <Link
@@ -151,7 +152,11 @@ export function Header() {
                 className="fixed inset-y-0 right-0 z-[81] flex w-[min(88vw,360px)] flex-col gap-4 overflow-y-auto border-l border-border bg-surface p-4 text-foreground shadow-[0_20px_60px_rgba(0,0,0,0.35)]"
               >
                 <div className="flex h-11 items-center justify-between gap-2">
-                  <DialogPrimitive.Title className="text-[1.1rem] font-bold">{t('menu')}</DialogPrimitive.Title>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <DialogPrimitive.Title className="text-[1.1rem] font-bold">{t('menu')}</DialogPrimitive.Title>
+                    {/* the bar hides the Beta tag below 340 px – keep it visible here */}
+                    <BetaTag className="min-[340px]:hidden" />
+                  </div>
                   <DialogPrimitive.Close aria-label={t('menu_close')} className={iconBtn}>
                     <X aria-hidden="true" className="h-5 w-5" />
                   </DialogPrimitive.Close>

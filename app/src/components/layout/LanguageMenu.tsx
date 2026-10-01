@@ -20,13 +20,13 @@ export function LanguageMenu({ className }: { className?: string }) {
         data-testid="lang-switch"
         aria-label={`${t('language')}: ${current?.label ?? lang}`}
         className={cn(
-          'inline-flex h-11 w-[84px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-[10px] border border-input-border bg-surface px-2 text-[0.95rem] font-bold uppercase tabular-nums text-foreground hover:bg-surface2 data-[state=open]:bg-surface2',
+          'inline-flex h-11 w-[84px] shrink-0 max-[379px]:w-[60px] max-[379px]:px-1 items-center justify-center gap-1 whitespace-nowrap rounded-[10px] border border-input-border bg-surface px-2 text-[0.95rem] font-bold uppercase tabular-nums text-foreground hover:bg-surface2 data-[state=open]:bg-surface2',
           className,
         )}
       >
         <Globe aria-hidden="true" className="h-[18px] w-[18px] shrink-0" />
         <span aria-hidden="true" className="w-[1.6em] text-center">{lang}</span>
-        <ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0" />
+        <ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0 max-[379px]:hidden" />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content

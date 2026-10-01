@@ -133,6 +133,101 @@ test.describe('header layout: one line, no overflow, in every language', () => {
   });
 });
 
+
+test.describe('narrow phones (300–360 px): no sideways scroll, menu button always reachable', () => {
+  for (const lang of LANGS) {
+    test(`${lang}: 300/320/340/360 px – no horizontal scroll, header controls inside the viewport, menu button focusable with a visible ring`, async ({ browser }) => {
+      for (const width of [300, 320, 340, 360]) {
+        const ctx = await browser.newContext();
+        const page = await ctx.newPage();
+        await open(page, lang, width, '/');
+        await noHorizontalOverflow(page);
+        const header = page.getByTestId('site-header');
+        expect((await header.boundingBox())!.height, `${lang}@${width} one-line bar`).toBe(65);
+        const menu = (await page.getByTestId('menu-toggle').boundingBox())!;
+        const sw = (await page.getByTestId('lang-switch').boundingBox())!;
+        const logo = (await header.locator('a[href="/"]').first().boundingBox())!;
+        for (const [name, b] of [['menu', menu], ['lang', sw], ['logo', logo]] as const) {
+          expect(b.x, `${lang}@${width} ${name} left`).toBeGreaterThanOrEqual(0);
+          expect(b.x + b.width, `${lang}@${width} ${name} right`).toBeLessThanOrEqual(width);
+        }
+        expect(menu.width).toBeGreaterThanOrEqual(44);
+        expect(menu.height).toBeGreaterThanOrEqual(44);
+        // the groups do not touch each other
+        expect(sw.x - (logo.x + logo.width), `${lang}@${width} logo→lang gap`).toBeGreaterThanOrEqual(4);
+        expect(menu.x - (sw.x + sw.width), `${lang}@${width} lang→menu gap`).toBeGreaterThanOrEqual(2);
+        // keyboard focus: the ring (outline) of the menu button is fully visible
+        await page.getByTestId('menu-toggle').focus();
+        await page.keyboard.press('Shift+Tab'); // away and back to get :focus-visible from the keyboard
+        await page.keyboard.press('Tab');
+        await expect(page.getByTestId('menu-toggle')).toBeFocused();
+        const outline = await page.getByTestId('menu-toggle').evaluate((el) => {
+          const cs = getComputedStyle(el);
+          return { style: cs.outlineStyle, w: parseFloat(cs.outlineWidth), off: parseFloat(cs.outlineOffset) };
+        });
+        expect(outline.style).not.toBe('none');
+        expect(outline.w).toBeGreaterThanOrEqual(3);
+        expect(menu.x + menu.width + outline.w + outline.off, `${lang}@${width} focus ring inside the viewport`).toBeLessThanOrEqual(width);
+        await noHorizontalOverflow(page);
+        // the sheet itself fits too
+        await page.keyboard.press('Enter');
+        await expect(page.getByRole('dialog')).toBeVisible();
+        const dlg = (await page.getByRole('dialog').boundingBox())!;
+        expect(dlg.x).toBeGreaterThanOrEqual(0);
+        expect(dlg.x + dlg.width).toBeLessThanOrEqual(width + 0.5);
+        await noHorizontalOverflow(page);
+        await ctx.close();
+      }
+    });
+  }
+});
+
+test.describe('desktop 1024–1536 px: header groups never touch, nav stays inside its container', () => {
+  for (const lang of LANGS) {
+    test(`${lang}: 1024/1100/1200/1280/1366/1440/1536 px – no bounding-box intersections, ≥16 px between logo | nav | controls`, async ({ browser }) => {
+      for (const width of [1024, 1100, 1200, 1280, 1366, 1440, 1536]) {
+        const ctx = await browser.newContext();
+        const page = await ctx.newPage();
+        await open(page, lang, width, '/');
+        await noHorizontalOverflow(page);
+        const m = await page.getByTestId('site-header').evaluate((header) => {
+          const rect = (e: Element) => {
+            const b = e.getBoundingClientRect();
+            return { l: b.left, r: b.right, t: b.top, b: b.bottom };
+          };
+          const row = header.firstElementChild as HTMLElement;
+          const cs = getComputedStyle(row);
+          const inner = { l: row.getBoundingClientRect().left + parseFloat(cs.paddingLeft), r: row.getBoundingClientRect().right - parseFloat(cs.paddingRight) };
+          const [logoEl, navEl, rightEl] = [...row.children] as HTMLElement[];
+          const visible = (e: Element) => e.getBoundingClientRect().width > 0 && !e.closest('.sr-only');
+          const items = [...row.querySelectorAll('a[href], button')].filter(visible).map((e) => ({ name: (e.getAttribute('aria-label') ?? e.textContent ?? '').trim().slice(0, 24), ...rect(e) }));
+          const navLinks = [...navEl!.querySelectorAll('a')].filter(visible).map(rect);
+          const navLastRight = Math.max(...navLinks.map((n) => n.r));
+          return { inner, items, logo: rect(logoEl!), nav: rect(navEl!), navLastRight, navFirstLeft: Math.min(...navLinks.map((n) => n.l)), right: rect(rightEl!), rightFirstLeft: Math.min(...[...rightEl!.children].filter(visible).map((e) => rect(e).l)), rightLastRight: Math.max(...[...rightEl!.children].filter(visible).map((e) => rect(e).r)) };
+        });
+        const tag = `${lang}@${width}`;
+        // no two interactive header items intersect
+        for (let i = 0; i < m.items.length; i += 1) {
+          for (let j = i + 1; j < m.items.length; j += 1) {
+            const a = m.items[i]!;
+            const b = m.items[j]!;
+            const overlap = a.l < b.r - 0.01 && b.l < a.r - 0.01 && a.t < b.b && b.t < a.b;
+            expect(overlap, `${tag}: "${a.name}" overlaps "${b.name}"`).toBe(false);
+          }
+        }
+        // everything is inside the container
+        expect(m.navFirstLeft, `${tag} nav left`).toBeGreaterThanOrEqual(m.inner.l - 0.5);
+        expect(m.navLastRight, `${tag} nav links stay inside the nav container`).toBeLessThanOrEqual(m.nav.r + 0.5);
+        expect(m.rightLastRight, `${tag} controls right edge`).toBeLessThanOrEqual(m.inner.r + 0.5);
+        // ≥16 px of air between the groups
+        expect(m.navFirstLeft - m.logo.r, `${tag} logo → nav`).toBeGreaterThanOrEqual(16);
+        expect(m.rightFirstLeft - m.navLastRight, `${tag} nav → controls`).toBeGreaterThanOrEqual(16);
+        await ctx.close();
+      }
+    });
+  }
+});
+
 test.describe('landing "three steps": number badge never overlaps the card heading', () => {
   for (const lang of LANGS) {
     for (const width of [390, 1280]) {
