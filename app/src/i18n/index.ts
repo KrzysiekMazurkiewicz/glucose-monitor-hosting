@@ -2,6 +2,7 @@ import i18n, { type BackendModule, type ResourceKey } from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import { ACTIVE_LANGS, config, type LangCode } from '@/config';
 import { local } from '@/lib/storage';
+import { subdomainMax } from '@/lib/validation';
 
 /**
  * Each language is its own chunk, fetched only when used (~45 kB each; bundling all three cost every visitor ~130 kB).
@@ -48,7 +49,8 @@ export async function initI18n(lang: LangCode = detectLang()) {
     supportedLngs: [...ACTIVE_LANGS],
     interpolation: {
       escapeValue: false, // React escapes
-      defaultVariables: { brand: config.brand, domain: config.domain },
+      // subMax: longest customer name (40, less when VITE_INSTANCE_HOST_SUFFIX is long: name + suffix ≤ 63 DNS characters)
+      defaultVariables: { brand: config.brand, domain: config.domain, subMax: subdomainMax() },
     },
     returnNull: false,
     react: { useSuspense: false },

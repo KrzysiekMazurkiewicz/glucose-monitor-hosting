@@ -1,7 +1,9 @@
 /**
  * Central configuration. The product name and the customer-instance domain are changed HERE ONLY
  * (or through VITE_BRAND / VITE_DOMAIN) – they mirror prototype/assets/config.js.
- * Customer instances live at https://<subdomain>.<domain>.
+ * Customer instances live at https://<subdomain><VITE_INSTANCE_HOST_SUFFIX>.<instance base domain> (see instanceHost()).
+ * VITE_INSTANCE_BASE_DOMAIN = the domain of the instances (falls back to VITE_DOMAIN); VITE_INSTANCE_HOST_SUFFIX (default empty, e.g. `-gh`) is glued
+ * to the customer's name in the same DNS label: `abc` + `-gh` → `abc-gh.xyz-365.com` (backend: INSTANCE_HOST_SUFFIX + BASE_DOMAIN).
  */
 export type LangCode = 'en' | 'pl' | 'de';
 export type SoonLangCode = 'es' | 'fr' | 'nl';
@@ -14,6 +16,23 @@ export interface LangOption {
 }
 
 const domain = import.meta.env.VITE_DOMAIN ?? 'glucohost.example';
+
+/** a DNS label is at most 63 characters – the customer's name and the suffix share one label */
+export const DNS_LABEL_MAX = 63;
+
+/** `-gh` (or `gh`-like) suffix glued to the name; only a-z0-9- are kept, anything else (a dot, spaces, an upper case) is dropped so a typo cannot break every address */
+export function normalizeHostSuffix(raw: string | undefined): string {
+  return (raw ?? '').trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
+}
+
+/** domain of the customer instances; leading/trailing dots and spaces are tolerated */
+export function normalizeBaseDomain(raw: string | undefined, fallback: string): string {
+  const v = (raw ?? '').trim().toLowerCase().replace(/^\.+|\.+$/g, '');
+  return v === '' ? fallback : v;
+}
+
+const instanceBaseDomain = normalizeBaseDomain(import.meta.env.VITE_INSTANCE_BASE_DOMAIN, domain);
+const instanceHostSuffix = normalizeHostSuffix(import.meta.env.VITE_INSTANCE_HOST_SUFFIX);
 
 function intEnv(value: string | undefined, fallback: number): number {
   const n = value === undefined ? NaN : Number.parseInt(value, 10);
@@ -36,6 +55,10 @@ export const config = {
   /** shows the "working name" notice bar (see resolveBrandIsDraft) */
   brandIsDraft: resolveBrandIsDraft(import.meta.env),
   domain,
+  /** domain of the customer instances (VITE_INSTANCE_BASE_DOMAIN, default = domain) */
+  instanceBaseDomain,
+  /** appended to the name inside the DNS label (VITE_INSTANCE_HOST_SUFFIX, default '') */
+  instanceHostSuffix,
   supportEmail: `help@${domain}`,
   statusHost: 'status',
   termsVersion: '2026-09-draft-1',
@@ -68,8 +91,12 @@ export function localeOf(lang: string): string {
   return config.langs.find((l) => l.code === lang)?.locale ?? 'en-GB';
 }
 
-export function instanceHost(subdomain: string): string {
-  return `${subdomain}.${config.domain}`;
+/**
+ * Host of an instance for a PREVIEW (before it exists): `<sub><suffix>.<base domain>`. Once the API has answered (`instance.url`, `instanceUrl`
+ * of the checkout response) the address from the API is what is shown and linked – never this function.
+ */
+export function instanceHost(subdomain: string, o: { suffix?: string; baseDomain?: string } = {}): string {
+  return `${subdomain}${o.suffix ?? config.instanceHostSuffix}.${o.baseDomain ?? config.instanceBaseDomain}`;
 }
 
 export function instanceUrl(subdomain: string): string {
