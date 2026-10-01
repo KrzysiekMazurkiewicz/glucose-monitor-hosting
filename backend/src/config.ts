@@ -121,6 +121,8 @@ const schema = z.object({
   RATE_LIMIT_WINDOW: z.string().default('1 minute'),
   // Zaufane proxy dla X-Forwarded-For (patrz parseTrustProxy). Domyślnie false = XFF ignorowany (limit nie do obejścia fałszywym nagłówkiem).
   TRUST_PROXY: trustProxy,
+  // Poziom logów pino (API): fatal | error | warn | info | debug | trace | silent.
+  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });
 
 export interface PaymentMethodEntry { method: PaymentMethod; /** jawny tryb z PAYMENT_METHODS (`paypal:manual_renewal`) albo null = domyślny dla metody */ mode: BillingMode | null }
@@ -184,6 +186,7 @@ export type AppConfig = {
   rateLimit: { max: number; authMax: number; window: string };
   /** Zaufane proxy (X-Forwarded-For); domyślnie false. */
   trustProxy: TrustProxy;
+  logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
 };
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
@@ -242,5 +245,6 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     backupRetentionDays: e.BACKUP_RETENTION_DAYS,
     rateLimit: { max: e.RATE_LIMIT_MAX, authMax: e.RATE_LIMIT_AUTH_MAX, window: e.RATE_LIMIT_WINDOW },
     trustProxy: e.TRUST_PROXY,
+    logLevel: e.LOG_LEVEL,
   };
 }

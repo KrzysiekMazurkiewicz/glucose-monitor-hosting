@@ -1,8 +1,9 @@
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
-import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import Fastify, { LogController, type FastifyInstance, type FastifyRequest } from 'fastify';
 import type { Ctx } from '../ctx.js';
 import { registerProblemHandlers } from './problem.js';
+import { createApiLogger, genReqId, registerAccessLog } from './logging.js';
 import type { Principal } from '../services/auth.js';
 import { resolvePrincipal } from './session.js';
 import { ProblemError } from '../services/errors.js';
@@ -22,13 +23,25 @@ declare module 'fastify' {
   }
 }
 
-export async function buildApp(ctx: Ctx): Promise<FastifyInstance> {
+export interface BuildAppOptions {
+  /** Strumień logów pino (domyślnie stdout). Testy podają strumień w pamięci. */
+  logStream?: NodeJS.WritableStream;
+  /** Nadpisanie poziomu logów (domyślnie config.logLevel = LOG_LEVEL). */
+  logLevel?: string;
+}
+
+export async function buildApp(ctx: Ctx, opts: BuildAppOptions = {}): Promise<FastifyInstance> {
   const app = Fastify({
-    logger: false,
+    // pino z redakcją (src/api/logging.ts); własny access-log zamiast domyślnego (domyślny loguje URL z query).
+    loggerInstance: createApiLogger({ level: opts.logLevel ?? ctx.config.logLevel, stream: opts.logStream }),
+    // domyślne linie Fastify (z pełnym URL) wyłączone; zamiast nich registerAccessLog. Id żądania w logu pod kluczem `requestId`.
+    logController: new LogController({ disableRequestLogging: true, requestIdLogLabel: 'requestId' }),
+    genReqId,
     bodyLimit: 64 * 1024,
     // TRUST_PROXY (domyślnie false): X-Forwarded-For jest honorowany tylko od wskazanych proxy (lista IP/CIDR; liczba skoków nie działa w Fastify 5 i jest odrzucana w config), inaczej req.ip = adres gniazda i limit żądań nie daje się ominąć.
     trustProxy: ctx.config.trustProxy,
   });
+  registerAccessLog(app);
   const routes: Array<{ method: string; url: string }> = [];
   app.addHook('onRoute', (r) => {
     for (const m of Array.isArray(r.method) ? r.method : [r.method]) if (m !== 'HEAD' && m !== 'OPTIONS') routes.push({ method: m, url: r.url });

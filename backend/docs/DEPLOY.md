@@ -18,5 +18,8 @@
 - `APP_URL` = origin frontu (linki w mailach i powroty ze Stripe); front wymaga fallbacku SPA (`/payment/return`, `/auth/verify`) – patrz `app/DEPLOY.md`.
 - Stripe/Redis/Mongo/Docker/S3: zmienne w `.env.example`; nic z tego nie było uruchamiane na prawdziwych usługach (README → „Czego nie zweryfikowano”).
 
-## Proxy i limit żądań
+
+## Proxy, limit żądań i logi (po raporcie QA v3)
 - **`TRUST_PROXY`** (domyślnie `false`): komu API wierzy w `X-Forwarded-For`. Limit żądań liczy się per `req.ip`; wcześniej było na sztywno `trustProxy:true`, więc klient wysyłający losowy `X-Forwarded-For` omijał limit logowań. Wartości: `false` | `true` (niebezpieczne) | lista IP/CIDR po przecinku (podsieć sieci, w której stoi proxy); zła wartość zatrzymuje start. **Liczba skoków (np. `1`) nie działa** – Fastify 5.12.5 traktuje liczbę fail-closed (nie ufa nikomu: `req.ip` = adres proxy, wspólny licznik limitu), więc backend odrzuca ją przy starcie. Za Traefikiem/nginx (nadpisują nagłówek) podaj podsieć sieci proxy (`docker network inspect …`); `docker-compose.yml` i staging mają przykładowe domyślne CIDR-y, które trzeba dopasować do swojej sieci. Przy braku proxy zostaw `false`. Uwaga: z `false` za proxy wszyscy klienci mają wspólny licznik (IP proxy).
+- **Logi** (`LOG_LEVEL`, domyślnie `info`): JSON (pino) na stdout; access-log (`method`, `path` bez query, `status`, `responseTimeMs`, `requestId`, `ip`), błędy 500 (`unhandled error` z `requestId`; to samo id jest w nagłówku `X-Request-Id`). Redakcja: `Authorization`, `Cookie`, `Set-Cookie`, `X-CSRF-Token`, hasła, `API_SECRET`, tokeny, dane karty, e-maile oraz wzorce (Bearer, JWT, klucze Stripe, numery kart) w tekstach błędów. Ciała żądań nie są logowane. Dev-mailer (`DEV_FAKES`, także staging) zapisuje wiadomości z magic-linkiem do logu własnym mechanizmem (`ctx.log`) – to tryb fake, nie produkcja.
+- **`webhook_events.payload`** przechowuje tylko zredukowane zdarzenie (whitelista pól, patrz `docs/WEBHOOKS.md`).

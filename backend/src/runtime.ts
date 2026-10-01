@@ -7,12 +7,14 @@ import { SystemClock } from './domain/time.js';
 import { FakeMailer } from './fakes/fake-mailer.js';
 import { BullQueue } from './queue/bullmq.js';
 import { DockerContainerRuntime } from './infra/docker-runtime.js';
+import { createConsoleLogger } from './api/logging.js';
 import { MongoAdminImpl } from './infra/mongo-admin.js';
 import { LocalDirStorage, S3Storage } from './infra/s3-storage.js';
 import { StripePaymentProvider } from './infra/stripe-provider.js';
 import type { ContainerRuntime, MongoAdmin, ObjectStorage } from './ports.js';
 
-const log = (level: string) => (obj: unknown, msg?: string) => console.log(JSON.stringify({ level, msg, ...(typeof obj === 'object' ? obj : { obj }) }));
+const appLog = createConsoleLogger(); // z redakcją sekretów (jak pino w API)
+const log = (level: 'info' | 'warn' | 'error') => appLog[level];
 
 export interface Built {
   ctx: Ctx;

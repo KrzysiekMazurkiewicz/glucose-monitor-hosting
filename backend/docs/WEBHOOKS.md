@@ -24,6 +24,10 @@ sequenceDiagram
     Note over W,Q: błąd ⇒ retry z exponential backoff (2s,4s,8s… do 8 prób), potem status=failed
 ```
 
+## Co trafia do `webhook_events.payload`
+
+Nie zapisujemy surowego zdarzenia Stripe (mogłoby zawierać dane karty, `billing_details`, e-mail, adres). `src/services/webhook-payload.ts` buduje zredukowane zdarzenie `{ id, object:'event', type, created, livemode?, data:{ object } }`, a w `data.object` zostają **wyłącznie** pola czytane przez handlery: `id`, `object`, `mode`, `status`, `currency`, `billing_reason`, `cancel_at_period_end`, `current_period_end`, `amount`, `amount_paid`, `amount_received`, `amount_due`, `total_excluding_tax`, `subscription`/`invoice`/`charge` (rozwinięty obiekt → samo `id`), `metadata` (tylko klucze `gh_*`, teksty ≤ 200 znaków), `subscription_details.metadata`, `parent.subscription_details.metadata`, `lines.data[0].period.end`, `last_payment_error.code`. Reszta jest odrzucana (whitelista, nie blacklista). Nowe pole potrzebne handlerowi trzeba dopisać w tym pliku, inaczej nie trafi do bazy. Zdarzenia zapisane przed tą zmianą nadal mają pełny payload (patrz ryzyka w `CONTRACT-DIFF.md`, §6.7).
+
 ## Gwarancje
 
 | Wymaganie | Jak | Test |
