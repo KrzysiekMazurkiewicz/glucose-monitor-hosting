@@ -1,0 +1,41 @@
+import { z } from 'zod';
+import { instanceSettingsSchema } from '../services/ns-settings.js';
+
+export const email = z.string().trim().toLowerCase().email().max(254);
+export const password = z.string().min(10).max(200);
+export const locale = z.enum(['en', 'pl', 'de']).default('en');
+const tz = z.string().max(64).default('UTC').refine((v) => {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: v });
+    return true;
+  } catch {
+    return false;
+  }
+}, 'invalid IANA timezone');
+
+export const signupBody = z.object({
+  email, password: password.optional(), locale, timezone: tz,
+  consents: z.object({ terms: z.literal(true), privacy: z.literal(true), healthData: z.literal(true), termsVersion: z.string().max(32).default('beta-1') }),
+}).strict();
+
+export const loginBody = z.object({ email, password: z.string().min(1).max(200) }).strict();
+export const adminLoginBody = z.object({ email, password: z.string().min(1).max(200), totp: z.string().regex(/^\d{6}$/) }).strict();
+export const magicLinkBody = z.object({ email }).strict();
+export const magicVerifyBody = z.object({ token: z.string().min(1).max(200) }).strict(); // krótki/uszkodzony token => 401 invalid_token (nie 422)
+
+export const checkoutBody = z.object({
+  planId: z.string().min(1).max(64),
+  subdomain: z.string().min(1).max(63),
+  apiSecret: z.string().min(12).max(64).regex(/^[\x21-\x7e]+$/, 'printable ASCII without spaces'),
+  settings: z.object({ units: z.enum(['mg/dl', 'mmol']).default('mg/dl'), timezone: tz.optional(), language: z.enum(['en', 'pl', 'de']).optional() }).strict().default({ units: 'mg/dl' }),
+  // 'paypal' jest akceptowane przez schemat zawsze, a odrzucane w serwisie kodem 422 `method_not_available`, gdy PAYPAL_ENABLED=false
+  method: z.enum(['card', 'blik', 'paypal']).default('card'),
+  instanceSettings: instanceSettingsSchema.optional(),
+}).strict(); // semantyka instanceSettings (zakresy per jednostka, kolejności) => assertValidInstanceSettings w serwisie: 422 invalid_instance_settings
+
+export const renewBody = z.object({ method: z.enum(['card', 'blik', 'paypal']).default('blik') }).strict();
+export const waitlistBody = z.object({ email, planId: z.string().max(64).optional(), locale, consent: z.literal(true) }).strict();
+export const deleteMeBody = z.object({ confirm: z.literal('DELETE') }).strict();
+export const subdomainParam = z.object({ name: z.string().min(1).max(100) });
+export const pageQuery = z.object({ limit: z.coerce.number().int().min(1).max(200).default(50), offset: z.coerce.number().int().min(0).default(0), status: z.string().max(40).optional() });
+export const resolveBody = z.object({ resolution: z.enum(['approve', 'reject']), reason: z.string().min(3).max(500) }).strict();

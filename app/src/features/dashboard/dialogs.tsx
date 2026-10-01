@@ -1,0 +1,392 @@
+import { Loader2, RefreshCw } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
+import type { BillingPeriod, Currency, PaymentMethodType, PlanDto, PlanTier, ProblemDetails, SubscriptionDto } from '@/api/types';
+import { useApi } from '@/api/context';
+import { toProblem } from '@/api/problem';
+import { Field } from '@/components/Field';
+import { ProblemAlert } from '@/components/ProblemAlert';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogClose, DialogContent } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { Segmented } from '@/features/pricing/PricingSection';
+import { CurrencyMethodAlert } from '@/features/payments/CurrencyMethodAlert';
+import { blikModeOf, currenciesFor, effectivePeriod, findPlan, methodsBlockedFor, methodsFor, tierOf, usePaymentCapabilities, usePlans } from '@/features/plans/usePlans';
+import { redirect } from '@/lib/redirect';
+import { useIdempotencyKey } from '@/lib/idempotency';
+import { formatMoney } from '@/lib/format';
+import { methodLabel, planLabel, tl } from '@/lib/i18nHelpers';
+import { generateSecret } from '@/lib/validation';
+import { cn } from '@/lib/utils';
+import { useLive } from '@/components/Live';
+
+/** Generic confirm dialog: Radix handles focus trap, Escape and focus return. */
+export function ConfirmDialog({
+  open,
+  onOpenChange,
+  title,
+  body,
+  confirmLabel,
+  danger,
+  busy,
+  error,
+  onConfirm,
+  testId,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  title: string;
+  body: ReactNode;
+  confirmLabel: string;
+  danger?: boolean;
+  busy?: boolean;
+  error?: ProblemDetails | null;
+  onConfirm: () => void;
+  testId?: string;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent title={title} data-testid={testId}>
+        <div>{body}</div>
+        {error ? <ProblemAlert problem={error} className="!mb-0" /> : null}
+        <div className="flex flex-wrap justify-end gap-3">
+          <DialogClose asChild>
+            <Button variant="secondary">{t('cancel')}</Button>
+          </DialogClose>
+          <Button variant={danger ? 'danger' : 'primary'} onClick={onConfirm} disabled={busy} data-testid="dlg-confirm">
+            {busy ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> : null}
+            {confirmLabel}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function SecretDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
+  const { t } = useTranslation();
+  const api = useApi();
+  const { toast } = useLive();
+  const key = useIdempotencyKey();
+  const [secret, setSecret] = useState(() => generateSecret());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ProblemDetails | null>(null);
+  const short = secret.length < 12;
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent title={t('act_secret')}>
+        {error ? <ProblemAlert problem={error} className="!mb-0" /> : null}
+        <Field label={t('secret_label_new')} hint={t('secret_warn')} error={short ? t('e_secret') : undefined} id="ns-sec">
+          {(p) => (
+            <div className="flex items-stretch gap-2">
+              <Input {...p} className="font-mono" autoComplete="off" spellCheck={false} value={secret} onChange={(e) => setSecret(e.target.value)} />
+              <Button variant="secondary" size="sm" aria-label={t('generate')} onClick={() => setSecret(generateSecret())}>
+                <RefreshCw aria-hidden="true" className="h-4 w-4" />
+              </Button>
+            </div>
+          )}
+        </Field>
+        <div className="flex flex-wrap justify-end gap-3">
+          <DialogClose asChild><Button variant="secondary">{t('cancel')}</Button></DialogClose>
+          <Button
+            disabled={busy || short}
+            onClick={async () => {
+              setBusy(true);
+              setError(null);
+              try {
+                await api.changeApiSecret(secret, key.keyFor(secret));
+                key.settle();
+                onOpenChange(false);
+                toast(t('secret_changed'));
+              } catch (e) {
+                setError(toProblem(e));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {t('secret_save')}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function DeleteDialog({ open, onOpenChange, onDeleted }: { open: boolean; onOpenChange: (o: boolean) => void; onDeleted: () => void }) {
+  const { t } = useTranslation();
+  const api = useApi();
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ProblemDetails | null>(null);
+  const word = t('del_word');
+  const ok = text.trim().toUpperCase() === word;
+  return (
+    <Dialog open={open} onOpenChange={(o) => { onOpenChange(o); if (!o) setText(''); }}>
+      <DialogContent title={t('act_delete')}>
+        <p className="m-0">{t('del_p')}</p>
+        {error ? <ProblemAlert problem={error} className="!mb-0" /> : null}
+        <Field label={t('del_type', { w: word })} id="del-c">
+          {(p) => <Input {...p} autoComplete="off" value={text} onChange={(e) => setText(e.target.value)} />}
+        </Field>
+        <div className="flex flex-wrap justify-end gap-3">
+          <DialogClose asChild><Button variant="secondary">{t('cancel')}</Button></DialogClose>
+          <Button
+            variant="danger"
+            disabled={!ok || busy}
+            onClick={async () => {
+              setBusy(true);
+              setError(null);
+              try {
+                // the adapter sends the language-independent {confirm:'DELETE'} body; the deletion is scheduled (202), not immediate
+                await api.deleteAccount();
+                onOpenChange(false);
+                onDeleted();
+              } catch (e) {
+                setError(toProblem(e));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {t('del_confirm_btn')}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Change plan (mock only – "brak w backendzie", see CONTRACT.md). Upgrades immediately, downgrades at renewal. */
+export function ChangePlanDialog({
+  open,
+  onOpenChange,
+  sub,
+  onChanged,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  sub: SubscriptionDto;
+  onChanged: (s: SubscriptionDto) => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const api = useApi();
+  const { toast } = useLive();
+  const key = useIdempotencyKey();
+  const plans = usePlans();
+  const currency: Currency = sub.plan.currency === 'PLN' ? 'PLN' : 'EUR';
+  const [period, setPeriod] = useState<BillingPeriod>(sub.plan.interval === 'year' ? 'year' : 'month');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ProblemDetails | null>(null);
+  const eff = effectivePeriod(plans.data, currency, period);
+  const target = findPlan(plans.data, 'standard', eff, currency);
+  const yearOk = !plans.data || !!findPlan(plans.data, 'standard', 'year', currency);
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent title={t('change_plan')} description={t('change_note')}>
+        {error ? <ProblemAlert problem={error} className="!mb-0" /> : null}
+        <Segmented<BillingPeriod>
+          label={t('change_plan_bill')}
+          value={eff}
+          onChange={setPeriod}
+          options={[{ value: 'month', label: t('monthly') }, { value: 'year', label: t('yearly'), disabled: !yearOk }]}
+        />
+        {target ? <PlanOption p={target} currency={currency} current={sub.plan.id === target.id} lang={i18n.language} /> : null}
+        <div className="flex flex-wrap justify-end gap-3">
+          <DialogClose asChild><Button variant="secondary">{t('cancel')}</Button></DialogClose>
+          <Button
+            disabled={busy || !target || sub.plan.id === target.id}
+            onClick={async () => {
+              if (!target) return;
+              setBusy(true);
+              setError(null);
+              try {
+                const r = await api.changePlan({ planId: target.id }, key.keyFor(target.id));
+                key.settle();
+                onChanged(r.subscription);
+                onOpenChange(false);
+                toast(t('plan_changed', { plan: planLabel(t, tierOf(target)) }));
+              } catch (e) {
+                setError(toProblem(e));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {t('change_plan_go')}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function PlanOption({ p, currency, current, lang }: { p: PlanDto; currency: Currency; current: boolean; lang: string }) {
+  const { t } = useTranslation();
+  const tier: PlanTier = tierOf(p);
+  return (
+    <div className="flex min-h-[56px] items-start gap-3 rounded-xl border-2 border-primary bg-primary-soft px-4 py-3.5">
+      <span className="min-w-0 flex-1">
+        <b className="block">{planLabel(t, tier)}{current ? <span className="ml-2 text-[0.85rem] font-semibold text-muted">({t('change_plan_current')})</span> : null}</b>
+        <span className="block text-[0.9rem] text-muted">{tl(t, `p_${tier}_d`)}</span>
+      </span>
+      <b>{formatMoney(p.priceMinor, currency, lang)}</b>
+    </div>
+  );
+}
+
+/**
+ * Pay / resume / upgrade. The app never handles card or BLIK data: every path ends in ONE redirect to Stripe Checkout.
+ * - `pay` (past_due) and `resume` (suspended for non-payment): POST /v1/me/renew (Idempotency-Key) for manual_renewal
+ *   subscriptions; recurring ones use the mock-only `updatePaymentMethod` (backend has no endpoint – CONTRACT.md).
+ * - `upgrade` (trial → paid): mock-only `changePlan`.
+ * 409 `suspended_by_admin` is shown as a neutral, translated message.
+ */
+export function PayDialog({
+  open,
+  onOpenChange,
+  sub,
+  mode,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  sub: SubscriptionDto;
+  mode: 'pay' | 'resume' | 'upgrade';
+}) {
+  const { t, i18n } = useTranslation();
+  const lang = i18n.language;
+  const api = useApi();
+  const caps = usePaymentCapabilities();
+  const plans = usePlans();
+  const key = useIdempotencyKey();
+  const currency: Currency = sub.plan.currency === 'PLN' ? 'PLN' : 'EUR';
+  const [method, setMethod] = useState<PaymentMethodType>(sub.paymentMethod === 'blik' ? 'blik' : 'card');
+  const [period, setPeriod] = useState<BillingPeriod>('month');
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<ProblemDetails | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const eff = effectivePeriod(plans.data, currency, period);
+  const yearOk = !plans.data || !!findPlan(plans.data, 'standard', 'year', currency);
+  const upgradePlan = findPlan(plans.data, 'standard', eff, currency);
+  const amount = mode === 'upgrade' ? (upgradePlan?.priceMinor ?? 0) : sub.plan.priceMinor;
+  const manual = sub.billingMode === 'manual_renewal';
+  const choose = mode === 'upgrade' || manual;
+  const available = methodsFor(caps.data, currency);
+  const blocked = choose ? methodsBlockedFor(caps.data, currency) : [];
+  const m: PaymentMethodType = available.includes(method) ? method : 'card';
+  const blikMode = blikModeOf(caps.data);
+  const reminderDays = (caps.data?.reminderDays ?? [7, 3, 1]).join(', ');
+
+  async function go() {
+    setBusy(true);
+    setProblem(null);
+    setNotice(null);
+    try {
+      const fp = `${mode}|${m}|${upgradePlan?.id ?? ''}`;
+      const k = key.keyFor(fp);
+      let url: string | null;
+      if (mode === 'upgrade') {
+        if (!upgradePlan) return;
+        url = (await api.changePlan({ planId: upgradePlan.id, method: m }, k)).payment?.checkoutUrl ?? null;
+      } else if (manual) {
+        url = (await api.renew({ method: m }, k)).payment.checkoutUrl;
+      } else {
+        url = (await api.updatePaymentMethod(k)).payment.checkoutUrl;
+      }
+      key.settle();
+      if (url) {
+        redirect.to(url);
+        return; // the browser leaves – keep the button busy
+      }
+    } catch (e) {
+      const p = toProblem(e);
+      if (p.code !== 'network_error' && p.code !== 'server_error') key.settle();
+      if (p.code === 'currency_not_supported_for_method') caps.reload(); // stale capabilities: the alert offers the card
+      if (p.code === 'method_not_available') {
+        // e.g. PayPal was switched off meanwhile: reload the list, fall back to the card
+        caps.reload();
+        setMethod('card');
+      }
+      setProblem(p);
+    }
+    setBusy(false);
+  }
+
+  const title = mode === 'resume' ? t('pay_and_resume') : mode === 'upgrade' ? t('paydlg_upgrade') : t('dun_pay');
+  return (
+    <Dialog open={open} onOpenChange={(o) => { if (!busy) onOpenChange(o); }}>
+      <DialogContent title={title} description={mode === 'resume' ? t('paydlg_p') : t('paydlg_p_plain')} data-testid="pay-dialog">
+        {problem?.code === 'currency_not_supported_for_method' ? (
+          <CurrencyMethodAlert
+            problem={problem}
+            caps={caps.data}
+            fallbackMethod={m}
+            fallbackCurrency={currency}
+            context="renew"
+            onSwitchToCard={() => {
+              setMethod('card');
+              setProblem(null);
+              setNotice(t('cur_err_switched', { method: methodLabel(t, problem.method === 'paypal' ? 'paypal' : 'blik'), currency: problem.currency ?? currency }));
+              window.setTimeout(() => document.getElementById('dpm-card')?.focus(), 0);
+            }}
+          />
+        ) : problem ? (
+          <ProblemAlert problem={problem} onRetry={() => void go()} className="!mb-0" />
+        ) : null}
+        {notice ? <p className="m-0 rounded-lg border-2 border-info bg-info-bg p-3 text-[0.92rem]" role="status" data-testid="currency-switched">{notice}</p> : null}
+        {mode === 'upgrade' ? (
+          <div className="grid gap-3">
+            <Segmented<BillingPeriod>
+              label={t('change_plan_bill')}
+              value={eff}
+              onChange={setPeriod}
+              options={[{ value: 'month', label: t('monthly') }, { value: 'year', label: t('yearly'), disabled: !yearOk }]}
+            />
+            {upgradePlan ? <PlanOption p={upgradePlan} currency={currency} current={false} lang={lang} /> : null}
+          </div>
+        ) : null}
+        {choose ? (
+          <fieldset className="m-0 min-w-0 border-0 p-0">
+            <legend className="mb-1.5 font-bold">{t('pay_method')}</legend>
+            <RadioGroup value={m} onValueChange={(v) => setMethod(v as PaymentMethodType)} aria-label={t('pay_method')} disabled={busy} data-testid="dlg-methods">
+              {available.map((v) => (
+                <label
+                  key={v}
+                  htmlFor={`dpm-${v}`}
+                  className={cn(
+                    'flex min-h-[52px] cursor-pointer items-center gap-3 rounded-xl border-2 border-border bg-surface px-4 py-2.5 has-[:focus-visible]:outline has-[:focus-visible]:outline-[3px] has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-primary',
+                    m === v && 'border-primary bg-primary-soft',
+                  )}
+                >
+                  <RadioGroupItem id={`dpm-${v}`} value={v} disabled={busy} />
+                  <b>{methodLabel(t, v)}</b>
+                </label>
+              ))}
+            </RadioGroup>
+          </fieldset>
+        ) : null}
+        {blocked.map((b) => (
+          <p key={b} className="m-0 text-[0.92rem] text-muted" data-testid={`method-blocked-${b}`}>
+            {t('pay_method_unavailable_currency', { method: methodLabel(t, b), currency, allowed: (currenciesFor(caps.data, b) ?? []).join(', ') || '—' })}
+          </p>
+        ))}
+        {choose && m === 'blik' ? (
+          <p className="m-0 text-[0.92rem] text-muted" data-testid={`blik-mode-${blikMode}`}>
+            {blikMode === 'recurring' ? t('blik_mode_recurring') : t('blik_mode_manual', { days: reminderDays })}
+          </p>
+        ) : null}
+        <p className="m-0 text-[0.92rem] text-muted">{t('pay_redirect_note')}</p>
+        <div className="flex flex-wrap justify-end gap-3">
+          <DialogClose asChild><Button variant="secondary" disabled={busy}>{t('cancel')}</Button></DialogClose>
+          <Button disabled={busy || (mode === 'upgrade' && !upgradePlan)} onClick={() => void go()} data-testid="pay-dialog-go">
+            {busy ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> : null}
+            {t('go_to_payment', { p: formatMoney(amount, currency, lang) })}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}

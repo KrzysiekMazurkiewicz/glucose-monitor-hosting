@@ -1,0 +1,364 @@
+import { randomUUID } from 'node:crypto';
+import type { Ctx } from '../ctx.js';
+import { withTx, type Tx } from '../db.js';
+import { suspensionReasonOf, toClientStatus } from '../domain/client-status.js';
+import { computeMaxInstances } from '../domain/capacity.js';
+import { addInterval } from '../domain/time.js';
+import { validateSubdomain } from '../domain/subdomain.js';
+import type { BillingMode, PaymentMethod } from '../ports.js';
+import { capacitySnapshot } from '../orchestrator/capacity.js';
+import { audit } from './audit.js';
+import { ProblemError, problemType } from './errors.js';
+import { applyEvent, getPlan, lockSub, type SubRow } from './subscriptions.js';
+import { instanceUrl } from './instance-spec.js';
+import { checkoutReturnUrl } from './urls.js';
+import { assertValidInstanceSettings, disabledAlarmKeys, disablesLowAlarm, type InstanceSettings } from './ns-settings.js';
+
+export interface CheckoutInput {
+  planId: string;
+  subdomain: string;
+  apiSecret: string;
+  settings: { units?: 'mg/dl' | 'mmol'; timezone?: string; language?: string };
+  method: PaymentMethod;
+  /** Whitelista ustawień Nightscout (zwalidowana w API). Nadrzędna wobec `settings.units`. */
+  instanceSettings?: InstanceSettings;
+  idempotencyKey?: string;
+}
+
+/** 409: konto zawieszone ręcznie przez admina – płatność go nie odblokuje (eksport danych i support pozostają dostępne). */
+export const suspendedByAdminProblem = () =>
+  new ProblemError(409, 'suspended_by_admin', 'This account was suspended by an administrator; a payment will not restore it. Contact support.', { suspensionReason: 'admin', type: problemType('suspended-by-admin') });
+
+/** Tryb rozliczania wynika z metody: karta = recurring; BLIK = recurring tylko gdy włączony (PLN, preview), inaczej manual_renewal. */
+export function billingModeFor(ctx: Ctx, method: PaymentMethod, currency: string, priceMinor: number): BillingMode {
+  if (priceMinor === 0) return 'manual_renewal'; // trial/free: brak subskrypcji u dostawcy
+  if (method === 'card') return 'recurring';
+  if (method === 'paypal') return 'manual_renewal'; // PayPal (gdy włączony): tylko płatność jednorazowa + przypomnienia
+  return ctx.config.blikRecurringEnabled && currency === 'PLN' ? 'recurring' : 'manual_renewal';
+}
+
+export interface PaymentInfo {
+  method: PaymentMethod | 'none';
+  provider: string | null;
+  billingMode: BillingMode;
+  /** Tylko dla BLIK: recurring | manual_renewal (jednorazowy z przypomnieniem). Dla innych metod: null. */
+  blikMode: BillingMode | null;
+  amountMinor: number;
+  currency: string;
+  checkoutUrl: string | null;
+}
+
+/**
+ * Wyłączony alarm niskiego cukru to wybór klienta (nie blokujemy), ale zostawiamy ślad: `instance_settings.alarms_disabled`, meta = TYLKO nazwy kluczy alarmowych ustawionych na false.
+ * Idempotentne per instancja i zestaw kluczy (ponowny checkout z tymi samymi ustawieniami nie dubluje wpisu; Idempotency-Key i tak odtwarza wynik bez ponownego zapisu).
+ */
+async function auditAlarmsDisabled(tx: Tx, now: Date, accountId: string, instanceId: string, s: InstanceSettings | undefined): Promise<void> {
+  if (!disablesLowAlarm(s)) return;
+  const meta = JSON.stringify({ keys: disabledAlarmKeys(s) });
+  await tx.query(
+    `INSERT INTO audit_log(at, actor_type, actor_id, action, entity_type, entity_id, meta)
+     SELECT $1, 'customer', $2, 'instance_settings.alarms_disabled', 'instance', $3, $4::jsonb
+      WHERE NOT EXISTS (SELECT 1 FROM audit_log WHERE action='instance_settings.alarms_disabled' AND entity_type='instance' AND entity_id=$3 AND meta=$4::jsonb)`,
+    [now, accountId, instanceId, meta],
+  );
+}
+
+/** 422 `method_not_available`: metoda znana, ale wyłączona konfiguracją (dziś tylko PayPal przy PAYPAL_ENABLED=false). */
+export function assertMethodAvailable(ctx: Ctx, method: PaymentMethod): void {
+  if (!availableMethods(ctx).includes(method)) throw new ProblemError(422, 'method_not_available', `Payment method ${method} is not available`, { method });
+}
+export const availableMethods = (ctx: Ctx): PaymentMethod[] => (ctx.config.paypalEnabled ? ['card', 'blik', 'paypal'] : ['card', 'blik']);
+
+/** Jedyne ograniczenie walutowe wbudowane w backend: BLIK działa wyłącznie w PLN. Pozostałe metody przyjmują każdą walutę aktywnego planu. */
+export const METHOD_CURRENCY_RESTRICTIONS: Partial<Record<PaymentMethod, readonly string[]>> = { blik: ['PLN'] };
+
+/** 422 `currency_not_supported_for_method`: metoda jest dostępna, ale nie dla waluty wybranego planu (BLIK tylko PLN). Metoda `none`/plan za 0 nie przechodzi tędy. */
+export function assertCurrencySupported(method: PaymentMethod, currency: string): void {
+  const allowed = METHOD_CURRENCY_RESTRICTIONS[method];
+  if (allowed && !allowed.includes(currency))
+    throw new ProblemError(422, 'currency_not_supported_for_method', `Payment method ${method} does not support ${currency} (allowed: ${allowed.join(', ')})`, { method, currency, allowedCurrencies: [...allowed] });
+}
+
+/** Publiczne możliwości płatności. `currencies`: dla każdej dostępnej metody waluty, w których backend ją przyjmie (waluty aktywnych planów, BLIK zawężony do PLN). Ceny/plany są w GET /v1/plans. */
+export async function billingCapabilities(ctx: Ctx) {
+  const planCurrencies = (await ctx.db.query('SELECT DISTINCT currency FROM plans WHERE active ORDER BY currency')).rows.map((r) => r.currency as string);
+  const currencies: Record<string, string[]> = {};
+  for (const m of availableMethods(ctx)) {
+    const allowed = METHOD_CURRENCY_RESTRICTIONS[m];
+    currencies[m] = allowed ? planCurrencies.filter((c) => allowed.includes(c)) : [...planCurrencies];
+  }
+  return {
+    methods: availableMethods(ctx),
+    currencies,
+    blikMode: (ctx.config.blikRecurringEnabled ? 'recurring' : 'manual_renewal') as BillingMode,
+    reminderDays: [...ctx.config.reminderDays],
+  };
+}
+
+export async function publicPlans(ctx: Ctx) {
+  const r = await ctx.db.query('SELECT * FROM plans WHERE active ORDER BY sort_order, id');
+  return r.rows.map((p) => ({
+    id: p.id, name: p.name, priceMinor: p.price_minor, currency: p.currency, interval: p.interval, intervalCount: p.interval_count, maxInstances: p.max_instances,
+  }));
+}
+
+export async function subdomainAvailability(ctx: Ctx, raw: string) {
+  const v = validateSubdomain(raw);
+  if (!v.ok) return { name: raw.toLowerCase(), available: false as const, reason: v.reason };
+  const r = await ctx.db.query('SELECT 1 FROM instances WHERE subdomain=$1', [v.name]);
+  return r.rowCount ? { name: v.name, available: false as const, reason: 'taken' as const } : { name: v.name, available: true as const };
+}
+
+export async function publicStatus(ctx: Ctx) {
+  const cap = await capacitySnapshot(ctx);
+  const h = (await ctx.db.query(`SELECT count(*) FILTER (WHERE health_ok) AS online, count(*) FILTER (WHERE health_ok = false) AS offline FROM instances WHERE status='running'`)).rows[0];
+  return {
+    status: 'operational' as const,
+    beta: true,
+    capacity: { total: cap.total, taken: cap.used, free: cap.free },
+    instances: { online: Number(h.online), offline: Number(h.offline) },
+  };
+}
+
+export async function joinWaitlist(ctx: Ctx, i: { email: string; planId?: string; locale: string }) {
+  const now = ctx.clock.now();
+  await ctx.db.query(
+    `INSERT INTO waitlist(email, plan_id, locale, source, consent_at, created_at) VALUES ($1,$2,$3,'web',$4,$4) ON CONFLICT (lower(email)) DO NOTHING`,
+    [i.email, i.planId ?? null, i.locale, now],
+  );
+  const r = (await ctx.db.query(
+    `SELECT (SELECT count(*) FROM waitlist w2 WHERE w2.id <= w.id AND w2.invited_at IS NULL)::int AS position FROM waitlist w WHERE lower(email)=lower($1)`,
+    [i.email],
+  )).rows[0];
+  return { position: r.position as number }; // zawsze 200/202, bez ujawniania czy email już był (pozycja dotyczy tylko podanego emaila)
+}
+
+// ------------------------------------------------------------------------------------------------ checkout
+export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput) {
+  assertMethodAvailable(ctx, input.method);
+  // jednostki progów: instanceSettings.units ?? settings.units ?? mg/dl; błąd semantyczny => 422 invalid_instance_settings (przed jakimkolwiek zapisem)
+  assertValidInstanceSettings(input.instanceSettings, input.instanceSettings?.units ?? input.settings.units ?? 'mg/dl');
+  // instanceSettings.units (jeśli podane) nadpisuje settings.units – jedno źródło prawdy o jednostkach
+  const settings: Record<string, unknown> = { ...input.settings, ...(input.instanceSettings?.units ? { units: input.instanceSettings.units } : {}), ...(input.instanceSettings ? { instanceSettings: input.instanceSettings } : {}) };
+  const existing = (await ctx.db.query(`SELECT status, suspended_by_admin FROM subscriptions WHERE account_id=$1 AND status <> 'deleted'`, [accountId])).rows[0];
+  if (existing && suspensionReasonOf(existing) === 'admin') throw suspendedByAdminProblem(); // przed walidacją planu: płatność niczego nie odblokuje
+  const plan = await getPlan(ctx.db, input.planId);
+  if (!plan || !plan.active) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
+  if (plan.price_minor > 0) assertCurrencySupported(input.method, plan.currency); // plan za 0 (trial) nie wymaga płatności – metoda bez znaczenia
+  const sd = validateSubdomain(input.subdomain);
+  if (!sd.ok) throw new ProblemError(422, 'subdomain_invalid', `Subdomain is not allowed: ${sd.reason}`, { reason: sd.reason });
+  const cap = await capacitySnapshot(ctx);
+  const mode = billingModeFor(ctx, input.method, plan.currency, plan.price_minor);
+  const now = ctx.clock.now();
+
+  const acc = (await ctx.db.query('SELECT id, email, provider_customer_id FROM accounts WHERE id=$1', [accountId])).rows[0];
+
+  // 1) wiersze pending (subskrypcja + instancja) – pod FOR UPDATE na koncie (serializacja równoległych checkoutów tego samego konta)
+  const { sub, instanceId } = await withTx(ctx.db, async (tx) => {
+    await tx.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
+    const live = (await tx.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' FOR UPDATE`, [accountId])).rows[0] as SubRow | undefined;
+    if (live && suspensionReasonOf(live) === 'admin') throw suspendedByAdminProblem();
+    if (live && live.status !== 'pending_payment') throw new ProblemError(409, 'subscription_exists', 'Account already has a subscription');
+    if (!live && cap.free <= 0) throw new ProblemError(409, 'capacity_full', 'No free slots – join the waitlist', { waitlist: '/v1/waitlist' });
+    try {
+      if (live) {
+        const inst = (await tx.query('SELECT id FROM instances WHERE subscription_id=$1', [live.id])).rows[0];
+        await tx.query(
+          `UPDATE subscriptions SET plan_id=$2, billing_mode=$3, payment_method=$4, updated_at=$5 WHERE id=$1`,
+          [live.id, plan.id, mode, plan.price_minor === 0 ? 'none' : input.method, now],
+        );
+        await tx.query(`UPDATE instances SET subdomain=$2, api_secret_enc=$3, settings=$4, updated_at=$5 WHERE id=$1`, [
+          inst.id, sd.name, ctx.secretBox.encrypt(input.apiSecret, `instances.api_secret:${inst.id}`), JSON.stringify(settings), now,
+        ]);
+        await auditAlarmsDisabled(tx, now, accountId, inst.id as string, input.instanceSettings);
+        return { sub: { ...live, billing_mode: mode } as SubRow, instanceId: inst.id as string };
+      }
+      const s = (await tx.query(
+        `INSERT INTO subscriptions(account_id, plan_id, status, provider, billing_mode, payment_method, created_at, updated_at)
+         VALUES ($1,$2,'pending_payment',$3,$4,$5,$6,$6) RETURNING *`,
+        [accountId, plan.id, ctx.payments.name, mode, plan.price_minor === 0 ? 'none' : input.method, now],
+      )).rows[0] as SubRow;
+      const iid = randomUUID();
+      await tx.query(
+        `INSERT INTO instances(id, account_id, subscription_id, subdomain, status, api_secret_enc, settings, mem_limit_mb, host_id, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,'requested',$5,$6,$7,$8,$9,$9)`,
+        [iid, accountId, s.id, sd.name, ctx.secretBox.encrypt(input.apiSecret, `instances.api_secret:${iid}`), JSON.stringify(settings), ctx.config.capacity.instanceMemLimitMb, ctx.config.hostId, now],
+      );
+      await audit(tx, now, { actorType: 'customer', actorId: accountId, action: 'checkout.created', entityType: 'subscription', entityId: s.id, meta: { planId: plan.id, method: input.method, billingMode: mode } });
+      await auditAlarmsDisabled(tx, now, accountId, iid, input.instanceSettings);
+      return { sub: s, instanceId: iid };
+    } catch (e: any) {
+      if (e.code === '23505' && String(e.constraint).includes('subdomain')) throw new ProblemError(409, 'subdomain_taken', 'Subdomain is already taken');
+      throw e;
+    }
+  });
+
+  const base = { blikMode: input.method === 'blik' ? mode : null };
+  // 2a) cena 0 => bez dostawcy: aktywacja okresu próbnego od razu
+  if (plan.price_minor === 0) {
+    const end = addInterval(now, plan.interval, plan.interval_count);
+    await withTx(ctx.db, async (tx, after) => {
+      const locked = (await lockSub(tx, sub.id))!;
+      await tx.query(
+        `INSERT INTO payments(account_id, subscription_id, provider, provider_payment_id, kind, method, amount_minor, currency, status, period_start, period_end, created_at)
+         VALUES ($1,$2,'internal',$3,'initial','none',0,$4,'succeeded',$5,$6,$5) ON CONFLICT DO NOTHING`,
+        [accountId, sub.id, `free:${sub.id}`, plan.currency, now, end],
+      );
+      await applyEvent(ctx, tx, after, locked, 'PAYMENT_SUCCEEDED', {
+        set: { current_period_end: end, next_billing_at: end, anchor_day: now.getUTCDate() }, actor: { type: 'customer', id: accountId }, reason: 'free_plan',
+      });
+    });
+    const payment: PaymentInfo = { method: 'none', provider: null, billingMode: mode, blikMode: null, amountMinor: 0, currency: plan.currency, checkoutUrl: null };
+    return { status: 202, body: { subscriptionId: sub.id, instanceId, status: 'pending', payment, instanceUrl: instanceUrl(ctx.config, sd.name) } };
+  }
+
+  // 2b) płatna: sesja u dostawcy
+  const { customerId } = await ctx.payments.ensureCustomer({ accountId, email: acc.email, existingCustomerId: acc.provider_customer_id });
+  if (customerId !== acc.provider_customer_id) await ctx.db.query('UPDATE accounts SET provider_customer_id=$2 WHERE id=$1', [accountId, customerId]);
+  const session = await ctx.payments.createCheckout({
+    subscriptionId: sub.id, accountId, customerId, billingMode: mode, method: input.method, kind: 'initial',
+    plan: { id: plan.id, priceMinor: plan.price_minor, currency: plan.currency, interval: plan.interval, intervalCount: plan.interval_count, providerPriceId: plan.stripe_price_id },
+    successUrl: checkoutReturnUrl(ctx.config.checkoutSuccessUrlTemplate, 'order'), cancelUrl: checkoutReturnUrl(ctx.config.checkoutCancelUrlTemplate, 'order'),
+    idempotencyKey: `co:${sub.id}:${input.method}:${input.idempotencyKey ?? randomUUID()}`,
+  });
+  await ctx.db.query('UPDATE subscriptions SET checkout_session_id=$2 WHERE id=$1', [sub.id, session.sessionId]);
+  const payment: PaymentInfo = {
+    method: input.method, provider: ctx.payments.name, billingMode: mode, blikMode: base.blikMode,
+    amountMinor: plan.price_minor, currency: plan.currency, checkoutUrl: session.url,
+  };
+  return { status: 201, body: { subscriptionId: sub.id, instanceId, status: 'pending', payment, instanceUrl: instanceUrl(ctx.config, sd.name) } };
+}
+
+/** Ręczne odnowienie (manual_renewal, np. BLIK) – tworzy jednorazową płatność; okres przedłuży webhook payment_intent.succeeded. */
+export async function renew(ctx: Ctx, accountId: string, method: PaymentMethod, idemKey?: string) {
+  assertMethodAvailable(ctx, method);
+  const sub = (await ctx.db.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted'`, [accountId])).rows[0] as SubRow | undefined;
+  if (!sub) throw new ProblemError(404, 'subscription_not_found', 'No subscription');
+  if (suspensionReasonOf(sub) === 'admin') throw suspendedByAdminProblem();
+  if (sub.billing_mode !== 'manual_renewal') throw new ProblemError(409, 'not_manual_renewal', 'This subscription renews automatically');
+  if (!['active', 'past_due', 'suspended'].includes(sub.status) && !(sub.status === 'scheduled_deletion' && sub.deletion_reason === 'retention'))
+    throw new ProblemError(409, 'renewal_not_allowed', 'Renewal is not possible in the current state');
+  const plan = (await getPlan(ctx.db, sub.plan_id))!;
+  if (plan.price_minor === 0) throw new ProblemError(409, 'free_plan', 'Free plan cannot be renewed with a payment – choose a paid plan');
+  assertCurrencySupported(method, plan.currency);
+  const acc = (await ctx.db.query('SELECT email, provider_customer_id FROM accounts WHERE id=$1', [accountId])).rows[0];
+  const { customerId } = await ctx.payments.ensureCustomer({ accountId, email: acc.email, existingCustomerId: acc.provider_customer_id });
+  const session = await ctx.payments.createCheckout({
+    subscriptionId: sub.id, accountId, customerId, billingMode: 'manual_renewal', method, kind: 'renewal',
+    plan: { id: plan.id, priceMinor: plan.price_minor, currency: plan.currency, interval: plan.interval, intervalCount: plan.interval_count, providerPriceId: null },
+    successUrl: checkoutReturnUrl(ctx.config.checkoutSuccessUrlTemplate, 'renewal'), cancelUrl: checkoutReturnUrl(ctx.config.checkoutCancelUrlTemplate, 'renewal'),
+    idempotencyKey: `renew:${sub.id}:${idemKey ?? randomUUID()}`,
+  });
+  const payment: PaymentInfo = {
+    method, provider: ctx.payments.name, billingMode: 'manual_renewal', blikMode: method === 'blik' ? 'manual_renewal' : null,
+    amountMinor: plan.price_minor, currency: plan.currency, checkoutUrl: session.url,
+  };
+  return { status: 201, body: { subscriptionId: sub.id, payment } };
+}
+
+// ------------------------------------------------------------------------------------------------ odczyt (WSZYSTKO zawężone do account_id)
+export async function getMe(ctx: Ctx, accountId: string) {
+  const a = (await ctx.db.query('SELECT id, email, locale, timezone, role, created_at FROM accounts WHERE id=$1', [accountId])).rows[0];
+  const sub = await getSubscriptionView(ctx, accountId);
+  const inst = await getInstanceView(ctx, accountId);
+  return { id: a.id, email: a.email, role: a.role as 'customer' | 'admin', locale: a.locale, timezone: a.timezone, createdAt: a.created_at, status: sub?.status ?? null, subscription: sub, instance: inst };
+}
+
+export async function getInstanceView(ctx: Ctx, accountId: string) {
+  const i = (await ctx.db.query(`SELECT * FROM instances WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at DESC LIMIT 1`, [accountId])).rows[0];
+  if (!i) return null;
+  const s = (await ctx.db.query('SELECT status FROM subscriptions WHERE id=$1 AND account_id=$2', [i.subscription_id, accountId])).rows[0];
+  const step = i.provision_step as string | null;
+  return {
+    id: i.id, subdomain: i.subdomain, url: instanceUrl(ctx.config, i.subdomain),
+    state: i.status === 'running' ? 'online' : i.status === 'stopped' ? 'stopped' : i.status === 'waitlisted' ? 'waitlisted' : i.status === 'failed' ? 'failed' : 'provisioning',
+    healthy: i.health_ok, lastHealthAt: i.last_health_at, memLimitMb: i.mem_limit_mb,
+    settings: i.settings, // bez sekretów
+    provisioning: s && ['pending_payment', 'provisioning', 'failed'].includes(s.status) ? { step: step, failed: i.status === 'failed', waitlisted: i.status === 'waitlisted' } : null,
+  };
+}
+
+export async function getSubscriptionView(ctx: Ctx, accountId: string) {
+  const s = (await ctx.db.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at DESC LIMIT 1`, [accountId])).rows[0] as SubRow | undefined;
+  if (!s) return null;
+  const p = (await getPlan(ctx.db, s.plan_id))!;
+  const status = toClientStatus(s.status);
+  const view: Record<string, unknown> = {
+    id: s.id, status,
+    plan: { id: p.id, name: p.name, priceMinor: p.price_minor, currency: p.currency, interval: p.interval, intervalCount: p.interval_count },
+    billingMode: s.billing_mode, paymentMethod: s.payment_method,
+    blikMode: s.payment_method === 'blik' ? s.billing_mode : null,
+    currentPeriodEnd: s.current_period_end, nextBillingAt: s.billing_mode === 'recurring' && !s.cancel_at_period_end ? s.next_billing_at : null,
+    cancelAtPeriodEnd: s.cancel_at_period_end,
+    renewalRequired: s.billing_mode === 'manual_renewal' && p.price_minor > 0 && ['active', 'past_due', 'suspended'].includes(s.status) && !s.suspended_by_admin,
+    graceUntil: status === 'past_due' ? s.grace_until : null,
+    suspendedAt: status === 'suspended' ? s.suspended_at : null,
+    suspensionReason: suspensionReasonOf(s), // 'payment' | 'admin' tylko przy status=suspended, inaczej null
+    dataRetainedUntil: status === 'suspended' ? s.delete_after : null, // ustalone z UI: = delete_after
+    deletionScheduled: s.status === 'scheduled_deletion',
+    deletionRequestedByCustomer: s.deletion_reason === 'gdpr',
+  };
+  return view;
+}
+
+export async function cancelSubscription(ctx: Ctx, accountId: string, cancel: boolean) {
+  return withTx(ctx.db, async (tx) => {
+    const s = (await tx.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' FOR UPDATE`, [accountId])).rows[0] as SubRow | undefined;
+    if (!s) throw new ProblemError(404, 'subscription_not_found', 'No subscription');
+    if (s.status !== 'active' && s.status !== 'past_due') throw new ProblemError(409, 'cancel_not_allowed', 'Only an active subscription can be changed');
+    if (s.cancel_at_period_end === cancel) return s;
+    if (s.provider_sub_id) {
+      // wywołanie dostawcy (idempotentne po stronie Stripe). Błąd => cała operacja się wycofa.
+      if (cancel) await ctx.payments.cancelSubscription({ providerSubId: s.provider_sub_id, atPeriodEnd: true });
+      else await ctx.payments.resumeSubscription({ providerSubId: s.provider_sub_id });
+    }
+    await tx.query('UPDATE subscriptions SET cancel_at_period_end=$2, version=version+1, updated_at=$3 WHERE id=$1', [s.id, cancel, ctx.clock.now()]);
+    await audit(tx, ctx.clock.now(), { actorType: 'customer', actorId: accountId, action: cancel ? 'subscription.cancel_requested' : 'subscription.cancel_reverted', entityType: 'subscription', entityId: s.id });
+    return { ...s, cancel_at_period_end: cancel };
+  });
+}
+
+/** RODO: żądanie usunięcia. Z dowolnego stanu -> scheduled_deletion (okno GDPR_DELETE_DELAY_HOURS), potem purge. Nie kasuje natychmiast. */
+export async function requestAccountDeletion(ctx: Ctx, accountId: string) {
+  return withTx(ctx.db, async (tx, after) => {
+    await tx.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
+    const s = (await tx.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' FOR UPDATE`, [accountId])).rows[0] as SubRow | undefined;
+    const now = ctx.clock.now();
+    if (!s) {
+      await tx.query(
+        `UPDATE accounts SET email=$2, password_hash=NULL, consents='{}'::jsonb, token_version=token_version+1, deleted_at=$3 WHERE id=$1`,
+        [accountId, `deleted+${accountId}@invalid.local`, now],
+      );
+      await audit(tx, now, { actorType: 'customer', actorId: accountId, action: 'account.deleted_no_subscription', entityType: 'account', entityId: accountId });
+      return { deleted: true as const, deleteAfter: null };
+    }
+    const r = await applyEvent(ctx, tx, after, s, 'GDPR_DELETE_REQUESTED', { actor: { type: 'customer', id: accountId }, reason: 'gdpr_request' });
+    if (!r.applied && !r.noop) throw new ProblemError(409, 'deletion_not_allowed', `Cannot schedule deletion from state ${s.status}`);
+    const cur = r.applied ? r.sub : s;
+    await tx.query('UPDATE accounts SET token_version=token_version+1 WHERE id=$1', [accountId]); // wyloguj wszystkie sesje
+    return { deleted: false as const, deleteAfter: cur.delete_after };
+  });
+}
+
+export async function requestInstanceRestart(ctx: Ctx, accountId: string) {
+  const i = (await ctx.db.query(`SELECT i.id, i.status, s.status AS sstatus FROM instances i JOIN subscriptions s ON s.id=i.subscription_id WHERE i.account_id=$1 AND i.status <> 'deleted' ORDER BY i.created_at DESC LIMIT 1`, [accountId])).rows[0];
+  if (!i) throw new ProblemError(404, 'instance_not_found', 'No instance');
+  if (i.status !== 'running') throw new ProblemError(409, 'instance_not_running', 'Instance is not running');
+  await audit(ctx.db, ctx.clock.now(), { actorType: 'customer', actorId: accountId, action: 'instance.restart_requested', entityType: 'instance', entityId: i.id });
+  await ctx.queue.enqueue('instance.restart', { instanceId: i.id }, { jobId: `restart-${i.id}-${Math.floor(ctx.clock.now().getTime() / 10_000)}` });
+  return { status: 202, body: { instanceId: i.id, accepted: true } };
+}
+
+export async function listBackups(ctx: Ctx, accountId: string) {
+  const r = await ctx.db.query(
+    `SELECT b.id, b.created_at, b.size_bytes FROM backups b JOIN instances i ON i.id=b.instance_id WHERE b.account_id=$1 AND i.account_id=$1 ORDER BY b.created_at DESC LIMIT 100`,
+    [accountId],
+  );
+  return {
+    retentionDays: ctx.config.backupRetentionDays,
+    items: r.rows.map((b) => ({ id: b.id, createdAt: b.created_at, sizeBytes: Number(b.size_bytes) })),
+    lastBackupAt: r.rows[0]?.created_at ?? null,
+  };
+}
+
+export { computeMaxInstances };

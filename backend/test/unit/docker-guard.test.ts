@@ -1,0 +1,125 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer, request as httpRequest, type Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createGuardServer, defaultPolicy, evaluate, validateCreateBody } from '../../src/infra/docker-guard.js';
+import { buildContainerSpec } from '../../src/services/instance-spec.js';
+import { loadConfig } from '../../src/config.js';
+import { generateKeyB64 } from '../../src/crypto/secretbox.js';
+
+const P = defaultPolicy();
+const labels: Record<string, Record<string, string> | null> = { mine: { saas: 'true' }, foreign: { 'com.docker.compose.project': 'glucohost' }, gone: null };
+const lookup = async (id: string) => (id in labels ? labels[id] : null);
+
+// to samo ciało, które wysyła DockerContainerRuntime.createContainer
+function goodBody() {
+  const cfg = loadConfig({ DATABASE_URL: 'x', JWT_SECRET: 'x'.repeat(40), ENCRYPTION_KEY: generateKeyB64() });
+  const s = buildContainerSpec(cfg, { id: 'i', subdomain: 'anna-cgm', memLimitMb: 192, mongoDb: 'd', mongoUser: 'u', mongoPassword: 'p', apiSecret: 's3cretvalue123', settings: {} });
+  return {
+    Image: s.image, Labels: s.labels, Env: [], Healthcheck: {},
+    HostConfig: { Memory: s.memLimitMb * 1048576, RestartPolicy: { Name: 'unless-stopped' }, NetworkMode: s.network, Privileged: false, CapDrop: ['ALL'], SecurityOpt: ['no-new-privileges:true'], PidsLimit: 256 },
+    NetworkingConfig: { EndpointsConfig: { [s.network]: {} } },
+  };
+}
+
+describe('docker-guard policy (pure)', () => {
+  it('accepts exactly what DockerContainerRuntime sends', () => {
+    expect(validateCreateBody(goodBody(), 'ns-anna-cgm', P)).toBeNull();
+  });
+  const mutate = (f: (b: any) => void) => { const b = goodBody(); f(b); return b; };
+  it.each([
+    ['privileged', mutate((b) => { b.HostConfig.Privileged = true; })],
+    ['bind mount', mutate((b) => { b.HostConfig.Binds = ['/var/run/docker.sock:/var/run/docker.sock']; })],
+    ['Mounts', mutate((b) => { b.HostConfig.Mounts = [{ Type: 'bind', Source: '/', Target: '/host' }]; })],
+    ['host network', mutate((b) => { b.HostConfig.NetworkMode = 'host'; })],
+    ['other network', mutate((b) => { b.HostConfig.NetworkMode = 'bridge'; })],
+    ['no memory limit', mutate((b) => { delete b.HostConfig.Memory; })],
+    ['huge memory', mutate((b) => { b.HostConfig.Memory = 64 * 1024 ** 3; })],
+    ['missing saas label', mutate((b) => { delete b.Labels.saas; })],
+    ['saas label false', mutate((b) => { b.Labels.saas = 'false'; })],
+    ['foreign image', mutate((b) => { b.Image = 'alpine:latest'; })],
+    ['image prefix trick', mutate((b) => { b.Image = 'evil/nightscout/cgm-remote-monitor'; })],
+    ['port bindings', mutate((b) => { b.HostConfig.PortBindings = { '80/tcp': [{ HostPort: '80' }] }; })],
+    ['cap_add', mutate((b) => { b.HostConfig.CapAdd = ['SYS_ADMIN']; })],
+    ['pid host', mutate((b) => { b.HostConfig.PidMode = 'host'; })],
+    ['userns host', mutate((b) => { b.HostConfig.UsernsMode = 'host'; })],
+    ['devices', mutate((b) => { b.HostConfig.Devices = [{ PathOnHost: '/dev/sda' }]; })],
+    ['seccomp unconfined', mutate((b) => { b.HostConfig.SecurityOpt = ['seccomp=unconfined']; })],
+    ['root user', mutate((b) => { b.User = 'root'; })],
+    ['volumes', mutate((b) => { b.Volumes = { '/data': {} }; })],
+    ['publish all', mutate((b) => { b.HostConfig.PublishAllPorts = true; })],
+  ])('create rejected: %s', (_n, body) => {
+    expect(validateCreateBody(body, 'ns-anna-cgm', P)).not.toBeNull();
+  });
+  it.each(['anna', 'ns-', 'ns-A', 'postgres', 'ns-a', 'ns-../x', 'ns-anna_cgm', null])('create rejected for name %s', (name) => {
+    expect(validateCreateBody(goodBody(), name as any, P)).not.toBeNull();
+  });
+  it('allows start/stop/restart/inspect/delete only for saas=true containers', async () => {
+    for (const [m, path] of [['POST', '/containers/mine/start'], ['POST', '/containers/mine/stop?t=15'], ['POST', '/containers/mine/restart'], ['GET', '/containers/mine/json'], ['DELETE', '/containers/mine?force=true&v=true']] as const) {
+      expect((await evaluate(m, `/v1.43${path}`, undefined, lookup, P)).allow).toBe(true);
+      expect((await evaluate(m, path.replace('mine', 'foreign'), undefined, lookup, P)).allow).toBe(false);
+    }
+    expect((await evaluate('DELETE', '/containers/gone', undefined, lookup, P)).allow).toBe(true); // idempotentne
+  });
+  it('denies exec, attach, logs, images, volumes, networks, build, swarm, system, plugins, kill, update, rename, prune, archive', async () => {
+    for (const [m, path] of [
+      ['POST', '/containers/mine/exec'], ['POST', '/exec/abc/start'], ['POST', '/containers/mine/attach'], ['GET', '/containers/mine/logs'],
+      ['POST', '/containers/mine/kill'], ['POST', '/containers/mine/update'], ['POST', '/containers/mine/rename'], ['POST', '/containers/prune'],
+      ['PUT', '/containers/mine/archive'], ['GET', '/containers/mine/archive'], ['GET', '/containers/mine/export'],
+      ['POST', '/images/create'], ['GET', '/images/json'], ['POST', '/build'], ['GET', '/volumes'], ['POST', '/volumes/create'],
+      ['POST', '/networks/create'], ['GET', '/networks'], ['POST', '/swarm/init'], ['GET', '/secrets'], ['GET', '/info'], ['GET', '/system/df'], ['GET', '/plugins'], ['POST', '/auth'],
+      ['GET', '/events'],
+    ] as const) expect((await evaluate(m, path, undefined, lookup, P)).allow, `${m} ${path}`).toBe(false);
+  });
+  it('container listing is rewritten to always include label=saas=true (caller cannot widen it)', async () => {
+    const d = await evaluate('GET', '/containers/json?all=1&filters=' + encodeURIComponent(JSON.stringify({ label: ['foo=bar'] })), undefined, lookup, P);
+    expect(d.allow).toBe(true);
+    const q = new URLSearchParams((d as any).rewriteQuery);
+    expect(JSON.parse(q.get('filters')!).label).toEqual(['foo=bar', 'saas=true']);
+    const d2 = await evaluate('GET', '/containers/json', undefined, lookup, P);
+    expect(JSON.parse(new URLSearchParams((d2 as any).rewriteQuery).get('filters')!).label).toEqual(['saas=true']);
+  });
+  it('path tricks do not bypass the id pattern', async () => {
+    for (const path of ['/containers/../images/json', '/containers/mine%2f..%2fimages/start', '/containers//start', '/containers/mine/start/extra']) {
+      expect((await evaluate('POST', path, undefined, lookup, P)).allow, path).toBe(false);
+    }
+  });
+});
+
+describe('docker-guard server in front of a fake Docker daemon (unix socket)', () => {
+  let dir: string, upstream: Server, guard: Server, port: number;
+  const seen: string[] = [];
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'ghguard-'));
+    upstream = createServer((req, res) => {
+      seen.push(`${req.method} ${req.url}`);
+      res.setHeader('content-type', 'application/json');
+      if (req.url === '/containers/mine/json') return res.end(JSON.stringify({ Config: { Labels: { saas: 'true' } } }));
+      if (req.url === '/containers/foreign/json') return res.end(JSON.stringify({ Config: { Labels: {} } }));
+      res.end('{}');
+    });
+    await new Promise<void>((r) => upstream.listen(join(dir, 'docker.sock'), r));
+    guard = createGuardServer({ upstreamSocket: join(dir, 'docker.sock') });
+    await new Promise<void>((r) => guard.listen(0, '127.0.0.1', r));
+    port = (guard.address() as any).port;
+  });
+  afterAll(() => { guard.close(); upstream.close(); rmSync(dir, { recursive: true, force: true }); });
+  const call = (method: string, path: string, body?: unknown) => new Promise<{ status: number }>((resolve, reject) => {
+    const r = httpRequest({ host: '127.0.0.1', port, method, path, headers: body ? { 'content-type': 'application/json' } : {} }, (res) => { res.resume(); res.on('end', () => resolve({ status: res.statusCode! })); });
+    r.on('error', reject); r.end(body ? JSON.stringify(body) : undefined);
+  });
+  it('forwards allowed calls and blocks forbidden ones WITHOUT touching the daemon', async () => {
+    seen.length = 0;
+    expect((await call('POST', '/containers/mine/restart')).status).toBe(200);
+    expect(seen).toContain('POST /containers/mine/restart');
+    seen.length = 0;
+    expect((await call('POST', '/containers/foreign/stop')).status).toBe(403);
+    expect((await call('POST', '/containers/mine/exec', {})).status).toBe(403);
+    expect((await call('POST', '/containers/create?name=ns-anna-cgm', { ...goodBody(), HostConfig: { ...goodBody().HostConfig, Privileged: true } })).status).toBe(403);
+    expect(seen.filter((x) => !x.endsWith('/json'))).toEqual([]); // żadne modyfikujące wywołanie nie dotarło do „Dockera”
+    seen.length = 0;
+    expect((await call('POST', '/containers/create?name=ns-anna-cgm', goodBody())).status).toBe(200);
+    expect(seen).toContain('POST /containers/create?name=ns-anna-cgm');
+  });
+});

@@ -1,0 +1,38 @@
+import type { FastifyError, FastifyInstance } from 'fastify';
+import { ZodError } from 'zod';
+import { ProblemError, problemTitle, problemType } from '../services/errors.js';
+
+export function registerProblemHandlers(app: FastifyInstance) {
+  app.setErrorHandler((err: FastifyError | ProblemError | ZodError | Error, req, reply) => {
+    let status = 500, code = 'internal_error', detail: string | undefined, extra: Record<string, unknown> = {};
+    if (err instanceof ProblemError) {
+      ({ status, code, extra } = err);
+      detail = err.detail;
+    } else if (err instanceof ZodError) {
+      status = 422;
+      code = 'validation_error';
+      detail = 'Request validation failed';
+      extra = { errors: err.issues.map((i) => ({ field: i.path.join('.') || '(body)', code: i.code, message: i.message })) };
+    } else if ((err as FastifyError).statusCode === 429) {
+      status = 429;
+      code = 'rate_limited';
+      detail = 'Too many requests';
+      const ms = (err as any).retryAfterMs;
+      if (typeof ms === 'number') extra = { retryAfterSeconds: Math.max(1, Math.ceil(ms / 1000)) };
+    } else if ((err as FastifyError).statusCode && (err as FastifyError).statusCode! < 500) {
+      status = (err as FastifyError).statusCode!;
+      code = status === 413 ? 'payload_too_large' : status === 415 ? 'unsupported_media_type' : 'bad_request';
+      detail = status === 400 ? 'Malformed request' : undefined;
+    } else {
+      req.log.error({ err: err.message }, 'unhandled error'); // bez treści requestu
+    }
+    reply.status(status).header('content-type', 'application/problem+json').send({
+      type: problemType(code), title: problemTitle(status), status, code, ...(detail ? { detail } : {}), instance: req.url.split('?')[0], ...extra,
+    });
+  });
+  app.setNotFoundHandler((req, reply) => {
+    reply.status(404).header('content-type', 'application/problem+json').send({
+      type: problemType('not_found'), title: 'Not Found', status: 404, code: 'not_found', instance: req.url.split('?')[0],
+    });
+  });
+}

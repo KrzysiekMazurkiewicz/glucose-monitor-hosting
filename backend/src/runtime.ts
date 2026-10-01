@@ -1,0 +1,43 @@
+import { Redis } from 'ioredis';
+import { loadConfig, type AppConfig } from './config.js';
+import type { Ctx } from './ctx.js';
+import { SecretBox } from './crypto/secretbox.js';
+import { createPool } from './db.js';
+import { SystemClock } from './domain/time.js';
+import { FakeMailer } from './fakes/fake-mailer.js';
+import { BullQueue } from './queue/bullmq.js';
+import { DockerContainerRuntime } from './infra/docker-runtime.js';
+import { MongoAdminImpl } from './infra/mongo-admin.js';
+import { LocalDirStorage, S3Storage } from './infra/s3-storage.js';
+import { StripePaymentProvider } from './infra/stripe-provider.js';
+import type { ContainerRuntime, MongoAdmin, ObjectStorage } from './ports.js';
+
+const log = (level: string) => (obj: unknown, msg?: string) => console.log(JSON.stringify({ level, msg, ...(typeof obj === 'object' ? obj : { obj }) }));
+
+export interface Built {
+  ctx: Ctx;
+  config: AppConfig;
+  redis: Redis;
+  bull: BullQueue;
+}
+
+/** Składanie zależności z env. `needDocker`: API nie potrzebuje Dockera/Mongo – dostaje implementacje leniwe (nigdy nie wołane). */
+export function buildFromEnv(role: 'api' | 'orchestrator'): Built {
+  const config = loadConfig();
+  const redis = new Redis(config.redisUrl, { maxRetriesPerRequest: null });
+  const bull = new BullQueue(redis as any);
+  const orchestrator = role === 'orchestrator';
+  const runtime: ContainerRuntime = orchestrator ? new DockerContainerRuntime(config.dockerHostUrl) : (new Proxy({}, { get: () => () => { throw new Error('ContainerRuntime is only available in the orchestrator'); } }) as ContainerRuntime);
+  const mongo: MongoAdmin = orchestrator ? new MongoAdminImpl(config.mongoAdminUri) : (new Proxy({}, { get: () => () => { throw new Error('MongoAdmin is only available in the orchestrator'); } }) as MongoAdmin);
+  const storage: ObjectStorage = config.s3.bucket
+    ? new S3Storage({ ...config.s3 })
+    : new LocalDirStorage(process.env.BACKUP_LOCAL_DIR ?? './.backups'); // dev: bez S3
+  const ctx: Ctx = {
+    db: createPool(config.databaseUrl), config, clock: new SystemClock(), secretBox: new SecretBox(config.encryptionKey),
+    payments: new StripePaymentProvider(config.stripeSecretKey, config.stripeWebhookSecret),
+    runtime, mongo, queue: bull,
+    mailer: new FakeMailer(), // w tej wersji poczta jest wyłącznie fake (outbox -> log). Prawdziwy Mailer = osobne zadanie.
+    storage, log: { info: log('info'), warn: log('warn'), error: log('error') }, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  };
+  return { ctx, config, redis, bull };
+}

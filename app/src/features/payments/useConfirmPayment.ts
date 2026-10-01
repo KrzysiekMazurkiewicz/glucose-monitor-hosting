@@ -1,0 +1,81 @@
+import { useCallback, useEffect, useState } from 'react';
+import { useApi } from '@/api/context';
+import { isAbort } from '@/api/problem';
+import type { SubscriptionDto } from '@/api/types';
+import { config } from '@/config';
+
+export type ConfirmPhase = 'confirming' | 'timeout';
+export type ConfirmContext = 'order' | 'renewal';
+export type ConfirmResult = { kind: 'active'; instanceId: string | null } | { kind: 'admin' } | { kind: 'gone' };
+
+/** exponential backoff: pollMs, 2×, 4×, 8× … capped at 8 × pollMs (≈ 1.2 s → 9.6 s with the default 1200 ms) */
+export function backoffDelay(attempt: number, pollMs: number): number {
+  return Math.min(pollMs * 2 ** attempt, pollMs * 8);
+}
+
+/**
+ * After the Stripe success URL the redirect proves nothing – the webhook is the source of truth and may lag.
+ * Polls GET /v1/me/subscription with exponential backoff until the payment shows up (subscription `active`,
+ * or for a first order: the instance started provisioning) or `timeoutMs` passes. Network errors count as "not yet".
+ * `refresh()` restarts the polling (the "refresh" button on the timeout message).
+ */
+export function useConfirmPayment(
+  ctx: ConfirmContext,
+  onDone: (r: ConfirmResult) => void,
+  opts: { pollMs?: number; timeoutMs?: number } = {},
+) {
+  const api = useApi();
+  const pollMs = opts.pollMs ?? config.pollMs;
+  const timeoutMs = opts.timeoutMs ?? config.confirmTimeoutMs;
+  const [phase, setPhase] = useState<ConfirmPhase>('confirming');
+  const [run, setRun] = useState(0);
+  const [lastStatus, setLastStatus] = useState<SubscriptionDto['status'] | null>(null);
+
+  useEffect(() => {
+    const ctl = new AbortController();
+    const started = Date.now();
+    let attempt = 0;
+    let timer = 0;
+    const tick = async () => {
+      if (ctl.signal.aborted) return;
+      try {
+        const sub = await api.getSubscription({ signal: ctl.signal });
+        if (ctl.signal.aborted) return;
+        setLastStatus(sub.status);
+        if (sub.suspensionReason === 'admin') return onDone({ kind: 'admin' });
+        if (sub.status === 'deleted') return onDone({ kind: 'gone' });
+        if (sub.status === 'active') {
+          const me = ctx === 'order' ? await api.getMe({ signal: ctl.signal }) : null;
+          return onDone({ kind: 'active', instanceId: me?.instance?.id ?? null });
+        }
+        if (ctx === 'order' && sub.status === 'pending') {
+          // first payment settled when the backend has started building the instance
+          const me = await api.getMe({ signal: ctl.signal });
+          if (me.instance?.provisioning?.step) return onDone({ kind: 'active', instanceId: me.instance.id });
+        }
+      } catch (e) {
+        if (isAbort(e) || ctl.signal.aborted) return;
+        // transient error: keep polling until the timeout
+      }
+      if (Date.now() - started >= timeoutMs) {
+        setPhase('timeout');
+        return;
+      }
+      timer = window.setTimeout(() => void tick(), backoffDelay(attempt++, pollMs));
+    };
+    void tick();
+    return () => {
+      ctl.abort();
+      window.clearTimeout(timer);
+    };
+    // onDone is intentionally not a dependency: it only navigates
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, ctx, pollMs, timeoutMs, run]);
+
+  const refresh = useCallback(() => {
+    setPhase('confirming');
+    setRun((n) => n + 1);
+  }, []);
+
+  return { phase, refresh, lastStatus };
+}

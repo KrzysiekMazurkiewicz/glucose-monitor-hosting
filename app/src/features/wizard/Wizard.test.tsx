@@ -1,0 +1,229 @@
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { redirect } from '@/lib/redirect';
+import { makeApi, renderApp, setupI18n } from '@/test/render';
+
+const SECRET = 'correct-horse-battery';
+
+async function fillAccount(user: ReturnType<typeof userEvent.setup>, email = 'new.user@example.com') {
+  await user.type(screen.getByLabelText('E-mail'), email);
+  await user.type(screen.getByLabelText('Password'), SECRET);
+  await user.click(screen.getByRole('checkbox', { name: /I accept the/i }));
+  await user.click(screen.getByRole('checkbox', { name: /health data/i }));
+  await user.click(screen.getByRole('checkbox', { name: /not a medical device/i }));
+}
+
+async function fillNightscout(user: ReturnType<typeof userEvent.setup>, sub: string) {
+  await user.type(screen.getByLabelText('Your address'), sub);
+  await user.type(screen.getByLabelText('API_SECRET'), SECRET);
+}
+
+beforeEach(async () => {
+  await setupI18n('en');
+});
+
+describe('wizard', () => {
+  it('moves focus to the step heading and announces the step when navigating', async () => {
+    const user = userEvent.setup();
+    renderApp('/order/1');
+    const h1 = await screen.findByTestId('step-heading');
+    await waitFor(() => expect(h1).toHaveFocus());
+    await user.click(screen.getByRole('button', { name: /continue/i }));
+    const h2 = await screen.findByRole('heading', { name: 'Create your account' });
+    await waitFor(() => expect(h2).toHaveFocus());
+    await waitFor(() => expect(screen.getByTestId('live-region')).toHaveTextContent('Step 2 of 4: Account'));
+  });
+
+  it('shows an alert summary and focuses the first invalid field on step 2', async () => {
+    const user = userEvent.setup();
+    renderApp('/order/2');
+    await user.click(await screen.findByRole('button', { name: /continue/i }));
+    const summary = await screen.findByTestId('error-summary');
+    expect(summary).toHaveAttribute('role', 'alert');
+    expect(within(summary).getAllByRole('link').length).toBeGreaterThanOrEqual(2);
+    await waitFor(() => expect(screen.getByLabelText('E-mail')).toHaveFocus());
+    expect(screen.getByLabelText('E-mail')).toHaveAttribute('aria-invalid', 'true');
+    // clicking a summary link moves focus to the control
+    await user.click(within(summary).getByRole('link', { name: /password is too weak/i }));
+    expect(screen.getByLabelText('Password')).toHaveFocus();
+  });
+
+  it('rejects a weak password and accepts a long passphrase', async () => {
+    const user = userEvent.setup();
+    renderApp('/order/2');
+    await user.type(await screen.findByLabelText('E-mail'), 'a@b.co');
+    await user.type(screen.getByLabelText('Password'), 'short');
+    await user.click(screen.getByRole('button', { name: /continue/i }));
+    expect(await screen.findByText(/at least 12 characters\. a long passphrase/i, { selector: '#pw-hint' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Password')).toHaveAttribute('aria-invalid', 'true');
+  });
+
+  it('checks subdomain availability (taken / reserved / free) through the API port', async () => {
+    const user = userEvent.setup();
+    renderApp('/order/3', undefined);
+    // deep link before step 2 is complete redirects back to the first incomplete step
+    await screen.findByRole('heading', { name: 'Create your account' });
+    await fillAccount(user);
+    await user.click(screen.getByRole('button', { name: /continue/i }));
+    await screen.findByRole('heading', { name: 'Set up your Nightscout' });
+
+    const sub = screen.getByLabelText('Your address');
+    await user.type(sub, 'kasia-cgm');
+    await waitFor(() => expect(screen.getByTestId('sub-status')).toHaveTextContent(/"kasia-cgm" is already taken/));
+    await user.clear(sub);
+    await user.type(sub, 'admin');
+    await waitFor(() => expect(screen.getByTestId('sub-status')).toHaveTextContent(/"admin" is reserved/));
+    await user.clear(sub);
+    await user.type(sub, 'unit-free-one');
+    await waitFor(() => expect(screen.getByTestId('sub-status')).toHaveTextContent('Available: unit-free-one.glucohost.example'));
+    expect(screen.getByTestId('sub-live')).toHaveTextContent('Available');
+  });
+
+  it('free plan (price 0): no payment method, no redirect, signup + checkout exactly once, then provisioning', async () => {
+    const user = userEvent.setup();
+    const go = vi.spyOn(redirect, 'to').mockImplementation(() => undefined);
+    const api = makeApi();
+    const { router } = renderApp('/order/1', api);
+    await waitFor(() => expect(screen.getByTestId('due-today')).toHaveTextContent(/^\D*0\D*$/));
+    await user.click(screen.getByRole('button', { name: /continue/i }));
+    await screen.findByRole('heading', { name: 'Create your account' });
+    await fillAccount(user);
+    await user.click(screen.getByRole('button', { name: /continue/i }));
+    await screen.findByRole('heading', { name: 'Set up your Nightscout' });
+    await fillNightscout(user, 'unit-free-flow');
+    await waitFor(() => expect(screen.getByTestId('sub-status')).toHaveTextContent(/Available/));
+    await user.click(screen.getByRole('button', { name: /continue/i }));
+    await screen.findByRole('heading', { name: 'No payment – card not needed' });
+    expect(screen.queryByRole('radio', { name: /blik/i })).not.toBeInTheDocument();
+
+    // renewal consent is required
+    const submit = screen.getByTestId('pay-submit');
+    await user.click(submit);
+    expect(await screen.findByTestId('error-summary')).toHaveTextContent(/confirm automatic renewal/i);
+    await user.click(screen.getByRole('checkbox', { name: /trial ends automatically/i }));
+    await user.click(submit);
+    await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/provision\/ins_/));
+    expect(api.getDb().counters.signups).toBe(1);
+    expect(api.getDb().subscription?.plan.id).toBe('trial-14d');
+    expect(api.getDb().instance?.subdomain).toBe('unit-free-flow');
+    expect(go).not.toHaveBeenCalled();
+  });
+});
+
+/** walks the wizard with the Standard plan up to the order summary (step 4) */
+async function toPaymentStep(user: ReturnType<typeof userEvent.setup>, sub: string, pln: boolean) {
+  await user.click(await screen.findByRole('radio', { name: /Standard/ }));
+  if (pln) await user.click(screen.getByRole('button', { name: 'PLN' }));
+  await user.click(screen.getByRole('button', { name: /continue/i }));
+  await fillAccount(user);
+  await user.click(screen.getByRole('button', { name: /continue/i }));
+  await screen.findByRole('heading', { name: 'Set up your Nightscout' });
+  await fillNightscout(user, sub);
+  await waitFor(() => expect(screen.getByTestId('sub-status')).toHaveTextContent(/Available/));
+  await user.click(screen.getByRole('button', { name: /continue/i }));
+  await screen.findByRole('heading', { name: 'Payment' });
+}
+
+describe('wizard – step 4 = order summary + ONE redirect to Stripe Checkout', () => {
+  it('there is no card / BLIK code input; methods are card and (PLN only) BLIK; PayPal is absent when the API does not report it', async () => {
+    const user = userEvent.setup();
+    renderApp('/order/1');
+    await toPaymentStep(user, 'unit-only-card', false);
+    const methods = screen.getByTestId('pay-methods');
+    expect(within(methods).getByRole('radio', { name: /Card/ })).toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: /paypal/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/paypal/i)).not.toBeInTheDocument();
+    // EUR: BLIK is not offered
+    expect(within(methods).queryByRole('radio', { name: /blik/i })).not.toBeInTheDocument();
+    // nothing to type on this step (only the renewal consent checkbox)
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/BLIK code/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/redirected once to Stripe Checkout/i)).toBeInTheDocument();
+  });
+
+  it('PayPal appears only when the capabilities from the API list it', async () => {
+    const user = userEvent.setup();
+    renderApp('/order/1', makeApi((db) => void (db.flags.paypal = true)));
+    await toPaymentStep(user, 'unit-with-paypal', false);
+    expect(within(screen.getByTestId('pay-methods')).getByRole('radio', { name: /paypal/i })).toBeInTheDocument();
+  });
+
+  it('BLIK (PLN) in manual_renewal mode explains the reminders – no code input', async () => {
+    const user = userEvent.setup();
+    renderApp('/order/1');
+    await toPaymentStep(user, 'unit-blik-manual', true);
+    await user.click(within(screen.getByTestId('pay-methods')).getByRole('radio', { name: /BLIK/ }));
+    const note = await screen.findByTestId('blik-mode-manual_renewal');
+    expect(note).toHaveTextContent(/reminders \(7, 3, 1 days before each renewal\)/);
+    expect(note).toHaveTextContent(/Nothing is charged automatically/);
+    expect(screen.queryByLabelText(/BLIK code/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: /BLIK is a one-time payment/i })).toBeInTheDocument();
+    expect(screen.queryByTestId('blik-mode-recurring')).not.toBeInTheDocument();
+  });
+
+  it('BLIK in recurring mode (API says so) shows the mandate text instead', async () => {
+    const user = userEvent.setup();
+    renderApp('/order/1', makeApi((db) => void (db.flags.blikRecurring = true)));
+    await toPaymentStep(user, 'unit-blik-rec', true);
+    await user.click(within(screen.getByTestId('pay-methods')).getByRole('radio', { name: /BLIK/ }));
+    expect(await screen.findByTestId('blik-mode-recurring')).toHaveTextContent(/automatic renewals/i);
+  });
+
+  it('"Go to payment": signup once, checkout with an Idempotency-Key, then exactly ONE redirect to the checkout URL; a double click does not create two checkouts', async () => {
+    const user = userEvent.setup();
+    const go = vi.spyOn(redirect, 'to').mockImplementation(() => undefined);
+    const api = makeApi();
+    renderApp('/order/1', api);
+    await toPaymentStep(user, 'unit-redirect', false);
+    await user.click(screen.getByRole('checkbox', { name: /authorize automatic renewal/i }));
+    const btn = screen.getByTestId('pay-submit');
+    await user.dblClick(btn);
+    await waitFor(() => expect(go).toHaveBeenCalledTimes(1));
+    expect(go.mock.calls[0]?.[0]).toMatch(/^\/mock\/checkout\/cs_/);
+    expect(api.getDb().counters.signups).toBe(1);
+    expect(api.getDb().counters.checkouts).toBe(1);
+    expect(api.getDb().subscription?.status).toBe('pending');
+  });
+
+  it('capacity_full from the backend sends the customer to the waiting list', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(redirect, 'to').mockImplementation(() => undefined);
+    const api = makeApi();
+    const { router } = renderApp('/order/1', api);
+    await toPaymentStep(user, 'unit-capfull', false);
+    await user.click(screen.getByRole('checkbox', { name: /authorize automatic renewal/i }));
+    api.getDb().capacity.taken = api.getDb().capacity.total; // the last seat is taken meanwhile
+    await user.click(screen.getByTestId('pay-submit'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/waitlist'));
+  });
+
+  it('PayPal chosen, then 422 method_not_available (switched off meanwhile): translated message, the list is reloaded and the choice falls back to the card; the request carried method=paypal', async () => {
+    const user = userEvent.setup();
+    const go = vi.spyOn(redirect, 'to').mockImplementation(() => undefined);
+    const api = makeApi((db) => void (db.flags.paypal = true));
+    const { api: a } = renderApp('/order/1', api);
+    await toPaymentStep(user, 'unit-paypal-off', false);
+    await user.click(within(screen.getByTestId('pay-methods')).getByRole('radio', { name: /paypal/i }));
+    await user.click(screen.getByRole('checkbox', { name: /authorize|renewal/i }));
+    const sent: (string | undefined)[] = [];
+    const orig = a.checkout.bind(a);
+    a.checkout = (req, key) => {
+      sent.push(req.method);
+      a.getDb().flags.paypal = false; // the operator switched PayPal off
+      return orig(req, key);
+    };
+    await user.click(screen.getByTestId('pay-submit'));
+    const alert = await screen.findByTestId('problem-alert');
+    expect(alert).toHaveAttribute('data-problem-code', 'method_not_available');
+    expect(alert).toHaveTextContent(/not available right now/i);
+    expect(sent).toEqual(['paypal']);
+    await waitFor(() => expect(screen.queryByRole('radio', { name: /paypal/i })).not.toBeInTheDocument());
+    expect(within(screen.getByTestId('pay-methods')).getByRole('radio', { name: /Card/ })).toBeChecked();
+    expect(go).not.toHaveBeenCalled();
+    // and with the card the order goes through
+    await user.click(screen.getByTestId('pay-submit'));
+    await waitFor(() => expect(go).toHaveBeenCalledTimes(1));
+    expect(sent).toEqual(['paypal', 'card']);
+  });
+});

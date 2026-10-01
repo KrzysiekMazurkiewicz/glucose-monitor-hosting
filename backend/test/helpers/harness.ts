@@ -1,0 +1,150 @@
+import { randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { inject } from 'vitest';
+import type { FastifyInstance } from 'fastify';
+import { buildApp } from '../../src/api/app.js';
+import { loadConfig, type AppConfig } from '../../src/config.js';
+import type { Ctx } from '../../src/ctx.js';
+import { SecretBox, generateKeyB64 } from '../../src/crypto/secretbox.js';
+import { FakeClock } from '../../src/domain/time.js';
+import { FakeContainerRuntime } from '../../src/fakes/fake-runtime.js';
+import { FakeMailer } from '../../src/fakes/fake-mailer.js';
+import { FakeMongoAdmin } from '../../src/fakes/fake-mongo.js';
+import { FakePaymentProvider, StripeFixtures, stripeEvent } from '../../src/fakes/fake-payments.js';
+import { MemoryStorage } from '../../src/fakes/memory-storage.js';
+import { InProcessQueue } from '../../src/queue/in-process.js';
+import { createHandlers } from '../../src/orchestrator/handlers.js';
+import { seedPlans } from '../../src/seed.js';
+import { createAccount, issueToken } from '../../src/services/auth.js';
+
+export interface Harness {
+  ctx: Ctx;
+  app: FastifyInstance;
+  clock: FakeClock;
+  payments: FakePaymentProvider;
+  runtime: FakeContainerRuntime;
+  mongo: FakeMongoAdmin;
+  mailer: FakeMailer;
+  queue: InProcessQueue;
+  storage: MemoryStorage;
+  config: AppConfig;
+  close(): Promise<void>;
+  /** Wysyła podpisane zdarzenie Stripe przez HTTP (pełna ścieżka: podpis → zapis → kolejka). */
+  postWebhook(ev: object, opts?: { signature?: string }): Promise<{ status: number; json: any }>;
+  /** Świeży token dla konta (po przesunięciu zegara stary JWT wygasa – to poprawne zachowanie). */
+  tokenFor(accountId: string): Promise<string>;
+  signup(email?: string): Promise<{ accountId: string; token: string; email: string }>;
+  api(method: string, url: string, o?: { token?: string; body?: unknown; headers?: Record<string, string> }): Promise<{ status: number; json: any; headers: Record<string, any> }>;
+}
+
+export const T0 = '2026-01-15T10:00:00.000Z';
+
+export async function createHarness(o: { env?: Record<string, string>; start?: string; maxAttempts?: number } = {}): Promise<Harness> {
+  const adminUrl = inject('pgAdminUrl');
+  const dbName = `t_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const admin = new pg.Client({ connectionString: adminUrl });
+  await admin.connect();
+  await admin.query(`CREATE DATABASE ${dbName} TEMPLATE gh_template`);
+  await admin.end();
+  const url = adminUrl.replace(/\/[^/]*$/, `/${dbName}`);
+  const config = loadConfig({
+    DATABASE_URL: url, JWT_SECRET: 'x'.repeat(48), ENCRYPTION_KEY: generateKeyB64(), BASE_DOMAIN: 'ns.example.test',
+    NODE_MEMORY_MB: '4000', NODE_RESERVE_MB: '3000', INSTANCE_MEM_LIMIT_MB: '192', // 5 slotów
+    RATE_LIMIT_MAX: '100000', RATE_LIMIT_AUTH_MAX: '100000', ...o.env,
+  });
+  const db = new pg.Pool({ connectionString: url, max: 20 });
+  const clock = new FakeClock(o.start ?? T0);
+  const payments = new FakePaymentProvider();
+  const runtime = new FakeContainerRuntime();
+  const mongo = new FakeMongoAdmin();
+  const mailer = new FakeMailer();
+  const storage = new MemoryStorage(() => clock.now());
+  const queue = new InProcessQueue({ maxAttempts: o.maxAttempts ?? 3 });
+  const ctx: Ctx = {
+    db, config, clock, secretBox: new SecretBox(config.encryptionKey), payments, runtime, mongo, queue, mailer, storage,
+    log: { info() {}, warn() {}, error() {} }, sleep: async () => {},
+  };
+  queue.register(createHandlers(ctx));
+  await seedPlans(db);
+  const app = await buildApp(ctx);
+  await app.ready();
+
+  const api: Harness['api'] = async (method, path, x = {}) => {
+    const res = await app.inject({
+      method: method as any, url: path, headers: { ...(x.token ? { authorization: `Bearer ${x.token}` } : {}), ...(x.body !== undefined ? { 'content-type': 'application/json' } : {}), ...x.headers },
+      payload: x.body !== undefined ? JSON.stringify(x.body) : undefined,
+    });
+    let json: any;
+    try { json = res.body ? JSON.parse(res.body) : undefined; } catch { json = res.body; }
+    return { status: res.statusCode, json, headers: res.headers };
+  };
+
+  let n = 0;
+  return {
+    ctx, app, clock, payments, runtime, mongo, mailer, queue, storage, config, api,
+    async close() {
+      await app.close();
+      await db.end();
+      const a = new pg.Client({ connectionString: adminUrl });
+      await a.connect();
+      await a.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+      await a.end();
+    },
+    async postWebhook(ev, opts = {}) {
+      const body = JSON.stringify(ev);
+      const res = await app.inject({
+        method: 'POST', url: '/v1/webhooks/stripe',
+        headers: { 'content-type': 'application/json', 'stripe-signature': opts.signature ?? payments.sign(body, Math.floor(clock.now().getTime() / 1000)) },
+        payload: body,
+      });
+      return { status: res.statusCode, json: res.body ? JSON.parse(res.body) : undefined };
+    },
+    async tokenFor(accountId) {
+      const a = (await db.query('SELECT id, role, token_version FROM accounts WHERE id=$1', [accountId])).rows[0];
+      return issueToken(ctx, a, false).token;
+    },
+    async signup(email) {
+      const e = email ?? `user${++n}-${Math.random().toString(36).slice(2, 7)}@example.test`;
+      const r = await api('POST', '/v1/signup', {
+        body: { email: e, password: 'correct horse battery', locale: 'pl', timezone: 'Europe/Warsaw', consents: { terms: true, privacy: true, healthData: true } },
+      });
+      if (r.status !== 201) throw new Error(`signup failed: ${r.status} ${JSON.stringify(r.json)}`);
+      return { accountId: r.json.accountId, token: r.json.session.token, email: e };
+    },
+  };
+}
+
+export { StripeFixtures, stripeEvent, createAccount };
+
+export interface OrderResult { subscriptionId: string; instanceId: string; token: string; accountId: string; subdomain: string; email: string }
+
+/** Zamówienie (checkout) płatnego planu – sub w pending_payment. */
+export async function placeOrder(h: Harness, o: { planId?: string; method?: 'card' | 'blik' | 'paypal'; subdomain?: string; email?: string } = {}): Promise<OrderResult> {
+  const u = await h.signup(o.email);
+  const subdomain = o.subdomain ?? `nsx${Math.random().toString(36).slice(2, 8)}`;
+  const r = await h.api('POST', '/v1/checkout', {
+    token: u.token, headers: { 'idempotency-key': randomUUID() },
+    body: { planId: o.planId ?? 'standard-month-eur', subdomain, apiSecret: 'my-very-secret-api-123', method: o.method ?? 'card', settings: { units: 'mmol' } },
+  });
+  if (r.status >= 300) throw new Error(`checkout failed ${r.status} ${JSON.stringify(r.json)}`);
+  return { subscriptionId: r.json.subscriptionId, instanceId: r.json.instanceId, token: u.token, accountId: u.accountId, subdomain, email: u.email };
+}
+
+/** Płatność: invoice.paid (recurring) – dostarczona wprost przez HTTP + przetworzona kolejką. */
+export async function payRecurring(h: Harness, order: OrderResult, o: { amount?: number; currency?: string; invoiceId?: string; providerSubId?: string; periodEnd?: Date; at?: Date; eventId?: string } = {}) {
+  const at = o.at ?? h.clock.now();
+  const providerSubId = o.providerSubId ?? `sub_fake_${order.subscriptionId.slice(0, 8)}`;
+  const ev = stripeEvent('invoice.paid', StripeFixtures.invoicePaid({
+    invoiceId: o.invoiceId ?? `in_${Math.random().toString(36).slice(2, 10)}`, subscriptionId: order.subscriptionId, providerSubId,
+    amount: o.amount ?? 349, currency: o.currency ?? 'eur', periodStart: at, periodEnd: o.periodEnd ?? new Date(at.getTime() + 31 * 86400000),
+  }), { created: at, id: o.eventId });
+  const res = await h.postWebhook(ev);
+  return { ev, res };
+}
+
+export async function subRow(h: Harness, id: string) {
+  return (await h.ctx.db.query('SELECT * FROM subscriptions WHERE id=$1', [id])).rows[0];
+}
+export async function instRow(h: Harness, id: string) {
+  return (await h.ctx.db.query('SELECT * FROM instances WHERE id=$1', [id])).rows[0];
+}

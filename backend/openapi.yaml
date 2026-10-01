@@ -1,0 +1,717 @@
+openapi: 3.1.0
+info:
+  title: GlucoHost API (nazwa robocza)
+  version: 0.1.0
+  summary: Backend płatnego hostingu instancji Nightscout
+  description: |
+    Plik jest sprawdzany testem (`test/integration/schema.test.ts`): każda zarejestrowana trasa Fastify musi być tu opisana i odwrotnie.
+    Błędy: RFC 7807 (`application/problem+json`). Czasy: ISO 8601 UTC.
+    Stany konta widoczne dla klienta: `pending | active | past_due | suspended | deleted` (mapowanie z wewnętrznych: patrz docs/STATE-MACHINE.md).
+servers:
+  - url: http://localhost:3000
+    description: lokalnie
+tags:
+  - name: public
+  - name: auth
+  - name: me
+  - name: admin
+  - name: webhooks
+security: []
+paths:
+  /healthz:
+    get:
+      tags: [public]
+      summary: Liveness
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { ok: { type: boolean } } } } } }
+  /v1/plans:
+    get:
+      tags: [public]
+      summary: Plany i ceny (źródło prawdy dla landingu)
+      responses:
+        '200':
+          description: Lista planów (cena 0 to zwykła wartość)
+          content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Plan' } } } } } }
+  /v1/billing/capabilities:
+    get:
+      tags: [public]
+      summary: Dostępne metody płatności, tryb BLIK i przypomnienia (publiczne, bez auth)
+      description: |
+        Zależy wyłącznie od konfiguracji serwera. Nagłówek `Cache-Control: public, max-age=60`. Waluty i plany: `GET /v1/plans` (nie duplikujemy).
+        `paypal` pojawia się w `methods` tylko przy `PAYPAL_ENABLED=true` (domyślnie wyłączone); przy wyłączonym `POST /v1/checkout` i `/v1/me/renew` z `method=paypal` zwracają 422 `method_not_available`.
+        `blikMode` = `recurring` przy `BLIK_RECURRING_ENABLED=true` (PLN), inaczej `manual_renewal`.
+        `currencies`: dla każdej metody z `methods` lista walut (ISO 4217, alfabetycznie), w których backend ją przyjmie. Waluty = waluty aktywnych planów (`plans.active`, te same co w `GET /v1/plans`); jedyne wbudowane ograniczenie to BLIK tylko PLN. Klucze `currencies` = elementy `methods`.
+        Metoda dostępna, ale waluta planu nieobsługiwana (BLIK + plan w EUR) → `POST /v1/checkout` i `POST /v1/me/renew` zwracają 422 `currency_not_supported_for_method` (z `method`, `currency`, `allowedCurrencies`); wyjątek: plan za 0 (trial) nie wymaga płatności i nie jest sprawdzany.
+      responses:
+        '200': { description: OK, headers: { Cache-Control: { schema: { type: string } } }, content: { application/json: { schema: { $ref: '#/components/schemas/BillingCapabilities' } } } }
+  /v1/status:
+    get:
+      tags: [public]
+      summary: Publiczny status i liczba wolnych miejsc
+      responses:
+        '200': { description: Status, content: { application/json: { schema: { $ref: '#/components/schemas/PublicStatus' } } } }
+  /v1/subdomain/{name}/available:
+    get:
+      tags: [public]
+      summary: Dostępność subdomeny
+      description: Walidacja DNS-safe (a-z0-9-, 3–40 znaków, bez `--`, bez myślnika na brzegach), lista zastrzeżonych nazw. Limit 30/min/IP.
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string, maxLength: 100 } }
+      responses:
+        '200': { description: Wynik, content: { application/json: { schema: { $ref: '#/components/schemas/SubdomainAvailability' } } } }
+        '429': { $ref: '#/components/responses/Problem' }
+  /v1/waitlist:
+    post:
+      tags: [public]
+      summary: Zapis na listę oczekujących
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/WaitlistRequest' } } }
+      responses:
+        '202': { description: Zapisano (idempotentnie po e-mailu), content: { application/json: { schema: { type: object, required: [position], properties: { position: { type: integer, minimum: 1 } } } } } }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/Problem' }
+  /v1/signup:
+    post:
+      tags: [auth]
+      summary: Rejestracja konta (zgody RODO zapisane z czasem i wersją regulaminu)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/SignupRequest' } } }
+      responses:
+        '201': { description: Konto utworzone, content: { application/json: { schema: { type: object, required: [accountId, session], properties: { accountId: { type: string, format: uuid }, session: { $ref: '#/components/schemas/Session' } } } } } }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/Problem' }
+  /v1/auth/login:
+    post:
+      tags: [auth]
+      summary: Logowanie hasłem (argon2id)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [email, password], additionalProperties: false, properties: { email: { type: string, format: email }, password: { type: string } } } } }
+      responses:
+        '200': { description: Sesja, content: { application/json: { schema: { type: object, properties: { session: { $ref: '#/components/schemas/Session' } } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/Problem' }
+  /v1/auth/magic-link:
+    post:
+      tags: [auth]
+      summary: Wyślij link logujący (zawsze 202 – brak enumeracji kont)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [email], additionalProperties: false, properties: { email: { type: string, format: email } } } } }
+      responses:
+        '202': { description: Przyjęto, content: { application/json: { schema: { type: object, properties: { accepted: { type: boolean } } } } } }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/Problem' }
+  /v1/auth/magic-link/verify:
+    post:
+      tags: [auth]
+      summary: Wymień jednorazowy token z linku na sesję
+      description: |
+        Token z e-maila: ważny `MAGIC_LINK_TTL_MINUTES` (domyślnie 15 min), **jednorazowy** (zużycie atomowe: równoległe wywołania tego samego tokenu – jedno 200, reszta 401 `token_used`), w bazie tylko hash.
+        Link w e-mailu powstaje z `MAGIC_LINK_URL_TEMPLATE` (domyślnie `${APP_URL}/#/auth/verify?token={token}`); front wywołuje to żądanie z tokenem z URL.
+        Odmowy (zawsze 401 problem+json, bez ujawniania istnienia konta): `token_expired` (token istniał, niezużyty, po TTL), `token_used` (już zużyty), `invalid_token` (nieznany/uszkodzony/konto niedostępne).
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [token], additionalProperties: false, properties: { token: { type: string } } } } }
+      responses:
+        '200': { description: Sesja, content: { application/json: { schema: { type: object, properties: { session: { $ref: '#/components/schemas/Session' } } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/Problem' }
+  /v1/auth/logout:
+    post:
+      tags: [auth]
+      summary: Wylogowanie klienta lub admina (unieważnia wszystkie tokeny konta)
+      description: |
+        Dla klienta i dla admina. Sesje są JWT z claimem `tv` (token_version konta); wylogowanie podnosi `accounts.token_version`, co unieważnia WSZYSTKIE wcześniej wydane tokeny tego konta (także na innych urządzeniach) – stąd brak listy jti. Kolejne użycie tokenu → 401 `unauthorized`.
+        Admin: wystarczy ważny token admina; wylogować można też sesję bez 2FA (`otp=false`) – unieważnienie nie wymaga TOTP.
+      security: [{ bearer: [] }]
+      responses:
+        '204': { description: Wylogowano }
+        '401': { $ref: '#/components/responses/Problem' }
+  /v1/admin/login:
+    post:
+      tags: [admin]
+      summary: Logowanie admina – hasło + TOTP (jednorazowy kod, anty-replay)
+      description: |
+        Jeden krok: email + hasło + 6-cyfrowy kod TOTP w **jednym** żądaniu (brak osobnego kroku „podaj kod”). Konta admina zakłada `npm run create-admin` (sekret TOTP pokazywany raz).
+        Sesja: Bearer JWT, ważna 2 h, z claimem `otp=true`; trasy `/v1/admin/*` wymagają go (inaczej 403 `admin_2fa_required`). `GET /v1/me` zwraca `role: admin`; `POST /v1/auth/login` dla admina zawsze 401 `invalid_credentials`.
+        Błędy 401: `invalid_credentials` (zły email/hasło, konto nie jest adminem albo bez TOTP – bez rozróżnienia), `totp_required` (brak/zły/zużyty kod – kod TOTP działa tylko raz, anty-replay). 422 `validation_error` (np. kod nie ma 6 cyfr), 429 `rate_limited`.
+        Front: wyślij `totp` razem z hasłem; na `totp_required` poproś o NOWY kod (ten sam kod w tym samym oknie 30 s zostanie odrzucony po użyciu).
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [email, password, totp], additionalProperties: false, properties: { email: { type: string, format: email }, password: { type: string }, totp: { type: string, pattern: '^[0-9]{6}$' } } } } }
+      responses:
+        '200': { description: Sesja admina (2 h, claim otp), content: { application/json: { schema: { type: object, properties: { session: { $ref: '#/components/schemas/Session' } } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/Problem' }
+  /v1/checkout:
+    post:
+      tags: [me]
+      summary: Zamówienie – tworzy subskrypcję (pending) + instancję (requested) i sesję płatności
+      description: |
+        Wymaga `Idempotency-Key`. Cena planu 0 → bez dostawcy, odpowiedź 202 i natychmiastowa aktywacja okresu próbnego.
+        Płatny plan → 201 z `payment.checkoutUrl`. Tryb rozliczania: karta = `recurring`; BLIK = `recurring` tylko gdy włączone (`BLIK_RECURRING_ENABLED`, PLN), w przeciwnym razie `manual_renewal` (płatność jednorazowa + przypomnienia 7/3/1 dzień).
+        Brak miejsc → 409 `capacity_full` (klient kieruje się na `/v1/waitlist`).
+        Metoda spoza `GET /v1/billing/capabilities` (`methods`) → 422 `method_not_available`; BLIK dla planu w walucie innej niż PLN → 422 `currency_not_supported_for_method` (`capabilities.currencies`). Plan za 0 nie sprawdza metody/waluty.
+        Semantyczny błąd `instanceSettings` (zakres per jednostka, złe jednostki, kolejność progów lub alarmów timeago) → 422 `invalid_instance_settings` z `errors[]` i czytelnym `detail`; nic nie jest zapisywane. `errors[].code` ∈ `out_of_range`, `wrong_units`, `threshold_order`, `timeago_order`; dokładne zakresy per jednostka (w tym lukę mmol 33,4–49 → `out_of_range`) opisuje schemat `InstanceSettings`.
+        Konto zawieszone przez admina (`suspensionReason=admin`) → 409 problem+json (type `…/problems/suspended-by-admin`, code `suspended_by_admin`): płatność nie odblokuje konta.
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/CheckoutRequest' } } }
+      responses:
+        '201': { description: Sesja płatności utworzona, headers: { Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' } }, content: { application/json: { schema: { $ref: '#/components/schemas/CheckoutResponse' } } } }
+        '202': { description: Plan darmowy – aktywowano bez płatności (zakładanie instancji w toku), content: { application/json: { schema: { $ref: '#/components/schemas/CheckoutResponse' } } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/Problem' }
+  /v1/me:
+    get:
+      tags: [me]
+      summary: Profil + skrót subskrypcji i instancji (wyłącznie dane zalogowanego konta)
+      description: Dostępne dla klienta i dla admina z sesją 2FA (`role` = `customer` | `admin`, zawsze obecne; admin ma `subscription` i `instance` = null). Sesja admina bez 2FA → 403 `admin_2fa_required`.
+      security: [{ bearer: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Me' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+    delete:
+      tags: [me]
+      summary: Żądanie usunięcia konta i danych (RODO)
+      description: |
+        Z dowolnego stanu → `scheduled_deletion` z oknem `GDPR_DELETE_DELAY_HOURS` (domyślnie 72 h). Nie kasuje natychmiast.
+        Zatrzymuje rozliczanie u dostawcy, unieważnia sesje. Faktyczne usunięcie robi scheduler po `deleteAfter`.
+        Konto bez subskrypcji jest anonimizowane od razu.
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [confirm], additionalProperties: false, properties: { confirm: { const: DELETE } } } } }
+      responses:
+        '202': { description: Przyjęto, content: { application/json: { schema: { type: object, properties: { accepted: { type: boolean }, deleteAfter: { type: [string, 'null'], format: date-time }, note: { type: string } } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+  /v1/me/subscription:
+    get:
+      tags: [me]
+      summary: Subskrypcja klienta
+      security: [{ bearer: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Subscription' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+  /v1/me/renew:
+    post:
+      tags: [me]
+      summary: Ręczne odnowienie (tylko billing_mode=manual_renewal, np. BLIK jednorazowy)
+      description: |
+        Wymaga `Idempotency-Key`. Okres przedłuża dopiero webhook `payment_intent.succeeded`.
+        Konto zawieszone przez admina (`suspensionReason=admin`) → 409 problem+json (type `…/problems/suspended-by-admin`, code `suspended_by_admin`); płatność nie odblokuje konta.
+        `method`: ten sam zbiór co w `CheckoutRequest.method` (`card`, `blik`, `paypal`; domyślnie `blik`). Dostępność metody w danej instalacji = `GET /v1/billing/capabilities` (`methods`): metoda spoza listy (dziś `paypal` przy `PAYPAL_ENABLED=false`) → 422 `method_not_available`.
+        Waluta planu konta musi być obsługiwana przez metodę (`capabilities.currencies[method]`; BLIK tylko PLN) – inaczej 422 `currency_not_supported_for_method`.
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        content: { application/json: { schema: { type: object, additionalProperties: false, properties: { method: { enum: [card, blik, paypal], default: blik, description: "Jak `CheckoutRequest.method`; dostępność = GET /v1/billing/capabilities (`paypal` tylko gdy PAYPAL_ENABLED=true, inaczej 422 `method_not_available`)" } } } } }
+      responses:
+        '201': { description: Sesja płatności, headers: { Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' } }, content: { application/json: { schema: { type: object, properties: { subscriptionId: { type: string, format: uuid }, payment: { $ref: '#/components/schemas/PaymentInfo' } } } } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+  /v1/me/cancel:
+    post:
+      tags: [me]
+      summary: Anuluj na koniec okresu (dostęp do końca okresu; potem suspended, dane zostają)
+      security: [{ bearer: [] }]
+      responses:
+        '200': { description: Zaktualizowana subskrypcja, content: { application/json: { schema: { $ref: '#/components/schemas/Subscription' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+  /v1/me/resume:
+    post:
+      tags: [me]
+      summary: Cofnij anulowanie (przed końcem okresu)
+      security: [{ bearer: [] }]
+      responses:
+        '200': { description: Zaktualizowana subskrypcja, content: { application/json: { schema: { $ref: '#/components/schemas/Subscription' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+  /v1/me/instance/restart:
+    post:
+      tags: [me]
+      summary: Restart kontenera instancji (asynchronicznie)
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKeyOptional' }]
+      responses:
+        '202': { description: Przyjęto, headers: { Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' } }, content: { application/json: { schema: { type: object, properties: { instanceId: { type: string, format: uuid }, accepted: { type: boolean } } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+  /v1/me/backups:
+    get:
+      tags: [me]
+      summary: Metadane backupów (bez kluczy obiektów i bez zawartości)
+      security: [{ bearer: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Backups' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+  /v1/webhooks/stripe:
+    post:
+      tags: [webhooks]
+      summary: Webhook Stripe (jedyny endpoint dostawcy płatności)
+      description: |
+        Weryfikacja podpisu `Stripe-Signature` na surowym ciele PRZED zapisem → zapis do `webhook_events` (UNIQUE(provider,event_id)) → kolejka → 200.
+        Duplikat też dostaje 200 (`duplicate: true`). Zły podpis → 400 i nic nie jest zapisywane. Bez rate-limitu. Lista zdarzeń: docs/WEBHOOKS.md.
+      parameters:
+        - { name: Stripe-Signature, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, description: Obiekt Event Stripe } } }
+      responses:
+        '200': { description: Przyjęto, content: { application/json: { schema: { type: object, properties: { received: { const: true }, duplicate: { type: boolean } } } } } }
+        '400': { $ref: '#/components/responses/Problem' }
+  /v1/admin/accounts:
+    get:
+      tags: [admin]
+      summary: Lista kont (bez sekretów)
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Limit' }, { $ref: '#/components/parameters/Offset' }, { name: status, in: query, schema: { type: string } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/AdminAccount' } } } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+  /v1/admin/instances:
+    get:
+      tags: [admin]
+      summary: Lista instancji + pojemność węzła
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Limit' }, { $ref: '#/components/parameters/Offset' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { capacity: { $ref: '#/components/schemas/Capacity' }, items: { type: array, items: { $ref: '#/components/schemas/AdminInstance' } } } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+  /v1/admin/webhooks:
+    get:
+      tags: [admin]
+      summary: Ostatnie webhooki (filtr po statusie, np. manual_review)
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Limit' }, { name: status, in: query, schema: { enum: [received, processed, ignored, skipped_stale, manual_review, failed, rejected] } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/AdminWebhook' } } } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+  /v1/admin/webhooks/{id}/resolve:
+    post:
+      tags: [admin]
+      summary: Ręczny review zdarzenia w manual_review (approve = zastosuj mimo niezgodności; reject = odrzuć)
+      security: [{ bearer: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [resolution, reason], additionalProperties: false, properties: { resolution: { enum: [approve, reject] }, reason: { type: string, minLength: 3, maxLength: 500 } } } } }
+      responses:
+        '200': { description: Rozstrzygnięto, content: { application/json: { schema: { type: object, properties: { id: { type: integer }, status: { type: string } } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+  /v1/admin/subscriptions/{id}/suspend:
+    post:
+      tags: [admin]
+      summary: Zawieś ręcznie (kontener zatrzymany, dane zostają; ustawia suspended_by_admin – płatność nie wznowi konta do czasu `unsuspend`)
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminSubAction' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+  /v1/admin/subscriptions/{id}/resume:
+    post:
+      tags: [admin]
+      summary: Wznów (suspended → active)
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminSubAction' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+  /v1/admin/subscriptions/{id}/unsuspend:
+    post:
+      tags: [admin]
+      summary: Zdejmij ręczne zawieszenie (suspended_by_admin=false, powrót do active; kontener wznowiony)
+      description: Tylko dla konta zawieszonego przez admina (`POST …/suspend`); inaczej 409 `not_suspended_by_admin`. Wymaga sesji admina z 2FA, audytowane.
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminSubAction' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+  /v1/admin/payments/{id}/mark-refunded:
+    post:
+      tags: [admin]
+      summary: Oznacz wpłatę odebraną na koncie zawieszonym przez admina jako zwróconą (gasi paidWhileAdminSuspended)
+      description: >-
+        `id` = payments.id. Ustawia `payments.refund_handled_at` i zapisuje audyt `payment.refund_marked`. Idempotentne: powtórka zwraca ten sam znacznik (`alreadyMarked=true`), nie zmienia go i nie dopisuje audytu.
+        404 `payment_not_found`; 409 `payment_not_received_on_admin_suspended`, gdy płatność nie została odebrana na koncie zawieszonym przez admina. Audytowane.
+        **2FA:** wymuszane przy LOGOWANIU admina (`POST /v1/admin/login` = hasło + TOTP → token z claimem `otp=true`), nie per akcja. Endpoint wymaga sesji z `otp=true` (brak → 403 `admin_2fa_required`), ale NIE żąda ponownego kodu TOTP przy samej akcji (brak step-upu). Sesja admina żyje 2 h albo do `POST /v1/auth/logout`.
+      security: [{ bearer: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminPaymentRefund' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+  /v1/admin/subscriptions/{id}/retry-provisioning:
+    post:
+      tags: [admin]
+      summary: Ponów zakładanie instancji (failed → provisioning)
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminSubAction' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+  headers:
+    IdempotentReplayed:
+      description: '`true` gdy odpowiedź pochodzi z zapisanego wyniku tego samego Idempotency-Key'
+      schema: { type: string, const: 'true' }
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: 8–128 znaków [A-Za-z0-9_-:.]. Klucz jest zakresowany do konta i endpointu. Ta sama treść → ten sam wynik; inna treść → 422; równoległa powtórka → 409.
+      schema: { type: string, minLength: 8, maxLength: 128 }
+    IdempotencyKeyOptional:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: { type: string, minLength: 8, maxLength: 128 }
+    Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+    Offset: { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+    SubId: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+  responses:
+    Problem:
+      description: Błąd (RFC 7807)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+  schemas:
+    Problem:
+      type: object
+      required: [type, title, status, code]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        code:
+          type: string
+          description: Stabilny kod maszynowy (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu.
+        detail: { type: string }
+        instance: { type: string }
+        errors:
+          type: array
+          description: Dla validation_error oraz invalid_instance_settings (pole code = powód szczegółowy)
+          items: { type: object, properties: { field: { type: string }, code: { type: string }, message: { type: string } } }
+        retryAfterSeconds: { type: integer, description: Tylko dla rate_limited }
+        suspensionReason: { enum: [admin], description: Tylko dla suspended_by_admin (409 na /v1/checkout i /v1/me/renew) }
+    BillingCapabilities:
+      type: object
+      required: [methods, currencies, blikMode, reminderDays]
+      properties:
+        methods: { type: array, items: { enum: [card, blik, paypal] }, description: "Zawsze card i blik; paypal tylko gdy PAYPAL_ENABLED=true" }
+        currencies:
+          type: object
+          description: 'Mapa metoda → dozwolone waluty (waluty aktywnych planów; BLIK tylko PLN). Klucze = `methods`. Np. `{ card: [EUR, PLN], blik: [PLN] }`. Lista może być pusta, gdy brak aktywnego planu w takiej walucie.'
+          properties:
+            card: { type: array, items: { type: string, pattern: '^[A-Z]{3}$' } }
+            blik: { type: array, items: { type: string, pattern: '^[A-Z]{3}$' } }
+            paypal: { type: array, items: { type: string, pattern: '^[A-Z]{3}$' } }
+          additionalProperties: false
+        blikMode: { enum: [recurring, manual_renewal] }
+        reminderDays: { type: array, items: { type: integer }, description: 'Dni przed końcem okresu (REMINDER_DAYS), malejąco, domyślnie [7,3,1]; dotyczy manual_renewal' }
+    Session:
+      type: object
+      required: [token, tokenType, expiresAt]
+      properties:
+        token: { type: string }
+        tokenType: { const: Bearer }
+        expiresAt: { type: string, format: date-time }
+    Plan:
+      type: object
+      required: [id, name, priceMinor, currency, interval, intervalCount, maxInstances]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        priceMinor: { type: integer, minimum: 0, description: 'Grosze/centy; 0 to zwykła wartość' }
+        currency: { type: string, pattern: '^[A-Z]{3}$' }
+        interval: { enum: [day, week, month, year] }
+        intervalCount: { type: integer }
+        maxInstances: { type: integer }
+    Capacity:
+      type: object
+      properties: { total: { type: integer }, taken: { type: integer }, used: { type: integer }, free: { type: integer } }
+    PublicStatus:
+      type: object
+      required: [status, beta, capacity, instances]
+      properties:
+        status: { const: operational }
+        beta: { type: boolean }
+        capacity:
+          type: object
+          required: [total, taken, free]
+          properties: { total: { type: integer }, taken: { type: integer }, free: { type: integer } }
+        instances: { type: object, properties: { online: { type: integer }, offline: { type: integer } } }
+    SubdomainAvailability:
+      type: object
+      required: [name, available]
+      properties:
+        name: { type: string }
+        available: { type: boolean }
+        reason: { enum: [taken, reserved, too_short, too_long, invalid_chars, invalid_edges] }
+    WaitlistRequest:
+      type: object
+      required: [email, consent]
+      additionalProperties: false
+      properties:
+        email: { type: string, format: email }
+        planId: { type: string }
+        locale: { enum: [en, pl, de], default: en }
+        consent: { const: true }
+    SignupRequest:
+      type: object
+      required: [email, consents]
+      additionalProperties: false
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 10, maxLength: 200, description: Opcjonalne – bez hasła konto loguje się tylko magic-linkiem }
+        locale: { enum: [en, pl, de], default: en }
+        timezone: { type: string, description: IANA, default: UTC }
+        consents:
+          type: object
+          required: [terms, privacy, healthData]
+          additionalProperties: false
+          properties:
+            terms: { const: true }
+            privacy: { const: true }
+            healthData: { const: true, description: Zgoda art. 9 RODO }
+            termsVersion: { type: string, default: beta-1 }
+    CheckoutRequest:
+      type: object
+      required: [planId, subdomain, apiSecret]
+      additionalProperties: false
+      properties:
+        planId: { type: string }
+        subdomain: { type: string }
+        apiSecret: { type: string, minLength: 12, maxLength: 64, description: 'API_SECRET Nightscouta (drukowalny ASCII bez spacji); szyfrowany AES-256-GCM, nigdy nie zwracany' }
+        settings:
+          type: object
+          additionalProperties: false
+          properties:
+            units: { enum: [mg/dl, mmol], default: mg/dl }
+            timezone: { type: string }
+            language: { enum: [en, pl, de] }
+        method: { enum: [card, blik, paypal], default: card, description: "`paypal` tylko gdy PAYPAL_ENABLED=true (patrz GET /v1/billing/capabilities); inaczej 422 `method_not_available`" }
+        instanceSettings: { $ref: '#/components/schemas/InstanceSettings' }
+    InstanceSettings:
+      type: object
+      additionalProperties: false
+      description: |
+        Opcjonalna whitelista ustawień Nightscout (nieznane klucze => 422 `validation_error`). Brak `instanceSettings` = dotychczasowe zachowanie. `dataSource` to wyłącznie metadane – bez haseł/poświadczeń do usług glikemii.
+
+        **Jednostki (jednoznacznie):** progi `bgLow`, `bgTargetBottom`, `bgTargetTop`, `bgHigh` są ZAWSZE interpretowane w jednostkach z requestu – `instanceSettings.units`, a gdy go brak `settings.units`, domyślnie mg/dl. Nic nie jest po cichu przeliczane z innej jednostki.
+        Wartość ewidentnie z innej jednostki (`units=mmol` i wartość >= 50 albo `units=mg/dl` i wartość < 20) => 422 `invalid_instance_settings` (`errors[].code=wrong_units`) z komunikatem o jednostkach.
+
+        **Zakresy (włącznie z końcami), dokładnie jak w kodzie (`THRESHOLD_RANGES`)** – wartość poza zakresem, ale nie „z innej jednostki” => 422 `invalid_instance_settings`, `errors[].code=out_of_range`, komunikat `<klucz> must be between <min> and <max> <mmol/L|mg/dL>`:
+
+        | pole | mg/dl | mmol/L |
+        |---|---|---|
+        | `bgLow` | 20–100 | 1,1–5,5 |
+        | `bgTargetBottom` | 40–150 | 2,2–8,3 |
+        | `bgTargetTop` | 100–300 | 5,6–16,6 |
+        | `bgHigh` | 120–600 | 6,7–33,3 |
+
+        Zakresy mmol są spójne z mg/dl po przeliczeniu ×18,0182 z zaokrągleniem (np. 16,6 → 299 ≤ 300, natomiast 16,7 → 301 > 300 byłoby poza zakresem mg/dl – dlatego maks. `bgTargetTop` w mmol to 16,6, a nie 16,7; 33,3 → 600; 5,5 → 99; 5,6 → 101).
+        **Luka w mmol:** wartości 33,4–49,99 (powyżej zakresu, ale poniżej progu podejrzenia pomylonej jednostki 50) zwracają `out_of_range`, nie `wrong_units`. Analogicznie w mg/dl: wartości 20–99 dla `bgTargetTop` (itd.) poniżej dolnej granicy pola to `out_of_range`; `wrong_units` tylko < 20 (mg/dl) albo >= 50 (mmol). Wartości mg/dl > 600 to `out_of_range`.
+        Do kontenera trafia zawsze liczba całkowita mg/dL (ENV `BG_*`). Wymagana kolejność: bgLow < bgTargetBottom < bgTargetTop < bgHigh (brakujące = domyślne Nightscout 55/80/180/260 mg/dL).
+
+        **Alarmy timeago:** `alarmTimeagoWarn`/`alarmTimeagoUrgent` (minuty albo bool). Brakująca wartość lub `true` jest uzupełniana domyślnymi Nightscout (warn 15, urgent 30 min; `lib/settings.js`) i wymagane jest warn < urgent po uzupełnieniu (np. warn=60 z urgent pominiętym/true => 422 `invalid_instance_settings`, `errors[].code=timeago_order`). `false` = alarm wyłączony => bez porównania.
+
+        **Wyłączanie alarmów:** backend NIE blokuje (`alarmLow:false` itd. to wybór klienta). Gdy `alarmLow` lub `alarmUrgentLow` = false, zapisuje audyt `instance_settings.alarms_disabled` (actor klient, entity instancja, meta `{keys:[…]}` – tylko nazwy kluczy alarmowych ustawionych na false, bez progów). **Wymaganie dla UI: wyłączenie alarmu niskiego cukru musi wymagać jawnego potwierdzenia użytkownika przed wysłaniem requestu** (backend tego nie egzekwuje).
+      properties:
+        units: { enum: [mg/dl, mmol], description: Nadrzędne wobec settings.units → DISPLAY_UNITS }
+        bgLow: { type: number, description: 'BG_LOW; w `units`: mg/dl 20–100, mmol 1,1–5,5' }
+        bgTargetBottom: { type: number, description: 'BG_TARGET_BOTTOM; w `units`: mg/dl 40–150, mmol 2,2–8,3' }
+        bgTargetTop: { type: number, description: 'BG_TARGET_TOP; w `units`: mg/dl 100–300, mmol 5,6–16,6' }
+        bgHigh: { type: number, description: 'BG_HIGH; w `units`: mg/dl 120–600, mmol 6,7–33,3' }
+        alarmHigh: { type: boolean, description: ALARM_HIGH on/off }
+        alarmLow: { type: boolean, description: ALARM_LOW on/off }
+        alarmUrgentHigh: { type: boolean, description: ALARM_URGENT_HIGH on/off }
+        alarmUrgentLow: { type: boolean, description: ALARM_URGENT_LOW on/off }
+        alarmTimeagoWarn: { oneOf: [{ type: boolean }, { type: integer, minimum: 5, maximum: 720 }], description: 'false=off; true=on (domyślne minuty Nightscout); liczba = on + ALARM_TIMEAGO_WARN_MINS' }
+        alarmTimeagoUrgent: { oneOf: [{ type: boolean }, { type: integer, minimum: 5, maximum: 720 }], description: 'jak wyżej, ALARM_TIMEAGO_URGENT(_MINS); przy obu liczbach urgent > warn' }
+        language: { enum: [bg, cs, de, dk, el, en, es, fi, fr, he, hr, it, ko, nb, nl, pl, pt, ro, ru, sk, sv, tr, zh_cn, zh_tw], description: Kod LANGUAGE Nightscouta }
+        dataSource: { enum: [xdrip, dexcom_share, libre_link_up, other], description: Metadane (bez ENV kontenera) }
+    PaymentInfo:
+      type: object
+      required: [method, billingMode, amountMinor, currency]
+      properties:
+        method: { enum: [card, blik, paypal, none] }
+        provider: { type: [string, 'null'] }
+        billingMode: { enum: [recurring, manual_renewal] }
+        blikMode:
+          type: [string, 'null']
+          enum: [recurring, manual_renewal, null]
+          description: 'Tylko dla BLIK: recurring albo manual_renewal (jednorazowy z przypomnieniem). Dla innych metod null.'
+        amountMinor: { type: integer }
+        currency: { type: string }
+        checkoutUrl: { type: [string, 'null'], format: uri }
+    CheckoutResponse:
+      type: object
+      required: [subscriptionId, instanceId, status, payment, instanceUrl]
+      properties:
+        subscriptionId: { type: string, format: uuid }
+        instanceId: { type: string, format: uuid }
+        status: { const: pending }
+        payment: { $ref: '#/components/schemas/PaymentInfo' }
+        instanceUrl: { type: string, format: uri }
+    Subscription:
+      type: object
+      required: [id, status, plan, billingMode]
+      properties:
+        id: { type: string, format: uuid }
+        status: { enum: [pending, active, past_due, suspended, deleted] }
+        plan: { type: object, properties: { id: { type: string }, name: { type: string }, priceMinor: { type: integer }, currency: { type: string }, interval: { type: string }, intervalCount: { type: integer } } }
+        billingMode: { enum: [recurring, manual_renewal] }
+        paymentMethod: { type: [string, 'null'] }
+        blikMode: { type: [string, 'null'], enum: [recurring, manual_renewal, null] }
+        currentPeriodEnd: { type: [string, 'null'], format: date-time }
+        nextBillingAt: { type: [string, 'null'], format: date-time, description: 'null przy manual_renewal i przy anulowaniu' }
+        cancelAtPeriodEnd: { type: boolean }
+        renewalRequired: { type: boolean, description: 'true gdy klient musi ręcznie wpłacić, by przedłużyć (manual_renewal, cena > 0)' }
+        graceUntil: { type: [string, 'null'], format: date-time, description: 'Tylko status past_due' }
+        suspendedAt: { type: [string, 'null'], format: date-time }
+        suspensionReason:
+          type: [string, 'null']
+          enum: [payment, admin, null]
+          description: "Tylko gdy status=suspended: `payment` (brak płatności/koniec subskrypcji/retencja) albo `admin` (ręczne zawieszenie – płatność NIE odblokuje konta; `POST /v1/me/renew` i `POST /v1/checkout` zwracają 409 `suspended-by-admin`). W pozostałych stanach null."
+        dataRetainedUntil: { type: [string, 'null'], format: date-time, description: 'Tylko status suspended; = delete_after. Dane nie zostaną usunięte wcześniej.' }
+        deletionScheduled: { type: boolean, description: 'true gdy usunięcie jest zaplanowane (po retencji i mailu ostrzegawczym albo na żądanie RODO); status nadal suspended' }
+        deletionRequestedByCustomer: { type: boolean }
+    Instance:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        subdomain: { type: string }
+        url: { type: string, format: uri }
+        state: { enum: [online, stopped, waitlisted, failed, provisioning] }
+        healthy: { type: [boolean, 'null'] }
+        lastHealthAt: { type: [string, 'null'], format: date-time }
+        memLimitMb: { type: integer }
+        settings: { type: object }
+        provisioning:
+          type: [object, 'null']
+          properties: { step: { type: [string, 'null'] }, failed: { type: boolean }, waitlisted: { type: boolean } }
+    Me:
+      type: object
+      required: [id, email, role, locale, timezone, createdAt, status, subscription, instance]
+      description: 'Wszystkie klucze są ZAWSZE obecne w odpowiedzi; `status`, `subscription` i `instance` mogą mieć wartość null (brak subskrypcji / konto admina).'
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        role: { enum: [customer, admin], description: Zawsze obecne }
+        locale: { type: string }
+        timezone: { type: string }
+        createdAt: { type: string, format: date-time }
+        status: { enum: [pending, active, past_due, suspended, deleted, null] }
+        subscription: { oneOf: [{ $ref: '#/components/schemas/Subscription' }, { type: 'null' }] }
+        instance: { oneOf: [{ $ref: '#/components/schemas/Instance' }, { type: 'null' }] }
+    Backups:
+      type: object
+      properties:
+        retentionDays: { type: integer }
+        lastBackupAt: { type: [string, 'null'], format: date-time }
+        items: { type: array, items: { type: object, properties: { id: { type: string, format: uuid }, createdAt: { type: string, format: date-time }, sizeBytes: { type: integer } } } }
+    AdminAccount:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        createdAt: { type: string, format: date-time }
+        deleted: { type: boolean }
+        subdomain: { type: [string, 'null'] }
+        subscription:
+          type: [object, 'null']
+          properties:
+            id: { type: string, format: uuid }
+            status: { type: string, description: Stan wewnętrzny }
+            clientStatus: { enum: [pending, active, past_due, suspended, deleted] }
+            billingMode: { enum: [recurring, manual_renewal] }
+            planId: { type: string }
+            currentPeriodEnd: { type: [string, 'null'], format: date-time }
+            deleteAfter: { type: [string, 'null'], format: date-time }
+            suspendedByAdmin: { type: boolean }
+            unrefundedPayments:
+              type: array
+              description: Niezwrócone płatności odebrane na koncie zawieszonym przez admina (audyt payment.received_on_admin_suspended + payments.refund_handled_at IS NULL), rosnąco po czasie odbioru (remis – kolejność zapisu audytu)
+              items: { type: object, properties: { id: { type: string, format: uuid, description: 'payments.id (do POST /v1/admin/payments/{id}/mark-refunded)' }, amountMinor: { type: integer }, currency: { type: string }, receivedAt: { type: string, format: date-time } } }
+            paidWhileAdminSuspended: { type: boolean, description: 'true, gdy unrefundedPayments jest niepusta (istnieje wpis audit_log payment.received_on_admin_suspended, którego płatność ma payments.refund_handled_at IS NULL). Gaśnie po POST /v1/admin/payments/{id}/mark-refunded; wpis audytu zostaje.' }
+    AdminInstance:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        accountId: { type: string, format: uuid }
+        subdomain: { type: string }
+        status: { enum: [requested, waitlisted, provisioning, running, stopped, failed, deleted] }
+        hostId: { type: string }
+        memLimitMb: { type: integer }
+        lastHealthAt: { type: [string, 'null'], format: date-time }
+        healthy: { type: [boolean, 'null'] }
+        provisionStep: { type: [string, 'null'] }
+    AdminWebhook:
+      type: object
+      properties:
+        id: { type: integer }
+        provider: { type: string }
+        eventId: { type: string }
+        type: { type: string }
+        status: { type: string }
+        receivedAt: { type: string, format: date-time }
+        processedAt: { type: [string, 'null'], format: date-time }
+        attempts: { type: integer }
+        lastError: { type: [string, 'null'] }
+        resolution: { type: [string, 'null'] }
+    AdminPaymentRefund:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        refundHandledAt: { type: string, format: date-time }
+        alreadyMarked: { type: boolean }
+    AdminSubAction:
+      type: object
+      properties: { id: { type: string, format: uuid }, status: { enum: [pending, active, past_due, suspended, deleted] } }

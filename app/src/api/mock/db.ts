@@ -1,0 +1,126 @@
+import type {
+  AdminCustomerDto,
+  AdminEventDto,
+  BackupsDto,
+  BillingMode,
+  ExportDto,
+  InstanceDto,
+  InvoiceDto,
+  PaymentMethodType,
+  Role,
+  SubscriptionDto,
+} from '../types';
+
+export interface MockFlags {
+  /** every call fails with a network error (TypeError-like) */
+  offline: boolean;
+  /** provisioning stays on the "container" step */
+  provisionHold: boolean;
+  /** provisioning fails on the "probe" step */
+  provisionFail: boolean;
+  /** BLIK recurring available (backend BLIK_RECURRING_ENABLED) – otherwise manual_renewal */
+  blikRecurring: boolean;
+  /** capabilities report PayPal (off by default: the backend dropped PayPal) */
+  paypal: boolean;
+  /** capabilities still list BLIK for every currency (stale cache) – drives ?mock=blik-any-currency, the checkout/renew then answer 422 currency_not_supported_for_method */
+  blikAnyCurrency: boolean;
+  /** the "webhook" never arrives: a paid checkout stays unconfirmed (drives ?mock=confirming and the timeout message) */
+  confirmHold: boolean;
+  latencyMs: number;
+  stepMs: number;
+  /** delay between paying at the mock Stripe page and the "webhook" that confirms it */
+  confirmMs: number;
+}
+
+export type CheckoutKind = 'initial' | 'renewal' | 'upgrade';
+
+/** The mock "Stripe Checkout session". */
+export interface CheckoutRec {
+  id: string;
+  kind: CheckoutKind;
+  method: PaymentMethodType;
+  planId: string;
+  amountMinor: number;
+  currency: string;
+  billingMode: BillingMode;
+  /** open → (customer pays) paid → (webhook after confirmMs) settled; or failed / canceled */
+  status: 'open' | 'paid' | 'settled' | 'failed' | 'canceled';
+  /** epoch ms at which the webhook lands; null while the session is open (or held forever by `confirmHold`) */
+  confirmAt: number | null;
+}
+
+export interface MockAccount {
+  id: string;
+  email: string;
+  locale: string;
+  timezone: string;
+  createdAt: string;
+}
+
+export interface ProvisioningRec {
+  startedAt: number;
+  hold: boolean;
+  fail: boolean;
+}
+
+export interface Db {
+  version: 3;
+  flags: MockFlags;
+  /** `otp` = the session came from POST /admin/login (TOTP verified). An admin session without it gets 403 admin_2fa_required. */
+  session: { email: string; role: Role; otp?: boolean } | null;
+  account: MockAccount | null;
+  subscription: SubscriptionDto | null;
+  instance: InstanceDto | null;
+  invoices: InvoiceDto[];
+  backups: BackupsDto['items'];
+  exports: Record<string, ExportDto & { readyAt: number }>;
+  checkouts: Record<string, CheckoutRec>;
+  provisioning: ProvisioningRec | null;
+  idem: Record<string, { fingerprint: string; result: unknown }>;
+  capacity: { total: number; taken: number; waitlist: number };
+  waitlist: string[];
+  adminCustomers: AdminCustomerDto[];
+  events: AdminEventDto[];
+  /** observable side-effect counters (used by tests to prove idempotency) */
+  counters: {
+    signups: number;
+    checkouts: number;
+    renewals: number;
+    exports: number;
+    restarts: number;
+    waitlist: number;
+    /** backend audit `instance_settings.alarms_disabled` (a low-glucose alarm was switched off in a checkout) */
+    alarmAudits: number;
+    /** backend audit `payment.refund_marked` */
+    refundAudits: number;
+    /** POST /v1/auth/logout calls (customer and admin) – the backend bumps token_version, every older token is dead */
+    logouts?: number;
+    /** 422 currency_not_supported_for_method answers (checkout + renew) */
+    currencyRejections?: number;
+  };
+  /** mock payments registry for POST /admin/payments/{id}/mark-refunded: `refundHandledAt` null = not refunded yet */
+  payments: Record<string, { subscriptionId: string; receivedOnAdminSuspended: boolean; refundHandledAt: string | null }>;
+  /** TOTP codes already accepted by POST /admin/login (anti-replay, like the backend: a code works once) */
+  usedTotp: string[];
+  seq: number;
+  /** mock magic links: fingerprints (never the tokens themselves) of links that were already redeemed – they are one-time */
+  usedLinks?: string[];
+}
+
+export const DEFAULT_FLAGS: MockFlags = {
+  offline: false,
+  provisionHold: false,
+  provisionFail: false,
+  blikRecurring: false,
+  paypal: false,
+  blikAnyCurrency: false,
+  confirmHold: false,
+  latencyMs: 250,
+  stepMs: 1400,
+  confirmMs: 2500,
+};
+
+export function nextId(db: Db, prefix: string): string {
+  db.seq += 1;
+  return `${prefix}_${db.seq.toString(36).padStart(4, '0')}${Math.random().toString(36).slice(2, 6)}`;
+}

@@ -1,0 +1,54 @@
+import type { SubdomainReason } from '@/api/types';
+
+export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+export const SUBDOMAIN_MIN = 3;
+export const SUBDOMAIN_MAX = 40;
+/** backend rules (openapi /subdomain/{name}/available): a-z0-9-, 3–40 chars, no hyphen at the edges, no `--` */
+export const SUBDOMAIN_RE = /^[a-z0-9](?:[a-z0-9]|-(?!-)){1,38}[a-z0-9]$/;
+
+export function emailOk(e: string): boolean {
+  return EMAIL_RE.test(e.trim());
+}
+
+export function subdomainValid(v: string): boolean {
+  return SUBDOMAIN_RE.test(v.toLowerCase());
+}
+
+/** same order of checks as the backend: length, characters, edges (`reserved` / `taken` come from the server) */
+export function subdomainProblem(raw: string): Extract<SubdomainReason, 'too_short' | 'too_long' | 'invalid_chars' | 'invalid_edges'> | null {
+  const v = raw.trim().toLowerCase();
+  if (v.length < SUBDOMAIN_MIN) return 'too_short';
+  if (v.length > SUBDOMAIN_MAX) return 'too_long';
+  if (!/^[a-z0-9-]+$/.test(v)) return 'invalid_chars';
+  if (v.startsWith('-') || v.endsWith('-') || v.includes('--')) return 'invalid_edges';
+  return null;
+}
+
+/** 0 = empty … 4 = strong */
+export function passwordStrength(s: string): 0 | 1 | 2 | 3 | 4 {
+  if (!s) return 0;
+  let score = 0;
+  if (s.length >= 12) score++;
+  if (s.length >= 16) score++;
+  if (/[a-z]/.test(s) && /[A-Z]/.test(s) && /\d/.test(s)) score++;
+  if (/[^A-Za-z0-9]/.test(s) || s.length >= 22) score++;
+  return Math.max(1, Math.min(4, score)) as 1 | 2 | 3 | 4;
+}
+
+const SECRET_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+
+export function generateSecret(length = 20): string {
+  const a = new Uint32Array(length);
+  crypto.getRandomValues(a);
+  let out = '';
+  for (const n of a) out += SECRET_CHARS.charAt(n % SECRET_CHARS.length);
+  return out;
+}
+
+/** small non-cryptographic fingerprint (used only to detect "same request" – never for secrets at rest) */
+export function fingerprint(value: unknown): string {
+  const s = JSON.stringify(value);
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(36);
+}

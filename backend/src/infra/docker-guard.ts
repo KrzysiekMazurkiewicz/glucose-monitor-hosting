@@ -1,0 +1,130 @@
+import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
+
+/**
+ * Docker Guard – minimalny proxy polityk przed socketem Dockera (zamiast „głupiego” docker-socket-proxy, który nie umie
+ * filtrować po etykietach ani sprawdzać ciała żądania). Orchestrator rozmawia z Dockerem WYŁĄCZNIE przez niego.
+ *
+ * Polityka (deny by default):
+ *  - GET  /_ping, /version
+ *  - GET  /containers/json                  → wymuszony filtr label=saas=true
+ *  - GET  /containers/{id}/json             → tylko kontenery z etykietą saas=true
+ *  - POST /containers/create?name=ns-<sub>  → ciało musi spełniać politykę (etykieta saas=true, sieć ns-saas, limit pamięci,
+ *                                             brak privileged / bind-mountów / urządzeń / host-network / portów / cap_add / pid|ipc host)
+ *  - POST /containers/{id}/(start|stop|restart), DELETE /containers/{id} → tylko kontenery z saas=true
+ *  - WSZYSTKO inne (exec, attach, logs, images, volumes, networks, build, swarm, secrets, system, ...) → 403
+ */
+export interface GuardPolicy {
+  network: string;
+  allowedImagePrefixes: string[];
+  maxMemoryBytes: number;
+  namePattern: RegExp;
+}
+export const defaultPolicy = (o: Partial<GuardPolicy> = {}): GuardPolicy => ({
+  network: 'ns-saas',
+  allowedImagePrefixes: ['nightscout/cgm-remote-monitor'],
+  maxMemoryBytes: 512 * 1024 * 1024,
+  namePattern: /^ns-[a-z0-9]([a-z0-9-]{1,38})[a-z0-9]$/,
+  ...o,
+});
+
+export type Decision = { allow: true; rewriteQuery?: string } | { allow: false; reason: string };
+export type LabelLookup = (idOrName: string) => Promise<Record<string, string> | null>; // null = kontener nie istnieje
+
+const ID = '[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}';
+
+export function validateCreateBody(body: any, name: string | null, p: GuardPolicy): string | null {
+  if (!name || !p.namePattern.test(name)) return 'container name must match ns-<subdomain>';
+  if (!body || typeof body !== 'object') return 'body required';
+  if (body.Labels?.saas !== 'true') return 'label saas=true required';
+  if (typeof body.Image !== 'string' || !p.allowedImagePrefixes.some((x) => body.Image.startsWith(x))) return 'image not allowed';
+  const h = body.HostConfig ?? {};
+  if (h.Privileged) return 'privileged forbidden';
+  if (h.NetworkMode !== p.network) return `NetworkMode must be ${p.network}`;
+  if (!(typeof h.Memory === 'number' && h.Memory > 0 && h.Memory <= p.maxMemoryBytes)) return 'memory limit required and bounded';
+  for (const k of ['Binds', 'Mounts', 'Devices', 'DeviceRequests', 'PortBindings', 'Links', 'VolumesFrom', 'ExtraHosts', 'Sysctls', 'CapAdd', 'DeviceCgroupRules'])
+    if (h[k] && (Array.isArray(h[k]) ? h[k].length : Object.keys(h[k]).length)) return `HostConfig.${k} forbidden`;
+  if (h.PublishAllPorts) return 'PublishAllPorts forbidden';
+  for (const k of ['PidMode', 'IpcMode', 'UTSMode', 'UsernsMode', 'CgroupnsMode', 'CgroupParent', 'Cgroup', 'Runtime', 'Ulimits_'])
+    if (h[k] && h[k] !== 'private') return `HostConfig.${k} forbidden`;
+  if (h.SecurityOpt?.some((s: string) => !/^no-new-privileges(:true|=true)?$/.test(s))) return 'SecurityOpt forbidden';
+  if (body.Volumes && Object.keys(body.Volumes).length) return 'Volumes forbidden';
+  if (body.ExposedPorts && Object.keys(body.ExposedPorts).length) return 'ExposedPorts forbidden';
+  if (body.User === '0' || body.User === 'root') return 'root user forbidden';
+  return null;
+}
+
+export async function evaluate(method: string, rawUrl: string, body: unknown, lookup: LabelLookup, p: GuardPolicy): Promise<Decision> {
+  const u = new URL(rawUrl, 'http://guard');
+  const path = u.pathname.replace(/^\/v\d+\.\d+/, '');
+  const deny = (reason: string): Decision => ({ allow: false, reason });
+  const saas = async (id: string): Promise<Decision> => {
+    const l = await lookup(id);
+    if (l === null) return { allow: true }; // nieistniejący – Docker sam odpowie 404 (idempotentne stop/remove)
+    return l.saas === 'true' ? { allow: true } : deny('container is not managed (label saas=true missing)');
+  };
+  if (method === 'GET' && (path === '/_ping' || path === '/version')) return { allow: true };
+  if (method === 'GET' && path === '/containers/json') {
+    const f = (() => { try { return JSON.parse(u.searchParams.get('filters') ?? '{}'); } catch { return {}; } })();
+    f.label = [...new Set([...(Array.isArray(f.label) ? f.label : []), 'saas=true'])];
+    u.searchParams.set('filters', JSON.stringify(f));
+    return { allow: true, rewriteQuery: u.search };
+  }
+  let m: RegExpMatchArray | null;
+  if (method === 'GET' && (m = path.match(new RegExp(`^/containers/(${ID})/json$`)))) return saas(m[1]);
+  if (method === 'POST' && path === '/containers/create') {
+    const why = validateCreateBody(body, u.searchParams.get('name'), p);
+    return why ? deny(why) : { allow: true };
+  }
+  if (method === 'POST' && (m = path.match(new RegExp(`^/containers/(${ID})/(start|stop|restart)$`)))) return saas(m[1]);
+  if (method === 'DELETE' && (m = path.match(new RegExp(`^/containers/(${ID})$`)))) return saas(m[1]);
+  return deny(`${method} ${path} is not allowed`);
+}
+
+/** Serwer proxy: nasłuch TCP (w sieci backend), upstream = unix socket Dockera. */
+export function createGuardServer(o: { upstreamSocket: string; policy?: GuardPolicy; log?: (m: string) => void }): Server {
+  const policy = o.policy ?? defaultPolicy();
+  const log = o.log ?? (() => {});
+  const up = (method: string, path: string, headers: Record<string, any>, body?: Buffer): Promise<{ status: number; headers: any; body: Buffer }> =>
+    new Promise((resolve, reject) => {
+      const r = httpRequest({ socketPath: o.upstreamSocket, method, path, headers }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve({ status: res.statusCode ?? 502, headers: res.headers, body: Buffer.concat(chunks) }));
+      });
+      r.on('error', reject);
+      r.end(body);
+    });
+  const lookup: LabelLookup = async (id) => {
+    const r = await up('GET', `/containers/${encodeURIComponent(id)}/json`, {});
+    if (r.status === 404) return null;
+    if (r.status !== 200) throw new Error(`lookup failed ${r.status}`);
+    return JSON.parse(r.body.toString()).Config?.Labels ?? {};
+  };
+  const readBody = (req: IncomingMessage) =>
+    new Promise<Buffer>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let n = 0;
+      req.on('data', (c: Buffer) => { n += c.length; if (n > 64 * 1024) { reject(new Error('body too large')); req.destroy(); } else chunks.push(c); });
+      req.on('end', () => resolve(Buffer.concat(chunks)));
+      req.on('error', reject);
+    });
+  return createServer(async (req, res) => {
+    const send = (code: number, msg: string) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify({ message: msg })); };
+    try {
+      const raw = await readBody(req);
+      let parsed: unknown = undefined;
+      if (raw.length) { try { parsed = JSON.parse(raw.toString()); } catch { return send(400, 'invalid json'); } }
+      const d = await evaluate(req.method ?? 'GET', req.url ?? '/', parsed, lookup, policy);
+      if (!d.allow) { log(`DENY ${req.method} ${req.url}: ${d.reason}`); return send(403, `docker-guard: ${d.reason}`); }
+      const url = new URL(req.url ?? '/', 'http://guard');
+      const path = url.pathname + (d.rewriteQuery ?? url.search);
+      const headers: Record<string, any> = { ...(raw.length ? { 'content-type': 'application/json', 'content-length': raw.length } : {}) };
+      const r = await up(req.method ?? 'GET', path, headers, raw.length ? raw : undefined);
+      res.writeHead(r.status, { 'content-type': r.headers['content-type'] ?? 'application/json' });
+      res.end(r.body);
+    } catch (e) {
+      log(`ERROR ${(e as Error).message}`);
+      send(502, 'docker-guard: upstream error');
+    }
+  });
+}

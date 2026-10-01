@@ -1,0 +1,51 @@
+import { render } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { ApiProvider } from '@/api/context';
+import { MockApi } from '@/api/mock/mockApi';
+import type { Db } from '@/api/mock/db';
+import { emptyDb } from '@/api/mock/seed';
+import type { MockControl } from '@/api/ports';
+import { LiveProvider } from '@/components/Live';
+import { AuthProvider } from '@/features/auth/AuthContext';
+import i18n, { initI18n } from '@/i18n';
+import { ThemeProvider } from '@/lib/theme';
+import { routes } from '@/router';
+
+let ready = false;
+export async function setupI18n(lang: 'en' | 'pl' | 'de' = 'en') {
+  if (!ready) {
+    initI18n(lang);
+    ready = true;
+  }
+  await i18n.changeLanguage(lang);
+}
+
+/** Fresh in-memory backend with zero latency and fast provisioning – no timers to wait for in tests. */
+export function makeApi(prepare?: (db: Db) => void): MockApi {
+  const db = emptyDb({ latencyMs: 0, stepMs: 5, confirmMs: 5 });
+  prepare?.(db);
+  return new MockApi(db, () => undefined);
+}
+
+const noControl: MockControl | undefined = undefined;
+
+/** `keepStorage` = a "reload": the sessionStorage (wizard draft) survives, memory (secrets) does not */
+export function renderApp(route: string, api: MockApi = makeApi(), keepStorage = false) {
+  if (!keepStorage) window.sessionStorage.clear();
+  const router = createMemoryRouter(routes, { initialEntries: [route] });
+  const utils = render(
+    <I18nextProvider i18n={i18n}>
+      <ThemeProvider>
+        <ApiProvider api={api} control={noControl} mode="mock">
+          <LiveProvider>
+            <AuthProvider>
+              <RouterProvider router={router} />
+            </AuthProvider>
+          </LiveProvider>
+        </ApiProvider>
+      </ThemeProvider>
+    </I18nextProvider>,
+  );
+  return { ...utils, router, api };
+}

@@ -1,0 +1,918 @@
+import { instanceUrl } from '@/config';
+import { addDaysIso, addMonthsIso } from '@/lib/format';
+import { sleep } from '@/lib/async';
+import { ApiError, makeProblem, networkProblem } from '../problem';
+import type { CallOptions, GlucoApi } from '../ports';
+import type {
+  AdminCustomerDto,
+  AdminCustomersQuery,
+  AdminLoginRequest,
+  InstanceSettingsDto,
+  MarkRefundedResultDto,
+  AdminEventDto,
+  AdminMetricsDto,
+  BackupsDto,
+  ChangePlanRequest,
+  ChangePlanResultDto,
+  CheckoutRequest,
+  CheckoutResponseDto,
+  DeleteAccountResultDto,
+  ExportDto,
+  FieldProblem,
+  InvoiceDto,
+  JoinWaitlistRequest,
+  LoginRequest,
+  MeDto,
+  PaymentCapabilitiesDto,
+  PaymentInfoDto,
+  PaymentMethodType,
+  PlanDto,
+  ProblemCode,
+  ProblemDetails,
+  ProvisionStep,
+  RenewRequest,
+  RenewResponseDto,
+  RestartResultDto,
+  SessionDto,
+  SessionTokenDto,
+  SignupRequest,
+  SignupResultDto,
+  StatusDto,
+  StatusExtrasDto,
+  SubdomainCheckDto,
+  SubscriptionDto,
+  WaitlistResultDto,
+} from '../types';
+import { canTransition } from '../types';
+import { BACKEND_PLANS, INCIDENTS, METHOD_CURRENCY_RESTRICTIONS, RESERVED_SUBDOMAINS, capabilities, planById } from './catalog';
+import type { CheckoutKind, CheckoutRec, Db } from './db';
+import { nextId } from './db';
+import { DEMO_EMAIL, invoicePdfUrl, makeBackups, seedCustomer, subscriptionPlan } from './seed';
+import { emailOk, subdomainProblem } from '@/lib/validation';
+import { NS_LANGUAGES, type DataSourceType } from '../types';
+import { TIMEAGO_MINUTES, disablesLowAlarm, validateInstanceSettings } from '@/lib/instanceSettings';
+import { ADMIN_EMAIL } from './seed';
+
+const STEPS: ProvisionStep[] = ['capacity', 'mongo', 'container', 'probe', 'finalize'];
+const MAGIC_TOKEN_RE = /^[A-Za-z0-9._~-]{8,512}$|^(expired|used|invalid)$/;
+const IDEM_KEY_RE = /^[A-Za-z0-9_\-:.]{8,128}$/;
+
+function hash(s: string): string {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return String(h >>> 0);
+}
+
+function fail(code: ProblemCode, status: number, title: string, extra: Partial<ProblemDetails> = {}): never {
+  throw new ApiError(makeProblem(code, status, title, extra));
+}
+
+function invalid(errors: FieldProblem[]): never {
+  throw new ApiError(
+    makeProblem('validation_error', 422, 'Validation failed', { detail: 'One or more fields are invalid.', errors }),
+  );
+}
+
+export const isAdminEmail = (email: string): boolean => email.startsWith('owner@') || email.startsWith('admin@') || email === ADMIN_EMAIL;
+
+/** 409 application/problem+json, code `suspended_by_admin` – paying does not unlock the account */
+function suspendedByAdmin(): never {
+  fail('suspended_by_admin', 409, 'Account suspended by an administrator', {
+    detail: 'Payment will not lift this suspension.',
+    suspensionReason: 'admin',
+  });
+}
+
+const SETTINGS_KEYS = ['units', 'bgLow', 'bgTargetBottom', 'bgTargetTop', 'bgHigh', 'alarmHigh', 'alarmLow', 'alarmUrgentHigh', 'alarmUrgentLow', 'alarmTimeagoWarn', 'alarmTimeagoUrgent', 'language', 'dataSource'];
+const DATA_SOURCES: readonly DataSourceType[] = ['xdrip', 'dexcom_share', 'libre_link_up', 'other'];
+
+/** zod `.strict()` part of the backend schema: unknown keys, wrong types / enums, timeago minutes outside 5–720 → 422 validation_error */
+function structuralSettingsErrors(s: InstanceSettingsDto | undefined): FieldProblem[] {
+  if (s === undefined) return [];
+  const out: FieldProblem[] = [];
+  const f = (k: string, code: string) => out.push({ field: `instanceSettings.${k}`, code });
+  const rec = s as Record<string, unknown>;
+  for (const k of Object.keys(rec)) if (!SETTINGS_KEYS.includes(k)) f(k, 'unrecognized_keys');
+  if (rec['units'] !== undefined && rec['units'] !== 'mg/dl' && rec['units'] !== 'mmol') f('units', 'invalid_enum_value');
+  for (const k of ['bgLow', 'bgTargetBottom', 'bgTargetTop', 'bgHigh']) if (rec[k] !== undefined && (typeof rec[k] !== 'number' || !Number.isFinite(rec[k]))) f(k, 'invalid_type');
+  for (const k of ['alarmHigh', 'alarmLow', 'alarmUrgentHigh', 'alarmUrgentLow']) if (rec[k] !== undefined && typeof rec[k] !== 'boolean') f(k, 'invalid_type');
+  for (const k of ['alarmTimeagoWarn', 'alarmTimeagoUrgent']) {
+    const v = rec[k];
+    if (v === undefined || typeof v === 'boolean') continue;
+    if (typeof v !== 'number' || !Number.isInteger(v)) f(k, 'invalid_union');
+    else if (v < TIMEAGO_MINUTES[0] || v > TIMEAGO_MINUTES[1]) f(k, 'invalid_union');
+  }
+  if (rec['language'] !== undefined && !(NS_LANGUAGES as readonly unknown[]).includes(rec['language'])) f('language', 'invalid_enum_value');
+  if (rec['dataSource'] !== undefined && !(DATA_SOURCES as readonly unknown[]).includes(rec['dataSource'])) f('dataSource', 'invalid_enum_value');
+  return out;
+}
+
+/**
+ * In-memory backend with the same paths/shapes as backend/openapi.yaml (see GlucoApi).
+ * Time-driven behaviour (Stripe "webhook" after payment, provisioning steps) is computed lazily on each read.
+ */
+export class MockApi implements GlucoApi {
+  constructor(
+    private db: Db,
+    private persist: (db: Db) => void,
+  ) {}
+
+  /* ------------------------------------------------------------ plumbing */
+
+  replaceDb(db: Db): void {
+    this.db = db;
+    this.persist(db);
+  }
+
+  getDb(): Db {
+    return this.db;
+  }
+
+  private async gate(o?: CallOptions): Promise<void> {
+    await sleep(this.db.flags.latencyMs, o?.signal);
+    if (this.db.flags.offline) throw new ApiError(networkProblem());
+  }
+
+  /** Idempotency-Key semantics (openapi): required, 8–128 chars; same key + same body → stored result; other body → 422. */
+  private async idem<T>(key: string | undefined, scope: string, body: unknown, run: () => T | Promise<T>, required = true): Promise<T> {
+    await this.gate();
+    if (!key) {
+      if (required) fail('idempotency_key_required', 400, 'Idempotency-Key header is required');
+      return run();
+    }
+    if (!IDEM_KEY_RE.test(key)) fail('idempotency_key_invalid', 400, 'Idempotency-Key must be 8–128 characters of [A-Za-z0-9_-:.]');
+    const id = `${scope}:${key}`;
+    const fp = hash(JSON.stringify(body ?? null));
+    const hit = this.db.idem[id];
+    if (hit) {
+      if (hit.fingerprint !== fp) {
+        fail('idempotency_key_reuse', 422, 'Idempotency-Key was already used with a different request');
+      }
+      return structuredClone(hit.result) as T;
+    }
+    const result = await run();
+    this.db.idem[id] = { fingerprint: fp, result: structuredClone(result) };
+    this.persist(this.db);
+    return structuredClone(result);
+  }
+
+  /** 422 `method_not_available`: the method is known but switched off by the server config (PayPal without PAYPAL_ENABLED) */
+  private assertMethodAvailable(method: PaymentMethodType): void {
+    if (method === 'paypal' && !this.db.flags.paypal) fail('method_not_available', 422, 'Payment method paypal is not available', { method });
+  }
+
+  /** 422 `currency_not_supported_for_method` (backend assertCurrencySupported): BLIK only PLN; a free plan is never checked */
+  private assertCurrencySupported(method: PaymentMethodType, plan: PlanDto): void {
+    if (plan.priceMinor === 0) return;
+    const allowed = METHOD_CURRENCY_RESTRICTIONS[method];
+    if (allowed && !allowed.includes(plan.currency)) {
+      this.db.counters.currencyRejections = (this.db.counters.currencyRejections ?? 0) + 1;
+      fail('currency_not_supported_for_method', 422, 'Payment method does not support this currency', {
+        detail: `Payment method ${method} does not support ${plan.currency} (allowed: ${allowed.join(', ')})`,
+        method,
+        currency: plan.currency,
+        allowedCurrencies: [...allowed],
+      });
+    }
+  }
+
+  /** any valid session (GET /me). An admin session without TOTP is refused like the backend does (403 admin_2fa_required). */
+  private requireAnySession(): { email: string; role: 'customer' | 'admin' } {
+    const s = this.db.session;
+    if (!s) fail('unauthorized', 401, 'Sign in required');
+    if (s.role === 'admin' && s.otp === false) fail('admin_2fa_required', 403, 'Admin session with 2FA required');
+    return s;
+  }
+
+  private requireAnySessionOrNull(): { email: string; role: 'customer' | 'admin' } | null {
+    return this.db.session ? this.requireAnySession() : null;
+  }
+
+  /** customer-only endpoints: every /v1/me* except GET /v1/me answers an admin with 403 */
+  private requireSession(): { email: string; role: 'customer' | 'admin' } {
+    const s = this.requireAnySession();
+    if (s.role !== 'customer') fail('forbidden', 403, 'Customer session required');
+    return s;
+  }
+
+  private requireAdmin(): void {
+    const s = this.db.session;
+    if (!s) fail('unauthorized', 401, 'Sign in required');
+    if (s.role !== 'admin' || s.otp !== true) fail('admin_2fa_required', 403, 'Admin session with 2FA required');
+  }
+
+  /* ---------------------------------------------- lazy, time-driven state */
+
+  /** The Stripe "webhook": a paid checkout is settled `confirmMs` after the customer paid (never while `confirmHold`). */
+  private settleDue(): void {
+    const db = this.db;
+    const now = Date.now();
+    let changed = false;
+    for (const cs of Object.values(db.checkouts)) {
+      if (cs.status !== 'paid' || db.flags.confirmHold) continue;
+      if (cs.confirmAt === null) {
+        cs.confirmAt = now + db.flags.confirmMs;
+        changed = true;
+      }
+      if (now >= cs.confirmAt) {
+        this.settleCheckout(cs);
+        changed = true;
+      }
+    }
+    const pr = db.provisioning;
+    const sub = db.subscription;
+    const ins = db.instance;
+    if (pr && sub && ins && sub.status === 'pending') {
+      const idx = Math.floor((now - pr.startedAt) / Math.max(1, db.flags.stepMs));
+      const cap = pr.hold ? 2 : pr.fail ? 3 : STEPS.length;
+      if (idx >= STEPS.length && cap === STEPS.length) {
+        sub.status = 'active';
+        ins.state = 'online';
+        ins.healthy = true;
+        ins.lastHealthAt = new Date(now).toISOString();
+        ins.provisioning = null;
+        db.provisioning = null;
+        changed = true;
+      } else {
+        const at = Math.min(idx, cap, STEPS.length - 1);
+        const failed = pr.fail && idx >= 3;
+        ins.state = failed ? 'failed' : 'provisioning';
+        ins.provisioning = { step: STEPS[at] ?? null, failed, waitlisted: false };
+      }
+    }
+    if (changed) this.persist(db);
+  }
+
+  private settleCheckout(cs: CheckoutRec): void {
+    const db = this.db;
+    const sub = db.subscription;
+    const plan = planById(cs.planId);
+    cs.status = 'settled';
+    if (!sub || !plan) return;
+    sub.plan = subscriptionPlan(plan);
+    sub.paymentMethod = cs.method;
+    sub.billingMode = cs.billingMode;
+    sub.blikMode = cs.method === 'blik' ? cs.billingMode : null;
+    const end = plan.interval === 'year' ? addMonthsIso(12) : addMonthsIso(1);
+    if (cs.kind === 'initial') {
+      // pending_payment → provisioning; the instance is built step by step (settleDue), then the subscription turns active
+      sub.currentPeriodEnd = end;
+      sub.nextBillingAt = cs.billingMode === 'recurring' ? end : null;
+      sub.renewalRequired = cs.billingMode === 'manual_renewal';
+      db.provisioning = { startedAt: Date.now(), hold: db.flags.provisionHold, fail: db.flags.provisionFail };
+      if (db.instance) db.instance.provisioning = { step: STEPS[0] ?? null, failed: false, waitlisted: false };
+    } else {
+      // renewal / upgrade: suspended | past_due → active (payment-suspended only; admin suspension never gets here)
+      if (sub.suspensionReason === 'admin') return;
+      sub.status = 'active';
+      sub.suspensionReason = null;
+      sub.suspendedAt = null;
+      sub.dataRetainedUntil = null;
+      sub.graceUntil = null;
+      sub.deletionScheduled = false;
+      sub.cancelAtPeriodEnd = false;
+      sub.currentPeriodEnd = end;
+      sub.nextBillingAt = cs.billingMode === 'recurring' ? end : null;
+      sub.renewalRequired = cs.billingMode === 'manual_renewal';
+      if (db.instance) {
+        db.instance.state = 'online';
+        db.instance.healthy = true;
+        db.instance.lastHealthAt = new Date().toISOString();
+      }
+      const inv: InvoiceDto = {
+        id: nextId(db, 'inv'),
+        number: `GH-2026-${1043 + db.counters.checkouts}`,
+        issuedAt: new Date().toISOString(),
+        amountMinor: cs.amountMinor,
+        currency: cs.currency,
+        status: 'paid',
+        method: cs.method,
+        pdfUrl: invoicePdfUrl(`GH-2026-${1043 + db.counters.checkouts}`, cs.amountMinor, cs.currency),
+      };
+      db.invoices = db.invoices.filter((i) => i.status !== 'failed');
+      db.invoices.unshift(inv);
+    }
+  }
+
+  /* ------------------------------------------------------------ catalogue */
+
+  async getPlans(o?: CallOptions): Promise<PlanDto[]> {
+    await this.gate(o);
+    return structuredClone(BACKEND_PLANS);
+  }
+
+  async getStatus(o?: CallOptions): Promise<StatusDto> {
+    await this.gate(o);
+    const c = this.db.capacity;
+    return { status: 'operational', beta: true, capacity: { total: c.total, taken: c.taken, free: Math.max(0, c.total - c.taken) }, instances: { online: 83, offline: 1 } };
+  }
+
+  async getStatusExtras(o?: CallOptions): Promise<StatusExtrasDto | null> {
+    await this.gate(o);
+    const now = Date.now();
+    const days = Array.from({ length: 30 }, (_, i) => (i === 11 ? 'outage' : i === 4 || i === 17 ? 'degraded' : 'ok')) as StatusExtrasDto['days'];
+    return structuredClone({
+      overall: 'partial' as const,
+      components: [
+        { code: 'web' as const, state: 'operational' as const },
+        { code: 'instances' as const, state: 'operational' as const },
+        { code: 'payments' as const, state: 'operational' as const },
+        { code: 'mail' as const, state: 'degraded' as const },
+        { code: 'backups' as const, state: 'operational' as const },
+      ],
+      days,
+      measuredUptimePct: 99.6,
+      incidents: INCIDENTS.map((i) => ({
+        id: i.id,
+        status: i.status,
+        startedAt: new Date(now - i.daysAgo * 86_400_000).toISOString(),
+        resolvedAt: i.status === 'resolved' ? new Date(now - i.daysAgo * 86_400_000 + 4 * 60_000).toISOString() : null,
+        title: i.title,
+        body: i.body,
+      })),
+    });
+  }
+
+  async getPaymentCapabilities(o?: CallOptions): Promise<PaymentCapabilitiesDto> {
+    await this.gate(o);
+    return capabilities(this.db.flags);
+  }
+
+  async checkSubdomain(name: string, o?: CallOptions): Promise<SubdomainCheckDto> {
+    await this.gate(o);
+    const n = name.trim().toLowerCase();
+    const bad = subdomainProblem(n);
+    if (bad) return { name: n, available: false, reason: bad };
+    if (RESERVED_SUBDOMAINS.includes(n)) return { name: n, available: false, reason: 'reserved' };
+    if (this.db.adminCustomers.some((c) => c.subdomain === n)) return { name: n, available: false, reason: 'taken' };
+    return { name: n, available: true };
+  }
+
+  async joinWaitlist(req: JoinWaitlistRequest): Promise<WaitlistResultDto> {
+    await this.gate();
+    if (!emailOk(req.email)) invalid([{ field: 'email', code: 'invalid_string' }]);
+    if (!req.consent) invalid([{ field: 'consent', code: 'invalid_literal' }]);
+    const email = req.email.trim().toLowerCase();
+    let idx = this.db.waitlist.indexOf(email);
+    if (idx < 0) {
+      this.db.waitlist.push(email);
+      this.db.counters.waitlist += 1;
+      idx = this.db.waitlist.length - 1;
+    }
+    this.persist(this.db);
+    return { position: this.db.capacity.waitlist + idx + 1 };
+  }
+
+  /* ----------------------------------------------------------------- auth */
+
+  private token(): SessionTokenDto {
+    return { token: `mock.${Math.random().toString(36).slice(2)}`, tokenType: 'Bearer', expiresAt: addDaysIso(7) };
+  }
+
+  async signup(req: SignupRequest): Promise<SignupResultDto> {
+    await this.gate();
+    const errors: FieldProblem[] = [];
+    if (!emailOk(req.email)) errors.push({ field: 'email', code: 'invalid_string' });
+    if (req.password !== undefined && req.password.length < 10) errors.push({ field: 'password', code: 'too_small' });
+    if (!req.consents?.terms) errors.push({ field: 'consents.terms', code: 'invalid_literal' });
+    if (!req.consents?.privacy) errors.push({ field: 'consents.privacy', code: 'invalid_literal' });
+    if (!req.consents?.healthData) errors.push({ field: 'consents.healthData', code: 'invalid_literal' });
+    if (errors.length) invalid(errors);
+    const email = req.email.trim().toLowerCase();
+    if (this.db.adminCustomers.some((c) => c.email === email) || (this.db.account?.email === email && this.db.subscription)) {
+      fail('email_in_use', 409, 'An account with this e-mail already exists');
+    }
+    this.db.counters.signups += 1;
+    this.db.account = { id: nextId(this.db, 'acc'), email, locale: req.locale, timezone: req.timezone, createdAt: new Date().toISOString() };
+    this.db.subscription = null;
+    this.db.instance = null;
+    this.db.invoices = [];
+    this.db.backups = [];
+    this.db.session = { email, role: 'customer' };
+    this.persist(this.db);
+    return { accountId: this.db.account.id, session: this.token() };
+  }
+
+  /**
+   * Mock rules: any e-mail + non-empty password signs in as a customer (admin addresses are refused – see adminLogin).
+   * When there is no matching customer the lifecycle demo customer (active Standard) is created for that e-mail.
+   */
+  async login(req: LoginRequest): Promise<SessionTokenDto> {
+    await this.gate();
+    if (!emailOk(req.email) || !req.password) {
+      fail('invalid_credentials', 401, 'Invalid e-mail or password');
+    }
+    const email = req.email.trim().toLowerCase();
+    // backend: POST /auth/login for an admin is ALWAYS 401 invalid_credentials (admins sign in only through /admin/login with a TOTP code)
+    if (isAdminEmail(email)) fail('invalid_credentials', 401, 'Invalid e-mail or password');
+    if (!this.db.account || this.db.account.email !== email) seedCustomer(this.db, { email });
+    this.db.session = { email, role: 'customer' };
+    this.persist(this.db);
+    return this.token();
+  }
+
+  /**
+   * POST /v1/admin/login – one step. Mock rules: the account must be an admin address (`admin@…` / `owner@…`), the password must be
+   * non-empty and not `wrong` → otherwise 401 invalid_credentials (no hint which part was wrong). The code must be 6 digits (else 422
+   * validation_error on `totp`); `000000` and any code that was already accepted → 401 totp_required (anti-replay). Session: 2 h.
+   */
+  async adminLogin(req: AdminLoginRequest): Promise<SessionTokenDto> {
+    await this.gate();
+    const errors: FieldProblem[] = [];
+    if (!emailOk(req.email)) errors.push({ field: 'email', code: 'invalid_string' });
+    if (typeof req.password !== 'string' || !req.password) errors.push({ field: 'password', code: 'too_small' });
+    if (typeof req.totp !== 'string' || !/^\d{6}$/.test(req.totp)) errors.push({ field: 'totp', code: 'invalid_string' });
+    if (errors.length) invalid(errors);
+    const email = req.email.trim().toLowerCase();
+    if (!isAdminEmail(email) || req.password === 'wrong') fail('invalid_credentials', 401, 'Invalid e-mail or password');
+    if (req.totp === '000000' || this.db.usedTotp.includes(req.totp)) fail('totp_required', 401, 'A valid one-time code is required');
+    this.db.usedTotp.push(req.totp);
+    this.db.session = { email, role: 'admin', otp: true };
+    this.persist(this.db);
+    return { token: `mock.admin.${Math.random().toString(36).slice(2)}`, tokenType: 'Bearer', expiresAt: new Date(Date.now() + 2 * 3_600_000).toISOString() };
+  }
+
+  async requestMagicLink(email: string): Promise<void> {
+    await this.gate();
+    if (!emailOk(email)) invalid([{ field: 'email', code: 'invalid_string' }]);
+  }
+
+  /**
+   * Mock rules for the token (what a tester types into /auth/verify?token=…):
+   *  - `expired`  → 401 token_expired      - `used` → 401 token_used      - `invalid` or a malformed token → 401 invalid_token
+   *  - any other well-formed token (≥ 8 chars of A-Za-z0-9._~-) signs in ONCE; redeeming it again → 401 token_used.
+   * The real backend (today) answers all three failures with one 401 `invalid_token`.
+   */
+  async verifyMagicLink(token: string): Promise<SessionTokenDto> {
+    await this.gate();
+    const invalidToken = () => fail('invalid_token', 401, 'Link is invalid');
+    if (typeof token !== 'string' || !MAGIC_TOKEN_RE.test(token) || token === 'invalid') invalidToken();
+    if (token === 'expired') fail('token_expired', 401, 'Link has expired');
+    const fp = hash(`magic:${token}`);
+    const used = this.db.usedLinks ?? (this.db.usedLinks = []);
+    if (token === 'used' || used.includes(fp)) fail('token_used', 401, 'Link was already used');
+    used.push(fp);
+    if (!this.db.account) seedCustomer(this.db);
+    this.db.session = { email: this.db.account?.email ?? DEMO_EMAIL, role: 'customer' };
+    this.persist(this.db);
+    return this.token();
+  }
+
+  /** POST /v1/auth/logout – customer AND admin (also a session without 2FA); bumps token_version, so the session is gone everywhere */
+  async logout(): Promise<void> {
+    await this.gate();
+    if (!this.db.session) fail('unauthorized', 401, 'Sign in required');
+    this.db.counters.logouts = (this.db.counters.logouts ?? 0) + 1;
+    this.db.session = null;
+    this.persist(this.db);
+  }
+
+  async getSession(o?: CallOptions): Promise<SessionDto> {
+    await this.gate(o);
+    const s = this.requireAnySessionOrNull();
+    return s ? { authenticated: true, email: s.email, role: s.role } : { authenticated: false };
+  }
+
+  /* -------------------------------------------------------------- customer */
+
+  private sub(): SubscriptionDto {
+    this.requireSession();
+    this.settleDue();
+    if (!this.db.subscription) fail('subscription_not_found', 404, 'No subscription');
+    return this.db.subscription;
+  }
+
+  async getMe(o?: CallOptions): Promise<MeDto> {
+    await this.gate(o);
+    const s = this.requireAnySession();
+    if (s.role === 'admin') {
+      // openapi Me: an admin (2FA session) has role=admin, subscription = instance = null
+      return { id: 'acc_admin', email: s.email, role: 'admin', locale: 'en', timezone: 'UTC', createdAt: addDaysIso(-400), status: null, subscription: null, instance: null };
+    }
+    this.settleDue();
+    const a = this.db.account;
+    const sub = this.db.subscription;
+    return structuredClone({
+      id: a?.id ?? 'acc_unknown',
+      email: a?.email ?? s.email,
+      role: s.role,
+      locale: a?.locale ?? 'en',
+      timezone: a?.timezone ?? 'UTC',
+      createdAt: a?.createdAt ?? new Date().toISOString(),
+      status: sub?.status ?? null,
+      subscription: sub,
+      instance: this.db.instance,
+    });
+  }
+
+  async getSubscription(o?: CallOptions): Promise<SubscriptionDto> {
+    await this.gate(o);
+    return structuredClone(this.sub());
+  }
+
+  private startCheckout(kind: CheckoutKind, method: PaymentMethodType, plan: PlanDto, billingMode: CheckoutRec['billingMode']): PaymentInfoDto {
+    const id = nextId(this.db, 'cs');
+    const rec: CheckoutRec = { id, kind, method, planId: plan.id, amountMinor: plan.priceMinor, currency: plan.currency, billingMode, status: 'open', confirmAt: null };
+    this.db.checkouts[id] = rec;
+    this.db.counters.checkouts += 1;
+    return {
+      method,
+      provider: 'stripe',
+      billingMode,
+      blikMode: method === 'blik' ? billingMode : null,
+      amountMinor: plan.priceMinor,
+      currency: plan.currency,
+      checkoutUrl: `/mock/checkout/${id}`,
+    };
+  }
+
+  private billingModeFor(method: PaymentMethodType, plan: PlanDto): CheckoutRec['billingMode'] {
+    if (plan.priceMinor === 0) return 'manual_renewal';
+    if (method === 'card') return 'recurring';
+    if (method === 'paypal') return 'manual_renewal'; // backend: PayPal = one-off payment + reminders
+    return this.db.flags.blikRecurring && plan.currency === 'PLN' ? 'recurring' : 'manual_renewal';
+  }
+
+  async checkout(req: CheckoutRequest, key: string): Promise<CheckoutResponseDto> {
+    return this.idem(key, 'checkout', req, () => {
+      this.requireSession();
+      const db = this.db;
+      const live = db.subscription;
+      if (live?.suspensionReason === 'admin') suspendedByAdmin();
+      const errors: FieldProblem[] = [];
+      if (typeof req.apiSecret !== 'string' || req.apiSecret.length < 12 || req.apiSecret.length > 64 || /\s/.test(req.apiSecret)) {
+        errors.push({ field: 'apiSecret', code: req.apiSecret && req.apiSecret.length > 64 ? 'too_big' : 'too_small' });
+      }
+      if (req.method && !['card', 'blik', 'paypal'].includes(req.method)) errors.push({ field: 'method', code: 'invalid_enum_value' });
+      errors.push(...structuralSettingsErrors(req.instanceSettings));
+      if (errors.length) invalid(errors);
+      // backend order: method availability → semantic instanceSettings check → plan / subdomain / capacity
+      if (req.method) this.assertMethodAvailable(req.method);
+      if (req.instanceSettings) {
+        const units = req.instanceSettings.units ?? req.settings?.units ?? 'mg/dl';
+        const issues = validateInstanceSettings(req.instanceSettings, units);
+        if (issues.length) {
+          fail('invalid_instance_settings', 422, 'Instance settings are not valid', {
+            detail: issues.map((i) => `${i.field.replace('instanceSettings.', '')}: ${i.message}`).join('; '),
+            errors: issues.map((i) => ({ field: i.field, code: i.code, message: i.message })),
+          });
+        }
+      }
+      const plan = planById(req.planId);
+      if (!plan) fail('plan_not_found', 404, 'Unknown plan');
+      this.assertCurrencySupported(req.method ?? 'card', plan);
+      const bad = subdomainProblem(req.subdomain);
+      if (bad) fail('subdomain_invalid', 422, `Subdomain is not allowed: ${bad}`);
+      const sd = req.subdomain.trim().toLowerCase();
+      if (RESERVED_SUBDOMAINS.includes(sd)) fail('subdomain_invalid', 422, 'Subdomain is not allowed: reserved');
+      if (db.adminCustomers.some((c) => c.subdomain === sd)) fail('subdomain_taken', 409, 'Subdomain is already taken');
+      if (live && live.status !== 'pending') fail('subscription_exists', 409, 'Account already has a subscription');
+      if (!live && db.capacity.taken >= db.capacity.total) fail('capacity_full', 409, 'No free slots – join the waitlist');
+      const method: PaymentMethodType = req.method ?? 'card';
+      const billingMode = this.billingModeFor(method, plan);
+      const free = plan.priceMinor === 0;
+      const effMethod: PaymentMethodType | 'none' = free ? 'none' : method;
+      if (!live) db.capacity.taken += 1;
+      const subId = live?.id ?? nextId(db, 'sub');
+      const instId = db.instance?.id ?? nextId(db, 'ins');
+      db.subscription = {
+        id: subId,
+        status: 'pending',
+        plan: subscriptionPlan(plan),
+        billingMode,
+        paymentMethod: effMethod,
+        blikMode: effMethod === 'blik' ? billingMode : null,
+        currentPeriodEnd: null,
+        nextBillingAt: null,
+        cancelAtPeriodEnd: false,
+        renewalRequired: false,
+        graceUntil: null,
+        suspendedAt: null,
+        suspensionReason: null,
+        dataRetainedUntil: null,
+        deletionScheduled: false,
+        deletionRequestedByCustomer: false,
+      };
+      db.instance = {
+        id: instId,
+        subdomain: sd,
+        url: instanceUrl(sd),
+        state: 'provisioning',
+        healthy: null,
+        lastHealthAt: null,
+        memLimitMb: 256,
+        settings: { ...req.settings, ...(req.instanceSettings?.units ? { units: req.instanceSettings.units } : {}), ...(req.instanceSettings ? { instanceSettings: req.instanceSettings } : {}) },
+        provisioning: { step: null, failed: false, waitlisted: false },
+      };
+      db.provisioning = null;
+      let payment: PaymentInfoDto;
+      if (free) {
+        // price 0 → no provider (202): the trial period is activated at once and the instance is built
+        payment = { method: 'none', provider: null, billingMode, blikMode: null, amountMinor: 0, currency: plan.currency, checkoutUrl: null };
+        const end = addDaysIso(plan.intervalCount);
+        db.subscription.currentPeriodEnd = end;
+        db.provisioning = { startedAt: Date.now(), hold: db.flags.provisionHold, fail: db.flags.provisionFail };
+        db.instance.provisioning = { step: STEPS[0] ?? null, failed: false, waitlisted: false };
+      } else {
+        payment = this.startCheckout('initial', method, plan, billingMode);
+      }
+      if (disablesLowAlarm(req.instanceSettings)) db.counters.alarmAudits += 1;
+      db.backups = [];
+      db.invoices = [];
+      return { subscriptionId: subId, instanceId: instId, status: 'pending' as const, payment, instanceUrl: instanceUrl(sd) };
+    });
+  }
+
+  async renew(req: RenewRequest, key: string): Promise<RenewResponseDto> {
+    return this.idem(key, 'renew', req, () => {
+      const sub = this.sub();
+      if (req.method) this.assertMethodAvailable(req.method);
+      if (sub.suspensionReason === 'admin') suspendedByAdmin();
+      if (sub.billingMode !== 'manual_renewal') fail('not_manual_renewal', 409, 'This subscription renews automatically');
+      if (sub.status !== 'active' && sub.status !== 'past_due' && sub.status !== 'suspended') fail('renewal_not_allowed', 409, 'Renewal is not possible in the current state');
+      const plan = planById(sub.plan.id);
+      if (!plan || plan.priceMinor === 0) fail('free_plan', 409, 'Free plan cannot be renewed with a payment');
+      const method: PaymentMethodType = req.method ?? 'blik';
+      this.assertCurrencySupported(method, plan);
+      this.db.counters.renewals += 1;
+      return { subscriptionId: sub.id, payment: this.startCheckout('renewal', method, plan, 'manual_renewal') };
+    });
+  }
+
+  async cancelSubscription(): Promise<SubscriptionDto> {
+    await this.gate();
+    const sub = this.sub();
+    if (sub.status !== 'active' && sub.status !== 'past_due') fail('cancel_not_allowed', 409, 'Only an active subscription can be changed');
+    sub.cancelAtPeriodEnd = true;
+    sub.nextBillingAt = null;
+    this.persist(this.db);
+    return structuredClone(sub);
+  }
+
+  async resumeSubscription(): Promise<SubscriptionDto> {
+    await this.gate();
+    const sub = this.sub();
+    if (sub.status !== 'active' && sub.status !== 'past_due') fail('cancel_not_allowed', 409, 'Only an active subscription can be changed');
+    sub.cancelAtPeriodEnd = false;
+    sub.nextBillingAt = sub.billingMode === 'recurring' ? sub.currentPeriodEnd : null;
+    this.persist(this.db);
+    return structuredClone(sub);
+  }
+
+  async deleteAccount(): Promise<DeleteAccountResultDto> {
+    await this.gate();
+    this.requireSession();
+    const sub = this.db.subscription;
+    let deleteAfter: string | null = null;
+    if (sub) {
+      // GDPR request: scheduled deletion after a grace window (openapi: 72 h), not immediate; sessions are invalidated
+      deleteAfter = addDaysIso(3);
+      sub.deletionScheduled = true;
+      sub.deletionRequestedByCustomer = true;
+      if (sub.status === 'suspended') sub.dataRetainedUntil = deleteAfter;
+    }
+    this.db.session = null;
+    this.persist(this.db);
+    return { accepted: true, deleteAfter, note: 'Deletion is scheduled.' };
+  }
+
+  async restartInstance(key: string): Promise<RestartResultDto> {
+    return this.idem(
+      key,
+      'restart',
+      {},
+      () => {
+        this.requireSession();
+        this.settleDue();
+        const ins = this.db.instance;
+        if (!ins) fail('not_found', 404, 'Instance not found');
+        if (ins.state !== 'online') fail('instance_not_running', 409, 'Instance is not running');
+        this.db.counters.restarts += 1;
+        return { instanceId: ins.id, accepted: true };
+      },
+      false,
+    );
+  }
+
+  async getBackups(o?: CallOptions): Promise<BackupsDto> {
+    await this.gate(o);
+    this.requireSession();
+    const items = [...this.db.backups].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return structuredClone({ retentionDays: 14, lastBackupAt: items[0]?.createdAt ?? null, items });
+  }
+
+  /* ------------------------------------------- MOCK-ONLY (brak w backendzie) */
+
+  async requestExport(key: string, backupId?: string): Promise<ExportDto> {
+    return this.idem(key, 'export', { backupId: backupId ?? null }, () => {
+      this.requireSession();
+      if (!this.db.instance) fail('not_found', 404, 'Instance not found');
+      const id = nextId(this.db, 'exp');
+      const now = Date.now();
+      const rec = { id, status: 'queued' as const, downloadUrl: null, expiresAt: null, createdAt: new Date(now).toISOString(), readyAt: now + 900 };
+      this.db.exports[id] = rec;
+      this.db.counters.exports += 1;
+      return { id, status: rec.status, downloadUrl: null, expiresAt: null, createdAt: rec.createdAt } satisfies ExportDto;
+    });
+  }
+
+  async getExport(id: string, o?: CallOptions): Promise<ExportDto> {
+    await this.gate(o);
+    this.requireSession();
+    const rec = this.db.exports[id];
+    if (!rec) fail('not_found', 404, 'Export not found');
+    if (rec.status === 'queued' && Date.now() >= rec.readyAt) {
+      rec.status = 'ready';
+      const payload = { exportedAt: new Date().toISOString(), note: 'mock export', instance: this.db.instance?.subdomain ?? null, entries: [] };
+      rec.downloadUrl = `data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(payload, null, 2))}`;
+      rec.expiresAt = addDaysIso(7);
+      this.persist(this.db);
+    }
+    const { readyAt: _r, ...dto } = rec;
+    return structuredClone(dto);
+  }
+
+  async listInvoices(o?: CallOptions): Promise<InvoiceDto[]> {
+    await this.gate(o);
+    this.requireSession();
+    return structuredClone(this.db.invoices);
+  }
+
+  async changePlan(req: ChangePlanRequest, key: string): Promise<ChangePlanResultDto> {
+    return this.idem(key, 'change-plan', req, () => {
+      const sub = this.sub();
+      if (sub.suspensionReason === 'admin') suspendedByAdmin();
+      const plan = planById(req.planId);
+      if (!plan) fail('plan_not_found', 404, 'Unknown plan');
+      if (plan.priceMinor === 0) fail('validation_error', 422, 'Cannot switch to the trial plan');
+      if (sub.plan.priceMinor === 0) {
+        // trial → paid needs a payment: one redirect to (mock) Stripe Checkout
+        const method = req.method ?? 'card';
+        const payment = this.startCheckout('upgrade', method, plan, this.billingModeFor(method, plan));
+        return { subscription: structuredClone(sub), payment };
+      }
+      sub.plan = subscriptionPlan(plan);
+      return { subscription: structuredClone(sub), payment: null };
+    });
+  }
+
+  async changeApiSecret(secret: string, key: string): Promise<void> {
+    await this.idem(key, 'secret', { len: secret.length }, () => {
+      this.requireSession();
+      if (!this.db.instance) fail('not_found', 404, 'Instance not found');
+      if (secret.length < 12 || secret.length > 64) invalid([{ field: 'apiSecret', code: 'too_small' }]);
+      return true;
+    });
+  }
+
+  /** recurring subscriptions: "pay / update card" → Stripe session (mock of a customer-portal / setup session) */
+  async updatePaymentMethod(key: string): Promise<RenewResponseDto> {
+    return this.idem(key, 'pm-update', {}, () => {
+      const sub = this.sub();
+      if (sub.suspensionReason === 'admin') suspendedByAdmin();
+      const plan = planById(sub.plan.id);
+      if (!plan) fail('plan_not_found', 404, 'Unknown plan');
+      this.db.counters.renewals += 1;
+      return { subscriptionId: sub.id, payment: this.startCheckout('renewal', 'card', plan, 'recurring') };
+    });
+  }
+
+  /* ---------------------------------------------------------------- admin */
+
+  async getAdminMetrics(o?: CallOptions): Promise<AdminMetricsDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    const rows = this.db.adminCustomers;
+    return {
+      mrrMinorEur: rows.reduce((a, r) => a + (r.mrrMinorEur ?? 0), 0),
+      customers: rows.length,
+      inTrial: rows.filter((r) => r.plan === 'trial').length,
+      pastDue: rows.filter((r) => r.accountStatus === 'past_due').length,
+      suspended: rows.filter((r) => r.accountStatus === 'suspended').length,
+      capacity: { ...this.db.capacity, waitlist: this.db.capacity.waitlist + this.db.waitlist.length },
+    };
+  }
+
+  async listAdminCustomers(q: AdminCustomersQuery, o?: CallOptions): Promise<AdminCustomerDto[]> {
+    await this.gate(o);
+    this.requireAdmin();
+    const needle = (q.q ?? '').trim().toLowerCase();
+    return structuredClone(
+      this.db.adminCustomers.filter((r) => {
+        if (needle && !r.email.toLowerCase().includes(needle) && !r.subdomain.includes(needle)) return false;
+        switch (q.status ?? 'all') {
+          case 'active':
+            return r.accountStatus === 'active' && r.plan !== 'trial';
+          case 'past_due':
+            return r.accountStatus === 'past_due';
+          case 'suspended':
+            return r.accountStatus === 'suspended';
+          case 'trial':
+            return r.plan === 'trial';
+          case 'refund':
+            return r.paidWhileAdminSuspended;
+          default:
+            return true;
+        }
+      }),
+    );
+  }
+
+  /**
+   * POST /admin/payments/{id}/mark-refunded. 404 payment_not_found; 409 payment_not_received_on_admin_suspended for a payment that was not received on an
+   * admin-suspended account; idempotent: a repeat returns the SAME timestamp with alreadyMarked=true and writes no second audit entry.
+   */
+  async markPaymentRefunded(paymentId: string): Promise<MarkRefundedResultDto> {
+    await this.gate();
+    this.requireAdmin();
+    const rec = this.db.payments[paymentId];
+    if (!rec) fail('payment_not_found', 404, 'Payment not found');
+    if (!rec.receivedOnAdminSuspended) fail('payment_not_received_on_admin_suspended', 409, 'The payment was not received on an account suspended by an admin');
+    const already = rec.refundHandledAt !== null;
+    if (!already) {
+      rec.refundHandledAt = new Date().toISOString();
+      this.db.counters.refundAudits += 1;
+      for (const row of this.db.adminCustomers) {
+        if (!row.unrefundedPayments.some((p) => p.id === paymentId)) continue;
+        row.unrefundedPayments = row.unrefundedPayments.filter((p) => p.id !== paymentId);
+        row.paidWhileAdminSuspended = row.unrefundedPayments.length > 0;
+      }
+      this.db.events.unshift({ id: nextId(this.db, 'evt'), type: 'payment.refund_marked', subject: rec.subscriptionId, occurredAt: rec.refundHandledAt });
+      this.persist(this.db);
+    }
+    return { id: paymentId, refundHandledAt: rec.refundHandledAt ?? new Date().toISOString(), alreadyMarked: already };
+  }
+
+  private setCustomer(id: string, to: 'active' | 'suspended', byAdmin: boolean): void {
+    this.requireAdmin();
+    const row = this.db.adminCustomers.find((r) => r.id === id);
+    if (!row) fail('not_found', 404, 'Subscription not found');
+    if (to === 'active' && byAdmin && !row.suspendedByAdmin) fail('not_suspended_by_admin', 409, 'Subscription is not suspended by an admin');
+    if (!canTransition(row.accountStatus, to)) fail('transition_not_allowed', 409, `Cannot go from ${row.accountStatus} to ${to}`);
+    row.accountStatus = to;
+    row.suspendedByAdmin = to === 'suspended';
+    row.instanceState = to === 'suspended' ? 'stopped' : 'online';
+    this.db.events.unshift({
+      id: nextId(this.db, 'evt'),
+      type: to === 'suspended' ? 'admin.subscription.suspended' : 'admin.subscription.unsuspended',
+      subject: row.subdomain,
+      occurredAt: new Date().toISOString(),
+    });
+    // the demo customer is also the signed-in one in some scenarios – keep both views consistent
+    const sub = this.db.subscription;
+    if (sub && sub.id === id) {
+      sub.status = to;
+      sub.suspensionReason = to === 'suspended' ? 'admin' : null;
+      sub.suspendedAt = to === 'suspended' ? new Date().toISOString() : null;
+      sub.dataRetainedUntil = to === 'suspended' ? addDaysIso(60) : null;
+      if (this.db.instance) this.db.instance.state = to === 'suspended' ? 'stopped' : 'online';
+    }
+    this.persist(this.db);
+  }
+
+  async suspendCustomer(subscriptionId: string): Promise<void> {
+    await this.gate();
+    this.setCustomer(subscriptionId, 'suspended', true);
+  }
+
+  async resumeCustomer(subscriptionId: string, byAdmin: boolean): Promise<void> {
+    await this.gate();
+    this.setCustomer(subscriptionId, 'active', byAdmin);
+  }
+
+  async listAdminEvents(o?: CallOptions): Promise<AdminEventDto[]> {
+    await this.gate(o);
+    this.requireAdmin();
+    return structuredClone(this.db.events.slice(0, 8));
+  }
+
+  /* ------------------------------------------- mock "Stripe Checkout" page */
+
+  /** The customer pays / declines / abandons; returns the URL Stripe would send the browser to. */
+  completeCheckout(id: string, outcome: 'approve' | 'decline' | 'cancel'): string {
+    const cs = this.db.checkouts[id];
+    if (!cs) return '/';
+    const back = cs.kind === 'initial' ? '/order/4' : '/dashboard';
+    if (cs.status !== 'open') return outcome === 'approve' ? this.successUrl(cs) : back;
+    if (outcome === 'approve') {
+      cs.status = 'paid';
+      cs.confirmAt = this.db.flags.confirmHold ? null : Date.now() + this.db.flags.confirmMs;
+      this.persist(this.db);
+      return this.successUrl(cs);
+    }
+    cs.status = outcome === 'decline' ? 'failed' : 'canceled';
+    this.persist(this.db);
+    // Stripe's cancel_url = CHECKOUT_CANCEL_URL_TEMPLATE → /payment/return?ctx=…&canceled=1 (a declined card stays on Stripe's page; the mock goes back)
+    return outcome === 'cancel' ? this.returnUrl(cs, '&canceled=1') : back;
+  }
+
+  private successUrl(cs: CheckoutRec): string {
+    return this.returnUrl(cs, `&session_id=${encodeURIComponent(cs.id)}`);
+  }
+
+  private returnUrl(cs: CheckoutRec, tail: string): string {
+    return `/payment/return?ctx=${cs.kind === 'initial' ? 'order' : 'renewal'}${tail}`;
+  }
+}
+
+export { BACKEND_PLANS, makeBackups };

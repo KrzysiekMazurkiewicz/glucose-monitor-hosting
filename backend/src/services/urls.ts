@@ -1,0 +1,6 @@
+/** Szablony URL z configu. Podstawiamy tylko nasze znaczniki; `{CHECKOUT_SESSION_ID}` zostaje dosłownie – podstawia je Stripe (success_url). */
+export type CheckoutCtx = 'order' | 'renewal';
+
+export const magicLinkUrl = (template: string, token: string) => template.split('{token}').join(encodeURIComponent(token));
+
+export const checkoutReturnUrl = (template: string, ctx: CheckoutCtx) => template.split('{ctx}').join(ctx);

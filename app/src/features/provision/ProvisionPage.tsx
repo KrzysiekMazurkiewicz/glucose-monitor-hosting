@@ -1,0 +1,221 @@
+import { Check, Copy, ExternalLink, Loader2, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Link, useNavigate } from 'react-router-dom';
+import { useApi } from '@/api/context';
+import { isAbort, toProblem } from '@/api/problem';
+import type { MeDto, ProblemDetails, ProvisionStep } from '@/api/types';
+import { Banner } from '@/components/Banner';
+import { useLive } from '@/components/Live';
+import { PageHeading } from '@/components/PageHeading';
+import { Page } from '@/components/PageShell';
+import { ProblemAlert } from '@/components/ProblemAlert';
+import { Badge } from '@/components/ui/badge';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { Progress } from '@/components/ui/progress';
+import { config } from '@/config';
+import { tl } from '@/lib/i18nHelpers';
+import { cn } from '@/lib/utils';
+
+const STEP_ORDER: ProvisionStep[] = ['capacity', 'mongo', 'container', 'probe', 'finalize'];
+
+const STEP_KEYS: Record<ProvisionStep, string> = {
+  capacity: 'pv_capacity',
+  mongo: 'pv_db',
+  container: 'pv_container',
+  probe: 'pv_probe',
+  finalize: 'pv_ready',
+};
+
+type StepStatus = 'waiting' | 'running' | 'done' | 'failed';
+interface View {
+  state: 'running' | 'ready' | 'failed';
+  steps: { code: ProvisionStep; status: StepStatus }[];
+  url: string;
+}
+
+/** The backend has no provisioning endpoint: progress is derived from GET /v1/me (instance.state + instance.provisioning.step). */
+function toView(me: MeDto): View {
+  const ins = me.instance;
+  const url = ins?.url ?? '';
+  if (ins?.state === 'online') return { state: 'ready', url, steps: STEP_ORDER.map((code) => ({ code, status: 'done' as const })) };
+  const failed = ins?.state === 'failed' || !!ins?.provisioning?.failed;
+  const at = ins?.provisioning?.step ? STEP_ORDER.indexOf(ins.provisioning.step) : 0;
+  return {
+    state: failed ? 'failed' : 'running',
+    url,
+    steps: STEP_ORDER.map((code, i) => ({
+      code,
+      status: i < at ? 'done' : i === at ? (failed ? 'failed' : 'running') : 'waiting',
+    })),
+  };
+}
+
+/** Instance set-up with live progress. Polls GET /v1/me; announces each step politely. */
+export function ProvisionPage() {
+  const { t } = useTranslation();
+  const api = useApi();
+  const nav = useNavigate();
+  const { announce, toast } = useLive();
+  const [data, setData] = useState<View | null>(null);
+  const [error, setError] = useState<ProblemDetails | null>(null);
+  const [tick, setTick] = useState(0);
+  const lastAnnounced = useRef('');
+  const readyRef = useRef<HTMLDivElement>(null);
+  const failRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const ctl = new AbortController();
+    let timer: number | undefined;
+    let errors = 0;
+    const run = async () => {
+      try {
+        const me = await api.getMe({ signal: ctl.signal });
+        if (ctl.signal.aborted) return;
+        errors = 0;
+        setError(null);
+        const v = toView(me);
+        setData(v);
+        if (v.state === 'running') timer = window.setTimeout(() => void run(), config.pollMs);
+      } catch (e) {
+        if (isAbort(e) || ctl.signal.aborted) return;
+        const p = toProblem(e);
+        if (p.code === 'unauthorized') {
+          nav('/login', { replace: true });
+          return;
+        }
+        errors += 1;
+        if (p.code === 'network_error' && errors < 5) {
+          timer = window.setTimeout(() => void run(), config.pollMs * 2);
+          return;
+        }
+        setError(p);
+      }
+    };
+    void run();
+    return () => {
+      ctl.abort();
+      window.clearTimeout(timer);
+    };
+  }, [api, nav, tick]);
+
+  // announce progress (one polite message per change) and move focus on the terminal states
+  useEffect(() => {
+    if (!data) return;
+    const done = data.steps.filter((s) => s.status === 'done').length;
+    const running = data.steps.find((s) => s.status === 'running' || s.status === 'failed');
+    const msg =
+      data.state === 'ready'
+        ? t('pv_ready_h')
+        : data.state === 'failed'
+          ? t('pv_failed_h')
+          : `${t('pv_steps_done', { done, total: data.steps.length })}${running ? ` – ${tl(t, STEP_KEYS[running.code])}` : ''}`;
+    if (msg !== lastAnnounced.current) {
+      lastAnnounced.current = msg;
+      announce(msg);
+    }
+  }, [data, announce, t]);
+
+  useEffect(() => {
+    if (data?.state === 'ready') readyRef.current?.focus();
+    if (data?.state === 'failed') failRef.current?.focus();
+  }, [data?.state]);
+
+  const total = data?.steps.length ?? 5;
+  const done = data?.steps.filter((s) => s.status === 'done').length ?? 0;
+  const pct = data?.state === 'ready' ? 100 : Math.round(((done + 0.5) / total) * 100);
+
+  return (
+    <Page narrow={760}>
+      <Card className="p-6 sm:p-8">
+        <PageHeading title={t('pv_h')} announceTitle={false} />
+        <p className="text-muted">{t('pv_p')}</p>
+        {error ? (
+          <ProblemAlert
+            problem={error}
+            onRetry={() => {
+              setError(null);
+              setTick((n) => n + 1);
+            }}
+          />
+        ) : null}
+        <Progress value={data ? pct : 0} aria-label={t('pv_h')} aria-valuetext={t('pv_steps_done', { done, total })} data-testid="prov-progress" />
+        <ol className="my-5 grid list-none gap-2.5 p-0" data-testid="prov-steps">
+          {(data?.steps ?? STEP_ORDER.map((code) => ({ code, status: 'waiting' as StepStatus }))).map((s) => {
+            const name = tl(t, STEP_KEYS[s.code]);
+            const statusText = s.status === 'done' ? t('pv_done') : s.status === 'running' ? t('pv_running') : s.status === 'failed' ? t('pv_failed_badge') : t('pv_waiting');
+            return (
+              <li
+                key={s.code}
+                data-status={s.status}
+                className={cn(
+                  'flex min-h-[60px] items-center gap-3.5 rounded-xl border-2 border-border bg-surface px-4 py-3',
+                  s.status === 'running' && 'border-primary bg-primary-soft',
+                  s.status === 'failed' && 'border-bad bg-bad-bg',
+                  s.status === 'waiting' && 'text-muted',
+                )}
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'grid h-8 w-8 shrink-0 place-items-center rounded-full border-2 border-input-border bg-surface2 text-muted',
+                    s.status === 'done' && 'border-ok bg-ok text-surface dark:text-[#0d191c]',
+                    s.status === 'running' && 'border-primary bg-transparent text-primary',
+                    s.status === 'failed' && 'border-bad bg-bad text-surface dark:text-[#3a0a12]',
+                  )}
+                >
+                  {s.status === 'done' ? <Check className="h-4 w-4" strokeWidth={3} /> : s.status === 'running' ? <Loader2 className="h-4 w-4 animate-spin" /> : s.status === 'failed' ? <X className="h-4 w-4" strokeWidth={3} /> : null}
+                </span>
+                <span className="min-w-0 flex-1 font-semibold">
+                  {name}
+                  <span className="block text-[0.88rem] font-normal text-muted">{tl(t, `${STEP_KEYS[s.code]}_d`)}</span>
+                </span>
+                <Badge tone={s.status === 'done' ? 'ok' : s.status === 'running' ? 'info' : s.status === 'failed' ? 'bad' : 'neutral'}>{statusText}</Badge>
+              </li>
+            );
+          })}
+        </ol>
+
+        {data?.state === 'failed' ? (
+          <div ref={failRef} tabIndex={-1} className="outline-none">
+            <Banner tone="bad" role="alert" title={t('pv_failed_h')} data-testid="prov-failed">
+              <p>{t('pv_failed_p')}</p>
+              <a href={`mailto:${config.supportEmail}`} className={cn(buttonVariants({ variant: 'secondary' }), 'mt-2 no-underline')} data-testid="contact-support">{t('susp_contact')}</a>
+            </Banner>
+          </div>
+        ) : null}
+
+        {data?.state === 'ready' ? (
+          <div ref={readyRef} tabIndex={-1} className="rounded-[14px] border-2 border-ok bg-ok-bg p-[22px] outline-none" data-testid="prov-ready">
+            <h2 className="mb-1.5 flex items-center gap-2 text-[1.5rem]"><Check aria-hidden="true" className="h-6 w-6" />{t('pv_ready_h')}</h2>
+            <p className="m-0">{t('pv_ready_p')}</p>
+            <div className="my-3 flex flex-wrap items-center gap-2 rounded-[10px] border border-border bg-surface px-3.5 py-3 font-mono [overflow-wrap:anywhere]">
+              <span className="min-w-0 flex-1" data-testid="instance-url">{data.url}</span>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(data.url).catch(() => undefined);
+                  toast(t('copied'));
+                }}
+              >
+                <Copy aria-hidden="true" className="h-4 w-4" />
+                {t('copy')}
+              </Button>
+            </div>
+            <div className="flex flex-wrap gap-3">
+              <a href={data.url} target="_blank" rel="noopener noreferrer" className={cn(buttonVariants(), 'no-underline')}>
+                <ExternalLink aria-hidden="true" className="h-4 w-4" />
+                {t('open_ns')}
+                <span className="sr-only"> {t('new_tab')}</span>
+              </a>
+              <Link to="/dashboard" className={cn(buttonVariants({ variant: 'secondary' }), 'no-underline')}>{t('go_dash')}</Link>
+            </div>
+            <p className="mb-0 mt-3.5 text-[0.9rem] text-muted">{t('pv_next')}</p>
+          </div>
+        ) : null}
+      </Card>
+    </Page>
+  );
+}

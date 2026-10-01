@@ -1,0 +1,126 @@
+/**
+ * Porty (interfejsy) do świata zewnętrznego. Implementacje produkcyjne: src/infra/*,
+ * implementacje testowe (fake): src/fakes/*. Kod domenowy zna wyłącznie te interfejsy.
+ */
+
+// ------------------------------------------------------------------ płatności
+export type BillingMode = 'recurring' | 'manual_renewal';
+export type PaymentMethod = 'card' | 'blik' | 'paypal';
+
+export interface CheckoutRequest {
+  /** Nasz identyfikator subskrypcji – trafia do metadata u dostawcy (gh_subscription_id). */
+  subscriptionId: string;
+  accountId: string;
+  customerId: string;
+  billingMode: BillingMode;
+  method: PaymentMethod;
+  kind: 'initial' | 'renewal';
+  plan: { id: string; priceMinor: number; currency: string; interval: string; intervalCount: number; providerPriceId: string | null };
+  successUrl: string;
+  cancelUrl: string;
+  idempotencyKey: string;
+}
+export interface CheckoutSession {
+  sessionId: string;
+  url: string;
+}
+
+export interface ProviderEvent {
+  id: string;
+  type: string;
+  /** Czas zdarzenia u dostawcy (Stripe: event.created). Podstawa do odrzucania spóźnionych zdarzeń. */
+  created: Date;
+  /** Surowy obiekt zdarzenia dostawcy (kształt Stripe Event). */
+  raw: any;
+}
+
+export class WebhookSignatureError extends Error {
+  constructor(message = 'invalid webhook signature') {
+    super(message);
+    this.name = 'WebhookSignatureError';
+  }
+}
+
+export interface PaymentProvider {
+  readonly name: string;
+  ensureCustomer(i: { accountId: string; email: string; existingCustomerId?: string | null }): Promise<{ customerId: string }>;
+  createCheckout(i: CheckoutRequest): Promise<CheckoutSession>;
+  cancelSubscription(i: { providerSubId: string; atPeriodEnd: boolean }): Promise<void>;
+  resumeSubscription(i: { providerSubId: string }): Promise<void>;
+  /** Weryfikuje podpis NA SUROWYM CIELE. Rzuca WebhookSignatureError. Nic nie zapisuje. */
+  parseWebhook(rawBody: Buffer, signatureHeader: string | undefined): ProviderEvent;
+}
+
+// ------------------------------------------------------------------ kontenery
+export interface ContainerSpec {
+  name: string; // ns-<subdomain>
+  image: string;
+  memLimitMb: number;
+  restart: 'unless-stopped';
+  network: string;
+  env: Record<string, string>;
+  labels: Record<string, string>;
+  healthcheck: { test: string[]; intervalSec: number; timeoutSec: number; retries: number; startPeriodSec: number };
+}
+export interface ContainerInfo {
+  id: string;
+  name: string;
+  running: boolean;
+  labels: Record<string, string>;
+}
+export interface ContainerRuntime {
+  /** Idempotentne: istnieje → (opcjonalnie start) i zwraca; brak → tworzy i startuje. Nigdy dwóch kontenerów o tej samej nazwie. */
+  ensureContainer(spec: ContainerSpec): Promise<ContainerInfo>;
+  inspect(name: string): Promise<ContainerInfo | null>;
+  start(name: string): Promise<void>;
+  /** Zatrzymanie NIE usuwa kontenera ani danych. */
+  stop(name: string): Promise<void>;
+  restart(name: string): Promise<void>;
+  /** Idempotentne; brak kontenera = sukces. Wołane tylko z rollbacku sagi i z purge po delete_after. */
+  remove(name: string): Promise<void>;
+  /** GET /api/v1/status w sieci ns-saas. */
+  probeStatus(name: string): Promise<{ ok: boolean; httpStatus?: number; error?: string }>;
+}
+
+// ------------------------------------------------------------------ mongo
+export interface MongoAdmin {
+  /** Idempotentne: tworzy użytkownika z rolą readWrite WYŁĄCZNIE na `db` albo ustawia to samo hasło, jeśli istnieje. */
+  ensureTenant(i: { db: string; user: string; password: string }): Promise<void>;
+  tenantExists(db: string, user: string): Promise<boolean>;
+  /** Idempotentne; wołane tylko z rollbacku sagi i z purge po delete_after. */
+  dropTenant(i: { db: string; user: string }): Promise<void>;
+}
+
+// ------------------------------------------------------------------ kolejka
+export type JobName = 'webhook.process' | 'instance.provision' | 'instance.reconcile' | 'instance.restart';
+export interface JobData {
+  'webhook.process': { eventRowId: number };
+  'instance.provision': { instanceId: string };
+  'instance.reconcile': { instanceId: string };
+  'instance.restart': { instanceId: string };
+}
+export interface JobQueue {
+  /** jobId zapewnia deduplikację (BullMQ: jobId). */
+  enqueue<N extends JobName>(name: N, data: JobData[N], opts?: { jobId?: string; delayMs?: number }): Promise<void>;
+}
+export type JobHandlers = { [N in JobName]: (data: JobData[N], ctx: { attempt: number; maxAttempts: number }) => Promise<void> };
+
+export const JOB_RETRY = { attempts: 8, backoffBaseMs: 2000 } as const; // exponential: 2s, 4s, 8s, ...
+
+// ------------------------------------------------------------------ poczta (tylko outbox -> Mailer)
+export interface OutgoingEmail {
+  to: string;
+  template: string;
+  payload: Record<string, unknown>;
+}
+export interface Mailer {
+  send(m: OutgoingEmail): Promise<void>;
+}
+
+// ------------------------------------------------------------------ magazyn obiektów (backupy)
+export interface ObjectStorage {
+  put(key: string, body: Buffer): Promise<void>;
+  get(key: string): Promise<Buffer>;
+  delete(key: string): Promise<void>;
+  list(prefix: string): Promise<Array<{ key: string; size: number; lastModified: Date }>>;
+}

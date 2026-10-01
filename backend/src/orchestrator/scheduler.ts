@@ -1,0 +1,221 @@
+import type { Ctx } from '../ctx.js';
+import { withTx } from '../db.js';
+import { DAY_MS } from '../domain/time.js';
+import { applyEvent, lockSub } from '../services/subscriptions.js';
+import { enqueueEmail, flushOutbox } from '../services/outbox.js';
+import { sweepUnprocessedWebhooks } from '../services/webhooks.js';
+import { capacitySnapshot } from './capacity.js';
+import { purgeSubscription } from './purge.js';
+import { containerNameFor } from '../services/instance-spec.js';
+
+export interface TickReport {
+  overdue: number;
+  suspended: number;
+  warned: number;
+  purged: number;
+  reminders: number;
+  checkoutsExpired: number;
+  waitlistInvited: number;
+  health: { checked: number; unhealthy: number };
+  emails: { sent: number; failed: number };
+  webhooksSwept: number;
+  recovered: number;
+  errors: string[];
+}
+
+/**
+ * Zadania okresowe – czysta logika względem `ctx.clock`. Każde zadanie jest idempotentne i bezpieczne dla wielu
+ * równoległych instancji schedulera (FOR UPDATE + ponowna weryfikacja warunku pod blokadą).
+ * Czas: wszystkie porównania na instantach (UTC). Progi „N dni” = N*24h (DST nie przesuwa terminów).
+ */
+export async function runSchedulerTick(ctx: Ctx): Promise<TickReport> {
+  const rep: TickReport = {
+    overdue: 0, suspended: 0, warned: 0, purged: 0, reminders: 0, checkoutsExpired: 0, waitlistInvited: 0,
+    health: { checked: 0, unhealthy: 0 }, emails: { sent: 0, failed: 0 }, webhooksSwept: 0, recovered: 0, errors: [],
+  };
+  const safe = async (name: string, fn: () => Promise<void>) => {
+    try {
+      await fn();
+    } catch (e) {
+      rep.errors.push(`${name}: ${(e as Error).message}`);
+      ctx.log.error({ task: name, err: (e as Error).message }, 'scheduler task failed');
+    }
+  };
+  await safe('overdue', async () => { rep.overdue = await markOverdue(ctx); });
+  await safe('graceExpired', async () => { rep.suspended = await suspendAfterGrace(ctx); });
+  await safe('retentionWarning', async () => { rep.warned = await warnBeforeDeletion(ctx); });
+  await safe('purge', async () => { rep.purged = await purgeDue(ctx); });
+  await safe('reminders', async () => { rep.reminders = await sendRenewalReminders(ctx); });
+  await safe('checkoutExpiry', async () => { rep.checkoutsExpired = await expireAbandonedCheckouts(ctx); });
+  await safe('waitlist', async () => { rep.waitlistInvited = await retryWaitlisted(ctx); });
+  await safe('health', async () => { rep.health = await healthCheck(ctx); });
+  await safe('webhookSweep', async () => { rep.webhooksSwept = await sweepUnprocessedWebhooks(ctx); });
+  await safe('jobSweep', async () => { rep.recovered = await sweepLostJobs(ctx); });
+  await safe('outbox', async () => { rep.emails = await flushOutbox(ctx); });
+  return rep;
+}
+
+async function forEachLocked(ctx: Ctx, ids: string[], fn: (tx: any, after: any, sub: any) => Promise<boolean>): Promise<number> {
+  let n = 0;
+  for (const id of ids) {
+    const ok = await withTx(ctx.db, async (tx, after) => {
+      const sub = await lockSub(tx, id);
+      return sub ? fn(tx, after, sub) : false;
+    });
+    if (ok) n++;
+  }
+  return n;
+}
+
+/** manual_renewal: koniec okresu bez wpłaty => past_due (grace liczony od końca okresu). Anulowanie na koniec okresu => suspended. */
+export async function markOverdue(ctx: Ctx): Promise<number> {
+  const now = ctx.clock.now();
+  const ids = (
+    await ctx.db.query(
+      `SELECT id FROM subscriptions WHERE status='active' AND current_period_end IS NOT NULL AND current_period_end <= $1
+         AND (billing_mode='manual_renewal' OR cancel_at_period_end) ORDER BY id`,
+      [now],
+    )
+  ).rows.map((r) => r.id);
+  return forEachLocked(ctx, ids, async (tx, after, sub) => {
+    if (sub.status !== 'active' || !sub.current_period_end || sub.current_period_end.getTime() > now.getTime()) return false;
+    if (sub.cancel_at_period_end) {
+      // klient anulował: dostęp do końca okresu, potem zawieszenie (dane zostają)
+      return (await applyEvent(ctx, tx, after, sub, 'SUBSCRIPTION_ENDED', { actor: { type: 'system' }, reason: 'cancel_at_period_end', set: { cancel_at_period_end: false } })).applied;
+    }
+    return (await applyEvent(ctx, tx, after, sub, 'PAYMENT_OVERDUE', { graceBase: sub.current_period_end, actor: { type: 'system' }, reason: 'manual_renewal_not_paid' })).applied;
+  });
+}
+
+export async function suspendAfterGrace(ctx: Ctx): Promise<number> {
+  const now = ctx.clock.now();
+  const ids = (await ctx.db.query(`SELECT id FROM subscriptions WHERE status='past_due' AND grace_until <= $1 ORDER BY id`, [now])).rows.map((r) => r.id);
+  return forEachLocked(ctx, ids, async (tx, after, sub) => (await applyEvent(ctx, tx, after, sub, 'GRACE_EXPIRED', { actor: { type: 'system' } })).applied);
+}
+
+export async function warnBeforeDeletion(ctx: Ctx): Promise<number> {
+  const now = ctx.clock.now();
+  const ids = (
+    await ctx.db.query(
+      // suspended_by_admin: nie przenosimy do scheduled_deletion przed delete_after (guard w maszynie stanów robi to samo pod blokadą)
+      `SELECT id FROM subscriptions WHERE status='suspended' AND deletion_reason='retention' AND warn_deletion_at <= $1
+          AND (NOT suspended_by_admin OR delete_after <= $1) ORDER BY id`,
+      [now],
+    )
+  ).rows.map((r) => r.id);
+  return forEachLocked(ctx, ids, async (tx, after, sub) => (await applyEvent(ctx, tx, after, sub, 'RETENTION_WARNING_DUE', { actor: { type: 'system' } })).applied);
+}
+
+export async function purgeDue(ctx: Ctx): Promise<number> {
+  const now = ctx.clock.now();
+  const ids = (await ctx.db.query(`SELECT id FROM subscriptions WHERE status='scheduled_deletion' AND delete_after <= $1 ORDER BY id`, [now])).rows.map((r) => r.id);
+  let n = 0;
+  for (const id of ids) if ((await purgeSubscription(ctx, id)) === 'deleted') n++;
+  return n;
+}
+
+/** 7/3/1 dzień przed końcem okresu (manual_renewal, active, bez anulowania). Wysyłany tylko najbardziej aktualny próg; dedupe po (sub, okres, próg). */
+export async function sendRenewalReminders(ctx: Ctx): Promise<number> {
+  const now = ctx.clock.now();
+  const maxDays = Math.max(...ctx.config.reminderDays);
+  const rows = (
+    await ctx.db.query(
+      `SELECT s.id, s.current_period_end, a.email, a.locale FROM subscriptions s JOIN accounts a ON a.id=s.account_id
+        WHERE s.status='active' AND s.billing_mode='manual_renewal' AND NOT s.cancel_at_period_end
+          AND s.current_period_end > $1 AND s.current_period_end <= $2`,
+      [now, new Date(now.getTime() + maxDays * DAY_MS)],
+    )
+  ).rows;
+  let n = 0;
+  for (const r of rows) {
+    const left = r.current_period_end.getTime() - now.getTime();
+    const passed = ctx.config.reminderDays.filter((d) => left <= d * DAY_MS);
+    if (!passed.length) continue;
+    const d = Math.min(...passed);
+    const inserted = await enqueueEmail(ctx.db, now, {
+      to: r.email, template: 'renewal_reminder',
+      payload: { daysBefore: d, periodEnd: r.current_period_end, locale: r.locale },
+      dedupeKey: `renewal:${r.id}:${r.current_period_end.toISOString()}:${d}`,
+    });
+    if (inserted) n++;
+  }
+  return n;
+}
+
+/** pending_payment starsze niż TTL: brak zasobów do sprzątania – zwalniamy subdomenę (wiersz instancji) i zamykamy subskrypcję. */
+export async function expireAbandonedCheckouts(ctx: Ctx): Promise<number> {
+  const cutoff = new Date(ctx.clock.now().getTime() - ctx.config.checkoutTtlHours * 3_600_000);
+  const ids = (await ctx.db.query(`SELECT id FROM subscriptions WHERE status='pending_payment' AND created_at < $1 ORDER BY id`, [cutoff])).rows.map((r) => r.id);
+  return forEachLocked(ctx, ids, async (tx, after, sub) => {
+    const r = await applyEvent(ctx, tx, after, sub, 'CHECKOUT_EXPIRED', { actor: { type: 'system' }, reason: 'checkout_ttl' });
+    if (r.applied) await tx.query(`DELETE FROM instances WHERE subscription_id=$1 AND status IN ('requested','waitlisted') AND container_id IS NULL AND mongo_db IS NULL`, [sub.id]);
+    return r.applied;
+  });
+}
+
+/** Zwolniło się miejsce => zapłacone, czekające instancje dostają ponowną próbę (kolejność FIFO). */
+export async function retryWaitlisted(ctx: Ctx): Promise<number> {
+  const cap = await capacitySnapshot(ctx);
+  if (cap.free <= 0) return 0;
+  const rows = (
+    await ctx.db.query(
+      `SELECT i.id FROM instances i JOIN subscriptions s ON s.id=i.subscription_id
+        WHERE i.status='waitlisted' AND s.status='provisioning' AND i.host_id=$1 ORDER BY i.created_at, i.id LIMIT $2`,
+      [ctx.config.hostId, cap.free],
+    )
+  ).rows;
+  const tick = Math.floor(ctx.clock.now().getTime() / 60_000);
+  for (const r of rows) {
+    await ctx.queue.enqueue('instance.provision', { instanceId: r.id }, { jobId: `prov-${r.id}-wl${tick}` });
+    await ctx.db.query(`UPDATE waitlist SET invited_at=$2 WHERE instance_id=$1 AND invited_at IS NULL`, [r.id, ctx.clock.now()]);
+  }
+  return rows.length;
+}
+
+export async function healthCheck(ctx: Ctx): Promise<{ checked: number; unhealthy: number }> {
+  const rows = (await ctx.db.query(`SELECT id, subdomain FROM instances WHERE status='running' AND host_id=$1`, [ctx.config.hostId])).rows;
+  let unhealthy = 0;
+  for (const r of rows) {
+    const p = await ctx.runtime.probeStatus(containerNameFor(r.subdomain)).catch(() => ({ ok: false }));
+    if (!p.ok) unhealthy++;
+    await ctx.db.query(`UPDATE instances SET last_health_at=$2, health_ok=$3 WHERE id=$1`, [r.id, ctx.clock.now(), p.ok]);
+  }
+  return { checked: rows.length, unhealthy };
+}
+
+/**
+ * Odtwarza zadania zgubione po commicie (awaria Redisa między COMMIT a enqueue):
+ *  - instancje zapłaconych subskrypcji (provisioning) bez postępu > 2 min -> instance.provision
+ *  - instancje, których stan kontenera nie zgadza się ze stanem subskrypcji -> instance.reconcile
+ * Zadania są idempotentne, a jobId zawiera minutę, więc nie zalewa kolejki.
+ */
+export async function sweepLostJobs(ctx: Ctx): Promise<number> {
+  const now = ctx.clock.now();
+  const minute = Math.floor(now.getTime() / 60_000);
+  const stale = new Date(now.getTime() - 120_000);
+  let n = 0;
+  const prov = (
+    await ctx.db.query(
+      `SELECT i.id FROM instances i JOIN subscriptions s ON s.id=i.subscription_id
+        WHERE s.status='provisioning' AND i.status IN ('requested','provisioning') AND i.updated_at < $1 AND i.host_id=$2 ORDER BY i.created_at LIMIT 100`,
+      [stale, ctx.config.hostId],
+    )
+  ).rows;
+  for (const r of prov) {
+    await ctx.queue.enqueue('instance.provision', { instanceId: r.id }, { jobId: `prov-sweep-${r.id}-${minute}` });
+    n++;
+  }
+  const drift = (
+    await ctx.db.query(
+      `SELECT i.id FROM instances i JOIN subscriptions s ON s.id=i.subscription_id
+        WHERE i.host_id=$1 AND ((i.status='running' AND s.status IN ('suspended','scheduled_deletion'))
+                             OR (i.status='stopped' AND s.status IN ('active','past_due'))) LIMIT 100`,
+      [ctx.config.hostId],
+    )
+  ).rows;
+  for (const r of drift) {
+    await ctx.queue.enqueue('instance.reconcile', { instanceId: r.id }, { jobId: `rec-sweep-${r.id}-${minute}` });
+    n++;
+  }
+  return n;
+}

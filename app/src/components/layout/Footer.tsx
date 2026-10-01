@@ -1,0 +1,53 @@
+import { AlertTriangle, Info } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
+import { config } from '@/config';
+import { LogoMark, LogoText } from '../Logo';
+
+export function Footer() {
+  const { t } = useTranslation();
+  const linkCls = 'text-foreground';
+  return (
+    <footer className="border-t border-border bg-surface pb-24 pt-10">
+      <div className="wrap">
+        <div className="grid gap-8 md:grid-cols-[1.4fr_1fr_1fr]">
+          <div>
+            <Link to="/" className="flex items-center gap-2.5 text-foreground no-underline hover:text-foreground">
+              <LogoMark />
+              <LogoText />
+            </Link>
+            <p className="mt-3 max-w-[30em] text-muted">{t('ftr_about')}</p>
+          </div>
+          <nav aria-label={t('ftr_product')}>
+            <h2 className="mb-2 text-[1rem]">{t('ftr_product')}</h2>
+            <ul className="grid gap-1.5">
+              <li><Link className={linkCls} to="/how">{t('nav_how')}</Link></li>
+              <li><Link className={linkCls} to="/pricing">{t('nav_pricing')}</Link></li>
+              <li><Link className={linkCls} to="/faq">{t('nav_faq')}</Link></li>
+              <li><Link className={linkCls} to="/status">{t('nav_status')}</Link></li>
+              <li><Link className={linkCls} to="/dashboard">{t('nav_dash')}</Link></li>
+              <li><Link className={linkCls} to="/emails">{t('emails_h')}</Link></li>
+            </ul>
+          </nav>
+          <nav aria-label={t('ftr_legal')}>
+            <h2 className="mb-2 text-[1rem]">{t('ftr_legal')}</h2>
+            <ul className="grid gap-1.5">
+              <li><Link className={linkCls} to="/terms">{t('terms')}</Link></li>
+              <li><Link className={linkCls} to="/privacy">{t('privacy')}</Link></li>
+              <li><a className={linkCls} href={`mailto:${config.supportEmail}`}>{t('contact')}</a></li>
+            </ul>
+          </nav>
+        </div>
+        <div role="note" className="mt-7 flex items-start gap-3 rounded-[10px] border border-warn bg-warn-bg p-4">
+          <Info aria-hidden="true" className="mt-1 h-5 w-5 shrink-0 text-warn" />
+          <p className="m-0"><b>{t('beta_title')}</b> {t('beta_short')}</p>
+        </div>
+        <div role="note" className="mt-3 flex items-start gap-3 rounded-[10px] border border-warn bg-warn-bg p-4">
+          <AlertTriangle aria-hidden="true" className="mt-1 h-5 w-5 shrink-0 text-warn" />
+          <p className="m-0"><b>{t('disc_title')}</b> {t('disc_body')}</p>
+        </div>
+        <p className="mt-3.5 text-[0.88rem] text-muted">© 2026 {config.brand} · {t('ftr_gdpr')} · {t('ftr_oss')}</p>
+      </div>
+    </footer>
+  );
+}

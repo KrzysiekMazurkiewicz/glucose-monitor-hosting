@@ -1,0 +1,56 @@
+import type { Ctx } from '../ctx.js';
+import { withTx } from '../db.js';
+import { transition } from '../domain/state-machine.js';
+import { audit } from '../services/audit.js';
+import { containerNameFor } from '../services/instance-spec.js';
+import { applyEvent, lockSub } from '../services/subscriptions.js';
+
+export type PurgeResult = 'deleted' | 'not_due' | 'not_applicable';
+
+/**
+ * JEDYNA ścieżka, która kasuje dane klienta (kontener, baza Mongo, użytkownik, backupy, sekrety).
+ * Twarde warunki (sprawdzane pod FOR UPDATE, niezależnie od tego, kto wywołał):
+ *   - status == scheduled_deletion
+ *   - now >= delete_after
+ *   - (retention) mail ostrzegawczy został wysłany (deletion_warned_at) – wymusza to guard maszyny stanów
+ * `suspended` NIGDY nie trafia tutaj. Zasoby kasowane idempotentnie PRZED zatwierdzeniem zmiany stanu:
+ * awaria w połowie => transakcja się wycofuje, kolejny tick scheduler-a dokończy.
+ */
+export async function purgeSubscription(ctx: Ctx, subscriptionId: string): Promise<PurgeResult> {
+  return withTx(ctx.db, async (tx, after) => {
+    const sub = await lockSub(tx, subscriptionId);
+    if (!sub || sub.status !== 'scheduled_deletion') return 'not_applicable';
+    const now = ctx.clock.now();
+    const t = transition(sub.status, 'DELETION_DUE', {
+      now, deleteAfter: sub.delete_after, deletionWarnedAt: sub.deletion_warned_at, deletionReason: sub.deletion_reason,
+    });
+    if (!t.ok || !sub.delete_after || now.getTime() < sub.delete_after.getTime()) return 'not_due';
+
+    const insts = (await tx.query('SELECT * FROM instances WHERE subscription_id=$1 AND status <> $2 FOR UPDATE', [sub.id, 'deleted'])).rows;
+    for (const i of insts) {
+      await ctx.runtime.remove(containerNameFor(i.subdomain));
+      if (i.mongo_db && i.mongo_user) await ctx.mongo.dropTenant({ db: i.mongo_db, user: i.mongo_user });
+      const bk = (await tx.query('SELECT id, object_key FROM backups WHERE instance_id=$1', [i.id])).rows;
+      for (const b of bk) await ctx.storage.delete(b.object_key);
+      await tx.query('DELETE FROM backups WHERE instance_id=$1', [i.id]);
+      await tx.query(
+        `UPDATE instances SET status='deleted', container_id=NULL, container_name=NULL, mongo_db=NULL, mongo_user=NULL,
+           mongo_password_enc=NULL, api_secret_enc=$2, settings='{}'::jsonb, health_ok=NULL, updated_at=$3 WHERE id=$1`,
+        [i.id, 'purged', now],
+      );
+    }
+    await applyEvent(ctx, tx, after, sub, 'DELETION_DUE', { actor: { type: 'system' }, reason: sub.deletion_reason ?? 'retention' });
+    if (sub.deletion_reason === 'gdpr') {
+      // anonimizacja konta (dane księgowe – payments – zostają z mocy przepisów; bez PII poza id)
+      await tx.query(
+        `UPDATE accounts SET email=$2, password_hash=NULL, totp_secret_enc=NULL, totp_enabled=false, consents='{}'::jsonb,
+           token_version=token_version+1, deleted_at=$3 WHERE id=$1`,
+        [sub.account_id, `deleted+${sub.account_id}@invalid.local`, now],
+      );
+      await tx.query('DELETE FROM magic_links WHERE account_id=$1', [sub.account_id]);
+      await tx.query('DELETE FROM waitlist WHERE instance_id = ANY($1::uuid[])', [insts.map((i) => i.id)]);
+    }
+    await audit(tx, now, { actorType: 'system', action: 'subscription.purged', entityType: 'subscription', entityId: sub.id, meta: { reason: sub.deletion_reason, instances: insts.length } });
+    return 'deleted';
+  });
+}

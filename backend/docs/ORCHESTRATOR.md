@@ -1,0 +1,82 @@
+# Orchestrator – szkic dla wdrożenia na QNAP i dla QA
+
+> Status: **kod napisany i przetestowany na fake'ach** (runtime, Mongo, S3, poczta, Stripe). Prawdziwy Docker, Mongo, Redis, MinIO/S3, Traefik, Stripe i `mongodump`
+> **nie były uruchamiane** (brak ich na maszynie deweloperskiej) – patrz README, sekcja „Czego nie zweryfikowano”. Niczego nie wdrożono na QNAP.
+
+## Zasoby i pojemność
+
+- Limit na instancję: `INSTANCE_MEM_LIMIT_MB` = **192 MB** (kontener Nightscout; `--max-old-space-size` = 66% limitu, czyli 126 MB).
+- `max_instances = floor((NODE_MEMORY_MB − NODE_RESERVE_MB) / INSTANCE_MEM_LIMIT_MB)`; domyślnie (24576 − 12800) / 192 = **61**.
+  Rezerwa 12800 MB to założenie: system + Mongo (cache 1 GB + narzut, `mem_limit 2g`) + Postgres + Redis + Traefik + API + orchestrator + zapas na piki. **Do zmierzenia na QNAP**; liczby to założenia, nie pomiar.
+- Slot zajmują instancje `provisioning`, `running` i `stopped` (zawieszeni wracają po płatności, więc rezerwujemy im miejsce). Brak miejsca ⇒ **waitlist**, nie błąd (klient dostaje `status=pending`, `instance.provisioning.waitlisted=true`); scheduler ponawia `retryWaitlisted`.
+- Rezerwacja slotu odbywa się pod blokadą doradczą węzła (`pg_advisory_lock`), więc równoległe checkouty nie przekroczą limitu (test: `provisioning.test.ts`, wyścig o ostatni slot).
+- Jeden węzeł (`HOST_ID`); kolumna `instances.host_id` przygotowuje pod wiele węzłów, ale **harmonogramowanie wielowęzłowe nie jest zaimplementowane**.
+
+## Saga zakładania instancji (`instance.provision`)
+
+| # | Krok | Idempotencja |
+|---|---|---|
+| 1 | `capacity` – rezerwacja slotu | pod blokadą doradczą; ponowienie nie zajmuje drugiego slotu |
+| 2 | `mongo` – baza `ns_<id>` + użytkownik `readWrite` tylko na tę bazę | nazwy i zaszyfrowane hasło zapisane w DB **przed** utworzeniem; ponowienie = create-or-update |
+| 3 | `container` – `ensureContainer` | ta sama nazwa `ns-<subdomena>` ⇒ ten sam kontener |
+| 4 | `probe` – `GET /api/v1/status` (do 10 prób) | tylko odczyt |
+| 5 | `finalize` – instancja `running`, subskrypcja `PROVISION_OK`, mail | w jednej transakcji |
+
+- Błąd kroku (po 2 próbach w kroku) albo ostatnia próba joba ⇒ **rollback** (usunięcie kontenera i bazy/użytkownika) ⇒ subskrypcja `failed`, mail; klient/admin ponawia (`retry-provisioning`).
+- Crash procesu w połowie (test z `SimulatedCrash` po każdym kroku) ⇒ retry joba wznawia od początku bez duplikatów i bez osieroconych zasobów.
+- Jedna saga na instancję naraz (`withAdvisoryLock('provision:<id>')`; drugi worker dostaje `locked`).
+- Sekrety: `API_SECRET` i hasło Mongo szyfrowane AES-256-GCM (`ENCRYPTION_KEY`, AAD = tabela:kolumna:id), nigdy w logach ani audycie. Utrata `ENCRYPTION_KEY` = utrata możliwości odtworzenia haseł instancji (**trzymać kopię klucza osobno od backupu bazy**).
+
+## Reconcile
+
+`reconcileInstance` robi **wyłącznie** `start`/`stop`: `active`/`past_due` ⇒ działa; `suspended`/`scheduled_deletion` ⇒ zatrzymany. Nigdy nie usuwa Mongo, wolumenów ani backupów.
+Restart na żądanie klienta: `POST /v1/me/instance/restart` (Idempotency-Key opcjonalny, tylko `running`).
+
+## Purge (jedyne miejsce kasowania danych)
+
+`purgeSubscription`: patrz `docs/STATE-MACHINE.md`. Kolejność: kontener → baza/użytkownik Mongo → obiekty backupów → wiersz instancji (`deleted`, sekrety wyzerowane) → `DELETION_DUE` → (RODO) anonimizacja konta.
+Usunięcie wymaga `now >= delete_after`, a dla retencji także wysłanego maila ostrzegawczego. Awaria w połowie ⇒ rollback transakcji DB, ponowienie przez scheduler (operacje kasowania są idempotentne).
+Uwaga: usunięcie zasobów zewnętrznych (Docker/Mongo/S3) nie jest transakcyjne z DB – przy awarii po skasowaniu kontenera, a przed commitem, stan DB nadal mówi „instancja istnieje”; ponowienie jest bezpieczne, bo `remove`/`dropTenant`/`delete` są idempotentne.
+
+## Scheduler (`runSchedulerTick`, domyślnie co 60 s, `SCHEDULER_TICK_SECONDS`)
+
+Kolejność zadań: `overdue` (koniec okresu manual_renewal bez wpłaty) → `graceExpired` → `retentionWarning` → `purge` → `reminders` → `checkoutExpiry` → `waitlist` → `health` → `webhookSweep` → `jobSweep` (`sweepLostJobs`: odtwarza utracone joby provisioning/reconcile po awarii Redisa) → `outbox` (wysyłka maili).
+Każde zadanie w osobnym `try/catch` – awaria jednego nie blokuje pozostałych; błędy trafiają do raportu ticku i logu. Każda zmiana pod `FOR UPDATE`, więc dwa równoległe ticki nie zdublują efektu. **Zalecany jeden orchestrator na węzeł.**
+Wszystkie terminy liczone z wstrzykiwanego zegara (`Clock`) – w testach `FakeClock`.
+
+## Backup (`src/backup/`)
+
+- Nocny (`BACKUP_HOUR_UTC`, domyślnie 02 UTC): dla każdej instancji `running`/`stopped` z bazą: `mongodump --archive --gzip` **tylko bazy tenanta, na jego danych uwierzytelniających** → `openssl enc -aes-256-cbc -pbkdf2 -iter 600000` (hasło `BACKUP_PASSPHRASE`) → S3 (`backups/<instanceId>/<czas>.archive.enc`), wiersz w `backups` z `sha256` niezaszyfrowanego dumpu.
+  (Dlaczego openssl a nie age: brak dodatkowej binarki; format weryfikowalny standardowym narzędziem. Bez uwierzytelnienia integralności szyfrogramu – integralność sprawdza `sha256` przy restore.)
+- Zatrzymane instancje: kopia tylko jeśli żadnej nie mają (dane się nie zmieniają).
+- Retencja `BACKUP_RETENTION_DAYS` = 14; **zawsze zostaje najnowsza kopia instancji** (test). Zawieszony klient nie traci kopii do czasu purge.
+- `restoreTest`/`ops/backup/restore-test.sh`: odszyfrowanie, weryfikacja `sha256`, `mongorestore` do **czystej, jednorazowej** instancji Mongo – nigdy do produkcyjnej. Test integracyjny używa fake'owego dumpera (round-trip szyfrowania, sha, retencja); prawdziwego `mongodump/mongorestore` **nie uruchamiano**.
+- Do ustalenia: lokalizacja backupów poza QNAP (inny dysk / zewnętrzny S3) – kopia na tym samym sprzęcie nie chroni przed awarią sprzętu.
+
+## Wymagania wdrożeniowe (lista kontrolna, nic z tego nie zostało wykonane)
+
+1. DNS: wildcard `*.BASE_DOMAIN` + rekord `api.` / `app.`; token Cloudflare (DNS-01) dla Traefika; `ACME_EMAIL`.
+2. Sekrety w `.env` (wzór `.env.example`): `JWT_SECRET` (≥32 znaki), `ENCRYPTION_KEY` (base64, 32 B), `BACKUP_PASSPHRASE`, `STRIPE_*`, hasła Postgres/Mongo/Redis.
+3. Stripe: konto, ceny (`plans.stripe_price_id`), endpoint webhooka, przypięta wersja API (docs/WEBHOOKS.md).
+4. `docker compose up` – **nie był uruchamiany**; `DOCKER_GID` hosta dla proxy.
+5. `npm run migrate`, `seed`, `create-admin` (hasło + TOTP).
+6. Obiekty S3/MinIO i bucket na backupy; wypróbować `restore-test.sh`.
+7. Test obciążeniowy 30–50 instancji Nightscout na docelowym sprzęcie (weryfikacja założenia 192 MB i rezerwy).
+
+## Dostęp do Dockera: `docker-guard`
+
+Orchestrator **nie dostaje surowego socketu**. Rozmawia z własnym proxy polityk (`src/infra/docker-guard.ts`, kontener `docker-socket-proxy`), bo gotowe proxy (Tecnativa) filtrują po ścieżce/metodzie, nie po etykiecie ani treści `create`.
+Polityka deny-by-default (34 testy jednostkowe): dozwolone tylko `_ping`, `version`, lista/inspekcja kontenerów z `saas=true`, `create` z nazwą `ns-<subdomena>` i ciałem spełniającym politykę (obraz `nightscout/cgm-remote-monitor*`, sieć `ns-saas`, limit pamięci ≤ 512 MB,
+brak privileged / bindów / urządzeń / portów / cap_add / host-network/pid/ipc), `start|stop|restart` i `DELETE` tylko dla `saas=true`. Wszystko inne (exec, logs, images, volumes, networks, build…) ⇒ 403.
+Ograniczenia: to własny kod (wymaga przeglądu bezpieczeństwa); ochrona zależy od tego, że sieć `backend` jest `internal` i tylko orchestrator ma dostęp; TOCTOU między sprawdzeniem etykiety a akcją jest akceptowane (etykietę ustawia tylko sam proxy przy create).
+
+Traefik używa osobnego proxy **tylko-do-odczytu** (`wollomatic/socket-proxy:1.13.1`; flagi `-allowfrom`, `-allowGET`, `-allowHEAD`, `-listenip` sprawdzone w README projektu, ale kontener **nie był uruchomiony**).
+
+## Znane ryzyka
+
+1. **Traefik przez proxy ro widzi ENV kontenerów** (`/containers/{id}/json`), a więc `API_SECRET` i URI Mongo klientów. Traefik jest zaufanym komponentem w sieci wewnętrznej, ale to rozszerza powierzchnię ataku. Alternatywa: Traefik z file providerem (konfiguracja routerów generowana przez orchestrator) – wymaga zmiany.
+2. **Pojedynczy węzeł / pojedynczy Mongo**: awaria = niedostępność wszystkich instancji; backup nocny ⇒ RPO do 24 h.
+3. Jeden współdzielony Mongo dla tenantów (izolacja użytkownikiem `readWrite` na jednej bazie, nie osobnym procesem); limit pamięci WiredTiger 1 GB może być za mały przy dziesiątkach aktywnych instancji – do zmierzenia.
+4. Obraz `nightscout/cgm-remote-monitor:latest` – zalecane przypięcie wersji (`NS_IMAGE`) i kontrolowane aktualizacje.
+5. Dane zdrowotne (glukoza) = szczególna kategoria danych (RODO art. 9): potrzebne DPA z dostawcami, DPIA, polityka retencji/transferów; **poza zakresem kodu**.
+6. Poczta jest tylko fake'owa (outbox → `FakeMailer`); produkcyjny `Mailer` nie został napisany.

@@ -1,0 +1,228 @@
+# GlucoHost – kontrakt API frontu (zestawiony z `backend/openapi.yaml`)
+
+Stan: **2026-10-01** (po zmianach backendu: `currencies` w capabilities, 422 `currency_not_supported_for_method`, `required` w `Me`, logout admina, zakresy `instanceSettings`). Źródło prawdy po stronie backendu: `/workspace/ns-hosting/backend/openapi.yaml` (+ `docs/WEBHOOKS.md`, `docs/STATE-MACHINE.md`).
+Po stronie frontu: `src/api/types.ts` (DTO = kształty z openapi), `src/api/ports.ts` (interfejs `GlucoApi`), `src/api/http.ts` (jedyne miejsce znające URL-e), `src/api/mock/*` (zwraca **te same kształty i kody błędów**).
+Backend nie był zmieniany. Wszystko poniżej dotyczy frontu; to, co wymaga zmiany po stronie backendu, jest w §8.
+
+Przełączniki (`.env*`):
+
+| Zmienna | Domyślnie | Znaczenie |
+|---|---|---|
+| `VITE_API_MODE` | `mock` | `mock` \| `http` |
+| `VITE_API_BASE_URL` | `` (ten sam origin) | **Origin** backendu bez `/v1` – prefiks `/v1` dokleja adapter |
+| `VITE_AUTH_MODE` | **`bearer`** | `bearer` = `Authorization: Bearer` (token w `sessionStorage`, klucz `gh-session-token`) – tak działa dzisiejszy backend; `cookie` = httpOnly cookie + `credentials:'include'` + nagłówek CSRF (backend tego nie wspiera – patrz §6.1) |
+| `VITE_CSRF_COOKIE` / `VITE_CSRF_HEADER` | `XSRF-TOKEN` / `X-CSRF-Token` | double-submit, tylko tryb `cookie` |
+| `VITE_CONFIRM_TIMEOUT_MS` | `60000` | po tym czasie ekran powrotu ze Stripe pokazuje „potwierdzenie może potrwać” + „Odśwież” |
+| `VITE_POLL_MS` | `1200` | baza backoffu (opóźnienie = `POLL_MS·2^n`, max `8·POLL_MS`) |
+| `VITE_MOCK_*` | | tylko mock: `LATENCY_MS`, `STEP_MS`, `CONFIRM_MS` (opóźnienie webhooka Stripe), `BLIK_RECURRING` |
+
+## 1. Mapowanie front ↔ openapi (wszystko pod `/v1`)
+
+| Metoda portu | Backend | Uwagi |
+|---|---|---|
+| `getPlans` | `GET /plans` → `{items}` | plany = kombinacje okres×waluta; UI grupuje w `usePlans.ts` (`trial`, `standard`). Brak `plus`, USD, listy cech – cechy są w i18n |
+| `getStatus` | `GET /status` | pojemność (`capacity{total,taken,free}`); **nie ma `/capacity`** |
+| `getPaymentCapabilities` | `GET /billing/capabilities` → `{methods, currencies:{<metoda>:[waluty]}, blikMode, reminderDays}` | **prawdziwe wywołanie**. `currencies` = per metoda waluty aktywnych planów, BLIK tylko PLN (np. `{card:[EUR,PLN], blik:[PLN]}`; lista może być pusta). Kreator i odnowienie filtrują metody wg `currencies[metoda]` ∋ waluta planu (`methodsFor` w `usePlans.ts`, **nic zaszytego**); PayPal tylko gdy jest w `methods`; tryb BLIK z `blikMode` |
+| `checkSubdomain` | `GET /subdomain/{name}/available` | `reason`: `taken\|reserved\|too_short\|too_long\|invalid_chars\|invalid_edges` |
+| `joinWaitlist` | `POST /waitlist` → 202 `{position}` | |
+| `signup` | `POST /signup` → 201 `{accountId,session}` | zgody `{terms,privacy,healthData,termsVersion}` |
+| `login` | `POST /auth/login` → `{session}` | **tylko klient**; dla konta admina backend zawsze 401 `invalid_credentials` |
+| `adminLogin` | `POST /admin/login` `{email,password,totp}` → `{session}` | **nowe**, §3. Sesja 2 h z claimem `otp` |
+| `requestMagicLink` | `POST /auth/magic-link` → 202 | |
+| `verifyMagicLink` | `POST /auth/magic-link/verify` `{token}` → 200 `{session}` | §7 |
+| `logout` | `POST /auth/logout` → 204 | **klient i admin** (także sesja admina bez 2FA); podnosi `token_version` → unieważnia WSZYSTKIE tokeny konta. 401 (token już martwy) adapter traktuje jako sukces; token lokalny czyszczony zawsze, inne błędy (5xx, sieć) są zgłaszane. Panel admina: przycisk „Wyloguj” (`admin-signout`) → logout → `/admin/login`. **Komunikaty UI mówią wprost, że to wylogowanie ze wszystkich urządzeń** (klucze `a_signout_*`, `signout_done|failed|hint`; tooltip `title` na przyciskach „Wyloguj” w nagłówku i panelu admina) |
+| `getSession` / `getMe` | `GET /me` | `required: [id,email,role,locale,timezone,createdAt,status,subscription,instance]` – wszystkie klucze ZAWSZE obecne; `status`/`subscription`/`instance` mogą być `null` (konto bez subskrypcji, admin z 2FA) |
+| `getSubscription` | `GET /me/subscription` | zawsze zawiera `suspensionReason` |
+| `checkout` | `POST /checkout` + **Idempotency-Key** | wysyła `planId, subdomain, apiSecret, method, settings{units,timezone,language}` **oraz `instanceSettings`** (§5). Płatny: 201 + `payment.checkoutUrl` → **jeden redirect** do Stripe; darmowy: 202/201 z `checkoutUrl:null`. Powtórka z tym samym kluczem → ta sama odpowiedź + nagłówek `Idempotent-Replayed: true` |
+| `renew` | `POST /me/renew` + **Idempotency-Key** | body `{method: card\|blik\|paypal}` (domyślnie `blik`); tylko `billingMode=manual_renewal`; 409 `suspended_by_admin`; 422 `method_not_available` i 422 `currency_not_supported_for_method` (§4) |
+| `cancelSubscription` / `resumeSubscription` | `POST /me/cancel`, `POST /me/resume` | |
+| `deleteAccount` | `DELETE /me` `{confirm:'DELETE'}` → 202 | usunięcie zaplanowane (okno RODO) |
+| `restartInstance` | `POST /me/instance/restart` → 202 | |
+| `getBackups` | `GET /me/backups` | tylko metadane |
+| `listAdminCustomers` | `GET /admin/accounts` → `{items}` | wiersz tabeli + `unrefundedPayments`, `paidWhileAdminSuspended` (**boolean**, nie tablica); `country/mrr/instanceState` = `null` |
+| `suspendCustomer` / `resumeCustomer` | `POST /admin/subscriptions/{id}/suspend`, `/unsuspend` (zawieszenie admina) albo `/resume` (płatność) | 409 `transition_not_allowed` np. dla `pending_payment` |
+| `markPaymentRefunded` | `POST /admin/payments/{id}/mark-refunded` (bez body) → `{id,refundHandledAt,alreadyMarked}` | **nowe**, §3.3 |
+
+Instancja w postępie wdrożenia: `ProvisionPage` odpytuje `GET /me` i wyprowadza kroki z `instance.provisioning.step`; osobnego endpointu nie ma.
+
+## 2. Role i ekrany
+
+- `role` z `GET /me` jest źródłem prawdy (`AuthContext.session.role`).
+- **Admin** wchodzący na `/dashboard` jest przekierowany na `/admin` (bez żadnych wywołań `/me/*` – backend odpowiada na nie 403/404).
+- **Klient** na `/admin` widzi ekran `admin-forbidden` (link do `/dashboard` i do `/admin/login`), **bez** danych panelu i bez wywołania `/admin/*`. Niezalogowany – ten sam ekran z linkiem do logowania admina.
+- Admin bez 2FA (sesja bez claimu `otp`) → 403 `admin_2fa_required` → ekran `admin-2fa-required` z instrukcją (zalogować się przez `/admin/login`).
+- Magic link po sukcesie: admin → `/admin`, klient → `/dashboard`.
+
+## 3. Admin
+
+### 3.1 Logowanie (`/admin/login`, link „Zaloguj jako administrator” na `/login`)
+Jedna strona, jeden formularz: **e-mail + hasło + kod TOTP** (`^\d{6}$`; `inputMode=numeric`, `autocomplete=one-time-code`, tylko cyfry) → `POST /admin/login`.
+
+| Odpowiedź | UI |
+|---|---|
+| 200 `{session}` | zapis tokenu, `refresh()` (`/me`), `replace` → `/admin` |
+| 401 `invalid_credentials` | komunikat bez wskazania, co było błędne; czyści i fokusuje hasło |
+| 401 `totp_required` | „kod nieprawidłowy lub już użyty” (kod jest jednorazowy – anty-replay backendu); czyści i fokusuje pole kodu |
+| 422 `validation_error` (`errors[].field=totp\|email\|password`) | komunikat przy polu |
+| 429 `rate_limited` | osobny komunikat |
+
+Kod TOTP nie jest zapamiętywany ani logowany. Sesja admina to zwykły Bearer; **nie ma** step-upu 2FA per akcja (patrz §8).
+
+### 3.2 Panel (`/admin`)
+Tabela kont, KPI liczone z listy kont (brak metryk w backendzie, §6), sekcja „Płatności do zwrotu” (`data-testid=refunds`: kwota, waluta, data, konto), badge „Do zwrotu” (`refund-badge`) w wierszu konta i w nagłówku sekcji, filtr „Do zwrotu” (przycisk z `aria-pressed`).
+
+### 3.3 Niezwrócone płatności
+Płatność, która wpłynęła na subskrypcję zawieszoną przez admina, trafia do `AdminAccount.subscription.unrefundedPayments[{id,amountMinor,currency,receivedAt}]`; `paidWhileAdminSuspended` = tablica niepusta (**boolean**).
+„Oznacz jako zwrócone” otwiera dialog potwierdzenia (`refund-dialog`: kwota, konto, informacja, że to **tylko zapis** – pieniądze zwraca się u operatora płatności). Potwierdzenie → `POST /admin/payments/{id}/mark-refunded`:
+
+| Odpowiedź | UI |
+|---|---|
+| 200 `alreadyMarked:false` | komunikat sukcesu, płatność znika z listy, badge znika gdy lista pusta |
+| 200 `alreadyMarked:true` | „już wcześniej oznaczona” (idempotentne, bez błędu) |
+| 404 `payment_not_found` | komunikat w dialogu |
+| 409 `payment_not_received_on_admin_suspended` | komunikat w dialogu |
+
+Fokus wraca do przycisku otwierającego; po usunięciu ostatniej pozycji – na stan pusty `refunds-none`.
+
+## 4. Metody płatności, 422 `method_not_available` i 422 `currency_not_supported_for_method`
+
+Kolejność walidacji backendu (checkout): **dostępność metody → semantyka `instanceSettings` → admin-suspended → plan (404) → waluta planu vs metoda (tylko cena > 0) → subdomena → pojemność**; renew: dostępność metody → subskrypcja → admin-suspended → `not_manual_renewal` → stan → `free_plan` → waluta. Mock zachowuje tę kolejność.
+
+| Miejsce | Zachowanie |
+|---|---|
+| Kreator, krok 4 | przy 422 `method_not_available`: przeładowanie capabilities, reset metody na kartę, komunikat (PL/EN/DE); użytkownik może ponowić |
+| Odnowienie (`PayDialog`) | wysyła `method` także dla `paypal`; ten sam kod → przeładowanie capabilities + komunikat |
+| Filtr walutowy | metoda jest oferowana tylko, gdy `capabilities.currencies[metoda]` zawiera walutę **wybranego planu** (kreator: `plan.currency`; odnowienie: waluta planu subskrypcji). Metody odfiltrowane dostają notkę „BLIK nie jest oferowany dla planów w EUR (dostępny w: PLN)” (`method-blocked-<metoda>`). Bez załadowanych capabilities tylko karta |
+| 422 `currency_not_supported_for_method` (pola `method`, `currency`, `allowedCurrencies`; dla planu 0 nie występuje) | `CurrencyMethodAlert` (kreator krok 4 i `PayDialog`): `role=alert`, tekst mówiący co zrobić (PL/EN/DE: „BLIK jest dostępny tylko w walucie: PLN, a ten plan jest rozliczany w EUR. Zapłać kartą albo zmień plan na wariant w PLN.”), widoczny przycisk **„Zapłać kartą”** (`currency-switch-card`, tylko gdy `card` jest w capabilities dla tej waluty; przełącza metodę, zostawia zamówienie, fokus na karcie), w kreatorze link „Zmień plan lub walutę” (→ `/order/1`), w odnowieniu link `mailto:` do supportu (waluty istniejącej subskrypcji nie da się zmienić w UI). Capabilities są przeładowywane (cache 60 s). Tekst serwerowy `detail` nie jest pokazywany |
+| PayPal | widoczny **tylko** gdy `GET /billing/capabilities` go zwraca (`PAYPAL_ENABLED` po stronie backendu) |
+| BLIK | tryb z `blikMode` (`recurring` \| `manual_renewal`); obecnie backend: `manual_renewal` + `reminderDays [7,3,1]` |
+
+## 5. `instanceSettings` (sekcja „Ustawienia instancji” w kroku 3 kreatora)
+
+Front wysyła w `POST /checkout` obiekt `instanceSettings` (progi, alarmy, `language`, `dataSource` – wg openapi). **Nie zbiera już haseł do usług glikemii** (backend ich nie przyjmuje).
+
+- Pola: `bgHigh`, `bgTargetTop`, `bgTargetBottom`, `bgLow` (id pól `#f-th-<klucz>`), alarmy (wysoki/niski/pilny), `alarmTimeagoWarn`/`alarmTimeagoUrgent` (`#f-ta-warn-mins`, `#f-ta-urgent-mins`), język.
+- **Jedna jednostka dla wszystkich progów** – ta z pola `units`; zmiana jednostki **przelicza** wpisane progi (mmol↔mg/dL, 18,01559 jak w backendzie) i zapamiętuje oryginał (`thOrigin`), więc powrót mg/dL→mmol→mg/dL nie dryfuje (55/80/180/260).
+- Przelicznik mmol↔mg/dL widoczny przy polach.
+- Domyślne wartości: Nightscout 55/80/180/260 mg/dL; timeago 15/30 min.
+- Zakresy (klient = backend): mmol `bgLow` 1,1–5,5; `bgTargetBottom` 2,2–8,3; `bgTargetTop` 5,6–**16,6**; `bgHigh` 6,7–33,3 (mg/dL odpowiednio ×18,01559, zaokrąglone).
+- **Wyłączenie alarmu niskiego** (`alarmLow:false` lub `alarmUrgentLow:false`): ostrzeżenie (`role=alert`) i jawne potwierdzenie (checkbox `#c-lowalarm`); bez niego nie da się przejść dalej. Backend zapisuje audyt `instance_settings.alarms_disabled`.
+- `alarmTimeagoWarn < alarmTimeagoUrgent` – walidacja po stronie klienta; wartości domyślne 15/30 gdy pole puste.
+- **Brakujący próg = domyślny Nightscouta** (bgHigh **260 mg/dL = 14,4 mmol/L**, top 180, bottom 80, low 55). Puste pole pokazuje domyślną wartość jako `placeholder` **i** widoczną podpowiedź „Puste = domyślna wartość Nightscouta: 14,4 mmol/L” (`th-default-<klucz>`, w bieżącej jednostce). Gdy wpisane progi kolidują z domyślnym (np. `bgTargetTop=16,6 mmol` przy pustym `bgHigh` → 299 ≥ 260), klient pokazuje `threshold_order` **przy pustym polu** (nie przy `bgLow`), z nazwą wartości domyślnej, **natychmiast po wpisaniu** i przy „Dalej”, zanim pójdzie request (backend odpowiedziałby 422 `threshold_order` na `bgLow`). Gdy oba pola pary wpisano – zwykły komunikat przy `bgLow`.
+
+### 5.1 Cztery kody `errors[]` z 422 `invalid_instance_settings`
+Każdy pokazywany **przy właściwym polu** (komunikat + `aria-invalid`, pozycja w `ErrorSummary`, fokus) w PL/EN/DE. Ten sam tekst pojawia się przy walidacji po stronie klienta i przy odpowiedzi serwera (kreator wraca na `/order/3`, jeśli błąd przyszedł na kroku 4).
+
+| `errors[].code` | Kiedy (backend) | Pole w UI | Klucze i18n |
+|---|---|---|---|
+| `out_of_range` | wartość poza zakresem, ale poniżej progu „pomylonej jednostki”, np. mmol **33,4–49** (`bgHigh` max 33,3) | pole z `errors[].field` (`instanceSettings.bgHigh` → `#f-th-bgHigh` itd.) | `is_err_out_of_range*` |
+| `wrong_units` | mmol ≥ **50** albo mg/dL < **20** (wygląda na pomyloną jednostkę) | to samo pole | `is_err_wrong_units*` |
+| `threshold_order` | naruszony warunek `bgLow < bgTargetBottom < bgTargetTop < bgHigh` | **`bgLow`** (backend zawsze wskazuje to pole) | `is_err_threshold_order` |
+| `timeago_order` | `alarmTimeagoWarn ≥ alarmTimeagoUrgent` | **`alarmTimeagoWarn`** | `is_err_timeago_order` |
+
+Mapowanie: `src/features/wizard/instanceErrors.ts` + `src/lib/instanceSettings.ts`; teksty: `src/i18n/locales/{en,pl,de}.json` (`is_err_*`, `problem_invalid_instance_settings`). Błędy strukturalne (zły typ, enum) przychodzą jako 422 `validation_error` i dostają ogólny komunikat przy polu.
+Testy: Vitest `features/wizard/InstanceSettings.test.tsx` (cztery kody × PL/EN/DE, klient i serwer), `lib/instanceSettings.test.ts`, `api/api.test.ts`, `i18n/locales.test.ts`; E2E `e2e/instance-settings.spec.ts`.
+
+**Potwierdzone smoke'iem na prawdziwym backendzie** (§9): `bgHigh=40 mmol` → `out_of_range`; `bgTargetTop=180 mmol` → `wrong_units`; `bgLow=90 > bgTargetBottom=80` → `threshold_order` na `instanceSettings.bgLow`; `alarmTimeagoWarn=60` → `timeago_order` na `instanceSettings.alarmTimeagoWarn`.
+
+## 6. Powrót ze Stripe
+
+URL-e ustawia backend z szablonów (`CHECKOUT_SUCCESS_URL_TEMPLATE` / `CHECKOUT_CANCEL_URL_TEMPLATE`); obecne wartości domyślne pasują do frontu **bez zmian**:
+
+| Przypadek | URL | Front |
+|---|---|---|
+| Sukces | `/payment/return?ctx=order\|renewal&session_id={CHECKOUT_SESSION_ID}` | „Potwierdzamy płatność”, polling `GET /me/subscription` z backoffem do `VITE_CONFIRM_TIMEOUT_MS`; po `active`/starcie provisioningu → `/provision/:id` albo `/dashboard`; po timeoucie komunikat + „Odśwież”. Redirect niczego nie dowodzi – źródłem prawdy jest webhook |
+| **Anulowanie** | `/payment/return?ctx=order\|renewal&canceled=1` | ekran `payment-canceled` (`role=status`, fokus): „Płatność anulowana – nic nie pobrano”, przycisk „Wróć do płatności” (`order` → `/order/4?canceled=1`, `renewal` → `/dashboard`). **Bez pollingu** (komponent nie używa hooka potwierdzania) |
+
+**Zachowanie `API_SECRET` po anulowaniu:** `apiSecret` żyje tylko w pamięci (celowo nie jest w `sessionStorage` ani w szkicu), a pełna nawigacja do Stripe i z powrotem ją kasuje. Po „Wróć do płatności” guard kreatora odsyła `/order/4?canceled=1` → `/order/3?canceled=1` (flaga jest zachowana), a krok 3 pokazuje **wyraźną podpowiedź przy polu API_SECRET** (`secret-canceled-hint`, `aria-describedby`): trzeba wpisać je od nowa, **dokładnie ten sam sekret, którego użytkownik zamierza używać** w Nightscout i aplikacjach (nie da się go odzyskać ani zmienić tu po zamówieniu). Pole jest puste, reszta szkicu (subdomena, ustawienia, zgody) zachowana. Świadoma decyzja (sekret nie trafia do storage); do potwierdzenia przez produkt.
+
+## 7. Magic link (`/auth/verify`, `/#/auth/verify?token=`) – ZAMKNIĘTE
+
+Backend rozróżnia przyczyny: 401 **`token_expired`** / **`token_used`** / **`invalid_token`** (poprzednia wersja tego dokumentu twierdziła, że jest tylko `invalid_token` – nieaktualne). Każdy ma osobny komunikat w PL/EN/DE. Potwierdzone smoke'iem: pierwsze użycie 200, powtórka `token_used`, śmieciowy token `invalid_token`, token krótszy niż wymagane minimum → 422 `validation_error`.
+
+- **Trasa.** Backend wysyła link hashowy `{APP_URL}/#/auth/verify?token=…`; front ma routing ścieżkowy. `main.tsx` przed startem routera wywołuje `normalizeHashRoute()` (`src/lib/hashRoute.ts`): `#/auth/verify?token=X` → `history.replaceState` na `/auth/verify?token=X` (jedyna przepisywana trasa hash). Działają oba adresy. Host SPA musi serwować `index.html` dla `/auth/verify` (patrz `DEPLOY.md`).
+- **Wywołanie.** `POST /v1/auth/magic-link/verify {token}` dokładnie raz (StrictMode nie powtarza); ponowienie tylko przyciskiem po błędzie przejściowym.
+- **Sesja.** `bearer`: token w `sessionStorage` (`gh-session-token`). Po sukcesie `GET /me` → `replace` do `/dashboard` (admin → `/admin`).
+- **Token.** Czytany z query raz, usuwany z URL (`replace`), trzymany w pamięci komponentu, nie jest logowany ani wstawiany do DOM. Fragment hash nie trafia do logów serwera WWW – dlatego link z maila zostaje hashowy.
+- **Błędy** (`role="alert"`, fokus, zawsze link „Wyślij nowy link”): brak tokenu → „niekompletny” (bez requestu); `invalid_token` → „nieprawidłowy”; `token_expired` → „wygasł”; `token_used` → „już użyty”; `network_error`, 429, 5xx → osobne komunikaty + „Spróbuj ponownie”.
+- **Mock:** token `expired` → `token_expired`; `used` → `token_used`; `invalid`/krótki/ze znakami spoza `[A-Za-z0-9._~-]` → `invalid_token`; inny poprawny loguje klienta raz. Przykłady: `/#/auth/verify?token=demo-token-1234`, `/auth/verify?token=expired`.
+
+## 8. Stan 17 pytań: rozstrzygnięte i otwarte
+
+### Rozstrzygnięte (zamknięte w tej wersji)
+| Było | Rozstrzygnięcie |
+|---|---|
+| §4.1 URL-e Stripe success/cancel | zgodne: `/payment/return?ctx=…&session_id=…` i `…&canceled=1` (§6) |
+| §4.2 link magic w mailu | hashowy, front normalizuje (§7) |
+| §4.4 kreator zbierał więcej niż przyjmuje checkout | wysyłane przez `instanceSettings`; hasła usług glikemii usunięte (§5) |
+| §4.6 PayPal | realna metoda za `PAYPAL_ENABLED` + 422 `method_not_available` (§4) |
+| §4.7 `POST /admin/login` niepodpięty, brak `role` | `adminLogin` + UI, `role` w `/me` (§2, §3.1) |
+| §4.8 kody problemów | `ProblemCode` rozszerzone o kody backendu: `method_not_available`, `invalid_instance_settings`, `totp_required`, `admin_2fa_required`, `payment_not_found`, `payment_not_received_on_admin_suspended`, `token_*`, `transition_not_allowed`… |
+| §5.2 magic link – kody błędów | backend zwraca `token_expired/used/invalid` (§7) |
+| §5.3 rola admina i logowanie admina | `role` w `/me` + `/admin/login` (hasło + TOTP) |
+| §5.4 PayPal | tak, jako opcja z capabilities |
+| §5.6 `GET /billing/capabilities` | istnieje; front go używa (§1) |
+| §4.11 / §4.9 / §4.10 | bez zmian (opis poniżej w §9a) |
+
+### OTWARTE (nie rozstrzygnięte – nie zgadywać)
+1. **Sesja: httpOnly cookie vs Bearer JWT (+ CORS/CSRF).** Domyślnie front używa teraz `bearer`, bo tak działa backend. CORS backendu zezwala tylko na nagłówki `content-type, authorization, idempotency-key` i **nie ma `credentials`/CSRF**, więc tryb `cookie` nie zadziała, dopóki backend nie ustawi `Set-Cookie`, nie doda `Access-Control-Allow-Credentials`, konkretnego `CORS_ORIGIN` i walidacji CSRF. Decyzja produktowa/bezpieczeństwa (token w `sessionStorage` jest czytelny dla XSS) – **nie wdrażać produkcyjnie przed rozstrzygnięciem**.
+2. **Faktury** (`listInvoices`) – brak w backendzie; sekcja ukryta w `http`.
+3. **Zmiana planu** (`changePlan`) – brak; przycisk ukryty.
+4. **Zmiana `API_SECRET`** (`changeApiSecret`) – brak; przycisk ukryty. Powiązane: zachowanie `apiSecret` po powrocie ze Stripe (§6).
+5. **Pełny eksport danych** (`requestExport`/`getExport`) – jest tylko `GET /me/backups` (metadane, bez linku); UI pokazuje „brak pliku do pobrania – napisz do supportu”.
+6. **Metryki / MRR / zdarzenia admina** – brak; KPI wyliczane z listy kont, komunikat `a_metrics_missing`.
+7. **Komponenty statusu, historia 30 dni, uptime, incydenty** (`getStatusExtras`) – tylko mock; w `http` sekcje ukryte.
+
+## 9. Rozbieżności znalezione przy porównaniu i co z nimi zrobiono
+
+| # | Rozbieżność | Poprawka we froncie |
+|---|---|---|
+| 1 | capabilities: front miał zaszytą odpowiedź `{methods:[{method,currencies,blikMode}]}`, backend zwraca `{methods:string[],blikMode,reminderDays}` | prawdziwy `GET`, nowe typy, mock w tym samym kształcie |
+| 2 | `role` w `/me` jest zawsze obecne; front zakładał `customer` | typ + UI ról (§2) |
+| 3 | `POST /admin/login` nie był podpięty | `adminLogin`, `/admin/login` (§3.1) |
+| 4 | `AdminAccount.unrefundedPayments`/`paidWhileAdminSuspended` + `mark-refunded` bez obsługi; `paidWhileAdminSuspended` to **boolean** | sekcja zwrotów, badge, filtr, dialog (§3.3) |
+| 5 | opis kodów magic linku w CONTRACT.md nieaktualny | poprawione (§7) |
+| 6 | powroty Stripe: brak obsługi `canceled=1`, sukces ma `session_id` | ekran anulowania bez pollingu (§6) |
+| 7 | `CheckoutRequest` bez progów/alarmów/języka; front zbierał hasła usług glikemii | `instanceSettings`, hasła usunięte (§5) |
+| 8 | PayPal: brak w openapi/enum; `manual_renewal` (mock miał `recurring`) | (§4); mock `blikMode=manual_renewal` |
+| 9 | kolejność walidacji w mocku ≠ backend | zgodna z backendem (§4) |
+| 10 | mock dawał rolę admina przez `/auth/login`; backend: zawsze 401; admin bez 2FA → 403; `/me*` dla admina → 403 | mock jak backend; scenariusz `admin-no-2fa` |
+| 11 | `POST /auth/logout` dla admina → 403 (stary openapi) | **od 2026-10-01 działa dla admina** i unieważnia wszystkie tokeny (`token_version`); adapter już nie połyka 403, tylko 401; UI admina wywołuje logout (§1) |
+| 12 | stała mmol→mg/dL: front 18.016, backend 18.01559 | ujednolicone |
+| 13 | `ProblemCode` bez kodów backendu | rozszerzone |
+| 14 | domyślny `VITE_AUTH_MODE=cookie` nie działa z backendem | domyślnie `bearer` |
+| 15 | capabilities bez `currencies`; front zaszywał „BLIK tylko PLN” | typ `PaymentCapabilitiesDto.currencies`, filtr `methodsFor` wg `currencies[metoda]`, mock zwraca `{card:[EUR,PLN], blik:[PLN]}` (§1, §4) |
+| 16 | brak kodu 422 `currency_not_supported_for_method` (mock zwracał `validation_error`/`blik_currency_unsupported`) | `ProblemCode` + pola `method`, `currency`, `allowedCurrencies` w `ProblemDetails`; mock = backend (BLIK + plan EUR, cena > 0, w checkout i renew); UI z przyciskiem „Zapłać kartą” (§4) |
+| 17 | `/me/renew` enum `[card, blik]` w openapi | openapi: `[card, blik, paypal]`; typ `RenewRequest.method = PaymentMethodType` |
+| 18 | `Me` bez `required` | typ `MeDto` i mock zgodne z `required: [id,email,role,locale,timezone,createdAt,status,subscription,instance]` (test: komplet kluczy także dla admina i konta bez subskrypcji) |
+| 19 | brak `method` w 422 `method_not_available` po stronie mocka | mock dodaje `method` jak backend |
+| 20 | `threshold_order` przy brakującym progu (domyślne Nightscouta) – użytkownik trafiał na 422 | walidacja klienta z domyślnymi (już była) + komunikat przy **pustym** polu i widoczna wartość domyślna (§5) |
+
+### 9a. Stałe decyzje (bez zmian)
+Stany konta `pending/active/past_due/suspended/deleted`; RFC 7807 z polem `code` (typ URI `suspended_by_admin` ma myślnik, `code` – podkreślnik; front bierze `code`); `Idempotency-Key` przy `checkout`/`renew` (klucz generowany raz na próbę); `dataRetainedUntil` jedyne źródło retencji; `suspensionReason='admin'` → brak „Zapłać i wznów”, `mailto:` do supportu; `email_in_use` ujawnia istnienie konta (decyzja backendu); `DELETE /me` asynchroniczne; rejestracja `POST /signup` raz, potem `POST /checkout`; brak planu rocznego PLN i USD/`plus`.
+
+## 10. Zgłoszenia do backendu (front nie zmienia backendu)
+
+1. ~~`/me/renew` enum bez `paypal`~~ – naprawione w openapi (2026-10-01).
+2. ~~capabilities bez walut / BLIK w EUR nieodrzucany~~ – naprawione (`currencies`, 422 `currency_not_supported_for_method`).
+3. ~~Schemat `Me` bez `required`~~ – naprawione.
+4. `backend/CONTRACT-DIFF.md` jest nieaktualny.
+5. CORS: tylko `content-type, authorization, idempotency-key`; brak `credentials`/CSRF → sprawa cookie (§8.1).
+6. Link magic w mailu jest hashowy, a SPA ma trasy ścieżkowe (front normalizuje; nic do zmiany, tylko informacja).
+7. `bgTargetTop` mmol max zmienił się z 16,7 na 16,6 między wersjami spec – front przyjmuje **16,6** z aktualnego openapi/kodu.
+8. `out_of_range` (mmol 33,4–49) – front mapuje; warto dopisać kod do opisu odpowiedzi 422 w openapi, jeśli go tam nie ma.
+9. Brak step-upu 2FA per akcja `mark-refunded` (2FA = sesja admina).
+10. `npm run dev:api` z README backendu używa prawdziwego `StripePaymentProvider` + Redis/BullMQ, a nie fake'ów – przeciwko niemu nie da się zrobić smoke'a bez kont Stripe i Redisa. Smoke wykonano własnym launcherem na `backend/src/fakes/*` (`/workspace/smoke/launcher.ts`).
+11. ~~`POST /auth/logout` niedostępne dla admina~~ – naprawione (token_version). Uwaga: logout unieważnia WSZYSTKIE sesje konta (także na innych urządzeniach) – od 2026-10-01 UI komunikuje to uczciwie: PL „Wylogowano ze wszystkich urządzeń.”, EN „Signed out on all devices.”, DE „Auf allen Geräten abgemeldet.” (toast po wylogowaniu klienta i admina + tooltip przy przyciskach; bez osobnego dialogu potwierdzenia – nie ma go w UI). Gdy żądanie się nie powiedzie, komunikat mówi, że wylogowano tylko lokalnie.
+12. `InProcessQueue` nie ma własnego workera (`drain()` trzeba wołać ręcznie) – przy uruchomieniu bez Redisa webhooki zostają w `received`; launcher smoke woła `drain()` co 0,5 s.
+
+## 11. Smoke na prawdziwym backendzie (fake'i) – wyniki
+
+Zob. `/workspace/smoke/SMOKE.md` (pełny zapis) i zrzuty `/workspace/smoke/shots/front-*.png`. Skrót: capabilities, signup, checkout (walidacja 4 kodów + `method_not_available`), idempotentna powtórka, webhook płatności → `active/online`, `/me`, magic link (w tym `token_used`), logowanie admina z TOTP (w tym anty-replay), `mark-refunded` (w tym `alreadyMarked` i 404) oraz cały przepływ w przeglądarce (front `VITE_API_MODE=http`) – **działa**. Niedziałające/nieprzetestowane: cookie, PayPal na backendzie (wyłączony), realny Stripe i realny kontener (fake'i).
+
+## 12. Scenariusze mocka (`?mock=<nazwa>[,<nazwa>]`, resetują dane)
+
+`active`, `trial`, `canceled`, `pastdue`, `suspended` (brak płatności), `suspended-admin`, `confirming` (webhook dociera po `VITE_MOCK_CONFIRM_MS`), `confirm-hold` (webhook nigdy → timeout), `empty`, **`admin`** (admin z sesją 2FA; dane demo zawierają niezwrócone płatności), **`admin-no-2fa`** (sesja admina bez 2FA → 403 `admin_2fa_required`), `full` (brak miejsc → waitlist), `offline`, **`paypal`** (capabilities zgłasza PayPal), **`blik-any-currency`** (nieaktualne capabilities: BLIK wymieniony dla każdej waluty → 422 `currency_not_supported_for_method` przy płatności), **`suspended-eur-blik`** (zawieszony, plan EUR, `manual_renewal` BLIK – odnowienie BLIK-iem w EUR), `blik-recurring`, `provision-hold`, `provision-fail`, `slow`.
+Logowanie admina w mocku: e-mail `admin@…` lub `owner@…`, dowolne niepuste hasło inne niż `wrong`, 6 cyfr TOTP; `000000` i każdy użyty już kod → 401 `totp_required`.
+Klucz storage mocka: `gh-mock-db-v3` (sessionStorage); szkic kreatora `gh-wizard-v2`.
+Wartości testowe: subdomena `kasia-cgm` zajęta; `admin`/`test`/`demo` zarezerwowane; mock wymaga Idempotency-Key 8–128 znaków `[A-Za-z0-9_-:.]`; `method=paypal` przy wyłączonych capabilities → 422 `method_not_available`.

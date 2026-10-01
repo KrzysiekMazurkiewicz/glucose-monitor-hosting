@@ -1,0 +1,73 @@
+# GlucoHost – frontend (Beta)
+
+React 19 + TypeScript (strict) + Vite + Tailwind + shadcn-style components (Radix) + react-router + react-i18next.
+"GlucoHost" is a working name; brand and domain come from `src/config.ts` (overridable with `VITE_BRAND`, `VITE_DOMAIN`).
+Customers' Nightscout instances live on the operator's own domain: `<name>.<VITE_DOMAIN>` (default `glucohost.example`).
+
+**Nothing in this app is real**: payments, e-mails and the backend are mocks, prices are test prices, legal texts are drafts.
+
+## Run
+
+```bash
+npm install
+npm run dev          # mock API (default), http://localhost:5173
+npm run build        # tsc -b && vite build  → dist/
+npm run preview      # serve dist/ (needs SPA fallback, see below)
+npm run lint         # eslint (incl. jsx-a11y), 0 warnings allowed to stay
+npm test             # Vitest + Testing Library (jsdom)
+npm run e2e          # Playwright (builds with --mode e2e and serves on :4173)
+npm run audit        # overflow (390/1440) + AA contrast + axe over routes × PL/EN/DE × light/dark
+npm run shots        # screenshots → screens/*.png + montage screens/przeglad-app.png
+```
+
+Playwright uses its own Chromium; to use a system Chrome: `PW_CHROME_PATH=/usr/bin/google-chrome npm run e2e`
+(one-off browser install otherwise: `npx playwright install chromium`).
+
+## API layer (ports & adapters)
+
+| File | Role |
+|---|---|
+| `src/api/types.ts` | DTOs, account state machine (`pending→active→past_due→suspended→deleted`), RFC 7807 `ProblemDetails` |
+| `src/api/ports.ts` | `GlucoApi` interface – the only thing the UI depends on |
+| `src/api/http.ts` | real adapter (`fetch`, Bearer session by default / optional cookie, `Idempotency-Key`, problem mapping) |
+| `src/api/mock/*` | in-memory adapter (state in `sessionStorage`, never secrets), idempotency semantics, BLIK/PayPal/card flows, provisioning simulation |
+| `src/api/index.ts` | `createApi()` picks the adapter by `VITE_API_MODE=mock\|http` (the in-memory backend is a separate lazy chunk and is tree-shaken out of `VITE_API_MODE=http` builds; only the demo-menu scenario names remain in the bundle) |
+| `src/api/CONTRACT.md` | endpoints, DTOs, conventions and open questions for the backend |
+
+Env: `VITE_API_MODE` (`mock`), `VITE_API_BASE_URL` (backend **origin** without `/v1`, the adapter adds it), `VITE_AUTH_MODE` (`bearer` default | `cookie` – needs backend support that does not exist yet, see CONTRACT.md §8), `VITE_CSRF_COOKIE`, `VITE_CSRF_HEADER`, `VITE_POLL_MS`, `VITE_CONFIRM_TIMEOUT_MS`, `VITE_MOCK_LATENCY_MS`, `VITE_MOCK_STEP_MS`, `VITE_MOCK_CONFIRM_MS`, `VITE_MOCK_BLIK_RECURRING`. The API contract (paths, DTOs, what is missing in the backend, open questions) is `src/api/CONTRACT.md`. See `.env.example`; `.env.e2e` has fast timings for tests.
+
+## Demo scenarios (mock mode only)
+
+Append `?mock=<name>[,<name>]` to any URL – it resets the demo data and applies the scenario:
+`active`, `trial`, `canceled`, `pastdue`, `suspended` (non-payment), `suspended-admin` (suspended by the administrator – no pay button), `admin` (signed-in admin with 2FA; demo data has unrefunded payments), `admin-no-2fa` (admin session without 2FA → 403 `admin_2fa_required`), `confirming` (back from Stripe, webhook delayed → "Confirming your payment"), `confirm-hold` (webhook never arrives → timeout message; combine: `confirming,confirm-hold`), `empty`, `full` (no seats → waiting list), `offline` (network error), `paypal` (capabilities report PayPal), `blik-recurring`, `provision-hold`, `provision-fail`, `slow` (loading states).
+Admin sign-in in the mock (`/admin/login`): any `admin@…`/`owner@…` e-mail, any password except `wrong`, any 6-digit code except `000000` (a code can be used once).
+Example: `/dashboard?mock=suspended`. The "Demo scenarios" button at the screen edge lists them.
+Payment is one redirect to Stripe Checkout (mock page `/mock/checkout/…`: approve / decline / abandon); there is no BLIK code input in the app. Test values: subdomain `kasia-cgm` is taken, `admin`/`test`/`demo`… reserved.
+
+## Against the real backend
+
+```bash
+VITE_API_MODE=http VITE_AUTH_MODE=bearer VITE_API_BASE_URL=https://api.example.com npm run build
+```
+Backend env that must match the front origin: `APP_URL`, `CORS_ORIGIN`, `CHECKOUT_SUCCESS_URL_TEMPLATE` / `CHECKOUT_CANCEL_URL_TEMPLATE`
+(`/payment/return?ctx=…`), `MAGIC_LINK_URL_TEMPLATE`. Details, nginx and Traefik examples: **`DEPLOY.md`**. Smoke results against the backend on fakes:
+`/workspace/smoke/SMOKE.md` and `src/api/CONTRACT.md` §11. Session transport (cookie vs Bearer) is still an open decision – do not ship to production before it is settled.
+
+Roles: `GET /me` → `role`. Admins go to `/admin` (sign in at `/admin/login` with e-mail + password + TOTP); customers never see the admin panel.
+
+## Hosting
+
+Real paths are used (no hash routing except the e-mail magic link, which `src/lib/hashRoute.ts` rewrites), so the host must serve `index.html`
+for every non-file path, including `/payment/return` and `/auth/verify` – see `DEPLOY.md`. `/mock/checkout/*` exists only in mock mode.
+
+## Accessibility notes
+
+WCAG 2.1 AA target: skip link, focus moves to `<main>` on navigation and to the step heading in the wizard (announced through a polite live region),
+error summary with `role="alert"` and links to fields, `aria-invalid`/`aria-describedby` on fields, Radix dialogs (focus trap, Esc, focus return),
+44 px touch targets, `prefers-reduced-motion`, long German words wrap (`hyphens`, `overflow-wrap`) – checked by `npm run audit` and `e2e/a11y.spec.ts`.
+Automated checks do not replace a manual screen-reader pass (not done).
+
+## i18n
+
+`src/i18n/locales/{en,pl,de}.json` (identical key sets, typed keys). English is the default; PL/DE by stored choice, `?lang=` or a matching browser language.
+ES/FR/NL are listed in the language menu as "soon" (disabled).

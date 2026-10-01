@@ -1,0 +1,166 @@
+import type { Ctx } from '../ctx.js';
+import type { AfterCommit, Tx } from '../db.js';
+import { addDays } from '../domain/time.js';
+import { transition, type SubEvent, type SubStatus, type Effect } from '../domain/state-machine.js';
+import { audit } from './audit.js';
+import { enqueueEmail } from './outbox.js';
+
+export interface SubRow {
+  id: string;
+  account_id: string;
+  plan_id: string;
+  status: SubStatus;
+  provider: string;
+  provider_sub_id: string | null;
+  billing_mode: 'recurring' | 'manual_renewal';
+  cancel_at_period_end: boolean;
+  anchor_day: number | null;
+  payment_method: string | null;
+  current_period_end: Date | null;
+  next_billing_at: Date | null;
+  grace_until: Date | null;
+  suspended_at: Date | null;
+  delete_after: Date | null;
+  deletion_reason: 'retention' | 'gdpr' | null;
+  warn_deletion_at: Date | null;
+  deletion_warned_at: Date | null;
+  last_event_at: Date | null;
+  suspended_by_admin: boolean;
+  version: number;
+}
+
+export async function lockSub(tx: Tx, id: string): Promise<SubRow | null> {
+  const r = await tx.query('SELECT * FROM subscriptions WHERE id=$1 FOR UPDATE', [id]);
+  return (r.rows[0] as SubRow) ?? null;
+}
+
+export type ApplyResult =
+  | { applied: true; sub: SubRow; from: SubStatus; to: SubStatus }
+  | { applied: false; noop: boolean; denied?: string; sub: SubRow };
+
+export interface ApplyOpts {
+  /** Baza dla grace_until (webhook: teraz; scheduler dla manual_renewal: koniec okresu). */
+  graceBase?: Date;
+  actor?: { type: 'system' | 'customer' | 'admin' | 'provider'; id?: string | null };
+  reason?: string;
+  /** Dodatkowe pola do UPDATE (np. current_period_end) zapisywane atomowo z przejściem. */
+  set?: Record<string, unknown>;
+}
+
+/**
+ * Jedyne miejsce, które zmienia `subscriptions.status`. Wymaga trzymanego FOR UPDATE (lockSub) na wierszu.
+ * Czysta funkcja `transition` decyduje, tu wykonujemy skutki (pola czasu, kolejka, poczta, audyt).
+ */
+export async function applyEvent(ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubRow, event: SubEvent, o: ApplyOpts = {}): Promise<ApplyResult> {
+  const now = ctx.clock.now();
+  const res = transition(sub.status, event, {
+    now,
+    graceUntil: sub.grace_until,
+    deleteAfter: sub.delete_after,
+    deletionWarnedAt: sub.deletion_warned_at,
+    deletionReason: sub.deletion_reason,
+    retentionDueAt: sub.warn_deletion_at,
+    suspendedByAdmin: sub.suspended_by_admin,
+  });
+  if (!res.ok) return { applied: false, noop: false, denied: res.reason, sub };
+  if (res.noop && !o.set) return { applied: false, noop: true, sub };
+
+  const cfg = ctx.config;
+  const u: Record<string, unknown> = { ...(o.set ?? {}) };
+  const has = (e: Effect) => res.effects.includes(e);
+  let mail: { template: string; payload: Record<string, unknown>; key: string } | null = null;
+
+  if (has('set_grace')) {
+    u.grace_until = addDays(o.graceBase ?? now, cfg.graceDays);
+    mail = { template: 'payment_failed', payload: { graceUntil: u.grace_until }, key: `pastdue:${sub.id}:${sub.version}` };
+  }
+  if (has('set_retention')) {
+    const warnAt = addDays(now, cfg.retentionDays);
+    u.suspended_at = now;
+    u.warn_deletion_at = warnAt;
+    u.delete_after = addDays(warnAt, cfg.deletionWarningDays); // najwcześniejszy możliwy moment usunięcia; widoczny jako dataRetainedUntil
+    u.deletion_reason = 'retention';
+    u.grace_until = null;
+    mail = { template: 'suspended', payload: { dataRetainedUntil: u.delete_after }, key: `suspended:${sub.id}:${sub.version}` };
+  }
+  if (has('set_admin_suspension')) u.suspended_by_admin = true;
+  if (has('send_deletion_warning')) {
+    const minDelete = addDays(now, cfg.deletionWarningDays);
+    const cur = sub.delete_after;
+    u.delete_after = cur && cur.getTime() > minDelete.getTime() ? cur : minDelete; // klient ZAWSZE dostaje pełne okno po mailu
+    u.deletion_warned_at = now;
+    mail = { template: 'deletion_warning', payload: { deleteAfter: u.delete_after }, key: `delwarn:${sub.id}:${sub.version}` };
+  }
+  if (has('set_gdpr_deadline')) {
+    const dl = addDays(now, 0).getTime() + cfg.gdprDeleteDelayHours * 3_600_000;
+    const cand = new Date(dl);
+    u.delete_after = sub.delete_after && sub.delete_after.getTime() < cand.getTime() ? sub.delete_after : cand; // min(): RODO nie wydłuża
+    u.deletion_reason = 'gdpr';
+    u.deletion_warned_at = now;
+    u.warn_deletion_at = null;
+    if (!sub.suspended_at) u.suspended_at = now;
+    mail = { template: 'gdpr_deletion_scheduled', payload: { deleteAfter: u.delete_after }, key: `gdpr:${sub.id}:${sub.version}` };
+  }
+  if (has('clear_dunning')) {
+    Object.assign(u, { grace_until: null, suspended_at: null, delete_after: null, warn_deletion_at: null, deletion_warned_at: null, deletion_reason: null, suspended_by_admin: false });
+    mail = { template: 'service_restored', payload: {}, key: `restored:${sub.id}:${sub.version}` };
+  }
+
+  u.status = res.to;
+  u.version = sub.version + 1;
+  u.updated_at = now;
+  const cols = Object.keys(u);
+  const vals = Object.values(u);
+  const r = await tx.query(
+    `UPDATE subscriptions SET ${cols.map((c, i) => `${c}=$${i + 2}`).join(', ')} WHERE id=$1 RETURNING *`,
+    [sub.id, ...vals],
+  );
+  const next = r.rows[0] as SubRow;
+
+  await audit(tx, now, {
+    actorType: o.actor?.type ?? 'system',
+    actorId: o.actor?.id ?? null,
+    action: `subscription.${event}`,
+    entityType: 'subscription',
+    entityId: sub.id,
+    meta: { from: sub.status, to: res.to, version: next.version, ...(o.reason ? { reason: o.reason } : {}) },
+  });
+
+  if (mail && !res.noop) {
+    const acc = (await tx.query('SELECT email, locale FROM accounts WHERE id=$1', [sub.account_id])).rows[0];
+    if (acc)
+      await enqueueEmail(tx, now, {
+        to: acc.email,
+        template: mail.template,
+        payload: { ...mail.payload, locale: acc.locale },
+        dedupeKey: mail.key,
+      });
+  }
+
+  if (has('reconcile_instance') || res.to === 'suspended' || res.to === 'scheduled_deletion' || res.to === 'active') {
+    const inst = (await tx.query(`SELECT id FROM instances WHERE subscription_id=$1 AND status IN ('running','stopped')`, [sub.id])).rows;
+    for (const i of inst) after(() => ctx.queue.enqueue('instance.reconcile', { instanceId: i.id }, { jobId: `rec:${i.id}:${next.version}` }));
+  }
+  if (has('start_provisioning')) {
+    const inst = (await tx.query(`SELECT id FROM instances WHERE subscription_id=$1 AND status IN ('requested','waitlisted','failed','provisioning')`, [sub.id])).rows;
+    for (const i of inst) after(() => ctx.queue.enqueue('instance.provision', { instanceId: i.id }, { jobId: `prov-${i.id}-v${next.version}` }));
+  }
+  if (has('cancel_provider_subscription') && sub.provider_sub_id) {
+    after(async () => {
+      try {
+        await ctx.payments.cancelSubscription({ providerSubId: sub.provider_sub_id!, atPeriodEnd: false });
+      } catch (e) {
+        ctx.log.error({ err: (e as Error).message, subscriptionId: sub.id }, 'provider cancel failed – requires manual follow-up');
+      }
+    });
+  }
+  return { applied: true, sub: next, from: sub.status, to: res.to };
+}
+
+/** Plan + zgodność kwoty. */
+export async function getPlan(tx: Tx | Ctx['db'], id: string) {
+  const r = await tx.query('SELECT * FROM plans WHERE id=$1', [id]);
+  return r.rows[0] as
+    | { id: string; name: string; price_minor: number; currency: string; interval: 'day' | 'week' | 'month' | 'year'; interval_count: number; max_instances: number; stripe_price_id: string | null; active: boolean }
+    | undefined;
+}

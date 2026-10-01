@@ -1,0 +1,75 @@
+import { DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import type { ObjectStorage } from '../ports.js';
+
+/** S3-kompatybilny magazyn (AWS S3, Backblaze B2, MinIO, Hetzner Object Storage). Nieuruchamiany na boxie (brak MinIO). */
+export class S3Storage implements ObjectStorage {
+  private s3: S3Client;
+  constructor(private o: { endpoint?: string; region: string; bucket: string; accessKeyId: string; secretAccessKey: string }) {
+    this.s3 = new S3Client({
+      region: o.region, endpoint: o.endpoint || undefined, forcePathStyle: !!o.endpoint,
+      credentials: { accessKeyId: o.accessKeyId, secretAccessKey: o.secretAccessKey },
+    });
+  }
+  async put(key: string, body: Buffer) {
+    await this.s3.send(new PutObjectCommand({ Bucket: this.o.bucket, Key: key, Body: body, ServerSideEncryption: undefined }));
+  }
+  async get(key: string) {
+    const r = await this.s3.send(new GetObjectCommand({ Bucket: this.o.bucket, Key: key }));
+    return Buffer.from(await r.Body!.transformToByteArray());
+  }
+  async delete(key: string) {
+    await this.s3.send(new DeleteObjectCommand({ Bucket: this.o.bucket, Key: key }));
+  }
+  async list(prefix: string) {
+    const out: Array<{ key: string; size: number; lastModified: Date }> = [];
+    let token: string | undefined;
+    do {
+      const r = await this.s3.send(new ListObjectsV2Command({ Bucket: this.o.bucket, Prefix: prefix, ContinuationToken: token }));
+      for (const c of r.Contents ?? []) out.push({ key: c.Key!, size: c.Size ?? 0, lastModified: c.LastModified ?? new Date(0) });
+      token = r.NextContinuationToken;
+    } while (token);
+    return out;
+  }
+}
+
+/** Lokalny katalog jako „S3” – tryb dev/testy przepływu backupu bez MinIO. */
+export class LocalDirStorage implements ObjectStorage {
+  constructor(private root: string) {}
+  private p(key: string) {
+    if (key.includes('..')) throw new Error('bad key');
+    return join(this.root, key);
+  }
+  async put(key: string, body: Buffer) {
+    await mkdir(dirname(this.p(key)), { recursive: true });
+    await writeFile(this.p(key), body);
+  }
+  async get(key: string) {
+    return readFile(this.p(key));
+  }
+  async delete(key: string) {
+    await rm(this.p(key), { force: true });
+  }
+  async list(prefix: string) {
+    const out: Array<{ key: string; size: number; lastModified: Date }> = [];
+    const walk = async (dir: string, rel: string) => {
+      let ents;
+      try {
+        ents = await readdir(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of ents) {
+        const r = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) await walk(join(dir, e.name), r);
+        else if (r.startsWith(prefix)) {
+          const s = await stat(join(dir, e.name));
+          out.push({ key: r, size: s.size, lastModified: s.mtime });
+        }
+      }
+    };
+    await walk(this.root, '');
+    return out;
+  }
+}

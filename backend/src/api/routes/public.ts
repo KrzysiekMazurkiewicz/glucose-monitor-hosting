@@ -1,0 +1,21 @@
+import type { FastifyInstance } from 'fastify';
+import type { Ctx } from '../../ctx.js';
+import { billingCapabilities, joinWaitlist, publicPlans, publicStatus, subdomainAvailability } from '../../services/customer.js';
+import { subdomainParam, waitlistBody } from '../schemas.js';
+
+export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
+  app.get('/v1/plans', async () => ({ items: await publicPlans(ctx) }));
+  app.get('/v1/billing/capabilities', async (_req, reply) => {
+    reply.header('cache-control', 'public, max-age=60'); // krótki cache: zależy od configu, nie od użytkownika
+    return await billingCapabilities(ctx);
+  });
+  app.get('/v1/status', async () => publicStatus(ctx));
+  app.get('/v1/subdomain/:name/available', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => {
+    const { name } = subdomainParam.parse(req.params);
+    return subdomainAvailability(ctx, name);
+  });
+  app.post('/v1/waitlist', { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const b = waitlistBody.parse(req.body);
+    return reply.status(202).send(await joinWaitlist(ctx, b));
+  });
+}

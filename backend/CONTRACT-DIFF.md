@@ -1,0 +1,108 @@
+# CONTRACT-DIFF – rozbieżności backend ↔ front
+
+**Stan na 2026-10-01.** Porównanie z `app/src/api/CONTRACT.md` (istnieje; §10 to zgłoszenia UI/UX po smoke teście, `/workspace/smoke/SMOKE.md`) oraz z warstwą typów frontu `app/src/api/{types,ports,problem,http}.ts` i `UX-PLAN.md`.
+Źródło prawdy po stronie backendu: `openapi.yaml` (**30 ścieżek, 31 operacji**; test `schema.test.ts` sprawdza zgodność tras Fastify ze specyfikacją w obie strony). Rozdziały 1–5 to porównanie historyczne (model danych), rozdział 6 to **aktualny stan wdrożonych zmian** – w razie sprzeczności obowiązuje rozdział 6.
+
+Legenda: ✅ zgodne · ⚠️ różnica do decyzji · ❌ brak po stronie backendu.
+
+## 1. Zgodne z ustaleniami (zaimplementowane po stronie backendu)
+
+| Ustalenie | Status | Gdzie |
+|---|---|---|
+| Stany klienta `pending/active/past_due/suspended/deleted`; żadna akcja klienta nie prowadzi do `deleted` | ✅ | `src/domain/client-status.ts`; `docs/STATE-MACHINE.md` |
+| Błędy RFC 7807 `application/problem+json`, pole `code`, `errors[{field,code,message}]`, `retryAfterSeconds` przy 429 | ✅ | `src/api/problem.ts` |
+| `Idempotency-Key` – zapis klucza i wyniku, powtórka = ten sam wynik | ✅ (zakres w pkt 3.4) | `src/services/idempotency.ts` |
+| `dataRetainedUntil` (= `delete_after`) dla `suspended` | ✅ | `GET /v1/me/subscription` |
+| Tryb BLIK `recurring` / `manual_renewal` w odpowiedzi o płatności | ✅ (nazwy: pkt 3.3) | `payment.blikMode` |
+| Kody problem: `validation_error`, `capacity_full`, `email_in_use`, `idempotency_key_reuse`, `rate_limited`, `unauthorized`, `forbidden`, `not_found`, `subdomain_taken` | ✅ | |
+| Prefiks typu problemu `https://glucohost.example/problems/<code>` | ✅ | taki sam jak `problemType()` we froncie |
+
+## 2. Ścieżki i transport
+
+| Front (`http.ts`/`ports.ts`) | Backend | Uwagi |
+|---|---|---|
+| brak prefiksu (`/plans`) | prefiks `/v1` | ⚠️ `baseUrl` frontu może zawierać `/v1` – wystarczy konfiguracja |
+| `GET /plans` | `GET /v1/plans` | ✅ poza kształtem (pkt 4) |
+| `GET /capacity` | ❌ brak osobnej trasy; pojemność w `GET /v1/status` (`capacity{total,taken,free}`) | ⚠️ dodać alias albo użyć `/status` |
+| `GET /billing/capabilities` | ✅ `GET /v1/billing/capabilities` (publiczne, `Cache-Control: public, max-age=60`) | `{methods, currencies:{<metoda>:[waluty]}, blikMode, reminderDays}` – patrz rozdział 6; pole nazywa się `reminderDays` (nie `reminderDaysBefore`) |
+| `GET /subdomains/check?name=` | `GET /v1/subdomain/:name/available` | ⚠️ inna ścieżka i kształt (pkt 4) |
+| `POST /waitlist` | `POST /v1/waitlist` | ✅ (Idempotency-Key: front wysyła, backend nie wymaga) |
+| `GET /session` | ❌; `GET /v1/me` (klient lub admin z 2FA, zawsze `role`) | ⚠️ inna ścieżka |
+| `POST /auth/login`, `/auth/magic-link`, `/auth/logout` | `POST /v1/auth/login`, `/v1/auth/magic-link`, `/v1/auth/logout` | ✅ ścieżki; dodatkowo `POST /v1/auth/magic-link/verify` (token z maila → sesja) oraz `POST /v1/signup` |
+| `POST /orders`, `GET /orders/:id`, `POST /orders/:id/payments`, `GET /payments/:id` | ❌; jeden `POST /v1/checkout` | ⚠️ **model zamówienia – pkt 3.1** |
+| `GET /account`, `DELETE /account` (`{confirmation}`) | `GET /v1/me`, `DELETE /v1/me` (`{confirm:'DELETE'}`) | ⚠️ nazwa pola `confirm` vs `confirmation`; backend: okno RODO 72 h, nie natychmiastowe |
+| `GET /instances/:id/provisioning`, `POST …/retry`, `POST …/restart`, `GET …/backups`, `POST …/exports`, `POST …/api-secret` | `POST /v1/me/instance/restart`, `GET /v1/me/backups` (jedna instancja na konto); `retry-provisioning` tylko admin | ⚠️ ścieżki bez `:id`; ❌ exports, zmiana API_SECRET |
+| `POST /subscription/cancel`, `/resume` | `POST /v1/me/cancel`, `/v1/me/resume` | ✅ poza prefiksem |
+| `POST /subscription/change-plan` | ❌ | nie zaimplementowane (zmiana planu/proration) |
+| `POST /subscription/payments` | `POST /v1/me/renew` | ⚠️ nazwa; ❌ upgrade z trialu (`plan`,`period` w body) |
+| `GET /invoices` | ❌ | wpłaty są w `payments` (DB), nie wystawiamy faktur; dla Stripe – faktury Stripe |
+| `GET /status` | `GET /v1/status` | ⚠️ kształt (pkt 4) |
+| `GET /admin/metrics`, `/admin/customers`, `/admin/events` | `GET /v1/admin/{accounts,instances,webhooks}` + akcje (`suspend`, `resume`, `retry-provisioning`, `webhooks/:id/resolve`) | ⚠️ inne zasoby; ❌ metryki/MRR |
+
+## 3. Decyzje do podjęcia
+
+1. **Model zamówienia / płatności.** Front: `orders` + `payments` (próby płatności, `nextAction: redirect | blik_confirm_in_app`, kod BLIK wpisywany w aplikacji). Backend: Stripe Checkout (redirect) – odpowiedź `checkoutUrl`; kodu BLIK aplikacja nie zbiera. Opcje: (a) front przechodzi na redirect do Stripe Checkout (prostsze, mniej danych płatniczych po naszej stronie), (b) backend dodaje `PaymentIntent` + potwierdzenie BLIK w aplikacji (Stripe Elements/`confirmBlikPayment`) i encję „próby płatności” (`GET /payments/:id`). Rekomendacja: (a) na start.
+2. **Sesja.** Front: httpOnly cookie (`credentials:'include'`). Backend: `Authorization: Bearer <JWT>` (token w odpowiedzi logowania). Do ujednolicenia: ustawić cookie `Set-Cookie` (+ CSRF/SameSite) albo przejść we froncie na nagłówek. Cookie wymaga też konkretnego `CORS_ORIGIN` z `credentials`.
+3. **Nazwy trybu odnowienia / BLIK.** Front `RenewalMode = automatic | manual_reminder`; backend (i uzgodnienie z UI z 30.09) `recurring | manual_renewal`. Backend zwraca `billingMode` i `blikMode` w nowych nazwach; front powinien mapować (`recurring→automatic`, `manual_renewal→manual_reminder`) albo zmienić typ.
+4. **Zakres `Idempotency-Key`.** Backend **wymaga** go dla `POST /v1/checkout` i `/v1/me/renew` (brak ⇒ 400 `idempotency_key_required`), akceptuje przy `instance/restart`; `cancel`/`resume` są idempotentne z natury i klucza nie zapisują (front wysyła – jest ignorowany). Nagłówek odpowiedzi przy powtórce: `Idempotent-Replayed: true`. Brak obsługi klucza w `waitlist`, `retryProvisioning`, `changeApiSecret`, `requestExport`, `changePlan` (tras nie ma lub nie są finansowe).
+5. **PayPal.** Front ma `PaymentMethodType = paypal | blik | card`; decyzja projektowa: PayPal wypada (Stripe + BLIK + karta). `checkout` i `renew` przyjmują `method: card | blik` oraz `paypal` **tylko gdy `PAYPAL_ENABLED=true`** (domyślnie wyłączone; inaczej 422 `method_not_available`). PayPal = płatność jednorazowa (`manual_renewal`); po stronie Stripe wymaga włączonej metody na koncie (**niezweryfikowane**).
+6. **Retencja.** UX-PLAN: „dane zachowane 30 dni”. Backend: domyślnie **60 dni** (`RETENTION_DAYS`) + 14 dni po mailu ostrzegawczym; konfigurowalne. Tekst w UI („30 dni”) trzeba zsynchronizować z wartością z API (`dataRetainedUntil`), nie na sztywno.
+7. **Dunning.** UX-PLAN: ponowienia D+1/D+3/D+5 (`DunningDto{failedAt,retryCount,nextRetryAt,suspendAt}`). Backend: grace 7 dni, ponowienia robi Stripe (Smart Retries – konfiguracja na koncie), zwracamy tylko `graceUntil`; `retryCount`/`nextRetryAt` niedostępne.
+8. **Czy klient widzi `scheduled_deletion` jako `suspended`** (tak, z flagą `deletionScheduled`; po żądaniu RODO dodatkowo `deletionRequestedByCustomer`). Front nie ma tych pól.
+
+## 4. Kształty DTO
+
+| Obiekt | Front | Backend |
+|---|---|---|
+| **Plan** | `id: trial\|standard\|plus`, `prices{EUR,PLN,USD}{month,year}`, `features[]`, `backupRetentionDays`, `trialDays` | osobny plan na kombinację okres×waluta (`trial-14d`, `standard-month-eur`, `standard-year-eur`, `standard-month-pln`; `id,name,priceMinor,currency,interval,intervalCount`). Brak `plus`, USD, `features`. Do zmapowania lub przebudowy seeda/odpowiedzi |
+| **Capacity** | `{total, taken, waitlist}` | `{total, taken, free}` (brak `waitlist` – liczba oczekujących jest w DB, łatwo dodać) |
+| **Status** | `overall, components[], instances{online,offline}, capacity, days[30], measuredUptimePct, incidents[]` | tylko `status`, `beta`, `capacity`, `instances` (❌ komponenty, historia 30 dni, uptime, incydenty – wymagają monitoringu/źródła danych) |
+| **SubdomainCheck** | `{name, available, reason: invalid\|reserved\|taken\|null, suggestions[]}` | `{available, reason: too_short\|too_long\|invalid_chars\|invalid_edges\|reserved\|taken}`; brak `suggestions` |
+| **Account** | `{id,email,role:customer\|owner,status,statusChangedAt,createdAt,locale,dataRetention{suspendedAt,deleteAt,exportAvailable}}` | `GET /v1/me`: konto + `subscription` + `instance`; role `customer\|admin`; `dataRetention` ↔ `suspendedAt` + `dataRetainedUntil` w subskrypcji; `exportAvailable` ❌ |
+| **Subscription** | `{plan,period,currency,amountMinor,renewal,paymentMethod{type,label},currentPeriodEnd,trialEndsAt,cancelAtPeriodEnd,nextPaymentAt,dunning}` | `{id,status,plan{id,name,priceMinor,currency,interval,intervalCount},billingMode,paymentMethod,blikMode,currentPeriodEnd,nextBillingAt,cancelAtPeriodEnd,renewalRequired,graceUntil,suspendedAt,dataRetainedUntil,deletionScheduled,deletionRequestedByCustomer}`; ❌ `label` metody (maskowany opis), `trialEndsAt` (okres próbny = `currentPeriodEnd` planu `trial-14d`) |
+| **Payment attempt** | `{id,status,method,context,nextAction,renewal,error,createdAt}` | `CheckoutResponse{subscriptionId,instanceId,status:'pending',payment{method,provider,billingMode,blikMode,amountMinor,currency,checkoutUrl},instanceUrl}`; o wyniku płatności informuje stan subskrypcji (webhook), nie zasób płatności |
+| **Instance** | `state: provisioning\|online\|offline\|restarting\|suspended\|failed` | `state: online\|stopped\|waitlisted\|failed\|provisioning` (+`healthy`, `lastHealthAt`, `provisioning{step,failed,waitlisted}`); ❌ `restarting` |
+| **Provisioning** | kroki `payment/container/database/ssl/ready` ze statusami | `provisioning.step` = `capacity/mongo/container/probe/finalize` (inne nazwy, bez statusów per krok; ❌ osobny endpoint) |
+| **Backups** | `{retentionDays,lastBackupAt,healthy,items[{id,createdAt,type,sizeBytes}]}` | `{retentionDays,lastBackupAt,items[{id,createdAt,sizeBytes}]}`; ❌ `type` (auto/manual – backupy ręczne nie istnieją), `healthy` |
+| **Export** | `requestExport/getExport` | ❌ nie zaimplementowane (wymaga decyzji: dump Mongo → link; dane zdrowotne!) |
+| **Invoice** | `InvoiceDto` | ❌ |
+| **Problem `code`** | `validation_error, subdomain_taken, subdomain_reserved, capacity_full, email_in_use, unauthorized, forbidden, not_found, rate_limited, idempotency_key_reuse, invalid_state_transition, payment_declined, blik_code_invalid, blik_code_expired, blik_not_confirmed, blik_currency_unsupported, payment_canceled, provisioning_failed, network_error, server_error, unknown` | wspólne: pierwsze 9 (bez `subdomain_reserved`). Własne w backendzie: `subdomain_invalid` (422; front: `validation_error` + `errors[]`), `transition_not_allowed` (409; front: `invalid_state_transition`), `idempotency_key_required`, `idempotency_key_invalid`, `idempotency_in_progress`, `invalid_credentials`, `invalid_token`, `totp_required`, `subscription_not_found`, `instance_not_found`, `plan_not_found`, `subscription_exists`, `cancel_not_allowed`, `renewal_not_allowed`, `deletion_not_allowed`, `free_plan`, `not_manual_renewal`, `instance_not_running`, `invalid_signature`, `invalid_payload`, `empty_body`, `internal_error` … Front mapuje nieznane kody po statusie HTTP (409 → `invalid_state_transition`, 422 → …); backend **nie zwraca** `payment_declined`, `blik_*`, `provisioning_failed` (błędy płatności dotyczą Stripe Checkout, nie naszego API) |
+| **Pole `errors[]`** | `{field, code, message?}` | ✅ zgodne; `field` w notacji z kropką, dla ciała bez ścieżki `(body)`; `code` = kod zod (`too_small`, `invalid_string`, …), nie kody domenowe |
+
+## 5. Zachowania, o których front powinien wiedzieć
+- `status=pending` obejmuje też oczekiwanie w kolejce (waitlist) i nieudany provisioning (`failed`); rozróżnienie w `instance.provisioning`.
+- `deleted` jest praktycznie niewidoczny dla klienta (konto zanonimizowane, sesje unieważnione).
+- Płatność po żądaniu RODO nie wskrzesza konta (webhook ⇒ `manual_review` u admina).
+- `POST /v1/checkout` dla planu za 0 zwraca 202 bez `checkoutUrl` (natychmiastowa aktywacja okresu próbnego); płatne – 201 z `checkoutUrl`.
+- Rate limit: `120/min` ogólnie, `10/min` dla `/v1/auth/*` (konfigurowalne), odpowiedź 429 z `retryAfterSeconds`.
+
+## 6. Aktualny stan – co dodano po stronie backendu (testy: `test/integration/{contract-backend,admin-suspend,pass4,api}.test.ts`)
+
+### 6.1 Zrobione (✅)
+| Obszar | Stan faktyczny |
+|---|---|
+| `GET /v1/billing/capabilities` | Publiczne, `Cache-Control: public, max-age=60`. `{methods, currencies, blikMode, reminderDays}`. `methods`: `card`, `blik` (+ `paypal` tylko przy `PAYPAL_ENABLED=true`). **`currencies`**: mapa metoda → waluty, w których backend metodę przyjmie (waluty aktywnych planów z tabeli `plans`; BLIK tylko `PLN`), np. `{card:[EUR,PLN], blik:[PLN]}`; klucze = `methods`. |
+| BLIK a waluta | `POST /v1/checkout` i `POST /v1/me/renew`: BLIK dla planu w walucie ≠ PLN → **422 `currency_not_supported_for_method`** (`method`, `currency`, `allowedCurrencies`); metoda spoza `methods` → 422 `method_not_available`. Plan za 0 (trial) nie jest sprawdzany. Dotyczy też `BLIK_RECURRING_ENABLED=true`. Wcześniej: BLIK w EUR był przyjmowany jako `manual_renewal` (UI ograniczał sam). |
+| `POST /v1/me/renew` – enum | `method` ∈ `card`, `blik`, `paypal` (jak `CheckoutRequest.method`, domyślnie `blik`); dostępność = capabilities; 422 opisane w openapi. (Wcześniej openapi miało tylko `card`, `blik`, choć zod przyjmował też `paypal`.) |
+| PayPal | Tylko za flagą `PAYPAL_ENABLED` (domyślnie `false`); płatność jednorazowa (`manual_renewal`). Działanie na koncie Stripe – **niezweryfikowane**. |
+| `GET /v1/me` | Klient lub admin z 2FA; zawsze `role` (`customer`\|`admin`); admin: `subscription`/`instance`/`status` = `null`. Schemat `Me` ma teraz `required: [id, email, role, locale, timezone, createdAt, status, subscription, instance]` (klucze zawsze obecne, trzy ostatnie mogą być `null`) – test egzekwuje zgodność z odpowiedzią klienta i admina. Reszta `/v1/me*` tylko dla klienta (admin → 403). |
+| Admin: logowanie i sesja | `POST /v1/admin/login` – jeden krok `{email,password,totp}`; 401 `invalid_credentials` / `totp_required` (anty-replay). **2FA jest wymuszane przy logowaniu** (token z `otp=true`), nie per akcja – `mark-refunded` itp. nie pytają ponownie o TOTP. Sesja admina 2 h. |
+| **`POST /v1/auth/logout`** | Teraz dla klienta **i admina** (także sesji bez 2FA; nie wymaga TOTP). Podnosi `accounts.token_version` ⇒ unieważnia wszystkie tokeny konta (JWT ma claim `tv`; osobna lista jti niepotrzebna). Brak tokenu/nieważny ⇒ 401. (Wcześniej admin dostawał 403.) |
+| Admin: niezwrócone wpłaty | `GET /v1/admin/accounts` → `subscription.unrefundedPayments[]` (**tablica** `{id, amountMinor, currency, receivedAt}`) oraz `subscription.paidWhileAdminSuspended` (**boolean**, `true` ⇔ tablica niepusta). `POST /v1/admin/payments/{id}/mark-refunded` (`id` = `payments.id`): 200 `{…, alreadyMarked}`, idempotentne; 404 `payment_not_found`; 409 `payment_not_received_on_admin_suspended`; audyt `payment.refund_marked`. Wpłata na koncie zawieszonym przez admina: audyt `payment.received_on_admin_suspended`. |
+| Magic link | URL z `MAGIC_LINK_URL_TEMPLATE` (domyślnie `${APP_URL}/#/auth/verify?token={token}`); token jednorazowy (atomowo), TTL `MAGIC_LINK_TTL_MINUTES` (15). `POST /v1/auth/magic-link/verify`: 401 `token_expired` / `token_used` / `invalid_token`. |
+| `instanceSettings` w `POST /v1/checkout` | Opcjonalna whitelista (progi, `units`, alarmy, `language`, `dataSource`=metadane), `additionalProperties:false`. Błąd semantyczny → 422 `invalid_instance_settings` z `errors[].code` ∈ `out_of_range`, `wrong_units`, `threshold_order`, `timeago_order`. Zakresy (włącznie): mg/dl `bgLow` 20–100, `bgTargetBottom` 40–150, `bgTargetTop` 100–300, `bgHigh` 120–600; mmol/L 1,1–5,5 / 2,2–8,3 / 5,6–**16,6** / 6,7–33,3. `wrong_units`: mmol ≥ 50 albo mg/dl < 20. **Luka:** mmol 33,4–49,99 → `out_of_range` (nie `wrong_units`). Maks. `bgTargetTop` w mmol to 16,6 (nie 16,7): 16,6 → 299 mg/dL ≤ 300, 16,7 → 301 > 300. Wyłączenie `alarmLow`/`alarmUrgentLow` – audyt `instance_settings.alarms_disabled`; **UI musi wymagać potwierdzenia** (backend nie blokuje). |
+| URL-e powrotu Stripe | `CHECKOUT_SUCCESS_URL_TEMPLATE` (domyślnie `${APP_URL}/payment/return?ctx={ctx}&session_id={CHECKOUT_SESSION_ID}`) i `CHECKOUT_CANCEL_URL_TEMPLATE` (`…?ctx={ctx}&canceled=1`); `ctx=order` dla `/v1/checkout`, `ctx=renewal` dla `/v1/me/renew`. Serwer statyczny frontu musi mieć fallback SPA (patrz `app/DEPLOY.md`). |
+| Tryb dev | `npm run dev:api:fake` (lub `DEV_FAKES=true`): API na fake'ach + worker `InProcessQueue` (`DEV_WORKER_INTERVAL_MS`, domyślnie 500) + opróżnianie outboxa; odmowa startu przy `NODE_ENV=production`. `npm run dev:api` nadal używa prawdziwego Stripe i Redisa (BullMQ). Patrz README. |
+| Kody w `Problem.code` (openapi) | dopisane: `method_not_available`, `currency_not_supported_for_method`, `invalid_instance_settings`, `token_*`, `payment_not_found`, `payment_not_received_on_admin_suspended`, `admin_2fa_required`, `suspended_by_admin`, `not_suspended_by_admin`. |
+
+### 6.2 Niezmienione – czeka na decyzję właściciela (⚠️)
+- **Sesja:** wyłącznie `Authorization: Bearer <JWT>`; brak httpOnly cookie (`Set-Cookie`), brak `credentials` w CORS, brak CSRF. Front ma tryb `bearer` (domyślny) – rozstrzygnięcie cookie vs Bearer otwarte (`app/src/api/CONTRACT.md` §8.1).
+- **CORS:** `origin` z `CORS_ORIGIN`, nagłówki `content-type, authorization, idempotency-key`, metody `GET, POST, DELETE, OPTIONS`. Na produkcji `CORS_ORIGIN` musi być konkretnym originem (nie `*`). Szczegóły: `docs/DEPLOY.md`.
+- Brak step-upu 2FA per akcja admina (świadomie: 2FA = sesja admina).
+
+### 6.3 Nadal nie zaimplementowane (❌, bez zmian)
+Faktury (`GET /invoices`), zmiana planu, eksport danych, metryki/MRR, komponenty/historia statusu, `GET /capacity` jako osobna trasa (jest w `GET /v1/status`), osobny zasób „próby płatności”.
+
+### 6.4 Odpowiedzi na pozostałe zgłoszenia UI (CONTRACT.md §10)
+- Link magic w mailu jest hashowy, a SPA ma trasy ścieżkowe (§10.6): informacja; backend bez zmian (szablon konfigurowalny).
+- Zgłoszenie o zmianie 16,7 → 16,6 (§10.7): aktualny kod i openapi mają 16,6; nie znaleziono w repozytorium backendu wystąpienia 16,7 (ani w kodzie, ani w dokumentach) – to ślad starszej wersji specyfikacji, którą można było tylko odczytać z historii UI.

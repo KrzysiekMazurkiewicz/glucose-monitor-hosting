@@ -1,0 +1,215 @@
+# GlucoHost – stack produkcyjny/stagingowy. PRZENOŚNY: QNAP (Container Station) ⇄ VPS – różnią się tylko wartości w .env
+# (BASE_DOMAIN, HOST_ID, NODE_MEMORY_MB/RESERVE). PLIK NIE JEST URUCHAMIANY przez to repo; nie wdrażaj na QNAP bez przeglądu (docs/ORCHESTRATOR.md).
+#
+# Sieci:
+#   edge     – Traefik ⇄ API (wejście publiczne przez Traefik)
+#   ns-saas  – kontenery Nightscout klientów + Traefik + Mongo + orchestrator. NIE `internal` (Nightscout musi łączyć się z Dexcom/LibreLink),
+#              izolacja: brak publikowanych portów, brak Postgresa/Redisa/API/docker-guard w tej sieci.
+#   backend  – internal: postgres, redis, api, orchestrator, docker-guard (+ Traefik i Mongo jako odbiorcy).
+name: glucohost
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }
+
+networks:
+  edge: {}
+  ns-saas:
+    name: ns-saas            # nazwa stała: orchestrator tworzy kontenery z NetworkMode=ns-saas
+  backend:
+    internal: true
+
+volumes:
+  pgdata: {}
+  redisdata: {}
+  mongodata: {}
+  traefik-acme: {}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: glucohost
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: glucohost
+    volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U glucohost -d glucohost"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    mem_limit: 512m
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
+    volumes: [redisdata:/data]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    mem_limit: 192m
+    logging: *logging
+
+  mongo-saas:
+    # Jeden współdzielony Mongo: osobna baza + użytkownik (readWrite tylko na swoją bazę) na klienta.
+    image: mongo:7
+    restart: unless-stopped
+    command: ["mongod", "--wiredTigerCacheSizeGB", "1", "--auth", "--bind_ip_all"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?set}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?set}
+    volumes: [mongodata:/data/db]
+    networks: [ns-saas, backend]
+    mem_limit: 2g            # cache 1 GB + narzut; bez limitu WiredTiger bierze ~50% (RAM-1 GB)
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval 'db.adminCommand({ping:1}).ok' -u \"$$MONGO_INITDB_ROOT_USERNAME\" -p \"$$MONGO_INITDB_ROOT_PASSWORD\" --authenticationDatabase admin | grep -q 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 6
+      start_period: 30s
+    logging: *logging
+
+  docker-socket-proxy:
+    # „docker-socket-proxy” = docker-guard (src/infra/docker-guard.ts): proxy polityk przed socketem Dockera.
+    # Gotowe proxy (tecnativa, wollomatic) filtrują tylko po metodzie/ścieżce – NIE po etykiecie saas=true i NIE po ciele żądania
+    # (privileged, bind-mounty), więc wymaganie „tylko kontenery saas=true, bez exec/privileged” spełnia tylko ten guard:
+    #   dozwolone: create (etykieta saas=true, sieć ns-saas, limit pamięci, brak privileged/mountów/portów), start/stop/restart/inspect/delete
+    #   wyłącznie kontenerów z saas=true, lista z wymuszonym filtrem. Reszta (exec, attach, images, volumes, networks, build...) → 403.
+    # Testy polityki: test/unit/docker-guard.test.ts.
+    image: glucohost-orchestrator:local
+    restart: unless-stopped
+    command: ["node", "dist/src/infra/docker-guard-main.js"]
+    user: "0:0"                       # dostęp do /var/run/docker.sock (ALBO user: "<uid>:${DOCKER_GID}" – patrz docs/ORCHESTRATOR.md)
+    environment:
+      DOCKER_SOCKET: /var/run/docker.sock
+      DOCKER_NETWORK: ns-saas
+      NS_IMAGE_ALLOWLIST: nightscout/cgm-remote-monitor
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    networks: [backend]              # jedyna sieć: osiągalny tylko dla orchestratora (nie ma portów na hoście)
+    mem_limit: 64m
+    logging: *logging
+
+  traefik:
+    image: traefik:v3.1
+    restart: unless-stopped
+    command:
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--providers.docker.network=ns-saas"
+      - "--providers.docker.constraints=Label(`saas`,`true`) || Label(`traefik.role`,`platform`)"
+      - "--providers.docker.endpoint=tcp://docker-socket-proxy-ro:2375"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.web.http.redirections.entrypoint.to=websecure"
+      - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
+      - "--entrypoints.websecure.address=:443"
+      - "--entrypoints.websecure.http.tls.certresolver=${TRAEFIK_CERT_RESOLVER:-cf}"
+      - "--entrypoints.websecure.http.tls.domains[0].main=${BASE_DOMAIN}"
+      - "--entrypoints.websecure.http.tls.domains[0].sans=*.${BASE_DOMAIN}"
+      - "--certificatesresolvers.cf.acme.email=${ACME_EMAIL:?set ACME_EMAIL}"
+      - "--certificatesresolvers.cf.acme.storage=/acme/acme.json"
+      - "--certificatesresolvers.cf.acme.dnschallenge=true"
+      - "--certificatesresolvers.cf.acme.dnschallenge.provider=cloudflare"
+      - "--certificatesresolvers.cf.acme.dnschallenge.resolvers=1.1.1.1:53,8.8.8.8:53"
+      - "--api.dashboard=false"
+      - "--ping=true"
+      - "--accesslog=false"
+      - "--log.level=INFO"
+    environment:
+      CF_DNS_API_TOKEN: ${CF_DNS_API_TOKEN:?set CF_DNS_API_TOKEN}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes: [traefik-acme:/acme]
+    networks: [edge, ns-saas, backend]
+    depends_on: [docker-socket-proxy-ro]
+    mem_limit: 128m
+    logging: *logging
+
+  docker-socket-proxy-ro:
+    # Osobny, TYLKO-DO-ODCZYTU proxy dla Traefika (lista kontenerów + zdarzenia). Bez POST/DELETE. UWAGA: Traefik widzi przez
+    # /containers/*/json także zmienne środowiskowe kontenerów (API_SECRET klientów) – to zaufany komponent, ale patrz docs/ORCHESTRATOR.md (ryzyka).
+    image: ghcr.io/wollomatic/socket-proxy:1.13.1
+    restart: unless-stopped
+    user: "65534:${DOCKER_GID:-999}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command:
+      - "-listenip=0.0.0.0"
+      - "-allowfrom=traefik"
+      # składnia wg README wollomatic/socket-proxy (regexp z automatycznym ^…$; ścieżki z opcjonalnym prefiksem wersji API)
+      - '-allowGET=(/v1\..{1,2})?/(_ping|version|containers/json|containers/[a-zA-Z0-9_.-]+/json|events.*)'
+      - '-allowHEAD=/_ping'            # wymagane przez Traefik >= 3.6.1 / 2.11.31
+      - "-watchdoginterval=300"
+      - "-stoponwatchdog"
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
+    networks: [backend]
+    mem_limit: 64m
+    logging: *logging
+
+  api:
+    build: .
+    image: glucohost-backend:local
+    restart: unless-stopped
+    command: ["node", "dist/src/api/main.js"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://glucohost:${POSTGRES_PASSWORD}@postgres:5432/glucohost
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks: [edge, backend]
+    labels:
+      traefik.enable: "true"
+      traefik.role: "platform"
+      traefik.docker.network: "edge"
+      traefik.http.routers.api.rule: "Host(`api.${BASE_DOMAIN}`)"
+      traefik.http.routers.api.entrypoints: "websecure"
+      traefik.http.routers.api.tls.certresolver: "${TRAEFIK_CERT_RESOLVER:-cf}"
+      traefik.http.services.api.loadbalancer.server.port: "3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:3000/healthz',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    mem_limit: 256m
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
+
+  orchestrator:
+    # Jedyny komponent z dostępem do Dockera (przez proxy) i do Mongo admin. Uruchamia: workery BullMQ (webhook, provisioning,
+    # reconcile), scheduler (dunning/retencja/przypomnienia/health), nocny backup.
+    build:
+      context: .
+      dockerfile: Dockerfile.orchestrator
+    image: glucohost-orchestrator:local
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://glucohost:${POSTGRES_PASSWORD}@postgres:5432/glucohost
+      REDIS_URL: redis://redis:6379
+      DOCKER_HOST_URL: http://docker-socket-proxy:2375
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      mongo-saas: { condition: service_healthy }
+      docker-socket-proxy: { condition: service_started }
+    networks: [backend, ns-saas]   # ns-saas: probe http://ns-<sub>:1337/api/v1/status i połączenie z Mongo
+    mem_limit: 384m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging

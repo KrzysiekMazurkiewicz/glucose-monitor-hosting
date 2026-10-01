@@ -1,0 +1,361 @@
+import type { Ctx } from '../ctx.js';
+import { withTx, type AfterCommit, type Tx } from '../db.js';
+import { addInterval } from '../domain/time.js';
+import type { SubEvent } from '../domain/state-machine.js';
+import { WebhookSignatureError } from '../ports.js';
+import { audit } from './audit.js';
+import { applyEvent, getPlan, lockSub, type SubRow } from './subscriptions.js';
+import { enqueueEmail } from './outbox.js';
+
+export type WebhookOutcome = 'processed' | 'ignored' | 'skipped_stale' | 'manual_review';
+
+/** Zdarzenia Stripe obsługiwane przez system (reszta: zapis + status `ignored`). Opis w docs/WEBHOOKS.md. */
+export const HANDLED_EVENT_TYPES = [
+  'checkout.session.completed',
+  'invoice.paid',
+  'invoice.payment_failed',
+  'customer.subscription.updated',
+  'customer.subscription.deleted',
+  'payment_intent.succeeded',
+  'payment_intent.payment_failed',
+  'charge.dispute.created',
+] as const;
+
+// ------------------------------------------------------------------------------------------------
+// 1) Przyjęcie (ścieżka HTTP): podpis -> zapis -> kolejka. Bez przetwarzania.
+// ------------------------------------------------------------------------------------------------
+export type IngestResult =
+  | { kind: 'accepted'; eventRowId: number }
+  | { kind: 'duplicate'; eventRowId: number }
+  | { kind: 'bad_signature' }
+  | { kind: 'bad_payload' };
+
+export async function ingestWebhook(ctx: Ctx, rawBody: Buffer, signature: string | undefined): Promise<IngestResult> {
+  let ev;
+  try {
+    ev = ctx.payments.parseWebhook(rawBody, signature); // weryfikacja podpisu PRZED jakimkolwiek zapisem
+  } catch (e) {
+    if (e instanceof WebhookSignatureError) return { kind: 'bad_signature' };
+    return { kind: 'bad_payload' };
+  }
+  if (!ev.id || !ev.type) return { kind: 'bad_payload' };
+  const now = ctx.clock.now();
+  const ins = await ctx.db.query(
+    `INSERT INTO webhook_events(provider, event_id, type, payload, received_at) VALUES ($1,$2,$3,$4,$5)
+     ON CONFLICT (provider, event_id) DO NOTHING RETURNING id`,
+    [ctx.payments.name, ev.id, ev.type, JSON.stringify(ev.raw), now],
+  );
+  if (ins.rowCount === 1) {
+    const id = ins.rows[0].id as number;
+    try {
+      await ctx.queue.enqueue('webhook.process', { eventRowId: id }, { jobId: `wh-${id}` });
+    } catch (e) {
+      // Zdarzenie jest trwale zapisane (status received) – sweep w schedulerze ponowi enqueue. Stripe dostaje 200.
+      ctx.log.error({ err: (e as Error).message, eventRowId: id }, 'enqueue failed, sweep will retry');
+    }
+    return { kind: 'accepted', eventRowId: id };
+  }
+  const ex = await ctx.db.query('SELECT id, status FROM webhook_events WHERE provider=$1 AND event_id=$2', [ctx.payments.name, ev.id]);
+  const row = ex.rows[0];
+  if (row.status === 'received') {
+    // retry Stripe'a zdarzenia, które jeszcze nie zostało przetworzone – bezpieczne (jobId dedupuje, efekt i tak jest idempotentny)
+    await ctx.queue.enqueue('webhook.process', { eventRowId: row.id }, { jobId: `wh-${row.id}-r` }).catch(() => {});
+  }
+  return { kind: 'duplicate', eventRowId: row.id };
+}
+
+/** Re-enqueue zdarzeń `received` starszych niż minuta (utrata Redisa / crash między INSERT a enqueue). */
+export async function sweepUnprocessedWebhooks(ctx: Ctx): Promise<number> {
+  const cutoff = new Date(ctx.clock.now().getTime() - 60_000);
+  const r = await ctx.db.query(`SELECT id FROM webhook_events WHERE status='received' AND received_at < $1 ORDER BY id LIMIT 200`, [cutoff]);
+  for (const row of r.rows) await ctx.queue.enqueue('webhook.process', { eventRowId: row.id }, { jobId: `wh-${row.id}-s${Math.floor(ctx.clock.now().getTime() / 60_000)}` });
+  return r.rowCount ?? 0;
+}
+
+// ------------------------------------------------------------------------------------------------
+// 2) Przetwarzanie (worker). Jedna transakcja: FOR UPDATE na wierszu zdarzenia, potem na subskrypcji.
+//    Efekt zdarzenia + status zdarzenia commitują się razem => „dokładnie raz”.
+// ------------------------------------------------------------------------------------------------
+interface HandlerResult {
+  status: WebhookOutcome;
+  reason?: string;
+  subVersionAfter?: number;
+}
+
+export async function processWebhookEvent(ctx: Ctx, eventRowId: number, opts: { force?: boolean } = {}): Promise<WebhookOutcome | 'already_done' | 'not_found'> {
+  return withTx(ctx.db, async (tx, after) => {
+    const er = await tx.query('SELECT * FROM webhook_events WHERE id=$1 FOR UPDATE', [eventRowId]);
+    const row = er.rows[0];
+    if (!row) return 'not_found';
+    if (row.status !== 'received' && row.status !== 'failed' && !(opts.force && row.status === 'manual_review')) return 'already_done'; // kolejny konsument tego samego zdarzenia
+    const now = ctx.clock.now();
+    const created = new Date(Number(row.payload.created) * 1000);
+    const res = await dispatch(ctx, tx, after, row.type, row.payload, created, !!opts.force, row.id);
+    await tx.query(
+      `UPDATE webhook_events SET status=$2, processed_at=$3, last_error=$4, sub_version_after=$5, attempts=attempts+1 WHERE id=$1`,
+      [row.id, res.status, now, res.reason ?? null, res.subVersionAfter ?? null],
+    );
+    return res.status;
+  });
+}
+
+/** Wywoływane przez worker po wyczerpaniu prób / przy każdym błędzie (poza transakcją, która się wycofała). */
+export async function recordWebhookFailure(ctx: Ctx, eventRowId: number, err: Error, final: boolean): Promise<void> {
+  await ctx.db.query(
+    `UPDATE webhook_events SET attempts=attempts+1, last_error=$2, status = CASE WHEN $3 THEN 'failed' ELSE status END WHERE id=$1 AND status IN ('received','failed')`,
+    [eventRowId, err.message.slice(0, 500), final],
+  );
+}
+
+type Obj = Record<string, any>;
+
+async function dispatch(ctx: Ctx, tx: Tx, after: AfterCommit, type: string, payload: Obj, created: Date, force: boolean, eventRowId: number): Promise<HandlerResult> {
+  const obj: Obj = payload?.data?.object ?? {};
+  switch (type) {
+    case 'checkout.session.completed':
+      return onCheckoutCompleted(ctx, tx, after, obj, created);
+    case 'invoice.paid':
+      return onInvoicePaid(ctx, tx, after, obj, created, force, eventRowId);
+    case 'invoice.payment_failed':
+      return onInvoiceFailed(ctx, tx, after, obj, created);
+    case 'customer.subscription.updated':
+      return onSubscriptionUpdated(ctx, tx, after, obj, created);
+    case 'customer.subscription.deleted':
+      return onSubscriptionDeleted(ctx, tx, after, obj, created);
+    case 'payment_intent.succeeded':
+      return onPaymentIntentSucceeded(ctx, tx, after, obj, created, force, eventRowId);
+    case 'payment_intent.payment_failed':
+      await audit(tx, ctx.clock.now(), { actorType: 'provider', action: 'payment_intent.payment_failed', entityType: 'payment_intent', entityId: String(obj.id), meta: { code: obj.last_payment_error?.code ?? null } });
+      return { status: 'processed' };
+    case 'charge.dispute.created':
+      await audit(tx, ctx.clock.now(), { actorType: 'provider', action: 'charge.dispute.created', entityType: 'charge', entityId: String(obj.charge ?? obj.id) });
+      return { status: 'manual_review', reason: 'dispute_opened' };
+    default:
+      return { status: 'ignored', reason: 'unhandled_type' };
+  }
+}
+
+async function findSub(tx: Tx, ctx: Ctx, obj: Obj, extraMetaPaths: Array<Obj | undefined> = []): Promise<SubRow | null> {
+  const metas = [obj.metadata, obj.subscription_details?.metadata, obj.parent?.subscription_details?.metadata, ...extraMetaPaths];
+  const ghId = metas.map((m) => m?.gh_subscription_id).find(Boolean);
+  if (ghId && /^[0-9a-f-]{36}$/i.test(ghId)) {
+    const s = await lockSub(tx, ghId);
+    if (s) return s;
+  }
+  const providerSubId = typeof obj.subscription === 'string' ? obj.subscription : obj.object === 'subscription' ? obj.id : null;
+  if (providerSubId) {
+    const r = await tx.query('SELECT id FROM subscriptions WHERE provider=$1 AND provider_sub_id=$2', [ctx.payments.name, providerSubId]);
+    if (r.rows[0]) return lockSub(tx, r.rows[0].id);
+  }
+  return null;
+}
+
+const isStale = (sub: SubRow, created: Date) => !!sub.last_event_at && created.getTime() < sub.last_event_at.getTime();
+const maxDate = (a: Date | null | undefined, b: Date | null | undefined) => (!a ? b ?? null : !b ? a : a.getTime() >= b.getTime() ? a : b);
+
+// ---- checkout.session.completed: tylko wiązanie z subskrypcją u dostawcy (dowód płatności = invoice.paid / payment_intent.succeeded)
+async function onCheckoutCompleted(ctx: Ctx, tx: Tx, _a: AfterCommit, obj: Obj, created: Date): Promise<HandlerResult> {
+  const sub = await findSub(tx, ctx, obj);
+  if (!sub) return { status: 'ignored', reason: 'subscription_not_found' };
+  if (obj.mode !== 'subscription' || typeof obj.subscription !== 'string') return { status: 'ignored', reason: 'not_subscription_mode' };
+  if (isStale(sub, created) && sub.provider_sub_id) return { status: 'skipped_stale' };
+  const set: Record<string, unknown> = {};
+  if (!sub.provider_sub_id) set.provider_sub_id = obj.subscription;
+  const method = obj.metadata?.gh_method;
+  if (method && !sub.payment_method) set.payment_method = method;
+  if (Object.keys(set).length === 0) return { status: 'processed', subVersionAfter: sub.version };
+  set.updated_at = ctx.clock.now();
+  await setCols(tx, sub.id, set, true);
+  return { status: 'processed', subVersionAfter: sub.version + 1 };
+}
+
+async function setCols(tx: Tx, id: string, set: Record<string, unknown>, bumpVersion = false) {
+  const cols = Object.keys(set);
+  await tx.query(`UPDATE subscriptions SET ${cols.map((c, i) => `${c}=$${i + 2}`).join(', ')}${bumpVersion ? ', version=version+1' : ''} WHERE id=$1`, [id, ...Object.values(set)]);
+}
+
+// ---- wpłata (wspólna dla invoice.paid i payment_intent.succeeded)
+async function recordPaymentAndApply(
+  ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubRow,
+  p: { paymentId: string; amount: number; currency: string; method: string | null; kind: 'initial' | 'renewal' | 'manual_renewal'; periodEnd: Date | null; paidAt: Date; eventRowId: number; providerSubId?: string | null },
+  created: Date, force: boolean,
+): Promise<HandlerResult> {
+  const plan = await getPlan(tx, sub.plan_id);
+  if (!plan) return { status: 'manual_review', reason: 'plan_not_found' };
+  const now = ctx.clock.now();
+  const mismatch = p.amount !== plan.price_minor || p.currency.toUpperCase() !== plan.currency;
+  const insertPayment = (status: string, periodStart: Date | null, periodEnd: Date | null) =>
+    tx.query(
+      `INSERT INTO payments(account_id, subscription_id, provider, provider_payment_id, kind, method, amount_minor, currency, status, period_start, period_end, webhook_event_id, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT (provider, provider_payment_id) DO NOTHING RETURNING id`,
+      [sub.account_id, sub.id, ctx.payments.name, p.paymentId, p.kind, p.method, p.amount, p.currency.toUpperCase(), status, periodStart, periodEnd, p.eventRowId, now],
+    );
+
+  if (mismatch && !force) {
+    await insertPayment('manual_review', null, null);
+    await audit(tx, now, { actorType: 'provider', action: 'payment.amount_mismatch', entityType: 'subscription', entityId: sub.id, meta: { expectedMinor: plan.price_minor, expectedCurrency: plan.currency, gotMinor: p.amount, gotCurrency: p.currency.toUpperCase() } });
+    return { status: 'manual_review', reason: 'amount_or_currency_mismatch', subVersionAfter: sub.version };
+  }
+  if (sub.status === 'deleted' || sub.status === 'failed' || (sub.status === 'scheduled_deletion' && sub.deletion_reason === 'gdpr')) {
+    await insertPayment('manual_review', null, null);
+    return { status: 'manual_review', reason: `payment_for_${sub.status === 'scheduled_deletion' ? 'gdpr_deletion' : sub.status}_subscription`, subVersionAfter: sub.version };
+  }
+
+  // Okres: recurring -> z faktury dostawcy; manual_renewal -> baza = max(koniec bieżącego okresu, moment wpłaty) + okres planu
+  let periodStart: Date;
+  let periodEnd: Date;
+  let anchor = sub.anchor_day;
+  if (sub.billing_mode === 'manual_renewal') {
+    const cpe = sub.current_period_end;
+    const useCpe = cpe && cpe.getTime() > p.paidAt.getTime();
+    periodStart = useCpe ? cpe! : p.paidAt;
+    if (!useCpe || !anchor) anchor = periodStart.getUTCDate();
+    periodEnd = addInterval(periodStart, plan.interval, plan.interval_count, anchor);
+  } else {
+    periodEnd = p.periodEnd ?? addInterval(p.paidAt, plan.interval, plan.interval_count);
+    periodStart = p.paidAt;
+  }
+
+  if (force) await tx.query(`DELETE FROM payments WHERE provider=$1 AND provider_payment_id=$2 AND status='manual_review'`, [ctx.payments.name, p.paymentId]);
+  const ins = await insertPayment('succeeded', periodStart, periodEnd);
+  if (ins.rowCount === 0) return { status: 'ignored', reason: 'payment_already_recorded', subVersionAfter: sub.version }; // efekt już zastosowany przez inne zdarzenie
+
+  const stale = isStale(sub, created);
+  const newEnd = maxDate(sub.current_period_end, periodEnd)!;
+  // Wpłata na koncie zawieszonym przez admina: jawny ślad do ręcznego zwrotu przez support (obie ścieżki: zwykła i spóźniona).
+  // Dojście tu oznacza, że INSERT płatności się udał (duplikat wyszedł wyżej jako payment_already_recorded) => wpis powstaje raz.
+  if (sub.suspended_by_admin) await auditPaymentOnAdminSuspended(tx, now, sub, p, periodEnd, stale);
+  const set: Record<string, unknown> = { current_period_end: newEnd, next_billing_at: newEnd, anchor_day: anchor };
+  if (p.providerSubId && !sub.provider_sub_id) set.provider_sub_id = p.providerSubId;
+  if (p.method && !sub.payment_method) set.payment_method = p.method;
+
+  if (stale) {
+    // Starsze zdarzenie: wpłatę i przedłużenie okresu zapisujemy zawsze (fakty). Status zmieniamy WYŁĄCZNIE w jednym przypadku:
+    // konto jest past_due/suspended, a okres po tej wpłacie kończy się w przyszłości (klient zapłacił, tylko zdarzenie dotarło spóźnione
+    // – np. po invoice.payment_failed). Wtedy zwykłe przejście PAYMENT_SUCCEEDED (active + wznowienie kontenera przez reconcile).
+    // scheduled_deletion/deleted/failed/RODO są tu nieosiągalne: odrzucone wyżej (manual_review) albo poza whitelistą statusów.
+    // `last_event_at` NIE jest ruszany (zdarzenie starsze nie cofa ani nie przesuwa znacznika).
+    // suspended_by_admin=true: ręczne zawieszenie jest odporne na płatności – tylko fakty (wpłata + okres), status i kontener bez zmian.
+    const revive = (sub.status === 'past_due' || sub.status === 'suspended') && !sub.suspended_by_admin && newEnd.getTime() > now.getTime();
+    if (revive) {
+      const r = await applyEvent(ctx, tx, after, sub, 'PAYMENT_SUCCEEDED', { set, actor: { type: 'provider' }, reason: `payment:${p.paymentId}:late_event` });
+      if (r.applied) {
+        await enqueueEmail(tx, now, { to: await emailOf(tx, sub.account_id), template: 'payment_received', payload: { periodEnd: newEnd }, dedupeKey: `paid:${ctx.payments.name}:${p.paymentId}` });
+        return { status: 'processed', subVersionAfter: r.sub.version };
+      }
+      // przejście odmówione (nie powinno się zdarzyć dla past_due/suspended) – zachowawczo: tylko fakty, bez zmiany statusu
+    }
+    set.updated_at = now;
+    await setCols(tx, sub.id, set, true);
+    await enqueueEmail(tx, now, { to: await emailOf(tx, sub.account_id), template: 'payment_received', payload: { periodEnd: newEnd }, dedupeKey: `paid:${ctx.payments.name}:${p.paymentId}` });
+    return { status: 'skipped_stale', reason: 'older_than_last_applied_event', subVersionAfter: sub.version + 1 };
+  }
+  set.last_event_at = maxDate(sub.last_event_at, created);
+  const r = await applyEvent(ctx, tx, after, sub, 'PAYMENT_SUCCEEDED', { set, actor: { type: 'provider' }, reason: `payment:${p.paymentId}` });
+  if (!r.applied) {
+    if (r.denied) return { status: 'manual_review', reason: `transition_denied:${r.denied}`, subVersionAfter: sub.version };
+    return { status: 'processed', subVersionAfter: sub.version };
+  }
+  if (sub.status === 'pending_payment') {
+    await enqueueEmail(tx, now, { to: await emailOf(tx, sub.account_id), template: 'payment_received', payload: { periodEnd: newEnd }, dedupeKey: `paid:${ctx.payments.name}:${p.paymentId}` });
+  } else {
+    await enqueueEmail(tx, now, { to: await emailOf(tx, sub.account_id), template: 'payment_received', payload: { periodEnd: newEnd }, dedupeKey: `paid:${ctx.payments.name}:${p.paymentId}` });
+  }
+  return { status: 'processed', subVersionAfter: r.sub.version };
+}
+
+export const PAYMENT_ON_ADMIN_SUSPENDED_ACTION = 'payment.received_on_admin_suspended';
+
+/** Audyt bez e-maila i bez danych zdrowotnych: tylko identyfikatory i kwoty płatności. Idempotentny także sam z siebie (NOT EXISTS po paymentId; wywołanie pod FOR UPDATE subskrypcji). */
+async function auditPaymentOnAdminSuspended(
+  tx: Tx, now: Date, sub: SubRow,
+  p: { paymentId: string; amount: number; currency: string; eventRowId: number }, periodEnd: Date, late: boolean,
+): Promise<void> {
+  const ev = (await tx.query('SELECT event_id FROM webhook_events WHERE id=$1', [p.eventRowId])).rows[0];
+  const meta = {
+    paymentId: p.paymentId, amountMinor: p.amount, currency: p.currency.toUpperCase(),
+    providerEventId: ev?.event_id ?? null, eventRowId: p.eventRowId, periodEnd: periodEnd.toISOString(), late,
+  };
+  await tx.query(
+    `INSERT INTO audit_log(at, actor_type, actor_id, action, entity_type, entity_id, meta)
+     SELECT $1, 'provider', NULL, $2, 'subscription', $3, $4::jsonb
+      WHERE NOT EXISTS (SELECT 1 FROM audit_log WHERE action=$2 AND entity_type='subscription' AND entity_id=$3 AND meta->>'paymentId'=$5)`,
+    [now, PAYMENT_ON_ADMIN_SUSPENDED_ACTION, sub.id, JSON.stringify(meta), p.paymentId],
+  );
+}
+
+async function emailOf(tx: Tx, accountId: string): Promise<string> {
+  return (await tx.query('SELECT email FROM accounts WHERE id=$1', [accountId])).rows[0]?.email ?? 'unknown@invalid';
+}
+
+const epoch = (n: unknown) => (typeof n === 'number' ? new Date(n * 1000) : null);
+
+async function onInvoicePaid(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Obj, created: Date, force: boolean, eventRowId: number): Promise<HandlerResult> {
+  const sub = await findSub(tx, ctx, obj);
+  if (!sub) return { status: 'ignored', reason: 'subscription_not_found' };
+  const line = obj.lines?.data?.[0];
+  const periodEnd = epoch(line?.period?.end);
+  const amount = Number(obj.total_excluding_tax ?? obj.amount_paid ?? 0);
+  const kind = sub.status === 'pending_payment' || obj.billing_reason === 'subscription_create' ? 'initial' : 'renewal';
+  return recordPaymentAndApply(ctx, tx, after, sub, {
+    paymentId: String(obj.id), amount, currency: String(obj.currency ?? ''), method: null, kind, periodEnd, paidAt: created, eventRowId,
+    providerSubId: typeof obj.subscription === 'string' ? obj.subscription : null,
+  }, created, force);
+}
+
+async function onPaymentIntentSucceeded(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Obj, created: Date, force: boolean, eventRowId: number): Promise<HandlerResult> {
+  if (obj.invoice) return { status: 'ignored', reason: 'covered_by_invoice_paid' };
+  if (obj.metadata?.gh_billing_mode !== 'manual_renewal') return { status: 'ignored', reason: 'not_manual_renewal_payment' };
+  const sub = await findSub(tx, ctx, obj);
+  if (!sub) return { status: 'ignored', reason: 'subscription_not_found' };
+  if (sub.billing_mode !== 'manual_renewal') return { status: 'manual_review', reason: 'billing_mode_conflict', subVersionAfter: sub.version };
+  const kind = obj.metadata?.gh_kind === 'renewal' ? 'manual_renewal' : 'initial';
+  return recordPaymentAndApply(ctx, tx, after, sub, {
+    paymentId: String(obj.id), amount: Number(obj.amount_received ?? obj.amount ?? 0), currency: String(obj.currency ?? ''), method: obj.metadata?.gh_method ?? 'blik',
+    kind: sub.status === 'pending_payment' ? 'initial' : kind === 'initial' ? 'manual_renewal' : kind, periodEnd: null, paidAt: created, eventRowId,
+  }, created, force);
+}
+
+async function onInvoiceFailed(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Obj, created: Date): Promise<HandlerResult> {
+  const sub = await findSub(tx, ctx, obj);
+  if (!sub) return { status: 'ignored', reason: 'subscription_not_found' };
+  if (isStale(sub, created)) return { status: 'skipped_stale', subVersionAfter: sub.version };
+  const r = await applyEvent(ctx, tx, after, sub, 'PAYMENT_OVERDUE', {
+    set: { last_event_at: maxDate(sub.last_event_at, created) }, actor: { type: 'provider' }, reason: `invoice_failed:${obj.id}`,
+  });
+  if (!r.applied) return { status: 'ignored', reason: r.denied ? `transition_denied:${r.denied}` : 'already_in_state', subVersionAfter: sub.version };
+  return { status: 'processed', subVersionAfter: r.sub.version };
+}
+
+async function onSubscriptionUpdated(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Obj, created: Date): Promise<HandlerResult> {
+  const sub = await findSub(tx, ctx, obj);
+  if (!sub) return { status: 'ignored', reason: 'subscription_not_found' };
+  if (isStale(sub, created)) return { status: 'skipped_stale', subVersionAfter: sub.version };
+  const set: Record<string, unknown> = { last_event_at: maxDate(sub.last_event_at, created) };
+  if (typeof obj.cancel_at_period_end === 'boolean') set.cancel_at_period_end = obj.cancel_at_period_end;
+  const pe = epoch(obj.current_period_end);
+  if (pe) set.current_period_end = maxDate(sub.current_period_end, pe);
+  if (!sub.provider_sub_id && typeof obj.id === 'string') set.provider_sub_id = obj.id;
+
+  let event: SubEvent | null = null;
+  if ((obj.status === 'past_due' || obj.status === 'unpaid') && sub.status === 'active') event = 'PAYMENT_OVERDUE';
+  else if (obj.status === 'active' && sub.status === 'past_due') event = 'PAYMENT_SUCCEEDED';
+  if (event) {
+    const r = await applyEvent(ctx, tx, after, sub, event, { set, actor: { type: 'provider' }, reason: `subscription_updated:${obj.status}` });
+    return { status: 'processed', subVersionAfter: r.applied ? r.sub.version : sub.version };
+  }
+  set.updated_at = ctx.clock.now();
+  await setCols(tx, sub.id, set, true);
+  return { status: 'processed', subVersionAfter: sub.version + 1 };
+}
+
+async function onSubscriptionDeleted(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Obj, created: Date): Promise<HandlerResult> {
+  const sub = await findSub(tx, ctx, obj);
+  if (!sub) return { status: 'ignored', reason: 'subscription_not_found' };
+  if (isStale(sub, created)) return { status: 'skipped_stale', subVersionAfter: sub.version };
+  const r = await applyEvent(ctx, tx, after, sub, 'SUBSCRIPTION_ENDED', {
+    set: { last_event_at: maxDate(sub.last_event_at, created), cancel_at_period_end: false }, actor: { type: 'provider' }, reason: 'provider_subscription_deleted',
+  });
+  if (!r.applied) return { status: 'ignored', reason: r.denied ? `transition_denied:${r.denied}` : 'already_in_state', subVersionAfter: sub.version };
+  return { status: 'processed', subVersionAfter: r.sub.version };
+}

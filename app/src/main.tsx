@@ -1,0 +1,50 @@
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { I18nextProvider } from 'react-i18next';
+import { createBrowserRouter, RouterProvider } from 'react-router-dom';
+import { ApiProvider } from '@/api/context';
+import { createApi } from '@/api';
+import { AuthProvider } from '@/features/auth/AuthContext';
+import { LiveProvider } from '@/components/Live';
+import i18n, { initI18n } from '@/i18n';
+import { normalizeHashRoute } from '@/lib/hashRoute';
+import { ThemeProvider } from '@/lib/theme';
+import { routes } from '@/router';
+import './index.css';
+
+async function bootstrap() {
+  // e-mail magic link /#/auth/verify?token= → /auth/verify?token= (before the router reads the URL)
+  normalizeHashRoute();
+  initI18n();
+  const bundle = await createApi();
+  // ?mock=<scenario> (mock mode only): reset demo data and apply the scenario, then clean the URL
+  if (bundle.control) {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('mock')) {
+      bundle.control.apply(params);
+      params.delete('mock');
+      const qs = params.toString();
+      window.history.replaceState(null, '', `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`);
+    }
+  }
+  const router = createBrowserRouter(routes);
+  const rootEl = document.getElementById('root');
+  if (!rootEl) throw new Error('#root not found');
+  createRoot(rootEl).render(
+    <StrictMode>
+      <I18nextProvider i18n={i18n}>
+        <ThemeProvider>
+          <ApiProvider api={bundle.api} control={bundle.control} mode={bundle.mode}>
+            <LiveProvider>
+              <AuthProvider>
+                <RouterProvider router={router} />
+              </AuthProvider>
+            </LiveProvider>
+          </ApiProvider>
+        </ThemeProvider>
+      </I18nextProvider>
+    </StrictMode>,
+  );
+}
+
+void bootstrap();

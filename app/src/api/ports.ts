@@ -1,0 +1,139 @@
+/**
+ * The port the UI depends on. Adapters: HttpApi (real backend, paths/DTOs from backend/openapi.yaml under /v1)
+ * and MockApi (in-memory, returns the SAME shapes).
+ * Methods marked MOCK-ONLY have no backend endpoint yet ("brak w backendzie", see CONTRACT.md): the mock implements
+ * them, the http adapter rejects them with code `not_in_backend` (or returns null where the UI can degrade).
+ * Every method rejects with ApiError (RFC 7807 body) on failure.
+ */
+import type {
+  AdminCustomerDto,
+  AdminLoginRequest,
+  MarkRefundedResultDto,
+  AdminCustomersQuery,
+  AdminEventDto,
+  AdminMetricsDto,
+  BackupsDto,
+  ChangePlanRequest,
+  ChangePlanResultDto,
+  CheckoutRequest,
+  CheckoutResponseDto,
+  DeleteAccountResultDto,
+  ExportDto,
+  InvoiceDto,
+  JoinWaitlistRequest,
+  LoginRequest,
+  MeDto,
+  PaymentCapabilitiesDto,
+  PlanDto,
+  RenewRequest,
+  RenewResponseDto,
+  RestartResultDto,
+  SessionDto,
+  SessionTokenDto,
+  SignupRequest,
+  SignupResultDto,
+  StatusDto,
+  StatusExtrasDto,
+  SubdomainCheckDto,
+  SubscriptionDto,
+  WaitlistResultDto,
+} from './types';
+
+import type { MockFlags } from './mock/db';
+
+export interface CallOptions {
+  signal?: AbortSignal;
+}
+
+export interface GlucoApi {
+  /* public */
+  /** GET /v1/plans */
+  getPlans(o?: CallOptions): Promise<PlanDto[]>;
+  /** GET /v1/status (seats come from here – there is no /capacity) */
+  getStatus(o?: CallOptions): Promise<StatusDto>;
+  /** MOCK-ONLY: components, 30-day history, incidents. http → null (UI hides those sections) */
+  getStatusExtras(o?: CallOptions): Promise<StatusExtrasDto | null>;
+  /** GET /v1/billing/capabilities (public): methods (paypal only when enabled), currencies per method, blikMode, reminderDays */
+  getPaymentCapabilities(o?: CallOptions): Promise<PaymentCapabilitiesDto>;
+  /** GET /v1/subdomain/{name}/available */
+  checkSubdomain(name: string, o?: CallOptions): Promise<SubdomainCheckDto>;
+  /** POST /v1/waitlist (202 {position}; no Idempotency-Key needed) */
+  joinWaitlist(req: JoinWaitlistRequest): Promise<WaitlistResultDto>;
+
+  /* auth */
+  /** POST /v1/signup */
+  signup(req: SignupRequest): Promise<SignupResultDto>;
+  /** POST /v1/auth/login */
+  login(req: LoginRequest): Promise<SessionTokenDto>;
+  /**
+   * POST /v1/admin/login – ONE step {email,password,totp}; 200 {session} (2 h, otp claim). 401 `invalid_credentials` | `totp_required`
+   * (wrong / missing / already used code – ask for a NEW one), 422 `validation_error` (totp is not 6 digits), 429 `rate_limited`.
+   */
+  adminLogin(req: AdminLoginRequest): Promise<SessionTokenDto>;
+  /** POST /v1/auth/magic-link (always 202) */
+  requestMagicLink(email: string): Promise<void>;
+  /**
+   * POST /v1/auth/magic-link/verify {token} → {session}. Screen: features/auth/VerifyPage (/auth/verify and /#/auth/verify?token=).
+   * 401 `token_expired` | `token_used` | `invalid_token`. Bearer mode stores the session token, cookie mode stores nothing in JS.
+   */
+  verifyMagicLink(token: string): Promise<SessionTokenDto>;
+  /** POST /v1/auth/logout – customer and admin; revokes ALL tokens of the account server-side (token_version); a 401 (token already dead) is not an error */
+  logout(): Promise<void>;
+  /** GET /v1/me folded into the UI session view (`role` customer | admin is always present) */
+  getSession(o?: CallOptions): Promise<SessionDto>;
+
+  /* customer */
+  /** GET /v1/me */
+  getMe(o?: CallOptions): Promise<MeDto>;
+  /** GET /v1/me/subscription */
+  getSubscription(o?: CallOptions): Promise<SubscriptionDto>;
+  /** POST /v1/checkout – Idempotency-Key required; paid plan → payment.checkoutUrl (one redirect to Stripe Checkout) */
+  checkout(req: CheckoutRequest, key: string): Promise<CheckoutResponseDto>;
+  /** POST /v1/me/renew – Idempotency-Key required; only billingMode=manual_renewal; 409 suspended_by_admin for admin suspensions */
+  renew(req: RenewRequest, key: string): Promise<RenewResponseDto>;
+  /** POST /v1/me/cancel */
+  cancelSubscription(): Promise<SubscriptionDto>;
+  /** POST /v1/me/resume */
+  resumeSubscription(): Promise<SubscriptionDto>;
+  /** DELETE /v1/me {confirm:'DELETE'} → 202 (scheduled deletion, not immediate) */
+  deleteAccount(): Promise<DeleteAccountResultDto>;
+  /** POST /v1/me/instance/restart (202, async; Idempotency-Key optional) */
+  restartInstance(key: string): Promise<RestartResultDto>;
+  /** GET /v1/me/backups (metadata only) */
+  getBackups(o?: CallOptions): Promise<BackupsDto>;
+
+  /* MOCK-ONLY – "brak w backendzie" */
+  /** full data export; http → metadata from GET /v1/me/backups with `downloadUrl: null` (support contact) */
+  requestExport(key: string, backupId?: string): Promise<ExportDto>;
+  getExport(id: string, o?: CallOptions): Promise<ExportDto>;
+  listInvoices(o?: CallOptions): Promise<InvoiceDto[]>;
+  changePlan(req: ChangePlanRequest, key: string): Promise<ChangePlanResultDto>;
+  changeApiSecret(secret: string, key: string): Promise<void>;
+  /** recurring subscriptions: pay / update card after a failed charge (Stripe customer portal or setup session) */
+  updatePaymentMethod(key: string): Promise<RenewResponseDto>;
+  getAdminMetrics(o?: CallOptions): Promise<AdminMetricsDto>;
+  listAdminEvents(o?: CallOptions): Promise<AdminEventDto[]>;
+
+  /* admin (real endpoints; need an admin session – see CONTRACT.md) */
+  /** GET /v1/admin/accounts */
+  listAdminCustomers(q: AdminCustomersQuery, o?: CallOptions): Promise<AdminCustomerDto[]>;
+  /** POST /v1/admin/subscriptions/{id}/suspend (sets suspensionReason=admin) */
+  suspendCustomer(subscriptionId: string): Promise<void>;
+  /** POST /v1/admin/subscriptions/{id}/unsuspend (admin suspension) or /resume (payment suspension) */
+  resumeCustomer(subscriptionId: string, byAdmin: boolean): Promise<void>;
+  /** POST /v1/admin/payments/{id}/mark-refunded (id = unrefundedPayments[].id). Idempotent (alreadyMarked). 404 payment_not_found, 409 payment_not_received_on_admin_suspended, 403 without a 2FA session */
+  markPaymentRefunded(paymentId: string): Promise<MarkRefundedResultDto>;
+}
+
+/** Only exists in mock mode; drives demo scenarios (see features/mock). */
+export interface MockControl {
+  /** resets the in-memory database and applies the scenario named by ?mock=<name> (no-op when absent) */
+  apply(params: URLSearchParams): void;
+  /** mock "Stripe Checkout": the customer pays, declines or abandons; returns the URL to go to next */
+  completePayment(paymentId: string, outcome: 'approve' | 'decline' | 'cancel'): string;
+  /** flips behaviour flags at runtime (e.g. simulate a network outage) without resetting data */
+  setFlags(flags: Partial<MockFlags>): void;
+  /** data for the demo "hosted checkout" page; null when the payment is unknown */
+  checkoutInfo(paymentId: string): { amountMinor: number; currency: string; method: 'card' | 'blik' | 'paypal'; provider: 'stripe_checkout' | 'paypal' } | null;
+  scenarios: readonly string[];
+}
