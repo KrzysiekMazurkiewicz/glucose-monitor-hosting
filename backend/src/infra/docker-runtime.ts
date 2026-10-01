@@ -16,7 +16,7 @@ export class DockerContainerRuntime implements ContainerRuntime {
 
   /**
    * Ochrona przed kolizją nazw z cudzymi kontenerami (np. Nightscouty Zosi): runtime działa wyłącznie na kontenerach z etykietą saas=true.
-   * Kontener o tej samej nazwie bez tej etykiety NIE jest „adoptowany” ani modyfikowany – błąd (to druga linia obrony obok docker-guard).
+   * Kontener o tej samej nazwie bez tej etykiety NIE jest „adoptowany” ani modyfikowany (ensure/start/stop/restart = błąd, remove = no-op) (to druga linia obrony obok docker-guard).
    */
   private owned<T extends { info: Docker.ContainerInspectInfo }>(name: string, f: T | null): T | null {
     if (f && f.info.Config?.Labels?.saas !== 'true') throw new Error(`container ${name} exists but is not managed by GlucoHost (label saas=true missing) – refusing to touch it`);
@@ -96,8 +96,9 @@ export class DockerContainerRuntime implements ContainerRuntime {
     await f.c.restart({ t: 15 });
   }
   async remove(name: string) {
-    const f = this.owned(name, await this.find(name));
-    if (!f) return;
+    // Cudzy kontener o tej nazwie (bez saas=true) NIE jest nasz: nie usuwamy go, a rollback/purge uznaje „nasz” zasób za nieistniejący (kolizja nazw nie blokuje sprzątania)
+    const f = await this.find(name);
+    if (!f || f.info.Config?.Labels?.saas !== 'true') return;
     await f.c.remove({ force: true, v: true });
   }
   async probeStatus(name: string) {

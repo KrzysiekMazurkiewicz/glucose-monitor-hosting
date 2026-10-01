@@ -43,10 +43,15 @@ describe('DockerContainerRuntime: nie dotyka kontenerów bez etykiety saas=true 
     await expect(rt.ensureContainer(spec('ns-zosia'))).rejects.toThrow(/not managed by GlucoHost/);
     expect(calls).toEqual([]);
   });
-  it('stop / start / restart / remove cudzego kontenera => błąd i brak wywołania Dockera', async () => {
+  it('remove cudzego kontenera => no-op (rollback po kolizji nazw nie blokuje się i niczego nie usuwa)', async () => {
+    const { docker, calls } = stubDocker({ 'ns-zosia': { labels: {} } });
+    await new DockerContainerRuntime('http://x:2375', 1000, 'http', docker).remove('ns-zosia');
+    expect(calls).toEqual([]);
+  });
+  it('stop / start / restart cudzego kontenera => błąd i brak wywołania Dockera', async () => {
     const { docker, calls } = stubDocker({ 'ns-zosia': { labels: { 'com.docker.compose.project': 'zosia' } } });
     const rt = new DockerContainerRuntime('http://x:2375', 1000, 'http', docker);
-    for (const op of ['stop', 'start', 'restart', 'remove'] as const) await expect(rt[op]('ns-zosia'), op).rejects.toThrow(/not managed/);
+    for (const op of ['stop', 'start', 'restart'] as const) await expect(rt[op]('ns-zosia'), op).rejects.toThrow(/not managed/);
     expect(calls).toEqual([]);
   });
   it('kontener saas=true innej instancji o tej samej nazwie => błąd kolizji', async () => {
