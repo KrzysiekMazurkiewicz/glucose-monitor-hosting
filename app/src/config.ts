@@ -20,10 +20,21 @@ function intEnv(value: string | undefined, fallback: number): number {
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
+/**
+ * "Working name" notice bar. Build-time switch VITE_BRAND_DRAFT=true|false; when it is not set the bar is shown only for the dev server and the mock/demo
+ * build (VITE_API_MODE=mock) – a build against the real API (staging / production, VITE_API_MODE=http) never shows it.
+ */
+export function resolveBrandIsDraft(env: { VITE_BRAND_DRAFT?: string | undefined; VITE_API_MODE?: string | undefined; DEV?: boolean | undefined }): boolean {
+  const v = env.VITE_BRAND_DRAFT?.trim().toLowerCase();
+  if (v === 'true' || v === '1') return true;
+  if (v === 'false' || v === '0') return false;
+  return env.DEV === true || (env.VITE_API_MODE ?? 'mock') !== 'http';
+}
+
 export const config = {
   brand: import.meta.env.VITE_BRAND ?? 'GlucoHost',
-  /** shows the "working name" notice bar */
-  brandIsDraft: true,
+  /** shows the "working name" notice bar (see resolveBrandIsDraft) */
+  brandIsDraft: resolveBrandIsDraft(import.meta.env),
   domain,
   supportEmail: `help@${domain}`,
   statusHost: 'status',

@@ -4,6 +4,8 @@ interface ImportMetaEnv {
   readonly VITE_API_MODE?: 'mock' | 'http';
   readonly VITE_API_BASE_URL?: string;
   readonly VITE_BRAND?: string;
+  /** `true` shows the "working name" bar, `false` hides it; unset = only dev server and mock builds show it */
+  readonly VITE_BRAND_DRAFT?: string;
   readonly VITE_DOMAIN?: string;
   readonly VITE_MOCK_STEP_MS?: string;
   readonly VITE_MOCK_LATENCY_MS?: string;

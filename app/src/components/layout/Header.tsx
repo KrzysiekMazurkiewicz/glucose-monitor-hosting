@@ -117,19 +117,19 @@ export function Header() {
               type="button"
               onClick={() => void doSignOut()}
               title={t('signout_hint')}
+              aria-label={t('signout')}
               className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'hidden w-11 whitespace-nowrap px-0 lg:inline-flex')}
             >
               <LogOut aria-hidden="true" className="h-5 w-5" />
-              <span className="sr-only">{t('signout')}</span>
             </button>
           ) : (
             <Link
               to="/login"
               title={t('signin')}
+              aria-label={t('signin')}
               className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'hidden w-11 whitespace-nowrap px-0 no-underline lg:inline-flex')}
             >
               <LogIn aria-hidden="true" className="h-5 w-5" />
-              <span className="sr-only">{t('signin')}</span>
             </Link>
           )}
           <Link

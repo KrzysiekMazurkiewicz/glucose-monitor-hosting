@@ -58,6 +58,16 @@ describe('language switcher (compact dropdown)', () => {
   });
 });
 
+describe('icon-only sign-in button in the bar', () => {
+  it.each([['en', 'Sign in'], ['pl', 'Zaloguj się'], ['de', 'Anmelden']] as const)('%s: has an aria-label (and title) from i18n', async (lang, label) => {
+    await act(() => i18n.changeLanguage(lang));
+    renderApp('/');
+    const link = (await screen.findAllByRole('link', { name: label })).find((a) => a.getAttribute('href') === '/login')!;
+    expect(link).toHaveAttribute('aria-label', label);
+    expect(link).toHaveAttribute('title', label);
+  });
+});
+
 describe('mobile menu (sheet)', () => {
   it('hamburger: aria-expanded toggles, the sheet is a labelled dialog with the navigation, Esc closes and restores focus', async () => {
     const user = userEvent.setup();
