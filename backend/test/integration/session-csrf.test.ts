@@ -77,6 +77,33 @@ describe('cookie session + CSRF (double submit)', () => {
     const junk = await h.app.inject({ method: 'GET', url: '/v1/auth/csrf', headers: { cookie: 'gh_csrf=short' } });
     expect(JSON.parse(junk.body).csrfToken).not.toBe('short');
   });
+  it('openapi <-> kod: GET /v1/auth/csrf – trasa istnieje, odpowiedź 200 zgodna ze specyfikacją (body, Cache-Control, Set-Cookie gh_csrf SameSite=Lax; Secure w production)', async () => {
+    const op = spec.paths['/v1/auth/csrf']?.get;
+    expect(op, 'GET /v1/auth/csrf w openapi.yaml').toBeDefined();
+    const ok = op.responses['200'];
+    expect(ok.headers['Set-Cookie'].$ref).toBe('#/components/headers/SetCsrfCookie');
+    expect(ok.headers['Cache-Control']).toBeDefined();
+    const bodySchema = ok.content['application/json'].schema;
+    expect(bodySchema.required).toEqual(['csrfToken']);
+    for (const production of [false, true]) {
+      h = await createHarness({ env: production ? { NODE_ENV: 'production', CORS_ORIGIN: 'https://app.example.com' } : {} });
+      const r = await h.app.inject({ method: 'GET', url: '/v1/auth/csrf' });
+      expect(h.app.routeTable.some((x) => x.method === 'GET' && x.url === '/v1/auth/csrf')).toBe(true);
+      expect(r.statusCode).toBe(200);
+      expect(r.headers['cache-control']).toBe('no-store');
+      const body = JSON.parse(r.body);
+      expect(Object.keys(body)).toEqual(['csrfToken']);
+      expect(body.csrfToken.length).toBeGreaterThanOrEqual(bodySchema.properties.csrfToken.minLength);
+      expect(body.csrfToken.length).toBeLessThanOrEqual(bodySchema.properties.csrfToken.maxLength);
+      const c = ([] as string[]).concat(r.headers['set-cookie'] as string | string[]).find((x) => x.startsWith('gh_csrf='))!;
+      expect(c).toContain(`gh_csrf=${body.csrfToken}`);
+      expect(attr(c, 'SameSite=Lax')).toBe(true);
+      expect(attr(c, 'Path=/')).toBe(true);
+      expect(attr(c, 'HttpOnly')).toBe(false);
+      expect(attr(c, 'Secure')).toBe(production);
+      if (!production) { const x = h; (h as unknown) = undefined; await x.close(); }
+    }
+  });
   it('happy path with cookie only (no Authorization): GET works without CSRF; POST with matching X-CSRF-Token works', async () => {
     h = await createHarness();
     const b = browser();

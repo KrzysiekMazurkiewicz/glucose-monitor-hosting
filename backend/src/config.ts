@@ -1,5 +1,6 @@
 import { isIP } from 'node:net';
 import { z } from 'zod';
+import { HOST_SUFFIX_MAX, isValidHostSuffix } from './domain/subdomain.js';
 import { PAYMENT_METHODS, type BillingMode, type PaymentMethod } from './ports.js';
 
 const bool = z
@@ -58,6 +59,10 @@ const schema = z.object({
   DATABASE_URL: z.string().min(1),
   REDIS_URL: z.string().default('redis://localhost:6379'),
   BASE_DOMAIN: z.string().min(3).default('ns.example.test'),
+  // Opcjonalny sufiks etykiety hosta instancji: host = <subdomena><INSTANCE_HOST_SUFFIX>.<BASE_DOMAIN> (np. `-gh` + xyz-365.com => anna-gh.xyz-365.com).
+  // Pusty = <subdomena>.<BASE_DOMAIN> (bez zmian). Wartość: '-' + [a-z0-9-], bez kropki, bez '-' na końcu i bez '--', max 16 znaków. Sufiks pozwala użyć istniejącego
+  // wildcardu pierwszego poziomu (*.domena) i nie zderzyć się z innymi hostami; patrz deploy/staging/TEST-MODE-QNAP.md.
+  INSTANCE_HOST_SUFFIX: z.string().default('').refine(isValidHostSuffix, `INSTANCE_HOST_SUFFIX must be empty or '-' followed by [a-z0-9-] (no dot, no trailing '-', no '--', max ${HOST_SUFFIX_MAX} chars)`),
   APP_URL: z.string().default('http://localhost:5173'),
   // Z credentials:true CORS wymaga KONKRETNYCH originów (lista po przecinku): schemat://host[:port], bez ścieżki, bez końcowego '/', bez '*'.
   CORS_ORIGIN: z.string().default('http://localhost:5173').refine(
@@ -176,6 +181,8 @@ export type AppConfig = {
   databaseUrl: string;
   redisUrl: string;
   baseDomain: string;
+  /** INSTANCE_HOST_SUFFIX ('' albo np. '-gh'): host instancji = <sub><suffix>.<baseDomain> */
+  instanceHostSuffix: string;
   appUrl: string;
   corsOrigin: string;
   sessionBearerEnabled: boolean;
@@ -240,6 +247,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     databaseUrl: e.DATABASE_URL,
     redisUrl: e.REDIS_URL,
     baseDomain: e.BASE_DOMAIN,
+    instanceHostSuffix: e.INSTANCE_HOST_SUFFIX,
     appUrl: e.APP_URL,
     corsOrigin: e.CORS_ORIGIN,
     sessionBearerEnabled: e.SESSION_BEARER_ENABLED,

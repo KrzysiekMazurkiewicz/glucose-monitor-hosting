@@ -120,7 +120,7 @@ describe('tryb testowy w API: tylko plan darmowy, limit instancji', () => {
 describe('dokumentacja trybu testowego: każda nowa zmienna jest w TEST-MODE-QNAP.md, .env.example i wzorze .env.testmode.example', () => {
   const read = (p: string) => readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');
   const VARS = ['FREE_PLAN_ONLY_TEST_MODE', 'MAX_INSTANCES', 'INSTANCE_RUNTIME', 'RESERVED_SUBDOMAINS_EXTRA', 'INSTANCE_CPUS', 'TRAEFIK_MODE', 'TRAEFIK_DYNAMIC_DIR',
-    'TRAEFIK_ENTRYPOINT', 'TRAEFIK_TLS', 'TRAEFIK_ROUTER_MIDDLEWARES', 'RESEND_API_KEY', 'MAIL_FROM'];
+    'TRAEFIK_ENTRYPOINT', 'TRAEFIK_TLS', 'TRAEFIK_ROUTER_MIDDLEWARES', 'RESEND_API_KEY', 'MAIL_FROM', 'INSTANCE_HOST_SUFFIX'];
   it('lista zmiennych', () => {
     const doc = read('deploy/staging/TEST-MODE-QNAP.md'), env = read('.env.example'), tm = read('deploy/staging/.env.testmode.example');
     for (const v of VARS) { expect(doc, v).toContain(`\`${v}\``); expect(env, v).toContain(`${v}=`); }
@@ -132,7 +132,7 @@ describe('dokumentacja trybu testowego: każda nowa zmienna jest w TEST-MODE-QNA
   it('wzór trybu testowego jest poprawny dla loadConfig i włącza bezpieczne wartości', () => {
     const vars = Object.fromEntries(read('deploy/staging/.env.testmode.example').split('\n').filter((l) => /^[A-Z_]+=/.test(l)).map((l) => [l.split('=')[0]!, l.slice(l.indexOf('=') + 1).split('#')[0]!.trim()]));
     const c = loadConfig({ ...baseEnv, ...vars, CORS_ORIGIN: 'https://glucohost.xyz-365.com' });
-    expect(c).toMatchObject({ freePlanOnlyTestMode: true, instanceRuntime: 'docker', baseDomain: 'glucohost.xyz-365.com', dockerNetwork: 'glucohost-ns', resendApiKey: '', mailFrom: 'noreply@xyz-365.com' });
+    expect(c).toMatchObject({ freePlanOnlyTestMode: true, instanceRuntime: 'docker', baseDomain: 'xyz-365.com', instanceHostSuffix: '-gh', dockerNetwork: 'glucohost-ns', resendApiKey: '', mailFrom: 'noreply@xyz-365.com' });
     expect(c.capacity.maxInstances).toBe(3);
     expect(c.traefik).toMatchObject({ mode: 'file', tls: false, entryPoint: 'web', middlewares: ['only-npm@file'] });
     expect(computeMaxInstances(c.capacity)).toBe(3);
@@ -142,5 +142,40 @@ describe('dokumentacja trybu testowego: każda nowa zmienna jest w TEST-MODE-QNA
     expect(tr).not.toMatch(/providers:\s*\n\s*docker/);
     expect(tr).toMatch(/file:\s*\n\s*directory:/);
     expect(read('deploy/staging/docker-compose.test-mode.yml')).not.toMatch(/re_[A-Za-z0-9]{16,}|RESEND_API_KEY:\s*\S/);
+  });
+});
+
+describe('INSTANCE_HOST_SUFFIX w API: adres w odpowiedziach, mailu i pliku routingu', () => {
+  const free = (subdomain: string) => ({ planId: 'trial-14d', subdomain, apiSecret: 'free-secret-1234567', method: 'card' });
+  const sfxEnv = { FREE_PLAN_ONLY_TEST_MODE: 'true', BASE_DOMAIN: 'xyz-365.com', INSTANCE_HOST_SUFFIX: '-gh', TRAEFIK_MODE: 'file', TRAEFIK_ENTRYPOINT: 'web', TRAEFIK_TLS: 'false' };
+  it('checkout zwraca instanceUrl z sufiksem, mail „instancja gotowa” niesie ten sam adres, /v1/me też', async () => {
+    h = await createHarness({ env: sfxEnv });
+    const u = await h.signup();
+    const r = await h.api('POST', '/v1/checkout', { token: u.token, headers: { 'idempotency-key': 'sfx-0000001-xyz' }, body: free('nazwa') });
+    expect(r.status).toBe(202);
+    expect(r.json.instanceUrl).toBe('https://nazwa-gh.xyz-365.com');
+    await h.queue.drain();
+    const mail = (await h.ctx.db.query(`SELECT payload FROM email_outbox WHERE template='instance_ready'`)).rows;
+    expect(mail).toHaveLength(1);
+    expect(mail[0].payload.url).toBe('https://nazwa-gh.xyz-365.com');
+    expect((await h.api('GET', '/v1/me', { token: u.token })).json.instance.url).toBe('https://nazwa-gh.xyz-365.com');
+    expect(h.runtime.containers.get('ns-nazwa')).toBeDefined(); // nazwa kontenera/bazy bez sufiksu
+    expect(h.routes.routes.has('nazwa')).toBe(true);
+  });
+  it('bez sufiksu adres bez zmian', async () => {
+    h = await createHarness({ env: { ...sfxEnv, INSTANCE_HOST_SUFFIX: '' } });
+    const u = await h.signup();
+    const r = await h.api('POST', '/v1/checkout', { token: u.token, headers: { 'idempotency-key': 'sfx-0000002-xyz' }, body: free('nazwa') });
+    expect(r.json.instanceUrl).toBe('https://nazwa.xyz-365.com');
+  });
+  it('dostępność nazwy i checkout: za długa nazwa (41) = too_long; nazwa zarezerwowana jako <sub>-gh też jest odrzucona', async () => {
+    h = await createHarness({ env: { ...sfxEnv, RESERVED_SUBDOMAINS_EXTRA: 'zosia-gh' } });
+    expect((await h.api('GET', `/v1/subdomain/${'a'.repeat(41)}/available`)).json).toMatchObject({ available: false, reason: 'too_long' });
+    expect((await h.api('GET', '/v1/subdomain/zosia/available')).json).toMatchObject({ available: false, reason: 'reserved' });
+    expect((await h.api('GET', '/v1/subdomain/zosia2/available')).json).toMatchObject({ available: true });
+    const u = await h.signup();
+    const r = await h.api('POST', '/v1/checkout', { token: u.token, headers: { 'idempotency-key': 'sfx-0000003-xyz' }, body: free('zosia') });
+    expect(r.status).toBe(422);
+    expect(r.json.code).toBe('subdomain_invalid');
   });
 });

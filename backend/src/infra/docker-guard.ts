@@ -23,6 +23,8 @@ export interface GuardPolicy {
   namePattern: RegExp;
   /** domena instancji (BASE_DOMAIN); gdy ustawiona, reguła Traefika musi być dokładnie Host(`<sub>.<baseDomain>`) */
   baseDomain?: string;
+  /** INSTANCE_HOST_SUFFIX (np. `-gh`): reguła musi być dokładnie Host(`<sub><suffix>.<baseDomain>`) */
+  hostSuffix?: string;
   /** RESERVED_SUBDOMAINS_EXTRA (e.g. names of other people's containers/hosts on the same machine): never creatable, like the built-in list */
   reservedExtra?: string[];
 }
@@ -52,7 +54,7 @@ export function validateLabels(labels: Record<string, unknown>, name: string, p:
   const sub = name.slice(3);
   const router = name;
   const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const hostRule = p.baseDomain ? new RegExp(`^Host\\(\`${esc(sub)}\\.${esc(p.baseDomain)}\`\\)$`) : new RegExp(`^Host\\(\`${esc(sub)}\\.[a-z0-9.-]+\`\\)$`);
+  const hostRule = p.baseDomain ? new RegExp(`^Host\\(\`${esc(sub)}${esc(p.hostSuffix ?? '')}\\.${esc(p.baseDomain)}\`\\)$`) : new RegExp(`^Host\\(\`${esc(sub)}${esc(p.hostSuffix ?? '')}\\.[a-z0-9.-]+\`\\)$`);
   const allowed: Record<string, (v: string) => boolean> = {
     'traefik.enable': (v) => v === 'true',
     'traefik.docker.network': (v) => v === p.network,
@@ -75,7 +77,7 @@ const isRootUser = (u: unknown) => typeof u === 'string' && ['0', 'root'].includ
 
 export function validateCreateBody(body: any, name: string | null, p: GuardPolicy): string | null {
   if (!name || !p.namePattern.test(name)) return 'container name must match ns-<subdomain>';
-  const sub = validateSubdomain(name.slice(3), p.reservedExtra ?? []);
+  const sub = validateSubdomain(name.slice(3), p.reservedExtra ?? [], p.hostSuffix ?? '');
   if (!sub.ok || sub.name !== name.slice(3)) return 'container name must use a valid, non-reserved subdomain'; // ns-api => Host(`api.…`) = host API
   if (!body || typeof body !== 'object') return 'body required';
   if (body.Labels?.saas !== 'true') return 'label saas=true required';

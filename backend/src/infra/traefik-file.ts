@@ -2,6 +2,7 @@ import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promise
 import { join } from 'node:path';
 import type { AppConfig } from '../config.js';
 import type { RouteWriter } from '../ports.js';
+import { instanceLabel, isValidHostSuffix } from '../domain/subdomain.js';
 import { containerNameFor } from '../services/instance-spec.js';
 
 /** Znacznik na początku każdego pliku: tylko takie pliki orchestrator wolno kasować/uzgadniać (nigdy cudze pliki w katalogu). */
@@ -13,16 +14,17 @@ const MW = /^[A-Za-z0-9_.@-]+$/;
 const FILE = /^ns-([a-z0-9](?:[a-z0-9-]{1,38})[a-z0-9])\.yml$/;
 const q = (s: string) => JSON.stringify(s); // łańcuch JSON jest poprawnym łańcuchem YAML
 
-export interface TraefikFileOptions { dir: string; baseDomain: string; entryPoint: string; tls: boolean; certResolver?: string; middlewares: string[]; port?: number }
+export interface TraefikFileOptions { dir: string; baseDomain: string; hostSuffix?: string; entryPoint: string; tls: boolean; certResolver?: string; middlewares: string[]; port?: number }
 
 /**
- * Traefik file provider: orchestrator zapisuje `<dir>/ns-<sub>.yml` (router Host(`<sub>.<BASE_DOMAIN>`) + service http://ns-<sub>:1337).
+ * Traefik file provider: orchestrator zapisuje `<dir>/ns-<sub>.yml` (router Host(`<sub><INSTANCE_HOST_SUFFIX>.<BASE_DOMAIN>`) + service http://ns-<sub>:1337).
  * Traefik czyta katalog (`providers.file.directory`, `watch: true`) i NIE potrzebuje dostępu do Dockera, więc nie widzi ENV kontenerów klientów (API_SECRET, MONGODB_URI).
  * Zapis atomowy (plik tymczasowy + rename), nazwy walidowane (brak path traversal / wstrzyknięcia do YAML). NIE było uruchamiane z prawdziwym Traefikiem.
  */
 export class FileRouteWriter implements RouteWriter {
   constructor(private o: TraefikFileOptions) {
     if (!HOST.test(o.baseDomain)) throw new Error(`FileRouteWriter: invalid base domain "${o.baseDomain}"`);
+    if (!isValidHostSuffix(o.hostSuffix ?? '')) throw new Error(`FileRouteWriter: invalid host suffix "${o.hostSuffix}"`);
     if (!/^[A-Za-z0-9_-]+$/.test(o.entryPoint)) throw new Error('FileRouteWriter: invalid entrypoint');
     for (const m of o.middlewares) if (!MW.test(m)) throw new Error(`FileRouteWriter: invalid middleware "${m}"`);
     if (o.certResolver !== undefined && o.certResolver !== '' && !/^[A-Za-z0-9_-]+$/.test(o.certResolver)) throw new Error('FileRouteWriter: invalid cert resolver');
@@ -37,7 +39,7 @@ export class FileRouteWriter implements RouteWriter {
   render(subdomain: string): string {
     if (!SUB.test(subdomain)) throw new Error(`FileRouteWriter: invalid subdomain "${subdomain}"`);
     const name = containerNameFor(subdomain);
-    const host = `${subdomain}.${this.o.baseDomain}`;
+    const host = `${instanceLabel(subdomain, this.o.hostSuffix ?? '')}.${this.o.baseDomain}`;
     const lines = [
       ROUTE_FILE_MARKER,
       'http:',
@@ -86,5 +88,5 @@ export class FileRouteWriter implements RouteWriter {
   }
 }
 
-export const routeWriterFromConfig = (c: Pick<AppConfig, 'baseDomain' | 'traefikCertResolver' | 'traefik'>): FileRouteWriter =>
-  new FileRouteWriter({ dir: c.traefik.dynamicDir, baseDomain: c.baseDomain, entryPoint: c.traefik.entryPoint, tls: c.traefik.tls, certResolver: c.traefikCertResolver, middlewares: c.traefik.middlewares });
+export const routeWriterFromConfig = (c: Pick<AppConfig, 'baseDomain' | 'instanceHostSuffix' | 'traefikCertResolver' | 'traefik'>): FileRouteWriter =>
+  new FileRouteWriter({ dir: c.traefik.dynamicDir, baseDomain: c.baseDomain, hostSuffix: c.instanceHostSuffix, entryPoint: c.traefik.entryPoint, tls: c.traefik.tls, certResolver: c.traefikCertResolver, middlewares: c.traefik.middlewares });

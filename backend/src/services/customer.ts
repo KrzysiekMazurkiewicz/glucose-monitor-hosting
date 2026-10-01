@@ -84,7 +84,7 @@ export async function publicPlans(ctx: Ctx) {
 }
 
 export async function subdomainAvailability(ctx: Ctx, raw: string) {
-  const v = validateSubdomain(raw, ctx.config.reservedSubdomainsExtra);
+  const v = validateSubdomain(raw, ctx.config.reservedSubdomainsExtra, ctx.config.instanceHostSuffix);
   if (!v.ok) return { name: raw.toLowerCase(), available: false as const, reason: v.reason };
   const r = await ctx.db.query('SELECT 1 FROM instances WHERE subdomain=$1', [v.name]);
   return r.rowCount ? { name: v.name, available: false as const, reason: 'taken' as const } : { name: v.name, available: true as const };
@@ -127,7 +127,7 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
   if (!plan || !plan.active) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
   if (ctx.config.freePlanOnlyTestMode && plan.price_minor > 0) throw new ProblemError(404, 'plan_not_found', 'Unknown plan (paid plans are disabled in test mode)');
   if (plan.price_minor > 0) assertCurrencySupported(input.method, plan.currency); // plan za 0 (trial) nie wymaga płatności – metoda bez znaczenia
-  const sd = validateSubdomain(input.subdomain, ctx.config.reservedSubdomainsExtra);
+  const sd = validateSubdomain(input.subdomain, ctx.config.reservedSubdomainsExtra, ctx.config.instanceHostSuffix);
   if (!sd.ok) throw new ProblemError(422, 'subdomain_invalid', `Subdomain is not allowed: ${sd.reason}`, { reason: sd.reason });
   const cap = await capacitySnapshot(ctx);
   const mode = billingModeFor(ctx, input.method, plan.currency, plan.price_minor);

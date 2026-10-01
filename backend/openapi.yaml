@@ -121,7 +121,7 @@ paths:
         Front wywołuje to po zalogowaniu (i po starcie aplikacji) z `credentials: 'include'`, a potem do każdego POST/PUT/PATCH/DELETE z cookie sesji dodaje nagłówek `X-CSRF-Token: <csrfToken>`. Nie wymaga sesji. `Cache-Control: no-store`.
         Logowanie/rejestracja/magic-link nie wymagają CSRF (brak sesji do wykorzystania); ochrona dotyczy akcji uwierzytelnionych cookie.
       responses:
-        '200': { description: Token, headers: { Set-Cookie: { $ref: '#/components/headers/SetCsrfCookie' } }, content: { application/json: { schema: { type: object, required: [csrfToken], properties: { csrfToken: { type: string, minLength: 32, maxLength: 128 } } } } } }
+        '200': { description: Token, headers: { Set-Cookie: { $ref: '#/components/headers/SetCsrfCookie' }, Cache-Control: { description: 'no-store', schema: { type: string, enum: [no-store] } } }, content: { application/json: { schema: { type: object, required: [csrfToken], properties: { csrfToken: { type: string, minLength: 32, maxLength: 128 } } } } } }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
   /v1/auth/login:

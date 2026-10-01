@@ -1,11 +1,15 @@
 import type { AppConfig } from '../config.js';
 import type { ContainerSpec } from '../ports.js';
+import { instanceLabel } from '../domain/subdomain.js';
 import { nightscoutEnvFor } from './ns-settings.js';
 
 export const containerNameFor = (subdomain: string) => `ns-${subdomain}`;
 export const mongoDbNameFor = (subdomain: string) => `ns_${subdomain.replace(/-/g, '_')}`;
 export const mongoUserFor = (subdomain: string) => `u_${subdomain.replace(/-/g, '_')}`;
-export const instanceUrl = (cfg: Pick<AppConfig, 'baseDomain'>, subdomain: string) => `https://${subdomain}.${cfg.baseDomain}`;
+/** Host instancji: `<sub><INSTANCE_HOST_SUFFIX>.<BASE_DOMAIN>` (pusty sufiks => `<sub>.<BASE_DOMAIN>`). Jedyne miejsce budujące host w aplikacji (poza Traefik file i docker-guard, które dostają ten sam sufiks). */
+export const instanceHost = (cfg: Pick<AppConfig, 'baseDomain'> & Partial<Pick<AppConfig, 'instanceHostSuffix'>>, subdomain: string) =>
+  `${instanceLabel(subdomain, cfg.instanceHostSuffix ?? '')}.${cfg.baseDomain}`;
+export const instanceUrl = (cfg: Pick<AppConfig, 'baseDomain'> & Partial<Pick<AppConfig, 'instanceHostSuffix'>>, subdomain: string) => `https://${instanceHost(cfg, subdomain)}`;
 
 /** Specyfikacja kontenera Nightscout – jedno miejsce, z którego korzysta Docker i fake (testy sprawdzają etykiety/limity). */
 export function buildContainerSpec(
@@ -13,7 +17,7 @@ export function buildContainerSpec(
   i: { id: string; subdomain: string; memLimitMb: number; mongoDb: string; mongoUser: string; mongoPassword: string; apiSecret: string; settings: Record<string, unknown> },
 ): ContainerSpec {
   const name = containerNameFor(i.subdomain);
-  const host = `${i.subdomain}.${cfg.baseDomain}`;
+  const host = instanceHost(cfg, i.subdomain);
   const router = `ns-${i.subdomain}`;
   const s = i.settings as Record<string, string | undefined>;
   const heap = Math.max(64, Math.floor(i.memLimitMb * 0.66));

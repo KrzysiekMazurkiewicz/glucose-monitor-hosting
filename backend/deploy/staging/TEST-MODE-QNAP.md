@@ -4,14 +4,14 @@
 Nic z tego dokumentu nie wolno wykonać na QNAP-ie bez zgody Krzysztofa. **Nightscouty Zosi są nietykalne** – patrz rozdział 5.
 
 ## 1. Co to jest
-- Plan darmowy (`trial-14d`, cena 0) zakłada **prawdziwą** instancję Nightscout (kontener + baza w Mongo + adres `https://<sub>.glucohost.xyz-365.com`), bez żadnej płatności.
+- Plan darmowy (`trial-14d`, cena 0) zakłada **prawdziwą** instancję Nightscout (kontener + baza w Mongo + adres `https://<sub>-gh.xyz-365.com`, przy `INSTANCE_HOST_SUFFIX=-gh`; bez sufiksu: `https://<sub>.<BASE_DOMAIN>`), bez żadnej płatności.
 - Plany płatne są **wyłączone**: `GET /v1/plans` pokazuje tylko darmowe, `GET /v1/payment-methods` i `capabilities.methods` są puste, checkout płatnego planu → `404 plan_not_found`.
 - Liczba instancji jest ograniczona (`MAX_INSTANCES`, domyślnie **3**). Czwarty checkout → `409 capacity_full`.
 - Maile (magic link, „instancja gotowa”) wysyła Resend z `noreply@xyz-365.com`. Bez klucza maile tylko trafiają do logu.
 - Routing przez **Traefik file provider**: orchestrator zapisuje pliki konfiguracji, Traefik **nie ma dostępu do Dockera** i nie widzi zmiennych środowiskowych kontenerów klientów (`API_SECRET`, `MONGODB_URI`).
 
 ```
-Internet ─► Cloudflare ─► NPM :443 (cert *.glucohost.xyz-365.com) ─► traefik :80 ─► ns-<sub>:1337   (Nightscout klienta)
+Internet ─► Cloudflare ─► NPM :443 (cert origin *.xyz-365.com; host *-gh.xyz-365.com) ─► traefik :80 ─► ns-<sub>:1337   (Nightscout klienta)
                           │                                          (file provider, sieć glucohost-ns)
                           └─► web (nginx) ─► api ─► postgres/redis     (panel i API: glucohost.xyz-365.com)
 orchestrator ─► docker-guard ─► /var/run/docker.sock   (tylko kontenery saas=true, nazwy ns-<sub>, sieć glucohost-ns)
@@ -55,7 +55,8 @@ Wzór pliku: `.env.testmode.example` (ładowany po `.env.staging`). Wszystkie ma
 | `TRAEFIK_ROUTER_MIDDLEWARES` | `only-npm@file` | Middleware dopisywane do routerów (definicja: `traefik/dynamic/00-only-npm.yml`) |
 | `RESEND_API_KEY` | **sekret, tylko na QNAP-ie** | Klucz API Resend. Brak = maile tylko w logu. Nigdy w repo/logach (jest redagowany) |
 | `MAIL_FROM` | `noreply@xyz-365.com` | Nadawca (`adres` albo `Nazwa <adres>`); domena zweryfikowana w Resend |
-| `BASE_DOMAIN` | `glucohost.xyz-365.com` | (istniejąca) instancje: `<sub>.glucohost.xyz-365.com` |
+| `BASE_DOMAIN` | `xyz-365.com` | (istniejąca) domena instancji: host = `<sub><INSTANCE_HOST_SUFFIX>.<BASE_DOMAIN>`. Panel/API NIE leżą pod `BASE_DOMAIN` (to `APP_URL`/`CORS_ORIGIN`, tu `glucohost.xyz-365.com`) |
+| `INSTANCE_HOST_SUFFIX` | `-gh` | Sufiks etykiety hosta instancji; `-gh` + `BASE_DOMAIN=xyz-365.com` daje `nazwa-gh.xyz-365.com`. Puste (domyślnie) = `nazwa.<BASE_DOMAIN>`. Walidacja przy starcie API, orchestratora i docker-guarda: pusty albo `-` + `[a-z0-9-]`, bez kropki, bez `-` na końcu, bez `--`, max 16 znaków (inaczej odmowa startu). Ten sam sufiks musi być we **wszystkich** trzech procesach (compose przekazuje go także guardowi). Sufiks wlicza się do limitu etykiety DNS (63 znaki): `422 subdomain_invalid` (`too_long`), gdy `nazwa+sufiks` > 63; zwykły limit nazwy to 40 |
 | `DOCKER_NETWORK` | `glucohost-ns` | (istniejąca) sieć instancji; **musi** równać się `DOCKER_NETWORK` guarda |
 | `DOCKER_HOST_URL` | `http://docker-guard:2375` | (istniejąca) orchestrator rozmawia **wyłącznie** z guardem |
 | `NS_IMAGE` | `nightscout/cgm-remote-monitor:<tag>` | (istniejąca) **przypięty tag**, obraz pobrany ręcznie |
@@ -66,16 +67,21 @@ Wzór pliku: `.env.testmode.example` (ładowany po `.env.staging`). Wszystkie ma
 
 ## 4. Kroki dla QNAP-a (kolejność; **żaden nie jest jeszcze wykonany**)
 
-### 4.1 Cloudflare: DNS i certyfikat (tu pułapka)
-1. Rekord DNS: `*.glucohost` (wildcard) → ten sam adres co `glucohost` (zwykle CNAME/A do QNAP-a lub tunel), **proxied** (pomarańczowa chmurka).
-2. **Uwaga na certyfikat brzegowy Cloudflare:** Universal SSL pokrywa tylko apex i *pierwszy* poziom subdomen (`glucohost.xyz-365.com`), **nie** `*.glucohost.xyz-365.com` (drugi poziom). Dla wildcardu potrzebny jest **Advanced Certificate Manager** (płatny dodatek, cert `*.glucohost.xyz-365.com`) albo własny certyfikat wgrany do Cloudflare. Bez tego przeglądarka dostanie błąd TLS na `<sub>.glucohost.xyz-365.com` (Cloudflare nie wystawi certu). Decyzja do podjęcia przez Krzysztofa: kupić ACM / zrezygnować z proxy (DNS only) / użyć płaskich nazw `<sub>-glucohost.xyz-365.com` (pierwszy poziom, pokryte Universal SSL – wymagałoby zmiany `BASE_DOMAIN` i wzorca nazw).
-3. **Nie włączaj Cloudflare Access na wildcardzie instancji**: klienci Nightscout (xDrip, Loop, AAPS, zegarki) łączą się bez przeglądarki i Access by ich zablokował. Ochrona instancji = `API_SECRET` + ograniczenie źródła do Cloudflare (4.3).
+### 4.1 Cloudflare: DNS i certyfikat
+Adres instancji to `<nazwa>-gh.xyz-365.com`, czyli **pierwszy poziom** pod `xyz-365.com` (nie `*.glucohost.xyz-365.com`, drugi poziom).
+1. DNS: wildcard `*.xyz-365.com` już istnieje (QNAP) i obejmuje `nazwa-gh.xyz-365.com`, więc **osobny rekord `*-gh` nie jest potrzebny** (DNS i tak nie umie wildcardu z prefiksem w środku etykiety: `*` działa tylko jako cała etykieta). Rekord musi być **proxied** i wskazywać na ten sam adres co reszta.
+2. Certyfikat brzegowy Cloudflare: Universal SSL pokrywa apex i *pierwszy* poziom subdomen, więc `nazwa-gh.xyz-365.com` jest objęta (bez Advanced Certificate Managera). Dopiero drugi poziom (`*.glucohost.xyz-365.com`) wymagałby płatnego ACM. **Nie sprawdzone na koncie Cloudflare Krzysztofa** – to wynika z dokumentacji Cloudflare; potwierdź w przeglądarce (`https://test-gh.xyz-365.com` nie daje błędu certyfikatu).
+3. **Nie włączaj Cloudflare Access na hostach instancji**: klienci Nightscout (xDrip, Loop, AAPS, zegarki) łączą się bez przeglądarki i Access by ich zablokował. Ochrona instancji = `API_SECRET` + ograniczenie źródła do Cloudflare (4.3).
 4. Tryb SSL zone: **Full (strict)**.
 
-### 4.2 NPM: wildcard i certyfikat origin
-1. Certyfikat Let's Encrypt **wildcard** `*.glucohost.xyz-365.com` w NPM przez **DNS-01 z Cloudflare** (token API z uprawnieniem Zone:DNS:Edit tylko dla tej strefy; token wpisujesz w NPM, nie w repo).
-2. Nowy Proxy Host: `*.glucohost.xyz-365.com` → `http://glucohost-staging-traefik-1:80` (nazwa kontenera sprawdź: `docker ps`), certyfikat z pkt 1, HTTP/2 wg ustawień istniejącego wpisu, WebSockets **włączone** (Nightscout używa socket.io). Wzoruj się na `npm-glucohost.conf` (zakresy Cloudflare w `set_real_ip_from`, `real_ip_header CF-Connecting-IP`, `X-Forwarded-For $remote_addr`).
-3. Wpis ręczny w `conf.d` (jak istniejący) jest nadpisywany przy zapisie hosta w panelu NPM – zachowaj kopię.
+### 4.2 NPM / nginx: host `*-gh.xyz-365.com` i certyfikat origin
+Co jest potwierdzone, a co nie:
+- **Potwierdzone (dokumentacja nginx, nginx.org „Server names”):** wildcard w `server_name` może mieć `*` tylko na początku lub końcu nazwy i tylko na granicy kropki. `*-gh.xyz-365.com` jest więc **nieprawidłowe**; odpowiednik to wyrażenie regularne `server_name ~^[a-z0-9-]+-gh\.xyz-365\.com$;`. Kolejność dopasowania: nazwa dokładna, najdłuższy wildcard z `*` na początku, wildcard z `*` na końcu, dopiero potem pierwszy pasujący regex.
+- **Niepotwierdzone w praktyce:** czy panel NPM przyjmie taką nazwę w polu „Domain Names”. Z dokumentacji NPM i zgłoszeń (m.in. NginxProxyManager#749) wynika, że obsługiwane są nazwy dokładne i `*.domena`; wzorców w środku etykiety (`*-gh`) i regexów **nie znalazłem w dokumentacji**, a panel może je odrzucić. Zakładamy, że **NPM tego nie przyjmie** – ręcznego wpisu nie testowałem.
+- **Plan (QNAP, ręcznie):** osobny plik w `proxy_host` (kopia istniejącego wpisu) z `server_name ~^[a-z0-9-]+-gh\.xyz-365\.com$;`, `proxy_pass http://glucohost-staging-traefik-1:80` (nazwę kontenera sprawdź: `docker ps`), `proxy_set_header Host $host;`, WebSockets (`Upgrade`/`Connection`, Nightscout używa socket.io), `set_real_ip_from`/`real_ip_header CF-Connecting-IP` jak w `npm-glucohost.conf`. Wpis ręczny w NPM bywa nadpisywany przy zapisie hosta w panelu – zachowaj kopię (patrz też 4.3).
+- **Uwaga o priorytecie nginx (potwierdzone w dokumentacji nginx):** regex jest oceniany jako ostatni. Jeśli w NPM istnieje już host z `server_name *.xyz-365.com` albo z nazwą dokładną pasującą do `nazwa-gh.xyz-365.com`, to on wygra z regexem i ruch nie trafi do Traefika. QNAP powinien sprawdzić w `proxy_host`, czy taki wpis istnieje (sam rekord DNS i certyfikat nie zmieniają routingu nginx). Jeśli istnieje, trzeba rozstrzygnąć to po stronie QNAP-a (np. dokładne nazwy hostów albo przeniesienie wildcardu); **nie weryfikowane**.
+- **Certyfikat origin:** potrzebny certyfikat obejmujący `*.xyz-365.com` (Let's Encrypt wildcard przez **DNS-01 z Cloudflare** w NPM; token API z uprawnieniem Zone:DNS:Edit tylko dla tej strefy, wpisany w NPM, nie w repo). Wildcard `*.xyz-365.com` obejmuje `nazwa-gh.xyz-365.com` (pierwszy poziom). Wpis ręczny w `nginx` musi wskazać ten certyfikat (`ssl_certificate`/`ssl_certificate_key` z katalogu `letsencrypt` NPM).
+- **Nazwy Zosi:** host Zosi pod `xyz-365.com` o dokładnej nazwie ma pierwszeństwo przed regexem. Zosia nie ma wpisu `*-gh`, więc kolizji z nazwą dokładną nie ma; a jeśli ma host `x-gh.xyz-365.com`, dopisz `x` **albo** `x-gh` do `RESERVED_SUBDOMAINS_EXTRA` (API sprawdza obie postacie).
 
 ### 4.3 Dostęp tylko z Cloudflare
 - W NPM dla hosta wildcard: `allow` wyłącznie zakresów Cloudflare (https://www.cloudflare.com/ips/, IPv4 + IPv6) + `deny all`, **albo** Authenticated Origin Pulls (mTLS). Zakresy trzeba okresowo aktualizować.
@@ -110,13 +116,13 @@ mkdir -p traefik/dynamic && sudo chown 1000 traefik/dynamic           # orchestr
 docker compose -f docker-compose.yml -f docker-compose.test-mode.yml --env-file .env.staging --profile real-deps config   # walidacja
 docker compose -f docker-compose.yml -f docker-compose.test-mode.yml --env-file .env.staging --profile real-deps up -d --build
 ```
-Test dymny (jedno konto testowe, plan `trial-14d`): rejestracja → checkout z subdomeną testową → w ciągu ~1–2 min `GET /v1/me` pokazuje `active`, plik `traefik/dynamic/ns-<sub>.yml` istnieje, `https://<sub>.glucohost.xyz-365.com/api/v1/status` → 200, mail „instancja gotowa” w skrzynce.
+Test dymny (jedno konto testowe, plan `trial-14d`): rejestracja → checkout z subdomeną testową → w ciągu ~1–2 min `GET /v1/me` pokazuje `active`, plik `traefik/dynamic/ns-<sub>.yml` istnieje, `https://<sub>-gh.xyz-365.com/api/v1/status` → 200, mail „instancja gotowa” w skrzynce.
 
 ### 4.8 Wycofanie (rollback)
 1. Zatrzymaj tworzenie instancji: `FREE_PLAN_ONLY_TEST_MODE=true` + `MAX_INSTANCES=0` i restart `api`/`orchestrator` (nowe checkouty → `409 capacity_full`), albo `docker compose … stop orchestrator`.
 2. Usunięcie instancji testowych: **wyłącznie** kontenery z etykietą `saas=true`: `docker ps -a --filter label=saas=true` → po sprawdzeniu listy `docker rm -f <ns-...>`. Baza: `ns_<sub>` i użytkownik `u_<sub>` w Mongo stagingu (mongosh jako admin). Pliki: `rm traefik/dynamic/ns-*.yml`.
 3. `docker compose -f docker-compose.yml -f docker-compose.test-mode.yml --env-file .env.staging --profile real-deps down` (wolumeny zostają); sieć `glucohost-ns` usuń, gdy pusta: `docker network rm glucohost-ns`.
-4. Wpis wildcard w NPM i rekord `*.glucohost` w Cloudflare – usuń lub wyłącz. Wróć do trybu fake: `DEV_FAKES=true`, `ALLOW_FAKES_IN_PRODUCTION=true`, bez `.env.testmode`.
+4. Ręczny wpis `server_name ~^[a-z0-9-]+-gh\.xyz-365\.com$` w NPM/nginx – usuń lub wyłącz (rekord DNS `*.xyz-365.com` należy do QNAP-a, nie ruszać). Wróć do trybu fake: `DEV_FAKES=true`, `ALLOW_FAKES_IN_PRODUCTION=true`, bez `.env.testmode`.
 5. Jeśli orchestrator zdążył zrobić cokolwiek przy awarii: scheduler sam uzgadnia pliki routingu (usuwa tylko pliki ze znacznikiem `# managed-by: glucohost-orchestrator`), a nieudany provisioning wykonuje rollback kontenera i bazy.
 
 ## 5. Ochrona kontenerów i Nightscoutów Zosi
@@ -133,7 +139,7 @@ Warstwy ochrony (każda niezależna):
 Pozostałe ryzyka (nie zamknięte kodem):
 - Guard to nadal proxy do **socketu Dockera całego hosta** i bywa uruchamiany jako root; błąd w guardzie = dostęp do Dockera hosta (w tym kontenerów Zosi). Nigdy nie wypróbowany na prawdziwym sockecie. Mitygacja docelowa: osobny demon Dockera / osobny host.
 - Przed pierwszym uruchomieniem: `docker ps -a --format '{{.Names}} {{.Labels}}'` – upewnić się, że **żaden** kontener Zosi nie ma etykiety `saas=true` i żaden nie nazywa się `ns-*`.
-- Cloudflare / NPM: wildcard `*.glucohost.xyz-365.com` nie może przejąć hostów Zosi – jeśli Zosia ma subdomeny pod `glucohost.xyz-365.com`, dodaj je do `RESERVED_SUBDOMAINS_EXTRA` i do osobnych (dokładniejszych) hostów NPM (dokładna nazwa wygrywa z wildcardem).
+- Cloudflare / NPM: regex `~^[a-z0-9-]+-gh\.xyz-365\.com$` łapie tylko hosty z końcówką `-gh`. Jeśli Zosia ma host `<coś>-gh.xyz-365.com`, dodaj `<coś>` (lub `<coś>-gh`) do `RESERVED_SUBDOMAINS_EXTRA` i zostaw jej dokładny wpis (nazwa dokładna wygrywa z regexem).
 
 ## 6. Czego nie da się sprawdzić bez prawdziwego Dockera (i co sprawdzić przy pierwszym uruchomieniu)
 1. Że `docker-guard` poprawnie łączy się z socketem na QNAP-ie i przepuszcza dokładnie to, co wysyła dockerode (nagłówki, wersje API, `HEAD`, strumienie) – testy obejmują tylko politykę.
@@ -144,7 +150,7 @@ Pozostałe ryzyka (nie zamknięte kodem):
 6. Że `ipAllowList` w `00-only-npm.yml` pasuje do adresu NPM (inaczej każda instancja zwraca 403), oraz składnia zgodna z `traefik:v3.1`.
 7. Że Resend: domena `xyz-365.com` zweryfikowana (SPF/DKIM), klucz z uprawnieniem „Sending access”, limity darmowego planu, dostarczalność (SPF/DKIM/DMARC).
 8. Że API w trybie `DEV_FAKES=false` działa z Redisem i BullMQ (wcześniej tylko `InProcessQueue`).
-9. Że wildcard w Cloudflare ma certyfikat brzegowy (pkt 4.1).
+9. Że `nazwa-gh.xyz-365.com` ma certyfikat brzegowy Cloudflare (Universal SSL, pkt 4.1) i że ręczny `server_name` regex w nginx faktycznie dostaje ruch (pkt 4.2: priorytet względem istniejącego `*.xyz-365.com`).
 10. Backup: brak – instancje testowe są efemeryczne.
 
 ## 7. Czego potrzeba
