@@ -57,10 +57,11 @@ export function MockMenu() {
         aria-expanded={open}
         aria-controls="mock-menu-list"
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex min-h-[44px] items-center gap-2 rounded-full border-2 border-primary bg-surface px-4 font-bold text-primary shadow-card"
+        className="glass inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-2 rounded-full border-2 border-primary px-3 text-[0.95rem] font-bold text-primary shadow-card sm:px-4"
       >
         <FlaskConical aria-hidden="true" className="h-4 w-4" />
-        {t('mock_menu')}
+        {/* demo-only control: icon-only on phones so it does not cover the page content */}
+        <span className="max-sm:sr-only">{t('mock_menu')}</span>
       </button>
       {open ? (
         <ul

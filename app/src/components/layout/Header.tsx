@@ -15,7 +15,7 @@ import { buttonVariants } from '../ui/button';
 
 const navLink = ({ isActive }: { isActive: boolean }) =>
   cn(
-    'rounded-lg px-3 py-2.5 font-semibold text-foreground no-underline hover:bg-surface2 hover:text-foreground min-[901px]:text-[0.97rem]',
+    'whitespace-nowrap rounded-lg px-3 py-2.5 font-semibold text-foreground no-underline transition-colors hover:bg-surface2 hover:text-foreground min-[1180px]:px-2 min-[1180px]:text-[0.95rem] min-[1360px]:px-2.5',
     isActive && 'bg-surface2',
   );
 
@@ -60,22 +60,34 @@ export function Header() {
     toast(revoked ? t(isAdmin ? 'a_signout_done' : 'signout_done') : t(isAdmin ? 'a_signout_failed' : 'signout_failed'));
   }
   const cta = full ? t('cta_waitlist') : t('cta_start');
+  const themeButton = (display: string) => (
+    <button
+      type="button"
+      onClick={toggle}
+      aria-pressed={dark}
+      aria-label={dark ? t('theme_light') : t('theme_dark')}
+      className={cn('h-11 w-11 shrink-0 place-items-center rounded-[10px] border border-input-border bg-surface text-foreground hover:bg-surface2', display)}
+    >
+      {dark ? <Sun aria-hidden="true" className="h-5 w-5" /> : <Moon aria-hidden="true" className="h-5 w-5" />}
+    </button>
+  );
   const ctaHref = full ? '/waitlist' : '/order/1';
 
   return (
-    <header className="sticky top-0 z-40 border-b border-border bg-background/95 backdrop-blur">
-      <div className="wrap flex min-h-[68px] items-center gap-2 min-[901px]:gap-3.5">
-        <Link to="/" aria-label={`${config.brand} – ${t('nav_home')}`} className="flex items-center gap-2.5 text-foreground no-underline hover:text-foreground">
+    <header className="sticky top-0 z-40 border-b border-border bg-[color-mix(in_srgb,var(--bg)_82%,transparent)] backdrop-blur-md backdrop-saturate-150">
+      <div className="wrap flex min-h-[68px] items-center gap-2 min-[1180px]:gap-3">
+        <Link to="/" aria-label={`${config.brand} – ${t('nav_home')}`} className="flex shrink-0 items-center gap-2.5 text-foreground no-underline hover:text-foreground">
           <LogoMark />
           <LogoText />
-          <BetaTag />
+          {/* the hero and the footer repeat "Beta"; on the narrowest phones the bar needs the room */}
+          <span className="max-[420px]:hidden"><BetaTag /></span>
         </Link>
 
         <nav
           id={navId}
           aria-label={t('nav_main')}
           className={cn(
-            'min-[901px]:ml-4 min-[901px]:flex min-[901px]:flex-1 min-[901px]:gap-1',
+            'min-[1180px]:ml-2 min-[1180px]:flex min-[1180px]:min-w-0 min-[1180px]:flex-1 min-[1180px]:gap-0.5',
             open
               ? 'absolute inset-x-0 top-full flex flex-col gap-0.5 border-b border-border bg-surface px-4 py-2.5 shadow-card'
               : 'hidden',
@@ -85,16 +97,17 @@ export function Header() {
           <NavLink to="/pricing" className={navLink}>{t('nav_pricing')}</NavLink>
           <NavLink to="/faq" className={navLink}>{t('nav_faq')}</NavLink>
           <NavLink to="/status" className={navLink}>{t('nav_status')}</NavLink>
-          <NavLink to="/dashboard" className={navLink}>{t('nav_dash')}</NavLink>
-          {session?.role === 'admin' ? <NavLink to="/admin" className={navLink}>{t('nav_admin')}</NavLink> : null}
-          <div className="mt-2 min-[901px]:hidden">
+          {/* an admin has no customer account (/dashboard sends them to /admin): one link instead of two keeps the bar on one line */}
+          {isAdmin ? <NavLink to="/admin" className={navLink}>{t('nav_admin')}</NavLink> : <NavLink to="/dashboard" className={navLink}>{t('nav_dash')}</NavLink>}
+          <div className="mt-2 flex gap-2 min-[1180px]:hidden">
+            {themeButton('grid sm:hidden')}
             {authed ? (
-              <button type="button" onClick={() => void doSignOut()} title={t('signout_hint')} className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'w-full')}>
+              <button type="button" onClick={() => void doSignOut()} title={t('signout_hint')} className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'flex-1')}>
                 <LogOut aria-hidden="true" className="h-4 w-4" />
                 {t('signout')}
               </button>
             ) : (
-              <Link to="/login" className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'w-full no-underline')}>
+              <Link to="/login" className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'flex-1 no-underline')}>
                 <LogIn aria-hidden="true" className="h-4 w-4" />
                 {t('signin')}
               </Link>
@@ -110,7 +123,7 @@ export function Header() {
             onChange={(e) => {
               if (isLang(e.target.value)) changeLang(e.target.value);
             }}
-            className="min-h-[44px] max-w-[104px] rounded-[10px] border border-input-border bg-surface px-1.5 text-[0.95rem] text-foreground sm:max-w-none sm:px-2.5"
+            className="min-h-[44px] max-w-[104px] rounded-[10px] border border-input-border bg-surface px-1.5 text-[0.95rem] text-foreground sm:max-w-[118px] sm:px-2.5"
           >
             {config.langs.map((l) => (
               <option key={l.code} value={l.code} disabled={'soon' in l && l.soon === true}>
@@ -119,16 +132,9 @@ export function Header() {
               </option>
             ))}
           </select>
-          <button
-            type="button"
-            onClick={toggle}
-            aria-pressed={dark}
-            aria-label={dark ? t('theme_light') : t('theme_dark')}
-            className="grid h-11 w-11 shrink-0 place-items-center rounded-[10px] border border-input-border bg-surface text-foreground hover:bg-surface2"
-          >
-            {dark ? <Sun aria-hidden="true" className="h-5 w-5" /> : <Moon aria-hidden="true" className="h-5 w-5" />}
-          </button>
-          <div className="hidden min-[901px]:block">
+          {/* below sm the bar has no room for it (logo + language + menu): it moves into the mobile menu */}
+          {themeButton('hidden sm:grid')}
+          <div className="hidden min-[1180px]:block">
             {authed ? (
               <button type="button" onClick={() => void doSignOut()} title={t('signout_hint')} className={buttonVariants({ variant: 'secondary', size: 'sm' })}>
                 {t('signout')}
@@ -149,7 +155,7 @@ export function Header() {
             aria-controls={navId}
             aria-label={t('menu')}
             onClick={() => setOpen((v) => !v)}
-            className="grid h-11 w-11 shrink-0 place-items-center rounded-[10px] border border-input-border bg-surface text-foreground hover:bg-surface2 min-[901px]:hidden"
+            className="grid h-11 w-11 shrink-0 place-items-center rounded-[10px] border border-input-border bg-surface text-foreground hover:bg-surface2 min-[1180px]:hidden"
           >
             {open ? <X aria-hidden="true" className="h-5 w-5" /> : <Menu aria-hidden="true" className="h-5 w-5" />}
           </button>

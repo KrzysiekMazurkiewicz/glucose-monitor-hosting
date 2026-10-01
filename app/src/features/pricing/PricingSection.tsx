@@ -27,7 +27,7 @@ export function Segmented<T extends string>({
   onChange: (v: T) => void;
 }) {
   return (
-    <div role="group" aria-label={label} className="inline-flex gap-1 rounded-xl border border-border bg-surface2 p-1">
+    <div role="group" aria-label={label} className="inline-flex max-w-full flex-wrap gap-1 rounded-xl border border-border bg-surface2 p-1">
       {options.map((o) => (
         <button
           key={o.value}
@@ -36,7 +36,7 @@ export function Segmented<T extends string>({
           disabled={o.disabled}
           onClick={() => onChange(o.value)}
           className={cn(
-            'min-h-[44px] rounded-[9px] px-4 font-semibold text-foreground hover:bg-surface disabled:cursor-not-allowed disabled:opacity-50 aria-pressed:bg-primary aria-pressed:text-primary-foreground',
+            'min-h-[44px] whitespace-nowrap rounded-[9px] px-4 font-semibold text-foreground hover:bg-surface disabled:cursor-not-allowed disabled:opacity-50 aria-pressed:bg-primary aria-pressed:text-primary-foreground',
           )}
         >
           {o.label}

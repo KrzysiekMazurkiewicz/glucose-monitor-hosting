@@ -30,6 +30,12 @@
   --hero-grad: linear-gradient(180deg, #e6f3f1 0%, #faf7f2 100%);
   --chart-band: #cdebd8;
   --chart-line: #0a6b67;
+  --glow-1: rgba(10, 107, 103, 0.16);
+  --glow-2: rgba(166, 61, 27, 0.10);
+  --grid-line: rgba(23, 42, 46, 0.05);
+  --glass: rgba(255, 255, 255, 0.78);
+  --cta-bg: #0a6b67; /* solid fallback under the gradient (and what contrast tools measure): white text ≥ 6:1 */
+  --cta-grad: linear-gradient(135deg, #0a6b67 0%, #07524f 55%, #0b4a5e 100%);
 }
 
 [data-theme='dark'] {
@@ -59,6 +65,12 @@
   --hero-grad: linear-gradient(180deg, #12302f 0%, #0d191c 100%);
   --chart-band: #1c4a34;
   --chart-line: #4fd1c5;
+  --glow-1: rgba(79, 209, 197, 0.14);
+  --glow-2: rgba(255, 158, 122, 0.08);
+  --grid-line: rgba(234, 243, 242, 0.05);
+  --glass: rgba(21, 36, 40, 0.82);
+  --cta-bg: #173a3b;
+  --cta-grad: linear-gradient(135deg, #12302f 0%, #173a3b 55%, #152b47 100%);
 }
 
 @layer base {
@@ -73,13 +85,17 @@
     line-height: 1.55;
     min-width: 320px;
     overflow-x: hidden;
-    overflow-wrap: anywhere;
+    /* break-word (not anywhere): only a word that cannot fit at all is broken. `anywhere` also lowers the min-content width,
+       so shrinking flex items (nav links, logo, badges) were cut mid-word ("Prici|ng", "Gluco|Host"). */
+    overflow-wrap: break-word;
+    font-feature-settings: 'cv11', 'ss01';
   }
   h1, h2, h3, h4 {
     @apply font-bold;
     line-height: 1.2;
-    letter-spacing: -0.01em;
-    overflow-wrap: anywhere;
+    letter-spacing: -0.02em;
+    overflow-wrap: break-word;
+    text-wrap: balance;
     hyphens: auto;
   }
   h1 { font-size: clamp(1.75rem, 4.4vw, 3rem); font-weight: 800; }
@@ -109,4 +125,19 @@
   .wrap { @apply mx-auto w-full max-w-[1160px] px-4 sm:px-5; }
   .card-surface { @apply rounded-lg border border-border bg-surface p-5 shadow-card sm:p-6; }
   .uptime-bar i { @apply block h-[30px] rounded-[3px]; }
+  /* landing: soft colour glows + a faint grid that fades out towards the bottom */
+  .hero-bg {
+    background:
+      radial-gradient(60rem 30rem at 85% -10%, var(--glow-1), transparent 60%),
+      radial-gradient(40rem 24rem at -10% 30%, var(--glow-2), transparent 60%),
+      var(--hero-grad);
+  }
+  .hero-grid {
+    background-image: linear-gradient(var(--grid-line) 1px, transparent 1px), linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+    background-size: 44px 44px;
+    mask-image: linear-gradient(180deg, #000 0%, transparent 85%);
+  }
+  .glass { background: var(--glass); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+  .lift { transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease; }
+  .lift:hover { transform: translateY(-3px); border-color: color-mix(in srgb, var(--primary) 35%, var(--border)); }
 }
