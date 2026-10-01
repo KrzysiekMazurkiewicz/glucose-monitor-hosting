@@ -1,14 +1,15 @@
 # Notatka wdrożeniowa backendu – decyzje wymagane przed produkcją
 
-## 1. CORS / sesja / CSRF – DECYZJA WŁAŚCICIELA (nie zmieniano)
-Stan faktyczny kodu (`src/api/app.ts`, bez zmian):
-- Sesja = `Authorization: Bearer <JWT>` (token w treści odpowiedzi logowania; brak cookie, brak `Set-Cookie`).
-- CORS: `origin` = `CORS_ORIGIN` (lista rozdzielona przecinkami), metody `GET, POST, DELETE, OPTIONS`, nagłówki `content-type, authorization, idempotency-key`, **bez `credentials`**.
-- Brak ochrony CSRF (przy Bearer niepotrzebna; przy cookie – konieczna).
+## 1. Sesja (cookie httpOnly + CSRF) i CORS – DECYZJA PODJĘTA (wdrożona w kodzie)
 
-**Przed wdrożeniem produkcyjnym właściciel musi zdecydować:**
-1. Bearer (token w `sessionStorage` frontu – obecny stan) czy httpOnly cookie. Cookie oznacza: `Set-Cookie` z backendu (`HttpOnly; Secure; SameSite`), `credentials: true` w CORS, ochronę CSRF (token lub `SameSite=Strict` + sprawdzanie `Origin`), zmianę frontu na `credentials: 'include'`.
-2. Do czasu decyzji nie wdrażać produkcyjnie z założeniem, że któryś wariant jest „gotowy”: obecny backend realizuje tylko Bearer.
+- Sesja w cookie **`gh_session`**: `HttpOnly; SameSite=Lax; Path=/; Max-Age` = czas życia tokenu (klient 12 h / admin 2 h); `Secure` wg `COOKIE_SECURE` (domyślnie `true` tylko gdy `NODE_ENV=production`; `COOKIE_SECURE=false` jest dla stagingu po HTTP – **nie używać na publicznym HTTPS**, bo przeglądarka wysyłałaby cookie sesji także po `http://`; nierozpoznana wartość = błąd startu). W trybie cookie (`SESSION_BEARER_ENABLED=false`) token nie jest zwracany w treści odpowiedzi (`session: {tokenType:'cookie', expiresAt}`).
+- CSRF – wzorzec double-submit: `GET /v1/auth/csrf` zwraca `{csrfToken}` i ustawia cookie **`gh_csrf`** (czytelne dla JS, `SameSite=Lax`, `Secure` w produkcji). Każde `POST/PUT/PATCH/DELETE` uwierzytelnione cookie musi mieć nagłówek **`X-CSRF-Token`** równy cookie `gh_csrf` (porównanie stałoczasowe); inaczej 403 `csrf_invalid`. Wyjątki: żądania z `Authorization: Bearer`, webhooki Stripe (podpis) i endpointy publiczne bez sesji.
+- Brak/wygasła/unieważniona sesja w cookie ⇒ 401 `invalid_token`. Wylogowanie (`POST /v1/auth/logout`) czyści oba cookie i podnosi `token_version` (wszystkie urządzenia).
+- **Bearer – okres przejściowy**: `SESSION_BEARER_ENABLED=true` (domyślnie) zostawia działające `Authorization: Bearer` i token w treści odpowiedzi logowania. Po przejściu frontu na cookie ustaw `false` (wtedy nagłówek `Authorization` jest ignorowany).
+- CORS: `origin` = `CORS_ORIGIN`, `credentials: true`, metody `GET, POST, PUT, PATCH, DELETE, OPTIONS`, nagłówki `content-type, authorization, idempotency-key, x-csrf-token`. **`CORS_ORIGIN` musi być konkretnym originem** (np. `https://app.example.com`, bez końcowego `/`, bez ścieżki); `*`, pusty lub ze ścieżką ⇒ proces odmawia startu. Lista z przecinkami dozwolona, każdy element to pełny origin. Domyślna wartość w kodzie (`http://localhost:5173`) jest developerska – na produkcji ją zmień.
+- Front: `fetch(..., { credentials: 'include' })`, przed pierwszą mutacją `GET /v1/auth/csrf`, potem nagłówek `X-CSRF-Token` na każdej mutacji (ponowne pobranie po 403 `csrf_invalid` / po logowaniu).
+- **Ograniczenie `SameSite=Lax`:** cookie jest dołączane tylko, gdy front i API są *same-site* (wspólna domena rejestrowalna, np. `app.example.com` i `api.example.com`, albo proxy `/v1/` pod jednym originem). Front na zupełnie innej domenie niż API nie dostanie cookie – wtedy potrzebna jest zmiana na `SameSite=None; Secure` (nie wdrożona).
+- Front (`app/`) nie był zmieniany w tym zadaniu; dopóki nie przejdzie na cookie, używa Bearera.
 
 **`CORS_ORIGIN` musi być konkretnym originem** (np. `https://app.example.com`, bez końcowego `/`, bez ścieżki) – nie `*` ani pusty. Gdy front i API są pod jednym originem (proxy `/v1/`), CORS nie jest potrzebny. Domyślna wartość w kodzie (`http://localhost:5173`) jest wyłącznie developerska: na produkcji ją zmień. Lista z przecinkami dozwolona, ale każdy element to pełny origin.
 

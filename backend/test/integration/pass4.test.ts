@@ -172,7 +172,7 @@ describe('7) logout for admin + 2FA semantics', () => {
   });
   it('openapi: logout has no 403, mentions admin + token_version; mark-refunded describes 2FA at login (no step-up)', async () => {
     const lo = spec.paths['/v1/auth/logout'].post;
-    expect(lo.responses['403']).toBeUndefined();
+    expect(lo.responses['403']).toBeDefined(); // csrf_invalid przy cookie
     expect(lo.description).toMatch(/admin/i);
     expect(lo.description).toContain('token_version');
     const d = spec.paths['/v1/admin/payments/{id}/mark-refunded'].post.description as string;
@@ -305,16 +305,17 @@ describe('5) CONTRACT-DIFF.md is current', () => {
     const ops = paths.reduce((n, p) => n + Object.keys(spec.paths[p]).filter((m) => ['get', 'post', 'put', 'delete', 'patch'].includes(m)).length, 0);
     expect(doc).toContain(`${paths.length} ścieżek, ${ops} operacji`);
     expect(doc).not.toMatch(/nie istnieje/);
-    for (const k of ['capabilities', 'currencies', 'currency_not_supported_for_method', 'role', 'unrefundedPayments', 'mark-refunded', 'token_used', 'token_expired', 'invalid_token', 'instanceSettings', 'CHECKOUT_SUCCESS_URL_TEMPLATE', 'POST /v1/auth/logout', 'dev:api:fake', 'decyzję właściciela', 'Bearer', 'CORS_ORIGIN']) expect(doc).toContain(k);
+    for (const k of ['capabilities', 'currencies', 'currency_not_supported_for_method', 'role', 'unrefundedPayments', 'mark-refunded', 'token_used', 'token_expired', 'invalid_token', 'instanceSettings', 'CHECKOUT_SUCCESS_URL_TEMPLATE', 'POST /v1/auth/logout', 'dev:api:fake', 'gh_session', 'csrf_invalid', 'Bearer', 'CORS_ORIGIN']) expect(doc).toContain(k);
     expect(doc).toMatch(/paidWhileAdminSuspended[^|]*\*\*boolean\*\*/);
   });
-  it('docs/DEPLOY.md: CORS/cookie decision pending + CORS_ORIGIN must be a concrete origin; CORS config in code is unchanged', () => {
+  it('docs/DEPLOY.md: cookie/CSRF decision is recorded, CORS_ORIGIN must be a concrete origin (credentials:true)', () => {
     const d = readFileSync(new URL('../../docs/DEPLOY.md', import.meta.url), 'utf8');
-    expect(d).toContain('DECYZJA WŁAŚCICIELA');
+    expect(d).toContain('gh_session');
+    expect(d).toContain('X-CSRF-Token');
     expect(d).toMatch(/CORS_ORIGIN.*konkretnym originem/);
     const app = readFileSync(new URL('../../src/api/app.ts', import.meta.url), 'utf8');
-    expect(app).toContain("allowedHeaders: ['content-type', 'authorization', 'idempotency-key']");
-    expect(app).not.toMatch(/credentials/);
+    expect(app).toContain('credentials: true');
+    expect(app).toContain("'x-csrf-token'");
   });
   it('paidWhileAdminSuspended is described as boolean and unrefundedPayments as array consistently in openapi, WEBHOOKS.md and CONTRACT-DIFF.md', () => {
     const sub = spec.paths['/v1/admin/accounts'].get.responses['200'].content['application/json'].schema;

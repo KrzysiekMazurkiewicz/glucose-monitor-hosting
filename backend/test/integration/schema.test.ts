@@ -75,6 +75,6 @@ describe('OpenAPI matches the real routes', () => {
     const co = spec.paths['/v1/checkout'].post;
     expect(JSON.stringify(co.parameters)).toContain('IdempotencyKey');
     for (const [, item] of Object.entries<any>(spec.paths)) for (const [, op] of Object.entries<any>(item)) for (const [code, resp] of Object.entries<any>(op.responses ?? {}))
-      if (!code.startsWith('2') && !code.startsWith('3') && !resp.$ref?.includes('Problem')) expect(Object.keys(resp.content ?? {})).toContain('application/problem+json');
+      if (!code.startsWith('2') && !code.startsWith('3') && !/#\/components\/responses\/(Problem|RateLimited|InternalError)$/.test(resp.$ref ?? '')) expect(Object.keys(resp.content ?? {})).toContain('application/problem+json');
   });
 });

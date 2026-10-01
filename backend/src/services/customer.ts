@@ -333,7 +333,8 @@ export async function requestAccountDeletion(ctx: Ctx, accountId: string) {
       return { deleted: true as const, deleteAfter: null };
     }
     const r = await applyEvent(ctx, tx, after, s, 'GDPR_DELETE_REQUESTED', { actor: { type: 'customer', id: accountId }, reason: 'gdpr_request' });
-    if (!r.applied && !r.noop) throw new ProblemError(409, 'deletion_not_allowed', `Cannot schedule deletion from state ${s.status}`);
+    // Niezmiennik: GDPR_DELETE_REQUESTED jest dozwolone z każdego stanu poza `deleted` (a tych tu nie ma) – patrz test qa-v3. Dlatego brak kodu 409 w API/openapi.
+    if (!r.applied && !r.noop) throw new Error(`invariant violated: GDPR_DELETE_REQUESTED rejected in state ${s.status}`);
     const cur = r.applied ? r.sub : s;
     await tx.query('UPDATE accounts SET token_version=token_version+1 WHERE id=$1', [accountId]); // wyloguj wszystkie sesje
     return { deleted: false as const, deleteAfter: cur.delete_after };
