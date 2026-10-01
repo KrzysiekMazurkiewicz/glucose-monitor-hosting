@@ -1,10 +1,8 @@
-import { ArrowDownRight, ArrowRight, ArrowUpRight, Bell, Check, Clock, CreditCard, Database, Download, Heart, KeyRound, LineChart, Lock, Minus, Server, ShieldCheck, Smartphone, Users } from 'lucide-react';
+import { ArrowRight, Bell, Clock, Database, FileText, Moon, Users } from 'lucide-react';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
-import { Badge } from '@/components/ui/badge';
 import { buttonVariants } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
 import { PageHeading } from '@/components/PageHeading';
 import { config, instanceHost } from '@/config';
 import { PricingSection } from '@/features/pricing/PricingSection';
@@ -12,292 +10,349 @@ import { useWizard } from '@/features/wizard/WizardContext';
 import { tl } from '@/lib/i18nHelpers';
 import { loadWizard, prefetchWhenIdle } from '@/lib/prefetch';
 import { cn } from '@/lib/utils';
-import { GlucoseChart, chartLast, chartTimeInRange, chartTrend } from './GlucoseChart';
-import { SeatsMeter } from './SeatsMeter';
 import { useCapacity } from './useCapacity';
 
-function Chip({ icon, children }: { icon?: React.ReactNode; children: React.ReactNode }) {
+/** CGM systems and uploaders a Nightscout instance takes data from (the "Works with" strip) */
+const SOURCES = ['FreeStyle Libre 2 / 3', 'Dexcom G6 / G7 / ONE+', 'AAPS', 'Loop', 'xDrip+', 'Nightscout'];
+
+const h2 = 'm-0 text-[clamp(2rem,4vw,3rem)] font-extrabold leading-[1.04] tracking-[-0.04em]';
+const section = 'wrap py-14 sm:py-[88px]';
+
+/** one person tile of the illustration (value colour: in range = ok, above = warn) */
+function PersonTile({ name, value, arrow, high = false, active = false, big = false }: { name: string; value: number; arrow: string; high?: boolean; active?: boolean; big?: boolean }) {
   return (
-    <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1.5 text-[0.9rem] font-medium">
-      {icon}
-      {children}
-    </span>
+    <div
+      className={cn(
+        'flex min-w-0 flex-1 items-center justify-between gap-2 rounded-xl bg-surface',
+        big ? 'basis-[150px] border border-border px-3.5 py-3' : 'px-2.5 py-2',
+        !big && (active ? 'border-2 border-foreground' : 'border border-border'),
+      )}
+    >
+      <span className={cn('truncate font-bold', big ? 'text-base' : 'text-[0.75rem]')}>{name}</span>
+      <span className={cn('shrink-0 font-extrabold', big ? 'text-[1.4rem]' : 'text-base', high ? 'text-warn' : 'text-ok')}>
+        {value} {arrow}
+      </span>
+    </div>
   );
 }
 
-function FaqItem({ q, a }: { q: string; a: string }) {
-  return (
-    <details className="group rounded-[10px] border border-border bg-surface">
-      <summary className="flex min-h-[56px] cursor-pointer list-none items-center justify-between gap-3 px-5 py-3 font-bold [&::-webkit-details-marker]:hidden">
-        <span>{q}</span>
-        <span aria-hidden="true" className="text-2xl leading-none text-primary group-open:hidden">+</span>
-        <span aria-hidden="true" className="hidden text-2xl leading-none text-primary group-open:inline">–</span>
-      </summary>
-      <p className="mx-5 mb-[18px] mt-0 text-muted">{a}</p>
-    </details>
-  );
-}
-
-function DemoCard() {
+/** Hero illustration (example data, not a real reading): Nightscout in a browser, the clock view on a phone, an alarm. */
+function HeroVisual() {
   const { t } = useTranslation();
-  const trend = chartTrend();
-  const TrendIcon = trend === 'up' ? ArrowUpRight : trend === 'down' ? ArrowDownRight : ArrowRight;
-  const stats = [
-    { k: t('demo_tir'), v: `${chartTimeInRange()}%` },
-    { k: t('demo_trend'), v: t(`demo_trend_${trend}`), icon: <TrendIcon aria-hidden="true" className="mr-0.5 inline h-4 w-4 align-[-2px]" /> },
-    { k: t('demo_updated'), v: t('demo_updated_v') },
-  ];
+  const names = [t('l2_vis_p1'), t('l2_vis_p2'), t('l2_vis_p3')];
   return (
-    <div className="relative min-w-0 sm:pb-10 lg:pl-4">
-      <div aria-hidden="true" className="pointer-events-none absolute -inset-6 -z-10 rounded-[32px] bg-[radial-gradient(closest-side,var(--glow-1),transparent)]" />
-      <Card className="glass rounded-[22px] p-5 shadow-[0_30px_60px_-30px_rgba(10,60,60,0.35)] sm:p-6 sm:pb-12" aria-label={t('demo_card')} role="group">
-        <div className="mb-2 flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <div className="text-[0.9rem] text-muted">{t('demo_card')}</div>
-            <div className="flex items-baseline gap-2">
-              <span className="text-[3.25rem] font-extrabold leading-none tracking-[-0.04em]">{chartLast()}</span>
-              <small className="text-base font-semibold text-muted">mg/dL</small>
-              <TrendIcon aria-hidden="true" className="h-6 w-6 self-center text-primary" />
+    <div role="img" aria-label={t('l2_vis_label')} className="relative min-w-0 pb-[70px] lg:flex-[1_1_560px]">
+      <div className="overflow-hidden rounded-[18px] border border-border bg-surface shadow-[0_40px_80px_-40px_rgba(20,32,30,0.45)] sm:mr-[110px]">
+        <div className="flex items-center gap-2 border-b border-border bg-surface2 px-3.5 py-2.5" aria-hidden="true">
+          <span className="h-2.5 w-2.5 rounded-full bg-border" />
+          <span className="h-2.5 w-2.5 rounded-full bg-border" />
+          <span className="h-2.5 w-2.5 rounded-full bg-border" />
+          <span className="ml-2.5 flex h-6 min-w-0 flex-1 items-center truncate rounded-md border border-border bg-surface px-2.5 font-mono text-[0.7rem] text-muted">{instanceHost('zosia')}</span>
+        </div>
+        <div className="flex flex-col gap-3.5 px-5 pb-5 pt-[18px]" aria-hidden="true">
+          <div className="flex gap-2">
+            <PersonTile name={names[0]!} value={142} arrow="↗" active />
+            <PersonTile name={names[1]!} value={196} arrow="→" high />
+            <PersonTile name={names[2]!} value={118} arrow="→" />
+          </div>
+          <div className="flex items-end justify-between gap-3">
+            <div className="flex items-end gap-2.5">
+              <span className="text-[3.25rem] font-extrabold leading-[0.85] tracking-[-0.06em] text-ok">142</span>
+              <div className="flex flex-col gap-1">
+                <span className="self-start rounded-full bg-ok-bg px-2 py-0.5 text-[0.65rem] font-bold text-ok">{t('l2_vis_inrange')}</span>
+                <span className="text-[0.8rem] font-bold">↗ +3 mg/dL / 5 min</span>
+              </div>
+            </div>
+            <div className="hidden gap-0.5 rounded-lg bg-surface2 p-0.5 text-[0.7rem] font-semibold min-[420px]:flex">
+              <span className="px-2 py-1 text-muted">3 h</span>
+              <span className="rounded-md bg-surface px-2 py-1">6 h</span>
+              <span className="px-2 py-1 text-muted">24 h</span>
             </div>
           </div>
-          <Badge tone="ok" className="shrink-0">{t('inst_online')}</Badge>
-        </div>
-        <GlucoseChart alt={t('chart_alt')} />
-        <dl className="mt-3 grid grid-cols-3 gap-2 border-t border-border pt-3">
-          {stats.map((s) => (
-            <div key={s.k} className="min-w-0">
-              <dt className="text-[0.78rem] font-semibold uppercase tracking-[0.06em] text-muted">{s.k}</dt>
-              <dd className="m-0 font-bold leading-snug">{s.icon}{s.v}</dd>
+          <svg viewBox="0 0 600 200" preserveAspectRatio="none" className="block h-[150px] w-full overflow-visible">
+            <defs>
+              <linearGradient id="l2-area" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stopColor="var(--chart-line)" stopOpacity=".22" />
+                <stop offset="1" stopColor="var(--chart-line)" stopOpacity="0" />
+              </linearGradient>
+            </defs>
+            <line x1="0" y1="15" x2="600" y2="15" stroke="var(--border)" strokeDasharray="3 6" vectorEffect="non-scaling-stroke" />
+            <rect x="0" y="92" width="600" height="85" rx="8" fill="var(--chart-band)" opacity=".7" />
+            <path d="M0,128 C40,118 80,104 120,100 C160,96 190,104 220,116 C250,128 280,150 320,160 C360,170 390,164 420,150 C450,136 470,124 500,120 L500,200 L0,200 Z" fill="url(#l2-area)" />
+            <path d="M0,128 C40,118 80,104 120,100 C160,96 190,104 220,116 C250,128 280,150 320,160 C360,170 390,164 420,150 C450,136 470,124 500,120" fill="none" stroke="var(--chart-line)" strokeWidth="3" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+            <circle cx="500" cy="120" r="7" fill="var(--chart-line)" stroke="var(--surface)" strokeWidth="3" />
+          </svg>
+          <div className="flex flex-col gap-1.5">
+            <div className="flex h-2 gap-0.5 overflow-hidden rounded-[5px]">
+              <div className="w-[3%] bg-bad" />
+              <div className="w-[78%] bg-ok" />
+              <div className="w-[15%] bg-warn" />
+              <div className="w-[4%] bg-accent" />
             </div>
-          ))}
-        </dl>
-        <div className="mt-3 text-[0.8rem] text-muted">
-          {t('demo_note')} · <span className="font-mono">{instanceHost('anna')}</span>
+            <div className="flex justify-between gap-2 text-[0.7rem] text-muted">
+              <span>{t('l2_vis_tir', { n: 78 })}</span>
+              <span>GMI <b className="text-foreground">6,8%</b></span>
+            </div>
+          </div>
         </div>
-      </Card>
-      <div className="glass mx-auto mt-4 flex max-w-[320px] items-center gap-3 rounded-2xl border border-border p-3 shadow-card sm:absolute sm:bottom-0 sm:left-2 sm:mt-0 lg:-left-4">
-        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground">
-          <Bell aria-hidden="true" className="h-5 w-5" />
-        </span>
-        <span className="min-w-0 text-[0.9rem] leading-snug">
-          <span className="block text-[0.78rem] text-muted">{t('demo_push_h')}</span>
-          <b>{t('demo_push_p', { v: chartLast() })}</b>
-        </span>
+      </div>
+
+      {/* phone: the Nightscout clock view (black screen, big number) */}
+      <div aria-hidden="true" className="absolute bottom-0 right-0 hidden h-[410px] w-[200px] flex-col overflow-hidden rounded-[34px] border-8 border-[#0B0F0E] bg-black shadow-[0_30px_60px_-24px_rgba(20,32,30,0.6)] sm:flex">
+        <div className="flex justify-between px-4 pt-2.5 text-[0.65rem] font-bold text-[#D93A2F]">
+          <span>3:12</span>
+          <span className="h-3.5 w-11 rounded-lg bg-[#0B0F0E]" />
+          <span>64%</span>
+        </div>
+        <div className="flex flex-col gap-0.5 px-4 pt-6">
+          <span className="text-[0.7rem] font-semibold text-[#E0675E]">{names[0]} · {t('l2_vis_ago')}</span>
+          <div className="flex items-end gap-1">
+            <span className="text-[4.25rem] font-extrabold leading-[0.9] tracking-[-0.06em] text-[#FF453A]">74</span>
+            <span className="pb-1.5 text-[1.4rem] font-bold text-[#FF453A]">→</span>
+          </div>
+          <span className="text-[0.75rem] font-bold text-[#E0675E]">−1 mg/dL / 5 min</span>
+        </div>
+        <div className="px-2.5 pt-4">
+          <svg viewBox="0 0 600 200" preserveAspectRatio="none" className="block h-[70px] w-full">
+            <rect x="0" y="92" width="600" height="85" rx="10" fill="rgba(255,69,58,.10)" />
+            <path d="M0,110 C100,120 200,150 300,165 C400,175 500,172 600,170" fill="none" stroke="#C7372D" strokeWidth="3" vectorEffect="non-scaling-stroke" />
+          </svg>
+        </div>
+        <div className="flex-1" />
+        <span className="pb-4 text-center text-[0.65rem] font-bold uppercase tracking-[0.06em] text-[#E0675E]">{t('l2_vis_clock')}</span>
+      </div>
+
+      {/* alarm notification */}
+      <div aria-hidden="true" className="absolute bottom-4 left-0 flex w-[240px] flex-col gap-1.5 rounded-2xl border border-border bg-surface p-3.5 shadow-[0_20px_40px_-20px_rgba(20,32,30,0.4)] lg:-left-4">
+        <span className="inline-flex items-center gap-1.5 text-[0.7rem] font-bold text-info"><Bell className="h-3.5 w-3.5" />{t('l2_vis_alarm_h')}</span>
+        <span className="text-[0.95rem] font-extrabold">{t('l2_vis_alarm_p', { name: names[0] })}</span>
+        <span className="text-[0.75rem] text-muted">{t('l2_vis_alarm_n')}</span>
       </div>
     </div>
   );
 }
 
-function CompareSection() {
-  const { t } = useTranslation();
-  const rows = [1, 2, 3, 4, 5, 6] as const;
+function FaqItem({ q, a }: { q: string; a: string }) {
   return (
-    <section className="py-12 sm:py-[72px]" aria-labelledby="cmp-h">
-      <div className="wrap">
-        <div className="mx-auto mb-10 max-w-[40em] text-center">
-          <h2 id="cmp-h">{t('cmp_h')}</h2>
-          <p className="text-[1.05rem] text-muted">{t('cmp_p')}</p>
-        </div>
-        <div className="mx-auto grid max-w-[980px] gap-5 md:grid-cols-2">
-          <Card className="relative border-2 border-primary shadow-[0_24px_48px_-28px_var(--primary)]">
-            <span className="absolute -top-3 left-6 rounded-full bg-primary px-3 py-0.5 text-[0.8rem] font-bold text-primary-foreground">{t('cmp_us_tag')}</span>
-            <h3 className="mb-4 mt-1 flex items-center gap-2.5"><LogoDot />{config.brand}</h3>
-            <ul className="m-0 grid list-none gap-3.5 p-0">
-              {rows.map((r) => (
-                <li key={r} className="flex gap-3">
-                  <span aria-hidden="true" className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full bg-ok-bg text-ok"><Check className="h-4 w-4" strokeWidth={3} /></span>
-                  <span className="min-w-0">
-                    <span className="block text-[0.85rem] font-semibold text-muted">{tl(t, `cmp_r${r}`)}</span>
-                    <span className="font-semibold">{tl(t, `cmp_r${r}_us`)}</span>
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </Card>
-          <Card className="shadow-none">
-            <h3 className="mb-4 mt-1 flex items-center gap-2.5"><Server aria-hidden="true" className="h-5 w-5 text-muted" />{t('cmp_diy')}</h3>
-            <ul className="m-0 grid list-none gap-3.5 p-0">
-              {rows.map((r) => (
-                <li key={r} className="flex gap-3">
-                  <span aria-hidden="true" className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full bg-surface2 text-muted"><Minus className="h-4 w-4" strokeWidth={3} /></span>
-                  <span className="min-w-0">
-                    <span className="block text-[0.85rem] font-semibold text-muted">{tl(t, `cmp_r${r}`)}</span>
-                    <span>{tl(t, `cmp_r${r}_diy`)}</span>
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </Card>
-        </div>
-        <p className="mx-auto mt-6 max-w-[40em] text-center text-muted">
-          <Download aria-hidden="true" className="mr-1.5 inline h-4 w-4 align-[-2px]" />
-          {t('cmp_note')}
-        </p>
-      </div>
-    </section>
+    <details className="group border-b border-border">
+      <summary className="flex min-h-[56px] cursor-pointer list-none items-center justify-between gap-4 py-5 text-[1.05rem] font-semibold [&::-webkit-details-marker]:hidden">
+        <span>{q}</span>
+        <span aria-hidden="true" className="shrink-0 text-2xl leading-none text-primary group-open:hidden">+</span>
+        <span aria-hidden="true" className="hidden shrink-0 text-2xl leading-none text-primary group-open:inline">−</span>
+      </summary>
+      <p className="mb-[22px] mt-0 max-w-[680px] text-[0.95rem] leading-relaxed text-muted">{a}</p>
+    </details>
   );
-}
-
-function LogoDot() {
-  return <span aria-hidden="true" className="h-3 w-3 rounded-full bg-primary shadow-[0_0_0_4px_var(--primary-soft)]" />;
 }
 
 export function Landing() {
   const { t } = useTranslation();
   const { update } = useWizard();
-  const { full } = useCapacity();
+  const { full, data: capacity, free } = useCapacity();
   const ctaTo = full ? '/waitlist' : '/order/1';
   useEffect(() => prefetchWhenIdle(loadWizard), []);
-  const cta = full ? t('cta_waitlist') : t('cta_start');
-  const steps = [
-    { n: 1, icon: LineChart, k: 'how1' },
-    { n: 2, icon: KeyRound, k: 'how2' },
-    { n: 3, icon: Smartphone, k: 'how3' },
+  const names = [t('l2_vis_p1'), t('l2_vis_p2'), t('l2_vis_p3')];
+  const ctaPrimary = (extra?: string) => (
+    <Link
+      to={ctaTo}
+      onClick={() => update({ plan: 'trial' })}
+      className={cn(buttonVariants({ size: 'lg' }), 'group h-[54px] rounded-[14px] px-6 text-base no-underline shadow-[0_10px_26px_-10px_var(--primary)]', extra)}
+    >
+      {full ? t('cta_waitlist') : t('l2_cta_trial')}
+      <ArrowRight aria-hidden="true" className="h-5 w-5 transition-transform group-hover:translate-x-0.5" />
+    </Link>
+  );
+  const personas = [
+    { k: 'who1', tone: 'text-primary' },
+    { k: 'who2', tone: 'text-info' },
+    { k: 'who3', tone: 'text-accent' },
   ] as const;
   const feats = [
-    { icon: Server, k: 'ft1' },
-    { icon: Bell, k: 'ft2' },
-    { icon: Database, k: 'ft3' },
-    { icon: Users, k: 'ft4' },
-    { icon: Lock, k: 'ft5' },
-    { icon: Download, k: 'ft6' },
+    { k: 'ft_alarm', icon: Bell },
+    { k: 'ft_reports', icon: FileText },
+    { k: 'ft_backup', icon: Database },
   ] as const;
+  const soon = [1, 2, 3, 4] as const;
+  const trust = [1, 2, 3] as const;
 
   return (
     <>
-      <section className="hero-bg relative isolate overflow-hidden py-12 sm:py-20" aria-labelledby="hero-h">
-        <div aria-hidden="true" className="hero-grid pointer-events-none absolute inset-0 -z-10" />
-        <div className="wrap grid items-center gap-12 lg:grid-cols-[1.05fr_0.95fr] lg:gap-16">
-          <div className="min-w-0">
-            <span className="mb-5 inline-flex items-center gap-2 rounded-full bg-primary-soft px-3.5 py-1.5 text-[0.9rem] font-bold text-primary shadow-[0_1px_0_var(--surface)_inset]">
-              <Heart aria-hidden="true" className="h-4 w-4" />
-              {t('eyebrow')} · {t('beta')}
-            </span>
-            <PageHeading title={t('hero_h')} className="!mb-5 text-[clamp(2.1rem,5.4vw,3.6rem)] !leading-[1.06] !tracking-[-0.03em]" />
-            <p className="max-w-[34em] text-[1.15rem] text-muted sm:text-[1.25rem]">{t('hero_p')}</p>
-            <div className="mt-8 flex flex-wrap items-center gap-3">
-              <Link
-                to={ctaTo}
-                onClick={() => update({ plan: 'trial' })}
-                className={cn(buttonVariants({ size: 'lg' }), 'group no-underline shadow-[0_10px_30px_-10px_var(--primary)]')}
-              >
-                {cta}
-                <ArrowRight aria-hidden="true" className="h-5 w-5 transition-transform group-hover:translate-x-0.5" />
-              </Link>
-              <Link to="/how" className={cn(buttonVariants({ variant: 'secondary', size: 'lg' }), 'no-underline')}>
-                {t('cta_how')}
-              </Link>
-            </div>
-            <SeatsMeter />
-            <div className="mt-6 flex flex-wrap gap-2.5">
-              <Chip icon={<ShieldCheck aria-hidden="true" className="h-4 w-4 text-primary" />}>{t('trust_eu')}</Chip>
-              <Chip icon={<Lock aria-hidden="true" className="h-4 w-4 text-primary" />}>{t('trust_ssl')}</Chip>
-              <Chip icon={<CreditCard aria-hidden="true" className="h-4 w-4 text-primary" />}>{t('trust_nocard')}</Chip>
-              <Chip icon={<Users aria-hidden="true" className="h-4 w-4 text-primary" />}>{t('trust_oss')}</Chip>
-            </div>
+      {/* ---------------- hero ---------------- */}
+      <section aria-labelledby="hero-h" className="wrap flex flex-col gap-12 pb-14 pt-12 sm:pt-16 lg:flex-row lg:items-center">
+        <div className="flex min-w-0 flex-col gap-[26px] lg:flex-[1_1_440px]">
+          <span className="self-start rounded-full bg-primary-soft px-3 py-1.5 text-[0.8rem] font-semibold text-primary">{t('l2_eyebrow')}</span>
+          <PageHeading
+            title={t('l2_hero_a')}
+            className="!m-0 text-[clamp(2.3rem,4.2vw,3.5rem)] font-extrabold !leading-[0.98] tracking-[-0.05em] [text-wrap:balance]"
+          >
+            {' '}<span className="text-primary">{t('l2_hero_b')}</span>
+          </PageHeading>
+          <p className="m-0 max-w-[580px] text-[1.15rem] leading-[1.55] text-muted [text-wrap:pretty] sm:text-[1.2rem]">{t('l2_hero_p')}</p>
+          <div className="flex flex-wrap items-center gap-3">
+            {ctaPrimary()}
+            <Link to="/how" className={cn(buttonVariants({ variant: 'secondary', size: 'lg' }), 'h-[54px] rounded-[14px] px-[22px] text-base no-underline')}>
+              {t('cta_how')}
+            </Link>
           </div>
-          <DemoCard />
+          <ul className="m-0 flex list-none flex-wrap gap-x-[18px] gap-y-1 p-0 text-[0.8rem] text-muted">
+            <li>{t('trust_nocard')}</li>
+            <li aria-hidden="true">·</li>
+            <li>{t('l2_meta_setup')}</li>
+            <li aria-hidden="true">·</li>
+            <li>{t('trust_eu')}</li>
+          </ul>
         </div>
+        <HeroVisual />
       </section>
 
-      <section className="py-12 sm:py-[72px]" aria-labelledby="how-h">
-        <div className="wrap">
-          <div className="mx-auto mb-10 max-w-[40em] text-center">
-            <h2 id="how-h" tabIndex={-1}>{t('how_h')}</h2>
-            <p className="text-[1.05rem] text-muted">{t('how_p')}</p>
-          </div>
-          <ol className="grid list-none gap-5 p-0 md:grid-cols-3">
-            {steps.map((s) => (
-              <li key={s.n}>
-                <Card className="lift relative h-full">
-                  <div className="mb-4 flex items-center justify-between gap-3">
-                    <span className="inline-flex items-center gap-2.5 text-[0.85rem] font-bold uppercase tracking-[0.08em] text-primary">
-                      <span aria-hidden="true" className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-primary text-[1rem] font-extrabold tracking-normal text-primary-foreground">{s.n}</span>
-                      {t('how_step', { n: s.n })}
-                    </span>
-                    <s.icon aria-hidden="true" className="h-6 w-6 text-muted" />
-                  </div>
-                  <h3>{tl(t, `${s.k}_h`)}</h3>
-                  <p className="text-muted">{tl(t, `${s.k}_p`)}</p>
-                  <span className="inline-flex items-center gap-1.5 text-[0.9rem] font-semibold text-muted">
-                    <Clock aria-hidden="true" className="h-4 w-4" />
-                    {tl(t, `${s.k}_t`)}
-                  </span>
-                </Card>
+      {/* ---------------- works with ---------------- */}
+      <section aria-label={t('l2_works')} className="border-y border-border bg-surface">
+        <div className="wrap flex flex-wrap items-center justify-center gap-x-5 gap-y-2 py-[22px]">
+          <span className="text-[0.8rem] font-semibold text-muted">{t('l2_works')}</span>
+          <ul className="m-0 flex list-none flex-wrap items-center justify-center gap-x-5 gap-y-2 p-0">
+            {SOURCES.map((s, i) => (
+              <li key={s} className="flex items-center gap-5 text-[0.95rem] font-bold text-muted">
+                {i > 0 ? <span aria-hidden="true" className="font-normal text-border">/</span> : null}
+                {s}
               </li>
             ))}
-          </ol>
+          </ul>
         </div>
       </section>
 
-      <section className="bg-surface2 py-12 sm:py-[72px]" aria-labelledby="feat-h">
-        <div className="wrap">
-          <div className="mx-auto mb-10 max-w-[40em] text-center"><h2 id="feat-h">{t('feat_h')}</h2></div>
-          <ul className="grid list-none gap-5 p-0 sm:grid-cols-2 lg:grid-cols-3">
+      {/* ---------------- for whom ---------------- */}
+      <section aria-labelledby="who-h" className={cn(section, 'flex flex-col gap-10')}>
+        <h2 id="who-h" className={cn(h2, 'max-w-[700px]')}>{t('l2_who_h')}</h2>
+        <ul className="m-0 grid list-none gap-4 p-0 md:grid-cols-3">
+          {personas.map((p) => (
+            <li key={p.k} className="flex flex-col gap-3.5 rounded-[22px] border border-border bg-surface p-7">
+              <span className={cn('text-[0.75rem] font-bold uppercase tracking-[0.08em]', p.tone)}>{tl(t, `l2_${p.k}_tag`)}</span>
+              <h3 className="m-0 text-[1.35rem] font-extrabold tracking-[-0.02em]">{tl(t, `l2_${p.k}_h`)}</h3>
+              <p className="m-0 text-[0.95rem] leading-[1.55] text-muted">{tl(t, `l2_${p.k}_p`)}</p>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      {/* ---------------- what you get ---------------- */}
+      <section aria-labelledby="feat-h" className="border-y border-border bg-surface">
+        <div className={cn(section, 'flex flex-col gap-10')}>
+          <h2 id="feat-h" className={h2}>{t('l2_ft_h')}</h2>
+          <ul className="m-0 grid list-none gap-3.5 p-0 sm:grid-cols-2">
+            <li className="flex min-w-0 flex-col gap-3 rounded-[22px] bg-surface2 p-7 sm:col-span-2">
+              <h3 className="m-0 inline-flex items-center gap-2 text-[1.25rem] font-extrabold tracking-[-0.02em]"><Users aria-hidden="true" className="h-5 w-5 text-primary" />{t('l2_ft_family_h')}</h3>
+              <p className="m-0 max-w-[520px] text-[0.95rem] leading-[1.55] text-muted">{t('l2_ft_family_p')}</p>
+              <div aria-hidden="true" className="flex flex-wrap gap-2.5 pt-1.5">
+                <PersonTile big name={names[0]!} value={142} arrow="↗" />
+                <PersonTile big name={names[1]!} value={196} arrow="→" high />
+                <PersonTile big name={names[2]!} value={118} arrow="→" />
+              </div>
+            </li>
+            <li className="flex flex-col gap-2.5 rounded-[22px] bg-black p-7 text-[#FF453A]">
+              <h3 className="m-0 inline-flex items-center gap-2 text-[1.25rem] font-extrabold tracking-[-0.02em] text-[#FF6B61]"><Moon aria-hidden="true" className="h-5 w-5" />{t('l2_ft_clock_h')}</h3>
+              <span aria-hidden="true" className="text-[4rem] font-extrabold leading-none tracking-[-0.05em]">74 →</span>
+              <p className="m-0 text-[0.9rem] leading-normal text-[#F08A82]">{t('l2_ft_clock_p')}</p>
+            </li>
             {feats.map((f) => (
-              <li key={f.k}>
-                <Card className="lift h-full shadow-none hover:shadow-card">
-                  <div className="mb-4 grid h-12 w-12 place-items-center rounded-xl bg-gradient-to-br from-primary-soft to-surface2 text-primary ring-1 ring-inset ring-border">
-                    <f.icon aria-hidden="true" className="h-5 w-5" />
-                  </div>
-                  <h3>{tl(t, `${f.k}_h`)}</h3>
-                  <p className="m-0 text-muted">{tl(t, `${f.k}_p`)}</p>
-                </Card>
+              <li key={f.k} className="flex flex-col gap-2.5 rounded-[22px] bg-surface2 p-7">
+                <h3 className="m-0 inline-flex items-center gap-2 text-[1.25rem] font-extrabold tracking-[-0.02em]"><f.icon aria-hidden="true" className="h-5 w-5 text-primary" />{tl(t, `l2_${f.k}_h`)}</h3>
+                <p className="m-0 text-[0.95rem] leading-[1.55] text-muted">{tl(t, `l2_${f.k}_p`)}</p>
               </li>
             ))}
           </ul>
-          <p className="mb-2.5 mt-7 text-center text-muted">{t('sources_h')}</p>
-          <ul className="flex list-none flex-wrap justify-center gap-2.5 p-0">
-            {['Dexcom Share', 'LibreLinkUp', 'xDrip+', 'Medtronic CareLink', 'Glooko', 'AAPS / Loop'].map((s) => (
-              <li key={s}><Chip>{s}</Chip></li>
-            ))}
-          </ul>
+
+          <div className="flex flex-col gap-4" data-testid="coming-soon">
+            <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-1">
+              <h3 className="m-0 text-[1.35rem] font-extrabold tracking-[-0.02em]">{t('l2_soon_h')}</h3>
+              <p className="m-0 max-w-[420px] text-[0.95rem] text-muted">{t('l2_soon_p')}</p>
+            </div>
+            <ul className="m-0 grid list-none gap-3.5 p-0 sm:grid-cols-2 lg:grid-cols-4">
+              {soon.map((i) => (
+                <li key={i} className="flex flex-col gap-2 rounded-[22px] border border-dashed border-border p-6">
+                  <span className="self-start rounded-full bg-accent-soft px-2.5 py-0.5 text-[0.7rem] font-bold uppercase tracking-[0.06em] text-accent">{t('l2_soon_badge')}</span>
+                  <h4 className="m-0 text-[1.05rem] font-bold">{tl(t, `l2_soon${i}_h`)}</h4>
+                  <p className="m-0 text-[0.9rem] leading-normal text-muted">{tl(t, `l2_soon${i}_p`)}</p>
+                </li>
+              ))}
+            </ul>
+          </div>
         </div>
       </section>
 
-      <CompareSection />
+      {/* ---------------- how it works ---------------- */}
+      <section aria-labelledby="how-h" className={cn(section, 'flex flex-col gap-10')}>
+        <div className="flex flex-wrap items-end justify-between gap-6">
+          <h2 id="how-h" tabIndex={-1} className={h2}>{t('how_h')}</h2>
+          <p className="m-0 max-w-[380px] text-base text-muted">{t('how_p')}</p>
+        </div>
+        <ol className="m-0 grid list-none gap-px overflow-hidden rounded-[22px] border border-border bg-border p-0 md:grid-cols-3">
+          {([1, 2, 3] as const).map((n) => (
+            <li key={n} className="flex flex-col gap-3.5 bg-surface p-7">
+              <span aria-hidden="true" className="font-mono text-[0.8rem] text-primary">0{n}</span>
+              <h3 className="m-0 text-[1.25rem] font-bold tracking-[-0.02em]">{tl(t, `how${n}_h`)}</h3>
+              <p className="m-0 text-[0.95rem] leading-[1.55] text-muted">{tl(t, `how${n}_p`)}</p>
+              <span className="mt-auto inline-flex items-center gap-1.5 text-[0.85rem] font-semibold text-muted">
+                <Clock aria-hidden="true" className="h-4 w-4" />
+                {tl(t, `how${n}_t`)}
+              </span>
+            </li>
+          ))}
+        </ol>
+      </section>
 
-      <section className="py-12 sm:py-[72px]" aria-labelledby="pr-h">
-        <div className="wrap">
-          <div className="mx-auto mb-10 max-w-[40em] text-center">
-            <h2 id="pr-h" tabIndex={-1}>{t('pr_h')}</h2>
-            <p className="text-[1.05rem] text-muted">{t('pr_p')}</p>
+      {/* ---------------- pricing (plans from GET /v1/plans) ---------------- */}
+      <section aria-labelledby="pr-h" className="border-y border-border bg-surface">
+        <div className={cn(section, 'flex flex-col gap-10')}>
+          <div className="flex flex-wrap items-end justify-between gap-6">
+            <h2 id="pr-h" tabIndex={-1} className={cn(h2, 'max-w-[640px]')}>{t('pr_h')}</h2>
+            <p className="m-0 max-w-[360px] text-[0.95rem] text-muted">{t('pr_p')}</p>
           </div>
           <PricingSection />
         </div>
       </section>
 
-      <section className="bg-surface2 py-12 sm:py-[72px]" aria-labelledby="faq-h">
-        <div className="wrap">
-          <div className="mx-auto mb-10 max-w-[40em] text-center"><h2 id="faq-h" tabIndex={-1}>{t('faq_h')}</h2></div>
-          <div className="mx-auto grid max-w-[820px] gap-3">
+      {/* ---------------- trust ---------------- */}
+      <section aria-label={t('l2_trust')} className="wrap grid gap-7 py-[72px] md:grid-cols-3">
+        {trust.map((i) => (
+          <div key={i} className="flex flex-col gap-2">
+            <h3 className="m-0 text-[1.05rem] font-bold">{tl(t, `l2_tr${i}_h`)}</h3>
+            <p className="m-0 text-[0.9rem] leading-[1.55] text-muted">{tl(t, `l2_tr${i}_p`)}</p>
+          </div>
+        ))}
+      </section>
+
+      {/* ---------------- FAQ ---------------- */}
+      <section aria-labelledby="faq-h" className="border-t border-border bg-surface">
+        <div className="mx-auto flex max-w-[880px] flex-col gap-8 px-4 py-14 sm:px-7 sm:py-[88px]">
+          <h2 id="faq-h" tabIndex={-1} className={h2}>{t('faq_h')}</h2>
+          <div className="flex flex-col border-t border-border">
             {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
-              <FaqItem key={i} q={tl(t, `faq_q${i}`)} a={tl(t, `faq_a${i}`)} />
+              <FaqItem key={i} q={tl(t, `faq_q${i}`)} a={tl(t, `faq_a${i}`, { brand: config.brand })} />
             ))}
           </div>
         </div>
       </section>
 
-      <section className="py-12 sm:py-[72px]">
-        <div className="wrap">
-          <div className="relative isolate overflow-hidden rounded-[24px] bg-[var(--cta-bg)] bg-[image:var(--cta-grad)] px-7 py-14 text-center text-white sm:py-16">
-            <div aria-hidden="true" className="pointer-events-none absolute -right-24 -top-24 -z-10 h-72 w-72 rounded-full bg-white/10 blur-2xl" />
-            <div aria-hidden="true" className="pointer-events-none absolute -bottom-28 -left-16 -z-10 h-72 w-72 rounded-full bg-white/10 blur-2xl" />
-            <h2 className="text-white">{t('band_h')}</h2>
-            <p className="mx-auto max-w-[32em] text-[1.1rem] text-white/90">{t('band_p')}</p>
-            <Link
-              to={ctaTo}
-              onClick={() => update({ plan: 'trial' })}
-              className={cn(buttonVariants({ size: 'lg' }), 'group mt-2 bg-white text-[#07524f] no-underline shadow-lg hover:bg-white hover:text-[#07524f]')}
-            >
-              {cta}
-              <ArrowRight aria-hidden="true" className="h-5 w-5 transition-transform group-hover:translate-x-0.5" />
-            </Link>
-            <p className="mb-0 mt-4 text-[0.9rem] text-white/85">{t('trust_nocard')} · {t('trust_eu')}</p>
+      {/* ---------------- closing band ---------------- */}
+      <section aria-labelledby="band-h" className="bg-[var(--cta-bg)] text-white">
+        <div className="wrap flex flex-wrap items-center justify-between gap-7 py-[72px]">
+          <div className="flex max-w-[640px] flex-col gap-3">
+            <h2 id="band-h" className="m-0 text-[clamp(1.9rem,3.6vw,2.75rem)] font-extrabold leading-[1.05] tracking-[-0.04em] text-white">{t('l2_band_h')}</h2>
+            <p className="m-0 text-[0.95rem] text-white/85" data-testid="band-seats">
+              {t('slots_note')}
+              {capacity && free !== null ? <> <span data-testid="seats-free">{free === 0 ? t('slots_none') : t('slots_free', { n: free, total: capacity.total })}</span>.</> : null}
+            </p>
           </div>
+          <Link
+            to={ctaTo}
+            onClick={() => update({ plan: 'trial' })}
+            className="group inline-flex h-14 items-center gap-2 whitespace-nowrap rounded-[14px] bg-white px-7 text-base font-extrabold text-[#07524f] no-underline hover:bg-[#F6F4EF] hover:text-[#07524f]"
+          >
+            {full ? t('cta_waitlist') : t('l2_cta_trial')}
+            <ArrowRight aria-hidden="true" className="h-5 w-5 transition-transform group-hover:translate-x-0.5" />
+          </Link>
         </div>
       </section>
-      <span className="sr-only">{config.brand}</span>
     </>
   );
 }
