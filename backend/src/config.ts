@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { z } from 'zod';
 
 const bool = z
@@ -7,6 +8,36 @@ const bool = z
 const urlTemplate = (name: string, required: string[] = []) =>
   z.string().default('').refine((v) => v === '' || /^https?:\/\//i.test(v), `${name} must start with http:// or https://`)
     .refine((v) => v === '' || required.every((r) => v.includes(r)), `${name} must contain ${required.join(', ')}`);
+
+/**
+ * TRUST_PROXY: komu wolno wierzyć w X-Forwarded-For (od tego zależy `req.ip`, a więc limit żądań per IP).
+ * `false` (domyślnie) = nikomu: IP = adres gniazda; `true` = każdemu (NIEBEZPIECZNE: klient podaje dowolny XFF i omija limit);
+ * lista adresów/CIDR (IPv4/IPv6) = tylko proxy z tych adresów (reszta łańcucha XFF jest brana od prawej).
+ * Sama LICZBA skoków jest odrzucana: Fastify 5 traktuje ją fail-closed (nie ufa nikomu, więc `TRUST_PROXY=1` po cichu dawałoby `req.ip` = adres proxy
+ * i jeden wspólny licznik limitu dla wszystkich klientów). Lepiej zatrzymać start niż działać inaczej, niż mówi konfiguracja.
+ */
+export type TrustProxy = boolean | string[];
+export function parseTrustProxy(raw: string | undefined): TrustProxy {
+  const v = (raw ?? '').trim();
+  if (v === '' || v.toLowerCase() === 'false') return false;
+  if (v.toLowerCase() === 'true') return true;
+  if (/^\d+$/.test(v)) {
+    throw new Error(`TRUST_PROXY: a hop count ("${v}") is not supported (Fastify 5 would trust nobody and all clients would share one rate-limit counter); use false | true | comma-separated IP/CIDR list of your proxy network`);
+  }
+  const list = v.split(',').map((x) => x.trim());
+  for (const item of list) {
+    const m = /^([^/]+)(?:\/(\d{1,3}))?$/.exec(item);
+    const ver = m ? isIP(m[1]!) : 0;
+    const max = ver === 4 ? 32 : 128;
+    if (!m || !ver || (m[2] !== undefined && Number(m[2]) > max)) {
+      throw new Error(`TRUST_PROXY must be false | true | comma-separated IP/CIDR list (invalid entry: "${item}")`);
+    }
+  }
+  return list;
+}
+const trustProxy = z.string().optional().transform((v, ctx) => {
+  try { return parseTrustProxy(v); } catch (e) { ctx.addIssue({ code: 'custom', message: (e as Error).message }); return z.NEVER; }
+});
 
 const schema = z.object({
   NODE_ENV: z.string().default('development'),
@@ -63,6 +94,8 @@ const schema = z.object({
   RATE_LIMIT_MAX: z.coerce.number().int().default(120),
   RATE_LIMIT_AUTH_MAX: z.coerce.number().int().default(10),
   RATE_LIMIT_WINDOW: z.string().default('1 minute'),
+  // Zaufane proxy dla X-Forwarded-For (patrz parseTrustProxy). Domyślnie false = XFF ignorowany (limit nie do obejścia fałszywym nagłówkiem).
+  TRUST_PROXY: trustProxy,
 });
 
 export type AppConfig = {
@@ -104,6 +137,8 @@ export type AppConfig = {
   backupPassphrase: string;
   backupRetentionDays: number;
   rateLimit: { max: number; authMax: number; window: string };
+  /** Zaufane proxy (X-Forwarded-For); domyślnie false. */
+  trustProxy: TrustProxy;
 };
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
@@ -158,5 +193,6 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     backupPassphrase: e.BACKUP_PASSPHRASE,
     backupRetentionDays: e.BACKUP_RETENTION_DAYS,
     rateLimit: { max: e.RATE_LIMIT_MAX, authMax: e.RATE_LIMIT_AUTH_MAX, window: e.RATE_LIMIT_WINDOW },
+    trustProxy: e.TRUST_PROXY,
   };
 }

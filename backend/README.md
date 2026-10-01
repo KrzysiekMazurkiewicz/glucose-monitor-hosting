@@ -51,7 +51,7 @@ npm run dev:api                            # http://localhost:3000  (GET /health
 npm run dev:orchestrator                   # wymaga Redisa, Dockera, Mongo i S3 – patrz niżej
 ```
 
-Przed produkcją (CORS, cookie/CSRF – decyzja właściciela): `docs/DEPLOY.md`.
+Przed produkcją (CORS, cookie/CSRF – decyzja właściciela): `docs/DEPLOY.md`. Za proxy: `TRUST_PROXY` (domyślnie `false`; za nginx/Traefikiem lista IP/CIDR podsieci proxy, np. `172.29.28.0/22` – liczba skoków nie działa w Fastify 5 i jest odrzucana przy starcie) – `docs/DEPLOY.md`.
 Pełny stos (Postgres, Redis, Mongo, docker-guard, Traefik, API, orchestrator): `docker-compose.yml` – **nie był budowany ani uruchamiany**.
 
 ## Testy

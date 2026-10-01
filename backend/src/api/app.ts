@@ -22,7 +22,12 @@ declare module 'fastify' {
 }
 
 export async function buildApp(ctx: Ctx): Promise<FastifyInstance> {
-  const app = Fastify({ logger: false, bodyLimit: 64 * 1024, trustProxy: true });
+  const app = Fastify({
+    logger: false,
+    bodyLimit: 64 * 1024,
+    // TRUST_PROXY (domyślnie false): X-Forwarded-For jest honorowany tylko od wskazanych proxy (lista IP/CIDR; liczba skoków nie działa w Fastify 5 i jest odrzucana w config), inaczej req.ip = adres gniazda i limit żądań nie daje się ominąć.
+    trustProxy: ctx.config.trustProxy,
+  });
   const routes: Array<{ method: string; url: string }> = [];
   app.addHook('onRoute', (r) => {
     for (const m of Array.isArray(r.method) ? r.method : [r.method]) if (m !== 'HEAD' && m !== 'OPTIONS') routes.push({ method: m, url: r.url });
