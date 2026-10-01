@@ -130,7 +130,7 @@ function HeroVisual() {
         </div>
         <div className="grid grid-cols-2 gap-1.5 px-3 pt-3">
           <span className="flex flex-col rounded-xl border border-[#E7E3DA] bg-[#FAF8F4] px-2 py-1.5"><b className="text-[0.95rem] text-[#0B7A52]">78%</b><span className="text-[0.55rem] text-[#4A5654]">{t('l2_vis_inrange')}</span></span>
-          <span className="flex flex-col rounded-xl border border-[#E7E3DA] bg-[#FAF8F4] px-2 py-1.5"><b className="text-[0.95rem] text-[#4F72B8]">6,8%</b><span className="text-[0.55rem] text-[#4A5654]">GMI</span></span>
+          <span className="flex flex-col rounded-xl border border-[#E7E3DA] bg-[#FAF8F4] px-2 py-1.5"><b className="text-[0.95rem] text-[#2F4F8F]">6,8%</b><span className="text-[0.55rem] text-[#4A5654]">GMI</span></span>
           <span className="col-span-2 flex h-2 gap-0.5 overflow-hidden rounded-[5px]">
             <span className="w-[3%] bg-[#E05A5A]" /><span className="w-[78%] bg-[#16A36E]" /><span className="w-[15%] bg-[#F2B45A]" /><span className="w-[4%] bg-[#B4532A]" />
           </span>
@@ -285,7 +285,7 @@ export function Landing() {
             </div>
             <ul className="m-0 grid list-none gap-3.5 p-0 sm:grid-cols-2 lg:grid-cols-4">
               {soon.map((i) => (
-                <li key={i} aria-disabled="true" className="flex cursor-default select-none flex-col gap-2 rounded-[22px] border border-dashed border-border bg-surface2 p-6">
+                <li key={i} className="flex cursor-default select-none flex-col gap-2 rounded-[22px] border border-dashed border-border bg-surface2 p-6">
                   <span className="self-start rounded-full border border-border bg-surface px-2.5 py-0.5 text-[0.7rem] font-bold uppercase tracking-[0.06em] text-muted">{t('l2_soon_badge')}</span>
                   <h4 className="m-0 text-[1.05rem] font-bold text-muted">{tl(t, `l2_soon${i}_h`)}</h4>
                   <p className="m-0 text-[0.9rem] leading-normal text-muted">{tl(t, `l2_soon${i}_p`)}</p>
