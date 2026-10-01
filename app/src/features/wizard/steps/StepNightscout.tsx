@@ -14,7 +14,7 @@ import { NS_LANGUAGES, type DataSourceType, type NsLanguage } from '@/api/types'
 import { NS_DEFAULT_THRESHOLDS_MGDL, NS_DEFAULT_TIMEAGO_MINS, THRESHOLD_RANGES, TIMEAGO_MINUTES, mgdlToDisplay, parseNumber, toMgdl } from '@/lib/instanceSettings';
 import { subdomainInvalidMessage, tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
-import { generateSecret } from '@/lib/validation';
+import { generateSecret, subdomainMax } from '@/lib/validation';
 import { ErrorSummary, StepHeading, focusFirstError } from '../common';
 import { IS, defaultedOrderIssue, issuesToErrors } from '../instanceErrors';
 import { buildInstanceSettings } from '../buildCheckout';
@@ -211,13 +211,13 @@ export function StepNightscout({ canceled = false }: { canceled?: boolean } = {}
             autoComplete="off"
             autoCapitalize="none"
             spellCheck={false}
-            maxLength={40}
+            maxLength={subdomainMax()}
             className="rounded-r-none border-r-0"
             aria-invalid={subError || sub.status === 'invalid' || sub.status === 'unavailable' ? true : undefined}
             aria-describedby="sub-hint sub-status"
           />
           <span className="flex min-w-0 items-center break-all rounded-r-[10px] border-2 border-input-border bg-surface2 px-3 font-mono text-[0.9rem]">
-            .{config.domain}
+            {config.instanceHostSuffix}.{config.instanceBaseDomain}
           </span>
         </div>
         <span id="sub-hint" className="text-[0.92rem] text-muted">{t('sub_hint')}</span>

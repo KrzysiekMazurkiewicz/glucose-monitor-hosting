@@ -1,24 +1,30 @@
 import type { SubdomainReason } from '@/api/types';
+import { DNS_LABEL_MAX, config } from '@/config';
 
 export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 export const SUBDOMAIN_MIN = 3;
+/** backend limit of the customer's name (backend/src/domain/subdomain.ts) */
 export const SUBDOMAIN_MAX = 40;
-/** backend rules (openapi /subdomain/{name}/available): a-z0-9-, 3–40 chars, no hyphen at the edges, no `--` */
-export const SUBDOMAIN_RE = /^[a-z0-9](?:[a-z0-9]|-(?!-)){1,38}[a-z0-9]$/;
+
+/** longest name that still gives a valid DNS label: name + host suffix ≤ 63 characters (and never more than the backend's 40) */
+export function subdomainMax(suffix: string = config.instanceHostSuffix): number {
+  return Math.max(SUBDOMAIN_MIN, Math.min(SUBDOMAIN_MAX, DNS_LABEL_MAX - suffix.length));
+}
 
 export function emailOk(e: string): boolean {
   return EMAIL_RE.test(e.trim());
 }
 
-export function subdomainValid(v: string): boolean {
-  return SUBDOMAIN_RE.test(v.toLowerCase());
+/** backend rules (openapi /subdomain/{name}/available): a-z0-9-, 3–40 chars (less with a long host suffix), no hyphen at the edges, no `--` */
+export function subdomainValid(v: string, suffix?: string): boolean {
+  return subdomainProblem(v, suffix) === null;
 }
 
 /** same order of checks as the backend: length, characters, edges (`reserved` / `taken` come from the server) */
-export function subdomainProblem(raw: string): Extract<SubdomainReason, 'too_short' | 'too_long' | 'invalid_chars' | 'invalid_edges'> | null {
+export function subdomainProblem(raw: string, suffix?: string): Extract<SubdomainReason, 'too_short' | 'too_long' | 'invalid_chars' | 'invalid_edges'> | null {
   const v = raw.trim().toLowerCase();
   if (v.length < SUBDOMAIN_MIN) return 'too_short';
-  if (v.length > SUBDOMAIN_MAX) return 'too_long';
+  if (v.length > subdomainMax(suffix)) return 'too_long';
   if (!/^[a-z0-9-]+$/.test(v)) return 'invalid_chars';
   if (v.startsWith('-') || v.endsWith('-') || v.includes('--')) return 'invalid_edges';
   return null;
