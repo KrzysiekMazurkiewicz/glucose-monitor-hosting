@@ -32,7 +32,8 @@ const WIDTHS = [390, 1440];
 
 function startServer() {
   return new Promise((resolve, reject) => {
-    const p = spawn('npx', ['vite', 'preview', '--mode', 'e2e', '--port', String(PORT), '--strictPort'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    // vite directly (not via npx): server.kill() must reach the server itself, or a failed run leaves the port taken
+    const p = spawn('node', ['node_modules/vite/bin/vite.js', 'preview', '--mode', 'e2e', '--port', String(PORT), '--strictPort'], { stdio: ['ignore', 'pipe', 'pipe'] });
     const t = setTimeout(() => reject(new Error('preview server did not start')), 30000);
     p.stdout.on('data', (d) => {
       if (String(d).includes(String(PORT))) {
