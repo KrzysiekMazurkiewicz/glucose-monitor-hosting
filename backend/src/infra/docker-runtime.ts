@@ -120,9 +120,15 @@ export class DockerContainerRuntime implements ContainerRuntime {
       const t = setTimeout(() => ctl.abort(), this.statusTimeoutMs);
       const res = await fetch(`${this.probeScheme}://${name}:1337/api/v1/status`, { signal: ctl.signal });
       clearTimeout(t);
-      return { ok: res.status === 200, httpStatus: res.status };
+      // 401 = Nightscout działa i egzekwuje AUTH_DEFAULT_ROLES=denied (status bez klucza jest zabroniony); to znaczy „proces żyje i słucha”, a nie awaria
+      return { ok: isAliveStatus(res.status), httpStatus: res.status };
     } catch (e) {
       return { ok: false, error: (e as Error).message };
     }
   }
+}
+
+/** Kody HTTP uznawane za „Nightscout żyje”: 200 oraz 401 (domyślna rola `denied`). 403/404/5xx nadal oznaczają błąd. */
+export function isAliveStatus(code: number): boolean {
+  return code === 200 || code === 401;
 }
