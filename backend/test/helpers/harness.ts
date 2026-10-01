@@ -39,7 +39,7 @@ export interface Harness {
 
 export const T0 = '2026-01-15T10:00:00.000Z';
 
-export async function createHarness(o: { env?: Record<string, string>; start?: string; maxAttempts?: number } = {}): Promise<Harness> {
+export async function createHarness(o: { env?: Record<string, string>; start?: string; maxAttempts?: number; logStream?: NodeJS.WritableStream } = {}): Promise<Harness> {
   const adminUrl = inject('pgAdminUrl');
   const dbName = `t_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
   const admin = new pg.Client({ connectionString: adminUrl });
@@ -50,7 +50,7 @@ export async function createHarness(o: { env?: Record<string, string>; start?: s
   const config = loadConfig({
     DATABASE_URL: url, JWT_SECRET: 'x'.repeat(48), ENCRYPTION_KEY: generateKeyB64(), BASE_DOMAIN: 'ns.example.test',
     NODE_MEMORY_MB: '4000', NODE_RESERVE_MB: '3000', INSTANCE_MEM_LIMIT_MB: '192', // 5 slotów
-    RATE_LIMIT_MAX: '100000', RATE_LIMIT_AUTH_MAX: '100000', ...o.env,
+    RATE_LIMIT_MAX: '100000', RATE_LIMIT_AUTH_MAX: '100000', LOG_LEVEL: 'silent', ...o.env,
   });
   const db = new pg.Pool({ connectionString: url, max: 20 });
   const clock = new FakeClock(o.start ?? T0);
@@ -66,7 +66,7 @@ export async function createHarness(o: { env?: Record<string, string>; start?: s
   };
   queue.register(createHandlers(ctx));
   await seedPlans(db);
-  const app = await buildApp(ctx);
+  const app = await buildApp(ctx, { logStream: o.logStream });
   await app.ready();
 
   const api: Harness['api'] = async (method, path, x = {}) => {

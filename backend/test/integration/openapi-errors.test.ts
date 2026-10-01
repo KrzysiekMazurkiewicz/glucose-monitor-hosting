@@ -26,9 +26,10 @@ describe('openapi <-> backend conformance: 429/500, Problem.code, provisionStep,
     expect(r.json.retryAfterSeconds).toBe(ra);
   });
 
-  it('M3: every operation (incl. /healthz and the Stripe webhook) declares 500 = components.responses.InternalError (Problem, internal_error), and the backend really answers like that', async () => {
+  it('M3: every operation (incl. /healthz and the Stripe webhook) declares 500 = components.responses.InternalError (Problem, internal_error, X-Request-Id), and the backend really answers like that', async () => {
     const ie = spec.components.responses.InternalError;
     expect(ie.content['application/problem+json'].schema.$ref).toBe('#/components/schemas/Problem');
+    expect(ie.headers['X-Request-Id']).toBeDefined();
     expect(spec.components.schemas.Problem.properties.code.description).toContain('500 `internal_error`');
     const missing: string[] = [];
     for (const [p, item] of Object.entries<any>(spec.paths)) for (const [m, op] of Object.entries<any>(item)) {
@@ -42,6 +43,7 @@ describe('openapi <-> backend conformance: 429/500, Problem.code, provisionStep,
     expect(res.status).toBe(500);
     expect(res.headers['content-type']).toContain('application/problem+json');
     expect(res.json).toMatchObject({ status: 500, code: 'internal_error' });
+    expect(res.headers['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
   });
   it('every 429 in the spec is components.responses.RateLimited with a Retry-After header; every operation except the Stripe webhook declares it', () => {
     const rl = spec.components.responses.RateLimited;

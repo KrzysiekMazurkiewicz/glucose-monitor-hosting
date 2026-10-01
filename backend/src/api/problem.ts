@@ -24,7 +24,7 @@ export function registerProblemHandlers(app: FastifyInstance) {
       code = status === 413 ? 'payload_too_large' : status === 415 ? 'unsupported_media_type' : 'bad_request';
       detail = status === 400 ? 'Malformed request' : undefined;
     } else {
-      req.log.error({ err: err.message }, 'unhandled error'); // bez treści requestu
+      req.log.error({ method: req.method, path: req.url.split('?')[0], err: err.message }, 'unhandled error'); // bez treści requestu i bez query
     }
     reply.status(status).header('content-type', 'application/problem+json').send({
       type: problemType(code), title: problemTitle(status), status, code, ...(detail ? { detail } : {}), instance: req.url.split('?')[0], ...extra,

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { createConsoleLogger } from './api/logging.js';
 import { loadConfig, type AppConfig } from './config.js';
 import type { Ctx } from './ctx.js';
 import { SecretBox } from './crypto/secretbox.js';
@@ -13,15 +15,17 @@ import { InProcessQueue } from './queue/in-process.js';
 import { flushOutbox } from './services/outbox.js';
 import type { OutgoingEmail } from './ports.js';
 
-const log = (level: string) => (obj: unknown, msg?: string) => console.log(JSON.stringify({ level, msg, ...(typeof obj === 'object' ? obj : { obj }) }));
+const appLog = createConsoleLogger(); // z redakcją sekretów (jak pino w API)
+const log = (level: 'info' | 'warn' | 'error') => appLog[level];
 
 /** Mailer dev: zachowuje się jak FakeMailer, ale loguje wiadomość (w tym link magic linku), żeby dało się zalogować bez skrzynki. Nic nie wychodzi poza proces. */
-class LoggingFakeMailer extends FakeMailer {
+export class LoggingFakeMailer extends FakeMailer {
   constructor(private out: (obj: unknown, msg?: string) => void) { super(); }
   override async send(m: OutgoingEmail): Promise<void> {
     await super.send(m);
     this.sent = this.sent.slice(-100); // bez nieograniczonego wzrostu w długo działającym procesie dev
-    this.out({ to: m.to, template: m.template, payload: m.payload }, 'dev mail (not sent)');
+    // Adres adresata NIE jest logowany (PII): `toRef` = skrót sha256 do korelacji; link magic-linku zostaje (to jedyna droga logowania bez skrzynki w trybie fake).
+    this.out({ toRef: createHash('sha256').update(m.to.trim().toLowerCase()).digest('hex').slice(0, 10), template: m.template, payload: m.payload }, 'dev mail (not sent)');
   }
 }
 

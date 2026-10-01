@@ -6,6 +6,7 @@ import { WebhookSignatureError } from '../ports.js';
 import { audit } from './audit.js';
 import { applyEvent, getPlan, lockSub, type SubRow } from './subscriptions.js';
 import { enqueueEmail } from './outbox.js';
+import { minimizeStripeEvent } from './webhook-payload.js';
 
 export type WebhookOutcome = 'processed' | 'ignored' | 'skipped_stale' | 'manual_review';
 
@@ -43,7 +44,7 @@ export async function ingestWebhook(ctx: Ctx, rawBody: Buffer, signature: string
   const ins = await ctx.db.query(
     `INSERT INTO webhook_events(provider, event_id, type, payload, received_at) VALUES ($1,$2,$3,$4,$5)
      ON CONFLICT (provider, event_id) DO NOTHING RETURNING id`,
-    [ctx.payments.name, ev.id, ev.type, JSON.stringify(ev.raw), now],
+    [ctx.payments.name, ev.id, ev.type, JSON.stringify(minimizeStripeEvent(ev.raw, ev)), now],
   );
   if (ins.rowCount === 1) {
     const id = ins.rows[0].id as number;
