@@ -71,7 +71,7 @@
     @apply bg-background font-sans text-foreground antialiased;
     font-size: 17px;
     line-height: 1.55;
-    min-width: 320px;
+    min-width: 300px;
     overflow-x: hidden;
     overflow-wrap: anywhere;
   }

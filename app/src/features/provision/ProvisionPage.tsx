@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router-dom';
 import { useApi } from '@/api/context';
-import { isAbort, toProblem } from '@/api/problem';
+import { isAbort, isSessionLost, toProblem } from '@/api/problem';
 import type { MeDto, ProblemDetails, ProvisionStep } from '@/api/types';
 import { Banner } from '@/components/Banner';
 import { useLive } from '@/components/Live';
@@ -18,30 +18,50 @@ import { config } from '@/config';
 import { tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
 
-const STEP_ORDER: ProvisionStep[] = ['capacity', 'mongo', 'container', 'probe', 'finalize'];
+/** the steps shown in the list; `rolling_back` / `rolled_back` are not steps of their own – they mark a failed run that the backend is cleaning up / has cleaned up */
+type ListedStep = Exclude<ProvisionStep, 'rolling_back' | 'rolled_back'>;
+const STEP_ORDER: ListedStep[] = ['capacity', 'mongo', 'container', 'probe', 'done'];
 
-const STEP_KEYS: Record<ProvisionStep, string> = {
+const STEP_KEYS: Record<ListedStep, string> = {
   capacity: 'pv_capacity',
   mongo: 'pv_db',
   container: 'pv_container',
   probe: 'pv_probe',
-  finalize: 'pv_ready',
+  done: 'pv_ready',
 };
 
 type StepStatus = 'waiting' | 'running' | 'done' | 'failed';
 interface View {
   state: 'running' | 'ready' | 'failed';
-  steps: { code: ProvisionStep; status: StepStatus }[];
+  /** the backend is removing what the failed run had created (`provision_step = rolling_back`); polling goes on */
+  rollingBack?: boolean;
+  /** the backend already removed what the failed run had created (`provision_step = rolled_back`) */
+  rolledBack?: boolean;
+  steps: { code: ListedStep; status: StepStatus }[];
   url: string;
 }
 
+/**
+ * The step list during and after a rollback keeps what the customer has already seen (done steps stay done, the running one turns failed) instead of
+ * resetting – the saga does not say which step broke, and a list that jumps around would flicker. Without history (page opened mid-rollback) all steps wait.
+ */
+function frozenSteps(prev: View | null): View['steps'] {
+  if (!prev) return STEP_ORDER.map((code) => ({ code, status: 'waiting' as const }));
+  return prev.steps.map((s) => ({ code: s.code, status: s.status === 'running' ? ('failed' as const) : s.status }));
+}
+
 /** The backend has no provisioning endpoint: progress is derived from GET /v1/me (instance.state + instance.provisioning.step). */
-function toView(me: MeDto): View {
+function toView(me: MeDto, prev: View | null): View {
   const ins = me.instance;
   const url = ins?.url ?? '';
   if (ins?.state === 'online') return { state: 'ready', url, steps: STEP_ORDER.map((code) => ({ code, status: 'done' as const })) };
+  const step = ins?.provisioning?.step;
+  if (step === 'rolling_back') return { state: 'running', rollingBack: true, url, steps: frozenSteps(prev) };
+  if (step === 'rolled_back') return { state: 'failed', rolledBack: true, url, steps: frozenSteps(prev) };
   const failed = ins?.state === 'failed' || !!ins?.provisioning?.failed;
-  const at = ins?.provisioning?.step ? STEP_ORDER.indexOf(ins.provisioning.step) : 0;
+  // an unknown / null step = not started (or a newer backend value): start of the list; `done` = the last item, finishing until the instance reports online
+  const known = step ? STEP_ORDER.indexOf(step) : -1;
+  const at = Math.max(0, known);
   return {
     state: failed ? 'failed' : 'running',
     url,
@@ -62,6 +82,7 @@ export function ProvisionPage() {
   const [error, setError] = useState<ProblemDetails | null>(null);
   const [tick, setTick] = useState(0);
   const lastAnnounced = useRef('');
+  const last = useRef<View | null>(null);
   const readyRef = useRef<HTMLDivElement>(null);
   const failRef = useRef<HTMLDivElement>(null);
 
@@ -75,14 +96,15 @@ export function ProvisionPage() {
         if (ctl.signal.aborted) return;
         errors = 0;
         setError(null);
-        const v = toView(me);
+        const v = toView(me, last.current);
+        last.current = v;
         setData(v);
         if (v.state === 'running') timer = window.setTimeout(() => void run(), config.pollMs);
       } catch (e) {
         if (isAbort(e) || ctl.signal.aborted) return;
         const p = toProblem(e);
-        if (p.code === 'unauthorized') {
-          nav('/login', { replace: true });
+        if (isSessionLost(p)) {
+          nav('/login', { replace: true, state: { reason: 'expired' } });
           return;
         }
         errors += 1;
@@ -110,7 +132,9 @@ export function ProvisionPage() {
         ? t('pv_ready_h')
         : data.state === 'failed'
           ? t('pv_failed_h')
-          : `${t('pv_steps_done', { done, total: data.steps.length })}${running ? ` – ${tl(t, STEP_KEYS[running.code])}` : ''}`;
+          : data.rollingBack
+            ? t('pv_rolling_back')
+            : `${t('pv_steps_done', { done, total: data.steps.length })}${running ? ` – ${tl(t, STEP_KEYS[running.code])}` : ''}`;
     if (msg !== lastAnnounced.current) {
       lastAnnounced.current = msg;
       announce(msg);
@@ -124,7 +148,7 @@ export function ProvisionPage() {
 
   const total = data?.steps.length ?? 5;
   const done = data?.steps.filter((s) => s.status === 'done').length ?? 0;
-  const pct = data?.state === 'ready' ? 100 : Math.round(((done + 0.5) / total) * 100);
+  const pct = data?.state === 'ready' ? 100 : Math.min(99, Math.round(((done + 0.5) / total) * 100));
 
   return (
     <Page narrow={760}>
@@ -177,10 +201,16 @@ export function ProvisionPage() {
           })}
         </ol>
 
+        {data?.rollingBack ? (
+          <Banner tone="warn" role="status" title={t('pv_rolling_back')} data-testid="prov-rolling-back">
+            <p>{t('pv_rolling_back_p')}</p>
+          </Banner>
+        ) : null}
+
         {data?.state === 'failed' ? (
           <div ref={failRef} tabIndex={-1} className="outline-none">
             <Banner tone="bad" role="alert" title={t('pv_failed_h')} data-testid="prov-failed">
-              <p>{t('pv_failed_p')}</p>
+              <p>{data.rolledBack ? t('pv_rolled_back_p') : t('pv_failed_p')}</p>
               <a href={`mailto:${config.supportEmail}`} className={cn(buttonVariants({ variant: 'secondary' }), 'mt-2 no-underline')} data-testid="contact-support">{t('susp_contact')}</a>
             </Banner>
           </div>

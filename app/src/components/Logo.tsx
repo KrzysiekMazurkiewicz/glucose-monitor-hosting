@@ -10,5 +10,5 @@ export function LogoMark() {
 }
 
 export function LogoText() {
-  return <span className="text-[1.15rem] font-extrabold tracking-tight sm:text-[1.25rem]">{config.brand}</span>;
+  return <span className="whitespace-nowrap text-[1.15rem] font-extrabold tracking-tight sm:text-[1.25rem]">{config.brand}</span>;
 }

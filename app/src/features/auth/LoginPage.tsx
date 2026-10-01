@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useApi, useApiMode } from '@/api/context';
 import { toProblem } from '@/api/problem';
 import type { ProblemDetails } from '@/api/types';
@@ -21,6 +21,8 @@ export function LoginPage() {
   const api = useApi();
   const mode = useApiMode();
   const nav = useNavigate();
+  const loc = useLocation();
+  const expired = (loc.state as { reason?: string } | null)?.reason === 'expired';
   const { refresh } = useAuth();
   const { announce } = useLive();
   const [email, setEmail] = useState('');
@@ -76,6 +78,7 @@ export function LoginPage() {
     <Page narrow={520}>
       <PageHeading title={t('login_h')} />
       <p className="text-muted">{t('login_p')}</p>
+      {expired ? <Banner tone="warn" role="alert" title={t('login_expired_h')} data-testid="session-expired"><p>{t('login_expired_p')}</p></Banner> : null}
       {mode === 'mock' ? <Banner tone="info" role="note"><p>{t('login_demo_hint')}</p></Banner> : null}
       <Card>
         <form noValidate aria-busy={busy} className="grid gap-[22px]" onSubmit={(e) => { e.preventDefault(); void submit(); }}>

@@ -37,6 +37,11 @@ const STATUS_CODES: Record<number, ProblemCode> = {
   429: 'rate_limited',
 };
 
+/** the id is shown to the customer and may be pasted into an e-mail: keep it short and printable */
+function cleanRequestId(id: string): string {
+  return id.replace(/[^\w.:-]/g, '').slice(0, 64);
+}
+
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
@@ -63,7 +68,7 @@ function parseFieldErrors(v: unknown): FieldProblem[] | undefined {
  * Turns whatever the server answered (proper problem+json, a plain JSON body, HTML from a proxy,
  * or nothing) into a ProblemDetails object. Never throws. `code` wins over the type URI, the type URI over the status.
  */
-export function problemFromResponse(status: number, body: unknown): ProblemDetails {
+export function problemFromResponse(status: number, body: unknown, requestId?: string | null): ProblemDetails {
   if (isRecord(body) && typeof body['title'] === 'string') {
     const type = typeof body['type'] === 'string' ? body['type'] : 'about:blank';
     const explicit = typeof body['code'] === 'string' ? (body['code'] as ProblemCode) : undefined;
@@ -84,10 +89,11 @@ export function problemFromResponse(status: number, body: unknown): ProblemDetai
     if (Array.isArray(allowed)) p.allowedCurrencies = allowed.filter((c): c is string => typeof c === 'string');
     const errors = parseFieldErrors(body['errors']);
     if (errors) p.errors = errors;
+    if (requestId && status >= 500) p.requestId = cleanRequestId(requestId);
     return p;
   }
   const code: ProblemCode = STATUS_CODES[status] ?? (status >= 500 ? 'server_error' : 'unknown');
-  return makeProblem(code, status, `HTTP ${status}`);
+  return makeProblem(code, status, `HTTP ${status}`, requestId && status >= 500 ? { requestId: cleanRequestId(requestId) } : {});
 }
 
 export function networkProblem(): ProblemDetails {
@@ -120,4 +126,22 @@ export function fieldProblem(p: ProblemDetails, field: string): FieldProblem | u
 /** true when the suspension cannot be lifted by paying (409 suspended_by_admin). */
 export function isSuspendedByAdmin(p: ProblemDetails): boolean {
   return p.code === 'suspended_by_admin' || p.suspensionReason === 'admin';
+}
+
+/**
+ * 401 on an authenticated call = the session is gone: `invalid_token` (cookie session missing / expired / revoked) or `unauthorized` (Bearer, or no credentials at all).
+ * The UI answers with the sign-in screen; the HTTP adapter has already asked for a fresh CSRF token.
+ */
+export function isSessionLost(p: ProblemDetails): boolean {
+  return p.status === 401 && (p.code === 'invalid_token' || p.code === 'unauthorized');
+}
+
+/** 403 csrf_invalid that survived the single automatic retry (the adapter refreshed the token once already) */
+export function isCsrfFailure(p: ProblemDetails): boolean {
+  return p.status === 403 && p.code === 'csrf_invalid';
+}
+
+/** 5xx the customer cannot fix: our own `internal_error` (500) or an error from a proxy/gateway in front of the API (`server_error`). Retrying with the SAME Idempotency-Key is safe. */
+export function isServerFault(p: ProblemDetails): boolean {
+  return p.code === 'internal_error' || p.code === 'server_error';
 }

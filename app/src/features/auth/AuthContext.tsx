@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useApi } from '@/api/context';
 import type { SessionDto } from '@/api/types';
+import { onSessionExpired } from '@/lib/sessionEvents';
 
 interface AuthCtx {
   session: SessionDto | null; // null = still loading
@@ -26,8 +27,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [api]);
 
+  // the server says the session is gone (401 invalid_token on an authenticated call): flip to "signed out" – pages then show the sign-in screen
+  useEffect(() => onSessionExpired(() => setSession({ authenticated: false })), []);
+
   useEffect(() => {
     let alive = true;
+    // CSRF token for the first mutation (GET /v1/auth/csrf); runs next to the session lookup and never blocks it
+    api.initSession().catch(() => { /* best effort: the token is fetched again lazily before the first mutation */ });
     api.getSession().then(
       (s) => alive && setSession(s),
       () => alive && setSession({ authenticated: false }),

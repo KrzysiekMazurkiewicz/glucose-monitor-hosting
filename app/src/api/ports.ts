@@ -6,6 +6,7 @@
  * Every method rejects with ApiError (RFC 7807 body) on failure.
  */
 import type {
+  PaymentMethodType,
   AdminCustomerDto,
   AdminLoginRequest,
   MarkRefundedResultDto,
@@ -24,12 +25,13 @@ import type {
   LoginRequest,
   MeDto,
   PaymentCapabilitiesDto,
+  PaymentMethodInfoDto,
   PlanDto,
   RenewRequest,
   RenewResponseDto,
   RestartResultDto,
   SessionDto,
-  SessionTokenDto,
+  SessionInfoDto,
   SignupRequest,
   SignupResultDto,
   StatusDto,
@@ -55,6 +57,11 @@ export interface GlucoApi {
   getStatusExtras(o?: CallOptions): Promise<StatusExtrasDto | null>;
   /** GET /v1/billing/capabilities (public): methods (paypal only when enabled), currencies per method, blikMode, reminderDays */
   getPaymentCapabilities(o?: CallOptions): Promise<PaymentCapabilitiesDto>;
+  /**
+   * GET /v1/payment-methods[?currency=EUR] → items: the methods on offer with their currencies and mode (`recurring` xor `manualRenewal`). The wizard and the
+   * pay dialog render exactly this list (nothing hard-coded). Without `currency` all enabled methods come back; with it only those accepting that currency.
+   */
+  getPaymentMethods(currency?: string, o?: CallOptions): Promise<PaymentMethodInfoDto[]>;
   /** GET /v1/subdomain/{name}/available */
   checkSubdomain(name: string, o?: CallOptions): Promise<SubdomainCheckDto>;
   /** POST /v1/waitlist (202 {position}; no Idempotency-Key needed) */
@@ -64,19 +71,24 @@ export interface GlucoApi {
   /** POST /v1/signup */
   signup(req: SignupRequest): Promise<SignupResultDto>;
   /** POST /v1/auth/login */
-  login(req: LoginRequest): Promise<SessionTokenDto>;
+  login(req: LoginRequest): Promise<SessionInfoDto>;
   /**
    * POST /v1/admin/login – ONE step {email,password,totp}; 200 {session} (2 h, otp claim). 401 `invalid_credentials` | `totp_required`
    * (wrong / missing / already used code – ask for a NEW one), 422 `validation_error` (totp is not 6 digits), 429 `rate_limited`.
    */
-  adminLogin(req: AdminLoginRequest): Promise<SessionTokenDto>;
+  adminLogin(req: AdminLoginRequest): Promise<SessionInfoDto>;
   /** POST /v1/auth/magic-link (always 202) */
   requestMagicLink(email: string): Promise<void>;
   /**
    * POST /v1/auth/magic-link/verify {token} → {session}. Screen: features/auth/VerifyPage (/auth/verify and /#/auth/verify?token=).
-   * 401 `token_expired` | `token_used` | `invalid_token`. Bearer mode stores the session token, cookie mode stores nothing in JS.
+   * 401 `token_expired` | `token_used` | `invalid_token`. The session is the httpOnly cookie; the response may carry a transitional Bearer `token`, which the adapter drops (nothing is stored in JS).
    */
-  verifyMagicLink(token: string): Promise<SessionTokenDto>;
+  verifyMagicLink(token: string): Promise<SessionInfoDto>;
+  /**
+   * Called once at app start: GET /v1/auth/csrf (sets the gh_csrf cookie, the token is kept for X-CSRF-Token) and removal of the Bearer token older versions kept in
+   * sessionStorage. Never rejects (a failing CSRF fetch is retried lazily before the first mutation).
+   */
+  initSession(): Promise<void>;
   /** POST /v1/auth/logout – customer and admin; revokes ALL tokens of the account server-side (token_version); a 401 (token already dead) is not an error */
   logout(): Promise<void>;
   /** GET /v1/me folded into the UI session view (`role` customer | admin is always present) */
@@ -134,6 +146,6 @@ export interface MockControl {
   /** flips behaviour flags at runtime (e.g. simulate a network outage) without resetting data */
   setFlags(flags: Partial<MockFlags>): void;
   /** data for the demo "hosted checkout" page; null when the payment is unknown */
-  checkoutInfo(paymentId: string): { amountMinor: number; currency: string; method: 'card' | 'blik' | 'paypal'; provider: 'stripe_checkout' | 'paypal' } | null;
+  checkoutInfo(paymentId: string): { amountMinor: number; currency: string; method: PaymentMethodType; provider: 'stripe_checkout' | 'paypal' } | null;
   scenarios: readonly string[];
 }

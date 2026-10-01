@@ -1,10 +1,11 @@
+import { DeletionCountdown } from './DeletionCountdown';
 import { CreditCard, Database, Download, ExternalLink, KeyRound, LifeBuoy, Mail, RefreshCw, Server, ShieldCheck } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router-dom';
 import { useApi, useApiMode } from '@/api/context';
-import { toProblem } from '@/api/problem';
+import { isSessionLost, toProblem } from '@/api/problem';
 import type { BackupsDto, InvoiceDto, MeDto, ProblemDetails, SubscriptionDto } from '@/api/types';
 import { Banner } from '@/components/Banner';
 import { useLive } from '@/components/Live';
@@ -122,7 +123,7 @@ export function Dashboard() {
 
   // redirect to login when the session is gone
   useEffect(() => {
-    if (acct.status === 'error' && acct.error.code === 'unauthorized') nav('/login', { replace: true });
+    if (acct.status === 'error' && isSessionLost(acct.error)) nav('/login', { replace: true, state: { reason: 'expired' } });
   }, [acct.status, acct.error, nav]);
 
   const setSub = useCallback(
@@ -134,7 +135,7 @@ export function Dashboard() {
 
   if (acct.status === 'loading' && !acct.data) return <DashboardSkeleton />;
   if (acct.status === 'error' && !acct.data) {
-    if (acct.error.code === 'unauthorized') return <DashboardSkeleton />;
+    if (isSessionLost(acct.error)) return <DashboardSkeleton />;
     return (
       <Page>
         <PageHeading title={t('dash_h')} />
@@ -171,6 +172,8 @@ export function Dashboard() {
   const badge = statusBadge(t, sub);
   const curr = sub.plan.currency === 'PLN' ? 'PLN' : 'EUR';
   const retainedUntil = sub.dataRetainedUntil;
+  // GET /me → dataDeletionAt; in scheduled_deletion the same deadline is in subscription.dataRetainedUntil
+  const deletionAt = suspended ? (data.dataDeletionAt ?? sub.dataRetainedUntil) : null;
   const tier = tierOf(sub.plan);
   const instBadge: { tone: BadgeTone; label: string } =
     instance.state === 'stopped' ? { tone: 'bad', label: suspended ? t('inst_susp') : t('inst_stopped') }
@@ -244,6 +247,7 @@ export function Dashboard() {
           </div>
         </Banner>
       ) : null}
+      {suspended && deletionAt ? <DeletionCountdown suspendedAt={data.suspendedAt ?? sub.suspendedAt} deletionAt={deletionAt} scheduled={sub.deletionScheduled} byAdmin={byAdmin} /> : null}
       {suspended ? <ExportStatus exp={exporter.exp} busy={exporter.busy} error={exporter.error} /> : null}
 
       {deleted ? (

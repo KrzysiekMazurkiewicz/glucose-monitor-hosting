@@ -29,12 +29,12 @@ Playwright uses its own Chromium; to use a system Chrome: `PW_CHROME_PATH=/usr/b
 |---|---|
 | `src/api/types.ts` | DTOs, account state machine (`pending→active→past_due→suspended→deleted`), RFC 7807 `ProblemDetails` |
 | `src/api/ports.ts` | `GlucoApi` interface – the only thing the UI depends on |
-| `src/api/http.ts` | real adapter (`fetch`, Bearer session by default / optional cookie, `Idempotency-Key`, problem mapping) |
+| `src/api/http.ts` | real adapter (`fetch` with `credentials: 'include'`, httpOnly session cookie + CSRF header, one retry on 403 `csrf_invalid`, `Idempotency-Key`, problem mapping) |
 | `src/api/mock/*` | in-memory adapter (state in `sessionStorage`, never secrets), idempotency semantics, BLIK/PayPal/card flows, provisioning simulation |
 | `src/api/index.ts` | `createApi()` picks the adapter by `VITE_API_MODE=mock\|http` (the in-memory backend is a separate lazy chunk and is tree-shaken out of `VITE_API_MODE=http` builds; only the demo-menu scenario names remain in the bundle) |
 | `src/api/CONTRACT.md` | endpoints, DTOs, conventions and open questions for the backend |
 
-Env: `VITE_API_MODE` (`mock`), `VITE_API_BASE_URL` (backend **origin** without `/v1`, the adapter adds it), `VITE_AUTH_MODE` (`bearer` default | `cookie` – needs backend support that does not exist yet, see CONTRACT.md §8), `VITE_CSRF_COOKIE`, `VITE_CSRF_HEADER`, `VITE_POLL_MS`, `VITE_CONFIRM_TIMEOUT_MS`, `VITE_MOCK_LATENCY_MS`, `VITE_MOCK_STEP_MS`, `VITE_MOCK_CONFIRM_MS`, `VITE_MOCK_BLIK_RECURRING`. The API contract (paths, DTOs, what is missing in the backend, open questions) is `src/api/CONTRACT.md`. See `.env.example`; `.env.e2e` has fast timings for tests.
+Env: `VITE_API_MODE` (`mock`), `VITE_API_BASE_URL` (backend **origin** without `/v1`, the adapter adds it), `VITE_CSRF_COOKIE` (default `gh_csrf`), `VITE_CSRF_HEADER` (default `X-CSRF-Token`), `VITE_POLL_MS`, `VITE_CONFIRM_TIMEOUT_MS`, `VITE_MOCK_LATENCY_MS`, `VITE_MOCK_STEP_MS`, `VITE_MOCK_CONFIRM_MS`, `VITE_MOCK_BLIK_RECURRING`. The API contract (paths, DTOs, what is missing in the backend, open questions) is `src/api/CONTRACT.md`. See `.env.example`; `.env.e2e` has fast timings for tests.
 
 ## Demo scenarios (mock mode only)
 
@@ -47,11 +47,11 @@ Payment is one redirect to Stripe Checkout (mock page `/mock/checkout/…`: appr
 ## Against the real backend
 
 ```bash
-VITE_API_MODE=http VITE_AUTH_MODE=bearer VITE_API_BASE_URL=https://api.example.com npm run build
+VITE_API_MODE=http VITE_API_BASE_URL=https://api.example.com npm run build
 ```
 Backend env that must match the front origin: `APP_URL`, `CORS_ORIGIN`, `CHECKOUT_SUCCESS_URL_TEMPLATE` / `CHECKOUT_CANCEL_URL_TEMPLATE`
 (`/payment/return?ctx=…`), `MAGIC_LINK_URL_TEMPLATE`. Details, nginx and Traefik examples: **`DEPLOY.md`**. Smoke results against the backend on fakes:
-`/workspace/smoke/SMOKE.md` and `src/api/CONTRACT.md` §11. Session transport (cookie vs Bearer) is still an open decision – do not ship to production before it is settled.
+`/workspace/smoke/SMOKE.md` and `src/api/CONTRACT.md` §11. The session is an httpOnly cookie (`gh_session`) with CSRF (`gh_csrf` + `X-CSRF-Token`); the frontend never stores a token. The frontend and the API must be same-site (e.g. `app.example.com` + `api.example.com`) and the backend's `CORS_ORIGIN` must be the exact frontend origin (CORS with credentials).
 
 Roles: `GET /me` → `role`. Admins go to `/admin` (sign in at `/admin/login` with e-mail + password + TOTP); customers never see the admin panel.
 

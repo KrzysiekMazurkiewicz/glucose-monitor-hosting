@@ -58,11 +58,12 @@ test.describe('keyboard navigation', () => {
   test('mobile menu: opens with Enter, closes with Escape and returns focus to its button', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 800 });
     await page.goto('/');
-    const btn = page.getByRole('button', { name: 'Menu' });
+    const btn = page.getByTestId('menu-toggle'); // while the sheet is open Radix hides the page behind it from the a11y tree, so address the opener by test id
+    await expect(btn).toHaveAccessibleName('Menu');
     await btn.focus();
     await page.keyboard.press('Enter');
     await expect(btn).toHaveAttribute('aria-expanded', 'true');
-    await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Pricing' })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'Menu' }).getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Pricing' })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(btn).toHaveAttribute('aria-expanded', 'false');
     await expect(btn).toBeFocused();
