@@ -1,10 +1,10 @@
 import { ArrowRight, Loader2 } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router-dom';
 import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
-import type { PaymentMethodType, ProblemDetails } from '@/api/types';
+import type { PaymentMethodInfoDto, PaymentMethodType, ProblemDetails } from '@/api/types';
 import { Banner } from '@/components/Banner';
 import { FieldError } from '@/components/Field';
 import { useLive } from '@/components/Live';
@@ -12,8 +12,9 @@ import { ProblemAlert } from '@/components/ProblemAlert';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
-import { CurrencyMethodAlert } from '@/features/payments/CurrencyMethodAlert';
-import { blikModeOf, currenciesFor, effectivePeriod, findPlan, methodsBlockedFor, methodsFor, usePaymentCapabilities, usePlans } from '@/features/plans/usePlans';
+import { CurrencyMethodAlert, problemMethod } from '@/features/payments/CurrencyMethodAlert';
+import { MethodModeNote, MethodOptionBody, methodRadioA11y } from '@/features/payments/MethodOption';
+import { effectiveMethod, effectivePeriod, findMethod, findPlan, methodsBlockedFor, reminderDaysOf, usePaymentCapabilities, usePaymentMethods, usePlans } from '@/features/plans/usePlans';
 import { methodLabel, subdomainInvalidMessage } from '@/lib/i18nHelpers';
 import { addDaysIso, addMonthsIso, formatDate, formatMoney } from '@/lib/format';
 import { useIdempotencyKey } from '@/lib/idempotency';
@@ -50,13 +51,18 @@ export function StepPayment() {
   const free = plan ? plan.priceMinor === 0 : draft.plan === 'trial';
   const price = plan?.priceMinor ?? null;
   const currency = plan?.currency ?? draft.currency;
-  // capabilities.currencies[method] decides which methods a plan currency can be paid with (nothing hard-coded)
-  const available = methodsFor(caps.data, currency);
-  const blocked = free ? [] : methodsBlockedFor(caps.data, currency);
-  const method: PaymentMethodType = available.includes(draft.pay) ? draft.pay : 'card';
-  const blikMode = blikModeOf(caps.data);
-  const manualBlik = !free && method === 'blik' && blikMode === 'manual_renewal';
-  const reminderDays = caps.data?.reminderDays ?? [7, 3, 1];
+  // GET /v1/payment-methods?currency=<plan currency> decides what can be chosen (nothing hard-coded); a currency change reloads it
+  const pm = usePaymentMethods(free ? undefined : currency);
+  // methods a 422 rejected for this currency (a stale answer of the 60 s cache); keyed by currency so a currency change starts clean
+  const [rejectedKeys, setRejectedKeys] = useState<string[]>([]);
+  const rejected = rejectedKeys.filter((k) => k.startsWith(`${currency}|`)).map((k) => k.slice(currency.length + 1));
+  const listLoading = !free && pm.offered.status === 'loading';
+  const available = useMemo(() => (listLoading ? [] : (pm.offered.data ?? []).filter((m) => !rejected.includes(m.method))), [listLoading, pm.offered.data, rejected]);
+  const blocked = free || listLoading ? [] : methodsBlockedFor(pm.all.data, available, currency);
+  const method = effectiveMethod(available, draft.pay);
+  const methodInfo = method ? findMethod(available, method) : undefined;
+  const manualRenewal = !free && !!methodInfo && !methodInfo.recurring;
+  const reminderDays = reminderDaysOf(caps.data);
   const nextIso = free ? addDaysIso(plan?.intervalCount ?? 14) : period === 'year' ? addMonthsIso(12) : addMonthsIso(1);
 
   async function submit() {
@@ -76,7 +82,7 @@ export function StepPayment() {
         await api.signup(buildSignup(draft, secrets, lang));
         setSignedUp(email);
       }
-      const req = buildCheckout({ ...draft, pay: method }, secrets, plan.id);
+      const req = buildCheckout({ ...draft, pay: method ?? draft.pay }, secrets, plan.id);
       // same key while this exact order is retried (network error / double click) → never two instances or charges
       const res = await api.checkout(req, key.keyFor(checkoutFingerprint(req)));
       key.settle();
@@ -95,13 +101,19 @@ export function StepPayment() {
       }
       if (p.code !== 'network_error' && p.code !== 'server_error') key.settle();
       if (p.code === 'method_not_available') {
-        // the method went away since the capabilities were loaded (e.g. PayPal switched off): reload the list and fall back to the card
-        caps.reload();
-        update({ pay: 'card' });
+        // the method went away since the list was loaded (e.g. PayPal switched off): reload the list, drop the method, the first remaining one is selected
+        const gone = problemMethod(p, method ?? draft.pay);
+        setRejectedKeys((r) => (r.includes(`${currency}|${gone}`) ? r : [...r, `${currency}|${gone}`]));
+        pm.reload();
+        const msg = t('pay_method_gone', { method: methodLabel(t, gone) });
+        setNotice(msg);
+        announce(msg);
       }
       if (p.code === 'currency_not_supported_for_method') {
-        // the capabilities (cached 60 s) were stale or the plan changed: reload them; the alert offers the switch to the card
-        caps.reload();
+        // the list (cached 60 s) was stale or the plan changed: reload it and drop the method; the alert offers the switch to the card
+        const gone = problemMethod(p, method ?? draft.pay);
+        setRejectedKeys((r) => (r.includes(`${currency}|${gone}`) ? r : [...r, `${currency}|${gone}`]));
+        pm.reload();
         announce(t('cur_err_h'));
       }
       if (p.code === 'invalid_instance_settings') {
@@ -126,7 +138,9 @@ export function StepPayment() {
     setBusy(false);
   }
 
-  const methodOption = (value: PaymentMethodType, title: string, desc: string) => (
+  const methodOption = (info: PaymentMethodInfoDto) => {
+    const value = info.method;
+    return (
     <label
       key={value}
       htmlFor={`pay-${value}`}
@@ -136,12 +150,12 @@ export function StepPayment() {
       )}
     >
       <span className="flex items-center gap-2.5">
-        <RadioGroupItem id={`pay-${value}`} value={value} disabled={busy} />
-        <span className="text-[1.1rem] font-bold">{title}</span>
+        <RadioGroupItem id={`pay-${value}`} value={value} disabled={busy} {...methodRadioA11y(`pay-${value}`)} />
+        <MethodOptionBody info={info} size="lg" radioId={`pay-${value}`} />
       </span>
-      <small className="pl-[30px] text-[0.85rem] text-muted">{desc}</small>
     </label>
-  );
+    );
+  };
 
   return (
     <form
@@ -158,14 +172,15 @@ export function StepPayment() {
       {problem?.code === 'currency_not_supported_for_method' ? (
         <CurrencyMethodAlert
           problem={problem}
-          caps={caps.data}
-          fallbackMethod={method}
+          offered={available}
+          all={pm.all.data}
+          fallbackMethod={method ?? draft.pay}
           fallbackCurrency={currency}
           context="wizard"
           onSwitchToCard={() => {
             update({ pay: 'card' });
             setProblem(null);
-            const msg = t('cur_err_switched', { method: methodLabel(t, problem.method === 'paypal' ? 'paypal' : 'blik'), currency: problem.currency ?? currency });
+            const msg = t('cur_err_switched', { method: methodLabel(t, problemMethod(problem, draft.pay)), currency: problem.currency ?? currency });
             setNotice(msg);
             announce(msg);
             window.setTimeout(() => document.getElementById('pay-card')?.focus(), 0);
@@ -189,35 +204,42 @@ export function StepPayment() {
           <p className="m-0 text-muted" data-testid="order-intro">{t('s4_p')}</p>
           <fieldset className="m-0 min-w-0 border-0 p-0">
             <legend className="mb-1.5 font-bold">{t('pay_method')}</legend>
-            <RadioGroup
-              value={method}
-              onValueChange={(v) => update({ pay: v as PaymentMethodType })}
-              aria-label={t('pay_method')}
-              className={available.length > 2 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}
-              disabled={busy}
-              data-testid="pay-methods"
-            >
-              {available.includes('card') ? methodOption('card', t('pay_card'), 'Visa · Mastercard') : null}
-              {available.includes('blik') ? methodOption('blik', 'BLIK', t('pay_blik_d')) : null}
-              {available.includes('paypal') ? methodOption('paypal', 'PayPal', t('pay_paypal_d')) : null}
-            </RadioGroup>
+            {pm.offered.status === 'error' ? (
+              <ProblemAlert problem={pm.offered.error} onRetry={pm.reload} className="!mb-0" />
+            ) : listLoading ? (
+              <p className="m-0 flex items-center gap-2 text-muted" role="status" data-testid="pay-methods-loading">
+                <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+                {t('pay_methods_loading')}
+              </p>
+            ) : available.length === 0 ? (
+              <Banner tone="warn" role="status" className="!mb-0" data-testid="pay-methods-empty">
+                <p>{t('pay_methods_empty', { currency })}</p>
+              </Banner>
+            ) : (
+              <RadioGroup
+                value={method ?? ''}
+                onValueChange={(v) => update({ pay: v as PaymentMethodType })}
+                aria-label={t('pay_method')}
+                className={available.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}
+                disabled={busy}
+                data-testid="pay-methods"
+              >
+                {available.map(methodOption)}
+              </RadioGroup>
+            )}
           </fieldset>
           {blocked.map((m) => (
-            <p key={m} className="m-0 text-[0.92rem] text-muted" data-testid={`method-blocked-${m}`}>
-              {t('pay_method_unavailable_currency', { method: methodLabel(t, m), currency, allowed: (currenciesFor(caps.data, m) ?? []).join(', ') || '—' })}
+            <p key={m.method} className="m-0 text-[0.92rem] text-muted" data-testid={`method-blocked-${m.method}`}>
+              {t('pay_method_unavailable_currency', { method: methodLabel(t, m.method), currency, allowed: m.currencies.join(', ') || '—' })}
             </p>
           ))}
-          {method === 'blik' ? (
-            <Banner tone="info" role="note" title={blikMode === 'recurring' ? undefined : t('blik_mode_manual_h')} className="!mb-0" data-testid={`blik-mode-${blikMode}`}>
-              <p>{blikMode === 'recurring' ? t('blik_mode_recurring') : t('blik_mode_manual', { days: reminderDays.join(', ') })}</p>
-            </Banner>
-          ) : null}
+          {methodInfo ? <MethodModeNote info={methodInfo} reminderDays={reminderDays} variant="banner" /> : null}
           <p className="m-0 text-[0.92rem] text-muted">{t('pay_redirect_note')}</p>
           <p className="m-0 text-[0.92rem] text-muted">{t('arch_paid')}</p>
           <RenewCheckbox
             label={
-              manualBlik
-                ? t('renew_manual', { days: reminderDays.join(', '), d: formatDate(nextIso, lang) })
+              manualRenewal && method
+                ? t('renew_manual', { method: methodLabel(t, method), days: reminderDays.join(', '), d: formatDate(nextIso, lang) })
                 : t('renew_paid', {
                     p: formatMoney(price ?? 0, draft.currency, lang),
                     per: period === 'year' ? t('year_w') : t('month_w'),
@@ -235,7 +257,7 @@ export function StepPayment() {
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5">
         <Link to="/order/3" aria-disabled={busy} className={cn(buttonVariants({ variant: 'secondary' }), 'no-underline')}>{t('back')}</Link>
-        <Button type="submit" size="lg" disabled={busy || !plan} data-testid="pay-submit">
+        <Button type="submit" size="lg" disabled={busy || !plan || (!free && !method)} data-testid="pay-submit">
           {busy ? <Loader2 aria-hidden="true" className="h-5 w-5 animate-spin" /> : null}
           {free ? t('create_free') : t('go_to_payment', { p: formatMoney(price ?? 0, draft.currency, lang) })}
           {!busy ? <ArrowRight aria-hidden="true" className="h-5 w-5" /> : null}

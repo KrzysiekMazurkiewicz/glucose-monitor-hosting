@@ -1,158 +1,194 @@
+import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { LogIn, LogOut, Menu, Moon, Sun, X } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, NavLink, useLocation } from 'react-router-dom';
-import { config, type LangCode } from '@/config';
+import { config } from '@/config';
 import { useLive } from '@/components/Live';
 import { useAuth } from '@/features/auth/AuthContext';
 import { useCapacity } from '@/features/landing/useCapacity';
-import { changeLang, isLang } from '@/i18n';
 import { useTheme } from '@/lib/theme';
 import { cn } from '@/lib/utils';
 import { BetaTag } from '../BetaTag';
 import { LogoMark, LogoText } from '../Logo';
 import { buttonVariants } from '../ui/button';
+import { LanguageMenu } from './LanguageMenu';
 
-const navLink = ({ isActive }: { isActive: boolean }) =>
+/** From this width the full navigation is shown in the bar; below it everything lives in the hamburger sheet. */
+const DESKTOP_QUERY = '(min-width: 1024px)';
+
+const iconBtn =
+  'grid h-11 w-11 shrink-0 place-items-center rounded-[10px] border border-input-border bg-surface text-foreground hover:bg-surface2';
+
+const barLink = ({ isActive }: { isActive: boolean }) =>
   cn(
-    'rounded-lg px-3 py-2.5 font-semibold text-foreground no-underline hover:bg-surface2 hover:text-foreground min-[901px]:text-[0.97rem]',
-    isActive && 'bg-surface2',
+    'inline-flex min-h-[44px] items-center whitespace-nowrap rounded-lg px-2.5 text-[0.95rem] font-semibold text-foreground no-underline hover:bg-surface2 hover:text-foreground xl:px-3',
+    isActive && 'bg-surface2 shadow-[inset_0_-2px_0_var(--primary)]',
+  );
+
+const sheetLink = ({ isActive }: { isActive: boolean }) =>
+  cn(
+    'flex min-h-[48px] items-center rounded-lg px-3 text-[1.05rem] font-semibold text-foreground no-underline hover:bg-surface2 hover:text-foreground',
+    isActive && 'bg-surface2 shadow-[inset_3px_0_0_var(--primary)]',
   );
 
 export function Header() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const { theme, toggle } = useTheme();
   const { session, signOut } = useAuth();
   const { toast } = useLive();
   const { full } = useCapacity();
   const loc = useLocation();
-  // the menu is "open for this location": navigating anywhere closes it without an effect
+  // the sheet is "open for this location": navigating anywhere closes it without an effect
   const place = `${loc.pathname}${loc.hash}`;
   const [openAt, setOpenAt] = useState<string | null>(null);
   const open = openAt === place;
-  const setOpen = (v: boolean | ((o: boolean) => boolean)) => {
-    const next = typeof v === 'function' ? v(open) : v;
-    setOpenAt(next ? place : null);
-  };
-  const navId = useId();
-  const menuBtn = useRef<HTMLButtonElement>(null);
+  const setOpen = (v: boolean) => setOpenAt(v ? place : null);
   const dark = theme === 'dark';
-  const lang = (isLang(i18n.language) ? i18n.language : 'en') as LangCode;
 
-  // Escape closes the mobile menu and returns focus to its button
+  // leaving the "mobile" range with the sheet open (rotation, window resize) closes it
   useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setOpenAt(null);
-        menuBtn.current?.focus();
-      }
+    if (!open || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia(DESKTOP_QUERY);
+    const onChange = (e: MediaQueryListEvent) => {
+      if (e.matches) setOpenAt(null);
     };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
   }, [open]);
 
   const authed = session?.authenticated === true;
-  // POST /auth/logout revokes the tokens of the account on ALL devices (token_version) – say so honestly
   const isAdmin = session?.role === 'admin';
+  // POST /auth/logout revokes the tokens of the account on ALL devices (token_version) – say so honestly
   async function doSignOut() {
+    setOpenAt(null);
     const revoked = await signOut();
     toast(revoked ? t(isAdmin ? 'a_signout_done' : 'signout_done') : t(isAdmin ? 'a_signout_failed' : 'signout_failed'));
   }
   const cta = full ? t('cta_waitlist') : t('cta_start');
+  const ctaShort = full ? t('cta_waitlist_short') : t('cta_start');
   const ctaHref = full ? '/waitlist' : '/order/1';
 
+  const links = [
+    { to: '/how', label: t('nav_how') },
+    { to: '/pricing', label: t('nav_pricing') },
+    { to: '/faq', label: t('nav_faq') },
+    { to: '/status', label: t('nav_status') },
+    { to: '/dashboard', label: t('nav_dash') },
+    ...(isAdmin ? [{ to: '/admin', label: t('nav_admin') }] : []),
+  ];
+
+  const themeIcon = dark ? <Sun aria-hidden="true" className="h-5 w-5" /> : <Moon aria-hidden="true" className="h-5 w-5" />;
+  const themeLabel = dark ? t('theme_light') : t('theme_dark');
+
   return (
-    <header className="sticky top-0 z-40 border-b border-border bg-background/95 backdrop-blur">
-      <div className="wrap flex min-h-[68px] items-center gap-2 min-[901px]:gap-3.5">
-        <Link to="/" aria-label={`${config.brand} – ${t('nav_home')}`} className="flex items-center gap-2.5 text-foreground no-underline hover:text-foreground">
+    <header className="sticky top-0 z-40 border-b border-border/80 bg-background/80 backdrop-blur-md supports-[not(backdrop-filter:blur(1px))]:bg-background/95" data-testid="site-header">
+      <div className="wrap flex h-16 flex-nowrap items-center gap-2 sm:gap-3">
+        <Link
+          to="/"
+          aria-label={`${config.brand} – ${t('nav_home')}`}
+          className="flex shrink-0 flex-nowrap items-center gap-2 whitespace-nowrap rounded-lg text-foreground no-underline hover:text-foreground sm:gap-2.5"
+        >
           <LogoMark />
           <LogoText />
           <BetaTag />
         </Link>
 
-        <nav
-          id={navId}
-          aria-label={t('nav_main')}
-          className={cn(
-            'min-[901px]:ml-4 min-[901px]:flex min-[901px]:flex-1 min-[901px]:gap-1',
-            open
-              ? 'absolute inset-x-0 top-full flex flex-col gap-0.5 border-b border-border bg-surface px-4 py-2.5 shadow-card'
-              : 'hidden',
-          )}
-        >
-          <NavLink to="/how" className={navLink}>{t('nav_how')}</NavLink>
-          <NavLink to="/pricing" className={navLink}>{t('nav_pricing')}</NavLink>
-          <NavLink to="/faq" className={navLink}>{t('nav_faq')}</NavLink>
-          <NavLink to="/status" className={navLink}>{t('nav_status')}</NavLink>
-          <NavLink to="/dashboard" className={navLink}>{t('nav_dash')}</NavLink>
-          {session?.role === 'admin' ? <NavLink to="/admin" className={navLink}>{t('nav_admin')}</NavLink> : null}
-          <div className="mt-2 min-[901px]:hidden">
-            {authed ? (
-              <button type="button" onClick={() => void doSignOut()} title={t('signout_hint')} className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'w-full')}>
-                <LogOut aria-hidden="true" className="h-4 w-4" />
-                {t('signout')}
-              </button>
-            ) : (
-              <Link to="/login" className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'w-full no-underline')}>
-                <LogIn aria-hidden="true" className="h-4 w-4" />
-                {t('signin')}
-              </Link>
-            )}
-          </div>
+        <nav aria-label={t('nav_main')} className="ml-2 hidden min-w-0 flex-1 flex-nowrap items-center gap-0.5 lg:flex xl:ml-4">
+          {links.map((l) => (
+            <NavLink key={l.to} to={l.to} className={barLink}>{l.label}</NavLink>
+          ))}
         </nav>
 
-        <div className="ml-auto flex items-center gap-1.5 sm:gap-2">
-          <label htmlFor="langsel" className="sr-only">{t('language')}</label>
-          <select
-            id="langsel"
-            value={lang}
-            onChange={(e) => {
-              if (isLang(e.target.value)) changeLang(e.target.value);
-            }}
-            className="min-h-[44px] max-w-[104px] rounded-[10px] border border-input-border bg-surface px-1.5 text-[0.95rem] text-foreground sm:max-w-none sm:px-2.5"
-          >
-            {config.langs.map((l) => (
-              <option key={l.code} value={l.code} disabled={'soon' in l && l.soon === true}>
-                {l.label}
-                {'soon' in l && l.soon ? ` (${t('soon')})` : ''}
-              </option>
-            ))}
-          </select>
+        <div className="ml-auto flex shrink-0 flex-nowrap items-center gap-1.5 sm:gap-2 lg:ml-0">
+          <LanguageMenu />
           <button
             type="button"
             onClick={toggle}
             aria-pressed={dark}
-            aria-label={dark ? t('theme_light') : t('theme_dark')}
-            className="grid h-11 w-11 shrink-0 place-items-center rounded-[10px] border border-input-border bg-surface text-foreground hover:bg-surface2"
+            aria-label={themeLabel}
+            data-testid="theme-toggle"
+            className={cn(iconBtn, 'hidden sm:grid')}
           >
-            {dark ? <Sun aria-hidden="true" className="h-5 w-5" /> : <Moon aria-hidden="true" className="h-5 w-5" />}
+            {themeIcon}
           </button>
-          <div className="hidden min-[901px]:block">
-            {authed ? (
-              <button type="button" onClick={() => void doSignOut()} title={t('signout_hint')} className={buttonVariants({ variant: 'secondary', size: 'sm' })}>
-                {t('signout')}
-              </button>
-            ) : (
-              <Link to="/login" className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'no-underline')}>
-                {t('signin')}
-              </Link>
-            )}
-          </div>
-          <Link to={ctaHref} className={cn(buttonVariants({ size: 'sm' }), 'hidden whitespace-nowrap no-underline sm:inline-flex')}>
-            {cta}
+          {authed ? (
+            <button
+              type="button"
+              onClick={() => void doSignOut()}
+              title={t('signout_hint')}
+              className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'hidden w-11 whitespace-nowrap px-0 lg:inline-flex xl:w-[7.5rem]')}
+            >
+              <LogOut aria-hidden="true" className="h-5 w-5 xl:hidden" />
+              <span className="sr-only xl:not-sr-only">{t('signout')}</span>
+            </button>
+          ) : (
+            <Link
+              to="/login"
+              className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'hidden w-11 whitespace-nowrap px-0 no-underline lg:inline-flex xl:w-[7.5rem]')}
+            >
+              <LogIn aria-hidden="true" className="h-5 w-5 xl:hidden" />
+              <span className="sr-only xl:not-sr-only">{t('signin')}</span>
+            </Link>
+          )}
+          <Link
+            to={ctaHref}
+            aria-label={cta}
+            className={cn(buttonVariants({ size: 'sm' }), 'hidden w-[10.5rem] whitespace-nowrap px-2 no-underline md:inline-flex lg:hidden xl:inline-flex')}
+          >
+            {ctaShort}
           </Link>
-          <button
-            ref={menuBtn}
-            type="button"
-            aria-expanded={open}
-            aria-controls={navId}
-            aria-label={t('menu')}
-            onClick={() => setOpen((v) => !v)}
-            className="grid h-11 w-11 shrink-0 place-items-center rounded-[10px] border border-input-border bg-surface text-foreground hover:bg-surface2 min-[901px]:hidden"
-          >
-            {open ? <X aria-hidden="true" className="h-5 w-5" /> : <Menu aria-hidden="true" className="h-5 w-5" />}
-          </button>
+
+          <DialogPrimitive.Root open={open} onOpenChange={setOpen}>
+            <DialogPrimitive.Trigger aria-label={t('menu')} data-testid="menu-toggle" className={cn(iconBtn, 'lg:hidden')}>
+              <Menu aria-hidden="true" className="h-5 w-5" />
+            </DialogPrimitive.Trigger>
+            <DialogPrimitive.Portal>
+              <DialogPrimitive.Overlay className="fixed inset-0 z-[80] bg-[rgba(6,16,18,0.55)] backdrop-blur-sm" />
+              <DialogPrimitive.Content
+                aria-describedby={undefined}
+                data-testid="mobile-menu"
+                className="fixed inset-y-0 right-0 z-[81] flex w-[min(88vw,360px)] flex-col gap-4 overflow-y-auto border-l border-border bg-surface p-4 text-foreground shadow-[0_20px_60px_rgba(0,0,0,0.35)]"
+              >
+                <div className="flex h-11 items-center justify-between gap-2">
+                  <DialogPrimitive.Title className="text-[1.1rem] font-bold">{t('menu')}</DialogPrimitive.Title>
+                  <DialogPrimitive.Close aria-label={t('menu_close')} className={iconBtn}>
+                    <X aria-hidden="true" className="h-5 w-5" />
+                  </DialogPrimitive.Close>
+                </div>
+                <nav aria-label={t('nav_main')} className="flex flex-col gap-0.5">
+                  {links.map((l) => (
+                    <NavLink key={l.to} to={l.to} className={sheetLink}>{l.label}</NavLink>
+                  ))}
+                </nav>
+                <div className="mt-auto grid gap-2.5 border-t border-border pt-4">
+                  <button
+                    type="button"
+                    onClick={toggle}
+                    aria-pressed={dark}
+                    className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'w-full justify-start sm:hidden')}
+                  >
+                    {themeIcon}
+                    {themeLabel}
+                  </button>
+                  {authed ? (
+                    <button type="button" onClick={() => void doSignOut()} title={t('signout_hint')} className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'w-full')}>
+                      <LogOut aria-hidden="true" className="h-4 w-4" />
+                      {t('signout')}
+                    </button>
+                  ) : (
+                    <Link to="/login" className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'w-full no-underline')}>
+                      <LogIn aria-hidden="true" className="h-4 w-4" />
+                      {t('signin')}
+                    </Link>
+                  )}
+                  <Link to={ctaHref} className={cn(buttonVariants({ size: 'md' }), 'w-full no-underline')}>
+                    {cta}
+                  </Link>
+                </div>
+              </DialogPrimitive.Content>
+            </DialogPrimitive.Portal>
+          </DialogPrimitive.Root>
         </div>
       </div>
     </header>

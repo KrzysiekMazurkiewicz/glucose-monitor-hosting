@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router-dom';
 import { useApi } from '@/api/context';
-import { isAbort, toProblem } from '@/api/problem';
+import { isAbort, isSessionLost, toProblem } from '@/api/problem';
 import type { MeDto, ProblemDetails, ProvisionStep } from '@/api/types';
 import { Banner } from '@/components/Banner';
 import { useLive } from '@/components/Live';
@@ -18,9 +18,11 @@ import { config } from '@/config';
 import { tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
 
-const STEP_ORDER: ProvisionStep[] = ['capacity', 'mongo', 'container', 'probe', 'finalize'];
+/** the steps shown in the list; `rolled_back` is not a step of its own – it marks a failed run that the backend has already cleaned up */
+type ListedStep = Exclude<ProvisionStep, 'rolled_back'>;
+const STEP_ORDER: ListedStep[] = ['capacity', 'mongo', 'container', 'probe', 'finalize'];
 
-const STEP_KEYS: Record<ProvisionStep, string> = {
+const STEP_KEYS: Record<ListedStep, string> = {
   capacity: 'pv_capacity',
   mongo: 'pv_db',
   container: 'pv_container',
@@ -31,7 +33,9 @@ const STEP_KEYS: Record<ProvisionStep, string> = {
 type StepStatus = 'waiting' | 'running' | 'done' | 'failed';
 interface View {
   state: 'running' | 'ready' | 'failed';
-  steps: { code: ProvisionStep; status: StepStatus }[];
+  /** the backend already removed what the failed run had created (`provision_step = rolled_back`) */
+  rolledBack?: boolean;
+  steps: { code: ListedStep; status: StepStatus }[];
   url: string;
 }
 
@@ -40,8 +44,11 @@ function toView(me: MeDto): View {
   const ins = me.instance;
   const url = ins?.url ?? '';
   if (ins?.state === 'online') return { state: 'ready', url, steps: STEP_ORDER.map((code) => ({ code, status: 'done' as const })) };
-  const failed = ins?.state === 'failed' || !!ins?.provisioning?.failed;
-  const at = ins?.provisioning?.step ? STEP_ORDER.indexOf(ins.provisioning.step) : 0;
+  const rolledBack = ins?.provisioning?.step === 'rolled_back';
+  const failed = ins?.state === 'failed' || !!ins?.provisioning?.failed || rolledBack;
+  if (rolledBack) return { state: 'failed', rolledBack: true, url, steps: STEP_ORDER.map((code) => ({ code, status: 'waiting' as const })) };
+  const step = ins?.provisioning?.step;
+  const at = step && step !== 'rolled_back' ? Math.max(0, STEP_ORDER.indexOf(step)) : 0;
   return {
     state: failed ? 'failed' : 'running',
     url,
@@ -81,8 +88,8 @@ export function ProvisionPage() {
       } catch (e) {
         if (isAbort(e) || ctl.signal.aborted) return;
         const p = toProblem(e);
-        if (p.code === 'unauthorized') {
-          nav('/login', { replace: true });
+        if (isSessionLost(p)) {
+          nav('/login', { replace: true, state: { reason: 'expired' } });
           return;
         }
         errors += 1;
@@ -180,7 +187,7 @@ export function ProvisionPage() {
         {data?.state === 'failed' ? (
           <div ref={failRef} tabIndex={-1} className="outline-none">
             <Banner tone="bad" role="alert" title={t('pv_failed_h')} data-testid="prov-failed">
-              <p>{t('pv_failed_p')}</p>
+              <p>{data.rolledBack ? t('pv_rolled_back_p') : t('pv_failed_p')}</p>
               <a href={`mailto:${config.supportEmail}`} className={cn(buttonVariants({ variant: 'secondary' }), 'mt-2 no-underline')} data-testid="contact-support">{t('susp_contact')}</a>
             </Banner>
           </div>

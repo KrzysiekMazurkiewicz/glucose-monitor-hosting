@@ -138,7 +138,7 @@ describe('mock backend – same shapes as openapi.yaml', () => {
   });
 
   it('PayPal is in the capabilities only when the scenario enables it', async () => {
-    expect((await fresh().getPaymentCapabilities()).methods).toEqual(['card', 'blik']);
+    expect((await fresh().getPaymentCapabilities()).methods).toEqual(['card', 'blik', 'p24', 'sepa_debit']);
     const api = new MockApi(emptyDb({ latencyMs: 0, paypal: true }), () => undefined);
     expect((await api.getPaymentCapabilities()).methods).toContain('paypal');
   });
@@ -199,7 +199,8 @@ describe('MockApi.verifyMagicLink', () => {
   it('success: returns a session token and signs the customer in', async () => {
     const a = api();
     const r = await a.verifyMagicLink('abcdef123456');
-    expect(r.tokenType).toBe('Bearer');
+    expect(r.tokenType).toBe('cookie'); // SESSION_BEARER_ENABLED=false: no token in the body
+    expect(r).not.toHaveProperty('token');
     expect(await a.getSession()).toMatchObject({ authenticated: true, role: 'customer' });
   });
 
@@ -247,20 +248,20 @@ describe('mock adapter mirrors the backend – admin, refunds, capabilities, ins
 
   it('capabilities: {methods, blikMode, reminderDays}; PayPal only with the flag', async () => {
     const caps = await fresh().getPaymentCapabilities();
-    expect(caps).toEqual({ methods: ['card', 'blik'], currencies: { card: ['EUR', 'PLN'], blik: ['PLN'] }, blikMode: 'manual_renewal', reminderDays: [7, 3, 1] });
+    expect(caps).toEqual({ methods: ['card', 'blik', 'p24', 'sepa_debit'], currencies: { card: ['EUR', 'PLN'], blik: ['PLN'], p24: ['PLN'], sepa_debit: ['EUR'] }, blikMode: 'manual_renewal', reminderDays: [7, 3, 1] });
     const r = await new MockApi(emptyDb({ latencyMs: 0, blikRecurring: true, paypal: true }), () => undefined).getPaymentCapabilities();
-    expect(r.methods).toEqual(['card', 'blik', 'paypal']);
-    expect(r.currencies).toEqual({ card: ['EUR', 'PLN'], blik: ['PLN'], paypal: ['EUR', 'PLN'] });
+    expect(r.methods).toEqual(['card', 'blik', 'paypal', 'p24', 'sepa_debit']);
+    expect(r.currencies).toEqual({ card: ['EUR', 'PLN'], blik: ['PLN'], paypal: ['EUR', 'PLN'], p24: ['PLN'], sepa_debit: ['EUR'] });
     expect(r.blikMode).toBe('recurring');
   });
 
-  it('checkout with method paypal while PayPal is off → 422 method_not_available (before the instanceSettings check); on → accepted, manual_renewal', async () => {
+  it('checkout with method paypal while PayPal is off → 422 method_not_available (before the instanceSettings check); on → accepted, recurring (CONTRACT-DIFF §6.6)', async () => {
     const off = await signedUp();
     const bad = await code(off.checkout({ ...base, planId: 'standard-month-eur', method: 'paypal', instanceSettings: { units: 'mmol', bgHigh: 40 } }, 'key-paypal-off'));
     expect(bad).toMatchObject({ status: 422, code: 'method_not_available' });
     const on = await signedUp({ paypal: true });
     const r = await on.checkout({ ...base, planId: 'standard-month-eur', method: 'paypal' }, 'key-paypal-on');
-    expect(r.payment.billingMode).toBe('manual_renewal');
+    expect(r.payment.billingMode).toBe('recurring');
   });
 
   it('checkout/renew: BLIK for a plan in EUR → 422 currency_not_supported_for_method with method, currency, allowedCurrencies; PLN, card and the free plan pass', async () => {
@@ -282,13 +283,13 @@ describe('mock adapter mirrors the backend – admin, refunds, capabilities, ins
     expect((await sub.renew({ method: 'card' }, 'key-cur-6')).payment.method).toBe('card');
   });
 
-  it('POST /auth/logout: customer and admin (also without 2FA); a second logout → 401 unauthorized; the session is gone', async () => {
+  it('POST /auth/logout: customer and admin (also without 2FA); a second logout → 401 invalid_token (cookie session); the session is gone', async () => {
     const adm = new MockApi(emptyDb({ latencyMs: 0 }), () => undefined);
     seedAdmin(adm.getDb());
     await adm.logout();
     expect(adm.getDb().counters.logouts).toBe(1);
     expect(await adm.getSession()).toEqual({ authenticated: false });
-    expect(await code(adm.logout())).toMatchObject({ status: 401, code: 'unauthorized' });
+    expect(await code(adm.logout())).toMatchObject({ status: 401, code: 'invalid_token' });
     const no2fa = new MockApi(emptyDb({ latencyMs: 0 }), () => undefined);
     seedAdmin(no2fa.getDb(), { otp: false });
     await no2fa.logout();
@@ -296,7 +297,7 @@ describe('mock adapter mirrors the backend – admin, refunds, capabilities, ins
   });
 
   it('GET /me: every key is present (status, subscription, instance may be null) for a customer without a subscription and for an admin', async () => {
-    const keys = ['id', 'email', 'role', 'locale', 'timezone', 'createdAt', 'status', 'subscription', 'instance'];
+    const keys = ['id', 'email', 'role', 'locale', 'timezone', 'createdAt', 'status', 'subscription', 'instance', 'suspendedAt', 'dataDeletionAt'];
     const admin = new MockApi(emptyDb({ latencyMs: 0 }), () => undefined);
     seedAdmin(admin.getDb());
     const a = await admin.getMe();
@@ -365,7 +366,7 @@ describe('mock adapter mirrors the backend – admin, refunds, capabilities, ins
       const bad = await code(login(api, '12ab'));
       expect(bad).toMatchObject({ status: 422, code: 'validation_error' });
       expect(bad?.errors?.[0]?.field).toBe('totp');
-      expect((await login(api, '111111')).tokenType).toBe('Bearer');
+      expect((await login(api, '111111')).tokenType).toBe('cookie');
       expect((await api.getSession()).role).toBe('admin');
       // anti-replay: the same code is spent
       const again = adminApi();

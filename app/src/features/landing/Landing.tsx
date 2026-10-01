@@ -112,8 +112,8 @@ export function Landing() {
           <ol className="grid list-none gap-5 p-0 md:grid-cols-3">
             {steps.map((s) => (
               <li key={s.n}>
-                <Card className="relative h-full pt-14">
-                  <span aria-hidden="true" className="absolute left-6 top-5 grid h-10 w-10 place-items-center rounded-full bg-primary font-extrabold text-primary-foreground">{s.n}</span>
+                <Card className="h-full">
+                  <span aria-hidden="true" className="mb-4 grid h-10 w-10 shrink-0 place-items-center rounded-full bg-primary font-extrabold text-primary-foreground">{s.n}</span>
                   <h3>{tl(t, `${s.k}_h`)}</h3>
                   <p className="text-muted">{tl(t, `${s.k}_p`)}</p>
                   <span className="inline-flex items-center gap-1.5 text-[0.9rem] font-semibold text-muted">

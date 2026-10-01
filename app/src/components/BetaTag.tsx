@@ -6,7 +6,7 @@ export function BetaTag() {
   return (
     <span
       title={t('beta_badge_hint')}
-      className="rounded-md border border-accent bg-accent-soft px-1.5 py-px text-[0.7rem] font-extrabold uppercase tracking-[0.06em] text-accent"
+      className="shrink-0 whitespace-nowrap rounded-md border border-accent bg-accent-soft px-1.5 py-px text-[0.7rem] font-extrabold uppercase tracking-[0.06em] text-accent"
     >
       {t('beta')}
     </span>

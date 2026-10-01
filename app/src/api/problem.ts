@@ -121,3 +121,16 @@ export function fieldProblem(p: ProblemDetails, field: string): FieldProblem | u
 export function isSuspendedByAdmin(p: ProblemDetails): boolean {
   return p.code === 'suspended_by_admin' || p.suspensionReason === 'admin';
 }
+
+/**
+ * 401 on an authenticated call = the session is gone: `invalid_token` (cookie session missing / expired / revoked) or `unauthorized` (Bearer, or no credentials at all).
+ * The UI answers with the sign-in screen; the HTTP adapter has already asked for a fresh CSRF token.
+ */
+export function isSessionLost(p: ProblemDetails): boolean {
+  return p.status === 401 && (p.code === 'invalid_token' || p.code === 'unauthorized');
+}
+
+/** 403 csrf_invalid that survived the single automatic retry (the adapter refreshed the token once already) */
+export function isCsrfFailure(p: ProblemDetails): boolean {
+  return p.status === 403 && p.code === 'csrf_invalid';
+}

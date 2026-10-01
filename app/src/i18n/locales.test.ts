@@ -32,6 +32,10 @@ describe('locales', () => {
       'cur_err_change_plan', 'cur_err_contact', 'pay_method_unavailable_currency', 'is_default_hint', 'is_err_threshold_order_default', 'sec_canceled_h', 'sec_canceled_p', 'a_signout_done', 'a_signout_failed', 'signout_done', 'signout_failed', 'signout_hint',
       'problem_subdomain_invalid', 'problem_subdomain_invalid_too_short', 'problem_subdomain_invalid_too_long', 'problem_subdomain_invalid_invalid_chars', 'problem_subdomain_invalid_invalid_edges', 'problem_subdomain_invalid_reserved',
       'problem_payment_not_found', 'problem_payment_not_received_on_admin_suspended', 'problem_invalid_credentials', 'problem_rate_limited',
+      'problem_csrf_invalid', 'problem_bad_request', 'problem_payload_too_large', 'problem_unsupported_media_type', 'login_expired_h', 'login_expired_p', 'pv_rolled_back_p',
+      'pay_p24_d', 'pay_sepa', 'pay_sepa_d', 'pay_mode_recurring', 'pay_mode_manual', 'method_mode_recurring', 'method_mode_manual', 'method_mode_manual_h', 'pay_method_gone', 'pay_methods_loading', 'pay_methods_empty',
+      'del_cd_h', 'del_cd_p', 'del_cd_p_admin', 'del_cd_p_sched', 'del_cd_p_overdue', 'del_cd_urgent', 'del_cd_left', 'del_cd_overdue', 'del_cd_since',
+      'mk_suspended_soon', 'mk_scheduled_deletion', 'mk_no_methods', 'mk_session_expired', 'mk_csrf_stale', 'mk_csrf_broken', 'mock_menu_right', 'mock_menu_left',
     ];
     for (const lang of ['en', 'pl', 'de']) for (const k of need) expect(L[lang]![k], `${lang}.${k}`).toBeTruthy();
   });
@@ -43,5 +47,21 @@ describe('locales', () => {
     for (const [lang, re] of [['en', /all devices/i], ['pl', /wszystkich urządzeń/i], ['de', /allen Geräten/i]] as const) {
       for (const k of ['a_signout_done', 'a_signout_failed', 'signout_done', 'signout_failed', 'signout_hint']) expect(L[lang]![k], `${lang}.${k}`).toMatch(re);
     }
+  });
+
+  it('every ProblemCode the client can see has a translated message (no code falls back to "problem_unknown" in any language)', () => {
+    const codes = [
+      'validation_error', 'unauthorized', 'forbidden', 'not_found', 'capacity_full', 'subdomain_taken', 'subdomain_invalid', 'email_in_use', 'idempotency_key_required', 'idempotency_key_reuse',
+      'idempotency_in_progress', 'idempotency_key_invalid', 'rate_limited', 'suspended_by_admin', 'not_suspended_by_admin', 'transition_not_allowed', 'subscription_exists', 'not_manual_renewal',
+      'renewal_not_allowed', 'free_plan', 'cancel_not_allowed', 'plan_not_found', 'subscription_not_found', 'instance_not_running', 'invalid_credentials', 'invalid_token', 'csrf_invalid', 'token_expired',
+      'token_used', 'admin_2fa_required', 'totp_required', 'method_not_available', 'currency_not_supported_for_method', 'invalid_instance_settings', 'payment_not_found',
+      'payment_not_received_on_admin_suspended', 'instance_not_found', 'deletion_not_allowed', 'empty_body', 'invalid_payload',
+      'bad_request', 'payload_too_large', 'unsupported_media_type', 'network_error', 'server_error', 'not_in_backend',
+    ];
+    for (const lang of ['en', 'pl', 'de']) for (const c of codes) expect(L[lang]![`problem_${c}`], `${lang}.problem_${c}`).toBeTruthy();
+  });
+
+  it('the 401 invalid_token message is neutral enough for an expired session AND a dead magic link', () => {
+    expect(en.problem_invalid_token).toMatch(/link|session/i);
   });
 });

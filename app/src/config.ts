@@ -33,12 +33,10 @@ export const config = {
   /** origin of the backend ('' = same origin); every path in the http adapter starts with /v1 (see src/api/http.ts) */
   apiBaseUrl: (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, ''),
   /**
-   * Session transport (OPEN question, see src/api/CONTRACT.md): 'cookie' = httpOnly cookie + credentials:'include' + CSRF header (default),
-   * 'bearer' = `Authorization: Bearer <token>` from the login/signup response (what the backend implements today).
+   * Session = httpOnly cookie `gh_session` (set by the backend, invisible to JS) + CSRF double submit: the backend sets the JS-readable cookie `gh_csrf`
+   * (GET /v1/auth/csrf) and wants its value back in `X-CSRF-Token` on every POST/PUT/PATCH/DELETE (openapi, CONTRACT-DIFF §6.6). The front stores no token.
    */
-  // default = bearer: the backend issues a JWT (no Set-Cookie, CORS without credentials / CSRF). `cookie` stays available until the open question in CONTRACT.md is decided
-  authMode: (import.meta.env.VITE_AUTH_MODE === 'cookie' ? 'cookie' : 'bearer') as 'cookie' | 'bearer',
-  csrfCookie: import.meta.env.VITE_CSRF_COOKIE ?? 'XSRF-TOKEN',
+  csrfCookie: import.meta.env.VITE_CSRF_COOKIE ?? 'gh_csrf',
   csrfHeader: import.meta.env.VITE_CSRF_HEADER ?? 'X-CSRF-Token',
   pollMs: intEnv(import.meta.env.VITE_POLL_MS, 1200),
   /** after the Stripe success URL: exponential backoff starting at pollMs (x2, capped at 8 x pollMs) until this timeout */

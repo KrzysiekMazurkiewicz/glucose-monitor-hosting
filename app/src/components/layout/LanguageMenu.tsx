@@ -1,0 +1,64 @@
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
+import { Check, ChevronDown, Globe } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { config, type LangCode } from '@/config';
+import { changeLang, isLang } from '@/i18n';
+import { cn } from '@/lib/utils';
+
+/**
+ * Compact language switcher: the bar only shows a globe + the language code (fixed width, so nothing moves when the language changes);
+ * the full names live in the list. Radix gives roving focus, type-ahead, Esc and focus return.
+ */
+export function LanguageMenu({ className }: { className?: string }) {
+  const { t, i18n } = useTranslation();
+  const lang = (isLang(i18n.language) ? i18n.language : 'en') as LangCode;
+  const current = config.langs.find((l) => l.code === lang);
+  return (
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger
+        id="langsel"
+        data-testid="lang-switch"
+        aria-label={`${t('language')}: ${current?.label ?? lang}`}
+        className={cn(
+          'inline-flex h-11 w-[84px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-[10px] border border-input-border bg-surface px-2 text-[0.95rem] font-bold uppercase tabular-nums text-foreground hover:bg-surface2 data-[state=open]:bg-surface2',
+          className,
+        )}
+      >
+        <Globe aria-hidden="true" className="h-[18px] w-[18px] shrink-0" />
+        <span aria-hidden="true" className="w-[1.6em] text-center">{lang}</span>
+        <ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0" />
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          align="end"
+          sideOffset={8}
+          collisionPadding={8}
+          className="z-[90] min-w-[200px] max-w-[calc(100vw-16px)] rounded-[14px] border border-border bg-surface p-1.5 text-foreground shadow-card"
+        >
+          <DropdownMenu.Label className="px-3 py-1.5 text-[0.8rem] font-bold uppercase tracking-wide text-muted">{t('lang_menu_hint')}</DropdownMenu.Label>
+          <DropdownMenu.RadioGroup value={lang} onValueChange={(v) => { if (isLang(v)) changeLang(v); }}>
+            {config.langs.map((l) => {
+              const soon = 'soon' in l && l.soon === true;
+              return (
+                <DropdownMenu.RadioItem
+                  key={l.code}
+                  value={l.code}
+                  disabled={soon}
+                  lang={l.code}
+                  data-testid={`lang-option-${l.code}`}
+                  className="relative flex min-h-[44px] cursor-pointer select-none items-center gap-3 whitespace-nowrap rounded-lg py-2 pl-9 pr-3 text-[0.97rem] outline-none data-[disabled]:cursor-not-allowed data-[disabled]:opacity-60 data-[highlighted]:bg-surface2 data-[state=checked]:font-bold"
+                >
+                  <DropdownMenu.ItemIndicator className="absolute left-3 grid h-4 w-4 place-items-center text-primary">
+                    <Check aria-hidden="true" className="h-4 w-4" strokeWidth={3} />
+                  </DropdownMenu.ItemIndicator>
+                  <span className="flex-1">{l.label}</span>
+                  <span aria-hidden="true" className="text-[0.8rem] font-bold uppercase text-muted">{soon ? t('soon') : l.code}</span>
+                </DropdownMenu.RadioItem>
+              );
+            })}
+          </DropdownMenu.RadioGroup>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
+}

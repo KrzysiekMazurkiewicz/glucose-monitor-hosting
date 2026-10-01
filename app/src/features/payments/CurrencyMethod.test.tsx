@@ -2,9 +2,9 @@ import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { seedCustomer } from '@/api/mock/seed';
-import { capabilities } from '@/api/mock/catalog';
-import type { PaymentCapabilitiesDto } from '@/api/types';
-import { blikModeOf, methodsBlockedFor, methodsFor } from '@/features/plans/usePlans';
+import { capabilities, paymentMethods } from '@/api/mock/catalog';
+import type { PaymentMethodInfoDto } from '@/api/types';
+import { effectiveMethod, methodsBlockedFor, modeOf } from '@/features/plans/usePlans';
 import i18n from '@/i18n';
 import { redirect } from '@/lib/redirect';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
@@ -12,37 +12,39 @@ import { makeApi, renderApp, setupI18n } from '@/test/render';
 type User = ReturnType<typeof userEvent.setup>;
 const SECRET = 'correct-horse-battery';
 
-describe('methodsFor – filtering by capabilities.currencies (nothing hard-coded)', () => {
-  const caps = (over: Partial<PaymentCapabilitiesDto> = {}): PaymentCapabilitiesDto => ({
-    methods: ['card', 'blik'],
-    currencies: { card: ['EUR', 'PLN'], blik: ['PLN'] },
-    blikMode: 'manual_renewal',
-    reminderDays: [7, 3, 1],
-    ...over,
+describe('payment-methods helpers – everything comes from GET /v1/payment-methods (nothing hard-coded)', () => {
+  const info = (method: PaymentMethodInfoDto['method'], currencies: string[], recurring: boolean): PaymentMethodInfoDto => ({ method, currencies, recurring, manualRenewal: !recurring });
+  const all = [info('card', ['EUR', 'PLN'], true), info('blik', ['PLN'], false), info('p24', ['PLN'], false), info('sepa_debit', ['EUR'], true)];
+
+  it('methodsBlockedFor lists the methods the server has in general but that do not take this currency', () => {
+    const eur = all.filter((m) => m.currencies.includes('EUR'));
+    expect(methodsBlockedFor(all, eur, 'EUR').map((m) => m.method)).toEqual(['blik', 'p24']);
+    const pln = all.filter((m) => m.currencies.includes('PLN'));
+    expect(methodsBlockedFor(all, pln, 'PLN').map((m) => m.method)).toEqual(['sepa_debit']);
+    expect(methodsBlockedFor(undefined, pln, 'PLN')).toEqual([]);
   });
 
-  it('card in every listed currency, BLIK only where the server says so; the blocked ones are reported', () => {
-    expect(methodsFor(caps(), 'PLN')).toEqual(['card', 'blik']);
-    expect(methodsFor(caps(), 'EUR')).toEqual(['card']);
-    expect(methodsBlockedFor(caps(), 'EUR')).toEqual(['blik']);
-    expect(methodsBlockedFor(caps(), 'PLN')).toEqual([]);
+  it('effectiveMethod keeps the choice when it is listed, otherwise the first offered one; an empty list yields nothing (no guessing)', () => {
+    expect(effectiveMethod(all, 'blik')).toBe('blik');
+    expect(effectiveMethod(all.slice(1), 'card')).toBe('blik');
+    expect(effectiveMethod([], 'card')).toBeUndefined();
+    expect(effectiveMethod(undefined, 'card')).toBeUndefined();
   });
 
-  it('follows the server: BLIK listed for EUR → offered; a method without a currency entry is not restricted; an empty list hides it', () => {
-    expect(methodsFor(caps({ currencies: { card: ['EUR', 'PLN'], blik: ['EUR', 'PLN'] } }), 'EUR')).toEqual(['card', 'blik']);
-    expect(methodsFor(caps({ currencies: {} }), 'EUR')).toEqual(['card', 'blik']);
-    expect(methodsFor(caps({ currencies: { card: [], blik: ['PLN'] } }), 'EUR')).toEqual([]);
-    expect(methodsFor(caps({ methods: ['card', 'blik', 'paypal'], currencies: { card: ['EUR'], blik: ['PLN'], paypal: ['EUR', 'PLN'] } }), 'EUR')).toEqual(['card', 'paypal']);
+  it('modeOf: recurring vs manual_renewal', () => {
+    expect(modeOf(all[0])).toBe('recurring');
+    expect(modeOf(all[1])).toBe('manual_renewal');
+    expect(modeOf(undefined)).toBeUndefined();
   });
 
-  it('before the capabilities are loaded only the card is offered; blikMode defaults to manual_renewal', () => {
-    expect(methodsFor(undefined, 'PLN')).toEqual(['card']);
-    expect(blikModeOf(undefined)).toBe('manual_renewal');
-  });
-
-  it('the mock capabilities have the backend shape {card:[EUR,PLN], blik:[PLN]}', () => {
-    expect(capabilities({ blikRecurring: false, paypal: false }).currencies).toEqual({ card: ['EUR', 'PLN'], blik: ['PLN'] });
-    expect(capabilities({ blikRecurring: false, paypal: false, blikAnyCurrency: true }).currencies.blik).toEqual(['EUR', 'PLN']);
+  it('the mock capabilities and payment-methods share one source: card EUR+PLN, BLIK PLN, P24 PLN, SEPA EUR; PayPal only with the flag', () => {
+    const flags = { blikRecurring: false, paypal: false };
+    expect(capabilities(flags).currencies).toEqual({ card: ['EUR', 'PLN'], blik: ['PLN'], p24: ['PLN'], sepa_debit: ['EUR'] });
+    expect(capabilities({ ...flags, blikAnyCurrency: true }).currencies.blik).toEqual(['EUR', 'PLN']);
+    expect(paymentMethods(flags, 'EUR').map((m) => m.method)).toEqual(['card', 'sepa_debit']);
+    expect(paymentMethods(flags, 'PLN').map((m) => m.method)).toEqual(['card', 'blik', 'p24']);
+    expect(paymentMethods({ ...flags, paypal: true }, 'EUR').map((m) => m.method)).toEqual(['card', 'paypal', 'sepa_debit']);
+    expect(paymentMethods({ ...flags, noMethods: true })).toEqual([]);
   });
 });
 
@@ -134,7 +136,8 @@ describe('wizard step 4 – BLIK and a plan in EUR', () => {
     await user.click(screen.getByTestId('pay-submit'));
     await screen.findByTestId('problem-alert');
     await act(() => i18n.changeLanguage(lang));
-    expect(screen.getByTestId('currency-error-text')).toHaveTextContent(text);
+    // the language change may move the (untouched) currency to PLN → the methods list is reloaded; the card button comes back with the answer
+    await waitFor(() => expect(screen.getByTestId('currency-error-text')).toHaveTextContent(text));
     expect(screen.getByRole('button', { name: sw })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: change })).toBeInTheDocument();
   });
@@ -191,11 +194,12 @@ describe('renewal dialog – BLIK and a plan in EUR', () => {
     expect(api.getDb().counters.renewals).toBe(1);
   });
 
-  it('no card in the capabilities for that currency → no "Pay by card" button, the text asks for another method', async () => {
+  it('no card in the payment-methods list for that currency → no "Pay by card" button, the text asks for another method', async () => {
     const user = userEvent.setup();
     const api = seed(true);
-    api.getPaymentCapabilities = () =>
-      Promise.resolve({ methods: ['card', 'blik'], currencies: { card: ['PLN'], blik: ['EUR', 'PLN'] }, blikMode: 'manual_renewal', reminderDays: [7, 3, 1] });
+    // the server lists no card for the plan's currency (EUR) – only BLIK (stale cache)
+    const blikOnly: PaymentMethodInfoDto[] = [{ method: 'blik', currencies: ['EUR', 'PLN'], recurring: false, manualRenewal: true }];
+    api.getPaymentMethods = (currency) => Promise.resolve(currency ? blikOnly : [...blikOnly, { method: 'card', currencies: ['PLN'], recurring: true, manualRenewal: false }]);
     renderApp('/dashboard', api);
     await user.click(await screen.findByTestId('pay-resume'));
     const dialog = await screen.findByRole('dialog');

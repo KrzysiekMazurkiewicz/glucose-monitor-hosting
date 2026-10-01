@@ -25,6 +25,7 @@ import type {
   MeDto,
   PaymentCapabilitiesDto,
   PaymentInfoDto,
+  PaymentMethodInfoDto,
   PaymentMethodType,
   PlanDto,
   ProblemCode,
@@ -34,7 +35,7 @@ import type {
   RenewResponseDto,
   RestartResultDto,
   SessionDto,
-  SessionTokenDto,
+  SessionInfoDto,
   SignupRequest,
   SignupResultDto,
   StatusDto,
@@ -43,16 +44,19 @@ import type {
   SubscriptionDto,
   WaitlistResultDto,
 } from '../types';
-import { canTransition } from '../types';
-import { BACKEND_PLANS, INCIDENTS, METHOD_CURRENCY_RESTRICTIONS, RESERVED_SUBDOMAINS, capabilities, planById } from './catalog';
+import { PAYMENT_METHOD_TYPES, canTransition } from '../types';
+import { emitSessionExpired } from '@/lib/sessionEvents';
+import { BACKEND_PLANS, INCIDENTS, METHOD_CURRENCY_RESTRICTIONS, RESERVED_SUBDOMAINS, capabilities, enabledMethods, methodMode, paymentMethods, planById } from './catalog';
 import type { CheckoutKind, CheckoutRec, Db } from './db';
 import { nextId } from './db';
-import { DEMO_EMAIL, invoicePdfUrl, makeBackups, seedCustomer, subscriptionPlan } from './seed';
+import { DEMO_EMAIL, RETENTION_DAYS, invoicePdfUrl, makeBackups, seedCustomer, subscriptionPlan } from './seed';
 import { emailOk, subdomainProblem } from '@/lib/validation';
 import { NS_LANGUAGES, type DataSourceType } from '../types';
 import { TIMEAGO_MINUTES, disablesLowAlarm, validateInstanceSettings } from '@/lib/instanceSettings';
 import { ADMIN_EMAIL } from './seed';
 
+/** admin suspension: data is kept 60 + 14 days (backend config, shown from GET /v1/me → dataDeletionAt) */
+const SUSPENSION_RETENTION_DAYS = RETENTION_DAYS;
 const STEPS: ProvisionStep[] = ['capacity', 'mongo', 'container', 'probe', 'finalize'];
 const MAGIC_TOKEN_RE = /^[A-Za-z0-9._~-]{8,512}$|^(expired|used|invalid)$/;
 const IDEM_KEY_RE = /^[A-Za-z0-9_\-:.]{8,128}$/;
@@ -136,6 +140,7 @@ export class MockApi implements GlucoApi {
   /** Idempotency-Key semantics (openapi): required, 8–128 chars; same key + same body → stored result; other body → 422. */
   private async idem<T>(key: string | undefined, scope: string, body: unknown, run: () => T | Promise<T>, required = true): Promise<T> {
     await this.gate();
+    this.csrfCheck();
     if (!key) {
       if (required) fail('idempotency_key_required', 400, 'Idempotency-Key header is required');
       return run();
@@ -156,9 +161,41 @@ export class MockApi implements GlucoApi {
     return structuredClone(result);
   }
 
-  /** 422 `method_not_available`: the method is known but switched off by the server config (PayPal without PAYPAL_ENABLED) */
+  /**
+   * CSRF double-submit (openapi: POST/PUT/PATCH/DELETE in a cookie session need `X-CSRF-Token` == cookie `gh_csrf`, else 403 `csrf_invalid`).
+   * The mock has no cookies: it simulates the two interesting outcomes of the real client's behaviour.
+   *  - `?mock=csrf-stale`: the first mutation meets an outdated token → 403 → the client fetches a new token (GET /auth/csrf) and repeats ONCE → success.
+   *  - `?mock=csrf-broken`: the server keeps rejecting even after the refresh → the client does NOT loop and the error reaches the UI.
+   * Counters (`csrfFetches`, `csrfRejections`) let tests prove "one retry, no loop".
+   */
+  private csrfCheck(): void {
+    const db = this.db;
+    const c = db.counters;
+    if (db.flags.csrfBroken) {
+      c.csrfRejections = (c.csrfRejections ?? 0) + 2; // the original request and the single retry
+      c.csrfFetches = (c.csrfFetches ?? 0) + 1;
+      fail('csrf_invalid', 403, 'CSRF token missing or invalid');
+    }
+    if (db.flags.csrfStale) {
+      db.flags.csrfStale = false;
+      c.csrfRejections = (c.csrfRejections ?? 0) + 1;
+      c.csrfFetches = (c.csrfFetches ?? 0) + 1;
+      db.csrf = `mock-csrf-${Math.random().toString(36).slice(2)}`;
+      this.persist(db);
+    }
+  }
+
+  /** the mock of the one-off `GET /v1/auth/csrf` the real client does on start (and after a 401 / 403 csrf_invalid) */
+  async initSession(): Promise<void> {
+    await this.gate();
+    this.db.counters.csrfFetches = (this.db.counters.csrfFetches ?? 0) + 1;
+    this.db.csrf = this.db.csrf ?? `mock-csrf-${Math.random().toString(36).slice(2)}`;
+    this.persist(this.db);
+  }
+
+  /** 422 `method_not_available`: the method is not enabled by the server config (PAYMENT_METHODS / PayPal without PAYPAL_ENABLED) */
   private assertMethodAvailable(method: PaymentMethodType): void {
-    if (method === 'paypal' && !this.db.flags.paypal) fail('method_not_available', 422, 'Payment method paypal is not available', { method });
+    if (!enabledMethods(this.db.flags).includes(method)) fail('method_not_available', 422, `Payment method ${method} is not available`, { method });
   }
 
   /** 422 `currency_not_supported_for_method` (backend assertCurrencySupported): BLIK only PLN; a free plan is never checked */
@@ -178,14 +215,27 @@ export class MockApi implements GlucoApi {
 
   /** any valid session (GET /me). An admin session without TOTP is refused like the backend does (403 admin_2fa_required). */
   private requireAnySession(): { email: string; role: 'customer' | 'admin' } {
-    const s = this.db.session;
-    if (!s) fail('unauthorized', 401, 'Sign in required');
+    const s = this.sessionOrExpire();
     if (s.role === 'admin' && s.otp === false) fail('admin_2fa_required', 403, 'Admin session with 2FA required');
     return s;
   }
 
-  private requireAnySessionOrNull(): { email: string; role: 'customer' | 'admin' } | null {
-    return this.db.session ? this.requireAnySession() : null;
+  /**
+   * The session cookie: missing or expired → 401 `invalid_token` (cookie sessions; Bearer would say `unauthorized`).
+   * `?mock=session-expired`: the cookie dies right before the next authenticated call – once; the client then shows the sign-in screen.
+   */
+  private sessionOrExpire(): NonNullable<Db['session']> {
+    const db = this.db;
+    if (db.session && db.flags.expireSession) {
+      db.flags.expireSession = false;
+      db.session = null;
+      db.counters.sessionRejections = (db.counters.sessionRejections ?? 0) + 1;
+      this.persist(db);
+      emitSessionExpired();
+      fail('invalid_token', 401, 'Session expired');
+    }
+    if (!db.session) fail('invalid_token', 401, 'Sign in required');
+    return db.session;
   }
 
   /** customer-only endpoints: every /v1/me* except GET /v1/me answers an admin with 403 */
@@ -196,8 +246,7 @@ export class MockApi implements GlucoApi {
   }
 
   private requireAdmin(): void {
-    const s = this.db.session;
-    if (!s) fail('unauthorized', 401, 'Sign in required');
+    const s = this.sessionOrExpire();
     if (s.role !== 'admin' || s.otp !== true) fail('admin_2fa_required', 403, 'Admin session with 2FA required');
   }
 
@@ -338,6 +387,12 @@ export class MockApi implements GlucoApi {
     return capabilities(this.db.flags);
   }
 
+  /** GET /v1/payment-methods[?currency=]: public, the list the order form and the pay dialog render (nothing hard-coded in the UI) */
+  async getPaymentMethods(currency?: string, o?: CallOptions): Promise<PaymentMethodInfoDto[]> {
+    await this.gate(o);
+    return structuredClone(paymentMethods(this.db.flags, currency));
+  }
+
   async checkSubdomain(name: string, o?: CallOptions): Promise<SubdomainCheckDto> {
     await this.gate(o);
     const n = name.trim().toLowerCase();
@@ -365,8 +420,10 @@ export class MockApi implements GlucoApi {
 
   /* ----------------------------------------------------------------- auth */
 
-  private token(): SessionTokenDto {
-    return { token: `mock.${Math.random().toString(36).slice(2)}`, tokenType: 'Bearer', expiresAt: addDaysIso(7) };
+  /** cookie session (SESSION_BEARER_ENABLED=false): `{tokenType:'cookie', expiresAt}` – no token in the body, the browser holds `gh_session` */
+  private token(): SessionInfoDto {
+    this.db.csrf = this.db.csrf ?? `mock-csrf-${Math.random().toString(36).slice(2)}`;
+    return { tokenType: 'cookie', expiresAt: addDaysIso(7) };
   }
 
   async signup(req: SignupRequest): Promise<SignupResultDto> {
@@ -397,7 +454,7 @@ export class MockApi implements GlucoApi {
    * Mock rules: any e-mail + non-empty password signs in as a customer (admin addresses are refused – see adminLogin).
    * When there is no matching customer the lifecycle demo customer (active Standard) is created for that e-mail.
    */
-  async login(req: LoginRequest): Promise<SessionTokenDto> {
+  async login(req: LoginRequest): Promise<SessionInfoDto> {
     await this.gate();
     if (!emailOk(req.email) || !req.password) {
       fail('invalid_credentials', 401, 'Invalid e-mail or password');
@@ -416,7 +473,7 @@ export class MockApi implements GlucoApi {
    * non-empty and not `wrong` → otherwise 401 invalid_credentials (no hint which part was wrong). The code must be 6 digits (else 422
    * validation_error on `totp`); `000000` and any code that was already accepted → 401 totp_required (anti-replay). Session: 2 h.
    */
-  async adminLogin(req: AdminLoginRequest): Promise<SessionTokenDto> {
+  async adminLogin(req: AdminLoginRequest): Promise<SessionInfoDto> {
     await this.gate();
     const errors: FieldProblem[] = [];
     if (!emailOk(req.email)) errors.push({ field: 'email', code: 'invalid_string' });
@@ -429,7 +486,8 @@ export class MockApi implements GlucoApi {
     this.db.usedTotp.push(req.totp);
     this.db.session = { email, role: 'admin', otp: true };
     this.persist(this.db);
-    return { token: `mock.admin.${Math.random().toString(36).slice(2)}`, tokenType: 'Bearer', expiresAt: new Date(Date.now() + 2 * 3_600_000).toISOString() };
+    this.db.csrf = this.db.csrf ?? `mock-csrf-${Math.random().toString(36).slice(2)}`;
+    return { tokenType: 'cookie', expiresAt: new Date(Date.now() + 2 * 3_600_000).toISOString() };
   }
 
   async requestMagicLink(email: string): Promise<void> {
@@ -443,7 +501,7 @@ export class MockApi implements GlucoApi {
    *  - any other well-formed token (≥ 8 chars of A-Za-z0-9._~-) signs in ONCE; redeeming it again → 401 token_used.
    * The real backend (today) answers all three failures with one 401 `invalid_token`.
    */
-  async verifyMagicLink(token: string): Promise<SessionTokenDto> {
+  async verifyMagicLink(token: string): Promise<SessionInfoDto> {
     await this.gate();
     const invalidToken = () => fail('invalid_token', 401, 'Link is invalid');
     // like the backend: an EMPTY token fails request validation (422, min length 1); any other bad/short token ("abc") is 401 invalid_token
@@ -463,7 +521,8 @@ export class MockApi implements GlucoApi {
   /** POST /v1/auth/logout – customer AND admin (also a session without 2FA); bumps token_version, so the session is gone everywhere */
   async logout(): Promise<void> {
     await this.gate();
-    if (!this.db.session) fail('unauthorized', 401, 'Sign in required');
+    this.csrfCheck();
+    this.sessionOrExpire();
     this.db.counters.logouts = (this.db.counters.logouts ?? 0) + 1;
     this.db.session = null;
     this.persist(this.db);
@@ -471,7 +530,9 @@ export class MockApi implements GlucoApi {
 
   async getSession(o?: CallOptions): Promise<SessionDto> {
     await this.gate(o);
-    const s = this.requireAnySessionOrNull();
+    // GET /auth/session never answers 401: no (or a dead) cookie → `{authenticated:false}`. The `session-expired` flag is consumed by the next data call instead.
+    const s = this.db.session;
+    if (s?.role === 'admin' && s.otp === false) return { authenticated: false };
     return s ? { authenticated: true, email: s.email, role: s.role } : { authenticated: false };
   }
 
@@ -489,7 +550,7 @@ export class MockApi implements GlucoApi {
     const s = this.requireAnySession();
     if (s.role === 'admin') {
       // openapi Me: an admin (2FA session) has role=admin, subscription = instance = null
-      return { id: 'acc_admin', email: s.email, role: 'admin', locale: 'en', timezone: 'UTC', createdAt: addDaysIso(-400), status: null, subscription: null, instance: null };
+      return { id: 'acc_admin', email: s.email, role: 'admin', locale: 'en', timezone: 'UTC', createdAt: addDaysIso(-400), status: null, subscription: null, instance: null, suspendedAt: null, dataDeletionAt: null };
     }
     this.settleDue();
     const a = this.db.account;
@@ -504,6 +565,9 @@ export class MockApi implements GlucoApi {
       status: sub?.status ?? null,
       subscription: sub,
       instance: this.db.instance,
+      // backend GET /me: only while suspended; dataDeletionAt = subscription.dataRetainedUntil (also in scheduled_deletion, where `deletionScheduled` is set)
+      suspendedAt: sub?.status === 'suspended' ? sub.suspendedAt : null,
+      dataDeletionAt: sub?.status === 'suspended' ? sub.dataRetainedUntil : null,
     });
   }
 
@@ -530,9 +594,7 @@ export class MockApi implements GlucoApi {
 
   private billingModeFor(method: PaymentMethodType, plan: PlanDto): CheckoutRec['billingMode'] {
     if (plan.priceMinor === 0) return 'manual_renewal';
-    if (method === 'card') return 'recurring';
-    if (method === 'paypal') return 'manual_renewal'; // backend: PayPal = one-off payment + reminders
-    return this.db.flags.blikRecurring && plan.currency === 'PLN' ? 'recurring' : 'manual_renewal';
+    return methodMode(method, this.db.flags, plan.currency); // same source as GET /v1/payment-methods
   }
 
   async checkout(req: CheckoutRequest, key: string): Promise<CheckoutResponseDto> {
@@ -545,7 +607,7 @@ export class MockApi implements GlucoApi {
       if (typeof req.apiSecret !== 'string' || req.apiSecret.length < 12 || req.apiSecret.length > 64 || /\s/.test(req.apiSecret)) {
         errors.push({ field: 'apiSecret', code: req.apiSecret && req.apiSecret.length > 64 ? 'too_big' : 'too_small' });
       }
-      if (req.method && !['card', 'blik', 'paypal'].includes(req.method)) errors.push({ field: 'method', code: 'invalid_enum_value' });
+      if (req.method && !(PAYMENT_METHOD_TYPES as readonly string[]).includes(req.method)) errors.push({ field: 'method', code: 'invalid_enum_value' });
       errors.push(...structuralSettingsErrors(req.instanceSettings));
       if (errors.length) invalid(errors);
       // backend order: method availability → semantic instanceSettings check → plan / subdomain / capacity
@@ -643,6 +705,7 @@ export class MockApi implements GlucoApi {
 
   async cancelSubscription(): Promise<SubscriptionDto> {
     await this.gate();
+    this.csrfCheck();
     const sub = this.sub();
     if (sub.status !== 'active' && sub.status !== 'past_due') fail('cancel_not_allowed', 409, 'Only an active subscription can be changed');
     sub.cancelAtPeriodEnd = true;
@@ -653,6 +716,7 @@ export class MockApi implements GlucoApi {
 
   async resumeSubscription(): Promise<SubscriptionDto> {
     await this.gate();
+    this.csrfCheck();
     const sub = this.sub();
     if (sub.status !== 'active' && sub.status !== 'past_due') fail('cancel_not_allowed', 409, 'Only an active subscription can be changed');
     sub.cancelAtPeriodEnd = false;
@@ -663,6 +727,7 @@ export class MockApi implements GlucoApi {
 
   async deleteAccount(): Promise<DeleteAccountResultDto> {
     await this.gate();
+    this.csrfCheck();
     this.requireSession();
     const sub = this.db.subscription;
     let deleteAfter: string | null = null;
@@ -826,6 +891,7 @@ export class MockApi implements GlucoApi {
    */
   async markPaymentRefunded(paymentId: string): Promise<MarkRefundedResultDto> {
     await this.gate();
+    this.csrfCheck();
     this.requireAdmin();
     const rec = this.db.payments[paymentId];
     if (!rec) fail('payment_not_found', 404, 'Payment not found');
@@ -866,7 +932,7 @@ export class MockApi implements GlucoApi {
       sub.status = to;
       sub.suspensionReason = to === 'suspended' ? 'admin' : null;
       sub.suspendedAt = to === 'suspended' ? new Date().toISOString() : null;
-      sub.dataRetainedUntil = to === 'suspended' ? addDaysIso(60) : null;
+      sub.dataRetainedUntil = to === 'suspended' ? addDaysIso(SUSPENSION_RETENTION_DAYS) : null; // backend: 60 days suspended + 14 days grace
       if (this.db.instance) this.db.instance.state = to === 'suspended' ? 'stopped' : 'online';
     }
     this.persist(this.db);
@@ -874,11 +940,13 @@ export class MockApi implements GlucoApi {
 
   async suspendCustomer(subscriptionId: string): Promise<void> {
     await this.gate();
+    this.csrfCheck();
     this.setCustomer(subscriptionId, 'suspended', true);
   }
 
   async resumeCustomer(subscriptionId: string, byAdmin: boolean): Promise<void> {
     await this.gate();
+    this.csrfCheck();
     this.setCustomer(subscriptionId, 'active', byAdmin);
   }
 

@@ -10,7 +10,6 @@ interface ImportMetaEnv {
   readonly VITE_MOCK_BLIK_CONFIRM_MS?: string;
   readonly VITE_MOCK_BLIK_RECURRING?: string;
   readonly VITE_POLL_MS?: string;
-  readonly VITE_AUTH_MODE?: 'cookie' | 'bearer';
   readonly VITE_CSRF_COOKIE?: string;
   readonly VITE_CSRF_HEADER?: string;
   readonly VITE_CONFIRM_TIMEOUT_MS?: string;
