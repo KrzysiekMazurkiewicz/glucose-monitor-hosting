@@ -97,29 +97,46 @@ function HeroVisual() {
         </div>
       </div>
 
-      {/* phone: the Nightscout clock view (black screen, big number) */}
-      <div aria-hidden="true" className="absolute bottom-0 right-0 hidden h-[410px] w-[200px] flex-col overflow-hidden rounded-[34px] border-8 border-[#0B0F0E] bg-black shadow-[0_30px_60px_-24px_rgba(20,32,30,0.6)] sm:flex">
-        <div className="flex justify-between px-4 pt-2.5 text-[0.65rem] font-bold text-[#D93A2F]">
-          <span>3:12</span>
+      {/* phone: Nightscout in the daytime – colourful, in range */}
+      <div aria-hidden="true" className="absolute bottom-0 right-0 hidden h-[410px] w-[200px] flex-col overflow-hidden rounded-[34px] border-8 border-[#0B0F0E] bg-[linear-gradient(170deg,#D7F2E6_0%,#E8F1FB_55%,#FFF4E3_100%)] text-[#14201E] shadow-[0_30px_60px_-24px_rgba(20,32,30,0.6)] sm:flex">
+        <div className="flex justify-between px-4 pt-2.5 text-[0.65rem] font-bold">
+          <span>12:40</span>
           <span className="h-3.5 w-11 rounded-lg bg-[#0B0F0E]" />
-          <span>64%</span>
+          <span>82%</span>
         </div>
-        <div className="flex flex-col gap-0.5 px-4 pt-6">
-          <span className="text-[0.7rem] font-semibold text-[#E0675E]">{names[0]} · {t('l2_vis_ago')}</span>
+        <div className="flex flex-col gap-1 px-4 pt-5">
+          <span className="inline-flex items-center gap-1.5 text-[0.7rem] font-semibold text-[#4A5654]">
+            <span className="grid h-5 w-5 place-items-center rounded-full bg-[#0E6B5E] text-[0.6rem] font-extrabold text-white">{names[0]!.charAt(0)}</span>
+            {names[0]} · {t('l2_vis_ago')}
+          </span>
           <div className="flex items-end gap-1">
-            <span className="text-[4.25rem] font-extrabold leading-[0.9] tracking-[-0.06em] text-[#FF453A]">74</span>
-            <span className="pb-1.5 text-[1.4rem] font-bold text-[#FF453A]">→</span>
+            <span className="text-[4.25rem] font-extrabold leading-[0.9] tracking-[-0.06em] text-[#0B7A52]">128</span>
+            <span className="pb-1.5 text-[1.4rem] font-bold text-[#0B7A52]">↗</span>
           </div>
-          <span className="text-[0.75rem] font-bold text-[#E0675E]">−1 mg/dL / 5 min</span>
+          <span className="self-start rounded-full bg-[#0B7A52] px-2 py-0.5 text-[0.65rem] font-bold text-white">{t('l2_vis_inrange')} · +2 mg/dL</span>
         </div>
-        <div className="px-2.5 pt-4">
-          <svg viewBox="0 0 600 200" preserveAspectRatio="none" className="block h-[70px] w-full">
-            <rect x="0" y="92" width="600" height="85" rx="10" fill="rgba(255,69,58,.10)" />
-            <path d="M0,110 C100,120 200,150 300,165 C400,175 500,172 600,170" fill="none" stroke="#C7372D" strokeWidth="3" vectorEffect="non-scaling-stroke" />
+        <div className="px-2.5 pt-3">
+          <svg viewBox="0 0 600 200" preserveAspectRatio="none" className="block h-[78px] w-full">
+            <defs>
+              <linearGradient id="l2-phone" x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0" stopColor="#4F72B8" />
+                <stop offset=".55" stopColor="#16A36E" />
+                <stop offset="1" stopColor="#0E6B5E" />
+              </linearGradient>
+            </defs>
+            <rect x="0" y="70" width="600" height="95" rx="12" fill="rgba(22,163,110,.14)" />
+            <path d="M0,150 C80,140 140,96 220,92 C300,88 360,128 430,120 C500,112 550,96 600,90" fill="none" stroke="url(#l2-phone)" strokeWidth="4" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
           </svg>
         </div>
+        <div className="grid grid-cols-2 gap-1.5 px-3 pt-3">
+          <span className="flex flex-col rounded-xl bg-white/80 px-2 py-1.5"><b className="text-[0.95rem] text-[#0B7A52]">78%</b><span className="text-[0.55rem] text-[#4A5654]">{t('l2_vis_inrange')}</span></span>
+          <span className="flex flex-col rounded-xl bg-white/80 px-2 py-1.5"><b className="text-[0.95rem] text-[#4F72B8]">6,8%</b><span className="text-[0.55rem] text-[#4A5654]">GMI</span></span>
+          <span className="col-span-2 flex h-2 gap-0.5 overflow-hidden rounded-[5px]">
+            <span className="w-[3%] bg-[#E05A5A]" /><span className="w-[78%] bg-[#16A36E]" /><span className="w-[15%] bg-[#F2B45A]" /><span className="w-[4%] bg-[#B4532A]" />
+          </span>
+        </div>
         <div className="flex-1" />
-        <span className="pb-4 text-center text-[0.65rem] font-bold uppercase tracking-[0.06em] text-[#E0675E]">{t('l2_vis_clock')}</span>
+        <span className="pb-4 text-center text-[0.65rem] font-bold uppercase tracking-[0.06em] text-[#0E6B5E]">{t('l2_vis_clock')}</span>
       </div>
 
       {/* alarm notification */}
