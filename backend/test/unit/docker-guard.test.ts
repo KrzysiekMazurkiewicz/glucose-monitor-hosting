@@ -49,11 +49,30 @@ describe('docker-guard policy (pure)', () => {
     ['root user', mutate((b) => { b.User = 'root'; })],
     ['volumes', mutate((b) => { b.Volumes = { '/data': {} }; })],
     ['publish all', mutate((b) => { b.HostConfig.PublishAllPorts = true; })],
+    ['image suffix trick', mutate((b) => { b.Image = 'nightscout/cgm-remote-monitor-evil:latest'; })],
+    ['image sub-path trick', mutate((b) => { b.Image = 'nightscout/cgm-remote-monitor/evil'; })],
+    ['root uid:gid', mutate((b) => { b.User = '0:0'; })],
+    ['root user:group', mutate((b) => { b.User = 'root:root'; })],
+    ['extra network endpoint', mutate((b) => { b.NetworkingConfig.EndpointsConfig.backend = {}; })],
+    ['cmd override', mutate((b) => { b.Cmd = ['sh', '-c', 'id']; })],
+    ['entrypoint override', mutate((b) => { b.Entrypoint = ['/bin/sh']; })],
+    ['traefik rule hijacking API host', mutate((b) => { b.Labels['traefik.http.routers.ns-anna-cgm.rule'] = 'Host(`api.ns.example.test`)'; })],
+    ['traefik rule with extra host', mutate((b) => { b.Labels['traefik.http.routers.ns-anna-cgm.rule'] = 'Host(`anna-cgm.ns.example.test`) || Host(`api.ns.example.test`)'; })],
+    ['traefik router for another name', mutate((b) => { b.Labels['traefik.http.routers.api.rule'] = 'Host(`anna-cgm.ns.example.test`)'; })],
+    ['traefik middleware', mutate((b) => { b.Labels['traefik.http.routers.ns-anna-cgm.middlewares'] = 'admin-auth@docker'; })],
+    ['traefik other network', mutate((b) => { b.Labels['traefik.docker.network'] = 'backend'; })],
+    ['foreign label', mutate((b) => { b.Labels['com.docker.compose.project'] = 'glucohost'; })],
   ])('create rejected: %s', (_n, body) => {
     expect(validateCreateBody(body, 'ns-anna-cgm', P)).not.toBeNull();
   });
-  it.each(['anna', 'ns-', 'ns-A', 'postgres', 'ns-a', 'ns-../x', 'ns-anna_cgm', null])('create rejected for name %s', (name) => {
+  it.each(['anna', 'ns-', 'ns-A', 'postgres', 'ns-a', 'ns-../x', 'ns-anna_cgm', 'ns-api', 'ns-admin', 'ns-a--b', null])('create rejected for name %s', (name) => {
     expect(validateCreateBody(goodBody(), name as any, P)).not.toBeNull();
+  });
+  it('accepts pinned image tags/digests and enforces BASE_DOMAIN in the Traefik rule when configured', () => {
+    for (const img of ['nightscout/cgm-remote-monitor', 'nightscout/cgm-remote-monitor:15.0.3', `nightscout/cgm-remote-monitor@sha256:${'a'.repeat(64)}`])
+      expect(validateCreateBody({ ...goodBody(), Image: img }, 'ns-anna-cgm', P), img).toBeNull();
+    expect(validateCreateBody(goodBody(), 'ns-anna-cgm', defaultPolicy({ baseDomain: 'ns.example.test' }))).toBeNull();
+    expect(validateCreateBody(goodBody(), 'ns-anna-cgm', defaultPolicy({ baseDomain: 'other.example' }))).not.toBeNull();
   });
   it('allows start/stop/restart/inspect/delete only for saas=true containers', async () => {
     for (const [m, path] of [['POST', '/containers/mine/start'], ['POST', '/containers/mine/stop?t=15'], ['POST', '/containers/mine/restart'], ['GET', '/containers/mine/json'], ['DELETE', '/containers/mine?force=true&v=true']] as const) {

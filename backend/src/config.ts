@@ -43,6 +43,8 @@ const schema = z.object({
   DELETION_WARNING_DAYS: z.coerce.number().int().default(14),
   GDPR_DELETE_DELAY_HOURS: z.coerce.number().int().default(72),
   CHECKOUT_TTL_HOURS: z.coerce.number().int().default(24),
+  IDEMPOTENCY_TTL_HOURS: z.coerce.number().int().positive().default(24),
+  IDEMPOTENCY_STALE_SECONDS: z.coerce.number().int().positive().default(300),
   REMINDER_DAYS: z.string().default('7,3,1'),
 
   NS_IMAGE: z.string().default('nightscout/cgm-remote-monitor:latest'),
@@ -93,6 +95,10 @@ export type AppConfig = {
   deletionWarningDays: number;
   gdprDeleteDelayHours: number;
   checkoutTtlHours: number;
+  /** po tylu godzinach klucz Idempotency-Key jest usuwany przez scheduler (jak w Stripe: 24 h) */
+  idempotencyTtlHours: number;
+  /** klucz „w trakcie” starszy niż tyle sekund = porzucony (crash procesu); powtórka może go przejąć zamiast wiecznego 409 */
+  idempotencyStaleSeconds: number;
   reminderDays: number[];
   nsImage: string;
   dockerNetwork: string;
@@ -141,6 +147,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     deletionWarningDays: e.DELETION_WARNING_DAYS,
     gdprDeleteDelayHours: e.GDPR_DELETE_DELAY_HOURS,
     checkoutTtlHours: e.CHECKOUT_TTL_HOURS,
+    idempotencyTtlHours: e.IDEMPOTENCY_TTL_HOURS,
+    idempotencyStaleSeconds: e.IDEMPOTENCY_STALE_SECONDS,
     reminderDays: e.REMINDER_DAYS.split(',').map((x) => Number(x.trim())).filter((n) => n > 0).sort((a, b) => b - a),
     nsImage: e.NS_IMAGE,
     dockerNetwork: e.DOCKER_NETWORK,

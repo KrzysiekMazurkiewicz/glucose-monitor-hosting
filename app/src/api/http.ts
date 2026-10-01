@@ -25,7 +25,7 @@ import type {
 export type AuthMode = 'cookie' | 'bearer';
 
 export interface HttpOptions {
-  /** 'cookie' (default): httpOnly session cookie + credentials:'include' + CSRF header. 'bearer': Authorization header. */
+  /** default: config.authMode (VITE_AUTH_MODE, 'bearer' unless set to 'cookie'). 'cookie': httpOnly session cookie + credentials:'include' + CSRF header. 'bearer': Authorization header. */
   authMode?: AuthMode;
   fetchImpl?: typeof fetch;
   /** where the Bearer token survives the Stripe redirect (default sessionStorage) */
