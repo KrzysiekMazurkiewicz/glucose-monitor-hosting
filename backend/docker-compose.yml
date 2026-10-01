@@ -167,6 +167,10 @@ services:
     environment:
       DATABASE_URL: postgres://glucohost:${POSTGRES_PASSWORD}@postgres:5432/glucohost
       REDIS_URL: redis://redis:6379
+      # Przed API stoi proxy (Traefik nadpisuje przychodzący X-Forwarded-For). Bez zaufanego proxy (false) wszyscy klienci mieliby wspólny limit (IP Traefika);
+      # z `true` limit dałoby się obejść fałszywym nagłówkiem. Wartość to LISTA IP/CIDR proxy; sama liczba skoków NIE działa (Fastify 5 jej nie honoruje, backend odrzuca ją przy starcie).
+      # Domyślna 172.16.0.0/12 obejmuje prywatne sieci Dockera – ZAWĘŹ ją do podsieci sieci `edge` (docker network inspect <projekt>_edge), patrz .env.example.
+      TRUST_PROXY: ${TRUST_PROXY:-172.16.0.0/12}
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
