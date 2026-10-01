@@ -25,7 +25,7 @@ import { methodLabel, planLabel } from '@/lib/i18nHelpers';
 import { useIdempotencyKey } from '@/lib/idempotency';
 import { cn } from '@/lib/utils';
 import { ChangePlanDialog, ConfirmDialog, DeleteDialog, PayDialog, SecretDialog } from './dialogs';
-import { AccountNav } from './AccountNav';
+import { AccountShell } from './AccountNav';
 import { ExportStatus } from './ExportStatus';
 import { useExport } from './useExport';
 
@@ -171,7 +171,7 @@ export function Dashboard() {
   /* ----- empty: account exists but nothing has been set up ----- */
   if (!sub || !instance) {
     return (
-      <Page>
+      <AccountShell me={data}>
         <PageHeading title={t('dash_h')} />
         <Card className="px-6 py-14 text-center" data-testid="dash-empty">
           <div className="mx-auto mb-4 grid h-[72px] w-[72px] place-items-center rounded-full bg-primary-soft text-primary"><Server aria-hidden="true" className="h-8 w-8" /></div>
@@ -179,7 +179,7 @@ export function Dashboard() {
           <p className="mx-auto mb-5 max-w-[32em] text-muted">{t('empty_p')}</p>
           <Link to="/order/1" className={cn(buttonVariants({ size: 'lg' }), 'no-underline')}>{t('cta_start')}</Link>
         </Card>
-      </Page>
+      </AccountShell>
     );
   }
 
@@ -224,10 +224,7 @@ export function Dashboard() {
   };
 
   return (
-    <Page className="lg:[&>.wrap]:max-w-[1240px]">
-      <div className="grid gap-8 lg:grid-cols-[240px_minmax(0,1fr)]">
-      <aside className="min-w-0"><AccountNav /></aside>
-      <div className="min-w-0">
+    <AccountShell me={data}>
       <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
           <PageHeading title={t('dash_h')} className="!mb-1" />
@@ -631,9 +628,6 @@ export function Dashboard() {
           mode={pay}
         />
       ) : null}
-      
-      </div>
-      </div>
-    </Page>
+    </AccountShell>
   );
 }

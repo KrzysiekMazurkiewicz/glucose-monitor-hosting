@@ -239,7 +239,7 @@ export function Landing() {
 
       {/* ---------------- for whom ---------------- */}
       <section aria-labelledby="who-h" className={cn(section, 'flex flex-col gap-10')}>
-        <h2 id="who-h" className={cn(h2, 'max-w-[700px]')}>{t('l2_who_h')}</h2>
+        <h2 id="who-h" tabIndex={-1} className={cn(h2, 'max-w-[700px]')}>{t('l2_who_h')}</h2>
         <ul className="m-0 grid list-none gap-4 p-0 md:grid-cols-3">
           {personas.map((p) => (
             <li key={p.k} className="flex flex-col gap-3.5 rounded-[22px] border border-border bg-surface p-7">
@@ -254,7 +254,7 @@ export function Landing() {
       {/* ---------------- what you get ---------------- */}
       <section aria-labelledby="feat-h" className="border-y border-border bg-surface">
         <div className={cn(section, 'flex flex-col gap-10')}>
-          <h2 id="feat-h" className={h2}>{t('l2_ft_h')}</h2>
+          <h2 id="feat-h" tabIndex={-1} className={h2}>{t('l2_ft_h')}</h2>
           <ul className="m-0 grid list-none gap-3.5 p-0 sm:grid-cols-2">
             <li className="flex min-w-0 flex-col gap-3 rounded-[22px] bg-surface2 p-7 sm:col-span-2">
               <h3 className="m-0 inline-flex items-center gap-2 text-[1.25rem] font-extrabold tracking-[-0.02em]"><Users aria-hidden="true" className="h-5 w-5 text-primary" />{t('l2_ft_family_h')}</h3>
@@ -363,7 +363,7 @@ export function Landing() {
           <Link
             to={ctaTo}
             onClick={() => update({ plan: 'trial' })}
-            className="group inline-flex h-14 items-center gap-2 whitespace-nowrap rounded-[14px] bg-white px-7 text-base font-extrabold text-[#07524f] no-underline hover:bg-[#F6F4EF] hover:text-[#07524f]"
+            className="group inline-flex h-14 items-center gap-2 whitespace-nowrap rounded-[14px] bg-white px-7 text-base font-extrabold text-[#0a5a4f] no-underline hover:bg-[#F6F4EF] hover:text-[#0a5a4f]"
           >
             {full ? t('cta_waitlist') : t('l2_cta_trial')}
             <ArrowRight aria-hidden="true" className="h-5 w-5 transition-transform group-hover:translate-x-0.5" />

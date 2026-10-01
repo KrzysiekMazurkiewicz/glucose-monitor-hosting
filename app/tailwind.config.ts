@@ -22,6 +22,7 @@ export default {
         warn: { DEFAULT: v('warn'), bg: v('warn-bg') },
         bad: { DEFAULT: v('bad'), bg: v('bad-bg') },
         info: { DEFAULT: v('info'), bg: v('info-bg') },
+        g: { ok: v('g-ok'), 'ok-bg': v('g-ok-bg'), high: v('g-high'), 'high-bg': v('g-high-bg'), low: v('g-low'), 'low-bg': v('g-low-bg'), stale: v('g-stale'), 'stale-bg': v('g-stale-bg'), soon: v('g-soon') },
       },
       borderRadius: { DEFAULT: '10px', lg: '14px', xl: '18px' },
       boxShadow: { card: v('shadow') },

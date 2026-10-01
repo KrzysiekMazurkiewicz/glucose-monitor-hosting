@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { TodayScreen } from './TodayScreen';
 import type { PreviewText } from './text';
 
 /* Shared bits of the preview screens: static example data, every control disabled. */
@@ -64,88 +65,7 @@ function QrBox({ label }: { label: string }) {
   );
 }
 
-const CURVE = 'M0,128 C40,118 80,104 120,100 C160,96 190,104 220,116 C250,128 280,150 320,160 C360,170 390,164 420,150 C450,136 470,124 500,120 C530,114 560,108 600,104';
-
-function Chart({ height = 180, marks }: { height?: number; marks?: string[] }) {
-  return (
-    <div className="relative" aria-hidden="true">
-      <svg viewBox="0 0 600 200" preserveAspectRatio="none" className="block w-full" style={{ height }}>
-        <rect x="0" y="92" width="600" height="85" rx="8" fill="var(--chart-band)" opacity=".7" />
-        <path d={CURVE} fill="none" stroke="var(--chart-line)" strokeWidth="3" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
-      </svg>
-      {marks ? (
-        <div className="mt-2 flex flex-wrap gap-3 text-[0.8rem] text-muted">
-          {marks.map((m, i) => (
-            <span key={m} className="inline-flex items-center gap-1.5">
-              <span className={cn('grid h-5 w-5 place-items-center rounded-full text-[0.65rem] font-extrabold text-white', ['bg-[#C27A12]', 'bg-[#3D5FA3]', 'bg-[#2E8A5C]'][i])}>{m.charAt(0)}</span>
-              {m}
-            </span>
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function PersonTabs({ t }: { t: PreviewText }) {
-  const vals: [number | string, string, string][] = [[142, '↗', 'text-ok'], [196, '→', 'text-warn'], [168, '·', 'text-muted']];
-  return (
-    <div className="grid gap-3 sm:grid-cols-3" aria-hidden="true">
-      {t.people.map((p, i) => (
-        <div key={p} className={cn('flex items-center justify-between gap-3 rounded-[16px] bg-surface px-4 py-3', i === 0 ? 'border-2 border-foreground' : 'border border-border')}>
-          <div className="min-w-0"><b className="block">{p}</b><span className="text-[0.85rem] text-muted">{t.ago[i]}</span></div>
-          <span className={cn('text-[1.5rem] font-extrabold', vals[i]![2])}>{vals[i]![0]} {vals[i]![1]}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
 /* ------------------------------------------------------------------ screens */
-
-function Today({ t }: { t: PreviewText }) {
-  const s = t.today;
-  const bandTone = ['bg-bad', 'bg-[#E05A5A]', 'bg-ok', 'bg-warn', 'bg-accent'];
-  return (
-    <div className="grid gap-5">
-      <PersonTabs t={t} />
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
-        <Box>
-          <div className="mb-3 flex flex-wrap items-end gap-4">
-            <span className="text-[4.5rem] font-extrabold leading-[0.85] tracking-[-0.06em] text-ok">142</span>
-            <div className="grid gap-1">
-              <Badge tone="ok" className="justify-self-start">{t.inRange}</Badge>
-              <b className="text-[1.15rem]">↗ +3 mg/dL / 5 min</b>
-              <span className="text-[0.9rem] text-muted">mg/dL · {t.rising} · {t.ago[0]}</span>
-            </div>
-          </div>
-          <Chart height={200} marks={s.marks} />
-          <div className="mt-4 flex flex-wrap gap-2">{s.actions.map((a) => <Off key={a}>{a}</Off>)}</div>
-          <p className="mb-0 mt-2 text-[0.85rem] text-muted">{s.actionsNote}</p>
-        </Box>
-        <div className="grid content-start gap-5">
-          <Box title={s.loopH} action={<span className="text-[0.85rem] text-muted">{s.loopAgo}</span>}><Kv rows={s.loop} /></Box>
-          <Box title={s.gearH}><Kv rows={s.gear} /></Box>
-        </div>
-      </div>
-      <Box title={s.tirH}>
-        <p className="-mt-2 mb-4 text-[0.9rem] text-muted">{s.tirP}</p>
-        <div className="mb-4 flex h-3 gap-0.5 overflow-hidden rounded-md" aria-hidden="true">
-          {[0.5, 2.5, 78, 15, 4].map((w, i) => <div key={i} className={bandTone[i]} style={{ width: `${w}%` }} />)}
-        </div>
-        <ul className="m-0 grid list-none gap-2 p-0 sm:grid-cols-5">
-          {s.bands.map(([label, pct, goal]) => (
-            <li key={label} className="rounded-xl bg-surface2 p-3">
-              <span className="block text-[0.8rem] text-muted">{label}</span>
-              <b className="text-[1.25rem]">{pct}</b>
-              <span className="block text-[0.75rem] text-muted">{s.goal} {goal}</span>
-            </li>
-          ))}
-        </ul>
-      </Box>
-    </div>
-  );
-}
 
 function Journal({ t }: { t: PreviewText }) {
   const s = t.journal;
@@ -473,7 +393,7 @@ function Gear({ t }: { t: PreviewText }) {
   return (
     <div className="grid gap-5">
       <Chips items={t.people} />
-      <Box title={t.today.gearH}><Kv rows={t.today.gear} /></Box>
+      <Box title={t.today.gearH}><Kv rows={t.today.people[0]!.gear} /></Box>
       <Box title={s.suppliesH} action={<Off>{s.addDelivery}</Off>}><Kv rows={s.supplies} /></Box>
       <p className="m-0 rounded-xl bg-surface2 p-4 text-[0.95rem]">{s.rx} <b>{s.rxNext}</b></p>
     </div>
@@ -493,7 +413,7 @@ function Integrations({ t }: { t: PreviewText }) {
 }
 
 export const PREVIEW_SCREENS = {
-  today: Today,
+  today: TodayScreen,
   journal: Journal,
   reports: Reports,
   meals: Meals,
@@ -510,6 +430,9 @@ export const PREVIEW_SCREENS = {
 } as const;
 
 export type PreviewScreen = keyof typeof PREVIEW_SCREENS;
+
+/** screens that draw their own title row (date kicker, view switch) – the page shell then skips its own */
+export const OWN_HEADER: ReadonlySet<string> = new Set(['today']);
 
 export function isPreviewScreen(x: string | undefined): x is PreviewScreen {
   return !!x && Object.prototype.hasOwnProperty.call(PREVIEW_SCREENS, x);
