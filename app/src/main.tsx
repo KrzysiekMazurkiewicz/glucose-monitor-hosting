@@ -10,6 +10,8 @@ import i18n, { initI18n } from '@/i18n';
 import { normalizeHashRoute } from '@/lib/hashRoute';
 import { ThemeProvider } from '@/lib/theme';
 import { routes } from '@/router';
+// self-hosted (no third-party font CDN: health-data service, GDPR); only the latin + latin-ext subsets are downloaded (unicode-range)
+import '@fontsource-variable/plus-jakarta-sans/wght.css';
 import './index.css';
 
 async function bootstrap() {
