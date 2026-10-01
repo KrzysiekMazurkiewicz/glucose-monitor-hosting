@@ -4,7 +4,7 @@ import { forwardRef, type ButtonHTMLAttributes } from 'react';
 import { cn } from '@/lib/utils';
 
 export const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-2 rounded-xl border-2 border-transparent text-center font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 active:translate-y-px [overflow-wrap:anywhere] [&_svg]:shrink-0',
+  'inline-flex items-center justify-center gap-2 rounded-xl border-2 border-transparent text-center font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 active:translate-y-px [overflow-wrap:break-word] [&_svg]:shrink-0',
   {
     variants: {
       variant: {

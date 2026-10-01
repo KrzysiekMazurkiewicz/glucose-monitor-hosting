@@ -242,3 +242,8 @@ ALTER TABLE payments ADD COLUMN refund_handled_at timestamptz NULL;
 -- Częściowy indeks tylko dla tej jednej akcji (mały, bez narzutu na resztę audit_log).
 CREATE INDEX audit_log_admin_suspended_payment_idx ON audit_log ((meta->>'paymentId')) WHERE action = 'payment.received_on_admin_suspended';
 
+
+-- ===== 005_idempotency_keys_created_at_idx.sql =====
+-- Sprzątanie kluczy Idempotency-Key po TTL (scheduler: purgeExpiredIdempotencyKeys).
+CREATE INDEX idempotency_keys_created_at_idx ON idempotency_keys (created_at);
+

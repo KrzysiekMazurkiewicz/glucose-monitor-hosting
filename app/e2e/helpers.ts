@@ -36,6 +36,9 @@ export async function stepHeadingIs(page: Page, name: string | RegExp): Promise<
 /** Drives steps 1–3 and lands on the payment step (4). Uses ids so it is language independent. */
 export async function fillWizardToPayment(page: Page, o: WizardOptions = {}): Promise<string> {
   const sub = o.sub ?? uniqueSub();
+  // a preceding goto('/?mock=…') stores the scenario during app start and then drops `mock` from the URL;
+  // navigating away before that would lose the scenario
+  if (page.url().includes('mock=')) await page.waitForURL((u) => !u.searchParams.has('mock'));
   await page.goto('/order/1');
   await expect(page.getByTestId('step-heading')).toBeFocused();
   if (o.currency) await page.getByRole('group', { name: /currency/i }).getByRole('button', { name: o.currency, exact: true }).click();

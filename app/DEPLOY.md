@@ -16,7 +16,7 @@ Pliki z `assets/` mają hashe w nazwach: cache `immutable`; `index.html` – `no
 ## 1. Build
 
 ```bash
-VITE_API_MODE=http VITE_AUTH_MODE=bearer VITE_API_BASE_URL=https://api.example.com npm run build   # → dist/
+VITE_API_MODE=http VITE_API_BASE_URL=https://api.example.com npm run build   # → dist/
 ```
 `VITE_API_BASE_URL` to **origin** backendu bez `/v1` (adapter dokleja `/v1`). Puste = ten sam origin (wtedy proxy `/v1/` – przykład niżej). Zmienne `VITE_*` są wkompilowane w build.
 `/mock/checkout/*` istnieje tylko w trybie mock – w buildzie `http` nie ma tej trasy.
@@ -32,7 +32,7 @@ VITE_API_MODE=http VITE_AUTH_MODE=bearer VITE_API_BASE_URL=https://api.example.c
 | `MAGIC_LINK_URL_TEMPLATE` | domyślnie `${APP_URL}/#/auth/verify?token={token}` | zostaw hashowy – token w fragmencie nie trafia do logów serwera WWW |
 | `PAYPAL_ENABLED` | `false`/`true` | PayPal w UI pojawia się tylko gdy backend go zgłasza w `GET /v1/billing/capabilities` |
 
-Uwaga: tryb sesji `bearer` jest domyślny, ale decyzja cookie vs Bearer jest **otwarta** (`src/api/CONTRACT.md` §8.1) – nie wdrażać produkcyjnie bez rozstrzygnięcia. Token trzymany jest w `sessionStorage`.
+Sesja: httpOnly cookie `gh_session` + CSRF (`gh_csrf` → nagłówek `X-CSRF-Token`), front nie trzyma tokenu (`src/api/CONTRACT.md` §0). Wymagania: front i API **same-site** (np. `app.domena.pl` + `api.domena.pl`) oraz `CORS_ORIGIN` na backendzie = dokładny origin frontu (CORS z `credentials`). `VITE_AUTH_MODE` już nie istnieje.
 
 ## 3. nginx
 

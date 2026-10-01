@@ -20,10 +20,21 @@ function intEnv(value: string | undefined, fallback: number): number {
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
+/**
+ * "Working name" notice bar. Build-time switch VITE_BRAND_DRAFT=true|false; when it is not set the bar is shown only for the dev server and the mock/demo
+ * build (VITE_API_MODE=mock) – a build against the real API (staging / production, VITE_API_MODE=http) never shows it.
+ */
+export function resolveBrandIsDraft(env: { VITE_BRAND_DRAFT?: string | undefined; VITE_API_MODE?: string | undefined; DEV?: boolean | undefined }): boolean {
+  const v = env.VITE_BRAND_DRAFT?.trim().toLowerCase();
+  if (v === 'true' || v === '1') return true;
+  if (v === 'false' || v === '0') return false;
+  return env.DEV === true || (env.VITE_API_MODE ?? 'mock') !== 'http';
+}
+
 export const config = {
   brand: import.meta.env.VITE_BRAND ?? 'GlucoHost',
-  /** shows the "working name" notice bar */
-  brandIsDraft: true,
+  /** shows the "working name" notice bar (see resolveBrandIsDraft) */
+  brandIsDraft: resolveBrandIsDraft(import.meta.env),
   domain,
   supportEmail: `help@${domain}`,
   statusHost: 'status',
@@ -33,12 +44,10 @@ export const config = {
   /** origin of the backend ('' = same origin); every path in the http adapter starts with /v1 (see src/api/http.ts) */
   apiBaseUrl: (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, ''),
   /**
-   * Session transport (OPEN question, see src/api/CONTRACT.md): 'cookie' = httpOnly cookie + credentials:'include' + CSRF header (default),
-   * 'bearer' = `Authorization: Bearer <token>` from the login/signup response (what the backend implements today).
+   * Session = httpOnly cookie `gh_session` (set by the backend, invisible to JS) + CSRF double submit: the backend sets the JS-readable cookie `gh_csrf`
+   * (GET /v1/auth/csrf) and wants its value back in `X-CSRF-Token` on every POST/PUT/PATCH/DELETE (openapi, CONTRACT-DIFF §6.6). The front stores no token.
    */
-  // default = bearer: the backend issues a JWT (no Set-Cookie, CORS without credentials / CSRF). `cookie` stays available until the open question in CONTRACT.md is decided
-  authMode: (import.meta.env.VITE_AUTH_MODE === 'cookie' ? 'cookie' : 'bearer') as 'cookie' | 'bearer',
-  csrfCookie: import.meta.env.VITE_CSRF_COOKIE ?? 'XSRF-TOKEN',
+  csrfCookie: import.meta.env.VITE_CSRF_COOKIE ?? 'gh_csrf',
   csrfHeader: import.meta.env.VITE_CSRF_HEADER ?? 'X-CSRF-Token',
   pollMs: intEnv(import.meta.env.VITE_POLL_MS, 1200),
   /** after the Stripe success URL: exponential backoff starting at pollMs (x2, capped at 8 x pollMs) until this timeout */

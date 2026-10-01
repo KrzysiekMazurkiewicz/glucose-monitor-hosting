@@ -23,7 +23,15 @@ export function ProblemAlert({
   return (
     <Banner tone="bad" role="alert" title={title ?? t('err_h')} className={className} data-testid="problem-alert" data-problem-code={problem.code}>
       <p>{problemMessage(t, problem)}</p>
-      <p className="text-[0.85rem] text-muted">{t('problem_ref', { code: problem.code ?? problem.status })}</p>
+      <p className="text-[0.85rem] text-muted">
+        {t('problem_ref', { code: problem.code ?? problem.status })}
+        {problem.requestId ? (
+          <>
+            {' · '}
+            <span data-testid="problem-request-id" className="font-mono">{t('problem_request_ref', { id: problem.requestId })}</span>
+          </>
+        ) : null}
+      </p>
       {onRetry ? (
         <div className="mt-2">
           <Button size="sm" variant="secondary" onClick={onRetry}>

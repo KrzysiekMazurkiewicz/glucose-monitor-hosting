@@ -22,7 +22,34 @@ export function planLabel(t: TFunction, plan: PlanTier): string {
 }
 
 export function methodLabel(t: TFunction, m: PaymentMethodType): string {
-  return m === 'card' ? t('pay_card') : m === 'blik' ? 'BLIK' : 'PayPal';
+  switch (m) {
+    case 'card':
+      return t('pay_card');
+    case 'blik':
+      return 'BLIK';
+    case 'paypal':
+      return 'PayPal';
+    case 'p24':
+      return 'Przelewy24';
+    case 'sepa_debit':
+      return t('pay_sepa');
+  }
+}
+
+/** one-line description under a method in the picker ('' = none) */
+export function methodDescription(t: TFunction, m: PaymentMethodType): string {
+  switch (m) {
+    case 'card':
+      return 'Visa · Mastercard';
+    case 'blik':
+      return t('pay_blik_d');
+    case 'paypal':
+      return t('pay_paypal_d');
+    case 'p24':
+      return t('pay_p24_d');
+    case 'sepa_debit':
+      return t('pay_sepa_d');
+  }
 }
 
 export const CURRENCIES: readonly Currency[] = ['EUR', 'PLN'];

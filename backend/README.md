@@ -87,6 +87,6 @@ src/domain/         czyste funkcje: maszyna stanów, czas, pojemność, subdomen
 src/orchestrator/   saga provisioning, reconcile, purge, scheduler, handlery jobów
 src/infra/          implementacje produkcyjne (Stripe, Docker, Mongo, S3, docker-guard)
 src/fakes/          implementacje testowe
-migrations/         SQL (001–004)   docs/schema.sql – podgląd schematu
+migrations/         SQL (001–005)   docs/schema.sql – podgląd schematu
 test/               unit/ integration/
 ```

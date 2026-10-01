@@ -90,6 +90,7 @@ services:
     environment:
       DOCKER_SOCKET: /var/run/docker.sock
       DOCKER_NETWORK: ns-saas
+      BASE_DOMAIN: ${BASE_DOMAIN}     # reguła Traefika kontenera musi być dokładnie Host(`<sub>.${BASE_DOMAIN}`)
       NS_IMAGE_ALLOWLIST: nightscout/cgm-remote-monitor
     read_only: true
     cap_drop: [ALL]

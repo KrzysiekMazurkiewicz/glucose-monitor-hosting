@@ -15,7 +15,9 @@ import { routes } from '@/router';
 let ready = false;
 export async function setupI18n(lang: 'en' | 'pl' | 'de' = 'en') {
   if (!ready) {
-    initI18n(lang);
+    await initI18n(lang);
+    // tests switch languages synchronously inside act(): have all three loaded up front
+    await i18n.loadLanguages(['en', 'pl', 'de']);
     ready = true;
   }
   await i18n.changeLanguage(lang);

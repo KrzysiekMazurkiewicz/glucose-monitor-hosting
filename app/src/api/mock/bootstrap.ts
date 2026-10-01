@@ -15,6 +15,8 @@ export const SCENARIOS = [
   'pastdue',
   'suspended',
   'suspended-admin',
+  'suspended-soon',
+  'scheduled-deletion',
   'confirming',
   'confirm-hold',
   'empty',
@@ -24,6 +26,10 @@ export const SCENARIOS = [
   'offline',
   'paypal',
   'blik-any-currency',
+  'no-methods',
+  'session-expired',
+  'csrf-stale',
+  'csrf-broken',
   'suspended-eur-blik',
   'blik-recurring',
   'provision-hold',
@@ -69,6 +75,18 @@ export function applyScenario(db: Db, names: string[]): Db {
       case 'blik-any-currency':
         db.flags.blikAnyCurrency = true;
         break;
+      case 'no-methods':
+        db.flags.noMethods = true;
+        break;
+      case 'session-expired':
+        db.flags.expireSession = true;
+        break;
+      case 'csrf-stale':
+        db.flags.csrfStale = true;
+        break;
+      case 'csrf-broken':
+        db.flags.csrfBroken = true;
+        break;
       case 'provision-hold':
         db.flags.provisionHold = true;
         break;
@@ -102,6 +120,14 @@ export function applyScenario(db: Db, names: string[]): Db {
       case 'suspended':
         // suspended for non-payment, BLIK manual_renewal (the only kind the backend lets the customer pay to resume)
         seedCustomer(db, { status: 'suspended', suspensionReason: 'payment' });
+        break;
+      case 'suspended-soon':
+        // suspended for non-payment 71 days ago: the data is deleted in 3 days (60 + 14 days retention) – the countdown is in its urgent state
+        seedCustomer(db, { status: 'suspended', suspensionReason: 'payment', suspendedDaysAgo: 71, deletionInDays: 3 });
+        break;
+      case 'scheduled-deletion':
+        // scheduled_deletion: the customer sees `suspended` + `deletionScheduled`; the deadline is in subscription.dataRetainedUntil
+        seedCustomer(db, { status: 'suspended', suspensionReason: 'payment', suspendedDaysAgo: 72, deletionInDays: 1, deletionScheduled: true });
         break;
       case 'suspended-eur-blik':
         // manual_renewal BLIK subscription whose plan is in EUR (the backend refuses to renew it with BLIK: 422 currency_not_supported_for_method)

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createHarness, payRecurring, placeOrder, subRow, instRow, StripeFixtures, stripeEvent, type Harness } from '../helpers/harness.js';
 import { hashPassword } from '../../src/crypto/password.js';
 import { generateTotpSecret, totpCode } from '../../src/crypto/totp.js';
+import { purgeExpiredIdempotencyKeys, withIdempotency } from '../../src/services/idempotency.js';
 
 let h: Harness;
 beforeEach(async () => { h = await createHarness(); });
@@ -457,5 +458,33 @@ describe('input validation', () => {
     expect((await mk({ extra: 1 })).status).toBe(422);
     expect((await mk({ settings: { units: 'furlongs' } })).status).toBe(422);
     expect((await mk({ method: 'paypal' })).status).toBe(422); // PayPal wypada
+  });
+});
+
+describe('idempotency keys: abandoned in-progress keys and TTL purge', () => {
+  const scope = '11111111-1111-1111-1111-111111111111';
+  const opts = (key: string, body: unknown = { a: 1 }) => ({ scope, endpoint: 'test', key, body });
+  const ok = (v: string) => async () => ({ status: 200, body: { v } });
+
+  it('a key left in progress by a crashed process is taken over after idempotencyStaleSeconds, not 409 forever', async () => {
+    // „padnięty” proces: klucz zapisany, operacja nigdy nie kończy się ani nie zwalnia klucza
+    void withIdempotency(h.ctx, opts('crashed-key-1'), () => new Promise<never>(() => {}));
+    for (let i = 0; i < 100 && (await n(`SELECT count(*)::int AS n FROM idempotency_keys WHERE key='crashed-key-1'`)) === 0; i++) await new Promise((r) => setTimeout(r, 10));
+
+    await expect(withIdempotency(h.ctx, opts('crashed-key-1'), ok('early'))).rejects.toMatchObject({ status: 409, code: 'idempotency_in_progress' });
+    h.clock.advance((h.config.idempotencyStaleSeconds + 1) * 1000);
+    expect(await withIdempotency(h.ctx, opts('crashed-key-1'), ok('retried'))).toMatchObject({ status: 200, body: { v: 'retried' }, replayed: false });
+    expect(await withIdempotency(h.ctx, opts('crashed-key-1'), ok('again'))).toMatchObject({ body: { v: 'retried' }, replayed: true });
+    // inna treść z tym samym kluczem nadal => 422
+    await expect(withIdempotency(h.ctx, opts('crashed-key-1', { a: 2 }), ok('x'))).rejects.toMatchObject({ status: 422 });
+  });
+
+  it('scheduler purge removes keys older than idempotencyTtlHours; after that the key is a fresh request', async () => {
+    await withIdempotency(h.ctx, opts('ttl-key-0001'), ok('first'));
+    h.clock.advance(h.config.idempotencyTtlHours * 3_600_000 - 1000);
+    expect(await purgeExpiredIdempotencyKeys(h.ctx)).toBe(0);
+    h.clock.advance(2000);
+    expect(await purgeExpiredIdempotencyKeys(h.ctx)).toBe(1);
+    expect(await withIdempotency(h.ctx, opts('ttl-key-0001'), ok('second'))).toMatchObject({ body: { v: 'second' }, replayed: false });
   });
 });

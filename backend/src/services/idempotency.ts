@@ -13,6 +13,8 @@ function stable(v: unknown): string {
 /**
  * Nagłówek Idempotency-Key: zapisujemy klucz + wynik; powtórka (ten sam klucz i treść) zwraca ten sam wynik.
  * Ten sam klucz z inną treścią => 422; równoległa powtórka w trakcie => 409 (klient ponawia). Błąd operacji zwalnia klucz.
+ * Klucz „w trakcie” starszy niż `idempotencyStaleSeconds` (proces padł przed zapisem wyniku) przejmuje atomowo powtórka z tą samą treścią –
+ * inaczej zostałby zablokowany na zawsze. Stare klucze usuwa scheduler (`purgeExpiredIdempotencyKeys`).
  * Skrót treści to HMAC (nie zdradza haseł przy wycieku tabeli).
  */
 export async function withIdempotency<T extends object>(
@@ -35,8 +37,13 @@ export async function withIdempotency<T extends object>(
     const ex = (await ctx.db.query('SELECT * FROM idempotency_keys WHERE account_id=$1 AND endpoint=$2 AND key=$3', [o.scope, o.endpoint, o.key])).rows[0];
     if (!ex) return withIdempotency(ctx, o, fn);
     if (ex.request_hash !== hash) throw new ProblemError(422, 'idempotency_key_reuse', 'Idempotency-Key was already used with a different request');
-    if (ex.response_status == null) throw new ProblemError(409, 'idempotency_in_progress', 'A request with this Idempotency-Key is still being processed; retry shortly');
-    return { status: ex.response_status, body: ex.response_body, replayed: true };
+    if (ex.response_status != null) return { status: ex.response_status, body: ex.response_body, replayed: true };
+    const now = ctx.clock.now();
+    const takeover = await ctx.db.query(
+      `UPDATE idempotency_keys SET created_at=$4 WHERE account_id=$1 AND endpoint=$2 AND key=$3 AND response_status IS NULL AND created_at < $5`,
+      [o.scope, o.endpoint, o.key, now, new Date(now.getTime() - ctx.config.idempotencyStaleSeconds * 1000)],
+    );
+    if (takeover.rowCount !== 1) throw new ProblemError(409, 'idempotency_in_progress', 'A request with this Idempotency-Key is still being processed; retry shortly');
   }
   try {
     const res = await fn();
@@ -45,7 +52,15 @@ export async function withIdempotency<T extends object>(
     ]);
     return { ...res, replayed: false };
   } catch (e) {
-    await ctx.db.query('DELETE FROM idempotency_keys WHERE account_id=$1 AND endpoint=$2 AND key=$3', [o.scope, o.endpoint, o.key]);
+    // zwalniamy tylko klucz bez wyniku – nie kasujemy wyniku zapisanego w międzyczasie
+    await ctx.db.query('DELETE FROM idempotency_keys WHERE account_id=$1 AND endpoint=$2 AND key=$3 AND response_status IS NULL', [o.scope, o.endpoint, o.key]);
     throw e;
   }
+}
+
+/** Usuwa klucze starsze niż `idempotencyTtlHours` (po tym czasie powtórka z tym samym kluczem jest traktowana jak nowe żądanie). */
+export async function purgeExpiredIdempotencyKeys(ctx: Ctx): Promise<number> {
+  const cutoff = new Date(ctx.clock.now().getTime() - ctx.config.idempotencyTtlHours * 3_600_000);
+  const r = await ctx.db.query('DELETE FROM idempotency_keys WHERE created_at < $1', [cutoff]);
+  return r.rowCount ?? 0;
 }

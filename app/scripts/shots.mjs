@@ -34,7 +34,8 @@ async function session({ lang = 'en', theme = 'light', width = 1440, height = 90
 }
 async function snap(page, file, title, { full = true } = {}) {
   await page.evaluate(() => document.fonts.ready);
-  await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]:not(form)'), null, { timeout: 8000 }).catch(() => undefined);
+  // lazy page chunk loaded (no skeleton) and no data still loading
+  await page.waitForFunction(() => !document.querySelector('[data-testid="page-loading"]') && !document.querySelector('[aria-busy="true"]:not(form)'), null, { timeout: 8000 }).catch(() => undefined);
   await page.screenshot({ path: resolve(OUT, `${file}.png`), fullPage: full });
   shots.push({ file, title });
   console.log('shot', file);

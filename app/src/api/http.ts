@@ -1,11 +1,13 @@
 import { config } from '@/config';
-import { ApiError, networkProblem, notInBackend, problemFromResponse } from './problem';
+import { emitSessionExpired } from '@/lib/sessionEvents';
+import { ApiError, isSessionLost, makeProblem, networkProblem, notInBackend, problemFromResponse } from './problem';
 import type { CallOptions, GlucoApi } from './ports';
 import type {
   AdminCustomerDto,
   AdminLoginRequest,
   MarkRefundedResultDto,
   PaymentCapabilitiesDto,
+  PaymentMethodInfoDto,
   UnrefundedPaymentDto,
   AdminCustomersQuery,
   BackupsDto,
@@ -14,26 +16,22 @@ import type {
   MeDto,
   PlanDto,
   RenewResponseDto,
+  SessionInfoDto,
   SessionTokenDto,
-  SignupResultDto,
   StatusDto,
   SubdomainCheckDto,
   SubscriptionDto,
   WaitlistResultDto,
 } from './types';
 
-export type AuthMode = 'cookie' | 'bearer';
-
 export interface HttpOptions {
-  /** 'cookie' (default): httpOnly session cookie + credentials:'include' + CSRF header. 'bearer': Authorization header. */
-  authMode?: AuthMode;
   fetchImpl?: typeof fetch;
-  /** where the Bearer token survives the Stripe redirect (default sessionStorage) */
-  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | undefined;
-  /** CSRF double-submit: cookie to read and header to send on unsafe methods (cookie mode only) */
+  /** CSRF double-submit: name of the (JS-readable) cookie and of the request header. Defaults: `gh_csrf` / `X-CSRF-Token` (openapi). */
   csrf?: { cookie: string; header: string };
   /** injectable for tests */
   readCookie?: (name: string) => string | undefined;
+  /** only used to drop the Bearer token that earlier versions kept in sessionStorage (the front stores no token any more) */
+  storage?: Pick<Storage, 'removeItem'> | undefined;
 }
 
 interface RequestInitEx extends CallOptions {
@@ -41,10 +39,14 @@ interface RequestInitEx extends CallOptions {
   key?: string | undefined;
 }
 
-export const TOKEN_KEY = 'gh-session-token';
+/** sessionStorage key of the old Bearer-in-JS session – removed on start, never written again */
+export const LEGACY_TOKEN_KEY = 'gh-session-token';
 const PREFIX = '/v1';
-/** a failed sign-in attempt (wrong password / TOTP, dead magic link) must not wipe a session that is still valid */
-const SIGN_IN_PATHS = ['/auth/login', '/auth/magic-link/verify', '/admin/login'];
+/** endpoints that work without a session: no CSRF token is needed (and none is fetched just for them) */
+const PUBLIC_POST = ['/signup', '/auth/login', '/auth/magic-link', '/auth/magic-link/verify', '/admin/login', '/waitlist'];
+/** a failed sign-in attempt (wrong password / TOTP, dead magic link) or a logout is not "your session expired" */
+const NOT_A_SESSION_LOSS = ['/auth/login', '/auth/magic-link/verify', '/admin/login', '/auth/logout'];
+const AUTHENTICATED_PATH = /^\/(me|admin\/(accounts|payments|subscriptions))(\/|$|\?)/;
 
 function defaultReadCookie(name: string): string | undefined {
   if (typeof document === 'undefined') return undefined;
@@ -63,63 +65,44 @@ function safeStorage(): HttpOptions['storage'] {
   }
 }
 
+function parseBody(text: string): unknown {
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/** the transitional Bearer `token` (SESSION_BEARER_ENABLED=true) is dropped on purpose: the httpOnly cookie is the session, JS never keeps a token */
+function sessionInfo(s: SessionTokenDto): SessionInfoDto {
+  return { tokenType: s.tokenType, expiresAt: s.expiresAt };
+}
+
 /**
  * fetch-based adapter for the real backend. Paths and DTO shapes follow backend/openapi.yaml; every path is under /v1.
- * Endpoints the backend does not have ("brak w backendzie", see CONTRACT.md) reject with code `not_in_backend`
- * or return null where the UI degrades gracefully – the mock adapter implements them.
+ *
+ * Session = httpOnly cookie `gh_session` (every request goes out with `credentials: 'include'`). CSRF = double submit: `GET /v1/auth/csrf`
+ * returns `{csrfToken}` and sets the cookie `gh_csrf`; every POST/PUT/PATCH/DELETE that is not a public sign-in call carries it in `X-CSRF-Token`.
+ *  - the token is fetched at start (`initSession`), after every sign-in and lazily before the first mutation if it is missing;
+ *  - 403 `csrf_invalid` → refresh the token once and repeat the request ONCE (same Idempotency-Key); a second 403 is returned as an error – no loop;
+ *  - 401 on an authenticated call (`invalid_token`, or `unauthorized` while Bearer is still enabled) → "session expired" event + a fresh CSRF token for the next sign-in.
+ * Endpoints the backend does not have ("brak w backendzie", see CONTRACT.md) reject with code `not_in_backend` or return null where the UI degrades gracefully.
  */
 export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi {
-  const authMode: AuthMode = opts.authMode ?? config.authMode;
   const fetchImpl: typeof fetch = opts.fetchImpl ?? ((...a) => fetch(...a));
-  const storage = 'storage' in opts ? opts.storage : safeStorage();
   const csrf = opts.csrf ?? { cookie: config.csrfCookie, header: config.csrfHeader };
   const readCookie = opts.readCookie ?? defaultReadCookie;
+  const storage = 'storage' in opts ? opts.storage : safeStorage();
 
-  const token = {
-    get: () => {
-      try {
-        return storage?.getItem(TOKEN_KEY) ?? null;
-      } catch {
-        return null;
-      }
-    },
-    set: (v: string) => {
-      try {
-        storage?.setItem(TOKEN_KEY, v);
-      } catch {
-        /* storage unavailable – the session just will not survive a reload */
-      }
-    },
-    clear: () => {
-      try {
-        storage?.removeItem(TOKEN_KEY);
-      } catch {
-        /* ignore */
-      }
-    },
-  };
+  let csrfToken: string | null = null;
+  let csrfInflight: Promise<string> | null = null;
+  /** true once this page knows a session exists (signed in here, or an authenticated call succeeded): only then a 401 means "your session expired" (not "you were never signed in") */
+  let signedIn = false;
 
-  /** cookie mode: the backend sets the cookie itself; bearer mode: keep the token from the response */
-  const remember = (s: SessionTokenDto): SessionTokenDto => {
-    if (authMode === 'bearer') token.set(s.token);
-    return s;
-  };
-
-  async function request<T>(method: string, path: string, init: RequestInitEx = {}): Promise<T> {
-    const headers: Record<string, string> = { Accept: 'application/json, application/problem+json' };
-    if (init.body !== undefined) headers['Content-Type'] = 'application/json';
-    if (init.key) headers['Idempotency-Key'] = init.key;
-    const req: RequestInit = { method, headers };
-    if (authMode === 'cookie') {
-      req.credentials = 'include';
-      if (method !== 'GET' && method !== 'HEAD') {
-        const t = readCookie(csrf.cookie);
-        if (t) headers[csrf.header] = t;
-      }
-    } else {
-      const t = token.get();
-      if (t) headers['Authorization'] = `Bearer ${t}`;
-    }
+  /** one network call, no retry logic; resolves to the parsed body or throws ApiError (RFC 7807) / network_error */
+  async function send(method: string, path: string, headers: Record<string, string>, init: RequestInitEx): Promise<{ status: number; body: unknown }> {
+    const req: RequestInit = { method, headers, credentials: 'include' };
     if (init.body !== undefined) req.body = JSON.stringify(init.body);
     if (init.signal) req.signal = init.signal;
     let res: Response;
@@ -129,23 +112,80 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
       if (e instanceof DOMException && e.name === 'AbortError') throw e;
       throw new ApiError(networkProblem());
     }
-    if (res.status === 204) return undefined as T;
-    let parsed: unknown = undefined;
-    const text = await res.text();
-    if (text) {
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        parsed = undefined;
-      }
-    }
-    if (!res.ok) {
-      // a failed sign-in attempt (wrong password, dead magic link) must not wipe a session that is still valid
-      if (res.status === 401 && authMode === 'bearer' && !SIGN_IN_PATHS.includes(path)) token.clear();
-      throw new ApiError(problemFromResponse(res.status, parsed));
-    }
-    return parsed as T;
+    if (res.status === 204) return { status: 204, body: undefined };
+    const body = parseBody(await res.text());
+    if (!res.ok) throw new ApiError(problemFromResponse(res.status, body, res.headers?.get?.('x-request-id') ?? null));
+    return { status: res.status, body };
   }
+
+  /** GET /v1/auth/csrf – concurrent callers share one request; the server reuses a still-valid gh_csrf cookie, so several tabs agree on one token */
+  function fetchCsrf(): Promise<string> {
+    csrfInflight ??= (async () => {
+      try {
+        const { body } = await send('GET', '/auth/csrf', { Accept: 'application/json' }, {});
+        const t = typeof body === 'object' && body !== null ? (body as { csrfToken?: unknown }).csrfToken : undefined;
+        if (typeof t !== 'string' || !t) throw new ApiError(makeProblem('server_error', 502, 'Invalid CSRF response'));
+        csrfToken = t;
+        return t;
+      } finally {
+        csrfInflight = null;
+      }
+    })();
+    return csrfInflight;
+  }
+
+  /** value for X-CSRF-Token: the readable cookie wins (it is what the browser sends), else the token from the last GET /auth/csrf (cross-origin API) */
+  function currentCsrf(): string | null {
+    const c = readCookie(csrf.cookie);
+    if (c) {
+      csrfToken = c;
+      return c;
+    }
+    return csrfToken;
+  }
+
+  async function request<T>(method: string, path: string, init: RequestInitEx = {}): Promise<T> {
+    const unsafe = method !== 'GET' && method !== 'HEAD';
+    const needsCsrf = unsafe && !PUBLIC_POST.includes(path);
+    const build = (token: string | null): Record<string, string> => {
+      const headers: Record<string, string> = { Accept: 'application/json, application/problem+json' };
+      if (init.body !== undefined) headers['Content-Type'] = 'application/json';
+      if (init.key) headers['Idempotency-Key'] = init.key;
+      if (unsafe && token) headers[csrf.header] = token;
+      return headers;
+    };
+    let token = unsafe ? currentCsrf() : null;
+    if (needsCsrf && !token) token = await fetchCsrf();
+    try {
+      let out: { status: number; body: unknown };
+      try {
+        out = await send(method, path, build(token), init);
+      } catch (e) {
+        if (!(needsCsrf && e instanceof ApiError && e.problem.status === 403 && e.problem.code === 'csrf_invalid')) throw e;
+        // the token is stale or the cookie is gone: refresh it and repeat the request exactly once (same Idempotency-Key); a second 403 propagates
+        token = await fetchCsrf();
+        out = await send(method, path, build(token), init);
+      }
+      if (AUTHENTICATED_PATH.test(path)) signedIn = true;
+      return out.body as T;
+    } catch (e) {
+      if (e instanceof ApiError && isSessionLost(e.problem) && !NOT_A_SESSION_LOSS.includes(path)) {
+        // the session is gone (expired / revoked): tell the UI (only if we had one) and have a fresh CSRF token ready for the next sign-in
+        csrfToken = null;
+        if (signedIn) emitSessionExpired();
+        signedIn = false;
+        void fetchCsrf().catch(() => undefined);
+      }
+      throw e;
+    }
+  }
+
+  /** after every sign-in the CSRF token is (re)fetched: the new session must be able to mutate straight away. Never fails the sign-in itself. */
+  const afterSignIn = async (s: SessionTokenDto): Promise<SessionInfoDto> => {
+    signedIn = true;
+    await fetchCsrf().catch(() => undefined);
+    return sessionInfo(s);
+  };
 
   const get = <T>(path: string, o?: CallOptions) => request<T>('GET', path, o ?? {});
   const post = <T>(path: string, body: unknown, key?: string, o?: CallOptions) => {
@@ -175,31 +215,44 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     getStatus: (o) => get<StatusDto>('/status', o),
     getStatusExtras: () => Promise.resolve(null),
     getPaymentCapabilities: (o) => get<PaymentCapabilitiesDto>('/billing/capabilities', o),
+    getPaymentMethods: async (currency, o) =>
+      (await get<{ items: PaymentMethodInfoDto[] }>(`/payment-methods${currency ? `?currency=${enc(currency)}` : ''}`, o)).items,
     checkSubdomain: (name, o) => get<SubdomainCheckDto>(`/subdomain/${enc(name)}/available`, o),
     joinWaitlist: (req) => post<WaitlistResultDto>('/waitlist', req),
 
     signup: async (req) => {
-      const r = await post<SignupResultDto>('/signup', req);
-      remember(r.session);
-      return r;
+      const r = await post<{ accountId: string; session: SessionTokenDto }>('/signup', req);
+      return { accountId: r.accountId, session: await afterSignIn(r.session) };
     },
-    login: async (req) => remember((await post<{ session: SessionTokenDto }>('/auth/login', req)).session),
-    adminLogin: async (req: AdminLoginRequest) => remember((await post<{ session: SessionTokenDto }>('/admin/login', req)).session),
+    login: async (req) => afterSignIn((await post<{ session: SessionTokenDto }>('/auth/login', req)).session),
+    adminLogin: async (req: AdminLoginRequest) => afterSignIn((await post<{ session: SessionTokenDto }>('/admin/login', req)).session),
     requestMagicLink: async (email) => {
       await post('/auth/magic-link', { email });
     },
-    verifyMagicLink: async (t) => remember((await post<{ session: SessionTokenDto }>('/auth/magic-link/verify', { token: t })).session),
+    verifyMagicLink: async (t) => afterSignIn((await post<{ session: SessionTokenDto }>('/auth/magic-link/verify', { token: t })).session),
     logout: async () => {
       try {
-        // customer AND admin (a 2FA-less admin session too): bumps accounts.token_version → every token of the account is revoked server-side
+        // customer AND admin (a 2FA-less admin session too): bumps accounts.token_version → every token of the account is revoked server-side;
+        // the response clears gh_session and gh_csrf. With the cookie session this POST needs X-CSRF-Token like any other mutation.
         await post('/auth/logout', undefined);
       } catch (e) {
-        // 401 = the token was already dead (expired / revoked elsewhere): the goal of a logout is reached, nothing to report.
-        // The local token is dropped either way; only real failures (5xx, network) are re-thrown.
+        // 401 = the session was already dead (expired / revoked elsewhere): the goal of a logout is reached, nothing to report.
+        // Only real failures (5xx, network, a second csrf_invalid) are re-thrown.
         if (!(e instanceof ApiError && e.problem.status === 401)) throw e;
       } finally {
-        token.clear();
+        csrfToken = null;
+        signedIn = false;
+        // gh_csrf was cleared by the server: have a fresh one ready (the next sign-in does not need it, a later mutation would)
+        void fetchCsrf().catch(() => undefined);
       }
+    },
+    initSession: async () => {
+      try {
+        storage?.removeItem(LEGACY_TOKEN_KEY);
+      } catch {
+        /* storage unavailable – nothing to clean */
+      }
+      await fetchCsrf().catch(() => undefined);
     },
     getSession: async (o) => {
       const me = await get<MeDto>('/me', o);

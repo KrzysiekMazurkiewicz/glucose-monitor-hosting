@@ -33,7 +33,7 @@ flowchart TD
     Q -- tak --> DASH
     Q -- nie --> PD[Dunning: baner + ponowienia] --> S{Opłacone w terminie?}
     S -- tak --> DASH
-    S -- nie --> SU[Instancja zawieszona, dane zachowane 30 dni] --> DEL[Usunięcie po okresie karencji / eksport]
+    S -- nie --> SU[Instancja zawieszona, dane zachowane 60+14 dni] --> DEL[Usunięcie po okresie karencji / eksport]
     DASH --> CAN[Anulowanie: dostęp do końca okresu] --> SU
 ```
 
@@ -109,7 +109,7 @@ flowchart TD
 - **Zdarzenia wewnętrzne**: `instance.provision.requested/step/ready/failed`, `instance.suspended/resumed`, `reminder.due_in_3d`, `dunning.retry`, `backup.completed/failed`, `waitlist.invited`.
 
 ### Maszyna stanów
-`trial → active → past_due (ponowienia D+1, D+3, D+5) → suspended (dane 30 dni) → deleted`; `active → canceled (dostęp do końca okresu) → suspended → deleted`. Cena 0: trial kończy się zawieszeniem bez karty.
+`trial → active → past_due (ponowienia D+1, D+3, D+5) → suspended (dane 60+14 dni: 60 dni zawieszenia + 14 dni okresu karencji; łącznie 74 dni do usunięcia) → deleted`; `active → canceled (dostęp do końca okresu) → suspended → deleted`. Cena 0: trial kończy się zawieszeniem bez karty.
 
 ### Provisioning
 Kolejka zadań (idempotentne kroki): kontener Nightscout → baza (Mongo/Postgres) → cert SSL (Let’s Encrypt, wildcard DNS) → reverse proxy (Traefik/Caddy na QNAP – **sprawdzić zasoby sprzętu, izolację i backup off-box**) → healthcheck → mail „gotowe”. Limit miejsc egzekwowany po stronie serwera.

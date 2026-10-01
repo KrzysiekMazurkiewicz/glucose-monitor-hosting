@@ -1,6 +1,6 @@
 import { instanceUrl } from '@/config';
 import { addDaysIso } from '@/lib/format';
-import { BACKEND_PLANS, planById } from './catalog';
+import { BACKEND_PLANS, methodMode, planById } from './catalog';
 import type { CheckoutRec, Db, MockFlags } from './db';
 import { DEFAULT_FLAGS } from './db';
 import type { AdminCustomerDto, AccountStatus, BillingMode, InstanceDto, InvoiceDto, PaymentMethodType, PlanDto, SubscriptionDto, SuspensionReason } from '../types';
@@ -8,6 +8,8 @@ import type { AdminCustomerDto, AccountStatus, BillingMode, InstanceDto, Invoice
 export const DEMO_EMAIL = 'krzysztof@example.com';
 export const DEMO_SUBDOMAIN = 'kasia-cgm';
 export const DEMO_SUB_ID = 'sub_demo';
+/** retention of the data after a suspension: 60 days + 14 days grace (backend config) */
+export const RETENTION_DAYS = 74;
 export const ADMIN_EMAIL = 'admin@glucohost.example';
 
 export function emptyDb(flags: Partial<MockFlags> = {}): Db {
@@ -108,7 +110,7 @@ function seedCustomerRows(): AdminCustomerDto[] {
     C('sub_hans', 'hans.b@example.de', 'hans-b', 'standard-month-eur', 'suspended', false, 'stopped', 'DE'),
     C('sub_lena', 'lena.s@example.de', 'lena-s', 'standard-month-eur', 'suspended', true, 'stopped', 'DE'),
     C('sub_marek', 'marek.w@example.pl', 'marek-w', 'standard-month-pln', 'suspended', true, 'stopped', 'PL', 'manual_renewal'),
-    C(DEMO_SUB_ID, 'kasia@example.pl', DEMO_SUBDOMAIN, 'standard-month-eur', 'active', false, 'online', 'PL'),
+    C(DEMO_SUB_ID, 'kasia@example.com', DEMO_SUBDOMAIN, 'standard-month-eur', 'active', false, 'online', 'IE'),
   ];
 }
 
@@ -159,6 +161,12 @@ export interface CustomerSeed {
   method?: PaymentMethodType | 'none';
   /** suspended + "already paid, webhook pending" (drives ?mock=confirming) */
   confirming?: boolean;
+  /** suspended: how many days ago the account was suspended (default 5) */
+  suspendedDaysAgo?: number;
+  /** suspended: days until the data is deleted (default: the rest of the 60 + 14 days retention) */
+  deletionInDays?: number;
+  /** `scheduled_deletion`: the deletion is scheduled (GDPR request or retention over) → `deletionScheduled` */
+  deletionScheduled?: boolean;
 }
 
 /** Creates the signed-in demo customer in the requested lifecycle state (shapes = openapi Subscription / Instance). */
@@ -167,15 +175,19 @@ export function seedCustomer(db: Db, o: CustomerSeed = {}): void {
   const email = o.email ?? DEMO_EMAIL;
   const subdomain = o.subdomain ?? DEMO_SUBDOMAIN;
   const status = o.status ?? 'active';
-  const plan = planById(o.planId ?? (status === 'suspended' ? 'standard-month-pln' : 'standard-month-eur')) ?? BACKEND_PLANS[1]!;
+  // currency follows from the plan, the method from the currency: PLN ⇒ BLIK (manual renewal) when suspended, otherwise card; EUR ⇒ card. Never EUR+BLIK unless a scenario asks for it.
+  const plan = planById(o.planId ?? (o.method === 'blik' || (status === 'suspended' && !o.method) ? 'standard-month-pln' : 'standard-month-eur')) ?? BACKEND_PLANS[1]!;
   const trial = plan.priceMinor === 0;
   const pln = plan.currency === 'PLN';
   const method: PaymentMethodType | 'none' = o.method ?? (trial ? 'none' : pln && status === 'suspended' ? 'blik' : 'card');
-  const billingMode: BillingMode = o.billingMode ?? (method === 'blik' && !db.flags.blikRecurring ? 'manual_renewal' : 'recurring');
+  const billingMode: BillingMode = o.billingMode ?? (method === 'none' ? 'recurring' : methodMode(method, db.flags, plan.currency));
   const pastDue = status === 'past_due';
   const suspended = status === 'suspended';
   const reason: SuspensionReason | null = suspended ? (o.suspensionReason ?? 'payment') : null;
   const manual = billingMode === 'manual_renewal' && !trial;
+  // backend: suspended → data kept 60 + 14 days from `suspendedAt`; GET /me.dataDeletionAt = subscription.dataRetainedUntil
+  const suspendedAgo = o.suspendedDaysAgo ?? 5;
+  const deletionIn = o.deletionInDays ?? RETENTION_DAYS - suspendedAgo;
 
   const subscription: SubscriptionDto = {
     id: DEMO_SUB_ID,
@@ -189,11 +201,11 @@ export function seedCustomer(db: Db, o: CustomerSeed = {}): void {
     cancelAtPeriodEnd: !!o.canceled,
     renewalRequired: manual && reason !== 'admin' && status !== 'pending',
     graceUntil: pastDue ? addDaysIso(5, now) : null,
-    suspendedAt: suspended ? addDaysIso(-5, now) : null,
+    suspendedAt: suspended ? addDaysIso(-suspendedAgo, now) : null,
     suspensionReason: reason,
-    dataRetainedUntil: suspended ? addDaysIso(25, now) : null,
-    deletionScheduled: false,
-    deletionRequestedByCustomer: false,
+    dataRetainedUntil: suspended ? addDaysIso(deletionIn, now) : null,
+    deletionScheduled: suspended && !!o.deletionScheduled,
+    deletionRequestedByCustomer: suspended && !!o.deletionScheduled && reason === 'payment',
   };
   const instance: InstanceDto = {
     id: 'ins_demo',

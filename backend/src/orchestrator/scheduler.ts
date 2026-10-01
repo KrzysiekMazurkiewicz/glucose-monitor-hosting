@@ -4,6 +4,7 @@ import { DAY_MS } from '../domain/time.js';
 import { applyEvent, lockSub } from '../services/subscriptions.js';
 import { enqueueEmail, flushOutbox } from '../services/outbox.js';
 import { sweepUnprocessedWebhooks } from '../services/webhooks.js';
+import { purgeExpiredIdempotencyKeys } from '../services/idempotency.js';
 import { capacitySnapshot } from './capacity.js';
 import { reconcileRoutes } from './routing.js';
 import { purgeSubscription } from './purge.js';
@@ -21,6 +22,7 @@ export interface TickReport {
   emails: { sent: number; failed: number };
   webhooksSwept: number;
   recovered: number;
+  idempotencyPurged: number;
   errors: string[];
 }
 
@@ -32,7 +34,7 @@ export interface TickReport {
 export async function runSchedulerTick(ctx: Ctx): Promise<TickReport> {
   const rep: TickReport = {
     overdue: 0, suspended: 0, warned: 0, purged: 0, reminders: 0, checkoutsExpired: 0, waitlistInvited: 0,
-    health: { checked: 0, unhealthy: 0 }, emails: { sent: 0, failed: 0 }, webhooksSwept: 0, recovered: 0, errors: [],
+    health: { checked: 0, unhealthy: 0 }, emails: { sent: 0, failed: 0 }, webhooksSwept: 0, recovered: 0, idempotencyPurged: 0, errors: [],
   };
   const safe = async (name: string, fn: () => Promise<void>) => {
     try {
@@ -53,6 +55,7 @@ export async function runSchedulerTick(ctx: Ctx): Promise<TickReport> {
   await safe('health', async () => { rep.health = await healthCheck(ctx); });
   await safe('webhookSweep', async () => { rep.webhooksSwept = await sweepUnprocessedWebhooks(ctx); });
   await safe('jobSweep', async () => { rep.recovered = await sweepLostJobs(ctx); });
+  await safe('idempotencyPurge', async () => { rep.idempotencyPurged = await purgeExpiredIdempotencyKeys(ctx); });
   await safe('outbox', async () => { rep.emails = await flushOutbox(ctx); });
   return rep;
 }
