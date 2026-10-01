@@ -1,5 +1,5 @@
 import { ArrowRight, Eye, EyeOff, Mail } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router-dom';
 import { Banner } from '@/components/Banner';
@@ -16,13 +16,20 @@ import { ErrorSummary, StepHeading, focusFirstError } from '../common';
 import { F, validateAccount, type FieldErrors } from '../validate';
 import { useWizard } from '../WizardContext';
 
+const SESSION_ALERT_ID = 'wiz-session-alert';
+
 export function StepAccount() {
   const { t } = useTranslation();
-  const { draft, secrets, update, updateConsents, setSecret } = useWizard();
+  const { draft, secrets, update, updateConsents, setSecret, sessionLost, dismissSessionLost } = useWizard();
   const nav = useNavigate();
   const [errors, setErrors] = useState<FieldErrors>({});
   const [showPw, setShowPw] = useState(false);
   const strength = passwordStrength(secrets.password);
+
+  // back from a lost session: the alert (role=alert) is announced and takes focus after the step heading did
+  useEffect(() => {
+    if (sessionLost) document.getElementById(SESSION_ALERT_ID)?.focus();
+  }, [sessionLost]);
 
   const submit = () => {
     const e = validateAccount(draft, secrets, t);
@@ -31,6 +38,7 @@ export function StepAccount() {
       focusFirstError(e);
       return;
     }
+    dismissSessionLost();
     nav('/order/3');
   };
 
@@ -60,6 +68,14 @@ export function StepAccount() {
       }}
     >
       <StepHeading step={2}>{t('s2_h')}</StepHeading>
+      {sessionLost ? (
+        <Banner tone="warn" role="alert" id={SESSION_ALERT_ID} tabIndex={-1} title={t('wiz_session_h')} className="!mb-0 outline-none focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-primary" data-testid="wizard-session-lost">
+          <p>
+            {t('wiz_session_p')}{' '}
+            <Link to="/login">{t('wiz_session_login')}</Link>
+          </p>
+        </Banner>
+      ) : null}
       <ErrorSummary errors={errors} />
       <Field label={t('f_email')} id={F.email} error={errors[F.email]}>
         {(p) => (

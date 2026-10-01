@@ -208,3 +208,27 @@ describe('manual renewal – PayPal and method_not_available', () => {
     expect(alert).toHaveTextContent(/not available right now/i);
   });
 });
+
+describe.each(['en', 'pl', 'de'] as const)('dashboard – one account = one instance note, backups retention [%s]', (lang) => {
+  beforeEach(async () => {
+    await setupI18n(lang);
+  });
+
+  it('shows the one-instance sentence on the instance card and no "add another" action', async () => {
+    const api = makeApi((db) => seedCustomer(db, { status: 'active' }));
+    renderApp('/dashboard', api);
+    const note = await screen.findByTestId('one-instance-note');
+    expect(note).toHaveTextContent({ en: 'One account covers one Nightscout instance.', pl: 'Jedno konto obejmuje jedną instancję Nightscout.', de: 'Ein Konto umfasst eine Nightscout-Instanz.' }[lang]);
+    expect(screen.queryByRole('button', { name: /add (another|a second)|dodaj (kolejną|drugą)|weitere.* hinzufügen/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /add (another|a second)|dodaj (kolejną|drugą)|weitere.* hinzufügen/i })).not.toBeInTheDocument();
+  });
+
+  it('the retention row of the backups card never hyphenates ("ser-wis"): hyphens none + break-word', async () => {
+    const api = makeApi((db) => seedCustomer(db, { status: 'active' }));
+    renderApp('/dashboard', api);
+    const facts = await screen.findByTestId('backup-facts');
+    expect(facts.className).toContain('[hyphens:none]');
+    expect(facts.className).toContain('[overflow-wrap:break-word]');
+    expect(facts.className).not.toMatch(/hyphens-auto|\[hyphens:auto\]/);
+  });
+});

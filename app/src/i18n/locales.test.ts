@@ -61,7 +61,13 @@ describe('locales', () => {
     for (const lang of ['en', 'pl', 'de']) for (const c of codes) expect(L[lang]![`problem_${c}`], `${lang}.problem_${c}`).toBeTruthy();
   });
 
-  it('the 401 invalid_token message is neutral enough for an expired session AND a dead magic link', () => {
-    expect(en.problem_invalid_token).toMatch(/link|session/i);
+  it('the generic 401 invalid_token message is about the session (the wizard hits it with a dead cookie); the link wording lives in verify_*', () => {
+    expect(en.problem_invalid_token).toMatch(/session/i);
+    expect(pl.problem_invalid_token).toMatch(/sesj/i);
+    expect(de.problem_invalid_token).toMatch(/Sitzung/);
+    for (const lang of ['en', 'pl', 'de']) {
+      expect(L[lang]!.problem_invalid_token, lang).not.toMatch(/link/i);
+      expect(L[lang]!.verify_invalid_p, lang).toMatch(/link/i);
+    }
   });
 });

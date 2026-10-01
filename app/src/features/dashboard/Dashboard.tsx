@@ -17,6 +17,7 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { Card, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuth } from '@/features/auth/AuthContext';
+import { useEmailTemplatesAccess } from '@/features/emails/useEmailTemplatesAccess';
 import { tierOf } from '@/features/plans/usePlans';
 import { config } from '@/config';
 import { useAsync } from '@/lib/async';
@@ -77,6 +78,7 @@ export function Dashboard() {
   const api = useApi();
   const mode = useApiMode();
   const nav = useNavigate();
+  const emailTemplates = useEmailTemplatesAccess();
   const { toast, announce } = useLive();
   const { session, refresh } = useAuth();
   const isAdmin = session?.role === 'admin';
@@ -210,10 +212,12 @@ export function Dashboard() {
           <PageHeading title={t('dash_h')} className="!mb-1" />
           <p className="m-0 text-muted">{account.email}</p>
         </div>
-        <Link to="/emails" className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'no-underline')}>
-          <Mail aria-hidden="true" className="h-4 w-4" />
-          {t('emails_h')}
-        </Link>
+        {emailTemplates.allowed ? (
+          <Link to="/emails" className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'no-underline')} data-testid="emails-link">
+            <Mail aria-hidden="true" className="h-4 w-4" />
+            {t('emails_h')}
+          </Link>
+        ) : null}
       </div>
 
       {actionError ? <ProblemAlert problem={actionError} /> : null}
@@ -310,6 +314,7 @@ export function Dashboard() {
               },
             ]}
           />
+          <p className="mb-4 mt-0 text-[0.93rem] text-muted" data-testid="one-instance-note">{t('inst_one_note')}</p>
           <div className="flex flex-wrap gap-3">
             {suspended ? (
               <Button aria-disabled="true" disabled><ExternalLink aria-hidden="true" className="h-4 w-4" />{t('open_ns')}</Button>
@@ -374,7 +379,7 @@ export function Dashboard() {
           {backups.status === 'loading' && !backups.data ? <Skeleton className="my-3 h-24 w-full" /> : null}
           {backups.data ? (
             <>
-              <dl className="my-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2.5 sm:max-w-[28rem]">
+              <dl className="my-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2.5 [hyphens:none] [overflow-wrap:break-word] sm:max-w-[28rem]" data-testid="backup-facts">
                 <dt className="text-muted">{t('bk_last')}</dt>
                 <dd className="m-0 font-semibold">{backups.data.lastBackupAt ? formatDateTime(backups.data.lastBackupAt, lang) : '—'}</dd>
                 <dt className="text-muted">{t('bk_freq')}</dt>

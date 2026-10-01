@@ -50,7 +50,20 @@ export function resolveBrandIsDraft(env: { VITE_BRAND_DRAFT?: string | undefined
   return env.DEV === true || (env.VITE_API_MODE ?? 'mock') !== 'http';
 }
 
+/**
+ * The e-mail template preview (/emails + the buttons that lead to it) is an internal page. Visible to everyone only in the dev server and in mock/demo builds
+ * (VITE_API_MODE=mock); a build against the real API shows it to admins only. Build-time override: VITE_SHOW_EMAIL_TEMPLATES=true|false.
+ */
+export function resolveEmailTemplatesPublic(env: { VITE_SHOW_EMAIL_TEMPLATES?: string | undefined; VITE_API_MODE?: string | undefined; DEV?: boolean | undefined }): boolean {
+  const v = env.VITE_SHOW_EMAIL_TEMPLATES?.trim().toLowerCase();
+  if (v === 'true' || v === '1') return true;
+  if (v === 'false' || v === '0') return false;
+  return env.DEV === true || (env.VITE_API_MODE ?? 'mock') !== 'http';
+}
+
 export const config = {
+  /** the e-mail template preview is open to every visitor (see resolveEmailTemplatesPublic); otherwise admins only */
+  emailTemplatesPublic: resolveEmailTemplatesPublic(import.meta.env),
   brand: import.meta.env.VITE_BRAND ?? 'GlucoHost',
   /** shows the "working name" notice bar (see resolveBrandIsDraft) */
   brandIsDraft: resolveBrandIsDraft(import.meta.env),

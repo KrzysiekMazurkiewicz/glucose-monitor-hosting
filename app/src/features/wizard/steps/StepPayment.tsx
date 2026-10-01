@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router-dom';
 import { useApi } from '@/api/context';
-import { isServerFault, toProblem } from '@/api/problem';
+import { isServerFault, isSessionLost, toProblem } from '@/api/problem';
 import type { PaymentMethodInfoDto, PaymentMethodType, ProblemDetails } from '@/api/types';
 import { Banner } from '@/components/Banner';
 import { FieldError } from '@/components/Field';
@@ -37,7 +37,7 @@ export function StepPayment() {
   const api = useApi();
   const nav = useNavigate();
   const { announce } = useLive();
-  const { draft, secrets, update, signedUp, setSignedUp, setServerIssues, setServerSubdomainReason } = useWizard();
+  const { draft, secrets, update, signedUp, setSignedUp, dropSession, setServerIssues, setServerSubdomainReason } = useWizard();
   const plans = usePlans();
   const caps = usePaymentCapabilities();
   const key = useIdempotencyKey();
@@ -100,6 +100,14 @@ export function StepPayment() {
         return;
       }
       if (p.code !== 'network_error' && !isServerFault(p)) key.settle();
+      if (isSessionLost(p)) {
+        // 401 from POST /v1/checkout: the session died (or the account was deleted) although the draft says `signedUp`.
+        // Forget the sign-up and send the customer back to step 2 – NOT a "sign-in link" error, the customer never clicked a link.
+        dropSession();
+        announce(t('wiz_session_h'));
+        nav('/order/2');
+        return;
+      }
       if (p.code === 'method_not_available') {
         // the method went away since the list was loaded (e.g. PayPal switched off): reload the list, drop the method, the first remaining one is selected
         const gone = problemMethod(p, method ?? draft.pay);
