@@ -14,7 +14,7 @@ export async function enqueueEmail(
   return r.rowCount === 1;
 }
 
-/** Wysyłka z outboxu przez Mailer (w tej wersji tylko fake). FOR UPDATE SKIP LOCKED – bezpieczne dla wielu workerów. */
+/** Wysyłka z outboxu przez Mailer (fake albo Resend – patrz mailerFromConfig). FOR UPDATE SKIP LOCKED – bezpieczne dla wielu workerów. */
 export async function flushOutbox(ctx: Ctx, limit = 50): Promise<{ sent: number; failed: number }> {
   const now = ctx.clock.now();
   const client = await ctx.db.connect();
@@ -29,7 +29,7 @@ export async function flushOutbox(ctx: Ctx, limit = 50): Promise<{ sent: number;
     ).rows;
     for (const r of rows) {
       try {
-        await ctx.mailer.send({ to: r.to_email, template: r.template, payload: r.payload });
+        await ctx.mailer.send({ to: r.to_email, template: r.template, payload: r.payload, idempotencyKey: `outbox-${r.id}` });
         await client.query(`UPDATE email_outbox SET status='sent', sent_at=$2, attempts=attempts+1 WHERE id=$1`, [r.id, now]);
         sent++;
       } catch (err) {

@@ -1,0 +1,93 @@
+# GlucoHost – TRYB TESTOWY: prawdziwe instancje Nightscout tylko dla planu darmowego. NAKŁADKA na docker-compose.yml (staging).
+# NIE URUCHOMIONA i NIE sprawdzona przez `docker compose config` (na maszynie deweloperskiej nie ma Dockera). Start dopiero po zgodzie Krzysztofa
+# i po przejściu checklisty z TEST-MODE-QNAP.md. Opis, zmienne, wycofanie: TEST-MODE-QNAP.md.
+#
+# Użycie (z deploy/staging/):
+#   docker compose -f docker-compose.yml -f docker-compose.test-mode.yml --env-file .env.staging --profile real-deps config   # walidacja
+#   docker compose -f docker-compose.yml -f docker-compose.test-mode.yml --env-file .env.staging --profile real-deps up -d --build
+# Zmienne trybu testowego: .env.testmode (wzór: .env.testmode.example). Oba pliki env są ładowane do api i orchestratora (późniejszy wygrywa).
+name: glucohost-staging
+
+networks:
+  # Sieć instancji: Nightscout + Mongo + Traefik + orchestrator. NIE internal (Nightscout łączy się z Dexcom/LibreLink; orchestrator z API Resend).
+  # Nazwa celowo NIE „ns-saas”: na QNAP-ie mogą istnieć cudze sieci o podobnych nazwach. Musi być równa DOCKER_NETWORK w .env.testmode.
+  glucohost-ns:
+    name: glucohost-ns
+  # (back i front pochodzą z docker-compose.yml)
+
+services:
+  # API w trybie rzeczywistym (bez fake'ów): Redis (BullMQ) i prawdziwy Postgres; płatności wyłączone przez FREE_PLAN_ONLY_TEST_MODE.
+  api:
+    env_file: [.env.staging, .env.testmode]
+    environment:
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  mongo:
+    profiles: ["real-deps"]
+    networks: [back, glucohost-ns]    # instancje Nightscout łączą się z Mongo po sieci glucohost-ns (osobna baza + użytkownik na klienta)
+
+  # Jedyny komponent z dostępem do socketu Dockera. Polityka deny-by-default: tylko kontenery saas=true, tylko nazwy ns-<sub>, tylko sieć glucohost-ns,
+  # tylko obraz z NS_IMAGE_ALLOWLIST, limit pamięci, bez privileged/bind-mountów/portów. Obrazów NIE pobiera (docker pull robi operator).
+  docker-guard:
+    profiles: ["real-deps"]
+    build: { context: ../.., dockerfile: Dockerfile.orchestrator }
+    image: glucohost-orchestrator:testmode
+    restart: unless-stopped
+    command: ["node", "dist/src/infra/docker-guard-main.js"]
+    user: "0:0"                        # dostęp do socketu; zawęź do uid:gid grupy docker, jeśli QNAP na to pozwala
+    environment:
+      DOCKER_SOCKET: /var/run/docker.sock
+      DOCKER_NETWORK: glucohost-ns
+      NS_IMAGE_ALLOWLIST: ${NS_IMAGE_REPO:-nightscout/cgm-remote-monitor}
+      BASE_DOMAIN: ${BASE_DOMAIN}                              # w trybie labels reguła Traefika musi wskazywać dokładnie <sub>.BASE_DOMAIN
+      RESERVED_SUBDOMAINS_EXTRA: ${RESERVED_SUBDOMAINS_EXTRA:-}  # te same nazwy co w API/orchestratorze: guard też ich nie utworzy
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]   # ścieżka na QNAP-ie: sprawdź (Container Station)
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [back]                   # tylko orchestrator (sieć internal, bez portów na hoście)
+    mem_limit: 64m
+
+  orchestrator:
+    profiles: ["real-deps"]
+    build: { context: ../.., dockerfile: Dockerfile.orchestrator }
+    image: glucohost-orchestrator:testmode
+    restart: unless-stopped
+    command: ["node", "dist/src/orchestrator/main.js"]
+    env_file: [.env.staging, .env.testmode]
+    environment:
+      DATABASE_URL: postgres://glucohost:${POSTGRES_PASSWORD}@postgres:5432/glucohost
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      DOCKER_HOST_URL: http://docker-guard:2375
+      MONGO_ADMIN_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-mongoadmin}:${MONGO_INITDB_ROOT_PASSWORD}@mongo:27017/?authSource=admin
+      MONGO_INTERNAL_HOST: mongo:27017
+      TRAEFIK_DYNAMIC_DIR: /etc/traefik/dynamic
+    volumes:
+      - ./traefik/dynamic:/etc/traefik/dynamic   # zapis plików routingu; katalog musi być zapisywalny dla uid 1000 (user node): chown 1000 traefik/dynamic
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      mongo: { condition: service_healthy }
+      docker-guard: { condition: service_started }
+    networks: [back, glucohost-ns]     # back: baza/Redis/guard; glucohost-ns: sonda http://ns-<sub>:1337 i wyjście do API Resend
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 384m
+
+  # Traefik: TYLKO file provider, bez dostępu do Dockera, bez portów na hoście. Ruch z NPM (sieć front) -> router wg Host() -> ns-<sub>:1337.
+  traefik:
+    profiles: ["real-deps"]
+    image: traefik:v3.1
+    restart: unless-stopped
+    command: ["--configFile=/etc/traefik/traefik.yml"]
+    volumes:
+      - ./traefik/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./traefik/dynamic:/etc/traefik/dynamic:ro
+    networks: [front, glucohost-ns]    # front: tu stoi NPM; glucohost-ns: dostęp do kontenerów ns-<sub>
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m

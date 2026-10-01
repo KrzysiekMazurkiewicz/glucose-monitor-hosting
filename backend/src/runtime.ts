@@ -4,14 +4,18 @@ import type { Ctx } from './ctx.js';
 import { SecretBox } from './crypto/secretbox.js';
 import { createPool } from './db.js';
 import { SystemClock } from './domain/time.js';
-import { FakeMailer } from './fakes/fake-mailer.js';
+import { LoggingFakeMailer } from './fakes/logging-mailer.js';
+import { mailerFromConfig } from './infra/mailer-factory.js';
 import { BullQueue } from './queue/bullmq.js';
 import { DockerContainerRuntime } from './infra/docker-runtime.js';
+import { routeWriterFromConfig } from './infra/traefik-file.js';
+import { FakeContainerRuntime } from './fakes/fake-runtime.js';
+import { FakeMongoAdmin } from './fakes/fake-mongo.js';
 import { createConsoleLogger } from './api/logging.js';
 import { MongoAdminImpl } from './infra/mongo-admin.js';
 import { LocalDirStorage, S3Storage } from './infra/s3-storage.js';
 import { StripePaymentProvider } from './infra/stripe-provider.js';
-import type { ContainerRuntime, MongoAdmin, ObjectStorage } from './ports.js';
+import type { ContainerRuntime, MongoAdmin, ObjectStorage, RouteWriter } from './ports.js';
 
 const appLog = createConsoleLogger(); // z redakcją sekretów (jak pino w API)
 const log = (level: 'info' | 'warn' | 'error') => appLog[level];
@@ -29,17 +33,25 @@ export function buildFromEnv(role: 'api' | 'orchestrator'): Built {
   const redis = new Redis(config.redisUrl, { maxRetriesPerRequest: null });
   const bull = new BullQueue(redis as any);
   const orchestrator = role === 'orchestrator';
-  const runtime: ContainerRuntime = orchestrator ? new DockerContainerRuntime(config.dockerHostUrl) : (new Proxy({}, { get: () => () => { throw new Error('ContainerRuntime is only available in the orchestrator'); } }) as ContainerRuntime);
-  const mongo: MongoAdmin = orchestrator ? new MongoAdminImpl(config.mongoAdminUri) : (new Proxy({}, { get: () => () => { throw new Error('MongoAdmin is only available in the orchestrator'); } }) as MongoAdmin);
+  // INSTANCE_RUNTIME=fake: orchestrator bez Dockera i Mongo (kontenery/bazy tylko w pamięci procesu – NIC nie powstaje naprawdę)
+  const useFakeRuntime = orchestrator && config.instanceRuntime === 'fake';
+  if (useFakeRuntime) appLog.warn({ instanceRuntime: 'fake' }, 'INSTANCE_RUNTIME=fake: no real containers or Mongo databases are created');
+  const runtime: ContainerRuntime = useFakeRuntime ? new FakeContainerRuntime() : orchestrator ? new DockerContainerRuntime(config.dockerHostUrl) : (new Proxy({}, { get: () => () => { throw new Error('ContainerRuntime is only available in the orchestrator'); } }) as ContainerRuntime);
+  const mongo: MongoAdmin = useFakeRuntime ? new FakeMongoAdmin() : orchestrator ? new MongoAdminImpl(config.mongoAdminUri) : (new Proxy({}, { get: () => () => { throw new Error('MongoAdmin is only available in the orchestrator'); } }) as MongoAdmin);
   const storage: ObjectStorage = config.s3.bucket
     ? new S3Storage({ ...config.s3 })
     : new LocalDirStorage(process.env.BACKUP_LOCAL_DIR ?? './.backups'); // dev: bez S3
+  const logger = { info: log('info'), warn: log('warn'), error: log('error') };
+  // real dependencies: never log the payload (magic-link tokens); dev-runtime (DEV_FAKES) keeps it, it is the only way to sign in there
+  const mail = mailerFromConfig(config, () => new LoggingFakeMailer(logger.info, { withPayload: false }), logger);
+  if (mail.kind === 'fake') logger.warn({ mailer: 'LoggingFakeMailer' }, 'RESEND_API_KEY not set: e-mails are NOT sent (only logged)');
   const ctx: Ctx = {
     db: createPool(config.databaseUrl), config, clock: new SystemClock(), secretBox: new SecretBox(config.encryptionKey),
     payments: new StripePaymentProvider(config.stripeSecretKey, config.stripeWebhookSecret),
     runtime, mongo, queue: bull,
-    mailer: new FakeMailer(), // w tej wersji poczta jest wyłącznie fake (outbox -> log). Prawdziwy Mailer = osobne zadanie.
-    storage, log: { info: log('info'), warn: log('warn'), error: log('error') }, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    ...(orchestrator && config.traefik.mode === 'file' ? { routes: routeWriterFromConfig(config) as RouteWriter } : {}),
+    mailer: mail.mailer, // RESEND_API_KEY => Resend; brak klucza => LoggingFakeMailer (nic nie wychodzi)
+    storage, log: logger, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   };
   return { ctx, config, redis, bull };
 }

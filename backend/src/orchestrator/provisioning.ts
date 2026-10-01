@@ -7,6 +7,7 @@ import { audit } from '../services/audit.js';
 import { buildContainerSpec, containerNameFor, instanceUrl, mongoDbNameFor, mongoUserFor } from '../services/instance-spec.js';
 import { computeMaxInstances } from '../domain/capacity.js';
 import { usedSlots } from './capacity.js';
+import { publishRoute, unpublishRoute } from './routing.js';
 
 /** Symulacja crashu procesu w teście: propaguje się bez rollbacku (prawdziwy crash = brak rollbacku, wznowienie przez retry joba). */
 export class SimulatedCrash extends Error {
@@ -33,6 +34,7 @@ interface InstRow {
  *  2 mongo     – baza + użytkownik readWrite tylko na swoją bazę (nazwy i hasło zapisane PRZED utworzeniem)
  *  3 container – ensureContainer (ta sama nazwa => ten sam kontener)
  *  4 probe     – GET /api/v1/status
+ *  4b route    – (TRAEFIK_MODE=file) plik routingu Traefika
  *  5 finalize  – instancja running, subskrypcja active (PROVISION_OK), mail
  * Błąd kroku (po STEP_ATTEMPTS próbach) => rollback zasobów => subskrypcja failed.
  * `finalAttempt` = to ostatnia próba joba: nieoczekiwany wyjątek też kończy się rollbackiem.
@@ -42,13 +44,14 @@ export async function provisionInstance(ctx: Ctx, instanceId: string, o: { final
   return lock.acquired ? lock.value! : 'locked';
 }
 
-async function loadInstance(ctx: Ctx, id: string): Promise<{ inst: InstRow; subStatus: string } | null> {
+async function loadInstance(ctx: Ctx, id: string): Promise<{ inst: InstRow; subStatus: string; planPriceMinor: number } | null> {
   const r = await ctx.db.query(
-    `SELECT i.*, s.status AS sub_status FROM instances i JOIN subscriptions s ON s.id=i.subscription_id WHERE i.id=$1`,
+    `SELECT i.*, s.status AS sub_status, p.price_minor AS plan_price_minor
+       FROM instances i JOIN subscriptions s ON s.id=i.subscription_id JOIN plans p ON p.id=s.plan_id WHERE i.id=$1`,
     [id],
   );
   if (!r.rows[0]) return null;
-  return { inst: r.rows[0], subStatus: r.rows[0].sub_status };
+  return { inst: r.rows[0], subStatus: r.rows[0].sub_status, planPriceMinor: Number(r.rows[0].plan_price_minor) };
 }
 
 async function step(ctx: Ctx, instanceId: string, name: string): Promise<void> {
@@ -82,6 +85,11 @@ async function runSaga(ctx: Ctx, instanceId: string, o: { finalAttempt?: boolean
     // poprzednia próba zaczęła rollback i nie skończyła – kontynuujemy rollback, NIE idziemy „do przodu”
     await rollback(ctx, inst, inst.provision_error ?? 'previous failure');
     return 'failed';
+  }
+  if (ctx.config.freePlanOnlyTestMode && loaded.planPriceMinor > 0) {
+    // tryb testowy: prawdziwe instancje tylko dla planu 0. Checkout to blokuje, ale saga też – np. admin retry-provisioning na starych danych z trybu fake
+    ctx.log.warn({ instanceId: inst.id }, 'test mode: provisioning of a paid plan refused');
+    return 'skipped';
   }
   try {
     // ---- 1. capacity (atomowo: blokada węzła + licznik + claim)
@@ -153,6 +161,10 @@ async function runSaga(ctx: Ctx, instanceId: string, o: { finalAttempt?: boolean
     if (!ok) throw new Error(`status probe failed: ${lastErr}`);
     await step(ctx, inst.id, 'probe');
 
+    // ---- 4b. routing (Traefik file provider): dopiero po udanej sondzie, żeby adres nie odpowiadał 502 przed startem Nightscouta
+    await withRetries(ctx, () => publishRoute(ctx, inst.subdomain));
+    await step(ctx, inst.id, 'route');
+
     // ---- 5. finalize
     const done = await withTx(ctx.db, async (tx, after) => {
       const sub = await lockSub(tx, inst.subscription_id);
@@ -183,6 +195,11 @@ export async function rollback(ctx: Ctx, inst: InstRow, reason: string): Promise
   await ctx.db.query(`UPDATE instances SET provision_step='rolling_back', provision_error=$2, updated_at=$3 WHERE id=$1`, [inst.id, reason.slice(0, 300), ctx.clock.now()]);
   const fresh = (await ctx.db.query('SELECT * FROM instances WHERE id=$1', [inst.id])).rows[0] as InstRow;
   const errors: string[] = [];
+  try {
+    await unpublishRoute(ctx, fresh.subdomain);
+  } catch (e) {
+    errors.push(`route: ${(e as Error).message}`);
+  }
   try {
     await ctx.runtime.remove(containerNameFor(fresh.subdomain));
   } catch (e) {

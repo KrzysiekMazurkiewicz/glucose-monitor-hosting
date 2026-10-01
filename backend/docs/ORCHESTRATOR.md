@@ -78,9 +78,9 @@ Traefik używa osobnego proxy **tylko-do-odczytu** (`wollomatic/socket-proxy:1.1
 
 ## Znane ryzyka
 
-1. **Traefik przez proxy ro widzi ENV kontenerów** (`/containers/{id}/json`), a więc `API_SECRET` i URI Mongo klientów. Traefik jest zaufanym komponentem w sieci wewnętrznej, ale to rozszerza powierzchnię ataku. Alternatywa: Traefik z file providerem (konfiguracja routerów generowana przez orchestrator) – wymaga zmiany.
+1. **Traefik przez proxy ro widzi ENV kontenerów** (`/containers/{id}/json`), a więc `API_SECRET` i URI Mongo klientów. Traefik jest zaufanym komponentem w sieci wewnętrznej, ale to rozszerza powierzchnię ataku. Alternatywa (zaimplementowana: `TRAEFIK_MODE=file`, `src/infra/traefik-file.ts`, opis: `deploy/staging/TEST-MODE-QNAP.md`, niesprawdzona z prawdziwym Traefikiem): Traefik z file providerem (konfiguracja routerów generowana przez orchestrator) – wymaga zmiany.
 2. **Pojedynczy węzeł / pojedynczy Mongo**: awaria = niedostępność wszystkich instancji; backup nocny ⇒ RPO do 24 h.
 3. Jeden współdzielony Mongo dla tenantów (izolacja użytkownikiem `readWrite` na jednej bazie, nie osobnym procesem); limit pamięci WiredTiger 1 GB może być za mały przy dziesiątkach aktywnych instancji – do zmierzenia.
 4. Obraz `nightscout/cgm-remote-monitor:latest` – zalecane przypięcie wersji (`NS_IMAGE`) i kontrolowane aktualizacje.
 5. Dane zdrowotne (glukoza) = szczególna kategoria danych (RODO art. 9): potrzebne DPA z dostawcami, DPIA, polityka retencji/transferów; **poza zakresem kodu**.
-6. Poczta jest tylko fake'owa (outbox → `FakeMailer`); produkcyjny `Mailer` nie został napisany.
+6. Poczta: jest `ResendMailer` (API Resend, `RESEND_API_KEY` + `MAIL_FROM`; testy z podstawionym `fetch`, **nigdy nie wysłał prawdziwego maila**). Bez klucza maile tylko trafiają do logu (`LoggingFakeMailer`). Alternatywa SMTP nie jest zaimplementowana.

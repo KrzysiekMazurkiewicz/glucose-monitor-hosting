@@ -17,6 +17,7 @@ const TEXT_PATTERNS: Array<[RegExp, string]> = [
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g, REDACTED], // JWT
   [/\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{8,}/g, REDACTED], // klucze Stripe
   [/\bwhsec_[A-Za-z0-9_]{6,}/g, REDACTED],
+  [/\bre_[A-Za-z0-9_]{16,}/g, REDACTED], // klucze Resend
   [/\b(gh_session|gh_csrf)=[^;\s]+/g, `$1=${REDACTED}`],
 ];
 
@@ -65,7 +66,7 @@ export function createApiLogger(o: LogOptions = {}): FastifyBaseLogger {
     // Druga linia obrony (ścieżki jawne), główna to formatters.log (dowolna głębokość).
     redact: {
       paths: [
-        'req.headers.authorization', 'req.headers.cookie', 'req.headers["x-csrf-token"]', 'req.headers["stripe-signature"]',
+        'req.headers.authorization', 'RESEND_API_KEY', 'resendApiKey', '*.RESEND_API_KEY', '*.resendApiKey', 'req.headers.cookie', 'req.headers["x-csrf-token"]', 'req.headers["stripe-signature"]',
         'res.headers["set-cookie"]', 'headers.authorization', 'headers.cookie', 'headers["set-cookie"]', 'headers["x-csrf-token"]',
         'password', 'API_SECRET', 'token', '*.password', '*.API_SECRET', '*.token',
       ],
@@ -97,7 +98,7 @@ export const genReqId = () => randomUUID();
 
 /**
  * Logger aplikacji (`ctx.log`) dla runtime'ów (API/orchestrator/dev): JSON na stdout, ale z tą samą redakcją co pino
- * (klucze wrażliwe, Bearer/JWT, klucze Stripe `sk_live_`/`sk_test_`, `whsec_`, PAN) – także w komunikatach wyjątków (`err`).
+ * (klucze wrażliwe, Bearer/JWT, klucze Stripe `sk_live_`/`sk_test_`, `whsec_`, klucze Resend `re_`, PAN) – także w komunikatach wyjątków (`err`).
  */
 export function createConsoleLogger(write: (line: string) => void = (l) => console.log(l)) {
   const log = (level: string) => (obj: unknown, msg?: string) => {

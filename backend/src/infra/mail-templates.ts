@@ -1,0 +1,94 @@
+import type { OutgoingEmail } from '../ports.js';
+
+/**
+ * Treść maili transakcyjnych (PL/EN wg `payload.locale`). Czysta funkcja: szablon + payload -> temat, tekst, HTML.
+ * Wszystkie wartości z payloadu są escapowane w HTML; linki muszą być http(s). Brak danych osobowych poza tym, co jest w payloadzie.
+ */
+export interface RenderedMail { subject: string; text: string; html: string }
+
+const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+const str = (v: unknown): string => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
+const safeUrl = (v: unknown): string => {
+  const s = str(v);
+  return /^https?:\/\/[^\s<>"']+$/i.test(s) ? s : '';
+};
+function fmtDate(v: unknown, loc: 'pl' | 'en'): string {
+  const d = new Date(str(v));
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString(loc === 'pl' ? 'pl-PL' : 'en-GB', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
+}
+
+interface Body { subject: string; lines: string[]; link?: { url: string; label: string } }
+type Builder = (p: Record<string, unknown>, loc: 'pl' | 'en') => Body;
+const t = (loc: 'pl' | 'en', pl: string, en: string) => (loc === 'pl' ? pl : en);
+
+const TEMPLATES: Record<string, Builder> = {
+  magic_link: (p, l) => ({
+    subject: t(l, 'Twój link do logowania w GlucoHost', 'Your GlucoHost sign-in link'),
+    lines: [t(l, `Kliknij, aby się zalogować. Link jest ważny ${str(p.expiresInMinutes) || '15'} min i działa jednorazowo.`, `Click to sign in. The link is valid for ${str(p.expiresInMinutes) || '15'} minutes and works once.`),
+      t(l, 'Jeśli to nie Ty, zignoruj tę wiadomość.', 'If this was not you, ignore this message.')],
+    link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Zaloguj się', 'Sign in') } : undefined,
+  }),
+  instance_ready: (p, l) => ({
+    subject: t(l, 'Twój Nightscout jest gotowy', 'Your Nightscout is ready'),
+    lines: [t(l, 'Twoja instancja Nightscout została uruchomiona.', 'Your Nightscout instance is up and running.')],
+    link: safeUrl(p.url) ? { url: safeUrl(p.url), label: safeUrl(p.url) } : undefined,
+  }),
+  provisioning_failed: (_p, l) => ({
+    subject: t(l, 'Nie udało się uruchomić Twojego Nightscouta', 'We could not start your Nightscout'),
+    lines: [t(l, 'Podczas zakładania instancji wystąpił błąd. Nic nie zostało naliczone ponad to, co już zapłacono; skontaktujemy się z Tobą lub spróbujemy ponownie.', 'An error occurred while creating your instance. We will contact you or retry shortly.')],
+  }),
+  waitlisted_paid: (_p, l) => ({
+    subject: t(l, 'Jesteś na liście oczekujących', 'You are on the waiting list'),
+    lines: [t(l, 'Aktualnie nie mamy wolnych miejsc. Uruchomimy Twoją instancję, gdy tylko się zwolni, i powiadomimy Cię mailem.', 'We currently have no free slots. We will start your instance as soon as one frees up and let you know by email.')],
+  }),
+  payment_received: (p, l) => ({
+    subject: t(l, 'Płatność otrzymana', 'Payment received'),
+    lines: [t(l, `Dziękujemy za płatność.${fmtDate(p.periodEnd, l) ? ` Usługa jest opłacona do ${fmtDate(p.periodEnd, l)}.` : ''}`, `Thank you for your payment.${fmtDate(p.periodEnd, l) ? ` Your service is paid until ${fmtDate(p.periodEnd, l)}.` : ''}`)],
+  }),
+  payment_failed: (p, l) => p.freePlan ? ({
+    // free plan reaching the end of its period goes past_due like an unpaid renewal – but nothing was charged
+    subject: t(l, 'Bezpłatny okres testowy się zakończył', 'Your free trial has ended'),
+    lines: [t(l, `Bezpłatny okres testowy Twojego Nightscouta się zakończył.${fmtDate(p.graceUntil, l) ? ` Instancja działa jeszcze do ${fmtDate(p.graceUntil, l)}, potem zostanie zawieszona.` : ' Instancja wkrótce zostanie zawieszona.'} Dane zachowamy jeszcze przez pewien czas – o terminie usunięcia napiszemy osobno.`, `The free trial of your Nightscout has ended.${fmtDate(p.graceUntil, l) ? ` The instance keeps running until ${fmtDate(p.graceUntil, l)}, then it will be suspended.` : ' The instance will be suspended soon.'} We keep your data for a while longer and will email you before it is deleted.`)],
+  }) : ({
+    subject: t(l, 'Płatność nie powiodła się', 'Payment failed'),
+    lines: [t(l, `Nie udało się pobrać płatności.${fmtDate(p.graceUntil, l) ? ` Masz czas na jej uregulowanie do ${fmtDate(p.graceUntil, l)}, potem usługa zostanie zawieszona.` : ''}`, `We could not collect your payment.${fmtDate(p.graceUntil, l) ? ` You have until ${fmtDate(p.graceUntil, l)} to settle it, after which the service will be suspended.` : ''}`)],
+  }),
+  renewal_reminder: (p, l) => p.freePlan ? ({
+    // a free plan cannot be renewed (409 free_plan): inform, do not ask to renew
+    subject: t(l, 'Bezpłatny okres testowy wkrótce się kończy', 'Your free trial ends soon'),
+    lines: [t(l, `Bezpłatny okres testowy Twojego Nightscouta kończy się ${fmtDate(p.periodEnd, l) ? `dnia ${fmtDate(p.periodEnd, l)}` : `za ${str(p.daysBefore)} dni`}. Potem instancja zostanie zawieszona, a dane zachowamy jeszcze przez pewien czas.`, `The free trial of your Nightscout ends ${fmtDate(p.periodEnd, l) ? `on ${fmtDate(p.periodEnd, l)}` : `in ${str(p.daysBefore)} days`}. After that the instance will be suspended; we keep your data for a while longer.`)],
+  }) : ({
+    subject: t(l, 'Przypomnienie o odnowieniu usługi', 'Renewal reminder'),
+    lines: [t(l, `Twoja usługa wygasa ${fmtDate(p.periodEnd, l) ? `dnia ${fmtDate(p.periodEnd, l)}` : `za ${str(p.daysBefore)} dni`}. Odnów ją, aby uniknąć zawieszenia.`, `Your service expires ${fmtDate(p.periodEnd, l) ? `on ${fmtDate(p.periodEnd, l)}` : `in ${str(p.daysBefore)} days`}. Renew it to avoid suspension.`)],
+  }),
+  suspended: (p, l) => ({
+    subject: t(l, 'Usługa zawieszona', 'Service suspended'),
+    lines: [t(l, `Twoja instancja została zawieszona. Dane zachowamy do ${fmtDate(p.dataRetainedUntil, l) || 'końca okresu przechowywania'}.`, `Your instance has been suspended. We keep your data until ${fmtDate(p.dataRetainedUntil, l) || 'the end of the retention period'}.`)],
+  }),
+  service_restored: (_p, l) => ({
+    subject: t(l, 'Usługa przywrócona', 'Service restored'),
+    lines: [t(l, 'Twoja instancja działa ponownie.', 'Your instance is running again.')],
+  }),
+  deletion_warning: (p, l) => ({
+    subject: t(l, 'Ostrzeżenie: dane zostaną usunięte', 'Warning: your data will be deleted'),
+    lines: [p.freePlan
+      ? t(l, `Twoje dane z bezpłatnego okresu testowego zostaną trwale usunięte ${fmtDate(p.deleteAfter, l) ? `po ${fmtDate(p.deleteAfter, l)}` : 'wkrótce'}. Później nie będzie można ich odzyskać.`, `Your data from the free trial will be permanently deleted ${fmtDate(p.deleteAfter, l) ? `after ${fmtDate(p.deleteAfter, l)}` : 'soon'}. After that it cannot be recovered.`)
+      : t(l, `Twoje dane zostaną trwale usunięte ${fmtDate(p.deleteAfter, l) ? `po ${fmtDate(p.deleteAfter, l)}` : 'wkrótce'}, jeśli nie odnowisz usługi.`, `Your data will be permanently deleted ${fmtDate(p.deleteAfter, l) ? `after ${fmtDate(p.deleteAfter, l)}` : 'soon'} unless you renew.`)],
+  }),
+  gdpr_deletion_scheduled: (p, l) => ({
+    subject: t(l, 'Usunięcie konta zaplanowane', 'Account deletion scheduled'),
+    lines: [t(l, `Zgodnie z Twoim żądaniem konto i dane zostaną usunięte ${fmtDate(p.deleteAfter, l) ? `po ${fmtDate(p.deleteAfter, l)}` : 'w ciągu 72 godzin'}.`, `As requested, your account and data will be deleted ${fmtDate(p.deleteAfter, l) ? `after ${fmtDate(p.deleteAfter, l)}` : 'within 72 hours'}.`)],
+  }),
+};
+
+export const KNOWN_TEMPLATES = Object.keys(TEMPLATES);
+
+export function renderMail(m: Pick<OutgoingEmail, 'template' | 'payload'>): RenderedMail {
+  const loc: 'pl' | 'en' = String(m.payload?.locale ?? '').toLowerCase().startsWith('pl') ? 'pl' : 'en';
+  const b = (TEMPLATES[m.template] ?? ((): Body => ({ subject: 'GlucoHost', lines: [] })))(m.payload ?? {}, loc);
+  const text = [...b.lines, ...(b.link ? [b.link.url] : []), '', '— GlucoHost'].join('\n\n').replace(/\n\n\n\n/g, '\n\n');
+  const html = `<!doctype html><html><body style="font-family:system-ui,sans-serif;line-height:1.5;color:#1a1a1a">${b.lines.map((x) => `<p>${esc(x)}</p>`).join('')}${
+    b.link ? `<p><a href="${esc(b.link.url)}">${esc(b.link.label)}</a></p>` : ''}<p style="color:#666">— GlucoHost</p></body></html>`;
+  return { subject: b.subject, text, html };
+}

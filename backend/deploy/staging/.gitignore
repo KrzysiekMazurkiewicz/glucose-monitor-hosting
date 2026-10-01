@@ -6,3 +6,5 @@ backups/
 *.tgz
 *.log
 !.env.staging.example
+.env.testmode
+!.env.testmode.example

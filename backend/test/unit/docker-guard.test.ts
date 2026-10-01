@@ -62,11 +62,17 @@ describe('docker-guard policy (pure)', () => {
     ['traefik middleware', mutate((b) => { b.Labels['traefik.http.routers.ns-anna-cgm.middlewares'] = 'admin-auth@docker'; })],
     ['traefik other network', mutate((b) => { b.Labels['traefik.docker.network'] = 'backend'; })],
     ['foreign label', mutate((b) => { b.Labels['com.docker.compose.project'] = 'glucohost'; })],
+    ['remote log driver', mutate((b) => { b.HostConfig.LogConfig = { Type: 'gelf', Config: { 'gelf-address': 'udp://evil:12201' } }; })],
+    ['unlimited swap', mutate((b) => { b.HostConfig.MemorySwap = -1; })],
   ])('create rejected: %s', (_n, body) => {
     expect(validateCreateBody(body, 'ns-anna-cgm', P)).not.toBeNull();
   });
   it.each(['anna', 'ns-', 'ns-A', 'postgres', 'ns-a', 'ns-../x', 'ns-anna_cgm', 'ns-api', 'ns-admin', 'ns-a--b', null])('create rejected for name %s', (name) => {
     expect(validateCreateBody(goodBody(), name as any, P)).not.toBeNull();
+  });
+  it('RESERVED_SUBDOMAINS_EXTRA (names of other containers on the host) are refused like the built-in reserved names', () => {
+    expect(validateCreateBody(goodBody(), 'ns-anna-cgm', defaultPolicy({ reservedExtra: ['anna-cgm'] }))).toMatch(/non-reserved/);
+    expect(validateCreateBody(goodBody(), 'ns-anna-cgm', defaultPolicy({ reservedExtra: ['zosia'] }))).toBeNull();
   });
   it('accepts pinned image tags/digests and enforces BASE_DOMAIN in the Traefik rule when configured', () => {
     for (const img of ['nightscout/cgm-remote-monitor', 'nightscout/cgm-remote-monitor:15.0.3', `nightscout/cgm-remote-monitor@sha256:${'a'.repeat(64)}`])

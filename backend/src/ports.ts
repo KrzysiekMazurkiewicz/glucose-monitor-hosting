@@ -58,6 +58,8 @@ export interface ContainerSpec {
   name: string; // ns-<subdomain>
   image: string;
   memLimitMb: number;
+  /** limit CPU (rdzenie, np. 0.5); brak = bez limitu */
+  cpus?: number;
   restart: 'unless-stopped';
   network: string;
   env: Record<string, string>;
@@ -82,6 +84,16 @@ export interface ContainerRuntime {
   remove(name: string): Promise<void>;
   /** GET /api/v1/status w sieci ns-saas. */
   probeStatus(name: string): Promise<{ ok: boolean; httpStatus?: number; error?: string }>;
+}
+
+// ------------------------------------------------------------------ routing (Traefik file provider)
+export interface RouteWriter {
+  /** Idempotentne: zapisuje (atomowo) konfigurację routera dla `ns-<subdomain>`. Plik NIE zawiera ENV ani sekretów kontenera. */
+  writeRoute(subdomain: string): Promise<void>;
+  /** Idempotentne; brak pliku = sukces. */
+  removeRoute(subdomain: string): Promise<void>;
+  /** Subdomeny, dla których istnieje plik zarządzany przez orchestrator (do uzgadniania). */
+  listRoutes(): Promise<string[]>;
 }
 
 // ------------------------------------------------------------------ mongo
@@ -114,6 +126,8 @@ export interface OutgoingEmail {
   to: string;
   template: string;
   payload: Record<string, unknown>;
+  /** Stabilny klucz wysyłki (id wiersza outboxu): dostawca poczty może dzięki niemu odrzucić duplikat po ponowieniu. */
+  idempotencyKey?: string;
 }
 export interface Mailer {
   send(m: OutgoingEmail): Promise<void>;

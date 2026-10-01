@@ -23,6 +23,8 @@ export interface GuardPolicy {
   namePattern: RegExp;
   /** domena instancji (BASE_DOMAIN); gdy ustawiona, reguła Traefika musi być dokładnie Host(`<sub>.<baseDomain>`) */
   baseDomain?: string;
+  /** RESERVED_SUBDOMAINS_EXTRA (e.g. names of other people's containers/hosts on the same machine): never creatable, like the built-in list */
+  reservedExtra?: string[];
 }
 export const defaultPolicy = (o: Partial<GuardPolicy> = {}): GuardPolicy => ({
   network: 'ns-saas',
@@ -73,7 +75,7 @@ const isRootUser = (u: unknown) => typeof u === 'string' && ['0', 'root'].includ
 
 export function validateCreateBody(body: any, name: string | null, p: GuardPolicy): string | null {
   if (!name || !p.namePattern.test(name)) return 'container name must match ns-<subdomain>';
-  const sub = validateSubdomain(name.slice(3));
+  const sub = validateSubdomain(name.slice(3), p.reservedExtra ?? []);
   if (!sub.ok || sub.name !== name.slice(3)) return 'container name must use a valid, non-reserved subdomain'; // ns-api => Host(`api.…`) = host API
   if (!body || typeof body !== 'object') return 'body required';
   if (body.Labels?.saas !== 'true') return 'label saas=true required';
@@ -91,6 +93,9 @@ export function validateCreateBody(body: any, name: string | null, p: GuardPolic
   for (const k of ['Binds', 'Mounts', 'Devices', 'DeviceRequests', 'PortBindings', 'Links', 'VolumesFrom', 'ExtraHosts', 'Sysctls', 'CapAdd', 'DeviceCgroupRules'])
     if (h[k] && (Array.isArray(h[k]) ? h[k].length : Object.keys(h[k]).length)) return `HostConfig.${k} forbidden`;
   if (h.PublishAllPorts) return 'PublishAllPorts forbidden';
+  // no remote log drivers (syslog/gelf/fluentd… would ship container output off the host) and no swap beyond the memory limit
+  if (h.LogConfig?.Type != null && !['json-file', 'local'].includes(h.LogConfig.Type)) return 'LogConfig.Type must be json-file or local';
+  if (h.MemorySwap != null && h.MemorySwap !== h.Memory) return 'MemorySwap must equal Memory (no swap)';
   for (const k of ['PidMode', 'IpcMode', 'UTSMode', 'UsernsMode', 'CgroupnsMode', 'CgroupParent', 'Cgroup', 'Runtime', 'Ulimits_'])
     if (h[k] && h[k] !== 'private') return `HostConfig.${k} forbidden`;
   if (h.SecurityOpt?.some((s: string) => !/^no-new-privileges(:true|=true)?$/.test(s))) return 'SecurityOpt forbidden';

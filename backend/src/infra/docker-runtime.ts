@@ -7,14 +7,29 @@ import type { ContainerInfo, ContainerRuntime, ContainerSpec } from '../ports.js
  * Proxy zezwala: CONTAINERS=1, POST=1 (create/start/stop/restart/delete); EXEC=0, IMAGES=0 (obraz pobierany ręcznie/`docker pull` w deployu)...
  * Sprawdzanie /api/v1/status odbywa się przez HTTP w sieci ns-saas – nie przez exec.
  */
+/** docker-guard's refusal to inspect a container without saas=true (src/infra/docker-guard.ts `saas()`), as dockerode reports it */
+function foreignPerGuard(e: unknown): boolean {
+  const err = e as { statusCode?: number; message?: string; json?: { message?: string } } | null;
+  return err?.statusCode === 403 && /not managed/i.test(`${err.message ?? ''} ${err.json?.message ?? ''}`);
+}
+
 export class DockerContainerRuntime implements ContainerRuntime {
   private docker: Docker;
-  constructor(hostUrl: string, private statusTimeoutMs = 4000, private probeScheme: 'http' = 'http') {
+  constructor(hostUrl: string, private statusTimeoutMs = 4000, private probeScheme: 'http' = 'http', docker?: Docker) {
     const u = new URL(hostUrl);
-    this.docker = new Docker({ host: u.hostname, port: Number(u.port || 2375), protocol: u.protocol === 'https:' ? 'https' : 'http' });
+    this.docker = docker ?? new Docker({ host: u.hostname, port: Number(u.port || 2375), protocol: u.protocol === 'https:' ? 'https' : 'http' });
   }
 
-  private async find(name: string) {
+  /**
+   * Ochrona przed kolizją nazw z cudzymi kontenerami (np. Nightscouty Zosi): runtime działa wyłącznie na kontenerach z etykietą saas=true.
+   * Kontener o tej samej nazwie bez tej etykiety NIE jest „adoptowany” ani modyfikowany (ensure/start/stop/restart = błąd, remove = no-op) (to druga linia obrony obok docker-guard).
+   */
+  private owned<T extends { info: Docker.ContainerInspectInfo }>(name: string, f: T | null): T | null {
+    if (f && f.info.Config?.Labels?.saas !== 'true') throw new Error(`container ${name} exists but is not managed by GlucoHost (label saas=true missing) – refusing to touch it`);
+    return f;
+  }
+
+  private async find(name: string): Promise<{ c: Docker.Container; info: Docker.ContainerInspectInfo } | null> {
     try {
       const c = this.docker.getContainer(name);
       const info = await c.inspect();
@@ -29,8 +44,10 @@ export class DockerContainerRuntime implements ContainerRuntime {
   }
 
   async ensureContainer(spec: ContainerSpec): Promise<ContainerInfo> {
-    const ex = await this.find(spec.name);
+    const ex = this.owned(spec.name, await this.find(spec.name));
     if (ex) {
+      const mine = spec.labels['saas.instance'];
+      if (mine && ex.info.Config?.Labels?.['saas.instance'] && ex.info.Config.Labels['saas.instance'] !== mine) throw new Error(`container ${spec.name} belongs to another instance – name collision`);
       if (!ex.info.State?.Running) await ex.c.start().catch((e: any) => { if (e.statusCode !== 304) throw e; });
       return this.toInfo((await ex.c.inspect()));
     }
@@ -49,6 +66,8 @@ export class DockerContainerRuntime implements ContainerRuntime {
         HostConfig: {
           Memory: spec.memLimitMb * 1024 * 1024,
           MemorySwap: spec.memLimitMb * 1024 * 1024, // bez swapu ponad limit
+          ...(spec.cpus ? { NanoCpus: Math.round(spec.cpus * 1e9) } : {}),
+          LogConfig: { Type: 'json-file', Config: { 'max-size': '10m', 'max-file': '3' } }, // bez rotacji logi kontenera zapełniłyby dysk hosta
           RestartPolicy: { Name: 'unless-stopped' },
           NetworkMode: spec.network,
           Privileged: false, CapDrop: ['ALL'], SecurityOpt: ['no-new-privileges:true'], PidsLimit: 256,
@@ -57,34 +76,42 @@ export class DockerContainerRuntime implements ContainerRuntime {
         NetworkingConfig: { EndpointsConfig: { [spec.network]: {} } },
       });
     } catch (e: any) {
-      if (e.statusCode === 409) return this.toInfo((await this.find(spec.name))!.info); // wyścig: ktoś już utworzył
+      if (e.statusCode === 409) return this.toInfo(this.owned(spec.name, await this.find(spec.name))!.info); // wyścig: ktoś już utworzył (cudzy kontener o tej nazwie => błąd)
       throw e;
     }
     await c.start();
     return this.toInfo(await c.inspect());
   }
   async inspect(name: string) {
-    const f = await this.find(name);
+    const f = await this.find(name); // tylko odczyt: zwraca też cudzy kontener (etykiety widoczne dla wywołującego)
     return f ? this.toInfo(f.info) : null;
   }
   async start(name: string) {
-    const f = await this.find(name);
+    const f = this.owned(name, await this.find(name));
     if (!f) throw new Error(`no such container ${name}`);
     await f.c.start().catch((e: any) => { if (e.statusCode !== 304) throw e; });
   }
   async stop(name: string) {
-    const f = await this.find(name);
+    const f = this.owned(name, await this.find(name));
     if (!f) return;
     await f.c.stop({ t: 15 }).catch((e: any) => { if (e.statusCode !== 304) throw e; });
   }
   async restart(name: string) {
-    const f = await this.find(name);
+    const f = this.owned(name, await this.find(name));
     if (!f) throw new Error(`no such container ${name}`);
     await f.c.restart({ t: 15 });
   }
   async remove(name: string) {
-    const f = await this.find(name);
-    if (!f) return;
+    // Cudzy kontener o tej nazwie (bez saas=true) NIE jest nasz: nie usuwamy go, a rollback/purge uznaje „nasz” zasób za nieistniejący (kolizja nazw nie blokuje sprzątania)
+    let f: Awaited<ReturnType<DockerContainerRuntime['find']>>;
+    try {
+      f = await this.find(name);
+    } catch (e) {
+      // przez docker-guard inspekcja cudzego kontenera to 403 „not managed”, a nie dane kontenera – to też „nie nasz”, inaczej rollback ponawiałby się w nieskończoność i trzymał slot
+      if (foreignPerGuard(e)) return;
+      throw e;
+    }
+    if (!f || f.info.Config?.Labels?.saas !== 'true') return;
     await f.c.remove({ force: true, v: true });
   }
   async probeStatus(name: string) {

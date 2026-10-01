@@ -92,9 +92,20 @@ const schema = z.object({
   CHECKOUT_SUCCESS_URL_TEMPLATE: urlTemplate('CHECKOUT_SUCCESS_URL_TEMPLATE'),
   CHECKOUT_CANCEL_URL_TEMPLATE: urlTemplate('CHECKOUT_CANCEL_URL_TEMPLATE'),
 
+  // Tryb testowy GlucoHost: prawdziwe instancje powstają tylko dla planu darmowego (cena 0), plany płatne są wyłączone (404 plan_not_found, brak na GET /v1/plans),
+  // a limit instancji domyślnie wynosi 3 (nadpisywalny MAX_INSTANCES). Patrz deploy/staging/TEST-MODE-QNAP.md.
+  FREE_PLAN_ONLY_TEST_MODE: bool.default(false),
+  // Co tworzy orchestrator: docker (prawdziwe kontenery przez docker-guard + prawdziwe Mongo) albo fake (w pamięci procesu; tylko do prób bez Dockera).
+  INSTANCE_RUNTIME: z.enum(['docker', 'fake']).default('docker'),
+  // Twardy limit liczby instancji węzła (suma slotów provisioning|running|stopped). Efektywny limit = min(budżet pamięci, MAX_INSTANCES). Puste = tylko budżet pamięci (w trybie testowym: 3).
+  MAX_INSTANCES: z.preprocess((v) => (v === '' || v === null ? undefined : v), z.coerce.number().int().min(0).max(10000).optional()),
+  // Dodatkowe zarezerwowane subdomeny (lista po przecinku), np. nazwy hostów i kontenerów, których klient nie może zająć (Nightscouty Zosi).
+  RESERVED_SUBDOMAINS_EXTRA: z.string().default(''),
   NODE_MEMORY_MB: z.coerce.number().int().default(24576),
   NODE_RESERVE_MB: z.coerce.number().int().default(12800),
   INSTANCE_MEM_LIMIT_MB: z.coerce.number().int().default(192),
+  // Limit CPU na kontener instancji (liczba rdzeni, np. 0.5). Puste/0 = bez limitu CPU. Na współdzielonym hoście (QNAP) ustaw, żeby instancja testowa nie zagłodziła cudzych kontenerów.
+  INSTANCE_CPUS: z.preprocess((v) => (v === '' || v === null ? undefined : v), z.coerce.number().min(0).max(64).optional()),
 
   GRACE_DAYS: z.coerce.number().int().default(7),
   RETENTION_DAYS: z.coerce.number().int().default(60),
@@ -111,6 +122,20 @@ const schema = z.object({
   MONGO_ADMIN_URI: z.string().default('mongodb://mongo-saas:27017'),
   MONGO_INTERNAL_HOST: z.string().default('mongo-saas:27017'),
   TRAEFIK_CERT_RESOLVER: z.string().default('cf'),
+  // Routing do instancji: labels = etykiety traefik.* na kontenerze (provider docker; Traefik czyta ENV kontenerów), file = orchestrator zapisuje pliki dynamicznej konfiguracji
+  // Traefika (provider file; kontenery bez etykiet traefik.*, Traefik bez dostępu do Dockera). Tryb testowy/QNAP: file.
+  TRAEFIK_MODE: z.enum(['labels', 'file']).default('labels'),
+  TRAEFIK_DYNAMIC_DIR: z.string().default('/etc/traefik/dynamic'),
+  TRAEFIK_ENTRYPOINT: z.string().regex(/^[A-Za-z0-9_-]+$/).default('websecure'),
+  // false = router bez sekcji tls (TLS kończy się wcześniej, np. w Nginx Proxy Manager; Traefik słucha na entrypoincie `web`).
+  TRAEFIK_TLS: bool.default(true),
+  // Middleware dopisywane do każdego routera instancji (lista po przecinku, np. `cloudflare-only@file`).
+  TRAEFIK_ROUTER_MIDDLEWARES: z.string().default(''),
+
+  // Poczta transakcyjna przez Resend (https://resend.com). Brak klucza = mailer tylko loguje (LoggingFakeMailer). Klucz WYŁĄCZNIE z env, nigdy do repo/logów.
+  RESEND_API_KEY: z.string().trim().default('').refine((v) => v === '' || /^[\x21-\x7e]+$/.test(v), 'RESEND_API_KEY must be printable ASCII without spaces'),
+  // Nadawca: `adres@domena` albo `Nazwa <adres@domena>`; domena MUSI być zweryfikowana w Resend (SPF/DKIM).
+  MAIL_FROM: z.string().trim().default('noreply@xyz-365.com').refine((v) => /^([^<>\r\n]+<[^<>\s@]+@[^<>\s@]+\.[^<>\s@]+>|[^<>\s@]+@[^<>\s@]+\.[^<>\s@]+)$/.test(v), 'MAIL_FROM must be "addr@domain" or "Name <addr@domain>"'),
 
   S3_ENDPOINT: z.string().default(''),
   S3_REGION: z.string().default('eu-central-1'),
@@ -172,7 +197,14 @@ export type AppConfig = {
   magicLinkUrlTemplate: string;
   checkoutSuccessUrlTemplate: string;
   checkoutCancelUrlTemplate: string;
-  capacity: { nodeMemoryMb: number; nodeReserveMb: number; instanceMemLimitMb: number };
+  capacity: { nodeMemoryMb: number; nodeReserveMb: number; instanceMemLimitMb: number; /** limit CPU na instancję (rdzenie); undefined/0 = brak */ instanceCpus?: number; /** twardy limit instancji (undefined = tylko budżet pamięci) */ maxInstances?: number };
+  freePlanOnlyTestMode: boolean;
+  instanceRuntime: 'docker' | 'fake';
+  reservedSubdomainsExtra: string[];
+  traefik: { mode: 'labels' | 'file'; dynamicDir: string; entryPoint: string; tls: boolean; middlewares: string[] };
+  /** Klucz Resend (sekret!). Nigdy nie loguj całego configu. */
+  resendApiKey: string;
+  mailFrom: string;
   graceDays: number;
   retentionDays: number;
   deletionWarningDays: number;
@@ -201,6 +233,7 @@ export type AppConfig = {
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
   const e = schema.parse(env);
   const appBase = e.APP_URL.replace(/\/+$/, '');
+  const maxInstances = e.MAX_INSTANCES ?? (e.FREE_PLAN_ONLY_TEST_MODE ? 3 : undefined);
   return {
     env: e.NODE_ENV,
     port: e.PORT,
@@ -231,7 +264,18 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       nodeMemoryMb: e.NODE_MEMORY_MB,
       nodeReserveMb: e.NODE_RESERVE_MB,
       instanceMemLimitMb: e.INSTANCE_MEM_LIMIT_MB,
+      ...(maxInstances !== undefined ? { maxInstances } : {}),
+      ...(e.INSTANCE_CPUS ? { instanceCpus: e.INSTANCE_CPUS } : {}),
     },
+    freePlanOnlyTestMode: e.FREE_PLAN_ONLY_TEST_MODE,
+    instanceRuntime: e.INSTANCE_RUNTIME,
+    reservedSubdomainsExtra: e.RESERVED_SUBDOMAINS_EXTRA.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
+    traefik: {
+      mode: e.TRAEFIK_MODE, dynamicDir: e.TRAEFIK_DYNAMIC_DIR, entryPoint: e.TRAEFIK_ENTRYPOINT, tls: e.TRAEFIK_TLS,
+      middlewares: e.TRAEFIK_ROUTER_MIDDLEWARES.split(',').map((x) => x.trim()).filter(Boolean),
+    },
+    resendApiKey: e.RESEND_API_KEY,
+    mailFrom: e.MAIL_FROM,
     graceDays: e.GRACE_DAYS,
     retentionDays: e.RETENTION_DAYS,
     deletionWarningDays: e.DELETION_WARNING_DAYS,

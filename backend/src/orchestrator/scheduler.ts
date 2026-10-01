@@ -6,6 +6,7 @@ import { enqueueEmail, flushOutbox } from '../services/outbox.js';
 import { sweepUnprocessedWebhooks } from '../services/webhooks.js';
 import { purgeExpiredIdempotencyKeys } from '../services/idempotency.js';
 import { capacitySnapshot } from './capacity.js';
+import { reconcileRoutes } from './routing.js';
 import { purgeSubscription } from './purge.js';
 import { containerNameFor } from '../services/instance-spec.js';
 
@@ -50,6 +51,7 @@ export async function runSchedulerTick(ctx: Ctx): Promise<TickReport> {
   await safe('reminders', async () => { rep.reminders = await sendRenewalReminders(ctx); });
   await safe('checkoutExpiry', async () => { rep.checkoutsExpired = await expireAbandonedCheckouts(ctx); });
   await safe('waitlist', async () => { rep.waitlistInvited = await retryWaitlisted(ctx); });
+  await safe('routes', async () => { await reconcileRoutes(ctx); });
   await safe('health', async () => { rep.health = await healthCheck(ctx); });
   await safe('webhookSweep', async () => { rep.webhooksSwept = await sweepUnprocessedWebhooks(ctx); });
   await safe('jobSweep', async () => { rep.recovered = await sweepLostJobs(ctx); });
@@ -122,7 +124,8 @@ export async function sendRenewalReminders(ctx: Ctx): Promise<number> {
   const maxDays = Math.max(...ctx.config.reminderDays);
   const rows = (
     await ctx.db.query(
-      `SELECT s.id, s.current_period_end, a.email, a.locale FROM subscriptions s JOIN accounts a ON a.id=s.account_id
+      `SELECT s.id, s.current_period_end, a.email, a.locale, p.price_minor FROM subscriptions s JOIN accounts a ON a.id=s.account_id
+        JOIN plans p ON p.id=s.plan_id
         WHERE s.status='active' AND s.billing_mode='manual_renewal' AND NOT s.cancel_at_period_end
           AND s.current_period_end > $1 AND s.current_period_end <= $2`,
       [now, new Date(now.getTime() + maxDays * DAY_MS)],
@@ -136,7 +139,7 @@ export async function sendRenewalReminders(ctx: Ctx): Promise<number> {
     const d = Math.min(...passed);
     const inserted = await enqueueEmail(ctx.db, now, {
       to: r.email, template: 'renewal_reminder',
-      payload: { daysBefore: d, periodEnd: r.current_period_end, locale: r.locale },
+      payload: { daysBefore: d, periodEnd: r.current_period_end, locale: r.locale, ...(r.price_minor === 0 ? { freePlan: true } : {}) },
       dedupeKey: `renewal:${r.id}:${r.current_period_end.toISOString()}:${d}`,
     });
     if (inserted) n++;

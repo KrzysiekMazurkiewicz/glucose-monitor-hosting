@@ -22,6 +22,7 @@ export function buildContainerSpec(
     name,
     image: cfg.nsImage,
     memLimitMb: i.memLimitMb,
+    ...(cfg.capacity.instanceCpus ? { cpus: cfg.capacity.instanceCpus } : {}),
     restart: 'unless-stopped',
     network: cfg.dockerNetwork,
     env: {
@@ -41,12 +42,17 @@ export function buildContainerSpec(
     labels: {
       saas: 'true',
       'saas.instance': i.id,
-      'traefik.enable': 'true',
-      'traefik.docker.network': cfg.dockerNetwork,
-      [`traefik.http.routers.${router}.rule`]: `Host(\`${host}\`)`,
-      [`traefik.http.routers.${router}.entrypoints`]: 'websecure',
-      [`traefik.http.routers.${router}.tls.certresolver`]: cfg.traefikCertResolver,
-      [`traefik.http.services.${router}.loadbalancer.server.port`]: '1337',
+      // TRAEFIK_MODE=file: routing zapisuje orchestrator do pliku (src/infra/traefik-file.ts); kontener nie niesie etykiet traefik.* (Traefik nie musi czytać Dockera)
+      ...(cfg.traefik.mode === 'labels'
+        ? {
+            'traefik.enable': 'true',
+            'traefik.docker.network': cfg.dockerNetwork,
+            [`traefik.http.routers.${router}.rule`]: `Host(\`${host}\`)`,
+            [`traefik.http.routers.${router}.entrypoints`]: 'websecure',
+            [`traefik.http.routers.${router}.tls.certresolver`]: cfg.traefikCertResolver,
+            [`traefik.http.services.${router}.loadbalancer.server.port`]: '1337',
+          }
+        : {}),
     },
     healthcheck: {
       test: ['CMD-SHELL', `node -e "require('http').get('http://127.0.0.1:1337/api/v1/status',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"`],

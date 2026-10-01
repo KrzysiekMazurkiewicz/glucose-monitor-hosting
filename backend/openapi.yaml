@@ -856,8 +856,8 @@ components:
         healthy: { type: [boolean, 'null'] }
         provisionStep:
           type: [string, 'null']
-          enum: [capacity, mongo, container, probe, done, rolling_back, rolled_back, null]
-          description: 'Krok sagi provisioningu: capacity → mongo → container → probe → done (sukces). Błąd: rolling_back (trwa wycofywanie) → rolled_back (wycofane, instancja `failed`). null = jeszcze nie rozpoczęto.'
+          enum: [capacity, mongo, container, probe, route, done, rolling_back, rolled_back, null]
+          description: 'Krok sagi provisioningu: capacity → mongo → container → probe → route (tylko TRAEFIK_MODE=file) → done (sukces). Błąd: rolling_back (trwa wycofywanie) → rolled_back (wycofane, instancja `failed`). null = jeszcze nie rozpoczęto.'
     AdminWebhook:
       type: object
       properties:
