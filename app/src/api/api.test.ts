@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { makeProblem, problemFromResponse, toProblem, ApiError, isSuspendedByAdmin } from './problem';
-import { ACCOUNT_TRANSITIONS, canTransition, type AccountStatus } from './types';
+import { ACCOUNT_TRANSITIONS, canTransition, type AccountStatus, type ProblemCode } from './types';
 import { MockApi } from './mock/mockApi';
 import { REGULAR_PAYMENT_ID, UNKNOWN_PAYMENT_ID, emptyDb, seedAdmin, seedCustomer } from './mock/seed';
 
@@ -34,6 +34,22 @@ describe('RFC 7807 mapping', () => {
     expect(p.code).toBe('subdomain_taken');
     expect(p.status).toBe(422);
     expect(p.errors?.[0]).toEqual({ field: 'instance.subdomain', code: 'taken', message: 'taken' });
+  });
+
+  it('passes `reason` through (422 subdomain_invalid) and drops a non-string one', () => {
+    const body = { type: 'https://glucohost.example/problems/subdomain-invalid', title: 'x', status: 422, code: 'subdomain_invalid', detail: 'Subdomain is not allowed: invalid_chars' };
+    expect(problemFromResponse(422, { ...body, reason: 'invalid_chars' }).reason).toBe('invalid_chars');
+    expect(problemFromResponse(422, { ...body, reason: 5 }).reason).toBeUndefined();
+    expect(problemFromResponse(422, body).reason).toBeUndefined();
+  });
+
+  it('accepts the webhook codes invalid_signature, webhook_event_not_found and not_in_review as they are', () => {
+    const cases: [number, ProblemCode][] = [[400, 'invalid_signature'], [404, 'webhook_event_not_found'], [409, 'not_in_review']];
+    for (const [status, code] of cases) {
+      const p = problemFromResponse(status, { type: `https://glucohost.example/problems/${code.replace(/_/g, '-')}`, title: 'x', status, code });
+      expect(p.code).toBe(code);
+      expect(p.status).toBe(status);
+    }
   });
 
   it('derives the code from the problem type URI or the HTTP status when the extension is missing', () => {
@@ -192,9 +208,15 @@ describe('MockApi.verifyMagicLink', () => {
     await expect(a.verifyMagicLink('expired')).rejects.toMatchObject({ problem: { status: 401, code: 'token_expired' } });
     await expect(a.verifyMagicLink('used')).rejects.toMatchObject({ problem: { status: 401, code: 'token_used' } });
     await expect(a.verifyMagicLink('invalid')).rejects.toMatchObject({ problem: { status: 401, code: 'invalid_token' } });
-    await expect(a.verifyMagicLink('')).rejects.toMatchObject({ problem: { status: 401, code: 'invalid_token' } });
+    await expect(a.verifyMagicLink('abc')).rejects.toMatchObject({ problem: { status: 401, code: 'invalid_token' } });
     await expect(a.verifyMagicLink('short')).rejects.toMatchObject({ problem: { status: 401, code: 'invalid_token' } });
     expect(await a.getSession()).toEqual({ authenticated: false });
+  });
+
+  it('an EMPTY token → 422 validation_error on field "token" (like the backend); a short one ("abc") stays 401 invalid_token', async () => {
+    const a = api();
+    await expect(a.verifyMagicLink('')).rejects.toMatchObject({ problem: { status: 422, code: 'validation_error', errors: [{ field: 'token', code: 'too_small' }] } });
+    await expect(a.verifyMagicLink('abc')).rejects.toMatchObject({ problem: { status: 401, code: 'invalid_token' } });
   });
 
   it('a real token is one-time: second redemption → token_used; the db keeps no plain token', async () => {
@@ -413,5 +435,27 @@ describe('mock adapter mirrors the backend – admin, refunds, capabilities, ins
     expect(api.completeCheckout(id, 'cancel')).toBe('/payment/return?ctx=order&canceled=1');
     const co2 = await api.checkout({ ...base, planId: 'standard-month-eur', method: 'card' }, 'key-return-2');
     expect(api.completeCheckout(co2.payment.checkoutUrl!.split('/').pop()!, 'approve')).toMatch(/^\/payment\/return\?ctx=order&session_id=cs_/);
+  });
+});
+
+describe('subdomainInvalidMessage (422 subdomain_invalid → text per reason)', () => {
+  it('has a distinct message for every backend reason in PL, EN and DE and falls back to the generic one', async () => {
+    const { createInstance } = await import('i18next');
+    const { SUBDOMAIN_INVALID_REASONS, subdomainInvalidMessage } = await import('@/lib/i18nHelpers');
+    const [en, pl, de] = await Promise.all([import('@/i18n/locales/en.json'), import('@/i18n/locales/pl.json'), import('@/i18n/locales/de.json')]);
+    for (const [lng, res] of [['en', en.default], ['pl', pl.default], ['de', de.default]] as const) {
+      const i = createInstance();
+      await i.init({ lng, resources: { [lng]: { translation: res } }, interpolation: { escapeValue: false } });
+      const seen = new Set<string>();
+      for (const r of SUBDOMAIN_INVALID_REASONS) {
+        const m = subdomainInvalidMessage(i.t, r);
+        expect(m, `${lng}:${r}`).not.toBe(res.problem_subdomain_invalid);
+        expect(m).not.toMatch(/^problem_/);
+        seen.add(m);
+      }
+      expect(seen.size).toBe(SUBDOMAIN_INVALID_REASONS.length);
+      expect(subdomainInvalidMessage(i.t, undefined)).toBe(res.problem_subdomain_invalid);
+      expect(subdomainInvalidMessage(i.t, 'something_new')).toBe(res.problem_subdomain_invalid);
+    }
   });
 });

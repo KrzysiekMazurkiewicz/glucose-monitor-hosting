@@ -106,3 +106,9 @@ Faktury (`GET /invoices`), zmiana planu, eksport danych, metryki/MRR, komponenty
 ### 6.4 Odpowiedzi na pozostałe zgłoszenia UI (CONTRACT.md §10)
 - Link magic w mailu jest hashowy, a SPA ma trasy ścieżkowe (§10.6): informacja; backend bez zmian (szablon konfigurowalny).
 - Zgłoszenie o zmianie 16,7 → 16,6 (§10.7): aktualny kod i openapi mają 16,6; nie znaleziono w repozytorium backendu wystąpienia 16,7 (ani w kodzie, ani w dokumentach) – to ślad starszej wersji specyfikacji, którą można było tylko odczytać z historii UI.
+
+### 6.5 Doprecyzowania kontraktu po raporcie QA (`qa/contract/REPORT.md`, 2026-10-01)
+- `GET /v1/admin/webhooks?status=bogus` → teraz **422 `validation_error`** (wcześniej 200 `{"items":[]}`); `status` to enum zgodny z openapi i z CHECK w bazie (`received, processed, ignored, skipped_stale, manual_review, failed, rejected`). `GET /v1/admin/accounts?status=` pozostaje wolnym stringiem (openapi też go tak opisuje; nieznany status = pusta lista).
+- openapi deklaruje teraz statusy, które backend już zwracał: **403 `forbidden`** (sesja admina na trasach klienta: `/v1/me/*`, `POST /v1/checkout`, `DELETE /v1/me`; `GET /v1/me` – 403 `admin_2fa_required` dla admina bez 2FA) oraz **422 `validation_error`** (nie-UUID w `{id}` na `suspend`, `resume`, `unsuspend`, `retry-provisioning`, `mark-refunded`; błędne `limit`/`offset` na listach admina).
+- Schemat `Problem` opisuje dodatkowe pola: `method`, `currency`, `allowedCurrencies` (422 `currency_not_supported_for_method`; `method` także przy `method_not_available`) oraz `reason` (422 `subdomain_invalid`: `too_short`, `too_long`, `invalid_chars`, `invalid_edges`, `reserved`). Front już z nich korzysta (adapter przenosi `method/currency/allowedCurrencies`); `reason` front dziś odrzuca – po stronie UI.
+- Bez zmian w kodzie, tylko do wiadomości frontu (R4 z raportu QA): kody `invalid_signature`, `webhook_event_not_found`, `not_in_review` istnieją w backendzie.

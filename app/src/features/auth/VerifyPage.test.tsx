@@ -199,6 +199,8 @@ describe('magic-link verify screen', () => {
     expect(failureOf(p('token_used'))).toBe('used');
     expect(failureOf(p('invalid_token'))).toBe('invalid');
     expect(failureOf(p('unauthorized'))).toBe('invalid');
+    // empty token → 422 validation_error: shown as an invalid link, same as 401 invalid_token
+    expect(failureOf(makeProblem('validation_error', 422, 'x'))).toBe('invalid');
     expect(failureOf(p('network_error'))).toBe('network');
     expect(failureOf(p('rate_limited'))).toBe('rate_limited');
     expect(failureOf(p('server_error'))).toBe('server');

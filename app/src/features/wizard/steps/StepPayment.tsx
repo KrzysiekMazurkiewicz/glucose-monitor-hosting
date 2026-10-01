@@ -14,7 +14,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { CurrencyMethodAlert } from '@/features/payments/CurrencyMethodAlert';
 import { blikModeOf, currenciesFor, effectivePeriod, findPlan, methodsBlockedFor, methodsFor, usePaymentCapabilities, usePlans } from '@/features/plans/usePlans';
-import { methodLabel } from '@/lib/i18nHelpers';
+import { methodLabel, subdomainInvalidMessage } from '@/lib/i18nHelpers';
 import { addDaysIso, addMonthsIso, formatDate, formatMoney } from '@/lib/format';
 import { useIdempotencyKey } from '@/lib/idempotency';
 import { redirect } from '@/lib/redirect';
@@ -36,7 +36,7 @@ export function StepPayment() {
   const api = useApi();
   const nav = useNavigate();
   const { announce } = useLive();
-  const { draft, secrets, update, signedUp, setSignedUp, setServerIssues } = useWizard();
+  const { draft, secrets, update, signedUp, setSignedUp, setServerIssues, setServerSubdomainReason } = useWizard();
   const plans = usePlans();
   const caps = usePaymentCapabilities();
   const key = useIdempotencyKey();
@@ -113,6 +113,13 @@ export function StepPayment() {
           nav('/order/3');
           return;
         }
+      }
+      if (p.code === 'subdomain_invalid') {
+        // 422 with `reason` (too_short | too_long | invalid_chars | invalid_edges | reserved) → back to step 3, specific message at the subdomain field
+        setServerSubdomainReason(p.reason ?? '');
+        announce(subdomainInvalidMessage(t, p.reason));
+        nav('/order/3');
+        return;
       }
       setProblem(p);
     }

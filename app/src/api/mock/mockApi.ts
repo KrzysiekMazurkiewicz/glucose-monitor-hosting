@@ -446,6 +446,8 @@ export class MockApi implements GlucoApi {
   async verifyMagicLink(token: string): Promise<SessionTokenDto> {
     await this.gate();
     const invalidToken = () => fail('invalid_token', 401, 'Link is invalid');
+    // like the backend: an EMPTY token fails request validation (422, min length 1); any other bad/short token ("abc") is 401 invalid_token
+    if (token === '') invalid([{ field: 'token', code: 'too_small', message: 'Too small: expected string to have >=1 characters' }]);
     if (typeof token !== 'string' || !MAGIC_TOKEN_RE.test(token) || token === 'invalid') invalidToken();
     if (token === 'expired') fail('token_expired', 401, 'Link has expired');
     const fp = hash(`magic:${token}`);
@@ -562,9 +564,9 @@ export class MockApi implements GlucoApi {
       if (!plan) fail('plan_not_found', 404, 'Unknown plan');
       this.assertCurrencySupported(req.method ?? 'card', plan);
       const bad = subdomainProblem(req.subdomain);
-      if (bad) fail('subdomain_invalid', 422, `Subdomain is not allowed: ${bad}`);
+      if (bad) fail('subdomain_invalid', 422, `Subdomain is not allowed: ${bad}`, { detail: `Subdomain is not allowed: ${bad}`, reason: bad });
       const sd = req.subdomain.trim().toLowerCase();
-      if (RESERVED_SUBDOMAINS.includes(sd)) fail('subdomain_invalid', 422, 'Subdomain is not allowed: reserved');
+      if (RESERVED_SUBDOMAINS.includes(sd)) fail('subdomain_invalid', 422, 'Subdomain is not allowed: reserved', { detail: 'Subdomain is not allowed: reserved', reason: 'reserved' });
       if (db.adminCustomers.some((c) => c.subdomain === sd)) fail('subdomain_taken', 409, 'Subdomain is already taken');
       if (live && live.status !== 'pending') fail('subscription_exists', 409, 'Account already has a subscription');
       if (!live && db.capacity.taken >= db.capacity.total) fail('capacity_full', 409, 'No free slots – join the waitlist');

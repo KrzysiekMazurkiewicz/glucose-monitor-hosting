@@ -30,6 +30,7 @@ describe('locales', () => {
       'problem_invalid_instance_settings', 'problem_method_not_available', 'problem_totp_required', 'problem_admin_2fa_required',
       'problem_currency_not_supported_for_method', 'cur_err_h', 'cur_err_wizard_card', 'cur_err_wizard_nocard', 'cur_err_renew_card', 'cur_err_renew_nocard', 'cur_err_switch', 'cur_err_switched',
       'cur_err_change_plan', 'cur_err_contact', 'pay_method_unavailable_currency', 'is_default_hint', 'is_err_threshold_order_default', 'sec_canceled_h', 'sec_canceled_p', 'a_signout_done', 'a_signout_failed', 'signout_done', 'signout_failed', 'signout_hint',
+      'problem_subdomain_invalid', 'problem_subdomain_invalid_too_short', 'problem_subdomain_invalid_too_long', 'problem_subdomain_invalid_invalid_chars', 'problem_subdomain_invalid_invalid_edges', 'problem_subdomain_invalid_reserved',
       'problem_payment_not_found', 'problem_payment_not_received_on_admin_suspended', 'problem_invalid_credentials', 'problem_rate_limited',
     ];
     for (const lang of ['en', 'pl', 'de']) for (const k of need) expect(L[lang]![k], `${lang}.${k}`).toBeTruthy();

@@ -12,7 +12,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { config, instanceHost, type LangCode } from '@/config';
 import { NS_LANGUAGES, type DataSourceType, type NsLanguage } from '@/api/types';
 import { NS_DEFAULT_THRESHOLDS_MGDL, NS_DEFAULT_TIMEAGO_MINS, THRESHOLD_RANGES, TIMEAGO_MINUTES, mgdlToDisplay, parseNumber, toMgdl } from '@/lib/instanceSettings';
-import { tl } from '@/lib/i18nHelpers';
+import { subdomainInvalidMessage, tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
 import { generateSecret } from '@/lib/validation';
 import { ErrorSummary, StepHeading, focusFirstError } from '../common';
@@ -93,17 +93,21 @@ function CheckRow({ id, checked, onChange, children, invalid, describedBy }: { i
 export function StepNightscout({ canceled = false }: { canceled?: boolean } = {}) {
   const { announce } = useLive();
   const { t, i18n } = useTranslation();
-  const { draft, secrets, update, setSecret, setUnits, setThreshold, setAlarm, serverIssues, setServerIssues } = useWizard();
+  const { draft, secrets, update, setSecret, setUnits, setThreshold, setAlarm, serverIssues, setServerIssues, serverSubdomainReason, setServerSubdomainReason } = useWizard();
   const nav = useNavigate();
   const units = wireUnits(draft.units);
   const mmol = units === 'mmol';
   // a 422 invalid_instance_settings from step 4 sends the customer back here with the messages at the right fields
-  const [errors, setErrors] = useState<FieldErrors>(() =>
-    serverIssues ? issuesToErrors(t, serverIssues, units, buildInstanceSettings(draft) ?? {}) : {},
-  );
+  // a 422 subdomain_invalid (with `reason`) from step 4 puts its own message at the subdomain field
+  const [errors, setErrors] = useState<FieldErrors>(() => {
+    const e: FieldErrors = serverIssues ? issuesToErrors(t, serverIssues, units, buildInstanceSettings(draft) ?? {}) : {};
+    if (serverSubdomainReason !== null) e[F.subdomain] = subdomainInvalidMessage(t, serverSubdomainReason || undefined);
+    return e;
+  });
   useEffect(() => {
-    if (serverIssues) {
+    if (serverIssues || serverSubdomainReason !== null) {
       setServerIssues(null);
+      setServerSubdomainReason(null);
       focusFirstError(errors);
     }
     // once, on arrival
@@ -194,7 +198,15 @@ export function StepNightscout({ canceled = false }: { canceled?: boolean } = {}
           <Input
             id={F.subdomain}
             value={draft.subdomain}
-            onChange={(e) => update({ subdomain: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '') })}
+            onChange={(e) => {
+              update({ subdomain: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '') });
+              // the server message was about the previous value
+              setErrors((prev) => {
+                if (!(F.subdomain in prev)) return prev;
+                const { [F.subdomain]: _gone, ...rest } = prev;
+                return rest;
+              });
+            }}
             placeholder={t('sub_ph')}
             autoComplete="off"
             autoCapitalize="none"

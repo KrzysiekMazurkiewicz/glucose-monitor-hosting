@@ -171,6 +171,7 @@ paths:
         '202': { description: Plan darmowy – aktywowano bez płatności (zakładanie instancji w toku), content: { application/json: { schema: { $ref: '#/components/schemas/CheckoutResponse' } } } }
         '400': { $ref: '#/components/responses/Problem' }
         '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
@@ -184,6 +185,7 @@ paths:
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Me' } } } }
         '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
     delete:
       tags: [me]
       summary: Żądanie usunięcia konta i danych (RODO)
@@ -198,6 +200,7 @@ paths:
       responses:
         '202': { description: Przyjęto, content: { application/json: { schema: { type: object, properties: { accepted: { type: boolean }, deleteAfter: { type: [string, 'null'], format: date-time }, note: { type: string } } } } } }
         '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
   /v1/me/subscription:
@@ -208,6 +211,7 @@ paths:
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Subscription' } } } }
         '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
   /v1/me/renew:
     post:
@@ -226,6 +230,7 @@ paths:
         '201': { description: Sesja płatności, headers: { Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' } }, content: { application/json: { schema: { type: object, properties: { subscriptionId: { type: string, format: uuid }, payment: { $ref: '#/components/schemas/PaymentInfo' } } } } } }
         '400': { $ref: '#/components/responses/Problem' }
         '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
@@ -237,6 +242,7 @@ paths:
       responses:
         '200': { description: Zaktualizowana subskrypcja, content: { application/json: { schema: { $ref: '#/components/schemas/Subscription' } } } }
         '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
   /v1/me/resume:
@@ -247,6 +253,7 @@ paths:
       responses:
         '200': { description: Zaktualizowana subskrypcja, content: { application/json: { schema: { $ref: '#/components/schemas/Subscription' } } } }
         '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
   /v1/me/instance/restart:
@@ -258,6 +265,7 @@ paths:
       responses:
         '202': { description: Przyjęto, headers: { Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' } }, content: { application/json: { schema: { type: object, properties: { instanceId: { type: string, format: uuid }, accepted: { type: boolean } } } } } }
         '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
   /v1/me/backups:
@@ -268,6 +276,7 @@ paths:
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Backups' } } } }
         '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
   /v1/webhooks/stripe:
     post:
       tags: [webhooks]
@@ -293,6 +302,7 @@ paths:
         '200': { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/AdminAccount' } } } } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
   /v1/admin/instances:
     get:
       tags: [admin]
@@ -303,6 +313,7 @@ paths:
         '200': { description: OK, content: { application/json: { schema: { type: object, properties: { capacity: { $ref: '#/components/schemas/Capacity' }, items: { type: array, items: { $ref: '#/components/schemas/AdminInstance' } } } } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
   /v1/admin/webhooks:
     get:
       tags: [admin]
@@ -313,6 +324,7 @@ paths:
         '200': { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/AdminWebhook' } } } } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
   /v1/admin/webhooks/{id}/resolve:
     post:
       tags: [admin]
@@ -341,6 +353,7 @@ paths:
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
   /v1/admin/subscriptions/{id}/resume:
     post:
       tags: [admin]
@@ -353,6 +366,7 @@ paths:
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
   /v1/admin/subscriptions/{id}/unsuspend:
     post:
       tags: [admin]
@@ -366,6 +380,7 @@ paths:
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
   /v1/admin/payments/{id}/mark-refunded:
     post:
       tags: [admin]
@@ -382,6 +397,7 @@ paths:
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
   /v1/admin/subscriptions/{id}/retry-provisioning:
     post:
       tags: [admin]
@@ -393,6 +409,7 @@ paths:
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer, bearerFormat: JWT }
@@ -431,7 +448,7 @@ components:
         status: { type: integer }
         code:
           type: string
-          description: Stabilny kod maszynowy (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu.
+          description: Stabilny kod maszynowy. 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA. 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu.
         detail: { type: string }
         instance: { type: string }
         errors:
@@ -440,6 +457,10 @@ components:
           items: { type: object, properties: { field: { type: string }, code: { type: string }, message: { type: string } } }
         retryAfterSeconds: { type: integer, description: Tylko dla rate_limited }
         suspensionReason: { enum: [admin], description: Tylko dla suspended_by_admin (409 na /v1/checkout i /v1/me/renew) }
+        method: { enum: [card, blik, paypal], description: 'Tylko dla 422 `method_not_available` i `currency_not_supported_for_method` (POST /v1/checkout, POST /v1/me/renew): żądana metoda płatności' }
+        currency: { type: string, pattern: '^[A-Z]{3}$', description: 'Tylko dla 422 `currency_not_supported_for_method`: waluta planu, której metoda nie obsługuje (np. EUR)' }
+        allowedCurrencies: { type: array, items: { type: string, pattern: '^[A-Z]{3}$' }, description: 'Tylko dla 422 `currency_not_supported_for_method`: waluty obsługiwane przez metodę (dziś BLIK: [PLN]); ta sama lista co `GET /v1/billing/capabilities` → `currencies[method]` bez ograniczenia do aktywnych planów' }
+        reason: { type: string, enum: [too_short, too_long, invalid_chars, invalid_edges, reserved], description: 'Tylko dla 422 `subdomain_invalid` (POST /v1/checkout). too_short: < 3 znaki; too_long: > 40; invalid_chars: znak spoza [a-z0-9-] (po zamianie na małe litery); invalid_edges: myślnik na początku/końcu albo `--`; reserved: nazwa zarezerwowana albo prefiks `xn--`. Te same wartości co `reason` w GET /v1/subdomain/{name}/available (tam dodatkowo `taken`).' }
     BillingCapabilities:
       type: object
       required: [methods, currencies, blikMode, reminderDays]

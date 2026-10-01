@@ -89,6 +89,9 @@ export type ProblemCode =
   | 'deletion_not_allowed'
   | 'empty_body'
   | 'invalid_payload'
+  | 'invalid_signature'
+  | 'webhook_event_not_found'
+  | 'not_in_review'
   /* client-side codes (never sent by the backend) */
   | 'network_error'
   | 'server_error'
@@ -102,7 +105,7 @@ export interface FieldProblem {
   message?: string;
 }
 
-/** application/problem+json (RFC 7807) with the extension members `code`, `errors`, `retryAfterSeconds`, `suspensionReason`. */
+/** application/problem+json (RFC 7807) with the extension members `code`, `errors`, `retryAfterSeconds`, `suspensionReason`, `reason`, `method`, `currency`, `allowedCurrencies`. */
 export interface ProblemDetails {
   type: string;
   title: string;
@@ -114,6 +117,11 @@ export interface ProblemDetails {
   retryAfterSeconds?: number;
   /** only on `suspended_by_admin` (409 on /v1/checkout and /v1/me/renew) */
   suspensionReason?: 'admin';
+  /**
+   * `subdomain_invalid` (422): why the subdomain was rejected – one of `SubdomainReason` minus `taken` (`too_short | too_long | invalid_chars | invalid_edges | reserved`).
+   * Kept a plain string so a value added by the backend later still passes through (the UI falls back to the generic message).
+   */
+  reason?: string;
   /** `method_not_available` and `currency_not_supported_for_method` (422): the payment method the request asked for */
   method?: string;
   /** only `currency_not_supported_for_method`: the currency of the plan that the method does not support */

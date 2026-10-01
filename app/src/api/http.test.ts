@@ -239,6 +239,20 @@ describe('POST /v1/auth/magic-link/verify – session according to VITE_AUTH_MOD
     expect(storage.getItem(TOKEN_KEY)).toBe('still-valid');
   });
 
+  it('a short/garbage token ("abc") is 401 invalid_token; only an EMPTY token is 422 validation_error – both keep the existing session', async () => {
+    const storage = memStorage({ [TOKEN_KEY]: 'still-valid' });
+    const { fetchImpl } = fakeFetch((c) => {
+      const tok = (JSON.parse(String(c.init.body)) as { token: string }).token;
+      return tok === ''
+        ? json({ type: 'https://glucohost.example/problems/validation-error', title: 'Unprocessable Entity', status: 422, code: 'validation_error', errors: [{ field: 'token', code: 'too_small', message: 'Too small' }] }, 422, 'application/problem+json')
+        : json({ type: 'https://glucohost.example/problems/invalid-token', title: 'Unauthorized', status: 401, code: 'invalid_token', detail: 'Link is invalid' }, 401, 'application/problem+json');
+    });
+    const api = createHttpApi('', { fetchImpl, authMode: 'bearer', storage });
+    await expect(api.verifyMagicLink('abc')).rejects.toMatchObject({ problem: { status: 401, code: 'invalid_token' } });
+    await expect(api.verifyMagicLink('')).rejects.toMatchObject({ problem: { status: 422, code: 'validation_error', errors: [{ field: 'token', code: 'too_small' }] } });
+    expect(storage.getItem(TOKEN_KEY)).toBe('still-valid');
+  });
+
   it('a network failure rejects with network_error', async () => {
     const api = createHttpApi('', { fetchImpl: () => Promise.reject(new TypeError('Failed to fetch')), authMode: 'bearer', storage: memStorage() });
     await expect(api.verifyMagicLink('x')).rejects.toMatchObject({ problem: { code: 'network_error' } });
@@ -376,5 +390,37 @@ describe('HTTP adapter – capabilities, admin login, refunds (openapi.yaml)', (
     expect(JSON.parse(String(calls[0]?.init.body))).toEqual(body);
     const r = fakeFetch(() => problem(422, 'method_not_available'));
     await expect(createHttpApi('', { fetchImpl: r.fetchImpl }).checkout(body, 'k')).rejects.toMatchObject({ problem: { status: 422, code: 'method_not_available' } });
+  });
+});
+
+describe('HTTP adapter – new backend problem codes and `reason` (QA contract report R3/R4)', () => {
+  const pj = (status: number, body: Record<string, unknown>) => json({ title: 'x', status, ...body }, status, 'application/problem+json');
+
+  it('checkout 422 subdomain_invalid carries `reason` into ApiError.problem', async () => {
+    const { fetchImpl } = fakeFetch(() => pj(422, { code: 'subdomain_invalid', detail: 'Subdomain is not allowed: invalid_chars', reason: 'invalid_chars' }));
+    await expect(createHttpApi('', { fetchImpl }).checkout(CHECKOUT, 'key-abc-123')).rejects.toMatchObject({
+      problem: { status: 422, code: 'subdomain_invalid', reason: 'invalid_chars' },
+    });
+  });
+
+  it.each(['too_short', 'too_long', 'invalid_chars', 'invalid_edges', 'reserved'])('subdomain_invalid reason %s passes through', async (reason) => {
+    const { fetchImpl } = fakeFetch(() => pj(422, { code: 'subdomain_invalid', reason }));
+    await expect(createHttpApi('', { fetchImpl }).checkout(CHECKOUT, 'key-abc-123')).rejects.toMatchObject({ problem: { reason } });
+  });
+
+  it('currency_not_supported_for_method still passes method / currency / allowedCurrencies', async () => {
+    const { fetchImpl } = fakeFetch(() => pj(422, { code: 'currency_not_supported_for_method', method: 'blik', currency: 'EUR', allowedCurrencies: ['PLN'] }));
+    await expect(createHttpApi('', { fetchImpl }).checkout(CHECKOUT, 'key-abc-123')).rejects.toMatchObject({
+      problem: { code: 'currency_not_supported_for_method', method: 'blik', currency: 'EUR', allowedCurrencies: ['PLN'] },
+    });
+  });
+
+  it.each([
+    [400, 'invalid_signature'],
+    [404, 'webhook_event_not_found'],
+    [409, 'not_in_review'],
+  ])('%i %s is kept as the problem code', async (status, code) => {
+    const { fetchImpl } = fakeFetch(() => pj(status, { code }));
+    await expect(createHttpApi('', { fetchImpl }).checkout(CHECKOUT, 'key-abc-123')).rejects.toMatchObject({ problem: { status, code } });
   });
 });

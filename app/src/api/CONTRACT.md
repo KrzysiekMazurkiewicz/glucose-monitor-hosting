@@ -138,14 +138,14 @@ URL-e ustawia backend z szablonów (`CHECKOUT_SUCCESS_URL_TEMPLATE` / `CHECKOUT_
 
 ## 7. Magic link (`/auth/verify`, `/#/auth/verify?token=`) – ZAMKNIĘTE
 
-Backend rozróżnia przyczyny: 401 **`token_expired`** / **`token_used`** / **`invalid_token`** (poprzednia wersja tego dokumentu twierdziła, że jest tylko `invalid_token` – nieaktualne). Każdy ma osobny komunikat w PL/EN/DE. Potwierdzone smoke'iem: pierwsze użycie 200, powtórka `token_used`, śmieciowy token `invalid_token`, token krótszy niż wymagane minimum → 422 `validation_error`.
+Backend rozróżnia przyczyny: 401 **`token_expired`** / **`token_used`** / **`invalid_token`** (poprzednia wersja tego dokumentu twierdziła, że jest tylko `invalid_token` – nieaktualne). Każdy ma osobny komunikat w PL/EN/DE. Potwierdzone smoke'iem: pierwsze użycie 200, powtórka `token_used`, śmieciowy token `invalid_token`, token krótki/nieprawidłowy (np. `abc`) → 401 `invalid_token` (min. długość w backendzie to 1); dopiero **pusty** token (`""`) → 422 `validation_error` (`errors[0]={field:token, code:too_small}`). Front: UI nie wysyła pustego tokenu (brak parametru → ekran „niekompletny” bez requestu), a gdyby 422 jednak przyszło, `failureOf` mapuje je na „nieprawidłowy” tak samo jak 401 `invalid_token`.
 
 - **Trasa.** Backend wysyła link hashowy `{APP_URL}/#/auth/verify?token=…`; front ma routing ścieżkowy. `main.tsx` przed startem routera wywołuje `normalizeHashRoute()` (`src/lib/hashRoute.ts`): `#/auth/verify?token=X` → `history.replaceState` na `/auth/verify?token=X` (jedyna przepisywana trasa hash). Działają oba adresy. Host SPA musi serwować `index.html` dla `/auth/verify` (patrz `DEPLOY.md`).
 - **Wywołanie.** `POST /v1/auth/magic-link/verify {token}` dokładnie raz (StrictMode nie powtarza); ponowienie tylko przyciskiem po błędzie przejściowym.
 - **Sesja.** `bearer`: token w `sessionStorage` (`gh-session-token`). Po sukcesie `GET /me` → `replace` do `/dashboard` (admin → `/admin`).
 - **Token.** Czytany z query raz, usuwany z URL (`replace`), trzymany w pamięci komponentu, nie jest logowany ani wstawiany do DOM. Fragment hash nie trafia do logów serwera WWW – dlatego link z maila zostaje hashowy.
 - **Błędy** (`role="alert"`, fokus, zawsze link „Wyślij nowy link”): brak tokenu → „niekompletny” (bez requestu); `invalid_token` → „nieprawidłowy”; `token_expired` → „wygasł”; `token_used` → „już użyty”; `network_error`, 429, 5xx → osobne komunikaty + „Spróbuj ponownie”.
-- **Mock:** token `expired` → `token_expired`; `used` → `token_used`; `invalid`/krótki/ze znakami spoza `[A-Za-z0-9._~-]` → `invalid_token`; inny poprawny loguje klienta raz. Przykłady: `/#/auth/verify?token=demo-token-1234`, `/auth/verify?token=expired`.
+- **Mock:** token `expired` → `token_expired`; `used` → `token_used`; `invalid`/krótki/ze znakami spoza `[A-Za-z0-9._~-]` → 401 `invalid_token`; pusty token → 422 `validation_error`; inny poprawny loguje klienta raz. Przykłady: `/#/auth/verify?token=demo-token-1234`, `/auth/verify?token=expired`.
 
 ## 8. Stan 17 pytań: rozstrzygnięte i otwarte
 

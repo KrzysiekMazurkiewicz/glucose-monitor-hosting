@@ -77,6 +77,7 @@ export function problemFromResponse(status: number, body: unknown): ProblemDetai
     if (typeof body['instance'] === 'string') p.instance = body['instance'];
     if (typeof body['retryAfterSeconds'] === 'number') p.retryAfterSeconds = body['retryAfterSeconds'];
     if (body['suspensionReason'] === 'admin') p.suspensionReason = 'admin';
+    if (typeof body['reason'] === 'string') p.reason = body['reason'];
     if (typeof body['method'] === 'string') p.method = body['method'];
     if (typeof body['currency'] === 'string') p.currency = body['currency'];
     const allowed = body['allowedCurrencies'];

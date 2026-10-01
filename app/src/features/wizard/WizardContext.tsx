@@ -137,6 +137,12 @@ interface WizardCtx {
   /** 422 invalid_instance_settings from POST /v1/checkout (step 4) – shown at the fields when the customer is sent back to step 3 */
   serverIssues: SettingsIssue[] | null;
   setServerIssues: (i: SettingsIssue[] | null) => void;
+  /**
+   * 422 `subdomain_invalid` from POST /v1/checkout (step 4): the customer is sent back to step 3 and the message for `reason`
+   * (`''` = no/unknown reason → generic text) is shown at the subdomain field. null = nothing to show.
+   */
+  serverSubdomainReason: string | null;
+  setServerSubdomainReason: (r: string | null) => void;
 }
 
 const Ctx = createContext<WizardCtx | null>(null);
@@ -159,6 +165,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   });
   const [secrets, setSecrets] = useState<Secrets>(emptySecrets);
   const [serverIssues, setServerIssues] = useState<SettingsIssue[] | null>(null);
+  const [serverSubdomainReason, setServerSubdomainReason] = useState<string | null>(null);
 
   // PLN is the default currency for the Polish UI until the customer picks one explicitly (derived, no effect)
   const draft = useMemo<Draft>(
@@ -205,12 +212,13 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   const reset = useCallback(() => {
     setSecrets(emptySecrets());
     setServerIssues(null);
+    setServerSubdomainReason(null);
     setDraft(defaultDraft(i18n.language));
   }, [i18n.language]);
 
   const value = useMemo<WizardCtx>(
-    () => ({ draft, secrets, update, updateConsents, setSecret, setUnits, setThreshold, setAlarm, reset, signedUp: draft.accountCreated, setSignedUp, serverIssues, setServerIssues }),
-    [draft, secrets, update, updateConsents, setSecret, setUnits, setThreshold, setAlarm, reset, setSignedUp, serverIssues],
+    () => ({ draft, secrets, update, updateConsents, setSecret, setUnits, setThreshold, setAlarm, reset, signedUp: draft.accountCreated, setSignedUp, serverIssues, setServerIssues, serverSubdomainReason, setServerSubdomainReason }),
+    [draft, secrets, update, updateConsents, setSecret, setUnits, setThreshold, setAlarm, reset, setSignedUp, serverIssues, serverSubdomainReason],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
