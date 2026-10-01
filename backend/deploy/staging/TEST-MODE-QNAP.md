@@ -22,7 +22,7 @@ orchestrator ─► mongo (admin) ;  Nightscout ─► mongo (własna baza, uży
 
 | Element | Stan | Uwagi |
 |---|---|---|
-| Checkout planu za 0, maszyna stanów, kolejka zadania `instance.provision`, saga (capacity → mongo → container → probe → route → finalize), rollback, purge | **kod + testy na fake'ach** (≈590 testów) | Sprawdzone z `FakeContainerRuntime`/`FakeMongoAdmin`, nie z prawdziwym Dockerem |
+| Checkout planu za 0, maszyna stanów, kolejka zadania `instance.provision`, saga (capacity → mongo → container → probe → route → finalize), rollback, purge | **kod + testy na fake'ach** (564 testy w 28 plikach) | Sprawdzone z `FakeContainerRuntime`/`FakeMongoAdmin`, nie z prawdziwym Dockerem |
 | `DockerContainerRuntime` (dockerode) | **nigdy nie uruchomiony** | Create/start/stop/remove/inspect to prawdziwy kod; przetestowany tylko na atrapie dockerode (kolizje nazw, zgodność ciała `create` z polityką guarda). Nie pobiera obrazów (robi to operator) |
 | `MongoAdminImpl` | **nigdy nie uruchomiony** z mongod | Wymaga admina Mongo (konto `MONGO_INITDB_ROOT_*` ma rolę `root`, wystarcza); `ensureTenant` tworzy użytkownika `readWrite` tylko na własnej bazie |
 | Sonda `GET http://ns-<sub>:1337/api/v1/status` | **nigdy nie uruchomiona** | Wymaga, by orchestrator był w tej samej sieci Dockera co instancje. Sukces = HTTP 200 (treść odpowiedzi nie jest sprawdzana), 10 prób z narastającą przerwą (~30 s łącznie – **zimny start Nightscout z obrazu może trwać dłużej** → ewentualny fałszywy rollback; przy problemach zwiększ `PROBE_ATTEMPTS` w `src/orchestrator/provisioning.ts`) |
