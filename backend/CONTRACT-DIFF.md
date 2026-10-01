@@ -111,8 +111,8 @@ Faktury (`GET /invoices`), zmiana planu, eksport danych, metryki/MRR, komponenty
 - Schemat `Problem` opisuje dodatkowe pola: `method`, `currency`, `allowedCurrencies` (422 `currency_not_supported_for_method`; `method` także przy `method_not_available`) oraz `reason` (422 `subdomain_invalid`: `too_short`, `too_long`, `invalid_chars`, `invalid_edges`, `reserved`). Front już z nich korzysta (adapter przenosi `method/currency/allowedCurrencies`); `reason` front dziś odrzuca – po stronie UI.
 - Bez zmian w kodzie, tylko do wiadomości frontu (R4 z raportu QA): kody `invalid_signature`, `webhook_event_not_found`, `not_in_review` istnieją w backendzie.
 
-### 6.6 Decyzje właściciela (2026-10-01): sesja cookie + CSRF
-Testy: `test/integration/session-csrf.test.ts` (+ poprawki w `pass4`, `qa-contract`, `admin-suspend`). Kolejne punkty decyzji właściciela (retencja zawieszenia, metody płatności, staging) wchodzą w kolejnych PR-ach stosu.
+### 6.6 Decyzje właściciela (2026-10-01): sesja cookie + CSRF, retencja zawieszenia przez admina
+Testy: `test/integration/session-csrf.test.ts` i `retention.test.ts` (+ poprawki w `pass4`, `qa-contract`, `admin-suspend`, `state-machine`). Metody płatności i staging – w kolejnych PR-ach stosu.
 
 **A. Sesja w cookie httpOnly + CSRF (Bearer przejściowo działa)**
 - Logowanie/rejestracja/magic link/logowanie admina ustawiają cookie **`gh_session`** (`HttpOnly`, `Secure` wg `COOKIE_SECURE` – domyślnie tylko w `NODE_ENV=production`, `SameSite=Lax`, `Path=/`, `Max-Age` = czas życia tokenu: klient 12 h, admin 2 h). Ciało odpowiedzi `session` ma `tokenType` i `expiresAt`; pole `token` jest **opcjonalne** – zwracane tylko przy `SESSION_BEARER_ENABLED=true` (domyślnie; okres przejściowy). Przy `false`: `{tokenType:'cookie', expiresAt}` i nagłówek `Authorization` jest ignorowany.
@@ -122,3 +122,6 @@ Testy: `test/integration/session-csrf.test.ts` (+ poprawki w `pass4`, `qa-contra
 - CORS: konkretny `CORS_ORIGIN` (walidowany przy starcie – `*`, ścieżka, końcowy `/` ⇒ odmowa startu), `credentials: true`, nagłówki `content-type, authorization, idempotency-key, x-csrf-token`, metody `GET, POST, PUT, PATCH, DELETE, OPTIONS`. securitySchemes: `bearer` i `cookieAuth` (apiKey w cookie `gh_session`). Nowy kod `csrf_invalid` w `Problem.code`.
 - Dla frontu: `credentials: 'include'`, `GET /v1/auth/csrf` przed mutacjami, `X-CSRF-Token` na mutacjach. `SameSite=Lax` działa tylko, gdy front i API są *same-site*. Typ `ProblemCode` we froncie (`app/`) **nie został zaktualizowany** (poza zakresem tego zadania) – trzeba dopisać `csrf_invalid`.
 
+**B. Retencja i zawieszenie przez admina**
+- Zawieszenie przez admina **nie jest bezterminowe**: ten sam zegar co brak płatności – `RETENTION_DAYS` (60 dni od zawieszenia) → mail ostrzegawczy i `scheduled_deletion` → `DELETION_WARNING_DAYS` (14 dni) do usunięcia danych; wartości konfigurowalne (bez zmiany domyślnych). Usunięto wstrzymanie `admin_suspension_hold`/`adminHoldElapsed` (maszyna stanów, scheduler). Nadal **brak krawędzi `suspended → deleted`** – droga przez `scheduled_deletion`. Płatność na koncie z flagą nie wznawia i nie przesuwa zegara; `unsuspend` zeruje zegar.
+- `GET /v1/me`: nowe pola **`suspendedAt`** i **`dataDeletionAt`** (ISO albo `null`; `null`, gdy konto nie jest `suspended`). `dataDeletionAt` = `delete_after` (= `subscription.dataRetainedUntil`). Zmiana zachowania: konta zawieszone przez admina, które dotąd czekały bez końca, zostaną po terminie usunięte.

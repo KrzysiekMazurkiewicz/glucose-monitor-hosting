@@ -200,43 +200,49 @@ describe('unsuspend (admin, 2FA, audited)', () => {
 });
 
 describe('scheduler vs admin suspension (retention logic preserved)', () => {
-  it('admin-suspended account is NOT moved to scheduled_deletion at warn_deletion_at; it is after delete_after (then normal retention: new delete_after, warning mail, purge only after it)', async () => {
+  it('admin suspension is NOT indefinite: same clock as non-payment – scheduled_deletion (+warning mail) at suspended_at + RETENTION_DAYS, purge only after delete_after (>= warning window)', async () => {
     const { o } = await adminSuspended();
     const s0 = await subRow(h, o.subscriptionId);
     const warnAt = s0.warn_deletion_at as Date;
     const deleteAfter = s0.delete_after as Date;
-    expect(deleteAfter.getTime()).toBeGreaterThan(warnAt.getTime());
-    // dokładnie w warn_deletion_at: dla zwykłego konta byłoby scheduled_deletion, tu zostaje suspended
-    h.clock.set(warnAt);
+    expect(warnAt.getTime() - (s0.suspended_at as Date).getTime()).toBe(60 * DAY_MS);
+    expect(deleteAfter.getTime() - warnAt.getTime()).toBe(14 * DAY_MS);
+    h.clock.set(new Date(warnAt.getTime() - 1000));
     let rep = await runSchedulerTick(h.ctx);
     expect(rep.warned).toBe(0);
-    expect(rep.purged).toBe(0);
     expect((await subRow(h, o.subscriptionId)).status).toBe('suspended');
-    h.clock.set(new Date(deleteAfter.getTime() - 1000));
-    rep = await runSchedulerTick(h.ctx);
-    expect(rep.warned).toBe(0);
-    expect((await subRow(h, o.subscriptionId)).status).toBe('suspended');
-    expect(h.mongo.dropped).toHaveLength(0);
-    // po delete_after obowiązuje zwykła retencja (mail ostrzegawczy + pełne okno), nic nie jest kasowane w tym ticku
-    h.clock.set(deleteAfter);
+    h.clock.set(warnAt); // dokładnie po 60 dniach: jak dla konta bez płatności
     rep = await runSchedulerTick(h.ctx);
     expect(rep.warned).toBe(1);
     expect(rep.purged).toBe(0);
     const s1 = await subRow(h, o.subscriptionId);
-    expect(s1.status).toBe('scheduled_deletion');
-    expect((s1.delete_after as Date).getTime()).toBeGreaterThanOrEqual(deleteAfter.getTime() + 14 * DAY_MS);
+    expect(s1.status).toBe('scheduled_deletion'); // droga przez scheduled_deletion, nigdy suspended -> deleted
+    expect(s1.suspended_by_admin).toBe(true);
+    expect(s1.deletion_warned_at).not.toBeNull();
+    expect((s1.delete_after as Date).getTime()).toBeGreaterThanOrEqual(warnAt.getTime() + 14 * DAY_MS);
     expect(h.mongo.dropped).toHaveLength(0);
+    expect(await h.ctx.db.query(`SELECT 1 FROM email_outbox WHERE template='deletion_warning' AND to_email=$1`, [o.email]).then((r) => r.rowCount)).toBe(1);
+    // purge dopiero po delete_after
+    h.clock.set(new Date((s1.delete_after as Date).getTime() - 1000));
+    expect((await runSchedulerTick(h.ctx)).purged).toBe(0);
+    h.clock.set(s1.delete_after as Date);
+    expect((await runSchedulerTick(h.ctx)).purged).toBe(1);
+    expect((await subRow(h, o.subscriptionId)).status).toBe('deleted');
   });
-  it('payment during admin hold does not shorten or cancel the hold (suspended_at/delete_after intact) and the scheduler still does not delete', async () => {
+  it('payment during admin suspension does not shorten or cancel the clock (suspended_at/delete_after intact) and does not revive; the clock still runs to scheduled_deletion', async () => {
     const { o } = await adminSuspended();
     const s0 = await subRow(h, o.subscriptionId);
-    h.clock.set(new Date((s0.warn_deletion_at as Date).getTime() + DAY_MS));
+    h.clock.set(new Date((s0.warn_deletion_at as Date).getTime() - DAY_MS));
     await deliver(paid(o, 'in_hold_pay', h.clock.now(), new Date(h.clock.now().getTime() + 31 * DAY_MS)));
     const s1 = await subRow(h, o.subscriptionId);
     expect(s1.status).toBe('suspended');
     expect((s1.delete_after as Date).toISOString()).toBe((s0.delete_after as Date).toISOString());
+    expect((s1.suspended_at as Date).toISOString()).toBe((s0.suspended_at as Date).toISOString());
+    h.clock.set(s0.warn_deletion_at as Date);
     const rep = await runSchedulerTick(h.ctx);
-    expect(rep.warned + rep.purged).toBe(0);
+    expect(rep.warned).toBe(1);
+    expect(rep.purged).toBe(0);
+    expect((await subRow(h, o.subscriptionId)).status).toBe('scheduled_deletion');
     expect(h.mongo.dropped).toHaveLength(0);
   });
   it('control: the same timeline WITHOUT the flag is moved to scheduled_deletion at warn_deletion_at (unchanged behaviour)', async () => {
@@ -253,7 +259,7 @@ describe('scheduler vs admin suspension (retention logic preserved)', () => {
   it('after retention moved an admin-suspended account to scheduled_deletion, payment still does not revive it; unsuspend does', async () => {
     const { o } = await adminSuspended();
     const s0 = await subRow(h, o.subscriptionId);
-    h.clock.set(s0.delete_after as Date);
+    h.clock.set(s0.warn_deletion_at as Date);
     await runSchedulerTick(h.ctx); await h.queue.drain();
     expect((await subRow(h, o.subscriptionId)).status).toBe('scheduled_deletion');
     await deliver(paid(o, 'in_sd_pay', h.clock.now(), new Date(h.clock.now().getTime() + 31 * DAY_MS)));
@@ -297,7 +303,7 @@ describe('customer API: suspensionReason, renew/checkout refused for admin suspe
   });
   it('scheduled_deletion (client status suspended) also reports the reason', async () => {
     const { o } = await adminSuspended();
-    h.clock.set((await subRow(h, o.subscriptionId)).delete_after as Date);
+    h.clock.set((await subRow(h, o.subscriptionId)).warn_deletion_at as Date);
     await runSchedulerTick(h.ctx);
     const v = (await h.api('GET', '/v1/me/subscription', { token: await h.tokenFor(o.accountId) })).json;
     expect(v).toMatchObject({ status: 'suspended', deletionScheduled: true, suspensionReason: 'admin' });

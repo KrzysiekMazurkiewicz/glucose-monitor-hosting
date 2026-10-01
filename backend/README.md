@@ -9,7 +9,7 @@ Dokumentacja: `docs/STATE-MACHINE.md`, `docs/WEBHOOKS.md`, `docs/ORCHESTRATOR.md
 1. Stany konta w API klienta: `pending | active | past_due | suspended | deleted` (mapowanie z wewnętrznych; żadna akcja klienta nie prowadzi wprost do `deleted`).
 2. Błędy: RFC 7807, `Content-Type: application/problem+json`, pole `code`, dla walidacji `errors[{field,code,message}]`.
 3. `Idempotency-Key` (UUID): **wymagany** dla `POST /v1/checkout` (zakładanie instancji) i `POST /v1/me/renew` (płatność); opcjonalny dla `POST /v1/me/instance/restart`. `cancel`/`resume` są naturalnie idempotentne (stan docelowy) i klucza nie zapisują. Klucz + wynik zapisane (tabela `idempotency_keys`), powtórka zwraca ten sam wynik (nagłówek odpowiedzi `Idempotent-Replayed: true`), ten sam klucz z innym ciałem ⇒ 422 `idempotency_key_reuse`, równoległe użycie ⇒ 409 `idempotency_in_progress`.
-4. `suspended` ⇒ odpowiedź subskrypcji ma `dataRetainedUntil` (= `delete_after`) i `suspensionReason` (`payment`|`admin`; poza `suspended` null). Zawieszenie ręczne (`suspended_by_admin`) jest odporne na płatności – docs/STATE-MACHINE.md.
+4. `suspended` ⇒ odpowiedź subskrypcji ma `dataRetainedUntil` (= `delete_after`) i `suspensionReason` (`payment`|`admin`; poza `suspended` null). Zawieszenie ręczne (`suspended_by_admin`) jest odporne na płatności (ale nie bezterminowe: ta sama retencja 60+14 dni) – docs/STATE-MACHINE.md.
 5. Odpowiedź o płatności ma `blikMode`: `recurring` | `manual_renewal` (dla innych metod `null`).
 
 ## Uruchomienie lokalne (bez Dockera)

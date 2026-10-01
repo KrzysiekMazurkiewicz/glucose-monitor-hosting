@@ -97,9 +97,8 @@ export async function warnBeforeDeletion(ctx: Ctx): Promise<number> {
   const now = ctx.clock.now();
   const ids = (
     await ctx.db.query(
-      // suspended_by_admin: nie przenosimy do scheduled_deletion przed delete_after (guard w maszynie stanów robi to samo pod blokadą)
-      `SELECT id FROM subscriptions WHERE status='suspended' AND deletion_reason='retention' AND warn_deletion_at <= $1
-          AND (NOT suspended_by_admin OR delete_after <= $1) ORDER BY id`,
+      // także suspended_by_admin: zawieszenie przez admina nie jest bezterminowe (ten sam zegar: warn_deletion_at = suspended_at + RETENTION_DAYS)
+      `SELECT id FROM subscriptions WHERE status='suspended' AND deletion_reason='retention' AND warn_deletion_at <= $1 ORDER BY id`,
       [now],
     )
   ).rows.map((r) => r.id);
