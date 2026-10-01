@@ -110,6 +110,13 @@ describe('ResendMailer (fetch podstawiony, bez sieci)', () => {
 
 describe('wybór mailera i redakcja klucza w logach', () => {
   const base = { DATABASE_URL: 'postgres://x', JWT_SECRET: 'x'.repeat(48), ENCRYPTION_KEY: generateKeyB64() };
+  it('LoggingFakeMailer z withPayload:false (prawdziwy runtime bez klucza) nie loguje payloadu – token magic linku nie trafia do logów', async () => {
+    const out: unknown[] = [];
+    await new LoggingFakeMailer((o) => out.push(o), { withPayload: false }).send({ to: 'a@b.example', template: 'magic_link', payload: { link: 'https://x.example/#/auth/verify?token=SECRET123' } });
+    expect(JSON.stringify(out)).not.toContain('SECRET123');
+    expect(JSON.stringify(out)).not.toContain('a@b.example');
+    expect(out[0]).toMatchObject({ template: 'magic_link' });
+  });
   it('brak RESEND_API_KEY => fallback (LoggingFakeMailer); z kluczem => ResendMailer; domyślny MAIL_FROM = noreply@xyz-365.com', () => {
     const c0 = loadConfig(base);
     expect(c0.resendApiKey).toBe('');

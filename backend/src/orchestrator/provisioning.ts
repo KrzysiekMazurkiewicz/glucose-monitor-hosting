@@ -44,13 +44,14 @@ export async function provisionInstance(ctx: Ctx, instanceId: string, o: { final
   return lock.acquired ? lock.value! : 'locked';
 }
 
-async function loadInstance(ctx: Ctx, id: string): Promise<{ inst: InstRow; subStatus: string } | null> {
+async function loadInstance(ctx: Ctx, id: string): Promise<{ inst: InstRow; subStatus: string; planPriceMinor: number } | null> {
   const r = await ctx.db.query(
-    `SELECT i.*, s.status AS sub_status FROM instances i JOIN subscriptions s ON s.id=i.subscription_id WHERE i.id=$1`,
+    `SELECT i.*, s.status AS sub_status, p.price_minor AS plan_price_minor
+       FROM instances i JOIN subscriptions s ON s.id=i.subscription_id JOIN plans p ON p.id=s.plan_id WHERE i.id=$1`,
     [id],
   );
   if (!r.rows[0]) return null;
-  return { inst: r.rows[0], subStatus: r.rows[0].sub_status };
+  return { inst: r.rows[0], subStatus: r.rows[0].sub_status, planPriceMinor: Number(r.rows[0].plan_price_minor) };
 }
 
 async function step(ctx: Ctx, instanceId: string, name: string): Promise<void> {
@@ -84,6 +85,11 @@ async function runSaga(ctx: Ctx, instanceId: string, o: { finalAttempt?: boolean
     // poprzednia próba zaczęła rollback i nie skończyła – kontynuujemy rollback, NIE idziemy „do przodu”
     await rollback(ctx, inst, inst.provision_error ?? 'previous failure');
     return 'failed';
+  }
+  if (ctx.config.freePlanOnlyTestMode && loaded.planPriceMinor > 0) {
+    // tryb testowy: prawdziwe instancje tylko dla planu 0. Checkout to blokuje, ale saga też – np. admin retry-provisioning na starych danych z trybu fake
+    ctx.log.warn({ instanceId: inst.id }, 'test mode: provisioning of a paid plan refused');
+    return 'skipped';
   }
   try {
     // ---- 1. capacity (atomowo: blokada węzła + licznik + claim)

@@ -93,6 +93,9 @@ export function validateCreateBody(body: any, name: string | null, p: GuardPolic
   for (const k of ['Binds', 'Mounts', 'Devices', 'DeviceRequests', 'PortBindings', 'Links', 'VolumesFrom', 'ExtraHosts', 'Sysctls', 'CapAdd', 'DeviceCgroupRules'])
     if (h[k] && (Array.isArray(h[k]) ? h[k].length : Object.keys(h[k]).length)) return `HostConfig.${k} forbidden`;
   if (h.PublishAllPorts) return 'PublishAllPorts forbidden';
+  // no remote log drivers (syslog/gelf/fluentd… would ship container output off the host) and no swap beyond the memory limit
+  if (h.LogConfig?.Type != null && !['json-file', 'local'].includes(h.LogConfig.Type)) return 'LogConfig.Type must be json-file or local';
+  if (h.MemorySwap != null && h.MemorySwap !== h.Memory) return 'MemorySwap must equal Memory (no swap)';
   for (const k of ['PidMode', 'IpcMode', 'UTSMode', 'UsernsMode', 'CgroupnsMode', 'CgroupParent', 'Cgroup', 'Runtime', 'Ulimits_'])
     if (h[k] && h[k] !== 'private') return `HostConfig.${k} forbidden`;
   if (h.SecurityOpt?.some((s: string) => !/^no-new-privileges(:true|=true)?$/.test(s))) return 'SecurityOpt forbidden';

@@ -42,7 +42,8 @@ export function buildFromEnv(role: 'api' | 'orchestrator'): Built {
     ? new S3Storage({ ...config.s3 })
     : new LocalDirStorage(process.env.BACKUP_LOCAL_DIR ?? './.backups'); // dev: bez S3
   const logger = { info: log('info'), warn: log('warn'), error: log('error') };
-  const mail = mailerFromConfig(config, () => new LoggingFakeMailer(logger.info), logger);
+  // real dependencies: never log the payload (magic-link tokens); dev-runtime (DEV_FAKES) keeps it, it is the only way to sign in there
+  const mail = mailerFromConfig(config, () => new LoggingFakeMailer(logger.info, { withPayload: false }), logger);
   if (mail.kind === 'fake') logger.warn({ mailer: 'LoggingFakeMailer' }, 'RESEND_API_KEY not set: e-mails are NOT sent (only logged)');
   const ctx: Ctx = {
     db: createPool(config.databaseUrl), config, clock: new SystemClock(), secretBox: new SecretBox(config.encryptionKey),

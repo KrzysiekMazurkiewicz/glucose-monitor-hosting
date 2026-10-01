@@ -68,6 +68,11 @@ describe('DockerContainerRuntime: nie dotyka kontenerów bez etykiety saas=true 
     await rt.remove('ns-nie-ma');
     expect(calls).toEqual(['start ns-anna', 'stop ns-anna', 'remove ns-anna']);
   });
+  it('remove przez docker-guard: 403 „not managed” dla cudzego kontenera => no-op (rollback się kończy); inny 403 nadal błąd', async () => {
+    const guarded = (message: string) => ({ getContainer: () => ({ inspect: async () => { throw Object.assign(new Error(`(HTTP code 403) unexpected - ${message}`), { statusCode: 403, json: { message } }); }, remove: async () => { throw new Error('must not remove'); } }) }) as any;
+    await expect(new DockerContainerRuntime('http://x:2375', 1000, 'http', guarded('docker-guard: container is not managed (label saas=true missing)')).remove('ns-zosia')).resolves.toBeUndefined();
+    await expect(new DockerContainerRuntime('http://x:2375', 1000, 'http', guarded('docker-guard: GET /containers/x/json is not allowed')).remove('ns-zosia')).rejects.toThrow(/403/);
+  });
   it('nowy kontener jest tworzony tylko gdy nazwa wolna', async () => {
     const { docker, calls } = stubDocker({});
     const rt = new DockerContainerRuntime('http://x:2375', 1000, 'http', docker);

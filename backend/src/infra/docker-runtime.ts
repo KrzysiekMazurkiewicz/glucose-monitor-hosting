@@ -7,6 +7,12 @@ import type { ContainerInfo, ContainerRuntime, ContainerSpec } from '../ports.js
  * Proxy zezwala: CONTAINERS=1, POST=1 (create/start/stop/restart/delete); EXEC=0, IMAGES=0 (obraz pobierany ręcznie/`docker pull` w deployu)...
  * Sprawdzanie /api/v1/status odbywa się przez HTTP w sieci ns-saas – nie przez exec.
  */
+/** docker-guard's refusal to inspect a container without saas=true (src/infra/docker-guard.ts `saas()`), as dockerode reports it */
+function foreignPerGuard(e: unknown): boolean {
+  const err = e as { statusCode?: number; message?: string; json?: { message?: string } } | null;
+  return err?.statusCode === 403 && /not managed/i.test(`${err.message ?? ''} ${err.json?.message ?? ''}`);
+}
+
 export class DockerContainerRuntime implements ContainerRuntime {
   private docker: Docker;
   constructor(hostUrl: string, private statusTimeoutMs = 4000, private probeScheme: 'http' = 'http', docker?: Docker) {
@@ -23,7 +29,7 @@ export class DockerContainerRuntime implements ContainerRuntime {
     return f;
   }
 
-  private async find(name: string) {
+  private async find(name: string): Promise<{ c: Docker.Container; info: Docker.ContainerInspectInfo } | null> {
     try {
       const c = this.docker.getContainer(name);
       const info = await c.inspect();
@@ -97,7 +103,14 @@ export class DockerContainerRuntime implements ContainerRuntime {
   }
   async remove(name: string) {
     // Cudzy kontener o tej nazwie (bez saas=true) NIE jest nasz: nie usuwamy go, a rollback/purge uznaje „nasz” zasób za nieistniejący (kolizja nazw nie blokuje sprzątania)
-    const f = await this.find(name);
+    let f: Awaited<ReturnType<DockerContainerRuntime['find']>>;
+    try {
+      f = await this.find(name);
+    } catch (e) {
+      // przez docker-guard inspekcja cudzego kontenera to 403 „not managed”, a nie dane kontenera – to też „nie nasz”, inaczej rollback ponawiałby się w nieskończoność i trzymał slot
+      if (foreignPerGuard(e)) return;
+      throw e;
+    }
     if (!f || f.info.Config?.Labels?.saas !== 'true') return;
     await f.c.remove({ force: true, v: true });
   }

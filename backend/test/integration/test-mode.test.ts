@@ -4,7 +4,7 @@ import { loadConfig } from '../../src/config.js';
 import { generateKeyB64 } from '../../src/crypto/secretbox.js';
 import { computeMaxInstances } from '../../src/domain/capacity.js';
 import { validateSubdomain } from '../../src/domain/subdomain.js';
-import { createHarness, type Harness } from '../helpers/harness.js';
+import { createHarness, payRecurring, placeOrder, type Harness } from '../helpers/harness.js';
 
 const baseEnv = { DATABASE_URL: 'postgres://x', JWT_SECRET: 'x'.repeat(48), ENCRYPTION_KEY: generateKeyB64() };
 let h: Harness | undefined;
@@ -98,6 +98,15 @@ describe('tryb testowy w API: tylko plan darmowy, limit instancji', () => {
     h = await createHarness();
     expect((await h.api('GET', '/v1/plans')).json.items.length).toBeGreaterThan(1);
     expect((await h.api('GET', '/v1/payment-methods')).json.items.length).toBeGreaterThan(0);
+  });
+  it('saga odmawia instancji planu płatnego w trybie testowym (np. stare dane z trybu fake + admin retry) – nic nie powstaje', async () => {
+    h = await createHarness();
+    const o = await placeOrder(h, { subdomain: 'old-paid' });
+    await payRecurring(h, o);
+    (h.ctx.config as { freePlanOnlyTestMode: boolean }).freePlanOnlyTestMode = true; // włączono tryb testowy na tej samej bazie
+    await h.queue.drain();
+    expect(h.runtime.containers.has('ns-old-paid')).toBe(false);
+    expect((await h.ctx.db.query(`SELECT status FROM instances WHERE subdomain='old-paid'`)).rows[0].status).not.toBe('running');
   });
   it('zarezerwowana subdomena z configu daje 422 subdomain_invalid w checkout', async () => {
     h = await createHarness({ env: { RESERVED_SUBDOMAINS_EXTRA: 'zosia-cgm' } });

@@ -62,6 +62,8 @@ describe('docker-guard policy (pure)', () => {
     ['traefik middleware', mutate((b) => { b.Labels['traefik.http.routers.ns-anna-cgm.middlewares'] = 'admin-auth@docker'; })],
     ['traefik other network', mutate((b) => { b.Labels['traefik.docker.network'] = 'backend'; })],
     ['foreign label', mutate((b) => { b.Labels['com.docker.compose.project'] = 'glucohost'; })],
+    ['remote log driver', mutate((b) => { b.HostConfig.LogConfig = { Type: 'gelf', Config: { 'gelf-address': 'udp://evil:12201' } }; })],
+    ['unlimited swap', mutate((b) => { b.HostConfig.MemorySwap = -1; })],
   ])('create rejected: %s', (_n, body) => {
     expect(validateCreateBody(body, 'ns-anna-cgm', P)).not.toBeNull();
   });
