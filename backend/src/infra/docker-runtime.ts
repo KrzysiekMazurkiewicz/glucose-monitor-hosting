@@ -9,9 +9,18 @@ import type { ContainerInfo, ContainerRuntime, ContainerSpec } from '../ports.js
  */
 export class DockerContainerRuntime implements ContainerRuntime {
   private docker: Docker;
-  constructor(hostUrl: string, private statusTimeoutMs = 4000, private probeScheme: 'http' = 'http') {
+  constructor(hostUrl: string, private statusTimeoutMs = 4000, private probeScheme: 'http' = 'http', docker?: Docker) {
     const u = new URL(hostUrl);
-    this.docker = new Docker({ host: u.hostname, port: Number(u.port || 2375), protocol: u.protocol === 'https:' ? 'https' : 'http' });
+    this.docker = docker ?? new Docker({ host: u.hostname, port: Number(u.port || 2375), protocol: u.protocol === 'https:' ? 'https' : 'http' });
+  }
+
+  /**
+   * Ochrona przed kolizją nazw z cudzymi kontenerami (np. Nightscouty Zosi): runtime działa wyłącznie na kontenerach z etykietą saas=true.
+   * Kontener o tej samej nazwie bez tej etykiety NIE jest „adoptowany” ani modyfikowany – błąd (to druga linia obrony obok docker-guard).
+   */
+  private owned<T extends { info: Docker.ContainerInspectInfo }>(name: string, f: T | null): T | null {
+    if (f && f.info.Config?.Labels?.saas !== 'true') throw new Error(`container ${name} exists but is not managed by GlucoHost (label saas=true missing) – refusing to touch it`);
+    return f;
   }
 
   private async find(name: string) {
@@ -29,8 +38,10 @@ export class DockerContainerRuntime implements ContainerRuntime {
   }
 
   async ensureContainer(spec: ContainerSpec): Promise<ContainerInfo> {
-    const ex = await this.find(spec.name);
+    const ex = this.owned(spec.name, await this.find(spec.name));
     if (ex) {
+      const mine = spec.labels['saas.instance'];
+      if (mine && ex.info.Config?.Labels?.['saas.instance'] && ex.info.Config.Labels['saas.instance'] !== mine) throw new Error(`container ${spec.name} belongs to another instance – name collision`);
       if (!ex.info.State?.Running) await ex.c.start().catch((e: any) => { if (e.statusCode !== 304) throw e; });
       return this.toInfo((await ex.c.inspect()));
     }
@@ -57,33 +68,33 @@ export class DockerContainerRuntime implements ContainerRuntime {
         NetworkingConfig: { EndpointsConfig: { [spec.network]: {} } },
       });
     } catch (e: any) {
-      if (e.statusCode === 409) return this.toInfo((await this.find(spec.name))!.info); // wyścig: ktoś już utworzył
+      if (e.statusCode === 409) return this.toInfo(this.owned(spec.name, await this.find(spec.name))!.info); // wyścig: ktoś już utworzył (cudzy kontener o tej nazwie => błąd)
       throw e;
     }
     await c.start();
     return this.toInfo(await c.inspect());
   }
   async inspect(name: string) {
-    const f = await this.find(name);
+    const f = await this.find(name); // tylko odczyt: zwraca też cudzy kontener (etykiety widoczne dla wywołującego)
     return f ? this.toInfo(f.info) : null;
   }
   async start(name: string) {
-    const f = await this.find(name);
+    const f = this.owned(name, await this.find(name));
     if (!f) throw new Error(`no such container ${name}`);
     await f.c.start().catch((e: any) => { if (e.statusCode !== 304) throw e; });
   }
   async stop(name: string) {
-    const f = await this.find(name);
+    const f = this.owned(name, await this.find(name));
     if (!f) return;
     await f.c.stop({ t: 15 }).catch((e: any) => { if (e.statusCode !== 304) throw e; });
   }
   async restart(name: string) {
-    const f = await this.find(name);
+    const f = this.owned(name, await this.find(name));
     if (!f) throw new Error(`no such container ${name}`);
     await f.c.restart({ t: 15 });
   }
   async remove(name: string) {
-    const f = await this.find(name);
+    const f = this.owned(name, await this.find(name));
     if (!f) return;
     await f.c.remove({ force: true, v: true });
   }
