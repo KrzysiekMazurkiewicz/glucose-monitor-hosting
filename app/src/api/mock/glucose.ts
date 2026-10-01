@@ -9,11 +9,11 @@ import type { GlucoseDirection, GlucoseItemDto, GlucoseReading, GlucoseTreatment
 const MIN5 = 300_000;
 const HOUR = 3_600_000;
 
-function seedOf(subdomain: string): number {
+export function seedOf(subdomain: string): number {
   return [...subdomain].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 1000, 7) / 100;
 }
 
-function sgvAt(t: number, seed: number): number {
+export function sgvAt(t: number, seed: number): number {
   return Math.round(138 + 42 * Math.sin(t / 11_160_000 + seed) + 14 * Math.sin(t / 2_820_000 + seed * 2));
 }
 

@@ -23,8 +23,12 @@ import type {
   SubscriptionDto,
   WaitlistResultDto,
   GlucoseItemDto,
+  JournalDto,
+  JournalEntryDto,
   PaymentDto,
+  ReportDto,
   UpgradeResponseDto,
+  VisitQuestionDto,
 } from './types';
 
 export interface HttpOptions {
@@ -40,6 +44,8 @@ export interface HttpOptions {
 interface RequestInitEx extends CallOptions {
   body?: unknown;
   key?: string | undefined;
+  /** return the response text as it is (file downloads) */
+  raw?: boolean;
 }
 
 /** sessionStorage key of the old Bearer-in-JS session – removed on start, never written again */
@@ -94,6 +100,11 @@ function sessionInfo(s: SessionTokenDto): SessionInfoDto {
  */
 /** ?subscriptionId= – which of the account's Nightscout instances an /me/* call is about (several instances per account) */
 const subQ = (id?: string) => (id ? `?subscriptionId=${encodeURIComponent(id)}` : '');
+/** query string from the defined values (subscriptionId, days, kind …) */
+const query = (q: Record<string, string | number | undefined>) => {
+  const p = Object.entries(q).filter(([, v]) => v !== undefined && v !== '');
+  return p.length ? `?${p.map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join('&')}` : '';
+};
 
 export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi {
   const fetchImpl: typeof fetch = opts.fetchImpl ?? ((...a) => fetch(...a));
@@ -119,7 +130,9 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
       throw new ApiError(networkProblem());
     }
     if (res.status === 204) return { status: 204, body: undefined };
-    const body = parseBody(await res.text());
+    const text = await res.text();
+    // a file download (CSV): the text as it is; errors are problem+json like everywhere else
+    const body = init.raw && res.ok ? text : parseBody(text);
     if (!res.ok) throw new ApiError(problemFromResponse(res.status, body, res.headers?.get?.('x-request-id') ?? null));
     return { status: res.status, body };
   }
@@ -277,6 +290,22 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     upgrade: (req, key, subscriptionId) => post<UpgradeResponseDto>(`/me/upgrade${subQ(subscriptionId)}`, req, key),
     listPayments: async (o) => (await get<{ items: PaymentDto[] }>('/me/payments', o)).items,
     getGlucose: async (o) => (await get<{ items: GlucoseItemDto[] }>('/me/glucose', o)).items,
+    getJournal: (q, o) => get<JournalDto>(`/me/journal${query(q)}`, o),
+    createJournalEntry: (input, key, subscriptionId) => post<JournalEntryDto>(`/me/journal${subQ(subscriptionId)}`, input, key),
+    updateJournalEntry: (id, patch) => request<JournalEntryDto>('PATCH', `/me/journal/${encodeURIComponent(id)}`, { body: patch }),
+    deleteJournalEntry: async (id) => {
+      await request('DELETE', `/me/journal/${encodeURIComponent(id)}`);
+    },
+    getReport: (q, o) => get<ReportDto>(`/me/reports${query(q)}`, o),
+    exportReportCsv: async (q) => {
+      const body = await request<unknown>('GET', `/me/reports/export.csv${query(q)}`, { raw: true });
+      return typeof body === 'string' ? body : '';
+    },
+    addVisitQuestion: (text, subscriptionId) => post<VisitQuestionDto>(`/me/visit-questions${subQ(subscriptionId)}`, { text }),
+    setVisitQuestionDone: (id, done) => request<VisitQuestionDto>('PATCH', `/me/visit-questions/${encodeURIComponent(id)}`, { body: { done } }),
+    deleteVisitQuestion: async (id) => {
+      await request('DELETE', `/me/visit-questions/${encodeURIComponent(id)}`);
+    },
 
     // ---- "brak w backendzie": only metadata from /me/backups is available, no downloadable file
     requestExport: async (): Promise<ExportDto> => {

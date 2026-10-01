@@ -217,8 +217,8 @@ export function dailyProfiles(pts: Pt[], to: number, days: number, timeZone: str
     const c = clock(t);
     const a = acc.get(c.day);
     if (!a) continue;
-    a.sum[c.hour] += v;
-    a.n[c.hour] += 1;
+    a.sum[c.hour] = (a.sum[c.hour] ?? 0) + v;
+    a.n[c.hour] = (a.n[c.hour] ?? 0) + 1;
     a.all.push(v);
   }
   return order.map((date) => {

@@ -1,0 +1,41 @@
+import { useSearchParams } from 'react-router-dom';
+import type { MeDto } from '@/api/types';
+import { cn } from '@/lib/utils';
+import { rowsOf } from './billingModel';
+import { personName } from './model';
+
+/** the instance (person) an account screen is about: `?i=<subscriptionId>`, default = the oldest one */
+export function usePerson(me: MeDto | null | undefined) {
+  const [params, setParams] = useSearchParams();
+  const rows = rowsOf(me).filter((r) => r.instance);
+  const picked = rows.find((r) => r.sub.id === params.get('i')) ?? rows[0] ?? null;
+  const pick = (id: string) => {
+    const next = new URLSearchParams(params);
+    next.set('i', id);
+    setParams(next, { replace: true });
+  };
+  return { rows, picked, pick, name: picked?.instance ? personName(picked.instance.subdomain) : '' };
+}
+
+/** switch between the people of the account (shown only when there is more than one) */
+export function PersonPicker({ label, rows, picked, pick }: { label: string } & Pick<ReturnType<typeof usePerson>, 'rows' | 'picked' | 'pick'>) {
+  if (rows.length < 2) return null;
+  return (
+    <div role="group" aria-label={label} className="flex flex-wrap gap-0.5 rounded-[10px] bg-surface2 p-[3px]" data-testid="person-picker">
+      {rows.map((r) => {
+        const on = r.sub.id === picked?.sub.id;
+        return (
+          <button
+            key={r.sub.id}
+            type="button"
+            aria-pressed={on}
+            onClick={() => pick(r.sub.id)}
+            className={cn('max-w-[12rem] truncate rounded-lg px-3 py-1.5 text-[0.8rem] font-semibold', on ? 'bg-surface text-foreground shadow-[0_1px_2px_rgba(20,32,30,0.08)]' : 'text-muted hover:text-foreground')}
+          >
+            {personName(r.instance!.subdomain)}
+          </button>
+        );
+      })}
+    </div>
+  );
+}

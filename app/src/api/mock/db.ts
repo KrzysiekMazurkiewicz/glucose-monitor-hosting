@@ -9,6 +9,8 @@ import type {
   PaymentMethodType,
   Role,
   SubscriptionDto,
+  JournalEntryDto,
+  VisitQuestionDto,
 } from '../types';
 
 export interface MockFlags {
@@ -94,6 +96,10 @@ export interface Db {
   /** subscription ids in order of creation (GET /me `instances` is oldest first) */
   instanceOrder?: string[];
   invoices: InvoiceDto[];
+  /** journal entries per subscription (own entries only; Nightscout ones are synthetic) */
+  journal?: Record<string, JournalEntryDto[]>;
+  /** questions for the doctor per subscription */
+  questions?: Record<string, VisitQuestionDto[]>;
   backups: BackupsDto['items'];
   exports: Record<string, ExportDto & { readyAt: number }>;
   checkouts: Record<string, CheckoutRec>;
