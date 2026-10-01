@@ -24,6 +24,8 @@ const Dashboard = page(() => import('@/features/dashboard/Dashboard'), 'Dashboar
 const StartPage = page(() => import('@/features/account/live/StartPage'), 'StartPage');
 const TodayPage = page(() => import('@/features/account/live/TodayPage'), 'TodayPage');
 const BillingPage = page(() => import('@/features/account/live/BillingPage'), 'BillingPage');
+const JournalPage = page(() => import('@/features/account/live/JournalPage'), 'JournalPage');
+const ReportsPage = page(() => import('@/features/account/live/ReportsPage'), 'ReportsPage');
 const AdminPage = page(() => import('@/features/admin/AdminPage'), 'AdminPage');
 const AdminLoginPage = page(() => import('@/features/auth/AdminLoginPage'), 'AdminLoginPage');
 const StatusPage = page(() => import('@/features/status/StatusPage'), 'StatusPage');
@@ -69,6 +71,8 @@ export const routes: RouteObject[] = [
       { path: 'dashboard', element: <StartPage /> },
       { path: 'dashboard/today', element: <TodayPage /> },
       { path: 'dashboard/billing', element: <BillingPage /> },
+      { path: 'dashboard/journal', element: <JournalPage /> },
+      { path: 'dashboard/reports', element: <ReportsPage /> },
       { path: 'dashboard/people', element: <Dashboard /> },
       { path: 'dashboard/steps', element: <FirstSteps /> },
       { path: 'dashboard/:screen', element: <AccountPreview /> },

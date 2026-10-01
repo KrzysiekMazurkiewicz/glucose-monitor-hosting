@@ -45,11 +45,19 @@ import type {
   SubscriptionDto,
   WaitlistResultDto,
   GlucoseItemDto,
+  JournalDto,
+  JournalEntryDto,
+  JournalEntryInput,
+  JournalEntryPatch,
+  JournalKind,
   PaymentDto,
+  ReportDto,
   UpgradeRequest,
   UpgradeResponseDto,
+  VisitQuestionDto,
 } from '../types';
 import { mockGlucose } from './glucose';
+import { buildCsv, buildJournal, buildReport, checkEntry, normalizeTags } from './journal';
 import { PAYMENT_METHOD_TYPES, canTransition } from '../types';
 import { emitSessionExpired } from '@/lib/sessionEvents';
 import { BACKEND_PLANS, INCIDENTS, METHOD_CURRENCY_RESTRICTIONS, RESERVED_SUBDOMAINS, capabilities, enabledMethods, methodMode, paymentMethods, planById } from './catalog';
@@ -872,6 +880,134 @@ export class MockApi implements GlucoApi {
     this.requireSession();
     this.settleDue();
     return mockGlucose(this.slots());
+  }
+
+  /* ------------------------------------------------------- journal, reports */
+
+  private slotOf(subscriptionId?: string): { subscription: SubscriptionDto; instance: InstanceDto | null } {
+    this.sub(subscriptionId);
+    return { subscription: this.db.subscription!, instance: this.db.instance };
+  }
+
+  private ownEntries(subId: string): JournalEntryDto[] {
+    this.db.journal ??= {};
+    return (this.db.journal[subId] ??= []);
+  }
+
+  /** an own entry of the account (any instance); Nightscout ids and unknown ids → 404 like the backend */
+  private findEntry(id: string): { list: JournalEntryDto[]; index: number } {
+    for (const list of Object.values(this.db.journal ?? {})) {
+      const index = list.findIndex((e) => e.id === id);
+      if (index >= 0) return { list, index };
+    }
+    return fail('journal_entry_not_found', 404, 'No such journal entry');
+  }
+
+  private assertEntry(e: JournalEntryInput): void {
+    const r = checkEntry(e, Date.now());
+    if (r === 'range') fail('journal_at_out_of_range', 422, 'The entry time must be within the last year and not more than a day ahead');
+    if (r.length) invalid(r);
+  }
+
+  async getJournal(q: { subscriptionId?: string; days?: number; kind?: JournalKind }, o?: CallOptions): Promise<JournalDto> {
+    await this.gate(o);
+    if (q.days !== undefined && (q.days < 1 || q.days > 90 || !Number.isInteger(q.days))) invalid([{ field: 'days', code: 'too_big' }]);
+    const slot = this.slotOf(q.subscriptionId);
+    return structuredClone(buildJournal(slot, this.ownEntries(slot.subscription.id), q, Date.now()));
+  }
+
+  async createJournalEntry(input: JournalEntryInput, key?: string, subscriptionId?: string): Promise<JournalEntryDto> {
+    return this.idem(key, 'journal', { ...input, subscriptionId: subscriptionId ?? null }, () => {
+      const slot = this.slotOf(subscriptionId);
+      const e = { ...input, tags: normalizeTags(input.tags) };
+      this.assertEntry(e);
+      const entry: JournalEntryDto = {
+        id: crypto.randomUUID(), source: 'own', editable: true, at: new Date(e.at).toISOString(), kind: e.kind, title: e.title || null, carbs: e.carbs ?? null,
+        insulin: e.insulin ?? null, minutes: e.minutes ?? null, intensity: e.intensity ?? null, value: e.value ?? null, tags: e.tags, note: e.note || null,
+      };
+      this.ownEntries(slot.subscription.id).push(entry);
+      this.persist(this.db);
+      return structuredClone(entry);
+    }, false);
+  }
+
+  async updateJournalEntry(id: string, patch: JournalEntryPatch): Promise<JournalEntryDto> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const { list, index } = this.findEntry(id);
+    const cur = list[index]!;
+    const next: JournalEntryDto = { ...cur, ...patch, tags: patch.tags ? normalizeTags(patch.tags) : cur.tags } as JournalEntryDto;
+    this.assertEntry({ ...next, kind: cur.kind });
+    list[index] = { ...next, at: new Date(next.at).toISOString(), kind: cur.kind };
+    this.persist(this.db);
+    return structuredClone(list[index]!);
+  }
+
+  async deleteJournalEntry(id: string): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const { list, index } = this.findEntry(id);
+    list.splice(index, 1);
+    this.persist(this.db);
+  }
+
+  async getReport(q: { subscriptionId?: string; days?: 14 | 30 | 90 }, o?: CallOptions): Promise<ReportDto> {
+    await this.gate(o);
+    const days = q.days ?? 14;
+    if (![14, 30, 90].includes(days)) invalid([{ field: 'days', code: 'custom', message: 'days: 14, 30 or 90' }]);
+    const slot = this.slotOf(q.subscriptionId);
+    const id = slot.subscription.id;
+    return structuredClone(buildReport(slot, this.ownEntries(id), this.db.questions?.[id] ?? [], days, Date.now()));
+  }
+
+  async exportReportCsv(q: { subscriptionId?: string; days?: 14 | 30 | 90 }): Promise<string> {
+    await this.gate();
+    const slot = this.slotOf(q.subscriptionId);
+    return buildCsv(slot, this.ownEntries(slot.subscription.id), q.days ?? 14, Date.now());
+  }
+
+  private findQuestion(id: string): { list: VisitQuestionDto[]; index: number } {
+    for (const list of Object.values(this.db.questions ?? {})) {
+      const index = list.findIndex((x) => x.id === id);
+      if (index >= 0) return { list, index };
+    }
+    return fail('question_not_found', 404, 'No such question');
+  }
+
+  async addVisitQuestion(text: string, subscriptionId?: string): Promise<VisitQuestionDto> {
+    await this.gate();
+    this.csrfCheck();
+    const slot = this.slotOf(subscriptionId);
+    const t = text.trim();
+    if (!t || t.length > 200) invalid([{ field: 'text', code: t ? 'too_big' : 'too_small' }]);
+    this.db.questions ??= {};
+    const list = (this.db.questions[slot.subscription.id] ??= []);
+    if (list.filter((x) => !x.done).length >= 30) fail('too_many_questions', 409, 'At most 30 open questions per person');
+    const q: VisitQuestionDto = { id: crypto.randomUUID(), text: t, done: false, createdAt: new Date().toISOString() };
+    list.push(q);
+    this.persist(this.db);
+    return structuredClone(q);
+  }
+
+  async setVisitQuestionDone(id: string, done: boolean): Promise<VisitQuestionDto> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const { list, index } = this.findQuestion(id);
+    list[index] = { ...list[index]!, done };
+    this.persist(this.db);
+    return structuredClone(list[index]!);
+  }
+
+  async deleteVisitQuestion(id: string): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const { list, index } = this.findQuestion(id);
+    list.splice(index, 1);
+    this.persist(this.db);
   }
 
   /* ------------------------------------------- MOCK-ONLY (brak w backendzie) */

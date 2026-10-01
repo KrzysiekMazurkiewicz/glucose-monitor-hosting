@@ -15,7 +15,7 @@ import { cn } from '@/lib/utils';
  */
 type Item = { k: string; to: string; plus?: boolean; soon?: boolean };
 export const NAV_GROUPS: { g: string; items: Item[] }[] = [
-  { g: 'monitoring', items: [{ k: 'start', to: '/dashboard' }, { k: 'today', to: '/dashboard/today' }, { k: 'journal', to: '/dashboard/journal', soon: true }, { k: 'reports', to: '/dashboard/reports', soon: true, plus: true }, { k: 'meals', to: '/dashboard/meals', soon: true, plus: true }] },
+  { g: 'monitoring', items: [{ k: 'start', to: '/dashboard' }, { k: 'today', to: '/dashboard/today' }, { k: 'journal', to: '/dashboard/journal' }, { k: 'reports', to: '/dashboard/reports', plus: true }, { k: 'meals', to: '/dashboard/meals', soon: true, plus: true }] },
   { g: 'care', items: [{ k: 'alerts', to: '/dashboard/alerts', soon: true }, { k: 'shifts', to: '/dashboard/shifts', soon: true, plus: true }, { k: 'share', to: '/dashboard/share', soon: true }, { k: 'school', to: '/dashboard/school', soon: true }, { k: 'ice', to: '/dashboard/ice', soon: true }] },
   { g: 'health', items: [{ k: 'meds', to: '/dashboard/meds', soon: true }, { k: 'modes', to: '/dashboard/modes', soon: true }] },
   { g: 'config', items: [{ k: 'people', to: '/dashboard/people' }, { k: 'sources', to: '/dashboard/sources', soon: true }, { k: 'gear', to: '/dashboard/gear', soon: true }, { k: 'integrations', to: '/dashboard/integrations', soon: true }] },
@@ -160,7 +160,7 @@ export function AccountNav({ current = 'start', me }: { current?: string; me?: M
 export function AccountShell({ current, me, children }: { current?: string; me?: MeDto | null; children: React.ReactNode }) {
   return (
     <div className="mx-auto flex w-full max-w-[1320px] flex-col px-4 sm:px-7 lg:flex-row lg:items-start lg:gap-7">
-      <aside className="min-w-0 pt-6 lg:w-[220px] lg:flex-none lg:pb-6">
+      <aside className="no-print min-w-0 pt-6 lg:w-[220px] lg:flex-none lg:pb-6">
         <AccountNav current={current} me={me} />
       </aside>
       <div className="min-w-0 flex-1 pb-[72px] pt-2 lg:pt-8">{children}</div>

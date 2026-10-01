@@ -163,3 +163,26 @@
   .lift { transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease; }
   .lift:hover { transform: translateY(-3px); border-color: color-mix(in srgb, var(--primary) 35%, var(--border)); }
 }
+
+/* Printing a report (Raporty → "Drukuj / zapisz PDF"): only the report itself, on white */
+@media print {
+  [data-testid='site-header'],
+  [data-testid='panel-header'],
+  footer,
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #fff !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+  section,
+  article {
+    break-inside: avoid;
+  }
+}
+.print-only {
+  display: none;
+}

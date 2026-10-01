@@ -66,71 +66,6 @@ function QrBox({ label }: { label: string }) {
 
 /* ------------------------------------------------------------------ screens */
 
-function Journal({ t }: { t: PreviewText }) {
-  const s = t.journal;
-  return (
-    <div className="grid gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-3"><Chips items={s.filters} /><Off variant="primary">{s.add}</Off></div>
-      <p className="m-0 text-[0.9rem] text-muted">{s.note}</p>
-      {s.days.map(([day, entries]) => (
-        <Box key={day} title={day}>
-          <ul className="m-0 grid list-none gap-0 p-0">
-            {entries.map(([time, title, detail, tag]) => (
-              <li key={time + title} className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-border py-3 last:border-0">
-                <span className="w-12 font-mono text-[0.85rem] text-muted">{time}</span>
-                <span className="min-w-0 flex-1"><b>{title}</b> <span className="text-[0.9rem] text-muted">· {detail}</span>{tag ? <span className="ml-2 rounded-full bg-surface2 px-2 py-0.5 text-[0.75rem] text-muted">#{tag}</span> : null}</span>
-                <Off>{s.edit}</Off>
-              </li>
-            ))}
-          </ul>
-        </Box>
-      ))}
-    </div>
-  );
-}
-
-function Reports({ t }: { t: PreviewText }) {
-  const s = t.reports;
-  return (
-    <div className="grid gap-5">
-      <Chips items={s.periods} />
-      <ul className="m-0 grid list-none gap-3 p-0 sm:grid-cols-2 xl:grid-cols-4">
-        {s.tiles.map(([k, v, note]) => (
-          <li key={k} className="rounded-[18px] border border-border bg-surface p-4"><span className="text-[0.85rem] text-muted">{k}</span><b className="block text-[1.6rem]">{v}</b><span className="text-[0.8rem] text-muted">{note}</span></li>
-        ))}
-      </ul>
-      <Box title={s.agpH}>
-        <p className="-mt-2 mb-3 text-[0.9rem] text-muted">{s.agpP}</p>
-        <svg viewBox="0 0 600 200" preserveAspectRatio="none" className="block h-[220px] w-full" aria-hidden="true">
-          <path d="M0,150 C120,120 200,110 300,100 C400,60 480,80 600,140 L600,40 C480,10 400,0 300,40 C200,60 120,70 0,100 Z" fill="var(--chart-line)" opacity=".12" />
-          <path d="M0,135 C120,110 200,100 300,90 C400,55 480,70 600,125 L600,70 C480,30 400,25 300,60 C200,75 120,85 0,115 Z" fill="var(--chart-line)" opacity=".25" />
-          <path d="M0,125 C120,98 200,88 300,76 C400,42 480,52 600,98" fill="none" stroke="var(--chart-line)" strokeWidth="3" vectorEffect="non-scaling-stroke" />
-        </svg>
-        <div className="mt-2 flex flex-wrap gap-4 text-[0.85rem] text-muted">{s.legend.map((l) => <span key={l}>{l}</span>)}</div>
-      </Box>
-      <Box title={s.dailyH}>
-        <ul className="m-0 grid list-none grid-cols-2 gap-3 p-0 sm:grid-cols-4 lg:grid-cols-7">
-          {s.days.map((d, i) => (
-            <li key={d} className="rounded-xl bg-surface2 p-2">
-              <span className="text-[0.8rem] font-semibold text-muted">{d}</span>
-              <svg viewBox="0 0 100 40" className="block h-10 w-full" aria-hidden="true"><path d={`M0,${20 + (i % 3) * 4} C25,${10 + i} 50,${30 - i} 75,${18 + (i % 2) * 6} L100,${22 - i}`} fill="none" stroke="var(--chart-line)" strokeWidth="2" /></svg>
-            </li>
-          ))}
-        </ul>
-      </Box>
-      <div className="grid gap-5 lg:grid-cols-2">
-        <Box title={s.exportH}><div className="flex flex-wrap gap-2">{s.exports.map((e, i) => <Off key={e} variant={i === 0 ? 'primary' : 'secondary'}>{e}</Off>)}</div></Box>
-        <Box title={s.visitH}>
-          <p className="mt-0 text-[0.95rem]">{s.visitChange}</p>
-          <b className="text-[0.9rem]">{s.questionsH}</b>
-          <ul className="mb-3 mt-1 pl-5 text-[0.95rem]">{s.questions.map((q) => <li key={q}>{q}</li>)}</ul>
-          <Off>{s.addQuestion}</Off>
-        </Box>
-      </div>
-    </div>
-  );
-}
-
 function Meals({ t }: { t: PreviewText }) {
   const s = t.meals;
   return (
@@ -412,8 +347,6 @@ function Integrations({ t }: { t: PreviewText }) {
 }
 
 export const PREVIEW_SCREENS = {
-  journal: Journal,
-  reports: Reports,
   meals: Meals,
   alerts: Alerts,
   shifts: Shifts,

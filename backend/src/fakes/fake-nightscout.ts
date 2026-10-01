@@ -43,7 +43,7 @@ export class FakeNightscoutReader implements NightscoutReader {
       const from = Date.parse(q.get('find[created_at][$gte]') ?? new Date(now - 86_400_000).toISOString());
       const out: Record<string, unknown>[] = [];
       const day0 = Math.floor(now / 86_400_000) * 86_400_000;
-      for (let d = day0 - 86_400_000; d <= day0; d += 86_400_000) {
+      for (let d = Math.floor(from / 86_400_000) * 86_400_000; d <= day0; d += 86_400_000) {
         for (const [h, carbs, insulin] of [[7.5, 35, 2.8], [12.5, 45, 3.2], [18.5, 40, 3]] as const) {
           const t = d + h * 3_600_000;
           if (t >= from && t <= now) out.push({ eventType: 'Meal Bolus', created_at: new Date(t).toISOString(), carbs, insulin });

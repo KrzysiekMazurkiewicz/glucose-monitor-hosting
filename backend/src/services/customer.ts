@@ -120,7 +120,7 @@ export async function joinWaitlist(ctx: Ctx, i: { email: string; planId?: string
  * bez niego: „główna” = najnowsza poza porzuconym checkoutem (pending_payment wygrywa tylko, gdy nie ma innej) – rozpoczęte i niedokończone
  * zamówienie kolejnej instancji nie przejmuje panelu. Zawsze zawężone do account_id z sesji – cudze id => 404, nie IDOR.
  */
-async function findLiveSub(db: Pick<Ctx['db'], 'query'>, accountId: string, subscriptionId?: string, forUpdate = false): Promise<SubRow | undefined> {
+export async function findLiveSub(db: Pick<Ctx['db'], 'query'>, accountId: string, subscriptionId?: string, forUpdate = false): Promise<SubRow | undefined> {
   const lock = forUpdate ? ' FOR UPDATE' : '';
   const r = subscriptionId
     ? await db.query(`SELECT * FROM subscriptions WHERE id=$1 AND account_id=$2 AND status <> 'deleted'${lock}`, [subscriptionId, accountId])

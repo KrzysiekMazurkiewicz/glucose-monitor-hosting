@@ -4,6 +4,10 @@ import {
   cancelSubscription, checkout, getSubscriptionView, listBackups, listInstances, listPayments, renew, requestAccountDeletion, requestInstanceRestart, upgrade,
 } from '../../services/customer.js';
 import { getGlucoseView } from '../../services/glucose.js';
+import {
+  addQuestion, createEntry, deleteEntry, deleteQuestion, exportCsv, getReport, journalBody, journalPatch, journalQuery, listJournal, questionBody, questionPatch,
+  reportQuery, setQuestionDone, updateEntry,
+} from '../../services/journal.js';
 import { withIdempotency } from '../../services/idempotency.js';
 import { ProblemError } from '../../services/errors.js';
 import { checkoutBody, deleteMeBody, renewBody, subscriptionQuery, upgradeBody } from '../schemas.js';
@@ -88,4 +92,43 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
 
   // skróty glukozy wszystkich instancji konta (pobiera je orchestrator; tu tylko odczyt z bazy)
   app.get('/v1/me/glucose', async (req) => getGlucoseView(ctx, principalOf(req).accountId));
+
+  // dziennik: wpisy klienta (notatki – nie trafiają do pompy ani pętli) + wpisy z Nightscouta tylko do odczytu, z reakcją cukru
+  app.get('/v1/me/journal', async (req) => listJournal(ctx, principalOf(req).accountId, journalQuery.parse(req.query ?? {})));
+  app.post('/v1/me/journal', async (req, reply) => {
+    const accountId = principalOf(req).accountId;
+    const body = journalBody.parse(req.body ?? {});
+    const subscriptionId = subOf(req.query);
+    const key = idemHeader(req.headers['idempotency-key']);
+    const r = await withIdempotency(ctx, { scope: accountId, endpoint: 'POST /v1/me/journal', key, body: subscriptionId ? { ...body, subscriptionId } : body }, () => createEntry(ctx, accountId, subscriptionId, body));
+    if (r.replayed) reply.header('idempotent-replayed', 'true');
+    return reply.status(r.status).send(r.body);
+  });
+  app.patch<{ Params: { id: string } }>('/v1/me/journal/:id', async (req) => updateEntry(ctx, principalOf(req).accountId, req.params.id, journalPatch.parse(req.body ?? {})));
+  app.delete<{ Params: { id: string } }>('/v1/me/journal/:id', async (req, reply) => {
+    await deleteEntry(ctx, principalOf(req).accountId, req.params.id);
+    return reply.status(204).send();
+  });
+
+  // raporty okresu (14 / 30 / 90 dni) i eksport CSV
+  app.get('/v1/me/reports', async (req) => getReport(ctx, principalOf(req).accountId, reportQuery.parse(req.query ?? {})));
+  app.get('/v1/me/reports/export.csv', async (req, reply) => {
+    const f = await exportCsv(ctx, principalOf(req).accountId, reportQuery.parse(req.query ?? {}));
+    return reply
+      .header('content-type', 'text/csv; charset=utf-8')
+      .header('content-disposition', `attachment; filename="${f.filename.replace(/[^\w.-]/g, '_')}"`)
+      .header('cache-control', 'no-store')
+      .send(`\ufeff${f.body}`);
+  });
+
+  // pytania do lekarza (przygotowanie do wizyty)
+  app.post('/v1/me/visit-questions', async (req, reply) => {
+    const q = await addQuestion(ctx, principalOf(req).accountId, subOf(req.query), questionBody.parse(req.body ?? {}).text);
+    return reply.status(201).send(q);
+  });
+  app.patch<{ Params: { id: string } }>('/v1/me/visit-questions/:id', async (req) => setQuestionDone(ctx, principalOf(req).accountId, req.params.id, questionPatch.parse(req.body ?? {}).done));
+  app.delete<{ Params: { id: string } }>('/v1/me/visit-questions/:id', async (req, reply) => {
+    await deleteQuestion(ctx, principalOf(req).accountId, req.params.id);
+    return reply.status(204).send();
+  });
 }

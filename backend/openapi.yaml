@@ -409,6 +409,159 @@ paths:
         '403': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/journal:
+    get:
+      tags: [me]
+      summary: Dziennik wybranej instancji – wpisy klienta i z Nightscouta (tylko do odczytu) z reakcją cukru i podsumowaniem
+      description: |
+        `days` 1–90 (domyślnie 7), `kind` filtruje listę (podsumowanie zawsze z całego okresu). Wpisy z Nightscouta (`source=nightscout`, `editable=false`) pochodzą z archiwum, które uzupełnia orchestrator.
+        `response.meal` (posiłki): cukier przed, szczyt w ciągu 3 h i po ilu minutach, wartość po 2 h, wzrost, powrót do poziomu sprzed (+20 mg/dL) w ciągu 4 h; `complete=false` przed upływem 3 h. `response.activity` (ruch): najniższy cukier w trakcie i do 2 h po, spadek, `wentLow` (< 70). Null, gdy brak odczytów.
+        `summary`: liczba wpisów każdego rodzaju, węglowodany / insulina / minuty ruchu na dzień, reakcja na posiłki wg pory dnia (`breakfast` 4–10, `lunch` 10–15, `dinner` 15–21, `night`) i tagów, trzy największe skoki. Wartości glukozy zawsze w mg/dL.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/SubscriptionId' }
+        - { name: days, in: query, schema: { type: integer, minimum: 1, maximum: 90, default: 7 } }
+        - { name: kind, in: query, schema: { enum: [meal, insulin, activity, note, hba1c] } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Journal' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [me]
+      summary: Nowy wpis w dzienniku (notatka – nie trafia do pompy ani pętli)
+      description: |
+        Wymagane pola zależnie od `kind`: `meal` – `title` albo `carbs`; `insulin` – `insulin`; `activity` – `minutes` albo `title`; `note` – `note` albo `title`; `hba1c` – `value` (% z laboratorium). `at` nie starszy niż rok i nie dalej niż dobę w przód (422 `journal_at_out_of_range`). Tagi: małe litery, cyfry, `-` i `_`, do 24 znaków, max 8. Idempotency-Key opcjonalny.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKeyOptional' }, { $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/JournalEntryInput' } } }
+      responses:
+        '201': { description: Zapisany wpis, content: { application/json: { schema: { $ref: '#/components/schemas/JournalEntry' } } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/journal/{id}:
+    patch:
+      tags: [me]
+      summary: Zmiana własnego wpisu (rodzaj wpisu się nie zmienia)
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/JournalEntryPatch' } } }
+      responses:
+        '200': { description: Zmieniony wpis, content: { application/json: { schema: { $ref: '#/components/schemas/JournalEntry' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [me]
+      summary: Usunięcie własnego wpisu (wpisów z Nightscouta nie da się usunąć – 404 `journal_entry_not_found`)
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: Usunięty }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/reports:
+    get:
+      tags: [me]
+      summary: Raport okresu (14 / 30 / 90 dni) – statystyki, porównanie z poprzednim okresem, AGP, profile dzienne, wnioski, pytania do lekarza
+      description: |
+        Z archiwum odczytów (90 dni). `previous` – ten sam rodzaj statystyk za poprzedni okres tej samej długości (dla 14 i 30 dni; dla 90 – null). `agp` – 48 przedziałów po 30 min doby lokalnej (strefa instancji), w każdym percentyle [5, 25, 50, 75, 95] mg/dL albo null (< 5 odczytów). `daily` – ostatnie do 14 dni: średnia, % w zakresie, min, max i średnie godzinowe.
+        `insights` – reguły, nie diagnoza: `code` (low_data, tir_change, hypo_change, hypo_night, low_time, high_time, breakfast_high, meal_rise, cv_high, good), `tone` (good / warn / info) i `params` do tłumaczenia w UI. `hypos` – epizody ≥ 15 min poniżej 70 mg/dL (`night` 00–06, `severe` < 54). `therapy` – z dziennika i Nightscouta (insulina tylko z bolusów, bez bazy). `hba1c` – ostatni wynik z dziennika.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/SubscriptionId' }
+        - { name: days, in: query, schema: { enum: [14, 30, 90], default: 14 } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Report' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/reports/export.csv:
+    get:
+      tags: [me]
+      summary: Eksport CSV okresu – odczyty i wpisy dziennika (UTF-8 z BOM, czas UTC i lokalny)
+      description: 'Kolumny: time_utc, time_local, type (glucose / meal / insulin / activity / note / hba1c), glucose_mgdl, glucose_mmol, carbs_g, insulin_u, minutes, hba1c_pct, title, tags, note. Komórki zaczynające się od =, +, -, @ (poza liczbami) dostają apostrof (ochrona przed formułami w arkuszu).'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/SubscriptionId' }
+        - { name: days, in: query, schema: { enum: [14, 30, 90], default: 14 } }
+      responses:
+        '200': { description: Plik CSV, headers: { Content-Disposition: { schema: { type: string } } }, content: { text/csv: { schema: { type: string } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/visit-questions:
+    post:
+      tags: [me]
+      summary: Nowe pytanie do lekarza (lista w raporcie; max 30 otwartych na osobę – 409 `too_many_questions`)
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, additionalProperties: false, required: [text], properties: { text: { type: string, minLength: 1, maxLength: 200 } } } } }
+      responses:
+        '201': { description: Zapisane pytanie, content: { application/json: { schema: { $ref: '#/components/schemas/VisitQuestion' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/visit-questions/{id}:
+    patch:
+      tags: [me]
+      summary: Oznaczenie pytania jako omówione (albo cofnięcie)
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, additionalProperties: false, required: [done], properties: { done: { type: boolean } } } } }
+      responses:
+        '200': { description: Pytanie, content: { application/json: { schema: { $ref: '#/components/schemas/VisitQuestion' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [me]
+      summary: Usunięcie pytania
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: Usunięte }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/webhooks/stripe:
     post:
       tags: [webhooks]
@@ -644,7 +797,7 @@ components:
         status: { type: integer }
         code:
           type: string
-          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA. 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`, 400 `idempotency_key_invalid`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu.
+          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA. 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`, 400 `idempotency_key_invalid`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu.
         detail: { type: string }
         instance: { type: string }
         errors:
@@ -943,6 +1096,117 @@ components:
                 type: [object, 'null']
                 description: 'bands = % odczytów <54, 54–69, 70–180, 181–250, >250 mg/dL; gmi = 3.31 + 0.02392 × średnia; nights = noce (00–06 w strefie instancji) i noce bez odczytu < 70'
                 properties: { from: { type: integer }, to: { type: integer }, readings: { type: integer }, expected: { type: integer }, bands: { type: array, items: { type: number } }, mean: { type: [integer, 'null'] }, gmi: { type: [number, 'null'] }, cv: { type: [number, 'null'] }, nights: { type: object, properties: { total: { type: integer }, calm: { type: integer } } } }
+    JournalEntryInput:
+      type: object
+      additionalProperties: false
+      required: [kind, at]
+      properties:
+        kind: { enum: [meal, insulin, activity, note, hba1c] }
+        at: { type: string, format: date-time }
+        title: { type: [string, 'null'], maxLength: 80 }
+        carbs: { type: [number, 'null'], minimum: 0, maximum: 500 }
+        insulin: { type: [number, 'null'], minimum: 0, maximum: 100 }
+        minutes: { type: [integer, 'null'], minimum: 0, maximum: 1440 }
+        intensity: { type: [string, 'null'], enum: [light, moderate, hard, null] }
+        value: { type: [number, 'null'], minimum: 3, maximum: 20, description: 'HbA1c w %' }
+        tags: { type: array, maxItems: 8, items: { type: string, maxLength: 24 } }
+        note: { type: [string, 'null'], maxLength: 500 }
+    JournalEntryPatch:
+      type: object
+      additionalProperties: false
+      description: Pola jak w JournalEntryInput, wszystkie opcjonalne, bez `kind`.
+      properties:
+        at: { type: string, format: date-time }
+        title: { type: [string, 'null'], maxLength: 80 }
+        carbs: { type: [number, 'null'] }
+        insulin: { type: [number, 'null'] }
+        minutes: { type: [integer, 'null'] }
+        intensity: { type: [string, 'null'], enum: [light, moderate, hard, null] }
+        value: { type: [number, 'null'] }
+        tags: { type: array, items: { type: string } }
+        note: { type: [string, 'null'] }
+    JournalEntry:
+      type: object
+      required: [id, source, editable, at, kind, tags]
+      properties:
+        id: { type: string, description: 'uuid wpisu klienta albo `ns:<kind>:<epoch ms>` dla wpisu z Nightscouta' }
+        source: { enum: [own, nightscout] }
+        editable: { type: boolean }
+        at: { type: string, format: date-time }
+        kind: { enum: [meal, insulin, activity, note, hba1c] }
+        title: { type: [string, 'null'] }
+        carbs: { type: [number, 'null'] }
+        insulin: { type: [number, 'null'] }
+        minutes: { type: [integer, 'null'] }
+        intensity: { type: [string, 'null'] }
+        value: { type: [number, 'null'] }
+        tags: { type: array, items: { type: string } }
+        note: { type: [string, 'null'] }
+        response:
+          type: object
+          properties:
+            meal:
+              type: [object, 'null']
+              properties: { before: { type: number }, peak: { type: number }, peakAfterMin: { type: integer }, after2h: { type: [number, 'null'] }, rise: { type: number }, backAfterMin: { type: [integer, 'null'] }, complete: { type: boolean } }
+            activity:
+              type: [object, 'null']
+              properties: { before: { type: number }, lowest: { type: number }, drop: { type: number }, lowestAfterMin: { type: integer }, wentLow: { type: boolean }, complete: { type: boolean } }
+    Journal:
+      type: object
+      required: [subscriptionId, units, timeZone, from, to, items, summary, tags]
+      properties:
+        subscriptionId: { type: string, format: uuid }
+        subdomain: { type: [string, 'null'] }
+        units: { enum: [mg/dl, mmol] }
+        timeZone: { type: string }
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        items: { type: array, items: { $ref: '#/components/schemas/JournalEntry' } }
+        summary: { type: object, description: 'counts, carbsPerDay, insulinPerDay, activityMinutesPerDay, meals {analysed, avgRise, avgPeakAfterMin, highPeakPct, byPart[]}, activity {analysed, avgDrop, wentLow}, tags[{tag, count, avgRise}], topRises[]' }
+        tags: { type: array, items: { type: string }, description: Tagi używane na tej instancji (do podpowiedzi) }
+    PeriodStats:
+      type: object
+      properties:
+        from: { type: integer }
+        to: { type: integer }
+        readings: { type: integer }
+        expected: { type: integer }
+        bands: { type: array, items: { type: number } }
+        mean: { type: [integer, 'null'] }
+        gmi: { type: [number, 'null'] }
+        cv: { type: [number, 'null'] }
+        sd: { type: [integer, 'null'] }
+        activePct: { type: number }
+        nights: { type: object, properties: { total: { type: integer }, calm: { type: integer } } }
+        hypos: { type: object, properties: { count: { type: integer }, night: { type: integer }, severe: { type: integer } } }
+    VisitQuestion:
+      type: object
+      required: [id, text, done, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        text: { type: string }
+        done: { type: boolean }
+        createdAt: { type: string, format: date-time }
+    Report:
+      type: object
+      required: [subscriptionId, units, timeZone, days, from, to, stats, previous, agp, daily, therapy, hba1c, insights, questions]
+      properties:
+        subscriptionId: { type: string, format: uuid }
+        subdomain: { type: [string, 'null'] }
+        units: { enum: [mg/dl, mmol] }
+        timeZone: { type: string }
+        days: { enum: [14, 30, 90] }
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        dataSince: { type: [string, 'null'], format: date-time }
+        stats: { $ref: '#/components/schemas/PeriodStats' }
+        previous: { oneOf: [{ $ref: '#/components/schemas/PeriodStats' }, { type: 'null' }] }
+        agp: { type: array, minItems: 48, maxItems: 48, items: { type: [array, 'null'], items: { type: integer } } }
+        daily: { type: array, items: { type: object, properties: { date: { type: string }, mean: { type: [integer, 'null'] }, tir: { type: [integer, 'null'] }, min: { type: [integer, 'null'] }, max: { type: [integer, 'null'] }, hourly: { type: array, items: { type: [integer, 'null'] } } } } }
+        therapy: { type: object, properties: { carbsPerDay: { type: number }, insulinPerDay: { type: number }, activityMinutesPerDay: { type: integer }, mealsAnalysed: { type: integer }, avgMealRise: { type: [integer, 'null'] } } }
+        hba1c: { type: [object, 'null'], properties: { value: { type: number }, at: { type: string, format: date-time } } }
+        insights: { type: array, items: { type: object, properties: { code: { type: string }, tone: { enum: [good, warn, info] }, params: { type: object } } } }
+        questions: { type: array, items: { $ref: '#/components/schemas/VisitQuestion' } }
     Backups:
       type: object
       properties:

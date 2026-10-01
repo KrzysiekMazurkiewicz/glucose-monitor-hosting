@@ -105,7 +105,7 @@ test.describe('no horizontal overflow – German (longest words)', () => {
           document.documentElement.dataset['theme'] = th;
         }, theme);
         await page.setViewportSize({ width, height: 900 });
-        const routes = ['/', '/pricing', '/order/1', '/order/2', '/status', '/terms', '/privacy', '/emails', '/login', '/dashboard/people?mock=suspended', '/dashboard/people?mock=pastdue', '/dashboard?mock=active', '/dashboard?mock=trial', '/dashboard/billing?mock=active', '/dashboard/today?mock=active', '/dashboard/alerts?mock=active', '/dashboard/share?mock=active', '/dashboard/reports?mock=active', '/admin?mock=admin', '/admin/login', '/payment/return?ctx=order&canceled=1', '/waitlist'];
+        const routes = ['/', '/pricing', '/order/1', '/order/2', '/status', '/terms', '/privacy', '/emails', '/login', '/dashboard/people?mock=suspended', '/dashboard/people?mock=pastdue', '/dashboard?mock=active', '/dashboard?mock=trial', '/dashboard/billing?mock=active', '/dashboard/today?mock=active', '/dashboard/journal?mock=active', '/dashboard/alerts?mock=active', '/dashboard/share?mock=active', '/dashboard/reports?mock=active', '/admin?mock=admin', '/admin/login', '/payment/return?ctx=order&canceled=1', '/waitlist'];
         for (const r of routes) {
           await page.goto(r);
           await expect(page.locator('html')).toHaveAttribute('lang', 'de');
@@ -161,7 +161,7 @@ test.describe('axe – instance settings (step 3) incl. the low-alarm warning', 
 });
 
 test.describe('axe – account preview screens (planned features, example data)', () => {
-  for (const screen of ['journal', 'reports', 'meals', 'alerts', 'shifts', 'share', 'school', 'ice', 'meds', 'modes', 'sources', 'gear', 'integrations']) {
+  for (const screen of ['meals', 'alerts', 'shifts', 'share', 'school', 'ice', 'meds', 'modes', 'sources', 'gear', 'integrations']) {
     for (const theme of ['light', 'dark'] as const) {
       test(`${screen} (${theme}) has no serious/critical violations and no sideways scroll at 390 px`, async ({ page }) => {
         await page.addInitScript((th) => {
@@ -188,6 +188,8 @@ test.describe('axe – account screens on real data (Start, Today, Plan & invoic
     ['today', '/dashboard/today?mock=active', 'today-value'],
     ['billing (trial)', '/dashboard/billing?mock=trial', 'billing-strip'],
     ['billing (active)', '/dashboard/billing?mock=active', 'billing-history'],
+    ['journal', '/dashboard/journal?mock=active', 'journal-analysis'],
+    ['reports', '/dashboard/reports?mock=active', 'reports-agp'],
   ] as const) {
     for (const theme of ['light', 'dark'] as const) {
       test(`${name} (${theme}) has no serious/critical violations and no sideways scroll at 390 px`, async ({ page }) => {

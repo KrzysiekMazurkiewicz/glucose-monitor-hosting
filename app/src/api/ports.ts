@@ -21,6 +21,13 @@ import type {
   DeleteAccountResultDto,
   ExportDto,
   GlucoseItemDto,
+  JournalDto,
+  JournalEntryDto,
+  JournalEntryInput,
+  JournalEntryPatch,
+  JournalKind,
+  ReportDto,
+  VisitQuestionDto,
   InvoiceDto,
   JoinWaitlistRequest,
   LoginRequest,
@@ -123,6 +130,24 @@ export interface GlucoApi {
   listPayments(o?: CallOptions): Promise<PaymentDto[]>;
   /** GET /v1/me/glucose – the latest glucose snapshot of every instance of the account (oldest instance first) */
   getGlucose(o?: CallOptions): Promise<GlucoseItemDto[]>;
+  /** GET /v1/me/journal – own entries + read-only Nightscout entries with the glucose response, and a summary */
+  getJournal(q: { subscriptionId?: string; days?: number; kind?: JournalKind }, o?: CallOptions): Promise<JournalDto>;
+  /** POST /v1/me/journal (Idempotency-Key optional) */
+  createJournalEntry(input: JournalEntryInput, key?: string, subscriptionId?: string): Promise<JournalEntryDto>;
+  /** PATCH /v1/me/journal/{id} (own entries only) */
+  updateJournalEntry(id: string, patch: JournalEntryPatch): Promise<JournalEntryDto>;
+  /** DELETE /v1/me/journal/{id} */
+  deleteJournalEntry(id: string): Promise<void>;
+  /** GET /v1/me/reports – 14 / 30 / 90 days */
+  getReport(q: { subscriptionId?: string; days?: 14 | 30 | 90 }, o?: CallOptions): Promise<ReportDto>;
+  /** GET /v1/me/reports/export.csv – the CSV text (readings + journal) */
+  exportReportCsv(q: { subscriptionId?: string; days?: 14 | 30 | 90 }): Promise<string>;
+  /** POST /v1/me/visit-questions */
+  addVisitQuestion(text: string, subscriptionId?: string): Promise<VisitQuestionDto>;
+  /** PATCH /v1/me/visit-questions/{id} */
+  setVisitQuestionDone(id: string, done: boolean): Promise<VisitQuestionDto>;
+  /** DELETE /v1/me/visit-questions/{id} */
+  deleteVisitQuestion(id: string): Promise<void>;
 
   /* MOCK-ONLY – "brak w backendzie" */
   /** full data export; http → metadata from GET /v1/me/backups with `downloadUrl: null` (support contact) */

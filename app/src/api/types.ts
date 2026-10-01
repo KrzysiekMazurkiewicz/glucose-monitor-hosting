@@ -79,6 +79,10 @@ export type ProblemCode =
   | 'already_paid_plan'
   | 'upgrade_pending'
   | 'upgrade_not_allowed'
+  | 'journal_entry_not_found'
+  | 'journal_at_out_of_range'
+  | 'question_not_found'
+  | 'too_many_questions'
   | 'cancel_not_allowed'
   | 'plan_not_found'
   | 'subscription_not_found'
@@ -556,6 +560,146 @@ export interface GlucoseItemDto {
   loop: GlucoseLoopDto | null;
   device: GlucoseDeviceDto | null;
   stats14: GlucoseStatsDto | null;
+}
+
+/* ------------------------------------------------------------- journal */
+
+export type JournalKind = 'meal' | 'insulin' | 'activity' | 'note' | 'hba1c';
+export type ActivityIntensity = 'light' | 'moderate' | 'hard';
+
+/** POST /v1/me/journal – a note in the journal (never sent to the pump or the loop) */
+export interface JournalEntryInput {
+  kind: JournalKind;
+  at: Iso;
+  title?: string | null;
+  carbs?: number | null;
+  insulin?: number | null;
+  minutes?: number | null;
+  intensity?: ActivityIntensity | null;
+  /** HbA1c in % */
+  value?: number | null;
+  tags?: string[];
+  note?: string | null;
+}
+
+export type JournalEntryPatch = Partial<Omit<JournalEntryInput, 'kind'>>;
+
+export interface MealResponseDto {
+  before: number;
+  peak: number;
+  peakAfterMin: number;
+  after2h: number | null;
+  rise: number;
+  backAfterMin: number | null;
+  complete: boolean;
+}
+
+export interface ActivityResponseDto {
+  before: number;
+  lowest: number;
+  drop: number;
+  lowestAfterMin: number;
+  wentLow: boolean;
+  complete: boolean;
+}
+
+export interface JournalEntryDto {
+  /** uuid of an own entry, `ns:<kind>:<ms>` for a read-only Nightscout entry */
+  id: string;
+  source: 'own' | 'nightscout';
+  editable: boolean;
+  at: Iso;
+  kind: JournalKind;
+  title: string | null;
+  carbs: number | null;
+  insulin: number | null;
+  minutes: number | null;
+  intensity: ActivityIntensity | null;
+  value: number | null;
+  tags: string[];
+  note: string | null;
+  response?: { meal?: MealResponseDto | null; activity?: ActivityResponseDto | null };
+}
+
+export type DayPart = 'breakfast' | 'lunch' | 'dinner' | 'night';
+
+export interface JournalSummaryDto {
+  days: number;
+  counts: Record<JournalKind, number>;
+  carbsPerDay: number;
+  insulinPerDay: number;
+  activityMinutesPerDay: number;
+  meals: { analysed: number; avgRise: number | null; avgPeakAfterMin: number | null; highPeakPct: number | null; byPart: { part: DayPart; count: number; avgRise: number | null }[] };
+  activity: { analysed: number; avgDrop: number | null; wentLow: number };
+  tags: { tag: string; count: number; avgRise: number | null }[];
+  topRises: { id: string; at: Iso; title: string | null; carbs: number | null; rise: number; peak: number }[];
+}
+
+/** GET /v1/me/journal */
+export interface JournalDto {
+  subscriptionId: string;
+  subdomain: string | null;
+  units: 'mg/dl' | 'mmol';
+  timeZone: string;
+  from: Iso;
+  to: Iso;
+  items: JournalEntryDto[];
+  summary: JournalSummaryDto;
+  /** tags used on this instance (suggestions) */
+  tags: string[];
+}
+
+/* ------------------------------------------------------------- reports */
+
+export interface PeriodStatsDto extends GlucoseStatsDto {
+  sd: number | null;
+  activePct: number;
+  hypos: { count: number; night: number; severe: number };
+}
+
+export type InsightCode = 'low_data' | 'tir_change' | 'hypo_change' | 'hypo_night' | 'low_time' | 'high_time' | 'breakfast_high' | 'meal_rise' | 'cv_high' | 'good';
+
+export interface InsightDto {
+  code: InsightCode;
+  tone: 'good' | 'warn' | 'info';
+  params: Record<string, number | string>;
+}
+
+export interface VisitQuestionDto {
+  id: string;
+  text: string;
+  done: boolean;
+  createdAt: Iso;
+}
+
+export interface DayProfileDto {
+  date: string;
+  mean: number | null;
+  tir: number | null;
+  min: number | null;
+  max: number | null;
+  hourly: (number | null)[];
+}
+
+/** GET /v1/me/reports */
+export interface ReportDto {
+  subscriptionId: string;
+  subdomain: string | null;
+  units: 'mg/dl' | 'mmol';
+  timeZone: string;
+  days: 14 | 30 | 90;
+  from: Iso;
+  to: Iso;
+  dataSince: Iso | null;
+  stats: PeriodStatsDto;
+  previous: PeriodStatsDto | null;
+  /** 48 half-hours of the local day: [p5, p25, p50, p75, p95] mg/dL or null */
+  agp: ([number, number, number, number, number] | null)[];
+  daily: DayProfileDto[];
+  therapy: { carbsPerDay: number; insulinPerDay: number; activityMinutesPerDay: number; mealsAnalysed: number; avgMealRise: number | null };
+  hba1c: { value: number; at: Iso } | null;
+  insights: InsightDto[];
+  questions: VisitQuestionDto[];
 }
 
 export interface ChangePlanRequest {

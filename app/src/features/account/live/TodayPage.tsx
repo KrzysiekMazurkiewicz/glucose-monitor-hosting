@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
-import type { GlucoseItemDto, MeDto } from '@/api/types';
+import type { GlucoseItemDto, JournalKind, MeDto } from '@/api/types';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -9,6 +9,7 @@ import { buttonVariants } from '@/components/ui/button';
 import { previewText } from '@/features/account/previews/text';
 import { AccountShell } from '@/features/dashboard/AccountNav';
 import { cn } from '@/lib/utils';
+import { EntryDialog } from './EntryDialog';
 import { useAccountMe, useGlucose, useNow } from './hooks';
 import { ARROW, ago, chartModel, deltaPer5, fmtDelta, fmtValue, gearRows, personName, statusOf, type GlucoseStatus } from './model';
 import { fill, liveText, type LiveText } from './text';
@@ -20,6 +21,8 @@ import { fill, liveText, type LiveText } from './text';
  */
 
 type View = 0 | 1 | 2; // desktop | phone | night
+/** the quick-add buttons under the chart, in the order of the copy: meal, insulin note, activity, note */
+const QUICK: JournalKind[] = ['meal', 'insulin', 'activity', 'note'];
 const RANGES = [3, 6, 12, 24] as const;
 const BAND_COLORS = ['#9B1C1C', '#E05A5A', '#16A36E', '#F2B45A', '#B4532A'];
 const BAND_OK: ((v: number) => boolean)[] = [(v) => v < 1, (v) => v < 4, (v) => v > 70, (v) => v < 25, (v) => v < 5];
@@ -106,6 +109,7 @@ export function TodayPage() {
   const [pick, setPick] = useState<string | null>(null);
   const [range, setRange] = useState<(typeof RANGES)[number]>(6);
   const [view, setView] = useState<View>(0);
+  const [adding, setAdding] = useState<{ kind: JournalKind; subscriptionId: string } | null>(null);
 
   const date = new Intl.DateTimeFormat(lang, { weekday: 'long', day: 'numeric', month: 'long' }).format(now);
   const header = (
@@ -150,8 +154,8 @@ export function TodayPage() {
       const people = items.map((g) => toPerson(g, now, lang, L));
       const p = people.find((x) => x.g.subscriptionId === pick) ?? people[0]!;
       body = view === 0
-        ? <Desktop people={people} p={p} setPick={setPick} range={range} setRange={setRange} now={now} lang={lang} L={L} me={me.data ?? null} />
-        : <PhoneView people={people} p={p} setPick={setPick} night={view === 2} now={now} lang={lang} L={L} />;
+        ? <Desktop people={people} p={p} setPick={setPick} range={range} setRange={setRange} now={now} lang={lang} L={L} me={me.data ?? null} onAdd={(k) => setAdding({ kind: k, subscriptionId: p.g.subscriptionId })} />
+        : <PhoneView people={people} p={p} setPick={setPick} night={view === 2} now={now} lang={lang} L={L} onAdd={(k) => setAdding({ kind: k, subscriptionId: p.g.subscriptionId })} />;
     }
   }
 
@@ -161,11 +165,12 @@ export function TodayPage() {
         {header}
         {body}
       </div>
+      {adding ? <EntryDialog open onOpenChange={(o) => { if (!o) setAdding(null); }} subscriptionId={adding.subscriptionId} initialKind={adding.kind} onSaved={() => undefined} /> : null}
     </AccountShell>
   );
 }
 
-function Desktop({ people, p, setPick, range, setRange, now, lang, L, me }: { people: Person[]; p: Person; setPick: (id: string) => void; range: number; setRange: (r: (typeof RANGES)[number]) => void; now: number; lang: string; L: LiveText; me: MeDto | null }) {
+function Desktop({ people, p, setPick, range, setRange, now, lang, L, me, onAdd }: { people: Person[]; p: Person; setPick: (id: string) => void; range: number; setRange: (r: (typeof RANGES)[number]) => void; now: number; lang: string; L: LiveText; me: MeDto | null; onAdd: (k: JournalKind) => void }) {
   const s = previewText(lang).today;
   const g = p.g;
   const tone = TONE[p.status];
@@ -300,9 +305,9 @@ function Desktop({ people, p, setPick, range, setRange, now, lang, L, me }: { pe
 
           <div className="flex flex-col gap-2 border-t border-border pt-3.5">
             <div className="flex flex-wrap gap-2">
-              {s.actions.map((a) => (
-                <button key={a} type="button" disabled title={L.soonHint} className="h-9 whitespace-nowrap rounded-[10px] border border-border bg-surface px-3.5 text-[0.8rem] font-semibold text-g-soon disabled:cursor-not-allowed">
-                  {a} <span className="text-[0.7rem] font-medium">({L.soon})</span>
+              {s.actions.map((a, i) => (
+                <button key={a} type="button" onClick={() => onAdd(QUICK[i] ?? 'note')} data-testid={`today-add-${QUICK[i] ?? 'note'}`} className="h-9 whitespace-nowrap rounded-[10px] border border-border bg-surface px-3.5 text-[0.8rem] font-semibold hover:bg-surface2">
+                  {a}
                 </button>
               ))}
             </div>
@@ -385,7 +390,7 @@ function Desktop({ people, p, setPick, range, setRange, now, lang, L, me }: { pe
 }
 
 /** Phone (and night) view of the same screen, as in the mock-up – a fixed-size device illustration. */
-function PhoneView({ people, p, setPick, night, now, lang, L }: { people: Person[]; p: Person; setPick: (id: string) => void; night: boolean; now: number; lang: string; L: LiveText }) {
+function PhoneView({ people, p, setPick, night, now, lang, L, onAdd }: { people: Person[]; p: Person; setPick: (id: string) => void; night: boolean; now: number; lang: string; L: LiveText; onAdd: (k: JournalKind) => void }) {
   const s = previewText(lang).today;
   const g = p.g;
   const chart = chartModel(g, now, 6, L);
@@ -460,8 +465,8 @@ function PhoneView({ people, p, setPick, night, now, lang, L }: { people: Person
         </div>
         <div className="flex-1" />
         <div className="flex gap-2 px-[18px] pb-[22px]">
-          {s.phone.actions.map((a) => (
-            <button key={a} type="button" disabled title={L.soonHint} className="h-12 flex-1 rounded-[14px] border text-[0.875rem] font-bold disabled:cursor-not-allowed" style={{ background: ph.card, borderColor: ph.border, color: ph.fg }}>{a}</button>
+          {s.phone.actions.map((a, i) => (
+            <button key={a} type="button" onClick={() => onAdd(i === 0 ? 'meal' : 'note')} className="h-12 flex-1 rounded-[14px] border text-[0.875rem] font-bold" style={{ background: ph.card, borderColor: ph.border, color: ph.fg }}>{a}</button>
           ))}
         </div>
       </div>
