@@ -25,6 +25,7 @@ import { methodLabel, planLabel } from '@/lib/i18nHelpers';
 import { useIdempotencyKey } from '@/lib/idempotency';
 import { cn } from '@/lib/utils';
 import { ChangePlanDialog, ConfirmDialog, DeleteDialog, PayDialog, SecretDialog } from './dialogs';
+import { AccountNav } from './AccountNav';
 import { ExportStatus } from './ExportStatus';
 import { useExport } from './useExport';
 
@@ -223,7 +224,10 @@ export function Dashboard() {
   };
 
   return (
-    <Page>
+    <Page className="lg:[&>.wrap]:max-w-[1240px]">
+      <div className="grid gap-8 lg:grid-cols-[240px_minmax(0,1fr)]">
+      <aside className="min-w-0"><AccountNav /></aside>
+      <div className="min-w-0">
       <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
           <PageHeading title={t('dash_h')} className="!mb-1" />
@@ -243,8 +247,8 @@ export function Dashboard() {
         </div>
       </div>
 
-      {list.length > 1 ? (
-        <nav aria-labelledby="il-h" className="mb-5" data-testid="instance-list">
+      {list.length > 0 ? (
+        <nav aria-labelledby="il-h" id="osoby" className="mb-5 scroll-mt-24" data-testid="instance-list">
           <h2 id="il-h" className="mb-2 text-[1rem]">{t('inst_list_h')}</h2>
           <ul className="m-0 flex list-none flex-wrap gap-2 p-0">
             {list.map((x) => {
@@ -406,7 +410,7 @@ export function Dashboard() {
         </Card>
 
         {/* ---------------- subscription ---------------- */}
-        <Card className={card} aria-labelledby="bl-h" role="region">
+        <Card id="plan" className={cn(card, "scroll-mt-24")} aria-labelledby="bl-h" role="region">
           <CardTitle id="bl-h">
             <span className="inline-flex items-center gap-2"><CreditCard aria-hidden="true" className="h-5 w-5" />{t('bill_h')}</span>
             <Badge tone={badge.tone} data-testid="sub-badge">{badge.label}</Badge>
@@ -628,6 +632,8 @@ export function Dashboard() {
         />
       ) : null}
       
+      </div>
+      </div>
     </Page>
   );
 }
