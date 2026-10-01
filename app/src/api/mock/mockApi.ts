@@ -44,7 +44,12 @@ import type {
   SubdomainCheckDto,
   SubscriptionDto,
   WaitlistResultDto,
+  GlucoseItemDto,
+  PaymentDto,
+  UpgradeRequest,
+  UpgradeResponseDto,
 } from '../types';
+import { mockGlucose } from './glucose';
 import { PAYMENT_METHOD_TYPES, canTransition } from '../types';
 import { emitSessionExpired } from '@/lib/sessionEvents';
 import { BACKEND_PLANS, INCIDENTS, METHOD_CURRENCY_RESTRICTIONS, RESERVED_SUBDOMAINS, capabilities, enabledMethods, methodMode, paymentMethods, planById } from './catalog';
@@ -834,6 +839,41 @@ export class MockApi implements GlucoApi {
     return structuredClone({ retentionDays: 14, lastBackupAt: items[0]?.createdAt ?? null, items });
   }
 
+  async upgrade(req: UpgradeRequest, key: string, subscriptionId?: string): Promise<UpgradeResponseDto> {
+    return this.idem(key, 'upgrade', { ...req, subscriptionId: subscriptionId ?? null }, () => {
+      const sub = this.sub(subscriptionId);
+      const method: PaymentMethodType = req.method ?? 'card';
+      this.assertMethodAvailable(method);
+      if (sub.suspensionReason === 'admin') suspendedByAdmin();
+      if (sub.plan.priceMinor > 0) fail('already_paid_plan', 409, 'This Nightscout instance is already on a paid plan');
+      if (sub.status !== 'active' && sub.status !== 'past_due' && sub.status !== 'suspended') fail('upgrade_not_allowed', 409, 'The plan cannot be changed in the current state');
+      const plan = planById(req.planId);
+      if (!plan || plan.priceMinor === 0) fail('plan_not_found', 404, 'Unknown plan');
+      this.assertCurrencySupported(method, plan);
+      return { subscriptionId: sub.id, planId: plan.id, payment: this.startCheckout('upgrade', method, plan, this.billingModeFor(method, plan)) };
+    });
+  }
+
+  async listPayments(o?: CallOptions): Promise<PaymentDto[]> {
+    await this.gate(o);
+    this.requireSession();
+    const subId = this.db.subscription?.id ?? null;
+    return this.db.invoices
+      .filter((i) => i.status !== 'void')
+      .map((i) => ({
+        id: i.id, subscriptionId: subId, kind: 'renewal', method: i.method, amountMinor: i.amountMinor, currency: i.currency,
+        status: i.status === 'paid' ? 'succeeded' : i.status === 'failed' ? 'failed' : 'pending',
+        periodStart: null, periodEnd: null, createdAt: i.issuedAt,
+      }));
+  }
+
+  async getGlucose(o?: CallOptions): Promise<GlucoseItemDto[]> {
+    await this.gate(o);
+    this.requireSession();
+    this.settleDue();
+    return mockGlucose(this.slots());
+  }
+
   /* ------------------------------------------- MOCK-ONLY (brak w backendzie) */
 
   async requestExport(key: string, backupId?: string): Promise<ExportDto> {
@@ -1047,7 +1087,7 @@ export class MockApi implements GlucoApi {
   }
 
   private returnUrl(cs: CheckoutRec, tail: string): string {
-    return `/payment/return?ctx=${cs.kind === 'initial' ? 'order' : 'renewal'}${tail}`;
+    return `/payment/return?ctx=${cs.kind === 'initial' ? 'order' : cs.kind === 'upgrade' ? 'upgrade' : 'renewal'}${tail}`;
   }
 }
 

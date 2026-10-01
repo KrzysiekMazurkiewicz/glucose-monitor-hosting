@@ -20,12 +20,14 @@ import type {
   CheckoutResponseDto,
   DeleteAccountResultDto,
   ExportDto,
+  GlucoseItemDto,
   InvoiceDto,
   JoinWaitlistRequest,
   LoginRequest,
   MeDto,
   PaymentCapabilitiesDto,
   PaymentMethodInfoDto,
+  PaymentDto,
   PlanDto,
   RenewRequest,
   RenewResponseDto,
@@ -38,6 +40,8 @@ import type {
   StatusExtrasDto,
   SubdomainCheckDto,
   SubscriptionDto,
+  UpgradeRequest,
+  UpgradeResponseDto,
   WaitlistResultDto,
 } from './types';
 
@@ -113,6 +117,12 @@ export interface GlucoApi {
   restartInstance(key: string, subscriptionId?: string): Promise<RestartResultDto>;
   /** GET /v1/me/backups (metadata only) */
   getBackups(o?: CallOptions & { subscriptionId?: string }): Promise<BackupsDto>;
+  /** POST /v1/me/upgrade – trial → paid plan for one instance; Idempotency-Key required; 409 already_paid_plan | upgrade_pending | upgrade_not_allowed */
+  upgrade(req: UpgradeRequest, key: string, subscriptionId?: string): Promise<UpgradeResponseDto>;
+  /** GET /v1/me/payments (newest first) */
+  listPayments(o?: CallOptions): Promise<PaymentDto[]>;
+  /** GET /v1/me/glucose – the latest glucose snapshot of every instance of the account (oldest instance first) */
+  getGlucose(o?: CallOptions): Promise<GlucoseItemDto[]>;
 
   /* MOCK-ONLY – "brak w backendzie" */
   /** full data export; http → metadata from GET /v1/me/backups with `downloadUrl: null` (support contact) */

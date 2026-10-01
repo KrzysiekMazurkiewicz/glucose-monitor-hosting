@@ -1,7 +1,7 @@
 # CONTRACT-DIFF – rozbieżności backend ↔ front
 
 **Stan na 2026-10-01.** Porównanie z `app/src/api/CONTRACT.md` (istnieje; §10 to zgłoszenia UI/UX po smoke teście, `/workspace/smoke/SMOKE.md`) oraz z warstwą typów frontu `app/src/api/{types,ports,problem,http}.ts` i `UX-PLAN.md`.
-Źródło prawdy po stronie backendu: `openapi.yaml` (**32 ścieżek, 33 operacji**; test `schema.test.ts` sprawdza zgodność tras Fastify ze specyfikacją w obie strony). Rozdziały 1–5 to porównanie historyczne (model danych), rozdział 6 to **aktualny stan wdrożonych zmian** – w razie sprzeczności obowiązuje rozdział 6.
+Źródło prawdy po stronie backendu: `openapi.yaml` (**36 ścieżek, 37 operacji**; test `schema.test.ts` sprawdza zgodność tras Fastify ze specyfikacją w obie strony). Rozdziały 1–5 to porównanie historyczne (model danych), rozdział 6 to **aktualny stan wdrożonych zmian** – w razie sprzeczności obowiązuje rozdział 6.
 
 Legenda: ✅ zgodne · ⚠️ różnica do decyzji · ❌ brak po stronie backendu.
 
@@ -151,3 +151,8 @@ Testy: `test/integration/qa-v3.test.ts` (sekcje M1–M6). openapi: nadal **32 ś
 - **M4:** maskowanie PAN w `scrubText` wymaga sumy Luhna i granic tokenu; UUID `requestId` z samych cyfr nie jest psuty.
 - **M5:** `requestId` występuje raz w linii access-logu i w `unhandled error` (binding child loggera).
 - **M6:** dev mailer nie loguje adresu e-mail adresata (`toRef` = skrót); link magic-linku zostaje w logu.
+
+### 6.9 Panel klienta na prawdziwych danych (Start, Dziś, Plan i faktury)
+- `GET /v1/me/glucose` – skróty glukozy wszystkich instancji konta (24 h odczytów, wpisy, pętla, sprzęt, statystyki 14 dni). Pobiera je orchestrator (jedyny proces w sieci instancji) co tick do tabeli `glucose_snapshots`; API tylko czyta.
+- `POST /v1/me/upgrade` – przejście instancji z okresu próbnego na płatny plan (Idempotency-Key, `?subscriptionId=`); plan zmienia webhook wpłaty z `gh_kind=upgrade` i `gh_plan_id`, gdy kwota zgadza się z planem. Nowe kody: 409 `already_paid_plan`, `upgrade_pending`, `upgrade_not_allowed`. Powrót z płatności `ctx=upgrade`.
+- `GET /v1/me/payments` – wpłaty konta u dostawcy (historia płatności w „Plan i faktury”).

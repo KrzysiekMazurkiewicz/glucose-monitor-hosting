@@ -8,7 +8,7 @@ import { useAuth } from '@/features/auth/AuthContext';
 import { AccountShell, groupOf } from '@/features/dashboard/AccountNav';
 import { useAsync } from '@/lib/async';
 import { tl } from '@/lib/i18nHelpers';
-import { OWN_HEADER, PREVIEW_SCREENS, isPreviewScreen } from './screens';
+import { PREVIEW_SCREENS, isPreviewScreen } from './screens';
 import { previewText } from './text';
 
 /**
@@ -40,18 +40,12 @@ export function PreviewPage() {
   return (
     <AccountShell current={screen} me={me.data}>
       <div data-testid={`preview-${screen}`} className="flex flex-col gap-5">
-        {OWN_HEADER.has(screen) ? (
-          <Screen t={t} notice={notice} />
-        ) : (
-          <>
-            <div className="flex flex-col gap-1">
-              {group ? <span className="text-[0.8rem] text-muted">{tl(tr, `an_g_${group}`)}</span> : null}
-              <PageHeading title={t[screen].title} className="!m-0 text-[2rem] font-extrabold tracking-[-0.035em]" />
-            </div>
-            {notice}
-            <Screen t={t} />
-          </>
-        )}
+        <div className="flex flex-col gap-1">
+          {group ? <span className="text-[0.8rem] text-muted">{tl(tr, `an_g_${group}`)}</span> : null}
+          <PageHeading title={t[screen].title} className="!m-0 text-[2rem] font-extrabold tracking-[-0.035em]" />
+        </div>
+        {notice}
+        <Screen t={t} />
       </div>
     </AccountShell>
   );

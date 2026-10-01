@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 test.describe('dashboard states', () => {
   test('suspended for non-payment: says data was NOT deleted, shows dataRetainedUntil (a date, no day count), pay-and-resume and export', async ({ page }) => {
-    await page.goto('/dashboard?mock=suspended');
+    await page.goto('/dashboard/people?mock=suspended');
     const banner = page.getByTestId('suspended-banner');
     await expect(banner).toBeVisible();
     await expect(banner).toHaveAttribute('role', 'alert');
@@ -22,7 +22,7 @@ test.describe('dashboard states', () => {
   });
 
   test('suspended by an administrator: no "Pay and resume", neutral message with the date, export and a mailto support link', async ({ page }) => {
-    await page.goto('/dashboard?mock=suspended-admin');
+    await page.goto('/dashboard/people?mock=suspended-admin');
     const banner = page.getByTestId('suspended-banner');
     await expect(banner).toBeVisible();
     await expect(banner).toHaveAttribute('data-suspension-reason', 'admin');
@@ -36,7 +36,7 @@ test.describe('dashboard states', () => {
 
   test('suspended by an administrator, German UI: translated, still no pay button', async ({ page }) => {
     await page.addInitScript(() => window.localStorage.setItem('gh-lang', 'de'));
-    await page.goto('/dashboard?mock=suspended-admin');
+    await page.goto('/dashboard/people?mock=suspended-admin');
     await expect(page.locator('html')).toHaveAttribute('lang', 'de');
     const banner = page.getByTestId('suspended-banner');
     await expect(banner).toContainText('Administrator');
@@ -44,7 +44,7 @@ test.describe('dashboard states', () => {
   });
 
   test('suspended (payment) → pay and resume: ONE redirect to Stripe → "Confirming your payment" (not the old suspended state) → active', async ({ page }) => {
-    await page.goto('/dashboard?mock=suspended');
+    await page.goto('/dashboard/people?mock=suspended');
     await page.getByTestId('pay-resume').click();
     const dialog = page.getByTestId('pay-dialog');
     await expect(dialog).toBeVisible();
@@ -59,8 +59,8 @@ test.describe('dashboard states', () => {
     await expect(page).toHaveURL(/\/payment\/return\?ctx=renewal/);
     await expect(page.getByTestId('confirming')).toBeVisible();
     await expect(page.getByTestId('suspended-banner')).toHaveCount(0);
-    await expect(page).toHaveURL(/\/dashboard$/);
-    await expect(page.getByTestId('sub-badge')).toContainText(/active/i);
+    await expect(page).toHaveURL(/\/dashboard\/billing$/);
+    await expect(page.getByTestId('billing-status').first()).toContainText(/renews|paid until/i);
     await expect(page.getByTestId('suspended-banner')).toHaveCount(0);
   });
 
@@ -68,8 +68,8 @@ test.describe('dashboard states', () => {
     await page.goto('/payment/return?ctx=renewal&mock=confirming');
     await expect(page.getByTestId('confirming')).toContainText('Confirming your payment');
     await expect(page.getByTestId('suspended-banner')).toHaveCount(0);
-    await expect(page).toHaveURL(/\/dashboard$/);
-    await expect(page.getByTestId('sub-badge')).toContainText(/active/i);
+    await expect(page).toHaveURL(/\/dashboard\/billing$/);
+    await expect(page.getByTestId('billing-status').first()).toContainText(/renews|paid until/i);
   });
 
   test('confirmation never arrives: after the timeout a "may take a while" message with a refresh button; refresh recovers once it lands', async ({ page }) => {
@@ -87,26 +87,26 @@ test.describe('dashboard states', () => {
     });
     await page.reload();
     await expect(page.getByTestId('confirming')).toBeVisible();
-    await expect(page).toHaveURL(/\/dashboard$/);
-    await expect(page.getByTestId('sub-badge')).toContainText(/active/i);
+    await expect(page).toHaveURL(/\/dashboard\/billing$/);
+    await expect(page.getByTestId('billing-status').first()).toContainText(/renews|paid until/i);
   });
 
   test('past_due shows dunning banner with pay button', async ({ page }) => {
-    await page.goto('/dashboard?mock=pastdue');
+    await page.goto('/dashboard/people?mock=pastdue');
     await expect(page.getByTestId('pastdue-banner')).toBeVisible();
     await expect(page.getByTestId('pay-now')).toBeEnabled();
     await expect(page.getByTestId('suspended-banner')).toHaveCount(0);
   });
 
   test('empty panel and loading skeleton', async ({ page }) => {
-    await page.goto('/dashboard?mock=empty');
+    await page.goto('/dashboard/people?mock=empty');
     await expect(page.getByTestId('dash-empty')).toBeVisible();
-    await page.goto('/dashboard?mock=active,slow');
+    await page.goto('/dashboard/people?mock=active,slow');
     await expect(page.getByTestId('dash-loading')).toBeVisible();
   });
 
   test('network error: alert with a retry button', async ({ page }) => {
-    await page.goto('/dashboard?mock=active,offline');
+    await page.goto('/dashboard/people?mock=active,offline');
     const alert = page.getByTestId('problem-alert').first();
     await expect(alert).toBeVisible();
     await expect(alert).toHaveAttribute('data-problem-code', 'network_error');
@@ -138,14 +138,14 @@ test.describe('dashboard states', () => {
 
 test.describe('renewal: currency_not_supported_for_method', () => {
   test('EUR plan paid with BLIK: no BLIK offered, the reason is explained; with stale capabilities the 422 says what to do and "Pay by card" renews with the card', async ({ page }) => {
-    await page.goto('/dashboard?mock=suspended-eur-blik');
+    await page.goto('/dashboard/people?mock=suspended-eur-blik');
     await page.getByTestId('pay-resume').click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByRole('radio', { name: 'BLIK' })).toHaveCount(0);
     await expect(dialog.getByTestId('method-blocked-blik')).toContainText(/not offered for plans in EUR/);
     await page.screenshot({ path: 'screens/e2e-renew-blik-hidden.png' });
 
-    await page.goto('/dashboard?mock=suspended-eur-blik,blik-any-currency');
+    await page.goto('/dashboard/people?mock=suspended-eur-blik,blik-any-currency');
     await page.getByTestId('pay-resume').click();
     await expect(dialog.getByRole('radio', { name: 'BLIK' })).toBeChecked();
     await dialog.getByTestId('pay-dialog-go').click();
@@ -170,7 +170,7 @@ test.describe('renewal: currency_not_supported_for_method', () => {
       ['pl', 'Metoda BLIK jest dostępna tylko w walucie: PLN, a Twój plan jest rozliczany w EUR. Zapłać kartą albo poproś wsparcie', 'Zapłać kartą'],
       ['de', 'BLIK ist nur in PLN verfügbar, Ihr Tarif wird aber in EUR abgerechnet. Zahlen Sie per Karte oder bitten Sie den Support', 'Mit Karte zahlen'],
     ] as const) {
-      await page.goto(`/dashboard?mock=suspended-eur-blik,blik-any-currency&lang=${lang}`);
+      await page.goto(`/dashboard/people?mock=suspended-eur-blik,blik-any-currency&lang=${lang}`);
       await page.getByTestId('pay-resume').click();
       const dialog = page.getByRole('dialog');
       await dialog.getByTestId('pay-dialog-go').click();

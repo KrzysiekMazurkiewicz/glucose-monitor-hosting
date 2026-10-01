@@ -204,7 +204,7 @@ describe('payment dialog (renewal) – the same list from the API', () => {
     const user = userEvent.setup();
     const go = vi.spyOn(redirect, 'to').mockImplementation(() => undefined);
     const api = makeApi((db) => seedCustomer(db, { status: 'suspended', suspensionReason: 'payment' }));
-    renderApp('/dashboard', api);
+    renderApp('/dashboard/people', api);
     await user.click(await screen.findByTestId('pay-resume'));
     const dialog = await screen.findByRole('dialog');
     await within(dialog).findByTestId('dlg-methods');
@@ -224,7 +224,7 @@ describe('payment dialog (renewal) – the same list from the API', () => {
   it('422 method_not_available in the dialog: translated, the method disappears from the list, the first remaining one is selected', async () => {
     const user = userEvent.setup();
     const api = makeApi((db) => seedCustomer(db, { status: 'suspended', suspensionReason: 'payment' }));
-    renderApp('/dashboard', api);
+    renderApp('/dashboard/people', api);
     await user.click(await screen.findByTestId('pay-resume'));
     const dialog = await screen.findByRole('dialog');
     await within(dialog).findByTestId('dlg-methods');

@@ -21,6 +21,9 @@ const MockCheckout = page(() => import('@/features/payments/MockCheckout'), 'Moc
 const FirstSteps = page(() => import('@/features/account/FirstStepsPage'), 'FirstStepsPage');
 const AccountPreview = page(() => import('@/features/account/previews/PreviewPage'), 'PreviewPage');
 const Dashboard = page(() => import('@/features/dashboard/Dashboard'), 'Dashboard');
+const StartPage = page(() => import('@/features/account/live/StartPage'), 'StartPage');
+const TodayPage = page(() => import('@/features/account/live/TodayPage'), 'TodayPage');
+const BillingPage = page(() => import('@/features/account/live/BillingPage'), 'BillingPage');
 const AdminPage = page(() => import('@/features/admin/AdminPage'), 'AdminPage');
 const AdminLoginPage = page(() => import('@/features/auth/AdminLoginPage'), 'AdminLoginPage');
 const StatusPage = page(() => import('@/features/status/StatusPage'), 'StatusPage');
@@ -63,7 +66,10 @@ export const routes: RouteObject[] = [
       { path: 'provision/:instanceId', element: <ProvisionPage /> },
       { path: 'payment/return', element: <PaymentReturn /> },
       { path: 'mock/checkout/:paymentId', element: <MockCheckout /> },
-      { path: 'dashboard', element: <Dashboard /> },
+      { path: 'dashboard', element: <StartPage /> },
+      { path: 'dashboard/today', element: <TodayPage /> },
+      { path: 'dashboard/billing', element: <BillingPage /> },
+      { path: 'dashboard/people', element: <Dashboard /> },
       { path: 'dashboard/steps', element: <FirstSteps /> },
       { path: 'dashboard/:screen', element: <AccountPreview /> },
       { path: 'admin', element: <AdminPage /> },

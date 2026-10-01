@@ -24,7 +24,7 @@ test.describe('wizard', () => {
 
     await page.getByRole('link', { name: /go to my account|my account/i }).first().click();
     await expect(page).toHaveURL(/\/dashboard$/);
-    await expect(page.getByTestId('instance-badge')).toBeVisible();
+    await expect(page.getByTestId('start')).toBeVisible();
   });
 
   test('paid path (card): step 4 = summary → ONE redirect to Stripe Checkout → back → "Confirming your payment" → provisioning → ready', async ({ page }) => {
@@ -119,8 +119,8 @@ test.describe('wizard', () => {
     await expect(page.getByTestId('payment-canceled')).toBeVisible();
     await expect(page.getByTestId('confirming')).toHaveCount(0);
     await page.getByTestId('canceled-back').click();
-    await expect(page).toHaveURL(/\/dashboard$/);
-    await expect(page.getByTestId('suspended-banner')).toBeVisible();
+    await expect(page).toHaveURL(/\/dashboard\/billing$/);
+    await expect(page.getByTestId('billing-status').first()).toContainText(/suspended/i);
   });
 
   test('EUR plan: BLIK is filtered out by GET /payment-methods?currency=EUR and a note explains why; PLN plan offers BLIK', async ({ page }) => {

@@ -22,6 +22,9 @@ import type {
   SubdomainCheckDto,
   SubscriptionDto,
   WaitlistResultDto,
+  GlucoseItemDto,
+  PaymentDto,
+  UpgradeResponseDto,
 } from './types';
 
 export interface HttpOptions {
@@ -271,6 +274,9 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     deleteAccount: () => request('DELETE', '/me', { body: { confirm: 'DELETE' } }),
     restartInstance: (key, subscriptionId) => post(`/me/instance/restart${subQ(subscriptionId)}`, undefined, key),
     getBackups: (o) => get<BackupsDto>(`/me/backups${subQ(o?.subscriptionId)}`, o),
+    upgrade: (req, key, subscriptionId) => post<UpgradeResponseDto>(`/me/upgrade${subQ(subscriptionId)}`, req, key),
+    listPayments: async (o) => (await get<{ items: PaymentDto[] }>('/me/payments', o)).items,
+    getGlucose: async (o) => (await get<{ items: GlucoseItemDto[] }>('/me/glucose', o)).items,
 
     // ---- "brak w backendzie": only metadata from /me/backups is available, no downloadable file
     requestExport: async (): Promise<ExportDto> => {

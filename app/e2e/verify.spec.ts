@@ -10,12 +10,12 @@ test.describe('magic link verification (/#/auth/verify?token=)', () => {
     page.on('console', (m) => logs.push(m.text()));
     await page.goto(`/#/auth/verify?token=${TOKEN}`);
     await expect(page).toHaveURL(/\/dashboard$/);
-    await expect(page.getByTestId('instance-badge')).toBeVisible();
+    await expect(page.getByTestId('start')).toBeVisible();
     expect(page.url()).not.toContain(TOKEN);
     expect(page.url()).not.toContain('#');
     // bearer/cookie-independent: the mock session survives a reload
     await page.reload();
-    await expect(page.getByTestId('instance-badge')).toBeVisible();
+    await expect(page.getByTestId('start')).toBeVisible();
     expect(await page.evaluate(() => JSON.stringify({ ...window.sessionStorage, ...window.localStorage }))).not.toContain(TOKEN);
     expect(logs.join('\n')).not.toContain(TOKEN);
     // the token is nowhere in the history: walking back never lands on a URL that contains it
@@ -31,7 +31,7 @@ test.describe('magic link verification (/#/auth/verify?token=)', () => {
   test('success via the path form /auth/verify?token=', async ({ page }) => {
     await page.goto(`/auth/verify?token=${TOKEN}-2`);
     await expect(page).toHaveURL(/\/dashboard$/);
-    await expect(page.getByTestId('instance-badge')).toBeVisible();
+    await expect(page.getByTestId('start')).toBeVisible();
   });
 
   test('loading state is a polite status region while the request runs', async ({ page }) => {

@@ -15,11 +15,11 @@ import { cn } from '@/lib/utils';
  */
 type Item = { k: string; to: string; plus?: boolean; soon?: boolean };
 export const NAV_GROUPS: { g: string; items: Item[] }[] = [
-  { g: 'monitoring', items: [{ k: 'start', to: '/dashboard' }, { k: 'today', to: '/dashboard/today', soon: true }, { k: 'journal', to: '/dashboard/journal', soon: true }, { k: 'reports', to: '/dashboard/reports', soon: true, plus: true }, { k: 'meals', to: '/dashboard/meals', soon: true, plus: true }] },
+  { g: 'monitoring', items: [{ k: 'start', to: '/dashboard' }, { k: 'today', to: '/dashboard/today' }, { k: 'journal', to: '/dashboard/journal', soon: true }, { k: 'reports', to: '/dashboard/reports', soon: true, plus: true }, { k: 'meals', to: '/dashboard/meals', soon: true, plus: true }] },
   { g: 'care', items: [{ k: 'alerts', to: '/dashboard/alerts', soon: true }, { k: 'shifts', to: '/dashboard/shifts', soon: true, plus: true }, { k: 'share', to: '/dashboard/share', soon: true }, { k: 'school', to: '/dashboard/school', soon: true }, { k: 'ice', to: '/dashboard/ice', soon: true }] },
   { g: 'health', items: [{ k: 'meds', to: '/dashboard/meds', soon: true }, { k: 'modes', to: '/dashboard/modes', soon: true }] },
-  { g: 'config', items: [{ k: 'people', to: '/dashboard#osoby' }, { k: 'sources', to: '/dashboard/sources', soon: true }, { k: 'gear', to: '/dashboard/gear', soon: true }, { k: 'integrations', to: '/dashboard/integrations', soon: true }] },
-  { g: 'account', items: [{ k: 'billing', to: '/dashboard#plan' }] },
+  { g: 'config', items: [{ k: 'people', to: '/dashboard/people' }, { k: 'sources', to: '/dashboard/sources', soon: true }, { k: 'gear', to: '/dashboard/gear', soon: true }, { k: 'integrations', to: '/dashboard/integrations', soon: true }] },
+  { g: 'account', items: [{ k: 'billing', to: '/dashboard/billing' }] },
 ];
 
 /** group of a menu item (the small grey kicker above a screen's title) */

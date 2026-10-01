@@ -70,6 +70,7 @@ test.describe('suffix -gh, base domain xyz-365.com', () => {
     await expect(page.getByTestId('instance-url')).toHaveText('https://abc-gh.xyz-365.com');
     await page.getByRole('link', { name: /go to my account|my account/i }).first().click();
     await expect(page).toHaveURL(/\/dashboard$/);
+    await page.goto('/dashboard/billing');
     await expect(page.getByText('abc-gh.xyz-365.com').first()).toBeVisible();
   });
 

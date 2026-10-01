@@ -16,7 +16,7 @@ describe('dashboard on a real backend in test mode (only the free plan is offere
   };
 
   it('trial banner explains the test version instead of "choose plan and pay"; no e-mail templates link, no fake export', async () => {
-    renderApp('/dashboard', trialOnly(), false, 'http');
+    renderApp('/dashboard/people', trialOnly(), false, 'http');
     expect(await screen.findByTestId('trial-test-mode')).toHaveTextContent(/test version/i);
     expect(screen.queryByTestId('trial-upgrade')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /choose plan and pay/i })).not.toBeInTheDocument();
@@ -27,7 +27,7 @@ describe('dashboard on a real backend in test mode (only the free plan is offere
   });
 
   it('mock/demo build keeps the extras (export, e-mail templates) and the upgrade button when paid plans exist', async () => {
-    renderApp('/dashboard', makeApi((db) => seedCustomer(db, { planId: 'trial-14d' })));
+    renderApp('/dashboard/people', makeApi((db) => seedCustomer(db, { planId: 'trial-14d' })));
     expect(await screen.findByTestId('trial-upgrade')).toBeInTheDocument();
     expect(screen.getByTestId('export-now')).toBeInTheDocument();
   });

@@ -19,7 +19,7 @@ describe('several Nightscout instances per account', () => {
   };
 
   it('the dashboard always offers "Add another Nightscout" (a clean wizard)', async () => {
-    renderApp('/dashboard', makeApi((db) => seedCustomer(db)));
+    renderApp('/dashboard/people', makeApi((db) => seedCustomer(db)));
     expect(await screen.findByTestId('add-instance')).toHaveAttribute('href', '/order/1?new=1');
     expect(within(screen.getByTestId('instance-list')).getAllByRole('link')).toHaveLength(1); // one instance: listed under "People"
   });
@@ -28,7 +28,7 @@ describe('several Nightscout instances per account', () => {
     const user = userEvent.setup();
     const { api, first } = await withTwo();
     const restart = vi.spyOn(api, 'restartInstance');
-    renderApp('/dashboard', api);
+    renderApp('/dashboard/people', api);
     const list = await screen.findByTestId('instance-list');
     const links = within(list).getAllByRole('link');
     expect(links).toHaveLength(2);

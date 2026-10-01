@@ -3,24 +3,6 @@
  * is wired to the API. Kept out of the i18n JSON on purpose: it is throw-away demo content that will be replaced
  * screen by screen when a feature ships. `en` and `de` are typed after `pl`, so a missing string fails the build.
  */
-/** example person of the Today screen (numbers live in TodayScreen; these are the words) */
-export interface TodayPersonText {
-  name: string;
-  sub: string;
-  ago: string;
-  delta: string;
-  deltaShort: string;
-  trend: string;
-  gmi: string;
-  cv: string;
-  loop: { app: string; ago: string; iob: string; cob: string; basal: string } | null;
-  lastIns: string;
-  /** label, value, note ('' = none) – same order as the gear numbers in TodayScreen */
-  gear: string[][];
-  /** chart markers, same order as in TodayScreen */
-  marks: string[];
-}
-
 const pl = {
   banner_h: 'Podgląd – ta funkcja jeszcze nie działa',
   banner_p: 'Tak będzie wyglądał ten ekran. Dane są przykładowe, a przyciski są nieaktywne.',
@@ -38,26 +20,6 @@ const pl = {
     chartAlt: 'Przykładowy wykres glikemii z ostatnich {h} h',
     now: 'teraz',
     plus30: '+30 min',
-    people: [
-      {
-        name: 'Zosia', sub: 'Dexcom G7 · AAPS', ago: '2 min temu', delta: '+3 mg/dL / 5 min', deltaShort: '+3 / 5 min', trend: 'powoli rośnie', gmi: '6,8%', cv: '34%',
-        loop: { app: 'AAPS', ago: '3 min temu', iob: '1,2 j', cob: '20 g', basal: '0,4 j/h · jeszcze 30 min' }, lastIns: '',
-        gear: [['Sensor Dexcom G7', 'Dzień 9 z 10', 'Kończy się jutro o 14:20'], ['Wkłucie', 'Dzień 2 z 3', 'Wymiana w sobotę'], ['Bateria pompy', '40%', ''], ['Telefon wysyłający dane', '18%', 'Naładuj przed nocą']],
-        marks: ['Śniadanie · 35 g', 'Bolus 2,8 j (z AAPS)', 'WF · 45 min', 'Obiad · 45 g'],
-      },
-      {
-        name: 'Mama', sub: 'Libre 3 · LibreLinkUp', ago: '4 min temu', delta: '0 mg/dL / 5 min', deltaShort: '0 / 5 min', trend: 'stabilnie', gmi: '7,5%', cv: '28%',
-        loop: null, lastIns: '8 j szybkiej o 12:30',
-        gear: [['Sensor Libre 3', 'Dzień 4 z 14', 'Do 11 paź'], ['Telefon wysyłający dane', '76%', '']],
-        marks: ['Śniadanie', 'Notatka: 8 j', 'Obiad'],
-      },
-      {
-        name: 'Dziadek', sub: 'Libre 2 · LibreLinkUp', ago: '47 min temu', delta: 'brak nowych odczytów', deltaShort: 'brak danych', trend: 'ostatni znany odczyt', gmi: '7,1%', cv: '26%',
-        loop: null, lastIns: '',
-        gear: [['Sensor Libre 2', 'Dzień 11 z 14', 'Do 4 paź'], ['Telefon wysyłający dane', '54%', '']],
-        marks: ['Śniadanie', 'Spacer'],
-      },
-    ] as TodayPersonText[],
     status: { ok: 'W zakresie', high: 'Wysoko', low: 'Nisko', stale: 'Brak danych 47 min' },
     stale: 'Brak nowych danych od 47 min. LibreLinkUp: zaakceptuj nowy regulamin w aplikacji.',
     fix: 'Napraw →',
@@ -225,6 +187,7 @@ const pl = {
     qrHint: 'AAPS: Konfiguracja → Synchronizacja → NSClient → Skanuj kod',
   },
   gear: {
+    rows: [['Sensor Dexcom G7', 'Dzień 9 z 10', 'Kończy się jutro o 14:20'], ['Wkłucie', 'Dzień 2 z 3', 'Wymiana w sobotę'], ['Bateria pompy', '40%', ''], ['Telefon wysyłający dane', '18%', 'Naładuj przed nocą']],
     title: 'Sprzęt i zapasy',
     suppliesH: 'Zapasy w domu',
     addDelivery: '+ Dodaj dostawę',
@@ -257,26 +220,6 @@ const en: PreviewText = {
     chartAlt: 'Example glucose chart of the last {h} h',
     now: 'now',
     plus30: '+30 min',
-    people: [
-      {
-        name: 'Zoe', sub: 'Dexcom G7 · AAPS', ago: '2 min ago', delta: '+3 mg/dL / 5 min', deltaShort: '+3 / 5 min', trend: 'rising slowly', gmi: '6.8%', cv: '34%',
-        loop: { app: 'AAPS', ago: '3 min ago', iob: '1.2 U', cob: '20 g', basal: '0.4 U/h · 30 min left' }, lastIns: '',
-        gear: [['Dexcom G7 sensor', 'Day 9 of 10', 'Ends tomorrow at 2:20 pm'], ['Infusion site', 'Day 2 of 3', 'Change on Saturday'], ['Pump battery', '40%', ''], ['Uploader phone', '18%', 'Charge before the night']],
-        marks: ['Breakfast · 35 g', 'Bolus 2.8 U (from AAPS)', 'PE class · 45 min', 'Lunch · 45 g'],
-      },
-      {
-        name: 'Mum', sub: 'Libre 3 · LibreLinkUp', ago: '4 min ago', delta: '0 mg/dL / 5 min', deltaShort: '0 / 5 min', trend: 'steady', gmi: '7.5%', cv: '28%',
-        loop: null, lastIns: '8 U rapid-acting at 12:30',
-        gear: [['Libre 3 sensor', 'Day 4 of 14', 'Until 11 Oct'], ['Uploader phone', '76%', '']],
-        marks: ['Breakfast', 'Note: 8 U', 'Lunch'],
-      },
-      {
-        name: 'Grandpa', sub: 'Libre 2 · LibreLinkUp', ago: '47 min ago', delta: 'no new readings', deltaShort: 'no data', trend: 'last known reading', gmi: '7.1%', cv: '26%',
-        loop: null, lastIns: '',
-        gear: [['Libre 2 sensor', 'Day 11 of 14', 'Until 4 Oct'], ['Uploader phone', '54%', '']],
-        marks: ['Breakfast', 'Walk'],
-      },
-    ],
     status: { ok: 'In range', high: 'High', low: 'Low', stale: 'No data for 47 min' },
     stale: 'No new data for 47 min. LibreLinkUp: accept the new terms in the app.',
     fix: 'Fix →',
@@ -444,6 +387,7 @@ const en: PreviewText = {
     qrHint: 'AAPS: Config builder → Synchronization → NSClient → Scan code',
   },
   gear: {
+    rows: [['Dexcom G7 sensor', 'Day 9 of 10', 'Ends tomorrow at 2:20 pm'], ['Infusion site', 'Day 2 of 3', 'Change on Saturday'], ['Pump battery', '40%', ''], ['Uploading phone', '18%', 'Charge before the night']],
     title: 'Devices & supplies',
     suppliesH: 'Supplies at home',
     addDelivery: '+ Add a delivery',
@@ -474,26 +418,6 @@ const de: PreviewText = {
     chartAlt: 'Beispiel-Glukoseverlauf der letzten {h} Std.',
     now: 'jetzt',
     plus30: '+30 Min.',
-    people: [
-      {
-        name: 'Zoe', sub: 'Dexcom G7 · AAPS', ago: 'vor 2 Min.', delta: '+3 mg/dL / 5 Min.', deltaShort: '+3 / 5 Min.', trend: 'steigt langsam', gmi: '6,8 %', cv: '34 %',
-        loop: { app: 'AAPS', ago: 'vor 3 Min.', iob: '1,2 IE', cob: '20 g', basal: '0,4 IE/h · noch 30 Min.' }, lastIns: '',
-        gear: [['Dexcom-G7-Sensor', 'Tag 9 von 10', 'Endet morgen um 14:20'], ['Katheter', 'Tag 2 von 3', 'Wechsel am Samstag'], ['Pumpenbatterie', '40 %', ''], ['Handy (Uploader)', '18 %', 'Vor der Nacht laden']],
-        marks: ['Frühstück · 35 g', 'Bolus 2,8 IE (aus AAPS)', 'Sportunterricht · 45 Min.', 'Mittagessen · 45 g'],
-      },
-      {
-        name: 'Mama', sub: 'Libre 3 · LibreLinkUp', ago: 'vor 4 Min.', delta: '0 mg/dL / 5 Min.', deltaShort: '0 / 5 Min.', trend: 'stabil', gmi: '7,5 %', cv: '28 %',
-        loop: null, lastIns: '8 IE schnelles Insulin um 12:30',
-        gear: [['Libre-3-Sensor', 'Tag 4 von 14', 'Bis 11. Okt.'], ['Handy (Uploader)', '76 %', '']],
-        marks: ['Frühstück', 'Notiz: 8 IE', 'Mittagessen'],
-      },
-      {
-        name: 'Opa', sub: 'Libre 2 · LibreLinkUp', ago: 'vor 47 Min.', delta: 'keine neuen Werte', deltaShort: 'keine Daten', trend: 'letzter bekannter Wert', gmi: '7,1 %', cv: '26 %',
-        loop: null, lastIns: '',
-        gear: [['Libre-2-Sensor', 'Tag 11 von 14', 'Bis 4. Okt.'], ['Handy (Uploader)', '54 %', '']],
-        marks: ['Frühstück', 'Spaziergang'],
-      },
-    ],
     status: { ok: 'Im Zielbereich', high: 'Hoch', low: 'Niedrig', stale: 'Seit 47 Min. keine Daten' },
     stale: 'Seit 47 Min. keine neuen Daten. LibreLinkUp: Bitte den neuen Bedingungen in der App zustimmen.',
     fix: 'Beheben →',
@@ -661,6 +585,7 @@ const de: PreviewText = {
     qrHint: 'AAPS: Konfiguration → Synchronisation → NSClient → Code scannen',
   },
   gear: {
+    rows: [['Sensor Dexcom G7', 'Tag 9 von 10', 'Endet morgen um 14:20'], ['Katheter', 'Tag 2 von 3', 'Wechsel am Samstag'], ['Pumpenbatterie', '40 %', ''], ['Sendendes Telefon', '18 %', 'Vor der Nacht aufladen']],
     title: 'Geräte & Vorrat',
     suppliesH: 'Vorrat zu Hause',
     addDelivery: '+ Lieferung hinzufügen',

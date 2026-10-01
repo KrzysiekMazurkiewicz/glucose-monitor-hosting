@@ -36,8 +36,8 @@ describe('after Stripe (success URL /payment/return)', () => {
     expect(screen.queryByTestId('confirm-timeout')).not.toBeInTheDocument();
 
     // polled GET /me/subscription until the webhook flipped it – the screen then goes to the dashboard
-    await waitFor(() => expect(router.state.location.pathname).toBe('/dashboard'));
-    expect(await screen.findByTestId('sub-badge')).toHaveTextContent(/active/i);
+    await waitFor(() => expect(router.state.location.pathname).toBe('/dashboard/billing'));
+    expect(await screen.findByTestId('billing-status')).toHaveTextContent(/paid until|renews/i);
     expect(screen.queryByTestId('suspended-banner')).not.toBeInTheDocument();
     expect((await api.getSubscription()).status).toBe('active');
   });
@@ -68,8 +68,8 @@ describe('after Stripe (success URL /payment/return)', () => {
 
     api.getDb().flags.confirmHold = false; // the webhook finally arrives
     await user.click(screen.getByTestId('confirm-refresh'));
-    await waitFor(() => expect(router.state.location.pathname).toBe('/dashboard'));
-    expect(await screen.findByTestId('sub-badge')).toHaveTextContent(/active/i);
+    await waitFor(() => expect(router.state.location.pathname).toBe('/dashboard/billing'));
+    expect(await screen.findByTestId('billing-status')).toHaveTextContent(/paid until|renews/i);
   });
 
   it('after the first (initial) payment it waits for the webhook + instance build and continues to /provision/:id', async () => {
@@ -138,7 +138,7 @@ describe('Stripe cancel_url (/payment/return?ctx=…&canceled=1)', () => {
     await new Promise((r) => setTimeout(r, 200));
     expect(reads.subscription).toBe(0);
     await user.click(within(box).getByTestId('canceled-back'));
-    await waitFor(() => expect(router.state.location.pathname).toBe('/dashboard'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/dashboard/billing'));
   });
 
   it('mock Stripe page "cancel" lands on it; success still polls (canceled is absent)', async () => {

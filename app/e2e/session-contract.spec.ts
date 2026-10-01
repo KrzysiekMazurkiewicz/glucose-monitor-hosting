@@ -4,7 +4,7 @@ import { fillWizardToPayment, mockDb, noHorizontalOverflow } from './helpers';
 
 test.describe('suspended account – countdown to data deletion (GET /me suspendedAt / dataDeletionAt)', () => {
   test('payment suspension: 69 days (60 + 14 − 5) in a polite labelled region, deadline as <time>, banner untouched', async ({ page }) => {
-    await page.goto('/dashboard?mock=suspended');
+    await page.goto('/dashboard/people?mock=suspended');
     const box = page.getByTestId('deletion-countdown');
     await expect(box).toBeVisible();
     await expect(box).toHaveAttribute('data-days', '69');
@@ -19,14 +19,14 @@ test.describe('suspended account – countdown to data deletion (GET /me suspend
   });
 
   test('suspended-soon: 3 days and an urgent state spelled out in words', async ({ page }) => {
-    await page.goto('/dashboard?mock=suspended-soon');
+    await page.goto('/dashboard/people?mock=suspended-soon');
     await expect(page.getByTestId('deletion-countdown')).toHaveAttribute('data-state', 'urgent');
     await expect(page.getByTestId('deletion-days')).toContainText('3 days');
     await expect(page.getByTestId('deletion-countdown-urgent')).toContainText('last week before deletion');
   });
 
   test('scheduled deletion: 1 day, deadline from subscription.dataRetainedUntil, plus the "deletion scheduled" banner', async ({ page }) => {
-    await page.goto('/dashboard?mock=scheduled-deletion');
+    await page.goto('/dashboard/people?mock=scheduled-deletion');
     await expect(page.getByTestId('deletion-countdown')).toHaveAttribute('data-days', '1');
     await expect(page.getByTestId('deletion-countdown-text')).toContainText('Deletion is scheduled for');
     await expect(page.getByTestId('deletion-scheduled')).toBeVisible();
@@ -34,16 +34,16 @@ test.describe('suspended account – countdown to data deletion (GET /me suspend
 
   test('Polish UI: Polish plural of days ("3 dni"), Polish headings', async ({ page }) => {
     await page.addInitScript(() => window.localStorage.setItem('gh-lang', 'pl'));
-    await page.goto('/dashboard?mock=suspended-soon');
+    await page.goto('/dashboard/people?mock=suspended-soon');
     await expect(page.getByRole('region', { name: 'Odliczanie do usunięcia danych' })).toBeVisible();
     await expect(page.getByTestId('deletion-days')).toContainText(/3\s+dni/);
   });
 
   for (const theme of ['light', 'dark'] as const) {
     for (const [name, path] of [
-      ['running', '/dashboard?mock=suspended'],
-      ['urgent', '/dashboard?mock=suspended-soon'],
-      ['admin', '/dashboard?mock=suspended-admin'],
+      ['running', '/dashboard/people?mock=suspended'],
+      ['urgent', '/dashboard/people?mock=suspended-soon'],
+      ['admin', '/dashboard/people?mock=suspended-admin'],
     ] as const) {
       test(`axe (WCAG 2.1 A/AA) + no overflow: countdown ${name}, ${theme} theme, 390 px`, async ({ page }) => {
         await page.addInitScript((th) => {
@@ -138,7 +138,7 @@ test.describe('session cookie + CSRF (mock mirrors the contract)', () => {
   });
 
   test('stale CSRF token: one automatic retry succeeds (the user does not notice)', async ({ page }) => {
-    await page.goto('/dashboard?mock=active,csrf-stale');
+    await page.goto('/dashboard/people?mock=active,csrf-stale');
     await expect(page.getByTestId('restart')).toBeEnabled();
     await page.getByTestId('restart').click();
     await page.getByRole('dialog').getByRole('button', { name: /restart/i }).click();
@@ -148,7 +148,7 @@ test.describe('session cookie + CSRF (mock mirrors the contract)', () => {
   });
 
   test('CSRF always rejected: no loop – a translated error reaches the user', async ({ page }) => {
-    await page.goto('/dashboard?mock=active,csrf-broken');
+    await page.goto('/dashboard/people?mock=active,csrf-broken');
     await page.getByTestId('restart').click();
     await page.getByRole('dialog').getByRole('button', { name: /restart/i }).click();
     await expect(page.getByTestId('problem-alert').first()).toHaveAttribute('data-problem-code', 'csrf_invalid');
@@ -157,7 +157,7 @@ test.describe('session cookie + CSRF (mock mirrors the contract)', () => {
   });
 
   test('session expired (401 invalid_token): redirect to the sign-in screen with an explanation', async ({ page }) => {
-    await page.goto('/dashboard?mock=active,session-expired');
+    await page.goto('/dashboard/people?mock=active,session-expired');
     await expect(page).toHaveURL(/\/login/);
     await expect(page.getByTestId('session-expired')).toContainText('signed out');
     await expect(page.getByTestId('session-expired')).toHaveAttribute('role', 'alert');

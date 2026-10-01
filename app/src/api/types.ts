@@ -76,6 +76,9 @@ export type ProblemCode =
   | 'not_manual_renewal'
   | 'renewal_not_allowed'
   | 'free_plan'
+  | 'already_paid_plan'
+  | 'upgrade_pending'
+  | 'upgrade_not_allowed'
   | 'cancel_not_allowed'
   | 'plan_not_found'
   | 'subscription_not_found'
@@ -461,6 +464,98 @@ export interface InvoiceDto {
   status: InvoiceStatus;
   method: PaymentMethodType | null;
   pdfUrl: string | null;
+}
+
+/* ------------------------------------------------- trial → paid, payments */
+
+/** POST /v1/me/upgrade – trial instance → paid plan (Idempotency-Key required; the plan switches when the payment webhook arrives) */
+export interface UpgradeRequest {
+  planId: string;
+  method?: PaymentMethodType;
+}
+
+export interface UpgradeResponseDto {
+  subscriptionId: string;
+  planId: string;
+  payment: PaymentInfoDto;
+}
+
+/** GET /v1/me/payments → items (newest first, provider payments only) */
+export interface PaymentDto {
+  id: string;
+  subscriptionId: string | null;
+  kind: string;
+  method: string | null;
+  amountMinor: number;
+  currency: string;
+  /** `pending` = being checked by support */
+  status: 'succeeded' | 'failed' | 'refunded' | 'pending';
+  periodStart: Iso | null;
+  periodEnd: Iso | null;
+  createdAt: Iso;
+}
+
+/* ------------------------------------------------------------- glucose */
+
+export type GlucoseDirection = 'DoubleUp' | 'SingleUp' | 'FortyFiveUp' | 'Flat' | 'FortyFiveDown' | 'SingleDown' | 'DoubleDown' | null;
+/** [epoch ms, mg/dL, direction] – oldest first */
+export type GlucoseReading = [number, number, GlucoseDirection];
+
+export interface GlucoseTreatmentDto {
+  at: number;
+  kind: 'meal' | 'insulin' | 'activity' | 'note';
+  carbs?: number;
+  insulin?: number;
+  minutes?: number;
+  text?: string;
+}
+
+export interface GlucoseLoopDto {
+  app: string;
+  at: number;
+  iob: number | null;
+  cob: number | null;
+  basalRate: number | null;
+  basalMinutesLeft: number | null;
+  /** mg/dL every 5 min from `at` (~30 min) */
+  forecast: number[];
+}
+
+export interface GlucoseDeviceDto {
+  uploaderBattery: number | null;
+  pumpBattery: number | null;
+  pumpReservoir: number | null;
+  sensorStartedAt: number | null;
+  siteChangedAt: number | null;
+  insulinChangedAt: number | null;
+}
+
+export interface GlucoseStatsDto {
+  from: number;
+  to: number;
+  readings: number;
+  expected: number;
+  /** % of readings <54, 54–69, 70–180, 181–250, >250 mg/dL */
+  bands: number[];
+  mean: number | null;
+  gmi: number | null;
+  cv: number | null;
+  nights: { total: number; calm: number };
+}
+
+/** one Nightscout instance in GET /v1/me/glucose (values always mg/dL; `units` = how the instance shows them) */
+export interface GlucoseItemDto {
+  subscriptionId: string;
+  instanceId: string;
+  subdomain: string;
+  units: 'mg/dl' | 'mmol';
+  unreachable: boolean;
+  fetchedAt: Iso | null;
+  readings: GlucoseReading[];
+  treatments: GlucoseTreatmentDto[];
+  loop: GlucoseLoopDto | null;
+  device: GlucoseDeviceDto | null;
+  stats14: GlucoseStatsDto | null;
 }
 
 export interface ChangePlanRequest {
