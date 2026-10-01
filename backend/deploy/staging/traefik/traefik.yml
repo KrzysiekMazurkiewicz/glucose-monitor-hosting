@@ -1,0 +1,21 @@
+# Traefik – konfiguracja STATYCZNA dla trybu testowego GlucoHost (TEST-MODE-QNAP.md).
+# PRZYKŁAD, niezweryfikowany z prawdziwym Traefikiem. Kluczowe: TYLKO file provider (brak providers.docker => Traefik nie ma dostępu do Dockera
+# i nie widzi zmiennych środowiskowych kontenerów klientów), brak dashboardu, brak opublikowanych portów (wchodzi wyłącznie NPM przez sieć Dockera).
+# TLS kończy Nginx Proxy Manager (certyfikat wildcard *.glucohost.xyz-365.com), więc tu jest tylko entrypoint HTTP `web`.
+entryPoints:
+  web:
+    address: ":80"
+    forwardedHeaders:
+      trustedIPs: ["172.29.32.4/32"]   # PRZYKŁAD: adres kontenera NPM w sieci front (docker network inspect glucohost-staging-front); inni nie podszyją się pod X-Forwarded-*
+providers:
+  file:
+    directory: /etc/traefik/dynamic    # orchestrator zapisuje tu ns-<sub>.yml (TRAEFIK_DYNAMIC_DIR); ręcznie tylko 00-only-npm.yml
+    watch: true
+api:
+  dashboard: false
+  insecure: false
+ping:
+  entryPoint: web
+accessLog: {}                          # bez nagłówków i query w logu (domyślnie Traefik nie loguje nagłówków)
+log:
+  level: INFO

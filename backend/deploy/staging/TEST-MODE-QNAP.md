@@ -1,0 +1,152 @@
+# GlucoHost – TRYB TESTOWY na QNAP (prawdziwe Nightscouty tylko dla planu darmowego)
+
+**Status: kod i pakiet przygotowane lokalnie (gałąź `feat/test-mode-free-plan`), NIE wdrożone, NIE uruchomione na QNAP-ie, NIE sprawdzone z prawdziwym Dockerem, Mongo, Traefikiem ani Resend.**
+Nic z tego dokumentu nie wolno wykonać na QNAP-ie bez zgody Krzysztofa. **Nightscouty Zosi są nietykalne** – patrz rozdział 5.
+
+## 1. Co to jest
+- Plan darmowy (`trial-14d`, cena 0) zakłada **prawdziwą** instancję Nightscout (kontener + baza w Mongo + adres `https://<sub>.glucohost.xyz-365.com`), bez żadnej płatności.
+- Plany płatne są **wyłączone**: `GET /v1/plans` pokazuje tylko darmowe, `GET /v1/payment-methods` i `capabilities.methods` są puste, checkout płatnego planu → `404 plan_not_found`.
+- Liczba instancji jest ograniczona (`MAX_INSTANCES`, domyślnie **3**). Czwarty checkout → `409 capacity_full`.
+- Maile (magic link, „instancja gotowa”) wysyła Resend z `noreply@xyz-365.com`. Bez klucza maile tylko trafiają do logu.
+- Routing przez **Traefik file provider**: orchestrator zapisuje pliki konfiguracji, Traefik **nie ma dostępu do Dockera** i nie widzi zmiennych środowiskowych kontenerów klientów (`API_SECRET`, `MONGODB_URI`).
+
+```
+Internet ─► Cloudflare ─► NPM :443 (cert *.glucohost.xyz-365.com) ─► traefik :80 ─► ns-<sub>:1337   (Nightscout klienta)
+                          │                                          (file provider, sieć glucohost-ns)
+                          └─► web (nginx) ─► api ─► postgres/redis     (panel i API: glucohost.xyz-365.com)
+orchestrator ─► docker-guard ─► /var/run/docker.sock   (tylko kontenery saas=true, nazwy ns-<sub>, sieć glucohost-ns)
+orchestrator ─► mongo (admin) ;  Nightscout ─► mongo (własna baza, użytkownik readWrite tylko na nią)
+```
+
+## 2. Uczciwy przegląd: co działa, a co jest atrapą (ścieżka: brak płatności → provisioning → instancja → adres)
+
+| Element | Stan | Uwagi |
+|---|---|---|
+| Checkout planu za 0, maszyna stanów, kolejka zadania `instance.provision`, saga (capacity → mongo → container → probe → route → finalize), rollback, purge | **kod + testy na fake'ach** (≈590 testów) | Sprawdzone z `FakeContainerRuntime`/`FakeMongoAdmin`, nie z prawdziwym Dockerem |
+| `DockerContainerRuntime` (dockerode) | **nigdy nie uruchomiony** | Create/start/stop/remove/inspect to prawdziwy kod; przetestowany tylko na atrapie dockerode (kolizje nazw, zgodność ciała `create` z polityką guarda). Nie pobiera obrazów (robi to operator) |
+| `MongoAdminImpl` | **nigdy nie uruchomiony** z mongod | Wymaga admina Mongo (konto `MONGO_INITDB_ROOT_*` ma rolę `root`, wystarcza); `ensureTenant` tworzy użytkownika `readWrite` tylko na własnej bazie |
+| Sonda `GET http://ns-<sub>:1337/api/v1/status` | **nigdy nie uruchomiona** | Wymaga, by orchestrator był w tej samej sieci Dockera co instancje. Sukces = HTTP 200 (treść odpowiedzi nie jest sprawdzana), 10 prób z narastającą przerwą (~30 s łącznie – **zimny start Nightscout z obrazu może trwać dłużej** → ewentualny fałszywy rollback; przy problemach zwiększ `PROBE_ATTEMPTS` w `src/orchestrator/provisioning.ts`) |
+| `docker-guard` | **polityka przetestowana** (34 testy jednostkowe), **na prawdziwym sockecie nigdy** | Deny by default; patrz rozdział 5 |
+| Wybór subdomeny | **działa** (walidacja + unikalność w bazie + lista zarezerwowanych) | Brak sprawdzenia DNS ani istniejących kontenerów/hostów spoza GlucoHost → dlatego `RESERVED_SUBDOMAINS_EXTRA` (rozdział 5) |
+| Traefik file provider (`FileRouteWriter`) | **kod + testy na katalogu tymczasowym** | Nie sprawdzony z prawdziwym Traefikiem (przeładowanie przy zmianie pliku, składnia `ipAllowList`) |
+| `ResendMailer` | **kod + testy z podstawionym `fetch`** | Nigdy nie wysłał prawdziwego maila; domena `xyz-365.com` musi być zweryfikowana w Resend (SPF/DKIM) |
+| Szablony maili | **PL/EN, treść robocza** | Do przeglądu przez Krzysztofa; bez linku „wypisz się” (maile są transakcyjne) |
+| Backup nocny (`mongodump` → S3/lokalnie) | **nie dotyczy trybu testowego, niesprawdzony** | Bez `S3_BUCKET` zapisuje do `./.backups` w kontenerze (brak wolumenu = niezapisywalne dla usera `node`; błąd tylko w logu). Instancje testowe **nie mają kopii zapasowej** |
+| Stripe | **nieużywany** w trybie testowym | `StripePaymentProvider` jest tworzony z kluczem-atrapą i nie jest wołany dla planu 0 |
+| Obraz API w trybie rzeczywistym | **niesprawdzony** | Tryb `DEV_FAKES=false` wymaga Redisa (BullMQ) – tryb fake go nie używał |
+
+## 3. Nowe zmienne środowiskowe (do przekazania QNAP-owi)
+
+Wzór pliku: `.env.testmode.example` (ładowany po `.env.staging`). Wszystkie mają bezpieczne wartości domyślne (tryb testowy **wyłączony**).
+
+| Zmienna | Wartość testowa | Znaczenie |
+|---|---|---|
+| `FREE_PLAN_ONLY_TEST_MODE` | `true` | Tylko plan darmowy; płatne = 404; limit domyślnie 3 |
+| `MAX_INSTANCES` | `3` | Twardy limit instancji węzła (suma `provisioning`+`running`+`stopped`); efektywnie `min(budżet pamięci, MAX_INSTANCES)` |
+| `INSTANCE_RUNTIME` | `docker` | `docker` = prawdziwe kontenery i Mongo; `fake` = w pamięci procesu (orchestrator bez Dockera; nic nie powstaje) |
+| `RESERVED_SUBDOMAINS_EXTRA` | lista po przecinku | Dodatkowe zarezerwowane subdomeny (np. hosty Zosi) – klient dostanie `422 subdomain_invalid` |
+| `INSTANCE_CPUS` | `0.5` | Limit CPU kontenera instancji (rdzenie); puste = bez limitu |
+| `INSTANCE_MEM_LIMIT_MB` | `192` | (istniejąca) limit pamięci kontenera; guard odrzuca > 512 MB |
+| `NODE_MEMORY_MB`, `NODE_RESERVE_MB` | `1024`, `0` | (istniejące) budżet pamięci dla instancji = różnica; przy 3 × 192 MB wystarczy 1024/0 |
+| `TRAEFIK_MODE` | `file` | `labels` (domyślnie, etykiety `traefik.*`) albo `file` (pliki dynamicznej konfiguracji) |
+| `TRAEFIK_DYNAMIC_DIR` | `/etc/traefik/dynamic` | Katalog zapisu plików `ns-<sub>.yml` (orchestrator: zapis; Traefik: odczyt, `watch: true`) |
+| `TRAEFIK_ENTRYPOINT` | `web` | Entrypoint routera (`web`, gdy TLS kończy NPM) |
+| `TRAEFIK_TLS` | `false` | `false` = router bez sekcji `tls` (TLS kończy NPM) |
+| `TRAEFIK_ROUTER_MIDDLEWARES` | `only-npm@file` | Middleware dopisywane do routerów (definicja: `traefik/dynamic/00-only-npm.yml`) |
+| `RESEND_API_KEY` | **sekret, tylko na QNAP-ie** | Klucz API Resend. Brak = maile tylko w logu. Nigdy w repo/logach (jest redagowany) |
+| `MAIL_FROM` | `noreply@xyz-365.com` | Nadawca (`adres` albo `Nazwa <adres>`); domena zweryfikowana w Resend |
+| `BASE_DOMAIN` | `glucohost.xyz-365.com` | (istniejąca) instancje: `<sub>.glucohost.xyz-365.com` |
+| `DOCKER_NETWORK` | `glucohost-ns` | (istniejąca) sieć instancji; **musi** równać się `DOCKER_NETWORK` guarda |
+| `DOCKER_HOST_URL` | `http://docker-guard:2375` | (istniejąca) orchestrator rozmawia **wyłącznie** z guardem |
+| `NS_IMAGE` | `nightscout/cgm-remote-monitor:<tag>` | (istniejąca) **przypięty tag**, obraz pobrany ręcznie |
+| `NS_IMAGE_ALLOWLIST` (guard) | `nightscout/cgm-remote-monitor` | (istniejąca) prefiks obrazów, które guard pozwoli utworzyć |
+| `MONGO_ADMIN_URI`, `MONGO_INTERNAL_HOST` | w compose | (istniejące) admin Mongo dla orchestratora; host Mongo widoczny z instancji |
+| `REDIS_URL` | w compose | (istniejąca) Redis z hasłem |
+| `HOST_ID` | `qnap-test-1` | (istniejąca) identyfikator węzła |
+
+## 4. Kroki dla QNAP-a (kolejność; **żaden nie jest jeszcze wykonany**)
+
+### 4.1 Cloudflare: DNS i certyfikat (tu pułapka)
+1. Rekord DNS: `*.glucohost` (wildcard) → ten sam adres co `glucohost` (zwykle CNAME/A do QNAP-a lub tunel), **proxied** (pomarańczowa chmurka).
+2. **Uwaga na certyfikat brzegowy Cloudflare:** Universal SSL pokrywa tylko apex i *pierwszy* poziom subdomen (`glucohost.xyz-365.com`), **nie** `*.glucohost.xyz-365.com` (drugi poziom). Dla wildcardu potrzebny jest **Advanced Certificate Manager** (płatny dodatek, cert `*.glucohost.xyz-365.com`) albo własny certyfikat wgrany do Cloudflare. Bez tego przeglądarka dostanie błąd TLS na `<sub>.glucohost.xyz-365.com` (Cloudflare nie wystawi certu). Decyzja do podjęcia przez Krzysztofa: kupić ACM / zrezygnować z proxy (DNS only) / użyć płaskich nazw `<sub>-glucohost.xyz-365.com` (pierwszy poziom, pokryte Universal SSL – wymagałoby zmiany `BASE_DOMAIN` i wzorca nazw).
+3. **Nie włączaj Cloudflare Access na wildcardzie instancji**: klienci Nightscout (xDrip, Loop, AAPS, zegarki) łączą się bez przeglądarki i Access by ich zablokował. Ochrona instancji = `API_SECRET` + ograniczenie źródła do Cloudflare (4.3).
+4. Tryb SSL zone: **Full (strict)**.
+
+### 4.2 NPM: wildcard i certyfikat origin
+1. Certyfikat Let's Encrypt **wildcard** `*.glucohost.xyz-365.com` w NPM przez **DNS-01 z Cloudflare** (token API z uprawnieniem Zone:DNS:Edit tylko dla tej strefy; token wpisujesz w NPM, nie w repo).
+2. Nowy Proxy Host: `*.glucohost.xyz-365.com` → `http://glucohost-staging-traefik-1:80` (nazwa kontenera sprawdź: `docker ps`), certyfikat z pkt 1, HTTP/2 wg ustawień istniejącego wpisu, WebSockets **włączone** (Nightscout używa socket.io). Wzoruj się na `npm-glucohost.conf` (zakresy Cloudflare w `set_real_ip_from`, `real_ip_header CF-Connecting-IP`, `X-Forwarded-For $remote_addr`).
+3. Wpis ręczny w `conf.d` (jak istniejący) jest nadpisywany przy zapisie hosta w panelu NPM – zachowaj kopię.
+
+### 4.3 Dostęp tylko z Cloudflare
+- W NPM dla hosta wildcard: `allow` wyłącznie zakresów Cloudflare (https://www.cloudflare.com/ips/, IPv4 + IPv6) + `deny all`, **albo** Authenticated Origin Pulls (mTLS). Zakresy trzeba okresowo aktualizować.
+- Traefik słucha tylko w sieci Dockera i przyjmuje ruch wyłącznie od NPM (`only-npm`, adres NPM w `00-only-npm.yml` i `forwardedHeaders.trustedIPs`: **wpisz prawdziwy** – `docker network inspect glucohost-staging-front`).
+- Żaden kontener testowy nie publikuje portu na hoście (guard odrzuca `PortBindings`).
+
+### 4.4 Sieci Dockera
+| Sieć | Kto | Uwagi |
+|---|---|---|
+| `glucohost-staging-front` (istniejąca) | NPM, web, **traefik** | Traefik musi być osiągalny z NPM |
+| `glucohost-staging-back` (istniejąca, `internal`) | postgres, redis, mongo, api, orchestrator, docker-guard | Bez wyjścia na internet |
+| `glucohost-ns` (**nowa**, NIE `internal`) | instancje `ns-<sub>`, mongo, traefik, orchestrator | Instancje muszą łączyć się z Dexcom/LibreLink; orchestrator z API Resend. **Zosia nie może być w tej sieci** |
+- Sprawdź przed startem: `docker network ls` – nazwy `glucohost-ns` i `glucohost-staging-*` muszą być wolne; podsieć nie może kolidować z istniejącymi (`docker network inspect`). `TRUST_PROXY` w `.env.staging` = podsieć `glucohost-staging-back`.
+- Orchestrator **musi** być w `glucohost-ns`, inaczej sonda `ns-<sub>:1337` nie zadziała.
+
+### 4.5 docker-guard
+- Nakładka `docker-compose.test-mode.yml` uruchamia guarda (profil `real-deps`) jako **jedyny** komponent z `/var/run/docker.sock` (ścieżka gniazda na QNAP/Container Station może być inna – sprawdź). Orchestrator: `DOCKER_HOST_URL=http://docker-guard:2375`.
+- Zawsze `NS_IMAGE` z przypiętym tagiem i `docker pull` wykonany ręcznie (guard nie przepuszcza `images`).
+- Guard działa jako root w kontenerze (dostęp do socketu): to znacząca powierzchnia ataku, ale polityka jest wąska (rozdział 5). Rozważ osobnego demona Dockera (rootless / osobny host) – zalecane przez dokumentację stagingu.
+
+### 4.6 Limity zasobów
+- Kontener instancji: pamięć `INSTANCE_MEM_LIMIT_MB` (bez swapu), CPU `INSTANCE_CPUS`, `PidsLimit 256`, `CapDrop ALL`, `no-new-privileges`, rotacja logów 10 MB × 3. Razem przy `MAX_INSTANCES=3`: 3 × 192 MB ≈ 576 MB + Mongo (`0.25 GB` cache, limit 768 MB) + orchestrator 384 MB + traefik 128 MB.
+- Przed startem sprawdź wolną pamięć QNAP-a (`free -m`) i że wyłączone `restart: unless-stopped` nie przywróci instancji po restarcie w nieoczekiwanej chwili.
+
+### 4.7 Start (po zgodzie Krzysztofa i po 4.1–4.6)
+```bash
+cd backend/deploy/staging
+cp .env.testmode.example .env.testmode && chmod 600 .env.testmode      # uzupełnij NS_IMAGE (tag), RESERVED_SUBDOMAINS_EXTRA, adresy; RESEND_API_KEY wpisz ręcznie
+docker network ls ; docker ps --format '{{.Names}}'                    # tylko odczyt: upewnij się, że nazwy się nie biją z kontenerami Zosi
+docker pull nightscout/cgm-remote-monitor:<TAG>
+mkdir -p traefik/dynamic && sudo chown 1000 traefik/dynamic           # orchestrator (user node) zapisuje tu pliki routingu
+docker compose -f docker-compose.yml -f docker-compose.test-mode.yml --env-file .env.staging --profile real-deps config   # walidacja
+docker compose -f docker-compose.yml -f docker-compose.test-mode.yml --env-file .env.staging --profile real-deps up -d --build
+```
+Test dymny (jedno konto testowe, plan `trial-14d`): rejestracja → checkout z subdomeną testową → w ciągu ~1–2 min `GET /v1/me` pokazuje `active`, plik `traefik/dynamic/ns-<sub>.yml` istnieje, `https://<sub>.glucohost.xyz-365.com/api/v1/status` → 200, mail „instancja gotowa” w skrzynce.
+
+### 4.8 Wycofanie (rollback)
+1. Zatrzymaj tworzenie instancji: `FREE_PLAN_ONLY_TEST_MODE=true` + `MAX_INSTANCES=0` i restart `api`/`orchestrator` (nowe checkouty → `409 capacity_full`), albo `docker compose … stop orchestrator`.
+2. Usunięcie instancji testowych: **wyłącznie** kontenery z etykietą `saas=true`: `docker ps -a --filter label=saas=true` → po sprawdzeniu listy `docker rm -f <ns-...>`. Baza: `ns_<sub>` i użytkownik `u_<sub>` w Mongo stagingu (mongosh jako admin). Pliki: `rm traefik/dynamic/ns-*.yml`.
+3. `docker compose -f docker-compose.yml -f docker-compose.test-mode.yml --env-file .env.staging --profile real-deps down` (wolumeny zostają); sieć `glucohost-ns` usuń, gdy pusta: `docker network rm glucohost-ns`.
+4. Wpis wildcard w NPM i rekord `*.glucohost` w Cloudflare – usuń lub wyłącz. Wróć do trybu fake: `DEV_FAKES=true`, `ALLOW_FAKES_IN_PRODUCTION=true`, bez `.env.testmode`.
+5. Jeśli orchestrator zdążył zrobić cokolwiek przy awarii: scheduler sam uzgadnia pliki routingu (usuwa tylko pliki ze znacznikiem `# managed-by: glucohost-orchestrator`), a nieudany provisioning wykonuje rollback kontenera i bazy.
+
+## 5. Ochrona kontenerów i Nightscoutów Zosi
+
+**Które kontenery może ruszać orchestrator:** wyłącznie te, które **sam utworzył**: etykieta `saas=true`, nazwa `ns-<subdomena>` (regex w guardzie), sieć `glucohost-ns`, obraz z `NS_IMAGE_ALLOWLIST`. Wszystko inne guard zwraca jako `403`.
+
+Warstwy ochrony (każda niezależna):
+1. **docker-guard** (deny by default): `GET /containers/json` ma wymuszony filtr `label=saas=true` (kontenery Zosi nie są na liście); `inspect/start/stop/restart/DELETE` tylko dla `saas=true`; `create` tylko z nazwą `ns-…`, etykietą, obrazem z allowlisty, siecią `glucohost-ns`, limitem pamięci ≤ 512 MB i bez privileged/bind-mountów/portów/cap_add. Exec, attach, logs, images, volumes, networks, build – 403.
+2. **`DockerContainerRuntime`** (nowa, druga linia): odmawia `ensure/start/stop/restart` na kontenerze o tej samej nazwie **bez** `saas=true` (albo z `saas=true` innej instancji), a `remove` takiego kontenera to no-op. Dzięki temu kolizja nazwy `ns-<sub>` z cudzym kontenerem nie kończy się „adopcją” ani usunięciem.
+3. **`RESERVED_SUBDOMAINS_EXTRA`**: klient nie może zająć subdomeny o nazwie hosta/kontenera Zosi. **Potrzebna lista nazw kontenerów i hostów Zosi od Krzysztofa** (np. `zosia`, `zosia-cgm`, nazwy z `docker ps`).
+4. **Osobne sieci i wolumeny**: `glucohost-ns` i `glucohost-staging-*`; kontenery Zosi nie mogą być w tych sieciach, instancje GlucoHost nie widzą sieci Zosi. Mongo testowy jest **osobny** od Mongo Zosi (inny kontener, wolumen, brak opublikowanych portów).
+5. **Brak etykiet `traefik.*`** na kontenerach klientów i brak providera Docker w Traefiku: Traefik nie czyta Dockera, więc nie dotyka Nightscoutów Zosi ani ich routingu. Ważne: **nie dodawaj** instancji Traefika z providerem Docker, który widzi kontenery Zosi.
+
+Pozostałe ryzyka (nie zamknięte kodem):
+- Guard to nadal proxy do **socketu Dockera całego hosta** i bywa uruchamiany jako root; błąd w guardzie = dostęp do Dockera hosta (w tym kontenerów Zosi). Nigdy nie wypróbowany na prawdziwym sockecie. Mitygacja docelowa: osobny demon Dockera / osobny host.
+- Przed pierwszym uruchomieniem: `docker ps -a --format '{{.Names}} {{.Labels}}'` – upewnić się, że **żaden** kontener Zosi nie ma etykiety `saas=true` i żaden nie nazywa się `ns-*`.
+- Cloudflare / NPM: wildcard `*.glucohost.xyz-365.com` nie może przejąć hostów Zosi – jeśli Zosia ma subdomeny pod `glucohost.xyz-365.com`, dodaj je do `RESERVED_SUBDOMAINS_EXTRA` i do osobnych (dokładniejszych) hostów NPM (dokładna nazwa wygrywa z wildcardem).
+
+## 6. Czego nie da się sprawdzić bez prawdziwego Dockera (i co sprawdzić przy pierwszym uruchomieniu)
+1. Że `docker-guard` poprawnie łączy się z socketem na QNAP-ie i przepuszcza dokładnie to, co wysyła dockerode (nagłówki, wersje API, `HEAD`, strumienie) – testy obejmują tylko politykę.
+2. Że nazwa kontenera `ns-<sub>` jest rozwiązywalna w sieci `glucohost-ns` z orchestratora i Traefika (DNS Dockera) oraz że sonda dostaje 200.
+3. Że Nightscout startuje z wygenerowanymi zmiennymi (`MONGODB_URI`, `API_SECRET`, `INSECURE_USE_HTTP`, `PORT`) w 192 MB (heap 126 MB) – kluczowy test pamięci; OOM = restart w pętli.
+4. Że `MongoAdminImpl` ma uprawnienia do `createUser`/`dropDatabase` na koncie `MONGO_INITDB_ROOT_*` i że użytkownik instancji nie widzi innych baz.
+5. Że Traefik przeładowuje pliki z `watch: true` na wolumenie bind (inotify bywa zawodne na niektórych systemach plików QNAP) – inaczej restart Traefika po utworzeniu instancji.
+6. Że `ipAllowList` w `00-only-npm.yml` pasuje do adresu NPM (inaczej każda instancja zwraca 403), oraz składnia zgodna z `traefik:v3.1`.
+7. Że Resend: domena `xyz-365.com` zweryfikowana (SPF/DKIM), klucz z uprawnieniem „Sending access”, limity darmowego planu, dostarczalność (SPF/DKIM/DMARC).
+8. Że API w trybie `DEV_FAKES=false` działa z Redisem i BullMQ (wcześniej tylko `InProcessQueue`).
+9. Że wildcard w Cloudflare ma certyfikat brzegowy (pkt 4.1).
+10. Backup: brak – instancje testowe są efemeryczne.
+
+## 7. Czego potrzeba
+**Od Krzysztofa:** zgoda na push/PR i na uruchomienie na QNAP-ie; `RESEND_API_KEY` (bezpieczne pole w prywatnym czacie, nigdy w repo/czacie ogólnym) i weryfikacja domeny `xyz-365.com` w Resend; decyzja o certyfikacie wildcard w Cloudflare (4.1); lista nazw kontenerów i hostów Zosi; potwierdzenie limitu (domyślnie 3) i treści maili.
+**Od QNAP-a:** adres/IP i podsieć NPM w `glucohost-staging-front`; podsieć `glucohost-staging-back`; ścieżka socketu Dockera; wolna pamięć/CPU; potwierdzenie, że nazwy `glucohost-ns`, `ns-*` są wolne; czy da się osobny demon Dockera.

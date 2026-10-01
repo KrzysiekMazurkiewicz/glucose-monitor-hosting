@@ -1,0 +1,3 @@
+# pliki generowane przez orchestratora (TRAEFIK_MODE=file) – nie do repozytorium
+dynamic/ns-*.yml
+dynamic/*.tmp

@@ -1,0 +1,8 @@
+# Middleware dla routerów instancji (TRAEFIK_ROUTER_MIDDLEWARES=only-npm@file): Traefik odpowiada wyłącznie na żądania od Nginx Proxy Manager.
+# "Dostęp tylko z Cloudflare" egzekwuje NPM (allow zakresów Cloudflare + deny all, jak w npm-glucohost.conf) – Traefik stoi za NPM, więc jego źródłowy adres to adres NPM.
+# PRZYKŁAD adresu: wpisz swój (docker network inspect glucohost-staging-front).
+http:
+  middlewares:
+    only-npm:
+      ipAllowList:
+        sourceRange: ["172.29.32.4/32"]

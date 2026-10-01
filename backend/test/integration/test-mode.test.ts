@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadConfig } from '../../src/config.js';
 import { generateKeyB64 } from '../../src/crypto/secretbox.js';
@@ -104,5 +105,33 @@ describe('tryb testowy w API: tylko plan darmowy, limit instancji', () => {
     const r = await h.api('POST', '/v1/checkout', { token: u.token, headers: { 'idempotency-key': 'k-resv-0000001' }, body: free('zosia-cgm') });
     expect(r.status).toBe(422);
     expect(r.json.code).toBe('subdomain_invalid');
+  });
+});
+
+describe('dokumentacja trybu testowego: każda nowa zmienna jest w TEST-MODE-QNAP.md, .env.example i wzorze .env.testmode.example', () => {
+  const read = (p: string) => readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');
+  const VARS = ['FREE_PLAN_ONLY_TEST_MODE', 'MAX_INSTANCES', 'INSTANCE_RUNTIME', 'RESERVED_SUBDOMAINS_EXTRA', 'INSTANCE_CPUS', 'TRAEFIK_MODE', 'TRAEFIK_DYNAMIC_DIR',
+    'TRAEFIK_ENTRYPOINT', 'TRAEFIK_TLS', 'TRAEFIK_ROUTER_MIDDLEWARES', 'RESEND_API_KEY', 'MAIL_FROM'];
+  it('lista zmiennych', () => {
+    const doc = read('deploy/staging/TEST-MODE-QNAP.md'), env = read('.env.example'), tm = read('deploy/staging/.env.testmode.example');
+    for (const v of VARS) { expect(doc, v).toContain(`\`${v}\``); expect(env, v).toContain(`${v}=`); }
+    for (const v of VARS.filter((x) => x !== 'RESEND_API_KEY')) expect(tm, v).toContain(`${v}=`);
+    expect(tm).toMatch(/^# RESEND_API_KEY=/m); // klucz nigdy w pliku wzorcowym
+    expect(tm).not.toMatch(/^RESEND_API_KEY=.+/m);
+    expect(env).toMatch(/^RESEND_API_KEY=$/m);
+  });
+  it('wzór trybu testowego jest poprawny dla loadConfig i włącza bezpieczne wartości', () => {
+    const vars = Object.fromEntries(read('deploy/staging/.env.testmode.example').split('\n').filter((l) => /^[A-Z_]+=/.test(l)).map((l) => [l.split('=')[0]!, l.slice(l.indexOf('=') + 1).split('#')[0]!.trim()]));
+    const c = loadConfig({ ...baseEnv, ...vars, CORS_ORIGIN: 'https://glucohost.xyz-365.com' });
+    expect(c).toMatchObject({ freePlanOnlyTestMode: true, instanceRuntime: 'docker', baseDomain: 'glucohost.xyz-365.com', dockerNetwork: 'glucohost-ns', resendApiKey: '', mailFrom: 'noreply@xyz-365.com' });
+    expect(c.capacity.maxInstances).toBe(3);
+    expect(c.traefik).toMatchObject({ mode: 'file', tls: false, entryPoint: 'web', middlewares: ['only-npm@file'] });
+    expect(computeMaxInstances(c.capacity)).toBe(3);
+  });
+  it('pakiet nie zawiera sekretów ani etykiet traefik.* w Traefiku opartym o Dockera', () => {
+    const tr = read('deploy/staging/traefik/traefik.yml');
+    expect(tr).not.toMatch(/providers:\s*\n\s*docker/);
+    expect(tr).toMatch(/file:\s*\n\s*directory:/);
+    expect(read('deploy/staging/docker-compose.test-mode.yml')).not.toMatch(/re_[A-Za-z0-9]{16,}|RESEND_API_KEY:\s*\S/);
   });
 });
