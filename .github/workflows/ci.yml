@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "20"
+
+jobs:
+  app:
+    name: app (typecheck, lint, vitest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - name: Typecheck
+        run: npx tsc -b --noEmit
+      - name: Lint
+        run: npm run lint
+      - name: Unit tests
+        run: npx vitest run
+
+  backend:
+    name: backend (typecheck, build, vitest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build
+        run: npm run build
+      # backend nie ma skryptu lint – krok pominięty
+      - name: Tests (unit + integration, embedded-postgres)
+        run: npm test
+
+  contract:
+    name: contract (qa/contract/run.sh)
+    needs: [app, backend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            smoke/package-lock.json
+            qa/contract/package-lock.json
+      - name: Install backend deps (pg, embedded-postgres, src for launcher)
+        run: npm ci
+        working-directory: backend
+      - name: Install smoke deps (tsx for launcher)
+        run: npm ci
+        working-directory: smoke
+      - name: Install contract deps
+        run: npm ci
+        working-directory: qa/contract
+      - name: Contract tests (ports 3000/3001/54777)
+        run: qa/contract/run.sh
+      - name: Upload contract report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: contract-report
+          path: |
+            qa/contract/REPORT.md
+            qa/contract/launcher.final.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Smoke przeglądarkowy (smoke/front-smoke*.mjs, Playwright) celowo NIE jest częścią CI.
