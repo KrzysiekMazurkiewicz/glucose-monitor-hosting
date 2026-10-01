@@ -1,0 +1,102 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { loadConfig } from '../../src/config.js';
+import { generateKeyB64 } from '../../src/crypto/secretbox.js';
+import { computeMaxInstances } from '../../src/domain/capacity.js';
+import { validateSubdomain } from '../../src/domain/subdomain.js';
+import { createHarness, type Harness } from '../helpers/harness.js';
+
+const baseEnv = { DATABASE_URL: 'postgres://x', JWT_SECRET: 'x'.repeat(48), ENCRYPTION_KEY: generateKeyB64() };
+let h: Harness | undefined;
+afterEach(async () => { await h?.close(); h = undefined; });
+
+describe('konfiguracja trybu testowego (FREE_PLAN_ONLY_TEST_MODE, MAX_INSTANCES, INSTANCE_RUNTIME)', () => {
+  it('domyślnie tryb testowy wyłączony, runtime docker, brak twardego limitu', () => {
+    const c = loadConfig(baseEnv);
+    expect(c.freePlanOnlyTestMode).toBe(false);
+    expect(c.instanceRuntime).toBe('docker');
+    expect(c.capacity.maxInstances).toBeUndefined();
+    expect(c.traefik.mode).toBe('labels');
+  });
+  it('tryb testowy: limit domyślnie 3, MAX_INSTANCES go nadpisuje, pusty MAX_INSTANCES = domyślny', () => {
+    expect(loadConfig({ ...baseEnv, FREE_PLAN_ONLY_TEST_MODE: 'true' }).capacity.maxInstances).toBe(3);
+    expect(loadConfig({ ...baseEnv, FREE_PLAN_ONLY_TEST_MODE: 'true', MAX_INSTANCES: '5' }).capacity.maxInstances).toBe(5);
+    expect(loadConfig({ ...baseEnv, FREE_PLAN_ONLY_TEST_MODE: 'true', MAX_INSTANCES: '' }).capacity.maxInstances).toBe(3);
+    expect(loadConfig({ ...baseEnv, MAX_INSTANCES: '2' }).capacity.maxInstances).toBe(2);
+  });
+  it('błędne wartości zatrzymują start', () => {
+    expect(() => loadConfig({ ...baseEnv, MAX_INSTANCES: 'abc' })).toThrow();
+    expect(() => loadConfig({ ...baseEnv, MAX_INSTANCES: '-1' })).toThrow();
+    expect(() => loadConfig({ ...baseEnv, INSTANCE_RUNTIME: 'k8s' })).toThrow();
+    expect(() => loadConfig({ ...baseEnv, TRAEFIK_MODE: 'nginx' })).toThrow();
+  });
+  it('computeMaxInstances = min(budżet pamięci, maxInstances); 0 blokuje wszystko', () => {
+    const c = { nodeMemoryMb: 24576, nodeReserveMb: 12800, instanceMemLimitMb: 192 };
+    expect(computeMaxInstances(c)).toBe(61);
+    expect(computeMaxInstances({ ...c, maxInstances: 3 })).toBe(3);
+    expect(computeMaxInstances({ ...c, maxInstances: 500 })).toBe(61); // limit nie podnosi budżetu pamięci
+    expect(computeMaxInstances({ ...c, maxInstances: 0 })).toBe(0);
+    expect(computeMaxInstances({ ...c, nodeReserveMb: 30000, maxInstances: 3 })).toBe(0);
+  });
+  it('RESERVED_SUBDOMAINS_EXTRA: nazwy dodatkowo zarezerwowane (np. hosty Zosi) są odrzucane', () => {
+    const c = loadConfig({ ...baseEnv, RESERVED_SUBDOMAINS_EXTRA: ' Zosia, zosia-cgm ,' });
+    expect(c.reservedSubdomainsExtra).toEqual(['zosia', 'zosia-cgm']);
+    expect(validateSubdomain('zosia', c.reservedSubdomainsExtra)).toEqual({ ok: false, reason: 'reserved' });
+    expect(validateSubdomain('Zosia-CGM', c.reservedSubdomainsExtra)).toEqual({ ok: false, reason: 'reserved' });
+    expect(validateSubdomain('zosia2', c.reservedSubdomainsExtra)).toEqual({ ok: true, name: 'zosia2' });
+    expect(validateSubdomain('zosia')).toEqual({ ok: true, name: 'zosia' });
+  });
+});
+
+describe('tryb testowy w API: tylko plan darmowy, limit instancji', () => {
+  const free = (subdomain: string) => ({ planId: 'trial-14d', subdomain, apiSecret: 'free-secret-1234567', method: 'card' });
+  it('GET /v1/plans pokazuje tylko darmowe, /v1/payment-methods jest puste; checkout płatnego planu = 404 plan_not_found i nic nie powstaje', async () => {
+    h = await createHarness({ env: { FREE_PLAN_ONLY_TEST_MODE: 'true' } });
+    const plans = await h.api('GET', '/v1/plans');
+    expect(plans.json.items.map((p: any) => p.id)).toEqual(['trial-14d']);
+    expect((await h.api('GET', '/v1/payment-methods')).json.items).toEqual([]);
+    expect((await h.api('GET', '/v1/billing/capabilities')).json.methods).toEqual([]);
+    const u = await h.signup();
+    const r = await h.api('POST', '/v1/checkout', { token: u.token, headers: { 'idempotency-key': 'paid-0001-xyz' }, body: { planId: 'standard-month-eur', subdomain: 'paidtry', apiSecret: 'free-secret-1234567', method: 'card' } });
+    expect(r.status).toBe(404);
+    expect(r.json.code).toBe('plan_not_found');
+    expect(h.payments.checkouts).toHaveLength(0);
+    expect(Number((await h.ctx.db.query('SELECT count(*) AS n FROM instances')).rows[0].n)).toBe(0);
+  });
+  it('darmowy plan w trybie testowym tworzy instancję bez dostawcy płatności (również gdy metoda nie jest dostępna)', async () => {
+    h = await createHarness({ env: { FREE_PLAN_ONLY_TEST_MODE: 'true' } });
+    const u = await h.signup();
+    const r = await h.api('POST', '/v1/checkout', { token: u.token, headers: { 'idempotency-key': 'free-0001-xyz' }, body: free('testfree') });
+    expect(r.status).toBe(202);
+    await h.queue.drain();
+    expect(h.payments.checkouts).toHaveLength(0);
+    expect(h.runtime.containers.has('ns-testfree')).toBe(true);
+    expect((await h.ctx.db.query(`SELECT status FROM instances WHERE subdomain='testfree'`)).rows[0].status).toBe('running');
+  });
+  it('limit MAX_INSTANCES=2: trzeci checkout = 409 capacity_full, /v1/status pokazuje total=2', async () => {
+    h = await createHarness({ env: { FREE_PLAN_ONLY_TEST_MODE: 'true', MAX_INSTANCES: '2' } });
+    for (const sd of ['limit-one', 'limit-two']) {
+      const u = await h.signup();
+      expect((await h.api('POST', '/v1/checkout', { token: u.token, headers: { 'idempotency-key': `k-${sd}-000001` }, body: free(sd) })).status).toBe(202);
+      await h.queue.drain();
+    }
+    const u3 = await h.signup();
+    const r = await h.api('POST', '/v1/checkout', { token: u3.token, headers: { 'idempotency-key': 'k-limit-three-1' }, body: free('limit-three') });
+    expect(r.status).toBe(409);
+    expect(r.json.code).toBe('capacity_full');
+    expect(h.runtime.containers.size).toBe(2);
+    const st = await h.api('GET', '/v1/status');
+    expect(st.json.capacity).toMatchObject({ total: 2, taken: 2, free: 0 });
+  });
+  it('bez trybu testowego płatne plany działają jak dotąd (regresja)', async () => {
+    h = await createHarness();
+    expect((await h.api('GET', '/v1/plans')).json.items.length).toBeGreaterThan(1);
+    expect((await h.api('GET', '/v1/payment-methods')).json.items.length).toBeGreaterThan(0);
+  });
+  it('zarezerwowana subdomena z configu daje 422 subdomain_invalid w checkout', async () => {
+    h = await createHarness({ env: { RESERVED_SUBDOMAINS_EXTRA: 'zosia-cgm' } });
+    const u = await h.signup();
+    const r = await h.api('POST', '/v1/checkout', { token: u.token, headers: { 'idempotency-key': 'k-resv-0000001' }, body: free('zosia-cgm') });
+    expect(r.status).toBe(422);
+    expect(r.json.code).toBe('subdomain_invalid');
+  });
+});

@@ -77,13 +77,14 @@ export async function billingCapabilities(ctx: Ctx) {
 
 export async function publicPlans(ctx: Ctx) {
   const r = await ctx.db.query('SELECT * FROM plans WHERE active ORDER BY sort_order, id');
-  return r.rows.map((p) => ({
+  // tryb testowy: tylko plany darmowe (płatności wyłączone)
+  return r.rows.filter((p) => !ctx.config.freePlanOnlyTestMode || p.price_minor === 0).map((p) => ({
     id: p.id, name: p.name, priceMinor: p.price_minor, currency: p.currency, interval: p.interval, intervalCount: p.interval_count, maxInstances: p.max_instances,
   }));
 }
 
 export async function subdomainAvailability(ctx: Ctx, raw: string) {
-  const v = validateSubdomain(raw);
+  const v = validateSubdomain(raw, ctx.config.reservedSubdomainsExtra);
   if (!v.ok) return { name: raw.toLowerCase(), available: false as const, reason: v.reason };
   const r = await ctx.db.query('SELECT 1 FROM instances WHERE subdomain=$1', [v.name]);
   return r.rowCount ? { name: v.name, available: false as const, reason: 'taken' as const } : { name: v.name, available: true as const };
@@ -115,7 +116,7 @@ export async function joinWaitlist(ctx: Ctx, i: { email: string; planId?: string
 
 // ------------------------------------------------------------------------------------------------ checkout
 export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput) {
-  assertMethodAvailable(ctx, input.method);
+  if (!ctx.config.freePlanOnlyTestMode) assertMethodAvailable(ctx, input.method); // tryb testowy: tylko plan darmowy, metoda płatności bez znaczenia
   // jednostki progów: instanceSettings.units ?? settings.units ?? mg/dl; błąd semantyczny => 422 invalid_instance_settings (przed jakimkolwiek zapisem)
   assertValidInstanceSettings(input.instanceSettings, input.instanceSettings?.units ?? input.settings.units ?? 'mg/dl');
   // instanceSettings.units (jeśli podane) nadpisuje settings.units – jedno źródło prawdy o jednostkach
@@ -124,8 +125,9 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
   if (existing && suspensionReasonOf(existing) === 'admin') throw suspendedByAdminProblem(); // przed walidacją planu: płatność niczego nie odblokuje
   const plan = await getPlan(ctx.db, input.planId);
   if (!plan || !plan.active) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
+  if (ctx.config.freePlanOnlyTestMode && plan.price_minor > 0) throw new ProblemError(404, 'plan_not_found', 'Unknown plan (paid plans are disabled in test mode)');
   if (plan.price_minor > 0) assertCurrencySupported(input.method, plan.currency); // plan za 0 (trial) nie wymaga płatności – metoda bez znaczenia
-  const sd = validateSubdomain(input.subdomain);
+  const sd = validateSubdomain(input.subdomain, ctx.config.reservedSubdomainsExtra);
   if (!sd.ok) throw new ProblemError(422, 'subdomain_invalid', `Subdomain is not allowed: ${sd.reason}`, { reason: sd.reason });
   const cap = await capacitySnapshot(ctx);
   const mode = billingModeFor(ctx, input.method, plan.currency, plan.price_minor);

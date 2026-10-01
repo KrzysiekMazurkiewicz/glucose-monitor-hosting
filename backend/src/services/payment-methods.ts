@@ -10,7 +10,8 @@ import { ProblemError } from './errors.js';
 export const METHOD_CURRENCY_RESTRICTIONS: Partial<Record<PaymentMethod, readonly string[]>> = { blik: ['PLN'], p24: ['PLN'], sepa_debit: ['EUR'] };
 const DEFAULT_MODE: Record<PaymentMethod, BillingMode> = { card: 'recurring', paypal: 'recurring', sepa_debit: 'recurring', blik: 'manual_renewal', p24: 'manual_renewal' };
 
-export const availableMethods = (ctx: Ctx): PaymentMethod[] => ctx.config.paymentMethods.map((e) => e.method);
+/** Tryb testowy (FREE_PLAN_ONLY_TEST_MODE): płatności wyłączone => brak metod. */
+export const availableMethods = (ctx: Ctx): PaymentMethod[] => (ctx.config.freePlanOnlyTestMode ? [] : ctx.config.paymentMethods.map((e) => e.method));
 
 /** Tryb rozliczania metody. BLIK jest recurring tylko przy BLIK_RECURRING_ENABLED=true i w PLN (waluta nieznana => decyduje flaga); inne: config, a bez niego domyślny. */
 export function methodMode(ctx: Ctx, method: PaymentMethod, currency?: string): BillingMode {
