@@ -1,4 +1,5 @@
-import type { LocalizedText, PaymentCapabilitiesDto, PaymentMethodType, PlanDto } from '../types';
+import { PAYMENT_METHOD_TYPES } from '../types';
+import type { BillingMode, LocalizedText, PaymentCapabilitiesDto, PaymentMethodInfoDto, PaymentMethodType, PlanDto } from '../types';
 
 /** Mirrors backend/src/seed.ts DEFAULT_PLANS (one plan per period × currency; there is no PLN yearly plan, no `plus`, no USD). */
 export const BACKEND_PLANS: PlanDto[] = [
@@ -12,25 +13,59 @@ export function planById(id: string): PlanDto | undefined {
   return BACKEND_PLANS.find((p) => p.id === id);
 }
 
-/** the one built-in currency restriction of the backend (METHOD_CURRENCY_RESTRICTIONS): BLIK only in PLN */
-export const METHOD_CURRENCY_RESTRICTIONS: Partial<Record<PaymentMethodType, readonly string[]>> = { blik: ['PLN'] };
+/** built-in currency restrictions of the backend (METHOD_CURRENCY_RESTRICTIONS in src/services/payment-methods.ts): BLIK and P24 only PLN, SEPA Direct Debit only EUR */
+export const METHOD_CURRENCY_RESTRICTIONS: Partial<Record<PaymentMethodType, readonly string[]>> = { blik: ['PLN'], p24: ['PLN'], sepa_debit: ['EUR'] };
 
 /** currencies of the active plans, alphabetical (what the backend reads from `plans.active`) */
 export const PLAN_CURRENCIES: string[] = [...new Set(BACKEND_PLANS.map((p) => p.currency))].sort();
 
+interface MethodFlags {
+  blikRecurring: boolean;
+  paypal: boolean;
+  blikAnyCurrency?: boolean;
+  /** ?mock=no-methods: the operator enabled no payment method at all (PAYMENT_METHODS empty) */
+  noMethods?: boolean;
+}
+
+/** methods enabled by the server config, in the backend order (`card, blik, paypal, p24, sepa_debit`); default PAYMENT_METHODS=card,blik,p24,sepa_debit, PayPal via PAYPAL_ENABLED */
+export function enabledMethods(flags: MethodFlags): PaymentMethodType[] {
+  if (flags.noMethods) return [];
+  return PAYMENT_METHOD_TYPES.filter((m) => m !== 'paypal' || flags.paypal);
+}
+
+function methodCurrencyList(method: PaymentMethodType, flags: MethodFlags): string[] {
+  const allowed = flags.blikAnyCurrency && method === 'blik' ? undefined : METHOD_CURRENCY_RESTRICTIONS[method];
+  return allowed ? PLAN_CURRENCIES.filter((c) => allowed.includes(c)) : [...PLAN_CURRENCIES];
+}
+
+/** billing mode of a method (backend methodMode): card, PayPal, SEPA recurring; P24 always manual_renewal; BLIK recurring only with BLIK_RECURRING_ENABLED and in PLN */
+export function methodMode(method: PaymentMethodType, flags: Pick<MethodFlags, 'blikRecurring'>, currency?: string): BillingMode {
+  if (method === 'blik') return flags.blikRecurring && (currency === undefined || currency === 'PLN') ? 'recurring' : 'manual_renewal';
+  if (method === 'p24') return 'manual_renewal';
+  return 'recurring';
+}
+
 /**
- * GET /v1/billing/capabilities: card + BLIK always, PayPal only when the server enables it (PAYPAL_ENABLED);
- * `currencies` = per method the currencies of the active plans, BLIK narrowed to PLN → `{card:[EUR,PLN], blik:[PLN]}`.
- * `blikAnyCurrency` (?mock=blik-any-currency) simulates a stale/cached answer that still lists BLIK for EUR: the checkout then answers 422
- * `currency_not_supported_for_method` although the UI offered the method.
+ * GET /v1/payment-methods[?currency=EUR]: `{items:[{method,currencies,recurring,manualRenewal}]}`. With `currency` only methods accepting it (and the mode for that currency);
+ * a method with no currency at all is not listed. `blikAnyCurrency` (?mock=blik-any-currency) simulates a stale cached answer that still lists BLIK for EUR:
+ * the checkout then answers 422 `currency_not_supported_for_method` although the UI offered the method.
  */
-export function capabilities(flags: { blikRecurring: boolean; paypal: boolean; blikAnyCurrency?: boolean }): PaymentCapabilitiesDto {
-  const methods: PaymentMethodType[] = flags.paypal ? ['card', 'blik', 'paypal'] : ['card', 'blik'];
+export function paymentMethods(flags: MethodFlags, currency?: string): PaymentMethodInfoDto[] {
+  const items = enabledMethods(flags).map((method) => {
+    const currencies = methodCurrencyList(method, flags);
+    const mode = methodMode(method, flags, currency ?? (currencies.length === 1 ? currencies[0] : undefined));
+    return { method, currencies, recurring: mode === 'recurring', manualRenewal: mode === 'manual_renewal' };
+  });
+  return items.filter((i) => i.currencies.length > 0 && (!currency || i.currencies.includes(currency)));
+}
+
+/**
+ * GET /v1/billing/capabilities: the enabled methods, `currencies` per method (same source as /v1/payment-methods), `blikMode`, `reminderDays`.
+ */
+export function capabilities(flags: MethodFlags): PaymentCapabilitiesDto {
+  const methods = enabledMethods(flags);
   const currencies: Partial<Record<PaymentMethodType, string[]>> = {};
-  for (const m of methods) {
-    const allowed = flags.blikAnyCurrency && m === 'blik' ? undefined : METHOD_CURRENCY_RESTRICTIONS[m];
-    currencies[m] = allowed ? PLAN_CURRENCIES.filter((c) => allowed.includes(c)) : [...PLAN_CURRENCIES];
-  }
+  for (const m of methods) currencies[m] = methodCurrencyList(m, flags);
   return {
     methods,
     currencies,

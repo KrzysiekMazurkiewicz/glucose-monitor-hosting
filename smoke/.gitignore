@@ -1,0 +1,8 @@
+node_modules
+shots
+state.json
+*.log
+front-dist
+front-smoke-result.json
+__pycache__
+*.txt

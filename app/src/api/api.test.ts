@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { makeProblem, problemFromResponse, toProblem, ApiError, isSuspendedByAdmin } from './problem';
-import { ACCOUNT_TRANSITIONS, canTransition, type AccountStatus } from './types';
+import { ACCOUNT_TRANSITIONS, canTransition, type AccountStatus, type ProblemCode } from './types';
 import { MockApi } from './mock/mockApi';
 import { REGULAR_PAYMENT_ID, UNKNOWN_PAYMENT_ID, emptyDb, seedAdmin, seedCustomer } from './mock/seed';
 
@@ -34,6 +34,22 @@ describe('RFC 7807 mapping', () => {
     expect(p.code).toBe('subdomain_taken');
     expect(p.status).toBe(422);
     expect(p.errors?.[0]).toEqual({ field: 'instance.subdomain', code: 'taken', message: 'taken' });
+  });
+
+  it('passes `reason` through (422 subdomain_invalid) and drops a non-string one', () => {
+    const body = { type: 'https://glucohost.example/problems/subdomain-invalid', title: 'x', status: 422, code: 'subdomain_invalid', detail: 'Subdomain is not allowed: invalid_chars' };
+    expect(problemFromResponse(422, { ...body, reason: 'invalid_chars' }).reason).toBe('invalid_chars');
+    expect(problemFromResponse(422, { ...body, reason: 5 }).reason).toBeUndefined();
+    expect(problemFromResponse(422, body).reason).toBeUndefined();
+  });
+
+  it('accepts the webhook codes invalid_signature, webhook_event_not_found and not_in_review as they are', () => {
+    const cases: [number, ProblemCode][] = [[400, 'invalid_signature'], [404, 'webhook_event_not_found'], [409, 'not_in_review']];
+    for (const [status, code] of cases) {
+      const p = problemFromResponse(status, { type: `https://glucohost.example/problems/${code.replace(/_/g, '-')}`, title: 'x', status, code });
+      expect(p.code).toBe(code);
+      expect(p.status).toBe(status);
+    }
   });
 
   it('derives the code from the problem type URI or the HTTP status when the extension is missing', () => {
@@ -122,7 +138,7 @@ describe('mock backend – same shapes as openapi.yaml', () => {
   });
 
   it('PayPal is in the capabilities only when the scenario enables it', async () => {
-    expect((await fresh().getPaymentCapabilities()).methods).toEqual(['card', 'blik']);
+    expect((await fresh().getPaymentCapabilities()).methods).toEqual(['card', 'blik', 'p24', 'sepa_debit']);
     const api = new MockApi(emptyDb({ latencyMs: 0, paypal: true }), () => undefined);
     expect((await api.getPaymentCapabilities()).methods).toContain('paypal');
   });
@@ -183,7 +199,8 @@ describe('MockApi.verifyMagicLink', () => {
   it('success: returns a session token and signs the customer in', async () => {
     const a = api();
     const r = await a.verifyMagicLink('abcdef123456');
-    expect(r.tokenType).toBe('Bearer');
+    expect(r.tokenType).toBe('cookie'); // SESSION_BEARER_ENABLED=false: no token in the body
+    expect(r).not.toHaveProperty('token');
     expect(await a.getSession()).toMatchObject({ authenticated: true, role: 'customer' });
   });
 
@@ -192,9 +209,15 @@ describe('MockApi.verifyMagicLink', () => {
     await expect(a.verifyMagicLink('expired')).rejects.toMatchObject({ problem: { status: 401, code: 'token_expired' } });
     await expect(a.verifyMagicLink('used')).rejects.toMatchObject({ problem: { status: 401, code: 'token_used' } });
     await expect(a.verifyMagicLink('invalid')).rejects.toMatchObject({ problem: { status: 401, code: 'invalid_token' } });
-    await expect(a.verifyMagicLink('')).rejects.toMatchObject({ problem: { status: 401, code: 'invalid_token' } });
+    await expect(a.verifyMagicLink('abc')).rejects.toMatchObject({ problem: { status: 401, code: 'invalid_token' } });
     await expect(a.verifyMagicLink('short')).rejects.toMatchObject({ problem: { status: 401, code: 'invalid_token' } });
     expect(await a.getSession()).toEqual({ authenticated: false });
+  });
+
+  it('an EMPTY token → 422 validation_error on field "token" (like the backend); a short one ("abc") stays 401 invalid_token', async () => {
+    const a = api();
+    await expect(a.verifyMagicLink('')).rejects.toMatchObject({ problem: { status: 422, code: 'validation_error', errors: [{ field: 'token', code: 'too_small' }] } });
+    await expect(a.verifyMagicLink('abc')).rejects.toMatchObject({ problem: { status: 401, code: 'invalid_token' } });
   });
 
   it('a real token is one-time: second redemption → token_used; the db keeps no plain token', async () => {
@@ -225,20 +248,20 @@ describe('mock adapter mirrors the backend – admin, refunds, capabilities, ins
 
   it('capabilities: {methods, blikMode, reminderDays}; PayPal only with the flag', async () => {
     const caps = await fresh().getPaymentCapabilities();
-    expect(caps).toEqual({ methods: ['card', 'blik'], currencies: { card: ['EUR', 'PLN'], blik: ['PLN'] }, blikMode: 'manual_renewal', reminderDays: [7, 3, 1] });
+    expect(caps).toEqual({ methods: ['card', 'blik', 'p24', 'sepa_debit'], currencies: { card: ['EUR', 'PLN'], blik: ['PLN'], p24: ['PLN'], sepa_debit: ['EUR'] }, blikMode: 'manual_renewal', reminderDays: [7, 3, 1] });
     const r = await new MockApi(emptyDb({ latencyMs: 0, blikRecurring: true, paypal: true }), () => undefined).getPaymentCapabilities();
-    expect(r.methods).toEqual(['card', 'blik', 'paypal']);
-    expect(r.currencies).toEqual({ card: ['EUR', 'PLN'], blik: ['PLN'], paypal: ['EUR', 'PLN'] });
+    expect(r.methods).toEqual(['card', 'blik', 'paypal', 'p24', 'sepa_debit']);
+    expect(r.currencies).toEqual({ card: ['EUR', 'PLN'], blik: ['PLN'], paypal: ['EUR', 'PLN'], p24: ['PLN'], sepa_debit: ['EUR'] });
     expect(r.blikMode).toBe('recurring');
   });
 
-  it('checkout with method paypal while PayPal is off → 422 method_not_available (before the instanceSettings check); on → accepted, manual_renewal', async () => {
+  it('checkout with method paypal while PayPal is off → 422 method_not_available (before the instanceSettings check); on → accepted, recurring (CONTRACT-DIFF §6.6)', async () => {
     const off = await signedUp();
     const bad = await code(off.checkout({ ...base, planId: 'standard-month-eur', method: 'paypal', instanceSettings: { units: 'mmol', bgHigh: 40 } }, 'key-paypal-off'));
     expect(bad).toMatchObject({ status: 422, code: 'method_not_available' });
     const on = await signedUp({ paypal: true });
     const r = await on.checkout({ ...base, planId: 'standard-month-eur', method: 'paypal' }, 'key-paypal-on');
-    expect(r.payment.billingMode).toBe('manual_renewal');
+    expect(r.payment.billingMode).toBe('recurring');
   });
 
   it('checkout/renew: BLIK for a plan in EUR → 422 currency_not_supported_for_method with method, currency, allowedCurrencies; PLN, card and the free plan pass', async () => {
@@ -260,13 +283,13 @@ describe('mock adapter mirrors the backend – admin, refunds, capabilities, ins
     expect((await sub.renew({ method: 'card' }, 'key-cur-6')).payment.method).toBe('card');
   });
 
-  it('POST /auth/logout: customer and admin (also without 2FA); a second logout → 401 unauthorized; the session is gone', async () => {
+  it('POST /auth/logout: customer and admin (also without 2FA); a second logout → 401 invalid_token (cookie session); the session is gone', async () => {
     const adm = new MockApi(emptyDb({ latencyMs: 0 }), () => undefined);
     seedAdmin(adm.getDb());
     await adm.logout();
     expect(adm.getDb().counters.logouts).toBe(1);
     expect(await adm.getSession()).toEqual({ authenticated: false });
-    expect(await code(adm.logout())).toMatchObject({ status: 401, code: 'unauthorized' });
+    expect(await code(adm.logout())).toMatchObject({ status: 401, code: 'invalid_token' });
     const no2fa = new MockApi(emptyDb({ latencyMs: 0 }), () => undefined);
     seedAdmin(no2fa.getDb(), { otp: false });
     await no2fa.logout();
@@ -274,7 +297,7 @@ describe('mock adapter mirrors the backend – admin, refunds, capabilities, ins
   });
 
   it('GET /me: every key is present (status, subscription, instance may be null) for a customer without a subscription and for an admin', async () => {
-    const keys = ['id', 'email', 'role', 'locale', 'timezone', 'createdAt', 'status', 'subscription', 'instance'];
+    const keys = ['id', 'email', 'role', 'locale', 'timezone', 'createdAt', 'status', 'subscription', 'instance', 'suspendedAt', 'dataDeletionAt'];
     const admin = new MockApi(emptyDb({ latencyMs: 0 }), () => undefined);
     seedAdmin(admin.getDb());
     const a = await admin.getMe();
@@ -343,7 +366,7 @@ describe('mock adapter mirrors the backend – admin, refunds, capabilities, ins
       const bad = await code(login(api, '12ab'));
       expect(bad).toMatchObject({ status: 422, code: 'validation_error' });
       expect(bad?.errors?.[0]?.field).toBe('totp');
-      expect((await login(api, '111111')).tokenType).toBe('Bearer');
+      expect((await login(api, '111111')).tokenType).toBe('cookie');
       expect((await api.getSession()).role).toBe('admin');
       // anti-replay: the same code is spent
       const again = adminApi();
@@ -413,5 +436,45 @@ describe('mock adapter mirrors the backend – admin, refunds, capabilities, ins
     expect(api.completeCheckout(id, 'cancel')).toBe('/payment/return?ctx=order&canceled=1');
     const co2 = await api.checkout({ ...base, planId: 'standard-month-eur', method: 'card' }, 'key-return-2');
     expect(api.completeCheckout(co2.payment.checkoutUrl!.split('/').pop()!, 'approve')).toMatch(/^\/payment\/return\?ctx=order&session_id=cs_/);
+  });
+});
+
+describe('subdomainInvalidMessage (422 subdomain_invalid → text per reason)', () => {
+  it('has a distinct message for every backend reason in PL, EN and DE and falls back to the generic one', async () => {
+    const { createInstance } = await import('i18next');
+    const { SUBDOMAIN_INVALID_REASONS, subdomainInvalidMessage } = await import('@/lib/i18nHelpers');
+    const [en, pl, de] = await Promise.all([import('@/i18n/locales/en.json'), import('@/i18n/locales/pl.json'), import('@/i18n/locales/de.json')]);
+    for (const [lng, res] of [['en', en.default], ['pl', pl.default], ['de', de.default]] as const) {
+      const i = createInstance();
+      await i.init({ lng, resources: { [lng]: { translation: res } }, interpolation: { escapeValue: false } });
+      const seen = new Set<string>();
+      for (const r of SUBDOMAIN_INVALID_REASONS) {
+        const m = subdomainInvalidMessage(i.t, r);
+        expect(m, `${lng}:${r}`).not.toBe(res.problem_subdomain_invalid);
+        expect(m).not.toMatch(/^problem_/);
+        seen.add(m);
+      }
+      expect(seen.size).toBe(SUBDOMAIN_INVALID_REASONS.length);
+      expect(subdomainInvalidMessage(i.t, undefined)).toBe(res.problem_subdomain_invalid);
+      expect(subdomainInvalidMessage(i.t, 'something_new')).toBe(res.problem_subdomain_invalid);
+    }
+  });
+});
+
+describe('500 internal_error (openapi Problem.code)', () => {
+  it('is a ProblemCode; the code from the body wins, the type URI and a bare 500 also map to it', () => {
+    const c: ProblemCode = 'internal_error';
+    expect(c).toBe('internal_error');
+    expect(problemFromResponse(500, { type: 'https://glucohost.example/problems/internal-error', title: 'Internal Server Error', status: 500, code: 'internal_error' }).code).toBe('internal_error');
+    expect(problemFromResponse(500, { type: 'https://glucohost.example/problems/internal-error', title: 'x', status: 500 }).code).toBe('internal_error');
+  });
+
+  it('keeps the X-Request-Id of a 5xx (sanitised, max 64 chars) and ignores it for 4xx', () => {
+    const body = { type: 'about:blank', title: 'x', status: 500, code: 'internal_error' };
+    expect(problemFromResponse(500, body, 'req-123').requestId).toBe('req-123');
+    expect(problemFromResponse(500, body, '<b>r1</b>' + 'x'.repeat(100)).requestId).toMatch(/^br1bxxx/);
+    expect(problemFromResponse(500, body, 'a'.repeat(200)).requestId).toHaveLength(64);
+    expect(problemFromResponse(502, '<html>', 'req-9').requestId).toBe('req-9');
+    expect(problemFromResponse(422, { ...body, status: 422, code: 'validation_error' }, 'req-1').requestId).toBeUndefined();
   });
 });

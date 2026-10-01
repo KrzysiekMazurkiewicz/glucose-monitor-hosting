@@ -1,9 +1,9 @@
 import { Loader2, RefreshCw } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { BillingPeriod, Currency, PaymentMethodType, PlanDto, PlanTier, ProblemDetails, SubscriptionDto } from '@/api/types';
 import { useApi } from '@/api/context';
-import { toProblem } from '@/api/problem';
+import { isServerFault, toProblem } from '@/api/problem';
 import { Field } from '@/components/Field';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Button } from '@/components/ui/button';
@@ -11,8 +11,9 @@ import { Dialog, DialogClose, DialogContent } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Segmented } from '@/features/pricing/PricingSection';
-import { CurrencyMethodAlert } from '@/features/payments/CurrencyMethodAlert';
-import { blikModeOf, currenciesFor, effectivePeriod, findPlan, methodsBlockedFor, methodsFor, tierOf, usePaymentCapabilities, usePlans } from '@/features/plans/usePlans';
+import { CurrencyMethodAlert, problemMethod } from '@/features/payments/CurrencyMethodAlert';
+import { MethodModeNote, MethodOptionBody, methodRadioA11y } from '@/features/payments/MethodOption';
+import { effectiveMethod, effectivePeriod, findMethod, findPlan, methodsBlockedFor, reminderDaysOf, tierOf, usePaymentCapabilities, usePaymentMethods, usePlans } from '@/features/plans/usePlans';
 import { redirect } from '@/lib/redirect';
 import { useIdempotencyKey } from '@/lib/idempotency';
 import { formatMoney } from '@/lib/format';
@@ -262,7 +263,7 @@ export function PayDialog({
   const plans = usePlans();
   const key = useIdempotencyKey();
   const currency: Currency = sub.plan.currency === 'PLN' ? 'PLN' : 'EUR';
-  const [method, setMethod] = useState<PaymentMethodType>(sub.paymentMethod === 'blik' ? 'blik' : 'card');
+  const [method, setMethod] = useState<PaymentMethodType>(sub.paymentMethod && sub.paymentMethod !== 'none' ? sub.paymentMethod : 'card');
   const [period, setPeriod] = useState<BillingPeriod>('month');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
@@ -274,13 +275,16 @@ export function PayDialog({
   const amount = mode === 'upgrade' ? (upgradePlan?.priceMinor ?? 0) : sub.plan.priceMinor;
   const manual = sub.billingMode === 'manual_renewal';
   const choose = mode === 'upgrade' || manual;
-  const available = methodsFor(caps.data, currency);
-  const blocked = choose ? methodsBlockedFor(caps.data, currency) : [];
-  const m: PaymentMethodType = available.includes(method) ? method : 'card';
-  // until the capabilities arrive only the card is listed – paying now would silently switch a BLIK customer to the card
-  const capsLoading = choose && !caps.data && caps.status === 'loading';
-  const blikMode = blikModeOf(caps.data);
-  const reminderDays = (caps.data?.reminderDays ?? [7, 3, 1]).join(', ');
+  // GET /v1/payment-methods?currency=<plan currency>: reloaded when the currency changes; a method a 422 rejected is dropped for that currency
+  const pm = usePaymentMethods(choose ? currency : undefined);
+  const [rejectedKeys, setRejectedKeys] = useState<string[]>([]);
+  const rejected = rejectedKeys.filter((k) => k.startsWith(`${currency}|`)).map((k) => k.slice(currency.length + 1));
+  const listLoading = choose && pm.offered.status === 'loading';
+  const available = useMemo(() => (listLoading ? [] : (pm.offered.data ?? []).filter((x) => !rejected.includes(x.method))), [listLoading, pm.offered.data, rejected]);
+  const blocked = choose && !listLoading ? methodsBlockedFor(pm.all.data, available, currency) : [];
+  const m: PaymentMethodType = effectiveMethod(available, method) ?? method;
+  const info = findMethod(available, m);
+  const reminderDays = reminderDaysOf(caps.data);
 
   async function go() {
     setBusy(true);
@@ -305,12 +309,13 @@ export function PayDialog({
       }
     } catch (e) {
       const p = toProblem(e);
-      if (p.code !== 'network_error' && p.code !== 'server_error') key.settle();
-      if (p.code === 'currency_not_supported_for_method') caps.reload(); // stale capabilities: the alert offers the card
-      if (p.code === 'method_not_available') {
-        // e.g. PayPal was switched off meanwhile: reload the list, fall back to the card
-        caps.reload();
-        setMethod('card');
+      if (p.code !== 'network_error' && !isServerFault(p)) key.settle();
+      if (p.code === 'currency_not_supported_for_method' || p.code === 'method_not_available') {
+        // stale list (cached 60 s) or the method was switched off meanwhile: reload it, drop that method, the first remaining one is selected
+        const gone = problemMethod(p, m);
+        setRejectedKeys((r) => (r.includes(`${currency}|${gone}`) ? r : [...r, `${currency}|${gone}`]));
+        pm.reload();
+        if (p.code === 'method_not_available') setNotice(t('pay_method_gone', { method: methodLabel(t, gone) }));
       }
       setProblem(p);
     }
@@ -324,14 +329,15 @@ export function PayDialog({
         {problem?.code === 'currency_not_supported_for_method' ? (
           <CurrencyMethodAlert
             problem={problem}
-            caps={caps.data}
+            offered={available}
+            all={pm.all.data}
             fallbackMethod={m}
             fallbackCurrency={currency}
             context="renew"
             onSwitchToCard={() => {
               setMethod('card');
               setProblem(null);
-              setNotice(t('cur_err_switched', { method: methodLabel(t, problem.method === 'paypal' ? 'paypal' : 'blik'), currency: problem.currency ?? currency }));
+              setNotice(t('cur_err_switched', { method: methodLabel(t, problemMethod(problem, m)), currency: problem.currency ?? currency }));
               window.setTimeout(() => document.getElementById('dpm-card')?.focus(), 0);
             }}
           />
@@ -353,38 +359,47 @@ export function PayDialog({
         {choose ? (
           <fieldset className="m-0 min-w-0 border-0 p-0">
             <legend className="mb-1.5 font-bold">{t('pay_method')}</legend>
-            <RadioGroup value={m} onValueChange={(v) => setMethod(v as PaymentMethodType)} aria-label={t('pay_method')} disabled={busy} data-testid="dlg-methods">
-              {available.map((v) => (
-                <label
-                  key={v}
-                  htmlFor={`dpm-${v}`}
-                  className={cn(
-                    'flex min-h-[52px] cursor-pointer items-center gap-3 rounded-xl border-2 border-border bg-surface px-4 py-2.5 has-[:focus-visible]:outline has-[:focus-visible]:outline-[3px] has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-primary',
-                    m === v && 'border-primary bg-primary-soft',
-                  )}
-                >
-                  <RadioGroupItem id={`dpm-${v}`} value={v} disabled={busy} />
-                  <b>{methodLabel(t, v)}</b>
-                </label>
-              ))}
-            </RadioGroup>
+            {pm.offered.status === 'error' ? (
+              <ProblemAlert problem={pm.offered.error} onRetry={pm.reload} className="!mb-0" />
+            ) : listLoading ? (
+              <p className="m-0 flex items-center gap-2 text-muted" role="status" data-testid="dlg-methods-loading">
+                <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+                {t('pay_methods_loading')}
+              </p>
+            ) : available.length === 0 ? (
+              <p className="m-0 rounded-lg border-2 border-warn bg-warn-bg p-3 text-[0.92rem]" role="status" data-testid="dlg-methods-empty">
+                {t('pay_methods_empty', { currency })}
+              </p>
+            ) : (
+              <RadioGroup value={m} onValueChange={(v) => setMethod(v as PaymentMethodType)} aria-label={t('pay_method')} disabled={busy} data-testid="dlg-methods">
+                {available.map((v) => (
+                  <label
+                    key={v.method}
+                    htmlFor={`dpm-${v.method}`}
+                    className={cn(
+                      'flex min-h-[52px] cursor-pointer items-center gap-3 rounded-xl border-2 border-border bg-surface px-4 py-2.5 has-[:focus-visible]:outline has-[:focus-visible]:outline-[3px] has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-primary',
+                      m === v.method && 'border-primary bg-primary-soft',
+                    )}
+                  >
+                    <RadioGroupItem id={`dpm-${v.method}`} value={v.method} disabled={busy} className="mt-0" {...methodRadioA11y(`dpm-${v.method}`)} />
+                    <MethodOptionBody info={v} size="md" radioId={`dpm-${v.method}`} />
+                  </label>
+                ))}
+              </RadioGroup>
+            )}
           </fieldset>
         ) : null}
         {blocked.map((b) => (
-          <p key={b} className="m-0 text-[0.92rem] text-muted" data-testid={`method-blocked-${b}`}>
-            {t('pay_method_unavailable_currency', { method: methodLabel(t, b), currency, allowed: (currenciesFor(caps.data, b) ?? []).join(', ') || '—' })}
+          <p key={b.method} className="m-0 text-[0.92rem] text-muted" data-testid={`method-blocked-${b.method}`}>
+            {t('pay_method_unavailable_currency', { method: methodLabel(t, b.method), currency, allowed: b.currencies.join(', ') || '—' })}
           </p>
         ))}
-        {choose && m === 'blik' ? (
-          <p className="m-0 text-[0.92rem] text-muted" data-testid={`blik-mode-${blikMode}`}>
-            {blikMode === 'recurring' ? t('blik_mode_recurring') : t('blik_mode_manual', { days: reminderDays })}
-          </p>
-        ) : null}
+        {choose && info ? <MethodModeNote info={info} reminderDays={reminderDays} variant="plain" /> : null}
         <p className="m-0 text-[0.92rem] text-muted">{t('pay_redirect_note')}</p>
         <div className="flex flex-wrap justify-end gap-3">
           <DialogClose asChild><Button variant="secondary" disabled={busy}>{t('cancel')}</Button></DialogClose>
-          <Button disabled={busy || capsLoading || (mode === 'upgrade' && !upgradePlan)} aria-busy={capsLoading || undefined} onClick={() => void go()} data-testid="pay-dialog-go">
-            {busy || capsLoading ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> : null}
+          <Button disabled={busy || (mode === 'upgrade' && !upgradePlan) || (choose && !info)} onClick={() => void go()} data-testid="pay-dialog-go">
+            {busy ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> : null}
             {t('go_to_payment', { p: formatMoney(amount, currency, lang) })}
           </Button>
         </div>

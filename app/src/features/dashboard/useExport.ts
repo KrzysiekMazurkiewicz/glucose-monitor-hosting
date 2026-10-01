@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApi } from '@/api/context';
-import { isAbort, makeProblem, toProblem } from '@/api/problem';
+import { isAbort, isServerFault, makeProblem, toProblem } from '@/api/problem';
 import type { ExportDto, ProblemDetails } from '@/api/types';
 import { config } from '@/config';
 import { useIdempotencyKey } from '@/lib/idempotency';
@@ -47,7 +47,7 @@ export function useExport() {
         if (e.status === 'failed') setError(makeProblem('server_error', 500, 'Export failed'));
       } catch (err) {
         const p = toProblem(err);
-        if (p.code !== 'network_error' && p.code !== 'server_error') key.settle();
+        if (p.code !== 'network_error' && !isServerFault(p)) key.settle();
         if (!isAbort(err)) setError(p);
       } finally {
         setBusy(false);

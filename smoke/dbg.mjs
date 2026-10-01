@@ -1,0 +1,24 @@
+import { fileURLToPath, pathToFileURL } from 'node:url'; import path from 'node:path'; import { existsSync } from 'node:fs';
+const HERE = path.dirname(fileURLToPath(import.meta.url)); const ROOT = process.env.REPO_ROOT ?? path.resolve(HERE, '..'); // układ repo: <root>/{app,backend,qa,smoke}
+const { chromium } = await import(pathToFileURL(path.join(ROOT, 'app/node_modules/playwright/index.mjs')).href);
+const CHROME = process.env.CHROME_PATH ?? (existsSync('/usr/bin/google-chrome') ? '/usr/bin/google-chrome' : undefined);
+const F='http://localhost:4173', CTRL='http://127.0.0.1:3001', SEC='correct-horse-battery-1';
+const R=Math.floor(Math.random()*9000+1000), email=`dbg${R}@example.test`, sub=`dbg-${R}`;
+const b=await chromium.launch(CHROME ? {executablePath:CHROME} : {});
+const ctx=await b.newContext(); await ctx.route('https://checkout.fake.invalid/**',r=>r.fulfill({contentType:'text/html',body:'x'}));
+const page=await ctx.newPage(); let subId;
+await page.route('**/v1/checkout',async r=>{if(r.request().method()!=='POST')return r.fallback();const resp=await r.fetch();const t=await resp.text();if(resp.status()==201)subId=JSON.parse(t).subscriptionId;await r.fulfill({response:resp,body:t})});
+const t0=Date.now();page.on('response',r=>{if(r.url().includes(':3000/v1/me'))console.log(((Date.now()-t0)/1000).toFixed(1),r.request().method(),new URL(r.url()).pathname,r.status())});
+await page.goto(F+'/order/1'); await page.locator('#plan-standard').click();
+await page.getByRole('button',{name:/^continue/i}).click(); await page.waitForURL(/order\/2/);
+await page.locator('#f-email').fill(email); await page.locator('#f-pw').fill(SEC);
+for (const id of ['#c-terms','#c-health','#c-adult']) await page.locator(id).click();
+await page.getByRole('button',{name:/^continue/i}).click(); await page.waitForURL(/order\/3/);
+await page.locator('#f-sub').fill(sub); await page.locator('#f-sec').fill(SEC);
+await page.getByRole('button',{name:/^continue/i}).click(); await page.waitForURL(/order\/4/);
+await page.locator('#c-renew').click(); await page.getByTestId('pay-submit').click();
+await page.waitForURL(/checkout\.fake/); 
+await page.goto(F+'/payment/return?ctx=order&session_id=cs_fake_x');
+await page.waitForTimeout(2500); console.log('pay',await (await fetch(`${CTRL}/pay?sub=${subId}`,{method:'POST'})).json());
+await page.waitForTimeout(15000); console.log(page.url()); console.log((await page.locator('main').innerText()).slice(0,300));
+await b.close();

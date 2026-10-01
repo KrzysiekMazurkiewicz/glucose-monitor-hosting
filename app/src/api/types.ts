@@ -14,8 +14,12 @@ export type Iso = string;
 export type PlanTier = 'trial' | 'standard';
 export type BillingPeriod = 'month' | 'year';
 export type Currency = 'EUR' | 'PLN';
-/** `paypal` is offered only when the capabilities report it (the openapi enum is card|blik – see CONTRACT.md). */
-export type PaymentMethodType = 'card' | 'blik' | 'paypal';
+/**
+ * openapi `method` enum (CheckoutRequest, renew, PaymentMethodInfo). Which of them are on offer is decided by GET /v1/payment-methods
+ * (`paypal` only with PAYPAL_ENABLED); the front never hard-codes the list.
+ */
+export type PaymentMethodType = 'card' | 'blik' | 'paypal' | 'p24' | 'sepa_debit';
+export const PAYMENT_METHOD_TYPES: readonly PaymentMethodType[] = ['card', 'blik', 'paypal', 'p24', 'sepa_debit'];
 /** openapi Subscription.billingMode / PaymentInfo.blikMode (renamed from automatic|manual_reminder). */
 export type BillingMode = 'recurring' | 'manual_renewal';
 /** UI-side units; the wire value is `mg/dl` | `mmol` (see units.ts helpers in buildCheckout). */
@@ -76,6 +80,7 @@ export type ProblemCode =
   | 'instance_not_running'
   | 'invalid_credentials'
   | 'invalid_token'
+  | 'csrf_invalid'
   | 'token_expired'
   | 'token_used'
   | 'admin_2fa_required'
@@ -86,12 +91,22 @@ export type ProblemCode =
   | 'payment_not_found'
   | 'payment_not_received_on_admin_suspended'
   | 'instance_not_found'
-  | 'deletion_not_allowed'
   | 'empty_body'
   | 'invalid_payload'
+  | 'invalid_signature'
+  | 'webhook_event_not_found'
+  | 'not_in_review'
+  /* generic Fastify errors (backend/src/api/problem.ts): 400 malformed request, 413, 415 */
+  | 'bad_request'
+  | 'payload_too_large'
+  | 'unsupported_media_type'
+  /* 500: details only in the server log under the requestId from the X-Request-Id response header (openapi Problem.code) */
+  | 'internal_error'
   /* client-side codes (never sent by the backend) */
   | 'network_error'
   | 'server_error'
+  /** a code from an older UI build that the backend never sent (kept so stored/legacy references still type-check) */
+  | 'deletion_not_allowed'
   | 'not_in_backend'
   | 'unknown';
 
@@ -102,7 +117,7 @@ export interface FieldProblem {
   message?: string;
 }
 
-/** application/problem+json (RFC 7807) with the extension members `code`, `errors`, `retryAfterSeconds`, `suspensionReason`. */
+/** application/problem+json (RFC 7807) with the extension members `code`, `errors`, `retryAfterSeconds`, `suspensionReason`, `reason`, `method`, `currency`, `allowedCurrencies`. */
 export interface ProblemDetails {
   type: string;
   title: string;
@@ -110,10 +125,17 @@ export interface ProblemDetails {
   detail?: string;
   instance?: string;
   code?: ProblemCode;
+  /** client-side: value of the `X-Request-Id` response header (set by the HTTP adapter) – what a customer quotes to support; only meaningful for 5xx */
+  requestId?: string;
   errors?: FieldProblem[];
   retryAfterSeconds?: number;
   /** only on `suspended_by_admin` (409 on /v1/checkout and /v1/me/renew) */
   suspensionReason?: 'admin';
+  /**
+   * `subdomain_invalid` (422): why the subdomain was rejected – one of `SubdomainReason` minus `taken` (`too_short | too_long | invalid_chars | invalid_edges | reserved`).
+   * Kept a plain string so a value added by the backend later still passes through (the UI falls back to the generic message).
+   */
+  reason?: string;
   /** `method_not_available` and `currency_not_supported_for_method` (422): the payment method the request asked for */
   method?: string;
   /** only `currency_not_supported_for_method`: the currency of the plan that the method does not support */
@@ -159,6 +181,20 @@ export interface PaymentCapabilitiesDto {
   reminderDays: number[];
 }
 
+/**
+ * GET /v1/payment-methods[?currency=EUR] → `{items}` (public, Cache-Control max-age=60). Exactly one of `recurring` / `manualRenewal` is true.
+ * `currencies` = currencies of the active plans narrowed by the method (BLIK, P24: PLN; SEPA Direct Debit: EUR; card, PayPal: any). With `?currency=` the
+ * list holds only methods that accept that currency and `recurring` is the mode for that currency (BLIK recurring only in PLN).
+ */
+export interface PaymentMethodInfoDto {
+  method: PaymentMethodType;
+  currencies: string[];
+  /** the provider renews the subscription */
+  recurring: boolean;
+  /** one-off payment + e-mail reminders; the customer renews by hand (POST /v1/me/renew) */
+  manualRenewal: boolean;
+}
+
 /* -------------------------------------------------------------- waitlist */
 
 export interface JoinWaitlistRequest {
@@ -195,16 +231,22 @@ export interface SignupRequest {
   consents: { terms: true; privacy: true; healthData: true; termsVersion: string };
 }
 
-/** openapi Session: a Bearer token. In cookie mode the adapter ignores `token` (the backend would set the cookie). */
+/**
+ * openapi Session as it comes over the wire. The session itself is the httpOnly cookie `gh_session`; `token` is present only while the backend runs
+ * with SESSION_BEARER_ENABLED=true (transition period). With SESSION_BEARER_ENABLED=false the body is `{tokenType:'cookie', expiresAt}`.
+ */
 export interface SessionTokenDto {
-  token: string;
-  tokenType: 'Bearer';
+  token?: string;
+  tokenType: 'Bearer' | 'cookie';
   expiresAt: Iso;
 }
 
+/** what the HTTP adapter hands to the UI: the transitional Bearer token is dropped on purpose – the front never stores or forwards it */
+export type SessionInfoDto = Omit<SessionTokenDto, 'token'>;
+
 export interface SignupResultDto {
   accountId: string;
-  session: SessionTokenDto;
+  session: SessionInfoDto;
 }
 
 export interface LoginRequest {
@@ -229,7 +271,7 @@ export interface CheckoutRequest {
   /** 12–64 printable ASCII, no spaces; never returned by the API */
   apiSecret: string;
   settings?: { units?: WireUnits; timezone?: string; language?: LangCode };
-  /** `paypal` only when GET /v1/billing/capabilities lists it – otherwise 422 `method_not_available` */
+  /** must be on the GET /v1/payment-methods list – otherwise 422 `method_not_available`; its currencies must contain the plan currency – otherwise 422 `currency_not_supported_for_method` */
   method?: PaymentMethodType;
   /** optional whitelist (unknown keys → 422); thresholds are in `instanceSettings.units ?? settings.units ?? 'mg/dl'` */
   instanceSettings?: InstanceSettingsDto;
@@ -276,7 +318,7 @@ export interface CheckoutResponseDto {
   instanceUrl: string;
 }
 
-/** openapi: enum [card, blik, paypal], default blik; availability = capabilities.methods (422 method_not_available), currency = capabilities.currencies[method] (422 currency_not_supported_for_method) */
+/** openapi: enum [card, blik, paypal, p24, sepa_debit], default blik; availability = GET /v1/payment-methods (422 method_not_available), currency (422 currency_not_supported_for_method) */
 export interface RenewRequest {
   method?: PaymentMethodType;
 }
@@ -303,7 +345,7 @@ export interface SubscriptionDto {
   status: AccountStatus;
   plan: SubscriptionPlanDto;
   billingMode: BillingMode;
-  paymentMethod: 'card' | 'blik' | 'none' | 'paypal' | null;
+  paymentMethod: PaymentMethodType | 'none' | null;
   blikMode: BillingMode | null;
   currentPeriodEnd: Iso | null;
   nextBillingAt: Iso | null;
@@ -322,7 +364,11 @@ export interface SubscriptionDto {
 }
 
 export type InstanceState = 'online' | 'stopped' | 'waitlisted' | 'failed' | 'provisioning';
-export type ProvisionStep = 'capacity' | 'mongo' | 'container' | 'probe' | 'finalize';
+/**
+ * Provisioning saga (backend instances.provision_step, openapi AdminInstance.provisionStep):
+ * capacity → mongo → container → probe → done (success). Failure: rolling_back (cleaning up) → rolled_back (cleaned up, instance `failed`). `null` = not started yet.
+ */
+export type ProvisionStep = 'capacity' | 'mongo' | 'container' | 'probe' | 'done' | 'rolling_back' | 'rolled_back';
 
 export interface InstanceDto {
   id: string;
@@ -333,12 +379,12 @@ export interface InstanceDto {
   lastHealthAt: Iso | null;
   memLimitMb: number;
   settings: Record<string, unknown>;
-  /** present while the subscription is pending/provisioning/failed; there is no provisioning endpoint */
+  /** present while the subscription is pending/provisioning/failed; there is no provisioning endpoint. openapi types `step` as a plain string – the UI tolerates values it does not know */
   provisioning: { step: ProvisionStep | null; failed: boolean; waitlisted: boolean } | null;
 }
 
 /**
- * GET /v1/me. openapi `required: [id,email,role,locale,timezone,createdAt,status,subscription,instance]` – every key is ALWAYS present;
+ * GET /v1/me. openapi `required: [id,email,role,locale,timezone,createdAt,status,suspendedAt,dataDeletionAt,subscription,instance]` – every key is ALWAYS present;
  * `status`, `subscription` and `instance` can be null (no subscription / an admin with a 2FA session; the other /v1/me* answer an admin with 403).
  */
 export interface MeDto {
@@ -349,6 +395,10 @@ export interface MeDto {
   timezone: string;
   createdAt: Iso;
   status: AccountStatus | null;
+  /** when the account was suspended (non-payment OR admin – one clock); null unless status = suspended */
+  suspendedAt: Iso | null;
+  /** earliest moment the data is deleted (= subscription.dataRetainedUntil); null unless status = suspended. Also set for a suspension by an admin (not indefinite). */
+  dataDeletionAt: Iso | null;
   subscription: SubscriptionDto | null;
   instance: InstanceDto | null;
 }

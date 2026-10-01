@@ -16,7 +16,7 @@ export interface MockFlags {
   offline: boolean;
   /** provisioning stays on the "container" step */
   provisionHold: boolean;
-  /** provisioning fails on the "probe" step */
+  /** provisioning fails on the "probe" step: rolling_back, then rolled_back (instance `failed`) */
   provisionFail: boolean;
   /** BLIK recurring available (backend BLIK_RECURRING_ENABLED) – otherwise manual_renewal */
   blikRecurring: boolean;
@@ -24,6 +24,14 @@ export interface MockFlags {
   paypal: boolean;
   /** capabilities still list BLIK for every currency (stale cache) – drives ?mock=blik-any-currency, the checkout/renew then answer 422 currency_not_supported_for_method */
   blikAnyCurrency: boolean;
+  /** ?mock=no-methods: GET /v1/payment-methods answers an empty list (PAYMENT_METHODS empty) */
+  noMethods: boolean;
+  /** ?mock=csrf-stale: the next mutation meets an outdated CSRF token (403 csrf_invalid); like the real client, the mock refreshes the token and repeats ONCE → succeeds */
+  csrfStale: boolean;
+  /** ?mock=csrf-broken: the server keeps answering 403 csrf_invalid even after the refresh – the error reaches the UI (the client never loops) */
+  csrfBroken: boolean;
+  /** ?mock=session-expired: the session cookie dies before the next authenticated call → 401 invalid_token once, then the sign-in screen */
+  expireSession: boolean;
   /** the "webhook" never arrives: a paid checkout stays unconfirmed (drives ?mock=confirming and the timeout message) */
   confirmHold: boolean;
   latencyMs: number;
@@ -97,11 +105,19 @@ export interface Db {
     logouts?: number;
     /** 422 currency_not_supported_for_method answers (checkout + renew) */
     currencyRejections?: number;
+    /** GET /v1/auth/csrf calls */
+    csrfFetches?: number;
+    /** mutations the mock rejected with 403 csrf_invalid (before the automatic single retry) */
+    csrfRejections?: number;
+    /** 401 invalid_token answers on authenticated calls */
+    sessionRejections?: number;
   };
   /** mock payments registry for POST /admin/payments/{id}/mark-refunded: `refundHandledAt` null = not refunded yet */
   payments: Record<string, { subscriptionId: string; receivedOnAdminSuspended: boolean; refundHandledAt: string | null }>;
   /** TOTP codes already accepted by POST /admin/login (anti-replay, like the backend: a code works once) */
   usedTotp: string[];
+  /** the (non-secret) CSRF double-submit token the mock "issued" with GET /v1/auth/csrf; null = no gh_csrf cookie yet */
+  csrf?: string | null;
   seq: number;
   /** mock magic links: fingerprints (never the tokens themselves) of links that were already redeemed – they are one-time */
   usedLinks?: string[];
@@ -114,6 +130,10 @@ export const DEFAULT_FLAGS: MockFlags = {
   blikRecurring: false,
   paypal: false,
   blikAnyCurrency: false,
+  noMethods: false,
+  csrfStale: false,
+  csrfBroken: false,
+  expireSession: false,
   confirmHold: false,
   latencyMs: 250,
   stepMs: 1400,

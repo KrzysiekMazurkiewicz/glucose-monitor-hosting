@@ -79,6 +79,12 @@ test.describe('magic link verification (/#/auth/verify?token=)', () => {
     await expect(page.getByRole('link', { name: 'Send a new link' })).toBeVisible();
   });
 
+  test('a short token ("abc") is 401 invalid_token → the "not valid" alert (not a validation error)', async ({ page }) => {
+    await page.goto('/auth/verify?token=abc');
+    await expect(page.getByTestId('verify-error')).toHaveAttribute('data-failure', 'invalid');
+    await expect(page.getByRole('alert')).toContainText('This link is not valid');
+  });
+
   test('German UI: translated error and button', async ({ page }) => {
     await page.addInitScript(() => window.localStorage.setItem('gh-lang', 'de'));
     await page.goto('/#/auth/verify?token=expired');

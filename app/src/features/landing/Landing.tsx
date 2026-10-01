@@ -212,7 +212,7 @@ export function Landing() {
                 <Card className="lift relative h-full">
                   <div className="mb-4 flex items-center justify-between gap-3">
                     <span className="inline-flex items-center gap-2.5 text-[0.85rem] font-bold uppercase tracking-[0.08em] text-primary">
-                      <span aria-hidden="true" className="grid h-9 w-9 place-items-center rounded-full bg-primary text-[1rem] font-extrabold tracking-normal text-primary-foreground">{s.n}</span>
+                      <span aria-hidden="true" className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-primary text-[1rem] font-extrabold tracking-normal text-primary-foreground">{s.n}</span>
                       {t('how_step', { n: s.n })}
                     </span>
                     <s.icon aria-hidden="true" className="h-6 w-6 text-muted" />

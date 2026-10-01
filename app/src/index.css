@@ -83,7 +83,7 @@
     @apply bg-background font-sans text-foreground antialiased;
     font-size: 17px;
     line-height: 1.55;
-    min-width: 320px;
+    min-width: 300px;
     overflow-x: hidden;
     /* break-word (not anywhere): only a word that cannot fit at all is broken. `anywhere` also lowers the min-content width,
        so shrinking flex items (nav links, logo, badges) were cut mid-word ("Prici|ng", "Gluco|Host"). */

@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError, makeProblem } from '@/api/problem';
 import { redirect } from '@/lib/redirect';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
 
@@ -225,5 +226,41 @@ describe('wizard – step 4 = order summary + ONE redirect to Stripe Checkout', 
     await user.click(screen.getByTestId('pay-submit'));
     await waitFor(() => expect(go).toHaveBeenCalledTimes(1));
     expect(sent).toEqual(['paypal', 'card']);
+  });
+
+  it.each([
+    ['invalid_chars', /not allowed\. Use only lowercase letters/i],
+    ['too_short', /too short/i],
+    ['too_long', /too long/i],
+    ['invalid_edges', /start or end with a hyphen/i],
+    ['reserved', /reserved/i],
+  ])('422 subdomain_invalid with reason=%s: back to step 3, its own message at the subdomain field', async (reason, re) => {
+    const user = userEvent.setup();
+    const go = vi.spyOn(redirect, 'to').mockImplementation(() => undefined);
+    const { router, api } = renderApp('/order/1', makeApi());
+    await toPaymentStep(user, 'unit-reason', false);
+    await user.click(screen.getByRole('checkbox', { name: /authorize automatic renewal/i }));
+    api.checkout = () => Promise.reject(new ApiError(makeProblem('subdomain_invalid', 422, 'Unprocessable Entity', { detail: `Subdomain is not allowed: ${reason}`, reason })));
+    await user.click(screen.getByTestId('pay-submit'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/order/3'));
+    const input = await screen.findByLabelText('Your address');
+    await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'));
+    expect(screen.getByTestId('error-summary')).toHaveTextContent(re);
+    expect(go).not.toHaveBeenCalled();
+    // typing a new value clears the stale server message
+    await user.type(input, 'x');
+    await waitFor(() => expect(screen.queryByTestId('error-summary')).not.toBeInTheDocument());
+  });
+
+  it('422 subdomain_invalid WITHOUT a reason (older backend): generic message at the subdomain field', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(redirect, 'to').mockImplementation(() => undefined);
+    const { router, api } = renderApp('/order/1', makeApi());
+    await toPaymentStep(user, 'unit-noreason', false);
+    await user.click(screen.getByRole('checkbox', { name: /authorize automatic renewal/i }));
+    api.checkout = () => Promise.reject(new ApiError(makeProblem('subdomain_invalid', 422, 'Unprocessable Entity')));
+    await user.click(screen.getByTestId('pay-submit'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/order/3'));
+    expect(await screen.findByTestId('error-summary')).toHaveTextContent(/This address is not valid: 3–40 letters/i);
   });
 });

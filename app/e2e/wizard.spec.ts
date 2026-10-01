@@ -123,9 +123,9 @@ test.describe('wizard', () => {
     await expect(page.getByTestId('suspended-banner')).toBeVisible();
   });
 
-  test('EUR plan: BLIK is filtered out by capabilities.currencies and a note explains why; PLN plan offers BLIK', async ({ page }) => {
+  test('EUR plan: BLIK is filtered out by GET /payment-methods?currency=EUR and a note explains why; PLN plan offers BLIK', async ({ page }) => {
     await fillWizardToPayment(page, { plan: 'standard', currency: 'EUR' });
-    await expect(page.getByTestId('pay-methods').getByRole('radio')).toHaveCount(1);
+    await expect(page.getByTestId('pay-methods').getByRole('radio')).toHaveCount(2); // EUR: card + SEPA Direct Debit (GET /payment-methods?currency=EUR)
     await expect(page.getByTestId('method-blocked-blik')).toHaveText('BLIK is not offered for plans in EUR (available in: PLN).');
   });
 
@@ -166,17 +166,19 @@ test.describe('wizard', () => {
     await page.locator('#c-renew').click();
     await page.getByTestId('pay-submit').click();
     await expect(page.getByTestId('currency-error-text')).toBeVisible();
-    await page.locator('#langsel').selectOption('pl');
+    await page.getByTestId('lang-switch').click();
+    await page.getByTestId('lang-option-pl').click();
     await expect(page.getByTestId('currency-error-text')).toContainText('Metoda BLIK jest dostępna tylko w walucie: PLN, a ten plan jest rozliczany w EUR. Zapłać kartą albo zmień plan na wariant w PLN.');
     await expect(page.getByTestId('currency-switch-card')).toHaveText('Zapłać kartą');
-    await page.locator('#langsel').selectOption('de');
+    await page.getByTestId('lang-switch').click();
+    await page.getByTestId('lang-option-de').click();
     await expect(page.getByTestId('currency-error-text')).toContainText('BLIK ist nur in PLN verfügbar, dieser Tarif wird aber in EUR abgerechnet. Zahlen Sie per Karte');
     await expect(page.getByTestId('currency-switch-card')).toHaveText('Mit Karte zahlen');
   });
 
   test('no PayPal when the API capabilities do not report it – neither as a method nor as a separate tab', async ({ page }) => {
     await fillWizardToPayment(page, { plan: 'standard' });
-    await expect(page.getByTestId('pay-methods').getByRole('radio')).toHaveCount(1); // EUR: card only
+    await expect(page.getByTestId('pay-methods').getByRole('radio')).toHaveCount(2); // EUR: card + SEPA Direct Debit
     await expect(page.getByRole('radio', { name: /paypal/i })).toHaveCount(0);
     await expect(page.getByRole('tab', { name: /paypal/i })).toHaveCount(0);
     await expect(page.getByText(/paypal/i)).toHaveCount(0);

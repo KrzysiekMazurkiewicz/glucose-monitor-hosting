@@ -37,5 +37,10 @@ export const renewBody = z.object({ method: z.enum(['card', 'blik', 'paypal']).d
 export const waitlistBody = z.object({ email, planId: z.string().max(64).optional(), locale, consent: z.literal(true) }).strict();
 export const deleteMeBody = z.object({ confirm: z.literal('DELETE') }).strict();
 export const subdomainParam = z.object({ name: z.string().min(1).max(100) });
-export const pageQuery = z.object({ limit: z.coerce.number().int().min(1).max(200).default(50), offset: z.coerce.number().int().min(0).default(0), status: z.string().max(40).optional() });
+const pageBase = { limit: z.coerce.number().int().min(1).max(200).default(50), offset: z.coerce.number().int().min(0).default(0) };
+/** Lista kont: `status` to dowolny wewnętrzny status subskrypcji (openapi: string) – bez enuma, nieznany daje pustą listę. */
+export const pageQuery = z.object({ ...pageBase, status: z.string().max(40).optional() });
+/** Statusy `webhook_events.status` (CHECK w migracji 001) = enum `status` w openapi dla GET /v1/admin/webhooks; nieznany => 422 validation_error. */
+export const WEBHOOK_STATUSES = ['received', 'processed', 'ignored', 'skipped_stale', 'manual_review', 'failed', 'rejected'] as const;
+export const webhookListQuery = z.object({ ...pageBase, status: z.enum(WEBHOOK_STATUSES).optional() });
 export const resolveBody = z.object({ resolution: z.enum(['approve', 'reject']), reason: z.string().min(3).max(500) }).strict();

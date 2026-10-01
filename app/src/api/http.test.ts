@@ -1,5 +1,13 @@
-import { describe, expect, it } from 'vitest';
-import { createHttpApi, TOKEN_KEY } from './http';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHttpApi as createRaw, LEGACY_TOKEN_KEY, type HttpOptions } from './http';
+import { onSessionExpired } from '@/lib/sessionEvents';
+
+/** default test setup: the CSRF cookie is present (no extra GET /auth/csrf), nothing in storage; tests override what they study */
+const createHttpApi = (baseUrl: string, o: HttpOptions = {}) =>
+  createRaw(baseUrl, { readCookie: (n) => (n === 'gh_csrf' ? 'csrf-test' : undefined), storage: memStorage(), ...o });
+
+/** the calls that are not the CSRF fetch */
+const real = (calls: Call[]) => calls.filter((c) => !c.url.endsWith('/v1/auth/csrf'));
 
 interface Call {
   url: string;
@@ -86,7 +94,7 @@ describe('HTTP adapter – paths and DTO shapes from openapi.yaml', () => {
     await api.requestMagicLink('a@b.co');
     await api.verifyMagicLink('tok');
     await api.logout();
-    expect(calls.map((c) => `${c.init.method} ${c.url}`)).toEqual([
+    expect(real(calls).map((c) => `${c.init.method} ${c.url}`)).toEqual([
       'POST /v1/me/cancel',
       'POST /v1/me/resume',
       'POST /v1/waitlist',
@@ -95,7 +103,7 @@ describe('HTTP adapter – paths and DTO shapes from openapi.yaml', () => {
       'POST /v1/auth/magic-link/verify',
       'POST /v1/auth/logout',
     ]);
-    expect(JSON.parse(String(calls[5]?.init.body))).toEqual({ token: 'tok' });
+    expect(JSON.parse(String(real(calls)[5]?.init.body))).toEqual({ token: 'tok' });
   });
 
   it('DELETE /v1/me sends {confirm:"DELETE"} and returns the 202 body (deletion is scheduled)', async () => {
@@ -140,40 +148,221 @@ describe('HTTP adapter – "brak w backendzie" stays in the mock', () => {
   });
 });
 
-describe('HTTP adapter – session modes (open question: cookie vs Bearer)', () => {
-  it('default (cookie): credentials include + CSRF header from the cookie on unsafe methods only, no Authorization', async () => {
+describe('HTTP adapter – cookie session + CSRF (openapi: gh_session httpOnly, gh_csrf double submit)', () => {
+  const csrfBody = (t: string) => json({ csrfToken: t });
+  const csrf403 = () => json({ type: 'x', title: 'Forbidden', status: 403, code: 'csrf_invalid' }, 403, 'application/problem+json');
+  const unauth401 = (code = 'invalid_token') => json({ type: 'x', title: 'Unauthorized', status: 401, code }, 401, 'application/problem+json');
+  const paths = (calls: Call[]) => calls.map((c) => `${c.init.method} ${c.url}`);
+
+  it('every request goes out with credentials: include; no Authorization header is ever sent', async () => {
     const { fetchImpl, calls } = fakeFetch(() => json({}));
-    const api = createHttpApi('', { fetchImpl, authMode: 'cookie', csrf: { cookie: 'gh_csrf', header: 'X-CSRF-Token' }, readCookie: (n) => (n === 'gh_csrf' ? 'csrf-123' : undefined), storage: memStorage({ [TOKEN_KEY]: 'ignored' }) });
+    const api = createHttpApi('', { fetchImpl });
     await api.getMe();
     await api.cancelSubscription();
-    expect(calls[0]?.init.credentials).toBe('include');
-    expect(hdr(calls[0])['X-CSRF-Token']).toBeUndefined();
-    expect(calls[1]?.init.credentials).toBe('include');
-    expect(hdr(calls[1])['X-CSRF-Token']).toBe('csrf-123');
-    expect(hdr(calls[1])['Authorization']).toBeUndefined();
+    for (const c of calls) {
+      expect(c.init.credentials).toBe('include');
+      expect(hdr(c)['Authorization']).toBeUndefined();
+    }
   });
 
-  it('bearer: keeps the token from login, sends Authorization, no credentials/CSRF, clears it on 401', async () => {
+  it('initSession: GET /v1/auth/csrf at start, removes the old Bearer key from sessionStorage', async () => {
+    const storage = memStorage({ [LEGACY_TOKEN_KEY]: 'old-jwt' });
+    const { fetchImpl, calls } = fakeFetch(() => csrfBody('tok-1'));
+    await createHttpApi('', { fetchImpl, storage, readCookie: () => undefined }).initSession();
+    expect(paths(calls)).toEqual(['GET /v1/auth/csrf']);
+    expect(calls[0]?.init.credentials).toBe('include');
+    expect(storage.getItem(LEGACY_TOKEN_KEY)).toBeNull();
+  });
+
+  it('a failing GET /auth/csrf at start does not break the app (initSession resolves)', async () => {
+    const { fetchImpl } = fakeFetch(() => Promise.reject(new TypeError('Failed to fetch')));
+    await expect(createHttpApi('', { fetchImpl, readCookie: () => undefined }).initSession()).resolves.toBeUndefined();
+  });
+
+  it('X-CSRF-Token (value of the gh_csrf cookie) goes on POST / PUT / PATCH / DELETE – and not on GET', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json({}));
+    const api = createHttpApi('', { fetchImpl });
+    await api.getMe();
+    await api.cancelSubscription(); // POST
+    await api.deleteAccount(); // DELETE
+    await api.logout(); // POST
+    expect(hdr(calls[0])['X-CSRF-Token']).toBeUndefined();
+    expect(calls.slice(1).filter((c) => c.url !== '/v1/auth/csrf').map((c) => [c.init.method, hdr(c)['X-CSRF-Token']])).toEqual([
+      ['POST', 'csrf-test'],
+      ['DELETE', 'csrf-test'],
+      ['POST', 'csrf-test'],
+    ]);
+  });
+
+  it('the public sign-in calls (signup, login, magic link, waitlist, admin login) need no CSRF header and trigger no CSRF fetch before them', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json({ session: { tokenType: 'cookie', expiresAt: 'x' }, accountId: 'a', position: 1 }));
+    const api = createHttpApi('', { fetchImpl, readCookie: () => undefined });
+    await api.joinWaitlist({ email: 'a@b.co', locale: 'pl', consent: true });
+    await api.requestMagicLink('a@b.co');
+    expect(paths(calls)).toEqual(['POST /v1/waitlist', 'POST /v1/auth/magic-link']);
+    for (const c of calls) expect(hdr(c)['X-CSRF-Token']).toBeUndefined();
+  });
+
+  it('without a cookie (cross-origin API) the token from GET /auth/csrf is fetched ONCE and used for the mutation', async () => {
+    const { fetchImpl, calls } = fakeFetch((c) => (c.url === '/v1/auth/csrf' ? csrfBody('from-body') : json({})));
+    const api = createHttpApi('', { fetchImpl, readCookie: () => undefined });
+    await api.cancelSubscription();
+    await api.resumeSubscription();
+    expect(paths(calls)).toEqual(['GET /v1/auth/csrf', 'POST /v1/me/cancel', 'POST /v1/me/resume']);
+    expect(hdr(calls[1])['X-CSRF-Token']).toBe('from-body');
+    expect(hdr(calls[2])['X-CSRF-Token']).toBe('from-body');
+  });
+
+  it('concurrent mutations without a token share ONE GET /auth/csrf', async () => {
+    const { fetchImpl, calls } = fakeFetch((c) => (c.url === '/v1/auth/csrf' ? csrfBody('shared') : json({})));
+    const api = createHttpApi('', { fetchImpl, readCookie: () => undefined });
+    await Promise.all([api.cancelSubscription(), api.resumeSubscription(), api.restartInstance('restart-key-1')]);
+    expect(calls.filter((c) => c.url === '/v1/auth/csrf')).toHaveLength(1);
+    expect(calls.filter((c) => c.url !== '/v1/auth/csrf').every((c) => hdr(c)['X-CSRF-Token'] === 'shared')).toBe(true);
+  });
+
+  it('403 csrf_invalid: refreshes the token and repeats the request exactly ONCE with the SAME Idempotency-Key and body → success', async () => {
+    let token = 'server-rotated'; // the server no longer accepts what the cookie holds
+    let post = 0;
+    const { fetchImpl, calls } = fakeFetch((c) => {
+      if (c.url === '/v1/auth/csrf') {
+        token = 'fresh';
+        return csrfBody('fresh');
+      }
+      post += 1;
+      return hdr(c)['X-CSRF-Token'] === token ? json({ subscriptionId: 's', instanceId: 'i', status: 'pending', payment: {}, instanceUrl: 'u' }, 201) : csrf403();
+    });
+    // the cookie still holds the stale value when the request is built; the retry uses the token that GET /auth/csrf just returned (= the new cookie)
+    const api = createHttpApi('', { fetchImpl, readCookie: () => 'stale' });
+    await expect(api.checkout(CHECKOUT, 'idem-key-123')).resolves.toMatchObject({ status: 'pending' });
+    expect(paths(calls)).toEqual(['POST /v1/checkout', 'GET /v1/auth/csrf', 'POST /v1/checkout']);
+    expect(post).toBe(2);
+    expect(hdr(calls[0])['X-CSRF-Token']).toBe('stale');
+    expect(hdr(calls[2])['X-CSRF-Token']).toBe('fresh');
+    expect(hdr(calls[0])['Idempotency-Key']).toBe('idem-key-123');
+    expect(hdr(calls[2])['Idempotency-Key']).toBe('idem-key-123');
+    expect(calls[2]?.init.body).toBe(calls[0]?.init.body);
+  });
+
+  it('403 csrf_invalid TWICE: one retry only, no loop – the second 403 reaches the caller as an ApiError', async () => {
+    const { fetchImpl, calls } = fakeFetch((c) => (c.url === '/v1/auth/csrf' ? csrfBody('t2') : csrf403()));
+    const api = createHttpApi('', { fetchImpl });
+    await expect(api.cancelSubscription()).rejects.toMatchObject({ problem: { status: 403, code: 'csrf_invalid' } });
+    expect(paths(calls)).toEqual(['POST /v1/me/cancel', 'GET /v1/auth/csrf', 'POST /v1/me/cancel']);
+  });
+
+  it('a 403 with another code (forbidden) is NOT retried and does not fetch a token', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json({ type: 'x', title: 'Forbidden', status: 403, code: 'forbidden' }, 403, 'application/problem+json'));
+    await expect(createHttpApi('', { fetchImpl }).cancelSubscription()).rejects.toMatchObject({ problem: { code: 'forbidden' } });
+    expect(paths(calls)).toEqual(['POST /v1/me/cancel']);
+  });
+
+  it('if the token refresh itself fails, that error is thrown (no endless retry)', async () => {
+    const { fetchImpl, calls } = fakeFetch((c) => (c.url === '/v1/auth/csrf' ? json({}, 500) : csrf403()));
+    await expect(createHttpApi('', { fetchImpl }).cancelSubscription()).rejects.toMatchObject({ problem: { status: 500 } });
+    expect(paths(calls)).toEqual(['POST /v1/me/cancel', 'GET /v1/auth/csrf']);
+  });
+
+  describe('401 invalid_token on an authenticated call = the session is gone', () => {
+    let seen = 0;
+    let off: () => void = () => undefined;
+    beforeEach(() => {
+      seen = 0;
+      off();
+      off = onSessionExpired(() => void (seen += 1));
+    });
+
+    it('emits ONE session-expired event (after a successful call proved a session) and fetches a fresh CSRF token', async () => {
+      let n = 0;
+      const { fetchImpl, calls } = fakeFetch((c) => (c.url === '/v1/auth/csrf' ? csrfBody('new') : ++n === 1 ? json({ id: 'a' }) : unauth401()));
+      const api = createHttpApi('', { fetchImpl });
+      await api.getMe();
+      await expect(api.getMe()).rejects.toMatchObject({ problem: { status: 401, code: 'invalid_token' } });
+      await vi.waitFor(() => expect(calls.some((c) => c.url === '/v1/auth/csrf')).toBe(true));
+      expect(seen).toBe(1);
+      await expect(api.getMe()).rejects.toMatchObject({ problem: { status: 401 } });
+      expect(seen).toBe(1); // already signed out: no second event
+    });
+
+    it('a 401 without any earlier session (never signed in) emits nothing', async () => {
+      const { fetchImpl } = fakeFetch((c) => (c.url === '/v1/auth/csrf' ? csrfBody('x') : unauth401()));
+      await expect(createHttpApi('', { fetchImpl }).getMe()).rejects.toMatchObject({ problem: { status: 401 } });
+      expect(seen).toBe(0);
+    });
+
+    it('Bearer-era `unauthorized` is treated the same way', async () => {
+      let n = 0;
+      const { fetchImpl } = fakeFetch((c) => (c.url === '/v1/auth/csrf' ? csrfBody('x') : ++n === 1 ? json({}) : unauth401('unauthorized')));
+      const api = createHttpApi('', { fetchImpl });
+      await api.getMe();
+      await expect(api.getMe()).rejects.toMatchObject({ problem: { code: 'unauthorized' } });
+      expect(seen).toBe(1);
+    });
+
+    it('a failed sign-in (401 invalid_credentials / invalid_token of a dead magic link) is NOT "session expired"', async () => {
+      let n = 0;
+      const { fetchImpl } = fakeFetch(() => (++n === 1 ? json({}) : unauth401()));
+      const api = createHttpApi('', { fetchImpl });
+      await api.getMe(); // a session exists
+      await expect(api.verifyMagicLink('dead-token-1')).rejects.toMatchObject({ problem: { code: 'invalid_token' } });
+      await expect(api.login({ email: 'a@b.co', password: 'x' })).rejects.toMatchObject({ problem: { status: 401 } });
+      expect(seen).toBe(0);
+    });
+  });
+
+  it('sign-in WITH a transitional Bearer token (SESSION_BEARER_ENABLED=true): the token is neither stored, nor returned, nor sent', async () => {
     const storage = memStorage();
-    let next = 0;
-    const answers = [
-      () => json({ session: { token: 'jwt-1', tokenType: 'Bearer', expiresAt: 'x' } }),
-      () => json({}),
-      () => json({ type: 'x', title: 'Unauthorized', status: 401, code: 'unauthorized' }, 401, 'application/problem+json'),
-      () => json({}),
+    const setItem = vi.spyOn(storage, 'setItem');
+    const { fetchImpl, calls } = fakeFetch((c) =>
+      c.url === '/v1/auth/login' ? json({ session: { token: 'jwt-secret', tokenType: 'Bearer', expiresAt: '2026-10-08T00:00:00Z' } }) : c.url === '/v1/auth/csrf' ? csrfBody('c1') : json({}),
+    );
+    const api = createHttpApi('', { fetchImpl, storage, readCookie: () => undefined });
+    const r = await api.login({ email: 'a@b.co', password: 'pw' });
+    expect(r).toEqual({ tokenType: 'Bearer', expiresAt: '2026-10-08T00:00:00Z' });
+    expect(JSON.stringify(r)).not.toContain('jwt-secret');
+    await api.getMe();
+    await api.cancelSubscription();
+    expect(calls.some((c) => hdr(c)['Authorization'] !== undefined)).toBe(false);
+    expect(setItem).not.toHaveBeenCalled();
+    expect(calls.map((c) => c.init.credentials)).toEqual(calls.map(() => 'include'));
+  });
+
+  it('sign-in WITHOUT a token (SESSION_BEARER_ENABLED=false → {tokenType:"cookie", expiresAt}) works; the CSRF token is fetched after it', async () => {
+    const { fetchImpl, calls } = fakeFetch((c) => (c.url === '/v1/auth/csrf' ? csrfBody('after-login') : json({ session: { tokenType: 'cookie', expiresAt: '2026-10-08T00:00:00Z' }, accountId: 'acc_1' })));
+    const api = createHttpApi('', { fetchImpl, readCookie: () => undefined });
+    expect(await api.login({ email: 'a@b.co', password: 'pw' })).toEqual({ tokenType: 'cookie', expiresAt: '2026-10-08T00:00:00Z' });
+    expect((await api.signup({ email: 'a@b.co', locale: 'pl', timezone: 'UTC', consents: { terms: true, privacy: true, healthData: true, termsVersion: 'v' } })).session).toEqual({
+      tokenType: 'cookie',
+      expiresAt: '2026-10-08T00:00:00Z',
+    });
+    expect(paths(calls)).toEqual(['POST /v1/auth/login', 'GET /v1/auth/csrf', 'POST /v1/signup', 'GET /v1/auth/csrf']);
+  });
+
+  it('GET /v1/payment-methods[?currency=] → {items} is unwrapped; the currency is URL-encoded', async () => {
+    const items = [
+      { method: 'card', currencies: ['EUR', 'PLN'], recurring: true, manualRenewal: false },
+      { method: 'p24', currencies: ['PLN'], recurring: false, manualRenewal: true },
     ];
-    const { fetchImpl, calls } = fakeFetch(() => (answers[next++] ?? answers[3]!)());
-    const api = createHttpApi('', { fetchImpl, authMode: 'bearer', storage, csrf: { cookie: 'c', header: 'h' }, readCookie: () => 'csrf' });
-    await api.login({ email: 'a@b.co', password: 'pw' });
-    expect(storage.getItem(TOKEN_KEY)).toBe('jwt-1');
-    await api.getMe();
-    expect(hdr(calls[1])['Authorization']).toBe('Bearer jwt-1');
-    expect(calls[1]?.init.credentials).toBeUndefined();
-    expect(hdr(calls[1])['h']).toBeUndefined();
-    await expect(api.getMe()).rejects.toMatchObject({ problem: { code: 'unauthorized' } });
-    expect(storage.getItem(TOKEN_KEY)).toBeNull();
-    await api.getMe();
-    expect(hdr(calls[3])['Authorization']).toBeUndefined();
+    const { fetchImpl, calls } = fakeFetch(() => json({ items }));
+    const api = createHttpApi('', { fetchImpl });
+    expect(await api.getPaymentMethods('PLN')).toEqual(items);
+    expect(await api.getPaymentMethods()).toEqual(items);
+    expect(await api.getPaymentMethods('E/R')).toEqual(items);
+    expect(calls.map((c) => c.url)).toEqual(['/v1/payment-methods?currency=PLN', '/v1/payment-methods', '/v1/payment-methods?currency=E%2FR']);
+  });
+
+  it.each([
+    ['method_not_available', { method: 'paypal' }],
+    ['currency_not_supported_for_method', { method: 'p24', currency: 'EUR', allowedCurrencies: ['PLN'] }],
+  ])('422 %s keeps its extension members', async (code, extra) => {
+    const { fetchImpl } = fakeFetch(() => json({ type: 'x', title: 'Unprocessable', status: 422, code, ...extra }, 422, 'application/problem+json'));
+    await expect(createHttpApi('', { fetchImpl }).renew({ method: 'p24' }, 'key-abc-123')).rejects.toMatchObject({ problem: { status: 422, code, ...extra } });
+  });
+
+  it('GET /v1/me keeps suspendedAt and dataDeletionAt', async () => {
+    const me = { id: 'a', email: 'a@b.co', role: 'customer', suspendedAt: '2026-09-01T00:00:00Z', dataDeletionAt: '2026-11-14T00:00:00Z', subscription: null, instance: null };
+    const { fetchImpl } = fakeFetch(() => json(me));
+    expect(await createHttpApi('', { fetchImpl }).getMe()).toMatchObject({ suspendedAt: '2026-09-01T00:00:00Z', dataDeletionAt: '2026-11-14T00:00:00Z' });
   });
 });
 
@@ -203,6 +392,13 @@ describe('HTTP adapter – RFC 7807 errors', () => {
     await expect(createHttpApi('', { fetchImpl }).checkout(CHECKOUT, 'k')).rejects.toMatchObject({ problem: { code: 'suspended_by_admin' } });
   });
 
+  it('500 internal_error: code kept, X-Request-Id header exposed as problem.requestId (no technical detail needed)', async () => {
+    const { fetchImpl } = fakeFetch(
+      () => new Response(JSON.stringify({ type: 'https://glucohost.example/problems/internal-error', title: 'Internal Server Error', status: 500, code: 'internal_error', instance: '/v1/status' }), { status: 500, headers: { 'content-type': 'application/problem+json', 'x-request-id': 'req-abc123' } }),
+    );
+    await expect(createHttpApi('', { fetchImpl }).getStatus()).rejects.toMatchObject({ problem: { code: 'internal_error', status: 500, requestId: 'req-abc123' } });
+  });
+
   it('maps a thrown fetch (offline) to network_error and an HTML 502 to server_error', async () => {
     await expect(createHttpApi('', { fetchImpl: () => Promise.reject(new TypeError('Failed to fetch')) }).getStatus()).rejects.toMatchObject({ problem: { code: 'network_error' } });
     const { fetchImpl } = fakeFetch(() => new Response('<html>Bad gateway</html>', { status: 502 }));
@@ -210,37 +406,40 @@ describe('HTTP adapter – RFC 7807 errors', () => {
   });
 });
 
-describe('POST /v1/auth/magic-link/verify – session according to VITE_AUTH_MODE', () => {
+describe('POST /v1/auth/magic-link/verify – cookie session', () => {
   const session = { session: { token: 'jwt-magic', tokenType: 'Bearer', expiresAt: '2026-10-07T00:00:00Z' } };
 
-  it('bearer: sends {token}, keeps the returned JWT in storage', async () => {
+  it('sends {token} with credentials, returns the session WITHOUT the token and stores nothing in JS', async () => {
     const storage = memStorage();
-    const { fetchImpl, calls } = fakeFetch(() => json(session));
-    const r = await createHttpApi('', { fetchImpl, authMode: 'bearer', storage }).verifyMagicLink('one-time-token');
-    expect(r.token).toBe('jwt-magic');
+    const { fetchImpl, calls } = fakeFetch((c) => (c.url === '/v1/auth/csrf' ? json({ csrfToken: 'c' }) : json(session)));
+    const r = await createHttpApi('', { fetchImpl, storage }).verifyMagicLink('one-time-token');
+    expect(r).toEqual({ tokenType: 'Bearer', expiresAt: '2026-10-07T00:00:00Z' });
     expect(calls[0]?.url).toBe('/v1/auth/magic-link/verify');
     expect(calls[0]?.init.method).toBe('POST');
-    expect(JSON.parse(String(calls[0]?.init.body))).toEqual({ token: 'one-time-token' });
-    expect(storage.getItem(TOKEN_KEY)).toBe('jwt-magic');
-  });
-
-  it('cookie: includes credentials and stores nothing in JS (the backend sets the cookie)', async () => {
-    const storage = memStorage();
-    const { fetchImpl, calls } = fakeFetch(() => json(session));
-    await createHttpApi('', { fetchImpl, authMode: 'cookie', storage, readCookie: () => undefined }).verifyMagicLink('one-time-token');
     expect(calls[0]?.init.credentials).toBe('include');
-    expect(storage.getItem(TOKEN_KEY)).toBeNull();
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual({ token: 'one-time-token' });
+    expect(storage.getItem(LEGACY_TOKEN_KEY)).toBeNull();
   });
 
-  it('401 invalid_token is surfaced with its code and does NOT wipe an existing bearer session', async () => {
-    const storage = memStorage({ [TOKEN_KEY]: 'still-valid' });
+  it('401 invalid_token is surfaced with its code', async () => {
     const { fetchImpl } = fakeFetch(() => json({ type: 'https://glucohost.example/problems/invalid-token', title: 'Link is invalid, expired or already used', status: 401, code: 'invalid_token' }, 401, 'application/problem+json'));
-    await expect(createHttpApi('', { fetchImpl, authMode: 'bearer', storage }).verifyMagicLink('x')).rejects.toMatchObject({ problem: { status: 401, code: 'invalid_token' } });
-    expect(storage.getItem(TOKEN_KEY)).toBe('still-valid');
+    await expect(createHttpApi('', { fetchImpl }).verifyMagicLink('x')).rejects.toMatchObject({ problem: { status: 401, code: 'invalid_token' } });
+  });
+
+  it('a short/garbage token ("abc") is 401 invalid_token; only an EMPTY token is 422 validation_error', async () => {
+    const { fetchImpl } = fakeFetch((c) => {
+      const tok = (JSON.parse(String(c.init.body)) as { token: string }).token;
+      return tok === ''
+        ? json({ type: 'https://glucohost.example/problems/validation-error', title: 'Unprocessable Entity', status: 422, code: 'validation_error', errors: [{ field: 'token', code: 'too_small', message: 'Too small' }] }, 422, 'application/problem+json')
+        : json({ type: 'https://glucohost.example/problems/invalid-token', title: 'Unauthorized', status: 401, code: 'invalid_token', detail: 'Link is invalid' }, 401, 'application/problem+json');
+    });
+    const api = createHttpApi('', { fetchImpl });
+    await expect(api.verifyMagicLink('abc')).rejects.toMatchObject({ problem: { status: 401, code: 'invalid_token' } });
+    await expect(api.verifyMagicLink('')).rejects.toMatchObject({ problem: { status: 422, code: 'validation_error', errors: [{ field: 'token', code: 'too_small' }] } });
   });
 
   it('a network failure rejects with network_error', async () => {
-    const api = createHttpApi('', { fetchImpl: () => Promise.reject(new TypeError('Failed to fetch')), authMode: 'bearer', storage: memStorage() });
+    const api = createHttpApi('', { fetchImpl: () => Promise.reject(new TypeError('Failed to fetch')) });
     await expect(api.verifyMagicLink('x')).rejects.toMatchObject({ problem: { code: 'network_error' } });
   });
 });
@@ -261,22 +460,19 @@ describe('HTTP adapter – capabilities, admin login, refunds (openapi.yaml)', (
     expect(await createHttpApi('', { fetchImpl }).getSession()).toEqual({ authenticated: true, email: 'admin@x.test', role: 'admin' });
   });
 
-  it('POST /v1/admin/login sends {email,password,totp} and keeps the 2 h bearer token', async () => {
-    const storage = memStorage();
-    const { fetchImpl, calls } = fakeFetch(() => json({ session: { token: 'jwt-admin', tokenType: 'Bearer', expiresAt: '2026-10-01T02:00:00Z' } }));
-    const r = await createHttpApi('', { fetchImpl, authMode: 'bearer', storage }).adminLogin({ email: 'a@x.test', password: 'pw', totp: '123456' });
-    expect(r.token).toBe('jwt-admin');
+  it('POST /v1/admin/login sends {email,password,totp}; the session comes back without a token (2 h cookie)', async () => {
+    const { fetchImpl, calls } = fakeFetch((c) => (c.url === '/v1/auth/csrf' ? json({ csrfToken: 'c' }) : json({ session: { token: 'jwt-admin', tokenType: 'Bearer', expiresAt: '2026-10-01T02:00:00Z' } })));
+    const r = await createHttpApi('', { fetchImpl }).adminLogin({ email: 'a@x.test', password: 'pw', totp: '123456' });
+    expect(r).toEqual({ tokenType: 'Bearer', expiresAt: '2026-10-01T02:00:00Z' });
     expect(calls[0]?.url).toBe('/v1/admin/login');
     expect(calls[0]?.init.method).toBe('POST');
+    expect(calls[0]?.init.credentials).toBe('include');
     expect(JSON.parse(String(calls[0]?.init.body))).toEqual({ email: 'a@x.test', password: 'pw', totp: '123456' });
-    expect(storage.getItem(TOKEN_KEY)).toBe('jwt-admin');
   });
 
-  it.each([['invalid_credentials', 401], ['totp_required', 401], ['rate_limited', 429]])('admin login %s keeps its code and does NOT wipe an existing session', async (code, status) => {
-    const storage = memStorage({ [TOKEN_KEY]: 'keep' });
+  it.each([['invalid_credentials', 401], ['totp_required', 401], ['rate_limited', 429]])('admin login %s keeps its code', async (code, status) => {
     const { fetchImpl } = fakeFetch(() => problem(status, code));
-    await expect(createHttpApi('', { fetchImpl, authMode: 'bearer', storage }).adminLogin({ email: 'a@x.test', password: 'pw', totp: '123456' })).rejects.toMatchObject({ problem: { status, code } });
-    expect(storage.getItem(TOKEN_KEY)).toBe('keep');
+    await expect(createHttpApi('', { fetchImpl }).adminLogin({ email: 'a@x.test', password: 'pw', totp: '123456' })).rejects.toMatchObject({ problem: { status, code } });
   });
 
   it('a 422 validation_error on the admin login keeps errors[] (field totp)', async () => {
@@ -284,29 +480,24 @@ describe('HTTP adapter – capabilities, admin login, refunds (openapi.yaml)', (
     await expect(createHttpApi('', { fetchImpl }).adminLogin({ email: 'a@x.test', password: 'pw', totp: 'abc' })).rejects.toMatchObject({ problem: { code: 'validation_error', errors: [{ field: 'totp' }] } });
   });
 
-  it('logout: works for an admin too (POST /v1/auth/logout → 204 with the Bearer token) and drops the local token', async () => {
-    const storage = memStorage({ [TOKEN_KEY]: 'admin-jwt' });
+  it('logout: works for an admin too (POST /v1/auth/logout → 204) and carries the CSRF header of the cookie session', async () => {
     const { fetchImpl, calls } = fakeFetch(() => new Response(null, { status: 204 }));
-    await createHttpApi('', { fetchImpl, authMode: 'bearer', storage }).logout();
-    expect(calls).toHaveLength(1);
+    await createHttpApi('', { fetchImpl }).logout();
     expect(calls[0]?.url).toBe('/v1/auth/logout');
     expect(calls[0]?.init.method).toBe('POST');
-    expect(hdr(calls[0])['Authorization']).toBe('Bearer admin-jwt');
-    expect(storage.getItem(TOKEN_KEY)).toBeNull();
+    expect(calls[0]?.init.credentials).toBe('include');
+    expect(hdr(calls[0])['X-CSRF-Token']).toBe('csrf-test');
+    expect(hdr(calls[0])['Authorization']).toBeUndefined();
   });
 
-  it('logout: 401 (the token was already revoked / expired) is not an error – the goal is reached, the local token is dropped', async () => {
-    const storage = memStorage({ [TOKEN_KEY]: 'old-jwt' });
-    const { fetchImpl } = fakeFetch(() => problem(401, 'unauthorized'));
-    await expect(createHttpApi('', { fetchImpl, authMode: 'bearer', storage }).logout()).resolves.toBeUndefined();
-    expect(storage.getItem(TOKEN_KEY)).toBeNull();
+  it('logout: 401 (the session was already dead) is not an error – the goal is reached', async () => {
+    const { fetchImpl } = fakeFetch((c) => (c.url === '/v1/auth/csrf' ? json({ csrfToken: 'c' }) : problem(401, 'invalid_token')));
+    await expect(createHttpApi('', { fetchImpl }).logout()).resolves.toBeUndefined();
   });
 
-  it('logout: a 403 is NOT swallowed any more (the backend no longer answers it for an admin)', async () => {
-    const storage = memStorage({ [TOKEN_KEY]: 'jwt' });
-    const { fetchImpl } = fakeFetch(() => problem(403, 'forbidden'));
-    await expect(createHttpApi('', { fetchImpl, authMode: 'bearer', storage }).logout()).rejects.toMatchObject({ problem: { status: 403 } });
-    expect(storage.getItem(TOKEN_KEY)).toBeNull();
+  it('logout: a 403 forbidden is NOT swallowed', async () => {
+    const { fetchImpl } = fakeFetch((c) => (c.url === '/v1/auth/csrf' ? json({ csrfToken: 'c' }) : problem(403, 'forbidden')));
+    await expect(createHttpApi('', { fetchImpl }).logout()).rejects.toMatchObject({ problem: { status: 403 } });
   });
 
   it('GET /v1/billing/capabilities keeps `currencies` per method', async () => {
@@ -329,11 +520,9 @@ describe('HTTP adapter – capabilities, admin login, refunds (openapi.yaml)', (
     }
   });
 
-  it('logout: a real failure (500) is re-thrown, but the token is dropped anyway', async () => {
-    const storage = memStorage({ [TOKEN_KEY]: 'jwt' });
-    const { fetchImpl } = fakeFetch(() => problem(500, 'internal_error'));
-    await expect(createHttpApi('', { fetchImpl, authMode: 'bearer', storage }).logout()).rejects.toMatchObject({ problem: { status: 500 } });
-    expect(storage.getItem(TOKEN_KEY)).toBeNull();
+  it('logout: a real failure (500) is re-thrown', async () => {
+    const { fetchImpl } = fakeFetch((c) => (c.url === '/v1/auth/csrf' ? json({ csrfToken: 'c' }) : problem(500, 'internal_error')));
+    await expect(createHttpApi('', { fetchImpl }).logout()).rejects.toMatchObject({ problem: { status: 500 } });
   });
 
   it('GET /v1/admin/accounts: unrefundedPayments + paidWhileAdminSuspended (boolean) are mapped; filter "refund" keeps only those', async () => {
@@ -376,5 +565,37 @@ describe('HTTP adapter – capabilities, admin login, refunds (openapi.yaml)', (
     expect(JSON.parse(String(calls[0]?.init.body))).toEqual(body);
     const r = fakeFetch(() => problem(422, 'method_not_available'));
     await expect(createHttpApi('', { fetchImpl: r.fetchImpl }).checkout(body, 'k')).rejects.toMatchObject({ problem: { status: 422, code: 'method_not_available' } });
+  });
+});
+
+describe('HTTP adapter – new backend problem codes and `reason` (QA contract report R3/R4)', () => {
+  const pj = (status: number, body: Record<string, unknown>) => json({ title: 'x', status, ...body }, status, 'application/problem+json');
+
+  it('checkout 422 subdomain_invalid carries `reason` into ApiError.problem', async () => {
+    const { fetchImpl } = fakeFetch(() => pj(422, { code: 'subdomain_invalid', detail: 'Subdomain is not allowed: invalid_chars', reason: 'invalid_chars' }));
+    await expect(createHttpApi('', { fetchImpl }).checkout(CHECKOUT, 'key-abc-123')).rejects.toMatchObject({
+      problem: { status: 422, code: 'subdomain_invalid', reason: 'invalid_chars' },
+    });
+  });
+
+  it.each(['too_short', 'too_long', 'invalid_chars', 'invalid_edges', 'reserved'])('subdomain_invalid reason %s passes through', async (reason) => {
+    const { fetchImpl } = fakeFetch(() => pj(422, { code: 'subdomain_invalid', reason }));
+    await expect(createHttpApi('', { fetchImpl }).checkout(CHECKOUT, 'key-abc-123')).rejects.toMatchObject({ problem: { reason } });
+  });
+
+  it('currency_not_supported_for_method still passes method / currency / allowedCurrencies', async () => {
+    const { fetchImpl } = fakeFetch(() => pj(422, { code: 'currency_not_supported_for_method', method: 'blik', currency: 'EUR', allowedCurrencies: ['PLN'] }));
+    await expect(createHttpApi('', { fetchImpl }).checkout(CHECKOUT, 'key-abc-123')).rejects.toMatchObject({
+      problem: { code: 'currency_not_supported_for_method', method: 'blik', currency: 'EUR', allowedCurrencies: ['PLN'] },
+    });
+  });
+
+  it.each([
+    [400, 'invalid_signature'],
+    [404, 'webhook_event_not_found'],
+    [409, 'not_in_review'],
+  ])('%i %s is kept as the problem code', async (status, code) => {
+    const { fetchImpl } = fakeFetch(() => pj(status, { code }));
+    await expect(createHttpApi('', { fetchImpl }).checkout(CHECKOUT, 'key-abc-123')).rejects.toMatchObject({ problem: { status, code } });
   });
 });

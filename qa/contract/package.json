@@ -1,0 +1,21 @@
+{
+  "name": "ns-hosting-contract-qa",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:adapter": "node build-adapter.mjs",
+    "test": "tsx run.ts",
+    "typecheck": "tsx gen-fixtures.ts && tsc -p tsconfig.fixtures.json"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.3",
+    "@types/pg": "^8.23.1",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
+    "esbuild": "^0.28.2",
+    "pg": "^8.23.1",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3",
+    "yaml": "^2.9.1"
+  }
+}
