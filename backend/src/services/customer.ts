@@ -12,6 +12,7 @@ import { ProblemError, problemType } from './errors.js';
 import { applyEvent, getPlan, lockSub, type SubRow } from './subscriptions.js';
 import { instanceUrl } from './instance-spec.js';
 import { checkoutReturnUrl } from './urls.js';
+import { activePlanCurrencies, assertCurrencySupported, assertMethodAvailable, availableMethods, methodCurrencies, methodMode } from './payment-methods.js';
 import { assertValidInstanceSettings, disabledAlarmKeys, disablesLowAlarm, type InstanceSettings } from './ns-settings.js';
 
 export interface CheckoutInput {
@@ -29,12 +30,10 @@ export interface CheckoutInput {
 export const suspendedByAdminProblem = () =>
   new ProblemError(409, 'suspended_by_admin', 'This account was suspended by an administrator; a payment will not restore it. Contact support.', { suspensionReason: 'admin', type: problemType('suspended-by-admin') });
 
-/** Tryb rozliczania wynika z metody: karta = recurring; BLIK = recurring tylko gdy włączony (PLN, preview), inaczej manual_renewal. */
+/** Tryb rozliczania wynika z metody i configu (patrz payment-methods.ts); cena 0 (trial) => bez dostawcy. */
 export function billingModeFor(ctx: Ctx, method: PaymentMethod, currency: string, priceMinor: number): BillingMode {
   if (priceMinor === 0) return 'manual_renewal'; // trial/free: brak subskrypcji u dostawcy
-  if (method === 'card') return 'recurring';
-  if (method === 'paypal') return 'manual_renewal'; // PayPal (gdy włączony): tylko płatność jednorazowa + przypomnienia
-  return ctx.config.blikRecurringEnabled && currency === 'PLN' ? 'recurring' : 'manual_renewal';
+  return methodMode(ctx, method, currency);
 }
 
 export interface PaymentInfo {
@@ -63,30 +62,11 @@ async function auditAlarmsDisabled(tx: Tx, now: Date, accountId: string, instanc
   );
 }
 
-/** 422 `method_not_available`: metoda znana, ale wyłączona konfiguracją (dziś tylko PayPal przy PAYPAL_ENABLED=false). */
-export function assertMethodAvailable(ctx: Ctx, method: PaymentMethod): void {
-  if (!availableMethods(ctx).includes(method)) throw new ProblemError(422, 'method_not_available', `Payment method ${method} is not available`, { method });
-}
-export const availableMethods = (ctx: Ctx): PaymentMethod[] => (ctx.config.paypalEnabled ? ['card', 'blik', 'paypal'] : ['card', 'blik']);
-
-/** Jedyne ograniczenie walutowe wbudowane w backend: BLIK działa wyłącznie w PLN. Pozostałe metody przyjmują każdą walutę aktywnego planu. */
-export const METHOD_CURRENCY_RESTRICTIONS: Partial<Record<PaymentMethod, readonly string[]>> = { blik: ['PLN'] };
-
-/** 422 `currency_not_supported_for_method`: metoda jest dostępna, ale nie dla waluty wybranego planu (BLIK tylko PLN). Metoda `none`/plan za 0 nie przechodzi tędy. */
-export function assertCurrencySupported(method: PaymentMethod, currency: string): void {
-  const allowed = METHOD_CURRENCY_RESTRICTIONS[method];
-  if (allowed && !allowed.includes(currency))
-    throw new ProblemError(422, 'currency_not_supported_for_method', `Payment method ${method} does not support ${currency} (allowed: ${allowed.join(', ')})`, { method, currency, allowedCurrencies: [...allowed] });
-}
-
-/** Publiczne możliwości płatności. `currencies`: dla każdej dostępnej metody waluty, w których backend ją przyjmie (waluty aktywnych planów, BLIK zawężony do PLN). Ceny/plany są w GET /v1/plans. */
+/** Publiczne możliwości płatności. `currencies`: dla każdej dostępnej metody waluty, w których backend ją przyjmie (waluty aktywnych planów zawężone ograniczeniem metody). Ceny/plany: GET /v1/plans, metody z trybem: GET /v1/payment-methods. */
 export async function billingCapabilities(ctx: Ctx) {
-  const planCurrencies = (await ctx.db.query('SELECT DISTINCT currency FROM plans WHERE active ORDER BY currency')).rows.map((r) => r.currency as string);
+  const planCurrencies = await activePlanCurrencies(ctx);
   const currencies: Record<string, string[]> = {};
-  for (const m of availableMethods(ctx)) {
-    const allowed = METHOD_CURRENCY_RESTRICTIONS[m];
-    currencies[m] = allowed ? planCurrencies.filter((c) => allowed.includes(c)) : [...planCurrencies];
-  }
+  for (const m of availableMethods(ctx)) currencies[m] = methodCurrencies(m, planCurrencies);
   return {
     methods: availableMethods(ctx),
     currencies,

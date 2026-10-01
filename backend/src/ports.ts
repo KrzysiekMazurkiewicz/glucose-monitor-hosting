@@ -5,7 +5,9 @@
 
 // ------------------------------------------------------------------ płatności
 export type BillingMode = 'recurring' | 'manual_renewal';
-export type PaymentMethod = 'card' | 'blik' | 'paypal';
+/** Jedno źródło prawdy dla enuma metod (zod, openapi i test zgodności korzystają z tej listy). Kolejność = kolejność w odpowiedziach API. */
+export const PAYMENT_METHODS = ['card', 'blik', 'paypal', 'p24', 'sepa_debit'] as const;
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 
 export interface CheckoutRequest {
   /** Nasz identyfikator subskrypcji – trafia do metadata u dostawcy (gh_subscription_id). */

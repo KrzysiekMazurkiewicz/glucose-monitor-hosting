@@ -44,10 +44,28 @@ paths:
         Zależy wyłącznie od konfiguracji serwera. Nagłówek `Cache-Control: public, max-age=60`. Waluty i plany: `GET /v1/plans` (nie duplikujemy).
         `paypal` pojawia się w `methods` tylko przy `PAYPAL_ENABLED=true` (domyślnie wyłączone); przy wyłączonym `POST /v1/checkout` i `/v1/me/renew` z `method=paypal` zwracają 422 `method_not_available`.
         `blikMode` = `recurring` przy `BLIK_RECURRING_ENABLED=true` (PLN), inaczej `manual_renewal`.
-        `currencies`: dla każdej metody z `methods` lista walut (ISO 4217, alfabetycznie), w których backend ją przyjmie. Waluty = waluty aktywnych planów (`plans.active`, te same co w `GET /v1/plans`); jedyne wbudowane ograniczenie to BLIK tylko PLN. Klucze `currencies` = elementy `methods`.
-        Metoda dostępna, ale waluta planu nieobsługiwana (BLIK + plan w EUR) → `POST /v1/checkout` i `POST /v1/me/renew` zwracają 422 `currency_not_supported_for_method` (z `method`, `currency`, `allowedCurrencies`); wyjątek: plan za 0 (trial) nie wymaga płatności i nie jest sprawdzany.
+        `currencies`: dla każdej metody z `methods` lista walut (ISO 4217, alfabetycznie), w których backend ją przyjmie. Waluty = waluty aktywnych planów (`plans.active`, te same co w `GET /v1/plans`); ograniczenia wbudowane w kod: BLIK i P24 tylko PLN, `sepa_debit` tylko EUR. Klucze `currencies` = elementy `methods`.
+        Metoda dostępna, ale waluta planu nieobsługiwana (np. BLIK/P24 + plan w EUR, SEPA + plan w PLN) → `POST /v1/checkout` i `POST /v1/me/renew` zwracają 422 `currency_not_supported_for_method` (z `method`, `currency`, `allowedCurrencies`); wyjątek: plan za 0 (trial) nie wymaga płatności i nie jest sprawdzany.
       responses:
         '200': { description: OK, headers: { Cache-Control: { schema: { type: string } } }, content: { application/json: { schema: { $ref: '#/components/schemas/BillingCapabilities' } } } }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/payment-methods:
+    get:
+      tags: [public]
+      summary: Dostępne metody płatności z walutami i trybem rozliczania (publiczne, bez auth)
+      description: |
+        Lista metod włączonych w configu (`PAYMENT_METHODS`, `PAYPAL_ENABLED`), w kolejności `card, blik, paypal, p24, sepa_debit`. `Cache-Control: public, max-age=60`.
+        `currencies` = waluty aktywnych planów zawężone ograniczeniem metody (BLIK i P24: PLN, SEPA Direct Debit: EUR; karta i PayPal: każda). Ta sama lista co `GET /v1/billing/capabilities` → `currencies`.
+        Tryb: `recurring` (odnawia dostawca) albo `manualRenewal` (płatność jednorazowa + przypomnienia, `POST /v1/me/renew`); dokładnie jedno z pól `recurring`/`manualRenewal` jest `true`.
+        Domyślnie: karta (w tym Apple Pay / Google Pay – to ta sama metoda `card`) `recurring`; `paypal` `recurring` (do weryfikacji na koncie Stripe test); `blik` `manualRenewal` dopóki `BLIK_RECURRING_ENABLED=false` (po włączeniu `recurring`, tylko PLN); `p24` zawsze `manualRenewal`; `sepa_debit` `recurring`. Tryb `paypal` można nadpisać w configu (`PAYMENT_METHODS=…,paypal:manual_renewal`).
+        `?currency=EUR` (ISO 4217, wielkie litery) zostawia tylko metody obsługujące tę walutę i podaje tryb właściwy dla tej waluty (BLIK recurring tylko PLN); zła wartość → 422 `validation_error`. Nieznana lub nieobsługiwana waluta → pusta lista.
+        `POST /v1/checkout` i `POST /v1/me/renew` walidują metodę względem tej listy (poza listą → 422 `method_not_available`) i walutę planu (→ 422 `currency_not_supported_for_method`).
+      parameters:
+        - { name: currency, in: query, required: false, schema: { type: string, pattern: '^[A-Z]{3}$' } }
+      responses:
+        '200': { description: OK, headers: { Cache-Control: { schema: { type: string } } }, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/PaymentMethodInfo' } } } } } } }
+        '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
   /v1/status:
@@ -189,7 +207,7 @@ paths:
         Wymaga `Idempotency-Key`. Cena planu 0 → bez dostawcy, odpowiedź 202 i natychmiastowa aktywacja okresu próbnego.
         Płatny plan → 201 z `payment.checkoutUrl`. Tryb rozliczania: karta = `recurring`; BLIK = `recurring` tylko gdy włączone (`BLIK_RECURRING_ENABLED`, PLN), w przeciwnym razie `manual_renewal` (płatność jednorazowa + przypomnienia 7/3/1 dzień).
         Brak miejsc → 409 `capacity_full` (klient kieruje się na `/v1/waitlist`).
-        Metoda spoza `GET /v1/billing/capabilities` (`methods`) → 422 `method_not_available`; BLIK dla planu w walucie innej niż PLN → 422 `currency_not_supported_for_method` (`capabilities.currencies`). Plan za 0 nie sprawdza metody/waluty.
+        Metoda spoza `GET /v1/billing/capabilities` (`methods`) → 422 `method_not_available`; metoda niewspierająca waluty planu (BLIK/P24 poza PLN, `sepa_debit` poza EUR) → 422 `currency_not_supported_for_method` (`capabilities.currencies`). Plan za 0 nie sprawdza metody/waluty.
         Semantyczny błąd `instanceSettings` (zakres per jednostka, złe jednostki, kolejność progów lub alarmów timeago) → 422 `invalid_instance_settings` z `errors[]` i czytelnym `detail`; nic nie jest zapisywane. `errors[].code` ∈ `out_of_range`, `wrong_units`, `threshold_order`, `timeago_order`; dokładne zakresy per jednostka (w tym lukę mmol 33,4–49 → `out_of_range`) opisuje schemat `InstanceSettings`.
         Konto zawieszone przez admina (`suspensionReason=admin`) → 409 problem+json (type `…/problems/suspended-by-admin`, code `suspended_by_admin`): płatność nie odblokuje konta.
       security: [{ bearer: [] }, { cookieAuth: [] }]
@@ -259,11 +277,11 @@ paths:
         Wymaga `Idempotency-Key`. Okres przedłuża dopiero webhook `payment_intent.succeeded`.
         Konto zawieszone przez admina (`suspensionReason=admin`) → 409 problem+json (type `…/problems/suspended-by-admin`, code `suspended_by_admin`); płatność nie odblokuje konta.
         `method`: ten sam zbiór co w `CheckoutRequest.method` (`card`, `blik`, `paypal`; domyślnie `blik`). Dostępność metody w danej instalacji = `GET /v1/billing/capabilities` (`methods`): metoda spoza listy (dziś `paypal` przy `PAYPAL_ENABLED=false`) → 422 `method_not_available`.
-        Waluta planu konta musi być obsługiwana przez metodę (`capabilities.currencies[method]`; BLIK tylko PLN) – inaczej 422 `currency_not_supported_for_method`.
+        Waluta planu konta musi być obsługiwana przez metodę (`capabilities.currencies[method]`; BLIK/P24 tylko PLN, SEPA tylko EUR) – inaczej 422 `currency_not_supported_for_method`.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }, { $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
-        content: { application/json: { schema: { type: object, additionalProperties: false, properties: { method: { enum: [card, blik, paypal], default: blik, description: "Jak `CheckoutRequest.method`; dostępność = GET /v1/billing/capabilities (`paypal` tylko gdy PAYPAL_ENABLED=true, inaczej 422 `method_not_available`)" } } } } }
+        content: { application/json: { schema: { type: object, additionalProperties: false, properties: { method: { enum: [card, blik, paypal, p24, sepa_debit], default: blik, description: "Jak `CheckoutRequest.method`; dostępność = GET /v1/billing/capabilities (metoda spoza GET /v1/payment-methods → 422 `method_not_available`)" } } } } }
       responses:
         '201': { description: Sesja płatności, headers: { Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' } }, content: { application/json: { schema: { type: object, properties: { subscriptionId: { type: string, format: uuid }, payment: { $ref: '#/components/schemas/PaymentInfo' } } } } } }
         '400': { $ref: '#/components/responses/Problem' }
@@ -563,15 +581,23 @@ components:
           items: { type: object, properties: { field: { type: string }, code: { type: string }, message: { type: string } } }
         retryAfterSeconds: { type: integer, description: Tylko dla rate_limited }
         suspensionReason: { enum: [admin], description: Tylko dla suspended_by_admin (409 na /v1/checkout i /v1/me/renew) }
-        method: { enum: [card, blik, paypal], description: 'Tylko dla 422 `method_not_available` i `currency_not_supported_for_method` (POST /v1/checkout, POST /v1/me/renew): żądana metoda płatności' }
+        method: { enum: [card, blik, paypal, p24, sepa_debit], description: 'Tylko dla 422 `method_not_available` i `currency_not_supported_for_method` (POST /v1/checkout, POST /v1/me/renew): żądana metoda płatności' }
         currency: { type: string, pattern: '^[A-Z]{3}$', description: 'Tylko dla 422 `currency_not_supported_for_method`: waluta planu, której metoda nie obsługuje (np. EUR)' }
         allowedCurrencies: { type: array, items: { type: string, pattern: '^[A-Z]{3}$' }, description: 'Tylko dla 422 `currency_not_supported_for_method`: waluty obsługiwane przez metodę (dziś BLIK: [PLN]); ta sama lista co `GET /v1/billing/capabilities` → `currencies[method]` bez ograniczenia do aktywnych planów' }
         reason: { type: string, enum: [too_short, too_long, invalid_chars, invalid_edges, reserved], description: 'Tylko dla 422 `subdomain_invalid` (POST /v1/checkout). too_short: < 3 znaki; too_long: > 40; invalid_chars: znak spoza [a-z0-9-] (po zamianie na małe litery); invalid_edges: myślnik na początku/końcu albo `--`; reserved: nazwa zarezerwowana albo prefiks `xn--`. Te same wartości co `reason` w GET /v1/subdomain/{name}/available (tam dodatkowo `taken`).' }
+    PaymentMethodInfo:
+      type: object
+      required: [method, currencies, recurring, manualRenewal]
+      properties:
+        method: { enum: [card, blik, paypal, p24, sepa_debit] }
+        currencies: { type: array, items: { type: string, pattern: '^[A-Z]{3}$' }, description: 'Waluty, w których metoda jest przyjmowana (waluty aktywnych planów ∩ ograniczenie metody)' }
+        recurring: { type: boolean, description: 'true: odnawia dostawca (subskrypcja)' }
+        manualRenewal: { type: boolean, description: 'true: płatność jednorazowa + przypomnienia (POST /v1/me/renew)' }
     BillingCapabilities:
       type: object
       required: [methods, currencies, blikMode, reminderDays]
       properties:
-        methods: { type: array, items: { enum: [card, blik, paypal] }, description: "Zawsze card i blik; paypal tylko gdy PAYPAL_ENABLED=true" }
+        methods: { type: array, items: { enum: [card, blik, paypal, p24, sepa_debit] }, description: "Metody włączone w configu (PAYMENT_METHODS, PAYPAL_ENABLED); domyślnie card, blik, p24, sepa_debit; paypal dodatkowo przy PAYPAL_ENABLED=true. Tryb i waluty per metoda: GET /v1/payment-methods" }
         currencies:
           type: object
           description: 'Mapa metoda → dozwolone waluty (waluty aktywnych planów; BLIK tylko PLN). Klucze = `methods`. Np. `{ card: [EUR, PLN], blik: [PLN] }`. Lista może być pusta, gdy brak aktywnego planu w takiej walucie.'
@@ -579,6 +605,8 @@ components:
             card: { type: array, items: { type: string, pattern: '^[A-Z]{3}$' } }
             blik: { type: array, items: { type: string, pattern: '^[A-Z]{3}$' } }
             paypal: { type: array, items: { type: string, pattern: '^[A-Z]{3}$' } }
+            p24: { type: array, items: { type: string, pattern: '^[A-Z]{3}$' } }
+            sepa_debit: { type: array, items: { type: string, pattern: '^[A-Z]{3}$' } }
           additionalProperties: false
         blikMode: { enum: [recurring, manual_renewal] }
         reminderDays: { type: array, items: { type: integer }, description: 'Dni przed końcem okresu (REMINDER_DAYS), malejąco, domyślnie [7,3,1]; dotyczy manual_renewal' }
@@ -666,7 +694,7 @@ components:
             units: { enum: [mg/dl, mmol], default: mg/dl }
             timezone: { type: string }
             language: { enum: [en, pl, de] }
-        method: { enum: [card, blik, paypal], default: card, description: "`paypal` tylko gdy PAYPAL_ENABLED=true (patrz GET /v1/billing/capabilities); inaczej 422 `method_not_available`" }
+        method: { enum: [card, blik, paypal, p24, sepa_debit], default: card, description: "metoda musi być na liście GET /v1/payment-methods (`paypal` wymaga PAYPAL_ENABLED=true lub wpisu w PAYMENT_METHODS), inaczej 422 `method_not_available`; waluta planu musi być obsługiwana (inaczej 422 `currency_not_supported_for_method`)" }
         instanceSettings: { $ref: '#/components/schemas/InstanceSettings' }
     InstanceSettings:
       type: object
@@ -711,7 +739,7 @@ components:
       type: object
       required: [method, billingMode, amountMinor, currency]
       properties:
-        method: { enum: [card, blik, paypal, none] }
+        method: { enum: [card, blik, paypal, p24, sepa_debit, none] }
         provider: { type: [string, 'null'] }
         billingMode: { enum: [recurring, manual_renewal] }
         blikMode:

@@ -33,11 +33,11 @@ describe('1) GET /v1/billing/capabilities', () => {
     const r = await h.api('GET', '/v1/billing/capabilities');
     expect(r.status).toBe(200);
     expect(r.headers['cache-control']).toMatch(/max-age=\d+/);
-    expect(r.json).toEqual({ methods: ['card', 'blik'], currencies: { card: ['EUR', 'PLN'], blik: ['PLN'] }, blikMode: 'manual_renewal', reminderDays: [7, 3, 1] });
+    expect(r.json).toEqual({ methods: ['card', 'blik', 'p24', 'sepa_debit'], currencies: { card: ['EUR', 'PLN'], blik: ['PLN'], p24: ['PLN'], sepa_debit: ['EUR'] }, blikMode: 'manual_renewal', reminderDays: [7, 3, 1] });
   });
   it('BLIK_RECURRING_ENABLED=true => blikMode recurring; REMINDER_DAYS respected', async () => {
     h = await createHarness({ env: { BLIK_RECURRING_ENABLED: 'true', REMINDER_DAYS: '10,2' } });
-    expect((await h.api('GET', '/v1/billing/capabilities')).json).toEqual({ methods: ['card', 'blik'], currencies: { card: ['EUR', 'PLN'], blik: ['PLN'] }, blikMode: 'recurring', reminderDays: [10, 2] });
+    expect((await h.api('GET', '/v1/billing/capabilities')).json).toEqual({ methods: ['card', 'blik', 'p24', 'sepa_debit'], currencies: { card: ['EUR', 'PLN'], blik: ['PLN'], p24: ['PLN'], sepa_debit: ['EUR'] }, blikMode: 'recurring', reminderDays: [10, 2] });
   });
   it('PAYPAL_ENABLED=true adds paypal; default off => checkout/renew with paypal = 422 method_not_available (problem+json), nothing created', async () => {
     h = await createHarness();
@@ -51,11 +51,11 @@ describe('1) GET /v1/billing/capabilities', () => {
     expect((await h.api('POST', '/v1/checkout', { token: u.token, headers: { 'idempotency-key': randomUUID() }, body: checkoutBody({ method: 'bitcoin' }) })).status).toBe(422);
     await h.close();
     h = await createHarness({ env: { PAYPAL_ENABLED: 'true' } });
-    expect((await h.api('GET', '/v1/billing/capabilities')).json.methods).toEqual(['card', 'blik', 'paypal']);
+    expect((await h.api('GET', '/v1/billing/capabilities')).json.methods).toEqual(['card', 'blik', 'paypal', 'p24', 'sepa_debit']);
     const u2 = await h.signup();
     const ok = await doCheckout(u2, checkoutBody({ method: 'paypal' }));
     expect(ok.status).toBe(201);
-    expect(ok.json.payment).toMatchObject({ method: 'paypal', billingMode: 'manual_renewal', blikMode: null });
+    expect(ok.json.payment).toMatchObject({ method: 'paypal', billingMode: 'recurring', blikMode: null }); // paypal = recurring (do weryfikacji na Stripe test)
   });
   it('OpenAPI documents the route and schema; real response matches keys', async () => {
     h = await createHarness();

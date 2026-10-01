@@ -28,14 +28,14 @@ export class StripePaymentProvider implements PaymentProvider {
       params = {
         ...common, mode: 'subscription',
         line_items: [{ price: i.plan.providerPriceId, quantity: 1 }],
-        payment_method_types: [i.method === 'blik' ? 'blik' : 'card'], // paypal zawsze jednorazowo (manual_renewal) – patrz billingModeFor
+        payment_method_types: [i.method === 'blik' ? 'blik' : i.method === 'paypal' ? 'paypal' : i.method === 'sepa_debit' ? 'sepa_debit' : 'card'], // karta (w tym Apple Pay/Google Pay) = 'card'; paypal/sepa_debit recurring – NIEZWERYFIKOWANE na koncie Stripe (docs/PAYMENT-METHODS.md)
         subscription_data: { metadata: meta },
       } as Stripe.Checkout.SessionCreateParams;
     } else {
       // jednorazowa płatność (BLIK) – odnowienie ręczne; okres przedłuża webhook payment_intent.succeeded
       params = {
         ...common, mode: 'payment',
-        payment_method_types: [i.method === 'blik' ? 'blik' : i.method === 'paypal' ? 'paypal' : 'card'],
+        payment_method_types: [i.method === 'card' ? 'card' : i.method], // blik | p24 | paypal | sepa_debit (jednorazowo)
         line_items: [{ price_data: { currency: i.plan.currency.toLowerCase(), unit_amount: i.plan.priceMinor, product_data: { name: `GlucoHost ${i.plan.id}` } }, quantity: 1 }],
         payment_intent_data: { metadata: meta },
       } as Stripe.Checkout.SessionCreateParams;

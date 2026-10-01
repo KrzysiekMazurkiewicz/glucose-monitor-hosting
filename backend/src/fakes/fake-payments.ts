@@ -99,11 +99,11 @@ export const StripeFixtures = {
       metadata: { gh_subscription_id: o.subscriptionId },
     };
   },
-  paymentIntentSucceeded(o: { piId: string; subscriptionId: string; amount: number; currency: string; kind?: 'initial' | 'renewal' }) {
+  paymentIntentSucceeded(o: { piId: string; subscriptionId: string; amount: number; currency: string; kind?: 'initial' | 'renewal'; method?: string }) {
     return {
       id: o.piId, object: 'payment_intent', amount: o.amount, amount_received: o.amount, currency: o.currency.toLowerCase(), invoice: null,
-      payment_method_types: ['blik'],
-      metadata: { gh_subscription_id: o.subscriptionId, gh_billing_mode: 'manual_renewal', gh_kind: o.kind ?? 'initial', gh_method: 'blik' },
+      payment_method_types: [o.method ?? 'blik'],
+      metadata: { gh_subscription_id: o.subscriptionId, gh_billing_mode: 'manual_renewal', gh_kind: o.kind ?? 'initial', gh_method: o.method ?? 'blik' },
     };
   },
 };

@@ -126,7 +126,7 @@ describe('QA R3: Problem schema documents method / currency / allowedCurrencies 
     const p = props();
     expect(p.allowedCurrencies).toMatchObject({ type: 'array', items: { type: 'string' } });
     expect(p.currency.type).toBe('string');
-    expect(p.method.enum).toEqual(['card', 'blik', 'paypal']);
+    expect(p.method.enum).toEqual(['card', 'blik', 'paypal', 'p24', 'sepa_debit']);
     expect(p.reason.type).toBe('string');
     const { validateSubdomain } = await import('../../src/domain/subdomain.js');
     const seen = new Set<string>();

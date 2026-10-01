@@ -32,10 +32,10 @@ async function makeAdmin() {
 }
 
 describe('1) POST /v1/me/renew: method enum = CheckoutRequest.method', () => {
-  it('openapi enum equals the zod enum and CheckoutRequest enum (card, blik, paypal), 422 documented', async () => {
+  it('openapi enum equals the zod enum and CheckoutRequest enum (all PAYMENT_METHODS), 422 documented', async () => {
     const renew = spec.paths['/v1/me/renew'].post;
     const m = renew.requestBody.content['application/json'].schema.properties.method;
-    expect(m.enum).toEqual(['card', 'blik', 'paypal']);
+    expect(m.enum).toEqual(['card', 'blik', 'paypal', 'p24', 'sepa_debit']);
     expect(m.enum).toEqual(spec.components.schemas.CheckoutRequest.properties.method.enum);
     expect(renew.description).toContain('method_not_available');
     expect(renew.description).toContain('/v1/billing/capabilities');
@@ -46,7 +46,7 @@ describe('1) POST /v1/me/renew: method enum = CheckoutRequest.method', () => {
     expect(renewBody.parse({}).method).toBe(m.default);
   });
   it('renew with paypal: 422 method_not_available when off, accepted (201) when PAYPAL_ENABLED=true; unknown method = 422 validation', async () => {
-    h = await createHarness({ env: { PAYPAL_ENABLED: 'true' } });
+    h = await createHarness({ env: { PAYMENT_METHODS: 'card,blik,paypal:manual_renewal' } });
     const o = await placeOrder(h, { method: 'paypal', planId: 'standard-month-pln' });
     await h.postWebhook(stripeEvent('payment_intent.succeeded', StripeFixtures.paymentIntentSucceeded({ piId: 'pi_pp1', subscriptionId: o.subscriptionId, amount: 1499, currency: 'pln' }), { created: h.clock.now() }));
     await h.queue.drain();
@@ -60,11 +60,11 @@ describe('1) POST /v1/me/renew: method enum = CheckoutRequest.method', () => {
 describe('3) capabilities.currencies + BLIK only in PLN', () => {
   it('currencies come from active plans; BLIK restricted to PLN; paypal listed when enabled; deactivating a plan currency removes it', async () => {
     h = await createHarness({ env: { PAYPAL_ENABLED: 'true' } });
-    expect((await h.api('GET', '/v1/billing/capabilities')).json.currencies).toEqual({ card: ['EUR', 'PLN'], blik: ['PLN'], paypal: ['EUR', 'PLN'] });
+    expect((await h.api('GET', '/v1/billing/capabilities')).json.currencies).toEqual({ card: ['EUR', 'PLN'], blik: ['PLN'], paypal: ['EUR', 'PLN'], p24: ['PLN'], sepa_debit: ['EUR'] });
     await h.ctx.db.query(`UPDATE plans SET active=false WHERE currency='PLN'`);
-    expect((await h.api('GET', '/v1/billing/capabilities')).json.currencies).toEqual({ card: ['EUR'], blik: [], paypal: ['EUR'] });
+    expect((await h.api('GET', '/v1/billing/capabilities')).json.currencies).toEqual({ card: ['EUR'], blik: [], paypal: ['EUR'], p24: [], sepa_debit: ['EUR'] });
     await h.ctx.db.query(`INSERT INTO plans(id, name, price_minor, currency, interval, interval_count, max_instances, sort_order) VALUES ('usd-m','USD',399,'USD','month',1,1,30)`);
-    expect((await h.api('GET', '/v1/billing/capabilities')).json.currencies).toEqual({ card: ['EUR', 'USD'], blik: [], paypal: ['EUR', 'USD'] });
+    expect((await h.api('GET', '/v1/billing/capabilities')).json.currencies).toEqual({ card: ['EUR', 'USD'], blik: [], paypal: ['EUR', 'USD'], p24: [], sepa_debit: ['EUR'] });
   });
   it('checkout: BLIK + EUR plan => 422 currency_not_supported_for_method (problem+json, nothing created); BLIK + PLN ok; card + EUR ok; free plan ignores the method', async () => {
     h = await createHarness();
@@ -88,7 +88,7 @@ describe('3) capabilities.currencies + BLIK only in PLN', () => {
     expect((await h.api('POST', '/v1/checkout', { token: u.token, headers: idem(), body: body({ method: 'blik', planId: 'standard-year-eur' }) })).json.code).toBe('currency_not_supported_for_method');
   });
   it('renew: BLIK on an EUR subscription (manual_renewal via PayPal) => 422 currency_not_supported_for_method; PayPal renew ok', async () => {
-    h = await createHarness({ env: { PAYPAL_ENABLED: 'true' } });
+    h = await createHarness({ env: { PAYMENT_METHODS: 'card,blik,paypal:manual_renewal' } });
     const o = await placeOrder(h, { method: 'paypal', planId: 'standard-month-eur' });
     await h.postWebhook(stripeEvent('payment_intent.succeeded', StripeFixtures.paymentIntentSucceeded({ piId: 'pi_eur1', subscriptionId: o.subscriptionId, amount: 349, currency: 'eur' }), { created: h.clock.now() }));
     await h.queue.drain();
@@ -101,7 +101,7 @@ describe('3) capabilities.currencies + BLIK only in PLN', () => {
   it('openapi documents currencies (required, keys), the new code, and both 422 endpoints', async () => {
     const s = spec.components.schemas.BillingCapabilities;
     expect(s.required).toContain('currencies');
-    expect(Object.keys(s.properties.currencies.properties).sort()).toEqual(['blik', 'card', 'paypal']);
+    expect(Object.keys(s.properties.currencies.properties).sort()).toEqual(['blik', 'card', 'p24', 'paypal', 'sepa_debit']);
     expect(spec.components.schemas.Problem.properties.code.description).toContain('currency_not_supported_for_method');
     for (const t of [spec.paths['/v1/checkout'].post.description, spec.paths['/v1/me/renew'].post.description, spec.paths['/v1/billing/capabilities'].get.description]) expect(t).toContain('currency_not_supported_for_method');
   });
@@ -305,7 +305,7 @@ describe('5) CONTRACT-DIFF.md is current', () => {
     const ops = paths.reduce((n, p) => n + Object.keys(spec.paths[p]).filter((m) => ['get', 'post', 'put', 'delete', 'patch'].includes(m)).length, 0);
     expect(doc).toContain(`${paths.length} ścieżek, ${ops} operacji`);
     expect(doc).not.toMatch(/nie istnieje/);
-    for (const k of ['capabilities', 'currencies', 'currency_not_supported_for_method', 'role', 'unrefundedPayments', 'mark-refunded', 'token_used', 'token_expired', 'invalid_token', 'instanceSettings', 'CHECKOUT_SUCCESS_URL_TEMPLATE', 'POST /v1/auth/logout', 'dev:api:fake', 'gh_session', 'csrf_invalid', 'Bearer', 'CORS_ORIGIN']) expect(doc).toContain(k);
+    for (const k of ['capabilities', 'currencies', 'currency_not_supported_for_method', 'role', 'unrefundedPayments', 'mark-refunded', 'token_used', 'token_expired', 'invalid_token', 'instanceSettings', 'CHECKOUT_SUCCESS_URL_TEMPLATE', 'POST /v1/auth/logout', 'dev:api:fake', 'gh_session', 'csrf_invalid', '/v1/payment-methods', 'dataDeletionAt', 'Bearer', 'CORS_ORIGIN']) expect(doc).toContain(k);
     expect(doc).toMatch(/paidWhileAdminSuspended[^|]*\*\*boolean\*\*/);
   });
   it('docs/DEPLOY.md: cookie/CSRF decision is recorded, CORS_ORIGIN must be a concrete origin (credentials:true)', () => {
