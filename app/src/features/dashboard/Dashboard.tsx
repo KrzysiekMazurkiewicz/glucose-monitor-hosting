@@ -49,7 +49,7 @@ function DashboardSkeleton() {
   return (
     <Page>
       <div aria-busy="true" data-testid="dash-loading">
-        <PageHeading title={t('dash_h')} />
+        <PageHeading title={t('an_people')} />
         <p role="status" className="mb-4 flex items-center gap-2 text-muted"><span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />{t('loading')}</p>
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
           {[0, 1].map((i) => (
@@ -156,7 +156,7 @@ export function Dashboard() {
     if (isSessionLost(acct.error)) return <DashboardSkeleton />;
     return (
       <Page>
-        <PageHeading title={t('dash_h')} />
+        <PageHeading title={t('an_people')} />
         <ProblemAlert problem={acct.error} onRetry={acct.reload} />
       </Page>
     );
@@ -171,8 +171,8 @@ export function Dashboard() {
   /* ----- empty: account exists but nothing has been set up ----- */
   if (!sub || !instance) {
     return (
-      <AccountShell me={data}>
-        <PageHeading title={t('dash_h')} />
+      <AccountShell current="people" me={data}>
+        <PageHeading title={t('an_people')} />
         <Card className="px-6 py-14 text-center" data-testid="dash-empty">
           <div className="mx-auto mb-4 grid h-[72px] w-[72px] place-items-center rounded-full bg-primary-soft text-primary"><Server aria-hidden="true" className="h-8 w-8" /></div>
           <h2 className="mb-2">{t('empty_h')}</h2>
@@ -224,10 +224,10 @@ export function Dashboard() {
   };
 
   return (
-    <AccountShell me={data}>
+    <AccountShell current="people" me={data}>
       <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
-          <PageHeading title={t('dash_h')} className="!mb-1" />
+          <PageHeading title={t('an_people')} className="!mb-1" />
           <p className="m-0 text-muted">{account.email}</p>
         </div>
         <div className="flex flex-wrap gap-2">

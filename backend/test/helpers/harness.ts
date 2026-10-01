@@ -10,6 +10,7 @@ import { FakeClock } from '../../src/domain/time.js';
 import { FakeContainerRuntime } from '../../src/fakes/fake-runtime.js';
 import { FakeMailer } from '../../src/fakes/fake-mailer.js';
 import { FakeMongoAdmin } from '../../src/fakes/fake-mongo.js';
+import { FakeNightscoutReader } from '../../src/fakes/fake-nightscout.js';
 import { FakeRouteWriter } from '../../src/fakes/fake-routes.js';
 import { FakePaymentProvider, StripeFixtures, stripeEvent } from '../../src/fakes/fake-payments.js';
 import { MemoryStorage } from '../../src/fakes/memory-storage.js';
@@ -25,6 +26,7 @@ export interface Harness {
   payments: FakePaymentProvider;
   runtime: FakeContainerRuntime;
   mongo: FakeMongoAdmin;
+  nightscout: FakeNightscoutReader;
   mailer: FakeMailer;
   routes: FakeRouteWriter;
   queue: InProcessQueue;
@@ -59,12 +61,13 @@ export async function createHarness(o: { env?: Record<string, string>; start?: s
   const payments = new FakePaymentProvider();
   const runtime = new FakeContainerRuntime();
   const mongo = new FakeMongoAdmin();
+  const nightscout = new FakeNightscoutReader(clock);
   const mailer = new FakeMailer();
   const routes = new FakeRouteWriter();
   const storage = new MemoryStorage(() => clock.now());
   const queue = new InProcessQueue({ maxAttempts: o.maxAttempts ?? 3 });
   const ctx: Ctx = {
-    db, config, clock, secretBox: new SecretBox(config.encryptionKey), payments, runtime, mongo, queue, mailer, storage,
+    db, config, clock, secretBox: new SecretBox(config.encryptionKey), payments, runtime, mongo, queue, mailer, storage, nightscout,
     ...(config.traefik.mode === 'file' ? { routes } : {}),
     log: { info() {}, warn() {}, error() {} }, sleep: async () => {},
   };
@@ -85,7 +88,7 @@ export async function createHarness(o: { env?: Record<string, string>; start?: s
 
   let n = 0;
   return {
-    ctx, app, clock, payments, runtime, mongo, mailer, routes, queue, storage, config, api,
+    ctx, app, clock, payments, runtime, mongo, nightscout, mailer, routes, queue, storage, config, api,
     async close() {
       await app.close();
       await db.end();

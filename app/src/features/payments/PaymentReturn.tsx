@@ -36,7 +36,7 @@ function PaymentCanceled() {
         <Banner tone="info" role="status" title={t('ret_canceled_p')}>
           <p>{order ? t('ret_canceled_order') : t('ret_canceled_renewal')}</p>
           <div className="mt-2 flex flex-wrap gap-3">
-            <Link to={order ? '/order/4?canceled=1' : '/dashboard'} className={cn(buttonVariants(), 'no-underline')} data-testid="canceled-back">
+            <Link to={order ? '/order/4?canceled=1' : '/dashboard/billing'} className={cn(buttonVariants(), 'no-underline')} data-testid="canceled-back">
               {order ? t('ret_canceled_back') : t('nav_dash')}
             </Link>
           </div>
@@ -51,14 +51,15 @@ function PaymentConfirming({ pollMs, timeoutMs }: { pollMs?: number; timeoutMs?:
   const nav = useNavigate();
   const { announce } = useLive();
   const [sp] = useSearchParams();
-  const ctx: ConfirmContext = sp.get('ctx') === 'order' ? 'order' : 'renewal';
+  const raw = sp.get('ctx');
+  const ctx: ConfirmContext = raw === 'order' ? 'order' : raw === 'upgrade' ? 'upgrade' : 'renewal';
   const timeoutRef = useRef<HTMLDivElement>(null);
   const { phase, refresh } = useConfirmPayment(
     ctx,
     (r) => {
       if (r.kind === 'active') {
         announce(t('pay_success'));
-        nav(ctx === 'order' && r.instanceId ? `/provision/${r.instanceId}` : '/dashboard', { replace: true });
+        nav(ctx === 'order' && r.instanceId ? `/provision/${r.instanceId}` : '/dashboard/billing', { replace: true });
       } else {
         nav('/dashboard', { replace: true });
       }

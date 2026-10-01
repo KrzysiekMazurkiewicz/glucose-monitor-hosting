@@ -1,0 +1,22 @@
+import { useRef, useState } from 'react';
+import type { SubscriptionDto } from '@/api/types';
+import { PayDialog } from '@/features/dashboard/dialogs';
+import type { RowAction } from './billingModel';
+
+/** the pay / upgrade dialog, mounted only while open; focus goes back to the button that opened it */
+export function usePayDialog() {
+  const [state, setState] = useState<{ sub: SubscriptionDto; mode: 'pay' | 'resume' | 'upgrade' } | null>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const open = (sub: SubscriptionDto, action: Exclude<RowAction, null>) => {
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setState({ sub, mode: action === 'renew' ? 'pay' : action });
+  };
+  const close = () => {
+    const el = opener.current;
+    opener.current = null;
+    setState(null);
+    window.setTimeout(() => el?.isConnected && el.focus(), 0);
+  };
+  const node = state ? <PayDialog open onOpenChange={(o) => { if (!o) close(); }} sub={state.sub} mode={state.mode} /> : null;
+  return { open, node };
+}

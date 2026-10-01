@@ -115,7 +115,7 @@ describe('dashboard – countdown comes from GET /me (dataDeletionAt) and sits n
 
   it('suspended for non-payment: 74 − 5 = 69 days (60 + 14 retention), the banner and the retention note keep their wording (no day counts in them)', async () => {
     const api = makeApi((db) => seedCustomer(db, { status: 'suspended', suspensionReason: 'payment' }));
-    renderApp('/dashboard', api);
+    renderApp('/dashboard/people', api);
     const box = await screen.findByTestId('deletion-countdown');
     expect(box).toHaveAttribute('data-days', '69');
     const me = await api.getMe();
@@ -129,7 +129,7 @@ describe('dashboard – countdown comes from GET /me (dataDeletionAt) and sits n
   });
 
   it('suspended-soon: 3 days, urgent', async () => {
-    renderApp('/dashboard', makeApi((db) => seedCustomer(db, { status: 'suspended', suspensionReason: 'payment', suspendedDaysAgo: 71, deletionInDays: 3 })));
+    renderApp('/dashboard/people', makeApi((db) => seedCustomer(db, { status: 'suspended', suspensionReason: 'payment', suspendedDaysAgo: 71, deletionInDays: 3 })));
     const box = await screen.findByTestId('deletion-countdown');
     expect(box).toHaveAttribute('data-days', '3');
     expect(box).toHaveAttribute('data-state', 'urgent');
@@ -137,7 +137,7 @@ describe('dashboard – countdown comes from GET /me (dataDeletionAt) and sits n
 
   it('scheduled_deletion (suspended + deletionScheduled): deadline = subscription.dataRetainedUntil', async () => {
     const api = makeApi((db) => seedCustomer(db, { status: 'suspended', suspensionReason: 'payment', suspendedDaysAgo: 72, deletionInDays: 1, deletionScheduled: true }));
-    renderApp('/dashboard', api);
+    renderApp('/dashboard/people', api);
     const box = await screen.findByTestId('deletion-countdown');
     expect(box).toHaveAttribute('data-days', '1');
     expect(within(box).getByTestId('deletion-countdown-text')).toHaveTextContent(/Deletion is scheduled/);
@@ -147,7 +147,7 @@ describe('dashboard – countdown comes from GET /me (dataDeletionAt) and sits n
   });
 
   it('suspended by an admin also shows the countdown (60 + 14 days)', async () => {
-    renderApp('/dashboard', makeApi((db) => seedCustomer(db, { status: 'suspended', suspensionReason: 'admin' })));
+    renderApp('/dashboard/people', makeApi((db) => seedCustomer(db, { status: 'suspended', suspensionReason: 'admin' })));
     const box = await screen.findByTestId('deletion-countdown');
     expect(box).toHaveAttribute('data-days', '69');
     expect(within(box).getByTestId('deletion-countdown-text')).toHaveTextContent(/suspended by an administrator/);
@@ -155,7 +155,7 @@ describe('dashboard – countdown comes from GET /me (dataDeletionAt) and sits n
 
   it.each(['active', 'past_due'] as const)('no countdown for a %s account (suspendedAt and dataDeletionAt are null)', async (status) => {
     const api = makeApi((db) => seedCustomer(db, { status }));
-    renderApp('/dashboard', api);
+    renderApp('/dashboard/people', api);
     await screen.findByTestId('restart');
     expect(screen.queryByTestId('deletion-countdown')).not.toBeInTheDocument();
     const me = await api.getMe();

@@ -155,7 +155,7 @@ describe('renewal dialog – BLIK and a plan in EUR', () => {
 
   it('with correct capabilities the dialog does not offer BLIK for an EUR plan and explains why (card preselected)', async () => {
     const user = userEvent.setup();
-    renderApp('/dashboard', seed());
+    renderApp('/dashboard/people', seed());
     await user.click(await screen.findByTestId('pay-resume'));
     const dialog = await screen.findByRole('dialog');
     expect(within(within(dialog).getByTestId('dlg-methods')).queryByRole('radio', { name: /blik/i })).not.toBeInTheDocument();
@@ -170,7 +170,7 @@ describe('renewal dialog – BLIK and a plan in EUR', () => {
     const gate = new Promise<void>((r) => { release = r; });
     const orig = api.getPaymentMethods.bind(api);
     api.getPaymentMethods = (c, o) => gate.then(() => orig(c, o));
-    renderApp('/dashboard', api);
+    renderApp('/dashboard/people', api);
     await user.click(await screen.findByTestId('pay-resume'));
     const dialog = await screen.findByRole('dialog');
     // main: GET /payment-methods is the source of truth; until it answers nothing is offered and the button is disabled
@@ -184,7 +184,7 @@ describe('renewal dialog – BLIK and a plan in EUR', () => {
     const user = userEvent.setup();
     const go = vi.spyOn(redirect, 'to').mockImplementation(() => undefined);
     const api = seed(true);
-    renderApp('/dashboard', api);
+    renderApp('/dashboard/people', api);
     await user.click(await screen.findByTestId('pay-resume'));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByRole('radio', { name: 'BLIK' })).toBeChecked(); // the subscription was paid with BLIK
@@ -217,7 +217,7 @@ describe('renewal dialog – BLIK and a plan in EUR', () => {
     // the server lists no card for the plan's currency (EUR) – only BLIK (stale cache)
     const blikOnly: PaymentMethodInfoDto[] = [{ method: 'blik', currencies: ['EUR', 'PLN'], recurring: false, manualRenewal: true }];
     api.getPaymentMethods = (currency) => Promise.resolve(currency ? blikOnly : [...blikOnly, { method: 'card', currencies: ['PLN'], recurring: true, manualRenewal: false }]);
-    renderApp('/dashboard', api);
+    renderApp('/dashboard/people', api);
     await user.click(await screen.findByTestId('pay-resume'));
     const dialog = await screen.findByRole('dialog');
     await user.click(within(dialog).getByTestId('pay-dialog-go'));
@@ -231,7 +231,7 @@ describe('renewal dialog – BLIK and a plan in EUR', () => {
     ['de', /BLIK ist nur in PLN verfügbar, Ihr Tarif wird aber in EUR abgerechnet\. Zahlen Sie per Karte oder bitten Sie den Support, Sie auf einen Tarif in PLN umzustellen\./, 'Mit Karte zahlen'],
   ] as const)('%s is translated', async (lang, text, sw) => {
     const user = userEvent.setup();
-    renderApp('/dashboard', seed(true));
+    renderApp('/dashboard/people', seed(true));
     await user.click(await screen.findByTestId('pay-resume'));
     const dialog = await screen.findByRole('dialog');
     await user.click(within(dialog).getByTestId('pay-dialog-go'));

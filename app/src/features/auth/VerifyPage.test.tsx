@@ -29,7 +29,7 @@ describe('magic-link verify screen', () => {
     expect(router.state.location.search).toBe('');
     expect(router.state.historyAction).toBe('REPLACE');
     expect(await api.getSession()).toMatchObject({ authenticated: true, role: 'customer' });
-    expect(await screen.findByTestId('instance-badge')).toBeInTheDocument();
+    expect(await screen.findByTestId('start')).toBeInTheDocument();
   });
 
   it('removes the token from the URL right after reading it (before the request settles) and never logs it', async () => {

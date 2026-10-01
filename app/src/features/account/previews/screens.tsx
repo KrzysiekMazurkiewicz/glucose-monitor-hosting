@@ -3,7 +3,6 @@ import type { ReactNode } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { TodayScreen } from './TodayScreen';
 import type { PreviewText } from './text';
 
 /* Shared bits of the preview screens: static example data, every control disabled. */
@@ -393,7 +392,7 @@ function Gear({ t }: { t: PreviewText }) {
   return (
     <div className="grid gap-5">
       <Chips items={t.people} />
-      <Box title={t.today.gearH}><Kv rows={t.today.people[0]!.gear} /></Box>
+      <Box title={t.today.gearH}><Kv rows={s.rows} /></Box>
       <Box title={s.suppliesH} action={<Off>{s.addDelivery}</Off>}><Kv rows={s.supplies} /></Box>
       <p className="m-0 rounded-xl bg-surface2 p-4 text-[0.95rem]">{s.rx} <b>{s.rxNext}</b></p>
     </div>
@@ -413,7 +412,6 @@ function Integrations({ t }: { t: PreviewText }) {
 }
 
 export const PREVIEW_SCREENS = {
-  today: TodayScreen,
   journal: Journal,
   reports: Reports,
   meals: Meals,
@@ -430,9 +428,6 @@ export const PREVIEW_SCREENS = {
 } as const;
 
 export type PreviewScreen = keyof typeof PREVIEW_SCREENS;
-
-/** screens that draw their own title row (date kicker, view switch) – the page shell then skips its own */
-export const OWN_HEADER: ReadonlySet<string> = new Set(['today']);
 
 export function isPreviewScreen(x: string | undefined): x is PreviewScreen {
   return !!x && Object.prototype.hasOwnProperty.call(PREVIEW_SCREENS, x);

@@ -72,7 +72,7 @@ test.describe('keyboard navigation', () => {
   });
 
   test('dialog: traps focus, Escape closes it and focus returns to the opener', async ({ page }) => {
-    await page.goto('/dashboard?mock=suspended');
+    await page.goto('/dashboard/people?mock=suspended');
     const opener = page.getByTestId('pay-resume');
     await opener.focus();
     await page.keyboard.press('Enter');
@@ -105,7 +105,7 @@ test.describe('no horizontal overflow – German (longest words)', () => {
           document.documentElement.dataset['theme'] = th;
         }, theme);
         await page.setViewportSize({ width, height: 900 });
-        const routes = ['/', '/pricing', '/order/1', '/order/2', '/status', '/terms', '/privacy', '/emails', '/login', '/dashboard?mock=suspended', '/dashboard?mock=pastdue', '/dashboard/today?mock=active', '/dashboard/alerts?mock=active', '/dashboard/share?mock=active', '/dashboard/reports?mock=active', '/admin?mock=admin', '/admin/login', '/payment/return?ctx=order&canceled=1', '/waitlist'];
+        const routes = ['/', '/pricing', '/order/1', '/order/2', '/status', '/terms', '/privacy', '/emails', '/login', '/dashboard/people?mock=suspended', '/dashboard/people?mock=pastdue', '/dashboard?mock=active', '/dashboard?mock=trial', '/dashboard/billing?mock=active', '/dashboard/today?mock=active', '/dashboard/alerts?mock=active', '/dashboard/share?mock=active', '/dashboard/reports?mock=active', '/admin?mock=admin', '/admin/login', '/payment/return?ctx=order&canceled=1', '/waitlist'];
         for (const r of routes) {
           await page.goto(r);
           await expect(page.locator('html')).toHaveAttribute('lang', 'de');
@@ -121,7 +121,7 @@ test.describe('axe (WCAG 2.1 A/AA)', () => {
   for (const [name, path] of [
     ['landing', '/'],
     ['wizard step 2', '/order/2'],
-    ['suspended dashboard', '/dashboard?mock=suspended'],
+    ['suspended dashboard', '/dashboard/people?mock=suspended'],
     ['status', '/status'],
     ['emails', '/emails'],
     ['admin sign-in', '/admin/login'],
@@ -161,7 +161,7 @@ test.describe('axe – instance settings (step 3) incl. the low-alarm warning', 
 });
 
 test.describe('axe – account preview screens (planned features, example data)', () => {
-  for (const screen of ['today', 'journal', 'reports', 'meals', 'alerts', 'shifts', 'share', 'school', 'ice', 'meds', 'modes', 'sources', 'gear', 'integrations']) {
+  for (const screen of ['journal', 'reports', 'meals', 'alerts', 'shifts', 'share', 'school', 'ice', 'meds', 'modes', 'sources', 'gear', 'integrations']) {
     for (const theme of ['light', 'dark'] as const) {
       test(`${screen} (${theme}) has no serious/critical violations and no sideways scroll at 390 px`, async ({ page }) => {
         await page.addInitScript((th) => {
@@ -171,6 +171,33 @@ test.describe('axe – account preview screens (planned features, example data)'
         await page.setViewportSize({ width: 390, height: 900 });
         await page.goto(`/dashboard/${screen}?mock=active`);
         await expect(page.getByTestId('preview-banner')).toBeVisible();
+        const res = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+        const bad = res.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
+        expect(bad.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).slice(0, 3).join(', ')}`)).toEqual([]);
+        await noHorizontalOverflow(page);
+      });
+    }
+  }
+});
+
+test.describe('axe – account screens on real data (Start, Today, Plan & invoices)', () => {
+  for (const [name, url, testId] of [
+    ['start (trial)', '/dashboard?mock=trial', 'start-hero-trial'],
+    ['start (active)', '/dashboard?mock=active', 'start-hero-paid'],
+    ['start (suspended)', '/dashboard?mock=suspended', 'start-hero-suspended'],
+    ['today', '/dashboard/today?mock=active', 'today-value'],
+    ['billing (trial)', '/dashboard/billing?mock=trial', 'billing-strip'],
+    ['billing (active)', '/dashboard/billing?mock=active', 'billing-history'],
+  ] as const) {
+    for (const theme of ['light', 'dark'] as const) {
+      test(`${name} (${theme}) has no serious/critical violations and no sideways scroll at 390 px`, async ({ page }) => {
+        await page.addInitScript((th) => {
+          window.localStorage.setItem('gh-theme', th);
+          document.documentElement.dataset['theme'] = th;
+        }, theme);
+        await page.setViewportSize({ width: 390, height: 900 });
+        await page.goto(url);
+        await expect(page.getByTestId(testId)).toBeVisible();
         const res = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
         const bad = res.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
         expect(bad.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).slice(0, 3).join(', ')}`)).toEqual([]);

@@ -14,6 +14,8 @@ import { MemoryStorage } from './fakes/memory-storage.js';
 import { createHandlers } from './orchestrator/handlers.js';
 import { InProcessQueue } from './queue/in-process.js';
 import { flushOutbox } from './services/outbox.js';
+import { pollGlucose } from './services/glucose.js';
+import { FakeNightscoutReader } from './fakes/fake-nightscout.js';
 
 const appLog = createConsoleLogger(); // z redakcją sekretów (jak pino w API)
 const log = (level: 'info' | 'warn' | 'error') => appLog[level];
@@ -50,6 +52,8 @@ export function buildDevFromEnv(env: Record<string, string | undefined> = proces
     runtime: new FakeContainerRuntime(), mongo: new FakeMongoAdmin(), queue, mailer, ...(config.traefik.mode === 'file' ? { routes: new FakeRouteWriter() } : {}), storage: new MemoryStorage(),
     log: { info: log('info'), warn: log('warn'), error: log('error') }, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   };
+  // odczyty glukozy na niby (instancje są tylko w pamięci) – panel „Dziś” ma co pokazać
+  ctx.nightscout = new FakeNightscoutReader(ctx.clock);
   queue.register(createHandlers(ctx));
   const startBackground = () => {
     const worker = queue.startWorker({ intervalMs: config.devWorkerIntervalMs, onError: (e) => ctx.log.error({ err: e.message }, 'dev queue worker') });
@@ -59,7 +63,17 @@ export function buildDevFromEnv(env: Record<string, string | undefined> = proces
       flushing = flushOutbox(ctx).catch((e) => ctx.log.error({ err: (e as Error).message }, 'dev outbox flush')).finally(() => { flushing = null; });
     }, config.devWorkerIntervalMs);
     outbox.unref?.();
-    return async () => { clearInterval(outbox); await flushing; await worker.stop(); };
+    // jak zadanie `glucose` schedulera orchestratora: co minutę skróty glukozy wszystkich instancji
+    let polling: Promise<unknown> | null = null;
+    const pollNow = () => {
+      if (polling) return;
+      polling = pollGlucose(ctx).catch((e) => ctx.log.error({ err: (e as Error).message }, 'dev glucose poll')).finally(() => { polling = null; });
+    };
+    const glucose = setInterval(pollNow, 60_000);
+    glucose.unref?.();
+    const first = setTimeout(pollNow, 2_000);
+    first.unref?.();
+    return async () => { clearInterval(outbox); clearInterval(glucose); clearTimeout(first); await flushing; await polling; await worker.stop(); };
   };
   return { ctx, config, queue, payments, startBackground };
 }

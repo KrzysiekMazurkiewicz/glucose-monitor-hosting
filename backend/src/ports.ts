@@ -16,7 +16,10 @@ export interface CheckoutRequest {
   customerId: string;
   billingMode: BillingMode;
   method: PaymentMethod;
-  kind: 'initial' | 'renewal';
+  /** upgrade = przejście istniejącej instancji z planu darmowego (okres próbny) na płatny `targetPlanId` */
+  kind: 'initial' | 'renewal' | 'upgrade';
+  /** tylko kind=upgrade: plan, na który przechodzi subskrypcja (metadata gh_plan_id) */
+  targetPlanId?: string;
   plan: { id: string; priceMinor: number; currency: string; interval: string; intervalCount: number; providerPriceId: string | null };
   successUrl: string;
   cancelUrl: string;
@@ -51,6 +54,13 @@ export interface PaymentProvider {
   resumeSubscription(i: { providerSubId: string }): Promise<void>;
   /** Weryfikuje podpis NA SUROWYM CIELE. Rzuca WebhookSignatureError. Nic nie zapisuje. */
   parseWebhook(rawBody: Buffer, signatureHeader: string | undefined): ProviderEvent;
+}
+
+// ------------------------------------------------------------------ odczyty z Nightscouta (orchestrator)
+/** Czytanie API instancji Nightscout po sieci instancji (`ns-<subdomain>:1337`) – tylko w orchestratorze. */
+export interface NightscoutReader {
+  /** GET `path` (np. `/api/v1/entries/sgv.json?count=10`) z nagłówkiem api-secret. Zwraca JSON albo rzuca. */
+  get(i: { subdomain: string; apiSecret: string }, path: string): Promise<unknown>;
 }
 
 // ------------------------------------------------------------------ kontenery

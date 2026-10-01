@@ -35,6 +35,7 @@ export async function purgeSubscription(ctx: Ctx, subscriptionId: string): Promi
       const bk = (await tx.query('SELECT id, object_key FROM backups WHERE instance_id=$1', [i.id])).rows;
       for (const b of bk) await ctx.storage.delete(b.object_key);
       await tx.query('DELETE FROM backups WHERE instance_id=$1', [i.id]);
+      await tx.query('DELETE FROM glucose_snapshots WHERE instance_id=$1', [i.id]); // skrót odczytów (dane zdrowotne) znika razem z instancją
       await tx.query(
         `UPDATE instances SET status='deleted', container_id=NULL, container_name=NULL, mongo_db=NULL, mongo_user=NULL,
            mongo_password_enc=NULL, api_secret_enc=$2, settings='{}'::jsonb, health_ok=NULL, updated_at=$3 WHERE id=$1`,

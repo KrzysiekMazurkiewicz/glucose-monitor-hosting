@@ -1,3 +1,4 @@
+import { upgradeCurrency } from '@/features/account/live/billingModel';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -243,7 +244,7 @@ function PlanOption({ p, currency, current, lang }: { p: PlanDto; currency: Curr
  * Pay / resume / upgrade. The app never handles card or BLIK data: every path ends in ONE redirect to Stripe Checkout.
  * - `pay` (past_due) and `resume` (suspended for non-payment): POST /v1/me/renew (Idempotency-Key) for manual_renewal
  *   subscriptions; recurring ones use the mock-only `updatePaymentMethod` (backend has no endpoint – CONTRACT.md).
- * - `upgrade` (trial → paid): mock-only `changePlan`.
+ * - `upgrade` (trial → paid): POST /v1/me/upgrade for this instance; the plan is paid in the customer's currency (PLN for Polish), not the trial's.
  * 409 `suspended_by_admin` is shown as a neutral, translated message.
  */
 export function PayDialog({
@@ -263,7 +264,7 @@ export function PayDialog({
   const caps = usePaymentCapabilities();
   const plans = usePlans();
   const key = useIdempotencyKey();
-  const currency: Currency = sub.plan.currency === 'PLN' ? 'PLN' : 'EUR';
+  const currency: Currency = mode === 'upgrade' && sub.plan.priceMinor === 0 ? upgradeCurrency(lang, plans.data) : sub.plan.currency === 'PLN' ? 'PLN' : 'EUR';
   const [method, setMethod] = useState<PaymentMethodType>(sub.paymentMethod && sub.paymentMethod !== 'none' ? sub.paymentMethod : 'card');
   const [period, setPeriod] = useState<BillingPeriod>('month');
   const [busy, setBusy] = useState(false);
@@ -297,7 +298,7 @@ export function PayDialog({
       let url: string | null;
       if (mode === 'upgrade') {
         if (!upgradePlan) return;
-        url = (await api.changePlan({ planId: upgradePlan.id, method: m }, k)).payment?.checkoutUrl ?? null;
+        url = (await api.upgrade({ planId: upgradePlan.id, method: m }, k, sub.id)).payment.checkoutUrl;
       } else if (manual) {
         url = (await api.renew({ method: m }, k, sub.id)).payment.checkoutUrl;
       } else {

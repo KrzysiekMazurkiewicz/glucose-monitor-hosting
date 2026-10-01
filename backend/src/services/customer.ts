@@ -259,6 +259,67 @@ export async function renew(ctx: Ctx, accountId: string, method: PaymentMethod, 
   return { status: 201, body: { subscriptionId: sub.id, payment } };
 }
 
+/**
+ * Okres próbny → płatny plan TEJ SAMEJ instancji (adres, dane i ustawienia zostają). Otwiera płatność u dostawcy z metadata
+ * gh_kind=upgrade + gh_plan_id; plan, tryb rozliczeń i okres zmienia dopiero webhook wpłaty (invoice.paid / payment_intent.succeeded).
+ */
+export async function upgrade(ctx: Ctx, accountId: string, planId: string, method: PaymentMethod, idemKey?: string, subscriptionId?: string) {
+  if (ctx.config.freePlanOnlyTestMode) throw new ProblemError(404, 'plan_not_found', 'Unknown plan (paid plans are disabled in test mode)');
+  assertMethodAvailable(ctx, method);
+  const sub = await findLiveSub(ctx.db, accountId, subscriptionId);
+  if (!sub) throw new ProblemError(404, 'subscription_not_found', 'No subscription');
+  if (suspensionReasonOf(sub) === 'admin') throw suspendedByAdminProblem();
+  const current = (await getPlan(ctx.db, sub.plan_id))!;
+  if (current.price_minor > 0) throw new ProblemError(409, 'already_paid_plan', 'This Nightscout instance is already on a paid plan');
+  // płatność za przejście już zaksięgowana u dostawcy (subskrypcja Stripe przypięta), a webhook wpłaty jeszcze nie dotarł – nie otwieramy drugiej
+  if (sub.provider_sub_id) throw new ProblemError(409, 'upgrade_pending', 'The payment for this plan change is being confirmed');
+  if (!['active', 'past_due', 'suspended'].includes(sub.status) && !(sub.status === 'scheduled_deletion' && sub.deletion_reason === 'retention'))
+    throw new ProblemError(409, 'upgrade_not_allowed', 'The plan cannot be changed in the current state');
+  const plan = await getPlan(ctx.db, planId);
+  if (!plan || !plan.active || plan.price_minor === 0) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
+  assertCurrencySupported(method, plan.currency);
+  const mode = billingModeFor(ctx, method, plan.currency, plan.price_minor);
+  const acc = (await ctx.db.query('SELECT email, provider_customer_id FROM accounts WHERE id=$1', [accountId])).rows[0];
+  const { customerId } = await ctx.payments.ensureCustomer({ accountId, email: acc.email, existingCustomerId: acc.provider_customer_id });
+  if (customerId !== acc.provider_customer_id) await ctx.db.query('UPDATE accounts SET provider_customer_id=$2 WHERE id=$1', [accountId, customerId]);
+  const session = await ctx.payments.createCheckout({
+    subscriptionId: sub.id, accountId, customerId, billingMode: mode, method, kind: 'upgrade', targetPlanId: plan.id,
+    plan: { id: plan.id, priceMinor: plan.price_minor, currency: plan.currency, interval: plan.interval, intervalCount: plan.interval_count, providerPriceId: mode === 'recurring' ? plan.stripe_price_id : null },
+    successUrl: checkoutReturnUrl(ctx.config.checkoutSuccessUrlTemplate, 'upgrade'), cancelUrl: checkoutReturnUrl(ctx.config.checkoutCancelUrlTemplate, 'upgrade'),
+    idempotencyKey: `upgrade:${sub.id}:${plan.id}:${method}:${idemKey ?? randomUUID()}`,
+  });
+  await audit(ctx.db, ctx.clock.now(), { actorType: 'customer', actorId: accountId, action: 'subscription.upgrade_started', entityType: 'subscription', entityId: sub.id, meta: { from: current.id, to: plan.id, method, billingMode: mode } });
+  const payment: PaymentInfo = {
+    method, provider: ctx.payments.name, billingMode: mode, blikMode: method === 'blik' ? mode : null,
+    amountMinor: plan.price_minor, currency: plan.currency, checkoutUrl: session.url,
+  };
+  return { status: 201, body: { subscriptionId: sub.id, planId: plan.id, payment } };
+}
+
+/** GET /v1/me/payments – wpłaty konta u dostawcy (bez wewnętrznych zapisów okresu próbnego), od najnowszej. */
+export async function listPayments(ctx: Ctx, accountId: string) {
+  const rows = (await ctx.db.query(
+    `SELECT id, subscription_id, kind, method, amount_minor, currency, status, period_start, period_end, created_at
+       FROM payments WHERE account_id=$1 AND provider <> 'internal' ORDER BY created_at DESC, id DESC LIMIT 100`,
+    [accountId],
+  )).rows;
+  return {
+    items: rows.map((r) => ({
+      id: r.id as string,
+      subscriptionId: (r.subscription_id as string | null) ?? null,
+      kind: r.kind as string,
+      method: (r.method as string | null) ?? null,
+      amountMinor: r.amount_minor as number,
+      currency: r.currency as string,
+      // manual_review to sprawa wewnętrzna (sprawdzenie kwoty, spór) – klient widzi „w trakcie”
+      status: r.status === 'manual_review' ? 'pending' : (r.status as 'succeeded' | 'failed' | 'refunded'),
+      periodStart: r.period_start ?? null,
+      periodEnd: r.period_end ?? null,
+      createdAt: r.created_at,
+    })),
+  };
+}
+
 // ------------------------------------------------------------------------------------------------ odczyt (WSZYSTKO zawężone do account_id)
 export async function getMe(ctx: Ctx, accountId: string) {
   const a = (await ctx.db.query('SELECT id, email, locale, timezone, role, created_at FROM accounts WHERE id=$1', [accountId])).rows[0];

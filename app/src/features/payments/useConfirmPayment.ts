@@ -6,7 +6,7 @@ import { config } from '@/config';
 import { clearPendingPayment, pendingPaymentSubscription } from './pendingPayment';
 
 export type ConfirmPhase = 'confirming' | 'timeout';
-export type ConfirmContext = 'order' | 'renewal';
+export type ConfirmContext = 'order' | 'renewal' | 'upgrade';
 export type ConfirmResult = { kind: 'active'; instanceId: string | null } | { kind: 'admin' } | { kind: 'gone' };
 
 /** exponential backoff: pollMs, 2×, 4×, 8× … capped at 8 × pollMs (≈ 1.2 s → 9.6 s with the default 1200 ms) */
@@ -52,7 +52,8 @@ export function useConfirmPayment(
         setLastStatus(sub.status);
         if (sub.suspensionReason === 'admin') return done({ kind: 'admin' });
         if (sub.status === 'deleted') return done({ kind: 'gone' });
-        if (sub.status === 'active') {
+        // trial → paid: the trial is already active – done only when the paid plan is in place
+        if (sub.status === 'active' && (ctx !== 'upgrade' || sub.plan.priceMinor > 0)) {
           const me = ctx === 'order' ? await api.getMe({ signal: ctl.signal }) : null;
           return done({ kind: 'active', instanceId: (me && instanceOf(me)?.id) ?? null });
         }

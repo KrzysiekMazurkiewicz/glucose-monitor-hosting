@@ -15,7 +15,7 @@ describe('dashboard – suspended for non-payment (suspensionReason = payment)',
 
   it('says the data was NOT deleted, shows dataRetainedUntil from the API (no hard-coded number of days) and both actions', async () => {
     const api = makeApi((db) => seedCustomer(db, { status: 'suspended', suspensionReason: 'payment' }));
-    renderApp('/dashboard', api);
+    renderApp('/dashboard/people', api);
 
     const banner = await screen.findByTestId('suspended-banner');
     expect(banner).toHaveAttribute('role', 'alert');
@@ -43,7 +43,7 @@ describe('dashboard – suspended for non-payment (suspensionReason = payment)',
     const user = userEvent.setup();
     const go = vi.spyOn(redirect, 'to').mockImplementation(() => undefined);
     const api = makeApi((db) => seedCustomer(db, { status: 'suspended', suspensionReason: 'payment' }));
-    renderApp('/dashboard', api);
+    renderApp('/dashboard/people', api);
     await user.click(await screen.findByTestId('pay-resume'));
     const dialog = await screen.findByRole('dialog');
     // no card / BLIK code input in the app
@@ -57,7 +57,7 @@ describe('dashboard – suspended for non-payment (suspensionReason = payment)',
 
   it('the pay dialog closes with Escape and returns focus to the opener', async () => {
     const user = userEvent.setup();
-    renderApp('/dashboard', makeApi((db) => seedCustomer(db, { status: 'suspended', suspensionReason: 'payment' })));
+    renderApp('/dashboard/people', makeApi((db) => seedCustomer(db, { status: 'suspended', suspensionReason: 'payment' })));
     const btn = await screen.findByTestId('pay-resume');
     await user.click(btn);
     await screen.findByRole('dialog');
@@ -70,7 +70,7 @@ describe('dashboard – suspended for non-payment (suspensionReason = payment)',
     const user = userEvent.setup();
     const go = vi.spyOn(redirect, 'to').mockImplementation(() => undefined);
     const api = makeApi((db) => seedCustomer(db, { status: 'suspended', suspensionReason: 'payment' }));
-    renderApp('/dashboard', api);
+    renderApp('/dashboard/people', api);
     await user.click(await screen.findByTestId('pay-resume'));
     const dialog = await screen.findByRole('dialog');
     const sub = api.getDb().subscription;
@@ -91,7 +91,7 @@ describe('dashboard – suspended by an administrator (suspensionReason = admin)
 
   it('NO "Pay and resume"; neutral message with dataRetainedUntil, data export button and a mailto support link from config', async () => {
     const api = makeApi((db) => seedCustomer(db, { status: 'suspended', suspensionReason: 'admin' }));
-    renderApp('/dashboard', api);
+    renderApp('/dashboard/people', api);
 
     const banner = await screen.findByTestId('suspended-banner');
     expect(banner).toHaveAttribute('data-suspension-reason', 'admin');
@@ -111,7 +111,7 @@ describe('dashboard – suspended by an administrator (suspensionReason = admin)
   it('the export button asks GET /me/backups-backed export exactly once', async () => {
     const user = userEvent.setup();
     const api = makeApi((db) => seedCustomer(db, { status: 'suspended', suspensionReason: 'admin' }));
-    renderApp('/dashboard', api);
+    renderApp('/dashboard/people', api);
     const banner = await screen.findByTestId('suspended-banner');
     await user.click(within(banner).getByTestId('export-data'));
     await waitFor(() => expect(api.getDb().counters.exports).toBe(1));
@@ -119,7 +119,7 @@ describe('dashboard – suspended by an administrator (suspensionReason = admin)
 
   it.each(['pl', 'de'] as const)('%s: admin suspension text is translated (no English, no pay button)', async (lang) => {
     await setupI18n(lang);
-    renderApp('/dashboard', makeApi((db) => seedCustomer(db, { status: 'suspended', suspensionReason: 'admin' })));
+    renderApp('/dashboard/people', makeApi((db) => seedCustomer(db, { status: 'suspended', suspensionReason: 'admin' })));
     const banner = await screen.findByTestId('suspended-banner');
     expect(banner.textContent).not.toMatch(/suspended by an administrator/i);
     expect(banner.textContent).toMatch(lang === 'pl' ? /administratora/ : /Administrator/);
@@ -134,13 +134,13 @@ describe('dashboard – other states', () => {
   });
 
   it('past_due shows the dunning banner (not the suspension one)', async () => {
-    renderApp('/dashboard', makeApi((db) => seedCustomer(db, { status: 'past_due' })));
+    renderApp('/dashboard/people', makeApi((db) => seedCustomer(db, { status: 'past_due' })));
     expect(await screen.findByTestId('pastdue-banner')).toBeInTheDocument();
     expect(screen.queryByTestId('suspended-banner')).not.toBeInTheDocument();
   });
 
   it('a deleted account offers no actions', async () => {
-    renderApp('/dashboard', makeApi((db) => seedCustomer(db, { status: 'deleted' })));
+    renderApp('/dashboard/people', makeApi((db) => seedCustomer(db, { status: 'deleted' })));
     expect(await screen.findByTestId('deleted-banner')).toBeInTheDocument();
     expect(screen.queryByTestId('cancel-sub')).not.toBeInTheDocument();
     expect(screen.queryByTestId('pay-resume')).not.toBeInTheDocument();
@@ -153,7 +153,7 @@ describe('dashboard – other states', () => {
       db.instance = null;
       db.subscription = null;
     });
-    renderApp('/dashboard', api);
+    renderApp('/dashboard/people', api);
     expect(await screen.findByTestId('dash-empty')).toBeInTheDocument();
   });
 
@@ -161,7 +161,7 @@ describe('dashboard – other states', () => {
     const user = userEvent.setup();
     const api = makeApi((db) => seedCustomer(db));
     api.getDb().flags.offline = true;
-    renderApp('/dashboard', api);
+    renderApp('/dashboard/people', api);
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent(/can't reach the server/i);
     api.getDb().flags.offline = false;
@@ -185,7 +185,7 @@ describe('manual renewal – PayPal and method_not_available', () => {
     const sent: (string | undefined)[] = [];
     const orig = api.renew.bind(api);
     api.renew = (req, key) => (sent.push(req.method), orig(req, key));
-    renderApp('/dashboard', api);
+    renderApp('/dashboard/people', api);
     await user.click(await screen.findByTestId('pay-resume'));
     const dialog = await screen.findByRole('dialog');
     await user.click(within(within(dialog).getByTestId('dlg-methods')).getByRole('radio', { name: /paypal/i }));
@@ -197,7 +197,7 @@ describe('manual renewal – PayPal and method_not_available', () => {
   it('PayPal is absent from the dialog when the API does not report it; a 422 method_not_available is translated', async () => {
     const user = userEvent.setup();
     const api = makeApi((db) => seedCustomer(db, { status: 'suspended', suspensionReason: 'payment' }));
-    renderApp('/dashboard', api);
+    renderApp('/dashboard/people', api);
     await user.click(await screen.findByTestId('pay-resume'));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).queryByRole('radio', { name: /paypal/i })).not.toBeInTheDocument();

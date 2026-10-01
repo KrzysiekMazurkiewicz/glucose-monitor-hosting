@@ -53,6 +53,9 @@ Zgodnie z `openapi.yaml` i `CONTRACT-DIFF.md` §6.6:
 | `deleteAccount` | `DELETE /me` `{confirm:'DELETE'}` → 202 | usunięcie zaplanowane (okno RODO) – wszystkich instancji konta |
 | `restartInstance` | `POST /me/instance/restart?subscriptionId=` → 202 | |
 | `getBackups` | `GET /me/backups?subscriptionId=` | tylko metadane |
+| `upgrade` | `POST /me/upgrade?subscriptionId=` | okres próbny → płatny plan (Idempotency-Key); plan zmienia webhook wpłaty |
+| `listPayments` | `GET /me/payments` | historia płatności |
+| `getGlucose` | `GET /me/glucose` | skróty glukozy instancji (zbiera orchestrator co minutę) |
 
 Wiele instancji na koncie: wszystkie wywołania `/me/*` dotyczące instancji przyjmują opcjonalne `subscriptionId` (porty: ostatni argument albo pole w `CallOptions`). Panel wybiera instancję parametrem `?i=<subscriptionId>` i pokazuje przełącznik, gdy instancji jest więcej niż jedna; „Dodaj kolejnego Nightscouta” → `/order/1?new=1` (czysty szkic kreatora). Przed przekierowaniem do Stripe front zapamiętuje `subscriptionId` (sessionStorage `gh-pending-payment`), żeby strona potwierdzenia odpytywała właściwą instancję.
 | `listAdminCustomers` | `GET /admin/accounts` → `{items}` | wiersz tabeli + `unrefundedPayments`, `paidWhileAdminSuspended` (**boolean**, nie tablica); `country/mrr/instanceState` = `null` |
