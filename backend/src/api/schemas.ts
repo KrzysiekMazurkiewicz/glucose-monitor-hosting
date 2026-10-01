@@ -1,3 +1,4 @@
+import { PAYMENT_METHODS } from '../ports.js';
 import { z } from 'zod';
 import { instanceSettingsSchema } from '../services/ns-settings.js';
 
@@ -28,14 +29,16 @@ export const checkoutBody = z.object({
   subdomain: z.string().min(1).max(63),
   apiSecret: z.string().min(12).max(64).regex(/^[\x21-\x7e]+$/, 'printable ASCII without spaces'),
   settings: z.object({ units: z.enum(['mg/dl', 'mmol']).default('mg/dl'), timezone: tz.optional(), language: z.enum(['en', 'pl', 'de']).optional() }).strict().default({ units: 'mg/dl' }),
-  // 'paypal' jest akceptowane przez schemat zawsze, a odrzucane w serwisie kodem 422 `method_not_available`, gdy PAYPAL_ENABLED=false
-  method: z.enum(['card', 'blik', 'paypal']).default('card'),
+  // enum = wszystkie znane metody (PAYMENT_METHODS z ports.ts); metoda niewłączona w configu jest odrzucana w serwisie kodem 422 `method_not_available`
+  method: z.enum(PAYMENT_METHODS).default('card'),
   instanceSettings: instanceSettingsSchema.optional(),
 }).strict(); // semantyka instanceSettings (zakresy per jednostka, kolejności) => assertValidInstanceSettings w serwisie: 422 invalid_instance_settings
 
-export const renewBody = z.object({ method: z.enum(['card', 'blik', 'paypal']).default('blik') }).strict();
+export const renewBody = z.object({ method: z.enum(PAYMENT_METHODS).default('blik') }).strict();
 export const waitlistBody = z.object({ email, planId: z.string().max(64).optional(), locale, consent: z.literal(true) }).strict();
 export const deleteMeBody = z.object({ confirm: z.literal('DELETE') }).strict();
+/** ?currency=EUR – kod ISO 4217 wielkimi literami; inny zapis => 422 validation_error */
+export const paymentMethodsQuery = z.object({ currency: z.string().regex(/^[A-Z]{3}$/, 'ISO 4217 code, uppercase').optional() });
 export const subdomainParam = z.object({ name: z.string().min(1).max(100) });
 const pageBase = { limit: z.coerce.number().int().min(1).max(200).default(50), offset: z.coerce.number().int().min(0).default(0) };
 /** Lista kont: `status` to dowolny wewnętrzny status subskrypcji (openapi: string) – bez enuma, nieznany daje pustą listę. */

@@ -1,5 +1,6 @@
 import { isIP } from 'node:net';
 import { z } from 'zod';
+import { PAYMENT_METHODS, type BillingMode, type PaymentMethod } from './ports.js';
 
 const bool = z
   .union([z.boolean(), z.string()])
@@ -78,6 +79,9 @@ const schema = z.object({
   STRIPE_WEBHOOK_SECRET: z.string().default(''),
   BLIK_RECURRING_ENABLED: bool.default(false),
   PAYPAL_ENABLED: bool.default(false),
+  // Włączone metody płatności (lista po przecinku, opcjonalnie `metoda:tryb`, tryb = recurring | manual_renewal). Domyślne tryby: card/paypal/sepa_debit recurring,
+  // blik/p24 manual_renewal (blik = recurring tylko przy BLIK_RECURRING_ENABLED=true i PLN). `paypal` jest też włączany przez PAYPAL_ENABLED=true. Patrz docs/PAYMENT-METHODS.md.
+  PAYMENT_METHODS: z.string().default('card,blik,p24,sepa_debit'),
   // Tryb deweloperski API bez Stripe/Redisa/Dockera (fake'i + worker InProcessQueue). Odmowa startu przy NODE_ENV=production (patrz src/dev-runtime.ts).
   DEV_FAKES: bool.default(false),
   DEV_WORKER_INTERVAL_MS: z.coerce.number().int().min(50).max(60000).default(500),
@@ -119,6 +123,22 @@ const schema = z.object({
   TRUST_PROXY: trustProxy,
 });
 
+export interface PaymentMethodEntry { method: PaymentMethod; /** jawny tryb z PAYMENT_METHODS (`paypal:manual_renewal`) albo null = domyślny dla metody */ mode: BillingMode | null }
+
+/** Parsuje PAYMENT_METHODS (+ PAYPAL_ENABLED). Wynik w kolejności kanonicznej (PAYMENT_METHODS z ports.ts). Błędna nazwa/tryb => wyjątek (start procesu się nie uda zamiast cichego ignorowania). */
+export function parsePaymentMethods(list: string, paypalEnabled: boolean): PaymentMethodEntry[] {
+  const found = new Map<PaymentMethod, BillingMode | null>();
+  for (const raw of list.split(',').map((x) => x.trim()).filter(Boolean)) {
+    const [name, mode, ...rest] = raw.split(':');
+    if (!(PAYMENT_METHODS as readonly string[]).includes(name!) || rest.length) throw new Error(`PAYMENT_METHODS: unknown method "${raw}" (allowed: ${PAYMENT_METHODS.join(', ')})`);
+    if (mode !== undefined && mode !== 'recurring' && mode !== 'manual_renewal') throw new Error(`PAYMENT_METHODS: mode of "${name}" must be recurring or manual_renewal`);
+    if (mode && (name === 'blik' || name === 'p24')) throw new Error(`PAYMENT_METHODS: mode of "${name}" is not configurable here (blik: BLIK_RECURRING_ENABLED; p24 is always manual_renewal)`);
+    found.set(name as PaymentMethod, (mode as BillingMode | undefined) ?? null);
+  }
+  if (paypalEnabled && !found.has('paypal')) found.set('paypal', null);
+  return PAYMENT_METHODS.filter((m) => found.has(m)).map((m) => ({ method: m, mode: found.get(m) ?? null }));
+}
+
 export type AppConfig = {
   env: string;
   port: number;
@@ -139,6 +159,7 @@ export type AppConfig = {
   stripeWebhookSecret: string;
   blikRecurringEnabled: boolean;
   paypalEnabled: boolean;
+  paymentMethods: PaymentMethodEntry[];
   devFakes: boolean;
   devWorkerIntervalMs: number;
   magicLinkUrlTemplate: string;
@@ -187,6 +208,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     stripeWebhookSecret: e.STRIPE_WEBHOOK_SECRET,
     blikRecurringEnabled: e.BLIK_RECURRING_ENABLED,
     paypalEnabled: e.PAYPAL_ENABLED,
+    paymentMethods: parsePaymentMethods(e.PAYMENT_METHODS, e.PAYPAL_ENABLED),
     devFakes: e.DEV_FAKES,
     devWorkerIntervalMs: e.DEV_WORKER_INTERVAL_MS,
     magicLinkUrlTemplate: e.MAGIC_LINK_URL_TEMPLATE || `${appBase}/#/auth/verify?token={token}`,

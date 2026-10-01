@@ -119,7 +119,7 @@ export { StripeFixtures, stripeEvent, createAccount };
 export interface OrderResult { subscriptionId: string; instanceId: string; token: string; accountId: string; subdomain: string; email: string }
 
 /** Zamówienie (checkout) płatnego planu – sub w pending_payment. */
-export async function placeOrder(h: Harness, o: { planId?: string; method?: 'card' | 'blik' | 'paypal'; subdomain?: string; email?: string } = {}): Promise<OrderResult> {
+export async function placeOrder(h: Harness, o: { planId?: string; method?: 'card' | 'blik' | 'paypal' | 'p24' | 'sepa_debit'; subdomain?: string; email?: string } = {}): Promise<OrderResult> {
   const u = await h.signup(o.email);
   const subdomain = o.subdomain ?? `nsx${Math.random().toString(36).slice(2, 8)}`;
   const r = await h.api('POST', '/v1/checkout', {
