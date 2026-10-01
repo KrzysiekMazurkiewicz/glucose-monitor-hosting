@@ -125,7 +125,9 @@ export function AdminPage() {
       // a customer suspended by an admin is released with /unsuspend, one suspended for non-payment with /resume
       if (suspended) await api.resumeCustomer(c.id, c.suspendedByAdmin);
       else await api.suspendCustomer(c.id);
-      toast(suspended ? t('a_resumed', { n: c.email }) : t('a_suspended', { n: c.email }));
+      // one account may hold several instances (one row each): name the instance, not just the e-mail
+      const who = c.subdomain ? `${c.email} (${c.subdomain})` : c.email;
+      toast(suspended ? t('a_resumed', { n: who }) : t('a_suspended', { n: who }));
       customers.reload();
       refunds.reload();
       metrics.reload();
@@ -325,7 +327,7 @@ export function AdminPage() {
                         variant={susp ? 'primary' : 'outlineDanger'}
                         disabled={busyId === c.id}
                         onClick={() => void toggle(c)}
-                        aria-label={`${susp ? t('a_resume') : t('a_suspend')}: ${c.email}`}
+                        aria-label={`${susp ? t('a_resume') : t('a_suspend')}: ${c.email}${c.subdomain ? ` (${c.subdomain})` : ''}`}
                         data-testid={`adm-${c.subdomain}`}
                       >
                         {susp ? <Play aria-hidden="true" className="h-4 w-4" /> : <Pause aria-hidden="true" className="h-4 w-4" />}
