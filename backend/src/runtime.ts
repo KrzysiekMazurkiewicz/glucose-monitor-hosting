@@ -4,7 +4,8 @@ import type { Ctx } from './ctx.js';
 import { SecretBox } from './crypto/secretbox.js';
 import { createPool } from './db.js';
 import { SystemClock } from './domain/time.js';
-import { FakeMailer } from './fakes/fake-mailer.js';
+import { LoggingFakeMailer } from './fakes/logging-mailer.js';
+import { mailerFromConfig } from './infra/mailer-factory.js';
 import { BullQueue } from './queue/bullmq.js';
 import { DockerContainerRuntime } from './infra/docker-runtime.js';
 import { createConsoleLogger } from './api/logging.js';
@@ -34,12 +35,15 @@ export function buildFromEnv(role: 'api' | 'orchestrator'): Built {
   const storage: ObjectStorage = config.s3.bucket
     ? new S3Storage({ ...config.s3 })
     : new LocalDirStorage(process.env.BACKUP_LOCAL_DIR ?? './.backups'); // dev: bez S3
+  const logger = { info: log('info'), warn: log('warn'), error: log('error') };
+  const mail = mailerFromConfig(config, () => new LoggingFakeMailer(logger.info), logger);
+  if (mail.kind === 'fake') logger.warn({ mailer: 'LoggingFakeMailer' }, 'RESEND_API_KEY not set: e-mails are NOT sent (only logged)');
   const ctx: Ctx = {
     db: createPool(config.databaseUrl), config, clock: new SystemClock(), secretBox: new SecretBox(config.encryptionKey),
     payments: new StripePaymentProvider(config.stripeSecretKey, config.stripeWebhookSecret),
     runtime, mongo, queue: bull,
-    mailer: new FakeMailer(), // w tej wersji poczta jest wyłącznie fake (outbox -> log). Prawdziwy Mailer = osobne zadanie.
-    storage, log: { info: log('info'), warn: log('warn'), error: log('error') }, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    mailer: mail.mailer, // RESEND_API_KEY => Resend; brak klucza => LoggingFakeMailer (nic nie wychodzi)
+    storage, log: logger, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   };
   return { ctx, config, redis, bull };
 }

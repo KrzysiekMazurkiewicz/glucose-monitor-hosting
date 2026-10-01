@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { createConsoleLogger } from './api/logging.js';
 import { loadConfig, type AppConfig } from './config.js';
 import type { Ctx } from './ctx.js';
@@ -6,28 +5,19 @@ import { SecretBox } from './crypto/secretbox.js';
 import { createPool } from './db.js';
 import { SystemClock } from './domain/time.js';
 import { FakeContainerRuntime } from './fakes/fake-runtime.js';
-import { FakeMailer } from './fakes/fake-mailer.js';
+import { LoggingFakeMailer } from './fakes/logging-mailer.js';
+import { mailerFromConfig } from './infra/mailer-factory.js';
 import { FakeMongoAdmin } from './fakes/fake-mongo.js';
 import { FakePaymentProvider } from './fakes/fake-payments.js';
 import { MemoryStorage } from './fakes/memory-storage.js';
 import { createHandlers } from './orchestrator/handlers.js';
 import { InProcessQueue } from './queue/in-process.js';
 import { flushOutbox } from './services/outbox.js';
-import type { OutgoingEmail } from './ports.js';
 
 const appLog = createConsoleLogger(); // z redakcją sekretów (jak pino w API)
 const log = (level: 'info' | 'warn' | 'error') => appLog[level];
 
-/** Mailer dev: zachowuje się jak FakeMailer, ale loguje wiadomość (w tym link magic linku), żeby dało się zalogować bez skrzynki. Nic nie wychodzi poza proces. */
-export class LoggingFakeMailer extends FakeMailer {
-  constructor(private out: (obj: unknown, msg?: string) => void) { super(); }
-  override async send(m: OutgoingEmail): Promise<void> {
-    await super.send(m);
-    this.sent = this.sent.slice(-100); // bez nieograniczonego wzrostu w długo działającym procesie dev
-    // Adres adresata NIE jest logowany (PII): `toRef` = skrót sha256 do korelacji; link magic-linku zostaje (to jedyna droga logowania bez skrzynki w trybie fake).
-    this.out({ toRef: createHash('sha256').update(m.to.trim().toLowerCase()).digest('hex').slice(0, 10), template: m.template, payload: m.payload }, 'dev mail (not sent)');
-  }
-}
+export { LoggingFakeMailer };
 
 export interface DevBuilt {
   ctx: Ctx;
@@ -53,7 +43,7 @@ export function buildDevFromEnv(env: Record<string, string | undefined> = proces
   }
   const payments = new FakePaymentProvider(config.stripeWebhookSecret || undefined);
   const queue = new InProcessQueue({ maxAttempts: 3 });
-  const mailer = new LoggingFakeMailer(log('info'));
+  const mailer = mailerFromConfig(config, () => new LoggingFakeMailer(log('info')), { info: log('info'), warn: log('warn'), error: log('error') }).mailer; // klucz Resend => prawdziwe maile; brak => LoggingFakeMailer
   const ctx: Ctx = {
     db: createPool(config.databaseUrl), config, clock: new SystemClock(), secretBox: new SecretBox(config.encryptionKey), payments,
     runtime: new FakeContainerRuntime(), mongo: new FakeMongoAdmin(), queue, mailer, storage: new MemoryStorage(),

@@ -114,6 +114,8 @@ export interface OutgoingEmail {
   to: string;
   template: string;
   payload: Record<string, unknown>;
+  /** Stabilny klucz wysyłki (id wiersza outboxu): dostawca poczty może dzięki niemu odrzucić duplikat po ponowieniu. */
+  idempotencyKey?: string;
 }
 export interface Mailer {
   send(m: OutgoingEmail): Promise<void>;
