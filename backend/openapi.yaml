@@ -24,6 +24,8 @@ paths:
       summary: Liveness
       responses:
         '200': { description: OK, content: { application/json: { schema: { type: object, properties: { ok: { type: boolean } } } } } }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/plans:
     get:
       tags: [public]
@@ -32,6 +34,8 @@ paths:
         '200':
           description: Lista planów (cena 0 to zwykła wartość)
           content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Plan' } } } } } }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/billing/capabilities:
     get:
       tags: [public]
@@ -44,12 +48,16 @@ paths:
         Metoda dostępna, ale waluta planu nieobsługiwana (BLIK + plan w EUR) → `POST /v1/checkout` i `POST /v1/me/renew` zwracają 422 `currency_not_supported_for_method` (z `method`, `currency`, `allowedCurrencies`); wyjątek: plan za 0 (trial) nie wymaga płatności i nie jest sprawdzany.
       responses:
         '200': { description: OK, headers: { Cache-Control: { schema: { type: string } } }, content: { application/json: { schema: { $ref: '#/components/schemas/BillingCapabilities' } } } }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/status:
     get:
       tags: [public]
       summary: Publiczny status i liczba wolnych miejsc
       responses:
         '200': { description: Status, content: { application/json: { schema: { $ref: '#/components/schemas/PublicStatus' } } } }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/subdomain/{name}/available:
     get:
       tags: [public]
@@ -59,7 +67,8 @@ paths:
         - { name: name, in: path, required: true, schema: { type: string, maxLength: 100 } }
       responses:
         '200': { description: Wynik, content: { application/json: { schema: { $ref: '#/components/schemas/SubdomainAvailability' } } } }
-        '429': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/waitlist:
     post:
       tags: [public]
@@ -70,7 +79,8 @@ paths:
       responses:
         '202': { description: Zapisano (idempotentnie po e-mailu), content: { application/json: { schema: { type: object, required: [position], properties: { position: { type: integer, minimum: 1 } } } } } }
         '422': { $ref: '#/components/responses/Problem' }
-        '429': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/signup:
     post:
       tags: [auth]
@@ -79,10 +89,23 @@ paths:
         required: true
         content: { application/json: { schema: { $ref: '#/components/schemas/SignupRequest' } } }
       responses:
-        '201': { description: Konto utworzone, content: { application/json: { schema: { type: object, required: [accountId, session], properties: { accountId: { type: string, format: uuid }, session: { $ref: '#/components/schemas/Session' } } } } } }
+        '201': { description: Konto utworzone, headers: { Set-Cookie: { $ref: '#/components/headers/SetSessionCookie' } }, content: { application/json: { schema: { type: object, required: [accountId, session], properties: { accountId: { type: string, format: uuid }, session: { $ref: '#/components/schemas/Session' } } } } } }
         '409': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
-        '429': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/auth/csrf:
+    get:
+      tags: [auth]
+      summary: Token CSRF (double-submit) – ustawia cookie gh_csrf
+      description: |
+        Zwraca `{csrfToken}` i ustawia cookie `gh_csrf` (nie httpOnly; SameSite=Lax; Path=/; Secure gdy `COOKIE_SECURE` (domyślnie: NODE_ENV=production); czas życia = `SESSION_TTL_HOURS`). Jeśli żądanie niesie poprawne `gh_csrf`, zwracany jest ten sam token (kilka kart nie unieważnia się nawzajem).
+        Front wywołuje to po zalogowaniu (i po starcie aplikacji) z `credentials: 'include'`, a potem do każdego POST/PUT/PATCH/DELETE z cookie sesji dodaje nagłówek `X-CSRF-Token: <csrfToken>`. Nie wymaga sesji. `Cache-Control: no-store`.
+        Logowanie/rejestracja/magic-link nie wymagają CSRF (brak sesji do wykorzystania); ochrona dotyczy akcji uwierzytelnionych cookie.
+      responses:
+        '200': { description: Token, headers: { Set-Cookie: { $ref: '#/components/headers/SetCsrfCookie' } }, content: { application/json: { schema: { type: object, required: [csrfToken], properties: { csrfToken: { type: string, minLength: 32, maxLength: 128 } } } } } }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/auth/login:
     post:
       tags: [auth]
@@ -91,10 +114,11 @@ paths:
         required: true
         content: { application/json: { schema: { type: object, required: [email, password], additionalProperties: false, properties: { email: { type: string, format: email }, password: { type: string } } } } }
       responses:
-        '200': { description: Sesja, content: { application/json: { schema: { type: object, properties: { session: { $ref: '#/components/schemas/Session' } } } } } }
+        '200': { description: Sesja, headers: { Set-Cookie: { $ref: '#/components/headers/SetSessionCookie' } }, content: { application/json: { schema: { type: object, properties: { session: { $ref: '#/components/schemas/Session' } } } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
-        '429': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/auth/magic-link:
     post:
       tags: [auth]
@@ -105,7 +129,8 @@ paths:
       responses:
         '202': { description: Przyjęto, content: { application/json: { schema: { type: object, properties: { accepted: { type: boolean } } } } } }
         '422': { $ref: '#/components/responses/Problem' }
-        '429': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/auth/magic-link/verify:
     post:
       tags: [auth]
@@ -118,21 +143,26 @@ paths:
         required: true
         content: { application/json: { schema: { type: object, required: [token], additionalProperties: false, properties: { token: { type: string } } } } }
       responses:
-        '200': { description: Sesja, content: { application/json: { schema: { type: object, properties: { session: { $ref: '#/components/schemas/Session' } } } } } }
+        '200': { description: Sesja, headers: { Set-Cookie: { $ref: '#/components/headers/SetSessionCookie' } }, content: { application/json: { schema: { type: object, properties: { session: { $ref: '#/components/schemas/Session' } } } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
-        '429': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/auth/logout:
     post:
       tags: [auth]
       summary: Wylogowanie klienta lub admina (unieważnia wszystkie tokeny konta)
       description: |
-        Dla klienta i dla admina. Sesje są JWT z claimem `tv` (token_version konta); wylogowanie podnosi `accounts.token_version`, co unieważnia WSZYSTKIE wcześniej wydane tokeny tego konta (także na innych urządzeniach) – stąd brak listy jti. Kolejne użycie tokenu → 401 `unauthorized`.
+        Dla klienta i dla admina. Sesje są JWT z claimem `tv` (token_version konta); wylogowanie podnosi `accounts.token_version`, co unieważnia WSZYSTKIE wcześniej wydane tokeny tego konta (także na innych urządzeniach) – stąd brak listy jti. Kolejne użycie tokenu → 401 `unauthorized` (Bearer) albo 401 `invalid_token` (cookie). Odpowiedź czyści cookie `gh_session` i `gh_csrf`; z cookie wymaga `X-CSRF-Token`.
         Admin: wystarczy ważny token admina; wylogować można też sesję bez 2FA (`otp=false`) – unieważnienie nie wymaga TOTP.
-      security: [{ bearer: [] }]
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       responses:
-        '204': { description: Wylogowano }
+        '204': { description: Wylogowano (cookie gh_session i gh_csrf wyczyszczone), headers: { Set-Cookie: { $ref: '#/components/headers/ClearCookies' } } }
         '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/admin/login:
     post:
       tags: [admin]
@@ -146,10 +176,11 @@ paths:
         required: true
         content: { application/json: { schema: { type: object, required: [email, password, totp], additionalProperties: false, properties: { email: { type: string, format: email }, password: { type: string }, totp: { type: string, pattern: '^[0-9]{6}$' } } } } }
       responses:
-        '200': { description: Sesja admina (2 h, claim otp), content: { application/json: { schema: { type: object, properties: { session: { $ref: '#/components/schemas/Session' } } } } } }
+        '200': { description: Sesja admina (2 h, claim otp), headers: { Set-Cookie: { $ref: '#/components/headers/SetSessionCookie' } }, content: { application/json: { schema: { type: object, properties: { session: { $ref: '#/components/schemas/Session' } } } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
-        '429': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/checkout:
     post:
       tags: [me]
@@ -161,8 +192,8 @@ paths:
         Metoda spoza `GET /v1/billing/capabilities` (`methods`) → 422 `method_not_available`; BLIK dla planu w walucie innej niż PLN → 422 `currency_not_supported_for_method` (`capabilities.currencies`). Plan za 0 nie sprawdza metody/waluty.
         Semantyczny błąd `instanceSettings` (zakres per jednostka, złe jednostki, kolejność progów lub alarmów timeago) → 422 `invalid_instance_settings` z `errors[]` i czytelnym `detail`; nic nie jest zapisywane. `errors[].code` ∈ `out_of_range`, `wrong_units`, `threshold_order`, `timeago_order`; dokładne zakresy per jednostka (w tym lukę mmol 33,4–49 → `out_of_range`) opisuje schemat `InstanceSettings`.
         Konto zawieszone przez admina (`suspensionReason=admin`) → 409 problem+json (type `…/problems/suspended-by-admin`, code `suspended_by_admin`): płatność nie odblokuje konta.
-      security: [{ bearer: [] }]
-      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }, { $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: '#/components/schemas/CheckoutRequest' } } }
@@ -175,17 +206,20 @@ paths:
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
-        '429': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/me:
     get:
       tags: [me]
       summary: Profil + skrót subskrypcji i instancji (wyłącznie dane zalogowanego konta)
       description: Dostępne dla klienta i dla admina z sesją 2FA (`role` = `customer` | `admin`, zawsze obecne; admin ma `subscription` i `instance` = null). Sesja admina bez 2FA → 403 `admin_2fa_required`.
-      security: [{ bearer: [] }]
+      security: [{ bearer: [] }, { cookieAuth: [] }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Me' } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
     delete:
       tags: [me]
       summary: Żądanie usunięcia konta i danych (RODO)
@@ -193,7 +227,8 @@ paths:
         Z dowolnego stanu → `scheduled_deletion` z oknem `GDPR_DELETE_DELAY_HOURS` (domyślnie 72 h). Nie kasuje natychmiast.
         Zatrzymuje rozliczanie u dostawcy, unieważnia sesje. Faktyczne usunięcie robi scheduler po `deleteAfter`.
         Konto bez subskrypcji jest anonimizowane od razu.
-      security: [{ bearer: [] }]
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
         required: true
         content: { application/json: { schema: { type: object, required: [confirm], additionalProperties: false, properties: { confirm: { const: DELETE } } } } }
@@ -201,18 +236,21 @@ paths:
         '202': { description: Przyjęto, content: { application/json: { schema: { type: object, properties: { accepted: { type: boolean }, deleteAfter: { type: [string, 'null'], format: date-time }, note: { type: string } } } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
-        '409': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/me/subscription:
     get:
       tags: [me]
       summary: Subskrypcja klienta
-      security: [{ bearer: [] }]
+      security: [{ bearer: [] }, { cookieAuth: [] }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Subscription' } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/me/renew:
     post:
       tags: [me]
@@ -222,8 +260,8 @@ paths:
         Konto zawieszone przez admina (`suspensionReason=admin`) → 409 problem+json (type `…/problems/suspended-by-admin`, code `suspended_by_admin`); płatność nie odblokuje konta.
         `method`: ten sam zbiór co w `CheckoutRequest.method` (`card`, `blik`, `paypal`; domyślnie `blik`). Dostępność metody w danej instalacji = `GET /v1/billing/capabilities` (`methods`): metoda spoza listy (dziś `paypal` przy `PAYPAL_ENABLED=false`) → 422 `method_not_available`.
         Waluta planu konta musi być obsługiwana przez metodę (`capabilities.currencies[method]`; BLIK tylko PLN) – inaczej 422 `currency_not_supported_for_method`.
-      security: [{ bearer: [] }]
-      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }, { $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
         content: { application/json: { schema: { type: object, additionalProperties: false, properties: { method: { enum: [card, blik, paypal], default: blik, description: "Jak `CheckoutRequest.method`; dostępność = GET /v1/billing/capabilities (`paypal` tylko gdy PAYPAL_ENABLED=true, inaczej 422 `method_not_available`)" } } } } }
       responses:
@@ -234,49 +272,61 @@ paths:
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/me/cancel:
     post:
       tags: [me]
       summary: Anuluj na koniec okresu (dostęp do końca okresu; potem suspended, dane zostają)
-      security: [{ bearer: [] }]
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       responses:
         '200': { description: Zaktualizowana subskrypcja, content: { application/json: { schema: { $ref: '#/components/schemas/Subscription' } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/me/resume:
     post:
       tags: [me]
       summary: Cofnij anulowanie (przed końcem okresu)
-      security: [{ bearer: [] }]
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       responses:
         '200': { description: Zaktualizowana subskrypcja, content: { application/json: { schema: { $ref: '#/components/schemas/Subscription' } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/me/instance/restart:
     post:
       tags: [me]
       summary: Restart kontenera instancji (asynchronicznie)
-      security: [{ bearer: [] }]
-      parameters: [{ $ref: '#/components/parameters/IdempotencyKeyOptional' }]
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKeyOptional' }, { $ref: '#/components/parameters/CsrfToken' }]
       responses:
         '202': { description: Przyjęto, headers: { Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' } }, content: { application/json: { schema: { type: object, properties: { instanceId: { type: string, format: uuid }, accepted: { type: boolean } } } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/me/backups:
     get:
       tags: [me]
       summary: Metadane backupów (bez kluczy obiektów i bez zawartości)
-      security: [{ bearer: [] }]
+      security: [{ bearer: [] }, { cookieAuth: [] }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Backups' } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/webhooks/stripe:
     post:
       tags: [webhooks]
@@ -292,45 +342,52 @@ paths:
       responses:
         '200': { description: Przyjęto, content: { application/json: { schema: { type: object, properties: { received: { const: true }, duplicate: { type: boolean } } } } } }
         '400': { $ref: '#/components/responses/Problem' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/admin/accounts:
     get:
       tags: [admin]
       summary: Lista kont (bez sekretów)
-      security: [{ bearer: [] }]
+      security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/Limit' }, { $ref: '#/components/parameters/Offset' }, { name: status, in: query, schema: { type: string } }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/AdminAccount' } } } } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/admin/instances:
     get:
       tags: [admin]
       summary: Lista instancji + pojemność węzła
-      security: [{ bearer: [] }]
+      security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/Limit' }, { $ref: '#/components/parameters/Offset' }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { type: object, properties: { capacity: { $ref: '#/components/schemas/Capacity' }, items: { type: array, items: { $ref: '#/components/schemas/AdminInstance' } } } } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/admin/webhooks:
     get:
       tags: [admin]
       summary: Ostatnie webhooki (filtr po statusie, np. manual_review)
-      security: [{ bearer: [] }]
+      security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/Limit' }, { name: status, in: query, schema: { enum: [received, processed, ignored, skipped_stale, manual_review, failed, rejected] } }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/AdminWebhook' } } } } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/admin/webhooks/{id}/resolve:
     post:
       tags: [admin]
       summary: Ręczny review zdarzenia w manual_review (approve = zastosuj mimo niezgodności; reject = odrzuć)
-      security: [{ bearer: [] }]
-      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }, { $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
         required: true
         content: { application/json: { schema: { type: object, required: [resolution, reason], additionalProperties: false, properties: { resolution: { enum: [approve, reject] }, reason: { type: string, minLength: 3, maxLength: 500 } } } } }
@@ -341,12 +398,14 @@ paths:
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/admin/subscriptions/{id}/suspend:
     post:
       tags: [admin]
       summary: Zawieś ręcznie (kontener zatrzymany, dane zostają; ustawia suspended_by_admin – płatność nie wznowi konta do czasu `unsuspend`)
-      security: [{ bearer: [] }]
-      parameters: [{ $ref: '#/components/parameters/SubId' }]
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubId' }, { $ref: '#/components/parameters/CsrfToken' }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminSubAction' } } } }
         '401': { $ref: '#/components/responses/Problem' }
@@ -354,12 +413,14 @@ paths:
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/admin/subscriptions/{id}/resume:
     post:
       tags: [admin]
       summary: Wznów (suspended → active)
-      security: [{ bearer: [] }]
-      parameters: [{ $ref: '#/components/parameters/SubId' }]
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubId' }, { $ref: '#/components/parameters/CsrfToken' }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminSubAction' } } } }
         '401': { $ref: '#/components/responses/Problem' }
@@ -367,13 +428,15 @@ paths:
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/admin/subscriptions/{id}/unsuspend:
     post:
       tags: [admin]
       summary: Zdejmij ręczne zawieszenie (suspended_by_admin=false, powrót do active; kontener wznowiony)
       description: Tylko dla konta zawieszonego przez admina (`POST …/suspend`); inaczej 409 `not_suspended_by_admin`. Wymaga sesji admina z 2FA, audytowane.
-      security: [{ bearer: [] }]
-      parameters: [{ $ref: '#/components/parameters/SubId' }]
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubId' }, { $ref: '#/components/parameters/CsrfToken' }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminSubAction' } } } }
         '401': { $ref: '#/components/responses/Problem' }
@@ -381,6 +444,8 @@ paths:
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/admin/payments/{id}/mark-refunded:
     post:
       tags: [admin]
@@ -389,8 +454,8 @@ paths:
         `id` = payments.id. Ustawia `payments.refund_handled_at` i zapisuje audyt `payment.refund_marked`. Idempotentne: powtórka zwraca ten sam znacznik (`alreadyMarked=true`), nie zmienia go i nie dopisuje audytu.
         404 `payment_not_found`; 409 `payment_not_received_on_admin_suspended`, gdy płatność nie została odebrana na koncie zawieszonym przez admina. Audytowane.
         **2FA:** wymuszane przy LOGOWANIU admina (`POST /v1/admin/login` = hasło + TOTP → token z claimem `otp=true`), nie per akcja. Endpoint wymaga sesji z `otp=true` (brak → 403 `admin_2fa_required`), ale NIE żąda ponownego kodu TOTP przy samej akcji (brak step-upu). Sesja admina żyje 2 h albo do `POST /v1/auth/logout`.
-      security: [{ bearer: [] }]
-      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }, { $ref: '#/components/parameters/CsrfToken' }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminPaymentRefund' } } } }
         '401': { $ref: '#/components/responses/Problem' }
@@ -398,26 +463,53 @@ paths:
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/admin/subscriptions/{id}/retry-provisioning:
     post:
       tags: [admin]
       summary: Ponów zakładanie instancji (failed → provisioning)
-      security: [{ bearer: [] }]
-      parameters: [{ $ref: '#/components/parameters/SubId' }]
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubId' }, { $ref: '#/components/parameters/CsrfToken' }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminSubAction' } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
 components:
   securitySchemes:
-    bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT, description: 'Okres przejściowy (SESSION_BEARER_ENABLED=true, domyślnie). Żądania z Bearer nie wymagają CSRF.' }
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: gh_session
+      description: 'Docelowa sesja: JWT w cookie httpOnly `gh_session` (SameSite=Lax, Path=/, Secure gdy `COOKIE_SECURE` (domyślnie: NODE_ENV=production), czas życia = czas życia tokenu). Każde POST/PUT/PATCH/DELETE z tym cookie wymaga nagłówka `X-CSRF-Token` równego cookie `gh_csrf` (GET /v1/auth/csrf) – inaczej 403 `csrf_invalid`. Brak/wygasła/unieważniona sesja w cookie → 401 `invalid_token`. Front: `fetch(..., { credentials: "include" })`.'
   headers:
+    SetSessionCookie:
+      description: 'Ustawia `gh_session=<JWT>; HttpOnly; SameSite=Lax; Path=/; Max-Age=<czas życia tokenu>` (+ `Secure` gdy `COOKIE_SECURE`, domyślnie NODE_ENV=production). Token CSRF pobiera się osobno: GET /v1/auth/csrf.'
+      schema: { type: string }
+    SetCsrfCookie:
+      description: 'Ustawia `gh_csrf=<losowy token>; SameSite=Lax; Path=/` (NIE httpOnly – front może go odczytać; + `Secure` gdy `COOKIE_SECURE`, domyślnie w production).'
+      schema: { type: string }
+    ClearCookies:
+      description: 'Czyści `gh_session` i `gh_csrf` (Max-Age=0).'
+      schema: { type: string }
+    RetryAfter:
+      description: 'Liczba sekund do ponowienia (>= 1); ta sama wartość co `retryAfterSeconds` w ciele problemu.'
+      schema: { type: integer, minimum: 1 }
     IdempotentReplayed:
       description: '`true` gdy odpowiedź pochodzi z zapisanego wyniku tego samego Idempotency-Key'
       schema: { type: string, const: 'true' }
   parameters:
+    CsrfToken:
+      name: X-CSRF-Token
+      in: header
+      required: false
+      description: 'Wymagany (cookie `gh_csrf` == ten nagłówek, porównanie stałoczasowe) dla POST/PUT/PATCH/DELETE uwierzytelnionych cookie `gh_session`; brak/niezgodność → 403 `csrf_invalid`. Nie dotyczy żądań z `Authorization: Bearer`, webhooków Stripe (podpis) ani endpointów bez sesji.'
+      schema: { type: string, minLength: 32, maxLength: 128, pattern: '^[A-Za-z0-9_-]+$' }
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -433,6 +525,18 @@ components:
     Offset: { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
     SubId: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
   responses:
+    RateLimited:
+      description: 'Przekroczony limit żądań (per IP, patrz `TRUST_PROXY`): globalnie `RATE_LIMIT_MAX`/min, ostrzej `/v1/auth/*` (`RATE_LIMIT_AUTH_MAX`), `/v1/waitlist`, `/v1/subdomain/{name}/available`. Poza limitem tylko `POST /v1/webhooks/stripe`. Nagłówek `Retry-After` (sekundy) i pole `retryAfterSeconds` niosą tę samą wartość.'
+      headers:
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    InternalError:
+      description: 'Nieoczekiwany błąd serwera (`code: internal_error`). Treść błędu nie trafia do klienta (szczegóły tylko w logu serwera). Może wystąpić na każdej operacji.'
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
     Problem:
       description: Błąd (RFC 7807)
       content:
@@ -448,7 +552,7 @@ components:
         status: { type: integer }
         code:
           type: string
-          description: Stabilny kod maszynowy. 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA. 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu.
+          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA. 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera). Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `subscription_exists`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`, 400 `idempotency_key_invalid`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu.
         detail: { type: string }
         instance: { type: string }
         errors:
@@ -478,10 +582,13 @@ components:
         reminderDays: { type: array, items: { type: integer }, description: 'Dni przed końcem okresu (REMINDER_DAYS), malejąco, domyślnie [7,3,1]; dotyczy manual_renewal' }
     Session:
       type: object
-      required: [token, tokenType, expiresAt]
+      required: [tokenType, expiresAt]
+      description: |
+        Każde logowanie (signup, login, magic-link/verify, admin/login) ustawia cookie `gh_session` (httpOnly). Dopóki `SESSION_BEARER_ENABLED=true` (domyślnie, okres przejściowy) ciało zawiera też `token` (`tokenType=Bearer`) do nagłówka `Authorization`.
+        Przy `SESSION_BEARER_ENABLED=false` (tryb cookie) ciało NIE zawiera `token`, a `tokenType=cookie`; nagłówek Authorization jest ignorowany.
       properties:
-        token: { type: string }
-        tokenType: { const: Bearer }
+        token: { type: string, description: 'Tylko gdy SESSION_BEARER_ENABLED=true' }
+        tokenType: { enum: [Bearer, cookie] }
         expiresAt: { type: string, format: date-time }
     Plan:
       type: object
@@ -713,7 +820,10 @@ components:
         memLimitMb: { type: integer }
         lastHealthAt: { type: [string, 'null'], format: date-time }
         healthy: { type: [boolean, 'null'] }
-        provisionStep: { type: [string, 'null'] }
+        provisionStep:
+          type: [string, 'null']
+          enum: [capacity, mongo, container, probe, done, rolling_back, rolled_back, null]
+          description: 'Krok sagi provisioningu: capacity → mongo → container → probe → done (sukces). Błąd: rolling_back (trwa wycofywanie) → rolled_back (wycofane, instancja `failed`). null = jeszcze nie rozpoczęto.'
     AdminWebhook:
       type: object
       properties:

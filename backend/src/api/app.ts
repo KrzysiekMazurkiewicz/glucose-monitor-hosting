@@ -3,7 +3,8 @@ import rateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import type { Ctx } from '../ctx.js';
 import { registerProblemHandlers } from './problem.js';
-import { authenticate, type Principal } from '../services/auth.js';
+import type { Principal } from '../services/auth.js';
+import { resolvePrincipal } from './session.js';
 import { ProblemError } from '../services/errors.js';
 import { registerPublicRoutes } from './routes/public.js';
 import { registerAuthRoutes } from './routes/auth.js';
@@ -34,7 +35,12 @@ export async function buildApp(ctx: Ctx): Promise<FastifyInstance> {
   });
   app.decorate('routeTable', routes);
   registerProblemHandlers(app);
-  await app.register(cors, { origin: ctx.config.corsOrigin.split(',').map((s) => s.trim()), methods: ['GET', 'POST', 'DELETE', 'OPTIONS'], allowedHeaders: ['content-type', 'authorization', 'idempotency-key'] });
+  // Cookie sesji wymaga credentials:true, a to wyklucza '*' – config odrzuca CORS_ORIGIN inny niż lista konkretnych originów.
+  await app.register(cors, {
+    origin: ctx.config.corsOrigin.split(',').map((s) => s.trim()), credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['content-type', 'authorization', 'idempotency-key', 'x-csrf-token'],
+  });
   await app.register(rateLimit, {
     global: true, max: ctx.config.rateLimit.max, timeWindow: ctx.config.rateLimit.window,
     allowList: (req: FastifyRequest) => req.url.startsWith('/v1/webhooks/'), // Stripe nie może dostać 429 (i tak weryfikujemy podpis)
@@ -55,20 +61,20 @@ export async function buildApp(ctx: Ctx): Promise<FastifyInstance> {
   });
 
   const requireUser = async (req: FastifyRequest) => {
-    req.principal = await authenticate(ctx, req.headers.authorization);
+    req.principal = await resolvePrincipal(ctx, req);
     if (req.principal.role !== 'customer') throw new ProblemError(403, 'forbidden', 'Customer session required');
   };
   // GET /v1/me: klient LUB admin (z 2FA) – front z tego odczytuje `role`. Reszta /v1/me* nadal tylko dla klienta (requireUser).
   const requireAnySession = async (req: FastifyRequest) => {
-    req.principal = await authenticate(ctx, req.headers.authorization);
+    req.principal = await resolvePrincipal(ctx, req);
     if (req.principal.role === 'admin' && !req.principal.otp) throw new ProblemError(403, 'admin_2fa_required', 'Admin session with 2FA required');
   };
-  // POST /v1/auth/logout: dowolny ważny token (klient lub admin, także bez 2FA) – wylogowanie nie wymaga TOTP, unieważnia wszystkie tokeny konta (token_version).
+  // POST /v1/auth/logout: dowolna ważna sesja (cookie wymaga CSRF jak każde POST) (klient lub admin, także bez 2FA) – wylogowanie nie wymaga TOTP, unieważnia wszystkie tokeny konta (token_version).
   const requireValidSession = async (req: FastifyRequest) => {
-    req.principal = await authenticate(ctx, req.headers.authorization);
+    req.principal = await resolvePrincipal(ctx, req);
   };
   const requireAdmin = async (req: FastifyRequest) => {
-    req.principal = await authenticate(ctx, req.headers.authorization);
+    req.principal = await resolvePrincipal(ctx, req);
     if (req.principal.role !== 'admin' || !req.principal.otp) throw new ProblemError(403, 'admin_2fa_required', 'Admin session with 2FA required');
   };
 

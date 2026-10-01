@@ -1,7 +1,7 @@
 # CONTRACT-DIFF – rozbieżności backend ↔ front
 
 **Stan na 2026-10-01.** Porównanie z `app/src/api/CONTRACT.md` (istnieje; §10 to zgłoszenia UI/UX po smoke teście, `/workspace/smoke/SMOKE.md`) oraz z warstwą typów frontu `app/src/api/{types,ports,problem,http}.ts` i `UX-PLAN.md`.
-Źródło prawdy po stronie backendu: `openapi.yaml` (**30 ścieżek, 31 operacji**; test `schema.test.ts` sprawdza zgodność tras Fastify ze specyfikacją w obie strony). Rozdziały 1–5 to porównanie historyczne (model danych), rozdział 6 to **aktualny stan wdrożonych zmian** – w razie sprzeczności obowiązuje rozdział 6.
+Źródło prawdy po stronie backendu: `openapi.yaml` (**31 ścieżek, 32 operacji**; test `schema.test.ts` sprawdza zgodność tras Fastify ze specyfikacją w obie strony). Rozdziały 1–5 to porównanie historyczne (model danych), rozdział 6 to **aktualny stan wdrożonych zmian** – w razie sprzeczności obowiązuje rozdział 6.
 
 Legenda: ✅ zgodne · ⚠️ różnica do decyzji · ❌ brak po stronie backendu.
 
@@ -95,10 +95,8 @@ Legenda: ✅ zgodne · ⚠️ różnica do decyzji · ❌ brak po stronie backen
 | Tryb dev | `npm run dev:api:fake` (lub `DEV_FAKES=true`): API na fake'ach + worker `InProcessQueue` (`DEV_WORKER_INTERVAL_MS`, domyślnie 500) + opróżnianie outboxa; odmowa startu przy `NODE_ENV=production`. `npm run dev:api` nadal używa prawdziwego Stripe i Redisa (BullMQ). Patrz README. |
 | Kody w `Problem.code` (openapi) | dopisane: `method_not_available`, `currency_not_supported_for_method`, `invalid_instance_settings`, `token_*`, `payment_not_found`, `payment_not_received_on_admin_suspended`, `admin_2fa_required`, `suspended_by_admin`, `not_suspended_by_admin`. |
 
-### 6.2 Niezmienione – czeka na decyzję właściciela (⚠️)
-- **Sesja:** wyłącznie `Authorization: Bearer <JWT>`; brak httpOnly cookie (`Set-Cookie`), brak `credentials` w CORS, brak CSRF. Front ma tryb `bearer` (domyślny) – rozstrzygnięcie cookie vs Bearer otwarte (`app/src/api/CONTRACT.md` §8.1).
-- **CORS:** `origin` z `CORS_ORIGIN`, nagłówki `content-type, authorization, idempotency-key`, metody `GET, POST, DELETE, OPTIONS`. Na produkcji `CORS_ORIGIN` musi być konkretnym originem (nie `*`). Szczegóły: `docs/DEPLOY.md`.
-- Brak step-upu 2FA per akcja admina (świadomie: 2FA = sesja admina).
+### 6.2 Sesja i CORS – decyzja podjęta, patrz 6.6A (⚠️ → ✅)
+- Brak step-upu 2FA per akcja admina (świadomie: 2FA = sesja admina). Decyzja o cookie vs Bearer: **cookie httpOnly + CSRF wdrożone, Bearer tymczasowo zostaje** (6.6); szczegóły wdrożeniowe i CORS: `docs/DEPLOY.md`.
 
 ### 6.3 Nadal nie zaimplementowane (❌, bez zmian)
 Faktury (`GET /invoices`), zmiana planu, eksport danych, metryki/MRR, komponenty/historia statusu, `GET /capacity` jako osobna trasa (jest w `GET /v1/status`), osobny zasób „próby płatności”.
@@ -112,3 +110,15 @@ Faktury (`GET /invoices`), zmiana planu, eksport danych, metryki/MRR, komponenty
 - openapi deklaruje teraz statusy, które backend już zwracał: **403 `forbidden`** (sesja admina na trasach klienta: `/v1/me/*`, `POST /v1/checkout`, `DELETE /v1/me`; `GET /v1/me` – 403 `admin_2fa_required` dla admina bez 2FA) oraz **422 `validation_error`** (nie-UUID w `{id}` na `suspend`, `resume`, `unsuspend`, `retry-provisioning`, `mark-refunded`; błędne `limit`/`offset` na listach admina).
 - Schemat `Problem` opisuje dodatkowe pola: `method`, `currency`, `allowedCurrencies` (422 `currency_not_supported_for_method`; `method` także przy `method_not_available`) oraz `reason` (422 `subdomain_invalid`: `too_short`, `too_long`, `invalid_chars`, `invalid_edges`, `reserved`). Front już z nich korzysta (adapter przenosi `method/currency/allowedCurrencies`); `reason` front dziś odrzuca – po stronie UI.
 - Bez zmian w kodzie, tylko do wiadomości frontu (R4 z raportu QA): kody `invalid_signature`, `webhook_event_not_found`, `not_in_review` istnieją w backendzie.
+
+### 6.6 Decyzje właściciela (2026-10-01): sesja cookie + CSRF
+Testy: `test/integration/session-csrf.test.ts` (+ poprawki w `pass4`, `qa-contract`, `admin-suspend`). Kolejne punkty decyzji właściciela (retencja zawieszenia, metody płatności, staging) wchodzą w kolejnych PR-ach stosu.
+
+**A. Sesja w cookie httpOnly + CSRF (Bearer przejściowo działa)**
+- Logowanie/rejestracja/magic link/logowanie admina ustawiają cookie **`gh_session`** (`HttpOnly`, `Secure` wg `COOKIE_SECURE` – domyślnie tylko w `NODE_ENV=production`, `SameSite=Lax`, `Path=/`, `Max-Age` = czas życia tokenu: klient 12 h, admin 2 h). Ciało odpowiedzi `session` ma `tokenType` i `expiresAt`; pole `token` jest **opcjonalne** – zwracane tylko przy `SESSION_BEARER_ENABLED=true` (domyślnie; okres przejściowy). Przy `false`: `{tokenType:'cookie', expiresAt}` i nagłówek `Authorization` jest ignorowany.
+- Nowy `GET /v1/auth/csrf` → `{csrfToken}` + cookie **`gh_csrf`** (nie httpOnly, `SameSite=Lax`, `Secure` wg `COOKIE_SECURE`/produkcja). Wzorzec double-submit; istniejące poprawne cookie jest ponownie używane.
+- `POST/PUT/PATCH/DELETE` uwierzytelnione cookie wymagają nagłówka **`X-CSRF-Token`** = cookie `gh_csrf` (porównanie stałoczasowe, sha256 + `timingSafeEqual`); brak/niezgodność ⇒ **403 `csrf_invalid`** (problem+json). Bez wymogu CSRF: żądania z `Authorization: Bearer`, webhooki Stripe (podpis), endpointy publiczne bez sesji (login, rejestracja, magic link, waitlist). Operacje dostępne cookie w openapi mają parametr `X-CSRF-Token` i odpowiedź 403 (także `POST /v1/auth/logout`).
+- Brak/wygasła/unieważniona sesja w cookie ⇒ **401 `invalid_token`** (Bearer: bez zmian, 401 `unauthorized`). Logout czyści `gh_session` i `gh_csrf` (`Max-Age=0`) i nadal podnosi `token_version` (wszystkie urządzenia).
+- CORS: konkretny `CORS_ORIGIN` (walidowany przy starcie – `*`, ścieżka, końcowy `/` ⇒ odmowa startu), `credentials: true`, nagłówki `content-type, authorization, idempotency-key, x-csrf-token`, metody `GET, POST, PUT, PATCH, DELETE, OPTIONS`. securitySchemes: `bearer` i `cookieAuth` (apiKey w cookie `gh_session`). Nowy kod `csrf_invalid` w `Problem.code`.
+- Dla frontu: `credentials: 'include'`, `GET /v1/auth/csrf` przed mutacjami, `X-CSRF-Token` na mutacjach. `SameSite=Lax` działa tylko, gdy front i API są *same-site*. Typ `ProblemCode` we froncie (`app/`) **nie został zaktualizowany** (poza zakresem tego zadania) – trzeba dopisać `csrf_invalid`.
+

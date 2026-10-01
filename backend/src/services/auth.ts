@@ -23,17 +23,23 @@ export function issueToken(ctx: Ctx, acc: { id: string; role: string; token_vers
   return { token, expiresAt: new Date(exp * 1000) };
 }
 
+/** Nagłówek `Authorization: Bearer …` (okres przejściowy). Błędy: 401 `unauthorized`. */
 export async function authenticate(ctx: Ctx, bearer: string | undefined): Promise<Principal> {
   if (!bearer?.startsWith('Bearer ')) throw new ProblemError(401, 'unauthorized', 'Missing bearer token');
+  return authenticateSession(ctx, bearer.slice(7), 'unauthorized');
+}
+
+/** Weryfikacja JWT sesji (z nagłówka Bearer albo z cookie `gh_session`) + zgodność z kontem (token_version, rola, brak usunięcia). `failCode` = kod 401. */
+export async function authenticateSession(ctx: Ctx, token: string, failCode: 'unauthorized' | 'invalid_token'): Promise<Principal> {
   let claims: any;
   try {
-    claims = jwt.verify(bearer.slice(7), ctx.config.jwtSecret, { algorithms: ['HS256'], clockTimestamp: Math.floor(ctx.clock.now().getTime() / 1000) });
+    claims = jwt.verify(token, ctx.config.jwtSecret, { algorithms: ['HS256'], clockTimestamp: Math.floor(ctx.clock.now().getTime() / 1000) });
   } catch {
-    throw new ProblemError(401, 'unauthorized', 'Invalid or expired token');
+    throw new ProblemError(401, failCode, 'Invalid or expired token');
   }
   const r = await ctx.db.query('SELECT id, role, token_version, deleted_at, totp_enabled FROM accounts WHERE id=$1', [claims.sub]);
   const a = r.rows[0];
-  if (!a || a.deleted_at || a.token_version !== claims.tv || a.role !== claims.role) throw new ProblemError(401, 'unauthorized', 'Session is no longer valid');
+  if (!a || a.deleted_at || a.token_version !== claims.tv || a.role !== claims.role) throw new ProblemError(401, failCode, 'Session is no longer valid');
   return { accountId: a.id, role: a.role, otp: claims.otp === true && a.totp_enabled === true };
 }
 

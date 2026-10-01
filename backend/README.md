@@ -51,7 +51,7 @@ npm run dev:api                            # http://localhost:3000  (GET /health
 npm run dev:orchestrator                   # wymaga Redisa, Dockera, Mongo i S3 – patrz niżej
 ```
 
-Przed produkcją (CORS, cookie/CSRF – decyzja właściciela): `docs/DEPLOY.md`. Za proxy: `TRUST_PROXY` (domyślnie `false`; za nginx/Traefikiem lista IP/CIDR podsieci proxy, np. `172.29.28.0/22` – liczba skoków nie działa w Fastify 5 i jest odrzucana przy starcie) – `docs/DEPLOY.md`.
+Sesja: cookie `gh_session` (httpOnly) + CSRF (`GET /v1/auth/csrf` → cookie `gh_csrf`, nagłówek `X-CSRF-Token` na mutacjach); `Authorization: Bearer` działa w okresie przejściowym (`SESSION_BEARER_ENABLED=true`). Tryb `dev:api:fake` też ustawia cookie. CORS z `credentials` wymaga konkretnego `CORS_ORIGIN` – szczegóły i ograniczenie `SameSite=Lax`: `docs/DEPLOY.md`. Za proxy: `TRUST_PROXY` (domyślnie `false`; za nginx/Traefikiem lista IP/CIDR podsieci proxy, np. `172.29.28.0/22` – liczba skoków nie działa w Fastify 5 i jest odrzucana przy starcie) – `docs/DEPLOY.md`.
 Pełny stos (Postgres, Redis, Mongo, docker-guard, Traefik, API, orchestrator): `docker-compose.yml` – **nie był budowany ani uruchamiany**.
 
 ## Testy
@@ -71,6 +71,7 @@ npm run typecheck
 ## Czego nie zweryfikowano (nie uruchamiane na tej maszynie)
 - Tryb `dev:api:fake` sprawdzony uruchomieniem procesu (start, `GET /v1/billing/capabilities`, odmowa przy `NODE_ENV=production`) i testem end-to-end na fake'ach; nie był używany z przeglądarką ani z prawdziwym Redisem.
 - Stripe: `StripePaymentProvider` (poza weryfikacją podpisu), BLIK `recurring` (API w preview – dostępność na koncie nieznana), przypięta wersja API.
+- Cookie/CSRF sprawdzone testami na `inject` (nie w przeglądarce, nie przez HTTPS/proxy); działanie `SameSite=Lax` między prawdziwymi domenami frontu i API nie było testowane.
 - `DockerContainerRuntime` (prawdziwy Docker), `docker-guard` działa tylko na testach jednostkowych polityki (34), nie na prawdziwym sockecie.
 - `MongoAdminImpl`, `mongodump`/`mongorestore`, `S3Storage` (MinIO), BullMQ na prawdziwym Redisie.
 - Dockerfile'e, `docker-compose.yml` (składnia YAML sparsowana, nic nie zbudowano), Traefik + Cloudflare DNS-01, flagi `wollomatic/socket-proxy`, `restore-test.sh`.

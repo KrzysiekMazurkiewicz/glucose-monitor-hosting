@@ -5,9 +5,17 @@ const bool = z
   .union([z.boolean(), z.string()])
   .transform((v) => (typeof v === 'boolean' ? v : ['1', 'true', 'yes', 'on'].includes(v.toLowerCase())));
 
-const urlTemplate = (name: string, required: string[] = []) =>
-  z.string().default('').refine((v) => v === '' || /^https?:\/\//i.test(v), `${name} must start with http:// or https://`)
-    .refine((v) => v === '' || required.every((r) => v.includes(r)), `${name} must contain ${required.join(', ')}`);
+/** Flaga bezpieczeństwa: nierozpoznana wartość to błąd (a nie ciche `false`). Puste/brak = undefined (decyduje wartość domyślna). */
+const strictBool = (name: string) =>
+  z.union([z.boolean(), z.string()]).optional().transform((v, ctx) => {
+    if (v === undefined || v === '') return undefined;
+    if (typeof v === 'boolean') return v;
+    const s = v.trim().toLowerCase();
+    if (['1', 'true', 'yes', 'on'].includes(s)) return true;
+    if (['0', 'false', 'no', 'off'].includes(s)) return false;
+    ctx.addIssue({ code: 'custom', message: `${name} must be true or false` });
+    return z.NEVER;
+  });
 
 /**
  * TRUST_PROXY: komu wolno wierzyć w X-Forwarded-For (od tego zależy `req.ip`, a więc limit żądań per IP).
@@ -39,6 +47,10 @@ const trustProxy = z.string().optional().transform((v, ctx) => {
   try { return parseTrustProxy(v); } catch (e) { ctx.addIssue({ code: 'custom', message: (e as Error).message }); return z.NEVER; }
 });
 
+const urlTemplate = (name: string, required: string[] = []) =>
+  z.string().default('').refine((v) => v === '' || /^https?:\/\//i.test(v), `${name} must start with http:// or https://`)
+    .refine((v) => v === '' || required.every((r) => v.includes(r)), `${name} must contain ${required.join(', ')}`);
+
 const schema = z.object({
   NODE_ENV: z.string().default('development'),
   PORT: z.coerce.number().int().default(3000),
@@ -46,7 +58,16 @@ const schema = z.object({
   REDIS_URL: z.string().default('redis://localhost:6379'),
   BASE_DOMAIN: z.string().min(3).default('ns.example.test'),
   APP_URL: z.string().default('http://localhost:5173'),
-  CORS_ORIGIN: z.string().default('http://localhost:5173'),
+  // Z credentials:true CORS wymaga KONKRETNYCH originów (lista po przecinku): schemat://host[:port], bez ścieżki, bez końcowego '/', bez '*'.
+  CORS_ORIGIN: z.string().default('http://localhost:5173').refine(
+    (v) => v.split(',').map((x) => x.trim()).every((o) => /^https?:\/\/[^\/*\s,]+$/i.test(o)),
+    'CORS_ORIGIN must be a list of concrete origins (scheme://host[:port], no path, no trailing slash, no wildcard) – cookies with credentials cannot use "*"',
+  ),
+  // Okres przejściowy: Bearer (Authorization) działa obok cookie `gh_session`. false = tylko cookie (token nie trafia do body, nagłówek Authorization jest ignorowany).
+  SESSION_BEARER_ENABLED: bool.default(true),
+  // Atrybut Secure cookie `gh_session`/`gh_csrf`. Domyślnie true tylko przy NODE_ENV=production. `false` pozwala na staging po HTTP (np. sieć domowa) z NODE_ENV=production.
+  // NIE wyłączaj na publicznym HTTPS: przeglądarka wysłałaby wtedy cookie sesji także po http://.
+  COOKIE_SECURE: strictBool('COOKIE_SECURE'),
   HOST_ID: z.string().default('node-1'),
   JWT_SECRET: z.string().min(32),
   ENCRYPTION_KEY: z.string().min(1), // base64, 32 bajty
@@ -106,6 +127,9 @@ export type AppConfig = {
   baseDomain: string;
   appUrl: string;
   corsOrigin: string;
+  sessionBearerEnabled: boolean;
+  /** Atrybut Secure na cookie sesji/CSRF (domyślnie: env === 'production'; nadpisywane przez COOKIE_SECURE). */
+  cookieSecure: boolean;
   hostId: string;
   jwtSecret: string;
   encryptionKey: string;
@@ -152,6 +176,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     baseDomain: e.BASE_DOMAIN,
     appUrl: e.APP_URL,
     corsOrigin: e.CORS_ORIGIN,
+    sessionBearerEnabled: e.SESSION_BEARER_ENABLED,
+    cookieSecure: e.COOKIE_SECURE ?? e.NODE_ENV === 'production',
     hostId: e.HOST_ID,
     jwtSecret: e.JWT_SECRET,
     encryptionKey: e.ENCRYPTION_KEY,

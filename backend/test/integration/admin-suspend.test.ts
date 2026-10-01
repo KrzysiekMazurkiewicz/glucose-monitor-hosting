@@ -370,7 +370,7 @@ describe('OpenAPI documents suspensionReason and unsuspend', () => {
   it('unsuspend route is documented as admin+bearer with 401/403/404/409 problem responses; renew and checkout document the 409', () => {
     const op = spec.paths['/v1/admin/subscriptions/{id}/unsuspend'].post;
     expect(op.tags).toContain('admin');
-    expect(op.security).toEqual([{ bearer: [] }]);
+    expect(op.security).toEqual([{ bearer: [] }, { cookieAuth: [] }]);
     for (const c of ['200', '401', '403', '404', '409']) expect(op.responses[c]).toBeDefined();
     expect(spec.paths['/v1/me/renew'].post.responses['409']).toBeDefined();
     expect(spec.paths['/v1/me/renew'].post.description).toContain('suspended-by-admin');
@@ -650,7 +650,7 @@ describe('mark-refunded: paidWhileAdminSuspended shows only UNREFUNDED payments'
     const spec = parse(readFileSync(new URL('../../openapi.yaml', import.meta.url), 'utf8'));
     const op = spec.paths['/v1/admin/payments/{id}/mark-refunded'].post;
     expect(op.tags).toContain('admin');
-    expect(op.security).toEqual([{ bearer: [] }]);
+    expect(op.security).toEqual([{ bearer: [] }, { cookieAuth: [] }]);
     for (const code of ['200', '401', '403', '404', '409']) expect(op.responses[code]).toBeDefined();
     expect(op.description).toContain('payment.refund_marked');
     expect(op.description).toContain('2FA');
