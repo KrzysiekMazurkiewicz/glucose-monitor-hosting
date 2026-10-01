@@ -249,6 +249,20 @@ describe('admin panel – payments to refund', () => {
     expect(api.getDb().counters.refundAudits).toBe(1);
   });
 
+  it('a marked payment disappears at once, even while the list refresh is still in flight (no second click on a stale row)', async () => {
+    const user = userEvent.setup();
+    const api = adminApi();
+    renderApp('/admin', api);
+    const box = await screen.findByTestId('refunds');
+    await waitFor(() => expect(within(box).getAllByRole('button', { name: /mark as refunded/i })).toHaveLength(3));
+    // from now on the list refresh never answers
+    api.listAdminCustomers = () => new Promise(() => {});
+    await user.click(within(box).getAllByRole('button', { name: /mark as refunded/i })[0]!);
+    await user.click(within(await screen.findByRole('dialog')).getByTestId('dlg-confirm'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(within(screen.getByTestId('refunds')).getAllByTestId('refund-amount')).toHaveLength(2);
+  });
+
   it('an already-marked payment (idempotent repeat) says so; 404 / 409 from the server are shown inside the dialog, translated', async () => {
     const user = userEvent.setup();
     const api = adminApi();

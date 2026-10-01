@@ -50,6 +50,8 @@ export function AdminPage() {
   const [refund, setRefund] = useState<RefundTarget | null>(null);
   const [refundBusy, setRefundBusy] = useState(false);
   const [refundError, setRefundError] = useState<ProblemDetails | null>(null);
+  // payments marked in this session: hidden at once, so the stale row (until refunds.reload lands) cannot be marked again
+  const [markedIds, setMarkedIds] = useState<ReadonlySet<string>>(() => new Set());
   // the dialog is opened from code (no Radix trigger), so focus goes back to the button that opened it explicitly
   const refundOpener = useRef<HTMLElement | null>(null);
   const closeRefund = () => {
@@ -141,6 +143,8 @@ export function AdminPage() {
     try {
       // the 2FA requirement = the admin session (login with TOTP); the backend has no extra step-up for this action
       const res = await api.markPaymentRefunded(refund.payment.id);
+      const id = refund.payment.id;
+      setMarkedIds((s) => new Set(s).add(id));
       toast(res.alreadyMarked ? t('a_refund_already') : t('a_refund_done', { amount: money(refund.payment, lang), email: refund.email }));
       closeRefund();
       customers.reload();
@@ -167,7 +171,7 @@ export function AdminPage() {
   }
 
   const list = customers.data ?? [];
-  const refundRows = (refunds.data ?? []).flatMap((c) => c.unrefundedPayments.map((payment) => ({ payment, email: c.email, subdomain: c.subdomain })));
+  const refundRows = (refunds.data ?? []).flatMap((c) => c.unrefundedPayments.filter((payment) => !markedIds.has(payment.id)).map((payment) => ({ payment, email: c.email, subdomain: c.subdomain })));
   const kpis: { v: string; l: string }[] = [
     ...(metrics.data ? [{ v: formatMoney(metrics.data.mrrMinorEur, 'EUR', lang), l: t('k_mrr') }] : []),
     { v: String(list.length), l: t('k_cust') },

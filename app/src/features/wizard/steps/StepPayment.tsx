@@ -54,12 +54,15 @@ export function StepPayment() {
   const available = methodsFor(caps.data, currency);
   const blocked = free ? [] : methodsBlockedFor(caps.data, currency);
   const method: PaymentMethodType = available.includes(draft.pay) ? draft.pay : 'card';
+  // until the capabilities arrive only the card is listed – submitting now could pay with a method the customer did not pick
+  const capsLoading = !free && !caps.data && caps.status === 'loading';
   const blikMode = blikModeOf(caps.data);
   const manualBlik = !free && method === 'blik' && blikMode === 'manual_renewal';
   const reminderDays = caps.data?.reminderDays ?? [7, 3, 1];
   const nextIso = free ? addDaysIso(plan?.intervalCount ?? 14) : period === 'year' ? addMonthsIso(12) : addMonthsIso(1);
 
   async function submit() {
+    if (capsLoading) return;
     setProblem(null);
     setNotice(null);
     const e = validatePayment(draft, free, t);
@@ -228,8 +231,8 @@ export function StepPayment() {
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5">
         <Link to="/order/3" aria-disabled={busy} className={cn(buttonVariants({ variant: 'secondary' }), 'no-underline')}>{t('back')}</Link>
-        <Button type="submit" size="lg" disabled={busy || !plan} data-testid="pay-submit">
-          {busy ? <Loader2 aria-hidden="true" className="h-5 w-5 animate-spin" /> : null}
+        <Button type="submit" size="lg" disabled={busy || capsLoading || !plan} aria-busy={capsLoading || undefined} data-testid="pay-submit">
+          {busy || capsLoading ? <Loader2 aria-hidden="true" className="h-5 w-5 animate-spin" /> : null}
           {free ? t('create_free') : t('go_to_payment', { p: formatMoney(price ?? 0, draft.currency, lang) })}
           {!busy ? <ArrowRight aria-hidden="true" className="h-5 w-5" /> : null}
         </Button>

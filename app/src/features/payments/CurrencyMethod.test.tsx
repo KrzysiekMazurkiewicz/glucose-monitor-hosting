@@ -160,6 +160,22 @@ describe('renewal dialog – BLIK and a plan in EUR', () => {
     expect(within(dialog).getByTestId('method-blocked-blik')).toHaveTextContent(/BLIK is not offered for plans in EUR/);
   });
 
+  it('while the capabilities are still loading the pay button is disabled (no silent fallback from BLIK to the card)', async () => {
+    const user = userEvent.setup();
+    const api = seed(true);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const orig = api.getPaymentCapabilities.bind(api);
+    api.getPaymentCapabilities = (o) => gate.then(() => orig(o));
+    renderApp('/dashboard', api);
+    await user.click(await screen.findByTestId('pay-resume'));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByTestId('pay-dialog-go')).toBeDisabled();
+    await act(async () => { release(); });
+    await waitFor(() => expect(within(dialog).getByRole('radio', { name: 'BLIK' })).toBeChecked());
+    expect(within(dialog).getByTestId('pay-dialog-go')).toBeEnabled();
+  });
+
   it('422 currency_not_supported_for_method on /me/renew: "BLIK is available only in PLN. Pay by card or …", visible "Pay by card" button, then renewal with the card', async () => {
     const user = userEvent.setup();
     const go = vi.spyOn(redirect, 'to').mockImplementation(() => undefined);

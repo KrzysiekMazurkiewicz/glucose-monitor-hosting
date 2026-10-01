@@ -277,6 +277,8 @@ export function PayDialog({
   const available = methodsFor(caps.data, currency);
   const blocked = choose ? methodsBlockedFor(caps.data, currency) : [];
   const m: PaymentMethodType = available.includes(method) ? method : 'card';
+  // until the capabilities arrive only the card is listed – paying now would silently switch a BLIK customer to the card
+  const capsLoading = choose && !caps.data && caps.status === 'loading';
   const blikMode = blikModeOf(caps.data);
   const reminderDays = (caps.data?.reminderDays ?? [7, 3, 1]).join(', ');
 
@@ -381,8 +383,8 @@ export function PayDialog({
         <p className="m-0 text-[0.92rem] text-muted">{t('pay_redirect_note')}</p>
         <div className="flex flex-wrap justify-end gap-3">
           <DialogClose asChild><Button variant="secondary" disabled={busy}>{t('cancel')}</Button></DialogClose>
-          <Button disabled={busy || (mode === 'upgrade' && !upgradePlan)} onClick={() => void go()} data-testid="pay-dialog-go">
-            {busy ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> : null}
+          <Button disabled={busy || capsLoading || (mode === 'upgrade' && !upgradePlan)} aria-busy={capsLoading || undefined} onClick={() => void go()} data-testid="pay-dialog-go">
+            {busy || capsLoading ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> : null}
             {t('go_to_payment', { p: formatMoney(amount, currency, lang) })}
           </Button>
         </div>
