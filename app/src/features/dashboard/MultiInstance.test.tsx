@@ -21,7 +21,7 @@ describe('several Nightscout instances per account', () => {
   it('the dashboard always offers "Add another Nightscout" (a clean wizard)', async () => {
     renderApp('/dashboard', makeApi((db) => seedCustomer(db)));
     expect(await screen.findByTestId('add-instance')).toHaveAttribute('href', '/order/1?new=1');
-    expect(screen.queryByTestId('instance-list')).not.toBeInTheDocument(); // one instance: no switcher
+    expect(within(screen.getByTestId('instance-list')).getAllByRole('link')).toHaveLength(1); // one instance: listed under "People"
   });
 
   it('with two instances the switcher lists both; picking one shows it and actions go to that subscription', async () => {
