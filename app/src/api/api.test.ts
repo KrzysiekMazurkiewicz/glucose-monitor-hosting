@@ -297,7 +297,7 @@ describe('mock adapter mirrors the backend – admin, refunds, capabilities, ins
   });
 
   it('GET /me: every key is present (status, subscription, instance may be null) for a customer without a subscription and for an admin', async () => {
-    const keys = ['id', 'email', 'role', 'locale', 'timezone', 'createdAt', 'status', 'subscription', 'instance', 'suspendedAt', 'dataDeletionAt'];
+    const keys = ['id', 'email', 'role', 'locale', 'timezone', 'createdAt', 'status', 'subscription', 'instance', 'instances', 'suspendedAt', 'dataDeletionAt'];
     const admin = new MockApi(emptyDb({ latencyMs: 0 }), () => undefined);
     seedAdmin(admin.getDb());
     const a = await admin.getMe();
@@ -307,7 +307,7 @@ describe('mock adapter mirrors the backend – admin, refunds, capabilities, ins
     await c.signup({ email: 'nosub@example.com', locale: 'en', timezone: 'UTC', consents });
     const m = await c.getMe();
     expect(Object.keys(m).sort()).toEqual([...keys].sort());
-    expect(m).toMatchObject({ role: 'customer', status: null, subscription: null, instance: null });
+    expect(m).toMatchObject({ role: 'customer', status: null, subscription: null, instance: null, instances: [] });
   });
 
   it('checkout instanceSettings: every semantic error is a 422 invalid_instance_settings with errors[{field, code}]; structural ones are validation_error', async () => {
@@ -476,5 +476,34 @@ describe('500 internal_error (openapi Problem.code)', () => {
     expect(problemFromResponse(500, body, 'a'.repeat(200)).requestId).toHaveLength(64);
     expect(problemFromResponse(502, '<html>', 'req-9').requestId).toBe('req-9');
     expect(problemFromResponse(422, { ...body, status: 422, code: 'validation_error' }, 'req-1').requestId).toBeUndefined();
+  });
+});
+
+describe('mock: several Nightscout instances per account (backend: one subscription each)', () => {
+  const order = (api: MockApi, subdomain: string) =>
+    api.checkout({ planId: 'trial-14d', subdomain, apiSecret: 'free-secret-1234567', method: 'card' }, `multi-${subdomain}-0001`);
+
+  it('a second checkout adds an instance; GET /me lists both, subscriptionId selects one; the limit is 5', async () => {
+    const db = emptyDb({ latencyMs: 0 });
+    seedCustomer(db);
+    const api = new MockApi(db, () => undefined);
+    const first = (await api.getMe()).subscription!.id;
+    const r = await order(api, 'second-one');
+    expect(r.subscriptionId).not.toBe(first);
+    const me = await api.getMe();
+    expect(me.instances!.map((x) => x.subscription.id)).toEqual([first, r.subscriptionId]);
+    expect((await api.getSubscription({ subscriptionId: first })).id).toBe(first);
+    expect((await api.cancelSubscription(first)).cancelAtPeriodEnd).toBe(true);
+    expect((await api.getSubscription({ subscriptionId: r.subscriptionId })).cancelAtPeriodEnd).toBe(false);
+    await expect(api.getSubscription({ subscriptionId: 'sub_nope' })).rejects.toMatchObject({ problem: { status: 404 } });
+    for (const sd of ['third-one', 'fourth-one', 'fifth-one']) await order(api, sd);
+    await expect(order(api, 'sixth-one')).rejects.toMatchObject({ problem: { status: 409, code: 'instance_limit_reached', limit: 5 } });
+  });
+
+  it('an unpaid instance blocks another order (409 outstanding_payment)', async () => {
+    const db = emptyDb({ latencyMs: 0 });
+    seedCustomer(db, { status: 'past_due' });
+    const api = new MockApi(db, () => undefined);
+    await expect(order(api, 'second-two')).rejects.toMatchObject({ problem: { status: 409, code: 'outstanding_payment' } });
   });
 });

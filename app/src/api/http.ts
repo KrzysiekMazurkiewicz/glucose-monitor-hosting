@@ -89,6 +89,9 @@ function sessionInfo(s: SessionTokenDto): SessionInfoDto {
  *  - 401 on an authenticated call (`invalid_token`, or `unauthorized` while Bearer is still enabled) → "session expired" event + a fresh CSRF token for the next sign-in.
  * Endpoints the backend does not have ("brak w backendzie", see CONTRACT.md) reject with code `not_in_backend` or return null where the UI degrades gracefully.
  */
+/** ?subscriptionId= – which of the account's Nightscout instances an /me/* call is about (several instances per account) */
+const subQ = (id?: string) => (id ? `?subscriptionId=${encodeURIComponent(id)}` : '');
+
 export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi {
   const fetchImpl: typeof fetch = opts.fetchImpl ?? ((...a) => fetch(...a));
   const csrf = opts.csrf ?? { cookie: config.csrfCookie, header: config.csrfHeader };
@@ -260,14 +263,14 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     },
 
     getMe: (o) => get<MeDto>('/me', o),
-    getSubscription: (o) => get<SubscriptionDto>('/me/subscription', o),
+    getSubscription: (o) => get<SubscriptionDto>(`/me/subscription${subQ(o?.subscriptionId)}`, o),
     checkout: (req, key) => post<CheckoutResponseDto>('/checkout', req, key),
-    renew: (req, key) => post<RenewResponseDto>('/me/renew', req, key),
-    cancelSubscription: () => post<SubscriptionDto>('/me/cancel', undefined),
-    resumeSubscription: () => post<SubscriptionDto>('/me/resume', undefined),
+    renew: (req, key, subscriptionId) => post<RenewResponseDto>(`/me/renew${subQ(subscriptionId)}`, req, key),
+    cancelSubscription: (subscriptionId) => post<SubscriptionDto>(`/me/cancel${subQ(subscriptionId)}`, undefined),
+    resumeSubscription: (subscriptionId) => post<SubscriptionDto>(`/me/resume${subQ(subscriptionId)}`, undefined),
     deleteAccount: () => request('DELETE', '/me', { body: { confirm: 'DELETE' } }),
-    restartInstance: (key) => post('/me/instance/restart', undefined, key),
-    getBackups: (o) => get<BackupsDto>('/me/backups', o),
+    restartInstance: (key, subscriptionId) => post(`/me/instance/restart${subQ(subscriptionId)}`, undefined, key),
+    getBackups: (o) => get<BackupsDto>(`/me/backups${subQ(o?.subscriptionId)}`, o),
 
     // ---- "brak w backendzie": only metadata from /me/backups is available, no downloadable file
     requestExport: async (): Promise<ExportDto> => {

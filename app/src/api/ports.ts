@@ -97,22 +97,22 @@ export interface GlucoApi {
   /* customer */
   /** GET /v1/me */
   getMe(o?: CallOptions): Promise<MeDto>;
-  /** GET /v1/me/subscription */
-  getSubscription(o?: CallOptions): Promise<SubscriptionDto>;
+  /** GET /v1/me/subscription (`subscriptionId`: one of the account's instances, GET /v1/me/instances; omitted = the main one) */
+  getSubscription(o?: CallOptions & { subscriptionId?: string }): Promise<SubscriptionDto>;
   /** POST /v1/checkout – Idempotency-Key required; paid plan → payment.checkoutUrl (one redirect to Stripe Checkout) */
   checkout(req: CheckoutRequest, key: string): Promise<CheckoutResponseDto>;
   /** POST /v1/me/renew – Idempotency-Key required; only billingMode=manual_renewal; 409 suspended_by_admin for admin suspensions */
-  renew(req: RenewRequest, key: string): Promise<RenewResponseDto>;
+  renew(req: RenewRequest, key: string, subscriptionId?: string): Promise<RenewResponseDto>;
   /** POST /v1/me/cancel */
-  cancelSubscription(): Promise<SubscriptionDto>;
+  cancelSubscription(subscriptionId?: string): Promise<SubscriptionDto>;
   /** POST /v1/me/resume */
-  resumeSubscription(): Promise<SubscriptionDto>;
+  resumeSubscription(subscriptionId?: string): Promise<SubscriptionDto>;
   /** DELETE /v1/me {confirm:'DELETE'} → 202 (scheduled deletion, not immediate) */
   deleteAccount(): Promise<DeleteAccountResultDto>;
   /** POST /v1/me/instance/restart (202, async; Idempotency-Key optional) */
-  restartInstance(key: string): Promise<RestartResultDto>;
+  restartInstance(key: string, subscriptionId?: string): Promise<RestartResultDto>;
   /** GET /v1/me/backups (metadata only) */
-  getBackups(o?: CallOptions): Promise<BackupsDto>;
+  getBackups(o?: CallOptions & { subscriptionId?: string }): Promise<BackupsDto>;
 
   /* MOCK-ONLY – "brak w backendzie" */
   /** full data export; http → metadata from GET /v1/me/backups with `downloadUrl: null` (support contact) */

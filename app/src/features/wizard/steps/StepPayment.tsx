@@ -24,6 +24,8 @@ import { buildCheckout, buildSignup, checkoutFingerprint } from '../buildCheckou
 import { ErrorSummary, StepHeading, focusFirstError } from '../common';
 import { knownIssues } from '../instanceErrors';
 import { F, validatePayment, type FieldErrors } from '../validate';
+import { rememberPendingPayment } from '@/features/payments/pendingPayment';
+import { useExistingAccount } from '../useExistingAccount';
 import { useWizard } from '../WizardContext';
 
 /**
@@ -39,6 +41,7 @@ export function StepPayment() {
   const { announce } = useLive();
   const { draft, secrets, update, signedUp, setSignedUp, setServerIssues, setServerSubdomainReason } = useWizard();
   const plans = usePlans();
+  const existing = useExistingAccount();
   const caps = usePaymentCapabilities();
   const key = useIdempotencyKey();
   const [errors, setErrors] = useState<FieldErrors>({});
@@ -78,7 +81,8 @@ export function StepPayment() {
     setBusy(true);
     try {
       const email = draft.email.trim().toLowerCase();
-      if (signedUp !== email) {
+      // a signed-in customer adds another instance to the account: no signup
+      if (!existing && signedUp !== email) {
         await api.signup(buildSignup(draft, secrets, lang));
         setSignedUp(email);
       }
@@ -88,6 +92,7 @@ export function StepPayment() {
       key.settle();
       if (res.payment.checkoutUrl) {
         announce(t('pay_redirecting'));
+        rememberPendingPayment(res.subscriptionId);
         redirect.to(res.payment.checkoutUrl);
         return; // keep the button busy while the browser leaves
       }

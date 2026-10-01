@@ -16,11 +16,13 @@ import type { PlanDto, PlanTier } from '@/api/types';
 import type { AsyncState } from '@/lib/async';
 import { StepHeading } from '../common';
 import { useWizard } from '../WizardContext';
+import { useExistingAccount } from '../useExistingAccount';
 
 export function StepPlan({ plans }: { plans: AsyncState<PlanDto[]> & { reload: () => void } }) {
   const { t, i18n } = useTranslation();
   const { draft, update } = useWizard();
   const nav = useNavigate();
+  const existing = useExistingAccount();
   const lang = i18n.language;
   const save = yearSaving(plans.data, draft.currency);
   const period = effectivePeriod(plans.data, draft.currency, draft.period);
@@ -32,7 +34,7 @@ export function StepPlan({ plans }: { plans: AsyncState<PlanDto[]> & { reload: (
       className="grid gap-[22px]"
       onSubmit={(e) => {
         e.preventDefault();
-        nav('/order/2');
+        nav(existing ? '/order/3' : '/order/2');
       }}
     >
       <StepHeading step={1}>{t('s1_h')}</StepHeading>

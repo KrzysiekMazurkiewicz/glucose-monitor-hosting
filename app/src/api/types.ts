@@ -71,6 +71,8 @@ export type ProblemCode =
   | 'not_suspended_by_admin'
   | 'transition_not_allowed'
   | 'subscription_exists'
+  | 'instance_limit_reached'
+  | 'outstanding_payment'
   | 'not_manual_renewal'
   | 'renewal_not_allowed'
   | 'free_plan'
@@ -142,6 +144,8 @@ export interface ProblemDetails {
   currency?: string;
   /** only `currency_not_supported_for_method`: currencies the method accepts (BLIK → ["PLN"]) */
   allowedCurrencies?: string[];
+  /** only `instance_limit_reached` (409 on /v1/checkout): how many Nightscout instances one account may hold */
+  limit?: number;
 }
 
 /* ----------------------------------------------------------------- plans */
@@ -400,6 +404,14 @@ export interface MeDto {
   /** earliest moment the data is deleted (= subscription.dataRetainedUntil); null unless status = suspended. Also set for a suspension by an admin (not indefinite). */
   dataDeletionAt: Iso | null;
   subscription: SubscriptionDto | null;
+  instance: InstanceDto | null;
+  /** every Nightscout instance of the account, oldest first (`subscription`/`instance` above = the main one); [] for admins. Older backends: missing */
+  instances?: MeInstanceDto[];
+}
+
+/** one Nightscout instance of the account = its own subscription (GET /v1/me/instances) */
+export interface MeInstanceDto {
+  subscription: SubscriptionDto;
   instance: InstanceDto | null;
 }
 

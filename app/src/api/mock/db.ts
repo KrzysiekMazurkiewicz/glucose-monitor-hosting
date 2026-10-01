@@ -55,6 +55,16 @@ export interface CheckoutRec {
   status: 'open' | 'paid' | 'settled' | 'failed' | 'canceled';
   /** epoch ms at which the webhook lands; null while the session is open (or held forever by `confirmHold`) */
   confirmAt: number | null;
+  /** subscription the session pays for (an account may hold several instances) */
+  subscriptionId?: string;
+}
+
+/** a Nightscout instance of the account that is not the one in focus (`Db.subscription` / `Db.instance`) */
+export interface InstanceSlot {
+  subscription: SubscriptionDto;
+  instance: InstanceDto | null;
+  backups: BackupsDto['items'];
+  provisioning: ProvisioningRec | null;
 }
 
 export interface MockAccount {
@@ -79,6 +89,10 @@ export interface Db {
   account: MockAccount | null;
   subscription: SubscriptionDto | null;
   instance: InstanceDto | null;
+  /** the account's other instances (backend: each is its own subscription); the mock keeps one "in focus" above and swaps on `subscriptionId` */
+  others?: InstanceSlot[];
+  /** subscription ids in order of creation (GET /me `instances` is oldest first) */
+  instanceOrder?: string[];
   invoices: InvoiceDto[];
   backups: BackupsDto['items'];
   exports: Record<string, ExportDto & { readyAt: number }>;

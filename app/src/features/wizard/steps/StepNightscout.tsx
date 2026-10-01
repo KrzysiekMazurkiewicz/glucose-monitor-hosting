@@ -20,6 +20,7 @@ import { IS, defaultedOrderIssue, issuesToErrors } from '../instanceErrors';
 import { buildInstanceSettings } from '../buildCheckout';
 import { useSubdomainCheck } from '../useSubdomainCheck';
 import { F, validateInstance, type FieldErrors } from '../validate';
+import { useExistingAccount } from '../useExistingAccount';
 import { wireUnits, useWizard, type AlarmFlags, type ThKey } from '../WizardContext';
 
 const TZS = ['Europe/Warsaw', 'Europe/Berlin', 'Europe/London', 'Europe/Madrid', 'Europe/Paris', 'Europe/Amsterdam', 'Europe/Dublin', 'Europe/Kyiv', 'America/New_York', 'America/Chicago', 'America/Los_Angeles', 'Asia/Dubai', 'Australia/Sydney', 'UTC'];
@@ -94,6 +95,7 @@ export function StepNightscout({ canceled = false }: { canceled?: boolean } = {}
   const { announce } = useLive();
   const { t, i18n } = useTranslation();
   const { draft, secrets, update, setSecret, setUnits, setThreshold, setAlarm, serverIssues, setServerIssues, serverSubdomainReason, setServerSubdomainReason } = useWizard();
+  const existing = useExistingAccount();
   const nav = useNavigate();
   const units = wireUnits(draft.units);
   const mmol = units === 'mmol';
@@ -444,7 +446,7 @@ export function StepNightscout({ canceled = false }: { canceled?: boolean } = {}
       <Banner tone="info" role="note" className="!mb-0"><p>{t('disc_body')}</p></Banner>
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5">
-        <Link to="/order/2" className={cn(buttonVariants({ variant: 'secondary' }), 'no-underline')}>{t('back')}</Link>
+        <Link to={existing ? '/order/1' : '/order/2'} className={cn(buttonVariants({ variant: 'secondary' }), 'no-underline')}>{t('back')}</Link>
         <Button type="submit" size="lg">
           {t('next')}
           <ArrowRight aria-hidden="true" className="h-5 w-5" />
