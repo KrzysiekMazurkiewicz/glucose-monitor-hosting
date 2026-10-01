@@ -1,10 +1,27 @@
-import i18n from 'i18next';
+import i18n, { type BackendModule, type ResourceKey } from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import { ACTIVE_LANGS, config, type LangCode } from '@/config';
 import { local } from '@/lib/storage';
-import de from './locales/de.json';
-import en from './locales/en.json';
-import pl from './locales/pl.json';
+
+/**
+ * Each language is its own chunk, fetched only when used (~45 kB each; bundling all three cost every visitor ~130 kB).
+ * i18next loads the language before switching, so the UI never renders half-translated.
+ */
+const loaders: Record<LangCode, () => Promise<{ default: ResourceKey }>> = {
+  en: () => import('./locales/en.json'),
+  pl: () => import('./locales/pl.json'),
+  de: () => import('./locales/de.json'),
+};
+
+const lazyLocales: BackendModule = {
+  type: 'backend',
+  init() {},
+  read(lng, _ns, done) {
+    const load = loaders[lng as LangCode];
+    if (!load) return done(new Error(`unknown language ${lng}`), false);
+    load().then((m) => done(null, m.default), (e: Error) => done(e, false));
+  },
+};
 
 export const LANG_KEY = 'gh-lang';
 
@@ -22,25 +39,27 @@ export function detectLang(): LangCode {
   return isLang(nav) ? nav : 'en';
 }
 
-export function initI18n(lang: LangCode = detectLang()) {
-  void i18n.use(initReactI18next).init({
-    resources: { en: { translation: en }, pl: { translation: pl }, de: { translation: de } },
+/** resolves once the language's messages are loaded – render after it */
+export async function initI18n(lang: LangCode = detectLang()) {
+  await i18n.use(lazyLocales).use(initReactI18next).init({
     lng: lang,
-    fallbackLng: 'en',
+    // every language has every key (src/i18n/locales.test.ts), so no fallback language has to be downloaded as well
+    fallbackLng: false,
     supportedLngs: [...ACTIVE_LANGS],
     interpolation: {
       escapeValue: false, // React escapes
       defaultVariables: { brand: config.brand, domain: config.domain },
     },
     returnNull: false,
+    react: { useSuspense: false },
   });
   document.documentElement.lang = lang;
   return i18n;
 }
 
 export function changeLang(lang: LangCode): void {
-  void i18n.changeLanguage(lang);
-  document.documentElement.lang = lang;
+  // the html lang flips together with the text, after the language chunk has arrived
+  void i18n.changeLanguage(lang).then(() => { document.documentElement.lang = lang; });
   try {
     local()?.setItem(LANG_KEY, lang);
   } catch {

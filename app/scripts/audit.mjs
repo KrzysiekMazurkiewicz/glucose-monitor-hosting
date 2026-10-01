@@ -168,6 +168,8 @@ try {
     for (const route of ROUTES) {
       await page.goto(BASE + route);
       await page.locator('main').waitFor();
+      // pages are lazy chunks: measure the page, not the loading skeleton shown while its chunk downloads
+      await page.locator('[data-testid="page-loading"]').waitFor({ state: 'detached', timeout: 10000 }).catch(() => undefined);
       if (WAIT_FOR[route]) await page.locator(WAIT_FOR[route]).waitFor({ timeout: 10000 });
       // settle: network idle + no skeletons/spinners that change layout
       await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]') && !document.querySelector('[data-testid="dash-loading"]'), null, { timeout: 8000 }).catch(() => undefined);

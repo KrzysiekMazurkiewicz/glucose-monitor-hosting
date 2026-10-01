@@ -17,7 +17,8 @@ import './index.css';
 async function bootstrap() {
   // e-mail magic link /#/auth/verify?token= → /auth/verify?token= (before the router reads the URL)
   normalizeHashRoute();
-  initI18n();
+  // the current language's messages load in parallel with the API adapter; only rendering waits for them
+  const messages = initI18n();
   const bundle = await createApi();
   // ?mock=<scenario> (mock mode only): reset demo data and apply the scenario, then clean the URL
   if (bundle.control) {
@@ -29,6 +30,7 @@ async function bootstrap() {
       window.history.replaceState(null, '', `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`);
     }
   }
+  await messages;
   const router = createBrowserRouter(routes);
   const rootEl = document.getElementById('root');
   if (!rootEl) throw new Error('#root not found');

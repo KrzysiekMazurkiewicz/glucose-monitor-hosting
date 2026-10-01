@@ -1,21 +1,32 @@
+import { lazy, type ComponentType } from 'react';
 import { Outlet, type RouteObject } from 'react-router-dom';
 import { Layout } from '@/components/layout/Layout';
-import { AdminPage } from '@/features/admin/AdminPage';
-import { AdminLoginPage } from '@/features/auth/AdminLoginPage';
-import { LoginPage } from '@/features/auth/LoginPage';
-import { VerifyPage } from '@/features/auth/VerifyPage';
-import { Dashboard } from '@/features/dashboard/Dashboard';
-import { EmailsPage } from '@/features/emails/EmailsPage';
 import { Landing } from '@/features/landing/Landing';
-import { LegalPage } from '@/features/legal/LegalPage';
-import { NotFound } from '@/features/NotFound';
-import { MockCheckout } from '@/features/payments/MockCheckout';
-import { PaymentReturn } from '@/features/payments/PaymentReturn';
-import { ProvisionPage } from '@/features/provision/ProvisionPage';
-import { StatusPage } from '@/features/status/StatusPage';
-import { WaitlistPage } from '@/features/waitlist/WaitlistPage';
-import { WizardPage } from '@/features/wizard/WizardPage';
 import { WizardProvider } from '@/features/wizard/WizardContext';
+import { loadWizard } from '@/lib/prefetch';
+
+/**
+ * Code splitting: the landing page (first visit, most traffic) ships in the entry chunk; every other page is its own
+ * chunk, fetched when it is first opened. Layout wraps the outlet in <Suspense>, so header and footer stay on screen.
+ */
+function page<M extends Record<string, unknown>, K extends keyof M>(load: () => Promise<M>, name: K) {
+  return lazy(async () => ({ default: (await load())[name] as ComponentType }));
+}
+
+const WizardPage = page(loadWizard, 'WizardPage');
+const WaitlistPage = page(() => import('@/features/waitlist/WaitlistPage'), 'WaitlistPage');
+const ProvisionPage = page(() => import('@/features/provision/ProvisionPage'), 'ProvisionPage');
+const PaymentReturn = page(() => import('@/features/payments/PaymentReturn'), 'PaymentReturn');
+const MockCheckout = page(() => import('@/features/payments/MockCheckout'), 'MockCheckout');
+const Dashboard = page(() => import('@/features/dashboard/Dashboard'), 'Dashboard');
+const AdminPage = page(() => import('@/features/admin/AdminPage'), 'AdminPage');
+const AdminLoginPage = page(() => import('@/features/auth/AdminLoginPage'), 'AdminLoginPage');
+const StatusPage = page(() => import('@/features/status/StatusPage'), 'StatusPage');
+const EmailsPage = page(() => import('@/features/emails/EmailsPage'), 'EmailsPage');
+const LoginPage = page(() => import('@/features/auth/LoginPage'), 'LoginPage');
+const VerifyPage = page(() => import('@/features/auth/VerifyPage'), 'VerifyPage');
+const NotFound = page(() => import('@/features/NotFound'), 'NotFound');
+const LegalPage = lazy(async () => ({ default: (await import('@/features/legal/LegalPage')).LegalPage }));
 
 function WizardScope() {
   return (

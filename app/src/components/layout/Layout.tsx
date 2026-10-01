@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react';
+import { Suspense, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Outlet, useLocation } from 'react-router-dom';
+import { Skeleton } from '../ui/skeleton';
 import { DraftBar } from './DraftBar';
 import { Footer } from './Footer';
 import { Header } from './Header';
@@ -61,10 +62,25 @@ export function Layout() {
       <DraftBar />
       <Header />
       <main id="main" ref={main} tabIndex={-1}>
-        <Outlet />
+        <Suspense fallback={<PageFallback />}>
+          <Outlet />
+        </Suspense>
       </main>
       <Footer />
       <MockMenu />
     </>
+  );
+}
+
+/** shown while a page chunk downloads (first visit of that page only) */
+function PageFallback() {
+  const { t } = useTranslation();
+  return (
+    <div className="wrap py-10" role="status" data-testid="page-loading">
+      <span className="sr-only">{t('loading_h')}</span>
+      <Skeleton className="mb-4 h-10 w-2/3 max-w-[420px]" />
+      <Skeleton className="mb-2.5 h-5 w-full max-w-[640px]" />
+      <Skeleton className="h-5 w-4/5 max-w-[520px]" />
+    </div>
   );
 }
