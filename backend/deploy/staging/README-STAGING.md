@@ -9,7 +9,7 @@
 |---|---|
 | `Dockerfile` | multi-stage (`deps` → `build` → `runtime`): `npm ci`, `npm run build`, bez dev deps, użytkownik `node` (nie-root), obraz bazowy przypięty tagiem **i digestem** |
 | `docker-compose.yml` | `postgres`, `api`, `web` (nginx) + opcjonalnie `redis`, `mongo` (profil `real-deps`, patrz „Blokady”); osobne sieci i wolumeny, healthchecki, przypięte obrazy (brak `latest`) |
-| `nginx.conf` | front statyczny (fallback SPA) + proxy `/v1` → `api:3000`, nagłówki `X-Forwarded-*`, cookie przechodzą bez zmian; `/v1/webhooks/*` zablokowane; `set_real_ip_from` ufa tylko adresowi NPM |
+| `nginx.conf` | front statyczny (fallback SPA) + proxy `/v1` → `api:3000`, nagłówki `X-Forwarded-*`, cookie przechodzą bez zmian; `/v1/webhooks/*` zablokowane; `set_real_ip_from` ufa tylko adresowi NPM; nagłówki bezpieczeństwa (patrz „Nagłówki bezpieczeństwa” niżej) |
 | `npm-glucohost.conf` | wpis Nginx Proxy Manager (HTTPS, zakresy Cloudflare) skopiowany z QNAP-a; **bez sekretów**, certyfikat tylko jako ścieżka. Patrz „HTTPS za Nginx Proxy Manager” |
 | `.env.staging.example` | wszystkie zmienne; sekrety jako `CHANGE_ME` |
 | `init-env.sh` | tworzy `.env.staging` i wstawia sekrety z `openssl rand` (nie wypisuje ich) |
@@ -166,3 +166,10 @@ Kopia **nie zawiera `ENCRYPTION_KEY`** – trzymaj go osobno. Skrypty `backup-db
 - Działanie `SameSite=Lax` w innych przeglądarkach niż Chromium; dostęp z innego urządzenia w LAN.
 - `backup-db.sh` / `restore-db.sh` (tylko `bash -n`).
 - Czy port 8088 jest wolny na QNAP-ie i czy `192.168.68.140` jest adresem, który ma ten host.
+
+## Nagłówki bezpieczeństwa (nginx.conf)
+Wersja z QNAP-a (wdrożona na stagingu): `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`, `Permissions-Policy` i `Content-Security-Policy`, wszystkie z `always`, w `location /assets/`, `= /index.html` i `/`. **Nie sprawdzone tu w prawdziwym nginx** (na tej maszynie nie ma nginx); test `test/integration/nginx-security-headers.test.ts` sprawdza tylko tekst pliku.
+- **`add_header` w `location` kasuje nagłówki z poziomu `server`.** Dlatego pełny zestaw jest powtórzony w każdym `location` frontu. Nowy `location` z własnym `add_header` musi dostać cały zestaw.
+- **Hash CSP.** `script-src 'self' 'sha256-…'` pozwala na jedyny inline `<script>` w `app/index.html` (skrypt motywu). Po każdej zmianie jego treści przelicz hash (sha256 bajtów między `<script>` a `</script>`, base64) i podmień go we wszystkich trzech `location`. Polecenie jest w komentarzu w `nginx.conf`; test porównuje hash z `app/index.html`, więc rozjazd wyjdzie w CI. Zły hash = przeglądarka zablokuje skrypt motywu (błysk jasnego motywu), reszta aplikacji działa.
+- **HSTS** ustawia NPM (tu jest HTTP z LAN) i **celowo bez `includeSubDomains`**: pod `xyz-365.com` są poddomeny innych usług (m.in. Nightscouty Zosi). Nie dodawaj HSTS ani `includeSubDomains` w tym pliku.
+- **Hosty instancji `*-gh.xyz-365.com`** (`INSTANCE_HOST_SUFFIX=-gh`) nie przechodzą przez ten nginx. NPM-owy nginx potrzebuje dla nich wpisu `server_name ~^[a-z0-9-]+-gh\.xyz-365\.com$;` (panel NPM go nie przyjmie, QNAP robi ręczny wpis w `proxy_host`) i certyfikatu origin obejmującego `*.xyz-365.com`; patrz `TEST-MODE-QNAP.md` 4.2.
