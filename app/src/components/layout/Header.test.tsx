@@ -79,7 +79,9 @@ describe('mobile menu (sheet)', () => {
     expect(btn).toHaveAttribute('aria-expanded', 'true');
     const dialog = await screen.findByRole('dialog', { name: 'Menu' });
     const nav = within(dialog).getByRole('navigation', { name: 'Main navigation' });
-    for (const name of ['How it works', 'Pricing', 'FAQ', 'Status', 'My account']) expect(within(nav).getByRole('link', { name })).toBeInTheDocument();
+    // the sections of the landing page, as in the "Strona glowna v2" mock-up
+    for (const name of ['For whom', 'Features', 'How it works', 'Pricing', 'FAQ']) expect(within(nav).getByRole('link', { name })).toBeInTheDocument();
+    expect(within(dialog).getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login');
     expect(within(dialog).getByRole('button', { name: 'Close' })).toBeInTheDocument();
     expect(dialog.contains(document.activeElement)).toBe(true); // focus moved into the sheet
     await user.keyboard('{Escape}');

@@ -2,20 +2,20 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Design tokens – same palette as the validated prototype (contrast ≥ 4.5:1 in both themes). */
+/* Design tokens – light palette of the Claude Design mock-ups (Strona glowna v2, Moje konto v4); contrast ≥ 4.5:1 in both themes. */
 :root {
   color-scheme: light;
-  --bg: #faf7f2;
+  --bg: #f6f4ef;
   --surface: #ffffff;
-  --surface2: #f1ece3;
-  --text: #172a2e;
-  --muted: #475b60;
-  --border: #d5dcda;
+  --surface2: #f1ede5;
+  --text: #14201e;
+  --muted: #4a5654;
+  --border: #e7e3da;
   --input-border: #6b7f83;
-  --primary: #0a6b67;
-  --primary-h: #07524f;
+  --primary: #0e6b5e;
+  --primary-h: #0a5a4f;
   --on-primary: #ffffff;
-  --primary-soft: #ddf0ee;
+  --primary-soft: #e3f0ec;
   --accent: #a63d1b;
   --accent-soft: #fce9e1;
   --ok: #14663a;
@@ -27,15 +27,26 @@
   --info: #1b4f8f;
   --info-bg: #e3eefb;
   --shadow: 0 1px 2px rgba(23, 42, 46, 0.06), 0 8px 24px rgba(23, 42, 46, 0.07);
-  --hero-grad: linear-gradient(180deg, #e6f3f1 0%, #faf7f2 100%);
-  --chart-band: #cdebd8;
-  --chart-line: #0a6b67;
-  --glow-1: rgba(10, 107, 103, 0.16);
+  --hero-grad: linear-gradient(180deg, #e6f3f1 0%, #f6f4ef 100%);
+  --chart-band: #ddeee6;
+  --chart-line: #0e6b5e;
+  --glow-1: rgba(14, 107, 94, 0.16);
   --glow-2: rgba(166, 61, 27, 0.10);
   --grid-line: rgba(23, 42, 46, 0.05);
   --glass: rgba(255, 255, 255, 0.78);
-  --cta-bg: #0a6b67; /* solid fallback under the gradient (and what contrast tools measure): white text ≥ 6:1 */
-  --cta-grad: linear-gradient(135deg, #0a6b67 0%, #07524f 55%, #0b4a5e 100%);
+  --cta-bg: #0e6b5e; /* solid fallback under the gradient (and what contrast tools measure): white text ≥ 6:1 */
+  --cta-grad: linear-gradient(135deg, #0e6b5e 0%, #0a5a4f 55%, #0b4a5e 100%);
+  /* glucose status colours of the account screens (mock-up "Moje konto v4"): value, soft pill background */
+  --g-ok: #0b7a52;
+  --g-ok-bg: #e4f4ec;
+  --g-high: #9a5b10;
+  --g-high-bg: #fbf0de;
+  --g-low: #b42a2a;
+  --g-low-bg: #fbe4e4;
+  --g-stale: #5f6d70;
+  --g-stale-bg: #f1ede5;
+  /* account menu: planned (not yet working) screens – greyed but still ≥ 4.5:1 */
+  --g-soon: #5f6d70;
 }
 
 [data-theme='dark'] {
@@ -71,6 +82,15 @@
   --glass: rgba(21, 36, 40, 0.82);
   --cta-bg: #173a3b;
   --cta-grad: linear-gradient(135deg, #12302f 0%, #173a3b 55%, #152b47 100%);
+  --g-ok: #7cdca3;
+  --g-ok-bg: #153524;
+  --g-high: #ffc978;
+  --g-high-bg: #3a2a0e;
+  --g-low: #ff9aa6;
+  --g-low-bg: #3d1820;
+  --g-stale: #a9bfc1;
+  --g-stale-bg: #1c3237;
+  --g-soon: #879c9e;
 }
 
 @layer base {
@@ -104,6 +124,8 @@
   a { color: var(--primary); text-decoration-line: underline; text-underline-offset: 3px; }
   a:hover { color: var(--primary-h); }
   :focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; border-radius: 6px; }
+  /* in-page targets (landing sections, account anchors) land below the sticky 64 px header */
+  [id]:target, h2[id] { scroll-margin-top: 5.5rem; }
   [tabindex='-1']:focus { outline: none; }
   ::selection { background: var(--primary-soft); }
   @media (prefers-reduced-motion: reduce) {

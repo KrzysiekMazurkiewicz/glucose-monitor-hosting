@@ -1,5 +1,5 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog';
-import { LogIn, LogOut, Menu, Moon, Sun, X } from 'lucide-react';
+import { LogIn, LogOut, Menu, Moon, Sun, UserRound, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, NavLink, useLocation } from 'react-router-dom';
@@ -20,10 +20,11 @@ const DESKTOP_QUERY = '(min-width: 1024px)';
 const iconBtn =
   'grid h-11 w-11 shrink-0 place-items-center rounded-[10px] border border-input-border bg-surface text-foreground hover:bg-surface2';
 
+// mock-up "Strona glowna v2": quiet 14 px links, a soft pill on hover / for the current section
 const barLink = ({ isActive }: { isActive: boolean }) =>
   cn(
-    'inline-flex min-h-[44px] items-center whitespace-nowrap rounded-lg px-2.5 text-[0.95rem] font-semibold text-foreground no-underline hover:bg-surface2 hover:text-foreground xl:px-3',
-    isActive && 'bg-surface2 shadow-[inset_0_-2px_0_var(--primary)]',
+    'inline-flex min-h-[44px] items-center whitespace-nowrap rounded-lg px-2.5 text-[0.9rem] font-medium text-muted no-underline hover:bg-surface2 hover:text-foreground xl:px-[11px]',
+    isActive && 'bg-surface2 text-foreground',
   );
 
 const sheetLink = ({ isActive }: { isActive: boolean }) =>
@@ -65,16 +66,19 @@ export function Header() {
     const revoked = await signOut();
     toast(revoked ? t(isAdmin ? 'a_signout_done' : 'signout_done') : t(isAdmin ? 'a_signout_failed' : 'signout_failed'));
   }
-  const cta = full ? t('cta_waitlist') : t('cta_start');
-  const ctaShort = full ? t('cta_waitlist_short') : t('cta_start');
+  const cta = full ? t('cta_waitlist') : t('nav_try');
+  const ctaShort = full ? t('cta_waitlist_short') : t('nav_try');
   const ctaHref = full ? '/waitlist' : '/order/1';
+  // a visitor gets "Sign in", a signed-in customer "My account" (signing out lives in the account menu); an admin keeps the sign-out button
+  const account = !authed ? { to: '/login', label: t('signin'), icon: LogIn } : !isAdmin ? { to: '/dashboard', label: t('nav_dash'), icon: UserRound } : null;
 
+  // the sections of the landing page (/who, /features, /how, /pricing, /faq scroll to them), as in the mock-up
   const links = [
+    { to: '/who', label: t('nav_who') },
+    { to: '/features', label: t('nav_features') },
     { to: '/how', label: t('nav_how') },
     { to: '/pricing', label: t('nav_pricing') },
     { to: '/faq', label: t('nav_faq') },
-    { to: '/status', label: t('nav_status') },
-    { to: '/dashboard', label: t('nav_dash') },
     ...(isAdmin ? [{ to: '/admin', label: t('nav_admin') }] : []),
   ];
 
@@ -112,7 +116,23 @@ export function Header() {
           >
             {themeIcon}
           </button>
-          {authed ? (
+          {/* "Sign in" / "My account": a plain text link from 1440 px (fixed width: nothing moves when the language changes), an icon below */}
+          {account ? (
+            <Link
+              to={account.to}
+              title={account.label}
+              aria-label={account.label}
+              data-testid="header-account"
+              className={cn(
+                'hidden h-11 w-11 shrink-0 items-center justify-center whitespace-nowrap rounded-[10px] border border-input-border bg-surface text-[0.9rem] font-semibold text-foreground no-underline hover:bg-surface2 hover:text-foreground lg:inline-flex',
+                'min-[1440px]:w-[7rem] min-[1440px]:border-transparent min-[1440px]:bg-transparent',
+              )}
+            >
+              <account.icon aria-hidden="true" className="h-5 w-5 min-[1440px]:hidden" />
+              <span aria-hidden="true" className="hidden min-[1440px]:inline">{account.label}</span>
+            </Link>
+          ) : null}
+          {isAdmin ? (
             <button
               type="button"
               onClick={() => void doSignOut()}
@@ -122,16 +142,7 @@ export function Header() {
             >
               <LogOut aria-hidden="true" className="h-5 w-5" />
             </button>
-          ) : (
-            <Link
-              to="/login"
-              title={t('signin')}
-              aria-label={t('signin')}
-              className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'hidden w-11 whitespace-nowrap px-0 no-underline lg:inline-flex')}
-            >
-              <LogIn aria-hidden="true" className="h-5 w-5" />
-            </Link>
-          )}
+          ) : null}
           <Link
             to={ctaHref}
             aria-label={cta}
@@ -176,6 +187,12 @@ export function Header() {
                     {themeIcon}
                     {themeLabel}
                   </button>
+                  {authed && !isAdmin ? (
+                    <Link to="/dashboard" className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'w-full no-underline')}>
+                      <UserRound aria-hidden="true" className="h-4 w-4" />
+                      {t('nav_dash')}
+                    </Link>
+                  ) : null}
                   {authed ? (
                     <button type="button" onClick={() => void doSignOut()} title={t('signout_hint')} className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'w-full')}>
                       <LogOut aria-hidden="true" className="h-4 w-4" />

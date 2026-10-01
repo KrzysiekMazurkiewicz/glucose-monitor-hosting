@@ -179,3 +179,32 @@ test.describe('axe – account preview screens (planned features, example data)'
     }
   }
 });
+
+test.describe('axe – Today phone / night views and First steps', () => {
+  for (const [name, button] of [['phone', 'Phone'], ['night', 'Night']] as const) {
+    test(`Today ${name} view has no serious/critical violations`, async ({ page }) => {
+      await page.goto('/dashboard/today?mock=active');
+      await page.getByRole('button', { name: button, exact: true }).click();
+      await expect(page.getByTestId(`today-phone-${name === 'phone' ? 'day' : 'night'}`)).toBeVisible();
+      const res = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+      const bad = res.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
+      expect(bad.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).slice(0, 3).join(', ')}`)).toEqual([]);
+    });
+  }
+
+  for (const theme of ['light', 'dark'] as const) {
+    test(`First steps (${theme}) has no serious/critical violations and no sideways scroll at 390 px`, async ({ page }) => {
+      await page.addInitScript((th) => {
+        window.localStorage.setItem('gh-theme', th);
+        document.documentElement.dataset['theme'] = th;
+      }, theme);
+      await page.setViewportSize({ width: 390, height: 900 });
+      await page.goto('/dashboard/steps?mock=active');
+      await expect(page.getByTestId('first-steps-done')).toBeVisible();
+      const res = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+      const bad = res.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
+      expect(bad.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).slice(0, 3).join(', ')}`)).toEqual([]);
+      await noHorizontalOverflow(page);
+    });
+  }
+});

@@ -1,15 +1,20 @@
-import { Menu } from 'lucide-react';
+import { Clock3, Menu } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import type { MeDto } from '@/api/types';
+import { useLive } from '@/components/Live';
+import { config } from '@/config';
+import { useAuth } from '@/features/auth/AuthContext';
 import { tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
 
 /**
- * Side menu of the customer account (layout of the "Moje konto v4" mock-up). The planned screens open a preview
- * (/dashboard/:screen, example data, disabled controls) and carry a greyed "soon" badge.
+ * Side menu of the customer account – 1:1 the "Moje konto v4" mock-up: the "First steps" card on top, five groups,
+ * Help and Sign out at the bottom. Screens that do not work yet open a preview (/dashboard/:screen) and are greyed
+ * with a clock icon ("soon").
  */
 type Item = { k: string; to: string; plus?: boolean; soon?: boolean };
-const GROUPS: { g: string; items: Item[] }[] = [
+export const NAV_GROUPS: { g: string; items: Item[] }[] = [
   { g: 'monitoring', items: [{ k: 'start', to: '/dashboard' }, { k: 'today', to: '/dashboard/today', soon: true }, { k: 'journal', to: '/dashboard/journal', soon: true }, { k: 'reports', to: '/dashboard/reports', soon: true, plus: true }, { k: 'meals', to: '/dashboard/meals', soon: true, plus: true }] },
   { g: 'care', items: [{ k: 'alerts', to: '/dashboard/alerts', soon: true }, { k: 'shifts', to: '/dashboard/shifts', soon: true, plus: true }, { k: 'share', to: '/dashboard/share', soon: true }, { k: 'school', to: '/dashboard/school', soon: true }, { k: 'ice', to: '/dashboard/ice', soon: true }] },
   { g: 'health', items: [{ k: 'meds', to: '/dashboard/meds', soon: true }, { k: 'modes', to: '/dashboard/modes', soon: true }] },
@@ -17,38 +22,99 @@ const GROUPS: { g: string; items: Item[] }[] = [
   { g: 'account', items: [{ k: 'billing', to: '/dashboard#plan' }] },
 ];
 
-function NavList({ current }: { current: string }) {
+/** group of a menu item (the small grey kicker above a screen's title) */
+export function groupOf(k: string): string | undefined {
+  return NAV_GROUPS.find((g) => g.items.some((i) => i.k === k))?.g;
+}
+
+export const FIRST_STEPS_TOTAL = 5;
+
+/** first steps the account has really done – today only "add a person" can be checked */
+export function firstStepsDone(me: MeDto | null | undefined): number {
+  const people = me?.instances?.length ?? (me?.instance ? 1 : 0);
+  return people > 0 ? 1 : 0;
+}
+
+/** days left of the free trial of the account's main instance, null when it is not a running trial */
+export function trialDaysLeft(me: MeDto | null | undefined, now = Date.now()): number | null {
+  const sub = me?.subscription;
+  if (!sub || sub.plan.priceMinor !== 0 || !sub.currentPeriodEnd || sub.status !== 'active') return null;
+  return Math.max(0, Math.ceil((Date.parse(sub.currentPeriodEnd) - now) / 86_400_000));
+}
+
+const row = 'flex items-center justify-between gap-2 rounded-[9px] px-3 py-2 text-[0.875rem] no-underline';
+
+function NavBody({ current, me }: { current: string; me?: MeDto | null }) {
   const { t } = useTranslation();
+  const { signOut } = useAuth();
+  const { toast } = useLive();
+  const nav = useNavigate();
+  const done = firstStepsDone(me);
+  const days = trialDaysLeft(me);
+  async function doSignOut() {
+    const revoked = await signOut();
+    toast(revoked ? t('signout_done') : t('signout_failed'));
+    // same place the account pages send a signed-out visitor to
+    nav('/login', { replace: true });
+  }
   return (
-    <div className="grid gap-5">
-      {GROUPS.map(({ g, items }) => (
-        <div key={g}>
-          {/* a group label, not a heading: the page's first heading stays its own <h1> */}
-          <div aria-hidden="true" className="mb-1.5 px-3 text-[0.72rem] font-bold uppercase tracking-[0.1em] text-muted">{tl(t, `an_g_${g}`)}</div>
-          <ul aria-label={tl(t, `an_g_${g}`)} className="m-0 grid list-none gap-0.5 p-0">
+    <div className="flex flex-col">
+      <Link
+        to="/dashboard/steps"
+        aria-current={current === 'steps' ? 'page' : undefined}
+        data-testid="first-steps-card"
+        className="mb-2 flex flex-col gap-2 rounded-xl border border-transparent bg-[#14201E] p-3 text-[#F6F4EF] no-underline hover:bg-[#1E2D2A] hover:text-[#F6F4EF] dark:border-white/10"
+      >
+        <span className="flex justify-between gap-2 text-[0.8rem]">
+          <span className="font-bold">{t('an_steps')}</span>
+          {me ? <span className="text-[#A9B3B1]">{t('an_steps_n', { done, total: FIRST_STEPS_TOTAL })}</span> : null}
+        </span>
+        <span aria-hidden="true" className="h-1 overflow-hidden rounded-[3px] bg-white/15">
+          <span className="block h-full bg-[#7FDCB5]" style={{ width: `${(done / FIRST_STEPS_TOTAL) * 100}%` }} />
+        </span>
+      </Link>
+      {NAV_GROUPS.map(({ g, items }) => (
+        <div key={g} className="flex flex-col">
+          {/* a group label, not a heading: the page keeps its own <h1> first */}
+          <div aria-hidden="true" className="px-3 pb-1.5 pt-3.5 text-[0.69rem] font-bold uppercase tracking-[0.08em] text-muted">{tl(t, `an_g_${g}`)}</div>
+          <ul aria-label={tl(t, `an_g_${g}`)} className="m-0 flex list-none flex-col gap-0.5 p-0">
             {items.map((it) => {
               const label = tl(t, `an_${it.k}`);
-              const row = 'flex min-h-[40px] items-center justify-between gap-2 rounded-[10px] px-3 py-2 text-[0.95rem]';
               const active = current === it.k;
+              const badge = it.plus ? (
+                <span className="whitespace-nowrap rounded-full bg-primary-soft px-[7px] py-0.5 text-[0.62rem] font-bold tracking-[0.03em] text-primary">PLUS</span>
+              ) : it.k === 'billing' && days !== null ? (
+                <span className="whitespace-nowrap rounded-full bg-g-high-bg px-[7px] py-0.5 text-[0.62rem] font-bold tracking-[0.03em] text-g-high">{t('days_count', { count: days })}</span>
+              ) : null;
               return (
                 <li key={it.k}>
                   <Link
                     to={it.to}
                     aria-current={active ? 'page' : undefined}
+                    data-soon={it.soon ? it.k : undefined}
+                    title={it.soon ? t('an_soon_hint') : undefined}
                     onClick={() => {
                       // same page: react-router does not scroll to a #hash on its own
                       const id = it.to.split('#')[1];
                       if (id) document.getElementById(id)?.scrollIntoView({ block: 'start' });
                       else window.scrollTo(0, 0);
                     }}
-                    data-soon={it.soon ? it.k : undefined}
-                    className={cn(row, 'no-underline hover:bg-surface2', it.soon ? 'text-muted hover:text-foreground' : 'font-semibold text-foreground hover:text-foreground', active && 'bg-surface font-semibold text-foreground shadow-card')}
+                    className={cn(
+                      row,
+                      'hover:bg-surface2 hover:text-foreground',
+                      active ? 'bg-surface font-bold text-foreground shadow-[0_1px_2px_rgba(20,32,30,0.06)]' : it.soon ? 'font-medium text-g-soon' : 'font-medium text-muted',
+                    )}
                   >
-                    <span>{label}</span>
-                    <span className="flex shrink-0 gap-1">
-                      {it.plus ? <span className="rounded-full bg-primary-soft px-2 py-px text-[0.65rem] font-bold text-primary">PLUS</span> : null}
-                      {it.soon ? <span className="rounded-full border border-border px-2 py-px text-[0.65rem] font-bold uppercase tracking-[0.04em]">{t('l2_soon_badge')}</span> : null}
+                    <span className="min-w-0">
+                      {label}
+                      {it.soon ? <span className="sr-only"> ({t('l2_soon_badge')})</span> : null}
                     </span>
+                    {badge || it.soon ? (
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        {badge}
+                        {it.soon ? <Clock3 aria-hidden="true" className="h-3.5 w-3.5 opacity-80" /> : null}
+                      </span>
+                    ) : null}
                   </Link>
                 </li>
               );
@@ -56,11 +122,21 @@ function NavList({ current }: { current: string }) {
           </ul>
         </div>
       ))}
+      <div className="mt-4 flex flex-col gap-0.5 border-t border-border pt-3">
+        <a href={`mailto:${config.supportEmail}`} className={cn(row, 'text-muted hover:bg-surface2 hover:text-foreground')}>{t('an_help')}</a>
+        <button type="button" onClick={() => void doSignOut()} title={t('signout_hint')} data-testid="account-signout" className={cn(row, 'w-full text-left text-muted hover:bg-surface2 hover:text-accent')}>
+          {t('signout')}
+        </button>
+        <p className="m-0 flex items-center gap-1.5 px-3 pt-2 text-[0.75rem] text-muted">
+          <Clock3 aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+          {t('an_soon_legend')}
+        </p>
+      </div>
     </div>
   );
 }
 
-export function AccountNav({ current = 'start' }: { current?: string }) {
+export function AccountNav({ current = 'start', me }: { current?: string; me?: MeDto | null }) {
   const { t } = useTranslation();
   return (
     <>
@@ -70,12 +146,24 @@ export function AccountNav({ current = 'start' }: { current?: string }) {
           {t('an_menu')}
         </summary>
         <nav aria-label={t('an_menu')} className="border-t border-border p-2">
-          <NavList current={current} />
+          <NavBody current={current} me={me} />
         </nav>
       </details>
       <nav aria-label={t('an_menu')} className="hidden lg:block" data-testid="account-nav">
-        <NavList current={current} />
+        <NavBody current={current} me={me} />
       </nav>
     </>
+  );
+}
+
+/** Layout of every account screen (mock-up: 1320 px, 220 px menu, 28 px gutter). */
+export function AccountShell({ current, me, children }: { current?: string; me?: MeDto | null; children: React.ReactNode }) {
+  return (
+    <div className="mx-auto flex w-full max-w-[1320px] flex-col px-4 sm:px-7 lg:flex-row lg:items-start lg:gap-7">
+      <aside className="min-w-0 pt-6 lg:w-[220px] lg:flex-none lg:pb-6">
+        <AccountNav current={current} me={me} />
+      </aside>
+      <div className="min-w-0 flex-1 pb-[72px] pt-2 lg:pt-8">{children}</div>
+    </div>
   );
 }

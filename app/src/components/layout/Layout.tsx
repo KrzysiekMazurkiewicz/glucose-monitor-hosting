@@ -6,8 +6,9 @@ import { DraftBar } from './DraftBar';
 import { Footer } from './Footer';
 import { Header } from './Header';
 import { MockMenu } from './MockMenu';
+import { PanelHeader } from './PanelHeader';
 
-const ANCHORS: Record<string, string> = { '/how': 'how-h', '/pricing': 'pr-h', '/faq': 'faq-h' };
+const ANCHORS: Record<string, string> = { '/who': 'who-h', '/features': 'feat-h', '/how': 'how-h', '/pricing': 'pr-h', '/faq': 'faq-h' };
 
 /**
  * App shell. On every route change (not on the first render, not on in-page hash jumps) focus moves to <main>
@@ -29,7 +30,7 @@ export function Layout() {
     lastPath.current = loc.pathname;
     const anchor = ANCHORS[loc.pathname];
     if (anchor) {
-      // /how, /pricing, /faq are sections of the landing page: scroll there and focus the section heading
+      // /who, /features, /how, /pricing, /faq are sections of the landing page: scroll there and focus the section heading
       const el = document.getElementById(anchor);
       if (el) {
         el.scrollIntoView({ block: 'start' });
@@ -45,7 +46,7 @@ export function Layout() {
   }, [loc.pathname]);
 
   useEffect(() => {
-    // first render on /how, /pricing or /faq (direct link)
+    // first render on a landing section path (direct link)
     const anchor = ANCHORS[window.location.pathname];
     if (anchor) document.getElementById(anchor)?.scrollIntoView({ block: 'start' });
   }, []);
@@ -60,7 +61,8 @@ export function Layout() {
         {t('skip')}
       </a>
       <DraftBar />
-      <Header />
+      {/* the customer account (/dashboard, /dashboard/…) has its own header, as in the "Moje konto" mock-up */}
+      {/^\/dashboard(\/|$)/.test(loc.pathname) ? <PanelHeader /> : <Header />}
       <main id="main" ref={main} tabIndex={-1}>
         <Suspense fallback={<PageFallback />}>
           <Outlet />

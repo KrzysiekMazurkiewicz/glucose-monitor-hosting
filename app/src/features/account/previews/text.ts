@@ -3,6 +3,24 @@
  * is wired to the API. Kept out of the i18n JSON on purpose: it is throw-away demo content that will be replaced
  * screen by screen when a feature ships. `en` and `de` are typed after `pl`, so a missing string fails the build.
  */
+/** example person of the Today screen (numbers live in TodayScreen; these are the words) */
+export interface TodayPersonText {
+  name: string;
+  sub: string;
+  ago: string;
+  delta: string;
+  deltaShort: string;
+  trend: string;
+  gmi: string;
+  cv: string;
+  loop: { app: string; ago: string; iob: string; cob: string; basal: string } | null;
+  lastIns: string;
+  /** label, value, note ('' = none) – same order as the gear numbers in TodayScreen */
+  gear: string[][];
+  /** chart markers, same order as in TodayScreen */
+  marks: string[];
+}
+
 const pl = {
   banner_h: 'Podgląd – ta funkcja jeszcze nie działa',
   banner_p: 'Tak będzie wyglądał ten ekran. Dane są przykładowe, a przyciski są nieaktywne.',
@@ -13,18 +31,63 @@ const pl = {
   rising: 'powoli rośnie',
   today: {
     title: 'Dziś',
-    marks: ['Posiłek', 'Insulina', 'Ruch'],
+    views: ['Komputer', 'Telefon', 'Noc'],
+    viewsLabel: 'Podgląd',
+    rangeLabel: 'Zakres wykresu',
+    peopleLabel: 'Osoby',
+    chartAlt: 'Przykładowy wykres glikemii z ostatnich {h} h',
+    now: 'teraz',
+    plus30: '+30 min',
+    people: [
+      {
+        name: 'Zosia', sub: 'Dexcom G7 · AAPS', ago: '2 min temu', delta: '+3 mg/dL / 5 min', deltaShort: '+3 / 5 min', trend: 'powoli rośnie', gmi: '6,8%', cv: '34%',
+        loop: { app: 'AAPS', ago: '3 min temu', iob: '1,2 j', cob: '20 g', basal: '0,4 j/h · jeszcze 30 min' }, lastIns: '',
+        gear: [['Sensor Dexcom G7', 'Dzień 9 z 10', 'Kończy się jutro o 14:20'], ['Wkłucie', 'Dzień 2 z 3', 'Wymiana w sobotę'], ['Bateria pompy', '40%', ''], ['Telefon wysyłający dane', '18%', 'Naładuj przed nocą']],
+        marks: ['Śniadanie · 35 g', 'Bolus 2,8 j (z AAPS)', 'WF · 45 min', 'Obiad · 45 g'],
+      },
+      {
+        name: 'Mama', sub: 'Libre 3 · LibreLinkUp', ago: '4 min temu', delta: '0 mg/dL / 5 min', deltaShort: '0 / 5 min', trend: 'stabilnie', gmi: '7,5%', cv: '28%',
+        loop: null, lastIns: '8 j szybkiej o 12:30',
+        gear: [['Sensor Libre 3', 'Dzień 4 z 14', 'Do 11 paź'], ['Telefon wysyłający dane', '76%', '']],
+        marks: ['Śniadanie', 'Notatka: 8 j', 'Obiad'],
+      },
+      {
+        name: 'Dziadek', sub: 'Libre 2 · LibreLinkUp', ago: '47 min temu', delta: 'brak nowych odczytów', deltaShort: 'brak danych', trend: 'ostatni znany odczyt', gmi: '7,1%', cv: '26%',
+        loop: null, lastIns: '',
+        gear: [['Sensor Libre 2', 'Dzień 11 z 14', 'Do 4 paź'], ['Telefon wysyłający dane', '54%', '']],
+        marks: ['Śniadanie', 'Spacer'],
+      },
+    ] as TodayPersonText[],
+    status: { ok: 'W zakresie', high: 'Wysoko', low: 'Nisko', stale: 'Brak danych 47 min' },
+    stale: 'Brak nowych danych od 47 min. LibreLinkUp: zaakceptuj nowy regulamin w aplikacji.',
+    fix: 'Napraw →',
+    legend: ['Posiłek', 'Insulina', 'Ruch'],
+    forecast: 'Prognoza AAPS',
     actions: ['+ Posiłek', '+ Notatka o insulinie', '+ Ruch', '+ Notatka'],
-    actionsNote: 'Wpisy są tylko notatkami. Nie wysyłamy ich do pompy ani pętli.',
-    loopH: 'Pętla · AAPS',
-    loopAgo: '3 min temu',
-    loop: [['Aktywna insulina', '1,2 j'], ['Aktywne węgle', '20 g'], ['Baza tymczasowa', '0,4 j/h · jeszcze 30 min']],
+    actionsNote: 'Wpisy są tylko notatkami. Nie wysyłamy ich do pompy ani pętli, a węglowodany nie trafią do AAPS.',
+    loopH: 'Pętla',
+    loop: ['Aktywna insulina', 'Aktywne węgle', 'Baza tymczasowa'],
+    lastIns: 'Ostatnia notatka o insulinie',
     gearH: 'Stan sprzętu',
-    gear: [['Sensor Dexcom G7', 'Dzień 9 z 10', 'Kończy się jutro o 14:20'], ['Wkłucie', 'Dzień 2 z 3', 'Wymiana w sobotę'], ['Bateria pompy', '40%', ''], ['Telefon wysyłający dane', '18%', 'Naładuj przed nocą']],
+    details: 'Szczegóły',
+    gmi: 'GMI',
+    cv: 'Zmienność (CV)',
     tirH: 'Czas w zakresach · ostatnie 14 dni',
     tirP: 'Cele ADA dla większości dorosłych z cukrzycą typu 1 i 2',
-    bands: [['Bardzo nisko (<54)', '0,5%', '<1%'], ['Nisko (54–69)', '2,5%', '<4%'], ['W zakresie (70–180)', '78%', '>70%'], ['Wysoko (181–250)', '15%', '<25%'], ['Bardzo wysoko (>250)', '4%', '<5%']],
+    bands: ['Bardzo nisko <54', 'Nisko 54–69', 'W zakresie 70–180', 'Wysoko 181–250', 'Bardzo wysoko >250'],
+    targets: ['<1%', '<4%', '>70%', '<25%', '<5%'],
     goal: 'cel',
+    ok: 'OK',
+    off: 'poza celem',
+    phone: {
+      dayTitle: 'Dziś na telefonie',
+      dayDesc: 'Rodzice sprawdzają cukier głównie z telefonu. Na górze przełącznik osób, potem duża liczba ze zmianą, wykres i najważniejszy stan pętli lub sensora.',
+      nightTitle: 'Tryb nocny',
+      nightDesc: 'Czarny ekran i czerwony tekst nie oślepiają o trzeciej w nocy. Włącza się sam między 22:00 a 7:00, a liczba jest tak duża, że widać ją bez okularów.',
+      note: 'Aplikacja instalowana z przeglądarki. Ten sam ekran Dziś, przełączanie osób jednym dotknięciem.',
+      phoneWord: 'Telefon',
+      actions: ['+ Posiłek', '+ Notatka'],
+    },
   },
   journal: {
     title: 'Dziennik',
@@ -187,18 +250,63 @@ const en: PreviewText = {
   rising: 'rising slowly',
   today: {
     title: 'Today',
-    marks: ['Meal', 'Insulin', 'Activity'],
+    views: ['Desktop', 'Phone', 'Night'],
+    viewsLabel: 'Preview',
+    rangeLabel: 'Chart range',
+    peopleLabel: 'People',
+    chartAlt: 'Example glucose chart of the last {h} h',
+    now: 'now',
+    plus30: '+30 min',
+    people: [
+      {
+        name: 'Zoe', sub: 'Dexcom G7 · AAPS', ago: '2 min ago', delta: '+3 mg/dL / 5 min', deltaShort: '+3 / 5 min', trend: 'rising slowly', gmi: '6.8%', cv: '34%',
+        loop: { app: 'AAPS', ago: '3 min ago', iob: '1.2 U', cob: '20 g', basal: '0.4 U/h · 30 min left' }, lastIns: '',
+        gear: [['Dexcom G7 sensor', 'Day 9 of 10', 'Ends tomorrow at 2:20 pm'], ['Infusion site', 'Day 2 of 3', 'Change on Saturday'], ['Pump battery', '40%', ''], ['Uploader phone', '18%', 'Charge before the night']],
+        marks: ['Breakfast · 35 g', 'Bolus 2.8 U (from AAPS)', 'PE class · 45 min', 'Lunch · 45 g'],
+      },
+      {
+        name: 'Mum', sub: 'Libre 3 · LibreLinkUp', ago: '4 min ago', delta: '0 mg/dL / 5 min', deltaShort: '0 / 5 min', trend: 'steady', gmi: '7.5%', cv: '28%',
+        loop: null, lastIns: '8 U rapid-acting at 12:30',
+        gear: [['Libre 3 sensor', 'Day 4 of 14', 'Until 11 Oct'], ['Uploader phone', '76%', '']],
+        marks: ['Breakfast', 'Note: 8 U', 'Lunch'],
+      },
+      {
+        name: 'Grandpa', sub: 'Libre 2 · LibreLinkUp', ago: '47 min ago', delta: 'no new readings', deltaShort: 'no data', trend: 'last known reading', gmi: '7.1%', cv: '26%',
+        loop: null, lastIns: '',
+        gear: [['Libre 2 sensor', 'Day 11 of 14', 'Until 4 Oct'], ['Uploader phone', '54%', '']],
+        marks: ['Breakfast', 'Walk'],
+      },
+    ],
+    status: { ok: 'In range', high: 'High', low: 'Low', stale: 'No data for 47 min' },
+    stale: 'No new data for 47 min. LibreLinkUp: accept the new terms in the app.',
+    fix: 'Fix →',
+    legend: ['Meal', 'Insulin', 'Activity'],
+    forecast: 'AAPS forecast',
     actions: ['+ Meal', '+ Insulin note', '+ Activity', '+ Note'],
-    actionsNote: 'Entries are notes only. We never send them to a pump or loop.',
-    loopH: 'Loop · AAPS',
-    loopAgo: '3 min ago',
-    loop: [['Insulin on board', '1.2 U'], ['Carbs on board', '20 g'], ['Temp basal', '0.4 U/h · 30 min left']],
+    actionsNote: 'Entries are notes only. We never send them to a pump or loop, and carbs do not reach AAPS.',
+    loopH: 'Loop',
+    loop: ['Insulin on board', 'Carbs on board', 'Temp basal'],
+    lastIns: 'Last insulin note',
     gearH: 'Devices',
-    gear: [['Dexcom G7 sensor', 'Day 9 of 10', 'Ends tomorrow at 2:20 pm'], ['Infusion site', 'Day 2 of 3', 'Change on Saturday'], ['Pump battery', '40%', ''], ['Uploader phone', '18%', 'Charge before the night']],
+    details: 'Details',
+    gmi: 'GMI',
+    cv: 'Variability (CV)',
     tirH: 'Time in ranges · last 14 days',
     tirP: 'ADA targets for most adults with type 1 and 2 diabetes',
-    bands: [['Very low (<54)', '0.5%', '<1%'], ['Low (54–69)', '2.5%', '<4%'], ['In range (70–180)', '78%', '>70%'], ['High (181–250)', '15%', '<25%'], ['Very high (>250)', '4%', '<5%']],
-    goal: 'goal',
+    bands: ['Very low <54', 'Low 54–69', 'In range 70–180', 'High 181–250', 'Very high >250'],
+    targets: ['<1%', '<4%', '>70%', '<25%', '<5%'],
+    goal: 'target',
+    ok: 'OK',
+    off: 'off target',
+    phone: {
+      dayTitle: 'Today on the phone',
+      dayDesc: 'Parents check glucose mostly on their phone. A person switch at the top, then a big number with the change, the chart and the most important loop or sensor status.',
+      nightTitle: 'Night mode',
+      nightDesc: 'A black screen and red text do not dazzle at 3 a.m. It turns on by itself between 22:00 and 7:00, and the number is big enough to read without glasses.',
+      note: 'An app installed from the browser. The same Today screen, switch people with one tap.',
+      phoneWord: 'Phone',
+      actions: ['+ Meal', '+ Note'],
+    },
   },
   journal: {
     title: 'Logbook',
@@ -359,18 +467,63 @@ const de: PreviewText = {
   rising: 'steigt langsam',
   today: {
     title: 'Heute',
-    marks: ['Mahlzeit', 'Insulin', 'Bewegung'],
+    views: ['Computer', 'Handy', 'Nacht'],
+    viewsLabel: 'Vorschau',
+    rangeLabel: 'Zeitraum des Diagramms',
+    peopleLabel: 'Personen',
+    chartAlt: 'Beispiel-Glukoseverlauf der letzten {h} Std.',
+    now: 'jetzt',
+    plus30: '+30 Min.',
+    people: [
+      {
+        name: 'Zoe', sub: 'Dexcom G7 · AAPS', ago: 'vor 2 Min.', delta: '+3 mg/dL / 5 Min.', deltaShort: '+3 / 5 Min.', trend: 'steigt langsam', gmi: '6,8 %', cv: '34 %',
+        loop: { app: 'AAPS', ago: 'vor 3 Min.', iob: '1,2 IE', cob: '20 g', basal: '0,4 IE/h · noch 30 Min.' }, lastIns: '',
+        gear: [['Dexcom-G7-Sensor', 'Tag 9 von 10', 'Endet morgen um 14:20'], ['Katheter', 'Tag 2 von 3', 'Wechsel am Samstag'], ['Pumpenbatterie', '40 %', ''], ['Handy (Uploader)', '18 %', 'Vor der Nacht laden']],
+        marks: ['Frühstück · 35 g', 'Bolus 2,8 IE (aus AAPS)', 'Sportunterricht · 45 Min.', 'Mittagessen · 45 g'],
+      },
+      {
+        name: 'Mama', sub: 'Libre 3 · LibreLinkUp', ago: 'vor 4 Min.', delta: '0 mg/dL / 5 Min.', deltaShort: '0 / 5 Min.', trend: 'stabil', gmi: '7,5 %', cv: '28 %',
+        loop: null, lastIns: '8 IE schnelles Insulin um 12:30',
+        gear: [['Libre-3-Sensor', 'Tag 4 von 14', 'Bis 11. Okt.'], ['Handy (Uploader)', '76 %', '']],
+        marks: ['Frühstück', 'Notiz: 8 IE', 'Mittagessen'],
+      },
+      {
+        name: 'Opa', sub: 'Libre 2 · LibreLinkUp', ago: 'vor 47 Min.', delta: 'keine neuen Werte', deltaShort: 'keine Daten', trend: 'letzter bekannter Wert', gmi: '7,1 %', cv: '26 %',
+        loop: null, lastIns: '',
+        gear: [['Libre-2-Sensor', 'Tag 11 von 14', 'Bis 4. Okt.'], ['Handy (Uploader)', '54 %', '']],
+        marks: ['Frühstück', 'Spaziergang'],
+      },
+    ],
+    status: { ok: 'Im Zielbereich', high: 'Hoch', low: 'Niedrig', stale: 'Seit 47 Min. keine Daten' },
+    stale: 'Seit 47 Min. keine neuen Daten. LibreLinkUp: Bitte den neuen Bedingungen in der App zustimmen.',
+    fix: 'Beheben →',
+    legend: ['Mahlzeit', 'Insulin', 'Bewegung'],
+    forecast: 'AAPS-Prognose',
     actions: ['+ Mahlzeit', '+ Insulin-Notiz', '+ Bewegung', '+ Notiz'],
-    actionsNote: 'Einträge sind nur Notizen. Wir senden sie nie an Pumpe oder Loop.',
-    loopH: 'Loop · AAPS',
-    loopAgo: 'vor 3 Min.',
-    loop: [['Aktives Insulin', '1,2 IE'], ['Aktive KH', '20 g'], ['Temporäre Basalrate', '0,4 IE/h · noch 30 Min.']],
+    actionsNote: 'Einträge sind nur Notizen. Wir senden sie nie an Pumpe oder Loop, und Kohlenhydrate erreichen AAPS nicht.',
+    loopH: 'Loop',
+    loop: ['Aktives Insulin', 'Aktive KH', 'Temporäre Basalrate'],
+    lastIns: 'Letzte Insulin-Notiz',
     gearH: 'Geräte',
-    gear: [['Dexcom-G7-Sensor', 'Tag 9 von 10', 'Endet morgen um 14:20'], ['Katheter', 'Tag 2 von 3', 'Wechsel am Samstag'], ['Pumpenbatterie', '40 %', ''], ['Handy (Uploader)', '18 %', 'Vor der Nacht laden']],
+    details: 'Details',
+    gmi: 'GMI',
+    cv: 'Variabilität (CV)',
     tirH: 'Zeit in Bereichen · letzte 14 Tage',
     tirP: 'ADA-Ziele für die meisten Erwachsenen mit Typ-1- und Typ-2-Diabetes',
-    bands: [['Sehr niedrig (<54)', '0,5 %', '<1 %'], ['Niedrig (54–69)', '2,5 %', '<4 %'], ['Im Zielbereich (70–180)', '78 %', '>70 %'], ['Hoch (181–250)', '15 %', '<25 %'], ['Sehr hoch (>250)', '4 %', '<5 %']],
+    bands: ['Sehr niedrig <54', 'Niedrig 54–69', 'Im Zielbereich 70–180', 'Hoch 181–250', 'Sehr hoch >250'],
+    targets: ['<1 %', '<4 %', '>70 %', '<25 %', '<5 %'],
     goal: 'Ziel',
+    ok: 'OK',
+    off: 'außerhalb des Ziels',
+    phone: {
+      dayTitle: 'Heute auf dem Handy',
+      dayDesc: 'Eltern schauen meist auf dem Handy nach dem Zucker. Oben der Personenwechsel, dann eine große Zahl mit der Änderung, der Verlauf und der wichtigste Loop- oder Sensorstatus.',
+      nightTitle: 'Nachtmodus',
+      nightDesc: 'Schwarzer Bildschirm und rote Schrift blenden um drei Uhr nachts nicht. Er schaltet sich zwischen 22:00 und 7:00 selbst ein, und die Zahl ist so groß, dass man sie ohne Brille sieht.',
+      note: 'Eine App, die aus dem Browser installiert wird. Derselbe Bildschirm Heute, Personenwechsel mit einem Tippen.',
+      phoneWord: 'Handy',
+      actions: ['+ Mahlzeit', '+ Notiz'],
+    },
   },
   journal: {
     title: 'Tagebuch',

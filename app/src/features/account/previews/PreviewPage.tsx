@@ -2,20 +2,23 @@ import { Eye } from 'lucide-react';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Navigate, useNavigate, useParams } from 'react-router-dom';
+import { useApi } from '@/api/context';
 import { PageHeading } from '@/components/PageHeading';
-import { Page } from '@/components/PageShell';
 import { useAuth } from '@/features/auth/AuthContext';
-import { AccountNav } from '@/features/dashboard/AccountNav';
-import { PREVIEW_SCREENS, isPreviewScreen } from './screens';
+import { AccountShell, groupOf } from '@/features/dashboard/AccountNav';
+import { useAsync } from '@/lib/async';
+import { tl } from '@/lib/i18nHelpers';
+import { OWN_HEADER, PREVIEW_SCREENS, isPreviewScreen } from './screens';
 import { previewText } from './text';
 
 /**
- * `/dashboard/:screen` – a planned screen of the account shown as a preview: the layout of the design with example
- * data and disabled controls, under a banner that says plainly the feature does not work yet.
+ * `/dashboard/:screen` – a planned screen of the account, drawn as in the "Moje konto v4" mock-up with example data
+ * and inactive data controls, under a short note that says plainly the feature does not work yet.
  */
 export function PreviewPage() {
   const { screen } = useParams();
-  const { i18n } = useTranslation();
+  const { t: tr, i18n } = useTranslation();
+  const api = useApi();
   const { session } = useAuth();
   const nav = useNavigate();
   const t = previewText(i18n.language);
@@ -23,23 +26,33 @@ export function PreviewPage() {
   useEffect(() => {
     if (session && !session.authenticated) nav('/login', { replace: true });
   }, [session, nav]);
+  // the menu shows the account's own first-steps progress and trial days
+  const me = useAsync((signal) => (session?.authenticated && session.role === 'customer' ? api.getMe({ signal }) : Promise.resolve(null)), [api, session?.authenticated, session?.role]);
   if (!isPreviewScreen(screen)) return <Navigate to="/dashboard" replace />;
   const Screen = PREVIEW_SCREENS[screen];
+  const notice = (
+    <p role="note" data-testid="preview-banner" className="m-0 flex items-start gap-2.5 self-start rounded-xl border border-info/30 bg-info-bg px-3.5 py-2.5 text-[0.85rem]">
+      <Eye aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-info" />
+      <span><b>{t.banner_h}.</b> {t.banner_p}</span>
+    </p>
+  );
+  const group = groupOf(screen);
   return (
-    <Page className="lg:[&>.wrap]:max-w-[1240px]">
-      <div className="grid gap-8 lg:grid-cols-[240px_minmax(0,1fr)]">
-        <aside className="min-w-0"><AccountNav current={screen} /></aside>
-        <div className="min-w-0">
-          <PageHeading title={t[screen].title} className="!mb-4" />
-          <div role="note" data-testid="preview-banner" className="mb-6 flex items-start gap-3 rounded-[14px] border border-info bg-info-bg p-4">
-            <Eye aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-info" />
-            <p className="m-0"><b>{t.banner_h}.</b> {t.banner_p}</p>
-          </div>
-          <div aria-label={t.banner_h} data-testid={`preview-${screen}`}>
+    <AccountShell current={screen} me={me.data}>
+      <div data-testid={`preview-${screen}`} className="flex flex-col gap-5">
+        {OWN_HEADER.has(screen) ? (
+          <Screen t={t} notice={notice} />
+        ) : (
+          <>
+            <div className="flex flex-col gap-1">
+              {group ? <span className="text-[0.8rem] text-muted">{tl(tr, `an_g_${group}`)}</span> : null}
+              <PageHeading title={t[screen].title} className="!m-0 text-[2rem] font-extrabold tracking-[-0.035em]" />
+            </div>
+            {notice}
             <Screen t={t} />
-          </div>
-        </div>
+          </>
+        )}
       </div>
-    </Page>
+    </AccountShell>
   );
 }

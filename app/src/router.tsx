@@ -18,6 +18,7 @@ const WaitlistPage = page(() => import('@/features/waitlist/WaitlistPage'), 'Wai
 const ProvisionPage = page(() => import('@/features/provision/ProvisionPage'), 'ProvisionPage');
 const PaymentReturn = page(() => import('@/features/payments/PaymentReturn'), 'PaymentReturn');
 const MockCheckout = page(() => import('@/features/payments/MockCheckout'), 'MockCheckout');
+const FirstSteps = page(() => import('@/features/account/FirstStepsPage'), 'FirstStepsPage');
 const AccountPreview = page(() => import('@/features/account/previews/PreviewPage'), 'PreviewPage');
 const Dashboard = page(() => import('@/features/dashboard/Dashboard'), 'Dashboard');
 const AdminPage = page(() => import('@/features/admin/AdminPage'), 'AdminPage');
@@ -38,7 +39,7 @@ function WizardScope() {
 }
 
 /**
- * Real paths (no hash routes; the one exception is the e-mail link /#/auth/verify, normalised by lib/hashRoute). The landing sections /how, /pricing and /faq render the landing page
+ * Real paths (no hash routes; the one exception is the e-mail link /#/auth/verify, normalised by lib/hashRoute). The landing sections /who, /features, /how, /pricing and /faq render the landing page
  * and scroll to their section. The SPA host must serve index.html for all paths (see README).
  */
 export const routes: RouteObject[] = [
@@ -49,6 +50,8 @@ export const routes: RouteObject[] = [
         element: <WizardScope />,
         children: [
           { index: true, element: <Landing /> },
+          { path: 'who', element: <Landing /> },
+          { path: 'features', element: <Landing /> },
           { path: 'how', element: <Landing /> },
           { path: 'pricing', element: <Landing /> },
           { path: 'faq', element: <Landing /> },
@@ -61,6 +64,7 @@ export const routes: RouteObject[] = [
       { path: 'payment/return', element: <PaymentReturn /> },
       { path: 'mock/checkout/:paymentId', element: <MockCheckout /> },
       { path: 'dashboard', element: <Dashboard /> },
+      { path: 'dashboard/steps', element: <FirstSteps /> },
       { path: 'dashboard/:screen', element: <AccountPreview /> },
       { path: 'admin', element: <AdminPage /> },
       { path: 'admin/login', element: <AdminLoginPage /> },
