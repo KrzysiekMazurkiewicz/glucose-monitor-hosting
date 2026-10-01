@@ -247,3 +247,9 @@ CREATE INDEX audit_log_admin_suspended_payment_idx ON audit_log ((meta->>'paymen
 -- Sprzątanie kluczy Idempotency-Key po TTL (scheduler: purgeExpiredIdempotencyKeys).
 CREATE INDEX idempotency_keys_created_at_idx ON idempotency_keys (created_at);
 
+
+-- ===== 006_multiple_instances_per_account.sql =====
+-- Wiele instancji Nightscout na konto: każda instancja = osobna subskrypcja. Limit na konto egzekwuje aplikacja (MAX_INSTANCES_PER_ACCOUNT).
+DROP INDEX IF EXISTS subscriptions_one_live_per_account;
+CREATE INDEX IF NOT EXISTS subscriptions_account_live_idx ON subscriptions (account_id, created_at) WHERE status <> 'deleted';
+

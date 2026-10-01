@@ -22,7 +22,7 @@ export async function adminListAccounts(ctx: Ctx, q: { limit: number; offset: nu
                JOIN audit_log al ON al.meta->>'paymentId' = pm.provider_payment_id AND al.action='payment.received_on_admin_suspended'
               WHERE pm.subscription_id = s.id AND al.entity_type='subscription' AND al.entity_id = s.id::text AND pm.refund_handled_at IS NULL) AS unrefunded_payments
        FROM accounts a LEFT JOIN subscriptions s ON s.account_id=a.id AND s.status <> 'deleted' LEFT JOIN instances i ON i.subscription_id=s.id AND i.status <> 'deleted'
-      WHERE a.role='customer' AND ($3::text IS NULL OR s.status=$3) ORDER BY a.created_at DESC LIMIT $1 OFFSET $2`,
+      WHERE a.role='customer' AND ($3::text IS NULL OR s.status=$3) ORDER BY a.created_at DESC, a.id, s.created_at NULLS FIRST, s.id LIMIT $1 OFFSET $2`,
     [q.limit, q.offset, q.status ?? null],
   );
   return r.rows.map((x) => ({

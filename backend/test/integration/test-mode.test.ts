@@ -119,7 +119,7 @@ describe('tryb testowy w API: tylko plan darmowy, limit instancji', () => {
 
 describe('dokumentacja trybu testowego: każda nowa zmienna jest w TEST-MODE-QNAP.md, .env.example i wzorze .env.testmode.example', () => {
   const read = (p: string) => readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');
-  const VARS = ['FREE_PLAN_ONLY_TEST_MODE', 'MAX_INSTANCES', 'INSTANCE_RUNTIME', 'RESERVED_SUBDOMAINS_EXTRA', 'INSTANCE_CPUS', 'TRAEFIK_MODE', 'TRAEFIK_DYNAMIC_DIR',
+  const VARS = ['FREE_PLAN_ONLY_TEST_MODE', 'MAX_INSTANCES', 'MAX_INSTANCES_PER_ACCOUNT', 'INSTANCE_RUNTIME', 'RESERVED_SUBDOMAINS_EXTRA', 'INSTANCE_CPUS', 'TRAEFIK_MODE', 'TRAEFIK_DYNAMIC_DIR',
     'TRAEFIK_ENTRYPOINT', 'TRAEFIK_TLS', 'TRAEFIK_ROUTER_MIDDLEWARES', 'RESEND_API_KEY', 'MAIL_FROM', 'INSTANCE_HOST_SUFFIX'];
   it('lista zmiennych', () => {
     const doc = read('deploy/staging/TEST-MODE-QNAP.md'), env = read('.env.example'), tm = read('deploy/staging/.env.testmode.example');

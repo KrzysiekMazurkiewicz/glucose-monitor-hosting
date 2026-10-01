@@ -103,6 +103,8 @@ const schema = z.object({
   // Co tworzy orchestrator: docker (prawdziwe kontenery przez docker-guard + prawdziwe Mongo) albo fake (w pamięci procesu; tylko do prób bez Dockera).
   INSTANCE_RUNTIME: z.enum(['docker', 'fake']).default('docker'),
   // Twardy limit liczby instancji węzła (suma slotów provisioning|running|stopped). Efektywny limit = min(budżet pamięci, MAX_INSTANCES). Puste = tylko budżet pamięci (w trybie testowym: 3).
+  // Ile instancji Nightscout (subskrypcji) może mieć jedno konto. Domyślnie 5 (w trybie testowym 3 – tyle co węzeł).
+  MAX_INSTANCES_PER_ACCOUNT: z.preprocess((v) => (v === '' || v === null ? undefined : v), z.coerce.number().int().min(1).max(100).optional()),
   MAX_INSTANCES: z.preprocess((v) => (v === '' || v === null ? undefined : v), z.coerce.number().int().min(0).max(10000).optional()),
   // Dodatkowe zarezerwowane subdomeny (lista po przecinku), np. nazwy hostów i kontenerów, których klient nie może zająć (Nightscouty Zosi).
   RESERVED_SUBDOMAINS_EXTRA: z.string().default(''),
@@ -206,6 +208,8 @@ export type AppConfig = {
   checkoutCancelUrlTemplate: string;
   capacity: { nodeMemoryMb: number; nodeReserveMb: number; instanceMemLimitMb: number; /** limit CPU na instancję (rdzenie); undefined/0 = brak */ instanceCpus?: number; /** twardy limit instancji (undefined = tylko budżet pamięci) */ maxInstances?: number };
   freePlanOnlyTestMode: boolean;
+  /** MAX_INSTANCES_PER_ACCOUNT: Nightscout instances (subscriptions) one account may hold */
+  maxInstancesPerAccount: number;
   instanceRuntime: 'docker' | 'fake';
   reservedSubdomainsExtra: string[];
   traefik: { mode: 'labels' | 'file'; dynamicDir: string; entryPoint: string; tls: boolean; middlewares: string[] };
@@ -240,6 +244,7 @@ export type AppConfig = {
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
   const e = schema.parse(env);
   const appBase = e.APP_URL.replace(/\/+$/, '');
+  const maxInstancesPerAccount = e.MAX_INSTANCES_PER_ACCOUNT ?? (e.FREE_PLAN_ONLY_TEST_MODE ? 3 : 5);
   const maxInstances = e.MAX_INSTANCES ?? (e.FREE_PLAN_ONLY_TEST_MODE ? 3 : undefined);
   return {
     env: e.NODE_ENV,
@@ -276,6 +281,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       ...(e.INSTANCE_CPUS ? { instanceCpus: e.INSTANCE_CPUS } : {}),
     },
     freePlanOnlyTestMode: e.FREE_PLAN_ONLY_TEST_MODE,
+    maxInstancesPerAccount,
     instanceRuntime: e.INSTANCE_RUNTIME,
     reservedSubdomainsExtra: e.RESERVED_SUBDOMAINS_EXTRA.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
     traefik: {

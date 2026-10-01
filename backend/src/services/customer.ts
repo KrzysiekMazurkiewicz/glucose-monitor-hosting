@@ -114,6 +114,20 @@ export async function joinWaitlist(ctx: Ctx, i: { email: string; planId?: string
   return { position: r.position as number }; // zawsze 200/202, bez ujawniania czy email już był (pozycja dotyczy tylko podanego emaila)
 }
 
+// ------------------------------------------------------------------------------------------------ wybór subskrypcji (wiele instancji na konto)
+/**
+ * Konto może mieć kilka instancji Nightscout – każda to osobna subskrypcja. `subscriptionId` (z `?subscriptionId=`) wybiera jedną z nich;
+ * bez niego: „główna” = najnowsza poza porzuconym checkoutem (pending_payment wygrywa tylko, gdy nie ma innej) – rozpoczęte i niedokończone
+ * zamówienie kolejnej instancji nie przejmuje panelu. Zawsze zawężone do account_id z sesji – cudze id => 404, nie IDOR.
+ */
+async function findLiveSub(db: Pick<Ctx['db'], 'query'>, accountId: string, subscriptionId?: string, forUpdate = false): Promise<SubRow | undefined> {
+  const lock = forUpdate ? ' FOR UPDATE' : '';
+  const r = subscriptionId
+    ? await db.query(`SELECT * FROM subscriptions WHERE id=$1 AND account_id=$2 AND status <> 'deleted'${lock}`, [subscriptionId, accountId])
+    : await db.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' ORDER BY (status = 'pending_payment'), created_at DESC, id DESC LIMIT 1${lock}`, [accountId]);
+  return r.rows[0] as SubRow | undefined;
+}
+
 // ------------------------------------------------------------------------------------------------ checkout
 export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput) {
   if (!ctx.config.freePlanOnlyTestMode) assertMethodAvailable(ctx, input.method); // tryb testowy: tylko plan darmowy, metoda płatności bez znaczenia
@@ -121,8 +135,8 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
   assertValidInstanceSettings(input.instanceSettings, input.instanceSettings?.units ?? input.settings.units ?? 'mg/dl');
   // instanceSettings.units (jeśli podane) nadpisuje settings.units – jedno źródło prawdy o jednostkach
   const settings: Record<string, unknown> = { ...input.settings, ...(input.instanceSettings?.units ? { units: input.instanceSettings.units } : {}), ...(input.instanceSettings ? { instanceSettings: input.instanceSettings } : {}) };
-  const existing = (await ctx.db.query(`SELECT status, suspended_by_admin FROM subscriptions WHERE account_id=$1 AND status <> 'deleted'`, [accountId])).rows[0];
-  if (existing && suspensionReasonOf(existing) === 'admin') throw suspendedByAdminProblem(); // przed walidacją planu: płatność niczego nie odblokuje
+  const existing = (await ctx.db.query(`SELECT status, suspended_by_admin FROM subscriptions WHERE account_id=$1 AND status <> 'deleted'`, [accountId])).rows;
+  if (existing.some((x) => suspensionReasonOf(x) === 'admin')) throw suspendedByAdminProblem(); // przed walidacją planu: płatność niczego nie odblokuje
   const plan = await getPlan(ctx.db, input.planId);
   if (!plan || !plan.active) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
   if (ctx.config.freePlanOnlyTestMode && plan.price_minor > 0) throw new ProblemError(404, 'plan_not_found', 'Unknown plan (paid plans are disabled in test mode)');
@@ -138,9 +152,16 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
   // 1) wiersze pending (subskrypcja + instancja) – pod FOR UPDATE na koncie (serializacja równoległych checkoutów tego samego konta)
   const { sub, instanceId } = await withTx(ctx.db, async (tx) => {
     await tx.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
-    const live = (await tx.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' FOR UPDATE`, [accountId])).rows[0] as SubRow | undefined;
-    if (live && suspensionReasonOf(live) === 'admin') throw suspendedByAdminProblem();
-    if (live && live.status !== 'pending_payment') throw new ProblemError(409, 'subscription_exists', 'Account already has a subscription');
+    const all = (await tx.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at FOR UPDATE`, [accountId])).rows as SubRow[];
+    if (all.some((x) => suspensionReasonOf(x) === 'admin')) throw suspendedByAdminProblem();
+    // niezapłacona instancja (zaległość / zawieszenie / retencja) – najpierw ją uregulować, dopiero potem kolejna
+    if (all.some((x) => ['past_due', 'suspended'].includes(x.status) || (x.status === 'scheduled_deletion' && x.deletion_reason === 'retention')))
+      throw new ProblemError(409, 'outstanding_payment', 'Settle the unpaid Nightscout instance first');
+    // porzucony checkout (pending_payment) jest ponownie użyty – nie liczy się do limitu i nie zajmuje drugiego slotu
+    const live = all.find((x) => x.status === 'pending_payment');
+    const held = all.filter((x) => x.status !== 'pending_payment' && x.status !== 'failed' && x.status !== 'scheduled_deletion').length;
+    if (!live && held >= ctx.config.maxInstancesPerAccount)
+      throw new ProblemError(409, 'instance_limit_reached', `This account already has ${held} Nightscout instance(s) – the limit is ${ctx.config.maxInstancesPerAccount}`, { limit: ctx.config.maxInstancesPerAccount });
     if (!live && cap.free <= 0) throw new ProblemError(409, 'capacity_full', 'No free slots – join the waitlist', { waitlist: '/v1/waitlist' });
     try {
       if (live) {
@@ -212,9 +233,9 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
 }
 
 /** Ręczne odnowienie (manual_renewal, np. BLIK) – tworzy jednorazową płatność; okres przedłuży webhook payment_intent.succeeded. */
-export async function renew(ctx: Ctx, accountId: string, method: PaymentMethod, idemKey?: string) {
+export async function renew(ctx: Ctx, accountId: string, method: PaymentMethod, idemKey?: string, subscriptionId?: string) {
   assertMethodAvailable(ctx, method);
-  const sub = (await ctx.db.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted'`, [accountId])).rows[0] as SubRow | undefined;
+  const sub = await findLiveSub(ctx.db, accountId, subscriptionId);
   if (!sub) throw new ProblemError(404, 'subscription_not_found', 'No subscription');
   if (suspensionReasonOf(sub) === 'admin') throw suspendedByAdminProblem();
   if (sub.billing_mode !== 'manual_renewal') throw new ProblemError(409, 'not_manual_renewal', 'This subscription renews automatically');
@@ -243,17 +264,30 @@ export async function getMe(ctx: Ctx, accountId: string) {
   const a = (await ctx.db.query('SELECT id, email, locale, timezone, role, created_at FROM accounts WHERE id=$1', [accountId])).rows[0];
   const sub = await getSubscriptionView(ctx, accountId);
   const inst = await getInstanceView(ctx, accountId);
+  const instances = await listInstances(ctx, accountId);
   // suspendedAt / dataDeletionAt: ISO albo null (null, gdy konto nie jest zawieszone). dataDeletionAt = delete_after (= subscription.dataRetainedUntil); po mailu ostrzegawczym ≥ now+DELETION_WARNING_DAYS.
   const suspended = sub?.status === 'suspended';
   return {
     id: a.id, email: a.email, role: a.role as 'customer' | 'admin', locale: a.locale, timezone: a.timezone, createdAt: a.created_at, status: sub?.status ?? null,
     suspendedAt: suspended ? ((sub!.suspendedAt as Date | null) ?? null) : null, dataDeletionAt: suspended ? ((sub!.dataRetainedUntil as Date | null) ?? null) : null,
     subscription: sub, instance: inst,
+    instances, // wszystkie instancje konta (od najstarszej); `subscription`/`instance` = najnowsza (zgodność wstecz)
   };
 }
 
-export async function getInstanceView(ctx: Ctx, accountId: string) {
-  const i = (await ctx.db.query(`SELECT * FROM instances WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at DESC LIMIT 1`, [accountId])).rows[0];
+/** Wszystkie żywe instancje konta, od najstarszej: para subskrypcja + instancja (to samo, co GET /v1/me/subscription?subscriptionId=…). */
+export async function listInstances(ctx: Ctx, accountId: string) {
+  const subs = (await ctx.db.query(`SELECT id FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at, id`, [accountId])).rows;
+  const out = [];
+  for (const { id } of subs) out.push({ subscription: await getSubscriptionView(ctx, accountId, id), instance: await getInstanceView(ctx, accountId, id) });
+  return out;
+}
+
+export async function getInstanceView(ctx: Ctx, accountId: string, subscriptionId?: string) {
+  const subId = subscriptionId ?? (await findLiveSub(ctx.db, accountId))?.id; // bez wyboru: instancja „głównej” subskrypcji (jak /v1/me/subscription)
+  const i = (subId
+    ? await ctx.db.query(`SELECT * FROM instances WHERE subscription_id=$1 AND account_id=$2 AND status <> 'deleted' ORDER BY created_at DESC LIMIT 1`, [subId, accountId])
+    : await ctx.db.query(`SELECT * FROM instances WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at DESC LIMIT 1`, [accountId])).rows[0];
   if (!i) return null;
   const s = (await ctx.db.query('SELECT status FROM subscriptions WHERE id=$1 AND account_id=$2', [i.subscription_id, accountId])).rows[0];
   const step = i.provision_step as string | null;
@@ -266,8 +300,8 @@ export async function getInstanceView(ctx: Ctx, accountId: string) {
   };
 }
 
-export async function getSubscriptionView(ctx: Ctx, accountId: string) {
-  const s = (await ctx.db.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at DESC LIMIT 1`, [accountId])).rows[0] as SubRow | undefined;
+export async function getSubscriptionView(ctx: Ctx, accountId: string, subscriptionId?: string) {
+  const s = await findLiveSub(ctx.db, accountId, subscriptionId);
   if (!s) return null;
   const p = (await getPlan(ctx.db, s.plan_id))!;
   const status = toClientStatus(s.status);
@@ -289,9 +323,9 @@ export async function getSubscriptionView(ctx: Ctx, accountId: string) {
   return view;
 }
 
-export async function cancelSubscription(ctx: Ctx, accountId: string, cancel: boolean) {
+export async function cancelSubscription(ctx: Ctx, accountId: string, cancel: boolean, subscriptionId?: string) {
   return withTx(ctx.db, async (tx) => {
-    const s = (await tx.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' FOR UPDATE`, [accountId])).rows[0] as SubRow | undefined;
+    const s = await findLiveSub(tx, accountId, subscriptionId, true);
     if (!s) throw new ProblemError(404, 'subscription_not_found', 'No subscription');
     if (s.status !== 'active' && s.status !== 'past_due') throw new ProblemError(409, 'cancel_not_allowed', 'Only an active subscription can be changed');
     if (s.cancel_at_period_end === cancel) return s;
@@ -310,9 +344,9 @@ export async function cancelSubscription(ctx: Ctx, accountId: string, cancel: bo
 export async function requestAccountDeletion(ctx: Ctx, accountId: string) {
   return withTx(ctx.db, async (tx, after) => {
     await tx.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
-    const s = (await tx.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' FOR UPDATE`, [accountId])).rows[0] as SubRow | undefined;
+    const subs = (await tx.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at FOR UPDATE`, [accountId])).rows as SubRow[];
     const now = ctx.clock.now();
-    if (!s) {
+    if (!subs.length) {
       await tx.query(
         `UPDATE accounts SET email=$2, password_hash=NULL, consents='{}'::jsonb, token_version=token_version+1, deleted_at=$3 WHERE id=$1`,
         [accountId, `deleted+${accountId}@invalid.local`, now],
@@ -320,17 +354,25 @@ export async function requestAccountDeletion(ctx: Ctx, accountId: string) {
       await audit(tx, now, { actorType: 'customer', actorId: accountId, action: 'account.deleted_no_subscription', entityType: 'account', entityId: accountId });
       return { deleted: true as const, deleteAfter: null };
     }
-    const r = await applyEvent(ctx, tx, after, s, 'GDPR_DELETE_REQUESTED', { actor: { type: 'customer', id: accountId }, reason: 'gdpr_request' });
-    // Niezmiennik: GDPR_DELETE_REQUESTED jest dozwolone z każdego stanu poza `deleted` (a tych tu nie ma) – patrz test qa-v3. Dlatego brak kodu 409 w API/openapi.
-    if (!r.applied && !r.noop) throw new Error(`invariant violated: GDPR_DELETE_REQUESTED rejected in state ${s.status}`);
-    const cur = r.applied ? r.sub : s;
+    // RODO dotyczy całego konta: każda instancja (subskrypcja) przechodzi do scheduled_deletion; konto anonimizuje purge ostatniej z nich
+    let deleteAfter: Date | null = null;
+    for (const s of subs) {
+      const r = await applyEvent(ctx, tx, after, s, 'GDPR_DELETE_REQUESTED', { actor: { type: 'customer', id: accountId }, reason: 'gdpr_request' });
+      // Niezmiennik: GDPR_DELETE_REQUESTED jest dozwolone z każdego stanu poza `deleted` (a tych tu nie ma) – patrz test qa-v3. Dlatego brak kodu 409 w API/openapi.
+      if (!r.applied && !r.noop) throw new Error(`invariant violated: GDPR_DELETE_REQUESTED rejected in state ${s.status}`);
+      const cur = r.applied ? r.sub : s;
+      if (cur.delete_after && (!deleteAfter || cur.delete_after.getTime() > deleteAfter.getTime())) deleteAfter = cur.delete_after;
+    }
     await tx.query('UPDATE accounts SET token_version=token_version+1 WHERE id=$1', [accountId]); // wyloguj wszystkie sesje
-    return { deleted: false as const, deleteAfter: cur.delete_after };
+    return { deleted: false as const, deleteAfter };
   });
 }
 
-export async function requestInstanceRestart(ctx: Ctx, accountId: string) {
-  const i = (await ctx.db.query(`SELECT i.id, i.status, s.status AS sstatus FROM instances i JOIN subscriptions s ON s.id=i.subscription_id WHERE i.account_id=$1 AND i.status <> 'deleted' ORDER BY i.created_at DESC LIMIT 1`, [accountId])).rows[0];
+export async function requestInstanceRestart(ctx: Ctx, accountId: string, requested?: string) {
+  const subscriptionId = requested ?? (await findLiveSub(ctx.db, accountId))?.id;
+  const i = (subscriptionId
+    ? await ctx.db.query(`SELECT i.id, i.status, s.status AS sstatus FROM instances i JOIN subscriptions s ON s.id=i.subscription_id WHERE i.account_id=$1 AND i.subscription_id=$2 AND i.status <> 'deleted' ORDER BY i.created_at DESC LIMIT 1`, [accountId, subscriptionId])
+    : await ctx.db.query(`SELECT i.id, i.status, s.status AS sstatus FROM instances i JOIN subscriptions s ON s.id=i.subscription_id WHERE i.account_id=$1 AND i.status <> 'deleted' ORDER BY i.created_at DESC LIMIT 1`, [accountId])).rows[0];
   if (!i) throw new ProblemError(404, 'instance_not_found', 'No instance');
   if (i.status !== 'running') throw new ProblemError(409, 'instance_not_running', 'Instance is not running');
   await audit(ctx.db, ctx.clock.now(), { actorType: 'customer', actorId: accountId, action: 'instance.restart_requested', entityType: 'instance', entityId: i.id });
@@ -338,10 +380,11 @@ export async function requestInstanceRestart(ctx: Ctx, accountId: string) {
   return { status: 202, body: { instanceId: i.id, accepted: true } };
 }
 
-export async function listBackups(ctx: Ctx, accountId: string) {
+export async function listBackups(ctx: Ctx, accountId: string, subscriptionId?: string) {
   const r = await ctx.db.query(
-    `SELECT b.id, b.created_at, b.size_bytes FROM backups b JOIN instances i ON i.id=b.instance_id WHERE b.account_id=$1 AND i.account_id=$1 ORDER BY b.created_at DESC LIMIT 100`,
-    [accountId],
+    `SELECT b.id, b.created_at, b.size_bytes FROM backups b JOIN instances i ON i.id=b.instance_id
+      WHERE b.account_id=$1 AND i.account_id=$1 AND ($2::uuid IS NULL OR i.subscription_id=$2) ORDER BY b.created_at DESC LIMIT 100`,
+    [accountId, subscriptionId ?? null],
   );
   return {
     retentionDays: ctx.config.backupRetentionDays,

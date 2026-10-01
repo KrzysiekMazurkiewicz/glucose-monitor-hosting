@@ -47,3 +47,6 @@ export const pageQuery = z.object({ ...pageBase, status: z.string().max(40).opti
 export const WEBHOOK_STATUSES = ['received', 'processed', 'ignored', 'skipped_stale', 'manual_review', 'failed', 'rejected'] as const;
 export const webhookListQuery = z.object({ ...pageBase, status: z.enum(WEBHOOK_STATUSES).optional() });
 export const resolveBody = z.object({ resolution: z.enum(['approve', 'reject']), reason: z.string().min(3).max(500) }).strict();
+
+/** ?subscriptionId= – wybór jednej z instancji konta (wiele instancji na konto); brak = najnowsza. Zawsze zawężane do konta z sesji. */
+export const subscriptionQuery = z.object({ subscriptionId: z.string().uuid().optional() }).passthrough();

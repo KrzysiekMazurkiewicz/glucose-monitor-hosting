@@ -14,7 +14,7 @@ export async function run() {
   const bme = await me('B /me suspended', B.token);
   check('suspensionReason', 'B /me: status suspended zgodny z subscription.status, reason payment', bme.body?.status === 'suspended' && bme.body?.subscription?.suspensionReason === 'payment');
   const bco = await checkoutC('B checkout na zawieszonym (payment)', B.token, 'standard-month-eur', 'card', sub('b9'));
-  check('checkout', 'checkout na koncie zawieszonym z braku płatności → 409 subscription_exists, BEZ suspensionReason', isProblem(bco, 409, 'subscription_exists') && bco.body?.suspensionReason === undefined, show(bco.body));
+  check('checkout', 'checkout kolejnej instancji na koncie zawieszonym z braku płatności → 409 outstanding_payment, BEZ suspensionReason', isProblem(bco, 409, 'outstanding_payment') && bco.body?.suspensionReason === undefined, show(bco.body));
   const brn = await call('B renew (payment-suspended, recurring)', 'POST', '/v1/me/renew', { token: B.token, key: idem('B-renew'), body: { method: 'card' } });
   check('renew', 'renew na recurring zawieszonym z braku płatności → 409 not_manual_renewal, BEZ suspensionReason', isProblem(brn, 409, 'not_manual_renewal') && brn.body?.suspensionReason === undefined, show(brn.body));
   check('admin', 'suspend na koncie już zawieszonym → 409 transition_not_allowed', isProblem(await adm('admin suspend B (już suspended)', 'POST', `/v1/admin/subscriptions/${bsub}/suspend`), 409, 'transition_not_allowed'));

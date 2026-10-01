@@ -42,7 +42,9 @@ export async function purgeSubscription(ctx: Ctx, subscriptionId: string): Promi
       );
     }
     await applyEvent(ctx, tx, after, sub, 'DELETION_DUE', { actor: { type: 'system' }, reason: sub.deletion_reason ?? 'retention' });
-    if (sub.deletion_reason === 'gdpr') {
+    // konto z kilkoma instancjami: anonimizuje dopiero purge OSTATNIEJ z nich (RODO obejmuje wszystkie; wygaśnięcie jednej nie rusza konta)
+    const othersLive = (await tx.query(`SELECT 1 FROM subscriptions WHERE account_id=$1 AND id<>$2 AND status <> 'deleted' LIMIT 1`, [sub.account_id, sub.id])).rowCount;
+    if (sub.deletion_reason === 'gdpr' && !othersLive) {
       // anonimizacja konta (dane księgowe – payments – zostają z mocy przepisów; bez PII poza id)
       await tx.query(
         `UPDATE accounts SET email=$2, password_hash=NULL, totp_secret_enc=NULL, totp_enabled=false, consents='{}'::jsonb,
@@ -50,8 +52,8 @@ export async function purgeSubscription(ctx: Ctx, subscriptionId: string): Promi
         [sub.account_id, `deleted+${sub.account_id}@invalid.local`, now],
       );
       await tx.query('DELETE FROM magic_links WHERE account_id=$1', [sub.account_id]);
-      await tx.query('DELETE FROM waitlist WHERE instance_id = ANY($1::uuid[])', [insts.map((i) => i.id)]);
     }
+    if (sub.deletion_reason === 'gdpr') await tx.query('DELETE FROM waitlist WHERE instance_id = ANY($1::uuid[])', [insts.map((i) => i.id)]);
     await audit(tx, now, { actorType: 'system', action: 'subscription.purged', entityType: 'subscription', entityId: sub.id, meta: { reason: sub.deletion_reason, instances: insts.length } });
     return 'deleted';
   });
