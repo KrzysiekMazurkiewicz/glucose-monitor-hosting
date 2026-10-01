@@ -69,6 +69,8 @@ const schema = z.object({
   // Atrybut Secure cookie `gh_session`/`gh_csrf`. Domyślnie true tylko przy NODE_ENV=production. `false` pozwala na staging po HTTP (np. sieć domowa) z NODE_ENV=production.
   // NIE wyłączaj na publicznym HTTPS: przeglądarka wysłałaby wtedy cookie sesji także po http://.
   COOKIE_SECURE: strictBool('COOKIE_SECURE'),
+  // Tylko staging w zaufanej sieci: pozwala na DEV_FAKES przy NODE_ENV=production (fake Stripe/Docker/Mongo/mail). Wymaga niepustego STRIPE_WEBHOOK_SECRET.
+  ALLOW_FAKES_IN_PRODUCTION: bool.default(false),
   HOST_ID: z.string().default('node-1'),
   JWT_SECRET: z.string().min(32),
   ENCRYPTION_KEY: z.string().min(1), // base64, 32 bajty
@@ -154,6 +156,7 @@ export type AppConfig = {
   sessionBearerEnabled: boolean;
   /** Atrybut Secure na cookie sesji/CSRF (domyślnie: env === 'production'; nadpisywane przez COOKIE_SECURE). */
   cookieSecure: boolean;
+  allowFakesInProduction: boolean;
   hostId: string;
   jwtSecret: string;
   encryptionKey: string;
@@ -208,6 +211,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     corsOrigin: e.CORS_ORIGIN,
     sessionBearerEnabled: e.SESSION_BEARER_ENABLED,
     cookieSecure: e.COOKIE_SECURE ?? e.NODE_ENV === 'production',
+    allowFakesInProduction: e.ALLOW_FAKES_IN_PRODUCTION,
     hostId: e.HOST_ID,
     jwtSecret: e.JWT_SECRET,
     encryptionKey: e.ENCRYPTION_KEY,
