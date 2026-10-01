@@ -1,4 +1,5 @@
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
+import { validateSubdomain } from '../domain/subdomain.js';
 
 /**
  * Docker Guard – minimalny proxy polityk przed socketem Dockera (zamiast „głupiego” docker-socket-proxy, który nie umie
@@ -9,7 +10,9 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
  *  - GET  /containers/json                  → wymuszony filtr label=saas=true
  *  - GET  /containers/{id}/json             → tylko kontenery z etykietą saas=true
  *  - POST /containers/create?name=ns-<sub>  → ciało musi spełniać politykę (etykieta saas=true, sieć ns-saas, limit pamięci,
- *                                             brak privileged / bind-mountów / urządzeń / host-network / portów / cap_add / pid|ipc host)
+ *                                             brak privileged / bind-mountów / urządzeń / host-network / portów / cap_add / pid|ipc host,
+ *                                             tylko sieć ns-saas w NetworkingConfig, bez Cmd/Entrypoint, obraz z allowlisty (repo[:tag|@digest]),
+ *                                             etykiety tylko saas* i Traefik dla routera ns-<sub> z regułą Host(`<sub>.<baseDomain>`))
  *  - POST /containers/{id}/(start|stop|restart), DELETE /containers/{id} → tylko kontenery z saas=true
  *  - WSZYSTKO inne (exec, attach, logs, images, volumes, networks, build, swarm, secrets, system, ...) → 403
  */
@@ -18,6 +21,8 @@ export interface GuardPolicy {
   allowedImagePrefixes: string[];
   maxMemoryBytes: number;
   namePattern: RegExp;
+  /** domena instancji (BASE_DOMAIN); gdy ustawiona, reguła Traefika musi być dokładnie Host(`<sub>.<baseDomain>`) */
+  baseDomain?: string;
 }
 export const defaultPolicy = (o: Partial<GuardPolicy> = {}): GuardPolicy => ({
   network: 'ns-saas',
@@ -32,11 +37,53 @@ export type LabelLookup = (idOrName: string) => Promise<Record<string, string> |
 
 const ID = '[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}';
 
+/** repo z allowlisty, opcjonalnie :tag albo @digest – sam prefiks nie wystarcza (`…monitor-evil`, `…monitor/../x`). */
+export function imageAllowed(image: string, prefixes: string[]): boolean {
+  return prefixes.some((repo) => image === repo || new RegExp(`^${repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[a-f0-9]{64})$`).test(image));
+}
+
+/**
+ * Etykiety: tylko `saas`, `saas.*` i Traefik ograniczony do routera/serwisu tego kontenera. Bez tego przejęty orchestrator mógłby
+ * utworzyć „zarządzany” kontener z regułą Host(`api.<domena>`) i przechwycić ruch API/panelu albo dopiąć middleware.
+ */
+export function validateLabels(labels: Record<string, unknown>, name: string, p: GuardPolicy): string | null {
+  const sub = name.slice(3);
+  const router = name;
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const hostRule = p.baseDomain ? new RegExp(`^Host\\(\`${esc(sub)}\\.${esc(p.baseDomain)}\`\\)$`) : new RegExp(`^Host\\(\`${esc(sub)}\\.[a-z0-9.-]+\`\\)$`);
+  const allowed: Record<string, (v: string) => boolean> = {
+    'traefik.enable': (v) => v === 'true',
+    'traefik.docker.network': (v) => v === p.network,
+    [`traefik.http.routers.${router}.rule`]: (v) => hostRule.test(v),
+    [`traefik.http.routers.${router}.entrypoints`]: (v) => /^[a-z0-9_-]+$/i.test(v),
+    [`traefik.http.routers.${router}.tls.certresolver`]: (v) => /^[a-z0-9_-]+$/i.test(v),
+    [`traefik.http.services.${router}.loadbalancer.server.port`]: (v) => /^\d{1,5}$/.test(v),
+  };
+  for (const [k, v] of Object.entries(labels)) {
+    if (typeof v !== 'string') return `label ${k} must be a string`;
+    if (k === 'saas' || k.startsWith('saas.')) continue;
+    const check = allowed[k];
+    if (!check) return `label ${k} not allowed`;
+    if (!check(v)) return `label ${k} has a forbidden value`;
+  }
+  return null;
+}
+
+const isRootUser = (u: unknown) => typeof u === 'string' && ['0', 'root'].includes(u.split(':')[0].trim());
+
 export function validateCreateBody(body: any, name: string | null, p: GuardPolicy): string | null {
   if (!name || !p.namePattern.test(name)) return 'container name must match ns-<subdomain>';
+  const sub = validateSubdomain(name.slice(3));
+  if (!sub.ok || sub.name !== name.slice(3)) return 'container name must use a valid, non-reserved subdomain'; // ns-api => Host(`api.…`) = host API
   if (!body || typeof body !== 'object') return 'body required';
   if (body.Labels?.saas !== 'true') return 'label saas=true required';
-  if (typeof body.Image !== 'string' || !p.allowedImagePrefixes.some((x) => body.Image.startsWith(x))) return 'image not allowed';
+  const badLabel = validateLabels(body.Labels, name, p);
+  if (badLabel) return badLabel;
+  if (typeof body.Image !== 'string' || !imageAllowed(body.Image, p.allowedImagePrefixes)) return 'image not allowed';
+  for (const k of ['Cmd', 'Entrypoint'])
+    if (body[k] != null && !(Array.isArray(body[k]) && body[k].length === 0)) return `${k} override forbidden`;
+  const endpoints = body.NetworkingConfig?.EndpointsConfig;
+  if (endpoints != null && (typeof endpoints !== 'object' || Object.keys(endpoints).some((n) => n !== p.network))) return `NetworkingConfig may only use ${p.network}`;
   const h = body.HostConfig ?? {};
   if (h.Privileged) return 'privileged forbidden';
   if (h.NetworkMode !== p.network) return `NetworkMode must be ${p.network}`;
@@ -49,7 +96,7 @@ export function validateCreateBody(body: any, name: string | null, p: GuardPolic
   if (h.SecurityOpt?.some((s: string) => !/^no-new-privileges(:true|=true)?$/.test(s))) return 'SecurityOpt forbidden';
   if (body.Volumes && Object.keys(body.Volumes).length) return 'Volumes forbidden';
   if (body.ExposedPorts && Object.keys(body.ExposedPorts).length) return 'ExposedPorts forbidden';
-  if (body.User === '0' || body.User === 'root') return 'root user forbidden';
+  if (isRootUser(body.User)) return 'root user forbidden';
   return null;
 }
 
