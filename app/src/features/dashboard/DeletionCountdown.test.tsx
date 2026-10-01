@@ -1,6 +1,6 @@
 import { act, render, screen, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { seedCustomer } from '@/api/mock/seed';
 import i18n from '@/i18n';
 import { formatDate } from '@/lib/format';
@@ -19,6 +19,8 @@ function show(props: Partial<Parameters<typeof DeletionCountdown>[0]> = {}) {
 }
 
 describe('daysUntil / formatDays', () => {
+  // formatDays takes the words from the messages (plural category from Intl.PluralRules)
+  beforeAll(() => setupI18n('en'));
   it('rounds UP, never negative', () => {
     expect(daysUntil(inDays(74), NOW)).toBe(74);
     expect(daysUntil(new Date(NOW + 86_400_000 * 2.2).toISOString(), NOW)).toBe(3);

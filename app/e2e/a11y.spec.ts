@@ -5,6 +5,8 @@ import { noHorizontalOverflow } from './helpers';
 test.describe('keyboard navigation', () => {
   test('skip link is the first tab stop and moves focus to main', async ({ page }) => {
     await page.goto('/');
+    // the app renders after its language chunk has loaded – wait for it like a user would, then Tab
+    await expect(page.getByRole('banner')).toBeVisible();
     await page.keyboard.press('Tab');
     const skip = page.getByRole('link', { name: 'Skip to content' });
     await expect(skip).toBeFocused();

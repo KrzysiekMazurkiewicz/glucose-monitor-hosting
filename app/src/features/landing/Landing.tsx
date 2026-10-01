@@ -1,4 +1,5 @@
 import { ArrowDownRight, ArrowRight, ArrowUpRight, Bell, Check, Clock, CreditCard, Database, Download, Heart, KeyRound, LineChart, Lock, Minus, Server, ShieldCheck, Smartphone, Users } from 'lucide-react';
+import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { Badge } from '@/components/ui/badge';
@@ -9,6 +10,7 @@ import { config, instanceHost } from '@/config';
 import { PricingSection } from '@/features/pricing/PricingSection';
 import { useWizard } from '@/features/wizard/WizardContext';
 import { tl } from '@/lib/i18nHelpers';
+import { loadWizard, prefetchWhenIdle } from '@/lib/prefetch';
 import { cn } from '@/lib/utils';
 import { GlucoseChart, chartLast, chartTimeInRange, chartTrend } from './GlucoseChart';
 import { SeatsMeter } from './SeatsMeter';
@@ -145,6 +147,7 @@ export function Landing() {
   const { update } = useWizard();
   const { full } = useCapacity();
   const ctaTo = full ? '/waitlist' : '/order/1';
+  useEffect(() => prefetchWhenIdle(loadWizard), []);
   const cta = full ? t('cta_waitlist') : t('cta_start');
   const steps = [
     { n: 1, icon: LineChart, k: 'how1' },

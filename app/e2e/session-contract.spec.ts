@@ -177,7 +177,8 @@ test.describe('demo scenarios button (mock mode only) does not cover content', (
     expect(box.width).toBeGreaterThanOrEqual(44);
     await expect(toggle).toHaveAccessibleName('Demo scenarios');
     // scrolled to the very bottom: the last footer line is not under the button
-    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    // instant: the page has scroll-behavior:smooth, measuring mid-animation would see the footer still off screen
+    await page.evaluate(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'instant' }));
     const last = (await page.locator('footer p').last().boundingBox())!;
     const t2 = (await toggle.boundingBox())!;
     expect(last.y + last.height <= t2.y || last.x >= t2.x + t2.width || last.x + last.width <= t2.x).toBe(true);

@@ -2,7 +2,7 @@ import { Hourglass } from 'lucide-react';
 import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Iso } from '@/api/types';
-import { localeOf } from '@/config';
+import i18n from '@/i18n';
 import { formatDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
@@ -14,9 +14,12 @@ export function daysUntil(deletionAt: Iso, now: number = Date.now()): number {
   return ms <= 0 ? 0 : Math.ceil(ms / DAY_MS);
 }
 
-/** "3 days" / "3 dni" / "3 Tage" – locale-correct plural without hand-written plural rules */
+/**
+ * "3 days" / "3 dni" / "3 Tage": plural category from Intl.PluralRules (i18next `_one/_few/_many/_other`), words from our
+ * messages. Not Intl.NumberFormat unit "day": newer CLDR data spells the Polish unit "doby", so the text depended on the browser.
+ */
 export function formatDays(n: number, lang: string): string {
-  return new Intl.NumberFormat(localeOf(lang), { style: 'unit', unit: 'day', unitDisplay: 'long' }).format(n);
+  return i18n.getFixedT(lang)('days_count', { count: n });
 }
 
 /** share of the retention window that has passed (0–1), for the decorative bar */

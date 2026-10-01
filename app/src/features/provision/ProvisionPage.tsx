@@ -13,6 +13,7 @@ import { ProblemAlert } from '@/components/ProblemAlert';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Progress } from '@/components/ui/progress';
 import { config } from '@/config';
 import { tl } from '@/lib/i18nHelpers';
@@ -165,8 +166,14 @@ export function ProvisionPage() {
           />
         ) : null}
         <Progress value={data ? pct : 0} aria-label={t('pv_h')} aria-valuetext={t('pv_steps_done', { done, total })} data-testid="prov-progress" />
-        <ol className="my-5 grid list-none gap-2.5 p-0" data-testid="prov-steps">
-          {(data?.steps ?? STEP_ORDER.map((code) => ({ code, status: 'waiting' as StepStatus }))).map((s) => {
+        {/* until the first status arrives: placeholders, not an all-"waiting" list (that would claim nothing has happened yet) */}
+        {!data ? (
+          <div className="my-5 grid gap-2.5" aria-busy="true" data-testid="prov-steps-loading">
+            {STEP_ORDER.map((code) => <Skeleton key={code} className="h-[58px] rounded-xl" />)}
+          </div>
+        ) : null}
+        {data ? <ol className="my-5 grid list-none gap-2.5 p-0" data-testid="prov-steps">
+          {data.steps.map((s) => {
             const name = tl(t, STEP_KEYS[s.code]);
             const statusText = s.status === 'done' ? t('pv_done') : s.status === 'running' ? t('pv_running') : s.status === 'failed' ? t('pv_failed_badge') : t('pv_waiting');
             return (
@@ -199,7 +206,7 @@ export function ProvisionPage() {
               </li>
             );
           })}
-        </ol>
+        </ol> : null}
 
         {data?.rollingBack ? (
           <Banner tone="warn" role="status" title={t('pv_rolling_back')} data-testid="prov-rolling-back">
