@@ -392,6 +392,13 @@ describe('HTTP adapter – RFC 7807 errors', () => {
     await expect(createHttpApi('', { fetchImpl }).checkout(CHECKOUT, 'k')).rejects.toMatchObject({ problem: { code: 'suspended_by_admin' } });
   });
 
+  it('500 internal_error: code kept, X-Request-Id header exposed as problem.requestId (no technical detail needed)', async () => {
+    const { fetchImpl } = fakeFetch(
+      () => new Response(JSON.stringify({ type: 'https://glucohost.example/problems/internal-error', title: 'Internal Server Error', status: 500, code: 'internal_error', instance: '/v1/status' }), { status: 500, headers: { 'content-type': 'application/problem+json', 'x-request-id': 'req-abc123' } }),
+    );
+    await expect(createHttpApi('', { fetchImpl }).getStatus()).rejects.toMatchObject({ problem: { code: 'internal_error', status: 500, requestId: 'req-abc123' } });
+  });
+
   it('maps a thrown fetch (offline) to network_error and an HTML 502 to server_error', async () => {
     await expect(createHttpApi('', { fetchImpl: () => Promise.reject(new TypeError('Failed to fetch')) }).getStatus()).rejects.toMatchObject({ problem: { code: 'network_error' } });
     const { fetchImpl } = fakeFetch(() => new Response('<html>Bad gateway</html>', { status: 502 }));

@@ -57,7 +57,8 @@ import { ADMIN_EMAIL } from './seed';
 
 /** admin suspension: data is kept 60 + 14 days (backend config, shown from GET /v1/me → dataDeletionAt) */
 const SUSPENSION_RETENTION_DAYS = RETENTION_DAYS;
-const STEPS: ProvisionStep[] = ['capacity', 'mongo', 'container', 'probe', 'finalize'];
+/** the backend saga (openapi AdminInstance.provisionStep): capacity → mongo → container → probe → done; on failure rolling_back → rolled_back */
+const STEPS: ProvisionStep[] = ['capacity', 'mongo', 'container', 'probe', 'done'];
 const MAGIC_TOKEN_RE = /^[A-Za-z0-9._~-]{8,512}$|^(expired|used|invalid)$/;
 const IDEM_KEY_RE = /^[A-Za-z0-9_\-:.]{8,128}$/;
 
@@ -283,10 +284,16 @@ export class MockApi implements GlucoApi {
         db.provisioning = null;
         changed = true;
       } else {
-        const at = Math.min(idx, cap, STEPS.length - 1);
-        const failed = pr.fail && idx >= 3;
-        ins.state = failed ? 'failed' : 'provisioning';
-        ins.provisioning = { step: STEPS[at] ?? null, failed, waitlisted: false };
+        if (pr.fail && idx >= 4) {
+          // probe failed: the saga cleans up (rolling_back, still `provisioning`), then reports rolled_back and the instance turns `failed`
+          const rolledBack = idx >= 5;
+          ins.state = rolledBack ? 'failed' : 'provisioning';
+          ins.provisioning = { step: rolledBack ? 'rolled_back' : 'rolling_back', failed: rolledBack, waitlisted: false };
+        } else {
+          const at = Math.min(idx, cap, STEPS.length - 1);
+          ins.state = 'provisioning';
+          ins.provisioning = { step: STEPS[at] ?? null, failed: false, waitlisted: false };
+        }
       }
     }
     if (changed) this.persist(db);

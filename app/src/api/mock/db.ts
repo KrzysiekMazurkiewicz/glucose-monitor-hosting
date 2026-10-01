@@ -16,7 +16,7 @@ export interface MockFlags {
   offline: boolean;
   /** provisioning stays on the "container" step */
   provisionHold: boolean;
-  /** provisioning fails on the "probe" step */
+  /** provisioning fails on the "probe" step: rolling_back, then rolled_back (instance `failed`) */
   provisionFail: boolean;
   /** BLIK recurring available (backend BLIK_RECURRING_ENABLED) – otherwise manual_renewal */
   blikRecurring: boolean;

@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router-dom';
 import { useApi } from '@/api/context';
-import { toProblem } from '@/api/problem';
+import { isServerFault, toProblem } from '@/api/problem';
 import type { PaymentMethodInfoDto, PaymentMethodType, ProblemDetails } from '@/api/types';
 import { Banner } from '@/components/Banner';
 import { FieldError } from '@/components/Field';
@@ -99,7 +99,7 @@ export function StepPayment() {
         nav('/waitlist');
         return;
       }
-      if (p.code !== 'network_error' && p.code !== 'server_error') key.settle();
+      if (p.code !== 'network_error' && !isServerFault(p)) key.settle();
       if (p.code === 'method_not_available') {
         // the method went away since the list was loaded (e.g. PayPal switched off): reload the list, drop the method, the first remaining one is selected
         const gone = problemMethod(p, method ?? draft.pay);

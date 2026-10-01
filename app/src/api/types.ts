@@ -91,7 +91,6 @@ export type ProblemCode =
   | 'payment_not_found'
   | 'payment_not_received_on_admin_suspended'
   | 'instance_not_found'
-  | 'deletion_not_allowed'
   | 'empty_body'
   | 'invalid_payload'
   | 'invalid_signature'
@@ -101,9 +100,13 @@ export type ProblemCode =
   | 'bad_request'
   | 'payload_too_large'
   | 'unsupported_media_type'
+  /* 500: details only in the server log under the requestId from the X-Request-Id response header (openapi Problem.code) */
+  | 'internal_error'
   /* client-side codes (never sent by the backend) */
   | 'network_error'
   | 'server_error'
+  /** a code from an older UI build that the backend never sent (kept so stored/legacy references still type-check) */
+  | 'deletion_not_allowed'
   | 'not_in_backend'
   | 'unknown';
 
@@ -122,6 +125,8 @@ export interface ProblemDetails {
   detail?: string;
   instance?: string;
   code?: ProblemCode;
+  /** client-side: value of the `X-Request-Id` response header (set by the HTTP adapter) – what a customer quotes to support; only meaningful for 5xx */
+  requestId?: string;
   errors?: FieldProblem[];
   retryAfterSeconds?: number;
   /** only on `suspended_by_admin` (409 on /v1/checkout and /v1/me/renew) */
@@ -359,8 +364,11 @@ export interface SubscriptionDto {
 }
 
 export type InstanceState = 'online' | 'stopped' | 'waitlisted' | 'failed' | 'provisioning';
-/** `rolled_back`: the provisioning failed and the backend removed what it had created (instances.provision_step) */
-export type ProvisionStep = 'capacity' | 'mongo' | 'container' | 'probe' | 'finalize' | 'rolled_back';
+/**
+ * Provisioning saga (backend instances.provision_step, openapi AdminInstance.provisionStep):
+ * capacity → mongo → container → probe → done (success). Failure: rolling_back (cleaning up) → rolled_back (cleaned up, instance `failed`). `null` = not started yet.
+ */
+export type ProvisionStep = 'capacity' | 'mongo' | 'container' | 'probe' | 'done' | 'rolling_back' | 'rolled_back';
 
 export interface InstanceDto {
   id: string;
@@ -371,7 +379,7 @@ export interface InstanceDto {
   lastHealthAt: Iso | null;
   memLimitMb: number;
   settings: Record<string, unknown>;
-  /** present while the subscription is pending/provisioning/failed; there is no provisioning endpoint */
+  /** present while the subscription is pending/provisioning/failed; there is no provisioning endpoint. openapi types `step` as a plain string – the UI tolerates values it does not know */
   provisioning: { step: ProvisionStep | null; failed: boolean; waitlisted: boolean } | null;
 }
 

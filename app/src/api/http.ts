@@ -114,7 +114,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     }
     if (res.status === 204) return { status: 204, body: undefined };
     const body = parseBody(await res.text());
-    if (!res.ok) throw new ApiError(problemFromResponse(res.status, body));
+    if (!res.ok) throw new ApiError(problemFromResponse(res.status, body, res.headers?.get?.('x-request-id') ?? null));
     return { status: res.status, body };
   }
 

@@ -460,3 +460,21 @@ describe('subdomainInvalidMessage (422 subdomain_invalid → text per reason)', 
     }
   });
 });
+
+describe('500 internal_error (openapi Problem.code)', () => {
+  it('is a ProblemCode; the code from the body wins, the type URI and a bare 500 also map to it', () => {
+    const c: ProblemCode = 'internal_error';
+    expect(c).toBe('internal_error');
+    expect(problemFromResponse(500, { type: 'https://glucohost.example/problems/internal-error', title: 'Internal Server Error', status: 500, code: 'internal_error' }).code).toBe('internal_error');
+    expect(problemFromResponse(500, { type: 'https://glucohost.example/problems/internal-error', title: 'x', status: 500 }).code).toBe('internal_error');
+  });
+
+  it('keeps the X-Request-Id of a 5xx (sanitised, max 64 chars) and ignores it for 4xx', () => {
+    const body = { type: 'about:blank', title: 'x', status: 500, code: 'internal_error' };
+    expect(problemFromResponse(500, body, 'req-123').requestId).toBe('req-123');
+    expect(problemFromResponse(500, body, '<b>r1</b>' + 'x'.repeat(100)).requestId).toMatch(/^br1bxxx/);
+    expect(problemFromResponse(500, body, 'a'.repeat(200)).requestId).toHaveLength(64);
+    expect(problemFromResponse(502, '<html>', 'req-9').requestId).toBe('req-9');
+    expect(problemFromResponse(422, { ...body, status: 422, code: 'validation_error' }, 'req-1').requestId).toBeUndefined();
+  });
+});

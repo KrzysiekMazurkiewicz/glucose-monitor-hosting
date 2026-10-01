@@ -3,7 +3,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { BillingPeriod, Currency, PaymentMethodType, PlanDto, PlanTier, ProblemDetails, SubscriptionDto } from '@/api/types';
 import { useApi } from '@/api/context';
-import { toProblem } from '@/api/problem';
+import { isServerFault, toProblem } from '@/api/problem';
 import { Field } from '@/components/Field';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Button } from '@/components/ui/button';
@@ -309,7 +309,7 @@ export function PayDialog({
       }
     } catch (e) {
       const p = toProblem(e);
-      if (p.code !== 'network_error' && p.code !== 'server_error') key.settle();
+      if (p.code !== 'network_error' && !isServerFault(p)) key.settle();
       if (p.code === 'currency_not_supported_for_method' || p.code === 'method_not_available') {
         // stale list (cached 60 s) or the method was switched off meanwhile: reload it, drop that method, the first remaining one is selected
         const gone = problemMethod(p, m);
