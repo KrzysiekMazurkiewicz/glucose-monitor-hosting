@@ -92,10 +92,6 @@ const deletionDue: Rule['guard'] = (c) => {
 const retentionElapsed: Rule['guard'] = (c) =>
   !c.retentionDueAt ? 'no_retention_due_at' : c.now.getTime() >= c.retentionDueAt.getTime() ? null : 'retention_not_elapsed';
 
-/** Konto zawieszone ręcznie przez admina nie trafia do scheduled_deletion przed `delete_after` (zwykła retencja dalej obowiązuje po tym terminie). */
-const adminHoldElapsed: Rule['guard'] = (c) =>
-  c.suspendedByAdmin && (!c.deleteAfter || c.now.getTime() < c.deleteAfter.getTime()) ? 'admin_suspension_hold' : null;
-
 const adminResumeFromDeletion: Rule['guard'] = (c) =>
   c.suspendedByAdmin && c.deletionReason === 'retention' ? null : 'not_admin_suspended_retention';
 
@@ -141,7 +137,7 @@ export const TRANSITIONS: Record<SubStatus, Partial<Record<SubEvent, Rule>>> = {
     ADMIN_RESUME: T('active', toActiveEffects),
     SUBSCRIPTION_ENDED: STAY('suspended'),
     PAYMENT_OVERDUE: STAY('suspended'),
-    RETENTION_WARNING_DUE: T('scheduled_deletion', ['send_deletion_warning'], (c) => retentionElapsed(c) ?? adminHoldElapsed(c)),
+    RETENTION_WARNING_DUE: T('scheduled_deletion', ['send_deletion_warning'], retentionElapsed), // admin też podlega retencji: ten sam zegar co brak płatności (RETENTION_DAYS od zawieszenia)
     GDPR_DELETE_REQUESTED: T('scheduled_deletion', ['set_gdpr_deadline', 'cancel_provider_subscription']),
     // BRAK suspended -> deleted: zawieszenie nigdy nie kasuje danych.
   },

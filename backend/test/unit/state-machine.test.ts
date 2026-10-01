@@ -177,11 +177,13 @@ describe('state machine – suspended_by_admin (ręczne zawieszenie odporne na p
     expect(r).toMatchObject({ ok: true, to: 'active' });
     if (r.ok) expect(r.effects).toContain('clear_dunning');
   });
-  it('RETENTION_WARNING_DUE is held back while the flag is set and delete_after is in the future; allowed once delete_after has passed', () => {
-    expect(transition('suspended', 'RETENTION_WARNING_DUE', { ...held, deleteAfter: future })).toMatchObject({ ok: false, reason: 'admin_suspension_hold' });
-    expect(transition('suspended', 'RETENTION_WARNING_DUE', { ...held, deleteAfter: null })).toMatchObject({ ok: false, reason: 'admin_suspension_hold' });
-    expect(transition('suspended', 'RETENTION_WARNING_DUE', { ...held, deleteAfter: past }).ok).toBe(true);
-    expect(transition('suspended', 'RETENTION_WARNING_DUE', { ...okCtx, deleteAfter: future }).ok).toBe(true); // bez flagi: bez zmian
+  it('RETENTION_WARNING_DUE for an admin-suspended account uses the same retention clock as non-payment (no extra hold)', () => {
+    const due = { ...held, retentionDueAt: past, deleteAfter: future };
+    expect(transition('suspended', 'RETENTION_WARNING_DUE', due)).toMatchObject({ ok: true, to: 'scheduled_deletion' });
+    expect(transition('suspended', 'RETENTION_WARNING_DUE', { ...held, retentionDueAt: future, deleteAfter: future })).toMatchObject({ ok: false, reason: 'retention_not_elapsed' });
+    expect(transition('suspended', 'RETENTION_WARNING_DUE', { ...okCtx, retentionDueAt: past, deleteAfter: future }).ok).toBe(true); // bez flagi: bez zmian
+    // wynik identyczny z kontem bez flagi
+    expect(transition('suspended', 'RETENTION_WARNING_DUE', due)).toEqual(transition('suspended', 'RETENTION_WARNING_DUE', { ...due, suspendedByAdmin: false }));
   });
   it('ADMIN_RESUME from scheduled_deletion only for a flagged, retention-driven deletion (never undoes a GDPR request)', () => {
     expect(transition('scheduled_deletion', 'ADMIN_RESUME', held).ok).toBe(true);

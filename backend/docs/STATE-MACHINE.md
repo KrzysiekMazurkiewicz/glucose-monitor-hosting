@@ -49,7 +49,9 @@ Nie ma krawędzi `suspended → deleted`. Jedyne wejścia do `deleted`: `schedul
    Płatność po żądaniu RODO **nie wskrzesza** konta (guard `deletion_requested_by_customer`; webhook trafia do `manual_review`). Po purge konto jest anonimizowane; dane księgowe (`payments`) zostają.
 5. **Usunięcie jest atomowe z zasobami**: `purgeSubscription` kasuje kontener/Mongo/backupy *przed* commitem zmiany stanu. Awaria w połowie → rollback transakcji, stan nadal `scheduled_deletion`, kolejny tick schedulera dokończy (operacje kasowania są idempotentne).
 
-## Ręczne zawieszenie przez admina (`suspended_by_admin`) – odporne na płatności
+## Ręczne zawieszenie przez admina (`suspended_by_admin`) – odporne na płatności, ale objęte retencją
+
+Flaga chroni konto przed **wznowieniem wpłatą**, nie przed upływem czasu: `ADMIN_SUSPEND` ustawia `suspended_at`, `warn_deletion_at` (= +`RETENTION_DAYS`) i `delete_after` dokładnie jak zawieszenie za brak płatności. Po terminie scheduler przenosi konto do `scheduled_deletion` (mail), a po kolejnych `DELETION_WARNING_DAYS` następuje purge. **`unsuspend` zeruje zegar** (`clear_dunning`: `suspended_at`, `warn_deletion_at`, `delete_after`, `deletion_warned_at`, flaga); ponowne zawieszenie startuje nowe 60 dni.
 
 Kolumna `subscriptions.suspended_by_admin boolean NOT NULL DEFAULT false` (migracja `002_suspended_by_admin.sql`).
 
@@ -59,14 +61,15 @@ Kolumna `subscriptions.suspended_by_admin boolean NOT NULL DEFAULT false` (migra
 | `PAYMENT_SUCCEEDED` w `suspended` / `scheduled_deletion` (retention) przy fladze | **noop bez efektów**: status bez zmian, kontener nie jest wznawiany (brak `reconcile_instance`), `clear_dunning` nie jest wykonywany (`suspended_at`, `delete_after` zostają). Wpłata zostaje zapisana w `payments`, a `current_period_end`/`next_billing_at` przedłużone (robi to wywołujący: `applyEvent` z `set`, bo `noop && set` nadal wykonuje UPDATE). Dotyczy też spóźnionej wpłaty (`skipped_stale`: gałąź „revive” pomija konta z flagą) |
 | `PAYMENT_SUCCEEDED` bez flagi (zawieszenie z `past_due`/końca subskrypcji) | bez zmian: `→ active`, `clear_dunning`, `reconcile_instance` (test regresji) |
 | `ADMIN_RESUME` = akcja admina **unsuspend** (`POST /v1/admin/subscriptions/:id/unsuspend`; starsze `…/resume` używa tego samego zdarzenia) | `→ active`, `clear_dunning` zeruje też `suspended_by_admin=false`, `reconcile_instance` wznawia kontener. Z `scheduled_deletion` dozwolone tylko przy fladze i `deletion_reason=retention` (guard `not_admin_suspended_retention`; nie cofa żądania RODO). `unsuspend` odmawia (409 `not_suspended_by_admin`) gdy flaga jest false. Audyt: `subscription.ADMIN_RESUME` z `reason=unsuspend`; wymaga sesji admina z 2FA jak cały panel |
-| `RETENTION_WARNING_DUE` przy fladze | guard `admin_suspension_hold`: **nie przed `delete_after`** (scheduler też filtruje `NOT suspended_by_admin OR delete_after <= now`). Po `delete_after` obowiązuje zwykła retencja (mail ostrzegawczy, `delete_after` podnoszone do ≥ `now + DELETION_WARNING_DAYS`, purge dopiero po nim) – logika retencji nieruszona |
+| `RETENTION_WARNING_DUE` (także przy fladze) | **ten sam zegar co brak płatności**: guard `retentionElapsed` (`now >= warn_deletion_at` = `suspended_at + RETENTION_DAYS`, domyślnie 60 dni) → `scheduled_deletion` + mail ostrzegawczy; `delete_after` podnoszone do ≥ `now + DELETION_WARNING_DAYS` (domyślnie 14 dni), purge dopiero po nim. Zawieszenie przez admina **nie jest bezterminowe** (wcześniej guard `admin_suspension_hold` wstrzymywał retencję do `delete_after`; usunięty). Płatność na koncie z flagą nie przesuwa zegara |
 | `GDPR_DELETE_REQUESTED` | bez zmian (z każdego stanu → `scheduled_deletion`); flaga nie blokuje RODO |
 
-Flaga nigdy nie otwiera ścieżki do `deleted`. `clear_dunning` (jedyne miejsce zdejmujące flagę) wykonuje się tylko przy `→ active`.
+Flaga nigdy nie otwiera ścieżki do `deleted`; **nie ma krawędzi `suspended → deleted`** – droga zawsze prowadzi przez `scheduled_deletion` (test `retention-methods.test.ts`). `clear_dunning` (jedyne miejsce zdejmujące flagę) wykonuje się tylko przy `→ active`.
 
 ### Widok klienta
 
 `status` bez zmian (`suspended`). Nowe opcjonalne pole `suspensionReason: 'payment' | 'admin' | null` w `GET /v1/me/subscription` (i `subscription` w `GET /v1/me`): tylko gdy `status=suspended` (także `scheduled_deletion`), w pozostałych stanach `null`.
+`GET /v1/me` zwraca ponadto na górnym poziomie `suspendedAt` (= `suspended_at`) i `dataDeletionAt` (= `delete_after` = `subscription.dataRetainedUntil`) – ISO albo `null`, `null` gdy konto nie jest zawieszone (`status≠suspended`, także po odwieszeniu i w `scheduled_deletion`: wtedy patrz `subscription.dataRetainedUntil`).
 Dla `suspensionReason='admin'`: `POST /v1/me/renew` i `POST /v1/checkout` zwracają **409** `application/problem+json` (`type=https://glucohost.example/problems/suspended-by-admin`, `code=suspended_by_admin`, `suspensionReason='admin'`), bo płatność nie odblokuje konta; `renewalRequired=false`. Eksport danych (`/v1/me/backups`), profil, kontakt z supportem i RODO (`DELETE /v1/me`) pozostają dostępne.
 
 ## Czasy
@@ -74,8 +77,8 @@ Dla `suspensionReason='admin'`: `POST /v1/me/renew` i `POST /v1/checkout` zwraca
 | Pole | Ustawiane | Wartość |
 |---|---|---|
 | `grace_until` | wejście w `past_due` | `graceBase + GRACE_DAYS` (webhook: czas przetworzenia; `manual_renewal`: **koniec okresu**, żeby opóźnienie tyknięcia schedulera nie dawało darmowych dni) |
-| `suspended_at` | wejście w `suspended` | `now` |
-| `warn_deletion_at` | wejście w `suspended` | `now + RETENTION_DAYS` (domyślnie 60) – wtedy mail ostrzegawczy i `scheduled_deletion` |
+| `suspended_at` | wejście w `suspended` (brak płatności **i** `ADMIN_SUSPEND`) | `now`; zerowane przy `→ active` (też `unsuspend`) |
+| `warn_deletion_at` | wejście w `suspended` | `now + RETENTION_DAYS` (domyślnie 60; konfigurowalne; ten sam zegar dla zawieszenia przez admina) – wtedy mail ostrzegawczy i `scheduled_deletion` |
 | `delete_after` | `suspended`: `warn_deletion_at + DELETION_WARNING_DAYS` (najwcześniejszy możliwy termin); `send_deletion_warning`: `max(obecny, now + DELETION_WARNING_DAYS)`; RODO: `now + GDPR_DELETE_DELAY_HOURS` | widoczne dla klienta jako `dataRetainedUntil` |
 | `current_period_end` | płatność | `recurring`: z faktury dostawcy; `manual_renewal`: `max(koniec okresu, moment wpłaty) + okres planu` |
 

@@ -32,6 +32,10 @@
 `reconcileInstance` robi **wyłącznie** `start`/`stop`: `active`/`past_due` ⇒ działa; `suspended`/`scheduled_deletion` ⇒ zatrzymany. Nigdy nie usuwa Mongo, wolumenów ani backupów.
 Restart na żądanie klienta: `POST /v1/me/instance/restart` (Idempotency-Key opcjonalny, tylko `running`).
 
+## Retencja (scheduler: `warnBeforeDeletion`)
+
+Konto w `suspended` z `warn_deletion_at <= now` dostaje `RETENTION_WARNING_DUE` → `scheduled_deletion` + mail `deletion_warning`. **Dotyczy też zawieszenia przez admina** (`suspended_by_admin`): ten sam zegar co brak płatności – `RETENTION_DAYS` (60) od zawieszenia, potem `DELETION_WARNING_DAYS` (14) do purge; oba parametry konfigurowalne env. `unsuspend` zeruje zegar. Nigdy `suspended → deleted` w jednym kroku: jeden tick wykonuje tylko jedno przejście.
+
 ## Purge (jedyne miejsce kasowania danych)
 
 `purgeSubscription`: patrz `docs/STATE-MACHINE.md`. Kolejność: kontener → baza/użytkownik Mongo → obiekty backupów → wiersz instancji (`deleted`, sekrety wyzerowane) → `DELETION_DUE` → (RODO) anonimizacja konta.

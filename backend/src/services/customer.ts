@@ -261,7 +261,13 @@ export async function getMe(ctx: Ctx, accountId: string) {
   const a = (await ctx.db.query('SELECT id, email, locale, timezone, role, created_at FROM accounts WHERE id=$1', [accountId])).rows[0];
   const sub = await getSubscriptionView(ctx, accountId);
   const inst = await getInstanceView(ctx, accountId);
-  return { id: a.id, email: a.email, role: a.role as 'customer' | 'admin', locale: a.locale, timezone: a.timezone, createdAt: a.created_at, status: sub?.status ?? null, subscription: sub, instance: inst };
+  // suspendedAt / dataDeletionAt: ISO albo null (null, gdy konto nie jest zawieszone). dataDeletionAt = delete_after (= subscription.dataRetainedUntil); po mailu ostrzegawczym ≥ now+DELETION_WARNING_DAYS.
+  const suspended = sub?.status === 'suspended';
+  return {
+    id: a.id, email: a.email, role: a.role as 'customer' | 'admin', locale: a.locale, timezone: a.timezone, createdAt: a.created_at, status: sub?.status ?? null,
+    suspendedAt: suspended ? ((sub!.suspendedAt as Date | null) ?? null) : null, dataDeletionAt: suspended ? ((sub!.dataRetainedUntil as Date | null) ?? null) : null,
+    subscription: sub, instance: inst,
+  };
 }
 
 export async function getInstanceView(ctx: Ctx, accountId: string) {
