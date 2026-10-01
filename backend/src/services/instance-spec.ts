@@ -59,7 +59,7 @@ export function buildContainerSpec(
         : {}),
     },
     healthcheck: {
-      test: ['CMD-SHELL', `node -e "require('http').get('http://127.0.0.1:1337/api/v1/status',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"`],
+      test: ['CMD-SHELL', `node -e "require('http').get('http://127.0.0.1:1337/api/v1/status',r=>process.exit(r.statusCode===200||r.statusCode===401?0:1)).on('error',()=>process.exit(1))"`],
       intervalSec: 30,
       timeoutSec: 5,
       retries: 3,

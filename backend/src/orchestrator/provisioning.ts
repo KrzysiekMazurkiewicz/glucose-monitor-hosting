@@ -19,7 +19,7 @@ export class SimulatedCrash extends Error {
 
 export type ProvisionOutcome = 'active' | 'waitlisted' | 'failed' | 'already_active' | 'skipped' | 'locked';
 
-const PROBE_ATTEMPTS = 10;
+const PROBE_ATTEMPTS = 20; // przerwy do 5 s, razem ok. 90 s: zimny start Nightscouta w 192 MB bywa wolny
 const STEP_ATTEMPTS = 2;
 
 interface InstRow {
