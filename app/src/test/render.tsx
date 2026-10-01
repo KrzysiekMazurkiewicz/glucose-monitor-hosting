@@ -33,13 +33,14 @@ export function makeApi(prepare?: (db: Db) => void): MockApi {
 const noControl: MockControl | undefined = undefined;
 
 /** `keepStorage` = a "reload": the sessionStorage (wizard draft) survives, memory (secrets) does not */
-export function renderApp(route: string, api: MockApi = makeApi(), keepStorage = false) {
+/** `mode: 'http'` renders what a real-backend build shows (no mock-only extras), still on the in-memory MockApi */
+export function renderApp(route: string, api: MockApi = makeApi(), keepStorage = false, mode: 'mock' | 'http' = 'mock') {
   if (!keepStorage) window.sessionStorage.clear();
   const router = createMemoryRouter(routes, { initialEntries: [route] });
   const utils = render(
     <I18nextProvider i18n={i18n}>
       <ThemeProvider>
-        <ApiProvider api={api} control={noControl} mode="mock">
+        <ApiProvider api={api} control={noControl} mode={mode}>
           <LiveProvider>
             <AuthProvider>
               <RouterProvider router={router} />

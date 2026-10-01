@@ -17,7 +17,7 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { Card, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuth } from '@/features/auth/AuthContext';
-import { tierOf } from '@/features/plans/usePlans';
+import { tierOf, usePlans } from '@/features/plans/usePlans';
 import { config } from '@/config';
 import { useAsync } from '@/lib/async';
 import { agoParts, formatBytes, formatDate, formatDateTime, formatMoney } from '@/lib/format';
@@ -87,6 +87,11 @@ export function Dashboard() {
   const acct = useAsync((signal) => (isAdmin ? Promise.resolve(null) : api.getMe({ signal })), [api, session?.email, isAdmin]);
   // "brak w backendzie" features (invoices, plan change, API_SECRET change) exist only in the mock adapter
   const extras = mode === 'mock';
+  // test mode (FREE_PLAN_ONLY_TEST_MODE): GET /v1/plans lists no paid plan – nothing to upgrade to, so no "choose plan and pay"
+  const plans = usePlans();
+  const paidPlansOffered = !plans.data || plans.data.some((p) => p.priceMinor > 0);
+  // a downloadable export does not exist in the backend yet (requestExport only reads backup metadata) – offer it in mock mode only
+  const exportAvailable = extras;
   const [pay, setPayState] = useState<null | 'pay' | 'resume' | 'upgrade'>(null);
   // the pay dialog is mounted only while open, so focus is returned to the opener explicitly
   const payOpener = useRef<HTMLElement | null>(null);
@@ -210,10 +215,12 @@ export function Dashboard() {
           <PageHeading title={t('dash_h')} className="!mb-1" />
           <p className="m-0 text-muted">{account.email}</p>
         </div>
-        <Link to="/emails" className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'no-underline')}>
-          <Mail aria-hidden="true" className="h-4 w-4" />
-          {t('emails_h')}
-        </Link>
+        {extras ? (
+          <Link to="/emails" className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'no-underline')}>
+            <Mail aria-hidden="true" className="h-4 w-4" />
+            {t('emails_h')}
+          </Link>
+        ) : null}
       </div>
 
       {actionError ? <ProblemAlert problem={actionError} /> : null}
@@ -223,10 +230,12 @@ export function Dashboard() {
         <Banner tone="bad" role="alert" title={t('susp_admin_h')} data-testid="suspended-banner" data-suspension-reason="admin">
           <p data-testid="suspended-keep">{retainedUntil ? t('susp_admin_p', { d: formatDate(retainedUntil, lang) }) : t('susp_admin_p_nodate')}</p>
           <div className="mt-2 flex flex-wrap gap-3">
-            <Button size="sm" onClick={startExport} disabled={exporter.busy} data-testid="export-data">
-              <Download aria-hidden="true" className="h-4 w-4" />
-              {t('export_data')}
-            </Button>
+            {exportAvailable ? (
+              <Button size="sm" onClick={startExport} disabled={exporter.busy} data-testid="export-data">
+                <Download aria-hidden="true" className="h-4 w-4" />
+                {t('export_data')}
+              </Button>
+            ) : null}
             <a href={`mailto:${config.supportEmail}`} className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'no-underline')} data-testid="contact-support">
               <LifeBuoy aria-hidden="true" className="h-4 w-4" />
               {t('susp_contact')}
@@ -240,15 +249,22 @@ export function Dashboard() {
           <p>{t('susp_p2')}</p>
           <div className="mt-2 flex flex-wrap gap-3">
             <Button size="sm" onClick={() => setPay('resume')} data-testid="pay-resume">{t('pay_and_resume')}</Button>
-            <Button size="sm" variant="secondary" onClick={startExport} disabled={exporter.busy} data-testid="export-data">
-              <Download aria-hidden="true" className="h-4 w-4" />
-              {t('export_data')}
-            </Button>
+            {exportAvailable ? (
+              <Button size="sm" variant="secondary" onClick={startExport} disabled={exporter.busy} data-testid="export-data">
+                <Download aria-hidden="true" className="h-4 w-4" />
+                {t('export_data')}
+              </Button>
+            ) : (
+              <a href={`mailto:${config.supportEmail}`} className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'no-underline')} data-testid="contact-support">
+                <LifeBuoy aria-hidden="true" className="h-4 w-4" />
+                {t('susp_contact')}
+              </a>
+            )}
           </div>
         </Banner>
       ) : null}
       {suspended && deletionAt ? <DeletionCountdown suspendedAt={data.suspendedAt ?? sub.suspendedAt} deletionAt={deletionAt} scheduled={sub.deletionScheduled} byAdmin={byAdmin} /> : null}
-      {suspended ? <ExportStatus exp={exporter.exp} busy={exporter.busy} error={exporter.error} /> : null}
+      {suspended && exportAvailable ? <ExportStatus exp={exporter.exp} busy={exporter.busy} error={exporter.error} /> : null}
 
       {deleted ? (
         <Banner tone="info" role="status" title={t('acct_deleted_h')} data-testid="deleted-banner">
@@ -288,8 +304,14 @@ export function Dashboard() {
 
       {trial && !suspended && !deleted ? (
         <Banner tone="info" role="note" title={t('trial_h', { d: sub.currentPeriodEnd ? formatDate(sub.currentPeriodEnd, lang) : '—' })}>
-          <p>{t('trial_p')}</p>
-          <Button size="sm" className="mt-2" onClick={() => setPay('upgrade')} data-testid="trial-upgrade">{t('trial_cta')}</Button>
+          {paidPlansOffered ? (
+            <>
+              <p>{t('trial_p')}</p>
+              <Button size="sm" className="mt-2" onClick={() => setPay('upgrade')} data-testid="trial-upgrade">{t('trial_cta')}</Button>
+            </>
+          ) : (
+            <p data-testid="trial-test-mode">{t('trial_p_test')}</p>
+          )}
         </Banner>
       ) : null}
 
@@ -353,7 +375,7 @@ export function Dashboard() {
             ]}
           />
           <div className="flex flex-wrap gap-3">
-            {trial && !suspended && !deleted ? (
+            {trial && !suspended && !deleted && paidPlansOffered ? (
               <Button onClick={() => setPay('upgrade')}>{t('trial_cta')}</Button>
             ) : extras && !trial ? (
               <Button variant="secondary" onClick={() => setPlanOpen(true)} disabled={suspended} data-testid="change-plan">{t('change_plan')}</Button>
@@ -405,14 +427,18 @@ export function Dashboard() {
               )}
             </>
           ) : null}
-          <div className="mt-3.5 flex flex-wrap gap-3">
-            <Button onClick={startExport} disabled={exporter.busy} data-testid="export-now">
-              <Download aria-hidden="true" className="h-4 w-4" />
-              {t('bk_export_now')}
-            </Button>
-          </div>
-          {suspended ? null : <ExportStatus exp={exporter.exp} busy={exporter.busy} error={exporter.error} />}
-          <p className="mb-0 mt-2.5 text-[0.9rem] text-muted">{t('bk_note')}{suspended ? ` ${t('bk_susp')}` : ''}</p>
+          {exportAvailable ? (
+            <>
+              <div className="mt-3.5 flex flex-wrap gap-3">
+                <Button onClick={startExport} disabled={exporter.busy} data-testid="export-now">
+                  <Download aria-hidden="true" className="h-4 w-4" />
+                  {t('bk_export_now')}
+                </Button>
+              </div>
+              {suspended ? null : <ExportStatus exp={exporter.exp} busy={exporter.busy} error={exporter.error} />}
+            </>
+          ) : null}
+          <p className="mb-0 mt-2.5 text-[0.9rem] text-muted">{exportAvailable ? t('bk_note') : t('bk_note_noexport')}{suspended ? ` ${t('bk_susp')}` : ''}</p>
         </Card>
 
         {/* ---------------- payment history ("brak w backendzie": mock only) ---------------- */}
@@ -481,8 +507,10 @@ export function Dashboard() {
               </div>
             ) : null}
             <div className="flex flex-wrap items-center justify-between gap-3.5 py-3">
-              <div className="min-w-[200px] flex-1"><b>{t('act_export')}</b><div className="text-[0.9rem] text-muted">{t('act_export_d')}</div></div>
-              <Button variant="secondary" size="sm" onClick={startExport} disabled={exporter.busy}><Download aria-hidden="true" className="h-4 w-4" />{t('act_export_b')}</Button>
+              <div className="min-w-[200px] flex-1"><b>{t('act_export')}</b><div className="text-[0.9rem] text-muted">{exportAvailable ? t('act_export_d') : t('act_export_soon')}</div></div>
+              {exportAvailable ? (
+                <Button variant="secondary" size="sm" onClick={startExport} disabled={exporter.busy}><Download aria-hidden="true" className="h-4 w-4" />{t('act_export_b')}</Button>
+              ) : null}
             </div>
           </div>
         </Card>
