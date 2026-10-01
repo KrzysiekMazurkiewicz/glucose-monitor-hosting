@@ -128,11 +128,13 @@ export async function applyEvent(ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubR
 
   if (mail && !res.noop) {
     const acc = (await tx.query('SELECT email, locale FROM accounts WHERE id=$1', [sub.account_id])).rows[0];
+    // free plan: nothing was charged and nothing can be renewed – the templates must not say "payment failed" / "renew"
+    const freePlan = (await getPlan(tx, sub.plan_id))?.price_minor === 0;
     if (acc)
       await enqueueEmail(tx, now, {
         to: acc.email,
         template: mail.template,
-        payload: { ...mail.payload, locale: acc.locale },
+        payload: { ...mail.payload, locale: acc.locale, ...(freePlan ? { freePlan: true } : {}) },
         dedupeKey: mail.key,
       });
   }

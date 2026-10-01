@@ -42,6 +42,8 @@ services:
       DOCKER_SOCKET: /var/run/docker.sock
       DOCKER_NETWORK: glucohost-ns
       NS_IMAGE_ALLOWLIST: ${NS_IMAGE_REPO:-nightscout/cgm-remote-monitor}
+      BASE_DOMAIN: ${BASE_DOMAIN}                              # w trybie labels reguła Traefika musi wskazywać dokładnie <sub>.BASE_DOMAIN
+      RESERVED_SUBDOMAINS_EXTRA: ${RESERVED_SUBDOMAINS_EXTRA:-}  # te same nazwy co w API/orchestratorze: guard też ich nie utworzy
     volumes: ["/var/run/docker.sock:/var/run/docker.sock"]   # ścieżka na QNAP-ie: sprawdź (Container Station)
     read_only: true
     cap_drop: [ALL]

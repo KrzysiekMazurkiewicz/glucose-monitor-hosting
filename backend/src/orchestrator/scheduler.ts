@@ -124,7 +124,8 @@ export async function sendRenewalReminders(ctx: Ctx): Promise<number> {
   const maxDays = Math.max(...ctx.config.reminderDays);
   const rows = (
     await ctx.db.query(
-      `SELECT s.id, s.current_period_end, a.email, a.locale FROM subscriptions s JOIN accounts a ON a.id=s.account_id
+      `SELECT s.id, s.current_period_end, a.email, a.locale, p.price_minor FROM subscriptions s JOIN accounts a ON a.id=s.account_id
+        JOIN plans p ON p.id=s.plan_id
         WHERE s.status='active' AND s.billing_mode='manual_renewal' AND NOT s.cancel_at_period_end
           AND s.current_period_end > $1 AND s.current_period_end <= $2`,
       [now, new Date(now.getTime() + maxDays * DAY_MS)],
@@ -138,7 +139,7 @@ export async function sendRenewalReminders(ctx: Ctx): Promise<number> {
     const d = Math.min(...passed);
     const inserted = await enqueueEmail(ctx.db, now, {
       to: r.email, template: 'renewal_reminder',
-      payload: { daysBefore: d, periodEnd: r.current_period_end, locale: r.locale },
+      payload: { daysBefore: d, periodEnd: r.current_period_end, locale: r.locale, ...(r.price_minor === 0 ? { freePlan: true } : {}) },
       dedupeKey: `renewal:${r.id}:${r.current_period_end.toISOString()}:${d}`,
     });
     if (inserted) n++;

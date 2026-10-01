@@ -68,6 +68,10 @@ describe('docker-guard policy (pure)', () => {
   it.each(['anna', 'ns-', 'ns-A', 'postgres', 'ns-a', 'ns-../x', 'ns-anna_cgm', 'ns-api', 'ns-admin', 'ns-a--b', null])('create rejected for name %s', (name) => {
     expect(validateCreateBody(goodBody(), name as any, P)).not.toBeNull();
   });
+  it('RESERVED_SUBDOMAINS_EXTRA (names of other containers on the host) are refused like the built-in reserved names', () => {
+    expect(validateCreateBody(goodBody(), 'ns-anna-cgm', defaultPolicy({ reservedExtra: ['anna-cgm'] }))).toMatch(/non-reserved/);
+    expect(validateCreateBody(goodBody(), 'ns-anna-cgm', defaultPolicy({ reservedExtra: ['zosia'] }))).toBeNull();
+  });
   it('accepts pinned image tags/digests and enforces BASE_DOMAIN in the Traefik rule when configured', () => {
     for (const img of ['nightscout/cgm-remote-monitor', 'nightscout/cgm-remote-monitor:15.0.3', `nightscout/cgm-remote-monitor@sha256:${'a'.repeat(64)}`])
       expect(validateCreateBody({ ...goodBody(), Image: img }, 'ns-anna-cgm', P), img).toBeNull();

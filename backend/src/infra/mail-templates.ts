@@ -46,11 +46,19 @@ const TEMPLATES: Record<string, Builder> = {
     subject: t(l, 'Płatność otrzymana', 'Payment received'),
     lines: [t(l, `Dziękujemy za płatność.${fmtDate(p.periodEnd, l) ? ` Usługa jest opłacona do ${fmtDate(p.periodEnd, l)}.` : ''}`, `Thank you for your payment.${fmtDate(p.periodEnd, l) ? ` Your service is paid until ${fmtDate(p.periodEnd, l)}.` : ''}`)],
   }),
-  payment_failed: (p, l) => ({
+  payment_failed: (p, l) => p.freePlan ? ({
+    // free plan reaching the end of its period goes past_due like an unpaid renewal – but nothing was charged
+    subject: t(l, 'Bezpłatny okres testowy się zakończył', 'Your free trial has ended'),
+    lines: [t(l, `Bezpłatny okres testowy Twojego Nightscouta się zakończył.${fmtDate(p.graceUntil, l) ? ` Instancja działa jeszcze do ${fmtDate(p.graceUntil, l)}, potem zostanie zawieszona.` : ' Instancja wkrótce zostanie zawieszona.'} Dane zachowamy jeszcze przez pewien czas – o terminie usunięcia napiszemy osobno.`, `The free trial of your Nightscout has ended.${fmtDate(p.graceUntil, l) ? ` The instance keeps running until ${fmtDate(p.graceUntil, l)}, then it will be suspended.` : ' The instance will be suspended soon.'} We keep your data for a while longer and will email you before it is deleted.`)],
+  }) : ({
     subject: t(l, 'Płatność nie powiodła się', 'Payment failed'),
     lines: [t(l, `Nie udało się pobrać płatności.${fmtDate(p.graceUntil, l) ? ` Masz czas na jej uregulowanie do ${fmtDate(p.graceUntil, l)}, potem usługa zostanie zawieszona.` : ''}`, `We could not collect your payment.${fmtDate(p.graceUntil, l) ? ` You have until ${fmtDate(p.graceUntil, l)} to settle it, after which the service will be suspended.` : ''}`)],
   }),
-  renewal_reminder: (p, l) => ({
+  renewal_reminder: (p, l) => p.freePlan ? ({
+    // a free plan cannot be renewed (409 free_plan): inform, do not ask to renew
+    subject: t(l, 'Bezpłatny okres testowy wkrótce się kończy', 'Your free trial ends soon'),
+    lines: [t(l, `Bezpłatny okres testowy Twojego Nightscouta kończy się ${fmtDate(p.periodEnd, l) ? `dnia ${fmtDate(p.periodEnd, l)}` : `za ${str(p.daysBefore)} dni`}. Potem instancja zostanie zawieszona, a dane zachowamy jeszcze przez pewien czas.`, `The free trial of your Nightscout ends ${fmtDate(p.periodEnd, l) ? `on ${fmtDate(p.periodEnd, l)}` : `in ${str(p.daysBefore)} days`}. After that the instance will be suspended; we keep your data for a while longer.`)],
+  }) : ({
     subject: t(l, 'Przypomnienie o odnowieniu usługi', 'Renewal reminder'),
     lines: [t(l, `Twoja usługa wygasa ${fmtDate(p.periodEnd, l) ? `dnia ${fmtDate(p.periodEnd, l)}` : `za ${str(p.daysBefore)} dni`}. Odnów ją, aby uniknąć zawieszenia.`, `Your service expires ${fmtDate(p.periodEnd, l) ? `on ${fmtDate(p.periodEnd, l)}` : `in ${str(p.daysBefore)} days`}. Renew it to avoid suspension.`)],
   }),
@@ -64,7 +72,9 @@ const TEMPLATES: Record<string, Builder> = {
   }),
   deletion_warning: (p, l) => ({
     subject: t(l, 'Ostrzeżenie: dane zostaną usunięte', 'Warning: your data will be deleted'),
-    lines: [t(l, `Twoje dane zostaną trwale usunięte ${fmtDate(p.deleteAfter, l) ? `po ${fmtDate(p.deleteAfter, l)}` : 'wkrótce'}, jeśli nie odnowisz usługi.`, `Your data will be permanently deleted ${fmtDate(p.deleteAfter, l) ? `after ${fmtDate(p.deleteAfter, l)}` : 'soon'} unless you renew.`)],
+    lines: [p.freePlan
+      ? t(l, `Twoje dane z bezpłatnego okresu testowego zostaną trwale usunięte ${fmtDate(p.deleteAfter, l) ? `po ${fmtDate(p.deleteAfter, l)}` : 'wkrótce'}. Później nie będzie można ich odzyskać.`, `Your data from the free trial will be permanently deleted ${fmtDate(p.deleteAfter, l) ? `after ${fmtDate(p.deleteAfter, l)}` : 'soon'}. After that it cannot be recovered.`)
+      : t(l, `Twoje dane zostaną trwale usunięte ${fmtDate(p.deleteAfter, l) ? `po ${fmtDate(p.deleteAfter, l)}` : 'wkrótce'}, jeśli nie odnowisz usługi.`, `Your data will be permanently deleted ${fmtDate(p.deleteAfter, l) ? `after ${fmtDate(p.deleteAfter, l)}` : 'soon'} unless you renew.`)],
   }),
   gdpr_deletion_scheduled: (p, l) => ({
     subject: t(l, 'Usunięcie konta zaplanowane', 'Account deletion scheduled'),

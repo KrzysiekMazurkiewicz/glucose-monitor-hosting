@@ -61,6 +61,17 @@ describe('ResendMailer (fetch podstawiony, bez sieci)', () => {
       expect(r.text.length).toBeGreaterThan(20);
     }
   });
+  it('plan darmowy (freePlan): bez wezwania do odnowienia i bez „płatność nie powiodła się” – planu 0 nie da się odnowić', () => {
+    const base = { periodEnd: '2026-12-01T00:00:00Z', deleteAfter: '2026-12-01T00:00:00Z', graceUntil: '2026-12-08T00:00:00Z', daysBefore: 3, freePlan: true };
+    for (const template of ['renewal_reminder', 'payment_failed', 'deletion_warning']) for (const locale of ['pl', 'en']) {
+      const r = renderMail({ template, payload: { ...base, locale } });
+      expect(r.text, `${template}/${locale}`).not.toMatch(/odnów|odnowisz|renew|płatno|payment/i);
+      expect(r.subject.length).toBeGreaterThan(5);
+    }
+    expect(renderMail({ template: 'payment_failed', payload: { ...base, locale: 'pl' } }).subject).toBe('Bezpłatny okres testowy się zakończył');
+    // plan płatny bez zmian
+    expect(renderMail({ template: 'renewal_reminder', payload: { ...base, freePlan: undefined, locale: 'pl' } }).text).toMatch(/Odnów/);
+  });
   it('HTML jest escapowany, a link spoza http(s) (javascript:) jest odrzucany', () => {
     const r = renderMail({ template: 'magic_link', payload: { link: 'javascript:alert(1)', locale: 'en', expiresInMinutes: '<img src=x onerror=1>' } });
     expect(r.html).not.toContain('javascript:');
