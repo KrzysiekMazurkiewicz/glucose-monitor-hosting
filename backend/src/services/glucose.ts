@@ -192,22 +192,25 @@ export function buildStats(readings: Reading[], from: number, to: number, timeZo
 
 const enc = encodeURIComponent;
 const STATS_EVERY_MS = 30 * 60_000;
+/** ile dni archiwum odczytów trzyma (raporty 14 / 30 / 90 dni) */
+export const ARCHIVE_DAYS = 90;
 const TICK_BUDGET_MS = 40_000;
 const CONCURRENCY = 4;
 
-interface PollRow { id: string; subdomain: string; api_secret_enc: string; settings: Record<string, any>; created_at: Date; data: GlucoseSnapshot | null; stats_at: Date | null }
+interface PollRow { id: string; subdomain: string; api_secret_enc: string; settings: Record<string, any>; created_at: Date; data: GlucoseSnapshot | null; stats_at: Date | null; backfilled_at: Date | null }
 
 /** Zadanie orchestratora: odśwież skróty instancji tego hosta (najdawniej odświeżane najpierw, w budżecie czasu ticku). */
 export async function pollGlucose(ctx: Ctx, opts: { budgetMs?: number } = {}): Promise<{ polled: number; failed: number }> {
   const reader = ctx.nightscout;
   if (!reader) return { polled: 0, failed: 0 };
   const rows = (await ctx.db.query(
-    `SELECT i.id, i.subdomain, i.api_secret_enc, i.settings, i.created_at, g.data, g.stats_at
+    `SELECT i.id, i.subdomain, i.api_secret_enc, i.settings, i.created_at, g.data, g.stats_at, g.backfilled_at
        FROM instances i LEFT JOIN glucose_snapshots g ON g.instance_id = i.id
       WHERE i.status = 'running' AND i.host_id = $1 AND i.api_secret_enc IS NOT NULL
       ORDER BY g.fetched_at NULLS FIRST, i.id LIMIT 200`,
     [ctx.config.hostId],
   )).rows as PollRow[];
+  await pruneArchive(ctx);
   const started = Date.now();
   const budget = opts.budgetMs ?? TICK_BUDGET_MS;
   let polled = 0;
@@ -268,12 +271,62 @@ async function pollOne(ctx: Ctx, row: PollRow): Promise<void> {
     device: buildDevice(devicestatus, ages, row.data?.device ?? null),
     stats14,
   };
+  // archiwum (raporty, dziennik): odczyty nowsze niż ostatni zapisany, wpisy z 24 h; raz na dobę pełne 90 dni wstecz (luki)
+  const lastAt = (await ctx.db.query('SELECT max(at) AS at FROM glucose_readings WHERE instance_id=$1', [row.id])).rows[0]?.at as Date | null;
+  await archiveReadings(ctx, row.id, lastAt ? data.readings.filter(([t]) => t > lastAt.getTime()) : data.readings);
+  await archiveTreatments(ctx, row.id, data.treatments);
+  let backfilled = false;
+  if (!row.backfilled_at || nowMs - row.backfilled_at.getTime() >= DAY) {
+    const from = Math.max(nowMs - ARCHIVE_DAYS * DAY, row.created_at.getTime());
+    const [e90, t90] = await Promise.all([
+      ns(`/api/v1/entries/sgv.json?count=27000&find[date][$gte]=${from}`),
+      ns(`/api/v1/treatments.json?count=5000&find[created_at][$gte]=${enc(new Date(from).toISOString())}`),
+    ]);
+    await archiveReadings(ctx, row.id, buildReadings(e90).filter(([t]) => t >= from));
+    await archiveTreatments(ctx, row.id, buildTreatments(t90).filter((x) => x.at >= from));
+    backfilled = true;
+  }
   await ctx.db.query(
     `INSERT INTO glucose_snapshots(instance_id, data, fetched_at, stats_at, error, error_at, updated_at) VALUES ($1,$2,$3,$4,NULL,NULL,$3)
      ON CONFLICT (instance_id) DO UPDATE SET data=EXCLUDED.data, fetched_at=EXCLUDED.fetched_at,
        stats_at=COALESCE(EXCLUDED.stats_at, glucose_snapshots.stats_at), error=NULL, error_at=NULL, updated_at=EXCLUDED.updated_at`,
     [row.id, JSON.stringify(data), now, statsDue ? now : null],
   );
+  if (backfilled) await ctx.db.query('UPDATE glucose_snapshots SET backfilled_at=$2 WHERE instance_id=$1', [row.id, now]);
+}
+
+/** odczyty do archiwum jednym INSERT-em (duplikaty pomijane) */
+async function archiveReadings(ctx: Ctx, instanceId: string, readings: Reading[]): Promise<void> {
+  for (let i = 0; i < readings.length; i += 5000) {
+    const part = readings.slice(i, i + 5000);
+    await ctx.db.query(
+      `INSERT INTO glucose_readings(instance_id, at, mgdl)
+       SELECT $1, to_timestamp(t / 1000.0), v FROM unnest($2::bigint[], $3::int[]) AS x(t, v)
+       ON CONFLICT DO NOTHING`,
+      [instanceId, part.map((r) => r[0]), part.map((r) => r[1])],
+    );
+  }
+}
+
+async function archiveTreatments(ctx: Ctx, instanceId: string, list: Treatment[]): Promise<void> {
+  if (!list.length) return;
+  await ctx.db.query(
+    `INSERT INTO ns_treatments(instance_id, at, kind, carbs, insulin, minutes, text)
+     SELECT $1, to_timestamp(t / 1000.0), k, c, i, m, x FROM unnest($2::bigint[], $3::text[], $4::numeric[], $5::numeric[], $6::int[], $7::text[]) AS u(t, k, c, i, m, x)
+     ON CONFLICT DO NOTHING`,
+    [instanceId, list.map((x) => x.at), list.map((x) => x.kind), list.map((x) => x.carbs ?? null), list.map((x) => x.insulin ?? null), list.map((x) => x.minutes ?? null), list.map((x) => x.text ?? null)],
+  );
+}
+
+let lastPrune = 0;
+/** archiwum trzymamy 90 dni (+2 dni zapasu na strefy czasowe); kasowanie raz na godzinę */
+async function pruneArchive(ctx: Ctx): Promise<void> {
+  const now = ctx.clock.now().getTime();
+  if (now - lastPrune < 3_600_000 && now >= lastPrune) return;
+  lastPrune = now;
+  const before = new Date(now - (ARCHIVE_DAYS + 2) * DAY);
+  await ctx.db.query('DELETE FROM glucose_readings WHERE at < $1', [before]);
+  await ctx.db.query('DELETE FROM ns_treatments WHERE at < $1', [before]);
 }
 
 /** GET /v1/me/glucose – skróty wszystkich instancji konta (od najstarszej), bez danych technicznych i tekstu błędów. */

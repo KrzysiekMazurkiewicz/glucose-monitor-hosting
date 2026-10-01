@@ -1,7 +1,7 @@
 # CONTRACT-DIFF – rozbieżności backend ↔ front
 
 **Stan na 2026-10-01.** Porównanie z `app/src/api/CONTRACT.md` (istnieje; §10 to zgłoszenia UI/UX po smoke teście, `/workspace/smoke/SMOKE.md`) oraz z warstwą typów frontu `app/src/api/{types,ports,problem,http}.ts` i `UX-PLAN.md`.
-Źródło prawdy po stronie backendu: `openapi.yaml` (**36 ścieżek, 37 operacji**; test `schema.test.ts` sprawdza zgodność tras Fastify ze specyfikacją w obie strony). Rozdziały 1–5 to porównanie historyczne (model danych), rozdział 6 to **aktualny stan wdrożonych zmian** – w razie sprzeczności obowiązuje rozdział 6.
+Źródło prawdy po stronie backendu: `openapi.yaml` (**42 ścieżek, 46 operacji**; test `schema.test.ts` sprawdza zgodność tras Fastify ze specyfikacją w obie strony). Rozdziały 1–5 to porównanie historyczne (model danych), rozdział 6 to **aktualny stan wdrożonych zmian** – w razie sprzeczności obowiązuje rozdział 6.
 
 Legenda: ✅ zgodne · ⚠️ różnica do decyzji · ❌ brak po stronie backendu.
 
@@ -156,3 +156,9 @@ Testy: `test/integration/qa-v3.test.ts` (sekcje M1–M6). openapi: nadal **32 ś
 - `GET /v1/me/glucose` – skróty glukozy wszystkich instancji konta (24 h odczytów, wpisy, pętla, sprzęt, statystyki 14 dni). Pobiera je orchestrator (jedyny proces w sieci instancji) co tick do tabeli `glucose_snapshots`; API tylko czyta.
 - `POST /v1/me/upgrade` – przejście instancji z okresu próbnego na płatny plan (Idempotency-Key, `?subscriptionId=`); plan zmienia webhook wpłaty z `gh_kind=upgrade` i `gh_plan_id`, gdy kwota zgadza się z planem. Nowe kody: 409 `already_paid_plan`, `upgrade_pending`, `upgrade_not_allowed`. Powrót z płatności `ctx=upgrade`.
 - `GET /v1/me/payments` – wpłaty konta u dostawcy (historia płatności w „Plan i faktury”).
+
+### 6.10 Dziennik i raporty
+- Archiwum odczytów i wpisów z Nightscouta (`glucose_readings`, `ns_treatments`, 90 dni) – dopisuje je orchestrator w zadaniu `glucose` (nowe odczyty co tick, pełne uzupełnienie raz na dobę); purge kasuje je razem z instancją.
+- `GET/POST /v1/me/journal`, `PATCH/DELETE /v1/me/journal/{id}` – dziennik (wpisy klienta to notatki, nie trafiają do pompy ani pętli; wpisy z Nightscouta tylko do odczytu) z reakcją cukru na posiłki i ruch oraz podsumowaniem.
+- `GET /v1/me/reports` (14 / 30 / 90 dni) i `GET /v1/me/reports/export.csv` – statystyki, porównanie okresów, AGP, profile dzienne, wnioski (kody do tłumaczenia), HbA1c z dziennika; `POST /v1/me/visit-questions`, `PATCH/DELETE /v1/me/visit-questions/{id}` – pytania do lekarza.
+- Nowe kody: 404 `journal_entry_not_found`, `question_not_found`; 409 `too_many_questions`; 422 `journal_at_out_of_range`.

@@ -36,12 +36,17 @@ export async function purgeSubscription(ctx: Ctx, subscriptionId: string): Promi
       for (const b of bk) await ctx.storage.delete(b.object_key);
       await tx.query('DELETE FROM backups WHERE instance_id=$1', [i.id]);
       await tx.query('DELETE FROM glucose_snapshots WHERE instance_id=$1', [i.id]); // skrót odczytów (dane zdrowotne) znika razem z instancją
+      await tx.query('DELETE FROM glucose_readings WHERE instance_id=$1', [i.id]); // archiwum odczytów i wpisów z Nightscouta
+      await tx.query('DELETE FROM ns_treatments WHERE instance_id=$1', [i.id]);
       await tx.query(
         `UPDATE instances SET status='deleted', container_id=NULL, container_name=NULL, mongo_db=NULL, mongo_user=NULL,
            mongo_password_enc=NULL, api_secret_enc=$2, settings='{}'::jsonb, health_ok=NULL, updated_at=$3 WHERE id=$1`,
         [i.id, 'purged', now],
       );
     }
+    // dziennik i pytania do lekarza tej instancji (dane zdrowotne wpisane przez klienta)
+    await tx.query('DELETE FROM journal_entries WHERE subscription_id=$1', [sub.id]);
+    await tx.query('DELETE FROM visit_questions WHERE subscription_id=$1', [sub.id]);
     await applyEvent(ctx, tx, after, sub, 'DELETION_DUE', { actor: { type: 'system' }, reason: sub.deletion_reason ?? 'retention' });
     // konto z kilkoma instancjami: anonimizuje dopiero purge OSTATNIEJ z nich (RODO obejmuje wszystkie; wygaśnięcie jednej nie rusza konta)
     const othersLive = (await tx.query(`SELECT 1 FROM subscriptions WHERE account_id=$1 AND id<>$2 AND status <> 'deleted' LIMIT 1`, [sub.account_id, sub.id])).rowCount;
