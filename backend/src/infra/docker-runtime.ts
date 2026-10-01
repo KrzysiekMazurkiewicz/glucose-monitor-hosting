@@ -60,6 +60,8 @@ export class DockerContainerRuntime implements ContainerRuntime {
         HostConfig: {
           Memory: spec.memLimitMb * 1024 * 1024,
           MemorySwap: spec.memLimitMb * 1024 * 1024, // bez swapu ponad limit
+          ...(spec.cpus ? { NanoCpus: Math.round(spec.cpus * 1e9) } : {}),
+          LogConfig: { Type: 'json-file', Config: { 'max-size': '10m', 'max-file': '3' } }, // bez rotacji logi kontenera zapełniłyby dysk hosta
           RestartPolicy: { Name: 'unless-stopped' },
           NetworkMode: spec.network,
           Privileged: false, CapDrop: ['ALL'], SecurityOpt: ['no-new-privileges:true'], PidsLimit: 256,

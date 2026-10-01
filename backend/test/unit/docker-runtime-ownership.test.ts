@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { DockerContainerRuntime } from '../../src/infra/docker-runtime.js';
 import type { ContainerSpec } from '../../src/ports.js';
+import { defaultPolicy, validateCreateBody } from '../../src/infra/docker-guard.js';
+import { loadConfig } from '../../src/config.js';
+import { generateKeyB64 } from '../../src/crypto/secretbox.js';
+import { buildContainerSpec } from '../../src/services/instance-spec.js';
 
 /** Atrapa dockerode: tylko to, czego używa DockerContainerRuntime. Nie ma tu prawdziwego Dockera. */
 function stubDocker(existing: Record<string, { labels: Record<string, string>; running?: boolean }>) {
@@ -64,5 +68,20 @@ describe('DockerContainerRuntime: nie dotyka kontenerów bez etykiety saas=true 
     const rt = new DockerContainerRuntime('http://x:2375', 1000, 'http', docker);
     await rt.ensureContainer(spec('ns-nowy'));
     expect(calls).toEqual(['create ns-nowy', 'start ns-nowy']);
+  });
+});
+
+describe('ciało create z DockerContainerRuntime przechodzi politykę docker-guard (spójność klient <-> guard)', () => {
+  it('prawdziwa specyfikacja (tryb file, limit CPU) => guard akceptuje; NanoCpus i LogConfig ustawione', async () => {
+    const cfg = loadConfig({ DATABASE_URL: 'postgres://x', JWT_SECRET: 'x'.repeat(48), ENCRYPTION_KEY: generateKeyB64(), TRAEFIK_MODE: 'file', INSTANCE_CPUS: '0.5' });
+    const sp = buildContainerSpec(cfg, { id: 'i1', subdomain: 'anna-cgm', memLimitMb: 192, mongoDb: 'd', mongoUser: 'u', mongoPassword: 'p', apiSecret: 'sssssssssssss', settings: {} });
+    let body: any;
+    const docker: any = { getContainer: () => ({ inspect: async () => { throw Object.assign(new Error('nf'), { statusCode: 404 }); } }),
+      createContainer: async (o: any) => { body = o; return { start: async () => {}, inspect: async () => ({ Id: 'x', Name: '/ns-anna-cgm', State: { Running: true }, Config: { Labels: o.Labels } }) }; } };
+    await new DockerContainerRuntime('http://x:2375', 1000, 'http', docker).ensureContainer(sp);
+    expect(validateCreateBody(body, body.name, defaultPolicy())).toBeNull();
+    expect(body.HostConfig.NanoCpus).toBe(500_000_000);
+    expect(body.HostConfig.LogConfig.Config['max-size']).toBe('10m');
+    expect(body.Labels).toEqual({ saas: 'true', 'saas.instance': 'i1' });
   });
 });

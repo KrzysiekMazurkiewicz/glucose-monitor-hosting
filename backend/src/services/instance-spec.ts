@@ -22,6 +22,7 @@ export function buildContainerSpec(
     name,
     image: cfg.nsImage,
     memLimitMb: i.memLimitMb,
+    ...(cfg.capacity.instanceCpus ? { cpus: cfg.capacity.instanceCpus } : {}),
     restart: 'unless-stopped',
     network: cfg.dockerNetwork,
     env: {

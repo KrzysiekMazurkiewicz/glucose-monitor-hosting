@@ -104,6 +104,8 @@ const schema = z.object({
   NODE_MEMORY_MB: z.coerce.number().int().default(24576),
   NODE_RESERVE_MB: z.coerce.number().int().default(12800),
   INSTANCE_MEM_LIMIT_MB: z.coerce.number().int().default(192),
+  // Limit CPU na kontener instancji (liczba rdzeni, np. 0.5). Puste/0 = bez limitu CPU. Na współdzielonym hoście (QNAP) ustaw, żeby instancja testowa nie zagłodziła cudzych kontenerów.
+  INSTANCE_CPUS: z.preprocess((v) => (v === '' || v === null ? undefined : v), z.coerce.number().min(0).max(64).optional()),
 
   GRACE_DAYS: z.coerce.number().int().default(7),
   RETENTION_DAYS: z.coerce.number().int().default(60),
@@ -193,7 +195,7 @@ export type AppConfig = {
   magicLinkUrlTemplate: string;
   checkoutSuccessUrlTemplate: string;
   checkoutCancelUrlTemplate: string;
-  capacity: { nodeMemoryMb: number; nodeReserveMb: number; instanceMemLimitMb: number; /** twardy limit instancji (undefined = tylko budżet pamięci) */ maxInstances?: number };
+  capacity: { nodeMemoryMb: number; nodeReserveMb: number; instanceMemLimitMb: number; /** limit CPU na instancję (rdzenie); undefined/0 = brak */ instanceCpus?: number; /** twardy limit instancji (undefined = tylko budżet pamięci) */ maxInstances?: number };
   freePlanOnlyTestMode: boolean;
   instanceRuntime: 'docker' | 'fake';
   reservedSubdomainsExtra: string[];
@@ -257,6 +259,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       nodeReserveMb: e.NODE_RESERVE_MB,
       instanceMemLimitMb: e.INSTANCE_MEM_LIMIT_MB,
       ...(maxInstances !== undefined ? { maxInstances } : {}),
+      ...(e.INSTANCE_CPUS ? { instanceCpus: e.INSTANCE_CPUS } : {}),
     },
     freePlanOnlyTestMode: e.FREE_PLAN_ONLY_TEST_MODE,
     instanceRuntime: e.INSTANCE_RUNTIME,

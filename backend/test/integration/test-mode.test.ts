@@ -37,6 +37,12 @@ describe('konfiguracja trybu testowego (FREE_PLAN_ONLY_TEST_MODE, MAX_INSTANCES,
     expect(computeMaxInstances({ ...c, maxInstances: 0 })).toBe(0);
     expect(computeMaxInstances({ ...c, nodeReserveMb: 30000, maxInstances: 3 })).toBe(0);
   });
+  it('INSTANCE_CPUS: puste/0 = brak limitu, 0.5 => capacity.instanceCpus', () => {
+    expect(loadConfig(baseEnv).capacity.instanceCpus).toBeUndefined();
+    expect(loadConfig({ ...baseEnv, INSTANCE_CPUS: '' }).capacity.instanceCpus).toBeUndefined();
+    expect(loadConfig({ ...baseEnv, INSTANCE_CPUS: '0.5' }).capacity.instanceCpus).toBe(0.5);
+    expect(() => loadConfig({ ...baseEnv, INSTANCE_CPUS: '-1' })).toThrow();
+  });
   it('RESERVED_SUBDOMAINS_EXTRA: nazwy dodatkowo zarezerwowane (np. hosty Zosi) są odrzucane', () => {
     const c = loadConfig({ ...baseEnv, RESERVED_SUBDOMAINS_EXTRA: ' Zosia, zosia-cgm ,' });
     expect(c.reservedSubdomainsExtra).toEqual(['zosia', 'zosia-cgm']);

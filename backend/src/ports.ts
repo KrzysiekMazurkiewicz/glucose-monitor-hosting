@@ -58,6 +58,8 @@ export interface ContainerSpec {
   name: string; // ns-<subdomain>
   image: string;
   memLimitMb: number;
+  /** limit CPU (rdzenie, np. 0.5); brak = bez limitu */
+  cpus?: number;
   restart: 'unless-stopped';
   network: string;
   env: Record<string, string>;
