@@ -168,11 +168,12 @@ describe('renewal dialog – BLIK and a plan in EUR', () => {
     const api = seed(true);
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
-    const orig = api.getPaymentCapabilities.bind(api);
-    api.getPaymentCapabilities = (o) => gate.then(() => orig(o));
+    const orig = api.getPaymentMethods.bind(api);
+    api.getPaymentMethods = (c, o) => gate.then(() => orig(c, o));
     renderApp('/dashboard', api);
     await user.click(await screen.findByTestId('pay-resume'));
     const dialog = await screen.findByRole('dialog');
+    // main: GET /payment-methods is the source of truth; until it answers nothing is offered and the button is disabled
     expect(within(dialog).getByTestId('pay-dialog-go')).toBeDisabled();
     await act(async () => { release(); });
     await waitFor(() => expect(within(dialog).getByRole('radio', { name: 'BLIK' })).toBeChecked());
