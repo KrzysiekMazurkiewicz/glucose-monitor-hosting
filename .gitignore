@@ -1,0 +1,26 @@
+# zależności i artefakty buildu
+node_modules/
+dist/
+build/
+coverage/
+playwright-report/
+test-results/
+*.tgz
+
+# sekrety / konfiguracja lokalna
+.env
+.env.*
+!.env.example
+
+# logi
+*.log
+
+# zrzuty ekranu i wyniki smoke/QA (generowane lokalnie)
+screens/
+**/screens/
+smoke/shots/
+qa/**/shots/
+app/przeglad-app.png
+
+# system
+.DS_Store

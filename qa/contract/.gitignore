@@ -1,0 +1,8 @@
+node_modules
+dist
+partial
+launcher*.log
+launcher.pid
+run.out.txt
+vitest.out.txt
+REPORT.partial.md

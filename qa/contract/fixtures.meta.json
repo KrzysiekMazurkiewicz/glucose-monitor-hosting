@@ -1,0 +1,1227 @@
+[
+ {
+  "id": "f1",
+  "op": "GET /v1/plans",
+  "status": 200,
+  "type": "{ items: PlanDto[] }",
+  "label": "plans"
+ },
+ {
+  "id": "f2",
+  "op": "GET /v1/billing/capabilities",
+  "status": 200,
+  "type": "PaymentCapabilitiesDto",
+  "label": "capabilities"
+ },
+ {
+  "id": "f3",
+  "op": "GET /v1/status",
+  "status": 200,
+  "type": "StatusDto",
+  "label": "status"
+ },
+ {
+  "id": "f4",
+  "op": "GET /v1/subdomain/{name}/available",
+  "status": 200,
+  "type": "SubdomainCheckDto",
+  "label": "subdomain free"
+ },
+ {
+  "id": "f5",
+  "op": "GET /v1/subdomain/{name}/available",
+  "status": 200,
+  "type": "SubdomainCheckDto",
+  "label": "subdomain too short"
+ },
+ {
+  "id": "f6",
+  "op": "POST /v1/waitlist",
+  "status": 202,
+  "type": "WaitlistResultDto",
+  "label": "waitlist"
+ },
+ {
+  "id": "f7",
+  "op": "POST /v1/waitlist",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "waitlist bad email"
+ },
+ {
+  "id": "f8",
+  "op": "POST /v1/signup",
+  "status": 201,
+  "type": "SignupResultDto",
+  "label": "A signup"
+ },
+ {
+  "id": "f9",
+  "op": "POST /v1/signup",
+  "status": 409,
+  "type": "ProblemDetails",
+  "label": "A signup dup"
+ },
+ {
+  "id": "f10",
+  "op": "POST /v1/signup",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "signup short password"
+ },
+ {
+  "id": "f11",
+  "op": "POST /v1/signup",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "signup no healthData consent"
+ },
+ {
+  "id": "f12",
+  "op": "GET /v1/me",
+  "status": 200,
+  "type": "MeDto",
+  "label": "A /me przed checkout"
+ },
+ {
+  "id": "f13",
+  "op": "GET /v1/me/subscription",
+  "status": 404,
+  "type": "ProblemDetails",
+  "label": "A /me/subscription bez subskrypcji"
+ },
+ {
+  "id": "f14",
+  "op": "GET /v1/me",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "me bez tokenu"
+ },
+ {
+  "id": "f15",
+  "op": "GET /v1/me",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "me zły token"
+ },
+ {
+  "id": "f16",
+  "op": "POST /v1/checkout",
+  "status": 400,
+  "type": "ProblemDetails",
+  "label": "A checkout bez Idempotency-Key"
+ },
+ {
+  "id": "f17",
+  "op": "POST /v1/checkout",
+  "status": 400,
+  "type": "ProblemDetails",
+  "label": "A checkout zły klucz"
+ },
+ {
+  "id": "f18",
+  "op": "POST /v1/checkout",
+  "status": 201,
+  "type": "CheckoutResponseDto",
+  "label": "A checkout karta PLN"
+ },
+ {
+  "id": "f19",
+  "op": "POST /v1/checkout",
+  "status": 201,
+  "type": "CheckoutResponseDto",
+  "label": "A checkout replay"
+ },
+ {
+  "id": "f20",
+  "op": "POST /v1/checkout",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "A checkout key reuse other body"
+ },
+ {
+  "id": "f21",
+  "op": "GET /v1/me",
+  "status": 200,
+  "type": "MeDto",
+  "label": "A /me pending"
+ },
+ {
+  "id": "f22",
+  "op": "POST /v1/webhooks/stripe",
+  "status": 400,
+  "type": "ProblemDetails",
+  "label": "webhook zły podpis"
+ },
+ {
+  "id": "f23",
+  "op": "POST /v1/webhooks/stripe",
+  "status": 400,
+  "type": "ProblemDetails",
+  "label": "webhook puste ciało"
+ },
+ {
+  "id": "f24",
+  "op": "GET /v1/me",
+  "status": 200,
+  "type": "MeDto",
+  "label": "A /me active"
+ },
+ {
+  "id": "f25",
+  "op": "GET /v1/me/subscription",
+  "status": 200,
+  "type": "SubscriptionDto",
+  "label": "A /me/subscription active"
+ },
+ {
+  "id": "f26",
+  "op": "GET /v1/me/backups",
+  "status": 200,
+  "type": "BackupsDto",
+  "label": "A backups"
+ },
+ {
+  "id": "f27",
+  "op": "POST /v1/me/instance/restart",
+  "status": 202,
+  "type": "RestartResultDto",
+  "label": "A restart"
+ },
+ {
+  "id": "f28",
+  "op": "POST /v1/me/cancel",
+  "status": 200,
+  "type": "SubscriptionDto",
+  "label": "A cancel"
+ },
+ {
+  "id": "f29",
+  "op": "POST /v1/checkout",
+  "status": 409,
+  "type": "ProblemDetails",
+  "label": "A checkout przy aktywnej sub"
+ },
+ {
+  "id": "f30",
+  "op": "POST /v1/me/renew",
+  "status": 409,
+  "type": "ProblemDetails",
+  "label": "A renew (recurring)"
+ },
+ {
+  "id": "f31",
+  "op": "POST /v1/signup",
+  "status": 201,
+  "type": "SignupResultDto",
+  "label": "B signup"
+ },
+ {
+  "id": "f32",
+  "op": "POST /v1/checkout",
+  "status": 201,
+  "type": "CheckoutResponseDto",
+  "label": "B checkout karta EUR"
+ },
+ {
+  "id": "f33",
+  "op": "POST /v1/signup",
+  "status": 201,
+  "type": "SignupResultDto",
+  "label": "B2 signup"
+ },
+ {
+  "id": "f34",
+  "op": "POST /v1/checkout",
+  "status": 201,
+  "type": "CheckoutResponseDto",
+  "label": "B2 checkout bez method"
+ },
+ {
+  "id": "f35",
+  "op": "POST /v1/signup",
+  "status": 201,
+  "type": "SignupResultDto",
+  "label": "C signup"
+ },
+ {
+  "id": "f36",
+  "op": "POST /v1/checkout",
+  "status": 201,
+  "type": "CheckoutResponseDto",
+  "label": "C checkout BLIK PLN"
+ },
+ {
+  "id": "f37",
+  "op": "GET /v1/me/subscription",
+  "status": 200,
+  "type": "SubscriptionDto",
+  "label": "C /me/subscription BLIK"
+ },
+ {
+  "id": "f38",
+  "op": "POST /v1/me/renew",
+  "status": 201,
+  "type": "RenewResponseDto",
+  "label": "C renew blik"
+ },
+ {
+  "id": "f39",
+  "op": "POST /v1/me/renew",
+  "status": 201,
+  "type": "RenewResponseDto",
+  "label": "C renew replay"
+ },
+ {
+  "id": "f40",
+  "op": "POST /v1/me/renew",
+  "status": 201,
+  "type": "RenewResponseDto",
+  "label": "C renew card"
+ },
+ {
+  "id": "f41",
+  "op": "POST /v1/me/renew",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "C renew paypal"
+ },
+ {
+  "id": "f42",
+  "op": "POST /v1/me/renew",
+  "status": 400,
+  "type": "ProblemDetails",
+  "label": "C renew bez klucza"
+ },
+ {
+  "id": "f43",
+  "op": "POST /v1/me/renew",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "C renew blik, plan EUR (zmiana planu w bazie fake)"
+ },
+ {
+  "id": "f44",
+  "op": "POST /v1/signup",
+  "status": 201,
+  "type": "SignupResultDto",
+  "label": "D signup"
+ },
+ {
+  "id": "f45",
+  "op": "POST /v1/checkout",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "D checkout BLIK EUR"
+ },
+ {
+  "id": "f46",
+  "op": "GET /v1/me",
+  "status": 200,
+  "type": "MeDto",
+  "label": "D /me po 422"
+ },
+ {
+  "id": "f47",
+  "op": "POST /v1/checkout",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "D checkout paypal"
+ },
+ {
+  "id": "f48",
+  "op": "POST /v1/checkout",
+  "status": 404,
+  "type": "ProblemDetails",
+  "label": "D checkout nieznany plan"
+ },
+ {
+  "id": "f49",
+  "op": "POST /v1/checkout",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "D checkout zła subdomena"
+ },
+ {
+  "id": "f50",
+  "op": "POST /v1/checkout",
+  "status": 409,
+  "type": "ProblemDetails",
+  "label": "D checkout subdomena zajęta"
+ },
+ {
+  "id": "f51",
+  "op": "POST /v1/checkout",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "D checkout apiSecret za krótki"
+ },
+ {
+  "id": "f52",
+  "op": "POST /v1/checkout",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "D checkout nieznany klucz instanceSettings"
+ },
+ {
+  "id": "f53",
+  "op": "POST /v1/checkout",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "D checkout bez tokenu"
+ },
+ {
+  "id": "f54",
+  "op": "POST /v1/signup",
+  "status": 201,
+  "type": "SignupResultDto",
+  "label": "G signup"
+ },
+ {
+  "id": "f55",
+  "op": "POST /v1/checkout",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "G mmol bgHigh=40 → out_of_range"
+ },
+ {
+  "id": "f56",
+  "op": "POST /v1/checkout",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "G mg/dl bgHigh=700 → out_of_range"
+ },
+ {
+  "id": "f57",
+  "op": "POST /v1/checkout",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "G mg/dl bgTargetTop=50 → out_of_range"
+ },
+ {
+  "id": "f58",
+  "op": "POST /v1/checkout",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "G mmol bgTargetTop=16.7 → out_of_range (maks. 16,6)"
+ },
+ {
+  "id": "f59",
+  "op": "POST /v1/checkout",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "G mmol bgTargetTop=180 → wrong_units"
+ },
+ {
+  "id": "f60",
+  "op": "POST /v1/checkout",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "G mmol bgHigh=50 → wrong_units (próg ≥ 50)"
+ },
+ {
+  "id": "f61",
+  "op": "POST /v1/checkout",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "G mg/dl bgLow=3.3 → wrong_units (< 20)"
+ },
+ {
+  "id": "f62",
+  "op": "POST /v1/checkout",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "G bgLow=90 > bgTargetBottom=80 → threshold_order (pole bgLow)"
+ },
+ {
+  "id": "f63",
+  "op": "POST /v1/checkout",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "G alarmTimeagoWarn=60 + alarmTimeagoUrgent=true → timeago_order"
+ },
+ {
+  "id": "f64",
+  "op": "POST /v1/checkout",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "G Warn=30, Urgent=30 → timeago_order"
+ },
+ {
+  "id": "f65",
+  "op": "POST /v1/checkout",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "G dwa błędy naraz (bgHigh out_of_range + timeago_order)"
+ },
+ {
+  "id": "f66",
+  "op": "POST /v1/checkout",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "G alarmTimeagoWarn=4"
+ },
+ {
+  "id": "f67",
+  "op": "POST /v1/checkout",
+  "status": 201,
+  "type": "CheckoutResponseDto",
+  "label": "G poprawne timeago 60/90"
+ },
+ {
+  "id": "f68",
+  "op": "POST /v1/checkout",
+  "status": 201,
+  "type": "CheckoutResponseDto",
+  "label": "G poprawne timeago 60/false"
+ },
+ {
+  "id": "f69",
+  "op": "POST /v1/checkout",
+  "status": 201,
+  "type": "CheckoutResponseDto",
+  "label": "G poprawne granice mmol"
+ },
+ {
+  "id": "f70",
+  "op": "POST /v1/checkout",
+  "status": 201,
+  "type": "CheckoutResponseDto",
+  "label": "G poprawne alarmUrgentLow=false"
+ },
+ {
+  "id": "f71",
+  "op": "POST /v1/checkout",
+  "status": 201,
+  "type": "CheckoutResponseDto",
+  "label": "G poprawne alarmHigh=false, alarmLow=true"
+ },
+ {
+  "id": "f72",
+  "op": "POST /v1/signup",
+  "status": 201,
+  "type": "SignupResultDto",
+  "label": "E signup"
+ },
+ {
+  "id": "f73",
+  "op": "POST /v1/checkout",
+  "status": 202,
+  "type": "CheckoutResponseDto",
+  "label": "E checkout trial (metoda blik)"
+ },
+ {
+  "id": "f74",
+  "op": "POST /v1/me/renew",
+  "status": 409,
+  "type": "ProblemDetails",
+  "label": "E renew trial"
+ },
+ {
+  "id": "f75",
+  "op": "POST /v1/auth/magic-link",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "magic-link zły e-mail"
+ },
+ {
+  "id": "f76",
+  "op": "POST /v1/auth/magic-link/verify",
+  "status": 200,
+  "type": "{ session: SessionTokenDto }",
+  "label": "A magic verify"
+ },
+ {
+  "id": "f77",
+  "op": "POST /v1/auth/magic-link/verify",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "A magic verify powtórka"
+ },
+ {
+  "id": "f78",
+  "op": "POST /v1/auth/magic-link/verify",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "magic verify nieznany token"
+ },
+ {
+  "id": "f79",
+  "op": "POST /v1/auth/magic-link/verify",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "magic verify pusty token"
+ },
+ {
+  "id": "f80",
+  "op": "POST /v1/auth/magic-link/verify",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "magic verify brak tokenu"
+ },
+ {
+  "id": "f81",
+  "op": "POST /v1/auth/magic-link/verify",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "A magic verify przeterminowany"
+ },
+ {
+  "id": "f82",
+  "op": "POST /v1/signup",
+  "status": 201,
+  "type": "SignupResultDto",
+  "label": "N signup bez hasła"
+ },
+ {
+  "id": "f83",
+  "op": "POST /v1/auth/login",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "N login (brak hasła)"
+ },
+ {
+  "id": "f84",
+  "op": "POST /v1/admin/login",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "admin login zły hasło"
+ },
+ {
+  "id": "f85",
+  "op": "POST /v1/admin/login",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "admin login zły TOTP"
+ },
+ {
+  "id": "f86",
+  "op": "POST /v1/admin/login",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "admin login bez totp"
+ },
+ {
+  "id": "f87",
+  "op": "POST /v1/admin/login",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "admin login totp nie-cyfry"
+ },
+ {
+  "id": "f88",
+  "op": "POST /v1/admin/login",
+  "status": 200,
+  "type": "{ session: SessionTokenDto }",
+  "label": "admin login OK"
+ },
+ {
+  "id": "f89",
+  "op": "GET /v1/me",
+  "status": 200,
+  "type": "MeDto",
+  "label": "admin /me"
+ },
+ {
+  "id": "f90",
+  "op": "GET /v1/me/subscription",
+  "status": 403,
+  "type": "ProblemDetails",
+  "label": "admin /me/subscription"
+ },
+ {
+  "id": "f91",
+  "op": "POST /v1/checkout",
+  "status": 403,
+  "type": "ProblemDetails",
+  "label": "admin /checkout"
+ },
+ {
+  "id": "f92",
+  "op": "GET /v1/admin/accounts",
+  "status": 403,
+  "type": "ProblemDetails",
+  "label": "klient /admin/accounts"
+ },
+ {
+  "id": "f93",
+  "op": "GET /v1/admin/accounts",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "bez tokenu /admin/accounts"
+ },
+ {
+  "id": "f94",
+  "op": "GET /v1/me",
+  "status": 200,
+  "type": "MeDto",
+  "label": "B /me suspended"
+ },
+ {
+  "id": "f95",
+  "op": "POST /v1/admin/subscriptions/{id}/suspend",
+  "status": 409,
+  "type": "ProblemDetails",
+  "label": "admin suspend B (już suspended)"
+ },
+ {
+  "id": "f96",
+  "op": "POST /v1/admin/subscriptions/{id}/unsuspend",
+  "status": 409,
+  "type": "ProblemDetails",
+  "label": "admin unsuspend B"
+ },
+ {
+  "id": "f97",
+  "op": "GET /v1/admin/accounts",
+  "status": 200,
+  "type": "{ items: AdminAccountWire[] }",
+  "label": "admin /admin/accounts przed suspend"
+ },
+ {
+  "id": "f98",
+  "op": "POST /v1/admin/subscriptions/{id}/suspend",
+  "status": 404,
+  "type": "ProblemDetails",
+  "label": "admin suspend nieznane id"
+ },
+ {
+  "id": "f99",
+  "op": "POST /v1/admin/subscriptions/{id}/suspend",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "admin suspend id nie-uuid"
+ },
+ {
+  "id": "f100",
+  "op": "GET /v1/me/subscription",
+  "status": 200,
+  "type": "SubscriptionDto",
+  "label": "C /me/subscription (admin suspended)"
+ },
+ {
+  "id": "f101",
+  "op": "GET /v1/me",
+  "status": 200,
+  "type": "MeDto",
+  "label": "C /me (admin suspended)"
+ },
+ {
+  "id": "f102",
+  "op": "POST /v1/me/renew",
+  "status": 409,
+  "type": "ProblemDetails",
+  "label": "C renew (admin suspended)"
+ },
+ {
+  "id": "f103",
+  "op": "POST /v1/checkout",
+  "status": 409,
+  "type": "ProblemDetails",
+  "label": "C checkout (admin suspended)"
+ },
+ {
+  "id": "f104",
+  "op": "GET /v1/me/subscription",
+  "status": 200,
+  "type": "SubscriptionDto",
+  "label": "C /me/subscription po płatności"
+ },
+ {
+  "id": "f105",
+  "op": "GET /v1/admin/accounts",
+  "status": 200,
+  "type": "{ items: AdminAccountWire[] }",
+  "label": "admin /admin/accounts (z niezwróconą wpłatą)"
+ },
+ {
+  "id": "f106",
+  "op": "GET /v1/admin/webhooks",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "admin /admin/webhooks?status=bogus"
+ },
+ {
+  "id": "f107",
+  "op": "GET /v1/admin/accounts",
+  "status": 200,
+  "type": "{ items: AdminAccountWire[] }",
+  "label": "admin /admin/accounts po unsuspend"
+ },
+ {
+  "id": "f108",
+  "op": "POST /v1/admin/subscriptions/{id}/unsuspend",
+  "status": 409,
+  "type": "ProblemDetails",
+  "label": "admin unsuspend C ponownie"
+ },
+ {
+  "id": "f109",
+  "op": "POST /v1/admin/payments/{id}/mark-refunded",
+  "status": 404,
+  "type": "ProblemDetails",
+  "label": "mark-refunded nieznane id"
+ },
+ {
+  "id": "f110",
+  "op": "POST /v1/admin/payments/{id}/mark-refunded",
+  "status": 409,
+  "type": "ProblemDetails",
+  "label": "mark-refunded płatność A"
+ },
+ {
+  "id": "f111",
+  "op": "POST /v1/admin/payments/{id}/mark-refunded",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "mark-refunded id nie-uuid"
+ },
+ {
+  "id": "f112",
+  "op": "POST /v1/admin/payments/{id}/mark-refunded",
+  "status": 200,
+  "type": "MarkRefundedResultDto",
+  "label": "mark-refunded C"
+ },
+ {
+  "id": "f113",
+  "op": "POST /v1/admin/payments/{id}/mark-refunded",
+  "status": 200,
+  "type": "MarkRefundedResultDto",
+  "label": "mark-refunded C powtórka"
+ },
+ {
+  "id": "f114",
+  "op": "GET /v1/admin/accounts",
+  "status": 200,
+  "type": "{ items: AdminAccountWire[] }",
+  "label": "admin /admin/accounts po mark-refunded"
+ },
+ {
+  "id": "f115",
+  "op": "GET /v1/me/subscription",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "bez tokenu GET /v1/me/subscription"
+ },
+ {
+  "id": "f116",
+  "op": "POST /v1/me/cancel",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "bez tokenu POST /v1/me/cancel"
+ },
+ {
+  "id": "f117",
+  "op": "POST /v1/me/resume",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "bez tokenu POST /v1/me/resume"
+ },
+ {
+  "id": "f118",
+  "op": "POST /v1/me/instance/restart",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "bez tokenu POST /v1/me/instance/restart"
+ },
+ {
+  "id": "f119",
+  "op": "GET /v1/me/backups",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "bez tokenu GET /v1/me/backups"
+ },
+ {
+  "id": "f120",
+  "op": "GET /v1/admin/instances",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "bez tokenu GET /v1/admin/instances"
+ },
+ {
+  "id": "f121",
+  "op": "GET /v1/admin/webhooks",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "bez tokenu GET /v1/admin/webhooks"
+ },
+ {
+  "id": "f122",
+  "op": "POST /v1/admin/subscriptions/{id}/suspend",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "bez tokenu POST /v1/admin/subscriptions/{id}/suspend"
+ },
+ {
+  "id": "f123",
+  "op": "POST /v1/admin/subscriptions/{id}/unsuspend",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "bez tokenu POST /v1/admin/subscriptions/{id}/unsuspend"
+ },
+ {
+  "id": "f124",
+  "op": "POST /v1/admin/payments/{id}/mark-refunded",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "bez tokenu POST /v1/admin/payments/{id}/mark-refunded"
+ },
+ {
+  "id": "f125",
+  "op": "POST /v1/signup",
+  "status": 201,
+  "type": "SignupResultDto",
+  "label": "K signup (bez subskrypcji)"
+ },
+ {
+  "id": "f126",
+  "op": "POST /v1/me/cancel",
+  "status": 404,
+  "type": "ProblemDetails",
+  "label": "K cancel"
+ },
+ {
+  "id": "f127",
+  "op": "POST /v1/me/resume",
+  "status": 404,
+  "type": "ProblemDetails",
+  "label": "K resume"
+ },
+ {
+  "id": "f128",
+  "op": "POST /v1/me/renew",
+  "status": 404,
+  "type": "ProblemDetails",
+  "label": "K renew"
+ },
+ {
+  "id": "f129",
+  "op": "POST /v1/me/instance/restart",
+  "status": 404,
+  "type": "ProblemDetails",
+  "label": "K restart"
+ },
+ {
+  "id": "f130",
+  "op": "POST /v1/me/cancel",
+  "status": 409,
+  "type": "ProblemDetails",
+  "label": "G cancel (pending)"
+ },
+ {
+  "id": "f131",
+  "op": "POST /v1/me/resume",
+  "status": 409,
+  "type": "ProblemDetails",
+  "label": "G resume (pending)"
+ },
+ {
+  "id": "f132",
+  "op": "POST /v1/me/instance/restart",
+  "status": 409,
+  "type": "ProblemDetails",
+  "label": "G restart (pending)"
+ },
+ {
+  "id": "f133",
+  "op": "DELETE /v1/me",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "K DELETE /me zły confirm"
+ },
+ {
+  "id": "f134",
+  "op": "GET /v1/me",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "K /me po DELETE"
+ },
+ {
+  "id": "f135",
+  "op": "POST /v1/auth/login",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "login bez hasła"
+ },
+ {
+  "id": "f136",
+  "op": "GET /v1/admin/instances",
+  "status": 403,
+  "type": "ProblemDetails",
+  "label": "klient GET /v1/admin/instances"
+ },
+ {
+  "id": "f137",
+  "op": "GET /v1/admin/webhooks",
+  "status": 403,
+  "type": "ProblemDetails",
+  "label": "klient GET /v1/admin/webhooks"
+ },
+ {
+  "id": "f138",
+  "op": "POST /v1/admin/subscriptions/{id}/suspend",
+  "status": 403,
+  "type": "ProblemDetails",
+  "label": "klient POST /v1/admin/subscriptions/{id}/suspend"
+ },
+ {
+  "id": "f139",
+  "op": "POST /v1/admin/payments/{id}/mark-refunded",
+  "status": 403,
+  "type": "ProblemDetails",
+  "label": "klient POST /v1/admin/payments/{id}/mark-refunded"
+ },
+ {
+  "id": "f140",
+  "op": "POST /v1/admin/subscriptions/{id}/unsuspend",
+  "status": 404,
+  "type": "ProblemDetails",
+  "label": "admin unsuspend nieznane"
+ },
+ {
+  "id": "f141",
+  "op": "POST /v1/admin/subscriptions/{id}/resume",
+  "status": 404,
+  "type": "ProblemDetails",
+  "label": "admin resume nieznane"
+ },
+ {
+  "id": "f142",
+  "op": "POST /v1/admin/subscriptions/{id}/resume",
+  "status": 409,
+  "type": "ProblemDetails",
+  "label": "admin resume B ponownie"
+ },
+ {
+  "id": "f143",
+  "op": "POST /v1/admin/subscriptions/{id}/retry-provisioning",
+  "status": 409,
+  "type": "ProblemDetails",
+  "label": "admin retry-provisioning B (active)"
+ },
+ {
+  "id": "f144",
+  "op": "POST /v1/admin/webhooks/{id}/resolve",
+  "status": 404,
+  "type": "ProblemDetails",
+  "label": "admin resolve nieznane"
+ },
+ {
+  "id": "f145",
+  "op": "POST /v1/admin/webhooks/{id}/resolve",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "admin resolve krótki reason"
+ },
+ {
+  "id": "f146",
+  "op": "POST /v1/admin/webhooks/{id}/resolve",
+  "status": 409,
+  "type": "ProblemDetails",
+  "label": "admin resolve zdarzenie przetworzone"
+ },
+ {
+  "id": "f147",
+  "op": "POST /v1/me/renew",
+  "status": 403,
+  "type": "ProblemDetails",
+  "label": "admin POST /v1/me/renew"
+ },
+ {
+  "id": "f148",
+  "op": "POST /v1/me/cancel",
+  "status": 403,
+  "type": "ProblemDetails",
+  "label": "admin POST /v1/me/cancel"
+ },
+ {
+  "id": "f149",
+  "op": "POST /v1/me/resume",
+  "status": 403,
+  "type": "ProblemDetails",
+  "label": "admin POST /v1/me/resume"
+ },
+ {
+  "id": "f150",
+  "op": "POST /v1/me/instance/restart",
+  "status": 403,
+  "type": "ProblemDetails",
+  "label": "admin POST /v1/me/instance/restart"
+ },
+ {
+  "id": "f151",
+  "op": "GET /v1/me/backups",
+  "status": 403,
+  "type": "ProblemDetails",
+  "label": "admin GET /v1/me/backups"
+ },
+ {
+  "id": "f152",
+  "op": "DELETE /v1/me",
+  "status": 403,
+  "type": "ProblemDetails",
+  "label": "admin DELETE /v1/me"
+ },
+ {
+  "id": "f153",
+  "op": "POST /v1/admin/subscriptions/{id}/resume",
+  "status": 403,
+  "type": "ProblemDetails",
+  "label": "klient POST /v1/admin/subscriptions/{id}/resume"
+ },
+ {
+  "id": "f154",
+  "op": "POST /v1/admin/subscriptions/{id}/unsuspend",
+  "status": 403,
+  "type": "ProblemDetails",
+  "label": "klient POST /v1/admin/subscriptions/{id}/unsuspend"
+ },
+ {
+  "id": "f155",
+  "op": "POST /v1/admin/subscriptions/{id}/retry-provisioning",
+  "status": 403,
+  "type": "ProblemDetails",
+  "label": "klient POST /v1/admin/subscriptions/{id}/retry-provisioning"
+ },
+ {
+  "id": "f156",
+  "op": "POST /v1/admin/webhooks/{id}/resolve",
+  "status": 403,
+  "type": "ProblemDetails",
+  "label": "klient POST /v1/admin/webhooks/1/resolve"
+ },
+ {
+  "id": "f157",
+  "op": "POST /v1/admin/subscriptions/{id}/resume",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "admin resume id nie-uuid"
+ },
+ {
+  "id": "f158",
+  "op": "POST /v1/admin/subscriptions/{id}/unsuspend",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "admin unsuspend id nie-uuid"
+ },
+ {
+  "id": "f159",
+  "op": "POST /v1/admin/subscriptions/{id}/retry-provisioning",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "admin retry-provisioning id nie-uuid"
+ },
+ {
+  "id": "f160",
+  "op": "GET /v1/admin/accounts",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "admin GET /v1/admin/accounts?limit=0"
+ },
+ {
+  "id": "f161",
+  "op": "GET /v1/admin/accounts",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "admin GET /v1/admin/accounts?limit=201"
+ },
+ {
+  "id": "f162",
+  "op": "GET /v1/admin/instances",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "admin GET /v1/admin/instances?limit=0"
+ },
+ {
+  "id": "f163",
+  "op": "GET /v1/admin/instances",
+  "status": 422,
+  "type": "ProblemDetails",
+  "label": "admin GET /v1/admin/instances?limit=abc"
+ },
+ {
+  "id": "f164",
+  "op": "GET /v1/admin/accounts",
+  "status": 200,
+  "type": "{ items: AdminAccountWire[] }",
+  "label": "admin accounts limit=200"
+ },
+ {
+  "id": "f165",
+  "op": "POST /v1/auth/logout",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "A logout ponownie"
+ },
+ {
+  "id": "f166",
+  "op": "POST /v1/auth/logout",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "logout bez tokenu"
+ },
+ {
+  "id": "f167",
+  "op": "POST /v1/auth/login",
+  "status": 200,
+  "type": "{ session: SessionTokenDto }",
+  "label": "A login hasłem po logout"
+ },
+ {
+  "id": "f168",
+  "op": "GET /v1/admin/accounts",
+  "status": 401,
+  "type": "ProblemDetails",
+  "label": "admin /admin/accounts po logout"
+ },
+ {
+  "id": "f169",
+  "op": "GET /v1/status",
+  "status": 200,
+  "type": "StatusDto",
+  "label": "[adapter frontu] getStatus"
+ },
+ {
+  "id": "f170",
+  "op": "POST /v1/signup",
+  "status": 201,
+  "type": "SignupResultDto",
+  "label": "[adapter frontu] signup"
+ },
+ {
+  "id": "f171",
+  "op": "GET /v1/me",
+  "status": 200,
+  "type": "MeDto",
+  "label": "[adapter frontu] getMe"
+ },
+ {
+  "id": "f172",
+  "op": "POST /v1/checkout",
+  "status": 201,
+  "type": "CheckoutResponseDto",
+  "label": "[adapter frontu] checkout OK"
+ },
+ {
+  "id": "f173",
+  "op": "GET /v1/me/subscription",
+  "status": 200,
+  "type": "SubscriptionDto",
+  "label": "[adapter frontu] getSubscription pending"
+ },
+ {
+  "id": "f174",
+  "op": "POST /v1/admin/login",
+  "status": 200,
+  "type": "{ session: SessionTokenDto }",
+  "label": "[adapter frontu] adminLogin"
+ },
+ {
+  "id": "f175",
+  "op": "GET /v1/admin/accounts",
+  "status": 200,
+  "type": "{ items: AdminAccountWire[] }",
+  "label": "[adapter frontu] listAdminCustomers"
+ }
+]

@@ -1,0 +1,101 @@
+// Smoke 3: new behaviours (currencies, 422 currency_not_supported_for_method, admin logout, 16.6 mmol, canceled hint) – front http mode ↔ real backend app on fakes
+import { fileURLToPath, pathToFileURL } from 'node:url'; import path from 'node:path'; import { existsSync } from 'node:fs';
+const HERE = path.dirname(fileURLToPath(import.meta.url)); const ROOT = process.env.REPO_ROOT ?? path.resolve(HERE, '..'); // układ repo: <root>/{app,backend,qa,smoke}
+const { chromium } = await import(pathToFileURL(path.join(ROOT, 'app/node_modules/playwright/index.mjs')).href);
+const CHROME = process.env.CHROME_PATH ?? (existsSync('/usr/bin/google-chrome') ? '/usr/bin/google-chrome' : undefined);
+const out=path.join(HERE,'shots'), F='http://localhost:4173', API='http://127.0.0.1:3000/v1', CTRL='http://127.0.0.1:3001';
+const R=Math.floor(Math.random()*9000+1000), SEC='correct-horse-battery-1';
+let pass=0,fail=0; const ok=(n,c,d='')=>{c?pass++:fail++;console.log(c?'PASS':'FAIL',n,d)};
+const J={'content-type':'application/json'};
+const api=async(m,p,body,tok,h={})=>{const r=await fetch(API+p,{method:m,headers:{...J,...(tok?{authorization:'Bearer '+tok}:{}),...h},body:body?JSON.stringify(body):undefined});const t=await r.text();let j=null;try{j=JSON.parse(t)}catch{};return {s:r.status,j}};
+const totp=async()=>(await (await fetch(CTRL+'/totp')).json()).code;
+// ---- A. API
+const caps=await api('GET','/billing/capabilities');
+ok('A1 capabilities.currencies', caps.j?.currencies?.blik?.join()==='PLN' && caps.j.currencies.card.includes('EUR'), JSON.stringify(caps.j));
+const su=await api('POST','/signup',{email:`s3-${R}@example.test`,password:SEC+'x',locale:'pl',timezone:'Europe/Warsaw',consents:{terms:true,privacy:true,healthData:true}});
+const tok=su.j.session.token;
+const body=(o)=>({planId:'standard-month-eur',subdomain:`s3-${R}`,apiSecret:SEC,method:'card',settings:{units:'mmol',timezone:'Europe/Warsaw',language:'pl'},instanceSettings:{units:'mmol'},...o});
+const c1=await api('POST','/checkout',body({method:'blik'}),tok,{'idempotency-key':`s3a-${R}`});
+ok('A2 BLIK + EUR plan → 422 currency_not_supported_for_method', c1.s===422&&c1.j.code==='currency_not_supported_for_method'&&c1.j.method==='blik'&&c1.j.currency==='EUR'&&c1.j.allowedCurrencies?.join()==='PLN', JSON.stringify(c1.j));
+const c2=await api('POST','/checkout',body({instanceSettings:{units:'mmol',bgTargetTop:16.6}}),tok,{'idempotency-key':`s3b-${R}`});
+ok('A3 bgTargetTop=16.6 mmol without bgHigh → threshold_order', c2.s===422&&JSON.stringify(c2.j).includes('threshold_order'), JSON.stringify(c2.j).slice(0,300));
+const c3=await api('POST','/checkout',body({method:'blik',planId:'standard-month-pln'}),tok,{'idempotency-key':`s3c-${R}`});
+ok('A4 BLIK + PLN plan → 201', c3.s===201, c3.s+' '+JSON.stringify(c3.j).slice(0,150));
+const adm=await api('POST','/admin/login',{email:'admin@smoke.test',password:'admin-password-123',totp:await totp()});
+const at=adm.j?.session?.token ?? adm.j?.token;
+ok('A5 admin login', adm.s===200&&!!at, adm.s);
+const lo=await api('POST','/auth/logout',null,at); ok('A6 admin POST /auth/logout → 204', lo.s===204, lo.s);
+const me=await api('GET','/me',null,at); ok('A7 admin token dead after logout → 401', me.s===401, me.s);
+const b=await chromium.launch(CHROME ? {executablePath:CHROME} : {});
+const mk=async()=>{const c=await b.newContext({viewport:{width:1100,height:900}});await c.route('https://checkout.fake.invalid/**',r=>r.fulfill({contentType:'text/html',body:'<h1>fake stripe</h1>'}));return c};
+// ---- B. wizard EUR: BLIK hidden; stale caps → real 422 → alert + card button
+let ctx=await mk(); let page=await ctx.newPage();
+await page.goto(F+'/order/1?lang=pl'); await page.getByRole('group',{name:/walut/i}).getByRole('button',{name:'EUR',exact:true}).click(); await page.locator('#plan-standard').click();
+await page.getByRole('button',{name:/dalej/i}).click(); await page.waitForURL(/order\/2/);
+await page.locator('#f-email').fill(`s3b-${R}@example.test`); await page.locator('#f-pw').fill(SEC);
+for (const id of ['#c-terms','#c-health','#c-adult']) await page.locator(id).click();
+await page.getByRole('button',{name:/dalej/i}).click(); await page.waitForURL(/order\/3/);
+await page.locator('#f-sub').fill(`s3b-${R}`); await page.locator('#f-sec').fill(SEC);
+// 16.6 mmol without bgHigh → client error at bgHigh before any request
+let posts=0; page.on('request',r=>{if(/\/v1\/checkout/.test(r.url())&&r.method()==='POST')posts++});
+await page.locator('#f-customize').click(); await page.locator('#units-mmol').click(); await page.locator('#f-th-bgHigh').fill('');
+await page.locator('#f-th-bgTargetTop').fill('16.6');
+const err=await page.locator('#f-th-bgHigh-err').textContent({timeout:5000}).catch(()=>null);
+ok('B1 16.6 mmol: threshold_order on EMPTY bgHigh (client, default 14.4)', !!err&&/14[.,]4/.test(err), err);
+ok('B2 placeholder = default', (await page.locator('#f-th-bgHigh').getAttribute('placeholder'))?.replace(',','.')==='14.4');
+await page.screenshot({path:out+'/front-12-threshold-default.png',fullPage:true});
+await page.getByRole('button',{name:/dalej/i}).click(); await page.waitForTimeout(500);
+ok('B3 no POST /checkout when the client blocks', posts===0&&/order\/3/.test(page.url()));
+await page.locator('#f-th-bgTargetTop').fill('10'); await page.locator('#f-th-bgHigh').fill('');
+await page.getByRole('button',{name:/dalej/i}).click(); await page.waitForURL(/order\/4/);
+await page.locator('#pay-card').waitFor(); const blikCount=await page.locator('#pay-blik').count(); ok('B4 EUR plan: BLIK not offered (capabilities.currencies)', blikCount===0);
+ok('B5 note why BLIK is blocked', await page.getByTestId('method-blocked-blik').isVisible().catch(()=>false));
+await page.screenshot({path:out+'/front-13-eur-no-blik.png',fullPage:true});
+await ctx.close();
+// stale capabilities: route says blik for EUR
+ctx=await mk(); page=await ctx.newPage();
+await page.route('**/v1/billing/capabilities',r=>r.fulfill({status:200,contentType:'application/json',headers:{'access-control-allow-origin':F},body:JSON.stringify({methods:['card','blik'],currencies:{card:['EUR','PLN'],blik:['EUR','PLN']},blikMode:'manual_renewal',reminderDays:[7,3,1]})}));
+await page.goto(F+'/order/1?lang=pl'); await page.getByRole('group',{name:/walut/i}).getByRole('button',{name:'EUR',exact:true}).click(); await page.locator('#plan-standard').click();
+await page.getByRole('button',{name:/dalej/i}).click(); await page.waitForURL(/order\/2/);
+await page.locator('#f-email').fill(`s3c-${R}@example.test`); await page.locator('#f-pw').fill(SEC);
+for (const id of ['#c-terms','#c-health','#c-adult']) await page.locator(id).click();
+await page.getByRole('button',{name:/dalej/i}).click(); await page.waitForURL(/order\/3/);
+await page.locator('#f-sub').fill(`s3c-${R}`); await page.locator('#f-sec').fill(SEC);
+await page.getByRole('button',{name:/dalej/i}).click(); await page.waitForURL(/order\/4/);
+await page.locator('#pay-blik').click(); await page.locator('#c-renew').click(); await page.getByTestId('pay-submit').click();
+const al=page.getByTestId('problem-alert'); await al.waitFor({timeout:10000}).catch(()=>{});
+const alt=await al.textContent().catch(()=>null);
+ok('B6 real 422 → alert with instruction (PL)', !!alt&&/BLIK/.test(alt)&&/PLN/.test(alt)&&/kart/i.test(alt), alt);
+ok('B7 card switch button visible', await page.getByTestId('currency-switch-card').isVisible().catch(()=>false));
+await page.screenshot({path:out+'/front-14-currency-422-wizard.png',fullPage:true});
+await page.getByTestId('currency-switch-card').click().catch(()=>{});
+ok('B8 after the switch card is selected', await page.locator('#pay-card').isChecked().catch(()=>false));
+await page.getByTestId('pay-submit').click(); await page.waitForURL(/checkout\.fake\.invalid/,{timeout:15000}).catch(()=>{});
+ok('B9 pay by card → Stripe URL', /checkout\.fake\.invalid/.test(page.url()), page.url());
+// canceled → hint
+await page.goto(F+'/payment/return?ctx=order&canceled=1&lang=pl');
+await page.getByTestId('canceled-back').click(); await page.waitForTimeout(800);
+ok('B10 back from cancelled → /order/3?canceled=1 (secret not persisted)', /order\/3\?canceled=1/.test(page.url()), page.url());
+const hint=await page.getByTestId('secret-canceled-hint').textContent().catch(()=>null);
+ok('B11 API_SECRET hint visible', !!hint&&/API_SECRET/.test(hint), hint);
+await page.screenshot({path:out+'/front-15-canceled-secret-hint.png',fullPage:true});
+await ctx.close();
+// ---- C. admin sign-out button
+ctx=await mk(); page=await ctx.newPage();
+await page.goto(F+'/admin/login?lang=pl'); await page.locator('#al-email').fill('admin@smoke.test'); await page.locator('#al-pw').fill('admin-password-123');
+let code=await totp(); const prev=adm.j; // a code already used would be rejected (anti-replay): wait for the next window
+await page.waitForTimeout(31000); code=await totp();
+await page.locator('#al-totp').fill(code); await page.getByRole('button',{name:/Zaloguj jako administrator/i}).click();
+await page.waitForURL(/\/admin$/,{timeout:10000}).then(()=>ok('C1 admin login in UI',true),()=>ok('C1 admin login in UI',false,page.url()));
+const tk=await page.evaluate(()=>{const all={...localStorage,...sessionStorage};return Object.values(all).map(String).map(v=>(v.match(/eyJ[\w.-]+/)||[])[0]).find(Boolean)||Object.values(all).map(String).find(v=>v.length>20)});
+const lreq=page.waitForRequest(r=>/auth\/logout/.test(r.url())); const lres=page.waitForResponse(r=>/auth\/logout/.test(r.url()));
+await page.getByTestId('admin-signout').waitFor({timeout:8000}); await page.screenshot({path:out+'/front-16-admin-signout-button.png'});
+await page.getByTestId('admin-signout').click();
+const lr=await lres.catch(()=>null);
+ok('C2 sign-out → POST /v1/auth/logout → 204', lr?.status()===204, lr?.status());
+await page.waitForURL(/admin\/login/,{timeout:8000}).then(()=>ok('C3 redirect to /admin/login',true),()=>ok('C3 redirect',false,page.url()));
+const dead=tk?await api('GET','/me',null,tk):{s:'no-token'}; ok('C4 token revoked server-side (401)', dead.s===401, dead.s);
+ok('C5 local session cleared', await page.evaluate(()=>!Object.values({...localStorage,...sessionStorage}).some(v=>String(v).startsWith('eyJ')||(/token/i.test(String(v))&&false))) );
+await page.screenshot({path:out+'/front-17-admin-after-signout.png'});
+await b.close();
+console.log(`\n${pass}/${pass+fail} passed`);
