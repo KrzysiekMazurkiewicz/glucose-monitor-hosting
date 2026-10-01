@@ -5,15 +5,15 @@ import { tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
 
 /**
- * Side menu of the customer account (layout of the "Moje konto v4" mock-up). Only the screens that exist link
- * somewhere; the planned ones stay visible, greyed out with a "soon" badge, and are not focusable.
+ * Side menu of the customer account (layout of the "Moje konto v4" mock-up). The planned screens open a preview
+ * (/dashboard/:screen, example data, disabled controls) and carry a greyed "soon" badge.
  */
-type Item = { k: string; to?: string; plus?: boolean };
+type Item = { k: string; to: string; plus?: boolean; soon?: boolean };
 const GROUPS: { g: string; items: Item[] }[] = [
-  { g: 'monitoring', items: [{ k: 'start', to: '/dashboard' }, { k: 'today' }, { k: 'journal' }, { k: 'reports', plus: true }, { k: 'meals', plus: true }] },
-  { g: 'care', items: [{ k: 'alerts' }, { k: 'shifts', plus: true }, { k: 'share' }, { k: 'school' }, { k: 'ice' }] },
-  { g: 'health', items: [{ k: 'meds' }, { k: 'modes' }] },
-  { g: 'config', items: [{ k: 'people', to: '/dashboard#osoby' }, { k: 'sources' }, { k: 'gear' }, { k: 'integrations' }] },
+  { g: 'monitoring', items: [{ k: 'start', to: '/dashboard' }, { k: 'today', to: '/dashboard/today', soon: true }, { k: 'journal', to: '/dashboard/journal', soon: true }, { k: 'reports', to: '/dashboard/reports', soon: true, plus: true }, { k: 'meals', to: '/dashboard/meals', soon: true, plus: true }] },
+  { g: 'care', items: [{ k: 'alerts', to: '/dashboard/alerts', soon: true }, { k: 'shifts', to: '/dashboard/shifts', soon: true, plus: true }, { k: 'share', to: '/dashboard/share', soon: true }, { k: 'school', to: '/dashboard/school', soon: true }, { k: 'ice', to: '/dashboard/ice', soon: true }] },
+  { g: 'health', items: [{ k: 'meds', to: '/dashboard/meds', soon: true }, { k: 'modes', to: '/dashboard/modes', soon: true }] },
+  { g: 'config', items: [{ k: 'people', to: '/dashboard#osoby' }, { k: 'sources', to: '/dashboard/sources', soon: true }, { k: 'gear', to: '/dashboard/gear', soon: true }, { k: 'integrations', to: '/dashboard/integrations', soon: true }] },
   { g: 'account', items: [{ k: 'billing', to: '/dashboard#plan' }] },
 ];
 
@@ -29,14 +29,6 @@ function NavList({ current }: { current: string }) {
             {items.map((it) => {
               const label = tl(t, `an_${it.k}`);
               const row = 'flex min-h-[40px] items-center justify-between gap-2 rounded-[10px] px-3 py-2 text-[0.95rem]';
-              if (!it.to) {
-                return (
-                  <li key={it.k} className={cn(row, 'cursor-default text-muted')} data-soon={it.k}>
-                    <span>{label}</span>
-                    <span className="shrink-0 rounded-full border border-border px-2 py-px text-[0.65rem] font-bold uppercase tracking-[0.04em]">{t('l2_soon_badge')}</span>
-                  </li>
-                );
-              }
               const active = current === it.k;
               return (
                 <li key={it.k}>
@@ -45,14 +37,18 @@ function NavList({ current }: { current: string }) {
                     aria-current={active ? 'page' : undefined}
                     onClick={() => {
                       // same page: react-router does not scroll to a #hash on its own
-                      const id = it.to!.split('#')[1];
+                      const id = it.to.split('#')[1];
                       if (id) document.getElementById(id)?.scrollIntoView({ block: 'start' });
                       else window.scrollTo(0, 0);
                     }}
-                    className={cn(row, 'font-semibold text-foreground no-underline hover:bg-surface2 hover:text-foreground', active && 'bg-surface shadow-card')}
+                    data-soon={it.soon ? it.k : undefined}
+                    className={cn(row, 'no-underline hover:bg-surface2', it.soon ? 'text-muted hover:text-foreground' : 'font-semibold text-foreground hover:text-foreground', active && 'bg-surface font-semibold text-foreground shadow-card')}
                   >
                     <span>{label}</span>
-                    {it.plus ? <span className="rounded-full bg-primary-soft px-2 py-px text-[0.65rem] font-bold text-primary">PLUS</span> : null}
+                    <span className="flex shrink-0 gap-1">
+                      {it.plus ? <span className="rounded-full bg-primary-soft px-2 py-px text-[0.65rem] font-bold text-primary">PLUS</span> : null}
+                      {it.soon ? <span className="rounded-full border border-border px-2 py-px text-[0.65rem] font-bold uppercase tracking-[0.04em]">{t('l2_soon_badge')}</span> : null}
+                    </span>
                   </Link>
                 </li>
               );

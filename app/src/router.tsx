@@ -18,6 +18,7 @@ const WaitlistPage = page(() => import('@/features/waitlist/WaitlistPage'), 'Wai
 const ProvisionPage = page(() => import('@/features/provision/ProvisionPage'), 'ProvisionPage');
 const PaymentReturn = page(() => import('@/features/payments/PaymentReturn'), 'PaymentReturn');
 const MockCheckout = page(() => import('@/features/payments/MockCheckout'), 'MockCheckout');
+const AccountPreview = page(() => import('@/features/account/previews/PreviewPage'), 'PreviewPage');
 const Dashboard = page(() => import('@/features/dashboard/Dashboard'), 'Dashboard');
 const AdminPage = page(() => import('@/features/admin/AdminPage'), 'AdminPage');
 const AdminLoginPage = page(() => import('@/features/auth/AdminLoginPage'), 'AdminLoginPage');
@@ -60,6 +61,7 @@ export const routes: RouteObject[] = [
       { path: 'payment/return', element: <PaymentReturn /> },
       { path: 'mock/checkout/:paymentId', element: <MockCheckout /> },
       { path: 'dashboard', element: <Dashboard /> },
+      { path: 'dashboard/:screen', element: <AccountPreview /> },
       { path: 'admin', element: <AdminPage /> },
       { path: 'admin/login', element: <AdminLoginPage /> },
       { path: 'status', element: <StatusPage /> },

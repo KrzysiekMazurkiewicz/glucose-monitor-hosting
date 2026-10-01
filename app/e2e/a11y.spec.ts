@@ -105,7 +105,7 @@ test.describe('no horizontal overflow – German (longest words)', () => {
           document.documentElement.dataset['theme'] = th;
         }, theme);
         await page.setViewportSize({ width, height: 900 });
-        const routes = ['/', '/pricing', '/order/1', '/order/2', '/status', '/terms', '/privacy', '/emails', '/login', '/dashboard?mock=suspended', '/dashboard?mock=pastdue', '/admin?mock=admin', '/admin/login', '/payment/return?ctx=order&canceled=1', '/waitlist'];
+        const routes = ['/', '/pricing', '/order/1', '/order/2', '/status', '/terms', '/privacy', '/emails', '/login', '/dashboard?mock=suspended', '/dashboard?mock=pastdue', '/dashboard/today?mock=active', '/dashboard/alerts?mock=active', '/dashboard/share?mock=active', '/dashboard/reports?mock=active', '/admin?mock=admin', '/admin/login', '/payment/return?ctx=order&canceled=1', '/waitlist'];
         for (const r of routes) {
           await page.goto(r);
           await expect(page.locator('html')).toHaveAttribute('lang', 'de');
@@ -158,4 +158,24 @@ test.describe('axe – instance settings (step 3) incl. the low-alarm warning', 
     const bad = res.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
     expect(bad.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).slice(0, 3).join(', ')}`)).toEqual([]);
   });
+});
+
+test.describe('axe – account preview screens (planned features, example data)', () => {
+  for (const screen of ['today', 'journal', 'reports', 'meals', 'alerts', 'shifts', 'share', 'school', 'ice', 'meds', 'modes', 'sources', 'gear', 'integrations']) {
+    for (const theme of ['light', 'dark'] as const) {
+      test(`${screen} (${theme}) has no serious/critical violations and no sideways scroll at 390 px`, async ({ page }) => {
+        await page.addInitScript((th) => {
+          window.localStorage.setItem('gh-theme', th);
+          document.documentElement.dataset['theme'] = th;
+        }, theme);
+        await page.setViewportSize({ width: 390, height: 900 });
+        await page.goto(`/dashboard/${screen}?mock=active`);
+        await expect(page.getByTestId('preview-banner')).toBeVisible();
+        const res = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+        const bad = res.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
+        expect(bad.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).slice(0, 3).join(', ')}`)).toEqual([]);
+        await noHorizontalOverflow(page);
+      });
+    }
+  }
 });
