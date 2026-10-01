@@ -8,6 +8,7 @@ import { FakeContainerRuntime } from './fakes/fake-runtime.js';
 import { LoggingFakeMailer } from './fakes/logging-mailer.js';
 import { mailerFromConfig } from './infra/mailer-factory.js';
 import { FakeMongoAdmin } from './fakes/fake-mongo.js';
+import { FakeRouteWriter } from './fakes/fake-routes.js';
 import { FakePaymentProvider } from './fakes/fake-payments.js';
 import { MemoryStorage } from './fakes/memory-storage.js';
 import { createHandlers } from './orchestrator/handlers.js';
@@ -46,7 +47,7 @@ export function buildDevFromEnv(env: Record<string, string | undefined> = proces
   const mailer = mailerFromConfig(config, () => new LoggingFakeMailer(log('info')), { info: log('info'), warn: log('warn'), error: log('error') }).mailer; // klucz Resend => prawdziwe maile; brak => LoggingFakeMailer
   const ctx: Ctx = {
     db: createPool(config.databaseUrl), config, clock: new SystemClock(), secretBox: new SecretBox(config.encryptionKey), payments,
-    runtime: new FakeContainerRuntime(), mongo: new FakeMongoAdmin(), queue, mailer, storage: new MemoryStorage(),
+    runtime: new FakeContainerRuntime(), mongo: new FakeMongoAdmin(), queue, mailer, ...(config.traefik.mode === 'file' ? { routes: new FakeRouteWriter() } : {}), storage: new MemoryStorage(),
     log: { info: log('info'), warn: log('warn'), error: log('error') }, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   };
   queue.register(createHandlers(ctx));

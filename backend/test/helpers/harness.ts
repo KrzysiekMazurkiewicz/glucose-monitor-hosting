@@ -10,6 +10,7 @@ import { FakeClock } from '../../src/domain/time.js';
 import { FakeContainerRuntime } from '../../src/fakes/fake-runtime.js';
 import { FakeMailer } from '../../src/fakes/fake-mailer.js';
 import { FakeMongoAdmin } from '../../src/fakes/fake-mongo.js';
+import { FakeRouteWriter } from '../../src/fakes/fake-routes.js';
 import { FakePaymentProvider, StripeFixtures, stripeEvent } from '../../src/fakes/fake-payments.js';
 import { MemoryStorage } from '../../src/fakes/memory-storage.js';
 import { InProcessQueue } from '../../src/queue/in-process.js';
@@ -25,6 +26,7 @@ export interface Harness {
   runtime: FakeContainerRuntime;
   mongo: FakeMongoAdmin;
   mailer: FakeMailer;
+  routes: FakeRouteWriter;
   queue: InProcessQueue;
   storage: MemoryStorage;
   config: AppConfig;
@@ -58,10 +60,12 @@ export async function createHarness(o: { env?: Record<string, string>; start?: s
   const runtime = new FakeContainerRuntime();
   const mongo = new FakeMongoAdmin();
   const mailer = new FakeMailer();
+  const routes = new FakeRouteWriter();
   const storage = new MemoryStorage(() => clock.now());
   const queue = new InProcessQueue({ maxAttempts: o.maxAttempts ?? 3 });
   const ctx: Ctx = {
     db, config, clock, secretBox: new SecretBox(config.encryptionKey), payments, runtime, mongo, queue, mailer, storage,
+    ...(config.traefik.mode === 'file' ? { routes } : {}),
     log: { info() {}, warn() {}, error() {} }, sleep: async () => {},
   };
   queue.register(createHandlers(ctx));
@@ -81,7 +85,7 @@ export async function createHarness(o: { env?: Record<string, string>; start?: s
 
   let n = 0;
   return {
-    ctx, app, clock, payments, runtime, mongo, mailer, queue, storage, config, api,
+    ctx, app, clock, payments, runtime, mongo, mailer, routes, queue, storage, config, api,
     async close() {
       await app.close();
       await db.end();

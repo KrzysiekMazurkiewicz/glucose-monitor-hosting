@@ -1,6 +1,7 @@
 import type { Ctx } from '../ctx.js';
 import { withTx } from '../db.js';
 import { containerNameFor } from '../services/instance-spec.js';
+import { publishRoute, unpublishRoute } from './routing.js';
 
 /**
  * Dopasowanie kontenera do stanu subskrypcji. JEDYNE akcje: start / stop. Dane (Mongo, wolumeny, backupy) nigdy nie są tu ruszane.
@@ -19,11 +20,13 @@ export async function reconcileInstance(ctx: Ctx, instanceId: string): Promise<'
   if (!shouldRun && !shouldStop) return 'skipped';
   const now = ctx.clock.now();
   if (shouldStop) {
+    await unpublishRoute(ctx, row.subdomain); // zawieszona instancja: adres przestaje odpowiadać (404), dane zostają
     await ctx.runtime.stop(name);
     await ctx.db.query(`UPDATE instances SET status='stopped', health_ok=false, updated_at=$2 WHERE id=$1`, [instanceId, now]);
     return 'stopped';
   }
   await ctx.runtime.start(name);
+  await publishRoute(ctx, row.subdomain);
   await ctx.db.query(`UPDATE instances SET status='running', updated_at=$2 WHERE id=$1`, [instanceId, now]);
   return 'started';
 }

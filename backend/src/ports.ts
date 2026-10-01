@@ -84,6 +84,16 @@ export interface ContainerRuntime {
   probeStatus(name: string): Promise<{ ok: boolean; httpStatus?: number; error?: string }>;
 }
 
+// ------------------------------------------------------------------ routing (Traefik file provider)
+export interface RouteWriter {
+  /** Idempotentne: zapisuje (atomowo) konfigurację routera dla `ns-<subdomain>`. Plik NIE zawiera ENV ani sekretów kontenera. */
+  writeRoute(subdomain: string): Promise<void>;
+  /** Idempotentne; brak pliku = sukces. */
+  removeRoute(subdomain: string): Promise<void>;
+  /** Subdomeny, dla których istnieje plik zarządzany przez orchestrator (do uzgadniania). */
+  listRoutes(): Promise<string[]>;
+}
+
 // ------------------------------------------------------------------ mongo
 export interface MongoAdmin {
   /** Idempotentne: tworzy użytkownika z rolą readWrite WYŁĄCZNIE na `db` albo ustawia to samo hasło, jeśli istnieje. */

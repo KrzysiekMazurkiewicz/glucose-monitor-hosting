@@ -5,6 +5,7 @@ import { applyEvent, lockSub } from '../services/subscriptions.js';
 import { enqueueEmail, flushOutbox } from '../services/outbox.js';
 import { sweepUnprocessedWebhooks } from '../services/webhooks.js';
 import { capacitySnapshot } from './capacity.js';
+import { reconcileRoutes } from './routing.js';
 import { purgeSubscription } from './purge.js';
 import { containerNameFor } from '../services/instance-spec.js';
 
@@ -48,6 +49,7 @@ export async function runSchedulerTick(ctx: Ctx): Promise<TickReport> {
   await safe('reminders', async () => { rep.reminders = await sendRenewalReminders(ctx); });
   await safe('checkoutExpiry', async () => { rep.checkoutsExpired = await expireAbandonedCheckouts(ctx); });
   await safe('waitlist', async () => { rep.waitlistInvited = await retryWaitlisted(ctx); });
+  await safe('routes', async () => { await reconcileRoutes(ctx); });
   await safe('health', async () => { rep.health = await healthCheck(ctx); });
   await safe('webhookSweep', async () => { rep.webhooksSwept = await sweepUnprocessedWebhooks(ctx); });
   await safe('jobSweep', async () => { rep.recovered = await sweepLostJobs(ctx); });

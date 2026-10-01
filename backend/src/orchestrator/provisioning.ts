@@ -7,6 +7,7 @@ import { audit } from '../services/audit.js';
 import { buildContainerSpec, containerNameFor, instanceUrl, mongoDbNameFor, mongoUserFor } from '../services/instance-spec.js';
 import { computeMaxInstances } from '../domain/capacity.js';
 import { usedSlots } from './capacity.js';
+import { publishRoute, unpublishRoute } from './routing.js';
 
 /** Symulacja crashu procesu w teście: propaguje się bez rollbacku (prawdziwy crash = brak rollbacku, wznowienie przez retry joba). */
 export class SimulatedCrash extends Error {
@@ -33,6 +34,7 @@ interface InstRow {
  *  2 mongo     – baza + użytkownik readWrite tylko na swoją bazę (nazwy i hasło zapisane PRZED utworzeniem)
  *  3 container – ensureContainer (ta sama nazwa => ten sam kontener)
  *  4 probe     – GET /api/v1/status
+ *  4b route    – (TRAEFIK_MODE=file) plik routingu Traefika
  *  5 finalize  – instancja running, subskrypcja active (PROVISION_OK), mail
  * Błąd kroku (po STEP_ATTEMPTS próbach) => rollback zasobów => subskrypcja failed.
  * `finalAttempt` = to ostatnia próba joba: nieoczekiwany wyjątek też kończy się rollbackiem.
@@ -153,6 +155,10 @@ async function runSaga(ctx: Ctx, instanceId: string, o: { finalAttempt?: boolean
     if (!ok) throw new Error(`status probe failed: ${lastErr}`);
     await step(ctx, inst.id, 'probe');
 
+    // ---- 4b. routing (Traefik file provider): dopiero po udanej sondzie, żeby adres nie odpowiadał 502 przed startem Nightscouta
+    await withRetries(ctx, () => publishRoute(ctx, inst.subdomain));
+    await step(ctx, inst.id, 'route');
+
     // ---- 5. finalize
     const done = await withTx(ctx.db, async (tx, after) => {
       const sub = await lockSub(tx, inst.subscription_id);
@@ -183,6 +189,11 @@ export async function rollback(ctx: Ctx, inst: InstRow, reason: string): Promise
   await ctx.db.query(`UPDATE instances SET provision_step='rolling_back', provision_error=$2, updated_at=$3 WHERE id=$1`, [inst.id, reason.slice(0, 300), ctx.clock.now()]);
   const fresh = (await ctx.db.query('SELECT * FROM instances WHERE id=$1', [inst.id])).rows[0] as InstRow;
   const errors: string[] = [];
+  try {
+    await unpublishRoute(ctx, fresh.subdomain);
+  } catch (e) {
+    errors.push(`route: ${(e as Error).message}`);
+  }
   try {
     await ctx.runtime.remove(containerNameFor(fresh.subdomain));
   } catch (e) {

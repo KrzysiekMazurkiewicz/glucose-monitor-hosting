@@ -4,6 +4,7 @@ import { transition } from '../domain/state-machine.js';
 import { audit } from '../services/audit.js';
 import { containerNameFor } from '../services/instance-spec.js';
 import { applyEvent, lockSub } from '../services/subscriptions.js';
+import { unpublishRoute } from './routing.js';
 
 export type PurgeResult = 'deleted' | 'not_due' | 'not_applicable';
 
@@ -28,6 +29,7 @@ export async function purgeSubscription(ctx: Ctx, subscriptionId: string): Promi
 
     const insts = (await tx.query('SELECT * FROM instances WHERE subscription_id=$1 AND status <> $2 FOR UPDATE', [sub.id, 'deleted'])).rows;
     for (const i of insts) {
+      await unpublishRoute(ctx, i.subdomain);
       await ctx.runtime.remove(containerNameFor(i.subdomain));
       if (i.mongo_db && i.mongo_user) await ctx.mongo.dropTenant({ db: i.mongo_db, user: i.mongo_user });
       const bk = (await tx.query('SELECT id, object_key FROM backups WHERE instance_id=$1', [i.id])).rows;
