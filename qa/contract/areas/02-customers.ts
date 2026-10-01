@@ -69,8 +69,11 @@ export async function run() {
   check('me', 'POST /v1/me/cancel → 200 Subscription, cancelAtPeriodEnd true, nextBillingAt null', cn.status === 200 && cn.body?.cancelAtPeriodEnd === true && cn.body?.nextBillingAt === null, show(cn.body));
   const rsm = await call('A resume', 'POST', '/v1/me/resume', { token: A.token });
   check('me', 'POST /v1/me/resume → 200, cancelAtPeriodEnd false', rsm.status === 200 && rsm.body?.cancelAtPeriodEnd === false);
-  const co2 = await checkoutC('A checkout przy aktywnej sub', A.token, 'standard-month-pln', 'card', sub('a3'));
-  check('checkout', 'checkout przy istniejącej subskrypcji → 409 subscription_exists', isProblem(co2, 409, 'subscription_exists'), show(co2.body));
+  const co2 = await checkoutC('A checkout kolejnej instancji', A.token, 'standard-month-pln', 'card', sub('a3'));
+  check('checkout', 'checkout przy istniejącej subskrypcji → 201 KOLEJNA instancja (osobna subskrypcja, wiele instancji na konto)', co2.status === 201 && uuid(co2.body?.subscriptionId) && co2.body?.subscriptionId !== A.sub, show(co2.body));
+  const ainst = await call('A /me/instances', 'GET', '/v1/me/instances', { token: A.token });
+  const amain = (await me('A /me po zamówieniu kolejnej', A.token)).body;
+  check('me', 'GET /v1/me/instances: obie subskrypcje; niedokończone zamówienie nie przejmuje /me (status active, ta sama subskrypcja)', ainst.status === 200 && ainst.body?.items?.length === 2 && amain?.status === 'active' && amain?.subscription?.id === A.sub && amain?.instances?.length === 2, show({ n: ainst.body?.items?.length, s: amain?.status }));
   const rn = await call('A renew (recurring)', 'POST', '/v1/me/renew', { token: A.token, key: idem('renew'), body: { method: 'card' } });
   check('renew', 'renew przy billingMode recurring → 409 not_manual_renewal', isProblem(rn, 409, 'not_manual_renewal'), show(rn.body));
 

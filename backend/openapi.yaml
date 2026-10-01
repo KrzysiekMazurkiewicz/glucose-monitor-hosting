@@ -207,6 +207,7 @@ paths:
         Wymaga `Idempotency-Key`. Cena planu 0 → bez dostawcy, odpowiedź 202 i natychmiastowa aktywacja okresu próbnego.
         Płatny plan → 201 z `payment.checkoutUrl`. Tryb rozliczania: karta = `recurring`; BLIK = `recurring` tylko gdy włączone (`BLIK_RECURRING_ENABLED`, PLN), w przeciwnym razie `manual_renewal` (płatność jednorazowa + przypomnienia 7/3/1 dzień).
         Brak miejsc → 409 `capacity_full` (klient kieruje się na `/v1/waitlist`).
+        Wiele instancji na konto: kolejny checkout zalogowanego konta zakłada KOLEJNĄ instancję (osobna subskrypcja). Limit `MAX_INSTANCES_PER_ACCOUNT` (domyślnie 5, w trybie testowym 3) → 409 `instance_limit_reached` (pole `limit`); konto z niezapłaconą instancją (`past_due`, `suspended`, retencja) → 409 `outstanding_payment`. Porzucony checkout (`pending_payment`) jest ponownie użyty i nie liczy się do limitu.
         Metoda spoza `GET /v1/billing/capabilities` (`methods`) → 422 `method_not_available`; metoda niewspierająca waluty planu (BLIK/P24 poza PLN, `sepa_debit` poza EUR) → 422 `currency_not_supported_for_method` (`capabilities.currencies`). Plan za 0 nie sprawdza metody/waluty.
         Semantyczny błąd `instanceSettings` (zakres per jednostka, złe jednostki, kolejność progów lub alarmów timeago) → 422 `invalid_instance_settings` z `errors[]` i czytelnym `detail`; nic nie jest zapisywane. `errors[].code` ∈ `out_of_range`, `wrong_units`, `threshold_order`, `timeago_order`; dokładne zakresy per jednostka (w tym lukę mmol 33,4–49 → `out_of_range`) opisuje schemat `InstanceSettings`.
         Konto zawieszone przez admina (`suspensionReason=admin`) → 409 problem+json (type `…/problems/suspended-by-admin`, code `suspended_by_admin`): płatność nie odblokuje konta.
@@ -257,11 +258,24 @@ paths:
         '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/instances:
+    get:
+      tags: [me]
+      summary: Wszystkie instancje Nightscout konta (od najstarszej)
+      description: 'Konto może mieć kilka instancji (limit `MAX_INSTANCES_PER_ACCOUNT`, domyślnie 5). Każda pozycja = subskrypcja + instancja, jak `GET /v1/me/subscription?subscriptionId=…`. Akcje na konkretnej instancji: parametr `subscriptionId`.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/MeInstance' } } } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/me/subscription:
     get:
       tags: [me]
       summary: Subskrypcja klienta
       security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubscriptionId' }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Subscription' } } } }
         '401': { $ref: '#/components/responses/Problem' }
@@ -279,7 +293,7 @@ paths:
         `method`: ten sam zbiór co w `CheckoutRequest.method` (`card`, `blik`, `paypal`; domyślnie `blik`). Dostępność metody w danej instalacji = `GET /v1/billing/capabilities` (`methods`): metoda spoza listy (dziś `paypal` przy `PAYPAL_ENABLED=false`) → 422 `method_not_available`.
         Waluta planu konta musi być obsługiwana przez metodę (`capabilities.currencies[method]`; BLIK/P24 tylko PLN, SEPA tylko EUR) – inaczej 422 `currency_not_supported_for_method`.
       security: [{ bearer: [] }, { cookieAuth: [] }]
-      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }, { $ref: '#/components/parameters/CsrfToken' }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }, { $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
       requestBody:
         content: { application/json: { schema: { type: object, additionalProperties: false, properties: { method: { enum: [card, blik, paypal, p24, sepa_debit], default: blik, description: "Jak `CheckoutRequest.method`; dostępność = GET /v1/billing/capabilities (metoda spoza GET /v1/payment-methods → 422 `method_not_available`)" } } } } }
       responses:
@@ -297,7 +311,7 @@ paths:
       tags: [me]
       summary: Anuluj na koniec okresu (dostęp do końca okresu; potem suspended, dane zostają)
       security: [{ bearer: [] }, { cookieAuth: [] }]
-      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
       responses:
         '200': { description: Zaktualizowana subskrypcja, content: { application/json: { schema: { $ref: '#/components/schemas/Subscription' } } } }
         '401': { $ref: '#/components/responses/Problem' }
@@ -311,7 +325,7 @@ paths:
       tags: [me]
       summary: Cofnij anulowanie (przed końcem okresu)
       security: [{ bearer: [] }, { cookieAuth: [] }]
-      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
       responses:
         '200': { description: Zaktualizowana subskrypcja, content: { application/json: { schema: { $ref: '#/components/schemas/Subscription' } } } }
         '401': { $ref: '#/components/responses/Problem' }
@@ -325,7 +339,7 @@ paths:
       tags: [me]
       summary: Restart kontenera instancji (asynchronicznie)
       security: [{ bearer: [] }, { cookieAuth: [] }]
-      parameters: [{ $ref: '#/components/parameters/IdempotencyKeyOptional' }, { $ref: '#/components/parameters/CsrfToken' }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKeyOptional' }, { $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
       responses:
         '202': { description: Przyjęto, headers: { Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' } }, content: { application/json: { schema: { type: object, properties: { instanceId: { type: string, format: uuid }, accepted: { type: boolean } } } } } }
         '401': { $ref: '#/components/responses/Problem' }
@@ -339,6 +353,7 @@ paths:
       tags: [me]
       summary: Metadane backupów (bez kluczy obiektów i bez zawartości)
       security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubscriptionId' }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Backups' } } } }
         '401': { $ref: '#/components/responses/Problem' }
@@ -541,6 +556,12 @@ components:
       in: header
       required: false
       schema: { type: string, minLength: 8, maxLength: 128 }
+    SubscriptionId:
+      name: subscriptionId
+      in: query
+      required: false
+      description: 'Wybór jednej z instancji Nightscout konta (wiele instancji na konto; każda = osobna subskrypcja, id z `GET /v1/me/instances`). Brak = najnowsza instancja (zachowanie dla kont z jedną instancją). Id spoza konta → 404 `subscription_not_found` / `instance_not_found`; nie-UUID → 422 `validation_error`.'
+      schema: { type: string, format: uuid }
     Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
     Offset: { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
     SubId: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -574,7 +595,7 @@ components:
         status: { type: integer }
         code:
           type: string
-          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA. 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `subscription_exists`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`, 400 `idempotency_key_invalid`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu.
+          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA. 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`, 400 `idempotency_key_invalid`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu.
         detail: { type: string }
         instance: { type: string }
         errors:
@@ -799,7 +820,7 @@ components:
           properties: { step: { type: [string, 'null'] }, failed: { type: boolean }, waitlisted: { type: boolean } }
     Me:
       type: object
-      required: [id, email, role, locale, timezone, createdAt, status, suspendedAt, dataDeletionAt, subscription, instance]
+      required: [id, email, role, locale, timezone, createdAt, status, suspendedAt, dataDeletionAt, subscription, instance, instances]
       description: 'Wszystkie klucze są ZAWSZE obecne w odpowiedzi; `status`, `subscription` i `instance` mogą mieć wartość null (brak subskrypcji / konto admina).'
       properties:
         id: { type: string, format: uuid }
@@ -812,6 +833,13 @@ components:
         suspendedAt: { type: [string, 'null'], format: date-time, description: 'Kiedy konto zostało zawieszone (brak płatności ALBO admin – ten sam zegar). null, gdy status ≠ suspended. Równe subscription.suspendedAt.' }
         dataDeletionAt: { type: [string, 'null'], format: date-time, description: 'Najwcześniejszy termin usunięcia danych (= subscription.dataRetainedUntil = delete_after): suspendedAt + RETENTION_DAYS (60) + DELETION_WARNING_DAYS (14); po mailu ostrzegawczym (przejściu w scheduled_deletion) co najmniej now + DELETION_WARNING_DAYS. null, gdy status ≠ suspended. Dotyczy też zawieszenia przez admina (nie jest bezterminowe); odwieszenie (unsuspend) zeruje zegar i oba pola.' }
         subscription: { oneOf: [{ $ref: '#/components/schemas/Subscription' }, { type: 'null' }] }
+        instance: { oneOf: [{ $ref: '#/components/schemas/Instance' }, { type: 'null' }] }
+        instances: { type: array, items: { $ref: '#/components/schemas/MeInstance' }, description: 'Wszystkie instancje konta (od najstarszej). `subscription`/`instance` (i `status`, `suspendedAt`, `dataDeletionAt`) dotyczą najnowszej – zgodność dla kont z jedną instancją. Admin: [].' }
+    MeInstance:
+      type: object
+      required: [subscription, instance]
+      properties:
+        subscription: { $ref: '#/components/schemas/Subscription' }
         instance: { oneOf: [{ $ref: '#/components/schemas/Instance' }, { type: 'null' }] }
     Backups:
       type: object

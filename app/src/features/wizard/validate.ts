@@ -84,8 +84,9 @@ export function validatePayment(d: Draft, _free: boolean, t: TFunction): FieldEr
 }
 
 /** First wizard step whose data is still missing (secrets are in memory only, so a reload sends the customer back). */
-export function firstIncompleteStep(d: Draft, s: Secrets, t: TFunction): 1 | 2 | 3 | 4 {
-  if (Object.keys(validateAccount(d, s, t)).length) return 2;
+/** `existingAccount`: a signed-in customer adds another instance – there is no account step to complete */
+export function firstIncompleteStep(d: Draft, s: Secrets, t: TFunction, existingAccount = false): 1 | 2 | 3 | 4 {
+  if (!existingAccount && Object.keys(validateAccount(d, s, t)).length) return 2;
   if (Object.keys(validateInstance(d, s, t)).length) return 3;
   return 4;
 }

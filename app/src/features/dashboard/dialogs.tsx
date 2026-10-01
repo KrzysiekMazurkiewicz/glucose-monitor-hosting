@@ -21,6 +21,7 @@ import { methodLabel, planLabel, tl } from '@/lib/i18nHelpers';
 import { generateSecret } from '@/lib/validation';
 import { cn } from '@/lib/utils';
 import { useLive } from '@/components/Live';
+import { rememberPendingPayment } from '@/features/payments/pendingPayment';
 
 /** Generic confirm dialog: Radix handles focus trap, Escape and focus return. */
 export function ConfirmDialog({
@@ -298,12 +299,13 @@ export function PayDialog({
         if (!upgradePlan) return;
         url = (await api.changePlan({ planId: upgradePlan.id, method: m }, k)).payment?.checkoutUrl ?? null;
       } else if (manual) {
-        url = (await api.renew({ method: m }, k)).payment.checkoutUrl;
+        url = (await api.renew({ method: m }, k, sub.id)).payment.checkoutUrl;
       } else {
         url = (await api.updatePaymentMethod(k)).payment.checkoutUrl;
       }
       key.settle();
       if (url) {
+        rememberPendingPayment(sub.id);
         redirect.to(url);
         return; // the browser leaves – keep the button busy
       }

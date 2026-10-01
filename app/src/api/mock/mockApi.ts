@@ -5,6 +5,7 @@ import { ApiError, makeProblem, networkProblem } from '../problem';
 import type { CallOptions, GlucoApi } from '../ports';
 import type {
   AdminCustomerDto,
+  InstanceDto,
   AdminCustomersQuery,
   AdminLoginRequest,
   InstanceSettingsDto,
@@ -58,6 +59,8 @@ import { ADMIN_EMAIL } from './seed';
 /** admin suspension: data is kept 60 + 14 days (backend config, shown from GET /v1/me → dataDeletionAt) */
 const SUSPENSION_RETENTION_DAYS = RETENTION_DAYS;
 /** the backend saga (openapi AdminInstance.provisionStep): capacity → mongo → container → probe → done; on failure rolling_back → rolled_back */
+/** backend MAX_INSTANCES_PER_ACCOUNT default */
+const MAX_INSTANCES = 5;
 const STEPS: ProvisionStep[] = ['capacity', 'mongo', 'container', 'probe', 'done'];
 const MAGIC_TOKEN_RE = /^[A-Za-z0-9._~-]{8,512}$|^(expired|used|invalid)$/;
 const IDEM_KEY_RE = /^[A-Za-z0-9_\-:.]{8,128}$/;
@@ -265,6 +268,7 @@ export class MockApi implements GlucoApi {
         changed = true;
       }
       if (now >= cs.confirmAt) {
+        this.focus(cs.subscriptionId, true);
         this.settleCheckout(cs);
         changed = true;
       }
@@ -545,8 +549,37 @@ export class MockApi implements GlucoApi {
 
   /* -------------------------------------------------------------- customer */
 
-  private sub(): SubscriptionDto {
+  /** all instances of the account, oldest first */
+  private slots(): { subscription: SubscriptionDto; instance: InstanceDto | null }[] {
+    const db = this.db;
+    const cur = db.subscription ? [{ subscription: db.subscription, instance: db.instance }] : [];
+    const rank = (id: string) => (db.instanceOrder ?? []).indexOf(id); // seeded instances (not in the list) come first
+    return [...(db.others ?? []), ...cur].sort((a, b) => rank(a.subscription.id) - rank(b.subscription.id));
+  }
+
+  /** brings the given instance into focus (`db.subscription` / `db.instance`); unknown id → 404 like the backend (no IDOR) */
+  private focus(subscriptionId?: string, quiet = false): void {
+    const db = this.db;
+    if (!subscriptionId || db.subscription?.id === subscriptionId) return;
+    const idx = (db.others ?? []).findIndex((o) => o.subscription.id === subscriptionId);
+    if (idx < 0) {
+      if (quiet) return;
+      fail('subscription_not_found', 404, 'No subscription');
+    }
+    const others = db.others ?? [];
+    const [next] = others.splice(idx, 1);
+    if (db.subscription) others.push({ subscription: db.subscription, instance: db.instance, backups: db.backups, provisioning: db.provisioning });
+    db.others = others;
+    db.subscription = next!.subscription;
+    db.instance = next!.instance;
+    db.backups = next!.backups;
+    db.provisioning = next!.provisioning;
+    this.persist(db);
+  }
+
+  private sub(subscriptionId?: string): SubscriptionDto {
     this.requireSession();
+    this.focus(subscriptionId);
     this.settleDue();
     if (!this.db.subscription) fail('subscription_not_found', 404, 'No subscription');
     return this.db.subscription;
@@ -557,7 +590,7 @@ export class MockApi implements GlucoApi {
     const s = this.requireAnySession();
     if (s.role === 'admin') {
       // openapi Me: an admin (2FA session) has role=admin, subscription = instance = null
-      return { id: 'acc_admin', email: s.email, role: 'admin', locale: 'en', timezone: 'UTC', createdAt: addDaysIso(-400), status: null, subscription: null, instance: null, suspendedAt: null, dataDeletionAt: null };
+      return { id: 'acc_admin', email: s.email, role: 'admin', locale: 'en', timezone: 'UTC', createdAt: addDaysIso(-400), status: null, subscription: null, instance: null, instances: [], suspendedAt: null, dataDeletionAt: null };
     }
     this.settleDue();
     const a = this.db.account;
@@ -572,20 +605,21 @@ export class MockApi implements GlucoApi {
       status: sub?.status ?? null,
       subscription: sub,
       instance: this.db.instance,
+      instances: this.slots(),
       // backend GET /me: only while suspended; dataDeletionAt = subscription.dataRetainedUntil (also in scheduled_deletion, where `deletionScheduled` is set)
       suspendedAt: sub?.status === 'suspended' ? sub.suspendedAt : null,
       dataDeletionAt: sub?.status === 'suspended' ? sub.dataRetainedUntil : null,
     });
   }
 
-  async getSubscription(o?: CallOptions): Promise<SubscriptionDto> {
+  async getSubscription(o?: CallOptions & { subscriptionId?: string }): Promise<SubscriptionDto> {
     await this.gate(o);
-    return structuredClone(this.sub());
+    return structuredClone(this.sub(o?.subscriptionId));
   }
 
   private startCheckout(kind: CheckoutKind, method: PaymentMethodType, plan: PlanDto, billingMode: CheckoutRec['billingMode']): PaymentInfoDto {
     const id = nextId(this.db, 'cs');
-    const rec: CheckoutRec = { id, kind, method, planId: plan.id, amountMinor: plan.priceMinor, currency: plan.currency, billingMode, status: 'open', confirmAt: null };
+    const rec: CheckoutRec = { id, kind, method, planId: plan.id, amountMinor: plan.priceMinor, currency: plan.currency, billingMode, status: 'open', confirmAt: null, subscriptionId: this.db.subscription?.id };
     this.db.checkouts[id] = rec;
     this.db.counters.checkouts += 1;
     return {
@@ -608,8 +642,16 @@ export class MockApi implements GlucoApi {
     return this.idem(key, 'checkout', req, () => {
       this.requireSession();
       const db = this.db;
-      const live = db.subscription;
-      if (live?.suspensionReason === 'admin') suspendedByAdmin();
+      const all = this.slots().map((x) => x.subscription);
+      if (all.some((x) => x.suspensionReason === 'admin')) suspendedByAdmin();
+      // an unpaid order of the account is reused (backend: pending_payment), never a second one
+      const unpaid = [
+        ...(db.subscription && !db.provisioning ? [db.subscription] : []),
+        ...(db.others ?? []).filter((o) => !o.provisioning).map((o) => o.subscription),
+      ];
+      const pending = unpaid.find((x) => x.status === 'pending');
+      if (pending) this.focus(pending.id);
+      let live = pending ? db.subscription : null;
       const errors: FieldProblem[] = [];
       if (typeof req.apiSecret !== 'string' || req.apiSecret.length < 12 || req.apiSecret.length > 64 || /\s/.test(req.apiSecret)) {
         errors.push({ field: 'apiSecret', code: req.apiSecret && req.apiSecret.length > 64 ? 'too_big' : 'too_small' });
@@ -637,7 +679,20 @@ export class MockApi implements GlucoApi {
       const sd = req.subdomain.trim().toLowerCase();
       if (RESERVED_SUBDOMAINS.includes(sd)) fail('subdomain_invalid', 422, 'Subdomain is not allowed: reserved', { detail: 'Subdomain is not allowed: reserved', reason: 'reserved' });
       if (db.adminCustomers.some((c) => c.subdomain === sd)) fail('subdomain_taken', 409, 'Subdomain is already taken');
-      if (live && live.status !== 'pending') fail('subscription_exists', 409, 'Account already has a subscription');
+      if (!live) {
+        if (all.some((x) => x.status === 'past_due' || x.status === 'suspended' || x.deletionScheduled)) {
+          fail('outstanding_payment', 409, 'Settle the unpaid instance first');
+        }
+        if (all.length >= MAX_INSTANCES) fail('instance_limit_reached', 409, 'Instance limit reached', { limit: MAX_INSTANCES });
+        if (db.subscription) {
+          // the new instance takes the focus; the current one joins the others
+          db.others = [...(db.others ?? []), { subscription: db.subscription, instance: db.instance, backups: db.backups, provisioning: db.provisioning }];
+          db.subscription = null;
+          db.instance = null;
+          db.provisioning = null;
+          live = null;
+        }
+      }
       if (!live && db.capacity.taken >= db.capacity.total) fail('capacity_full', 409, 'No free slots – join the waitlist');
       const method: PaymentMethodType = req.method ?? 'card';
       const billingMode = this.billingModeFor(method, plan);
@@ -645,6 +700,7 @@ export class MockApi implements GlucoApi {
       const effMethod: PaymentMethodType | 'none' = free ? 'none' : method;
       if (!live) db.capacity.taken += 1;
       const subId = live?.id ?? nextId(db, 'sub');
+      if (!live) db.instanceOrder = [...(db.instanceOrder ?? []), subId];
       const instId = db.instance?.id ?? nextId(db, 'ins');
       db.subscription = {
         id: subId,
@@ -689,14 +745,13 @@ export class MockApi implements GlucoApi {
       }
       if (disablesLowAlarm(req.instanceSettings)) db.counters.alarmAudits += 1;
       db.backups = [];
-      db.invoices = [];
       return { subscriptionId: subId, instanceId: instId, status: 'pending' as const, payment, instanceUrl: instanceUrl(sd) };
     });
   }
 
-  async renew(req: RenewRequest, key: string): Promise<RenewResponseDto> {
-    return this.idem(key, 'renew', req, () => {
-      const sub = this.sub();
+  async renew(req: RenewRequest, key: string, subscriptionId?: string): Promise<RenewResponseDto> {
+    return this.idem(key, 'renew', { ...req, subscriptionId: subscriptionId ?? null }, () => {
+      const sub = this.sub(subscriptionId);
       if (req.method) this.assertMethodAvailable(req.method);
       if (sub.suspensionReason === 'admin') suspendedByAdmin();
       if (sub.billingMode !== 'manual_renewal') fail('not_manual_renewal', 409, 'This subscription renews automatically');
@@ -710,10 +765,10 @@ export class MockApi implements GlucoApi {
     });
   }
 
-  async cancelSubscription(): Promise<SubscriptionDto> {
+  async cancelSubscription(subscriptionId?: string): Promise<SubscriptionDto> {
     await this.gate();
     this.csrfCheck();
-    const sub = this.sub();
+    const sub = this.sub(subscriptionId);
     if (sub.status !== 'active' && sub.status !== 'past_due') fail('cancel_not_allowed', 409, 'Only an active subscription can be changed');
     sub.cancelAtPeriodEnd = true;
     sub.nextBillingAt = null;
@@ -721,10 +776,10 @@ export class MockApi implements GlucoApi {
     return structuredClone(sub);
   }
 
-  async resumeSubscription(): Promise<SubscriptionDto> {
+  async resumeSubscription(subscriptionId?: string): Promise<SubscriptionDto> {
     await this.gate();
     this.csrfCheck();
-    const sub = this.sub();
+    const sub = this.sub(subscriptionId);
     if (sub.status !== 'active' && sub.status !== 'past_due') fail('cancel_not_allowed', 409, 'Only an active subscription can be changed');
     sub.cancelAtPeriodEnd = false;
     sub.nextBillingAt = sub.billingMode === 'recurring' ? sub.currentPeriodEnd : null;
@@ -736,9 +791,8 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     this.requireSession();
-    const sub = this.db.subscription;
     let deleteAfter: string | null = null;
-    if (sub) {
+    for (const { subscription: sub } of this.slots()) {
       // GDPR request: scheduled deletion after a grace window (openapi: 72 h), not immediate; sessions are invalidated
       deleteAfter = addDaysIso(3);
       sub.deletionScheduled = true;
@@ -750,13 +804,14 @@ export class MockApi implements GlucoApi {
     return { accepted: true, deleteAfter, note: 'Deletion is scheduled.' };
   }
 
-  async restartInstance(key: string): Promise<RestartResultDto> {
+  async restartInstance(key: string, subscriptionId?: string): Promise<RestartResultDto> {
     return this.idem(
       key,
       'restart',
-      {},
+      { subscriptionId: subscriptionId ?? null },
       () => {
         this.requireSession();
+        this.focus(subscriptionId);
         this.settleDue();
         const ins = this.db.instance;
         if (!ins) fail('not_found', 404, 'Instance not found');
@@ -768,9 +823,13 @@ export class MockApi implements GlucoApi {
     );
   }
 
-  async getBackups(o?: CallOptions): Promise<BackupsDto> {
+  async getBackups(o?: CallOptions & { subscriptionId?: string }): Promise<BackupsDto> {
     await this.gate(o);
     this.requireSession();
+    if (o?.subscriptionId && o.subscriptionId !== this.db.subscription?.id && !(this.db.others ?? []).some((x) => x.subscription.id === o.subscriptionId)) {
+      return { retentionDays: 14, lastBackupAt: null, items: [] }; // backend: someone else's id → empty list
+    }
+    this.focus(o?.subscriptionId);
     const items = [...this.db.backups].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     return structuredClone({ retentionDays: 14, lastBackupAt: items[0]?.createdAt ?? null, items });
   }

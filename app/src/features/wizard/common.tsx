@@ -42,14 +42,15 @@ export function StepHeading({ step, children }: { step: number; children: ReactN
   );
 }
 
-export function Stepper({ current }: { current: number }) {
+/** `skipAccount`: a signed-in customer adds another instance – the account step counts as done */
+export function Stepper({ current, skipAccount = false }: { current: number; skipAccount?: boolean }) {
   const { t } = useTranslation();
   const names = [t('st_plan'), t('st_account'), t('st_ns'), t('st_pay')];
   return (
     <ol aria-label={t('steps')} className="mb-7 grid list-none grid-cols-4 gap-2 p-0">
       {names.map((name, i) => {
         const n = i + 1;
-        const done = n < current;
+        const done = n < current || (skipAccount && n === 2 && current > 1);
         const cur = n === current;
         return (
           <li

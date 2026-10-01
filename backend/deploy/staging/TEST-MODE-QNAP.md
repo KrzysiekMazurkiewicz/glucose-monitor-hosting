@@ -42,6 +42,7 @@ Wzór pliku: `.env.testmode.example` (ładowany po `.env.staging`). Wszystkie ma
 | Zmienna | Wartość testowa | Znaczenie |
 |---|---|---|
 | `FREE_PLAN_ONLY_TEST_MODE` | `true` | Tylko plan darmowy; płatne = 404; limit domyślnie 3 |
+| `MAX_INSTANCES_PER_ACCOUNT` | `3` | Ile instancji Nightscout może założyć jedno konto (przycisk „Dodaj kolejnego Nightscouta” w panelu); każda zajmuje slot z `MAX_INSTANCES` |
 | `MAX_INSTANCES` | `3` | Twardy limit instancji węzła (suma `provisioning`+`running`+`stopped`); efektywnie `min(budżet pamięci, MAX_INSTANCES)` |
 | `INSTANCE_RUNTIME` | `docker` | `docker` = prawdziwe kontenery i Mongo; `fake` = w pamięci procesu (orchestrator bez Dockera; nic nie powstaje) |
 | `RESERVED_SUBDOMAINS_EXTRA` | lista po przecinku | Dodatkowe zarezerwowane subdomeny (np. hosty Zosi) – klient dostanie `422 subdomain_invalid` |

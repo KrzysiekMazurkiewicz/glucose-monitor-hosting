@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useApi } from '@/api/context';
 import { isAbort } from '@/api/problem';
-import type { SubscriptionDto } from '@/api/types';
+import type { MeDto, SubscriptionDto } from '@/api/types';
 import { config } from '@/config';
+import { clearPendingPayment, pendingPaymentSubscription } from './pendingPayment';
 
 export type ConfirmPhase = 'confirming' | 'timeout';
 export type ConfirmContext = 'order' | 'renewal';
@@ -36,22 +37,30 @@ export function useConfirmPayment(
     const started = Date.now();
     let attempt = 0;
     let timer = 0;
+    // the instance the checkout was opened for (several per account); none stored → the account's main one
+    const subscriptionId = pendingPaymentSubscription();
+    const instanceOf = (me: MeDto) => (subscriptionId ? me.instances?.find((x) => x.subscription.id === subscriptionId)?.instance : undefined) ?? me.instance;
+    const done = (r: ConfirmResult) => {
+      clearPendingPayment();
+      onDone(r);
+    };
     const tick = async () => {
       if (ctl.signal.aborted) return;
       try {
-        const sub = await api.getSubscription({ signal: ctl.signal });
+        const sub = await api.getSubscription({ signal: ctl.signal, subscriptionId });
         if (ctl.signal.aborted) return;
         setLastStatus(sub.status);
-        if (sub.suspensionReason === 'admin') return onDone({ kind: 'admin' });
-        if (sub.status === 'deleted') return onDone({ kind: 'gone' });
+        if (sub.suspensionReason === 'admin') return done({ kind: 'admin' });
+        if (sub.status === 'deleted') return done({ kind: 'gone' });
         if (sub.status === 'active') {
           const me = ctx === 'order' ? await api.getMe({ signal: ctl.signal }) : null;
-          return onDone({ kind: 'active', instanceId: me?.instance?.id ?? null });
+          return done({ kind: 'active', instanceId: (me && instanceOf(me)?.id) ?? null });
         }
         if (ctx === 'order' && sub.status === 'pending') {
           // first payment settled when the backend has started building the instance
           const me = await api.getMe({ signal: ctl.signal });
-          if (me.instance?.provisioning?.step) return onDone({ kind: 'active', instanceId: me.instance.id });
+          const ins = instanceOf(me);
+          if (ins?.provisioning?.step) return done({ kind: 'active', instanceId: ins.id });
         }
       } catch (e) {
         if (isAbort(e) || ctl.signal.aborted) return;
