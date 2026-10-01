@@ -8,6 +8,8 @@ import { generateTotpSecret, totpCode } from '../../src/crypto/totp.js';
 import { csrfMatches, parseCookies, serializeCookie } from '../../src/api/session.js';
 import { loadConfig } from '../../src/config.js';
 import { generateKeyB64 } from '../../src/crypto/secretbox.js';
+import { StripeFixtures } from '../../src/fakes/fake-payments.js';
+import { buildPaymentEvents, signWebhook } from '../../src/dev-pay.js';
 import { placeOrder, subRow } from '../helpers/harness.js';
 
 let h: Harness;
@@ -270,6 +272,20 @@ describe('COOKIE_SECURE (staging po HTTP z NODE_ENV=production)', () => {
   });
 });
 
+describe('ALLOW_FAKES_IN_PRODUCTION (tylko staging w zaufanej sieci)', () => {
+  const env = { DATABASE_URL: 'postgres://x', JWT_SECRET: 'x'.repeat(48), ENCRYPTION_KEY: generateKeyB64(), NODE_ENV: 'production', DEV_FAKES: 'true' };
+  it('domyślnie fake nadal odrzucany przy production; z flagą wymaga własnego STRIPE_WEBHOOK_SECRET (nie domyślnego publicznego)', async () => {
+    const { buildDevFromEnv } = await import('../../src/dev-runtime.js');
+    expect(() => buildDevFromEnv(env)).toThrow(/ALLOW_FAKES_IN_PRODUCTION/);
+    expect(() => buildDevFromEnv({ ...env, ALLOW_FAKES_IN_PRODUCTION: 'true' })).toThrow(/STRIPE_WEBHOOK_SECRET/);
+    expect(() => buildDevFromEnv({ ...env, ALLOW_FAKES_IN_PRODUCTION: 'true', STRIPE_WEBHOOK_SECRET: 'whsec_fake_test_secret' })).toThrow(/STRIPE_WEBHOOK_SECRET/);
+    const built = buildDevFromEnv({ ...env, ALLOW_FAKES_IN_PRODUCTION: 'true', STRIPE_WEBHOOK_SECRET: 'whsec_' + 'a'.repeat(32) });
+    expect(built.config.env).toBe('production');
+    expect(built.payments.webhookSecret).toBe('whsec_' + 'a'.repeat(32));
+    await built.ctx.db.end();
+  });
+});
+
 describe('CORS with credentials', () => {
   it('preflight from the configured origin: Access-Control-Allow-Credentials=true, concrete origin (never *), allows X-CSRF-Token, Idempotency-Key, Content-Type, Authorization and DELETE', async () => {
     h = await createHarness({ env: { CORS_ORIGIN: ORIGIN } });
@@ -330,5 +346,53 @@ describe('cookie helpers and contract', () => {
     expect(spec.components.schemas.Session.properties.tokenType.enum).toEqual(['Bearer', 'cookie']);
     for (const p of ['/v1/signup', '/v1/auth/login', '/v1/auth/magic-link/verify', '/v1/admin/login']) expect(JSON.stringify(spec.paths[p].post.responses)).toContain('SetSessionCookie');
     expect(JSON.stringify(spec.paths['/v1/auth/logout'].post.responses['204'])).toContain('ClearCookies');
+  });
+});
+
+describe('staging na fake\'ach: symulacja płatności (src/dev-pay.ts, scripts/staging-pay.ts)', () => {
+  it('buildPaymentEvents + signWebhook przechodzą trasą /v1/webhooks/stripe i aktywują subskrypcję; zły sekret => 400; cały pakiet nie zawiera sekretów', async () => {
+    h = await createHarness();
+    const o = await placeOrder(h);
+    const secret = h.payments.webhookSecret;
+    const evs = buildPaymentEvents({ subscriptionId: o.subscriptionId, amountMinor: 349, currency: 'EUR', now: h.clock.now() });
+    expect(evs.map((e: any) => e.type)).toEqual(['checkout.session.completed', 'invoice.paid']);
+    for (const ev of evs) {
+      const body = JSON.stringify(ev);
+      const bad = await h.app.inject({ method: 'POST', url: '/v1/webhooks/stripe', headers: { 'content-type': 'application/json', 'stripe-signature': signWebhook('whsec_wrong', body, Math.floor(h.clock.now().getTime() / 1000)) }, payload: body });
+      expect(bad.statusCode).toBe(400);
+      const ok = await h.app.inject({ method: 'POST', url: '/v1/webhooks/stripe', headers: { 'content-type': 'application/json', 'stripe-signature': signWebhook(secret, body, Math.floor(h.clock.now().getTime() / 1000)) }, payload: body });
+      expect(ok.statusCode).toBe(200);
+    }
+    await h.queue.drain();
+    expect((await subRow(h, o.subscriptionId)).status).toBe('active');
+    expect(StripeFixtures).toBeDefined();
+  });
+  it('pakiet deploy/staging: obrazy przypięte (bez latest), brak sekretów w .env.staging.example, nginx blokuje webhooki, Dockerfile kopiuje migracje do dist/migrations i działa jako nie-root', () => {
+    const d = (f: string) => readFileSync(new URL(`../../deploy/staging/${f}`, import.meta.url), 'utf8');
+    const compose = d('docker-compose.yml'), env = d('.env.staging.example'), docker = d('Dockerfile'), nginx = d('nginx.conf');
+    expect(compose).not.toMatch(/:latest\b/);
+    expect(docker).not.toMatch(/:latest\b/);
+    for (const m of compose.matchAll(/^\s+image:\s+(\S+)/gm)) if (!m[1]!.startsWith('glucohost-backend:')) expect(m[1], m[1]).toMatch(/:[0-9][^@]*@sha256:[0-9a-f]{64}$/);
+    expect(docker).toMatch(/COPY --chown=node:node migrations \.\/dist\/migrations/);
+    expect(docker).toMatch(/^USER node$/m);
+    expect(docker).toMatch(/npm ci --omit=dev/);
+    expect(readFileSync(new URL('../../Dockerfile', import.meta.url), 'utf8')).toMatch(/COPY migrations \.\/dist\/migrations/);
+    for (const k of ['POSTGRES_PASSWORD', 'JWT_SECRET', 'ENCRYPTION_KEY', 'STRIPE_WEBHOOK_SECRET', 'REDIS_PASSWORD', 'MONGO_INITDB_ROOT_PASSWORD']) expect(env).toMatch(new RegExp(`^${k}=CHANGE_ME$`, 'm'));
+    expect(env).not.toMatch(/sk_(test|live)_[A-Za-z0-9]|whsec_[A-Za-z0-9]{8,}/);
+    expect(env).toMatch(/^COOKIE_SECURE=false$/m);
+    expect(env).toMatch(/^NODE_ENV=production$/m);
+    expect(env).toMatch(/^CORS_ORIGIN=http:\/\/192\.168\.68\.140:\d+$/m);
+    for (const k of ['SESSION_BEARER_ENABLED', 'RETENTION_DAYS', 'DELETION_WARNING_DAYS', 'PAYMENT_METHODS']) expect(env).toMatch(new RegExp(`^${k}=`, 'm'));
+    expect(compose.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n')).not.toMatch(/docker\.sock/); // żadnego montowania socketu Dockera (komentarze pomijamy)
+    expect(compose).toMatch(/internal: true/);
+    expect(nginx).toMatch(/location \/v1\/webhooks\/ \{\s+return 404;/);
+    expect(nginx).toMatch(/proxy_set_header X-Forwarded-Proto/);
+    // wszystkie zmienne z .env.staging.example, które config backendu zna, przechodzą walidację (z podstawionymi sekretami)
+    const vals: Record<string, string> = { POSTGRES_PASSWORD: 'a'.repeat(48), JWT_SECRET: 'j'.repeat(48), ENCRYPTION_KEY: generateKeyB64(), STRIPE_WEBHOOK_SECRET: 'whsec_' + 'b'.repeat(64) };
+    const parsed: Record<string, string> = {};
+    for (const line of env.split('\n')) { const m = /^([A-Z_]+)=(.*)$/.exec(line); if (m) parsed[m[1]!] = vals[m[1]!] ?? m[2]!; }
+    const cfg = loadConfig({ ...parsed, DATABASE_URL: 'postgres://x' });
+    expect(cfg).toMatchObject({ env: 'production', cookieSecure: false, sessionBearerEnabled: false, allowFakesInProduction: true, devFakes: true, retentionDays: 60, deletionWarningDays: 14 });
+    expect(cfg.paymentMethods.map((x) => x.method)).toEqual(['card', 'blik', 'p24', 'sepa_debit']);
   });
 });

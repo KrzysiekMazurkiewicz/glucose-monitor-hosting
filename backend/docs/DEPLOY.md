@@ -11,7 +11,8 @@
 - **Ograniczenie `SameSite=Lax`:** cookie jest dołączane tylko, gdy front i API są *same-site* (wspólna domena rejestrowalna, np. `app.example.com` i `api.example.com`, albo proxy `/v1/` pod jednym originem). Front na zupełnie innej domenie niż API nie dostanie cookie – wtedy potrzebna jest zmiana na `SameSite=None; Secure` (nie wdrożona).
 - Front (`app/`) nie był zmieniany w tym zadaniu; dopóki nie przejdzie na cookie, używa Bearera.
 
-**`CORS_ORIGIN` musi być konkretnym originem** (np. `https://app.example.com`, bez końcowego `/`, bez ścieżki) – nie `*` ani pusty. Gdy front i API są pod jednym originem (proxy `/v1/`), CORS nie jest potrzebny. Domyślna wartość w kodzie (`http://localhost:5173`) jest wyłącznie developerska: na produkcji ją zmień. Lista z przecinkami dozwolona, ale każdy element to pełny origin.
+## 1a. Staging w sieci domowej
+Pakiet `deploy/staging/` (nginx + backend na fake'ach, HTTP, `NODE_ENV=production`, `COOKIE_SECURE=false`, `ALLOW_FAKES_IN_PRODUCTION=true`): `deploy/staging/README-STAGING.md`. `ALLOW_FAKES_IN_PRODUCTION` odblokowuje tryb fake przy `NODE_ENV=production` wyłącznie z własnym `STRIPE_WEBHOOK_SECRET` – nigdy na produkcji.
 
 ## 2. Inne wymagania wdrożeniowe (skrót)
 - `NODE_ENV=production` wyłącza tryb fake (`--fakes`/`DEV_FAKES`) – proces odmawia startu.

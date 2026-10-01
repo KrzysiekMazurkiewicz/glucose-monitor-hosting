@@ -1,0 +1,166 @@
+# GlucoHost – pakiet stagingu (QNAP 192.168.68.140; w LAN po HTTP albo za Nginx Proxy Manager na HTTPS)
+
+**Status: pakiet przygotowany, NIE uruchomiony na QNAP-ie i NIE wdrożony.** Start dopiero po zgodzie Krzysztofa. Nic z tego katalogu nie wysyła niczego poza maszynę, na której go uruchomisz.
+
+## Gdzie to leży i dlaczego
+`backend/deploy/staging/` – obok kodu backendu, bo Dockerfile buduje z kontekstu `backend/` (kod, `package-lock.json`, `migrations/`), a pakiet wersjonuje się razem z backendem. Front jest budowany z `../app` skryptem `build-front.sh` (bez zmian w `app/`).
+
+| Plik | Co to |
+|---|---|
+| `Dockerfile` | multi-stage (`deps` → `build` → `runtime`): `npm ci`, `npm run build`, bez dev deps, użytkownik `node` (nie-root), obraz bazowy przypięty tagiem **i digestem** |
+| `docker-compose.yml` | `postgres`, `api`, `web` (nginx) + opcjonalnie `redis`, `mongo` (profil `real-deps`, patrz „Blokady”); osobne sieci i wolumeny, healthchecki, przypięte obrazy (brak `latest`) |
+| `nginx.conf` | front statyczny (fallback SPA) + proxy `/v1` → `api:3000`, nagłówki `X-Forwarded-*`, cookie przechodzą bez zmian; `/v1/webhooks/*` zablokowane; `set_real_ip_from` ufa tylko adresowi NPM |
+| `npm-glucohost.conf` | wpis Nginx Proxy Manager (HTTPS, zakresy Cloudflare) skopiowany z QNAP-a; **bez sekretów**, certyfikat tylko jako ścieżka. Patrz „HTTPS za Nginx Proxy Manager” |
+| `.env.staging.example` | wszystkie zmienne; sekrety jako `CHANGE_ME` |
+| `init-env.sh` | tworzy `.env.staging` i wstawia sekrety z `openssl rand` (nie wypisuje ich) |
+| `build-front.sh` | buduje front do `./web` (tryb http, ten sam origin, cookie CSRF `gh_csrf`) |
+| `backup-db.sh`, `restore-db.sh` | kopia i odtworzenie Postgresa stagingu |
+| `.gitignore` | `.env.staging`, `web/`, `backups/` |
+
+Dodatkowo w backendzie: `scripts/staging-pay.ts` (symulacja płatności), `src/dev-pay.ts`, zmienne `COOKIE_SECURE` i `ALLOW_FAKES_IN_PRODUCTION` (patrz niżej).
+
+## Architektura i izolacja
+```
+LAN ──► 192.168.68.140:8088 ──► [web: nginx] ──/v1──► [api] ──► [postgres]
+              (jedyny port)        sieć front+back      sieć back (internal)
+```
+- **Jeden origin** (`http://192.168.68.140:8088`): nginx serwuje front i proxuje `/v1`, więc `SameSite=Lax` wystarcza, a CORS nie jest faktycznie używany (`CORS_ORIGIN` jest mimo to wymagany i walidowany przez backend).
+- Dwie sieci Dockera, **osobne od wszystkiego innego** (`glucohost-staging-back`, `glucohost-staging-front`; nie ma tu `ns-saas`, `edge` ani sieci z głównego `docker-compose.yml`). `back` jest `internal` – `api` i `postgres` nie mają trasy do internetu i nie są widoczne z LAN.
+- Jedyny opublikowany port to `web`, domyślnie wiązany do `STAGING_BIND` (adres QNAP-a w LAN), **nie** `0.0.0.0`. Sam `web` mówi po HTTP; TLS kończy Nginx Proxy Manager przed nim (sekcja „HTTPS za Nginx Proxy Manager”). Bez Traefika.
+- Wolumeny z prefiksem `glucohost-staging-*` (osobne od produkcyjnych). Brak montowania `/var/run/docker.sock` – żaden kontener stagingu nie ma dostępu do Dockera hosta, więc **nie może dotknąć żadnego innego kontenera, w tym Nightscoutów Zosi**. Nie ma też żadnego połączenia z ich bazami Mongo.
+- Przed uruchomieniem sprawdź na QNAP-ie, że port (`STAGING_PORT`, domyślnie 8088) jest wolny oraz że nazwy `glucohost-staging-*` nie kolidują z istniejącymi zasobami.
+
+## Co REALNIE działa, a co UDAJE (tryb fake)
+Staging działa na `DEV_FAKES=true` + `ALLOW_FAKES_IN_PRODUCTION=true`: proces `api` składa się z prawdziwych tras i prawdziwego Postgresa, a **wszystko na zewnątrz jest atrapą w pamięci procesu**. Backend loguje przy starcie ostrzeżenie `FAKE MODE`, a bez własnego `STRIPE_WEBHOOK_SECRET` odmawia startu.
+
+| Obszar | Stan | Szczegóły |
+|---|---|---|
+| nginx, fallback SPA, proxy `/v1`, nagłówki | **realnie** | zweryfikowane na nginx 1.26 (nie w kontenerze 1.27) |
+| API: trasy, walidacja, błędy RFC 7807, rate limiting | **realnie** | te same trasy co produkcja |
+| Sesja cookie `gh_session` + CSRF `gh_csrf`/`X-CSRF-Token` po HTTP | **realnie** | `COOKIE_SECURE=false`; sprawdzone w Chromium przez nginx |
+| Postgres, migracje, maszyna stanów, `GET /v1/me`, retencja jako *dane* (`suspendedAt`, `dataDeletionAt`) | **realnie** | migracje wykonują się przy starcie API |
+| Konto admina (hasło + TOTP) | **realnie** | tworzone ręcznie, patrz „Pierwsze uruchomienie” |
+| **Stripe** | **UDAJE** | `FakePaymentProvider`: `checkoutUrl` to `https://checkout.fake.invalid/...` (nie da się zapłacić). Płatność symulujesz skryptem `staging-pay`. Webhooki są podpisywane prawdziwym algorytmem Stripe, ale kluczem stagingu; PayPal/SEPA/P24/BLIK nigdy nie dotykają Stripe |
+| **Docker (kontenery klientów)** | **UDAJE** | `FakeContainerRuntime`: „utworzenie” instancji to wpis w pamięci. **Nie powstaje żaden kontener Nightscout**, instancja `https://<sub>.ns.example.test` nie istnieje. Restart API gubi stan „kontenerów”, a baza dalej pamięta instancje jako `running` |
+| **Mongo (bazy klientów)** | **UDAJE** | `FakeMongoAdmin`: nie powstają bazy ani użytkownicy. W trybie fake **nie używa się Mongo** (usługi `mongo`/`redis` nie startują) |
+| **Poczta** | **UDAJE** | wiadomości (w tym **link magic linku**) nie wychodzą – trafiają do logu kontenera `api` jako `dev mail (not sent)`. Logowanie magic linkiem: weź link z `docker compose logs api` |
+| **Kolejka (Redis/BullMQ)** | **UDAJE** | `InProcessQueue` w pamięci procesu: po restarcie niewykonane zadania przepadają |
+| **Backupy (S3/mongodump)** | **BRAK** | `MemoryStorage`; backup bazy Postgres robi `backup-db.sh` |
+| **Scheduler (dunning, grace, retencja 60+14 dni, przypomnienia, purge, wygaszanie porzuconych checkoutów, health check, sweepery)** | **NIE DZIAŁA** | to część *orchestratora*, którego w trybie fake nie ma. `past_due`→`suspended`→`scheduled_deletion`→`deleted` **nie przejdzie samo**; da się to testować tylko ręcznie (admin suspend/unsuspend) lub w testach automatycznych. Retencja jest więc na stagingu zweryfikowana wyłącznie testami jednostkowymi/integracyjnymi |
+| Pojemność (`/v1/status`) | częściowo | liczy sloty z `NODE_*`/`INSTANCE_MEM_LIMIT_MB`, ale nic nie zużywa pamięci |
+
+**Wniosek:** ten staging nadaje się do przeglądu UX, przepływu rejestracja → zamówienie → „płatność” → panel → panel admina i do sprawdzania sesji/CSRF. **Nie jest dowodem**, że prawdziwa orkiestracja, płatności, poczta ani retencja w czasie działają.
+
+## Blokady przed stagingiem z PRAWDZIWĄ orkiestracją (nie uruchamiać, dopóki nie rozwiązane)
+1. **Traefik czyta ENV kontenerów klientów.** Traefik z `providers.docker` przez `docker-socket-proxy-ro` widzi `GET /containers/{id}/json`, a tam są zmienne środowiskowe każdej instancji: `API_SECRET` i `MONGODB_URI` (z hasłem) każdego klienta. Wymagana zmiana: **file provider** – orchestrator generuje pliki routerów (np. `/etc/traefik/dynamic/ns-<sub>.yml`), Traefik nie dotyka socketu Dockera, a kontenery klientów nie niosą etykiet `traefik.*`. Dziś (`src/services/instance-spec.ts`) etykiety `traefik.*` są w specyfikacji kontenera, a `docker-compose.yml` w katalogu głównym używa providera docker. Opisane też w `docs/ORCHESTRATOR.md` → „Znane ryzyka” 1. **Do zrobienia przed jakimkolwiek stagingiem z prawdziwym Dockerem.**
+2. **Kroki provisioningu, które nigdy nie były uruchomione naprawdę** (testy używają fake'ów): `DockerContainerRuntime` (tworzenie/start/stop/usuwanie kontenerów, healthcheck), `MongoAdminImpl` (baza + użytkownik `readWrite`), sonda `GET /api/v1/status` po sieci `ns-saas`, `docker-guard` na prawdziwym sockecie (tylko 34 testy jednostkowe polityki), `mongodump`/`mongorestore` w backupach, S3, BullMQ na prawdziwym Redisie. Kroki sagi: capacity ✓(kod+testy), mongo ✗, container ✗, probe ✗, finalize ✓.
+3. **Poczta**: w *żadnym* trybie nie ma produkcyjnego `Mailer` (w `src/runtime.ts` jest `FakeMailer`). Link magic linku i maile (instancja gotowa, ostrzeżenie o usunięciu) nie wyjdą nawet z „prawdziwego” stagingu.
+4. **Stripe**: prawdziwy `StripePaymentProvider` nie był uruchamiany (nawet z kluczem testowym); PayPal recurring, SEPA, P24 niezweryfikowane (`docs/PAYMENT-METHODS.md`); plany nie mają `stripe_price_id` (recurring ich wymaga).
+5. **Ochrona Nightscoutów Zosi** przy prawdziwej orkiestracji: orchestrator potrzebuje dostępu do Dockera. Nawet przez `docker-guard` (dozwolone tylko `saas=true`) to dostęp do Dockera tego hosta. Przed uruchomieniem prawdziwej orkiestracji: osobny host/daemon (nie ten sam Docker co Zosia) albo zweryfikowane, że `docker-guard` nie widzi i nie dotyka kontenerów bez etykiety `saas=true`, oraz osobny `NS_IMAGE` przypięty do digestu.
+6. Katalog `ops/backup/` i `restore-test.sh` – nie sprawdzone.
+
+Profil `real-deps` w `docker-compose.yml` (osobny Redis i Mongo stagingu) jest tylko przygotowaniem pod to; **w trybie fake nie jest potrzebny i nie należy go włączać**. Prawdziwy orchestrator i `docker-socket-proxy` celowo **nie są** w tym pliku.
+
+## Uruchomienie (po zgodzie Krzysztofa)
+Wymagania: Docker + Compose v2, `openssl`; do zbudowania frontu Node 20+. Wszystkie polecenia z `backend/deploy/staging/`.
+```bash
+./init-env.sh 192.168.68.140 8088        # tworzy .env.staging z wygenerowanymi sekretami (chmod 600); nie nadpisuje istniejącego
+# zrób kopię ENCRYPTION_KEY POZA QNAP-em (menedżer haseł). Bez niego zaszyfrowane pola w bazie są nie do odczytania.
+./build-front.sh                          # buduje ../../../app → ./web (albo skopiuj gotowy dist/ do ./web)
+docker compose --env-file .env.staging config >/dev/null && echo OK   # walidacja
+docker compose --env-file .env.staging up -d --build
+docker compose --env-file .env.staging ps          # postgres/api/web powinny być healthy
+curl -s http://192.168.68.140:8088/healthz         # {"ok":true}
+curl -s http://192.168.68.140:8088/v1/payment-methods
+```
+Front: **http://192.168.68.140:8088/** . `docker compose up` wymaga `./web/index.html` (inaczej nginx serwuje 404 na `/`).
+
+### Pierwsze uruchomienie: plany i admin
+Plany tworzą się przy starcie (tryb fake robi `seedPlans`). Konto admina (hasło + TOTP; TOTP pokazany **raz**):
+```bash
+docker compose --env-file .env.staging exec api node dist/scripts/create-admin.js admin@example.test 'WYMYSL-HASLO-min-10'
+```
+Dodaj wypisany sekret TOTP do aplikacji uwierzytelniającej. Panel: `/admin/login`.
+
+### Symulacja płatności (zamiast Stripe)
+Po złożeniu zamówienia (stan `pending`) weź `subscriptionId` (np. z odpowiedzi `POST /v1/checkout` w narzędziach przeglądarki albo z bazy) i wyślij podpisane zdarzenia przez trasę webhooka **z wnętrza kontenera api**:
+```bash
+docker compose --env-file .env.staging exec api node dist/scripts/staging-pay.js <subscriptionId>
+# → checkout.session.completed 200 / invoice.paid 200; po kilku sekundach subskrypcja jest `active`
+```
+`nginx.conf` blokuje `/v1/webhooks/*` od strony LAN (404), więc nikt z sieci nie może wysłać fałszywego zdarzenia. Skrypt łączy się z `127.0.0.1:3000` wewnątrz kontenera, a sekret bierze z `STRIPE_WEBHOOK_SECRET` kontenera.
+
+## Zmienne (`.env.staging`)
+| Zmienna | Wartość w stagingu | Uwagi |
+|---|---|---|
+| `STAGING_BIND`, `STAGING_PORT` | `192.168.68.140`, `8088` | adres/port publikowany przez nginx |
+| `APP_URL`, `CORS_ORIGIN` | `http://192.168.68.140:8088` | spójne z powyższym; bez końcowego `/`; `init-env.sh` ustawia je za Ciebie |
+| `NODE_ENV` | `production` | |
+| `DEV_FAKES`, `ALLOW_FAKES_IN_PRODUCTION` | `true`, `true` | tryb fake; bez drugiej flagi backend odmawia startu przy `production` |
+| `TRUST_PROXY` | `172.29.28.0/22` (przykład) | komu API wierzy w `X-Forwarded-For`: **podsieć sieci `back`** (lista IP/CIDR; backend akceptuje też `false` i `true`; **liczba skoków, np. `1`, nie działa** i zatrzymuje start). Wartość zależy od sieci Dockera na hoście – sprawdź i wpisz własną. **Nie ustawiaj `true`**. Szczegóły w „HTTPS za Nginx Proxy Manager” |
+| `LOG_LEVEL` | `info` | logi JSON (`docker compose logs api`): access-log (metoda, ścieżka bez query, status, czas, `requestId`) i błędy 500; sekrety redagowane |
+| `COOKIE_SECURE` | `false` | staging po HTTP; **nigdy `false` na publicznym HTTPS** |
+| `SESSION_BEARER_ENABLED` | `false` | front używa wyłącznie cookie; `true` dodaje Bearer (np. do skryptów curl) |
+| `RETENTION_DAYS`, `DELETION_WARNING_DAYS` | `60`, `14` | konfigurowalne; na stagingu **bez efektu** (brak schedulera), widoczne tylko w `GET /v1/me` |
+| `PAYMENT_METHODS`, `BLIK_RECURRING_ENABLED`, `PAYPAL_ENABLED` | `card,blik,p24,sepa_debit`, `false`, `false` | wszystko fake |
+| `POSTGRES_PASSWORD`, `JWT_SECRET`, `ENCRYPTION_KEY`, `STRIPE_WEBHOOK_SECRET` | `CHANGE_ME` → `init-env.sh` | `openssl rand -hex 24` / `-base64 48` / `-base64 32` / `-hex 32` |
+| `STRIPE_SECRET_KEY` | puste | klucze `sk_test_…` wolno wpisać **wyłącznie** w `.env.staging` na QNAP-ie i tylko przy prawdziwej orkiestracji (bez fake) |
+| `REDIS_PASSWORD`, `MONGO_INITDB_ROOT_PASSWORD` | `CHANGE_ME` → `init-env.sh` | tylko profil `real-deps` |
+
+### `TRUST_PROXY` i logi API
+- Limit żądań liczy się per IP z `req.ip`. Gdyby API wierzyło każdemu `X-Forwarded-For` (`TRUST_PROXY=true`), klient zmieniałby nagłówek i omijał limit logowań (QA N1). Dlatego domyślnie w backendzie `TRUST_PROXY=false`, a na stagingu wpisujemy **podsieć sieci `back`** (w `.env.staging.example`: `172.29.28.0/22` jako przykład z QNAP-a). Nginx `web` **nadpisuje** `X-Forwarded-For` adresem klienta, a API siedzi tylko w sieci `internal`, więc nikt poza nginx nie może do niego dotrzeć z własnym nagłówkiem.
+- Podsieć zależy od Dockera na hoście i **nie jest przypięta w `docker-compose.yml`** – po odtworzeniu sieci może się zmienić. Sprawdź: `docker network inspect glucohost-staging-back --format '{{(index .IPAM.Config 0).Subnet}}'`. Zła podsieć = backend nie ufa nginx-owi i wszyscy klienci dzielą jeden licznik (limit po adresie nginx). `docker-compose.yml` bierze wartość z `.env.staging` (`${TRUST_PROXY:-172.29.28.0/22}`; domyślna to tylko przykład z QNAP-a).
+- **Liczba skoków (np. `1`) nie działa:** Fastify 5.12.5 traktuje liczbę fail-closed (nie ufa nikomu), więc `req.ip` byłby zawsze adresem nginx i wszyscy klienci dzieliliby jeden licznik limitu. Dlatego backend odrzuca liczbę przy starcie z czytelnym komunikatem – użyj listy IP/CIDR.
+- **Podsieć jako `TRUST_PROXY` jest bezpieczna tylko dopóki w sieci `back` są wyłącznie `web`, `api` i `postgres`.** Każdy inny kontener dołączony do `back` (albo profil `real-deps`: redis/mongo) mógłby wysłać do API własny `X-Forwarded-For` i podszyć się pod dowolny adres.
+- Wartość spoza `false | true | IP/CIDR,…` (w tym liczba) zatrzymuje start API z błędem.
+- Sprawdzenie: 15 logowań z różnymi `X-Forwarded-For` wprost do API (z kontenera) musi dać `429` od 11. próby. Test automatyczny: `test/integration/qa-v3.test.ts`.
+- Logi: `docker compose logs api` (JSON, rotacja z `logging: *logging`). Zredagowane: `Authorization`, `Cookie`, `Set-Cookie`, `X-CSRF-Token`, hasła, `API_SECRET`, tokeny, dane karty, e-maile; ciał żądań i query nie ma w logach. **Wyjątek stagingu:** w trybie fake `LoggingFakeMailer` zapisuje całą wiadomość, w tym link magic-linku (z tokenem) – to celowe (brak skrzynki), ale znaczy, że logi stagingu są wrażliwe jak hasło; nie wysyłaj ich nikomu.
+
+## HTTPS za Nginx Proxy Manager (stan na QNAP-ie)
+Staging na QNAP-ie nie jest wystawiony po samym HTTP z LAN: przed nim stoi **Nginx Proxy Manager (NPM)** z HTTPS i Cloudflare Access (domena stagingu, np. `glucohost.xyz-365.com`).
+```
+Internet ─► Cloudflare (Access) ─► NPM :443 (TLS) ─► [web: nginx] ─► [api] ─► [postgres]
+                                    sieć front          sieć front+back    sieć back (internal)
+```
+- **Cookie i adres.** W `.env.staging` ustaw `APP_URL` i `CORS_ORIGIN` na `https://<domena>` oraz **`COOKIE_SECURE=true`**. Przy `COOKIE_SECURE=true` cookie `gh_session`/`gh_csrf` ma atrybut `Secure`, więc **działa tylko adres HTTPS**: wejście przez `http://192.168.68.140:8088` nie utrzyma sesji (przeglądarka nie zapisze cookie). `.env.staging.example` zostawia `COOKIE_SECURE=false` (wariant LAN po HTTP); `false` jest dopuszczalne tylko tam, nigdy na publicznym HTTPS.
+- **Wpis NPM.** `npm-glucohost.conf` to **ręczny wpis**, nie wygenerowany z panelu NPM: ponowny zapis hosta w panelu NPM **nadpisze plik** i trzeba go przywrócić. Zawiera: przekierowanie 80 → 443, certyfikat (tylko ścieżki do `fullchain.pem`/`privkey.pem` w `/etc/letsencrypt`; **sekretów w pliku nie ma**), `set_real_ip_from` dla zakresów Cloudflare + `real_ip_header CF-Connecting-IP`, HSTS, `X-Robots-Tag: noindex` i `proxy_pass` do kontenera `web`. Upstream jest rozwiązywany przez resolver Dockera (`127.0.0.11`), nazwa kontenera `glucohost-staging-web-1` wynika z `name: glucohost-staging` w `docker-compose.yml`.
+- **Skąd backend zna adres klienta.** NPM wyciąga adres z `CF-Connecting-IP` (tylko gdy żądanie przyszło z zakresu Cloudflare) i wysyła go w `X-Real-IP`; `nginx.conf` (`set_real_ip_from 172.29.32.4; real_ip_header X-Real-IP;`) ufa **wyłącznie** adresowi kontenera NPM w sieci `front`, nadpisuje `X-Forwarded-For`, a API ufa podsieci `back` (`TRUST_PROXY`). Adres `172.29.32.4` to wartość z QNAP-a – po odtworzeniu sieci `front`/kontenera NPM może się zmienić (`docker network inspect glucohost-staging-front`).
+- **Zakresy Cloudflare są wpisane ręcznie i bez IPv6.** Lista `set_real_ip_from` w `npm-glucohost.conf` (IPv4) wymaga **okresowej aktualizacji** (źródło: https://www.cloudflare.com/ips/). Jeśli się zdezaktualizuje, NPM przestaje brać `CF-Connecting-IP` z nowych adresów Cloudflare i **limit logowań liczy po adresie Cloudflare**, czyli wszyscy klienci dzielą liczniki. Połączenia przez IPv6 Cloudflare nie są objęte listą.
+- **Port 443 tylko dla Cloudflare.** Access działa wyłącznie przez Cloudflare, więc bezpośrednie wejście na IP/port 443 powinno być zablokowane: `allow` tylko dla zakresów Cloudflare + `deny all` (NPM → Access List / `allow`/`deny` w konfiguracji) **albo** Authenticated Origin Pulls (mTLS z Cloudflare). To wymóg, nie ozdoba: staging ma **fałszywe płatności** (każdy zalogowany może „opłacić” zamówienie symulacją) i **linki magic-link w logach** (`dev mail (not sent)`), więc otwarty origin omija Cloudflare Access. Bez takiej blokady każdy, kto trafi wprost w origin, ominie Cloudflare Access; `set_real_ip_from` (zakresy Cloudflare) ufa `CF-Connecting-IP` tylko z adresów Cloudflare, ale nie zamyka dostępu dla pozostałych.
+- **Co nie zostało zweryfikowane z repozytorium:** konfiguracja Cloudflare Access, reguły `allow`/`deny` na porcie 443, Authenticated Origin Pulls, faktyczna podsieć `back` i adres NPM – to stan QNAP-a, który tu tylko opisano.
+
+## Wyłączanie
+```bash
+docker compose --env-file .env.staging stop               # zatrzymanie (dane zostają)
+docker compose --env-file .env.staging down               # usunięcie kontenerów i sieci; WOLUMENY ZOSTAJĄ
+docker compose --env-file .env.staging down -v            # + usunięcie wolumenów (kasuje bazę stagingu – bezpowrotnie)
+docker rmi glucohost-backend:staging                      # opcjonalnie: obraz
+```
+Nic poza zasobami `glucohost-staging-*` i obrazem `glucohost-backend:staging` nie jest tworzone ani usuwane.
+
+## Backup i restore bazy
+```bash
+./backup-db.sh                                  # → backups/glucohost-<data>.sql.gz (pg_dump w kontenerze, gzip -t)
+docker compose --env-file .env.staging stop api
+./restore-db.sh backups/glucohost-<data>.sql.gz # DESTRUKCYJNE: DROP SCHEMA public CASCADE; wymaga wpisania TAK
+docker compose --env-file .env.staging start api
+```
+Kopia **nie zawiera `ENCRYPTION_KEY`** – trzymaj go osobno. Skrypty `backup-db.sh`/`restore-db.sh` sprawdzono tylko składniowo (`bash -n`); **pg_dump/restore nie były uruchomione** (brak Dockera na maszynie, na której przygotowano pakiet). Wolumen Postgresa można też skopiować na zatrzymanym kontenerze.
+
+## Co zostało zweryfikowane, a co NIE
+**Zweryfikowane (maszyna deweloperska, bez Dockera):**
+- `npx tsc --noEmit`, pełny `npm test` (patrz raport), `npm run build`.
+- Etap `build` Dockerfile'a odtworzony ręcznie: `npm ci` → `npm run build` → `npm ci --omit=dev` w katalogu zawierającym wyłącznie pliki kopiowane do obrazu; wynik uruchomiony Node 20.19 na zależnościach produkcyjnych (bez dev deps).
+- Migracje działają na takim układzie (`dist/migrations`, 4 pliki) – to **poprawka istniejących `Dockerfile`/`Dockerfile.orchestrator`**, które kopiowały je do `/app/migrations`, a `src/db.ts` szuka w `dist/migrations` (API wywaliłoby się przy starcie).
+- `docker compose config` (Compose v2.29.7) – plik i `.env.staging` z `init-env.sh` parsują się; profil `real-deps` dodaje `redis` i `mongo`; brak `latest`; brak wymaganego sekretu daje czytelny błąd.
+- `nginx -t` na `nginx.conf` (nginx 1.26.3 z pakietu systemowego, z podmienionym upstreamem); proxy, fallback SPA, 404 dla brakującego asset-u i dla `/v1/webhooks/*`.
+- Przebieg end-to-end bez Dockera: Postgres (embedded) + API w trybie fake z zestawem zmiennych jak w stagingu + nginx + front zbudowany z `build-front.sh`, w Chromium: rejestracja, `GET /v1/auth/csrf`, POST bez/z `X-CSRF-Token` (403/OK), cookie `gh_session` httpOnly bez `Secure`, logowanie z UI, przeżycie przeładowania, wylogowanie czyszczące oba cookie, zamówienie i symulowana płatność (`staging-pay` → `active`).
+- Digesty obrazów odczytane z rejestra Docker Hub (indeksy multi-arch).
+
+**NIE zweryfikowane:**
+- `docker build` i `docker compose up` – **Docker nie jest dostępny na tej maszynie**; obraz nie został zbudowany, kontenery nie były uruchomione. Możliwe niespodzianki: uprawnienia w `read_only` + `tmpfs`, start nginx z `cap_drop: ALL` (dodane `CHOWN/SETGID/SETUID/NET_BIND_SERVICE` – do potwierdzenia), kolejność startu, `wget` w healthchecku nginx (jest w obrazie alpine, nie sprawdzone), natywny moduł `@node-rs/argon2` na architekturze QNAP-a (x86_64 vs ARM – `package-lock.json` zawiera warianty, ale nie testowano na tym sprzęcie).
+- Architektura CPU QNAP-a: digesty to indeksy multi-arch (pasują do amd64/arm64), reszta nie sprawdzona.
+- Healthchecki kontenerów, limity pamięci (`mem_limit`) i zachowanie na Container Station (QNAP) – część składni Compose bywa tam ograniczona.
+- Działanie `SameSite=Lax` w innych przeglądarkach niż Chromium; dostęp z innego urządzenia w LAN.
+- `backup-db.sh` / `restore-db.sh` (tylko `bash -n`).
+- Czy port 8088 jest wolny na QNAP-ie i czy `192.168.68.140` jest adresem, który ma ten host.

@@ -95,7 +95,7 @@ Legenda: ✅ zgodne · ⚠️ różnica do decyzji · ❌ brak po stronie backen
 | Tryb dev | `npm run dev:api:fake` (lub `DEV_FAKES=true`): API na fake'ach + worker `InProcessQueue` (`DEV_WORKER_INTERVAL_MS`, domyślnie 500) + opróżnianie outboxa; odmowa startu przy `NODE_ENV=production`. `npm run dev:api` nadal używa prawdziwego Stripe i Redisa (BullMQ). Patrz README. |
 | Kody w `Problem.code` (openapi) | dopisane: `method_not_available`, `currency_not_supported_for_method`, `invalid_instance_settings`, `token_*`, `payment_not_found`, `payment_not_received_on_admin_suspended`, `admin_2fa_required`, `suspended_by_admin`, `not_suspended_by_admin`. |
 
-### 6.2 Sesja i CORS – decyzja podjęta, patrz 6.6A (⚠️ → ✅)
+### 6.2 Sesja i CORS – decyzja podjęta, patrz 6.6 (⚠️ → ✅)
 - Brak step-upu 2FA per akcja admina (świadomie: 2FA = sesja admina). Decyzja o cookie vs Bearer: **cookie httpOnly + CSRF wdrożone, Bearer tymczasowo zostaje** (6.6); szczegóły wdrożeniowe i CORS: `docs/DEPLOY.md`.
 
 ### 6.3 Nadal nie zaimplementowane (❌, bez zmian)
@@ -112,7 +112,7 @@ Faktury (`GET /invoices`), zmiana planu, eksport danych, metryki/MRR, komponenty
 - Bez zmian w kodzie, tylko do wiadomości frontu (R4 z raportu QA): kody `invalid_signature`, `webhook_event_not_found`, `not_in_review` istnieją w backendzie.
 
 ### 6.6 Decyzje właściciela (2026-10-01): sesja cookie + CSRF, retencja zawieszenia przez admina, metody płatności
-Testy: `test/integration/session-csrf.test.ts` `retention.test.ts` i `payment-methods.test.ts` (+ poprawki w `pass4`, `qa-contract`, `admin-suspend`, `state-machine`). Pakiet stagingowy – osobny PR stosu.
+Testy: `test/integration/{session-csrf,retention-methods}.test.ts` (+ poprawki w `pass4`, `qa-contract`, `contract-backend`, `admin-suspend`, `state-machine`). openapi: **32 ścieżki, 33 operacje**.
 
 **A. Sesja w cookie httpOnly + CSRF (Bearer przejściowo działa)**
 - Logowanie/rejestracja/magic link/logowanie admina ustawiają cookie **`gh_session`** (`HttpOnly`, `Secure` wg `COOKIE_SECURE` – domyślnie tylko w `NODE_ENV=production`, `SameSite=Lax`, `Path=/`, `Max-Age` = czas życia tokenu: klient 12 h, admin 2 h). Ciało odpowiedzi `session` ma `tokenType` i `expiresAt`; pole `token` jest **opcjonalne** – zwracane tylko przy `SESSION_BEARER_ENABLED=true` (domyślnie; okres przejściowy). Przy `false`: `{tokenType:'cookie', expiresAt}` i nagłówek `Authorization` jest ignorowany.
@@ -130,10 +130,11 @@ Testy: `test/integration/session-csrf.test.ts` `retention.test.ts` i `payment-me
 - Enum `method` (zod, openapi: CheckoutRequest, renew, `Problem.method`, `PaymentInfo`) rozszerzony o **`p24`** i **`sepa_debit`**; wspólne źródło `PAYMENT_METHODS` w `src/ports.ts`. Migracja 005 **niepotrzebna** – `subscriptions.payment_method` i `payments.method` to `text` bez CHECK.
 - Konfiguracja: `PAYMENT_METHODS` (domyślnie `card,blik,p24,sepa_debit`; opcjonalnie `metoda:tryb`), `PAYPAL_ENABLED`, `BLIK_RECURRING_ENABLED`. Tryby: `card` recurring (Apple/Google Pay = `card`), `paypal` recurring (**do weryfikacji na Stripe test**; wcześniej było `manual_renewal` – zmiana domyślnego trybu), `blik` PLN `manual_renewal` (recurring po `BLIK_RECURRING_ENABLED=true`), `p24` PLN `manual_renewal`, `sepa_debit` EUR recurring. Opis: `docs/PAYMENT-METHODS.md`.
 - Nowy publiczny **`GET /v1/payment-methods`** (`?currency=EUR`, wielkie litery, inaczej 422) → `{items:[{method, currencies, recurring, manualRenewal}]}`. Checkout/renew walidują metodę względem listy (422 `method_not_available`) i waluty (422 `currency_not_supported_for_method`). `GET /v1/billing/capabilities` obejmuje nowe metody (`currencies` ma klucze `p24`, `sepa_debit`).
+- **Staging (2026-10-01):** nowa zmienna `COOKIE_SECURE` (true/false; domyślnie `true` tylko przy `NODE_ENV=production`; nierozpoznana wartość = błąd startu) – pozwala na staging po HTTP z `NODE_ENV=production`; zmienia tylko atrybut `Secure` cookie `gh_session`/`gh_csrf`. Nowa `ALLOW_FAKES_IN_PRODUCTION` (tryb fake przy `production`, wymaga prywatnego `STRIPE_WEBHOOK_SECRET`). Kontrakt HTTP bez zmian. Pakiet: `deploy/staging/`.
 - Niezweryfikowane: PayPal recurring, SEPA Debit i P24 na prawdziwym Stripe; fake/webhooki obsługują je tylko na poziomie istniejących wzorców (`invoice.paid` dla recurring, `payment_intent.succeeded` dla manual_renewal).
 
 ### 6.7 Poprawki po raporcie QA v3 (N1–N7, N10)
-Testy: `trust-proxy.test.ts`, `logging.test.ts`, `webhook-payload.test.ts`, `openapi-errors.test.ts` (+ drobne zmiany w `schema.test.ts`, `harness.ts`, `pass4.test.ts`). openapi: nadal **32 ścieżki, 33 operacje** (zmiany dotyczą odpowiedzi i opisów, nie tras).
+Testy: `test/integration/qa-v3.test.ts` (+ drobne zmiany w `schema.test.ts`, `harness.ts`, `pass4.test.ts`). openapi: nadal **32 ścieżki, 33 operacje** (zmiany dotyczą odpowiedzi i opisów, nie tras).
 - **N1 `TRUST_PROXY`** (zamiast na sztywno `trustProxy:true`): `false` (domyślnie) | `true` | lista IP/CIDR po przecinku; walidacja przy starcie (zła wartość = odmowa startu). **Liczba skoków nie działa** (Fastify 5.12.5 traktuje liczbę fail-closed: `req.ip` = adres proxy, wspólny licznik limitu), więc jest odrzucana przy starcie (QA v4 M1). Bez zaufanego proxy `X-Forwarded-For` jest ignorowany, więc 15 logowań z różnymi nagłówkami daje `429` od 11. próby. `docker-compose.yml` i staging ustawiają domyślnie listę CIDR (podsieć sieci proxy), nie liczbę. Skutek dla operacji: **za proxy bez `TRUST_PROXY` wszyscy klienci dzielą jeden licznik** (IP proxy).
 - **N2 logi:** pino z redakcją (`Authorization`, `Cookie`, `Set-Cookie`, `X-CSRF-Token`, hasła, `API_SECRET`, tokeny, dane karty, e-maile), access-log (`method`, `path` bez query, `status`, `responseTimeMs`, `requestId`) i błąd 500 z `requestId`; odpowiedź niesie `X-Request-Id`. `LOG_LEVEL` (domyślnie `info`). Ciała żądań nie są logowane.
 - **N3 `webhook_events.payload`:** zapisywana jest tylko whitelista pól (`src/services/webhook-payload.ts`, opis w `docs/WEBHOOKS.md`); dane karty, `billing_details`, e-mail, adres i cudze metadane nie trafiają do bazy, przetwarzanie i ponowny review działają na zredukowanym payloadzie. Wiersze zapisane wcześniej zachowują pełny payload (bez migracji czyszczącej).
@@ -143,7 +144,7 @@ Testy: `trust-proxy.test.ts`, `logging.test.ts`, `webhook-payload.test.ts`, `ope
 - Nowe zmienne env: `TRUST_PROXY`, `LOG_LEVEL`.
 
 ### 6.8 Poprawki po raporcie QA v4 (M1–M6)
-Testy: `trust-proxy.test.ts` (M1), `logging.test.ts` (M2, M4, M5, M6), `openapi-errors.test.ts` (M3). openapi: nadal **32 ścieżki, 33 operacji**; dodano `components.responses.InternalError`.
+Testy: `test/integration/qa-v3.test.ts` (sekcje M1–M6). openapi: nadal **32 ścieżki, 33 operacji**; dodano `components.responses.InternalError`.
 - **M1 `TRUST_PROXY`:** liczba skoków nie działa w Fastify 5.12.5 (fail-closed: `req.ip` = adres proxy, wspólny licznik limitu). `parseTrustProxy` odrzuca teraz liczbę przy starcie z czytelnym komunikatem; domyślne/zalecane wartości w compose, `.env.example` i dokumentacji to lista IP/CIDR podsieci proxy (staging: `172.29.28.0/22` jako przykład). Test „1 hop” zastąpiony testem, który realnie sprawdza, że `X-Forwarded-For` z zaufanego proxy jest honorowany (inny klient ma własny licznik).
 - **M2 logi runtime:** `ctx.log` (`runtime.ts`, `dev-runtime.ts`, orchestrator) używa `createConsoleLogger` z tą samą redakcją co pino (`sk_live_`/`sk_test_`/`whsec_`, Bearer/JWT, PAN, klucze wrażliwe).
 - **M3:** każda operacja deklaruje `500` = `InternalError` (Problem, `internal_error`, `X-Request-Id`).

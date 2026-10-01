@@ -1,0 +1,8 @@
+# Sekrety i artefakty lokalne – nigdy do repozytorium
+.env.staging
+web/
+backups/
+*.bak
+*.tgz
+*.log
+!.env.staging.example

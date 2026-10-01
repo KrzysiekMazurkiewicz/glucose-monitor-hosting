@@ -4,3 +4,5 @@ dist
 .pgdata
 test
 docs
+deploy/staging/.env.staging
+deploy/staging/web

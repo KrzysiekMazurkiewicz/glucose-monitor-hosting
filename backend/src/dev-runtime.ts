@@ -45,7 +45,12 @@ export interface DevBuilt {
  */
 export function buildDevFromEnv(env: Record<string, string | undefined> = process.env): DevBuilt {
   const config = loadConfig(env);
-  if (config.env === 'production') throw new Error('DEV_FAKES / --fakes is refused when NODE_ENV=production (fake payments and runtime are for local development only)');
+  if (config.env === 'production') {
+    // Wyjątek wyłącznie dla stagingu w zaufanej sieci: jawna zgoda + własny sekret webhooka (domyślny `whsec_fake_test_secret` jest publicznie znany).
+    if (!config.allowFakesInProduction) throw new Error('DEV_FAKES / --fakes is refused when NODE_ENV=production (fake payments and runtime are for local development only; staging in a trusted network: ALLOW_FAKES_IN_PRODUCTION=true)');
+    if (!config.stripeWebhookSecret || config.stripeWebhookSecret === 'whsec_fake_test_secret') throw new Error('ALLOW_FAKES_IN_PRODUCTION=true requires STRIPE_WEBHOOK_SECRET set to a private value (the default fake secret is public)');
+    log('warn')({ allowFakesInProduction: true }, 'FAKE MODE in NODE_ENV=production (staging only): fake Stripe/Docker/Mongo/mail – no real payments, no real containers');
+  }
   const payments = new FakePaymentProvider(config.stripeWebhookSecret || undefined);
   const queue = new InProcessQueue({ maxAttempts: 3 });
   const mailer = new LoggingFakeMailer(log('info'));

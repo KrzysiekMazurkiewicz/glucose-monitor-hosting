@@ -16,6 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-cert
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY --from=build /app/dist ./dist
-COPY migrations ./migrations
+# MIGRATIONS_DIR = dist/migrations (src/db.ts: ../migrations względem dist/src) – nie /app/migrations
+COPY migrations ./dist/migrations
 USER node
 CMD ["node", "dist/src/api/main.js"]
