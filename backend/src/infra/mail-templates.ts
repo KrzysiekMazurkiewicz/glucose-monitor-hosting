@@ -76,6 +76,16 @@ const TEMPLATES: Record<string, Builder> = {
       ? t(l, `Twoje dane z bezpłatnego okresu testowego zostaną trwale usunięte ${fmtDate(p.deleteAfter, l) ? `po ${fmtDate(p.deleteAfter, l)}` : 'wkrótce'}. Później nie będzie można ich odzyskać.`, `Your data from the free trial will be permanently deleted ${fmtDate(p.deleteAfter, l) ? `after ${fmtDate(p.deleteAfter, l)}` : 'soon'}. After that it cannot be recovered.`)
       : t(l, `Twoje dane zostaną trwale usunięte ${fmtDate(p.deleteAfter, l) ? `po ${fmtDate(p.deleteAfter, l)}` : 'wkrótce'}, jeśli nie odnowisz usługi.`, `Your data will be permanently deleted ${fmtDate(p.deleteAfter, l) ? `after ${fmtDate(p.deleteAfter, l)}` : 'soon'} unless you renew.`)],
   }),
+  aaps_build_done: (p, l) => ({
+    subject: t(l, 'Twoja aplikacja AAPS jest gotowa', 'Your AAPS app is ready'),
+    lines: [t(l, `Zbudowaliśmy aplikację AAPS${str(p.version) ? ` ${str(p.version)}` : ''}. Pobierz ją w panelu (link do pobrania jest jednorazowy i nie ma go w tym mailu). Plik zostanie usunięty po ${str(p.fileDays) || '30'} dniach.`, `We built your AAPS app${str(p.version) ? ` ${str(p.version)}` : ''}. Download it in the panel (the download link is single-use and is not part of this email). The file is deleted after ${str(p.fileDays) || '30'} days.`)],
+    link: safeUrl(p.panelUrl) ? { url: safeUrl(p.panelUrl), label: t(l, 'Otwórz panel', 'Open the panel') } : undefined,
+  }),
+  aaps_build_failed: (p, l) => ({
+    subject: t(l, 'Nie udało się zbudować aplikacji AAPS', 'The AAPS build failed'),
+    lines: [t(l, `Budowanie aplikacji AAPS${str(p.version) ? ` ${str(p.version)}` : ''} nie powiodło się${str(p.ref) ? ` (kod: ${str(p.ref)})` : ''}. To błąd po naszej stronie – nie wlicza się do dziennego limitu. Spróbuj ponownie w panelu.`, `Building AAPS${str(p.version) ? ` ${str(p.version)}` : ''} failed${str(p.ref) ? ` (reference: ${str(p.ref)})` : ''}. This is on our side and does not count toward your daily limit. Please try again in the panel.`)],
+    link: safeUrl(p.panelUrl) ? { url: safeUrl(p.panelUrl), label: t(l, 'Otwórz panel', 'Open the panel') } : undefined,
+  }),
   gdpr_deletion_scheduled: (p, l) => ({
     subject: t(l, 'Usunięcie konta zaplanowane', 'Account deletion scheduled'),
     lines: [t(l, `Zgodnie z Twoim żądaniem konto i dane zostaną usunięte ${fmtDate(p.deleteAfter, l) ? `po ${fmtDate(p.deleteAfter, l)}` : 'w ciągu 72 godzin'}.`, `As requested, your account and data will be deleted ${fmtDate(p.deleteAfter, l) ? `after ${fmtDate(p.deleteAfter, l)}` : 'within 72 hours'}.`)],

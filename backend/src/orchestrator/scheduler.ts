@@ -10,6 +10,8 @@ import { purgeExpiredIdempotencyKeys } from '../services/idempotency.js';
 import { capacitySnapshot } from './capacity.js';
 import { reconcileRoutes } from './routing.js';
 import { purgeSubscription } from './purge.js';
+import { aapsDispatcherTick, type TickResult as AapsTick } from '../services/aaps/dispatcher.js';
+import { aapsHousekeeping, type HousekeepingReport } from '../services/aaps/cleanup.js';
 import { containerNameFor } from '../services/instance-spec.js';
 
 export interface TickReport {
@@ -23,6 +25,8 @@ export interface TickReport {
   health: { checked: number; unhealthy: number };
   /** skróty glukozy odświeżone / nieudane (panel „Dziś”) */
   glucose?: { polled: number; failed: number };
+  /** budowanie APK AAPS: tik dyspozytora i sprzątanie (tylko gdy skonfigurowane `ctx.aaps`) */
+  aaps?: { dispatcher: AapsTick; housekeeping: HousekeepingReport };
   journalSync?: { written: number; deleted: number; failed: number; profiles: number };
   emails: { sent: number; failed: number };
   webhooksSwept: number;
@@ -62,6 +66,11 @@ export async function runSchedulerTick(ctx: Ctx): Promise<TickReport> {
   await safe('jobSweep', async () => { rep.recovered = await sweepLostJobs(ctx); });
   await safe('idempotencyPurge', async () => { rep.idempotencyPurged = await purgeExpiredIdempotencyKeys(ctx); });
   await safe('outbox', async () => { rep.emails = await flushOutbox(ctx); });
+  await safe('aaps', async () => {
+    if (!ctx.aaps) return;
+    const dispatcher = await aapsDispatcherTick(ctx);
+    rep.aaps = { dispatcher, housekeeping: await aapsHousekeeping(ctx) };
+  });
   // ostatnie: najdłuższe (sieć do instancji), ograniczone budżetem czasu – nie opóźnia zadań rozliczeniowych
   await safe('glucose', async () => { rep.glucose = await pollGlucose(ctx); });
   await safe('journalSync', async () => { rep.journalSync = await syncJournal(ctx); });
