@@ -112,17 +112,27 @@ export function Dashboard() {
   const [planOpen, setPlanOpen] = useState(false);
   const [secretOpen, setSecretOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [removeTarget, setRemoveTarget] = useState<{ id: string; name: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<ProblemDetails | null>(null);
   const restartKey = useIdempotencyKey();
+  const removeKey = useIdempotencyKey();
 
   const data = acct.data;
   // an account may hold several Nightscout instances (each its own subscription); `?i=<subscriptionId>` picks one, default = the main one of GET /me
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const list = data?.instances?.length ? data.instances : data?.subscription ? [{ subscription: data.subscription, instance: data.instance }] : [];
   const selected =
     list.find((x) => x.subscription.id === params.get('i')) ?? list.find((x) => x.subscription.id === data?.subscription?.id) ?? list[list.length - 1] ?? null;
   const selId = selected?.subscription.id;
+  // a removed person must not stay in ?i= (the list no longer contains that subscription)
+  useEffect(() => {
+    if (!data) return;
+    const i = params.get('i');
+    if (!i || list.some((x) => x.subscription.id === i)) return;
+    const next = list[list.length - 1]?.subscription.id;
+    setParams(next ? { i: next } : {}, { replace: true });
+  }, [data, list, params, setParams]);
   const hasInstance = !!selected?.instance;
   const backups = useAsync<BackupsDto | null>(
     (signal) => (hasInstance ? api.getBackups({ signal, subscriptionId: selId }) : Promise.resolve(null)),
@@ -252,8 +262,9 @@ export function Dashboard() {
             {list.map((x) => {
               const cur = x.subscription.id === sub.id;
               const b = statusBadge(t, x.subscription);
+              const name = x.instance?.subdomain ?? x.subscription.id.slice(0, 8);
               return (
-                <li key={x.subscription.id}>
+                <li key={x.subscription.id} className="flex items-center gap-1">
                   <Link
                     to={`?i=${encodeURIComponent(x.subscription.id)}`}
                     aria-current={cur ? 'page' : undefined}
@@ -267,6 +278,15 @@ export function Dashboard() {
                     <Badge tone={b.tone}>{b.label}</Badge>
                     {cur ? <span className="sr-only">({t('inst_selected')})</span> : null}
                   </Link>
+                  <Button
+                    type="button"
+                    variant="outlineDanger"
+                    size="sm"
+                    data-testid={`remove-person-${name}`}
+                    onClick={() => { setActionError(null); setRemoveTarget({ id: x.subscription.id, name }); }}
+                  >
+                    {t('inst_remove')}
+                  </Button>
                 </li>
               );
             })}
@@ -621,6 +641,50 @@ export function Dashboard() {
           toast(t('del_done'));
           void refresh();
           nav('/', { replace: true });
+        }}
+      />
+      <ConfirmDialog
+        open={!!removeTarget}
+        onOpenChange={(o) => { if (!o) setRemoveTarget(null); }}
+        title={t('inst_remove_h')}
+        danger
+        body={<p className="m-0">{t('inst_remove_p', { name: removeTarget?.name ?? '' })}</p>}
+        confirmLabel={t('inst_remove_go')}
+        busy={busy}
+        error={actionError}
+        testId="remove-person-dialog"
+        onConfirm={() => {
+          const target = removeTarget;
+          if (!target) return;
+          void run(async () => {
+            try {
+              await api.cancelSubscription(target.id);
+            } catch (e) {
+              const p = toProblem(e);
+              if (p.status !== 409) throw e;
+            }
+            await api.removeInstance(target.id, removeKey.keyFor(`remove:${target.id}`));
+            removeKey.settle();
+            const d = acct.data;
+            if (d) {
+              const instances = (d.instances ?? []).filter((x) => x.subscription.id !== target.id);
+              const primary = [...instances].reverse().find((x) => x.subscription.status !== 'pending') ?? instances[instances.length - 1] ?? null;
+              const droppedPrimary = d.subscription?.id === target.id;
+              acct.setData({
+                ...d,
+                instances,
+                subscription: droppedPrimary ? (primary?.subscription ?? null) : d.subscription,
+                instance: droppedPrimary ? (primary?.instance ?? null) : d.instance,
+                status: droppedPrimary ? (primary?.subscription.status ?? null) : d.status,
+              });
+            }
+            if (params.get('i') === target.id) {
+              const rest = list.filter((x) => x.subscription.id !== target.id);
+              const next = rest[rest.length - 1]?.subscription.id;
+              setParams(next ? { i: next } : {}, { replace: true });
+            }
+            setRemoveTarget(null);
+          }, t('inst_remove_done'));
         }}
       />
       {pay ? (

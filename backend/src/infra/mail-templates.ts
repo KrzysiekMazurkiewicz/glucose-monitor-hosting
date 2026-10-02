@@ -90,6 +90,10 @@ const TEMPLATES: Record<string, Builder> = {
     subject: t(l, 'Usunięcie konta zaplanowane', 'Account deletion scheduled'),
     lines: [t(l, `Zgodnie z Twoim żądaniem konto i dane zostaną usunięte ${fmtDate(p.deleteAfter, l) ? `po ${fmtDate(p.deleteAfter, l)}` : 'w ciągu 72 godzin'}.`, `As requested, your account and data will be deleted ${fmtDate(p.deleteAfter, l) ? `after ${fmtDate(p.deleteAfter, l)}` : 'within 72 hours'}.`)],
   }),
+  instance_removal_scheduled: (p, l) => ({
+    subject: t(l, 'Usunięcie Nightscouta zaplanowane', 'Nightscout removal scheduled'),
+    lines: [t(l, `Zgodnie z Twoim żądaniem ten Nightscout i jego dane zostaną usunięte ${fmtDate(p.deleteAfter, l) ? `po ${fmtDate(p.deleteAfter, l)}` : 'w ciągu 72 godzin'}. Logowanie do konta zostaje.`, `As requested, this Nightscout and its data will be deleted ${fmtDate(p.deleteAfter, l) ? `after ${fmtDate(p.deleteAfter, l)}` : 'within 72 hours'}. Your login stays.`)],
+  }),
 };
 
 export const KNOWN_TEMPLATES = Object.keys(TEMPLATES);

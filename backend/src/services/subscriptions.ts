@@ -99,7 +99,12 @@ export async function applyEvent(ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubR
     u.deletion_warned_at = now;
     u.warn_deletion_at = null;
     if (!sub.suspended_at) u.suspended_at = now;
-    mail = { template: 'gdpr_deletion_scheduled', payload: { deleteAfter: u.delete_after }, key: `gdpr:${sub.id}:${sub.version}` };
+    const oneInstance = o.reason === 'instance_remove';
+    mail = {
+      template: oneInstance ? 'instance_removal_scheduled' : 'gdpr_deletion_scheduled',
+      payload: { deleteAfter: u.delete_after },
+      key: oneInstance ? `inst-rm:${sub.id}:${sub.version}` : `gdpr:${sub.id}:${sub.version}`,
+    };
   }
   if (has('clear_dunning')) {
     Object.assign(u, { grace_until: null, suspended_at: null, delete_after: null, warn_deletion_at: null, deletion_warned_at: null, deletion_reason: null, suspended_by_admin: false });

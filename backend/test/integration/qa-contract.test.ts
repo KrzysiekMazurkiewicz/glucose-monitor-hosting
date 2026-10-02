@@ -70,7 +70,7 @@ describe('QA R2: statuses 403/422 declared in openapi match real behaviour', () 
     h = await createHarness();
     const a = await makeAdmin();
     const calls: Array<[string, string, unknown?]> = [
-      ['GET', '/v1/me/subscription'], ['GET', '/v1/me/backups'], ['POST', '/v1/me/cancel'], ['POST', '/v1/me/resume'], ['POST', '/v1/me/instance/restart'],
+      ['GET', '/v1/me/subscription'], ['GET', '/v1/me/backups'], ['POST', '/v1/me/cancel'], ['POST', '/v1/me/resume'], ['POST', '/v1/me/instance/restart'], ['POST', '/v1/me/instance/remove', { confirm: 'DELETE' }],
       ['POST', '/v1/me/renew', { method: 'card' }], ['POST', '/v1/checkout', body()], ['DELETE', '/v1/me', { confirm: 'DELETE' }],
     ];
     for (const [m, p, b] of calls) {
