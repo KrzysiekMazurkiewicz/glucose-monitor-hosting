@@ -1,6 +1,7 @@
 import type { FastifyError, FastifyInstance } from 'fastify';
 import { ZodError } from 'zod';
 import { ProblemError, problemTitle, problemType } from '../services/errors.js';
+import { pathOnly } from './logging.js';
 
 export function registerProblemHandlers(app: FastifyInstance) {
   app.setErrorHandler((err: FastifyError | ProblemError | ZodError | Error, req, reply) => {
@@ -24,15 +25,16 @@ export function registerProblemHandlers(app: FastifyInstance) {
       code = status === 413 ? 'payload_too_large' : status === 415 ? 'unsupported_media_type' : 'bad_request';
       detail = status === 400 ? 'Malformed request' : undefined;
     } else {
-      req.log.error({ method: req.method, path: req.url.split('?')[0], err: err.message }, 'unhandled error'); // bez treści requestu i bez query
+      req.log.error({ method: req.method, path: pathOnly(req.url), err: err.message }, 'unhandled error'); // bez treści requestu i bez query
     }
+    if (status === 429 && typeof extra?.retryAfterSeconds === 'number' && !reply.hasHeader('retry-after')) reply.header('retry-after', String(extra.retryAfterSeconds));
     reply.status(status).header('content-type', 'application/problem+json').send({
-      type: problemType(code), title: problemTitle(status), status, code, ...(detail ? { detail } : {}), instance: req.url.split('?')[0], ...extra,
+      type: problemType(code), title: problemTitle(status), status, code, ...(detail ? { detail } : {}), instance: pathOnly(req.url), ...extra,
     });
   });
   app.setNotFoundHandler((req, reply) => {
     reply.status(404).header('content-type', 'application/problem+json').send({
-      type: problemType('not_found'), title: 'Not Found', status: 404, code: 'not_found', instance: req.url.split('?')[0],
+      type: problemType('not_found'), title: 'Not Found', status: 404, code: 'not_found', instance: pathOnly(req.url),
     });
   });
 }

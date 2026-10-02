@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z, ZodError } from 'zod';
 import type { Ctx } from '../../ctx.js';
-import { cancelBuild, builderInfo, createBuild, createKey, deleteAllFiles, deleteFile, deleteKey, getBuild, getState, getVersions, issueApkDownload, issueKeyBackup, listBuilds, redeemDownload, uploadKey } from '../../services/aaps/service.js';
+import { cancelBuild, builderInfo, createBuild, createKey, deleteAllFiles, deleteFile, deleteKey, getBuild, getState, getVersions, issueApkDownload, issueKeyBackup, listBuilds, peekDownload, redeemDownload, uploadKey } from '../../services/aaps/service.js';
 import { parseMultipart } from '../../services/aaps/multipart.js';
 import { refreshVersions } from '../../services/aaps/versions.js';
 import { getBuildWindow, setBuildWindow, windowAdminView } from '../../services/aaps/settings.js';
@@ -47,6 +47,21 @@ const noContent = (reply: FastifyReply) => reply.status(204).send();
 
 export async function registerAapsRoutes(app: FastifyInstance, ctx: Ctx) {
   const acc = (req: Parameters<typeof principalOf>[0]) => principalOf(req).accountId;
+  // generowanie i wgrywanie kluczy to kosztowna KDF (CPU): limit NA KONTO (sesja jest już rozpoznana w hooku zakresu), nie na adres IP
+  // Limit generowania/wgrywania kluczy na KONTO (KDF jest kosztowny). Liczony w procesie, po uwierzytelnieniu (plugin rate-limit działa przed nim, więc nie zna konta).
+  const keyHits = new Map<string, number[]>();
+  const KEY_WINDOW_MS = 10 * 60_000;
+  const keyRate = (accountId: string) => {
+    const now = ctx.clock.now().getTime();
+    const hits = (keyHits.get(accountId) ?? []).filter((t) => t > now - KEY_WINDOW_MS);
+    if (hits.length >= ctx.config.aaps.keyRateMax) {
+      keyHits.set(accountId, hits);
+      throw new ProblemError(429, 'rate_limited', 'Too many key operations – try again later', { retryAfterSeconds: Math.max(1, Math.ceil((hits[0]! + KEY_WINDOW_MS - now) / 1000)) });
+    }
+    hits.push(now);
+    keyHits.set(accountId, hits);
+    if (keyHits.size > 5000) for (const [k, v] of keyHits) if (!v.some((t) => t > now - KEY_WINDOW_MS)) keyHits.delete(k);
+  };
 
   app.get('/v1/me/aaps', async (req) => getState(ctx, acc(req), parse(subQuery, req.query ?? {}).subscriptionId));
   app.get('/v1/me/aaps/builder', async () => builderInfo(ctx));
@@ -79,6 +94,7 @@ export async function registerAapsRoutes(app: FastifyInstance, ctx: Ctx) {
 
   app.post('/v1/me/aaps/keys', async (req, reply) => {
     const accountId = acc(req);
+    keyRate(accountId);
     const body = parse(createKeyBody, req.body);
     const key = idemHeader(req.headers['idempotency-key']);
     const r = await withIdempotency(ctx, { scope: accountId, endpoint: 'POST /v1/me/aaps/keys', key, body, required: false }, async () => ({ status: 201, body: await createKey(ctx, accountId, body) }));
@@ -88,6 +104,7 @@ export async function registerAapsRoutes(app: FastifyInstance, ctx: Ctx) {
 
   app.post('/v1/me/aaps/keys/upload', async (req, reply) => {
     const accountId = acc(req);
+    keyRate(accountId);
     const mp = parseMultipart((req.body as Buffer | undefined) ?? Buffer.alloc(0), req.headers['content-type']);
     const fields = parse(createKeyBody, { subscriptionId: mp.fields.subscriptionId, name: mp.fields.name, password: mp.fields.password });
     const file = mp.files.file;
@@ -121,8 +138,21 @@ export async function registerAapsRoutes(app: FastifyInstance, ctx: Ctx) {
 
 /** Pobranie po jednorazowym tokenie – bez sesji (kod QR otwiera link na telefonie). Token = autoryzacja; ważny ~10 min, użyty raz. */
 export async function registerAapsPublicRoutes(app: FastifyInstance, ctx: Ctx) {
+  // HEAD (skanery linków, komunikatory) nigdy nie zużywa tokenu: sprawdza tylko, czy link jest jeszcze ważny
+  app.head('/v1/aaps/downloads/:token', async (req, reply) => {
+    const ok = await peekDownload(ctx, String((req.params as { token: string }).token));
+    reply.header('cache-control', 'no-store').header('x-content-type-options', 'nosniff').header('referrer-policy', 'no-referrer');
+    return reply.status(ok ? 200 : 404).send();
+  });
   app.get('/v1/aaps/downloads/:token', async (req, reply) => {
-    const r = await redeemDownload(ctx, String((req.params as { token: string }).token));
+    let r;
+    try { r = await redeemDownload(ctx, String((req.params as { token: string }).token)); } catch (e) {
+      // przeglądarka (Accept: text/html) dostaje czytelną stronę we froncie zamiast surowego JSON-a; klient API nadal problem+json `download_expired`
+      if (e instanceof ProblemError && e.code === 'download_expired' && /\btext\/html\b/i.test(String(req.headers.accept ?? ''))) {
+        return reply.header('cache-control', 'no-store').header('referrer-policy', 'no-referrer').redirect(`${ctx.config.appUrl.replace(/\/+$/, '')}/aaps?download=expired`, 303);
+      }
+      throw e;
+    }
     reply.header('cache-control', 'no-store').header('x-content-type-options', 'nosniff').header('referrer-policy', 'no-referrer');
     const safeName = r.fileName.replace(/[^A-Za-z0-9._-]/g, '_');
     reply.header('content-disposition', `attachment; filename="${safeName}"`);

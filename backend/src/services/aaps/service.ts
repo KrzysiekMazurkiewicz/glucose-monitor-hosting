@@ -16,6 +16,7 @@ import { isInWindow } from './window.js';
 import { ACTIVE, type AapsBuildDto, type AapsDownloadDto, type AapsFileDto, type AapsKeyDto, type BuildRow, type LogLine } from './types.js';
 import { listVersions, resolveAllowedVersion, type AapsVersionsDto } from './versions.js';
 import { isIanaZone, localParts, localToUtc } from './window.js';
+import { VaultError } from './vault.js';
 
 export const CONSENT_VERSION = '2026-10';
 const PG_UNIQUE = '23505';
@@ -369,7 +370,7 @@ export async function issueApkDownload(ctx: Ctx, accountId: string, buildId: str
   const now = ctx.clock.now();
   const b = (await ctx.db.query('SELECT * FROM aaps_builds WHERE id=$1 AND account_id=$2', [buildId, accountId])).rows[0] as BuildRow | undefined;
   if (!b || b.status !== 'done' || b.file_deleted_at || !b.file_expires_at || b.file_expires_at <= now) throw new ProblemError(404, 'aaps_build_not_found', 'The file is no longer available');
-  const f = await aapsOf(ctx).vault.openApk(accountId, buildId);
+  const f = await openApkSafely(ctx, accountId, buildId);
   if (!f) throw new ProblemError(404, 'aaps_build_not_found', 'The file is no longer available');
   f.stream.destroy();
   await audit(ctx.db, now, { actorType: 'customer', actorId: accountId, action: 'aaps.download.issue', entityType: 'aaps_build', entityId: buildId });
@@ -394,31 +395,52 @@ export type Redeemed =
   | { kind: 'apk'; stream: NodeJS.ReadableStream; size: number; fileName: string; sha256: string }
   | { kind: 'key'; body: Buffer; fileName: string };
 
-/** Jednorazowe zużycie tokenu (atomowo); brak/wygasły/zużyty/cudzy plik = 404 download_expired (bez rozróżniania powodu). */
+type TokenRow = { kind: 'apk' | 'key'; account_id: string; build_id: string | null; key_id: string | null };
+const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+const goneError = () => new ProblemError(404, 'download_expired', 'This download link is invalid, expired or already used');
+
+/** Czy link jest jeszcze ważny (bez zużywania) – dla HEAD i skanerów linków. */
+export async function peekDownload(ctx: Ctx, token: string): Promise<boolean> {
+  if (!TOKEN_RE.test(token)) return false;
+  return ((await ctx.db.query('SELECT 1 FROM aaps_download_tokens WHERE token_hash=$1 AND used_at IS NULL AND expires_at > $2', [hashToken(token), ctx.clock.now()])).rowCount ?? 0) > 0;
+}
+
+/**
+ * Jednorazowe zużycie tokenu. Najpierw sprawdzamy, że plik/klucz da się wydać (bez zużywania linku), dopiero potem atomowo oznaczamy `used_at` –
+ * błąd po naszej stronie (np. uszkodzony plik) nie spala linku. Brak/wygasły/zużyty/cudzy plik = 404 download_expired (bez rozróżniania powodu).
+ */
 export async function redeemDownload(ctx: Ctx, token: string): Promise<Redeemed> {
-  const gone = () => new ProblemError(404, 'download_expired', 'This download link is invalid, expired or already used');
-  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw gone();
+  if (!TOKEN_RE.test(token)) throw goneError();
   const now = ctx.clock.now();
-  const t = (await ctx.db.query(
-    `UPDATE aaps_download_tokens SET used_at=$2 WHERE token_hash=$1 AND used_at IS NULL AND expires_at > $2 RETURNING kind, account_id, build_id, key_id`,
-    [hashToken(token), now],
-  )).rows[0] as { kind: 'apk' | 'key'; account_id: string; build_id: string | null; key_id: string | null } | undefined;
-  if (!t) throw gone();
+  const hash = hashToken(token);
+  const t = (await ctx.db.query('SELECT kind, account_id, build_id, key_id FROM aaps_download_tokens WHERE token_hash=$1 AND used_at IS NULL AND expires_at > $2', [hash, now])).rows[0] as TokenRow | undefined;
+  if (!t) throw goneError();
+  const consume = async (): Promise<boolean> => ((await ctx.db.query('UPDATE aaps_download_tokens SET used_at=$2 WHERE token_hash=$1 AND used_at IS NULL AND expires_at > $2', [hash, now])).rowCount ?? 0) > 0;
   if (t.kind === 'apk') {
     const b = (await ctx.db.query('SELECT * FROM aaps_builds WHERE id=$1 AND account_id=$2', [t.build_id, t.account_id])).rows[0] as BuildRow | undefined;
-    if (!b || b.status !== 'done' || b.file_deleted_at || !b.file_expires_at || b.file_expires_at <= now) throw gone();
-    const f = await aapsOf(ctx).vault.openApk(t.account_id, b.id);
-    if (!f) throw gone();
+    if (!b || b.status !== 'done' || b.file_deleted_at || !b.file_expires_at || b.file_expires_at <= now) throw goneError();
+    const f = await openApkSafely(ctx, t.account_id, b.id);
+    if (!f) throw goneError();
+    if (!(await consume())) { f.stream.destroy(); throw goneError(); } // równoległy odbiorca był pierwszy
     await audit(ctx.db, now, { actorType: 'customer', actorId: t.account_id, action: 'aaps.download.apk', entityType: 'aaps_build', entityId: b.id });
     return { kind: 'apk', stream: f.stream, size: f.size, fileName: b.file_name ?? `aaps-${b.version}.apk`, sha256: b.file_sha256 ?? '' };
   }
   const k = (await ctx.db.query('SELECT * FROM aaps_keys WHERE id=$1 AND account_id=$2', [t.key_id, t.account_id])).rows[0] as KeyRow | undefined;
-  if (!k) throw gone();
+  if (!k) throw goneError();
+  if (!(await consume())) throw goneError();
   const payload = decryptKey(ctx, k);
   const body = Buffer.from(payload.p12, 'base64');
   await ctx.db.query('UPDATE aaps_keys SET backup_exported_at=$2 WHERE id=$1', [k.id, now]);
   await audit(ctx.db, now, { actorType: 'customer', actorId: t.account_id, action: 'aaps.download.key_backup', entityType: 'aaps_key', entityId: k.id });
   return { kind: 'key', body, fileName: `${k.name.replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 40) || 'key'}.p12` };
+}
+
+/** otwarcie app.apk; symlink/dowiązanie/ucieczka z katalogu zlecenia = plik niedostępny (null) + ostrzeżenie w logu, nigdy 500 */
+async function openApkSafely(ctx: Ctx, accountId: string, buildId: string) {
+  try { return await aapsOf(ctx).vault.openApk(accountId, buildId); } catch (e) {
+    if (e instanceof VaultError) { ctx.log.warn({ build: buildId, reason: e.message }, 'aaps: unsafe apk path rejected'); return null; }
+    throw e;
+  }
 }
 
 /** Oznacza pliki jako usunięte i zleca ich skasowanie (wiersz w aaps_file_cleanup = ponowienia, gdy kasowanie z dysku się nie uda). */

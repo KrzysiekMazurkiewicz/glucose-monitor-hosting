@@ -19,6 +19,7 @@ const TEXT_PATTERNS: Array<[RegExp, string]> = [
   [/\bwhsec_[A-Za-z0-9_]{6,}/g, REDACTED],
   [/\bre_[A-Za-z0-9_]{16,}/g, REDACTED], // klucze Resend
   [/\b(gh_session|gh_csrf)=[^;\s]+/g, `$1=${REDACTED}`],
+  [/(\/v1\/aaps\/downloads\/)[A-Za-z0-9_%.~-]+/g, `$1${REDACTED}`], // jednorazowy token pobrania w ścieżce
 ];
 
 /** Numer karty (PAN): 13–19 cyfr (ew. rozdzielonych pojedynczą spacją/myślnikiem), NIE wewnątrz dłuższego tokenu (UUID, hex, id) i tylko gdy suma kontrolna Luhna się zgadza. */
@@ -53,8 +54,8 @@ export function redactDeep(v: unknown, depth = 0, seen = new WeakSet<object>()):
   return out;
 }
 
-/** Ścieżka bez query i fragmentu. */
-export const pathOnly = (url: string): string => url.split('?')[0]!.split('#')[0]!;
+/** Ścieżka bez query i fragmentu; sekret w segmencie ścieżki (jednorazowy token pobrania AAPS) jest redagowany, więc nie trafia do access-loga. */
+export const pathOnly = (url: string): string => url.split('?')[0]!.split('#')[0]!.replace(/^(\/v1\/aaps\/downloads\/)[^/]+/, `$1${REDACTED}`);
 
 export interface LogOptions { level?: string; stream?: NodeJS.WritableStream }
 

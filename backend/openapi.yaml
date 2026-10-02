@@ -900,12 +900,22 @@ paths:
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
   /v1/aaps/downloads/{token}:
+    head:
+      tags: [aaps]
+      summary: Sprawdzenie linku bez zużycia tokenu (skanery linków, podglądy komunikatorów)
+      description: 'HEAD NIE zużywa tokenu (nie otwiera pliku do wysyłki). 200 = token ważny i plik dostępny (bez ciała); 404 `download_expired` = wygasły/zużyty/nieznany.'
+      responses:
+        '200': { description: Token ważny (bez ciała) }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
     get:
       tags: [aaps]
       summary: Pobranie pliku po jednorazowym tokenie (bez sesji – kod QR otwiera się na telefonie)
-      description: 'Token (32 B, losowy) jest ważny ok. 10 min i działa JEDEN raz; w bazie jest tylko jego skrót. Odpowiedź: APK (`application/vnd.android.package-archive`, `Content-Length`, `Content-Disposition`, `Digest: sha-256=…`, `Cache-Control: no-store`) albo PKCS#12 (kopia klucza). Token wygasły/zużyty/nieznany → 404 `download_expired`.'
+      description: 'Token (32 B, losowy) jest ważny ok. 10 min i działa JEDEN raz; w bazie jest tylko jego skrót, a w dzienniku dostępu ścieżka jest zredagowana. Odpowiedź: APK (`application/vnd.android.package-archive`, `Content-Length`, `Content-Disposition`, `Digest: sha-256=…`, `Cache-Control: no-store`) albo PKCS#12 (kopia klucza). Token wygasły/zużyty/nieznany → 404 `download_expired` (problem+json) dla klientów API; gdy `Accept` zawiera `text/html` (przeglądarka po kliknięciu/zeskanowaniu starego linku) → 303 na `{APP_URL}/aaps?download=expired` (ekran frontu z informacją o wygaśnięciu). Plik uszkodzony/niedostępny nie zużywa tokenu.'
       responses:
         '200': { description: Plik, content: { application/vnd.android.package-archive: { schema: { type: string, format: binary } }, application/x-pkcs12: { schema: { type: string, format: binary } } } }
+        '303': { description: 'Tylko dla `Accept: text/html` i tokenu wygasłego/zużytego/nieznanego: przekierowanie na front', headers: { Location: { description: '`{APP_URL}/aaps?download=expired`', schema: { type: string, format: uri } }, Cache-Control: { schema: { type: string, const: no-store } } } }
         '404': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
