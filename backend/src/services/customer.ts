@@ -161,7 +161,7 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
     const live = all.find((x) => x.status === 'pending_payment');
     const held = all.filter((x) => x.status !== 'pending_payment' && x.status !== 'failed' && x.status !== 'scheduled_deletion').length;
     if (!live && held >= ctx.config.maxInstancesPerAccount)
-      throw new ProblemError(409, 'instance_limit_reached', `This account already has ${held} Nightscout instance(s) – the limit is ${ctx.config.maxInstancesPerAccount}`, { limit: ctx.config.maxInstancesPerAccount });
+      throw new ProblemError(409, 'instance_limit_reached', `This account already has ${held} Nightscout instance(s) – the limit is ${ctx.config.maxInstancesPerAccount}`, { limit: ctx.config.maxInstancesPerAccount, current: held });
     if (!live && cap.free <= 0) throw new ProblemError(409, 'capacity_full', 'No free slots – join the waitlist', { waitlist: '/v1/waitlist' });
     try {
       if (live) {
@@ -328,10 +328,16 @@ export async function getMe(ctx: Ctx, accountId: string) {
   const instances = await listInstances(ctx, accountId);
   // suspendedAt / dataDeletionAt: ISO albo null (null, gdy konto nie jest zawieszone). dataDeletionAt = delete_after (= subscription.dataRetainedUntil); po mailu ostrzegawczym ≥ now+DELETION_WARNING_DAYS.
   const suspended = sub?.status === 'suspended';
+  // instancesUsed = instancje konta liczone do limitu (jak w checkoutcie); instancesLimit = ile ich konto może mieć TERAZ:
+  // min(MAX_INSTANCES_PER_ACCOUNT, już zajęte + wolne sloty węzła) – nie mniej niż instancesUsed (konto nigdy nie „przekracza” limitu).
+  const used = (await ctx.db.query(`SELECT count(*)::int AS n FROM subscriptions WHERE account_id=$1 AND status NOT IN ('deleted','pending_payment','failed','scheduled_deletion')`, [accountId])).rows[0].n as number;
+  const cap = await capacitySnapshot(ctx);
+  const instancesLimit = Math.max(used, Math.min(ctx.config.maxInstancesPerAccount, used + cap.free));
   return {
     id: a.id, email: a.email, role: a.role as 'customer' | 'admin', locale: a.locale, timezone: a.timezone, createdAt: a.created_at, status: sub?.status ?? null,
     suspendedAt: suspended ? ((sub!.suspendedAt as Date | null) ?? null) : null, dataDeletionAt: suspended ? ((sub!.dataRetainedUntil as Date | null) ?? null) : null,
     subscription: sub, instance: inst,
+    instancesUsed: used, instancesLimit,
     instances, // wszystkie instancje konta (od najstarszej); `subscription`/`instance` = najnowsza (zgodność wstecz)
   };
 }

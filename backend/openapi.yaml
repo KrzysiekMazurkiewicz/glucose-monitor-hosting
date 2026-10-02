@@ -207,7 +207,7 @@ paths:
         Wymaga `Idempotency-Key`. Cena planu 0 → bez dostawcy, odpowiedź 202 i natychmiastowa aktywacja okresu próbnego.
         Płatny plan → 201 z `payment.checkoutUrl`. Tryb rozliczania: karta = `recurring`; BLIK = `recurring` tylko gdy włączone (`BLIK_RECURRING_ENABLED`, PLN), w przeciwnym razie `manual_renewal` (płatność jednorazowa + przypomnienia 7/3/1 dzień).
         Brak miejsc → 409 `capacity_full` (klient kieruje się na `/v1/waitlist`).
-        Wiele instancji na konto: kolejny checkout zalogowanego konta zakłada KOLEJNĄ instancję (osobna subskrypcja). Limit `MAX_INSTANCES_PER_ACCOUNT` (domyślnie 5, w trybie testowym 3) → 409 `instance_limit_reached` (pole `limit`); konto z niezapłaconą instancją (`past_due`, `suspended`, retencja) → 409 `outstanding_payment`. Porzucony checkout (`pending_payment`) jest ponownie użyty i nie liczy się do limitu.
+        Wiele instancji na konto: kolejny checkout zalogowanego konta zakłada KOLEJNĄ instancję (osobna subskrypcja). Limit `MAX_INSTANCES_PER_ACCOUNT` (domyślnie 5, w trybie testowym 3) → 409 `instance_limit_reached` (pola `limit` i `current` = ile instancji konto ma teraz); konto z niezapłaconą instancją (`past_due`, `suspended`, retencja) → 409 `outstanding_payment`. Porzucony checkout (`pending_payment`) jest ponownie użyty i nie liczy się do limitu.
         Metoda spoza `GET /v1/billing/capabilities` (`methods`) → 422 `method_not_available`; metoda niewspierająca waluty planu (BLIK/P24 poza PLN, `sepa_debit` poza EUR) → 422 `currency_not_supported_for_method` (`capabilities.currencies`). Plan za 0 nie sprawdza metody/waluty.
         Semantyczny błąd `instanceSettings` (zakres per jednostka, złe jednostki, kolejność progów lub alarmów timeago) → 422 `invalid_instance_settings` z `errors[]` i czytelnym `detail`; nic nie jest zapisywane. `errors[].code` ∈ `out_of_range`, `wrong_units`, `threshold_order`, `timeago_order`; dokładne zakresy per jednostka (w tym lukę mmol 33,4–49 → `out_of_range`) opisuje schemat `InstanceSettings`.
         Konto zawieszone przez admina (`suspensionReason=admin`) → 409 problem+json (type `…/problems/suspended-by-admin`, code `suspended_by_admin`): płatność nie odblokuje konta.
@@ -1099,7 +1099,7 @@ components:
           properties: { step: { type: [string, 'null'] }, failed: { type: boolean }, waitlisted: { type: boolean } }
     Me:
       type: object
-      required: [id, email, role, locale, timezone, createdAt, status, suspendedAt, dataDeletionAt, subscription, instance, instances]
+      required: [id, email, role, locale, timezone, createdAt, status, suspendedAt, dataDeletionAt, subscription, instance, instances, instancesUsed, instancesLimit]
       description: 'Wszystkie klucze są ZAWSZE obecne w odpowiedzi; `status`, `subscription` i `instance` mogą mieć wartość null (brak subskrypcji / konto admina).'
       properties:
         id: { type: string, format: uuid }
@@ -1113,6 +1113,8 @@ components:
         dataDeletionAt: { type: [string, 'null'], format: date-time, description: 'Najwcześniejszy termin usunięcia danych (= subscription.dataRetainedUntil = delete_after): suspendedAt + RETENTION_DAYS (60) + DELETION_WARNING_DAYS (14); po mailu ostrzegawczym (przejściu w scheduled_deletion) co najmniej now + DELETION_WARNING_DAYS. null, gdy status ≠ suspended. Dotyczy też zawieszenia przez admina (nie jest bezterminowe); odwieszenie (unsuspend) zeruje zegar i oba pola.' }
         subscription: { oneOf: [{ $ref: '#/components/schemas/Subscription' }, { type: 'null' }] }
         instance: { oneOf: [{ $ref: '#/components/schemas/Instance' }, { type: 'null' }] }
+        instancesUsed: { type: integer, minimum: 0, description: 'Ile instancji konto ma teraz liczonych do limitu (bez porzuconych checkoutów, nieudanych i w usuwaniu) – ta sama definicja co w 409 `instance_limit_reached`.' }
+        instancesLimit: { type: integer, minimum: 0, description: 'Ile instancji konto może mieć TERAZ: min(`MAX_INSTANCES_PER_ACCOUNT`, instancesUsed + wolne sloty węzła), nie mniej niż instancesUsed.' }
         instances: { type: array, items: { $ref: '#/components/schemas/MeInstance' }, description: 'Wszystkie instancje konta (od najstarszej). `subscription`/`instance` (i `status`, `suspendedAt`, `dataDeletionAt`) dotyczą najnowszej – zgodność dla kont z jedną instancją. Admin: [].' }
     MeInstance:
       type: object
