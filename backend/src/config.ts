@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import { z } from 'zod';
 import { HOST_SUFFIX_MAX, isValidHostSuffix } from './domain/subdomain.js';
+import { parseWindowEnv, type BuildWindow } from './services/aaps/window.js';
 import { PAYMENT_METHODS, type BillingMode, type PaymentMethod } from './ports.js';
 
 const bool = z
@@ -159,6 +160,45 @@ const schema = z.object({
   TRUST_PROXY: trustProxy,
   // Poziom logów pino (API): fatal | error | warn | info | debug | trace | silent.
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  // ---- Budowanie APK AAPS (funkcja „Aplikacja AAPS”, patrz docs/AAPS-BUILDER.md) ----
+  // Flaga całej funkcji. false (domyślnie) = trasy /v1/me/aaps/* działają, ale tworzenie kluczy/zleceń zwraca 503 builder_unavailable.
+  AAPS_BUILDER_ENABLED: bool.default(false),
+  // fake = atrapa hosta w procesie (testy/staging bez budowania); spool = zlecenia w katalogu vault, wykonuje je proces hosta QNAP-a (queue-build.sh / sign-apk.sh).
+  AAPS_RUNNER: z.enum(['fake', 'spool']).default('fake'),
+  // Vault: apk/<account>/<build>/…, jobs/<build>.json|.status, work/<build>/. Docelowo katalog na dużym dysku QNAP-a (bez udostępniania SMB/NFS).
+  APK_VAULT_DIR: z.string().default('./.vault'),
+  // Katalog NA TMPFS HOSTA, w którym API na chwilę zapisuje odszyfrowany klucz (0600) tylko na czas podpisu. Puste = <vault>/keytmp (dozwolone tylko dla AAPS_RUNNER=fake).
+  AAPS_KEY_DIR: z.string().default(''),
+  // Okno budowania (czas ścienny w strefie, [start, end), przez północ dozwolone). `off` = całą dobę. Wartości początkowe; admin zmienia je w panelu (tabela aaps_settings).
+  AAPS_BUILD_WINDOW: z.string().default('02:00-05:00'),
+  AAPS_BUILD_WINDOW_TZ: z.string().default('Europe/Warsaw'),
+  AAPS_BUILD_WINDOW_DAYS: z.string().default('1,2,3,4,5,6,7'),
+  AAPS_REPO: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, 'AAPS_REPO must be owner/name').default('nightscout/AndroidAPS'),
+  AAPS_MIN_VERSION: z.string().regex(/^\d+\.\d+\.\d+(\.\d+)?$/).default('3.4.2.0'),
+  AAPS_ALLOW_TEST_VERSIONS: bool.default(false),
+  AAPS_VERSIONS_TTL_MINUTES: z.coerce.number().int().min(1).max(1440).default(15),
+  AAPS_REFRESH_MIN_INTERVAL_MINUTES: z.coerce.number().int().min(1).max(1440).default(5),
+  AAPS_BUILDS_PER_DAY: z.coerce.number().int().min(1).max(100).default(3),
+  AAPS_FILES_MAX: z.coerce.number().int().min(1).max(100).default(5),
+  AAPS_STORAGE_LIMIT_MB: z.coerce.number().int().min(10).max(100000).default(500),
+  AAPS_FILE_DAYS: z.coerce.number().int().min(1).max(365).default(30),
+  AAPS_MAX_APK_MB: z.coerce.number().int().min(10).max(2000).default(200),
+  // Szacowany rozmiar kolejnego APK (rezerwacja miejsca przy tworzeniu zlecenia).
+  AAPS_APK_ESTIMATE_MB: z.coerce.number().int().min(1).max(2000).default(100),
+  AAPS_MIN_FREE_GB: z.coerce.number().min(0).max(10000).default(2),
+  AAPS_BUILD_TIMEOUT_MINUTES: z.coerce.number().int().min(1).max(600).default(60),
+  AAPS_PICKUP_TIMEOUT_MINUTES: z.coerce.number().int().min(1).max(600).default(15),
+  AAPS_KEY_WAIT_MINUTES: z.coerce.number().int().min(1).max(600).default(10),
+  AAPS_RETRY_MAX: z.coerce.number().int().min(0).max(50).default(6),
+  AAPS_RETRY_BASE_MINUTES: z.coerce.number().int().min(1).max(600).default(5),
+  AAPS_DEFAULT_BUILD_MINUTES: z.coerce.number().int().min(1).max(600).default(20),
+  AAPS_DOWNLOAD_TTL_MINUTES: z.coerce.number().int().min(1).max(1440).default(10),
+  // true = POST /keys/{id}/backup wymaga w body `password` (hasło klucza). Domyślnie false, bo obecny front wysyła to żądanie bez body.
+  AAPS_BACKUP_REQUIRE_PASSWORD: bool.default(false),
+  // Wariant `client` (sam klient AAPS) w kontrakcie UI; domyślnie wyłączony do decyzji produktowej (zlecenie z variant=client => 400 variant_not_allowed).
+  AAPS_ALLOW_CLIENT_VARIANT: bool.default(false),
+  // Numer wersji klucza głównego (ENCRYPTION_KEY) zapisywany przy kluczach podpisu; zwiększ po rotacji klucza (stare klucze wymagają ponownego opakowania).
+  AAPS_MASTER_KEY_VERSION: z.coerce.number().int().min(1).max(1000).default(1),
 });
 
 export interface PaymentMethodEntry { method: PaymentMethod; /** jawny tryb z PAYMENT_METHODS (`paypal:manual_renewal`) albo null = domyślny dla metody */ mode: BillingMode | null }
@@ -239,7 +279,39 @@ export type AppConfig = {
   /** Zaufane proxy (X-Forwarded-For); domyślnie false. */
   trustProxy: TrustProxy;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
+  aaps: AapsConfig;
 };
+
+/** Konfiguracja budowania APK AAPS (zob. docs/AAPS-BUILDER.md). `window` to wartość początkowa, żywe okno jest w bazie (aaps_settings). */
+export interface AapsConfig {
+  enabled: boolean;
+  runner: 'fake' | 'spool';
+  vaultDir: string;
+  keyDir: string;
+  window: BuildWindow;
+  repo: string;
+  minVersion: string;
+  allowTestVersions: boolean;
+  versionsTtlMs: number;
+  refreshMinIntervalMs: number;
+  buildsPerDay: number;
+  filesMax: number;
+  storageLimitMb: number;
+  fileDays: number;
+  maxApkMb: number;
+  apkEstimateMb: number;
+  minFreeBytes: number;
+  buildTimeoutMs: number;
+  pickupTimeoutMs: number;
+  keyWaitMs: number;
+  retryMax: number;
+  retryBaseMs: number;
+  defaultBuildMs: number;
+  downloadTtlMs: number;
+  backupRequirePassword: boolean;
+  allowClientVariant: boolean;
+  masterKeyVersion: number;
+}
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
   const e = schema.parse(env);
@@ -316,5 +388,34 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     rateLimit: { max: e.RATE_LIMIT_MAX, authMax: e.RATE_LIMIT_AUTH_MAX, window: e.RATE_LIMIT_WINDOW },
     trustProxy: e.TRUST_PROXY,
     logLevel: e.LOG_LEVEL,
+    aaps: {
+      enabled: e.AAPS_BUILDER_ENABLED,
+      runner: e.AAPS_RUNNER,
+      vaultDir: e.APK_VAULT_DIR,
+      keyDir: e.AAPS_KEY_DIR,
+      window: parseWindowEnv(e.AAPS_BUILD_WINDOW, e.AAPS_BUILD_WINDOW_TZ, e.AAPS_BUILD_WINDOW_DAYS),
+      repo: e.AAPS_REPO,
+      minVersion: e.AAPS_MIN_VERSION,
+      allowTestVersions: e.AAPS_ALLOW_TEST_VERSIONS,
+      versionsTtlMs: e.AAPS_VERSIONS_TTL_MINUTES * 60_000,
+      refreshMinIntervalMs: e.AAPS_REFRESH_MIN_INTERVAL_MINUTES * 60_000,
+      buildsPerDay: e.AAPS_BUILDS_PER_DAY,
+      filesMax: e.AAPS_FILES_MAX,
+      storageLimitMb: e.AAPS_STORAGE_LIMIT_MB,
+      fileDays: e.AAPS_FILE_DAYS,
+      maxApkMb: e.AAPS_MAX_APK_MB,
+      apkEstimateMb: e.AAPS_APK_ESTIMATE_MB,
+      minFreeBytes: Math.round(e.AAPS_MIN_FREE_GB * 1024 ** 3),
+      buildTimeoutMs: e.AAPS_BUILD_TIMEOUT_MINUTES * 60_000,
+      pickupTimeoutMs: e.AAPS_PICKUP_TIMEOUT_MINUTES * 60_000,
+      keyWaitMs: e.AAPS_KEY_WAIT_MINUTES * 60_000,
+      retryMax: e.AAPS_RETRY_MAX,
+      retryBaseMs: e.AAPS_RETRY_BASE_MINUTES * 60_000,
+      defaultBuildMs: e.AAPS_DEFAULT_BUILD_MINUTES * 60_000,
+      downloadTtlMs: e.AAPS_DOWNLOAD_TTL_MINUTES * 60_000,
+      backupRequirePassword: e.AAPS_BACKUP_REQUIRE_PASSWORD,
+      allowClientVariant: e.AAPS_ALLOW_CLIENT_VARIANT,
+      masterKeyVersion: e.AAPS_MASTER_KEY_VERSION,
+    },
   };
 }
