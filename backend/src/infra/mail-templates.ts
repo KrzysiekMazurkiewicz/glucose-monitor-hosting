@@ -116,6 +116,22 @@ const TEMPLATES: Record<string, Builder> = {
       link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Otwórz Źródła danych', 'Open Data sources') } : undefined,
     };
   },
+  supplies_low: (p, l) => {
+    const who = str(p.person) || 'Nightscout';
+    const names: Record<string, [string, string]> = { sensor: ['Sensory', 'Sensors'], site: ['Wkłucia', 'Infusion sets'], reservoir: ['Zbiorniki na insulinę', 'Insulin reservoirs'] };
+    const items = Array.isArray(p.items) ? (p.items as Record<string, unknown>[]).filter((x) => x && names[str(x.item)]) : [];
+    const lines = items.map((x) => {
+      const [pl, en] = names[str(x.item)]!;
+      const date = fmtDate(x.runsOutAt, l);
+      return t(l, `${pl}: ${str(x.count)} szt.${date ? `, wystarczy mniej więcej do ${date}` : ''}.`, `${en}: ${str(x.count)} left${date ? `, enough until about ${date}` : ''}.`);
+    });
+    return {
+      subject: t(l, `${who}: zapas sprzętu się kończy`, `${who}: supplies are running low`),
+      lines: [t(l, `Według stanu w GlucoHost zapas sprzętu osoby ${who} wkrótce się skończy – czas na receptę lub zamówienie.`, `According to GlucoHost, the supplies of ${who} will run out soon – time for a prescription or an order.`), ...lines,
+        t(l, 'Po dostawie dopisz ją w panelu – przypomnienie wróci przy następnym końcu zapasu.', 'After the delivery, add it in the panel – the reminder comes back before the next run-out.')],
+      link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Otwórz Sprzęt i zapasy', 'Open Devices & supplies') } : undefined,
+    };
+  },
   instance_removal_scheduled: (p, l) => ({
     subject: t(l, 'Usunięcie Nightscouta zaplanowane', 'Nightscout removal scheduled'),
     lines: [t(l, `Zgodnie z Twoim żądaniem ten Nightscout i jego dane zostaną usunięte ${fmtDate(p.deleteAfter, l) ? `po ${fmtDate(p.deleteAfter, l)}` : 'w ciągu 72 godzin'}. Logowanie do konta zostaje.`, `As requested, this Nightscout and its data will be deleted ${fmtDate(p.deleteAfter, l) ? `after ${fmtDate(p.deleteAfter, l)}` : 'within 72 hours'}. Your login stays.`)],

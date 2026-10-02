@@ -1343,3 +1343,65 @@ export interface MealCardsDto {
   /** meals without a name (e.g. from the loop) – not grouped */
   untitled: number;
 }
+
+/* ------------------------------------------------------------------ Konfiguracja › Sprzęt i zapasy */
+
+export type SupplyItem = 'sensor' | 'site' | 'reservoir';
+
+/** one supply of a person: stock at home (`count` null = not counted) and how long it lasts; times in epoch ms */
+export interface SupplyDto {
+  item: SupplyItem;
+  count: number | null;
+  lifeDays: number;
+  model: string | null;
+  /** the last change Nightscout recorded (Sensor Start / Site Change / Insulin Change) */
+  changedAt: number | null;
+  /** the end of the one in use */
+  dueAt: number | null;
+  /** the end of the stock: the one in use + count × lifeDays */
+  runsOutAt: number | null;
+  daysLeft: number | null;
+}
+
+export interface SupplyLogDto {
+  at: string;
+  item: SupplyItem;
+  delta: number;
+  countAfter: number;
+  /** delivery = added by the customer, used = a change recorded in Nightscout, set = a correction */
+  reason: 'delivery' | 'used' | 'set';
+}
+
+/** GET /v1/me/gear – one person */
+export interface GearDto {
+  subscriptionId: string;
+  instanceId: string;
+  subdomain: string;
+  running: boolean;
+  device: GlucoseDeviceDto | null;
+  fetchedAt: string | null;
+  items: SupplyDto[];
+  /** the e-mail before the stock runs out (`nextAt` null = off or nothing counted) */
+  reminder: { enabled: boolean; daysBefore: number; nextAt: string | null; nextItem: SupplyItem | null };
+  log: SupplyLogDto[];
+}
+
+export interface GearListDto {
+  items: GearDto[];
+}
+
+/** PUT /v1/me/gear/item – stock now (null = stop counting), life of one, optional model */
+export interface SupplyItemUpdate {
+  item: SupplyItem;
+  count: number | null;
+  lifeDays: number;
+  model?: string | null;
+}
+
+/** POST /v1/me/gear/delivery – pieces added (at least one) */
+export type SupplyDelivery = Partial<Record<SupplyItem, number>>;
+
+export interface SupplyReminderUpdate {
+  enabled: boolean;
+  daysBefore: number;
+}

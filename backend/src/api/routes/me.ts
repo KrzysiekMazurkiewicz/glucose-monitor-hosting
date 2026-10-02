@@ -9,6 +9,7 @@ import { listMealCards, mealCardsQuery,
   reportQuery, setQuestionDone, updateEntry,
 } from '../../services/journal.js';
 import { checkDataSource, dataSourceBody, listDataSources, setDataSource, uploaderConfig } from '../../services/data-sources.js';
+import { addDelivery, deliveryBody, listGear, reminderBody, setSupplyItem, setSupplyReminder, supplyItemBody } from '../../services/supplies.js';
 import { getPrefs, getTherapy, prefsBody, profileBody, therapyQuery, updatePrefs, updateProfile } from '../../services/therapy.js';
 import { withIdempotency } from '../../services/idempotency.js';
 import { ProblemError } from '../../services/errors.js';
@@ -143,6 +144,20 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
     reply.header('cache-control', 'no-store'); // API secret – nie do cache
     return uploaderConfig(ctx, principalOf(req).accountId, subOf(req.query));
   });
+
+  // Sprzęt i zapasy: stan sprzętu z Nightscouta, zapasy w domu (dostawy, korekty), przypomnienie o końcu zapasu
+  app.get('/v1/me/gear', async (req) => listGear(ctx, principalOf(req).accountId));
+  app.put('/v1/me/gear/item', async (req) => setSupplyItem(ctx, principalOf(req).accountId, subOf(req.query), supplyItemBody.parse(req.body ?? {})));
+  app.post('/v1/me/gear/delivery', async (req, reply) => {
+    const accountId = principalOf(req).accountId;
+    const body = deliveryBody.parse(req.body ?? {});
+    const subscriptionId = subOf(req.query);
+    const key = idemHeader(req.headers['idempotency-key']);
+    const r = await withIdempotency(ctx, { scope: accountId, endpoint: 'POST /v1/me/gear/delivery', key, body: subscriptionId ? { ...body, subscriptionId } : body }, async () => ({ status: 200, body: await addDelivery(ctx, accountId, subscriptionId, body) }));
+    if (r.replayed) reply.header('idempotent-replayed', 'true');
+    return reply.status(r.status).send(r.body);
+  });
+  app.put('/v1/me/gear/reminder', async (req) => setSupplyReminder(ctx, principalOf(req).accountId, subOf(req.query), reminderBody.parse(req.body ?? {})));
 
   app.get('/v1/me/instance/preferences', async (req) => getPrefs(ctx, principalOf(req).accountId, subOf(req.query)));
   app.put('/v1/me/instance/preferences', async (req) => updatePrefs(ctx, principalOf(req).accountId, subOf(req.query), prefsBody.parse(req.body ?? {})));

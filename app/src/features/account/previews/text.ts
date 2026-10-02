@@ -164,15 +164,6 @@ const pl = {
     title: 'Tryby',
     list: [['Dzień choroby', 'Czulsze alarmy (niski poniżej 80, wysoki powyżej 200), przypomnienie o pomiarze ketonów co 2 godziny i notatki o temperaturze. Wyłącza się sam po 3 dniach.', '0'], ['Nastolatek', 'Nastolatek sam wybiera, co rodzic widzi w czasie wyjścia. Bez ocen i komentarzy do wyników.', '1'], ['Tryb seniora', 'Duża czcionka i jeden ekran z cukrem. Działa z Alexą: „Alexa, jaki cukier ma mama?”.', '0'], ['Cykl miesiączkowy', 'Fazy cyklu jako warstwa na wykresach Dziś i Raporty.', '0'], ['Tryb nocny', 'Czarny ekran i czerwony tekst w aplikacji między 22:00 a 7:00.', '1']],
   },
-  gear: {
-    rows: [['Sensor Dexcom G7', 'Dzień 9 z 10', 'Kończy się jutro o 14:20'], ['Wkłucie', 'Dzień 2 z 3', 'Wymiana w sobotę'], ['Bateria pompy', '40%', ''], ['Telefon wysyłający dane', '18%', 'Naładuj przed nocą']],
-    title: 'Sprzęt i zapasy',
-    suppliesH: 'Zapasy w domu',
-    addDelivery: '+ Dodaj dostawę',
-    supplies: [['Sensory', '2 szt.', 'Wystarczy na ok. 20 dni'], ['Wkłucia', '6 szt.', 'Wystarczy na ok. 18 dni'], ['Zbiorniki na insulinę', '10 szt.', 'Wystarczy na ok. 30 dni']],
-    rx: 'Przypomnienie o e-recepcie 10 dni przed końcem zapasu sensorów, do Kamila na Telegram i e-mail.',
-    rxNext: 'Następne: 11 paź',
-  },
   integrations: {
     title: 'Integracje',
     list: [['Philips Hue', 'Lampa w sypialni zmienia kolor przy niskim cukrze.', 'Połącz'], ['Home Assistant', 'Cukier jako czujnik w automatyzacjach domu.', 'Połącz'], ['Amazon Alexa', '„Alexa, jaki cukier ma mama?”', 'Połącz'], ['Tidepool', 'Wysyłka danych do konta Tidepool poradni.', 'Połącz'], ['Glooko', 'Wysyłka danych do konta Glooko poradni.', 'Połącz'], ['Garmin', 'Tarcza zegarka z aktualnym cukrem.', 'Instrukcja'], ['Telefon z komunikatem', 'Automatyczne połączenie przy bardzo niskim cukrze. Dodatek PLUS.', 'Włącz']],
@@ -342,15 +333,6 @@ const en: PreviewText = {
     title: 'Modes',
     list: [['Sick day', 'More sensitive alarms (low below 80, high above 200), a ketone check reminder every 2 hours and temperature notes. Turns itself off after 3 days.', '0'], ['Teenager', 'The teenager chooses what the parent sees while they are out. No ratings or comments on results.', '1'], ['Senior mode', 'Large font and one screen with the glucose. Works with Alexa: “Alexa, what is Mum’s glucose?”.', '0'], ['Menstrual cycle', 'Cycle phases as a layer on the Today and Reports charts.', '0'], ['Night mode', 'Black screen and red text in the app between 22:00 and 7:00.', '1']],
   },
-  gear: {
-    rows: [['Dexcom G7 sensor', 'Day 9 of 10', 'Ends tomorrow at 2:20 pm'], ['Infusion site', 'Day 2 of 3', 'Change on Saturday'], ['Pump battery', '40%', ''], ['Uploading phone', '18%', 'Charge before the night']],
-    title: 'Devices & supplies',
-    suppliesH: 'Supplies at home',
-    addDelivery: '+ Add a delivery',
-    supplies: [['Sensors', '2 pcs', 'Enough for about 20 days'], ['Infusion sets', '6 pcs', 'Enough for about 18 days'], ['Insulin reservoirs', '10 pcs', 'Enough for about 30 days']],
-    rx: 'Prescription reminder 10 days before the sensors run out, to Kamil on Telegram and e-mail.',
-    rxNext: 'Next: 11 Oct',
-  },
   integrations: {
     title: 'Integrations',
     list: [['Philips Hue', 'The bedroom lamp changes colour on low glucose.', 'Connect'], ['Home Assistant', 'Glucose as a sensor in home automations.', 'Connect'], ['Amazon Alexa', '“Alexa, what is Mum’s glucose?”', 'Connect'], ['Tidepool', 'Send data to the clinic’s Tidepool account.', 'Connect'], ['Glooko', 'Send data to the clinic’s Glooko account.', 'Connect'], ['Garmin', 'A watch face with the current glucose.', 'Guide'], ['Phone call', 'An automatic call on very low glucose. PLUS add-on.', 'Turn on']],
@@ -517,15 +499,6 @@ const de: PreviewText = {
   modes: {
     title: 'Modi',
     list: [['Krankheitstag', 'Empfindlichere Alarme (niedrig unter 80, hoch über 200), Erinnerung an die Ketonmessung alle 2 Stunden und Notizen zur Temperatur. Schaltet sich nach 3 Tagen selbst ab.', '0'], ['Teenager', 'Der Teenager wählt, was die Eltern unterwegs sehen. Ohne Bewertungen und Kommentare zu den Werten.', '1'], ['Seniorenmodus', 'Große Schrift und ein Bildschirm mit dem Zucker. Funktioniert mit Alexa: „Alexa, wie ist Mamas Zucker?“.', '0'], ['Menstruationszyklus', 'Zyklusphasen als Ebene in den Diagrammen Heute und Berichte.', '0'], ['Nachtmodus', 'Schwarzer Bildschirm und rote Schrift in der App zwischen 22:00 und 7:00.', '1']],
-  },
-  gear: {
-    rows: [['Sensor Dexcom G7', 'Tag 9 von 10', 'Endet morgen um 14:20'], ['Katheter', 'Tag 2 von 3', 'Wechsel am Samstag'], ['Pumpenbatterie', '40 %', ''], ['Sendendes Telefon', '18 %', 'Vor der Nacht aufladen']],
-    title: 'Geräte & Vorrat',
-    suppliesH: 'Vorrat zu Hause',
-    addDelivery: '+ Lieferung hinzufügen',
-    supplies: [['Sensoren', '2 Stk.', 'Reicht für etwa 20 Tage'], ['Katheter', '6 Stk.', 'Reicht für etwa 18 Tage'], ['Insulinreservoirs', '10 Stk.', 'Reicht für etwa 30 Tage']],
-    rx: 'Rezept-Erinnerung 10 Tage bevor die Sensoren ausgehen, an Kamil per Telegram und E-Mail.',
-    rxNext: 'Nächste: 11. Okt.',
   },
   integrations: {
     title: 'Integrationen',

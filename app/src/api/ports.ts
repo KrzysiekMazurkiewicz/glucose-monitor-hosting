@@ -43,6 +43,9 @@ import type {
   UploaderConfigDto,
   InstancePrefsUpdate,
   ProfileInput,
+  SupplyDelivery,
+  SupplyItemUpdate,
+  SupplyReminderUpdate,
   AapsBuildDto,
   AapsBuildRequest,
   AapsBuildWindowAdminDto,
@@ -53,6 +56,8 @@ import type {
   AapsStateDto,
   AapsVersionsDto,
   TherapyDto,
+  GearDto,
+  GearListDto,
   JournalDto,
   JournalEntryDto,
   JournalEntryInput,
@@ -191,6 +196,14 @@ export interface GlucoApi {
   checkDataSource(subscriptionId?: string): Promise<DataSourceDto>;
   /** GET /v1/me/data-source/uploader – URL + API secret for xDrip+ / AAPS / Loop, on demand */
   getUploaderConfig(subscriptionId?: string, o?: CallOptions): Promise<UploaderConfigDto>;
+  /** GET /v1/me/gear – devices from Nightscout and the supplies at home of every person (Konfiguracja › Sprzęt i zapasy) */
+  listGear(o?: CallOptions): Promise<GearListDto>;
+  /** PUT /v1/me/gear/item – stock now (a correction) and the life of one piece */
+  setSupplyItem(body: SupplyItemUpdate, subscriptionId?: string): Promise<GearDto>;
+  /** POST /v1/me/gear/delivery – a delivery added to the stock */
+  addSupplyDelivery(body: SupplyDelivery, key?: string, subscriptionId?: string): Promise<GearDto>;
+  /** PUT /v1/me/gear/reminder – the e-mail N days before the stock runs out */
+  setSupplyReminder(body: SupplyReminderUpdate, subscriptionId?: string): Promise<GearDto>;
   getInstancePrefs(subscriptionId?: string, o?: CallOptions): Promise<InstancePrefsDto>;
   /** PUT /v1/me/instance/preferences – 422 confirmation_required, 409 loop_detected */
   updateInstancePrefs(body: InstancePrefsUpdate, subscriptionId?: string): Promise<InstancePrefsDto>;

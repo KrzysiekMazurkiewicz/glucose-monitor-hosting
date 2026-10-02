@@ -712,6 +712,79 @@ paths:
         '404': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/gear:
+    get:
+      tags: [me]
+      summary: Sprzęt i zapasy wszystkich osób konta (Konfiguracja › Sprzęt i zapasy)
+      description: |
+        `device` – stan sprzętu ze skrótu Nightscouta (wiek sensora / wkłucia / zbiornika, baterie). `items` – zapasy w domu: `count` (NULL = nie liczymy), `lifeDays` (czas życia sztuki), `dueAt` (koniec bieżącej sztuki), `runsOutAt` / `daysLeft` (na ile wystarczy: do końca bieżącej + stan × czas życia).
+        Każda nowa wymiana zapisana w Nightscoucie (Sensor Start / Site Change / Insulin Change) odejmuje sztukę (scheduler, wpis `used` w `log`). `reminder.nextAt` – kiedy wyjdzie e-mail o końcu zapasu (`supplies_low`, raz do następnej dostawy lub korekty).
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/Gear' } } } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/gear/item:
+    put:
+      tags: [me]
+      summary: Stan (korekta) i czas życia pozycji zapasu
+      description: Ustawia, ile sztuk jest teraz w domu (`count`, NULL = przestań liczyć), czas życia sztuki i opcjonalnie model (np. „Dexcom G7”). Od tej chwili odejmowane są tylko nowsze wymiany z Nightscouta. Zmiana stanu zeruje wysłane przypomnienie.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [item, count, lifeDays], properties: { item: { enum: [sensor, site, reservoir] }, count: { type: [integer, 'null'], minimum: 0, maximum: 999 }, lifeDays: { type: integer, minimum: 1, maximum: 365 }, model: { type: [string, 'null'], maxLength: 60 } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Gear' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/gear/delivery:
+    post:
+      tags: [me]
+      summary: Dostawa dopisana do zapasów
+      description: Sztuki dodane do stanu (pozycja dotąd nieliczona startuje od zera); co najmniej jedna pozycja. Zeruje wysłane przypomnienie. `Idempotency-Key` chroni przed podwójnym dopisaniem.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }, { $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, minProperties: 1, properties: { sensor: { type: integer, minimum: 1, maximum: 999 }, site: { type: integer, minimum: 1, maximum: 999 }, reservoir: { type: integer, minimum: 1, maximum: 999 } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Gear' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/gear/reminder:
+    put:
+      tags: [me]
+      summary: Przypomnienie o końcu zapasu (e-mail do właściciela konta)
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [enabled, daysBefore], properties: { enabled: { type: boolean }, daysBefore: { type: integer, minimum: 1, maximum: 60 } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Gear' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/me/instance/preferences:
     get:
       tags: [me]
@@ -2130,6 +2203,59 @@ components:
               peakAfterMin: { type: [integer, 'null'] }
               backAfterMin: { type: [integer, 'null'] }
               complete: { type: boolean }
+    Gear:
+      type: object
+      required: [subscriptionId, instanceId, subdomain, running, device, items, reminder, log]
+      properties:
+        subscriptionId: { type: string, format: uuid }
+        instanceId: { type: string, format: uuid }
+        subdomain: { type: string }
+        running: { type: boolean }
+        fetchedAt: { type: [string, 'null'], format: date-time }
+        device:
+          type: [object, 'null']
+          description: Ze skrótu Nightscouta; czasy w ms epoch.
+          properties:
+            uploaderBattery: { type: [integer, 'null'] }
+            pumpBattery: { type: [integer, 'null'] }
+            pumpReservoir: { type: [number, 'null'] }
+            sensorStartedAt: { type: [integer, 'null'] }
+            siteChangedAt: { type: [integer, 'null'] }
+            insulinChangedAt: { type: [integer, 'null'] }
+        items:
+          type: array
+          items:
+            type: object
+            required: [item, count, lifeDays, changedAt, dueAt, runsOutAt, daysLeft]
+            properties:
+              item: { enum: [sensor, site, reservoir] }
+              count: { type: [integer, 'null'] }
+              lifeDays: { type: integer }
+              model: { type: [string, 'null'] }
+              changedAt: { type: [integer, 'null'], description: ostatnia wymiana z Nightscouta (ms epoch) }
+              dueAt: { type: [integer, 'null'], description: koniec bieżącej sztuki (ms epoch) }
+              runsOutAt: { type: [integer, 'null'], description: koniec zapasu (ms epoch) }
+              daysLeft: { type: [integer, 'null'] }
+        reminder:
+          type: object
+          required: [enabled, daysBefore, nextAt, nextItem]
+          properties:
+            enabled: { type: boolean }
+            daysBefore: { type: integer }
+            nextAt: { type: [string, 'null'], format: date-time }
+            nextItem: { enum: [sensor, site, reservoir, null] }
+        log:
+          type: array
+          description: Ostatnie zmiany stanu (do 12).
+          items:
+            type: object
+            required: [at, item, delta, countAfter, reason]
+            properties:
+              at: { type: string, format: date-time }
+              item: { enum: [sensor, site, reservoir] }
+              delta: { type: integer }
+              countAfter: { type: integer }
+              reason: { enum: [delivery, used, set] }
     DataSource:
       type: object
       required: [subscriptionId, instanceId, subdomain, url, kind, configured, health, running]

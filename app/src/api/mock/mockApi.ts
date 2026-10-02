@@ -87,7 +87,13 @@ import type {
   UpgradeRequest,
   UpgradeResponseDto,
   VisitQuestionDto,
+  GearDto,
+  GearListDto,
+  SupplyDelivery,
+  SupplyItemUpdate,
+  SupplyReminderUpdate,
 } from '../types';
+import { DEFAULT_LIFE, gearView, SUPPLY_ITEMS, type MockSupplies } from './gear';
 import { mockGlucose } from './glucose';
 import { activityOf, buildsOf, clientOf, grantFrom, instancesOf, paymentsOf, revenueOf, seedConsole, serversOf, settingsOf, webhooksOf, type MockConsole } from './adminConsole';
 import { AAPS_KEYS_MAX, AAPS_REFRESH_MIN_MS, adminWindowDto, mockNextWindowStart, mockWindowOpen, AAPS_CONSENT_VERSION, AAPS_VERSIONS, demoAaps, downloadDto, listBuilds, liveBuild, newBuild, newKey, seedAaps, stateOf, versionsDto, type MockAaps } from './aaps';
@@ -1186,6 +1192,73 @@ export class MockApi implements GlucoApi {
     const apiSecret = `demo-secret-${slot.instance.subdomain}`;
     const host = slot.instance.url.replace(/^https:\/\//, '');
     return { url: slot.instance.url, apiSecret, xdripUrl: `https://${encodeURIComponent(apiSecret)}@${host}/api/v1/` };
+  }
+
+  /* ------------------------------------------------------- Sprzęt i zapasy */
+
+  private gearOf(subscriptionId: string): GearDto {
+    const slot = this.slots().find((s) => s.subscription.id === subscriptionId)!;
+    const g = mockGlucose(this.slots()).find((x) => x.subscriptionId === subscriptionId);
+    const base = { subscriptionId, instanceId: slot.instance!.id, subdomain: slot.instance!.subdomain, running: slot.instance!.state === 'online', device: g?.device ?? null, fetchedAt: g?.fetchedAt ?? null };
+    return gearView(base, this.db.supplies?.[subscriptionId], Date.now());
+  }
+
+  private suppliesOf(subscriptionId?: string): { id: string; s: MockSupplies } {
+    const slot = this.slotOf(subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    const id = slot.subscription.id;
+    const map = (this.db.supplies ??= {});
+    return { id, s: (map[id] ??= { items: {}, log: [] }) };
+  }
+
+  async listGear(o?: CallOptions): Promise<GearListDto> {
+    await this.gate(o);
+    this.requireSession();
+    return { items: this.slots().filter((s) => s.instance).map((s) => this.gearOf(s.subscription.id)) };
+  }
+
+  async setSupplyItem(body: SupplyItemUpdate, subscriptionId?: string): Promise<GearDto> {
+    await this.gate();
+    this.csrfCheck();
+    if (!SUPPLY_ITEMS.includes(body.item)) fail('validation_error', 422, 'Request validation failed', { errors: [{ field: 'item', code: 'invalid_enum_value', message: 'Unknown item' }] });
+    const errors: FieldProblem[] = [];
+    if (body.count !== null && (!Number.isInteger(body.count) || body.count < 0 || body.count > 999)) errors.push({ field: 'count', code: 'too_small', message: '0–999' });
+    if (!Number.isInteger(body.lifeDays) || body.lifeDays < 1 || body.lifeDays > 365) errors.push({ field: 'lifeDays', code: 'too_small', message: '1–365' });
+    if (errors.length) fail('validation_error', 422, 'Request validation failed', { errors });
+    const { id, s } = this.suppliesOf(subscriptionId);
+    const prev = s.items[body.item];
+    if ((prev?.count ?? null) !== body.count && body.count !== null) s.log.unshift({ at: new Date().toISOString(), item: body.item, delta: body.count - (prev?.count ?? 0), countAfter: body.count, reason: 'set' });
+    s.items[body.item] = { count: body.count, lifeDays: body.lifeDays, model: body.model !== undefined ? (body.model?.trim() || null) : prev?.model ?? null };
+    this.persist(this.db);
+    return this.gearOf(id);
+  }
+
+  async addSupplyDelivery(body: SupplyDelivery, key?: string, subscriptionId?: string): Promise<GearDto> {
+    return this.idem(key, 'gear-delivery', { ...body, subscriptionId: subscriptionId ?? null }, () => {
+      const items = SUPPLY_ITEMS.filter((k) => body[k] !== undefined);
+      if (!items.length || items.some((k) => !Number.isInteger(body[k]) || body[k]! < 1 || body[k]! > 999)) {
+        fail('validation_error', 422, 'Request validation failed', { errors: [{ field: items[0] ?? '(body)', code: 'too_small', message: '1–999' }] });
+      }
+      const { id, s } = this.suppliesOf(subscriptionId);
+      const at = new Date().toISOString();
+      for (const k of items) {
+        const row = (s.items[k] ??= { count: null, lifeDays: DEFAULT_LIFE[k], model: null });
+        row.count = (row.count ?? 0) + body[k]!;
+        s.log.unshift({ at, item: k, delta: body[k]!, countAfter: row.count, reason: 'delivery' });
+      }
+      this.persist(this.db);
+      return this.gearOf(id);
+    }, false);
+  }
+
+  async setSupplyReminder(body: SupplyReminderUpdate, subscriptionId?: string): Promise<GearDto> {
+    await this.gate();
+    this.csrfCheck();
+    if (!Number.isInteger(body.daysBefore) || body.daysBefore < 1 || body.daysBefore > 60) fail('validation_error', 422, 'Request validation failed', { errors: [{ field: 'daysBefore', code: 'too_small', message: '1–60' }] });
+    const { id, s } = this.suppliesOf(subscriptionId);
+    s.reminder = { enabled: body.enabled, daysBefore: body.daysBefore };
+    this.persist(this.db);
+    return this.gearOf(id);
   }
 
   async getInstancePrefs(subscriptionId?: string, o?: CallOptions): Promise<InstancePrefsDto> {

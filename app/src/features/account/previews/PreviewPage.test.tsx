@@ -31,6 +31,7 @@ describe('account preview screens (/dashboard/:screen)', () => {
     const nav = await screen.findByTestId('account-nav');
     expect(within(nav).getByRole('link', { name: /Notifications|Alerts/ })).toHaveTextContent(/Soon/);
     expect(within(nav).getByRole('link', { name: /Meal cards/ })).not.toHaveTextContent(/Soon/); // a real screen now
+    expect(within(nav).getByRole('link', { name: /Devices & supplies/ })).not.toHaveTextContent(/Soon/); // a real screen now
     expect(within(nav).getByRole('link', { name: /^Reports/ })).not.toHaveTextContent(/Soon/); // a real screen now
     expect(within(nav).getByRole('link', { name: /^Start$/ })).toHaveAttribute('aria-current', 'page');
   });
