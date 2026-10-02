@@ -13,6 +13,7 @@ export const SCENARIOS = [
   'active',
   'trial',
   'granted',
+  'source-error',
   'granted-until',
   'canceled',
   'pastdue',
@@ -126,6 +127,11 @@ export function applyScenario(db: Db, names: string[]): Db {
         break;
       case 'trial':
         seedCustomer(db, { planId: 'trial-14d' });
+        break;
+      case 'source-error':
+        // Źródła danych: LibreLinkUp asks for the new Abbott terms, readings stopped 47 min ago (the "Dziadek" card of the mock-up)
+        seedCustomer(db);
+        db.dataSources = { [db.subscription!.id]: { kind: 'linkup', region: 'EU', username: 'rodzina@example.com', hasPassword: true, status: 'error', errorCode: 'terms', errorRegion: null, checkedAt: new Date(Date.now() - 5 * 60_000).toISOString(), changedAt: new Date(Date.now() - 20 * 86_400_000).toISOString(), staleMin: 47 } };
         break;
       case 'granted':
         // the trial account GlucoHost gave Plus for free, without an end date (admin console › Special access)

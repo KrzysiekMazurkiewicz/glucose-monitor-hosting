@@ -81,6 +81,8 @@ const schema = z.object({
   HOST_ID: z.string().default('node-1'),
   /** nazwa węzła w panelu admina (np. „QNAP · Dom”); HOST_ID zostaje identyfikatorem w bazie (instances.host_id) – jego zmiana odcięłaby istniejące instancje */
   HOST_LABEL: z.string().trim().max(40).optional(),
+  /** Źródła danych: sprawdzaj logowanie LibreLinkUp / Dexcom od razu w API (wymaga wyjścia API na internet). false = sprawdza orchestrator w tle (staging/QNAP: API w sieci internal) */
+  CGM_CHECK_FROM_API: bool.default(false),
   /** opis lokalizacji węzła w panelu admina (np. „Warszawa”) */
   HOST_LOCATION: z.string().trim().max(40).optional(),
   JWT_SECRET: z.string().min(32),
@@ -243,6 +245,8 @@ export type AppConfig = {
   hostId: string;
   /** wyświetlana nazwa węzła HOST_ID (null = pokazuj HOST_ID) */
   hostLabel: string | null;
+  /** CGM_CHECK_FROM_API: API sprawdza logowanie u producenta synchronicznie (inaczej orchestrator w tle) */
+  cgmCheckFromApi: boolean;
   hostLocation: string | null;
   jwtSecret: string;
   encryptionKey: string;
@@ -347,6 +351,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     allowFakesInProduction: e.ALLOW_FAKES_IN_PRODUCTION,
     hostId: e.HOST_ID,
     hostLabel: e.HOST_LABEL || null,
+    cgmCheckFromApi: e.CGM_CHECK_FROM_API,
     hostLocation: e.HOST_LOCATION || null,
     jwtSecret: e.JWT_SECRET,
     encryptionKey: e.ENCRYPTION_KEY,

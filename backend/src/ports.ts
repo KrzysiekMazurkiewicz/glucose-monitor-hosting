@@ -68,6 +68,20 @@ export interface NightscoutReader {
   send(i: { subdomain: string; apiSecret: string }, method: 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<unknown>;
 }
 
+// ------------------------------------------------------------------ chmury producentów CGM (źródła danych)
+export type CgmCloudKind = 'linkup' | 'dexcomshare';
+/** wynik sprawdzenia logowania w chmurze producenta; `error` = kod pokazywany klientowi (bez treści odpowiedzi producenta) */
+export type CgmProbeResult =
+  | { ok: true; patients: number }
+  | { ok: false; error: 'bad_credentials' | 'terms' | 'privacy_policy' | 'verify_email' | 'wrong_region' | 'no_connection' | 'locked' | 'unreachable'; region?: string };
+/**
+ * Sprawdza poświadczenia LibreLinkUp / Dexcom Share tak, jak zrobi to wtyczka `connect` Nightscouta – żeby klient od razu
+ * wiedział, co poprawić (złe hasło, nowy regulamin Abbotta, zły region, brak udostępnienia). Nie zapisuje niczego u producenta.
+ */
+export interface CgmCloud {
+  probe(kind: CgmCloudKind, c: { region: string; username: string; password: string }): Promise<CgmProbeResult>;
+}
+
 // ------------------------------------------------------------------ kontenery
 export interface ContainerSpec {
   name: string; // ns-<subdomain>
@@ -121,12 +135,16 @@ export interface MongoAdmin {
 }
 
 // ------------------------------------------------------------------ kolejka
-export type JobName = 'webhook.process' | 'instance.provision' | 'instance.reconcile' | 'instance.restart';
+export type JobName = 'webhook.process' | 'instance.provision' | 'instance.reconcile' | 'instance.restart' | 'instance.reconfigure' | 'source.check';
 export interface JobData {
   'webhook.process': { eventRowId: number };
   'instance.provision': { instanceId: string };
   'instance.reconcile': { instanceId: string };
   'instance.restart': { instanceId: string };
+  /** kontener tworzony od nowa z aktualnym ENV (zmiana źródła danych); dane w Mongo zostają */
+  'instance.reconfigure': { instanceId: string };
+  /** Źródła danych: logowanie u producenta w orchestratorze (API bez wyjścia na internet) */
+  'source.check': { instanceId: string };
 }
 export interface JobQueue {
   /** jobId zapewnia deduplikację (BullMQ: jobId). */

@@ -119,6 +119,8 @@ export interface Db {
   /** profiles edited in the panel (PUT /v1/me/therapy/profile), per subscription */
   profiles?: Record<string, { profile: TherapyProfileDto; at: string }>;
   /** person settings per subscription (GET/PUT /v1/me/instance/preferences) */
+  /** Źródła danych per subscription (the password is only "set", never kept in the mock) */
+  dataSources?: Record<string, { kind: 'uploader' | 'linkup' | 'dexcomshare'; region: string | null; username: string | null; hasPassword: boolean; status: 'pending' | 'ok' | 'error'; errorCode: string | null; errorRegion: string | null; checkedAt: string | null; changedAt: string | null; staleMin?: number }>;
   prefs?: Record<string, { journalToNs: boolean; nsValues: boolean; nsValuesConfirmedAt: string | null; readTherapy: boolean }>;
   backups: BackupsDto['items'];
   exports: Record<string, ExportDto & { readyAt: number }>;

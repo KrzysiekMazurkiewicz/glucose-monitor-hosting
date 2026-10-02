@@ -65,6 +65,7 @@ Wzór pliku: `.env.testmode.example` (ładowany po `.env.staging`). Wszystkie ma
 | `MONGO_ADMIN_URI`, `MONGO_INTERNAL_HOST` | w compose | (istniejące) admin Mongo dla orchestratora; host Mongo widoczny z instancji |
 | `REDIS_URL` | w compose | (istniejąca) Redis z hasłem |
 | `HOST_ID` | `qnap-test-1` | (istniejąca) identyfikator węzła – zapisany przy każdej instancji (`instances.host_id`); **nie zmieniaj go na działającym serwerze** |
+| `CGM_CHECK_FROM_API` | `false` | Źródła danych: logowanie LibreLinkUp / Dexcom sprawdza orchestrator w tle (API w sieci internal nie ma internetu). `true` tylko, gdy API ma wyjście na internet |
 | `HOST_LABEL`, `HOST_LOCATION` | `QNAP · Dom`, `Polska` | Nazwa i miejsce węzła w panelu admina (Zasoby serwera, szuflada klienta). Puste = pokazuje `HOST_ID` |
 
 ## 4. Kroki dla QNAP-a (kolejność; **żaden nie jest jeszcze wykonany**)
@@ -158,3 +159,11 @@ Pozostałe ryzyka (nie zamknięte kodem):
 ## 7. Czego potrzeba
 **Od Krzysztofa:** zgoda na push/PR i na uruchomienie na QNAP-ie; `RESEND_API_KEY` (bezpieczne pole w prywatnym czacie, nigdy w repo/czacie ogólnym) i weryfikacja domeny `xyz-365.com` w Resend; decyzja o certyfikacie wildcard w Cloudflare (4.1); lista nazw kontenerów i hostów Zosi; potwierdzenie limitu (domyślnie 3) i treści maili.
 **Od QNAP-a:** adres/IP i podsieć NPM w `glucohost-staging-front`; podsieć `glucohost-staging-back`; ścieżka socketu Dockera; wolna pamięć/CPU; potwierdzenie, że nazwy `glucohost-ns`, `ns-*` są wolne; czy da się osobny demon Dockera.
+
+
+## Źródła danych (LibreLinkUp, Dexcom Share) – wymagania
+
+- **Obraz Nightscouta ≥ 15.0** (`NS_IMAGE`): pobieranie z chmury robi wbudowana wtyczka `connect` (nightscout-connect). Starszy obraz zignoruje `CONNECT_*` i odczyty nie przyjdą – status w panelu pokaże „Brak danych”.
+- **Wyjście na internet z sieci `glucohost-ns`** (Nightscout łączy się z `api-*.libreview.io` / `share*.dexcom.com`, orchestrator sprawdza tam logowanie). Sieć nie jest `internal` – tak zostaje.
+- Zmiana źródła w panelu = orchestrator usuwa kontener `ns-<sub>` i tworzy go od nowa z nowym ENV (dane w Mongo zostają, adres się nie zmienia, przerwa ok. minuty).
+- Hasła do LibreLinkUp / Dexcom: szyfrowane (`ENCRYPTION_KEY`), w ENV tylko kontenera tej osoby; nie trafiają do logów ani audytu.
