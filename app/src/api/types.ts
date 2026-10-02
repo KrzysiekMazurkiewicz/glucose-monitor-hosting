@@ -920,7 +920,7 @@ export interface AdminEventDto {
 /* ------------------------------------------------- AAPS app (build per person) – contract: src/api/AAPS-API.md */
 
 export type AapsVariant = 'full' | 'client';
-export type AapsAndroid = '12+' | '10-11' | 'unknown';
+export type AapsAndroid = '12+' | '11' | '9-10' | '8' | '7' | 'unknown';
 export type AapsBuildStatus = 'queued' | 'building' | 'done' | 'error' | 'canceled';
 /** where a running build is: in the queue → fetching the sources → compiling → signing → ready */
 export type AapsBuildStage = 'queued' | 'fetch' | 'compile' | 'sign' | 'done';
