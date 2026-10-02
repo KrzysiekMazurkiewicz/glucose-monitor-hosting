@@ -113,3 +113,60 @@ describe('analysis', () => {
     expect([3, 4, 9, 10, 14, 15, 20, 21].map(dayPart)).toEqual(['night', 'breakfast', 'breakfast', 'lunch', 'lunch', 'dinner', 'dinner', 'night']);
   });
 });
+
+import { CURVE_STEPS, mealCards, mealCurve, mealKey, type MealCardInput } from '../../src/services/analysis.js';
+
+describe('meal cards (Karty posiłków)', () => {
+  const MIN = 60_000;
+  /** a meal at `at`: flat 110 before, rises by `rise` with the peak at `peakMin`, back to 110 at `peakMin * 2` */
+  const curvePts = (at: number, rise: number, peakMin: number): Pt[] => {
+    const out: Pt[] = [];
+    for (let m = -30; m <= 240; m += 5) {
+      const v = m <= 0 ? 110 : m <= peakMin ? 110 + (rise * m) / peakMin : m <= peakMin * 2 ? 110 + rise - (rise * (m - peakMin)) / peakMin : 110;
+      out.push([at + m * MIN, Math.round(v)]);
+    }
+    return out;
+  };
+  const meal = (id: string, title: string | null, at: number, rise: number, peakMin: number, now: number): MealCardInput => {
+    const pts = curvePts(at, rise, peakMin);
+    const response = mealResponse(pts, at, now);
+    return { id, at, title, carbs: 40, part: 'breakfast', response, curve: response ? mealCurve(pts, at, response.before) : null };
+  };
+
+  it('the same name groups regardless of case, spaces and trailing punctuation', () => {
+    expect(mealKey('  Owsianka   z jabłkiem. ')).toBe('owsianka z jabłkiem');
+    expect(mealKey('OWSIANKA Z JABŁKIEM')).toBe(mealKey('owsianka z jabłkiem'));
+  });
+
+  it('averages rise, peak time and return per meal; untitled meals are only counted; most eaten first', () => {
+    const now = Date.UTC(2026, 9, 2, 20);
+    const d = (days: number) => now - days * 86_400_000;
+    const { cards, untitled } = mealCards([
+      meal('a', 'Owsianka z jabłkiem', d(1), 40, 60, now),
+      meal('b', 'owsianka z jabłkiem ', d(2), 50, 60, now),
+      meal('c', 'Owsianka z jabłkiem', d(3), 45, 60, now),
+      meal('d', 'Bułka z dżemem', d(1), 78, 45, now),
+      meal('e', null, d(1), 30, 30, now),
+    ]);
+    expect(untitled).toBe(1);
+    expect(cards.map((c) => [c.title, c.count])).toEqual([['Owsianka z jabłkiem', 3], ['Bułka z dżemem', 1]]);
+    const o = cards[0]!;
+    expect(o.analysed).toBe(3);
+    expect(o.avgRise).toBe(45);
+    expect(o.avgPeakAfterMin).toBe(60);
+    expect(o.avgBackAfterMin).not.toBeNull();
+    expect(o.notBack).toBe(0);
+    expect(o.avgCarbs).toBe(40);
+    expect(o.curve).toHaveLength(CURVE_STEPS.length);
+    expect(o.curve[0]).toBe(0);
+    expect(o.curve[4]).toBe(45); // 60 min → the peak
+    expect(o.items.map((i) => i.id)).toEqual(['a', 'b', 'c']); // newest first
+  });
+
+  it('a meal less than 3 h ago is listed but not in the averages', () => {
+    const now = Date.UTC(2026, 9, 2, 20);
+    const { cards } = mealCards([meal('x', 'Pizza', now - 60 * MIN, 95, 120, now)]);
+    expect(cards[0]).toMatchObject({ count: 1, analysed: 0, avgRise: null });
+    expect(cards[0]!.items[0]!.complete).toBe(false);
+  });
+});

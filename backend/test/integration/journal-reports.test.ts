@@ -166,3 +166,30 @@ describe('raporty /v1/me/reports, CSV i pytania do lekarza', () => {
     expect((await h.api('DELETE', `/v1/me/visit-questions/${q2.json.id}`, { token: a.token })).status).toBe(204);
   });
 });
+
+describe('Karty posiłków (GET /v1/me/meal-cards)', () => {
+  it('own meals with the same name are one card with the averaged response from the archive; nightscout meals without a name are only counted; other accounts see nothing', async () => {
+    h = await createHarness();
+    const a = await withData(h);
+    for (const [minutesAgo, title] of [[24 * 60, 'Owsianka z jabłkiem'], [48 * 60, 'owsianka z jabłkiem'], [30 * 60, 'Bułka z dżemem']] as const) {
+      const r = await h.api('POST', `/v1/me/journal?subscriptionId=${a.subscriptionId}`, { token: a.token, headers: idem(), body: { at: iso(h, minutesAgo), kind: 'meal', title, carbs: 40 } });
+      expect(r.status).toBe(201);
+    }
+    const res = await h.api('GET', `/v1/me/meal-cards?subscriptionId=${a.subscriptionId}&days=30`, { token: a.token });
+    expect(res.status).toBe(200);
+    expect(res.json).toMatchObject({ subscriptionId: a.subscriptionId, days: 30, units: 'mg/dl' });
+    expect(res.json.curveSteps).toHaveLength(17);
+    const titles = res.json.cards.map((c: { title: string; count: number }) => [c.title, c.count]);
+    expect(titles).toEqual([['Owsianka z jabłkiem', 2], ['Bułka z dżemem', 1]]);
+    const o = res.json.cards[0];
+    expect(o.analysed).toBe(2); // the fake archive has readings around both meals
+    expect(typeof o.avgRise).toBe('number');
+    expect(o.curve).toHaveLength(17);
+    expect(o.items).toHaveLength(2);
+    expect(res.json.untitled).toBeGreaterThan(0); // meals from the (fake) loop have no name
+
+    const other = await h.signup();
+    expect((await h.api('GET', `/v1/me/meal-cards?subscriptionId=${a.subscriptionId}`, { token: other.token })).status).toBe(404);
+    expect((await h.api('GET', '/v1/me/meal-cards?days=3', { token: a.token })).status).toBe(422);
+  });
+});

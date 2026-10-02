@@ -4,7 +4,7 @@ import {
   cancelSubscription, checkout, getSubscriptionView, listBackups, listInstances, listPayments, renew, requestAccountDeletion, requestInstanceRemoval, requestInstanceRestart, upgrade,
 } from '../../services/customer.js';
 import { getGlucoseView } from '../../services/glucose.js';
-import {
+import { listMealCards, mealCardsQuery,
   addQuestion, createEntry, deleteEntry, deleteQuestion, exportCsv, getReport, journalBody, journalPatch, journalQuery, listJournal, questionBody, questionPatch,
   reportQuery, setQuestionDone, updateEntry,
 } from '../../services/journal.js';
@@ -106,6 +106,7 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
   app.get('/v1/me/glucose', async (req) => getGlucoseView(ctx, principalOf(req).accountId));
 
   // dziennik: wpisy klienta (notatki – nie trafiają do pompy ani pętli) + wpisy z Nightscouta tylko do odczytu, z reakcją cukru
+  app.get('/v1/me/meal-cards', async (req) => listMealCards(ctx, principalOf(req).accountId, mealCardsQuery.parse(req.query ?? {})));
   app.get('/v1/me/journal', async (req) => listJournal(ctx, principalOf(req).accountId, journalQuery.parse(req.query ?? {})));
   app.post('/v1/me/journal', async (req, reply) => {
     const accountId = principalOf(req).accountId;

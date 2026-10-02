@@ -37,6 +37,7 @@ import type {
   GlucoseItemDto,
   InstancePrefsDto,
   DataSourceDto,
+  MealCardsDto,
   DataSourcesDto,
   DataSourceUpdate,
   UploaderConfigDto,
@@ -180,6 +181,8 @@ export interface GlucoApi {
   /** GET /v1/me/reports/export.csv – the CSV text (readings + journal) */
   exportReportCsv(q: { subscriptionId?: string; days?: 14 | 30 | 90 }): Promise<string>;
   /** GET /v1/me/instance/preferences – journal in Nightscout, values, therapy reading */
+  /** GET /v1/me/meal-cards – journal meals grouped by name with the averaged glucose response (Karty posiłków) */
+  listMealCards(q: { subscriptionId?: string; days?: number }, o?: CallOptions): Promise<MealCardsDto>;
   /** GET /v1/me/data-sources – where the Nightscout of every person gets readings (Konfiguracja › Źródła danych) */
   listDataSources(o?: CallOptions): Promise<DataSourcesDto>;
   /** PUT /v1/me/data-source – LibreLinkUp / Dexcom Share are checked with the vendor first (422 data_source_rejected + errors[0].code) */

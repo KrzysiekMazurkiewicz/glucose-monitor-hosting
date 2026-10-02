@@ -217,7 +217,7 @@ test.describe('axe – instance settings (step 3) incl. the low-alarm warning', 
 });
 
 test.describe('axe – account preview screens (planned features, example data)', () => {
-  for (const screen of ['meals', 'alerts', 'shifts', 'share', 'school', 'ice', 'meds', 'modes', 'gear', 'integrations']) {
+  for (const screen of ['alerts', 'shifts', 'share', 'school', 'ice', 'meds', 'modes', 'gear', 'integrations']) {
     for (const theme of ['light', 'dark'] as const) {
       test(`${screen} (${theme}) has no serious/critical violations and no sideways scroll at 390 px`, async ({ page }) => {
         await page.addInitScript((th) => {
@@ -249,6 +249,8 @@ test.describe('axe – account screens on real data (Start, Today, Plan & invoic
     ['therapy', '/dashboard/therapy?mock=active', 'therapy-profile'],
     ['aaps', '/dashboard/aaps?mock=active', 'aaps-overview'],
     ['sources', '/dashboard/sources?mock=active', 'sources-list'],
+    ['meals', '/dashboard/meals?mock=meals', 'meals-compare'],
+    ['meals (empty)', '/dashboard/meals?mock=active', 'meals-empty'],
     ['sources (error)', '/dashboard/sources?mock=source-error', 'source-alert'],
   ] as const) {
     for (const theme of ['light', 'dark'] as const) {

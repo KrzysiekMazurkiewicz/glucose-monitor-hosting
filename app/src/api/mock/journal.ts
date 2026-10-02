@@ -1,7 +1,8 @@
 import type {
+  MealCardsDto,
   DayPart, FieldProblem, InstanceDto, JournalDto, JournalEntryDto, JournalEntryInput, JournalKind, ReportDto, SubscriptionDto, TherapyDto, TherapyProfileDto, VisitQuestionDto,
 } from '../types';
-import { activityResponse, agp, basalByDay, dailyProfiles, dayPart, insights, localClock, mealResponse, periodStats, type Pt } from './analysis';
+import { activityResponse, agp, basalByDay, CURVE_STEPS, dailyProfiles, dayPart, insights, localClock, mealCards, mealCurve, mealResponse, periodStats, type Pt } from './analysis';
 import { seedOf, sgvAt } from './glucose';
 
 /*
@@ -288,4 +289,22 @@ export function buildCsv(slot: Slot, own: JournalEntryDto[], days: number, now: 
   ].sort((a, b) => String(a[0]).localeCompare(String(b[0])));
   const head = ['time_utc', `time_local (${tz})`, 'type', 'glucose_mgdl', 'glucose_mmol', 'carbs_g', 'insulin_u', 'minutes', 'hba1c_pct', 'title', 'tags', 'note'];
   return [head, ...rows].map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n';
+}
+
+/** GET /v1/me/meal-cards – the backend's grouping (analysis.ts mealCards) over the demo archive */
+export function buildMealCards(slot: Slot, own: JournalEntryDto[], days: number, now: number): MealCardsDto {
+  const from = now - days * DAY;
+  const tz = tzOf(slot);
+  const clock = localClock(tz);
+  const pts = readingsFor(slot, from - DAY, now);
+  const meals = itemsFor(slot, own, from, now).filter((i) => i.kind === 'meal');
+  const { cards, untitled } = mealCards(meals.map((m) => {
+    const at = Date.parse(m.at);
+    const response = mealResponse(pts, at, now);
+    return { id: m.id, at, title: m.title, carbs: m.carbs, part: dayPart(clock(at).hour), response, curve: response ? mealCurve(pts, at, response.before) : null };
+  }));
+  return {
+    subscriptionId: slot.subscription.id, subdomain: slot.instance?.subdomain ?? null, units: unitsOf(slot), timeZone: tz,
+    from: new Date(from).toISOString(), to: new Date(now).toISOString(), days, curveSteps: CURVE_STEPS, cards, untitled,
+  };
 }

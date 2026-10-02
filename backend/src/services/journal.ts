@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { Ctx } from '../ctx.js';
-import { activityResponse, agp, dailyProfiles, dayPart, insights, localClock, mealResponse, periodStats, type ActivityResponse, type DayPart, type MealResponse, type Pt } from './analysis.js';
+import { activityResponse, agp, dailyProfiles, dayPart, insights, localClock, mealCards, mealCurve, mealResponse, periodStats, CURVE_STEPS, type ActivityResponse, type DayPart, type MealResponse, type Pt } from './analysis.js';
 import { findLiveSub } from './customer.js';
 import { ProblemError } from './errors.js';
 import { ARCHIVE_DAYS } from './glucose.js';
@@ -51,6 +51,10 @@ export const journalQuery = z.object({
   subscriptionId: z.string().uuid().optional(),
   days: z.coerce.number().int().min(1).max(ARCHIVE_DAYS).default(7),
   kind: z.enum(JOURNAL_KINDS).optional(),
+}).strict();
+export const mealCardsQuery = z.object({
+  subscriptionId: z.string().uuid().optional(),
+  days: z.coerce.number().int().min(7).max(ARCHIVE_DAYS).default(90),
 }).strict();
 export const reportQuery = z.object({
   subscriptionId: z.string().uuid().optional(),
@@ -233,6 +237,26 @@ export async function listJournal(ctx: Ctx, accountId: string, q: z.infer<typeof
     items: q.kind ? analysed.filter((i) => i.kind === q.kind) : analysed,
     summary: summarize(analysed, q.days, t.timeZone),
     tags: allTags,
+  };
+}
+
+/** GET /v1/me/meal-cards – posiłki z dziennika zgrupowane po nazwie: średni wzrost, szczyt, powrót, krzywa (Karty posiłków) */
+export async function listMealCards(ctx: Ctx, accountId: string, q: z.infer<typeof mealCardsQuery>) {
+  const t = await target(ctx, accountId, q.subscriptionId);
+  const now = ctx.clock.now().getTime();
+  const from = now - q.days * DAY;
+  const items = (await itemsFor(ctx, t, accountId, from, now)).filter((i) => i.kind === 'meal');
+  const pts = await readings(ctx, t.instanceId, from - DAY, now);
+  const clock = localClock(t.timeZone);
+  const { cards, untitled } = mealCards(items.map((m) => {
+    const at = Date.parse(m.at);
+    const response = mealResponse(pts, at, now);
+    return { id: m.id, at, title: m.title, carbs: m.carbs, part: dayPart(clock(at).hour), response, curve: response ? mealCurve(pts, at, response.before) : null };
+  }));
+  return {
+    subscriptionId: t.subscriptionId, subdomain: t.subdomain, units: t.units, timeZone: t.timeZone,
+    from: new Date(from).toISOString(), to: new Date(now).toISOString(), days: q.days,
+    curveSteps: CURVE_STEPS, cards, untitled,
   };
 }
 

@@ -14,6 +14,7 @@ export const SCENARIOS = [
   'trial',
   'granted',
   'source-error',
+  'meals',
   'granted-until',
   'canceled',
   'pastdue',
@@ -128,6 +129,24 @@ export function applyScenario(db: Db, names: string[]): Db {
       case 'trial':
         seedCustomer(db, { planId: 'trial-14d' });
         break;
+      case 'meals': {
+        // Karty posiłków: the family named the loop meals of the last 3 weeks (breakfast alternates, the same lunch, pizza on Fridays)
+        seedCustomer(db);
+        const sub = db.subscription!.id;
+        const day = 86_400_000;
+        const today = Math.floor(Date.now() / day) * day;
+        const names: [number, string, string[]][] = [[7.5, 'Owsianka z jabłkiem', ['śniadanie']], [12.5, 'Makaron z sosem', ['obiad']], [18.5, 'Kanapki z serem', ['kolacja']]];
+        const list = [];
+        for (let d = 1; d <= 21; d++) {
+          for (const [h, title, tags] of names) {
+            const at = new Date(today - d * day + h * 3_600_000).toISOString();
+            const t = h === 7.5 && d % 2 === 0 ? 'Bułka z dżemem' : h === 18.5 && d % 7 === 3 ? 'Pizza' : title;
+            list.push({ id: `meal-${d}-${h}`, source: 'own' as const, editable: true, at, kind: 'meal' as const, title: t, carbs: null, insulin: null, minutes: null, intensity: null, value: null, tags, note: null, attachedTo: at, nightscout: { state: 'none' as const, syncedAt: null, error: null } });
+          }
+        }
+        db.journal = { [sub]: list };
+        break;
+      }
       case 'source-error':
         // Źródła danych: LibreLinkUp asks for the new Abbott terms, readings stopped 47 min ago (the "Dziadek" card of the mock-up)
         seedCustomer(db);

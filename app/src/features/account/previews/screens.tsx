@@ -66,24 +66,6 @@ function QrBox({ label }: { label: string }) {
 
 /* ------------------------------------------------------------------ screens */
 
-function Meals({ t }: { t: PreviewText }) {
-  const s = t.meals;
-  return (
-    <div className="grid gap-5">
-      <p className="m-0 text-muted">{s.intro}</p>
-      <Box title={s.compareH}><Kv rows={s.compareRows.map(([k, a, b]) => [k ?? '', `${a} · ${b}`])} /></Box>
-      <ul className="m-0 grid list-none gap-4 p-0 sm:grid-cols-2">
-        {s.list.map(([name, meta, rise, peak, back]) => (
-          <li key={name} className="flex gap-4 rounded-[18px] border border-border bg-surface p-4">
-            <div className="grid h-20 w-20 shrink-0 place-items-center rounded-xl bg-surface2 text-center text-[0.7rem] text-muted">{s.photo}</div>
-            <div className="min-w-0"><b>{name}</b><span className="block text-[0.85rem] text-muted">{meta}</span><span className="mt-1 block"><b className="text-warn">{rise} mg/dL</b> · {peak} · {s.back}: {back}</span></div>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
 function Alerts({ t }: { t: PreviewText }) {
   const s = t.alerts;
   return (
@@ -317,7 +299,6 @@ function Integrations({ t }: { t: PreviewText }) {
 }
 
 export const PREVIEW_SCREENS = {
-  meals: Meals,
   alerts: Alerts,
   shifts: Shifts,
   share: Share,
