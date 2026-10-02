@@ -26,6 +26,9 @@ import type {
   ProfileInput,
   AapsBuildDto,
   AapsBuildRequest,
+  AapsBuildWindowAdminDto,
+  AapsBuildWindowDto,
+  AapsBuilderDto,
   AapsDownloadDto,
   AapsKeyDto,
   AapsStateDto,
@@ -167,24 +170,28 @@ export interface GlucoApi {
   getAapsVersions(o?: CallOptions): Promise<AapsVersionsDto>;
   /** GET /v1/me/aaps/builds?subscriptionId= – newest first */
   listAapsBuilds(subscriptionId: string, o?: CallOptions): Promise<AapsBuildDto[]>;
-  /** GET /v1/me/aaps/builds/{id} */
-  getAapsBuild(id: string, o?: CallOptions): Promise<AapsBuildDto>;
+  /** GET /v1/me/aaps/builds/{id}?subscriptionId= – a build of another person of the same account is a 404 `aaps_build_not_found` */
+  getAapsBuild(id: string, subscriptionId: string, o?: CallOptions): Promise<AapsBuildDto>;
   /** POST /v1/me/aaps/builds (Idempotency-Key) */
   createAapsBuild(body: AapsBuildRequest, key: string): Promise<AapsBuildDto>;
-  /** DELETE /v1/me/aaps/builds/{id} – cancels a queued or running build */
-  cancelAapsBuild(id: string): Promise<void>;
-  /** POST /v1/me/aaps/builds/{id}/download – one-time link + QR */
-  aapsDownload(id: string): Promise<AapsDownloadDto>;
+  /** DELETE /v1/me/aaps/builds/{id}?subscriptionId= – cancels a queued or running build */
+  cancelAapsBuild(id: string, subscriptionId: string): Promise<void>;
+  /** POST /v1/me/aaps/builds/{id}/download?subscriptionId= – one-time link + QR */
+  aapsDownload(id: string, subscriptionId: string): Promise<AapsDownloadDto>;
   /** POST /v1/me/aaps/keys – generates a key { subscriptionId, name, password } */
   createAapsKey(body: { subscriptionId: string; name: string; password: string }): Promise<AapsKeyDto>;
   /** POST /v1/me/aaps/keys/upload – multipart: subscriptionId, name, password, file (.jks) */
   uploadAapsKey(body: { subscriptionId: string; name: string; password: string; file: File }): Promise<AapsKeyDto>;
-  /** POST /v1/me/aaps/keys/{id}/backup – one-time link to the encrypted copy */
-  aapsKeyBackup(id: string): Promise<AapsDownloadDto>;
-  /** DELETE /v1/me/aaps/keys/{id} */
-  deleteAapsKey(id: string): Promise<void>;
-  /** DELETE /v1/me/aaps/files/{buildId} */
-  deleteAapsFile(buildId: string): Promise<void>;
+  /** POST /v1/me/aaps/keys/{id}/backup?subscriptionId= – one-time link to the encrypted copy. No body by default; `password` is optional (must be the key's password, 422 `validation_error` field `password` otherwise) – required when the server runs with AAPS_BACKUP_REQUIRE_PASSWORD */
+  aapsKeyBackup(id: string, subscriptionId: string, password?: string): Promise<AapsDownloadDto>;
+  /** DELETE /v1/me/aaps/keys/{id}?subscriptionId= */
+  deleteAapsKey(id: string, subscriptionId: string): Promise<void>;
+  /** DELETE /v1/me/aaps/files/{buildId}?subscriptionId= */
+  deleteAapsFile(buildId: string, subscriptionId: string): Promise<void>;
+  /** POST /v1/me/aaps/versions/refresh – refetches the tag list from GitHub; shared throttle (default 5 min): 429 `refresh_throttled` + Retry-After / `retryAfterSeconds`; 503 `versions_unavailable` */
+  refreshAapsVersions(): Promise<AapsVersionsDto>;
+  /** GET /v1/me/aaps/builder – read-only build window, `next_window_start`, `builderEnabled`, `available`, `inWindow`, `queue` */
+  getAapsBuilder(o?: CallOptions): Promise<AapsBuilderDto>;
   /** DELETE /v1/me/aaps/files?subscriptionId= – every APK of the person; keys stay */
   deleteAllAapsFiles(subscriptionId: string): Promise<void>;
   /** POST /v1/me/visit-questions */
@@ -207,6 +214,10 @@ export interface GlucoApi {
   listAdminEvents(o?: CallOptions): Promise<AdminEventDto[]>;
 
   /* admin (real endpoints; need an admin session – see CONTRACT.md) */
+  /** GET /v1/admin/aaps/build-window – admin session with 2FA; 403 `aaps_window_forbidden` otherwise */
+  getAapsBuildWindow(o?: CallOptions): Promise<AapsBuildWindowAdminDto>;
+  /** PUT /v1/admin/aaps/build-window – 422 `aaps_window_invalid` (errors[]: start, end, timezone, days), 403 `aaps_window_forbidden`. Does not interrupt a running build */
+  updateAapsBuildWindow(body: AapsBuildWindowDto): Promise<AapsBuildWindowAdminDto>;
   /** GET /v1/admin/accounts */
   listAdminCustomers(q: AdminCustomersQuery, o?: CallOptions): Promise<AdminCustomerDto[]>;
   /** POST /v1/admin/subscriptions/{id}/suspend (sets suspensionReason=admin) */

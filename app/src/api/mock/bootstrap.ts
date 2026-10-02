@@ -1,3 +1,4 @@
+import { instanceUrl } from '@/config';
 import { readJson, session, writeJson } from '@/lib/storage';
 import type { MockControl } from '../ports';
 import type { Db, MockFlags } from './db';
@@ -35,6 +36,10 @@ export const SCENARIOS = [
   'provision-hold',
   'provision-fail',
   'slow',
+  'aaps-builder-off',
+  'aaps-backup-password',
+  'aaps-client-off',
+  'second-person',
 ] as const;
 
 function envFlags(): Partial<MockFlags> {
@@ -99,6 +104,15 @@ export function applyScenario(db: Db, names: string[]): Db {
       case 'slow':
         db.flags.latencyMs = 4000;
         break;
+      case 'aaps-builder-off':
+        db.aapsBuilderOff = true;
+        break;
+      case 'aaps-backup-password':
+        db.aapsBackupRequirePassword = true;
+        break;
+      case 'aaps-client-off':
+        db.aapsClientOff = true;
+        break;
       default:
         break;
     }
@@ -156,6 +170,18 @@ export function applyScenario(db: Db, names: string[]): Db {
       default:
         break;
     }
+  }
+  // `?mock=active,second-person`: a second Nightscout (= person) on the same account, e.g. for "each person sees only their own keys and builds"
+  if (names.includes('second-person') && db.subscription && db.instance) {
+    const sd = 'second-kid';
+    db.others = [...(db.others ?? []), {
+      subscription: structuredClone(db.subscription),
+      instance: { ...structuredClone(db.instance), id: 'ins_second', subdomain: sd, url: instanceUrl(sd) },
+      backups: [],
+      provisioning: null,
+    }];
+    db.others[db.others.length - 1]!.subscription.id = 'sub_second';
+    db.instanceOrder = [db.subscription.id, 'sub_second'];
   }
   return db;
 }

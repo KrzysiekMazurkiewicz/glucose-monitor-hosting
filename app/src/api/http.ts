@@ -4,6 +4,8 @@ import { ApiError, isSessionLost, makeProblem, networkProblem, notInBackend, pro
 import type { CallOptions, GlucoApi } from './ports';
 import type {
   AapsBuildDto,
+  AapsBuildWindowAdminDto,
+  AapsBuilderDto,
   AapsDownloadDto,
   AapsKeyDto,
   AapsStateDto,
@@ -64,7 +66,7 @@ const PREFIX = '/v1';
 const PUBLIC_POST = ['/signup', '/auth/login', '/auth/magic-link', '/auth/magic-link/verify', '/admin/login', '/waitlist'];
 /** a failed sign-in attempt (wrong password / TOTP, dead magic link) or a logout is not "your session expired" */
 const NOT_A_SESSION_LOSS = ['/auth/login', '/auth/magic-link/verify', '/admin/login', '/auth/logout'];
-const AUTHENTICATED_PATH = /^\/(me|admin\/(accounts|payments|subscriptions))(\/|$|\?)/;
+const AUTHENTICATED_PATH = /^\/(me|admin\/(accounts|payments|subscriptions|aaps))(\/|$|\?)/;
 
 function defaultReadCookie(name: string): string | undefined {
   if (typeof document === 'undefined') return undefined;
@@ -143,7 +145,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     const text = await res.text();
     // a file download (CSV): the text as it is; errors are problem+json like everywhere else
     const body = init.raw && res.ok ? text : parseBody(text);
-    if (!res.ok) throw new ApiError(problemFromResponse(res.status, body, res.headers?.get?.('x-request-id') ?? null));
+    if (!res.ok) throw new ApiError(problemFromResponse(res.status, body, res.headers?.get?.('x-request-id') ?? null, res.headers?.get?.('retry-after') ?? null));
     return { status: res.status, body };
   }
 
@@ -318,12 +320,12 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     getAaps: (subscriptionId, o) => get<AapsStateDto>(`/me/aaps${subQ(subscriptionId)}`, o),
     getAapsVersions: (o) => get<AapsVersionsDto>('/me/aaps/versions', o),
     listAapsBuilds: (subscriptionId, o) => get<AapsBuildDto[]>(`/me/aaps/builds${subQ(subscriptionId)}`, o),
-    getAapsBuild: (id, o) => get<AapsBuildDto>(`/me/aaps/builds/${encodeURIComponent(id)}`, o),
+    getAapsBuild: (id, subscriptionId, o) => get<AapsBuildDto>(`/me/aaps/builds/${encodeURIComponent(id)}${subQ(subscriptionId)}`, o),
     createAapsBuild: (body, key) => request<AapsBuildDto>('POST', '/me/aaps/builds', { body, key }),
-    cancelAapsBuild: async (id) => {
-      await request<void>('DELETE', `/me/aaps/builds/${encodeURIComponent(id)}`);
+    cancelAapsBuild: async (id, subscriptionId) => {
+      await request<void>('DELETE', `/me/aaps/builds/${encodeURIComponent(id)}${subQ(subscriptionId)}`);
     },
-    aapsDownload: (id) => request<AapsDownloadDto>('POST', `/me/aaps/builds/${encodeURIComponent(id)}/download`),
+    aapsDownload: (id, subscriptionId) => request<AapsDownloadDto>('POST', `/me/aaps/builds/${encodeURIComponent(id)}/download${subQ(subscriptionId)}`),
     createAapsKey: (body) => request<AapsKeyDto>('POST', '/me/aaps/keys', { body }),
     uploadAapsKey: ({ subscriptionId, name, password, file }) => {
       const form = new FormData();
@@ -333,13 +335,15 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
       form.append('file', file, file.name);
       return request<AapsKeyDto>('POST', '/me/aaps/keys/upload', { form });
     },
-    aapsKeyBackup: (id) => request<AapsDownloadDto>('POST', `/me/aaps/keys/${encodeURIComponent(id)}/backup`),
-    deleteAapsKey: async (id) => {
-      await request<void>('DELETE', `/me/aaps/keys/${encodeURIComponent(id)}`);
+    aapsKeyBackup: (id, subscriptionId, password) => request<AapsDownloadDto>('POST', `/me/aaps/keys/${encodeURIComponent(id)}/backup${subQ(subscriptionId)}`, password ? { body: { password } } : {}),
+    deleteAapsKey: async (id, subscriptionId) => {
+      await request<void>('DELETE', `/me/aaps/keys/${encodeURIComponent(id)}${subQ(subscriptionId)}`);
     },
-    deleteAapsFile: async (buildId) => {
-      await request<void>('DELETE', `/me/aaps/files/${encodeURIComponent(buildId)}`);
+    deleteAapsFile: async (buildId, subscriptionId) => {
+      await request<void>('DELETE', `/me/aaps/files/${encodeURIComponent(buildId)}${subQ(subscriptionId)}`);
     },
+    refreshAapsVersions: () => request<AapsVersionsDto>('POST', '/me/aaps/versions/refresh'),
+    getAapsBuilder: (o) => get<AapsBuilderDto>('/me/aaps/builder', o),
     deleteAllAapsFiles: async (subscriptionId) => {
       await request<void>('DELETE', `/me/aaps/files${subQ(subscriptionId)}`);
     },
@@ -363,6 +367,8 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     listAdminEvents: () => Promise.reject(notInBackend('admin events')),
 
     // ---- admin (needs an admin session from POST /v1/admin/login: 2 h, claim otp=true)
+    getAapsBuildWindow: (o) => get<AapsBuildWindowAdminDto>('/admin/aaps/build-window', o),
+    updateAapsBuildWindow: (body) => request<AapsBuildWindowAdminDto>('PUT', '/admin/aaps/build-window', { body }),
     listAdminCustomers: async (q: AdminCustomersQuery, o) => {
       const { items } = await get<{ items: AdminAccountWire[] }>('/admin/accounts?limit=200', o);
       const needle = (q.q ?? '').trim().toLowerCase();

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useApi } from '@/api/context';
 import { isSessionLost } from '@/api/problem';
 import { useAuth } from '@/features/auth/AuthContext';
@@ -13,14 +13,15 @@ export function useAccountMe() {
   const api = useApi();
   const { session } = useAuth();
   const nav = useNavigate();
+  const loc = useLocation();
   const isAdmin = session?.role === 'admin';
   useEffect(() => {
     if (isAdmin) nav('/admin', { replace: true });
   }, [isAdmin, nav]);
   const me = useAsync((signal) => (isAdmin ? Promise.resolve(null) : api.getMe({ signal })), [api, isAdmin, session?.email]);
   useEffect(() => {
-    if (me.status === 'error' && isSessionLost(me.error)) nav('/login', { replace: true, state: { reason: 'expired' } });
-  }, [me.status, me.error, nav]);
+    if (me.status === 'error' && isSessionLost(me.error)) nav('/login', { replace: true, state: { reason: 'expired', from: `${loc.pathname}${loc.search}` } });
+  }, [me.status, me.error, nav, loc.pathname, loc.search]);
   return me;
 }
 

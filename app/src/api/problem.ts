@@ -68,7 +68,7 @@ function parseFieldErrors(v: unknown): FieldProblem[] | undefined {
  * Turns whatever the server answered (proper problem+json, a plain JSON body, HTML from a proxy,
  * or nothing) into a ProblemDetails object. Never throws. `code` wins over the type URI, the type URI over the status.
  */
-export function problemFromResponse(status: number, body: unknown, requestId?: string | null): ProblemDetails {
+export function problemFromResponse(status: number, body: unknown, requestId?: string | null, retryAfter?: string | null): ProblemDetails {
   if (isRecord(body) && typeof body['title'] === 'string') {
     const type = typeof body['type'] === 'string' ? body['type'] : 'about:blank';
     const explicit = typeof body['code'] === 'string' ? (body['code'] as ProblemCode) : undefined;
@@ -81,6 +81,11 @@ export function problemFromResponse(status: number, body: unknown, requestId?: s
     if (typeof body['detail'] === 'string') p.detail = body['detail'];
     if (typeof body['instance'] === 'string') p.instance = body['instance'];
     if (typeof body['retryAfterSeconds'] === 'number') p.retryAfterSeconds = body['retryAfterSeconds'];
+    if (typeof body['limit'] === 'number') p.limit = body['limit'];
+    if (typeof body['current'] === 'number') p.current = body['current'];
+    const cause = body['cause'];
+    if (cause === 'not_keystore' || cause === 'bad_password' || cause === 'unsupported' || cause === 'no_key') p.cause = cause;
+    if (typeof body['resetsAt'] === 'string') p.resetsAt = body['resetsAt'];
     if (body['suspensionReason'] === 'admin') p.suspensionReason = 'admin';
     if (typeof body['reason'] === 'string') p.reason = body['reason'];
     if (typeof body['method'] === 'string') p.method = body['method'];
@@ -90,6 +95,8 @@ export function problemFromResponse(status: number, body: unknown, requestId?: s
     const errors = parseFieldErrors(body['errors']);
     if (errors) p.errors = errors;
     if (requestId && status >= 500) p.requestId = cleanRequestId(requestId);
+    // 429 `refresh_throttled` / `rate_limited`: the Retry-After header (whole seconds) when the body has no retryAfterSeconds
+    if (p.retryAfterSeconds === undefined && status === 429 && retryAfter && /^\d{1,6}$/.test(retryAfter.trim())) p.retryAfterSeconds = Number(retryAfter.trim());
     return p;
   }
   const code: ProblemCode = STATUS_CODES[status] ?? (status >= 500 ? 'server_error' : 'unknown');

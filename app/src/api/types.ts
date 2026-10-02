@@ -109,6 +109,15 @@ export type ProblemCode =
   | 'aaps_key_not_found'
   | 'aaps_key_in_use'
   | 'aaps_storage_full'
+  | 'aaps_key_limit_reached'
+  | 'aaps_builder_busy'
+  | 'version_not_allowed'
+  | 'versions_unavailable'
+  | 'refresh_throttled'
+  | 'download_expired'
+  | 'aaps_window_invalid'
+  | 'aaps_window_forbidden'
+  | 'builder_unavailable'
   | 'payment_not_found'
   | 'payment_not_received_on_admin_suspended'
   | 'instance_not_found'
@@ -150,6 +159,12 @@ export interface ProblemDetails {
   requestId?: string;
   errors?: FieldProblem[];
   retryAfterSeconds?: number;
+  /** `instance_limit_reached`: how many instances the account holds now */
+  current?: number;
+  /** only 422 `aaps_key_invalid`: why the keystore was refused */
+  cause?: 'not_keystore' | 'bad_password' | 'unsupported' | 'no_key';
+  /** only `aaps_limit_reached`: when the daily limit resets (ISO, end of the account's local day) */
+  resetsAt?: string;
   /** only on `suspended_by_admin` (409 on /v1/checkout and /v1/me/renew) */
   suspensionReason?: 'admin';
   /**
@@ -163,7 +178,7 @@ export interface ProblemDetails {
   currency?: string;
   /** only `currency_not_supported_for_method`: currencies the method accepts (BLIK → ["PLN"]) */
   allowedCurrencies?: string[];
-  /** only `instance_limit_reached` (409 on /v1/checkout): how many Nightscout instances one account may hold */
+  /** `instance_limit_reached` (409 on /v1/checkout): how many Nightscout instances one account may hold; `aaps_limit_reached`: builds per day; `aaps_key_limit_reached`: keys per person */
   limit?: number;
 }
 
@@ -989,6 +1004,38 @@ export interface AapsStateDto {
   files: AapsFileDto[];
   /** version of the consent text the build must confirm */
   consentVersion: string;
+}
+
+/**
+ * Build window (night window of the APK builder) – admin sets it, customers only read it.
+ * `enabled=false` = no window, builds start at once. `start`/`end` are "HH:MM" (24 h) in `timezone` (IANA); `end < start` = the window crosses midnight;
+ * `days` = ISO weekdays 1 (Mon) … 7 (Sun) on which the window OPENS. Checked when a build starts; it never interrupts a running build.
+ */
+export interface AapsBuildWindowDto {
+  enabled: boolean;
+  start: string;
+  end: string;
+  timezone: string;
+  days: number[];
+}
+
+/** GET / PUT /v1/admin/aaps/build-window; `next_window_start` (ISO 8601 with offset) is computed by the backend – the UI never calculates it; null/absent = unknown */
+export interface AapsBuildWindowAdminDto extends AapsBuildWindowDto {
+  next_window_start?: Iso | null;
+}
+
+/** GET /v1/me/aaps/builder – read-only for customers */
+export interface AapsBuilderDto {
+  window: AapsBuildWindowDto;
+  /** ISO 8601 with offset: when the nearest window opens (null when there is no window or it is unknown) */
+  next_window_start: Iso | null;
+  /** the builder is switched on at all (AAPS_BUILDER_ENABLED) */
+  builderEnabled: boolean;
+  /** switched on AND the runner / vault is ready; false → creating a key or a build answers 503 `builder_unavailable` */
+  available: boolean;
+  /** a window is open right now (a queued build can start); always true without a window */
+  inWindow: boolean;
+  queue: { running: number; waiting: number };
 }
 
 export interface AapsBuildRequest {
