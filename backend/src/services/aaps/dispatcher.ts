@@ -18,6 +18,7 @@ import { enqueueEmail } from '../outbox.js';
 import { decryptKey, type KeyRow } from './service.js';
 import { getBuildWindow } from './settings.js';
 import { MAX_LOG_LINES, sanitizeLogLine } from './sanitize.js';
+import { UUID_RE, VaultError } from './vault.js';
 import type { BuildRow, LogLevel, LogLine } from './types.js';
 import { isInWindow } from './window.js';
 
@@ -25,7 +26,7 @@ const LOCK_KEY = 'aaps-dispatcher';
 export const SIGNED_NAMES = ['signed.apk', 'app-signed.apk'];
 const APK_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
 
-export interface TickResult { ran: boolean; started: string | null; finished: string[]; retried: string[]; skipped: 'disabled' | 'outside_window' | 'low_disk' | 'unavailable' | 'empty' | 'busy' | null }
+export interface TickResult { ran: boolean; started: string | null; finished: string[]; retried: string[]; swept: string[]; skipped: 'disabled' | 'outside_window' | 'low_disk' | 'unavailable' | 'empty' | 'busy' | null }
 
 function addLog(row: BuildRow, now: Date, text: string, level: LogLevel = 'info', secrets: string[] = [], hide: string[] = []): LogLine[] {
   const logs = [...(Array.isArray(row.logs) ? row.logs : []), { at: now.toISOString(), text: sanitizeLogLine(text, secrets, hide), level }];
@@ -36,17 +37,23 @@ const hhmm = (d: Date, tz: string) => new Intl.DateTimeFormat('pl-PL', { timeZon
 
 async function readHostArtifacts(ctx: Ctx, row: BuildRow): Promise<{ commit: string | null; tail: string[] }> {
   const vault = ctx.aaps!.vault;
-  const dir = vault.buildDir(row.account_id, row.id);
   let commit: string | null = null;
   const tail: string[] = [];
+  // pliki hosta czytamy tylko jako zwykłe pliki w katalogu zlecenia (symlink/twarde dowiązanie/ucieczka = pomijamy i ostrzegamy, treści nie wciągamy do dziennika)
+  const plain = async (name: string) => {
+    try { return await vault.buildFile(row.account_id, row.id, name); } catch (e) {
+      if (e instanceof VaultError) { ctx.log.warn({ build: row.id, file: name, reason: e.message }, 'aaps: host artifact rejected'); return null; }
+      throw e;
+    }
+  };
   try {
-    const p = await vault.safeReal(join(dir, 'build-info.txt'));
-    if (p) { const m = /^commit\s*[=:]\s*([0-9a-f]{7,40})\s*$/im.exec((await readFile(p, 'utf8')).slice(0, 8192)); commit = m ? m[1]!.toLowerCase() : null; }
+    const f = await plain('build-info.txt');
+    if (f) { const m = /^commit\s*[=:]\s*([0-9a-f]{7,40})\s*$/im.exec((await readFile(f.path, 'utf8')).slice(0, 8192)); commit = m ? m[1]!.toLowerCase() : null; }
   } catch { /* brak informacji o źródle */ }
   try {
-    const p = await vault.safeReal(join(dir, 'build.log'));
-    if (p) {
-      const fh = await fsOpen(p, 'r');
+    const f = await plain('build.log');
+    if (f) {
+      const fh = await fsOpen(f.path, 'r');
       try {
         const st = await fh.stat();
         const len = Math.min(st.size, 64 * 1024);
@@ -57,6 +64,19 @@ async function readHostArtifacts(ctx: Ctx, row: BuildRow): Promise<{ commit: str
     }
   } catch { /* brak logu hosta */ }
   return { commit, tail };
+}
+
+/** hasła klucza zlecenia (do maskowania w tekście pochodzącym od hosta); tylko w pamięci, nigdy do logu */
+async function keySecrets(ctx: Ctx, tx: Tx, row: BuildRow): Promise<string[]> {
+  if (!row.key_id) return [];
+  try {
+    const k = (await tx.query('SELECT * FROM aaps_keys WHERE id=$1', [row.key_id])).rows[0] as KeyRow | undefined;
+    if (!k) return [];
+    const p = decryptKey(ctx, k);
+    const out = [p.storePass, p.keyPass].filter((x) => x.length > 0);
+    p.storePass = p.keyPass = p.p12 = '';
+    return out;
+  } catch (e) { ctx.log.warn({ build: row.id, err: (e as Error).message }, 'aaps: could not load key material for log masking'); return []; }
 }
 
 async function notify(ctx: Ctx, tx: Tx, row: BuildRow, now: Date, kind: 'done' | 'failed'): Promise<void> {
@@ -70,19 +90,22 @@ async function notify(ctx: Ctx, tx: Tx, row: BuildRow, now: Date, kind: 'done' |
   });
 }
 
-async function cleanupHost(ctx: Ctx, row: BuildRow, removeBuildDir: boolean): Promise<void> {
+/** keepJob: host został poproszony o przerwanie (`.cancel`) – plików zlecenia, work/ i apk/ NIE ruszamy, dopóki host nie potwierdzi (sweepStopped); klucz wycieramy zawsze */
+async function cleanupHost(ctx: Ctx, row: BuildRow, removeBuildDir: boolean, keepJob = false): Promise<void> {
   const { runner, vault } = ctx.aaps!;
   try {
+    if (keepJob) { await runner.wipeKeyDir(row.id); return; }
     await runner.cleanup(row.id);
     if (removeBuildDir) await vault.removeBuild(row.account_id, row.id);
   } catch (e) { ctx.log.warn({ err: (e as Error).message, build: row.id }, 'aaps host cleanup failed (sweep will retry)'); }
 }
 
 /** Błąd budowania. Domyślnie po naszej stronie => countsToLimit=false. */
-async function fail(ctx: Ctx, tx: Tx, row: BuildRow, now: Date, code: string, message: string, detail: string, countsToLimit = false): Promise<void> {
+async function fail(ctx: Ctx, tx: Tx, row: BuildRow, now: Date, code: string, message: string, detail: string, countsToLimit = false, keepJob = false): Promise<void> {
   const art = await readHostArtifacts(ctx, row).catch(() => ({ commit: null, tail: [] as string[] }));
+  const secrets = art.tail.length ? await keySecrets(ctx, tx, row) : []; // tekst hosta może zawierać jawne hasło (np. komunikat apksigner) – maskujemy znane wartości
   let logs = row.logs;
-  for (const l of art.tail.slice(-8)) logs = addLog({ ...row, logs }, now, l, 'info', [], [ctx.aaps!.runner.keyDirBase(), ctx.aaps!.vault.root]);
+  for (const l of art.tail.slice(-8)) logs = addLog({ ...row, logs }, now, l, 'info', secrets, [ctx.aaps!.runner.keyDirBase(), ctx.aaps!.vault.root]);
   logs = addLog({ ...row, logs }, now, `Build failed: ${message}`, 'error');
   const ref = `E-${randomBytes(3).toString('hex').toUpperCase()}`;
   await tx.query(
@@ -92,7 +115,7 @@ async function fail(ctx: Ctx, tx: Tx, row: BuildRow, now: Date, code: string, me
   await audit(tx, now, { actorType: 'system', action: 'aaps.build.error', entityType: 'aaps_build', entityId: row.id, meta: { code, ref, detail: detail.slice(0, 200) } });
   await notify(ctx, tx, { ...row, error_ref: ref }, now, 'failed');
   ctx.log.warn({ build: row.id, code, ref, detail }, 'aaps build failed');
-  await cleanupHost(ctx, row, true);
+  await cleanupHost(ctx, row, true, keepJob);
 }
 
 /** kod 75 / brak podjęcia zlecenia: wróć do kolejki z opóźnieniem; po wyczerpaniu prób dopiero błąd (też po naszej stronie) */
@@ -117,9 +140,16 @@ async function finalize(ctx: Ctx, tx: Tx, row: BuildRow, now: Date): Promise<voi
   const { vault, runner } = ctx.aaps!;
   const cfg = ctx.config.aaps;
   const dir = vault.buildDir(row.account_id, row.id);
-  let signed: string | null = null;
-  for (const n of SIGNED_NAMES) { signed = await vault.safeReal(join(dir, n)); if (signed) break; }
-  if (!signed) return fail(ctx, tx, row, now, 'aaps_result_missing', 'The build finished without a result file', 'signed apk missing');
+  // wynik hosta tylko jako zwykły plik w katalogu zlecenia (żadnych symlinków ani twardych dowiązań do cudzych plików); inaczej błąd po naszej stronie, bez przenoszenia czegokolwiek
+  let found: { path: string; size: number } | null = null;
+  try {
+    for (const n of SIGNED_NAMES) { found = await vault.buildFile(row.account_id, row.id, n); if (found) break; }
+  } catch (e) {
+    if (e instanceof VaultError) { ctx.log.warn({ build: row.id, reason: e.message }, 'aaps: unsafe result file rejected'); return fail(ctx, tx, row, now, 'aaps_result_invalid', 'The build produced an unusable file', 'unsafe result path'); }
+    throw e;
+  }
+  if (!found) return fail(ctx, tx, row, now, 'aaps_result_missing', 'The build finished without a result file', 'signed apk missing');
+  const signed = found.path;
   const st = await stat(signed);
   if (!st.isFile() || st.size < APK_MAGIC.length || st.size > cfg.maxApkMb * 1024 * 1024) return fail(ctx, tx, row, now, 'aaps_result_invalid', 'The build produced an unusable file', `size ${st.size}`);
   const fh = await fsOpen(signed, 'r');
@@ -128,7 +158,7 @@ async function finalize(ctx: Ctx, tx: Tx, row: BuildRow, now: Date): Promise<voi
   if (!head.equals(APK_MAGIC)) return fail(ctx, tx, row, now, 'aaps_result_invalid', 'The build produced an unusable file', 'not a zip/apk');
   const sha = await new Promise<string>((res, rej) => {
     const h = createHash('sha256');
-    createReadStream(signed!).on('data', (c) => h.update(c)).on('error', rej).on('end', () => res(h.digest('hex')));
+    createReadStream(signed).on('data', (c) => h.update(c)).on('error', rej).on('end', () => res(h.digest('hex')));
   });
   const final = join(dir, 'app.apk');
   await rename(signed, final);
@@ -190,14 +220,15 @@ async function reconcile(ctx: Ctx, tx: Tx, res: TickResult): Promise<boolean> {
     if (!row.signing_at) {
       let key: KeyRow | undefined;
       if (row.key_id) key = (await tx.query('SELECT * FROM aaps_keys WHERE id=$1', [row.key_id])).rows[0] as KeyRow | undefined;
-      if (!key) { await runner.cancel(row.id); await fail(ctx, tx, row, now, 'aaps_key_missing', 'The signing key is no longer available', 'key row missing'); res.finished.push(row.id); return true; }
+      if (!key) { await runner.cancel(row.id); await fail(ctx, tx, row, now, 'aaps_key_missing', 'The signing key is no longer available', 'key row missing', false, true); res.finished.push(row.id); return true; }
       const payload = decryptKey(ctx, key);
       const secrets = [payload.storePass, payload.keyPass];
       try {
         await runner.provideKey(row.id, { p12: Buffer.from(payload.p12, 'base64'), alias: payload.alias, storePass: payload.storePass, keyPass: payload.keyPass });
       } catch (e) {
         await runner.wipeKeyDir(row.id);
-        await fail(ctx, tx, row, now, 'aaps_internal_error', 'Could not hand the signing key to the build server', sanitizeLogLine((e as Error).message, secrets));
+        await runner.cancel(row.id).catch(() => {}); // host czeka na READY – niech przerwie, zamiast wisieć do własnego timeoutu
+        await fail(ctx, tx, row, now, 'aaps_internal_error', 'Could not hand the signing key to the build server', sanitizeLogLine((e as Error).message, secrets), false, true);
         res.finished.push(row.id);
         return true;
       } finally { payload.storePass = payload.keyPass = payload.p12 = ''; }
@@ -206,7 +237,7 @@ async function reconcile(ctx: Ctx, tx: Tx, res: TickResult): Promise<boolean> {
     }
     if (now.getTime() - row.signing_at.getTime() > cfg.keyWaitMs) {
       await runner.cancel(row.id);
-      await fail(ctx, tx, row, now, 'aaps_sign_timeout', 'Signing took too long', 'signing timeout');
+      await fail(ctx, tx, row, now, 'aaps_sign_timeout', 'Signing took too long', 'signing timeout', false, true);
       res.finished.push(row.id);
       return true;
     }
@@ -216,7 +247,7 @@ async function reconcile(ctx: Ctx, tx: Tx, res: TickResult): Promise<boolean> {
   const stage = st.state === 'queued' ? 'fetch' : 'compile';
   if (row.started_at && now.getTime() - row.started_at.getTime() > cfg.buildTimeoutMs) {
     await runner.cancel(row.id);
-    await fail(ctx, tx, row, now, 'aaps_build_timeout', 'The build took too long and was stopped', 'build timeout');
+    await fail(ctx, tx, row, now, 'aaps_build_timeout', 'The build took too long and was stopped', 'build timeout', false, true);
     res.finished.push(row.id);
     return true;
   }
@@ -248,9 +279,38 @@ async function startNext(ctx: Ctx, tx: Tx, res: TickResult): Promise<void> {
   res.started = row.id;
 }
 
+/**
+ * Zlecenia, które zakończyły się (anulowane / timeout), ale host został poproszony o przerwanie (`jobs/<id>.cancel`): pliki zlecenia, work/ i apk/ sprzątamy dopiero,
+ * gdy host potwierdzi zatrzymanie (status failed/done albo brak zlecenia) lub minie AAPS_KEY_WAIT_MINUTES od zakończenia. Wcześniej `.cancel` zniknąłby, zanim host go zobaczy.
+ */
+export async function sweepStoppedJobs(ctx: Ctx, res?: TickResult): Promise<string[]> {
+  if (!ctx.aaps) return [];
+  const { vault, runner } = ctx.aaps;
+  const now = ctx.clock.now();
+  const done: string[] = [];
+  for (const j of await vault.listNames('jobs')) {
+    if (!j.name.endsWith('.cancel')) continue;
+    const id = j.name.slice(0, -'.cancel'.length);
+    if (!UUID_RE.test(id)) continue;
+    const row = (await ctx.db.query(`SELECT id, account_id, status, finished_at FROM aaps_builds WHERE id=$1`, [id])).rows[0] as { id: string; account_id: string; status: string; finished_at: Date | null } | undefined;
+    if (!row || (row.status !== 'canceled' && row.status !== 'error')) continue; // trwające zlecenie albo cudzy/osierocony plik (nocne sprzątanie)
+    const st = await runner.poll(id).catch(() => null);
+    const stopped = !st || st.state === 'failed' || st.state === 'done';
+    const expired = !row.finished_at || now.getTime() - row.finished_at.getTime() > ctx.config.aaps.keyWaitMs;
+    if (!stopped && !expired) continue;
+    try {
+      await runner.cleanup(id);
+      await vault.removeBuild(row.account_id, id);
+      done.push(id);
+    } catch (e) { ctx.log.warn({ build: id, err: (e as Error).message }, 'aaps: cleanup after cancel failed (sweep will retry)'); }
+  }
+  if (res) res.swept.push(...done);
+  return done;
+}
+
 /** Jeden tik dyspozytora. Bezpieczny przy równoległych wywołaniach (advisory lock + unikalny indeks). */
 export async function aapsDispatcherTick(ctx: Ctx): Promise<TickResult> {
-  const res: TickResult = { ran: false, started: null, finished: [], retried: [], skipped: null };
+  const res: TickResult = { ran: false, started: null, finished: [], retried: [], swept: [], skipped: null };
   if (!ctx.aaps) { res.skipped = 'disabled'; return res; }
   try {
     await withTx(ctx.db, async (tx) => {
@@ -266,5 +326,6 @@ export async function aapsDispatcherTick(ctx: Ctx): Promise<TickResult> {
     if ((e as { code?: string }).code === '23505') { res.skipped = 'busy'; return res; } // wyścig o jedyny slot – wygrał inny proces
     throw e;
   }
+  try { await sweepStoppedJobs(ctx, res); } catch (e) { ctx.log.warn({ err: (e as Error).message }, 'aaps: sweep of stopped jobs failed'); }
   return res;
 }

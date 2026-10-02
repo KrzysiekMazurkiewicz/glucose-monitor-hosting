@@ -10,6 +10,7 @@ export function sanitizeLogLine(input: string, secrets: readonly string[] = [], 
   for (const p of hidePaths) if (p.length >= 3) s = s.split(p).join('<hidden>');
   s = s
     .replace(/-----BEGIN [A-Z0-9 ]+-----[\s\S]*/g, '[key material removed]')
+    .replace(/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi, '$1 ***') // sam token po „Bearer”/„Basic” (też po `Authorization:`)
     .replace(/((?:store|key)?pass(?:word|phrase)?|secret|token|api[_-]?key|authorization)(\s*[=:]\s*|\s+)(\S+)/gi, '$1$2***')
     .replace(/(^|[\s'"=(])\/[^\s'"]*\/(keystore\.(?:p12|jks)|storepass|keypass|alias|READY)\b/g, '$1<key file>')
     .replace(/\s+/g, ' ')
