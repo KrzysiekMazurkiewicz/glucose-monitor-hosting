@@ -101,7 +101,7 @@ AapsBuildDto {
 
 AapsBuildRequest {
   subscriptionId, version, variant
-  android: '12+' | '10-11' | 'unknown'
+  android: '12+' | '11' | '9-10' | '8' | '7' | 'unknown'
   keyId
   consents: { version: consentVersion, accepted: [true, true, true] }
   notify: boolean
@@ -192,7 +192,7 @@ Problem fields the UI reads (all optional): `limit`, `current`, `resetsAt` (ISO)
 | `refresh_throttled` | 429 | `POST /versions/refresh` too early; `Retry-After` / `retryAfterSeconds` | the button is disabled with a countdown "Kolejne odświeżenie za 4:32" |
 | `download_expired` | 404 | download token expired, used or unknown (`GET /v1/aaps/downloads/{token}`) | "Link wygasł" + button „Wygenerować nowy link” |
 | `builder_unavailable` | 503 | the builder is off / not ready **when a key or build is created** | message (the banner above is shown before that) |
-| `validation_error` | 422 | `errors[]` names one of: `version`, `keyId`, `consents`, `android` (Android 10–11 cannot install 3.4), `name`, `password` (at least 8 characters; on `/backup` the key's password), **`variant`** (`client` while the server has the client-only variant switched off) | `variant` → step 1, the full variant is selected, a note says so; `password` on `/backup` → a password dialog; other fields → message |
+| `validation_error` | 422 | `errors[]` names one of: `version`, `keyId`, `consents`, `android` (the chosen tag does not install on that Android: 11 → 3.3.2.1, 9–10 → 3.2.0.4, 8 → 2.8.2.1, 7 → 2.6.2, 12+/unknown → the current line), `name`, `password` (at least 8 characters; on `/backup` the key's password), **`variant`** (`client` while the server has the client-only variant switched off) | `variant` → step 1, the full variant is selected, a note says so; `password` on `/backup` → a password dialog; other fields → message |
 | `idempotency_key_required` / `_invalid` / `_reuse` | 400 / 400 / 422 | `POST /builds` without a key / a bad key / the key used with another body | the UI never triggers them (see below) |
 
 **Build error codes** (in `AapsBuildDto.error.code`, not HTTP problems): `aaps_builder_busy` (after `AAPS_RETRY_MAX` attempts the builder never had

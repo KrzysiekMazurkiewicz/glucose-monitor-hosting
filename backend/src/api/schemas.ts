@@ -39,6 +39,8 @@ export const renewBody = z.object({ method: z.enum(PAYMENT_METHODS).default('bli
 export const upgradeBody = z.object({ planId: z.string().min(1).max(64), method: z.enum(PAYMENT_METHODS).default('card') }).strict();
 export const waitlistBody = z.object({ email, planId: z.string().max(64).optional(), locale, consent: z.literal(true) }).strict();
 export const deleteMeBody = z.object({ confirm: z.literal('DELETE') }).strict();
+/** POST /v1/me/instance/remove – która jedna osoba (subskrypcja) schodzi ze stanu; brak albo nie-UUID => 422 */
+export const removeInstanceQuery = z.object({ subscriptionId: z.string().uuid() });
 /** ?currency=EUR – kod ISO 4217 wielkimi literami; inny zapis => 422 validation_error */
 export const paymentMethodsQuery = z.object({ currency: z.string().regex(/^[A-Z]{3}$/, 'ISO 4217 code, uppercase').optional() });
 export const subdomainParam = z.object({ name: z.string().min(1).max(100) });

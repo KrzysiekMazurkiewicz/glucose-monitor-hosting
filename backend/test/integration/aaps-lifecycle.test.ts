@@ -176,11 +176,32 @@ describe('AAPS: lista wersji', () => {
     const { h, token } = f;
     h.aaps.versions.calls = 0;
     const a = await h.api('GET', '/v1/me/aaps/versions', { token });
-    expect(a.json.versions.map((v: any) => [v.version, v.channel])).toEqual([['3.4.2.0', 'stable'], ['3.4.1.0', 'old'], ['3.3.2.0', 'old']]);
+    expect(a.json.versions.map((v: any) => [v.version, v.channel])).toEqual([
+      ['3.4.2.0', 'stable'], ['3.4.1.0', 'old'], ['3.3.2.0', 'old'],
+      ['3.3.2.1', 'old'], ['3.2.0.4', 'old'], ['2.8.2.1', 'old'], ['2.6.2', 'old'],
+    ]);
     const strict = await (await import('../helpers/aaps.js')).setup();
-    try { expect((await strict.h.api('GET', '/v1/me/aaps/versions', { token: strict.token })).json.versions.map((v: any) => v.version)).toEqual(['3.4.2.0']); } finally { await strict.h.close(); }
+    try { expect((await strict.h.api('GET', '/v1/me/aaps/versions', { token: strict.token })).json.versions.map((v: any) => v.version)).toEqual(['3.4.2.0', '3.3.2.1', '3.2.0.4', '2.8.2.1', '2.6.2']); } finally { await strict.h.close(); }
     await h.api('GET', '/v1/me/aaps/versions', { token });
     expect(h.aaps.versions.calls).toBeLessThanOrEqual(1);
+  });
+
+  it('Android 11 buduje 3.3.2.1; para 3.4 z Androidem 11 jest odrzucana', async () => {
+    f = await setup();
+    const bad = await postBuild(f, { android: '11', version: '3.4.2.0' });
+    expect(bad.status).toBe(422);
+    expect(bad.json.errors[0].field).toBe('android');
+    const ok = await postBuild(f, { android: '9-10', version: '3.2.0.4' });
+    expect(ok.status).toBe(201);
+    expect(ok.json.version).toBe('3.2.0.4');
+    expect((await f.h.ctx.db.query('SELECT android FROM aaps_builds WHERE id=$1', [ok.json.id])).rows[0].android).toBe('9-10');
+    await f.h.ctx.db.query(`UPDATE aaps_builds SET status='canceled' WHERE id=$1`, [ok.json.id]);
+    const eight = await postBuild(f, { android: '8', version: '2.8.2.1' });
+    expect(eight.status).toBe(201);
+    await f.h.ctx.db.query(`UPDATE aaps_builds SET status='canceled' WHERE id=$1`, [eight.json.id]);
+    const seven = await postBuild(f, { android: '7', version: '2.6.2' });
+    expect(seven.status).toBe(201);
+    expect(seven.json.version).toBe('2.6.2');
   });
 
   it('ręczne odświeżenie: pierwsze działa, drugie w 5 min → 429 refresh_throttled z Retry-After, po 5 min znów działa', async () => {
@@ -205,7 +226,7 @@ describe('AAPS: lista wersji', () => {
     const t = await h.tokenFor(f.accountId);
     const stale = await h.api('GET', '/v1/me/aaps/versions', { token: t });
     expect(stale.status).toBe(200);
-    expect(stale.json.versions.length).toBe(3);
+    expect(stale.json.versions.length).toBe(7);
     await h.ctx.db.query(`DELETE FROM aaps_settings WHERE key='versions'`);
     expect((await h.api('GET', '/v1/me/aaps/versions', { token: t })).json.code).toBe('versions_unavailable');
     expect((await h.api('GET', '/v1/me/aaps/versions', { token: t })).status).toBe(503);
@@ -220,7 +241,7 @@ describe('AAPS: lista wersji', () => {
     const { h } = f;
     h.aaps.versions.tags = [{ tag: '3.4.2.0', releasedAt: 'nie-data', note: 'x'.repeat(5000) }, { tag: '3.4.2.0$(id)', releasedAt: null, note: '' }, { tag: '3.4.2.0/../x', releasedAt: null, note: '' }];
     const r = await h.api('POST', '/v1/me/aaps/versions/refresh', { token: f.token });
-    expect(r.json.versions.map((v: any) => v.version)).toEqual(['3.4.2.0']);
+    expect(r.json.versions.map((v: any) => v.version)).toEqual(['3.4.2.0', '3.3.2.1', '3.2.0.4', '2.8.2.1', '2.6.2']);
     expect(r.json.versions[0].releasedAt).toBeNull();
     expect(r.json.versions[0].note.length).toBeLessThanOrEqual(300);
   });

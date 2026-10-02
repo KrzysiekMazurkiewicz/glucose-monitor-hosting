@@ -36,11 +36,16 @@ describe('Aplikacja AAPS (/dashboard/aaps)', () => {
     renderApp('/dashboard/aaps', api);
     await user.click(await screen.findByTestId('aaps-start'));
     const wiz = await screen.findByTestId('aaps-wizard');
-    // step 1: newest stable picked; Android 10–11 blocks the next step
+    // step 1: newest stable picked; Android 11 switches to the pinned 3.3.2.1 and can continue
+    const phones = within(wiz).getByRole('radiogroup', { name: /Which Android/ });
     expect(within(wiz).getByRole('radio', { name: /3\.4\.2\.6/ })).toBeChecked();
-    await user.click(within(wiz).getByRole('radio', { name: 'Android 10–11' }));
-    expect(within(wiz).getByTestId('aaps-next')).toBeDisabled();
-    await user.click(within(wiz).getByRole('radio', { name: 'Android 12 or newer' }));
+    await user.click(within(phones).getByRole('radio', { name: 'Android 11' }));
+    expect(within(wiz).getByRole('radio', { name: /3\.3\.2\.1/ })).toBeChecked();
+    expect(within(wiz).getByTestId('aaps-next')).toBeEnabled();
+    await user.click(within(phones).getByRole('radio', { name: 'Android 9–10' }));
+    expect(within(wiz).getByRole('radio', { name: /3\.2\.0\.4/ })).toBeChecked();
+    await user.click(within(phones).getByRole('radio', { name: 'Android 12 or newer' }));
+    expect(within(wiz).getByRole('radio', { name: /3\.4\.2\.6/ })).toBeChecked();
     await user.click(within(wiz).getByRole('radio', { name: /3\.4\.2\.5/ }));
     expect(wiz).toHaveTextContent('Older version');
     await user.click(within(wiz).getByRole('radio', { name: /3\.4\.2\.6/ }));

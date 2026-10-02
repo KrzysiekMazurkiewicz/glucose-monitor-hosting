@@ -32,6 +32,7 @@ import type {
   CheckoutRequest,
   CheckoutResponseDto,
   DeleteAccountResultDto,
+  RemoveInstanceResultDto,
   ExportDto,
   GlucoseItemDto,
   InstancePrefsDto,
@@ -140,12 +141,18 @@ export interface GlucoApi {
   checkout(req: CheckoutRequest, key: string): Promise<CheckoutResponseDto>;
   /** POST /v1/me/renew – Idempotency-Key required; only billingMode=manual_renewal; 409 suspended_by_admin for admin suspensions */
   renew(req: RenewRequest, key: string, subscriptionId?: string): Promise<RenewResponseDto>;
-  /** POST /v1/me/cancel */
+  /** POST /v1/me/cancel – end one subscription at period end (`cancel_at_period_end`). The person stays listed until then. Trial (`trial-14d`) is allowed. */
   cancelSubscription(subscriptionId?: string): Promise<SubscriptionDto>;
   /** POST /v1/me/resume */
   resumeSubscription(subscriptionId?: string): Promise<SubscriptionDto>;
-  /** DELETE /v1/me {confirm:'DELETE'} → 202 (scheduled deletion, not immediate) */
+  /** DELETE /v1/me {confirm:'DELETE'} → 202 (every subscription, sessions revoked). Not used to remove one person. */
   deleteAccount(): Promise<DeleteAccountResultDto>;
+  /**
+   * POST /v1/me/instance/remove?subscriptionId= {confirm:'DELETE'} → 202.
+   * One Nightscout only: same scheduled_deletion + orchestrator purge as account deletion, but the login stays
+   * (even if it was the last person) and siblings are untouched. Idempotency-Key required. Trial does not need Stripe.
+   */
+  removeInstance(subscriptionId: string, key: string): Promise<RemoveInstanceResultDto>;
   /** POST /v1/me/instance/restart (202, async; Idempotency-Key optional) */
   restartInstance(key: string, subscriptionId?: string): Promise<RestartResultDto>;
   /** GET /v1/me/backups (metadata only) */

@@ -19,6 +19,10 @@ export const AAPS_VERSIONS: AapsVersionDto[] = [
   { version: '3.4.2.5', channel: 'old', releasedAt: '2026-06-20T00:00:00.000Z', note: 'Poprawki dla pompy Equil · Android 12+', minAndroid: 12 },
   { version: '3.4.2.0', channel: 'old', releasedAt: '2026-02-04T00:00:00.000Z', note: '4 lut 2026 · poprawka obliczania COB', minAndroid: 12 },
   { version: '3.5.0.0-rc1', channel: 'test', releasedAt: '2026-09-20T00:00:00.000Z', note: 'Wersja rozwojowa, tylko dla zaawansowanych', minAndroid: 12 },
+  { version: '3.3.2.1', channel: 'old', releasedAt: null, note: 'Last version for Android 11', minAndroid: 11 },
+  { version: '3.2.0.4', channel: 'old', releasedAt: null, note: 'Last version for Android 9 and 10', minAndroid: 9 },
+  { version: '2.8.2.1', channel: 'old', releasedAt: null, note: 'Last version for Android 8', minAndroid: 8 },
+  { version: '2.6.2', channel: 'old', releasedAt: null, note: 'Last version for Android 7', minAndroid: 7 },
 ];
 
 /** how long the simulated phases take */

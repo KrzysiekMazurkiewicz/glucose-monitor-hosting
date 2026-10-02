@@ -36,7 +36,7 @@ $AAPS_KEY_DIR/<build_id>/  (0700) NA TMPFS (np. /run/gh-aaps-keys): jednorazowy 
 {"build_id":"<uuid>","account_id":"<uuid>","tag":"3.4.2.0","repo":"nightscout/AndroidAPS"}
 ```
 
-Tylko te cztery pola. `tag` jest walidowany (`^\d+\.\d+\.\d+(\.\d+)?([-.][0-9A-Za-z.]+)?$`) i pochodzi z naszej listy wersji, nigdy od klienta wprost. **Zlecenie nie niesie wariantu** (`full`/`client`) – host buduje wariant pełny. Wariant `client` jest za flagą `AAPS_ALLOW_CLIENT_VARIANT=false`; włączaj go dopiero, gdy host go obsługuje (do zlecenia trzeba będzie dopisać pole).
+Tylko te cztery pola. `tag` jest walidowany (`^\d+\.\d+\.\d+(\.\d+)?([-.][0-9A-Za-z.]+)?$`) i pochodzi z naszej listy wersji, nigdy od klienta wprost. Lista to tagi `>= AAPS_MIN_VERSION` (domyślnie 3.4.2.0, Android 12+) oraz cztery przypięte tagi ze [release notes AAPS](https://androidaps.readthedocs.io/en/latest/Maintenance/ReleaseNotes.html), także gdy nie ma ich w ostatnich 100 tagach GitHuba: Android 11 → `3.3.2.1`, Android 9 i 10 → `3.2.0.4`, Android 8 → `2.8.2.1`, Android 7 → `2.6.2`. Host dostaje sam tag i nie zna telefonu. Starszy tag może nie zbudować się na obecnym Gradle/JVM hosta — API i tak przyjmuje zlecenie. **Zlecenie nie niesie wariantu** (`full`/`client`) – host buduje wariant pełny. Wariant `client` jest za flagą `AAPS_ALLOW_CLIENT_VARIANT=false`; włączaj go dopiero, gdy host go obsługuje (do zlecenia trzeba będzie dopisać pole).
 
 ## 4. Status `jobs/<id>.status` (zapisuje host)
 
