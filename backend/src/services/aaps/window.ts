@@ -13,7 +13,7 @@ export const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
 export const ALL_DAYS = [1, 2, 3, 4, 5, 6, 7];
 export const DEFAULT_WINDOW: BuildWindow = { enabled: true, start: '02:00', end: '05:00', timezone: 'Europe/Warsaw', days: ALL_DAYS };
 
-export interface WindowIssue { field: 'enabled' | 'start' | 'end' | 'timezone' | 'days'; code: string; message: string }
+export interface WindowIssue { field: 'enabled' | 'start' | 'end' | 'timezone' | 'days'; code: 'required' | 'format' | 'same' | 'invalid' | 'empty'; message: string }
 
 let zones: Set<string> | null = null;
 export function isIanaZone(tz: string): boolean {
@@ -23,15 +23,22 @@ export function isIanaZone(tz: string): boolean {
 
 export function validateWindow(w: unknown): WindowIssue[] {
   const issues: WindowIssue[] = [];
-  const o = (w ?? {}) as Record<string, unknown>;
-  if (typeof o.enabled !== 'boolean') issues.push({ field: 'enabled', code: 'invalid', message: 'enabled must be a boolean' });
-  const okTime = (v: unknown) => typeof v === 'string' && HHMM.test(v);
-  if (!okTime(o.start)) issues.push({ field: 'start', code: 'invalid', message: 'start must be HH:MM (24 h)' });
-  if (!okTime(o.end)) issues.push({ field: 'end', code: 'invalid', message: 'end must be HH:MM (24 h)' });
-  if (okTime(o.start) && okTime(o.end) && o.start === o.end) issues.push({ field: 'end', code: 'invalid', message: 'start and end must differ (a window crossing midnight is allowed)' });
-  if (typeof o.timezone !== 'string' || !isIanaZone(o.timezone)) issues.push({ field: 'timezone', code: 'invalid', message: 'timezone must be an IANA zone, e.g. Europe/Warsaw' });
-  if (!Array.isArray(o.days) || o.days.length < 1 || o.days.length > 7 || !o.days.every((d) => Number.isInteger(d) && d >= 1 && d <= 7) || new Set(o.days).size !== o.days.length)
-    issues.push({ field: 'days', code: 'invalid', message: 'days must be a non-empty list of unique numbers 1 (Mon) … 7 (Sun)' });
+  const o = (w && typeof w === 'object' ? w : {}) as Record<string, unknown>;
+  if (typeof o.enabled !== 'boolean') issues.push({ field: 'enabled', code: o.enabled === undefined ? 'required' : 'invalid', message: 'enabled must be a boolean' });
+  const timeIssue = (field: 'start' | 'end') => {
+    const v = o[field];
+    if (v === undefined || v === null || v === '') issues.push({ field, code: 'required', message: `${field} is required (HH:MM)` });
+    else if (typeof v !== 'string' || !HHMM.test(v)) issues.push({ field, code: 'format', message: `${field} must be HH:MM (24 h)` });
+  };
+  timeIssue('start'); timeIssue('end');
+  if (!issues.some((i) => i.field === 'start' || i.field === 'end') && o.start === o.end)
+    issues.push({ field: 'end', code: 'same', message: 'start and end must differ (a window crossing midnight is allowed)' });
+  if (o.timezone === undefined || o.timezone === null || o.timezone === '') issues.push({ field: 'timezone', code: 'required', message: 'timezone is required' });
+  else if (typeof o.timezone !== 'string' || !isIanaZone(o.timezone)) issues.push({ field: 'timezone', code: 'invalid', message: 'timezone must be an IANA zone, e.g. Europe/Warsaw' });
+  if (o.days === undefined || o.days === null) issues.push({ field: 'days', code: 'required', message: 'days is required' });
+  else if (!Array.isArray(o.days) || o.days.length === 0) issues.push({ field: 'days', code: Array.isArray(o.days) ? 'empty' : 'invalid', message: 'days must be a non-empty list of numbers 1 (Mon) … 7 (Sun)' });
+  else if (o.days.length > 7 || !o.days.every((d) => Number.isInteger(d) && d >= 1 && d <= 7) || new Set(o.days).size !== o.days.length)
+    issues.push({ field: 'days', code: 'invalid', message: 'days must be unique numbers 1 (Mon) … 7 (Sun)' });
   return issues;
 }
 
@@ -121,4 +128,13 @@ export function parseWindowEnv(spec: string, timezone: string, days: string): Bu
   const issues = validateWindow(w);
   if (issues.length) throw new Error(`AAPS_BUILD_WINDOW*: ${issues.map((i) => `${i.field}: ${i.message}`).join('; ')}`);
   return w;
+}
+
+/** ISO 8601 z offsetem strefy okna, np. `2026-10-03T02:00:00+02:00` (UI pokazuje tę wartość bez własnych obliczeń) */
+export function isoWithOffset(at: Date, tz: string): string {
+  const l = localParts(at, tz);
+  const off = Math.round(offsetMs(tz, at.getTime()) / 60_000);
+  const sign = off < 0 ? '-' : '+';
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${l.y}-${p(l.m)}-${p(l.d)}T${p(l.h)}:${p(l.mi)}:00${sign}${p(Math.floor(Math.abs(off) / 60))}:${p(Math.abs(off) % 60)}`;
 }
