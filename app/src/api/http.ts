@@ -3,6 +3,9 @@ import { emitSessionExpired } from '@/lib/sessionEvents';
 import { ApiError, isSessionLost, makeProblem, networkProblem, notInBackend, problemFromResponse } from './problem';
 import type { CallOptions, GlucoApi } from './ports';
 import type {
+  AdminInstanceDto,
+  AdminInstancesDto,
+  AdminWebhookDto,
   AapsBuildDto,
   AapsBuildWindowAdminDto,
   AapsBuilderDto,
@@ -66,7 +69,7 @@ const PREFIX = '/v1';
 const PUBLIC_POST = ['/signup', '/auth/login', '/auth/magic-link', '/auth/magic-link/verify', '/admin/login', '/waitlist'];
 /** a failed sign-in attempt (wrong password / TOTP, dead magic link) or a logout is not "your session expired" */
 const NOT_A_SESSION_LOSS = ['/auth/login', '/auth/magic-link/verify', '/admin/login', '/auth/logout'];
-const AUTHENTICATED_PATH = /^\/(me|admin\/(accounts|payments|subscriptions|aaps))(\/|$|\?)/;
+const AUTHENTICATED_PATH = /^\/(me|admin\/(accounts|payments|subscriptions|aaps|instances|webhooks))(\/|$|\?)/;
 
 function defaultReadCookie(name: string): string | undefined {
   if (typeof document === 'undefined') return undefined;
@@ -368,6 +371,29 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
 
     // ---- admin (needs an admin session from POST /v1/admin/login: 2 h, claim otp=true)
     getAapsBuildWindow: (o) => get<AapsBuildWindowAdminDto>('/admin/aaps/build-window', o),
+    listAdminInstances: async (o) => {
+      const r = await get<{ capacity: AdminInstancesDto['capacity']; items: Omit<AdminInstanceDto, 'metrics' | 'subscriptionId'>[] }>('/admin/instances?limit=200', o);
+      return { capacity: r.capacity, items: r.items.map((i) => ({ ...i, subscriptionId: null, metrics: null })) };
+    },
+    listAdminWebhooks: async (o) => (await get<{ items: AdminWebhookDto[] }>('/admin/webhooks?limit=50', o)).items,
+    resolveAdminWebhook: async (id, resolution, reason) => {
+      await post(`/admin/webhooks/${id}/resolve`, { resolution, reason });
+    },
+    // not in the backend yet (ADMIN-API.md): the screens show what is missing instead of data
+    getAdminServers: () => Promise.reject(notInBackend('GET /v1/admin/servers')),
+    getAdminActivity: () => Promise.reject(notInBackend('GET /v1/admin/activity')),
+    listAdminGrants: () => Promise.reject(notInBackend('GET /v1/admin/grants')),
+    createAdminGrant: () => Promise.reject(notInBackend('POST /v1/admin/grants')),
+    extendAdminGrant: () => Promise.reject(notInBackend('POST /v1/admin/grants/{id}/extend')),
+    revokeAdminGrant: () => Promise.reject(notInBackend('DELETE /v1/admin/grants/{id}')),
+    getAdminRevenue: () => Promise.reject(notInBackend('GET /v1/admin/revenue')),
+    listAdminPayments: () => Promise.reject(notInBackend('GET /v1/admin/payments')),
+    getAdminBuilds: () => Promise.reject(notInBackend('GET /v1/admin/aaps/builds')),
+    listAdminLogs: () => Promise.reject(notInBackend('GET /v1/admin/logs')),
+    getAdminSettings: () => Promise.reject(notInBackend('GET /v1/admin/settings')),
+    updateAdminSeats: () => Promise.reject(notInBackend('PUT /v1/admin/settings/seats')),
+    getAdminClient: () => Promise.reject(notInBackend('GET /v1/admin/clients/{id}')),
+    setAdminNote: () => Promise.reject(notInBackend('PUT /v1/admin/clients/{id}/note')),
     updateAapsBuildWindow: (body) => request<AapsBuildWindowAdminDto>('PUT', '/admin/aaps/build-window', { body }),
     listAdminCustomers: async (q: AdminCustomersQuery, o) => {
       const { items } = await get<{ items: AdminAccountWire[] }>('/admin/accounts?limit=200', o);

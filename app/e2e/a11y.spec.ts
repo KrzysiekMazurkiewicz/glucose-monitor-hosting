@@ -105,7 +105,7 @@ test.describe('no horizontal overflow – German (longest words)', () => {
           document.documentElement.dataset['theme'] = th;
         }, theme);
         await page.setViewportSize({ width, height: 900 });
-        const routes = ['/', '/pricing', '/order/1', '/order/2', '/status', '/terms', '/privacy', '/emails', '/login', '/dashboard/people?mock=suspended', '/dashboard/people?mock=pastdue', '/dashboard?mock=active', '/dashboard?mock=trial', '/dashboard/billing?mock=active', '/dashboard/today?mock=active', '/dashboard/journal?mock=active', '/dashboard/alerts?mock=active', '/dashboard/share?mock=active', '/dashboard/reports?mock=active', '/admin?mock=admin', '/admin/login', '/payment/return?ctx=order&canceled=1', '/waitlist'];
+        const routes = ['/', '/pricing', '/order/1', '/order/2', '/status', '/terms', '/privacy', '/emails', '/login', '/dashboard/people?mock=suspended', '/dashboard/people?mock=pastdue', '/dashboard?mock=active', '/dashboard?mock=trial', '/dashboard/billing?mock=active', '/dashboard/today?mock=active', '/dashboard/journal?mock=active', '/dashboard/alerts?mock=active', '/dashboard/share?mock=active', '/dashboard/reports?mock=active', '/admin?mock=admin', '/admin/clients?mock=admin', '/admin/resources?mock=admin', '/admin/grants?mock=admin', '/admin/payments?mock=admin', '/admin/builds?mock=admin', '/admin/logs?mock=admin', '/admin/settings?mock=admin', '/admin/login', '/payment/return?ctx=order&canceled=1', '/waitlist'];
         for (const r of routes) {
           await page.goto(r);
           await expect(page.locator('html')).toHaveAttribute('lang', 'de');
@@ -125,7 +125,14 @@ test.describe('axe (WCAG 2.1 A/AA)', () => {
     ['status', '/status'],
     ['emails', '/emails'],
     ['admin sign-in', '/admin/login'],
-    ['admin panel with refunds', '/admin?mock=admin'],
+    ['admin console: overview', '/admin?mock=admin'],
+    ['admin console: clients', '/admin/clients?mock=admin'],
+    ['admin console: resources', '/admin/resources?mock=admin'],
+    ['admin console: grants', '/admin/grants?mock=admin'],
+    ['admin console: payments with refunds', '/admin/payments?mock=admin'],
+    ['admin console: builds', '/admin/builds?mock=admin'],
+    ['admin console: logs', '/admin/logs?mock=admin'],
+    ['admin console: settings', '/admin/settings?mock=admin'],
     ['payment cancelled', '/payment/return?ctx=order&canceled=1'],
   ] as const) {
     test(`${name} has no serious/critical violations`, async ({ page }) => {
@@ -147,7 +154,7 @@ test.describe('axe – admin card "APK build window"', () => {
           document.documentElement.dataset['theme'] = th;
         }, theme);
         await page.setViewportSize({ width, height: 900 });
-        await page.goto('/admin?mock=admin');
+        await page.goto('/admin/builds?mock=admin');
         const card = page.getByTestId('build-window');
         await expect(card.getByLabel('From')).toHaveValue('02:00');
         const axe = async () => {
@@ -171,7 +178,7 @@ test.describe('axe – admin card "APK build window"', () => {
   }
 
   test('keyboard: the switch, times, day toggles (Space) and Save are reachable; focus is visible on a day toggle', async ({ page }) => {
-    await page.goto('/admin?mock=admin');
+    await page.goto('/admin/builds?mock=admin');
     const card = page.getByTestId('build-window');
     await expect(card.getByLabel('From')).toHaveValue('02:00');
     const day = card.getByTestId('bw-day-6');

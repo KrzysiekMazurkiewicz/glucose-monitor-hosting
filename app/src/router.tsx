@@ -93,6 +93,7 @@ export const routes: RouteObject[] = [
       { path: 'dashboard/:screen', element: <AccountPreview /> },
       { path: 'admin', element: <AdminPage /> },
       { path: 'admin/login', element: <AdminLoginPage /> },
+      { path: 'admin/:screen', element: <AdminPage /> },
       { path: 'status', element: <StatusPage /> },
       { path: 'terms', element: <LegalPage kind="terms" /> },
       { path: 'privacy', element: <LegalPage kind="privacy" /> },

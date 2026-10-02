@@ -1,0 +1,183 @@
+import { useApi } from '@/api/context';
+import type { AdminRevenueDto, AdminServersDto, AdminWebhookDto } from '@/api/types';
+import { useAsync } from '@/lib/async';
+import { cn } from '@/lib/utils';
+import { fill } from '@/features/account/live/text';
+import { card, linePath, mono, money, PageTitle, pct, Kpi, Section, statusOf, useConsole } from './shared';
+
+/* Przegląd – KPIs, servers now, what needs attention, client activity, most CPU, beta seats */
+
+export interface AttentionItem { key: string; dot: string; t: string; d: string; act: string; go: () => void }
+
+/** the "needs attention" list: failed / unpaid payments, refunds, unhealthy instances, webhooks to review, hot nodes */
+export function useAttention(servers: AdminServersDto | null | undefined, webhooks: AdminWebhookDto[] | null | undefined): AttentionItem[] {
+  const { T, lang, customers, refunds, instances, grants, openClient, go } = useConsole();
+  const out: AttentionItem[] = [];
+  for (const c of customers.data ?? []) {
+    const st = statusOf(c, grants.data);
+    if (st === 'failed') out.push({ key: `f${c.id}`, dot: '#B42A2A', t: T.att.failed, d: fill(T.att.failedD, { email: c.email }), act: T.open, go: () => openClient(c.id) });
+    if (st === 'unpaid') out.push({ key: `u${c.id}`, dot: '#C77A12', t: T.att.unpaid, d: fill(T.att.unpaidD, { email: c.email }), act: T.open, go: () => openClient(c.id) });
+  }
+  for (const c of refunds.data ?? []) {
+    for (const p of c.unrefundedPayments) out.push({ key: `r${p.id}`, dot: '#C77A12', t: fill(T.att.refund, { amount: money(p.amountMinor, p.currency, lang) }), d: fill(T.att.refundD, { email: c.email }), act: T.nav.payments, go: () => go('payments') });
+  }
+  for (const i of instances.data?.items ?? []) {
+    if (i.status === 'running' && i.healthy === false) out.push({ key: `i${i.id}`, dot: '#B42A2A', t: T.att.down, d: fill(T.att.downD, { host: i.subdomain }), act: T.nav.resources, go: () => go('resources') });
+  }
+  for (const w of webhooks ?? []) {
+    if (w.status === 'manual_review' || w.status === 'failed') out.push({ key: `w${w.id}`, dot: '#C77A12', t: T.att.webhook, d: fill(T.att.webhookD, { type: w.type, error: w.lastError ?? w.status }), act: T.nav.payments, go: () => go('payments') });
+  }
+  for (const n of servers?.nodes ?? []) {
+    if (n.status !== 'ok') out.push({ key: `n${n.name}`, dot: '#C77A12', t: fill(T.att.node, { node: n.name, pct: n.cpuPct }), d: T.att.nodeD, act: T.nav.resources, go: () => go('resources') });
+  }
+  return out;
+}
+
+export function Overview() {
+  const { T, lang, customers, instances, grants, activity, openClient, go } = useConsole();
+  const api = useApi();
+  const servers = useAsync<AdminServersDto>((signal) => api.getAdminServers({ signal }), [api]);
+  const revenue = useAsync<AdminRevenueDto>((signal) => api.getAdminRevenue({ signal }), [api]);
+  const webhooks = useAsync<AdminWebhookDto[]>((signal) => api.listAdminWebhooks({ signal }), [api]);
+  const att = useAttention(servers.data, webhooks.data);
+  const rows = customers.data ?? [];
+  const items = instances.data?.items ?? [];
+  const cap = instances.data?.capacity;
+  const nf = new Intl.NumberFormat(lang);
+  const trial = rows.filter((c) => c.plan === 'trial').length;
+  const grantValue = (grants.data ?? []).reduce((a, g) => a + g.valueMinor, 0);
+  const atRisk = revenue.data ? rows.filter((c) => statusOf(c, grants.data) === 'failed' || statusOf(c, grants.data) === 'unpaid').length : 0;
+  const nodes = new Set(items.map((i) => i.hostId).filter(Boolean)).size || servers.data?.nodes.length || 1;
+  const top = [...items].filter((i) => i.metrics).sort((a, b) => (b.metrics!.cpuPct - a.metrics!.cpuPct)).slice(0, 5);
+  const maxTop = Math.max(1, ...top.map((i) => i.metrics!.cpuPct));
+  const emailOf = (subId: string | null) => rows.find((c) => c.id === subId)?.email ?? '';
+
+  return (
+    <>
+      <PageTitle title={T.overviewH} sub={T.overviewP} />
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(170px,1fr))] gap-3" data-testid="admin-kpis">
+        <Kpi label={T.kpi.clients} value={customers.data ? String(rows.length) : '…'} sub={fill(T.kpi.clientsSub, { n: trial })} subClass="text-[#0B7A52]" onClick={() => go('clients')} />
+        <Kpi label={T.kpi.people} value={instances.data ? String(items.length) : '…'} sub={fill(T.kpi.peopleSub, { n: nodes })} onClick={() => go('resources')} />
+        <Kpi label={T.kpi.mrr} value={revenue.data ? money(revenue.data.mrrMinor, revenue.data.currency, lang) : '—'} sub={revenue.data ? fill(T.kpi.mrrSub, { v: nf.format(atRisk) }) : T.kpi.mrrNone} subClass={revenue.data && atRisk ? 'text-[#B42A2A]' : undefined} onClick={() => go('payments')} />
+        <Kpi label={T.kpi.trial} value={String(trial)} sub={T.kpi.trialSub} subClass="text-[#2A5DA8]" onClick={() => go('clients')} />
+        <Kpi label={T.kpi.grants} value={grants.data ? String(grants.data.length) : '—'} sub={grants.data ? fill(T.kpi.grantsSub, { v: money(grantValue, 'PLN', lang) }) : T.kpi.mrrNone} subClass="text-[#5B4A8A]" onClick={() => go('grants')} />
+        <Kpi label={T.kpi.attention} value={String(att.length)} sub={T.kpi.attentionSub} subClass="text-[#9A5B10]" />
+      </div>
+
+      <div className="flex flex-wrap items-stretch gap-4">
+        <section className={cn(card, 'flex-[2_1_520px] gap-[18px] p-[22px]')} aria-labelledby="adm-srv-h">
+          <div className="flex flex-wrap items-baseline justify-between gap-3">
+            <h2 id="adm-srv-h" className="m-0 text-[1rem] font-extrabold">{T.serversNow}</h2>
+            <button type="button" onClick={() => go('resources')} className="text-[0.8rem] font-semibold text-primary hover:underline">{fill(T.serversLink, { nodes, n: items.length })}</button>
+          </div>
+          <Section a={servers} T={T} h="h-40">
+            {(s) => {
+              const ramUsed = s.nodes.reduce((a, n) => a + n.ramUsedGb, 0);
+              const ramTotal = s.nodes.reduce((a, n) => a + n.ramTotalGb, 0);
+              const diskUsed = s.nodes.reduce((a, n) => a + n.diskUsedGb, 0);
+              const diskTotal = s.nodes.reduce((a, n) => a + n.diskTotalGb, 0);
+              const cpu = Math.round(s.nodes.reduce((a, n) => a + n.cpuPct, 0) / Math.max(1, s.nodes.length));
+              const gauges = [
+                { k: 'cpu', label: T.gauge.cpu, v: cpu, d: s.nodes.map((n) => `${n.name} ${n.cpuPct}%`).join(' · ') },
+                { k: 'ram', label: T.gauge.ram, v: Math.round((ramUsed / ramTotal) * 100), d: fill(T.ofGb, { v: nf.format(Math.round(ramUsed)), max: ramTotal }) },
+                { k: 'disk', label: T.gauge.disk, v: Math.round((diskUsed / diskTotal) * 100), d: fill(T.ofGb, { v: diskUsed, max: diskTotal }) },
+                { k: 'inst', label: T.gauge.inst, v: cap?.total ? Math.round((cap.taken / cap.total) * 100) : 0, d: cap ? fill(T.gaugeInst, { n: cap.taken, max: cap.total }) : '' },
+              ];
+              const { line, area } = linePath(s.cpu24h, 600, 120);
+              return (
+                <>
+                  <div className="flex flex-wrap gap-6" data-testid="admin-gauges">
+                    {gauges.map((g) => {
+                      const c = g.v >= 85 ? '#B42A2A' : g.v >= 70 ? '#C77A12' : 'var(--primary)';
+                      return (
+                        <div key={g.k} className="flex flex-[1_1_150px] items-center gap-3">
+                          <div aria-hidden="true" className="grid h-[62px] w-[62px] shrink-0 place-items-center rounded-full" style={{ background: `conic-gradient(${c} 0 ${g.v}%, var(--border) ${g.v}% 100%)` }}>
+                            <div className="grid h-12 w-12 place-items-center rounded-full bg-surface text-[0.8rem] font-extrabold tabular-nums">{g.v}%</div>
+                          </div>
+                          <div className="flex min-w-0 flex-col gap-0.5"><span className="text-[0.875rem] font-bold">{g.label} <span className="sr-only">{g.v}%</span></span><span className="text-[0.75rem] text-muted">{g.d}</span></div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex justify-between text-[0.75rem] text-muted"><span>{T.cpu24}</span><span>{T.cpuAvg}</span></div>
+                    <svg viewBox="0 0 600 120" preserveAspectRatio="none" role="img" aria-label={T.cpuAlt} className="block h-[120px] w-full">
+                      <defs><linearGradient id="adm-cpu" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="var(--primary)" stopOpacity=".22" /><stop offset="1" stopColor="var(--primary)" stopOpacity="0" /></linearGradient></defs>
+                      <line x1="0" y1="18" x2="600" y2="18" stroke="#F1C3C3" strokeDasharray="4 5" vectorEffect="non-scaling-stroke" />
+                      <path d={area} fill="url(#adm-cpu)" />
+                      <path d={line} fill="none" stroke="var(--primary)" strokeWidth="2.5" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+                    </svg>
+                    <div aria-hidden="true" className="flex justify-between text-[0.69rem] text-muted">{T.ticks.map((t) => <span key={t}>{t}</span>)}</div>
+                  </div>
+                </>
+              );
+            }}
+          </Section>
+        </section>
+        <section className={cn(card, 'flex-[1_1_320px]')} aria-labelledby="adm-att-h" data-testid="admin-attention">
+          <div className="flex items-center justify-between px-5 pb-2.5 pt-5">
+            <h2 id="adm-att-h" className="m-0 text-[1rem] font-extrabold">{T.attentionH}</h2>
+            <span className="rounded-full bg-[#FBE4E4] px-[9px] py-0.5 text-[0.75rem] font-bold text-[#B42A2A]">{att.length}</span>
+          </div>
+          {!att.length ? <p className="m-0 border-t border-border px-5 py-4 text-[0.875rem] text-muted">{T.attentionNone}</p> : null}
+          <ul className="m-0 list-none p-0">
+            {att.slice(0, 8).map((a) => (
+              <li key={a.key} className="flex items-center gap-3 border-t border-border px-5 py-3">
+                <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full" style={{ background: a.dot }} />
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5"><span className="text-[0.875rem] font-bold">{a.t}</span><span className="truncate text-[0.75rem] text-muted">{a.d}</span></div>
+                <button type="button" onClick={a.go} className="h-[30px] shrink-0 rounded-lg border border-border bg-surface px-2.5 text-[0.75rem] font-semibold hover:bg-surface2">{a.act}</button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      </div>
+
+      <div className="flex flex-wrap items-stretch gap-4">
+        <section className={cn(card, 'flex-[2_1_520px] gap-4 p-[22px]')} aria-labelledby="adm-act-h">
+          <div className="flex flex-wrap items-baseline justify-between gap-3">
+            <h2 id="adm-act-h" className="m-0 text-[1rem] font-extrabold">{T.activityH}</h2>
+            <button type="button" onClick={() => go('logs')} className="text-[0.8rem] font-semibold text-primary hover:underline">{T.logsLink}</button>
+          </div>
+          <Section a={activity} T={T}>
+            {(a) => {
+              const max = Math.max(1, ...a.daily.map((d) => d.active));
+              return (
+                <>
+                  <dl className="m-0 grid grid-cols-[repeat(auto-fit,minmax(120px,1fr))] gap-3">
+                    {[[T.act.today, fill(T.act.todayV, { n: a.activeToday, total: a.accounts })], [T.act.logins, nf.format(a.logins7d)], [T.act.links, nf.format(a.linkOpens7d)], [T.act.alerts, nf.format(a.alertsSent7d)]].map(([k, v]) => (
+                      <div key={k} className="flex flex-col gap-0.5"><dt className="text-[0.75rem] text-muted">{k}</dt><dd className="m-0 text-[1.375rem] font-extrabold tabular-nums">{v}</dd></div>
+                    ))}
+                  </dl>
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex h-[110px] items-end gap-1" role="img" aria-label={T.actDaily}>
+                      {a.daily.map((d, i) => <div key={d.date} title={`${d.date}: ${d.active}`} className="min-h-1 flex-1 rounded-t-[4px] rounded-b-[2px]" style={{ height: `${(d.active / max) * 100}%`, background: i === a.daily.length - 1 ? 'var(--primary)' : '#9CCBB8' }} />)}
+                    </div>
+                    <div aria-hidden="true" className="flex justify-between text-[0.69rem] text-muted"><span>{a.daily[0]?.date.slice(5)}</span><span>{T.actDaily}</span><span>{T.actToday}</span></div>
+                  </div>
+                </>
+              );
+            }}
+          </Section>
+        </section>
+        <section className={cn(card, 'flex-[1_1_320px] gap-3 p-5')} aria-labelledby="adm-top-h">
+          <div className="flex items-baseline justify-between"><h2 id="adm-top-h" className="m-0 text-[1rem] font-extrabold">{T.topCpu}</h2><button type="button" onClick={() => go('resources')} className="text-[0.8rem] font-semibold text-primary hover:underline">{T.all}</button></div>
+          {top.length ? top.map((i) => (
+            <button key={i.id} type="button" onClick={() => i.subscriptionId && openClient(i.subscriptionId)} className="flex flex-col gap-[5px] text-left hover:opacity-80">
+              <span className="flex w-full justify-between gap-2.5 text-[0.8rem]"><span className={cn('truncate text-[0.75rem]', mono)}>{i.subdomain}</span><span className="shrink-0 font-bold tabular-nums">{pct(i.metrics!.cpuPct, lang)}</span></span>
+              <span aria-hidden="true" className="block h-1.5 w-full overflow-hidden rounded-[3px] bg-surface2"><span className="block h-full rounded-[3px] bg-primary" style={{ width: `${(i.metrics!.cpuPct / maxTop) * 100}%` }} /></span>
+              <span className="text-[0.69rem] text-muted">{emailOf(i.subscriptionId)}</span>
+            </button>
+          )) : <p className="m-0 text-[0.8rem] text-muted">{T.noMetrics}</p>}
+        </section>
+      </div>
+
+      {cap ? (
+        <section className={cn(card, 'flex-row flex-wrap items-center gap-5 px-[22px] py-[18px]')} aria-labelledby="adm-seats-h" data-testid="admin-seats">
+          <div className="flex flex-[0_1_220px] flex-col gap-0.5"><h2 id="adm-seats-h" className="m-0 text-[0.94rem] font-extrabold">{T.seatsH}</h2><span className="text-[0.8rem] text-muted">{fill(T.seatsP, { taken: cap.taken, total: cap.total, free: Math.max(0, cap.total - cap.taken) })}</span></div>
+          <div aria-hidden="true" className="flex flex-[1_1_260px] gap-1">{Array.from({ length: Math.min(60, cap.total) }, (_, i) => <div key={i} className="h-2.5 flex-1 rounded-[3px]" style={{ background: i < Math.round((cap.taken / cap.total) * Math.min(60, cap.total)) ? 'var(--primary)' : 'var(--border)' }} />)}</div>
+          <button type="button" onClick={() => go('settings')} className="text-[0.8rem] font-semibold text-primary hover:underline">{T.seatsChange}</button>
+        </section>
+      ) : null}
+    </>
+  );
+}

@@ -23,8 +23,8 @@ test.describe('administrator: sign-in and roles', () => {
     await expect(totp).toHaveAttribute('inputmode', 'numeric');
     await signIn(page);
     await expect(page).toHaveURL(/\/admin$/);
-    await expect(page.getByTestId('customers')).toBeVisible();
-    await expect(page.getByRole('navigation').getByRole('link', { name: /^admin$/i })).toBeVisible();
+    await expect(page.getByTestId('admin-console')).toBeVisible();
+    await expect(page.getByTestId('admin-sidebar')).toBeVisible();
   });
 
   test('errors: wrong password (generic), spent code (asks for a NEW one, field cleared + focused), malformed code (caught before the request)', async ({ page }) => {
@@ -76,14 +76,14 @@ test.describe('administrator: sign-in and roles', () => {
 
     await page.goto('/admin?mock=active');
     await expect(page.getByTestId('admin-forbidden')).toBeVisible();
-    await expect(page.getByTestId('customers')).toHaveCount(0);
+    await expect(page.getByTestId('admin-console')).toHaveCount(0);
     await expect(page.getByRole('navigation').getByRole('link', { name: /^admin$/i })).toHaveCount(0);
   });
 
   test('an admin opening /dashboard is redirected to /admin', async ({ page }) => {
     await page.goto('/dashboard?mock=admin');
     await expect(page).toHaveURL(/\/admin$/);
-    await expect(page.getByTestId('customers')).toBeVisible();
+    await expect(page.getByTestId('admin-console')).toBeVisible();
   });
 
   test('an admin session without 2FA is told to sign in again through /admin/login', async ({ page }) => {
@@ -104,18 +104,19 @@ test.describe('administrator: sign-in and roles', () => {
 
 test.describe('administrator: payments to refund', () => {
   test('list (amount, currency, date), "To refund" badge + filter, confirmation dialog, mark once, idempotent repeat', async ({ page }) => {
-    await page.goto('/admin?mock=admin');
+    await page.goto('/admin/clients?mock=admin');
+    await expect(page.getByTestId('refund-badge')).toHaveCount(2);
+    await page.getByRole('button', { name: 'To refund', exact: true }).click();
+    await expect(page.getByTestId('customers').locator('tbody tr')).toHaveCount(2);
+    await page.getByRole('button', { name: 'All', exact: true }).click();
+
+    await page.getByTestId('admin-nav-payments').click();
     const box = page.getByTestId('refunds');
     await expect(box).toBeVisible();
     await expect(box.getByTestId('refund-amount')).toHaveCount(3);
     await expect(box).toContainText('EUR');
     await expect(box).toContainText('PLN');
     await expect(box).toContainText(/received/i);
-    await expect(page.getByTestId('refund-badge')).toHaveCount(2);
-
-    await page.getByRole('button', { name: 'To refund', exact: true }).click();
-    await expect(page.getByTestId('customers').locator('tbody tr')).toHaveCount(2);
-    await page.getByRole('button', { name: 'All', exact: true }).click();
 
     const first = box.getByRole('button', { name: /mark as refunded/i }).first();
     await first.click();
@@ -140,6 +141,8 @@ test.describe('administrator: payments to refund', () => {
       await page.getByTestId('dlg-confirm').click();
     }
     await expect(page.getByTestId('refunds-none')).toBeVisible();
+    await page.getByTestId('admin-nav-clients').click();
+    await expect(page.getByTestId('customers').locator('tbody tr').first()).toBeVisible();
     await expect(page.getByTestId('refund-badge')).toHaveCount(0);
   });
 });
@@ -149,7 +152,7 @@ test.describe('administrator: sign-out calls POST /v1/auth/logout and clears the
     await page.goto('/admin/login');
     await signIn(page);
     await expect(page).toHaveURL(/\/admin$/);
-    await expect(page.getByTestId('customers')).toBeVisible();
+    await expect(page.getByTestId('admin-kpis')).toBeVisible();
     await page.screenshot({ path: 'screens/e2e-admin-signout-button.png' });
     await expect(page.getByTestId('admin-signout')).toHaveAttribute('title', 'Signs you out on all devices, not just this one.');
     await page.getByTestId('admin-signout').click();
@@ -160,7 +163,40 @@ test.describe('administrator: sign-out calls POST /v1/auth/logout and clears the
     expect(db.session).toBeNull();
     await page.goto('/admin');
     await expect(page.getByTestId('admin-forbidden')).toBeVisible();
-    await expect(page.getByTestId('customers')).toHaveCount(0);
+    await expect(page.getByTestId('admin-console')).toHaveCount(0);
     await expect(page.getByRole('navigation').getByRole('link', { name: /^admin$/i })).toHaveCount(0);
+  });
+});
+
+test.describe('administrator: console (Panel admina)', () => {
+  test('sidebar navigation, client drawer, grant access; the customer panel keeps its own header', async ({ page }) => {
+    await page.goto('/admin?mock=admin');
+    await expect(page.getByTestId('site-header')).toHaveCount(0);
+    await page.getByTestId('admin-nav-clients').click();
+    await expect(page).toHaveURL(/\/admin\/clients$/);
+    await page.getByTestId('client-anna').click();
+    const drawer = page.getByTestId('admin-client');
+    await expect(drawer).toBeVisible();
+    await expect(drawer).toContainText('People & instances');
+    await page.keyboard.press('Escape');
+    await expect(drawer).toHaveCount(0);
+    await page.getByTestId('admin-grant-open').click();
+    const dlg = page.getByTestId('admin-grant-dialog');
+    await dlg.getByRole('radio', { name: 'Hosting' }).click();
+    await dlg.getByTestId('admin-grant-submit').click();
+    await expect(dlg).toHaveCount(0);
+    await page.getByTestId('admin-nav-grants').click();
+    await expect(page.getByTestId('admin-grant-row')).toHaveCount(3);
+    await page.screenshot({ path: 'screens/e2e-admin-console.png', fullPage: true });
+  });
+
+  test('mobile: the sidebar opens from the menu button and closes after choosing a screen', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/admin?mock=admin');
+    await page.getByRole('button', { name: 'Menu' }).click();
+    await page.getByTestId('admin-nav-settings').click();
+    await expect(page).toHaveURL(/\/admin\/settings$/);
+    await expect(page.getByTestId('admin-settings-seats')).toBeVisible();
+    await expect(page.getByTestId('admin-sidebar')).not.toBeInViewport();
   });
 });

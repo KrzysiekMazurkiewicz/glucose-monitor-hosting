@@ -116,7 +116,8 @@ test.describe('dashboard states', () => {
 
   test('admin: owner sees KPIs and customers (incl. the admin-suspended one); non-owners get a forbidden message', async ({ page }) => {
     await page.goto('/admin?mock=admin');
-    await expect(page.getByTestId('kpis')).toBeVisible();
+    await expect(page.getByTestId('admin-kpis')).toBeVisible();
+    await page.getByTestId('admin-nav-clients').click();
     await expect(page.getByTestId('customers')).toBeVisible();
     await expect(page.getByTestId('customers')).toContainText(/suspended by admin/i);
     await page.goto('/admin?mock=active');

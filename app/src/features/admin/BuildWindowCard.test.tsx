@@ -27,7 +27,7 @@ beforeEach(async () => {
 
 describe('admin card "APK build window"', () => {
   it('renders the saved window: switch, labelled 24 h times, seven day toggles with aria-pressed, zone, nearest start from the backend, the "does not interrupt" note', async () => {
-    renderApp('/admin', adminApi());
+    renderApp('/admin/builds', adminApi());
     const c = await card();
     expect(c.getByRole('heading', { name: 'APK build window' })).toBeInTheDocument();
     expect(c.getByRole('switch', { name: 'Build around the clock' })).not.toBeChecked();
@@ -52,7 +52,7 @@ describe('admin card "APK build window"', () => {
     const api = adminApi();
     const spy = vi.spyOn(api, 'getAapsBuildWindow');
     spy.mockResolvedValueOnce({ enabled: true, start: '02:00', end: '05:00', timezone: 'Europe/Warsaw', days: [1, 2, 3, 4, 5, 6, 7] });
-    renderApp('/admin', api);
+    renderApp('/admin/builds', api);
     expect((await card()).getByTestId('bw-next-value')).toHaveTextContent('—');
   });
 
@@ -60,7 +60,7 @@ describe('admin card "APK build window"', () => {
     const user = userEvent.setup();
     const api = adminApi();
     const put = vi.spyOn(api, 'updateAapsBuildWindow');
-    renderApp('/admin', api);
+    renderApp('/admin/builds', api);
     const c = await card();
     await user.click(c.getByRole('switch', { name: 'Build around the clock' }));
     expect(c.getByLabelText('From')).toBeDisabled();
@@ -76,7 +76,7 @@ describe('admin card "APK build window"', () => {
     const user = userEvent.setup();
     const api = adminApi();
     const put = vi.spyOn(api, 'updateAapsBuildWindow');
-    renderApp('/admin', api);
+    renderApp('/admin/builds', api);
     const c = await card();
     fireEvent.change(c.getByLabelText('From'), { target: { value: '01:30' } });
     fireEvent.change(c.getByLabelText('To'), { target: { value: '04:15' } });
@@ -98,7 +98,7 @@ describe('admin card "APK build window"', () => {
     const api = adminApi();
     let release!: (w: AapsBuildWindowAdminDto) => void;
     vi.spyOn(api, 'updateAapsBuildWindow').mockReturnValue(new Promise((r) => { release = r; }));
-    renderApp('/admin', api);
+    renderApp('/admin/builds', api);
     const c = await card();
     fireEvent.change(c.getByLabelText('To'), { target: { value: '06:00' } });
     await user.click(c.getByTestId('bw-save'));
@@ -113,7 +113,7 @@ describe('admin card "APK build window"', () => {
     const user = userEvent.setup();
     const api = adminApi();
     const put = vi.spyOn(api, 'updateAapsBuildWindow');
-    renderApp('/admin', api);
+    renderApp('/admin/builds', api);
     const c = await card();
     expect(c.queryByTestId('bw-overnight')).not.toBeInTheDocument();
     fireEvent.change(c.getByLabelText('From'), { target: { value: '22:00' } });
@@ -129,7 +129,7 @@ describe('admin card "APK build window"', () => {
     const user = userEvent.setup();
     const api = adminApi();
     const put = vi.spyOn(api, 'updateAapsBuildWindow');
-    renderApp('/admin', api);
+    renderApp('/admin/builds', api);
     const c = await card();
     fireEvent.change(c.getByLabelText('To'), { target: { value: '02:00' } });
     for (const n of [1, 2, 3, 4, 5, 6, 7]) await user.click(c.getByTestId(`bw-day-${n}`));
@@ -149,7 +149,7 @@ describe('admin card "APK build window"', () => {
 
   it('an empty time is reported as required', async () => {
     const user = userEvent.setup();
-    renderApp('/admin', adminApi());
+    renderApp('/admin/builds', adminApi());
     const c = await card();
     fireEvent.change(c.getByLabelText('From'), { target: { value: '' } });
     await user.click(c.getByTestId('bw-save'));
@@ -161,7 +161,7 @@ describe('admin card "APK build window"', () => {
     const user = userEvent.setup();
     const api = adminApi();
     const put = vi.spyOn(api, 'updateAapsBuildWindow');
-    renderApp('/admin', api);
+    renderApp('/admin/builds', api);
     const c = await card();
     fireEvent.change(c.getByLabelText('From'), { target: { value: '' } });
     await user.click(c.getByRole('switch', { name: 'Build around the clock' }));
@@ -174,7 +174,7 @@ describe('admin card "APK build window"', () => {
     const user = userEvent.setup();
     const api = adminApi();
     vi.spyOn(api, 'updateAapsBuildWindow').mockRejectedValue(new ApiError(makeProblem('aaps_window_invalid', 422, 'invalid', { errors: [{ field: 'start', code: 'format' }, { field: 'timezone', code: 'invalid' }] })));
-    renderApp('/admin', api);
+    renderApp('/admin/builds', api);
     const c = await card();
     fireEvent.change(c.getByLabelText('To'), { target: { value: '06:00' } });
     await user.click(c.getByTestId('bw-save'));
@@ -202,7 +202,7 @@ describe('admin card "APK build window"', () => {
     const user = userEvent.setup();
     const api = adminApi();
     vi.spyOn(api, 'updateAapsBuildWindow').mockRejectedValue(new ApiError(makeProblem('aaps_window_forbidden', 403, 'forbidden')));
-    renderApp('/admin', api);
+    renderApp('/admin/builds', api);
     const c = await card();
     fireEvent.change(c.getByLabelText('To'), { target: { value: '06:00' } });
     await user.click(c.getByTestId('bw-save'));
@@ -225,7 +225,7 @@ describe('admin card "APK build window"', () => {
   it('loading failure shows the problem with a retry', async () => {
     const api = adminApi();
     const spy = vi.spyOn(api, 'getAapsBuildWindow').mockRejectedValueOnce(new ApiError(makeProblem('aaps_window_forbidden', 403, 'forbidden')));
-    renderApp('/admin', api);
+    renderApp('/admin/builds', api);
     const c = await cardRaw();
     const alert = await c.findByTestId('problem-alert');
     expect(alert).toHaveAttribute('data-problem-code', 'aaps_window_forbidden');
@@ -239,7 +239,7 @@ describe('admin card "APK build window"', () => {
     ['de', 'Zeitfenster für APK-Builds', 'Rund um die Uhr bauen', 'Von', 'Nächster Start'],
   ] as const)('is translated (%s)', async (lang, h, allday, from, next) => {
     await setupI18n(lang);
-    renderApp('/admin', adminApi());
+    renderApp('/admin/builds', adminApi());
     const c = await card();
     expect(c.getByRole('heading', { name: h })).toBeInTheDocument();
     expect(c.getByRole('switch', { name: allday })).toBeInTheDocument();

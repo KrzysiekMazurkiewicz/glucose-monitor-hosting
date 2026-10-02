@@ -1,0 +1,263 @@
+import type {
+  AdminActivityDto,
+  AdminBuildsDto,
+  AdminClientDto,
+  AdminCustomerDto,
+  AdminGrantDto,
+  AdminGrantPlan,
+  AdminGrantRequest,
+  AdminInstanceDto,
+  AdminLogDto,
+  AdminNodeDto,
+  AdminPaymentDto,
+  AdminRevenueDto,
+  AdminServersDto,
+  AdminSettingsDto,
+  AdminWebhookDto,
+} from '../types';
+
+/*
+ * Data of the admin console for the mock API – mirrors the contract in src/api/ADMIN-API.md. Everything that is not
+ * stored (metrics, activity, history) is derived deterministically from the customer rows, so the screens are stable.
+ */
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+export const NODES = ['ns-1', 'ns-2'] as const;
+export const PRICE_MINOR: Record<AdminGrantPlan, number> = { hosting: 2900, plus: 4200 };
+
+export interface MockConsole {
+  grants: AdminGrantDto[];
+  notes: Record<string, string>;
+  logs: AdminLogDto[];
+}
+
+/** a stable number 0..1 from a string */
+function rnd(seed: string, salt = 0): number {
+  let h = 2166136261 ^ salt;
+  for (let i = 0; i < seed.length; i += 1) h = Math.imul(h ^ seed.charCodeAt(i), 16777619);
+  return ((h >>> 0) % 10_000) / 10_000;
+}
+
+const iso = (t: number) => new Date(t).toISOString();
+
+/** people (instances) of a customer: the main one plus up to two more */
+export function peopleOf(c: AdminCustomerDto): { instanceId: string; name: string; subdomain: string; node: string }[] {
+  const n = 1 + Math.floor(rnd(c.subdomain, 7) * 2.6);
+  const names = ['Osoba 1', 'Osoba 2', 'Osoba 3'];
+  return Array.from({ length: n }, (_, i) => {
+    const sd = i === 0 ? c.subdomain : `${c.subdomain}-${i + 1}`;
+    return { instanceId: `ins_${sd}`, name: names[i]!, subdomain: sd, node: NODES[Math.floor(rnd(sd, 3) * 2)]! };
+  });
+}
+
+function metricsOf(sd: string, running: boolean): NonNullable<AdminInstanceDto['metrics']> {
+  if (!running) return { cpuPct: 0, ramMb: 0, diskMb: Math.round(120 + rnd(sd, 4) * 400), reqPerMin: 0, uptimePct: 0 };
+  return {
+    cpuPct: Math.round((0.6 + rnd(sd, 1) * 7.4) * 10) / 10,
+    ramMb: Math.round(110 + rnd(sd, 2) * 120),
+    diskMb: Math.round(180 + rnd(sd, 4) * 900),
+    reqPerMin: Math.round(4 + rnd(sd, 5) * 60),
+    uptimePct: Math.round((99 + rnd(sd, 6) * 0.99) * 100) / 100,
+  };
+}
+
+export function instancesOf(rows: AdminCustomerDto[], capacity: { total: number; taken: number; waitlist: number }): { capacity: typeof capacity; items: AdminInstanceDto[] } {
+  const items: AdminInstanceDto[] = [];
+  for (const c of rows) {
+    for (const p of peopleOf(c)) {
+      const running = c.accountStatus !== 'suspended' && c.instanceState === 'online';
+      items.push({
+        id: p.instanceId,
+        accountId: `acc_${c.subdomain}`,
+        subscriptionId: c.id,
+        subdomain: p.subdomain,
+        status: c.accountStatus === 'suspended' ? 'stopped' : c.instanceState === 'online' ? 'running' : c.instanceState ?? 'running',
+        hostId: p.node,
+        memLimitMb: 256,
+        lastHealthAt: running ? iso(Date.now() - 2 * MIN) : null,
+        healthy: running ? true : null,
+        provisionStep: null,
+        metrics: metricsOf(p.subdomain, running),
+      });
+    }
+  }
+  return { capacity, items };
+}
+
+function series(seed: string, base: number, spread: number, n = 48): number[] {
+  return Array.from({ length: n }, (_, i) => {
+    const day = Math.sin((i / n) * Math.PI * 2 - 1.2) * spread * 0.5;
+    return Math.max(2, Math.min(98, Math.round(base + day + (rnd(seed, i) - 0.5) * spread)));
+  });
+}
+
+export function serversOf(items: AdminInstanceDto[], high: boolean): AdminServersDto {
+  const nodes: AdminNodeDto[] = NODES.map((name, idx) => {
+    const own = items.filter((i) => i.hostId === name);
+    const cpu = Math.round(Math.min(96, (high ? 58 : 18) + own.reduce((a, i) => a + (i.metrics?.cpuPct ?? 0), 0)));
+    return {
+      name,
+      spec: idx === 0 ? '8 vCPU · 16 GB' : '4 vCPU · 8 GB',
+      location: idx === 0 ? 'Frankfurt' : 'Helsinki',
+      status: cpu > 85 ? 'warn' : 'ok',
+      cpuPct: cpu,
+      ramUsedGb: Math.round((own.reduce((a, i) => a + (i.metrics?.ramMb ?? 0), 0) / 1024 + (idx === 0 ? 3.1 : 1.6)) * 10) / 10,
+      ramTotalGb: idx === 0 ? 16 : 8,
+      diskUsedGb: idx === 0 ? 214 : 122,
+      diskTotalGb: idx === 0 ? 320 : 160,
+      instances: own.length,
+      reqPerMin: own.reduce((a, i) => a + (i.metrics?.reqPerMin ?? 0), 0),
+      cpu24h: series(name, high ? 62 : cpu, 22),
+    };
+  });
+  const cpu24h = nodes[0]!.cpu24h.map((v, i) => Math.round((v + nodes[1]!.cpu24h[i]!) / 2));
+  return { nodes, cpu24h, storage: [{ key: 'mongo', gb: 142 }, { key: 'backups', gb: 96 }, { key: 'apk', gb: 18 }, { key: 'system', gb: 80 }, { key: 'free', gb: 144 }] };
+}
+
+export function activityOf(rows: AdminCustomerDto[], now: number): AdminActivityDto {
+  const per: AdminActivityDto['perSubscription'] = {};
+  let active = 0;
+  let logins7 = 0;
+  for (const c of rows) {
+    const asleep = c.accountStatus === 'suspended';
+    const logins14 = Array.from({ length: 14 }, (_, i) => (asleep && i > 4 ? 0 : Math.floor(rnd(c.subdomain, 20 + i) * 5)));
+    const l7 = logins14.slice(7).reduce((a, b) => a + b, 0);
+    const lastAgo = asleep ? (10 + rnd(c.subdomain, 9) * 20) * DAY : rnd(c.subdomain, 8) * 30 * HOUR;
+    per[c.id] = { lastSeenAt: iso(now - lastAgo), logins7d: l7, logins14 };
+    if (lastAgo < DAY) active += 1;
+    logins7 += l7;
+  }
+  const daily = Array.from({ length: 30 }, (_, i) => {
+    const d = new Date(now - (29 - i) * DAY);
+    return { date: d.toISOString().slice(0, 10), active: Math.max(1, Math.round(rows.length * (0.45 + rnd('act', i) * 0.45))) };
+  });
+  daily[daily.length - 1]!.active = active;
+  return { activeToday: active, accounts: rows.length, logins7d: logins7, linkOpens7d: logins7 * 2 + 4, alertsSent7d: Math.round(rows.length * 4.5), daily, perSubscription: per };
+}
+
+export function seedConsole(rows: AdminCustomerDto[], now: number): MockConsole {
+  const by = (sd: string) => rows.find((r) => r.subdomain.startsWith(sd));
+  const grants: AdminGrantDto[] = [];
+  const g = (c: AdminCustomerDto | undefined, plan: AdminGrantPlan, reason: AdminGrantDto['reason'], daysAgo: number, months: number | null, note: string | null) => {
+    if (!c) return;
+    const people = peopleOf(c).length;
+    grants.push({
+      id: `grant_${c.subdomain}`, subscriptionId: c.id, email: c.email, name: c.email.split('@')[0]!, plan, instanceIds: null, people, reason, note,
+      grantedBy: 'Krzysztof M.', grantedAt: iso(now - daysAgo * DAY), until: months === null ? null : iso(now - daysAgo * DAY + months * 30 * DAY),
+      valueMinor: PRICE_MINOR[plan] * people, currency: 'PLN',
+    });
+  };
+  g(by('jan'), 'plus', 'tester', 12, 3, 'Testuje alarmy i buildy');
+  g(by('sofia'), 'hosting', 'foundation', 40, null, null);
+  const logs: AdminLogDto[] = [
+    { id: 'l1', at: iso(now - 4 * MIN), who: 'system', text: 'Kopia zapasowa ukończona', target: 'ns-1 · 14 instancji' },
+    { id: 'l2', at: iso(now - 22 * MIN), who: 'customer', text: 'Logowanie', target: rows[0]?.email ?? '' },
+    { id: 'l3', at: iso(now - 47 * MIN), who: 'billing', text: 'invoice.payment_failed', target: rows.find((r) => r.accountStatus === 'past_due')?.email ?? '' },
+    { id: 'l4', at: iso(now - 2 * HOUR), who: 'admin', text: 'Zawieszono konto', target: rows.find((r) => r.suspendedByAdmin)?.email ?? '' },
+    { id: 'l5', at: iso(now - 3 * HOUR), who: 'customer', text: 'Zbudowano AAPS 3.4.2.6', target: rows[2]?.subdomain ?? '' },
+    { id: 'l6', at: iso(now - 5 * HOUR), who: 'system', text: 'Instancja uruchomiona ponownie (brak odpowiedzi)', target: rows[1]?.subdomain ?? '' },
+    { id: 'l7', at: iso(now - 9 * HOUR), who: 'admin', text: 'Przyznano dostęp Plus (tester)', target: by('jan')?.email ?? '' },
+    { id: 'l8', at: iso(now - 26 * HOUR), who: 'billing', text: 'checkout.session.completed', target: rows[3]?.email ?? '' },
+  ];
+  return { grants, notes: {}, logs };
+}
+
+export function grantFrom(req: AdminGrantRequest, c: AdminCustomerDto, now: number, by: string): AdminGrantDto {
+  const people = req.instanceIds?.length ?? peopleOf(c).length;
+  return {
+    id: `grant_${c.subdomain}_${now}`, subscriptionId: c.id, email: c.email, name: c.email.split('@')[0]!, plan: req.plan, instanceIds: req.instanceIds, people,
+    reason: req.reason, note: req.note?.trim() || null, grantedBy: by, grantedAt: iso(now), until: req.months === null ? null : iso(now + req.months * 30 * DAY),
+    valueMinor: PRICE_MINOR[req.plan] * people, currency: 'PLN',
+  };
+}
+
+export function paymentsOf(rows: AdminCustomerDto[], now: number): AdminPaymentDto[] {
+  const out: AdminPaymentDto[] = [];
+  rows.forEach((c, i) => {
+    if (c.plan === 'trial') return;
+    const people = peopleOf(c).length;
+    const amount = (c.mrrMinorEur ?? 2900) > 0 ? 2900 * people : 0;
+    const status: AdminPaymentDto['status'] = c.accountStatus === 'past_due' ? 'failed' : c.accountStatus === 'suspended' && !c.suspendedByAdmin ? 'failed' : 'paid';
+    out.push({ id: `pay_${c.subdomain}_1`, at: iso(now - (i * 7 + 3) * HOUR), subscriptionId: c.id, email: c.email, description: `Hosting · ${people} ${people === 1 ? 'osoba' : 'osoby'}`, amountMinor: amount, currency: 'PLN', status });
+    out.push({ id: `pay_${c.subdomain}_0`, at: iso(now - (i * 7 + 3) * HOUR - 30 * DAY), subscriptionId: c.id, email: c.email, description: `Hosting · ${people} ${people === 1 ? 'osoba' : 'osoby'}`, amountMinor: amount, currency: 'PLN', status: 'paid' });
+  });
+  return out.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+}
+
+export function revenueOf(rows: AdminCustomerDto[], payments: AdminPaymentDto[], now: number): AdminRevenueDto {
+  const paying = rows.filter((r) => r.plan !== 'trial' && r.accountStatus !== 'suspended');
+  const mrr = paying.reduce((a, c) => a + 2900 * peopleOf(c).length, 0);
+  const recent = payments.filter((p) => now - Date.parse(p.at) < 30 * DAY);
+  const mrr6 = Array.from({ length: 6 }, (_, i) => {
+    const d = new Date(now);
+    d.setMonth(d.getMonth() - (5 - i));
+    return { month: d.toISOString().slice(0, 7), minor: Math.round(mrr * (0.35 + i * 0.13)) };
+  });
+  mrr6[5]!.minor = mrr;
+  return {
+    currency: 'PLN',
+    mrrMinor: mrr,
+    mrrDeltaPct: Math.round(((mrr - mrr6[4]!.minor) / Math.max(1, mrr6[4]!.minor)) * 100),
+    paid30dMinor: recent.filter((p) => p.status === 'paid').reduce((a, p) => a + p.amountMinor, 0),
+    paid30dCount: recent.filter((p) => p.status === 'paid').length,
+    failed30d: recent.filter((p) => p.status === 'failed').length,
+    failedOpen: rows.filter((r) => r.accountStatus === 'past_due').length,
+    refunded30dMinor: 0,
+    mrr6,
+  };
+}
+
+export function webhooksOf(rows: AdminCustomerDto[], now: number): AdminWebhookDto[] {
+  const w = (id: number, type: string, minutesAgo: number, status: string, error: string | null = null): AdminWebhookDto => ({
+    id, provider: 'stripe', eventId: `evt_${id}`, type, status, receivedAt: iso(now - minutesAgo * MIN), processedAt: status === 'processed' ? iso(now - minutesAgo * MIN + 900) : null, attempts: status === 'failed' ? 3 : 1, lastError: error, resolution: null,
+  });
+  void rows;
+  return [
+    w(118, 'invoice.paid', 12, 'processed'),
+    w(117, 'invoice.payment_failed', 47, 'processed'),
+    w(116, 'customer.subscription.updated', 95, 'processed'),
+    w(115, 'charge.refunded', 160, 'manual_review', 'amount mismatch'),
+    w(114, 'checkout.session.completed', 380, 'processed'),
+  ];
+}
+
+export function buildsOf(rows: AdminCustomerDto[], now: number): AdminBuildsDto {
+  const a = rows[0];
+  const b = rows[1];
+  const c = rows[2];
+  const recent: AdminBuildsDto['recent'] = rows.slice(0, 6).map((r, i) => ({
+    id: `b_${r.subdomain}`, at: iso(now - (i * 3 + 1) * HOUR), subdomain: r.subdomain, email: r.email, version: i === 4 ? '3.4.2.5' : '3.4.2.6',
+    status: i === 1 ? 'error' : i === 5 ? 'canceled' : 'done', durationMin: i === 5 ? null : 17 + Math.round(rnd(r.subdomain, 11) * 6),
+  }));
+  return {
+    runner: { name: 'build-1', state: 'working', current: a ? { subdomain: a.subdomain, version: '3.4.2.6', stage: 'compile', progress: 62, cpuPct: 96, ramGb: 7.1, ramTotalGb: 8, etaMin: 8 } : null },
+    queue: [b, c].filter(Boolean).map((r, i) => ({ position: i + 2, subdomain: r!.subdomain, email: r!.email, version: '3.4.2.6', etaMin: 8 + i * 20 })),
+    stats: { queued: 2, today: 7, avgMin: 19, errorsToday: 1, lastError: 'brak pamięci' },
+    recent,
+  };
+}
+
+export function settingsOf(capacity: { total: number; taken: number; waitlist: number }): AdminSettingsDto {
+  return {
+    seats: capacity,
+    prices: [{ plan: 'hosting', amountMinor: PRICE_MINOR.hosting, currency: 'PLN' }, { plan: 'plus', amountMinor: PRICE_MINOR.plus, currency: 'PLN' }],
+    trialDays: 14,
+    limits: { buildsPerDay: 3, apkFiles: 5, apkStorageMb: 500, fileDays: 30, dataAfterSuspendDays: 30 },
+    admins: [{ email: 'admin@glucohost.example', name: 'Krzysztof M.', role: 'owner' }],
+  };
+}
+
+export function clientOf(c: AdminCustomerDto, all: AdminInstanceDto[], payments: AdminPaymentDto[], note: string, now: number): AdminClientDto {
+  return {
+    subscriptionId: c.id,
+    createdAt: iso(now - (20 + rnd(c.subdomain, 30) * 200) * DAY),
+    people: peopleOf(c).map((p) => {
+      const ins = all.find((i) => i.id === p.instanceId);
+      return { instanceId: p.instanceId, name: p.name, subdomain: p.subdomain, node: p.node, state: ins?.status ?? 'running', metrics: ins?.metrics ?? null };
+    }),
+    payments: payments.filter((p) => p.subscriptionId === c.id).map((p) => ({ at: p.at, amountMinor: p.amountMinor, currency: p.currency, status: p.status })),
+    note,
+  };
+}

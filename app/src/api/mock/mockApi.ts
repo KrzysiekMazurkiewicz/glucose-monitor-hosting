@@ -4,7 +4,20 @@ import { sleep } from '@/lib/async';
 import { ApiError, makeProblem, networkProblem } from '../problem';
 import type { AapsDemoStage, CallOptions, GlucoApi } from '../ports';
 import type {
+  AdminActivityDto,
+  AdminBuildsDto,
+  AdminClientDto,
   AdminCustomerDto,
+  AdminGrantDto,
+  AdminGrantRequest,
+  AdminInstancesDto,
+  AdminLogDto,
+  AdminLogWho,
+  AdminPaymentDto,
+  AdminRevenueDto,
+  AdminServersDto,
+  AdminSettingsDto,
+  AdminWebhookDto,
   InstanceDto,
   AdminCustomersQuery,
   AdminLoginRequest,
@@ -70,6 +83,7 @@ import type {
   VisitQuestionDto,
 } from '../types';
 import { mockGlucose } from './glucose';
+import { activityOf, buildsOf, clientOf, grantFrom, instancesOf, paymentsOf, revenueOf, seedConsole, serversOf, settingsOf, webhooksOf, type MockConsole } from './adminConsole';
 import { AAPS_KEYS_MAX, AAPS_REFRESH_MIN_MS, adminWindowDto, mockNextWindowStart, mockWindowOpen, AAPS_CONSENT_VERSION, AAPS_VERSIONS, demoAaps, downloadDto, listBuilds, liveBuild, newBuild, newKey, seedAaps, stateOf, versionsDto, type MockAaps } from './aaps';
 import { buildCsv, buildJournal, buildReport, buildTherapy, checkEntry, loopMealAt, normalizeTags, tzOf, unitsOf } from './journal';
 import { PAYMENT_METHOD_TYPES, canTransition } from '../types';
@@ -1610,6 +1624,169 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     this.setCustomer(subscriptionId, 'active', byAdmin);
+  }
+
+  /* ---------------------------------------------------- admin console */
+
+  private console(): MockConsole {
+    return (this.db.adminConsole ??= seedConsole(this.db.adminCustomers, Date.now()));
+  }
+
+  private adminRow(subscriptionId: string): AdminCustomerDto {
+    const c = this.db.adminCustomers.find((r) => r.id === subscriptionId);
+    if (!c) fail('subscription_not_found', 404, 'No such subscription');
+    return c;
+  }
+
+  private adminCapacity() {
+    return { ...this.db.capacity, waitlist: this.db.capacity.waitlist + this.db.waitlist.length };
+  }
+
+  private adminLog(text: string, target: string): void {
+    this.console().logs.unshift({ id: `l_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, at: new Date().toISOString(), who: 'admin', text, target });
+  }
+
+  async listAdminInstances(o?: CallOptions): Promise<AdminInstancesDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    return structuredClone(instancesOf(this.db.adminCustomers, this.adminCapacity()));
+  }
+
+  async listAdminWebhooks(o?: CallOptions): Promise<AdminWebhookDto[]> {
+    await this.gate(o);
+    this.requireAdmin();
+    const resolved = this.console().logs.filter((l) => l.text.startsWith('webhook:')).map((l) => l.target);
+    return webhooksOf(this.db.adminCustomers, Date.now()).map((w) => (resolved.includes(String(w.id)) ? { ...w, status: 'processed', resolution: 'approve' } : w));
+  }
+
+  async resolveAdminWebhook(id: number, resolution: 'approve' | 'reject', reason: string): Promise<void> {
+    await this.gate();
+    this.requireAdmin();
+    this.csrfCheck();
+    void resolution;
+    void reason;
+    this.console().logs.unshift({ id: `l_wh_${id}`, at: new Date().toISOString(), who: 'admin', text: `webhook:${resolution}`, target: String(id) });
+    this.persist(this.db);
+  }
+
+  async getAdminServers(o?: CallOptions): Promise<AdminServersDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    return structuredClone(serversOf(instancesOf(this.db.adminCustomers, this.adminCapacity()).items, false));
+  }
+
+  async getAdminActivity(o?: CallOptions): Promise<AdminActivityDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    return structuredClone(activityOf(this.db.adminCustomers, Date.now()));
+  }
+
+  async listAdminGrants(o?: CallOptions): Promise<AdminGrantDto[]> {
+    await this.gate(o);
+    this.requireAdmin();
+    return structuredClone(this.console().grants);
+  }
+
+  async createAdminGrant(body: AdminGrantRequest): Promise<AdminGrantDto> {
+    await this.gate();
+    this.requireAdmin();
+    this.csrfCheck();
+    const c = this.adminRow(body.subscriptionId);
+    const errors: FieldProblem[] = [];
+    if (body.plan !== 'hosting' && body.plan !== 'plus') errors.push({ field: 'plan', code: 'invalid', message: 'hosting | plus' });
+    if (body.instanceIds !== null && !body.instanceIds.length) errors.push({ field: 'instanceIds', code: 'required', message: 'Pick at least one person' });
+    if (errors.length) invalid(errors);
+    const c2 = this.console();
+    c2.grants = c2.grants.filter((g) => g.subscriptionId !== c.id);
+    const g = grantFrom(body, c, Date.now(), 'Krzysztof M.');
+    c2.grants.unshift(g);
+    this.adminLog(`Przyznano dostęp ${body.plan === 'plus' ? 'Plus' : 'Hosting'}`, c.email);
+    this.persist(this.db);
+    return structuredClone(g);
+  }
+
+  async extendAdminGrant(id: string, months: number): Promise<AdminGrantDto> {
+    await this.gate();
+    this.requireAdmin();
+    this.csrfCheck();
+    const g = this.console().grants.find((x) => x.id === id);
+    if (!g) fail('grant_not_found', 404, 'No such grant');
+    if (g.until) g.until = new Date(Date.parse(g.until) + months * 30 * 86_400_000).toISOString();
+    this.adminLog(`Przedłużono dostęp o ${months} mies.`, g.email);
+    this.persist(this.db);
+    return structuredClone(g);
+  }
+
+  async revokeAdminGrant(id: string): Promise<void> {
+    await this.gate();
+    this.requireAdmin();
+    this.csrfCheck();
+    const c2 = this.console();
+    const g = c2.grants.find((x) => x.id === id);
+    if (!g) fail('grant_not_found', 404, 'No such grant');
+    c2.grants = c2.grants.filter((x) => x.id !== id);
+    this.adminLog('Odebrano dostęp specjalny', g.email);
+    this.persist(this.db);
+  }
+
+  async getAdminRevenue(o?: CallOptions): Promise<AdminRevenueDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    const now = Date.now();
+    return structuredClone(revenueOf(this.db.adminCustomers, paymentsOf(this.db.adminCustomers, now), now));
+  }
+
+  async listAdminPayments(o?: CallOptions): Promise<AdminPaymentDto[]> {
+    await this.gate(o);
+    this.requireAdmin();
+    return structuredClone(paymentsOf(this.db.adminCustomers, Date.now()).slice(0, 12));
+  }
+
+  async getAdminBuilds(o?: CallOptions): Promise<AdminBuildsDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    return structuredClone(buildsOf(this.db.adminCustomers, Date.now()));
+  }
+
+  async listAdminLogs(who: AdminLogWho | 'all', o?: CallOptions): Promise<AdminLogDto[]> {
+    await this.gate(o);
+    this.requireAdmin();
+    const all = this.console().logs.filter((l) => !l.text.startsWith('webhook:'));
+    return structuredClone(who === 'all' ? all : all.filter((l) => l.who === who));
+  }
+
+  async getAdminSettings(o?: CallOptions): Promise<AdminSettingsDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    return structuredClone(settingsOf(this.adminCapacity()));
+  }
+
+  async updateAdminSeats(total: number): Promise<AdminSettingsDto> {
+    await this.gate();
+    this.requireAdmin();
+    this.csrfCheck();
+    if (!Number.isInteger(total) || total < this.db.capacity.taken || total > 1000) invalid([{ field: 'total', code: 'out_of_range', message: `${this.db.capacity.taken}–1000` }]);
+    this.db.capacity.total = total;
+    this.adminLog(`Limit miejsc w becie: ${total}`, '');
+    this.persist(this.db);
+    return structuredClone(settingsOf(this.adminCapacity()));
+  }
+
+  async getAdminClient(subscriptionId: string, o?: CallOptions): Promise<AdminClientDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    const c = this.adminRow(subscriptionId);
+    const now = Date.now();
+    return structuredClone(clientOf(c, instancesOf(this.db.adminCustomers, this.adminCapacity()).items, paymentsOf(this.db.adminCustomers, now), this.console().notes[c.id] ?? '', now));
+  }
+
+  async setAdminNote(subscriptionId: string, note: string): Promise<void> {
+    await this.gate();
+    this.requireAdmin();
+    this.csrfCheck();
+    const c = this.adminRow(subscriptionId);
+    this.console().notes[c.id] = note.slice(0, 2000);
+    this.persist(this.db);
   }
 
   async listAdminEvents(o?: CallOptions): Promise<AdminEventDto[]> {

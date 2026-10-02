@@ -69,7 +69,7 @@ describe('administrator sign-in (/admin/login): e-mail + password + TOTP in one 
     await waitFor(() => expect(router.state.location.pathname).toBe('/admin'));
     expect(router.state.historyAction).toBe('REPLACE');
     expect(await api.getSession()).toMatchObject({ authenticated: true, role: 'admin' });
-    expect(await screen.findByTestId('customers')).toBeInTheDocument();
+    expect(await screen.findByTestId('admin-console')).toBeInTheDocument();
   });
 
   it('401 invalid_credentials → one generic alert (no hint which part was wrong), the password is cleared and focused', async () => {
@@ -162,7 +162,7 @@ describe('roles', () => {
     api.getSubscription = (o) => (subCalls++, orig(o));
     const { router } = renderApp('/dashboard', api);
     await waitFor(() => expect(router.state.location.pathname).toBe('/admin'));
-    expect(await screen.findByTestId('customers')).toBeInTheDocument();
+    expect(await screen.findByTestId('admin-console')).toBeInTheDocument();
     expect(subCalls).toBe(0);
   });
 
@@ -197,13 +197,14 @@ describe('roles', () => {
 
 describe('admin panel – payments to refund', () => {
   it('lists unrefunded payments with amount, currency and date, and a "To refund" badge on the customer row', async () => {
-    renderApp('/admin', adminApi());
+    const { router } = renderApp('/admin/payments', adminApi());
     const box = await screen.findByTestId('refunds');
     await waitFor(() => expect(within(box).getAllByTestId('refund-amount')).toHaveLength(3));
     expect(within(box).getAllByTestId('refund-amount').map((n) => n.textContent)).toEqual(expect.arrayContaining(['€3.49', expect.stringMatching(/PLN|zł/)]));
     expect(box).toHaveTextContent(/EUR/);
     expect(box).toHaveTextContent(/received /i);
     expect(box).toHaveTextContent(/3 to refund/);
+    await act(() => router.navigate('/admin/clients'));
     const rows = await screen.findAllByTestId('refund-badge');
     expect(rows.length).toBe(2); // lena-s and marek-w
     expect(within(screen.getByTestId('customers')).getAllByText('To refund').length).toBe(2);
@@ -211,7 +212,7 @@ describe('admin panel – payments to refund', () => {
 
   it('filter "To refund" keeps only the customers with open payments', async () => {
     const user = userEvent.setup();
-    renderApp('/admin', adminApi());
+    renderApp('/admin/clients', adminApi());
     const table = await screen.findByTestId('customers');
     await waitFor(() => expect(within(table).getAllByRole('row').length).toBeGreaterThan(4));
     await user.click(screen.getByRole('button', { name: 'To refund', pressed: false }));
@@ -226,7 +227,7 @@ describe('admin panel – payments to refund', () => {
     let calls = 0;
     const orig = api.markPaymentRefunded.bind(api);
     api.markPaymentRefunded = (id) => (calls++, orig(id));
-    renderApp('/admin', api);
+    renderApp('/admin/payments', api);
     const box = await screen.findByTestId('refunds');
     await waitFor(() => expect(within(box).getAllByRole('button', { name: /mark as refunded/i })).toHaveLength(3));
     const opener = within(box).getAllByRole('button', { name: /mark as refunded/i })[0]!;
@@ -252,7 +253,7 @@ describe('admin panel – payments to refund', () => {
   it('a marked payment disappears at once, even while the list refresh is still in flight (no second click on a stale row)', async () => {
     const user = userEvent.setup();
     const api = adminApi();
-    renderApp('/admin', api);
+    renderApp('/admin/payments', api);
     const box = await screen.findByTestId('refunds');
     await waitFor(() => expect(within(box).getAllByRole('button', { name: /mark as refunded/i })).toHaveLength(3));
     // from now on the list refresh never answers
@@ -266,7 +267,7 @@ describe('admin panel – payments to refund', () => {
   it('an already-marked payment (idempotent repeat) says so; 404 / 409 from the server are shown inside the dialog, translated', async () => {
     const user = userEvent.setup();
     const api = adminApi();
-    renderApp('/admin', api);
+    renderApp('/admin/payments', api);
     const box = await screen.findByTestId('refunds');
     await waitFor(() => expect(within(box).getAllByRole('button', { name: /mark as refunded/i })).toHaveLength(3));
     // the same payment was marked in another tab meanwhile → alreadyMarked=true
@@ -299,8 +300,10 @@ describe('admin panel – payments to refund', () => {
       c.unrefundedPayments = [];
       c.paidWhileAdminSuspended = false;
     }
-    renderApp('/admin', api);
+    const { router } = renderApp('/admin/payments', api);
     expect(await screen.findByTestId('refunds-none')).toHaveTextContent(/No payments waiting/);
+    await act(() => router.navigate('/admin/clients'));
+    await waitFor(() => expect(within(screen.getByTestId('customers')).getAllByRole('row').length).toBeGreaterThan(4));
     expect(screen.queryByTestId('refund-badge')).not.toBeInTheDocument();
   });
 
@@ -311,11 +314,12 @@ describe('admin panel – payments to refund', () => {
       ['de', 'Zu erstatten', /als erstattet markieren/i, /diese zahlung als erstattet markieren/i],
     ] as const) {
       await act(() => i18n.changeLanguage(lang));
-      const { unmount } = renderApp('/admin', adminApi());
+      const { unmount, router } = renderApp('/admin/clients', adminApi());
+      await waitFor(() => expect(within(screen.getByTestId('customers')).getAllByText(badge).length).toBe(2));
+      expect(screen.getByRole('button', { name: badge, pressed: false })).toBeInTheDocument();
+      await act(() => router.navigate('/admin/payments'));
       const box = await screen.findByTestId('refunds');
       await waitFor(() => expect(within(box).getAllByRole('button', { name: btn }).length).toBe(3));
-      expect(within(screen.getByTestId('customers')).getAllByText(badge).length).toBe(2);
-      expect(screen.getByRole('button', { name: badge, pressed: false })).toBeInTheDocument();
       await user.click(within(box).getAllByRole('button', { name: btn })[0]!);
       expect(await screen.findByRole('dialog')).toHaveAccessibleName(title);
       await user.keyboard('{Escape}');
@@ -357,13 +361,15 @@ describe('administrator sign-out (POST /v1/auth/logout)', () => {
     expect(await screen.findByTestId('admin-forbidden')).toBeInTheDocument();
   });
 
-  it('the header "Sign out" of an admin session uses the same POST /auth/logout', async () => {
+  it('the console replaces the site header and footer: its sidebar holds the only "Sign out" (same POST /auth/logout)', async () => {
     const user = userEvent.setup();
     const api = adminApi();
     renderApp('/admin', api);
-    await screen.findByTestId('customers');
-    const header = screen.getByRole('banner');
-    await user.click(within(header).getAllByRole('button', { name: 'Sign out' })[0]!);
+    const side = await screen.findByTestId('admin-sidebar');
+    expect(screen.queryByTestId('site-header')).not.toBeInTheDocument();
+    expect(document.querySelector('footer')).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Sign out' })).toHaveLength(1);
+    await user.click(within(side).getByRole('button', { name: 'Sign out' }));
     await waitFor(() => expect(api.getDb().counters.logouts).toBe(1));
     expect(await screen.findByTestId('toast')).toHaveTextContent('Signed out on all devices.');
   });

@@ -1,0 +1,155 @@
+import { act, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { notInBackend } from '@/api/problem';
+import { seedAdmin } from '@/api/mock/seed';
+import i18n from '@/i18n';
+import { makeApi, renderApp, setupI18n } from '@/test/render';
+
+/* the admin console (Panel admina): sidebar navigation, screens, client drawer, grant dialog, "not in the backend" notices */
+
+const adminApi = () => makeApi((db) => seedAdmin(db));
+
+beforeEach(async () => {
+  await setupI18n('en');
+});
+
+describe('admin console – shell', () => {
+  it('the sidebar lists the 8 screens in 3 groups, marks the current one and every screen renders', async () => {
+    const user = userEvent.setup();
+    const { router } = renderApp('/admin', adminApi());
+    const side = await screen.findByTestId('admin-sidebar');
+    expect(within(side).getAllByRole('link').filter((l) => l.dataset.testid?.startsWith('admin-nav-'))).toHaveLength(8);
+    expect(within(side).getByText('Business')).toBeInTheDocument();
+    expect(within(side).getByText('System')).toBeInTheDocument();
+    expect(within(side).getByTestId('admin-nav-overview')).toHaveAttribute('aria-current', 'page');
+    expect(await screen.findByTestId('admin-kpis')).toBeInTheDocument();
+    for (const [s, path] of [['clients', '/admin/clients'], ['resources', '/admin/resources'], ['grants', '/admin/grants'], ['payments', '/admin/payments'], ['builds', '/admin/builds'], ['logs', '/admin/logs'], ['settings', '/admin/settings']] as const) {
+      await user.click(within(side).getByTestId(`admin-nav-${s}`));
+      await waitFor(() => expect(router.state.location.pathname).toBe(path));
+      expect(await screen.findByTestId(`admin-screen-${s}`)).toBeInTheDocument();
+      expect(within(side).getByTestId(`admin-nav-${s}`)).toHaveAttribute('aria-current', 'page');
+    }
+  });
+
+  it('an unknown screen goes back to the overview', async () => {
+    const { router } = renderApp('/admin/nope', adminApi());
+    await waitFor(() => expect(router.state.location.pathname).toBe('/admin'));
+  });
+
+  it('a screen whose endpoint is missing in the backend says so (not_in_backend), the rest of the console works', async () => {
+    const api = adminApi();
+    vi.spyOn(api, 'getAdminServers').mockRejectedValue(notInBackend('GET /v1/admin/servers'));
+    renderApp('/admin/resources', api);
+    const note = await screen.findByTestId('admin-missing');
+    expect(note).toHaveTextContent(/Not in the backend yet/);
+    expect(note).toHaveTextContent('GET /v1/admin/servers');
+    expect(await screen.findByTestId('admin-instances')).toBeInTheDocument();
+  });
+
+  it('the top search narrows the client list', async () => {
+    const user = userEvent.setup();
+    renderApp('/admin/clients', adminApi());
+    const table = await screen.findByTestId('customers');
+    await waitFor(() => expect(within(table).getAllByRole('row').length).toBeGreaterThan(4));
+    await user.type(screen.getByRole('searchbox', { name: /search a client/i }), 'lena');
+    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(2));
+    expect(within(table).getByText('lena.s@example.de')).toBeInTheDocument();
+  });
+});
+
+describe('admin console – client drawer and grants', () => {
+  it('a client row opens the drawer (?client=), the admin note is saved', async () => {
+    const user = userEvent.setup();
+    const api = adminApi();
+    const { router } = renderApp('/admin/clients', api);
+    await user.click(await screen.findByTestId('client-anna'));
+    const drawer = await screen.findByTestId('admin-client');
+    expect(router.state.location.search).toMatch(/client=/);
+    expect(drawer).toHaveAccessibleName(/anna\.k@example\.de/);
+    expect(await within(drawer).findByText('People & instances')).toBeInTheDocument();
+    const note = within(drawer).getByLabelText('Admin note');
+    await user.type(note, 'VIP tester');
+    await user.click(within(drawer).getByRole('button', { name: 'Save the note' }));
+    await waitFor(() => expect(screen.getByTestId('live-region')).toHaveTextContent('Note saved'));
+    expect(Object.values(api.getDb().adminConsole?.notes ?? {})).toContain('VIP tester');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(router.state.location.search).not.toMatch(/client=/));
+  });
+
+  it('"Grant access" gives a client Plus without payment: summary, POST, the grant is listed', async () => {
+    const user = userEvent.setup();
+    const api = adminApi();
+    const create = vi.spyOn(api, 'createAdminGrant');
+    renderApp('/admin/grants', api);
+    await waitFor(() => expect(screen.getAllByTestId('admin-grant-row')).toHaveLength(2));
+    await user.click(screen.getByTestId('admin-grant-open'));
+    const dlg = await screen.findByTestId('admin-grant-dialog');
+    const anna = within(dlg).getAllByRole('option').find((o) => o.textContent?.startsWith('anna.k@'))! as HTMLOptionElement;
+    await user.selectOptions(within(dlg).getByTestId('admin-grant-client'), anna.value);
+    await user.click(within(dlg).getByRole('radio', { name: '12 months' }));
+    await user.click(within(dlg).getByRole('radio', { name: 'Foundation' }));
+    expect(within(dlg).getByTestId('admin-grant-summary')).toHaveTextContent(/anna\.k@example\.de .*Plus/);
+    await user.click(within(dlg).getByTestId('admin-grant-submit'));
+    await waitFor(() => expect(screen.queryByTestId('admin-grant-dialog')).not.toBeInTheDocument());
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ subscriptionId: anna.value, plan: 'plus', months: 12, reason: 'foundation', instanceIds: null, notify: true }));
+    await waitFor(() => expect(screen.getAllByTestId('admin-grant-row')).toHaveLength(3));
+    expect(screen.getByTestId('live-region')).toHaveTextContent('Access granted: anna.k@example.de');
+  });
+
+  it('"Selected people" with nobody picked cannot be submitted', async () => {
+    const user = userEvent.setup();
+    renderApp('/admin/grants', adminApi());
+    await user.click(await screen.findByTestId('admin-grant-open'));
+    const dlg = await screen.findByTestId('admin-grant-dialog');
+    await user.click(within(dlg).getByRole('radio', { name: 'Selected people' }));
+    expect(within(dlg).getByTestId('admin-grant-summary')).toHaveTextContent('Pick at least one person.');
+    expect(within(dlg).getByTestId('admin-grant-submit')).toBeDisabled();
+  });
+
+  it('revoking a grant asks first', async () => {
+    const user = userEvent.setup();
+    renderApp('/admin/grants', adminApi());
+    await waitFor(() => expect(screen.getAllByTestId('admin-grant-row')).toHaveLength(2));
+    await user.click(within(screen.getAllByTestId('admin-grant-row')[0]!).getByRole('button', { name: 'Revoke' }));
+    const dlg = await screen.findByRole('dialog');
+    await user.click(within(dlg).getByTestId('dlg-confirm'));
+    await waitFor(() => expect(screen.getAllByTestId('admin-grant-row')).toHaveLength(1));
+  });
+});
+
+describe('admin console – settings and webhooks', () => {
+  it('the beta seat limit is changed with − / + and saved (never below the taken seats)', async () => {
+    const user = userEvent.setup();
+    const api = adminApi();
+    renderApp('/admin/settings', api);
+    const total = await screen.findByTestId('admin-seats-total');
+    const start = Number(total.textContent);
+    await user.click(screen.getByRole('button', { name: 'Raise the limit' }));
+    await user.click(screen.getByRole('button', { name: 'Raise the limit' }));
+    expect(total).toHaveTextContent(String(start + 2));
+    await user.click(screen.getByRole('button', { name: 'Save the limit' }));
+    await waitFor(() => expect(api.getDb().capacity.total).toBe(start + 2));
+  });
+
+  it('a webhook in manual review is approved from the payments screen', async () => {
+    const user = userEvent.setup();
+    const api = adminApi();
+    const resolve = vi.spyOn(api, 'resolveAdminWebhook');
+    renderApp('/admin/payments', api);
+    const box = await screen.findByTestId('admin-webhooks');
+    await user.click(await within(box).findByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(resolve).toHaveBeenCalledWith(expect.any(Number), 'approve', expect.any(String)));
+    await waitFor(() => expect(within(box).queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument());
+  });
+
+  it('is translated (pl)', async () => {
+    await act(() => i18n.changeLanguage('pl'));
+    const { unmount } = renderApp('/admin', adminApi());
+    const side = await screen.findByTestId('admin-sidebar');
+    expect(within(side).getByText('Dostępy specjalne')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Przegląd' })).toBeInTheDocument();
+    unmount();
+    await act(() => i18n.changeLanguage('en'));
+  });
+});
