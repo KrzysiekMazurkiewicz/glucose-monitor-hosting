@@ -15,6 +15,7 @@ import type {
   VisitQuestionDto,
 } from '../types';
 import type { MockAaps } from './aaps';
+import type { MockSupplies } from './gear';
 import type { MockConsole } from './adminConsole';
 
 export interface MockFlags {
@@ -121,6 +122,8 @@ export interface Db {
   /** person settings per subscription (GET/PUT /v1/me/instance/preferences) */
   /** Źródła danych per subscription (the password is only "set", never kept in the mock) */
   dataSources?: Record<string, { kind: 'uploader' | 'linkup' | 'dexcomshare'; region: string | null; username: string | null; hasPassword: boolean; status: 'pending' | 'ok' | 'error'; errorCode: string | null; errorRegion: string | null; checkedAt: string | null; changedAt: string | null; staleMin?: number }>;
+  /** Sprzęt i zapasy per subscription (stock at home, reminder, history) */
+  supplies?: Record<string, MockSupplies>;
   prefs?: Record<string, { journalToNs: boolean; nsValues: boolean; nsValuesConfirmedAt: string | null; readTherapy: boolean }>;
   backups: BackupsDto['items'];
   exports: Record<string, ExportDto & { readyAt: number }>;

@@ -15,6 +15,7 @@ export const SCENARIOS = [
   'granted',
   'source-error',
   'meals',
+  'gear',
   'granted-until',
   'canceled',
   'pastdue',
@@ -145,6 +146,26 @@ export function applyScenario(db: Db, names: string[]): Db {
           }
         }
         db.journal = { [sub]: list };
+        break;
+      }
+      case 'gear': {
+        // Sprzęt i zapasy: Dexcom G7 + infusion sets + reservoirs counted, two deliveries and the changes Nightscout recorded
+        seedCustomer(db);
+        const day = 86_400_000;
+        const ago = (d: number) => new Date(Date.now() - d * day).toISOString();
+        db.supplies = {
+          [db.subscription!.id]: {
+            items: { sensor: { count: 2, lifeDays: 10, model: 'Dexcom G7' }, site: { count: 6, lifeDays: 3, model: null }, reservoir: { count: 10, lifeDays: 3, model: null } },
+            reminder: { enabled: true, daysBefore: 10 },
+            log: [
+              { at: ago(1.5), item: 'site', delta: -1, countAfter: 6, reason: 'used' },
+              { at: ago(2), item: 'reservoir', delta: -1, countAfter: 10, reason: 'used' },
+              { at: ago(9), item: 'sensor', delta: -1, countAfter: 2, reason: 'used' },
+              { at: ago(12), item: 'sensor', delta: 3, countAfter: 3, reason: 'delivery' },
+              { at: ago(12), item: 'site', delta: 10, countAfter: 10, reason: 'delivery' },
+            ],
+          },
+        };
         break;
       }
       case 'source-error':

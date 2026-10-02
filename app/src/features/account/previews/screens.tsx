@@ -274,18 +274,6 @@ function Modes({ t }: { t: PreviewText }) {
   );
 }
 
-function Gear({ t }: { t: PreviewText }) {
-  const s = t.gear;
-  return (
-    <div className="grid gap-5">
-      <Chips items={t.people} />
-      <Box title={t.today.gearH}><Kv rows={s.rows} /></Box>
-      <Box title={s.suppliesH} action={<Off>{s.addDelivery}</Off>}><Kv rows={s.supplies} /></Box>
-      <p className="m-0 rounded-xl bg-surface2 p-4 text-[0.95rem]">{s.rx} <b>{s.rxNext}</b></p>
-    </div>
-  );
-}
-
 function Integrations({ t }: { t: PreviewText }) {
   return (
     <ul className="m-0 grid list-none gap-4 p-0 sm:grid-cols-2">
@@ -306,7 +294,6 @@ export const PREVIEW_SCREENS = {
   ice: Ice,
   meds: Meds,
   modes: Modes,
-  gear: Gear,
   integrations: Integrations,
 } as const;
 

@@ -18,7 +18,7 @@ export const NAV_GROUPS: { g: string; items: Item[] }[] = [
   { g: 'monitoring', items: [{ k: 'start', to: '/dashboard' }, { k: 'today', to: '/dashboard/today' }, { k: 'journal', to: '/dashboard/journal' }, { k: 'reports', to: '/dashboard/reports', plus: true }, { k: 'meals', to: '/dashboard/meals', plus: true }] },
   { g: 'care', items: [{ k: 'alerts', to: '/dashboard/alerts', soon: true }, { k: 'shifts', to: '/dashboard/shifts', soon: true, plus: true }, { k: 'share', to: '/dashboard/share', soon: true }, { k: 'school', to: '/dashboard/school', soon: true }, { k: 'ice', to: '/dashboard/ice', soon: true }] },
   { g: 'health', items: [{ k: 'therapy', to: '/dashboard/therapy' }, { k: 'meds', to: '/dashboard/meds', soon: true }, { k: 'modes', to: '/dashboard/modes', soon: true }] },
-  { g: 'config', items: [{ k: 'people', to: '/dashboard/people' }, { k: 'sources', to: '/dashboard/sources' }, { k: 'aaps', to: '/dashboard/aaps', beta: true }, { k: 'gear', to: '/dashboard/gear', soon: true }, { k: 'integrations', to: '/dashboard/integrations', soon: true }] },
+  { g: 'config', items: [{ k: 'people', to: '/dashboard/people' }, { k: 'sources', to: '/dashboard/sources' }, { k: 'aaps', to: '/dashboard/aaps', beta: true }, { k: 'gear', to: '/dashboard/gear' }, { k: 'integrations', to: '/dashboard/integrations', soon: true }] },
   { g: 'account', items: [{ k: 'billing', to: '/dashboard/billing' }] },
 ];
 

@@ -12,6 +12,7 @@ const ITEMS: { scenario: string; to: string; apply?: string }[] = [
   { scenario: 'granted', to: '/dashboard' },
   { scenario: 'source-error', to: '/dashboard/sources' },
   { scenario: 'meals', to: '/dashboard/meals' },
+  { scenario: 'gear', to: '/dashboard/gear' },
   { scenario: 'canceled', to: '/dashboard' },
   { scenario: 'pastdue', to: '/dashboard' },
   { scenario: 'suspended', to: '/dashboard' },
