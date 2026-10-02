@@ -100,6 +100,8 @@ export interface Db {
   journal?: Record<string, JournalEntryDto[]>;
   /** questions for the doctor per subscription */
   questions?: Record<string, VisitQuestionDto[]>;
+  /** person settings per subscription (GET/PUT /v1/me/instance/preferences) */
+  prefs?: Record<string, { journalToNs: boolean; nsValues: boolean; nsValuesConfirmedAt: string | null; readTherapy: boolean }>;
   backups: BackupsDto['items'];
   exports: Record<string, ExportDto & { readyAt: number }>;
   checkouts: Record<string, CheckoutRec>;

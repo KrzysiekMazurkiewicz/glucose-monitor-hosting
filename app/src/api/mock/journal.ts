@@ -1,7 +1,7 @@
 import type {
-  DayPart, FieldProblem, InstanceDto, JournalDto, JournalEntryDto, JournalEntryInput, JournalKind, ReportDto, SubscriptionDto, VisitQuestionDto,
+  DayPart, FieldProblem, InstanceDto, JournalDto, JournalEntryDto, JournalEntryInput, JournalKind, ReportDto, SubscriptionDto, TherapyDto, TherapyProfileDto, VisitQuestionDto,
 } from '../types';
-import { activityResponse, agp, dailyProfiles, dayPart, insights, localClock, mealResponse, periodStats, type Pt } from './analysis';
+import { activityResponse, agp, basalByDay, dailyProfiles, dayPart, insights, localClock, mealResponse, periodStats, type Pt } from './analysis';
 import { seedOf, sgvAt } from './glucose';
 
 /*
@@ -56,7 +56,8 @@ export function checkEntry(e: JournalEntryInput, now: number): FieldProblem[] | 
   const add = (field: string, message: string) => errors.push({ field, code: 'custom', message });
   if (!JOURNAL_KINDS.includes(e.kind)) add('kind', 'invalid kind');
   if (!e.at || Number.isNaN(Date.parse(e.at))) add('at', 'invalid date');
-  if (e.kind === 'meal' && !e.title && e.carbs == null) add('carbs', 'a meal needs a name or carbohydrates');
+  if (e.kind === 'meal' && !e.title && e.carbs == null && !e.attachTo) add('carbs', 'a meal needs a name or carbohydrates');
+  if (e.attachTo && e.kind !== 'meal') add('attachTo', 'only a meal can describe a meal from the loop');
   if (e.kind === 'insulin' && e.insulin == null) add('insulin', 'insulin needs a dose');
   if (e.kind === 'activity' && e.minutes == null && !e.title) add('minutes', 'activity needs a duration or a name');
   if (e.kind === 'note' && !e.note && !e.title) add('note', 'a note needs text');
@@ -132,7 +133,79 @@ function summarize(items: JournalEntryDto[], days: number, timeZone: string): Jo
 }
 
 function itemsFor(slot: Slot, own: JournalEntryDto[], from: number, to: number): JournalEntryDto[] {
-  return [...own.filter((e) => Date.parse(e.at) >= from && Date.parse(e.at) <= to), ...nsEntries(slot, from, to)].sort((a, b) => b.at.localeCompare(a.at));
+  const ns = nsEntries(slot, from, to);
+  const mine: JournalEntryDto[] = [];
+  // a description of a loop meal moves onto that meal (carbs count once – from the loop)
+  for (const o of own.filter((e) => Date.parse(e.at) >= from && Date.parse(e.at) <= to)) {
+    const target = o.attachedTo ? ns.find((x) => x.kind === 'meal' && Math.abs(Date.parse(x.at) - Date.parse(o.attachedTo!)) < 1000) : undefined;
+    if (target) Object.assign(target, { title: o.title, tags: o.tags, note: o.note ?? target.note, annotationId: o.id, nightscout: o.nightscout });
+    else mine.push(o);
+  }
+  return [...mine, ...ns].sort((a, b) => b.at.localeCompare(a.at));
+}
+
+/** a loop meal at exactly this time (±1 s), for `attachTo` */
+export function loopMealAt(slot: Slot, at: string): boolean {
+  const t = Date.parse(at);
+  return nsEntries(slot, t - 2000, t + 2000).some((x) => x.kind === 'meal' && Math.abs(Date.parse(x.at) - t) < 1000);
+}
+
+/** the Nightscout profile of the backend's fake Nightscout (blocks from the minute of the day; mg/dL) */
+export const MOCK_PROFILE: TherapyProfileDto = {
+  name: 'Dzień', units: 'mg/dl', timezone: 'Europe/Warsaw', dia: 5, startDate: null,
+  basal: [{ min: 0, value: 0.6 }, { min: 360, value: 0.85 }, { min: 720, value: 0.7 }, { min: 1320, value: 0.55 }],
+  carbRatio: [{ min: 0, value: 10 }, { min: 360, value: 8 }, { min: 660, value: 11 }],
+  sens: [{ min: 0, value: 45 }, { min: 420, value: 40 }],
+  targetLow: [{ min: 0, value: 100 }],
+  targetHigh: [{ min: 0, value: 120 }],
+};
+
+/** temp basals of the loop: 0.3 U/h at 2:00, 1.1 U/h at 9:00, 0 U/h at 21:00 UTC, 2 h each */
+function tempBasals(from: number, to: number) {
+  const out: { at: number; rate: number; minutes: number }[] = [];
+  for (let d = Math.floor(from / DAY) * DAY; d <= to; d += DAY) {
+    for (const [h, rate] of [[2, 0.3], [9, 1.1], [21, 0]] as const) {
+      const at = d + h * 3_600_000;
+      if (at >= from - DAY && at <= to) out.push({ at, rate, minutes: 120 });
+    }
+  }
+  return out;
+}
+
+export function buildTherapy(slot: Slot, own: JournalEntryDto[], o: { loop: boolean; readTherapy: boolean; days: number; loopState: TherapyDto['loop'] }, now: number): TherapyDto {
+  const tz = tzOf(slot);
+  const base = { subscriptionId: slot.subscription.id, units: unitsOf(slot), timeZone: tz, readTherapy: o.readTherapy, loopSeenAt: o.loop ? new Date(now - 180_000).toISOString() : null };
+  if (!o.readTherapy || !slot.instance || slot.instance.state !== 'online') {
+    return { ...base, profile: null, profileAt: null, loop: o.readTherapy ? o.loopState : null, days: [], avg: null, basalSource: null };
+  }
+  const from = now - o.days * DAY;
+  const clock = localClock(tz);
+  const items = itemsFor(slot, own, from, now);
+  const days = new Map<string, { bolus: number; carbs: number }>();
+  for (let t = from; t < now; t += DAY / 4) days.set(clock(t).day, days.get(clock(t).day) ?? { bolus: 0, carbs: 0 });
+  for (const i of items) {
+    const d = days.get(clock(Date.parse(i.at)).day);
+    if (!d) continue;
+    if (i.kind === 'insulin') d.bolus += i.insulin ?? 0;
+    if (i.kind === 'meal') d.carbs += i.carbs ?? 0;
+  }
+  const basal = o.loop ? new Map(basalByDay(MOCK_PROFILE.basal, tempBasals(from, now), from, now, tz).map((b) => [b.date, b.units])) : null;
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const list = [...days].map(([date, v]) => {
+    const b = basal ? basal.get(date) ?? 0 : null;
+    return { date, bolus: r2(v.bolus), carbs: Math.round(v.carbs), basal: b !== null ? r2(b) : null, tdd: b !== null ? r2(v.bolus + b) : null };
+  });
+  const n = Math.max(1, o.days);
+  const s = (k: 'bolus' | 'carbs' | 'basal' | 'tdd') => list.reduce((a, x) => a + (x[k] ?? 0), 0);
+  return {
+    ...base,
+    profile: MOCK_PROFILE,
+    profileAt: new Date(now - 10 * 60_000).toISOString(),
+    loop: o.loopState,
+    days: list,
+    avg: { bolus: r2(s('bolus') / n), carbs: Math.round(s('carbs') / n), basal: basal ? r2(s('basal') / n) : null, tdd: basal ? r2(s('tdd') / n) : null },
+    basalSource: basal ? 'loop' : null,
+  };
 }
 
 export function buildJournal(slot: Slot, own: JournalEntryDto[], q: { days?: number; kind?: JournalKind }, now: number): JournalDto {
@@ -151,7 +224,7 @@ export function buildJournal(slot: Slot, own: JournalEntryDto[], q: { days?: num
   };
 }
 
-export function buildReport(slot: Slot, own: JournalEntryDto[], questions: VisitQuestionDto[], days: 14 | 30 | 90, now: number): ReportDto {
+export function buildReport(slot: Slot, own: JournalEntryDto[], questions: VisitQuestionDto[], days: 14 | 30 | 90, now: number, therapy?: TherapyDto['avg']): ReportDto {
   const tz = tzOf(slot);
   const from = now - days * DAY;
   const prevFrom = days * 2 <= 90 ? from - days * DAY : null;
@@ -177,6 +250,8 @@ export function buildReport(slot: Slot, own: JournalEntryDto[], questions: Visit
       carbsPerDay: round1(sum(items.filter((i) => i.kind === 'meal').map((i) => i.carbs)) / days),
       insulinPerDay: round1(sum(items.filter((i) => i.kind === 'insulin').map((i) => i.insulin)) / days),
       activityMinutesPerDay: Math.round(sum(items.filter((i) => i.kind === 'activity').map((i) => i.minutes)) / days),
+      basalPerDay: therapy?.basal ?? null,
+      tddPerDay: therapy?.tdd ?? null,
       mealsAnalysed: meals.length,
       avgMealRise: avg(meals.map((m) => m.rise)),
     },

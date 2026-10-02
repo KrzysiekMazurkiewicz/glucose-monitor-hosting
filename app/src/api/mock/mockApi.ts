@@ -45,6 +45,9 @@ import type {
   SubscriptionDto,
   WaitlistResultDto,
   GlucoseItemDto,
+  InstancePrefsDto,
+  InstancePrefsUpdate,
+  TherapyDto,
   JournalDto,
   JournalEntryDto,
   JournalEntryInput,
@@ -57,7 +60,7 @@ import type {
   VisitQuestionDto,
 } from '../types';
 import { mockGlucose } from './glucose';
-import { buildCsv, buildJournal, buildReport, checkEntry, normalizeTags } from './journal';
+import { buildCsv, buildJournal, buildReport, buildTherapy, checkEntry, loopMealAt, normalizeTags } from './journal';
 import { PAYMENT_METHOD_TYPES, canTransition } from '../types';
 import { emitSessionExpired } from '@/lib/sessionEvents';
 import { BACKEND_PLANS, INCIDENTS, METHOD_CURRENCY_RESTRICTIONS, RESERVED_SUBDOMAINS, capabilities, enabledMethods, methodMode, paymentMethods, planById } from './catalog';
@@ -921,11 +924,18 @@ export class MockApi implements GlucoApi {
       const slot = this.slotOf(subscriptionId);
       const e = { ...input, tags: normalizeTags(input.tags) };
       this.assertEntry(e);
+      const own = this.ownEntries(slot.subscription.id);
+      if (e.attachTo) {
+        if (!loopMealAt(slot, e.attachTo)) fail('attach_target_not_found', 422, 'There is no meal from the loop at this time');
+        if (own.some((x) => x.attachedTo && Math.abs(Date.parse(x.attachedTo) - Date.parse(e.attachTo!)) < 1000)) fail('meal_already_described', 409, 'This meal from the loop already has a description');
+      }
+      const attached = e.attachTo ? new Date(e.attachTo).toISOString() : null;
       const entry: JournalEntryDto = {
-        id: crypto.randomUUID(), source: 'own', editable: true, at: new Date(e.at).toISOString(), kind: e.kind, title: e.title || null, carbs: e.carbs ?? null,
+        id: crypto.randomUUID(), source: 'own', editable: true, at: attached ?? new Date(e.at).toISOString(), kind: e.kind, title: e.title || null, carbs: attached ? null : e.carbs ?? null,
         insulin: e.insulin ?? null, minutes: e.minutes ?? null, intensity: e.intensity ?? null, value: e.value ?? null, tags: e.tags, note: e.note || null,
+        attachedTo: attached, nightscout: this.nsState(slot.subscription.id),
       };
-      this.ownEntries(slot.subscription.id).push(entry);
+      own.push(entry);
       this.persist(this.db);
       return structuredClone(entry);
     }, false);
@@ -939,7 +949,7 @@ export class MockApi implements GlucoApi {
     const cur = list[index]!;
     const next: JournalEntryDto = { ...cur, ...patch, tags: patch.tags ? normalizeTags(patch.tags) : cur.tags } as JournalEntryDto;
     this.assertEntry({ ...next, kind: cur.kind });
-    list[index] = { ...next, at: new Date(next.at).toISOString(), kind: cur.kind };
+    list[index] = { ...next, at: new Date(next.at).toISOString(), kind: cur.kind, nightscout: cur.nightscout?.state === 'synced' || this.nsState(this.subOfEntry(id)).state === 'synced' ? { state: 'synced', syncedAt: new Date().toISOString(), error: null } : cur.nightscout };
     this.persist(this.db);
     return structuredClone(list[index]!);
   }
@@ -959,7 +969,92 @@ export class MockApi implements GlucoApi {
     if (![14, 30, 90].includes(days)) invalid([{ field: 'days', code: 'custom', message: 'days: 14, 30 or 90' }]);
     const slot = this.slotOf(q.subscriptionId);
     const id = slot.subscription.id;
-    return structuredClone(buildReport(slot, this.ownEntries(id), this.db.questions?.[id] ?? [], days, Date.now()));
+    const p = this.prefsOf(id);
+    const therapy = p.readTherapy ? buildTherapy(slot, this.ownEntries(id), { loop: this.hasLoop(id), readTherapy: true, days, loopState: null }, Date.now()).avg : null;
+    return structuredClone(buildReport(slot, this.ownEntries(id), this.db.questions?.[id] ?? [], days, Date.now(), therapy));
+  }
+
+  /* --------------------------------------------- person settings, therapy */
+
+  private prefsOf(subId: string) {
+    this.db.prefs ??= {};
+    return (this.db.prefs[subId] ??= { journalToNs: true, nsValues: false, nsValuesConfirmedAt: null, readTherapy: true });
+  }
+
+  /** the first instance of the account runs a loop (AAPS) – the same one the synthetic glucose gives a loop */
+  private hasLoop(subId: string): boolean {
+    const first = this.slots().find((x) => x.instance && x.subscription.status !== 'deleted');
+    return !!first && first.subscription.id === subId && first.instance!.state === 'online';
+  }
+
+  /** the mock "orchestrator" writes to Nightscout at once */
+  private nsState(subId: string): NonNullable<JournalEntryDto['nightscout']> {
+    return this.prefsOf(subId).journalToNs ? { state: 'synced', syncedAt: new Date().toISOString(), error: null } : { state: 'none', syncedAt: null, error: null };
+  }
+
+  private subOfEntry(id: string): string {
+    for (const [sub, list] of Object.entries(this.db.journal ?? {})) if (list.some((e) => e.id === id)) return sub;
+    return '';
+  }
+
+  private prefsView(subId: string): InstancePrefsDto {
+    const p = this.prefsOf(subId);
+    const loop = this.hasLoop(subId);
+    const own = this.db.journal?.[subId] ?? [];
+    const synced = own.map((e) => e.nightscout?.syncedAt).filter((x): x is string => !!x).sort();
+    return {
+      subscriptionId: subId,
+      journalToNightscout: p.journalToNs,
+      valuesToNightscout: p.nsValues,
+      valuesActive: p.nsValues && !!p.nsValuesConfirmedAt && !loop,
+      valuesConfirmedAt: p.nsValuesConfirmedAt,
+      readTherapy: p.readTherapy,
+      loop: { detected: loop, app: loop ? 'AAPS' : null, lastSeenAt: loop ? new Date(Date.now() - 180_000).toISOString() : null },
+      sync: { pending: 0, failing: 0, lastSyncedAt: synced.at(-1) ?? null },
+    };
+  }
+
+  async getInstancePrefs(subscriptionId?: string, o?: CallOptions): Promise<InstancePrefsDto> {
+    await this.gate(o);
+    const slot = this.slotOf(subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    return this.prefsView(slot.subscription.id);
+  }
+
+  async updateInstancePrefs(body: InstancePrefsUpdate, subscriptionId?: string): Promise<InstancePrefsDto> {
+    await this.gate();
+    this.csrfCheck();
+    const slot = this.slotOf(subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    const id = slot.subscription.id;
+    const p = this.prefsOf(id);
+    if (body.valuesToNightscout === true && !p.nsValues) {
+      if (body.confirmValues !== true) fail('confirmation_required', 422, 'Saving carbs and insulin as values needs an explicit confirmation');
+      if (this.hasLoop(id)) fail('loop_detected', 409, 'This person uses a closed loop – enter carbs and insulin in the loop app');
+    }
+    const wasOn = p.journalToNs;
+    if (body.journalToNightscout !== undefined) p.journalToNs = body.journalToNightscout;
+    if (body.valuesToNightscout !== undefined) {
+      p.nsValuesConfirmedAt = body.valuesToNightscout ? (p.nsValues ? p.nsValuesConfirmedAt : new Date().toISOString()) : null;
+      p.nsValues = body.valuesToNightscout;
+    }
+    if (body.readTherapy !== undefined) p.readTherapy = body.readTherapy;
+    if (p.journalToNs && !wasOn) {
+      const since = Date.now() - 30 * 86_400_000;
+      for (const e of this.ownEntries(id)) if (Date.parse(e.at) >= since) e.nightscout = { state: 'synced', syncedAt: new Date().toISOString(), error: null };
+    }
+    this.persist(this.db);
+    return this.prefsView(id);
+  }
+
+  async getTherapy(q: { subscriptionId?: string; days?: number }, o?: CallOptions): Promise<TherapyDto> {
+    await this.gate(o);
+    const slot = this.slotOf(q.subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    const id = slot.subscription.id;
+    const loop = this.hasLoop(id);
+    const loopState = loop ? mockGlucose(this.slots()).find((g) => g.subscriptionId === id)?.loop ?? null : null;
+    return structuredClone(buildTherapy(slot, this.ownEntries(id), { loop, readTherapy: this.prefsOf(id).readTherapy, days: q.days ?? 14, loopState }, Date.now()));
   }
 
   async exportReportCsv(q: { subscriptionId?: string; days?: 14 | 30 | 90 }): Promise<string> {

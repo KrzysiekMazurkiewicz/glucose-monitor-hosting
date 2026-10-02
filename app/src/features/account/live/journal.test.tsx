@@ -37,6 +37,8 @@ describe('Dziennik (/dashboard/journal)', () => {
     const dlg = await screen.findByTestId('entry-dialog');
     expect(within(dlg).getByTestId('entry-kind-meal')).toHaveAttribute('aria-pressed', 'true');
     await user.type(within(dlg).getByTestId('entry-title'), 'Porridge');
+    // near a loop meal the dialog offers to attach to it – this test adds a meal of its own
+    if (within(dlg).queryByTestId('entry-attach')) await user.click(within(dlg).getByTestId('entry-attach-check'));
     await user.type(within(dlg).getByTestId('entry-carbs'), '35,5');
     await user.type(within(dlg).getByTestId('entry-tag'), 'School{Enter}Breakfast ');
     expect(within(dlg).getByText('#school')).toBeInTheDocument();

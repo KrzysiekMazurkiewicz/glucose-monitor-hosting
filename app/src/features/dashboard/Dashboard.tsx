@@ -26,6 +26,7 @@ import { useIdempotencyKey } from '@/lib/idempotency';
 import { cn } from '@/lib/utils';
 import { ChangePlanDialog, ConfirmDialog, DeleteDialog, PayDialog, SecretDialog } from './dialogs';
 import { AccountShell } from './AccountNav';
+import { NightscoutPrefs } from '@/features/account/live/NightscoutPrefs';
 import { ExportStatus } from './ExportStatus';
 import { useExport } from './useExport';
 
@@ -435,6 +436,9 @@ export function Dashboard() {
             ) : null}
           </div>
         </Card>
+
+        {/* ---------------- journal in Nightscout, therapy reading ---------------- */}
+        {!deleted ? <div className="min-w-0 lg:col-span-2"><NightscoutPrefs subscriptionId={sub.id} /></div> : null}
 
         {/* ---------------- backups ---------------- */}
         <Card className={cn(card, 'lg:col-span-2')} aria-labelledby="bk-h" role="region">

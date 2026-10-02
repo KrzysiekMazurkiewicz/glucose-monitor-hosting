@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input';
 import { useIdempotencyKey } from '@/lib/idempotency';
 import { cn } from '@/lib/utils';
 import { journalText } from './journalText';
+import { nsText } from './nsText';
 import { fill } from './text';
 
 /*
@@ -48,6 +49,8 @@ export function EntryDialog({
   entry,
   initialKind = 'meal',
   suggestions = [],
+  loopMeals = [],
+  attachAt,
   onSaved,
 }: {
   open: boolean;
@@ -57,6 +60,10 @@ export function EntryDialog({
   entry?: JournalEntryDto | null;
   initialKind?: JournalKind;
   suggestions?: string[];
+  /** meals from the loop (Nightscout) without a description – a new meal near one of them can describe it instead */
+  loopMeals?: { at: string; carbs: number | null }[];
+  /** describe this loop meal ("Describe" on a Nightscout row) */
+  attachAt?: string;
   onSaved: (e: JournalEntryDto | null) => void;
 }) {
   const { i18n } = useTranslation();
@@ -67,7 +74,8 @@ export function EntryDialog({
   const key = useIdempotencyKey();
   const uid = useId();
   const [kind, setKind] = useState<JournalKind>(entry?.kind ?? initialKind);
-  const [when, setWhen] = useState(localInput(entry ? new Date(entry.at) : new Date()));
+  const [when, setWhen] = useState(localInput(entry ? new Date(entry.at) : attachAt ? new Date(attachAt) : new Date()));
+  const [attach, setAttach] = useState(true);
   const [title, setTitle] = useState(entry?.title ?? '');
   const [carbs, setCarbs] = useState(entry?.carbs != null ? String(entry.carbs) : '');
   const [insulin, setInsulin] = useState(entry?.insulin != null ? String(entry.insulin) : '');
@@ -81,6 +89,16 @@ export function EntryDialog({
   const [confirm, setConfirm] = useState(false);
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
   const editing = !!entry;
+  const NT = nsText(i18n.language).journal;
+  // the loop meal this entry describes: kept when editing a description; for a new meal the nearest one within ±30 min
+  const candidate = (() => {
+    if (entry) return entry.attachedTo ? { at: entry.attachedTo, carbs: null as number | null } : null;
+    if (kind !== 'meal') return null;
+    if (attachAt) return loopMeals.find((m) => m.at === attachAt) ?? { at: attachAt, carbs: null };
+    const t = new Date(when).getTime();
+    return loopMeals.filter((m) => Math.abs(Date.parse(m.at) - t) <= 30 * 60_000).sort((a, b) => Math.abs(Date.parse(a.at) - t) - Math.abs(Date.parse(b.at) - t))[0] ?? null;
+  })();
+  const attaching = !!candidate && (attach || !!entry?.attachedTo);
 
   function addTag(raw: string) {
     const t = raw.trim().replace(/^#/, '').toLowerCase();
@@ -96,15 +114,16 @@ export function EntryDialog({
     const allTags = draftTag && TAG_RE.test(draftTag) && !tags.includes(draftTag) ? [...tags, draftTag].slice(0, 8) : tags;
     const body: JournalEntryInput = {
       kind,
-      at: new Date(when).toISOString(),
+      at: attaching ? candidate!.at : new Date(when).toISOString(),
       title: kind === 'meal' || kind === 'activity' || kind === 'note' ? title.trim() || null : null,
-      carbs: kind === 'meal' ? toNum(carbs) : null,
+      carbs: kind === 'meal' && !attaching ? toNum(carbs) : null,
       insulin: kind === 'insulin' ? toNum(insulin) : null,
       minutes: kind === 'activity' ? toNum(minutes) : null,
       intensity: kind === 'activity' ? intensity : null,
       value: kind === 'hba1c' ? toNum(value) : null,
       tags: allTags,
       note: note.trim() || null,
+      ...(attaching && !editing ? { attachTo: candidate!.at } : {}),
     };
     try {
       const saved = editing
@@ -169,16 +188,28 @@ export function EntryDialog({
               </div>
             </div>
           ) : null}
+          {candidate && !editing ? (
+            <div className="flex flex-col gap-2 rounded-xl border-2 border-primary/40 bg-primary-soft px-3.5 py-3" data-testid="entry-attach">
+              <b className="text-[0.9rem]">{NT.attachH}</b>
+              <span className="text-[0.85rem]">{fill(NT.attachP, { carbs: candidate.carbs ?? '—', time: new Intl.DateTimeFormat(i18n.language, { hour: '2-digit', minute: '2-digit' }).format(new Date(candidate.at)) })}</span>
+              <label className="flex items-center gap-2 text-[0.85rem] font-semibold">
+                <input type="checkbox" checked={attach} onChange={(e) => setAttach(e.target.checked)} className="h-4 w-4 accent-[var(--primary)]" data-testid="entry-attach-check" />
+                {NT.attachCheck}
+              </label>
+            </div>
+          ) : null}
           <div className="grid gap-3 sm:grid-cols-2">
             <label className={field}>
               <span className={label}>{d.when}</span>
               <Input type="datetime-local" required value={when} onChange={(e) => setWhen(e.target.value)} data-testid="entry-when" />
             </label>
-            {kind === 'meal' ? (
+            {kind === 'meal' && !attaching ? (
               <label className={field}>
                 <span className={label}>{d.carbs}</span>
                 <Input inputMode="decimal" value={carbs} onChange={(e) => setCarbs(e.target.value)} data-testid="entry-carbs" />
               </label>
+            ) : kind === 'meal' ? (
+              <p className="m-0 self-end pb-3 text-[0.85rem] text-muted">{NT.attachCarbs}</p>
             ) : kind === 'insulin' ? (
               <label className={field}>
                 <span className={label}>{d.insulin}</span>
