@@ -623,7 +623,7 @@ paths:
       tags: [me]
       summary: Edycja profilu terapii w panelu (zapis do Nightscouta przez orchestrator)
       description: |
-        Bloki co 30 min od 00:00 (rosnąco, max 48): bazy (j/h, 0–15), przelicznik (g / 1 j, 1–150), wrażliwość (mg/dL / 1 j, 5–600), cele `low ≤ high` (mg/dL, 60–270), `dia` 2–10 h. Profil trafia do kolejki (`profileEdit.state = pending`) i jest od razu widoczny w `GET /v1/me/therapy`; orchestrator zapisuje go jako nowy dokument `/api/v1/profile` (jednostki instancji). Przy pętli (aktywność w ciągu 7 dni) 409 `loop_detected` – profil należy do AAPS / Loop. Włącza `readTherapy`. Zmiana w dzienniku zdarzeń (`instance.profile_changed`).
+        Bloki co 30 min od 00:00 (rosnąco, max 48): bazy (j/h, 0–15), przelicznik (g / 1 j, 1–150), wrażliwość (mg/dL / 1 j, 5–600), cele `low ≤ high` (mg/dL, 60–270), `dia` 2–10 h. Profil trafia do kolejki (`profileEdit.state = pending`) i jest od razu widoczny w `GET /v1/me/therapy`; orchestrator zapisuje go jako nowy dokument `/api/v1/profile` (jednostki instancji). Przy pętli (aktywność w ciągu 7 dni) zapis wymaga `confirmLoop: true` (inaczej 409 `loop_detected`) – pętla używa profilu z Nightscouta dopiero po jego aktywacji w swojej aplikacji. Włącza `readTherapy`. Zmiana w dzienniku zdarzeń (`instance.profile_changed`).
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters:
         - { $ref: '#/components/parameters/SubscriptionId' }
@@ -1148,7 +1148,7 @@ components:
           type: array
           items:
             type: object
-            required: [subscriptionId, instanceId, subdomain, units, unreachable, fetchedAt, readings, treatments, loop, device, stats14]
+            required: [subscriptionId, instanceId, subdomain, units, unreachable, fetchedAt, readings, treatments, loop, device, stats14, basal]
             properties:
               subscriptionId: { type: string, format: uuid }
               instanceId: { type: string, format: uuid }
@@ -1173,6 +1173,13 @@ components:
                 type: [object, 'null']
                 description: 'bands = % odczytów <54, 54–69, 70–180, 181–250, >250 mg/dL; gmi = 3.31 + 0.02392 × średnia; nights = noce (00–06 w strefie instancji) i noce bez odczytu < 70'
                 properties: { from: { type: integer }, to: { type: integer }, readings: { type: integer }, expected: { type: integer }, bands: { type: array, items: { type: number } }, mean: { type: [integer, 'null'] }, gmi: { type: [number, 'null'] }, cv: { type: [number, 'null'] }, nights: { type: object, properties: { total: { type: integer }, calm: { type: integer } } } }
+              basal:
+                type: [object, 'null']
+                description: 'baza na wykres: plan z profilu (minuty doby w strefie `timeZone`) i bazy tymczasowe pętli z 24 h; null bez profilu i baz tymczasowych albo przy wyłączonym pobieraniu terapii'
+                properties:
+                  timeZone: { type: string }
+                  schedule: { $ref: '#/components/schemas/ProfileBlocks' }
+                  temps: { type: array, items: { type: object, required: [at, rate, minutes], properties: { at: { type: integer }, rate: { type: number }, minutes: { type: number } } } }
     JournalEntryInput:
       type: object
       additionalProperties: false
@@ -1326,7 +1333,7 @@ components:
             targetHigh: { $ref: '#/components/schemas/ProfileBlocks' }
             startDate: { type: [number, 'null'] }
         profileAt: { type: [string, 'null'], format: date-time }
-        profileEditable: { type: boolean, description: 'false, gdy osoba ma pętlę (profil należy do AAPS / Loop)' }
+        profileEditable: { type: boolean, description: 'false, gdy osoba ma pętlę – edycja wtedy wymaga confirmLoop' }
         profileEdit:
           type: [object, 'null']
           description: ostatnia zmiana profilu z panelu i stan jej zapisu w Nightscoucie
@@ -1346,6 +1353,7 @@ components:
       required: [dia, basal, carbRatio, sens, targets]
       properties:
         name: { type: string, minLength: 1, maxLength: 40, default: GlucoHost }
+        confirmLoop: { const: true, description: 'wymagane, gdy osoba ma pętlę' }
         dia: { type: number, minimum: 2, maximum: 10 }
         basal: { $ref: '#/components/schemas/ProfileBlocks' }
         carbRatio: { $ref: '#/components/schemas/ProfileBlocks' }

@@ -91,6 +91,8 @@ describe('Today (/dashboard/today) on real data', () => {
     expect(screen.getAllByTestId('today-marker').length).toBeGreaterThan(0);
     expect(screen.getByTestId('today-forecast')).toBeInTheDocument();
     expect(screen.getByTestId('today-totals')).toHaveTextContent('Today so far');
+    // basal strip: the loop's temp basal or the profile plan, with the current rate
+    expect(screen.getByTestId('today-basal')).toHaveAccessibleName(/Basal: basal [\d.]+ U\/h/);
     expect(screen.getByTestId('today-ticks').children.length).toBeGreaterThanOrEqual(5);
     await user.click(screen.getByRole('button', { name: '24 h' }));
     // 24 h: a tick every 4 hours on round clock times

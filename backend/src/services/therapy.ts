@@ -49,6 +49,8 @@ export const profileBody = z.object({
   carbRatio: z.array(block(150, 1)).min(1).max(48),
   sens: z.array(block(600, 5)).min(1).max(48),
   targets: z.array(z.object({ min: block(1).shape.min, low: z.number().min(60).max(270), high: z.number().min(60).max(270) }).strict()).min(1).max(48),
+  /** świadome potwierdzenie przy pętli: profil trafia do Nightscouta, pętla używa go dopiero po aktywacji w swojej aplikacji */
+  confirmLoop: z.literal(true).optional(),
 }).strict().superRefine((b, ctx) => {
   timeline(b.basal, ctx, 'basal');
   timeline(b.carbRatio, ctx, 'carbRatio');
@@ -221,7 +223,7 @@ export async function getTherapy(ctx: Ctx, accountId: string, q: z.infer<typeof 
     readTherapy: p.read_therapy,
     profile: pending ?? profile,
     profileAt: p.read_therapy && p.profile_at ? p.profile_at.toISOString() : null,
-    /** profil można edytować w panelu (bez pętli – przy pętli profil należy do AAPS / Loop) */
+    /** edycja bez dodatkowego potwierdzenia (bez pętli); przy pętli zapis wymaga `confirmLoop: true` */
     profileEditable: !loopRecent,
     profileEdit: p.w_state ? {
       state: p.w_state,
@@ -241,8 +243,9 @@ export async function getTherapy(ctx: Ctx, accountId: string, q: z.infer<typeof 
 export async function updateProfile(ctx: Ctx, accountId: string, subscriptionId: string | undefined, b: z.infer<typeof profileBody>) {
   const p = await person(ctx, accountId, subscriptionId);
   const now = ctx.clock.now();
-  if (p.loop_seen_at && now.getTime() - p.loop_seen_at.getTime() < LOOP_BLOCK_MS) {
-    throw new ProblemError(409, 'loop_detected', 'This person uses a closed loop – change the profile in the loop app');
+  const loop = !!p.loop_seen_at && now.getTime() - p.loop_seen_at.getTime() < LOOP_BLOCK_MS;
+  if (loop && b.confirmLoop !== true) {
+    throw new ProblemError(409, 'loop_detected', 'This person uses a closed loop – confirm that the profile goes to Nightscout and is activated in the loop app');
   }
   const profile: TherapyProfile = {
     name: b.name,
@@ -268,6 +271,6 @@ export async function updateProfile(ctx: Ctx, accountId: string, subscriptionId:
       [p.instance_id, now],
     );
   }
-  await audit(ctx.db, now, { actorType: 'customer', actorId: accountId, action: 'instance.profile_changed', entityType: 'instance', entityId: p.instance_id, meta: { name: profile.name, basalBlocks: profile.basal.length } });
+  await audit(ctx.db, now, { actorType: 'customer', actorId: accountId, action: 'instance.profile_changed', entityType: 'instance', entityId: p.instance_id, meta: { name: profile.name, basalBlocks: profile.basal.length, loop } });
   return getTherapy(ctx, accountId, { subscriptionId: p.sub_id, days: 14 });
 }

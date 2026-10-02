@@ -14,14 +14,23 @@ import { fill, type LiveText } from './text';
 
 const H = 200; // glucose viewBox height (yOf scale)
 const LANE = 64; // events lane height in px
+const BASAL_H = 46; // basal strip height in px
+const BASAL_COLOR = '#9DB3E3';
 const MIN = 60_000;
 
 const TEXT = {
-  pl: { gap: 'brak danych · {m} min', insulin: 'Insulina', meal: 'Posiłek', activity: 'Ruch', today: 'Dziś do teraz', insulinSum: 'insulina {u} j', doses: '{n} dawek', carbsSum: 'węglowodany {g} g', activitySum: 'ruch {m} min', none: 'Brak wpisów dziś', lane: 'Insulina, posiłki i ruch' },
-  en: { gap: 'no data · {m} min', insulin: 'Insulin', meal: 'Meal', activity: 'Activity', today: 'Today so far', insulinSum: 'insulin {u} U', doses: '{n} doses', carbsSum: 'carbs {g} g', activitySum: 'activity {m} min', none: 'No entries today', lane: 'Insulin, meals and activity' },
-  de: { gap: 'keine Daten · {m} Min.', insulin: 'Insulin', meal: 'Mahlzeit', activity: 'Bewegung', today: 'Heute bisher', insulinSum: 'Insulin {u} IE', doses: '{n} Gaben', carbsSum: 'KH {g} g', activitySum: 'Bewegung {m} Min.', none: 'Heute keine Einträge', lane: 'Insulin, Mahlzeiten und Bewegung' },
+  pl: { gap: 'brak danych · {m} min', insulin: 'Insulina', meal: 'Posiłek', activity: 'Ruch', today: 'Dziś do teraz', insulinSum: 'insulina {u} j', doses: { one: '{n} dawka', few: '{n} dawki', many: '{n} dawek', other: '{n} dawki' }, carbsSum: 'węglowodany {g} g', activitySum: 'ruch {m} min', none: 'Brak wpisów dziś', lane: 'Insulina, posiłki i ruch', basal: 'Baza', basalRate: 'baza {r} j/h', basalPlan: 'plan z profilu', basalAlt: 'Baza: baza {r} j/h' },
+  en: { gap: 'no data · {m} min', insulin: 'Insulin', meal: 'Meal', activity: 'Activity', today: 'Today so far', insulinSum: 'insulin {u} U', doses: { one: '{n} dose', other: '{n} doses' }, carbsSum: 'carbs {g} g', activitySum: 'activity {m} min', none: 'No entries today', lane: 'Insulin, meals and activity', basal: 'Basal', basalRate: 'basal {r} U/h', basalPlan: 'profile plan', basalAlt: 'Basal: basal {r} U/h' },
+  de: { gap: 'keine Daten · {m} Min.', insulin: 'Insulin', meal: 'Mahlzeit', activity: 'Bewegung', today: 'Heute bisher', insulinSum: 'Insulin {u} IE', doses: { one: '{n} Gabe', other: '{n} Gaben' }, carbsSum: 'KH {g} g', activitySum: 'Bewegung {m} Min.', none: 'Heute keine Einträge', lane: 'Insulin, Mahlzeiten und Bewegung', basal: 'Basal', basalRate: 'Basal {r} IE/h', basalPlan: 'Profilplan', basalAlt: 'Basal: Basal {r} IE/h' },
 };
 export const todayChartText = (lang: string) => TEXT[lang.slice(0, 2) as keyof typeof TEXT] ?? TEXT.en;
+
+/** "{n} doses" with the language's plural form */
+export function dosesLabel(lang: string, n: number): string {
+  const forms = todayChartText(lang).doses as Record<string, string>;
+  const cat = new Intl.PluralRules(lang).select(n);
+  return fill(forms[cat] ?? forms.other!, { n });
+}
 
 /** what was given today (local midnight → now): insulin total and number of doses, carbs, activity minutes */
 export function todayTotals(g: GlucoseItemDto, now: number, timeZone?: string) {
@@ -75,6 +84,49 @@ export function TodayChart({ g, now, hours, lang, L, alt }: { g: GlucoseItemDto;
   const yHigh = yOf(180);
   const yLow = yOf(70);
 
+  // basal: the loop's temp basal when one runs, otherwise the profile plan (minute of the day in the profile's zone)
+  const basal = g.basal && (g.basal.schedule.length || g.basal.temps.length) ? g.basal : null;
+  const localMin = basal ? new Intl.DateTimeFormat('en-GB', { timeZone: basal.timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : null;
+  const planAt = (t: number): number | null => {
+    if (!basal?.schedule.length || !localMin) return null;
+    const [h, mm] = localMin.format(t).split(':').map(Number);
+    const m = h! * 60 + mm!;
+    return [...basal.schedule].reverse().find((b) => b.min <= m)?.value ?? basal.schedule[0]!.value;
+  };
+  const rateAt = (t: number): number | null => {
+    const temp = basal ? [...basal.temps].reverse().find((x) => x.at <= t && t < x.at + x.minutes * MIN) : undefined;
+    return temp ? temp.rate : planAt(t);
+  };
+  const STEP = 5 * MIN;
+  const samples: { t: number; rate: number | null; plan: number | null }[] = [];
+  if (basal) for (let t = from; t <= now; t += STEP) samples.push({ t, rate: rateAt(t), plan: planAt(t) });
+  const maxRate = Math.max(0.2, ...samples.map((x) => Math.max(x.rate ?? 0, x.plan ?? 0)));
+  const by = (r: number) => BASAL_H - 4 - (r / maxRate) * (BASAL_H - 16);
+  const stepPath = (key: 'rate' | 'plan', close: boolean) => {
+    let d = '';
+    let open = false;
+    let lastX = 0;
+    samples.forEach((s, i) => {
+      const v = s[key];
+      const x0 = xOf(s.t);
+      const x1 = xOf(samples[i + 1]?.t ?? now);
+      if (v === null) {
+        if (open && close) d += `L${lastX.toFixed(1)},${BASAL_H} Z `;
+        open = false;
+        return;
+      }
+      if (!open) d += close ? `M${x0.toFixed(1)},${BASAL_H} L${x0.toFixed(1)},${by(v).toFixed(1)} ` : `M${x0.toFixed(1)},${by(v).toFixed(1)} `;
+      else d += `L${x0.toFixed(1)},${by(v).toFixed(1)} `;
+      d += `L${x1.toFixed(1)},${by(v).toFixed(1)} `;
+      open = true;
+      lastX = x1;
+    });
+    if (open && close) d += `L${lastX.toFixed(1)},${BASAL_H} Z`;
+    return d;
+  };
+  const basalNow = basal ? rateAt(now) : null;
+  const laneTop = 220 + (basal ? BASAL_H : 0);
+
   // hover: the nearest reading and the events around it
   const inWin = g.readings.filter(([at]) => at >= from && at <= now);
   const hoverAt = hover !== null ? from + (hover / W) * span : null;
@@ -105,7 +157,7 @@ export function TodayChart({ g, now, hours, lang, L, alt }: { g: GlucoseItemDto;
 
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <div className="relative" style={{ height: 220 + LANE }} onPointerMove={onMove} onPointerLeave={() => setHover(null)} onPointerDown={onMove}>
+      <div className="relative" style={{ height: laneTop + LANE }} onPointerMove={onMove} onPointerLeave={() => setHover(null)} onPointerDown={onMove}>
         {/* glucose */}
         <div className="absolute inset-x-0 top-0 h-[220px]" role="img" aria-label={alt}>
           <svg viewBox={`0 0 600 ${H}`} preserveAspectRatio="none" className="absolute inset-0 block h-full w-full overflow-visible">
@@ -149,6 +201,27 @@ export function TodayChart({ g, now, hours, lang, L, alt }: { g: GlucoseItemDto;
           ) : null}
         </div>
 
+        {/* basal */}
+        {basal ? (
+          <div
+            className="absolute inset-x-0 border-t border-border"
+            style={{ top: 220, height: BASAL_H }}
+            role="img"
+            aria-label={basalNow !== null ? fill(C.basalAlt, { r: num.format(basalNow) }) : C.basal}
+            data-testid="today-basal"
+          >
+            <svg viewBox={`0 0 600 ${BASAL_H}`} preserveAspectRatio="none" className="absolute inset-0 block h-full w-full" aria-hidden="true">
+              {ticks.map((t) => <line key={t} x1={xOf(t)} y1="0" x2={xOf(t)} y2={BASAL_H} stroke="var(--border)" strokeOpacity=".55" vectorEffect="non-scaling-stroke" />)}
+              <path d={stepPath('rate', true)} fill={BASAL_COLOR} fillOpacity=".55" />
+              <path d={stepPath('rate', false)} fill="none" stroke={KIND_COLOR.insulin.bg} strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+              {basal.temps.length && basal.schedule.length ? <path d={stepPath('plan', false)} fill="none" stroke="var(--muted)" strokeWidth="1.2" strokeDasharray="3 4" vectorEffect="non-scaling-stroke" /> : null}
+              {hover !== null ? <line x1={hover} y1="0" x2={hover} y2={BASAL_H} stroke="var(--foreground)" strokeOpacity=".35" vectorEffect="non-scaling-stroke" /> : null}
+            </svg>
+            <span aria-hidden="true" className="absolute left-1 top-0.5 rounded bg-surface/80 px-1 text-[0.68rem] font-semibold text-muted">{C.basal}</span>
+            {basalNow !== null ? <span aria-hidden="true" className="absolute right-1 top-0.5 rounded bg-surface/80 px-1 text-[0.68rem] font-bold">{fill(C.basalRate, { r: num.format(basalNow) })}</span> : null}
+          </div>
+        ) : null}
+
         {/* events lane */}
         <div className="absolute inset-x-0 bottom-0 border-t border-border" style={{ height: LANE }} aria-label={C.lane} role="group">
           <svg viewBox={`0 0 600 ${LANE}`} preserveAspectRatio="none" className="absolute inset-0 block h-full w-full" aria-hidden="true">
@@ -181,7 +254,7 @@ export function TodayChart({ g, now, hours, lang, L, alt }: { g: GlucoseItemDto;
         </div>
 
         {/* tooltip */}
-        {hover !== null && (near || nearEv.length) ? (
+        {hover !== null && (near || nearEv.length || basal) ? (
           <div
             className={cn('pointer-events-none absolute top-2 z-10 flex min-w-[150px] flex-col gap-0.5 rounded-xl border border-border bg-surface px-3 py-2 text-[0.78rem] shadow-[0_8px_24px_-12px_rgba(20,32,30,0.35)]', hover > 380 ? '-translate-x-[calc(100%+12px)]' : 'translate-x-3')}
             style={{ left: pct(hover) }}
@@ -189,6 +262,7 @@ export function TodayChart({ g, now, hours, lang, L, alt }: { g: GlucoseItemDto;
           >
             <span className="font-semibold text-muted">{clock.format(near ? near[0] : hoverAt!)}</span>
             {near ? <span className="text-[1.05rem] font-extrabold">{fmtValue(near[1], g.units, lang)} <span className="text-[0.72rem] font-semibold text-muted">{unit}</span></span> : null}
+            {basal && hoverAt !== null && rateAt(hoverAt) !== null ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2 w-2 rounded-sm" style={{ background: BASAL_COLOR }} />{fill(C.basalRate, { r: num.format(rateAt(hoverAt)!) })}</span> : null}
             {nearIns ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2 w-2 rounded-sm" style={{ background: KIND_COLOR.insulin.bg }} />{C.insulin} {fill(L.today.iob, { n: num.format(nearIns) })}</span> : null}
             {nearOther.map((t, i) => <span key={i} className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2 w-2 rounded-full" style={{ background: KIND_COLOR[t.kind === 'meal' ? 'meal' : 'activity'].bg }} />{evLabel(t)}</span>)}
           </div>

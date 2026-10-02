@@ -1065,7 +1065,7 @@ export class MockApi implements GlucoApi {
     const slot = this.slotOf(subscriptionId);
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const id = slot.subscription.id;
-    if (this.hasLoop(id)) fail('loop_detected', 409, 'This person uses a closed loop – change the profile in the loop app');
+    if (this.hasLoop(id) && body.confirmLoop !== true) fail('loop_detected', 409, 'This person uses a closed loop – confirm that the profile goes to Nightscout and is activated in the loop app');
     const errors: FieldProblem[] = [];
     const check = <B extends { min: number }>(field: string, list: B[], ok: (b: B) => boolean) => {
       if (!list.length || list.length > 48) errors.push({ field, code: 'invalid', message: '1–48 blocks' });
