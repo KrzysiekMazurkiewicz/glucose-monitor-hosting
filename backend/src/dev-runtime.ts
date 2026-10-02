@@ -16,6 +16,10 @@ import { InProcessQueue } from './queue/in-process.js';
 import { flushOutbox } from './services/outbox.js';
 import { pollGlucose } from './services/glucose.js';
 import { syncJournal } from './services/ns-sync.js';
+import { buildAapsDeps } from './services/aaps/deps.js';
+import { FakeVersionSource } from './services/aaps/versions.js';
+import { aapsDispatcherTick } from './services/aaps/dispatcher.js';
+import { aapsHousekeeping } from './services/aaps/cleanup.js';
 import { FakeNightscoutReader } from './fakes/fake-nightscout.js';
 
 const appLog = createConsoleLogger(); // z redakcją sekretów (jak pino w API)
@@ -55,6 +59,7 @@ export function buildDevFromEnv(env: Record<string, string | undefined> = proces
   };
   // odczyty glukozy na niby (instancje są tylko w pamięci) – panel „Dziś” ma co pokazać
   ctx.nightscout = new FakeNightscoutReader(ctx.clock);
+  ctx.aaps = { ...buildAapsDeps(config), versions: new FakeVersionSource() }; // lokalnie: atrapa hosta budowania i stała lista wersji (bez sieci)
   queue.register(createHandlers(ctx));
   const startBackground = () => {
     const worker = queue.startWorker({ intervalMs: config.devWorkerIntervalMs, onError: (e) => ctx.log.error({ err: e.message }, 'dev queue worker') });
@@ -72,9 +77,16 @@ export function buildDevFromEnv(env: Record<string, string | undefined> = proces
     };
     const glucose = setInterval(pollNow, 60_000);
     glucose.unref?.();
+    let aapsBusy = false;
+    const aaps = setInterval(() => {
+      if (aapsBusy) return;
+      aapsBusy = true;
+      aapsDispatcherTick(ctx).then(() => aapsHousekeeping(ctx)).catch((e) => ctx.log.error({ err: (e as Error).message }, 'dev aaps tick')).finally(() => { aapsBusy = false; });
+    }, 15_000);
+    aaps.unref?.();
     const first = setTimeout(pollNow, 2_000);
     first.unref?.();
-    return async () => { clearInterval(outbox); clearInterval(glucose); clearTimeout(first); await flushing; await polling; await worker.stop(); };
+    return async () => { clearInterval(outbox); clearInterval(glucose); clearInterval(aaps); clearTimeout(first); await flushing; await polling; await worker.stop(); };
   };
   return { ctx, config, queue, payments, startBackground };
 }

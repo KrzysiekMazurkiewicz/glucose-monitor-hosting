@@ -179,6 +179,9 @@ const schema = z.object({
   AAPS_VERSIONS_TTL_MINUTES: z.coerce.number().int().min(1).max(1440).default(15),
   AAPS_REFRESH_MIN_INTERVAL_MINUTES: z.coerce.number().int().min(1).max(1440).default(5),
   AAPS_BUILDS_PER_DAY: z.coerce.number().int().min(1).max(100).default(3),
+  AAPS_KEYS_MAX: z.coerce.number().int().min(1).max(100).default(5),
+  // Publiczny adres API w linkach pobrania (QR otwiera się na telefonie). Puste = APP_URL (front i /v1 pod jedną domeną).
+  AAPS_DOWNLOAD_BASE_URL: z.string().default('').refine((v) => v === '' || /^https?:\/\//i.test(v), 'AAPS_DOWNLOAD_BASE_URL must start with http:// or https://'),
   AAPS_FILES_MAX: z.coerce.number().int().min(1).max(100).default(5),
   AAPS_STORAGE_LIMIT_MB: z.coerce.number().int().min(10).max(100000).default(500),
   AAPS_FILE_DAYS: z.coerce.number().int().min(1).max(365).default(30),
@@ -295,6 +298,8 @@ export interface AapsConfig {
   versionsTtlMs: number;
   refreshMinIntervalMs: number;
   buildsPerDay: number;
+  keysMax: number;
+  downloadBaseUrl: string;
   filesMax: number;
   storageLimitMb: number;
   fileDays: number;
@@ -400,6 +405,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       versionsTtlMs: e.AAPS_VERSIONS_TTL_MINUTES * 60_000,
       refreshMinIntervalMs: e.AAPS_REFRESH_MIN_INTERVAL_MINUTES * 60_000,
       buildsPerDay: e.AAPS_BUILDS_PER_DAY,
+      keysMax: e.AAPS_KEYS_MAX,
+      downloadBaseUrl: (e.AAPS_DOWNLOAD_BASE_URL || appBase).replace(/\/+$/, ''),
       filesMax: e.AAPS_FILES_MAX,
       storageLimitMb: e.AAPS_STORAGE_LIMIT_MB,
       fileDays: e.AAPS_FILE_DAYS,
