@@ -3,6 +3,11 @@ import { emitSessionExpired } from '@/lib/sessionEvents';
 import { ApiError, isSessionLost, makeProblem, networkProblem, notInBackend, problemFromResponse } from './problem';
 import type { CallOptions, GlucoApi } from './ports';
 import type {
+  AapsBuildDto,
+  AapsDownloadDto,
+  AapsKeyDto,
+  AapsStateDto,
+  AapsVersionsDto,
   AdminCustomerDto,
   AdminLoginRequest,
   MarkRefundedResultDto,
@@ -48,6 +53,8 @@ interface RequestInitEx extends CallOptions {
   key?: string | undefined;
   /** return the response text as it is (file downloads) */
   raw?: boolean;
+  /** multipart body (file uploads); the browser sets the Content-Type with the boundary */
+  form?: FormData;
 }
 
 /** sessionStorage key of the old Bearer-in-JS session – removed on start, never written again */
@@ -122,7 +129,8 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
   /** one network call, no retry logic; resolves to the parsed body or throws ApiError (RFC 7807) / network_error */
   async function send(method: string, path: string, headers: Record<string, string>, init: RequestInitEx): Promise<{ status: number; body: unknown }> {
     const req: RequestInit = { method, headers, credentials: 'include' };
-    if (init.body !== undefined) req.body = JSON.stringify(init.body);
+    if (init.form) req.body = init.form;
+    else if (init.body !== undefined) req.body = JSON.stringify(init.body);
     if (init.signal) req.signal = init.signal;
     let res: Response;
     try {
@@ -307,6 +315,34 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     updateInstancePrefs: (body, subscriptionId) => request<InstancePrefsDto>('PUT', `/me/instance/preferences${subQ(subscriptionId)}`, { body }),
     getTherapy: (q, o) => get<TherapyDto>(`/me/therapy${query(q)}`, o),
     updateTherapyProfile: (body, subscriptionId) => request<TherapyDto>('PUT', `/me/therapy/profile${subQ(subscriptionId)}`, { body }),
+    getAaps: (subscriptionId, o) => get<AapsStateDto>(`/me/aaps${subQ(subscriptionId)}`, o),
+    getAapsVersions: (o) => get<AapsVersionsDto>('/me/aaps/versions', o),
+    listAapsBuilds: (subscriptionId, o) => get<AapsBuildDto[]>(`/me/aaps/builds${subQ(subscriptionId)}`, o),
+    getAapsBuild: (id, o) => get<AapsBuildDto>(`/me/aaps/builds/${encodeURIComponent(id)}`, o),
+    createAapsBuild: (body, key) => request<AapsBuildDto>('POST', '/me/aaps/builds', { body, key }),
+    cancelAapsBuild: async (id) => {
+      await request<void>('DELETE', `/me/aaps/builds/${encodeURIComponent(id)}`);
+    },
+    aapsDownload: (id) => request<AapsDownloadDto>('POST', `/me/aaps/builds/${encodeURIComponent(id)}/download`),
+    createAapsKey: (body) => request<AapsKeyDto>('POST', '/me/aaps/keys', { body }),
+    uploadAapsKey: ({ subscriptionId, name, password, file }) => {
+      const form = new FormData();
+      form.append('subscriptionId', subscriptionId);
+      form.append('name', name);
+      form.append('password', password);
+      form.append('file', file, file.name);
+      return request<AapsKeyDto>('POST', '/me/aaps/keys/upload', { form });
+    },
+    aapsKeyBackup: (id) => request<AapsDownloadDto>('POST', `/me/aaps/keys/${encodeURIComponent(id)}/backup`),
+    deleteAapsKey: async (id) => {
+      await request<void>('DELETE', `/me/aaps/keys/${encodeURIComponent(id)}`);
+    },
+    deleteAapsFile: async (buildId) => {
+      await request<void>('DELETE', `/me/aaps/files/${encodeURIComponent(buildId)}`);
+    },
+    deleteAllAapsFiles: async (subscriptionId) => {
+      await request<void>('DELETE', `/me/aaps/files${subQ(subscriptionId)}`);
+    },
     addVisitQuestion: (text, subscriptionId) => post<VisitQuestionDto>(`/me/visit-questions${subQ(subscriptionId)}`, { text }),
     setVisitQuestionDone: (id, done) => request<VisitQuestionDto>('PATCH', `/me/visit-questions/${encodeURIComponent(id)}`, { body: { done } }),
     deleteVisitQuestion: async (id) => {

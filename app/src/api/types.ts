@@ -101,6 +101,14 @@ export type ProblemCode =
   | 'method_not_available'
   | 'currency_not_supported_for_method'
   | 'invalid_instance_settings'
+  | 'aaps_not_eligible'
+  | 'aaps_limit_reached'
+  | 'aaps_build_active'
+  | 'aaps_key_invalid'
+  | 'aaps_build_not_found'
+  | 'aaps_key_not_found'
+  | 'aaps_key_in_use'
+  | 'aaps_storage_full'
   | 'payment_not_found'
   | 'payment_not_received_on_admin_suspended'
   | 'instance_not_found'
@@ -884,4 +892,120 @@ export interface AdminEventDto {
   type: string;
   subject: string;
   occurredAt: Iso;
+}
+
+/* ------------------------------------------------- AAPS app (build per person) – contract: src/api/AAPS-API.md */
+
+export type AapsVariant = 'full' | 'client';
+export type AapsAndroid = '12+' | '10-11' | 'unknown';
+export type AapsBuildStatus = 'queued' | 'building' | 'done' | 'error' | 'canceled';
+/** where a running build is: in the queue → fetching the sources → compiling → signing → ready */
+export type AapsBuildStage = 'queued' | 'fetch' | 'compile' | 'sign' | 'done';
+
+export interface AapsVersionDto {
+  version: string;
+  /** stable = the newest stable, old = an older stable, test = a release candidate (shown only on request) */
+  channel: 'stable' | 'old' | 'test';
+  releasedAt: Iso | null;
+  /** one line from the release notes */
+  note: string;
+  minAndroid: number;
+}
+
+export interface AapsVersionsDto {
+  /** when the list of tags was last fetched from the official repository */
+  fetchedAt: Iso;
+  versions: AapsVersionDto[];
+}
+
+export interface AapsKeyDto {
+  id: string;
+  name: string;
+  origin: 'generated' | 'uploaded';
+  createdAt: Iso;
+  usedInBuilds: number;
+  /** SHA-256 of the signing certificate, `AA:BB:…` */
+  fingerprint: string;
+  /** the key of the newest build */
+  inUse: boolean;
+}
+
+export interface AapsFileDto {
+  buildId: string;
+  version: string;
+  variant: AapsVariant;
+  sizeMb: number;
+  createdAt: Iso;
+  expiresAt: Iso;
+}
+
+export interface AapsBuildDto {
+  id: string;
+  subscriptionId: string;
+  version: string;
+  variant: AapsVariant;
+  keyId: string;
+  keyName: string;
+  status: AapsBuildStatus;
+  stage: AapsBuildStage;
+  /** 0–100 while building */
+  progress: number;
+  createdAt: Iso;
+  startedAt: Iso | null;
+  finishedAt: Iso | null;
+  /** while queued: own position (1 = next), builds running / waiting ahead, estimated start */
+  queue: { position: number; running: number; waiting: number; etaStartAt: Iso } | null;
+  etaFinishAt: Iso | null;
+  /** minutes spent in the queue (after the start) */
+  waitedMin: number | null;
+  source: { repo: string; tag: string; commit: string; url: string } | null;
+  file: { fileName: string; sizeMb: number; sha256: string; expiresAt: Iso } | null;
+  /** countsToLimit = false when the failure was ours (does not use the daily limit) */
+  error: { code: string; message: string; ref: string; countsToLimit: boolean } | null;
+  /** sanitized log lines (no passwords, keys or tokens) */
+  logs: { at: Iso; text: string; level: 'info' | 'ok' | 'error' }[];
+}
+
+export interface AapsStateDto {
+  subscriptionId: string;
+  /** AAPS makes sense only with a pump / loop; false → the screen explains why and links to People */
+  eligible: boolean;
+  /** therapy of the person as named in its settings (e.g. "Peny"), shown when not eligible */
+  therapy: string | null;
+  /** version reported by AAPS to Nightscout (devicestatus), null when unknown */
+  installed: { version: string; seenAt: Iso } | null;
+  latest: AapsVersionDto | null;
+  /** queued or building, at most one per person */
+  active: AapsBuildDto | null;
+  /** the newest finished build (done, error or canceled) */
+  last: AapsBuildDto | null;
+  /** the newest successful build */
+  lastDone: AapsBuildDto | null;
+  /** daily build limit and storage are per account (all people together) */
+  limits: { buildsToday: number; buildsPerDay: number; resetsAt: Iso; storageUsedMb: number; storageLimitMb: number; filesMax: number; fileDays: number };
+  /** where the "file ready" notice goes (from the Notifications settings) */
+  notify: ('email' | 'telegram')[];
+  keys: AapsKeyDto[];
+  files: AapsFileDto[];
+  /** version of the consent text the build must confirm */
+  consentVersion: string;
+}
+
+export interface AapsBuildRequest {
+  subscriptionId: string;
+  version: string;
+  variant: AapsVariant;
+  android: AapsAndroid;
+  keyId: string;
+  /** all three consents of `consentVersion` */
+  consents: { version: string; accepted: [true, true, true] };
+  /** notify by e-mail / Telegram when ready */
+  notify: boolean;
+}
+
+/** a one-time link (10 min); qrPng = data:image/png;base64,… of the same link, or null */
+export interface AapsDownloadDto {
+  url: string;
+  expiresAt: Iso;
+  qrPng: string | null;
 }

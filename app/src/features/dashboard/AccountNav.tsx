@@ -13,12 +13,12 @@ import { cn } from '@/lib/utils';
  * Help and Sign out at the bottom. Screens that do not work yet open a preview (/dashboard/:screen) and are greyed
  * with a clock icon ("soon").
  */
-type Item = { k: string; to: string; plus?: boolean; soon?: boolean };
+type Item = { k: string; to: string; plus?: boolean; soon?: boolean; beta?: boolean };
 export const NAV_GROUPS: { g: string; items: Item[] }[] = [
   { g: 'monitoring', items: [{ k: 'start', to: '/dashboard' }, { k: 'today', to: '/dashboard/today' }, { k: 'journal', to: '/dashboard/journal' }, { k: 'reports', to: '/dashboard/reports', plus: true }, { k: 'meals', to: '/dashboard/meals', soon: true, plus: true }] },
   { g: 'care', items: [{ k: 'alerts', to: '/dashboard/alerts', soon: true }, { k: 'shifts', to: '/dashboard/shifts', soon: true, plus: true }, { k: 'share', to: '/dashboard/share', soon: true }, { k: 'school', to: '/dashboard/school', soon: true }, { k: 'ice', to: '/dashboard/ice', soon: true }] },
   { g: 'health', items: [{ k: 'therapy', to: '/dashboard/therapy' }, { k: 'meds', to: '/dashboard/meds', soon: true }, { k: 'modes', to: '/dashboard/modes', soon: true }] },
-  { g: 'config', items: [{ k: 'people', to: '/dashboard/people' }, { k: 'sources', to: '/dashboard/sources', soon: true }, { k: 'gear', to: '/dashboard/gear', soon: true }, { k: 'integrations', to: '/dashboard/integrations', soon: true }] },
+  { g: 'config', items: [{ k: 'people', to: '/dashboard/people' }, { k: 'sources', to: '/dashboard/sources', soon: true }, { k: 'aaps', to: '/dashboard/aaps', beta: true }, { k: 'gear', to: '/dashboard/gear', soon: true }, { k: 'integrations', to: '/dashboard/integrations', soon: true }] },
   { g: 'account', items: [{ k: 'billing', to: '/dashboard/billing' }] },
 ];
 
@@ -83,6 +83,8 @@ function NavBody({ current, me }: { current: string; me?: MeDto | null }) {
               const active = current === it.k;
               const badge = it.plus ? (
                 <span className="whitespace-nowrap rounded-full bg-primary-soft px-[7px] py-0.5 text-[0.62rem] font-bold tracking-[0.03em] text-primary">PLUS</span>
+              ) : it.beta ? (
+                <span className="whitespace-nowrap rounded-full bg-[#E3ECF8] px-[7px] py-0.5 text-[0.62rem] font-bold tracking-[0.03em] text-[#2A5DA8]">BETA</span>
               ) : it.k === 'billing' && days !== null ? (
                 <span className="whitespace-nowrap rounded-full bg-g-high-bg px-[7px] py-0.5 text-[0.62rem] font-bold tracking-[0.03em] text-g-high">{t('days_count', { count: days })}</span>
               ) : null;

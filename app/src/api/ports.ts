@@ -24,6 +24,12 @@ import type {
   InstancePrefsDto,
   InstancePrefsUpdate,
   ProfileInput,
+  AapsBuildDto,
+  AapsBuildRequest,
+  AapsDownloadDto,
+  AapsKeyDto,
+  AapsStateDto,
+  AapsVersionsDto,
   TherapyDto,
   JournalDto,
   JournalEntryDto,
@@ -153,6 +159,34 @@ export interface GlucoApi {
   /** GET /v1/me/therapy – Nightscout profile, loop state, daily bolus / basal / TDD / carbs */
   getTherapy(q: { subscriptionId?: string; days?: number }, o?: CallOptions): Promise<TherapyDto>;
   updateTherapyProfile(body: ProfileInput, subscriptionId?: string): Promise<TherapyDto>;
+
+  /* AAPS app – contract: src/api/AAPS-API.md */
+  /** GET /v1/me/aaps?subscriptionId= */
+  getAaps(subscriptionId: string, o?: CallOptions): Promise<AapsStateDto>;
+  /** GET /v1/me/aaps/versions */
+  getAapsVersions(o?: CallOptions): Promise<AapsVersionsDto>;
+  /** GET /v1/me/aaps/builds?subscriptionId= – newest first */
+  listAapsBuilds(subscriptionId: string, o?: CallOptions): Promise<AapsBuildDto[]>;
+  /** GET /v1/me/aaps/builds/{id} */
+  getAapsBuild(id: string, o?: CallOptions): Promise<AapsBuildDto>;
+  /** POST /v1/me/aaps/builds (Idempotency-Key) */
+  createAapsBuild(body: AapsBuildRequest, key: string): Promise<AapsBuildDto>;
+  /** DELETE /v1/me/aaps/builds/{id} – cancels a queued or running build */
+  cancelAapsBuild(id: string): Promise<void>;
+  /** POST /v1/me/aaps/builds/{id}/download – one-time link + QR */
+  aapsDownload(id: string): Promise<AapsDownloadDto>;
+  /** POST /v1/me/aaps/keys – generates a key { subscriptionId, name, password } */
+  createAapsKey(body: { subscriptionId: string; name: string; password: string }): Promise<AapsKeyDto>;
+  /** POST /v1/me/aaps/keys/upload – multipart: subscriptionId, name, password, file (.jks) */
+  uploadAapsKey(body: { subscriptionId: string; name: string; password: string; file: File }): Promise<AapsKeyDto>;
+  /** POST /v1/me/aaps/keys/{id}/backup – one-time link to the encrypted copy */
+  aapsKeyBackup(id: string): Promise<AapsDownloadDto>;
+  /** DELETE /v1/me/aaps/keys/{id} */
+  deleteAapsKey(id: string): Promise<void>;
+  /** DELETE /v1/me/aaps/files/{buildId} */
+  deleteAapsFile(buildId: string): Promise<void>;
+  /** DELETE /v1/me/aaps/files?subscriptionId= – every APK of the person; keys stay */
+  deleteAllAapsFiles(subscriptionId: string): Promise<void>;
   /** POST /v1/me/visit-questions */
   addVisitQuestion(text: string, subscriptionId?: string): Promise<VisitQuestionDto>;
   /** PATCH /v1/me/visit-questions/{id} */
@@ -194,4 +228,8 @@ export interface MockControl {
   /** data for the demo "hosted checkout" page; null when the payment is unknown */
   checkoutInfo(paymentId: string): { amountMinor: number; currency: string; method: PaymentMethodType; provider: 'stripe_checkout' | 'paypal' } | null;
   scenarios: readonly string[];
+  /** demo: puts the AAPS screen of a person into a given state (the "state preview" bar) */
+  aapsDemo(subscriptionId: string, stage: AapsDemoStage): void;
 }
+
+export type AapsDemoStage = 'empty' | 'overview' | 'queue' | 'building' | 'done' | 'error' | 'limit' | 'gate';
