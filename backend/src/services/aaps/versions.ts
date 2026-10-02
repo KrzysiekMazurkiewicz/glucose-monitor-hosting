@@ -115,12 +115,20 @@ export async function listVersions(ctx: Ctx, src: VersionSource): Promise<AapsVe
 /** Ręczne odświeżenie listy (z limitem częstotliwości: AAPS_REFRESH_MIN_INTERVAL_MINUTES, wspólnym dla wszystkich). */
 export async function refreshVersions(ctx: Ctx, src: VersionSource): Promise<AapsVersionsDto> {
   const now = ctx.clock.now();
-  const st = (await getSetting<RefreshState>(ctx.db, 'versions_refresh')) ?? { lastManualAt: null };
-  if (st.lastManualAt) {
-    const wait = Date.parse(st.lastManualAt) + ctx.config.aaps.refreshMinIntervalMs - now.getTime();
-    if (wait > 0) throw new ProblemError(429, 'refresh_throttled', 'The version list was refreshed a moment ago', { retryAfterSeconds: Math.ceil(wait / 1000) });
+  // atomowe „zajęcie” okna (jedno zapytanie): równoległe żądania dostają 429, wygrywa dokładnie jedno; nieudane odświeżenie też zużywa okno (ochrona limitu GitHuba)
+  const claimed = await ctx.db.query(
+    `INSERT INTO aaps_settings(key, value, updated_at, updated_by) VALUES ('versions_refresh', $1::jsonb, $2, NULL)
+     ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=EXCLUDED.updated_at
+       WHERE aaps_settings.updated_at <= $3
+     RETURNING 1`,
+    [JSON.stringify({ lastManualAt: now.toISOString() }), now, new Date(now.getTime() - ctx.config.aaps.refreshMinIntervalMs)],
+  );
+  if (!claimed.rowCount) {
+    const st = await getSetting<RefreshState>(ctx.db, 'versions_refresh');
+    const last = st?.lastManualAt ? Date.parse(st.lastManualAt) : now.getTime();
+    const wait = Math.max(1000, last + ctx.config.aaps.refreshMinIntervalMs - now.getTime());
+    throw new ProblemError(429, 'refresh_throttled', 'The version list was refreshed a moment ago', { retryAfterSeconds: Math.ceil(wait / 1000) });
   }
-  await putSetting(ctx.db, 'versions_refresh', { lastManualAt: now.toISOString() }, now, null);
   const cached = await getSetting<Cache>(ctx.db, 'versions');
   try { return present(ctx, await refresh(ctx, src)); } catch (e) {
     ctx.log.warn({ err: (e as Error).message }, 'aaps versions manual refresh failed');
