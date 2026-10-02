@@ -171,7 +171,7 @@ Testy: `test/integration/qa-v3.test.ts` (sekcje M1–M6). openapi: nadal **32 ś
 
 ### 6.13 Konsola admina (serwery, aktywność, granty, MRR, płatności, buildy, logi, ustawienia, klient)
 - Nowe trasy pod `/v1/admin`: `servers`, `activity`, `grants` (+ `POST`, `POST …/extend`, `DELETE`), `revenue`, `payments` (GET), `aaps/builds`, `logs?who=`, `settings`, `PUT settings/seats`, `GET clients/{subscriptionId}`, `PUT clients/{subscriptionId}/note`. Sesja admina z 2FA, CSRF na mutacjach.
-- Migracja 012: `subscriptions.admin_note`, `admin_grants`, `admin_settings` (limit miejsc bety), `host_metric_samples`. Limit miejsc obniża `effectiveMaxInstances` (checkout i provisioning). Brak wiersza = dotychczasowy budżet pamięci.
+- Migracja 013: `subscriptions.admin_note`, `admin_grants`, `admin_settings` (limit miejsc bety), `host_metric_samples`. Limit miejsc obniża `effectiveMaxInstances` (checkout i provisioning). Brak wiersza = dotychczasowy budżet pamięci.
 - `GET /v1/admin/instances`: `subscriptionId`, `metrics` (null) oraz `capacity.waitlist`. Kody: 404 `grant_not_found`, 422 `validation_failed` (limit miejsc). `who` w `GET /logs` jest stringiem (walidacja w kodzie), nie enumem w query.
 
 ### 6.12 Edycja profilu terapii w panelu

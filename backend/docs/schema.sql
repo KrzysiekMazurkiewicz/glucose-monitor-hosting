@@ -491,7 +491,7 @@ CREATE TABLE IF NOT EXISTS aaps_file_cleanup (
 );
 
 
--- ===== 012_admin_console.sql =====
+-- ===== 013_admin_console.sql =====
 -- Konsola admina: notatka przy subskrypcji, przyznany dostęp (jeden aktywny grant na subskrypcję),
 -- limit miejsc w becie (nadpisuje budżet pamięci w dół) i próbki CPU hosta do wykresu 24 h.
 -- audit_log / activity NIE zapisują danych zdrowotnych ani sekretów (treść notatki też nie trafia do audytu).
