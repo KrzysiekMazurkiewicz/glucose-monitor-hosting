@@ -97,6 +97,7 @@
   "an_start": "Start",
   "an_steps": "Pierwsze kroki",
   "an_steps_n": "{{done}} z {{total}}",
+  "an_therapy": "Terapia",
   "an_today": "Dziś",
   "arch_free": "Po okresie próbnym wybierasz plan i płacisz przez operatora płatności. Nic nie jest pobierane bez Twojej płatności.",
   "arch_paid": "Płatności obsługuje Stripe. Nigdy nie widzimy ani nie przechowujemy danych karty ani BLIK.",

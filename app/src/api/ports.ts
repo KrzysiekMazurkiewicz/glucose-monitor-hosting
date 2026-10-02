@@ -23,6 +23,7 @@ import type {
   GlucoseItemDto,
   InstancePrefsDto,
   InstancePrefsUpdate,
+  ProfileInput,
   TherapyDto,
   JournalDto,
   JournalEntryDto,
@@ -151,6 +152,7 @@ export interface GlucoApi {
   updateInstancePrefs(body: InstancePrefsUpdate, subscriptionId?: string): Promise<InstancePrefsDto>;
   /** GET /v1/me/therapy – Nightscout profile, loop state, daily bolus / basal / TDD / carbs */
   getTherapy(q: { subscriptionId?: string; days?: number }, o?: CallOptions): Promise<TherapyDto>;
+  updateTherapyProfile(body: ProfileInput, subscriptionId?: string): Promise<TherapyDto>;
   /** POST /v1/me/visit-questions */
   addVisitQuestion(text: string, subscriptionId?: string): Promise<VisitQuestionDto>;
   /** PATCH /v1/me/visit-questions/{id} */

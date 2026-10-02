@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { basalByDay, rateAt } from '../../src/services/analysis.js';
 import { buildProfile, buildTempBasals, buildTreatments } from '../../src/services/glucose.js';
-import { noteText, treatmentDoc, valuesAllowed, type SyncEntry } from '../../src/services/ns-sync.js';
+import { noteText, profileDoc, treatmentDoc, valuesAllowed, type SyncEntry } from '../../src/services/ns-sync.js';
+import { profileBody } from '../../src/services/therapy.js';
 
 const DAY = 86_400_000;
 const entry = (o: Partial<SyncEntry>): SyncEntry => ({
@@ -84,5 +85,35 @@ describe('journal → Nightscout documents (safety)', () => {
     expect(valuesAllowed({ ns_values: true, ns_values_confirmed_at: new Date(now), loop_seen_at: new Date(now - 3 * DAY) }, now)).toBe(false);
     expect(valuesAllowed({ ns_values: true, ns_values_confirmed_at: new Date(now), loop_seen_at: new Date(now - 8 * DAY) }, now)).toBe(true);
     expect(valuesAllowed({ ns_values: false, ns_values_confirmed_at: new Date(now), loop_seen_at: null }, now)).toBe(false);
+  });
+});
+
+describe('profile editor', () => {
+  const body = {
+    name: 'Szkoła', dia: 5,
+    basal: [{ min: 0, value: 0.6 }, { min: 390, value: 0.8 }],
+    carbRatio: [{ min: 0, value: 10 }],
+    sens: [{ min: 0, value: 45 }],
+    targets: [{ min: 0, low: 100, high: 120 }],
+  };
+  it('profileBody: first block at 00:00, ascending, every 30 min, low ≤ high', () => {
+    expect(profileBody.safeParse(body).success).toBe(true);
+    expect(profileBody.safeParse({ ...body, basal: [{ min: 60, value: 1 }] }).success).toBe(false);
+    expect(profileBody.safeParse({ ...body, basal: [{ min: 0, value: 1 }, { min: 0, value: 2 }] }).success).toBe(false);
+    expect(profileBody.safeParse({ ...body, basal: [{ min: 0, value: 1 }, { min: 45, value: 2 }] }).success).toBe(false);
+    expect(profileBody.safeParse({ ...body, targets: [{ min: 0, low: 140, high: 120 }] }).success).toBe(false);
+    expect(profileBody.safeParse({ ...body, basal: [{ min: 0, value: 20 }] }).success).toBe(false);
+  });
+  it('profileDoc: Nightscout document in the instance units, readable back by buildProfile', () => {
+    const at = new Date('2026-03-10T10:00:00Z');
+    const prof = { name: 'Szkoła', units: 'mmol' as const, timezone: 'Europe/Warsaw', dia: 5, basal: body.basal, carbRatio: body.carbRatio, sens: [{ min: 0, value: 45 }], targetLow: [{ min: 0, value: 100 }], targetHigh: [{ min: 0, value: 120 }], startDate: null };
+    const doc = profileDoc(prof, at) as any;
+    expect(doc).toMatchObject({ defaultProfile: 'Szkoła', startDate: at.toISOString(), units: 'mmol', enteredBy: 'GlucoHost' });
+    expect(doc.store['Szkoła'].basal[1]).toEqual({ time: '06:30', value: 0.8, timeAsSeconds: 23400 });
+    expect(doc.store['Szkoła'].sens[0].value).toBe(2.5);
+    const back = buildProfile([doc])!;
+    expect(back.basal).toEqual(body.basal);
+    expect(back.sens[0]!.value).toBeCloseTo(45, 0);
+    expect(back.targetHigh[0]!.value).toBeCloseTo(120, -1);
   });
 });

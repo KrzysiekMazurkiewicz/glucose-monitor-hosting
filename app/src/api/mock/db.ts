@@ -10,6 +10,7 @@ import type {
   Role,
   SubscriptionDto,
   JournalEntryDto,
+  TherapyProfileDto,
   VisitQuestionDto,
 } from '../types';
 
@@ -101,6 +102,8 @@ export interface Db {
   /** questions for the doctor per subscription */
   questions?: Record<string, VisitQuestionDto[]>;
   /** person settings per subscription (GET/PUT /v1/me/instance/preferences) */
+  /** profiles edited in the panel (PUT /v1/me/therapy/profile), per subscription */
+  profiles?: Record<string, { profile: TherapyProfileDto; at: string }>;
   prefs?: Record<string, { journalToNs: boolean; nsValues: boolean; nsValuesConfirmedAt: string | null; readTherapy: boolean }>;
   backups: BackupsDto['items'];
   exports: Record<string, ExportDto & { readyAt: number }>;

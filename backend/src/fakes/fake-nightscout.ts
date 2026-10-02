@@ -11,6 +11,8 @@ export class FakeNightscoutReader implements NightscoutReader {
   calls: string[] = [];
   /** wpisy zapisane przez GlucoHost (POST/PUT/DELETE /api/v1/treatments), per subdomena */
   readonly written = new Map<string, Record<string, unknown>[]>();
+  /** profile zapisane przez orchestrator (POST /api/v1/profile) – najnowszy zastępuje wbudowany */
+  readonly profiles = new Map<string, Record<string, unknown>[]>();
   /** subdomeny bez pętli (devicestatus bez openaps) – instancja „pen / sam sensor” */
   readonly noLoop = new Set<string>();
   private seq = 0;
@@ -21,6 +23,11 @@ export class FakeNightscoutReader implements NightscoutReader {
     if (this.failing.has(i.subdomain)) throw new Error('fake nightscout: unreachable');
     const list = this.written.get(i.subdomain) ?? [];
     this.written.set(i.subdomain, list);
+    if (method === 'POST' && path.startsWith('/api/v1/profile')) {
+      const doc = { ...(body as Record<string, unknown>), _id: `fakep${(++this.seq).toString(16).padStart(19, '0')}` };
+      this.profiles.set(i.subdomain, [...(this.profiles.get(i.subdomain) ?? []), doc]);
+      return doc;
+    }
     if (method === 'POST') {
       const docs = (Array.isArray(body) ? body : [body]) as Record<string, unknown>[];
       const out = docs.map((d) => ({ ...d, _id: `fake${(++this.seq).toString(16).padStart(20, '0')}` }));
@@ -91,6 +98,8 @@ export class FakeNightscoutReader implements NightscoutReader {
       return out.sort((a, b) => Date.parse(String(b.created_at)) - Date.parse(String(a.created_at)));
     }
     if (url.pathname.startsWith('/api/v1/profile')) {
+      const own = this.profiles.get(i.subdomain);
+      if (own?.length) return [own[own.length - 1]];
       if (empty) return [];
       // profil Nightscouta: bazy, przeliczniki, wrażliwość, cele (mg/dL), czas działania insuliny
       return [{

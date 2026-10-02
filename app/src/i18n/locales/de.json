@@ -97,6 +97,7 @@
   "an_start": "Start",
   "an_steps": "Erste Schritte",
   "an_steps_n": "{{done}} von {{total}}",
+  "an_therapy": "Therapie",
   "an_today": "Heute",
   "arch_free": "Nach der Testphase wählen Sie einen Tarif und zahlen über unseren Zahlungsanbieter. Ohne Ihre Zahlung wird nichts abgebucht.",
   "arch_paid": "Zahlungen werden über Stripe abgewickelt. Wir sehen oder speichern nie Ihre Karten- oder BLIK-Daten.",

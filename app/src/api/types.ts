@@ -770,9 +770,23 @@ export interface TherapyDto {
   profileAt: Iso | null;
   loop: GlucoseLoopDto | null;
   loopSeenAt: Iso | null;
+  /** the profile can be edited in the panel (no loop – with a loop the profile belongs to AAPS / Loop) */
+  profileEditable: boolean;
+  /** the last change made in the panel and whether the orchestrator has written it to Nightscout yet */
+  profileEdit: { state: 'pending' | 'synced'; error: string | null; requestedAt: Iso; syncedAt: Iso | null } | null;
   days: { date: string; bolus: number; carbs: number; basal: number | null; tdd: number | null }[];
   avg: { bolus: number; carbs: number; basal: number | null; tdd: number | null } | null;
   basalSource: 'loop' | null;
+}
+
+/** PUT /v1/me/therapy/profile – 30-minute blocks from 00:00; sensitivity and targets in mg/dL */
+export interface ProfileInput {
+  name?: string;
+  dia: number;
+  basal: ProfileBlockDto[];
+  carbRatio: ProfileBlockDto[];
+  sens: ProfileBlockDto[];
+  targets: { min: number; low: number; high: number }[];
 }
 
 export interface ChangePlanRequest {

@@ -47,6 +47,7 @@ import type {
   GlucoseItemDto,
   InstancePrefsDto,
   InstancePrefsUpdate,
+  ProfileInput,
   TherapyDto,
   JournalDto,
   JournalEntryDto,
@@ -60,7 +61,7 @@ import type {
   VisitQuestionDto,
 } from '../types';
 import { mockGlucose } from './glucose';
-import { buildCsv, buildJournal, buildReport, buildTherapy, checkEntry, loopMealAt, normalizeTags } from './journal';
+import { buildCsv, buildJournal, buildReport, buildTherapy, checkEntry, loopMealAt, normalizeTags, tzOf, unitsOf } from './journal';
 import { PAYMENT_METHOD_TYPES, canTransition } from '../types';
 import { emitSessionExpired } from '@/lib/sessionEvents';
 import { BACKEND_PLANS, INCIDENTS, METHOD_CURRENCY_RESTRICTIONS, RESERVED_SUBDOMAINS, capabilities, enabledMethods, methodMode, paymentMethods, planById } from './catalog';
@@ -1054,7 +1055,51 @@ export class MockApi implements GlucoApi {
     const id = slot.subscription.id;
     const loop = this.hasLoop(id);
     const loopState = loop ? mockGlucose(this.slots()).find((g) => g.subscriptionId === id)?.loop ?? null : null;
-    return structuredClone(buildTherapy(slot, this.ownEntries(id), { loop, readTherapy: this.prefsOf(id).readTherapy, days: q.days ?? 14, loopState }, Date.now()));
+    return structuredClone(buildTherapy(slot, this.ownEntries(id), { loop, readTherapy: this.prefsOf(id).readTherapy, days: q.days ?? 14, loopState, edited: this.db.profiles?.[id] ?? null }, Date.now()));
+  }
+
+  /** the backend rules of PUT /v1/me/therapy/profile: 30-minute blocks from 00:00, ascending, ranges, low ≤ high; 409 with a loop */
+  async updateTherapyProfile(body: ProfileInput, subscriptionId?: string): Promise<TherapyDto> {
+    await this.gate();
+    this.csrfCheck();
+    const slot = this.slotOf(subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    const id = slot.subscription.id;
+    if (this.hasLoop(id)) fail('loop_detected', 409, 'This person uses a closed loop – change the profile in the loop app');
+    const errors: FieldProblem[] = [];
+    const check = <B extends { min: number }>(field: string, list: B[], ok: (b: B) => boolean) => {
+      if (!list.length || list.length > 48) errors.push({ field, code: 'invalid', message: '1–48 blocks' });
+      list.forEach((b, i) => {
+        if (b.min % 30 !== 0 || b.min < 0 || b.min > 1410 || (i === 0 && b.min !== 0) || (i > 0 && b.min <= list[i - 1]!.min)) errors.push({ field: `${field}.${i}.min`, code: 'invalid', message: 'time' });
+        if (!ok(b)) errors.push({ field: `${field}.${i}`, code: 'invalid', message: 'value out of range' });
+      });
+    };
+    check('basal', body.basal, (b) => b.value >= 0 && b.value <= 15);
+    check('carbRatio', body.carbRatio, (b) => b.value >= 1 && b.value <= 150);
+    check('sens', body.sens, (b) => b.value >= 5 && b.value <= 600);
+    check('targets', body.targets, (b) => b.low >= 60 && b.high <= 270 && b.low <= b.high);
+    if (!(body.dia >= 2 && body.dia <= 10)) errors.push({ field: 'dia', code: 'invalid', message: '2–10 h' });
+    if (errors.length) invalid(errors);
+    const at = new Date().toISOString();
+    this.db.profiles ??= {};
+    this.db.profiles[id] = {
+      at,
+      profile: {
+        name: (body.name ?? 'GlucoHost').trim().slice(0, 40) || 'GlucoHost',
+        units: unitsOf(slot),
+        timezone: tzOf(slot),
+        dia: body.dia,
+        basal: body.basal,
+        carbRatio: body.carbRatio,
+        sens: body.sens,
+        targetLow: body.targets.map((t) => ({ min: t.min, value: t.low })),
+        targetHigh: body.targets.map((t) => ({ min: t.min, value: t.high })),
+        startDate: Date.parse(at),
+      },
+    };
+    this.prefsOf(id).readTherapy = true;
+    this.persist(this.db);
+    return this.getTherapy({ subscriptionId: id });
   }
 
   async exportReportCsv(q: { subscriptionId?: string; days?: 14 | 30 | 90 }): Promise<string> {

@@ -10,6 +10,7 @@ import { previewText } from '@/features/account/previews/text';
 import { AccountShell } from '@/features/dashboard/AccountNav';
 import { cn } from '@/lib/utils';
 import { EntryDialog } from './EntryDialog';
+import { TodayChart, todayChartText, todayTotals } from './TodayChart';
 import { useAccountMe, useGlucose, useNow } from './hooks';
 import { ARROW, ago, chartModel, deltaPer5, fmtDelta, fmtValue, gearRows, personName, statusOf, type GlucoseStatus } from './model';
 import { fill, liveText, type LiveText } from './text';
@@ -177,9 +178,6 @@ function Desktop({ people, p, setPick, range, setRange, now, lang, L, me, onAdd 
   const chart = chartModel(g, now, range, L);
   const pct = new Intl.NumberFormat(lang, { style: 'percent', maximumFractionDigits: 1 });
   const num = new Intl.NumberFormat(lang, { maximumFractionDigits: 1 });
-  const ticks = [range, (range * 2) / 3, range / 3].map((h) => `−${num.format(h)} h`).concat(s.now, ...(chart.forecast ? [s.plus30] : []));
-  const mmol = g.units === 'mmol';
-  const axis = [250, 180, 70].map((v) => fmtValue(v, g.units, lang));
   const loop = g.loop && now - g.loop.at < 6 * 3_600_000 ? g.loop : null;
   const gear = gearRows(g, now, lang, L);
   const lastIns = !loop ? [...g.treatments].reverse().find((x) => x.kind === 'insulin') : undefined;
@@ -187,7 +185,8 @@ function Desktop({ people, p, setPick, range, setRange, now, lang, L, me, onAdd 
   const st = g.stats14 && g.stats14.readings > 0 ? g.stats14 : null;
   const instance = me?.instances?.find((x) => x.subscription.id === g.subscriptionId)?.instance ?? null;
   const notRunning = instance && instance.state !== 'online' && instance.state !== 'provisioning';
-  const letter = (k: number) => s.legend[k]!.charAt(0);
+  const C = todayChartText(lang);
+  const totals = todayTotals(g, now);
 
   return (
     <>
@@ -219,7 +218,7 @@ function Desktop({ people, p, setPick, range, setRange, now, lang, L, me, onAdd 
       </div>
 
       <div className="flex flex-wrap gap-5">
-        <section className="flex min-w-0 flex-[2_1_500px] flex-col gap-[18px] rounded-[18px] border border-border bg-surface p-5 sm:p-6" aria-label={p.name}>
+        <section className="flex min-w-0 flex-[1_1_100%] flex-col gap-[18px] rounded-[18px] border border-border bg-surface p-5 sm:p-6" aria-label={p.name}>
           {g.unreachable ? (
             <p role="status" data-testid="today-unreachable" className="m-0 rounded-xl bg-g-high-bg px-3.5 py-3 text-[0.8rem] font-semibold text-g-high">{L.today.unreachable}</p>
           ) : null}
@@ -248,60 +247,31 @@ function Desktop({ people, p, setPick, range, setRange, now, lang, L, me, onAdd 
                 <Seg label={s.rangeLabel} items={RANGES} value={range as (typeof RANGES)[number]} onChange={setRange} format={(v) => `${v} h`} />
               </div>
 
-              <div className="flex gap-2.5">
-                <div aria-hidden="true" className={cn('relative h-[200px] shrink-0 text-[0.75rem] text-muted', mmol ? 'w-8' : 'w-7')}>
-                  <span className="absolute right-0 top-[15px] -translate-y-1/2">{axis[0]}</span>
-                  <span className="absolute right-0 top-[92px] -translate-y-1/2">{axis[1]}</span>
-                  <span className="absolute right-0 top-[177px] -translate-y-1/2">{axis[2]}</span>
-                </div>
-                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                  <div className="relative h-[200px]" role="img" aria-label={fill(L.today.chartAlt, { h: range })}>
-                    <svg viewBox="0 0 600 200" preserveAspectRatio="none" className="absolute inset-0 block h-full w-full overflow-visible">
-                      <defs>
-                        <linearGradient id="gh-today-area" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0" stopColor="var(--chart-line)" stopOpacity=".22" />
-                          <stop offset="1" stopColor="var(--chart-line)" stopOpacity="0" />
-                        </linearGradient>
-                      </defs>
-                      <line x1="0" y1="15" x2="600" y2="15" stroke="var(--border)" strokeDasharray="3 6" vectorEffect="non-scaling-stroke" />
-                      <line x1="0" y1="190" x2="600" y2="190" stroke="var(--border)" strokeDasharray="3 6" vectorEffect="non-scaling-stroke" />
-                      <rect x="0" y="92" width="600" height="85" rx="8" fill="var(--chart-band)" />
-                      {chart.area ? <path d={chart.area} fill="url(#gh-today-area)" /> : null}
-                      <path data-testid="today-line" d={chart.line} fill="none" stroke="var(--chart-line)" strokeWidth="3" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
-                      {chart.forecast ? <path data-testid="today-forecast" d={chart.forecast} fill="none" stroke="var(--chart-line)" strokeWidth="2.5" strokeDasharray="2 6" strokeLinecap="round" vectorEffect="non-scaling-stroke" /> : null}
-                    </svg>
-                    {chart.markers.map((m, i) => (
-                      <span
-                        key={i}
-                        title={m.title}
-                        data-testid="today-marker"
-                        className="absolute grid h-[22px] w-[22px] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full text-[0.7rem] font-extrabold shadow-[0_0_0_2px_var(--surface)]"
-                        style={{ left: `${(m.x / 600) * 100}%`, top: `calc(${m.y / 2}% - 20px)`, background: MARK[m.kind]!.bg, color: MARK[m.kind]!.fg }}
-                      >
-                        {letter(m.kind)}
-                      </span>
-                    ))}
-                    {chart.last ? (
-                      <span
-                        className="absolute -ml-[7px] -mt-[7px] h-3.5 w-3.5 rounded-full bg-[var(--chart-line)] shadow-[0_0_0_3px_var(--surface),0_2px_6px_rgba(14,107,94,0.35)]"
-                        style={{ left: `${(chart.last.x / 600) * 100}%`, top: `${chart.last.y / 2}%` }}
-                      />
-                    ) : null}
-                  </div>
-                  <div aria-hidden="true" data-testid="today-ticks" className="flex justify-between text-[0.7rem] text-muted">
-                    {ticks.map((x) => <span key={x}>{x}</span>)}
-                  </div>
-                </div>
-              </div>
-
+              <TodayChart g={g} now={now} hours={range} lang={lang} L={L} alt={fill(L.today.chartAlt, { h: range })} />
               <div className="flex flex-wrap gap-4 text-[0.75rem] text-muted">
                 {s.legend.map((l, i) => (
-                  <span key={l} className="flex items-center gap-1.5"><span aria-hidden="true" className="h-3.5 w-3.5 rounded-full" style={{ background: MARK[i]!.bg }} />{l}</span>
+                  <span key={l} className="flex items-center gap-1.5">
+                    <span aria-hidden="true" className={cn(i === 0 ? 'h-3 w-3 rounded-full' : i === 1 ? 'h-3.5 w-1.5 rounded-sm' : 'h-2 w-4 rounded-full')} style={{ background: MARK[i]!.bg }} />
+                    {l}
+                  </span>
                 ))}
                 {chart.forecast && loop ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="w-4 border-t-2 border-dotted border-[var(--chart-line)]" />{s.forecast.replace('AAPS', loop.app)}</span> : null}
               </div>
             </>
           )}
+
+          {p.status !== 'none' ? (
+            <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 rounded-xl bg-surface2/70 px-3.5 py-2.5 text-[0.85rem]" data-testid="today-totals">
+              <span className="text-[0.75rem] font-bold uppercase tracking-[0.06em] text-muted">{C.today}</span>
+              {totals.insulin || totals.carbs || totals.activity ? (
+                <>
+                  {totals.insulin ? <span><b>{fill(C.insulinSum, { u: num.format(totals.insulin) })}</b> <span className="text-muted">({fill(C.doses, { n: totals.doses })})</span></span> : null}
+                  {totals.carbs ? <b>{fill(C.carbsSum, { g: num.format(totals.carbs) })}</b> : null}
+                  {totals.activity ? <b>{fill(C.activitySum, { m: totals.activity })}</b> : null}
+                </>
+              ) : <span className="text-muted">{C.none}</span>}
+            </div>
+          ) : null}
 
           <div className="flex flex-col gap-2 border-t border-border pt-3.5">
             <div className="flex flex-wrap gap-2">
@@ -315,7 +285,7 @@ function Desktop({ people, p, setPick, range, setRange, now, lang, L, me, onAdd 
           </div>
         </section>
 
-        <section className="flex min-w-0 flex-[1_1_280px] flex-col gap-3" aria-label={s.gearH}>
+        <section className="grid min-w-0 flex-[1_1_100%] grid-cols-[repeat(auto-fit,minmax(230px,1fr))] items-start gap-3" aria-label={s.gearH}>
           {loop ? (
             <div className="flex flex-col gap-3.5 rounded-2xl bg-[#14201E] p-[18px] text-[#F6F4EF] dark:border dark:border-white/10" data-testid="today-loop">
               <div className="flex items-center justify-between gap-2">

@@ -306,6 +306,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     getInstancePrefs: (subscriptionId, o) => get<InstancePrefsDto>(`/me/instance/preferences${subQ(subscriptionId)}`, o),
     updateInstancePrefs: (body, subscriptionId) => request<InstancePrefsDto>('PUT', `/me/instance/preferences${subQ(subscriptionId)}`, { body }),
     getTherapy: (q, o) => get<TherapyDto>(`/me/therapy${query(q)}`, o),
+    updateTherapyProfile: (body, subscriptionId) => request<TherapyDto>('PUT', `/me/therapy/profile${subQ(subscriptionId)}`, { body }),
     addVisitQuestion: (text, subscriptionId) => post<VisitQuestionDto>(`/me/visit-questions${subQ(subscriptionId)}`, { text }),
     setVisitQuestionDone: (id, done) => request<VisitQuestionDto>('PATCH', `/me/visit-questions/${encodeURIComponent(id)}`, { body: { done } }),
     deleteVisitQuestion: async (id) => {

@@ -172,9 +172,19 @@ function tempBasals(from: number, to: number) {
   return out;
 }
 
-export function buildTherapy(slot: Slot, own: JournalEntryDto[], o: { loop: boolean; readTherapy: boolean; days: number; loopState: TherapyDto['loop'] }, now: number): TherapyDto {
+export function buildTherapy(
+  slot: Slot,
+  own: JournalEntryDto[],
+  o: { loop: boolean; readTherapy: boolean; days: number; loopState: TherapyDto['loop']; edited?: { profile: TherapyProfileDto; at: string } | null },
+  now: number,
+): TherapyDto {
   const tz = tzOf(slot);
-  const base = { subscriptionId: slot.subscription.id, units: unitsOf(slot), timeZone: tz, readTherapy: o.readTherapy, loopSeenAt: o.loop ? new Date(now - 180_000).toISOString() : null };
+  const base = {
+    subscriptionId: slot.subscription.id, units: unitsOf(slot), timeZone: tz, readTherapy: o.readTherapy, loopSeenAt: o.loop ? new Date(now - 180_000).toISOString() : null,
+    profileEditable: !o.loop,
+    // the mock "orchestrator" writes the profile to Nightscout at once
+    profileEdit: o.edited ? { state: 'synced' as const, error: null, requestedAt: o.edited.at, syncedAt: o.edited.at } : null,
+  };
   if (!o.readTherapy || !slot.instance || slot.instance.state !== 'online') {
     return { ...base, profile: null, profileAt: null, loop: o.readTherapy ? o.loopState : null, days: [], avg: null, basalSource: null };
   }
@@ -189,7 +199,8 @@ export function buildTherapy(slot: Slot, own: JournalEntryDto[], o: { loop: bool
     if (i.kind === 'insulin') d.bolus += i.insulin ?? 0;
     if (i.kind === 'meal') d.carbs += i.carbs ?? 0;
   }
-  const basal = o.loop ? new Map(basalByDay(MOCK_PROFILE.basal, tempBasals(from, now), from, now, tz).map((b) => [b.date, b.units])) : null;
+  const profile = o.edited?.profile ?? MOCK_PROFILE;
+  const basal = o.loop ? new Map(basalByDay(profile.basal, tempBasals(from, now), from, now, tz).map((b) => [b.date, b.units])) : null;
   const r2 = (n: number) => Math.round(n * 100) / 100;
   const list = [...days].map(([date, v]) => {
     const b = basal ? basal.get(date) ?? 0 : null;
@@ -199,8 +210,8 @@ export function buildTherapy(slot: Slot, own: JournalEntryDto[], o: { loop: bool
   const s = (k: 'bolus' | 'carbs' | 'basal' | 'tdd') => list.reduce((a, x) => a + (x[k] ?? 0), 0);
   return {
     ...base,
-    profile: MOCK_PROFILE,
-    profileAt: new Date(now - 10 * 60_000).toISOString(),
+    profile,
+    profileAt: o.edited?.at ?? new Date(now - 10 * 60_000).toISOString(),
     loop: o.loopState,
     days: list,
     avg: { bolus: r2(s('bolus') / n), carbs: Math.round(s('carbs') / n), basal: basal ? r2(s('basal') / n) : null, tdd: basal ? r2(s('tdd') / n) : null },
