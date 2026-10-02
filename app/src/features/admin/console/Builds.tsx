@@ -1,0 +1,233 @@
+import { useApi } from '@/api/context';
+import type { AdminBuildsDto, AdminLogDto, AdminLogWho, AdminSettingsDto } from '@/api/types';
+import { useState } from 'react';
+import { useLive } from '@/components/Live';
+import { ProblemAlert } from '@/components/ProblemAlert';
+import { toProblem } from '@/api/problem';
+import type { ProblemDetails } from '@/api/types';
+import { useAsync } from '@/lib/async';
+import { cn } from '@/lib/utils';
+import { fill } from '@/features/account/live/text';
+import { BuildWindowCard } from '../BuildWindowCard';
+import { btnGhost, btnPrimary, card, Kpi, money, mono, PageTitle, Pill, Section, useConsole } from './shared';
+
+/* Buildy APK, Aktywność i logi, Ustawienia – the three "System / Konfiguracja" screens of the mock-up */
+
+const B_TONE = {
+  queued: 'bg-[#E3ECF8] text-[#2A5DA8]',
+  building: 'bg-[#EEEAF6] text-[#5B4A8A]',
+  done: 'bg-[#E4F4EC] text-[#0B7A52]',
+  error: 'bg-[#FBE4E4] text-[#B42A2A]',
+  canceled: 'bg-[#ECE8DF] text-[#4A5654]',
+} as const;
+
+export function Builds() {
+  const { T, lang } = useConsole();
+  const api = useApi();
+  const builds = useAsync<AdminBuildsDto>((signal) => api.getAdminBuilds({ signal }), [api]);
+  const b = builds.data;
+  const dt = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  return (
+    <>
+      <PageTitle title={T.buildsH} sub={T.buildsP} />
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-3" data-testid="admin-build-kpis">
+        <Kpi label={T.bk.queued} value={b ? String(b.stats.queued) : '—'} />
+        <Kpi label={T.bk.today} value={b ? fill(T.bk.todayV, { n: b.stats.today }) : '—'} />
+        <Kpi label={T.bk.avg} value={b?.stats.avgMin != null ? fill(T.bk.avgV, { n: b.stats.avgMin }) : '—'} />
+        <Kpi label={T.bk.errors} value={b ? String(b.stats.errorsToday) : '—'} sub={b?.stats.lastError ?? undefined} subClass={b?.stats.errorsToday ? 'text-[#B42A2A]' : undefined} />
+      </div>
+      <Section a={builds} T={T} h="h-48">
+        {(d) => {
+          const cur = d.runner.current;
+          return (
+            <div className="flex flex-wrap gap-4">
+              <section className={cn(card, 'flex-[1_1_380px] gap-3 px-[22px] py-5')} aria-labelledby="adm-runner-h" data-testid="admin-runner">
+                <div className="flex items-center justify-between gap-3">
+                  <h2 id="adm-runner-h" className={cn('m-0 text-[0.94rem] font-semibold', mono)}>{d.runner.name}</h2>
+                  <Pill className={d.runner.state === 'working' ? B_TONE.building : d.runner.state === 'idle' ? B_TONE.done : B_TONE.canceled}>{T.runner[d.runner.state]}</Pill>
+                </div>
+                {cur ? (
+                  <>
+                    <span className="text-[0.8rem] text-muted">{fill(T.runnerLine, { host: cur.subdomain, v: cur.version, stage: T.stages[cur.stage] })}</span>
+                    <div aria-hidden="true" className="h-2 overflow-hidden rounded bg-surface2"><div className="h-full rounded bg-[#5B4A8A]" style={{ width: `${cur.progress}%` }} /></div>
+                    <div className="flex flex-wrap gap-5 text-[0.8rem]">
+                      <span className="text-muted">CPU <b className="text-foreground tabular-nums">{cur.cpuPct}%</b></span>
+                      <span className="text-muted">RAM <b className="text-foreground tabular-nums">{fill(T.ofGb, { v: cur.ramGb, max: cur.ramTotalGb })}</b></span>
+                      <span className="text-muted">{T.left} <b className="text-foreground tabular-nums">{fill(T.leftV, { n: cur.etaMin })}</b></span>
+                    </div>
+                  </>
+                ) : <p className="m-0 text-[0.875rem] text-muted">{T.runnerIdle}</p>}
+              </section>
+              <section className={cn(card, 'flex-[1_1_320px] gap-2 px-[22px] py-5')} aria-labelledby="adm-queue-h">
+                <h2 id="adm-queue-h" className="m-0 text-[1rem] font-extrabold">{T.queueH}</h2>
+                {!d.queue.length ? <p className="m-0 text-[0.875rem] text-muted">{T.queueNone}</p> : null}
+                <ol className="m-0 list-none p-0">
+                  {d.queue.map((q) => (
+                    <li key={q.position} className="flex items-center gap-3 border-b border-border py-2.5 text-[0.8rem] last:border-b-0">
+                      <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-surface2 text-[0.69rem] font-bold">{q.position}</span>
+                      <span className="flex min-w-0 flex-1 flex-col"><b className={cn('truncate', mono)}>{q.subdomain}</b><span className="truncate text-[0.75rem] text-muted">{q.email} · AAPS {q.version}</span></span>
+                      <span className="text-muted tabular-nums">{fill(T.etaV, { n: q.etaMin })}</span>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+            </div>
+          );
+        }}
+      </Section>
+      <BuildWindowCard />
+      <section className={cn(card, 'overflow-hidden')} aria-labelledby="adm-rb-h">
+        <h2 id="adm-rb-h" className="m-0 px-[22px] py-4 text-[1rem] font-extrabold">{T.recentBuilds}</h2>
+        <div className="border-t border-border">
+          <Section a={builds} T={T}>
+            {(d) => (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[640px] border-collapse text-[0.8rem]" data-testid="admin-builds">
+                  <tbody>
+                    {d.recent.map((r) => (
+                      <tr key={r.id} className="border-b border-border last:border-b-0">
+                        <td className="whitespace-nowrap px-[22px] py-3 tabular-nums text-muted">{dt.format(new Date(r.at))}</td>
+                        <td className="px-2 py-3"><b className={cn('block', mono)}>{r.subdomain}</b><span className="text-[0.75rem] text-muted">{r.email}</span></td>
+                        <td className="px-2 py-3 text-muted">AAPS {r.version}</td>
+                        <td className="px-2 py-3"><Pill className={B_TONE[r.status]}>{T.bStatus[r.status]}</Pill></td>
+                        <td className="px-[22px] py-3 text-right tabular-nums">{r.durationMin != null ? fill(T.bk.avgV, { n: r.durationMin }) : '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Section>
+        </div>
+      </section>
+    </>
+  );
+}
+
+const WHO_TONE: Record<AdminLogWho, string> = {
+  admin: 'bg-[#EEEAF6] text-[#5B4A8A]',
+  customer: 'bg-[#E3ECF8] text-[#2A5DA8]',
+  system: 'bg-[#ECE8DF] text-[#4A5654]',
+  billing: 'bg-[#FBF0DE] text-[#9A5B10]',
+};
+
+export function Logs() {
+  const { T, lang, q } = useConsole();
+  const api = useApi();
+  const [who, setWho] = useState<AdminLogWho | 'all'>('all');
+  const logs = useAsync<AdminLogDto[]>((signal) => api.listAdminLogs(who, { signal }), [api, who]);
+  const dt = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const needle = q.trim().toLowerCase();
+  return (
+    <>
+      <PageTitle title={T.logsH} sub={T.logsP} />
+      <section className={cn(card, 'overflow-hidden')}>
+        <div role="group" aria-label={T.logsH} className="flex flex-wrap gap-1.5 border-b border-border px-4 py-3.5">
+          {(['all', 'admin', 'customer', 'system', 'billing'] as const).map((k) => (
+            <button key={k} type="button" aria-pressed={who === k} onClick={() => setWho(k)} className={cn('h-8 rounded-full border px-3 text-[0.8rem] font-semibold', who === k ? 'border-foreground bg-foreground text-surface' : 'border-border bg-surface text-muted hover:text-foreground')}>{T.logF[k]}</button>
+          ))}
+        </div>
+        <Section a={logs} T={T}>
+          {(ls) => {
+            const rows = needle ? ls.filter((l) => `${l.text} ${l.target}`.toLowerCase().includes(needle)) : ls;
+            return (
+              <>
+                {!rows.length ? <p className="m-0 p-10 text-center text-[0.875rem] text-muted">{T.noLogs}</p> : null}
+                <ul className="m-0 list-none p-0" data-testid="admin-logs">
+                  {rows.map((l) => (
+                    <li key={l.id} className="flex flex-wrap items-center gap-3 border-b border-border px-5 py-3 text-[0.8rem] last:border-b-0">
+                      <span className="w-[110px] shrink-0 tabular-nums text-muted">{dt.format(new Date(l.at))}</span>
+                      <Pill className={WHO_TONE[l.who]}>{T.who[l.who]}</Pill>
+                      <span className="min-w-0 flex-[1_1_240px]">{l.text}</span>
+                      <span className={cn('truncate text-[0.75rem] text-muted', mono)}>{l.target}</span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            );
+          }}
+        </Section>
+      </section>
+    </>
+  );
+}
+
+export function Settings() {
+  const { T, lang, reloadAll } = useConsole();
+  const api = useApi();
+  const { toast } = useLive();
+  const settings = useAsync<AdminSettingsDto>((signal) => api.getAdminSettings({ signal }), [api]);
+  const [draft, setDraft] = useState<{ base: number; v: number } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<ProblemDetails | null>(null);
+  const s = settings.data;
+  // the draft belongs to the loaded total: a reload with another total drops it
+  const total = draft && s && draft.base === s.seats.total ? draft.v : (s?.seats.total ?? 0);
+  const setTotal = (v: number) => s && setDraft({ base: s.seats.total, v: Math.max(s.seats.taken, v) });
+
+  async function save() {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await api.updateAdminSeats(total);
+      toast(T.seatsSaved);
+      setDraft(null);
+      settings.reload();
+      reloadAll();
+    } catch (e) {
+      setProblem(toProblem(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const row = 'flex flex-wrap items-center justify-between gap-3 border-b border-border py-3 text-[0.875rem] last:border-b-0';
+  return (
+    <>
+      <PageTitle title={T.settingsH} sub={T.settingsP} />
+      <Section a={settings} T={T} h="h-64">
+        {(st) => (
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(340px,1fr))] gap-4">
+            <section className={cn(card, 'gap-3 px-[22px] py-5')} aria-labelledby="adm-seats-h" data-testid="admin-settings-seats">
+              <h2 id="adm-seats-h" className="m-0 text-[1rem] font-extrabold">{T.seatsH}</h2>
+              <div className="flex items-center gap-3">
+                <button type="button" aria-label={T.seatsMinus} disabled={total <= st.seats.taken} onClick={() => setTotal(total - 1)} className={cn(btnGhost, 'h-10 w-10 px-0 text-[1.1rem]')}>−</button>
+                <output aria-live="polite" className="min-w-[64px] text-center text-[2rem] font-extrabold tabular-nums" data-testid="admin-seats-total">{total}</output>
+                <button type="button" aria-label={T.seatsPlus} onClick={() => setTotal(total + 1)} className={cn(btnGhost, 'h-10 w-10 px-0 text-[1.1rem]')}>+</button>
+                <span className="text-[0.8rem] text-muted">{fill(T.seatsTaken, { taken: st.seats.taken, free: total - st.seats.taken })}</span>
+              </div>
+              <p className="m-0 text-[0.75rem] leading-relaxed text-muted">{T.seatsNote}</p>
+              {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+              <button type="button" disabled={busy || total === st.seats.total} onClick={() => void save()} className={cn(btnPrimary, 'self-start')}>{T.seatsSave}</button>
+            </section>
+            <section className={cn(card, 'px-[22px] py-5')} aria-labelledby="adm-prices-h">
+              <h2 id="adm-prices-h" className="m-0 mb-1 text-[1rem] font-extrabold">{T.pricesH}</h2>
+              {st.prices.map((p) => <div key={p.plan} className={row}><span>{T.plans[p.plan]}</span><b className="tabular-nums">{fill(T.perPerson, { v: money(p.amountMinor, p.currency, lang) })}</b></div>)}
+              <div className={row}><span>{T.trialRow}</span><b>{fill(T.daysV, { n: st.trialDays })}</b></div>
+            </section>
+            <section className={cn(card, 'px-[22px] py-5')} aria-labelledby="adm-limits-h">
+              <h2 id="adm-limits-h" className="m-0 mb-1 text-[1rem] font-extrabold">{T.limitsH}</h2>
+              <div className={row}><span>{T.lim.builds}</span><b>{fill(T.lim.buildsV, { n: st.limits.buildsPerDay })}</b></div>
+              <div className={row}><span>{T.lim.files}</span><b>{fill(T.lim.filesV, { n: st.limits.apkFiles, mb: st.limits.apkStorageMb })}</b></div>
+              <div className={row}><span>{T.lim.keep}</span><b>{fill(T.daysV, { n: st.limits.fileDays })}</b></div>
+              <div className={row}><span>{T.lim.after}</span><b>{fill(T.daysV, { n: st.limits.dataAfterSuspendDays })}</b></div>
+            </section>
+            <section className={cn(card, 'gap-1 px-[22px] py-5')} aria-labelledby="adm-admins-h">
+              <div className="flex items-center justify-between gap-3">
+                <h2 id="adm-admins-h" className="m-0 text-[1rem] font-extrabold">{T.adminsH}</h2>
+                <button type="button" disabled className={btnGhost} title={T.soon}>{T.add} · {T.soon}</button>
+              </div>
+              {st.admins.map((a) => (
+                <div key={a.email} className={row}>
+                  <span className="flex min-w-0 flex-col"><b>{a.name}</b><span className="truncate text-[0.75rem] text-muted">{a.email}</span></span>
+                  <Pill className="bg-surface2 text-muted">{T.roles[a.role]}</Pill>
+                </div>
+              ))}
+              <p className="m-0 pt-2 text-[0.75rem] leading-relaxed text-muted">{T.rolesNote}</p>
+            </section>
+          </div>
+        )}
+      </Section>
+    </>
+  );
+}

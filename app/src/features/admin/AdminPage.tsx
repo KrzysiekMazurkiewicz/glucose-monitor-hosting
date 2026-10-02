@@ -1,80 +1,48 @@
-import { LogOut, Pause, Play, RotateCcw, Server, Zap } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { Activity, CreditCard, ExternalLink, Gift, Hammer, LayoutDashboard, LogOut, Menu, Search, Server, Settings as SettingsIcon, Users, X } from 'lucide-react';
+import { useEffect, useMemo, useState, type ComponentType } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate } from 'react-router-dom';
-import { useApi } from '@/api/context';
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useApi, useMockControl } from '@/api/context';
 import { toProblem } from '@/api/problem';
-import type { AdminCustomerDto, AdminStatusFilter, Currency, ProblemDetails, UnrefundedPaymentDto } from '@/api/types';
+import type { AdminCustomerDto } from '@/api/types';
 import { Banner } from '@/components/Banner';
 import { useLive } from '@/components/Live';
+import { LogoMark } from '@/components/Logo';
 import { PageHeading } from '@/components/PageHeading';
 import { Page } from '@/components/PageShell';
-import { ProblemAlert } from '@/components/ProblemAlert';
-import { Badge, type BadgeTone } from '@/components/ui/badge';
-import { Button, buttonVariants } from '@/components/ui/button';
-import { Card, CardTitle } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
-import { Progress } from '@/components/ui/progress';
+import { buttonVariants } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { BuildWindowCard } from './BuildWindowCard';
-import { ConfirmDialog } from '@/features/dashboard/dialogs';
-import { Segmented } from '@/features/pricing/PricingSection';
 import { useAuth } from '@/features/auth/AuthContext';
 import { useAsync } from '@/lib/async';
-import { agoParts, formatDate, formatMoney } from '@/lib/format';
-import { planLabel } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
+import { fill } from '@/features/account/live/text';
+import { consoleText } from './consoleText';
+import { Builds, Logs, Settings } from './console/Builds';
+import { ClientDrawer } from './console/ClientDrawer';
+import { Clients } from './console/Clients';
+import { GrantDialog, Grants } from './console/Grants';
+import { Overview, useAttention } from './console/Overview';
+import { Payments } from './console/Payments';
+import { Resources } from './console/Resources';
+import { btnPrimary, ConsoleCtx, SCREENS, type ConsoleData, type Screen, useConsole } from './console/shared';
 
-const EVENT_LABEL_MAX = 40;
+/* the admin console (/admin, /admin/:screen) – the "Panel admina" mock-up: a dark sidebar, a top bar and 8 screens.
+   Only the admin part of the product; the customer account (/dashboard) is untouched. */
 
-interface RefundTarget {
-  payment: UnrefundedPaymentDto;
-  email: string;
-}
+const NAV: { group: 'business' | 'system' | 'config'; items: { s: Screen; icon: ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' }> }[] }[] = [
+  { group: 'business', items: [{ s: 'overview', icon: LayoutDashboard }, { s: 'clients', icon: Users }, { s: 'grants', icon: Gift }, { s: 'payments', icon: CreditCard }] },
+  { group: 'system', items: [{ s: 'resources', icon: Server }, { s: 'builds', icon: Hammer }, { s: 'logs', icon: Activity }] },
+  { group: 'config', items: [{ s: 'settings', icon: SettingsIcon }] },
+];
 
-const money = (p: UnrefundedPaymentDto, lang: string) => formatMoney(p.amountMinor, (p.currency === 'PLN' ? 'PLN' : 'EUR') as Currency, lang);
+const SCREEN_EL: Record<Screen, ComponentType> = { overview: Overview, clients: Clients, resources: Resources, grants: Grants, payments: Payments, builds: Builds, logs: Logs, settings: Settings };
+
+const notInBackendAsNull = <T,>(p: Promise<T>): Promise<T | null> => p.catch((e: unknown) => (toProblem(e).code === 'not_in_backend' ? null : Promise.reject(e)));
 
 export function AdminPage() {
-  const { t, i18n } = useTranslation();
-  const lang = i18n.language;
-  const api = useApi();
-  const { session, signOut } = useAuth();
-  const { toast } = useLive();
-  const nav = useNavigate();
-  const [signingOut, setSigningOut] = useState(false);
+  const { t } = useTranslation();
+  const { session } = useAuth();
   const owner = session?.role === 'admin';
-  const [q, setQ] = useState('');
-  const [debounced, setDebounced] = useState('');
-  const [filter, setFilter] = useState<AdminStatusFilter>('all');
-  const [actionError, setActionError] = useState<ProblemDetails | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [refund, setRefund] = useState<RefundTarget | null>(null);
-  const [refundBusy, setRefundBusy] = useState(false);
-  const [refundError, setRefundError] = useState<ProblemDetails | null>(null);
-  // payments marked in this session: hidden at once, so the stale row (until refunds.reload lands) cannot be marked again
-  const [markedIds, setMarkedIds] = useState<ReadonlySet<string>>(() => new Set());
-  // the dialog is opened from code (no Radix trigger), so focus goes back to the button that opened it explicitly
-  const refundOpener = useRef<HTMLElement | null>(null);
-  const closeRefund = () => {
-    setRefund(null);
-    const el = refundOpener.current;
-    refundOpener.current = null;
-    window.setTimeout(() => el?.isConnected && el.focus(), 0);
-  };
-
-  useEffect(() => {
-    const id = window.setTimeout(() => setDebounced(q), 250);
-    return () => window.clearTimeout(id);
-  }, [q]);
-
-  // MRR / capacity / events are "brak w backendzie" (mock only): the http adapter rejects with `not_in_backend`, the page then
-  // derives the counters from GET /v1/admin/accounts and hides the rest
-  const metrics = useAsync((s) => (owner ? api.getAdminMetrics({ signal: s }).catch((e: unknown) => (toProblem(e).code === 'not_in_backend' ? null : Promise.reject(e))) : Promise.resolve(null)), [api, owner]);
-  const status = useAsync((s) => (owner ? api.getStatus({ signal: s }) : Promise.resolve(null)), [api, owner]);
-  const customers = useAsync((s) => (owner ? api.listAdminCustomers({ q: debounced, status: filter }, { signal: s }) : Promise.resolve([] as AdminCustomerDto[])), [api, owner, debounced, filter]);
-  // payments received while the account was suspended by an admin and not yet refunded (GET /v1/admin/accounts → unrefundedPayments)
-  const refunds = useAsync((s) => (owner ? api.listAdminCustomers({ status: 'refund' }, { signal: s }) : Promise.resolve([] as AdminCustomerDto[])), [api, owner]);
-  const events = useAsync((s) => (owner ? api.listAdminEvents({ signal: s }).catch((e: unknown) => (toProblem(e).code === 'not_in_backend' ? [] : Promise.reject(e))) : Promise.resolve([])), [api, owner, customers.data]);
 
   if (session === null) return <Page><Skeleton className="h-40" /></Page>;
   if (!owner) {
@@ -92,9 +60,55 @@ export function AdminPage() {
       </Page>
     );
   }
+  return <AdminConsole />;
+}
+
+function AdminConsole() {
+  const { t, i18n } = useTranslation();
+  const lang = i18n.language;
+  const T = useMemo(() => consoleText(lang), [lang]);
+  const api = useApi();
+  const nav = useNavigate();
+  const { screen: param } = useParams();
+  const [params, setParams] = useSearchParams();
+  const [q, setQ] = useState('');
+  const [debounced, setDebounced] = useState('');
+  const [grantFor, setGrantFor] = useState<{ sub?: string } | null>(null);
+  const [menu, setMenu] = useState(false);
+  const screen = (SCREENS as string[]).includes(param ?? 'overview') ? ((param ?? 'overview') as Screen) : null;
+
+  useEffect(() => {
+    const id = window.setTimeout(() => setDebounced(q), 250);
+    return () => window.clearTimeout(id);
+  }, [q]);
+
+  const customers = useAsync((s) => api.listAdminCustomers({ q: debounced, status: 'all' }, { signal: s }), [api, debounced]);
+  // payments received while the account was suspended by an admin and not yet refunded (GET /v1/admin/accounts → unrefundedPayments)
+  const refunds = useAsync((s) => api.listAdminCustomers({ status: 'refund' }, { signal: s }), [api]);
+  const instances = useAsync((s) => api.listAdminInstances({ signal: s }), [api]);
+  // grants and activity are "brak w backendzie" for now: null = the screens hide what depends on them
+  const grants = useAsync((s) => notInBackendAsNull(api.listAdminGrants({ signal: s })), [api]);
+  const activity = useAsync((s) => notInBackendAsNull(api.getAdminActivity({ signal: s })), [api]);
+
+  const client = params.get('client');
+  const data: ConsoleData = {
+    T,
+    lang,
+    customers,
+    refunds,
+    instances,
+    grants,
+    activity,
+    q: debounced,
+    openClient: (sub) => setParams((p) => { const n = new URLSearchParams(p); n.set('client', sub); return n; }),
+    openGrant: (sub) => setGrantFor({ sub }),
+    go: (s) => { setMenu(false); nav(s === 'overview' ? '/admin' : `/admin/${s}`); },
+    reloadAll: () => { customers.reload(); refunds.reload(); instances.reload(); grants.reload(); activity.reload(); },
+  };
+
+  if (!screen) return <Navigate to="/admin" replace />;
   // the session has no 2FA claim (admin-no-2fa): every /v1/admin/* answers 403 admin_2fa_required → sign in again through /admin/login
-  const need2fa = [customers.error, metrics.error, status.error].some((e) => e?.code === 'admin_2fa_required');
-  if (need2fa) {
+  if ([customers.error, refunds.error, instances.error].some((e) => e?.code === 'admin_2fa_required')) {
     return (
       <Page narrow>
         <PageHeading title={t('a_2fa_h')} />
@@ -106,64 +120,37 @@ export function AdminPage() {
     );
   }
 
-  const payBadge = (c: AdminCustomerDto): { tone: BadgeTone; label: string } =>
-    c.accountStatus === 'suspended' ? { tone: 'bad', label: c.suspendedByAdmin ? t('susp_badge_admin') : t('pay_unpaid') }
-    : c.accountStatus === 'past_due' ? { tone: 'warn', label: t('pay_failed') }
-    : c.plan === 'trial' ? { tone: 'info', label: t('p_trial') }
-    : { tone: 'ok', label: t('pay_active') };
-  const instBadge = (c: AdminCustomerDto): { tone: BadgeTone; label: string } =>
-    c.instanceState === 'online' ? { tone: 'ok', label: t('inst_online') }
-    : c.instanceState === 'stopped' || c.instanceState === 'suspended' ? { tone: 'bad', label: t('inst_susp') }
-    : c.instanceState === 'failed' ? { tone: 'bad', label: t('inst_failed') }
-    : c.instanceState === null ? { tone: 'neutral', label: '—' }
-    : { tone: 'info', label: t('inst_provisioning') };
+  const El = SCREEN_EL[screen];
+  return (
+    <ConsoleCtx.Provider value={data}>
+      <div className="flex min-h-dvh bg-[#F6F4EF] text-foreground dark:bg-background" data-testid="admin-console">
+        <Sidebar screen={screen} open={menu} onClose={() => setMenu(false)} />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <Topbar q={q} setQ={setQ} onMenu={() => setMenu(true)} />
+          <div className="mx-auto flex w-full max-w-[1320px] flex-col gap-5 px-4 py-6 sm:px-8 sm:py-7" data-testid={`admin-screen-${screen}`}>
+            <El />
+          </div>
+        </div>
+      </div>
+      {client ? <ClientDrawer subscriptionId={client} onClose={() => setParams((p) => { const n = new URLSearchParams(p); n.delete('client'); return n; })} /> : null}
+      {grantFor ? <GrantDialog initial={grantFor.sub} onClose={() => setGrantFor(null)} /> : null}
+    </ConsoleCtx.Provider>
+  );
+}
 
-  async function toggle(c: AdminCustomerDto) {
-    setBusyId(c.id);
-    setActionError(null);
-    try {
-      const suspended = c.accountStatus === 'suspended';
-      // a customer suspended by an admin is released with /unsuspend, one suspended for non-payment with /resume
-      if (suspended) await api.resumeCustomer(c.id, c.suspendedByAdmin);
-      else await api.suspendCustomer(c.id);
-      // one account may hold several instances (one row each): name the instance, not just the e-mail
-      const who = c.subdomain ? `${c.email} (${c.subdomain})` : c.email;
-      toast(suspended ? t('a_resumed', { n: who }) : t('a_suspended', { n: who }));
-      customers.reload();
-      refunds.reload();
-      metrics.reload();
-    } catch (e) {
-      setActionError(toProblem(e));
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  async function markRefunded() {
-    if (!refund) return;
-    setRefundBusy(true);
-    setRefundError(null);
-    try {
-      // the 2FA requirement = the admin session (login with TOTP); the backend has no extra step-up for this action
-      const res = await api.markPaymentRefunded(refund.payment.id);
-      const id = refund.payment.id;
-      setMarkedIds((s) => new Set(s).add(id));
-      toast(res.alreadyMarked ? t('a_refund_already') : t('a_refund_done', { amount: money(refund.payment, lang), email: refund.email }));
-      closeRefund();
-      customers.reload();
-      refunds.reload();
-    } catch (e) {
-      const p = toProblem(e);
-      if (p.code === 'payment_not_found' || p.code === 'payment_not_received_on_admin_suspended') {
-        // the list is stale: show the reason in the dialog and refresh the list behind it
-        customers.reload();
-        refunds.reload();
-      }
-      setRefundError(p);
-    } finally {
-      setRefundBusy(false);
-    }
-  }
+function Sidebar({ screen, open, onClose }: { screen: Screen; open: boolean; onClose: () => void }) {
+  const { t } = useTranslation();
+  const { T, customers, refunds, grants } = useConsole();
+  const { session, signOut } = useAuth();
+  const { toast } = useLive();
+  const nav = useNavigate();
+  const mock = !!useMockControl();
+  const [signingOut, setSigningOut] = useState(false);
+  const badge: Partial<Record<Screen, number>> = {
+    clients: customers.data?.filter((c: AdminCustomerDto) => c.accountStatus === 'past_due').length,
+    grants: grants.data?.length,
+    payments: refunds.data?.reduce((a, c) => a + c.unrefundedPayments.length, 0),
+  };
 
   // POST /v1/auth/logout (admin too: it bumps token_version, so the admin token is dead everywhere), then the local session is cleared
   async function adminSignOut() {
@@ -173,197 +160,95 @@ export function AdminPage() {
     nav('/admin/login', { replace: true });
   }
 
-  const list = customers.data ?? [];
-  const refundRows = (refunds.data ?? []).flatMap((c) => c.unrefundedPayments.filter((payment) => !markedIds.has(payment.id)).map((payment) => ({ payment, email: c.email, subdomain: c.subdomain })));
-  const kpis: { v: string; l: string }[] = [
-    ...(metrics.data ? [{ v: formatMoney(metrics.data.mrrMinorEur, 'EUR', lang), l: t('k_mrr') }] : []),
-    { v: String(list.length), l: t('k_cust') },
-    { v: String(list.filter((c) => c.plan === 'trial').length), l: t('k_trial') },
-    { v: String(list.filter((c) => c.accountStatus === 'past_due').length), l: t('k_pastdue') },
-    { v: String(list.filter((c) => c.accountStatus === 'suspended').length), l: t('k_susp') },
-  ];
-  const cap = status.data?.capacity;
-  const pct = cap && cap.total ? Math.round((cap.taken / cap.total) * 100) : 0;
-
   return (
-    <Page>
-      <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
-        <div className="min-w-0">
-          <PageHeading title={t('admin_h')} className="!mb-1" />
-          <p className="m-0 text-muted">{t('admin_p')}</p>
+    <div className="lg:w-[248px] lg:shrink-0 lg:bg-[#12201E]">
+      {open ? <button type="button" aria-label={T.close} onClick={onClose} className="fixed inset-0 z-[60] bg-black/40 lg:hidden" /> : null}
+      <nav
+        aria-label={t('admin_h')}
+        className={cn(
+          'fixed inset-y-0 left-0 z-[61] flex w-[248px] shrink-0 flex-col gap-1 overflow-y-auto bg-[#12201E] px-3 py-5 text-[#C9D3D1] transition-transform lg:sticky lg:top-0 lg:h-dvh lg:translate-x-0',
+          open ? 'translate-x-0' : '-translate-x-full',
+        )}
+        data-testid="admin-sidebar"
+      >
+        <div className="flex items-center gap-2.5 px-2.5 pb-4">
+          <LogoMark />
+          <span className="text-[1.05rem] font-extrabold tracking-[-0.02em] text-white">GlucoHost</span>
+          <span className="rounded-md bg-[#2A3A37] px-1.5 py-0.5 text-[0.62rem] font-extrabold tracking-[0.08em] text-[#9FE0C4]">{T.admin}</span>
+          <button type="button" onClick={onClose} aria-label={T.close} className="ml-auto grid h-8 w-8 place-items-center rounded-lg hover:bg-white/10 lg:hidden"><X aria-hidden="true" className="h-4 w-4" /></button>
         </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <Badge tone="info">{t('owner_only')}</Badge>
-          <Button variant="secondary" size="sm" disabled={signingOut} onClick={() => void adminSignOut()} title={t('signout_hint')} data-testid="admin-signout">
-            <LogOut aria-hidden="true" className="h-4 w-4" />
-            {t('signout')}
-          </Button>
-        </div>
-      </div>
-      {actionError ? <ProblemAlert problem={actionError} title={t('a_action_failed')} /> : null}
-      {metrics.status === 'error' ? <ProblemAlert problem={metrics.error} onRetry={metrics.reload} /> : null}
-      {metrics.status === 'success' && !metrics.data ? <Banner tone="info" role="note"><p data-testid="admin-metrics-missing">{t('a_metrics_missing')}</p></Banner> : null}
-
-      <section aria-label={t('admin_h')} className="mb-5 grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5" data-testid="kpis">
-        {customers.data
-          ? kpis.map((k) => (
-              <Card key={k.l}>
-                <div className="text-[clamp(1.4rem,3vw,2rem)] font-extrabold leading-[1.1] tracking-tight">{k.v}</div>
-                <div className="text-[0.9rem] text-muted">{k.l}</div>
-              </Card>
-            ))
-          : [0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-[92px]" />)}
-      </section>
-
-      {cap ? (
-        <Card className="mb-5">
-          <CardTitle><span className="inline-flex items-center gap-2"><Server aria-hidden="true" className="h-5 w-5" />{t('k_seats')}</span></CardTitle>
-          <div className="mb-2 flex flex-wrap justify-between gap-3 font-semibold">
-            <span>{t('slots_free', { n: cap.total - cap.taken, total: cap.total })}</span>
-          </div>
-          <Progress value={pct} aria-label={t('k_seats')} />
-        </Card>
-      ) : null}
-
-      <BuildWindowCard />
-
-      <Card className="mb-5" data-testid="refunds" role="region" aria-labelledby="adm-refund-h">
-        <CardTitle><span id="adm-refund-h" className="inline-flex items-center gap-2"><RotateCcw aria-hidden="true" className="h-5 w-5" />{t('a_refund_h')}{refundRows.length ? <Badge tone="warn">{t('a_refund_total', { n: refundRows.length })}</Badge> : null}</span></CardTitle>
-        <p className="mt-0 text-[0.92rem] text-muted">{t('a_refund_p')}</p>
-        {refunds.status === 'error' ? <ProblemAlert problem={refunds.error} onRetry={refunds.reload} /> : null}
-        {refunds.data && refundRows.length === 0 ? <p className="m-0 text-muted" data-testid="refunds-none">{t('a_refund_none')}</p> : null}
-        {refundRows.length ? (
-          <ul className="m-0 grid list-none gap-2 p-0">
-            {refundRows.map((r) => (
-              <li key={r.payment.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border px-3 py-2.5" data-payment={r.payment.id}>
-                <span className="min-w-0">
-                  <b className="tabular-nums" data-testid="refund-amount">{money(r.payment, lang)}</b>{' '}
-                  <span className="text-muted">{r.payment.currency}</span>
-                  <span className="block text-[0.88rem] text-muted [overflow-wrap:anywhere]">{r.email} · {t('a_refund_received', { date: formatDate(r.payment.receivedAt, lang) })}</span>
-                </span>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={(ev) => { refundOpener.current = ev.currentTarget; setRefundError(null); setRefund({ payment: r.payment, email: r.email }); }}
-                  aria-label={t('a_refund_mark_aria', { amount: money(r.payment, lang), email: r.email })}
-                  data-testid={`refund-${r.subdomain}`}
-                >
-                  {t('a_refund_mark')}
-                </Button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </Card>
-
-      <ConfirmDialog
-        open={!!refund}
-        onOpenChange={(o) => { if (!o && !refundBusy) closeRefund(); }}
-        title={t('a_refund_confirm_h')}
-        body={refund ? <p className="m-0">{t('a_refund_confirm_p', { amount: money(refund.payment, lang), email: refund.email })}</p> : null}
-        confirmLabel={t('a_refund_confirm_btn')}
-        busy={refundBusy}
-        error={refundError}
-        onConfirm={() => void markRefunded()}
-        testId="refund-dialog"
-      />
-
-      <Card>
-        <div className="mb-3.5 flex flex-wrap gap-3">
-          <div className="grid min-w-[200px] max-w-[280px] flex-1 gap-1.5">
-            <label htmlFor="adm-q" className="sr-only">{t('search')}</label>
-            <Input id="adm-q" type="search" placeholder={t('search')} value={q} onChange={(e) => setQ(e.target.value)} />
-          </div>
-          <Segmented<AdminStatusFilter>
-            label={t('filter')}
-            value={filter}
-            onChange={setFilter}
-            options={[
-              { value: 'all', label: t('f_all') },
-              { value: 'active', label: t('pay_active') },
-              { value: 'past_due', label: t('pay_failed') },
-              { value: 'suspended', label: t('pay_unpaid') },
-              { value: 'trial', label: t('p_trial') },
-              { value: 'refund', label: t('a_refund_filter') },
-            ]}
-          />
-        </div>
-        <p className="sr-only" role="status" aria-live="polite" data-testid="admin-count">{customers.data ? t('a_results', { n: customers.data.length }) : ''}</p>
-        {customers.status === 'error' ? <ProblemAlert problem={customers.error} onRetry={customers.reload} /> : null}
-        <div className="relative overflow-x-auto">
-          <table className="w-full border-collapse text-[0.95rem]" data-testid="customers">
-            <caption className="sr-only">{t('admin_h')}</caption>
-            <thead>
-              <tr className="text-left text-[0.82rem] uppercase tracking-[0.04em] text-muted">
-                <th scope="col" className="border-b-2 border-border px-3 py-2.5">{t('a_cust')}</th>
-                <th scope="col" className="border-b-2 border-border px-3 py-2.5">{t('plan')}</th>
-                <th scope="col" className="border-b-2 border-border px-3 py-2.5">{t('a_pay')}</th>
-                <th scope="col" className="border-b-2 border-border px-3 py-2.5">{t('a_inst')}</th>
-                <th scope="col" className="border-b-2 border-border px-3 py-2.5 text-right">MRR</th>
-                <th scope="col" className="border-b-2 border-border px-3 py-2.5"><span className="sr-only">{t('actions')}</span></th>
-              </tr>
-            </thead>
-            <tbody>
-              {(customers.data ?? []).map((c) => {
-                const susp = c.accountStatus === 'suspended';
-                const pb = payBadge(c);
-                const ib = instBadge(c);
+        <span className={cn('mx-2.5 mb-3 self-start rounded-full px-2.5 py-1 text-[0.69rem] font-bold', mock ? 'bg-[#3A3220] text-[#F0C987]' : 'bg-[#1E3A30] text-[#9FE0C4]')}>● {mock ? T.envMock : T.env}</span>
+        {NAV.map((g) => (
+          <div key={g.group} className="flex flex-col gap-0.5 pb-3">
+            <span className="px-2.5 pb-1.5 pt-2 text-[0.62rem] font-bold uppercase tracking-[0.12em] text-[#7D8A88]">{T.groups[g.group]}</span>
+            <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+              {g.items.map(({ s, icon: Icon }) => {
+                const on = s === screen;
+                const n = badge[s];
                 return (
-                  <tr key={c.id} data-customer={c.subdomain}>
-                    <td className="min-w-[14rem] border-b border-border px-3 py-3">
-                      <b className="[overflow-wrap:anywhere]">{c.email}</b>
-                      <div className="font-mono text-[0.85rem] text-muted [overflow-wrap:anywhere]">{c.subdomain}{c.country ? ` · ${c.country}` : ''}</div>
-                    </td>
-                    <td className="border-b border-border px-3 py-3">
-                      {planLabel(t, c.plan)}
-                      <div className="text-[0.85rem] text-muted">{c.plan === 'trial' ? '—' : c.billingMode === 'manual_renewal' ? t('renewal_manual_short') : t('renewal_auto')}</div>
-                    </td>
-                    <td className="border-b border-border px-3 py-3">
-                      <Badge tone={pb.tone}>{pb.label}</Badge>
-                      {c.paidWhileAdminSuspended ? <Badge tone="warn" className="ml-1.5" data-testid="refund-badge">{t('a_refund_badge')}</Badge> : null}
-                    </td>
-                    <td className="border-b border-border px-3 py-3"><Badge tone={ib.tone}>{ib.label}</Badge></td>
-                    <td className="border-b border-border px-3 py-3 text-right tabular-nums">{c.mrrMinorEur === null ? '—' : formatMoney(c.mrrMinorEur, 'EUR', lang)}</td>
-                    <td className="border-b border-border px-3 py-3 text-right">
-                      <Button
-                        size="sm"
-                        variant={susp ? 'primary' : 'outlineDanger'}
-                        disabled={busyId === c.id}
-                        onClick={() => void toggle(c)}
-                        aria-label={`${susp ? t('a_resume') : t('a_suspend')}: ${c.email}${c.subdomain ? ` (${c.subdomain})` : ''}`}
-                        data-testid={`adm-${c.subdomain}`}
-                      >
-                        {susp ? <Play aria-hidden="true" className="h-4 w-4" /> : <Pause aria-hidden="true" className="h-4 w-4" />}
-                        {susp ? t('a_resume') : t('a_suspend')}
-                      </Button>
-                    </td>
-                  </tr>
+                  <li key={s}>
+                    <Link
+                      to={s === 'overview' ? '/admin' : `/admin/${s}`}
+                      onClick={() => { onClose(); }}
+                      aria-current={on ? 'page' : undefined}
+                      className={cn('flex h-10 items-center gap-3 rounded-[10px] px-2.5 text-[0.875rem] font-semibold no-underline', on ? 'bg-[#22332F] text-white' : 'text-[#C9D3D1] hover:bg-white/5 hover:text-white')}
+                      data-testid={`admin-nav-${s}`}
+                    >
+                      <Icon aria-hidden="true" className="h-[18px] w-[18px] shrink-0" />
+                      <span className="flex-1">{T.nav[s]}</span>
+                      {n ? <span className={cn('min-w-[22px] rounded-full px-1.5 text-center text-[0.69rem] font-extrabold leading-5', s === 'grants' ? 'bg-[#3A3254] text-[#C9BEE3]' : 'bg-[#4A3A1A] text-[#F0C987]')}>{n}</span> : null}
+                    </Link>
+                  </li>
                 );
               })}
-              {customers.data && customers.data.length === 0 ? (
-                <tr><td colSpan={6} className="px-3 py-8 text-center text-muted">{t('a_none')}</td></tr>
-              ) : null}
-            </tbody>
-          </table>
+            </ul>
+          </div>
+        ))}
+        <div className="mt-auto flex flex-col gap-2 border-t border-white/10 px-1 pt-4">
+          <div className="flex min-w-0 items-center gap-2.5 px-1.5">
+            <span aria-hidden="true" className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#2A3A37] text-[0.75rem] font-extrabold text-white">{(session?.email ?? 'A').slice(0, 1).toUpperCase()}</span>
+            <span className="flex min-w-0 flex-col"><span className="truncate text-[0.8rem] font-bold text-white">{session?.email ?? 'admin'}</span><span className="text-[0.69rem] text-[#7D8A88]">{T.ownerRole}</span></span>
+          </div>
+          <div className="flex gap-1.5">
+            <Link to="/" className="flex h-9 flex-1 items-center justify-center gap-1.5 rounded-[9px] text-[0.8rem] font-semibold text-[#C9D3D1] no-underline hover:bg-white/5 hover:text-white"><ExternalLink aria-hidden="true" className="h-4 w-4" />{T.site}</Link>
+            <button type="button" disabled={signingOut} onClick={() => void adminSignOut()} title={t('signout_hint')} data-testid="admin-signout" className="flex h-9 flex-1 items-center justify-center gap-1.5 rounded-[9px] text-[0.8rem] font-semibold text-[#C9D3D1] hover:bg-white/5 hover:text-white disabled:opacity-50">
+              <LogOut aria-hidden="true" className="h-4 w-4" />{t('signout')}
+            </button>
+          </div>
         </div>
-      </Card>
+      </nav>
+    </div>
+  );
+}
 
-      <Card className="mt-5">
-        <CardTitle><span className="inline-flex items-center gap-2"><Zap aria-hidden="true" className="h-5 w-5" />{t('a_events')}</span></CardTitle>
-        {events.data && events.data.length ? (
-          <ul className="m-0 grid list-none gap-2 p-0 text-[0.92rem]">
-            {events.data.map((e) => {
-              const a = agoParts(e.occurredAt);
-              return (
-                <li key={e.id} className="flex flex-wrap items-baseline gap-2.5">
-                  <code className="rounded-md bg-surface2 px-1.5 py-px font-mono [overflow-wrap:anywhere]">{e.type.slice(0, EVENT_LABEL_MAX)}</code>
-                  <span className="text-muted">{e.subject} · {t(a.key, { n: a.n })}</span>
-                </li>
-              );
-            })}
-          </ul>
-        ) : events.status === 'loading' ? <Skeleton className="h-20" /> : <p className="m-0 text-muted">{t('a_events_none')}</p>}
-      </Card>
-    </Page>
+function Topbar({ q, setQ, onMenu }: { q: string; setQ: (v: string) => void; onMenu: () => void }) {
+  const { T, lang, openGrant, go } = useConsole();
+  const api = useApi();
+  const webhooks = useAsync((s) => api.listAdminWebhooks({ signal: s }), [api]);
+  const att = useAttention(null, webhooks.data);
+  const date = new Intl.DateTimeFormat(lang, { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date());
+  return (
+    <header className="sticky top-0 z-40 flex items-center gap-3 border-b border-border bg-surface/95 px-4 py-3 backdrop-blur sm:px-8">
+      <button type="button" onClick={onMenu} aria-label={T.menu} className="grid h-10 w-10 shrink-0 place-items-center rounded-[10px] border border-border lg:hidden"><Menu aria-hidden="true" className="h-5 w-5" /></button>
+      <div className="relative min-w-0 max-w-[420px] flex-1">
+        <label htmlFor="adm-q" className="sr-only">{T.search}</label>
+        <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+        <input
+          id="adm-q"
+          type="search"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') go('clients'); }}
+          placeholder={T.search}
+          className="h-10 w-full rounded-[11px] border border-border bg-surface2/60 pl-9 pr-3 text-[0.875rem]"
+        />
+      </div>
+      <button type="button" onClick={() => go('overview')} className={cn('hidden h-8 items-center gap-2 whitespace-nowrap rounded-full px-3 text-[0.75rem] font-bold md:flex', att.length ? 'bg-[#FBF0DE] text-[#9A5B10]' : 'bg-[#E4F4EC] text-[#0B7A52]')} data-testid="admin-health">
+        <span aria-hidden="true" className={cn('h-2 w-2 rounded-full', att.length ? 'bg-[#C77A12]' : 'bg-[#16A36E]')} />
+        {att.length ? fill(T.toCheck, { n: att.length }) : T.allOk}
+      </button>
+      <span className="ml-auto hidden whitespace-nowrap text-[0.8rem] text-muted first-letter:uppercase xl:inline">{date}</span>
+      <button type="button" onClick={() => openGrant()} className={cn(btnPrimary, 'ml-auto shrink-0 xl:ml-0')} data-testid="admin-grant-open">{T.grant}</button>
+    </header>
   );
 }

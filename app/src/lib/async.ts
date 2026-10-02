@@ -58,3 +58,6 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
     });
   });
 }
+
+/** what useAsync returns (state + reload / setData) */
+export type Async<T> = ReturnType<typeof useAsync<T>>;

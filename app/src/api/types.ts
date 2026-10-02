@@ -101,6 +101,7 @@ export type ProblemCode =
   | 'method_not_available'
   | 'currency_not_supported_for_method'
   | 'invalid_instance_settings'
+  | 'grant_not_found'
   | 'aaps_not_eligible'
   | 'aaps_limit_reached'
   | 'aaps_build_active'
@@ -1055,4 +1056,178 @@ export interface AapsDownloadDto {
   url: string;
   expiresAt: Iso;
   qrPng: string | null;
+}
+
+/* ------------------------------------------------- admin console (Panel admina) – contract: src/api/ADMIN-API.md */
+
+/** GET /v1/admin/instances → items[] (+ live metrics where the backend has them; null = not measured) */
+export interface AdminInstanceDto {
+  id: string;
+  /** owning account / subscription (to open the client) */
+  accountId: string;
+  subscriptionId: string | null;
+  subdomain: string;
+  status: string;
+  hostId: string | null;
+  memLimitMb: number | null;
+  lastHealthAt: Iso | null;
+  healthy: boolean | null;
+  provisionStep: string | null;
+  metrics: { cpuPct: number; ramMb: number; diskMb: number; reqPerMin: number; uptimePct: number } | null;
+}
+
+export interface AdminInstancesDto {
+  capacity: { total: number; taken: number; waitlist: number };
+  items: AdminInstanceDto[];
+}
+
+/** GET /v1/admin/servers */
+export interface AdminNodeDto {
+  name: string;
+  spec: string;
+  location: string;
+  status: 'ok' | 'warn' | 'down';
+  cpuPct: number;
+  ramUsedGb: number;
+  ramTotalGb: number;
+  diskUsedGb: number;
+  diskTotalGb: number;
+  instances: number;
+  reqPerMin: number;
+  /** CPU % every 30 min over the last 24 h, oldest first */
+  cpu24h: number[];
+}
+
+export interface AdminServersDto {
+  nodes: AdminNodeDto[];
+  /** average CPU of all nodes, every 30 min over 24 h */
+  cpu24h: number[];
+  /** what the disks hold (GB) */
+  storage: { key: 'mongo' | 'backups' | 'apk' | 'system' | 'free'; gb: number }[];
+}
+
+/** GET /v1/admin/activity */
+export interface AdminActivityDto {
+  activeToday: number;
+  accounts: number;
+  logins7d: number;
+  linkOpens7d: number;
+  alertsSent7d: number;
+  /** active accounts per day, 30 days, oldest first */
+  daily: { date: string; active: number }[];
+  /** per subscription: last activity, logins in 7 days, logins per day for 14 days (oldest first) */
+  perSubscription: Record<string, { lastSeenAt: Iso | null; logins7d: number; logins14: number[] }>;
+}
+
+export type AdminGrantPlan = 'hosting' | 'plus';
+export type AdminGrantReason = 'tester' | 'foundation' | 'family' | 'compensation' | 'other';
+
+/** GET /v1/admin/grants */
+export interface AdminGrantDto {
+  id: string;
+  subscriptionId: string;
+  email: string;
+  name: string;
+  plan: AdminGrantPlan;
+  /** null = every person of the account, else the instance ids */
+  instanceIds: string[] | null;
+  people: number;
+  reason: AdminGrantReason;
+  note: string | null;
+  grantedBy: string;
+  grantedAt: Iso;
+  /** null = without an end date */
+  until: Iso | null;
+  /** monthly value of the plan (what the customer would pay) */
+  valueMinor: number;
+  currency: Currency;
+}
+
+/** POST /v1/admin/grants */
+export interface AdminGrantRequest {
+  subscriptionId: string;
+  plan: AdminGrantPlan;
+  instanceIds: string[] | null;
+  /** months; null = without an end date */
+  months: 1 | 3 | 12 | null;
+  reason: AdminGrantReason;
+  note?: string;
+  notify: boolean;
+}
+
+/** GET /v1/admin/revenue */
+export interface AdminRevenueDto {
+  currency: Currency;
+  mrrMinor: number;
+  mrrDeltaPct: number | null;
+  paid30dMinor: number;
+  paid30dCount: number;
+  failed30d: number;
+  failedOpen: number;
+  refunded30dMinor: number;
+  /** MRR per month, 6 months, oldest first; month = "2026-05" */
+  mrr6: { month: string; minor: number }[];
+}
+
+/** GET /v1/admin/payments */
+export interface AdminPaymentDto {
+  id: string;
+  at: Iso;
+  subscriptionId: string;
+  email: string;
+  description: string;
+  amountMinor: number;
+  currency: Currency;
+  status: 'paid' | 'failed' | 'refunded' | 'pending';
+}
+
+/** GET /v1/admin/webhooks */
+export interface AdminWebhookDto {
+  id: number;
+  provider: string;
+  eventId: string;
+  type: string;
+  status: string;
+  receivedAt: Iso;
+  processedAt: Iso | null;
+  attempts: number;
+  lastError: string | null;
+  resolution: string | null;
+}
+
+/** GET /v1/admin/aaps/builds */
+export interface AdminBuildsDto {
+  runner: { name: string; state: 'working' | 'idle' | 'off'; current: { subdomain: string; version: string; stage: AapsBuildStage; progress: number; cpuPct: number; ramGb: number; ramTotalGb: number; etaMin: number } | null };
+  queue: { position: number; subdomain: string; email: string; version: string; etaMin: number }[];
+  stats: { queued: number; today: number; avgMin: number | null; errorsToday: number; lastError: string | null };
+  recent: { id: string; at: Iso; subdomain: string; email: string; version: string; status: AapsBuildStatus; durationMin: number | null }[];
+}
+
+export type AdminLogWho = 'admin' | 'customer' | 'system' | 'billing';
+
+/** GET /v1/admin/logs?who= */
+export interface AdminLogDto {
+  id: string;
+  at: Iso;
+  who: AdminLogWho;
+  text: string;
+  target: string;
+}
+
+/** GET /v1/admin/settings */
+export interface AdminSettingsDto {
+  seats: { total: number; taken: number; waitlist: number };
+  prices: { plan: AdminGrantPlan; amountMinor: number; currency: Currency }[];
+  trialDays: number;
+  limits: { buildsPerDay: number; apkFiles: number; apkStorageMb: number; fileDays: number; dataAfterSuspendDays: number };
+  admins: { email: string; name: string; role: 'owner' | 'support' | 'finance' }[];
+}
+
+/** GET /v1/admin/clients/{subscriptionId} – the client drawer */
+export interface AdminClientDto {
+  subscriptionId: string;
+  createdAt: Iso;
+  people: { instanceId: string; name: string; subdomain: string; node: string | null; state: string; metrics: AdminInstanceDto['metrics'] }[];
+  payments: { at: Iso; amountMinor: number; currency: Currency; status: AdminPaymentDto['status'] }[];
+  note: string;
 }

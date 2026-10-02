@@ -15,6 +15,7 @@ import type {
   VisitQuestionDto,
 } from '../types';
 import type { MockAaps } from './aaps';
+import type { MockConsole } from './adminConsole';
 
 export interface MockFlags {
   /** every call fails with a network error (TypeError-like) */
@@ -127,6 +128,8 @@ export interface Db {
   capacity: { total: number; taken: number; waitlist: number };
   waitlist: string[];
   adminCustomers: AdminCustomerDto[];
+  /** admin console state: special access grants, notes, logs (src/api/mock/adminConsole.ts) */
+  adminConsole?: MockConsole;
   events: AdminEventDto[];
   /** observable side-effect counters (used by tests to prove idempotency) */
   counters: {

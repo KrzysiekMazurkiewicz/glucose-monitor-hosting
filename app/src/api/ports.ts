@@ -7,7 +7,20 @@
  */
 import type {
   PaymentMethodType,
+  AdminActivityDto,
+  AdminBuildsDto,
+  AdminClientDto,
   AdminCustomerDto,
+  AdminGrantDto,
+  AdminGrantRequest,
+  AdminInstancesDto,
+  AdminLogDto,
+  AdminLogWho,
+  AdminPaymentDto,
+  AdminRevenueDto,
+  AdminServersDto,
+  AdminSettingsDto,
+  AdminWebhookDto,
   AdminLoginRequest,
   MarkRefundedResultDto,
   AdminCustomersQuery,
@@ -218,6 +231,41 @@ export interface GlucoApi {
   getAapsBuildWindow(o?: CallOptions): Promise<AapsBuildWindowAdminDto>;
   /** PUT /v1/admin/aaps/build-window – 422 `aaps_window_invalid` (errors[]: start, end, timezone, days), 403 `aaps_window_forbidden`. Does not interrupt a running build */
   updateAapsBuildWindow(body: AapsBuildWindowDto): Promise<AapsBuildWindowAdminDto>;
+  /* admin console – contract: src/api/ADMIN-API.md */
+  /** GET /v1/admin/instances (real; metrics only where measured) */
+  listAdminInstances(o?: CallOptions): Promise<AdminInstancesDto>;
+  /** GET /v1/admin/webhooks (real) */
+  listAdminWebhooks(o?: CallOptions): Promise<AdminWebhookDto[]>;
+  /** POST /v1/admin/webhooks/{id}/resolve (real) – manual review: approve = apply, reject = record without effect */
+  resolveAdminWebhook(id: number, resolution: 'approve' | 'reject', reason: string): Promise<void>;
+  /** GET /v1/admin/servers */
+  getAdminServers(o?: CallOptions): Promise<AdminServersDto>;
+  /** GET /v1/admin/activity */
+  getAdminActivity(o?: CallOptions): Promise<AdminActivityDto>;
+  /** GET /v1/admin/grants */
+  listAdminGrants(o?: CallOptions): Promise<AdminGrantDto[]>;
+  /** POST /v1/admin/grants */
+  createAdminGrant(body: AdminGrantRequest): Promise<AdminGrantDto>;
+  /** POST /v1/admin/grants/{id}/extend { months } */
+  extendAdminGrant(id: string, months: number): Promise<AdminGrantDto>;
+  /** DELETE /v1/admin/grants/{id} */
+  revokeAdminGrant(id: string): Promise<void>;
+  /** GET /v1/admin/revenue */
+  getAdminRevenue(o?: CallOptions): Promise<AdminRevenueDto>;
+  /** GET /v1/admin/payments */
+  listAdminPayments(o?: CallOptions): Promise<AdminPaymentDto[]>;
+  /** GET /v1/admin/aaps/builds */
+  getAdminBuilds(o?: CallOptions): Promise<AdminBuildsDto>;
+  /** GET /v1/admin/logs?who= */
+  listAdminLogs(who: AdminLogWho | 'all', o?: CallOptions): Promise<AdminLogDto[]>;
+  /** GET /v1/admin/settings */
+  getAdminSettings(o?: CallOptions): Promise<AdminSettingsDto>;
+  /** PUT /v1/admin/settings/seats { total } */
+  updateAdminSeats(total: number): Promise<AdminSettingsDto>;
+  /** GET /v1/admin/clients/{subscriptionId} */
+  getAdminClient(subscriptionId: string, o?: CallOptions): Promise<AdminClientDto>;
+  /** PUT /v1/admin/clients/{subscriptionId}/note { note } */
+  setAdminNote(subscriptionId: string, note: string): Promise<void>;
   /** GET /v1/admin/accounts */
   listAdminCustomers(q: AdminCustomersQuery, o?: CallOptions): Promise<AdminCustomerDto[]>;
   /** POST /v1/admin/subscriptions/{id}/suspend (sets suspensionReason=admin) */

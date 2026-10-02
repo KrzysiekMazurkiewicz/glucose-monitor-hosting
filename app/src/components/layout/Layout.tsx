@@ -1,6 +1,7 @@
 import { Suspense, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Outlet, useLocation } from 'react-router-dom';
+import { useAuth } from '@/features/auth/AuthContext';
 import { Skeleton } from '../ui/skeleton';
 import { DraftBar } from './DraftBar';
 import { Footer } from './Footer';
@@ -20,6 +21,9 @@ export function Layout() {
   const main = useRef<HTMLElement>(null);
   const first = useRef(true);
   const lastPath = useRef(loc.pathname);
+  const { session } = useAuth();
+  // the admin console (/admin, /admin/:screen) has its own sidebar and top bar; the gates (forbidden, 2FA) keep the site header
+  const adminConsole = session?.role === 'admin' && /^\/admin(\/(?!login(\/|$))|$)/.test(loc.pathname);
 
   useEffect(() => {
     if (first.current) {
@@ -62,13 +66,13 @@ export function Layout() {
       </a>
       <DraftBar />
       {/* the customer account (/dashboard, /dashboard/…) has its own header, as in the "Moje konto" mock-up */}
-      {/^\/dashboard(\/|$)/.test(loc.pathname) ? <PanelHeader /> : <Header />}
+      {adminConsole ? null : /^\/dashboard(\/|$)/.test(loc.pathname) ? <PanelHeader /> : <Header />}
       <main id="main" ref={main} tabIndex={-1}>
         <Suspense fallback={<PageFallback />}>
           <Outlet />
         </Suspense>
       </main>
-      <Footer />
+      {adminConsole ? null : <Footer />}
       <MockMenu />
     </>
   );
