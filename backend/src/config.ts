@@ -2,6 +2,7 @@ import { isIP } from 'node:net';
 import { z } from 'zod';
 import { HOST_SUFFIX_MAX, isValidHostSuffix } from './domain/subdomain.js';
 import { parseWindowEnv, type BuildWindow } from './services/aaps/window.js';
+import { REPO_RE } from './services/aaps/vault.js';
 import { PAYMENT_METHODS, type BillingMode, type PaymentMethod } from './ports.js';
 
 const bool = z
@@ -173,7 +174,7 @@ const schema = z.object({
   AAPS_BUILD_WINDOW: z.string().default('02:00-05:00'),
   AAPS_BUILD_WINDOW_TZ: z.string().default('Europe/Warsaw'),
   AAPS_BUILD_WINDOW_DAYS: z.string().default('1,2,3,4,5,6,7'),
-  AAPS_REPO: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, 'AAPS_REPO must be owner/name').default('nightscout/AndroidAPS'),
+  AAPS_REPO: z.string().regex(REPO_RE, 'AAPS_REPO must be owner/name (GitHub naming; no "..", no leading "-" or ".")').default('nightscout/AndroidAPS'),
   AAPS_MIN_VERSION: z.string().regex(/^\d+\.\d+\.\d+(\.\d+)?$/).default('3.4.2.0'),
   AAPS_ALLOW_TEST_VERSIONS: bool.default(false),
   AAPS_VERSIONS_TTL_MINUTES: z.coerce.number().int().min(1).max(1440).default(15),
@@ -201,6 +202,7 @@ const schema = z.object({
   // Wariant `client` (sam klient AAPS) w kontrakcie UI; domyślnie wyłączony do decyzji produktowej (zlecenie z variant=client => 400 variant_not_allowed).
   AAPS_ALLOW_CLIENT_VARIANT: bool.default(false),
   // Numer wersji klucza głównego (ENCRYPTION_KEY) zapisywany przy kluczach podpisu; zwiększ po rotacji klucza (stare klucze wymagają ponownego opakowania).
+  AAPS_KEY_RATE_MAX: z.coerce.number().int().min(1).max(1000).default(15), // generowanie/wgrywanie kluczy na konto w oknie 10 min (KDF jest kosztowny)
   AAPS_MASTER_KEY_VERSION: z.coerce.number().int().min(1).max(1000).default(1),
 });
 
@@ -316,6 +318,7 @@ export interface AapsConfig {
   backupRequirePassword: boolean;
   allowClientVariant: boolean;
   masterKeyVersion: number;
+  keyRateMax: number;
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
@@ -422,6 +425,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       downloadTtlMs: e.AAPS_DOWNLOAD_TTL_MINUTES * 60_000,
       backupRequirePassword: e.AAPS_BACKUP_REQUIRE_PASSWORD,
       allowClientVariant: e.AAPS_ALLOW_CLIENT_VARIANT,
+      keyRateMax: e.AAPS_KEY_RATE_MAX,
       masterKeyVersion: e.AAPS_MASTER_KEY_VERSION,
     },
   };

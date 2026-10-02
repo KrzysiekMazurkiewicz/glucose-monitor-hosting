@@ -14,7 +14,10 @@ import { mkdir, readFile, realpath, rename, rm, stat, statfs, writeFile, readdir
 import { dirname, join, resolve, sep } from 'node:path';
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-export const TAG_RE = /^\d+\.\d+\.\d+(\.\d+)?([-.][0-9A-Za-z.]+)?$/;
+/** X.Y.Z[.W][-sufiks[.sufiks]]: bez „..”, bez separatorów na końcu; trafia do `git clone --branch`, więc nigdy nie zaczyna się od „-” */
+export const TAG_RE = /^\d+\.\d+\.\d+(\.\d+)?(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$/;
+/** owner/name z GitHuba: owner bez wiodącego „-”, nazwa zaczyna się od litery/cyfry/„_” (nie od „.” ani „-”), bez „..” */
+export const REPO_RE = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;
 
 export class VaultError extends Error {}
 
@@ -50,6 +53,30 @@ export class Vault {
     return rp;
   }
 
+  /**
+   * Plik wyniku/logu w katalogu zlecenia `apk/<konto>/<build>/<name>`: ŻADNYCH symlinków (ani w pliku, ani w katalogach nad nim), zwykły plik z jednym dowiązaniem
+   * (twarde dowiązanie do cudzego pliku ma nlink > 1) i realpath dokładnie pod katalogiem zlecenia. Brak pliku => null; naruszenie => VaultError.
+   */
+  async buildFile(accountId: string, buildId: string, name: string): Promise<{ path: string; size: number } | null> {
+    if (!/^[A-Za-z0-9._-]+$/.test(name) || name.startsWith('.')) throw new VaultError('invalid file name');
+    const dir = this.buildDir(accountId, buildId);
+    const accDir = dirname(dir);
+    for (const d of [join(this.root, 'apk'), accDir, dir]) {
+      let st;
+      try { st = await lstat(d); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null; throw e; }
+      if (st.isSymbolicLink() || !st.isDirectory()) throw new VaultError('build directory is not a plain directory');
+    }
+    const file = join(dir, name);
+    let st;
+    try { st = await lstat(file); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null; throw e; }
+    if (st.isSymbolicLink()) throw new VaultError('symlink in the build directory');
+    if (!st.isFile() || st.nlink !== 1) throw new VaultError('not a plain single-link file');
+    const rp = await realpath(file);
+    const rdir = await realpath(dir);
+    if (dirname(rp) !== rdir) throw new VaultError('file escapes the build directory');
+    return { path: rp, size: st.size };
+  }
+
   async atomicWrite(path: string, data: string | Buffer, mode = 0o640): Promise<void> {
     await mkdir(dirname(path), { recursive: true, mode: 0o750 });
     const tmp = `${path}.tmp-${randomBytes(6).toString('hex')}`;
@@ -60,6 +87,7 @@ export class Vault {
   async writeJob(job: JobSpec): Promise<void> {
     assertUuid(job.account_id, 'account id');
     if (!TAG_RE.test(job.tag)) throw new VaultError('invalid tag');
+    if (!REPO_RE.test(job.repo)) throw new VaultError('invalid repo');
     await this.atomicWrite(this.jobPath(job.build_id, 'json'), JSON.stringify(job));
   }
   async jobExists(buildId: string): Promise<boolean> { return (await this.safeReal(this.jobPath(buildId, 'json'))) !== null; }
@@ -103,11 +131,9 @@ export class Vault {
 
   /** otwiera app.apk do streamowania (po sprawdzeniu realpath i rozmiaru) */
   async openApk(accountId: string, buildId: string): Promise<{ stream: ReadStream; size: number } | null> {
-    const p = await this.safeReal(join(this.buildDir(accountId, buildId), 'app.apk'));
-    if (!p) return null;
-    const st = await stat(p);
-    if (!st.isFile()) return null;
-    return { stream: createReadStream(p), size: st.size };
+    const f = await this.buildFile(accountId, buildId, 'app.apk');
+    if (!f) return null;
+    return { stream: createReadStream(f.path), size: f.size };
   }
 
   async listBuildDirs(): Promise<{ account: string; build: string; path: string; mtimeMs: number }[]> {
