@@ -90,8 +90,12 @@ describe('Today (/dashboard/today) on real data', () => {
     expect(screen.getByTestId('today-gmi')).toHaveTextContent(/%/);
     expect(screen.getAllByTestId('today-marker').length).toBeGreaterThan(0);
     expect(screen.getByTestId('today-forecast')).toBeInTheDocument();
+    expect(screen.getByTestId('today-totals')).toHaveTextContent('Today so far');
+    expect(screen.getByTestId('today-ticks').children.length).toBeGreaterThanOrEqual(5);
     await user.click(screen.getByRole('button', { name: '24 h' }));
-    expect(screen.getByTestId('today-ticks')).toHaveTextContent('−24 h');
+    // 24 h: a tick every 4 hours on round clock times
+    expect(screen.getByTestId('today-ticks').children.length).toBeGreaterThanOrEqual(5);
+    expect(screen.getByTestId('today-ticks').children.length).toBeLessThanOrEqual(7);
     // menu: Today is a real screen now (no "soon")
     const nav = await screen.findByTestId('account-nav');
     expect(within(nav).getByRole('link', { name: /^Today$/ })).toHaveAttribute('aria-current', 'page');

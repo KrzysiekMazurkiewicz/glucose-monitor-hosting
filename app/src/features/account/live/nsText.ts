@@ -73,6 +73,12 @@ const pl = {
     attachP: '{carbs} g o {time}. Dołącz nazwę i tagi do tego posiłku, żeby węglowodany nie liczyły się dwa razy.',
     attachCheck: 'Dołącz do posiłku z pętli',
     attachCarbs: 'Węglowodany liczymy z pętli.',
+    micro: 'Mikrobolusy',
+    microN: '{n} dawek · razem {u}',
+    microShow: 'Pokaż dawki',
+    microHide: 'Zwiń',
+    dayInsulin: 'insulina {u}',
+    dayCarbs: 'węglowodany {g} g',
   },
 };
 
@@ -149,6 +155,12 @@ const en: NsText = {
     attachP: '{carbs} g at {time}. Attach the name and tags to that meal so the carbs are not counted twice.',
     attachCheck: 'Attach to the meal from the loop',
     attachCarbs: 'Carbs are counted from the loop.',
+    micro: 'Microboluses',
+    microN: '{n} doses · {u} in total',
+    microShow: 'Show doses',
+    microHide: 'Collapse',
+    dayInsulin: 'insulin {u}',
+    dayCarbs: 'carbs {g} g',
   },
 };
 
@@ -223,6 +235,12 @@ const de: NsText = {
     attachP: '{carbs} g um {time}. Hängen Sie Name und Tags an diese Mahlzeit an, damit die Kohlenhydrate nicht doppelt zählen.',
     attachCheck: 'An die Loop-Mahlzeit anhängen',
     attachCarbs: 'Kohlenhydrate zählen aus dem Loop.',
+    micro: 'Mikroboli',
+    microN: '{n} Gaben · zusammen {u}',
+    microShow: 'Gaben zeigen',
+    microHide: 'Einklappen',
+    dayInsulin: 'Insulin {u}',
+    dayCarbs: 'KH {g} g',
   },
 };
 

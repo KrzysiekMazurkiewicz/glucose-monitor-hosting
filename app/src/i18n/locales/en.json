@@ -97,6 +97,7 @@
   "an_start": "Start",
   "an_steps": "First steps",
   "an_steps_n": "{{done}} of {{total}}",
+  "an_therapy": "Therapy",
   "an_today": "Today",
   "arch_free": "After the trial you choose a plan and pay once through our payment provider. Nothing is charged without your payment.",
   "arch_paid": "Payments are processed by Stripe. We never see or store your card or BLIK details.",

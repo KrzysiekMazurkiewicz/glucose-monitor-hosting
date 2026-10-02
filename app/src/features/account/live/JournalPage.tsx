@@ -16,6 +16,7 @@ import { useAccountMe, useNow } from './hooks';
 import { journalText, type JournalText } from './journalText';
 import { fmtValue } from './model';
 import { PersonPicker, usePerson } from './PersonPicker';
+import { withMicroGroups } from './journalModel';
 import { nsText } from './nsText';
 import { fill } from './text';
 
@@ -178,16 +179,72 @@ function DayGroups({ items, j, lang, T, now, onEdit, onDescribe }: { items: Jour
   const glu = useGlu(j.units, lang);
   const num = new Intl.NumberFormat(lang, { maximumFractionDigits: 1 });
   const s = T.journal;
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   return (
     <>
       {groups.map((g) => {
+        const ins = g.items.reduce((a, e) => a + (e.kind === 'insulin' ? e.insulin ?? 0 : 0), 0);
+        const carbs = g.items.reduce((a, e) => a + (e.kind === 'meal' ? e.carbs ?? 0 : 0), 0);
         const first = new Date(g.items[0]!.at);
         const label = g.key === today ? s.today : g.key === yesterday ? s.yesterday : dayLabel.format(first);
         return (
           <section key={g.key} className="flex flex-col gap-2" aria-label={label}>
-            <h2 className="m-0 text-[0.75rem] font-bold uppercase tracking-[0.08em] text-muted">{label}</h2>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="m-0 text-[0.75rem] font-bold uppercase tracking-[0.08em] text-muted">{label}</h2>
+              {ins || carbs ? (
+                <span className="text-[0.78rem] font-semibold text-muted" data-testid="journal-day-sum">
+                  {[ins ? fill(N.dayInsulin, { u: fill(s.units, { u: num.format(ins) }) }) : null, carbs ? fill(N.dayCarbs, { g: num.format(carbs) }) : null].filter(Boolean).join(' · ')}
+                </span>
+              ) : null}
+            </div>
             <ul className="m-0 flex list-none flex-col overflow-hidden rounded-[18px] border border-border bg-surface p-0">
-              {g.items.map((e) => {
+              {withMicroGroups(g.items).map((x) => {
+                if (x.type === 'group') {
+                  const open = expanded.has(x.id);
+                  const total = x.items.reduce((a, i) => a + (i.insulin ?? 0), 0);
+                  const t0 = time.format(new Date(x.items[x.items.length - 1]!.at));
+                  const t1 = time.format(new Date(x.items[0]!.at));
+                  return (
+                    <li key={x.id} className="flex flex-col border-b border-border last:border-b-0" data-testid="journal-insulin-group">
+                      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2 px-4 py-3.5 sm:px-5">
+                        <span className="w-11 text-[0.8rem] font-semibold tabular-nums text-muted">{t1}</span>
+                        <span aria-hidden="true" className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[0.75rem] font-extrabold" style={{ background: KIND_COLOR.insulin.bg, color: KIND_COLOR.insulin.fg }}>{x.items.length}</span>
+                        <span className="flex min-w-0 flex-[1_1_180px] flex-col gap-0.5">
+                          <span className="text-[0.95rem] font-bold">{N.micro} · {t0}–{t1}</span>
+                          <span className="text-[0.8rem] text-muted">{fill(N.microN, { n: x.items.length, u: fill(s.units, { u: num.format(total) }) })}</span>
+                        </span>
+                        <MicroBars items={x.items} />
+                        <span className="ml-auto flex items-center gap-3">
+                          <span className="whitespace-nowrap text-[0.7rem] font-semibold text-muted">{s.fromNs}</span>
+                          <button
+                            type="button"
+                            aria-expanded={open}
+                            onClick={() => setExpanded((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(x.id)) next.delete(x.id);
+                              else next.add(x.id);
+                              return next;
+                            })}
+                            className="text-[0.8rem] font-semibold text-primary hover:underline"
+                          >
+                            {open ? N.microHide : N.microShow}
+                          </button>
+                        </span>
+                      </div>
+                      {open ? <ul className="m-0 flex list-none flex-col border-t border-border bg-surface2/40 p-0">{x.items.map(row)}</ul> : null}
+                    </li>
+                  );
+                }
+                return row(x.e);
+              })}
+            </ul>
+          </section>
+        );
+      })}
+    </>
+  );
+
+  function row(e: JournalEntryDto) {
                 const c = KIND_COLOR[e.kind];
                 const detail = [
                   e.carbs != null ? fill(s.carbs, { g: num.format(e.carbs) }) : null,
@@ -268,12 +325,16 @@ function DayGroups({ items, j, lang, T, now, onEdit, onDescribe }: { items: Jour
                     </span>
                   </li>
                 );
-              })}
-            </ul>
-          </section>
-        );
-      })}
-    </>
+  }
+}
+
+/** tiny bars of the doses in a group, oldest on the left */
+function MicroBars({ items }: { items: JournalEntryDto[] }) {
+  const max = Math.max(0.1, ...items.map((i) => i.insulin ?? 0));
+  return (
+    <span aria-hidden="true" className="hidden h-6 items-end gap-[2px] sm:flex">
+      {[...items].reverse().slice(-40).map((i) => <span key={i.id} className="w-[3px] rounded-t-sm" style={{ height: `${Math.max(12, ((i.insulin ?? 0) / max) * 100)}%`, background: KIND_COLOR.insulin.bg }} />)}
+    </span>
   );
 }
 
