@@ -10,6 +10,7 @@ import { ProblemError } from '../services/errors.js';
 import { registerPublicRoutes } from './routes/public.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerMeRoutes } from './routes/me.js';
+import { registerAapsAdminRoutes, registerAapsPublicRoutes, registerAapsRoutes } from './routes/aaps.js';
 import { registerAdminRoutes } from './routes/admin.js';
 import { registerWebhookRoutes } from './routes/webhooks.js';
 import { getMe } from '../services/customer.js';
@@ -73,6 +74,16 @@ export async function buildApp(ctx: Ctx, opts: BuildAppOptions = {}): Promise<Fa
     }
   });
 
+  // upload klucza AAPS (multipart): ciało jako Buffer, własny limit tylko dla tej trasy; na innych trasach multipart to 415
+  app.addContentTypeParser(/^multipart\/form-data/i, { parseAs: 'buffer', bodyLimit: 320 * 1024 }, (req, body, done) => {
+    if (req.method !== 'POST' || req.url.split('?')[0] !== '/v1/me/aaps/keys/upload') {
+      const e: any = new Error('unsupported media type');
+      e.statusCode = 415;
+      return done(e, undefined);
+    }
+    done(null, body);
+  });
+
   const requireUser = async (req: FastifyRequest) => {
     req.principal = await resolvePrincipal(ctx, req);
     if (req.principal.role !== 'customer') throw new ProblemError(403, 'forbidden', 'Customer session required');
@@ -91,10 +102,18 @@ export async function buildApp(ctx: Ctx, opts: BuildAppOptions = {}): Promise<Fa
     if (req.principal.role !== 'admin' || !req.principal.otp) throw new ProblemError(403, 'admin_2fa_required', 'Admin session with 2FA required');
   };
 
+  // okno budowania APK: klient dostaje 403 aaps_window_forbidden (kod dla UI), admin bez 2FA – admin_2fa_required jak wszędzie w /v1/admin/*
+  const requireWindowAdmin = async (req: FastifyRequest) => {
+    req.principal = await resolvePrincipal(ctx, req);
+    if (req.principal.role !== 'admin') throw new ProblemError(403, 'aaps_window_forbidden', 'Only an administrator can change the build window');
+    if (!req.principal.otp) throw new ProblemError(403, 'admin_2fa_required', 'Admin session with 2FA required');
+  };
+
   app.get('/healthz', async () => ({ ok: true }));
   await registerPublicRoutes(app, ctx);
   await registerAuthRoutes(app, ctx, requireValidSession);
   await registerWebhookRoutes(app, ctx);
+  await registerAapsPublicRoutes(app, ctx);
   await app.register(async (s) => {
     s.addHook('preHandler', requireAnySession);
     s.get('/v1/me', async (req) => getMe(ctx, principalOf(req).accountId));
@@ -102,10 +121,15 @@ export async function buildApp(ctx: Ctx, opts: BuildAppOptions = {}): Promise<Fa
   await app.register(async (s) => {
     s.addHook('preHandler', requireUser);
     await registerMeRoutes(s, ctx);
+    await registerAapsRoutes(s, ctx);
   });
   await app.register(async (s) => {
     s.addHook('preHandler', requireAdmin);
     await registerAdminRoutes(s, ctx);
+  });
+  await app.register(async (s) => {
+    s.addHook('preHandler', requireWindowAdmin);
+    await registerAapsAdminRoutes(s, ctx);
   });
   return app;
 }

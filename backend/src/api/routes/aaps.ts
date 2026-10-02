@@ -1,0 +1,138 @@
+import { createHash } from 'node:crypto';
+import type { FastifyInstance, FastifyReply } from 'fastify';
+import { z, ZodError } from 'zod';
+import type { Ctx } from '../../ctx.js';
+import { cancelBuild, builderInfo, createBuild, createKey, deleteAllFiles, deleteFile, deleteKey, getBuild, getState, getVersions, issueApkDownload, issueKeyBackup, listBuilds, redeemDownload, uploadKey } from '../../services/aaps/service.js';
+import { parseMultipart } from '../../services/aaps/multipart.js';
+import { refreshVersions } from '../../services/aaps/versions.js';
+import { getBuildWindow, setBuildWindow, windowAdminView } from '../../services/aaps/settings.js';
+import { ProblemError } from '../../services/errors.js';
+import { withIdempotency } from '../../services/idempotency.js';
+import { principalOf } from '../app.js';
+import { aapsOf } from '../../services/aaps/service.js';
+
+const idemHeader = (h: unknown) => (Array.isArray(h) ? h[0] : (h as string | undefined));
+
+/** zod -> 422 validation_error z errors[].field = pierwszy segment ścieżki (version, keyId, consents, android, name, password…), jak w kontrakcie UI */
+function parse<T>(schema: z.ZodType<T>, data: unknown): T {
+  try { return schema.parse(data); } catch (e) {
+    if (e instanceof ZodError) throw new ProblemError(422, 'validation_error', 'Request validation failed', { errors: e.issues.map((i) => ({ field: String(i.path[0] ?? '(body)'), code: i.code, message: i.message })) });
+    throw e;
+  }
+}
+const uuid = z.string().uuid();
+const subQuery = z.object({ subscriptionId: uuid.optional() });
+const keyName = z.string().trim().min(1).max(60);
+const keyPassword = z.string().min(8).max(128);
+
+const createKeyBody = z.object({ subscriptionId: uuid, name: keyName, password: keyPassword }).strict();
+const createBuildBody = z.object({
+  subscriptionId: uuid,
+  version: z.string().min(1).max(40),
+  variant: z.enum(['full', 'client']),
+  android: z.enum(['12+', '10-11', 'unknown']),
+  keyId: uuid,
+  consents: z.object({ version: z.string().min(1).max(32), accepted: z.array(z.literal(true)).length(3) }).strict(),
+  notify: z.boolean(),
+}).strict();
+const backupBody = z.object({ password: z.string().max(128).optional() }).strict().optional();
+
+/** niepoprawny UUID w ścieżce = ten sam 404 co nieistniejący zasób (bez błędu bazy i bez rozróżniania) */
+function idOr404(v: unknown, code: string): string {
+  const r = uuid.safeParse(v);
+  if (!r.success) throw new ProblemError(404, code, 'Not found');
+  return r.data;
+}
+const noContent = (reply: FastifyReply) => reply.status(204).send();
+
+export async function registerAapsRoutes(app: FastifyInstance, ctx: Ctx) {
+  const acc = (req: Parameters<typeof principalOf>[0]) => principalOf(req).accountId;
+
+  app.get('/v1/me/aaps', async (req) => getState(ctx, acc(req), parse(subQuery, req.query ?? {}).subscriptionId));
+  app.get('/v1/me/aaps/builder', async () => builderInfo(ctx));
+  app.get('/v1/me/aaps/versions', async () => getVersions(ctx));
+  app.post('/v1/me/aaps/versions/refresh', async (_req, reply) => {
+    try { return await refreshVersions(ctx, aapsOf(ctx).versions); } catch (e) {
+      if (e instanceof ProblemError && e.code === 'refresh_throttled') reply.header('retry-after', String(e.extra.retryAfterSeconds ?? 60));
+      throw e;
+    }
+  });
+
+  app.get('/v1/me/aaps/builds', async (req) => listBuilds(ctx, acc(req), parse(subQuery, req.query ?? {}).subscriptionId));
+  app.get('/v1/me/aaps/builds/:id', async (req) => getBuild(ctx, acc(req), idOr404((req.params as { id: string }).id, 'aaps_build_not_found')));
+
+  app.post('/v1/me/aaps/builds', async (req, reply) => {
+    const accountId = acc(req);
+    const body = parse(createBuildBody, req.body);
+    const key = idemHeader(req.headers['idempotency-key']);
+    const r = await withIdempotency(ctx, { scope: accountId, endpoint: 'POST /v1/me/aaps/builds', key, body, required: true }, async () => ({ status: 201, body: await createBuild(ctx, accountId, body) }));
+    if (r.replayed) reply.header('idempotent-replayed', 'true');
+    return reply.status(r.status).send(r.body);
+  });
+
+  app.delete('/v1/me/aaps/builds/:id', async (req, reply) => {
+    await cancelBuild(ctx, acc(req), idOr404((req.params as { id: string }).id, 'aaps_build_not_found'));
+    return noContent(reply);
+  });
+
+  app.post('/v1/me/aaps/builds/:id/download', async (req) => issueApkDownload(ctx, acc(req), idOr404((req.params as { id: string }).id, 'aaps_build_not_found')));
+
+  app.post('/v1/me/aaps/keys', async (req, reply) => {
+    const accountId = acc(req);
+    const body = parse(createKeyBody, req.body);
+    const key = idemHeader(req.headers['idempotency-key']);
+    const r = await withIdempotency(ctx, { scope: accountId, endpoint: 'POST /v1/me/aaps/keys', key, body, required: false }, async () => ({ status: 201, body: await createKey(ctx, accountId, body) }));
+    if (r.replayed) reply.header('idempotent-replayed', 'true');
+    return reply.status(r.status).send(r.body);
+  });
+
+  app.post('/v1/me/aaps/keys/upload', async (req, reply) => {
+    const accountId = acc(req);
+    const mp = parseMultipart((req.body as Buffer | undefined) ?? Buffer.alloc(0), req.headers['content-type']);
+    const fields = parse(createKeyBody, { subscriptionId: mp.fields.subscriptionId, name: mp.fields.name, password: mp.fields.password });
+    const file = mp.files.file;
+    if (!file || file.data.length === 0) throw new ProblemError(422, 'validation_error', 'Request validation failed', { errors: [{ field: 'file', code: 'required', message: 'A keystore file is required' }] });
+    const key = idemHeader(req.headers['idempotency-key']);
+    const r = await withIdempotency(ctx, { scope: accountId, endpoint: 'POST /v1/me/aaps/keys/upload', key, body: { ...fields, fileSha256: createHash('sha256').update(file.data).digest('hex') }, required: false },
+      async () => ({ status: 201, body: await uploadKey(ctx, accountId, fields, file.data) }));
+    if (r.replayed) reply.header('idempotent-replayed', 'true');
+    return reply.status(r.status).send(r.body);
+  });
+
+  app.post('/v1/me/aaps/keys/:id/backup', async (req) => {
+    const b = parse(backupBody, req.body === undefined || req.body === null ? undefined : req.body);
+    return issueKeyBackup(ctx, acc(req), idOr404((req.params as { id: string }).id, 'aaps_key_not_found'), b?.password);
+  });
+
+  app.delete('/v1/me/aaps/keys/:id', async (req, reply) => {
+    await deleteKey(ctx, acc(req), idOr404((req.params as { id: string }).id, 'aaps_key_not_found'));
+    return noContent(reply);
+  });
+
+  app.delete('/v1/me/aaps/files/:buildId', async (req, reply) => {
+    await deleteFile(ctx, acc(req), idOr404((req.params as { buildId: string }).buildId, 'aaps_build_not_found'));
+    return noContent(reply);
+  });
+  app.delete('/v1/me/aaps/files', async (req, reply) => {
+    await deleteAllFiles(ctx, acc(req), parse(subQuery, req.query ?? {}).subscriptionId);
+    return noContent(reply);
+  });
+}
+
+/** Pobranie po jednorazowym tokenie – bez sesji (kod QR otwiera link na telefonie). Token = autoryzacja; ważny ~10 min, użyty raz. */
+export async function registerAapsPublicRoutes(app: FastifyInstance, ctx: Ctx) {
+  app.get('/v1/aaps/downloads/:token', async (req, reply) => {
+    const r = await redeemDownload(ctx, String((req.params as { token: string }).token));
+    reply.header('cache-control', 'no-store').header('x-content-type-options', 'nosniff').header('referrer-policy', 'no-referrer');
+    const safeName = r.fileName.replace(/[^A-Za-z0-9._-]/g, '_');
+    reply.header('content-disposition', `attachment; filename="${safeName}"`);
+    if (r.kind === 'key') return reply.header('content-type', 'application/x-pkcs12').header('content-length', String(r.body.length)).send(r.body);
+    if (/^[0-9a-f]{64}$/.test(r.sha256)) reply.header('digest', `sha-256=${Buffer.from(r.sha256, 'hex').toString('base64')}`);
+    return reply.header('content-type', 'application/vnd.android.package-archive').header('content-length', String(r.size)).send(r.stream);
+  });
+}
+
+export async function registerAapsAdminRoutes(app: FastifyInstance, ctx: Ctx) {
+  app.get('/v1/admin/aaps/build-window', async () => windowAdminView(await getBuildWindow(ctx), ctx.clock.now()));
+  app.put('/v1/admin/aaps/build-window', async (req) => windowAdminView(await setBuildWindow(ctx, principalOf(req).accountId, req.body), ctx.clock.now()));
+}
