@@ -35,6 +35,7 @@ function statusText(sub: SubscriptionDto, L: LiveText, lang: string): { text: st
   if (sub.suspensionReason === 'admin') return { text: s.admin, tone: 'bad' };
   if (sub.deletionScheduled && sub.status !== 'suspended') return { text: s.deletion, tone: 'bad' };
   if (sub.status === 'pending') return { text: s.pending, tone: 'muted' };
+  if (sub.grant && sub.status === 'active') return { text: fill(s.granted, { until: sub.grant.until ? fill(s.grantedUntil, { date: d(sub.grant.until) }) : s.grantedForever }), tone: 'ok' };
   if (sub.status === 'suspended') return { text: isTrial(sub) ? s.trialEnded : s.suspended, tone: 'bad' };
   if (sub.status === 'past_due') return { text: isTrial(sub) ? s.trialEnded : s.pastDue, tone: 'warn' };
   if (isTrial(sub)) return { text: fill(s.trial, { date: d(sub.currentPeriodEnd) }), tone: 'warn' };

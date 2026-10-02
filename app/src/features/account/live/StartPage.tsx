@@ -1,4 +1,4 @@
-import { Clock3 } from 'lucide-react';
+import { Clock3, Gift, Infinity as InfinityIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import type { Currency, GlucoseItemDto } from '@/api/types';
@@ -10,7 +10,7 @@ import { usePlans } from '@/features/plans/usePlans';
 import { formatDate, formatMoney } from '@/lib/format';
 import { methodLabel } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
-import { actionOf, isTrial, monthlyPlan, rowsOf, trialEndOf, type Row } from './billingModel';
+import { actionOf, isGranted, isTrial, monthlyPlan, rowsOf, trialEndOf, type Row } from './billingModel';
 import { useAccountMe, useGlucose, useNow } from './hooks';
 import { personName, statusOf } from './model';
 import { fill, liveText, type LiveText } from './text';
@@ -23,13 +23,14 @@ import { usePayDialog } from './usePayDialog';
  */
 
 const DAY = 86_400_000;
-type Hero = 'trial' | 'ending' | 'overdue' | 'suspended' | 'paid';
+type Hero = 'trial' | 'ending' | 'overdue' | 'suspended' | 'paid' | 'granted';
 const HERO: Record<Hero, { bg: string; accent: string }> = {
   trial: { bg: '#14201E', accent: '#7FDCB5' },
   ending: { bg: '#2E2410', accent: '#F2B45A' },
   overdue: { bg: '#2E2410', accent: '#F2B45A' },
   suspended: { bg: '#3A1210', accent: '#FF8A7A' },
   paid: { bg: '#14201E', accent: '#7FDCB5' },
+  granted: { bg: 'radial-gradient(120% 140% at 100% 0%, #3B2F6B 0%, #1E1838 45%, #14201E 100%)', accent: '#C9BEE3' },
 };
 const AVATAR: Record<string, string> = { ok: 'bg-g-ok-bg text-g-ok', high: 'bg-g-high-bg text-g-high', low: 'bg-g-low-bg text-g-low', stale: 'bg-g-stale-bg text-g-stale', none: 'bg-primary-soft text-primary' };
 
@@ -101,6 +102,7 @@ export function StartPage() {
                   const action = actionOf(r.sub, paidOffered);
                   const plan = monthlyPlan(r.sub, plans.data, lang);
                   const method = r.sub.paymentMethod && r.sub.paymentMethod !== 'none' ? methodLabel(t, r.sub.paymentMethod) : L.noMethod;
+                  const grant = isGranted(r.sub) ? r.sub.grant! : null;
                   const name = personName(r.instance?.subdomain ?? r.sub.id.slice(0, 6));
                   const label =
                     action === 'upgrade' ? L.home.rowCta.trial : action === 'pay' ? L.home.rowCta.pay : action === 'resume' ? L.home.rowCta.resume
@@ -110,8 +112,19 @@ export function StartPage() {
                       <span aria-hidden="true" className={cn('grid h-10 w-10 shrink-0 place-items-center rounded-full font-bold', AVATAR[g ? statusOf(g, now) : 'none'])}>{name.charAt(0)}</span>
                       <span className="flex min-w-0 flex-[1_1_160px] flex-col gap-0.5">
                         <span className="text-[0.95rem] font-bold">{name}</span>
-                        <span className="truncate text-[0.75rem] text-muted">{L.home.payer} · {method}</span>
+                        <span className="truncate text-[0.75rem] text-muted">{grant ? `${L.home.grantKicker} · ${grant.plan === 'plus' ? L.plus : L.hosting}` : `${L.home.payer} · ${method}`}</span>
                       </span>
+                      {grant ? (
+                        <span className="ml-auto flex flex-wrap items-center justify-end gap-3" data-testid="start-row-grant">
+                          <span className="flex flex-col items-end leading-tight">
+                            <span className="text-[1.1rem] font-extrabold">{formatMoney(0, (plan?.currency ?? 'PLN') as Currency, lang)}</span>
+                            <span className="text-[0.7rem] font-semibold text-[#5B4A8A] dark:text-[#C9BEE3]">{L.home.grantFree}</span>
+                          </span>
+                          <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-[#EEEAF6] px-3 py-1.5 text-[0.75rem] font-bold text-[#5B4A8A] dark:bg-[#2A2346] dark:text-[#C9BEE3]">
+                            <Gift aria-hidden="true" className="h-3.5 w-3.5" />{L.home.grantRow}
+                          </span>
+                        </span>
+                      ) : (
                       <span className="ml-auto flex flex-wrap items-center justify-end gap-3">
                         <PlanSwitch L={L} />
                         <span className="min-w-[60px] text-right text-[1.1rem] font-extrabold">{plan ? formatMoney(plan.priceMinor, plan.currency as Currency, lang) : L.dash}</span>
@@ -121,11 +134,12 @@ export function StartPage() {
                           <span className={cn('whitespace-nowrap rounded-full px-3 py-1.5 text-[0.75rem] font-bold', r.sub.status === 'active' && !isTrial(r.sub) ? 'bg-g-ok-bg text-g-ok' : 'bg-surface2 text-muted')}>{label}</span>
                         )}
                       </span>
+                      )}
                     </li>
                   );
                 })}
               </ul>
-              <Total rows={rows} plans={plans.data} lang={lang} L={L} />
+              {rows.every((r) => isGranted(r.sub)) ? null : <Total rows={rows} plans={plans.data} lang={lang} L={L} />}
             </section>
             <div className="flex flex-wrap gap-4">
               {rows.some((r) => isTrial(r.sub)) ? <Without rows={rows} lang={lang} L={L} /> : null}
@@ -161,7 +175,9 @@ function HeroCard({ rows, now, lang, L, daysLabel }: { rows: Row[]; now: number;
   const overdue = rows.find((r) => r.sub.status === 'past_due');
   const trialEnd = trialEndOf(rows);
   const days = trialEnd ? Math.max(0, Math.ceil((Date.parse(trialEnd) - now) / DAY)) : null;
-  const kind: Hero = suspended ? 'suspended' : overdue ? 'overdue' : days !== null ? (days <= 3 ? 'ending' : 'trial') : 'paid';
+  const granted = rows.filter((r) => isGranted(r.sub) && r.sub.status === 'active');
+  const kind: Hero = suspended ? 'suspended' : overdue ? 'overdue' : days !== null ? (days <= 3 ? 'ending' : 'trial') : granted.length && granted.length === rows.filter((r) => r.sub.status === 'active').length ? 'granted' : 'paid';
+  if (kind === 'granted') return <GrantHero rows={granted} now={now} lang={lang} L={L} daysLabel={daysLabel} />;
   const c = HERO[kind];
   const d = (iso: string) => formatDate(iso, lang);
   const trialRow = rows.find((r) => isTrial(r.sub) && r.sub.currentPeriodEnd === trialEnd);
@@ -201,6 +217,58 @@ function HeroCard({ rows, now, lang, L, daysLabel }: { rows: Row[]; now: number;
   );
 }
 
+/** a person GlucoHost gave the plan for free (admin › Special access): no countdown, no "choose a plan" – a calm "you are covered" card */
+function GrantHero({ rows, now, lang, L, daysLabel }: { rows: Row[]; now: number; lang: string; L: LiveText; daysLabel: (n: number) => string }) {
+  const h = L.home;
+  const c = HERO.granted;
+  const d = (iso: string) => formatDate(iso, lang);
+  const names = rows.map((r) => personName(r.instance?.subdomain ?? '')).filter(Boolean);
+  const who = names.length ? (names.length <= 3 ? names.join(', ') : `${names.slice(0, 3).join(', ')}…`) : L.dash;
+  // the earliest end among the granted people; none = all without an end date
+  const ends = rows.map((r) => r.sub.grant!.until).filter((x): x is string => !!x).sort();
+  const until = ends[0] ?? null;
+  const g = (until ? rows.find((r) => r.sub.grant!.until === until) : rows[0])!.sub.grant!;
+  const plan = g.plan === 'plus' ? L.plus : L.hosting;
+  const days = until ? Math.max(0, Math.ceil((Date.parse(until) - now) / DAY)) : null;
+  const start = Date.parse(g.grantedAt);
+  const pct = until ? Math.min(100, Math.max(0, ((now - start) / Math.max(DAY, Date.parse(until) - start)) * 100)) : 0;
+  return (
+    <section className="relative flex flex-wrap items-center gap-7 overflow-hidden rounded-[22px] p-7 text-[#F6F4EF] dark:border dark:border-white/10" style={{ background: c.bg }} data-testid="start-hero-granted">
+      <div aria-hidden="true" className="pointer-events-none absolute -right-16 -top-20 h-64 w-64 rounded-full bg-[#7FDCB5]/10 blur-3xl" />
+      <div className="relative flex min-w-0 flex-[1_1_380px] flex-col gap-3.5">
+        <span className="inline-flex items-center gap-1.5 self-start rounded-full bg-white/[.08] px-2.5 py-[5px] text-[0.75rem] font-bold uppercase tracking-[0.06em] ring-1 ring-white/10" style={{ color: c.accent }}>
+          <Gift aria-hidden="true" className="h-3.5 w-3.5" />{h.grantKicker} · {plan}
+        </span>
+        <span className="text-[clamp(1.6rem,3vw,2.25rem)] font-extrabold leading-[1.08] tracking-[-0.035em] [text-wrap:balance]">
+          {until ? fill(h.grantTitleUntil, { who, date: d(until) }) : fill(h.grantTitleForever, { who })}
+        </span>
+        <span className="max-w-[560px] text-[0.95rem] leading-relaxed text-[#C9D1CF] [text-wrap:pretty]">{fill(until ? h.grantDescUntil : h.grantDesc, { plan })}</span>
+        <div className="flex flex-wrap gap-2.5 pt-1">
+          <Link to="/dashboard/billing" className="flex h-12 items-center rounded-[13px] px-[22px] text-[0.95rem] font-extrabold text-[#1E1838] no-underline hover:text-[#1E1838] hover:opacity-90" style={{ background: c.accent }}>{h.grantCta}</Link>
+        </div>
+      </div>
+      <div className="relative flex flex-[0_1_260px] flex-col gap-2.5 rounded-2xl bg-white/[.06] p-5 ring-1 ring-white/10 backdrop-blur-sm" data-testid="start-grant-term">
+        {days === null ? (
+          <>
+            <InfinityIcon aria-hidden="true" className="h-14 w-14" style={{ color: c.accent }} strokeWidth={2.2} />
+            <span className="text-[1.15rem] font-extrabold">{h.grantForever}</span>
+            <span className="text-[0.8rem] text-[#A9B3B1]">{h.grantForeverP} · {fill(h.grantSince, { date: d(g.grantedAt) })}</span>
+          </>
+        ) : (
+          <>
+            <div className="flex items-baseline gap-2">
+              <span className="text-[4rem] font-extrabold leading-[0.9] tracking-[-0.06em]" style={{ color: c.accent }}>{days}</span>
+              <span className="text-[0.95rem] text-[#C9D1CF]">{daysLabel(days).replace(/^\d+\s*/, '')} {h.grantLeft}</span>
+            </div>
+            <div aria-hidden="true" className="h-1.5 overflow-hidden rounded bg-white/[.12]"><div className="h-full" style={{ width: `${pct}%`, background: c.accent }} /></div>
+            <div className="flex justify-between text-[0.75rem] text-[#A9B3B1]"><span>{d(g.grantedAt)}</span><span>{d(until!)}</span></div>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
 function Tiles({ rows, glucose, lang, L }: { rows: Row[]; glucose: GlucoseItemDto[]; lang: string; L: LiveText }) {
   const h = L.home;
   const n = new Intl.NumberFormat(lang);
@@ -213,7 +281,7 @@ function Tiles({ rows, glucose, lang, L }: { rows: Row[]; glucose: GlucoseItemDt
   const tile = 'flex flex-col gap-1 rounded-2xl border border-border bg-surface p-[18px]';
   return (
     <section className="flex flex-col gap-3" aria-labelledby="start-tiles-h">
-      <h2 id="start-tiles-h" className="m-0 text-[0.75rem] font-bold uppercase tracking-[0.08em] text-muted">{trial ? h.tilesTrial : h.tiles14}</h2>
+      <h2 id="start-tiles-h" className="m-0 text-[0.75rem] font-bold uppercase tracking-[0.08em] text-muted">{trial ? h.tilesTrial : rows.length && rows.every((r) => isGranted(r.sub)) ? h.tilesGranted : h.tiles14}</h2>
       <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,150px),1fr))] gap-3">
         <div className={tile} data-testid="start-tile-readings"><span className="text-[1.75rem] font-extrabold tracking-[-0.03em]">{n.format(readings)}</span><span className="text-[0.8rem] text-muted">{fill(h.tileReadings, { who })}</span></div>
         <div className={tile} data-testid="start-tile-nights"><span className="text-[1.75rem] font-extrabold tracking-[-0.03em]">{n.format(nights)}</span><span className="text-[0.8rem] text-muted">{fill(h.tileNights, { calm: n.format(calm) })}</span></div>
@@ -231,7 +299,7 @@ function Tiles({ rows, glucose, lang, L }: { rows: Row[]; glucose: GlucoseItemDt
 function Total({ rows, plans, lang, L }: { rows: Row[]; plans: Parameters<typeof monthlyPlan>[1]; lang: string; L: LiveText }) {
   const sums = new Map<string, number>();
   for (const r of rows) {
-    if (r.sub.status === 'pending') continue;
+    if (r.sub.status === 'pending' || isGranted(r.sub)) continue;
     const p = monthlyPlan(r.sub, plans, lang);
     if (p) sums.set(p.currency, (sums.get(p.currency) ?? 0) + p.priceMinor);
   }

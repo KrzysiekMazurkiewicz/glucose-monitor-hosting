@@ -4,6 +4,7 @@ import type { Ctx } from '../ctx.js';
 import { withTx } from '../db.js';
 import { DAY_MS } from '../domain/time.js';
 import { applyEvent, lockSub } from '../services/subscriptions.js';
+import { activeGrantSql, endedGrantUntil } from '../services/grants.js';
 import { enqueueEmail, flushOutbox } from '../services/outbox.js';
 import { sweepUnprocessedWebhooks } from '../services/webhooks.js';
 import { purgeExpiredIdempotencyKeys } from '../services/idempotency.js';
@@ -94,8 +95,9 @@ export async function markOverdue(ctx: Ctx): Promise<number> {
   const now = ctx.clock.now();
   const ids = (
     await ctx.db.query(
-      `SELECT id FROM subscriptions WHERE status='active' AND current_period_end IS NOT NULL AND current_period_end <= $1
-         AND (billing_mode='manual_renewal' OR cancel_at_period_end) ORDER BY id`,
+      // dostęp przyznany przez admina (aktywny grant) trzyma subskrypcję w active mimo końca okresu
+      `SELECT s.id FROM subscriptions s WHERE s.status='active' AND s.current_period_end IS NOT NULL AND s.current_period_end <= $1
+         AND (s.billing_mode='manual_renewal' OR s.cancel_at_period_end) AND NOT ${activeGrantSql('s', '$1')} ORDER BY s.id`,
       [now],
     )
   ).rows.map((r) => r.id);
@@ -105,7 +107,10 @@ export async function markOverdue(ctx: Ctx): Promise<number> {
       // klient anulował: dostęp do końca okresu, potem zawieszenie (dane zostają)
       return (await applyEvent(ctx, tx, after, sub, 'SUBSCRIPTION_ENDED', { actor: { type: 'system' }, reason: 'cancel_at_period_end', set: { cancel_at_period_end: false } })).applied;
     }
-    return (await applyEvent(ctx, tx, after, sub, 'PAYMENT_OVERDUE', { graceBase: sub.current_period_end, actor: { type: 'system' }, reason: 'manual_renewal_not_paid' })).applied;
+    // po końcu grantu z datą karencja biegnie od końca grantu (inaczej klient trafiłby od razu do zawieszenia)
+    const grantEnd = await endedGrantUntil(tx, sub.id);
+    const graceBase = grantEnd && grantEnd.getTime() > sub.current_period_end.getTime() ? grantEnd : sub.current_period_end;
+    return (await applyEvent(ctx, tx, after, sub, 'PAYMENT_OVERDUE', { graceBase, actor: { type: 'system' }, reason: 'manual_renewal_not_paid' })).applied;
   });
 }
 
@@ -144,7 +149,7 @@ export async function sendRenewalReminders(ctx: Ctx): Promise<number> {
       `SELECT s.id, s.current_period_end, a.email, a.locale, p.price_minor FROM subscriptions s JOIN accounts a ON a.id=s.account_id
         JOIN plans p ON p.id=s.plan_id
         WHERE s.status='active' AND s.billing_mode='manual_renewal' AND NOT s.cancel_at_period_end
-          AND s.current_period_end > $1 AND s.current_period_end <= $2`,
+          AND s.current_period_end > $1 AND s.current_period_end <= $2 AND NOT ${activeGrantSql('s', '$1')}`,
       [now, new Date(now.getTime() + maxDays * DAY_MS)],
     )
   ).rows;

@@ -79,6 +79,10 @@ const schema = z.object({
   // Tylko staging w zaufanej sieci: pozwala na DEV_FAKES przy NODE_ENV=production (fake Stripe/Docker/Mongo/mail). Wymaga niepustego STRIPE_WEBHOOK_SECRET.
   ALLOW_FAKES_IN_PRODUCTION: bool.default(false),
   HOST_ID: z.string().default('node-1'),
+  /** nazwa węzła w panelu admina (np. „QNAP · Dom”); HOST_ID zostaje identyfikatorem w bazie (instances.host_id) – jego zmiana odcięłaby istniejące instancje */
+  HOST_LABEL: z.string().trim().max(40).optional(),
+  /** opis lokalizacji węzła w panelu admina (np. „Warszawa”) */
+  HOST_LOCATION: z.string().trim().max(40).optional(),
   JWT_SECRET: z.string().min(32),
   ENCRYPTION_KEY: z.string().min(1), // base64, 32 bajty
   SESSION_TTL_HOURS: z.coerce.number().default(12),
@@ -237,6 +241,9 @@ export type AppConfig = {
   cookieSecure: boolean;
   allowFakesInProduction: boolean;
   hostId: string;
+  /** wyświetlana nazwa węzła HOST_ID (null = pokazuj HOST_ID) */
+  hostLabel: string | null;
+  hostLocation: string | null;
   jwtSecret: string;
   encryptionKey: string;
   sessionTtlHours: number;
@@ -339,6 +346,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     cookieSecure: e.COOKIE_SECURE ?? e.NODE_ENV === 'production',
     allowFakesInProduction: e.ALLOW_FAKES_IN_PRODUCTION,
     hostId: e.HOST_ID,
+    hostLabel: e.HOST_LABEL || null,
+    hostLocation: e.HOST_LOCATION || null,
     jwtSecret: e.JWT_SECRET,
     encryptionKey: e.ENCRYPTION_KEY,
     sessionTtlHours: e.SESSION_TTL_HOURS,

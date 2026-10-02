@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils';
 const ITEMS: { scenario: string; to: string; apply?: string }[] = [
   { scenario: 'active', to: '/dashboard' },
   { scenario: 'trial', to: '/dashboard' },
+  { scenario: 'granted', to: '/dashboard' },
   { scenario: 'canceled', to: '/dashboard' },
   { scenario: 'pastdue', to: '/dashboard' },
   { scenario: 'suspended', to: '/dashboard' },

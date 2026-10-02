@@ -167,6 +167,8 @@ export interface CustomerSeed {
   deletionInDays?: number;
   /** `scheduled_deletion`: the deletion is scheduled (GDPR request or retention over) → `deletionScheduled` */
   deletionScheduled?: boolean;
+  /** access granted by GlucoHost (admin): `until` in days from now, null = no end date */
+  grant?: { plan: 'hosting' | 'plus'; untilDays: number | null };
 }
 
 /** Creates the signed-in demo customer in the requested lifecycle state (shapes = openapi Subscription / Instance). */
@@ -206,6 +208,7 @@ export function seedCustomer(db: Db, o: CustomerSeed = {}): void {
     dataRetainedUntil: suspended ? addDaysIso(deletionIn, now) : null,
     deletionScheduled: suspended && !!o.deletionScheduled,
     deletionRequestedByCustomer: suspended && !!o.deletionScheduled && reason === 'payment',
+    grant: o.grant ? { plan: o.grant.plan, until: o.grant.untilDays === null ? null : addDaysIso(o.grant.untilDays, now), grantedAt: addDaysIso(-1, now) } : null,
   };
   const instance: InstanceDto = {
     id: 'ins_demo',

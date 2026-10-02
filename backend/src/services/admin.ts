@@ -1,5 +1,6 @@
 import type { Ctx } from '../ctx.js';
 import { withTx } from '../db.js';
+import { hostLabelOf } from './host-label.js';
 import { toClientStatus } from '../domain/client-status.js';
 import { audit } from './audit.js';
 import { ProblemError } from './errors.js';
@@ -41,7 +42,7 @@ export async function adminListInstances(ctx: Ctx, q: { limit: number; offset: n
   return {
     capacity: { total: cap.total, used: cap.used, free: cap.free, taken: cap.taken, waitlist: cap.waitlist },
     items: r.rows.map((i) => ({
-      id: i.id, accountId: i.account_id, subscriptionId: i.subscription_id, subdomain: i.subdomain, status: i.status, hostId: i.host_id, memLimitMb: i.mem_limit_mb,
+      id: i.id, accountId: i.account_id, subscriptionId: i.subscription_id, subdomain: i.subdomain, status: i.status, hostId: hostLabelOf(ctx.config, i.host_id), memLimitMb: i.mem_limit_mb,
       lastHealthAt: i.last_health_at, healthy: i.health_ok, provisionStep: i.provision_step, metrics: null,
     })),
   };
