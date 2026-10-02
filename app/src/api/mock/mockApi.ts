@@ -2,7 +2,7 @@ import { instanceUrl } from '@/config';
 import { addDaysIso, addMonthsIso } from '@/lib/format';
 import { sleep } from '@/lib/async';
 import { ApiError, makeProblem, networkProblem } from '../problem';
-import type { CallOptions, GlucoApi } from '../ports';
+import type { AapsDemoStage, CallOptions, GlucoApi } from '../ports';
 import type {
   AdminCustomerDto,
   InstanceDto,
@@ -48,6 +48,12 @@ import type {
   InstancePrefsDto,
   InstancePrefsUpdate,
   ProfileInput,
+  AapsBuildDto,
+  AapsBuildRequest,
+  AapsDownloadDto,
+  AapsKeyDto,
+  AapsStateDto,
+  AapsVersionsDto,
   TherapyDto,
   JournalDto,
   JournalEntryDto,
@@ -61,6 +67,7 @@ import type {
   VisitQuestionDto,
 } from '../types';
 import { mockGlucose } from './glucose';
+import { AAPS_CONSENT_VERSION, AAPS_VERSIONS, demoAaps, downloadDto, listBuilds, liveBuild, newBuild, newKey, seedAaps, stateOf, versionsDto, type MockAaps } from './aaps';
 import { buildCsv, buildJournal, buildReport, buildTherapy, checkEntry, loopMealAt, normalizeTags, tzOf, unitsOf } from './journal';
 import { PAYMENT_METHOD_TYPES, canTransition } from '../types';
 import { emitSessionExpired } from '@/lib/sessionEvents';
@@ -1100,6 +1107,171 @@ export class MockApi implements GlucoApi {
     this.prefsOf(id).readTherapy = true;
     this.persist(this.db);
     return this.getTherapy({ subscriptionId: id });
+  }
+
+  /* ------------------------------------------------------------- AAPS app */
+
+  private aapsOf(subId: string): MockAaps {
+    this.db.aaps ??= {};
+    const slot = this.slots().find((x) => x.subscription.id === subId);
+    return (this.db.aaps[subId] ??= seedAaps(subId, slot?.instance?.subdomain ?? 'osoba', this.hasLoop(subId), Date.now()));
+  }
+
+  private aapsAll(): MockAaps[] {
+    return this.slots().filter((x) => x.instance).map((x) => this.aapsOf(x.subscription.id));
+  }
+
+  private aapsBuild(id: string): { a: MockAaps; index: number; subId: string } {
+    for (const [subId, a] of Object.entries(this.db.aaps ?? {})) {
+      const index = a.builds.findIndex((b) => b.id === id);
+      if (index >= 0) return { a, index, subId };
+    }
+    return fail('aaps_build_not_found', 404, 'No such build');
+  }
+
+  private aapsKey(id: string): { a: MockAaps; index: number } {
+    for (const a of Object.values(this.db.aaps ?? {})) {
+      const index = a.keys.findIndex((k) => k.id === id);
+      if (index >= 0) return { a, index };
+    }
+    return fail('aaps_key_not_found', 404, 'No such key');
+  }
+
+  async getAaps(subscriptionId: string, o?: CallOptions): Promise<AapsStateDto> {
+    await this.gate(o);
+    const slot = this.slotOf(subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    return structuredClone(stateOf(this.aapsOf(slot.subscription.id), slot.subscription.id, this.aapsAll(), ['email', 'telegram'], Date.now()));
+  }
+
+  async getAapsVersions(o?: CallOptions): Promise<AapsVersionsDto> {
+    await this.gate(o);
+    return structuredClone(versionsDto(Date.now()));
+  }
+
+  async listAapsBuilds(subscriptionId: string, o?: CallOptions): Promise<AapsBuildDto[]> {
+    await this.gate(o);
+    const slot = this.slotOf(subscriptionId);
+    return structuredClone(listBuilds(this.aapsOf(slot.subscription.id), Date.now()));
+  }
+
+  async getAapsBuild(id: string, o?: CallOptions): Promise<AapsBuildDto> {
+    await this.gate(o);
+    const { a, index } = this.aapsBuild(id);
+    return structuredClone(listBuilds({ ...a, builds: [a.builds[index]!] }, Date.now())[0]!);
+  }
+
+  async createAapsBuild(body: AapsBuildRequest, key: string): Promise<AapsBuildDto> {
+    await this.gate();
+    this.csrfCheck();
+    void key;
+    const slot = this.slotOf(body.subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    const id = slot.subscription.id;
+    const a = this.aapsOf(id);
+    const now = Date.now();
+    if (!a.eligible) fail('aaps_not_eligible', 409, 'AAPS needs a pump or a loop in the person settings');
+    const st = stateOf(a, id, this.aapsAll(), [], now);
+    if (st.active) fail('aaps_build_active', 409, 'A build for this person is already queued or running');
+    if (st.limits.buildsToday >= st.limits.buildsPerDay) fail('aaps_limit_reached', 409, 'The daily build limit of the account is used up');
+    const errors: FieldProblem[] = [];
+    if (!AAPS_VERSIONS.some((v) => v.version === body.version)) errors.push({ field: 'version', code: 'invalid', message: 'Unknown version' });
+    if (!a.keys.some((k) => k.id === body.keyId)) errors.push({ field: 'keyId', code: 'invalid', message: 'Unknown key' });
+    if (body.consents?.version !== AAPS_CONSENT_VERSION || body.consents.accepted?.length !== 3 || !body.consents.accepted.every((x) => x === true)) errors.push({ field: 'consents', code: 'required', message: 'All three consents are required' });
+    if (body.android === '10-11') errors.push({ field: 'android', code: 'invalid', message: 'AAPS 3.4 needs Android 12' });
+    if (errors.length) invalid(errors);
+    const b = newBuild(a, { subscriptionId: id, version: body.version, variant: body.variant, keyId: body.keyId }, now);
+    a.builds.unshift(b);
+    this.persist(this.db);
+    return structuredClone(listBuilds({ ...a, builds: [b] }, now)[0]!);
+  }
+
+  async cancelAapsBuild(id: string): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    const { a, index } = this.aapsBuild(id);
+    const b = liveBuild(a.builds[index]!, Date.now());
+    if (b.status !== 'queued' && b.status !== 'building') fail('transition_not_allowed', 409, 'Only a queued or running build can be canceled');
+    a.builds[index] = { ...b, plan: undefined, status: 'canceled', queue: null, etaFinishAt: null, finishedAt: new Date().toISOString() };
+    this.persist(this.db);
+  }
+
+  async aapsDownload(id: string): Promise<AapsDownloadDto> {
+    await this.gate();
+    this.csrfCheck();
+    const { a, index } = this.aapsBuild(id);
+    const b = liveBuild(a.builds[index]!, Date.now());
+    if (b.status !== 'done' || !b.file || b.fileDeleted || Date.parse(b.file.expiresAt) < Date.now()) fail('aaps_build_not_found', 404, 'The file is not available any more');
+    return downloadDto(Date.now(), 'apk');
+  }
+
+  async createAapsKey(body: { subscriptionId: string; name: string; password: string }): Promise<AapsKeyDto> {
+    await this.gate();
+    this.csrfCheck();
+    const slot = this.slotOf(body.subscriptionId);
+    const errors: FieldProblem[] = [];
+    if (!body.name.trim() || body.name.trim().length > 60) errors.push({ field: 'name', code: 'invalid', message: '1–60 characters' });
+    if (body.password.length < 8) errors.push({ field: 'password', code: 'too_short', message: 'At least 8 characters' });
+    if (errors.length) invalid(errors);
+    const k = newKey(body.name.trim(), 'generated', Date.now());
+    this.aapsOf(slot.subscription.id).keys.unshift(k);
+    this.persist(this.db);
+    return structuredClone(k);
+  }
+
+  async uploadAapsKey(body: { subscriptionId: string; name: string; password: string; file: File }): Promise<AapsKeyDto> {
+    await this.gate();
+    this.csrfCheck();
+    const slot = this.slotOf(body.subscriptionId);
+    if (!/\.(jks|keystore)$/i.test(body.file.name)) fail('aaps_key_invalid', 422, 'Not a Java keystore (.jks)');
+    if (!body.password) invalid([{ field: 'password', code: 'required', message: 'The keystore password is required' }]);
+    const k = newKey(body.name.trim() || body.file.name.replace(/\.[^.]+$/, ''), 'uploaded', Date.now());
+    this.aapsOf(slot.subscription.id).keys.unshift(k);
+    this.persist(this.db);
+    return structuredClone(k);
+  }
+
+  async aapsKeyBackup(id: string): Promise<AapsDownloadDto> {
+    await this.gate();
+    this.csrfCheck();
+    this.aapsKey(id);
+    return downloadDto(Date.now(), 'key');
+  }
+
+  async deleteAapsKey(id: string): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    const { a, index } = this.aapsKey(id);
+    const k = a.keys[index]!;
+    if (a.builds.some((b) => b.keyId === k.id && (b.status === 'queued' || b.status === 'building'))) fail('aaps_key_in_use', 409, 'The key is used by a queued or running build');
+    a.keys.splice(index, 1);
+    this.persist(this.db);
+  }
+
+  async deleteAapsFile(buildId: string): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    const { a, index } = this.aapsBuild(buildId);
+    a.builds[index] = { ...a.builds[index]!, fileDeleted: true };
+    this.persist(this.db);
+  }
+
+  async deleteAllAapsFiles(subscriptionId: string): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    const slot = this.slotOf(subscriptionId);
+    const a = this.aapsOf(slot.subscription.id);
+    a.builds = a.builds.map((b) => (b.status === 'done' ? { ...b, fileDeleted: true } : b));
+    this.persist(this.db);
+  }
+
+  /** demo control: the "state preview" bar */
+  aapsDemo(subscriptionId: string, stage: AapsDemoStage): void {
+    const slot = this.slots().find((x) => x.subscription.id === subscriptionId);
+    if (!slot) return;
+    this.db.aaps ??= {};
+    this.db.aaps[subscriptionId] = demoAaps(this.aapsOf(subscriptionId), stage, subscriptionId, slot.instance?.subdomain ?? 'osoba', Date.now());
+    this.persist(this.db);
   }
 
   async exportReportCsv(q: { subscriptionId?: string; days?: 14 | 30 | 90 }): Promise<string> {

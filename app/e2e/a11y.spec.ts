@@ -191,6 +191,7 @@ test.describe('axe – account screens on real data (Start, Today, Plan & invoic
     ['journal', '/dashboard/journal?mock=active', 'journal-analysis'],
     ['reports', '/dashboard/reports?mock=active', 'reports-agp'],
     ['therapy', '/dashboard/therapy?mock=active', 'therapy-profile'],
+    ['aaps', '/dashboard/aaps?mock=active', 'aaps-overview'],
   ] as const) {
     for (const theme of ['light', 'dark'] as const) {
       test(`${name} (${theme}) has no serious/critical violations and no sideways scroll at 390 px`, async ({ page }) => {
