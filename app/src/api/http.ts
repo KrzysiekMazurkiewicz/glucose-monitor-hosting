@@ -46,6 +46,7 @@ import type {
   GlucoseItemDto,
   InstancePrefsDto,
   DataSourceDto,
+  MealCardsDto,
   DataSourcesDto,
   UploaderConfigDto,
   TherapyDto,
@@ -330,6 +331,13 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     exportReportCsv: async (q) => {
       const body = await request<unknown>('GET', `/me/reports/export.csv${query(q)}`, { raw: true });
       return typeof body === 'string' ? body : '';
+    },
+    listMealCards: (q, o) => {
+      const p = new URLSearchParams();
+      if (q.subscriptionId) p.set('subscriptionId', q.subscriptionId);
+      if (q.days) p.set('days', String(q.days));
+      const qs = p.toString();
+      return get<MealCardsDto>(`/me/meal-cards${qs ? `?${qs}` : ''}`, o);
     },
     listDataSources: (o) => get<DataSourcesDto>('/me/data-sources', o),
     setDataSource: (body, subscriptionId) => request<DataSourceDto>('PUT', `/me/data-source${subQ(subscriptionId)}`, { body }),

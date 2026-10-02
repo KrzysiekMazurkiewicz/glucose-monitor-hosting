@@ -79,15 +79,6 @@ const pl = {
     questions: ['Czy zmienić przelicznik na śniadanie?', 'Jak postępować przy WF dwa razy w tygodniu?'],
     addQuestion: '+ Dodaj pytanie',
   },
-  meals: {
-    title: 'Karty posiłków',
-    intro: 'Pokazujemy, jak cukier reagował po posiłku. Bez porad i ocen.',
-    compareH: 'Porównanie: Owsianka z jabłkiem i Bułka z dżemem',
-    compareRows: [['Wzrost', '+45 mg/dL', '+78 mg/dL'], ['Szczyt', 'po 60 min', 'po 45 min'], ['Powrót do poziomu sprzed posiłku', '2 h', '2,5 h']],
-    photo: 'zdjęcie posiłku',
-    back: 'powrót',
-    list: [['Owsianka z jabłkiem', 'Śniadanie · 3 razy', '+45', 'szczyt po 60 min', '2 h'], ['Bułka z dżemem', 'Śniadanie · 2 razy', '+78', 'szczyt po 45 min', '2,5 h'], ['Makaron z sosem', 'Obiad · 4 razy', '+62', 'szczyt po 90 min', '3 h'], ['Pizza', 'Kolacja · 1 raz', '+95', 'szczyt po 2 h', '4 h']],
-  },
   alerts: {
     title: 'Powiadomienia',
     forWhom: 'Ustawienia dla',
@@ -266,15 +257,6 @@ const en: PreviewText = {
     questions: ['Should the breakfast ratio change?', 'What to do with PE twice a week?'],
     addQuestion: '+ Add a question',
   },
-  meals: {
-    title: 'Meal cards',
-    intro: 'We show how glucose responded after a meal. No advice, no ratings.',
-    compareH: 'Comparison: Porridge with apple vs Roll with jam',
-    compareRows: [['Rise', '+45 mg/dL', '+78 mg/dL'], ['Peak', 'after 60 min', 'after 45 min'], ['Back to pre-meal level', '2 h', '2.5 h']],
-    photo: 'meal photo',
-    back: 'back after',
-    list: [['Porridge with apple', 'Breakfast · 3 times', '+45', 'peak after 60 min', '2 h'], ['Roll with jam', 'Breakfast · 2 times', '+78', 'peak after 45 min', '2.5 h'], ['Pasta with sauce', 'Lunch · 4 times', '+62', 'peak after 90 min', '3 h'], ['Pizza', 'Dinner · once', '+95', 'peak after 2 h', '4 h']],
-  },
   alerts: {
     title: 'Notifications',
     forWhom: 'Settings for',
@@ -450,15 +432,6 @@ const de: PreviewText = {
     questionsH: 'Fragen an den Arzt',
     questions: ['Soll der Faktor zum Frühstück geändert werden?', 'Was tun bei Sport zweimal pro Woche?'],
     addQuestion: '+ Frage hinzufügen',
-  },
-  meals: {
-    title: 'Mahlzeitenkarten',
-    intro: 'Wir zeigen, wie der Zucker nach einer Mahlzeit reagiert hat. Ohne Ratschläge und Bewertungen.',
-    compareH: 'Vergleich: Haferbrei mit Apfel und Brötchen mit Marmelade',
-    compareRows: [['Anstieg', '+45 mg/dL', '+78 mg/dL'], ['Spitze', 'nach 60 Min.', 'nach 45 Min.'], ['Zurück auf den Wert vor dem Essen', '2 Std.', '2,5 Std.']],
-    photo: 'Foto der Mahlzeit',
-    back: 'zurück nach',
-    list: [['Haferbrei mit Apfel', 'Frühstück · 3-mal', '+45', 'Spitze nach 60 Min.', '2 Std.'], ['Brötchen mit Marmelade', 'Frühstück · 2-mal', '+78', 'Spitze nach 45 Min.', '2,5 Std.'], ['Nudeln mit Soße', 'Mittagessen · 4-mal', '+62', 'Spitze nach 90 Min.', '3 Std.'], ['Pizza', 'Abendessen · 1-mal', '+95', 'Spitze nach 2 Std.', '4 Std.']],
   },
   alerts: {
     title: 'Benachrichtigungen',

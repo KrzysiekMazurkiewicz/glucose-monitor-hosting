@@ -455,6 +455,41 @@ paths:
         '403': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/meal-cards:
+    get:
+      tags: [me]
+      summary: Karty posiłków – posiłki z dziennika zgrupowane po nazwie i reakcja cukru
+      description: |
+        Posiłki tej samej nazwy (bez względu na wielkość liter i spacje) z ostatnich `days` dni (domyślnie 90): średni wzrost (szczyt − cukier w chwili posiłku), szczyt i czas do szczytu, czas powrotu do poziomu sprzed posiłku (+20 mg/dL, w ciągu 4 h; `notBack` – ile nie wróciło), średnie węglowodany, najczęstsza pora dnia i średnia krzywa co 15 min (`curveSteps`, mg/dL względem chwili posiłku). Liczone tylko z pełnych reakcji (3 h po posiłku, z odczytami). Posiłki bez nazwy – tylko liczba (`untitled`). Wartości zawsze w mg/dL. Same pomiary, bez porad.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/SubscriptionId' }
+        - { name: days, in: query, schema: { type: integer, minimum: 7, maximum: 90, default: 90 } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [subscriptionId, units, timeZone, from, to, days, curveSteps, cards, untitled]
+                properties:
+                  subscriptionId: { type: string, format: uuid }
+                  subdomain: { type: string }
+                  units: { enum: [mg/dl, mmol] }
+                  timeZone: { type: string }
+                  from: { type: string, format: date-time }
+                  to: { type: string, format: date-time }
+                  days: { type: integer }
+                  curveSteps: { type: array, items: { type: integer } }
+                  untitled: { type: integer }
+                  cards: { type: array, items: { $ref: '#/components/schemas/MealCard' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/me/journal:
     get:
       tags: [me]
@@ -2065,6 +2100,36 @@ components:
         hba1c: { type: [object, 'null'], properties: { value: { type: number }, at: { type: string, format: date-time } } }
         insights: { type: array, items: { type: object, properties: { code: { type: string }, tone: { enum: [good, warn, info] }, params: { type: object } } } }
         questions: { type: array, items: { $ref: '#/components/schemas/VisitQuestion' } }
+    MealCard:
+      type: object
+      required: [key, title, count, analysed, part, lastAt, curve, items]
+      properties:
+        key: { type: string }
+        title: { type: string }
+        count: { type: integer }
+        analysed: { type: integer }
+        avgRise: { type: [integer, 'null'] }
+        avgPeak: { type: [integer, 'null'] }
+        avgPeakAfterMin: { type: [integer, 'null'] }
+        avgBackAfterMin: { type: [integer, 'null'] }
+        notBack: { type: integer }
+        avgCarbs: { type: [integer, 'null'] }
+        part: { enum: [breakfast, lunch, dinner, night] }
+        lastAt: { type: string, format: date-time }
+        curve: { type: array, items: { type: [integer, 'null'] } }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              at: { type: string, format: date-time }
+              carbs: { type: [number, 'null'] }
+              rise: { type: [integer, 'null'] }
+              peak: { type: [integer, 'null'] }
+              peakAfterMin: { type: [integer, 'null'] }
+              backAfterMin: { type: [integer, 'null'] }
+              complete: { type: boolean }
     DataSource:
       type: object
       required: [subscriptionId, instanceId, subdomain, url, kind, configured, health, running]

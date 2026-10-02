@@ -352,3 +352,85 @@ export function basalByDay(blocks: RateBlock[], temps: TempRate[], from: number,
   }
   return [...out].map(([date, units]) => ({ date, units: Math.round(units * 100) / 100 }));
 }
+
+// ------------------------------------------------------------------------------------------------ karty posiłków
+/** przesunięcia krzywej reakcji: co 15 min od posiłku do 4 h */
+export const CURVE_STEPS = Array.from({ length: 17 }, (_, i) => i * 15);
+
+/** klucz grupowania posiłków: ta sama nazwa bez względu na wielkość liter, spacje i interpunkcję na końcach */
+export function mealKey(title: string): string {
+  return title.toLocaleLowerCase('pl').normalize('NFC').replace(/\s+/g, ' ').replace(/^[\s.,;:!?-]+|[\s.,;:!?-]+$/g, '').trim();
+}
+
+/** zmiana cukru względem chwili posiłku co 15 min (±7 min do najbliższego odczytu); null = brak odczytu */
+export function mealCurve(pts: Pt[], at: number, before: number): (number | null)[] {
+  return CURVE_STEPS.map((m) => {
+    const v = nearest(pts, at + m * MIN, 7 * MIN);
+    return v === null ? null : v - before;
+  });
+}
+
+export interface MealCardInput { id: string; at: number; title: string | null; carbs: number | null; part: DayPart; response: MealResponse | null; curve: (number | null)[] | null }
+export interface MealCard {
+  key: string;
+  title: string;
+  count: number;
+  /** posiłki z pełną reakcją (minęły 3 h, były odczyty) */
+  analysed: number;
+  avgRise: number | null;
+  avgPeak: number | null;
+  avgPeakAfterMin: number | null;
+  /** średni powrót do poziomu sprzed posiłku – tylko z posiłków, po których cukier wrócił w ciągu 4 h */
+  avgBackAfterMin: number | null;
+  /** ile z przeanalizowanych nie wróciło w ciągu 4 h */
+  notBack: number;
+  avgCarbs: number | null;
+  part: DayPart;
+  lastAt: string;
+  /** średnia krzywa (mg/dL względem chwili posiłku) w punktach CURVE_STEPS */
+  curve: (number | null)[];
+  items: { id: string; at: string; carbs: number | null; rise: number | null; peak: number | null; peakAfterMin: number | null; backAfterMin: number | null; complete: boolean }[];
+}
+
+const mean = (xs: number[]) => (xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : null);
+
+/** posiłki z dziennika zgrupowane po nazwie: jak cukier reagował średnio (bez porad i ocen – same pomiary) */
+export function mealCards(meals: MealCardInput[]): { cards: MealCard[]; untitled: number } {
+  const groups = new Map<string, MealCardInput[]>();
+  let untitled = 0;
+  for (const m of meals) {
+    const key = m.title ? mealKey(m.title) : '';
+    if (!key) { untitled++; continue; }
+    groups.set(key, [...(groups.get(key) ?? []), m]);
+  }
+  const cards: MealCard[] = [];
+  for (const [key, list] of groups) {
+    const sorted = list.slice().sort((a, b) => b.at - a.at);
+    const done = sorted.filter((m) => m.response?.complete);
+    const parts = new Map<DayPart, number>();
+    for (const m of sorted) parts.set(m.part, (parts.get(m.part) ?? 0) + 1);
+    const curves = done.map((m) => m.curve).filter((c): c is (number | null)[] => !!c);
+    cards.push({
+      key,
+      title: sorted[0]!.title!.trim(),
+      count: sorted.length,
+      analysed: done.length,
+      avgRise: mean(done.map((m) => m.response!.rise)),
+      avgPeak: mean(done.map((m) => m.response!.peak)),
+      avgPeakAfterMin: mean(done.map((m) => m.response!.peakAfterMin)),
+      avgBackAfterMin: mean(done.map((m) => m.response!.backAfterMin).filter((x): x is number => x !== null)),
+      notBack: done.filter((m) => m.response!.backAfterMin === null).length,
+      avgCarbs: mean(sorted.map((m) => m.carbs).filter((x): x is number => x !== null)),
+      part: [...parts].sort((a, b) => b[1] - a[1])[0]![0],
+      lastAt: new Date(sorted[0]!.at).toISOString(),
+      curve: CURVE_STEPS.map((_, i) => mean(curves.map((c) => c[i]).filter((x): x is number => x !== null && x !== undefined))),
+      items: sorted.map((m) => ({
+        id: m.id, at: new Date(m.at).toISOString(), carbs: m.carbs, rise: m.response?.rise ?? null, peak: m.response?.peak ?? null,
+        peakAfterMin: m.response?.peakAfterMin ?? null, backAfterMin: m.response?.backAfterMin ?? null, complete: !!m.response?.complete,
+      })),
+    });
+  }
+  // najczęstsze na górze (porównanie ma sens dla powtarzanych posiłków), potem ostatnio jedzone
+  cards.sort((a, b) => b.count - a.count || b.lastAt.localeCompare(a.lastAt));
+  return { cards, untitled };
+}

@@ -1304,3 +1304,42 @@ export interface UploaderConfigDto {
   /** xDrip+ › Cloud upload › Nightscout › Base URL (the secret inside the address) */
   xdripUrl: string;
 }
+
+/* ===================================================== Karty posiłków (GET /v1/me/meal-cards) */
+
+export type MealPart = 'breakfast' | 'lunch' | 'dinner' | 'night';
+
+/** journal meals of the same name: how glucose reacted on average (mg/dL; measurements only, no advice) */
+export interface MealCardDto {
+  key: string;
+  title: string;
+  count: number;
+  /** meals with a full response (3 h after, with readings) */
+  analysed: number;
+  avgRise: number | null;
+  avgPeak: number | null;
+  avgPeakAfterMin: number | null;
+  /** only from meals after which glucose came back within 4 h */
+  avgBackAfterMin: number | null;
+  notBack: number;
+  avgCarbs: number | null;
+  part: MealPart;
+  lastAt: Iso;
+  /** average change vs the moment of the meal, at `curveSteps` minutes */
+  curve: (number | null)[];
+  items: { id: string; at: Iso; carbs: number | null; rise: number | null; peak: number | null; peakAfterMin: number | null; backAfterMin: number | null; complete: boolean }[];
+}
+
+export interface MealCardsDto {
+  subscriptionId: string;
+  subdomain?: string | null;
+  units: 'mg/dl' | 'mmol';
+  timeZone: string;
+  from: Iso;
+  to: Iso;
+  days: number;
+  curveSteps: number[];
+  cards: MealCardDto[];
+  /** meals without a name (e.g. from the loop) – not grouped */
+  untitled: number;
+}

@@ -61,6 +61,7 @@ import type {
   GlucoseItemDto,
   InstancePrefsDto,
   DataSourceDto,
+  MealCardsDto,
   DataSourcesDto,
   DataSourceUpdate,
   UploaderConfigDto,
@@ -90,7 +91,7 @@ import type {
 import { mockGlucose } from './glucose';
 import { activityOf, buildsOf, clientOf, grantFrom, instancesOf, paymentsOf, revenueOf, seedConsole, serversOf, settingsOf, webhooksOf, type MockConsole } from './adminConsole';
 import { AAPS_KEYS_MAX, AAPS_REFRESH_MIN_MS, adminWindowDto, mockNextWindowStart, mockWindowOpen, AAPS_CONSENT_VERSION, AAPS_VERSIONS, demoAaps, downloadDto, listBuilds, liveBuild, newBuild, newKey, seedAaps, stateOf, versionsDto, type MockAaps } from './aaps';
-import { buildCsv, buildJournal, buildReport, buildTherapy, checkEntry, loopMealAt, normalizeTags, tzOf, unitsOf } from './journal';
+import { buildCsv, buildJournal, buildMealCards, buildReport, buildTherapy, checkEntry, loopMealAt, normalizeTags, tzOf, unitsOf } from './journal';
 import { PAYMENT_METHOD_TYPES, canTransition } from '../types';
 import { emitSessionExpired } from '@/lib/sessionEvents';
 import { BACKEND_PLANS, INCIDENTS, METHOD_CURRENCY_RESTRICTIONS, RESERVED_SUBDOMAINS, capabilities, enabledMethods, methodMode, paymentMethods, planById } from './catalog';
@@ -978,6 +979,14 @@ export class MockApi implements GlucoApi {
     if (q.days !== undefined && (q.days < 1 || q.days > 90 || !Number.isInteger(q.days))) invalid([{ field: 'days', code: 'too_big' }]);
     const slot = this.slotOf(q.subscriptionId);
     return structuredClone(buildJournal(slot, this.ownEntries(slot.subscription.id), q, Date.now()));
+  }
+
+  async listMealCards(q: { subscriptionId?: string; days?: number }, o?: CallOptions): Promise<MealCardsDto> {
+    await this.gate(o);
+    this.requireSession();
+    if (q.days !== undefined && (q.days < 7 || q.days > 90 || !Number.isInteger(q.days))) invalid([{ field: 'days', code: 'too_small' }]);
+    const slot = this.slotOf(q.subscriptionId);
+    return structuredClone(buildMealCards(slot, this.ownEntries(slot.subscription.id), q.days ?? 90, Date.now()));
   }
 
   async createJournalEntry(input: JournalEntryInput, key?: string, subscriptionId?: string): Promise<JournalEntryDto> {
