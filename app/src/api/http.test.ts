@@ -776,3 +776,60 @@ describe('HTTP adapter – AAPS contract (openapi): problem fields, refresh, dow
     await expect(createHttpApi('', { fetchImpl }).refreshAapsVersions()).rejects.toMatchObject({ problem: { status, code } });
   });
 });
+
+describe('HTTP adapter – admin console', () => {
+  const servers = { nodes: [], cpu24h: [], storage: [] };
+  it('calls the admin console routes and keeps subscriptionId and metrics from /instances', async () => {
+    const { fetchImpl, calls } = fakeFetch((c) => {
+      if (c.url.endsWith('/v1/admin/instances?limit=200')) {
+        return json({ capacity: { total: 5, used: 1, free: 4, taken: 1, waitlist: 2 }, items: [{ id: 'i', accountId: 'a', subscriptionId: 's', subdomain: 'anna', status: 'running', hostId: 'node-1', memLimitMb: 192, lastHealthAt: null, healthy: true, provisionStep: null, metrics: null }] });
+      }
+      if (c.url.includes('/grants') && c.init.method === 'DELETE') return new Response(null, { status: 204 });
+      if (c.url.includes('/note')) return new Response(null, { status: 204 });
+      if (c.url.endsWith('/v1/admin/servers')) return json(servers);
+      if (c.url.endsWith('/v1/admin/grants') && c.init.method === 'POST') return json({ id: 'g', email: 'a@b.c' });
+      if (c.url.includes('/extend')) return json({ id: 'g' });
+      if (c.url.endsWith('/v1/admin/settings/seats')) return json({ seats: { total: 4, taken: 1, waitlist: 0 } });
+      return json([]);
+    });
+    const api = createHttpApi('', { fetchImpl });
+    expect((await api.listAdminInstances()).items[0]).toMatchObject({ subscriptionId: 's', metrics: null });
+    expect((await api.listAdminInstances()).capacity).toEqual({ total: 5, taken: 1, waitlist: 2 });
+    await api.getAdminServers();
+    await api.getAdminActivity();
+    await api.listAdminGrants();
+    await api.createAdminGrant({ subscriptionId: 's', plan: 'plus', instanceIds: null, months: 3, reason: 'tester', notify: true });
+    await api.extendAdminGrant('g 1', 3);
+    await api.revokeAdminGrant('g 1');
+    await api.getAdminRevenue();
+    await api.listAdminPayments();
+    await api.getAdminBuilds();
+    await api.listAdminLogs('admin');
+    await api.getAdminSettings();
+    await api.updateAdminSeats(4);
+    await api.getAdminClient('sub 1');
+    await api.setAdminNote('sub 1', 'hi');
+    const urls = real(calls).map((c) => `${c.init.method} ${c.url}`);
+    expect(urls).toEqual([
+      'GET /v1/admin/instances?limit=200',
+      'GET /v1/admin/instances?limit=200',
+      'GET /v1/admin/servers',
+      'GET /v1/admin/activity',
+      'GET /v1/admin/grants',
+      'POST /v1/admin/grants',
+      'POST /v1/admin/grants/g%201/extend',
+      'DELETE /v1/admin/grants/g%201',
+      'GET /v1/admin/revenue',
+      'GET /v1/admin/payments',
+      'GET /v1/admin/aaps/builds',
+      'GET /v1/admin/logs?who=admin',
+      'GET /v1/admin/settings',
+      'PUT /v1/admin/settings/seats',
+      'GET /v1/admin/clients/sub%201',
+      'PUT /v1/admin/clients/sub%201/note',
+    ]);
+    expect(JSON.parse(String(calls.find((c) => c.url.endsWith('/v1/admin/grants') && c.init.method === 'POST')?.init.body))).toMatchObject({ plan: 'plus', notify: true });
+    expect(JSON.parse(String(calls.find((c) => c.url.endsWith('/seats'))?.init.body))).toEqual({ total: 4 });
+    expect(JSON.parse(String(calls.find((c) => c.url.endsWith('/note'))?.init.body))).toEqual({ note: 'hi' });
+  });
+});

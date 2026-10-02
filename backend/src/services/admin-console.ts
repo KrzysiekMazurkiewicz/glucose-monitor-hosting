@@ -1,0 +1,657 @@
+import type { Ctx } from '../ctx.js';
+import { withTx } from '../db.js';
+import { computeMaxInstances } from '../domain/capacity.js';
+import { capacitySnapshot } from '../orchestrator/capacity.js';
+import { audit } from './audit.js';
+import { ProblemError } from './errors.js';
+import { enqueueEmail } from './outbox.js';
+import { readHostMetrics } from './host-metrics.js';
+import { loadQueueModel, medianBuildMs } from './aaps/queue-model.js';
+
+const DAY = 24 * 60 * 60 * 1000;
+const MONTH = 30 * DAY;
+const PLANS = ['hosting', 'plus'] as const;
+const REASONS = ['tester', 'foundation', 'family', 'compensation', 'other'] as const;
+type GrantPlan = (typeof PLANS)[number];
+type GrantReason = (typeof REASONS)[number];
+
+const iso = (d: Date | string | null | undefined): string | null => (d ? new Date(d).toISOString() : null);
+const isPlan = (v: unknown): v is GrantPlan => v === 'hosting' || v === 'plus';
+const isReason = (v: unknown): v is GrantReason => (REASONS as readonly string[]).includes(String(v));
+
+/** Miesięczny ekwiwalent ceny planu (drobne). Trial (0) zostaje 0. */
+export function monthlyMinor(price: number, interval: string, count: number): number {
+  const c = Math.max(1, count || 1);
+  if (interval === 'month') return Math.round(price / c);
+  if (interval === 'year') return Math.round(price / (12 * c));
+  if (interval === 'week') return Math.round((price * 52) / (12 * c));
+  if (interval === 'day') return Math.round((price * 30) / c);
+  return 0;
+}
+
+interface PlanRow { id: string; name: string; price_minor: number; currency: string; interval: string; interval_count: number }
+
+async function plansOf(ctx: Ctx): Promise<PlanRow[]> {
+  return (await ctx.db.query(`SELECT id, name, price_minor, currency, interval, interval_count FROM plans WHERE active`)).rows as PlanRow[];
+}
+
+/** Cena „hosting” / „plus” do karty ustawień i wartości grantu. Plus = plan z id zawierającym „plus”, inaczej ta sama cena co hosting. */
+function tierPrices(plans: PlanRow[]): { plan: GrantPlan; amountMinor: number; currency: string }[] {
+  const monthly = plans.filter((p) => p.interval === 'month' && p.price_minor > 0);
+  const pln = monthly.find((p) => p.currency === 'PLN') ?? monthly[0];
+  const plus = monthly.find((p) => /plus/i.test(p.id));
+  const hosting = pln ?? { price_minor: 0, currency: 'PLN' };
+  const plusRow = plus ?? hosting;
+  return [
+    { plan: 'hosting', amountMinor: hosting.price_minor, currency: hosting.currency },
+    { plan: 'plus', amountMinor: plusRow.price_minor, currency: plusRow.currency },
+  ];
+}
+
+function priceOf(plans: PlanRow[], plan: GrantPlan): { amountMinor: number; currency: string } {
+  const row = tierPrices(plans).find((p) => p.plan === plan)!;
+  return { amountMinor: row.amountMinor, currency: row.currency };
+}
+
+async function liveSub(ctx: Ctx, id: string) {
+  const s = (await ctx.db.query(
+    `SELECT s.*, a.email, a.locale FROM subscriptions s JOIN accounts a ON a.id = s.account_id WHERE s.id=$1 AND s.status <> 'deleted'`,
+    [id],
+  )).rows[0] as { id: string; account_id: string; email: string; locale: string; plan_id: string; created_at: Date; admin_note: string } | undefined;
+  return s;
+}
+
+async function peopleCount(ctx: Ctx, subscriptionId: string, instanceIds: string[] | null): Promise<number> {
+  if (instanceIds) return instanceIds.length;
+  return Number((await ctx.db.query(`SELECT count(*)::int AS n FROM instances WHERE subscription_id=$1 AND status <> 'deleted'`, [subscriptionId])).rows[0].n);
+}
+
+interface GrantRow {
+  id: string; subscription_id: string; plan: GrantPlan; instance_ids: string[] | null; reason: GrantReason;
+  note: string | null; notify: boolean; granted_by: string; granted_at: Date; until: Date | null;
+  email: string; by_email: string;
+}
+
+const grantSelect = `SELECT g.*, a.email, b.email AS by_email
+  FROM admin_grants g JOIN subscriptions s ON s.id=g.subscription_id JOIN accounts a ON a.id=s.account_id
+  JOIN accounts b ON b.id=g.granted_by`;
+
+async function grantDto(ctx: Ctx, g: GrantRow, plans: PlanRow[]) {
+  const people = await peopleCount(ctx, g.subscription_id, g.instance_ids);
+  const price = priceOf(plans, g.plan);
+  const local = g.email.split('@')[0] || g.email;
+  return {
+    id: g.id,
+    subscriptionId: g.subscription_id,
+    email: g.email,
+    name: local,
+    plan: g.plan,
+    instanceIds: g.instance_ids,
+    people,
+    reason: g.reason,
+    note: g.note,
+    grantedBy: g.by_email,
+    grantedAt: new Date(g.granted_at).toISOString(),
+    until: iso(g.until),
+    valueMinor: price.amountMinor * people,
+    currency: price.currency,
+  };
+}
+
+export async function adminListGrants(ctx: Ctx) {
+  const plans = await plansOf(ctx);
+  const rows = (await ctx.db.query(`${grantSelect} WHERE s.status <> 'deleted' ORDER BY g.granted_at DESC, g.id`)).rows as GrantRow[];
+  const out = [];
+  for (const g of rows) out.push(await grantDto(ctx, g, plans));
+  return out;
+}
+
+async function assertInstances(ctx: Ctx, subscriptionId: string, instanceIds: string[] | null) {
+  if (instanceIds === null) return;
+  if (instanceIds.length === 0) {
+    throw new ProblemError(422, 'validation_error', 'Request validation failed', { errors: [{ field: 'instanceIds', code: 'required', message: 'Pick at least one person' }] });
+  }
+  const owned = (await ctx.db.query(
+    `SELECT id FROM instances WHERE subscription_id=$1 AND status <> 'deleted' AND id = ANY($2::uuid[])`,
+    [subscriptionId, instanceIds],
+  )).rows.map((r) => r.id as string);
+  if (owned.length !== new Set(instanceIds).size) {
+    throw new ProblemError(422, 'validation_error', 'Request validation failed', { errors: [{ field: 'instanceIds', code: 'invalid', message: 'Instance does not belong to this subscription' }] });
+  }
+}
+
+export async function adminCreateGrant(ctx: Ctx, adminId: string, body: {
+  subscriptionId: string; plan: GrantPlan; instanceIds: string[] | null; months: 1 | 3 | 12 | null; reason: GrantReason; note?: string; notify: boolean;
+}) {
+  if (!isPlan(body.plan) || !isReason(body.reason)) throw new ProblemError(422, 'validation_error', 'Request validation failed');
+  const sub = await liveSub(ctx, body.subscriptionId);
+  if (!sub) throw new ProblemError(404, 'subscription_not_found', 'No such subscription');
+  await assertInstances(ctx, sub.id, body.instanceIds);
+  const now = ctx.clock.now();
+  const until = body.months == null ? null : new Date(now.getTime() + body.months * MONTH);
+  const note = body.note?.trim() ? body.note.trim() : null;
+  const plans = await plansOf(ctx);
+  const row = await withTx(ctx.db, async (tx) => {
+    await tx.query(`DELETE FROM admin_grants WHERE subscription_id=$1`, [sub.id]);
+    const ins = (await tx.query(
+      `INSERT INTO admin_grants(subscription_id, plan, instance_ids, reason, note, notify, granted_by, granted_at, until)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+      [sub.id, body.plan, body.instanceIds, body.reason, note, body.notify, adminId, now, until],
+    )).rows[0];
+    await audit(tx, now, {
+      actorType: 'admin', actorId: adminId, action: 'admin.grant.created', entityType: 'subscription', entityId: sub.id,
+      meta: { plan: body.plan, reason: body.reason, months: body.months, grantId: ins.id },
+    });
+    if (body.notify) {
+      await enqueueEmail(tx, now, {
+        to: sub.email, template: 'admin_access_granted',
+        payload: { locale: sub.locale, plan: body.plan, until: until ? until.toISOString() : '', panelUrl: ctx.config.appUrl },
+        dedupeKey: `grant:${ins.id}`,
+      });
+    }
+    return ins.id as string;
+  });
+  const g = (await ctx.db.query(`${grantSelect} WHERE g.id=$1`, [row])).rows[0] as GrantRow;
+  return grantDto(ctx, g, plans);
+}
+
+export async function adminExtendGrant(ctx: Ctx, adminId: string, id: string, months: number) {
+  if (!Number.isInteger(months) || months < 1 || months > 36) {
+    throw new ProblemError(422, 'validation_error', 'Request validation failed', { errors: [{ field: 'months', code: 'invalid', message: '1–36' }] });
+  }
+  const now = ctx.clock.now();
+  const plans = await plansOf(ctx);
+  const gid = await withTx(ctx.db, async (tx) => {
+    const g = (await tx.query(`SELECT * FROM admin_grants WHERE id=$1 FOR UPDATE`, [id])).rows[0] as { id: string; subscription_id: string; until: Date | null } | undefined;
+    if (!g) throw new ProblemError(404, 'grant_not_found', 'No such grant');
+    if (g.until) {
+      const base = new Date(g.until).getTime() > now.getTime() ? new Date(g.until) : now;
+      const until = new Date(base.getTime() + months * MONTH);
+      await tx.query(`UPDATE admin_grants SET until=$2, updated_at=$3 WHERE id=$1`, [g.id, until, now]);
+      await audit(tx, now, { actorType: 'admin', actorId: adminId, action: 'admin.grant.extended', entityType: 'subscription', entityId: g.subscription_id, meta: { months, grantId: g.id } });
+    }
+    return g.id;
+  });
+  const g = (await ctx.db.query(`${grantSelect} WHERE g.id=$1`, [gid])).rows[0] as GrantRow;
+  return grantDto(ctx, g, plans);
+}
+
+export async function adminRevokeGrant(ctx: Ctx, adminId: string, id: string) {
+  const now = ctx.clock.now();
+  const n = await withTx(ctx.db, async (tx) => {
+    const g = (await tx.query(`DELETE FROM admin_grants WHERE id=$1 RETURNING subscription_id`, [id])).rows[0];
+    if (!g) throw new ProblemError(404, 'grant_not_found', 'No such grant');
+    await audit(tx, now, { actorType: 'admin', actorId: adminId, action: 'admin.grant.revoked', entityType: 'subscription', entityId: g.subscription_id, meta: { grantId: id } });
+    return 1;
+  });
+  return n;
+}
+
+export async function adminSetNote(ctx: Ctx, adminId: string, subscriptionId: string, note: string) {
+  const now = ctx.clock.now();
+  const r = await ctx.db.query(`UPDATE subscriptions SET admin_note=$2, updated_at=$3 WHERE id=$1 AND status <> 'deleted' RETURNING id`, [subscriptionId, note, now]);
+  if (r.rowCount !== 1) throw new ProblemError(404, 'subscription_not_found', 'No such subscription');
+  await audit(ctx.db, now, { actorType: 'admin', actorId: adminId, action: 'admin.note.updated', entityType: 'subscription', entityId: subscriptionId });
+}
+
+function payStatus(s: string): 'paid' | 'failed' | 'refunded' | 'pending' {
+  if (s === 'succeeded') return 'paid';
+  if (s === 'failed') return 'failed';
+  if (s === 'refunded') return 'refunded';
+  return 'pending';
+}
+
+export async function adminGetClient(ctx: Ctx, subscriptionId: string) {
+  const sub = await liveSub(ctx, subscriptionId);
+  if (!sub) throw new ProblemError(404, 'subscription_not_found', 'No such subscription');
+  const people = (await ctx.db.query(
+    `SELECT id, subdomain, status, host_id FROM instances WHERE subscription_id=$1 AND status <> 'deleted' ORDER BY created_at, id`,
+    [sub.id],
+  )).rows;
+  const pays = (await ctx.db.query(
+    `SELECT p.created_at, p.amount_minor, p.currency, p.status FROM payments p WHERE p.subscription_id=$1 ORDER BY p.created_at DESC, p.id LIMIT 50`,
+    [sub.id],
+  )).rows;
+  return {
+    subscriptionId: sub.id,
+    createdAt: new Date(sub.created_at).toISOString(),
+    people: people.map((i) => ({
+      instanceId: i.id as string,
+      name: i.subdomain as string,
+      subdomain: i.subdomain as string,
+      node: (i.host_id as string) ?? null,
+      state: i.status as string,
+      metrics: null,
+    })),
+    payments: pays.map((p) => ({ at: new Date(p.created_at).toISOString(), amountMinor: p.amount_minor as number, currency: p.currency as string, status: payStatus(p.status) })),
+    note: sub.admin_note ?? '',
+  };
+}
+
+export async function adminListPayments(ctx: Ctx) {
+  const rows = (await ctx.db.query(
+    `SELECT p.id, p.created_at, p.subscription_id, p.amount_minor, p.currency, p.status, p.kind, a.email, pl.name AS plan_name
+       FROM payments p
+       JOIN accounts a ON a.id=p.account_id
+       LEFT JOIN subscriptions s ON s.id=p.subscription_id
+       LEFT JOIN plans pl ON pl.id=s.plan_id
+      ORDER BY p.created_at DESC, p.id DESC LIMIT 100`,
+  )).rows;
+  return rows.map((p) => ({
+    id: p.id as string,
+    at: new Date(p.created_at).toISOString(),
+    subscriptionId: (p.subscription_id as string | null) ?? '',
+    email: p.email as string,
+    description: `${(p.plan_name as string | null) ?? 'Plan'} · ${p.kind as string}`,
+    amountMinor: p.amount_minor as number,
+    currency: p.currency as string,
+    status: payStatus(p.status),
+  }));
+}
+
+interface SubRev { id: string; status: string; plan_id: string; created_at: Date; updated_at: Date }
+
+function covered(grants: { subscription_id: string; granted_at: Date; until: Date | null }[], subId: string, start: Date, end: Date) {
+  return grants.some((g) => g.subscription_id === subId && new Date(g.granted_at) < end && (g.until == null || new Date(g.until) > start));
+}
+
+export async function adminRevenue(ctx: Ctx) {
+  const now = ctx.clock.now();
+  const plans = await plansOf(ctx);
+  const planById = new Map(plans.map((p) => [p.id, p]));
+  const subs = (await ctx.db.query(
+    `SELECT id, status, plan_id, created_at, updated_at FROM subscriptions WHERE status <> 'pending_payment'`,
+  )).rows as SubRev[];
+  const grants = (await ctx.db.query(`SELECT subscription_id, granted_at, until FROM admin_grants`)).rows as { subscription_id: string; granted_at: Date; until: Date | null }[];
+
+  const live = (s: SubRev, start: Date, end: Date, current: boolean) => {
+    if (new Date(s.created_at) >= end) return false;
+    const plan = planById.get(s.plan_id);
+    if (!plan || plan.price_minor <= 0) return false;
+    if (covered(grants, s.id, start, end)) return false;
+    if (current) return s.status === 'active' || s.status === 'past_due';
+    if (s.status === 'deleted' || s.status === 'failed') return new Date(s.updated_at) >= start;
+    return true;
+  };
+
+  const sumCurrency = (start: Date, end: Date, current: boolean) => {
+    const by = new Map<string, number>();
+    for (const s of subs) {
+      if (!live(s, start, end, current)) continue;
+      const plan = planById.get(s.plan_id)!;
+      by.set(plan.currency, (by.get(plan.currency) ?? 0) + monthlyMinor(plan.price_minor, plan.interval, plan.interval_count));
+    }
+    return by;
+  };
+
+  const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const monthEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+  const currentBy = sumCurrency(monthStart, monthEnd, true);
+  let currency = 'EUR';
+  let mrrMinor = 0;
+  for (const [c, v] of currentBy) if (v > mrrMinor) { currency = c; mrrMinor = v; }
+  if (mrrMinor === 0 && currentBy.size === 0) {
+    const recent = (await ctx.db.query(`SELECT currency FROM payments WHERE status='succeeded' ORDER BY created_at DESC LIMIT 1`)).rows[0];
+    if (recent) currency = recent.currency;
+  } else if (currentBy.size) {
+    mrrMinor = currentBy.get(currency) ?? 0;
+  }
+
+  const mrr6: { month: string; minor: number }[] = [];
+  for (let back = 5; back >= 0; back--) {
+    const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - back, 1));
+    const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - back + 1, 1));
+    const current = back === 0;
+    const by = sumCurrency(start, end, current);
+    mrr6.push({ month: start.toISOString().slice(0, 7), minor: current ? mrrMinor : (by.get(currency) ?? 0) });
+  }
+  const prev = mrr6[4]?.minor ?? 0;
+  const mrrDeltaPct = prev > 0 ? Math.round(((mrrMinor - prev) / prev) * 100) : null;
+
+  const since = new Date(now.getTime() - 30 * DAY);
+  const paid = (await ctx.db.query(
+    `SELECT count(*)::int AS n, COALESCE(sum(amount_minor),0)::int AS s FROM payments WHERE status='succeeded' AND currency=$1 AND created_at >= $2`,
+    [currency, since],
+  )).rows[0];
+  const failed = Number((await ctx.db.query(`SELECT count(*)::int AS n FROM payments WHERE status='failed' AND created_at >= $1`, [since])).rows[0].n);
+  const failedOpen = Number((await ctx.db.query(`SELECT count(*)::int AS n FROM subscriptions WHERE status='past_due'`)).rows[0].n);
+  const refunded = Number((await ctx.db.query(
+    `SELECT COALESCE(sum(amount_minor),0)::int AS s FROM payments WHERE currency=$1 AND (
+        (status='refunded' AND created_at >= $2) OR (refund_handled_at IS NOT NULL AND refund_handled_at >= $2))`,
+    [currency, since],
+  )).rows[0].s);
+
+  return {
+    currency,
+    mrrMinor,
+    mrrDeltaPct,
+    paid30dMinor: Number(paid.s),
+    paid30dCount: Number(paid.n),
+    failed30d: failed,
+    failedOpen,
+    refunded30dMinor: refunded,
+    mrr6,
+  };
+}
+
+export async function adminActivity(ctx: Ctx) {
+  const now = ctx.clock.now();
+  const from30 = new Date(now.getTime() - 30 * DAY);
+  const from14 = new Date(now.getTime() - 14 * DAY);
+  const from7 = new Date(now.getTime() - 7 * DAY);
+  const from1 = new Date(now.getTime() - DAY);
+  const subs = (await ctx.db.query(
+    `SELECT id, account_id FROM subscriptions WHERE status <> 'deleted' ORDER BY created_at DESC LIMIT 500`,
+  )).rows as { id: string; account_id: string }[];
+  const logins = (await ctx.db.query(
+    `SELECT actor_id, at FROM audit_log WHERE action='customer.login' AND actor_type='customer' AND at >= $1`,
+    [from30],
+  )).rows as { actor_id: string; at: Date }[];
+  const byAccount = new Map<string, Date[]>();
+  for (const l of logins) {
+    const arr = byAccount.get(l.actor_id) ?? [];
+    arr.push(new Date(l.at));
+    byAccount.set(l.actor_id, arr);
+  }
+  const dayKey = (d: Date) => d.toISOString().slice(0, 10);
+  const keys14: string[] = [];
+  for (let i = 13; i >= 0; i--) keys14.push(dayKey(new Date(now.getTime() - i * DAY)));
+  const perSubscription: Record<string, { lastSeenAt: string | null; logins7d: number; logins14: number[] }> = {};
+  const accounts = new Set(subs.map((s) => s.account_id));
+  let activeToday = 0;
+  const seenActive = new Set<string>();
+  for (const s of subs) {
+    const times = byAccount.get(s.account_id) ?? [];
+    const last = times.reduce<Date | null>((a, t) => (!a || t > a ? t : a), null);
+    const counts = new Map<string, number>();
+    for (const t of times) counts.set(dayKey(t), (counts.get(dayKey(t)) ?? 0) + 1);
+    const logins14 = keys14.map((k) => counts.get(k) ?? 0);
+    const logins7d = logins14.slice(7).reduce((a, b) => a + b, 0);
+    perSubscription[s.id] = { lastSeenAt: last ? last.toISOString() : null, logins7d, logins14 };
+    if (last && last >= from1 && !seenActive.has(s.account_id)) { seenActive.add(s.account_id); activeToday++; }
+  }
+  const daily: { date: string; active: number }[] = [];
+  for (let i = 29; i >= 0; i--) {
+    const date = dayKey(new Date(now.getTime() - i * DAY));
+    const who = new Set<string>();
+    for (const [acc, times] of byAccount) if (accounts.has(acc) && times.some((t) => dayKey(t) === date)) who.add(acc);
+    daily.push({ date, active: who.size });
+  }
+  const logins7d = logins.filter((l) => new Date(l.at) >= from7 && accounts.has(l.actor_id)).length;
+  const linkOpens7d = Number((await ctx.db.query(`SELECT count(*)::int AS n FROM magic_links WHERE used_at >= $1`, [from7])).rows[0].n);
+  const alertsSent7d = Number((await ctx.db.query(
+    `SELECT count(*)::int AS n FROM email_outbox WHERE status='sent' AND sent_at >= $1 AND template <> 'magic_link'`,
+    [from7],
+  )).rows[0].n);
+  return { activeToday, accounts: accounts.size, logins7d, linkOpens7d, alertsSent7d, daily, perSubscription };
+}
+
+const LOG_TEXT: Record<string, string> = {
+  'customer.login': 'Signed in',
+  'admin.login': 'Admin signed in',
+  'admin.grant.created': 'Granted access',
+  'admin.grant.extended': 'Extended access',
+  'admin.grant.revoked': 'Revoked access',
+  'admin.seats.updated': 'Changed the beta seat limit',
+  'admin.note.updated': 'Updated an admin note',
+  'webhook.review_approved': 'Approved a webhook',
+  'webhook.review_rejected': 'Rejected a webhook',
+  'payment.refund_marked': 'Marked a payment refunded',
+  'subscription.ADMIN_SUSPEND': 'Suspended an account',
+  'subscription.ADMIN_RESUME': 'Resumed an account',
+};
+const SAFE_ACTION = /^[a-z0-9._]{1,80}$/i;
+
+function logText(action: string): string {
+  return LOG_TEXT[action] ?? (SAFE_ACTION.test(action) ? action : 'Event');
+}
+
+const WHO: Record<string, 'admin' | 'customer' | 'system' | 'billing'> = {
+  admin: 'admin', customer: 'customer', system: 'system', provider: 'billing',
+};
+
+export async function adminLogs(ctx: Ctx, who: 'all' | 'admin' | 'customer' | 'system' | 'billing') {
+  const actor = who === 'all' ? null : who === 'billing' ? 'provider' : who;
+  const rows = (await ctx.db.query(
+    `SELECT l.id, l.at, l.actor_type, l.action, l.entity_type, l.entity_id,
+            ae.email AS account_email, se.email AS sub_email, i.subdomain
+       FROM audit_log l
+       LEFT JOIN accounts ae ON l.entity_type='account' AND ae.id::text = l.entity_id
+       LEFT JOIN subscriptions s ON l.entity_type='subscription' AND s.id::text = l.entity_id
+       LEFT JOIN accounts se ON se.id = s.account_id
+       LEFT JOIN instances i ON l.entity_type='instance' AND i.id::text = l.entity_id
+      WHERE ($1::text IS NULL OR l.actor_type=$1)
+      ORDER BY l.at DESC, l.id DESC LIMIT 200`,
+    [actor],
+  )).rows;
+  return rows.map((r) => ({
+    id: String(r.id),
+    at: new Date(r.at).toISOString(),
+    who: WHO[r.actor_type as string] ?? 'system',
+    text: logText(r.action as string),
+    target: (r.sub_email as string | null) || (r.account_email as string | null) || (r.subdomain as string | null) || (r.entity_id as string | null) || '—',
+  }));
+}
+
+export async function adminSettings(ctx: Ctx) {
+  const cap = await capacitySnapshot(ctx);
+  const plans = await plansOf(ctx);
+  const trial = plans.find((p) => p.price_minor === 0 && p.interval === 'day');
+  const admins = (await ctx.db.query(`SELECT email FROM accounts WHERE role='admin' AND deleted_at IS NULL ORDER BY created_at, id`)).rows as { email: string }[];
+  const a = ctx.config.aaps;
+  return {
+    seats: { total: cap.total, taken: cap.taken, waitlist: cap.waitlist },
+    prices: tierPrices(plans),
+    trialDays: trial?.interval_count ?? 14,
+    limits: {
+      buildsPerDay: a.buildsPerDay,
+      apkFiles: a.filesMax,
+      apkStorageMb: a.storageLimitMb,
+      fileDays: a.fileDays,
+      dataAfterSuspendDays: ctx.config.retentionDays,
+    },
+    admins: admins.map((x) => ({ email: x.email, name: x.email.split('@')[0] || x.email, role: 'owner' as const })),
+  };
+}
+
+export async function adminUpdateSeats(ctx: Ctx, adminId: string, total: number) {
+  const hardware = computeMaxInstances(ctx.config.capacity);
+  const cap = await capacitySnapshot(ctx);
+  if (!Number.isInteger(total) || total < cap.taken || total > hardware) {
+    throw new ProblemError(422, 'validation_failed', 'Seat limit is out of range', { errors: [{ field: 'total', code: total < cap.taken ? 'min' : 'max', message: total < cap.taken ? `Must be at least ${cap.taken}` : `Must be at most ${hardware}` }] });
+  }
+  const now = ctx.clock.now();
+  await ctx.db.query(
+    `INSERT INTO admin_settings(key, value, updated_at, updated_by) VALUES ('beta_seats', $1::jsonb, $2, $3)
+     ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=EXCLUDED.updated_at, updated_by=EXCLUDED.updated_by`,
+    [JSON.stringify({ total }), now, adminId],
+  );
+  await audit(ctx.db, now, { actorType: 'admin', actorId: adminId, action: 'admin.seats.updated', entityType: 'admin_settings', entityId: 'beta_seats', meta: { total } });
+  return adminSettings(ctx);
+}
+
+const BUCKETS = 48;
+const BUCKET_MS = 30 * 60 * 1000;
+
+function seriesOf(samples: { at: Date; cpu_pct: number }[], now: Date): number[] {
+  const out: number[] = [];
+  for (let i = BUCKETS - 1; i >= 0; i--) {
+    const start = now.getTime() - (i + 1) * BUCKET_MS;
+    const end = start + BUCKET_MS;
+    const xs = samples.filter((s) => {
+      const t = new Date(s.at).getTime();
+      return t >= start && (i === 0 ? t <= now.getTime() : t < end);
+    });
+    out.push(xs.length ? Math.round((xs.reduce((a, s) => a + Number(s.cpu_pct), 0) / xs.length) * 10) / 10 : 0);
+  }
+  return out;
+}
+
+export async function adminServers(ctx: Ctx) {
+  const now = ctx.clock.now();
+  const reading = await readHostMetrics();
+  if (reading.cpuPct != null) {
+    await ctx.db.query(
+      `INSERT INTO host_metric_samples(host_id, at, cpu_pct) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`,
+      [ctx.config.hostId, now, reading.cpuPct],
+    );
+    await ctx.db.query(`DELETE FROM host_metric_samples WHERE at < $1`, [new Date(now.getTime() - 2 * DAY)]);
+  }
+  const hosts = (await ctx.db.query(
+    `SELECT host_id, count(*) FILTER (WHERE status <> 'deleted')::int AS instances,
+            COALESCE(sum(mem_limit_mb) FILTER (WHERE status IN ('provisioning','running','stopped')),0)::int AS reserved_mb,
+            count(*) FILTER (WHERE status='running' AND health_ok = false)::int AS unhealthy
+       FROM instances GROUP BY host_id`,
+  )).rows as { host_id: string; instances: number; reserved_mb: number; unhealthy: number }[];
+  const known = new Map(hosts.map((h) => [h.host_id, h]));
+  if (!known.has(ctx.config.hostId)) known.set(ctx.config.hostId, { host_id: ctx.config.hostId, instances: 0, reserved_mb: 0, unhealthy: 0 });
+
+  const from = new Date(now.getTime() - DAY);
+  const samples = (await ctx.db.query(
+    `SELECT host_id, at, cpu_pct FROM host_metric_samples WHERE at >= $1 ORDER BY at`,
+    [from],
+  )).rows as { host_id: string; at: Date; cpu_pct: number }[];
+
+  const cfgRam = Math.round((ctx.config.capacity.nodeMemoryMb / 1024) * 10) / 10;
+  const diskUsed = reading.diskUsedGb ?? 0;
+  const diskTotal = reading.diskTotalGb && reading.diskTotalGb > 0 ? reading.diskTotalGb : Math.max(diskUsed, 0.1);
+  const backupBytes = Number((await ctx.db.query(`SELECT COALESCE(sum(size_bytes),0)::bigint AS n FROM backups`)).rows[0].n);
+  const apkBytes = Number((await ctx.db.query(`SELECT COALESCE(sum(file_size_bytes),0)::bigint AS n FROM aaps_builds WHERE file_deleted_at IS NULL AND file_size_bytes IS NOT NULL`)).rows[0].n);
+  const backupsGb = Math.round((backupBytes / 1024 ** 3) * 10) / 10;
+  const apkGb = Math.round((apkBytes / 1024 ** 3) * 10) / 10;
+  const freeGb = Math.max(0, Math.round((diskTotal - diskUsed) * 10) / 10);
+  const systemGb = Math.max(0, Math.round((diskUsed - backupsGb - apkGb) * 10) / 10);
+
+  const nodes = [...known.values()].map((h) => {
+    const mine = h.host_id === ctx.config.hostId;
+    const cpuSeries = seriesOf(samples.filter((s) => s.host_id === h.host_id), now);
+    const cpuPct = mine && reading.cpuPct != null ? reading.cpuPct : (cpuSeries[cpuSeries.length - 1] ?? 0);
+    const ramTotalGb = mine && reading.ramTotalGb ? reading.ramTotalGb : cfgRam || 0.1;
+    const ramUsedGb = mine && reading.ramUsedGb != null ? reading.ramUsedGb : Math.round((h.reserved_mb / 1024) * 10) / 10;
+    const hot = cpuPct >= 85 || ramUsedGb / ramTotalGb >= 0.9 || h.unhealthy > 0;
+    return {
+      name: h.host_id,
+      spec: `${ramTotalGb} GB RAM`,
+      location: '—',
+      status: (hot ? 'warn' : 'ok') as 'ok' | 'warn' | 'down',
+      cpuPct,
+      ramUsedGb,
+      ramTotalGb,
+      diskUsedGb: mine ? diskUsed : 0,
+      diskTotalGb: mine ? diskTotal : diskTotal,
+      instances: h.instances,
+      reqPerMin: 0,
+      cpu24h: cpuSeries,
+    };
+  });
+  const cpu24h = nodes[0]!.cpu24h.map((_, i) => Math.round((nodes.reduce((a, n) => a + (n.cpu24h[i] ?? 0), 0) / nodes.length) * 10) / 10);
+  return {
+    nodes,
+    cpu24h,
+    storage: [
+      { key: 'mongo' as const, gb: 0 },
+      { key: 'backups' as const, gb: backupsGb },
+      { key: 'apk' as const, gb: apkGb },
+      { key: 'system' as const, gb: systemGb },
+      { key: 'free' as const, gb: freeGb },
+    ],
+  };
+}
+
+function buildProgress(status: string, stage: string, started: Date | null, now: Date, medianMs: number): number {
+  if (status === 'done') return 100;
+  if (status !== 'building') return 0;
+  if (stage === 'sign') return 95;
+  if (stage === 'fetch') return 8;
+  const el = started ? now.getTime() - new Date(started).getTime() : 0;
+  return Math.max(10, Math.min(90, Math.round(10 + (el / Math.max(1, medianMs)) * 80)));
+}
+
+export async function adminBuilds(ctx: Ctx) {
+  const now = ctx.clock.now();
+  const model = await loadQueueModel(ctx);
+  const median = await medianBuildMs(ctx, ctx.db);
+  const building = model.building;
+  let current: {
+    subdomain: string; version: string; stage: string; progress: number; cpuPct: number; ramGb: number; ramTotalGb: number; etaMin: number;
+  } | null = null;
+  if (building) {
+    const sub = (await ctx.db.query(`SELECT subdomain FROM instances WHERE subscription_id=$1 AND status <> 'deleted' ORDER BY created_at LIMIT 1`, [building.subscription_id])).rows[0];
+    const eta = building.started_at ? Math.max(1, Math.round((new Date(building.started_at).getTime() + median - now.getTime()) / 60_000)) : Math.round(median / 60_000);
+    current = {
+      subdomain: sub?.subdomain ?? '—',
+      version: building.version,
+      stage: building.stage,
+      progress: buildProgress(building.status, building.stage, building.started_at, now, median),
+      cpuPct: 0,
+      ramGb: 0,
+      ramTotalGb: 0,
+      etaMin: Math.max(0, eta),
+    };
+  }
+  const queue = [];
+  let pos = building ? 2 : 1;
+  for (const b of model.queued) {
+    const sub = (await ctx.db.query(
+      `SELECT i.subdomain, a.email FROM subscriptions s JOIN accounts a ON a.id=s.account_id
+        LEFT JOIN instances i ON i.subscription_id=s.id AND i.status <> 'deleted'
+       WHERE s.id=$1 ORDER BY i.created_at LIMIT 1`,
+      [b.subscription_id],
+    )).rows[0];
+    const start = model.etaStart.get(b.id) ?? now;
+    queue.push({
+      position: pos++,
+      subdomain: (sub?.subdomain as string | null) ?? '—',
+      email: (sub?.email as string | null) ?? '—',
+      version: b.version,
+      etaMin: Math.max(0, Math.round((start.getTime() + median - now.getTime()) / 60_000)),
+    });
+  }
+  const startOfDay = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const statsRow = (await ctx.db.query(
+    `SELECT count(*) FILTER (WHERE status='queued')::int AS queued,
+            count(*) FILTER (WHERE created_at >= $1 AND status IN ('done','error','building','canceled'))::int AS today,
+            count(*) FILTER (WHERE status='error' AND finished_at >= $1)::int AS errors_today
+       FROM aaps_builds`,
+    [startOfDay],
+  )).rows[0];
+  const lastErr = (await ctx.db.query(
+    `SELECT error_code FROM aaps_builds WHERE status='error' AND error_code IS NOT NULL ORDER BY finished_at DESC NULLS LAST LIMIT 1`,
+  )).rows[0];
+  const recent = (await ctx.db.query(
+    `SELECT b.id, b.created_at, b.version, b.status, b.started_at, b.finished_at, a.email, i.subdomain
+       FROM aaps_builds b
+       JOIN accounts a ON a.id=b.account_id
+       LEFT JOIN LATERAL (
+         SELECT subdomain FROM instances WHERE subscription_id=b.subscription_id AND status <> 'deleted' ORDER BY created_at LIMIT 1
+       ) i ON true
+      ORDER BY b.created_at DESC LIMIT 20`,
+  )).rows;
+  const done = (await ctx.db.query(
+    `SELECT EXTRACT(EPOCH FROM (finished_at - started_at)) AS sec FROM aaps_builds
+      WHERE status='done' AND started_at IS NOT NULL AND finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 10`,
+  )).rows as { sec: string }[];
+  const secs = done.map((d) => Number(d.sec)).filter((n) => n > 0).sort((a, b) => a - b);
+  const avgMin = secs.length ? Math.round(secs[Math.floor(secs.length / 2)]! / 60) : null;
+  const state = !ctx.config.aaps.enabled && !building ? 'off' : building ? 'working' : 'idle';
+  return {
+    runner: { name: 'aaps-runner', state, current },
+    queue,
+    stats: {
+      queued: Number(statsRow.queued),
+      today: Number(statsRow.today),
+      avgMin,
+      errorsToday: Number(statsRow.errors_today),
+      lastError: (lastErr?.error_code as string | undefined) ?? null,
+    },
+    recent: recent.map((r) => ({
+      id: r.id as string,
+      at: new Date(r.created_at).toISOString(),
+      subdomain: (r.subdomain as string | null) ?? '—',
+      email: r.email as string,
+      version: r.version as string,
+      status: r.status as string,
+      durationMin: r.started_at && r.finished_at ? Math.max(0, Math.round((new Date(r.finished_at).getTime() - new Date(r.started_at).getTime()) / 60_000)) : null,
+    })),
+  };
+}

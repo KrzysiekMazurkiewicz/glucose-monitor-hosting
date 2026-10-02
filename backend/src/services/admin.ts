@@ -34,15 +34,15 @@ export async function adminListAccounts(ctx: Ctx, q: { limit: number; offset: nu
 
 export async function adminListInstances(ctx: Ctx, q: { limit: number; offset: number }) {
   const r = await ctx.db.query(
-    `SELECT id, account_id, subdomain, status, host_id, mem_limit_mb, last_health_at, health_ok, provision_step FROM instances ORDER BY created_at DESC LIMIT $1 OFFSET $2`,
+    `SELECT id, account_id, subscription_id, subdomain, status, host_id, mem_limit_mb, last_health_at, health_ok, provision_step FROM instances ORDER BY created_at DESC LIMIT $1 OFFSET $2`,
     [q.limit, q.offset],
   );
   const cap = await capacitySnapshot(ctx);
   return {
-    capacity: cap,
+    capacity: { total: cap.total, used: cap.used, free: cap.free, taken: cap.taken, waitlist: cap.waitlist },
     items: r.rows.map((i) => ({
-      id: i.id, accountId: i.account_id, subdomain: i.subdomain, status: i.status, hostId: i.host_id, memLimitMb: i.mem_limit_mb,
-      lastHealthAt: i.last_health_at, healthy: i.health_ok, provisionStep: i.provision_step,
+      id: i.id, accountId: i.account_id, subscriptionId: i.subscription_id, subdomain: i.subdomain, status: i.status, hostId: i.host_id, memLimitMb: i.mem_limit_mb,
+      lastHealthAt: i.last_health_at, healthy: i.health_ok, provisionStep: i.provision_step, metrics: null,
     })),
   };
 }

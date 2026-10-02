@@ -1,7 +1,8 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Ctx } from '../../ctx.js';
 import { adminListAccounts, adminListInstances, adminListWebhooks, adminMarkPaymentRefunded, adminResolveWebhook, adminResume, adminRetryProvisioning, adminSuspend, adminUnsuspend } from '../../services/admin.js';
-import { pageQuery, resolveBody, webhookListQuery } from '../schemas.js';
+import { adminActivity, adminBuilds, adminCreateGrant, adminExtendGrant, adminGetClient, adminListGrants, adminListPayments, adminLogs, adminRevenue, adminRevokeGrant, adminServers, adminSetNote, adminSettings, adminUpdateSeats } from '../../services/admin-console.js';
+import { adminGrantBody, adminGrantExtendBody, adminLogsQuery, adminNoteBody, adminSeatsBody, pageQuery, resolveBody, webhookListQuery } from '../schemas.js';
 import { principalOf } from '../app.js';
 import { z } from 'zod';
 
@@ -25,4 +26,30 @@ export async function registerAdminRoutes(app: FastifyInstance, ctx: Ctx) {
   app.post('/v1/admin/subscriptions/:id/unsuspend', async (req) => adminUnsuspend(ctx, principalOf(req).accountId, idParam.parse(req.params).id));
   app.post('/v1/admin/payments/:id/mark-refunded', async (req) => adminMarkPaymentRefunded(ctx, principalOf(req).accountId, idParam.parse(req.params).id));
   app.post('/v1/admin/subscriptions/:id/retry-provisioning', async (req) => adminRetryProvisioning(ctx, principalOf(req).accountId, idParam.parse(req.params).id));
+
+  const noContent = (reply: FastifyReply) => reply.status(204).send();
+  app.get('/v1/admin/servers', async () => adminServers(ctx));
+  app.get('/v1/admin/activity', async () => adminActivity(ctx));
+  app.get('/v1/admin/grants', async () => adminListGrants(ctx));
+  app.post('/v1/admin/grants', async (req) => adminCreateGrant(ctx, principalOf(req).accountId, adminGrantBody.parse(req.body)));
+  app.post('/v1/admin/grants/:id/extend', async (req) => {
+    const { id } = idParam.parse(req.params);
+    return adminExtendGrant(ctx, principalOf(req).accountId, id, adminGrantExtendBody.parse(req.body).months);
+  });
+  app.delete('/v1/admin/grants/:id', async (req, reply) => {
+    await adminRevokeGrant(ctx, principalOf(req).accountId, idParam.parse(req.params).id);
+    return noContent(reply);
+  });
+  app.get('/v1/admin/revenue', async () => adminRevenue(ctx));
+  app.get('/v1/admin/payments', async () => adminListPayments(ctx));
+  app.get('/v1/admin/aaps/builds', async () => adminBuilds(ctx));
+  app.get('/v1/admin/logs', async (req) => adminLogs(ctx, adminLogsQuery.parse(req.query).who));
+  app.get('/v1/admin/settings', async () => adminSettings(ctx));
+  app.put('/v1/admin/settings/seats', async (req) => adminUpdateSeats(ctx, principalOf(req).accountId, adminSeatsBody.parse(req.body).total));
+  app.get('/v1/admin/clients/:subscriptionId', async (req) => adminGetClient(ctx, z.object({ subscriptionId: z.string().uuid() }).parse(req.params).subscriptionId));
+  app.put('/v1/admin/clients/:subscriptionId/note', async (req, reply) => {
+    const { subscriptionId } = z.object({ subscriptionId: z.string().uuid() }).parse(req.params);
+    await adminSetNote(ctx, principalOf(req).accountId, subscriptionId, adminNoteBody.parse(req.body).note);
+    return noContent(reply);
+  });
 }
