@@ -311,3 +311,44 @@ export function insights(input: {
   if (!out.some((x) => x.tone === 'warn') && tir >= 70) out.push({ code: 'good', tone: 'good', params: { tir: Math.round(tir) } });
   return out;
 }
+
+export interface RateBlock { min: number; value: number }
+export interface TempRate { at: number; rate: number; minutes: number }
+
+/** stawka z harmonogramu dla minuty doby (ostatni blok, który się zaczął; przed pierwszym – ostatni z poprzedniej doby) */
+export function rateAt(blocks: RateBlock[], minuteOfDay: number): number {
+  if (!blocks.length) return 0;
+  let v = blocks[blocks.length - 1]!.value;
+  for (const b of blocks) {
+    if (b.min <= minuteOfDay) v = b.value;
+    else break;
+  }
+  return v;
+}
+
+/**
+ * Insulina bazowa podana w każdym dniu (czas lokalny): harmonogram z profilu, zastępowany przez bazy tymczasowe pętli
+ * (późniejsza baza tymczasowa kończy wcześniejszą). Krok 5 min. Dni od najstarszego.
+ */
+export function basalByDay(blocks: RateBlock[], temps: TempRate[], from: number, to: number, timeZone: string): { date: string; units: number }[] {
+  const clock = localClock(timeZone);
+  const sorted = [...temps].sort((a, b) => a.at - b.at);
+  const out = new Map<string, number>();
+  const STEP = 5 * MIN;
+  let ti = -1;
+  let hourKey = -1;
+  let hourClock = { day: '', hour: 0, minute: 0 };
+  for (let t = Math.ceil(from / STEP) * STEP; t < to; t += STEP) {
+    while (ti + 1 < sorted.length && sorted[ti + 1]!.at <= t) ti += 1;
+    const temp = ti >= 0 ? sorted[ti]! : null;
+    const k = Math.floor(t / HOUR);
+    if (k !== hourKey) {
+      hourKey = k;
+      hourClock = clock(k * HOUR);
+    }
+    const minuteOfDay = hourClock.hour * 60 + hourClock.minute + Math.floor((t - k * HOUR) / MIN);
+    const rate = temp && t < temp.at + temp.minutes * MIN ? temp.rate : rateAt(blocks, minuteOfDay % 1440);
+    out.set(hourClock.day, (out.get(hourClock.day) ?? 0) + (rate * STEP) / HOUR);
+  }
+  return [...out].map(([date, units]) => ({ date, units: Math.round(units * 100) / 100 }));
+}

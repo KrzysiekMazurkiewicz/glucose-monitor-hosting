@@ -83,6 +83,10 @@ export type ProblemCode =
   | 'journal_at_out_of_range'
   | 'question_not_found'
   | 'too_many_questions'
+  | 'confirmation_required'
+  | 'loop_detected'
+  | 'attach_target_not_found'
+  | 'meal_already_described'
   | 'cancel_not_allowed'
   | 'plan_not_found'
   | 'subscription_not_found'
@@ -580,6 +584,8 @@ export interface JournalEntryInput {
   value?: number | null;
   tags?: string[];
   note?: string | null;
+  /** meal only: the time of a meal from the loop (Nightscout) this entry describes – name, tags, note; carbs count from the loop */
+  attachTo?: Iso | null;
 }
 
 export type JournalEntryPatch = Partial<Omit<JournalEntryInput, 'kind'>>;
@@ -619,6 +625,11 @@ export interface JournalEntryDto {
   tags: string[];
   note: string | null;
   response?: { meal?: MealResponseDto | null; activity?: ActivityResponseDto | null };
+  attachedTo?: Iso | null;
+  /** a Nightscout meal described by an own entry: that entry's id (edit the description) */
+  annotationId?: string;
+  /** saving in Nightscout: none (off), pending (queued; `error` = the last failed attempt), synced */
+  nightscout?: { state: 'none' | 'pending' | 'synced'; syncedAt: Iso | null; error: string | null };
 }
 
 export type DayPart = 'breakfast' | 'lunch' | 'dinner' | 'night';
@@ -696,10 +707,72 @@ export interface ReportDto {
   /** 48 half-hours of the local day: [p5, p25, p50, p75, p95] mg/dL or null */
   agp: ([number, number, number, number, number] | null)[];
   daily: DayProfileDto[];
-  therapy: { carbsPerDay: number; insulinPerDay: number; activityMinutesPerDay: number; mealsAnalysed: number; avgMealRise: number | null };
+  therapy: { carbsPerDay: number; insulinPerDay: number; activityMinutesPerDay: number; basalPerDay?: number | null; tddPerDay?: number | null; mealsAnalysed: number; avgMealRise: number | null };
   hba1c: { value: number; at: Iso } | null;
   insights: InsightDto[];
   questions: VisitQuestionDto[];
+}
+
+/* ------------------------------------------------- person settings, therapy */
+
+/** GET/PUT /v1/me/instance/preferences */
+export interface InstancePrefsDto {
+  subscriptionId: string;
+  /** journal entries are written to Nightscout (meals and insulin as text notes unless values are on) */
+  journalToNightscout: boolean;
+  /** carbs and insulin written as values (needs a confirmation; blocked while a loop is active) */
+  valuesToNightscout: boolean;
+  /** values really written (on, confirmed, no loop) */
+  valuesActive: boolean;
+  valuesConfirmedAt: Iso | null;
+  /** read the Nightscout profile and the loop's temp basals */
+  readTherapy: boolean;
+  loop: { detected: boolean; app: string | null; lastSeenAt: Iso | null };
+  sync: { pending: number; failing: number; lastSyncedAt: Iso | null };
+}
+
+export interface InstancePrefsUpdate {
+  journalToNightscout?: boolean;
+  valuesToNightscout?: boolean;
+  confirmValues?: true;
+  readTherapy?: boolean;
+}
+
+export interface ProfileBlockDto {
+  /** minute of the day the block starts */
+  min: number;
+  value: number;
+}
+
+export interface TherapyProfileDto {
+  name: string;
+  units: 'mg/dl' | 'mmol';
+  timezone: string | null;
+  dia: number | null;
+  basal: ProfileBlockDto[];
+  /** g per 1 U */
+  carbRatio: ProfileBlockDto[];
+  /** mg/dL per 1 U */
+  sens: ProfileBlockDto[];
+  /** mg/dL */
+  targetLow: ProfileBlockDto[];
+  targetHigh: ProfileBlockDto[];
+  startDate: number | null;
+}
+
+/** GET /v1/me/therapy */
+export interface TherapyDto {
+  subscriptionId: string;
+  units: 'mg/dl' | 'mmol';
+  timeZone: string;
+  readTherapy: boolean;
+  profile: TherapyProfileDto | null;
+  profileAt: Iso | null;
+  loop: GlucoseLoopDto | null;
+  loopSeenAt: Iso | null;
+  days: { date: string; bolus: number; carbs: number; basal: number | null; tdd: number | null }[];
+  avg: { bolus: number; carbs: number; basal: number | null; tdd: number | null } | null;
+  basalSource: 'loop' | null;
 }
 
 export interface ChangePlanRequest {

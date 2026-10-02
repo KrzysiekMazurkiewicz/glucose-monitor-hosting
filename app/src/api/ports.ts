@@ -21,6 +21,9 @@ import type {
   DeleteAccountResultDto,
   ExportDto,
   GlucoseItemDto,
+  InstancePrefsDto,
+  InstancePrefsUpdate,
+  TherapyDto,
   JournalDto,
   JournalEntryDto,
   JournalEntryInput,
@@ -142,6 +145,12 @@ export interface GlucoApi {
   getReport(q: { subscriptionId?: string; days?: 14 | 30 | 90 }, o?: CallOptions): Promise<ReportDto>;
   /** GET /v1/me/reports/export.csv – the CSV text (readings + journal) */
   exportReportCsv(q: { subscriptionId?: string; days?: 14 | 30 | 90 }): Promise<string>;
+  /** GET /v1/me/instance/preferences – journal in Nightscout, values, therapy reading */
+  getInstancePrefs(subscriptionId?: string, o?: CallOptions): Promise<InstancePrefsDto>;
+  /** PUT /v1/me/instance/preferences – 422 confirmation_required, 409 loop_detected */
+  updateInstancePrefs(body: InstancePrefsUpdate, subscriptionId?: string): Promise<InstancePrefsDto>;
+  /** GET /v1/me/therapy – Nightscout profile, loop state, daily bolus / basal / TDD / carbs */
+  getTherapy(q: { subscriptionId?: string; days?: number }, o?: CallOptions): Promise<TherapyDto>;
   /** POST /v1/me/visit-questions */
   addVisitQuestion(text: string, subscriptionId?: string): Promise<VisitQuestionDto>;
   /** PATCH /v1/me/visit-questions/{id} */

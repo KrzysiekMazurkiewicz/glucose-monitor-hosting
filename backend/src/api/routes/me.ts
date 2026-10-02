@@ -8,6 +8,7 @@ import {
   addQuestion, createEntry, deleteEntry, deleteQuestion, exportCsv, getReport, journalBody, journalPatch, journalQuery, listJournal, questionBody, questionPatch,
   reportQuery, setQuestionDone, updateEntry,
 } from '../../services/journal.js';
+import { getPrefs, getTherapy, prefsBody, therapyQuery, updatePrefs } from '../../services/therapy.js';
 import { withIdempotency } from '../../services/idempotency.js';
 import { ProblemError } from '../../services/errors.js';
 import { checkoutBody, deleteMeBody, renewBody, subscriptionQuery, upgradeBody } from '../schemas.js';
@@ -120,6 +121,12 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
       .header('cache-control', 'no-store')
       .send(`\ufeff${f.body}`);
   });
+
+  // ustawienia osoby: dziennik w Nightscoucie, wartości węglowodanów / insuliny (potwierdzenie, blokada przy pętli), terapia
+  app.get('/v1/me/instance/preferences', async (req) => getPrefs(ctx, principalOf(req).accountId, subOf(req.query)));
+  app.put('/v1/me/instance/preferences', async (req) => updatePrefs(ctx, principalOf(req).accountId, subOf(req.query), prefsBody.parse(req.body ?? {})));
+  // terapia z Nightscouta i pętli: profil, stan pętli, dawki dzienne (bolus, baza, TDD, węglowodany)
+  app.get('/v1/me/therapy', async (req) => getTherapy(ctx, principalOf(req).accountId, therapyQuery.parse(req.query ?? {})));
 
   // pytania do lekarza (przygotowanie do wizyty)
   app.post('/v1/me/visit-questions', async (req, reply) => {

@@ -51,11 +51,15 @@ export function buildReadings(entries: unknown): Reading[] {
 }
 
 /** treatments → znaczniki na wykresie (posiłek / insulina / ruch / notatka); techniczne wpisy (bazy, zmiany sprzętu) pominięte */
+/** `enteredBy` wpisów, które GlucoHost zapisuje do Nightscouta z dziennika (nie wracają do archiwum jako duble) */
+export const ENTERED_BY = 'GlucoHost';
+const ours = (r: Record<string, unknown>) => typeof r.enteredBy === 'string' && r.enteredBy.startsWith(ENTERED_BY);
+
 export function buildTreatments(raw: unknown): Treatment[] {
   if (!Array.isArray(raw)) return [];
   const out: Treatment[] = [];
   for (const r of raw as Record<string, unknown>[]) {
-    if (!r) continue;
+    if (!r || ours(r)) continue;
     const at = time(r.created_at) ?? time(r.date) ?? time(r.mills);
     if (at === null) continue;
     const type = String(r.eventType ?? '');
@@ -67,6 +71,87 @@ export function buildTreatments(raw: unknown): Treatment[] {
     else if (/^(note|announcement)$/i.test(type) && typeof r.notes === 'string' && r.notes.trim()) out.push({ at, kind: 'note', text: r.notes.trim().slice(0, 120) });
   }
   return out.sort((a, b) => a.at - b.at);
+}
+
+export interface TempBasal { at: number; rate: number; minutes: number }
+
+/** bazy tymczasowe pętli (treatments „Temp Basal”: `absolute` albo `rate` j/h, `duration` min); procentowe bez stawki pominięte */
+export function buildTempBasals(raw: unknown): TempBasal[] {
+  if (!Array.isArray(raw)) return [];
+  const out: TempBasal[] = [];
+  for (const r of raw as Record<string, unknown>[]) {
+    if (!r || !/^temp basal$/i.test(String(r.eventType ?? ''))) continue;
+    const at = time(r.created_at) ?? time(r.date) ?? time(r.mills);
+    const rate = num(r.absolute) ?? num(r.rate);
+    const ms = num(r.durationInMilliseconds);
+    const minutes = num(r.duration) ?? (ms !== null ? ms / 60_000 : null);
+    if (at === null || rate === null || rate < 0 || rate > 50 || minutes === null || minutes < 0) continue;
+    out.push({ at, rate: Math.round(rate * 1000) / 1000, minutes: Math.min(1440, Math.round(minutes * 100) / 100) });
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+/** przedział profilu: od minuty doby, wartość */
+export interface ProfileBlock { min: number; value: number }
+export interface TherapyProfile {
+  name: string;
+  /** jednostki profilu w Nightscoucie; wrażliwość i cele poniżej zawsze w mg/dL */
+  units: 'mg/dl' | 'mmol';
+  timezone: string | null;
+  /** czas działania insuliny (h) */
+  dia: number | null;
+  basal: ProfileBlock[];
+  /** przelicznik węglowodanów (g na 1 j) */
+  carbRatio: ProfileBlock[];
+  /** wrażliwość na insulinę (mg/dL na 1 j) */
+  sens: ProfileBlock[];
+  targetLow: ProfileBlock[];
+  targetHigh: ProfileBlock[];
+  /** od kiedy profil obowiązuje */
+  startDate: number | null;
+}
+
+function blocks(raw: unknown, factor = 1): ProfileBlock[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ProfileBlock[] = [];
+  for (const b of raw as Record<string, unknown>[]) {
+    if (!b) continue;
+    const v = num(b.value);
+    let min = num(b.timeAsSeconds) !== null ? Math.round(num(b.timeAsSeconds)! / 60) : null;
+    if (min === null && typeof b.time === 'string' && /^\d{1,2}:\d{2}/.test(b.time)) {
+      const [h, m] = b.time.split(':').map(Number);
+      min = h! * 60 + m!;
+    }
+    if (v === null || min === null || min < 0 || min >= 1440) continue;
+    out.push({ min, value: Math.round(v * factor * 100) / 100 });
+  }
+  return out.sort((a, b) => a.min - b.min).filter((b, i, a) => i === 0 || b.min !== a[i - 1]!.min);
+}
+
+/** aktywny profil z `/api/v1/profile.json` (najnowszy dokument, jego `defaultProfile`) – wrażliwość i cele w mg/dL */
+export function buildProfile(raw: unknown): TherapyProfile | null {
+  const docs = (Array.isArray(raw) ? raw : raw ? [raw] : []) as Record<string, any>[];
+  const doc = docs.filter((d) => d && d.store).sort((a, b) => (time(b.startDate) ?? time(b.created_at) ?? 0) - (time(a.startDate) ?? time(a.created_at) ?? 0))[0];
+  if (!doc) return null;
+  const name = typeof doc.defaultProfile === 'string' && doc.store[doc.defaultProfile] ? doc.defaultProfile : Object.keys(doc.store)[0];
+  const p = name ? doc.store[name] : null;
+  if (!p) return null;
+  const mmol = String(p.units ?? doc.units ?? '').toLowerCase().startsWith('mmol');
+  const f = mmol ? 18.016 : 1;
+  const basal = blocks(p.basal);
+  if (!basal.length) return null;
+  return {
+    name: String(name).slice(0, 60),
+    units: mmol ? 'mmol' : 'mg/dl',
+    timezone: typeof p.timezone === 'string' ? p.timezone : null,
+    dia: num(p.dia),
+    basal,
+    carbRatio: blocks(p.carbratio),
+    sens: blocks(p.sens, f),
+    targetLow: blocks(p.target_low, f),
+    targetHigh: blocks(p.target_high, f),
+    startDate: time(doc.startDate) ?? time(doc.created_at),
+  };
 }
 
 /** najnowszy devicestatus z pętlą: AAPS / OpenAPS (`openaps`) albo Loop (`loop`) */
@@ -197,15 +282,15 @@ export const ARCHIVE_DAYS = 90;
 const TICK_BUDGET_MS = 40_000;
 const CONCURRENCY = 4;
 
-interface PollRow { id: string; subdomain: string; api_secret_enc: string; settings: Record<string, any>; created_at: Date; data: GlucoseSnapshot | null; stats_at: Date | null; backfilled_at: Date | null }
+interface PollRow { id: string; subdomain: string; api_secret_enc: string; settings: Record<string, any>; created_at: Date; data: GlucoseSnapshot | null; stats_at: Date | null; backfilled_at: Date | null; read_therapy: boolean }
 
 /** Zadanie orchestratora: odśwież skróty instancji tego hosta (najdawniej odświeżane najpierw, w budżecie czasu ticku). */
 export async function pollGlucose(ctx: Ctx, opts: { budgetMs?: number } = {}): Promise<{ polled: number; failed: number }> {
   const reader = ctx.nightscout;
   if (!reader) return { polled: 0, failed: 0 };
   const rows = (await ctx.db.query(
-    `SELECT i.id, i.subdomain, i.api_secret_enc, i.settings, i.created_at, g.data, g.stats_at, g.backfilled_at
-       FROM instances i LEFT JOIN glucose_snapshots g ON g.instance_id = i.id
+    `SELECT i.id, i.subdomain, i.api_secret_enc, i.settings, i.created_at, g.data, g.stats_at, g.backfilled_at, COALESCE(p.read_therapy, true) AS read_therapy
+       FROM instances i LEFT JOIN glucose_snapshots g ON g.instance_id = i.id LEFT JOIN instance_prefs p ON p.instance_id = i.id
       WHERE i.status = 'running' AND i.host_id = $1 AND i.api_secret_enc IS NOT NULL
       ORDER BY g.fetched_at NULLS FIRST, i.id LIMIT 200`,
     [ctx.config.hostId],
@@ -264,6 +349,15 @@ async function pollOne(ctx: Ctx, row: PollRow): Promise<void> {
     const newest = [sensor, sensorChange].flatMap((x) => (Array.isArray(x) ? x : [])).sort((a: any, b: any) => (time(b?.created_at) ?? 0) - (time(a?.created_at) ?? 0));
     ages = { sensor: newest, site, insulin };
   }
+  // terapia (tylko odczyt, gdy osoba tego nie wyłączyła): profil co 30 min; błąd profilu nie psuje odczytów
+  let profile: TherapyProfile | null | undefined;
+  if (statsDue && row.read_therapy) {
+    try {
+      profile = buildProfile(await ns('/api/v1/profile.json?count=1'));
+    } catch {
+      profile = undefined;
+    }
+  }
   const data: GlucoseSnapshot = {
     readings: buildReadings(entries).filter(([t]) => t >= since24),
     treatments: buildTreatments(treatments).filter((x) => x.at >= since24),
@@ -275,6 +369,7 @@ async function pollOne(ctx: Ctx, row: PollRow): Promise<void> {
   const lastAt = (await ctx.db.query('SELECT max(at) AS at FROM glucose_readings WHERE instance_id=$1', [row.id])).rows[0]?.at as Date | null;
   await archiveReadings(ctx, row.id, lastAt ? data.readings.filter(([t]) => t > lastAt.getTime()) : data.readings);
   await archiveTreatments(ctx, row.id, data.treatments);
+  if (row.read_therapy) await archiveTempBasals(ctx, row.id, buildTempBasals(treatments).filter((x) => x.at >= since24));
   let backfilled = false;
   if (!row.backfilled_at || nowMs - row.backfilled_at.getTime() >= DAY) {
     const from = Math.max(nowMs - ARCHIVE_DAYS * DAY, row.created_at.getTime());
@@ -284,6 +379,7 @@ async function pollOne(ctx: Ctx, row: PollRow): Promise<void> {
     ]);
     await archiveReadings(ctx, row.id, buildReadings(e90).filter(([t]) => t >= from));
     await archiveTreatments(ctx, row.id, buildTreatments(t90).filter((x) => x.at >= from));
+    if (row.read_therapy) await archiveTempBasals(ctx, row.id, buildTempBasals(t90).filter((x) => x.at >= from));
     backfilled = true;
   }
   await ctx.db.query(
@@ -293,6 +389,19 @@ async function pollOne(ctx: Ctx, row: PollRow): Promise<void> {
     [row.id, JSON.stringify(data), now, statsDue ? now : null],
   );
   if (backfilled) await ctx.db.query('UPDATE glucose_snapshots SET backfilled_at=$2 WHERE instance_id=$1', [row.id, now]);
+  if (profile !== undefined) await ctx.db.query('UPDATE glucose_snapshots SET profile=$2, profile_at=$3 WHERE instance_id=$1', [row.id, profile ? JSON.stringify(profile) : null, now]);
+  // pętla widziana w ostatnim devicestatus: blokuje zapis węglowodanów i insuliny jako wartości do Nightscouta
+  if (data.loop) await ctx.db.query('UPDATE glucose_snapshots SET loop_seen_at=GREATEST(COALESCE(loop_seen_at, $2), $2) WHERE instance_id=$1', [row.id, new Date(data.loop.at)]);
+}
+
+async function archiveTempBasals(ctx: Ctx, instanceId: string, list: TempBasal[]): Promise<void> {
+  if (!list.length) return;
+  await ctx.db.query(
+    `INSERT INTO ns_temp_basals(instance_id, at, rate, duration_min)
+     SELECT $1, to_timestamp(t / 1000.0), r, m FROM unnest($2::bigint[], $3::numeric[], $4::numeric[]) AS u(t, r, m)
+     ON CONFLICT DO NOTHING`,
+    [instanceId, list.map((x) => x.at), list.map((x) => x.rate), list.map((x) => x.minutes)],
+  );
 }
 
 /** odczyty do archiwum jednym INSERT-em (duplikaty pomijane) */
@@ -327,6 +436,7 @@ async function pruneArchive(ctx: Ctx): Promise<void> {
   const before = new Date(now - (ARCHIVE_DAYS + 2) * DAY);
   await ctx.db.query('DELETE FROM glucose_readings WHERE at < $1', [before]);
   await ctx.db.query('DELETE FROM ns_treatments WHERE at < $1', [before]);
+  await ctx.db.query('DELETE FROM ns_temp_basals WHERE at < $1', [before]);
 }
 
 /** GET /v1/me/glucose – skróty wszystkich instancji konta (od najstarszej), bez danych technicznych i tekstu błędów. */

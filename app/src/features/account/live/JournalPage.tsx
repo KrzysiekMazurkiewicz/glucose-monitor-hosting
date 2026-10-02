@@ -1,8 +1,9 @@
-import { BookOpen, Footprints, Info, TrendingUp } from 'lucide-react';
+import { BookOpen, CloudCheck, CloudUpload, Footprints, Info, TrendingUp } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '@/api/context';
-import type { JournalDto, JournalEntryDto, JournalKind } from '@/api/types';
+import type { InstancePrefsDto, JournalDto, JournalEntryDto, JournalKind } from '@/api/types';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -15,6 +16,7 @@ import { useAccountMe, useNow } from './hooks';
 import { journalText, type JournalText } from './journalText';
 import { fmtValue } from './model';
 import { PersonPicker, usePerson } from './PersonPicker';
+import { nsText } from './nsText';
 import { fill } from './text';
 
 /*
@@ -48,7 +50,9 @@ export function JournalPage() {
   const subId = person.picked?.sub.id;
   const [kind, setKind] = useState<JournalKind | 'all'>('all');
   const [days, setDays] = useState<(typeof RANGES)[number]>(7);
-  const [dialog, setDialog] = useState<{ entry: JournalEntryDto | null } | null>(null);
+  const [dialog, setDialog] = useState<{ entry: JournalEntryDto | null; attachAt?: string } | null>(null);
+  const prefs = useAsync<InstancePrefsDto | null>((signal) => (subId ? api.getInstancePrefs(subId, { signal }).catch(() => null) : Promise.resolve(null)), [api, subId]);
+  const N = nsText(lang).journal;
   const journal = useAsync<JournalDto | null>((signal) => (subId ? api.getJournal({ subscriptionId: subId, days }, { signal }) : Promise.resolve(null)), [api, subId, days]);
 
   const heading = (
@@ -100,10 +104,16 @@ export function JournalPage() {
           </div>
           <Seg label={T.journal.range} items={RANGES} value={days} onChange={setDays} format={(v) => fill(T.journal.days, { n: v })} />
         </div>
-        <p className="m-0 flex items-start gap-2 text-[0.8rem] text-g-high"><Info aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />{T.journal.readOnlyNote}</p>
+        <p className="m-0 flex items-start gap-2 text-[0.8rem] text-g-high" data-testid="journal-ns-note">
+          <Info aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>
+            {!prefs.data ? T.journal.readOnlyNote : !prefs.data.journalToNightscout ? N.noteOff : prefs.data.valuesActive ? N.noteValues : N.noteText}{' '}
+            {prefs.data ? <>{N.readOnly} <Link to={`/dashboard/people${subId ? `?i=${subId}` : ''}`} className="font-semibold">{N.settings}</Link></> : null}
+          </span>
+        </p>
         <div className="flex flex-wrap items-start gap-5">
           <div className="flex min-w-0 flex-[2_1_480px] flex-col gap-5" data-testid="journal-list">
-            {items.length ? <DayGroups items={items} j={j} lang={lang} T={T} now={now} onEdit={(e) => setDialog({ entry: e })} /> : <EmptyCard T={T} />}
+            {items.length ? <DayGroups items={items} j={j} lang={lang} T={T} now={now} onEdit={(e) => setDialog({ entry: e })} onDescribe={(at) => setDialog({ entry: null, attachAt: at })} /> : <EmptyCard T={T} />}
           </div>
           <Analysis j={j} lang={lang} T={T} />
         </div>
@@ -124,7 +134,12 @@ export function JournalPage() {
           subscriptionId={subId}
           entry={dialog.entry}
           suggestions={journal.data?.tags ?? []}
-          onSaved={() => journal.reload()}
+          loopMeals={(journal.data?.items ?? []).filter((x) => x.source === 'nightscout' && x.kind === 'meal' && !x.annotationId).map((x) => ({ at: x.at, carbs: x.carbs }))}
+          attachAt={dialog.attachAt}
+          onSaved={() => {
+            journal.reload();
+            prefs.reload();
+          }}
         />
       ) : null}
     </AccountShell>
@@ -146,7 +161,8 @@ function useGlu(units: 'mg/dl' | 'mmol', lang: string) {
   return (v: number) => `${fmtValue(v, units, lang)} ${units === 'mmol' ? 'mmol/L' : 'mg/dL'}`;
 }
 
-function DayGroups({ items, j, lang, T, now, onEdit }: { items: JournalEntryDto[]; j: JournalDto; lang: string; T: JournalText; now: number; onEdit: (e: JournalEntryDto) => void }) {
+function DayGroups({ items, j, lang, T, now, onEdit, onDescribe }: { items: JournalEntryDto[]; j: JournalDto; lang: string; T: JournalText; now: number; onEdit: (e: JournalEntryDto) => void; onDescribe: (at: string) => void }) {
+  const N = nsText(lang).journal;
   const dayKey = new Intl.DateTimeFormat('en-CA', { timeZone: j.timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
   const dayLabel = new Intl.DateTimeFormat(lang, { timeZone: j.timeZone, weekday: 'long', day: 'numeric', month: 'long' });
   const time = new Intl.DateTimeFormat(lang, { timeZone: j.timeZone, hour: '2-digit', minute: '2-digit' });
@@ -216,11 +232,40 @@ function DayGroups({ items, j, lang, T, now, onEdit }: { items: JournalEntryDto[
                         {e.tags.map((t) => <span key={t} className="rounded-full bg-surface2 px-2.5 py-0.5 text-[0.75rem] font-semibold text-muted">#{t}</span>)}
                       </span>
                     ) : null}
-                    {e.editable ? (
-                      <button type="button" onClick={() => onEdit(e)} className="ml-auto text-[0.8rem] font-semibold text-primary hover:underline" aria-label={`${s.edit}: ${title}`}>{s.edit}</button>
-                    ) : (
-                      <span className="ml-auto whitespace-nowrap text-[0.7rem] font-semibold text-muted">{s.fromNs}</span>
-                    )}
+                    <span className="ml-auto flex items-center gap-3">
+                      {e.nightscout && e.nightscout.state !== 'none' ? (
+                        <span
+                          data-testid="entry-ns"
+                          title={e.nightscout.error ?? undefined}
+                          className={cn('flex items-center gap-1 whitespace-nowrap text-[0.7rem] font-semibold', e.nightscout.state === 'synced' ? 'text-g-ok' : e.nightscout.error ? 'text-g-high' : 'text-muted')}
+                        >
+                          {e.nightscout.state === 'synced' ? <CloudCheck aria-hidden="true" className="h-3.5 w-3.5" /> : <CloudUpload aria-hidden="true" className="h-3.5 w-3.5" />}
+                          {e.nightscout.state === 'synced' ? N.synced : e.nightscout.error ? N.failing : N.pending}
+                        </span>
+                      ) : null}
+                      {e.editable ? (
+                        <button type="button" onClick={() => onEdit(e)} className="text-[0.8rem] font-semibold text-primary hover:underline" aria-label={`${s.edit}: ${title}`}>{s.edit}</button>
+                      ) : e.annotationId ? (
+                        <>
+                          <span className="whitespace-nowrap text-[0.7rem] font-semibold text-muted">{s.fromNs} · {N.described}</span>
+                          <button
+                            type="button"
+                            onClick={() => onEdit({ ...e, id: e.annotationId!, source: 'own', editable: true, carbs: null, insulin: null, attachedTo: e.at })}
+                            className="text-[0.8rem] font-semibold text-primary hover:underline"
+                            aria-label={`${s.edit}: ${title}`}
+                          >
+                            {s.edit}
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <span className="whitespace-nowrap text-[0.7rem] font-semibold text-muted">{s.fromNs}</span>
+                          {e.kind === 'meal' ? (
+                            <button type="button" onClick={() => onDescribe(e.at)} data-testid="entry-describe" className="text-[0.8rem] font-semibold text-primary hover:underline" aria-label={`${N.describe}: ${title}`}>{N.describe}</button>
+                          ) : null}
+                        </>
+                      )}
+                    </span>
                   </li>
                 );
               })}

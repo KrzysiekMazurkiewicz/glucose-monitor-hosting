@@ -23,6 +23,8 @@ import type {
   SubscriptionDto,
   WaitlistResultDto,
   GlucoseItemDto,
+  InstancePrefsDto,
+  TherapyDto,
   JournalDto,
   JournalEntryDto,
   PaymentDto,
@@ -301,6 +303,9 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
       const body = await request<unknown>('GET', `/me/reports/export.csv${query(q)}`, { raw: true });
       return typeof body === 'string' ? body : '';
     },
+    getInstancePrefs: (subscriptionId, o) => get<InstancePrefsDto>(`/me/instance/preferences${subQ(subscriptionId)}`, o),
+    updateInstancePrefs: (body, subscriptionId) => request<InstancePrefsDto>('PUT', `/me/instance/preferences${subQ(subscriptionId)}`, { body }),
+    getTherapy: (q, o) => get<TherapyDto>(`/me/therapy${query(q)}`, o),
     addVisitQuestion: (text, subscriptionId) => post<VisitQuestionDto>(`/me/visit-questions${subQ(subscriptionId)}`, { text }),
     setVisitQuestionDone: (id, done) => request<VisitQuestionDto>('PATCH', `/me/visit-questions/${encodeURIComponent(id)}`, { body: { done } }),
     deleteVisitQuestion: async (id) => {

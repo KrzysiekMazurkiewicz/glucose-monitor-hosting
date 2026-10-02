@@ -9,7 +9,37 @@ export class FakeNightscoutReader implements NightscoutReader {
   readonly empty = new Set<string>();
   readonly failing = new Set<string>();
   calls: string[] = [];
+  /** wpisy zapisane przez GlucoHost (POST/PUT/DELETE /api/v1/treatments), per subdomena */
+  readonly written = new Map<string, Record<string, unknown>[]>();
+  /** subdomeny bez pętli (devicestatus bez openaps) – instancja „pen / sam sensor” */
+  readonly noLoop = new Set<string>();
+  private seq = 0;
   constructor(private clock: Clock) {}
+
+  async send(i: { subdomain: string; apiSecret: string }, method: 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<unknown> {
+    this.calls.push(`${i.subdomain} ${method} ${path}`);
+    if (this.failing.has(i.subdomain)) throw new Error('fake nightscout: unreachable');
+    const list = this.written.get(i.subdomain) ?? [];
+    this.written.set(i.subdomain, list);
+    if (method === 'POST') {
+      const docs = (Array.isArray(body) ? body : [body]) as Record<string, unknown>[];
+      const out = docs.map((d) => ({ ...d, _id: `fake${(++this.seq).toString(16).padStart(20, '0')}` }));
+      list.push(...out);
+      return out;
+    }
+    if (method === 'PUT') {
+      const d = body as Record<string, unknown>;
+      const idx = list.findIndex((x) => x._id === d._id);
+      if (idx < 0) throw new Error('fake nightscout: HTTP 404');
+      list[idx] = { ...d };
+      return d;
+    }
+    const id = path.split('/').pop();
+    const idx = list.findIndex((x) => x._id === id);
+    if (idx < 0) return { notFound: true };
+    list.splice(idx, 1);
+    return null;
+  }
 
   async get(i: { subdomain: string; apiSecret: string }, path: string): Promise<unknown> {
     this.calls.push(`${i.subdomain} ${path}`);
@@ -41,7 +71,7 @@ export class FakeNightscoutReader implements NightscoutReader {
       if (ev === 'Insulin Change') return [{ eventType: ev, created_at: ago(48) }];
       if (ev) return [];
       const from = Date.parse(q.get('find[created_at][$gte]') ?? new Date(now - 86_400_000).toISOString());
-      const out: Record<string, unknown>[] = [];
+      const out: Record<string, unknown>[] = (this.written.get(i.subdomain) ?? []).filter((x) => Date.parse(String(x.created_at)) >= from);
       const day0 = Math.floor(now / 86_400_000) * 86_400_000;
       for (let d = Math.floor(from / 86_400_000) * 86_400_000; d <= day0; d += 86_400_000) {
         for (const [h, carbs, insulin] of [[7.5, 35, 2.8], [12.5, 45, 3.2], [18.5, 40, 3]] as const) {
@@ -50,11 +80,35 @@ export class FakeNightscoutReader implements NightscoutReader {
         }
         const ex = d + 16 * 3_600_000;
         if (ex >= from && ex <= now) out.push({ eventType: 'Exercise', created_at: new Date(ex).toISOString(), duration: 45 });
+        // pętla: bazy tymczasowe (AAPS wysyła je jako treatments „Temp Basal”)
+        if (!this.noLoop.has(i.subdomain)) {
+          for (const [h, rate] of [[2, 0.3], [9, 1.1], [21, 0]] as const) {
+            const tb = d + h * 3_600_000;
+            if (tb >= from && tb <= now) out.push({ eventType: 'Temp Basal', created_at: new Date(tb).toISOString(), absolute: rate, rate, duration: 120 });
+          }
+        }
       }
       return out.sort((a, b) => Date.parse(String(b.created_at)) - Date.parse(String(a.created_at)));
     }
-    if (url.pathname.startsWith('/api/v1/devicestatus')) {
+    if (url.pathname.startsWith('/api/v1/profile')) {
       if (empty) return [];
+      // profil Nightscouta: bazy, przeliczniki, wrażliwość, cele (mg/dL), czas działania insuliny
+      return [{
+        defaultProfile: 'Dzień', startDate: new Date(now - 30 * 86_400_000).toISOString(), created_at: new Date(now - 30 * 86_400_000).toISOString(),
+        store: {
+          'Dzień': {
+            dia: 5, units: 'mg/dl', timezone: 'Europe/Warsaw',
+            basal: [{ time: '00:00', value: 0.6, timeAsSeconds: 0 }, { time: '06:00', value: 0.85, timeAsSeconds: 21600 }, { time: '12:00', value: 0.7, timeAsSeconds: 43200 }, { time: '22:00', value: 0.55, timeAsSeconds: 79200 }],
+            carbratio: [{ time: '00:00', value: 10, timeAsSeconds: 0 }, { time: '06:00', value: 8, timeAsSeconds: 21600 }, { time: '11:00', value: 11, timeAsSeconds: 39600 }],
+            sens: [{ time: '00:00', value: 45, timeAsSeconds: 0 }, { time: '07:00', value: 40, timeAsSeconds: 25200 }],
+            target_low: [{ time: '00:00', value: 100, timeAsSeconds: 0 }],
+            target_high: [{ time: '00:00', value: 120, timeAsSeconds: 0 }],
+          },
+        },
+      }];
+    }
+    if (url.pathname.startsWith('/api/v1/devicestatus')) {
+      if (empty || this.noLoop.has(i.subdomain)) return [];
       const at = new Date(now - 180_000).toISOString();
       return [{
         created_at: at, device: 'openaps://AndroidAPS',

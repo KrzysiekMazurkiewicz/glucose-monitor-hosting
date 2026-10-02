@@ -18,6 +18,7 @@ import { useAccountMe } from './hooks';
 import { journalText, type JournalText } from './journalText';
 import { fmtValue, yOf } from './model';
 import { PersonPicker, usePerson } from './PersonPicker';
+import { TherapySection } from './TherapySection';
 import { fill, liveText } from './text';
 
 /*
@@ -167,10 +168,11 @@ function Report({ rep, lang, T, name, onQuestions }: { rep: ReportDto; lang: str
             <div><dt className="text-[0.75rem] text-muted">{r.activity}</dt><dd className="m-0 text-[1.35rem] font-extrabold">{fill(T.journal.minutes, { m: rep.therapy.activityMinutesPerDay })}</dd></div>
             <div><dt className="text-[0.75rem] text-muted">{r.mealRise}</dt><dd className="m-0 text-[1.35rem] font-extrabold">{rep.therapy.avgMealRise != null ? `+${glu(rep.therapy.avgMealRise)}` : '—'}</dd></div>
           </dl>
-          <p className="m-0 text-[0.75rem] text-muted">{r.therapyNote}</p>
+          <p className="m-0 text-[0.75rem] text-muted">{rep.therapy.tddPerDay != null && rep.therapy.basalPerDay != null ? fill(r.therapyNoteBasal, { tdd: num.format(rep.therapy.tddPerDay), basal: num.format(rep.therapy.basalPerDay) }) : r.therapyNote}</p>
         </section>
       </div>
 
+      <TherapySection subscriptionId={rep.subscriptionId} days={rep.days} />
       <Export rep={rep} T={T} />
       <Visit rep={rep} T={T} glu={glu} onQuestions={onQuestions} />
     </>
