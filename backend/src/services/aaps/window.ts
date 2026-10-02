@@ -61,9 +61,17 @@ export function localParts(at: Date | number, tz: string): LocalParts {
 }
 const offsetMs = (tz: string, utc: number) => { const l = localParts(utc, tz); return Date.UTC(l.y, l.m - 1, l.d, l.h, l.mi) - Math.floor(utc / 60000) * 60000; };
 
-/** czas ścienny (y-m-d h:mi w strefie) → instant; w luce DST (godzina nie istnieje) wynik to pierwszy instant po luce */
+/**
+ * czas ścienny (y-m-d h:mi w strefie) → instant.
+ * Godzina niejednoznaczna (jesienne cofnięcie zegara, np. 02:00 w Europe/Warsaw 25.10.2026 zdarza się dwa razy) → WCZEŚNIEJSZY instant (czas letni),
+ * czyli moment, w którym okno rzeczywiście się otwiera. Godzina nieistniejąca (wiosenna luka) → pierwszy instant po luce.
+ */
 export function localToUtc(y: number, m: number, d: number, h: number, mi: number, tz: string): Date {
   const guess = Date.UTC(y, m - 1, d, h, mi);
+  const day = 86_400_000;
+  const same = (t: number) => { const l = localParts(t, tz); return l.y === y && l.m === m && l.d === d && l.h === h && l.mi === mi; };
+  const exact = [...new Set([offsetMs(tz, guess - day), offsetMs(tz, guess), offsetMs(tz, guess + day)])].map((o) => guess - o).filter(same);
+  if (exact.length) return new Date(Math.min(...exact));
   const off = offsetMs(tz, guess);
   let t = guess - off;
   const off2 = offsetMs(tz, t);
