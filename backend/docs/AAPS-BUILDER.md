@@ -76,9 +76,13 @@ Host podpisuje (apksigner / `--ks-pass file:`/`env:`, **nigdy** hasło w argumen
 * `build.log` – log hosta; API czyta tylko ostatnie 64 KB, bierze ≤ 25 linii, wycina ścieżki vaultu/klucza i każde hasło.
 * API dopisuje `app.apk` i `app.apk.sha256` i to z `app.apk` serwuje plik.
 
+Zabezpieczenia vaultu (odczyt `build-info.txt`, `build.log`, `signed.apk`, `app.apk`): `apk/`, katalog konta i katalog buildu nie mogą być dowiązaniami symbolicznymi; plik musi być zwykłym plikiem z `nlink = 1` (twarde dowiązanie odrzucone) i leżeć wprost w katalogu buildu po `realpath`. Naruszenie = `aaps_result_invalid` (przy publikacji) albo 404 przy pobraniu – nigdy 500 ani odczyt pliku spoza vaultu. Tag wersji i repo (`AAPS_REPO`, `repo` w zleceniu) są walidowane ściśle (`TAG_RE`, `REPO_RE`).
+
 ## 7. Anulowanie
 
 API zapisuje `jobs/<id>.cancel`. Host powinien przerwać build, ustawić `failed 143`, skasować katalog klucza i `work/<id>`. API samo wyciera katalog klucza po anulowaniu.
+
+Plik `.cancel` (i `job`, `work/`, `apk/`) **zostaje**, dopóki host nie potwierdzi zakończenia (`failed`/`done`/brak statusu) albo nie minie `AAPS_KEY_WAIT_MINUTES` – dotyczy to anulowania oraz timeoutów budowania/podpisu (host mógł jeszcze działać). Tik dyspozytora sprząta takie zlecenia (`sweepStoppedJobs`): `runner.cleanup` + usunięcie katalogu build w vaultcie, więc po anulowaniu w trakcie budowy nie zostają `work/` ani `apk/`.
 
 ## 8. Wymagania operacyjne QNAP
 
@@ -88,6 +92,18 @@ API zapisuje `jobs/<id>.cancel`. Host powinien przerwać build, ustawić `failed
 * Sieć hosta: dostęp do GitHub (klon źródeł) i repozytoriów Gradle/Maven; zero dostępu do bazy ani do API.
 * Backup: vault zawiera podpisane APK (nie klucze). Katalog kluczy (tmpfs) **nie jest** backupowany.
 * Atrapa (`AAPS_RUNNER=fake`) wytwarza fałszywe pliki – w `NODE_ENV=production` backend nie startuje z włączonym builderem i atrapą (wyjątek: `ALLOW_FAKES_IN_PRODUCTION=true`, tylko staging).
+
+## 8a. Klucze, pobieranie, logi
+
+* Wgrywany keystore: limit iteracji KDF (`MAX_ITERATIONS` = 100 000) i budżet pracy na plik (300 000 jednostek); przekroczenie = 422 `aaps_key_invalid` (cause `unsupported`). Generowanie/wgrywanie kluczy ma limit na konto: `AAPS_KEY_RATE_MAX` (domyślnie 15 na 10 min; 429 `rate_limited` z `Retry-After`). KDF nadal jest synchroniczny (bez `worker_threads`), więc ograniczamy jego koszt, a nie przenosimy go poza pętlę zdarzeń.
+* Link pobrania: token jest redagowany w dzienniku dostępu i błędów (`/v1/aaps/downloads/<token>` → `/v1/aaps/downloads/:token`). `HEAD` nie zużywa tokenu. Token jest zużywany atomowo dopiero po otwarciu pliku; uszkodzony/niedostępny plik nie spala tokenu. Wygasły link otwarty w przeglądarce (`Accept: text/html`) → 303 na `{APP_URL}/aaps?download=expired` (front musi obsłużyć ten parametr); klient API dostaje 404 `download_expired` (problem+json).
+* `aaps_builds.logs`: redakcja haseł klucza zlecenia (z odszyfrowanego klucza), `Bearer`/`Basic` oraz ścieżek vaultu. `build.log` pochodzi z hosta (tekst niezaufany), więc redakcja jest „best effort”.
+* `POST /v1/me/aaps/versions/refresh`: atomowe zajęcie okna (`INSERT … ON CONFLICT … WHERE`); nieudane odświeżenie też zużywa okno `AAPS_REFRESH_MIN_INTERVAL_MINUTES`.
+
+## 8c. Znane ograniczenia
+
+* **Rotacja `ENCRYPTION_KEY`:** `enc_version` jest zapisywane przy kluczach, ale `decryptKey` go nie czyta – rotacja wymaga ręcznego ponownego zaszyfrowania wszystkich `aaps_keys` (poza zakresem tej zmiany).
+* Brak limitu pracy KDF poza budżetem/limitem iteracji (patrz wyżej); nic nie zostało sprawdzone na prawdziwym QNAP/Dockerze.
 
 ## 9. Różnice względem `PRZEGLAD-APLIKACJI.md`
 
