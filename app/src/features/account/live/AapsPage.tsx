@@ -4,7 +4,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useApi, useMockControl } from '@/api/context';
 import type { AapsDemoStage } from '@/api/ports';
 import { toProblem } from '@/api/problem';
-import type { AapsAndroid, AapsBuilderDto, AapsBuildDto, AapsDownloadDto, AapsKeyDto, AapsStateDto, AapsVariant, AapsVersionsDto, ProblemDetails } from '@/api/types';
+import type { AapsAndroid, AapsBuilderDto, AapsBuildDto, AapsDownloadDto, AapsKeyDto, AapsStateDto, AapsVariant, AapsVersionDto, AapsVersionsDto, ProblemDetails } from '@/api/types';
 import { useLive } from '@/components/Live';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
@@ -307,6 +307,16 @@ interface Draft {
   notify: boolean;
 }
 
+const PHONES = ['12+', '11', '9-10', '8', '7', 'unknown'] as const satisfies readonly AapsAndroid[];
+
+/** Wersje, które instalują się na wybranym telefonie. 12+ i „nie wiem” = linia bieżąca; reszta = jeden tag z release notes AAPS. */
+function versionsForPhone(android: AapsAndroid, all: AapsVersionDto[], showTest: boolean): AapsVersionDto[] {
+  const visible = all.filter((v) => showTest || v.channel !== 'test');
+  if (android === '12+' || android === 'unknown') return visible.filter((v) => v.minAndroid >= 12);
+  const pin: Record<string, string> = { '11': '3.3.2.1', '9-10': '3.2.0.4', '8': '2.8.2.1', '7': '2.6.2' };
+  return visible.filter((v) => v.version === pin[android]);
+}
+
 function Wizard({ s, name, versions, T, lang, subId, retry, builderDown, onVersions, onStale, onDone, onCancel }: { s: AapsStateDto; name: string; versions: AapsVersionsDto | null; T: AapsText; lang: string; subId: string; retry?: AapsBuildDto; builderDown: boolean; onVersions: (v: AapsVersionsDto) => void; onStale: () => void; onDone: () => void; onCancel: () => void }) {
   const api = useApi();
   const { toast } = useLive();
@@ -343,12 +353,16 @@ function Wizard({ s, name, versions, T, lang, subId, retry, builderDown, onVersi
   const stable = versions?.versions.find((v) => v.channel === 'stable')?.version ?? '';
   if (versions && d.version !== stable && !versions.versions.some((v) => v.version === d.version)) setD((x) => ({ ...x, version: stable }));
 
-  const list = (versions?.versions ?? []).filter((v) => d.showTest || v.channel !== 'test');
+  const list = versionsForPhone(d.android, versions?.versions ?? [], d.showTest);
+  if (versions && list.length && !list.some((v) => v.version === d.version)) {
+    const pick = list.find((v) => v.channel === 'stable') ?? list[0]!;
+    setD((x) => ({ ...x, version: pick.version }));
+  }
   const sel = list.find((v) => v.version === d.version);
   const nOk = d.consents.filter(Boolean).length;
   const fileBig = !!d.file && d.file.size > MAX_KEY_BYTES;
   const keyOk = d.key === 'new' ? d.newName.trim().length > 0 && d.newPw.length >= 8 : d.key === 'upload' ? !!d.file && !fileBig && d.filePw.length > 0 : s.keys.some((k) => k.id === d.key);
-  const canNext = step === 1 ? !!sel && d.android !== '10-11' : step === 2 ? keyOk : step === 3 ? nOk === 3 : true;
+  const canNext = step === 1 ? !!sel : step === 2 ? keyOk : step === 3 ? nOk === 3 : true;
   const keyFits = (k: 'existing' | 'new' | 'upload') => ({ here: 'existing', no: 'new', other: 'upload' } as const)[d.installed] === k;
   const keyTitle = d.key === 'new' ? T.keyNew : d.key === 'upload' ? T.keyUpload : s.keys.find((k) => k.id === d.key)?.name ?? '';
 
@@ -419,13 +433,18 @@ function Wizard({ s, name, versions, T, lang, subId, retry, builderDown, onVersi
             <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
               <legend className={cn(label, 'mb-2 p-0')}>{T.androidQ}</legend>
               <div role="radiogroup" aria-label={T.androidQ} className="flex flex-wrap gap-0.5 self-start rounded-[10px] bg-surface2 p-[3px]">
-                {(['12+', '10-11', 'unknown'] as const).map((a) => (
-                  <button key={a} type="button" role="radio" aria-checked={d.android === a} onClick={() => set({ android: a })} className={cn('rounded-lg px-3 py-[7px] text-[0.8rem] font-semibold', d.android === a ? 'bg-surface text-foreground shadow-[0_1px_2px_rgba(20,32,30,0.08)]' : 'text-muted hover:text-foreground')}>
+                {PHONES.map((a) => (
+                  <button key={a} type="button" role="radio" aria-checked={d.android === a} onClick={() => {
+                    const next = versionsForPhone(a, versions?.versions ?? [], d.showTest);
+                    const keep = next.some((v) => v.version === d.version);
+                    const pick = next.find((v) => v.channel === 'stable') ?? next[0];
+                    set({ android: a, ...(keep || !pick ? {} : { version: pick.version }) });
+                  }} className={cn('rounded-lg px-3 py-[7px] text-[0.8rem] font-semibold', d.android === a ? 'bg-surface text-foreground shadow-[0_1px_2px_rgba(20,32,30,0.08)]' : 'text-muted hover:text-foreground')}>
                     {T.android[a]}
                   </button>
                 ))}
               </div>
-              <span className={cn('text-[0.75rem]', d.android === '10-11' ? 'font-semibold text-[#B42A2A]' : 'text-muted')}>{T.androidHint[d.android]}</span>
+              <span className="text-[0.75rem] text-muted">{T.androidHint[d.android]}</span>
             </fieldset>
             <fieldset className="m-0 flex flex-col gap-2 border-0 p-0" data-testid="aaps-versions">
               <legend className={cn(label, 'mb-2 p-0')}>{T.versionL}</legend>
@@ -436,11 +455,13 @@ function Wizard({ s, name, versions, T, lang, subId, retry, builderDown, onVersi
                   <span className="text-[0.8rem] text-muted">{v.note}</span>
                 </RadioCard>
               ))}
-              <CheckRow checked={d.showTest} boxed={false} onChange={(v) => set({ showTest: v, version: !v && sel?.channel === 'test' ? list.find((x) => x.channel === 'stable')?.version ?? d.version : d.version })} testId="aaps-show-test">
-                <span className="text-[0.8rem] text-muted">{T.showTest}</span>
-              </CheckRow>
+              {(d.android === '12+' || d.android === 'unknown') ? (
+                <CheckRow checked={d.showTest} boxed={false} onChange={(v) => set({ showTest: v, version: !v && sel?.channel === 'test' ? list.find((x) => x.channel === 'stable')?.version ?? d.version : d.version })} testId="aaps-show-test">
+                  <span className="text-[0.8rem] text-muted">{T.showTest}</span>
+                </CheckRow>
+              ) : null}
             </fieldset>
-            {sel?.channel === 'old' ? <p className={cn('m-0 rounded-xl px-3.5 py-3 text-[0.8rem] leading-normal', note.warn)}>{T.warnOld}</p> : null}
+            {sel?.channel === 'old' && list.some((v) => v.channel === 'stable') ? <p className={cn('m-0 rounded-xl px-3.5 py-3 text-[0.8rem] leading-normal', note.warn)}>{T.warnOld}</p> : null}
             {sel?.channel === 'test' ? <p className={cn('m-0 rounded-xl px-3.5 py-3 text-[0.8rem] leading-normal', note.bad)}>{T.warnTest}</p> : null}
             <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
               <legend className={cn(label, 'mb-2 p-0')}>{T.variantL}</legend>

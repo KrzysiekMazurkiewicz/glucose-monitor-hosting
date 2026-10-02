@@ -251,7 +251,7 @@ describe('QA-2 Idempotency-Key na POST /builds', () => {
     const hd = { 'idempotency-key': 'qa-reuse-key-0001' };
     const first = await a.h.api('POST', '/v1/me/aaps/builds', { token: a.token, headers: hd, body: buildBody(a) });
     expect(first.status).toBe(201);
-    for (const patch of [{ version: '3.4.1.0' }, { notify: true }, { android: '10-11' }]) {
+    for (const patch of [{ version: '3.4.1.0' }, { notify: true }, { android: '11' }]) {
       const r = await a.h.api('POST', '/v1/me/aaps/builds', { token: a.token, headers: hd, body: buildBody(a, patch) });
       expect([r.status, r.json.code], JSON.stringify(patch)).toEqual([422, 'idempotency_key_reuse']);
     }

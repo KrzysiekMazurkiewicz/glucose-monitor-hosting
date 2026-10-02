@@ -1265,7 +1265,7 @@ components:
         channel: { enum: [stable, old, test] }
         releasedAt: { type: [string, 'null'], format: date-time }
         note: { type: string }
-        minAndroid: { type: integer }
+        minAndroid: { type: integer, description: 'Minimalne wydanie Androida, na którym ta wersja się instaluje (12 = Android 12 i nowszy, 11, 9, 8, 7). Nie jest to API level.' }
     AapsVersions:
       type: object
       required: [fetchedAt, versions]
@@ -1351,7 +1351,7 @@ components:
         subscriptionId: { type: string, format: uuid }
         version: { type: string, description: 'Tag z GET /v1/me/aaps/versions; inny → 400 version_not_allowed' }
         variant: { enum: [full, client], description: 'client tylko przy AAPS_ALLOW_CLIENT_VARIANT=true (inaczej 422 validation_error, pole variant)' }
-        android: { enum: ['12+', '10-11', unknown] }
+        android: { enum: ['12+', '11', '9-10', '8', '7', unknown], description: 'Telefon osoby. 12+ i unknown budują linię >= AAPS_MIN_VERSION. 11, 9-10, 8 i 7 budują przypięty tag z release notes AAPS. Niezgodna para wersja/telefon → 422 android.' }
         keyId: { type: string, format: uuid }
         consents:
           type: object
