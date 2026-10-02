@@ -1133,6 +1133,198 @@ paths:
         '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/servers:
+    get:
+      tags: [admin]
+      summary: Węzły (CPU/RAM/dysk) i podział miejsca
+      description: 'CPU z /proc/stat (próbki co odczyt, seria 24 h co 30 min; brak próbki = 0). RAM tego hosta z /proc/meminfo, dysk ze statfs /. Inne host_id mają tylko rezerwację pamięci instancji. Metryki per instancja nie są mierzone (null na GET /instances). reqPerMin = 0.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminServers' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/activity:
+    get:
+      tags: [admin]
+      summary: Aktywność klientów (logowania, linki, maile operacyjne)
+      description: 'Logowania = audit customer.login (hasło i magic link, bez sekretu). Otwarcia linków = magic_links.used_at. Alarmy = wysłane maile operacyjne (email_outbox status=sent, bez magic_link) – bez treści. Bez danych zdrowotnych.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminActivity' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/grants:
+    get:
+      tags: [admin]
+      summary: Aktywne dostępy specjalne
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/AdminGrant' } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [admin]
+      summary: Przyznaj dostęp (jeden aktywny grant na subskrypcję – nowy zastępuje poprzedni)
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/AdminGrantRequest' } } }
+      responses:
+        '200': { description: Grant, content: { application/json: { schema: { $ref: '#/components/schemas/AdminGrant' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/grants/{id}/extend:
+    post:
+      tags: [admin]
+      summary: Przedłuż grant o N miesięcy (od daty końca; grant bez końca zostaje bez końca)
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubId' }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [months], additionalProperties: false, properties: { months: { type: integer, minimum: 1, maximum: 36 } } } } }
+      responses:
+        '200': { description: Grant, content: { application/json: { schema: { $ref: '#/components/schemas/AdminGrant' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/grants/{id}:
+    delete:
+      tags: [admin]
+      summary: Cofnij dostęp
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubId' }, { $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: Cofnięto }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/revenue:
+    get:
+      tags: [admin]
+      summary: MRR i płatności z 30 dni
+      description: 'MRR = suma miesięcznego ekwiwalentu planów subskrypcji active/past_due (bez ceny 0 i bez aktywnego grantu), w walucie o największej sumie. mrr6: bieżący miesiąc = MRR; wcześniejsze = ten sam rachunek dla subskrypcji, które wtedy istniały. Bez kursów walut.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminRevenue' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/payments:
+    get:
+      tags: [admin]
+      summary: Ostatnie płatności (najnowsze pierwsze, max 100)
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/AdminPayment' } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/aaps/builds:
+    get:
+      tags: [admin]
+      summary: Kolejka i ostatnie buildy APK (bez logów i sekretów klucza)
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminBuilds' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/logs:
+    get:
+      tags: [admin]
+      summary: Dziennik audytu (bez meta, bez danych zdrowotnych i sekretów)
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters:
+        - name: who
+          in: query
+          description: 'Filtr: all (domyślnie), admin, customer, system albo billing. Inna wartość → 422 validation_error.'
+          schema: { type: string, default: all }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/AdminLog' } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/settings:
+    get:
+      tags: [admin]
+      summary: Miejsca w becie, ceny z tabeli plans, limity, administratorzy
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminSettings' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/settings/seats:
+    put:
+      tags: [admin]
+      summary: Ustaw limit miejsc w becie (nie poniżej zajętych, nie powyżej budżetu pamięci)
+      description: 'Zapis w admin_settings.beta_seats. Obniża effectiveMaxInstances (checkout i provisioning). 422 validation_failed, errors[].field=total.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [total], additionalProperties: false, properties: { total: { type: integer, minimum: 0 } } } } }
+      responses:
+        '200': { description: Ustawienia, content: { application/json: { schema: { $ref: '#/components/schemas/AdminSettings' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/clients/{subscriptionId}:
+    get:
+      tags: [admin]
+      summary: Szczegóły klienta do szuflady (osoby, płatności, notatka). Metryki instancji = null.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: subscriptionId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminClient' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/clients/{subscriptionId}/note:
+    put:
+      tags: [admin]
+      summary: Notatka administratora (≤ 2000 znaków). Treść NIE trafia do audit_log.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: subscriptionId, in: path, required: true, schema: { type: string, format: uuid } }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [note], additionalProperties: false, properties: { note: { type: string, maxLength: 2000 } } } } }
+      responses:
+        '204': { description: Zapisano }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer, bearerFormat: JWT, description: 'Okres przejściowy (SESSION_BEARER_ENABLED=true, domyślnie). Żądania z Bearer nie wymagają CSRF.' }
@@ -1214,7 +1406,7 @@ components:
         status: { type: integer }
         code:
           type: string
-          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA. 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 403 `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu.
+          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA. 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 403 `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu. Konsola admina – 404 `grant_not_found`; 422 `validation_failed` (PUT /v1/admin/settings/seats, gdy total < zajęte albo total > budżet pamięci węzła; errors[].field=total).
         detail: { type: string }
         instance: { type: string }
         errors:
@@ -1433,7 +1625,7 @@ components:
         maxInstances: { type: integer }
     Capacity:
       type: object
-      properties: { total: { type: integer }, taken: { type: integer }, used: { type: integer }, free: { type: integer } }
+      properties: { total: { type: integer }, taken: { type: integer }, used: { type: integer }, free: { type: integer }, waitlist: { type: integer, description: 'Osoby na liście oczekujących (invited_at IS NULL). Pole dokładane przez GET /v1/admin/instances.' } }
     PublicStatus:
       type: object
       required: [status, beta, capacity, instances]
@@ -1898,7 +2090,17 @@ components:
       properties:
         id: { type: string, format: uuid }
         accountId: { type: string, format: uuid }
+        subscriptionId: { type: [string, 'null'], format: uuid, description: 'Subskrypcja właściciela (otwiera szufladę klienta).' }
         subdomain: { type: string }
+        metrics:
+          type: ['object', 'null']
+          description: 'Żywe metryki instancji. null = niemierzone (UI pokazuje „—”).'
+          properties:
+            cpuPct: { type: number }
+            ramMb: { type: number }
+            diskMb: { type: number }
+            reqPerMin: { type: number }
+            uptimePct: { type: number }
         status: { enum: [requested, waitlisted, provisioning, running, stopped, failed, deleted] }
         hostId: { type: string }
         memLimitMb: { type: integer }
@@ -1930,3 +2132,236 @@ components:
     AdminSubAction:
       type: object
       properties: { id: { type: string, format: uuid }, status: { enum: [pending, active, past_due, suspended, deleted] } }
+    AdminServers:
+      type: object
+      required: [nodes, cpu24h, storage]
+      properties:
+        nodes:
+          type: array
+          items:
+            type: object
+            required: [name, spec, location, status, cpuPct, ramUsedGb, ramTotalGb, diskUsedGb, diskTotalGb, instances, reqPerMin, cpu24h]
+            properties:
+              name: { type: string }
+              spec: { type: string }
+              location: { type: string }
+              status: { enum: [ok, warn, down] }
+              cpuPct: { type: number }
+              ramUsedGb: { type: number }
+              ramTotalGb: { type: number }
+              diskUsedGb: { type: number }
+              diskTotalGb: { type: number }
+              instances: { type: integer }
+              reqPerMin: { type: number }
+              cpu24h: { type: array, items: { type: number }, minItems: 48, maxItems: 48 }
+        cpu24h: { type: array, items: { type: number }, minItems: 48, maxItems: 48 }
+        storage:
+          type: array
+          items:
+            type: object
+            required: [key, gb]
+            properties:
+              key: { enum: [mongo, backups, apk, system, free] }
+              gb: { type: number }
+    AdminActivity:
+      type: object
+      required: [activeToday, accounts, logins7d, linkOpens7d, alertsSent7d, daily, perSubscription]
+      properties:
+        activeToday: { type: integer }
+        accounts: { type: integer }
+        logins7d: { type: integer }
+        linkOpens7d: { type: integer }
+        alertsSent7d: { type: integer }
+        daily: { type: array, items: { type: object, required: [date, active], properties: { date: { type: string }, active: { type: integer } } } }
+        perSubscription:
+          type: object
+          additionalProperties:
+            type: object
+            required: [lastSeenAt, logins7d, logins14]
+            properties:
+              lastSeenAt: { type: [string, 'null'], format: date-time }
+              logins7d: { type: integer }
+              logins14: { type: array, items: { type: integer }, minItems: 14, maxItems: 14 }
+    AdminGrant:
+      type: object
+      required: [id, subscriptionId, email, name, plan, instanceIds, people, reason, note, grantedBy, grantedAt, until, valueMinor, currency]
+      properties:
+        id: { type: string, format: uuid }
+        subscriptionId: { type: string, format: uuid }
+        email: { type: string }
+        name: { type: string }
+        plan: { enum: [hosting, plus] }
+        instanceIds: { type: [array, 'null'], items: { type: string, format: uuid } }
+        people: { type: integer }
+        reason: { enum: [tester, foundation, family, compensation, other] }
+        note: { type: [string, 'null'] }
+        grantedBy: { type: string }
+        grantedAt: { type: string, format: date-time }
+        until: { type: [string, 'null'], format: date-time }
+        valueMinor: { type: integer }
+        currency: { type: string }
+    AdminGrantRequest:
+      type: object
+      required: [subscriptionId, plan, instanceIds, months, reason, notify]
+      additionalProperties: false
+      properties:
+        subscriptionId: { type: string, format: uuid }
+        plan: { enum: [hosting, plus] }
+        instanceIds: { type: [array, 'null'], items: { type: string, format: uuid } }
+        months: { type: [integer, 'null'], enum: [1, 3, 12, null] }
+        reason: { enum: [tester, foundation, family, compensation, other] }
+        note: { type: string, maxLength: 2000 }
+        notify: { type: boolean }
+    AdminRevenue:
+      type: object
+      required: [currency, mrrMinor, mrrDeltaPct, paid30dMinor, paid30dCount, failed30d, failedOpen, refunded30dMinor, mrr6]
+      properties:
+        currency: { type: string }
+        mrrMinor: { type: integer }
+        mrrDeltaPct: { type: [number, 'null'] }
+        paid30dMinor: { type: integer }
+        paid30dCount: { type: integer }
+        failed30d: { type: integer }
+        failedOpen: { type: integer }
+        refunded30dMinor: { type: integer }
+        mrr6: { type: array, items: { type: object, required: [month, minor], properties: { month: { type: string }, minor: { type: integer } } } }
+    AdminPayment:
+      type: object
+      required: [id, at, subscriptionId, email, description, amountMinor, currency, status]
+      properties:
+        id: { type: string, format: uuid }
+        at: { type: string, format: date-time }
+        subscriptionId: { type: string }
+        email: { type: string }
+        description: { type: string }
+        amountMinor: { type: integer }
+        currency: { type: string }
+        status: { enum: [paid, failed, refunded, pending] }
+    AdminBuilds:
+      type: object
+      required: [runner, queue, stats, recent]
+      properties:
+        runner:
+          type: object
+          required: [name, state, current]
+          properties:
+            name: { type: string }
+            state: { enum: [working, idle, off] }
+            current:
+              type: [object, 'null']
+              properties:
+                subdomain: { type: string }
+                version: { type: string }
+                stage: { enum: [queued, fetch, compile, sign, done] }
+                progress: { type: number }
+                cpuPct: { type: number }
+                ramGb: { type: number }
+                ramTotalGb: { type: number }
+                etaMin: { type: number }
+        queue:
+          type: array
+          items:
+            type: object
+            required: [position, subdomain, email, version, etaMin]
+            properties:
+              position: { type: integer }
+              subdomain: { type: string }
+              email: { type: string }
+              version: { type: string }
+              etaMin: { type: number }
+        stats:
+          type: object
+          required: [queued, today, avgMin, errorsToday, lastError]
+          properties:
+            queued: { type: integer }
+            today: { type: integer }
+            avgMin: { type: [number, 'null'] }
+            errorsToday: { type: integer }
+            lastError: { type: [string, 'null'] }
+        recent:
+          type: array
+          items:
+            type: object
+            required: [id, at, subdomain, email, version, status, durationMin]
+            properties:
+              id: { type: string, format: uuid }
+              at: { type: string, format: date-time }
+              subdomain: { type: string }
+              email: { type: string }
+              version: { type: string }
+              status: { enum: [queued, building, done, error, canceled] }
+              durationMin: { type: [number, 'null'] }
+    AdminLog:
+      type: object
+      required: [id, at, who, text, target]
+      properties:
+        id: { type: string }
+        at: { type: string, format: date-time }
+        who: { enum: [admin, customer, system, billing] }
+        text: { type: string }
+        target: { type: string }
+    AdminSettings:
+      type: object
+      required: [seats, prices, trialDays, limits, admins]
+      properties:
+        seats:
+          type: object
+          required: [total, taken, waitlist]
+          properties: { total: { type: integer }, taken: { type: integer }, waitlist: { type: integer } }
+        prices:
+          type: array
+          items:
+            type: object
+            required: [plan, amountMinor, currency]
+            properties:
+              plan: { enum: [hosting, plus] }
+              amountMinor: { type: integer }
+              currency: { type: string }
+        trialDays: { type: integer }
+        limits:
+          type: object
+          required: [buildsPerDay, apkFiles, apkStorageMb, fileDays, dataAfterSuspendDays]
+          properties:
+            buildsPerDay: { type: integer }
+            apkFiles: { type: integer }
+            apkStorageMb: { type: integer }
+            fileDays: { type: integer }
+            dataAfterSuspendDays: { type: integer }
+        admins:
+          type: array
+          items:
+            type: object
+            required: [email, name, role]
+            properties:
+              email: { type: string }
+              name: { type: string }
+              role: { enum: [owner, support, finance] }
+    AdminClient:
+      type: object
+      required: [subscriptionId, createdAt, people, payments, note]
+      properties:
+        subscriptionId: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        people:
+          type: array
+          items:
+            type: object
+            required: [instanceId, name, subdomain, node, state, metrics]
+            properties:
+              instanceId: { type: string }
+              name: { type: string }
+              subdomain: { type: string }
+              node: { type: [string, 'null'] }
+              state: { type: string }
+              metrics: { type: ['object', 'null'] }
+        payments:
+          type: array
+          items:
+            type: object
+            required: [at, amountMinor, currency, status]
+            properties:
+              at: { type: string, format: date-time }
+              amountMinor: { type: integer }
+              currency: { type: string }
+              status: { enum: [paid, failed, refunded, pending] }
+        note: { type: string }

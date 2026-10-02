@@ -10,8 +10,21 @@ export async function usedSlots(q: Queryable, hostId: string): Promise<number> {
   return r.rows[0].n;
 }
 
+/**
+ * Twardy sufit węzła to budżet pamięci (i MAX_INSTANCES). Wiersz `admin_settings.beta_seats` może go tylko obniżyć
+ * (limit miejsc w becie z panelu). Brak wiersza = dotychczasowe zachowanie.
+ */
+export async function effectiveMaxInstances(ctx: Ctx, q: Queryable = ctx.db): Promise<number> {
+  const hardware = computeMaxInstances(ctx.config.capacity);
+  const row = (await q.query(`SELECT value FROM admin_settings WHERE key='beta_seats'`)).rows[0] as { value?: { total?: unknown } } | undefined;
+  const n = row?.value?.total;
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) return hardware;
+  return Math.min(hardware, n);
+}
+
 export async function capacitySnapshot(ctx: Ctx) {
-  const total = computeMaxInstances(ctx.config.capacity);
+  const total = await effectiveMaxInstances(ctx);
   const used = await usedSlots(ctx.db, ctx.config.hostId);
-  return { total, used, free: Math.max(0, total - used) };
+  const waitlist = Number((await ctx.db.query(`SELECT count(*)::int AS n FROM waitlist WHERE invited_at IS NULL`)).rows[0].n);
+  return { total, used, free: Math.max(0, total - used), taken: used, waitlist };
 }

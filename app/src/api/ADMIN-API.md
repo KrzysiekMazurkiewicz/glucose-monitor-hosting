@@ -17,7 +17,8 @@ General rules are the same as for the rest of `/v1/admin/*`:
 
 **Missing in the backend.** When an endpoint does not exist yet, the HTTP adapter rejects with `not_in_backend` (status 501).
 The screen then shows a dashed "Not in the backend yet" note naming the endpoint, and the rest of the console keeps working.
-Implementing an endpoint = replacing the `notInBackend(...)` line in `http.ts` with the real call.
+The console endpoints below are implemented. `not_in_backend` remains only for customer features that are still mock-only
+(`getAdminMetrics`, `listAdminEvents`, invoices, plan change, and the rest listed in `http.ts`) and for anything this file marks as out of scope.
 
 ## Already wired (real backend)
 
@@ -31,11 +32,26 @@ Implementing an endpoint = replacing the `notInBackend(...)` line in `http.ts` w
 | POST | `/v1/admin/webhooks/{id}/resolve` `{ resolution: 'approve' \| 'reject', reason }` | Payments › "Approve / Reject" on `manual_review` |
 | GET / PUT | `/v1/admin/aaps/build-window` | APK builds › build window card |
 
-Wanted on `/v1/admin/instances` items (the UI copes without them):
-- `subscriptionId`, so an instance can open its client;
-- `metrics { cpuPct, ramMb, diskMb, reqPerMin, uptimePct } | null`. Without metrics the table shows "—" and a note.
+`/v1/admin/instances` items include `subscriptionId` (opens the client) and `metrics` (always `null` until a per-instance sampler exists; the table shows "—").
+`capacity` is `{ total, taken, used, free, waitlist }`. `taken` is the slots in use on this host; `waitlist` is rows in `waitlist` with `invited_at IS NULL`.
+The beta seat cap (`PUT /v1/admin/settings/seats`) lowers `total` (never above the memory budget). Checkout and provisioning use that cap.
 
-## To build (UI ready, mock only)
+## Implemented
+
+Node CPU/RAM/disk on `GET /v1/admin/servers` are read from the host the API process runs on (`/proc/stat`, `/proc/meminfo`, `statfs /`).
+Other `host_id` values only report instance counts and reserved memory. `reqPerMin` is 0 (not measured). The 24 h CPU series is 48 buckets of 30 minutes; a bucket with no sample is 0.
+Per-instance metrics stay `null`.
+
+`GET /v1/admin/activity` counts `audit_log` rows `customer.login` (password login and magic-link verify; no token, no password).
+Link opens are `magic_links.used_at`. "Alerts" are sent operational emails (`email_outbox.status=sent`, template other than `magic_link`) — counts only, no body.
+Nothing from glucose or therapy settings is written into these series.
+
+Grant `valueMinor` and settings prices come from the `plans` table (monthly PLN standard = hosting). Plus uses a plan whose id contains `plus` when one exists; otherwise the same amount as hosting.
+The grant dialog's preview still multiplies the mock-up prices (29 / 42 PLN) on the client; the saved grant and the grants list use the server amount.
+MRR ignores subscriptions covered by an active grant and plans with price 0. One currency: the one with the largest current MRR. No FX conversion.
+An admin note is stored on the subscription and is not copied into `audit_log`.
+
+Every grant, revoke, seat change and note update writes an audit row (`who: admin`). The log endpoint returns a short English label and a target (email or subdomain), never `meta`.
 
 | Method | Path | Body / query | Response | Screen |
 |---|---|---|---|---|
@@ -66,7 +82,9 @@ Every grant, revoke, seat change and webhook resolution should also write a log 
 
 The "To refund" filter and badge come from `paidWhileAdminSuspended` / `unrefundedPayments` (unchanged).
 
-## Not in scope yet
+## Still not in the backend (left as the UI left them)
 
-- Adding administrators and roles (Support / Finance): the button is shown disabled ("soon").
+- Adding administrators and roles (Support / Finance): the button stays disabled ("soon"). `GET /v1/admin/settings` lists existing `role=admin` accounts as `owner`.
 - "Account preview" (impersonation) is not offered.
+- Per-instance CPU/RAM/disk/request metrics (`metrics: null`).
+- `getAdminMetrics` and `listAdminEvents` stay `not_in_backend` (they are not a console screen).

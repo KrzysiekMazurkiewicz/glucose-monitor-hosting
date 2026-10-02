@@ -1,0 +1,204 @@
+import { randomUUID } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createHarness, payRecurring, placeOrder, type Harness } from '../helpers/harness.js';
+import { hashPassword } from '../../src/crypto/password.js';
+import { generateTotpSecret, totpCode } from '../../src/crypto/totp.js';
+
+let h: Harness;
+beforeEach(async () => { h = await createHarness(); });
+afterEach(async () => { await h.close(); });
+
+async function makeAdmin() {
+  const secret = generateTotpSecret();
+  const email = `admin-${randomUUID().slice(0, 6)}@example.test`;
+  const id = (await h.ctx.db.query(`INSERT INTO accounts(email, password_hash, role, totp_enabled) VALUES ($1,$2,'admin',true) RETURNING id`, [email, await hashPassword('admin-password-123')])).rows[0].id as string;
+  await h.ctx.db.query('UPDATE accounts SET totp_secret_enc=$2 WHERE id=$1', [id, h.ctx.secretBox.encrypt(secret, `accounts.totp:${id}`)]);
+  const res = await h.api('POST', '/v1/admin/login', { body: { email, password: 'admin-password-123', totp: totpCode(secret, h.clock.now()) } });
+  if (res.status !== 200) throw new Error(`admin login failed ${JSON.stringify(res.json)}`);
+  return { id, email, token: res.json.session.token as string };
+}
+
+const GETS = [
+  '/v1/admin/servers', '/v1/admin/activity', '/v1/admin/grants', '/v1/admin/revenue', '/v1/admin/payments',
+  '/v1/admin/aaps/builds', '/v1/admin/logs', '/v1/admin/settings',
+];
+
+describe('admin console routes', () => {
+  it('rejects a customer and an anonymous caller on every new route', async () => {
+    const u = await h.signup();
+    for (const path of GETS) {
+      expect((await h.api('GET', path, { token: u.token })).json.code, path).toBe('admin_2fa_required');
+      expect((await h.api('GET', path)).status, path).toBe(401);
+    }
+    const id = randomUUID();
+    expect((await h.api('POST', '/v1/admin/grants', { token: u.token, body: { subscriptionId: id, plan: 'plus', instanceIds: null, months: 3, reason: 'tester', notify: false } })).json.code).toBe('admin_2fa_required');
+    expect((await h.api('GET', `/v1/admin/clients/${id}`, { token: u.token })).json.code).toBe('admin_2fa_required');
+    expect((await h.api('PUT', `/v1/admin/clients/${id}/note`, { token: u.token, body: { note: 'x' } })).json.code).toBe('admin_2fa_required');
+    expect((await h.api('PUT', '/v1/admin/settings/seats', { token: u.token, body: { total: 1 } })).json.code).toBe('admin_2fa_required');
+  });
+
+  it('servers, builds, settings and instances match the console contract', async () => {
+    const o = await placeOrder(h);
+    await payRecurring(h, o);
+    await h.queue.drain();
+    const a = await makeAdmin();
+    const servers = await h.api('GET', '/v1/admin/servers', { token: a.token });
+    expect(servers.status).toBe(200);
+    expect(servers.json.nodes.map((n: { name: string }) => n.name)).toContain('node-1');
+    expect(servers.json.cpu24h).toHaveLength(48);
+    expect(servers.json.nodes[0].cpu24h).toHaveLength(48);
+    expect(servers.json.storage.map((s: { key: string }) => s.key)).toEqual(['mongo', 'backups', 'apk', 'system', 'free']);
+    for (const n of servers.json.nodes) {
+      expect(n.cpuPct).toBeGreaterThanOrEqual(0);
+      expect(n.cpuPct).toBeLessThanOrEqual(100);
+      expect(n.ramTotalGb).toBeGreaterThan(0);
+      expect(n.diskTotalGb).toBeGreaterThan(0);
+    }
+    const builds = await h.api('GET', '/v1/admin/aaps/builds', { token: a.token });
+    expect(builds.json.runner).toMatchObject({ name: 'aaps-runner', state: 'off', current: null });
+    expect(builds.json.queue).toEqual([]);
+    expect(builds.json.stats.queued).toBe(0);
+    const settings = await h.api('GET', '/v1/admin/settings', { token: a.token });
+    expect(settings.json.seats).toMatchObject({ total: 5, taken: 1 });
+    expect(settings.json.prices).toEqual([
+      { plan: 'hosting', amountMinor: 1499, currency: 'PLN' },
+      { plan: 'plus', amountMinor: 1499, currency: 'PLN' },
+    ]);
+    expect(settings.json.trialDays).toBe(14);
+    expect(settings.json.admins.map((x: { email: string }) => x.email)).toContain(a.email);
+    expect(JSON.stringify(settings.json)).not.toContain('totp');
+    const inst = await h.api('GET', '/v1/admin/instances', { token: a.token });
+    const row = inst.json.items.find((i: { id: string }) => i.id === o.instanceId);
+    expect(row.subscriptionId).toBe(o.subscriptionId);
+    expect(row.metrics).toBeNull();
+    expect(inst.json.capacity).toMatchObject({ total: 5, taken: 1, used: 1 });
+    expect(typeof inst.json.capacity.waitlist).toBe('number');
+  });
+
+  it('seat cap cannot exceed hardware or drop below taken, and checkout obeys it', async () => {
+    const a = await makeAdmin();
+    const high = await h.api('PUT', '/v1/admin/settings/seats', { token: a.token, body: { total: 9 } });
+    expect(high.status).toBe(422);
+    expect(high.json.code).toBe('validation_failed');
+    expect(high.json.errors[0].field).toBe('total');
+    const set = await h.api('PUT', '/v1/admin/settings/seats', { token: a.token, body: { total: 1 } });
+    expect(set.status).toBe(200);
+    expect(set.json.seats.total).toBe(1);
+    expect((await h.api('GET', '/v1/status')).json.capacity.total).toBe(1);
+    const o = await placeOrder(h);
+    await payRecurring(h, o);
+    await h.queue.drain();
+    expect((await h.api('GET', '/v1/admin/settings', { token: a.token })).json.seats.taken).toBe(1);
+    const checkout = await h.api('POST', '/v1/checkout', {
+      token: (await h.signup()).token,
+      headers: { 'idempotency-key': randomUUID() },
+      body: { planId: 'standard-month-eur', subdomain: `nsy${randomUUID().slice(0, 6)}`, apiSecret: 'my-very-secret-api-123', method: 'card', settings: { units: 'mmol' } },
+    });
+    expect(checkout.status).toBe(409);
+    expect(checkout.json.code).toBe('capacity_full');
+    const low = await h.api('PUT', '/v1/admin/settings/seats', { token: a.token, body: { total: 0 } });
+    expect(low.json.code).toBe('validation_failed');
+    const audited = (await h.ctx.db.query(`SELECT meta FROM audit_log WHERE action='admin.seats.updated'`)).rows;
+    expect(audited.length).toBeGreaterThan(0);
+    expect(JSON.stringify(audited)).not.toContain('my-very-secret');
+  });
+
+  it('grants, client note, revenue, payments, activity and logs stay inside the subscription and omit secrets', async () => {
+    const o = await placeOrder(h, { subdomain: 'grant-one' });
+    const other = await placeOrder(h, { subdomain: 'grant-two' });
+    await payRecurring(h, o);
+    await payRecurring(h, other);
+    await h.queue.drain();
+    const login = await h.api('POST', '/v1/auth/login', { body: { email: o.email, password: 'correct horse battery' } });
+    expect(login.status).toBe(200);
+    await h.ctx.db.query(`INSERT INTO magic_links(token_hash, account_id, expires_at, used_at) VALUES ($1,$2,$3,$3)`, [randomUUID(), o.accountId, h.clock.now()]);
+    await h.ctx.db.query(
+      `INSERT INTO email_outbox(to_email, template, payload, status, created_at, send_after, sent_at) VALUES ('a@b.test','renewal_reminder','{}','sent',$1,$1,$1)`,
+      [h.clock.now()],
+    );
+    await h.ctx.db.query(
+      `INSERT INTO audit_log(at, actor_type, action, entity_type, entity_id, meta) VALUES ($1,'system','glucose.reading','instance',$2,$3::jsonb)`,
+      [h.clock.now(), o.instanceId, JSON.stringify({ mgdl: 180, apiSecret: 'my-very-secret-api-123' })],
+    );
+    const a = await makeAdmin();
+
+    const revenue = await h.api('GET', '/v1/admin/revenue', { token: a.token });
+    expect(revenue.json).toMatchObject({ currency: 'EUR', mrrMinor: 349 * 2, paid30dCount: 2 });
+    expect(revenue.json.mrr6).toHaveLength(6);
+    expect(revenue.json.mrr6[5].minor).toBe(349 * 2);
+
+    const pays = await h.api('GET', '/v1/admin/payments', { token: a.token });
+    expect(pays.json.some((p: { subscriptionId: string; status: string; amountMinor: number }) => p.subscriptionId === o.subscriptionId && p.status === 'paid' && p.amountMinor === 349)).toBe(true);
+
+    const foreign = await h.api('POST', '/v1/admin/grants', {
+      token: a.token,
+      body: { subscriptionId: o.subscriptionId, plan: 'plus', instanceIds: [other.instanceId], months: 3, reason: 'tester', notify: false },
+    });
+    expect(foreign.status).toBe(422);
+    expect(foreign.json.errors[0].field).toBe('instanceIds');
+
+    const created = await h.api('POST', '/v1/admin/grants', {
+      token: a.token,
+      body: { subscriptionId: o.subscriptionId, plan: 'plus', instanceIds: null, months: 3, reason: 'tester', note: 'secret-note-xyz', notify: true },
+    });
+    expect(created.status).toBe(200);
+    expect(created.json).toMatchObject({ subscriptionId: o.subscriptionId, plan: 'plus', instanceIds: null, people: 1, valueMinor: 1499, currency: 'PLN', email: o.email });
+    expect(created.json.until).toBeTruthy();
+    const mailed = await h.ctx.db.query(`SELECT template, payload FROM email_outbox WHERE template='admin_access_granted'`);
+    expect(mailed.rowCount).toBe(1);
+    expect(JSON.stringify(mailed.rows[0].payload)).not.toContain('secret-note-xyz');
+
+    const again = await h.api('POST', '/v1/admin/grants', {
+      token: a.token,
+      body: { subscriptionId: o.subscriptionId, plan: 'hosting', instanceIds: null, months: null, reason: 'family', notify: false },
+    });
+    expect(again.status).toBe(200);
+    const listed = await h.api('GET', '/v1/admin/grants', { token: a.token });
+    expect(listed.json).toHaveLength(1);
+    expect(listed.json[0].plan).toBe('hosting');
+    expect(listed.json[0].until).toBeNull();
+    const zero = await h.api('GET', '/v1/admin/revenue', { token: a.token });
+    expect(zero.json.mrrMinor).toBe(349);
+
+    const ext = await h.api('POST', `/v1/admin/grants/${listed.json[0].id}/extend`, { token: a.token, body: { months: 3 } });
+    expect(ext.json.until).toBeNull();
+    const missing = await h.api('DELETE', `/v1/admin/grants/${randomUUID()}`, { token: a.token });
+    expect(missing.json.code).toBe('grant_not_found');
+    expect((await h.api('POST', '/v1/admin/grants/not-a-uuid/extend', { token: a.token, body: { months: 3 } })).json.code).toBe('validation_error');
+    expect((await h.api('DELETE', `/v1/admin/grants/${listed.json[0].id}`, { token: a.token })).status).toBe(204);
+    expect((await h.api('GET', '/v1/admin/grants', { token: a.token })).json).toEqual([]);
+    expect((await h.api('DELETE', `/v1/admin/grants/${listed.json[0].id}`, { token: a.token })).json.code).toBe('grant_not_found');
+
+    const client = await h.api('GET', `/v1/admin/clients/${o.subscriptionId}`, { token: a.token });
+    expect(client.json.people).toEqual([expect.objectContaining({ instanceId: o.instanceId, subdomain: o.subdomain, metrics: null })]);
+    expect(client.json.note).toBe('');
+    expect(client.json.payments[0].status).toBe('paid');
+    expect((await h.api('GET', `/v1/admin/clients/${randomUUID()}`, { token: a.token })).json.code).toBe('subscription_not_found');
+    expect((await h.api('PUT', `/v1/admin/clients/${o.subscriptionId}/note`, { token: a.token, body: { note: 'x'.repeat(2001) } })).status).toBe(422);
+    expect((await h.api('PUT', `/v1/admin/clients/${o.subscriptionId}/note`, { token: a.token, body: { note: 'only-admins-see-this' } })).status).toBe(204);
+    expect((await h.api('GET', `/v1/admin/clients/${o.subscriptionId}`, { token: a.token })).json.note).toBe('only-admins-see-this');
+    const noteAudit = (await h.ctx.db.query(`SELECT meta FROM audit_log WHERE action='admin.note.updated'`)).rows;
+    expect(JSON.stringify(noteAudit)).not.toContain('only-admins-see-this');
+
+    const act = await h.api('GET', '/v1/admin/activity', { token: a.token });
+    expect(act.json.logins7d).toBeGreaterThanOrEqual(1);
+    expect(act.json.linkOpens7d).toBeGreaterThanOrEqual(1);
+    expect(act.json.alertsSent7d).toBeGreaterThanOrEqual(1);
+    expect(act.json.daily).toHaveLength(30);
+    expect(act.json.perSubscription[o.subscriptionId].logins14).toHaveLength(14);
+    expect(act.json.perSubscription[o.subscriptionId].logins7d).toBeGreaterThanOrEqual(1);
+    expect(act.json.activeToday).toBeGreaterThanOrEqual(1);
+
+    const logs = await h.api('GET', '/v1/admin/logs?who=admin', { token: a.token });
+    expect(logs.json.some((l: { text: string; who: string }) => l.who === 'admin' && l.text === 'Granted access')).toBe(true);
+    const every = await h.api('GET', '/v1/admin/logs?who=all', { token: a.token });
+    const blob = JSON.stringify(every.json);
+    expect(every.json.some((l: { text: string }) => l.text === 'glucose.reading')).toBe(true);
+    expect(blob).not.toContain('secret-note-xyz');
+    expect(blob).not.toContain('only-admins-see-this');
+    expect(blob).not.toContain('my-very-secret-api-123');
+    expect(blob).not.toContain('mgdl');
+    const badWho = await h.api('GET', '/v1/admin/logs?who=bogus', { token: a.token });
+    expect(badWho.json.code).toBe('validation_error');
+  });
+});

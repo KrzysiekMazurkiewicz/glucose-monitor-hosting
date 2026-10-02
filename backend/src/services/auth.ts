@@ -59,6 +59,7 @@ export async function loginWithPassword(ctx: Ctx, email: string, password: strin
     return { account: a, ...issueToken(ctx, a, true) };
   }
   if (a.role === 'admin') throw new ProblemError(401, 'invalid_credentials', 'Invalid email or password'); // admin tylko przez /v1/admin/login (2FA)
+  await audit(ctx.db, ctx.clock.now(), { actorType: 'customer', actorId: a.id, action: 'customer.login', entityType: 'account', entityId: a.id });
   return { account: a, ...issueToken(ctx, a, false) };
 }
 
@@ -97,6 +98,7 @@ export async function consumeMagicLink(ctx: Ctx, token: string) {
   }
   const a = (await ctx.db.query('SELECT * FROM accounts WHERE id=$1 AND deleted_at IS NULL', [r.rows[0].account_id])).rows[0];
   if (!a || a.role !== 'customer') throw new ProblemError(401, 'invalid_token', 'Link is invalid');
+  await audit(ctx.db, now, { actorType: 'customer', actorId: a.id, action: 'customer.login', entityType: 'account', entityId: a.id });
   return { account: a, ...issueToken(ctx, a, false) };
 }
 

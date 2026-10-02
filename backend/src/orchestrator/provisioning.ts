@@ -5,8 +5,7 @@ import { applyEvent, lockSub } from '../services/subscriptions.js';
 import { enqueueEmail } from '../services/outbox.js';
 import { audit } from '../services/audit.js';
 import { buildContainerSpec, containerNameFor, instanceUrl, mongoDbNameFor, mongoUserFor } from '../services/instance-spec.js';
-import { computeMaxInstances } from '../domain/capacity.js';
-import { usedSlots } from './capacity.js';
+import { effectiveMaxInstances, usedSlots } from './capacity.js';
 import { publishRoute, unpublishRoute } from './routing.js';
 
 /** Symulacja crashu procesu w teście: propaguje się bez rollbacku (prawdziwy crash = brak rollbacku, wznowienie przez retry joba). */
@@ -98,7 +97,7 @@ async function runSaga(ctx: Ctx, instanceId: string, o: { finalAttempt?: boolean
       const cur = (await tx.query('SELECT status FROM instances WHERE id=$1 FOR UPDATE', [inst.id])).rows[0];
       if (cur.status === 'provisioning') return 'claimed' as const; // wznowienie – slot już nasz
       const used = await usedSlots(tx, inst.host_id);
-      if (used >= computeMaxInstances(ctx.config.capacity)) {
+      if (used >= await effectiveMaxInstances(ctx, tx)) {
         await tx.query(`UPDATE instances SET status='waitlisted', provision_step='capacity', updated_at=$2 WHERE id=$1`, [inst.id, ctx.clock.now()]);
         return 'full' as const;
       }
