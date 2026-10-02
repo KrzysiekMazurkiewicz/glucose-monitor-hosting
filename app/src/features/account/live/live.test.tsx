@@ -182,3 +182,34 @@ describe('Start (/dashboard) and Plan & invoices (/dashboard/billing)', () => {
     expect(within(screen.getByTestId('account-nav')).getByRole('link', { name: /^People$/ })).toHaveAttribute('aria-current', 'page');
   });
 });
+
+describe('access granted by GlucoHost (admin › Special access)', () => {
+  it('no end date: "Access from GlucoHost" hero instead of the trial countdown, no "Choose a plan", nothing to pay, no trial days in the menu', async () => {
+    await setupI18n('pl');
+    const api = makeApi((db) => seedCustomer(db, { planId: 'trial-14d', billingMode: 'manual_renewal', grant: { plan: 'plus', untilDays: null } }));
+    renderApp('/dashboard', api);
+    const hero = await screen.findByTestId('start-hero-granted');
+    expect(hero).toHaveTextContent('Dostęp od GlucoHost · Plus');
+    expect(hero).toHaveTextContent('Bez opłat, bez daty końca');
+    expect(screen.getByTestId('start-grant-term')).toHaveTextContent('bezterminowo');
+    expect(screen.queryByTestId('start-hero-trial')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('start-days')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('start-without')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('start-row-cta')).not.toBeInTheDocument();
+    expect(screen.getByTestId('start-row-grant')).toHaveTextContent('Dostęp przyznany');
+    expect(screen.queryByTestId('start-total')).not.toBeInTheDocument();
+    expect(screen.queryByText(/dni do końca/)).not.toBeInTheDocument();
+  });
+
+  it('with an end date: the hero counts the days of access and Plan & invoices says who granted it until when', async () => {
+    await setupI18n('pl');
+    const api = makeApi((db) => seedCustomer(db, { planId: 'trial-14d', billingMode: 'manual_renewal', grant: { plan: 'hosting', untilDays: 80 } }));
+    const { router } = renderApp('/dashboard', api);
+    const hero = await screen.findByTestId('start-hero-granted');
+    expect(hero).toHaveTextContent('Bez opłat do');
+    expect(screen.getByTestId('start-grant-term')).toHaveTextContent('80');
+    await router.navigate('/dashboard/billing');
+    expect(await screen.findByTestId('billing-status')).toHaveTextContent(/Dostęp przyznany przez GlucoHost · do /);
+    expect(screen.queryByTestId('billing-cta')).not.toBeInTheDocument();
+  });
+});

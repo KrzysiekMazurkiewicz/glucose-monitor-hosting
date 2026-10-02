@@ -15,13 +15,18 @@ export function rowsOf(me: MeDto | null | undefined): Row[] {
   return list.filter((x) => x.subscription.status !== 'deleted').map((x) => ({ sub: x.subscription, instance: x.instance }));
 }
 
-export const isTrial = (sub: SubscriptionDto) => sub.plan.priceMinor === 0;
+/** access granted by GlucoHost (admin) and still running: no trial countdown, nothing to pay */
+export const isGranted = (sub: SubscriptionDto) => !!sub.grant;
+
+/** a free plan the customer has to replace with a paid one – not when GlucoHost granted the access */
+export const isTrial = (sub: SubscriptionDto) => sub.plan.priceMinor === 0 && !isGranted(sub);
 
 /** what the customer can do about the payment of one instance; `renew` = pay ahead (manual renewal), opens the same dialog as `pay` */
 export type RowAction = 'upgrade' | 'pay' | 'resume' | 'renew' | null;
 
 export function actionOf(sub: SubscriptionDto, paidOffered: boolean): RowAction {
   if (sub.suspensionReason === 'admin' || sub.status === 'deleted' || sub.status === 'pending') return null;
+  if (isGranted(sub) && sub.status === 'active') return null;
   if (sub.deletionScheduled && sub.status !== 'suspended') return null;
   if (isTrial(sub)) return paidOffered && ['active', 'past_due', 'suspended'].includes(sub.status) ? 'upgrade' : null;
   if (sub.status === 'past_due') return 'pay';

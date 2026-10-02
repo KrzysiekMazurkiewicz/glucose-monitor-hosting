@@ -400,6 +400,18 @@ export interface SubscriptionDto {
   dataRetainedUntil: Iso | null;
   deletionScheduled: boolean;
   deletionRequestedByCustomer: boolean;
+  /**
+   * Access granted by GlucoHost (admin console › Special access): the plan without payment. While it lasts the period end
+   * does not make the subscription past_due, there are no payment reminders and `renewalRequired` is false.
+   * `until` null = no end date. null / missing (older backends) = no active grant.
+   */
+  grant?: SubscriptionGrantDto | null;
+}
+
+export interface SubscriptionGrantDto {
+  plan: 'hosting' | 'plus';
+  until: Iso | null;
+  grantedAt: Iso;
 }
 
 export type InstanceState = 'online' | 'stopped' | 'waitlisted' | 'failed' | 'provisioning';

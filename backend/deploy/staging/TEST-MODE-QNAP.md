@@ -64,7 +64,8 @@ Wzór pliku: `.env.testmode.example` (ładowany po `.env.staging`). Wszystkie ma
 | `NS_IMAGE_ALLOWLIST` (guard) | `nightscout/cgm-remote-monitor` | (istniejąca) prefiks obrazów, które guard pozwoli utworzyć |
 | `MONGO_ADMIN_URI`, `MONGO_INTERNAL_HOST` | w compose | (istniejące) admin Mongo dla orchestratora; host Mongo widoczny z instancji |
 | `REDIS_URL` | w compose | (istniejąca) Redis z hasłem |
-| `HOST_ID` | `qnap-test-1` | (istniejąca) identyfikator węzła |
+| `HOST_ID` | `qnap-test-1` | (istniejąca) identyfikator węzła – zapisany przy każdej instancji (`instances.host_id`); **nie zmieniaj go na działającym serwerze** |
+| `HOST_LABEL`, `HOST_LOCATION` | `QNAP · Dom`, `Polska` | Nazwa i miejsce węzła w panelu admina (Zasoby serwera, szuflada klienta). Puste = pokazuje `HOST_ID` |
 
 ## 4. Kroki dla QNAP-a (kolejność; **żaden nie jest jeszcze wykonany**)
 

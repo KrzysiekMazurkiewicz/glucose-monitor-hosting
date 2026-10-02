@@ -38,7 +38,7 @@ export function firstStepsDone(me: MeDto | null | undefined): number {
 /** days left of the free trial of the account's main instance, null when it is not a running trial */
 export function trialDaysLeft(me: MeDto | null | undefined, now = Date.now()): number | null {
   const sub = me?.subscription;
-  if (!sub || sub.plan.priceMinor !== 0 || !sub.currentPeriodEnd || sub.status !== 'active') return null;
+  if (!sub || sub.plan.priceMinor !== 0 || !sub.currentPeriodEnd || sub.status !== 'active' || sub.grant) return null;
   return Math.max(0, Math.ceil((Date.parse(sub.currentPeriodEnd) - now) / 86_400_000));
 }
 

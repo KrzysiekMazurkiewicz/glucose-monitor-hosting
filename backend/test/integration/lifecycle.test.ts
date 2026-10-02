@@ -428,3 +428,42 @@ describe('outbox', () => {
   });
 });
 void markOverdue;
+
+describe('admin grant (Dostęp przyznany): the period end does not stop a granted subscription', () => {
+  async function granted(until: Date | null) {
+    const o = await activeRecurring();
+    await h.ctx.db.query(`UPDATE subscriptions SET billing_mode='manual_renewal', current_period_end=$2 WHERE id=$1`, [o.subscriptionId, new Date(h.clock.now().getTime() + 2 * DAY_MS)]);
+    await h.ctx.db.query(
+      `INSERT INTO admin_grants(subscription_id, plan, reason, granted_by, granted_at, until) VALUES ($1,'plus','family',$2,$3,$4)`,
+      [o.subscriptionId, o.accountId, h.clock.now(), until],
+    );
+    return o;
+  }
+
+  it('no end date: no renewal reminder, still active after the period end, /me shows the grant and no renewal', async () => {
+    const o = await granted(null);
+    expect(await sendRenewalReminders(h.ctx)).toBe(0);
+    h.clock.advanceDays(30);
+    expect(await markOverdue(h.ctx)).toBe(0);
+    await runSchedulerTick(h.ctx);
+    expect((await subRow(h, o.subscriptionId)).status).toBe('active');
+    const view = (await h.api('GET', '/v1/me/subscription', { token: await h.tokenFor(o.accountId) })).json;
+    expect(view.renewalRequired).toBe(false);
+    expect(view.grant).toMatchObject({ plan: 'plus', until: null });
+    expect(typeof view.grant.grantedAt).toBe('string');
+  });
+
+  it('with an end date: overdue only after the grant ends, grace counted from the grant end', async () => {
+    const until = new Date(h.clock.now().getTime() + 5 * DAY_MS);
+    const o = await granted(until);
+    h.clock.advanceDays(4); // period ended 2 days ago, grant still on
+    expect(await markOverdue(h.ctx)).toBe(0);
+    h.clock.advanceDays(2); // grant ended 1 day ago
+    expect(await markOverdue(h.ctx)).toBe(1);
+    const s = await subRow(h, o.subscriptionId);
+    expect(s.status).toBe('past_due');
+    expect(s.grace_until.toISOString()).toBe(new Date(until.getTime() + 7 * DAY_MS).toISOString());
+    const view = (await h.api('GET', '/v1/me/subscription', { token: await h.tokenFor(o.accountId) })).json;
+    expect(view.grant).toBeNull();
+  });
+});

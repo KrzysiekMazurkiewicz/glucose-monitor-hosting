@@ -14,6 +14,7 @@ import { instanceUrl } from './instance-spec.js';
 import { checkoutReturnUrl } from './urls.js';
 import { activePlanCurrencies, assertCurrencySupported, assertMethodAvailable, availableMethods, methodCurrencies, methodMode } from './payment-methods.js';
 import { assertValidInstanceSettings, disabledAlarmKeys, disablesLowAlarm, type InstanceSettings } from './ns-settings.js';
+import { activeGrantOf } from './grants.js';
 
 export interface CheckoutInput {
   planId: string;
@@ -379,6 +380,7 @@ export async function getSubscriptionView(ctx: Ctx, accountId: string, subscript
   if (!s) return null;
   const p = (await getPlan(ctx.db, s.plan_id))!;
   const status = toClientStatus(s.status);
+  const grant = await activeGrantOf(ctx.db, s.id, ctx.clock.now());
   const view: Record<string, unknown> = {
     id: s.id, status,
     plan: { id: p.id, name: p.name, priceMinor: p.price_minor, currency: p.currency, interval: p.interval, intervalCount: p.interval_count },
@@ -386,13 +388,15 @@ export async function getSubscriptionView(ctx: Ctx, accountId: string, subscript
     blikMode: s.payment_method === 'blik' ? s.billing_mode : null,
     currentPeriodEnd: s.current_period_end, nextBillingAt: s.billing_mode === 'recurring' && !s.cancel_at_period_end ? s.next_billing_at : null,
     cancelAtPeriodEnd: s.cancel_at_period_end,
-    renewalRequired: s.billing_mode === 'manual_renewal' && p.price_minor > 0 && ['active', 'past_due', 'suspended'].includes(s.status) && !s.suspended_by_admin,
+    renewalRequired: s.billing_mode === 'manual_renewal' && p.price_minor > 0 && ['active', 'past_due', 'suspended'].includes(s.status) && !s.suspended_by_admin && !grant,
     graceUntil: status === 'past_due' ? s.grace_until : null,
     suspendedAt: status === 'suspended' ? s.suspended_at : null,
     suspensionReason: suspensionReasonOf(s), // 'payment' | 'admin' tylko przy status=suspended, inaczej null
     dataRetainedUntil: status === 'suspended' ? s.delete_after : null, // ustalone z UI: = delete_after
     deletionScheduled: s.status === 'scheduled_deletion',
     deletionRequestedByCustomer: s.deletion_reason === 'gdpr',
+    // dostęp przyznany przez GlucoHost (admin): plan bez płatności, `until` null = bez daty końca; null = brak aktywnego grantu
+    grant: grant ? { plan: grant.plan, until: grant.until, grantedAt: grant.grantedAt } : null,
   };
   return view;
 }

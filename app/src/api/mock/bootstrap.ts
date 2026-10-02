@@ -12,6 +12,8 @@ export const SCENARIOS = [
   'reset',
   'active',
   'trial',
+  'granted',
+  'granted-until',
   'canceled',
   'pastdue',
   'suspended',
@@ -124,6 +126,13 @@ export function applyScenario(db: Db, names: string[]): Db {
         break;
       case 'trial':
         seedCustomer(db, { planId: 'trial-14d' });
+        break;
+      case 'granted':
+        // the trial account GlucoHost gave Plus for free, without an end date (admin console › Special access)
+        seedCustomer(db, { planId: 'trial-14d', billingMode: 'manual_renewal', grant: { plan: 'plus', untilDays: null } });
+        break;
+      case 'granted-until':
+        seedCustomer(db, { planId: 'trial-14d', billingMode: 'manual_renewal', grant: { plan: 'hosting', untilDays: 80 } });
         break;
       case 'canceled':
         seedCustomer(db, { canceled: true });

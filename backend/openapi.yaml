@@ -1773,6 +1773,14 @@ components:
         dataRetainedUntil: { type: [string, 'null'], format: date-time, description: 'Tylko status suspended; = delete_after. Dane nie zostaną usunięte wcześniej.' }
         deletionScheduled: { type: boolean, description: 'true gdy usunięcie jest zaplanowane (po retencji i mailu ostrzegawczym albo na żądanie RODO); status nadal suspended' }
         deletionRequestedByCustomer: { type: boolean }
+        grant:
+          type: [object, 'null']
+          description: 'Dostęp przyznany przez GlucoHost (admin) – plan bez płatności. Póki trwa, koniec okresu nie przestawia subskrypcji w past_due, nie ma przypomnień o płatności, a renewalRequired=false. null = brak aktywnego dostępu.'
+          required: [plan, until, grantedAt]
+          properties:
+            plan: { enum: [hosting, plus] }
+            until: { type: [string, 'null'], format: date-time, description: 'null = bez daty końca' }
+            grantedAt: { type: string, format: date-time }
     Instance:
       type: object
       properties:

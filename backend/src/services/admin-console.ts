@@ -1,3 +1,4 @@
+import { hostLabelOf } from './host-label.js';
 import type { Ctx } from '../ctx.js';
 import { withTx } from '../db.js';
 import { computeMaxInstances } from '../domain/capacity.js';
@@ -219,7 +220,7 @@ export async function adminGetClient(ctx: Ctx, subscriptionId: string) {
       instanceId: i.id as string,
       name: i.subdomain as string,
       subdomain: i.subdomain as string,
-      node: (i.host_id as string) ?? null,
+      node: hostLabelOf(ctx.config, (i.host_id as string) ?? null),
       state: i.status as string,
       metrics: null,
     })),
@@ -530,9 +531,9 @@ export async function adminServers(ctx: Ctx) {
     const ramUsedGb = mine && reading.ramUsedGb != null ? reading.ramUsedGb : Math.round((h.reserved_mb / 1024) * 10) / 10;
     const hot = cpuPct >= 85 || ramUsedGb / ramTotalGb >= 0.9 || h.unhealthy > 0;
     return {
-      name: h.host_id,
+      name: hostLabelOf(ctx.config, h.host_id) ?? h.host_id,
       spec: `${ramTotalGb} GB RAM`,
-      location: '—',
+      location: (mine && ctx.config.hostLocation) || '—',
       status: (hot ? 'warn' : 'ok') as 'ok' | 'warn' | 'down',
       cpuPct,
       ramUsedGb,
