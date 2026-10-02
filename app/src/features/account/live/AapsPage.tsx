@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { useApi, useMockControl } from '@/api/context';
 import type { AapsDemoStage } from '@/api/ports';
 import { toProblem } from '@/api/problem';
-import type { AapsAndroid, AapsBuildDto, AapsDownloadDto, AapsKeyDto, AapsStateDto, AapsVariant, AapsVersionsDto, ProblemDetails } from '@/api/types';
+import type { AapsAndroid, AapsBuilderDto, AapsBuildDto, AapsDownloadDto, AapsKeyDto, AapsStateDto, AapsVariant, AapsVersionsDto, ProblemDetails } from '@/api/types';
 import { useLive } from '@/components/Live';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
@@ -507,15 +507,24 @@ function Wizard({ s, name, versions, T, lang, subId, retry, onDone, onCancel }: 
 }
 
 function Queue({ b, s, name, now, T, lang, onCancel }: { b: AapsBuildDto; s: AapsStateDto; name: string; now: number; T: AapsText; lang: string; onCancel: () => void }) {
+  const api = useApi();
+  // read-only build window (GET /v1/me/aaps/builder); not essential, so a failure just keeps the old "in N min" text
+  const builder = useAsync<AapsBuilderDto | null>((signal) => api.getAapsBuilder({ signal }).catch(() => null), [api]);
   const q = b.queue ?? { position: 1, running: 0, waiting: 0, etaStartAt: new Date(now).toISOString() };
   const mins = minutesUntil(q.etaStartAt, now);
+  // "Start o 02:00": only when the backend says the next window opens (next_window_start) and its ETA agrees with it (no window open right now)
+  const win = builder.data?.window.enabled ? builder.data : null;
+  const nextAt = win?.next_window_start ? Date.parse(win.next_window_start) : NaN;
+  const inWindow = win !== null && !Number.isNaN(nextAt) && Date.parse(q.etaStartAt) >= nextAt - 15 * 60_000;
+  const clock = (at: number) => (win ? new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: win.window.timezone }).format(at) : '');
+  const when = (at: number) => (win ? new Intl.DateTimeFormat(lang, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: win.window.timezone }).format(at) : '');
   const total = q.running + q.waiting + 1;
   const pct = Math.round((1 / Math.max(1, q.position)) * 100);
   const time = new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit' });
   const rows: { k: string; label: string; right: string; mine?: boolean; running?: boolean }[] = [];
   for (let i = 0; i < q.running; i += 1) rows.push({ k: `r${i}`, label: fill(T.jobRunning, { n: i + 1 }), right: '', running: true });
   for (let i = 0; i < q.waiting; i += 1) rows.push({ k: `w${i}`, label: fill(T.jobWaiting, { n: q.running + i + 1 }), right: '' });
-  rows.push({ k: 'me', label: fill(T.jobMine, { v: b.version, name }), right: fill(T.startAt, { time: time.format(Date.parse(q.etaStartAt)) }), mine: true });
+  rows.push({ k: 'me', label: fill(T.jobMine, { v: b.version, name }), right: inWindow ? fill(T.startAtWindow, { time: clock(nextAt) }) : fill(T.startAt, { time: time.format(Date.parse(q.etaStartAt)) }), mine: true });
   return (
     <section className={cn(card, 'gap-[22px] p-[26px]')} data-testid="aaps-queue">
       <div className="flex flex-wrap items-center gap-6">
@@ -523,13 +532,14 @@ function Queue({ b, s, name, now, T, lang, onCancel }: { b: AapsBuildDto; s: Aap
           <div className="flex h-[88px] w-[88px] flex-col items-center justify-center rounded-full bg-surface"><span className="text-[2.25rem] font-extrabold leading-none tracking-[-0.04em] text-primary">{q.position}.</span><span className="text-[0.69rem] text-muted">{T.inQueue}</span></div>
         </div>
         <div className="flex flex-[1_1_280px] flex-col gap-1.5">
-          <h2 className="m-0 text-[1.5rem] font-extrabold tracking-[-0.03em]">{mins > 0 ? fill(T.startIn, { n: mins }) : T.startSoon}</h2>
+          <h2 className="m-0 text-[1.5rem] font-extrabold tracking-[-0.03em]" data-testid="aaps-queue-start">{inWindow ? fill(T.startWindow, { time: clock(nextAt) }) : mins > 0 ? fill(T.startIn, { n: mins }) : T.startSoon}</h2>
           <p className="m-0 text-[0.875rem] leading-relaxed text-muted">{fill(T.queueP, { running: q.running, waiting: q.waiting })}</p>
+          {inWindow && win ? <p className="m-0 text-[0.875rem] leading-relaxed text-muted" data-testid="aaps-queue-window">{fill(T.windowNote, { start: win.window.start, end: win.window.end, tz: win.window.timezone, when: when(nextAt) })}</p> : null}
         </div>
       </div>
       <ol className="m-0 flex list-none flex-col overflow-hidden rounded-[14px] border border-border p-0" aria-label={`${total}`}>
         {rows.map((r, i) => (
-          <li key={r.k} className={cn('flex flex-wrap items-center gap-3 border-b border-border px-4 py-3.5 last:border-b-0', r.mine && 'bg-[#F3F8F5] dark:bg-primary/10')}>
+          <li key={r.k} className={cn('flex flex-wrap items-center gap-3 border-b border-border px-4 py-3.5 last:border-b-0', r.mine && 'bg-primary-soft')}>
             <span aria-hidden="true" className={cn('grid h-[26px] w-[26px] shrink-0 place-items-center rounded-full text-[0.75rem] font-bold', r.running ? 'bg-primary text-[0.62rem] text-white' : r.mine ? 'bg-foreground text-surface' : 'border-2 border-[#C9C3B6] text-muted')}>{r.running ? '▶' : i + 1}</span>
             <span className={cn('flex-1 text-[0.875rem]', r.mine || r.running ? 'font-bold' : 'text-muted')}>{r.label}</span>
             {r.right ? <span className="text-[0.8rem] font-semibold text-primary">{r.right}</span> : null}

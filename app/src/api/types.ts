@@ -109,6 +109,9 @@ export type ProblemCode =
   | 'aaps_key_not_found'
   | 'aaps_key_in_use'
   | 'aaps_storage_full'
+  | 'aaps_window_invalid'
+  | 'aaps_window_forbidden'
+  | 'builder_unavailable'
   | 'payment_not_found'
   | 'payment_not_received_on_admin_suspended'
   | 'instance_not_found'
@@ -989,6 +992,31 @@ export interface AapsStateDto {
   files: AapsFileDto[];
   /** version of the consent text the build must confirm */
   consentVersion: string;
+}
+
+/**
+ * Build window (night window of the APK builder) – admin sets it, customers only read it.
+ * `enabled=false` = no window, builds start at once. `start`/`end` are "HH:MM" (24 h) in `timezone` (IANA); `end < start` = the window crosses midnight;
+ * `days` = ISO weekdays 1 (Mon) … 7 (Sun) on which the window OPENS. Checked when a build starts; it never interrupts a running build.
+ */
+export interface AapsBuildWindowDto {
+  enabled: boolean;
+  start: string;
+  end: string;
+  timezone: string;
+  days: number[];
+}
+
+/** GET / PUT /v1/admin/aaps/build-window; `next_window_start` (ISO 8601 with offset) is computed by the backend – the UI never calculates it; null/absent = unknown */
+export interface AapsBuildWindowAdminDto extends AapsBuildWindowDto {
+  next_window_start?: Iso | null;
+}
+
+/** GET /v1/me/aaps/builder – read-only for customers */
+export interface AapsBuilderDto {
+  window: AapsBuildWindowDto;
+  /** ISO 8601 with offset: when the nearest window opens (null when there is no window or it is unknown) */
+  next_window_start: Iso | null;
 }
 
 export interface AapsBuildRequest {

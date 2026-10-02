@@ -26,6 +26,9 @@ import type {
   ProfileInput,
   AapsBuildDto,
   AapsBuildRequest,
+  AapsBuildWindowAdminDto,
+  AapsBuildWindowDto,
+  AapsBuilderDto,
   AapsDownloadDto,
   AapsKeyDto,
   AapsStateDto,
@@ -185,6 +188,8 @@ export interface GlucoApi {
   deleteAapsKey(id: string): Promise<void>;
   /** DELETE /v1/me/aaps/files/{buildId} */
   deleteAapsFile(buildId: string): Promise<void>;
+  /** GET /v1/me/aaps/builder – read-only build window + `next_window_start` */
+  getAapsBuilder(o?: CallOptions): Promise<AapsBuilderDto>;
   /** DELETE /v1/me/aaps/files?subscriptionId= – every APK of the person; keys stay */
   deleteAllAapsFiles(subscriptionId: string): Promise<void>;
   /** POST /v1/me/visit-questions */
@@ -207,6 +212,10 @@ export interface GlucoApi {
   listAdminEvents(o?: CallOptions): Promise<AdminEventDto[]>;
 
   /* admin (real endpoints; need an admin session – see CONTRACT.md) */
+  /** GET /v1/admin/aaps/build-window – admin session with 2FA; 403 `aaps_window_forbidden` otherwise */
+  getAapsBuildWindow(o?: CallOptions): Promise<AapsBuildWindowAdminDto>;
+  /** PUT /v1/admin/aaps/build-window – 422 `aaps_window_invalid` (errors[]: start, end, timezone, days), 403 `aaps_window_forbidden`. Does not interrupt a running build */
+  updateAapsBuildWindow(body: AapsBuildWindowDto): Promise<AapsBuildWindowAdminDto>;
   /** GET /v1/admin/accounts */
   listAdminCustomers(q: AdminCustomersQuery, o?: CallOptions): Promise<AdminCustomerDto[]>;
   /** POST /v1/admin/subscriptions/{id}/suspend (sets suspensionReason=admin) */

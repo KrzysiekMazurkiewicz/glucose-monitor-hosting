@@ -4,6 +4,8 @@ import { ApiError, isSessionLost, makeProblem, networkProblem, notInBackend, pro
 import type { CallOptions, GlucoApi } from './ports';
 import type {
   AapsBuildDto,
+  AapsBuildWindowAdminDto,
+  AapsBuilderDto,
   AapsDownloadDto,
   AapsKeyDto,
   AapsStateDto,
@@ -64,7 +66,7 @@ const PREFIX = '/v1';
 const PUBLIC_POST = ['/signup', '/auth/login', '/auth/magic-link', '/auth/magic-link/verify', '/admin/login', '/waitlist'];
 /** a failed sign-in attempt (wrong password / TOTP, dead magic link) or a logout is not "your session expired" */
 const NOT_A_SESSION_LOSS = ['/auth/login', '/auth/magic-link/verify', '/admin/login', '/auth/logout'];
-const AUTHENTICATED_PATH = /^\/(me|admin\/(accounts|payments|subscriptions))(\/|$|\?)/;
+const AUTHENTICATED_PATH = /^\/(me|admin\/(accounts|payments|subscriptions|aaps))(\/|$|\?)/;
 
 function defaultReadCookie(name: string): string | undefined {
   if (typeof document === 'undefined') return undefined;
@@ -340,6 +342,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     deleteAapsFile: async (buildId) => {
       await request<void>('DELETE', `/me/aaps/files/${encodeURIComponent(buildId)}`);
     },
+    getAapsBuilder: (o) => get<AapsBuilderDto>('/me/aaps/builder', o),
     deleteAllAapsFiles: async (subscriptionId) => {
       await request<void>('DELETE', `/me/aaps/files${subQ(subscriptionId)}`);
     },
@@ -363,6 +366,8 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     listAdminEvents: () => Promise.reject(notInBackend('admin events')),
 
     // ---- admin (needs an admin session from POST /v1/admin/login: 2 h, claim otp=true)
+    getAapsBuildWindow: (o) => get<AapsBuildWindowAdminDto>('/admin/aaps/build-window', o),
+    updateAapsBuildWindow: (body) => request<AapsBuildWindowAdminDto>('PUT', '/admin/aaps/build-window', { body }),
     listAdminCustomers: async (q: AdminCustomersQuery, o) => {
       const { items } = await get<{ items: AdminAccountWire[] }>('/admin/accounts?limit=200', o);
       const needle = (q.q ?? '').trim().toLowerCase();

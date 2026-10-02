@@ -188,3 +188,53 @@ describe('derivedView', () => {
     expect(derivedView(base, now)).toBe('empty');
   });
 });
+
+describe('Aplikacja AAPS – build window in the queue (read-only, GET /v1/me/aaps/builder)', () => {
+  const queueApi = async () => {
+    const api = makeApi((db) => seedCustomer(db));
+    const id = await subOf(api);
+    api.aapsDemo(id, 'queue');
+    return api;
+  };
+
+  it('PL: "Start o 02:00" (time of next_window_start in the window zone) replaces "Start za ok. N min"; the note names the window', async () => {
+    await setupI18n('pl');
+    const api = await queueApi();
+    renderApp('/dashboard/aaps', api);
+    const q = await screen.findByTestId('aaps-queue');
+    await waitFor(() => expect(within(q).getByTestId('aaps-queue-start')).toHaveTextContent('Start o 02:00'));
+    expect(within(q).getByTestId('aaps-queue-window')).toHaveTextContent('Budujemy tylko w oknie 02:00–05:00 (Europe/Warsaw)');
+    expect(q).toHaveTextContent('start o 02:00');
+    expect(q).not.toHaveTextContent('Start za ok.');
+  });
+
+  it('EN / DE wording', async () => {
+    await setupI18n('en');
+    renderApp('/dashboard/aaps', await queueApi());
+    await waitFor(() => expect(screen.getByTestId('aaps-queue-start')).toHaveTextContent('Starts at 02:00'));
+    await setupI18n('de');
+    renderApp('/dashboard/aaps', await queueApi());
+    await waitFor(() => expect(screen.getAllByTestId('aaps-queue-start').at(-1)).toHaveTextContent('Start um 02:00'));
+  });
+
+  it('no window (builds around the clock) or a failing endpoint → the old "in N min" text', async () => {
+    await setupI18n('en');
+    const api = await queueApi();
+    api.getDb().aapsWindow = { enabled: false, start: '02:00', end: '05:00', timezone: 'Europe/Warsaw', days: [1, 2, 3, 4, 5, 6, 7] };
+    const spy = vi.spyOn(api, 'getAapsBuilder');
+    renderApp('/dashboard/aaps', api);
+    const q = await screen.findByTestId('aaps-queue');
+    await waitFor(() => expect(spy).toHaveBeenCalled());
+    expect(within(q).getByTestId('aaps-queue-start')).toHaveTextContent(/Starts in about \d+ min|Starts any moment/);
+    expect(within(q).queryByTestId('aaps-queue-window')).not.toBeInTheDocument();
+  });
+
+  it('a failing builder endpoint does not break the queue', async () => {
+    await setupI18n('en');
+    const api = await queueApi();
+    vi.spyOn(api, 'getAapsBuilder').mockRejectedValue(new Error('boom'));
+    renderApp('/dashboard/aaps', api);
+    const q = await screen.findByTestId('aaps-queue');
+    expect(within(q).getByTestId('aaps-queue-start')).toHaveTextContent(/Starts in about \d+ min/);
+  });
+});

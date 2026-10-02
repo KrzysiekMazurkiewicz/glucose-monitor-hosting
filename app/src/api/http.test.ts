@@ -599,3 +599,46 @@ describe('HTTP adapter – new backend problem codes and `reason` (QA contract r
     await expect(createHttpApi('', { fetchImpl }).checkout(CHECKOUT, 'key-abc-123')).rejects.toMatchObject({ problem: { status, code } });
   });
 });
+
+describe('HTTP adapter – APK build window (admin) and read-only window (customer)', () => {
+  const W = { enabled: true, start: '02:00', end: '05:00', timezone: 'Europe/Warsaw', days: [1, 2, 3, 4, 5, 6, 7] };
+
+  it('GET /v1/admin/aaps/build-window returns the body as is, including next_window_start', async () => {
+    const body = { ...W, next_window_start: '2026-10-03T02:00:00+02:00' };
+    const { fetchImpl, calls } = fakeFetch(() => json(body));
+    expect(await createHttpApi('', { fetchImpl }).getAapsBuildWindow()).toEqual(body);
+    expect(calls[0]?.url).toBe('/v1/admin/aaps/build-window');
+    expect(calls[0]?.init.method).toBe('GET');
+  });
+
+  it('PUT /v1/admin/aaps/build-window sends the JSON body with the CSRF header', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json({ ...W, next_window_start: null }));
+    const out = await createHttpApi('', { fetchImpl }).updateAapsBuildWindow(W);
+    expect(out.next_window_start).toBeNull();
+    expect(calls[0]?.url).toBe('/v1/admin/aaps/build-window');
+    expect(calls[0]?.init.method).toBe('PUT');
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual(W);
+    expect(hdr(calls[0])['X-CSRF-Token']).toBe('csrf-test');
+    expect(hdr(calls[0])['Content-Type']).toBe('application/json');
+  });
+
+  it.each([
+    [422, 'aaps_window_invalid', 'https://glucohost.example/problems/aaps-window-invalid'],
+    [403, 'aaps_window_forbidden', 'https://glucohost.example/problems/aaps-window-forbidden'],
+  ])('%s problem+json → ApiError with code %s (field errors kept)', async (status, code, type) => {
+    const { fetchImpl } = fakeFetch(() => json({ type, title: 't', status, code, errors: [{ field: 'start', code: 'format' }] }, status, 'application/problem+json'));
+    await expect(createHttpApi('', { fetchImpl }).updateAapsBuildWindow(W)).rejects.toMatchObject({ problem: { status, code, errors: [{ field: 'start', code: 'format' }] } });
+  });
+
+  it('the code is also taken from the type URI when `code` is missing', async () => {
+    const { fetchImpl } = fakeFetch(() => json({ type: 'https://glucohost.example/problems/aaps-window-invalid', title: 't', status: 422 }, 422, 'application/problem+json'));
+    await expect(createHttpApi('', { fetchImpl }).updateAapsBuildWindow(W)).rejects.toMatchObject({ problem: { code: 'aaps_window_invalid' } });
+  });
+
+  it('GET /v1/me/aaps/builder → { window, next_window_start }', async () => {
+    const body = { window: W, next_window_start: '2026-10-03T02:00:00+02:00' };
+    const { fetchImpl, calls } = fakeFetch(() => json(body));
+    expect(await createHttpApi('', { fetchImpl }).getAapsBuilder()).toEqual(body);
+    expect(calls[0]?.url).toBe('/v1/me/aaps/builder');
+  });
+});

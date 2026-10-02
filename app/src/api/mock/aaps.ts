@@ -1,4 +1,4 @@
-import type { AapsBuildDto, AapsDownloadDto, AapsFileDto, AapsKeyDto, AapsStateDto, AapsVariant, AapsVersionDto, AapsVersionsDto } from '../types';
+import type { AapsBuildWindowAdminDto, AapsBuildWindowDto, AapsBuildDto, AapsDownloadDto, AapsFileDto, AapsKeyDto, AapsStateDto, AapsVariant, AapsVersionDto, AapsVersionsDto } from '../types';
 import type { AapsDemoStage } from '../ports';
 
 /*
@@ -251,4 +251,55 @@ export function versionsDto(now: number): AapsVersionsDto {
 
 export function downloadDto(now: number, what: string): AapsDownloadDto {
   return { url: `https://files.glucohost.example/one-time/${what}/${hex(24)}`, expiresAt: iso(now + 10 * MIN), qrPng: null };
+}
+
+/**
+ * Mock only: when the nearest window opens, as the backend would answer in `next_window_start` (ISO 8601 with offset).
+ * The real UI never computes this – it shows what the backend sends.
+ */
+export function mockNextWindowStart(w: AapsBuildWindowDto, now: number): string | null {
+  if (!w.enabled || !w.days.length) return null;
+  const [h, m] = w.start.split(':').map(Number) as [number, number];
+  const parts = (t: number) => {
+    const f = new Intl.DateTimeFormat('en-US', { timeZone: w.timezone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).formatToParts(t);
+    const g = (k: string) => Number(f.find((x) => x.type === k)!.value);
+    return { y: g('year'), mo: g('month'), d: g('day'), h: g('hour'), mi: g('minute') };
+  };
+  const offsetMin = (t: number) => {
+    const p = parts(t);
+    return Math.round((Date.UTC(p.y, p.mo - 1, p.d, p.h, p.mi) - Math.floor(t / 60_000) * 60_000) / 60_000);
+  };
+  const today = parts(now);
+  for (let i = 0; i < 9; i += 1) {
+    const day = new Date(Date.UTC(today.y, today.mo - 1, today.d + i));
+    const iso = day.getUTCDay() === 0 ? 7 : day.getUTCDay();
+    if (!w.days.includes(iso)) continue;
+    const wall = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), h, m);
+    let t = wall - offsetMin(wall) * 60_000;
+    t = wall - offsetMin(t) * 60_000;
+    if (t < now) continue;
+    const off = offsetMin(t);
+    const sign = off < 0 ? '-' : '+';
+    const hh = String(Math.floor(Math.abs(off) / 60)).padStart(2, '0');
+    const mm = String(Math.abs(off) % 60).padStart(2, '0');
+    const local = new Date(t + off * 60_000).toISOString().slice(0, 16);
+    return `${local}:00${sign}${hh}:${mm}`;
+  }
+  return null;
+}
+
+export const adminWindowDto = (w: AapsBuildWindowDto, now: number): AapsBuildWindowAdminDto => ({ ...w, days: [...w.days], next_window_start: mockNextWindowStart(w, now) });
+
+/** Mock only: is a window open at this moment (the backend decides this in the real world) */
+export function mockWindowOpen(w: AapsBuildWindowDto, now: number): boolean {
+  if (!w.enabled) return true;
+  const f = new Intl.DateTimeFormat('en-US', { timeZone: w.timezone, hourCycle: 'h23', weekday: 'short', hour: '2-digit', minute: '2-digit' }).formatToParts(now);
+  const wd = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(f.find((x) => x.type === 'weekday')!.value) + 1;
+  const cur = Number(f.find((x) => x.type === 'hour')!.value) * 60 + Number(f.find((x) => x.type === 'minute')!.value);
+  const mins = (v: string) => Number(v.slice(0, 2)) * 60 + Number(v.slice(3, 5));
+  const a = mins(w.start);
+  const b = mins(w.end);
+  const yesterday = wd === 1 ? 7 : wd - 1;
+  if (a < b) return w.days.includes(wd) && cur >= a && cur < b;
+  return (w.days.includes(wd) && cur >= a) || (w.days.includes(yesterday) && cur < b);
 }

@@ -101,6 +101,52 @@ AapsDownloadDto { url, expiresAt, qrPng: string | null }
 // qrPng = "data:image/png;base64,…" of the same link; the UI accepts only that prefix and shows a placeholder when it is null
 ```
 
+## Build window (night window of the APK builder)
+
+Decision: APKs are built in the night window **02:00–05:00 Europe/Warsaw**; the hours are variable and set in the admin panel
+(`/admin`, card **„Okno budowania APK”**, `src/features/admin/BuildWindowCard.tsx`). Customers can only read the window.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/v1/admin/aaps/build-window` | – | `AapsBuildWindowAdminDto` |
+| PUT | `/v1/admin/aaps/build-window` | `AapsBuildWindowDto` | `AapsBuildWindowAdminDto` (the saved window) |
+| GET | `/v1/me/aaps/builder` | – | `AapsBuilderDto` (read-only) |
+
+```ts
+AapsBuildWindowDto {
+  enabled: boolean            // false = no window: a build starts as soon as it reaches the front of the queue ("Buduj całą dobę")
+  start: "HH:MM"              // 24 h, 00:00–23:59, in `timezone`
+  end: "HH:MM"                // 24 h; end < start = the window runs through midnight (22:00 → 06:00 ends the next day)
+  timezone: string            // IANA, default "Europe/Warsaw"
+  days: number[]              // ISO weekdays 1 (Mon) … 7 (Sun) on which the window OPENS; at least one, no repeats
+}
+AapsBuildWindowAdminDto = AapsBuildWindowDto & { next_window_start?: Iso | null }
+AapsBuilderDto { window: AapsBuildWindowDto, next_window_start: Iso | null }
+```
+
+- `next_window_start` is an ISO 8601 string **with offset** (e.g. `2026-10-03T02:00:00+02:00`), computed by the backend. **The UI never
+  calculates it**: it shows the value in the window's `timezone`, and "—" when the field is missing or `null`.
+  With `enabled=false` the admin card says "Od razu – bez okna" without looking at it.
+- Validation (the UI checks the same before sending): `start`/`end` match `^([01]\d|2[0-3]):[0-5]\d$`, `start ≠ end`, `days` ⊂ 1..7 without
+  repeats and not empty, `timezone` a real IANA zone, `enabled` boolean.
+- The window is checked **when a build starts**; changing it never interrupts a running build (the card says so). `503 builder_unavailable`
+  is returned only when the builder is switched off while a build is being created.
+- Customer screen: while a build is queued, `AapsPage` calls `GET /v1/me/aaps/builder`; when the window is enabled and `next_window_start`
+  is present **and the build's `queue.etaStartAt` is not earlier than `next_window_start − 15 min`** (i.e. no window is open right now), the
+  queue shows „Start o 02:00” (time in the window's zone) instead of "Start za ok. N min". A failing endpoint just keeps the old text.
+  So `queue.etaStartAt` should be window-aware.
+
+Errors (RFC 7807, `application/problem+json`, `code`, translated in PL/EN/DE as `problem_<code>`):
+
+| Code | Status | When |
+|---|---|---|
+| `aaps_window_invalid` | 422 | the body breaks a rule above; `errors[]` = `{ field: "start" \| "end" \| "timezone" \| "days" \| "enabled", code: "required" \| "format" \| "same" \| "empty" \| "invalid" }` – the card marks those fields |
+| `aaps_window_forbidden` | 403 | the session is not an administrator |
+| `admin_2fa_required` | 403 | admin session without 2FA (like every `/v1/admin/*`) |
+
+Session cookie + CSRF (`X-CSRF-Token`) on PUT, as everywhere. The mock (`src/api/mock/aaps.ts`, `mockApi.ts`) implements all three
+endpoints; default window = 02:00–05:00 Europe/Warsaw every day.
+
 ## Error codes the UI expects
 
 | Code | Status | When |

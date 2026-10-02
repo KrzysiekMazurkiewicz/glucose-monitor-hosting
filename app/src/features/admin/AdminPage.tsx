@@ -16,6 +16,7 @@ import { Card, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Progress } from '@/components/ui/progress';
 import { Skeleton } from '@/components/ui/skeleton';
+import { BuildWindowCard } from './BuildWindowCard';
 import { ConfirmDialog } from '@/features/dashboard/dialogs';
 import { Segmented } from '@/features/pricing/PricingSection';
 import { useAuth } from '@/features/auth/AuthContext';
@@ -223,6 +224,8 @@ export function AdminPage() {
           <Progress value={pct} aria-label={t('k_seats')} />
         </Card>
       ) : null}
+
+      <BuildWindowCard />
 
       <Card className="mb-5" data-testid="refunds" role="region" aria-labelledby="adm-refund-h">
         <CardTitle><span id="adm-refund-h" className="inline-flex items-center gap-2"><RotateCcw aria-hidden="true" className="h-5 w-5" />{t('a_refund_h')}{refundRows.length ? <Badge tone="warn">{t('a_refund_total', { n: refundRows.length })}</Badge> : null}</span></CardTitle>

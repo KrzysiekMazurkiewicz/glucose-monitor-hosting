@@ -1,4 +1,5 @@
 import type {
+  AapsBuildWindowDto,
   AdminCustomerDto,
   AdminEventDto,
   BackupsDto,
@@ -104,6 +105,8 @@ export interface Db {
   questions?: Record<string, VisitQuestionDto[]>;
   /** AAPS builds, keys and files per subscription (src/api/mock/aaps.ts) */
   aaps?: Record<string, MockAaps>;
+  /** admin-set night window of the APK builder (GET/PUT /v1/admin/aaps/build-window); default = DEFAULT_BUILD_WINDOW */
+  aapsWindow?: AapsBuildWindowDto;
   /** profiles edited in the panel (PUT /v1/me/therapy/profile), per subscription */
   profiles?: Record<string, { profile: TherapyProfileDto; at: string }>;
   /** person settings per subscription (GET/PUT /v1/me/instance/preferences) */

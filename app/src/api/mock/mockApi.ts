@@ -50,6 +50,9 @@ import type {
   ProfileInput,
   AapsBuildDto,
   AapsBuildRequest,
+  AapsBuildWindowAdminDto,
+  AapsBuildWindowDto,
+  AapsBuilderDto,
   AapsDownloadDto,
   AapsKeyDto,
   AapsStateDto,
@@ -67,7 +70,7 @@ import type {
   VisitQuestionDto,
 } from '../types';
 import { mockGlucose } from './glucose';
-import { AAPS_CONSENT_VERSION, AAPS_VERSIONS, demoAaps, downloadDto, listBuilds, liveBuild, newBuild, newKey, seedAaps, stateOf, versionsDto, type MockAaps } from './aaps';
+import { adminWindowDto, mockNextWindowStart, mockWindowOpen, AAPS_CONSENT_VERSION, AAPS_VERSIONS, demoAaps, downloadDto, listBuilds, liveBuild, newBuild, newKey, seedAaps, stateOf, versionsDto, type MockAaps } from './aaps';
 import { buildCsv, buildJournal, buildReport, buildTherapy, checkEntry, loopMealAt, normalizeTags, tzOf, unitsOf } from './journal';
 import { PAYMENT_METHOD_TYPES, canTransition } from '../types';
 import { emitSessionExpired } from '@/lib/sessionEvents';
@@ -76,6 +79,7 @@ import type { CheckoutKind, CheckoutRec, Db } from './db';
 import { nextId } from './db';
 import { DEMO_EMAIL, RETENTION_DAYS, invoicePdfUrl, makeBackups, seedCustomer, subscriptionPlan } from './seed';
 import { emailOk, subdomainProblem } from '@/lib/validation';
+import { DEFAULT_BUILD_WINDOW, validateWindow } from '@/lib/buildWindow';
 import { NS_LANGUAGES, type DataSourceType } from '../types';
 import { TIMEAGO_MINUTES, disablesLowAlarm, validateInstanceSettings } from '@/lib/instanceSettings';
 import { ADMIN_EMAIL } from './seed';
@@ -1141,7 +1145,52 @@ export class MockApi implements GlucoApi {
     await this.gate(o);
     const slot = this.slotOf(subscriptionId);
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
-    return structuredClone(stateOf(this.aapsOf(slot.subscription.id), slot.subscription.id, this.aapsAll(), ['email', 'telegram'], Date.now()));
+    const now = Date.now();
+    const st = structuredClone(stateOf(this.aapsOf(slot.subscription.id), slot.subscription.id, this.aapsAll(), ['email', 'telegram'], now));
+    // a queued build waits for the window to open (the backend's ETA is window-aware); inside the window it starts at once
+    const w = this.windowOf();
+    const next = mockNextWindowStart(w, now);
+    if (st.active?.status === 'queued' && st.active.queue && w.enabled && next && !mockWindowOpen(w, now)) st.active.queue.etaStartAt = new Date(next).toISOString();
+    return st;
+  }
+
+  async getAapsBuilder(o?: CallOptions): Promise<AapsBuilderDto> {
+    await this.gate(o);
+    this.requireSession();
+    const w = this.windowOf();
+    return { window: structuredClone(w), next_window_start: mockNextWindowStart(w, Date.now()) };
+  }
+
+  private windowOf(): AapsBuildWindowDto {
+    return (this.db.aapsWindow ??= structuredClone(DEFAULT_BUILD_WINDOW));
+  }
+
+  /** admin session with 2FA; a customer gets 403 `aaps_window_forbidden` (an admin without TOTP: 403 `admin_2fa_required`, like every /v1/admin/*) */
+  private requireWindowAdmin(): void {
+    const s = this.sessionOrExpire();
+    if (s.role !== 'admin') fail('aaps_window_forbidden', 403, 'Only an administrator can change the build window');
+    if (s.otp !== true) fail('admin_2fa_required', 403, 'Admin session with 2FA required');
+  }
+
+  async getAapsBuildWindow(o?: CallOptions): Promise<AapsBuildWindowAdminDto> {
+    await this.gate(o);
+    this.requireWindowAdmin();
+    return adminWindowDto(this.windowOf(), Date.now());
+  }
+
+  async updateAapsBuildWindow(body: AapsBuildWindowDto): Promise<AapsBuildWindowAdminDto> {
+    await this.gate();
+    this.requireWindowAdmin();
+    const e = validateWindow(body);
+    if (typeof body.enabled !== 'boolean' || Object.keys(e).length) {
+      const errors: FieldProblem[] = Object.entries(e).map(([field, code]) => ({ field, code }));
+      if (typeof body.enabled !== 'boolean') errors.push({ field: 'enabled', code: 'invalid' });
+      throw new ApiError(makeProblem('aaps_window_invalid', 422, 'The build window is not valid', { detail: 'One or more fields are invalid.', errors }));
+    }
+    // a build that is already running is never interrupted: the window is checked only when a build starts (nothing else to do in the mock)
+    this.db.aapsWindow = { enabled: body.enabled, start: body.start, end: body.end, timezone: body.timezone, days: [...body.days].sort((a, b) => a - b) };
+    this.persist(this.db);
+    return adminWindowDto(this.db.aapsWindow, Date.now());
   }
 
   async getAapsVersions(o?: CallOptions): Promise<AapsVersionsDto> {

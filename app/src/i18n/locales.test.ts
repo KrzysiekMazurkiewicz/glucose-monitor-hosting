@@ -35,6 +35,7 @@ describe('locales', () => {
       'problem_csrf_invalid', 'problem_bad_request', 'problem_payload_too_large', 'problem_unsupported_media_type', 'login_expired_h', 'login_expired_p', 'pv_rolled_back_p', 'pv_rolling_back', 'pv_rolling_back_p', 'problem_request_ref',
       'pay_p24_d', 'pay_sepa', 'pay_sepa_d', 'pay_mode_recurring', 'pay_mode_manual', 'method_mode_recurring', 'method_mode_manual', 'method_mode_manual_h', 'pay_method_gone', 'pay_methods_loading', 'pay_methods_empty',
       'del_cd_h', 'del_cd_p', 'del_cd_p_admin', 'del_cd_p_sched', 'del_cd_p_overdue', 'del_cd_urgent', 'del_cd_left', 'del_cd_overdue', 'del_cd_since',
+      'bw_h', 'bw_allday', 'bw_from', 'bw_to', 'bw_days', 'bw_tz', 'bw_next', 'bw_not_interrupt', 'bw_save', 'bw_saved', 'problem_aaps_window_invalid', 'problem_aaps_window_forbidden', 'problem_builder_unavailable',
       'mk_suspended_soon', 'mk_scheduled_deletion', 'mk_no_methods', 'mk_session_expired', 'mk_csrf_stale', 'mk_csrf_broken', 'mock_menu_right', 'mock_menu_left',
     ];
     for (const lang of ['en', 'pl', 'de']) for (const k of need) expect(L[lang]![k], `${lang}.${k}`).toBeTruthy();
@@ -56,7 +57,7 @@ describe('locales', () => {
       'renewal_not_allowed', 'free_plan', 'cancel_not_allowed', 'plan_not_found', 'subscription_not_found', 'instance_not_running', 'invalid_credentials', 'invalid_token', 'csrf_invalid', 'token_expired',
       'token_used', 'admin_2fa_required', 'totp_required', 'method_not_available', 'currency_not_supported_for_method', 'invalid_instance_settings', 'payment_not_found',
       'payment_not_received_on_admin_suspended', 'instance_not_found', 'empty_body', 'invalid_payload', 'invalid_signature', 'webhook_event_not_found', 'not_in_review',
-      'bad_request', 'payload_too_large', 'unsupported_media_type', 'internal_error', 'network_error', 'server_error', 'not_in_backend',
+      'aaps_window_invalid', 'aaps_window_forbidden', 'builder_unavailable', 'bad_request', 'payload_too_large', 'unsupported_media_type', 'internal_error', 'network_error', 'server_error', 'not_in_backend',
     ];
     for (const lang of ['en', 'pl', 'de']) for (const c of codes) expect(L[lang]![`problem_${c}`], `${lang}.problem_${c}`).toBeTruthy();
   });
