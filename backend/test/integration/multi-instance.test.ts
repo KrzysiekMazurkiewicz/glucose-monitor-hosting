@@ -18,6 +18,7 @@ describe('wiele instancji Nightscout na jednym koncie (każda = osobna subskrypc
     h = await createHarness();
     const u = await h.signup();
     const a = await order(h, u.token, 'multi-one');
+    h.clock.advance(1000); // stały zegar testowy = ten sam created_at; kolejność „od najstarszej” rozstrzygałby losowy UUID
     const b = await order(h, u.token, 'multi-two');
     expect(a.status).toBe(202);
     expect(b.status).toBe(202);
