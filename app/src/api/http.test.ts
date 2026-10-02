@@ -115,6 +115,16 @@ describe('HTTP adapter – paths and DTO shapes from openapi.yaml', () => {
     expect(r.accepted).toBe(true);
   });
 
+  it('POST /v1/me/instance/remove sends confirm, the subscription id and Idempotency-Key', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json({ accepted: true, subscriptionId: 'sub-1', deleteAfter: '2026-10-05T00:00:00Z' }, 202));
+    const r = await createHttpApi('', { fetchImpl }).removeInstance('sub-1', 'remove-key-1');
+    expect(calls[0]?.init.method).toBe('POST');
+    expect(calls[0]?.url).toBe('/v1/me/instance/remove?subscriptionId=sub-1');
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual({ confirm: 'DELETE' });
+    expect(hdr(calls[0])['Idempotency-Key']).toBe('remove-key-1');
+    expect(r).toMatchObject({ accepted: true, subscriptionId: 'sub-1' });
+  });
+
   it('GET /v1/me/subscription keeps suspensionReason (always present) and dataRetainedUntil', async () => {
     const sub = { id: 's', status: 'suspended', suspensionReason: 'admin', dataRetainedUntil: '2026-11-01T00:00:00Z' };
     const { fetchImpl } = fakeFetch(() => json(sub));

@@ -36,7 +36,7 @@ describe('AAPS: tworzenie zlecenia – walidacja i idempotencja', () => {
       [{ consents: { version: '2026-10', accepted: [true, false, true] } }, 'consents'],
       [{ variant: 'client' }, 'variant'],
       [{ variant: 'x' }, 'variant'],
-      [{ android: '8' }, 'android'],
+      [{ android: '10-11' }, 'android'],
       [{ notify: 'tak' }, 'notify'],
       [{ keyId: 'nie-uuid' }, 'keyId'],
       [{ evil: 1 }, '(body)'],

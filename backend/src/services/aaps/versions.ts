@@ -1,6 +1,6 @@
 /*
  * Lista wersji AAPS do budowania. Źródło: tagi oficjalnego repozytorium (AAPS_REPO z konfiguracji – użytkownik nigdy nie podaje repo ani tagu spoza listy).
- * Lista dozwolonych = tagi `X.Y.Z[.W]` >= AAPS_MIN_VERSION; najnowszy = stable, reszta old; tagi testowe (`X.Y.Z-rc1`) tylko za flagą. Cache w bazie (TTL),
+ * Lista dozwolonych = tagi `X.Y.Z[.W]` >= AAPS_MIN_VERSION plus przypięte wersje starszego Androida (LEGACY_AAPS_LINES); najnowszy z linii bieżącej = stable, reszta old; tagi testowe (`X.Y.Z-rc1`) tylko za flagą. Cache w bazie (TTL),
  * przy awarii GitHuba serwujemy ostatnią znaną listę.
  */
 import type { Ctx } from '../../ctx.js';
@@ -12,7 +12,25 @@ export interface RawTag { tag: string; releasedAt: string | null; note: string; 
 export interface VersionSource { fetchTags(repo: string): Promise<RawTag[]> }
 export class VersionSourceError extends Error { constructor(msg: string, public rateLimited = false) { super(msg); } }
 
-export const MIN_ANDROID_API = 28; // AAPS 3.x: Android 9+
+/** Numer wydania Androida (nie API level). Linia 3.4+ wymaga 12. Starsze telefony dostają przypięty tag z release notes AAPS. */
+export const MODERN_ANDROID = 12;
+
+/**
+ * Ostatnia wersja AAPS, która instaluje się na danym Androidzie
+ * (release notes AAPS: Maintenance/ReleaseNotes).
+ * Zawsze na liście dozwolonych, także poniżej `AAPS_MIN_VERSION`.
+ */
+export const LEGACY_AAPS_LINES = [
+  { android: '11', version: '3.3.2.1', minAndroid: 11, note: 'Last version for Android 11' },
+  { android: '9-10', version: '3.2.0.4', minAndroid: 9, note: 'Last version for Android 9 and 10' },
+  { android: '8', version: '2.8.2.1', minAndroid: 8, note: 'Last version for Android 8' },
+  { android: '7', version: '2.6.2', minAndroid: 7, note: 'Last version for Android 7' },
+] as const;
+
+export function versionFitsPhone(android: string, v: { version: string; minAndroid: number }): boolean {
+  if (android === '12+' || android === 'unknown') return v.minAndroid >= MODERN_ANDROID;
+  return LEGACY_AAPS_LINES.some((l) => l.android === android && l.version === v.version);
+}
 
 const REL_RE = /^\d+\.\d+\.\d+(\.\d+)?$/;
 const TEST_RE = /^\d+\.\d+\.\d+(\.\d+)?-[A-Za-z][0-9A-Za-z.]{0,30}$/;
@@ -78,8 +96,16 @@ function present(ctx: Ctx, c: Cache): AapsVersionsDto {
   const cfg = ctx.config.aaps;
   const rel = c.tags.filter((t) => REL_RE.test(t.tag) && compareVersions(t.tag, cfg.minVersion) >= 0).sort((a, b) => compareVersions(b.tag, a.tag));
   const tests = cfg.allowTestVersions ? c.tags.filter((t) => TEST_RE.test(t.tag) && compareVersions(t.tag, cfg.minVersion) >= 0).sort((a, b) => compareVersions(b.tag, a.tag)) : [];
-  const dto = (t: RawTag, channel: AapsVersionDto['channel']): AapsVersionDto => ({ version: t.tag, channel, releasedAt: t.releasedAt, note: t.note, minAndroid: MIN_ANDROID_API });
-  return { fetchedAt: c.fetchedAt, versions: [...rel.map((t, i) => dto(t, i === 0 ? 'stable' : 'old')), ...tests.map((t) => dto(t, 'test'))] };
+  const legacyOf = (tag: string) => LEGACY_AAPS_LINES.find((l) => l.version === tag);
+  const dto = (t: RawTag, channel: AapsVersionDto['channel']): AapsVersionDto => {
+    const legacy = legacyOf(t.tag);
+    return { version: t.tag, channel, releasedAt: t.releasedAt, note: t.note || legacy?.note || '', minAndroid: legacy?.minAndroid ?? MODERN_ANDROID };
+  };
+  const shown = new Set([...rel, ...tests].map((t) => t.tag));
+  const pinned: AapsVersionDto[] = LEGACY_AAPS_LINES.filter((l) => !shown.has(l.version)).map((l) => ({
+    version: l.version, channel: 'old', releasedAt: null, note: l.note, minAndroid: l.minAndroid,
+  }));
+  return { fetchedAt: c.fetchedAt, versions: [...rel.map((t, i) => dto(t, i === 0 ? 'stable' : 'old')), ...tests.map((t) => dto(t, 'test')), ...pinned] };
 }
 
 const inflight = new Map<string, Promise<Cache>>();

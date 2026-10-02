@@ -30,7 +30,7 @@ const createBuildBody = z.object({
   subscriptionId: uuid,
   version: z.string().min(1).max(40),
   variant: z.enum(['full', 'client']),
-  android: z.enum(['12+', '10-11', 'unknown']),
+  android: z.enum(['12+', '11', '9-10', '8', '7', 'unknown']),
   keyId: uuid,
   consents: z.object({ version: z.string().min(1).max(32), accepted: z.array(z.literal(true)).length(3) }).strict(),
   notify: z.boolean(),

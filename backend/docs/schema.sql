@@ -491,6 +491,29 @@ CREATE TABLE IF NOT EXISTS aaps_file_cleanup (
 );
 
 
+-- ===== 012_aaps_legacy_android.sql =====
+-- Starsze telefony budują przypiętą wersję AAPS (release notes: 11 → 3.3.2.1, 9–10 → 3.2.0.4, 8 → 2.8.2.1, 7 → 2.6.2).
+-- '10-11' zostaje w CHECK, żeby istniejące wiersze nie wypadły; nowe zlecenia go nie przyjmują.
+ALTER TABLE aaps_builds DROP CONSTRAINT aaps_builds_android_check;
+ALTER TABLE aaps_builds ADD CONSTRAINT aaps_builds_android_check
+  CHECK (android IN ('12+', '11', '9-10', '8', '7', '10-11', 'unknown'));
+
+
+-- ===== 012_account_erase_on_last_purge.sql =====
+-- DELETE /v1/me (RODO całego konta) ustawia tę flagę. Purge ostatniej subskrypcji
+-- z deletion_reason=gdpr anonimizuje konto (e-mail, sesje) tylko wtedy.
+-- Usunięcie jednej osoby (POST /v1/me/instance/remove) używa tego samego
+-- scheduled_deletion, ale flagi nie ustawia: login zostaje, także przy ostatniej osobie.
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS erase_on_last_purge boolean NOT NULL DEFAULT false;
+
+-- Żądania RODO sprzed tej migracji dotyczyły całego konta (nie było usuwania jednej osoby).
+UPDATE accounts a SET erase_on_last_purge = true
+WHERE EXISTS (
+  SELECT 1 FROM subscriptions s
+  WHERE s.account_id = a.id AND s.deletion_reason = 'gdpr' AND s.status <> 'deleted'
+);
+
+
 -- ===== 013_admin_console.sql =====
 -- Konsola admina: notatka przy subskrypcji, przyznany dostęp (jeden aktywny grant na subskrypcję),
 -- limit miejsc w becie (nadpisuje budżet pamięci w dół) i próbki CPU hosta do wykresu 24 h.

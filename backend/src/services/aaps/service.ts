@@ -14,7 +14,7 @@ import { loadQueueModel, type QueueModel } from './queue-model.js';
 import { getBuildWindow, nextWindowStartIso, windowDto } from './settings.js';
 import { isInWindow } from './window.js';
 import { ACTIVE, type AapsBuildDto, type AapsDownloadDto, type AapsFileDto, type AapsKeyDto, type BuildRow, type LogLine } from './types.js';
-import { listVersions, resolveAllowedVersion, type AapsVersionsDto } from './versions.js';
+import { listVersions, resolveAllowedVersion, versionFitsPhone, type AapsVersionsDto } from './versions.js';
 import { isIanaZone, localParts, localToUtc } from './window.js';
 import { VaultError } from './vault.js';
 
@@ -284,7 +284,7 @@ export async function deleteKey(ctx: Ctx, accountId: string, id: string, subscri
 
 // ------------------------------------------------------------------------------------------------ zlecenia
 export interface CreateBuildInput {
-  subscriptionId: string; version: string; variant: 'full' | 'client'; android: '12+' | '10-11' | 'unknown'; keyId: string;
+  subscriptionId: string; version: string; variant: 'full' | 'client'; android: '12+' | '11' | '9-10' | '8' | '7' | 'unknown'; keyId: string;
   consents: { version: string; accepted: boolean[] }; notify: boolean;
 }
 
@@ -304,6 +304,7 @@ export async function createBuild(ctx: Ctx, accountId: string, input: CreateBuil
     throw e;
   });
   if (!allowed) throw new ProblemError(400, 'version_not_allowed', 'This version is not on the list of allowed versions');
+  if (!versionFitsPhone(input.android, allowed)) throw validation('android', 'This AAPS version does not install on the selected Android');
   const key = await loadOwnedKey(ctx.db, accountId, input.keyId);
   if (key.subscription_id !== p.sub.id) throw new ProblemError(404, 'aaps_key_not_found', 'No such key');
 

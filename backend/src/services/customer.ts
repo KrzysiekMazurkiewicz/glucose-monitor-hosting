@@ -118,13 +118,17 @@ export async function joinWaitlist(ctx: Ctx, i: { email: string; planId?: string
 /**
  * Konto może mieć kilka instancji Nightscout – każda to osobna subskrypcja. `subscriptionId` (z `?subscriptionId=`) wybiera jedną z nich;
  * bez niego: „główna” = najnowsza poza porzuconym checkoutem (pending_payment wygrywa tylko, gdy nie ma innej) – rozpoczęte i niedokończone
- * zamówienie kolejnej instancji nie przejmuje panelu. Zawsze zawężone do account_id z sesji – cudze id => 404, nie IDOR.
+ * zamówienie kolejnej instancji nie przejmuje panelu. Osoba usuwana przez klienta (scheduled_deletion + gdpr) nie jest „główna”:
+ * znika z panelu od razu, wiersz zostaje do purge. Zawsze zawężone do account_id z sesji – cudze id => 404, nie IDOR.
  */
 export async function findLiveSub(db: Pick<Ctx['db'], 'query'>, accountId: string, subscriptionId?: string, forUpdate = false): Promise<SubRow | undefined> {
   const lock = forUpdate ? ' FOR UPDATE' : '';
   const r = subscriptionId
     ? await db.query(`SELECT * FROM subscriptions WHERE id=$1 AND account_id=$2 AND status <> 'deleted'${lock}`, [subscriptionId, accountId])
-    : await db.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' ORDER BY (status = 'pending_payment'), created_at DESC, id DESC LIMIT 1${lock}`, [accountId]);
+    : await db.query(
+        `SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' AND NOT (status = 'scheduled_deletion' AND deletion_reason = 'gdpr') ORDER BY (status = 'pending_payment'), created_at DESC, id DESC LIMIT 1${lock}`,
+        [accountId],
+      );
   return r.rows[0] as SubRow | undefined;
 }
 
@@ -342,9 +346,12 @@ export async function getMe(ctx: Ctx, accountId: string) {
   };
 }
 
-/** Wszystkie żywe instancje konta, od najstarszej: para subskrypcja + instancja (to samo, co GET /v1/me/subscription?subscriptionId=…). */
+/** Wszystkie żywe instancje konta, od najstarszej: para subskrypcja + instancja (to samo, co GET /v1/me/subscription?subscriptionId=…). Osoba w trakcie usuwania (klient) nie jest na liście. */
 export async function listInstances(ctx: Ctx, accountId: string) {
-  const subs = (await ctx.db.query(`SELECT id FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at, id`, [accountId])).rows;
+  const subs = (await ctx.db.query(
+    `SELECT id FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' AND NOT (status = 'scheduled_deletion' AND deletion_reason = 'gdpr') ORDER BY created_at, id`,
+    [accountId],
+  )).rows;
   const out = [];
   for (const { id } of subs) out.push({ subscription: await getSubscriptionView(ctx, accountId, id), instance: await getInstanceView(ctx, accountId, id) });
   return out;
@@ -430,8 +437,30 @@ export async function requestAccountDeletion(ctx: Ctx, accountId: string) {
       const cur = r.applied ? r.sub : s;
       if (cur.delete_after && (!deleteAfter || cur.delete_after.getTime() > deleteAfter.getTime())) deleteAfter = cur.delete_after;
     }
-    await tx.query('UPDATE accounts SET token_version=token_version+1 WHERE id=$1', [accountId]); // wyloguj wszystkie sesje
+    // flaga: purge ostatniej subskrypcji RODO anonimizuje konto. Usunięcie jednej osoby jej nie ustawia.
+    await tx.query('UPDATE accounts SET erase_on_last_purge=true, token_version=token_version+1 WHERE id=$1', [accountId]);
     return { deleted: false as const, deleteAfter };
+  });
+}
+
+/**
+ * Usunięcie JEDNEJ osoby (jednej subskrypcji / instancji). To samo zdarzenie co RODO konta
+ * (`GDPR_DELETE_REQUESTED` → `scheduled_deletion` → purge), ale tylko ten wiersz:
+ * sesja zostaje, e-mail konta zostaje (także gdy to ostatnia osoba), rodzeństwo nietknięte.
+ * Okres próbny i plan za 0 nie wymagają subskrypcji u dostawcy.
+ */
+export async function requestInstanceRemoval(ctx: Ctx, accountId: string, subscriptionId: string) {
+  return withTx(ctx.db, async (tx, after) => {
+    await tx.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
+    const s = (await tx.query(`SELECT * FROM subscriptions WHERE id=$1 AND account_id=$2 AND status <> 'deleted' FOR UPDATE`, [subscriptionId, accountId])).rows[0] as SubRow | undefined;
+    if (!s) throw new ProblemError(404, 'subscription_not_found', 'No subscription');
+    if (s.status === 'scheduled_deletion' && s.deletion_reason === 'gdpr') {
+      return { status: 202 as const, body: { accepted: true, subscriptionId: s.id, deleteAfter: s.delete_after } };
+    }
+    const r = await applyEvent(ctx, tx, after, s, 'GDPR_DELETE_REQUESTED', { actor: { type: 'customer', id: accountId }, reason: 'instance_remove' });
+    if (!r.applied && !r.noop) throw new Error(`invariant violated: GDPR_DELETE_REQUESTED rejected in state ${s.status}`);
+    const cur = r.applied ? r.sub : s;
+    return { status: 202 as const, body: { accepted: true, subscriptionId: cur.id, deleteAfter: cur.delete_after } };
   });
 }
 

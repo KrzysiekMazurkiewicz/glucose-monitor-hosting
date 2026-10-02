@@ -31,6 +31,7 @@ import type {
   CheckoutRequest,
   CheckoutResponseDto,
   DeleteAccountResultDto,
+  RemoveInstanceResultDto,
   ExportDto,
   FieldProblem,
   InvoiceDto,
@@ -829,6 +830,36 @@ export class MockApi implements GlucoApi {
     return structuredClone(sub);
   }
 
+  async removeInstance(subscriptionId: string, key: string): Promise<RemoveInstanceResultDto> {
+    return this.idem(key, 'instance-remove', { confirm: 'DELETE', subscriptionId }, () => {
+      this.requireSession();
+      const db = this.db;
+      const owns = db.subscription?.id === subscriptionId || (db.others ?? []).some((o) => o.subscription.id === subscriptionId);
+      if (!owns) fail('subscription_not_found', 404, 'No subscription');
+      if (db.subscription?.id === subscriptionId) {
+        const others = db.others ?? [];
+        const next = others.shift();
+        db.others = others;
+        if (next) {
+          db.subscription = next.subscription;
+          db.instance = next.instance;
+          db.backups = next.backups;
+          db.provisioning = next.provisioning;
+        } else {
+          db.subscription = null;
+          db.instance = null;
+          db.backups = [];
+          db.provisioning = null;
+        }
+      } else {
+        db.others = (db.others ?? []).filter((o) => o.subscription.id !== subscriptionId);
+      }
+      db.instanceOrder = (db.instanceOrder ?? []).filter((id) => id !== subscriptionId);
+      this.persist(db);
+      return { accepted: true, subscriptionId, deleteAfter: addDaysIso(3) };
+    });
+  }
+
   async deleteAccount(): Promise<DeleteAccountResultDto> {
     await this.gate();
     this.csrfCheck();
@@ -1274,7 +1305,10 @@ export class MockApi implements GlucoApi {
     const errors: FieldProblem[] = [];
     if (!a.keys.some((k) => k.id === body.keyId)) errors.push({ field: 'keyId', code: 'invalid', message: 'Unknown key' });
     if (body.consents?.version !== AAPS_CONSENT_VERSION || body.consents.accepted?.length !== 3 || !body.consents.accepted.every((x) => x === true)) errors.push({ field: 'consents', code: 'required', message: 'All three consents are required' });
-    if (body.android === '10-11') errors.push({ field: 'android', code: 'invalid', message: 'AAPS 3.4 needs Android 12' });
+    const phoneOk = body.android === '12+' || body.android === 'unknown'
+      ? AAPS_VERSIONS.some((v) => v.version === body.version && v.minAndroid >= 12)
+      : ({ '11': '3.3.2.1', '9-10': '3.2.0.4', '8': '2.8.2.1', '7': '2.6.2' } as Record<string, string>)[body.android] === body.version;
+    if (!phoneOk) errors.push({ field: 'android', code: 'invalid', message: 'This AAPS version does not install on the selected Android' });
     if (errors.length) invalid(errors);
     const b = newBuild(a, { subscriptionId: id, version: body.version, variant: body.variant, keyId: body.keyId }, now);
     a.builds.unshift(b);

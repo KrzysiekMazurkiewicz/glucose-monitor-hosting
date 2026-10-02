@@ -458,7 +458,7 @@ export async function getGlucoseView(ctx: Ctx, accountId: string) {
        JOIN instances i ON i.subscription_id = s.id AND i.status <> 'deleted'
        LEFT JOIN glucose_snapshots g ON g.instance_id = i.id
        LEFT JOIN instance_prefs p ON p.instance_id = i.id
-      WHERE s.account_id = $1 AND s.status <> 'deleted'
+      WHERE s.account_id = $1 AND s.status <> 'deleted' AND NOT (s.status = 'scheduled_deletion' AND s.deletion_reason = 'gdpr')
       ORDER BY s.created_at, s.id`,
     [accountId],
   )).rows;
