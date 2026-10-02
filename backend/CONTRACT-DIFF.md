@@ -170,5 +170,5 @@ Testy: `test/integration/qa-v3.test.ts` (sekcje M1–M6). openapi: nadal **32 ś
 - Wpis może opisywać posiłek z pętli (`attachTo`): nazwa, tagi i notatka przechodzą na wpis z Nightscouta, węglowodany liczą się raz (422 `attach_target_not_found`, 409 `meal_already_described`).
 
 ### 6.12 Edycja profilu terapii w panelu
-- `PUT /v1/me/therapy/profile` – bazy, przeliczniki, wrażliwość, cele i DIA edytowane w panelu (bloki co 30 min od 00:00). Kolejka `ns_profile_writes` (migracja 010) → orchestrator (`journalSync` → `syncProfiles`) zapisuje nowy dokument `/api/v1/profile` w jednostkach instancji. Przy pętli 409 `loop_detected` (profil należy do AAPS / Loop).
+- `PUT /v1/me/therapy/profile` – bazy, przeliczniki, wrażliwość, cele i DIA edytowane w panelu (bloki co 30 min od 00:00). Kolejka `ns_profile_writes` (migracja 010) → orchestrator (`journalSync` → `syncProfiles`) zapisuje nowy dokument `/api/v1/profile` w jednostkach instancji. Przy pętli zapis wymaga `confirmLoop: true` (inaczej 409 `loop_detected`).
 - `GET /v1/me/therapy`: nowe pola `profileEditable` i `profileEdit` (`pending` / `synced`, błąd, czasy); oczekująca zmiana jest od razu widoczna jako `profile`.

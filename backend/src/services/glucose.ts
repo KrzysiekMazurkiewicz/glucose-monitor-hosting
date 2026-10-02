@@ -20,6 +20,8 @@ export interface GlucoseSnapshot {
   loop: LoopState | null;
   device: DeviceState;
   stats14: Stats14 | null;
+  /** bazy tymczasowe pętli z ostatnich 24 h (wykres „Dziś”) */
+  tempBasals?: TempBasal[];
 }
 
 const DAY = 86_400_000;
@@ -364,6 +366,7 @@ async function pollOne(ctx: Ctx, row: PollRow): Promise<void> {
     loop: buildLoop(devicestatus, nowMs),
     device: buildDevice(devicestatus, ages, row.data?.device ?? null),
     stats14,
+    tempBasals: row.read_therapy ? buildTempBasals(treatments).filter((x) => x.at + x.minutes * 60_000 >= since24) : [],
   };
   // archiwum (raporty, dziennik): odczyty nowsze niż ostatni zapisany, wpisy z 24 h; raz na dobę pełne 90 dni wstecz (luki)
   const lastAt = (await ctx.db.query('SELECT max(at) AS at FROM glucose_readings WHERE instance_id=$1', [row.id])).rows[0]?.at as Date | null;
@@ -440,13 +443,21 @@ async function pruneArchive(ctx: Ctx): Promise<void> {
 }
 
 /** GET /v1/me/glucose – skróty wszystkich instancji konta (od najstarszej), bez danych technicznych i tekstu błędów. */
+/** baza na wykres „Dziś”: plan z profilu (minuty doby w strefie profilu) i bazy tymczasowe pętli; null bez danych */
+function basalView(readTherapy: boolean, profile: TherapyProfile | null, temps: TempBasal[], instanceTz: unknown) {
+  if (!readTherapy || (!profile?.basal.length && !temps.length)) return null;
+  const tz = profile?.timezone ?? (typeof instanceTz === 'string' && instanceTz ? instanceTz : 'Europe/Warsaw');
+  return { timeZone: tz, schedule: profile?.basal ?? [], temps };
+}
+
 export async function getGlucoseView(ctx: Ctx, accountId: string) {
   const rows = (await ctx.db.query(
     `SELECT s.id AS subscription_id, i.id AS instance_id, i.subdomain, i.status AS instance_status, i.settings,
-            g.data, g.fetched_at, g.error_at
+            g.data, g.fetched_at, g.error_at, g.profile, COALESCE(p.read_therapy, true) AS read_therapy
        FROM subscriptions s
        JOIN instances i ON i.subscription_id = s.id AND i.status <> 'deleted'
        LEFT JOIN glucose_snapshots g ON g.instance_id = i.id
+       LEFT JOIN instance_prefs p ON p.instance_id = i.id
       WHERE s.account_id = $1 AND s.status <> 'deleted'
       ORDER BY s.created_at, s.id`,
     [accountId],
@@ -468,6 +479,7 @@ export async function getGlucoseView(ctx: Ctx, accountId: string) {
         loop: data?.loop ?? null,
         device: data?.device ?? null,
         stats14: data?.stats14 ?? null,
+        basal: basalView(r.read_therapy, r.profile as TherapyProfile | null, data?.tempBasals ?? [], r.settings?.timezone),
       };
     }),
   };

@@ -564,6 +564,8 @@ export interface GlucoseItemDto {
   loop: GlucoseLoopDto | null;
   device: GlucoseDeviceDto | null;
   stats14: GlucoseStatsDto | null;
+  /** basal for the chart: the profile's plan (minutes of the day in `timeZone`) and the loop's temp basals from 24 h; null without either. Older backends: missing */
+  basal?: { timeZone: string; schedule: ProfileBlockDto[]; temps: { at: number; rate: number; minutes: number }[] } | null;
 }
 
 /* ------------------------------------------------------------- journal */
@@ -782,6 +784,8 @@ export interface TherapyDto {
 /** PUT /v1/me/therapy/profile – 30-minute blocks from 00:00; sensitivity and targets in mg/dL */
 export interface ProfileInput {
   name?: string;
+  /** required when the person uses a loop: the profile goes to Nightscout and the loop uses it only once activated there */
+  confirmLoop?: true;
   dia: number;
   basal: ProfileBlockDto[];
   carbRatio: ProfileBlockDto[];

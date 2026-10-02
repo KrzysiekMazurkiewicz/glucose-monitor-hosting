@@ -97,6 +97,20 @@ export function mockGlucose(slots: { subscription: SubscriptionDto; instance: In
           insulinChangedAt: idx === 0 ? now - 48 * HOUR : null,
         },
         stats14: stats(readings(from14, lastAt, seed), from14, now),
+        basal: idx === 0 ? mockBasal(now) : null,
       };
     });
+}
+
+/** the backend's fake Nightscout: profile basal 0.6 / 0.85 / 0.7 / 0.55 U/h and loop temp basals at 02, 09 and 21 UTC (120 min) */
+function mockBasal(now: number): NonNullable<GlucoseItemDto['basal']> {
+  const temps: { at: number; rate: number; minutes: number }[] = [];
+  const day0 = Math.floor(now / (24 * HOUR)) * 24 * HOUR;
+  for (const d of [day0 - 24 * HOUR, day0]) {
+    for (const [h, rate] of [[2, 0.3], [9, 1.1], [21, 0]] as const) {
+      const at = d + h * HOUR;
+      if (at <= now && at + 120 * 60_000 >= now - 24 * HOUR) temps.push({ at, rate, minutes: 120 });
+    }
+  }
+  return { timeZone: 'Europe/Warsaw', schedule: [{ min: 0, value: 0.6 }, { min: 360, value: 0.85 }, { min: 720, value: 0.7 }, { min: 1320, value: 0.55 }], temps };
 }

@@ -8,6 +8,7 @@ import { useLive } from '@/components/Live';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogClose, DialogContent } from '@/components/ui/dialog';
 import { Input, Select } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AccountShell } from '@/features/dashboard/AccountNav';
@@ -240,7 +241,7 @@ function RowsEditor<R extends { min: number }>({
   );
 }
 
-function ProfileEditor({ t, subscriptionId, onDone, onCancel }: { t: TherapyDto; subscriptionId: string; onDone: (t: TherapyDto) => void; onCancel: () => void }) {
+function ProfileEditor({ t, subscriptionId, confirmLoop, onDone, onCancel }: { t: TherapyDto; subscriptionId: string; confirmLoop: boolean; onDone: (t: TherapyDto) => void; onCancel: () => void }) {
   const { i18n } = useTranslation();
   const lang = i18n.language;
   const S = therapyText(lang);
@@ -264,7 +265,7 @@ function ProfileEditor({ t, subscriptionId, onDone, onCancel }: { t: TherapyDto;
     setBusy(true);
     setProblem(null);
     try {
-      const next = await api.updateTherapyProfile(v.body, subscriptionId);
+      const next = await api.updateTherapyProfile(confirmLoop ? { ...v.body, confirmLoop: true } : v.body, subscriptionId);
       toast(S.saved);
       onDone(next);
     } catch (e) {
@@ -360,6 +361,16 @@ export function TherapyPage() {
   const subId = person.picked?.sub.id;
   const th = useAsync<TherapyDto | null>((signal) => (subId ? api.getTherapy({ subscriptionId: subId, days: DAYS }, { signal }) : Promise.resolve(null)), [api, subId]);
   const [editing, setEditing] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [ack, setAck] = useState(false);
+  // with a loop the editor opens after a conscious confirmation
+  const startEdit = () => {
+    if (t?.profileEditable) setEditing(true);
+    else {
+      setAck(false);
+      setConfirm(true);
+    }
+  };
   const nf = new Intl.NumberFormat(lang, { maximumFractionDigits: 1 });
   const U = T.perHour.split('/')[0];
 
@@ -425,14 +436,15 @@ export function TherapyPage() {
               <h2 id="th-profile-h" className="m-0 text-[1.05rem] font-bold">{S.profileH}{t.profile ? <span className="font-medium text-muted"> · {t.profile.name}</span> : null}</h2>
               <SyncState t={t} lang={lang} />
             </div>
-            {!editing && t.profileEditable && t.profile ? (
-              <Button variant="secondary" onClick={() => setEditing(true)} data-testid="profile-edit"><Pencil aria-hidden="true" className="h-4 w-4" />{S.edit}</Button>
+            {!editing && t.readTherapy && t.profile ? (
+              <Button onClick={startEdit} data-testid="profile-edit"><Pencil aria-hidden="true" className="h-4 w-4" />{S.edit}</Button>
             ) : null}
           </div>
           {editing ? (
             <ProfileEditor
               t={t}
               subscriptionId={subId}
+              confirmLoop={!t.profileEditable}
               onCancel={() => setEditing(false)}
               onDone={(next) => {
                 th.setData(next);
@@ -463,17 +475,40 @@ export function TherapyPage() {
                   </div>
                   {t.profile.dia ? <p className="m-0 text-[0.85rem] text-muted">{fill(T.dia, { h: nf.format(t.profile.dia) })}</p> : null}
                 </>
-              ) : t.profileEditable ? (
+              ) : (
                 <div className="flex flex-col items-start gap-3 rounded-xl border border-dashed border-border p-5" data-testid="therapy-none">
                   <p className="m-0 text-[0.9rem]">{S.emptyEditable}</p>
-                  <Button onClick={() => setEditing(true)} data-testid="profile-fill"><Plus aria-hidden="true" className="h-4 w-4" />{S.fill}</Button>
+                  <Button onClick={startEdit} data-testid="profile-fill"><Plus aria-hidden="true" className="h-4 w-4" />{S.fill}</Button>
                 </div>
-              ) : (
-                <p className="m-0 text-[0.875rem] text-muted" data-testid="therapy-none">{T.none}</p>
               )}
             </>
           )}
         </section>
+        {confirm ? (
+          <Dialog open onOpenChange={setConfirm}>
+            <DialogContent title={S.confirmTitle} data-testid="profile-loop-confirm">
+              <p className="m-0">{fill(S.confirmP1, { app: loopApp })}</p>
+              <p className="m-0 text-muted">{S.confirmP2}</p>
+              <label className="flex items-start gap-2.5 rounded-xl border-2 border-border p-3">
+                <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} className="mt-1 h-4 w-4 accent-[var(--primary)]" data-testid="profile-loop-ack" />
+                <span className="font-semibold">{S.confirmCheck}</span>
+              </label>
+              <div className="flex flex-wrap justify-end gap-3">
+                <DialogClose asChild><Button variant="secondary">{S.cancel}</Button></DialogClose>
+                <Button
+                  disabled={!ack}
+                  data-testid="profile-loop-yes"
+                  onClick={() => {
+                    setConfirm(false);
+                    setEditing(true);
+                  }}
+                >
+                  {S.confirmYes}
+                </Button>
+              </div>
+            </DialogContent>
+          </Dialog>
+        ) : null}
       </>
     );
   }

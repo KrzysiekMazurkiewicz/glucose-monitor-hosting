@@ -10,7 +10,7 @@ import { previewText } from '@/features/account/previews/text';
 import { AccountShell } from '@/features/dashboard/AccountNav';
 import { cn } from '@/lib/utils';
 import { EntryDialog } from './EntryDialog';
-import { TodayChart, todayChartText, todayTotals } from './TodayChart';
+import { dosesLabel, TodayChart, todayChartText, todayTotals } from './TodayChart';
 import { useAccountMe, useGlucose, useNow } from './hooks';
 import { ARROW, ago, chartModel, deltaPer5, fmtDelta, fmtValue, gearRows, personName, statusOf, type GlucoseStatus } from './model';
 import { fill, liveText, type LiveText } from './text';
@@ -255,6 +255,8 @@ function Desktop({ people, p, setPick, range, setRange, now, lang, L, me, onAdd 
                     {l}
                   </span>
                 ))}
+                {g.basal ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2.5 w-4 rounded-sm border-t-2 border-[#4F72B8] bg-[#9DB3E3]/60" />{C.basal}</span> : null}
+                {g.basal?.temps.length && g.basal.schedule.length ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="w-4 border-t-2 border-dashed border-muted" />{C.basalPlan}</span> : null}
                 {chart.forecast && loop ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="w-4 border-t-2 border-dotted border-[var(--chart-line)]" />{s.forecast.replace('AAPS', loop.app)}</span> : null}
               </div>
             </>
@@ -265,7 +267,7 @@ function Desktop({ people, p, setPick, range, setRange, now, lang, L, me, onAdd 
               <span className="text-[0.75rem] font-bold uppercase tracking-[0.06em] text-muted">{C.today}</span>
               {totals.insulin || totals.carbs || totals.activity ? (
                 <>
-                  {totals.insulin ? <span><b>{fill(C.insulinSum, { u: num.format(totals.insulin) })}</b> <span className="text-muted">({fill(C.doses, { n: totals.doses })})</span></span> : null}
+                  {totals.insulin ? <span><b>{fill(C.insulinSum, { u: num.format(totals.insulin) })}</b> <span className="text-muted">({dosesLabel(lang, totals.doses)})</span></span> : null}
                   {totals.carbs ? <b>{fill(C.carbsSum, { g: num.format(totals.carbs) })}</b> : null}
                   {totals.activity ? <b>{fill(C.activitySum, { m: totals.activity })}</b> : null}
                 </>

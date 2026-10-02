@@ -141,6 +141,22 @@ describe('terapia z Nightscouta i pętli /v1/me/therapy', () => {
     expect((await h.api('GET', `/v1/me/therapy?subscriptionId=${a.subscriptionId}`, { token: other.token })).status).toBe(404);
   });
 
+  it('widok glukozy ma bazę na wykres: plan z profilu i bazy tymczasowe pętli; bez pobierania terapii null', async () => {
+    h = await createHarness();
+    const a = await person(h);
+    h.clock.advance(31 * 60_000);
+    await pollGlucose(h.ctx);
+    const g = await h.api('GET', '/v1/me/glucose', { token: a.token });
+    const basal = g.json.items[0].basal;
+    expect(basal.timeZone).toBe('Europe/Warsaw');
+    expect(basal.schedule[0]).toEqual({ min: 0, value: 0.6 });
+    expect(basal.temps.length).toBeGreaterThan(0);
+    expect(basal.temps[0]).toMatchObject({ rate: expect.any(Number), minutes: 120 });
+    await h.api('PUT', '/v1/me/instance/preferences', { token: a.token, body: { readTherapy: false } });
+    const off = await h.api('GET', '/v1/me/glucose', { token: a.token });
+    expect(off.json.items[0].basal).toBeNull();
+  });
+
   it('bez pętli (peny): profil jest, ale bez baz tymczasowych baza i TDD = null', async () => {
     h = await createHarness();
     const a = await person(h, { noLoop: true });
@@ -203,7 +219,7 @@ describe('edycja profilu w panelu PUT /v1/me/therapy/profile', () => {
     // walidacja
     expect((await h.api('PUT', '/v1/me/therapy/profile', { token: a.token, body: { ...body, basal: [{ min: 60, value: 1 }] } })).status).toBe(422);
   });
-  it('przy pętli: 409 loop_detected, nic nie trafia do Nightscouta', async () => {
+  it('przy pętli: bez potwierdzenia 409 loop_detected i nic nie trafia do Nightscouta; z confirmLoop profil jest zapisany', async () => {
     h = await createHarness();
     const a = await person(h);
     const t = await h.api('GET', '/v1/me/therapy', { token: a.token });
@@ -213,5 +229,10 @@ describe('edycja profilu w panelu PUT /v1/me/therapy/profile', () => {
     expect(r.json.code).toBe('loop_detected');
     await syncJournal(h.ctx);
     expect(h.nightscout.profiles.get(a.subdomain)).toBeUndefined();
+    const ok = await h.api('PUT', '/v1/me/therapy/profile', { token: a.token, body: { ...body, confirmLoop: true } });
+    expect(ok.status).toBe(200);
+    expect(ok.json.profileEdit).toMatchObject({ state: 'pending' });
+    expect(await syncJournal(h.ctx)).toMatchObject({ profiles: 1 });
+    expect(h.nightscout.profiles.get(a.subdomain)).toHaveLength(1);
   });
 });

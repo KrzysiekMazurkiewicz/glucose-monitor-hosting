@@ -55,8 +55,7 @@ describe('Journal ↔ Nightscout, person settings, therapy', () => {
     expect(prof).toHaveTextContent('Dzień');
     expect(prof).toHaveTextContent('Carb ratio');
     expect(prof).toHaveTextContent('Insulin duration: 5 h');
-    expect(within(prof).getByTestId('profile-loop')).toHaveTextContent('The profile belongs to AAPS');
-    expect(within(prof).queryByTestId('profile-edit')).not.toBeInTheDocument();
+    expect(within(prof).getByTestId('profile-loop')).toHaveTextContent('This person uses AAPS');
     expect(screen.getByTestId('therapy-loop')).toBeInTheDocument();
     expect(within(screen.getByTestId('account-nav')).getByRole('link', { name: /^Therapy$/ })).toHaveAttribute('aria-current', 'page');
   });
@@ -88,6 +87,26 @@ describe('Journal ↔ Nightscout, person settings, therapy', () => {
     expect(put).toHaveBeenCalledWith(expect.objectContaining({ name: 'Dzień', dia: 5, basal: expect.arrayContaining([{ min: 1380, value: 0.4 }]), targets: [{ min: 0, low: 100, high: 120 }] }), expect.any(String));
     expect(screen.getByTestId('profile-sync')).toHaveTextContent('Saved in Nightscout');
     expect(screen.getByTestId('therapy-profile')).toHaveTextContent('23:00 0.4 U/h');
+  });
+
+  it('Therapy: with a loop the profile is edited after a conscious confirmation and saved with confirmLoop', async () => {
+    await setupI18n('en');
+    const user = userEvent.setup();
+    const api = makeApi((db) => seedCustomer(db));
+    const put = vi.spyOn(api, 'updateTherapyProfile');
+    renderApp('/dashboard/therapy', api);
+    await user.click(await screen.findByTestId('profile-edit'));
+    const dlg = await screen.findByTestId('profile-loop-confirm');
+    expect(dlg).toHaveTextContent('activate it in the app');
+    expect(within(dlg).getByTestId('profile-loop-yes')).toBeDisabled();
+    await user.click(within(dlg).getByTestId('profile-loop-ack'));
+    await user.click(within(dlg).getByTestId('profile-loop-yes'));
+    const ed = await screen.findByTestId('profile-editor');
+    await user.click(within(ed).getByTestId('profile-save'));
+    await waitFor(() => expect(screen.queryByTestId('profile-editor')).not.toBeInTheDocument());
+    expect(put).toHaveBeenCalledWith(expect.objectContaining({ confirmLoop: true }), expect.any(String));
+    // without the confirmation the API refuses
+    await expect(api.updateTherapyProfile({ dia: 5, basal: [{ min: 0, value: 1 }], carbRatio: [{ min: 0, value: 10 }], sens: [{ min: 0, value: 50 }], targets: [{ min: 0, low: 100, high: 120 }] })).rejects.toMatchObject({ problem: { code: 'loop_detected' } });
   });
 
   it('Reports link to the therapy screen', async () => {
@@ -131,8 +150,9 @@ describe('Journal ↔ Nightscout, person settings, therapy', () => {
     const real = api.getJournal.bind(api);
     vi.spyOn(api, 'getJournal').mockImplementation(async (q, o) => {
       const j = await real(q, o);
-      const now = Date.now();
-      const micro = Array.from({ length: 6 }, (_, i) => ({ ...j.items.find((x) => x.kind === 'insulin')!, id: `ns:micro:${i}`, at: new Date(now - (10 + i * 5) * 60_000).toISOString(), insulin: 0.2, title: null, tags: [] }));
+      // yesterday 03:00–03:25 UTC: away from the mock's Nightscout meals and doses (07:30, 12:30, 18:30 UTC)
+      const base = Math.floor(Date.now() / 86_400_000) * 86_400_000 - 86_400_000 + 3 * 3_600_000;
+      const micro = Array.from({ length: 6 }, (_, i) => ({ ...j.items.find((x) => x.kind === 'insulin')!, id: `ns:micro:${i}`, at: new Date(base + i * 5 * 60_000).toISOString(), insulin: 0.2, title: null, tags: [] }));
       return { ...j, items: [...micro, ...j.items].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)) };
     });
     renderApp('/dashboard/journal', api);
