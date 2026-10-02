@@ -17,7 +17,7 @@ export const MODERN_ANDROID = 12;
 
 /**
  * Ostatnia wersja AAPS, która instaluje się na danym Androidzie
- * (https://androidaps.readthedocs.io/en/latest/Maintenance/ReleaseNotes.html).
+ * (release notes AAPS: Maintenance/ReleaseNotes).
  * Zawsze na liście dozwolonych, także poniżej `AAPS_MIN_VERSION`.
  */
 export const LEGACY_AAPS_LINES = [
