@@ -13,6 +13,7 @@ General rules are the same as for the rest of `/v1/me/*`:
 - errors as `application/problem+json` with `code` (see "Problem fields" below);
 - everything is scoped to the account from the session;
 - `subscriptionId` picks the person, as in the other screens;
+- **each person sees only their own keys and builds** (backend 4ad2767): every route by id (`builds/{id}`, `…/download`, `keys/{id}`, `…/backup`, `files/{buildId}`) takes `?subscriptionId=` – the person picked on the screen. A resource of another person of the SAME account is a 404 (`aaps_build_not_found` / `aaps_key_not_found`), indistinguishable from a missing one; the screen shows the problem alert, never foreign data. The front always sends it (the parameter is optional only for old clients);
 - **keys are counted per person** (subscription), **build limits per account** (`limits.buildsPerDay` is shared by all people);
 - bodies are JSON everywhere except `POST /keys/upload` (multipart; elsewhere the backend answers 415).
 
@@ -26,15 +27,15 @@ Times are ISO 8601 strings in UTC.
 | GET | `/v1/me/aaps/versions` | – | `AapsVersionsDto` |
 | POST | `/v1/me/aaps/versions/refresh` | – | `AapsVersionsDto`; throttled (default 5 min, shared): too early → 429 `refresh_throttled` + `Retry-After` |
 | GET | `/v1/me/aaps/builds?subscriptionId=` | – | `AapsBuildDto[]`, newest first |
-| GET | `/v1/me/aaps/builds/{id}` | – | `AapsBuildDto` |
+| GET | `/v1/me/aaps/builds/{id}?subscriptionId=` | – | `AapsBuildDto` |
 | POST | `/v1/me/aaps/builds` | `AapsBuildRequest`, header **`Idempotency-Key` (required)** | **201** `AapsBuildDto` (status `queued`); a repeat with the same key + body returns the same build |
-| DELETE | `/v1/me/aaps/builds/{id}` | – | 204, cancels a `queued` or `building` build |
-| POST | `/v1/me/aaps/builds/{id}/download` | – | `AapsDownloadDto` (one-time link) |
+| DELETE | `/v1/me/aaps/builds/{id}?subscriptionId=` | – | 204, cancels a `queued` or `building` build |
+| POST | `/v1/me/aaps/builds/{id}/download?subscriptionId=` | – | `AapsDownloadDto` (one-time link) |
 | GET | `/v1/aaps/downloads/{token}` | – | the file (APK or PKCS#12). **Public** (no session), opened by the browser, works **once**, ~10 min; expired / used / unknown → 404 `download_expired` |
 | POST | `/v1/me/aaps/keys` | `{ subscriptionId, name, password }` | `AapsKeyDto`, generates a key |
 | POST | `/v1/me/aaps/keys/upload` | multipart: `subscriptionId`, `name`, `password`, `file` (.jks / .keystore, **max 256 KiB**; whole body max 320 KB) | `AapsKeyDto` |
-| POST | `/v1/me/aaps/keys/{id}/backup` | **no body**; optional `{ password }` | `AapsDownloadDto`, link to the encrypted copy |
-| DELETE | `/v1/me/aaps/keys/{id}` | – | 204 |
+| POST | `/v1/me/aaps/keys/{id}/backup?subscriptionId=` | **no body**; optional `{ password }` | `AapsDownloadDto`, link to the encrypted copy |
+| DELETE | `/v1/me/aaps/keys/{id}?subscriptionId=` | – | 204 |
 | DELETE | `/v1/me/aaps/files/{buildId}` | – | 204 |
 | DELETE | `/v1/me/aaps/files?subscriptionId=` | – | 204, deletes every APK of the person; the keys stay |
 
@@ -233,3 +234,15 @@ RAM; **does not count to the daily limit**; the screen says "Serwer budujący je
 - **Mock scenarios** (`?mock=` names): `aaps-builder-off` (builder off → banner, 503 on keys/builds), `aaps-backup-password` (backup needs the key password → 422),
   `aaps-client-off` (variant `client` → 422 on `variant`). The mock also implements the 5-minute refresh throttle, one-use download tokens
   (`redeemAapsDownload`, mock only), 5 keys per person and the Idempotency-Key replay of `POST /builds`.
+
+## Coming back from a dead download link (`/aaps?download=expired`)
+
+`GET /v1/aaps/downloads/{token}` answers a browser (`Accept: text/html`) for an expired, used or unknown token with **303 → `{APP_URL}/aaps?download=expired`**
+(API clients still get 404 `download_expired`). The front:
+
+- forwards `/aaps?download=expired` to `/dashboard/aaps?download=expired` (route `aaps`; any other query is dropped);
+- no session → `/login` with `state.from = '/dashboard/aaps?download=expired'`; after a password sign-in the person lands back there (only an own `/dashboard…` path is accepted);
+- the AAPS screen shows a `role="alert"` – PL „Link do pobrania wygasł lub został już użyty — wygeneruj nowy” (EN / DE alike) – with **Wygeneruj nowy link**
+  (`POST /builds/{id}/download?subscriptionId=` for the picked person's latest finished build; the link is shown on the "Done" view) and **Zamknij komunikat**;
+  without a downloadable file only the message and "Close" are offered;
+- both buttons remove `download` from the URL (other parameters, e.g. `?i=<person>`, stay).

@@ -1125,20 +1125,20 @@ export class MockApi implements GlucoApi {
     return this.slots().filter((x) => x.instance).map((x) => this.aapsOf(x.subscription.id));
   }
 
-  private aapsBuild(id: string): { a: MockAaps; index: number; subId: string } {
-    for (const [subId, a] of Object.entries(this.db.aaps ?? {})) {
-      const index = a.builds.findIndex((b) => b.id === id);
-      if (index >= 0) return { a, index, subId };
-    }
-    return fail('aaps_build_not_found', 404, 'No such build');
+  /** like the backend: a resource of another person (subscription) of the same account is a 404 with the code of the resource, same as a missing one */
+  private aapsBuild(id: string, subscriptionId: string): { a: MockAaps; index: number; subId: string } {
+    const subId = this.slotOf(subscriptionId).subscription.id;
+    const a = this.aapsOf(subId);
+    const index = a.builds.findIndex((b) => b.id === id);
+    if (index < 0) fail('aaps_build_not_found', 404, 'No such build');
+    return { a, index, subId };
   }
 
-  private aapsKey(id: string): { a: MockAaps; index: number } {
-    for (const a of Object.values(this.db.aaps ?? {})) {
-      const index = a.keys.findIndex((k) => k.id === id);
-      if (index >= 0) return { a, index };
-    }
-    return fail('aaps_key_not_found', 404, 'No such key');
+  private aapsKey(id: string, subscriptionId: string): { a: MockAaps; index: number } {
+    const a = this.aapsOf(this.slotOf(subscriptionId).subscription.id);
+    const index = a.keys.findIndex((k) => k.id === id);
+    if (index < 0) fail('aaps_key_not_found', 404, 'No such key');
+    return { a, index };
   }
 
   async getAaps(subscriptionId: string, o?: CallOptions): Promise<AapsStateDto> {
@@ -1232,9 +1232,9 @@ export class MockApi implements GlucoApi {
     return structuredClone(listBuilds(this.aapsOf(slot.subscription.id), Date.now()));
   }
 
-  async getAapsBuild(id: string, o?: CallOptions): Promise<AapsBuildDto> {
+  async getAapsBuild(id: string, subscriptionId: string, o?: CallOptions): Promise<AapsBuildDto> {
     await this.gate(o);
-    const { a, index } = this.aapsBuild(id);
+    const { a, index } = this.aapsBuild(id, subscriptionId);
     return structuredClone(listBuilds({ ...a, builds: [a.builds[index]!] }, Date.now())[0]!);
   }
 
@@ -1268,20 +1268,20 @@ export class MockApi implements GlucoApi {
     return structuredClone(listBuilds({ ...a, builds: [b] }, now)[0]!);
   }
 
-  async cancelAapsBuild(id: string): Promise<void> {
+  async cancelAapsBuild(id: string, subscriptionId: string): Promise<void> {
     await this.gate();
     this.csrfCheck();
-    const { a, index } = this.aapsBuild(id);
+    const { a, index } = this.aapsBuild(id, subscriptionId);
     const b = liveBuild(a.builds[index]!, Date.now());
     if (b.status !== 'queued' && b.status !== 'building') fail('transition_not_allowed', 409, 'Only a queued or running build can be canceled');
     a.builds[index] = { ...b, plan: undefined, status: 'canceled', queue: null, etaFinishAt: null, finishedAt: new Date().toISOString() };
     this.persist(this.db);
   }
 
-  async aapsDownload(id: string): Promise<AapsDownloadDto> {
+  async aapsDownload(id: string, subscriptionId: string): Promise<AapsDownloadDto> {
     await this.gate();
     this.csrfCheck();
-    const { a, index } = this.aapsBuild(id);
+    const { a, index } = this.aapsBuild(id, subscriptionId);
     const b = liveBuild(a.builds[index]!, Date.now());
     if (b.status !== 'done' || !b.file || b.fileDeleted || Date.parse(b.file.expiresAt) < Date.now()) fail('aaps_build_not_found', 404, 'The file is not available any more');
     return this.issueDownload('apk', b.file.fileName);
@@ -1338,28 +1338,28 @@ export class MockApi implements GlucoApi {
     return { fileName: d.fileName };
   }
 
-  async aapsKeyBackup(id: string, password?: string): Promise<AapsDownloadDto> {
+  async aapsKeyBackup(id: string, subscriptionId: string, password?: string): Promise<AapsDownloadDto> {
     await this.gate();
     this.csrfCheck();
-    this.aapsKey(id);
+    this.aapsKey(id, subscriptionId);
     if (this.db.aapsBackupRequirePassword && !password) invalid([{ field: 'password', code: 'required', message: 'The key password is required for the backup' }]);
     return this.issueDownload('key', 'aaps-key-backup.p12');
   }
 
-  async deleteAapsKey(id: string): Promise<void> {
+  async deleteAapsKey(id: string, subscriptionId: string): Promise<void> {
     await this.gate();
     this.csrfCheck();
-    const { a, index } = this.aapsKey(id);
+    const { a, index } = this.aapsKey(id, subscriptionId);
     const k = a.keys[index]!;
     if (a.builds.some((b) => b.keyId === k.id && (b.status === 'queued' || b.status === 'building'))) fail('aaps_key_in_use', 409, 'The key is used by a queued or running build');
     a.keys.splice(index, 1);
     this.persist(this.db);
   }
 
-  async deleteAapsFile(buildId: string): Promise<void> {
+  async deleteAapsFile(buildId: string, subscriptionId: string): Promise<void> {
     await this.gate();
     this.csrfCheck();
-    const { a, index } = this.aapsBuild(buildId);
+    const { a, index } = this.aapsBuild(buildId, subscriptionId);
     a.builds[index] = { ...a.builds[index]!, fileDeleted: true };
     this.persist(this.db);
   }

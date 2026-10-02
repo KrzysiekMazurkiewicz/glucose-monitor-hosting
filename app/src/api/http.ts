@@ -320,12 +320,12 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     getAaps: (subscriptionId, o) => get<AapsStateDto>(`/me/aaps${subQ(subscriptionId)}`, o),
     getAapsVersions: (o) => get<AapsVersionsDto>('/me/aaps/versions', o),
     listAapsBuilds: (subscriptionId, o) => get<AapsBuildDto[]>(`/me/aaps/builds${subQ(subscriptionId)}`, o),
-    getAapsBuild: (id, o) => get<AapsBuildDto>(`/me/aaps/builds/${encodeURIComponent(id)}`, o),
+    getAapsBuild: (id, subscriptionId, o) => get<AapsBuildDto>(`/me/aaps/builds/${encodeURIComponent(id)}${subQ(subscriptionId)}`, o),
     createAapsBuild: (body, key) => request<AapsBuildDto>('POST', '/me/aaps/builds', { body, key }),
-    cancelAapsBuild: async (id) => {
-      await request<void>('DELETE', `/me/aaps/builds/${encodeURIComponent(id)}`);
+    cancelAapsBuild: async (id, subscriptionId) => {
+      await request<void>('DELETE', `/me/aaps/builds/${encodeURIComponent(id)}${subQ(subscriptionId)}`);
     },
-    aapsDownload: (id) => request<AapsDownloadDto>('POST', `/me/aaps/builds/${encodeURIComponent(id)}/download`),
+    aapsDownload: (id, subscriptionId) => request<AapsDownloadDto>('POST', `/me/aaps/builds/${encodeURIComponent(id)}/download${subQ(subscriptionId)}`),
     createAapsKey: (body) => request<AapsKeyDto>('POST', '/me/aaps/keys', { body }),
     uploadAapsKey: ({ subscriptionId, name, password, file }) => {
       const form = new FormData();
@@ -335,12 +335,12 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
       form.append('file', file, file.name);
       return request<AapsKeyDto>('POST', '/me/aaps/keys/upload', { form });
     },
-    aapsKeyBackup: (id, password) => request<AapsDownloadDto>('POST', `/me/aaps/keys/${encodeURIComponent(id)}/backup`, password ? { body: { password } } : {}),
-    deleteAapsKey: async (id) => {
-      await request<void>('DELETE', `/me/aaps/keys/${encodeURIComponent(id)}`);
+    aapsKeyBackup: (id, subscriptionId, password) => request<AapsDownloadDto>('POST', `/me/aaps/keys/${encodeURIComponent(id)}/backup${subQ(subscriptionId)}`, password ? { body: { password } } : {}),
+    deleteAapsKey: async (id, subscriptionId) => {
+      await request<void>('DELETE', `/me/aaps/keys/${encodeURIComponent(id)}${subQ(subscriptionId)}`);
     },
-    deleteAapsFile: async (buildId) => {
-      await request<void>('DELETE', `/me/aaps/files/${encodeURIComponent(buildId)}`);
+    deleteAapsFile: async (buildId, subscriptionId) => {
+      await request<void>('DELETE', `/me/aaps/files/${encodeURIComponent(buildId)}${subQ(subscriptionId)}`);
     },
     refreshAapsVersions: () => request<AapsVersionsDto>('POST', '/me/aaps/versions/refresh'),
     getAapsBuilder: (o) => get<AapsBuilderDto>('/me/aaps/builder', o),

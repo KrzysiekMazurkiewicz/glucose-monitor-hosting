@@ -22,7 +22,10 @@ export function LoginPage() {
   const mode = useApiMode();
   const nav = useNavigate();
   const loc = useLocation();
-  const expired = (loc.state as { reason?: string } | null)?.reason === 'expired';
+  const state = loc.state as { reason?: string; from?: unknown } | null;
+  const expired = state?.reason === 'expired';
+  // back to the account screen the person was on (e.g. /dashboard/aaps?download=expired); only an own /dashboard path is taken
+  const from = typeof state?.from === 'string' && /^\/dashboard(\/[\w-]*)*(\?[\w=&%.-]*)?$/.test(state.from) ? state.from : null;
   const { refresh } = useAuth();
   const { announce } = useLive();
   const [email, setEmail] = useState('');
@@ -46,7 +49,7 @@ export function LoginPage() {
     try {
       await api.login({ email: email.trim(), password });
       const s = await refresh();
-      nav(s.role === 'admin' ? '/admin' : '/dashboard', { replace: true });
+      nav(s.role === 'admin' ? '/admin' : from ?? '/dashboard', { replace: true });
     } catch (err) {
       const p = toProblem(err);
       setProblem(p);

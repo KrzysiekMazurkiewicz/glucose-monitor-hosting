@@ -323,7 +323,7 @@ describe('AAPS – one-time download link (qrPng is null)', () => {
     const api = await doneApi();
     const sub = await subOf(api);
     const id = (await api.getAaps(sub)).lastDone!.id;
-    const l = await api.aapsDownload(id);
+    const l = await api.aapsDownload(id, sub);
     const token = l.url.split('/').pop()!;
     expect(l.url).toMatch(/^\/v1\/aaps\/downloads\/[0-9a-f]{64}$/);
     expect(l.qrPng).toBeNull();
@@ -366,19 +366,19 @@ describe('AAPS – keys', () => {
       db.aapsBackupRequirePassword = true;
     });
     const real = api.aapsKeyBackup.bind(api);
-    const spy = vi.spyOn(api, 'aapsKeyBackup').mockImplementation(async (id, pw) => ({ ...(await real(id, pw)), url: '#done' }));
+    const spy = vi.spyOn(api, 'aapsKeyBackup').mockImplementation(async (id, sub, pw) => ({ ...(await real(id, sub, pw)), url: '#done' }));
     renderApp('/dashboard/aaps', api);
     await screen.findByTestId('aaps-overview');
     await user.click(screen.getByRole('button', { name: 'Keys & files' }));
     const row = (await screen.findAllByTestId('aaps-key-row'))[0]!;
     await user.click(within(row).getByRole('button', { name: /backup|copy/i }));
     const dlg = await screen.findByTestId('aaps-backup-pw');
-    expect(spy.mock.calls[0]).toEqual([expect.any(String), undefined]);
+    expect(spy.mock.calls[0]).toEqual([expect.any(String), expect.any(String), undefined]);
     expect(within(dlg).getByTestId('aaps-backup-pw-go')).toBeDisabled();
     await user.type(within(dlg).getByTestId('aaps-backup-pw-input'), 'secret-pw-1');
     await user.click(within(dlg).getByTestId('aaps-backup-pw-go'));
     await waitFor(() => expect(spy).toHaveBeenCalledTimes(2));
-    expect(spy.mock.calls[1]).toEqual([expect.any(String), 'secret-pw-1']);
+    expect(spy.mock.calls[1]).toEqual([expect.any(String), expect.any(String), 'secret-pw-1']);
     await waitFor(() => expect(screen.queryByTestId('aaps-backup-pw')).not.toBeInTheDocument());
   });
 

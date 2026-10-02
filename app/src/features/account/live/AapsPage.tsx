@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useApi, useMockControl } from '@/api/context';
 import type { AapsDemoStage } from '@/api/ports';
 import { toProblem } from '@/api/problem';
@@ -655,7 +655,7 @@ function Building({ b, name, now, T, onCancel }: { b: AapsBuildDto; name: string
   );
 }
 
-function Done({ b, s, name, now, T, lang, host, go }: { b: AapsBuildDto; s: AapsStateDto; name: string; now: number; T: AapsText; lang: string; host: string | null; go: (l: Local) => void }) {
+function Done({ b, s, subId, name, now, T, lang, host, go, autoLink, onAutoLink }: { b: AapsBuildDto; s: AapsStateDto; subId: string; name: string; now: number; T: AapsText; lang: string; host: string | null; go: (l: Local) => void; autoLink?: boolean; onAutoLink?: () => void }) {
   const api = useApi();
   const [copied, setCopied] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
@@ -677,7 +677,7 @@ function Done({ b, s, name, now, T, lang, host, go }: { b: AapsBuildDto; s: Aaps
     setBusy(true);
     setProblem(null);
     try {
-      const l = await api.aapsDownload(b.id);
+      const l = await api.aapsDownload(b.id, subId);
       setTick(Date.now());
       setLink(l);
       if (open) window.location.assign(l.url);
@@ -687,6 +687,15 @@ function Done({ b, s, name, now, T, lang, host, go }: { b: AapsBuildDto; s: Aaps
       setBusy(false);
     }
   }
+  // arriving from a dead link (?download=expired): the new link is requested once, right away
+  const auto = useRef(false);
+  useEffect(() => {
+    if (!autoLink || auto.current || !file) return;
+    auto.current = true;
+    onAutoLink?.();
+    void getLink(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoLink, file]);
   const qr = link?.qrPng && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(link.qrPng) ? link.qrPng : null;
   const cell = 'flex flex-col gap-[3px] bg-surface2/70 px-3.5 py-3';
   const step = (n: number, body: React.ReactNode) => (
@@ -888,7 +897,7 @@ function Keys({ s, subId, name, now, T, lang, go, reload }: { s: AapsStateDto; s
     setBusy(true);
     setProblem(null);
     try {
-      window.location.assign((await api.aapsKeyBackup(k.id, password)).url);
+      window.location.assign((await api.aapsKeyBackup(k.id, subId, password)).url);
       setPwFor(null);
     } catch (e) {
       const p = toProblem(e);
@@ -929,7 +938,7 @@ function Keys({ s, subId, name, now, T, lang, go, reload }: { s: AapsStateDto; s
               </div>
               <div className="flex flex-wrap gap-2">
                 <button type="button" disabled={busy} onClick={() => void backup(k)} className={small}>{T.backup}</button>
-                <button type="button" onClick={() => setConfirm({ title: fill(T.confirmDeleteKey, { key: k.name }), text: T.confirmDeleteKeyP, run: async () => { await run(() => api.deleteAapsKey(k.id), T.deleted); } })} className={del}>{T.remove}</button>
+                <button type="button" onClick={() => setConfirm({ title: fill(T.confirmDeleteKey, { key: k.name }), text: T.confirmDeleteKeyP, run: async () => { await run(() => api.deleteAapsKey(k.id, subId), T.deleted); } })} className={del}>{T.remove}</button>
               </div>
             </li>
           ))}
@@ -948,7 +957,7 @@ function Keys({ s, subId, name, now, T, lang, go, reload }: { s: AapsStateDto; s
                   {formatDate(f.createdAt, lang)} · {f.sizeMb} MB · <span className={cn(soon && 'font-bold text-g-high')}>{fill(T.fileExp, { exp: formatDate(f.expiresAt, lang) })}</span>
                 </span>
                 <button type="button" onClick={() => go({ k: 'done', buildId: f.buildId })} className="h-[34px] rounded-[9px] border border-border bg-surface px-3 text-[0.8rem] font-semibold">{T.hDownload}</button>
-                <button type="button" onClick={() => setConfirm({ title: fill(T.confirmDeleteFile, { v: f.version }), text: T.confirmDeleteFileP, run: async () => { await run(() => api.deleteAapsFile(f.buildId), T.deleted); } })} className={del}>{T.remove}</button>
+                <button type="button" onClick={() => setConfirm({ title: fill(T.confirmDeleteFile, { v: f.version }), text: T.confirmDeleteFileP, run: async () => { await run(() => api.deleteAapsFile(f.buildId, subId), T.deleted); } })} className={del}>{T.remove}</button>
               </li>
             );
           })}
@@ -1097,6 +1106,11 @@ export function AapsPage() {
   const [now, setNow] = useState(() => Date.now());
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
   const s = subId ? states.data?.[subId] : undefined;
+  // coming back from a dead one-time link: the backend redirects /aaps?download=expired here; closing the notice removes the parameter
+  const [params, setParams] = useSearchParams();
+  const expiredNotice = params.get('download') === 'expired';
+  const [fresh, setFresh] = useState<string | null>(null);
+  const closeNotice = () => setParams((p) => { const n = new URLSearchParams(p); n.delete('download'); return n; }, { replace: true });
   const reloadStates = states.reload;
   const reloadBuilder = builder.reload;
 
@@ -1124,13 +1138,14 @@ export function AapsPage() {
   // an older build (from the history) is not in the state: fetch it
   const wantId = local?.buildId;
   const known = !wantId || !!buildFor(wantId);
-  const extra = useAsync<AapsBuildDto | null>((signal) => (known ? Promise.resolve(null) : api.getAapsBuild(wantId!, { signal })), [api, wantId, known]);
+  const extra = useAsync<AapsBuildDto | null>((signal) => (known || !subId ? Promise.resolve(null) : api.getAapsBuild(wantId!, subId, { signal })), [api, wantId, known, subId]);
   const shownBuild = wantId ? buildFor(wantId) ?? extra.data ?? null : buildFor();
 
   async function cancel(b: AapsBuildDto) {
     setProblem(null);
+    if (!subId) return;
     try {
-      await api.cancelAapsBuild(b.id);
+      await api.cancelAapsBuild(b.id, subId);
       setLocal({ k: 'overview' });
       reloadStates();
     } catch (e) {
@@ -1178,7 +1193,7 @@ export function AapsPage() {
         {view === 'wizard' ? <Wizard key={`${subId}-${local?.retry?.id ?? ''}`} s={s} name={name} versions={versions.data ?? null} T={T} lang={lang} subId={subId} retry={local?.retry} builderDown={builderDown} onVersions={versions.setData} onStale={versions.reload} onCancel={() => go(null)} onDone={() => { setLocal(null); setNow(Date.now()); reloadStates(); }} /> : null}
         {view === 'queue' && s.active ? <Queue b={s.active} s={s} name={name} now={now} T={T} lang={lang} builder={builder.data ?? null} onCancel={() => void cancel(s.active!)} /> : null}
         {view === 'building' && s.active ? <Building b={s.active} name={name} now={now} T={T} onCancel={() => void cancel(s.active!)} /> : null}
-        {view === 'done' && shownBuild ? <Done b={shownBuild} s={s} name={name} now={now} T={T} lang={lang} host={instance?.url ?? null} go={go} /> : null}
+        {view === 'done' && shownBuild ? <Done b={shownBuild} s={s} subId={subId} autoLink={!!fresh && fresh === shownBuild.id} onAutoLink={() => setFresh(null)} name={name} now={now} T={T} lang={lang} host={instance?.url ?? null} go={go} /> : null}
         {view === 'error' && shownBuild ? <ErrorView b={shownBuild} T={T} go={go} /> : null}
         {(view === 'done' || view === 'error') && !shownBuild ? (extra.status === 'error' ? <ProblemAlert problem={extra.error} onRetry={extra.reload} /> : <Skeleton className="h-64 w-full" />) : null}
         {view === 'history' ? <History s={s} subId={subId} name={name} T={T} lang={lang} go={go} /> : null}
@@ -1208,6 +1223,15 @@ export function AapsPage() {
             })}
           </div>
         ) : null}
+        {expiredNotice ? (
+          <ExpiredNotice
+            T={T}
+            canRenew={!!s?.lastDone?.file}
+            loaded={!!s}
+            onRenew={() => { if (s?.lastDone) { setFresh(s.lastDone.id); setLocal({ k: 'done', buildId: s.lastDone.id }); } closeNotice(); }}
+            onClose={closeNotice}
+          />
+        ) : null}
         {control && subId ? <DemoBar view={view} onPick={(st) => {
           if (st.demo) {
             control.aapsDemo(subId, st.demo);
@@ -1219,6 +1243,22 @@ export function AapsPage() {
         {body}
       </div>
     </AccountShell>
+  );
+}
+
+/** `?download=expired`: the one-time link was dead (used, older than 10 min or unknown) – a clear alert and a way to a new one */
+function ExpiredNotice({ T, canRenew, loaded, onRenew, onClose }: { T: AapsText; canRenew: boolean; loaded: boolean; onRenew: () => void; onClose: () => void }) {
+  return (
+    <div role="alert" className={cn('flex flex-wrap items-center gap-3 rounded-2xl px-5 py-4', note.warn)} data-testid="aaps-expired-notice">
+      <div className="flex min-w-0 flex-1 basis-[260px] flex-col gap-0.5">
+        <span className="text-[0.94rem] font-bold">{T.expiredH}</span>
+        {canRenew || !loaded ? null : <span className="text-[0.8rem]">{T.expiredNoFile}</span>}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {canRenew ? <button type="button" onClick={onRenew} className="h-10 rounded-[10px] bg-primary px-4 text-[0.875rem] font-bold text-primary-foreground hover:opacity-90" data-testid="aaps-expired-new">{T.expiredNew}</button> : null}
+        <button type="button" onClick={onClose} className="h-10 rounded-[10px] border border-[#D8B97F] bg-transparent px-4 text-[0.875rem] font-semibold" data-testid="aaps-expired-close">{T.expiredClose}</button>
+      </div>
+    </div>
   );
 }
 

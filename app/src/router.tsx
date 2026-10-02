@@ -1,5 +1,5 @@
 import { lazy, type ComponentType } from 'react';
-import { Outlet, type RouteObject } from 'react-router-dom';
+import { Navigate, Outlet, useSearchParams, type RouteObject } from 'react-router-dom';
 import { Layout } from '@/components/layout/Layout';
 import { Landing } from '@/features/landing/Landing';
 import { WizardProvider } from '@/features/wizard/WizardContext';
@@ -36,6 +36,16 @@ const LoginPage = page(() => import('@/features/auth/LoginPage'), 'LoginPage');
 const VerifyPage = page(() => import('@/features/auth/VerifyPage'), 'VerifyPage');
 const NotFound = page(() => import('@/features/NotFound'), 'NotFound');
 const LegalPage = lazy(async () => ({ default: (await import('@/features/legal/LegalPage')).LegalPage }));
+
+/**
+ * The backend answers a dead one-time download link with 303 → `{APP_URL}/aaps?download=expired` (openapi). The screen lives at /dashboard/aaps,
+ * so the short path is forwarded there (only the known `download=expired` is carried over). Not signed in? The screen's own session check
+ * sends the person to /login and, after signing in, back to this address.
+ */
+export function AapsShortLink() {
+  const [params] = useSearchParams();
+  return <Navigate to={params.get('download') === 'expired' ? '/dashboard/aaps?download=expired' : '/dashboard/aaps'} replace />;
+}
 
 function WizardScope() {
   return (
@@ -76,6 +86,7 @@ export const routes: RouteObject[] = [
       { path: 'dashboard/journal', element: <JournalPage /> },
       { path: 'dashboard/reports', element: <ReportsPage /> },
       { path: 'dashboard/therapy', element: <TherapyPage /> },
+      { path: 'aaps', element: <AapsShortLink /> },
       { path: 'dashboard/aaps', element: <AapsPage /> },
       { path: 'dashboard/people', element: <Dashboard /> },
       { path: 'dashboard/steps', element: <FirstSteps /> },

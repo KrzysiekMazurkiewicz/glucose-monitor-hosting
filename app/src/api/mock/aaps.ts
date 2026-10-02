@@ -282,8 +282,11 @@ export function mockNextWindowStart(w: AapsBuildWindowDto, now: number): string 
     const iso = day.getUTCDay() === 0 ? 7 : day.getUTCDay();
     if (!w.days.includes(iso)) continue;
     const wall = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), h, m);
-    let t = wall - offsetMin(wall) * 60_000;
-    t = wall - offsetMin(t) * 60_000;
+    // a wall-clock time that happens twice (clocks go back) is the FIRST one; one that does not exist (clocks go forward) moves on with the new offset
+    const guesses = [wall - offsetMin(wall - DAY) * 60_000, wall - offsetMin(wall + DAY) * 60_000];
+    const real = guesses.filter((g) => wall - offsetMin(g) * 60_000 === g);
+    let t = real.length ? Math.min(...real) : wall - offsetMin(wall) * 60_000;
+    if (!real.length) t = wall - offsetMin(t) * 60_000;
     if (t < now) continue;
     const off = offsetMin(t);
     const sign = off < 0 ? '-' : '+';
