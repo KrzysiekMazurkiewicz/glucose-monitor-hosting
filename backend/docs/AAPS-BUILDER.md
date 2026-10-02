@@ -100,6 +100,10 @@ Plik `.cancel` (i `job`, `work/`, `apk/`) **zostaje**, dopóki host nie potwierd
 * `aaps_builds.logs`: redakcja haseł klucza zlecenia (z odszyfrowanego klucza), `Bearer`/`Basic` oraz ścieżek vaultu. `build.log` pochodzi z hosta (tekst niezaufany), więc redakcja jest „best effort”.
 * `POST /v1/me/aaps/versions/refresh`: atomowe zajęcie okna (`INSERT … ON CONFLICT … WHERE`); nieudane odświeżenie też zużywa okno `AAPS_REFRESH_MIN_INTERVAL_MINUTES`.
 
+## 8b. Osoby (instancje) jednego konta
+
+Brak osobnego użytkownika w schemacie: „osoba” = subskrypcja (instancja Nightscout), a sesja jest na konto. Klucze, zlecenia, pliki, logi i linki są przypisane do osoby (`subscription_id`). Trasy po ID zasobu (`/builds/{id}`, `/builds/{id}/download`, `/keys/{id}`, `/keys/{id}/backup`, `/files/{buildId}`) przyjmują opcjonalne `?subscriptionId=`: zasób innej osoby tego samego konta → 404 z kodem zasobu, nieodróżnialny od nieistniejącego. Bez parametru zasób jest szukany w obrębie konta (zgodność z obecnym frontem, który go nie wysyła). Prawdziwa izolacja wymaga więc, by klient wysyłał `subscriptionId` (albo osobnych logowań) – bez tego granicą bezpieczeństwa jest konto. Publiczny token pobrania jest „capability” (kto go ma, pobierze plik, jeden raz).
+
 ## 8c. Znane ograniczenia
 
 * **Rotacja `ENCRYPTION_KEY`:** `enc_version` jest zapisywane przy kluczach, ale `decryptKey` go nie czyta – rotacja wymaga ręcznego ponownego zaszyfrowania wszystkich `aaps_keys` (poza zakresem tej zmiany).

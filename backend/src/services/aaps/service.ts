@@ -186,8 +186,15 @@ export async function listBuilds(ctx: Ctx, accountId: string, subscriptionId?: s
   return rows.map((r) => buildDto(ctx, r, model));
 }
 
-export async function getBuild(ctx: Ctx, accountId: string, id: string): Promise<AapsBuildDto> {
-  const row = (await ctx.db.query('SELECT * FROM aaps_builds WHERE id=$1 AND account_id=$2', [id, accountId])).rows[0] as BuildRow | undefined;
+/*
+ * Osoba = subskrypcja (jedna instancja Nightscout). Konto może mieć kilka osób; każda widzi tylko SWOJE klucze, zlecenia, logi, pliki i linki.
+ * Trasy po ID przyjmują opcjonalne `subscriptionId` (kontekst osoby, jak w trasach list): zasób innej osoby tego samego konta = 404, nieodróżnialny od nieistniejącego.
+ * Bez `subscriptionId` zasób jest szukany w obrębie konta (zgodność z klientem, który nie wysyła kontekstu).
+ */
+const PERSON = '($3::uuid IS NULL OR subscription_id = $3::uuid)';
+
+export async function getBuild(ctx: Ctx, accountId: string, id: string, subscriptionId?: string): Promise<AapsBuildDto> {
+  const row = (await ctx.db.query(`SELECT * FROM aaps_builds WHERE id=$1 AND account_id=$2 AND ${PERSON}`, [id, accountId, subscriptionId ?? null])).rows[0] as BuildRow | undefined;
   if (!row) throw new ProblemError(404, 'aaps_build_not_found', 'No such build');
   return buildDto(ctx, row, await loadQueueModel(ctx));
 }
@@ -252,8 +259,8 @@ export async function uploadKey(ctx: Ctx, accountId: string, input: { subscripti
   return storeKey(ctx, accountId, p, input.name, 'uploaded', p12, alias, input.password, parsed.fingerprint);
 }
 
-async function loadOwnedKey(q: Queryable, accountId: string, id: string, lock = false): Promise<KeyRow> {
-  const k = (await q.query(`SELECT * FROM aaps_keys WHERE id=$1 AND account_id=$2${lock ? ' FOR UPDATE' : ''}`, [id, accountId])).rows[0] as KeyRow | undefined;
+async function loadOwnedKey(q: Queryable, accountId: string, id: string, lock = false, subscriptionId?: string): Promise<KeyRow> {
+  const k = (await q.query(`SELECT * FROM aaps_keys WHERE id=$1 AND account_id=$2 AND ${PERSON}${lock ? ' FOR UPDATE' : ''}`, [id, accountId, subscriptionId ?? null])).rows[0] as KeyRow | undefined;
   if (!k) throw new ProblemError(404, 'aaps_key_not_found', 'No such key');
   return k;
 }
@@ -264,10 +271,10 @@ export function decryptKey(ctx: Ctx, k: Pick<KeyRow, 'id' | 'wrapped_dek' | 'blo
   try { return JSON.parse(plain.toString('utf8')) as KeyPayload; } finally { plain.fill(0); }
 }
 
-export async function deleteKey(ctx: Ctx, accountId: string, id: string): Promise<void> {
+export async function deleteKey(ctx: Ctx, accountId: string, id: string, subscriptionId?: string): Promise<void> {
   const now = ctx.clock.now();
   await withTx(ctx.db, async (tx) => {
-    const k = await loadOwnedKey(tx, accountId, id, true);
+    const k = await loadOwnedKey(tx, accountId, id, true, subscriptionId);
     const used = (await tx.query(`SELECT 1 FROM aaps_builds WHERE key_id=$1 AND status IN ${ACTIVE} LIMIT 1`, [id])).rowCount;
     if (used) throw new ProblemError(409, 'aaps_key_in_use', 'The key is used by a queued or running build');
     await tx.query('DELETE FROM aaps_keys WHERE id=$1', [id]); // twarde usunięcie = zniszczenie opakowanego DEK (crypto-shred)
@@ -330,10 +337,10 @@ export async function createBuild(ctx: Ctx, accountId: string, input: CreateBuil
   return getBuild(ctx, accountId, id);
 }
 
-export async function cancelBuild(ctx: Ctx, accountId: string, id: string): Promise<void> {
+export async function cancelBuild(ctx: Ctx, accountId: string, id: string, subscriptionId?: string): Promise<void> {
   const now = ctx.clock.now();
   const wasBuilding = await withTx(ctx.db, async (tx) => {
-    const b = (await tx.query('SELECT * FROM aaps_builds WHERE id=$1 AND account_id=$2 FOR UPDATE', [id, accountId])).rows[0] as BuildRow | undefined;
+    const b = (await tx.query(`SELECT * FROM aaps_builds WHERE id=$1 AND account_id=$2 AND ${PERSON} FOR UPDATE`, [id, accountId, subscriptionId ?? null])).rows[0] as BuildRow | undefined;
     if (!b) throw new ProblemError(404, 'aaps_build_not_found', 'No such build');
     if (b.status === 'canceled') return null; // idempotentnie
     if (b.status !== 'queued' && b.status !== 'building') throw new ProblemError(409, 'transition_not_allowed', `A ${b.status} build cannot be canceled`);
@@ -366,9 +373,9 @@ async function issueToken(ctx: Ctx, accountId: string, kind: 'apk' | 'key', ref:
   return { url: `${ctx.config.aaps.downloadBaseUrl}/v1/aaps/downloads/${token}`, expiresAt: expires.toISOString(), qrPng: null };
 }
 
-export async function issueApkDownload(ctx: Ctx, accountId: string, buildId: string): Promise<AapsDownloadDto> {
+export async function issueApkDownload(ctx: Ctx, accountId: string, buildId: string, subscriptionId?: string): Promise<AapsDownloadDto> {
   const now = ctx.clock.now();
-  const b = (await ctx.db.query('SELECT * FROM aaps_builds WHERE id=$1 AND account_id=$2', [buildId, accountId])).rows[0] as BuildRow | undefined;
+  const b = (await ctx.db.query(`SELECT * FROM aaps_builds WHERE id=$1 AND account_id=$2 AND ${PERSON}`, [buildId, accountId, subscriptionId ?? null])).rows[0] as BuildRow | undefined;
   if (!b || b.status !== 'done' || b.file_deleted_at || !b.file_expires_at || b.file_expires_at <= now) throw new ProblemError(404, 'aaps_build_not_found', 'The file is no longer available');
   const f = await openApkSafely(ctx, accountId, buildId);
   if (!f) throw new ProblemError(404, 'aaps_build_not_found', 'The file is no longer available');
@@ -377,8 +384,8 @@ export async function issueApkDownload(ctx: Ctx, accountId: string, buildId: str
   return issueToken(ctx, accountId, 'apk', buildId);
 }
 
-export async function issueKeyBackup(ctx: Ctx, accountId: string, keyId: string, password?: string): Promise<AapsDownloadDto> {
-  const k = await loadOwnedKey(ctx.db, accountId, keyId);
+export async function issueKeyBackup(ctx: Ctx, accountId: string, keyId: string, password?: string, subscriptionId?: string): Promise<AapsDownloadDto> {
+  const k = await loadOwnedKey(ctx.db, accountId, keyId, false, subscriptionId);
   if (ctx.config.aaps.backupRequirePassword && password === undefined) throw validation('password', 'Enter the key password to export the backup');
   if (password !== undefined) {
     const stored = Buffer.from(decryptKey(ctx, k).storePass);
@@ -475,10 +482,10 @@ export async function runFileCleanup(ctx: Ctx, rels?: string[]): Promise<{ done:
   return { done, failed };
 }
 
-export async function deleteFile(ctx: Ctx, accountId: string, buildId: string): Promise<void> {
+export async function deleteFile(ctx: Ctx, accountId: string, buildId: string, subscriptionId?: string): Promise<void> {
   const now = ctx.clock.now();
   const rels = await withTx(ctx.db, async (tx) => {
-    const b = (await tx.query('SELECT * FROM aaps_builds WHERE id=$1 AND account_id=$2 FOR UPDATE', [buildId, accountId])).rows[0] as BuildRow | undefined;
+    const b = (await tx.query(`SELECT * FROM aaps_builds WHERE id=$1 AND account_id=$2 AND ${PERSON} FOR UPDATE`, [buildId, accountId, subscriptionId ?? null])).rows[0] as BuildRow | undefined;
     if (!b || b.status !== 'done') throw new ProblemError(404, 'aaps_build_not_found', 'No such file');
     if (b.file_deleted_at) return [] as string[]; // idempotentnie
     await audit(tx, now, { actorType: 'customer', actorId: accountId, action: 'aaps.file.delete', entityType: 'aaps_build', entityId: buildId });

@@ -47,6 +47,8 @@ const noContent = (reply: FastifyReply) => reply.status(204).send();
 
 export async function registerAapsRoutes(app: FastifyInstance, ctx: Ctx) {
   const acc = (req: Parameters<typeof principalOf>[0]) => principalOf(req).accountId;
+  /** kontekst osoby w trasach po ID: opcjonalne ?subscriptionId= (zasób innej osoby tego samego konta = 404) */
+  const person = (req: { query?: unknown }) => parse(subQuery, req.query ?? {}).subscriptionId;
   // generowanie i wgrywanie kluczy to kosztowna KDF (CPU): limit NA KONTO (sesja jest już rozpoznana w hooku zakresu), nie na adres IP
   // Limit generowania/wgrywania kluczy na KONTO (KDF jest kosztowny). Liczony w procesie, po uwierzytelnieniu (plugin rate-limit działa przed nim, więc nie zna konta).
   const keyHits = new Map<string, number[]>();
@@ -74,7 +76,7 @@ export async function registerAapsRoutes(app: FastifyInstance, ctx: Ctx) {
   });
 
   app.get('/v1/me/aaps/builds', async (req) => listBuilds(ctx, acc(req), parse(subQuery, req.query ?? {}).subscriptionId));
-  app.get('/v1/me/aaps/builds/:id', async (req) => getBuild(ctx, acc(req), idOr404((req.params as { id: string }).id, 'aaps_build_not_found')));
+  app.get('/v1/me/aaps/builds/:id', async (req) => getBuild(ctx, acc(req), idOr404((req.params as { id: string }).id, 'aaps_build_not_found'), person(req)));
 
   app.post('/v1/me/aaps/builds', async (req, reply) => {
     const accountId = acc(req);
@@ -86,11 +88,11 @@ export async function registerAapsRoutes(app: FastifyInstance, ctx: Ctx) {
   });
 
   app.delete('/v1/me/aaps/builds/:id', async (req, reply) => {
-    await cancelBuild(ctx, acc(req), idOr404((req.params as { id: string }).id, 'aaps_build_not_found'));
+    await cancelBuild(ctx, acc(req), idOr404((req.params as { id: string }).id, 'aaps_build_not_found'), person(req));
     return noContent(reply);
   });
 
-  app.post('/v1/me/aaps/builds/:id/download', async (req) => issueApkDownload(ctx, acc(req), idOr404((req.params as { id: string }).id, 'aaps_build_not_found')));
+  app.post('/v1/me/aaps/builds/:id/download', async (req) => issueApkDownload(ctx, acc(req), idOr404((req.params as { id: string }).id, 'aaps_build_not_found'), person(req)));
 
   app.post('/v1/me/aaps/keys', async (req, reply) => {
     const accountId = acc(req);
@@ -118,16 +120,16 @@ export async function registerAapsRoutes(app: FastifyInstance, ctx: Ctx) {
 
   app.post('/v1/me/aaps/keys/:id/backup', async (req) => {
     const b = parse(backupBody, req.body === undefined || req.body === null ? undefined : req.body);
-    return issueKeyBackup(ctx, acc(req), idOr404((req.params as { id: string }).id, 'aaps_key_not_found'), b?.password);
+    return issueKeyBackup(ctx, acc(req), idOr404((req.params as { id: string }).id, 'aaps_key_not_found'), b?.password, person(req));
   });
 
   app.delete('/v1/me/aaps/keys/:id', async (req, reply) => {
-    await deleteKey(ctx, acc(req), idOr404((req.params as { id: string }).id, 'aaps_key_not_found'));
+    await deleteKey(ctx, acc(req), idOr404((req.params as { id: string }).id, 'aaps_key_not_found'), person(req));
     return noContent(reply);
   });
 
   app.delete('/v1/me/aaps/files/:buildId', async (req, reply) => {
-    await deleteFile(ctx, acc(req), idOr404((req.params as { buildId: string }).buildId, 'aaps_build_not_found'));
+    await deleteFile(ctx, acc(req), idOr404((req.params as { buildId: string }).buildId, 'aaps_build_not_found'), person(req));
     return noContent(reply);
   });
   app.delete('/v1/me/aaps/files', async (req, reply) => {

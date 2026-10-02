@@ -753,7 +753,7 @@ paths:
       summary: Zlecenie budowy (stan, kolejka z ETA uwzględniającym okno, oczyszczone logi)
       description: '`queue.etaStartAt` uwzględnia okno budowania: poza oknem = najbliższy start okna (+ zlecenia przed nim).'
       security: [{ bearer: [] }, { cookieAuth: [] }]
-      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      parameters: [{ $ref: '#/components/parameters/SubscriptionId' }, { name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AapsBuild' } } } }
         '401': { $ref: '#/components/responses/Problem' }
@@ -766,7 +766,7 @@ paths:
       summary: Anuluj zlecenie w kolejce lub w toku
       description: Anulowanie przed startem nie wlicza się do dziennego limitu. Zlecenie w innym stanie → 409 `transition_not_allowed`. Powtórzone anulowanie → 204.
       security: [{ bearer: [] }, { cookieAuth: [] }]
-      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }, { $ref: '#/components/parameters/CsrfToken' }]
+      parameters: [{ $ref: '#/components/parameters/SubscriptionId' }, { name: id, in: path, required: true, schema: { type: string, format: uuid } }, { $ref: '#/components/parameters/CsrfToken' }]
       responses:
         '204': { description: Anulowane }
         '401': { $ref: '#/components/responses/Problem' }
@@ -781,7 +781,7 @@ paths:
       summary: Jednorazowy link do pobrania gotowego APK (ok. 10 min)
       description: 'Link prowadzi do `GET /v1/aaps/downloads/{token}` (bez sesji). `qrPng` jest na razie zawsze null (backend nie generuje kodów QR). Wygasły/usunięty plik → 404 `aaps_build_not_found`.'
       security: [{ bearer: [] }, { cookieAuth: [] }]
-      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }, { $ref: '#/components/parameters/CsrfToken' }]
+      parameters: [{ $ref: '#/components/parameters/SubscriptionId' }, { name: id, in: path, required: true, schema: { type: string, format: uuid } }, { $ref: '#/components/parameters/CsrfToken' }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AapsDownload' } } } }
         '401': { $ref: '#/components/responses/Problem' }
@@ -845,7 +845,7 @@ paths:
       summary: Kopia zapasowa klucza (jednorazowy link do pliku PKCS#12 chronionego hasłem klucza)
       description: 'Ciało jest opcjonalne (obecny front wysyła bez ciała). Gdy podano `password`, musi być hasłem klucza (inaczej 422 `validation_error`, pole password). `AAPS_BACKUP_REQUIRE_PASSWORD=true` czyni je obowiązkowym.'
       security: [{ bearer: [] }, { cookieAuth: [] }]
-      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }, { $ref: '#/components/parameters/CsrfToken' }]
+      parameters: [{ $ref: '#/components/parameters/SubscriptionId' }, { name: id, in: path, required: true, schema: { type: string, format: uuid } }, { $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
         required: false
         content: { application/json: { schema: { type: object, additionalProperties: false, properties: { password: { type: string, maxLength: 128 } } } } }
@@ -863,7 +863,7 @@ paths:
       summary: Usuń klucz podpisu (twarde usunięcie = zniszczenie klucza)
       description: 409 `aaps_key_in_use`, gdy klucz ma zlecenie w kolejce lub w toku. Historia zleceń zostaje (nazwa klucza jako migawka).
       security: [{ bearer: [] }, { cookieAuth: [] }]
-      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }, { $ref: '#/components/parameters/CsrfToken' }]
+      parameters: [{ $ref: '#/components/parameters/SubscriptionId' }, { name: id, in: path, required: true, schema: { type: string, format: uuid } }, { $ref: '#/components/parameters/CsrfToken' }]
       responses:
         '204': { description: Usunięty }
         '401': { $ref: '#/components/responses/Problem' }
@@ -878,7 +878,7 @@ paths:
       summary: Usuń gotowy plik APK zlecenia
       description: Plik znika z dysku (przy awarii kasowania ponawia je scheduler). Powtórzenie → 204; zlecenie bez pliku → 404 `aaps_build_not_found`.
       security: [{ bearer: [] }, { cookieAuth: [] }]
-      parameters: [{ name: buildId, in: path, required: true, schema: { type: string, format: uuid } }, { $ref: '#/components/parameters/CsrfToken' }]
+      parameters: [{ $ref: '#/components/parameters/SubscriptionId' }, { name: buildId, in: path, required: true, schema: { type: string, format: uuid } }, { $ref: '#/components/parameters/CsrfToken' }]
       responses:
         '204': { description: Usunięty }
         '401': { $ref: '#/components/responses/Problem' }
@@ -1134,7 +1134,7 @@ components:
       name: subscriptionId
       in: query
       required: false
-      description: 'Wybór jednej z instancji Nightscout konta (wiele instancji na konto; każda = osobna subskrypcja, id z `GET /v1/me/instances`). Brak = najnowsza instancja (zachowanie dla kont z jedną instancją). Id spoza konta → 404 `subscription_not_found` / `instance_not_found`; nie-UUID → 422 `validation_error`.'
+      description: 'Wybór jednej z instancji Nightscout konta (wiele instancji na konto; każda = osobna subskrypcja, id z `GET /v1/me/instances`). Brak = najnowsza instancja (zachowanie dla kont z jedną instancją). Id spoza konta → 404 `subscription_not_found` / `instance_not_found`; nie-UUID → 422 `validation_error`. W trasach po ID zasobu (zlecenie, klucz, plik, link, kopia klucza) to kontekst osoby: zasób innej osoby (instancji) tego samego konta → 404 z kodem zasobu (`aaps_build_not_found` / `aaps_key_not_found`), nieodróżnialny od nieistniejącego; bez parametru zasób jest szukany w obrębie konta.'
       schema: { type: string, format: uuid }
     Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
     Offset: { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
