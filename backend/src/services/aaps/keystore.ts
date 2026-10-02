@@ -35,7 +35,19 @@ const AES_BY_OID: Record<string, { name: string; len: number }> = {
 };
 
 export const DEFAULT_ALIAS = 'aaps';
-const MAX_ITERATIONS = 2_000_000; // ochrona przed plikiem, który ma nas zamulić (DoS) ogromną liczbą iteracji
+/*
+ * Ochrona przed plikiem, który ma zamulić API (DoS): KDF liczymy synchronicznie, więc każdy plik ma twardy limit pracy.
+ *  - MAX_ITERATIONS: najwięcej iteracji pojedynczej KDF (keytool JDK 8 ≈ 50–100 tys., JDK 17+ = 10 tys., openssl 2 tys., my = 100 tys.),
+ *  - WORK_BUDGET: suma „jednostek pracy” z całego pliku (iteracje × bloki; PBKDF2 natywne liczone 1/8). Wejście przekraczające budżet = 422 aaps_key_invalid (cause=unsupported)
+ *    jeszcze zanim zostanie policzone. Najgorszy przypadek ≈ 0,7 s (pomiar: p12Kdf ≈ 2,2 µs/iterację).
+ */
+export const MAX_ITERATIONS = 100_000;
+export const WORK_BUDGET = 300_000;
+let workLeft = Number.POSITIVE_INFINITY; // budżet obowiązuje tylko podczas parseKeystore (generowanie własnych kluczy nie jest ograniczane)
+function charge(units: number): void {
+  workLeft -= units;
+  if (workLeft < 0) throw new KeystoreError('unsupported', 'the keystore key derivation is too expensive (too many iterations)');
+}
 
 export const certFingerprint = (certDer: Buffer): string =>
   createHash('sha256').update(certDer).digest('hex').toUpperCase().replace(/(..)(?=.)/g, '$1:');
@@ -47,6 +59,7 @@ function p12Kdf(hashOid: string, pw: string, salt: Buffer, iterations: number, i
   const h = HASH_BY_OID[hashOid];
   if (!h) throw new KeystoreError('unsupported', 'unsupported digest in the keystore');
   const { u, v } = h;
+  charge(iterations * Math.ceil(n / u));
   const D = Buffer.alloc(v, id);
   const fill = (src: Buffer) => (src.length === 0 ? Buffer.alloc(0) : Buffer.concat(Array.from({ length: Math.ceil(src.length / v) * v }, (_, i) => Buffer.from([src[i % src.length]!]))));
   const I = Buffer.concat([fill(salt), fill(bmpPassword(pw))]);
@@ -101,6 +114,7 @@ function decryptWithAlg(alg: Node, ct: Buffer, password: string): Buffer {
       const [encOid, iv] = children(expectTag(enc, 0x30));
       const aes = AES_BY_OID[oidOf(encOid!)];
       if (!aes) throw new KeystoreError('unsupported', 'unsupported cipher in the keystore (AES-CBC is supported)');
+      charge(Math.ceil(iterations / 8));
       const key = pbkdf2Sync(Buffer.from(password, 'utf8'), salt, iterations, aes.len, prf);
       const d = createDecipheriv(aes.name, key, expectTag(iv, 0x04).value);
       return Buffer.concat([d.update(ct), d.final()]);
@@ -325,6 +339,11 @@ function parseJks(file: Buffer, password: string): ParsedKeystore {
 
 /** Wgrany plik (.jks/.keystore/.p12) + hasło → klucz i certyfikat. Wyjątki: KeystoreError (kody not_keystore | bad_password | unsupported | no_key). */
 export function parseKeystore(file: Buffer, password: string): ParsedKeystore {
+  workLeft = WORK_BUDGET; // synchroniczne wywołanie – budżet jest per plik
+  try { return parseKeystoreUnbudgeted(file, password); } finally { workLeft = Number.POSITIVE_INFINITY; }
+}
+
+function parseKeystoreUnbudgeted(file: Buffer, password: string): ParsedKeystore {
   if (file.length < 16) throw new KeystoreError('not_keystore', 'not a keystore file');
   if (file.readUInt32BE(0) === 0xcafefeed) throw new KeystoreError('unsupported', 'JCEKS is not supported; convert it to PKCS12 or JKS');
   try {
