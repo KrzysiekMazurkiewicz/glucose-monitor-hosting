@@ -463,6 +463,13 @@ export interface DeleteAccountResultDto {
   note?: string;
 }
 
+/** POST /v1/me/instance/remove – one person scheduled for purge; the session is unchanged. */
+export interface RemoveInstanceResultDto {
+  accepted: boolean;
+  subscriptionId: string;
+  deleteAfter: Iso | null;
+}
+
 export interface RestartResultDto {
   instanceId: string;
   accepted: boolean;

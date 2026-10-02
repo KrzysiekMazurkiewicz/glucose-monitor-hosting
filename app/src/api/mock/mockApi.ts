@@ -31,6 +31,7 @@ import type {
   CheckoutRequest,
   CheckoutResponseDto,
   DeleteAccountResultDto,
+  RemoveInstanceResultDto,
   ExportDto,
   FieldProblem,
   InvoiceDto,
@@ -827,6 +828,36 @@ export class MockApi implements GlucoApi {
     sub.nextBillingAt = sub.billingMode === 'recurring' ? sub.currentPeriodEnd : null;
     this.persist(this.db);
     return structuredClone(sub);
+  }
+
+  async removeInstance(subscriptionId: string, key: string): Promise<RemoveInstanceResultDto> {
+    return this.idem(key, 'instance-remove', { confirm: 'DELETE', subscriptionId }, () => {
+      this.requireSession();
+      const db = this.db;
+      const owns = db.subscription?.id === subscriptionId || (db.others ?? []).some((o) => o.subscription.id === subscriptionId);
+      if (!owns) fail('subscription_not_found', 404, 'No subscription');
+      if (db.subscription?.id === subscriptionId) {
+        const others = db.others ?? [];
+        const next = others.shift();
+        db.others = others;
+        if (next) {
+          db.subscription = next.subscription;
+          db.instance = next.instance;
+          db.backups = next.backups;
+          db.provisioning = next.provisioning;
+        } else {
+          db.subscription = null;
+          db.instance = null;
+          db.backups = [];
+          db.provisioning = null;
+        }
+      } else {
+        db.others = (db.others ?? []).filter((o) => o.subscription.id !== subscriptionId);
+      }
+      db.instanceOrder = (db.instanceOrder ?? []).filter((id) => id !== subscriptionId);
+      this.persist(db);
+      return { accepted: true, subscriptionId, deleteAfter: addDaysIso(3) };
+    });
   }
 
   async deleteAccount(): Promise<DeleteAccountResultDto> {

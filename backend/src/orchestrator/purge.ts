@@ -58,7 +58,9 @@ export async function purgeSubscription(ctx: Ctx, subscriptionId: string): Promi
     await applyEvent(ctx, tx, after, sub, 'DELETION_DUE', { actor: { type: 'system' }, reason: sub.deletion_reason ?? 'retention' });
     // konto z kilkoma instancjami: anonimizuje dopiero purge OSTATNIEJ z nich (RODO obejmuje wszystkie; wygaśnięcie jednej nie rusza konta)
     const othersLive = (await tx.query(`SELECT 1 FROM subscriptions WHERE account_id=$1 AND id<>$2 AND status <> 'deleted' LIMIT 1`, [sub.account_id, sub.id])).rowCount;
-    if (sub.deletion_reason === 'gdpr' && !othersLive) {
+    // anonimizacja tylko po DELETE /v1/me (erase_on_last_purge). Usunięcie jednej osoby zostawia login.
+    const eraseAccount = (await tx.query('SELECT erase_on_last_purge FROM accounts WHERE id=$1', [sub.account_id])).rows[0]?.erase_on_last_purge === true;
+    if (sub.deletion_reason === 'gdpr' && !othersLive && eraseAccount) {
       // anonimizacja konta (dane księgowe – payments – zostają z mocy przepisów; bez PII poza id)
       await tx.query(
         `UPDATE accounts SET email=$2, password_hash=NULL, totp_secret_enc=NULL, totp_enabled=false, consents='{}'::jsonb,

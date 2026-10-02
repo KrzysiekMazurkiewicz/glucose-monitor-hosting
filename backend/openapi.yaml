@@ -335,6 +335,51 @@ paths:
         '409': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/instance/remove:
+    post:
+      tags: [me]
+      summary: Usuń jedną osobę (jeden Nightscout) – login zostaje
+      description: |
+        Jedna subskrypcja wskazana przez wymagane `subscriptionId` (musi należeć do zalogowanego konta; cudze id → 404 `subscription_not_found`).
+        To samo przejście co usuwanie danych: `GDPR_DELETE_REQUESTED` → `scheduled_deletion` z oknem `GDPR_DELETE_DELAY_HOURS` (domyślnie 72 h), potem purge orchestratora.
+        Kontener `ns-<subdomain>` jest zatrzymywany od razu (reconcile); skasowany, razem z danymi instancji, dopiero po `deleteAfter`.
+        Nie unieważnia sesji i nie czyści e-maila konta – także gdy to ostatnia osoba. Innych subskrypcji nie rusza.
+        Okres próbny i plan za 0 są dozwolone (bez subskrypcji u dostawcy). `POST /v1/me/cancel` nadal tylko ustawia `cancel_at_period_end` (osoba zostaje do końca okresu).
+        Osoba znika z `GET /v1/me` i `GET /v1/me/instances` od razu. `DELETE /v1/me` nadal usuwa całe konto i wylogowuje.
+        Wymaga `Idempotency-Key`. Powtórka tego samego klucza zwraca ten sam wynik.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+        - { $ref: '#/components/parameters/CsrfToken' }
+        - name: subscriptionId
+          in: query
+          required: true
+          description: 'Id subskrypcji tej jednej osoby (`GET /v1/me/instances`). Wymagane – brak domyślnej „głównej”, żeby nie usunąć innej osoby.'
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [confirm], additionalProperties: false, properties: { confirm: { const: DELETE } } } } }
+      responses:
+        '202':
+          description: Przyjęto – usunięcie danych po deleteAfter; sesja zostaje
+          headers: { Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' } }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted, subscriptionId, deleteAfter]
+                properties:
+                  accepted: { type: boolean }
+                  subscriptionId: { type: string, format: uuid }
+                  deleteAfter: { type: [string, 'null'], format: date-time }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/me/instance/restart:
     post:
       tags: [me]

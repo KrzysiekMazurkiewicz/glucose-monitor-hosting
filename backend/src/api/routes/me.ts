@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { Ctx } from '../../ctx.js';
 import {
-  cancelSubscription, checkout, getSubscriptionView, listBackups, listInstances, listPayments, renew, requestAccountDeletion, requestInstanceRestart, upgrade,
+  cancelSubscription, checkout, getSubscriptionView, listBackups, listInstances, listPayments, renew, requestAccountDeletion, requestInstanceRemoval, requestInstanceRestart, upgrade,
 } from '../../services/customer.js';
 import { getGlucoseView } from '../../services/glucose.js';
 import {
@@ -11,7 +11,7 @@ import {
 import { getPrefs, getTherapy, prefsBody, profileBody, therapyQuery, updatePrefs, updateProfile } from '../../services/therapy.js';
 import { withIdempotency } from '../../services/idempotency.js';
 import { ProblemError } from '../../services/errors.js';
-import { checkoutBody, deleteMeBody, renewBody, subscriptionQuery, upgradeBody } from '../schemas.js';
+import { checkoutBody, deleteMeBody, removeInstanceQuery, renewBody, subscriptionQuery, upgradeBody } from '../schemas.js';
 import { principalOf } from '../app.js';
 
 const idemHeader = (h: unknown) => (Array.isArray(h) ? h[0] : (h as string | undefined));
@@ -65,6 +65,16 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
     deleteMeBody.parse(req.body);
     const r = await requestAccountDeletion(ctx, principalOf(req).accountId);
     return reply.status(202).send({ accepted: true, deleteAfter: r.deleteAfter, note: 'Data will be erased after deleteAfter. Sessions have been revoked.' });
+  });
+
+  app.post('/v1/me/instance/remove', async (req, reply) => {
+    const accountId = principalOf(req).accountId;
+    const body = deleteMeBody.parse(req.body ?? {});
+    const { subscriptionId } = removeInstanceQuery.parse(req.query ?? {});
+    const key = idemHeader(req.headers['idempotency-key']);
+    const r = await withIdempotency(ctx, { scope: accountId, endpoint: 'POST /v1/me/instance/remove', key, body: { ...body, subscriptionId }, required: true }, () => requestInstanceRemoval(ctx, accountId, subscriptionId));
+    if (r.replayed) reply.header('idempotent-replayed', 'true');
+    return reply.status(r.status).send(r.body);
   });
 
   app.post('/v1/me/instance/restart', async (req, reply) => {
