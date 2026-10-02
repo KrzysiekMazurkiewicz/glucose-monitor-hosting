@@ -1,3 +1,4 @@
+import { FakeCgmCloud } from './fakes/fake-cgm-cloud.js';
 import { createConsoleLogger } from './api/logging.js';
 import { loadConfig, type AppConfig } from './config.js';
 import type { Ctx } from './ctx.js';
@@ -59,6 +60,7 @@ export function buildDevFromEnv(env: Record<string, string | undefined> = proces
   };
   // odczyty glukozy na niby (instancje są tylko w pamięci) – panel „Dziś” ma co pokazać
   ctx.nightscout = new FakeNightscoutReader(ctx.clock);
+  ctx.cgmCloud = new FakeCgmCloud(); // lokalnie bez sieci: hasło `good-password` przechodzi
   ctx.aaps = { ...buildAapsDeps(config), versions: new FakeVersionSource() }; // lokalnie: atrapa hosta budowania i stała lista wersji (bez sieci)
   queue.register(createHandlers(ctx));
   const startBackground = () => {

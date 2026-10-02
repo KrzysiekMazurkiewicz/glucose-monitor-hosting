@@ -1,3 +1,4 @@
+import { FakeCgmCloud } from '../../src/fakes/fake-cgm-cloud.js';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -33,6 +34,7 @@ export interface Harness {
   runtime: FakeContainerRuntime;
   mongo: FakeMongoAdmin;
   nightscout: FakeNightscoutReader;
+  cgmCloud: FakeCgmCloud;
   mailer: FakeMailer;
   routes: FakeRouteWriter;
   queue: InProcessQueue;
@@ -72,6 +74,7 @@ export async function createHarness(o: { env?: Record<string, string>; start?: s
   const runtime = new FakeContainerRuntime();
   const mongo = new FakeMongoAdmin();
   const nightscout = new FakeNightscoutReader(clock);
+  const cgmCloud = new FakeCgmCloud();
   const mailer = new FakeMailer();
   const routes = new FakeRouteWriter();
   const storage = new MemoryStorage(() => clock.now());
@@ -81,7 +84,7 @@ export async function createHarness(o: { env?: Record<string, string>; start?: s
   const aapsVersions = new FakeVersionSource();
   const ctx: Ctx = {
     aaps: { vault: aapsVault, runner: aapsRunner, versions: aapsVersions },
-    db, config, clock, secretBox: new SecretBox(config.encryptionKey), payments, runtime, mongo, queue, mailer, storage, nightscout,
+    db, config, clock, secretBox: new SecretBox(config.encryptionKey), payments, runtime, mongo, queue, mailer, storage, nightscout, cgmCloud,
     ...(config.traefik.mode === 'file' ? { routes } : {}),
     log: { info() {}, warn() {}, error() {} }, sleep: async () => {},
   };
@@ -102,7 +105,7 @@ export async function createHarness(o: { env?: Record<string, string>; start?: s
 
   let n = 0;
   return {
-    ctx, app, clock, payments, runtime, mongo, nightscout, mailer, routes, queue, storage, config, api,
+    ctx, app, clock, payments, runtime, mongo, nightscout, cgmCloud, mailer, routes, queue, storage, config, api,
     aaps: { dir: aapsDir, vault: aapsVault, runner: aapsRunner, versions: aapsVersions },
     async close() {
       await app.close();

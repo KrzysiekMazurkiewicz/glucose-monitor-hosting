@@ -1,6 +1,7 @@
 import type { Ctx } from '../ctx.js';
 import { withTx } from '../db.js';
-import { containerNameFor } from '../services/instance-spec.js';
+import { buildContainerSpec, containerNameFor } from '../services/instance-spec.js';
+import { dataSourceEnv } from '../services/data-sources.js';
 import { publishRoute, unpublishRoute } from './routing.js';
 
 /**
@@ -38,4 +39,27 @@ export async function restartInstance(ctx: Ctx, instanceId: string): Promise<voi
   await withTx(ctx.db, async (tx) => {
     await tx.query(`UPDATE instances SET updated_at=$2 WHERE id=$1`, [instanceId, ctx.clock.now()]);
   });
+}
+
+/**
+ * Kontener od nowa z aktualnym ENV (Źródła danych: CONNECT_* wtyczki `connect`). ENV Dockera nie da się zmienić w działającym
+ * kontenerze, więc: usuń kontener i utwórz go z tej samej specyfikacji + nowe ENV. Mongo, backupy i adres zostają.
+ * Tylko instancja `running` (zawieszonej nie budzimy); ponowienie jest bezpieczne (ensureContainer jest idempotentne).
+ */
+export async function recreateInstance(ctx: Ctx, instanceId: string): Promise<'recreated' | 'skipped'> {
+  const i = (await ctx.db.query(
+    `SELECT id, subdomain, status, mem_limit_mb, mongo_db, mongo_user, mongo_password_enc, api_secret_enc, settings FROM instances WHERE id=$1`,
+    [instanceId],
+  )).rows[0];
+  if (!i || i.status !== 'running' || !i.mongo_db || !i.mongo_password_enc) return 'skipped';
+  const spec = buildContainerSpec(ctx.config, {
+    id: i.id, subdomain: i.subdomain, memLimitMb: i.mem_limit_mb, mongoDb: i.mongo_db, mongoUser: i.mongo_user,
+    mongoPassword: ctx.secretBox.decrypt(i.mongo_password_enc, `instances.mongo_password:${i.id}`),
+    apiSecret: ctx.secretBox.decrypt(i.api_secret_enc, `instances.api_secret:${i.id}`),
+    settings: i.settings, sourceEnv: await dataSourceEnv(ctx, i.id),
+  });
+  await ctx.runtime.remove(spec.name);
+  const c = await ctx.runtime.ensureContainer(spec);
+  await ctx.db.query('UPDATE instances SET container_id=$2, container_name=$3, updated_at=$4 WHERE id=$1', [i.id, c.id, spec.name, ctx.clock.now()]);
+  return 'recreated';
 }

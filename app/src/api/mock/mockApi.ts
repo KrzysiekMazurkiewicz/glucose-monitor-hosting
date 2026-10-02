@@ -60,6 +60,10 @@ import type {
   WaitlistResultDto,
   GlucoseItemDto,
   InstancePrefsDto,
+  DataSourceDto,
+  DataSourcesDto,
+  DataSourceUpdate,
+  UploaderConfigDto,
   InstancePrefsUpdate,
   ProfileInput,
   AapsBuildDto,
@@ -1069,6 +1073,110 @@ export class MockApi implements GlucoApi {
       loop: { detected: loop, app: loop ? 'AAPS' : null, lastSeenAt: loop ? new Date(Date.now() - 180_000).toISOString() : null },
       sync: { pending: 0, failing: 0, lastSyncedAt: synced.at(-1) ?? null },
     };
+  }
+
+  // ---------------------------------------------------------------- Źródła danych (same rules as backend services/data-sources.ts)
+  private static readonly LINKUP_REGIONS = ['AE', 'AP', 'AU', 'CA', 'DE', 'EU', 'EU2', 'FR', 'JP', 'US', 'LA'];
+  private static readonly DEXCOM_REGIONS = ['us', 'ous'];
+
+  private sourceView(slot: { subscription: SubscriptionDto; instance: InstanceDto | null }): DataSourceDto {
+    const d = this.db.dataSources?.[slot.subscription.id];
+    const running = slot.instance?.state === 'online';
+    // the demo glucose feed: a reading 2 min ago while the instance runs; `staleMin` simulates a source that went quiet
+    const last = running ? Date.now() - (d?.staleMin ?? 2) * 60_000 : null;
+    const fresh = last !== null && Date.now() - last < 20 * 60_000;
+    const health = d?.status === 'error' && !fresh ? 'error' : fresh ? 'ok' : last ? 'stale' : 'waiting';
+    const signup = (slot.instance?.settings?.instanceSettings as { dataSource?: string } | undefined)?.dataSource;
+    return {
+      subscriptionId: slot.subscription.id,
+      instanceId: slot.instance?.id ?? '',
+      subdomain: slot.instance?.subdomain ?? '',
+      url: slot.instance?.url ?? '',
+      kind: d?.kind ?? 'uploader',
+      configured: !!d,
+      chosenAtSignup: d ? null : signup === 'libre_link_up' ? 'linkup' : signup === 'dexcom_share' ? 'dexcomshare' : signup === 'xdrip' ? 'uploader' : null,
+      region: d?.region ?? null,
+      username: d?.username ?? null,
+      hasPassword: !!d?.hasPassword,
+      health,
+      errorCode: health === 'error' ? ((d?.errorCode ?? null) as DataSourceDto['errorCode']) : null,
+      errorRegion: health === 'error' ? (d?.errorRegion ?? null) : null,
+      lastReadingAt: last ? new Date(last).toISOString() : null,
+      checkedAt: d?.checkedAt ?? null,
+      changedAt: d?.changedAt ?? null,
+      running,
+      verifying: false,
+    };
+  }
+
+  /** the demo vendor: password `wrong` = bad_credentials, a login with "terms" = new terms, "nobody" = nobody shares */
+  private probeSource(username: string, password: string): { ok: true } | { ok: false; error: string; region?: string } {
+    if (password === 'wrong') return { ok: false, error: 'bad_credentials' };
+    if (username.includes('terms')) return { ok: false, error: 'terms' };
+    if (username.includes('nobody')) return { ok: false, error: 'no_connection' };
+    if (username.includes('de@')) return { ok: false, error: 'wrong_region', region: 'DE' };
+    return { ok: true };
+  }
+
+  async listDataSources(o?: CallOptions): Promise<DataSourcesDto> {
+    await this.gate(o);
+    this.requireSession();
+    return { items: this.slots().filter((s) => s.instance).map((s) => this.sourceView(s)), regions: { linkup: MockApi.LINKUP_REGIONS, dexcomshare: MockApi.DEXCOM_REGIONS } };
+  }
+
+  async setDataSource(body: DataSourceUpdate, subscriptionId?: string): Promise<DataSourceDto> {
+    await this.gate();
+    this.csrfCheck();
+    const slot = this.slotOf(subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    if (slot.instance.state !== 'online') fail('instance_not_running', 409, 'The Nightscout of this person is not running – resume it first');
+    const id = slot.subscription.id;
+    const map = (this.db.dataSources ??= {});
+    const prev = map[id];
+    const now = new Date().toISOString();
+    if (body.kind === 'uploader') {
+      map[id] = { kind: 'uploader', region: null, username: null, hasPassword: false, status: 'pending', errorCode: null, errorRegion: null, checkedAt: null, changedAt: now };
+    } else {
+      const regions = body.kind === 'linkup' ? MockApi.LINKUP_REGIONS : MockApi.DEXCOM_REGIONS;
+      const errors: FieldProblem[] = [];
+      if (!regions.includes(body.region)) errors.push({ field: 'region', code: 'invalid_enum_value', message: 'Unknown region' });
+      if (!body.username.trim() || (body.kind === 'linkup' && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(body.username.trim()))) errors.push({ field: 'username', code: 'invalid_string', message: 'Enter the login' });
+      const same = prev?.kind === body.kind && prev.username === body.username.trim() && prev.hasPassword;
+      if (!body.password && !same) errors.push({ field: 'password', code: 'required', message: 'Enter the password of this account' });
+      if (errors.length) fail('validation_error', 422, 'Request validation failed', { errors });
+      const p = this.probeSource(body.username.trim(), body.password ?? 'kept');
+      if (!p.ok) {
+        const field = p.error === 'wrong_region' ? 'region' : p.error === 'bad_credentials' ? 'password' : 'username';
+        fail('data_source_rejected', 422, 'The source rejected the login', { errors: [{ field, code: p.error, message: p.error }], ...(p.region ? { region: p.region } : {}) } as Partial<ProblemDetails>);
+      }
+      map[id] = { kind: body.kind, region: body.region, username: body.username.trim(), hasPassword: true, status: 'ok', errorCode: null, errorRegion: null, checkedAt: now, changedAt: now };
+    }
+    this.persist(this.db);
+    return this.sourceView(slot);
+  }
+
+  async checkDataSource(subscriptionId?: string): Promise<DataSourceDto> {
+    await this.gate();
+    this.csrfCheck();
+    const slot = this.slotOf(subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    const d = this.db.dataSources?.[slot.subscription.id];
+    if (d && d.kind !== 'uploader') {
+      if (d.checkedAt && Date.now() - Date.parse(d.checkedAt) < 60_000) fail('check_throttled', 429, 'Checked a moment ago – try again in a minute', { retryAfterSeconds: 60 } as Partial<ProblemDetails>);
+      // the demo: after the customer accepted the terms in the app, the next check passes and readings flow again
+      Object.assign(d, { status: 'ok', errorCode: null, errorRegion: null, checkedAt: new Date().toISOString(), staleMin: 1 });
+      this.persist(this.db);
+    }
+    return this.sourceView(slot);
+  }
+
+  async getUploaderConfig(subscriptionId?: string, o?: CallOptions): Promise<UploaderConfigDto> {
+    await this.gate(o);
+    const slot = this.slotOf(subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    const apiSecret = `demo-secret-${slot.instance.subdomain}`;
+    const host = slot.instance.url.replace(/^https:\/\//, '');
+    return { url: slot.instance.url, apiSecret, xdripUrl: `https://${encodeURIComponent(apiSecret)}@${host}/api/v1/` };
   }
 
   async getInstancePrefs(subscriptionId?: string, o?: CallOptions): Promise<InstancePrefsDto> {

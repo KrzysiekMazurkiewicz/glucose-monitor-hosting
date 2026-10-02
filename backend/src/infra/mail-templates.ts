@@ -97,6 +97,25 @@ const TEMPLATES: Record<string, Builder> = {
     subject: t(l, 'Usunięcie konta zaplanowane', 'Account deletion scheduled'),
     lines: [t(l, `Zgodnie z Twoim żądaniem konto i dane zostaną usunięte ${fmtDate(p.deleteAfter, l) ? `po ${fmtDate(p.deleteAfter, l)}` : 'w ciągu 72 godzin'}.`, `As requested, your account and data will be deleted ${fmtDate(p.deleteAfter, l) ? `after ${fmtDate(p.deleteAfter, l)}` : 'within 72 hours'}.`)],
   }),
+  data_source_error: (p, l) => {
+    const who = str(p.person) || 'Nightscout';
+    const src = p.source === 'dexcomshare' ? 'Dexcom Share' : 'LibreLinkUp';
+    const why: Record<string, [string, string]> = {
+      terms: [`${src} wymaga zaakceptowania nowego regulaminu. Otwórz aplikację na telefonie, zaakceptuj go i kliknij „Sprawdź ponownie” w panelu.`, `${src} needs the new terms of use to be accepted. Open the app on the phone, accept them and click “Check again” in the panel.`],
+      privacy_policy: [`${src} wymaga zaakceptowania nowej polityki prywatności w aplikacji na telefonie.`, `${src} needs the new privacy policy to be accepted in the app on the phone.`],
+      verify_email: [`Adres e-mail konta ${src} nie jest potwierdzony.`, `The e-mail address of the ${src} account is not verified.`],
+      bad_credentials: [`${src} nie przyjmuje zapisanego hasła – pewnie zostało zmienione. Wpisz nowe w panelu.`, `${src} no longer accepts the saved password – it was probably changed. Enter the new one in the panel.`],
+      wrong_region: [`Konto ${src} należy do innego regionu. Zmień region w panelu.`, `The ${src} account belongs to another region. Change the region in the panel.`],
+      no_connection: [`Nikt nie udostępnia odczytów temu kontu ${src}. Zaproś je w aplikacji osoby z sensorem.`, `Nobody shares readings with this ${src} account. Invite it from the app of the person wearing the sensor.`],
+      locked: [`Konto ${src} jest chwilowo zablokowane po zbyt wielu próbach.`, `The ${src} account is temporarily locked after too many attempts.`],
+    };
+    const [pl, en] = why[str(p.error)] ?? [`${src} przestał przekazywać dane.`, `${src} stopped passing on data.`];
+    return {
+      subject: t(l, `${who}: odczyty przestały płynąć`, `${who}: readings stopped coming in`),
+      lines: [t(l, `Nightscout osoby ${who} od ponad 20 minut nie dostał nowych odczytów z ${src}.`, `The Nightscout of ${who} has had no new readings from ${src} for over 20 minutes.`), t(l, pl, en)],
+      link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Otwórz Źródła danych', 'Open Data sources') } : undefined,
+    };
+  },
   instance_removal_scheduled: (p, l) => ({
     subject: t(l, 'Usunięcie Nightscouta zaplanowane', 'Nightscout removal scheduled'),
     lines: [t(l, `Zgodnie z Twoim żądaniem ten Nightscout i jego dane zostaną usunięte ${fmtDate(p.deleteAfter, l) ? `po ${fmtDate(p.deleteAfter, l)}` : 'w ciągu 72 godzin'}. Logowanie do konta zostaje.`, `As requested, this Nightscout and its data will be deleted ${fmtDate(p.deleteAfter, l) ? `after ${fmtDate(p.deleteAfter, l)}` : 'within 72 hours'}. Your login stays.`)],

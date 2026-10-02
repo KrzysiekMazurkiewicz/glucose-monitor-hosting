@@ -1,3 +1,4 @@
+import { dataSourceEnv } from '../services/data-sources.js';
 import { randomBytes } from 'node:crypto';
 import type { Ctx } from '../ctx.js';
 import { withAdvisoryLock, withTx } from '../db.js';
@@ -140,7 +141,7 @@ async function runSaga(ctx: Ctx, instanceId: string, o: { finalAttempt?: boolean
     const apiSecret = ctx.secretBox.decrypt(inst.api_secret_enc, `instances.api_secret:${inst.id}`);
     const spec = buildContainerSpec(ctx.config, {
       id: inst.id, subdomain: inst.subdomain, memLimitMb: inst.mem_limit_mb, mongoDb: inst.mongo_db!, mongoUser: inst.mongo_user!,
-      mongoPassword: password, apiSecret, settings: inst.settings,
+      mongoPassword: password, apiSecret, settings: inst.settings, sourceEnv: await dataSourceEnv(ctx, inst.id),
     });
     const c = await withRetries(ctx, () => ctx.runtime.ensureContainer(spec));
     await ctx.db.query('UPDATE instances SET container_id=$2, container_name=$3 WHERE id=$1', [inst.id, c.id, spec.name]);

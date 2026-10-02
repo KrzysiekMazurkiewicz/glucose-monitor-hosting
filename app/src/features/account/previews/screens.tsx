@@ -292,36 +292,6 @@ function Modes({ t }: { t: PreviewText }) {
   );
 }
 
-function Sources({ t }: { t: PreviewText }) {
-  const s = t.sources;
-  return (
-    <div className="grid gap-5">
-      <section className="rounded-[18px] border border-bad bg-bad-bg p-5">
-        <h2 className="m-0 text-[1.05rem] text-bad">{s.errH}</h2>
-        <p className="mb-2 mt-1">{s.errP}</p>
-        <ol className="m-0 pl-5">{s.steps.map((x) => <li key={x}>{x}</li>)}</ol>
-        <div className="mt-3"><Off variant="primary">{s.retry}</Off></div>
-      </section>
-      <Box>
-        <ul className="m-0 grid list-none p-0">
-          {s.list.map(([src, status, ok], i) => (
-            <li key={i} className="flex flex-wrap items-center justify-between gap-3 border-b border-border py-3 last:border-0">
-              <span><b>{t.people[i]}</b> <span className="text-muted">· {src}</span></span>
-              <span className="flex items-center gap-3"><Badge tone={ok === 'ok' ? 'ok' : 'bad'}>{status}</Badge><Off>{s.change}</Off></span>
-            </li>
-          ))}
-        </ul>
-      </Box>
-      <Box title={s.qrH}>
-        <div className="flex flex-wrap items-start gap-5">
-          <QrBox label={s.qrH} />
-          <div className="min-w-0 flex-1"><p className="mt-0">{s.qrP}</p><Kv rows={s.qrRows} /><p className="mb-0 mt-3 text-[0.85rem] text-muted">{s.qrHint}</p></div>
-        </div>
-      </Box>
-    </div>
-  );
-}
-
 function Gear({ t }: { t: PreviewText }) {
   const s = t.gear;
   return (
@@ -355,7 +325,6 @@ export const PREVIEW_SCREENS = {
   ice: Ice,
   meds: Meds,
   modes: Modes,
-  sources: Sources,
   gear: Gear,
   integrations: Integrations,
 } as const;

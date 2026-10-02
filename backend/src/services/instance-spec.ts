@@ -14,7 +14,7 @@ export const instanceUrl = (cfg: Pick<AppConfig, 'baseDomain'> & Partial<Pick<Ap
 /** Specyfikacja kontenera Nightscout – jedno miejsce, z którego korzysta Docker i fake (testy sprawdzają etykiety/limity). */
 export function buildContainerSpec(
   cfg: AppConfig,
-  i: { id: string; subdomain: string; memLimitMb: number; mongoDb: string; mongoUser: string; mongoPassword: string; apiSecret: string; settings: Record<string, unknown> },
+  i: { id: string; subdomain: string; memLimitMb: number; mongoDb: string; mongoUser: string; mongoPassword: string; apiSecret: string; settings: Record<string, unknown>; sourceEnv?: Record<string, string> },
 ): ContainerSpec {
   const name = containerNameFor(i.subdomain);
   const host = instanceHost(cfg, i.subdomain);
@@ -38,10 +38,12 @@ export function buildContainerSpec(
       NODE_OPTIONS: `--max-old-space-size=${heap}`,
       DISPLAY_UNITS: s.units === 'mmol' ? 'mmol' : 'mg/dl',
       TIME_FORMAT: '24',
-      ENABLE: 'careportal boluscalc iob cob basal bwp cage sage iage pump openaps loop',
+      // `connect` (nightscout-connect, Nightscout ≥ 15) tylko gdy osoba pobiera z chmury producenta (Źródła danych)
+      ENABLE: `careportal boluscalc iob cob basal bwp cage sage iage pump openaps loop${i.sourceEnv?.CONNECT_SOURCE ? ' connect' : ''}`,
       AUTH_DEFAULT_ROLES: 'denied',
       CUSTOM_TITLE: 'Nightscout',
       ...nightscoutEnvFor(i.settings.instanceSettings, s.units), // whitelista z checkoutu (brak => dotychczasowe zachowanie); nie nadpisuje API_SECRET/MONGODB_URI (inne klucze)
+      ...(i.sourceEnv ?? {}), // tylko klucze CONNECT_* (services/data-sources.ts)
     },
     labels: {
       saas: 'true',

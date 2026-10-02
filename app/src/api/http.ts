@@ -45,6 +45,9 @@ import type {
   WaitlistResultDto,
   GlucoseItemDto,
   InstancePrefsDto,
+  DataSourceDto,
+  DataSourcesDto,
+  UploaderConfigDto,
   TherapyDto,
   JournalDto,
   JournalEntryDto,
@@ -328,6 +331,10 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
       const body = await request<unknown>('GET', `/me/reports/export.csv${query(q)}`, { raw: true });
       return typeof body === 'string' ? body : '';
     },
+    listDataSources: (o) => get<DataSourcesDto>('/me/data-sources', o),
+    setDataSource: (body, subscriptionId) => request<DataSourceDto>('PUT', `/me/data-source${subQ(subscriptionId)}`, { body }),
+    checkDataSource: (subscriptionId) => request<DataSourceDto>('POST', `/me/data-source/check${subQ(subscriptionId)}`, {}),
+    getUploaderConfig: (subscriptionId, o) => get<UploaderConfigDto>(`/me/data-source/uploader${subQ(subscriptionId)}`, o),
     getInstancePrefs: (subscriptionId, o) => get<InstancePrefsDto>(`/me/instance/preferences${subQ(subscriptionId)}`, o),
     updateInstancePrefs: (body, subscriptionId) => request<InstancePrefsDto>('PUT', `/me/instance/preferences${subQ(subscriptionId)}`, { body }),
     getTherapy: (q, o) => get<TherapyDto>(`/me/therapy${query(q)}`, o),

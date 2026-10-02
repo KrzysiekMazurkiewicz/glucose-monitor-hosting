@@ -102,6 +102,8 @@ export type ProblemCode =
   | 'currency_not_supported_for_method'
   | 'invalid_instance_settings'
   | 'grant_not_found'
+  | 'data_source_rejected'
+  | 'check_throttled'
   | 'aaps_not_eligible'
   | 'aaps_limit_reached'
   | 'aaps_build_active'
@@ -1249,4 +1251,56 @@ export interface AdminClientDto {
   people: { instanceId: string; name: string; subdomain: string; node: string | null; state: string; metrics: AdminInstanceDto['metrics'] }[];
   payments: { at: Iso; amountMinor: number; currency: Currency; status: AdminPaymentDto['status'] }[];
   note: string;
+}
+
+/* ===================================================== Źródła danych (Konfiguracja › Źródła danych) */
+
+/** where the Nightscout of a person gets readings: the phone uploads (xDrip+, AAPS, Loop, Juggluco) or Nightscout pulls from a CGM cloud (`connect` plugin) */
+export type DataSourceKind = 'uploader' | 'linkup' | 'dexcomshare';
+export type DataSourceHealth = 'ok' | 'stale' | 'waiting' | 'error';
+export type DataSourceError = 'bad_credentials' | 'terms' | 'privacy_policy' | 'verify_email' | 'wrong_region' | 'no_connection' | 'locked';
+
+/** GET /v1/me/data-sources item; the password never comes back (`hasPassword`) */
+export interface DataSourceDto {
+  subscriptionId: string;
+  instanceId: string;
+  subdomain: string;
+  url: string;
+  kind: DataSourceKind;
+  /** false = never set in the panel (the phone by default) */
+  configured: boolean;
+  /** the choice from the order wizard while the source is not set yet */
+  chosenAtSignup: DataSourceKind | null;
+  region: string | null;
+  username: string | null;
+  hasPassword: boolean;
+  health: DataSourceHealth;
+  errorCode: DataSourceError | null;
+  /** wrong_region: the region the vendor pointed to */
+  errorRegion: string | null;
+  lastReadingAt: Iso | null;
+  checkedAt: Iso | null;
+  changedAt: Iso | null;
+  running: boolean;
+  /** the vendor login is not checked yet (the orchestrator does it in the background) – the screen refreshes while true */
+  verifying?: boolean;
+}
+
+export interface DataSourcesDto {
+  items: DataSourceDto[];
+  regions: { linkup: string[]; dexcomshare: string[] };
+}
+
+/** PUT /v1/me/data-source – `password` omitted = keep the saved one (same login) */
+export type DataSourceUpdate =
+  | { kind: 'uploader' }
+  | { kind: 'linkup'; region: string; username: string; password?: string }
+  | { kind: 'dexcomshare'; region: string; username: string; password?: string };
+
+/** GET /v1/me/data-source/uploader – shown on demand (audited) */
+export interface UploaderConfigDto {
+  url: string;
+  apiSecret: string;
+  /** xDrip+ › Cloud upload › Nightscout › Base URL (the secret inside the address) */
+  xdripUrl: string;
 }

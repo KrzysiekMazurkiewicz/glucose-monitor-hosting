@@ -36,6 +36,10 @@ import type {
   ExportDto,
   GlucoseItemDto,
   InstancePrefsDto,
+  DataSourceDto,
+  DataSourcesDto,
+  DataSourceUpdate,
+  UploaderConfigDto,
   InstancePrefsUpdate,
   ProfileInput,
   AapsBuildDto,
@@ -176,6 +180,14 @@ export interface GlucoApi {
   /** GET /v1/me/reports/export.csv – the CSV text (readings + journal) */
   exportReportCsv(q: { subscriptionId?: string; days?: 14 | 30 | 90 }): Promise<string>;
   /** GET /v1/me/instance/preferences – journal in Nightscout, values, therapy reading */
+  /** GET /v1/me/data-sources – where the Nightscout of every person gets readings (Konfiguracja › Źródła danych) */
+  listDataSources(o?: CallOptions): Promise<DataSourcesDto>;
+  /** PUT /v1/me/data-source – LibreLinkUp / Dexcom Share are checked with the vendor first (422 data_source_rejected + errors[0].code) */
+  setDataSource(body: DataSourceUpdate, subscriptionId?: string): Promise<DataSourceDto>;
+  /** POST /v1/me/data-source/check – "Check again" (once a minute, 429 check_throttled) */
+  checkDataSource(subscriptionId?: string): Promise<DataSourceDto>;
+  /** GET /v1/me/data-source/uploader – URL + API secret for xDrip+ / AAPS / Loop, on demand */
+  getUploaderConfig(subscriptionId?: string, o?: CallOptions): Promise<UploaderConfigDto>;
   getInstancePrefs(subscriptionId?: string, o?: CallOptions): Promise<InstancePrefsDto>;
   /** PUT /v1/me/instance/preferences – 422 confirmation_required, 409 loop_detected */
   updateInstancePrefs(body: InstancePrefsUpdate, subscriptionId?: string): Promise<InstancePrefsDto>;

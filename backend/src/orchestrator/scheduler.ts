@@ -4,6 +4,7 @@ import type { Ctx } from '../ctx.js';
 import { withTx } from '../db.js';
 import { DAY_MS } from '../domain/time.js';
 import { applyEvent, lockSub } from '../services/subscriptions.js';
+import { checkStaleSources } from '../services/data-sources.js';
 import { activeGrantSql, endedGrantUntil } from '../services/grants.js';
 import { enqueueEmail, flushOutbox } from '../services/outbox.js';
 import { sweepUnprocessedWebhooks } from '../services/webhooks.js';
@@ -29,6 +30,8 @@ export interface TickReport {
   /** budowanie APK AAPS: tik dyspozytora i sprzątanie (tylko gdy skonfigurowane `ctx.aaps`) */
   aaps?: { dispatcher: AapsTick; housekeeping: HousekeepingReport };
   journalSync?: { written: number; deleted: number; failed: number; profiles: number };
+  /** Źródła danych: ucichłe pobieranie z chmury sprawdzone u producenta */
+  sources?: { checked: number; errors: number };
   emails: { sent: number; failed: number };
   webhooksSwept: number;
   recovered: number;
@@ -74,6 +77,7 @@ export async function runSchedulerTick(ctx: Ctx): Promise<TickReport> {
   });
   // ostatnie: najdłuższe (sieć do instancji), ograniczone budżetem czasu – nie opóźnia zadań rozliczeniowych
   await safe('glucose', async () => { rep.glucose = await pollGlucose(ctx); });
+  await safe('sources', async () => { rep.sources = await checkStaleSources(ctx); });
   await safe('journalSync', async () => { rep.journalSync = await syncJournal(ctx); });
   return rep;
 }

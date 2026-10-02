@@ -53,7 +53,7 @@ describe('ResendMailer (fetch podstawiony, bez sieci)', () => {
     expect(renderMail({ template: 'nope', payload: {} }).subject).toBe('GlucoHost');
   });
   it('każdy używany szablon ma treść w obu językach', () => {
-    const used = ['magic_link', 'instance_ready', 'provisioning_failed', 'waitlisted_paid', 'payment_received', 'payment_failed', 'renewal_reminder', 'suspended', 'service_restored', 'deletion_warning', 'admin_access_granted', 'gdpr_deletion_scheduled', 'instance_removal_scheduled', 'aaps_build_done', 'aaps_build_failed'];
+    const used = ['magic_link', 'instance_ready', 'provisioning_failed', 'waitlisted_paid', 'payment_received', 'payment_failed', 'renewal_reminder', 'suspended', 'service_restored', 'deletion_warning', 'admin_access_granted', 'gdpr_deletion_scheduled', 'instance_removal_scheduled', 'aaps_build_done', 'aaps_build_failed', 'data_source_error'];
     expect(KNOWN_TEMPLATES.sort()).toEqual([...used].sort());
     for (const t of used) for (const locale of ['pl', 'en']) {
       const r = renderMail({ template: t, payload: { locale, link: 'https://x.example/l', url: 'https://x.example', periodEnd: '2026-12-01T00:00:00Z', deleteAfter: '2026-12-01T00:00:00Z', graceUntil: '2026-12-01T00:00:00Z', dataRetainedUntil: '2026-12-01T00:00:00Z', daysBefore: 3 } });
