@@ -145,7 +145,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     const text = await res.text();
     // a file download (CSV): the text as it is; errors are problem+json like everywhere else
     const body = init.raw && res.ok ? text : parseBody(text);
-    if (!res.ok) throw new ApiError(problemFromResponse(res.status, body, res.headers?.get?.('x-request-id') ?? null));
+    if (!res.ok) throw new ApiError(problemFromResponse(res.status, body, res.headers?.get?.('x-request-id') ?? null, res.headers?.get?.('retry-after') ?? null));
     return { status: res.status, body };
   }
 
@@ -335,13 +335,14 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
       form.append('file', file, file.name);
       return request<AapsKeyDto>('POST', '/me/aaps/keys/upload', { form });
     },
-    aapsKeyBackup: (id) => request<AapsDownloadDto>('POST', `/me/aaps/keys/${encodeURIComponent(id)}/backup`),
+    aapsKeyBackup: (id, password) => request<AapsDownloadDto>('POST', `/me/aaps/keys/${encodeURIComponent(id)}/backup`, password ? { body: { password } } : {}),
     deleteAapsKey: async (id) => {
       await request<void>('DELETE', `/me/aaps/keys/${encodeURIComponent(id)}`);
     },
     deleteAapsFile: async (buildId) => {
       await request<void>('DELETE', `/me/aaps/files/${encodeURIComponent(buildId)}`);
     },
+    refreshAapsVersions: () => request<AapsVersionsDto>('POST', '/me/aaps/versions/refresh'),
     getAapsBuilder: (o) => get<AapsBuilderDto>('/me/aaps/builder', o),
     deleteAllAapsFiles: async (subscriptionId) => {
       await request<void>('DELETE', `/me/aaps/files${subQ(subscriptionId)}`);

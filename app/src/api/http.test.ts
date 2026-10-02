@@ -641,4 +641,106 @@ describe('HTTP adapter – APK build window (admin) and read-only window (custom
     expect(await createHttpApi('', { fetchImpl }).getAapsBuilder()).toEqual(body);
     expect(calls[0]?.url).toBe('/v1/me/aaps/builder');
   });
+
+  it('GET /v1/me/aaps/builder keeps builderEnabled / available / inWindow / queue as sent', async () => {
+    const body = { window: W, next_window_start: '2026-10-03T02:00:00+02:00', builderEnabled: true, available: false, inWindow: false, queue: { running: 1, waiting: 4 } };
+    const { fetchImpl } = fakeFetch(() => json(body));
+    expect(await createHttpApi('', { fetchImpl }).getAapsBuilder()).toEqual(body);
+  });
+});
+
+describe('HTTP adapter – AAPS contract (openapi): problem fields, refresh, downloads, backup, Idempotency-Key', () => {
+  const P = (status: number, code: string, extra: Record<string, unknown> = {}, headers: Record<string, string> = {}) =>
+    new Response(JSON.stringify({ type: `https://glucohost.example/problems/${code.replace(/_/g, '-')}`, title: 't', status, code, ...extra }), { status, headers: { 'content-type': 'application/problem+json', ...headers } });
+
+  it('problem+json: limit, current, resetsAt and cause are kept (cause only for aaps_key_invalid)', async () => {
+    const { fetchImpl } = fakeFetch(() => P(409, 'aaps_limit_reached', { limit: 3, current: 3, resetsAt: '2026-10-03T00:00:00+02:00' }));
+    await expect(createHttpApi('', { fetchImpl }).cancelAapsBuild('b1')).rejects.toMatchObject({ problem: { status: 409, code: 'aaps_limit_reached', limit: 3, current: 3, resetsAt: '2026-10-03T00:00:00+02:00' } });
+    const k = fakeFetch(() => P(422, 'aaps_key_invalid', { cause: 'bad_password' }));
+    await expect(createHttpApi('', { fetchImpl: k.fetchImpl }).createAapsKey({ subscriptionId: 's', name: 'n', password: 'longenough' })).rejects.toMatchObject({ problem: { code: 'aaps_key_invalid', cause: 'bad_password' } });
+  });
+
+  it('a field of the wrong type is dropped, not trusted', async () => {
+    const { fetchImpl } = fakeFetch(() => P(409, 'aaps_limit_reached', { limit: '3', resetsAt: 5 }));
+    const e = await createHttpApi('', { fetchImpl }).cancelAapsBuild('b1').catch((x: { problem: Record<string, unknown> }) => x);
+    expect((e as { problem: Record<string, unknown> }).problem['limit']).toBeUndefined();
+    expect((e as { problem: Record<string, unknown> }).problem['resetsAt']).toBeUndefined();
+  });
+
+  it('POST /v1/me/aaps/versions/refresh (no body, CSRF) returns the list', async () => {
+    const body = { fetchedAt: '2026-10-02T10:00:00Z', versions: [{ version: '3.4.2.6', channel: 'stable', note: 'n' }] };
+    const { fetchImpl, calls } = fakeFetch(() => json(body));
+    expect(await createHttpApi('', { fetchImpl }).refreshAapsVersions()).toEqual(body);
+    expect(calls[0]?.url).toBe('/v1/me/aaps/versions/refresh');
+    expect(calls[0]?.init.method).toBe('POST');
+    expect(calls[0]?.init.body).toBeUndefined();
+    expect(hdr(calls[0])['X-CSRF-Token']).toBe('csrf-test');
+  });
+
+  it('429 refresh_throttled: the Retry-After header becomes retryAfterSeconds', async () => {
+    const { fetchImpl } = fakeFetch(() => P(429, 'refresh_throttled', {}, { 'Retry-After': '187' }));
+    await expect(createHttpApi('', { fetchImpl }).refreshAapsVersions()).rejects.toMatchObject({ problem: { status: 429, code: 'refresh_throttled', retryAfterSeconds: 187 } });
+  });
+
+  it('a body value of retryAfterSeconds wins over the header; a non-numeric header is ignored', async () => {
+    const a = fakeFetch(() => P(429, 'refresh_throttled', { retryAfterSeconds: 30 }, { 'Retry-After': '187' }));
+    await expect(createHttpApi('', { fetchImpl: a.fetchImpl }).refreshAapsVersions()).rejects.toMatchObject({ problem: { retryAfterSeconds: 30 } });
+    const b = fakeFetch(() => P(429, 'refresh_throttled', {}, { 'Retry-After': 'Fri, 02 Oct 2026 10:05:00 GMT' }));
+    const e = await createHttpApi('', { fetchImpl: b.fetchImpl }).refreshAapsVersions().catch((x: { problem: { retryAfterSeconds?: number } }) => x);
+    expect((e as { problem: { retryAfterSeconds?: number } }).problem.retryAfterSeconds).toBeUndefined();
+  });
+
+  it('POST /v1/me/aaps/builds sends the Idempotency-Key header and the JSON body', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json({ id: 'b1' }, 201));
+    const req = { subscriptionId: 's', version: '3.4.2.6', variant: 'full' as const, android: '12+' as const, keyId: 'k', consents: { version: '2026-10', accepted: [true, true, true] as [true, true, true] }, notify: true };
+    await createHttpApi('', { fetchImpl }).createAapsBuild(req, 'idem-key-0001');
+    expect(calls[0]?.url).toBe('/v1/me/aaps/builds');
+    expect(hdr(calls[0])['Idempotency-Key']).toBe('idem-key-0001');
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual(req);
+  });
+
+  it('POST /v1/me/aaps/builds/{id}/download → { url, expiresAt, qrPng: null }; DELETE /v1/me/aaps/builds/{id} cancels', async () => {
+    const dl = { url: '/v1/aaps/downloads/' + 'a'.repeat(64), expiresAt: '2026-10-02T10:10:00Z', qrPng: null };
+    const { fetchImpl, calls } = fakeFetch((c) => (c.init.method === 'DELETE' ? new Response(null, { status: 204 }) : json(dl)));
+    const api = createHttpApi('', { fetchImpl });
+    expect(await api.aapsDownload('b1')).toEqual(dl);
+    await api.cancelAapsBuild('b1');
+    expect(calls[0]?.url).toBe('/v1/me/aaps/builds/b1/download');
+    expect(calls[0]?.init.method).toBe('POST');
+    expect(calls[1]?.url).toBe('/v1/me/aaps/builds/b1');
+    expect(calls[1]?.init.method).toBe('DELETE');
+  });
+
+  it('404 download_expired is kept as the problem code', async () => {
+    const { fetchImpl } = fakeFetch(() => P(404, 'download_expired'));
+    await expect(createHttpApi('', { fetchImpl }).aapsDownload('b1')).rejects.toMatchObject({ problem: { status: 404, code: 'download_expired' } });
+  });
+
+  it('POST /keys/{id}/backup has no body; with a password it sends only { password }', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json({ url: '/v1/aaps/downloads/' + 'b'.repeat(64), expiresAt: '2026-10-02T10:10:00Z', qrPng: null }));
+    const api = createHttpApi('', { fetchImpl });
+    await api.aapsKeyBackup('k1');
+    await api.aapsKeyBackup('k1', 'secret-pw-1');
+    expect(calls[0]?.url).toBe('/v1/me/aaps/keys/k1/backup');
+    expect(calls[0]?.init.method).toBe('POST');
+    expect(calls[0]?.init.body).toBeUndefined();
+    expect(JSON.parse(String(calls[1]?.init.body))).toEqual({ password: 'secret-pw-1' });
+  });
+
+  it('422 validation_error with the field `password` / `variant` keeps the field errors', async () => {
+    for (const field of ['password', 'variant']) {
+      const { fetchImpl } = fakeFetch(() => P(422, 'validation_error', { errors: [{ field, code: 'invalid' }] }));
+      await expect(createHttpApi('', { fetchImpl }).aapsKeyBackup('k1')).rejects.toMatchObject({ problem: { status: 422, code: 'validation_error', errors: [{ field, code: 'invalid' }] } });
+    }
+  });
+
+  it.each([
+    [400, 'version_not_allowed'],
+    [409, 'aaps_key_limit_reached'],
+    [503, 'versions_unavailable'],
+    [503, 'aaps_builder_busy'],
+  ])('%i %s is kept as the problem code', async (status, code) => {
+    const { fetchImpl } = fakeFetch(() => P(status, code));
+    await expect(createHttpApi('', { fetchImpl }).refreshAapsVersions()).rejects.toMatchObject({ problem: { status, code } });
+  });
 });

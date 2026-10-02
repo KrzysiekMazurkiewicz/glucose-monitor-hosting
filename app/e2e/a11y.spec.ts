@@ -1,5 +1,5 @@
 import { AxeBuilder } from '@axe-core/playwright';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { noHorizontalOverflow } from './helpers';
 
 test.describe('keyboard navigation', () => {
@@ -284,6 +284,45 @@ test.describe('axe – Today phone / night views and First steps', () => {
       const res = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
       const bad = res.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
       expect(bad.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).slice(0, 3).join(', ')}`)).toEqual([]);
+      await noHorizontalOverflow(page);
+    });
+  }
+});
+
+test.describe('axe – AAPS: builder banner, phone link instead of a QR, version refresh', () => {
+  const axe = async (page: Page) => {
+    const res = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+    return res.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).slice(0, 3).join(', ')}`);
+  };
+  for (const theme of ['light', 'dark'] as const) {
+    test(`${theme}: "Building is temporarily unavailable" banner, phone link panel (qrPng null) and the refresh button have no serious/critical violations at 390 px`, async ({ page }) => {
+      await page.addInitScript((th) => {
+        window.localStorage.setItem('gh-theme', th);
+        document.documentElement.dataset['theme'] = th;
+      }, theme);
+      await page.setViewportSize({ width: 390, height: 900 });
+      await page.goto('/dashboard/aaps?mock=active,aaps-builder-off');
+      await expect(page.getByTestId('aaps-unavailable')).toBeVisible();
+      expect(await axe(page)).toEqual([]);
+      await noHorizontalOverflow(page);
+
+      await page.goto('/dashboard/aaps?mock=active');
+      await expect(page.getByTestId('aaps-overview')).toBeVisible();
+      await page.getByTestId('aaps-demo').getByRole('button', { name: 'Ready', exact: true }).click();
+      await expect(page.getByTestId('aaps-done')).toBeVisible();
+      await page.getByTestId('aaps-phone-show').click();
+      await expect(page.getByTestId('aaps-link-url')).toBeVisible();
+      await expect(page.getByTestId('aaps-link-left')).toContainText('valid for');
+      expect(await axe(page)).toEqual([]);
+      await noHorizontalOverflow(page);
+
+      await page.getByTestId('aaps-demo').getByRole('button', { name: 'Wizard', exact: true }).click();
+      await expect(page.getByTestId('aaps-wizard')).toBeVisible();
+      await page.getByRole('button', { name: 'Refresh the version list' }).click();
+      await page.getByRole('button', { name: 'Refresh the version list' }).click();
+      await expect(page.getByTestId('aaps-refresh-wait')).toContainText('You can refresh again in');
+      // the dark wizard still has the known contrast problem of the selected cards (PRZEGLAD B1, not part of this change): checked in light only
+      if (theme === 'light') expect(await axe(page)).toEqual([]);
       await noHorizontalOverflow(page);
     });
   }

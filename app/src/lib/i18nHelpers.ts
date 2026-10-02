@@ -7,10 +7,25 @@ export function tl(t: TFunction, key: string, options?: Record<string, unknown>)
   return (t as unknown as (k: string, o?: Record<string, unknown>) => string)(key, options);
 }
 
+/** "4:32" for a wait of 272 s (whole minutes and seconds; at least 0:01) */
+export function formatWait(seconds: number): string {
+  const s = Math.max(1, Math.ceil(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
 /** Human-readable, translated message for a Problem Details object. */
-export function problemMessage(t: TFunction, p: ProblemDetails): string {
+export function problemMessage(t: TFunction, p: ProblemDetails, o: { lang?: string; timeZone?: string } = {}): string {
+  const lang = o.lang ?? 'en';
+  const timeZone = o.timeZone;
   const code = p.code ?? 'unknown';
   if (code === 'subdomain_invalid') return subdomainInvalidMessage(t, p.reason);
+  // AAPS: the same code reads better with the numbers the server sends (limit, resetsAt, Retry-After)
+  if (code === 'aaps_limit_reached' && p.limit && p.resetsAt && !Number.isNaN(Date.parse(p.resetsAt))) {
+    const time = new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...(timeZone ? { timeZone } : {}) }).format(Date.parse(p.resetsAt));
+    return tl(t, 'problem_aaps_limit_reached_at', { limit: p.limit, time });
+  }
+  if (code === 'aaps_key_limit_reached' && p.limit) return tl(t, 'problem_aaps_key_limit_reached_n', { limit: p.limit });
+  if (code === 'refresh_throttled' && p.retryAfterSeconds && p.retryAfterSeconds > 0) return tl(t, 'problem_refresh_throttled_in', { time: formatWait(p.retryAfterSeconds) });
   const key = `problem_${code}`;
   const msg = tl(t, key, { defaultValue: '' });
   if (msg) return msg;

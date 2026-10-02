@@ -109,6 +109,12 @@ export type ProblemCode =
   | 'aaps_key_not_found'
   | 'aaps_key_in_use'
   | 'aaps_storage_full'
+  | 'aaps_key_limit_reached'
+  | 'aaps_builder_busy'
+  | 'version_not_allowed'
+  | 'versions_unavailable'
+  | 'refresh_throttled'
+  | 'download_expired'
   | 'aaps_window_invalid'
   | 'aaps_window_forbidden'
   | 'builder_unavailable'
@@ -153,6 +159,12 @@ export interface ProblemDetails {
   requestId?: string;
   errors?: FieldProblem[];
   retryAfterSeconds?: number;
+  /** `instance_limit_reached`: how many instances the account holds now */
+  current?: number;
+  /** only 422 `aaps_key_invalid`: why the keystore was refused */
+  cause?: 'not_keystore' | 'bad_password' | 'unsupported' | 'no_key';
+  /** only `aaps_limit_reached`: when the daily limit resets (ISO, end of the account's local day) */
+  resetsAt?: string;
   /** only on `suspended_by_admin` (409 on /v1/checkout and /v1/me/renew) */
   suspensionReason?: 'admin';
   /**
@@ -166,7 +178,7 @@ export interface ProblemDetails {
   currency?: string;
   /** only `currency_not_supported_for_method`: currencies the method accepts (BLIK → ["PLN"]) */
   allowedCurrencies?: string[];
-  /** only `instance_limit_reached` (409 on /v1/checkout): how many Nightscout instances one account may hold */
+  /** `instance_limit_reached` (409 on /v1/checkout): how many Nightscout instances one account may hold; `aaps_limit_reached`: builds per day; `aaps_key_limit_reached`: keys per person */
   limit?: number;
 }
 
@@ -1017,6 +1029,13 @@ export interface AapsBuilderDto {
   window: AapsBuildWindowDto;
   /** ISO 8601 with offset: when the nearest window opens (null when there is no window or it is unknown) */
   next_window_start: Iso | null;
+  /** the builder is switched on at all (AAPS_BUILDER_ENABLED) */
+  builderEnabled: boolean;
+  /** switched on AND the runner / vault is ready; false → creating a key or a build answers 503 `builder_unavailable` */
+  available: boolean;
+  /** a window is open right now (a queued build can start); always true without a window */
+  inWindow: boolean;
+  queue: { running: number; waiting: number };
 }
 
 export interface AapsBuildRequest {

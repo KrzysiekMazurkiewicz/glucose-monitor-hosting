@@ -16,6 +16,7 @@ import { config } from '@/config';
 import { AccountShell } from '@/features/dashboard/AccountNav';
 import { useAsync } from '@/lib/async';
 import { formatDate, formatDateTime } from '@/lib/format';
+import { formatWait } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
 import { aapsText, type AapsText } from './aapsText';
 import { useAccountMe } from './hooks';
@@ -33,6 +34,8 @@ type View = 'gate' | 'empty' | 'overview' | 'wizard' | 'queue' | 'building' | 'd
 type Local = { k: Exclude<View, 'gate' | 'queue' | 'building'>; buildId?: string; retry?: AapsBuildDto } | null;
 
 const DAY = 86_400_000;
+/** the backend keeps a key file up to 256 KiB (the whole multipart body up to 320 KB) – only POST /keys/upload takes multipart */
+const MAX_KEY_BYTES = 256 * 1024;
 const RECENT = DAY;
 const card = 'flex min-w-0 flex-col rounded-[22px] border border-border bg-surface';
 const btnGhost = 'h-11 rounded-xl border border-border bg-surface px-4 text-[0.875rem] font-semibold hover:bg-surface2';
@@ -161,7 +164,7 @@ function Gate({ s, name, T }: { s: AapsStateDto; name: string; T: AapsText }) {
   );
 }
 
-function Empty({ name, versions, onStart, T, lang }: { name: string; versions: AapsVersionsDto | null; onStart: () => void; T: AapsText; lang: string }) {
+function Empty({ name, versions, onStart, T, lang, disabled }: { name: string; versions: AapsVersionsDto | null; onStart: () => void; T: AapsText; lang: string; disabled?: boolean }) {
   const latest = versions?.versions.find((v) => v.channel === 'stable');
   return (
     <section className={cn(card, 'items-center gap-5 px-7 py-12 text-center')} data-testid="aaps-empty">
@@ -175,7 +178,7 @@ function Empty({ name, versions, onStart, T, lang }: { name: string; versions: A
           <li key={st} className="flex items-center gap-2 rounded-full border border-border bg-surface2/60 px-3 py-2 text-[0.8rem] font-semibold text-muted"><b className="text-primary">{i + 1}</b>{st}</li>
         ))}
       </ol>
-      <button type="button" onClick={onStart} className="h-[50px] rounded-[13px] bg-primary px-6 text-[0.94rem] font-bold text-primary-foreground shadow-[0_10px_24px_-12px_rgba(14,107,94,.6)] hover:opacity-90" data-testid="aaps-start">{T.emptyCta}</button>
+      <button type="button" onClick={onStart} disabled={disabled} className="h-[50px] rounded-[13px] bg-primary px-6 text-[0.94rem] font-bold text-primary-foreground shadow-[0_10px_24px_-12px_rgba(14,107,94,.6)] hover:opacity-90 disabled:cursor-not-allowed disabled:bg-[#B9C7C3] disabled:opacity-100" data-testid="aaps-start">{T.emptyCta}</button>
       {latest && versions ? <span className="text-[0.75rem] text-muted">{fill(T.emptyFoot, { v: latest.version, time: formatDateTime(versions.fetchedAt, lang) })}</span> : null}
     </section>
   );
@@ -247,6 +250,48 @@ function Overview({ s, name, now, T, lang, go }: { s: AapsStateDto; name: string
 
 /* wizard */
 
+/** POST /v1/me/aaps/versions/refresh: re-reads the tag list from GitHub; the backend throttles it (429 `refresh_throttled` + Retry-After) */
+function RefreshVersions({ T, onData }: { T: AapsText; onData: (v: AapsVersionsDto) => void }) {
+  const api = useApi();
+  const { toast } = useLive();
+  const [busy, setBusy] = useState(false);
+  const [until, setUntil] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  const [problem, setProblem] = useState<ProblemDetails | null>(null);
+  const waiting = until > now;
+  useEffect(() => {
+    if (!waiting) return undefined;
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [waiting]);
+  async function run() {
+    setBusy(true);
+    setProblem(null);
+    try {
+      onData(await api.refreshAapsVersions());
+      toast(T.refreshed);
+    } catch (e) {
+      const p = toProblem(e);
+      if (p.code === 'refresh_throttled') {
+        const t = Date.now();
+        setNow(t);
+        setUntil(t + (p.retryAfterSeconds && p.retryAfterSeconds > 0 ? p.retryAfterSeconds : 60) * 1000);
+      } else setProblem(p);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-3" data-testid="aaps-refresh">
+      <button type="button" disabled={busy || waiting} onClick={() => void run()} className="h-9 rounded-[9px] border border-border bg-surface px-3 text-[0.8rem] font-semibold hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-60" aria-busy={busy}>
+        {busy ? T.refreshing : T.refreshBtn}
+      </button>
+      {waiting ? <span className="text-[0.75rem] text-muted" data-testid="aaps-refresh-wait">{fill(T.refreshWait, { t: formatWait((until - now) / 1000) })}</span> : null}
+      {problem ? <ProblemAlert problem={problem} className="!mb-0 basis-full" /> : null}
+    </div>
+  );
+}
+
 interface Draft {
   android: AapsAndroid;
   version: string;
@@ -262,7 +307,7 @@ interface Draft {
   notify: boolean;
 }
 
-function Wizard({ s, name, versions, T, lang, subId, retry, onDone, onCancel }: { s: AapsStateDto; name: string; versions: AapsVersionsDto | null; T: AapsText; lang: string; subId: string; retry?: AapsBuildDto; onDone: () => void; onCancel: () => void }) {
+function Wizard({ s, name, versions, T, lang, subId, retry, builderDown, onVersions, onStale, onDone, onCancel }: { s: AapsStateDto; name: string; versions: AapsVersionsDto | null; T: AapsText; lang: string; subId: string; retry?: AapsBuildDto; builderDown: boolean; onVersions: (v: AapsVersionsDto) => void; onStale: () => void; onDone: () => void; onCancel: () => void }) {
   const api = useApi();
   const { toast } = useLive();
   const uid = useId();
@@ -285,13 +330,24 @@ function Wizard({ s, name, versions, T, lang, subId, retry, onDone, onCancel }: 
   }));
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
+  // the server refused something chosen in step 1: tell the person what changed
+  const [gone, setGone] = useState<'version' | 'variant' | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const set = (p: Partial<Draft>) => setD((x) => ({ ...x, ...p }));
+  // a retry of the same attempt repeats the same Idempotency-Key (the server then returns the stored build instead of a second one);
+  // a changed request gets a new key. A key created in the first attempt is remembered, so a retry never makes a second key.
+  const idem = useRef<{ fp: string; key: string } | null>(null);
+  const made = useRef<{ fp: string; id: string } | null>(null);
+
+  // the chosen version vanished from the (re)loaded list: fall back to the stable one
+  const stable = versions?.versions.find((v) => v.channel === 'stable')?.version ?? '';
+  if (versions && d.version !== stable && !versions.versions.some((v) => v.version === d.version)) setD((x) => ({ ...x, version: stable }));
 
   const list = (versions?.versions ?? []).filter((v) => d.showTest || v.channel !== 'test');
   const sel = list.find((v) => v.version === d.version);
   const nOk = d.consents.filter(Boolean).length;
-  const keyOk = d.key === 'new' ? d.newName.trim().length > 0 && d.newPw.length >= 8 : d.key === 'upload' ? !!d.file && d.filePw.length > 0 : s.keys.some((k) => k.id === d.key);
+  const fileBig = !!d.file && d.file.size > MAX_KEY_BYTES;
+  const keyOk = d.key === 'new' ? d.newName.trim().length > 0 && d.newPw.length >= 8 : d.key === 'upload' ? !!d.file && !fileBig && d.filePw.length > 0 : s.keys.some((k) => k.id === d.key);
   const canNext = step === 1 ? !!sel && d.android !== '10-11' : step === 2 ? keyOk : step === 3 ? nOk === 3 : true;
   const keyFits = (k: 'existing' | 'new' | 'upload') => ({ here: 'existing', no: 'new', other: 'upload' } as const)[d.installed] === k;
   const keyTitle = d.key === 'new' ? T.keyNew : d.key === 'upload' ? T.keyUpload : s.keys.find((k) => k.id === d.key)?.name ?? '';
@@ -301,16 +357,34 @@ function Wizard({ s, name, versions, T, lang, subId, retry, onDone, onCancel }: 
     setProblem(null);
     try {
       let keyId = d.key;
-      if (d.key === 'new') keyId = (await api.createAapsKey({ subscriptionId: subId, name: d.newName.trim(), password: d.newPw })).id;
-      else if (d.key === 'upload' && d.file) keyId = (await api.uploadAapsKey({ subscriptionId: subId, name: d.file.name.replace(/\.[^.]+$/, ''), password: d.filePw, file: d.file })).id;
-      await api.createAapsBuild(
-        { subscriptionId: subId, version: d.version, variant: d.variant, android: d.android, keyId, consents: { version: s.consentVersion, accepted: [true, true, true] }, notify: d.notify },
-        crypto.randomUUID(),
-      );
+      if (d.key === 'new' || d.key === 'upload') {
+        const kfp = d.key === 'new' ? `new|${d.newName.trim()}|${d.newPw}` : `upload|${d.file?.name}|${d.file?.size}|${d.filePw}`;
+        if (made.current?.fp === kfp) keyId = made.current.id;
+        else {
+          keyId = d.key === 'new'
+            ? (await api.createAapsKey({ subscriptionId: subId, name: d.newName.trim(), password: d.newPw })).id
+            : (await api.uploadAapsKey({ subscriptionId: subId, name: d.file!.name.replace(/\.[^.]+$/, ''), password: d.filePw, file: d.file! })).id;
+          made.current = { fp: kfp, id: keyId };
+        }
+      }
+      const req = { subscriptionId: subId, version: d.version, variant: d.variant, android: d.android, keyId, consents: { version: s.consentVersion, accepted: [true, true, true] as [true, true, true] }, notify: d.notify };
+      const fp = JSON.stringify(req);
+      if (idem.current?.fp !== fp) idem.current = { fp, key: crypto.randomUUID() };
+      await api.createAapsBuild(req, idem.current.key);
       toast(T.queuedToast);
       onDone();
     } catch (e) {
-      setProblem(toProblem(e));
+      const p = toProblem(e);
+      if (p.code === 'version_not_allowed') {
+        // 400: the tag is not on the allowed list (any more) – back to the choice, with a fresh list
+        setGone('version');
+        setStep(1);
+        onStale();
+      } else if (p.code === 'validation_error' && p.errors?.some((x) => x.field === 'variant')) {
+        setGone('variant');
+        setStep(1);
+        set({ variant: 'full' });
+      } else setProblem(p);
     } finally {
       setBusy(false);
     }
@@ -339,7 +413,9 @@ function Wizard({ s, name, versions, T, lang, subId, retry, onDone, onCancel }: 
             <div className="flex flex-col gap-1.5">
               <h2 className="m-0 text-[1.25rem] font-extrabold tracking-[-0.02em]">{T.s1H}</h2>
               <span className="text-[0.875rem] text-muted">{versions ? fill(T.s1P, { time: formatDateTime(versions.fetchedAt, lang) }) : null}</span>
+              <RefreshVersions T={T} onData={onVersions} />
             </div>
+            {gone ? <p role="status" className={cn('m-0 rounded-xl px-3.5 py-3 text-[0.8rem] leading-normal', note.warn)} data-testid="aaps-gone">{gone === 'version' ? T.versionGone : T.variantGone}</p> : null}
             <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
               <legend className={cn(label, 'mb-2 p-0')}>{T.androidQ}</legend>
               <div role="radiogroup" aria-label={T.androidQ} className="flex flex-wrap gap-0.5 self-start rounded-[10px] bg-surface2 p-[3px]">
@@ -355,7 +431,7 @@ function Wizard({ s, name, versions, T, lang, subId, retry, onDone, onCancel }: 
               <legend className={cn(label, 'mb-2 p-0')}>{T.versionL}</legend>
               {!versions ? <Skeleton className="h-16 w-full" /> : null}
               {list.map((v) => (
-                <RadioCard key={v.version} name={`${uid}-ver`} checked={d.version === v.version} onChange={() => set({ version: v.version })} className="items-center">
+                <RadioCard key={v.version} name={`${uid}-ver`} checked={d.version === v.version} onChange={() => { set({ version: v.version }); setGone(null); }} className="items-center">
                   <span className="flex flex-wrap items-center gap-2"><span className="text-[1rem] font-extrabold">{v.version}</span><Pill tone={v.channel === 'stable' ? 'ok' : v.channel === 'old' ? 'warn' : 'bad'}>{T.channel[v.channel]}</Pill></span>
                   <span className="text-[0.8rem] text-muted">{v.note}</span>
                 </RadioCard>
@@ -444,6 +520,7 @@ function Wizard({ s, name, versions, T, lang, subId, retry, onDone, onCancel }: 
                   <span className="text-[0.94rem] font-bold">{d.file ? fill(T.dropPicked, { file: d.file.name }) : T.drop}</span>
                   <span className="text-[0.75rem] text-muted">{T.dropNote}</span>
                 </button>
+                {fileBig ? <p role="alert" className={cn('m-0 rounded-xl px-3.5 py-3 text-[0.8rem] leading-normal', note.bad)} data-testid="aaps-key-big">{fill(T.keyTooBig, { kb: MAX_KEY_BYTES / 1024 })}</p> : null}
                 <input ref={fileRef} type="file" accept=".jks,.keystore" className="sr-only" tabIndex={-1} aria-hidden="true" onChange={(e) => set({ file: e.target.files?.[0] ?? null })} data-testid="aaps-key-file" />
                 <label className="flex max-w-[360px] flex-col gap-1.5 text-[0.8rem] font-bold">{T.keyPw}<Input type="password" autoComplete="off" placeholder={T.jksPw} value={d.filePw} onChange={(e) => set({ filePw: e.target.value })} data-testid="aaps-key-file-pw" /></label>
               </>
@@ -494,10 +571,10 @@ function Wizard({ s, name, versions, T, lang, subId, retry, onDone, onCancel }: 
         ) : null}
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-surface2/50 px-6 py-4">
-        <button type="button" onClick={() => (step > 1 ? setStep(step - 1) : onCancel())} className={btnGhost} disabled={busy}>{step > 1 ? T.prev : T.cancel}</button>
+        <button type="button" onClick={() => { setProblem(null); if (step > 1) setStep(step - 1); else onCancel(); }} className={btnGhost} disabled={busy}>{step > 1 ? T.prev : T.cancel}</button>
         <div className="flex flex-wrap items-center gap-3">
           {step === 3 && nOk < 3 ? <span className="text-[0.75rem] text-g-high">{T.consentMissing}</span> : null}
-          <button type="button" disabled={!canNext || busy} onClick={() => (step < 4 ? setStep(step + 1) : void submit())} className={btnPrimary} data-testid="aaps-next">
+          <button type="button" disabled={!canNext || busy || (step === 4 && builderDown)} onClick={() => { if (step < 4) { setProblem(null); setStep(step + 1); } else void submit(); }} className={btnPrimary} data-testid="aaps-next">
             {T.next[step - 1]}
           </button>
         </div>
@@ -506,16 +583,19 @@ function Wizard({ s, name, versions, T, lang, subId, retry, onDone, onCancel }: 
   );
 }
 
-function Queue({ b, s, name, now, T, lang, onCancel }: { b: AapsBuildDto; s: AapsStateDto; name: string; now: number; T: AapsText; lang: string; onCancel: () => void }) {
-  const api = useApi();
-  // read-only build window (GET /v1/me/aaps/builder); not essential, so a failure just keeps the old "in N min" text
-  const builder = useAsync<AapsBuilderDto | null>((signal) => api.getAapsBuilder({ signal }).catch(() => null), [api]);
+function Queue({ b, s, name, now, T, lang, builder, onCancel }: { b: AapsBuildDto; s: AapsStateDto; name: string; now: number; T: AapsText; lang: string; builder: AapsBuilderDto | null; onCancel: () => void }) {
   const q = b.queue ?? { position: 1, running: 0, waiting: 0, etaStartAt: new Date(now).toISOString() };
   const mins = minutesUntil(q.etaStartAt, now);
-  // "Start o 02:00": only when the backend says the next window opens (next_window_start) and its ETA agrees with it (no window open right now)
-  const win = builder.data?.window.enabled ? builder.data : null;
+  // "Start o 02:00" (GET /v1/me/aaps/builder): the window is on and closed right now (`inWindow` false) → the build starts at the later of the
+  // queue ETA (it is window-aware and can be after the opening) and `next_window_start`; inside the window the plain "in N min" is right.
+  const win = builder?.window.enabled ? builder : null;
   const nextAt = win?.next_window_start ? Date.parse(win.next_window_start) : NaN;
-  const inWindow = win !== null && !Number.isNaN(nextAt) && Date.parse(q.etaStartAt) >= nextAt - 15 * 60_000;
+  const etaAt = Date.parse(q.etaStartAt);
+  const iw: boolean | undefined = win?.inWindow;
+  // an older backend without `inWindow`: the ETA is at the opening when it is not earlier than next_window_start (minus a quarter of an hour)
+  const waitWin = win !== null && !Number.isNaN(nextAt) && (iw === false || (iw === undefined && etaAt >= nextAt - 15 * 60_000));
+  const startAt = waitWin ? (Number.isNaN(etaAt) ? nextAt : Math.max(nextAt, etaAt)) : etaAt;
+  const inWindow = waitWin;
   const clock = (at: number) => (win ? new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: win.window.timezone }).format(at) : '');
   const when = (at: number) => (win ? new Intl.DateTimeFormat(lang, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: win.window.timezone }).format(at) : '');
   const total = q.running + q.waiting + 1;
@@ -524,7 +604,7 @@ function Queue({ b, s, name, now, T, lang, onCancel }: { b: AapsBuildDto; s: Aap
   const rows: { k: string; label: string; right: string; mine?: boolean; running?: boolean }[] = [];
   for (let i = 0; i < q.running; i += 1) rows.push({ k: `r${i}`, label: fill(T.jobRunning, { n: i + 1 }), right: '', running: true });
   for (let i = 0; i < q.waiting; i += 1) rows.push({ k: `w${i}`, label: fill(T.jobWaiting, { n: q.running + i + 1 }), right: '' });
-  rows.push({ k: 'me', label: fill(T.jobMine, { v: b.version, name }), right: inWindow ? fill(T.startAtWindow, { time: clock(nextAt) }) : fill(T.startAt, { time: time.format(Date.parse(q.etaStartAt)) }), mine: true });
+  rows.push({ k: 'me', label: fill(T.jobMine, { v: b.version, name }), right: inWindow ? fill(T.startAtWindow, { time: clock(startAt) }) : fill(T.startAt, { time: time.format(etaAt) }), mine: true });
   return (
     <section className={cn(card, 'gap-[22px] p-[26px]')} data-testid="aaps-queue">
       <div className="flex flex-wrap items-center gap-6">
@@ -532,9 +612,9 @@ function Queue({ b, s, name, now, T, lang, onCancel }: { b: AapsBuildDto; s: Aap
           <div className="flex h-[88px] w-[88px] flex-col items-center justify-center rounded-full bg-surface"><span className="text-[2.25rem] font-extrabold leading-none tracking-[-0.04em] text-primary">{q.position}.</span><span className="text-[0.69rem] text-muted">{T.inQueue}</span></div>
         </div>
         <div className="flex flex-[1_1_280px] flex-col gap-1.5">
-          <h2 className="m-0 text-[1.5rem] font-extrabold tracking-[-0.03em]" data-testid="aaps-queue-start">{inWindow ? fill(T.startWindow, { time: clock(nextAt) }) : mins > 0 ? fill(T.startIn, { n: mins }) : T.startSoon}</h2>
+          <h2 className="m-0 text-[1.5rem] font-extrabold tracking-[-0.03em]" data-testid="aaps-queue-start">{inWindow ? fill(T.startWindow, { time: clock(startAt) }) : mins > 0 ? fill(T.startIn, { n: mins }) : T.startSoon}</h2>
           <p className="m-0 text-[0.875rem] leading-relaxed text-muted">{fill(T.queueP, { running: q.running, waiting: q.waiting })}</p>
-          {inWindow && win ? <p className="m-0 text-[0.875rem] leading-relaxed text-muted" data-testid="aaps-queue-window">{fill(T.windowNote, { start: win.window.start, end: win.window.end, tz: win.window.timezone, when: when(nextAt) })}</p> : null}
+          {inWindow && win ? <p className="m-0 text-[0.875rem] leading-relaxed text-muted" data-testid="aaps-queue-window">{fill(T.windowNote, { start: win.window.start, end: win.window.end, tz: win.window.timezone, when: when(startAt) })}</p> : null}
         </div>
       </div>
       <ol className="m-0 flex list-none flex-col overflow-hidden rounded-[14px] border border-border p-0" aria-label={`${total}`}>
@@ -578,15 +658,27 @@ function Building({ b, name, now, T, onCancel }: { b: AapsBuildDto; name: string
 function Done({ b, s, name, now, T, lang, host, go }: { b: AapsBuildDto; s: AapsStateDto; name: string; now: number; T: AapsText; lang: string; host: string | null; go: (l: Local) => void }) {
   const api = useApi();
   const [copied, setCopied] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
   const [link, setLink] = useState<AapsDownloadDto | null>(null);
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
   const [busy, setBusy] = useState(false);
+  const [tick, setTick] = useState(() => Date.now());
   const file = b.file;
+  // the one-time link (10 min) is checked against its own clock: once it runs out the person gets a new one, never a dead link
+  const leftMs = link ? Date.parse(link.expiresAt) - tick : 0;
+  const expired = (!!link && leftMs <= 0) || problem?.code === 'download_expired';
+  const live = !!link && !expired;
+  useEffect(() => {
+    if (!live) return undefined;
+    const t = window.setInterval(() => setTick(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [live]);
   async function getLink(open: boolean) {
     setBusy(true);
     setProblem(null);
     try {
       const l = await api.aapsDownload(b.id);
+      setTick(Date.now());
       setLink(l);
       if (open) window.location.assign(l.url);
     } catch (e) {
@@ -613,7 +705,13 @@ function Done({ b, s, name, now, T, lang, host, go }: { b: AapsBuildDto; s: Aaps
               {fill(T.download, { mb: file?.sizeMb ?? 0 })}
             </button>
             <span className="text-[0.75rem] text-muted">{T.downloadNote}</span>
-            {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+            {problem && problem.code !== 'download_expired' ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+            {expired ? (
+              <div className={cn('flex flex-wrap items-center gap-3 rounded-xl px-3.5 py-3 text-[0.8rem]', note.warn)} role="status" data-testid="aaps-link-expired">
+                <span className="flex-1">{T.linkExpired}</span>
+                <button type="button" disabled={!file || busy} onClick={() => void getLink(false)} className="h-9 rounded-[10px] bg-primary px-3.5 text-[0.8rem] font-bold text-primary-foreground disabled:opacity-60" data-testid="aaps-new-link">{T.newLink}</button>
+              </div>
+            ) : null}
           </div>
           <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-border">
             <div className={cell}><span className="text-[0.75rem] text-muted">{T.version}</span><span className="text-[0.875rem] font-bold">{b.version} · {T.variantName[b.variant]}</span></div>
@@ -644,14 +742,26 @@ function Done({ b, s, name, now, T, lang, host, go }: { b: AapsBuildDto; s: Aaps
         </section>
         <section className="flex min-w-0 flex-[1_1_260px] flex-col items-center gap-3.5 rounded-[22px] bg-[#14201E] p-6 text-center text-[#F6F4EF] dark:border dark:border-white/10" data-testid="aaps-qr">
           <span className="text-[0.69rem] font-bold uppercase tracking-[0.08em] text-[#8FA09C]">{T.qrH}</span>
-          <div className="box-border h-[180px] w-[180px] rounded-[14px] bg-white p-3">
-            {qr ? <img src={qr} alt={T.qrAlt} className="h-full w-full" /> : (
-              <div aria-hidden="true" className="grid h-full w-full place-items-center rounded-md bg-[repeating-linear-gradient(45deg,#14201E_0_4px,#fff_4px_8px)]"><span className={cn('bg-white px-1.5 py-1 text-[0.62rem] text-[#14201E]', mono)}>{T.qrLabel}</span></div>
-            )}
-          </div>
-          {link ? <span className="text-[0.75rem] font-semibold text-[#7FDCB5]">{T.linkReady}</span> : <button type="button" disabled={!file || busy} onClick={() => void getLink(false)} className="h-9 rounded-[10px] bg-[#7FDCB5] px-4 text-[0.8rem] font-bold text-[#14201E] disabled:opacity-60">{T.qrShow}</button>}
-          <span className="text-[0.875rem] font-bold">{T.qrScan}</span>
-          <span className="text-[0.75rem] leading-normal text-[#A9B3B1]">{T.qrNote}</span>
+          {qr && live ? (
+            <>
+              <div className="box-border h-[180px] w-[180px] rounded-[14px] bg-white p-3"><img src={qr} alt={T.qrAlt} className="h-full w-full" /></div>
+              <span className="text-[0.75rem] font-semibold text-[#7FDCB5]">{T.linkReady}</span>
+              <span className="text-[0.875rem] font-bold">{T.qrScan}</span>
+            </>
+          ) : null}
+          {/* the backend sends `qrPng: null` for now: a plain one-time link for the phone instead of a code */}
+          {!qr && live && link ? (
+            <div className="flex w-full flex-col gap-2.5" data-testid="aaps-phone-link">
+              <span className={cn('rounded-[10px] bg-white/10 px-3 py-2.5 text-left text-[0.75rem] leading-relaxed [overflow-wrap:anywhere]', mono)} data-testid="aaps-link-url">{link.url}</span>
+              <span className="flex flex-wrap justify-center gap-2">
+                <a href={link.url} target="_blank" rel="noreferrer" className="grid h-9 place-items-center rounded-[10px] bg-[#7FDCB5] px-4 text-[0.8rem] font-bold text-[#14201E] no-underline hover:text-[#14201E]">{T.linkOpen}</a>
+                <button type="button" onClick={() => { void navigator.clipboard?.writeText(link.url); setLinkCopied(true); window.setTimeout(() => setLinkCopied(false), 1500); }} className="h-9 rounded-[10px] border border-white/25 bg-transparent px-4 text-[0.8rem] font-semibold text-[#F6F4EF]">{linkCopied ? T.copied : T.linkCopy}</button>
+              </span>
+              <span className="text-[0.8rem] font-semibold text-[#7FDCB5]" data-testid="aaps-link-left">{fill(T.linkLeft, { t: formatWait(leftMs / 1000) })}</span>
+            </div>
+          ) : null}
+          {!live ? <button type="button" disabled={!file || busy} onClick={() => void getLink(false)} className="h-9 rounded-[10px] bg-[#7FDCB5] px-4 text-[0.8rem] font-bold text-[#14201E] disabled:opacity-60" data-testid="aaps-phone-show">{T.phoneShow}</button> : null}
+          <span className="text-[0.75rem] leading-normal text-[#A9B3B1]">{T.phoneNote}</span>
         </section>
       </div>
       <p className={cn('m-0 rounded-2xl px-[18px] py-4 text-[0.8rem] leading-relaxed [text-wrap:pretty]', note.warn)}><b>{T.sameKeyH}</b> {fill(T.sameKeyP, { key: b.keyName })}</p>
@@ -682,13 +792,16 @@ function Done({ b, s, name, now, T, lang, host, go }: { b: AapsBuildDto; s: Aaps
 
 function ErrorView({ b, T, go }: { b: AapsBuildDto; T: AapsText; go: (l: Local) => void }) {
   const e = b.error;
+  const ref = e?.ref ?? b.id.slice(0, 8);
+  // the server message is English: known codes are translated here (`aaps_builder_busy` = no free build slot after the retries; it does not count to the limit)
+  const known = e ? T.errorCodes[e.code] : undefined;
   return (
     <>
       <div className={cn('flex items-start gap-3.5 rounded-2xl px-5 py-4', note.bad)} data-testid="aaps-error">
         <span aria-hidden="true" className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#B42A2A] font-extrabold text-white">!</span>
         <div className="flex flex-col gap-[3px]">
-          <h2 className="m-0 text-[1rem] font-extrabold">{e?.message ?? T.status.error}</h2>
-          <span className="text-[0.8rem] leading-normal">{fill(e && !e.countsToLimit ? T.errorP : T.errorPCounts, { ref: e?.ref ?? b.id.slice(0, 8) })}</span>
+          <h2 className="m-0 text-[1rem] font-extrabold">{known ? known.h : e?.message ?? T.status.error}</h2>
+          <span className="text-[0.8rem] leading-normal" data-testid="aaps-error-p">{known ? fill(known.p, { ref }) : fill(e && !e.countsToLimit ? T.errorP : T.errorPCounts, { ref })}</span>
         </div>
       </div>
       <div className="flex flex-wrap items-start gap-5">
@@ -725,7 +838,7 @@ function History({ s, subId, name, T, lang, go }: { s: AapsStateDto; subId: stri
           const hasFile = b.status === 'done' && fileIds.has(b.id);
           const det =
             b.status === 'done' ? (hasFile && b.file ? fill(T.hDone, { mb: b.file.sizeMb + 1, date: formatDate(b.file.expiresAt, lang) }) : T.hDoneGone)
-            : b.status === 'error' ? `${b.error?.message ?? ''}${b.error && !b.error.countsToLimit ? T.hErrorFree : ''}`
+            : b.status === 'error' ? `${(b.error && T.errorCodes[b.error.code]?.h) || b.error?.message || ''}${b.error && !b.error.countsToLimit ? T.hErrorFree : ''}`
             : b.status === 'canceled' ? T.hCanceled
             : fill(T.hRunning, { v: b.version, p: b.progress });
           return (
@@ -751,6 +864,7 @@ function Keys({ s, subId, name, now, T, lang, go, reload }: { s: AapsStateDto; s
   const { toast } = useLive();
   const [confirm, setConfirm] = useState<Confirm>(null);
   const [upload, setUpload] = useState(false);
+  const [pwFor, setPwFor] = useState<AapsKeyDto | null>(null);
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
   const [busy, setBusy] = useState(false);
   const l = s.limits;
@@ -769,7 +883,21 @@ function Keys({ s, subId, name, now, T, lang, go, reload }: { s: AapsStateDto; s
       setBusy(false);
     }
   }
-  const backup = (k: AapsKeyDto) => run(async () => window.location.assign((await api.aapsKeyBackup(k.id)).url));
+  // POST /keys/{id}/backup has no body; a server that requires the key password (AAPS_BACKUP_REQUIRE_PASSWORD) answers 422 `validation_error` on `password` → ask for it
+  async function backup(k: AapsKeyDto, password?: string) {
+    setBusy(true);
+    setProblem(null);
+    try {
+      window.location.assign((await api.aapsKeyBackup(k.id, password)).url);
+      setPwFor(null);
+    } catch (e) {
+      const p = toProblem(e);
+      if (p.code === 'validation_error' && p.errors?.some((x) => x.field === 'password') && !password) setPwFor(k);
+      else setProblem(p);
+    } finally {
+      setBusy(false);
+    }
+  }
   const small = 'h-9 rounded-[9px] border border-border bg-surface px-3 text-[0.8rem] font-semibold';
   const del = 'h-9 rounded-[9px] px-2.5 text-[0.8rem] font-semibold text-[#B42A2A] hover:bg-[#FBE4E4] dark:text-[#FF8A7A]';
   return (
@@ -841,8 +969,26 @@ function Keys({ s, subId, name, now, T, lang, go, reload }: { s: AapsStateDto; s
           </DialogContent>
         </Dialog>
       ) : null}
+      {pwFor ? <BackupPassword key={pwFor.id} k={pwFor} T={T} busy={busy} problem={problem} onClose={() => setPwFor(null)} onGo={(pw) => void backup(pwFor, pw)} /> : null}
       {upload ? <UploadKey subId={subId} T={T} onClose={() => setUpload(false)} onDone={() => { setUpload(false); reload(); }} /> : null}
     </>
+  );
+}
+
+function BackupPassword({ k, T, busy, problem, onClose, onGo }: { k: AapsKeyDto; T: AapsText; busy: boolean; problem: ProblemDetails | null; onClose: () => void; onGo: (pw: string) => void }) {
+  const [pw, setPw] = useState('');
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
+      <DialogContent title={`${T.backupPwH}: ${k.name}`} data-testid="aaps-backup-pw">
+        <p className="m-0 text-muted">{T.backupPwP}</p>
+        <label className="flex flex-col gap-1.5 text-[0.8rem] font-bold">{T.keyPw}<Input type="password" autoComplete="off" value={pw} onChange={(e) => setPw(e.target.value)} data-testid="aaps-backup-pw-input" /></label>
+        {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+        <div className="flex flex-wrap justify-end gap-3">
+          <DialogClose asChild><Button variant="secondary" disabled={busy}>{T.cancel}</Button></DialogClose>
+          <Button disabled={!pw || busy} onClick={() => onGo(pw)} data-testid="aaps-backup-pw-go">{T.backupPwGo}</Button>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -854,8 +1000,9 @@ function UploadKey({ subId, T, onClose, onDone }: { subId: string; T: AapsText; 
   const [pw, setPw] = useState('');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
+  const big = !!file && file.size > MAX_KEY_BYTES;
   async function save() {
-    if (!file) return;
+    if (!file || big) return;
     setBusy(true);
     setProblem(null);
     try {
@@ -875,10 +1022,11 @@ function UploadKey({ subId, T, onClose, onDone }: { subId: string; T: AapsText; 
         <label className="flex flex-col gap-1.5 text-[0.8rem] font-bold">.jks<input type="file" accept=".jks,.keystore" onChange={(e) => setFile(e.target.files?.[0] ?? null)} className="text-[0.875rem] font-normal" data-testid="aaps-upload-file" /></label>
         <label className="flex flex-col gap-1.5 text-[0.8rem] font-bold">{T.keyName}<Input value={name} maxLength={60} onChange={(e) => setName(e.target.value)} placeholder={file?.name.replace(/\.[^.]+$/, '') ?? ''} /></label>
         <label className="flex flex-col gap-1.5 text-[0.8rem] font-bold">{T.keyPw}<Input type="password" autoComplete="off" placeholder={T.jksPw} value={pw} onChange={(e) => setPw(e.target.value)} data-testid="aaps-upload-pw" /></label>
+        {big ? <p role="alert" className="m-0 text-[0.8rem] font-semibold text-[#B42A2A] dark:text-[#FF8A7A]" data-testid="aaps-upload-big">{fill(T.keyTooBig, { kb: MAX_KEY_BYTES / 1024 })}</p> : null}
         {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
         <div className="flex flex-wrap justify-end gap-3">
           <DialogClose asChild><Button variant="secondary" disabled={busy}>{T.cancel}</Button></DialogClose>
-          <Button disabled={!file || !pw || busy} onClick={() => void save()} data-testid="aaps-upload-save">{T.uploadSave}</Button>
+          <Button disabled={!file || big || !pw || busy} onClick={() => void save()} data-testid="aaps-upload-save">{T.uploadSave}</Button>
         </div>
       </DialogContent>
     </Dialog>
@@ -939,6 +1087,9 @@ export function AapsPage() {
     [api, ids],
   );
   const versions = useAsync<AapsVersionsDto>((signal) => api.getAapsVersions({ signal }), [api]);
+  // GET /v1/me/aaps/builder: build window, queue and whether the builder is on / reachable; not essential, so a failure just hides the extras
+  const builder = useAsync<AapsBuilderDto | null>((signal) => api.getAapsBuilder({ signal }).catch(() => null), [api]);
+  const builderDown = builder.data ? !builder.data.builderEnabled || !builder.data.available : false;
   // the sub-view belongs to one person: switching people goes back to what that person's state says
   const [localOf, setLocalOf] = useState<{ sub: string | undefined; l: Local }>({ sub: undefined, l: null });
   const local = localOf.sub === subId ? localOf.l : null;
@@ -947,6 +1098,7 @@ export function AapsPage() {
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
   const s = subId ? states.data?.[subId] : undefined;
   const reloadStates = states.reload;
+  const reloadBuilder = builder.reload;
 
   // a queued / running build moves on its own: refresh while one is active
   const active = Object.values(states.data ?? {}).some((x) => x.active);
@@ -955,9 +1107,10 @@ export function AapsPage() {
     const t = window.setInterval(() => {
       setNow(Date.now());
       reloadStates();
+      reloadBuilder();
     }, config.apiMode === 'mock' ? 3000 : 10_000);
     return () => window.clearInterval(t);
-  }, [active, reloadStates]);
+  }, [active, reloadStates, reloadBuilder]);
 
   const go = (l: Local) => {
     setProblem(null);
@@ -1013,11 +1166,17 @@ export function AapsPage() {
       <>
         {back}
         {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+        {builderDown && view !== 'gate' ? (
+          <div role="status" className={cn('flex flex-col gap-[3px] rounded-2xl px-5 py-4', note.warn)} data-testid="aaps-unavailable">
+            <h2 className="m-0 text-[1rem] font-extrabold">{T.unavailableH}</h2>
+            <span className="text-[0.8rem] leading-normal">{T.unavailableP}</span>
+          </div>
+        ) : null}
         {view === 'gate' ? <Gate s={s} name={name} T={T} /> : null}
-        {view === 'empty' ? <Empty name={name} versions={versions.data ?? null} onStart={() => go({ k: 'wizard' })} T={T} lang={lang} /> : null}
+        {view === 'empty' ? <Empty name={name} versions={versions.data ?? null} onStart={() => go({ k: 'wizard' })} T={T} lang={lang} disabled={builderDown} /> : null}
         {view === 'overview' ? <Overview s={s} name={name} now={now} T={T} lang={lang} go={go} /> : null}
-        {view === 'wizard' ? <Wizard key={`${subId}-${local?.retry?.id ?? ''}`} s={s} name={name} versions={versions.data ?? null} T={T} lang={lang} subId={subId} retry={local?.retry} onCancel={() => go(null)} onDone={() => { setLocal(null); setNow(Date.now()); reloadStates(); }} /> : null}
-        {view === 'queue' && s.active ? <Queue b={s.active} s={s} name={name} now={now} T={T} lang={lang} onCancel={() => void cancel(s.active!)} /> : null}
+        {view === 'wizard' ? <Wizard key={`${subId}-${local?.retry?.id ?? ''}`} s={s} name={name} versions={versions.data ?? null} T={T} lang={lang} subId={subId} retry={local?.retry} builderDown={builderDown} onVersions={versions.setData} onStale={versions.reload} onCancel={() => go(null)} onDone={() => { setLocal(null); setNow(Date.now()); reloadStates(); }} /> : null}
+        {view === 'queue' && s.active ? <Queue b={s.active} s={s} name={name} now={now} T={T} lang={lang} builder={builder.data ?? null} onCancel={() => void cancel(s.active!)} /> : null}
         {view === 'building' && s.active ? <Building b={s.active} name={name} now={now} T={T} onCancel={() => void cancel(s.active!)} /> : null}
         {view === 'done' && shownBuild ? <Done b={shownBuild} s={s} name={name} now={now} T={T} lang={lang} host={instance?.url ?? null} go={go} /> : null}
         {view === 'error' && shownBuild ? <ErrorView b={shownBuild} T={T} go={go} /> : null}

@@ -70,7 +70,7 @@ import type {
   VisitQuestionDto,
 } from '../types';
 import { mockGlucose } from './glucose';
-import { adminWindowDto, mockNextWindowStart, mockWindowOpen, AAPS_CONSENT_VERSION, AAPS_VERSIONS, demoAaps, downloadDto, listBuilds, liveBuild, newBuild, newKey, seedAaps, stateOf, versionsDto, type MockAaps } from './aaps';
+import { AAPS_KEYS_MAX, AAPS_REFRESH_MIN_MS, adminWindowDto, mockNextWindowStart, mockWindowOpen, AAPS_CONSENT_VERSION, AAPS_VERSIONS, demoAaps, downloadDto, listBuilds, liveBuild, newBuild, newKey, seedAaps, stateOf, versionsDto, type MockAaps } from './aaps';
 import { buildCsv, buildJournal, buildReport, buildTherapy, checkEntry, loopMealAt, normalizeTags, tzOf, unitsOf } from './journal';
 import { PAYMENT_METHOD_TYPES, canTransition } from '../types';
 import { emitSessionExpired } from '@/lib/sessionEvents';
@@ -1146,7 +1146,8 @@ export class MockApi implements GlucoApi {
     const slot = this.slotOf(subscriptionId);
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const now = Date.now();
-    const st = structuredClone(stateOf(this.aapsOf(slot.subscription.id), slot.subscription.id, this.aapsAll(), ['email', 'telegram'], now));
+    // the backend sends notify = ['email'] only (openapi lists telegram too)
+    const st = structuredClone(stateOf(this.aapsOf(slot.subscription.id), slot.subscription.id, this.aapsAll(), ['email'], now));
     // a queued build waits for the window to open (the backend's ETA is window-aware); inside the window it starts at once
     const w = this.windowOf();
     const next = mockNextWindowStart(w, now);
@@ -1158,7 +1159,34 @@ export class MockApi implements GlucoApi {
     await this.gate(o);
     this.requireSession();
     const w = this.windowOf();
-    return { window: structuredClone(w), next_window_start: mockNextWindowStart(w, Date.now()) };
+    const now = Date.now();
+    const off = this.db.aapsBuilderOff === true;
+    const all = this.aapsAll().flatMap((a) => a.builds.map((b) => liveBuild(b, now)));
+    return {
+      window: structuredClone(w),
+      next_window_start: mockNextWindowStart(w, now),
+      builderEnabled: !off,
+      available: !off,
+      inWindow: mockWindowOpen(w, now),
+      queue: { running: all.filter((b) => b.status === 'building').length, waiting: all.filter((b) => b.status === 'queued').length },
+    };
+  }
+
+  /** 503 `builder_unavailable` when the builder is off (creating a key or a build) */
+  private requireBuilder(): void {
+    if (this.db.aapsBuilderOff) fail('builder_unavailable', 503, 'The APK builder is switched off or not ready');
+  }
+
+  async refreshAapsVersions(): Promise<AapsVersionsDto> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const now = Date.now();
+    const wait = (this.db.aapsRefreshedAt ?? 0) + AAPS_REFRESH_MIN_MS - now;
+    if (wait > 0) fail('refresh_throttled', 429, 'The version list was refreshed a moment ago', { retryAfterSeconds: Math.ceil(wait / 1000) });
+    this.db.aapsRefreshedAt = now;
+    this.persist(this.db);
+    return structuredClone(versionsDto(now, now));
   }
 
   private windowOf(): AapsBuildWindowDto {
@@ -1195,7 +1223,7 @@ export class MockApi implements GlucoApi {
 
   async getAapsVersions(o?: CallOptions): Promise<AapsVersionsDto> {
     await this.gate(o);
-    return structuredClone(versionsDto(Date.now()));
+    return structuredClone(versionsDto(Date.now(), this.db.aapsRefreshedAt));
   }
 
   async listAapsBuilds(subscriptionId: string, o?: CallOptions): Promise<AapsBuildDto[]> {
@@ -1210,21 +1238,26 @@ export class MockApi implements GlucoApi {
     return structuredClone(listBuilds({ ...a, builds: [a.builds[index]!] }, Date.now())[0]!);
   }
 
+  /** POST /v1/me/aaps/builds (201): Idempotency-Key required – the same key + body replays the stored build, another body is a 422 */
   async createAapsBuild(body: AapsBuildRequest, key: string): Promise<AapsBuildDto> {
-    await this.gate();
-    this.csrfCheck();
-    void key;
+    return this.idem(key, 'aaps-build', body, () => this.createAapsBuildNow(body));
+  }
+
+  private createAapsBuildNow(body: AapsBuildRequest): AapsBuildDto {
     const slot = this.slotOf(body.subscriptionId);
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const id = slot.subscription.id;
     const a = this.aapsOf(id);
     const now = Date.now();
+    if (body.variant === 'client' && this.db.aapsClientOff) invalid([{ field: 'variant', code: 'invalid', message: 'The client-only variant is not available yet' }]);
+    this.requireBuilder();
     if (!a.eligible) fail('aaps_not_eligible', 409, 'AAPS needs a pump or a loop in the person settings');
+    // like the backend: a tag that is not on the list of allowed versions is a 400 (not a 422 field error)
+    if (!AAPS_VERSIONS.some((v) => v.version === body.version)) fail('version_not_allowed', 400, 'This version is not on the list of allowed versions');
     const st = stateOf(a, id, this.aapsAll(), [], now);
     if (st.active) fail('aaps_build_active', 409, 'A build for this person is already queued or running');
-    if (st.limits.buildsToday >= st.limits.buildsPerDay) fail('aaps_limit_reached', 409, 'The daily build limit of the account is used up');
+    if (st.limits.buildsToday >= st.limits.buildsPerDay) fail('aaps_limit_reached', 409, 'The daily build limit of the account is used up', { limit: st.limits.buildsPerDay, resetsAt: st.limits.resetsAt });
     const errors: FieldProblem[] = [];
-    if (!AAPS_VERSIONS.some((v) => v.version === body.version)) errors.push({ field: 'version', code: 'invalid', message: 'Unknown version' });
     if (!a.keys.some((k) => k.id === body.keyId)) errors.push({ field: 'keyId', code: 'invalid', message: 'Unknown key' });
     if (body.consents?.version !== AAPS_CONSENT_VERSION || body.consents.accepted?.length !== 3 || !body.consents.accepted.every((x) => x === true)) errors.push({ field: 'consents', code: 'required', message: 'All three consents are required' });
     if (body.android === '10-11') errors.push({ field: 'android', code: 'invalid', message: 'AAPS 3.4 needs Android 12' });
@@ -1251,17 +1284,19 @@ export class MockApi implements GlucoApi {
     const { a, index } = this.aapsBuild(id);
     const b = liveBuild(a.builds[index]!, Date.now());
     if (b.status !== 'done' || !b.file || b.fileDeleted || Date.parse(b.file.expiresAt) < Date.now()) fail('aaps_build_not_found', 404, 'The file is not available any more');
-    return downloadDto(Date.now(), 'apk');
+    return this.issueDownload('apk', b.file.fileName);
   }
 
   async createAapsKey(body: { subscriptionId: string; name: string; password: string }): Promise<AapsKeyDto> {
     await this.gate();
     this.csrfCheck();
     const slot = this.slotOf(body.subscriptionId);
+    this.requireBuilder();
     const errors: FieldProblem[] = [];
     if (!body.name.trim() || body.name.trim().length > 60) errors.push({ field: 'name', code: 'invalid', message: '1–60 characters' });
     if (body.password.length < 8) errors.push({ field: 'password', code: 'too_short', message: 'At least 8 characters' });
     if (errors.length) invalid(errors);
+    if (this.aapsOf(slot.subscription.id).keys.length >= AAPS_KEYS_MAX) fail('aaps_key_limit_reached', 409, 'Too many signing keys for this person', { limit: AAPS_KEYS_MAX });
     const k = newKey(body.name.trim(), 'generated', Date.now());
     this.aapsOf(slot.subscription.id).keys.unshift(k);
     this.persist(this.db);
@@ -1272,19 +1307,43 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     const slot = this.slotOf(body.subscriptionId);
+    this.requireBuilder();
+    if (body.file.size > 256 * 1024) fail('payload_too_large', 413, 'The file exceeds 256 KiB');
     if (!/\.(jks|keystore)$/i.test(body.file.name)) fail('aaps_key_invalid', 422, 'Not a Java keystore (.jks)');
     if (!body.password) invalid([{ field: 'password', code: 'required', message: 'The keystore password is required' }]);
+    if (this.aapsOf(slot.subscription.id).keys.length >= AAPS_KEYS_MAX) fail('aaps_key_limit_reached', 409, 'Too many signing keys for this person', { limit: AAPS_KEYS_MAX });
     const k = newKey(body.name.trim() || body.file.name.replace(/\.[^.]+$/, ''), 'uploaded', Date.now());
     this.aapsOf(slot.subscription.id).keys.unshift(k);
     this.persist(this.db);
     return structuredClone(k);
   }
 
-  async aapsKeyBackup(id: string): Promise<AapsDownloadDto> {
+  private downloads = new Map<string, { expiresAt: number; used: boolean; fileName: string }>();
+
+  private issueDownload(what: string, fileName: string): AapsDownloadDto {
+    const dto = downloadDto(Date.now(), what);
+    this.downloads.set(dto.url.split('/').pop()!, { expiresAt: Date.parse(dto.expiresAt), used: false, fileName });
+    return dto;
+  }
+
+  /**
+   * GET /v1/aaps/downloads/{token} (public, no session; the browser opens it, the APK is streamed). One use, ~10 min:
+   * an unknown, used or expired token is 404 `download_expired`. Mock only – the UI never calls it (it would use the token up).
+   */
+  async redeemAapsDownload(token: string): Promise<{ fileName: string }> {
+    await this.gate();
+    const d = this.downloads.get(token);
+    if (!d || d.used || d.expiresAt <= Date.now()) fail('download_expired', 404, 'This download link is invalid, expired or already used');
+    d.used = true;
+    return { fileName: d.fileName };
+  }
+
+  async aapsKeyBackup(id: string, password?: string): Promise<AapsDownloadDto> {
     await this.gate();
     this.csrfCheck();
     this.aapsKey(id);
-    return downloadDto(Date.now(), 'key');
+    if (this.db.aapsBackupRequirePassword && !password) invalid([{ field: 'password', code: 'required', message: 'The key password is required for the backup' }]);
+    return this.issueDownload('key', 'aaps-key-backup.p12');
   }
 
   async deleteAapsKey(id: string): Promise<void> {

@@ -107,6 +107,14 @@ export interface Db {
   aaps?: Record<string, MockAaps>;
   /** admin-set night window of the APK builder (GET/PUT /v1/admin/aaps/build-window); default = DEFAULT_BUILD_WINDOW */
   aapsWindow?: AapsBuildWindowDto;
+  /** demo / tests: the builder is switched off or its runner is not ready (GET /me/aaps/builder: builderEnabled/available=false; keys and builds answer 503 builder_unavailable) */
+  aapsBuilderOff?: boolean;
+  /** AAPS_BACKUP_REQUIRE_PASSWORD: the key backup needs the key's password (422 without it) */
+  aapsBackupRequirePassword?: boolean;
+  /** AAPS_ALLOW_CLIENT_VARIANT=false (the backend default): a build with variant `client` is a 422 on `variant` */
+  aapsClientOff?: boolean;
+  /** last manual refresh of the version list (ms): the shared throttle of POST /me/aaps/versions/refresh */
+  aapsRefreshedAt?: number;
   /** profiles edited in the panel (PUT /v1/me/therapy/profile), per subscription */
   profiles?: Record<string, { profile: TherapyProfileDto; at: string }>;
   /** person settings per subscription (GET/PUT /v1/me/instance/preferences) */

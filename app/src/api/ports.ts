@@ -182,13 +182,15 @@ export interface GlucoApi {
   createAapsKey(body: { subscriptionId: string; name: string; password: string }): Promise<AapsKeyDto>;
   /** POST /v1/me/aaps/keys/upload – multipart: subscriptionId, name, password, file (.jks) */
   uploadAapsKey(body: { subscriptionId: string; name: string; password: string; file: File }): Promise<AapsKeyDto>;
-  /** POST /v1/me/aaps/keys/{id}/backup – one-time link to the encrypted copy */
-  aapsKeyBackup(id: string): Promise<AapsDownloadDto>;
+  /** POST /v1/me/aaps/keys/{id}/backup – one-time link to the encrypted copy. No body by default; `password` is optional (must be the key's password, 422 `validation_error` field `password` otherwise) – required when the server runs with AAPS_BACKUP_REQUIRE_PASSWORD */
+  aapsKeyBackup(id: string, password?: string): Promise<AapsDownloadDto>;
   /** DELETE /v1/me/aaps/keys/{id} */
   deleteAapsKey(id: string): Promise<void>;
   /** DELETE /v1/me/aaps/files/{buildId} */
   deleteAapsFile(buildId: string): Promise<void>;
-  /** GET /v1/me/aaps/builder – read-only build window + `next_window_start` */
+  /** POST /v1/me/aaps/versions/refresh – refetches the tag list from GitHub; shared throttle (default 5 min): 429 `refresh_throttled` + Retry-After / `retryAfterSeconds`; 503 `versions_unavailable` */
+  refreshAapsVersions(): Promise<AapsVersionsDto>;
+  /** GET /v1/me/aaps/builder – read-only build window, `next_window_start`, `builderEnabled`, `available`, `inWindow`, `queue` */
   getAapsBuilder(o?: CallOptions): Promise<AapsBuilderDto>;
   /** DELETE /v1/me/aaps/files?subscriptionId= – every APK of the person; keys stay */
   deleteAllAapsFiles(subscriptionId: string): Promise<void>;

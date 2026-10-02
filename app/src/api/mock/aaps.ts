@@ -243,14 +243,21 @@ export function stateOf(a: MockAaps, subscriptionId: string, all: MockAaps[], no
 export const listBuilds = (a: MockAaps, now: number): AapsBuildDto[] =>
   a.builds.map((b) => strip(liveBuild(b, now))).sort((x, y) => Date.parse(y.createdAt) - Date.parse(x.createdAt));
 
-export function versionsDto(now: number): AapsVersionsDto {
+export function versionsDto(now: number, fetchedAtMs?: number): AapsVersionsDto {
   const fetched = new Date(now);
   fetched.setHours(6, 0, 0, 0);
-  return { fetchedAt: fetched.toISOString(), versions: AAPS_VERSIONS };
+  return { fetchedAt: fetchedAtMs ? iso(fetchedAtMs) : fetched.toISOString(), versions: AAPS_VERSIONS };
 }
 
+/** the throttle of the manual refresh (AAPS_REFRESH_MIN_INTERVAL_MINUTES, default 5) */
+export const AAPS_REFRESH_MIN_MS = 5 * MIN;
+/** keys per person (AAPS_KEYS_MAX, default 5) */
+export const AAPS_KEYS_MAX = 5;
+
 export function downloadDto(now: number, what: string): AapsDownloadDto {
-  return { url: `https://files.glucohost.example/one-time/${what}/${hex(24)}`, expiresAt: iso(now + 10 * MIN), qrPng: null };
+  void what;
+  // like the backend: a relative link to the public route GET /v1/aaps/downloads/{token}, one use, about 10 min
+  return { url: `/v1/aaps/downloads/${hex(64)}`, expiresAt: iso(now + 10 * MIN), qrPng: null };
 }
 
 /**

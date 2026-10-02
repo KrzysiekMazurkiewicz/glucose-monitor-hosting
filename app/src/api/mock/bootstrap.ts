@@ -35,6 +35,9 @@ export const SCENARIOS = [
   'provision-hold',
   'provision-fail',
   'slow',
+  'aaps-builder-off',
+  'aaps-backup-password',
+  'aaps-client-off',
 ] as const;
 
 function envFlags(): Partial<MockFlags> {
@@ -98,6 +101,15 @@ export function applyScenario(db: Db, names: string[]): Db {
         break;
       case 'slow':
         db.flags.latencyMs = 4000;
+        break;
+      case 'aaps-builder-off':
+        db.aapsBuilderOff = true;
+        break;
+      case 'aaps-backup-password':
+        db.aapsBackupRequirePassword = true;
+        break;
+      case 'aaps-client-off':
+        db.aapsClientOff = true;
         break;
       default:
         break;

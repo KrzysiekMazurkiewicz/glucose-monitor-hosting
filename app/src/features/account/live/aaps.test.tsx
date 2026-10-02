@@ -110,9 +110,13 @@ describe('Aplikacja AAPS (/dashboard/aaps)', () => {
     const r2 = renderApp('/dashboard/aaps', api);
     expect(await screen.findByTestId('aaps-done')).toHaveTextContent('AAPS 3.4.2.6 for: Kasia-cgm is ready');
     expect(screen.getByTestId('aaps-sha')).toHaveTextContent(/^[0-9a-f]{64}$/);
-    await user.click(within(screen.getByTestId('aaps-qr')).getByRole('button', { name: 'Show the QR code' }));
+    // the backend sends qrPng = null: a one-time link for the phone instead of a code
+    await user.click(within(screen.getByTestId('aaps-qr')).getByRole('button', { name: 'Create a link for the phone' }));
     await waitFor(() => expect(dl).toHaveBeenCalled());
-    expect(screen.getByTestId('aaps-qr')).toHaveTextContent('Link ready');
+    expect(await screen.findByTestId('aaps-link-url')).toHaveTextContent(/\/v1\/aaps\/downloads\/[0-9a-f]{64}$/);
+    expect(screen.getByTestId('aaps-link-left')).toHaveTextContent(/valid for 9:5\d more|valid for 10:00 more/);
+    expect(screen.getByRole('link', { name: 'Open the link' })).toHaveAttribute('target', '_blank');
+    expect(within(screen.getByTestId('aaps-qr')).queryByRole('img')).not.toBeInTheDocument();
     r2.unmount();
 
     api.aapsDemo(sub, 'error');
@@ -160,7 +164,7 @@ describe('Aplikacja AAPS (/dashboard/aaps)', () => {
     const lim = await screen.findByTestId('aaps-limit');
     expect(lim).toHaveTextContent('3/3');
     expect(screen.getByRole('button', { name: 'Build APK (tomorrow)' })).toBeDisabled();
-    await expect(api.createAapsBuild({ subscriptionId: sub, version: '3.4.2.6', variant: 'full', android: '12+', keyId: 'x', consents: { version: '2026-10', accepted: [true, true, true] }, notify: false }, 'k')).rejects.toMatchObject({ problem: { code: 'aaps_limit_reached' } });
+    await expect(api.createAapsBuild({ subscriptionId: sub, version: '3.4.2.6', variant: 'full', android: '12+', keyId: 'x', consents: { version: '2026-10', accepted: [true, true, true] }, notify: false }, 'limit-test-key-1')).rejects.toMatchObject({ problem: { status: 409, code: 'aaps_limit_reached', limit: 3, resetsAt: expect.any(String) } });
     r.unmount();
     api.aapsDemo(sub, 'gate');
     renderApp('/dashboard/aaps', api);
@@ -189,32 +193,43 @@ describe('derivedView', () => {
   });
 });
 
+/** a window that is closed right now whatever the time of the test run (UTC, opens in 3 h, 2 h long) */
+function closedWindow() {
+  const h = new Date().getUTCHours();
+  const hh = (n: number) => `${String((h + n) % 24).padStart(2, '0')}:00`;
+  return { enabled: true, start: hh(3), end: hh(5), timezone: 'UTC', days: [1, 2, 3, 4, 5, 6, 7] as number[], opens: hh(3) };
+}
+
 describe('Aplikacja AAPS – build window in the queue (read-only, GET /v1/me/aaps/builder)', () => {
+  const win = closedWindow();
   const queueApi = async () => {
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => {
+      seedCustomer(db);
+      db.aapsWindow = { enabled: win.enabled, start: win.start, end: win.end, timezone: win.timezone, days: win.days };
+    });
     const id = await subOf(api);
     api.aapsDemo(id, 'queue');
     return api;
   };
 
-  it('PL: "Start o 02:00" (time of next_window_start in the window zone) replaces "Start za ok. N min"; the note names the window', async () => {
+  it('PL: "Start o HH:MM" (time of next_window_start in the window zone) replaces "Start za ok. N min"; the note names the window', async () => {
     await setupI18n('pl');
     const api = await queueApi();
     renderApp('/dashboard/aaps', api);
     const q = await screen.findByTestId('aaps-queue');
-    await waitFor(() => expect(within(q).getByTestId('aaps-queue-start')).toHaveTextContent('Start o 02:00'));
-    expect(within(q).getByTestId('aaps-queue-window')).toHaveTextContent('Budujemy tylko w oknie 02:00–05:00 (Europe/Warsaw)');
-    expect(q).toHaveTextContent('start o 02:00');
+    await waitFor(() => expect(within(q).getByTestId('aaps-queue-start')).toHaveTextContent(`Start o ${win.opens}`));
+    expect(within(q).getByTestId('aaps-queue-window')).toHaveTextContent(`Budujemy tylko w oknie ${win.start}–${win.end} (UTC)`);
+    expect(q).toHaveTextContent(`start o ${win.opens}`);
     expect(q).not.toHaveTextContent('Start za ok.');
   });
 
   it('EN / DE wording', async () => {
     await setupI18n('en');
     renderApp('/dashboard/aaps', await queueApi());
-    await waitFor(() => expect(screen.getByTestId('aaps-queue-start')).toHaveTextContent('Starts at 02:00'));
+    await waitFor(() => expect(screen.getByTestId('aaps-queue-start')).toHaveTextContent(`Starts at ${win.opens}`));
     await setupI18n('de');
     renderApp('/dashboard/aaps', await queueApi());
-    await waitFor(() => expect(screen.getAllByTestId('aaps-queue-start').at(-1)).toHaveTextContent('Start um 02:00'));
+    await waitFor(() => expect(screen.getAllByTestId('aaps-queue-start').at(-1)).toHaveTextContent(`Start um ${win.opens}`));
   });
 
   it('no window (builds around the clock) or a failing endpoint → the old "in N min" text', async () => {
