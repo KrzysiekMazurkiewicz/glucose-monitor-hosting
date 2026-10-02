@@ -21,13 +21,13 @@ describe('schema constraints (real Postgres)', () => {
     expect((await q(`SELECT price_minor FROM plans WHERE id='trial-14d'`)).rows[0].price_minor).toBe(0);
     await expect(q(`INSERT INTO plans(id,name,price_minor,currency,interval) VALUES ('neg','n',-1,'EUR','month')`)).rejects.toMatchObject({ code: '23514' });
   });
-  it('subscription invariants: billing_mode enum, scheduled_deletion requires delete_after, one live subscription per account', async () => {
+  it('subscription invariants: billing_mode enum, scheduled_deletion requires delete_after, several live subscriptions per account (migration 006)', async () => {
     const acc = (await h.ctx.db.query(`INSERT INTO accounts(email) VALUES ('s@x.co') RETURNING id`)).rows[0].id;
     const ins = (status: string, mode = 'recurring', extra = '') => h.ctx.db.query(`INSERT INTO subscriptions(account_id,plan_id,status,billing_mode${extra ? ',delete_after' : ''}) VALUES ($1,'standard-month-eur',$2,$3${extra ? ',now()' : ''})`, [acc, status, mode]);
     await expect(ins('active', 'weird')).rejects.toMatchObject({ code: '23514' });
     await expect(ins('scheduled_deletion')).rejects.toMatchObject({ code: '23514' });
     await ins('active');
-    await expect(ins('active', 'manual_renewal')).rejects.toMatchObject({ code: '23505' });
+    await expect(ins('active', 'manual_renewal')).resolves.toBeDefined(); // od migracji 006 konto może mieć wiele subskrypcji (wiele instancji)
   });
   it('subdomain format is enforced by the database as a last line of defence', async () => {
     const acc = (await h.ctx.db.query(`INSERT INTO accounts(email) VALUES ('d@x.co') RETURNING id`)).rows[0].id;

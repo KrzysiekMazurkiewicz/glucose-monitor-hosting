@@ -16,6 +16,7 @@ tags:
   - name: me
   - name: admin
   - name: webhooks
+  - name: aaps
 security: []
 paths:
   /healthz:
@@ -207,7 +208,7 @@ paths:
         Wymaga `Idempotency-Key`. Cena planu 0 → bez dostawcy, odpowiedź 202 i natychmiastowa aktywacja okresu próbnego.
         Płatny plan → 201 z `payment.checkoutUrl`. Tryb rozliczania: karta = `recurring`; BLIK = `recurring` tylko gdy włączone (`BLIK_RECURRING_ENABLED`, PLN), w przeciwnym razie `manual_renewal` (płatność jednorazowa + przypomnienia 7/3/1 dzień).
         Brak miejsc → 409 `capacity_full` (klient kieruje się na `/v1/waitlist`).
-        Wiele instancji na konto: kolejny checkout zalogowanego konta zakłada KOLEJNĄ instancję (osobna subskrypcja). Limit `MAX_INSTANCES_PER_ACCOUNT` (domyślnie 5, w trybie testowym 3) → 409 `instance_limit_reached` (pole `limit`); konto z niezapłaconą instancją (`past_due`, `suspended`, retencja) → 409 `outstanding_payment`. Porzucony checkout (`pending_payment`) jest ponownie użyty i nie liczy się do limitu.
+        Wiele instancji na konto: kolejny checkout zalogowanego konta zakłada KOLEJNĄ instancję (osobna subskrypcja). Limit `MAX_INSTANCES_PER_ACCOUNT` (domyślnie 5, w trybie testowym 3) → 409 `instance_limit_reached` (pola `limit` i `current` = ile instancji konto ma teraz); konto z niezapłaconą instancją (`past_due`, `suspended`, retencja) → 409 `outstanding_payment`. Porzucony checkout (`pending_payment`) jest ponownie użyty i nie liczy się do limitu.
         Metoda spoza `GET /v1/billing/capabilities` (`methods`) → 422 `method_not_available`; metoda niewspierająca waluty planu (BLIK/P24 poza PLN, `sepa_debit` poza EUR) → 422 `currency_not_supported_for_method` (`capabilities.currencies`). Plan za 0 nie sprawdza metody/waluty.
         Semantyczny błąd `instanceSettings` (zakres per jednostka, złe jednostki, kolejność progów lub alarmów timeago) → 422 `invalid_instance_settings` z `errors[]` i czytelnym `detail`; nic nie jest zapisywane. `errors[].code` ∈ `out_of_range`, `wrong_units`, `threshold_order`, `timeago_order`; dokładne zakresy per jednostka (w tym lukę mmol 33,4–49 → `out_of_range`) opisuje schemat `InstanceSettings`.
         Konto zawieszone przez admina (`suspensionReason=admin`) → 409 problem+json (type `…/problems/suspended-by-admin`, code `suspended_by_admin`): płatność nie odblokuje konta.
@@ -627,6 +628,7 @@ paths:
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters:
         - { $ref: '#/components/parameters/SubscriptionId' }
+        - { $ref: '#/components/parameters/CsrfToken' }
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: '#/components/schemas/ProfileInput' } } }
@@ -654,6 +656,299 @@ paths:
       responses:
         '200': { description: Przyjęto, content: { application/json: { schema: { type: object, properties: { received: { const: true }, duplicate: { type: boolean } } } } } }
         '400': { $ref: '#/components/responses/Problem' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/aaps:
+    get:
+      tags: [aaps]
+      summary: Stan funkcji „Aplikacja AAPS” dla osoby (instancji)
+      description: Klucze, aktywne i ostatnie zlecenie, pliki oraz limity (dzienny limit, miejsce) – limity są liczone na KONTO. `installed` jest zawsze null (backend nie zapisuje wersji z devicestatus). `eligible` = subskrypcja aktywna i terapia nie jest ustawiona na `pens`.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubscriptionId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AapsState' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/aaps/builder:
+    get:
+      tags: [aaps]
+      summary: Okno budowania i dostępność buildera (tylko do odczytu)
+      description: 'To samo okno, które admin ustawia w `/v1/admin/aaps/build-window`, oraz `next_window_start` (następne otwarcie okna, ISO 8601 z offsetem strefy okna; null przy `enabled=false`). UI niczego nie liczy samo.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AapsBuilder' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/aaps/versions:
+    get:
+      tags: [aaps]
+      summary: Wersje AAPS dostępne do zbudowania (tagi oficjalnego repozytorium, cache)
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AapsVersions' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/aaps/versions/refresh:
+    post:
+      tags: [aaps]
+      summary: Ręczne odświeżenie listy wersji z GitHuba (ograniczone czasowo)
+      description: 'Limit częstotliwości wspólny dla wszystkich (`AAPS_REFRESH_MIN_INTERVAL_MINUTES`, domyślnie 5): za wcześnie → 429 `refresh_throttled` (nagłówek Retry-After, `retryAfterSeconds`). Przy awarii GitHuba zwraca ostatnią znaną listę.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AapsVersions' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/aaps/builds:
+    get:
+      tags: [aaps]
+      summary: Zlecenia budowy osoby, od najnowszego (maks. 50)
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubscriptionId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AapsBuildList' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [aaps]
+      summary: Zleć budowę AAPS (kolejka FIFO, jedno budowanie naraz)
+      description: |
+        Wymaga `Idempotency-Key` (powtórka nie tworzy drugiego zlecenia). Kolejność w UI: najpierw klucz (`POST /v1/me/aaps/keys`), potem zlecenie.
+        Błędy: 400 `version_not_allowed` (tag spoza listy z `GET /v1/me/aaps/versions`), 404 `aaps_key_not_found`/`subscription_not_found`, 409 `aaps_not_eligible`, `aaps_build_active` (osoba ma już zlecenie w kolejce/w toku),
+        `aaps_limit_reached` (dzienny limit konta; pola `limit`, `resetsAt`), `aaps_storage_full` (5 plików / 500 MB na konto), 422 `validation_error` (`errors[].field`: version, keyId, consents, android, variant),
+        503 `builder_unavailable` TYLKO gdy builder jest wyłączony albo niedostępny w chwili tworzenia zlecenia.
+        Okno budowania, kod 75 hosta (za mało RAM) i brak miejsca na dysku NIE są błędami: zlecenie czeka w kolejce / wraca do niej z opóźnieniem.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/AapsBuildRequest' } } }
+      responses:
+        '201': { description: Zlecenie w kolejce, content: { application/json: { schema: { $ref: '#/components/schemas/AapsBuild' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/aaps/builds/{id}:
+    get:
+      tags: [aaps]
+      summary: Zlecenie budowy (stan, kolejka z ETA uwzględniającym okno, oczyszczone logi)
+      description: '`queue.etaStartAt` uwzględnia okno budowania: poza oknem = najbliższy start okna (+ zlecenia przed nim).'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubscriptionId' }, { name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AapsBuild' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [aaps]
+      summary: Anuluj zlecenie w kolejce lub w toku
+      description: Anulowanie przed startem nie wlicza się do dziennego limitu. Zlecenie w innym stanie → 409 `transition_not_allowed`. Powtórzone anulowanie → 204.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubscriptionId' }, { name: id, in: path, required: true, schema: { type: string, format: uuid } }, { $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: Anulowane }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/aaps/builds/{id}/download:
+    post:
+      tags: [aaps]
+      summary: Jednorazowy link do pobrania gotowego APK (ok. 10 min)
+      description: 'Link prowadzi do `GET /v1/aaps/downloads/{token}` (bez sesji). `qrPng` jest na razie zawsze null (backend nie generuje kodów QR). Wygasły/usunięty plik → 404 `aaps_build_not_found`.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubscriptionId' }, { name: id, in: path, required: true, schema: { type: string, format: uuid } }, { $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AapsDownload' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/aaps/keys:
+    post:
+      tags: [aaps]
+      summary: Wygeneruj klucz podpisu (PKCS#12, RSA-2048) chroniony hasłem użytkownika
+      description: 'Klucz jest szyfrowany kopertowo (DEK na klucz, opakowany `ENCRYPTION_KEY`); hasło i klucz nie trafiają do logów ani odpowiedzi. Limit `AAPS_KEYS_MAX` kluczy na osobę (409 `aaps_key_limit_reached`). Nagłówek `Idempotency-Key` jest opcjonalny (powtórka nie tworzy drugiego klucza).'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKeyOptional' }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/AapsKeyCreate' } } }
+      responses:
+        '201': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AapsKey' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/aaps/keys/upload:
+    post:
+      tags: [aaps]
+      summary: Wgraj własny keystore (.jks / .keystore / PKCS#12)
+      description: 'multipart/form-data: `subscriptionId`, `name`, `password`, `file` (maks. 256 KiB). Plik nie będący keystore albo złe hasło → 422 `aaps_key_invalid` (`cause`: not_keystore | bad_password | unsupported | no_key). Obsługiwane: JKS, PKCS#12 (AES, 3DES); RC2 i JCEKS są odrzucane z podpowiedzią. Klucz jest normalizowany do PKCS#12.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKeyOptional' }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [subscriptionId, name, password, file]
+              properties:
+                subscriptionId: { type: string, format: uuid }
+                name: { type: string, minLength: 1, maxLength: 60 }
+                password: { type: string, minLength: 8, maxLength: 128 }
+                file: { type: string, format: binary }
+      responses:
+        '201': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AapsKey' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '413': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/aaps/keys/{id}/backup:
+    post:
+      tags: [aaps]
+      summary: Kopia zapasowa klucza (jednorazowy link do pliku PKCS#12 chronionego hasłem klucza)
+      description: 'Ciało jest opcjonalne (obecny front wysyła bez ciała). Gdy podano `password`, musi być hasłem klucza (inaczej 422 `validation_error`, pole password). `AAPS_BACKUP_REQUIRE_PASSWORD=true` czyni je obowiązkowym.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubscriptionId' }, { name: id, in: path, required: true, schema: { type: string, format: uuid } }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: false
+        content: { application/json: { schema: { type: object, additionalProperties: false, properties: { password: { type: string, maxLength: 128 } } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AapsDownload' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/aaps/keys/{id}:
+    delete:
+      tags: [aaps]
+      summary: Usuń klucz podpisu (twarde usunięcie = zniszczenie klucza)
+      description: 409 `aaps_key_in_use`, gdy klucz ma zlecenie w kolejce lub w toku. Historia zleceń zostaje (nazwa klucza jako migawka).
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubscriptionId' }, { name: id, in: path, required: true, schema: { type: string, format: uuid } }, { $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: Usunięty }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/aaps/files/{buildId}:
+    delete:
+      tags: [aaps]
+      summary: Usuń gotowy plik APK zlecenia
+      description: Plik znika z dysku (przy awarii kasowania ponawia je scheduler). Powtórzenie → 204; zlecenie bez pliku → 404 `aaps_build_not_found`.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubscriptionId' }, { name: buildId, in: path, required: true, schema: { type: string, format: uuid } }, { $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: Usunięty }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/aaps/files:
+    delete:
+      tags: [aaps]
+      summary: Usuń wszystkie pliki APK osoby (klucze zostają)
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubscriptionId' }, { $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: Usunięte }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/aaps/downloads/{token}:
+    head:
+      tags: [aaps]
+      summary: Sprawdzenie linku bez zużycia tokenu (skanery linków, podglądy komunikatorów)
+      description: 'HEAD NIE zużywa tokenu (nie otwiera pliku do wysyłki). 200 = token ważny i plik dostępny (bez ciała); 404 `download_expired` = wygasły/zużyty/nieznany.'
+      responses:
+        '200': { description: Token ważny (bez ciała) }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    get:
+      tags: [aaps]
+      summary: Pobranie pliku po jednorazowym tokenie (bez sesji – kod QR otwiera się na telefonie)
+      description: 'Token (32 B, losowy) jest ważny ok. 10 min i działa JEDEN raz; w bazie jest tylko jego skrót, a w dzienniku dostępu ścieżka jest zredagowana. Odpowiedź: APK (`application/vnd.android.package-archive`, `Content-Length`, `Content-Disposition`, `Digest: sha-256=…`, `Cache-Control: no-store`) albo PKCS#12 (kopia klucza). Token wygasły/zużyty/nieznany → 404 `download_expired` (problem+json) dla klientów API; gdy `Accept` zawiera `text/html` (przeglądarka po kliknięciu/zeskanowaniu starego linku) → 303 na `{APP_URL}/aaps?download=expired` (ekran frontu z informacją o wygaśnięciu). Plik uszkodzony/niedostępny nie zużywa tokenu.'
+      responses:
+        '200': { description: Plik, content: { application/vnd.android.package-archive: { schema: { type: string, format: binary } }, application/x-pkcs12: { schema: { type: string, format: binary } } } }
+        '303': { description: 'Tylko dla `Accept: text/html` i tokenu wygasłego/zużytego/nieznanego: przekierowanie na front', headers: { Location: { description: '`{APP_URL}/aaps?download=expired`', schema: { type: string, format: uri } }, Cache-Control: { schema: { type: string, const: no-store } } } }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/aaps/build-window:
+    get:
+      tags: [admin]
+      summary: Okno budowania APK (admin)
+      description: 'Zwraca okno z bazy (a gdy go nie ustawiono – wartość z env `AAPS_BUILD_WINDOW*`, domyślnie 02:00–05:00 Europe/Warsaw, codziennie) + `next_window_start`. Klient dostaje 403 `aaps_window_forbidden`, admin bez 2FA – 403 `admin_2fa_required`.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AapsBuildWindowAdmin' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    put:
+      tags: [admin]
+      summary: Zmień okno budowania APK (admin)
+      description: |
+        Walidacja: `start`/`end` `HH:MM` (24 h), `start ≠ end` (okno przez północ dozwolone: end < start), `timezone` z listy IANA, `days` ⊂ 1..7 bez powtórzeń i niepuste, `enabled` boolean; `enabled=false` = budowanie całą dobę.
+        Błąd → 422 `aaps_window_invalid` z `errors[]` = `{field: start|end|timezone|days|enabled, code: required|format|same|empty|invalid}`.
+        Okno jest sprawdzane w chwili STARTU zlecenia (dni liczone w strefie okna, DST obsłużony); zmiana nie przerywa trwającego budowania. Zmiana trafia do dziennika audytu (`aaps.build_window.update`, bez sekretów).
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/AapsBuildWindow' } } }
+      responses:
+        '200': { description: Zapisane okno, content: { application/json: { schema: { $ref: '#/components/schemas/AapsBuildWindowAdmin' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
   /v1/admin/accounts:
     get:
@@ -839,7 +1134,7 @@ components:
       name: subscriptionId
       in: query
       required: false
-      description: 'Wybór jednej z instancji Nightscout konta (wiele instancji na konto; każda = osobna subskrypcja, id z `GET /v1/me/instances`). Brak = najnowsza instancja (zachowanie dla kont z jedną instancją). Id spoza konta → 404 `subscription_not_found` / `instance_not_found`; nie-UUID → 422 `validation_error`.'
+      description: 'Wybór jednej z instancji Nightscout konta (wiele instancji na konto; każda = osobna subskrypcja, id z `GET /v1/me/instances`). Brak = najnowsza instancja (zachowanie dla kont z jedną instancją). Id spoza konta → 404 `subscription_not_found` / `instance_not_found`; nie-UUID → 422 `validation_error`. W trasach po ID zasobu (zlecenie, klucz, plik, link, kopia klucza) to kontekst osoby: zasób innej osoby (instancji) tego samego konta → 404 z kodem zasobu (`aaps_build_not_found` / `aaps_key_not_found`), nieodróżnialny od nieistniejącego; bez parametru zasób jest szukany w obrębie konta.'
       schema: { type: string, format: uuid }
     Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
     Offset: { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
@@ -874,19 +1169,177 @@ components:
         status: { type: integer }
         code:
           type: string
-          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA. 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu.
+          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA. 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 403 `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu.
         detail: { type: string }
         instance: { type: string }
         errors:
           type: array
           description: Dla validation_error oraz invalid_instance_settings (pole code = powód szczegółowy)
           items: { type: object, properties: { field: { type: string }, code: { type: string }, message: { type: string } } }
-        retryAfterSeconds: { type: integer, description: Tylko dla rate_limited }
+        retryAfterSeconds: { type: integer, description: 'Tylko dla rate_limited i refresh_throttled' }
+        limit: { type: integer, description: 'Dla instance_limit_reached, aaps_limit_reached, aaps_key_limit_reached: obowiązujący limit' }
+        current: { type: integer, description: 'Tylko dla instance_limit_reached: ile instancji konto ma teraz' }
+        resetsAt: { type: string, format: date-time, description: 'Tylko dla aaps_limit_reached: kiedy dzienny limit się zeruje (lokalna północ konta)' }
+        cause: { enum: [not_keystore, bad_password, unsupported, no_key], description: 'Tylko dla 422 aaps_key_invalid' }
         suspensionReason: { enum: [admin], description: Tylko dla suspended_by_admin (409 na /v1/checkout i /v1/me/renew) }
         method: { enum: [card, blik, paypal, p24, sepa_debit], description: 'Tylko dla 422 `method_not_available` i `currency_not_supported_for_method` (POST /v1/checkout, POST /v1/me/renew): żądana metoda płatności' }
         currency: { type: string, pattern: '^[A-Z]{3}$', description: 'Tylko dla 422 `currency_not_supported_for_method`: waluta planu, której metoda nie obsługuje (np. EUR)' }
         allowedCurrencies: { type: array, items: { type: string, pattern: '^[A-Z]{3}$' }, description: 'Tylko dla 422 `currency_not_supported_for_method`: waluty obsługiwane przez metodę (dziś BLIK: [PLN]); ta sama lista co `GET /v1/billing/capabilities` → `currencies[method]` bez ograniczenia do aktywnych planów' }
         reason: { type: string, enum: [too_short, too_long, invalid_chars, invalid_edges, reserved], description: 'Tylko dla 422 `subdomain_invalid` (POST /v1/checkout). too_short: < 3 znaki; too_long: > 40; invalid_chars: znak spoza [a-z0-9-] (po zamianie na małe litery); invalid_edges: myślnik na początku/końcu albo `--`; reserved: nazwa zarezerwowana albo prefiks `xn--`. Te same wartości co `reason` w GET /v1/subdomain/{name}/available (tam dodatkowo `taken`).' }
+    AapsBuildWindow:
+      type: object
+      required: [enabled, start, end, timezone, days]
+      properties:
+        enabled: { type: boolean, description: 'false = brak okna: zlecenie startuje, gdy dojdzie do początku kolejki (całą dobę)' }
+        start: { type: string, pattern: '^([01]\d|2[0-3]):[0-5]\d$', description: HH:MM w `timezone` }
+        end: { type: string, pattern: '^([01]\d|2[0-3]):[0-5]\d$', description: 'HH:MM; end < start = okno przez północ; start ≠ end' }
+        timezone: { type: string, description: 'Strefa IANA, np. Europe/Warsaw' }
+        days: { type: array, minItems: 1, maxItems: 7, uniqueItems: true, items: { type: integer, minimum: 1, maximum: 7 }, description: 'Dni ISO (1 = poniedziałek … 7 = niedziela), w których okno SIĘ OTWIERA (liczone w strefie okna)' }
+    AapsBuildWindowAdmin:
+      allOf:
+        - { $ref: '#/components/schemas/AapsBuildWindow' }
+        - type: object
+          required: [next_window_start]
+          properties:
+            next_window_start: { type: [string, 'null'], description: 'Następne otwarcie okna, ISO 8601 z offsetem strefy okna (np. 2026-10-03T02:00:00+02:00); null przy enabled=false' }
+    AapsBuilder:
+      type: object
+      required: [window, next_window_start, builderEnabled, available, inWindow, queue]
+      properties:
+        window: { $ref: '#/components/schemas/AapsBuildWindow' }
+        next_window_start: { type: [string, 'null'], description: 'Jak w AapsBuildWindowAdmin' }
+        builderEnabled: { type: boolean, description: 'AAPS_BUILDER_ENABLED' }
+        available: { type: boolean, description: 'Builder włączony i runner/vault gotowy – gdy false, tworzenie klucza/zlecenia da 503 builder_unavailable' }
+        inWindow: { type: boolean, description: 'Czy w tej chwili okno jest otwarte (zlecenie może wystartować)' }
+        queue: { type: object, required: [running, waiting], properties: { running: { type: integer }, waiting: { type: integer } } }
+    AapsVersion:
+      type: object
+      required: [version, channel, releasedAt, note, minAndroid]
+      properties:
+        version: { type: string }
+        channel: { enum: [stable, old, test] }
+        releasedAt: { type: [string, 'null'], format: date-time }
+        note: { type: string }
+        minAndroid: { type: integer }
+    AapsVersions:
+      type: object
+      required: [fetchedAt, versions]
+      properties:
+        fetchedAt: { type: string, format: date-time }
+        versions: { type: array, items: { $ref: '#/components/schemas/AapsVersion' } }
+    AapsKey:
+      type: object
+      required: [id, name, origin, createdAt, usedInBuilds, fingerprint, inUse]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        origin: { enum: [generated, uploaded] }
+        createdAt: { type: string, format: date-time }
+        usedInBuilds: { type: integer }
+        fingerprint: { type: string, description: 'SHA-256 certyfikatu, AA:BB:…' }
+        inUse: { type: boolean, description: 'Klucz najnowszego zlecenia' }
+    AapsKeyCreate:
+      type: object
+      additionalProperties: false
+      required: [subscriptionId, name, password]
+      properties:
+        subscriptionId: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 60 }
+        password: { type: string, minLength: 8, maxLength: 128 }
+    AapsFile:
+      type: object
+      required: [buildId, version, variant, sizeMb, createdAt, expiresAt]
+      properties:
+        buildId: { type: string, format: uuid }
+        version: { type: string }
+        variant: { enum: [full, client] }
+        sizeMb: { type: number }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+    AapsBuild:
+      type: object
+      required: [id, subscriptionId, version, variant, keyId, keyName, status, stage, progress, createdAt, startedAt, finishedAt, queue, etaFinishAt, waitedMin, source, file, error, logs]
+      properties:
+        id: { type: string, format: uuid }
+        subscriptionId: { type: string, format: uuid }
+        version: { type: string }
+        variant: { enum: [full, client] }
+        keyId: { type: [string, 'null'], format: uuid, description: 'null po usunięciu klucza' }
+        keyName: { type: string }
+        status: { enum: [queued, building, done, error, canceled] }
+        stage: { enum: [queued, fetch, compile, sign, done] }
+        progress: { type: integer, minimum: 0, maximum: 100 }
+        createdAt: { type: string, format: date-time }
+        startedAt: { type: [string, 'null'], format: date-time }
+        finishedAt: { type: [string, 'null'], format: date-time }
+        queue:
+          type: [object, 'null']
+          description: 'Tylko w stanie queued. `etaStartAt` UWZGLĘDNIA okno budowania (poza oknem = najbliższy start okna + zlecenia przed tym zleceniem).'
+          required: [position, running, waiting, etaStartAt]
+          properties: { position: { type: integer, minimum: 1 }, running: { type: integer }, waiting: { type: integer }, etaStartAt: { type: string, format: date-time } }
+        etaFinishAt: { type: [string, 'null'], format: date-time }
+        waitedMin: { type: [integer, 'null'] }
+        source:
+          type: [object, 'null']
+          required: [repo, tag, commit, url]
+          properties: { repo: { type: string }, tag: { type: string }, commit: { type: string }, url: { type: string } }
+        file:
+          type: [object, 'null']
+          required: [fileName, sizeMb, sha256, expiresAt]
+          properties: { fileName: { type: string }, sizeMb: { type: number }, sha256: { type: string }, expiresAt: { type: string, format: date-time } }
+        error:
+          type: [object, 'null']
+          required: [code, message, ref, countsToLimit]
+          properties: { code: { type: string }, message: { type: string }, ref: { type: string }, countsToLimit: { type: boolean, description: 'false = błąd po naszej stronie, nie zużywa dziennego limitu' } }
+        logs:
+          type: array
+          description: 'Oczyszczone linie (bez haseł, kluczy i ścieżek plików klucza)'
+          items: { type: object, required: [at, text, level], properties: { at: { type: string, format: date-time }, text: { type: string }, level: { enum: [info, ok, error] } } }
+    AapsBuildList:
+      type: array
+      items: { $ref: '#/components/schemas/AapsBuild' }
+    AapsBuildRequest:
+      type: object
+      additionalProperties: false
+      required: [subscriptionId, version, variant, android, keyId, consents, notify]
+      properties:
+        subscriptionId: { type: string, format: uuid }
+        version: { type: string, description: 'Tag z GET /v1/me/aaps/versions; inny → 400 version_not_allowed' }
+        variant: { enum: [full, client], description: 'client tylko przy AAPS_ALLOW_CLIENT_VARIANT=true (inaczej 422 validation_error, pole variant)' }
+        android: { enum: ['12+', '10-11', unknown] }
+        keyId: { type: string, format: uuid }
+        consents:
+          type: object
+          required: [version, accepted]
+          properties: { version: { type: string, description: 'musi równać się consentVersion ze stanu (2026-10)' }, accepted: { type: array, minItems: 3, maxItems: 3, items: { const: true } } }
+        notify: { type: boolean, description: 'e-mail po zakończeniu (bez linku do pobrania w treści)' }
+    AapsDownload:
+      type: object
+      required: [url, expiresAt, qrPng]
+      properties:
+        url: { type: string, format: uri }
+        expiresAt: { type: string, format: date-time }
+        qrPng: { type: [string, 'null'], description: 'Zawsze null – backend nie generuje QR' }
+    AapsState:
+      type: object
+      required: [subscriptionId, eligible, therapy, installed, latest, active, last, lastDone, limits, notify, keys, files, consentVersion]
+      properties:
+        subscriptionId: { type: string, format: uuid }
+        eligible: { type: boolean }
+        therapy: { type: [string, 'null'] }
+        installed: { type: 'null', description: 'Zawsze null: backend nie zapisuje wersji z devicestatus' }
+        latest: { oneOf: [{ $ref: '#/components/schemas/AapsVersion' }, { type: 'null' }] }
+        active: { oneOf: [{ $ref: '#/components/schemas/AapsBuild' }, { type: 'null' }] }
+        last: { oneOf: [{ $ref: '#/components/schemas/AapsBuild' }, { type: 'null' }] }
+        lastDone: { oneOf: [{ $ref: '#/components/schemas/AapsBuild' }, { type: 'null' }] }
+        limits:
+          type: object
+          required: [buildsToday, buildsPerDay, resetsAt, storageUsedMb, storageLimitMb, filesMax, fileDays]
+          properties: { buildsToday: { type: integer }, buildsPerDay: { type: integer }, resetsAt: { type: string, format: date-time }, storageUsedMb: { type: number }, storageLimitMb: { type: integer }, filesMax: { type: integer }, fileDays: { type: integer } }
+        notify: { type: array, items: { enum: [email, telegram] } }
+        keys: { type: array, items: { $ref: '#/components/schemas/AapsKey' } }
+        files: { type: array, items: { $ref: '#/components/schemas/AapsFile' } }
+        consentVersion: { type: string }
     PaymentMethodInfo:
       type: object
       required: [method, currencies, recurring, manualRenewal]
@@ -1099,7 +1552,7 @@ components:
           properties: { step: { type: [string, 'null'] }, failed: { type: boolean }, waitlisted: { type: boolean } }
     Me:
       type: object
-      required: [id, email, role, locale, timezone, createdAt, status, suspendedAt, dataDeletionAt, subscription, instance, instances]
+      required: [id, email, role, locale, timezone, createdAt, status, suspendedAt, dataDeletionAt, subscription, instance, instances, instancesUsed, instancesLimit]
       description: 'Wszystkie klucze są ZAWSZE obecne w odpowiedzi; `status`, `subscription` i `instance` mogą mieć wartość null (brak subskrypcji / konto admina).'
       properties:
         id: { type: string, format: uuid }
@@ -1113,6 +1566,8 @@ components:
         dataDeletionAt: { type: [string, 'null'], format: date-time, description: 'Najwcześniejszy termin usunięcia danych (= subscription.dataRetainedUntil = delete_after): suspendedAt + RETENTION_DAYS (60) + DELETION_WARNING_DAYS (14); po mailu ostrzegawczym (przejściu w scheduled_deletion) co najmniej now + DELETION_WARNING_DAYS. null, gdy status ≠ suspended. Dotyczy też zawieszenia przez admina (nie jest bezterminowe); odwieszenie (unsuspend) zeruje zegar i oba pola.' }
         subscription: { oneOf: [{ $ref: '#/components/schemas/Subscription' }, { type: 'null' }] }
         instance: { oneOf: [{ $ref: '#/components/schemas/Instance' }, { type: 'null' }] }
+        instancesUsed: { type: integer, minimum: 0, description: 'Ile instancji konto ma teraz liczonych do limitu (bez porzuconych checkoutów, nieudanych i w usuwaniu) – ta sama definicja co w 409 `instance_limit_reached`.' }
+        instancesLimit: { type: integer, minimum: 0, description: 'Ile instancji konto może mieć TERAZ: min(`MAX_INSTANCES_PER_ACCOUNT`, instancesUsed + wolne sloty węzła), nie mniej niż instancesUsed.' }
         instances: { type: array, items: { $ref: '#/components/schemas/MeInstance' }, description: 'Wszystkie instancje konta (od najstarszej). `subscription`/`instance` (i `status`, `suspendedAt`, `dataDeletionAt`) dotyczą najnowszej – zgodność dla kont z jedną instancją. Admin: [].' }
     MeInstance:
       type: object

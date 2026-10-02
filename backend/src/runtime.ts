@@ -17,6 +17,7 @@ import { LocalDirStorage, S3Storage } from './infra/s3-storage.js';
 import { StripePaymentProvider } from './infra/stripe-provider.js';
 import { HttpNightscoutReader } from './infra/nightscout-reader.js';
 import { FakeNightscoutReader } from './fakes/fake-nightscout.js';
+import { buildAapsDeps } from './services/aaps/deps.js';
 import type { ContainerRuntime, MongoAdmin, ObjectStorage, RouteWriter } from './ports.js';
 
 const appLog = createConsoleLogger(); // z redakcją sekretów (jak pino w API)
@@ -55,6 +56,7 @@ export function buildFromEnv(role: 'api' | 'orchestrator'): Built {
     mailer: mail.mailer, // RESEND_API_KEY => Resend; brak klucza => LoggingFakeMailer (nic nie wychodzi)
     storage, log: logger, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   };
+  ctx.aaps = buildAapsDeps(config); // API: availability + pobieranie plików; orchestrator: dyspozytor budowania
   // odczyty glukozy pobiera tylko orchestrator (jedyny proces w sieci instancji); INSTANCE_RUNTIME=fake => dane udawane
   if (orchestrator) ctx.nightscout = useFakeRuntime ? new FakeNightscoutReader(ctx.clock) : new HttpNightscoutReader();
   return { ctx, config, redis, bull };

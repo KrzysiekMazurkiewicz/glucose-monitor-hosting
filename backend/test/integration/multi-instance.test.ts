@@ -18,6 +18,7 @@ describe('wiele instancji Nightscout na jednym koncie (każda = osobna subskrypc
     h = await createHarness();
     const u = await h.signup();
     const a = await order(h, u.token, 'multi-one');
+    h.clock.advance(1000); // stały zegar testowy = ten sam created_at; kolejność „od najstarszej” rozstrzygałby losowy UUID
     const b = await order(h, u.token, 'multi-two');
     expect(a.status).toBe(202);
     expect(b.status).toBe(202);
@@ -50,9 +51,25 @@ describe('wiele instancji Nightscout na jednym koncie (każda = osobna subskrypc
     await order(h, u.token, 'limit-a2');
     const r = await order(h, u.token, 'limit-a3');
     expect(r.status).toBe(409);
-    expect(r.json).toMatchObject({ code: 'instance_limit_reached', limit: 2 });
+    expect(r.json).toMatchObject({ code: 'instance_limit_reached', limit: 2, current: 2 });
+    const me = await h.api('GET', '/v1/me', { token: u.token });
+    expect(me.json).toMatchObject({ instancesUsed: 2, instancesLimit: 2 });
     expect(h.runtime.containers.has('ns-limit-a3')).toBe(false);
     expect(Number((await h.ctx.db.query(`SELECT count(*) AS n FROM instances WHERE subdomain='limit-a3'`)).rows[0].n)).toBe(0);
+  });
+
+  it('GET /v1/me: instancesUsed/instancesLimit = min(limit konta, zajęte + wolne sloty węzła), nigdy poniżej użytych', async () => {
+    h = await createHarness({ env: { MAX_INSTANCES_PER_ACCOUNT: '5', NODE_MEMORY_MB: '4000', NODE_RESERVE_MB: '3000', INSTANCE_MEM_LIMIT_MB: '192' } }); // 5 slotów węzła
+    const a = await h.signup();
+    const b = await h.signup();
+    expect((await h.api('GET', '/v1/me', { token: a.token })).json).toMatchObject({ instancesUsed: 0, instancesLimit: 5 });
+    await order(h, a.token, 'cnt-a1');
+    await order(h, b.token, 'cnt-b1');
+    await order(h, b.token, 'cnt-b2');
+    await order(h, b.token, 'cnt-b3');
+    // węzeł ma 5 slotów, 4 zajęte => konto A może mieć 1 + 1 = 2, konto B 3 + 1 = 4
+    expect((await h.api('GET', '/v1/me', { token: a.token })).json).toMatchObject({ instancesUsed: 1, instancesLimit: 2 });
+    expect((await h.api('GET', '/v1/me', { token: b.token })).json).toMatchObject({ instancesUsed: 3, instancesLimit: 4 });
   });
 
   it('subscriptionId innego konta → 404 (bez IDOR), nie-UUID → 422', async () => {

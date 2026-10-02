@@ -4,6 +4,7 @@ import { transition } from '../domain/state-machine.js';
 import { audit } from '../services/audit.js';
 import { containerNameFor } from '../services/instance-spec.js';
 import { applyEvent, lockSub } from '../services/subscriptions.js';
+import { purgeAapsForSubscription } from '../services/aaps/cleanup.js';
 import { unpublishRoute } from './routing.js';
 
 export type PurgeResult = 'deleted' | 'not_due' | 'not_applicable';
@@ -51,6 +52,9 @@ export async function purgeSubscription(ctx: Ctx, subscriptionId: string): Promi
     // dziennik i pytania do lekarza tej instancji (dane zdrowotne wpisane przez klienta)
     await tx.query('DELETE FROM journal_entries WHERE subscription_id=$1', [sub.id]);
     await tx.query('DELETE FROM visit_questions WHERE subscription_id=$1', [sub.id]);
+    // klucze podpisu AAPS, zlecenia i pliki APK osoby (pliki: po commicie albo ponowieniem schedulera – tabela aaps_file_cleanup)
+    const othersForAaps = (await tx.query(`SELECT 1 FROM subscriptions WHERE account_id=$1 AND id<>$2 AND status <> 'deleted' LIMIT 1`, [sub.account_id, sub.id])).rowCount;
+    await purgeAapsForSubscription(ctx, tx, after, sub.id, sub.account_id, !othersForAaps);
     await applyEvent(ctx, tx, after, sub, 'DELETION_DUE', { actor: { type: 'system' }, reason: sub.deletion_reason ?? 'retention' });
     // konto z kilkoma instancjami: anonimizuje dopiero purge OSTATNIEJ z nich (RODO obejmuje wszystkie; wygaśnięcie jednej nie rusza konta)
     const othersLive = (await tx.query(`SELECT 1 FROM subscriptions WHERE account_id=$1 AND id<>$2 AND status <> 'deleted' LIMIT 1`, [sub.account_id, sub.id])).rowCount;

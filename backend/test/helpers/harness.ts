@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import pg from 'pg';
 import { inject } from 'vitest';
 import type { FastifyInstance } from 'fastify';
@@ -17,6 +20,9 @@ import { MemoryStorage } from '../../src/fakes/memory-storage.js';
 import { InProcessQueue } from '../../src/queue/in-process.js';
 import { createHandlers } from '../../src/orchestrator/handlers.js';
 import { seedPlans } from '../../src/seed.js';
+import { FakeBuildRunner } from '../../src/services/aaps/fake-host.js';
+import { FakeVersionSource } from '../../src/services/aaps/versions.js';
+import { Vault } from '../../src/services/aaps/vault.js';
 import { createAccount, issueToken } from '../../src/services/auth.js';
 
 export interface Harness {
@@ -31,6 +37,8 @@ export interface Harness {
   routes: FakeRouteWriter;
   queue: InProcessQueue;
   storage: MemoryStorage;
+  /** budowanie APK AAPS: vault w katalogu tymczasowym, runner z atrapą hosta (bez autoStep – testy sterują `runner.host`), atrapa źródła wersji */
+  aaps: { dir: string; vault: Vault; runner: FakeBuildRunner; versions: FakeVersionSource };
   config: AppConfig;
   close(): Promise<void>;
   /** Wysyła podpisane zdarzenie Stripe przez HTTP (pełna ścieżka: podpis → zapis → kolejka). */
@@ -51,7 +59,9 @@ export async function createHarness(o: { env?: Record<string, string>; start?: s
   await admin.query(`CREATE DATABASE ${dbName} TEMPLATE gh_template`);
   await admin.end();
   const url = adminUrl.replace(/\/[^/]*$/, `/${dbName}`);
+  const aapsDir = mkdtempSync(join(tmpdir(), 'aaps-vault-'));
   const config = loadConfig({
+    APK_VAULT_DIR: join(aapsDir, 'vault'), AAPS_KEY_DIR: join(aapsDir, 'keytmp'), AAPS_RUNNER: 'fake', AAPS_MIN_FREE_GB: '0',
     DATABASE_URL: url, JWT_SECRET: 'x'.repeat(48), ENCRYPTION_KEY: generateKeyB64(), BASE_DOMAIN: 'ns.example.test',
     NODE_MEMORY_MB: '4000', NODE_RESERVE_MB: '3000', INSTANCE_MEM_LIMIT_MB: '192', // 5 slotów
     RATE_LIMIT_MAX: '100000', RATE_LIMIT_AUTH_MAX: '100000', LOG_LEVEL: 'silent', ...o.env,
@@ -66,7 +76,11 @@ export async function createHarness(o: { env?: Record<string, string>; start?: s
   const routes = new FakeRouteWriter();
   const storage = new MemoryStorage(() => clock.now());
   const queue = new InProcessQueue({ maxAttempts: o.maxAttempts ?? 3 });
+  const aapsVault = new Vault(config.aaps.vaultDir);
+  const aapsRunner = new FakeBuildRunner(aapsVault, config.aaps.keyDir, false);
+  const aapsVersions = new FakeVersionSource();
   const ctx: Ctx = {
+    aaps: { vault: aapsVault, runner: aapsRunner, versions: aapsVersions },
     db, config, clock, secretBox: new SecretBox(config.encryptionKey), payments, runtime, mongo, queue, mailer, storage, nightscout,
     ...(config.traefik.mode === 'file' ? { routes } : {}),
     log: { info() {}, warn() {}, error() {} }, sleep: async () => {},
@@ -89,9 +103,11 @@ export async function createHarness(o: { env?: Record<string, string>; start?: s
   let n = 0;
   return {
     ctx, app, clock, payments, runtime, mongo, nightscout, mailer, routes, queue, storage, config, api,
+    aaps: { dir: aapsDir, vault: aapsVault, runner: aapsRunner, versions: aapsVersions },
     async close() {
       await app.close();
       await db.end();
+      rmSync(aapsDir, { recursive: true, force: true });
       const a = new pg.Client({ connectionString: adminUrl });
       await a.connect();
       await a.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);

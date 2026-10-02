@@ -2,6 +2,7 @@ import type { AppConfig } from './config.js';
 import type { Db } from './db.js';
 import type { Clock } from './domain/time.js';
 import type { SecretBox } from './crypto/secretbox.js';
+import type { AapsDeps } from './services/aaps/deps.js';
 import type { ContainerRuntime, JobQueue, Mailer, MongoAdmin, NightscoutReader, ObjectStorage, PaymentProvider, RouteWriter } from './ports.js';
 
 export interface Logger {
@@ -27,6 +28,8 @@ export interface Ctx {
   storage: ObjectStorage;
   /** Odczyty glukozy z instancji (panel „Dziś”). Tylko orchestrator (i tryby fake); brak = zadanie pobierania pominięte. */
   nightscout?: NightscoutReader;
+  /** Budowanie APK AAPS (vault, runner, źródło wersji); brak = funkcja niedostępna (503 builder_unavailable). */
+  aaps?: AapsDeps;
   log: Logger;
   sleep: (ms: number) => Promise<void>;
   /** Test seam: wołany po każdym kroku sagi; wyjątek = symulowany crash procesu (bez rollbacku). */
