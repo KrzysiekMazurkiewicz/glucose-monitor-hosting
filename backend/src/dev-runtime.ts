@@ -15,6 +15,7 @@ import { createHandlers } from './orchestrator/handlers.js';
 import { InProcessQueue } from './queue/in-process.js';
 import { flushOutbox } from './services/outbox.js';
 import { pollGlucose } from './services/glucose.js';
+import { syncJournal } from './services/ns-sync.js';
 import { FakeNightscoutReader } from './fakes/fake-nightscout.js';
 
 const appLog = createConsoleLogger(); // z redakcją sekretów (jak pino w API)
@@ -67,7 +68,7 @@ export function buildDevFromEnv(env: Record<string, string | undefined> = proces
     let polling: Promise<unknown> | null = null;
     const pollNow = () => {
       if (polling) return;
-      polling = pollGlucose(ctx).catch((e) => ctx.log.error({ err: (e as Error).message }, 'dev glucose poll')).finally(() => { polling = null; });
+      polling = pollGlucose(ctx).then(() => syncJournal(ctx)).catch((e) => ctx.log.error({ err: (e as Error).message }, 'dev glucose poll')).finally(() => { polling = null; });
     };
     const glucose = setInterval(pollNow, 60_000);
     glucose.unref?.();

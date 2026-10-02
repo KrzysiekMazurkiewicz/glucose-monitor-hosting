@@ -1,7 +1,7 @@
 # CONTRACT-DIFF – rozbieżności backend ↔ front
 
 **Stan na 2026-10-01.** Porównanie z `app/src/api/CONTRACT.md` (istnieje; §10 to zgłoszenia UI/UX po smoke teście, `/workspace/smoke/SMOKE.md`) oraz z warstwą typów frontu `app/src/api/{types,ports,problem,http}.ts` i `UX-PLAN.md`.
-Źródło prawdy po stronie backendu: `openapi.yaml` (**42 ścieżek, 46 operacji**; test `schema.test.ts` sprawdza zgodność tras Fastify ze specyfikacją w obie strony). Rozdziały 1–5 to porównanie historyczne (model danych), rozdział 6 to **aktualny stan wdrożonych zmian** – w razie sprzeczności obowiązuje rozdział 6.
+Źródło prawdy po stronie backendu: `openapi.yaml` (**44 ścieżek, 49 operacji**; test `schema.test.ts` sprawdza zgodność tras Fastify ze specyfikacją w obie strony). Rozdziały 1–5 to porównanie historyczne (model danych), rozdział 6 to **aktualny stan wdrożonych zmian** – w razie sprzeczności obowiązuje rozdział 6.
 
 Legenda: ✅ zgodne · ⚠️ różnica do decyzji · ❌ brak po stronie backendu.
 
@@ -162,3 +162,9 @@ Testy: `test/integration/qa-v3.test.ts` (sekcje M1–M6). openapi: nadal **32 ś
 - `GET/POST /v1/me/journal`, `PATCH/DELETE /v1/me/journal/{id}` – dziennik (wpisy klienta to notatki, nie trafiają do pompy ani pętli; wpisy z Nightscouta tylko do odczytu) z reakcją cukru na posiłki i ruch oraz podsumowaniem.
 - `GET /v1/me/reports` (14 / 30 / 90 dni) i `GET /v1/me/reports/export.csv` – statystyki, porównanie okresów, AGP, profile dzienne, wnioski (kody do tłumaczenia), HbA1c z dziennika; `POST /v1/me/visit-questions`, `PATCH/DELETE /v1/me/visit-questions/{id}` – pytania do lekarza.
 - Nowe kody: 404 `journal_entry_not_found`, `question_not_found`; 409 `too_many_questions`; 422 `journal_at_out_of_range`.
+
+### 6.11 Dziennik w Nightscoucie i terapia z pętli
+- Zadanie orchestratora `journalSync`: wpisy dziennika trafiają do Nightscouta (`/api/v1/treatments`, `enteredBy: GlucoHost`, `glucohost_id`); posiłek i insulina domyślnie jako notatka tekstowa (bez pól `carbs` / `insulin`), ruch jako `Exercise`; usunięcie w panelu kasuje wpis w Nightscoucie. Archiwum pomija własne wpisy GlucoHost.
+- `GET/PUT /v1/me/instance/preferences` – zapis dziennika do Nightscouta (domyślnie tak), wartości węglowodanów / insuliny (domyślnie nie; potwierdzenie, blokada przy pętli: 409 `loop_detected`, 422 `confirmation_required`), pobieranie terapii (domyślnie tak).
+- `GET /v1/me/therapy` – profil Nightscouta (bazy, przeliczniki, wrażliwość, cele, DIA), stan pętli, dawki dzienne (bolus, baza z profilu i baz tymczasowych pętli, TDD, węglowodany). Raport: `therapy.basalPerDay`, `therapy.tddPerDay`.
+- Wpis może opisywać posiłek z pętli (`attachTo`): nazwa, tagi i notatka przechodzą na wpis z Nightscouta, węglowodany liczą się raz (422 `attach_target_not_found`, 409 `meal_already_described`).

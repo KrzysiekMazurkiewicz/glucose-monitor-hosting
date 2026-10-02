@@ -1,4 +1,5 @@
 import { pollGlucose } from '../services/glucose.js';
+import { syncJournal } from '../services/ns-sync.js';
 import type { Ctx } from '../ctx.js';
 import { withTx } from '../db.js';
 import { DAY_MS } from '../domain/time.js';
@@ -22,6 +23,7 @@ export interface TickReport {
   health: { checked: number; unhealthy: number };
   /** skróty glukozy odświeżone / nieudane (panel „Dziś”) */
   glucose?: { polled: number; failed: number };
+  journalSync?: { written: number; deleted: number; failed: number };
   emails: { sent: number; failed: number };
   webhooksSwept: number;
   recovered: number;
@@ -62,6 +64,7 @@ export async function runSchedulerTick(ctx: Ctx): Promise<TickReport> {
   await safe('outbox', async () => { rep.emails = await flushOutbox(ctx); });
   // ostatnie: najdłuższe (sieć do instancji), ograniczone budżetem czasu – nie opóźnia zadań rozliczeniowych
   await safe('glucose', async () => { rep.glucose = await pollGlucose(ctx); });
+  await safe('journalSync', async () => { rep.journalSync = await syncJournal(ctx); });
   return rep;
 }
 

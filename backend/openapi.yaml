@@ -562,6 +562,62 @@ paths:
         '404': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/instance/preferences:
+    get:
+      tags: [me]
+      summary: Ustawienia osoby – dziennik w Nightscoucie, zapis wartości węglowodanów / insuliny, pobieranie terapii
+      description: |
+        `journalToNightscout` (domyślnie true): wpisy dziennika trafiają do Nightscouta (`/api/v1/treatments`, `enteredBy: GlucoHost`) – posiłek i insulina jako notatka tekstowa (eventType `Note`, bez pól `carbs` / `insulin`), ruch jako `Exercise`.
+        `valuesToNightscout` (domyślnie false): węglowodany i insulina jako wartości (`Carb Correction`, `Correction Bolus`). `valuesActive` – faktycznie zapisywane: włączone, potwierdzone i bez pętli (aktywność pętli w ostatnich 7 dniach blokuje zapis wartości; wpisy wracają wtedy do notatek tekstowych).
+        `readTherapy` (domyślnie true): orchestrator pobiera profil Nightscouta (bazy, przeliczniki, wrażliwość, cele, DIA) i bazy tymczasowe pętli – tylko odczyt. `sync` – stan kolejki zapisu.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubscriptionId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/InstancePrefs' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    put:
+      tags: [me]
+      summary: Zmiana ustawień osoby
+      description: |
+        Włączenie `valuesToNightscout` wymaga `confirmValues: true` (422 `confirmation_required`) i jest niedostępne, gdy osoba ma pętlę (409 `loop_detected`). Zmiana zapisywana w dzienniku zdarzeń (`instance.prefs_changed`).
+        Włączenie `journalToNightscout` kolejkuje wpisy z ostatnich 30 dni; zmiana trybu wartości poprawia zapisane już posiłki i insulinę w Nightscoucie.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, additionalProperties: false, properties: { journalToNightscout: { type: boolean }, valuesToNightscout: { type: boolean }, confirmValues: { const: true }, readTherapy: { type: boolean } } } } }
+      responses:
+        '200': { description: Ustawienia po zmianie, content: { application/json: { schema: { $ref: '#/components/schemas/InstancePrefs' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/therapy:
+    get:
+      tags: [me]
+      summary: Terapia z Nightscouta i pętli – profil, stan pętli, dawki dzienne
+      description: |
+        `profile` – aktywny profil Nightscouta (bloki od minuty doby; wrażliwość i cele zawsze w mg/dL, `units` = jednostki profilu). `days` (1–30, domyślnie 14): bolusy i węglowodany z Nightscouta i dziennika; `basal` / `tdd` liczone z profilu i baz tymczasowych pętli – null, gdy pętla nie wysyła baz tymczasowych (np. peny). Przy `readTherapy=false` profil i dawki są puste.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/SubscriptionId' }
+        - { name: days, in: query, schema: { type: integer, minimum: 1, maximum: 30, default: 14 } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Therapy' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/webhooks/stripe:
     post:
       tags: [webhooks]
@@ -797,7 +853,7 @@ components:
         status: { type: integer }
         code:
           type: string
-          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA. 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`, 400 `idempotency_key_invalid`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu.
+          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA. 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu.
         detail: { type: string }
         instance: { type: string }
         errors:
@@ -1111,6 +1167,7 @@ components:
         value: { type: [number, 'null'], minimum: 3, maximum: 20, description: 'HbA1c w %' }
         tags: { type: array, maxItems: 8, items: { type: string, maxLength: 24 } }
         note: { type: [string, 'null'], maxLength: 500 }
+        attachTo: { type: [string, 'null'], format: date-time, description: 'Tylko posiłek: czas posiłku z pętli (Nightscout), który ten wpis opisuje – nazwa, tagi, notatka; węglowodany liczą się z pętli (422 `attach_target_not_found`, 409 `meal_already_described`).' }
     JournalEntryPatch:
       type: object
       additionalProperties: false
@@ -1125,6 +1182,7 @@ components:
         value: { type: [number, 'null'] }
         tags: { type: array, items: { type: string } }
         note: { type: [string, 'null'] }
+        attachTo: { type: [string, 'null'], format: date-time }
     JournalEntry:
       type: object
       required: [id, source, editable, at, kind, tags]
@@ -1142,6 +1200,9 @@ components:
         value: { type: [number, 'null'] }
         tags: { type: array, items: { type: string } }
         note: { type: [string, 'null'] }
+        attachedTo: { type: [string, 'null'], format: date-time }
+        annotationId: { type: string, description: 'Wpis z Nightscouta opisany wpisem klienta: id tego wpisu (edycja opisu).' }
+        nightscout: { type: object, description: 'Zapis w Nightscoucie: state none / pending (w kolejce, error = ostatnia nieudana próba) / synced.', properties: { state: { enum: [none, pending, synced] }, syncedAt: { type: [string, 'null'], format: date-time }, error: { type: [string, 'null'] } } }
         response:
           type: object
           properties:
@@ -1203,10 +1264,52 @@ components:
         previous: { oneOf: [{ $ref: '#/components/schemas/PeriodStats' }, { type: 'null' }] }
         agp: { type: array, minItems: 48, maxItems: 48, items: { type: [array, 'null'], items: { type: integer } } }
         daily: { type: array, items: { type: object, properties: { date: { type: string }, mean: { type: [integer, 'null'] }, tir: { type: [integer, 'null'] }, min: { type: [integer, 'null'] }, max: { type: [integer, 'null'] }, hourly: { type: array, items: { type: [integer, 'null'] } } } } }
-        therapy: { type: object, properties: { carbsPerDay: { type: number }, insulinPerDay: { type: number }, activityMinutesPerDay: { type: integer }, mealsAnalysed: { type: integer }, avgMealRise: { type: [integer, 'null'] } } }
+        therapy: { type: object, properties: { carbsPerDay: { type: number }, insulinPerDay: { type: number }, activityMinutesPerDay: { type: integer }, basalPerDay: { type: [number, 'null'] }, tddPerDay: { type: [number, 'null'] }, mealsAnalysed: { type: integer }, avgMealRise: { type: [integer, 'null'] } } }
         hba1c: { type: [object, 'null'], properties: { value: { type: number }, at: { type: string, format: date-time } } }
         insights: { type: array, items: { type: object, properties: { code: { type: string }, tone: { enum: [good, warn, info] }, params: { type: object } } } }
         questions: { type: array, items: { $ref: '#/components/schemas/VisitQuestion' } }
+    InstancePrefs:
+      type: object
+      required: [subscriptionId, journalToNightscout, valuesToNightscout, valuesActive, valuesConfirmedAt, readTherapy, loop, sync]
+      properties:
+        subscriptionId: { type: string, format: uuid }
+        journalToNightscout: { type: boolean }
+        valuesToNightscout: { type: boolean }
+        valuesActive: { type: boolean }
+        valuesConfirmedAt: { type: [string, 'null'], format: date-time }
+        readTherapy: { type: boolean }
+        loop: { type: object, properties: { detected: { type: boolean }, app: { type: [string, 'null'] }, lastSeenAt: { type: [string, 'null'], format: date-time } } }
+        sync: { type: object, properties: { pending: { type: integer }, failing: { type: integer }, lastSyncedAt: { type: [string, 'null'], format: date-time } } }
+    ProfileBlocks:
+      type: array
+      items: { type: object, required: [min, value], properties: { min: { type: integer, minimum: 0, maximum: 1439 }, value: { type: number } } }
+    Therapy:
+      type: object
+      required: [subscriptionId, units, timeZone, readTherapy, profile, profileAt, loop, loopSeenAt, days, avg, basalSource]
+      properties:
+        subscriptionId: { type: string, format: uuid }
+        units: { enum: [mg/dl, mmol] }
+        timeZone: { type: string }
+        readTherapy: { type: boolean }
+        profile:
+          type: [object, 'null']
+          properties:
+            name: { type: string }
+            units: { enum: [mg/dl, mmol] }
+            timezone: { type: [string, 'null'] }
+            dia: { type: [number, 'null'] }
+            basal: { $ref: '#/components/schemas/ProfileBlocks' }
+            carbRatio: { $ref: '#/components/schemas/ProfileBlocks' }
+            sens: { $ref: '#/components/schemas/ProfileBlocks' }
+            targetLow: { $ref: '#/components/schemas/ProfileBlocks' }
+            targetHigh: { $ref: '#/components/schemas/ProfileBlocks' }
+            startDate: { type: [number, 'null'] }
+        profileAt: { type: [string, 'null'], format: date-time }
+        loop: { type: [object, 'null'] }
+        loopSeenAt: { type: [string, 'null'], format: date-time }
+        days: { type: array, items: { type: object, properties: { date: { type: string }, bolus: { type: number }, carbs: { type: integer }, basal: { type: [number, 'null'] }, tdd: { type: [number, 'null'] } } } }
+        avg: { type: [object, 'null'], properties: { bolus: { type: number }, carbs: { type: integer }, basal: { type: [number, 'null'] }, tdd: { type: [number, 'null'] } } }
+        basalSource: { type: [string, 'null'], enum: [loop, null] }
     Backups:
       type: object
       properties:
