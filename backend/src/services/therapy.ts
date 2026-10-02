@@ -28,10 +28,42 @@ export const therapyQuery = z.object({
   days: z.coerce.number().int().min(1).max(30).default(14),
 }).strict();
 
+const block = (max: number, min = 0) => z.object({
+  /** minuta doby, co 30 min */
+  min: z.number().int().min(0).max(1410).refine((v) => v % 30 === 0, 'every 30 minutes'),
+  value: z.number().min(min).max(max),
+}).strict();
+
+function timeline<T extends { min: number }>(list: T[], ctx: z.RefinementCtx, path: string) {
+  if (list[0]?.min !== 0) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [path, 0, 'min'], message: 'the first block starts at 00:00' });
+  list.forEach((b, i) => {
+    if (i && b.min <= list[i - 1]!.min) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [path, i, 'min'], message: 'blocks in ascending order' });
+  });
+}
+
+/** profil edytowany w panelu: bazy (j/h), przelicznik (g / 1 j), wrażliwość i cele w mg/dL, DIA (h) */
+export const profileBody = z.object({
+  name: z.string().trim().min(1).max(40).default('GlucoHost'),
+  dia: z.number().min(2).max(10),
+  basal: z.array(block(15)).min(1).max(48),
+  carbRatio: z.array(block(150, 1)).min(1).max(48),
+  sens: z.array(block(600, 5)).min(1).max(48),
+  targets: z.array(z.object({ min: block(1).shape.min, low: z.number().min(60).max(270), high: z.number().min(60).max(270) }).strict()).min(1).max(48),
+}).strict().superRefine((b, ctx) => {
+  timeline(b.basal, ctx, 'basal');
+  timeline(b.carbRatio, ctx, 'carbRatio');
+  timeline(b.sens, ctx, 'sens');
+  timeline(b.targets, ctx, 'targets');
+  b.targets.forEach((t, i) => {
+    if (t.low > t.high) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['targets', i, 'high'], message: 'the upper target is below the lower one' });
+  });
+});
+
 interface PersonRow {
   sub_id: string; instance_id: string; settings: Record<string, any>; account_tz: string | null;
   journal_to_ns: boolean; ns_values: boolean; ns_values_confirmed_at: Date | null; read_therapy: boolean;
   loop_seen_at: Date | null; profile: TherapyProfile | null; profile_at: Date | null; data: GlucoseSnapshot | null;
+  w_profile: TherapyProfile | null; w_state: 'pending' | 'synced' | null; w_error: string | null; w_requested_at: Date | null; w_synced_at: Date | null;
 }
 
 async function person(ctx: Ctx, accountId: string, subscriptionId?: string): Promise<PersonRow> {
@@ -40,10 +72,12 @@ async function person(ctx: Ctx, accountId: string, subscriptionId?: string): Pro
   const r = (await ctx.db.query(
     `SELECT $1::uuid AS sub_id, i.id AS instance_id, i.settings, a.timezone AS account_tz,
             COALESCE(p.journal_to_ns, true) AS journal_to_ns, COALESCE(p.ns_values, false) AS ns_values, p.ns_values_confirmed_at,
-            COALESCE(p.read_therapy, true) AS read_therapy, g.loop_seen_at, g.profile, g.profile_at, g.data
+            COALESCE(p.read_therapy, true) AS read_therapy, g.loop_seen_at, g.profile, g.profile_at, g.data,
+            w.profile AS w_profile, w.state AS w_state, w.error AS w_error, w.requested_at AS w_requested_at, w.synced_at AS w_synced_at
        FROM instances i JOIN accounts a ON a.id = $2
        LEFT JOIN instance_prefs p ON p.instance_id = i.id
        LEFT JOIN glucose_snapshots g ON g.instance_id = i.id
+       LEFT JOIN ns_profile_writes w ON w.instance_id = i.id
       WHERE i.subscription_id = $1 AND i.status <> 'deleted' LIMIT 1`,
     [sub.id, accountId],
   )).rows[0] as PersonRow | undefined;
@@ -178,17 +212,62 @@ export async function getTherapy(ctx: Ctx, accountId: string, q: z.infer<typeof 
   const profile = p.read_therapy ? p.profile : null;
   const daily = p.read_therapy ? await dailyTherapy(ctx, { instanceId: p.instance_id, subscriptionId: p.sub_id, accountId, profile, from, to: now, timeZone: tz }) : null;
   const loopRecent = !!p.loop_seen_at && now - p.loop_seen_at.getTime() < LOOP_BLOCK_MS;
+  // zmiana z panelu czekająca na zapis w Nightscoucie: pokazujemy ją od razu (z oznaczeniem stanu)
+  const pending = p.read_therapy && p.w_state === 'pending' ? p.w_profile : null;
   return {
     subscriptionId: p.sub_id,
     units: unitsOf(p),
     timeZone: tz,
     readTherapy: p.read_therapy,
-    profile,
+    profile: pending ?? profile,
     profileAt: p.read_therapy && p.profile_at ? p.profile_at.toISOString() : null,
+    /** profil można edytować w panelu (bez pętli – przy pętli profil należy do AAPS / Loop) */
+    profileEditable: !loopRecent,
+    profileEdit: p.w_state ? {
+      state: p.w_state,
+      error: p.w_error,
+      requestedAt: p.w_requested_at!.toISOString(),
+      syncedAt: p.w_synced_at ? p.w_synced_at.toISOString() : null,
+    } : null,
     loop: loopRecent && p.data?.loop ? p.data.loop : null,
     loopSeenAt: p.loop_seen_at ? p.loop_seen_at.toISOString() : null,
     days: daily?.days ?? [],
     avg: daily?.avg ?? null,
     basalSource: daily?.basalSource ?? null,
   };
+}
+
+/** zapis profilu z panelu: trafia do kolejki orchestratora (Nightscout), od razu widoczny w podglądzie terapii */
+export async function updateProfile(ctx: Ctx, accountId: string, subscriptionId: string | undefined, b: z.infer<typeof profileBody>) {
+  const p = await person(ctx, accountId, subscriptionId);
+  const now = ctx.clock.now();
+  if (p.loop_seen_at && now.getTime() - p.loop_seen_at.getTime() < LOOP_BLOCK_MS) {
+    throw new ProblemError(409, 'loop_detected', 'This person uses a closed loop – change the profile in the loop app');
+  }
+  const profile: TherapyProfile = {
+    name: b.name,
+    units: unitsOf(p),
+    timezone: tzOf(p),
+    dia: b.dia,
+    basal: b.basal.map((x) => ({ min: x.min, value: Math.round(x.value * 1000) / 1000 })),
+    carbRatio: b.carbRatio.map((x) => ({ min: x.min, value: Math.round(x.value * 10) / 10 })),
+    sens: b.sens.map((x) => ({ min: x.min, value: Math.round(x.value * 10) / 10 })),
+    targetLow: b.targets.map((x) => ({ min: x.min, value: Math.round(x.low) })),
+    targetHigh: b.targets.map((x) => ({ min: x.min, value: Math.round(x.high) })),
+    startDate: now.getTime(),
+  };
+  await ctx.db.query(
+    `INSERT INTO ns_profile_writes(instance_id, profile, state, attempts, error, requested_by, requested_at, synced_at) VALUES ($1,$2,'pending',0,NULL,$3,$4,NULL)
+     ON CONFLICT (instance_id) DO UPDATE SET profile=EXCLUDED.profile, state='pending', attempts=0, error=NULL, requested_by=EXCLUDED.requested_by, requested_at=EXCLUDED.requested_at, synced_at=NULL`,
+    [p.instance_id, JSON.stringify(profile), accountId, now],
+  );
+  // edycja terapii = jej podgląd włączony
+  if (!p.read_therapy) {
+    await ctx.db.query(
+      `INSERT INTO instance_prefs(instance_id, read_therapy, updated_at) VALUES ($1,true,$2) ON CONFLICT (instance_id) DO UPDATE SET read_therapy=true, updated_at=EXCLUDED.updated_at`,
+      [p.instance_id, now],
+    );
+  }
+  await audit(ctx.db, now, { actorType: 'customer', actorId: accountId, action: 'instance.profile_changed', entityType: 'instance', entityId: p.instance_id, meta: { name: profile.name, basalBlocks: profile.basal.length } });
+  return getTherapy(ctx, accountId, { subscriptionId: p.sub_id, days: 14 });
 }

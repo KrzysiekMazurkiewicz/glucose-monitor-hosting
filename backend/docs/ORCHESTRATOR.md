@@ -54,6 +54,8 @@ Orchestrator to jedyny proces w sieci instancji, więc to on czyta Nightscouta (
 ## Dziennik → Nightscout (`src/services/ns-sync.ts`, zadanie `journalSync` w ticku)
 Wpisy dziennika w stanie `pending` trafiają do `/api/v1/treatments` instancji (POST nowy, PUT zmieniony; usunięte w panelu – DELETE z kolejki `ns_deletions`). Każdy ma `enteredBy: GlucoHost` i `glucohost_id`, więc archiwum go nie importuje. Domyślnie posiłek i insulina idą jako notatka tekstowa (`Note`, bez pól `carbs` / `insulin`) – pętla ich nie użyje; wartości (`Carb Correction`, `Correction Bolus`) tylko po włączeniu i potwierdzeniu w ustawieniach osoby i gdy pętla nie była aktywna od 7 dni (`glucose_snapshots.loop_seen_at`). Nieudany zapis zostaje w kolejce (max 20 prób, błąd widoczny w panelu). To samo zadanie przy pobieraniu odczytów zapisuje profil terapii (`glucose_snapshots.profile`, co 30 min) i bazy tymczasowe pętli (`ns_temp_basals`, 90 dni), jeśli osoba nie wyłączyła pobierania terapii.
 
+Profil edytowany w panelu (`PUT /v1/me/therapy/profile`, kolejka `ns_profile_writes`) zapisuje to samo zadanie (`syncProfiles`): nowy dokument `/api/v1/profile` z najnowszym `startDate` (aktywny), wrażliwość i cele w jednostkach instancji. Po zapisie podgląd terapii pokazuje go od razu. Przy pętli edycja jest zablokowana (409 `loop_detected`) – profil należy do AAPS / Loop.
+
 ## Backup (`src/backup/`)
 
 - Nocny (`BACKUP_HOUR_UTC`, domyślnie 02 UTC): dla każdej instancji `running`/`stopped` z bazą: `mongodump --archive --gzip` **tylko bazy tenanta, na jego danych uwierzytelniających** → `openssl enc -aes-256-cbc -pbkdf2 -iter 600000` (hasło `BACKUP_PASSPHRASE`) → S3 (`backups/<instanceId>/<czas>.archive.enc`), wiersz w `backups` z `sha256` niezaszyfrowanego dumpu.

@@ -172,3 +172,46 @@ describe('opis posiłku z pętli (attachTo)', () => {
     expect(written(h, a.subdomain)[0]).toMatchObject({ eventType: 'Note', notes: 'Posiłek (opis posiłku): Owsianka #śniadanie' });
   });
 });
+
+describe('edycja profilu w panelu PUT /v1/me/therapy/profile', () => {
+  const body = {
+    name: 'Szkoła', dia: 4.5,
+    basal: [{ min: 0, value: 0.5 }, { min: 420, value: 0.9 }],
+    carbRatio: [{ min: 0, value: 12 }],
+    sens: [{ min: 0, value: 50 }],
+    targets: [{ min: 0, low: 90, high: 130 }],
+  };
+  it('bez pętli: profil od razu w podglądzie (pending), orchestrator zapisuje go w Nightscoucie, kolejne pobranie go potwierdza', async () => {
+    h = await createHarness();
+    const a = await person(h, { noLoop: true });
+    const r = await h.api('PUT', '/v1/me/therapy/profile', { token: a.token, body });
+    expect(r.status).toBe(200);
+    expect(r.json.profile).toMatchObject({ name: 'Szkoła', dia: 4.5, basal: body.basal });
+    expect(r.json.profileEdit).toMatchObject({ state: 'pending' });
+    expect(r.json.profileEditable).toBe(true);
+    expect(await syncJournal(h.ctx)).toMatchObject({ profiles: 1 });
+    const prof = h.nightscout.profiles.get(a.subdomain)!;
+    expect(prof).toHaveLength(1);
+    expect(prof[0]).toMatchObject({ defaultProfile: 'Szkoła', enteredBy: 'GlucoHost' });
+    const t = await h.api('GET', '/v1/me/therapy', { token: a.token });
+    expect(t.json.profileEdit).toMatchObject({ state: 'synced' });
+    expect(t.json.profile).toMatchObject({ name: 'Szkoła', basal: body.basal });
+    h.clock.advance(31 * 60_000);
+    await pollGlucose(h.ctx);
+    const t2 = await h.api('GET', '/v1/me/therapy', { token: a.token });
+    expect(t2.json.profile).toMatchObject({ name: 'Szkoła', basal: body.basal, carbRatio: body.carbRatio });
+    // walidacja
+    expect((await h.api('PUT', '/v1/me/therapy/profile', { token: a.token, body: { ...body, basal: [{ min: 60, value: 1 }] } })).status).toBe(422);
+  });
+  it('przy pętli: 409 loop_detected, nic nie trafia do Nightscouta', async () => {
+    h = await createHarness();
+    const a = await person(h);
+    const t = await h.api('GET', '/v1/me/therapy', { token: a.token });
+    expect(t.json.profileEditable).toBe(false);
+    const r = await h.api('PUT', '/v1/me/therapy/profile', { token: a.token, body });
+    expect(r.status).toBe(409);
+    expect(r.json.code).toBe('loop_detected');
+    await syncJournal(h.ctx);
+    expect(h.nightscout.profiles.get(a.subdomain)).toBeUndefined();
+  });
+});

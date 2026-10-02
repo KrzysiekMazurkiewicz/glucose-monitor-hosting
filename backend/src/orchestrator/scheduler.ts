@@ -23,7 +23,7 @@ export interface TickReport {
   health: { checked: number; unhealthy: number };
   /** skróty glukozy odświeżone / nieudane (panel „Dziś”) */
   glucose?: { polled: number; failed: number };
-  journalSync?: { written: number; deleted: number; failed: number };
+  journalSync?: { written: number; deleted: number; failed: number; profiles: number };
   emails: { sent: number; failed: number };
   webhooksSwept: number;
   recovered: number;

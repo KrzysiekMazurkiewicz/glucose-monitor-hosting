@@ -1,5 +1,5 @@
 import type { Ctx } from '../ctx.js';
-import { ENTERED_BY } from './glucose.js';
+import { ENTERED_BY, type ProfileBlock, type TherapyProfile } from './glucose.js';
 
 /*
  * Dziennik → Nightscout (zadanie orchestratora `journalSync`, co tick). API nie ma trasy do instancji, więc zapis
@@ -88,8 +88,79 @@ const idOf = (res: unknown): string | null => {
   return doc && typeof doc === 'object' && typeof (doc as { _id?: unknown })._id === 'string' ? (doc as { _id: string })._id : null;
 };
 
-export async function syncJournal(ctx: Ctx, opts: { budgetMs?: number } = {}): Promise<{ written: number; deleted: number; failed: number }> {
-  const out = { written: 0, deleted: 0, failed: 0 };
+const MGDL_PER_MMOL = 18.016;
+const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+
+/** dokument profilu Nightscouta z profilu edytowanego w panelu (wartości w mg/dL → jednostki instancji) */
+export function profileDoc(p: TherapyProfile, at: Date): Record<string, unknown> {
+  const mmol = p.units === 'mmol';
+  const g = (v: number) => (mmol ? Math.round((v / MGDL_PER_MMOL) * 10) / 10 : Math.round(v));
+  const list = (b: ProfileBlock[], f: (v: number) => number = (v) => v) => b.map((x) => ({ time: hhmm(x.min), value: f(x.value), timeAsSeconds: x.min * 60 }));
+  const store = {
+    dia: p.dia ?? 5,
+    carbratio: list(p.carbRatio),
+    carbs_hr: 20,
+    delay: 20,
+    sens: list(p.sens, g),
+    timezone: p.timezone ?? 'Europe/Warsaw',
+    basal: list(p.basal),
+    target_low: list(p.targetLow, g),
+    target_high: list(p.targetHigh, g),
+    units: mmol ? 'mmol' : 'mg/dl',
+    startDate: new Date(0).toISOString(),
+  };
+  return {
+    defaultProfile: p.name,
+    store: { [p.name]: store },
+    startDate: at.toISOString(),
+    mills: at.getTime(),
+    created_at: at.toISOString(),
+    units: store.units,
+    enteredBy: ENTERED_BY,
+  };
+}
+
+/**
+ * Profil edytowany w panelu → Nightscout: nowy dokument `/api/v1/profile` (najnowszy `startDate` = aktywny). Po zapisie
+ * podgląd terapii pokazuje go od razu (glucose_snapshots.profile). Zmieniony w trakcie zapisu zostaje do kolejnego ticku.
+ */
+export async function syncProfiles(ctx: Ctx, opts: { budgetMs?: number; started?: number } = {}): Promise<{ written: number; failed: number }> {
+  const out = { written: 0, failed: 0 };
+  const client = ctx.nightscout;
+  if (!client) return out;
+  const started = opts.started ?? Date.now();
+  const budget = opts.budgetMs ?? 20_000;
+  const now = ctx.clock.now();
+  const rows = (await ctx.db.query(
+    `SELECT w.*, i.subdomain, i.api_secret_enc FROM ns_profile_writes w
+       JOIN instances i ON i.id = w.instance_id AND i.status = 'running' AND i.host_id = $1 AND i.api_secret_enc IS NOT NULL
+      WHERE w.state = 'pending' AND w.attempts < $2 ORDER BY w.requested_at LIMIT 50`,
+    [ctx.config.hostId, MAX_ATTEMPTS],
+  )).rows;
+  for (const r of rows) {
+    if (Date.now() - started > budget) break;
+    try {
+      const target = { subdomain: r.subdomain as string, apiSecret: ctx.secretBox.decrypt(r.api_secret_enc, `instances.api_secret:${r.instance_id}`) };
+      const res = await client.send(target, 'POST', '/api/v1/profile', profileDoc(r.profile as TherapyProfile, now));
+      const id = idOf(res);
+      const done = await ctx.db.query(
+        `UPDATE ns_profile_writes SET state='synced', synced_at=$3, ns_id=$4, error=NULL, attempts=0 WHERE instance_id=$1 AND requested_at=$2`,
+        [r.instance_id, r.requested_at, now, id],
+      );
+      if (done.rowCount) {
+        await ctx.db.query('UPDATE glucose_snapshots SET profile=$2, profile_at=$3 WHERE instance_id=$1', [r.instance_id, JSON.stringify({ ...r.profile, startDate: now.getTime() }), now]);
+      }
+      out.written += 1;
+    } catch (e) {
+      out.failed += 1;
+      await ctx.db.query('UPDATE ns_profile_writes SET attempts=attempts+1, error=$3 WHERE instance_id=$1 AND requested_at=$2', [r.instance_id, r.requested_at, (e as Error).message.slice(0, 200)]);
+    }
+  }
+  return out;
+}
+
+export async function syncJournal(ctx: Ctx, opts: { budgetMs?: number } = {}): Promise<{ written: number; deleted: number; failed: number; profiles: number }> {
+  const out = { written: 0, deleted: 0, failed: 0, profiles: 0 };
   const client = ctx.nightscout;
   if (!client) return out;
   const started = Date.now();
@@ -161,5 +232,8 @@ export async function syncJournal(ctx: Ctx, opts: { budgetMs?: number } = {}): P
       await ctx.db.query('UPDATE ns_deletions SET attempts=attempts+1 WHERE id=$1', [d.id]);
     }
   }
+  const prof = await syncProfiles(ctx, { budgetMs: budget, started });
+  out.profiles = prof.written;
+  out.failed += prof.failed;
   return out;
 }
