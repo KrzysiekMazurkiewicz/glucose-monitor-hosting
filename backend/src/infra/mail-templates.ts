@@ -86,6 +86,13 @@ const TEMPLATES: Record<string, Builder> = {
     lines: [t(l, `Budowanie aplikacji AAPS${str(p.version) ? ` ${str(p.version)}` : ''} nie powiodło się${str(p.ref) ? ` (kod: ${str(p.ref)})` : ''}. To błąd po naszej stronie – nie wlicza się do dziennego limitu. Spróbuj ponownie w panelu.`, `Building AAPS${str(p.version) ? ` ${str(p.version)}` : ''} failed${str(p.ref) ? ` (reference: ${str(p.ref)})` : ''}. This is on our side and does not count toward your daily limit. Please try again in the panel.`)],
     link: safeUrl(p.panelUrl) ? { url: safeUrl(p.panelUrl), label: t(l, 'Otwórz panel', 'Open the panel') } : undefined,
   }),
+  admin_access_granted: (p, l) => ({
+    subject: t(l, 'Przyznano Ci dostęp w GlucoHost', 'You have been granted access on GlucoHost'),
+    lines: [p.until
+      ? t(l, `Przyznano Ci plan ${str(p.plan) || 'hosting'} do ${fmtDate(p.until, l) || 'wskazanej daty'}. Płatność nie jest wymagana.`, `You have been granted the ${str(p.plan) || 'hosting'} plan until ${fmtDate(p.until, l) || 'the given date'}. No payment is required.`)
+      : t(l, `Przyznano Ci plan ${str(p.plan) || 'hosting'} bez daty końca. Płatność nie jest wymagana.`, `You have been granted the ${str(p.plan) || 'hosting'} plan with no end date. No payment is required.`)],
+    link: safeUrl(p.panelUrl) ? { url: safeUrl(p.panelUrl), label: t(l, 'Otwórz panel', 'Open the panel') } : undefined,
+  }),
   gdpr_deletion_scheduled: (p, l) => ({
     subject: t(l, 'Usunięcie konta zaplanowane', 'Account deletion scheduled'),
     lines: [t(l, `Zgodnie z Twoim żądaniem konto i dane zostaną usunięte ${fmtDate(p.deleteAfter, l) ? `po ${fmtDate(p.deleteAfter, l)}` : 'w ciągu 72 godzin'}.`, `As requested, your account and data will be deleted ${fmtDate(p.deleteAfter, l) ? `after ${fmtDate(p.deleteAfter, l)}` : 'within 72 hours'}.`)],

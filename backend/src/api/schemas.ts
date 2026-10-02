@@ -49,6 +49,19 @@ export const pageQuery = z.object({ ...pageBase, status: z.string().max(40).opti
 export const WEBHOOK_STATUSES = ['received', 'processed', 'ignored', 'skipped_stale', 'manual_review', 'failed', 'rejected'] as const;
 export const webhookListQuery = z.object({ ...pageBase, status: z.enum(WEBHOOK_STATUSES).optional() });
 export const resolveBody = z.object({ resolution: z.enum(['approve', 'reject']), reason: z.string().min(3).max(500) }).strict();
+export const adminGrantBody = z.object({
+  subscriptionId: z.string().uuid(),
+  plan: z.enum(['hosting', 'plus']),
+  instanceIds: z.array(z.string().uuid()).nullable(),
+  months: z.union([z.literal(1), z.literal(3), z.literal(12), z.null()]),
+  reason: z.enum(['tester', 'foundation', 'family', 'compensation', 'other']),
+  note: z.string().max(2000).optional(),
+  notify: z.boolean(),
+}).strict();
+export const adminGrantExtendBody = z.object({ months: z.number().int().min(1).max(36) }).strict();
+export const adminSeatsBody = z.object({ total: z.number().int().min(0).max(10000) }).strict();
+export const adminNoteBody = z.object({ note: z.string().max(2000) }).strict();
+export const adminLogsQuery = z.object({ who: z.enum(['all', 'admin', 'customer', 'system', 'billing']).default('all') });
 
 /** ?subscriptionId= – wybór jednej z instancji konta (wiele instancji na konto); brak = najnowsza. Zawsze zawężane do konta z sesji. */
 export const subscriptionQuery = z.object({ subscriptionId: z.string().uuid().optional() }).passthrough();

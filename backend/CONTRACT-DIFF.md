@@ -1,7 +1,7 @@
 # CONTRACT-DIFF – rozbieżności backend ↔ front
 
 **Stan na 2026-10-01.** Porównanie z `app/src/api/CONTRACT.md` (istnieje; §10 to zgłoszenia UI/UX po smoke teście, `/workspace/smoke/SMOKE.md`) oraz z warstwą typów frontu `app/src/api/{types,ports,problem,http}.ts` i `UX-PLAN.md`.
-Źródło prawdy po stronie backendu: `openapi.yaml` (**60 ścieżek, 68 operacji**; test `schema.test.ts` sprawdza zgodność tras Fastify ze specyfikacją w obie strony). Rozdziały 1–5 to porównanie historyczne (model danych), rozdział 6 to **aktualny stan wdrożonych zmian** – w razie sprzeczności obowiązuje rozdział 6.
+Źródło prawdy po stronie backendu: `openapi.yaml` (**73 ścieżek, 82 operacji**; test `schema.test.ts` sprawdza zgodność tras Fastify ze specyfikacją w obie strony). Rozdziały 1–5 to porównanie historyczne (model danych), rozdział 6 to **aktualny stan wdrożonych zmian** – w razie sprzeczności obowiązuje rozdział 6.
 
 Legenda: ✅ zgodne · ⚠️ różnica do decyzji · ❌ brak po stronie backendu.
 
@@ -168,6 +168,11 @@ Testy: `test/integration/qa-v3.test.ts` (sekcje M1–M6). openapi: nadal **32 ś
 - `GET/PUT /v1/me/instance/preferences` – zapis dziennika do Nightscouta (domyślnie tak), wartości węglowodanów / insuliny (domyślnie nie; potwierdzenie, blokada przy pętli: 409 `loop_detected`, 422 `confirmation_required`), pobieranie terapii (domyślnie tak).
 - `GET /v1/me/therapy` – profil Nightscouta (bazy, przeliczniki, wrażliwość, cele, DIA), stan pętli, dawki dzienne (bolus, baza z profilu i baz tymczasowych pętli, TDD, węglowodany). Raport: `therapy.basalPerDay`, `therapy.tddPerDay`.
 - Wpis może opisywać posiłek z pętli (`attachTo`): nazwa, tagi i notatka przechodzą na wpis z Nightscouta, węglowodany liczą się raz (422 `attach_target_not_found`, 409 `meal_already_described`).
+
+### 6.13 Konsola admina (serwery, aktywność, granty, MRR, płatności, buildy, logi, ustawienia, klient)
+- Nowe trasy pod `/v1/admin`: `servers`, `activity`, `grants` (+ `POST`, `POST …/extend`, `DELETE`), `revenue`, `payments` (GET), `aaps/builds`, `logs?who=`, `settings`, `PUT settings/seats`, `GET clients/{subscriptionId}`, `PUT clients/{subscriptionId}/note`. Sesja admina z 2FA, CSRF na mutacjach.
+- Migracja 012: `subscriptions.admin_note`, `admin_grants`, `admin_settings` (limit miejsc bety), `host_metric_samples`. Limit miejsc obniża `effectiveMaxInstances` (checkout i provisioning). Brak wiersza = dotychczasowy budżet pamięci.
+- `GET /v1/admin/instances`: `subscriptionId`, `metrics` (null) oraz `capacity.waitlist`. Kody: 404 `grant_not_found`, 422 `validation_failed` (limit miejsc). `who` w `GET /logs` jest stringiem (walidacja w kodzie), nie enumem w query.
 
 ### 6.12 Edycja profilu terapii w panelu
 - `PUT /v1/me/therapy/profile` – bazy, przeliczniki, wrażliwość, cele i DIA edytowane w panelu (bloki co 30 min od 00:00). Kolejka `ns_profile_writes` (migracja 010) → orchestrator (`journalSync` → `syncProfiles`) zapisuje nowy dokument `/api/v1/profile` w jednostkach instancji. Przy pętli zapis wymaga `confirmLoop: true` (inaczej 409 `loop_detected`).
