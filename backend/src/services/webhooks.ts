@@ -5,7 +5,8 @@ import { addInterval } from '../domain/time.js';
 import type { SubEvent } from '../domain/state-machine.js';
 import { WebhookSignatureError } from '../ports.js';
 import { audit } from './audit.js';
-import { applyEvent, getPlan, lockSub, type SubRow } from './subscriptions.js';
+import { offerFromSubscription, replacePlanFeatures, resolveOffer, type PendingOffer } from './plans.js';
+import { applyEvent, lockSub, type SubRow } from './subscriptions.js';
 import { enqueueEmail } from './outbox.js';
 import { minimizeStripeEvent } from './webhook-payload.js';
 
@@ -165,15 +166,34 @@ const metaOf = (obj: Obj): Obj => ({ ...(obj.parent?.subscription_details?.metad
  */
 async function applyUpgrade(ctx: Ctx, tx: Tx, sub: SubRow, meta: Obj, paid: { amount: number; currency: string }): Promise<SubRow> {
   const target = meta.gh_kind === 'upgrade' && typeof meta.gh_plan_id === 'string' ? meta.gh_plan_id : null;
-  if (!target || target === sub.plan_id) return sub;
-  const [from, plan] = await Promise.all([getPlan(tx, sub.plan_id), getPlan(tx, target)]);
-  if (!plan || plan.price_minor === 0 || (from && from.price_minor > 0)) return sub;
-  // kwota nie ta: plan zostaje, wpłata trafia do manual_review (niezgodność z planem bieżącym)
-  if (paid.amount !== plan.price_minor || paid.currency.toUpperCase() !== plan.currency) return sub;
+  const pending = (sub as SubRow & { pending_offer?: PendingOffer | null }).pending_offer ?? null;
+  const from = await offerFromSubscription(tx, sub);
+  if (!target || !from) return sub;
+  if (from.publicId === target || (from.catalogId === target && from.legacyId == null)) return sub;
+  // Snapshot z chwili kliknięcia (pending_offer) wygrywa z żywym cennikiem — zmiana w panelu w trakcie płatności nie zmienia kwoty ani funkcji.
+  const snap = pending && (pending.publicId === target || pending.catalogId === target) ? pending : null;
+  const live = snap ? null : await resolveOffer(tx, { planId: target });
+  const plan = snap ?? (live && !live.plusMonthly ? {
+    catalogId: live.catalogId, legacyId: live.legacyId, publicId: live.publicId, interval: live.interval, currency: live.currency,
+    priceMinor: live.priceMinor, intervalCount: live.intervalCount, planVersion: live.planVersion, featureKeys: live.featureKeys,
+    tier: live.tier, stripePriceId: live.stripePriceId, kind: 'upgrade' as const,
+  } : null);
+  if (!plan || plan.priceMinor === 0) return sub;
+  const plusSwitch = plan.tier === 'plus' && from.tier === 'standard';
+  if (from.priceMinor > 0 && !plusSwitch) return sub;
+  const expected = (sub as { expected_amount_minor?: number | null }).expected_amount_minor;
+  const accepted = [plan.priceMinor, ...(typeof expected === 'number' ? [expected] : [])];
+  if (!accepted.includes(paid.amount) || paid.currency.toUpperCase() !== plan.currency) return sub;
   const now = ctx.clock.now();
   const mode = meta.gh_billing_mode === 'recurring' ? 'recurring' : 'manual_renewal';
-  await setCols(tx, sub.id, { plan_id: plan.id, billing_mode: mode, payment_method: typeof meta.gh_method === 'string' ? meta.gh_method : null, updated_at: now }, true);
-  await audit(tx, now, { actorType: 'provider', action: 'subscription.upgraded', entityType: 'subscription', entityId: sub.id, meta: { from: sub.plan_id, to: plan.id, billingMode: mode } });
+  await setCols(tx, sub.id, {
+    plan_id: plan.catalogId, legacy_plan_id: plan.legacyId, billing_interval: plan.interval, price_currency: plan.currency,
+    locked_price_minor: plan.priceMinor, locked_interval_count: plan.intervalCount, plan_version: plan.planVersion,
+    locked_feature_keys: plan.featureKeys, pending_offer: null, billing_mode: mode,
+    payment_method: typeof meta.gh_method === 'string' ? meta.gh_method : null, updated_at: now,
+  }, true);
+  await replacePlanFeatures(tx, sub.id, plan.featureKeys, now);
+  await audit(tx, now, { actorType: 'provider', action: 'subscription.upgraded', entityType: 'subscription', entityId: sub.id, meta: { from: from.publicId, to: plan.publicId, billingMode: mode, immediate: plusSwitch } });
   return (await lockSub(tx, sub.id)) ?? sub;
 }
 
@@ -206,11 +226,11 @@ async function recordPaymentAndApply(
   p: { paymentId: string; amount: number; currency: string; method: string | null; kind: 'initial' | 'renewal' | 'manual_renewal'; periodEnd: Date | null; paidAt: Date; eventRowId: number; providerSubId?: string | null },
   created: Date, force: boolean,
 ): Promise<HandlerResult> {
-  const plan = await getPlan(tx, sub.plan_id);
+  const plan = await offerFromSubscription(tx, sub);
   if (!plan) return { status: 'manual_review', reason: 'plan_not_found' };
   const now = ctx.clock.now();
-  // przyjmowane kwoty: aktualna cena planu, cena z chwili zakupu (cykliczne po zmianie cennika) i kwota otwartej płatności (rabat)
-  const accepted = [plan.price_minor, (sub as { locked_price_minor?: number | null }).locked_price_minor, (sub as { expected_amount_minor?: number | null }).expected_amount_minor].filter((x): x is number => typeof x === 'number');
+  // Kwota ze snapshotu zamówienia (locked) i z otwartej płatności (rabat). Żywa cena katalogu nie wchodzi — zmiana w panelu dotyczy tylko nowych zamówień.
+  const accepted = [plan.priceMinor, (sub as { expected_amount_minor?: number | null }).expected_amount_minor].filter((x): x is number => typeof x === 'number');
   const mismatch = !accepted.includes(p.amount) || p.currency.toUpperCase() !== plan.currency;
   const insertPayment = (status: string, periodStart: Date | null, periodEnd: Date | null) =>
     tx.query(
@@ -221,7 +241,7 @@ async function recordPaymentAndApply(
 
   if (mismatch && !force) {
     await insertPayment('manual_review', null, null);
-    await audit(tx, now, { actorType: 'provider', action: 'payment.amount_mismatch', entityType: 'subscription', entityId: sub.id, meta: { expectedMinor: plan.price_minor, expectedCurrency: plan.currency, gotMinor: p.amount, gotCurrency: p.currency.toUpperCase() } });
+    await audit(tx, now, { actorType: 'provider', action: 'payment.amount_mismatch', entityType: 'subscription', entityId: sub.id, meta: { expectedMinor: plan.priceMinor, expectedCurrency: plan.currency, gotMinor: p.amount, gotCurrency: p.currency.toUpperCase() } });
     return { status: 'manual_review', reason: 'amount_or_currency_mismatch', subVersionAfter: sub.version };
   }
   if (sub.status === 'deleted' || sub.status === 'failed' || (sub.status === 'scheduled_deletion' && sub.deletion_reason === 'gdpr')) {
@@ -238,9 +258,9 @@ async function recordPaymentAndApply(
     const useCpe = cpe && cpe.getTime() > p.paidAt.getTime();
     periodStart = useCpe ? cpe! : p.paidAt;
     if (!useCpe || !anchor) anchor = periodStart.getUTCDate();
-    periodEnd = addInterval(periodStart, plan.interval, plan.interval_count, anchor);
+    periodEnd = addInterval(periodStart, plan.interval, plan.intervalCount, anchor);
   } else {
-    periodEnd = p.periodEnd ?? addInterval(p.paidAt, plan.interval, plan.interval_count);
+    periodEnd = p.periodEnd ?? addInterval(p.paidAt, plan.interval, plan.intervalCount);
     periodStart = p.paidAt;
   }
 
@@ -325,8 +345,20 @@ async function onInvoicePaid(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Obj, cre
   const found = await findSub(tx, ctx, obj);
   if (!found) return { status: 'ignored', reason: 'subscription_not_found' };
   const meta = metaOf(obj);
-  if (meta.gh_kind === 'upgrade' && found.provider_sub_id && typeof obj.subscription === 'string' && obj.subscription !== found.provider_sub_id)
+  const pending = (found as SubRow & { pending_offer?: PendingOffer | null }).pending_offer;
+  const plusSwitch = pending?.kind === 'plus_switch';
+  if (!plusSwitch && meta.gh_kind === 'upgrade' && found.provider_sub_id && typeof obj.subscription === 'string' && obj.subscription !== found.provider_sub_id)
     return { status: 'manual_review', reason: 'upgrade_for_other_provider_subscription', subVersionAfter: found.version };
+  if (plusSwitch && found.provider_sub_id && typeof obj.subscription === 'string' && obj.subscription !== found.provider_sub_id) {
+    const oldProvider = found.provider_sub_id;
+    after(async () => {
+      try { await ctx.payments.cancelSubscription({ providerSubId: oldProvider, atPeriodEnd: false }); } catch (e) {
+        ctx.log.error({ err: (e as Error).message, subscriptionId: found.id }, 'old provider subscription cancel failed');
+      }
+    });
+    await setCols(tx, found.id, { provider_sub_id: null }, false);
+    found.provider_sub_id = null;
+  }
   const sub = await applyUpgrade(ctx, tx, found, meta, { amount: Number(obj.total_excluding_tax ?? obj.amount_paid ?? 0), currency: String(obj.currency ?? '') });
   const line = obj.lines?.data?.[0];
   const periodEnd = epoch(line?.period?.end);

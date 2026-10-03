@@ -61,9 +61,9 @@ describe('3) capabilities.currencies + BLIK only in PLN', () => {
   it('currencies come from active plans; BLIK restricted to PLN; paypal listed when enabled; deactivating a plan currency removes it', async () => {
     h = await createHarness({ env: { PAYPAL_ENABLED: 'true' } });
     expect((await h.api('GET', '/v1/billing/capabilities')).json.currencies).toEqual({ card: ['EUR', 'PLN'], blik: ['PLN'], paypal: ['EUR', 'PLN'], p24: ['PLN'], sepa_debit: ['EUR'] });
-    await h.ctx.db.query(`UPDATE plans SET active=false WHERE currency='PLN'`);
+    await h.ctx.db.query(`UPDATE plan_prices SET price_minor=0 WHERE currency='PLN'`);
     expect((await h.api('GET', '/v1/billing/capabilities')).json.currencies).toEqual({ card: ['EUR'], blik: [], paypal: ['EUR'], p24: [], sepa_debit: ['EUR'] });
-    await h.ctx.db.query(`INSERT INTO plans(id, name, price_minor, currency, interval, interval_count, max_instances, sort_order) VALUES ('usd-m','USD',399,'USD','month',1,1,30)`);
+    await h.ctx.db.query(`INSERT INTO plan_prices(plan_id, interval, currency, price_minor) VALUES ('standard','month','USD',399) ON CONFLICT (plan_id, interval, currency) DO UPDATE SET price_minor=EXCLUDED.price_minor`);
     expect((await h.api('GET', '/v1/billing/capabilities')).json.currencies).toEqual({ card: ['EUR', 'USD'], blik: [], paypal: ['EUR', 'USD'], p24: [], sepa_debit: ['EUR'] });
   });
   it('checkout: BLIK + EUR plan => 422 currency_not_supported_for_method (problem+json, nothing created); BLIK + PLN ok; card + EUR ok; free plan ignores the method', async () => {

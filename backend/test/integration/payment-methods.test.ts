@@ -85,7 +85,7 @@ describe('GET /v1/payment-methods (publiczny)', () => {
   });
   it('plan nieaktywny w danej walucie usuwa ją z currencies; metoda bez żadnej aktywnej waluty znika z listy', async () => {
     h = await createHarness();
-    await h.ctx.db.query(`UPDATE plans SET active=false WHERE currency='PLN'`);
+    await h.ctx.db.query(`UPDATE plan_prices SET price_minor=0 WHERE currency='PLN'`);
     const r = await pm();
     expect(r.json.items).toEqual([
       { method: 'card', currencies: ['EUR'], recurring: true, manualRenewal: false },

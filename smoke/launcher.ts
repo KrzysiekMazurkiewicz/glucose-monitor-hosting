@@ -92,8 +92,12 @@ setInterval(() => void queue.drain().catch((e: Error) => console.error('drain', 
 
 /** POST /pay?sub=<subscriptionId> → signed Stripe-like webhooks (checkout.session.completed + invoice.paid) through the real HTTP route */
 async function pay(subscriptionId: string) {
-  const pl = (await db.query('SELECT p.price_minor, p.currency FROM subscriptions s JOIN plans p ON p.id=s.plan_id WHERE s.id=$1', [subscriptionId])).rows[0];
-  const amount = Number(pl.price_minor), currency = String(pl.currency).toLowerCase();
+  // Cena jest snapshotem na subskrypcji. plans.price_minor/currency usunęła migracja 018.
+  const pl = (await db.query('SELECT plan_id, locked_price_minor, price_currency FROM subscriptions WHERE id=$1', [subscriptionId])).rows[0];
+  if (!pl) throw new Error(`subscription ${subscriptionId} not found`);
+  const trial = pl.plan_id === 'trial';
+  const amount = trial ? 0 : Number(pl.locked_price_minor);
+  const currency = String(trial ? 'EUR' : pl.price_currency).toLowerCase();
   const now = new Date();
   const providerSubId = `sub_fake_${subscriptionId.slice(0, 8)}`;
   const send = async (ev: object) => {

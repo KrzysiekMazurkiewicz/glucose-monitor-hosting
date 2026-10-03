@@ -34,23 +34,32 @@ describe('Cennik (panel admina)', () => {
 
     const a = await makeAdmin();
     const list = await h.api('GET', '/v1/admin/plans', { token: a.token });
-    expect(list.json.items.find((p: any) => p.id === 'standard-month-eur')).toMatchObject({ priceMinor: 349, currency: 'EUR', trial: false, active: true, minPriceMinor: 50 });
-    expect(list.json.items.find((p: any) => p.id === 'trial-14d')).toMatchObject({ trial: true, intervalCount: 14 });
+    const standard = list.json.items.find((p: any) => p.id === 'standard');
+    expect(standard).toMatchObject({ active: true, tier: 'standard' });
+    expect(standard.prices.month.EUR.priceMinor).toBe(349);
+    expect(standard.prices.year.EUR.priceMinor).toBe(3490);
+    expect(standard.prices.month.PLN.priceMinor).toBe(1499);
+    expect(standard.yearlyHintMinor.EUR).toBe(Math.round(349 * 12 * 0.8));
+    expect(list.json.items.find((p: any) => p.id === 'trial')).toMatchObject({ tier: 'trial', trialDays: 14 });
 
-    const up = await h.api('PUT', '/v1/admin/plans/standard-month-eur', { token: a.token, body: { priceMinor: 399 } });
+    const up = await h.api('PUT', '/v1/admin/plans/standard', { token: a.token, body: { prices: [{ interval: 'month', currency: 'EUR', priceMinor: 399 }] } });
     expect(up.status).toBe(200);
-    expect(up.json).toMatchObject({ priceMinor: 399, editedAt: expect.any(String) });
-    expect((await h.api('PUT', '/v1/admin/plans/standard-month-eur', { token: a.token, body: { priceMinor: 30 } })).json.errors[0].code).toBe('too_small');
-    expect((await h.api('PUT', '/v1/admin/plans/trial-14d', { token: a.token, body: { priceMinor: 100 } })).json.errors[0].code).toBe('trial_plan');
-    expect((await h.api('PUT', '/v1/admin/plans/standard-month-eur', { token: a.token, body: { trialDays: 7 } })).json.errors[0].code).toBe('not_trial');
-    expect((await h.api('PUT', '/v1/admin/plans/trial-14d', { token: a.token, body: { trialDays: 21 } })).json.intervalCount).toBe(21);
+    expect(up.json.prices.month.EUR.priceMinor).toBe(399);
+    expect(up.json.prices.year.EUR.priceMinor).toBe(3490);
+    expect(up.json.yearlyHintMinor.EUR).toBe(Math.round(399 * 12 * 0.8));
+    expect(up.json.editedAt).toEqual(expect.any(String));
+    expect((await h.api('PUT', '/v1/admin/plans/standard', { token: a.token, body: { prices: [{ interval: 'month', currency: 'EUR', priceMinor: 30 }] } })).json.errors[0].code).toBe('too_small');
+    expect((await h.api('PUT', '/v1/admin/plans/trial', { token: a.token, body: { prices: [{ interval: 'month', currency: 'EUR', priceMinor: 100 }] } })).json.errors[0].code).toBe('trial_plan');
+    expect((await h.api('PUT', '/v1/admin/plans/standard', { token: a.token, body: { trialDays: 7 } })).json.errors[0].code).toBe('not_trial');
+    expect((await h.api('PUT', '/v1/admin/plans/trial', { token: a.token, body: { trialDays: 21 } })).json.trialDays).toBe(21);
     expect((await h.api('PUT', '/v1/admin/plans/nope', { token: a.token, body: { active: false } })).status).toBe(404);
 
     await seedPlans(h.ctx.db);
     const plans = (await h.api('GET', '/v1/plans')).json;
     const items = Array.isArray(plans) ? plans : plans.items;
-    expect(items.find((p: any) => p.id === 'standard-month-eur').priceMinor).toBe(399);
-    expect(items.find((p: any) => p.id === 'trial-14d').intervalCount).toBe(21);
+    expect(items.find((p: any) => p.id === 'standard').prices.month.EUR.priceMinor).toBe(399);
+    expect(items.find((p: any) => p.id === 'standard').prices.year.EUR.priceMinor).toBe(3490);
+    expect(items.find((p: any) => p.id === 'trial').trialDays).toBe(21);
 
     // odnowienie cykliczne starej subskrypcji po 3,49 € – przyjęte (nie ręczna weryfikacja)
     h.clock.advanceDays(31);

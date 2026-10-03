@@ -109,7 +109,7 @@ describe('POST /v1/me/upgrade: z okresu próbnego na płatny plan', () => {
     expect(co).toMatchObject({ kind: 'upgrade', targetPlanId: 'standard-month-pln', subscriptionId: a.subscriptionId, billingMode: 'manual_renewal' });
     expect(co.successUrl).toContain('upgrade');
     // plan jeszcze się nie zmienia (dopiero po wpłacie)
-    expect((await subRow(h, a.subscriptionId)).plan_id).toBe('trial-14d');
+    expect(await subRow(h, a.subscriptionId)).toMatchObject({ plan_id: 'trial', legacy_plan_id: 'trial-14d' });
     expect((await h.api('GET', '/v1/me/payments', { token: a.token })).json.items).toEqual([]);
 
     const ev = stripeEvent('payment_intent.succeeded', {
@@ -119,7 +119,7 @@ describe('POST /v1/me/upgrade: z okresu próbnego na płatny plan', () => {
     expect((await h.postWebhook(ev)).status).toBeLessThan(300);
     await h.queue.drain();
     const s = await subRow(h, a.subscriptionId);
-    expect(s).toMatchObject({ plan_id: 'standard-month-pln', billing_mode: 'manual_renewal', payment_method: 'blik', status: 'active' });
+    expect(s).toMatchObject({ plan_id: 'standard', legacy_plan_id: 'standard-month-pln', billing_mode: 'manual_renewal', payment_method: 'blik', status: 'active' });
     const me = (await h.api('GET', '/v1/me', { token: a.token })).json;
     expect(me.subscription.plan.priceMinor).toBe(1499);
     const pay = (await h.api('GET', '/v1/me/payments', { token: a.token })).json.items;
@@ -156,7 +156,7 @@ describe('POST /v1/me/upgrade: z okresu próbnego na płatny plan', () => {
     expect((await h.postWebhook(inv)).status).toBeLessThan(300);
     await h.queue.drain();
     const s = await subRow(h, a.subscriptionId);
-    expect(s).toMatchObject({ plan_id: 'standard-month-eur', billing_mode: 'recurring', status: 'active', provider_sub_id: 'sub_upgrade_1' });
+    expect(s).toMatchObject({ plan_id: 'standard', legacy_plan_id: 'standard-month-eur', billing_mode: 'recurring', status: 'active', provider_sub_id: 'sub_upgrade_1' });
     expect((await h.ctx.db.query('SELECT status FROM instances WHERE id=$1', [a.instanceId])).rows[0].status).toBe('running');
 
     // druga sesja przejścia na inny abonament u dostawcy → do ręcznego sprawdzenia, plan bez zmian
@@ -178,7 +178,7 @@ describe('POST /v1/me/upgrade: z okresu próbnego na płatny plan', () => {
     }, { created: h.clock.now() });
     await h.postWebhook(ev);
     await h.queue.drain();
-    expect((await subRow(h, a.subscriptionId)).plan_id).toBe('trial-14d');
+    expect(await subRow(h, a.subscriptionId)).toMatchObject({ plan_id: 'trial', legacy_plan_id: 'trial-14d' });
     const pay = (await h.api('GET', '/v1/me/payments', { token: a.token })).json.items;
     expect(pay).toEqual([expect.objectContaining({ amountMinor: 100, status: 'pending' })]);
   });

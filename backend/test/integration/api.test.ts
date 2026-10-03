@@ -367,10 +367,18 @@ describe('public endpoints', () => {
     expect((await h.api('POST', '/v1/waitlist', { body: { email: 'x@example.test', consent: false } })).status).toBe(422);
     expect(JSON.stringify(s)).not.toContain('example.test'); // status nie ujawnia klientów
   });
-  it('GET /v1/plans returns plans incl. a price-0 plan as a plain value', async () => {
-    const p = (await h.api('GET', '/v1/plans')).json.items;
-    expect(p.find((x: any) => x.id === 'trial-14d')).toMatchObject({ priceMinor: 0, currency: 'EUR' });
-    expect(p.find((x: any) => x.id === 'standard-month-eur').priceMinor).toBe(349);
+  it('GET /v1/plans returns one row per module with nested prices', async () => {
+    const body = (await h.api('GET', '/v1/plans')).json;
+    expect(body.suggestedCurrency).toBe('EUR');
+    const trial = body.items.find((x: any) => x.id === 'trial');
+    expect(trial).toMatchObject({ tier: 'trial', trialDays: 14, prices: {}, sortOrder: 0, recommended: false });
+    expect(trial.features.map((f: any) => f.key).sort()).toEqual(['backups', 'export', 'support']);
+    const std = body.items.find((x: any) => x.id === 'standard');
+    expect(std.prices.month.EUR.priceMinor).toBe(349);
+    expect(std.prices.year.EUR.priceMinor).toBe(3490);
+    expect(std.prices.month.PLN.priceMinor).toBe(1499);
+    expect(std.intervals).toEqual(expect.arrayContaining(['month', 'year']));
+    expect(body.items.map((x: any) => x.id)).not.toContain('plus');
   });
 });
 

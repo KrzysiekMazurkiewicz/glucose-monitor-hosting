@@ -8,6 +8,7 @@ import { open, seal } from '../../crypto/envelope.js';
 import { withTx, type Queryable, type Tx } from '../../db.js';
 import { audit } from '../audit.js';
 import { findLiveSub } from '../customer.js';
+import { assertEntitled } from '../plans.js';
 import { ProblemError } from '../errors.js';
 import { buildPkcs12, generateKeystore, KeystoreError, parseKeystore } from './keystore.js';
 import { loadQueueModel, type QueueModel } from './queue-model.js';
@@ -298,6 +299,8 @@ export async function createBuild(ctx: Ctx, accountId: string, input: CreateBuil
   if (input.variant === 'client' && !cfg.allowClientVariant) throw validation('variant', 'The client-only variant is not available yet');
   await assertBuilderAvailable(ctx);
   const p = await person(ctx, accountId, input.subscriptionId);
+  // Sprawdzenie przy przyjęciu zlecenia i tylko dla TEJ subskrypcji (Plus na innej osobie konta nie wystarcza).
+  await assertEntitled(ctx.db, p.sub.id, 'aaps_build', ctx.clock.now());
   if (!eligibility(p).eligible) throw new ProblemError(409, 'aaps_not_eligible', 'AAPS is available only for people on a pump/loop with an active subscription');
   const allowed = await resolveAllowedVersion(ctx, aapsOf(ctx).versions, input.version).catch((e) => {
     if (e instanceof ProblemError && e.code === 'versions_unavailable') throw new ProblemError(503, 'builder_unavailable', 'The AAPS version list is temporarily unavailable');

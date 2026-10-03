@@ -1,4 +1,8 @@
 import { quotePromo, reservePromo, type PromoQuote } from './promo.js';
+import {
+  assertOrderable, dropRetained, listEntitlements, materializePlanFeatures, offerFromSubscription, pendingFromOffer, publicPlanItems,
+  replacePlanFeatures, resolveOffer, snapshotParams, suggestCurrency, type Currency, type PlanOffer,
+} from './plans.js';
 import { randomUUID } from 'node:crypto';
 import type { Ctx } from '../ctx.js';
 import { withTx, type Tx } from '../db.js';
@@ -10,7 +14,7 @@ import type { BillingMode, PaymentMethod } from '../ports.js';
 import { capacitySnapshot } from '../orchestrator/capacity.js';
 import { audit } from './audit.js';
 import { ProblemError, problemType } from './errors.js';
-import { applyEvent, getPlan, lockSub, type SubRow } from './subscriptions.js';
+import { applyEvent, lockSub, type SubRow } from './subscriptions.js';
 import { instanceUrl } from './instance-spec.js';
 import { checkoutReturnUrl } from './urls.js';
 import { activePlanCurrencies, assertCurrencySupported, assertMethodAvailable, availableMethods, methodCurrencies, methodMode } from './payment-methods.js';
@@ -19,6 +23,9 @@ import { activeGrantOf } from './grants.js';
 
 export interface CheckoutInput {
   planId: string;
+  /** Gdy planId to id katalogu (standard/plus), a nie stare id ceny. */
+  interval?: 'month' | 'year';
+  currency?: 'EUR' | 'PLN' | 'USD';
   subdomain: string;
   apiSecret: string;
   settings: { units?: 'mg/dl' | 'mmol'; timezone?: string; language?: string };
@@ -35,6 +42,9 @@ export const suspendedByAdminProblem = () =>
 
 /** Tryb rozliczania wynika z metody i configu (patrz payment-methods.ts); cena 0 (trial) => bez dostawcy. */
 const promoInfo = (q: PromoQuote | null) => (q ? { code: q.code, priceMinor: q.priceMinor, discountMinor: q.discountMinor } : null);
+const promoPlan = (plan: PlanOffer) => ({
+  id: plan.publicId, price_minor: plan.priceMinor, currency: plan.currency, catalogId: plan.catalogId, legacyId: plan.legacyId, publicId: plan.publicId, tier: plan.tier,
+});
 
 export function billingModeFor(ctx: Ctx, method: PaymentMethod, currency: string, priceMinor: number): BillingMode {
   if (priceMinor === 0) return 'manual_renewal'; // trial/free: brak subskrypcji u dostawcy
@@ -82,12 +92,10 @@ export async function billingCapabilities(ctx: Ctx) {
   };
 }
 
-export async function publicPlans(ctx: Ctx) {
-  const r = await ctx.db.query('SELECT * FROM plans WHERE active ORDER BY sort_order, id');
-  // tryb testowy: tylko plany darmowe (płatności wyłączone)
-  return r.rows.filter((p) => !ctx.config.freePlanOnlyTestMode || p.price_minor === 0).map((p) => ({
-    id: p.id, name: p.name, priceMinor: p.price_minor, currency: p.currency, interval: p.interval, intervalCount: p.interval_count, maxInstances: p.max_instances,
-  }));
+export async function publicPlans(ctx: Ctx, hint: { currency?: Currency; country?: string; acceptLanguage?: string } = {}) {
+  const suggestedCurrency = hint.currency ?? suggestCurrency(hint.country, hint.acceptLanguage);
+  const items = await publicPlanItems(ctx.db, ctx.config.freePlanOnlyTestMode, (id) => ctx.payments.purchasablePrice(id));
+  return { suggestedCurrency, items };
 }
 
 export async function subdomainAvailability(ctx: Ctx, raw: string) {
@@ -148,15 +156,17 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
   const settings: Record<string, unknown> = { ...input.settings, ...(input.instanceSettings?.units ? { units: input.instanceSettings.units } : {}), ...(input.instanceSettings ? { instanceSettings: input.instanceSettings } : {}) };
   const existing = (await ctx.db.query(`SELECT status, suspended_by_admin FROM subscriptions WHERE account_id=$1 AND status <> 'deleted'`, [accountId])).rows;
   if (existing.some((x) => suspensionReasonOf(x) === 'admin')) throw suspendedByAdminProblem(); // przed walidacją planu: płatność niczego nie odblokuje
-  const plan = await getPlan(ctx.db, input.planId);
-  if (!plan || !plan.active) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
-  if (ctx.config.freePlanOnlyTestMode && plan.price_minor > 0) throw new ProblemError(404, 'plan_not_found', 'Unknown plan (paid plans are disabled in test mode)');
-  if (plan.price_minor > 0) assertCurrencySupported(input.method, plan.currency); // plan za 0 (trial) nie wymaga płatności – metoda bez znaczenia
-  const quote = input.promoCode && plan.price_minor > 0 ? await quotePromo(ctx.db, ctx.clock.now(), accountId, input.promoCode, plan) : null;
+  const plan = assertOrderable(await resolveOffer(ctx.db, { planId: input.planId, interval: input.interval, currency: input.currency }), ctx.config.freePlanOnlyTestMode);
+  if (plan.tier !== 'trial' && !ctx.payments.purchasablePrice(plan.stripePriceId)) {
+    throw new ProblemError(422, 'price_not_purchasable', 'This price cannot be purchased', { interval: plan.interval, currency: plan.currency });
+  }
+  if (plan.priceMinor > 0) assertCurrencySupported(input.method, plan.currency); // plan za 0 (trial) nie wymaga płatności – metoda bez znaczenia
+  const quote = input.promoCode && plan.priceMinor > 0 ? await quotePromo(ctx.db, ctx.clock.now(), accountId, input.promoCode, promoPlan(plan)) : null;
   const sd = validateSubdomain(input.subdomain, ctx.config.reservedSubdomainsExtra, ctx.config.instanceHostSuffix);
   if (!sd.ok) throw new ProblemError(422, 'subdomain_invalid', `Subdomain is not allowed: ${sd.reason}`, { reason: sd.reason });
   const cap = await capacitySnapshot(ctx);
-  const mode = billingModeFor(ctx, input.method, plan.currency, plan.price_minor);
+  const mode = billingModeFor(ctx, input.method, plan.currency, plan.priceMinor);
+  const snap = snapshotParams(plan);
   const now = ctx.clock.now();
 
   const acc = (await ctx.db.query('SELECT id, email, provider_customer_id FROM accounts WHERE id=$1', [accountId])).rows[0];
@@ -179,9 +189,12 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
       if (live) {
         const inst = (await tx.query('SELECT id FROM instances WHERE subscription_id=$1', [live.id])).rows[0];
         await tx.query(
-          `UPDATE subscriptions SET plan_id=$2, billing_mode=$3, payment_method=$4, updated_at=$5 WHERE id=$1`,
-          [live.id, plan.id, mode, plan.price_minor === 0 ? 'none' : input.method, now],
+          `UPDATE subscriptions SET plan_id=$2, legacy_plan_id=$3, billing_interval=$4, price_currency=$5, plan_version=$6,
+             locked_price_minor=$7, locked_interval_count=$8, locked_feature_keys=$9, billing_mode=$10, payment_method=$11, updated_at=$12
+           WHERE id=$1`,
+          [live.id, snap.planId, snap.legacyPlanId, snap.billingInterval, snap.priceCurrency, snap.planVersion, snap.lockedPriceMinor, snap.lockedIntervalCount, snap.lockedFeatureKeys, mode, plan.priceMinor === 0 ? 'none' : input.method, now],
         );
+        await replacePlanFeatures(tx, live.id, plan.featureKeys, now);
         await tx.query(`UPDATE instances SET subdomain=$2, api_secret_enc=$3, settings=$4, updated_at=$5 WHERE id=$1`, [
           inst.id, sd.name, ctx.secretBox.encrypt(input.apiSecret, `instances.api_secret:${inst.id}`), JSON.stringify(settings), now,
         ]);
@@ -189,17 +202,18 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
         return { sub: { ...live, billing_mode: mode } as SubRow, instanceId: inst.id as string };
       }
       const s = (await tx.query(
-        `INSERT INTO subscriptions(account_id, plan_id, status, provider, billing_mode, payment_method, created_at, updated_at)
-         VALUES ($1,$2,'pending_payment',$3,$4,$5,$6,$6) RETURNING *`,
-        [accountId, plan.id, ctx.payments.name, mode, plan.price_minor === 0 ? 'none' : input.method, now],
+        `INSERT INTO subscriptions(account_id, plan_id, legacy_plan_id, billing_interval, price_currency, plan_version, locked_price_minor, locked_interval_count, locked_feature_keys, status, provider, billing_mode, payment_method, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending_payment',$10,$11,$12,$13,$13) RETURNING *`,
+        [accountId, snap.planId, snap.legacyPlanId, snap.billingInterval, snap.priceCurrency, snap.planVersion, snap.lockedPriceMinor, snap.lockedIntervalCount, snap.lockedFeatureKeys, ctx.payments.name, mode, plan.priceMinor === 0 ? 'none' : input.method, now],
       )).rows[0] as SubRow;
+      await materializePlanFeatures(tx, s.id, plan.featureKeys, now);
       const iid = randomUUID();
       await tx.query(
         `INSERT INTO instances(id, account_id, subscription_id, subdomain, status, api_secret_enc, settings, mem_limit_mb, host_id, created_at, updated_at)
          VALUES ($1,$2,$3,$4,'requested',$5,$6,$7,$8,$9,$9)`,
         [iid, accountId, s.id, sd.name, ctx.secretBox.encrypt(input.apiSecret, `instances.api_secret:${iid}`), JSON.stringify(settings), ctx.config.capacity.instanceMemLimitMb, ctx.config.hostId, now],
       );
-      await audit(tx, now, { actorType: 'customer', actorId: accountId, action: 'checkout.created', entityType: 'subscription', entityId: s.id, meta: { planId: plan.id, method: input.method, billingMode: mode } });
+      await audit(tx, now, { actorType: 'customer', actorId: accountId, action: 'checkout.created', entityType: 'subscription', entityId: s.id, meta: { planId: plan.publicId, catalogId: plan.catalogId, planVersion: plan.planVersion, method: input.method, billingMode: mode } });
       await auditAlarmsDisabled(tx, now, accountId, iid, input.instanceSettings);
       return { sub: s, instanceId: iid };
     } catch (e: any) {
@@ -210,8 +224,8 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
 
   const base = { blikMode: input.method === 'blik' ? mode : null };
   // 2a) cena 0 => bez dostawcy: aktywacja okresu próbnego od razu
-  if (plan.price_minor === 0) {
-    const end = addInterval(now, plan.interval, plan.interval_count);
+  if (plan.priceMinor === 0) {
+    const end = addInterval(now, plan.interval, plan.intervalCount);
     await withTx(ctx.db, async (tx, after) => {
       const locked = (await lockSub(tx, sub.id))!;
       await tx.query(
@@ -227,18 +241,18 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
     return { status: 202, body: { subscriptionId: sub.id, instanceId, status: 'pending', payment, instanceUrl: instanceUrl(ctx.config, sd.name) } };
   }
 
-  // 2b) płatna: sesja u dostawcy
+  // 2b) płatna: sesja u dostawcy. Cena i plan_version są już snapshotem na subskrypcji (wyścig z zapisem w panelu ich nie rusza).
   const { customerId } = await ctx.payments.ensureCustomer({ accountId, email: acc.email, existingCustomerId: acc.provider_customer_id });
   if (customerId !== acc.provider_customer_id) await ctx.db.query('UPDATE accounts SET provider_customer_id=$2 WHERE id=$1', [accountId, customerId]);
   const session = await ctx.payments.createCheckout({
     subscriptionId: sub.id, accountId, customerId, billingMode: mode, method: input.method, kind: 'initial',
-    plan: { id: plan.id, priceMinor: plan.price_minor, currency: plan.currency, interval: plan.interval, intervalCount: plan.interval_count, providerPriceId: plan.stripe_price_id },
+    plan: { id: plan.publicId, priceMinor: plan.priceMinor, currency: plan.currency, interval: plan.interval, intervalCount: plan.intervalCount, providerPriceId: plan.stripePriceId },
     successUrl: checkoutReturnUrl(ctx.config.checkoutSuccessUrlTemplate, 'order'), cancelUrl: checkoutReturnUrl(ctx.config.checkoutCancelUrlTemplate, 'order'),
     idempotencyKey: `co:${sub.id}:${input.method}:${input.idempotencyKey ?? randomUUID()}`,
     ...(quote ? { discount: { code: quote.code, amountOffMinor: quote.discountMinor } } : {}),
   });
-  const charged = quote ? quote.amountMinor : plan.price_minor;
-  await ctx.db.query('UPDATE subscriptions SET checkout_session_id=$2, locked_price_minor=$3, expected_amount_minor=$4 WHERE id=$1', [sub.id, session.sessionId, plan.price_minor, charged]);
+  const charged = quote ? quote.amountMinor : plan.priceMinor;
+  await ctx.db.query('UPDATE subscriptions SET checkout_session_id=$2, locked_price_minor=$3, expected_amount_minor=$4 WHERE id=$1', [sub.id, session.sessionId, plan.priceMinor, charged]);
   if (quote) await reservePromo(ctx.db, now, accountId, sub.id, quote);
   const payment: PaymentInfo = {
     method: input.method, provider: ctx.payments.name, billingMode: mode, blikMode: base.blikMode,
@@ -253,24 +267,27 @@ export async function renew(ctx: Ctx, accountId: string, method: PaymentMethod, 
   const sub = await findLiveSub(ctx.db, accountId, subscriptionId);
   if (!sub) throw new ProblemError(404, 'subscription_not_found', 'No subscription');
   if (suspensionReasonOf(sub) === 'admin') throw suspendedByAdminProblem();
+  const plan = await offerFromSubscription(ctx.db, sub);
+  if (!plan) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
+  // Plus miesięczny: 422 zanim 409 za tryb rozliczeń — dotyczy zamówienia, zmiany planu i odnowienia.
+  if (plan.plusMonthly) throw new ProblemError(422, 'plus_yearly_only', 'Plus is available only as a yearly plan', { interval: 'month' });
   if (sub.billing_mode !== 'manual_renewal') throw new ProblemError(409, 'not_manual_renewal', 'This subscription renews automatically');
   if (!['active', 'past_due', 'suspended'].includes(sub.status) && !(sub.status === 'scheduled_deletion' && sub.deletion_reason === 'retention'))
     throw new ProblemError(409, 'renewal_not_allowed', 'Renewal is not possible in the current state');
-  const plan = (await getPlan(ctx.db, sub.plan_id))!;
-  if (plan.price_minor === 0) throw new ProblemError(409, 'free_plan', 'Free plan cannot be renewed with a payment – choose a paid plan');
+  if (plan.priceMinor === 0) throw new ProblemError(409, 'free_plan', 'Free plan cannot be renewed with a payment – choose a paid plan');
   assertCurrencySupported(method, plan.currency);
   const now = ctx.clock.now();
-  const quote = promoCode ? await quotePromo(ctx.db, now, accountId, promoCode, plan) : null;
+  const quote = promoCode ? await quotePromo(ctx.db, now, accountId, promoCode, promoPlan(plan)) : null;
   const acc = (await ctx.db.query('SELECT email, provider_customer_id FROM accounts WHERE id=$1', [accountId])).rows[0];
   const { customerId } = await ctx.payments.ensureCustomer({ accountId, email: acc.email, existingCustomerId: acc.provider_customer_id });
   const session = await ctx.payments.createCheckout({
     ...(quote ? { discount: { code: quote.code, amountOffMinor: quote.discountMinor } } : {}),
     subscriptionId: sub.id, accountId, customerId, billingMode: 'manual_renewal', method, kind: 'renewal',
-    plan: { id: plan.id, priceMinor: plan.price_minor, currency: plan.currency, interval: plan.interval, intervalCount: plan.interval_count, providerPriceId: null },
+    plan: { id: plan.publicId, priceMinor: plan.priceMinor, currency: plan.currency, interval: plan.interval, intervalCount: plan.intervalCount, providerPriceId: null },
     successUrl: checkoutReturnUrl(ctx.config.checkoutSuccessUrlTemplate, 'renewal'), cancelUrl: checkoutReturnUrl(ctx.config.checkoutCancelUrlTemplate, 'renewal'),
     idempotencyKey: `renew:${sub.id}:${idemKey ?? randomUUID()}`,
   });
-  const charged = quote ? quote.amountMinor : plan.price_minor;
+  const charged = quote ? quote.amountMinor : plan.priceMinor;
   await ctx.db.query('UPDATE subscriptions SET expected_amount_minor=$2 WHERE id=$1', [sub.id, charged]);
   if (quote) await reservePromo(ctx.db, now, accountId, sub.id, quote);
   const payment: PaymentInfo = {
@@ -284,42 +301,50 @@ export async function renew(ctx: Ctx, accountId: string, method: PaymentMethod, 
  * Okres próbny → płatny plan TEJ SAMEJ instancji (adres, dane i ustawienia zostają). Otwiera płatność u dostawcy z metadata
  * gh_kind=upgrade + gh_plan_id; plan, tryb rozliczeń i okres zmienia dopiero webhook wpłaty (invoice.paid / payment_intent.succeeded).
  */
-export async function upgrade(ctx: Ctx, accountId: string, planId: string, method: PaymentMethod, idemKey?: string, subscriptionId?: string, promoCode?: string) {
+export async function upgrade(ctx: Ctx, accountId: string, planId: string, method: PaymentMethod, idemKey?: string, subscriptionId?: string, promoCode?: string, interval?: 'month' | 'year', currency?: 'EUR' | 'PLN' | 'USD') {
   if (ctx.config.freePlanOnlyTestMode) throw new ProblemError(404, 'plan_not_found', 'Unknown plan (paid plans are disabled in test mode)');
   assertMethodAvailable(ctx, method);
   const sub = await findLiveSub(ctx.db, accountId, subscriptionId);
   if (!sub) throw new ProblemError(404, 'subscription_not_found', 'No subscription');
   if (suspensionReasonOf(sub) === 'admin') throw suspendedByAdminProblem();
-  const current = (await getPlan(ctx.db, sub.plan_id))!;
-  if (current.price_minor > 0) throw new ProblemError(409, 'already_paid_plan', 'This Nightscout instance is already on a paid plan');
-  // płatność za przejście już zaksięgowana u dostawcy (subskrypcja Stripe przypięta), a webhook wpłaty jeszcze nie dotarł – nie otwieramy drugiej
-  if (sub.provider_sub_id) throw new ProblemError(409, 'upgrade_pending', 'The payment for this plan change is being confirmed');
+  const current = await offerFromSubscription(ctx.db, sub);
+  if (!current) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
+  const plan = assertOrderable(await resolveOffer(ctx.db, { planId, interval, currency }));
+  if (plan.tier === 'trial' || plan.priceMinor <= 0) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
+  if (!ctx.payments.purchasablePrice(plan.stripePriceId)) {
+    throw new ProblemError(422, 'price_not_purchasable', 'This price cannot be purchased', { interval: plan.interval, currency: plan.currency });
+  }
+  const plusSwitch = current.tier === 'standard' && plan.tier === 'plus' && plan.interval === 'year';
+  if (current.priceMinor > 0 && !plusSwitch) throw new ProblemError(409, 'already_paid_plan', 'This Nightscout instance is already on a paid plan');
+  // płatność za przejście już zaksięgowana u dostawcy (subskrypcja Stripe przypięta), a webhook wpłaty jeszcze nie dotarł – nie otwieramy drugiej.
+  // Przejście Standard → Plus roczny idzie od razu na TEJ SAMEJ subskrypcji (stary abonament u dostawcy kasujemy po wpłacie).
+  if (!plusSwitch && sub.provider_sub_id) throw new ProblemError(409, 'upgrade_pending', 'The payment for this plan change is being confirmed');
   if (!['active', 'past_due', 'suspended'].includes(sub.status) && !(sub.status === 'scheduled_deletion' && sub.deletion_reason === 'retention'))
     throw new ProblemError(409, 'upgrade_not_allowed', 'The plan cannot be changed in the current state');
-  const plan = await getPlan(ctx.db, planId);
-  if (!plan || !plan.active || plan.price_minor === 0) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
   assertCurrencySupported(method, plan.currency);
-  const mode = billingModeFor(ctx, method, plan.currency, plan.price_minor);
-  const quote = promoCode ? await quotePromo(ctx.db, ctx.clock.now(), accountId, promoCode, plan) : null;
+  const mode = billingModeFor(ctx, method, plan.currency, plan.priceMinor);
+  const quote = promoCode ? await quotePromo(ctx.db, ctx.clock.now(), accountId, promoCode, promoPlan(plan)) : null;
   const acc = (await ctx.db.query('SELECT email, provider_customer_id FROM accounts WHERE id=$1', [accountId])).rows[0];
   const { customerId } = await ctx.payments.ensureCustomer({ accountId, email: acc.email, existingCustomerId: acc.provider_customer_id });
   if (customerId !== acc.provider_customer_id) await ctx.db.query('UPDATE accounts SET provider_customer_id=$2 WHERE id=$1', [accountId, customerId]);
   const session = await ctx.payments.createCheckout({
-    subscriptionId: sub.id, accountId, customerId, billingMode: mode, method, kind: 'upgrade', targetPlanId: plan.id,
-    plan: { id: plan.id, priceMinor: plan.price_minor, currency: plan.currency, interval: plan.interval, intervalCount: plan.interval_count, providerPriceId: mode === 'recurring' ? plan.stripe_price_id : null },
+    subscriptionId: sub.id, accountId, customerId, billingMode: mode, method, kind: 'upgrade', targetPlanId: plan.publicId,
+    plan: { id: plan.publicId, priceMinor: plan.priceMinor, currency: plan.currency, interval: plan.interval, intervalCount: plan.intervalCount, providerPriceId: mode === 'recurring' ? plan.stripePriceId : null },
     successUrl: checkoutReturnUrl(ctx.config.checkoutSuccessUrlTemplate, 'upgrade'), cancelUrl: checkoutReturnUrl(ctx.config.checkoutCancelUrlTemplate, 'upgrade'),
-    idempotencyKey: `upgrade:${sub.id}:${plan.id}:${method}:${idemKey ?? randomUUID()}`,
+    idempotencyKey: `upgrade:${sub.id}:${plan.publicId}:${method}:${idemKey ?? randomUUID()}`,
     ...(quote ? { discount: { code: quote.code, amountOffMinor: quote.discountMinor } } : {}),
   });
-  const charged = quote ? quote.amountMinor : plan.price_minor;
-  await ctx.db.query('UPDATE subscriptions SET locked_price_minor=$2, expected_amount_minor=$3 WHERE id=$1', [sub.id, plan.price_minor, charged]);
+  const charged = quote ? quote.amountMinor : plan.priceMinor;
+  const pending = pendingFromOffer(plusSwitch ? 'plus_switch' : 'upgrade', plan);
+  // Snapshot celu. Nie ruszamy locked_price bieżącego okresu — webhook przełączy plan dopiero po wpłacie tej kwoty.
+  await ctx.db.query('UPDATE subscriptions SET expected_amount_minor=$2, pending_offer=$3::jsonb WHERE id=$1', [sub.id, charged, JSON.stringify(pending)]);
   if (quote) await reservePromo(ctx.db, ctx.clock.now(), accountId, sub.id, quote);
-  await audit(ctx.db, ctx.clock.now(), { actorType: 'customer', actorId: accountId, action: 'subscription.upgrade_started', entityType: 'subscription', entityId: sub.id, meta: { from: current.id, to: plan.id, method, billingMode: mode } });
+  await audit(ctx.db, ctx.clock.now(), { actorType: 'customer', actorId: accountId, action: 'subscription.upgrade_started', entityType: 'subscription', entityId: sub.id, meta: { from: current.publicId, to: plan.publicId, method, billingMode: mode, immediate: plusSwitch } });
   const payment: PaymentInfo = {
     method, provider: ctx.payments.name, billingMode: mode, blikMode: method === 'blik' ? mode : null,
     amountMinor: charged, currency: plan.currency, checkoutUrl: session.url, promo: promoInfo(quote),
   };
-  return { status: 201, body: { subscriptionId: sub.id, planId: plan.id, payment } };
+  return { status: 201, body: { subscriptionId: sub.id, planId: plan.publicId, payment } };
 }
 
 /** GET /v1/me/payments – wpłaty konta u dostawcy (bez wewnętrznych zapisów okresu próbnego), od najnowszej. */
@@ -399,17 +424,20 @@ export async function getInstanceView(ctx: Ctx, accountId: string, subscriptionI
 export async function getSubscriptionView(ctx: Ctx, accountId: string, subscriptionId?: string) {
   const s = await findLiveSub(ctx.db, accountId, subscriptionId);
   if (!s) return null;
-  const p = (await getPlan(ctx.db, s.plan_id))!;
+  const p = await offerFromSubscription(ctx.db, s);
+  if (!p) return null;
   const status = toClientStatus(s.status);
   const grant = await activeGrantOf(ctx.db, s.id, ctx.clock.now());
+  const entitlements = await listEntitlements(ctx.db, s.id, ctx.clock.now());
   const view: Record<string, unknown> = {
     id: s.id, status,
-    plan: { id: p.id, name: p.name, priceMinor: p.price_minor, currency: p.currency, interval: p.interval, intervalCount: p.interval_count },
+    plan: { id: p.publicId, name: p.name, priceMinor: p.priceMinor, currency: p.currency, interval: p.interval, intervalCount: p.intervalCount, tier: p.tier },
+    entitlements,
     billingMode: s.billing_mode, paymentMethod: s.payment_method,
     blikMode: s.payment_method === 'blik' ? s.billing_mode : null,
     currentPeriodEnd: s.current_period_end, nextBillingAt: s.billing_mode === 'recurring' && !s.cancel_at_period_end ? s.next_billing_at : null,
     cancelAtPeriodEnd: s.cancel_at_period_end,
-    renewalRequired: s.billing_mode === 'manual_renewal' && p.price_minor > 0 && ['active', 'past_due', 'suspended'].includes(s.status) && !s.suspended_by_admin && !grant,
+    renewalRequired: s.billing_mode === 'manual_renewal' && p.priceMinor > 0 && ['active', 'past_due', 'suspended'].includes(s.status) && !s.suspended_by_admin && !grant,
     graceUntil: status === 'past_due' ? s.grace_until : null,
     suspendedAt: status === 'suspended' ? s.suspended_at : null,
     suspensionReason: suspensionReasonOf(s), // 'payment' | 'admin' tylko przy status=suspended, inaczej null
@@ -428,6 +456,7 @@ export async function cancelSubscription(ctx: Ctx, accountId: string, cancel: bo
     if (!s) throw new ProblemError(404, 'subscription_not_found', 'No subscription');
     if (s.status !== 'active' && s.status !== 'past_due') throw new ProblemError(409, 'cancel_not_allowed', 'Only an active subscription can be changed');
     if (s.cancel_at_period_end === cancel) return s;
+    if (cancel) await dropRetained(tx, s.id);
     if (s.provider_sub_id) {
       // wywołanie dostawcy (idempotentne po stronie Stripe). Błąd => cała operacja się wycofa.
       if (cancel) await ctx.payments.cancelSubscription({ providerSubId: s.provider_sub_id, atPeriodEnd: true });

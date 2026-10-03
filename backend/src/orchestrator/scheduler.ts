@@ -168,8 +168,7 @@ export async function sendRenewalReminders(ctx: Ctx): Promise<number> {
   const maxDays = Math.max(...ctx.config.reminderDays);
   const rows = (
     await ctx.db.query(
-      `SELECT s.id, s.current_period_end, a.email, a.locale, p.price_minor FROM subscriptions s JOIN accounts a ON a.id=s.account_id
-        JOIN plans p ON p.id=s.plan_id
+      `SELECT s.id, s.current_period_end, a.email, a.locale, COALESCE(s.locked_price_minor, 0) AS price_minor FROM subscriptions s JOIN accounts a ON a.id=s.account_id
         WHERE s.status='active' AND s.billing_mode='manual_renewal' AND NOT s.cancel_at_period_end
           AND s.current_period_end > $1 AND s.current_period_end <= $2 AND NOT ${activeGrantSql('s', '$1')}`,
       [now, new Date(now.getTime() + maxDays * DAY_MS)],
