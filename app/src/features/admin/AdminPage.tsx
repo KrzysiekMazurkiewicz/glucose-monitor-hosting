@@ -18,6 +18,7 @@ import { cn } from '@/lib/utils';
 import { fill } from '@/features/account/live/text';
 import { consoleText } from './consoleText';
 import { Builds, Logs, Settings } from './console/Builds';
+import { SidebarVersion } from './SystemVersion';
 import { Pricing } from './console/Pricing';
 import { ClientDrawer } from './console/ClientDrawer';
 import { Clients } from './console/Clients';
@@ -216,6 +217,7 @@ function Sidebar({ screen, open, onClose }: { screen: Screen; open: boolean; onC
               <LogOut aria-hidden="true" className="h-4 w-4" />{t('signout')}
             </button>
           </div>
+          <SidebarVersion />
         </div>
       </nav>
     </div>

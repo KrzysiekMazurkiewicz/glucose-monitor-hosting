@@ -34,6 +34,7 @@ Zgodnie z `openapi.yaml` i `CONTRACT-DIFF.md` §6.6:
 |---|---|---|
 | `getPlans` | `GET /plans` → `{items}` | plany = kombinacje okres×waluta; UI grupuje w `usePlans.ts` (`trial`, `standard`). Brak `plus`, USD, listy cech – cechy są w i18n |
 | `getStatus` | `GET /status` | pojemność (`capacity{total,taken,free}`); **nie ma `/capacity`** |
+| `getSystemVersion` | `GET /version` | publiczne, bez sesji i bez CSRF. `{version, commit, builtAt, env}`. `version` to semver. `commit` to 7–12 znaków hex albo `unknown`. `builtAt` to ISO 8601 albo `null` (puste `APP_BUILT_AT`). `env` to krótka etykieta `NODE_ENV` albo `unknown`. `Cache-Control: no-store`. Front trzyma odpowiedź w pamięci na czas wizyty (sidebar, ustawienia, stopka) |
 | `getPaymentMethods` | `GET /payment-methods[?currency=EUR]` → `{items:[{method,currencies,recurring,manualRenewal}]}` (publiczne) | **źródło listy metod w kreatorze i `PayDialog`** (§4): `card, blik, paypal, p24, sepa_debit`; `recurring`/`manualRenewal` = tryb odnowienia (dla `?currency=` – dla tej waluty) |
 | `initSession` | `GET /auth/csrf` → `{csrfToken}` | §0 |
 | `getPaymentCapabilities` | `GET /billing/capabilities` → `{reminderDays,…}` | front używa już tylko `reminderDays` (metody → `getPaymentMethods`) |

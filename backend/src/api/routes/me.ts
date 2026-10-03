@@ -11,6 +11,7 @@ import { listMealCards, mealCardsQuery,
 import { checkDataSource, dataSourceBody, listDataSources, setDataSource, uploaderConfig } from '../../services/data-sources.js';
 import { addDelivery, deliveryBody, listGear, reminderBody, setSupplyItem, setSupplyReminder, supplyItemBody } from '../../services/supplies.js';
 import { alertsBody, createTelegramLink, deleteRecipient, getAlerts, recipientPatch, sendTest, updateAlerts, updateRecipient } from '../../services/alerts.js';
+import { createSchoolLink, listSchool, revokeSchoolLink, saveSchool, schoolBody } from '../../services/school.js';
 import { getPrefs, getTherapy, prefsBody, profileBody, therapyQuery, updatePrefs, updateProfile } from '../../services/therapy.js';
 import { withIdempotency } from '../../services/idempotency.js';
 import { ProblemError } from '../../services/errors.js';
@@ -164,6 +165,12 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
     return reply.status(r.status).send(r.body);
   });
   app.put('/v1/me/gear/reminder', async (req) => setSupplyReminder(ctx, principalOf(req).accountId, subOf(req.query), reminderBody.parse(req.body ?? {})));
+
+  // Pakiet szkolny: karta dziecka i link dla nauczycielki (bez logowania)
+  app.get('/v1/me/school', async (req) => listSchool(ctx, principalOf(req).accountId));
+  app.put('/v1/me/school', async (req) => saveSchool(ctx, principalOf(req).accountId, subOf(req.query), schoolBody.parse(req.body ?? {})));
+  app.post('/v1/me/school/link', async (req) => createSchoolLink(ctx, principalOf(req).accountId, subOf(req.query)));
+  app.delete('/v1/me/school/link', async (req) => revokeSchoolLink(ctx, principalOf(req).accountId, subOf(req.query)));
 
   // Powiadomienia: reguły alarmów osoby, odbiorcy na Telegramie, test, historia (wysyła orchestrator)
   app.get('/v1/me/alerts', async (req) => getAlerts(ctx, principalOf(req).accountId));
