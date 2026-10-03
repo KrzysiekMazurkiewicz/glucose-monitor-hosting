@@ -199,7 +199,7 @@ services:
 
   orchestrator:
     # Jedyny komponent z dostępem do Dockera (przez proxy) i do Mongo admin. Uruchamia: workery BullMQ (webhook, provisioning,
-    # reconcile), scheduler (dunning/retencja/przypomnienia/health), nocny backup.
+    # reconcile), pętle schedulera (rozliczenia i utrzymanie / opieka i alarmy / bot Telegrama), nocny backup.
     build:
       context: .
       dockerfile: Dockerfile.orchestrator
@@ -216,6 +216,13 @@ services:
       mongo-saas: { condition: service_healthy }
       docker-socket-proxy: { condition: service_started }
     networks: [backend, ns-saas]   # ns-saas: probe http://ns-<sub>:1337/api/v1/status i połączenie z Mongo
+    healthcheck:
+      # 200, gdy każda pętla (rozliczenia, opieka/alarmy, Telegram) skończyła przebieg w ostatnich 3 interwałach (src/orchestrator/loops.ts)
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:'+(process.env.ORCHESTRATOR_HEALTH_PORT||8081)+'/healthz',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     mem_limit: 384m
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
