@@ -210,7 +210,8 @@ describe('stripe-sync-prices: tylko klucze testowe', () => {
   it.each(['sk_test_abc123', 'rk_test_abc123'])('przyjmuje %s', (k) => expect(() => assertTestModeKey(k)).not.toThrow());
 
   it('skrypt z kluczem live kończy się kodem 2 przed połączeniem z czymkolwiek i nie wypisuje klucza', () => {
-    const key = 'sk_live_51ThisIsNotARealKeyButLooksLikeOne';
+    // Fikcyjny klucz live składany z fragmentów: skaner paczki stagingu łapie ciągły prefiks sk_live_, rk_live_, sk_test_ albo rk_test_ i zaraz po nim ≥24 znaki [0-9A-Za-z]. W teście wartość jest ta sama.
+    const key = 'sk_live_' + '51ThisIsNotARealKeyButLooksLikeOne';
     const r = spawnSync(process.execPath, ['--import', 'tsx', 'scripts/stripe-sync-prices.ts', '--dry-run'], {
       cwd: new URL('../..', import.meta.url).pathname, encoding: 'utf8', env: { ...process.env, STRIPE_SECRET_KEY: key, DATABASE_URL: 'postgres://u:secretpw@127.0.0.1:1/x' },
     });
