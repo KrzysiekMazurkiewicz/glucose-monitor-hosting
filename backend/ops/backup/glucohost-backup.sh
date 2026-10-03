@@ -120,6 +120,7 @@ dump_all() {
   # konfiguracja (sekrety: .env.staging z ENCRYPTION_KEY) – całość i tak szyfruje restic
   local files=()
   for f in "$COMPOSE_ENV" .env.testmode traefik nginx.conf; do [ -e "$STAGING_DIR/$f" ] && files+=("$f"); done
+  [ "${#files[@]}" -gt 0 ] || { echo "brak plików konfiguracji w $STAGING_DIR" >&2; return 1; }
   tar -czf "$d/config.tgz" -C "$STAGING_DIR" "${files[@]}"
 }
 
@@ -140,8 +141,10 @@ do_backup() { # kind
   refresh_manifest || true
   log "backup $kind run:$run start"
   if ! dump_all 2>>"$LOG"; then
+    # bez exit: tick musi jeszcze zapisać wynik zlecenia i obsłużyć kolejne pliki w requests/
     set_last_run "$kind" error "$started" "$(now)" "zrzut baz nie powiódł się (szczegóły w backup.log)"
-    rm -rf "$WORK/dump"; refresh_manifest || true; die "dump failed"
+    rm -rf "$WORK/dump"; refresh_manifest || true; log "backup $kind run:$run error: dump failed"
+    return 1
   fi
   id="$(backup_to "$REPO_DISK" "$run" "$kind" || true)"
   if [ -n "$id" ]; then ok=$((ok + 1)); prune "$REPO_DISK" || errs="$errs retencja dysku;"; else errs="$errs dysk zewnętrzny: kopia nieudana;"; fi
@@ -156,6 +159,17 @@ do_backup() { # kind
   refresh_manifest
   log "backup $kind run:$run $status${errs:+ ($errs)}"
   [ "$status" != error ]
+}
+
+# Przebieg przerwany (restart QNAP-a, OOM, zabity proces) zostawia last_run.status=running – API odrzucałoby wtedy
+# każde „Zrób kopię teraz” (backup_run_too_soon). Wołane po zajęciu blokady: skoro ją mamy, żaden przebieg nie trwa.
+heal_stale_running() {
+  [ -f "$STATE/last_run.json" ] || return 0
+  if [ "$(jq -r '.status // empty' "$STATE/last_run.json" 2>/dev/null)" = running ]; then
+    jq --arg f "$(now)" '.status = "error" | .finished_utc = $f | .error = "przebieg przerwany (restart albo zabity proces)"' "$STATE/last_run.json" | put_json "$STATE/last_run.json"
+    log "last_run: przerwany przebieg oznaczony jako błąd"
+    refresh_manifest || true
+  fi
 }
 
 kind_today() {
@@ -225,9 +239,9 @@ check() {
 
 need jq; need restic
 case "${1:-}" in
-  nightly) lock || { log "nightly: inny przebieg trwa – pomijam"; exit 0; }; do_backup "$(kind_today)" ;;
-  tick) lock || exit 0; tick ;;
-  restore-test) lock || { log "restore-test: inny przebieg trwa – pomijam"; exit 0; }; restore_test ;;
+  nightly) lock || { log "nightly: inny przebieg trwa – pomijam"; exit 0; }; heal_stale_running; do_backup "$(kind_today)" ;;
+  tick) lock || exit 0; heal_stale_running; tick ;;
+  restore-test) lock || { log "restore-test: inny przebieg trwa – pomijam"; exit 0; }; heal_stale_running; restore_test ;;
   manifest) refresh_manifest ;;
   check) check ;;
   *) echo "użycie: $0 nightly|tick|restore-test|manifest|check" >&2; exit 2 ;;
