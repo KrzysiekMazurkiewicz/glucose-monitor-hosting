@@ -36,7 +36,7 @@ export function StepHeading({ step, children }: { step: number; children: ReactN
     announce(t('wiz_step', { n: step, total: STEP_COUNT, name }));
   }, [step, name, announce, t]);
   return (
-    <h2 ref={ref} tabIndex={-1} id="step-heading" className="m-0 text-[1.5rem] outline-none" data-testid="step-heading">
+    <h2 ref={ref} tabIndex={-1} id="step-heading" className="m-0 text-[1.5rem] outline-hidden" data-testid="step-heading">
       {children}
     </h2>
   );
@@ -88,7 +88,7 @@ export function ErrorSummary({ errors, id = 'err-summary' }: { errors: FieldErro
   const entries = Object.entries(errors);
   if (!entries.length) return null;
   return (
-    <Banner tone="bad" role="alert" id={id} title={t('err_summary', { count: entries.length })} className="!mb-0" data-testid="error-summary">
+    <Banner tone="bad" role="alert" id={id} title={t('err_summary', { count: entries.length })} className="mb-0!" data-testid="error-summary">
       <ul className="m-0 list-disc pl-5">
         {entries.map(([fid, msg]) => (
           <li key={fid}>

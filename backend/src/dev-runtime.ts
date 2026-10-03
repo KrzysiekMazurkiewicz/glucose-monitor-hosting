@@ -22,6 +22,7 @@ import { FakeVersionSource } from './services/aaps/versions.js';
 import { aapsDispatcherTick } from './services/aaps/dispatcher.js';
 import { aapsHousekeeping } from './services/aaps/cleanup.js';
 import { FakeNightscoutReader } from './fakes/fake-nightscout.js';
+import { assertProductionConfig } from './production-config.js';
 
 const appLog = createConsoleLogger(); // z redakcją sekretów (jak pino w API)
 const log = (level: 'info' | 'warn' | 'error') => appLog[level];
@@ -49,6 +50,7 @@ export function buildDevFromEnv(env: Record<string, string | undefined> = proces
     if (!config.allowFakesInProduction) throw new Error('DEV_FAKES / --fakes is refused when NODE_ENV=production (fake payments and runtime are for local development only; staging in a trusted network: ALLOW_FAKES_IN_PRODUCTION=true)');
     if (!config.stripeWebhookSecret || config.stripeWebhookSecret === 'whsec_fake_test_secret') throw new Error('ALLOW_FAKES_IN_PRODUCTION=true requires STRIPE_WEBHOOK_SECRET set to a private value (the default fake secret is public)');
     log('warn')({ allowFakesInProduction: true }, 'FAKE MODE in NODE_ENV=production (staging only): fake Stripe/Docker/Mongo/mail – no real payments, no real containers');
+    assertProductionConfig(config, { fakes: true }, log('warn'));
   }
   const payments = new FakePaymentProvider(config.stripeWebhookSecret || undefined);
   const queue = new InProcessQueue({ maxAttempts: 3 });

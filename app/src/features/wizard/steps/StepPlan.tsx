@@ -1,6 +1,6 @@
 import { ArrowRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router';
 import { Banner } from '@/components/Banner';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -51,7 +51,7 @@ export function StepPlan() {
           onPeriod={(period) => update({ period })}
         />
       ) : null}
-      <Banner tone="info" role="note" title={t('beta_title')} className="!mb-0">
+      <Banner tone="info" role="note" title={t('beta_title')} className="mb-0!">
         <p>{t('beta_pricing')}</p>
       </Banner>
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5">

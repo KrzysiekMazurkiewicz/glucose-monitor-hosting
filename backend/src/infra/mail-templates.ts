@@ -118,7 +118,7 @@ const TEMPLATES: Record<string, Builder> = {
   },
   glucose_alert: (p, l) => ({
     subject: str(p.title) || t(l, 'Powiadomienie GlucoHost', 'GlucoHost notification'),
-    lines: [str(p.title), str(p.detail), t(l, 'To dodatkowe powiadomienie – alarmy aplikacji CGM zostaw włączone.', 'This is an extra notification – keep your CGM app alarms on.')].filter(Boolean),
+    lines: [str(p.title) || t(l, 'Nowe powiadomienie – szczegóły w panelu GlucoHost.', 'New notification – details in the GlucoHost panel.'), str(p.detail), t(l, 'To dodatkowe powiadomienie – alarmy aplikacji CGM zostaw włączone.', 'This is an extra notification – keep your CGM app alarms on.')].filter(Boolean),
     link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Ustawienia powiadomień', 'Notification settings') } : undefined,
   }),
   supplies_low: (p, l) => {

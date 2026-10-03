@@ -251,6 +251,41 @@ describe('GDPR erasure request', () => {
     expect(acc.deleted_at).not.toBeNull();
     expect(h.mongo.dropped).toEqual([`ns_${o.subdomain}`]);
   });
+  it('after the GDPR purge no table holds anything personal: CGM-cloud login/password, school card and phones, Telegram chats, e-mail in outbox / waitlist / idempotency keys, admin note', async () => {
+    const o = await activeRecurring();
+    const q = `?subscriptionId=${o.subscriptionId}`;
+    h.cgmCloud.results.set('mama.cgm@example.com', { ok: true, patients: 1 });
+    expect((await h.api('PUT', `/v1/me/data-source${q}`, { token: o.token, body: { kind: 'linkup', region: 'EU', username: 'mama.cgm@example.com', password: 'cgm-cloud-password-1' } })).status).toBe(200);
+    await h.queue.drain();
+    const card = { childName: 'Zosia Tajna', className: '3b', condition: 'T1D', lowText: 'Glukoza z plecaka', highText: '', glucagon: 'Gabinet 12', contacts: [{ name: 'Mama', phone: '600 999 111' }], lowThreshold: 70, highThreshold: 250 };
+    expect((await h.api('PUT', `/v1/me/school${q}`, { token: o.token, body: card })).status).toBe(200);
+    expect((await h.api('POST', `/v1/me/school/link${q}`, { token: o.token })).status).toBe(200);
+    await h.ctx.db.query(`INSERT INTO alert_recipients(account_id, chat_id, name) VALUES ($1,'tg-chat-777','Babcia Tajna')`, [o.accountId]);
+    await h.ctx.db.query(`INSERT INTO waitlist(email, consent_at, created_at) VALUES ($1,$2,$2)`, [o.email.toUpperCase(), h.clock.now()]);
+    await h.ctx.db.query(`UPDATE subscriptions SET admin_note='Mama dzwoniła, Zosia w szpitalu' WHERE id=$1`, [o.subscriptionId]);
+    expect((await h.api('POST', '/v1/auth/magic-link', { body: { email: o.email } })).status).toBeLessThan(300);
+    expect(Number((await h.ctx.db.query('SELECT count(*) AS n FROM idempotency_keys WHERE account_id=$1', [o.accountId])).rows[0].n)).toBeGreaterThan(0);
+
+    expect((await h.api('DELETE', '/v1/me', { token: o.token, body: { confirm: 'DELETE' } })).status).toBe(202);
+    await h.queue.drain();
+    h.clock.advance(72 * 3600_000);
+    h.mailer.failNext = 1000; // ostatnie maile jeszcze w outboxie (pending) – też znikają
+    expect((await runSchedulerTick(h.ctx)).purged).toBe(1);
+    h.mailer.failNext = 0;
+
+    for (const t of ['instance_data_sources', 'school_cards', 'alert_recipients', 'magic_links', 'idempotency_keys']) {
+      const col = t === 'instance_data_sources' || t === 'school_cards' ? 'instance_id' : 'account_id';
+      expect(Number((await h.ctx.db.query(`SELECT count(*) AS n FROM ${t} WHERE ${col}=$1`, [col === 'instance_id' ? o.instanceId : o.accountId])).rows[0].n), t).toBe(0);
+    }
+    const tables = (await h.ctx.db.query(`SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' ORDER BY 1`)).rows.map((r) => r.table_name as string);
+    const needles = [o.email, 'mama.cgm@example.com', 'cgm-cloud-password-1', 'Zosia Tajna', '600 999 111', 'tg-chat-777', 'Babcia Tajna', 'w szpitalu'];
+    for (const t of tables) {
+      const dump = JSON.stringify((await h.ctx.db.query(`SELECT * FROM ${t}`)).rows).toLowerCase();
+      for (const n of needles) expect(dump.includes(n.toLowerCase()), `${t} still contains ${n}`).toBe(false);
+    }
+    // dane księgowe zostają (płatność), bez PII
+    expect(Number((await h.ctx.db.query('SELECT count(*) AS n FROM payments WHERE account_id=$1', [o.accountId])).rows[0].n)).toBeGreaterThan(0);
+  });
   it.each(['pending_payment', 'provisioning', 'past_due', 'suspended'] as const)('works from %s', async (state) => {
     const o = await placeOrder(h);
     if (state !== 'pending_payment') await h.ctx.db.query(`UPDATE subscriptions SET status=$2 WHERE id=$1`, [o.subscriptionId, state]);
@@ -260,9 +295,12 @@ describe('GDPR erasure request', () => {
   });
   it('account without subscription is anonymised immediately', async () => {
     const u = await h.signup();
+    await h.api('POST', '/v1/auth/magic-link', { body: { email: u.email } });
     const r = await h.api('DELETE', '/v1/me', { token: u.token, body: { confirm: 'DELETE' } });
     expect(r.status).toBe(202);
     expect((await h.ctx.db.query('SELECT email FROM accounts WHERE id=$1', [u.accountId])).rows[0].email).toMatch(/^deleted\+/);
+    expect((await h.ctx.db.query('SELECT 1 FROM magic_links WHERE account_id=$1', [u.accountId])).rowCount).toBe(0);
+    expect((await h.ctx.db.query('SELECT 1 FROM email_outbox WHERE lower(to_email)=lower($1)', [u.email])).rowCount).toBe(0);
   });
   it('after GDPR request a payment cannot bring the service back (state machine refuses PAYMENT_SUCCEEDED for gdpr reason)', async () => {
     const o = await activeRecurring();

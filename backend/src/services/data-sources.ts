@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Ctx } from '../ctx.js';
 import type { CgmProbeResult } from '../ports.js';
@@ -162,8 +163,9 @@ export async function setDataSource(ctx: Ctx, accountId: string, subscriptionId:
     [r.instance_id, b.kind, b.kind === 'uploader' ? null : b.region, b.kind === 'uploader' ? null : b.username, passwordEnc, status, checked ? now : null, now],
   );
   await audit(ctx.db, now, { actorType: 'customer', actorId: accountId, action: 'instance.data_source_changed', entityType: 'instance', entityId: r.instance_id, meta: { kind: b.kind, ...(b.kind !== 'uploader' ? { region: b.region } : {}) } });
-  // ENV kontenera zmienia się tylko przy tworzeniu – orchestrator odtwarza kontener z nowym ENV
-  await ctx.queue.enqueue('instance.reconfigure', { instanceId: r.instance_id }, { jobId: `reconfigure-${r.instance_id}-${now.getTime()}` });
+  // ENV kontenera zmienia się tylko przy tworzeniu – orchestrator odtwarza kontener z nowym ENV.
+  // Każda zmiana musi dać własne zadanie: jobId z samym czasem gubił drugą zmianę w tej samej ms (BullMQ trzyma ukończone jobId).
+  await ctx.queue.enqueue('instance.reconfigure', { instanceId: r.instance_id }, { jobId: `reconfigure-${r.instance_id}-${randomUUID()}` });
   return view(ctx, (await rowsOf(ctx, accountId, r.sub_id))[0]!);
 }
 

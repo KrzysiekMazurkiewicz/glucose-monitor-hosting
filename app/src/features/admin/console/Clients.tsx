@@ -67,7 +67,7 @@ export function Clients() {
           })}
         </div>
         <p className="sr-only" role="status" aria-live="polite" data-testid="admin-count">{customers.data ? t('a_results', { n: rows.length }) : ''}</p>
-        {customers.status === 'error' ? <div className="p-4"><ProblemAlert problem={customers.error} onRetry={customers.reload} className="!mb-0" /></div> : null}
+        {customers.status === 'error' ? <div className="p-4"><ProblemAlert problem={customers.error} onRetry={customers.reload} className="mb-0!" /></div> : null}
         <div className="overflow-x-auto">
           <table className="w-full min-w-[1000px] border-collapse text-[0.875rem]" data-testid="customers">
             <caption className="sr-only">{T.clientsH}</caption>

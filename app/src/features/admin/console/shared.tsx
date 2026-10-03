@@ -62,7 +62,7 @@ export function Pill({ className, children, testId }: { className: string; child
   return <span className={cn('inline-block whitespace-nowrap rounded-full px-[9px] py-[3px] text-[0.75rem] font-bold', className)} data-testid={testId}>{children}</span>;
 }
 
-export const card = 'flex min-w-0 flex-col rounded-[18px] border border-border bg-surface';
+export const card = 'flex min-w-0 flex-col rounded-xl border border-border bg-surface';
 export const h1 = 'm-0 text-[1.875rem] font-extrabold tracking-[-0.035em]';
 export const mono = "font-['JetBrains_Mono',ui-monospace,monospace]";
 export const btnGhost = 'h-[34px] whitespace-nowrap rounded-[9px] border border-border bg-surface px-3 text-[0.8rem] font-semibold hover:bg-surface2 disabled:opacity-50';
@@ -102,7 +102,7 @@ export function Problem({ problem, onRetry, T }: { problem: ProblemDetails; onRe
       </div>
     );
   }
-  return <ProblemAlert problem={problem} onRetry={onRetry} className="!mb-0" />;
+  return <ProblemAlert problem={problem} onRetry={onRetry} className="mb-0!" />;
 }
 
 /** renders an async section: skeleton while loading, the backend notice / error, or the content */

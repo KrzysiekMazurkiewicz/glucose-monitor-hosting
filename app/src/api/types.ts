@@ -248,12 +248,18 @@ export interface EntitlementDto {
   source: 'plan' | 'grant' | 'retained';
 }
 
-/** GET /v1/status (capacity comes from here – there is no /capacity). */
+/**
+ * GET /v1/status (capacity comes from here – there is no /capacity). Public, the same for everyone (cached 30 s).
+ * `status` / `components` come from instance probes and orchestrator heartbeats; `alerts` and `background` are listed only
+ * once the orchestrator has reported. `outage` = most instances down or the whole orchestrator stopped.
+ */
 export interface StatusDto {
-  status: 'operational';
+  status: ComponentState;
   beta: boolean;
   capacity: { total: number; taken: number; free: number };
   instances: { online: number; offline: number };
+  components: { code: ComponentCode; state: ComponentState }[];
+  checkedAt: Iso;
 }
 
 /**
@@ -933,7 +939,7 @@ export interface ChangePlanResultDto {
   payment: PaymentInfoDto | null;
 }
 
-export type ComponentCode = 'web' | 'instances' | 'payments' | 'mail' | 'backups';
+export type ComponentCode = 'web' | 'instances' | 'alerts' | 'background';
 export type ComponentState = 'operational' | 'degraded' | 'outage';
 export type DayState = 'ok' | 'degraded' | 'outage';
 export type LocalizedText = Partial<Record<LangCode, string>> & { en: string };
@@ -947,10 +953,8 @@ export interface IncidentDto {
   body: LocalizedText;
 }
 
-/** status page details that /v1/status does not provide (components, 30-day history, incidents) */
+/** status page details that /v1/status does not provide (30-day history, incidents) */
 export interface StatusExtrasDto {
-  overall: 'operational' | 'partial' | 'major';
-  components: { code: ComponentCode; state: ComponentState }[];
   days: DayState[];
   measuredUptimePct: number;
   incidents: IncidentDto[];
@@ -1666,8 +1670,8 @@ export interface SchoolCardDto {
   units: 'mg/dl' | 'mmol';
   card: SchoolCardInput;
   saved: boolean;
-  /** the teacher link (no login); null = off */
-  link: { url: string; createdAt: string | null; viewedAt: string | null } | null;
+  /** the teacher link (no login); null = off. From `expiresAt` it answers 404 (SCHOOL_LINK_TTL_DAYS) – stays here so the parent can renew it */
+  link: { url: string; createdAt: string | null; viewedAt: string | null; expiresAt: string } | null;
 }
 
 export type SchoolStatus = 'ok' | 'low' | 'high' | 'stale' | 'none';

@@ -3,7 +3,7 @@
 # nazwa cookie CSRF zgodna z backendem (gh_csrf). Adresy instancji: <nazwa><sufiks>.<domena> (np. abc-gh.xyz-365.com) – zgodnie z backendem
 # (INSTANCE_HOST_SUFFIX, BASE_DOMAIN); domyślnie -gh i xyz-365.com, do nadpisania zmiennymi środowiska INSTANCE_HOST_SUFFIX / INSTANCE_BASE_DOMAIN
 # (INSTANCE_HOST_SUFFIX= puste = bez sufiksu). Sesja = cookie gh_session (front nie wysyła Authorization).
-# Wymaga Node 20+ i `npm ci` w katalogu app/. Nie modyfikuje app/ (wyjście trafia do deploy/staging/web).
+# Wymaga Node 24+ i `npm ci` w katalogu app/. Nie modyfikuje app/ (wyjście trafia do deploy/staging/web).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 APP="${APP_DIR:-$HERE/../../../app}"

@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
 import { PageHeading } from '@/components/PageHeading';
 import { Page } from '@/components/PageShell';
 import { Card } from '@/components/ui/card';

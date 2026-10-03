@@ -63,7 +63,8 @@ Identyfikacja subskrypcji: `metadata.gh_subscription_id` (ustawiane przez nas w 
 
 ## Konfiguracja Stripe (do wykonania ręcznie, poza tym repo)
 - Endpoint `https://api.<BASE_DOMAIN>/v1/webhooks/stripe`, zdarzenia jak w tabeli powyżej; sekret podpisu → `STRIPE_WEBHOOK_SECRET`.
-- Wersja API przypięta na koncie; BLIK recurring wymaga `2026-04-22.preview` i dostępu (**niezweryfikowane** – do potwierdzenia na koncie; do tego czasu `BLIK_RECURRING_ENABLED=false` ⇒ BLIK = `manual_renewal`).
+- Wersja API: żądania backendu idą w `2026-09-30.endive` (przypięta jawnie w `StripePaymentProvider`, = wersja SDK `stripe` 23). Kształt payloadu webhooka zależy od wersji ustawionej **przy endpoincie** w Dashboardzie Stripe, nie od SDK – przy przełączeniu endpointu na `endive` pola czytane przez handlery się nie zmieniają (zmienia się m.in. bardziej szczegółowy `decline_code` BLIK w `payment_intent.payment_failed`, który trafia tylko do audytu).
+- BLIK recurring wymaga `2026-04-22.preview` i dostępu (**niezweryfikowane** – do potwierdzenia na koncie; do tego czasu `BLIK_RECURRING_ENABLED=false` ⇒ BLIK = `manual_renewal`).
 - Ceny Stripe dla planów z `billing_mode=recurring` wpisać do `plans.stripe_price_id`.
 
 ## Tryb `manual_renewal` (BLIK jednorazowy + przypomnienia)

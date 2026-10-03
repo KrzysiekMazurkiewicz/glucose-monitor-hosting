@@ -138,7 +138,7 @@ export interface Db {
   planCatalog?: CatalogPlan[];
   promoCodes?: PromoCodeDto[];
   /** Pakiet szkolny per subscription: the card and the teacher link token */
-  school?: Record<string, { card: SchoolCardInput; token: string | null; tokenAt: string | null; viewedAt: string | null }>;
+  school?: Record<string, { card: SchoolCardInput; token: string | null; tokenAt: string | null; viewedAt: string | null; expiresAt?: string | null }>;
   /** codes paid with, per account (once per account) */
   promoUsed?: string[];
   prefs?: Record<string, { journalToNs: boolean; nsValues: boolean; nsValuesConfirmedAt: string | null; readTherapy: boolean }>;

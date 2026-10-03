@@ -167,7 +167,7 @@ function PromoRow({ c, P, lang, onChanged }: { c: PromoCodeDto; P: PT; lang: str
         <b className={mono}>{c.code}</b>
         {!c.active ? <Pill className="ml-2 bg-surface2 text-muted">{P.disabled}</Pill> : expired ? <Pill className="ml-2 bg-surface2 text-muted">{P.expired}</Pill> : usedUp ? <Pill className="ml-2 bg-[#FBF0DE] text-[#8A4F06]">{P.usedUp}</Pill> : null}
         {c.note ? <span className="block text-[0.75rem] text-muted">{c.note}</span> : null}
-        {problem ? <ProblemAlert problem={problem} className="!mb-0 mt-2" /> : null}
+        {problem ? <ProblemAlert problem={problem} className="mb-0! mt-2" /> : null}
       </td>
       <td className={cn(td, 'tabular-nums')}>
         <b>{c.percentOff !== null ? `−${c.percentOff}%` : `−${money(c.amountOffMinor!, c.currency!, lang)}`}</b>
@@ -257,7 +257,7 @@ function PromoDialog({ plans, P, onClose, onSaved }: { plans: AdminPlanDto[]; P:
             <legend className="mb-1.5 text-[0.8rem] font-semibold">{P.plansFor} <span className="font-normal text-muted">{P.plansHint}</span></legend>
             {paid.map((p) => (
               <label key={p.id} className="flex items-center gap-2 text-[0.85rem]">
-                <input type="checkbox" checked={planIds.includes(p.id)} onChange={(e) => setPlanIds((x) => (e.target.checked ? [...x, p.id] : x.filter((y) => y !== p.id)))} className="h-4 w-4 accent-[var(--primary)]" />
+                <input type="checkbox" checked={planIds.includes(p.id)} onChange={(e) => setPlanIds((x) => (e.target.checked ? [...x, p.id] : x.filter((y) => y !== p.id)))} className="h-4 w-4 accent-(--primary)" />
                 {planLabel(p)}
               </label>
             ))}
@@ -267,7 +267,7 @@ function PromoDialog({ plans, P, onClose, onSaved }: { plans: AdminPlanDto[]; P:
             <label className={label}>{P.until}<Input type="date" value={until} onChange={(e) => setUntil(e.target.value)} /></label>
           </div>
           <label className={label}>{P.note}<Input value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} /></label>
-          {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+          {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
           <div className="flex justify-end gap-2.5">
             <DialogClose asChild><button type="button" className={btnGhost} disabled={busy}>{P.cancel}</button></DialogClose>
             <button type="submit" className={btnPrimary} disabled={busy || badCode || badPct || badAmt} data-testid="admin-promo-save">{busy ? P.saving : P.create}</button>

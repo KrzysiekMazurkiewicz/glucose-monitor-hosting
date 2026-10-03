@@ -36,6 +36,8 @@ describe('analysis', () => {
     // za wcześnie na wynik ostateczny, bez odczytu przed posiłkiem – brak wyniku
     expect(mealResponse(pts, T0, T0 + 90 * MIN)).toMatchObject({ complete: false, after2h: null });
     expect(mealResponse(series(T0 + 60 * MIN, 60, () => 150), T0, T0 + 5 * 3_600_000)).toBeNull();
+    // po posiłku cukier tylko spada: szczyt (pierwszy odczyt po posiłku) poniżej wartości przed, wzrost 0
+    expect(mealResponse(series(T0 - 30 * MIN, 240, (m) => 200 - m), T0, T0 + 5 * 3_600_000)).toMatchObject({ before: 170, peak: 165, peakAfterMin: 5, rise: 0, backAfterMin: 0 });
   });
 
   it('activity response: drop and a low during or after', () => {

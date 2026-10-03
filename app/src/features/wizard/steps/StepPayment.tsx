@@ -1,7 +1,7 @@
 import { ArrowRight, Loader2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router';
 import { useApi } from '@/api/context';
 import { isServerFault, toProblem } from '@/api/problem';
 import type { PaymentMethodInfoDto, PaymentMethodType, ProblemDetails, PromoQuoteDto } from '@/api/types';
@@ -166,7 +166,7 @@ export function StepPayment() {
       key={value}
       htmlFor={`pay-${value}`}
       className={cn(
-        'flex min-h-[60px] cursor-pointer flex-col justify-center gap-0.5 rounded-xl border-2 border-border bg-surface px-4 py-3 has-[:focus-visible]:outline has-[:focus-visible]:outline-[3px] has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-primary',
+        'flex min-h-[60px] cursor-pointer flex-col justify-center gap-0.5 rounded-xl border-2 border-border bg-surface px-4 py-3 has-focus-visible:outline-solid has-focus-visible:outline-[3px] has-focus-visible:outline-offset-2 has-focus-visible:outline-primary',
         method === value && 'border-primary bg-primary-soft',
       )}
     >
@@ -222,11 +222,11 @@ export function StepPayment() {
           ) : null}
         </>
       ) : null}
-      {notice ? <Banner tone="info" role="status" className="!mb-0" data-testid="currency-switched">{notice}</Banner> : null}
+      {notice ? <Banner tone="info" role="status" className="mb-0!" data-testid="currency-switched">{notice}</Banner> : null}
 
       {free ? (
         <>
-          <Banner tone="info" role="note" title={t('free_h')} className="!mb-0">
+          <Banner tone="info" role="note" title={t('free_h')} className="mb-0!">
             <p>{t('free_p', { days: plan?.intervalCount ?? 14, d: formatDate(nextIso, lang) })}</p>
           </Banner>
           <p className="m-0 text-[0.92rem] text-muted">{t('arch_free')}</p>
@@ -238,14 +238,14 @@ export function StepPayment() {
           <fieldset className="m-0 min-w-0 border-0 p-0">
             <legend className="mb-1.5 font-bold">{t('pay_method')}</legend>
             {pm.offered.status === 'error' ? (
-              <ProblemAlert problem={pm.offered.error} onRetry={pm.reload} className="!mb-0" />
+              <ProblemAlert problem={pm.offered.error} onRetry={pm.reload} className="mb-0!" />
             ) : listLoading ? (
               <p className="m-0 flex items-center gap-2 text-muted" role="status" data-testid="pay-methods-loading">
                 <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
                 {t('pay_methods_loading')}
               </p>
             ) : available.length === 0 ? (
-              <Banner tone="warn" role="status" className="!mb-0" data-testid="pay-methods-empty">
+              <Banner tone="warn" role="status" className="mb-0!" data-testid="pay-methods-empty">
                 <p>{t('pay_methods_empty', { currency })}</p>
               </Banner>
             ) : (
