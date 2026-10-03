@@ -294,6 +294,6 @@ export function makeInvoices(plan: PlanDto, method: PaymentMethodType | 'none', 
   let i = 0;
   if (failedFirst) list.push(mk(i++, 'failed', 0));
   if (plan.priceMinor === 0) return list;
-  list.push(mk(i++, 'paid', 1), mk(i++, 'paid', 2), mk(i++, 'paid', 3));
+  list.push(mk(i++, 'paid', 1), mk(i++, 'paid', 2), mk(i, 'paid', 3));
   return list;
 }

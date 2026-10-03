@@ -55,7 +55,7 @@ const SHORT_ZONES = ['Europe/Warsaw', 'UTC', 'Europe/London', 'Europe/Berlin', '
 
 /** "common" short list + every Europe/* zone the runtime knows (the current value is always included) */
 export function timezoneOptions(current: string): { common: string[]; europe: string[] } {
-  let all: string[] = [];
+  let all: string[];
   try {
     all = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
   } catch {

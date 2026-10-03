@@ -35,7 +35,7 @@ const DAYS = 14;
 const BASAL_COLOR = '#9DB3E3';
 const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
 const TIMES = Array.from({ length: 48 }, (_, i) => i * 30);
-const card = 'flex min-w-0 flex-col gap-4 rounded-[18px] border border-border bg-surface p-5 sm:p-6';
+const card = 'flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-5 sm:p-6';
 
 /* ------------------------------------------------------------------ view */
 
@@ -105,8 +105,8 @@ function InsulinDays({ t, lang }: { t: TherapyDto; lang: string }) {
         })}
       </ol>
       <div className="flex gap-4 text-[0.75rem] text-muted">
-        <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2.5 w-2.5 rounded-sm" style={{ background: KIND_COLOR.insulin.bg }} />{S.legendBolus}</span>
-        {t.basalSource ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2.5 w-2.5 rounded-sm" style={{ background: BASAL_COLOR }} />{S.legendBasal}</span> : null}
+        <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2.5 w-2.5 rounded-xs" style={{ background: KIND_COLOR.insulin.bg }} />{S.legendBolus}</span>
+        {t.basalSource ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2.5 w-2.5 rounded-xs" style={{ background: BASAL_COLOR }} />{S.legendBasal}</span> : null}
       </div>
     </figure>
   );
@@ -178,7 +178,7 @@ function validate(d: Draft, mmol: boolean, S: ReturnType<typeof therapyText>, la
 
 function TimeSelect({ value, onChange, disabled, label }: { value: number; onChange: (v: number) => void; disabled?: boolean; label: string }) {
   return (
-    <Select aria-label={label} value={value} disabled={disabled} onChange={(e) => onChange(Number(e.target.value))} className="!min-h-[42px] w-[104px] !py-1.5">
+    <Select aria-label={label} value={value} disabled={disabled} onChange={(e) => onChange(Number(e.target.value))} className="min-h-[42px]! w-[104px] py-1.5!">
       {TIMES.map((m) => <option key={m} value={m}>{hhmm(m)}</option>)}
     </Select>
   );
@@ -218,7 +218,7 @@ function RowsEditor<R extends { min: number }>({
                     aria-invalid={errors[key] ? true : undefined}
                     value={String(r[c.key])}
                     onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, [c.key]: e.target.value } : x)))}
-                    className="!min-h-[42px] w-[96px] !py-1.5 tabular-nums"
+                    className="min-h-[42px]! w-[96px] py-1.5! tabular-nums"
                   />
                 );
               })}
@@ -323,7 +323,7 @@ function ProfileEditor({ t, subscriptionId, confirmLoop, onDone, onCancel }: { t
         />
       </div>
       <p className="m-0 flex items-start gap-2 rounded-lg bg-g-high-bg px-3 py-2 text-[0.85rem] text-g-high"><ShieldAlert aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />{S.note}</p>
-      {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+      {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
       <div className="flex flex-wrap justify-end gap-3">
         <Button type="button" variant="secondary" onClick={onCancel} disabled={busy}>{S.cancel}</Button>
         <Button type="submit" disabled={busy} data-testid="profile-save">{S.save}</Button>
@@ -378,7 +378,7 @@ export function TherapyPage() {
     <div className="flex flex-wrap items-end justify-between gap-4">
       <div className="flex flex-col gap-1">
         <span className="text-[0.8rem] text-muted">{tl(tr, 'an_g_health')}{person.name ? ` · ${person.name}` : ''}</span>
-        <PageHeading title={S.title} className="!m-0 text-[2rem] font-extrabold tracking-[-0.035em]" />
+        <PageHeading title={S.title} className="m-0! text-[2rem] font-extrabold tracking-[-0.035em]" />
         <p className="m-0 max-w-[60ch] text-[0.9rem] text-muted">{S.intro}</p>
       </div>
       <PersonPicker label={S.person} {...person} />
@@ -490,7 +490,7 @@ export function TherapyPage() {
               <p className="m-0">{fill(S.confirmP1, { app: loopApp })}</p>
               <p className="m-0 text-muted">{S.confirmP2}</p>
               <label className="flex items-start gap-2.5 rounded-xl border-2 border-border p-3">
-                <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} className="mt-1 h-4 w-4 accent-[var(--primary)]" data-testid="profile-loop-ack" />
+                <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} className="mt-1 h-4 w-4 accent-(--primary)" data-testid="profile-loop-ack" />
                 <span className="font-semibold">{S.confirmCheck}</span>
               </label>
               <div className="flex flex-wrap justify-end gap-3">

@@ -1,10 +1,11 @@
 import path from 'node:path';
+import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vitest/config';
 import { apiModeGuard } from './src/lib/buildGuard';
 
 export default defineConfig({
-  plugins: [react(), apiModeGuard()],
+  plugins: [react(), tailwindcss(), apiModeGuard()],
   resolve: { alias: { '@': path.resolve(import.meta.dirname, 'src') } },
   server: { port: 5173, strictPort: true },
   preview: { port: 4173, strictPort: true },
@@ -14,7 +15,7 @@ export default defineConfig({
         codeSplitting: {
           groups: [
             // framework code changes rarely: its own long-cached chunk, so an app deploy does not re-download ~300 kB of React
-            { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler|react-router|react-router-dom|i18next|react-i18next)[\\/]/, priority: 10 },
+            { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler|react-router|i18next|react-i18next)[\\/]/, priority: 10 },
           ],
         },
       },

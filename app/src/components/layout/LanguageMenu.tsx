@@ -33,7 +33,7 @@ export function LanguageMenu({ className }: { className?: string }) {
           align="end"
           sideOffset={8}
           collisionPadding={8}
-          className="z-[90] min-w-[200px] max-w-[calc(100vw-16px)] rounded-[14px] border border-border bg-surface p-1.5 text-foreground shadow-card"
+          className="z-90 min-w-[200px] max-w-[calc(100vw-16px)] rounded-lg border border-border bg-surface p-1.5 text-foreground shadow-card"
         >
           <DropdownMenu.Label className="px-3 py-1.5 text-[0.8rem] font-bold uppercase tracking-wide text-muted">{t('lang_menu_hint')}</DropdownMenu.Label>
           <DropdownMenu.RadioGroup value={lang} onValueChange={(v) => { if (isLang(v)) changeLang(v); }}>
@@ -46,7 +46,7 @@ export function LanguageMenu({ className }: { className?: string }) {
                   disabled={soon}
                   lang={l.code}
                   data-testid={`lang-option-${l.code}`}
-                  className="relative flex min-h-[44px] cursor-pointer select-none items-center gap-3 whitespace-nowrap rounded-lg py-2 pl-9 pr-3 text-[0.97rem] outline-none data-[disabled]:cursor-not-allowed data-[disabled]:opacity-60 data-[highlighted]:bg-surface2 data-[state=checked]:font-bold"
+                  className="relative flex min-h-[44px] cursor-pointer select-none items-center gap-3 whitespace-nowrap rounded-lg py-2 pl-9 pr-3 text-[0.97rem] outline-hidden data-disabled:cursor-not-allowed data-disabled:opacity-60 data-highlighted:bg-surface2 data-[state=checked]:font-bold"
                 >
                   <DropdownMenu.ItemIndicator className="absolute left-3 grid h-4 w-4 place-items-center text-primary">
                     <Check aria-hidden="true" className="h-4 w-4" strokeWidth={3} />

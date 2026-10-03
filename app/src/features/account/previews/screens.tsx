@@ -8,7 +8,7 @@ import type { PreviewText } from './text';
 
 function Box({ title, action, className, children }: { title?: string; action?: ReactNode; className?: string; children: ReactNode }) {
   return (
-    <section className={cn('min-w-0 rounded-[18px] border border-border bg-surface p-5 sm:p-6', className)}>
+    <section className={cn('min-w-0 rounded-xl border border-border bg-surface p-5 sm:p-6', className)}>
       {title || action ? (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           {title ? <h2 className="m-0 text-[1.1rem]">{title}</h2> : <span />}
@@ -27,7 +27,7 @@ function Off({ children, variant = 'secondary' }: { children: ReactNode; variant
 function Toggle({ on }: { on: boolean }) {
   return (
     <span aria-hidden="true" className={cn('inline-flex h-7 w-12 shrink-0 items-center rounded-full p-1 opacity-70', on ? 'justify-end bg-primary' : 'justify-start bg-border')}>
-      <span className="h-5 w-5 rounded-full bg-surface shadow" />
+      <span className="h-5 w-5 rounded-full bg-surface shadow-sm" />
     </span>
   );
 }
@@ -38,7 +38,7 @@ function Kv({ rows }: { rows: string[][] }) {
       {rows.map(([k, v, note]) => (
         <div key={k} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 border-b border-border pb-3 last:border-0 last:pb-0">
           <dt className="text-muted">{k}</dt>
-          <dd className="m-0 min-w-0 text-right font-semibold [overflow-wrap:anywhere]">{v}{note ? <span className="block text-[0.85rem] font-normal text-muted">{note}</span> : null}</dd>
+          <dd className="m-0 min-w-0 text-right font-semibold wrap-anywhere">{v}{note ? <span className="block text-[0.85rem] font-normal text-muted">{note}</span> : null}</dd>
         </div>
       ))}
     </dl>
@@ -59,7 +59,7 @@ function Shifts({ t }: { t: PreviewText }) {
   const s = t.shifts;
   return (
     <div className="grid gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[18px] bg-primary-soft p-4"><b>{s.now}</b><Off>{s.swap}</Off></div>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-primary-soft p-4"><b>{s.now}</b><Off>{s.swap}</Off></div>
       <Box title={s.weekH}>
         {/* a horizontally scrollable table must be reachable by keyboard (WCAG 2.1.1, axe scrollable-region-focusable) */}
         {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
@@ -136,7 +136,7 @@ function Ice({ t }: { t: PreviewText }) {
   return (
     <div className="grid gap-5">
       <p className="m-0 text-muted">{s.intro}</p>
-      <div className="max-w-[560px] overflow-hidden rounded-[18px] border-2 border-[#A3182A] bg-surface">
+      <div className="max-w-[560px] overflow-hidden rounded-xl border-2 border-[#A3182A] bg-surface">
         <div className="flex flex-wrap justify-between gap-2 bg-[#A3182A] px-5 py-3 font-bold text-white"><span>{s.head}</span><span>{s.now}</span></div>
         <div className="p-5">
           <b className="text-[1.25rem]">{s.name}</b><span className="mb-4 block text-muted">{s.meta}</span>
@@ -169,7 +169,7 @@ function Meds({ t }: { t: PreviewText }) {
         </ul>
       </Box>
       <ul className="m-0 grid list-none gap-3 p-0 sm:grid-cols-3">
-        {s.tiles.map(([k, v, note]) => <li key={k} className="rounded-[18px] border border-border bg-surface p-4"><span className="text-[0.85rem] text-muted">{k}</span><b className="block text-[1.6rem]">{v}</b><span className="text-[0.8rem] text-muted">{note}</span></li>)}
+        {s.tiles.map(([k, v, note]) => <li key={k} className="rounded-xl border border-border bg-surface p-4"><span className="text-[0.85rem] text-muted">{k}</span><b className="block text-[1.6rem]">{v}</b><span className="text-[0.8rem] text-muted">{note}</span></li>)}
       </ul>
     </div>
   );
@@ -194,7 +194,7 @@ function Integrations({ t }: { t: PreviewText }) {
   return (
     <ul className="m-0 grid list-none gap-4 p-0 sm:grid-cols-2">
       {t.integrations.list.map(([name, desc, cta]) => (
-        <li key={name} className="flex flex-col gap-2 rounded-[18px] border border-border bg-surface p-5">
+        <li key={name} className="flex flex-col gap-2 rounded-xl border border-border bg-surface p-5">
           <b>{name}</b><span className="text-[0.9rem] text-muted">{desc}</span><span className="mt-auto pt-1"><Off>{cta}</Off></span>
         </li>
       ))}

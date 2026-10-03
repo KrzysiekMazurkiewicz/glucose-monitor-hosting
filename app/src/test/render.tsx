@@ -1,6 +1,7 @@
 import { render } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
-import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { createMemoryRouter } from 'react-router';
+import { RouterProvider } from 'react-router/dom';
 import { ApiProvider } from '@/api/context';
 import { MockApi } from '@/api/mock/mockApi';
 import type { Db } from '@/api/mock/db';

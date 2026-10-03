@@ -20,6 +20,8 @@ npm run audit        # overflow (390/1440) + AA contrast + axe over routes × PL
 npm run shots        # screenshots → screens/*.png + montage screens/przeglad-app.png
 ```
 
+TypeScript: `tsc` is TypeScript 7 (`@typescript/native` = alias of `typescript@7`); the `typescript` package is an alias of `@typescript/typescript6` (TS 6 API, binary `tsc6`), because typescript-eslint does not support TS 7 yet (TS 7.0 ships no API). When typescript-eslint supports TS ≥ 7.1, drop both aliases.
+
 Playwright uses its own Chromium; to use a system Chrome: `PW_CHROME_PATH=/usr/bin/google-chrome npm run e2e`
 (one-off browser install otherwise: `npx playwright install chromium`).
 

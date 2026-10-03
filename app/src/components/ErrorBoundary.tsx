@@ -1,6 +1,6 @@
 import { Component, useEffect, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useRouteError } from 'react-router-dom';
+import { useRouteError } from 'react-router';
 import { buttonVariants } from '@/components/ui/button';
 import { isChunkLoadError, page, reloadOnceForNewVersion } from '@/lib/chunkReload';
 import { cn } from '@/lib/utils';

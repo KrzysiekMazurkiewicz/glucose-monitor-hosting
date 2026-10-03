@@ -2,7 +2,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { LogIn, LogOut, Menu, Moon, Sun, UserRound, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, NavLink, useLocation } from 'react-router-dom';
+import { Link, NavLink, useLocation } from 'react-router';
 import { config } from '@/config';
 import { useLive } from '@/components/Live';
 import { useAuth } from '@/features/auth/AuthContext';
@@ -125,7 +125,7 @@ export function Header() {
               data-testid="header-account"
               className={cn(
                 'hidden h-11 w-11 shrink-0 items-center justify-center whitespace-nowrap rounded-[10px] border border-input-border bg-surface text-[0.9rem] font-semibold text-foreground no-underline hover:bg-surface2 hover:text-foreground lg:inline-flex',
-                'min-[1440px]:w-[7rem] min-[1440px]:border-transparent min-[1440px]:bg-transparent',
+                'min-[1440px]:w-28 min-[1440px]:border-transparent min-[1440px]:bg-transparent',
               )}
             >
               <account.icon aria-hidden="true" className="h-5 w-5 min-[1440px]:hidden" />
@@ -146,7 +146,7 @@ export function Header() {
           <Link
             to={ctaHref}
             aria-label={cta}
-            className={cn(buttonVariants({ size: 'sm' }), 'hidden w-[10.5rem] whitespace-nowrap px-2 no-underline md:inline-flex lg:hidden xl:inline-flex')}
+            className={cn(buttonVariants({ size: 'sm' }), 'hidden w-42 whitespace-nowrap px-2 no-underline md:inline-flex lg:hidden xl:inline-flex')}
           >
             {ctaShort}
           </Link>
@@ -156,11 +156,11 @@ export function Header() {
               <Menu aria-hidden="true" className="h-5 w-5" />
             </DialogPrimitive.Trigger>
             <DialogPrimitive.Portal>
-              <DialogPrimitive.Overlay className="fixed inset-0 z-[80] bg-[rgba(6,16,18,0.55)] backdrop-blur-sm" />
+              <DialogPrimitive.Overlay className="fixed inset-0 z-80 bg-[rgba(6,16,18,0.55)] backdrop-blur-xs" />
               <DialogPrimitive.Content
                 aria-describedby={undefined}
                 data-testid="mobile-menu"
-                className="fixed inset-y-0 right-0 z-[81] flex w-[min(88vw,360px)] flex-col gap-4 overflow-y-auto border-l border-border bg-surface p-4 text-foreground shadow-[0_20px_60px_rgba(0,0,0,0.35)]"
+                className="fixed inset-y-0 right-0 z-81 flex w-[min(88vw,360px)] flex-col gap-4 overflow-y-auto border-l border-border bg-surface p-4 text-foreground shadow-[0_20px_60px_rgba(0,0,0,0.35)]"
               >
                 <div className="flex h-11 items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-2">
