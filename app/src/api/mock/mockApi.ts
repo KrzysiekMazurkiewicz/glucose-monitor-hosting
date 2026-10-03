@@ -2283,16 +2283,12 @@ export class MockApi implements GlucoApi {
     const prices: AdminPlanDto['prices'] = {};
     const yearlyHint: AdminPlanDto['yearlyHintMinor'] = {};
     for (const currency of ['EUR', 'PLN', 'USD'] as const) {
+      for (const interval of ['month', 'year'] as const) {
+        const c = p.prices[interval]?.[currency];
+        if (!c) continue;
+        (prices[interval] ??= {})[currency] = { priceMinor: c.priceMinor, stripePriceId: c.stripePriceId ?? null, editedAt: c.editedAt ?? null, legacyId: c.legacyId };
+      }
       const month = p.prices.month?.[currency]?.priceMinor;
-      const year = p.prices.year?.[currency]?.priceMinor;
-      if (month !== undefined) {
-        prices.month ??= {};
-        prices.month[currency] = { priceMinor: month, purchasable: p.prices.month?.[currency]?.purchasable !== false };
-      }
-      if (year !== undefined) {
-        prices.year ??= {};
-        prices.year[currency] = { priceMinor: year, purchasable: p.prices.year?.[currency]?.purchasable !== false };
-      }
       yearlyHint[currency] = month && month > 0 ? yearlyHintMinor(month) : null;
     }
     return {
@@ -2340,26 +2336,37 @@ export class MockApi implements GlucoApi {
       for (const key of body.features) if (!known.has(key)) errors.push({ field: 'features', code: 'unknown_feature', message: key });
     }
     if (errors.length) invalid(errors);
+    const now = new Date().toISOString();
+    // backend adminUpdatePlan: the version moves only with a price, the trial length or the feature set
+    let versionBump = false;
     if (body.name !== undefined) p.name = body.name.trim();
     if (body.description !== undefined) p.description = body.description.trim();
     if (body.active !== undefined) p.active = body.active;
     if (body.recommended !== undefined) p.recommended = body.recommended;
-    if (body.trialDays !== undefined) p.trialDays = body.trialDays;
+    if (body.trialDays !== undefined && body.trialDays !== p.trialDays) {
+      p.trialDays = body.trialDays;
+      versionBump = true;
+    }
     if (body.prices && p.tier !== 'trial') {
       for (const cell of body.prices) {
         const row = (p.prices[cell.interval] ??= {});
         const prev = row[cell.currency];
-        row[cell.currency] = { priceMinor: cell.priceMinor, legacyId: prev?.legacyId ?? null, purchasable: prev?.purchasable ?? true };
+        const same = prev?.priceMinor === cell.priceMinor;
+        if (!same) versionBump = true;
+        row[cell.currency] = { priceMinor: cell.priceMinor, legacyId: prev?.legacyId ?? null, purchasable: prev?.purchasable ?? true, stripePriceId: same ? prev?.stripePriceId ?? null : null, editedAt: now };
       }
       const intervals = new Set(p.intervals);
       for (const cell of body.prices) if (cell.priceMinor > 0) intervals.add(cell.interval);
       p.intervals = [...intervals];
     }
     if (body.features) {
+      const before = p.features.map((f) => f.key).sort().join(',');
+      this.applyFeatureSet(p, body.features, body.featureRemoval ?? 'retain');
       p.features = body.features.map((key) => FEATURE_CATALOG.find((f) => f.key === key)!);
+      if (before !== [...body.features].sort().join(',')) versionBump = true;
     }
-    p.planVersion += 1;
-    p.editedAt = new Date().toISOString();
+    if (versionBump) p.planVersion += 1;
+    p.editedAt = now;
     this.adminLog(`Cennik: ${p.name}`, id);
     this.persist(this.db);
     return this.adminView(p);
@@ -2378,6 +2385,32 @@ export class MockApi implements GlucoApi {
     const before = p.features.map((f) => f.key).sort().join(',');
     const after = [...body.features].sort().join(',');
     return { affectedCustomers: before === after ? 0 : p.subscribers };
+  }
+
+  /**
+   * Backend applyFeatureSet for the account's own subscriptions on this plan: an added key becomes `plan` (an active grant stays a grant),
+   * a removed `plan` key becomes `retained` (retain) or stays `plan` until the paid period ends (end_of_period; the mock never ends it).
+   */
+  private applyFeatureSet(p: CatalogPlan, nextKeys: string[], removal: 'retain' | 'end_of_period'): void {
+    const current = new Set(p.features.map((f) => f.key));
+    const next = new Set(nextKeys);
+    const added = [...next].filter((k) => !current.has(k));
+    const removed = [...current].filter((k) => !next.has(k));
+    for (const { subscription: s } of this.slots()) {
+      if (s.plan.tier !== p.tier || s.status === 'deleted') continue;
+      const ents = (s.entitlements ??= []);
+      for (const key of added) {
+        const row = ents.find((e) => e.key === key);
+        if (row?.source === 'grant' || row?.source === 'plan') continue;
+        if (row) row.source = 'plan';
+        else ents.push({ key, source: 'plan' });
+      }
+      for (const key of removed) {
+        const row = ents.find((e) => e.key === key);
+        if (row?.source === 'plan' && removal === 'retain') row.source = 'retained';
+      }
+      ents.sort((a, b) => a.key.localeCompare(b.key));
+    }
   }
 
   async getPromoCodes(o?: CallOptions): Promise<{ items: PromoCodeDto[] }> {

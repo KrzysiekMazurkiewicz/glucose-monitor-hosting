@@ -52,6 +52,47 @@ describe('admin console – Cennik i promocje', () => {
     await waitFor(() => expect(upd).toHaveBeenCalledWith('standard', expect.objectContaining({ features: expect.any(Array), featureRemoval: 'retain' })));
   });
 
+  it('admin cells have the plan_prices shape: a changed amount drops its stripePriceId, untouched cells keep theirs and are not sent', async () => {
+    const user = userEvent.setup();
+    const api = makeApi((db) => seedAdmin(db));
+    const upd = vi.spyOn(api, 'updateAdminPlan');
+    const before = (await api.getAdminPlans()).items.find((p) => p.id === 'standard')!;
+    expect(before.prices.month?.EUR).toEqual({ priceMinor: 349, stripePriceId: 'price_mock_standard_month_eur', editedAt: null, legacyId: 'standard-month-eur' });
+    renderApp('/admin/pricing', api);
+    await screen.findByTestId('admin-plan-editor');
+    await user.clear(screen.getByTestId('admin-price-standard-month-PLN'));
+    await user.type(screen.getByTestId('admin-price-standard-month-PLN'), '15.99');
+    await user.click(screen.getByTestId('admin-plan-save'));
+    await waitFor(() => expect(upd).toHaveBeenCalledWith('standard', { prices: [{ interval: 'month', currency: 'PLN', priceMinor: 1599 }] }));
+    const after = (await api.getAdminPlans()).items.find((p) => p.id === 'standard')!;
+    expect(after.prices.month?.PLN).toMatchObject({ priceMinor: 1599, stripePriceId: null, legacyId: 'standard-month-pln' });
+    expect(after.prices.month?.EUR?.stripePriceId).toBe('price_mock_standard_month_eur');
+    expect(after.prices.year?.EUR?.stripePriceId).toBe('price_mock_standard_year_eur');
+    expect(after.planVersion).toBe(before.planVersion + 1);
+  });
+
+  it('a name change alone does not move the plan version (backend bumps it only for prices, trial days and features)', async () => {
+    const api = makeApi((db) => seedAdmin(db));
+    const v = (await api.getAdminPlans()).items.find((p) => p.id === 'standard')!.planVersion;
+    const saved = await api.updateAdminPlan('standard', { name: 'Standard 2' });
+    expect(saved.name).toBe('Standard 2');
+    expect(saved.planVersion).toBe(v);
+  });
+
+  it('offers a feature that no plan has any more, so it can be added back', async () => {
+    const user = userEvent.setup();
+    const api = makeApi((db) => seedAdmin(db));
+    await api.updateAdminPlan('plus', { features: ['backups', 'export', 'support'] });
+    renderApp('/admin/pricing', api);
+    await screen.findByTestId('admin-plan-editor');
+    expect((await api.getAdminPlans()).items.some((p) => p.features.some((f) => f.key === 'aaps_build'))).toBe(false);
+    await user.click(screen.getByTestId('admin-plan-plus'));
+    const aaps = await screen.findByRole('checkbox', { name: 'Budowanie AAPS' });
+    expect(aaps).not.toBeChecked();
+    await user.click(aaps);
+    expect(aaps).toBeChecked();
+  });
+
   it('blocks a monthly price on Plus', async () => {
     const user = userEvent.setup();
     renderApp('/admin/pricing', makeApi((db) => seedAdmin(db)));

@@ -181,8 +181,12 @@ export function alternateCurrency(current: Currency, plans: PlanDto[] | undefine
   return null;
 }
 
-/** 5xx from checkout, or 422 `price_not_purchasable`: the catalogue lists a price the provider will not charge. */
+/**
+ * 5xx from checkout, or 422 `price_not_purchasable`: the catalogue lists a price the provider will not charge.
+ * 502 `payment_provider_error` is not a currency problem (provider down or misconfigured; its message says to retry later).
+ */
 export function providerCheckoutFailure(p: { status: number; code?: string }): boolean {
+  if (p.code === 'payment_provider_error') return false;
   return p.status >= 500 || p.code === 'internal_error' || p.code === 'server_error';
 }
 

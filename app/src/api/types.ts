@@ -205,6 +205,17 @@ export interface PlanFeatureDto {
   labelEn: string;
 }
 
+/**
+ * Rows of the backend `features` table (migrations/018_plan_catalog.sql). The API lists features only per plan, so a key
+ * removed from every plan would vanish from the admin editor without this list.
+ */
+export const KNOWN_FEATURES: readonly PlanFeatureDto[] = [
+  { key: 'aaps_build', labelPl: 'Budowanie AAPS', labelEn: 'AAPS build' },
+  { key: 'backups', labelPl: 'Kopie zapasowe', labelEn: 'Backups' },
+  { key: 'export', labelPl: 'Eksport danych', labelEn: 'Data export' },
+  { key: 'support', labelPl: 'Wsparcie', labelEn: 'Support' },
+];
+
 /** openapi PlanPrice. `purchasable` is required: false means the cell is listed but cannot be bought. */
 export interface PlanPriceDto {
   priceMinor: number;
@@ -1588,13 +1599,29 @@ export interface AdminPlanDto {
   planVersion: number;
   trialDays: number | null;
   features: PlanFeatureDto[];
-  prices: PlanPricesDto;
+  prices: AdminPlanPricesDto;
   /** hint only: monthly × 12 × 0.8 per currency. Not written as the yearly price. */
   yearlyHintMinor: Partial<Record<Currency, number | null>>;
   subscribers: number;
   editedAt: string | null;
   /** 0 on the trial; null on paid plans (the provider minimum comes back as 422 `too_small`) */
   minPriceMinor: number | null;
+}
+
+/**
+ * A `plan_prices` row as GET /v1/admin/plans returns it (no `purchasable` here). Price 0 rows are included.
+ * `stripePriceId` is filled by `stripe-sync-prices` (lookup key `<plan>-<interval>-<currency>`) and cleared by a price change.
+ */
+export interface AdminPlanPriceDto {
+  priceMinor: number;
+  stripePriceId: string | null;
+  editedAt: string | null;
+  legacyId: string | null;
+}
+
+export interface AdminPlanPricesDto {
+  month?: Partial<Record<Currency, AdminPlanPriceDto>>;
+  year?: Partial<Record<Currency, AdminPlanPriceDto>>;
 }
 
 /** one cell of PUT /v1/admin/plans/{id} `prices[]` */

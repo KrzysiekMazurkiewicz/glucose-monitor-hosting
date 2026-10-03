@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
-import type { AdminPlanDto, AdminPlanUpdate, BillingPeriod, Currency, PlanFeatureDto, ProblemDetails } from '@/api/types';
+import { KNOWN_FEATURES, type AdminPlanDto, type AdminPlanUpdate, type BillingPeriod, type Currency, type PlanFeatureDto, type ProblemDetails } from '@/api/types';
 import { useLive } from '@/components/Live';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
@@ -196,6 +196,7 @@ function Editor({ plan, plans, lang, P, onSaved }: { plan: AdminPlanDto; plans: 
   const catalog = useMemo(() => {
     const map = new Map<string, PlanFeatureDto>();
     for (const p of plans) for (const f of p.features) if (!map.has(f.key)) map.set(f.key, f);
+    for (const f of KNOWN_FEATURES) if (!map.has(f.key)) map.set(f.key, f);
     return [...map.values()];
   }, [plans]);
   const [name, setName] = useState(plan.name);

@@ -1,5 +1,5 @@
 import type { BillingMode, Currency, LocalizedText, PaymentCapabilitiesDto, PaymentMethodInfoDto, PaymentMethodType, PlanDto, PlanFeatureDto, PlanTier, PlansCatalogDto } from '../types';
-import { PAYMENT_METHOD_TYPES } from '../types';
+import { KNOWN_FEATURES, PAYMENT_METHOD_TYPES } from '../types';
 
 /**
  * In-memory catalogue shaped like backend/src/seed.ts plus an active Plus yearly price,
@@ -9,12 +9,7 @@ import { PAYMENT_METHOD_TYPES } from '../types';
  * because openapi accepts them beside the catalog id.
  */
 
-export const FEATURE_CATALOG: PlanFeatureDto[] = [
-  { key: 'aaps_build', labelPl: 'Budowanie AAPS', labelEn: 'AAPS build' },
-  { key: 'backups', labelPl: 'Kopie zapasowe', labelEn: 'Backups' },
-  { key: 'export', labelPl: 'Eksport danych', labelEn: 'Data export' },
-  { key: 'support', labelPl: 'Wsparcie', labelEn: 'Support' },
-];
+export const FEATURE_CATALOG: readonly PlanFeatureDto[] = KNOWN_FEATURES;
 
 const feature = (key: string): PlanFeatureDto => FEATURE_CATALOG.find((f) => f.key === key)!;
 const BASE_FEATURES = ['backups', 'export', 'support'].map(feature);
@@ -24,6 +19,9 @@ export interface PriceCell {
   legacyId: string | null;
   /** false only when the payment provider cannot charge this cell */
   purchasable: boolean;
+  /** plan_prices.stripe_price_id: set by stripe-sync-prices, cleared when the amount changes (optional: older saved mock catalogues lack it) */
+  stripePriceId?: string | null;
+  editedAt?: string | null;
 }
 
 export interface CatalogPlan {
@@ -47,7 +45,7 @@ export interface CatalogPlan {
   editedAt: string | null;
 }
 
-const cell = (priceMinor: number, legacyId: string | null = null, purchasable = true): PriceCell => ({ priceMinor, legacyId, purchasable });
+const cell = (priceMinor: number, legacyId: string | null = null, stripePriceId: string | null = null): PriceCell => ({ priceMinor, legacyId, purchasable: true, stripePriceId, editedAt: null });
 
 export const DEFAULT_CATALOG: CatalogPlan[] = [
   {
@@ -80,8 +78,8 @@ export const DEFAULT_CATALOG: CatalogPlan[] = [
     maxInstances: 1,
     features: BASE_FEATURES,
     prices: {
-      month: { EUR: cell(349, 'standard-month-eur'), PLN: cell(1499, 'standard-month-pln') },
-      year: { EUR: cell(3490, 'standard-year-eur') },
+      month: { EUR: cell(349, 'standard-month-eur', 'price_mock_standard_month_eur'), PLN: cell(1499, 'standard-month-pln', 'price_mock_standard_month_pln') },
+      year: { EUR: cell(3490, 'standard-year-eur', 'price_mock_standard_year_eur') },
     },
     subscribers: 4,
     planVersion: 1,

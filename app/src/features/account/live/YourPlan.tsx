@@ -4,6 +4,8 @@ import { findPlan, labelForKey, tierOf } from '@/features/plans/usePlans';
 import { formatDate } from '@/lib/format';
 import { planLabel } from '@/lib/i18nHelpers';
 
+const UPGRADABLE = new Set<SubscriptionDto['status']>(['active', 'past_due', 'suspended']);
+
 /** "Your plan": the subscription snapshot, entitlements and their source, and Standard → Plus yearly. */
 export function YourPlanList({
   rows,
@@ -34,7 +36,11 @@ function YourPlan({ sub, name, plans, lang, onPlus }: { sub: SubscriptionDto; na
   const items = plans?.items;
   const currency = sub.plan.currency === 'PLN' || sub.plan.currency === 'USD' ? sub.plan.currency : 'EUR';
   const plus = findPlan(items, 'plus', 'year', currency) ?? findPlan(items, 'plus', 'year', 'EUR');
-  const canPlus = tier === 'standard' && !!plus && sub.status !== 'deleted' && sub.suspensionReason !== 'admin';
+  // POST /v1/me/upgrade: 409 upgrade_not_allowed outside these states, 409 suspended_by_admin on an admin suspension
+  const canPlus = tier === 'standard' && !!plus && UPGRADABLE.has(sub.status) && sub.suspensionReason !== 'admin' && !sub.deletionRequestedByCustomer;
+  // end_of_period removal keeps source `plan` until the paid period ends; the live plan (when listed) no longer has the key
+  const live = items?.find((p) => p.tier === tier);
+  const ending = (key: string) => !!live && !live.features.some((f) => f.key === key);
   const when = sub.nextBillingAt ?? sub.currentPeriodEnd;
   const interval = tier === 'trial'
     ? t('yp_trial', { days: sub.plan.intervalCount || 14 })
@@ -56,7 +62,7 @@ function YourPlan({ sub, name, plans, lang, onPlus }: { sub: SubscriptionDto; na
             <li key={e.key} className="flex flex-wrap items-baseline justify-between gap-2 border-t border-border py-2 first:border-0" data-testid={`entitlement-${e.key}`} data-source={e.source}>
               <span className="font-semibold">{labelForKey(items, e.key, lang)}</span>
               <span className="text-[0.85rem] text-muted">
-                {e.source === 'plan' ? t('yp_plan') : e.source === 'grant' ? t('yp_grant') : sub.currentPeriodEnd ? t('yp_retained', { date: formatDate(sub.currentPeriodEnd, lang) }) : t('yp_retained_nodate')}
+                {e.source === 'grant' ? t('yp_grant') : e.source === 'retained' ? t('yp_retained') : ending(e.key) ? t('yp_ending') : t('yp_plan')}
               </span>
             </li>
           ))}
