@@ -787,8 +787,6 @@ paths:
         content: { application/json: { schema: { type: object, additionalProperties: false, required: [code, planId], properties: { code: { type: string, maxLength: 40 }, planId: { type: string, maxLength: 64 } } } } }
       responses:
         '200': { description: Cena po rabacie, content: { application/json: { schema: { type: object, required: [code, discountMinor, amountMinor, priceMinor, currency], properties: { code: { type: string }, percentOff: { type: [integer, 'null'] }, discountMinor: { type: integer }, amountMinor: { type: integer }, priceMinor: { type: integer }, currency: { type: string } } } } } }
-        '401': { $ref: '#/components/responses/Problem' }
-        '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
