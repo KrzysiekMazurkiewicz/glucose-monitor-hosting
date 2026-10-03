@@ -56,11 +56,16 @@ import type {
   AapsStateDto,
   AapsVersionsDto,
   TherapyDto,
+  AdminPlanDto,
+  AdminPlanUpdate,
   AlertPersonDto,
   AlertRecipientDto,
   AlertsDto,
   AlertsUpdate,
   GearDto,
+  PromoCodeCreate,
+  PromoCodeDto,
+  PromoQuoteDto,
   GearListDto,
   JournalDto,
   JournalEntryDto,
@@ -200,6 +205,8 @@ export interface GlucoApi {
   checkDataSource(subscriptionId?: string): Promise<DataSourceDto>;
   /** GET /v1/me/data-source/uploader – URL + API secret for xDrip+ / AAPS / Loop, on demand */
   getUploaderConfig(subscriptionId?: string, o?: CallOptions): Promise<UploaderConfigDto>;
+  /** POST /v1/promo/check – the price with a promo code before paying (422 promo_invalid + errors[0].code) */
+  checkPromo(body: { code: string; planId: string }): Promise<PromoQuoteDto>;
   /** GET /v1/me/alerts – alarm rules of every person, Telegram recipients, channels, history (Opieka › Powiadomienia) */
   getAlerts(o?: CallOptions): Promise<AlertsDto>;
   /** PUT /v1/me/alerts – rules and quiet hours of one person (422 validation_error for a threshold out of range) */
@@ -309,6 +316,14 @@ export interface GlucoApi {
   listAdminLogs(who: AdminLogWho | 'all', o?: CallOptions): Promise<AdminLogDto[]>;
   /** GET /v1/admin/settings */
   getAdminSettings(o?: CallOptions): Promise<AdminSettingsDto>;
+  /** GET /v1/admin/plans – the price list with subscribers per plan */
+  getAdminPlans(o?: CallOptions): Promise<{ items: AdminPlanDto[] }>;
+  /** PUT /v1/admin/plans/:id – price, name, active, trial length (422 too_small / trial_plan / not_trial) */
+  updateAdminPlan(id: string, body: AdminPlanUpdate): Promise<AdminPlanDto>;
+  getPromoCodes(o?: CallOptions): Promise<{ items: PromoCodeDto[] }>;
+  /** POST /v1/admin/promo-codes – 409 promo_exists */
+  createPromoCode(body: PromoCodeCreate): Promise<PromoCodeDto>;
+  updatePromoCode(code: string, body: { active: boolean }): Promise<PromoCodeDto>;
   /** PUT /v1/admin/settings/seats { total } */
   updateAdminSeats(total: number): Promise<AdminSettingsDto>;
   /** GET /v1/admin/clients/{subscriptionId} */

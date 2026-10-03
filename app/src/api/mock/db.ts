@@ -7,6 +7,7 @@ import type {
   ExportDto,
   InstanceDto,
   InvoiceDto,
+  PromoCodeDto,
   PaymentMethodType,
   Role,
   SubscriptionDto,
@@ -127,6 +128,11 @@ export interface Db {
   supplies?: Record<string, MockSupplies>;
   /** Powiadomienia: rules per subscription, Telegram recipients of the account, history */
   alerts?: MockAlerts;
+  /** price list edits from the admin console (over the catalogue) */
+  planEdits?: Record<string, { name?: string; priceMinor?: number; active?: boolean; intervalCount?: number; editedAt: string }>;
+  promoCodes?: PromoCodeDto[];
+  /** codes paid with, per account (once per account) */
+  promoUsed?: string[];
   prefs?: Record<string, { journalToNs: boolean; nsValues: boolean; nsValuesConfirmedAt: string | null; readTherapy: boolean }>;
   backups: BackupsDto['items'];
   exports: Record<string, ExportDto & { readyAt: number }>;

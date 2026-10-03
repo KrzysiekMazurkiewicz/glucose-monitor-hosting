@@ -107,6 +107,9 @@ export type ProblemCode =
   | 'test_throttled'
   | 'telegram_unavailable'
   | 'recipient_not_found'
+  | 'promo_invalid'
+  | 'promo_exists'
+  | 'promo_not_found'
   | 'aaps_not_eligible'
   | 'aaps_limit_reached'
   | 'aaps_build_active'
@@ -319,6 +322,8 @@ export interface CheckoutRequest {
   method?: PaymentMethodType;
   /** optional whitelist (unknown keys → 422); thresholds are in `instanceSettings.units ?? settings.units ?? 'mg/dl'` */
   instanceSettings?: InstanceSettingsDto;
+  /** promo code – a discount on the first payment (422 promo_invalid) */
+  promoCode?: string;
 }
 
 /**
@@ -352,6 +357,8 @@ export interface PaymentInfoDto {
   currency: string;
   /** single redirect target (Stripe Checkout); null for a free plan */
   checkoutUrl: string | null;
+  /** the promo code of this payment – `amountMinor` is already after the discount */
+  promo?: { code: string; priceMinor: number; discountMinor: number } | null;
 }
 
 export interface CheckoutResponseDto {
@@ -365,6 +372,7 @@ export interface CheckoutResponseDto {
 /** openapi: enum [card, blik, paypal, p24, sepa_debit], default blik; availability = GET /v1/payment-methods (422 method_not_available), currency (422 currency_not_supported_for_method) */
 export interface RenewRequest {
   method?: PaymentMethodType;
+  promoCode?: string;
 }
 
 export interface RenewResponseDto {
@@ -528,6 +536,7 @@ export interface InvoiceDto {
 export interface UpgradeRequest {
   planId: string;
   method?: PaymentMethodType;
+  promoCode?: string;
 }
 
 export interface UpgradeResponseDto {
@@ -1475,4 +1484,65 @@ export interface AlertsDto {
 export interface AlertsUpdate {
   rules?: { rule: AlertRule; enabled: boolean; threshold?: number; telegram: boolean; email: boolean }[];
   quiet?: { enabled: boolean; start: string; end: string };
+}
+
+/* ------------------------------------------------------------------ price list and promo codes */
+
+/** POST /v1/promo/check – the price with a code (once per account is checked at checkout) */
+export interface PromoQuoteDto {
+  code: string;
+  percentOff: number | null;
+  discountMinor: number;
+  amountMinor: number;
+  priceMinor: number;
+  currency: string;
+}
+
+/** GET /v1/admin/plans */
+export interface AdminPlanDto {
+  id: string;
+  name: string;
+  priceMinor: number;
+  currency: string;
+  interval: 'day' | 'week' | 'month' | 'year';
+  intervalCount: number;
+  active: boolean;
+  trial: boolean;
+  /** active subscriptions on this plan */
+  subscribers: number;
+  editedAt: string | null;
+  /** provider minimum for the currency (0 for the trial) */
+  minPriceMinor: number;
+}
+
+export interface AdminPlanUpdate {
+  name?: string;
+  priceMinor?: number;
+  active?: boolean;
+  trialDays?: number;
+}
+
+export interface PromoCodeDto {
+  code: string;
+  percentOff: number | null;
+  amountOffMinor: number | null;
+  currency: string | null;
+  planIds: string[] | null;
+  maxRedemptions: number | null;
+  redemptions: number;
+  validUntil: string | null;
+  active: boolean;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface PromoCodeCreate {
+  code: string;
+  percentOff?: number;
+  amountOffMinor?: number;
+  currency?: string;
+  planIds?: string[];
+  maxRedemptions?: number;
+  validUntil?: string;
+  note?: string;
 }

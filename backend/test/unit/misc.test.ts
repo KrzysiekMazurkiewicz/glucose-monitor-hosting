@@ -134,3 +134,39 @@ describe('StripePaymentProvider.parseWebhook (real Stripe SDK signature check, n
     expect(() => p.parseWebhook(Buffer.from(payload), undefined)).toThrow(WebhookSignatureError);
   });
 });
+
+describe('StripePaymentProvider.createCheckout (Stripe client stubbed)', () => {
+  const base = {
+    subscriptionId: 's1', accountId: 'a1', customerId: 'cus_1', method: 'card' as const, kind: 'initial' as const,
+    plan: { id: 'standard-month-eur', priceMinor: 349, currency: 'EUR', interval: 'month', intervalCount: 1, providerPriceId: null },
+    successUrl: 'https://x/ok', cancelUrl: 'https://x/no', idempotencyKey: 'k1',
+  };
+  const stub = () => {
+    const p = new StripePaymentProvider('sk_test_dummy', 'whsec');
+    const sessions: any[] = [];
+    const coupons: any[] = [];
+    (p as any).stripe = {
+      checkout: { sessions: { create: async (params: any) => { sessions.push(params); return { id: 'cs_1', url: 'https://checkout.stripe.test/cs_1' }; } } },
+      coupons: { create: async (params: any) => { coupons.push(params); return { id: 'co_1' }; } },
+    };
+    return { p, sessions, coupons };
+  };
+  it('recurring without stripe_price_id: price given inline with the plan cycle; a promo = a one-time coupon', async () => {
+    const { p, sessions, coupons } = stub();
+    await p.createCheckout({ ...base, billingMode: 'recurring', discount: { code: 'START20', amountOffMinor: 70 } });
+    expect(sessions[0].mode).toBe('subscription');
+    expect(sessions[0].line_items[0].price_data).toMatchObject({ currency: 'eur', unit_amount: 349, recurring: { interval: 'month', interval_count: 1 } });
+    expect(coupons[0]).toMatchObject({ amount_off: 70, currency: 'eur', duration: 'once', max_redemptions: 1 });
+    expect(sessions[0].discounts).toEqual([{ coupon: 'co_1' }]);
+    expect(sessions[0].metadata.gh_promo).toBe('START20');
+  });
+  it('one-time payment: the discount comes off the amount; a configured price id is used as is', async () => {
+    const { p, sessions, coupons } = stub();
+    await p.createCheckout({ ...base, billingMode: 'manual_renewal', method: 'blik', plan: { ...base.plan, currency: 'PLN', priceMinor: 1499 }, discount: { code: 'PLN5', amountOffMinor: 500 } });
+    expect(sessions[0].line_items[0].price_data.unit_amount).toBe(999);
+    expect(coupons).toHaveLength(0);
+    await p.createCheckout({ ...base, billingMode: 'recurring', plan: { ...base.plan, providerPriceId: 'price_123' } });
+    expect(sessions[1].line_items[0]).toEqual({ price: 'price_123', quantity: 1 });
+    expect(sessions[1].discounts).toBeUndefined();
+  });
+});

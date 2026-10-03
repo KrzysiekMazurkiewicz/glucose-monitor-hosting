@@ -2,7 +2,7 @@ import { upgradeCurrency } from '@/features/account/live/billingModel';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { BillingPeriod, Currency, PaymentMethodType, PlanDto, PlanTier, ProblemDetails, SubscriptionDto } from '@/api/types';
+import type { BillingPeriod, Currency, PaymentMethodType, PlanDto, PlanTier, ProblemDetails, PromoQuoteDto, SubscriptionDto } from '@/api/types';
 import { useApi } from '@/api/context';
 import { isServerFault, toProblem } from '@/api/problem';
 import { Field } from '@/components/Field';
@@ -14,6 +14,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Segmented } from '@/features/pricing/PricingSection';
 import { CurrencyMethodAlert, problemMethod } from '@/features/payments/CurrencyMethodAlert';
 import { MethodModeNote, MethodOptionBody, methodRadioA11y } from '@/features/payments/MethodOption';
+import { PromoField, promoReason } from '@/features/payments/PromoField';
 import { effectiveMethod, effectivePeriod, findMethod, findPlan, methodsBlockedFor, reminderDaysOf, tierOf, usePaymentCapabilities, usePaymentMethods, usePlans } from '@/features/plans/usePlans';
 import { redirect } from '@/lib/redirect';
 import { useIdempotencyKey } from '@/lib/idempotency';
@@ -274,8 +275,14 @@ export function PayDialog({
   const eff = effectivePeriod(plans.data, currency, period);
   const yearOk = !plans.data || !!findPlan(plans.data, 'standard', 'year', currency);
   const upgradePlan = findPlan(plans.data, 'standard', eff, currency);
-  const amount = mode === 'upgrade' ? (upgradePlan?.priceMinor ?? 0) : sub.plan.priceMinor;
   const manual = sub.billingMode === 'manual_renewal';
+  // a code: the upgrade or a manual renewal (a recurring card update has no payment to discount)
+  const promoPlanId = mode === 'upgrade' ? (upgradePlan?.id ?? null) : manual ? sub.plan.id : null;
+  const [promoState, setPromo] = useState<PromoQuoteDto | null>(null);
+  const [promoErr, setPromoErr] = useState<string | null>(null);
+  const basePrice = mode === 'upgrade' ? (upgradePlan?.priceMinor ?? 0) : sub.plan.priceMinor;
+  const promo = promoState && promoPlanId && promoState.priceMinor === basePrice ? promoState : null;
+  const amount = promo ? promo.amountMinor : basePrice;
   const choose = mode === 'upgrade' || manual;
   // GET /v1/payment-methods?currency=<plan currency>: reloaded when the currency changes; a method a 422 rejected is dropped for that currency
   const pm = usePaymentMethods(choose ? currency : undefined);
@@ -293,14 +300,14 @@ export function PayDialog({
     setProblem(null);
     setNotice(null);
     try {
-      const fp = `${mode}|${m}|${upgradePlan?.id ?? ''}`;
+      const fp = `${mode}|${m}|${upgradePlan?.id ?? ''}|${promo?.code ?? ''}`;
       const k = key.keyFor(fp);
       let url: string | null;
       if (mode === 'upgrade') {
         if (!upgradePlan) return;
-        url = (await api.upgrade({ planId: upgradePlan.id, method: m }, k, sub.id)).payment.checkoutUrl;
+        url = (await api.upgrade({ planId: upgradePlan.id, method: m, ...(promo ? { promoCode: promo.code } : {}) }, k, sub.id)).payment.checkoutUrl;
       } else if (manual) {
-        url = (await api.renew({ method: m }, k, sub.id)).payment.checkoutUrl;
+        url = (await api.renew({ method: m, ...(promo ? { promoCode: promo.code } : {}) }, k, sub.id)).payment.checkoutUrl;
       } else {
         url = (await api.updatePaymentMethod(k)).payment.checkoutUrl;
       }
@@ -313,6 +320,13 @@ export function PayDialog({
     } catch (e) {
       const p = toProblem(e);
       if (p.code !== 'network_error' && !isServerFault(p)) key.settle();
+      const why = promoReason(e);
+      if (why) {
+        setPromo(null);
+        setPromoErr(why);
+        setBusy(false);
+        return;
+      }
       if (p.code === 'currency_not_supported_for_method' || p.code === 'method_not_available') {
         // stale list (cached 60 s) or the method was switched off meanwhile: reload it, drop that method, the first remaining one is selected
         const gone = problemMethod(p, m);
@@ -398,6 +412,7 @@ export function PayDialog({
           </p>
         ))}
         {choose && info ? <MethodModeNote info={info} reminderDays={reminderDays} variant="plain" /> : null}
+        {promoPlanId ? <PromoField planId={promoPlanId} value={promo} onChange={(q) => { setPromo(q); setPromoErr(null); }} error={promoErr} /> : null}
         <p className="m-0 text-[0.92rem] text-muted">{t('pay_redirect_note')}</p>
         <div className="flex flex-wrap justify-end gap-3">
           <DialogClose asChild><Button variant="secondary" disabled={busy}>{t('cancel')}</Button></DialogClose>

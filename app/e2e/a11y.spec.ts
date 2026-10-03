@@ -105,7 +105,7 @@ test.describe('no horizontal overflow – German (longest words)', () => {
           document.documentElement.dataset['theme'] = th;
         }, theme);
         await page.setViewportSize({ width, height: 900 });
-        const routes = ['/', '/pricing', '/order/1', '/order/2', '/status', '/terms', '/privacy', '/emails', '/login', '/dashboard/people?mock=suspended', '/dashboard/people?mock=pastdue', '/dashboard?mock=active', '/dashboard?mock=trial', '/dashboard/billing?mock=active', '/dashboard/today?mock=active', '/dashboard/journal?mock=active', '/dashboard/alerts?mock=active', '/dashboard/share?mock=active', '/dashboard/reports?mock=active', '/admin?mock=admin', '/admin/clients?mock=admin', '/admin/resources?mock=admin', '/admin/grants?mock=admin', '/admin/payments?mock=admin', '/admin/builds?mock=admin', '/admin/logs?mock=admin', '/admin/settings?mock=admin', '/admin/login', '/payment/return?ctx=order&canceled=1', '/waitlist'];
+        const routes = ['/', '/pricing', '/order/1', '/order/2', '/status', '/terms', '/privacy', '/emails', '/login', '/dashboard/people?mock=suspended', '/dashboard/people?mock=pastdue', '/dashboard?mock=active', '/dashboard?mock=trial', '/dashboard/billing?mock=active', '/dashboard/today?mock=active', '/dashboard/journal?mock=active', '/dashboard/alerts?mock=active', '/dashboard/share?mock=active', '/dashboard/reports?mock=active', '/admin?mock=admin', '/admin/clients?mock=admin', '/admin/resources?mock=admin', '/admin/grants?mock=admin', '/admin/payments?mock=admin', '/admin/builds?mock=admin', '/admin/logs?mock=admin', '/admin/settings?mock=admin', '/admin/pricing?mock=admin', '/admin/login', '/payment/return?ctx=order&canceled=1', '/waitlist'];
         for (const r of routes) {
           await page.goto(r);
           await expect(page.locator('html')).toHaveAttribute('lang', 'de');
@@ -128,6 +128,7 @@ test.describe('axe (WCAG 2.1 A/AA)', () => {
     ['admin console: overview', '/admin?mock=admin'],
     ['admin console: clients', '/admin/clients?mock=admin'],
     ['admin console: resources', '/admin/resources?mock=admin'],
+    ['admin console: pricing', '/admin/pricing?mock=admin'],
     ['admin console: grants', '/admin/grants?mock=admin'],
     ['admin console: payments with refunds', '/admin/payments?mock=admin'],
     ['admin console: builds', '/admin/builds?mock=admin'],

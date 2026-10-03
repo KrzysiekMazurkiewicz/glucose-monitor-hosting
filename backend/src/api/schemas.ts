@@ -32,11 +32,13 @@ export const checkoutBody = z.object({
   // enum = wszystkie znane metody (PAYMENT_METHODS z ports.ts); metoda niewłączona w configu jest odrzucana w serwisie kodem 422 `method_not_available`
   method: z.enum(PAYMENT_METHODS).default('card'),
   instanceSettings: instanceSettingsSchema.optional(),
+  /** kod promocyjny (rabat od pierwszej płatności); zły → 422 promo_invalid */
+  promoCode: z.string().trim().min(1).max(40).optional(),
 }).strict(); // semantyka instanceSettings (zakresy per jednostka, kolejności) => assertValidInstanceSettings w serwisie: 422 invalid_instance_settings
 
-export const renewBody = z.object({ method: z.enum(PAYMENT_METHODS).default('blik') }).strict();
+export const renewBody = z.object({ method: z.enum(PAYMENT_METHODS).default('blik'), promoCode: z.string().trim().min(1).max(40).optional() }).strict();
 /** POST /v1/me/upgrade – okres próbny → płatny plan tej samej instancji */
-export const upgradeBody = z.object({ planId: z.string().min(1).max(64), method: z.enum(PAYMENT_METHODS).default('card') }).strict();
+export const upgradeBody = z.object({ planId: z.string().min(1).max(64), method: z.enum(PAYMENT_METHODS).default('card'), promoCode: z.string().trim().min(1).max(40).optional() }).strict();
 export const waitlistBody = z.object({ email, planId: z.string().max(64).optional(), locale, consent: z.literal(true) }).strict();
 export const deleteMeBody = z.object({ confirm: z.literal('DELETE') }).strict();
 /** POST /v1/me/instance/remove – która jedna osoba (subskrypcja) schodzi ze stanu; brak albo nie-UUID => 422 */

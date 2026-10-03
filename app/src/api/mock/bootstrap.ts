@@ -246,6 +246,11 @@ export function applyScenario(db: Db, names: string[]): Db {
         break;
       case 'admin':
         seedAdmin(db);
+        // Cennik i promocje: a code for a Facebook group (used 7 of 50) and a finished summer one
+        db.promoCodes = [
+          { code: 'FB-T1D-20', percentOff: 20, amountOffMinor: null, currency: null, planIds: null, maxRedemptions: 50, redemptions: 7, validUntil: new Date(Date.now() + 60 * 86_400_000).toISOString(), active: true, note: 'Grupa „Cukrzyca typu 1 – rodzice”', createdAt: new Date(Date.now() - 20 * 86_400_000).toISOString() },
+          { code: 'LATO5', percentOff: null, amountOffMinor: 500, currency: 'PLN', planIds: ['standard-month-pln'], maxRedemptions: null, redemptions: 12, validUntil: null, active: false, note: null, createdAt: new Date(Date.now() - 90 * 86_400_000).toISOString() },
+        ];
         break;
       case 'admin-no-2fa':
         seedAdmin(db, { otp: false });

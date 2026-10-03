@@ -20,14 +20,29 @@ export class StripePaymentProvider implements PaymentProvider {
   }
 
   async createCheckout(i: CheckoutRequest): Promise<CheckoutSession> {
-    const meta = { gh_subscription_id: i.subscriptionId, gh_account_id: i.accountId, gh_billing_mode: i.billingMode, gh_method: i.method, gh_kind: i.kind, ...(i.targetPlanId ? { gh_plan_id: i.targetPlanId } : {}) };
+    const meta = { ...(i.discount ? { gh_promo: i.discount.code } : {}), gh_subscription_id: i.subscriptionId, gh_account_id: i.accountId, gh_billing_mode: i.billingMode, gh_method: i.method, gh_kind: i.kind, ...(i.targetPlanId ? { gh_plan_id: i.targetPlanId } : {}) };
     const common: any = { customer: i.customerId, success_url: i.successUrl, cancel_url: i.cancelUrl, client_reference_id: i.subscriptionId, metadata: meta };
     let params: Stripe.Checkout.SessionCreateParams;
+    const off = i.discount && i.discount.amountOffMinor > 0 ? i.discount : null;
     if (i.billingMode === 'recurring') {
-      if (!i.plan.providerPriceId) throw new Error(`plan ${i.plan.id} has no stripe_price_id`);
+      // bez stripe_price_id (domyślnie, i po zmianie ceny w panelu admina): cena podana wprost, z cyklem planu
+      const line = i.plan.providerPriceId
+        ? { price: i.plan.providerPriceId, quantity: 1 }
+        : {
+            price_data: {
+              currency: i.plan.currency.toLowerCase(), unit_amount: i.plan.priceMinor, product_data: { name: `GlucoHost ${i.plan.id}` },
+              recurring: { interval: i.plan.interval as 'day' | 'week' | 'month' | 'year', interval_count: i.plan.intervalCount },
+            },
+            quantity: 1,
+          };
+      // rabat tylko od pierwszej faktury: kupon „once” na kwotę (idempotentny na sesję)
+      const coupon = off
+        ? await this.stripe.coupons.create({ amount_off: off.amountOffMinor, currency: i.plan.currency.toLowerCase(), duration: 'once', name: off.code, max_redemptions: 1 }, { idempotencyKey: `coupon:${i.idempotencyKey}` })
+        : null;
       params = {
         ...common, mode: 'subscription',
-        line_items: [{ price: i.plan.providerPriceId, quantity: 1 }],
+        line_items: [line],
+        ...(coupon ? { discounts: [{ coupon: coupon.id }] } : {}),
         payment_method_types: [i.method === 'blik' ? 'blik' : i.method === 'paypal' ? 'paypal' : i.method === 'sepa_debit' ? 'sepa_debit' : 'card'], // karta (w tym Apple Pay/Google Pay) = 'card'; paypal/sepa_debit recurring – NIEZWERYFIKOWANE na koncie Stripe (docs/PAYMENT-METHODS.md)
         subscription_data: { metadata: meta },
       } as Stripe.Checkout.SessionCreateParams;
@@ -36,7 +51,7 @@ export class StripePaymentProvider implements PaymentProvider {
       params = {
         ...common, mode: 'payment',
         payment_method_types: [i.method === 'card' ? 'card' : i.method], // blik | p24 | paypal | sepa_debit (jednorazowo)
-        line_items: [{ price_data: { currency: i.plan.currency.toLowerCase(), unit_amount: i.plan.priceMinor, product_data: { name: `GlucoHost ${i.plan.id}` } }, quantity: 1 }],
+        line_items: [{ price_data: { currency: i.plan.currency.toLowerCase(), unit_amount: i.plan.priceMinor - (off?.amountOffMinor ?? 0), product_data: { name: `GlucoHost ${i.plan.id}${off ? ` (${off.code})` : ''}` } }, quantity: 1 }],
         payment_intent_data: { metadata: meta },
       } as Stripe.Checkout.SessionCreateParams;
     }
