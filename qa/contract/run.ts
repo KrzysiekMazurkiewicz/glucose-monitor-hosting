@@ -17,4 +17,18 @@ for (const f of files) {
   writeFileSync(`${DIR}/partial/results.json`, JSON.stringify(redactForSave(RUN, cases, recs), null, 1));
 }
 await db.end();
-console.log(`== ${cases.filter((c) => c.ok).length}/${cases.length} przypadków; odpowiedzi: ${recs.length}`);
+const passed = cases.filter((c) => c.ok).length;
+const lines = [
+  '# Raport testów kontraktowych',
+  '',
+  `Wygenerowany przez \`qa/contract/run.ts\` (${new Date().toISOString()}).`,
+  '',
+  `Przypadków: ${cases.length}, przeszło: ${passed}, nie: ${cases.length - passed}. Odpowiedzi nagrane: ${recs.length}.`,
+  '',
+  '| ID | Obszar | Przypadek | Wynik | Szczegół |',
+  '|---|---|---|---|---|',
+  ...cases.map((c) => `| ${c.id} | ${c.area} | ${c.name.replace(/\|/g, '\\|')} | ${c.ok ? 'przeszedł' : '**NIE**'} | ${c.ok ? '' : c.detail.replace(/\|/g, '\\|').replace(/\n/g, ' ').slice(0, 300)} |`),
+];
+writeFileSync(`${DIR}/REPORT.md`, lines.join('\n') + '\n');
+console.log(`== ${passed}/${cases.length} przypadków; odpowiedzi: ${recs.length}`);
+if (passed !== cases.length) process.exitCode = 1;

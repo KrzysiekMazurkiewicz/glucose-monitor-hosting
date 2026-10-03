@@ -11,7 +11,7 @@ export async function run() {
   const props = spec.components.schemas.Problem.properties ?? {};
   for (const f of ['method', 'currency', 'allowedCurrencies', 'reason']) check('openapi', `schemat Problem ma pole ${f}`, f in props, show(Object.keys(props)));
   check('openapi', 'Problem.reason ma enum zgodny z GET /subdomain/{name}/available (too_short,too_long,invalid_chars,invalid_edges,reserved)', JSON.stringify(props.reason?.enum) === JSON.stringify(['too_short', 'too_long', 'invalid_chars', 'invalid_edges', 'reserved']), show(props.reason?.enum));
-  check('openapi', 'Problem.method ma enum card|blik|paypal', JSON.stringify(props.method?.enum) === JSON.stringify(['card', 'blik', 'paypal']), show(props.method?.enum));
+  check('openapi', 'Problem.method ma enum card|blik|paypal|p24|sepa_debit', JSON.stringify(props.method?.enum) === JSON.stringify(['card', 'blik', 'paypal', 'p24', 'sepa_debit']), show(props.method?.enum));
   // status w GET /admin/webhooks nadal enum w parametrze
   const st = (spec.paths['/v1/admin/webhooks'].get.parameters ?? []).find((x: any) => x.name === 'status');
   check('openapi', 'GET /admin/webhooks: parametr status jest enumem', Array.isArray(st?.schema?.enum), show(st?.schema));

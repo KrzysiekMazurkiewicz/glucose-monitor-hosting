@@ -18,8 +18,10 @@ export async function run() {
   const toks = [...magicTokens, ...jwts].filter(Boolean);
   const tokHits = (t: string) => toks.filter((x) => t.includes(x)).length;
   const lines = logTxt.split('\n').filter(Boolean).length;
+  // access-log zapisuje responseTimeMs (czas odpowiedzi). 3.3/10.3/14.7 bywają czasem, nie progiem glikemii.
+  const logGlucose = logTxt.replace(/"responseTimeMs":\d+(?:\.\d+)?/g, '"responseTimeMs":0');
   check('logi', `launcher.out.log (${lines} linii): brak adresów e-mail testu i admina`, emailHits(logTxt).length === 0, show(emailHits(logTxt).length));
-  check('logi', 'launcher.out.log: brak progów glikemii (3.3/4.7/10.3/14.7), nazw pól progów i API_SECRET', numHits(logTxt).length === 0 && !keyRe.test(logTxt) && !secretsApi.some((s) => logTxt.includes(s)));
+  check('logi', 'launcher.out.log: brak progów glikemii (3.3/4.7/10.3/14.7), nazw pól progów i API_SECRET', numHits(logGlucose).length === 0 && !keyRe.test(logTxt) && !secretsApi.some((s) => logTxt.includes(s)), show(numHits(logGlucose)));
   check('logi', `launcher.out.log: brak tokenów magic-link (${magicTokens.length}) i JWT (${jwts.length})`, tokHits(logTxt) === 0, `trafień: ${tokHits(logTxt)}`);
   check('audyt', `audit_log (${audit.length} wierszy): brak pełnych adresów e-mail`, emailHits(auditTxt).length === 0, show(emailHits(auditTxt).length));
   const lh = localHits(audit);
