@@ -1,6 +1,7 @@
 import { lazy, type ComponentType } from 'react';
 import { Navigate, Outlet, useSearchParams, type RouteObject } from 'react-router-dom';
 import { Suspense } from 'react';
+import { RouteError } from '@/components/ErrorBoundary';
 import { Layout } from '@/components/layout/Layout';
 import { Landing } from '@/features/landing/Landing';
 import { WizardProvider } from '@/features/wizard/WizardContext';
@@ -69,6 +70,7 @@ function WizardScope() {
 export const routes: RouteObject[] = [
   {
     element: <Layout />,
+    errorElement: <RouteError />,
     children: [
       {
         element: <WizardScope />,
@@ -117,5 +119,5 @@ export const routes: RouteObject[] = [
     ],
   },
   // the teacher view of the school pack: no site header / footer, no login (a phone on the teacher's desk)
-  { path: 's/:token', element: <Suspense fallback={null}><TeacherPage /></Suspense> },
+  { path: 's/:token', element: <Suspense fallback={null}><TeacherPage /></Suspense>, errorElement: <RouteError /> },
 ];

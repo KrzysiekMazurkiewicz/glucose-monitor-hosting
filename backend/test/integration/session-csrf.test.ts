@@ -42,7 +42,7 @@ const signupBody = (email = `c${Math.random().toString(36).slice(2, 8)}@example.
 const attr = (c: string, a: string) => new RegExp(`(^|; )${a}(;|$|=)`, 'i').test(c);
 
 describe('cookie session + CSRF (double submit)', () => {
-  it('signup sets gh_session (httpOnly, SameSite=Lax, Path=/, Max-Age=session TTL, no Secure outside production); body still has Bearer token by default (transition)', async () => {
+  it('signup sets gh_session (httpOnly, SameSite=Lax, Path=/, Max-Age=session TTL, no Secure outside production); body has the Bearer token with SESSION_BEARER_ENABLED=true (harness)', async () => {
     h = await createHarness();
     const b = browser();
     const r = await b.call('POST', '/v1/signup', { body: signupBody() });
@@ -254,6 +254,36 @@ describe('cookie session + CSRF (double submit)', () => {
     expect(viaHeader.status).toBe(401);
     expect(viaHeader.json.code).toBe('invalid_token');
     expect((await h.api('GET', '/v1/me')).json.code).toBe('invalid_token');
+  });
+  it('L9: SESSION_BEARER_ENABLED nieustawione = tylko cookie (także w production): token nie trafia do body signup/login/admin login, ważny JWT w Authorization jest ignorowany, cookie + CSRF działa', async () => {
+    const base = { DATABASE_URL: 'postgres://x', JWT_SECRET: 'x'.repeat(48), ENCRYPTION_KEY: generateKeyB64() };
+    expect(loadConfig(base).sessionBearerEnabled).toBe(false);
+    expect(loadConfig({ ...base, NODE_ENV: 'production' }).sessionBearerEnabled).toBe(false);
+    expect(loadConfig({ ...base, SESSION_BEARER_ENABLED: 'true' }).sessionBearerEnabled).toBe(true);
+    h = await createHarness({ env: { SESSION_BEARER_ENABLED: undefined } });
+    expect(h.config.sessionBearerEnabled).toBe(false);
+    const b = browser();
+    const body = signupBody();
+    const su = await b.call('POST', '/v1/signup', { body });
+    expect(su.status).toBe(201);
+    expect(su.json.session).toEqual({ tokenType: 'cookie', expiresAt: expect.any(String) });
+    expect(JSON.stringify(su.json)).not.toMatch(/eyJ/);
+    const li = await h.api('POST', '/v1/auth/login', { body: { email: body.email, password: body.password } });
+    expect(li.status).toBe(200);
+    expect(li.json.session).toEqual({ tokenType: 'cookie', expiresAt: expect.any(String) });
+    // ważny token wystawiony dla tego konta, ale podany nagłówkiem: ignorowany
+    const viaHeader = await h.api('GET', '/v1/me', { token: await h.tokenFor(su.json.accountId) });
+    expect([viaHeader.status, viaHeader.json.code]).toEqual([401, 'invalid_token']);
+    expect((await b.call('GET', '/v1/me')).status).toBe(200);
+    const cs = await b.call('GET', '/v1/auth/csrf');
+    expect((await b.call('POST', '/v1/auth/logout', { csrf: cs.json.csrfToken })).status).toBe(204);
+    // admin z TOTP: też bez tokenu w body
+    const secret = generateTotpSecret();
+    const adm = (await h.ctx.db.query(`INSERT INTO accounts(email, password_hash, role, totp_enabled, consents) VALUES ('adm-l9@example.test', $1, 'admin', true, '{}') RETURNING id`, [await hashPassword('admin-password-123')])).rows[0];
+    await h.ctx.db.query('UPDATE accounts SET totp_secret_enc=$2 WHERE id=$1', [adm.id, h.ctx.secretBox.encrypt(secret, `accounts.totp:${adm.id}`)]);
+    const al = await h.api('POST', '/v1/admin/login', { body: { email: 'adm-l9@example.test', password: 'admin-password-123', totp: totpCode(secret, h.clock.now()) } });
+    expect(al.status).toBe(200);
+    expect(al.json.session).toEqual({ tokenType: 'cookie', expiresAt: expect.any(String) });
   });
   it('Secure flag in production (both cookies); not in development', async () => {
     h = await createHarness({ env: { NODE_ENV: 'production', CORS_ORIGIN: 'https://app.example.com' } });
