@@ -71,6 +71,9 @@ export async function createHarness(o: { env?: Record<string, string>; start?: s
     RATE_LIMIT_MAX: '100000', RATE_LIMIT_AUTH_MAX: '100000', LOG_LEVEL: 'silent', TELEGRAM_BOT_USERNAME: 'GlucoHostTestBot', ...o.env,
   });
   const db = new pg.Pool({ connectionString: url, max: 20 });
+  let closing = false;
+  // pool.end() kończy się, zanim gniazda się zamkną; DROP DATABASE … WITH (FORCE) przerywa je wtedy błędem 57P01 – tylko ten jest oczekiwany
+  db.on('error', (e) => { if (!closing || (e as { code?: string }).code !== '57P01') throw e; });
   const clock = new FakeClock(o.start ?? T0);
   const payments = new FakePaymentProvider();
   const runtime = new FakeContainerRuntime();
@@ -111,6 +114,7 @@ export async function createHarness(o: { env?: Record<string, string>; start?: s
     ctx, app, clock, payments, runtime, mongo, nightscout, cgmCloud, telegram, mailer, routes, queue, storage, config, api,
     aaps: { dir: aapsDir, vault: aapsVault, runner: aapsRunner, versions: aapsVersions },
     async close() {
+      closing = true;
       await app.close();
       await db.end();
       rmSync(aapsDir, { recursive: true, force: true });

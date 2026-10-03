@@ -58,6 +58,9 @@ export function buildFromEnv(role: 'api' | 'orchestrator'): Built {
     mailer: mail.mailer, // RESEND_API_KEY => Resend; brak klucza => LoggingFakeMailer (nic nie wychodzi)
     storage, log: logger, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   };
+  // zerwane bezczynne połączenie (restart Postgresa, sieć): pula je usuwa, a następne zapytanie łączy się od nowa;
+  // bez odbiorcy zdarzenie 'error' puli kończy cały proces (wszystkie pętle orchestratora naraz)
+  ctx.db.on('error', (e) => logger.error({ err: e.message }, 'idle database connection lost'));
   // logowanie u producenta: orchestrator zawsze (ma wyjście na internet); API tylko z CGM_CHECK_FROM_API=true (staging/QNAP: API w sieci internal)
   if (orchestrator || config.cgmCheckFromApi) ctx.cgmCloud = new HttpCgmCloud();
   // powiadomienia Telegram wysyła tylko orchestrator (wyjście na internet); API zapisuje kolejkę w bazie
