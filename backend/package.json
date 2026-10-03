@@ -53,5 +53,20 @@
     "pino": "^10.3.1",
     "stripe": "^22.6.2",
     "zod": "^4.6.5"
+  },
+  "allowScripts": {
+    "@embedded-postgres/linux-x64": true,
+    "@embedded-postgres/linux-arm64": true,
+    "@embedded-postgres/linux-arm": true,
+    "@embedded-postgres/linux-ia32": true,
+    "@embedded-postgres/linux-ppc64": true,
+    "@embedded-postgres/darwin-arm64": true,
+    "@embedded-postgres/darwin-x64": true,
+    "@embedded-postgres/windows-x64": true,
+    "esbuild": true,
+    "cpu-features": false,
+    "ssh2": false,
+    "msgpackr-extract": false,
+    "protobufjs": false
   }
 }
