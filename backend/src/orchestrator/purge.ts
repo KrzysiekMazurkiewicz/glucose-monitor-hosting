@@ -5,7 +5,7 @@ import { audit } from '../services/audit.js';
 import { containerNameFor } from '../services/instance-spec.js';
 import { applyEvent, lockSub } from '../services/subscriptions.js';
 import { purgeAapsForSubscription } from '../services/aaps/cleanup.js';
-import { eraseAccount as eraseAccountData } from '../services/retention.js';
+import { eraseAccount as eraseAccountData, eraseShiftAndShare } from '../services/retention.js';
 import { unpublishRoute } from './routing.js';
 
 export type PurgeResult = 'deleted' | 'not_due' | 'not_applicable';
@@ -78,6 +78,10 @@ export async function purgeSubscription(ctx: Ctx, subscriptionId: string): Promi
     const othersLive = (await tx.query(`SELECT 1 FROM subscriptions WHERE account_id=$1 AND id<>$2 AND status <> 'deleted' LIMIT 1`, [sub.account_id, sub.id])).rowCount;
     // anonimizacja tylko po DELETE /v1/me (erase_on_last_purge). Usunięcie jednej osoby zostawia login.
     const eraseAccount = (await tx.query('SELECT erase_on_last_purge FROM accounts WHERE id=$1', [sub.account_id])).rows[0]?.erase_on_last_purge === true;
+    // art. 9: raport z nocy i linki. Ostatnia subskrypcja (także retencja, bez eraseAccount) – całe shift_* i share_links.
+    // Zostaje rodzeństwo: grafik rodziny zostaje, zerowany jest tylko last_report (imiona i statystyki cukru). Link tej instancji kasuje pętla wyżej.
+    if (!othersLive) await eraseShiftAndShare(tx, sub.account_id);
+    else await tx.query('UPDATE shift_settings SET last_report=NULL, last_report_day=NULL WHERE account_id=$1', [sub.account_id]);
     // anonimizacja konta (dane księgowe – payments – zostają z mocy przepisów; bez PII poza id)
     if (sub.deletion_reason === 'gdpr' && !othersLive && eraseAccount) await eraseAccountData(tx, sub.account_id, now);
     if (sub.deletion_reason === 'gdpr') await tx.query('DELETE FROM waitlist WHERE instance_id = ANY($1::uuid[])', [insts.map((i) => i.id)]);

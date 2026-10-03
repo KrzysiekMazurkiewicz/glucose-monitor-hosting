@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
+import { withTx } from '../../src/db.js';
+import { purgeSubscription } from '../../src/orchestrator/purge.js';
 import { evaluateAlerts, flushAlerts, pollTelegram } from '../../src/services/alerts.js';
 import { pollGlucose } from '../../src/services/glucose.js';
+import { eraseAccount } from '../../src/services/retention.js';
 import { sendNightReports } from '../../src/services/shifts.js';
 import { createHarness, type Harness } from '../helpers/harness.js';
 
@@ -220,5 +223,77 @@ describe('Udostępnianie (Opieka › Udostępnianie)', () => {
     expect((await h.api('GET', `/v1/share/${ptok}`, { headers: { 'x-share-pin': p.json.pin } })).status).toBe(404);
     expect((await h.api('GET', '/v1/share/nope')).status).toBe(404);
     expect((await h.api('GET', '/v1/me/share', { token: other.token })).json.links).toEqual([]);
+  });
+});
+
+const careRows = async (hh: Harness, accountId: string) => Number((await hh.ctx.db.query(
+  `SELECT
+     (SELECT count(*) FROM shift_settings WHERE account_id=$1) +
+     (SELECT count(*) FROM shift_slots WHERE account_id=$1) +
+     (SELECT count(*) FROM shift_overrides WHERE account_id=$1) +
+     (SELECT count(*) FROM share_links WHERE account_id=$1) AS n`,
+  [accountId],
+)).rows[0].n);
+
+/** grafik, zamiana, link i raport z nocy (imię + cukier w last_report) */
+async function seedCare(hh: Harness, chatId: string) {
+  const a = await trial(hh);
+  await join(hh, a.token, chatId, 'Kamil');
+  const rec = (await hh.api('GET', '/v1/me/shifts', { token: a.token })).json.recipients[0].id as string;
+  expect((await hh.api('PUT', '/v1/me/shifts', { token: a.token, body: { enabled: true, nightReport: true, week: Array.from({ length: 7 }, () => ({ day: rec, night: null })) } })).status).toBe(200);
+  expect((await hh.api('PUT', '/v1/me/shifts/override', { token: a.token, body: { day: '2026-01-15', slot: 'day', recipientId: rec } })).status).toBe(200);
+  expect((await hh.api('POST', `/v1/me/share?subscriptionId=${a.subscriptionId}`, { token: a.token, body: { label: 'Babcia', scope: 'now', days: 7, pin: false } })).status).toBe(201);
+  await hh.ctx.db.query('UPDATE shift_settings SET last_report=$2::jsonb WHERE account_id=$1', [a.accountId, JSON.stringify({ at: hh.clock.now().toISOString(), items: [{ person: 'Zosia', lines: ['Minimum 66 mg/dL'] }] })]);
+  return a;
+}
+
+describe('RODO art. 9: dyżury i udostępnianie', () => {
+  it('po eraseAccount i po purge retencji nie zostaje wiersz shift_* ani share_links tego konta (last_report też)', async () => {
+    h = await createHarness();
+    const a = await seedCare(h, '911');
+    const b = await seedCare(h, '922');
+    expect(await careRows(h, a.accountId)).toBeGreaterThan(0);
+    expect(JSON.stringify((await h.ctx.db.query('SELECT last_report FROM shift_settings WHERE account_id=$1', [a.accountId])).rows[0].last_report)).toContain('66 mg/dL');
+
+    await withTx(h.ctx.db, (tx) => eraseAccount(tx, a.accountId, h.clock.now()));
+    expect(await careRows(h, a.accountId)).toBe(0);
+    expect(JSON.stringify((await h.ctx.db.query('SELECT last_report FROM shift_settings WHERE account_id=$1', [b.accountId])).rows[0].last_report)).toContain('66 mg/dL');
+
+    await h.ctx.db.query(
+      `UPDATE subscriptions SET status='scheduled_deletion', deletion_reason='retention', delete_after=$2, deletion_warned_at=$2 WHERE id=$1`,
+      [b.subscriptionId, h.clock.now()],
+    );
+    expect((await h.ctx.db.query('SELECT erase_on_last_purge FROM accounts WHERE id=$1', [b.accountId])).rows[0].erase_on_last_purge).toBe(false);
+    expect(await purgeSubscription(h.ctx, b.subscriptionId)).toBe('deleted');
+    expect(await careRows(h, b.accountId)).toBe(0);
+    expect((await h.ctx.db.query('SELECT email FROM accounts WHERE id=$1', [b.accountId])).rows[0].email).toBe(b.email);
+  });
+
+  it('purge jednej z dwóch osób kasuje jej link i raport z nocy; grafik konta zostaje dla rodzeństwa', async () => {
+    h = await createHarness();
+    const u = await h.signup();
+    const body = (subdomain: string) => ({ planId: 'trial-14d', subdomain, apiSecret: 'free-secret-1234567', method: 'card', settings: { units: 'mg/dl' } });
+    const a = await h.api('POST', '/v1/checkout', { token: u.token, headers: { 'idempotency-key': randomUUID() }, body: body(`p1${Math.random().toString(36).slice(2, 6)}`) });
+    expect(a.status).toBe(202);
+    await h.queue.drain();
+    h.clock.advance(1000);
+    const b = await h.api('POST', '/v1/checkout', { token: u.token, headers: { 'idempotency-key': randomUUID() }, body: body(`p2${Math.random().toString(36).slice(2, 6)}`) });
+    expect(b.status).toBe(202);
+    await h.queue.drain();
+    expect((await h.api('PUT', '/v1/me/shifts', { token: u.token, body: { enabled: true, week: Array.from({ length: 7 }, () => ({ day: null, night: null })) } })).status).toBe(200);
+    for (const [sub, label] of [[a.json.subscriptionId, 'A'], [b.json.subscriptionId, 'B']] as const) {
+      expect((await h.api('POST', `/v1/me/share?subscriptionId=${sub}`, { token: u.token, body: { label, scope: 'now', days: 7, pin: false } })).status).toBe(201);
+    }
+    await h.ctx.db.query('UPDATE shift_settings SET last_report=$2::jsonb WHERE account_id=$1', [u.accountId, JSON.stringify({ at: 'x', items: [{ person: 'Zosia', lines: ['Minimum 66 mg/dL'] }] })]);
+    await h.ctx.db.query(
+      `UPDATE subscriptions SET status='scheduled_deletion', deletion_reason='retention', delete_after=$2, deletion_warned_at=$2 WHERE id=$1`,
+      [a.json.subscriptionId, h.clock.now()],
+    );
+    expect(await purgeSubscription(h.ctx, a.json.subscriptionId)).toBe('deleted');
+    expect((await h.ctx.db.query('SELECT label FROM share_links WHERE account_id=$1 ORDER BY label', [u.accountId])).rows.map((r) => r.label)).toEqual(['B']);
+    const settings = (await h.ctx.db.query('SELECT enabled, last_report FROM shift_settings WHERE account_id=$1', [u.accountId])).rows[0];
+    expect(settings.enabled).toBe(true);
+    expect(settings.last_report).toBeNull();
+    expect(Number((await h.ctx.db.query('SELECT count(*)::int AS n FROM shift_slots WHERE account_id=$1', [u.accountId])).rows[0].n)).toBe(14);
   });
 });

@@ -9,10 +9,22 @@ import { sealLegacySchoolTokens } from './school.js';
  */
 
 /**
+ * Dyżury i Udostępnianie trzymają dane art. 9: `shift_settings.last_report` (imiona i statystyki cukru) oraz linki.
+ * Kasowane przy anonimizacji konta i przy purge ostatniej subskrypcji (retencja nie woła `eraseAccount`).
+ */
+export async function eraseShiftAndShare(tx: Queryable, accountId: string): Promise<void> {
+  await tx.query('DELETE FROM share_links WHERE account_id=$1', [accountId]);
+  await tx.query('DELETE FROM shift_overrides WHERE account_id=$1', [accountId]);
+  await tx.query('DELETE FROM shift_slots WHERE account_id=$1', [accountId]);
+  await tx.query('DELETE FROM shift_settings WHERE account_id=$1', [accountId]);
+}
+
+/**
  * Anonimizacja konta po RODO (DELETE /v1/me): e-mail, hasło, 2FA, zgody, sesje oraz wszystko, co adresowano do tego
  * e-maila (outbox, lista oczekujących) i co trzymało odpowiedzi API (klucze idempotencji). Wywołujący trzyma transakcję.
  */
 export async function eraseAccount(tx: Queryable, accountId: string, now: Date): Promise<void> {
+  await eraseShiftAndShare(tx, accountId);
   const email = (await tx.query('SELECT email FROM accounts WHERE id=$1', [accountId])).rows[0]?.email as string | undefined;
   await tx.query(
     `UPDATE accounts SET email=$2, password_hash=NULL, totp_secret_enc=NULL, totp_enabled=false, consents='{}'::jsonb,
