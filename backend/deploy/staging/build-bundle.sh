@@ -3,6 +3,8 @@
 # W środku: backend/ = `git archive SHA backend`, front z build-front.sh tego commita w backend/deploy/staging/web, BUILD_INFO.json, SHA256SUMS.
 # Obok paczki <paczka>.sha256 do kontroli po skopiowaniu. Buduje ją workflow .github/workflows/staging-bundle.yml (README-STAGING.md → „Paczka z GitHub Actions”).
 # Lokalnie: Linux (GNU tar, sha256sum) i Node w wersji NODE_VERSION z .github/workflows/ci.yml.
+# Pole ci w BUILD_INFO.json (CI_RUN_ID, CI_RUN_ATTEMPT, CI_RUN_URL, CI_EVENT, CI_HEAD_BRANCH, CI_CONCLUSION) ustawia tylko workflow po
+# .github/scripts/staging-bundle-ci-gate.sh; bez nich ci = null, czyli paczka nie do wdrożenia.
 #   backend/deploy/staging/build-bundle.sh [SHA] [KATALOG]
 set -euo pipefail
 die() { echo "BŁĄD: $*" >&2; exit 1; }
@@ -44,6 +46,10 @@ if grep -rlF -e createMockBundle -e gh-mock-db "$STAGING/web"; then die "front z
 
 # Front jest zbudowany w środowisku użytkownika; kontrole i pakowanie niżej nie mogą zależeć od lokalizacji.
 export LC_ALL=C
+if [ -n "${CI_RUN_ID:-}" ]; then
+  [ "${CI_CONCLUSION:-}" = success ] && [ "${CI_EVENT:-}" = push ] && [ "${CI_HEAD_BRANCH:-}" = main ] \
+    || die "CI_RUN_ID=$CI_RUN_ID bez zielonego CI z pusha na main (CI_CONCLUSION/CI_EVENT/CI_HEAD_BRANCH)"
+fi
 BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 COMMIT_EPOCH="$(git -C "$ROOT" show -s --format=%ct "$SHA")"
 BI_NAME="$NAME" BI_SHA="$SHA" BI_SHORT="$SHORT" BI_BUILT_AT="$BUILT_AT" BI_ENTRY="$ENTRY" BI_HOSTS="$HOSTS" \
@@ -77,7 +83,17 @@ const info = {
         attempt: num(e.GITHUB_RUN_ATTEMPT),
         event: e.GITHUB_EVENT_NAME,
         url: `${e.GITHUB_SERVER_URL}/${e.GITHUB_REPOSITORY}/actions/runs/${e.GITHUB_RUN_ID}`,
-        ciRunId: num(e.CI_RUN_ID),
+      }
+    : null,
+  ci: e.CI_RUN_ID
+    ? {
+        workflow: '.github/workflows/ci.yml',
+        runId: num(e.CI_RUN_ID),
+        attempt: num(e.CI_RUN_ATTEMPT),
+        url: e.CI_RUN_URL,
+        event: e.CI_EVENT,
+        headBranch: e.CI_HEAD_BRANCH,
+        conclusion: e.CI_CONCLUSION,
       }
     : null,
 };

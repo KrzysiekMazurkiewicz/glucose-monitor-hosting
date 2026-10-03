@@ -1,5 +1,7 @@
 # Paczka stagingu dla QNAP-a (bez git i node na NAS-ie): glucohost-staging-<sha12>.tgz z commita, który przeszedł CI.
 # Budowa: backend/deploy/staging/build-bundle.sh. Układ, BUILD_INFO.json i pobieranie: README-STAGING.md → „Paczka z GitHub Actions”.
+# Paczka do wdrożenia powstaje tylko po bramce .github/scripts/staging-bundle-ci-gate.sh (zielone CI z pusha na main dla tego SHA);
+# czerwone, anulowane albo niedokończone CI kończy przebieg błędem. Paczka z PR-a ma ci = null i nie ma SHA w nazwie przebiegu.
 name: Staging bundle
 
 on:
@@ -10,23 +12,24 @@ on:
   workflow_dispatch:
     inputs:
       sha:
-        description: Pełny SHA commita (40 znaków); puste = HEAD wybranej gałęzi
+        description: Pełny SHA commita z main (40 małych znaków hex); puste = HEAD wybranej gałęzi. Wymaga zielonego CI z pusha na main
         required: false
         default: ""
-      require_ci:
-        description: Wymagaj udanego przebiegu CI dla tego SHA
-        type: boolean
-        default: true
   pull_request:
     paths:
       - .github/workflows/staging-bundle.yml
+      - .github/scripts/staging-bundle-*
       - backend/deploy/staging/build-bundle.sh
       - backend/deploy/staging/build-front.sh
       - app/vite.config.ts
       - app/src/lib/buildGuard.ts
 
 # Pełny SHA w nazwie przebiegu: po nim szuka się paczki dla commita (head_sha przebiegu workflow_run to HEAD main, nie zawsze ten commit).
-run-name: Staging bundle ${{ github.event.workflow_run.head_sha || inputs.sha || github.event.pull_request.head.sha || github.sha }} (${{ github.event_name }})
+run-name: >-
+  Staging bundle ${{ github.event_name == 'pull_request'
+  && format('PR #{0} (pull_request, nie do wdrożenia)', github.event.pull_request.number)
+  || format('{0} ({1}{2})', github.event.workflow_run.head_sha || inputs.sha || github.sha, github.event_name,
+  github.event_name == 'workflow_run' && format(', CI {0}', github.event.workflow_run.conclusion) || '') }}
 
 permissions:
   contents: read
@@ -38,13 +41,8 @@ concurrency:
 
 jobs:
   bundle:
-    name: bundle (backend + front, BUILD_INFO.json, SHA256SUMS)
-    # workflow_run: tylko udane CI z pusha na main w tym repozytorium
-    if: >-
-      github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'push' &&
-       github.event.workflow_run.head_repository.full_name == github.repository)
+    name: bundle (bramka CI, backend + front, BUILD_INFO.json, SHA256SUMS)
+    # Bez `if` na poziomie joba: pominięty job dawałby przebieg bez paczki z SHA w nazwie. Czerwone CI ma kończyć przebieg błędem.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -54,34 +52,37 @@ jobs:
       - name: Commit do spakowania
         id: target
         env:
-          GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           WORKFLOW_RUN_SHA: ${{ github.event.workflow_run.head_sha }}
           WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
           PR_SHA: ${{ github.event.pull_request.head.sha }}
           DISPATCH_SHA: ${{ inputs.sha }}
-          REQUIRE_CI: ${{ inputs.require_ci }}
         run: |
           ci_run=""
           case "$EVENT" in
             workflow_run) sha="$WORKFLOW_RUN_SHA"; ci_run="$WORKFLOW_RUN_ID" ;;
             pull_request) sha="$PR_SHA" ;;
-            workflow_dispatch) sha="$(printf '%s' "${DISPATCH_SHA:-$GITHUB_SHA}" | tr -d '[:space:]' | tr 'A-F' 'a-f')" ;;
+            workflow_dispatch) sha="${DISPATCH_SHA:-$GITHUB_SHA}" ;;
             *) echo "::error::Nieobsługiwane zdarzenie $EVENT"; exit 1 ;;
           esac
-          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SHA musi mieć 40 znaków hex: '$sha'"; exit 1; }
-          if [ "$EVENT" = workflow_dispatch ]; then
-            ci_run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')"
-            if [ -z "$ci_run" ] && [ "$REQUIRE_CI" = true ]; then
-              echo "::error::Brak udanego przebiegu CI dla $sha (require_ci=false pomija ten warunek)"; exit 1
-            fi
-          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SHA musi mieć 40 małych znaków hex: '$sha'"; exit 1; }
           { echo "sha=$sha"; echo "ci_run_id=$ci_run"; } >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v4
         with:
           ref: ${{ steps.target.outputs.sha }}
           persist-credentials: false
+
+      - name: Bramka CI (zielone CI z pusha na main dla tego SHA)
+        id: gate
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.target.outputs.sha }}
+          CI_RUN_ID: ${{ steps.target.outputs.ci_run_id }}
+        run: |
+          [ -x .github/scripts/staging-bundle-ci-gate.sh ] || { echo "::error::Brak paczki: commit $SHA nie ma .github/scripts/staging-bundle-ci-gate.sh"; exit 1; }
+          .github/scripts/staging-bundle-ci-gate.sh "$SHA" "$CI_RUN_ID"
 
       # Ta sama wersja Node co CI dla tego commita
       - name: Wersja Node z ci.yml
@@ -101,7 +102,12 @@ jobs:
         id: bundle
         env:
           SHA: ${{ steps.target.outputs.sha }}
-          CI_RUN_ID: ${{ steps.target.outputs.ci_run_id }}
+          CI_RUN_ID: ${{ steps.gate.outputs.ci_run_id }}
+          CI_RUN_ATTEMPT: ${{ steps.gate.outputs.ci_run_attempt }}
+          CI_RUN_URL: ${{ steps.gate.outputs.ci_run_url }}
+          CI_EVENT: ${{ steps.gate.outputs.ci_event }}
+          CI_HEAD_BRANCH: ${{ steps.gate.outputs.ci_head_branch }}
+          CI_CONCLUSION: ${{ steps.gate.outputs.ci_conclusion }}
         run: |
           [ -x backend/deploy/staging/build-bundle.sh ] || { echo "::error::Commit $SHA nie ma backend/deploy/staging/build-bundle.sh"; exit 1; }
           backend/deploy/staging/build-bundle.sh "$SHA" "$RUNNER_TEMP/staging-bundle"
@@ -129,17 +135,17 @@ jobs:
           ENTRY: ${{ steps.bundle.outputs.entry }}
           FILES: ${{ steps.bundle.outputs.files }}
           ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
-          CI_RUN_ID: ${{ steps.target.outputs.ci_run_id }}
+          CI_RUN_ID: ${{ steps.gate.outputs.ci_run_id }}
+          CI_RUN_URL: ${{ steps.gate.outputs.ci_run_url }}
           EVENT: ${{ github.event_name }}
           HEAD_REF: ${{ github.head_ref }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
-          SERVER: ${{ github.server_url }}
         run: |
-          if [ -n "$CI_RUN_ID" ]; then CI_LINE="[$CI_RUN_ID]($SERVER/$REPO/actions/runs/$CI_RUN_ID)"; else CI_LINE="nie sprawdzano"; fi
+          if [ -n "$CI_RUN_ID" ]; then CI_LINE="[$CI_RUN_ID]($CI_RUN_URL): push na \`main\`, success"; else CI_LINE="nie sprawdzano (\`ci\` = \`null\`)"; fi
           NOTE=""
           if [ "$EVENT" = pull_request ]; then
-            NOTE="> Przebieg z PR (gałąź \`$HEAD_REF\`): paczka do sprawdzenia, nie do wdrożenia. Wdraża się paczki commitów z \`main\`."
+            NOTE="> Przebieg z PR (gałąź \`$HEAD_REF\`): paczka do sprawdzenia, **nie do wdrożenia** (\`BUILD_INFO.json\` → \`ci\` = \`null\`). Wdraża się tylko paczki z przebiegów \`workflow_run\`/\`workflow_dispatch\` po zielonym CI na \`main\`."
           fi
           export CI_LINE NOTE
           # shellcheck disable=SC2016  # lista zmiennych dla envsubst; $GH_TOKEN w poleceniach zostaje dosłownie
@@ -197,6 +203,7 @@ jobs:
         env:
           SHA: ${{ needs.bundle.outputs.sha }}
           FILE: ${{ needs.bundle.outputs.file }}
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
           entries() { find . -mindepth 1 -maxdepth 1 -printf '%P\n' | LC_ALL=C sort | tr '\n' ' '; }
@@ -209,7 +216,29 @@ jobs:
           test -f backend/deploy/staging/web/index.html -a -f backend/deploy/staging/Dockerfile -a -f backend/Dockerfile.orchestrator
           jq -e --arg sha "$SHA" '.commit == $sha and .commitShort == ($sha | .[0:12]) and .appEnv.APP_COMMIT == $sha and .appEnv.APP_BUILT_AT == .builtAt
             and (.builtAt | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) and .front.VITE_API_MODE == "http"' BUILD_INFO.json
+          if [ "$EVENT" = pull_request ]; then
+            jq -e '.ci == null' BUILD_INFO.json
+          else
+            jq -e '.ci.workflow == ".github/workflows/ci.yml" and (.ci.runId | type) == "number" and .ci.event == "push"
+              and .ci.headBranch == "main" and .ci.conclusion == "success"' BUILD_INFO.json
+          fi
           if tar -tzf "../$FILE" | grep -E '(^|/)(node_modules|\.git)(/|$)|(^|/)\.env[^/]*$' | grep -v '\.example$'; then
             echo "::error::Paczka zawiera node_modules, .git albo pliki .env* (poza *.example)"; exit 1
           fi
           echo "OK: $FILE ($(wc -l < SHA256SUMS) plików), commit $SHA"
+
+  # Test negatywny bramki: czerwone, anulowane i obce CI => brak paczki (kod 1), zielone CI z pusha na main => 0
+  ci-gate-test:
+    name: ci-gate-test (czerwone CI → brak paczki)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: staging-bundle-ci-gate-test.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/staging-bundle-ci-gate-test.sh
