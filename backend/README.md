@@ -70,7 +70,7 @@ npm run typecheck
 
 ## Czego nie zweryfikowano (nie uruchamiane na tej maszynie)
 - Tryb `dev:api:fake` sprawdzony uruchomieniem procesu (start, `GET /v1/billing/capabilities`, odmowa przy `NODE_ENV=production`) i testem end-to-end na fake'ach; nie był używany z przeglądarką ani z prawdziwym Redisem.
-- Stripe: `StripePaymentProvider` (poza weryfikacją podpisu), BLIK `recurring` (API w preview – dostępność na koncie nieznana), PayPal recurring, SEPA Debit i Przelewy24 (tylko `payment_method_types`, nie uruchamiane na Stripe test), Apple/Google Pay (= `card`, konfiguracja konta poza backendem), przypięta wersja API.
+- Stripe: `StripePaymentProvider` (poza weryfikacją podpisu), BLIK `recurring` (API w preview – dostępność na koncie nieznana), PayPal recurring, SEPA Debit i Przelewy24 (tylko `allowed_payment_method_types`, nie uruchamiane na Stripe test), Apple/Google Pay (= `card`, konfiguracja konta poza backendem), przypięta wersja API.
 - Pakiet `deploy/staging/`: `docker build`/`docker compose up` NIE były uruchamiane (brak Dockera na maszynie deweloperskiej); sprawdzono `docker compose config`, `nginx -t`, build i start na zależnościach produkcyjnych oraz przebieg w Chromium na Postgresie/nginx poza kontenerami.
 - Cookie/CSRF sprawdzone testami na `inject` (nie w przeglądarce, nie przez HTTPS/proxy); działanie `SameSite=Lax` między prawdziwymi domenami frontu i API nie było testowane.
 - `DockerContainerRuntime` (prawdziwy Docker), `docker-guard` działa tylko na testach jednostkowych polityki (34), nie na prawdziwym sockecie.
