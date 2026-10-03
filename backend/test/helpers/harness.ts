@@ -112,6 +112,9 @@ export async function createHarness(o: { env?: Record<string, string>; start?: s
     aaps: { dir: aapsDir, vault: aapsVault, runner: aapsRunner, versions: aapsVersions },
     async close() {
       await app.close();
+      // pool.end() kończy się, zanim klienci zamkną gniazda; DROP … WITH (FORCE) niżej potrafi trafić zamykającego się
+      // klienta (57P01), a pula bez nasłuchu 'error' rzuca to jako nieobsłużony wyjątek i Vitest kończy się kodem 1
+      db.on('error', () => {});
       await db.end();
       rmSync(aapsDir, { recursive: true, force: true });
       const a = new pg.Client({ connectionString: adminUrl });
