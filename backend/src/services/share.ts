@@ -161,22 +161,25 @@ export async function sharedView(ctx: Ctx, token: string, pin: string | undefine
       throw new ProblemError(429, 'pin_locked', 'Too many wrong PINs – try again later', { retryAfterSeconds: Math.ceil((new Date(r.locked_until).getTime() - nowMs) / 1000) });
     }
     if (!pin) throw new ProblemError(401, 'pin_required', 'This link needs a PIN');
-    // próba rezerwowana atomowo PRZED porównaniem: równoległe zapytania nie zobaczą tego samego licznika,
-    // więc na jedno okno blokady przypada najwyżej PIN_TRIES porównań
+    // próba rezerwowana atomowo PRZED porównaniem, a piąta próba w TYM SAMYM zapytaniu ustawia blokadę: równoległe
+    // zapytania nie zobaczą tego samego licznika i nie ma stanu „licznik pełny, blokady brak” (zablokowany na zawsze)
+    const lockAt = new Date(nowMs + LOCK_MS);
     const att = (await ctx.db.query(
-      `UPDATE share_links SET pin_fails = pin_fails + 1
-        WHERE id=$1 AND (locked_until IS NULL OR locked_until <= $2) AND pin_fails < $3 RETURNING pin_fails`,
-      [r.id, now, PIN_TRIES],
-    )).rows[0] as { pin_fails: number } | undefined;
+      `UPDATE share_links
+          SET pin_fails = CASE WHEN pin_fails + 1 >= $3 THEN 0 ELSE pin_fails + 1 END,
+              locked_until = CASE WHEN pin_fails + 1 >= $3 THEN $4 ELSE locked_until END
+        WHERE id=$1 AND (locked_until IS NULL OR locked_until <= $2)
+        RETURNING pin_fails, locked_until`,
+      [r.id, now, PIN_TRIES, lockAt],
+    )).rows[0] as { pin_fails: number; locked_until: Date | null } | undefined;
     if (!att) throw new ProblemError(429, 'pin_locked', 'Too many wrong PINs – try again later', { retryAfterSeconds: LOCK_MS / 1000 });
+    const lastTry = !!att.locked_until && new Date(att.locked_until).getTime() > nowMs;
     if (!/^\d{4}$/.test(pin) || !samePin(pinHash(token, pin), r.pin_hash)) {
-      if (att.pin_fails >= PIN_TRIES) {
-        await ctx.db.query('UPDATE share_links SET pin_fails=0, locked_until=$2 WHERE id=$1', [r.id, new Date(nowMs + LOCK_MS)]);
-        throw new ProblemError(429, 'pin_locked', 'Too many wrong PINs – try again later', { retryAfterSeconds: LOCK_MS / 1000 });
-      }
+      if (lastTry) throw new ProblemError(429, 'pin_locked', 'Too many wrong PINs – try again later', { retryAfterSeconds: LOCK_MS / 1000 });
       throw new ProblemError(401, 'pin_invalid', 'Wrong PIN', { triesLeft: PIN_TRIES - att.pin_fails });
     }
-    await ctx.db.query('UPDATE share_links SET pin_fails=0 WHERE id=$1', [r.id]);
+    // dobry PIN (także jako piąta próba): licznik i blokada od zera
+    await ctx.db.query('UPDATE share_links SET pin_fails=0, locked_until=NULL WHERE id=$1', [r.id]);
   }
   // licznik otwarć: najwyżej raz na 5 min (widok odświeża się co minutę)
   if (!r.viewed_at || nowMs - new Date(r.viewed_at).getTime() > 5 * MIN) await ctx.db.query('UPDATE share_links SET viewed_at=$2, views=views+1 WHERE id=$1', [r.id, now]);
