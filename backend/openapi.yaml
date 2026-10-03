@@ -2196,7 +2196,7 @@ components:
         instanceUrl: { type: string, format: uri }
     Subscription:
       type: object
-      required: [id, status, plan, billingMode]
+      required: [id, status, plan, entitlements, billingMode]
       properties:
         id: { type: string, format: uuid }
         status: { enum: [pending, active, past_due, suspended, deleted] }

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import pg from 'pg';
 import { inject } from 'vitest';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 import { MIGRATIONS_DIR } from '../../src/db.js';
 import { StripeFixtures, createHarness, payRecurring, placeOrder, stripeEvent, subRow, type Harness } from '../helpers/harness.js';
 import { IN_WINDOW, createKey, makeAdmin, runToEnd } from '../helpers/aaps.js';
@@ -124,12 +125,22 @@ describe('GET /v1/plans – podpowiedź waluty', () => {
     expect((await plans({ 'cf-ipcountry': 'US' }, '?currency=EUR')).json.suggestedCurrency).toBe('EUR');
     const body = (await plans({ 'cf-ipcountry': 'PL' })).json;
     expect(JSON.stringify(body)).not.toMatch(/cf-ipcountry|country/i);
+    const spec = parse(readFileSync(new URL('../../openapi.yaml', import.meta.url), 'utf8'));
+    const item = body.items.find((p: { id: string }) => p.id === 'standard');
+    expect(Object.keys(item).sort()).toEqual(Object.keys(spec.components.schemas.Plan.properties).sort());
+    expect(Object.keys(item.features[0]).sort()).toEqual(Object.keys(spec.components.schemas.PlanFeature.properties).sort());
+    expect(Object.keys(item.prices.month.EUR)).toEqual(['priceMinor']);
+    expect(item.prices.year.EUR.priceMinor).toBe(3490);
   });
 });
 
 describe('Plus tylko roczny i snapshot ceny', () => {
   it('miesiąc na Plusie: 422 przy zamówieniu, zmianie planu i odnowieniu; Standard → Plus roczny na tej samej subskrypcji', async () => {
     await enablePlus();
+    const admin = await makeAdmin(h);
+    const adminMonth = await h.api('PUT', '/v1/admin/plans/plus', { token: admin.token, body: { prices: [{ interval: 'month', currency: 'EUR', priceMinor: 1000 }] } });
+    expect(adminMonth.status).toBe(422);
+    expect(adminMonth.json.code).toBe('plus_yearly_only');
     const u = await h.signup();
     const month = await h.api('POST', '/v1/checkout', {
       token: u.token, headers: idem(),
@@ -299,6 +310,30 @@ describe('uprawnienia planu', () => {
       expect(r.status).toBe(403);
       expect(r.json.code).toBe('admin_2fa_required');
     }
+  });
+
+  it('ponowne dodanie funkcji zdejmuje termin końca; podgląd ma tę samą liczbę co zapis', async () => {
+    const admin = await makeAdmin(h);
+    const o = await placeOrder(h);
+    await payRecurring(h, o, { amount: 349 });
+    await h.queue.drain();
+    const without = ['backups', 'support'];
+    const previewOff = await h.api('POST', '/v1/admin/plans/standard/features/preview', {
+      token: admin.token, body: { features: without, featureRemoval: 'end_of_period' },
+    });
+    expect(previewOff.json.affectedCustomers).toBe(1);
+    await h.api('PUT', '/v1/admin/plans/standard', { token: admin.token, body: { features: without, featureRemoval: 'end_of_period' } });
+    expect((await h.ctx.db.query(`SELECT valid_until FROM subscription_entitlements WHERE subscription_id=$1 AND feature_key='export'`, [o.subscriptionId])).rows[0].valid_until).toBeTruthy();
+
+    const back = ['backups', 'export', 'support'];
+    const previewOn = await h.api('POST', '/v1/admin/plans/standard/features/preview', { token: admin.token, body: { features: back } });
+    expect(previewOn.json.affectedCustomers).toBe(1);
+    await h.api('PUT', '/v1/admin/plans/standard', { token: admin.token, body: { features: back } });
+    expect((await h.ctx.db.query(`SELECT source, valid_until FROM subscription_entitlements WHERE subscription_id=$1 AND feature_key='export'`, [o.subscriptionId])).rows[0]).toMatchObject({ source: 'plan', valid_until: null });
+    const previewDone = await h.api('POST', '/v1/admin/plans/standard/features/preview', { token: admin.token, body: { features: back } });
+    expect(previewDone.json.affectedCustomers).toBe(0);
+    const sub = (await h.api('GET', '/v1/me/subscription', { token: o.token })).json;
+    expect(sub.entitlements.find((e: { key: string }) => e.key === 'export')).toEqual({ key: 'export', source: 'plan' });
   });
 
   it('grant plus daje aaps_build i nie pozwala zamówić Plusa miesięcznie', async () => {

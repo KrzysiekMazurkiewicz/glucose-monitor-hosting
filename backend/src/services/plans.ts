@@ -342,15 +342,19 @@ export async function applyFeatureSet(
     let touched = false;
     for (const key of added) {
       const row = byKey.get(key);
-      if (!row || row.source === 'retained' || (row.valid_until && new Date(row.valid_until).getTime() <= now.getTime())) {
-        touched = true;
-        if (!dryRun) {
-          await db.query(
-            `INSERT INTO subscription_entitlements (subscription_id, feature_key, source, valid_until, created_at) VALUES ($1,$2,'plan',NULL,$3)
-             ON CONFLICT (subscription_id, feature_key) DO UPDATE SET source='plan', valid_until=NULL`,
-            [c.id, key, now],
-          );
-        }
+      const until = row?.valid_until ? new Date(row.valid_until).getTime() : null;
+      // Aktywny grant zostaje grantem. Plan bez terminu już jest. Retained, brak wiersza i plan z terminem końca (także przyszłym) dostają source=plan od razu.
+      const grantStillValid = row?.source === 'grant' && (until === null || until > now.getTime());
+      const unlimitedPlan = row?.source === 'plan' && until === null;
+      if (grantStillValid || unlimitedPlan) continue;
+      touched = true;
+      if (!dryRun) {
+        await db.query(
+          `INSERT INTO subscription_entitlements (subscription_id, feature_key, source, valid_until, created_at) VALUES ($1,$2,'plan',NULL,$3)
+           ON CONFLICT (subscription_id, feature_key) DO UPDATE SET source='plan', valid_until=NULL
+           WHERE subscription_entitlements.source <> 'grant' OR subscription_entitlements.valid_until <= $3`,
+          [c.id, key, now],
+        );
       }
     }
     for (const key of removed) {
@@ -509,7 +513,7 @@ export async function adminUpdatePlan(ctx: Ctx, adminId: string, id: string, b: 
   if (b.trialDays !== undefined && p.tier !== 'trial') errors.push({ field: 'trialDays', code: 'not_trial', message: 'Only the trial plan has a length in days' });
   if (b.prices && p.tier === 'trial') errors.push({ field: 'prices', code: 'trial_plan', message: 'The trial plan stays free' });
   if (b.prices && p.tier === 'plus' && b.prices.some((x) => x.interval === 'month')) {
-    errors.push({ field: 'prices', code: 'plus_yearly_only', message: 'Plus has no monthly price' });
+    throw new ProblemError(422, 'plus_yearly_only', 'Plus has no monthly price', { interval: 'month' });
   }
   if (b.prices && p.tier !== 'trial') {
     for (const cell of b.prices) {
