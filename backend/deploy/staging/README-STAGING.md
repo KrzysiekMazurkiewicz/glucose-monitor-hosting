@@ -190,6 +190,8 @@ W artefakcie obok paczki leży `<paczka>.sha256` do kontroli po skopiowaniu. Job
 | `DEV_FAKES`, `ALLOW_FAKES_IN_PRODUCTION` | `true`, `true` | tryb fake; bez drugiej flagi backend odmawia startu przy `production` |
 | `TRUST_PROXY` | `172.29.28.0/22` (przykład) | komu API wierzy w `X-Forwarded-For`: **podsieć sieci `back`** (lista IP/CIDR; backend akceptuje też `false` i `true`; **liczba skoków, np. `1`, nie działa** i zatrzymuje start). Wartość zależy od sieci Dockera na hoście – sprawdź i wpisz własną. **Nie ustawiaj `true`**. Szczegóły w „HTTPS za Nginx Proxy Manager” |
 | `LOG_LEVEL` | `info` | logi JSON (`docker compose logs api`): access-log (metoda, ścieżka bez query, status, czas, `requestId`) i błędy 500; sekrety redagowane |
+| `BACKUP_MANIFEST_PATH`, `BACKUP_REQUESTS_DIR` | puste | panel backupów hosta; puste = wyłączony (`503 backup_not_configured`). Patrz niżej |
+| `BACKUP_ALERT_EMAIL` | puste | jeden adres alarmu o backupie hosta; puste = alarm wyłączony (warn w logu, start bez błędu). Nie trzymaj tu prawdziwego adresu |
 | `COOKIE_SECURE` | `false` | staging po HTTP; **nigdy `false` na publicznym HTTPS** |
 | `SESSION_BEARER_ENABLED` | `false` | front używa wyłącznie cookie; `true` dodaje Bearer (np. do skryptów curl) |
 | `RETENTION_DAYS`, `DELETION_WARNING_DAYS` | `60`, `14` | konfigurowalne; na stagingu **bez efektu** (brak schedulera), widoczne tylko w `GET /v1/me` |
@@ -228,6 +230,16 @@ docker compose --env-file .env.staging down -v            # + usunięcie wolumen
 docker rmi glucohost-backend:staging                      # opcjonalnie: obraz
 ```
 Nic poza zasobami `glucohost-staging-*` i obrazem `glucohost-backend:staging` nie jest tworzone ani usuwane.
+
+## Panel backupów hosta (manifest skryptu na QNAP)
+
+Nocny backup (pg_dump, zrzuty Mongo, konfiguracja z `ENCRYPTION_KEY`, szyfrowanie GPG) robi **osobny skrypt na hoście**, nie ta aplikacja. Po przebiegu zapisuje `manifest.json`. API tylko go czyta (`BACKUP_MANIFEST_PATH`). Zlecenia „zrób teraz” i „usuń” zapisuje jako `run-now.json` albo `delete-<id>.json` w `BACKUP_REQUESTS_DIR` (atomowo, tryb `0600`). Skrypt zagląda tam co minutę.
+
+Oba puste = panel wyłączony. Kontener nie dostaje roota, `docker.sock` ani katalogu z archiwami. Wolumen manifestu montuj tylko do odczytu, katalog zleceń tylko do zapisu. Odtwarzanie jest na QNAP-ie; w API nie ma pobierania ani restore.
+
+Orchestrator w istniejącej pętli (co 30 minut) sprawdza manifest. Gdy kopia jest nieaktualna (`stale`) albo ostatni test odtwarzania ma `ok: false`, idzie jeden mail na `BACKUP_ALERT_EMAIL` (ten sam mailer: Resend / outbox), najwyżej raz na 24 godziny. Pusty adres wyłącza alarm: w logu jest `warn`, proces wstaje normalnie. Treść maila nie zawiera błędów ze skryptu ani ścieżek.
+
+Manifest ze skryptu może mieć pola `storage`, `last_run`, `last_request`, `alarms`, `errors`, `generated_at` oraz inne nieznane — parser ich nie odrzuca. Najwyżej 60 wpisów. Status całości `ok` / `partial` / `error`. Cel `google_drive` bywa `ok` / `missing` / `error`. Gdy `storage.google_drive` = `not_configured`, `missing` na tym celu jest stanem oczekiwanym (w API widać go jako `unverified`, nie jako błąd) i sam nie wysyła alarmu. `stale` liczy tylko cele `ok`.
 
 ## Backup i restore bazy
 ```bash
