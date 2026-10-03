@@ -713,6 +713,7 @@
   "problem_payment_declined": "Płatność została odrzucona. Nic nie pobrano. Spróbuj innej metody.",
   "problem_payment_not_found": "Ta płatność już nie istnieje. Odśwież listę.",
   "problem_payment_not_received_on_admin_suspended": "Ta płatność nie wpłynęła na koncie zawieszonym przez administratora, więc nie można jej oznaczyć jako zwróconej.",
+  "problem_payment_provider_error": "Operator płatności chwilowo nie odpowiada. Nic nie zostało pobrane. Spróbuj ponownie za kilka minut.",
   "problem_plan_not_found": "Ten plan jest niedostępny.",
   "problem_provisioning_failed": "Nie udało się dokończyć zakładania instancji. Możesz bezpiecznie spróbować ponownie.",
   "problem_rate_limited": "Zbyt wiele prób. Odczekaj chwilę i spróbuj ponownie.",

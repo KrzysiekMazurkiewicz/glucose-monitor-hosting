@@ -57,7 +57,7 @@ describe('locales', () => {
       'renewal_not_allowed', 'free_plan', 'cancel_not_allowed', 'plan_not_found', 'subscription_not_found', 'instance_not_running', 'invalid_credentials', 'invalid_token', 'csrf_invalid', 'token_expired',
       'token_used', 'admin_2fa_required', 'totp_required', 'method_not_available', 'currency_not_supported_for_method', 'invalid_instance_settings', 'payment_not_found',
       'payment_not_received_on_admin_suspended', 'instance_not_found', 'empty_body', 'invalid_payload', 'invalid_signature', 'webhook_event_not_found', 'not_in_review',
-      'aaps_window_invalid', 'aaps_window_forbidden', 'builder_unavailable', 'version_not_allowed', 'versions_unavailable', 'refresh_throttled', 'download_expired', 'aaps_key_limit_reached', 'aaps_limit_reached', 'aaps_builder_busy', 'bad_request', 'payload_too_large', 'unsupported_media_type', 'internal_error', 'network_error', 'server_error', 'not_in_backend',
+      'aaps_window_invalid', 'aaps_window_forbidden', 'builder_unavailable', 'version_not_allowed', 'versions_unavailable', 'refresh_throttled', 'download_expired', 'aaps_key_limit_reached', 'aaps_limit_reached', 'aaps_builder_busy', 'bad_request', 'payload_too_large', 'unsupported_media_type', 'internal_error', 'network_error', 'server_error', 'not_in_backend', 'payment_provider_error',
     ];
     for (const lang of ['en', 'pl', 'de']) for (const c of codes) expect(L[lang]![`problem_${c}`], `${lang}.problem_${c}`).toBeTruthy();
   });
