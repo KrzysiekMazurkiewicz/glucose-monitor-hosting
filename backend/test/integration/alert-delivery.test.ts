@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MIGRATIONS_DIR } from '../../src/db.js';
 import { renderMail } from '../../src/infra/mail-templates.js';
+import { runCareTick } from '../../src/orchestrator/scheduler.js';
 import { DELIVERY_ATTEMPTS, evaluateAlerts, flushAlerts, pollTelegram } from '../../src/services/alerts.js';
 import { pollGlucose } from '../../src/services/glucose.js';
 import { enqueueEmail, flushOutbox } from '../../src/services/outbox.js';
@@ -59,7 +60,7 @@ describe('Powiadomienia: niezawodna wysyłka (ponowienia, zajmowanie kolejki)', 
     h.telegram.failing.add('111');
     await setReadings(h, f.instanceId, [90, 75, 62, 52]);
     expect((await evaluateAlerts(h.ctx)).queued).toBe(1);
-    expect(await flushAlerts(h.ctx)).toEqual({ sent: 0, failed: 0, retrying: 1 });
+    expect(await flushAlerts(h.ctx)).toEqual({ sent: 0, failed: 0, retrying: 1, emails: 0 });
     let [row] = await logOf(h, f.instanceId, 'urgent_low');
     expect(row).toMatchObject({ status: 'queued', attempts: 1, last_error: 'telegram_send_failed', delivered: 'Ola · Telegram', claimed_until: null });
     expect(row.next_attempt_at.getTime() - h.clock.now().getTime()).toBe(30_000);
@@ -70,13 +71,31 @@ describe('Powiadomienia: niezawodna wysyłka (ponowienia, zajmowanie kolejki)', 
     // przed czasem ponowienia nic się nie dzieje
     h.telegram.failing.delete('111');
     h.clock.advance(29_000);
-    expect(await flushAlerts(h.ctx)).toEqual({ sent: 0, failed: 0, retrying: 0 });
+    expect(await flushAlerts(h.ctx)).toEqual({ sent: 0, failed: 0, retrying: 0, emails: 0 });
     h.clock.advance(1_000);
-    expect(await flushAlerts(h.ctx)).toEqual({ sent: 1, failed: 0, retrying: 0 });
+    expect(await flushAlerts(h.ctx)).toEqual({ sent: 1, failed: 0, retrying: 0, emails: 0 });
     [row] = await logOf(h, f.instanceId, 'urgent_low');
     expect(row).toMatchObject({ status: 'sent', attempts: 2, delivered: 'Ola, Kamil · Telegram', last_error: null, next_attempt_at: null });
     expect(deliveriesOf(h, '111', row.id)).toBe(1);
     expect(deliveriesOf(h, '222', row.id)).toBe(1);
+  });
+
+  it('chwilowy błąd Telegrama: e-mail alarmu wychodzi w tym samym przebiegu pętli opieki, nie czeka na pętlę utrzymania', async () => {
+    h = await createHarness();
+    const f = await family(h, [['111', 'Kamil']]);
+    await h.api('PUT', `/v1/me/alerts?subscriptionId=${f.subscriptionId}`, { token: f.token, body: { rules: [{ rule: 'urgent_low', enabled: true, telegram: true, email: true }] } });
+    h.telegram.failing.add('111');
+    await setReadings(h, f.instanceId, [90, 75, 62, 52]);
+    h.ctx.nightscout = undefined; // odczyty ustawione wyżej; pollGlucose w przebiegu ich nie nadpisze
+    await flushOutbox(h.ctx); // poczta z rejestracji i zakupu
+    const rep = await runCareTick(h.ctx);
+    expect(rep.errors).toEqual([]);
+    expect(rep.alerts).toMatchObject({ queued: 1, sent: 0, failed: 0, retrying: 1 });
+    expect(rep.emails).toEqual({ sent: 1, failed: 0 });
+    expect(h.mailer.sent.filter((m) => m.template === 'glucose_alert')).toHaveLength(1);
+    const [row] = await logOf(h, f.instanceId, 'urgent_low');
+    expect(row).toMatchObject({ status: 'queued', attempts: 1, delivered: 'e-mail', last_error: 'telegram_send_failed' });
+    expect((await h.ctx.db.query(`SELECT status FROM email_outbox WHERE dedupe_key=$1`, [`alert:${row.id}`])).rows).toEqual([{ status: 'sent' }]);
   });
 
   it(`trwały błąd: przerwy 30 s, 1, 2, 4 min, „failed” po ${DELIVERY_ATTEMPTS} próbach; niedostarczony alarm nie daje „koniec alarmu”, spóźniony nie wychodzi`, async () => {

@@ -488,26 +488,31 @@ async function claimNext(ctx: Ctx, now: Date): Promise<ClaimedRow | undefined> {
   )).rows[0] as ClaimedRow | undefined;
 }
 
-/** Scheduler: wysyłka kolejki – Telegram do odbiorców konta, e-mail do właściciela (outbox); chwilowe błędy Telegrama ponawiane */
-export async function flushAlerts(ctx: Ctx, opts: { budgetMs?: number } = {}): Promise<{ sent: number; failed: number; retrying: number }> {
+/**
+ * Scheduler: wysyłka kolejki – Telegram do odbiorców konta, e-mail do właściciela (outbox); chwilowe błędy Telegrama ponawiane.
+ * `emails` = e-maile alarmów dodane do outboxu w tym przebiegu (także przy ponowieniu Telegrama).
+ */
+export async function flushAlerts(ctx: Ctx, opts: { budgetMs?: number } = {}): Promise<{ sent: number; failed: number; retrying: number; emails: number }> {
   const started = Date.now();
   const budget = opts.budgetMs ?? FLUSH_BUDGET_MS;
   let sent = 0;
   let failed = 0;
   let retrying = 0;
+  let emails = 0;
   for (let n = 0; n < FLUSH_MAX && Date.now() - started < budget; n++) {
     const now = ctx.clock.now();
     const r = await claimNext(ctx, now);
     if (!r) break;
     const out = await deliverOne(ctx, r, now);
-    if (out === 'sent' || out === 'partial') sent++;
-    else if (out === 'failed') failed++;
-    else if (out === 'retry') retrying++;
+    if (out.email) emails++;
+    if (out.outcome === 'sent' || out.outcome === 'partial') sent++;
+    else if (out.outcome === 'failed') failed++;
+    else if (out.outcome === 'retry') retrying++;
   }
-  return { sent, failed, retrying };
+  return { sent, failed, retrying, emails };
 }
 
-async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<FlushOutcome> {
+async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome: FlushOutcome; email: boolean }> {
   const x = (await ctx.db.query(
     `SELECT i.subdomain, i.settings, i.account_id, a.email AS account_email, a.locale, a.timezone AS account_tz, g.data,
             (SELECT s.since FROM alert_state s WHERE s.instance_id = i.id AND s.rule = $2) AS since
@@ -521,6 +526,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<FlushOutc
   // epizod minął (albo trwa już nowy) lub ktoś się tym zajmuje – spóźniony alarm tylko by mylił
   const over = !x || (isAlarm && (!!r.acked_at || !x.since || new Date(x.since).getTime() > new Date(r.at).getTime()));
   const okBefore = d.names.length + (d.email ? 1 : 0);
+  let emailQueued = false;
   let pending = false;
   let lastError: string | null = null;
   if (x && !over) {
@@ -559,6 +565,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<FlushOutc
       // dedupe po id: po ponowieniu (albo awarii między zapisami) ten sam mail nie trafi do kolejki drugi raz
       await enqueueEmail(ctx.db, now, { to: x.account_email, template: 'glucose_alert', payload: { locale: x.locale, alertId: String(r.id), link }, dedupeKey: `alert:${r.id}` });
       d.email = 'ok';
+      emailQueued = true;
     }
   }
   const okNow = d.names.length + (d.email ? 1 : 0);
@@ -575,7 +582,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<FlushOutc
       `UPDATE alert_log SET attempts=$2, next_attempt_at=$3, claimed_until=NULL, delivery=$4::jsonb, delivered=$5, last_error=$6 WHERE id=$1`,
       [r.id, attempt, new Date(now.getTime() + RETRY_BASE_MS * 2 ** (attempt - 1)), JSON.stringify(d), delivered, lastError],
     );
-    return 'retry';
+    return { outcome: 'retry', email: emailQueued };
   }
   const notOk = Object.values(d.tg).filter((s) => s !== 'ok').length;
   const status: Exclude<FlushOutcome, 'retry'> = okNow === 0 ? (notOk === 0 ? 'skipped' : 'failed') : notOk > 0 ? 'partial' : 'sent';
@@ -583,7 +590,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<FlushOutc
     `UPDATE alert_log SET status=$2, attempts=$3, next_attempt_at=NULL, claimed_until=NULL, delivery=$4::jsonb, delivered=$5, last_error=$6, sent_at=$7 WHERE id=$1`,
     [r.id, status, attempt, JSON.stringify(d), delivered, lastError ?? (over ? 'episode_over' : null), now],
   );
-  return status;
+  return { outcome: status, email: emailQueued };
 }
 
 /** osoba, wartość alarmu i bieżący odczyt ze skrótu glukozy (strzałka, zmiana w 5 min) */

@@ -129,7 +129,8 @@ export async function runCareTick(ctx: Ctx, opts: { telegram?: boolean } = {}): 
     const ev = await withAdvisoryLock(ctx.db, ALERTS_LOCK, () => evaluateAlerts(ctx));
     const fl = await flushAlerts(ctx);
     rep.alerts = { telegram: tg?.updates ?? 0, queued: ev.value?.queued ?? 0, sent: fl.sent, failed: fl.failed, retrying: fl.retrying, ...(ev.acquired ? {} : { standby: true as const }) };
-    if (fl.sent || fl.failed) {
+    // e-mail alarmu od razu, także gdy Telegram czeka na ponowienie – wtedy e-mail jest jedynym kanałem, który doszedł
+    if (fl.emails) {
       const e = await flushOutbox(ctx);
       rep.emails = { sent: rep.emails.sent + e.sent, failed: rep.emails.failed + e.failed };
     }
