@@ -223,7 +223,7 @@ export interface GlucoApi {
   /** GET /v1/school/:token – the teacher view, no login (404 for an unknown / turned-off link); `showValue` false → no `value` / `delta5` in the response */
   getTeacherView(token: string, o?: CallOptions): Promise<TeacherViewDto>;
   /** POST /v1/promo/check – the price with a promo code before paying (422 promo_invalid + errors[0].code) */
-  checkPromo(body: { code: string; planId: string }): Promise<PromoQuoteDto>;
+  checkPromo(body: { code: string; planId: string; interval?: 'month' | 'year'; currency?: 'EUR' | 'PLN' | 'USD' }): Promise<PromoQuoteDto>;
   /** GET /v1/me/alerts – alarm rules of every person, Telegram recipients, channels, history (Opieka › Powiadomienia) */
   getAlerts(o?: CallOptions): Promise<AlertsDto>;
   /** PUT /v1/me/alerts – rules and quiet hours of one person (422 validation_error for a threshold out of range); `quiet.muteLow` silences the ordinary low at night too */

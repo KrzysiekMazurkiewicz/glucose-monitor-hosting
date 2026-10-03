@@ -19,7 +19,7 @@ import { PromoField, promoReason } from '@/features/payments/PromoField';
 import { alternateCurrency, currencyCheckoutFailure, effectiveMethod, findMethod, findPlan, methodsBlockedFor, reminderDaysOf, tierOf, usePaymentCapabilities, usePaymentMethods, usePlans, type PlanOffer } from '@/features/plans/usePlans';
 import { redirect } from '@/lib/redirect';
 import { useIdempotencyKey } from '@/lib/idempotency';
-import { formatMoney } from '@/lib/format';
+import { formatMoney, moneyCurrency } from '@/lib/format';
 import { methodLabel, planLabel, tl } from '@/lib/i18nHelpers';
 import { generateSecret } from '@/lib/validation';
 import { cn } from '@/lib/utils';
@@ -181,12 +181,13 @@ export function ChangePlanDialog({
   const { toast } = useLive();
   const key = useIdempotencyKey();
   const plans = usePlans();
-  const currency: Currency = sub.plan.currency === 'PLN' || sub.plan.currency === 'USD' ? sub.plan.currency : 'EUR';
+  const currency: Currency = moneyCurrency(sub.plan.currency);
   const [period, setPeriod] = useState<BillingPeriod>(sub.plan.interval === 'year' ? 'year' : 'month');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ProblemDetails | null>(null);
   const target = findPlan(plans.data?.items, 'standard', period, currency);
   const yearOk = !plans.data || !!findPlan(plans.data.items, 'standard', 'year', currency);
+  const current = !!target && tierOf(sub.plan) === target.tier && (sub.plan.interval === 'year' ? 'year' : 'month') === (target.interval === 'year' ? 'year' : 'month') && currency === target.currency;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent title={t('change_plan')} description={t('change_note')}>
@@ -197,17 +198,17 @@ export function ChangePlanDialog({
           onChange={setPeriod}
           options={[{ value: 'month', label: t('monthly') }, { value: 'year', label: t('yearly'), disabled: !yearOk }]}
         />
-        {target ? <PlanOption p={target} currency={currency} current={sub.plan.id === target.id} lang={i18n.language} /> : null}
+        {target ? <PlanOption p={target} currency={currency} current={current} lang={i18n.language} /> : null}
         <div className="flex flex-wrap justify-end gap-3">
           <DialogClose asChild><Button variant="secondary">{t('cancel')}</Button></DialogClose>
           <Button
-            disabled={busy || !target || sub.plan.id === target.id}
+            disabled={busy || !target || current}
             onClick={async () => {
               if (!target) return;
               setBusy(true);
               setError(null);
               try {
-                const r = await api.changePlan({ planId: target.id, interval: target.interval === 'year' ? 'year' : 'month', currency }, key.keyFor(target.id));
+                const r = await api.changePlan({ planId: target.id, interval: target.interval === 'year' ? 'year' : 'month', currency }, key.keyFor(`${target.id}|${target.interval}|${currency}`));
                 key.settle();
                 onChanged(r.subscription);
                 onOpenChange(false);
@@ -268,7 +269,7 @@ export function PayDialog({
   const caps = usePaymentCapabilities();
   const plans = usePlans();
   const key = useIdempotencyKey();
-  const subCurrency: Currency = sub.plan.currency === 'PLN' || sub.plan.currency === 'USD' ? sub.plan.currency : 'EUR';
+  const subCurrency: Currency = moneyCurrency(sub.plan.currency);
   const derived: Currency = mode === 'upgrade' && sub.plan.priceMinor === 0 ? upgradeCurrency(lang, plans.data) : subCurrency;
   const [picked, setPicked] = useState<Currency | null>(null);
   const currency: Currency = picked ?? derived;
@@ -278,8 +279,9 @@ export function PayDialog({
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const bill = target === 'plus' ? 'year' : period;
   const items = plans.data?.items;
+  const monthOk = target !== 'plus' && (!items || !!findPlan(items, 'standard', 'month', currency));
+  const bill: BillingPeriod = target === 'plus' || period === 'year' || !monthOk ? 'year' : 'month';
   const yearOk = target === 'plus' || !plans.data || !!findPlan(items, 'standard', 'year', currency);
   const upgradePlan = findPlan(items, target === 'plus' ? 'plus' : 'standard', bill, currency);
   const manual = sub.billingMode === 'manual_renewal';
@@ -307,7 +309,7 @@ export function PayDialog({
     setProblem(null);
     setNotice(null);
     try {
-      const fp = `${mode}|${m}|${upgradePlan?.id ?? ''}|${promo?.code ?? ''}`;
+      const fp = `${mode}|${m}|${upgradePlan?.id ?? ''}|${upgradePlan?.interval ?? ''}|${currency}|${promo?.code ?? ''}`;
       const k = key.keyFor(fp);
       let url: string | null;
       if (mode === 'upgrade') {
@@ -392,7 +394,7 @@ export function PayDialog({
                 label={t('change_plan_bill')}
                 value={bill}
                 onChange={setPeriod}
-                options={[{ value: 'month', label: t('monthly') }, { value: 'year', label: t('yearly'), disabled: !yearOk }]}
+                options={[{ value: 'month', label: t('monthly'), disabled: !monthOk }, { value: 'year', label: t('yearly'), disabled: !yearOk }]}
               />
             )}
             {upgradePlan ? <PlanOption p={upgradePlan} currency={currency} current={false} lang={lang} /> : <p className="m-0" role="status">{t('plan_unavailable')}</p>}
@@ -437,7 +439,7 @@ export function PayDialog({
           </p>
         ))}
         {choose && info ? <MethodModeNote info={info} reminderDays={reminderDays} variant="plain" /> : null}
-        {promoPlanId ? <PromoField planId={promoPlanId} value={promo} onChange={(q) => { setPromo(q); setPromoErr(null); }} error={promoErr} /> : null}
+        {promoPlanId ? <PromoField planId={promoPlanId} interval={upgradePlan?.interval === 'year' || upgradePlan?.interval === 'month' ? upgradePlan.interval : sub.plan.interval === 'year' ? 'year' : 'month'} currency={currency} value={promo} onChange={(q) => { setPromo(q); setPromoErr(null); }} error={promoErr} /> : null}
         <p className="m-0 text-[0.92rem] text-muted">{t('pay_redirect_note')}</p>
         <div className="flex flex-wrap justify-end gap-3">
           <DialogClose asChild><Button variant="secondary" disabled={busy}>{t('cancel')}</Button></DialogClose>

@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
-import type { Currency, PromoQuoteDto } from '@/api/types';
+import type { BillingPeriod, Currency, PromoQuoteDto } from '@/api/types';
 import { formatMoney } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
@@ -41,7 +41,7 @@ export function promoReason(e: unknown): string | null {
   return p.code === 'promo_invalid' ? (p.errors?.[0]?.code ?? 'not_found') : null;
 }
 
-export function PromoField({ planId, value, onChange, error, className }: { planId: string | null; value: PromoQuoteDto | null; onChange: (q: PromoQuoteDto | null) => void; error?: string | null; className?: string }) {
+export function PromoField({ planId, interval, currency, value, onChange, error, className }: { planId: string | null; interval?: BillingPeriod; currency?: Currency; value: PromoQuoteDto | null; onChange: (q: PromoQuoteDto | null) => void; error?: string | null; className?: string }) {
   const { i18n } = useTranslation();
   const lang = i18n.language;
   const S = textOf(lang);
@@ -58,7 +58,7 @@ export function PromoField({ planId, value, onChange, error, className }: { plan
     setBusy(true);
     setWhy(null);
     try {
-      onChange(await api.checkPromo({ code: code.trim(), planId }));
+      onChange(await api.checkPromo({ code: code.trim(), planId, ...(interval ? { interval } : {}), ...(currency ? { currency } : {}) }));
     } catch (e) {
       setWhy(promoReason(e) ?? 'other');
       onChange(null);

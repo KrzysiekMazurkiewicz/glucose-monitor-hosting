@@ -266,7 +266,7 @@ export function StepPayment() {
               {t('pay_method_unavailable_currency', { method: methodLabel(t, m.method), currency, allowed: m.currencies.join(', ') || '—' })}
             </p>
           ))}
-          <PromoField planId={plan?.promoId ?? null} value={promo} onChange={(q) => { setPromo(q); setPromoErr(null); }} error={promoErr} />
+          <PromoField planId={plan?.promoId ?? null} interval={plan?.interval === 'year' || plan?.interval === 'month' ? plan.interval : undefined} currency={draft.currency} value={promo} onChange={(q) => { setPromo(q); setPromoErr(null); }} error={promoErr} />
           {methodInfo ? <MethodModeNote info={methodInfo} reminderDays={reminderDays} variant="banner" /> : null}
           <p className="m-0 text-[0.92rem] text-muted">{t('pay_redirect_note')}</p>
           <p className="m-0 text-[0.92rem] text-muted">{t('arch_paid')}</p>

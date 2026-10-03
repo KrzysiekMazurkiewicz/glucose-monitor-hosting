@@ -12,10 +12,9 @@ export function yearlyHintMinor(monthMinor: number): number {
 }
 
 /**
- * Id POST /v1/promo/check can resolve with `planId` alone.
+ * Id POST /v1/promo/check can resolve with `planId` alone when it is a legacy price id.
  * The public plan has no legacy id; these three are the seed's `legacy_id`s.
- * A cell without one (Plus) is checked as the catalog id — the backend then needs interval,
- * which this endpoint does not take, so the quote may 404. Checkout still sends catalog id + interval + currency.
+ * A cell without one (Plus) is checked as the catalog id together with interval and currency.
  */
 const LEGACY_PRICE_IDS: Record<string, string> = {
   'standard|month|EUR': 'standard-month-eur',
@@ -25,6 +24,21 @@ const LEGACY_PRICE_IDS: Record<string, string> = {
 
 export function promoPlanId(tier: PlanTier, interval: BillingPeriod, currency: Currency, catalogId: string): string {
   return LEGACY_PRICE_IDS[`${tier}|${interval}|${currency}`] ?? catalogId;
+}
+
+/**
+ * First purchasable Standard cell for a trial upgrade.
+ * Suggested currency first, then EUR, PLN, USD. A month before a year.
+ */
+export function upgradeOffer(plans: PlanDto[] | undefined, suggested: Currency = 'EUR'): PlanOffer | undefined {
+  const currencies: Currency[] = [suggested, ...ALL_CURRENCIES.filter((c) => c !== suggested)];
+  for (const period of ['month', 'year'] as const) {
+    for (const c of currencies) {
+      const offer = findPlan(plans, 'standard', period, c);
+      if (offer) return offer;
+    }
+  }
+  return undefined;
 }
 
 function cellOf(plan: PlanDto | undefined, interval: BillingPeriod, currency: Currency): PlanPriceDto | undefined {

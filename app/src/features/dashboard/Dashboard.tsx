@@ -20,7 +20,7 @@ import { useAuth } from '@/features/auth/AuthContext';
 import { paidOffered, tierOf, usePlans } from '@/features/plans/usePlans';
 import { config } from '@/config';
 import { useAsync } from '@/lib/async';
-import { agoParts, formatBytes, formatDate, formatDateTime, formatMoney } from '@/lib/format';
+import { agoParts, formatBytes, formatDate, formatDateTime, formatMoney, moneyCurrency } from '@/lib/format';
 import { methodLabel, planLabel } from '@/lib/i18nHelpers';
 import { useIdempotencyKey } from '@/lib/idempotency';
 import { cn } from '@/lib/utils';
@@ -545,7 +545,7 @@ export function Dashboard() {
                       <td className="border-b border-border px-3 py-3">{formatDate(i.issuedAt, lang)}</td>
                       <td className="border-b border-border px-3 py-3 font-mono">{i.number}</td>
                       <td className="border-b border-border px-3 py-3">{i.method ? methodLabel(t, i.method) : '—'}</td>
-                      <td className="border-b border-border px-3 py-3 text-right tabular-nums">{formatMoney(i.amountMinor, i.currency === 'PLN' ? 'PLN' : 'EUR', lang)}</td>
+                      <td className="border-b border-border px-3 py-3 text-right tabular-nums">{formatMoney(i.amountMinor, moneyCurrency(i.currency), lang)}</td>
                       <td className="border-b border-border px-3 py-3">
                         <Badge tone={i.status === 'paid' ? 'ok' : i.status === 'failed' ? 'bad' : i.status === 'open' ? 'warn' : 'neutral'}>
                           {i.status === 'paid' ? t('inv_paid') : i.status === 'failed' ? t('inv_failed') : i.status === 'open' ? t('inv_open') : t('inv_void')}

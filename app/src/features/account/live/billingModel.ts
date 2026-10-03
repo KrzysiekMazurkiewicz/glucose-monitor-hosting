@@ -1,5 +1,5 @@
 import type { Currency, InstanceDto, MeDto, PlansCatalogDto, SubscriptionDto } from '@/api/types';
-import { findPlan, type PlanOffer } from '@/features/plans/usePlans';
+import { findPlan, upgradeOffer, type PlanOffer } from '@/features/plans/usePlans';
 
 /* Plan and payment state shared by Start and Plan & invoices: one row per Nightscout instance (= subscription). */
 
@@ -35,12 +35,9 @@ export function actionOf(sub: SubscriptionDto, paidOffered: boolean): RowAction 
   return null;
 }
 
-/** currency for a new plan: the API hint when that currency has a monthly Standard price, otherwise the first one that does */
-/** Monthly Standard in `suggestedCurrency` when that cell exists; otherwise EUR. */
+/** Currency of the Standard cell a trial would move to. Suggested first, then any purchasable month, then a year. */
 export function upgradeCurrency(_lang: string, catalog: PlansCatalogDto | undefined): Currency {
-  const suggested: Currency = catalog?.suggestedCurrency ?? 'EUR';
-  if (findPlan(catalog?.items, 'standard', 'month', suggested)) return suggested;
-  return 'EUR';
+  return upgradeOffer(catalog?.items, catalog?.suggestedCurrency ?? 'EUR')?.currency ?? catalog?.suggestedCurrency ?? 'EUR';
 }
 
 function moneyCurrency(code: string): Currency {
@@ -51,7 +48,7 @@ function moneyCurrency(code: string): Currency {
  * Catalog charge for this subscription’s own interval (a yearly plan stays yearly),
  * or the monthly Standard price a trial would move to.
  */
-export function monthlyPlan(sub: SubscriptionDto, catalog: PlansCatalogDto | undefined, lang: string): PlanOffer | undefined {
+export function monthlyPlan(sub: SubscriptionDto, catalog: PlansCatalogDto | undefined, _lang: string): PlanOffer | undefined {
   const items = catalog?.items;
   if (!isTrial(sub)) {
     const cur = moneyCurrency(sub.plan.currency);
@@ -60,7 +57,7 @@ export function monthlyPlan(sub: SubscriptionDto, catalog: PlansCatalogDto | und
     if (tier === 'plus' || tier === 'standard') return findPlan(items, tier, period === 'year' ? 'year' : 'month', cur);
     return undefined;
   }
-  return findPlan(items, 'standard', 'month', upgradeCurrency(lang, catalog));
+  return upgradeOffer(items, catalog?.suggestedCurrency ?? 'EUR');
 }
 
 /** end of the earliest running free trial of the account */

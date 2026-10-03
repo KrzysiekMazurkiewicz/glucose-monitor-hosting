@@ -22,6 +22,7 @@ export {
   promoPlanId,
   providerCheckoutFailure,
   unpurchasablePrice,
+  upgradeOffer,
   tierOf,
   yearSaving,
   yearlyHintMinor,

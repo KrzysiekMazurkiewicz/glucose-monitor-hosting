@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiError, makeProblem } from '@/api/problem';
 import type { PlanDto, PlansCatalogDto } from '@/api/types';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
-import { alternateCurrency, initialCurrency, periodHasPrice } from './offer';
+import { alternateCurrency, initialCurrency, periodHasPrice, upgradeOffer } from './offer';
 
 const feature = (key: string, labelEn: string, labelPl: string) => ({ key, labelEn, labelPl });
 const px = (priceMinor: number, purchasable = true) => ({ priceMinor, purchasable });
@@ -59,6 +59,14 @@ describe('default currency from suggestedCurrency', () => {
     const both = [trial, standard({ month: { EUR: px(349), USD: px(399) } })];
     expect(alternateCurrency('PLN', both, 'month', 'standard')).toBe('EUR');
     expect(alternateCurrency('EUR', [trial, standard({ month: { EUR: px(349), USD: px(399, false) } })], 'month', 'standard')).toBeNull();
+  });
+
+  it('a trial upgrade uses a currency and period that can actually be bought', () => {
+    const yearPln = [trial, standard({ year: { PLN: px(14990) } })];
+    expect(upgradeOffer(yearPln, 'USD')?.currency).toBe('PLN');
+    expect(upgradeOffer(yearPln, 'USD')?.interval).toBe('year');
+    const monthEur = [trial, standard({ month: { EUR: px(349) }, year: { PLN: px(14990) } })];
+    expect(upgradeOffer(monthEur, 'PLN')).toMatchObject({ currency: 'EUR', interval: 'month' });
   });
 });
 

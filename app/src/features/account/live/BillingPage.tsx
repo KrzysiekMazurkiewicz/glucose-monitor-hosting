@@ -10,7 +10,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { AccountShell } from '@/features/dashboard/AccountNav';
 import { paidOffered, tierOf, usePlans } from '@/features/plans/usePlans';
 import { useAsync } from '@/lib/async';
-import { formatDate, formatMoney } from '@/lib/format';
+import { formatDate, formatMoney, moneyCurrency } from '@/lib/format';
 import { methodLabel } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
 import { actionOf, isTrial, monthlyPlan, rowsOf, trialEndOf, type Row } from './billingModel';
@@ -142,7 +142,7 @@ export function BillingPage() {
                       <tr key={p.id}>
                         <td className="border-b border-border px-3 py-2.5 whitespace-nowrap">{formatDate(p.createdAt, lang)}</td>
                         <td className="border-b border-border px-3 py-2.5">{row?.instance ? personName(row.instance.subdomain) : L.dash}</td>
-                        <td className="border-b border-border px-3 py-2.5 text-right tabular-nums">{formatMoney(p.amountMinor, (p.currency === 'PLN' ? 'PLN' : 'EUR') as Currency, lang)}</td>
+                        <td className="border-b border-border px-3 py-2.5 text-right tabular-nums">{formatMoney(p.amountMinor, moneyCurrency(p.currency), lang)}</td>
                         <td className="border-b border-border px-3 py-2.5">{p.method ? methodLabel(t, p.method as PaymentMethodType) : L.dash}</td>
                         <td className={cn('border-b border-border px-3 py-2.5 font-semibold', p.status === 'succeeded' ? 'text-g-ok' : p.status === 'failed' ? 'text-g-low' : 'text-muted')}>{b.pay[p.status]}</td>
                       </tr>
@@ -189,7 +189,7 @@ function PersonCard({ r, payments, plans, paidOffered, lang, L, email, onAction 
         <div className={cell}><dt className="text-[0.75rem] text-muted">{b.payerK}</dt><dd className="m-0 truncate text-[0.875rem] font-bold">{L.you}{email ? ` (${email})` : ''}</dd></div>
         <div className={cell}><dt className="text-[0.75rem] text-muted">{b.methodK}</dt><dd className={cn('m-0 text-[0.875rem] font-bold', !method && !isTrial(r.sub) && 'text-g-low')}>{method ?? L.noMethod}</dd></div>
         <div className={cell}><dt className="text-[0.75rem] text-muted">{b.statusK}</dt><dd className={cn('m-0 text-[0.875rem] font-bold', TONE[st.tone])} data-testid="billing-status">{st.text}</dd></div>
-        <div className={cell}><dt className="text-[0.75rem] text-muted">{b.lastK}</dt><dd className="m-0 text-[0.875rem] font-bold">{last ? `${formatDate(last.createdAt, lang)} · ${formatMoney(last.amountMinor, (last.currency === 'PLN' ? 'PLN' : 'EUR') as Currency, lang)}` : L.dash}</dd></div>
+        <div className={cell}><dt className="text-[0.75rem] text-muted">{b.lastK}</dt><dd className="m-0 text-[0.875rem] font-bold">{last ? `${formatDate(last.createdAt, lang)} · ${formatMoney(last.amountMinor, moneyCurrency(last.currency), lang)}` : L.dash}</dd></div>
       </dl>
       <div className="flex flex-wrap items-center gap-2.5">
         {action && ctaLabel ? (

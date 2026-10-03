@@ -483,9 +483,9 @@ export class MockApi implements GlucoApi {
     return { code, percentOff: p.percentOff, discountMinor, amountMinor, priceMinor: plan.priceMinor, currency: plan.currency };
   }
 
-  async checkPromo(body: { code: string; planId: string }): Promise<PromoQuoteDto> {
+  async checkPromo(body: { code: string; planId: string; interval?: string | null; currency?: string | null }): Promise<PromoQuoteDto> {
     await this.gate();
-    const plan = this.lookup(body.planId);
+    const plan = this.lookup(body.planId, body.interval, body.currency);
     if (!plan || !plan.active || (plan.tier !== 'trial' && plan.priceMinor <= 0)) return fail('plan_not_found', 404, 'Unknown plan');
     return this.quotePromo(body.code, plan);
   }
