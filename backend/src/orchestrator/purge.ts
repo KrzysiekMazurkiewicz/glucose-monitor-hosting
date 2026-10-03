@@ -44,6 +44,10 @@ export async function purgeSubscription(ctx: Ctx, subscriptionId: string): Promi
       await tx.query('DELETE FROM ns_profile_writes WHERE instance_id=$1', [i.id]);
       await tx.query('DELETE FROM instance_prefs WHERE instance_id=$1', [i.id]);
       await tx.query('DELETE FROM supply_log WHERE instance_id=$1', [i.id]);
+      await tx.query('DELETE FROM alert_log WHERE instance_id=$1', [i.id]);
+      await tx.query('DELETE FROM alert_state WHERE instance_id=$1', [i.id]);
+      await tx.query('DELETE FROM alert_rules WHERE instance_id=$1', [i.id]);
+      await tx.query('DELETE FROM alert_settings WHERE instance_id=$1', [i.id]);
       await tx.query('DELETE FROM instance_supplies WHERE instance_id=$1', [i.id]);
       await tx.query('DELETE FROM instance_supply_settings WHERE instance_id=$1', [i.id]);
       await tx.query(
@@ -71,6 +75,8 @@ export async function purgeSubscription(ctx: Ctx, subscriptionId: string): Promi
         [sub.account_id, `deleted+${sub.account_id}@invalid.local`, now],
       );
       await tx.query('DELETE FROM magic_links WHERE account_id=$1', [sub.account_id]);
+      await tx.query('DELETE FROM alert_recipients WHERE account_id=$1', [sub.account_id]); // czaty Telegrama rodziny
+      await tx.query('DELETE FROM telegram_link_codes WHERE account_id=$1', [sub.account_id]);
     }
     if (sub.deletion_reason === 'gdpr') await tx.query('DELETE FROM waitlist WHERE instance_id = ANY($1::uuid[])', [insts.map((i) => i.id)]);
     await audit(tx, now, { actorType: 'system', action: 'subscription.purged', entityType: 'subscription', entityId: sub.id, meta: { reason: sub.deletion_reason, instances: insts.length } });

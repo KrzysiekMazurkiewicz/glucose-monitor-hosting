@@ -116,6 +116,11 @@ const TEMPLATES: Record<string, Builder> = {
       link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Otwórz Źródła danych', 'Open Data sources') } : undefined,
     };
   },
+  glucose_alert: (p, l) => ({
+    subject: str(p.title) || t(l, 'Powiadomienie GlucoHost', 'GlucoHost notification'),
+    lines: [str(p.title), str(p.detail), t(l, 'To dodatkowe powiadomienie – alarmy aplikacji CGM zostaw włączone.', 'This is an extra notification – keep your CGM app alarms on.')].filter(Boolean),
+    link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Ustawienia powiadomień', 'Notification settings') } : undefined,
+  }),
   supplies_low: (p, l) => {
     const who = str(p.person) || 'Nightscout';
     const names: Record<string, [string, string]> = { sensor: ['Sensory', 'Sensors'], site: ['Wkłucia', 'Infusion sets'], reservoir: ['Zbiorniki na insulinę', 'Insulin reservoirs'] };

@@ -56,6 +56,10 @@ import type {
   AapsStateDto,
   AapsVersionsDto,
   TherapyDto,
+  AlertPersonDto,
+  AlertRecipientDto,
+  AlertsDto,
+  AlertsUpdate,
   GearDto,
   GearListDto,
   JournalDto,
@@ -196,6 +200,16 @@ export interface GlucoApi {
   checkDataSource(subscriptionId?: string): Promise<DataSourceDto>;
   /** GET /v1/me/data-source/uploader – URL + API secret for xDrip+ / AAPS / Loop, on demand */
   getUploaderConfig(subscriptionId?: string, o?: CallOptions): Promise<UploaderConfigDto>;
+  /** GET /v1/me/alerts – alarm rules of every person, Telegram recipients, channels, history (Opieka › Powiadomienia) */
+  getAlerts(o?: CallOptions): Promise<AlertsDto>;
+  /** PUT /v1/me/alerts – rules and quiet hours of one person (422 validation_error for a threshold out of range) */
+  updateAlerts(body: AlertsUpdate, subscriptionId?: string): Promise<AlertPersonDto>;
+  /** POST /v1/me/alerts/test – a test to every channel (once a minute, 429 test_throttled) */
+  sendAlertTest(subscriptionId?: string): Promise<{ id: string; queued: boolean }>;
+  /** POST /v1/me/alerts/telegram/link – one-off t.me link (1 h); 503 telegram_unavailable */
+  createTelegramLink(): Promise<{ url: string; expiresAt: string }>;
+  updateAlertRecipient(id: string, body: { enabled?: boolean; name?: string }): Promise<AlertRecipientDto>;
+  deleteAlertRecipient(id: string): Promise<void>;
   /** GET /v1/me/gear – devices from Nightscout and the supplies at home of every person (Konfiguracja › Sprzęt i zapasy) */
   listGear(o?: CallOptions): Promise<GearListDto>;
   /** PUT /v1/me/gear/item – stock now (a correction) and the life of one piece */

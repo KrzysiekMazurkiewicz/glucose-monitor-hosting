@@ -1,4 +1,5 @@
 import { FakeCgmCloud } from '../../src/fakes/fake-cgm-cloud.js';
+import { FakeTelegramBot } from '../../src/fakes/fake-telegram.js';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -35,6 +36,7 @@ export interface Harness {
   mongo: FakeMongoAdmin;
   nightscout: FakeNightscoutReader;
   cgmCloud: FakeCgmCloud;
+  telegram: FakeTelegramBot;
   mailer: FakeMailer;
   routes: FakeRouteWriter;
   queue: InProcessQueue;
@@ -66,7 +68,7 @@ export async function createHarness(o: { env?: Record<string, string>; start?: s
     APK_VAULT_DIR: join(aapsDir, 'vault'), AAPS_KEY_DIR: join(aapsDir, 'keytmp'), AAPS_RUNNER: 'fake', AAPS_MIN_FREE_GB: '0',
     DATABASE_URL: url, JWT_SECRET: 'x'.repeat(48), ENCRYPTION_KEY: generateKeyB64(), BASE_DOMAIN: 'ns.example.test',
     NODE_MEMORY_MB: '4000', NODE_RESERVE_MB: '3000', INSTANCE_MEM_LIMIT_MB: '192', // 5 slotów
-    RATE_LIMIT_MAX: '100000', RATE_LIMIT_AUTH_MAX: '100000', LOG_LEVEL: 'silent', ...o.env,
+    RATE_LIMIT_MAX: '100000', RATE_LIMIT_AUTH_MAX: '100000', LOG_LEVEL: 'silent', TELEGRAM_BOT_USERNAME: 'GlucoHostTestBot', ...o.env,
   });
   const db = new pg.Pool({ connectionString: url, max: 20 });
   const clock = new FakeClock(o.start ?? T0);
@@ -75,6 +77,7 @@ export async function createHarness(o: { env?: Record<string, string>; start?: s
   const mongo = new FakeMongoAdmin();
   const nightscout = new FakeNightscoutReader(clock);
   const cgmCloud = new FakeCgmCloud();
+  const telegram = new FakeTelegramBot();
   const mailer = new FakeMailer();
   const routes = new FakeRouteWriter();
   const storage = new MemoryStorage(() => clock.now());
@@ -84,7 +87,7 @@ export async function createHarness(o: { env?: Record<string, string>; start?: s
   const aapsVersions = new FakeVersionSource();
   const ctx: Ctx = {
     aaps: { vault: aapsVault, runner: aapsRunner, versions: aapsVersions },
-    db, config, clock, secretBox: new SecretBox(config.encryptionKey), payments, runtime, mongo, queue, mailer, storage, nightscout, cgmCloud,
+    db, config, clock, secretBox: new SecretBox(config.encryptionKey), payments, runtime, mongo, queue, mailer, storage, nightscout, cgmCloud, telegram,
     ...(config.traefik.mode === 'file' ? { routes } : {}),
     log: { info() {}, warn() {}, error() {} }, sleep: async () => {},
   };
@@ -105,7 +108,7 @@ export async function createHarness(o: { env?: Record<string, string>; start?: s
 
   let n = 0;
   return {
-    ctx, app, clock, payments, runtime, mongo, nightscout, cgmCloud, mailer, routes, queue, storage, config, api,
+    ctx, app, clock, payments, runtime, mongo, nightscout, cgmCloud, telegram, mailer, routes, queue, storage, config, api,
     aaps: { dir: aapsDir, vault: aapsVault, runner: aapsRunner, versions: aapsVersions },
     async close() {
       await app.close();

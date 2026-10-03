@@ -1,0 +1,505 @@
+import { randomBytes } from 'node:crypto';
+import { z } from 'zod';
+import type { Ctx } from '../ctx.js';
+import { localClock } from './analysis.js';
+import { audit } from './audit.js';
+import { findLiveSub } from './customer.js';
+import { ProblemError } from './errors.js';
+import type { DeviceState, GlucoseSnapshot, LoopState, Reading } from './glucose.js';
+import { enqueueEmail } from './outbox.js';
+
+/*
+ * Powiadomienia (Opieka › Powiadomienia). Dodatkowy podgląd dla rodziny – NIE zastępuje alarmów aplikacji CGM
+ * (na iPhonie Telegram nie przebija trybu „Nie przeszkadzać”).
+ * - Reguły osoby: brak danych i bardzo niski cukier (za darmo, przebijają godziny ciszy), niski, wysoki, szybki spadek,
+ *   pętla nie działa, sensor się kończy, niska bateria telefonu. Progi w mg/dL niezależnie od jednostek instancji.
+ * - Orchestrator co tick (60 s) liczy reguły ze skrótu glukozy (glucose_snapshots), prowadzi epizody (alert_state:
+ *   start, ponowienie, drzemka, „zajmuję się”) i kolejkuje wysyłkę (alert_log status `queued`), potem wysyła:
+ *   Telegram (bot, long polling – bez publicznego adresu) i e-mail (outbox). API tylko zapisuje ustawienia.
+ * - Odbiorcy Telegram: każdy, kto otworzył link z panelu (t.me/<bot>?start=<kod>), dostaje alarmy wszystkich osób konta.
+ */
+
+export const ALERT_RULES = ['no_data', 'urgent_low', 'low', 'high', 'fast_drop', 'loop_stale', 'sensor_ending', 'phone_battery'] as const;
+export type AlertRule = (typeof ALERT_RULES)[number];
+type Unit = 'min' | 'mgdl' | 'rate' | 'h' | 'pct';
+
+interface RuleDef { free?: true; breaksQuiet?: true; enabled: boolean; threshold: number; min: number; max: number; unit: Unit; email: boolean; repeatMin: number | null; buttons: boolean }
+/** domyślne ustawienia; `rate` = mg/dL na minutę × 10 (30 = 3 mg/dL/min) */
+export const RULE_DEFS: Record<AlertRule, RuleDef> = {
+  no_data: { free: true, breaksQuiet: true, enabled: true, threshold: 20, min: 10, max: 120, unit: 'min', email: true, repeatMin: 60, buttons: true },
+  urgent_low: { free: true, breaksQuiet: true, enabled: true, threshold: 54, min: 40, max: 65, unit: 'mgdl', email: false, repeatMin: 15, buttons: true },
+  low: { enabled: true, threshold: 70, min: 55, max: 100, unit: 'mgdl', email: false, repeatMin: 30, buttons: true },
+  high: { enabled: true, threshold: 250, min: 140, max: 400, unit: 'mgdl', email: false, repeatMin: 120, buttons: true },
+  fast_drop: { enabled: false, threshold: 30, min: 15, max: 60, unit: 'rate', email: false, repeatMin: null, buttons: true },
+  loop_stale: { enabled: true, threshold: 30, min: 15, max: 180, unit: 'min', email: false, repeatMin: 120, buttons: true },
+  sensor_ending: { enabled: true, threshold: 24, min: 2, max: 72, unit: 'h', email: true, repeatMin: null, buttons: false },
+  phone_battery: { enabled: true, threshold: 20, min: 5, max: 50, unit: 'pct', email: false, repeatMin: null, buttons: false },
+};
+const MIN = 60_000;
+const DAY = 86_400_000;
+const FRESH_MS = 15 * MIN;
+const HIGH_FOR_MS = 30 * MIN;
+const SNOOZE_MS = 15 * MIN;
+const LINK_TTL_MS = 60 * MIN;
+const TEST_GAP_MS = 60_000;
+const HISTORY_LIMIT = 40;
+const DEFAULT_QUIET = { enabled: true, start: 22 * 60, end: 7 * 60 };
+
+// ------------------------------------------------------------------------------------------------ ocena reguł (czysta)
+
+export type Verdict = { state: 'on'; value: number | null; key?: string } | { state: 'off' } | { state: 'hold' };
+export interface EvalInput { readings: Reading[]; loop: LoopState | null; device: DeviceState | null; sensorLifeDays: number }
+
+/**
+ * Stan reguły teraz: `on` (warunek spełniony), `off` (minął – epizod się kończy) albo `hold` (strefa histerezy lub
+ * brak świeżych danych – bez zmian). Dzięki histerezie wartość krążąca wokół progu nie wysyła serii alarmów.
+ */
+export function evaluateRule(rule: AlertRule, threshold: number, x: EvalInput, now: number): Verdict {
+  const last = x.readings.at(-1);
+  const fresh = !!last && now - last[0] <= FRESH_MS;
+  switch (rule) {
+    case 'no_data': {
+      if (!last) return { state: 'off' }; // nigdy nie było odczytu – to sprawa Źródeł danych, nie alarmu
+      const age = Math.floor((now - last[0]) / MIN);
+      return age >= threshold ? { state: 'on', value: age } : { state: 'off' };
+    }
+    case 'urgent_low':
+    case 'low':
+      if (!fresh) return { state: 'hold' };
+      return last![1] < threshold ? { state: 'on', value: last![1] } : last![1] >= threshold + 5 ? { state: 'off' } : { state: 'hold' };
+    case 'high': {
+      if (!fresh) return { state: 'hold' };
+      const win = x.readings.filter(([t]) => t >= now - HIGH_FOR_MS);
+      const covered = win.length >= 4 && win[0]![0] <= now - HIGH_FOR_MS + 10 * MIN;
+      if (covered && win.every(([, v]) => v > threshold)) return { state: 'on', value: last![1] };
+      return last![1] <= threshold - 10 ? { state: 'off' } : { state: 'hold' };
+    }
+    case 'fast_drop': {
+      if (!fresh) return { state: 'hold' };
+      const win = x.readings.filter(([t]) => t >= now - 15 * MIN);
+      if (win.length < 3) return { state: 'hold' };
+      const first = win[0]!;
+      const minutes = (last![0] - first[0]) / MIN;
+      if (minutes < 8) return { state: 'hold' };
+      const rate = (last![1] - first[1]) / minutes; // mg/dL na minutę
+      if (rate <= -threshold / 10) return { state: 'on', value: Math.round(rate * 5) }; // pokazujemy na 5 min
+      return rate > -threshold / 20 ? { state: 'off' } : { state: 'hold' };
+    }
+    case 'loop_stale': {
+      if (!x.loop) return { state: 'off' }; // pętli nigdy nie było
+      const age = Math.floor((now - x.loop.at) / MIN);
+      return age >= threshold ? { state: 'on', value: age } : { state: 'off' };
+    }
+    case 'sensor_ending': {
+      const start = x.device?.sensorStartedAt ?? null;
+      if (start === null) return { state: 'off' };
+      const due = start + x.sensorLifeDays * DAY;
+      const left = due - now;
+      if (left <= threshold * 3_600_000 && left > -DAY) return { state: 'on', value: Math.max(0, Math.round(left / 3_600_000)), key: String(start) };
+      return { state: 'off' };
+    }
+    case 'phone_battery': {
+      const b = x.device?.uploaderBattery ?? null;
+      if (b === null) return { state: 'hold' };
+      return b < threshold ? { state: 'on', value: b } : b >= threshold + 5 ? { state: 'off' } : { state: 'hold' };
+    }
+  }
+}
+
+/** czy `minute` (od północy) wypada w godzinach ciszy (także przez północ: 22:00–07:00) */
+export function inQuiet(q: { enabled: boolean; start: number; end: number }, minute: number): boolean {
+  if (!q.enabled || q.start === q.end) return false;
+  return q.start < q.end ? minute >= q.start && minute < q.end : minute >= q.start || minute < q.end;
+}
+
+// ------------------------------------------------------------------------------------------------ treść wiadomości
+
+const ARROWS: Record<string, string> = { DoubleUp: '⇈', SingleUp: '↑', FortyFiveUp: '↗', Flat: '→', FortyFiveDown: '↘', SingleDown: '↓', DoubleDown: '⇊' };
+const fmtG = (mgdl: number, units: 'mg/dl' | 'mmol', loc: 'pl' | 'en') =>
+  units === 'mmol' ? `${(mgdl / 18).toFixed(1).replace('.', loc === 'pl' ? ',' : '.')} mmol/L` : `${mgdl} mg/dL`;
+const T = (loc: 'pl' | 'en', pl: string, en: string) => (loc === 'pl' ? pl : en);
+
+/** tytuł i szczegóły (Telegram i e-mail); dane z chwili wysyłki */
+export function alertMessage(rule: AlertRule | 'test', o: { person: string; value: number | null; units: 'mg/dl' | 'mmol'; locale: string; last?: Reading | null; delta5?: number | null }): { title: string; detail: string } {
+  const loc: 'pl' | 'en' = o.locale?.startsWith('pl') ? 'pl' : 'en';
+  const v = o.value ?? 0;
+  const g = (x: number) => fmtG(x, o.units, loc);
+  const arrow = o.last?.[2] ? ` ${ARROWS[o.last[2]] ?? ''}` : '';
+  const delta = o.delta5 !== null && o.delta5 !== undefined ? `${o.delta5 > 0 ? '+' : ''}${o.units === 'mmol' ? (o.delta5 / 18).toFixed(1) : o.delta5} ${o.units === 'mmol' ? 'mmol/L' : 'mg/dL'} / 5 min` : '';
+  const P = o.person;
+  switch (rule) {
+    case 'test': return { title: T(loc, `✅ Test z GlucoHost – ${P}`, `✅ GlucoHost test – ${P}`), detail: T(loc, 'Powiadomienia działają. Tak wyglądają alarmy.', 'Notifications work. This is how alarms look.') };
+    case 'no_data': return { title: T(loc, `⚠️ ${P}: brak odczytów od ${v} min`, `⚠️ ${P}: no readings for ${v} min`), detail: T(loc, 'Sprawdź telefon i sensor (zasięg, bateria, aplikacja).', 'Check the phone and the sensor (signal, battery, app).') };
+    case 'urgent_low': return { title: T(loc, `🔴 ${P}: ${g(v)}${arrow} – bardzo niski cukier`, `🔴 ${P}: ${g(v)}${arrow} – very low glucose`), detail: delta };
+    case 'low': return { title: T(loc, `🟠 ${P}: ${g(v)}${arrow} – niski cukier`, `🟠 ${P}: ${g(v)}${arrow} – low glucose`), detail: delta };
+    case 'high': return { title: T(loc, `🟡 ${P}: ${g(v)}${arrow} – wysoki od 30 min`, `🟡 ${P}: ${g(v)}${arrow} – high for 30 min`), detail: delta };
+    case 'fast_drop': return { title: T(loc, `↘ ${P}: szybki spadek ${delta}`, `↘ ${P}: fast drop ${delta}`), detail: o.last ? T(loc, `Teraz ${g(o.last[1])}`, `Now ${g(o.last[1])}`) : '' };
+    case 'loop_stale': return { title: T(loc, `⚙️ ${P}: pętla nie wysłała statusu od ${v} min`, `⚙️ ${P}: the loop has not reported for ${v} min`), detail: T(loc, 'Sprawdź telefon z AAPS / Loopem i pompę.', 'Check the phone with AAPS / Loop and the pump.') };
+    case 'sensor_ending': return { title: T(loc, `📅 ${P}: sensor kończy się za ok. ${v} h`, `📅 ${P}: the sensor ends in about ${v} h`), detail: T(loc, 'Przygotuj nowy sensor.', 'Have a new sensor ready.') };
+    case 'phone_battery': return { title: T(loc, `🔋 ${P}: telefon wysyłający dane ma ${v}%`, `🔋 ${P}: the uploader phone is at ${v}%`), detail: T(loc, 'Podłącz ładowarkę, żeby odczyty nie przestały płynąć.', 'Plug in the charger so readings keep coming.') };
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ ustawienia (API)
+
+const ruleBody = z.object({
+  rule: z.enum(ALERT_RULES),
+  enabled: z.boolean(),
+  threshold: z.number().int().optional(),
+  telegram: z.boolean(),
+  email: z.boolean(),
+}).strict();
+const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+export const alertsBody = z.object({
+  rules: z.array(ruleBody).max(ALERT_RULES.length).optional(),
+  quiet: z.object({ enabled: z.boolean(), start: hhmm, end: hhmm }).strict().optional(),
+}).strict();
+export const recipientPatch = z.object({ enabled: z.boolean().optional(), name: z.string().trim().min(1).max(60).optional() }).strict();
+
+const toHHMM = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+const fromHHMM = (s: string) => Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5));
+const personOf = (subdomain: string) => subdomain.charAt(0).toUpperCase() + subdomain.slice(1);
+const tzOf = (settings: Record<string, any> | null, accountTz: string | null) =>
+  [settings?.timezone, accountTz].find((x) => typeof x === 'string' && x && x !== 'UTC') ?? 'Europe/Warsaw';
+const unitsOf = (settings: Record<string, any> | null): 'mg/dl' | 'mmol' => ((settings?.instanceSettings?.units ?? settings?.units) === 'mmol' ? 'mmol' : 'mg/dl');
+
+interface RuleRow { instance_id: string; rule: AlertRule; enabled: boolean; threshold: number | null; telegram: boolean; email: boolean }
+interface SettingsRow { instance_id: string; quiet_on: boolean; quiet_start: number; quiet_end: number }
+
+function mergeRules(rows: RuleRow[]) {
+  return ALERT_RULES.map((rule) => {
+    const d = RULE_DEFS[rule];
+    const r = rows.find((x) => x.rule === rule);
+    const threshold = r?.threshold ?? d.threshold;
+    return { rule, enabled: r?.enabled ?? d.enabled, threshold: Math.min(d.max, Math.max(d.min, threshold)), telegram: r?.telegram ?? true, email: r?.email ?? d.email };
+  });
+}
+const quietOf = (s: SettingsRow | undefined) => (s ? { enabled: s.quiet_on, start: s.quiet_start, end: s.quiet_end } : DEFAULT_QUIET);
+
+interface PersonRow { sub_id: string; instance_id: string; subdomain: string; settings: Record<string, any> | null; account_tz: string | null; istatus: string }
+
+async function people(ctx: Ctx, accountId: string, subscriptionId?: string): Promise<PersonRow[]> {
+  return (await ctx.db.query(
+    `SELECT s.id AS sub_id, i.id AS instance_id, i.subdomain, i.settings, i.status AS istatus, a.timezone AS account_tz
+       FROM subscriptions s JOIN instances i ON i.subscription_id = s.id AND i.status <> 'deleted' JOIN accounts a ON a.id = s.account_id
+      WHERE s.account_id = $1 AND s.status <> 'deleted' AND NOT (s.status = 'scheduled_deletion' AND s.deletion_reason = 'gdpr')
+        AND ($2::uuid IS NULL OR s.id = $2) ORDER BY s.created_at, s.id`,
+    [accountId, subscriptionId ?? null],
+  )).rows as PersonRow[];
+}
+
+async function personView(ctx: Ctx, p: PersonRow) {
+  const rules = (await ctx.db.query('SELECT * FROM alert_rules WHERE instance_id=$1', [p.instance_id])).rows as RuleRow[];
+  const st = (await ctx.db.query('SELECT * FROM alert_settings WHERE instance_id=$1', [p.instance_id])).rows[0] as SettingsRow | undefined;
+  const active = new Set(((await ctx.db.query('SELECT rule FROM alert_state WHERE instance_id=$1', [p.instance_id])).rows as { rule: string }[]).map((r) => r.rule));
+  const q = quietOf(st);
+  return {
+    subscriptionId: p.sub_id,
+    instanceId: p.instance_id,
+    subdomain: p.subdomain,
+    running: p.istatus === 'running',
+    timeZone: tzOf(p.settings, p.account_tz),
+    units: unitsOf(p.settings),
+    quiet: { enabled: q.enabled, start: toHHMM(q.start), end: toHHMM(q.end) },
+    rules: mergeRules(rules).map((r) => {
+      const d = RULE_DEFS[r.rule];
+      return { ...r, free: !!d.free, breaksQuiet: !!d.breaksQuiet, unit: d.unit, min: d.min, max: d.max, active: active.has(r.rule) };
+    }),
+  };
+}
+
+/** GET /v1/me/alerts – reguły każdej osoby, odbiorcy, kanały i historia */
+export async function getAlerts(ctx: Ctx, accountId: string) {
+  const list = await people(ctx, accountId);
+  const recipients = (await ctx.db.query('SELECT id, name, enabled, created_at FROM alert_recipients WHERE account_id=$1 ORDER BY created_at', [accountId])).rows;
+  const acc = (await ctx.db.query('SELECT email FROM accounts WHERE id=$1', [accountId])).rows[0] as { email: string } | undefined;
+  const history = list.length ? (await ctx.db.query(
+    `SELECT l.id, l.instance_id, i.subdomain, l.rule, l.at, l.value, l.status, l.delivered, l.acked_at, l.acked_by, l.telegram, l.email
+       FROM alert_log l JOIN instances i ON i.id = l.instance_id WHERE l.instance_id = ANY($1::uuid[]) ORDER BY l.at DESC, l.id DESC LIMIT ${HISTORY_LIMIT}`,
+    [list.map((p) => p.instance_id)],
+  )).rows : [];
+  return {
+    channels: {
+      telegram: { available: !!ctx.config.telegram.bot, bot: ctx.config.telegram.bot },
+      email: acc?.email ?? null,
+    },
+    recipients: recipients.map((r) => ({ id: r.id, name: r.name, enabled: r.enabled, createdAt: r.created_at })),
+    items: await Promise.all(list.map((p) => personView(ctx, p))),
+    history: history.map((h) => ({
+      id: String(h.id), subscriptionId: list.find((p) => p.instance_id === h.instance_id)!.sub_id, subdomain: h.subdomain, rule: h.rule, at: h.at, value: h.value,
+      status: h.status, delivered: h.delivered, ackedAt: h.acked_at, ackedBy: h.acked_by, telegram: h.telegram, email: h.email,
+    })),
+  };
+}
+
+async function onePerson(ctx: Ctx, accountId: string, subscriptionId?: string): Promise<PersonRow> {
+  const sub = await findLiveSub(ctx.db, accountId, subscriptionId);
+  if (!sub) throw new ProblemError(404, 'subscription_not_found', 'No subscription');
+  const p = (await people(ctx, accountId, sub.id))[0];
+  if (!p) throw new ProblemError(404, 'instance_not_found', 'No Nightscout instance for this subscription');
+  return p;
+}
+
+/** PUT /v1/me/alerts – reguły i godziny ciszy osoby (próg spoza zakresu reguły = 422) */
+export async function updateAlerts(ctx: Ctx, accountId: string, subscriptionId: string | undefined, b: z.infer<typeof alertsBody>) {
+  const p = await onePerson(ctx, accountId, subscriptionId);
+  const now = ctx.clock.now();
+  const errors = (b.rules ?? []).flatMap((r, i) => {
+    const d = RULE_DEFS[r.rule];
+    return r.threshold !== undefined && (r.threshold < d.min || r.threshold > d.max) ? [{ field: `rules.${i}.threshold`, code: 'out_of_range', message: `${d.min}–${d.max}` }] : [];
+  });
+  if (errors.length) throw new ProblemError(422, 'validation_error', 'Request validation failed', { errors });
+  for (const r of b.rules ?? []) {
+    await ctx.db.query(
+      `INSERT INTO alert_rules(instance_id, rule, enabled, threshold, telegram, email, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7)
+       ON CONFLICT (instance_id, rule) DO UPDATE SET enabled=EXCLUDED.enabled, threshold=COALESCE(EXCLUDED.threshold, alert_rules.threshold),
+         telegram=EXCLUDED.telegram, email=EXCLUDED.email, updated_at=EXCLUDED.updated_at`,
+      [p.instance_id, r.rule, r.enabled, r.threshold ?? null, r.telegram, r.email, now],
+    );
+    // wyłączona reguła albo nowy próg: trwający epizod się kończy (nowy warunek zacznie od zera)
+    await ctx.db.query('DELETE FROM alert_state WHERE instance_id=$1 AND rule=$2', [p.instance_id, r.rule]);
+  }
+  if (b.quiet) {
+    await ctx.db.query(
+      `INSERT INTO alert_settings(instance_id, quiet_on, quiet_start, quiet_end, updated_at) VALUES ($1,$2,$3,$4,$5)
+       ON CONFLICT (instance_id) DO UPDATE SET quiet_on=EXCLUDED.quiet_on, quiet_start=EXCLUDED.quiet_start, quiet_end=EXCLUDED.quiet_end, updated_at=EXCLUDED.updated_at`,
+      [p.instance_id, b.quiet.enabled, fromHHMM(b.quiet.start), fromHHMM(b.quiet.end), now],
+    );
+  }
+  await audit(ctx.db, now, { actorType: 'customer', actorId: accountId, action: 'alerts.updated', entityType: 'instance', entityId: p.instance_id, meta: { rules: (b.rules ?? []).map((r) => r.rule), quiet: !!b.quiet } });
+  return personView(ctx, p);
+}
+
+/** POST /v1/me/alerts/telegram/link – jednorazowy link do bota (ważny 1 h); otwarcie go dodaje czat do odbiorców konta */
+export async function createTelegramLink(ctx: Ctx, accountId: string) {
+  const bot = ctx.config.telegram.bot;
+  if (!bot) throw new ProblemError(503, 'telegram_unavailable', 'Telegram notifications are not configured on this server');
+  const now = ctx.clock.now();
+  const code = randomBytes(12).toString('base64url');
+  const expiresAt = new Date(now.getTime() + LINK_TTL_MS);
+  await ctx.db.query('DELETE FROM telegram_link_codes WHERE account_id=$1 AND (expires_at < $2 OR used_at IS NOT NULL)', [accountId, now]);
+  await ctx.db.query('INSERT INTO telegram_link_codes(code, account_id, expires_at) VALUES ($1,$2,$3)', [code, accountId, expiresAt]);
+  return { url: `https://t.me/${bot}?start=${code}`, expiresAt };
+}
+
+/** PATCH /v1/me/alerts/recipients/:id – wycisz / nazwij odbiorcę */
+export async function updateRecipient(ctx: Ctx, accountId: string, id: string, b: z.infer<typeof recipientPatch>) {
+  const r = (await ctx.db.query(
+    `UPDATE alert_recipients SET enabled=COALESCE($3, enabled), name=COALESCE($4, name) WHERE id=$1 AND account_id=$2 RETURNING id, name, enabled, created_at`,
+    [id, accountId, b.enabled ?? null, b.name ?? null],
+  )).rows[0];
+  if (!r) throw new ProblemError(404, 'recipient_not_found', 'No such recipient');
+  return { id: r.id, name: r.name, enabled: r.enabled, createdAt: r.created_at };
+}
+
+/** DELETE /v1/me/alerts/recipients/:id */
+export async function deleteRecipient(ctx: Ctx, accountId: string, id: string) {
+  const r = await ctx.db.query('DELETE FROM alert_recipients WHERE id=$1 AND account_id=$2', [id, accountId]);
+  if (!r.rowCount) throw new ProblemError(404, 'recipient_not_found', 'No such recipient');
+}
+
+/** POST /v1/me/alerts/test – test do wszystkich kanałów osoby (wysyła orchestrator w ciągu minuty); raz na minutę */
+export async function sendTest(ctx: Ctx, accountId: string, subscriptionId: string | undefined) {
+  const p = await onePerson(ctx, accountId, subscriptionId);
+  const now = ctx.clock.now();
+  const recent = (await ctx.db.query(`SELECT 1 FROM alert_log WHERE instance_id=$1 AND rule='test' AND at > $2 LIMIT 1`, [p.instance_id, new Date(now.getTime() - TEST_GAP_MS)])).rowCount;
+  if (recent) throw new ProblemError(429, 'test_throttled', 'A test was sent a moment ago – try again in a minute', { retryAfterSeconds: 60 });
+  const r = (await ctx.db.query(
+    `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, status) VALUES ($1,'test',$2,NULL,true,true,'queued') RETURNING id`,
+    [p.instance_id, now],
+  )).rows[0];
+  return { id: String(r.id), queued: true };
+}
+
+// ------------------------------------------------------------------------------------------------ orchestrator
+
+interface InstRow { instance_id: string; subdomain: string; settings: Record<string, any> | null; account_tz: string | null; data: GlucoseSnapshot | null; sensor_life: number | null }
+interface StateRow { rule: AlertRule; since: Date; last_sent_at: Date | null; snooze_until: Date | null; acked_by: string | null; key: string | null }
+
+/** Scheduler: reguły każdej działającej instancji → epizody → wiersze `queued` w alert_log */
+export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number }> {
+  const now = ctx.clock.now();
+  const nowMs = now.getTime();
+  const rows = (await ctx.db.query(
+    `SELECT i.id AS instance_id, i.subdomain, i.settings, a.timezone AS account_tz, g.data,
+            (SELECT life_days FROM instance_supplies s WHERE s.instance_id = i.id AND s.item = 'sensor') AS sensor_life
+       FROM instances i JOIN accounts a ON a.id = i.account_id JOIN glucose_snapshots g ON g.instance_id = i.id
+      WHERE i.status = 'running' AND g.fetched_at IS NOT NULL`,
+  )).rows as InstRow[];
+  let queued = 0;
+  for (const r of rows) {
+    const rules = mergeRules((await ctx.db.query('SELECT * FROM alert_rules WHERE instance_id=$1', [r.instance_id])).rows as RuleRow[]);
+    const quiet = quietOf((await ctx.db.query('SELECT * FROM alert_settings WHERE instance_id=$1', [r.instance_id])).rows[0] as SettingsRow | undefined);
+    const states = (await ctx.db.query('SELECT * FROM alert_state WHERE instance_id=$1', [r.instance_id])).rows as StateRow[];
+    const lc = localClock(tzOf(r.settings, r.account_tz))(nowMs);
+    const quietNow = inQuiet(quiet, lc.hour * 60 + lc.minute);
+    const input: EvalInput = { readings: r.data?.readings ?? [], loop: r.data?.loop ?? null, device: r.data?.device ?? null, sensorLifeDays: r.sensor_life ?? 10 };
+    for (const rule of rules) {
+      const st = states.find((s) => s.rule === rule.rule);
+      if (!rule.enabled) {
+        if (st) await ctx.db.query('DELETE FROM alert_state WHERE instance_id=$1 AND rule=$2', [r.instance_id, rule.rule]);
+        continue;
+      }
+      const v = evaluateRule(rule.rule, rule.threshold, input, nowMs);
+      if (v.state === 'off') {
+        if (st) await ctx.db.query('DELETE FROM alert_state WHERE instance_id=$1 AND rule=$2', [r.instance_id, rule.rule]);
+        continue;
+      }
+      if (v.state === 'hold') continue;
+      const d = RULE_DEFS[rule.rule];
+      const fresh = !st || (v.key !== undefined && st.key !== v.key);
+      if (fresh) {
+        await ctx.db.query(
+          `INSERT INTO alert_state(instance_id, rule, since, key) VALUES ($1,$2,$3,$4)
+           ON CONFLICT (instance_id, rule) DO UPDATE SET since=EXCLUDED.since, key=EXCLUDED.key, last_sent_at=NULL, snooze_until=NULL, acked_by=NULL`,
+          [r.instance_id, rule.rule, now, v.key ?? null],
+        );
+      }
+      const lastSent = fresh ? null : st!.last_sent_at;
+      const snoozed = !fresh && st!.snooze_until && new Date(st!.snooze_until).getTime() > nowMs;
+      const acked = !fresh && !!st!.acked_by;
+      const due = !lastSent || (d.repeatMin !== null && !acked && nowMs - new Date(lastSent).getTime() >= d.repeatMin * MIN);
+      if (!due || snoozed || (quietNow && !d.breaksQuiet) || (!rule.telegram && !rule.email)) continue;
+      await ctx.db.query(
+        `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, status) VALUES ($1,$2,$3,$4,$5,$6,'queued')`,
+        [r.instance_id, rule.rule, now, v.value, rule.telegram, rule.email],
+      );
+      await ctx.db.query('UPDATE alert_state SET last_sent_at=$3 WHERE instance_id=$1 AND rule=$2', [r.instance_id, rule.rule, now]);
+      queued++;
+    }
+  }
+  return { queued };
+}
+
+interface QueuedRow { id: string; instance_id: string; rule: AlertRule | 'test'; value: number | null; telegram: boolean; email: boolean; subdomain: string; settings: Record<string, any> | null; account_id: string; account_email: string; locale: string; data: GlucoseSnapshot | null }
+
+/** Scheduler: wysyłka kolejki – Telegram do odbiorców konta, e-mail do właściciela (outbox) */
+export async function flushAlerts(ctx: Ctx): Promise<{ sent: number; failed: number }> {
+  const now = ctx.clock.now();
+  const rows = (await ctx.db.query(
+    `SELECT l.id, l.instance_id, l.rule, l.value, l.telegram, l.email, i.subdomain, i.settings, i.account_id, a.email AS account_email, a.locale, g.data
+       FROM alert_log l JOIN instances i ON i.id = l.instance_id JOIN accounts a ON a.id = i.account_id
+       LEFT JOIN glucose_snapshots g ON g.instance_id = l.instance_id
+      WHERE l.status = 'queued' ORDER BY l.id LIMIT 100`,
+  )).rows as QueuedRow[];
+  let sent = 0;
+  let failed = 0;
+  for (const r of rows) {
+    const loc: 'pl' | 'en' = r.locale?.startsWith('pl') ? 'pl' : 'en';
+    const readings = r.data?.readings ?? [];
+    const last = readings.at(-1) ?? null;
+    const prev = last ? [...readings].reverse().find(([t]) => t <= last[0] - 4 * MIN && t >= last[0] - 6 * MIN) : undefined;
+    const msg = alertMessage(r.rule, { person: personOf(r.subdomain), value: r.value, units: unitsOf(r.settings), locale: r.locale, last, delta5: last && prev ? last[1] - prev[1] : null });
+    const delivered: string[] = [];
+    let attempted = 0;
+    let ok = 0;
+    if (r.telegram && ctx.telegram) {
+      const rec = (await ctx.db.query('SELECT id, chat_id, name FROM alert_recipients WHERE account_id=$1 AND enabled ORDER BY created_at', [r.account_id])).rows as { id: string; chat_id: string; name: string }[];
+      const buttons = r.rule !== 'test' && RULE_DEFS[r.rule].buttons
+        ? [{ text: T(loc, 'Zajmuję się', 'On it'), data: `a:${r.id}` }, { text: T(loc, 'Drzemka 15 min', 'Snooze 15 min'), data: `s:${r.id}` }]
+        : [];
+      const names: string[] = [];
+      for (const x of rec) {
+        attempted++;
+        const res = await ctx.telegram.send(x.chat_id, [msg.title, msg.detail].filter(Boolean).join('\n'), buttons);
+        if (res.ok) {
+          ok++;
+          names.push(x.name);
+        } else if (res.error === 'blocked') {
+          // czat zablokował bota – przestajemy do niego pisać (klient widzi to na liście odbiorców)
+          await ctx.db.query('UPDATE alert_recipients SET enabled=false WHERE id=$1', [x.id]);
+        }
+      }
+      if (names.length) delivered.push(`${names.join(', ')} · Telegram`);
+    }
+    if (r.email) {
+      attempted++;
+      const link = `${ctx.config.appUrl.replace(/\/$/, '')}/dashboard/alerts`;
+      const queuedMail = await enqueueEmail(ctx.db, now, { to: r.account_email, template: 'glucose_alert', payload: { locale: r.locale, title: msg.title, detail: msg.detail, link }, dedupeKey: `alert:${r.id}` });
+      if (queuedMail) {
+        ok++;
+        delivered.push(T(loc, 'e-mail', 'e-mail'));
+      }
+    }
+    const status = attempted === 0 ? 'skipped' : ok === 0 ? 'failed' : ok < attempted ? 'partial' : 'sent';
+    if (status === 'sent' || status === 'partial') sent++;
+    else if (status === 'failed') failed++;
+    await ctx.db.query(`UPDATE alert_log SET status=$2, delivered=$3, sent_at=$4 WHERE id=$1`, [r.id, status, delivered.join('; ') || null, now]);
+  }
+  return { sent, failed };
+}
+
+const OFFSET_KEY = 'telegram_offset';
+
+/** Scheduler: wiadomości do bota – /start <kod> (dołączenie odbiorcy), /stop, przyciski „Zajmuję się” / „Drzemka 15 min” */
+export async function pollTelegram(ctx: Ctx): Promise<{ updates: number; linked: number }> {
+  if (!ctx.telegram) return { updates: 0, linked: 0 };
+  const now = ctx.clock.now();
+  const row = (await ctx.db.query(`SELECT value FROM admin_settings WHERE key=$1`, [OFFSET_KEY])).rows[0] as { value?: { offset?: number } } | undefined;
+  const offset = Number(row?.value?.offset ?? 0);
+  const updates = await ctx.telegram.updates(offset);
+  if (!updates.length) return { updates: 0, linked: 0 };
+  let linked = 0;
+  for (const u of updates) {
+    if (u.callback) {
+      await handleButton(ctx, u.chatId, u.name, u.callback, now);
+      continue;
+    }
+    const text = (u.text ?? '').trim();
+    const start = /^\/start(?:@\w+)?\s+([A-Za-z0-9_-]{8,64})$/.exec(text);
+    if (start) {
+      const code = (await ctx.db.query(
+        `UPDATE telegram_link_codes SET used_at=$2 WHERE code=$1 AND used_at IS NULL AND expires_at > $2 RETURNING account_id`,
+        [start[1], now],
+      )).rows[0] as { account_id: string } | undefined;
+      if (!code) {
+        await ctx.telegram.send(u.chatId, 'Ten link wygasł albo był już użyty. Wygeneruj nowy w panelu GlucoHost (Powiadomienia › Kanały).\nThis link has expired or was already used – create a new one in the GlucoHost panel.');
+        continue;
+      }
+      await ctx.db.query(
+        `INSERT INTO alert_recipients(account_id, chat_id, name) VALUES ($1,$2,$3)
+         ON CONFLICT (account_id, chat_id) DO UPDATE SET enabled=true`,
+        [code.account_id, u.chatId, u.name.slice(0, 60)],
+      );
+      await audit(ctx.db, now, { actorType: 'system', action: 'alerts.telegram_linked', entityType: 'account', entityId: code.account_id });
+      const loc = ((await ctx.db.query('SELECT locale FROM accounts WHERE id=$1', [code.account_id])).rows[0]?.locale ?? 'pl') as string;
+      await ctx.telegram.send(u.chatId, loc.startsWith('pl')
+        ? 'Połączono z GlucoHost. Tu będą przychodzić powiadomienia o cukrze. To dodatek – alarmy aplikacji CGM zostaw włączone. /stop wyłącza.'
+        : 'Connected to GlucoHost. Glucose notifications will arrive here. This is an extra – keep your CGM app alarms on. /stop turns it off.');
+      linked++;
+    } else if (/^\/stop(?:@\w+)?$/.test(text)) {
+      await ctx.db.query('DELETE FROM alert_recipients WHERE chat_id=$1', [u.chatId]);
+      await ctx.telegram.send(u.chatId, 'Nie będziesz już dostawać powiadomień GlucoHost. / You will no longer get GlucoHost notifications.');
+    } else if (/^\/start/.test(text)) {
+      await ctx.telegram.send(u.chatId, 'Otwórz link z panelu GlucoHost (Powiadomienia › Kanały), żeby się połączyć. / Open the link from the GlucoHost panel to connect.');
+    }
+  }
+  const next = Math.max(...updates.map((u) => u.updateId)) + 1;
+  await ctx.db.query(
+    `INSERT INTO admin_settings(key, value, updated_at) VALUES ($1, $2::jsonb, $3) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=EXCLUDED.updated_at`,
+    [OFFSET_KEY, JSON.stringify({ offset: next }), now],
+  );
+  return { updates: updates.length, linked };
+}
+
+async function handleButton(ctx: Ctx, chatId: string, name: string, cb: { id: string; data: string }, now: Date) {
+  const m = /^([as]):(\d{1,18})$/.exec(cb.data);
+  const log = m ? (await ctx.db.query(
+    `SELECT l.id, l.instance_id, l.rule, i.account_id, a.locale FROM alert_log l JOIN instances i ON i.id = l.instance_id JOIN accounts a ON a.id = i.account_id
+      WHERE l.id=$1 AND EXISTS (SELECT 1 FROM alert_recipients r WHERE r.account_id = i.account_id AND r.chat_id = $2)`,
+    [m[2], chatId],
+  )).rows[0] as { id: string; instance_id: string; rule: string; account_id: string; locale: string } | undefined : undefined;
+  if (!m || !log) {
+    await ctx.telegram!.answer(cb.id, '—');
+    return;
+  }
+  const pl = log.locale?.startsWith('pl');
+  if (m[1] === 'a') {
+    await ctx.db.query('UPDATE alert_state SET acked_by=$3 WHERE instance_id=$1 AND rule=$2', [log.instance_id, log.rule, name.slice(0, 60)]);
+    await ctx.db.query('UPDATE alert_log SET acked_at=COALESCE(acked_at, $2), acked_by=COALESCE(acked_by, $3) WHERE id=$1', [log.id, now, name.slice(0, 60)]);
+    await ctx.telegram!.answer(cb.id, pl ? 'Zapisano: zajmujesz się tym. Bez ponowień do końca epizodu.' : 'Saved: you are on it. No repeats until it is over.');
+  } else {
+    await ctx.db.query('UPDATE alert_state SET snooze_until=$3 WHERE instance_id=$1 AND rule=$2', [log.instance_id, log.rule, new Date(now.getTime() + SNOOZE_MS)]);
+    await ctx.telegram!.answer(cb.id, pl ? 'Drzemka 15 min.' : 'Snoozed for 15 min.');
+  }
+}

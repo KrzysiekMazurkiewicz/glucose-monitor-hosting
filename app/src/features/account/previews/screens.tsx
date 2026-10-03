@@ -1,6 +1,5 @@
 import { Check, QrCode } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import type { PreviewText } from './text';
@@ -33,16 +32,6 @@ function Toggle({ on }: { on: boolean }) {
   );
 }
 
-function Chips({ items, active = 0 }: { items: string[]; active?: number }) {
-  return (
-    <div className="inline-flex max-w-full flex-wrap gap-1 rounded-xl border border-border bg-surface2 p-1" aria-hidden="true">
-      {items.map((x, i) => (
-        <span key={x} className={cn('rounded-[9px] px-3 py-1.5 text-[0.9rem] font-semibold', i === active ? 'bg-surface shadow-card' : 'text-muted')}>{x}</span>
-      ))}
-    </div>
-  );
-}
-
 function Kv({ rows }: { rows: string[][] }) {
   return (
     <dl className="m-0 grid gap-3">
@@ -65,55 +54,6 @@ function QrBox({ label }: { label: string }) {
 }
 
 /* ------------------------------------------------------------------ screens */
-
-function Alerts({ t }: { t: PreviewText }) {
-  const s = t.alerts;
-  return (
-    <div className="grid gap-5">
-      <div className="flex flex-wrap items-center gap-3"><span className="text-muted">{s.forWhom}</span><Chips items={t.people} /></div>
-      <p className="m-0 rounded-xl border border-warn bg-warn-bg p-4 text-[0.95rem]">{s.disclaimer}</p>
-      {s.groups.map(([g, rules]) => (
-        <Box key={g} title={g}>
-          <ul className="m-0 grid list-none p-0">
-            {rules.map(([name, desc, who, badge]) => (
-              <li key={name} className="flex items-center justify-between gap-4 border-b border-border py-3 last:border-0">
-                <div className="min-w-0">
-                  <b>{name}</b>{badge ? <Badge tone="ok" className="ml-2">{s.free}</Badge> : null}
-                  <span className="block text-[0.9rem] text-muted">{desc}</span>
-                  <span className="block text-[0.8rem] text-muted">{who}</span>
-                </div>
-                <Toggle on />
-              </li>
-            ))}
-          </ul>
-        </Box>
-      ))}
-      <p className="m-0 text-[0.95rem] text-muted">{s.quiet}</p>
-      <div className="grid gap-5 lg:grid-cols-2">
-        <Box title={s.tgH}>
-          <div className="rounded-2xl bg-info-bg p-4">
-            <b className="block text-[1.1rem]">{s.tgMsg}</b>
-            <span className="block text-[0.85rem] text-muted">{s.tgSub}</span>
-            <span className="mt-1 block text-[0.85rem]">{s.tgNote}</span>
-            <div className="mt-3 grid grid-cols-2 gap-2">{s.tgButtons.map((b) => <span key={b} className="rounded-lg bg-surface py-2 text-center text-[0.85rem] font-bold text-info">{b}</span>)}</div>
-          </div>
-          <div className="mt-3"><Off>{s.test}</Off></div>
-        </Box>
-        <Box title={s.channelsH}><Kv rows={s.channels} /></Box>
-      </div>
-      <Box title={s.historyH}>
-        <ul className="m-0 grid list-none p-0">
-          {s.history.map(([when, what, to, res]) => (
-            <li key={when} className="flex flex-wrap justify-between gap-2 border-b border-border py-2.5 text-[0.9rem] last:border-0">
-              <span><span className="font-mono text-muted">{when}</span> · <b>{what}</b></span>
-              <span className="text-muted">{to} · {res}</span>
-            </li>
-          ))}
-        </ul>
-      </Box>
-    </div>
-  );
-}
 
 function Shifts({ t }: { t: PreviewText }) {
   const s = t.shifts;
@@ -287,7 +227,6 @@ function Integrations({ t }: { t: PreviewText }) {
 }
 
 export const PREVIEW_SCREENS = {
-  alerts: Alerts,
   shifts: Shifts,
   share: Share,
   school: School,
