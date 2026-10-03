@@ -20,6 +20,7 @@ import { StripePaymentProvider } from './infra/stripe-provider.js';
 import { HttpNightscoutReader } from './infra/nightscout-reader.js';
 import { FakeNightscoutReader } from './fakes/fake-nightscout.js';
 import { buildAapsDeps } from './services/aaps/deps.js';
+import { assertProductionConfig } from './production-config.js';
 import type { ContainerRuntime, MongoAdmin, ObjectStorage, RouteWriter } from './ports.js';
 
 const appLog = createConsoleLogger(); // z redakcją sekretów (jak pino w API)
@@ -35,6 +36,7 @@ export interface Built {
 /** Składanie zależności z env. `needDocker`: API nie potrzebuje Dockera/Mongo – dostaje implementacje leniwe (nigdy nie wołane). */
 export function buildFromEnv(role: 'api' | 'orchestrator'): Built {
   const config = loadConfig();
+  assertProductionConfig(config, { fakes: false }, appLog.warn);
   const redis = new Redis(config.redisUrl, { maxRetriesPerRequest: null });
   const bull = new BullQueue(redis as any);
   const orchestrator = role === 'orchestrator';

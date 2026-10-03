@@ -58,7 +58,9 @@ const config = loadConfig({
   DATABASE_URL: url, JWT_SECRET: 'smoke-'.padEnd(48, 'x'), ENCRYPTION_KEY: generateKeyB64(), BASE_DOMAIN: 'ns.example.test',
   APP_URL: FRONT, CORS_ORIGIN: FRONT, PORT: String(PORT), PAYPAL_ENABLED: process.env.PAYPAL_ENABLED ?? 'false',
   NODE_MEMORY_MB: '4000', NODE_RESERVE_MB: '3000', INSTANCE_MEM_LIMIT_MB: '192',
-  RATE_LIMIT_MAX: '100000', RATE_LIMIT_AUTH_MAX: '100000', ...(process.env.SMOKE_ENV ? JSON.parse(process.env.SMOKE_ENV) : {}),
+  RATE_LIMIT_MAX: '100000', RATE_LIMIT_AUTH_MAX: '100000', RATE_LIMIT_LOGIN_ACCOUNT_MAX: '100000', RATE_LIMIT_MAGIC_LINK_ACCOUNT_MAX: '100000',
+  // qa/contract i smoke/flow.sh logują się tokenem z body i wysyłają Authorization: Bearer (domyślnie backend ma tylko cookie)
+  SESSION_BEARER_ENABLED: 'true', ...(process.env.SMOKE_ENV ? JSON.parse(process.env.SMOKE_ENV) : {}),
 });
 const db = new pg.Pool({ connectionString: url, max: 20 });
 await migrate(db);

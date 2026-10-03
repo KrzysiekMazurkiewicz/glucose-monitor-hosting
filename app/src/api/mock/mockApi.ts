@@ -132,6 +132,11 @@ const MAX_INSTANCES = 5;
 const STEPS: ProvisionStep[] = ['capacity', 'mongo', 'container', 'probe', 'done'];
 const MAGIC_TOKEN_RE = /^[A-Za-z0-9._~-]{8,512}$|^(expired|used|invalid)$/;
 const IDEM_KEY_RE = /^[A-Za-z0-9_\-:.]{8,128}$/;
+/** backend SCHOOL_LINK_TTL_DAYS default */
+const SCHOOL_LINK_TTL_DAYS = 180;
+/** rows saved before links expired have no `expiresAt` – like migration 021: created + 180 days */
+const schoolExpiry = (r: { tokenAt: string | null; expiresAt?: string | null }) =>
+  r.expiresAt ?? new Date(Date.parse(r.tokenAt ?? new Date().toISOString()) + SCHOOL_LINK_TTL_DAYS * 86_400_000).toISOString();
 
 function hash(s: string): string {
   let h = 5381;
@@ -1271,7 +1276,7 @@ export class MockApi implements GlucoApi {
       subscriptionId, instanceId: ins.id, subdomain: ins.subdomain, units: ins.settings?.units === 'mmol' ? 'mmol' : 'mg/dl',
       card: row?.card ?? { childName: name, className: '', condition: '', lowText: '', highText: '', glucagon: '', contacts: [], lowThreshold: 70, highThreshold: 250 },
       saved: !!row,
-      link: row?.token ? { url: `${window.location.origin}/s/${row.token}`, createdAt: row.tokenAt, viewedAt: row.viewedAt } : null,
+      link: row?.token ? { url: `${window.location.origin}/s/${row.token}`, createdAt: row.tokenAt, viewedAt: row.viewedAt, expiresAt: schoolExpiry(row) } : null,
     };
   }
 
@@ -1307,7 +1312,7 @@ export class MockApi implements GlucoApi {
     const map = (this.db.school ??= {});
     const cur = map[id] ?? { card: this.schoolView(id).card, token: null, tokenAt: null, viewedAt: null };
     const token = Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'[b % 64]).join('');
-    map[id] = { ...cur, token, tokenAt: new Date().toISOString(), viewedAt: null };
+    map[id] = { ...cur, token, tokenAt: new Date().toISOString(), viewedAt: null, expiresAt: new Date(Date.now() + SCHOOL_LINK_TTL_DAYS * 86_400_000).toISOString() };
     this.persist(this.db);
     return this.schoolView(id);
   }
@@ -1318,14 +1323,14 @@ export class MockApi implements GlucoApi {
     const slot = this.slotOf(subscriptionId);
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const row = this.db.school?.[slot.subscription.id];
-    if (row) Object.assign(row, { token: null, tokenAt: null, viewedAt: null });
+    if (row) Object.assign(row, { token: null, tokenAt: null, viewedAt: null, expiresAt: null });
     this.persist(this.db);
     return this.schoolView(slot.subscription.id);
   }
 
   async getTeacherView(token: string, o?: CallOptions): Promise<TeacherViewDto> {
     await this.gate(o);
-    const entry = Object.entries(this.db.school ?? {}).find(([, r]) => r.token === token);
+    const entry = Object.entries(this.db.school ?? {}).find(([, r]) => r.token === token && Date.parse(schoolExpiry(r)) > Date.now());
     if (!entry) return fail('not_found', 404, 'This link does not work');
     const [subId, row] = entry;
     row.viewedAt = new Date().toISOString();
