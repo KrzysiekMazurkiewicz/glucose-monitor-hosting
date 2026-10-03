@@ -524,11 +524,22 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
   const d = { tg: { ...r.delivery?.tg } as Record<string, TgOutcome>, names: [...(r.delivery?.names ?? [])], email: r.delivery?.email };
   const isAlarm = r.rule !== 'test' && r.rule !== 'resolved';
   // epizod minął (albo trwa już nowy) lub ktoś się tym zajmuje – spóźniony alarm tylko by mylił
-  const over = !x || (isAlarm && (!!r.acked_at || !x.since || new Date(x.since).getTime() > new Date(r.at).getTime()));
+  const ended = (ackedAt: Date | null, since: Date | null) => isAlarm && (!!ackedAt || !since || new Date(since).getTime() > new Date(r.at).getTime());
+  // „Zajmuję się” obsługuje równolegle pętla Telegrama – w trakcie wysyłki stan czytany ponownie przed każdym kolejnym kanałem
+  const endedNow = async () => {
+    if (!isAlarm) return false;
+    const s = (await ctx.db.query(
+      'SELECT l.acked_at, s.since FROM alert_log l LEFT JOIN alert_state s ON s.instance_id = l.instance_id AND s.rule = l.rule WHERE l.id = $1',
+      [r.id],
+    )).rows[0] as { acked_at: Date | null; since: Date | null } | undefined;
+    return !s || ended(s.acked_at, s.since);
+  };
+  let over = !x || ended(r.acked_at, x.since);
   const okBefore = d.names.length + (d.email ? 1 : 0);
   let emailQueued = false;
   let pending = false;
   let lastError: string | null = null;
+  let sends = 0;
   if (x && !over) {
     const loc: 'pl' | 'en' = x.locale?.startsWith('pl') ? 'pl' : 'en';
     const base = messageBase(x, r.value);
@@ -544,6 +555,11 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
       ];
       for (const p of rec) {
         if (d.tg[p.id] === 'ok' || d.tg[p.id] === 'blocked') continue;
+        if (sends > 0 && (await endedNow())) {
+          over = true;
+          break;
+        }
+        sends++;
         const res = await ctx.telegram.send(p.chat_id, tgText, buttons, { html: true });
         if (res.ok) {
           d.tg[p.id] = 'ok';
@@ -559,7 +575,9 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
         }
       }
     }
-    if (r.email && r.rule !== 'resolved' && !d.email) {
+    const wantEmail = r.email && r.rule !== 'resolved' && !d.email;
+    if (wantEmail && !over && sends > 0 && (await endedNow())) over = true;
+    if (wantEmail && !over) {
       const link = `${ctx.config.appUrl.replace(/\/$/, '')}/dashboard/alerts`;
       // w outboxie tylko id alarmu – treść (osoba, wartość) składa alertMailPayload przy wysyłce;
       // dedupe po id: po ponowieniu (albo awarii między zapisami) ten sam mail nie trafi do kolejki drugi raz
@@ -577,7 +595,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
   }
   const loc: 'pl' | 'en' = x?.locale?.startsWith('pl') ? 'pl' : 'en';
   const delivered = [...(d.names.length ? [`${d.names.join(', ')} · Telegram`] : []), ...(d.email ? [T(loc, 'e-mail', 'e-mail')] : [])].join('; ') || null;
-  if (pending && attempt < DELIVERY_ATTEMPTS) {
+  if (pending && !over && attempt < DELIVERY_ATTEMPTS) {
     await ctx.db.query(
       `UPDATE alert_log SET attempts=$2, next_attempt_at=$3, claimed_until=NULL, delivery=$4::jsonb, delivered=$5, last_error=$6 WHERE id=$1`,
       [r.id, attempt, new Date(now.getTime() + RETRY_BASE_MS * 2 ** (attempt - 1)), JSON.stringify(d), delivered, lastError],
@@ -588,7 +606,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
   const status: Exclude<FlushOutcome, 'retry'> = okNow === 0 ? (notOk === 0 ? 'skipped' : 'failed') : notOk > 0 ? 'partial' : 'sent';
   await ctx.db.query(
     `UPDATE alert_log SET status=$2, attempts=$3, next_attempt_at=NULL, claimed_until=NULL, delivery=$4::jsonb, delivered=$5, last_error=$6, sent_at=$7 WHERE id=$1`,
-    [r.id, status, attempt, JSON.stringify(d), delivered, lastError ?? (over ? 'episode_over' : null), now],
+    [r.id, status, attempt, JSON.stringify(d), delivered, over ? 'episode_over' : lastError, now],
   );
   return { outcome: status, email: emailQueued };
 }

@@ -206,6 +206,32 @@ describe('Powiadomienia: niezawodna wysyłka (ponowienia, zajmowanie kolejki)', 
     expect(deliveriesOf(h, '111', row.id)).toBe(0);
   });
 
+  it('„Zajmuję się” w trakcie wysyłki (pętla Telegrama działa równolegle): kolejny odbiorca i e-mail już bez alarmu, bez ponowień', async () => {
+    h = await createHarness();
+    const hh = h;
+    const f = await family(hh, [['111', 'Kamil'], ['222', 'Ola']]);
+    await hh.api('PUT', `/v1/me/alerts?subscriptionId=${f.subscriptionId}`, { token: f.token, body: { rules: [{ rule: 'urgent_low', enabled: true, telegram: true, email: true }] } });
+    await setReadings(hh, f.instanceId, [90, 75, 62, 52]);
+    expect((await evaluateAlerts(hh.ctx)).queued).toBe(1);
+    const [queued] = await logOf(hh, f.instanceId, 'urgent_low');
+    hh.telegram.onSent = async (chatId) => {
+      if (chatId !== '111') return;
+      hh.telegram.onSent = undefined;
+      hh.telegram.push({ chatId: '111', name: 'Kamil', callback: { id: 'cb1', data: `a:${queued.id}` } });
+      await pollTelegram(hh.ctx);
+    };
+    expect(await flushAlerts(hh.ctx)).toEqual({ sent: 1, failed: 0, retrying: 0, emails: 0 });
+    const [row] = await logOf(hh, f.instanceId, 'urgent_low');
+    expect(row).toMatchObject({ status: 'sent', attempts: 1, delivered: 'Kamil · Telegram', last_error: 'episode_over', acked_by: 'Kamil', next_attempt_at: null });
+    expect(row.delivery).toEqual({ tg: { [f.recipient('111').id]: 'ok' }, names: ['Kamil'] });
+    expect(deliveriesOf(hh, '111', row.id)).toBe(1);
+    expect(deliveriesOf(hh, '222', row.id)).toBe(0);
+    expect(hh.telegram.sent.filter((m) => m.chatId === '222' && m.text.includes('zajmuje się'))).toHaveLength(1);
+    expect((await hh.ctx.db.query(`SELECT 1 FROM email_outbox WHERE template='glucose_alert'`)).rowCount).toBe(0);
+    // epizod dotarł do Kamila → „koniec alarmu” później normalnie
+    expect((await stateOf(hh, f.instanceId, 'urgent_low')).last_sent_at).not.toBeNull();
+  });
+
   it('równoległe przebiegi (dwa orchestratory) zajmują wiersze atomowo – każdy alarm wychodzi dokładnie raz', async () => {
     h = await createHarness();
     const f = await family(h, [['111', 'Kamil']]);

@@ -12,6 +12,8 @@ export class FakeTelegramBot implements TelegramBot {
   readonly updateCalls: { offset: number; timeoutSec?: number }[] = [];
   /** opóźnienie każdej wysyłki (ms) – do testów współbieżności */
   sendDelayMs = 0;
+  /** po udanej wysyłce – testy wstrzykują tu zdarzenia z równoległej pętli (np. „Zajmuję się” w trakcie wysyłki alarmu) */
+  onSent: ((chatId: string) => Promise<void> | void) | undefined;
   private queue: TelegramUpdate[] = [];
   private nextId = 1;
 
@@ -24,7 +26,9 @@ export class FakeTelegramBot implements TelegramBot {
     if (this.blocked.has(chatId)) return { ok: false, error: 'blocked' };
     if (this.failing.has(chatId)) return { ok: false, error: 'failed' };
     this.sent.push({ chatId, text, buttons, html: !!opts?.html });
-    return { ok: true, messageId: this.sent.length };
+    const messageId = this.sent.length;
+    await this.onSent?.(chatId);
+    return { ok: true, messageId };
   }
 
   async updates(offset: number, opts?: { timeoutSec?: number; signal?: AbortSignal }): Promise<TelegramUpdate[]> {
