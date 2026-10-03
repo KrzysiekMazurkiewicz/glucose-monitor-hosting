@@ -1859,7 +1859,7 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
 components:
   securitySchemes:
-    bearer: { type: http, scheme: bearer, bearerFormat: JWT, description: 'Okres przejściowy (SESSION_BEARER_ENABLED=true, domyślnie). Żądania z Bearer nie wymagają CSRF.' }
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT, description: 'Tylko przy SESSION_BEARER_ENABLED=true (domyślnie false; skrypty, testy). Żądania z Bearer nie wymagają CSRF.' }
     cookieAuth:
       type: apiKey
       in: cookie
@@ -2138,7 +2138,7 @@ components:
       type: object
       required: [tokenType, expiresAt]
       description: |
-        Każde logowanie (signup, login, magic-link/verify, admin/login) ustawia cookie `gh_session` (httpOnly). Dopóki `SESSION_BEARER_ENABLED=true` (domyślnie, okres przejściowy) ciało zawiera też `token` (`tokenType=Bearer`) do nagłówka `Authorization`.
+        Każde logowanie (signup, login, magic-link/verify, admin/login) ustawia cookie `gh_session` (httpOnly). Przy `SESSION_BEARER_ENABLED=true` (domyślnie false) ciało zawiera też `token` (`tokenType=Bearer`) do nagłówka `Authorization`.
         Przy `SESSION_BEARER_ENABLED=false` (tryb cookie) ciało NIE zawiera `token`, a `tokenType=cookie`; nagłówek Authorization jest ignorowany.
       properties:
         token: { type: string, description: 'Tylko gdy SESSION_BEARER_ENABLED=true' }

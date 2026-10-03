@@ -141,8 +141,8 @@ const schema = z.object({
     (v) => v.split(',').map((x) => x.trim()).every((o) => /^https?:\/\/[^\/*\s,]+$/i.test(o)),
     'CORS_ORIGIN must be a list of concrete origins (scheme://host[:port], no path, no trailing slash, no wildcard) – cookies with credentials cannot use "*"',
   ),
-  // Okres przejściowy: Bearer (Authorization) działa obok cookie `gh_session`. false = tylko cookie (token nie trafia do body, nagłówek Authorization jest ignorowany).
-  SESSION_BEARER_ENABLED: bool.default(true),
+  // false (domyślnie) = tylko cookie `gh_session` (token nie trafia do body, nagłówek Authorization jest ignorowany). true = dodatkowo Bearer (skrypty, testy).
+  SESSION_BEARER_ENABLED: bool.default(false),
   // Atrybut Secure cookie `gh_session`/`gh_csrf`. Domyślnie true tylko przy NODE_ENV=production. `false` pozwala na staging po HTTP (np. sieć domowa) z NODE_ENV=production.
   // NIE wyłączaj na publicznym HTTPS: przeglądarka wysłałaby wtedy cookie sesji także po http://.
   COOKIE_SECURE: strictBool('COOKIE_SECURE'),
