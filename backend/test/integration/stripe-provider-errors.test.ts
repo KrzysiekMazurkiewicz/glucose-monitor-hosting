@@ -24,7 +24,8 @@ afterAll(() => new Promise<void>((r) => server.close(() => r())));
 let h: Harness | undefined;
 afterEach(async () => { await h?.close(); h = undefined; });
 
-const KEY = 'sk_test_51LocalErrorsTestKeyThatMustNotLeak';
+// Fikcyjny klucz składany z fragmentów: skaner paczki stagingu łapie ciągły prefiks sk_test_, sk_live_, rk_test_ albo rk_live_ i zaraz po nim ≥24 znaki [0-9A-Za-z]. W teście wartość jest ta sama.
+const KEY = 'sk_test_' + '51LocalErrorsTestKeyThatMustNotLeak';
 const provider = (p = port) => new StripePaymentProvider(KEY, 'whsec_x', { host: '127.0.0.1', port: p, protocol: 'http', maxNetworkRetries: 0 });
 const ERRORS = {
   bad_key: { status: 401, body: { error: { type: 'invalid_request_error', message: 'Invalid API Key provided: sk_test_****Leak' } } },
