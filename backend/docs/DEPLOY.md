@@ -16,6 +16,12 @@ Pakiet `deploy/staging/` (nginx + backend na fake'ach, HTTP, `NODE_ENV=productio
 
 ## 2. Inne wymagania wdrożeniowe (skrót)
 - `NODE_ENV=production` wyłącza tryb fake (`--fakes`/`DEV_FAKES`) – proces odmawia startu.
+- **Guard konfiguracji produkcyjnej** (`src/production-config.ts`, API i orchestrator, przy `NODE_ENV=production`): proces odmawia startu, wypisując wszystkie naruszenia naraz (tylko nazwy zmiennych, bez wartości), gdy:
+  - płatności są włączone (`FREE_PLAN_ONLY_TEST_MODE=false`, bez fake'ów), a `STRIPE_SECRET_KEY` lub `STRIPE_WEBHOOK_SECRET` jest pusty;
+  - `S3_BUCKET` jest ustawiony, a `BACKUP_PASSPHRASE` pusty (backup i tak by się nie zaszyfrował);
+  - `NS_IMAGE` nie ma tagu albo ma `:latest` (wymagany tag wersji lub digest `@sha256:`; świadomy wyjątek: `ALLOW_UNPINNED_NS_IMAGE=true`). Nie dotyczy fake'ów i `INSTANCE_RUNTIME=fake`;
+  - `COOKIE_SECURE=false` przy `APP_URL` na `https://`.
+  `SESSION_BEARER_ENABLED=true` w production daje tylko ostrzeżenie w logu. Staging na fake'ach (`ALLOW_FAKES_IN_PRODUCTION`) podlega regułom cookie i backupu.
 - `APP_URL` = origin frontu (linki w mailach i powroty ze Stripe); front wymaga fallbacku SPA (`/payment/return`, `/auth/verify`) – patrz `app/DEPLOY.md`.
 - Stripe/Redis/Mongo/Docker/S3: zmienne w `.env.example`; nic z tego nie było uruchamiane na prawdziwych usługach (README → „Czego nie zweryfikowano”).
 

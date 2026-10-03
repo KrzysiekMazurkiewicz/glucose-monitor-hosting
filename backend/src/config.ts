@@ -205,6 +205,8 @@ const schema = z.object({
   REMINDER_DAYS: z.string().default('7,3,1'),
 
   NS_IMAGE: z.string().default('nightscout/cgm-remote-monitor:latest'),
+  // NODE_ENV=production odmawia startu z NS_IMAGE bez tagu albo z :latest (patrz src/production-config.ts). true = świadomy wyjątek.
+  ALLOW_UNPINNED_NS_IMAGE: bool.default(false),
   DOCKER_NETWORK: z.string().default('ns-saas'),
   DOCKER_HOST_URL: z.string().default('http://docker-socket-proxy:2375'),
   MONGO_ADMIN_URI: z.string().default('mongodb://mongo-saas:27017'),
@@ -366,6 +368,7 @@ export type AppConfig = {
   idempotencyStaleSeconds: number;
   reminderDays: number[];
   nsImage: string;
+  allowUnpinnedNsImage: boolean;
   dockerNetwork: string;
   dockerHostUrl: string;
   mongoAdminUri: string;
@@ -479,6 +482,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     idempotencyStaleSeconds: e.IDEMPOTENCY_STALE_SECONDS,
     reminderDays: e.REMINDER_DAYS.split(',').map((x) => Number(x.trim())).filter((n) => n > 0).sort((a, b) => b - a),
     nsImage: e.NS_IMAGE,
+    allowUnpinnedNsImage: e.ALLOW_UNPINNED_NS_IMAGE,
     dockerNetwork: e.DOCKER_NETWORK,
     dockerHostUrl: e.DOCKER_HOST_URL,
     mongoAdminUri: e.MONGO_ADMIN_URI,
