@@ -237,6 +237,8 @@ const schema = z.object({
   WEBHOOK_EVENTS_RETENTION_DAYS: z.coerce.number().int().min(0).default(90),
   ALERT_LOG_RETENTION_DAYS: z.coerce.number().int().min(0).default(90),
   AUDIT_LOG_RETENTION_DAYS: z.coerce.number().int().min(0).default(365),
+  // Ważność linku dla nauczycielki (Pakiet szkolny); po terminie 404 jak wyłączony, rodzic tworzy nowy.
+  SCHOOL_LINK_TTL_DAYS: z.coerce.number().int().min(1).max(730).default(180),
 
   RATE_LIMIT_MAX: z.coerce.number().int().default(120),
   RATE_LIMIT_AUTH_MAX: z.coerce.number().int().default(10),
@@ -377,6 +379,7 @@ export type AppConfig = {
   backupRetentionDays: number;
   /** retencja w dniach (0 = bez kasowania): outbox sent/failed, przetworzone webhooki, historia alarmów, audyt */
   retention: { outboxDays: number; webhookEventsDays: number; alertLogDays: number; auditLogDays: number };
+  schoolLinkTtlDays: number;
   rateLimit: { max: number; authMax: number; window: string };
   /** Zaufane proxy (X-Forwarded-For); domyślnie false. */
   trustProxy: TrustProxy;
@@ -500,6 +503,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       outboxDays: e.OUTBOX_RETENTION_DAYS, webhookEventsDays: e.WEBHOOK_EVENTS_RETENTION_DAYS,
       alertLogDays: e.ALERT_LOG_RETENTION_DAYS, auditLogDays: e.AUDIT_LOG_RETENTION_DAYS,
     },
+    schoolLinkTtlDays: e.SCHOOL_LINK_TTL_DAYS,
     rateLimit: { max: e.RATE_LIMIT_MAX, authMax: e.RATE_LIMIT_AUTH_MAX, window: e.RATE_LIMIT_WINDOW },
     trustProxy: e.TRUST_PROXY,
     logLevel: e.LOG_LEVEL,

@@ -37,6 +37,7 @@ describe('School pack (/dashboard/school)', () => {
     expect(url.textContent).toMatch(/\/s\/[A-Za-z0-9_-]{24}$/);
     expect(within(link).getByTestId('school-qr')).toBeInTheDocument();
     expect(within(link).getByTestId('school-viewed')).toHaveTextContent('Jeszcze nie otwarty');
+    expect(within(link).getByTestId('school-expires')).toHaveTextContent(new RegExp(`^Ważny do .*${new Date(Date.now() + 180 * 86_400_000).getFullYear()}`));
     const first = url.textContent;
     await user.click(within(link).getByTestId('school-renew'));
     await waitFor(() => expect(within(link).getByTestId('school-url').textContent).not.toBe(first));
@@ -58,9 +59,36 @@ describe('School pack (/dashboard/school)', () => {
     expect(screen.getByRole('link', { name: /Kamil/ })).toHaveAttribute('href', 'tel:600100200');
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
     expect(api.getDb().school![api.getDb().subscription!.id]!.viewedAt).not.toBeNull();
+    expect(document.head.querySelector('meta[name="referrer"]')).toHaveAttribute('content', 'no-referrer');
     unmount();
+    expect(document.head.querySelector('meta[name="referrer"]')).toBeNull();
     renderApp('/s/nopeNopeNopeNopeNope00', api);
     expect(await screen.findByTestId('teacher-gone')).toHaveTextContent('Ten link nie działa');
+  });
+
+  it('an expired link: the teacher gets "does not work", the parent sees when it expired and makes a new one', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const day = 86_400_000;
+    const api = makeApi((db) => {
+      seedCustomer(db);
+      db.school = { [db.subscription!.id]: { card: { childName: 'Zosia', className: '3b', condition: '', lowText: '', highText: '', glucagon: '', contacts: [], lowThreshold: 70, highThreshold: 250 }, token: 'tokExpiredLinkTest12345678', tokenAt: new Date(Date.now() - 200 * day).toISOString(), viewedAt: null, expiresAt: new Date(Date.now() - 20 * day).toISOString() } };
+    });
+    const { unmount } = renderApp('/s/tokExpiredLinkTest12345678', api);
+    expect(await screen.findByTestId('teacher-gone')).toHaveTextContent('Ten link nie działa');
+    unmount();
+
+    renderApp('/dashboard/school', api);
+    const link = await screen.findByTestId('school-link');
+    expect(await within(link).findByTestId('school-expired')).toHaveTextContent(/^Link wygasł .+ – nauczycielka widzi „Ten link nie działa”/);
+    expect(within(link).queryByTestId('school-qr')).not.toBeInTheDocument();
+    expect(within(link).queryByTestId('school-url')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('school-print-qr')).not.toBeInTheDocument();
+    await user.click(within(link).getByTestId('school-renew'));
+    expect(await within(link).findByTestId('school-url')).toHaveTextContent(/\/s\/[A-Za-z0-9_-]{24}$/);
+    expect(within(link).queryByTestId('school-expired')).not.toBeInTheDocument();
+    expect(within(link).getByTestId('school-expires')).toHaveTextContent(/^Ważny do /);
+    expect(screen.getByTestId('school-print-qr')).toBeInTheDocument();
   });
 
   it('is translated (en)', async () => {

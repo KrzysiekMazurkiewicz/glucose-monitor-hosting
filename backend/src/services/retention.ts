@@ -1,6 +1,7 @@
 import type { Ctx } from '../ctx.js';
 import type { Queryable } from '../db.js';
 import { DAY_MS } from '../domain/time.js';
+import { sealLegacySchoolTokens } from './school.js';
 
 /*
  * Retencja i usuwanie danych osobowych (RODO art. 5 ust. 1 lit. e, art. 17; dane zdrowotne – art. 9).
@@ -35,6 +36,7 @@ export interface RetentionReport {
   auditLog: number;
   magicLinks: number;
   telegramCodes: number;
+  schoolTokens: number;
 }
 
 const BATCH = 1000;
@@ -63,12 +65,13 @@ const before = (now: Date, days: number) => new Date(now.getTime() - days * DAY_
  *    (`manual_review`, `failed`, `rejected` i nieprzetworzone zostają – to sprawy do wyjaśnienia),
  *  - alert_log (godzina i wartość alarmu – dane zdrowotne) starszy niż ALERT_LOG_RETENTION_DAYS, poza `queued`,
  *  - audit_log starszy niż AUDIT_LOG_RETENTION_DAYS (payments nie są ruszane),
- *  - zużyte / wygasłe linki logowania i kody Telegrama.
+ *  - zużyte / wygasłe linki logowania i kody Telegrama,
+ *  - jawne tokeny linków szkolnych sprzed migracji 021 (szyfruje je, nie kasuje).
  */
 export async function runRetention(ctx: Ctx): Promise<RetentionReport> {
   const now = ctx.clock.now();
   const r = ctx.config.retention;
-  const rep: RetentionReport = { outbox: 0, webhookEvents: 0, alertLog: 0, auditLog: 0, magicLinks: 0, telegramCodes: 0 };
+  const rep: RetentionReport = { outbox: 0, webhookEvents: 0, alertLog: 0, auditLog: 0, magicLinks: 0, telegramCodes: 0, schoolTokens: 0 };
   if (r.outboxDays > 0) {
     rep.outbox = await deleteBatched(ctx, 'email_outbox', 'id',
       `SELECT id FROM email_outbox WHERE created_at < $1 AND status IN ('sent','failed') LIMIT $2`, before(now, r.outboxDays));
@@ -88,6 +91,7 @@ export async function runRetention(ctx: Ctx): Promise<RetentionReport> {
     `SELECT token_hash FROM magic_links WHERE expires_at < $1 LIMIT $2`, before(now, LINK_KEEP_DAYS));
   rep.telegramCodes = await deleteBatched(ctx, 'telegram_link_codes', 'code',
     `SELECT code FROM telegram_link_codes WHERE expires_at < $1 LIMIT $2`, before(now, 1));
+  rep.schoolTokens = await sealLegacySchoolTokens(ctx);
   if (Object.values(rep).some((x) => x > 0)) ctx.log.info({ task: 'retention', ...rep }, 'retention: old rows deleted');
   return rep;
 }
