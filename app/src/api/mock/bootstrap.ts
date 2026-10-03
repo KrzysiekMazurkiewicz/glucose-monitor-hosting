@@ -162,6 +162,7 @@ export function applyScenario(db: Db, names: string[]): Db {
               glucagon: 'U pielęgniarki, gabinet 12', contacts: [{ name: 'Kamil (tata)', phone: '600 100 200' }, { name: 'Ola (mama)', phone: '600 300 400' }], lowThreshold: 70, highThreshold: 250,
             },
             token: 'demoSchoolLinkZosia3bQp7Zr2Kx9mWc', tokenAt: new Date(Date.now() - 20 * 86_400_000).toISOString(), viewedAt: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+            expiresAt: new Date(Date.now() + 160 * 86_400_000).toISOString(),
           },
         };
         break;
