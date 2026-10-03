@@ -3,6 +3,7 @@ import type { Ctx } from '../../ctx.js';
 import { billingCapabilities, joinWaitlist, publicPlans, publicStatus, subdomainAvailability } from '../../services/customer.js';
 import { listPaymentMethods } from '../../services/payment-methods.js';
 import { checkPromo, promoCheckBody } from '../../services/promo.js';
+import { systemVersion } from '../../system-version.js';
 import { paymentMethodsQuery, subdomainParam, waitlistBody } from '../schemas.js';
 
 export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
@@ -17,6 +18,11 @@ export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
     return listPaymentMethods(ctx, q.currency);
   });
   app.get('/v1/status', async () => publicStatus(ctx));
+  // Publiczny numer wersji: bez sesji, bez CSRF, ten sam globalny limit co /v1/status (bez zaostrzenia).
+  app.get('/v1/version', async (_req, reply) => {
+    reply.header('cache-control', 'no-store');
+    return systemVersion(ctx.config);
+  });
   app.get('/v1/subdomain/:name/available', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => {
     const { name } = subdomainParam.parse(req.params);
     return subdomainAvailability(ctx, name);
