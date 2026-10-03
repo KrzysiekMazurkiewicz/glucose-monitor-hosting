@@ -1,7 +1,7 @@
 import { pollGlucose } from '../services/glucose.js';
 import { syncJournal } from '../services/ns-sync.js';
 import type { Ctx } from '../ctx.js';
-import { withTx } from '../db.js';
+import { withAdvisoryLock, withTx } from '../db.js';
 import { DAY_MS } from '../domain/time.js';
 import { applyEvent, lockSub } from '../services/subscriptions.js';
 import { checkStaleSources } from '../services/data-sources.js';
@@ -36,8 +36,11 @@ export interface TickReport {
   sources?: { checked: number; errors: number };
   /** Sprzęt i zapasy: wymiany z Nightscouta odjęte od stanu, wysłane przypomnienia */
   supplies?: { used: number; reminded: number };
-  /** Powiadomienia: wiadomości do bota, alarmy zakolejkowane i wysłane */
-  alerts?: { telegram: number; queued: number; sent: number; failed: number };
+  /**
+   * Powiadomienia: wiadomości do bota, alarmy zakolejkowane / wysłane / czekające na ponowienie.
+   * `standby`: ocenę reguł robi teraz inny orchestrator (blokada `orchestrator:alerts`) – ten tylko wysyła kolejkę.
+   */
+  alerts?: { telegram: number; queued: number; sent: number; failed: number; retrying: number; standby?: true };
   emails: { sent: number; failed: number };
   webhooksSwept: number;
   recovered: number;
@@ -45,24 +48,47 @@ export interface TickReport {
   errors: string[];
 }
 
-/**
- * Zadania okresowe – czysta logika względem `ctx.clock`. Każde zadanie jest idempotentne i bezpieczne dla wielu
- * równoległych instancji schedulera (FOR UPDATE + ponowna weryfikacja warunku pod blokadą).
- * Czas: wszystkie porównania na instantach (UTC). Progi „N dni” = N*24h (DST nie przesuwa terminów).
- */
-export async function runSchedulerTick(ctx: Ctx): Promise<TickReport> {
-  const rep: TickReport = {
-    overdue: 0, suspended: 0, warned: 0, purged: 0, reminders: 0, checkoutsExpired: 0, waitlistInvited: 0,
-    health: { checked: 0, unhealthy: 0 }, emails: { sent: 0, failed: 0 }, webhooksSwept: 0, recovered: 0, idempotencyPurged: 0, errors: [],
-  };
-  const safe = async (name: string, fn: () => Promise<void>) => {
+export type MaintenanceReport = Omit<TickReport, 'glucose' | 'journalSync' | 'sources' | 'supplies' | 'alerts'>;
+export type CareReport = Pick<TickReport, 'glucose' | 'journalSync' | 'sources' | 'supplies' | 'alerts' | 'emails' | 'errors'>;
+export interface TelegramReport { updates: number; linked: number; standby: boolean; errors: string[] }
+
+/** jeden orchestrator naraz ocenia reguły i czyta bota (dwa getUpdates = 409 z Telegrama, dwie oceny = podwójne alarmy) */
+export const ALERTS_LOCK = 'orchestrator:alerts';
+export const TELEGRAM_LOCK = 'orchestrator:telegram';
+
+type Safe = (name: string, fn: () => Promise<void>) => Promise<void>;
+function safeRunner(ctx: Ctx, errors: string[]): Safe {
+  return async (name, fn) => {
     try {
       await fn();
     } catch (e) {
-      rep.errors.push(`${name}: ${(e as Error).message}`);
+      errors.push(`${name}: ${(e as Error).message}`);
       ctx.log.error({ task: name, err: (e as Error).message }, 'scheduler task failed');
     }
   };
+}
+
+/**
+ * Wszystkie zadania jednym przebiegiem (testy, tryb jednej pętli): rozliczenia i utrzymanie, potem Telegram bez
+ * czekania i opieka. Orchestrator uruchamia te części w osobnych pętlach (`loops.ts`).
+ * Czas: wszystkie porównania na instantach (UTC). Progi „N dni” = N*24h (DST nie przesuwa terminów).
+ */
+export async function runSchedulerTick(ctx: Ctx): Promise<TickReport> {
+  const m = await runMaintenanceTick(ctx);
+  const c = await runCareTick(ctx, { telegram: true });
+  return { ...m, ...c, emails: { sent: m.emails.sent + c.emails.sent, failed: m.emails.failed + c.emails.failed }, errors: [...m.errors, ...c.errors] };
+}
+
+/**
+ * Rozliczenia i utrzymanie – czysta logika względem `ctx.clock`. Każde zadanie jest idempotentne i bezpieczne dla wielu
+ * równoległych instancji schedulera (FOR UPDATE + ponowna weryfikacja warunku pod blokadą).
+ */
+export async function runMaintenanceTick(ctx: Ctx): Promise<MaintenanceReport> {
+  const rep: MaintenanceReport = {
+    overdue: 0, suspended: 0, warned: 0, purged: 0, reminders: 0, checkoutsExpired: 0, waitlistInvited: 0,
+    health: { checked: 0, unhealthy: 0 }, emails: { sent: 0, failed: 0 }, webhooksSwept: 0, recovered: 0, idempotencyPurged: 0, errors: [],
+  };
+  const safe = safeRunner(ctx, rep.errors);
   await safe('overdue', async () => { rep.overdue = await markOverdue(ctx); });
   await safe('graceExpired', async () => { rep.suspended = await suspendAfterGrace(ctx); });
   await safe('retentionWarning', async () => { rep.warned = await warnBeforeDeletion(ctx); });
@@ -81,22 +107,47 @@ export async function runSchedulerTick(ctx: Ctx): Promise<TickReport> {
     const dispatcher = await aapsDispatcherTick(ctx);
     rep.aaps = { dispatcher, housekeeping: await aapsHousekeeping(ctx) };
   });
-  // ostatnie: najdłuższe (sieć do instancji), ograniczone budżetem czasu – nie opóźnia zadań rozliczeniowych
+  return rep;
+}
+
+/**
+ * Opieka: skróty glukozy (sieć do instancji, budżet czasu), źródła, zapasy, potem powiadomienia ze świeżych odczytów
+ * i dziennik. `telegram: true` – najpierw przyciski z bota bez czekania (gdy nie działa osobna pętla Telegrama).
+ * Ocena reguł pod blokadą (jeden orchestrator); wysyłka kolejki bez – wiersze są zajmowane atomowo.
+ */
+export async function runCareTick(ctx: Ctx, opts: { telegram?: boolean } = {}): Promise<CareReport> {
+  const rep: CareReport = { emails: { sent: 0, failed: 0 }, errors: [] };
+  const safe = safeRunner(ctx, rep.errors);
   await safe('glucose', async () => { rep.glucose = await pollGlucose(ctx); });
   await safe('sources', async () => { rep.sources = await checkStaleSources(ctx); });
   await safe('supplies', async () => { rep.supplies = await syncSupplies(ctx); });
-  // powiadomienia zaraz po świeżych odczytach: przyciski z Telegrama (drzemka) przed oceną, potem wysyłka i e-maile w tym samym ticku
   await safe('alerts', async () => {
-    const tg = await pollTelegram(ctx);
-    const ev = await evaluateAlerts(ctx);
+    const tg = opts.telegram ? await runTelegramTick(ctx) : undefined;
+    if (tg?.errors.length) rep.errors.push(...tg.errors);
+    const ev = await withAdvisoryLock(ctx.db, ALERTS_LOCK, () => evaluateAlerts(ctx));
     const fl = await flushAlerts(ctx);
-    rep.alerts = { telegram: tg.updates, queued: ev.queued, sent: fl.sent, failed: fl.failed };
+    rep.alerts = { telegram: tg?.updates ?? 0, queued: ev.value?.queued ?? 0, sent: fl.sent, failed: fl.failed, retrying: fl.retrying, ...(ev.acquired ? {} : { standby: true as const }) };
     if (fl.sent || fl.failed) {
       const e = await flushOutbox(ctx);
       rep.emails = { sent: rep.emails.sent + e.sent, failed: rep.emails.failed + e.failed };
     }
   });
   await safe('journalSync', async () => { rep.journalSync = await syncJournal(ctx); });
+  return rep;
+}
+
+/**
+ * Bot Telegrama: /start, /stop i przyciski („Zajmuję się”, drzemka). `timeoutSec` > 0 = long polling (pętla Telegrama;
+ * odpowiedź przychodzi od razu, gdy ktoś coś kliknie). Inny orchestrator trzyma blokadę ⇒ `standby`.
+ */
+export async function runTelegramTick(ctx: Ctx, opts: { timeoutSec?: number; signal?: AbortSignal } = {}): Promise<TelegramReport> {
+  const rep: TelegramReport = { updates: 0, linked: 0, standby: false, errors: [] };
+  if (!ctx.telegram) return rep;
+  await safeRunner(ctx, rep.errors)('telegram', async () => {
+    const r = await withAdvisoryLock(ctx.db, TELEGRAM_LOCK, () => pollTelegram(ctx, opts));
+    if (!r.acquired) rep.standby = true;
+    else Object.assign(rep, r.value);
+  });
   return rep;
 }
 

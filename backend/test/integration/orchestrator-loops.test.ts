@@ -1,5 +1,9 @@
+import { randomUUID } from 'node:crypto';
+import type pg from 'pg';
 import { afterEach, describe, expect, it } from 'vitest';
-import { healthCheck } from '../../src/orchestrator/scheduler.js';
+import { ALERTS_LOCK, TELEGRAM_LOCK, healthCheck, runCareTick, runSchedulerTick, runTelegramTick } from '../../src/orchestrator/scheduler.js';
+import { pollTelegram } from '../../src/services/alerts.js';
+import { pollGlucose } from '../../src/services/glucose.js';
 import { createHarness, type Harness } from '../helpers/harness.js';
 
 let h: Harness | undefined;
@@ -65,5 +69,98 @@ describe('healthCheck: ograniczona współbieżność i budżet czasu', () => {
     const r = await healthCheck(h.ctx, { concurrency: 5, budgetMs: 50 });
     expect(Date.now() - t0).toBeLessThan(1500);
     expect(r).toEqual({ checked: 5, unhealthy: 5 });
+  });
+});
+
+/** druga „kopia orchestratora”: osobne połączenie trzymające blokadę doradczą */
+async function holdLock(hh: Harness, key: string): Promise<() => Promise<void>> {
+  const c: pg.PoolClient = await hh.ctx.db.connect();
+  await c.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [key]);
+  return async () => {
+    await c.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [key]);
+    c.release();
+  };
+}
+
+/** próbna instancja ze skrótem glukozy, bez godzin ciszy, odbiorca Telegrama; dalsze odczyty tylko z testu (NS „nie odpowiada”) */
+async function careFamily(hh: Harness) {
+  const u = await hh.signup();
+  const subdomain = `lp${Math.random().toString(36).slice(2, 8)}`;
+  const r = await hh.api('POST', '/v1/checkout', {
+    token: u.token, headers: { 'idempotency-key': randomUUID() },
+    body: { planId: 'trial-14d', subdomain, apiSecret: 'free-secret-1234567', method: 'card', settings: { units: 'mg/dl' } },
+  });
+  expect(r.status).toBe(202);
+  await hh.queue.drain();
+  await pollGlucose(hh.ctx);
+  hh.nightscout.failing.add(subdomain);
+  const instanceId = r.json.instanceId as string;
+  await hh.api('PUT', `/v1/me/alerts?subscriptionId=${r.json.subscriptionId}`, {
+    token: u.token,
+    body: { quiet: { enabled: false, start: '22:00', end: '07:00' }, rules: ['low', 'loop_stale', 'no_data'].map((rule) => ({ rule, enabled: false, telegram: true, email: false })) },
+  });
+  const code = new URL((await hh.api('POST', '/v1/me/alerts/telegram/link', { token: u.token })).json.url).searchParams.get('start')!;
+  hh.telegram.push({ chatId: '111', name: 'Kamil', text: `/start ${code}` });
+  await pollTelegram(hh.ctx);
+  const now = hh.clock.now().getTime();
+  const readings = [90, 75, 62, 52].map((v, i) => [now - 60_000 - (3 - i) * 300_000, v, 'FortyFiveDown']);
+  await hh.ctx.db.query(`UPDATE glucose_snapshots SET data = jsonb_set(data, '{readings}', $2::jsonb) WHERE instance_id=$1`, [instanceId, JSON.stringify(readings)]);
+  return { instanceId };
+}
+
+describe('Wiele orchestratorów: ocena alarmów i bot Telegrama tylko w jednym', () => {
+  it('blokada orchestrator:alerts zajęta ⇒ ten tylko wysyła kolejkę (standby); po zwolnieniu ocenia sam', async () => {
+    h = await createHarness();
+    const f = await careFamily(h);
+    const testId = (await h.ctx.db.query(
+      `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, status) VALUES ($1,'test',$2,NULL,true,false,'queued') RETURNING id`,
+      [f.instanceId, h.clock.now()],
+    )).rows[0].id as string;
+    const release = await holdLock(h, ALERTS_LOCK);
+    const r1 = await runCareTick(h.ctx);
+    expect(r1.alerts).toMatchObject({ standby: true, queued: 0, sent: 1 });
+    expect(h.telegram.sent.some((m) => m.chatId === '111' && m.buttons.some((b) => b.data === `a:${testId}`))).toBe(true);
+    expect((await h.ctx.db.query(`SELECT 1 FROM alert_log WHERE instance_id=$1 AND rule='urgent_low'`, [f.instanceId])).rowCount).toBe(0);
+    await release();
+
+    const r2 = await runCareTick(h.ctx);
+    expect(r2.alerts).toMatchObject({ queued: 1, sent: 1, failed: 0, retrying: 0 });
+    expect(r2.alerts!.standby).toBeUndefined();
+    expect(h.telegram.sent.some((m) => m.chatId === '111' && m.text.includes('52 mg/dL'))).toBe(true);
+  });
+
+  it('pętla Telegrama: long polling (timeout 25 s, sygnał przerwania); blokada zajęta ⇒ standby bez getUpdates', async () => {
+    h = await createHarness();
+    const ac = new AbortController();
+    const r1 = await runTelegramTick(h.ctx, { timeoutSec: 25, signal: ac.signal });
+    expect(r1).toEqual({ updates: 0, linked: 0, standby: false, errors: [] });
+    expect(h.telegram.updateCalls).toEqual([{ offset: 0, timeoutSec: 25 }]);
+
+    const release = await holdLock(h, TELEGRAM_LOCK);
+    h.telegram.push({ chatId: '9', name: 'X', text: '/start' });
+    const r2 = await runTelegramTick(h.ctx, { timeoutSec: 25 });
+    expect(r2).toMatchObject({ standby: true, updates: 0 });
+    expect(h.telegram.updateCalls).toHaveLength(1);
+    await release();
+    expect(await runTelegramTick(h.ctx, { timeoutSec: 25 })).toMatchObject({ standby: false, updates: 1 });
+    // offset zapisany w bazie – następny orchestrator, który przejmie blokadę, nie przetworzy tych wiadomości drugi raz
+    await runTelegramTick(h.ctx, { timeoutSec: 25 });
+    expect(h.telegram.updateCalls.at(-1)).toEqual({ offset: 2, timeoutSec: 25 });
+  });
+
+  it('błąd bota nie zatrzymuje oceny alarmów w tym samym przebiegu; runSchedulerTick czyta bota bez czekania', async () => {
+    h = await createHarness();
+    const f = await careFamily(h);
+    const calls = h.telegram.updateCalls.length;
+    const orig = h.telegram.updates.bind(h.telegram);
+    h.telegram.updates = async () => { throw new Error('telegram down'); };
+    const r = await runSchedulerTick(h.ctx);
+    expect(r.errors).toContain('telegram: telegram down');
+    expect(r.alerts).toMatchObject({ queued: 1, sent: 1 });
+    h.telegram.updates = orig;
+    await runSchedulerTick(h.ctx);
+    expect(h.telegram.updateCalls.length).toBe(calls + 1);
+    expect(h.telegram.updateCalls.at(-1)!.timeoutSec).toBeUndefined();
+    expect((await h.ctx.db.query(`SELECT count(*)::int AS n FROM alert_log WHERE instance_id=$1 AND rule='urgent_low'`, [f.instanceId])).rows[0].n).toBe(1);
   });
 });

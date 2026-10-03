@@ -628,13 +628,13 @@ function panelLink(appUrl: string): string | null {
 const OFFSET_KEY = 'telegram_offset';
 
 /** Scheduler: wiadomości do bota – /start <kod> (dołączenie odbiorcy), /stop, przyciski „Zajmuję się” / „Drzemka 15 min” */
-export async function pollTelegram(ctx: Ctx): Promise<{ updates: number; linked: number }> {
+export async function pollTelegram(ctx: Ctx, opts: { timeoutSec?: number; signal?: AbortSignal } = {}): Promise<{ updates: number; linked: number }> {
   if (!ctx.telegram) return { updates: 0, linked: 0 };
-  const now = ctx.clock.now();
   const row = (await ctx.db.query(`SELECT value FROM admin_settings WHERE key=$1`, [OFFSET_KEY])).rows[0] as { value?: { offset?: number } } | undefined;
   const offset = Number(row?.value?.offset ?? 0);
-  const updates = await ctx.telegram.updates(offset);
+  const updates = await ctx.telegram.updates(offset, opts);
   if (!updates.length) return { updates: 0, linked: 0 };
+  const now = ctx.clock.now();
   let linked = 0;
   for (const u of updates) {
     if (u.callback) {
