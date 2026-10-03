@@ -712,6 +712,39 @@ paths:
         '404': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/school/{token}:
+    get:
+      tags: [public]
+      summary: Widok nauczycielki (Pakiet szkolny) – bez logowania
+      description: |
+        Stan z ostatniego odczytu: `ok` (w progach rodzica), `low`, `high`, `stale` (odczyt starszy niż 20 min), `none` (jeszcze brak odczytów). `instruction` – słowa rodzica dla niskiego / wysokiego (przy `ok` puste). Bez wykresów i bez adresu Nightscouta. Nieznany albo wyłączony link → 404. `Cache-Control: no-store`, limit 30/min.
+      security: []
+      parameters: [{ name: token, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200':
+          description: Stan dla nauczycielki
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [childName, className, units, status, value, instruction, glucagon, contacts, lowThreshold, highThreshold]
+                properties:
+                  childName: { type: string }
+                  className: { type: string }
+                  units: { enum: [mg/dl, mmol] }
+                  status: { enum: [ok, low, high, stale, none] }
+                  value: { type: [integer, 'null'], description: mg/dL }
+                  direction: { type: [string, 'null'] }
+                  delta5: { type: [integer, 'null'] }
+                  at: { type: [string, 'null'], format: date-time }
+                  instruction: { type: string }
+                  glucagon: { type: string }
+                  contacts: { type: array, items: { type: object, properties: { name: { type: string }, phone: { type: string } } } }
+                  lowThreshold: { type: integer }
+                  highThreshold: { type: integer }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/promo/check:
     post:
       tags: [public]
@@ -723,6 +756,62 @@ paths:
         content: { application/json: { schema: { type: object, additionalProperties: false, required: [code, planId], properties: { code: { type: string, maxLength: 40 }, planId: { type: string, maxLength: 64 } } } } }
       responses:
         '200': { description: Cena po rabacie, content: { application/json: { schema: { type: object, required: [code, discountMinor, amountMinor, priceMinor, currency], properties: { code: { type: string }, percentOff: { type: [integer, 'null'] }, discountMinor: { type: integer }, amountMinor: { type: integer }, priceMinor: { type: integer }, currency: { type: string } } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/school:
+    get:
+      tags: [me]
+      summary: Pakiet szkolny – karta dziecka i link dla nauczycielki każdej osoby konta
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/SchoolCard' } } } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    put:
+      tags: [me]
+      summary: Zapis karty szkolnej
+      description: Instrukcje pisze rodzic (GlucoHost nie udziela porad medycznych). Próg wysoki co najmniej 40 mg/dL nad niskim – inaczej 422 (`highThreshold`, `order`). Do 4 telefonów.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/SchoolCardInput' } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/SchoolCard' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/school/link:
+    post:
+      tags: [me]
+      summary: Nowy link dla nauczycielki (stary przestaje działać)
+      description: Link `APP_URL/s/<token>` otwiera widok nauczycielki bez logowania. Audyt `school.link_created`.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/SchoolCard' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [me]
+      summary: Wyłącz link dla nauczycielki
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/SchoolCard' } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
@@ -2401,6 +2490,36 @@ components:
               peakAfterMin: { type: [integer, 'null'] }
               backAfterMin: { type: [integer, 'null'] }
               complete: { type: boolean }
+    SchoolCardInput:
+      type: object
+      additionalProperties: false
+      required: [childName, className, condition, lowText, highText, glucagon, contacts, lowThreshold, highThreshold]
+      properties:
+        childName: { type: string, maxLength: 60 }
+        className: { type: string, maxLength: 40 }
+        condition: { type: string, maxLength: 120 }
+        lowText: { type: string, maxLength: 400 }
+        highText: { type: string, maxLength: 400 }
+        glucagon: { type: string, maxLength: 120 }
+        contacts: { type: array, maxItems: 4, items: { type: object, additionalProperties: false, required: [name, phone], properties: { name: { type: string, maxLength: 40 }, phone: { type: string, maxLength: 30 } } } }
+        lowThreshold: { type: integer, minimum: 55, maximum: 100 }
+        highThreshold: { type: integer, minimum: 140, maximum: 400 }
+    SchoolCard:
+      type: object
+      required: [subscriptionId, instanceId, subdomain, units, card, saved, link]
+      properties:
+        subscriptionId: { type: string, format: uuid }
+        instanceId: { type: string, format: uuid }
+        subdomain: { type: string }
+        units: { enum: [mg/dl, mmol] }
+        card: { $ref: '#/components/schemas/SchoolCardInput' }
+        saved: { type: boolean }
+        link:
+          type: [object, 'null']
+          properties:
+            url: { type: string, format: uri }
+            createdAt: { type: [string, 'null'], format: date-time }
+            viewedAt: { type: [string, 'null'], format: date-time, description: ostatnie otwarcie przez nauczycielkę }
     AdminPlan:
       type: object
       required: [id, name, priceMinor, currency, interval, intervalCount, active, trial, subscribers, minPriceMinor]

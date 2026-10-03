@@ -1,5 +1,6 @@
 import { lazy, type ComponentType } from 'react';
 import { Navigate, Outlet, useSearchParams, type RouteObject } from 'react-router-dom';
+import { Suspense } from 'react';
 import { Layout } from '@/components/layout/Layout';
 import { Landing } from '@/features/landing/Landing';
 import { WizardProvider } from '@/features/wizard/WizardContext';
@@ -31,6 +32,8 @@ const SourcesPage = page(() => import('@/features/account/live/SourcesPage'), 'S
 const MealsPage = page(() => import('@/features/account/live/MealsPage'), 'MealsPage');
 const GearPage = page(() => import('@/features/account/live/GearPage'), 'GearPage');
 const AlertsPage = page(() => import('@/features/account/live/AlertsPage'), 'AlertsPage');
+const SchoolPage = page(() => import('@/features/account/live/SchoolPage'), 'SchoolPage');
+const TeacherPage = page(() => import('@/features/account/live/TeacherPage'), 'TeacherPage');
 const AapsPage = page(() => import('@/features/account/live/AapsPage'), 'AapsPage');
 const AdminPage = page(() => import('@/features/admin/AdminPage'), 'AdminPage');
 const AdminLoginPage = page(() => import('@/features/auth/AdminLoginPage'), 'AdminLoginPage');
@@ -94,6 +97,7 @@ export const routes: RouteObject[] = [
       { path: 'dashboard/meals', element: <MealsPage /> },
       { path: 'dashboard/gear', element: <GearPage /> },
       { path: 'dashboard/alerts', element: <AlertsPage /> },
+      { path: 'dashboard/school', element: <SchoolPage /> },
       { path: 'aaps', element: <AapsShortLink /> },
       { path: 'dashboard/aaps', element: <AapsPage /> },
       { path: 'dashboard/people', element: <Dashboard /> },
@@ -112,4 +116,6 @@ export const routes: RouteObject[] = [
       { path: '*', element: <NotFound /> },
     ],
   },
+  // the teacher view of the school pack: no site header / footer, no login (a phone on the teacher's desk)
+  { path: 's/:token', element: <Suspense fallback={null}><TeacherPage /></Suspense> },
 ];

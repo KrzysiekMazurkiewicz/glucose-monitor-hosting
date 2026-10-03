@@ -8,6 +8,7 @@ import type {
   InstanceDto,
   InvoiceDto,
   PromoCodeDto,
+  SchoolCardInput,
   PaymentMethodType,
   Role,
   SubscriptionDto,
@@ -131,6 +132,8 @@ export interface Db {
   /** price list edits from the admin console (over the catalogue) */
   planEdits?: Record<string, { name?: string; priceMinor?: number; active?: boolean; intervalCount?: number; editedAt: string }>;
   promoCodes?: PromoCodeDto[];
+  /** Pakiet szkolny per subscription: the card and the teacher link token */
+  school?: Record<string, { card: SchoolCardInput; token: string | null; tokenAt: string | null; viewedAt: string | null }>;
   /** codes paid with, per account (once per account) */
   promoUsed?: string[];
   prefs?: Record<string, { journalToNs: boolean; nsValues: boolean; nsValuesConfirmedAt: string | null; readTherapy: boolean }>;

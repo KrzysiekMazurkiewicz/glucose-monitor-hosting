@@ -1,0 +1,72 @@
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import { seedCustomer } from '@/api/mock/seed';
+import { makeApi, renderApp, setupI18n } from '@/test/render';
+
+/* Opieka › Pakiet szkolny: the card form, the teacher link (create / renew / turn off), the teacher view /s/:token */
+
+describe('School pack (/dashboard/school)', () => {
+  it('fills in the card, creates the teacher link with a QR, renews and turns it off', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const api = makeApi((db) => seedCustomer(db));
+    const save = vi.spyOn(api, 'saveSchool');
+    renderApp('/dashboard/school', api);
+
+    const form = await screen.findByTestId('school-form');
+    await user.clear(within(form).getByLabelText('Imię i nazwisko'));
+    await user.type(within(form).getByLabelText('Imię i nazwisko'), 'Zosia M.');
+    await user.type(within(form).getByLabelText('Klasa'), '3b');
+    await user.type(within(form).getByLabelText('Co zrobić przy niskim cukrze'), '3 tabletki glukozy z plecaka.');
+    await user.type(within(form).getByLabelText('Gdzie jest glukagon'), 'Gabinet 12');
+    await user.click(within(form).getByTestId('school-add-phone'));
+    await user.type(within(form).getByLabelText('Kto 1'), 'Kamil');
+    await user.type(within(form).getByLabelText('Numer 1'), '600 100 200');
+    await user.click(within(form).getByTestId('school-save'));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ childName: 'Zosia M.', className: '3b', lowText: '3 tabletki glukozy z plecaka.', contacts: [{ name: 'Kamil', phone: '600 100 200' }], lowThreshold: 70, highThreshold: 250 }), expect.any(String)));
+
+    // what the teacher sees: fine + the low state with the parent's words
+    const prev = screen.getByTestId('school-preview');
+    expect(within(prev).getAllByTestId('teacher-card')[0]).toHaveTextContent('W porządku. Nic nie trzeba robić.');
+    expect(within(prev).getAllByTestId('teacher-card')[1]).toHaveTextContent(/Niski cukier.*3 tabletki glukozy z plecaka\..*Glukagon: Gabinet 12/);
+
+    const link = screen.getByTestId('school-link');
+    await user.click(within(link).getByTestId('school-create'));
+    const url = await within(link).findByTestId('school-url');
+    expect(url.textContent).toMatch(/\/s\/[A-Za-z0-9_-]{24}$/);
+    expect(within(link).getByTestId('school-qr')).toBeInTheDocument();
+    expect(within(link).getByTestId('school-viewed')).toHaveTextContent('Jeszcze nie otwarty');
+    const first = url.textContent;
+    await user.click(within(link).getByTestId('school-renew'));
+    await waitFor(() => expect(within(link).getByTestId('school-url').textContent).not.toBe(first));
+    await user.click(within(link).getByTestId('school-revoke'));
+    expect(await within(link).findByTestId('school-create')).toBeInTheDocument();
+    expect(screen.getByTestId('school-printcard')).toHaveTextContent('Zosia M.');
+  });
+
+  it('the teacher view (/s/:token): the state card and tap-to-call phones; an unknown link says it does not work', async () => {
+    await setupI18n('pl');
+    const api = makeApi((db) => {
+      seedCustomer(db);
+      db.school = { [db.subscription!.id]: { card: { childName: 'Zosia', className: '3b', condition: '', lowText: 'Glukoza z plecaka.', highText: '', glucagon: 'Gabinet 12', contacts: [{ name: 'Kamil', phone: '600 100 200' }], lowThreshold: 70, highThreshold: 250 }, token: 'tokTeacherViewTest1234567', tokenAt: new Date().toISOString(), viewedAt: null } };
+    });
+    const { unmount } = renderApp('/s/tokTeacherViewTest1234567', api);
+    const card = await screen.findByTestId('teacher-card');
+    expect(card).toHaveTextContent('Zosia · 3b');
+    expect(['ok', 'low', 'high']).toContain(card.dataset.status);
+    expect(screen.getByRole('link', { name: /Kamil/ })).toHaveAttribute('href', 'tel:600100200');
+    expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+    expect(api.getDb().school![api.getDb().subscription!.id]!.viewedAt).not.toBeNull();
+    unmount();
+    renderApp('/s/nopeNopeNopeNopeNope00', api);
+    expect(await screen.findByTestId('teacher-gone')).toHaveTextContent('Ten link nie działa');
+  });
+
+  it('is translated (en)', async () => {
+    await setupI18n('en');
+    renderApp('/dashboard/school', makeApi((db) => seedCustomer(db)));
+    expect(await screen.findByRole('heading', { level: 1, name: 'School pack' })).toBeInTheDocument();
+    expect(await screen.findByTestId('school-link')).toHaveTextContent('The link is off.');
+  });
+});
