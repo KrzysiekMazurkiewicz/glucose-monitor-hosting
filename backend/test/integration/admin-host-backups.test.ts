@@ -244,6 +244,10 @@ describe('GET/POST/DELETE /v1/admin/backups', () => {
     expect(replay.json.requested_at).toBe(dropErr.json.requested_at);
     const dropOk = await h!.api('DELETE', '/v1/admin/backups/also-ok', { token: a.token, body: { confirm: true } });
     expect(dropOk.status).toBe(202);
+    const lastLeft = await h!.api('DELETE', '/v1/admin/backups/keep-ok', { token: a.token, body: { confirm: true } });
+    expect(lastLeft.status).toBe(409);
+    expect(lastLeft.json.code).toBe('last_ok_backup');
+    expect(readdirSync(requestsDir).sort()).toEqual(['delete-also-ok.json', 'delete-drop-err.json']);
     const audits = (await h!.ctx.db.query(`SELECT action, meta FROM audit_log WHERE action='admin.backup.delete_requested'`)).rows;
     expect(audits.length).toBeGreaterThan(0);
     expect(JSON.stringify(audits)).not.toContain('boom-secret-error');

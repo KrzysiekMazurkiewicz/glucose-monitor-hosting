@@ -194,7 +194,9 @@ export async function requestHostBackupDelete(ctx: Ctx, adminId: string, rawId: 
   if (mapped.length === 0) throw new ProblemError(404, 'backup_not_found', 'Backup not found');
   const existing = await regularFile(dest);
   if (existing) return { requested_at: new Date(existing.mtimeMs).toISOString() };
-  const kept = manifest.backups.map((b) => mapBackup(b, driveExpectedMissing)).filter(keepsHostBackup);
+  // zlecenia usunięcia czekające w katalogu: manifest jeszcze ich nie odzwierciedla, a QNAP je wykona
+  const pendingDelete = new Set((await pendingFromDir(dir)).flatMap((p) => (p.type === 'delete' && p.backup_id ? [p.backup_id] : [])));
+  const kept = manifest.backups.map((b) => mapBackup(b, driveExpectedMissing)).filter((b) => keepsHostBackup(b) && !pendingDelete.has(b.id));
   if (mapped.some(keepsHostBackup) && kept.length <= 1) {
     throw new ProblemError(409, 'last_ok_backup', 'Refusing to delete the only successful backup');
   }
