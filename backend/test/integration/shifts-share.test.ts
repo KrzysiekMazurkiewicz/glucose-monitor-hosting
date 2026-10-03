@@ -199,6 +199,13 @@ describe('Udostępnianie (Opieka › Udostępnianie)', () => {
     expect(locked.json.code).toBe('pin_locked');
     h.clock.advance(16 * 60_000);
     expect((await h.api('GET', `/v1/share/${ptok}`, { headers: { 'x-share-pin': p.json.pin } })).status).toBe(200);
+    // równoległe zgadywanie: najwyżej 5 porównań na okno blokady, reszta 429
+    const burst = await Promise.all(Array.from({ length: 12 }, () => h!.api('GET', `/v1/share/${ptok}`, { headers: { 'x-share-pin': wrong } })));
+    expect(burst.filter((x) => x.status === 401).length).toBeLessThanOrEqual(4);
+    expect(burst.filter((x) => x.status === 429).length).toBeGreaterThanOrEqual(8);
+    expect((await h.api('GET', `/v1/share/${ptok}`, { headers: { 'x-share-pin': p.json.pin } })).status).toBe(429);
+    h.clock.advance(16 * 60_000);
+    expect((await h.api('GET', `/v1/share/${ptok}`, { headers: { 'x-share-pin': p.json.pin } })).status).toBe(200);
 
     // wygaśnięcie, odwołanie, cudze konto
     h.clock.advance(8 * 86_400_000);

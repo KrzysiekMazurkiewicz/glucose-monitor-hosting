@@ -161,14 +161,22 @@ export async function sharedView(ctx: Ctx, token: string, pin: string | undefine
       throw new ProblemError(429, 'pin_locked', 'Too many wrong PINs – try again later', { retryAfterSeconds: Math.ceil((new Date(r.locked_until).getTime() - nowMs) / 1000) });
     }
     if (!pin) throw new ProblemError(401, 'pin_required', 'This link needs a PIN');
+    // próba rezerwowana atomowo PRZED porównaniem: równoległe zapytania nie zobaczą tego samego licznika,
+    // więc na jedno okno blokady przypada najwyżej PIN_TRIES porównań
+    const att = (await ctx.db.query(
+      `UPDATE share_links SET pin_fails = pin_fails + 1
+        WHERE id=$1 AND (locked_until IS NULL OR locked_until <= $2) AND pin_fails < $3 RETURNING pin_fails`,
+      [r.id, now, PIN_TRIES],
+    )).rows[0] as { pin_fails: number } | undefined;
+    if (!att) throw new ProblemError(429, 'pin_locked', 'Too many wrong PINs – try again later', { retryAfterSeconds: LOCK_MS / 1000 });
     if (!/^\d{4}$/.test(pin) || !samePin(pinHash(token, pin), r.pin_hash)) {
-      const fails = r.pin_fails + 1;
-      const lock = fails >= PIN_TRIES;
-      await ctx.db.query('UPDATE share_links SET pin_fails=$2, locked_until=$3 WHERE id=$1', [r.id, lock ? 0 : fails, lock ? new Date(nowMs + LOCK_MS) : null]);
-      if (lock) throw new ProblemError(429, 'pin_locked', 'Too many wrong PINs – try again later', { retryAfterSeconds: LOCK_MS / 1000 });
-      throw new ProblemError(401, 'pin_invalid', 'Wrong PIN', { triesLeft: PIN_TRIES - fails });
+      if (att.pin_fails >= PIN_TRIES) {
+        await ctx.db.query('UPDATE share_links SET pin_fails=0, locked_until=$2 WHERE id=$1', [r.id, new Date(nowMs + LOCK_MS)]);
+        throw new ProblemError(429, 'pin_locked', 'Too many wrong PINs – try again later', { retryAfterSeconds: LOCK_MS / 1000 });
+      }
+      throw new ProblemError(401, 'pin_invalid', 'Wrong PIN', { triesLeft: PIN_TRIES - att.pin_fails });
     }
-    if (r.pin_fails) await ctx.db.query('UPDATE share_links SET pin_fails=0 WHERE id=$1', [r.id]);
+    await ctx.db.query('UPDATE share_links SET pin_fails=0 WHERE id=$1', [r.id]);
   }
   // licznik otwarć: najwyżej raz na 5 min (widok odświeża się co minutę)
   if (!r.viewed_at || nowMs - new Date(r.viewed_at).getTime() > 5 * MIN) await ctx.db.query('UPDATE share_links SET viewed_at=$2, views=views+1 WHERE id=$1', [r.id, now]);
