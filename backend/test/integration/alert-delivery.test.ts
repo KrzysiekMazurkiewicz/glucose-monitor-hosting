@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { MIGRATIONS_DIR } from '../../src/db.js';
+import { renderMail } from '../../src/infra/mail-templates.js';
 import { DELIVERY_ATTEMPTS, evaluateAlerts, flushAlerts, pollTelegram } from '../../src/services/alerts.js';
 import { pollGlucose } from '../../src/services/glucose.js';
+import { enqueueEmail, flushOutbox } from '../../src/services/outbox.js';
 import { createHarness, type Harness } from '../helpers/harness.js';
 
 let h: Harness | undefined;
@@ -31,7 +36,7 @@ async function family(hh: Harness, chats: [string, string][]) {
     expect((await pollTelegram(hh.ctx)).linked).toBe(1);
   }
   const recipients = (await hh.ctx.db.query('SELECT id, chat_id, enabled FROM alert_recipients WHERE account_id=(SELECT account_id FROM instances WHERE id=$1)', [instanceId])).rows as { id: string; chat_id: string; enabled: boolean }[];
-  return { ...u, instanceId, subscriptionId, recipient: (chat: string) => recipients.find((x) => x.chat_id === chat)! };
+  return { ...u, instanceId, subscriptionId, subdomain, recipient: (chat: string) => recipients.find((x) => x.chat_id === chat)! };
 }
 
 const setReadings = (hh: Harness, instanceId: string, values: number[]) => {
@@ -228,5 +233,60 @@ describe('Powiadomienia: niezawodna wysyłka (ponowienia, zajmowanie kolejki)', 
     expect(first.sent).toBeLessThan(5);
     h.telegram.sendDelayMs = 0;
     expect((await flushAlerts(h.ctx)).sent).toBe(5 - first.sent);
+  });
+});
+
+describe('E-mail alarmu bez danych zdrowotnych w outboxie', () => {
+  it('outbox trzyma tylko id alarmu; osoba i wartość dopiero w wysłanej wiadomości', async () => {
+    h = await createHarness();
+    const f = await family(h, [['111', 'Kamil']]);
+    const person = f.subdomain.charAt(0).toUpperCase() + f.subdomain.slice(1);
+    await h.api('PUT', `/v1/me/alerts?subscriptionId=${f.subscriptionId}`, { token: f.token, body: { rules: [{ rule: 'urgent_low', enabled: true, telegram: true, email: true }] } });
+    await setReadings(h, f.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    const [row] = await logOf(h, f.instanceId, 'urgent_low');
+    expect(row).toMatchObject({ status: 'sent', delivered: 'Kamil · Telegram; e-mail' });
+
+    const ob = (await h.ctx.db.query(`SELECT payload, dedupe_key FROM email_outbox WHERE template='glucose_alert'`)).rows;
+    expect(ob).toHaveLength(1);
+    expect(Object.keys(ob[0].payload).sort()).toEqual(['alertId', 'link', 'locale']);
+    expect(ob[0]).toMatchObject({ dedupe_key: `alert:${row.id}`, payload: { alertId: String(row.id), link: expect.stringContaining('/dashboard/alerts') } });
+    expect(JSON.stringify(ob)).not.toMatch(new RegExp(`${person}|mg/dL|mmol|cukier|glucose`, 'i'));
+
+    await flushOutbox(h.ctx);
+    const mail = h.mailer.sent.find((m) => m.template === 'glucose_alert')!;
+    expect(mail.payload).toMatchObject({ title: expect.stringContaining(`${person}: 52 mg/dL`), link: expect.stringContaining('/dashboard/alerts') });
+    expect(mail.payload).not.toHaveProperty('alertId');
+    const out = renderMail(mail);
+    expect(out.subject).toContain('bardzo niski cukier');
+    expect(out.text).toContain('52 mg/dL');
+    // treść nie wraca do bazy po wysyłce
+    const after = JSON.stringify((await h.ctx.db.query(`SELECT payload FROM email_outbox WHERE template='glucose_alert'`)).rows);
+    expect(after).not.toContain('mg/dL');
+  });
+
+  it('alarm już usunięty → ogólna wiadomość bez treści; migracja 020 czyści stare wiersze outboxu (i jest powtarzalna)', async () => {
+    h = await createHarness();
+    const now = h.clock.now();
+    await enqueueEmail(h.ctx.db, now, { to: 'a@example.com', template: 'glucose_alert', payload: { locale: 'pl', alertId: '999999', link: 'https://app.example/dashboard/alerts' }, dedupeKey: 'alert:999999' });
+    await enqueueEmail(h.ctx.db, now, { to: 'b@example.com', template: 'glucose_alert', payload: { locale: 'pl', title: '🔴 Zosia: 48 mg/dL – bardzo niski cukier', detail: '-6 mg/dL / 5 min', link: 'https://app.example/dashboard/alerts' }, dedupeKey: 'alert:42' });
+    await enqueueEmail(h.ctx.db, now, { to: 'c@example.com', template: 'glucose_alert', payload: { locale: 'en', title: 'Zosia: 48 mg/dL', link: 'https://app.example/dashboard/alerts' } });
+    await h.ctx.db.query(readFileSync(join(MIGRATIONS_DIR, '020_alert_delivery.sql'), 'utf8'));
+    const rows = (await h.ctx.db.query(`SELECT to_email, payload FROM email_outbox WHERE template='glucose_alert' ORDER BY id`)).rows;
+    expect(rows.map((r) => r.payload)).toEqual([
+      { locale: 'pl', alertId: '999999', link: 'https://app.example/dashboard/alerts' },
+      { locale: 'pl', alertId: '42', link: 'https://app.example/dashboard/alerts' },
+      { locale: 'en', link: 'https://app.example/dashboard/alerts' },
+    ]);
+
+    await flushOutbox(h.ctx);
+    const mails = h.mailer.sent.filter((m) => m.template === 'glucose_alert');
+    expect(mails).toHaveLength(3);
+    for (const m of mails) {
+      const out = renderMail(m);
+      expect(out.text).not.toMatch(/Zosia|mg\/dL/);
+      expect(out.text).toMatch(/Nowe powiadomienie – szczegóły w panelu GlucoHost|New notification – details in the GlucoHost panel/);
+    }
   });
 });

@@ -525,10 +525,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<FlushOutc
   let lastError: string | null = null;
   if (x && !over) {
     const loc: 'pl' | 'en' = x.locale?.startsWith('pl') ? 'pl' : 'en';
-    const readings = x.data?.readings ?? [];
-    const last = readings.at(-1) ?? null;
-    const prev = last ? [...readings].reverse().find(([t]) => t <= last[0] - 4 * MIN && t >= last[0] - 6 * MIN) : undefined;
-    const base = { person: personOf(x.subdomain), value: r.value, units: unitsOf(x.settings), locale: x.locale, last, delta5: last && prev ? last[1] - prev[1] : null };
+    const base = messageBase(x, r.value);
     if (r.telegram && ctx.telegram) {
       const tgText = telegramAlert(r.rule, { ...base, now: now.getTime(), timeZone: tzOf(x.settings, x.account_tz), ofRule: r.of_rule });
       const rec = (await ctx.db.query('SELECT id, chat_id, name FROM alert_recipients WHERE account_id=$1 AND enabled ORDER BY created_at', [x.account_id])).rows as { id: string; chat_id: string; name: string }[];
@@ -557,10 +554,10 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<FlushOutc
       }
     }
     if (r.email && r.rule !== 'resolved' && !d.email) {
-      const msg = alertMessage(r.rule, base);
       const link = `${ctx.config.appUrl.replace(/\/$/, '')}/dashboard/alerts`;
-      // dedupe po id alarmu: po ponowieniu (albo awarii między zapisami) ten sam mail nie trafi do kolejki drugi raz
-      await enqueueEmail(ctx.db, now, { to: x.account_email, template: 'glucose_alert', payload: { locale: x.locale, title: msg.title, detail: msg.detail, link }, dedupeKey: `alert:${r.id}` });
+      // w outboxie tylko id alarmu – treść (osoba, wartość) składa alertMailPayload przy wysyłce;
+      // dedupe po id: po ponowieniu (albo awarii między zapisami) ten sam mail nie trafi do kolejki drugi raz
+      await enqueueEmail(ctx.db, now, { to: x.account_email, template: 'glucose_alert', payload: { locale: x.locale, alertId: String(r.id), link }, dedupeKey: `alert:${r.id}` });
       d.email = 'ok';
     }
   }
@@ -587,6 +584,34 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<FlushOutc
     [r.id, status, attempt, JSON.stringify(d), delivered, lastError ?? (over ? 'episode_over' : null), now],
   );
   return status;
+}
+
+/** osoba, wartość alarmu i bieżący odczyt ze skrótu glukozy (strzałka, zmiana w 5 min) */
+function messageBase(x: { subdomain: string; settings: Record<string, any> | null; locale: string; data: GlucoseSnapshot | null }, value: number | null) {
+  const readings = x.data?.readings ?? [];
+  const last = readings.at(-1) ?? null;
+  const prev = last ? [...readings].reverse().find(([t]) => t <= last[0] - 4 * MIN && t >= last[0] - 6 * MIN) : undefined;
+  return { person: personOf(x.subdomain), value, units: unitsOf(x.settings), locale: x.locale, last, delta5: last && prev ? last[1] - prev[1] : null };
+}
+
+/**
+ * Outbox: treść e-maila alarmu w chwili wysyłki. email_outbox trzyma tylko { locale, alertId, link } – bez wartości
+ * cukru i imienia (dane zdrowotne są w alert_log i skrócie glukozy, usuwanych z instancją). Alarm już usunięty →
+ * ogólna wiadomość „zajrzyj do panelu” bez treści.
+ */
+export async function alertMailPayload(ctx: Ctx, p: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const id = typeof p.alertId === 'string' && /^\d{1,18}$/.test(p.alertId) ? p.alertId : null;
+  const x = id ? (await ctx.db.query(
+    `SELECT l.rule, l.value, i.subdomain, i.settings, a.locale, g.data
+       FROM alert_log l JOIN instances i ON i.id = l.instance_id JOIN accounts a ON a.id = i.account_id
+       LEFT JOIN glucose_snapshots g ON g.instance_id = i.id
+      WHERE l.id = $1`,
+    [id],
+  )).rows[0] as { rule: AlertRule | 'test' | 'resolved'; value: number | null; subdomain: string; settings: Record<string, any> | null; locale: string; data: GlucoseSnapshot | null } | undefined : undefined;
+  const { title: _t, detail: _d, alertId: _a, ...rest } = p;
+  if (!x || x.rule === 'resolved') return rest;
+  const msg = alertMessage(x.rule, messageBase(x, x.value));
+  return { ...rest, locale: x.locale, title: msg.title, detail: msg.detail };
 }
 
 /** przycisk „Otwórz wykres” tylko dla publicznego https (Telegram odrzuca localhost i adresy prywatne) */

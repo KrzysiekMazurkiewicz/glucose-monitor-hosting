@@ -12,3 +12,10 @@ ALTER TABLE alert_log ADD COLUMN IF NOT EXISTS last_error text;
 -- (tylko wtedy rodzina dostaje „koniec alarmu”). Dotąd last_sent_at ustawiało kolejkowanie – trwające epizody przejmują tę wartość.
 ALTER TABLE alert_state ADD COLUMN IF NOT EXISTS last_queued_at timestamptz;
 UPDATE alert_state SET last_queued_at = last_sent_at WHERE last_queued_at IS NULL AND last_sent_at IS NOT NULL;
+
+-- e-mail alarmu: email_outbox bez danych zdrowotnych – tylko id alarmu, treść (osoba, wartość) składana przy wysyłce
+-- z alert_log i skrótu glukozy. Dotychczasowe wiersze (także wysłane) tracą tytuł i szczegóły.
+UPDATE email_outbox
+   SET payload = (payload - 'title' - 'detail')
+              || CASE WHEN dedupe_key LIKE 'alert:%' THEN jsonb_build_object('alertId', substring(dedupe_key FROM 7)) ELSE '{}'::jsonb END
+ WHERE template = 'glucose_alert' AND (payload ? 'title' OR payload ? 'detail');

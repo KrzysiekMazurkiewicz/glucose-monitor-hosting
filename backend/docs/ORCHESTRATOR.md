@@ -56,6 +56,14 @@ Wpisy dziennika w stanie `pending` trafiają do `/api/v1/treatments` instancji (
 
 Profil edytowany w panelu (`PUT /v1/me/therapy/profile`, kolejka `ns_profile_writes`) zapisuje to samo zadanie (`syncProfiles`): nowy dokument `/api/v1/profile` z najnowszym `startDate` (aktywny), wrażliwość i cele w jednostkach instancji. Po zapisie podgląd terapii pokazuje go od razu. Przy pętli zapis wymaga świadomego potwierdzenia (`confirmLoop: true`, inaczej 409 `loop_detected`) – pętla użyje profilu z Nightscouta dopiero po jego aktywacji w swojej aplikacji.
 
+## Powiadomienia (`src/services/alerts.ts`, zadania `alerts` w ticku)
+`evaluateAlerts` liczy reguły ze skrótu glukozy i kolejkuje wiersze `queued` w `alert_log`; `flushAlerts` je wysyła (Telegram do odbiorców konta, e-mail do właściciela przez outbox).
+- **Zajmowanie kolejki**: wiersz bierze jeden przebieg naraz (`UPDATE … WHERE id = (SELECT … FOR UPDATE SKIP LOCKED) RETURNING`, dzierżawa `claimed_until` 2 min). Drugi orchestrator albo równoległy przebieg nie wyśle tego samego alarmu; po awarii procesu wiersz wraca do kolejki po dzierżawie. Przebieg ma budżet 30 s (reszta czeka na następny).
+- **Ponowienia**: chwilowy błąd Telegrama (timeout, 5xx, sieć) ⇒ ponowienie po 30 s, 1, 2 i 4 min (`next_attempt_at`, `attempts`) tylko do odbiorców, którzy jeszcze nie dostali (`delivery`). Status końcowy dopiero po 5. próbie: `sent` (wszyscy), `partial` (część), `failed` (nikt), `skipped` (brak kanału). Czat, który zablokował bota, jest wyłączany od razu, bez ponowień.
+- **Spóźnione alarmy**: jeśli przed ponowieniem epizod się skończył, zaczął się nowy albo ktoś kliknął „Zajmuję się” – alarm nie wychodzi (`last_error = episode_over`).
+- **Epizod**: `alert_state.last_queued_at` wyznacza rytm ponowień alarmu (np. co 15 min przy bardzo niskim cukrze), `last_sent_at` = ostatnie dostarczenie; „koniec alarmu” dostaje tylko rodzina, do której alarm faktycznie dotarł. Następny alarm epizodu nie powstaje, póki poprzedni się ponawia.
+- **E-mail bez danych zdrowotnych w bazie poczty**: `email_outbox.payload` alarmu to tylko `{ locale, alertId, link }`. Treść (imię osoby, wartość, strzałka) składa `alertMailPayload` w chwili wysyłki z `alert_log` i skrótu glukozy – tych samych danych, które panel pokazuje w historii i które purge kasuje z instancją. Alarm już usunięty ⇒ ogólna wiadomość „szczegóły w panelu”. Migracja 020 czyści tytuł i treść ze starych wierszy outboxu. Wiadomość nadal przechodzi przez dostawcę poczty (Resend) – to wymaga DPA (patrz „Znane ryzyka”, p. 5).
+
 ## Backup (`src/backup/`)
 
 - Nocny (`BACKUP_HOUR_UTC`, domyślnie 02 UTC): dla każdej instancji `running`/`stopped` z bazą: `mongodump --archive --gzip` **tylko bazy tenanta, na jego danych uwierzytelniających** → `openssl enc -aes-256-cbc -pbkdf2 -iter 600000` (hasło `BACKUP_PASSPHRASE`) → S3 (`backups/<instanceId>/<czas>.archive.enc`), wiersz w `backups` z `sha256` niezaszyfrowanego dumpu.
