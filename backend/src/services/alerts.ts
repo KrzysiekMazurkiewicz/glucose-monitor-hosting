@@ -128,7 +128,14 @@ export function alertMessage(rule: AlertRule | 'test', o: { person: string; valu
   const delta = o.delta5 !== null && o.delta5 !== undefined ? `${o.delta5 > 0 ? '+' : ''}${o.units === 'mmol' ? (o.delta5 / 18).toFixed(1) : o.delta5} ${o.units === 'mmol' ? 'mmol/L' : 'mg/dL'} / 5 min` : '';
   const P = o.person;
   switch (rule) {
-    case 'test': return { title: T(loc, `✅ Test z GlucoHost – ${P}`, `✅ GlucoHost test – ${P}`), detail: T(loc, 'Powiadomienia działają. Tak wyglądają alarmy.', 'Notifications work. This is how alarms look.') };
+    // test = przykładowy alarm „niski cukier” jak podgląd w panelu (64 mg/dL ↘, −4 / 5 min) z tymi samymi przyciskami
+    case 'test': {
+      const d5 = o.units === 'mmol' ? `-${(4 / 18).toFixed(1)} mmol/L / 5 min` : '-4 mg/dL / 5 min';
+      return {
+        title: T(loc, `🧪 TEST · 🟠 ${P}: ${g(64)} ↘ – niski cukier`, `🧪 TEST · 🟠 ${P}: ${g(64)} ↘ – low glucose`),
+        detail: T(loc, `${d5}\nTo tylko test – tak wygląda alarm. Przyciski poniżej działają.`, `${d5}\nJust a test – this is how an alarm looks. The buttons below work.`),
+      };
+    }
     case 'no_data': return { title: T(loc, `⚠️ ${P}: brak odczytów od ${v} min`, `⚠️ ${P}: no readings for ${v} min`), detail: T(loc, 'Sprawdź telefon i sensor (zasięg, bateria, aplikacja).', 'Check the phone and the sensor (signal, battery, app).') };
     case 'urgent_low': return { title: T(loc, `🔴 ${P}: ${g(v)}${arrow} – bardzo niski cukier`, `🔴 ${P}: ${g(v)}${arrow} – very low glucose`), detail: delta };
     case 'low': return { title: T(loc, `🟠 ${P}: ${g(v)}${arrow} – niski cukier`, `🟠 ${P}: ${g(v)}${arrow} – low glucose`), detail: delta };
@@ -395,7 +402,7 @@ export async function flushAlerts(ctx: Ctx): Promise<{ sent: number; failed: num
     let ok = 0;
     if (r.telegram && ctx.telegram) {
       const rec = (await ctx.db.query('SELECT id, chat_id, name FROM alert_recipients WHERE account_id=$1 AND enabled ORDER BY created_at', [r.account_id])).rows as { id: string; chat_id: string; name: string }[];
-      const buttons = r.rule !== 'test' && RULE_DEFS[r.rule].buttons
+      const buttons = r.rule === 'test' || RULE_DEFS[r.rule].buttons
         ? [{ text: T(loc, 'Zajmuję się', 'On it'), data: `a:${r.id}` }, { text: T(loc, 'Drzemka 15 min', 'Snooze 15 min'), data: `s:${r.id}` }]
         : [];
       const names: string[] = [];
@@ -494,6 +501,12 @@ async function handleButton(ctx: Ctx, chatId: string, name: string, cb: { id: st
     return;
   }
   const pl = log.locale?.startsWith('pl');
+  if (log.rule === 'test') {
+    // przyciski testu: tylko odpowiedź (nie ma epizodu); „Zajmuję się” zapisuje się w historii jak przy prawdziwym alarmie
+    if (m[1] === 'a') await ctx.db.query('UPDATE alert_log SET acked_at=COALESCE(acked_at, $2), acked_by=COALESCE(acked_by, $3) WHERE id=$1', [log.id, now, name.slice(0, 60)]);
+    await ctx.telegram!.answer(cb.id, pl ? (m[1] === 'a' ? 'Test: przycisk „Zajmuję się” działa.' : 'Test: przycisk „Drzemka” działa.') : (m[1] === 'a' ? 'Test: “On it” works.' : 'Test: “Snooze” works.'));
+    return;
+  }
   if (m[1] === 'a') {
     await ctx.db.query('UPDATE alert_state SET acked_by=$3 WHERE instance_id=$1 AND rule=$2', [log.instance_id, log.rule, name.slice(0, 60)]);
     await ctx.db.query('UPDATE alert_log SET acked_at=COALESCE(acked_at, $2), acked_by=COALESCE(acked_by, $3) WHERE id=$1', [log.id, now, name.slice(0, 60)]);

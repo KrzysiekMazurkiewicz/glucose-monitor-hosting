@@ -98,7 +98,17 @@ describe('Powiadomienia (Opieka › Powiadomienia)', () => {
     expect(t1.status).toBe(202);
     expect((await h.api('POST', `/v1/me/alerts/test${q}`, { token: a.token })).status).toBe(429);
     await flushAlerts(h.ctx);
-    expect((await logOf(h, a.instanceId, 'test'))[0]).toMatchObject({ status: 'sent', delivered: 'Kamil · Telegram; e-mail' });
+    const test = (await logOf(h, a.instanceId, 'test'))[0];
+    expect(test).toMatchObject({ status: 'sent', delivered: 'Kamil · Telegram; e-mail' });
+    // test wygląda jak alarm z podglądu: wartość i przyciski; „Zajmuję się” na teście zapisuje się w historii
+    const tmsg = h.telegram.sent.at(-1)!;
+    expect(tmsg.text).toContain('TEST');
+    expect(tmsg.text).toContain('64 mg/dL');
+    expect(tmsg.buttons.map((b) => b.data)).toEqual([`a:${test.id}`, `s:${test.id}`]);
+    h.telegram.push({ chatId: '111', name: 'Kamil', callback: { id: 'cbt', data: `a:${test.id}` } });
+    await pollTelegram(h.ctx);
+    expect(h.telegram.answers.at(-1)).toMatchObject({ id: 'cbt' });
+    expect((await logOf(h, a.instanceId, 'test'))[0].acked_by).toBe('Kamil');
     expect((await h.ctx.db.query(`SELECT 1 FROM email_outbox WHERE template='glucose_alert'`)).rowCount).toBeGreaterThan(0);
 
     const hist = (await h.api('GET', '/v1/me/alerts', { token: a.token })).json.history;

@@ -57,6 +57,8 @@ describe('alertMessage', () => {
     const last: Reading = [NOW, 52, 'FortyFiveDown'];
     expect(alertMessage('urgent_low', { person: 'Zosia', value: 52, units: 'mg/dl', locale: 'pl', last, delta5: -4 })).toEqual({ title: '🔴 Zosia: 52 mg/dL ↘ – bardzo niski cukier', detail: '-4 mg/dL / 5 min' });
     expect(alertMessage('low', { person: 'Zoe', value: 63, units: 'mmol', locale: 'en', last: null }).title).toBe('🟠 Zoe: 3.5 mmol/L – low glucose');
-    expect(alertMessage('test', { person: 'Zosia', value: null, units: 'mg/dl', locale: 'pl' }).title).toContain('Test');
+    const t = alertMessage('test', { person: 'Zosia', value: null, units: 'mg/dl', locale: 'pl' });
+    expect(t.title).toBe('🧪 TEST · 🟠 Zosia: 64 mg/dL ↘ – niski cukier');
+    expect(t.detail).toContain('-4 mg/dL / 5 min');
   });
 });
