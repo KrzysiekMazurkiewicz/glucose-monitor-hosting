@@ -4,6 +4,7 @@ import { I18nextProvider } from 'react-i18next';
 import { createBrowserRouter, RouterProvider } from 'react-router-dom';
 import { ApiProvider } from '@/api/context';
 import { createApi } from '@/api';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { AuthProvider } from '@/features/auth/AuthContext';
 import { LiveProvider } from '@/components/Live';
 import i18n, { initI18n } from '@/i18n';
@@ -38,13 +39,15 @@ async function bootstrap() {
     <StrictMode>
       <I18nextProvider i18n={i18n}>
         <ThemeProvider>
-          <ApiProvider api={bundle.api} control={bundle.control} mode={bundle.mode}>
-            <LiveProvider>
-              <AuthProvider>
-                <RouterProvider router={router} />
-              </AuthProvider>
-            </LiveProvider>
-          </ApiProvider>
+          <ErrorBoundary>
+            <ApiProvider api={bundle.api} control={bundle.control} mode={bundle.mode}>
+              <LiveProvider>
+                <AuthProvider>
+                  <RouterProvider router={router} />
+                </AuthProvider>
+              </LiveProvider>
+            </ApiProvider>
+          </ErrorBoundary>
         </ThemeProvider>
       </I18nextProvider>
     </StrictMode>,
