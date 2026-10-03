@@ -183,6 +183,8 @@ services:
       traefik.http.routers.api.entrypoints: "websecure"
       traefik.http.routers.api.tls.certresolver: "${TRAEFIK_CERT_RESOLVER:-cf}"
       traefik.http.services.api.loadbalancer.server.port: "3000"
+    # Liveness (/healthz): proces odpowiada. NIE /readyz: Traefik zdejmuje kontener "unhealthy" z routingu, a przy jednej replice chwilowa awaria
+    # Postgresa/Redisa dawałaby 503 Traefika zamiast odpowiedzi API. /readyz (Postgres + Redis) jest dla load balancera przy kilku replikach i monitoringu.
     healthcheck:
       test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:3000/healthz',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
       interval: 15s

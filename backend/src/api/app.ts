@@ -8,6 +8,7 @@ import { createApiLogger, genReqId, registerAccessLog } from './logging.js';
 import type { Principal } from '../services/auth.js';
 import { resolvePrincipal } from './session.js';
 import { ProblemError } from '../services/errors.js';
+import { runReadyChecks, type ReadyCheck } from './readiness.js';
 import { registerPublicRoutes } from './routes/public.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerMeRoutes } from './routes/me.js';
@@ -32,6 +33,8 @@ export interface BuildAppOptions {
   logLevel?: string;
   /** Redis prawdziwego runtime'u: liczniki limitów żądań wspólne dla wszystkich replik API. Brak = liczniki w pamięci procesu (dev-fakes, testy). */
   rateLimitRedis?: Redis;
+  /** Zależności sprawdzane przez GET /readyz oprócz Postgresa (sprawdzanego zawsze); prawdziwy runtime: `redis`. */
+  readyChecks?: Record<string, ReadyCheck>;
 }
 
 export async function buildApp(ctx: Ctx, opts: BuildAppOptions = {}): Promise<FastifyInstance> {
@@ -115,6 +118,13 @@ export async function buildApp(ctx: Ctx, opts: BuildAppOptions = {}): Promise<Fa
   };
 
   app.get('/healthz', async () => ({ ok: true }));
+  const readyChecks: Record<string, ReadyCheck> = { postgres: () => ctx.db.query('SELECT 1'), ...opts.readyChecks };
+  app.get('/readyz', async (req) => {
+    const r = await runReadyChecks(readyChecks);
+    if (r.ok) return { ok: true, checks: r.status };
+    req.log.warn({ checks: r.status, errors: r.errors }, 'readiness check failed');
+    throw new ProblemError(503, 'not_ready', 'A dependency is not available', { checks: r.status });
+  });
   await registerPublicRoutes(app, ctx);
   await registerAuthRoutes(app, ctx, requireValidSession);
   await registerWebhookRoutes(app, ctx);

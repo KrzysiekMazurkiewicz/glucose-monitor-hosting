@@ -13,7 +13,7 @@ if (dev) await seedPlans(ctx.db); // idempotentny upsert planów (dev nie wymaga
 // a nie wiszące żądanie (połączenie BullMQ ma maxRetriesPerRequest=null i czeka w nieskończoność).
 const rateLimitRedis = dev ? undefined : new Redis(config.redisUrl, { connectionName: 'glucohost-api-rate-limit', enableOfflineQueue: false, maxRetriesPerRequest: 1, connectTimeout: 2000, commandTimeout: 500 });
 rateLimitRedis?.on('error', (e: Error) => ctx.log.warn({ err: e.message }, 'rate-limit redis error'));
-const app = await buildApp(ctx, { rateLimitRedis });
+const app = await buildApp(ctx, { rateLimitRedis, ...(rateLimitRedis ? { readyChecks: { redis: () => rateLimitRedis.ping() } } : {}) });
 const stopBackground = dev?.startBackground();
 await app.listen({ port: config.port, host: '0.0.0.0' });
 console.log(JSON.stringify({ level: 'info', msg: 'api listening', port: config.port, ...(dev ? { mode: 'dev-fakes', webhookSecret: ctx.config.stripeWebhookSecret ? 'from STRIPE_WEBHOOK_SECRET' : 'whsec_fake_test_secret' } : {}) }));

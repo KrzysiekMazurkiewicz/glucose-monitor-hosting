@@ -47,7 +47,7 @@ npm run create-admin -- admin@example.com 'haslo-min-10-znakow'   # opcjonalnie;
 ```bash
 npm run migrate && npm run seed            # seed: plany ze stripe_price_id = NULL – uzupełnić przed płatnościami recurring
 npm run create-admin -- admin@example.com 'haslo-min-10-znakow'
-npm run dev:api                            # http://localhost:3000  (GET /healthz, GET /v1/plans)
+npm run dev:api                            # http://localhost:3000  (GET /healthz, GET /readyz, GET /v1/plans)
 npm run dev:orchestrator                   # wymaga Redisa, Dockera, Mongo i S3 – patrz niżej
 ```
 
