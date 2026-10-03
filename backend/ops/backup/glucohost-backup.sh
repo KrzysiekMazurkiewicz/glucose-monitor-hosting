@@ -36,9 +36,13 @@ COMPOSE_ENV="${COMPOSE_ENV:-.env.staging}"
 export RESTIC_PASSWORD_FILE
 
 STATE="$BASE/state"; REQ="$BASE/requests"; WORK="$BASE/work"; LOG="$BASE/backup.log"
+API_UID="${API_UID:-1000}"               # użytkownik `node` w kontenerze API – jedyny, który może zlecać
+API_GID="${API_GID:-1000}"
 mkdir -p "$STATE" "$REQ" "$WORK"
-chmod 755 "$STATE"                       # API (uid 1000) czyta manifest przez wolumen tylko do odczytu
-chmod 733 "$REQ" 2>/dev/null || true     # API zapisuje zlecenia; nazw plików nie trzeba listować z zewnątrz
+# manifest: tylko root i grupa API (kopie ani ich identyfikatory nie są dla innych kont na hoście)
+chown "0:$API_GID" "$STATE" 2>/dev/null || true; chmod 750 "$STATE"
+# zlecenia: katalog wyłącznie uid API (bez zapisu dla innych kont); skrypt i tak przyjmuje tylko pliki tego właściciela
+chown "$API_UID:$API_GID" "$REQ" 2>/dev/null || true; chmod 700 "$REQ" 2>/dev/null || true
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 log() { printf '%s %s\n' "$(now)" "$*" >>"$LOG"; }
@@ -47,7 +51,7 @@ compose() { (cd "$STAGING_DIR" && docker compose --env-file "$COMPOSE_ENV" "$@")
 need() { command -v "$1" >/dev/null 2>&1 || die "brak programu: $1"; }
 
 # zapis JSON atomowo (tmp + mv), czytelny dla API
-put_json() { local f="$1" tmp; tmp="$(mktemp "$STATE/.tmp.XXXXXX")"; cat >"$tmp"; chmod 644 "$tmp"; mv -f "$tmp" "$f"; }
+put_json() { local f="$1" tmp; tmp="$(mktemp "$STATE/.tmp.XXXXXX")"; cat >"$tmp"; chown "0:$API_GID" "$tmp" 2>/dev/null || true; chmod 640 "$tmp"; mv -f "$tmp" "$f"; }
 # krótki tekst błędu: jedna linia, bez ścieżek hosta
 short_err() { tr '\n' ' ' | sed -E "s#$BASE#<base>#g; s#$STAGING_DIR#<staging>#g; s#/share/[^ ]*#<path>#g" | cut -c1-300; }
 
@@ -179,8 +183,11 @@ kind_today() {
 # ------------------------------------------------------------------------------------------- zlecenia z panelu
 
 do_delete() { # id
-  local id="$1" fail=""
+  local id="$1" fail="" others
   [[ "$id" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { set_last_request delete "" rejected "zły identyfikator"; return; }
+  # to samo co API (409 last_ok_backup), sprawdzone tutaj drugi raz: ostatniej kopii na dysku nie usuwamy
+  others="$(snapshots "$REPO_DISK" | jq --arg id "$id" '[.[] | [.tags[]? | select(startswith("run:")) | ltrimstr("run:")][0] | select(. != null and . != $id)] | unique | length' 2>/dev/null || echo 0)"
+  if [ "${others:-0}" -lt 1 ]; then set_last_request delete "$id" rejected "to ostatnia kopia na dysku – nie usuwam"; log "delete run:$id rejected (last copy)"; return; fi
   restic -r "$REPO_DISK" forget --tag "run:$id" --prune >>"$LOG" 2>&1 || fail="dysk zewnętrzny"
   if [ -n "$REPO_DRIVE" ]; then restic -r "$REPO_DRIVE" forget --tag "run:$id" --prune >>"$LOG" 2>&1 || fail="${fail:+$fail, }Google Drive"; fi
   if [ -n "$fail" ]; then set_last_request delete "$id" error "nie udało się usunąć: $fail"; else set_last_request delete "$id" ok ""; fi
@@ -191,6 +198,8 @@ tick() {
   local f id did=0
   for f in "$REQ"/run-now.json "$REQ"/delete-*.json; do
     [ -f "$f" ] && [ ! -L "$f" ] || continue
+    # tylko zlecenia zapisane przez API (uid API); inny właściciel = odrzucone i skasowane
+    if [ "$(stat -c %u "$f" 2>/dev/null)" != "$API_UID" ]; then rm -f "$f"; log "request $(basename "$f") rejected: owner is not uid $API_UID"; continue; fi
     rm -f "$f"                           # zlecenie zdjęte przed wykonaniem – drugi tick go nie powtórzy
     case "$(basename "$f")" in
       run-now.json)

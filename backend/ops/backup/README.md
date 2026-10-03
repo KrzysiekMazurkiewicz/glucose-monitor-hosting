@@ -36,8 +36,9 @@ restic -r rclone:gdrive:glucohost-restic init
 ./glucohost-backup.sh nightly && ./glucohost-backup.sh restore-test
 cat state/manifest.json
 
-# 6. katalog zleceń zapisywalny dla API (uid 1000 w kontenerze)
-chown 1000 requests && chmod 733 requests
+# 6. uprawnienia ustawia sam skrypt przy każdym przebiegu: requests/ = uid 1000 (API), 700; state/ = root:1000, 750 (manifest 640).
+#    Zlecenia innego właściciela niż uid API są odrzucane, a ostatniej kopii na dysku skrypt nie usunie (jak API).
+#    Inny uid/gid użytkownika node w kontenerze: API_UID / API_GID w backup.env.
 ```
 
 ## Podłączenie panelu
