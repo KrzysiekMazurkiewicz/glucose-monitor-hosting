@@ -44,7 +44,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       {toastMsg ? (
         <div
           data-testid="toast"
-          className="fixed bottom-6 left-1/2 z-[90] flex max-w-[calc(100%-32px)] -translate-x-1/2 items-center gap-2 rounded-xl bg-foreground py-2 pl-5 pr-2 font-semibold text-background shadow-card animate-fade-in"
+          className="fixed bottom-6 left-1/2 z-90 flex max-w-[calc(100%-32px)] -translate-x-1/2 items-center gap-2 rounded-xl bg-foreground py-2 pl-5 pr-2 font-semibold text-background shadow-card animate-fade-in"
         >
           <span>{toastMsg}</span>
           <button

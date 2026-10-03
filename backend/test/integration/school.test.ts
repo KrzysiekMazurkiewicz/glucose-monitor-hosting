@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
+import { sha256Hex } from '../../src/crypto/password.js';
+import { DAY_MS } from '../../src/domain/time.js';
 import { pollGlucose } from '../../src/services/glucose.js';
+import { runRetention } from '../../src/services/retention.js';
 import { createHarness, type Harness } from '../helpers/harness.js';
 
 let h: Harness | undefined;
@@ -71,5 +75,71 @@ describe('Pakiet szkolny', () => {
     const other = await h.signup();
     expect((await h.api('GET', '/v1/me/school', { token: other.token })).json.items).toEqual([]);
     expect((await h.api('PUT', `/v1/me/school${q}`, { token: other.token, body: card })).status).toBe(404);
+  });
+
+  it('link wygasa po SCHOOL_LINK_TTL_DAYS (404 jak wyłączony), odnowienie; w bazie tylko skrót i szyfrogram; bez Referer', async () => {
+    h = await createHarness();
+    const a = await trial(h);
+    const q = `?subscriptionId=${a.subscriptionId}`;
+    expect(h.ctx.config.schoolLinkTtlDays).toBe(180);
+    const link = await h.api('POST', `/v1/me/school/link${q}`, { token: a.token });
+    const tok = (link.json.link.url as string).split('/s/')[1]!;
+    const expiresAt = new Date(link.json.link.expiresAt as string);
+    expect(expiresAt.getTime()).toBe(h.clock.now().getTime() + 180 * DAY_MS);
+
+    const row = (await h.ctx.db.query('SELECT * FROM school_cards WHERE instance_id=$1', [a.instanceId])).rows[0];
+    expect(row.token).toBeNull();
+    expect(row.token_hash).toBe(sha256Hex(tok));
+    expect(h.ctx.secretBox.decrypt(row.token_enc, `school_cards.token:${a.instanceId}`)).toBe(tok);
+    expect(JSON.stringify(row)).not.toContain(tok);
+
+    const v = await h.api('GET', `/v1/school/${tok}`);
+    expect(v.status).toBe(200);
+    expect(v.headers['referrer-policy']).toBe('no-referrer');
+
+    h.clock.set(expiresAt.getTime() - 60_000);
+    expect((await h.api('GET', `/v1/school/${tok}`)).status).toBe(200);
+    h.clock.set(expiresAt);
+    const gone = await h.api('GET', `/v1/school/${tok}`);
+    expect(gone.status).toBe(404);
+    expect(gone.json.code).toBe('not_found');
+    // rodzic dalej widzi link z datą wygaśnięcia i tworzy nowy (po pół roku – nowa sesja)
+    const token = await h.tokenFor(a.accountId);
+    const mine = (await h.api('GET', '/v1/me/school', { token })).json.items[0].link;
+    expect(new Date(mine.expiresAt).getTime()).toBe(expiresAt.getTime());
+    const renewed = await h.api('POST', `/v1/me/school/link${q}`, { token });
+    const tok2 = (renewed.json.link.url as string).split('/s/')[1]!;
+    expect(new Date(renewed.json.link.expiresAt).getTime()).toBe(expiresAt.getTime() + 180 * DAY_MS);
+    expect((await h.api('GET', `/v1/school/${tok2}`)).status).toBe(200);
+    expect((await h.api('GET', `/v1/school/${tok}`)).status).toBe(404);
+  });
+
+  it('TTL z env; jawny token sprzed migracji 021 działa po skrócie, a zadanie retention go szyfruje', async () => {
+    h = await createHarness({ env: { SCHOOL_LINK_TTL_DAYS: '30' } });
+    const a = await trial(h);
+    const q = `?subscriptionId=${a.subscriptionId}`;
+    const link = await h.api('POST', `/v1/me/school/link${q}`, { token: a.token });
+    expect(new Date(link.json.link.expiresAt).getTime()).toBe(h.clock.now().getTime() + 30 * DAY_MS);
+
+    // stan sprzed 021: token jawnie, bez skrótu / szyfrogramu / daty wygaśnięcia – migracja liczy skrót i datę
+    const legacy = 'LegacyToken_0123456789abcdefghij';
+    await h.ctx.db.query(
+      `UPDATE school_cards SET token=$2, token_hash=NULL, token_enc=NULL, token_expires_at=NULL, token_at=$3 WHERE instance_id=$1`,
+      [a.instanceId, legacy, new Date(h.clock.now().getTime() - 10 * DAY_MS)],
+    );
+    await h.ctx.db.query(readFileSync(new URL('../../migrations/021_privacy_retention.sql', import.meta.url), 'utf8'));
+    let row = (await h.ctx.db.query('SELECT * FROM school_cards WHERE instance_id=$1', [a.instanceId])).rows[0];
+    expect(row.token_hash).toBe(sha256Hex(legacy));
+    expect(new Date(row.token_expires_at).getTime()).toBe(h.clock.now().getTime() + 170 * DAY_MS);
+    expect((await h.api('GET', `/v1/school/${legacy}`)).status).toBe(200);
+    expect((await h.api('GET', '/v1/me/school', { token: a.token })).json.items[0].link.url).toMatch(new RegExp(`/s/${legacy}$`));
+
+    expect((await runRetention(h.ctx)).schoolTokens).toBe(1);
+    row = (await h.ctx.db.query('SELECT * FROM school_cards WHERE instance_id=$1', [a.instanceId])).rows[0];
+    expect(row.token).toBeNull();
+    expect(h.ctx.secretBox.decrypt(row.token_enc, `school_cards.token:${a.instanceId}`)).toBe(legacy);
+    expect((await h.api('GET', `/v1/school/${legacy}`)).status).toBe(200);
+    expect((await h.api('GET', '/v1/me/school', { token: a.token })).json.items[0].link.url).toMatch(new RegExp(`/s/${legacy}$`));
+    expect((await runRetention(h.ctx)).schoolTokens).toBe(0);
   });
 });

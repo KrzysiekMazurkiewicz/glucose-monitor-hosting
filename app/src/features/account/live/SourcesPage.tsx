@@ -28,7 +28,7 @@ import { fill } from './text';
  * address, API secret and QR for the phone apps.
  */
 
-const card = 'flex min-w-0 flex-col rounded-[18px] border border-border bg-surface';
+const card = 'flex min-w-0 flex-col rounded-xl border border-border bg-surface';
 const AVATAR = ['bg-[#DCEBE6] text-[#0E6B5E]', 'bg-[#EEEAF6] text-[#5B4A8A]', 'bg-[#FBF0DE] text-[#9A5B10]', 'bg-[#E3ECF8] text-[#2A5DA8]'];
 const PILL = {
   ok: 'bg-[#E4F4EC] text-[#0B7A52] dark:bg-[#123A2C] dark:text-[#7FDCB5]',
@@ -73,11 +73,11 @@ export function SourcesPage() {
       <div className="flex flex-col gap-5" data-testid="sources">
         <div className="flex flex-col gap-1">
           <span className="text-[0.8rem] text-muted">{S.kicker}</span>
-          <PageHeading title={S.title} className="!m-0 text-[2rem] font-extrabold tracking-[-0.035em]" />
+          <PageHeading title={S.title} className="m-0! text-[2rem] font-extrabold tracking-[-0.035em]" />
           <p className="m-0 max-w-[720px] text-[0.9rem] leading-relaxed text-muted">{S.lead}</p>
         </div>
         {list.status === 'error' && !list.data ? <ProblemAlert problem={list.error} onRetry={list.reload} /> : null}
-        {!list.data && list.status === 'loading' ? <><Skeleton className="h-28 w-full rounded-[18px]" /><Skeleton className="h-48 w-full rounded-[18px]" /></> : null}
+        {!list.data && list.status === 'loading' ? <><Skeleton className="h-28 w-full rounded-xl" /><Skeleton className="h-48 w-full rounded-xl" /></> : null}
         {list.data && !items.length ? (
           <section className={cn(card, 'gap-2 p-6')} data-testid="sources-empty"><h2 className="m-0 text-[1.05rem] font-bold">{S.emptyH}</h2><p className="m-0 text-muted">{S.emptyP}</p></section>
         ) : null}
@@ -148,7 +148,7 @@ function SourceAlert({ s, now, S, onChanged, onEdit }: { s: DataSourceDto; now: 
   }
 
   return (
-    <section className="flex flex-col gap-3 rounded-[18px] border-2 border-[#E05A5A] bg-surface p-[22px]" aria-labelledby={`src-alert-${s.subscriptionId}`} data-testid="source-alert">
+    <section className="flex flex-col gap-3 rounded-xl border-2 border-[#E05A5A] bg-surface p-[22px]" aria-labelledby={`src-alert-${s.subscriptionId}`} data-testid="source-alert">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 id={`src-alert-${s.subscriptionId}`} className="m-0 flex items-center gap-2 text-[1rem] font-bold text-[#8E1F1F] dark:text-[#FF8A7A]">
           <AlertTriangle aria-hidden="true" className="h-[18px] w-[18px] shrink-0" />
@@ -167,7 +167,7 @@ function SourceAlert({ s, now, S, onChanged, onEdit }: { s: DataSourceDto; now: 
           <li key={step} className="rounded-[10px] bg-surface2 px-3 py-2.5"><b>{i + 1}.</b> {fill(step, vars)}</li>
         ))}
       </ol>
-      {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+      {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
     </section>
   );
 }
@@ -221,7 +221,7 @@ function SourceDialog({ s, regions, S, onClose, onSaved }: { s: DataSourceDto; r
           {(['uploader', 'linkup', 'dexcomshare'] as const).map((k) => {
             const Icon = KIND_ICON[k];
             return (
-              <button key={k} type="button" role="radio" aria-checked={kind === k} onClick={() => { setKind(k); setFieldErr(null); }} className={cn('flex flex-col items-start gap-1.5 rounded-[14px] border-2 p-3 text-left', kind === k ? 'border-primary bg-primary-soft' : 'border-border bg-surface hover:border-[#C9C3B6]')} data-testid={`source-kind-${k}`}>
+              <button key={k} type="button" role="radio" aria-checked={kind === k} onClick={() => { setKind(k); setFieldErr(null); }} className={cn('flex flex-col items-start gap-1.5 rounded-lg border-2 p-3 text-left', kind === k ? 'border-primary bg-primary-soft' : 'border-border bg-surface hover:border-[#C9C3B6]')} data-testid={`source-kind-${k}`}>
                 <Icon aria-hidden="true" className="h-5 w-5 text-primary" />
                 <span className="text-[0.875rem] font-bold">{S.kinds[k]}</span>
               </button>
@@ -256,7 +256,7 @@ function SourceDialog({ s, regions, S, onClose, onSaved }: { s: DataSourceDto; r
             <p className="m-0 rounded-xl bg-surface2 px-3.5 py-3 text-[0.8rem] leading-relaxed text-muted">{kind === 'linkup' ? S.helpLinkup : S.helpDexcom} {S.privacy}</p>
           </div>
         ) : <p className="m-0 rounded-xl bg-surface2 px-3.5 py-3 text-[0.8rem] leading-relaxed text-muted">{S.helpUploader}</p>}
-        {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+        {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
         <p className="m-0 text-[0.75rem] text-muted">{S.restartNote}</p>
         <div className="flex flex-wrap justify-end gap-2.5">
           <DialogClose asChild><Button variant="secondary" disabled={busy}>{S.cancel}</Button></DialogClose>
@@ -338,7 +338,7 @@ function UploaderCard({ items, S }: { items: DataSourceDto[]; S: SourcesText }) 
       </div>
       <div className="flex flex-wrap items-start gap-6">
         <div className="flex w-[170px] shrink-0 flex-col items-center gap-2 text-center">
-          <div className="grid h-[170px] w-[170px] place-items-center overflow-hidden rounded-[14px] border border-dashed border-border bg-surface2 p-2">
+          <div className="grid h-[170px] w-[170px] place-items-center overflow-hidden rounded-lg border border-dashed border-border bg-surface2 p-2">
             {cfg ? <Qr text={cfg.xdripUrl} label={S.qrAlt} /> : <span className="px-3 text-[0.75rem] leading-snug text-muted">{S.qrLocked}</span>}
           </div>
           <span className="text-[0.7rem] leading-snug text-muted">{cfg ? S.qrHint : S.qrH}</span>
@@ -358,7 +358,7 @@ function UploaderCard({ items, S }: { items: DataSourceDto[]; S: SourcesText }) 
             </div>
           )}
           {cfg ? <button type="button" onClick={() => setRevealed(null)} className="mt-2 inline-flex items-center gap-1.5 self-start text-[0.75rem] font-semibold text-muted hover:text-foreground"><EyeOff aria-hidden="true" className="h-3.5 w-3.5" />{S.hide}</button> : null}
-          {problem ? <ProblemAlert problem={problem} className="!mb-0 mt-3" /> : null}
+          {problem ? <ProblemAlert problem={problem} className="mb-0! mt-3" /> : null}
           <div className="mt-4 flex flex-col gap-2.5">
             <div role="tablist" aria-label={S.upH} className="flex flex-wrap gap-0.5 self-start rounded-[10px] bg-surface2 p-[3px]">
               {(Object.keys(S.apps) as (keyof SourcesText['how'])[]).map((k) => (

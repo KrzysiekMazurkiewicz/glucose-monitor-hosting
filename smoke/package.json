@@ -1,6 +1,16 @@
 {
-  "name": "smoke-launcher", "private": true, "type": "module",
+  "name": "smoke-launcher",
+  "private": true,
+  "type": "module",
   "description": "Launcher smoke/kontraktowy. pg i embedded-postgres pochodzą z backend/node_modules (npm ci w backend/).",
-  "scripts": { "launcher": "tsx launcher.ts", "serve": "node serve.mjs" },
-  "devDependencies": { "tsx": "^4.23.15" }
+  "scripts": {
+    "launcher": "tsx launcher.ts",
+    "serve": "node serve.mjs"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.15"
+  },
+  "allowScripts": {
+    "esbuild": true
+  }
 }

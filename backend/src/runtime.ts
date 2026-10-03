@@ -20,6 +20,7 @@ import { StripePaymentProvider } from './infra/stripe-provider.js';
 import { HttpNightscoutReader } from './infra/nightscout-reader.js';
 import { FakeNightscoutReader } from './fakes/fake-nightscout.js';
 import { buildAapsDeps } from './services/aaps/deps.js';
+import { assertProductionConfig } from './production-config.js';
 import type { ContainerRuntime, MongoAdmin, ObjectStorage, RouteWriter } from './ports.js';
 
 const appLog = createConsoleLogger(); // z redakcją sekretów (jak pino w API)
@@ -35,6 +36,7 @@ export interface Built {
 /** Składanie zależności z env. `needDocker`: API nie potrzebuje Dockera/Mongo – dostaje implementacje leniwe (nigdy nie wołane). */
 export function buildFromEnv(role: 'api' | 'orchestrator'): Built {
   const config = loadConfig();
+  assertProductionConfig(config, { fakes: false }, appLog.warn);
   const redis = new Redis(config.redisUrl, { maxRetriesPerRequest: null });
   const bull = new BullQueue(redis as any);
   const orchestrator = role === 'orchestrator';
@@ -58,6 +60,9 @@ export function buildFromEnv(role: 'api' | 'orchestrator'): Built {
     mailer: mail.mailer, // RESEND_API_KEY => Resend; brak klucza => LoggingFakeMailer (nic nie wychodzi)
     storage, log: logger, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   };
+  // zerwane bezczynne połączenie (restart Postgresa, sieć): pula je usuwa, a następne zapytanie łączy się od nowa;
+  // bez odbiorcy zdarzenie 'error' puli kończy cały proces (wszystkie pętle orchestratora naraz)
+  ctx.db.on('error', (e) => logger.error({ err: e.message }, 'idle database connection lost'));
   // logowanie u producenta: orchestrator zawsze (ma wyjście na internet); API tylko z CGM_CHECK_FROM_API=true (staging/QNAP: API w sieci internal)
   if (orchestrator || config.cgmCheckFromApi) ctx.cgmCloud = new HttpCgmCloud();
   // powiadomienia Telegram wysyła tylko orchestrator (wyjście na internet); API zapisuje kolejkę w bazie

@@ -1,6 +1,6 @@
 import { AlertTriangle, Info } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import { useApiMode } from '@/api/context';
 import { config } from '@/config';
 import { FooterVersion } from '@/features/system/FooterVersion';

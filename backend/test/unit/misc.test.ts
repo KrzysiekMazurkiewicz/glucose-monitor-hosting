@@ -169,4 +169,12 @@ describe('StripePaymentProvider.createCheckout (Stripe client stubbed)', () => {
     expect(sessions[1].line_items[0]).toEqual({ price: 'price_123', quantity: 1 });
     expect(sessions[1].discounts).toBeUndefined();
   });
+  it('the method goes as allowed_payment_method_types (API 2026-09-30.endive rejects payment_method_types with 400)', async () => {
+    const { p, sessions } = stub();
+    await p.createCheckout({ ...base, billingMode: 'recurring', method: 'sepa_debit' });
+    await p.createCheckout({ ...base, billingMode: 'recurring', method: 'p24' });
+    await p.createCheckout({ ...base, billingMode: 'manual_renewal', method: 'p24', plan: { ...base.plan, currency: 'PLN' } });
+    expect(sessions.map((s) => s.allowed_payment_method_types)).toEqual([['sepa_debit'], ['card'], ['p24']]);
+    for (const s of sessions) expect(s).not.toHaveProperty('payment_method_types');
+  });
 });

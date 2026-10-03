@@ -4,9 +4,14 @@ import { consumeMagicLink, createAccount, issueToken, loginWithPassword, logout,
 import { adminLoginBody, loginBody, magicLinkBody, magicVerifyBody, signupBody } from '../schemas.js';
 import { principalOf } from '../app.js';
 import { clearSessionCookies, issueCsrf, startSession } from '../session.js';
+import { accountThrottle } from '../account-throttle.js';
 
 export async function registerAuthRoutes(app: FastifyInstance, ctx: Ctx, requireValidSession: (r: FastifyRequest) => Promise<void>) {
-  const strict = { rateLimit: { max: ctx.config.rateLimit.authMax, timeWindow: ctx.config.rateLimit.window } };
+  const rl = ctx.config.rateLimit;
+  const strict = { rateLimit: { max: rl.authMax, timeWindow: rl.window } };
+  // logowanie klienta i admina mają wspólny licznik per e-mail
+  const loginPerAccount = accountThrottle(app, { scope: 'login', max: rl.loginAccountMax, timeWindow: rl.accountWindow, count: 'failures' });
+  const magicLinkPerAccount = accountThrottle(app, { scope: 'magic-link', max: rl.magicLinkAccountMax, timeWindow: rl.accountWindow, count: 'attempts' });
 
   // double-submit: GET ustawia cookie gh_csrf (nie httpOnly) i zwraca ten sam token; dalsze POST/PUT/PATCH/DELETE z cookie sesji niosą go w X-CSRF-Token
   app.get('/v1/auth/csrf', async (req, reply) => issueCsrf(ctx, req, reply));
@@ -15,11 +20,11 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: Ctx, require
     const acc = await createAccount(ctx, { email: b.email, password: b.password, locale: b.locale, timezone: b.timezone, consents: b.consents });
     return reply.status(201).send({ accountId: acc.id, session: startSession(ctx, reply, issueToken(ctx, acc, false)) });
   });
-  app.post('/v1/auth/login', { config: strict }, async (req, reply) => {
+  app.post('/v1/auth/login', { config: strict, ...loginPerAccount }, async (req, reply) => {
     const b = loginBody.parse(req.body);
     return { session: startSession(ctx, reply, await loginWithPassword(ctx, b.email, b.password)) };
   });
-  app.post('/v1/auth/magic-link', { config: strict }, async (req, reply) => {
+  app.post('/v1/auth/magic-link', { config: strict, ...magicLinkPerAccount }, async (req, reply) => {
     await requestMagicLink(ctx, magicLinkBody.parse(req.body).email);
     return reply.status(202).send({ accepted: true }); // zawsze to samo – brak enumeracji kont
   });
@@ -29,7 +34,7 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: Ctx, require
     clearSessionCookies(ctx, reply);
     return reply.status(204).send();
   });
-  app.post('/v1/admin/login', { config: strict }, async (req, reply) => {
+  app.post('/v1/admin/login', { config: strict, ...loginPerAccount }, async (req, reply) => {
     const b = adminLoginBody.parse(req.body);
     return { session: startSession(ctx, reply, await loginWithPassword(ctx, b.email, b.password, b.totp, true)) };
   });

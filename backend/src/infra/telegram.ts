@@ -9,12 +9,13 @@ type Fetch = typeof fetch;
 export class HttpTelegramBot implements TelegramBot {
   constructor(private readonly token: string, private readonly f: Fetch = fetch, private readonly timeoutMs = 10_000) {}
 
-  private async call(method: string, body: unknown): Promise<{ status: number; json: any }> {
+  private async call(method: string, body: unknown, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<{ status: number; json: any }> {
+    const timeout = AbortSignal.timeout(opts.timeoutMs ?? this.timeoutMs);
     const res = await this.f(`https://api.telegram.org/bot${this.token}/${method}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(this.timeoutMs),
+      signal: opts.signal ? AbortSignal.any([timeout, opts.signal]) : timeout,
     });
     return { status: res.status, json: await res.json().catch(() => ({})) };
   }
@@ -38,9 +39,15 @@ export class HttpTelegramBot implements TelegramBot {
     }
   }
 
-  async updates(offset: number): Promise<TelegramUpdate[]> {
+  async updates(offset: number, opts: { timeoutSec?: number; signal?: AbortSignal } = {}): Promise<TelegramUpdate[]> {
+    // Bot API pozwala do 50 s; własny limit czasu musi być dłuższy, inaczej przerwalibyśmy każde czekanie
+    const timeoutSec = Math.max(0, Math.min(50, Math.floor(opts.timeoutSec ?? 0)));
     try {
-      const r = await this.call('getUpdates', { offset, timeout: 0, allowed_updates: ['message', 'callback_query'] });
+      const r = await this.call(
+        'getUpdates',
+        { offset, timeout: timeoutSec, allowed_updates: ['message', 'callback_query'] },
+        { timeoutMs: timeoutSec * 1000 + this.timeoutMs, signal: opts.signal },
+      );
       if (!r.json?.ok || !Array.isArray(r.json.result)) return [];
       return (r.json.result as any[]).map((u) => {
         const msg = u.message ?? u.callback_query?.message;

@@ -38,7 +38,7 @@ function Switch({ checked, disabled, onChange, label, describedBy, testId }: { c
         checked ? 'bg-primary' : 'bg-border',
       )}
     >
-      <span aria-hidden="true" className={cn('absolute top-1 h-5 w-5 rounded-full bg-surface shadow transition-[left]', checked ? 'left-6' : 'left-1')} />
+      <span aria-hidden="true" className={cn('absolute top-1 h-5 w-5 rounded-full bg-surface shadow-sm transition-[left]', checked ? 'left-6' : 'left-1')} />
     </button>
   );
 }
@@ -77,9 +77,9 @@ export function NightscoutPrefs({ subscriptionId }: { subscriptionId: string }) 
     <Card className="min-w-0" data-testid="ns-prefs">
       <CardTitle>{T.title}</CardTitle>
       <p className="mb-4 mt-1 text-[0.92rem] text-muted">{T.intro}</p>
-      {problem ? <ProblemAlert problem={problem} className="!mb-3" /> : null}
+      {problem ? <ProblemAlert problem={problem} className="mb-3!" /> : null}
       {prefs.status === 'error' && !p ? (
-        <ProblemAlert problem={prefs.error} onRetry={prefs.reload} className="!mb-0" />
+        <ProblemAlert problem={prefs.error} onRetry={prefs.reload} className="mb-0!" />
       ) : !p ? (
         <div className="grid gap-3" aria-busy="true"><Skeleton className="h-12 w-full" /><Skeleton className="h-12 w-full" /></div>
       ) : (
@@ -142,10 +142,10 @@ export function NightscoutPrefs({ subscriptionId }: { subscriptionId: string }) 
             <p className="m-0">{T.confirmP1}</p>
             <p className="m-0 text-muted">{T.confirmP2}</p>
             <label className="flex items-start gap-2.5 rounded-xl border-2 border-border p-3">
-              <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} className="mt-1 h-4 w-4 accent-[var(--primary)]" data-testid="ns-values-ack" />
+              <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} className="mt-1 h-4 w-4 accent-(--primary)" data-testid="ns-values-ack" />
               <span className="font-semibold">{T.confirmCheck}</span>
             </label>
-            {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+            {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
             <div className="flex flex-wrap justify-end gap-3">
               <DialogClose asChild><Button variant="secondary" disabled={busy}>{T.cancel}</Button></DialogClose>
               <Button

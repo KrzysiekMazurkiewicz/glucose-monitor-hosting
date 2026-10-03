@@ -31,4 +31,4 @@
 
 ## Niezweryfikowane
 
-Żadna z nowych metod nie była uruchamiana na prawdziwym Stripe (nawet test mode): `StripePaymentProvider` ustawia tylko `payment_method_types`. Do sprawdzenia: PayPal recurring, SEPA Debit (mandat, opóźnione rozliczenie), P24 w `mode=payment`, wymagane ustawienia konta, a także czy plany mają `stripe_price_id` w obu walutach.
+Żadna z nowych metod nie była uruchamiana na prawdziwym Stripe (nawet test mode): `StripePaymentProvider` ustawia tylko `allowed_payment_method_types` (od API `2026-09-30.endive` zamiast `payment_method_types`: metoda wyłączona w Dashboardzie albo niezgodna z walutą/kwotą nie daje błędu, tylko znika z Checkout). Do sprawdzenia: PayPal recurring, SEPA Debit (mandat, opóźnione rozliczenie), P24 w `mode=payment`, wymagane ustawienia konta, a także czy plany mają `stripe_price_id` w obu walutach.

@@ -137,7 +137,7 @@ describe('AAPS: vault – ścieżki i symlinki', () => {
     for (const rel of ['../x', 'apk', 'apk/../..', '/etc', 'jobs/abc', `apk/${randomUUID()}/../../x`, 'work/../apk']) await expect(v.rmRel(rel), rel).rejects.toThrow(VaultError);
     await expect(v.writeJob({ build_id: randomUUID(), account_id: randomUUID(), tag: '../../x', repo: 'a/b' })).rejects.toThrow(VaultError);
     await expect(v.writeJob({ build_id: randomUUID(), account_id: randomUUID(), tag: '3.4.2.0 && rm', repo: 'a/b' })).rejects.toThrow(VaultError);
-    expect(() => v.rmAbs('/etc/passwd')).rejects.toThrow(VaultError);
+    await expect(() => v.rmAbs('/etc/passwd')).rejects.toThrow(VaultError);
   });
 
   it('symlink w katalogu zlecenia wskazujący poza vault: safeReal rzuca, pobranie nie wycieka pliku, kasowanie nie rusza celu', async () => {

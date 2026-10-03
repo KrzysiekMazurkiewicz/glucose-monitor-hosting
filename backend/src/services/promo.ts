@@ -26,17 +26,32 @@ interface PromoRow {
 interface PlanLike { id: string; price_minor: number; currency: string; catalogId?: string; legacyId?: string | null; publicId?: string; tier?: string }
 
 const normCode = (c: string) => c.trim().toUpperCase();
+/** jak długo otwarta płatność z kodem trzyma miejsce w limicie użyć – tyle, ile żyje sesja Checkout */
+export const promoHoldMs = (ctx: Ctx) => ctx.config.checkoutTtlHours * 3_600_000;
 const reject = (reason: string, msg: string): never => {
   throw new ProblemError(422, 'promo_invalid', msg, { errors: [{ field: 'promoCode', code: reason, message: msg }] });
 };
 
+/**
+ * Otwarte płatności z kodem innych kont – trzymają miejsce w limicie użyć, dopóki żyje ich sesja Checkout
+ * (`holdMs` = CHECKOUT_TTL_HOURS). Starsza rezerwacja już nie blokuje; gdyby mimo to została zapłacona – markPromoUsed.
+ */
+async function heldByOthers(q: Queryable, code: string, accountId: string | null, now: Date, holdMs: number): Promise<number> {
+  return (await q.query(
+    `SELECT count(*)::int AS n FROM promo_redemptions WHERE code=$1 AND status='pending' AND created_at > $2 AND ($3::uuid IS NULL OR account_id <> $3)`,
+    [code, new Date(now.getTime() - holdMs), accountId],
+  )).rows[0].n as number;
+}
+const usedUp = async (q: Queryable, p: PromoRow, accountId: string | null, now: Date, holdMs: number) =>
+  p.max_redemptions !== null && p.redemptions + (await heldByOthers(q, p.code, accountId, now, holdMs)) >= p.max_redemptions;
+
 /** rabat kodu dla planu (bez zapisu); odrzucony → 422 promo_invalid z powodem w errors[0].code */
-export async function quotePromo(q: Queryable, now: Date, accountId: string | null, rawCode: string, plan: PlanLike) {
+export async function quotePromo(q: Queryable, now: Date, accountId: string | null, rawCode: string, plan: PlanLike, holdMs: number) {
   const code = normCode(rawCode);
   const p = (await q.query('SELECT * FROM promo_codes WHERE code=$1', [code])).rows[0] as PromoRow | undefined;
   if (!p || !p.active) return reject('not_found', 'This code does not exist or is no longer active');
   if (p.valid_until && new Date(p.valid_until).getTime() <= now.getTime()) return reject('expired', 'This code has expired');
-  if (p.max_redemptions !== null && p.redemptions >= p.max_redemptions) return reject('used_up', 'This code has been used up');
+  if (await usedUp(q, p, accountId, now, holdMs)) return reject('used_up', 'This code has been used up');
   if (plan.price_minor <= 0) return reject('plan', 'This code is not valid for this plan');
   const offerLike = {
     catalogId: plan.catalogId ?? plan.id, publicId: plan.publicId ?? plan.id, legacyId: plan.legacyId ?? null,
@@ -54,23 +69,55 @@ export async function quotePromo(q: Queryable, now: Date, accountId: string | nu
 }
 export type PromoQuote = Awaited<ReturnType<typeof quotePromo>>;
 
-/** płatność z kodem otwarta: rezerwacja (pending) na konto i subskrypcję; ponowna próba nadpisuje rezerwację */
-export async function reservePromo(q: Queryable, now: Date, accountId: string, subscriptionId: string, quote: PromoQuote) {
-  await q.query(
+/**
+ * Płatność z kodem otwierana: rezerwacja (pending) na konto i subskrypcję – PRZED sesją u dostawcy; ponowna próba
+ * nadpisuje rezerwację. Wywołujący trzyma transakcję: wiersz kodu pod FOR UPDATE szereguje równoległe checkouty, więc
+ * ostatnie miejsce w limicie (zużyte + otwarte rezerwacje innych kont) dostaje tylko jeden. Kolejność blokad jak
+ * w markPromoUsed (kod → rezerwacja). Zwraca true, gdy rezerwacja jest nowa (do zwolnienia, jeśli sesja się nie uda).
+ */
+export async function reservePromo(tx: Queryable, now: Date, accountId: string, subscriptionId: string, quote: PromoQuote, holdMs: number): Promise<boolean> {
+  const p = (await tx.query('SELECT * FROM promo_codes WHERE code=$1 FOR UPDATE', [quote.code])).rows[0] as PromoRow | undefined;
+  if (!p || !p.active) return reject('not_found', 'This code does not exist or is no longer active');
+  if (p.valid_until && new Date(p.valid_until).getTime() <= now.getTime()) return reject('expired', 'This code has expired');
+  if (await usedUp(tx, p, accountId, now, holdMs)) return reject('used_up', 'This code has been used up');
+  const r = await tx.query(
     `INSERT INTO promo_redemptions(code, account_id, subscription_id, discount_minor, currency, status, created_at) VALUES ($1,$2,$3,$4,$5,'pending',$6)
      ON CONFLICT (code, account_id) DO UPDATE SET subscription_id=EXCLUDED.subscription_id, discount_minor=EXCLUDED.discount_minor,
-       currency=EXCLUDED.currency, created_at=EXCLUDED.created_at WHERE promo_redemptions.status = 'pending'`,
+       currency=EXCLUDED.currency, created_at=EXCLUDED.created_at WHERE promo_redemptions.status = 'pending'
+     RETURNING (xmax = 0) AS inserted`,
     [quote.code, accountId, subscriptionId, quote.discountMinor, quote.currency, now],
   );
+  if (!r.rowCount) return reject('already_used', 'You have already used this code');
+  return r.rows[0].inserted as boolean;
 }
 
-/** webhook wpłaty: rezerwacja tej subskrypcji → użyta, licznik kodu +1 */
+/** sesja u dostawcy nie powstała – nowa rezerwacja nie trzyma miejsca w limicie */
+export async function releasePromo(q: Queryable, accountId: string, subscriptionId: string, code: string) {
+  await q.query(`DELETE FROM promo_redemptions WHERE code=$1 AND account_id=$2 AND subscription_id=$3 AND status='pending'`, [code, accountId, subscriptionId]);
+}
+
+/**
+ * Webhook wpłaty: rezerwacja tej subskrypcji → użyta, licznik kodu +1 – warunkowo, nigdy ponad max_redemptions.
+ * Wpłata po wyczerpaniu limitu (np. stara sesja zapłacona po CHECKOUT_TTL_HOURS) jest przyjęta – klient zapłacił
+ * cenę z rabatem, a kod zostaje zużyty na tym koncie – ale trafia do audytu `promo.over_limit`.
+ */
 export async function markPromoUsed(q: Queryable, subscriptionId: string, now: Date) {
-  const used = (await q.query(
-    `UPDATE promo_redemptions SET status='used', used_at=$2 WHERE subscription_id=$1 AND status='pending' RETURNING code`,
-    [subscriptionId, now],
-  )).rows as { code: string }[];
-  for (const u of used) await q.query('UPDATE promo_codes SET redemptions = redemptions + 1 WHERE code=$1', [u.code]);
+  const codes = (await q.query(`SELECT code FROM promo_redemptions WHERE subscription_id=$1 AND status='pending' ORDER BY code`, [subscriptionId])).rows as { code: string }[];
+  for (const { code } of codes) {
+    const p = (await q.query('SELECT max_redemptions FROM promo_codes WHERE code=$1 FOR UPDATE', [code])).rows[0] as { max_redemptions: number | null } | undefined;
+    const used = await q.query(
+      `UPDATE promo_redemptions SET status='used', used_at=$3 WHERE subscription_id=$1 AND code=$2 AND status='pending' RETURNING account_id`,
+      [subscriptionId, code, now],
+    );
+    if (!used.rowCount || !p) continue;
+    const inc = await q.query('UPDATE promo_codes SET redemptions = redemptions + 1 WHERE code=$1 AND (max_redemptions IS NULL OR redemptions < max_redemptions)', [code]);
+    if (!inc.rowCount) {
+      await audit(q, now, {
+        actorType: 'provider', action: 'promo.over_limit', entityType: 'promo_code', entityId: code,
+        meta: { subscriptionId, accountId: used.rows[0].account_id, maxRedemptions: p.max_redemptions },
+      });
+    }
+  }
 }
 
 // ------------------------------------------------------------------------------------------------ klient
@@ -83,7 +130,7 @@ export async function checkPromo(ctx: Ctx, accountId: string | null, b: z.infer<
   if (!offer || !offer.active) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
   return quotePromo(ctx.db, ctx.clock.now(), accountId, b.code, {
     id: offer.publicId, price_minor: offer.priceMinor, currency: offer.currency, catalogId: offer.catalogId, legacyId: offer.legacyId, publicId: offer.publicId, tier: offer.tier,
-  });
+  }, promoHoldMs(ctx));
 }
 
 // Cennik w panelu: jeden plan = jeden moduł (src/services/plans.ts).

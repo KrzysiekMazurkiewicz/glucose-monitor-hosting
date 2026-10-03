@@ -154,7 +154,7 @@ describe('AAPS: limity i kolejka', () => {
     await runToEnd(h);
     expect((await h.api('DELETE', '/v1/me/aaps/files', { token })).status).toBe(204);
     expect((await h.api('GET', '/v1/me/aaps', { token })).json.files).toEqual([]);
-    expect(h.aaps.vault.listBuildDirs()).resolves.toEqual([]);
+    await expect(h.aaps.vault.listBuildDirs()).resolves.toEqual([]);
     expect(await count(f, 'SELECT count(*) AS n FROM aaps_file_cleanup')).toBe(0);
   });
 
@@ -319,7 +319,7 @@ describe('AAPS: awarie i kod 75', () => {
     const logs = JSON.stringify(row.logs);
     expect(logs).toContain('FAILURE');
     expect(logs).not.toContain(h.aaps.dir);
-    expect(h.aaps.vault.listBuildDirs()).resolves.toEqual([]); // katalog wyniku sprzątnięty
+    await expect(h.aaps.vault.listBuildDirs()).resolves.toEqual([]); // katalog wyniku sprzątnięty
   });
 
   it.each([

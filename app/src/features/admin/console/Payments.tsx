@@ -167,7 +167,7 @@ function Refunds() {
         {rows.length ? <Badge tone="warn">{t('a_refund_total', { n: rows.length })}</Badge> : null}
       </h2>
       <p className="m-0 text-[0.8rem] text-muted">{t('a_refund_p')}</p>
-      {refunds.status === 'error' ? <ProblemAlert problem={refunds.error} onRetry={refunds.reload} className="!mb-0" /> : null}
+      {refunds.status === 'error' ? <ProblemAlert problem={refunds.error} onRetry={refunds.reload} className="mb-0!" /> : null}
       {refunds.data && rows.length === 0 ? <p className="m-0 text-[0.875rem] text-muted" data-testid="refunds-none">{t('a_refund_none')}</p> : null}
       {rows.length ? (
         <ul className="m-0 grid list-none gap-2 p-0">
@@ -176,7 +176,7 @@ function Refunds() {
               <span className="min-w-0">
                 <b className="tabular-nums" data-testid="refund-amount">{amount(r.payment)}</b>{' '}
                 <span className="text-muted">{r.payment.currency}</span>
-                <span className="block text-[0.8rem] text-muted [overflow-wrap:anywhere]">{r.email} · {t('a_refund_received', { date: formatDate(r.payment.receivedAt, lang) })}</span>
+                <span className="block text-[0.8rem] text-muted wrap-anywhere">{r.email} · {t('a_refund_received', { date: formatDate(r.payment.receivedAt, lang) })}</span>
               </span>
               <Button
                 size="sm"
@@ -233,7 +233,7 @@ function Webhooks() {
   return (
     <section className={cn(card, 'overflow-hidden')} aria-labelledby="adm-wh-h" data-testid="admin-webhooks">
       <div className="flex flex-col gap-0.5 px-[22px] py-4"><h2 id="adm-wh-h" className="m-0 text-[1rem] font-extrabold">{T.webhooksH}</h2><span className="text-[0.75rem] text-muted">{T.webhooksP}</span></div>
-      {problem ? <div className="px-[22px] pb-3"><ProblemAlert problem={problem} className="!mb-0" /></div> : null}
+      {problem ? <div className="px-[22px] pb-3"><ProblemAlert problem={problem} className="mb-0!" /></div> : null}
       <div className="border-t border-border">
         <Section a={hooks} T={T}>
           {(ws) => (

@@ -1,4 +1,4 @@
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router';
 import type { MeDto } from '@/api/types';
 import { cn } from '@/lib/utils';
 import { rowsOf } from './billingModel';
@@ -30,7 +30,7 @@ export function PersonPicker({ label, rows, picked, pick }: { label: string } & 
             type="button"
             aria-pressed={on}
             onClick={() => pick(r.sub.id)}
-            className={cn('max-w-[12rem] truncate rounded-lg px-3 py-1.5 text-[0.8rem] font-semibold', on ? 'bg-surface text-foreground shadow-[0_1px_2px_rgba(20,32,30,0.08)]' : 'text-muted hover:text-foreground')}
+            className={cn('max-w-48 truncate rounded-lg px-3 py-1.5 text-[0.8rem] font-semibold', on ? 'bg-surface text-foreground shadow-[0_1px_2px_rgba(20,32,30,0.08)]' : 'text-muted hover:text-foreground')}
           >
             {personName(r.instance!.subdomain)}
           </button>

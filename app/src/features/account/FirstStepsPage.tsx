@@ -1,7 +1,7 @@
 import { Check, Clock3 } from 'lucide-react';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router';
 import { useApi } from '@/api/context';
 import { PageHeading } from '@/components/PageHeading';
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -36,7 +36,7 @@ export function FirstStepsPage() {
       <div className="flex flex-col gap-5">
         <div className="flex flex-col gap-1">
           <span className="text-[0.8rem] text-muted">{t('an_start')}</span>
-          <PageHeading title={t('an_steps')} className="!m-0 text-[2rem] font-extrabold tracking-[-0.035em]" />
+          <PageHeading title={t('an_steps')} className="m-0! text-[2rem] font-extrabold tracking-[-0.035em]" />
         </div>
         <div className="flex max-w-[520px] items-center gap-3.5">
           <div aria-hidden="true" className="h-2 flex-1 overflow-hidden rounded-[5px] bg-surface2"><div className="h-full bg-primary" style={{ width: `${(done / FIRST_STEPS_TOTAL) * 100}%` }} /></div>
@@ -46,7 +46,7 @@ export function FirstStepsPage() {
           <Clock3 aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-info" />
           <span>{t('fs_note')}</span>
         </p>
-        <ol className="m-0 flex list-none flex-col rounded-[18px] border border-border bg-surface p-0">
+        <ol className="m-0 flex list-none flex-col rounded-xl border border-border bg-surface p-0">
           <li className={row} data-testid="first-step-1">
             {done ? (
               <span className="grid h-[30px] w-[30px] shrink-0 place-items-center rounded-full bg-primary text-primary-foreground"><Check aria-hidden="true" className="h-4 w-4" strokeWidth={3} /><span className="sr-only">✓</span></span>
