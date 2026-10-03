@@ -1,0 +1,105 @@
+import { Phone } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useParams } from 'react-router-dom';
+import { useApi } from '@/api/context';
+import type { TeacherViewDto } from '@/api/types';
+import { useAsync } from '@/lib/async';
+import { cn } from '@/lib/utils';
+import { schoolText, type SchoolText } from './schoolText';
+import { fill } from './text';
+
+/*
+ * The teacher view of the school pack – /s/:token, no login, GET /v1/school/:token every minute. Only the state
+ * (fine / low / high / no data), the value with its arrow and the parent's instructions; no charts, nothing to
+ * interpret. Low is red with "what to do", the glucagon place and the parents' phones as tap-to-call buttons.
+ */
+
+const ARROW: Record<string, string> = { DoubleUp: '⇈', SingleUp: '↑', FortyFiveUp: '↗', Flat: '→', FortyFiveDown: '↘', SingleDown: '↓', DoubleDown: '⇊' };
+const TONE = {
+  ok: 'bg-[#E4F4EC] text-[#0B5E40] dark:bg-[#123A2C] dark:text-[#9FE6C6]',
+  low: 'bg-[#B42A2A] text-white',
+  high: 'bg-[#FBEFD9] text-[#7A4508] dark:bg-[#3A2E14] dark:text-[#F7CB84]',
+  stale: 'bg-surface2 text-foreground',
+  none: 'bg-surface2 text-foreground',
+} as const;
+
+export function fmtValue(mgdl: number, units: 'mg/dl' | 'mmol', lang: string): string {
+  return units === 'mmol' ? `${new Intl.NumberFormat(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(mgdl / 18)} mmol/L` : `${mgdl} mg/dL`;
+}
+
+function agoText(iso: string | null, now: number, S: SchoolText): string {
+  if (!iso) return '';
+  const m = Math.max(0, Math.round((now - Date.parse(iso)) / 60_000));
+  return m < 1 ? S.t.ago.now! : m < 90 ? fill(S.t.ago.min!, { n: m }) : fill(S.t.ago.h!, { n: Math.round(m / 60) });
+}
+
+/** the big state card – the same on the teacher page and as the preview in the panel */
+export function TeacherCard({ v, S, lang, now, compact = false }: { v: TeacherViewDto; S: SchoolText; lang: string; now: number; compact?: boolean }) {
+  const value = v.value !== null && (v.status === 'ok' || v.status === 'low' || v.status === 'high') ? `${fmtValue(v.value, v.units, lang)} ${v.direction ? ARROW[v.direction] ?? '' : ''}` : null;
+  const head = v.status === 'ok' ? S.t.ok : v.status === 'low' ? S.t.low : v.status === 'high' ? S.t.high : v.status === 'stale' ? S.t.stale : S.t.none;
+  return (
+    <section className={cn('flex flex-col gap-2 rounded-[22px] text-center', compact ? 'p-5' : 'p-7 sm:p-9', TONE[v.status])} data-testid="teacher-card" data-status={v.status} role="status" aria-live="polite">
+      <span className={cn('font-semibold opacity-90', compact ? 'text-[0.85rem]' : 'text-[1rem]')}>{v.childName}{v.className ? ` · ${v.className}` : ''}</span>
+      {value ? <b className={cn('block font-extrabold tracking-[-0.03em]', compact ? 'text-[2.2rem]' : 'text-[3.5rem] leading-none sm:text-[4.5rem]')}>{value}</b> : null}
+      <b className={cn('block', compact ? 'text-[1rem]' : 'text-[1.4rem] sm:text-[1.6rem]')}>{head}</b>
+      {v.status === 'stale' ? <span className="text-[0.95rem] opacity-80">{fill(S.t.staleP, { ago: agoText(v.at, now, S) })}</span> : null}
+      {v.status === 'none' ? <span className="text-[0.95rem] opacity-80">{S.t.noneP}</span> : null}
+      {value && v.at ? <span className="text-[0.85rem] opacity-80">{fill(S.t.reading, { ago: agoText(v.at, now, S) })}</span> : null}
+      {v.instruction ? (
+        <div className={cn('mt-2 rounded-2xl p-4 text-left', v.status === 'low' ? 'bg-white text-[#14201E]' : 'bg-white/70 dark:bg-black/20')} data-testid="teacher-instruction">
+          <b className="block text-[0.8rem] uppercase tracking-[0.06em] opacity-70">{S.t.whatToDo}</b>
+          <p className={cn('m-0 whitespace-pre-line', compact ? 'text-[0.9rem]' : 'text-[1.15rem] leading-snug')}>{v.instruction}</p>
+          {v.status === 'low' && v.glucagon ? <p className="m-0 mt-2 text-[0.9rem]"><b>{S.t.glucagon}:</b> {v.glucagon}</p> : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+export function TeacherPage() {
+  const { token = '' } = useParams();
+  const { i18n } = useTranslation();
+  const lang = i18n.language;
+  const S = schoolText(lang);
+  const api = useApi();
+  const [tick, setTick] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  const data = useAsync<TeacherViewDto>((signal) => api.getTeacherView(token, { signal }), [api, token, tick]);
+  useEffect(() => {
+    const id = window.setInterval(() => { setTick((x) => x + 1); setNow(Date.now()); }, 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+  const v = data.data;
+  const gone = !v && data.status === 'error' && data.error?.status === 404;
+  const failed = !v && data.status === 'error' && !gone;
+  const time = new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit' });
+  return (
+    <main className="mx-auto flex min-h-screen w-full max-w-[560px] flex-col gap-4 bg-background px-4 py-6 text-foreground" data-testid="teacher-page">
+      {gone ? (
+        <section className="rounded-[22px] bg-surface2 p-8 text-center" data-testid="teacher-gone"><b className="block text-[1.3rem]">{S.t.gone}</b><p className="m-0 mt-2 text-muted">{S.t.goneP}</p></section>
+      ) : failed ? (
+        <section className="rounded-[22px] bg-surface2 p-8 text-center" role="alert"><b className="block text-[1.2rem]">{S.t.stale}</b><p className="m-0 mt-2 text-muted">{S.t.offline}</p><button type="button" className="mt-3 rounded-[10px] border border-border bg-surface px-4 py-2 font-semibold" onClick={data.reload}>{S.t.retry}</button></section>
+      ) : !v ? (
+        <div className="h-64 animate-pulse rounded-[22px] bg-surface2" aria-hidden="true" />
+      ) : (
+        <>
+          <TeacherCard v={v} S={S} lang={lang} now={now} />
+          {v.contacts.length ? (
+            <section className="flex flex-col gap-2" aria-label={S.t.call}>
+              <b className="text-[0.85rem] text-muted">{S.t.call}</b>
+              {v.contacts.map((c) => (
+                <a key={`${c.name}${c.phone}`} href={`tel:${c.phone.replace(/[^0-9+]/g, '')}`} className="flex items-center gap-3 rounded-2xl border border-border bg-surface px-4 py-3.5 text-foreground no-underline hover:bg-surface2">
+                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-primary-soft text-primary"><Phone aria-hidden="true" className="h-5 w-5" /></span>
+                  <span className="min-w-0 flex-1"><b className="block">{c.name}</b><span className="text-muted">{c.phone}</span></span>
+                </a>
+              ))}
+            </section>
+          ) : null}
+          <p className="m-0 text-center text-[0.75rem] text-muted">{fill(S.t.refreshed, { time: time.format(now) })}</p>
+          <p className="m-0 text-center text-[0.75rem] text-muted">{S.t.foot}</p>
+        </>
+      )}
+    </main>
+  );
+}

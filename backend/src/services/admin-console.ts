@@ -408,6 +408,8 @@ const LOG_TEXT: Record<string, string> = {
   'instance.data_source_changed': 'Changed the data source',
   'alerts.updated': 'Changed notification rules',
   'alerts.telegram_linked': 'Connected Telegram for notifications',
+  'school.link_created': 'Created a school (teacher) link',
+  'school.link_revoked': 'Turned off the school (teacher) link',
 };
 const SAFE_ACTION = /^[a-z0-9._]{1,80}$/i;
 

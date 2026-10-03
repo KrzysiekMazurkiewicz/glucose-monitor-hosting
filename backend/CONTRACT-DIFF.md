@@ -1,7 +1,7 @@
 # CONTRACT-DIFF – rozbieżności backend ↔ front
 
 **Stan na 2026-10-03.** Porównanie z `app/src/api/CONTRACT.md` (istnieje; §10 to zgłoszenia UI/UX po smoke teście, `/workspace/smoke/SMOKE.md`) oraz z warstwą typów frontu `app/src/api/{types,ports,problem,http}.ts` i `UX-PLAN.md`.
-Źródło prawdy po stronie backendu: `openapi.yaml` (**95 ścieżek, 107 operacji**; test `schema.test.ts` sprawdza zgodność tras Fastify ze specyfikacją w obie strony). Rozdziały 1–5 to porównanie historyczne (model danych), rozdział 6 to **aktualny stan wdrożonych zmian** – w razie sprzeczności obowiązuje rozdział 6.
+Źródło prawdy po stronie backendu: `openapi.yaml` (**99 ścieżek, 113 operacji**; test `schema.test.ts` sprawdza zgodność tras Fastify ze specyfikacją w obie strony). Rozdziały 1–5 to porównanie historyczne (model danych), rozdział 6 to **aktualny stan wdrożonych zmian** – w razie sprzeczności obowiązuje rozdział 6.
 
 Legenda: ✅ zgodne · ⚠️ różnica do decyzji · ❌ brak po stronie backendu.
 
@@ -178,8 +178,11 @@ Testy: `test/integration/qa-v3.test.ts` (sekcje M1–M6). openapi: nadal **32 ś
 - `PUT /v1/me/therapy/profile` – bazy, przeliczniki, wrażliwość, cele i DIA edytowane w panelu (bloki co 30 min od 00:00). Kolejka `ns_profile_writes` (migracja 010) → orchestrator (`journalSync` → `syncProfiles`) zapisuje nowy dokument `/api/v1/profile` w jednostkach instancji. Przy pętli zapis wymaga `confirmLoop: true` (inaczej 409 `loop_detected`).
 - `GET /v1/me/therapy`: nowe pola `profileEditable` i `profileEdit` (`pending` / `synced`, błąd, czasy); oczekująca zmiana jest od razu widoczna jako `profile`.
 
-### 6.14 Panel backupów hosta (manifest na QNAP, bez dostępu do archiwów)
-Testy: `test/unit/host-backup.test.ts`, `test/integration/admin-host-backups.test.ts`, `test/integration/host-backup-alert.test.ts`. openapi: **95 ścieżek, 107 operacji**.
+### 6.14 Numer wersji systemu
+- `GET /v1/version` (publiczne, bez sesji i bez CSRF, ten sam globalny limit co `GET /v1/status`) → `{version, commit, builtAt, env}`. `version` pochodzi wyłącznie z `backend/package.json` (semver, teraz `0.9.0-beta.1`). Front nie trzyma osobnego numeru. `commit` = skrót `APP_COMMIT` (albo `unknown`), `builtAt` = `APP_BUILT_AT` (ISO 8601 albo `null`), `env` = etykieta `NODE_ENV` bez hostów, ścieżek i sekretów.
+
+### 6.15 Panel backupów hosta (manifest na QNAP, bez dostępu do archiwów)
+Testy: `test/unit/host-backup.test.ts`, `test/integration/admin-host-backups.test.ts`, `test/integration/host-backup-alert.test.ts`. openapi: **99 ścieżek, 113 operacji**.
 
 - `GET /v1/admin/backups`, `POST /v1/admin/backups/run` (202), `DELETE /v1/admin/backups/{id}` (202, body `{ confirm: true }`). Sesja admina z 2FA, CSRF na mutacjach, audyt `admin.backup.run_requested` / `admin.backup.delete_requested` (bez treści błędów).
 - Komunikacja plikowa: `BACKUP_MANIFEST_PATH` (odczyt, schemat `HostBackupManifest` walidowany Ajv) i `BACKUP_REQUESTS_DIR` (jedyny zapis: `run-now.json`, `delete-<id>.json`, atomowo, 0600). Puste = 503 `backup_not_configured`. Zły manifest = 502 `backup_manifest_invalid` bez treści pliku. Brak pobierania i odtwarzania.
@@ -187,4 +190,4 @@ Testy: `test/unit/host-backup.test.ts`, `test/integration/admin-host-backups.tes
 - Odpowiedź `GET /v1/admin/backups` (to na niej stoi UI): `updated_at` = `generated_at` (null = brak danych), `created_at` = `time_utc`, `targets` obiekt → tablica `{name,status,error}`. `status` wpisu liczy API (wszystkie cele `ok` → `ok`, co najmniej jeden → `partial`, żaden → `error`). `google_drive: missing` przy `storage.google_drive=not_configured` jest w odpowiedzi `unverified` (nie błąd i nie `ok`). `stale` = `generated_at` null albo starsze niż 26 h, albo żadna kopia z ostatnich 26 h nie ma celu `ok`. Szkielet (`generated_at` null) → 200, puste `backups`, `stale: true`.
 - `pending_requests` biorą się z plików `run-now.json` i `delete-<id>.json` (plik jest = oczekuje; treść ignorowana, czas = mtime). Odpowiedź ma też skrócone `last_run`, `last_request` i `storage`. `message`/`error` obcięte do 200 znaków, bez ścieżek.
 - Uruchomienie: idempotentne, gdy plik już leży (202 z czasem pliku). Nowe zlecenie: 429 `backup_run_too_soon`, gdy `last_run.status=running` albo od najpóźniejszego z `last_request.time_utc` (type `run_now`) i `last_run.started_utc` minęło mniej niż 5 minut. Usunięcie jedynej kopii `ok` albo `partial` z celem `ok` = 409 `last_ok_backup`. Id `^[A-Za-z0-9_-]{1,64}$` wyłącznie z nazwy `delete-<id>.json`.
-- Orchestrator, ta sama pętla zadań: sprawdzenie co 30 min. Mail `host_backup_alert` na jeden adres `BACKUP_ALERT_EMAIL` (istniejący outbox / Resend), gdy `stale` albo `last_restore_test.ok === false`, najwyżej raz na 24 h. Pusty adres = alarm wyłączony, `warn` w logu, bez błędu startu i bez maila. Znacznik wysłania jest w `admin_settings` (`host_backup_alert`), nie w pamięci. Mail nie zawiera błędów ze skryptu ani ścieżek. Brak ścieżek manifestu/zleceń = brak maila.
+- Orchestrator, ta sama pętla zadań: sprawdzenie co 30 min. Mail `host_backup_alert` na jeden adres `BACKUP_ALERT_EMAIL` (istniejący outbox / Resend), gdy `stale` albo nieudany test odtwarzania, najwyżej raz na 24 h. Pusty adres = alarm wyłączony, `warn` w logu, bez błędu startu i bez maila. Znacznik wysłania jest w `admin_settings` (`host_backup_alert`), nie w pamięci. Mail nie zawiera błędów ze skryptu ani ścieżek. Brak ścieżek manifestu/zleceń = brak maila.

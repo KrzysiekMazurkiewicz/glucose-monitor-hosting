@@ -18,6 +18,7 @@ export const SCENARIOS = [
   'meals',
   'gear',
   'alerts',
+  'school',
   'granted-until',
   'canceled',
   'pastdue',
@@ -150,6 +151,21 @@ export function applyScenario(db: Db, names: string[]): Db {
         db.journal = { [sub]: list };
         break;
       }
+      case 'school': {
+        // Pakiet szkolny: Zosia's card filled in by the parents, the teacher link on (opened today)
+        seedCustomer(db);
+        db.school = {
+          [db.subscription!.id]: {
+            card: {
+              childName: 'Zosia Mazurkiewicz', className: '3b', condition: 'cukrzyca typu 1 · pompa insulinowa',
+              lowText: '3 tabletki glukozy z plecaka. Sprawdź cukier po 15 minutach. Nie zostawiaj Zosi samej.', highText: 'Woda do picia i swobodne wyjście do toalety. Przy samopoczuciu złym – telefon do rodzica.',
+              glucagon: 'U pielęgniarki, gabinet 12', contacts: [{ name: 'Kamil (tata)', phone: '600 100 200' }, { name: 'Ola (mama)', phone: '600 300 400' }], lowThreshold: 70, highThreshold: 250,
+            },
+            token: 'demoSchoolLinkZosia3bQp7Zr2Kx9mWc', tokenAt: new Date(Date.now() - 20 * 86_400_000).toISOString(), viewedAt: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+          },
+        };
+        break;
+      }
       case 'alerts': {
         // Powiadomienia: Kamil and Ola connected on Telegram, a low going on now, yesterday's alarms with "On it"
         seedCustomer(db);
@@ -168,6 +184,7 @@ export function applyScenario(db: Db, names: string[]): Db {
           active: { [sub]: ['low'] },
           history: [
             row(6, 'low', 66, 'Kamil, Ola · Telegram'),
+            { ...row(60 * 11 - 14, 'resolved', 84, 'Kamil, Ola · Telegram'), ofRule: 'urgent_low' },
             row(60 * 11, 'urgent_low', 52, 'Kamil, Ola · Telegram', 'Ola'),
             row(60 * 15, 'no_data', 25, 'Kamil, Ola · Telegram; e-mail'),
             row(60 * 26, 'sensor_ending', 23, 'Kamil, Ola · Telegram; e-mail'),

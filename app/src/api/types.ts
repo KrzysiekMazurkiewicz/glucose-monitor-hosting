@@ -213,6 +213,18 @@ export interface StatusDto {
 }
 
 /**
+ * GET /v1/version (public, no session). `version` is semver from backend/package.json.
+ * `builtAt` is ISO 8601 or `null` when APP_BUILT_AT is empty (not the string `unknown`).
+ * `commit` is 7–12 lowercase hex characters or `unknown`. `env` is a short NODE_ENV label or `unknown`.
+ */
+export interface SystemVersionDto {
+  version: string;
+  commit: string;
+  builtAt: string | null;
+  env: string;
+}
+
+/**
  * GET /v1/billing/capabilities (public, Cache-Control max-age=60). `paypal` is listed only when the server has PAYPAL_ENABLED=true;
  * `blikMode` is `recurring` only with BLIK_RECURRING_ENABLED (PLN). Prices and plans come from GET /v1/plans.
  */
@@ -1461,7 +1473,9 @@ export interface AlertHistoryDto {
   id: string;
   subscriptionId: string;
   subdomain: string;
-  rule: AlertRule | 'test';
+  /** `resolved` = the alarm `ofRule` is over (sent when the condition passed) */
+  rule: AlertRule | 'test' | 'resolved';
+  ofRule?: AlertRule | null;
   at: string;
   value: number | null;
   status: 'queued' | 'sent' | 'partial' | 'failed' | 'skipped';
@@ -1545,4 +1559,52 @@ export interface PromoCodeCreate {
   maxRedemptions?: number;
   validUntil?: string;
   note?: string;
+}
+
+/* ------------------------------------------------------------------ Opieka › Pakiet szkolny */
+
+export interface SchoolCardInput {
+  childName: string;
+  className: string;
+  condition: string;
+  /** what to do when low – the parent's words (GlucoHost gives no medical advice) */
+  lowText: string;
+  highText: string;
+  glucagon: string;
+  contacts: { name: string; phone: string }[];
+  /** mg/dL: below = low, above = high (high at least 40 above low) */
+  lowThreshold: number;
+  highThreshold: number;
+}
+
+/** GET /v1/me/school – one person */
+export interface SchoolCardDto {
+  subscriptionId: string;
+  instanceId: string;
+  subdomain: string;
+  units: 'mg/dl' | 'mmol';
+  card: SchoolCardInput;
+  saved: boolean;
+  /** the teacher link (no login); null = off */
+  link: { url: string; createdAt: string | null; viewedAt: string | null } | null;
+}
+
+export type SchoolStatus = 'ok' | 'low' | 'high' | 'stale' | 'none';
+
+/** GET /v1/school/:token – the teacher view (public) */
+export interface TeacherViewDto {
+  childName: string;
+  className: string;
+  units: 'mg/dl' | 'mmol';
+  status: SchoolStatus;
+  /** mg/dL */
+  value: number | null;
+  direction: GlucoseDirection;
+  delta5: number | null;
+  at: string | null;
+  instruction: string;
+  glucagon: string;
+  contacts: { name: string; phone: string }[];
+  lowThreshold: number;
+  highThreshold: number;
 }

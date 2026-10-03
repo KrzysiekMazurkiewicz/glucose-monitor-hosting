@@ -94,9 +94,11 @@ export interface TelegramUpdate {
   /** naciśnięty przycisk pod wiadomością */
   callback?: { id: string; data: string };
 }
+export type TelegramButton = { text: string; data?: string; url?: string };
 export type TelegramSendResult = { ok: true; messageId: number } | { ok: false; error: 'blocked' | 'failed' };
 export interface TelegramBot {
-  send(chatId: string, text: string, buttons?: { text: string; data: string }[]): Promise<TelegramSendResult>;
+  /** `html`: tekst z <b>…</b> (reszta escapowana); przyciski z `data` w pierwszym rzędzie, z `url` (https) w drugim */
+  send(chatId: string, text: string, buttons?: TelegramButton[], opts?: { html?: boolean }): Promise<TelegramSendResult>;
   /** long polling bez webhooka (QNAP nie ma publicznego adresu); `offset` = ostatnie updateId + 1 */
   updates(offset: number): Promise<TelegramUpdate[]>;
   answer(callbackId: string, text: string): Promise<void>;

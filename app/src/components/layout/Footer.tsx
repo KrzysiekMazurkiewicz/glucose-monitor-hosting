@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { useApiMode } from '@/api/context';
 import { config } from '@/config';
+import { FooterVersion } from '@/features/system/FooterVersion';
 import { LogoMark, LogoText } from '../Logo';
 
 export function Footer() {
@@ -48,7 +49,7 @@ export function Footer() {
           <AlertTriangle aria-hidden="true" className="mt-1 h-5 w-5 shrink-0 text-warn" />
           <p className="m-0"><b>{t('disc_title')}</b> {t('disc_body')}</p>
         </div>
-        <p className="mt-3.5 text-[0.88rem] text-muted">© 2026 {config.brand} · {t('ftr_gdpr')} · {t('ftr_oss')}</p>
+        <p className="mt-3.5 text-[0.88rem] text-muted">© 2026 {config.brand} · {t('ftr_gdpr')} · {t('ftr_oss')}<FooterVersion /></p>
       </div>
     </footer>
   );

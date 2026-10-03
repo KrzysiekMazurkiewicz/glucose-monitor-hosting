@@ -1,5 +1,6 @@
 import { isIP } from 'node:net';
 import { z } from 'zod';
+import { createConsoleLogger } from './api/logging.js';
 import { HOST_SUFFIX_MAX, isValidHostSuffix } from './domain/subdomain.js';
 import { parseWindowEnv, type BuildWindow } from './services/aaps/window.js';
 import { REPO_RE } from './services/aaps/vault.js';
@@ -77,12 +78,81 @@ function optionalPath(name: string) {
   });
 }
 
+const ISO_8601 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * Ścisły ISO 8601 date-time. Parsujemy instant, potem składamy go z powrotem w tej samej strefie
+ * i porównujemy ze składowymi ze stringa. `Date` samo przesuwa 31 lutego i godzinę 24 — takie wartości odpadają.
+ * Puste nie jest tu sprawdzane.
+ */
+export function isIso8601(value: string): boolean {
+  const m = ISO_8601.exec(value);
+  if (!m) return false;
+  const year = Number(m[1]), month = Number(m[2]), day = Number(m[3]);
+  const hour = Number(m[4]), minute = Number(m[5]), second = Number(m[6]);
+  const fraction = m[7];
+  const zone = m[8]!;
+  let offsetMin = 0;
+  if (zone !== 'Z') {
+    const sign = zone.startsWith('-') ? -1 : 1;
+    offsetMin = sign * (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(4, 6)));
+  }
+  const ms = fraction === undefined ? 0 : Number(fraction.padEnd(3, '0').slice(0, 3));
+  const parsed = new Date(value);
+  if (!Number.isFinite(parsed.getTime())) return false;
+  const utc = Date.UTC(year, month - 1, day, hour, minute, second, ms) - offsetMin * 60_000;
+  const shifted = new Date(utc + offsetMin * 60_000);
+  return parsed.getTime() === utc
+    && shifted.getUTCFullYear() === year
+    && shifted.getUTCMonth() + 1 === month
+    && shifted.getUTCDate() === day
+    && shifted.getUTCHours() === hour
+    && shifted.getUTCMinutes() === minute
+    && shifted.getUTCSeconds() === second
+    && shifted.getUTCMilliseconds() === ms;
+}
+
+const deploymentWarn = createConsoleLogger().warn;
+/** Jedno ostrzeżenie, bez wartości (mogłaby być sekretem). */
+function warnIgnored(variable: 'APP_COMMIT' | 'APP_BUILT_AT'): void {
+  deploymentWarn({ variable }, 'invalid value ignored');
+}
+
+/** APP_COMMIT: pusty lub `unknown` → `unknown`; hex 7–64 → pierwsze 12 znaków. Inna wartość nie zatrzymuje startu: `unknown` i ostrzeżenie. */
+export function normalizeCommit(raw: string | undefined): string {
+  const s = (raw ?? '').trim();
+  if (s === '' || s.toLowerCase() === 'unknown') return 'unknown';
+  if (!/^[0-9a-f]{7,64}$/i.test(s)) {
+    warnIgnored('APP_COMMIT');
+    return 'unknown';
+  }
+  return s.toLowerCase().slice(0, 12);
+}
+
+/** APP_BUILT_AT: puste → null. Ścisły ISO 8601 zostaje bez zmian. Inaczej null i ostrzeżenie, start trwa dalej. */
+export function normalizeBuiltAt(raw: string | undefined): string | null {
+  const s = (raw ?? '').trim();
+  if (s === '') return null;
+  if (!isIso8601(s)) {
+    warnIgnored('APP_BUILT_AT');
+    return null;
+  }
+  return s;
+}
+
+const appCommit = z.string().optional().transform((v) => normalizeCommit(v));
+const appBuiltAt = z.string().optional().transform((v) => normalizeBuiltAt(v));
+
 const urlTemplate = (name: string, required: string[] = []) =>
   z.string().default('').refine((v) => v === '' || /^https?:\/\//i.test(v), `${name} must start with http:// or https://`)
     .refine((v) => v === '' || required.every((r) => v.includes(r)), `${name} must contain ${required.join(', ')}`);
 
 const schema = z.object({
   NODE_ENV: z.string().default('development'),
+  // Skrót commita (hex). Puste = 'unknown'. Zła wartość nie zatrzymuje startu: też 'unknown' i jedno ostrzeżenie bez treści.
+  APP_COMMIT: appCommit,
+  // Ścisły ISO 8601 date-time. Puste lub nieprawidłowe (także niemożliwa data) = null i ostrzeżenie, bez zatrzymania startu.
+  APP_BUILT_AT: appBuiltAt,
   PORT: z.coerce.number().int().default(3000),
   DATABASE_URL: z.string().min(1),
   REDIS_URL: z.string().default('redis://localhost:6379'),
@@ -265,6 +335,10 @@ export function parsePaymentMethods(list: string, paypalEnabled: boolean): Payme
 
 export type AppConfig = {
   env: string;
+  /** APP_COMMIT: skrócony hash albo `unknown`. */
+  commit: string;
+  /** APP_BUILT_AT: ISO 8601 albo null, gdy zmienna pusta. */
+  builtAt: string | null;
   port: number;
   databaseUrl: string;
   redisUrl: string;
@@ -378,6 +452,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const maxInstances = e.MAX_INSTANCES ?? (e.FREE_PLAN_ONLY_TEST_MODE ? 3 : undefined);
   return {
     env: e.NODE_ENV,
+    commit: e.APP_COMMIT,
+    builtAt: e.APP_BUILT_AT,
     port: e.PORT,
     databaseUrl: e.DATABASE_URL,
     redisUrl: e.REDIS_URL,

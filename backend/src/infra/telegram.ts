@@ -1,4 +1,4 @@
-import type { TelegramBot, TelegramSendResult, TelegramUpdate } from '../ports.js';
+import type { TelegramBot, TelegramButton, TelegramSendResult, TelegramUpdate } from '../ports.js';
 
 /*
  * Bot API Telegrama (https://core.telegram.org/bots/api): sendMessage z przyciskami, getUpdates (long polling – bez
@@ -19,11 +19,16 @@ export class HttpTelegramBot implements TelegramBot {
     return { status: res.status, json: await res.json().catch(() => ({})) };
   }
 
-  async send(chatId: string, text: string, buttons?: { text: string; data: string }[]): Promise<TelegramSendResult> {
+  async send(chatId: string, text: string, buttons?: TelegramButton[], opts?: { html?: boolean }): Promise<TelegramSendResult> {
+    const rows = [
+      (buttons ?? []).filter((b) => b.data).map((b) => ({ text: b.text, callback_data: b.data })),
+      (buttons ?? []).filter((b) => b.url).map((b) => ({ text: b.text, url: b.url })),
+    ].filter((r) => r.length);
     try {
       const r = await this.call('sendMessage', {
         chat_id: chatId, text, disable_web_page_preview: true,
-        ...(buttons?.length ? { reply_markup: { inline_keyboard: [buttons.map((b) => ({ text: b.text, callback_data: b.data }))] } } : {}),
+        ...(opts?.html ? { parse_mode: 'HTML' } : {}),
+        ...(rows.length ? { reply_markup: { inline_keyboard: rows } } : {}),
       });
       if (r.json?.ok) return { ok: true, messageId: Number(r.json.result?.message_id) };
       // 403: użytkownik zablokował bota albo usunął czat
