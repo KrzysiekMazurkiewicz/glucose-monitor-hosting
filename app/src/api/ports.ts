@@ -91,6 +91,7 @@ import type {
   SignupResultDto,
   StatusDto,
   StatusExtrasDto,
+  SystemVersionDto,
   SubdomainCheckDto,
   SubscriptionDto,
   UpgradeRequest,
@@ -110,6 +111,8 @@ export interface GlucoApi {
   getPlans(o?: CallOptions): Promise<PlanDto[]>;
   /** GET /v1/status (seats come from here – there is no /capacity) */
   getStatus(o?: CallOptions): Promise<StatusDto>;
+  /** GET /v1/version (public): `{version, commit, builtAt, env}`. `builtAt` is ISO 8601 or null. No session, no CSRF. */
+  getSystemVersion(o?: CallOptions): Promise<SystemVersionDto>;
   /** MOCK-ONLY: components, 30-day history, incidents. http → null (UI hides those sections) */
   getStatusExtras(o?: CallOptions): Promise<StatusExtrasDto | null>;
   /** GET /v1/billing/capabilities (public): methods (paypal only when enabled), currencies per method, blikMode, reminderDays */
