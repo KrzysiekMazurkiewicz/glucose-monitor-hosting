@@ -47,7 +47,10 @@ function moneyCurrency(code: string): Currency {
   return code === 'PLN' || code === 'USD' ? code : 'EUR';
 }
 
-/** price the instance pays now, or the monthly Standard price it would move to after a trial */
+/**
+ * Catalog charge for this subscription’s own interval (a yearly plan stays yearly),
+ * or the monthly Standard price a trial would move to.
+ */
 export function monthlyPlan(sub: SubscriptionDto, catalog: PlansCatalogDto | undefined, lang: string): PlanOffer | undefined {
   const items = catalog?.items;
   if (!isTrial(sub)) {

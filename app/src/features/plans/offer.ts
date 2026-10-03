@@ -171,12 +171,12 @@ export function initialCurrency(
 /**
  * Another currency to offer when checkout fails because the payment provider
  * cannot charge the listed price (the catalogue cell exists; the operator does not).
- * EUR first, then any other currency that has a price for this period.
+ * EUR, then PLN, then USD — only a currency that has a purchasable price for this period.
  */
 export function alternateCurrency(current: Currency, plans: PlanDto[] | undefined, period: BillingPeriod, tier?: PlanTier): Currency | null {
   for (const c of ['EUR', 'PLN', 'USD'] as const) {
     if (c === current) continue;
-    if (c === 'EUR' || periodHasPrice(plans, period, c, tier)) return c;
+    if (periodHasPrice(plans, period, c, tier)) return c;
   }
   return null;
 }

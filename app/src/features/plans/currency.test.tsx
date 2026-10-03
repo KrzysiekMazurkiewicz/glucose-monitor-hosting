@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiError, makeProblem } from '@/api/problem';
 import type { PlanDto, PlansCatalogDto } from '@/api/types';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
-import { initialCurrency, periodHasPrice } from './offer';
+import { alternateCurrency, initialCurrency, periodHasPrice } from './offer';
 
 const feature = (key: string, labelEn: string, labelPl: string) => ({ key, labelEn, labelPl });
 const px = (priceMinor: number, purchasable = true) => ({ priceMinor, purchasable });
@@ -49,6 +49,16 @@ describe('default currency from suggestedCurrency', () => {
     const listedButNotBuyable = [trial, standard({ month: { EUR: px(349), USD: px(399, false) } })];
     expect(initialCurrency('USD', listedButNotBuyable, 'month', false, 'USD', 'standard')).toBe('EUR');
     expect(periodHasPrice(listedButNotBuyable, 'month', 'USD', 'standard')).toBe(false);
+  });
+
+  it('offers another currency only when that period has a purchasable price', () => {
+    const monthPln = [trial, standard({ month: { PLN: px(1499) }, year: { EUR: px(3490) } })];
+    expect(alternateCurrency('PLN', monthPln, 'month', 'standard')).toBeNull();
+    expect(alternateCurrency('USD', monthPln, 'year', 'standard')).toBe('EUR');
+    expect(alternateCurrency('EUR', monthPln, 'month', 'standard')).toBe('PLN');
+    const both = [trial, standard({ month: { EUR: px(349), USD: px(399) } })];
+    expect(alternateCurrency('PLN', both, 'month', 'standard')).toBe('EUR');
+    expect(alternateCurrency('EUR', [trial, standard({ month: { EUR: px(349), USD: px(399, false) } })], 'month', 'standard')).toBeNull();
   });
 });
 

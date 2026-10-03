@@ -8,7 +8,7 @@ import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AccountShell } from '@/features/dashboard/AccountNav';
-import { tierOf, usePlans } from '@/features/plans/usePlans';
+import { paidOffered, tierOf, usePlans } from '@/features/plans/usePlans';
 import { useAsync } from '@/lib/async';
 import { formatDate, formatMoney } from '@/lib/format';
 import { methodLabel } from '@/lib/i18nHelpers';
@@ -59,7 +59,7 @@ export function BillingPage() {
   const { hash } = useLocation();
   const payments = useAsync<PaymentDto[]>((signal) => (me.data ? api.listPayments({ signal }) : Promise.resolve([])), [api, !!me.data]);
 
-  // the Start screen links here with #plany / #osoby: scroll once the content is there
+  // the Start screen links here with #your-plan / #osoby: scroll once the content is there
   useEffect(() => {
     if (hash && me.data) document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' });
   }, [hash, me.data]);
@@ -86,7 +86,7 @@ export function BillingPage() {
   }
 
   const rows = rowsOf(me.data);
-  const paidOffered = !plans.data || plans.data.items.some((p) => p.tier !== 'trial');
+  const offered = paidOffered(plans.data);
   const trialEnd = trialEndOf(rows);
   const days = trialEnd ? Math.max(0, Math.ceil((Date.parse(trialEnd) - now) / DAY)) : null;
   const allPaid = rows.length > 0 && rows.every((r) => !isTrial(r.sub) && r.sub.status === 'active');
@@ -116,7 +116,7 @@ export function BillingPage() {
             <h2 id="billing-people-h" className="m-0 text-[1.1rem] font-bold tracking-[-0.01em]">{b.peopleH}</h2>
             <span className="text-[0.8rem] text-muted">{b.peopleP}</span>
           </div>
-          {rows.map((r) => <PersonCard key={r.sub.id} r={r} payments={payments.data ?? []} plans={plans.data} paidOffered={paidOffered} lang={lang} L={L} email={me.data?.email ?? ''} onAction={pay.open} />)}
+          {rows.map((r) => <PersonCard key={r.sub.id} r={r} payments={payments.data ?? []} plans={plans.data} paidOffered={offered} lang={lang} L={L} email={me.data?.email ?? ''} onAction={pay.open} />)}
         </section>
 
         <section className="flex flex-col gap-3 rounded-xl border border-border bg-surface p-5 sm:p-6" aria-labelledby="billing-history-h" data-testid="billing-history">
@@ -182,7 +182,7 @@ function PersonCard({ r, payments, plans, paidOffered, lang, L, email, onAction 
         <PlanSwitch tier={tierOf(r.sub.plan)} />
         <div className="flex min-w-[110px] items-baseline justify-end gap-1">
           <span className="text-[1.5rem] font-extrabold tracking-[-0.03em]">{plan ? formatMoney(plan.priceMinor, plan.currency as Currency, lang) : L.dash}</span>
-          <span className="text-[0.8rem] text-muted">{L.perMonth}</span>
+          <span className="text-[0.8rem] text-muted">{plan?.interval === 'year' ? L.perYear : L.perMonth}</span>
         </div>
       </div>
       <dl className="m-0 grid grid-cols-1 gap-px overflow-hidden rounded-xl bg-border sm:grid-cols-2">
