@@ -37,6 +37,8 @@ interface PersonRow { sub_id: string; instance_id: string; subdomain: string; se
 const unitsOf = (settings: Record<string, any> | null): 'mg/dl' | 'mmol' => ((settings?.instanceSettings?.units ?? settings?.units) === 'mmol' ? 'mmol' : 'mg/dl');
 const personOf = (subdomain: string) => subdomain.charAt(0).toUpperCase() + subdomain.slice(1);
 const linkOf = (ctx: Ctx, token: string) => `${ctx.config.appUrl.replace(/\/$/, '')}/s/${token}`;
+/** Publiczne imię. Puste lub same białe znaki nie mogą odsłonić subdomeny Nightscouta. */
+const publicChildName = (raw: string | null | undefined) => (raw ?? '').trim() || 'Dziecko';
 
 function cardView(ctx: Ctx, p: PersonRow, c: CardRow | undefined) {
   return {
@@ -151,7 +153,7 @@ export async function teacherView(ctx: Ctx, token: string) {
   const prev = last ? [...readings].reverse().find(([t]) => t <= last[0] - 4 * 60_000 && t >= last[0] - 6 * 60_000) : undefined;
   const status = schoolStatus(last, r.low_threshold, r.high_threshold, now.getTime());
   return {
-    childName: r.child_name || personOf(r.subdomain),
+    childName: publicChildName(r.child_name),
     className: r.class_name,
     units: unitsOf(r.settings),
     status,

@@ -760,7 +760,7 @@ paths:
                 type: object
                 required: [childName, className, units, status, value, instruction, glucagon, contacts, lowThreshold, highThreshold]
                 properties:
-                  childName: { type: string }
+                  childName: { type: string, description: 'Imię z karty. Puste lub same białe znaki → „Dziecko” (nigdy subdomena Nightscouta).' }
                   className: { type: string }
                   units: { enum: [mg/dl, mmol] }
                   status: { enum: [ok, low, high, stale, none] }
@@ -2610,7 +2610,7 @@ components:
       additionalProperties: false
       required: [childName, className, condition, lowText, highText, glucagon, contacts, lowThreshold, highThreshold]
       properties:
-        childName: { type: string, maxLength: 60 }
+        childName: { type: string, maxLength: 60, description: 'Przy PUT obcinane są białe znaki na brzegach (trim). Puste imię jest dozwolone.' }
         className: { type: string, maxLength: 40 }
         condition: { type: string, maxLength: 120 }
         lowText: { type: string, maxLength: 400 }
