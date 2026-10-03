@@ -53,15 +53,20 @@ describe('QA R1: GET /v1/admin/webhooks status enum', () => {
     for (const u of ['/v1/admin/accounts?limit=0', '/v1/admin/instances?limit=999', '/v1/admin/webhooks?limit=abc', '/v1/admin/accounts?offset=-1'])
       expect((await h.api('GET', u, { token: a.token })).status).toBe(422);
   });
-  it('other query enums: /admin/accounts?status is documented as free string and keeps returning 200 (no same bug: openapi has no enum there)', async () => {
+  it('other query enums: /admin/accounts?status is documented as free string and keeps returning 200; every enum query param in openapi is enforced (value outside the enum => 422, no same bug)', async () => {
     h = await createHarness();
     const a = await makeAdmin();
     const p = spec.paths['/v1/admin/accounts'].get.parameters.find((x: any) => x.name === 'status');
     expect(p.schema.enum).toBeUndefined();
     expect((await h.api('GET', '/v1/admin/accounts?status=bogus', { token: a.token })).json).toEqual({ items: [] });
-    // jedyne enumy w query w całym openapi: status webhooków
-    const enumsInQuery = ops(() => true).flatMap(([m, p]) => (spec.paths[p][m].parameters ?? []).filter((x: any) => x.in === 'query' && x.schema?.enum).map((x: any) => `${p}:${x.name}`));
-    expect(enumsInQuery).toEqual(['/v1/admin/webhooks:status']);
+    const enumsInQuery = ops(() => true).flatMap(([m, p]) => (spec.paths[p][m].parameters ?? []).filter((x: any) => x.in === 'query' && x.schema?.enum).map((x: any) => [m, p, x.name as string] as const));
+    expect(enumsInQuery.map(([, p, n]) => `${p}:${n}`)).toContain('/v1/admin/webhooks:status');
+    const u = await h.signup();
+    for (const [m, p, n] of enumsInQuery) {
+      const r = await h.api(m.toUpperCase(), `${p}?${n}=bogus`, { token: p.startsWith('/v1/admin/') ? a.token : u.token });
+      expect(r.status, `${m} ${p}?${n}`).toBe(422);
+      expect(r.json.code).toBe('validation_error');
+    }
   });
 });
 
