@@ -1,6 +1,7 @@
-import type { AddressInfo } from 'node:net';
+import { once } from 'node:events';
+import { connect, type AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { Loop, healthOf, loopSettingsFromEnv, startHealthServer, type LoopResult } from '../../src/orchestrator/loops.js';
+import { HEALTH_SERVER_LIMITS, Loop, healthOf, loopSettingsFromEnv, startHealthServer, type LoopResult } from '../../src/orchestrator/loops.js';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const stops: (() => Promise<void> | void)[] = [];
@@ -8,13 +9,21 @@ afterEach(async () => { for (const s of stops.splice(0)) await s(); });
 
 describe('ustawienia pętli z env', () => {
   it('domyślne wartości i walidacja zakresów', () => {
-    expect(loopSettingsFromEnv({})).toEqual({ maintenanceMs: 60_000, careMs: 60_000, telegramTimeoutSec: 25, healthPort: 8081 });
+    expect(loopSettingsFromEnv({})).toEqual({ maintenanceMs: 60_000, careMs: 60_000, telegramTimeoutSec: 25, healthPort: 8081, healthHost: '127.0.0.1' });
     expect(loopSettingsFromEnv({ SCHEDULER_TICK_SECONDS: '120', CARE_TICK_SECONDS: '30', TELEGRAM_POLL_TIMEOUT_SECONDS: '50', ORCHESTRATOR_HEALTH_PORT: '0' }))
-      .toEqual({ maintenanceMs: 120_000, careMs: 30_000, telegramTimeoutSec: 50, healthPort: 0 });
+      .toEqual({ maintenanceMs: 120_000, careMs: 30_000, telegramTimeoutSec: 50, healthPort: 0, healthHost: '127.0.0.1' });
     expect(() => loopSettingsFromEnv({ TELEGRAM_POLL_TIMEOUT_SECONDS: '51' })).toThrow(/TELEGRAM_POLL_TIMEOUT_SECONDS/);
     expect(() => loopSettingsFromEnv({ CARE_TICK_SECONDS: '5' })).toThrow(/CARE_TICK_SECONDS/);
     expect(() => loopSettingsFromEnv({ SCHEDULER_TICK_SECONDS: 'abc' })).toThrow(/SCHEDULER_TICK_SECONDS/);
     expect(() => loopSettingsFromEnv({ ORCHESTRATOR_HEALTH_PORT: '70000' })).toThrow(/ORCHESTRATOR_HEALTH_PORT/);
+  });
+
+  it('ORCHESTRATOR_HEALTH_HOST: domyślnie 127.0.0.1, nadpisanie tylko adresem IP', () => {
+    expect(loopSettingsFromEnv({ ORCHESTRATOR_HEALTH_HOST: ' ' }).healthHost).toBe('127.0.0.1');
+    for (const ip of ['0.0.0.0', '10.0.0.5', '::1', '::']) expect(loopSettingsFromEnv({ ORCHESTRATOR_HEALTH_HOST: ip }).healthHost).toBe(ip);
+    for (const bad of ['orchestrator', 'localhost', '256.1.1.1', '127.0.0.1:8081', 'http://127.0.0.1', '1.2.3']) {
+      expect(() => loopSettingsFromEnv({ ORCHESTRATOR_HEALTH_HOST: bad }), bad).toThrow(/ORCHESTRATOR_HEALTH_HOST/);
+    }
   });
 });
 
@@ -89,29 +98,71 @@ describe('Loop: osłona przed nakładaniem, izolacja błędów, rytm', () => {
 });
 
 describe('GET /healthz (node:http)', () => {
-  it('200 gdy wszystkie pętle świeże, 503 gdy któraś stoi; inne ścieżki 404; bez danych klientów', async () => {
+  const serve = async (...args: Parameters<typeof startHealthServer>) => {
+    const server = await startHealthServer(...args);
+    stops.push(() => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }));
+    return server;
+  };
+
+  it('200 gdy wszystkie pętle świeże, 503 gdy któraś stoi (tylko nazwy pętli); HEAD bez treści; inne ścieżki 404, metody 405', async () => {
     let t = 5_000_000;
     const a = new Loop({ name: 'maintenance', intervalMs: 60_000, now: () => t, run: async () => ({ errors: ['purge: x'] }) });
     const b = new Loop({ name: 'care', intervalMs: 10_000, now: () => t, run: async () => ({ errors: [] }) });
     await a.runOnce();
     await b.runOnce();
-    const server = await startHealthServer(0, [a, b], () => t, '127.0.0.1');
-    stops.push(() => new Promise<void>((r) => server.close(() => r())));
+    const server = await serve(0, [a, b], () => t);
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
     const ok = await fetch(`${url}/healthz`);
     expect(ok.status).toBe(200);
     expect(ok.headers.get('cache-control')).toBe('no-store');
-    const body = await ok.json();
-    expect(body).toMatchObject({ status: 'ok', loops: { maintenance: { fresh: true, failedTasks: 1, intervalMs: 60_000 }, care: { fresh: true } } });
-    expect(JSON.stringify(body)).not.toContain('purge');
+    expect(await ok.json()).toEqual({ status: 'ok', stale: [] });
 
     t += 31_000; // care: 3 × 10 s minęło
     const stale = await fetch(`${url}/healthz`);
     expect(stale.status).toBe(503);
-    expect(await stale.json()).toMatchObject({ status: 'stale', loops: { care: { fresh: false }, maintenance: { fresh: true } } });
+    expect(await stale.json()).toEqual({ status: 'stale', stale: ['care'] });
+    const head = await fetch(`${url}/healthz`, { method: 'HEAD' });
+    expect(head.status).toBe(503);
+    expect(await head.text()).toBe('');
     expect((await fetch(`${url}/other`)).status).toBe(404);
-    expect((await fetch(`${url}/healthz`, { method: 'POST' })).status).toBe(404);
-    expect(healthOf([], t).status).toBe('ok');
+    expect((await fetch(`${url}/healthz/x`)).status).toBe(404);
+    const post = await fetch(`${url}/healthz`, { method: 'POST', body: 'x' });
+    expect(post.status).toBe(405);
+    expect(post.headers.get('allow')).toBe('GET, HEAD');
+    expect(healthOf([], t)).toEqual({ status: 'ok', stale: [] });
+  });
+
+  it('domyślnie tylko 127.0.0.1 (nie sieć ns-saas); host z ORCHESTRATOR_HEALTH_HOST działa', async () => {
+    expect((await serve(0, [], Date.now)).address()).toMatchObject({ address: '127.0.0.1', family: 'IPv4' });
+    expect((await serve(0, [], Date.now, '0.0.0.0')).address()).toMatchObject({ address: '0.0.0.0' });
+  });
+
+  it('krótkie limity: nagłówki, żądanie, keep-alive, liczba nagłówków i połączeń', async () => {
+    const server = await serve(0, [], Date.now);
+    expect(HEALTH_SERVER_LIMITS).toMatchObject({ headersTimeoutMs: 3_000, requestTimeoutMs: 5_000, keepAliveTimeoutMs: 1_000, maxHeadersCount: 20, maxConnections: 16 });
+    expect(server).toMatchObject({ headersTimeout: 3_000, requestTimeout: 5_000, keepAliveTimeout: 1_000, maxHeadersCount: 20, maxConnections: 16, timeout: 5_000 });
+  });
+
+  it('wolny klient (niedokończone nagłówki) zostaje rozłączony; połączenie ponad limit odrzucone', async () => {
+    const limits = { ...HEALTH_SERVER_LIMITS, headersTimeoutMs: 200, requestTimeoutMs: 300, checkIntervalMs: 50, maxConnections: 1 };
+    const server = await serve(0, [], Date.now, '127.0.0.1', limits);
+    const port = (server.address() as AddressInfo).port;
+    const slow = connect(port, '127.0.0.1');
+    let reply = '';
+    slow.on('error', () => {});
+    slow.on('data', (d) => { reply += d.toString(); });
+    const closed = new Promise((r) => slow.on('close', r));
+    await once(server, 'connection');
+    const t0 = Date.now();
+    slow.write('GET /healthz HTTP/1.1\r\nHost: x\r\n');
+    const dropped = once(server, 'drop');
+    const extra = connect(port, '127.0.0.1');
+    extra.on('error', () => {});
+    await dropped;
+    await closed;
+    expect(reply).toMatch(/^HTTP\/1\.1 408 /);
+    expect(Date.now() - t0).toBeLessThan(2_000);
+    extra.destroy();
   });
 });

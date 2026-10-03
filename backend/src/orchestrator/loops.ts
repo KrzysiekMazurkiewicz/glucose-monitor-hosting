@@ -1,4 +1,5 @@
 import { createServer, type Server } from 'node:http';
+import { isIP } from 'node:net';
 import type { Ctx } from '../ctx.js';
 import { runCareTick, runMaintenanceTick, runTelegramTick } from './scheduler.js';
 
@@ -8,12 +9,13 @@ import { runCareTick, runMaintenanceTick, runTelegramTick } from './scheduler.js
  *  - maintenance  SCHEDULER_TICK_SECONDS (60)        rozliczenia, retencja, sondy instancji, outbox, AAPS
  *  - care         CARE_TICK_SECONDS (60)             glukoza, źródła, zapasy, ocena i wysyłka alarmów, dziennik
  *  - telegram     TELEGRAM_POLL_TIMEOUT_SECONDS (25)  long polling bota (tylko z TELEGRAM_BOT_TOKEN)
- * Zdrowie: ORCHESTRATOR_HEALTH_PORT (8081, 0 = wyłączone) – GET /healthz = 200, gdy każda pętla skończyła przebieg
- * w ostatnich STALE_FACTOR interwałach, inaczej 503. Ostatni przebieg trafia też do orchestrator_heartbeats (publiczny status).
+ * Zdrowie: ORCHESTRATOR_HEALTH_PORT (8081, 0 = wyłączone) na ORCHESTRATOR_HEALTH_HOST (127.0.0.1) – GET /healthz = 200, gdy
+ * każda pętla skończyła przebieg w ostatnich STALE_FACTOR interwałach, inaczej 503. Ostatni przebieg trafia też do
+ * orchestrator_heartbeats (publiczny status).
  */
 
 export type LoopName = 'maintenance' | 'care' | 'telegram';
-export interface LoopSettings { maintenanceMs: number; careMs: number; telegramTimeoutSec: number; healthPort: number }
+export interface LoopSettings { maintenanceMs: number; careMs: number; telegramTimeoutSec: number; healthPort: number; healthHost: string }
 export interface LoopResult { errors: string[]; /** po ilu ms następny przebieg (domyślnie: reszta interwału) */ nextInMs?: number }
 export interface LoopState {
   name: LoopName; intervalMs: number; staleAfterMs: number; createdAt: number;
@@ -39,7 +41,16 @@ export function loopSettingsFromEnv(env: NodeJS.ProcessEnv = process.env): LoopS
     careMs: int(env, 'CARE_TICK_SECONDS', 60, 10, 600) * 1000,
     telegramTimeoutSec: int(env, 'TELEGRAM_POLL_TIMEOUT_SECONDS', 25, 1, 50),
     healthPort: int(env, 'ORCHESTRATOR_HEALTH_PORT', 8081, 0, 65535),
+    healthHost: healthHostFromEnv(env),
   };
+}
+
+/** tylko adres IP; 0.0.0.0 / :: wystawia /healthz w sieci ns-saas (kontenery Nightscout klientów) – tylko świadomie */
+function healthHostFromEnv(env: NodeJS.ProcessEnv): string {
+  const raw = env.ORCHESTRATOR_HEALTH_HOST?.trim();
+  if (!raw) return '127.0.0.1';
+  if (!isIP(raw)) throw new Error('ORCHESTRATOR_HEALTH_HOST must be an IP address (default 127.0.0.1; 0.0.0.0 = all interfaces)');
+  return raw;
 }
 
 export class Loop {
@@ -147,29 +158,45 @@ export function createLoops(ctx: Ctx, s: LoopSettings): Loop[] {
   return loops;
 }
 
-export function healthOf(loops: Loop[], now: number) {
-  const items = Object.fromEntries(loops.map((l) => [l.name, {
-    fresh: l.fresh(now),
-    running: l.state.running,
-    lastFinishedAt: l.state.finishedAt === null ? null : new Date(l.state.finishedAt).toISOString(),
-    lastDurationMs: l.state.durationMs,
-    failedTasks: l.state.errors.length,
-    intervalMs: l.state.intervalMs,
-  }]));
-  const ok = loops.every((l) => l.fresh(now));
-  return { status: ok ? ('ok' as const) : ('stale' as const), loops: items };
+/** tylko nazwy stojących pętli – czasy przebiegów i błędy są w logu i w orchestrator_heartbeats */
+export function healthOf(loops: Loop[], now: number): { status: 'ok' | 'stale'; stale: LoopName[] } {
+  const stale = loops.filter((l) => !l.fresh(now)).map((l) => l.name);
+  return { status: stale.length ? 'stale' : 'ok', stale };
 }
 
-/** GET /healthz (node:http, bez zależności): 200 gdy wszystkie pętle świeże, 503 gdy któraś stoi */
-export function startHealthServer(port: number, loops: Loop[], now: () => number, host = '0.0.0.0'): Promise<Server> {
-  const server = createServer((req, res) => {
-    if (req.method !== 'GET' || (req.url ?? '/').split('?')[0] !== '/healthz') {
-      res.writeHead(404, { 'content-type': 'application/json' }).end('{"status":"not_found"}');
+/** sonda to jedno krótkie żądanie z localhost; wolny albo nadmiarowy klient nie może trzymać gniazd procesu, który wysyła alarmy */
+export const HEALTH_SERVER_LIMITS = {
+  headersTimeoutMs: 3_000,
+  requestTimeoutMs: 5_000,
+  keepAliveTimeoutMs: 1_000,
+  /** co ile Node sprawdza headersTimeout/requestTimeout (domyślnie 30 s – za rzadko dla powyższych) */
+  checkIntervalMs: 1_000,
+  maxHeaderSize: 4_096,
+  maxHeadersCount: 20,
+  maxConnections: 16,
+};
+
+/** GET|HEAD /healthz (node:http, bez zależności): 200 gdy wszystkie pętle świeże, 503 gdy któraś stoi; inne ścieżki 404, metody 405 */
+export function startHealthServer(port: number, loops: Loop[], now: () => number, host = '127.0.0.1', limits = HEALTH_SERVER_LIMITS): Promise<Server> {
+  const server = createServer({
+    headersTimeout: limits.headersTimeoutMs, requestTimeout: limits.requestTimeoutMs, keepAliveTimeout: limits.keepAliveTimeoutMs,
+    connectionsCheckingInterval: limits.checkIntervalMs, maxHeaderSize: limits.maxHeaderSize,
+  }, (req, res) => {
+    const headers = { 'content-type': 'application/json', 'cache-control': 'no-store', connection: 'close' };
+    if ((req.url ?? '/').split('?')[0] !== '/healthz') {
+      res.writeHead(404, headers).end('{"status":"not_found"}');
+      return;
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { ...headers, allow: 'GET, HEAD' }).end('{"status":"method_not_allowed"}');
       return;
     }
     const h = healthOf(loops, now());
-    res.writeHead(h.status === 'ok' ? 200 : 503, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(h));
+    res.writeHead(h.status === 'ok' ? 200 : 503, headers).end(req.method === 'HEAD' ? undefined : JSON.stringify(h));
   });
+  server.maxHeadersCount = limits.maxHeadersCount;
+  server.maxConnections = limits.maxConnections;
+  server.setTimeout(limits.requestTimeoutMs);
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, host, () => resolve(server));
