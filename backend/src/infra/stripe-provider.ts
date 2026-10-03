@@ -4,8 +4,8 @@ import { WebhookSignatureError, type CheckoutRequest, type CheckoutSession, type
 export const STRIPE_API_VERSION = '2026-09-30.endive' as const;
 
 /**
- * Implementacja Stripe (Billing + Checkout). NIE jest używana w testach i nie była uruchamiana z prawdziwym kluczem –
- * sprawdzona tylko typami i przez test weryfikacji podpisu (Stripe SDK `constructEvent` z sekretem testowym).
+ * Implementacja Stripe (Billing + Checkout). Sprawdzona typami SDK, testem podpisu (`constructEvent`) i wszystkimi żądaniami przeciw
+ * stripe-mock, który waliduje je schematem OpenAPI przypiętej wersji (test/integration/stripe-mock.test.ts). Bez prawdziwego klucza w CI.
  * Klucze wyłącznie z env (STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET).
  */
 export class StripePaymentProvider implements PaymentProvider {
