@@ -72,24 +72,41 @@ describe('GET /v1/status: stan z heartbeatów orchestratora i sond instancji', (
     expect((await status(h)).status).toBe('operational');
   });
 
-  it('zadanie z błędem ⇒ pogorszenie (dla opieki tylko glukoza i alarmy); bot Telegrama stoi ⇒ alarmy pogorszone', async () => {
+  it('zadanie z błędem ⇒ pogorszenie (dla opieki tylko glukoza i alarmy)', async () => {
     h = await createHarness();
     await beat(h, 'maintenance', 0, ['outbox']);
     await beat(h, 'care', 0, ['journalSync']);
-    let s = await status(h);
+    const s = await status(h);
     expect(comp(s)).toMatchObject({ alerts: 'operational', background: 'degraded' });
     expect(s.status).toBe('degraded');
     await beat(h, 'maintenance', 0);
     await beat(h, 'care', 0, ['alerts']);
     expect(comp(await status(h))).toMatchObject({ alerts: 'degraded', background: 'operational' });
+  });
+
+  it('proces API (klient bota tylko w orchestratorze), TELEGRAM_BOT_TOKEN ustawiony: bot stoi albo z błędem ⇒ alarmy pogorszone', async () => {
+    h = await createHarness({ env: { TELEGRAM_BOT_TOKEN: `123456789:${'A'.repeat(35)}` } });
+    h.ctx.telegram = undefined;
+    await beat(h, 'maintenance', 0);
     await beat(h, 'care', 0);
     await beat(h, 'telegram', 500_000, [], 120_000);
-    s = await status(h);
-    expect(comp(s)).toMatchObject({ alerts: 'degraded' });
+    const s = await status(h);
+    expect(comp(s)).toMatchObject({ alerts: 'degraded', background: 'operational' });
     expect(s.status).toBe('degraded');
-    // bez bota w konfiguracji stary heartbeat Telegrama nie ma znaczenia
-    h.ctx.telegram = undefined;
+    await beat(h, 'telegram', 0, ['telegram'], 120_000);
+    expect(comp(await status(h))).toMatchObject({ alerts: 'degraded' });
+    await beat(h, 'telegram', 0, [], 120_000);
     expect((await status(h)).status).toBe('operational');
+  });
+
+  it('bez TELEGRAM_BOT_TOKEN stary heartbeat Telegrama nie psuje statusu', async () => {
+    h = await createHarness();
+    await beat(h, 'maintenance', 0);
+    await beat(h, 'care', 0);
+    await beat(h, 'telegram', 500_000, [], 120_000);
+    const s = await status(h);
+    expect(comp(s)).toMatchObject({ alerts: 'operational' });
+    expect(s.status).toBe('operational');
   });
 
   it('instancje: jedna niedziałająca nie psuje statusu; od 20% (min. 2) pogorszenie, od 50% awaria', async () => {

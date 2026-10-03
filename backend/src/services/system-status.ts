@@ -13,7 +13,7 @@ interface Beat { loop: string; finished_at: Date; stale_after_ms: number; failed
  *  - web: odpowiada samo API,
  *  - instances: sondy Nightscoutów; pojedyncza niedziałająca instancja (np. błąd konfiguracji klienta) nie psuje statusu,
  *    pogorszenie od 20% niedziałających (min. 2), awaria od 50%,
- *  - alerts: pętla opieki orchestratora (odczyty i alarmy); bot Telegrama stoi ⇒ pogorszenie (e-mail działa dalej),
+ *  - alerts: pętla opieki orchestratora (odczyty i alarmy); bot Telegrama (TELEGRAM_BOT_TOKEN) stoi ⇒ pogorszenie (e-mail działa dalej),
  *  - background: pętla rozliczeń i utrzymania (płatności, zakładanie instancji, sondy, poczta).
  * Pętla bez przebiegu w ostatnich 3 interwałach (orchestrator_heartbeats) = awaria komponentu, zadanie z błędem = pogorszenie.
  * Bez żadnego heartbeatu (dev, testy, API bez orchestratora) komponentów orchestratora nie pokazujemy.
@@ -37,7 +37,8 @@ export async function serviceState(ctx: Ctx, instances: { online: number; offlin
   const components: StatusComponent[] = [{ code: 'web', state: 'operational' }, { code: 'instances', state: inst }];
 
   const care = loop('care', CARE_CRITICAL);
-  const bot = ctx.telegram ? loop('telegram') : null;
+  // z konfiguracji, nie z ctx.telegram: status liczy API, a klienta bota ma tylko orchestrator (ten sam env)
+  const bot = ctx.config.telegram.token ? loop('telegram') : null;
   if (care) components.push({ code: 'alerts', state: care === 'operational' && bot && bot !== 'operational' ? 'degraded' : care });
   const bg = loop('maintenance');
   if (bg) components.push({ code: 'background', state: bg });
