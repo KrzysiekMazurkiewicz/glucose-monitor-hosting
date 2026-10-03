@@ -1,13 +1,12 @@
 import type { Ctx } from '../ctx.js';
-import type { BillingMode, PaymentMethod } from '../ports.js';
+import { METHOD_CURRENCY_RESTRICTIONS, type BillingMode, type PaymentMethod } from '../ports.js';
 import { ProblemError } from './errors.js';
 
 /**
  * Katalog metod płatności: które waluty obsługuje każda metoda (ograniczenia wbudowane w kod) i domyślny tryb rozliczania.
  * Które metody są WŁĄCZONE, mówi config (`PAYMENT_METHODS`, `PAYPAL_ENABLED`); tryb można nadpisać w configu (`paypal:manual_renewal`).
- * Nic z tego nie jest potwierdzone na prawdziwym koncie Stripe (patrz docs/PAYMENT-METHODS.md).
+ * Waluty i tryby sprawdzone na koncie testowym Stripe (ports.ts, METHOD_CURRENCY_RESTRICTIONS); docs/PAYMENT-METHODS.md.
  */
-export const METHOD_CURRENCY_RESTRICTIONS: Partial<Record<PaymentMethod, readonly string[]>> = { blik: ['PLN'], p24: ['PLN'], sepa_debit: ['EUR'] };
 const DEFAULT_MODE: Record<PaymentMethod, BillingMode> = { card: 'recurring', paypal: 'recurring', sepa_debit: 'recurring', blik: 'manual_renewal', p24: 'manual_renewal' };
 
 /** Tryb testowy (FREE_PLAN_ONLY_TEST_MODE): płatności wyłączone => brak metod. */

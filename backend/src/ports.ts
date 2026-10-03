@@ -8,6 +8,14 @@ export type BillingMode = 'recurring' | 'manual_renewal';
 /** Jedno źródło prawdy dla enuma metod (zod, openapi i test zgodności korzystają z tej listy). Kolejność = kolejność w odpowiedziach API. */
 export const PAYMENT_METHODS = ['card', 'blik', 'paypal', 'p24', 'sepa_debit'] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+/**
+ * Ograniczenia Stripe (sprawdzone na koncie testowym 2026-10-03): metoda niezgodna z walutą albo trybem daje w sesji Checkout błąd 400,
+ * a nie znika z listy. BLIK tylko PLN, SEPA tylko EUR, P24 tylko jednorazowo (Stripe przyjmuje też EUR, sprzedajemy w PLN).
+ */
+export const METHOD_CURRENCY_RESTRICTIONS: Partial<Record<PaymentMethod, readonly string[]>> = { blik: ['PLN'], p24: ['PLN'], sepa_debit: ['EUR'] };
+export const ONE_TIME_ONLY_METHODS: readonly PaymentMethod[] = ['p24'];
+export const methodSupports = (method: PaymentMethod, currency: string, mode: BillingMode): boolean =>
+  (METHOD_CURRENCY_RESTRICTIONS[method]?.includes(currency.toUpperCase()) ?? true) && !(mode === 'recurring' && ONE_TIME_ONLY_METHODS.includes(method));
 
 export interface CheckoutRequest {
   /** Nasz identyfikator subskrypcji – trafia do metadata u dostawcy (gh_subscription_id). */

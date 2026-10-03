@@ -1,5 +1,5 @@
 import Stripe from 'stripe';
-import { PaymentProviderError, WebhookSignatureError, type CheckoutRequest, type CheckoutSession, type PaymentProvider, type ProviderEvent } from '../ports.js';
+import { PaymentProviderError, WebhookSignatureError, methodSupports, type CheckoutRequest, type CheckoutSession, type PaymentProvider, type ProviderEvent } from '../ports.js';
 
 export const STRIPE_API_VERSION = '2026-09-30.endive' as const;
 
@@ -44,9 +44,10 @@ export class StripePaymentProvider implements PaymentProvider {
   async createCheckout(i: CheckoutRequest): Promise<CheckoutSession> {
     const meta = { ...(i.discount ? { gh_promo: i.discount.code } : {}), gh_subscription_id: i.subscriptionId, gh_account_id: i.accountId, gh_billing_mode: i.billingMode, gh_method: i.method, gh_kind: i.kind, ...(i.targetPlanId ? { gh_plan_id: i.targetPlanId } : {}) };
     const common: any = { customer: i.customerId, success_url: i.successUrl, cancel_url: i.cancelUrl, client_reference_id: i.subscriptionId, metadata: meta };
-    // allowed_payment_method_types (API endive usunęło payment_method_types) tylko zawęża metody włączone w Dashboardzie Stripe:
-    // metoda wyłączona albo niezgodna z walutą/kwotą nie daje błędu, tylko znika z Checkout
+    // allowed_payment_method_types (API endive usunęło payment_method_types): metoda wyłączona w Dashboardzie albo niezgodna z walutą lub trybem
+    // daje 400 całej sesji, więc wysyłamy wyłącznie metodę zgodną z walutą i trybem (API odrzuca resztę wcześniej jako 422)
     type Allowed = Stripe.Checkout.SessionCreateParams.AllowedPaymentMethodType[];
+    if (!methodSupports(i.method, i.plan.currency, i.billingMode)) throw new Error(`payment method ${i.method} cannot be used for ${i.plan.currency} ${i.billingMode}`);
     let params: Stripe.Checkout.SessionCreateParams;
     const off = i.discount && i.discount.amountOffMinor > 0 ? i.discount : null;
     if (i.billingMode === 'recurring') {
@@ -68,14 +69,14 @@ export class StripePaymentProvider implements PaymentProvider {
         ...common, mode: 'subscription',
         line_items: [line],
         ...(coupon ? { discounts: [{ coupon: coupon.id }] } : {}),
-        allowed_payment_method_types: [i.method === 'blik' ? 'blik' : i.method === 'paypal' ? 'paypal' : i.method === 'sepa_debit' ? 'sepa_debit' : 'card'] satisfies Allowed, // karta (w tym Apple Pay/Google Pay) = 'card'; paypal/sepa_debit recurring – NIEZWERYFIKOWANE na koncie Stripe (docs/PAYMENT-METHODS.md)
+        allowed_payment_method_types: [i.method] satisfies Allowed, // karta (w tym Apple Pay/Google Pay) = 'card'; BLIK cykliczny tylko przy BLIK_RECURRING_ENABLED
         subscription_data: { metadata: meta },
       } as Stripe.Checkout.SessionCreateParams;
     } else {
-      // jednorazowa płatność (BLIK) – odnowienie ręczne; okres przedłuża webhook payment_intent.succeeded
+      // jednorazowa płatność (BLIK, P24) – odnowienie ręczne; okres przedłuża webhook payment_intent.succeeded
       params = {
         ...common, mode: 'payment',
-        allowed_payment_method_types: [i.method] satisfies Allowed, // card | blik | p24 | paypal | sepa_debit (jednorazowo)
+        allowed_payment_method_types: [i.method] satisfies Allowed,
         line_items: [{ price_data: { currency: i.plan.currency.toLowerCase(), unit_amount: i.plan.priceMinor - (off?.amountOffMinor ?? 0), product_data: { name: `GlucoHost ${i.plan.id}${off ? ` (${off.code})` : ''}` } }, quantity: 1 }],
         payment_intent_data: { metadata: meta },
       } as Stripe.Checkout.SessionCreateParams;
