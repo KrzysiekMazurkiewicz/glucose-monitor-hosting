@@ -68,6 +68,7 @@ services:
       TRAEFIK_DYNAMIC_DIR: /etc/traefik/dynamic
     volumes:
       - ./traefik/dynamic:/etc/traefik/dynamic   # zapis plików routingu; katalog musi być zapisywalny dla uid 1000 (user node): chown 1000 traefik/dynamic
+      - ${BACKUP_HOST_DIR:-./host-backup}/state:/backup/state:ro   # manifest kopii: alarm „kopia nieaktualna” (BACKUP_ALERT_EMAIL)
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }

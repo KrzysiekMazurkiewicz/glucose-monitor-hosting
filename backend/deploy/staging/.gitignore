@@ -8,3 +8,4 @@ backups/
 !.env.staging.example
 .env.testmode
 !.env.testmode.example
+host-backup/

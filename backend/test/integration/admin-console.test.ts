@@ -37,6 +37,32 @@ describe('admin console routes', () => {
     expect((await h.api('PUT', '/v1/admin/settings/seats', { token: u.token, body: { total: 1 } })).json.code).toBe('admin_2fa_required');
   });
 
+  it('a failed APK build shows its error and the host log tail to the admin (GET /v1/admin/aaps/builds/{id})', async () => {
+    const o = await placeOrder(h);
+    await payRecurring(h, o);
+    await h.queue.drain();
+    const a = await makeAdmin();
+    const acc = (await h.ctx.db.query('SELECT account_id FROM subscriptions WHERE id=$1', [o.subscriptionId])).rows[0].account_id as string;
+    const now = h.clock.now();
+    const id = (await h.ctx.db.query(
+      `INSERT INTO aaps_builds(account_id, subscription_id, key_name, version, variant, android, status, stage, consent_version, consent_at, created_at, started_at, finished_at,
+         error_code, error_message, error_ref, logs, admin_diag)
+       VALUES ($1,$2,'klucz','3.3.2.1','full','12+','error','compile','v1',$3,$3,$3,$3,'aaps_build_failed','The build failed on our build server','E-ABC123',$4::jsonb,$5::jsonb) RETURNING id`,
+      [acc, o.subscriptionId, now, JSON.stringify([{ at: now.toISOString(), text: 'Build failed: The build failed on our build server', level: 'error' }]),
+        JSON.stringify({ detail: 'host exit 1', hostTail: ['> Task :app:compileFullReleaseKotlin FAILED', 'e: Unresolved reference: foo'] })],
+    )).rows[0].id as string;
+    const list = await h.api('GET', '/v1/admin/aaps/builds', { token: a.token });
+    expect(list.json.recent.find((r: { id: string }) => r.id === id).error).toEqual({ code: 'aaps_build_failed', message: 'The build failed on our build server', ref: 'E-ABC123' });
+    const d = await h.api('GET', `/v1/admin/aaps/builds/${id}`, { token: a.token });
+    expect(d.status).toBe(200);
+    expect(d.json).toMatchObject({ id, version: '3.3.2.1', status: 'error', stage: 'compile', error: { code: 'aaps_build_failed', ref: 'E-ABC123', detail: 'host exit 1' } });
+    expect(d.json.hostTail).toEqual(['> Task :app:compileFullReleaseKotlin FAILED', 'e: Unresolved reference: foo']);
+    expect(d.json.logs).toHaveLength(1);
+    expect((await h.api('GET', `/v1/admin/aaps/builds/${randomUUID()}`, { token: a.token })).status).toBe(404);
+    const u = await h.signup();
+    expect((await h.api('GET', `/v1/admin/aaps/builds/${id}`, { token: u.token })).json.code).toBe('admin_2fa_required');
+  });
+
   it('servers, builds, settings and instances match the console contract', async () => {
     const o = await placeOrder(h);
     await payRecurring(h, o);

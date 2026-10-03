@@ -187,7 +187,7 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
     return reply.status(201).send(await createShare(ctx, principalOf(req).accountId, subOf(req.query), shareBody.parse(req.body ?? {})));
   });
   app.delete<{ Params: { id: string } }>('/v1/me/share/:id', async (req, reply) => {
-    await revokeShare(ctx, principalOf(req).accountId, uuidParam(req.params.id));
+    await revokeShare(ctx, principalOf(req).accountId, req.params.id);
     return reply.status(204).send();
   });
 

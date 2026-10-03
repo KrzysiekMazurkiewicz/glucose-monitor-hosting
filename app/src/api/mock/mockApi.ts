@@ -98,6 +98,8 @@ import type {
   PromoCodeDto,
   PromoQuoteDto,
   SchoolCardDto,
+  HostBackupPanelDto,
+  AdminBuildDetailDto,
   ShareCreatedDto,
   SharedViewDto,
   ShareInput,
@@ -2384,6 +2386,36 @@ export class MockApi implements GlucoApi {
     return structuredClone(buildsOf(this.db.adminCustomers, Date.now()));
   }
 
+  async getAdminBuild(id: string, o?: CallOptions): Promise<AdminBuildDetailDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    const r = buildsOf(this.db.adminCustomers, Date.now()).recent.find((x) => x.id === id);
+    if (!r) fail('aaps_build_not_found', 404, 'Build not found');
+    const t = (m: number) => new Date(Date.parse(r.at) + m * 60_000).toISOString();
+    const failed = r.status === 'error';
+    return {
+      id: r.id, at: r.at, subdomain: r.subdomain, email: r.email, version: r.version, status: r.status, stage: failed ? 'compile' : 'done', attempts: 1,
+      sourceCommit: 'a1b2c3d', startedAt: t(1), finishedAt: r.durationMin != null ? t(1 + r.durationMin) : null,
+      error: failed ? { ...(r.error ?? { code: 'aaps_build_failed', message: 'The build failed on our build server', ref: 'E-7F3A21' }), detail: 'host exit 1' } : null,
+      logs: [
+        { at: t(1), text: 'Fetching AAPS source', level: 'info' },
+        { at: t(3), text: 'Compiling (gradle assembleFullRelease)', level: 'info' },
+        ...(failed ? [{ at: t(19), text: 'Build failed: The build failed on our build server', level: 'error' }] : [{ at: t(18), text: 'Signing the APK with your key', level: 'info' }]),
+      ],
+      hostTail: failed ? [
+        '> Task :app:mergeFullReleaseResources',
+        '> Task :app:compileFullReleaseKotlin',
+        'e: file:///work/app/src/main/kotlin/app/aaps/MainApp.kt:42:5 Unresolved reference: foo',
+        '> Task :app:compileFullReleaseKotlin FAILED',
+        'FAILURE: Build failed with an exception.',
+        '* What went wrong:',
+        "Execution failed for task ':app:compileFullReleaseKotlin'.",
+        '> Compilation error. See log for more details',
+        'BUILD FAILED in 17m 42s',
+      ] : [],
+    };
+  }
+
   async listAdminLogs(who: AdminLogWho | 'all', o?: CallOptions): Promise<AdminLogDto[]> {
     await this.gate(o);
     this.requireAdmin();
@@ -2546,6 +2578,69 @@ export class MockApi implements GlucoApi {
       }
       ents.sort((a, b) => a.key.localeCompare(b.key));
     }
+  }
+
+  /* ------------------------------------------------------- admin: host backups (the QNAP script's manifest) */
+
+  private hostBackups(): HostBackupPanelDto {
+    if (this.db.hostBackups === null) fail('backup_not_configured', 503, 'Host backup panel is not configured');
+    if (!this.db.hostBackups) {
+      const day = 86_400_000;
+      const at = (d: number) => { const t = new Date(Date.now() - d * day); t.setUTCHours(1, 30, 0, 0); return t.toISOString(); };
+      const hex = (n: number) => Array.from({ length: 64 }, (_, i) => '0123456789abcdef'[(n * 7 + i * 13) % 16]).join('');
+      const both = [{ name: 'external_disk' as const, status: 'ok' as const, error: null }, { name: 'google_drive' as const, status: 'ok' as const, error: null }];
+      const backups = [0, 1, 2, 3, 4, 5, 6, 13, 20].map((d, i) => ({
+        id: hex(i + 1).slice(0, 8), created_at: at(d), kind: (d >= 13 ? 'weekly' : 'daily') as 'weekly' | 'daily', size_bytes: 180_000_000 + i * 3_100_000, sha256: hex(i + 1),
+        status: (i === 4 ? 'partial' : 'ok') as 'partial' | 'ok', error: i === 4 ? 'google_drive: upload timed out' : null,
+        targets: i === 4 ? [both[0]!, { name: 'google_drive' as const, status: 'error' as const, error: 'upload timed out' }] : both,
+      }));
+      this.db.hostBackups = {
+        configured: true, updated_at: backups[0]!.created_at, stale: false,
+        last_restore_test: { at: at(2), ok: true, detail: 'pg_restore --list i mongorestore --dryRun: OK' },
+        backups, pending_requests: [],
+        last_run: { kind: 'daily', started_utc: at(0), finished_utc: new Date(Date.parse(at(0)) + 6 * 60_000).toISOString(), status: 'ok', error: null },
+        last_request: null, storage: { external_disk: 'ok', google_drive: 'ok' },
+      };
+    }
+    return this.db.hostBackups;
+  }
+
+  async getHostBackups(o?: CallOptions): Promise<HostBackupPanelDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    return structuredClone(this.hostBackups());
+  }
+
+  async runHostBackup(): Promise<{ requested_at: string }> {
+    await this.gate();
+    this.requireAdmin();
+    this.csrfCheck();
+    const m = this.hostBackups();
+    const pending = m.pending_requests.find((p) => p.type === 'run_now');
+    if (pending) return { requested_at: pending.requested_at };
+    if (m.last_run?.status === 'running') fail('backup_run_too_soon', 429, 'A backup run is already in progress', { retryAfterSeconds: 300 });
+    const requested_at = new Date().toISOString();
+    m.pending_requests.unshift({ type: 'run_now', backup_id: null, requested_at });
+    this.persist(this.db);
+    return { requested_at };
+  }
+
+  async deleteHostBackup(id: string): Promise<{ requested_at: string }> {
+    await this.gate();
+    this.requireAdmin();
+    this.csrfCheck();
+    const m = this.hostBackups();
+    const b = m.backups.find((x) => x.id === id);
+    if (!b) fail('backup_not_found', 404, 'Backup not found');
+    const pending = m.pending_requests.find((p) => p.type === 'delete' && p.backup_id === id);
+    if (pending) return { requested_at: pending.requested_at };
+    const keeps = (x: typeof b) => x.status === 'ok' || (x.status === 'partial' && x.targets.some((t) => t.status === 'ok'));
+    const kept = m.backups.filter((x) => keeps(x) && !m.pending_requests.some((p) => p.type === 'delete' && p.backup_id === x.id));
+    if (keeps(b) && kept.length <= 1) fail('last_ok_backup', 409, 'Refusing to delete the only successful backup');
+    const requested_at = new Date().toISOString();
+    m.pending_requests.push({ type: 'delete', backup_id: id, requested_at });
+    this.persist(this.db);
+    return { requested_at };
   }
 
   async getPromoCodes(o?: CallOptions): Promise<{ items: PromoCodeDto[] }> {

@@ -15,16 +15,16 @@ beforeEach(async () => {
 });
 
 describe('admin console – shell', () => {
-  it('the sidebar lists the 9 screens in 3 groups, marks the current one and every screen renders', async () => {
+  it('the sidebar lists the 10 screens in 3 groups, marks the current one and every screen renders', async () => {
     const user = userEvent.setup();
     const { router } = renderApp('/admin', adminApi());
     const side = await screen.findByTestId('admin-sidebar');
-    expect(within(side).getAllByRole('link').filter((l) => l.dataset.testid?.startsWith('admin-nav-'))).toHaveLength(9);
+    expect(within(side).getAllByRole('link').filter((l) => l.dataset.testid?.startsWith('admin-nav-'))).toHaveLength(10);
     expect(within(side).getByText('Business')).toBeInTheDocument();
     expect(within(side).getByText('System')).toBeInTheDocument();
     expect(within(side).getByTestId('admin-nav-overview')).toHaveAttribute('aria-current', 'page');
     expect(await screen.findByTestId('admin-kpis')).toBeInTheDocument();
-    for (const [s, path] of [['clients', '/admin/clients'], ['resources', '/admin/resources'], ['grants', '/admin/grants'], ['payments', '/admin/payments'], ['builds', '/admin/builds'], ['logs', '/admin/logs'], ['pricing', '/admin/pricing'], ['settings', '/admin/settings']] as const) {
+    for (const [s, path] of [['clients', '/admin/clients'], ['resources', '/admin/resources'], ['grants', '/admin/grants'], ['payments', '/admin/payments'], ['builds', '/admin/builds'], ['backups', '/admin/backups'], ['logs', '/admin/logs'], ['pricing', '/admin/pricing'], ['settings', '/admin/settings']] as const) {
       await user.click(within(side).getByTestId(`admin-nav-${s}`));
       await waitFor(() => expect(router.state.location.pathname).toBe(path));
       expect(await screen.findByTestId(`admin-screen-${s}`)).toBeInTheDocument();

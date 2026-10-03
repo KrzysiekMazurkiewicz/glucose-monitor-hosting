@@ -3,7 +3,7 @@ import { adminPreviewFeatures } from '../../services/plans.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Ctx } from '../../ctx.js';
 import { adminListAccounts, adminListInstances, adminListWebhooks, adminMarkPaymentRefunded, adminResolveWebhook, adminResume, adminRetryProvisioning, adminSuspend, adminUnsuspend } from '../../services/admin.js';
-import { adminActivity, adminBuilds, adminCreateGrant, adminExtendGrant, adminGetClient, adminListGrants, adminListPayments, adminLogs, adminRevenue, adminRevokeGrant, adminServers, adminSetNote, adminSettings, adminUpdateSeats } from '../../services/admin-console.js';
+import { adminActivity, adminBuildDetail, adminBuilds, adminCreateGrant, adminExtendGrant, adminGetClient, adminListGrants, adminListPayments, adminLogs, adminRevenue, adminRevokeGrant, adminServers, adminSetNote, adminSettings, adminUpdateSeats } from '../../services/admin-console.js';
 import { adminGrantBody, adminGrantExtendBody, adminLogsQuery, adminNoteBody, adminSeatsBody, pageQuery, resolveBody, webhookListQuery } from '../schemas.js';
 import { principalOf } from '../app.js';
 import { z } from 'zod';
@@ -45,6 +45,7 @@ export async function registerAdminRoutes(app: FastifyInstance, ctx: Ctx) {
   app.get('/v1/admin/revenue', async () => adminRevenue(ctx));
   app.get('/v1/admin/payments', async () => adminListPayments(ctx));
   app.get('/v1/admin/aaps/builds', async () => adminBuilds(ctx));
+  app.get<{ Params: { id: string } }>('/v1/admin/aaps/builds/:id', async (req) => adminBuildDetail(ctx, idParam.parse(req.params).id));
   app.get('/v1/admin/logs', async (req) => adminLogs(ctx, adminLogsQuery.parse(req.query).who));
   app.get('/v1/admin/settings', async () => adminSettings(ctx));
   app.put('/v1/admin/settings/seats', async (req) => adminUpdateSeats(ctx, principalOf(req).accountId, adminSeatsBody.parse(req.body).total));

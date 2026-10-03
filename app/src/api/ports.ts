@@ -66,6 +66,8 @@ import type {
   GearDto,
   PromoCodeCreate,
   SchoolCardDto,
+  HostBackupPanelDto,
+  AdminBuildDetailDto,
   ShareCreatedDto,
   SharedViewDto,
   ShareInput,
@@ -350,6 +352,8 @@ export interface GlucoApi {
   listAdminPayments(o?: CallOptions): Promise<AdminPaymentDto[]>;
   /** GET /v1/admin/aaps/builds */
   getAdminBuilds(o?: CallOptions): Promise<AdminBuildsDto>;
+  /** GET /v1/admin/aaps/builds/:id – error details for the admin (404 aaps_build_not_found) */
+  getAdminBuild(id: string, o?: CallOptions): Promise<AdminBuildDetailDto>;
   /** GET /v1/admin/logs?who= */
   listAdminLogs(who: AdminLogWho | 'all', o?: CallOptions): Promise<AdminLogDto[]>;
   /** GET /v1/admin/settings */
@@ -361,6 +365,12 @@ export interface GlucoApi {
   /** POST /v1/admin/plans/:id/features/preview – how many customers a feature change would touch; nothing is saved */
   previewAdminPlanFeatures(id: string, body: { features: string[]; featureRemoval?: 'retain' | 'end_of_period' }): Promise<FeaturePreviewDto>;
   getPromoCodes(o?: CallOptions): Promise<{ items: PromoCodeDto[] }>;
+  /** GET /v1/admin/backups – the QNAP backup script's manifest; 503 backup_not_configured when the paths are not set */
+  getHostBackups(o?: CallOptions): Promise<HostBackupPanelDto>;
+  /** POST /v1/admin/backups/run – 202; 429 backup_run_too_soon (5 min) */
+  runHostBackup(): Promise<{ requested_at: string }>;
+  /** DELETE /v1/admin/backups/:id { confirm: true } – 202; 409 last_ok_backup, 404 backup_not_found */
+  deleteHostBackup(id: string): Promise<{ requested_at: string }>;
   /** POST /v1/admin/promo-codes – 409 promo_exists */
   createPromoCode(body: PromoCodeCreate): Promise<PromoCodeDto>;
   updatePromoCode(code: string, body: { active: boolean }): Promise<PromoCodeDto>;
