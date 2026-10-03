@@ -19,6 +19,8 @@ export const SCENARIOS = [
   'gear',
   'alerts',
   'school',
+  'shifts',
+  'share',
   'granted-until',
   'canceled',
   'pastdue',
@@ -165,6 +167,45 @@ export function applyScenario(db: Db, names: string[]): Db {
             expiresAt: new Date(Date.now() + 160 * 86_400_000).toISOString(),
           },
         };
+        break;
+      }
+      case 'shifts': {
+        // Dyżury: Kamil, Ola and Babcia Ela on Telegram, the week split between them, a night report from this morning
+        seedCustomer(db);
+        const ago = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+        db.alerts = {
+          rules: {}, quiet: {}, history: [],
+          recipients: [
+            { id: 'r-kamil', name: 'Kamil', enabled: true, createdAt: ago(60 * 24 * 12) },
+            { id: 'r-ola', name: 'Ola', enabled: true, createdAt: ago(60 * 24 * 11) },
+            { id: 'r-babcia', name: 'Babcia Ela', enabled: true, createdAt: ago(60 * 24 * 5) },
+          ],
+        };
+        const K = 'r-kamil', O = 'r-ola', B = 'r-babcia';
+        db.shifts = {
+          enabled: true, dayStart: '07:00', nightStart: '22:00', escalateMin: 10, urgentAll: true, nightReport: true, overrides: [],
+          week: [{ day: K, night: O }, { day: K, night: O }, { day: O, night: K }, { day: K, night: O }, { day: O, night: K }, { day: B, night: K }, { day: B, night: O }],
+          lastReport: { at: ago(60 * 3), items: [{ person: db.instance!.subdomain.charAt(0).toUpperCase() + db.instance!.subdomain.slice(1), lines: ['Noc spokojna.', 'Minimum 74 mg/dL o 03:12, maksimum 168 mg/dL, średnio 118 mg/dL.', 'W zakresie 70–180: 96%.', 'Alarmy: 1, potwierdził(a): Kamil.'] }] },
+        };
+        break;
+      }
+      case 'share': {
+        // Udostępnianie: Babcia without a PIN, the doctor's 14-day report with a PIN, an expired link for the coach; Telegram and the school link listed as "who else"
+        seedCustomer(db);
+        const sub = db.subscription!.id;
+        const ins = db.instance!;
+        const ago = (d: number) => new Date(Date.now() - d * 86_400_000).toISOString();
+        const link = (label: string, scope: 'now' | 'report', token: string, pin: string | null, created: number, days: number | null, viewed: number | null, views: number) => ({
+          id: `sh-${token.slice(0, 6)}`, subscriptionId: sub, subdomain: ins.subdomain, label, scope, url: `${window.location.origin}/v/${token}`, hasPin: !!pin,
+          createdAt: ago(created), expiresAt: days === null ? null : new Date(Date.parse(ago(created)) + days * 86_400_000).toISOString(), expired: false,
+          viewedAt: viewed === null ? null : ago(viewed), views, token, pin, instanceId: ins.id, pinFails: 0, lockedUntil: null,
+        });
+        db.share = [
+          link('Babcia Ela', 'now', 'demoShareBabciaEla7Qm2xP9vR4tLs8nW', null, 20, null, 0.1, 42),
+          link('dr Nowak', 'report', 'demoShareDrNowakRt8Yk3Nq6Wd1Pz5sLc', '4821', 2, 30, 1, 2),
+          link('Trener', 'now', 'demoShareTrenerHc4Lw9Zp2Tq7Xr1mVbN', null, 40, 30, 12, 9),
+        ];
+        db.alerts = { rules: {}, quiet: {}, history: [], recipients: [{ id: 'r-kamil', name: 'Kamil', enabled: true, createdAt: ago(12) }, { id: 'r-ola', name: 'Ola', enabled: true, createdAt: ago(11) }] };
         break;
       }
       case 'alerts': {

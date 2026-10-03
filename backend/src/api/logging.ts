@@ -10,7 +10,7 @@ import { pino, type LoggerOptions } from 'pino';
 export const REDACTED = '[REDACTED]';
 
 /** Klucze (bez względu na wielkość liter) zawsze redagowane. `token`, `password`, `secret`, `card`... łapiemy po fragmencie nazwy. */
-const SENSITIVE_KEY = /authorization|cookie|password|passwd|passphrase|secret|token|card|cvc|cvv|csrf|signature|jwt|iban|credential|private[-_]?key|api[-_]?key|^pan$|email/i;
+const SENSITIVE_KEY = /authorization|cookie|password|passwd|passphrase|secret|token|card|cvc|cvv|csrf|signature|jwt|iban|credential|private[-_]?key|api[-_]?key|^pan$|email|share-pin/i;
 
 const TEXT_PATTERNS: Array<[RegExp, string]> = [
   [/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, `Bearer ${REDACTED}`],
@@ -21,6 +21,7 @@ const TEXT_PATTERNS: Array<[RegExp, string]> = [
   [/\b(gh_session|gh_csrf)=[^;\s]+/g, `$1=${REDACTED}`],
   [/(\/v1\/aaps\/downloads\/)[A-Za-z0-9_%.~-]+/g, `$1${REDACTED}`], // jednorazowy token pobrania w ścieżce
   [/(\/v1\/school\/)[A-Za-z0-9_%.~-]+/g, `$1${REDACTED}`], // token linku szkolnego w ścieżce
+  [/(\/v1\/share\/)[A-Za-z0-9_%.~-]+/g, `$1${REDACTED}`], // token linku z Udostępniania
 ];
 
 /** Numer karty (PAN): 13–19 cyfr (ew. rozdzielonych pojedynczą spacją/myślnikiem), NIE wewnątrz dłuższego tokenu (UUID, hex, id) i tylko gdy suma kontrolna Luhna się zgadza. */
@@ -55,8 +56,8 @@ export function redactDeep(v: unknown, depth = 0, seen = new WeakSet<object>()):
   return out;
 }
 
-/** Ścieżka bez query i fragmentu; jeden segment sekretu (token pobrania AAPS albo link `/v1/school/<token>`) jest redagowany, więc nie trafia do access-loga ani do `instance`. */
-export const pathOnly = (url: string): string => url.split('?')[0]!.split('#')[0]!.replace(/^(\/v1\/(?:aaps\/downloads|school)\/)[^/]+/, `$1${REDACTED}`);
+/** Ścieżka bez query i fragmentu; jeden segment sekretu (token pobrania AAPS, link `/v1/school/<token>` albo `/v1/share/<token>`) jest redagowany, więc nie trafia do access-loga ani do `instance`. */
+export const pathOnly = (url: string): string => url.split('?')[0]!.split('#')[0]!.replace(/^(\/v1\/(?:aaps\/downloads|school|share)\/)[^/]+/, `$1${REDACTED}`);
 
 export interface LogOptions { level?: string; stream?: NodeJS.WritableStream }
 
@@ -68,8 +69,8 @@ export function createApiLogger(o: LogOptions = {}): FastifyBaseLogger {
     // Druga linia obrony (ścieżki jawne), główna to formatters.log (dowolna głębokość).
     redact: {
       paths: [
-        'req.headers.authorization', 'RESEND_API_KEY', 'resendApiKey', '*.RESEND_API_KEY', '*.resendApiKey', 'req.headers.cookie', 'req.headers["x-csrf-token"]', 'req.headers["stripe-signature"]',
-        'res.headers["set-cookie"]', 'headers.authorization', 'headers.cookie', 'headers["set-cookie"]', 'headers["x-csrf-token"]',
+        'req.headers.authorization', 'RESEND_API_KEY', 'resendApiKey', '*.RESEND_API_KEY', '*.resendApiKey', 'req.headers.cookie', 'req.headers["x-csrf-token"]', 'req.headers["stripe-signature"]', 'req.headers["x-share-pin"]',
+        'res.headers["set-cookie"]', 'headers.authorization', 'headers.cookie', 'headers["set-cookie"]', 'headers["x-csrf-token"]', 'headers["x-share-pin"]',
         'password', 'API_SECRET', 'token', '*.password', '*.API_SECRET', '*.token',
       ],
       censor: REDACTED,

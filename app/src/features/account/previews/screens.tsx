@@ -55,82 +55,6 @@ function QrBox({ label }: { label: string }) {
 
 /* ------------------------------------------------------------------ screens */
 
-function Shifts({ t }: { t: PreviewText }) {
-  const s = t.shifts;
-  return (
-    <div className="grid gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-primary-soft p-4"><b>{s.now}</b><Off>{s.swap}</Off></div>
-      <Box title={s.weekH}>
-        {/* a horizontally scrollable table must be reachable by keyboard (WCAG 2.1.1, axe scrollable-region-focusable) */}
-        {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
-        <div className="overflow-x-auto" tabIndex={0} role="region" aria-label={s.weekH}>
-          <table className="w-full min-w-[520px] border-collapse text-[0.9rem]">
-            <thead><tr><th className="p-2" />{s.days.map((d) => <th key={d} scope="col" className="p-2 text-muted">{d}</th>)}</tr></thead>
-            <tbody>
-              {s.rows.map(([label, who]) => (
-                <tr key={label}><th scope="row" className="whitespace-nowrap p-2 text-left text-muted">{label}</th>{who.map((w, i) => <td key={i} className="p-1"><span className="block rounded-lg bg-surface2 px-2 py-1.5 text-center font-semibold">{w}</span></td>)}</tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </Box>
-      <div className="grid gap-5 lg:grid-cols-2">
-        <Box title={s.escH}>
-          <ol className="m-0 grid list-none gap-2 p-0">
-            {s.esc.map(([who, how], i) => (
-              <li key={who}>
-                {i > 0 ? <span className="mb-2 block pl-10 text-[0.8rem] text-muted">↓ {s.after}</span> : null}
-                <div className="flex items-center gap-3"><span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-primary font-bold text-primary-foreground">{i + 1}</span><span><b>{who}</b><span className="block text-[0.85rem] text-muted">{how}</span></span></div>
-              </li>
-            ))}
-          </ol>
-        </Box>
-        <Box title={s.nightH}><p className="mt-0">{s.night}</p><p className="mb-0 text-[0.9rem] text-muted">{s.nightTo}</p></Box>
-      </div>
-    </div>
-  );
-}
-
-function Share({ t }: { t: PreviewText }) {
-  const s = t.share;
-  return (
-    <div className="grid gap-5">
-      <Box title={s.newH}>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {s.fields.map(([k, v]) => (
-            <label key={k} className="grid gap-1 text-[0.85rem] font-semibold text-muted">{k}<input disabled value={v} readOnly className="min-h-[44px] rounded-[10px] border border-input-border bg-surface2 px-3 text-base font-normal text-foreground" /></label>
-          ))}
-        </div>
-        <div className="mt-3 flex flex-wrap items-center gap-3"><Off variant="primary">{s.create}</Off><span className="text-[0.85rem] text-muted">{s.pin} · {s.createNote}</span></div>
-      </Box>
-      <Box>
-        <ul className="m-0 grid list-none p-0">
-          {s.links.map(([name, meta, token, pin]) => (
-            <li key={name} className="flex flex-wrap items-center justify-between gap-3 border-b border-border py-3 last:border-0">
-              <div className="min-w-0"><b>{name}</b> <span className="text-[0.8rem] text-muted">· {pin}</span><span className="block text-[0.85rem] text-muted">{meta}</span><code className="block truncate text-[0.8rem]">{token}</code></div>
-              <div className="flex flex-wrap gap-2">{s.linkActions.map((a, i) => <Off key={a} variant={i === 2 ? 'outlineDanger' : 'secondary'}>{a}</Off>)}</div>
-            </li>
-          ))}
-        </ul>
-      </Box>
-      <Box title={s.rolesH} action={<Off>{s.invite}</Off>}>
-        {/* a horizontally scrollable table must be reachable by keyboard (WCAG 2.1.1, axe scrollable-region-focusable) */}
-        {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
-        <div className="overflow-x-auto" tabIndex={0} role="region" aria-label={s.rolesH}>
-          <table className="w-full min-w-[460px] border-collapse text-[0.9rem]">
-            <thead><tr><th className="p-2" />{s.roleCols.map((c) => <th key={c} scope="col" className="p-2 text-muted">{c}</th>)}</tr></thead>
-            <tbody>
-              {s.roles.map(([name, perms]) => (
-                <tr key={name} className="border-t border-border"><th scope="row" className="p-2 text-left">{name}</th>{perms.map((p, i) => <td key={i} className="p-2 text-center">{p ? <Check aria-label="✓" className="mx-auto h-4 w-4 text-ok" /> : <span className="text-muted">–</span>}</td>)}</tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </Box>
-    </div>
-  );
-}
-
 function Ice({ t }: { t: PreviewText }) {
   const s = t.ice;
   return (
@@ -203,8 +127,6 @@ function Integrations({ t }: { t: PreviewText }) {
 }
 
 export const PREVIEW_SCREENS = {
-  shifts: Shifts,
-  share: Share,
   ice: Ice,
   meds: Meds,
   modes: Modes,

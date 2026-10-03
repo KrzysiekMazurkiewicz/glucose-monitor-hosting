@@ -1,0 +1,224 @@
+import { randomUUID } from 'node:crypto';
+import { afterEach, describe, expect, it } from 'vitest';
+import { evaluateAlerts, flushAlerts, pollTelegram } from '../../src/services/alerts.js';
+import { pollGlucose } from '../../src/services/glucose.js';
+import { sendNightReports } from '../../src/services/shifts.js';
+import { createHarness, type Harness } from '../helpers/harness.js';
+
+let h: Harness | undefined;
+afterEach(async () => { await h?.close(); h = undefined; });
+
+async function trial(hh: Harness) {
+  const u = await hh.signup();
+  const subdomain = `dy${Math.random().toString(36).slice(2, 8)}`;
+  const r = await hh.api('POST', '/v1/checkout', {
+    token: u.token, headers: { 'idempotency-key': randomUUID() },
+    body: { planId: 'trial-14d', subdomain, apiSecret: 'free-secret-1234567', method: 'card', settings: { units: 'mg/dl' } },
+  });
+  expect(r.status).toBe(202);
+  await hh.queue.drain();
+  return { ...u, subscriptionId: r.json.subscriptionId as string, instanceId: r.json.instanceId as string, subdomain };
+}
+const setReadings = (hh: Harness, instanceId: string, values: number[]) => {
+  const now = hh.clock.now().getTime();
+  const readings = values.map((v, i) => [now - 60_000 - (values.length - 1 - i) * 300_000, v, 'FortyFiveDown']);
+  return hh.ctx.db.query(`UPDATE glucose_snapshots SET data = jsonb_set(data, '{readings}', $2::jsonb) WHERE instance_id=$1`, [instanceId, JSON.stringify(readings)]);
+};
+async function join(hh: Harness, token: string, chatId: string, name: string) {
+  const link = await hh.api('POST', '/v1/me/alerts/telegram/link', { token });
+  hh.telegram.push({ chatId, name, text: `/start ${new URL(link.json.url).searchParams.get('start')}` });
+  await pollTelegram(hh.ctx);
+}
+const lowLog = async (hh: Harness, instanceId: string) => (await hh.ctx.db.query(`SELECT * FROM alert_log WHERE instance_id=$1 AND rule='low' ORDER BY id`, [instanceId])).rows;
+const textsTo = (hh: Harness, chatId: string, part: string) => hh.telegram.sent.filter((m) => m.chatId === chatId && m.text.includes(part));
+
+describe('Dyżury (Opieka › Dyżury)', () => {
+  it('grafik i zamiana; alarm najpierw do osoby na dyżurze, bez reakcji po 10 min do wszystkich; koniec alarmu tam, gdzie alarm', async () => {
+    h = await createHarness(); // T0 = czwartek 11:00 czasu Warszawy – dyżur dzienny
+    const a = await trial(h);
+    await pollGlucose(h.ctx);
+    await join(h, a.token, '111', 'Kamil');
+    await join(h, a.token, '222', 'Ola');
+    await h.api('PUT', `/v1/me/alerts?subscriptionId=${a.subscriptionId}`, { token: a.token, body: { quiet: { enabled: false, start: '22:00', end: '07:00' } } });
+
+    const g0 = await h.api('GET', '/v1/me/shifts', { token: a.token });
+    expect(g0.status).toBe(200);
+    expect(g0.json).toMatchObject({ enabled: false, dayStart: '07:00', nightStart: '22:00', escalateMin: 10, urgentAll: true, timeZone: 'Europe/Warsaw', now: { slot: 'day', day: '2026-01-15', recipientId: null } });
+    const [kamil, ola] = g0.json.recipients.map((r: any) => r.id);
+
+    // walidacja: noc przed dniem, cudzy odbiorca
+    expect((await h.api('PUT', '/v1/me/shifts', { token: a.token, body: { dayStart: '22:00', nightStart: '07:00' } })).status).toBe(422);
+    const other = await h.signup();
+    const week = Array.from({ length: 7 }, () => ({ day: kamil, night: ola }));
+    expect((await h.api('PUT', '/v1/me/shifts', { token: other.token, body: { week } })).status).toBe(422);
+
+    const put = await h.api('PUT', '/v1/me/shifts', { token: a.token, body: { enabled: true, week } });
+    expect(put.status).toBe(200);
+    expect(put.json.now).toMatchObject({ slot: 'day', recipientId: kamil, overridden: false });
+    expect(put.json.next).toMatchObject({ slot: 'night', day: '2026-01-15', recipientId: ola });
+
+    // zamiana: dziś w dzień Ola
+    const sw = await h.api('PUT', '/v1/me/shifts/override', { token: a.token, body: { day: '2026-01-15', slot: 'day', recipientId: ola } });
+    expect(sw.json.now).toMatchObject({ recipientId: ola, overridden: true });
+    expect((await h.api('PUT', '/v1/me/shifts/override', { token: a.token, body: { day: '2026-03-15', slot: 'day', recipientId: ola } })).status).toBe(422);
+    const back = await h.api('PUT', '/v1/me/shifts/override', { token: a.token, body: { day: '2026-01-15', slot: 'day', recipientId: null } });
+    expect(back.json.now).toMatchObject({ recipientId: kamil, overridden: false });
+
+    // niski cukier → tylko Kamil (z dopiskiem o dyżurze)
+    await setReadings(h, a.instanceId, [90, 80, 72, 65]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    let log = await lowLog(h, a.instanceId);
+    expect(log).toHaveLength(1);
+    expect(log[0]).toMatchObject({ status: 'sent', only_recipient: kamil, delivered: 'Kamil · Telegram' });
+    expect(textsTo(h, '111', '65 mg/dL')[0]!.text).toContain('Masz dyżur');
+    expect(textsTo(h, '222', '65 mg/dL')).toHaveLength(0);
+
+    // 5 min – jeszcze nie; 11 min bez reakcji – alarm do wszystkich
+    h.clock.advance(5 * 60_000);
+    await setReadings(h, a.instanceId, [80, 72, 65, 64]);
+    await evaluateAlerts(h.ctx);
+    expect(await lowLog(h, a.instanceId)).toHaveLength(1);
+    h.clock.advance(6 * 60_000);
+    await setReadings(h, a.instanceId, [72, 65, 64, 63]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    log = await lowLog(h, a.instanceId);
+    expect(log).toHaveLength(2);
+    expect(log[1]).toMatchObject({ escalated: true, only_recipient: null, status: 'sent' });
+    expect(textsTo(h, '222', 'Bez reakcji od Kamil')).toHaveLength(1);
+
+    // cukier wraca – „koniec alarmu” do wszystkich (alarm poszedł do wszystkich)
+    h.clock.advance(5 * 60_000);
+    await setReadings(h, a.instanceId, [70, 80, 90, 100]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    // „koniec alarmu: niski cukier” – samo „koniec alarmu” jest też w powitaniu bota
+    expect(textsTo(h, '222', 'koniec alarmu: niski cukier')).toHaveLength(1);
+    expect(textsTo(h, '111', 'koniec alarmu: niski cukier')).toHaveLength(1);
+  });
+
+  it('„Zajmuję się” osoby na dyżurze zatrzymuje eskalację i nie powiadamia reszty; bardzo niski od razu do wszystkich', async () => {
+    h = await createHarness();
+    const a = await trial(h);
+    await pollGlucose(h.ctx);
+    await join(h, a.token, '111', 'Kamil');
+    await join(h, a.token, '222', 'Ola');
+    await h.api('PUT', `/v1/me/alerts?subscriptionId=${a.subscriptionId}`, { token: a.token, body: { quiet: { enabled: false, start: '22:00', end: '07:00' } } });
+    const rec = (await h.api('GET', '/v1/me/shifts', { token: a.token })).json.recipients.map((r: any) => r.id);
+    await h.api('PUT', '/v1/me/shifts', { token: a.token, body: { enabled: true, week: Array.from({ length: 7 }, () => ({ day: rec[0], night: rec[1] })) } });
+
+    await setReadings(h, a.instanceId, [90, 80, 72, 65]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    const first = (await lowLog(h, a.instanceId))[0];
+    h.telegram.push({ chatId: '111', name: 'Kamil', callback: { id: 'cb1', data: `a:${first.id}` } });
+    await pollTelegram(h.ctx);
+    expect(textsTo(h, '222', 'zajmuje się')).toHaveLength(0); // Ola nic nie wiedziała o alarmie
+    h.clock.advance(15 * 60_000);
+    await setReadings(h, a.instanceId, [72, 65, 64, 63]);
+    await evaluateAlerts(h.ctx);
+    expect((await lowLog(h, a.instanceId)).filter((r) => r.escalated)).toHaveLength(0);
+
+    // bardzo niski: do wszystkich od razu (urgentAll)
+    await setReadings(h, a.instanceId, [70, 60, 55, 50]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    const urgent = (await h.ctx.db.query(`SELECT * FROM alert_log WHERE instance_id=$1 AND rule='urgent_low'`, [a.instanceId])).rows;
+    expect(urgent[0]).toMatchObject({ only_recipient: null, status: 'sent' });
+    expect(textsTo(h, '222', '50 mg/dL')).toHaveLength(1);
+  });
+
+  it('raport z nocy rano do dyżuru nocnego i dziennego; raz na dobę', async () => {
+    h = await createHarness({ start: '2026-01-15T05:30:00.000Z' }); // 6:30 w Warszawie
+    const a = await trial(h);
+    await join(h, a.token, '111', 'Kamil');
+    await join(h, a.token, '222', 'Ola');
+    await join(h, a.token, '333', 'Babcia');
+    const rec = (await h.api('GET', '/v1/me/shifts', { token: a.token })).json.recipients.map((r: any) => r.id);
+    await h.api('PUT', '/v1/me/shifts', { token: a.token, body: { enabled: true, nightReport: true, week: Array.from({ length: 7 }, () => ({ day: rec[0], night: rec[1] })) } });
+    const base = Date.parse('2026-01-14T21:30:00Z'); // 22:30 w środę
+    for (let i = 0; i < 12; i++) {
+      await h.ctx.db.query('INSERT INTO glucose_readings(instance_id, at, mgdl) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING', [a.instanceId, new Date(base + i * 30 * 60_000), i === 5 ? 66 : 120]);
+    }
+    expect((await sendNightReports(h.ctx)).reports).toBe(0); // przed 7:00
+    h.clock.advance(40 * 60_000);
+    expect((await sendNightReports(h.ctx)).reports).toBe(1);
+    expect(textsTo(h, '111', 'Raport z nocy')).toHaveLength(1);
+    expect(textsTo(h, '222', 'Raport z nocy')[0]!.text).toContain('Minimum 66 mg/dL');
+    expect(textsTo(h, '333', 'Raport z nocy')).toHaveLength(0);
+    expect((await sendNightReports(h.ctx)).reports).toBe(0);
+    const g = await h.api('GET', '/v1/me/shifts', { token: a.token });
+    expect(g.json.lastReport.items[0].lines[1]).toContain('66 mg/dL');
+  });
+});
+
+describe('Udostępnianie (Opieka › Udostępnianie)', () => {
+  it('link „aktualny cukier” bez PIN-u, link z PIN-em (blokada po 5 błędach), raport 14 dni, odwołanie, cudze konto', async () => {
+    h = await createHarness();
+    const a = await trial(h);
+    await pollGlucose(h.ctx);
+    const q = `?subscriptionId=${a.subscriptionId}`;
+    await setReadings(h, a.instanceId, [100, 110, 120]);
+
+    const empty = await h.api('GET', '/v1/me/share', { token: a.token });
+    expect(empty.json).toMatchObject({ links: [], maxLinks: 20, others: { telegram: [], school: [] } });
+    expect(empty.json.people[0].subscriptionId).toBe(a.subscriptionId);
+    expect((await h.api('POST', `/v1/me/share${q}`, { token: a.token, body: { label: 'Trener', scope: 'now', days: 3, pin: false } })).status).toBe(422);
+
+    const c = await h.api('POST', `/v1/me/share${q}`, { token: a.token, body: { label: 'Trener', scope: 'now', days: 7, pin: false } });
+    expect(c.status).toBe(201);
+    expect(c.json.pin).toBeNull();
+    expect(c.json.link).toMatchObject({ label: 'Trener', scope: 'now', hasPin: false, expired: false, views: 0 });
+    const tok = (c.json.link.url as string).split('/v/')[1]!;
+    expect(tok).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    const v = await h.api('GET', `/v1/share/${tok}`);
+    expect(v.status).toBe(200);
+    expect(v.headers['cache-control']).toBe('no-store');
+    expect(v.json).toMatchObject({ scope: 'now', label: 'Trener', current: { status: 'ok', value: 120, delta5: 10 }, report: null });
+    expect(v.json.chart).toHaveLength(3);
+    expect(JSON.stringify(v.json)).not.toContain(a.subdomain);
+    expect((await h.api('GET', '/v1/me/share', { token: a.token })).json.links[0]).toMatchObject({ views: 1 });
+
+    // PIN
+    const p = await h.api('POST', `/v1/me/share${q}`, { token: a.token, body: { label: 'dr Nowak', scope: 'report', days: null, pin: true } });
+    expect(p.json.pin).toMatch(/^\d{4}$/);
+    expect(p.json.link).toMatchObject({ hasPin: true, expiresAt: null });
+    const ptok = (p.json.link.url as string).split('/v/')[1]!;
+    expect((await h.api('GET', `/v1/share/${ptok}`)).json.code).toBe('pin_required');
+    const wrong = p.json.pin === '0000' ? '1111' : '0000';
+    const bad = await h.api('GET', `/v1/share/${ptok}`, { headers: { 'x-share-pin': wrong } });
+    expect(bad.status).toBe(401);
+    expect(bad.json).toMatchObject({ code: 'pin_invalid', triesLeft: 4 });
+    const ok = await h.api('GET', `/v1/share/${ptok}`, { headers: { 'x-share-pin': p.json.pin } });
+    expect(ok.status).toBe(200);
+    expect(ok.json).toMatchObject({ scope: 'report', chart: null, report: { days: 14 } });
+    expect(ok.json.report.agp).toHaveLength(48);
+    for (let i = 0; i < 5; i++) await h.api('GET', `/v1/share/${ptok}`, { headers: { 'x-share-pin': wrong } });
+    const locked = await h.api('GET', `/v1/share/${ptok}`, { headers: { 'x-share-pin': p.json.pin } });
+    expect(locked.status).toBe(429);
+    expect(locked.json.code).toBe('pin_locked');
+    h.clock.advance(16 * 60_000);
+    expect((await h.api('GET', `/v1/share/${ptok}`, { headers: { 'x-share-pin': p.json.pin } })).status).toBe(200);
+    // równoległe zgadywanie: najwyżej 5 porównań na okno blokady, reszta 429
+    const burst = await Promise.all(Array.from({ length: 12 }, () => h!.api('GET', `/v1/share/${ptok}`, { headers: { 'x-share-pin': wrong } })));
+    expect(burst.filter((x) => x.status === 401).length).toBeLessThanOrEqual(4);
+    expect(burst.filter((x) => x.status === 429).length).toBeGreaterThanOrEqual(8);
+    expect((await h.api('GET', `/v1/share/${ptok}`, { headers: { 'x-share-pin': p.json.pin } })).status).toBe(429);
+    h.clock.advance(16 * 60_000);
+    expect((await h.api('GET', `/v1/share/${ptok}`, { headers: { 'x-share-pin': p.json.pin } })).status).toBe(200);
+
+    // wygaśnięcie (ważność 7 dni), odwołanie, cudze konto. 8 dni > TTL sesji (12 h) – lista i odwołanie nowym tokenem
+    h.clock.advance(8 * 86_400_000);
+    expect((await h.api('GET', `/v1/share/${tok}`)).status).toBe(404);
+    const owner = await h.tokenFor(a.accountId);
+    const list = (await h.api('GET', '/v1/me/share', { token: owner })).json.links;
+    expect(list.find((l: any) => l.label === 'Trener').expired).toBe(true);
+    const other = await h.signup();
+    expect((await h.api('DELETE', `/v1/me/share/${p.json.link.id}`, { token: other.token })).status).toBe(404);
+    expect((await h.api('DELETE', `/v1/me/share/${p.json.link.id}`, { token: owner })).status).toBe(204);
+    expect((await h.api('GET', `/v1/share/${ptok}`, { headers: { 'x-share-pin': p.json.pin } })).status).toBe(404);
+    expect((await h.api('GET', '/v1/share/nope')).status).toBe(404);
+    expect((await h.api('GET', '/v1/me/share', { token: other.token })).json.links).toEqual([]);
+  });
+});

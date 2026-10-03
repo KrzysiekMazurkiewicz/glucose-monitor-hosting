@@ -53,6 +53,10 @@ import type {
   GearDto,
   PromoCodeDto,
   SchoolCardDto,
+  ShareCreatedDto,
+  SharedViewDto,
+  ShareListDto,
+  ShiftsDto,
   TeacherViewDto,
   PromoQuoteDto,
   GearListDto,
@@ -87,6 +91,8 @@ interface RequestInitEx extends CallOptions {
   raw?: boolean;
   /** multipart body (file uploads); the browser sets the Content-Type with the boundary */
   form?: FormData;
+  /** extra request headers (e.g. X-Share-Pin) */
+  headers?: Record<string, string>;
 }
 
 /** sessionStorage key of the old Bearer-in-JS session – removed on start, never written again */
@@ -209,7 +215,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     const unsafe = method !== 'GET' && method !== 'HEAD';
     const needsCsrf = unsafe && !PUBLIC_POST.includes(path);
     const build = (token: string | null): Record<string, string> => {
-      const headers: Record<string, string> = { Accept: 'application/json, application/problem+json' };
+      const headers: Record<string, string> = { Accept: 'application/json, application/problem+json', ...init.headers };
       if (init.body !== undefined) headers['Content-Type'] = 'application/json';
       if (init.key) headers['Idempotency-Key'] = init.key;
       if (unsafe && token) headers[csrf.header] = token;
@@ -361,6 +367,14 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     createSchoolLink: (subscriptionId) => request<SchoolCardDto>('POST', `/me/school/link${subQ(subscriptionId)}`, {}),
     revokeSchoolLink: (subscriptionId) => request<SchoolCardDto>('DELETE', `/me/school/link${subQ(subscriptionId)}`),
     getTeacherView: (token, o) => get<TeacherViewDto>(`/school/${encodeURIComponent(token)}`, o),
+    getShifts: (o) => get<ShiftsDto>('/me/shifts', o),
+    updateShifts: (body) => request<ShiftsDto>('PUT', '/me/shifts', { body }),
+    setShiftOverride: (body) => request<ShiftsDto>('PUT', '/me/shifts/override', { body }),
+    listShare: (o) => get<ShareListDto>('/me/share', o),
+    createShare: (body, subscriptionId) => request<ShareCreatedDto>('POST', `/me/share${subQ(subscriptionId)}`, { body }),
+    revokeShare: (id) => request<void>('DELETE', `/me/share/${encodeURIComponent(id)}`),
+    // the PIN travels in a header, never in the URL (access logs, history)
+    getSharedView: (token, pin, o) => request<SharedViewDto>('GET', `/share/${encodeURIComponent(token)}`, { ...(o ?? {}), ...(pin ? { headers: { 'X-Share-Pin': pin } } : {}) }),
     checkPromo: (body) => request<PromoQuoteDto>('POST', '/promo/check', { body }),
     getAlerts: (o) => get<AlertsDto>('/me/alerts', o),
     updateAlerts: (body, subscriptionId) => request<AlertPersonDto>('PUT', `/me/alerts${subQ(subscriptionId)}`, { body }),

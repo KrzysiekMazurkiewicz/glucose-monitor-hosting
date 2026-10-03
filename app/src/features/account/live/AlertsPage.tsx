@@ -143,7 +143,7 @@ function useSave(onSaved: (x: AlertPersonDto) => void, subscriptionId: string, A
   return { busy, problem, save };
 }
 
-function Switch({ on, label, disabled, onChange, testId }: { on: boolean; label: string; disabled?: boolean; onChange: (v: boolean) => void; testId?: string }) {
+export function Switch({ on, label, disabled, onChange, testId }: { on: boolean; label: string; disabled?: boolean; onChange: (v: boolean) => void; testId?: string }) {
   return (
     <button type="button" role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)} data-testid={testId}
       className={cn('inline-flex h-7 w-12 shrink-0 items-center rounded-full p-1 transition-colors disabled:opacity-60', on ? 'justify-end bg-primary' : 'justify-start bg-border')}>

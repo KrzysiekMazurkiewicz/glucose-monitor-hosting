@@ -83,6 +83,7 @@ export function problemFromResponse(status: number, body: unknown, requestId?: s
     if (typeof body['retryAfterSeconds'] === 'number') p.retryAfterSeconds = body['retryAfterSeconds'];
     if (typeof body['limit'] === 'number') p.limit = body['limit'];
     if (typeof body['current'] === 'number') p.current = body['current'];
+    if (typeof body['triesLeft'] === 'number') p.triesLeft = body['triesLeft'];
     const cause = body['cause'];
     if (cause === 'not_keystore' || cause === 'bad_password' || cause === 'unsupported' || cause === 'no_key') p.cause = cause;
     if (typeof body['resetsAt'] === 'string') p.resetsAt = body['resetsAt'];

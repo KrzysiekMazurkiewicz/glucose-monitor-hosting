@@ -35,6 +35,9 @@ const GearPage = page(() => import('@/features/account/live/GearPage'), 'GearPag
 const AlertsPage = page(() => import('@/features/account/live/AlertsPage'), 'AlertsPage');
 const SchoolPage = page(() => import('@/features/account/live/SchoolPage'), 'SchoolPage');
 const TeacherPage = page(() => import('@/features/account/live/TeacherPage'), 'TeacherPage');
+const ShiftsPage = page(() => import('@/features/account/live/ShiftsPage'), 'ShiftsPage');
+const SharePage = page(() => import('@/features/account/live/SharePage'), 'SharePage');
+const SharedViewPage = page(() => import('@/features/account/live/SharedViewPage'), 'SharedViewPage');
 const AapsPage = page(() => import('@/features/account/live/AapsPage'), 'AapsPage');
 const AdminPage = page(() => import('@/features/admin/AdminPage'), 'AdminPage');
 const AdminLoginPage = page(() => import('@/features/auth/AdminLoginPage'), 'AdminLoginPage');
@@ -100,6 +103,8 @@ export const routes: RouteObject[] = [
       { path: 'dashboard/gear', element: <GearPage /> },
       { path: 'dashboard/alerts', element: <AlertsPage /> },
       { path: 'dashboard/school', element: <SchoolPage /> },
+      { path: 'dashboard/shifts', element: <ShiftsPage /> },
+      { path: 'dashboard/share', element: <SharePage /> },
       { path: 'aaps', element: <AapsShortLink /> },
       { path: 'dashboard/aaps', element: <AapsPage /> },
       { path: 'dashboard/people', element: <Dashboard /> },
@@ -120,4 +125,6 @@ export const routes: RouteObject[] = [
   },
   // the teacher view of the school pack: no site header / footer, no login (a phone on the teacher's desk)
   { path: 's/:token', element: <Suspense fallback={null}><TeacherPage /></Suspense>, errorElement: <RouteError /> },
+  // a read-only link from Udostępnianie (current glucose or the 14-day report): no site chrome, no login
+  { path: 'v/:token', element: <Suspense fallback={null}><SharedViewPage /></Suspense>, errorElement: <RouteError /> },
 ];

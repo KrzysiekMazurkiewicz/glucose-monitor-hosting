@@ -66,6 +66,13 @@ import type {
   GearDto,
   PromoCodeCreate,
   SchoolCardDto,
+  ShareCreatedDto,
+  SharedViewDto,
+  ShareInput,
+  ShareListDto,
+  ShiftsDto,
+  ShiftsInput,
+  ShiftSlot,
   SchoolCardInput,
   TeacherViewDto,
   PromoCodeDto,
@@ -222,6 +229,20 @@ export interface GlucoApi {
   revokeSchoolLink(subscriptionId?: string): Promise<SchoolCardDto>;
   /** GET /v1/school/:token – the teacher view, no login (404 for an unknown / turned-off link); `showValue` false → no `value` / `delta5` in the response */
   getTeacherView(token: string, o?: CallOptions): Promise<TeacherViewDto>;
+  /** GET /v1/me/shifts – the on-call schedule of the account's Telegram recipients (Opieka › Dyżury) */
+  getShifts(o?: CallOptions): Promise<ShiftsDto>;
+  /** PUT /v1/me/shifts – 422 when the night does not start after the day or a recipient is not the account's */
+  updateShifts(body: ShiftsInput): Promise<ShiftsDto>;
+  /** PUT /v1/me/shifts/override – a swap for one day (yesterday to 14 days ahead); recipientId null = back to the schedule */
+  setShiftOverride(body: { day: string; slot: ShiftSlot; recipientId: string | null }): Promise<ShiftsDto>;
+  /** GET /v1/me/share – read-only links and who else has access (Opieka › Udostępnianie) */
+  listShare(o?: CallOptions): Promise<ShareListDto>;
+  /** POST /v1/me/share – 409 share_limit_reached at 20 live links; the PIN comes only in this answer */
+  createShare(body: ShareInput, subscriptionId?: string): Promise<ShareCreatedDto>;
+  /** DELETE /v1/me/share/:id */
+  revokeShare(id: string): Promise<void>;
+  /** GET /v1/share/:token – public; 401 pin_required / pin_invalid, 429 pin_locked, 404 for a revoked or expired link */
+  getSharedView(token: string, pin: string | null, o?: CallOptions): Promise<SharedViewDto>;
   /** POST /v1/promo/check – the price with a promo code before paying (422 promo_invalid + errors[0].code) */
   checkPromo(body: { code: string; planId: string; interval?: 'month' | 'year'; currency?: 'EUR' | 'PLN' | 'USD' }): Promise<PromoQuoteDto>;
   /** GET /v1/me/alerts – alarm rules of every person, Telegram recipients, channels, history (Opieka › Powiadomienia) */
