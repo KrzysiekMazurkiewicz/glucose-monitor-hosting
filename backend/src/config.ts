@@ -236,6 +236,10 @@ const schema = z.object({
   RATE_LIMIT_MAX: z.coerce.number().int().default(120),
   RATE_LIMIT_AUTH_MAX: z.coerce.number().int().default(10),
   RATE_LIMIT_WINDOW: z.string().default('1 minute'),
+  // Limit per konto (znormalizowany e-mail z body), niezależny od IP: nieudane logowania (klient i admin, wspólny licznik) oraz prośby o magic link w oknie RATE_LIMIT_ACCOUNT_WINDOW.
+  RATE_LIMIT_LOGIN_ACCOUNT_MAX: z.coerce.number().int().min(1).default(10),
+  RATE_LIMIT_MAGIC_LINK_ACCOUNT_MAX: z.coerce.number().int().min(1).default(5),
+  RATE_LIMIT_ACCOUNT_WINDOW: z.string().default('15 minutes'),
   // Zaufane proxy dla X-Forwarded-For (patrz parseTrustProxy). Domyślnie false = XFF ignorowany (limit nie do obejścia fałszywym nagłówkiem).
   TRUST_PROXY: trustProxy,
   // Poziom logów pino (API): fatal | error | warn | info | debug | trace | silent.
@@ -370,7 +374,7 @@ export type AppConfig = {
   s3: { endpoint: string; region: string; bucket: string; accessKeyId: string; secretAccessKey: string };
   backupPassphrase: string;
   backupRetentionDays: number;
-  rateLimit: { max: number; authMax: number; window: string };
+  rateLimit: { max: number; authMax: number; window: string; loginAccountMax: number; magicLinkAccountMax: number; accountWindow: string };
   /** Zaufane proxy (X-Forwarded-For); domyślnie false. */
   trustProxy: TrustProxy;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
@@ -489,7 +493,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     },
     backupPassphrase: e.BACKUP_PASSPHRASE,
     backupRetentionDays: e.BACKUP_RETENTION_DAYS,
-    rateLimit: { max: e.RATE_LIMIT_MAX, authMax: e.RATE_LIMIT_AUTH_MAX, window: e.RATE_LIMIT_WINDOW },
+    rateLimit: {
+      max: e.RATE_LIMIT_MAX, authMax: e.RATE_LIMIT_AUTH_MAX, window: e.RATE_LIMIT_WINDOW,
+      loginAccountMax: e.RATE_LIMIT_LOGIN_ACCOUNT_MAX, magicLinkAccountMax: e.RATE_LIMIT_MAGIC_LINK_ACCOUNT_MAX, accountWindow: e.RATE_LIMIT_ACCOUNT_WINDOW,
+    },
     trustProxy: e.TRUST_PROXY,
     logLevel: e.LOG_LEVEL,
     aaps: {

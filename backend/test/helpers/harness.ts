@@ -68,7 +68,7 @@ export async function createHarness(o: { env?: Record<string, string>; start?: s
     APK_VAULT_DIR: join(aapsDir, 'vault'), AAPS_KEY_DIR: join(aapsDir, 'keytmp'), AAPS_RUNNER: 'fake', AAPS_MIN_FREE_GB: '0',
     DATABASE_URL: url, JWT_SECRET: 'x'.repeat(48), ENCRYPTION_KEY: generateKeyB64(), BASE_DOMAIN: 'ns.example.test',
     NODE_MEMORY_MB: '4000', NODE_RESERVE_MB: '3000', INSTANCE_MEM_LIMIT_MB: '192', // 5 slotów
-    RATE_LIMIT_MAX: '100000', RATE_LIMIT_AUTH_MAX: '100000', LOG_LEVEL: 'silent', TELEGRAM_BOT_USERNAME: 'GlucoHostTestBot', ...o.env,
+    RATE_LIMIT_MAX: '100000', RATE_LIMIT_AUTH_MAX: '100000', RATE_LIMIT_LOGIN_ACCOUNT_MAX: '100000', RATE_LIMIT_MAGIC_LINK_ACCOUNT_MAX: '100000', LOG_LEVEL: 'silent', TELEGRAM_BOT_USERNAME: 'GlucoHostTestBot', ...o.env,
   });
   const db = new pg.Pool({ connectionString: url, max: 20 });
   const clock = new FakeClock(o.start ?? T0);

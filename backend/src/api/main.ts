@@ -1,3 +1,4 @@
+import { Redis } from 'ioredis';
 import { migrate } from '../db.js';
 import { buildDevFromEnv, devFakesRequested } from '../dev-runtime.js';
 import { seedPlans } from '../seed.js';
@@ -8,8 +9,12 @@ const dev = devFakesRequested() ? buildDevFromEnv() : null; // tryb dev: fake'i 
 const { ctx, config } = dev ?? buildFromEnv('api');
 if (process.env.AUTO_MIGRATE !== 'false') await migrate(ctx.db);
 if (dev) await seedPlans(ctx.db); // idempotentny upsert planów (dev nie wymaga osobnego `npm run seed`)
-const app = await buildApp(ctx);
+// Osobne połączenie dla limitu żądań: bez kolejki offline i z krótkim timeoutem, więc niedostępny Redis daje szybki błąd (żądanie przechodzi bez limitu),
+// a nie wiszące żądanie (połączenie BullMQ ma maxRetriesPerRequest=null i czeka w nieskończoność).
+const rateLimitRedis = dev ? undefined : new Redis(config.redisUrl, { connectionName: 'glucohost-api-rate-limit', enableOfflineQueue: false, maxRetriesPerRequest: 1, connectTimeout: 2000, commandTimeout: 500 });
+rateLimitRedis?.on('error', (e: Error) => ctx.log.warn({ err: e.message }, 'rate-limit redis error'));
+const app = await buildApp(ctx, { rateLimitRedis });
 const stopBackground = dev?.startBackground();
 await app.listen({ port: config.port, host: '0.0.0.0' });
 console.log(JSON.stringify({ level: 'info', msg: 'api listening', port: config.port, ...(dev ? { mode: 'dev-fakes', webhookSecret: ctx.config.stripeWebhookSecret ? 'from STRIPE_WEBHOOK_SECRET' : 'whsec_fake_test_secret' } : {}) }));
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, async () => { await app.close(); await stopBackground?.(); await ctx.db.end(); process.exit(0); });
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, async () => { await app.close(); await stopBackground?.(); rateLimitRedis?.disconnect(); await ctx.db.end(); process.exit(0); });
