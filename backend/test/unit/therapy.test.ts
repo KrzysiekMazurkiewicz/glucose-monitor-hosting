@@ -60,7 +60,7 @@ describe('Nightscout profile and temp basals', () => {
 describe('journal → Nightscout documents (safety)', () => {
   it('a meal is a text note by default – no carbs field the loop could use', () => {
     const d = treatmentDoc(entry({ kind: 'meal', title: 'Obiad', carbs: '45', tags: ['szkoła'], note: 'pizza' }), { values: false, locale: 'pl' });
-    expect(d).toMatchObject({ eventType: 'Note', enteredBy: 'GlucoHost', created_at: '2026-03-10T11:30:00.000Z', glucohost_id: '11111111-1111-1111-1111-111111111111' });
+    expect(d).toMatchObject({ eventType: 'Note', enteredBy: 'GlucoHost', created_at: '2026-03-10T11:30:00.000Z', glucohost_id: '11111111-1111-1111-1111-111111111111', identifier: '11111111-1111-1111-1111-111111111111' });
     expect(d).not.toHaveProperty('carbs');
     expect(d.notes).toBe('Posiłek: Obiad · 45 g węglowodanów #szkoła – pizza');
     const ins = treatmentDoc(entry({ kind: 'insulin', insulin: 3.5 }), { values: false, locale: 'en' });

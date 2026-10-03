@@ -5,15 +5,23 @@ import { containerNameFor } from '../services/instance-spec.js';
 /**
  * Czyta API instancji Nightscout po sieci instancji (`http://ns-<subdomain>:1337`), tak jak sonda statusu.
  * Uwierzytelnienie: nagłówek `api-secret` = SHA-1 z API_SECRET (format Nightscouta); sekret nie opuszcza procesu.
+ *
+ * `baseUrl` (np. `http://127.0.0.1:1337`) kieruje każdą subdomenę na jedną instancję – tylko testy z prawdziwym
+ * Nightscoutem (`NS_REAL_URL`). Bez niego adresem zostaje kontener `ns-<subdomena>`.
  */
 export class HttpNightscoutReader implements NightscoutReader {
-  constructor(private timeoutMs = 5000, private scheme: 'http' = 'http') {}
+  constructor(private timeoutMs = 5000, private scheme: 'http' = 'http', private baseUrl?: string) {}
+
+  private urlFor(subdomain: string, path: string): string {
+    const base = (this.baseUrl ? this.baseUrl : `${this.scheme}://${containerNameFor(subdomain)}:1337`).replace(/\/$/, '');
+    return base + (path.startsWith('/') ? path : `/${path}`);
+  }
 
   async get(i: { subdomain: string; apiSecret: string }, path: string): Promise<unknown> {
     const ctl = new AbortController();
     const t = setTimeout(() => ctl.abort(), this.timeoutMs);
     try {
-      const res = await fetch(`${this.scheme}://${containerNameFor(i.subdomain)}:1337${path}`, {
+      const res = await fetch(this.urlFor(i.subdomain, path), {
         headers: { 'api-secret': createHash('sha1').update(i.apiSecret).digest('hex'), accept: 'application/json' },
         signal: ctl.signal,
       });
@@ -28,7 +36,7 @@ export class HttpNightscoutReader implements NightscoutReader {
     const ctl = new AbortController();
     const t = setTimeout(() => ctl.abort(), this.timeoutMs);
     try {
-      const res = await fetch(`${this.scheme}://${containerNameFor(i.subdomain)}:1337${path}`, {
+      const res = await fetch(this.urlFor(i.subdomain, path), {
         method,
         headers: {
           'api-secret': createHash('sha1').update(i.apiSecret).digest('hex'),
