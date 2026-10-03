@@ -15,8 +15,9 @@ export async function run() {
   const st = memStorage();
   const api = adapter.createHttpApi(API, { storage: st, fetchImpl: recordingFetch(() => label) });
   const L = (s: string) => { label = s; };
-  L('getPlans'); const plans = await api.getPlans();
-  check('adapter frontu', 'getPlans() → trial i standard (Plus nieaktywny schowany), maxInstances number, prices.month.PLN.purchasable', Array.isArray(plans) && eq(plans.map((p: any) => p.id).sort(), ['standard', 'trial']) && plans.every((p: any) => typeof p.maxInstances === 'number') && plans.find((p: any) => p.id === 'standard')?.prices?.month?.PLN?.purchasable === true);
+  L('getPlans'); const catalog = await api.getPlans();
+  const plans = catalog?.items;
+  check('adapter frontu', 'getPlans() → {suggestedCurrency, items: trial i standard (Plus nieaktywny schowany), maxInstances number, prices.month.PLN.purchasable}', ['EUR', 'PLN', 'USD'].includes(catalog?.suggestedCurrency) && Array.isArray(plans) && eq(plans.map((p: any) => p.id).sort(), ['standard', 'trial']) && plans.every((p: any) => typeof p.maxInstances === 'number') && plans.find((p: any) => p.id === 'standard')?.prices?.month?.PLN?.purchasable === true);
   L('getPaymentCapabilities'); const caps = await api.getPaymentCapabilities();
   check('adapter frontu', 'getPaymentCapabilities(): card/blik/p24/sepa_debit, waluty EUR+PLN, blikMode manual_renewal, reminderDays [7,3,1]', eq(caps.currencies, { card: ['EUR', 'PLN'], blik: ['PLN'], p24: ['PLN'], sepa_debit: ['EUR'] }) && caps.blikMode === 'manual_renewal' && eq(caps.reminderDays, [7, 3, 1]));
   L('getStatus'); check('adapter frontu', 'getStatus() → capacity.{total,taken,free}', typeof (await api.getStatus()).capacity.free === 'number');
