@@ -57,10 +57,13 @@ describe('School pack (/dashboard/school)', () => {
     expect(['ok', 'low', 'high']).toContain(card.dataset.status);
     expect(screen.getByRole('link', { name: /Kamil/ })).toHaveAttribute('href', 'tel:600100200');
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+    expect(document.head.querySelector('meta[name="robots"]')).toHaveAttribute('content', 'noindex');
     expect(api.getDb().school![api.getDb().subscription!.id]!.viewedAt).not.toBeNull();
     unmount();
+    expect(document.head.querySelector('meta[name="robots"]')).toBeNull();
     renderApp('/s/nopeNopeNopeNopeNope00', api);
     expect(await screen.findByTestId('teacher-gone')).toHaveTextContent('Ten link nie działa');
+    expect(document.head.querySelector('meta[name="robots"]')).toHaveAttribute('content', 'noindex');
   });
 
   it('is translated (en)', async () => {
