@@ -1,0 +1,17 @@
+# GlucoHost – PLANY PŁATNE w trybie testowym Stripe. NAKŁADKA na docker-compose.yml + docker-compose.test-mode.yml (staging QNAP).
+# Po co: `api` stoi wyłącznie w sieci `back` (internal: true, bez wyjścia na internet), a przy planach płatnych API samo woła api.stripe.com:
+# klient Stripe, sesja Checkout, kupon, anulowanie/wznowienie subskrypcji, skrypt stripe-sync-prices. Bez tej nakładki checkout kończy się błędem połączenia.
+# Sieć `egress` daje TYLKO ruch wychodzący (bez opublikowanych portów; nic z zewnątrz nie dochodzi tędy do API). Orchestrator ma internet przez glucohost-ns.
+# Nie używaj przy FREE_PLAN_ONLY_TEST_MODE=true (wtedy API nie rozmawia ze Stripe). Opis: README-STAGING.md → „Plany płatne (Stripe, tryb testowy)”.
+#
+# Użycie (z deploy/staging/), ta sama lista plików we WSZYSTKICH poleceniach compose:
+#   docker compose -f docker-compose.yml -f docker-compose.test-mode.yml -f docker-compose.stripe.yml --env-file .env.staging --profile real-deps config --quiet
+name: glucohost-staging
+
+networks:
+  egress:
+    name: glucohost-staging-egress
+
+services:
+  api:
+    networks: [back, egress]

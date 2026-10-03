@@ -8,6 +8,14 @@ export type BillingMode = 'recurring' | 'manual_renewal';
 /** Jedno źródło prawdy dla enuma metod (zod, openapi i test zgodności korzystają z tej listy). Kolejność = kolejność w odpowiedziach API. */
 export const PAYMENT_METHODS = ['card', 'blik', 'paypal', 'p24', 'sepa_debit'] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+/**
+ * Ograniczenia Stripe (sprawdzone na koncie testowym 2026-10-03): metoda niezgodna z walutą albo trybem daje w sesji Checkout błąd 400,
+ * a nie znika z listy. BLIK tylko PLN, SEPA tylko EUR, P24 tylko jednorazowo (Stripe przyjmuje też EUR, sprzedajemy w PLN).
+ */
+export const METHOD_CURRENCY_RESTRICTIONS: Partial<Record<PaymentMethod, readonly string[]>> = { blik: ['PLN'], p24: ['PLN'], sepa_debit: ['EUR'] };
+export const ONE_TIME_ONLY_METHODS: readonly PaymentMethod[] = ['p24'];
+export const methodSupports = (method: PaymentMethod, currency: string, mode: BillingMode): boolean =>
+  (METHOD_CURRENCY_RESTRICTIONS[method]?.includes(currency.toUpperCase()) ?? true) && !(mode === 'recurring' && ONE_TIME_ONLY_METHODS.includes(method));
 
 export interface CheckoutRequest {
   /** Nasz identyfikator subskrypcji – trafia do metadata u dostawcy (gh_subscription_id). */
@@ -48,6 +56,17 @@ export class WebhookSignatureError extends Error {
   }
 }
 
+/**
+ * Dostawca odrzucił żądanie albo był nieosiągalny. Bez `statusCode`: kod HTTP dostawcy (np. 401 przy złym kluczu Stripe) nie może trafić
+ * do odpowiedzi API, bo front potraktowałby go jak własny (401 = wylogowanie). API odpowiada 502 `payment_provider_error`.
+ */
+export class PaymentProviderError extends Error {
+  constructor(message: string, readonly info: { type?: string; code?: string; providerStatus?: number; requestId?: string; param?: string }) {
+    super(message);
+    this.name = 'PaymentProviderError';
+  }
+}
+
 export interface PaymentProvider {
   readonly name: string;
   ensureCustomer(i: { accountId: string; email: string; existingCustomerId?: string | null }): Promise<{ customerId: string }>;
@@ -63,6 +82,11 @@ export interface PaymentProvider {
    * Dostawca, który bez id nie wystawi sesji, zwraca false — checkout wtedy 422 `price_not_purchasable`.
    */
   purchasablePrice(stripePriceId: string | null): boolean;
+  /**
+   * Faktura opłacona danym PaymentIntentem. Od API 2025-03-31.basil Charge, PaymentIntent i Invoice nie wskazują już na siebie
+   * nawzajem, a zwrot (`charge.refunded`) i spór (`charge.dispute.created`) niosą tylko `payment_intent`. Brak powiązania = null.
+   */
+  invoiceIdForPaymentIntent?(paymentIntentId: string): Promise<string | null>;
 }
 
 // ------------------------------------------------------------------ odczyty z Nightscouta (orchestrator)

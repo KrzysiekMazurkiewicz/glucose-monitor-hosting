@@ -713,6 +713,7 @@
   "problem_payment_declined": "Die Zahlung wurde abgelehnt. Es wurde nichts abgebucht. Versuchen Sie eine andere Zahlungsart.",
   "problem_payment_not_found": "Diese Zahlung existiert nicht mehr. Laden Sie die Liste neu.",
   "problem_payment_not_received_on_admin_suspended": "Diese Zahlung ging nicht auf einem vom Administrator gesperrten Konto ein und kann daher nicht als erstattet markiert werden.",
+  "problem_payment_provider_error": "Der Zahlungsanbieter antwortet gerade nicht. Es wurde nichts abgebucht. Bitte versuchen Sie es in ein paar Minuten erneut.",
   "problem_plan_not_found": "Dieser Tarif ist nicht verfügbar.",
   "problem_provisioning_failed": "Die Einrichtung Ihrer Instanz konnte nicht abgeschlossen werden. Sie können es gefahrlos erneut versuchen.",
   "problem_rate_limited": "Zu viele Versuche. Bitte warten Sie einen Moment und versuchen Sie es erneut.",

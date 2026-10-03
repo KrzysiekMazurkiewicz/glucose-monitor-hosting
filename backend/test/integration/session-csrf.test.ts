@@ -442,7 +442,7 @@ describe('staging na fake\'ach: symulacja płatności (src/dev-pay.ts, scripts/s
     for (const k of ['SESSION_BEARER_ENABLED', 'RETENTION_DAYS', 'DELETION_WARNING_DAYS', 'PAYMENT_METHODS']) expect(env).toMatch(new RegExp(`^${k}=`, 'm'));
     expect(compose.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n')).not.toMatch(/docker\.sock/); // żadnego montowania socketu Dockera (komentarze pomijamy)
     expect(compose).toMatch(/internal: true/);
-    expect(nginx).toMatch(/location \/v1\/webhooks\/ \{\s+return 404;/);
+    expect(nginx).toMatch(/location \/v1\/webhooks \{\s+return 404;/); // poza POST /v1/webhooks/stripe (test/integration/nginx-webhook.test.ts)
     expect(nginx).toMatch(/proxy_set_header X-Forwarded-Proto/);
     // wszystkie zmienne z .env.staging.example, które config backendu zna, przechodzą walidację (z podstawionymi sekretami)
     const vals: Record<string, string> = { POSTGRES_PASSWORD: 'a'.repeat(48), JWT_SECRET: 'j'.repeat(48), ENCRYPTION_KEY: generateKeyB64(), STRIPE_WEBHOOK_SECRET: 'whsec_' + 'b'.repeat(64) };

@@ -7,12 +7,12 @@
 | Metoda | Waluty | Tryb | Uwagi |
 |---|---|---|---|
 | `card` (w tym Apple Pay / Google Pay – to nadal `card` w Stripe) | EUR, PLN (waluty aktywnych planów) | `recurring` | portfele wymagają konfiguracji domeny/wallet na koncie Stripe – poza backendem |
-| `paypal` | EUR, PLN | `recurring` | **do weryfikacji na Stripe test** (dostępność PayPal recurring na koncie); domyślnie wyłączony (`PAYPAL_ENABLED=true` albo wpis w `PAYMENT_METHODS`); można wymusić `paypal:manual_renewal` |
+| `paypal` | EUR, PLN | `recurring` | sprawdzone w piaskownicy Stripe (2026-10-03); na koncie live wymaga aktywacji PayPal; domyślnie wyłączony (`PAYPAL_ENABLED=true` albo wpis w `PAYMENT_METHODS`); można wymusić `paypal:manual_renewal` |
 | `blik` | tylko PLN | `manual_renewal`, dopóki `BLIK_RECURRING_ENABLED=false` | `recurring` tylko po włączeniu flagi (API Stripe w preview) |
 | `p24` (Przelewy24) | tylko PLN | `manual_renewal` | płatność jednorazowa + przypomnienia (`REMINDER_DAYS`), odnowienie `POST /v1/me/renew` |
-| `sepa_debit` | tylko EUR | `recurring` | **do weryfikacji na Stripe test**; polecenie zapłaty rozlicza się z opóźnieniem – aktywacja po `invoice.paid` |
+| `sepa_debit` | tylko EUR | `recurring` | sprawdzone w piaskownicy Stripe (2026-10-03); polecenie zapłaty rozlicza się z opóźnieniem – aktywacja po `invoice.paid` (sesja kończy się `unpaid`) |
 
-`manual_renewal` = jednorazowa płatność (Stripe Checkout, `mode=payment`), `recurring` = subskrypcja Stripe (`mode=subscription`, wymaga `stripe_price_id` planu).
+`manual_renewal` = jednorazowa płatność (Stripe Checkout, `mode=payment`), `recurring` = subskrypcja Stripe (`mode=subscription`; cena z `plan_prices.stripe_price_id`, a bez niej `price_data`).
 
 ## Konfiguracja
 
@@ -31,4 +31,4 @@
 
 ## Niezweryfikowane
 
-Żadna z nowych metod nie była uruchamiana na prawdziwym Stripe (nawet test mode): `StripePaymentProvider` ustawia tylko `allowed_payment_method_types` (od API `2026-09-30.endive` zamiast `payment_method_types`: metoda wyłączona w Dashboardzie albo niezgodna z walutą/kwotą nie daje błędu, tylko znika z Checkout). Do sprawdzenia: PayPal recurring, SEPA Debit (mandat, opóźnione rozliczenie), P24 w `mode=payment`, wymagane ustawienia konta, a także czy plany mają `stripe_price_id` w obu walutach.
+Sprawdzone na koncie testowym Stripe 2026-10-03 (lokalnie przez `stripe listen`: karta, BLIK, P24, SEPA, PayPal, BLIK recurring w piaskownicy): metoda niezgodna z walutą albo trybem daje w sesji Checkout **400 całej sesji** (nie znika z listy), dlatego API odrzuca ją wcześniej (`422 currency_not_supported_for_method`), a `StripePaymentProvider` wysyła tylko metodę zgodną z `methodSupports` (`src/ports.ts`: BLIK tylko PLN, SEPA tylko EUR, P24 tylko jednorazowo). Metoda wyłączona w Dashboardzie też daje 400; API odpowiada wtedy `502 payment_provider_error`. SEPA rozliczane jest później: sesja kończy się `payment_status=unpaid`, wpłatę potwierdza `invoice.paid` po kilkunastu sekundach (w trybie live dni).
