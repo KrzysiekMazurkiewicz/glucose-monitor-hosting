@@ -83,7 +83,7 @@ export function StepAccount() {
               key={m}
               htmlFor={`auth-${m}`}
               className={cn(
-                'flex min-h-[56px] cursor-pointer items-start gap-3 rounded-xl border-2 border-border bg-surface px-4 py-3.5 has-[:focus-visible]:outline has-[:focus-visible]:outline-[3px] has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-primary',
+                'flex min-h-[56px] cursor-pointer items-start gap-3 rounded-xl border-2 border-border bg-surface px-4 py-3.5 has-focus-visible:outline-solid has-focus-visible:outline-[3px] has-focus-visible:outline-offset-2 has-focus-visible:outline-primary',
                 draft.authMode === m && 'border-primary bg-primary-soft',
               )}
             >
@@ -129,7 +129,7 @@ export function StepAccount() {
           {errors[F.password] ? <FieldError id="pw-err">{errors[F.password]}</FieldError> : null}
         </div>
       ) : (
-        <Banner tone="info" role="note" className="!mb-0">
+        <Banner tone="info" role="note" className="mb-0!">
           <p className="flex items-start gap-2"><Mail aria-hidden="true" className="mt-1 h-4 w-4 shrink-0" />{t('magic_note')}</p>
         </Banner>
       )}

@@ -39,7 +39,7 @@ function Switch({ id, checked, onChange, label, hint, hintId }: { id: string; ch
     <div className="grid gap-1">
       <label htmlFor={id} className="flex cursor-pointer items-center gap-3 font-bold">
         <input id={id} type="checkbox" role="switch" checked={checked} onChange={(e) => onChange(e.target.checked)} aria-describedby={hintId} className="peer sr-only" data-testid="bw-allday" />
-        <span aria-hidden="true" className="relative block h-7 w-12 shrink-0 rounded-full peer-focus-visible:outline peer-focus-visible:outline-[3px] peer-focus-visible:outline-offset-2 peer-focus-visible:outline-primary">
+        <span aria-hidden="true" className="relative block h-7 w-12 shrink-0 rounded-full peer-focus-visible:outline-solid peer-focus-visible:outline-[3px] peer-focus-visible:outline-offset-2 peer-focus-visible:outline-primary">
           <span className={cn('absolute inset-0 rounded-full border-2 transition-colors', checked ? 'border-primary bg-primary' : 'border-input-border bg-surface2')} />
           <span className={cn('absolute left-1 top-1 h-5 w-5 rounded-full transition-transform', checked ? 'translate-x-5 bg-primary-foreground' : 'bg-muted')} />
         </span>

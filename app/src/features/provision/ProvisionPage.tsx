@@ -215,7 +215,7 @@ export function ProvisionPage() {
         ) : null}
 
         {data?.state === 'failed' ? (
-          <div ref={failRef} tabIndex={-1} className="outline-none">
+          <div ref={failRef} tabIndex={-1} className="outline-hidden">
             <Banner tone="bad" role="alert" title={t('pv_failed_h')} data-testid="prov-failed">
               <p>{data.rolledBack ? t('pv_rolled_back_p') : t('pv_failed_p')}</p>
               <a href={`mailto:${config.supportEmail}`} className={cn(buttonVariants({ variant: 'secondary' }), 'mt-2 no-underline')} data-testid="contact-support">{t('susp_contact')}</a>
@@ -224,10 +224,10 @@ export function ProvisionPage() {
         ) : null}
 
         {data?.state === 'ready' ? (
-          <div ref={readyRef} tabIndex={-1} className="rounded-[14px] border-2 border-ok bg-ok-bg p-[22px] outline-none" data-testid="prov-ready">
+          <div ref={readyRef} tabIndex={-1} className="rounded-lg border-2 border-ok bg-ok-bg p-[22px] outline-hidden" data-testid="prov-ready">
             <h2 className="mb-1.5 flex items-center gap-2 text-[1.5rem]"><Check aria-hidden="true" className="h-6 w-6" />{t('pv_ready_h')}</h2>
             <p className="m-0">{t('pv_ready_p')}</p>
-            <div className="my-3 flex flex-wrap items-center gap-2 rounded-[10px] border border-border bg-surface px-3.5 py-3 font-mono [overflow-wrap:anywhere]">
+            <div className="my-3 flex flex-wrap items-center gap-2 rounded-[10px] border border-border bg-surface px-3.5 py-3 font-mono wrap-anywhere">
               <span className="min-w-0 flex-1" data-testid="instance-url">{data.url}</span>
               <Button
                 size="sm"

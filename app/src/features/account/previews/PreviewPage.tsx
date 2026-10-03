@@ -42,7 +42,7 @@ export function PreviewPage() {
       <div data-testid={`preview-${screen}`} className="flex flex-col gap-5">
         <div className="flex flex-col gap-1">
           {group ? <span className="text-[0.8rem] text-muted">{tl(tr, `an_g_${group}`)}</span> : null}
-          <PageHeading title={t[screen].title} className="!m-0 text-[2rem] font-extrabold tracking-[-0.035em]" />
+          <PageHeading title={t[screen].title} className="m-0! text-[2rem] font-extrabold tracking-[-0.035em]" />
         </div>
         {notice}
         <Screen t={t} />

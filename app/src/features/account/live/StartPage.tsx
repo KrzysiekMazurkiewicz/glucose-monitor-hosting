@@ -49,7 +49,7 @@ export function StartPage() {
   const heading = (
     <div className="flex flex-col gap-1">
       <span className="text-[0.8rem] text-muted">{date.charAt(0).toUpperCase() + date.slice(1)}</span>
-      <PageHeading title={greeting} className="!m-0 text-[2rem] font-extrabold tracking-[-0.035em]" />
+      <PageHeading title={greeting} className="m-0! text-[2rem] font-extrabold tracking-[-0.035em]" />
     </div>
   );
 
@@ -91,7 +91,7 @@ export function StartPage() {
           <>
             <HeroCard rows={rows} now={now} lang={lang} L={L} daysLabel={(n) => t('days_count', { count: n })} />
             <Tiles rows={rows} glucose={glucose.data ?? []} lang={lang} L={L} />
-            <section className="flex flex-col rounded-[18px] border border-border bg-surface" aria-labelledby="start-plan-h" data-testid="start-plans">
+            <section className="flex flex-col rounded-xl border border-border bg-surface" aria-labelledby="start-plan-h" data-testid="start-plans">
               <div className="flex flex-wrap items-baseline justify-between gap-3 px-[22px] pb-3 pt-5">
                 <h2 id="start-plan-h" className="m-0 text-[1.05rem] font-bold">{L.home.planH}</h2>
                 <span className="text-[0.8rem] text-muted">{paidOffered ? L.home.planP : L.home.planTestMode}</span>
@@ -143,7 +143,7 @@ export function StartPage() {
             </section>
             <div className="flex flex-wrap gap-4">
               {rows.some((r) => isTrial(r.sub)) ? <Without rows={rows} lang={lang} L={L} /> : null}
-              <section className="flex flex-[1_1_320px] flex-col gap-2.5 rounded-[18px] bg-primary-soft p-[22px]" data-testid="start-plus">
+              <section className="flex flex-[1_1_320px] flex-col gap-2.5 rounded-xl bg-primary-soft p-[22px]" data-testid="start-plus">
                 <h2 className="m-0 flex items-center gap-2 text-[0.95rem] font-bold text-primary"><Clock3 aria-hidden="true" className="h-4 w-4" />{L.home.plusH}</h2>
                 <p className="m-0 text-[0.875rem] leading-relaxed">{L.home.plusP}</p>
                 <p className="m-0 text-[0.8rem] leading-normal text-muted">{L.home.plusFree}</p>
@@ -195,12 +195,12 @@ function HeroCard({ rows, now, lang, L, daysLabel }: { rows: Row[]; now: number;
   return (
     <section className="flex flex-wrap items-center gap-7 rounded-[22px] p-7 text-[#F6F4EF] dark:border dark:border-white/10" style={{ background: c.bg }} data-testid={`start-hero-${kind}`}>
       <div className="flex min-w-0 flex-[1_1_380px] flex-col gap-3.5">
-        <span className="self-start rounded-full bg-white/[.08] px-2.5 py-[5px] text-[0.75rem] font-bold uppercase tracking-[0.06em]" style={{ color: c.accent }}>{copy.kicker}</span>
-        <span className="text-[clamp(1.6rem,3vw,2.25rem)] font-extrabold leading-[1.08] tracking-[-0.035em] [text-wrap:balance]">{copy.title}</span>
-        {copy.desc ? <span className="max-w-[560px] text-[0.95rem] leading-relaxed text-[#C9D1CF] [text-wrap:pretty]">{copy.desc}</span> : null}
+        <span className="self-start rounded-full bg-white/8 px-2.5 py-[5px] text-[0.75rem] font-bold uppercase tracking-[0.06em]" style={{ color: c.accent }}>{copy.kicker}</span>
+        <span className="text-[clamp(1.6rem,3vw,2.25rem)] font-extrabold leading-[1.08] tracking-[-0.035em] text-balance">{copy.title}</span>
+        {copy.desc ? <span className="max-w-[560px] text-[0.95rem] leading-relaxed text-[#C9D1CF] text-pretty">{copy.desc}</span> : null}
         <div className="flex flex-wrap gap-2.5 pt-1">
           <Link to="/dashboard/billing" className="flex h-12 items-center rounded-[13px] px-[22px] text-[0.95rem] font-extrabold text-[#14201E] no-underline hover:text-[#14201E] hover:opacity-90" style={{ background: c.accent }}>{copy.cta}</Link>
-          <Link to="/dashboard/billing#plany" className="flex h-12 items-center rounded-[13px] border border-white/20 px-[18px] text-[0.95rem] font-semibold text-[#F6F4EF] no-underline hover:bg-white/[.06] hover:text-white">{h.compare}</Link>
+          <Link to="/dashboard/billing#plany" className="flex h-12 items-center rounded-[13px] border border-white/20 px-[18px] text-[0.95rem] font-semibold text-[#F6F4EF] no-underline hover:bg-white/6 hover:text-white">{h.compare}</Link>
         </div>
       </div>
       {days !== null && kind !== 'suspended' && kind !== 'overdue' ? (
@@ -209,7 +209,7 @@ function HeroCard({ rows, now, lang, L, daysLabel }: { rows: Row[]; now: number;
             <span className="text-[4.5rem] font-extrabold leading-[0.9] tracking-[-0.06em]" style={{ color: c.accent }}>{days}</span>
             <span className="text-[1rem] text-[#C9D1CF]">{daysLabel(days).replace(/^\d+\s*/, '')} {h.daysLeft}</span>
           </div>
-          <div aria-hidden="true" className="h-1.5 overflow-hidden rounded bg-white/[.12]"><div className="h-full" style={{ width: `${pct}%`, background: c.accent }} /></div>
+          <div aria-hidden="true" className="h-1.5 overflow-hidden rounded bg-white/12"><div className="h-full" style={{ width: `${pct}%`, background: c.accent }} /></div>
           <div className="flex justify-between text-[0.75rem] text-[#A9B3B1]"><span>{formatDate(new Date(start), lang)}</span><span>{d(trialEnd!)}</span></div>
         </div>
       ) : null}
@@ -236,18 +236,18 @@ function GrantHero({ rows, now, lang, L, daysLabel }: { rows: Row[]; now: number
     <section className="relative flex flex-wrap items-center gap-7 overflow-hidden rounded-[22px] p-7 text-[#F6F4EF] dark:border dark:border-white/10" style={{ background: c.bg }} data-testid="start-hero-granted">
       <div aria-hidden="true" className="pointer-events-none absolute -right-16 -top-20 h-64 w-64 rounded-full bg-[#7FDCB5]/10 blur-3xl" />
       <div className="relative flex min-w-0 flex-[1_1_380px] flex-col gap-3.5">
-        <span className="inline-flex items-center gap-1.5 self-start rounded-full bg-white/[.08] px-2.5 py-[5px] text-[0.75rem] font-bold uppercase tracking-[0.06em] ring-1 ring-white/10" style={{ color: c.accent }}>
+        <span className="inline-flex items-center gap-1.5 self-start rounded-full bg-white/8 px-2.5 py-[5px] text-[0.75rem] font-bold uppercase tracking-[0.06em] ring-1 ring-white/10" style={{ color: c.accent }}>
           <Gift aria-hidden="true" className="h-3.5 w-3.5" />{h.grantKicker} · {plan}
         </span>
-        <span className="text-[clamp(1.6rem,3vw,2.25rem)] font-extrabold leading-[1.08] tracking-[-0.035em] [text-wrap:balance]">
+        <span className="text-[clamp(1.6rem,3vw,2.25rem)] font-extrabold leading-[1.08] tracking-[-0.035em] text-balance">
           {until ? fill(h.grantTitleUntil, { who, date: d(until) }) : fill(h.grantTitleForever, { who })}
         </span>
-        <span className="max-w-[560px] text-[0.95rem] leading-relaxed text-[#C9D1CF] [text-wrap:pretty]">{fill(until ? h.grantDescUntil : h.grantDesc, { plan })}</span>
+        <span className="max-w-[560px] text-[0.95rem] leading-relaxed text-[#C9D1CF] text-pretty">{fill(until ? h.grantDescUntil : h.grantDesc, { plan })}</span>
         <div className="flex flex-wrap gap-2.5 pt-1">
           <Link to="/dashboard/billing" className="flex h-12 items-center rounded-[13px] px-[22px] text-[0.95rem] font-extrabold text-[#1E1838] no-underline hover:text-[#1E1838] hover:opacity-90" style={{ background: c.accent }}>{h.grantCta}</Link>
         </div>
       </div>
-      <div className="relative flex flex-[0_1_260px] flex-col gap-2.5 rounded-2xl bg-white/[.06] p-5 ring-1 ring-white/10 backdrop-blur-sm" data-testid="start-grant-term">
+      <div className="relative flex flex-[0_1_260px] flex-col gap-2.5 rounded-2xl bg-white/6 p-5 ring-1 ring-white/10 backdrop-blur-xs" data-testid="start-grant-term">
         {days === null ? (
           <>
             <InfinityIcon aria-hidden="true" className="h-14 w-14" style={{ color: c.accent }} strokeWidth={2.2} />
@@ -260,7 +260,7 @@ function GrantHero({ rows, now, lang, L, daysLabel }: { rows: Row[]; now: number
               <span className="text-[4rem] font-extrabold leading-[0.9] tracking-[-0.06em]" style={{ color: c.accent }}>{days}</span>
               <span className="text-[0.95rem] text-[#C9D1CF]">{daysLabel(days).replace(/^\d+\s*/, '')} {h.grantLeft}</span>
             </div>
-            <div aria-hidden="true" className="h-1.5 overflow-hidden rounded bg-white/[.12]"><div className="h-full" style={{ width: `${pct}%`, background: c.accent }} /></div>
+            <div aria-hidden="true" className="h-1.5 overflow-hidden rounded bg-white/12"><div className="h-full" style={{ width: `${pct}%`, background: c.accent }} /></div>
             <div className="flex justify-between text-[0.75rem] text-[#A9B3B1]"><span>{d(g.grantedAt)}</span><span>{d(until!)}</span></div>
           </>
         )}
@@ -306,7 +306,7 @@ function Total({ rows, plans, lang, L }: { rows: Row[]; plans: Parameters<typeof
   const sum = [...sums].map(([cur, minor]) => formatMoney(minor, cur as Currency, lang)).join(' + ');
   const first = trialEndOf(rows);
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 rounded-b-[18px] border-t border-border bg-surface2/50 px-[22px] py-4">
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-b-xl border-t border-border bg-surface2/50 px-[22px] py-4">
       <span className="text-[0.875rem] text-muted" data-testid="start-total">
         {sum ? (
           <>
@@ -325,7 +325,7 @@ function Without({ rows, lang, L }: { rows: Row[]; lang: string; L: LiveText }) 
   const end = trialEndOf(rows);
   const del = rows.find((r) => isTrial(r.sub) && r.sub.dataRetainedUntil)?.sub.dataRetainedUntil ?? null;
   return (
-    <section className="flex flex-[1_1_320px] flex-col gap-3.5 rounded-[18px] border border-border bg-surface p-[22px]" data-testid="start-without">
+    <section className="flex flex-[1_1_320px] flex-col gap-3.5 rounded-xl border border-border bg-surface p-[22px]" data-testid="start-without">
       <h2 className="m-0 text-[0.95rem] font-bold">{h.withoutH}</h2>
       {end ? (
         <div className="flex gap-3">

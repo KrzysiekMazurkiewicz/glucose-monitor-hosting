@@ -117,7 +117,7 @@ export function TodayPage() {
     <div className="flex flex-wrap items-end justify-between gap-4">
       <div className="flex flex-col gap-1">
         <span className="text-[0.8rem] text-muted">{date.charAt(0).toUpperCase() + date.slice(1)}</span>
-        <PageHeading title={s.title} className="!m-0 text-[2rem] font-extrabold tracking-[-0.035em]" />
+        <PageHeading title={s.title} className="m-0! text-[2rem] font-extrabold tracking-[-0.035em]" />
       </div>
       {glucose.data?.length ? (
         <div className="flex flex-wrap items-center gap-2.5">
@@ -145,7 +145,7 @@ export function TodayPage() {
     const items = glucose.data ?? [];
     if (!items.length) {
       body = (
-        <section className="flex flex-col items-start gap-3 rounded-[18px] border border-border bg-surface p-6" data-testid="today-none">
+        <section className="flex flex-col items-start gap-3 rounded-xl border border-border bg-surface p-6" data-testid="today-none">
           <h2 className="m-0 text-[1.1rem] font-bold">{L.today.noneH}</h2>
           <p className="m-0 max-w-[40em] text-muted">{L.today.noneP}</p>
           <Link to="/order/1" className={cn(buttonVariants(), 'no-underline')}>{L.today.noneCta}</Link>
@@ -218,7 +218,7 @@ function Desktop({ people, p, setPick, range, setRange, now, lang, L, me, onAdd 
       </div>
 
       <div className="flex flex-wrap gap-5">
-        <section className="flex min-w-0 flex-[1_1_100%] flex-col gap-[18px] rounded-[18px] border border-border bg-surface p-5 sm:p-6" aria-label={p.name}>
+        <section className="flex min-w-0 flex-[1_1_100%] flex-col gap-[18px] rounded-xl border border-border bg-surface p-5 sm:p-6" aria-label={p.name}>
           {g.unreachable ? (
             <p role="status" data-testid="today-unreachable" className="m-0 rounded-xl bg-g-high-bg px-3.5 py-3 text-[0.8rem] font-semibold text-g-high">{L.today.unreachable}</p>
           ) : null}
@@ -251,13 +251,13 @@ function Desktop({ people, p, setPick, range, setRange, now, lang, L, me, onAdd 
               <div className="flex flex-wrap gap-4 text-[0.75rem] text-muted">
                 {s.legend.map((l, i) => (
                   <span key={l} className="flex items-center gap-1.5">
-                    <span aria-hidden="true" className={cn(i === 0 ? 'h-3 w-3 rounded-full' : i === 1 ? 'h-3.5 w-1.5 rounded-sm' : 'h-2 w-4 rounded-full')} style={{ background: MARK[i]!.bg }} />
+                    <span aria-hidden="true" className={cn(i === 0 ? 'h-3 w-3 rounded-full' : i === 1 ? 'h-3.5 w-1.5 rounded-xs' : 'h-2 w-4 rounded-full')} style={{ background: MARK[i]!.bg }} />
                     {l}
                   </span>
                 ))}
-                {g.basal ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2.5 w-4 rounded-sm border-t-2 border-[#4F72B8] bg-[#9DB3E3]/60" />{C.basal}</span> : null}
+                {g.basal ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2.5 w-4 rounded-xs border-t-2 border-[#4F72B8] bg-[#9DB3E3]/60" />{C.basal}</span> : null}
                 {g.basal?.temps.length && g.basal.schedule.length ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="w-4 border-t-2 border-dashed border-muted" />{C.basalPlan}</span> : null}
-                {chart.forecast && loop ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="w-4 border-t-2 border-dotted border-[var(--chart-line)]" />{s.forecast.replace('AAPS', loop.app)}</span> : null}
+                {chart.forecast && loop ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="w-4 border-t-2 border-dotted border-(--chart-line)" />{s.forecast.replace('AAPS', loop.app)}</span> : null}
               </div>
             </>
           )}
@@ -283,7 +283,7 @@ function Desktop({ people, p, setPick, range, setRange, now, lang, L, me, onAdd 
                 </button>
               ))}
             </div>
-            <span className="text-[0.75rem] text-g-high [text-wrap:pretty]">{s.actionsNote}</span>
+            <span className="text-[0.75rem] text-g-high text-pretty">{s.actionsNote}</span>
           </div>
         </section>
 
@@ -330,7 +330,7 @@ function Desktop({ people, p, setPick, range, setRange, now, lang, L, me, onAdd 
         </section>
       </div>
 
-      <section className="flex flex-col gap-4 rounded-[18px] border border-border bg-surface px-5 py-[22px] sm:px-6" aria-labelledby="today-tir-h">
+      <section className="flex flex-col gap-4 rounded-xl border border-border bg-surface px-5 py-[22px] sm:px-6" aria-labelledby="today-tir-h">
         <div className="flex flex-wrap items-baseline justify-between gap-3">
           <h2 id="today-tir-h" className="m-0 text-[0.95rem] font-bold">{s.tirH}</h2>
           <span className="text-[0.75rem] text-muted">{st ? fill(L.today.sensorActive, { p: pct.format(Math.min(1, st.readings / st.expected)) }) : s.tirP}</span>
@@ -382,7 +382,7 @@ function PhoneView({ people, p, setPick, night, now, lang, L, onAdd }: { people:
     <div className="flex flex-wrap items-center justify-center gap-10 py-2">
       <div
         data-testid={night ? 'today-phone-night' : 'today-phone-day'}
-        className="flex h-[740px] w-[360px] max-w-full flex-col overflow-hidden rounded-[46px] border-[10px] border-[#0B0F0E] shadow-[0_30px_60px_-30px_rgba(20,32,30,0.45)]"
+        className="flex h-[740px] w-[360px] max-w-full flex-col overflow-hidden rounded-[46px] border-10 border-[#0B0F0E] shadow-[0_30px_60px_-30px_rgba(20,32,30,0.45)]"
         style={{ background: ph.bg }}
       >
         <div className="flex justify-between px-[26px] pt-3.5 text-[0.8rem] font-bold" style={{ color: ph.fg }}>
@@ -429,7 +429,7 @@ function PhoneView({ people, p, setPick, night, now, lang, L, onAdd }: { people:
         </div>
         <div className="flex flex-col gap-2 p-[18px]">
           {chips.map((c) => (
-            <div key={c.k} className="flex justify-between gap-2.5 rounded-[14px] border px-3.5 py-3 text-[0.8rem]" style={{ background: ph.card, borderColor: ph.border, color: ph.fg }}>
+            <div key={c.k} className="flex justify-between gap-2.5 rounded-lg border px-3.5 py-3 text-[0.8rem]" style={{ background: ph.card, borderColor: ph.border, color: ph.fg }}>
               <span style={{ color: ph.chipMuted }}>{c.k}</span>
               <span className="text-right font-bold">{c.v}</span>
             </div>
@@ -438,13 +438,13 @@ function PhoneView({ people, p, setPick, night, now, lang, L, onAdd }: { people:
         <div className="flex-1" />
         <div className="flex gap-2 px-[18px] pb-[22px]">
           {s.phone.actions.map((a, i) => (
-            <button key={a} type="button" onClick={() => onAdd(i === 0 ? 'meal' : 'note')} className="h-12 flex-1 rounded-[14px] border text-[0.875rem] font-bold" style={{ background: ph.card, borderColor: ph.border, color: ph.fg }}>{a}</button>
+            <button key={a} type="button" onClick={() => onAdd(i === 0 ? 'meal' : 'note')} className="h-12 flex-1 rounded-lg border text-[0.875rem] font-bold" style={{ background: ph.card, borderColor: ph.border, color: ph.fg }}>{a}</button>
           ))}
         </div>
       </div>
       <div className="flex flex-[0_1_300px] flex-col gap-3">
         <h2 className="m-0 text-[1.125rem] font-bold tracking-[-0.02em]">{ph.title}</h2>
-        <p className="m-0 text-[0.875rem] leading-relaxed text-muted [text-wrap:pretty]">{ph.desc}</p>
+        <p className="m-0 text-[0.875rem] leading-relaxed text-muted text-pretty">{ph.desc}</p>
         <p className="m-0 text-[0.75rem] text-muted">{s.phone.note}</p>
       </div>
     </div>

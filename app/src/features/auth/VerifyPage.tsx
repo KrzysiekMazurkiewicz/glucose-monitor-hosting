@@ -120,7 +120,7 @@ export function VerifyPage() {
     <Page narrow={560}>
       <PageHeading title={t('verify_h')} announceTitle={false} />
       {state.phase === 'error' ? (
-        <div ref={resultRef} tabIndex={-1} className="outline-none focus-visible:ring-2 focus-visible:ring-primary" data-testid="verify-error" data-failure={state.kind}>
+        <div ref={resultRef} tabIndex={-1} className="outline-hidden focus-visible:ring-2 focus-visible:ring-primary" data-testid="verify-error" data-failure={state.kind}>
           <Banner tone={state.kind === 'network' || state.kind === 'rate_limited' || state.kind === 'server' ? 'warn' : 'bad'} role="alert" title={tl(t, `verify_${state.kind}_h`)}>
             <p>{tl(t, `verify_${state.kind}_p`)}</p>
           </Banner>

@@ -10,7 +10,7 @@ export function ExportStatus({ exp, busy, error }: { exp: ExportDto | null; busy
   const { t } = useTranslation();
   return (
     <div role="status" aria-live="polite" data-testid="export-status" className="empty:hidden">
-      {error ? <ProblemAlert problem={error} title={t('export_failed')} className="mt-3.5 !mb-0" /> : null}
+      {error ? <ProblemAlert problem={error} title={t('export_failed')} className="mt-3.5 mb-0!" /> : null}
       {busy && exp?.status !== 'ready' ? (
         <p className="m-0 mt-3.5 flex items-center gap-2 text-muted">
           <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />

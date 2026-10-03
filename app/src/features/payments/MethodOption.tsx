@@ -57,7 +57,7 @@ export function MethodModeNote({ info, reminderDays, variant }: { info: PaymentM
     );
   }
   return (
-    <Banner tone="info" role="note" title={mode === 'manual_renewal' ? t('method_mode_manual_h', { method: methodLabel(t, info.method) }) : undefined} className="!mb-0" data-testid={testId}>
+    <Banner tone="info" role="note" title={mode === 'manual_renewal' ? t('method_mode_manual_h', { method: methodLabel(t, info.method) }) : undefined} className="mb-0!" data-testid={testId}>
       <p>{text}</p>
     </Banner>
   );

@@ -259,7 +259,7 @@ export function StepNightscout({ canceled = false }: { canceled?: boolean } = {}
           </Button>
         </div>
         {canceled ? (
-          <Banner tone="warn" role="note" title={t('sec_canceled_h')} className="!mb-0" data-testid="secret-canceled-hint" id="sec-canceled">
+          <Banner tone="warn" role="note" title={t('sec_canceled_h')} className="mb-0!" data-testid="secret-canceled-hint" id="sec-canceled">
             <p>{t('sec_canceled_p')}</p>
           </Banner>
         ) : null}
@@ -276,7 +276,7 @@ export function StepNightscout({ canceled = false }: { canceled?: boolean } = {}
               key={u}
               htmlFor={`units-${u}`}
               className={cn(
-                'flex min-h-[56px] cursor-pointer items-start gap-3 rounded-xl border-2 border-border bg-surface px-4 py-3.5 has-[:focus-visible]:outline has-[:focus-visible]:outline-[3px] has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-primary',
+                'flex min-h-[56px] cursor-pointer items-start gap-3 rounded-xl border-2 border-border bg-surface px-4 py-3.5 has-focus-visible:outline-solid has-focus-visible:outline-[3px] has-focus-visible:outline-offset-2 has-focus-visible:outline-primary',
                 draft.units === u && 'border-primary bg-primary-soft',
               )}
             >
@@ -371,7 +371,7 @@ export function StepNightscout({ canceled = false }: { canceled?: boolean } = {}
                 </CheckRow>
               ))}
               {lowOff ? (
-                <Banner tone="warn" role="alert" title={t('is_low_warn_h')} className="!mb-0" data-testid="low-alarm-warning">
+                <Banner tone="warn" role="alert" title={t('is_low_warn_h')} className="mb-0!" data-testid="low-alarm-warning">
                   <p>{t('is_low_warn_p')}</p>
                   <div className="mt-2 flex items-start gap-3">
                     <Checkbox
@@ -443,7 +443,7 @@ export function StepNightscout({ canceled = false }: { canceled?: boolean } = {}
           </div>
         ) : null}
       </section>
-      <Banner tone="info" role="note" className="!mb-0"><p>{t('disc_body')}</p></Banner>
+      <Banner tone="info" role="note" className="mb-0!"><p>{t('disc_body')}</p></Banner>
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5">
         <Link to={existing ? '/order/1' : '/order/2'} className={cn(buttonVariants({ variant: 'secondary' }), 'no-underline')}>{t('back')}</Link>

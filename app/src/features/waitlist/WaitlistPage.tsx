@@ -81,7 +81,7 @@ export function WaitlistPage() {
         <p className="text-muted">{t('wl_open_p')}</p>
       )}
       {entry ? (
-        <div ref={okRef} tabIndex={-1} className="rounded-[14px] border-2 border-ok bg-ok-bg p-[22px] outline-none" role="status" data-testid="wl-ok">
+        <div ref={okRef} tabIndex={-1} className="rounded-lg border-2 border-ok bg-ok-bg p-[22px] outline-hidden" role="status" data-testid="wl-ok">
           <h2 className="mb-1.5 flex items-center gap-2 text-[1.5rem]"><Check aria-hidden="true" className="h-6 w-6" />{t('wl_ok_h')}</h2>
           <p className="m-0">{t('wl_ok_p', { email: entry.email, pos: entry.position })}</p>
           <div className="mt-3.5 flex flex-wrap gap-3">

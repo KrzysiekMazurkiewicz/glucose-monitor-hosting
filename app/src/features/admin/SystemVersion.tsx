@@ -22,7 +22,7 @@ export function SidebarVersion() {
   return (
     <button
       type="button"
-      className="relative mt-1 max-w-full self-start rounded-md bg-transparent px-1.5 py-1 text-left text-[0.75rem] font-medium leading-snug text-[#C9D3D1] hover:bg-white/5 hover:text-white focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[#9FE0C4]"
+      className="relative mt-1 max-w-full self-start rounded-md bg-transparent px-1.5 py-1 text-left text-[0.75rem] font-medium leading-snug text-[#C9D3D1] hover:bg-white/5 hover:text-white focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[#9FE0C4]"
       aria-labelledby={labelId}
       aria-describedby={tipId}
       data-testid="admin-version"
@@ -56,7 +56,7 @@ export function SidebarVersion() {
         data-state={open ? 'open' : 'closed'}
         className={
           open
-            ? 'absolute bottom-full left-0 z-20 mb-1 w-max max-w-[13.5rem] whitespace-normal rounded-md border border-[#9FE0C4] bg-[#1B2E2B] px-2 py-1 text-left text-[0.75rem] font-medium leading-snug text-[#E7F2F0] shadow-card'
+            ? 'absolute bottom-full left-0 z-20 mb-1 w-max max-w-54 whitespace-normal rounded-md border border-[#9FE0C4] bg-[#1B2E2B] px-2 py-1 text-left text-[0.75rem] font-medium leading-snug text-[#E7F2F0] shadow-card'
             : 'sr-only'
         }
       >

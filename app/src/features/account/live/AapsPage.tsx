@@ -82,7 +82,7 @@ function Box({ on }: { on: boolean }) {
 /** a radio choice drawn as a card; the native input keeps keyboard and screen readers working */
 function RadioCard({ name, checked, onChange, children, className, testId }: { name: string; checked: boolean; onChange: () => void; children: React.ReactNode; className?: string; testId?: string }) {
   return (
-    <label className={cn('flex cursor-pointer items-start gap-3 rounded-[14px] border-2 px-4 py-3.5 text-left has-[:focus-visible]:outline has-[:focus-visible]:outline-[3px] has-[:focus-visible]:outline-primary', checked ? 'border-primary bg-[#F3F8F5] dark:bg-primary/10' : 'border-border bg-surface', className)} data-testid={testId}>
+    <label className={cn('flex cursor-pointer items-start gap-3 rounded-lg border-2 px-4 py-3.5 text-left has-focus-visible:outline-solid has-focus-visible:outline-[3px] has-focus-visible:outline-primary', checked ? 'border-primary bg-[#F3F8F5] dark:bg-primary/10' : 'border-border bg-surface', className)} data-testid={testId}>
       <input type="radio" name={name} checked={checked} onChange={onChange} className="sr-only" />
       <Dot on={checked} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">{children}</span>
@@ -92,7 +92,7 @@ function RadioCard({ name, checked, onChange, children, className, testId }: { n
 
 function CheckRow({ checked, onChange, children, testId, boxed = true }: { checked: boolean; onChange: (v: boolean) => void; children: React.ReactNode; testId?: string; boxed?: boolean }) {
   return (
-    <label className={cn('flex cursor-pointer items-start gap-3 text-left text-[0.875rem] leading-relaxed has-[:focus-visible]:outline has-[:focus-visible]:outline-[3px] has-[:focus-visible]:outline-primary', boxed && 'rounded-xl border border-border bg-surface px-4 py-3.5 hover:bg-surface2')}>
+    <label className={cn('flex cursor-pointer items-start gap-3 text-left text-[0.875rem] leading-relaxed has-focus-visible:outline-solid has-focus-visible:outline-[3px] has-focus-visible:outline-primary', boxed && 'rounded-xl border border-border bg-surface px-4 py-3.5 hover:bg-surface2')}>
       <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="sr-only" data-testid={testId} />
       <Box on={checked} />
       <span>{children}</span>
@@ -158,7 +158,7 @@ function Gate({ s, name, T }: { s: AapsStateDto; name: string; T: AapsText }) {
   return (
     <section className={cn(card, 'items-center gap-3.5 px-7 py-10 text-center')} data-testid="aaps-gate">
       <h2 className="m-0 text-[1.375rem] font-extrabold tracking-[-0.02em]">{fill(T.gateH, { name })}</h2>
-      <p className="m-0 max-w-[520px] text-[0.94rem] leading-relaxed text-muted [text-wrap:pretty]">{fill(T.gateP, { therapy: s.therapy ?? '—' })}</p>
+      <p className="m-0 max-w-[520px] text-[0.94rem] leading-relaxed text-muted text-pretty">{fill(T.gateP, { therapy: s.therapy ?? '—' })}</p>
       <Link to="/dashboard/people" className={cn(btnPrimary, 'grid place-items-center no-underline hover:text-primary-foreground')}>{T.gateCta}</Link>
     </section>
   );
@@ -168,10 +168,10 @@ function Empty({ name, versions, onStart, T, lang, disabled }: { name: string; v
   const latest = versions?.versions.find((v) => v.channel === 'stable');
   return (
     <section className={cn(card, 'items-center gap-5 px-7 py-12 text-center')} data-testid="aaps-empty">
-      <div aria-hidden="true" className="box-border flex h-[76px] w-[46px] items-end justify-center rounded-xl border-[3px] border-primary bg-primary-soft pb-1.5"><span className="h-[3px] w-3.5 rounded-sm bg-primary" /></div>
+      <div aria-hidden="true" className="box-border flex h-[76px] w-[46px] items-end justify-center rounded-xl border-[3px] border-primary bg-primary-soft pb-1.5"><span className="h-[3px] w-3.5 rounded-xs bg-primary" /></div>
       <div className="flex flex-col items-center gap-2">
         <h2 className="m-0 text-[1.5rem] font-extrabold tracking-[-0.03em]">{fill(T.emptyH, { name })}</h2>
-        <p className="m-0 max-w-[540px] text-[0.94rem] leading-relaxed text-muted [text-wrap:pretty]">{T.emptyP}</p>
+        <p className="m-0 max-w-[540px] text-[0.94rem] leading-relaxed text-muted text-pretty">{T.emptyP}</p>
       </div>
       <ol className="m-0 flex list-none flex-wrap justify-center gap-2 p-0">
         {T.emptySteps.map((st, i) => (
@@ -220,7 +220,7 @@ function Overview({ s, name, now, T, lang, go }: { s: AapsStateDto; name: string
               </>
             ) : null}
           </div>
-          <p className="m-0 max-w-[560px] text-[0.875rem] leading-relaxed text-[#C9D1CF] [text-wrap:pretty]">{!newer ? `${T.upToDate} ` : ''}{s.installed ? T.overviewP : T.overviewPNoNs}</p>
+          <p className="m-0 max-w-[560px] text-[0.875rem] leading-relaxed text-[#C9D1CF] text-pretty">{!newer ? `${T.upToDate} ` : ''}{s.installed ? T.overviewP : T.overviewPNoNs}</p>
           <div className="flex flex-wrap gap-2.5">
             <button type="button" onClick={() => go({ k: 'wizard' })} className="h-[46px] rounded-xl bg-[#7FDCB5] px-5 text-[0.875rem] font-extrabold text-[#14201E] hover:bg-[#9BE6C6]" data-testid="aaps-start">{fill(T.build, { v: latest ?? '' })}</button>
             <button type="button" onClick={() => go({ k: 'history' })} className={dark}>{T.history}</button>
@@ -287,7 +287,7 @@ function RefreshVersions({ T, onData }: { T: AapsText; onData: (v: AapsVersionsD
         {busy ? T.refreshing : T.refreshBtn}
       </button>
       {waiting ? <span className="text-[0.75rem] text-muted" data-testid="aaps-refresh-wait">{fill(T.refreshWait, { t: formatWait((until - now) / 1000) })}</span> : null}
-      {problem ? <ProblemAlert problem={problem} className="!mb-0 basis-full" /> : null}
+      {problem ? <ProblemAlert problem={problem} className="mb-0! basis-full" /> : null}
     </div>
   );
 }
@@ -416,7 +416,7 @@ function Wizard({ s, name, versions, T, lang, subId, retry, builderDown, onVersi
             <li key={l} className="flex flex-[1_1_150px] items-center gap-2.5" aria-current={on ? 'step' : undefined}>
               <span aria-hidden="true" className={cn('grid h-7 w-7 shrink-0 place-items-center rounded-full border-2 text-[0.75rem] font-extrabold', done ? 'border-primary bg-primary text-white' : on ? 'border-foreground bg-foreground text-surface' : 'border-[#D9D3C6] bg-surface text-muted')}>{done ? '✓' : n}</span>
               <span className={cn('whitespace-nowrap text-[0.875rem]', on ? 'font-extrabold' : 'font-semibold', !on && !done && 'text-muted')}>{l}</span>
-              {n < 4 ? <span aria-hidden="true" className={cn('mr-2.5 h-0.5 min-w-3 flex-1 rounded-sm', done ? 'bg-primary' : 'bg-border')} /> : null}
+              {n < 4 ? <span aria-hidden="true" className={cn('mr-2.5 h-0.5 min-w-3 flex-1 rounded-xs', done ? 'bg-primary' : 'bg-border')} /> : null}
             </li>
           );
         })}
@@ -536,7 +536,7 @@ function Wizard({ s, name, versions, T, lang, subId, retry, builderDown, onVersi
                     const f = e.dataTransfer.files[0];
                     if (f) set({ file: f });
                   }}
-                  className="flex flex-col items-center gap-1.5 rounded-[14px] border-2 border-dashed border-[#D3CCBE] bg-surface2/50 p-[26px] text-center"
+                  className="flex flex-col items-center gap-1.5 rounded-lg border-2 border-dashed border-[#D3CCBE] bg-surface2/50 p-[26px] text-center"
                 >
                   <span className="text-[0.94rem] font-bold">{d.file ? fill(T.dropPicked, { file: d.file.name }) : T.drop}</span>
                   <span className="text-[0.75rem] text-muted">{T.dropNote}</span>
@@ -552,9 +552,9 @@ function Wizard({ s, name, versions, T, lang, subId, retry, builderDown, onVersi
         {step === 3 ? (
           <>
             <h2 className="m-0 text-[1.25rem] font-extrabold tracking-[-0.02em]">{T.s3H}</h2>
-            <div className={cn('flex flex-col gap-1.5 rounded-[14px] px-[18px] py-4', note.bad)}>
+            <div className={cn('flex flex-col gap-1.5 rounded-lg px-[18px] py-4', note.bad)}>
               <span className="text-[0.94rem] font-extrabold">{T.dangerH}</span>
-              <span className="text-[0.8rem] leading-relaxed [text-wrap:pretty]">{T.dangerP}</span>
+              <span className="text-[0.8rem] leading-relaxed text-pretty">{T.dangerP}</span>
             </div>
             <div className="flex flex-col gap-2" data-testid="aaps-consents">
               {T.consents.map((c, i) => (
@@ -578,7 +578,7 @@ function Wizard({ s, name, versions, T, lang, subId, retry, builderDown, onVersi
                 [T.sum.consents, fill(T.sumConsents, { n: nOk })],
                 [T.sum.source, fill(T.sumSource, { v: d.version })],
               ].map(([k, v]) => (
-                <div key={k} className="grid grid-cols-[110px_minmax(0,1fr)] gap-3 border-b border-border py-3 text-[0.875rem]"><dt className="text-muted">{k}</dt><dd className="m-0 font-bold [overflow-wrap:anywhere]">{v}</dd></div>
+                <div key={k} className="grid grid-cols-[110px_minmax(0,1fr)] gap-3 border-b border-border py-3 text-[0.875rem]"><dt className="text-muted">{k}</dt><dd className="m-0 font-bold wrap-anywhere">{v}</dd></div>
               ))}
             </dl>
             <p className={cn('m-0 rounded-xl px-4 py-3.5 text-[0.8rem] leading-relaxed', note.info)}>
@@ -587,7 +587,7 @@ function Wizard({ s, name, versions, T, lang, subId, retry, builderDown, onVersi
             <CheckRow checked={d.notify} boxed={false} onChange={(v) => set({ notify: v })} testId="aaps-notify">
               {s.notify.length ? fill(T.notifyCb, { channels: channelsLabel(s, T) }) : T.notifyCbPanel}
             </CheckRow>
-            {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+            {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
           </>
         ) : null}
       </div>
@@ -638,7 +638,7 @@ function Queue({ b, s, name, now, T, lang, builder, onCancel }: { b: AapsBuildDt
           {inWindow && win ? <p className="m-0 text-[0.875rem] leading-relaxed text-muted" data-testid="aaps-queue-window">{fill(T.windowNote, { start: win.window.start, end: win.window.end, tz: win.window.timezone, when: when(startAt) })}</p> : null}
         </div>
       </div>
-      <ol className="m-0 flex list-none flex-col overflow-hidden rounded-[14px] border border-border p-0" aria-label={`${total}`}>
+      <ol className="m-0 flex list-none flex-col overflow-hidden rounded-lg border border-border p-0" aria-label={`${total}`}>
         {rows.map((r, i) => (
           <li key={r.k} className={cn('flex flex-wrap items-center gap-3 border-b border-border px-4 py-3.5 last:border-b-0', r.mine && 'bg-primary-soft')}>
             <span aria-hidden="true" className={cn('grid h-[26px] w-[26px] shrink-0 place-items-center rounded-full text-[0.75rem] font-bold', r.running ? 'bg-primary text-[0.62rem] text-white' : r.mine ? 'bg-foreground text-surface' : 'border-2 border-[#C9C3B6] text-muted')}>{r.running ? '▶' : i + 1}</span>
@@ -663,7 +663,7 @@ function Building({ b, name, now, T, onCancel }: { b: AapsBuildDto; name: string
           <h2 className="m-0 text-[1.375rem] font-extrabold tracking-[-0.03em]">{fill(T.buildingH, { v: b.version, name })}</h2>
           <span className="text-[0.875rem] text-muted">{fill(T.buildingP, { n: idx + 1, stage: T.stageNames[b.stage].toLowerCase(), m: minutesUntil(b.etaFinishAt, now) })}</span>
         </div>
-        <span className="text-[2.5rem] font-extrabold leading-none tracking-[-0.05em] text-primary" data-testid="aaps-progress">{b.progress}%</span>
+        <span className="text-[2.5rem] font-extrabold leading-none tracking-tighter text-primary" data-testid="aaps-progress">{b.progress}%</span>
       </div>
       <div role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={b.progress} aria-label={T.stageNames[b.stage]} className="h-2.5 overflow-hidden rounded-md bg-border">
         <div className="h-full rounded-md bg-[linear-gradient(90deg,var(--primary),#3FA372)]" style={{ width: `${b.progress}%` }} />
@@ -731,11 +731,11 @@ function Done({ b, s, subId, name, now, T, lang, host, go, autoLink, onAutoLink 
       <div className="flex flex-wrap items-stretch gap-5">
         <section className={cn(card, 'flex-[2_1_420px] gap-[18px] p-6')}>
           <div className="flex flex-col gap-2">
-            <button type="button" disabled={!file || busy} onClick={() => void getLink(true)} className="h-[54px] self-start rounded-[14px] bg-primary px-6 text-[1rem] font-extrabold text-primary-foreground shadow-[0_10px_24px_-12px_rgba(14,107,94,.6)] hover:opacity-90 disabled:opacity-60" data-testid="aaps-download">
+            <button type="button" disabled={!file || busy} onClick={() => void getLink(true)} className="h-[54px] self-start rounded-lg bg-primary px-6 text-[1rem] font-extrabold text-primary-foreground shadow-[0_10px_24px_-12px_rgba(14,107,94,.6)] hover:opacity-90 disabled:opacity-60" data-testid="aaps-download">
               {fill(T.download, { mb: file?.sizeMb ?? 0 })}
             </button>
             <span className="text-[0.75rem] text-muted">{T.downloadNote}</span>
-            {problem && problem.code !== 'download_expired' ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+            {problem && problem.code !== 'download_expired' ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
             {expired ? (
               <div className={cn('flex flex-wrap items-center gap-3 rounded-xl px-3.5 py-3 text-[0.8rem]', note.warn)} role="status" data-testid="aaps-link-expired">
                 <span className="flex-1">{T.linkExpired}</span>
@@ -765,7 +765,7 @@ function Done({ b, s, subId, name, now, T, lang, host, go, autoLink, onAutoLink 
                   {copied ? T.copied : T.copySha}
                 </button>
               </div>
-              <span className={cn('rounded-[10px] bg-surface2/70 px-3 py-2.5 text-[0.75rem] leading-relaxed [overflow-wrap:anywhere]', mono)} data-testid="aaps-sha">{file.sha256}</span>
+              <span className={cn('rounded-[10px] bg-surface2/70 px-3 py-2.5 text-[0.75rem] leading-relaxed wrap-anywhere', mono)} data-testid="aaps-sha">{file.sha256}</span>
               <span className="text-[0.75rem] text-muted">{T.shaCompare} <span className={mono}>sha256sum {file.fileName}</span></span>
             </div>
           ) : null}
@@ -774,7 +774,7 @@ function Done({ b, s, subId, name, now, T, lang, host, go, autoLink, onAutoLink 
           <span className="text-[0.69rem] font-bold uppercase tracking-[0.08em] text-[#8FA09C]">{T.qrH}</span>
           {qr && live ? (
             <>
-              <div className="box-border h-[180px] w-[180px] rounded-[14px] bg-white p-3"><img src={qr} alt={T.qrAlt} className="h-full w-full" /></div>
+              <div className="box-border h-[180px] w-[180px] rounded-lg bg-white p-3"><img src={qr} alt={T.qrAlt} className="h-full w-full" /></div>
               <span className="text-[0.75rem] font-semibold text-[#7FDCB5]">{T.linkReady}</span>
               <span className="text-[0.875rem] font-bold">{T.qrScan}</span>
             </>
@@ -782,7 +782,7 @@ function Done({ b, s, subId, name, now, T, lang, host, go, autoLink, onAutoLink 
           {/* the backend sends `qrPng: null` for now: a plain one-time link for the phone instead of a code */}
           {!qr && live && link ? (
             <div className="flex w-full flex-col gap-2.5" data-testid="aaps-phone-link">
-              <span className={cn('rounded-[10px] bg-white/10 px-3 py-2.5 text-left text-[0.75rem] leading-relaxed [overflow-wrap:anywhere]', mono)} data-testid="aaps-link-url">{link.url}</span>
+              <span className={cn('rounded-[10px] bg-white/10 px-3 py-2.5 text-left text-[0.75rem] leading-relaxed wrap-anywhere', mono)} data-testid="aaps-link-url">{link.url}</span>
               <span className="flex flex-wrap justify-center gap-2">
                 <a href={link.url} target="_blank" rel="noreferrer" className="grid h-9 place-items-center rounded-[10px] bg-[#7FDCB5] px-4 text-[0.8rem] font-bold text-[#14201E] no-underline hover:text-[#14201E]">{T.linkOpen}</a>
                 <button type="button" onClick={() => { void navigator.clipboard?.writeText(link.url); setLinkCopied(true); window.setTimeout(() => setLinkCopied(false), 1500); }} className="h-9 rounded-[10px] border border-white/25 bg-transparent px-4 text-[0.8rem] font-semibold text-[#F6F4EF]">{linkCopied ? T.copied : T.linkCopy}</button>
@@ -794,7 +794,7 @@ function Done({ b, s, subId, name, now, T, lang, host, go, autoLink, onAutoLink 
           <span className="text-[0.75rem] leading-normal text-[#A9B3B1]">{T.phoneNote}</span>
         </section>
       </div>
-      <p className={cn('m-0 rounded-2xl px-[18px] py-4 text-[0.8rem] leading-relaxed [text-wrap:pretty]', note.warn)}><b>{T.sameKeyH}</b> {fill(T.sameKeyP, { key: b.keyName })}</p>
+      <p className={cn('m-0 rounded-2xl px-[18px] py-4 text-[0.8rem] leading-relaxed text-pretty', note.warn)}><b>{T.sameKeyH}</b> {fill(T.sameKeyP, { key: b.keyName })}</p>
       <section className={cn(card, 'gap-4 p-6')}>
         <h2 className="m-0 text-[1.06rem] font-extrabold">{T.installH}</h2>
         <ol className="m-0 flex list-none flex-col gap-4 p-0">
@@ -804,7 +804,7 @@ function Done({ b, s, subId, name, now, T, lang, host, go, autoLink, onAutoLink 
             <>
               <span>{T.install3}</span>
               <span className="flex flex-wrap items-center gap-2.5">
-                {host ? <span className={cn('rounded-[9px] border border-border bg-surface2/60 px-3 py-2 text-[0.8rem] [overflow-wrap:anywhere]', mono)}>{host}</span> : null}
+                {host ? <span className={cn('rounded-[9px] border border-border bg-surface2/60 px-3 py-2 text-[0.8rem] wrap-anywhere', mono)}>{host}</span> : null}
                 <Link to="/dashboard/sources" className="text-[0.8rem] font-semibold">{T.tokenLink}</Link>
               </span>
             </>
@@ -838,7 +838,7 @@ function ErrorView({ b, T, go }: { b: AapsBuildDto; T: AapsText; go: (l: Local) 
         <section className={cn(card, 'flex-[1_1_260px] p-[22px]')}><StageList build={b} T={T} compact /></section>
         <section className="flex min-w-0 flex-[2_1_420px] flex-col gap-2">
           <h3 className="m-0 text-[0.8rem] font-bold">{T.logsH}</h3>
-          <Logs build={b} className="rounded-[14px] px-[18px] py-4 leading-[1.75]" />
+          <Logs build={b} className="rounded-lg px-[18px] py-4 leading-[1.75]" />
         </section>
       </div>
       <div className="flex flex-wrap gap-2.5">
@@ -860,7 +860,7 @@ function History({ s, subId, name, T, lang, go }: { s: AapsStateDto; subId: stri
         <div className="flex flex-col gap-0.5"><h2 className="m-0 text-[1.06rem] font-extrabold">{fill(T.historyH, { name })}</h2><span className="text-[0.8rem] text-muted">{fill(T.historyP, { n: s.limits.buildsToday, max: s.limits.buildsPerDay })}</span></div>
         <button type="button" onClick={() => go({ k: 'wizard' })} className={cn(btnPrimary, 'h-10')}>{T.buildApk}</button>
       </div>
-      {builds.status === 'error' && !builds.data ? <div className="px-[22px] pb-4"><ProblemAlert problem={builds.error} onRetry={builds.reload} className="!mb-0" /></div> : null}
+      {builds.status === 'error' && !builds.data ? <div className="px-[22px] pb-4"><ProblemAlert problem={builds.error} onRetry={builds.reload} className="mb-0!" /></div> : null}
       {!builds.data && builds.status !== 'error' ? <div className="px-[22px] pb-4"><Skeleton className="h-24 w-full" /></div> : null}
       {builds.data && !builds.data.length ? <p className="m-0 border-t border-border px-[22px] py-4 text-[0.875rem] text-muted">{T.hEmpty}</p> : null}
       <ul className="m-0 list-none p-0">
@@ -932,8 +932,8 @@ function Keys({ s, subId, name, now, T, lang, go, reload }: { s: AapsStateDto; s
   const del = 'h-9 rounded-[9px] px-2.5 text-[0.8rem] font-semibold text-[#B42A2A] hover:bg-[#FBE4E4] dark:text-[#FF8A7A]';
   return (
     <>
-      <p className={cn('m-0 rounded-2xl px-[18px] py-3.5 text-[0.8rem] leading-relaxed [text-wrap:pretty]', note.warn)} data-testid="aaps-keys"><b>{T.keysWarn}</b> {T.keysWarnP}</p>
-      {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+      <p className={cn('m-0 rounded-2xl px-[18px] py-3.5 text-[0.8rem] leading-relaxed text-pretty', note.warn)} data-testid="aaps-keys"><b>{T.keysWarn}</b> {T.keysWarnP}</p>
+      {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
       <section className={cn(card, 'gap-2.5 p-[22px]')}>
         <div className="flex flex-wrap items-baseline justify-between gap-3"><h2 className="m-0 text-[0.94rem] font-extrabold">{T.storageH}</h2><span className="text-[0.875rem] font-bold">{fill(T.storageVal, { n: Math.round(l.storageUsedMb), max: l.storageLimitMb })}</span></div>
         <div aria-hidden="true" className="h-2 overflow-hidden rounded-[5px] bg-border"><div className="h-full bg-primary" style={{ width: `${Math.min(100, (l.storageUsedMb / l.storageLimitMb) * 100)}%` }} /></div>
@@ -955,7 +955,7 @@ function Keys({ s, subId, name, now, T, lang, go, reload }: { s: AapsStateDto; s
                   {k.inUse ? <Pill tone="ok">{T.inUse}</Pill> : null}
                 </span>
                 <span className="text-[0.8rem] text-muted">{fill(T.keyMeta, { origin: k.origin === 'generated' ? T.createdW : T.uploadedW, date: formatDate(k.createdAt, lang), uses: k.usedInBuilds ? fill(T.uses.some, { n: k.usedInBuilds }) : T.uses.zero })}</span>
-                <span className={cn('text-[0.69rem] text-muted [overflow-wrap:anywhere]', mono)}>SHA-256: {k.fingerprint}</span>
+                <span className={cn('text-[0.69rem] text-muted wrap-anywhere', mono)}>SHA-256: {k.fingerprint}</span>
               </div>
               <div className="flex flex-wrap gap-2">
                 <button type="button" disabled={busy} onClick={() => void backup(k)} className={small}>{T.backup}</button>
@@ -1012,7 +1012,7 @@ function BackupPassword({ k, T, busy, problem, onClose, onGo }: { k: AapsKeyDto;
       <DialogContent title={`${T.backupPwH}: ${k.name}`} data-testid="aaps-backup-pw">
         <p className="m-0 text-muted">{T.backupPwP}</p>
         <label className="flex flex-col gap-1.5 text-[0.8rem] font-bold">{T.keyPw}<Input type="password" autoComplete="off" value={pw} onChange={(e) => setPw(e.target.value)} data-testid="aaps-backup-pw-input" /></label>
-        {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+        {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
         <div className="flex flex-wrap justify-end gap-3">
           <DialogClose asChild><Button variant="secondary" disabled={busy}>{T.cancel}</Button></DialogClose>
           <Button disabled={!pw || busy} onClick={() => onGo(pw)} data-testid="aaps-backup-pw-go">{T.backupPwGo}</Button>
@@ -1053,7 +1053,7 @@ function UploadKey({ subId, T, onClose, onDone }: { subId: string; T: AapsText; 
         <label className="flex flex-col gap-1.5 text-[0.8rem] font-bold">{T.keyName}<Input value={name} maxLength={60} onChange={(e) => setName(e.target.value)} placeholder={file?.name.replace(/\.[^.]+$/, '') ?? ''} /></label>
         <label className="flex flex-col gap-1.5 text-[0.8rem] font-bold">{T.keyPw}<Input type="password" autoComplete="off" placeholder={T.jksPw} value={pw} onChange={(e) => setPw(e.target.value)} data-testid="aaps-upload-pw" /></label>
         {big ? <p role="alert" className="m-0 text-[0.8rem] font-semibold text-[#B42A2A] dark:text-[#FF8A7A]" data-testid="aaps-upload-big">{fill(T.keyTooBig, { kb: MAX_KEY_BYTES / 1024 })}</p> : null}
-        {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+        {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
         <div className="flex flex-wrap justify-end gap-3">
           <DialogClose asChild><Button variant="secondary" disabled={busy}>{T.cancel}</Button></DialogClose>
           <Button disabled={!file || big || !pw || busy} onClick={() => void save()} data-testid="aaps-upload-save">{T.uploadSave}</Button>
@@ -1072,7 +1072,7 @@ function Limit({ s, now, T, go }: { s: AapsStateDto; now: number; T: AapsText; g
         <div className="flex flex-[1_1_260px] flex-col gap-[3px]"><h2 className="m-0 text-[1rem] font-extrabold">{T.limitH}</h2><span className="text-[0.8rem]">{fill(T.limitP, { h: Math.floor(left / 3_600_000), m: Math.floor((left % 3_600_000) / 60_000) })}</span></div>
       </div>
       <section className={cn(card, 'gap-4 p-6')}>
-        <p className="m-0 max-w-[620px] text-[0.875rem] leading-relaxed text-muted [text-wrap:pretty]">{T.limitText}</p>
+        <p className="m-0 max-w-[620px] text-[0.875rem] leading-relaxed text-muted text-pretty">{T.limitText}</p>
         <div className="flex flex-wrap gap-2.5">
           <button type="button" disabled className={btnPrimary}>{T.limitBtn}</button>
           <button type="button" onClick={() => go({ k: 'keys' })} className={btnGhost}>{T.keys}</button>
@@ -1180,10 +1180,10 @@ export function AapsPage() {
     <div className="flex flex-col gap-1">
       <span className="text-[0.8rem] text-muted">{T.kicker}</span>
       <div className="flex flex-wrap items-center gap-2.5">
-        <PageHeading title={T.title} className="!m-0 text-[2rem] font-extrabold tracking-[-0.035em]" />
+        <PageHeading title={T.title} className="m-0! text-[2rem] font-extrabold tracking-[-0.035em]" />
         <span className="rounded-md bg-[#E3ECF8] px-2 py-1 text-[0.69rem] font-bold tracking-[0.06em] text-[#2A5DA8]">{T.beta}</span>
       </div>
-      <p className="m-0 mt-1 max-w-[680px] text-[0.94rem] leading-relaxed text-muted [text-wrap:pretty]">{T.intro}</p>
+      <p className="m-0 mt-1 max-w-[680px] text-[0.94rem] leading-relaxed text-muted text-pretty">{T.intro}</p>
     </div>
   );
 
@@ -1201,7 +1201,7 @@ export function AapsPage() {
     body = (
       <>
         {back}
-        {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+        {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
         {builderDown && view !== 'gate' ? (
           <div role="status" className={cn('flex flex-col gap-[3px] rounded-2xl px-5 py-4', note.warn)} data-testid="aaps-unavailable">
             <h2 className="m-0 text-[1rem] font-extrabold">{T.unavailableH}</h2>
@@ -1287,7 +1287,7 @@ function ExpiredNotice({ T, canRenew, loaded, onRenew, onClose }: { T: AapsText;
 function DemoBar({ view, onPick, T }: { view: View; onPick: (st: (typeof DEMO)[number]) => void; T: AapsText }) {
   const list = useMemo(() => DEMO, []);
   return (
-    <div className="flex flex-wrap items-center gap-1.5 rounded-[14px] border border-dashed border-[#D3CCBE] px-3 py-2.5" role="group" aria-label={T.preview} data-testid="aaps-demo">
+    <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-dashed border-[#D3CCBE] px-3 py-2.5" role="group" aria-label={T.preview} data-testid="aaps-demo">
       <span className="pr-1.5 text-[0.69rem] font-bold tracking-[0.08em] text-muted">{T.preview}</span>
       {list.map((st) => (
         <button key={st.k} type="button" aria-pressed={view === st.k} onClick={() => onPick(st)} className={cn('h-[30px] rounded-full border px-[11px] text-[0.75rem] font-semibold', view === st.k ? 'border-foreground bg-foreground text-surface' : 'border-border bg-surface text-muted')}>

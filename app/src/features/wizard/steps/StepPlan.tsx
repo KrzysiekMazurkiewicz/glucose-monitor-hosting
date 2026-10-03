@@ -39,7 +39,7 @@ export function StepPlan({ plans }: { plans: AsyncState<PlanDto[]> & { reload: (
     >
       <StepHeading step={1}>{t('s1_h')}</StepHeading>
       <p className="-mt-2.5 m-0 text-muted">{t('s1_p')}</p>
-      <PeriodCurrencyToggles savePct={save} className="!mb-0 !justify-start" />
+      <PeriodCurrencyToggles savePct={save} className="mb-0! justify-start!" />
       {plans.status === 'error' ? <ProblemAlert problem={plans.error} onRetry={plans.reload} /> : null}
       {plans.status === 'loading' && !plans.data ? <Skeleton className="h-[260px]" /> : null}
       {plans.data ? (
@@ -55,7 +55,7 @@ export function StepPlan({ plans }: { plans: AsyncState<PlanDto[]> & { reload: (
                   key={p.tier}
                   htmlFor={id}
                   className={cn(
-                    'flex min-h-[56px] cursor-pointer items-start gap-3 rounded-xl border-2 border-border bg-surface px-4 py-3.5 hover:border-input-border has-[:focus-visible]:outline has-[:focus-visible]:outline-[3px] has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-primary',
+                    'flex min-h-[56px] cursor-pointer items-start gap-3 rounded-xl border-2 border-border bg-surface px-4 py-3.5 hover:border-input-border has-focus-visible:outline-solid has-focus-visible:outline-[3px] has-focus-visible:outline-offset-2 has-focus-visible:outline-primary',
                     draft.plan === p.tier && 'border-primary bg-primary-soft',
                     price === null && 'opacity-60',
                   )}
@@ -79,7 +79,7 @@ export function StepPlan({ plans }: { plans: AsyncState<PlanDto[]> & { reload: (
           </RadioGroup>
         </fieldset>
       ) : null}
-      <Banner tone="info" role="note" title={t('beta_title')} className="!mb-0">
+      <Banner tone="info" role="note" title={t('beta_title')} className="mb-0!">
         <p>{t('beta_pricing')}</p>
       </Banner>
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5">
