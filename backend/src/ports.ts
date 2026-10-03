@@ -56,6 +56,13 @@ export interface PaymentProvider {
   resumeSubscription(i: { providerSubId: string }): Promise<void>;
   /** Weryfikuje podpis NA SUROWYM CIELE. Rzuca WebhookSignatureError. Nic nie zapisuje. */
   parseWebhook(rawBody: Buffer, signatureHeader: string | undefined): ProviderEvent;
+  /**
+   * Czy komórka cennika da się kupić. Fałszywy dostawca: zawsze tak.
+   * Prawdziwy Stripe: recurring bierze `price`, a gdy brak `stripe_price_id` — `price_data`;
+   * płatność jednorazowa zawsze `price_data`. Id nie jest więc wymagane i komórka bez niego też jest kupowalna.
+   * Dostawca, który bez id nie wystawi sesji, zwraca false — checkout wtedy 422 `price_not_purchasable`.
+   */
+  purchasablePrice(stripePriceId: string | null): boolean;
 }
 
 // ------------------------------------------------------------------ odczyty z Nightscouta (orchestrator)

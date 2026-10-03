@@ -19,7 +19,7 @@ export type FeatureRemoval = 'retain' | 'end_of_period';
 const EUROZONE = new Set(['AT', 'BE', 'CY', 'DE', 'EE', 'ES', 'FI', 'FR', 'GR', 'HR', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PT', 'SI', 'SK', 'AD', 'MC', 'SM', 'VA', 'ME', 'XK']);
 const EU_NONEURO = new Set(['BG', 'CZ', 'DK', 'HU', 'RO', 'SE']);
 
-/** Kraj z CF-IPCountry, inaczej region z Accept-Language, inaczej EUR. PL → PLN, strefa euro i reszta UE → EUR, reszta świata → USD. Nic nie zapisujemy. */
+/** Kraj z CF-IPCountry (XX i T1 jak brak), inaczej region z Accept-Language, inaczej EUR. PL → PLN, strefa euro i reszta UE → EUR, reszta świata → USD. Nic nie zapisujemy. */
 export function suggestCurrency(countryHeader: string | undefined, acceptLanguage: string | undefined): Currency {
   const fromCountry = currencyForCountry(countryHeader);
   if (fromCountry) return fromCountry;
@@ -34,7 +34,8 @@ export function suggestCurrency(countryHeader: string | undefined, acceptLanguag
 
 function currencyForCountry(raw: string | undefined): Currency | null {
   const cc = raw?.trim().toUpperCase() ?? '';
-  if (!/^[A-Z]{2}$/.test(cc)) return null;
+  // XX = nieznany kraj (Cloudflare), T1 = Tor. Jak brak nagłówka: Accept-Language, potem EUR.
+  if (cc === 'XX' || cc === 'T1' || !/^[A-Z]{2}$/.test(cc)) return null;
   if (cc === 'PL') return 'PLN';
   if (EUROZONE.has(cc) || EU_NONEURO.has(cc)) return 'EUR';
   return 'USD';
@@ -408,9 +409,9 @@ async function featuresByPlan(db: Queryable): Promise<Map<string, FeatureView[]>
   return map;
 }
 
-export async function publicPlanItems(db: Queryable, testModeFreeOnly: boolean) {
+export async function publicPlanItems(db: Queryable, testModeFreeOnly: boolean, purchasable: (stripePriceId: string | null) => boolean) {
   const plans = (await db.query(`SELECT * FROM plans WHERE is_active ORDER BY sort_order, id`)).rows as PlanRow[];
-  const prices = (await db.query(`SELECT * FROM plan_prices WHERE price_minor > 0`)).rows as { plan_id: string; interval: string; currency: string; price_minor: number }[];
+  const prices = (await db.query(`SELECT * FROM plan_prices WHERE price_minor > 0`)).rows as { plan_id: string; interval: string; currency: string; price_minor: number; stripe_price_id: string | null }[];
   const feats = await featuresByPlan(db);
   const days = await trialDaysOf(db);
   const items = [];
@@ -418,10 +419,10 @@ export async function publicPlanItems(db: Queryable, testModeFreeOnly: boolean) 
     const cells = prices.filter((c) => c.plan_id === p.id);
     if (testModeFreeOnly && p.tier !== 'trial') continue;
     if (p.tier !== 'trial' && cells.length === 0) continue;
-    const nested: Record<string, Record<string, { priceMinor: number }>> = {};
+    const nested: Record<string, Record<string, { priceMinor: number; purchasable: boolean }>> = {};
     for (const c of cells) {
       nested[c.interval] ??= {};
-      nested[c.interval]![c.currency] = { priceMinor: c.price_minor };
+      nested[c.interval]![c.currency] = { priceMinor: c.price_minor, purchasable: purchasable(c.stripe_price_id) };
     }
     items.push({
       id: p.id,

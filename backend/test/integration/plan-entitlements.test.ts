@@ -5,6 +5,7 @@ import pg from 'pg';
 import { inject } from 'vitest';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
+import { seedPlans } from '../../src/seed.js';
 import { MIGRATIONS_DIR } from '../../src/db.js';
 import { StripeFixtures, createHarness, payRecurring, placeOrder, stripeEvent, subRow, type Harness } from '../helpers/harness.js';
 import { IN_WINDOW, createKey, makeAdmin, runToEnd } from '../helpers/aaps.js';
@@ -85,20 +86,21 @@ describe('migracja katalogu planów', () => {
       await pool.query(`UPDATE plans SET is_active=true, active=true, edited_at=now(), plan_version=2 WHERE id='plus'`);
       await pool.query(`UPDATE plan_prices SET price_minor=9900, edited_at=now() WHERE plan_id='plus' AND interval='year' AND currency='EUR'`);
       await pool.query(`UPDATE plan_prices SET price_minor=399, edited_at=now() WHERE legacy_id='standard-month-eur'`);
-      await pool.query(
-        `INSERT INTO subscription_entitlements(subscription_id, feature_key, source) VALUES ($1,'export','retained')
-         ON CONFLICT (subscription_id, feature_key) DO UPDATE SET source='retained'`,
-        [paid],
-      );
+      await pool.query(`DELETE FROM plan_features WHERE plan_id='standard' AND feature_key='export'`);
+      await pool.query(`DELETE FROM subscription_entitlements WHERE subscription_id=$1 AND feature_key='export'`, [paid]);
       const before = {
         subs: (await pool.query(`SELECT id, plan_id, legacy_plan_id, locked_price_minor, status FROM subscriptions ORDER BY id`)).rows,
         ents: (await pool.query(`SELECT subscription_id, feature_key, source FROM subscription_entitlements ORDER BY subscription_id, feature_key`)).rows,
+        feats: (await pool.query(`SELECT plan_id, feature_key FROM plan_features ORDER BY 1, 2`)).rows,
+        prices: (await pool.query(`SELECT plan_id, interval, currency, price_minor::int AS price_minor FROM plan_prices ORDER BY 1, 2, 3`)).rows,
       };
 
       await pool.query(file);
 
       expect((await pool.query(`SELECT id, plan_id, legacy_plan_id, locked_price_minor, status FROM subscriptions ORDER BY id`)).rows).toEqual(before.subs);
       expect((await pool.query(`SELECT subscription_id, feature_key, source FROM subscription_entitlements ORDER BY subscription_id, feature_key`)).rows).toEqual(before.ents);
+      expect((await pool.query(`SELECT plan_id, feature_key FROM plan_features ORDER BY 1, 2`)).rows).toEqual(before.feats);
+      expect((await pool.query(`SELECT plan_id, interval, currency, price_minor::int AS price_minor FROM plan_prices ORDER BY 1, 2, 3`)).rows).toEqual(before.prices);
       expect(await price('standard-month-eur')).toBe(399);
       expect(await price('standard-year-eur')).toBe(3490);
       expect((await pool.query(`SELECT is_active FROM plans WHERE id='plus'`)).rows[0].is_active).toBe(true);
@@ -114,6 +116,32 @@ describe('migracja katalogu planów', () => {
   });
 });
 
+describe('seed nie cofa edycji panelu', () => {
+  it('usunięta funkcja i cena 399 zostają po ponownym seedPlans', async () => {
+    await h.ctx.db.query(`DELETE FROM plan_features WHERE plan_id='standard' AND feature_key='export'`);
+    await h.ctx.db.query(`UPDATE plan_prices SET price_minor=399, edited_at=NULL WHERE legacy_id='standard-month-eur'`);
+    await seedPlans(h.ctx.db);
+    const feats = (await h.ctx.db.query(`SELECT feature_key FROM plan_features WHERE plan_id='standard' ORDER BY 1`)).rows.map((r) => r.feature_key as string);
+    expect(feats).toEqual(['backups', 'support']);
+    expect((await h.ctx.db.query(`SELECT price_minor::int AS n FROM plan_prices WHERE legacy_id='standard-month-eur'`)).rows[0].n).toBe(399);
+  });
+});
+
+describe('kupowalność komórki ceny', () => {
+  it('gdy dostawca wymaga stripe_price_id, komórka bez niego ma purchasable=false i checkout zwraca 422 price_not_purchasable', async () => {
+    h.ctx.payments.purchasablePrice = () => false;
+    const listed = await h.api('GET', '/v1/plans');
+    expect(listed.json.items.find((p: { id: string }) => p.id === 'standard').prices.month.EUR.purchasable).toBe(false);
+    const u = await h.signup();
+    const r = await h.api('POST', '/v1/checkout', {
+      token: u.token, headers: idem(),
+      body: { planId: 'standard-month-eur', subdomain: 'noprice', apiSecret: 'my-very-secret-api-123', method: 'card' },
+    });
+    expect(r.status).toBe(422);
+    expect(r.json.code).toBe('price_not_purchasable');
+  });
+});
+
 describe('GET /v1/plans – podpowiedź waluty', () => {
   const plans = (headers?: Record<string, string>, q = '') => h.api('GET', `/v1/plans${q}`, { headers });
   it('PL → PLN, DE → EUR, US → USD, brak nagłówka → EUR, Accept-Language, ?currency= wygrywa', async () => {
@@ -123,13 +151,21 @@ describe('GET /v1/plans – podpowiedź waluty', () => {
     expect((await plans()).json.suggestedCurrency).toBe('EUR');
     expect((await plans({ 'accept-language': 'pl-PL,pl;q=0.9' })).json.suggestedCurrency).toBe('PLN');
     expect((await plans({ 'cf-ipcountry': 'US' }, '?currency=EUR')).json.suggestedCurrency).toBe('EUR');
+    expect((await plans({ 'cf-ipcountry': 'XX', 'accept-language': 'pl-PL' })).json.suggestedCurrency).toBe('PLN');
+    expect((await plans({ 'cf-ipcountry': 'T1', 'accept-language': 'pl-PL' })).json.suggestedCurrency).toBe('PLN');
+    expect((await plans({ 'cf-ipcountry': 'XX' })).json.suggestedCurrency).toBe('EUR');
     const body = (await plans({ 'cf-ipcountry': 'PL' })).json;
     expect(JSON.stringify(body)).not.toMatch(/cf-ipcountry|country/i);
     const spec = parse(readFileSync(new URL('../../openapi.yaml', import.meta.url), 'utf8'));
     const item = body.items.find((p: { id: string }) => p.id === 'standard');
     expect(Object.keys(item).sort()).toEqual(Object.keys(spec.components.schemas.Plan.properties).sort());
     expect(Object.keys(item.features[0]).sort()).toEqual(Object.keys(spec.components.schemas.PlanFeature.properties).sort());
-    expect(Object.keys(item.prices.month.EUR)).toEqual(['priceMinor']);
+    expect(Object.keys(item.prices.month.EUR).sort()).toEqual(['priceMinor', 'purchasable']);
+    expect(item.prices.month.EUR.purchasable).toBe(true);
+    expect(spec.components.schemas.PlanPrice.required).toEqual(expect.arrayContaining(['priceMinor', 'purchasable']));
+    expect(spec.components.schemas.Problem.properties.code.description).toContain('price_not_purchasable');
+    expect(spec.paths['/v1/checkout'].post.description).toContain('price_not_purchasable');
+    expect(readFileSync(new URL('../../CONTRACT-DIFF.md', import.meta.url), 'utf8')).toContain('price_not_purchasable');
     expect(item.prices.year.EUR.priceMinor).toBe(3490);
   });
 });

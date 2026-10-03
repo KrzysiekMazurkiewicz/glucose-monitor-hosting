@@ -132,6 +132,7 @@ DO $$
 DECLARE
   has_price boolean;
   has_legacy boolean;
+  created boolean := false;
 BEGIN
   SELECT EXISTS (
     SELECT 1 FROM information_schema.columns
@@ -140,6 +141,7 @@ BEGIN
   SELECT EXISTS (SELECT 1 FROM plans WHERE id = 'trial-14d') INTO has_legacy;
 
   IF has_legacy AND has_price THEN
+    created := true;
     INSERT INTO plans (id, name, description, price_minor, currency, interval, interval_count, max_instances, stripe_price_id, active, is_active, sort_order, tier, recommended, intervals, plan_version)
     VALUES
       ('trial', 'Trial', '', 0, 'EUR', 'day', 14, 1, NULL, true, true, 0, 'trial', false, '{}', 1),
@@ -180,6 +182,7 @@ BEGIN
 
     DELETE FROM plans WHERE id IN ('trial-14d', 'standard-month-eur', 'standard-year-eur', 'standard-month-pln');
   ELSIF NOT EXISTS (SELECT 1 FROM plans WHERE id = 'trial') THEN
+    created := true;
     IF has_price THEN
       INSERT INTO plans (id, name, description, price_minor, currency, interval, interval_count, max_instances, active, is_active, sort_order, tier, recommended, intervals, plan_version)
       VALUES
@@ -205,33 +208,50 @@ BEGIN
       ELSE intervals
     END
   WHERE id IN ('trial', 'standard', 'plus');
+
+  -- Domyślne ceny, funkcje i uprawnienia tylko przy pierwszym założeniu katalogu.
+  -- Drugie uruchomienie nie wstawia z powrotem tego, co panel usunął albo zmienił.
+  IF created THEN
+    INSERT INTO plan_prices (plan_id, interval, currency, price_minor, legacy_id) VALUES
+      ('standard', 'month', 'EUR', 349, 'standard-month-eur'),
+      ('standard', 'year', 'EUR', 3490, 'standard-year-eur'),
+      ('standard', 'month', 'PLN', 1499, 'standard-month-pln')
+    ON CONFLICT (plan_id, interval, currency) DO NOTHING;
+
+    INSERT INTO plan_prices (plan_id, interval, currency, price_minor) VALUES
+      ('plus', 'year', 'EUR', 0),
+      ('plus', 'year', 'PLN', 0),
+      ('plus', 'year', 'USD', 0)
+    ON CONFLICT (plan_id, interval, currency) DO NOTHING;
+
+    INSERT INTO plan_features (plan_id, feature_key)
+    SELECT p, f FROM (VALUES
+      ('trial', 'backups'), ('trial', 'export'), ('trial', 'support'),
+      ('standard', 'backups'), ('standard', 'export'), ('standard', 'support'),
+      ('plus', 'backups'), ('plus', 'export'), ('plus', 'support'), ('plus', 'aaps_build')
+    ) AS t(p, f)
+    ON CONFLICT DO NOTHING;
+
+    INSERT INTO subscription_entitlements (subscription_id, feature_key, source, created_at)
+    SELECT s.id, f.feature_key, 'plan', now()
+      FROM subscriptions s
+      JOIN plan_features f ON f.plan_id = s.plan_id
+     WHERE s.status <> 'deleted'
+    ON CONFLICT (subscription_id, feature_key) DO NOTHING;
+
+    INSERT INTO subscription_entitlements (subscription_id, feature_key, source, created_at)
+    SELECT g.subscription_id, f.feature_key, 'grant', now()
+      FROM admin_grants g
+      JOIN plan_features f ON f.plan_id = 'plus'
+     WHERE g.plan = 'plus'
+       AND (g.until IS NULL OR g.until > now())
+    ON CONFLICT (subscription_id, feature_key) DO NOTHING;
+  END IF;
 END $$;
-
--- Ceny standardu tylko, gdy komórki jeszcze nie ma (nie nadpisujemy 3,49 / 34,90 / 14,99 ani edycji admina).
-INSERT INTO plan_prices (plan_id, interval, currency, price_minor, legacy_id) VALUES
-  ('standard', 'month', 'EUR', 349, 'standard-month-eur'),
-  ('standard', 'year', 'EUR', 3490, 'standard-year-eur'),
-  ('standard', 'month', 'PLN', 1499, 'standard-month-pln')
-ON CONFLICT (plan_id, interval, currency) DO NOTHING;
-
--- Plus roczny: nieaktywny, ceny 0 do uzupełnienia w panelu. Brak wariantu miesięcznego.
-INSERT INTO plan_prices (plan_id, interval, currency, price_minor) VALUES
-  ('plus', 'year', 'EUR', 0),
-  ('plus', 'year', 'PLN', 0),
-  ('plus', 'year', 'USD', 0)
-ON CONFLICT (plan_id, interval, currency) DO NOTHING;
 
 UPDATE plans SET is_active = false, active = false WHERE id = 'plus' AND NOT EXISTS (
   SELECT 1 FROM plan_prices WHERE plan_id = 'plus' AND price_minor > 0 AND edited_at IS NOT NULL
 ) AND plan_version = 1 AND edited_at IS NULL;
-
-INSERT INTO plan_features (plan_id, feature_key)
-SELECT p, f FROM (VALUES
-  ('trial', 'backups'), ('trial', 'export'), ('trial', 'support'),
-  ('standard', 'backups'), ('standard', 'export'), ('standard', 'support'),
-  ('plus', 'backups'), ('plus', 'export'), ('plus', 'support'), ('plus', 'aaps_build')
-) AS t(p, f)
-ON CONFLICT DO NOTHING;
 
 -- Kolumny ceny na plans znikają dopiero po przeniesieniu danych.
 ALTER TABLE plans DROP COLUMN IF EXISTS price_minor;
@@ -273,19 +293,4 @@ FROM (
 ) src
 WHERE s.plan_id = src.plan_id AND s.locked_feature_keys IS NULL AND s.status <> 'deleted';
 
--- Każda istniejąca subskrypcja dostaje funkcje swojego planu. Nic, co już jest, nie jest kasowane.
-INSERT INTO subscription_entitlements (subscription_id, feature_key, source, created_at)
-SELECT s.id, f.feature_key, 'plan', now()
-  FROM subscriptions s
-  JOIN plan_features f ON f.plan_id = s.plan_id
- WHERE s.status <> 'deleted'
-ON CONFLICT (subscription_id, feature_key) DO NOTHING;
-
--- Grant „plus” (migracja 013) daje te same funkcje co kupiony Plus, w tym aaps_build.
-INSERT INTO subscription_entitlements (subscription_id, feature_key, source, created_at)
-SELECT g.subscription_id, f.feature_key, 'grant', now()
-  FROM admin_grants g
-  JOIN plan_features f ON f.plan_id = 'plus'
- WHERE g.plan = 'plus'
-   AND (g.until IS NULL OR g.until > now())
-ON CONFLICT (subscription_id, feature_key) DO NOTHING;
+-- Uprawnienia dopisywane są tylko w bloku pierwszego założenia katalogu (wyżej).

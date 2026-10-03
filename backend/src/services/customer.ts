@@ -94,7 +94,7 @@ export async function billingCapabilities(ctx: Ctx) {
 
 export async function publicPlans(ctx: Ctx, hint: { currency?: Currency; country?: string; acceptLanguage?: string } = {}) {
   const suggestedCurrency = hint.currency ?? suggestCurrency(hint.country, hint.acceptLanguage);
-  const items = await publicPlanItems(ctx.db, ctx.config.freePlanOnlyTestMode);
+  const items = await publicPlanItems(ctx.db, ctx.config.freePlanOnlyTestMode, (id) => ctx.payments.purchasablePrice(id));
   return { suggestedCurrency, items };
 }
 
@@ -157,6 +157,9 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
   const existing = (await ctx.db.query(`SELECT status, suspended_by_admin FROM subscriptions WHERE account_id=$1 AND status <> 'deleted'`, [accountId])).rows;
   if (existing.some((x) => suspensionReasonOf(x) === 'admin')) throw suspendedByAdminProblem(); // przed walidacją planu: płatność niczego nie odblokuje
   const plan = assertOrderable(await resolveOffer(ctx.db, { planId: input.planId, interval: input.interval, currency: input.currency }), ctx.config.freePlanOnlyTestMode);
+  if (plan.tier !== 'trial' && !ctx.payments.purchasablePrice(plan.stripePriceId)) {
+    throw new ProblemError(422, 'price_not_purchasable', 'This price cannot be purchased', { interval: plan.interval, currency: plan.currency });
+  }
   if (plan.priceMinor > 0) assertCurrencySupported(input.method, plan.currency); // plan za 0 (trial) nie wymaga płatności – metoda bez znaczenia
   const quote = input.promoCode && plan.priceMinor > 0 ? await quotePromo(ctx.db, ctx.clock.now(), accountId, input.promoCode, promoPlan(plan)) : null;
   const sd = validateSubdomain(input.subdomain, ctx.config.reservedSubdomainsExtra, ctx.config.instanceHostSuffix);
@@ -308,6 +311,9 @@ export async function upgrade(ctx: Ctx, accountId: string, planId: string, metho
   if (!current) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
   const plan = assertOrderable(await resolveOffer(ctx.db, { planId, interval, currency }));
   if (plan.tier === 'trial' || plan.priceMinor <= 0) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
+  if (!ctx.payments.purchasablePrice(plan.stripePriceId)) {
+    throw new ProblemError(422, 'price_not_purchasable', 'This price cannot be purchased', { interval: plan.interval, currency: plan.currency });
+  }
   const plusSwitch = current.tier === 'standard' && plan.tier === 'plus' && plan.interval === 'year';
   if (current.priceMinor > 0 && !plusSwitch) throw new ProblemError(409, 'already_paid_plan', 'This Nightscout instance is already on a paid plan');
   // płatność za przejście już zaksięgowana u dostawcy (subskrypcja Stripe przypięta), a webhook wpłaty jeszcze nie dotarł – nie otwieramy drugiej.

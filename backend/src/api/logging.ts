@@ -84,9 +84,11 @@ export function registerAccessLog(app: FastifyInstance) {
   app.addHook('onRequest', async (req, reply) => { reply.header('x-request-id', req.id); });
   app.addHook('onResponse', async (req, reply) => {
     const status = reply.statusCode;
+    const path = pathOnly(req.url);
+    // GET /v1/plans podpowiada walutę z kraju, ale access-log tej trasy nie zapisuje adresu IP ani kraju.
     const entry = {
-      method: req.method, path: pathOnly(req.url), route: req.routeOptions?.url, status,
-      responseTimeMs: Math.round(reply.elapsedTime * 10) / 10, ip: req.ip,
+      method: req.method, path, route: req.routeOptions?.url, status,
+      responseTimeMs: Math.round(reply.elapsedTime * 10) / 10, ...(path === '/v1/plans' ? {} : { ip: req.ip }),
     };
     if (req.url === '/healthz') req.log.debug(entry, 'request completed');
     else if (status >= 500) req.log.error(entry, 'request completed');

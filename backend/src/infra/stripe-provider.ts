@@ -8,6 +8,11 @@ import { WebhookSignatureError, type CheckoutRequest, type CheckoutSession, type
  */
 export class StripePaymentProvider implements PaymentProvider {
   readonly name = 'stripe';
+  /**
+   * Recurring: linia `price`, gdy jest stripe_price_id, inaczej `price_data` z kwotą i okresem planu.
+   * Jednorazowa płatność: zawsze `price_data`. Brak stripe_price_id nie odbiera możliwości zakupu.
+   */
+  purchasablePrice(_stripePriceId: string | null): boolean { return true; }
   private stripe: Stripe;
   constructor(secretKey: string, private webhookSecret: string) {
     this.stripe = new Stripe(secretKey || 'sk_test_not_configured');
