@@ -84,7 +84,7 @@ paths:
       description: |
         Jedno źródło numeru: pole `version` w `backend/package.json` (semver). Front nie trzyma osobnej wersji i czyta ten endpoint (admin i klient).
         Bez sesji i bez CSRF. Limit żądań jest globalny (`RATE_LIMIT_MAX`), taki sam jak `GET /v1/status` (nie zaostrzony). `Cache-Control: no-store`.
-        `commit` to skrócony hash z `APP_COMMIT` (max 12 znaków hex) albo `unknown`. `builtAt` to `APP_BUILT_AT` (ISO 8601) albo `null`, gdy zmienna jest pusta. `env` to etykieta `NODE_ENV` (np. development, staging, production); wartość z kropką, ukośnikiem, ścieżką, hostem albo fragmentem sekretu nie jest zwracana (`unknown`).
+        `commit` to skrócony hash z `APP_COMMIT` (max 12 znaków hex) albo `unknown`. `builtAt` to `APP_BUILT_AT` albo `null`. Akceptowany jest tylko ścisły ISO 8601 date-time (po parsowaniu składowe muszą wrócić te same; `2026-02-31T07:00:00Z` i `2026-10-03T24:00:00Z` odpadają). Pusta albo nieprawidłowa wartość nie zatrzymuje startu: `commit` = `unknown`, `builtAt` = `null`, jedno ostrzeżenie w logu z samą nazwą zmiennej. `env` to `NODE_ENV` wyłącznie z listy `development`, `staging`, `production`, `test`; każda inna wartość (np. `localhost`) to `unknown`.
       security: []
       responses:
         '200':
@@ -2030,7 +2030,7 @@ components:
       type: object
       additionalProperties: false
       required: [version, commit, builtAt, env]
-      description: 'Publiczny numer systemu. version wyłącznie z backend/package.json. builtAt = null, gdy APP_BUILT_AT jest puste (nie łańcuch unknown).'
+      description: 'Publiczny numer systemu. version wyłącznie z backend/package.json. builtAt = null, gdy APP_BUILT_AT jest puste albo nie jest ścisłym ISO 8601 (nie łańcuch unknown).'
       properties:
         version:
           type: string
@@ -2042,10 +2042,11 @@ components:
         builtAt:
           type: [string, 'null']
           format: date-time
-          description: 'ISO 8601 z APP_BUILT_AT; null, gdy zmienna jest pusta'
+          description: 'Ścisły ISO 8601 date-time z APP_BUILT_AT; null, gdy zmienna jest pusta albo odrzucona'
         env:
           type: string
-          description: 'Etykieta NODE_ENV (np. development, staging, production). Bez hostów, ścieżek i sekretów; inaczej unknown'
+          enum: [development, staging, production, test, unknown]
+          description: 'NODE_ENV tylko z development, staging, production, test. Inna wartość (np. localhost) to unknown'
     SubdomainAvailability:
       type: object
       required: [name, available]

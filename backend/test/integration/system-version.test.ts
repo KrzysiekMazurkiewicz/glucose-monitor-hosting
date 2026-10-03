@@ -84,6 +84,25 @@ describe('GET /v1/version', () => {
     expect(raw).not.toMatch(/[/\\]/);
   });
 
+  it('zły APP_COMMIT i APP_BUILT_AT nie zatrzymują API; NODE_ENV=localhost to unknown', async () => {
+    h = await createHarness({
+      env: {
+        APP_COMMIT: 'not-a-hash',
+        APP_BUILT_AT: '2026-02-31T07:00:00Z',
+        NODE_ENV: 'localhost',
+      },
+    });
+    const res = await h.api('GET', '/v1/version');
+    expect(res.status).toBe(200);
+    expect(res.json.commit).toBe('unknown');
+    expect(res.json.builtAt).toBeNull();
+    expect(res.json.env).toBe('unknown');
+    const raw = JSON.stringify(res.json);
+    expect(raw).not.toContain('not-a-hash');
+    expect(raw).not.toContain('2026-02-31');
+    expect(raw).not.toContain('localhost');
+  });
+
   it('NODE_ENV ze ścieżką daje env unknown i nie cytuje ścieżki', async () => {
     h = await createHarness({ env: { NODE_ENV: '/opt/qnap/secret-path' } });
     const res = await h.api('GET', '/v1/version');

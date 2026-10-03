@@ -97,8 +97,8 @@ docker compose --env-file .env.staging exec api node dist/scripts/staging-pay.js
 |---|---|---|
 | `STAGING_BIND`, `STAGING_PORT` | `192.168.68.140`, `8088` | adres/port publikowany przez nginx |
 | `APP_URL`, `CORS_ORIGIN` | `http://192.168.68.140:8088` | spójne z powyższym; bez końcowego `/`; `init-env.sh` ustawia je za Ciebie |
-| `NODE_ENV` | `production` | etykieta w `GET /v1/version` (`env`); na stagingu zostaje `production` |
-| `APP_COMMIT`, `APP_BUILT_AT` | puste | **QNAP ustawia je przy każdym wdrożeniu** (w `.env.staging`, które `env_file` podaje kontenerowi `api`): skrót git (hex) i czas zbudowania obrazu (ISO 8601, np. `2026-10-03T07:00:00Z`). Puste = `commit` `unknown` i `builtAt` `null` w publicznym `GET /v1/version`. Nie wpisuj tu sekretów, hostów ani ścieżek. |
+| `NODE_ENV` | `production` | w `GET /v1/version` pole `env` tylko dla `development`, `staging`, `production`, `test`; inna wartość (np. `localhost`) to `unknown`. Na stagingu zostaje `production` |
+| `APP_COMMIT`, `APP_BUILT_AT` | puste | **QNAP ustawia je przy każdym wdrożeniu** (w `.env.staging`, które `env_file` podaje kontenerowi `api`): skrót git (hex) i czas zbudowania obrazu, ścisły ISO 8601 date-time (np. `2026-10-03T07:00:00Z`; niemożliwa data w rodzaju `2026-02-31T07:00:00Z` nie przechodzi). Puste albo nieprawidłowe = `commit` `unknown` i `builtAt` `null`, plus jedno ostrzeżenie w logu z samą nazwą zmiennej (bez wartości). Nie zatrzymuje startu API. Nie wpisuj tu sekretów, hostów ani ścieżek. |
 | `DEV_FAKES`, `ALLOW_FAKES_IN_PRODUCTION` | `true`, `true` | tryb fake; bez drugiej flagi backend odmawia startu przy `production` |
 | `TRUST_PROXY` | `172.29.28.0/22` (przykład) | komu API wierzy w `X-Forwarded-For`: **podsieć sieci `back`** (lista IP/CIDR; backend akceptuje też `false` i `true`; **liczba skoków, np. `1`, nie działa** i zatrzymuje start). Wartość zależy od sieci Dockera na hoście – sprawdź i wpisz własną. **Nie ustawiaj `true`**. Szczegóły w „HTTPS za Nginx Proxy Manager” |
 | `LOG_LEVEL` | `info` | logi JSON (`docker compose logs api`): access-log (metoda, ścieżka bez query, status, czas, `requestId`) i błędy 500; sekrety redagowane |

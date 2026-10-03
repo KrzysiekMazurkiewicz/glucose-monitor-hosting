@@ -5,16 +5,11 @@ import { fileURLToPath } from 'node:url';
 /** Semver (z pre-release), jak w `backend/package.json`. */
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
-/**
- * Etykieta środowiska do publicznego JSON. Krótka nazwa (`development`, `staging`, `production`).
- * Kropka, ukośnik, spacja albo fragment wyglądający jak sekret → `unknown` (nie zwracamy hostów, ścieżek ani kluczy).
- */
-const ENV_LABEL = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
-const SECRETISH = /secret|password|token|passwd|postgres|mongodb|redis:|sk_|whsec_|eyJ/i;
+/** Jedyna etykieta `env` w GET /v1/version. Każda inna wartość NODE_ENV (np. localhost) → `unknown`. */
+const PUBLIC_ENVS = new Set(['development', 'staging', 'production', 'test']);
 
 export function publicEnvLabel(env: string): string {
-  if (!ENV_LABEL.test(env) || SECRETISH.test(env)) return 'unknown';
-  return env;
+  return PUBLIC_ENVS.has(env) ? env : 'unknown';
 }
 
 function readPackageVersion(): string {
