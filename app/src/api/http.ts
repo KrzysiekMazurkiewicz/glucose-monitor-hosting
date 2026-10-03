@@ -1,6 +1,7 @@
 import { config } from '@/config';
 import { emitSessionExpired } from '@/lib/sessionEvents';
 import { ApiError, isSessionLost, makeProblem, networkProblem, notInBackend, problemFromResponse } from './problem';
+import { parseSystemVersion } from './systemVersion';
 import type { CallOptions, GlucoApi } from './ports';
 import type {
   AdminActivityDto,
@@ -270,6 +271,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
   return {
     getPlans: async (o) => (await get<{ items: PlanDto[] }>('/plans', o)).items,
     getStatus: (o) => get<StatusDto>('/status', o),
+    getSystemVersion: async (o) => parseSystemVersion(await get<unknown>('/version', o)),
     getStatusExtras: () => Promise.resolve(null),
     getPaymentCapabilities: (o) => get<PaymentCapabilitiesDto>('/billing/capabilities', o),
     getPaymentMethods: async (currency, o) =>

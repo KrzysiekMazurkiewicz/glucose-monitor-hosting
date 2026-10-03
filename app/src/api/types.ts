@@ -213,6 +213,18 @@ export interface StatusDto {
 }
 
 /**
+ * GET /v1/version (public, no session). `version` is semver from backend/package.json.
+ * `builtAt` is ISO 8601 or `null` when APP_BUILT_AT is empty (not the string `unknown`).
+ * `commit` is 7–12 lowercase hex characters or `unknown`. `env` is a short NODE_ENV label or `unknown`.
+ */
+export interface SystemVersionDto {
+  version: string;
+  commit: string;
+  builtAt: string | null;
+  env: string;
+}
+
+/**
  * GET /v1/billing/capabilities (public, Cache-Control max-age=60). `paypal` is listed only when the server has PAYPAL_ENABLED=true;
  * `blikMode` is `recurring` only with BLIK_RECURRING_ENABLED (PLN). Prices and plans come from GET /v1/plans.
  */
