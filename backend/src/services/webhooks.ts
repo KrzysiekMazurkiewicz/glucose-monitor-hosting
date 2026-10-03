@@ -135,10 +135,10 @@ async function dispatch(ctx: Ctx, tx: Tx, after: AfterCommit, type: string, payl
       await audit(tx, ctx.clock.now(), { actorType: 'provider', action: 'payment_intent.payment_failed', entityType: 'payment_intent', entityId: String(obj.id), meta: { code: obj.last_payment_error?.code ?? null } });
       return { status: 'processed' };
     case 'charge.refunded':
-      return onChargeRefunded(ctx, tx, obj);
+      return onChargeRefunded(ctx, tx, obj, created);
     case 'refund.updated':
     case 'refund.failed':
-      return onRefundFailed(ctx, tx, obj);
+      return onRefundFailed(ctx, tx, obj, created);
     case 'charge.dispute.created':
       return onDisputeCreated(ctx, tx, obj);
     case 'charge.dispute.closed':
@@ -152,12 +152,6 @@ const refId = (v: unknown): string | null => (typeof v === 'string' && v ? v : t
 
 /** Subskrypcja u dostawcy, do której należy faktura / sesja: od API basil `parent.subscription_details.subscription`, wcześniej `subscription`. */
 const providerSubIdOf = (obj: Obj): string | null => refId(obj.parent?.subscription_details?.subscription) ?? refId(obj.subscription);
-
-/** Koniec okresu subskrypcji: od API basil na pozycjach (`items.data[].current_period_end`), wcześniej na subskrypcji. */
-function subscriptionPeriodEnd(obj: Obj): Date | null {
-  const ends = Array.isArray(obj.items?.data) ? obj.items.data.map((i: Obj) => i?.current_period_end).filter((n: unknown): n is number => typeof n === 'number') : [];
-  return epoch(ends.length ? Math.max(...ends) : obj.current_period_end);
-}
 
 async function findSub(tx: Tx, ctx: Ctx, obj: Obj, extraMetaPaths: Array<Obj | undefined> = []): Promise<SubRow | null> {
   const metas = [obj.metadata, obj.subscription_details?.metadata, obj.parent?.subscription_details?.metadata, ...extraMetaPaths];
@@ -192,6 +186,31 @@ async function replaceProviderSub(ctx: Ctx, tx: Tx, after: AfterCommit, sub: Sub
 
 /** Zdarzenie o subskrypcji u dostawcy innej niż przypięta (`provider_sub_id`): stara po wymianie, nieudana próba zamówienia albo przejścia. */
 const otherProviderSub = (sub: SubRow, providerSub: string | null) => !!(sub.provider_sub_id && providerSub && providerSub !== sub.provider_sub_id);
+
+/**
+ * Czas Stripe (`event.created`, sekundy) ostatniego zdarzenia, które przypięło tę subskrypcję u dostawcy.
+ * Brak śladu (np. `provider_sub_id` wpisane zanim sesja `unpaid` przestała przypinać) ⇒ `null`: przepięcie nadal dozwolone.
+ */
+async function providerSubPinnedAt(tx: Tx, subscriptionId: string, providerSubId: string): Promise<number | null> {
+  const r = await tx.query(
+    `SELECT MAX((payload->>'created')::numeric) AS created FROM webhook_events
+      WHERE status IN ('processed', 'skipped_stale')
+        AND payload->'data'->'object'->'metadata'->>'gh_subscription_id' = $1
+        AND (
+          (type = 'checkout.session.completed' AND payload->'data'->'object'->>'subscription' = $2)
+          OR (type = 'invoice.paid' AND (
+            payload->'data'->'object'->>'subscription' = $2
+            OR payload->'data'->'object'->'parent'->'subscription_details'->>'subscription' = $2
+          ))
+        )`,
+    [subscriptionId, providerSubId],
+  );
+  const n = r.rows[0]?.created;
+  return n == null ? null : Number(n);
+}
+
+/** Nowsze zamówienie może zastąpić przypięcie; starsza sesja albo faktura nie odbiera go i nie anuluje nowszej subskrypcji u dostawcy. */
+const replacesPinned = (pinnedAt: number | null, created: Date) => pinnedAt == null || created.getTime() / 1000 > pinnedAt;
 
 const isStale = (sub: SubRow, created: Date) => !!sub.last_event_at && created.getTime() < sub.last_event_at.getTime();
 const maxDate = (a: Date | null | undefined, b: Date | null | undefined) => (!a ? b ?? null : !b ? a : a.getTime() >= b.getTime() ? a : b);
@@ -249,8 +268,12 @@ async function onCheckoutCompleted(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Ob
   if (otherProviderSub(sub, providerSub)) {
     // Standard → Plus: nową subskrypcję przypina wpłata (invoice.paid), która też anuluje starą
     if (pendingOfferOf(sub)?.kind === 'plus_switch') return { status: 'ignored', reason: 'plus_switch_bound_by_invoice', subVersionAfter: sub.version };
-    // ponowione, jeszcze nieopłacone zamówienie: wygrywa ostatnia opłacona sesja
-    if (sub.status === 'pending_payment' && metaOf(obj).gh_kind !== 'upgrade') replaces = sub.provider_sub_id;
+    // ponowione, jeszcze nieopłacone zamówienie: wygrywa nowsza opłacona sesja, nie spóźniona starsza
+    if (sub.status === 'pending_payment' && metaOf(obj).gh_kind !== 'upgrade') {
+      const pinnedAt = await providerSubPinnedAt(tx, sub.id, sub.provider_sub_id!);
+      if (replacesPinned(pinnedAt, created)) replaces = sub.provider_sub_id;
+      else return { status: 'ignored', reason: 'stale_checkout_for_other_provider_subscription', subVersionAfter: sub.version };
+    }
     // druga opłacona sesja tej samej instancji = druga subskrypcja u dostawcy: nie podpinamy, support ją anuluje i zwraca
     else return { status: 'manual_review', reason: 'duplicate_provider_subscription', subVersionAfter: sub.version };
   }
@@ -412,9 +435,11 @@ async function onInvoicePaid(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Obj, cre
   if (otherProviderSub(found, providerSub)) {
     if (plusSwitch) replaces = { providerSubId: found.provider_sub_id!, reason: 'plus_switch' };
     else if (meta.gh_kind === 'upgrade') return { status: 'manual_review', reason: 'upgrade_for_other_provider_subscription', subVersionAfter: found.version };
-    else if (found.status === 'pending_payment') replaces = { providerSubId: found.provider_sub_id!, reason: 'order_retried' };
-    else if (!force) {
-      // ta sama instancja opłacona drugą subskrypcją u dostawcy (np. spóźnione powodzenie nieudanej próby): pieniądze zapisane do zwrotu, okres bez zmian
+    else if (found.status === 'pending_payment' && replacesPinned(await providerSubPinnedAt(tx, found.id, found.provider_sub_id!), created)) {
+      replaces = { providerSubId: found.provider_sub_id!, reason: 'order_retried' };
+    } else if (!force) {
+      // ta sama instancja opłacona drugą subskrypcją u dostawcy (np. spóźnione powodzenie nieudanej próby albo starsze zamówienie po nowszej sesji):
+      // pieniądze zapisane do zwrotu, okres i przypięcie bez zmian
       await tx.query(
         `INSERT INTO payments(account_id, subscription_id, provider, provider_payment_id, kind, method, amount_minor, currency, status, webhook_event_id, created_at)
          VALUES ($1,$2,$3,$4,'renewal',$5,$6,$7,'manual_review',$8,$9) ON CONFLICT (provider, provider_payment_id) DO NOTHING`,
@@ -475,8 +500,9 @@ async function onSubscriptionUpdated(ctx: Ctx, tx: Tx, after: AfterCommit, obj: 
   if (isStale(sub, created)) return { status: 'skipped_stale', subVersionAfter: sub.version };
   const set: Record<string, unknown> = { last_event_at: maxDate(sub.last_event_at, created) };
   if (typeof obj.cancel_at_period_end === 'boolean') set.cancel_at_period_end = obj.cancel_at_period_end;
-  const pe = subscriptionPeriodEnd(obj);
-  if (pe) set.current_period_end = maxDate(sub.current_period_end, pe);
+  // Koniec opłaconego okresu ustawia wyłącznie wpłata (invoice.paid / payment_intent.succeeded).
+  // Stripe przesuwa items.data[].current_period_end już przy otwarciu faktury odnowienia, także gdy status to past_due
+  // i pieniądze nie weszły. Skopiowanie tego przedłużyłoby widoczny okres i anulowanie na jego koniec bez zapłaty.
   if (!sub.provider_sub_id && typeof obj.id === 'string') set.provider_sub_id = obj.id;
 
   let event: SubEvent | null = null;
@@ -522,7 +548,7 @@ async function paymentOfCharge(ctx: Ctx, tx: Tx, obj: Obj): Promise<ChargedPayme
 }
 
 /** Zwrot nie zmienia stanu subskrypcji (o końcu usługi decyduje support, np. anulując subskrypcję w Stripe); pełny zwrot oznacza wpłatę jako zwróconą. */
-async function onChargeRefunded(ctx: Ctx, tx: Tx, obj: Obj): Promise<HandlerResult> {
+async function onChargeRefunded(ctx: Ctx, tx: Tx, obj: Obj, created: Date): Promise<HandlerResult> {
   const pay = await paymentOfCharge(ctx, tx, obj);
   if (!pay) return { status: 'ignored', reason: 'payment_not_found' };
   const now = ctx.clock.now();
@@ -530,7 +556,7 @@ async function onChargeRefunded(ctx: Ctx, tx: Tx, obj: Obj): Promise<HandlerResu
   const full = obj.refunded === true || (refunded > 0 && refunded >= Number(obj.amount ?? Number.POSITIVE_INFINITY));
   await audit(tx, now, {
     actorType: 'provider', action: full ? 'payment.refunded' : 'payment.partially_refunded', entityType: 'subscription', entityId: pay.subscription_id ?? pay.id,
-    meta: { paymentId: pay.provider_payment_id, chargeId: refId(obj.id), amountRefundedMinor: refunded, currency: String(obj.currency ?? '').toUpperCase() },
+    meta: { paymentId: pay.provider_payment_id, chargeId: refId(obj.id), amountRefundedMinor: refunded, currency: String(obj.currency ?? '').toUpperCase(), eventCreated: created.toISOString() },
   });
   if (full) await tx.query(`UPDATE payments SET status='refunded', refund_handled_at=COALESCE(refund_handled_at, $2) WHERE id=$1 AND status <> 'refunded'`, [pay.id, now]);
   return { status: 'processed' };
@@ -546,17 +572,35 @@ async function onDisputeCreated(ctx: Ctx, tx: Tx, obj: Obj): Promise<HandlerResu
   return { status: 'manual_review', reason: 'dispute_opened' };
 }
 
-/** Zwrot, który nie doszedł do skutku (np. BLIK odrzucony przez bank): wpłata wraca do `succeeded`, a support dostaje zdarzenie do przejrzenia. */
-async function onRefundFailed(ctx: Ctx, tx: Tx, obj: Obj): Promise<HandlerResult> {
+/**
+ * Zwrot, który nie doszedł do skutku (np. BLIK odrzucony przez bank): wpłata wraca do `succeeded`, a `refund_handled_at` znika,
+ * żeby lista niezwróconych wpłat admina znowu ją widziała. Starsze `refund.failed` nie cofa nowszego udanego `charge.refunded`.
+ */
+async function onRefundFailed(ctx: Ctx, tx: Tx, obj: Obj, created: Date): Promise<HandlerResult> {
   if (obj.status !== 'failed' && obj.status !== 'canceled') return { status: 'ignored', reason: 'refund_not_failed' };
   const pay = await paymentOfCharge(ctx, tx, obj);
   if (!pay) return { status: 'ignored', reason: 'payment_not_found' };
+  const entityId = pay.subscription_id ?? pay.id;
+  let cleared = false;
+  if (pay.status === 'refunded') {
+    const newer = await tx.query(
+      `SELECT 1 FROM audit_log WHERE action='payment.refunded' AND entity_type='subscription' AND entity_id=$1
+         AND meta->>'paymentId'=$2 AND meta->>'eventCreated' IS NOT NULL AND (meta->>'eventCreated')::timestamptz > $3 LIMIT 1`,
+      [entityId, pay.provider_payment_id, created],
+    );
+    if ((newer.rowCount ?? 0) === 0) {
+      const upd = await tx.query(`UPDATE payments SET status='succeeded', refund_handled_at=NULL WHERE id=$1 AND status='refunded'`, [pay.id]);
+      cleared = (upd.rowCount ?? 0) > 0;
+    }
+  }
   await audit(tx, ctx.clock.now(), {
-    actorType: 'provider', action: 'payment.refund_failed', entityType: 'subscription', entityId: pay.subscription_id ?? pay.id,
-    meta: { paymentId: pay.provider_payment_id, refundId: refId(obj.id), status: obj.status, amountMinor: obj.amount ?? null, currency: String(obj.currency ?? '').toUpperCase() },
+    actorType: 'provider', action: 'payment.refund_failed', entityType: 'subscription', entityId,
+    meta: {
+      paymentId: pay.provider_payment_id, refundId: refId(obj.id), status: obj.status, amountMinor: obj.amount ?? null,
+      currency: String(obj.currency ?? '').toUpperCase(), eventCreated: created.toISOString(), refundHandledAtCleared: cleared,
+    },
   });
-  if (pay.status === 'refunded') await tx.query(`UPDATE payments SET status='succeeded' WHERE id=$1`, [pay.id]);
-  return { status: 'manual_review', reason: 'refund_failed' };
+  return { status: 'manual_review', reason: cleared || pay.status !== 'refunded' ? 'refund_failed' : 'refund_failed_after_newer_refund' };
 }
 
 async function onDisputeClosed(ctx: Ctx, tx: Tx, obj: Obj): Promise<HandlerResult> {

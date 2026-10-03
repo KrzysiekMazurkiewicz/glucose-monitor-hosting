@@ -46,7 +46,7 @@ describe('karta: prawdziwa kolejność zdarzeń (przepływy 1–3c)', () => {
     await deliver(subscription('customer.subscription.updated', o.subscriptionId, { eventId: 'evt_1UMV8xA0n6RjMTvvoylE3WXZ', created: 1791042394, status: 'past_due', previous: { status: 'active' } }));
     s = await subRow(h, o.subscriptionId);
     expect(s.status).toBe('past_due');
-    expect(s.current_period_end.toISOString()).toBe(at(1798991007));
+    expect(s.current_period_end.toISOString()).toBe(at(1796312607));
     await deliver(invoice('invoice.payment_failed', o.subscriptionId, { created: 1791042394, id: 'in_1UMV8qA0n6RjMTvvV9PfAJDN', reason: 'subscription_cycle', start: 1796312607, end: 1798991007 }));
     expect((await subRow(h, o.subscriptionId)).status).toBe('past_due');
 
@@ -68,6 +68,26 @@ describe('karta: prawdziwa kolejność zdarzeń (przepływy 1–3c)', () => {
     await deliver(subscription('customer.subscription.updated', o.subscriptionId, { eventId: 'evt_1UMV8xA0n6RjMTvvoylE3WXZ', created: 1791042394, status: 'past_due' }));
     const u = (await h.ctx.db.query(`SELECT payload FROM webhook_events WHERE event_id='evt_1UMV8xA0n6RjMTvvoylE3WXZ'`)).rows[0].payload;
     expect(u.data.object.items).toEqual({ data: [{ current_period_end: 1798991007 }] });
+  });
+
+  it('nieudane odnowienie (payload evt_1UMV8x, past_due, okres pozycji do 2027-01-03) nie przedłuża opłaconego okresu', async () => {
+    const o = await placeOrder(h);
+    await deliver(invoice('invoice.paid', o.subscriptionId));
+    await deliver(invoice('invoice.paid', o.subscriptionId, { eventId: 'evt_1UMV7aA0n6RjMTvv6F3X7PGa', created: 1791042310, id: 'in_1UMV7UA0n6RjMTvvAQ89usPH', reason: 'subscription_cycle', start: 1793720607, end: 1796312607 }));
+    const paidUntil = at(1796312607);
+    expect((await subRow(h, o.subscriptionId)).current_period_end.toISOString()).toBe(paidUntil);
+    await deliver(subscription('customer.subscription.updated', o.subscriptionId, {
+      eventId: 'evt_1UMV8xA0n6RjMTvvoylE3WXZ', created: 1791042394, status: 'past_due', previous: { status: 'active' }, end: 1798991007,
+    }));
+    const s = await subRow(h, o.subscriptionId);
+    expect(s.status).toBe('past_due');
+    expect(s.grace_until).not.toBeNull();
+    expect(s.current_period_end.toISOString()).toBe(paidUntil);
+    await deliver(invoice('invoice.payment_failed', o.subscriptionId, { created: 1791042394, id: 'in_1UMV8qA0n6RjMTvvV9PfAJDN', reason: 'subscription_cycle', start: 1796312607, end: 1798991007 }));
+    expect(await payment('in_1UMV8qA0n6RjMTvvV9PfAJDN')).toBeUndefined();
+    expect((await subRow(h, o.subscriptionId)).current_period_end.toISOString()).toBe(paidUntil);
+    await deliver(invoice('invoice.paid', o.subscriptionId, { eventId: 'evt_recovery_period', created: 1791042420, id: 'in_1UMV8qA0n6RjMTvvV9PfAJDN', reason: 'subscription_cycle', start: 1796312607, end: 1798991007 }));
+    expect((await subRow(h, o.subscriptionId)).current_period_end.toISOString()).toBe(at(1798991007));
   });
 });
 
@@ -172,6 +192,24 @@ describe('SEPA: nieudane zamówienie i ponowienie (przepływy 10b i 10c)', () =>
     expect((await subRow(h, o.subscriptionId)).status).toBe('active');
   });
 
+  it('starsza faktura nie odbiera przypięcia nowszej opłaconej sesji i jej nie anuluje', async () => {
+    const o = await placeOrder(h);
+    const newer = cardCheckoutCompleted(o.subscriptionId, { id: 'cs_newer', subscription: B, invoice: 'in_newer' });
+    await deliver({ ...newer, id: 'evt_newer_session', created: 1791043300 });
+    expect(await subRow(h, o.subscriptionId)).toMatchObject({ status: 'pending_payment', provider_sub_id: B });
+    await deliver(invoice('invoice.paid', o.subscriptionId, { eventId: 'evt_older_invoice', created: 1791043100, id: 'in_older', sub: A }));
+    expect(await lastEvent('evt_older_invoice')).toMatchObject({ status: 'manual_review', last_error: 'invoice_for_other_provider_subscription' });
+    expect(await payment('in_older')).toMatchObject({ status: 'manual_review' });
+    expect(h.payments.cancelled).toEqual([]);
+    expect(await subRow(h, o.subscriptionId)).toMatchObject({ status: 'pending_payment', provider_sub_id: B });
+    await deliver({ ...cardCheckoutCompleted(o.subscriptionId, { id: 'cs_older', subscription: A }), id: 'evt_older_session', created: 1791043000 });
+    expect(await lastEvent('evt_older_session')).toMatchObject({ status: 'ignored', last_error: 'stale_checkout_for_other_provider_subscription' });
+    expect(h.payments.cancelled).toEqual([]);
+    await deliver(invoice('invoice.paid', o.subscriptionId, { eventId: 'evt_newer_invoice', created: 1791043400, id: 'in_newer', sub: B }));
+    expect(await subRow(h, o.subscriptionId)).toMatchObject({ status: 'active', provider_sub_id: B });
+    expect(h.payments.cancelled).toEqual([]);
+  });
+
   it('nieudana płatność przejścia trial → Standard (SEPA) nie robi z aktywnego okresu próbnego zaległości i nie blokuje ponowienia', async () => {
     const u = await h.signup();
     const tr = await h.api('POST', '/v1/checkout', { token: u.token, headers: { 'idempotency-key': 'trial-sepa-0001' }, body: { planId: 'trial-14d', subdomain: 'nstrialsepa', apiSecret: 'free-secret-1234567', method: 'card', settings: { units: 'mg/dl' } } });
@@ -210,14 +248,14 @@ describe('zwroty i spór (przepływy 6 i 7)', () => {
     expect((await payment(REAL.blikPi)).status).toBe('succeeded');
     await deliver(blikChargeRefunded());
     expect(await payment(REAL.blikPi)).toMatchObject({ status: 'refunded' });
-    expect(await audits('payment.refunded')).toEqual([{ entity_id: o.subscriptionId, meta: { paymentId: REAL.blikPi, chargeId: 'py_3UMVC0A0n6RjMTvv0Rc8VAd8', amountRefundedMinor: 1499, currency: 'PLN' } }]);
+    expect(await audits('payment.refunded')).toEqual([{ entity_id: o.subscriptionId, meta: { paymentId: REAL.blikPi, chargeId: 'py_3UMVC0A0n6RjMTvv0Rc8VAd8', amountRefundedMinor: 1499, currency: 'PLN', eventCreated: at(1791042745) } }]);
     expect((await subRow(h, o.subscriptionId)).status).toBe('active');
     await deliver(blikRefund('refund.updated', 'succeeded', 'evt_refund_ok'));
     expect(await lastEvent('evt_refund_ok')).toMatchObject({ status: 'ignored', last_error: 'refund_not_failed' });
-    await deliver(blikRefund('refund.failed', 'failed', 'evt_refund_failed'));
+    await deliver(blikRefund('refund.failed', 'failed', 'evt_refund_failed', 1791042800));
     expect(await lastEvent('evt_refund_failed')).toMatchObject({ status: 'manual_review', last_error: 'refund_failed' });
-    expect((await payment(REAL.blikPi)).status).toBe('succeeded');
-    expect(await audits('payment.refund_failed')).toHaveLength(1);
+    expect(await payment(REAL.blikPi)).toMatchObject({ status: 'succeeded', refund_handled_at: null });
+    expect(await audits('payment.refund_failed')).toEqual([{ entity_id: o.subscriptionId, meta: { paymentId: REAL.blikPi, refundId: 'pyr_1UMVEaA0n6RjMTvvNMARsIrk', status: 'failed', amountMinor: 1499, currency: 'PLN', eventCreated: at(1791042800), refundHandledAtCleared: true } }]);
   });
 
   it('karta: charge.refunded wskazuje tylko PaymentIntent; fakturę podaje dostawca → wpłata in_… „refunded”', async () => {
@@ -225,7 +263,18 @@ describe('zwroty i spór (przepływy 6 i 7)', () => {
     h.payments.invoiceByPaymentIntent.set(REAL.cardPi, REAL.cardInvoice);
     await deliver(cardChargeRefunded());
     expect(await payment(REAL.cardInvoice)).toMatchObject({ status: 'refunded' });
-    expect((await audits('payment.refunded'))[0]).toMatchObject({ entity_id: o.subscriptionId, meta: { paymentId: REAL.cardInvoice } });
+    expect((await audits('payment.refunded'))[0]).toMatchObject({ entity_id: o.subscriptionId, meta: { paymentId: REAL.cardInvoice, eventCreated: at(1791042770) } });
+  });
+
+  it('starsze refund.failed nie cofa nowszego charge.refunded i nie czyści refund_handled_at', async () => {
+    const o = await placeOrder(h, { method: 'blik', planId: 'standard-month-pln' });
+    await deliver(blikPiSucceeded(o.subscriptionId));
+    await deliver(blikChargeRefunded());
+    const handled = (await payment(REAL.blikPi)).refund_handled_at;
+    await deliver(blikRefund('refund.failed', 'failed', 'evt_refund_old', 1791042744));
+    expect(await lastEvent('evt_refund_old')).toMatchObject({ status: 'manual_review', last_error: 'refund_failed_after_newer_refund' });
+    expect(await payment(REAL.blikPi)).toMatchObject({ status: 'refunded', refund_handled_at: handled });
+    expect((await audits('payment.refund_failed'))[0].meta.refundHandledAtCleared).toBe(false);
   });
 
   it('spór (0259): manual_review z audytem przypiętym do subskrypcji i faktury', async () => {

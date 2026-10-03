@@ -90,7 +90,7 @@ export const cardChargeRefunded = () => ev('evt_3UMV60A0n6RjMTvv0ccHM6VH', 'char
 }, { previous_attributes: {} });
 
 /** Zwrot BLIK: id `pyr_…`, obciążenie `py_…` (nie `ch_…`). `charge.refunded` BLIK ma ten sam kształt co karta, z `py_…`. */
-export const blikRefund = (type: 'refund.created' | 'refund.updated' | 'refund.failed', status: string, eventId = 'evt_1UMVEaA0n6RjMTvvQlnK55rR') => ev(eventId, type, 1791042744, {
+export const blikRefund = (type: 'refund.created' | 'refund.updated' | 'refund.failed', status: string, eventId = 'evt_1UMVEaA0n6RjMTvvQlnK55rR', created = 1791042744) => ev(eventId, type, created, {
   id: 'pyr_1UMVEaA0n6RjMTvvNMARsIrk', object: 'refund', status, amount: 1499, currency: 'pln', charge: 'py_3UMVC0A0n6RjMTvv0Rc8VAd8', payment_intent: REAL.blikPi, metadata: { e2e: 'true' },
 }, { previous_attributes: {} });
 export const blikChargeRefunded = () => ev('evt_3UMVC0A0n6RjMTvv0blikRef', 'charge.refunded', 1791042745, {

@@ -56,7 +56,7 @@ describe(`karta, subskrypcja: pełny cykl w kształcie ${STRIPE_API_VERSION}`, (
     await deliver('customer.subscription.updated', StripeFixtures.subscriptionUpdated({ providerSubId: 'sub_e1', subscriptionId: o.subscriptionId, status: 'active', cancelAtPeriodEnd: true, periodEnd: end3 }));
     s = await subRow(h, o.subscriptionId);
     expect(s.cancel_at_period_end).toBe(true);
-    expect(s.current_period_end.toISOString()).toBe(end3.toISOString());
+    expect(s.current_period_end.toISOString()).toBe(end2.toISOString());
 
     h.clock.set(end3);
     await deliver('invoice.payment_failed', StripeFixtures.invoiceFailed({ invoiceId: 'in_e3', subscriptionId: o.subscriptionId, providerSubId: 'sub_e1', amount: 349, currency: 'eur' }));
@@ -104,12 +104,18 @@ describe.each([
     expect((await subRow(h, o.subscriptionId)).status).toBe('past_due');
   });
 
-  it('customer.subscription.updated przesuwa current_period_end (pozycje subskrypcji albo pole subskrypcji)', async () => {
+  it('customer.subscription.updated nie przedłuża current_period_end (ani przy active, ani przy past_due)', async () => {
     const o = await active();
+    const paidUntil = (await subRow(h, o.subscriptionId)).current_period_end.toISOString();
     const end = new Date(h.clock.now().getTime() + 45 * DAY);
     h.clock.advance(60_000);
     await send('customer.subscription.updated', F.subscriptionUpdated({ providerSubId: `sub_${o.subdomain}`, subscriptionId: o.subscriptionId, status: 'active', periodEnd: end }));
-    expect((await subRow(h, o.subscriptionId)).current_period_end.toISOString()).toBe(end.toISOString());
+    expect((await subRow(h, o.subscriptionId)).current_period_end.toISOString()).toBe(paidUntil);
+    h.clock.advance(60_000);
+    await send('customer.subscription.updated', F.subscriptionUpdated({ providerSubId: `sub_${o.subdomain}`, subscriptionId: o.subscriptionId, status: 'past_due', periodEnd: end }));
+    const s = await subRow(h, o.subscriptionId);
+    expect(s.status).toBe('past_due');
+    expect(s.current_period_end.toISOString()).toBe(paidUntil);
   });
 
   it('PaymentIntent faktury subskrypcji nie jest liczony drugi raz', async () => {
@@ -205,7 +211,7 @@ describe('zwroty (charge.refunded) i spory (charge.dispute.created)', () => {
     expect((await payment('pi_r1')).status).toBe('refunded');
     expect((await payment('pi_r1')).refund_handled_at).not.toBeNull();
     expect((await subRow(h, o.subscriptionId)).status).toBe('active');
-    expect(await audits('payment.refunded')).toEqual([{ entity_id: o.subscriptionId, meta: { paymentId: 'pi_r1', chargeId: 'ch_r1', amountRefundedMinor: 1499, currency: 'PLN' } }]);
+    expect(await audits('payment.refunded')).toEqual([{ entity_id: o.subscriptionId, meta: { paymentId: 'pi_r1', chargeId: 'ch_r1', amountRefundedMinor: 1499, currency: 'PLN', eventCreated: expect.any(String) } }]);
     const list = await h.api('GET', '/v1/me/payments', { token: await h.tokenFor(o.accountId) });
     expect(list.json.items[0]).toMatchObject({ status: 'refunded', amountMinor: 1499 });
   });
