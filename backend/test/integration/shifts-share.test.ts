@@ -320,12 +320,13 @@ async function seedCare(hh: Harness, chatId: string) {
 describe('RODO art. 9: dyżury i udostępnianie', () => {
   it('po eraseAccount i po purge retencji nie zostaje wiersz shift_* ani share_links tego konta (last_report też)', async () => {
     h = await createHarness();
-    const a = await seedCare(h, '911');
-    const b = await seedCare(h, '922');
-    expect(await careRows(h, a.accountId)).toBeGreaterThan(0);
-    expect(JSON.stringify((await h.ctx.db.query('SELECT last_report FROM shift_settings WHERE account_id=$1', [a.accountId])).rows[0].last_report)).toContain('66 mg/dL');
+    const hh = h;
+    const a = await seedCare(hh, '911');
+    const b = await seedCare(hh, '922');
+    expect(await careRows(hh, a.accountId)).toBeGreaterThan(0);
+    expect(JSON.stringify((await hh.ctx.db.query('SELECT last_report FROM shift_settings WHERE account_id=$1', [a.accountId])).rows[0].last_report)).toContain('66 mg/dL');
 
-    await withTx(h.ctx.db, (tx) => eraseAccount(tx, a.accountId, h.clock.now()));
+    await withTx(hh.ctx.db, (tx) => eraseAccount(tx, a.accountId, hh.clock.now()));
     expect(await careRows(h, a.accountId)).toBe(0);
     expect(JSON.stringify((await h.ctx.db.query('SELECT last_report FROM shift_settings WHERE account_id=$1', [b.accountId])).rows[0].last_report)).toContain('66 mg/dL');
 
