@@ -224,6 +224,30 @@ describe('Udostępnianie (Opieka › Udostępnianie)', () => {
     expect((await h.api('GET', '/v1/share/nope')).status).toBe(404);
     expect((await h.api('GET', '/v1/me/share', { token: other.token })).json.links).toEqual([]);
   });
+
+  it('aktywne konto 200; zawieszone i po żądaniu usunięcia 404 (nie zdradza, że link istnieje)', async () => {
+    h = await createHarness();
+    const a = await trial(h);
+    await pollGlucose(h.ctx);
+    await setReadings(h, a.instanceId, [100, 110, 120]);
+    const c = await h.api('POST', `/v1/me/share?subscriptionId=${a.subscriptionId}`, { token: a.token, body: { label: 'Babcia', scope: 'now', days: 7, pin: true } });
+    const tok = (c.json.link.url as string).split('/v/')[1]!;
+    expect((await h.api('GET', `/v1/share/${tok}`, { headers: { 'x-share-pin': c.json.pin } })).status).toBe(200);
+
+    await h.ctx.db.query(`UPDATE subscriptions SET status='suspended', suspended_at=$2 WHERE id=$1`, [a.subscriptionId, h.clock.now()]);
+    const sus = await h.api('GET', `/v1/share/${tok}`, { headers: { 'x-share-pin': c.json.pin } });
+    expect(sus.status).toBe(404);
+    expect(sus.json.code).toBe('not_found');
+
+    await h.ctx.db.query(`UPDATE subscriptions SET status='active', suspended_at=NULL WHERE id=$1`, [a.subscriptionId]);
+    expect((await h.api('GET', `/v1/share/${tok}`, { headers: { 'x-share-pin': c.json.pin } })).status).toBe(200);
+
+    await h.ctx.db.query(
+      `UPDATE subscriptions SET status='scheduled_deletion', deletion_reason='gdpr', delete_after=$2 WHERE id=$1`,
+      [a.subscriptionId, h.clock.now()],
+    );
+    expect((await h.api('GET', `/v1/share/${tok}`, { headers: { 'x-share-pin': c.json.pin } })).status).toBe(404);
+  });
 });
 
 const careRows = async (hh: Harness, accountId: string) => Number((await hh.ctx.db.query(

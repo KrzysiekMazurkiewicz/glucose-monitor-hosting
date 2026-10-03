@@ -777,7 +777,7 @@ paths:
       tags: [public]
       summary: Widok nauczycielki (Pakiet szkolny) – bez logowania
       description: |
-        Stan z ostatniego odczytu: `ok` (w progach rodzica), `low`, `high`, `stale` (odczyt starszy niż 20 min), `none` (jeszcze brak odczytów). `instruction` – słowa rodzica dla niskiego / wysokiego (przy `ok` puste). Bez wykresów i bez adresu Nightscouta. Nieznany, wyłączony albo wygasły (`link.expiresAt`) link → 404. `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, limit 30/min.
+        Stan z ostatniego odczytu: `ok` (w progach rodzica), `low`, `high`, `stale` (odczyt starszy niż 20 min), `none` (jeszcze brak odczytów). `instruction` – słowa rodzica dla niskiego / wysokiego (przy `ok` puste). Bez wykresów i bez adresu Nightscouta. Nieznany, wyłączony albo wygasły (`link.expiresAt`) link → 404. To samo 404 `not_found` (nie 410), gdy subskrypcja jest `suspended` albo `scheduled_deletion` (konto zawieszone do purge albo po żądaniu usunięcia) albo konto ma `deleted_at`. Aktywna i `past_due` nadal 200. `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, limit 30/min.
         `showValue` = ustawienie rodzica z karty (`card.showValue`). Przy `false` serwer nie wysyła liczby: `value` i `delta5` są zawsze `null`, zostają stan, `direction` (strzałka trendu) i `at`.
       security: []
       parameters: [{ name: token, in: path, required: true, schema: { type: string } }]
@@ -813,7 +813,7 @@ paths:
       summary: Widok linku z Udostępniania – bez logowania
       description: |
         `scope` `now`: aktualny stan (`ok` 70–180 mg/dL, `low`, `high`, `stale` – odczyt starszy niż 20 min, `none`) i `chart` – odczyty z 3 h. `report`: raport 14 dni (`bands` = % czasu poniżej 54 / 54–69 / 70–180 / 181–250 / powyżej 250, AGP 48 × 30 min z percentylami 5/25/50/75/95). Bez adresu Nightscouta.
-        Link z PIN-em: PIN w nagłówku `X-Share-Pin` (nigdy w URL-u). Brak → 401 `pin_required`, zły → 401 `pin_invalid` (`triesLeft`), 5 błędnych prób → 429 `pin_locked` na 15 min. Nieznany / odwołany / wygasły → 404. `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, limit 30/min.
+        Link z PIN-em: PIN w nagłówku `X-Share-Pin` (nigdy w URL-u). Brak → 401 `pin_required`, zły → 401 `pin_invalid` (`triesLeft`), 5 błędnych prób → 429 `pin_locked` na 15 min. Nieznany / odwołany / wygasły → 404. To samo 404 `not_found` (nie 410: ten kod już oznacza martwy link i nie zdradza stanu konta), gdy subskrypcja jest `suspended` albo `scheduled_deletion` (konto zawieszone do purge albo po żądaniu usunięcia) albo konto ma `deleted_at`. Aktywna i `past_due` nadal 200. `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, limit 30/min.
       security: []
       parameters: [{ name: token, in: path, required: true, schema: { type: string } }, { name: X-Share-Pin, in: header, required: false, schema: { type: string, pattern: '^[0-9]{4}$' } }]
       responses:
