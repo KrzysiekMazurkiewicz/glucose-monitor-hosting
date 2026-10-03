@@ -154,6 +154,23 @@ describe('Dyżury (Opieka › Dyżury)', () => {
     const g = await h.api('GET', '/v1/me/shifts', { token: a.token });
     expect(g.json.lastReport.items[0].lines[1]).toContain('66 mg/dL');
   });
+
+  it('2026-02-31 to 422, a 2026-03-29 i 2026-10-25 Postgres przyjmuje', async () => {
+    h = await createHarness({ start: '2026-02-20T10:00:00.000Z' });
+    const a = await trial(h);
+    const bad = await h.api('PUT', '/v1/me/shifts/override', { token: a.token, body: { day: '2026-02-31', slot: 'day', recipientId: null } });
+    expect(bad.status).toBe(422);
+    expect(bad.json.code).toBe('validation_error');
+    expect(bad.json.errors[0]).toMatchObject({ field: 'day', code: 'invalid_date' });
+
+    h.clock.set(new Date('2026-03-28T10:00:00.000Z'));
+    const spring = await h.api('PUT', '/v1/me/shifts/override', { token: await h.tokenFor(a.accountId), body: { day: '2026-03-29', slot: 'night', recipientId: null } });
+    expect(spring.status).toBe(200);
+
+    h.clock.set(new Date('2026-10-24T09:00:00.000Z'));
+    const fall = await h.api('PUT', '/v1/me/shifts/override', { token: await h.tokenFor(a.accountId), body: { day: '2026-10-25', slot: 'day', recipientId: null } });
+    expect(fall.status).toBe(200);
+  });
 });
 
 describe('Udostępnianie (Opieka › Udostępnianie)', () => {

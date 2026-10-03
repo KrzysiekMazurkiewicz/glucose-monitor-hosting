@@ -925,7 +925,7 @@ paths:
     put:
       tags: [me]
       summary: Zamiana dyżuru na jeden dzień („Zamień się dziś”)
-      description: '`day` od wczoraj do 14 dni naprzód (czas konta), inaczej 422 (`day`, `out_of_range`). `recipientId` null usuwa zamianę (wraca grafik).'
+      description: '`day` od wczoraj do 14 dni naprzód (czas konta), inaczej 422 (`day`, `out_of_range`). Dzień, którego nie ma w kalendarzu (np. 2026-02-31; `Date.parse` przelewa go na marzec, Postgres odrzucałby wiersz) → 422 (`day`, `invalid_date`), nie 500. `recipientId` null usuwa zamianę (wraca grafik).'
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
