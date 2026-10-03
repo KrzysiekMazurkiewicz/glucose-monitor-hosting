@@ -5,6 +5,7 @@ import { audit } from '../services/audit.js';
 import { containerNameFor } from '../services/instance-spec.js';
 import { applyEvent, lockSub } from '../services/subscriptions.js';
 import { purgeAapsForSubscription } from '../services/aaps/cleanup.js';
+import { eraseAccount as eraseAccountData } from '../services/retention.js';
 import { unpublishRoute } from './routing.js';
 
 export type PurgeResult = 'deleted' | 'not_due' | 'not_applicable';
@@ -51,11 +52,19 @@ export async function purgeSubscription(ctx: Ctx, subscriptionId: string): Promi
       await tx.query('DELETE FROM alert_settings WHERE instance_id=$1', [i.id]);
       await tx.query('DELETE FROM instance_supplies WHERE instance_id=$1', [i.id]);
       await tx.query('DELETE FROM instance_supply_settings WHERE instance_id=$1', [i.id]);
+      await tx.query('DELETE FROM instance_data_sources WHERE instance_id=$1', [i.id]); // login (zwykle e-mail) i hasło do chmury CGM
       await tx.query(
         `UPDATE instances SET status='deleted', container_id=NULL, container_name=NULL, mongo_db=NULL, mongo_user=NULL,
-           mongo_password_enc=NULL, api_secret_enc=$2, settings='{}'::jsonb, health_ok=NULL, updated_at=$3 WHERE id=$1`,
+           mongo_password_enc=NULL, api_secret_enc=$2, settings='{}'::jsonb, health_ok=NULL, provision_error=NULL, updated_at=$3 WHERE id=$1`,
         [i.id, 'purged', now],
       );
+    }
+    // niezapłacona rezerwacja kodu promocyjnego nie blokuje limitu użyć; zużyte zostają (księgowość)
+    await tx.query(`DELETE FROM promo_redemptions WHERE subscription_id=$1 AND status='pending'`, [sub.id]);
+    if (sub.deletion_reason === 'gdpr') {
+      // notatki admina bywają o rodzinie i zdrowiu dziecka (wolny tekst)
+      await tx.query(`UPDATE subscriptions SET admin_note='' WHERE id=$1`, [sub.id]);
+      await tx.query('UPDATE admin_grants SET note=NULL WHERE subscription_id=$1', [sub.id]);
     }
     // dziennik i pytania do lekarza tej instancji (dane zdrowotne wpisane przez klienta)
     await tx.query('DELETE FROM journal_entries WHERE subscription_id=$1', [sub.id]);
@@ -68,17 +77,8 @@ export async function purgeSubscription(ctx: Ctx, subscriptionId: string): Promi
     const othersLive = (await tx.query(`SELECT 1 FROM subscriptions WHERE account_id=$1 AND id<>$2 AND status <> 'deleted' LIMIT 1`, [sub.account_id, sub.id])).rowCount;
     // anonimizacja tylko po DELETE /v1/me (erase_on_last_purge). Usunięcie jednej osoby zostawia login.
     const eraseAccount = (await tx.query('SELECT erase_on_last_purge FROM accounts WHERE id=$1', [sub.account_id])).rows[0]?.erase_on_last_purge === true;
-    if (sub.deletion_reason === 'gdpr' && !othersLive && eraseAccount) {
-      // anonimizacja konta (dane księgowe – payments – zostają z mocy przepisów; bez PII poza id)
-      await tx.query(
-        `UPDATE accounts SET email=$2, password_hash=NULL, totp_secret_enc=NULL, totp_enabled=false, consents='{}'::jsonb,
-           token_version=token_version+1, deleted_at=$3 WHERE id=$1`,
-        [sub.account_id, `deleted+${sub.account_id}@invalid.local`, now],
-      );
-      await tx.query('DELETE FROM magic_links WHERE account_id=$1', [sub.account_id]);
-      await tx.query('DELETE FROM alert_recipients WHERE account_id=$1', [sub.account_id]); // czaty Telegrama rodziny
-      await tx.query('DELETE FROM telegram_link_codes WHERE account_id=$1', [sub.account_id]);
-    }
+    // anonimizacja konta (dane księgowe – payments – zostają z mocy przepisów; bez PII poza id)
+    if (sub.deletion_reason === 'gdpr' && !othersLive && eraseAccount) await eraseAccountData(tx, sub.account_id, now);
     if (sub.deletion_reason === 'gdpr') await tx.query('DELETE FROM waitlist WHERE instance_id = ANY($1::uuid[])', [insts.map((i) => i.id)]);
     await audit(tx, now, { actorType: 'system', action: 'subscription.purged', entityType: 'subscription', entityId: sub.id, meta: { reason: sub.deletion_reason, instances: insts.length } });
     return 'deleted';

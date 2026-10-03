@@ -20,6 +20,7 @@ import { checkoutReturnUrl } from './urls.js';
 import { activePlanCurrencies, assertCurrencySupported, assertMethodAvailable, availableMethods, methodCurrencies, methodMode } from './payment-methods.js';
 import { assertValidInstanceSettings, disabledAlarmKeys, disablesLowAlarm, type InstanceSettings } from './ns-settings.js';
 import { activeGrantOf } from './grants.js';
+import { eraseAccount } from './retention.js';
 
 export interface CheckoutInput {
   planId: string;
@@ -475,12 +476,7 @@ export async function requestAccountDeletion(ctx: Ctx, accountId: string) {
     const subs = (await tx.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at FOR UPDATE`, [accountId])).rows as SubRow[];
     const now = ctx.clock.now();
     if (!subs.length) {
-      await tx.query(
-        `UPDATE accounts SET email=$2, password_hash=NULL, consents='{}'::jsonb, token_version=token_version+1, deleted_at=$3 WHERE id=$1`,
-        [accountId, `deleted+${accountId}@invalid.local`, now],
-      );
-      await tx.query('DELETE FROM alert_recipients WHERE account_id=$1', [accountId]);
-      await tx.query('DELETE FROM telegram_link_codes WHERE account_id=$1', [accountId]);
+      await eraseAccount(tx, accountId, now);
       await audit(tx, now, { actorType: 'customer', actorId: accountId, action: 'account.deleted_no_subscription', entityType: 'account', entityId: accountId });
       return { deleted: true as const, deleteAfter: null };
     }
