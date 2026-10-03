@@ -137,6 +137,18 @@ const TEMPLATES: Record<string, Builder> = {
       link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Otwórz Sprzęt i zapasy', 'Open Devices & supplies') } : undefined,
     };
   },
+  host_backup_alert: (p, l) => {
+    const lines: string[] = [];
+    if (p.stale === true) lines.push(t(l, 'Kopia zapasowa hosta jest nieaktualna: od ponad 26 godzin nie ma świeżego zapisu potwierdzonego na celu albo manifest nie był odświeżany.', 'The host backup is stale: there has been no fresh copy confirmed on a target for over 26 hours, or the manifest has not been refreshed.'));
+    if (p.restoreFailed === true) lines.push(t(l, 'Ostatni test odtwarzania nie powiódł się.', 'The latest restore test did not succeed.'));
+    if (!lines.length) lines.push(t(l, 'Kopia zapasowa hosta wymaga uwagi.', 'The host backup needs attention.'));
+    lines.push(t(l, 'Szczegóły są w panelu administratora. Ta wiadomość nie zawiera treści błędów ani ścieżek plików.', 'Details are in the admin panel. This message does not include error text or file paths.'));
+    return {
+      subject: t(l, 'GlucoHost: kopia zapasowa hosta wymaga uwagi', 'GlucoHost: host backup needs attention'),
+      lines,
+      link: safeUrl(p.panelUrl) ? { url: safeUrl(p.panelUrl), label: t(l, 'Otwórz panel', 'Open the panel') } : undefined,
+    };
+  },
   instance_removal_scheduled: (p, l) => ({
     subject: t(l, 'Usunięcie Nightscouta zaplanowane', 'Nightscout removal scheduled'),
     lines: [t(l, `Zgodnie z Twoim żądaniem ten Nightscout i jego dane zostaną usunięte ${fmtDate(p.deleteAfter, l) ? `po ${fmtDate(p.deleteAfter, l)}` : 'w ciągu 72 godzin'}. Logowanie do konta zostaje.`, `As requested, this Nightscout and its data will be deleted ${fmtDate(p.deleteAfter, l) ? `after ${fmtDate(p.deleteAfter, l)}` : 'within 72 hours'}. Your login stays.`)],

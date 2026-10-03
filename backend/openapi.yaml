@@ -1866,6 +1866,95 @@ paths:
         '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/backups:
+    get:
+      tags: [admin]
+      summary: Panel backupów hosta (manifest skryptu na QNAP)
+      description: |
+        Czyta wyłącznie `manifest.json` (env `BACKUP_MANIFEST_PATH`, tylko odczyt). API nie ma roota, docker.sock ani dostępu do samych archiwów i nie udostępnia pobierania ani odtwarzania (odtwarza tylko skrypt na hoście).
+        Gdy brak `BACKUP_MANIFEST_PATH` albo `BACKUP_REQUESTS_DIR` – 503 `backup_not_configured`. Zły lub pusty manifest – 502 `backup_manifest_invalid` bez treści pliku.
+        Plik na dysku jest taki, jak zapisuje skrypt QNAP (`generated_at`, `time_utc`, `targets` jako obiekt, `kind` z `manual`/`unknown`). API mapuje go na kształt poniżej. `updated_at` = `generated_at` (null = brak danych, wtedy `stale` = true i pusta lista, bez błędu). `created_at` = `time_utc`. `status` wpisu liczy API: wszystkie cele `ok` → `ok`, co najmniej jeden `ok` → `partial`, żaden `ok` → `error`. `google_drive: missing` przy `storage.google_drive=not_configured` jest w odpowiedzi `unverified` (nie błąd i nie `ok`).
+        `stale` = true, gdy `generated_at` jest null albo starsze niż 26 h, albo żadna kopia z ostatnich 26 h (równo 26 h jeszcze nie) nie ma celu `ok`. `pending_requests` pochodzą z plików `run-now.json` i `delete-<id>.json` (plik jest = oczekuje), nie z manifestu. `message`/`error` w `last_run` i `last_request` są obcięte do 200 znaków i bez ścieżek.
+        Orchestrator (ta sama pętla, co 30 min) przy `stale` albo nieudanym teście odtwarzania wysyła mail na `BACKUP_ALERT_EMAIL` najwyżej raz na 24 h. Pusty adres = alarm wyłączony (warn w logu, bez błędu startu).
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/HostBackupPanel' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '502': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /v1/admin/backups/run:
+    post:
+      tags: [admin]
+      summary: Zleć natychmiastowy backup (plik run-now.json)
+      description: |
+        API nie uruchamia backupu. Zapisuje atomowo (plik tymczasowy + rename, tryb 0600) `run-now.json` w `BACKUP_REQUESTS_DIR`. Skrypt QNAP czyta samo istnienie pliku, ignoruje treść i kasuje go przy odczycie.
+        Idempotentne: jeśli zwykły plik już jest, 202 z czasem pliku (mtime) i bez drugiego zapisu. Symlink nie liczy się jako zlecenie. Nowe zlecenie: 429 `backup_run_too_soon`, gdy `last_run.status` = `running` albo od najpóźniejszego z `last_request.time_utc` (type `run_now`) i `last_run.started_utc` minęło mniej niż 5 minut.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '202':
+          description: Przyjęto (albo zlecenie już czekało)
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [requested_at]
+                properties:
+                  requested_at: { $ref: '#/components/schemas/HostBackupTime' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '502': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /v1/admin/backups/{id}:
+    delete:
+      tags: [admin]
+      summary: Zleć usunięcie backupu (plik delete-<id>.json)
+      description: |
+        API nie kasuje archiwum. Po `{ confirm: true }` zapisuje `delete-<id>.json` (atomowo, 0600). Id jest wyłącznie w nazwie pliku (`^[A-Za-z0-9_-]{1,64}$`, short id z manifestu). Skrypt ignoruje treść i kasuje plik przy odczycie. Brak id w manifeście albo zły wzorzec → 404 `backup_not_found`.
+        Nie wolno zlecić usunięcia jedynej kopii, która ma status `ok` albo `partial` z celem `ok` (409 `last_ok_backup`). Kopie z czekającym zleceniem `delete-<id>.json` nie liczą się jako zachowane. Nakładające się usunięcia są szeregowane (blokada w Postgresie), więc dwa równoległe DELETE różnych dobrych kopii nie przejdą oba. Jeśli plik zlecenia już leży, 202 z czasem pliku, bez drugiego zapisu.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
+        - { $ref: '#/components/parameters/CsrfToken' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [confirm]
+              properties:
+                confirm: { type: boolean, enum: [true] }
+      responses:
+        '202':
+          description: Zlecenie zapisane (albo już czekało – ten sam requested_at)
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [requested_at]
+                properties:
+                  requested_at: { $ref: '#/components/schemas/HostBackupTime' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '502': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer, bearerFormat: JWT, description: 'Tylko przy SESSION_BEARER_ENABLED=true (domyślnie false; skrypty, testy). Żądania z Bearer nie wymagają CSRF.' }
@@ -1947,14 +2036,14 @@ components:
         status: { type: integer }
         code:
           type: string
-          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA. 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). 502 `payment_provider_error` (dostawca płatności odrzucił żądanie albo był nieosiągalny, np. zły klucz Stripe; kod HTTP dostawcy nie jest przekazywany, szczegóły w logu serwera) – `POST /v1/checkout`, `/v1/me/renew`, `/v1/me/upgrade`, `/v1/me/cancel`. Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 422 `plus_yearly_only` / `price_not_purchasable`; 403 `aaps_build_not_entitled` (ta subskrypcja nie ma funkcji `aaps_build`; osoba z Plusem i Standardem buduje tylko dla Plusa) / `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu. Konsola admina – 404 `grant_not_found`; 422 `validation_failed` (PUT /v1/admin/settings/seats, gdy total < zajęte albo total > budżet pamięci węzła; errors[].field=total). Źródła danych – 422 `data_source_rejected` (producent odrzucił logowanie; powód w errors[].code – bad_credentials, terms, privacy_policy, verify_email, wrong_region, no_connection, locked), 429 `check_throttled` (Sprawdź ponownie częściej niż raz na minutę). Alarmy – 404 `recipient_not_found`, 429 `test_throttled` (test częściej niż raz na minutę), 503 `telegram_unavailable` (bot Telegrama nieskonfigurowany). Kody promocyjne – 422 `promo_invalid` (powód w errors[].code), 409 `promo_exists`, 404 `promo_not_found`. Pakiet szkolny – 404 `not_found` (nieznany / wyłączony link nauczycielki). Gotowość – 503 `not_ready` (GET /readyz, Postgres lub Redis nie odpowiada; stan w `checks`).
+          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA. 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). 502 `payment_provider_error` (dostawca płatności odrzucił żądanie albo był nieosiągalny, np. zły klucz Stripe; kod HTTP dostawcy nie jest przekazywany, szczegóły w logu serwera) – `POST /v1/checkout`, `/v1/me/renew`, `/v1/me/upgrade`, `/v1/me/cancel`. Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 422 `plus_yearly_only` / `price_not_purchasable`; 403 `aaps_build_not_entitled` (ta subskrypcja nie ma funkcji `aaps_build`; osoba z Plusem i Standardem buduje tylko dla Plusa) / `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu. Konsola admina – 404 `grant_not_found`; 422 `validation_failed` (PUT /v1/admin/settings/seats, gdy total < zajęte albo total > budżet pamięci węzła; errors[].field=total). Źródła danych – 422 `data_source_rejected` (producent odrzucił logowanie; powód w errors[].code – bad_credentials, terms, privacy_policy, verify_email, wrong_region, no_connection, locked), 429 `check_throttled` (Sprawdź ponownie częściej niż raz na minutę). Alarmy – 404 `recipient_not_found`, 429 `test_throttled` (test częściej niż raz na minutę), 503 `telegram_unavailable` (bot Telegrama nieskonfigurowany). Kody promocyjne – 422 `promo_invalid` (powód w errors[].code), 409 `promo_exists`, 404 `promo_not_found`. Pakiet szkolny – 404 `not_found` (nieznany / wyłączony link nauczycielki). Gotowość – 503 `not_ready` (GET /readyz, Postgres lub Redis nie odpowiada; stan w `checks`). Panel backupów hosta – 503 `backup_not_configured` (brak BACKUP_MANIFEST_PATH lub BACKUP_REQUESTS_DIR), 502 `backup_manifest_invalid` (manifest nieczytelny lub niezgodny ze schematem; treść pliku nie wraca w odpowiedzi ani w logu), 404 `backup_not_found`, 409 `last_ok_backup`, 429 `backup_run_too_soon` (nowe zlecenie uruchomienia częściej niż raz na 5 minut; może nieść `retryAfterSeconds`).
         detail: { type: string }
         instance: { type: string }
         errors:
           type: array
           description: Dla validation_error oraz invalid_instance_settings (pole code = powód szczegółowy)
           items: { type: object, properties: { field: { type: string }, code: { type: string }, message: { type: string } } }
-        retryAfterSeconds: { type: integer, description: 'Tylko dla rate_limited i refresh_throttled' }
+        retryAfterSeconds: { type: integer, description: 'Dla rate_limited, refresh_throttled i backup_run_too_soon' }
         limit: { type: integer, description: 'Dla instance_limit_reached, aaps_limit_reached, aaps_key_limit_reached: obowiązujący limit' }
         current: { type: integer, description: 'Tylko dla instance_limit_reached: ile instancji konto ma teraz' }
         resetsAt: { type: string, format: date-time, description: 'Tylko dla aaps_limit_reached: kiedy dzienny limit się zeruje (lokalna północ konta)' }
@@ -3265,3 +3354,259 @@ components:
               currency: { type: string }
               status: { enum: [paid, failed, refunded, pending] }
         note: { type: string }
+    HostBackupTime:
+      type: string
+      format: date-time
+      pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z$'
+      description: ISO-8601 w UTC z sufiksem Z (bez offsetu). Znacznik musi być poprawną datą.
+    HostBackupTimeOrNull:
+      anyOf:
+        - { type: 'null' }
+        - { $ref: '#/components/schemas/HostBackupTime' }
+    HostBackupError:
+      description: Tekst błędu ze skryptu albo null. W odpowiedzi HTTP skracany do 200 znaków i bez ścieżek. Nie jest logowany w całości.
+      anyOf:
+        - { type: 'null' }
+        - { type: string }
+    HostBackupKind:
+      enum: [daily, weekly, monthly, manual, unknown]
+    HostBackupDiskEntry:
+      type: object
+      additionalProperties: true
+      description: Jeden wpis w pliku manifestu QNAP (nie kształt odpowiedzi panelu).
+      required: [id, sha256, time_utc, kind, targets]
+      properties:
+        id: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$', description: 'short id snapshotu (zwykle 8 znaków). To samo id jest w nazwie delete-<id>.json.' }
+        sha256: { type: string, pattern: '^[0-9a-fA-F]{64}$', description: 'Pełne id snapshotu restic, 64 znaki hex.' }
+        time_utc: { $ref: '#/components/schemas/HostBackupTime' }
+        kind: { $ref: '#/components/schemas/HostBackupKind' }
+        tags: { type: array, items: {} }
+        size_bytes:
+          anyOf:
+            - { type: 'null' }
+            - { type: integer, minimum: 0 }
+        targets:
+          type: object
+          additionalProperties: true
+          properties:
+            external_disk: { enum: [ok, missing, error] }
+            google_drive: { enum: [ok, missing, error] }
+        error:
+          anyOf:
+            - { type: 'null' }
+            - { type: string }
+    HostBackupDiskLastRun:
+      type: object
+      additionalProperties: true
+      properties:
+        kind: { $ref: '#/components/schemas/HostBackupKind' }
+        started_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        finished_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        duration_s: {}
+        status: { enum: [ok, partial, error, running] }
+        stage: {}
+        error:
+          anyOf:
+            - { type: 'null' }
+            - { type: string }
+    HostBackupDiskLastRequest:
+      type: object
+      additionalProperties: true
+      properties:
+        type: { type: string }
+        id:
+          anyOf:
+            - { type: 'null' }
+            - { type: string }
+        status: { enum: [ok, rejected, error] }
+        message:
+          anyOf:
+            - { type: 'null' }
+            - { type: string }
+        time_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+    HostBackupDiskRestore:
+      type: object
+      additionalProperties: true
+      description: 'Obiekt z restore-test.sh. API używa status, time_utc i opcjonalnego message. Reszta pól jest ignorowana.'
+      properties:
+        status: { enum: [ok, error] }
+        time_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        message:
+          anyOf:
+            - { type: 'null' }
+            - { type: string }
+    HostBackupManifest:
+      type: object
+      additionalProperties: true
+      description: |
+        Plik manifest.json ze skryptu QNAP (`refresh_manifest`). Walidowany Ajv. Wymagane jest tylko `backups`.
+        `generated_at` i `last_restore_test` mogą być null (szkielet przed pierwszym przebiegiem). Nieznane pola nie odrzucają całości.
+        `updated_at`, `created_at`, `pending_requests` i `targets` jako tablica NIE są wymagane — to kształt odpowiedzi panelu, nie pliku.
+      required: [backups]
+      properties:
+        version: {}
+        generated_at: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        storage:
+          anyOf:
+            - { type: 'null' }
+            - type: object
+              additionalProperties: true
+              properties:
+                external_disk: { enum: [ok, error] }
+                google_drive: { enum: [ok, error, not_configured] }
+        backups:
+          type: array
+          maxItems: 60
+          items: { $ref: '#/components/schemas/HostBackupDiskEntry' }
+        last_run:
+          anyOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/HostBackupDiskLastRun' }
+        last_restore_test:
+          anyOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/HostBackupDiskRestore' }
+        last_request:
+          anyOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/HostBackupDiskLastRequest' }
+        alarms:
+          type: array
+          items: {}
+        errors:
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: true
+            properties:
+              time_utc: {}
+              stage: {}
+              error: {}
+    HostBackupTarget:
+      type: object
+      additionalProperties: false
+      required: [name, status, error]
+      description: Cel w odpowiedzi panelu (z obiektu targets w pliku).
+      properties:
+        name: { enum: [external_disk, google_drive] }
+        status:
+          enum: [ok, error, missing, unverified]
+          description: '`unverified` = `google_drive: missing` przy `storage.google_drive=not_configured`. Nie jest błędem i nie jest `ok`. `stale` liczy wyłącznie cel `ok` w pliku.'
+        error: { $ref: '#/components/schemas/HostBackupError' }
+    HostBackup:
+      type: object
+      additionalProperties: false
+      required: [id, created_at, kind, size_bytes, sha256, status, error, targets]
+      description: Wpis w odpowiedzi panelu. `created_at` = `time_utc` z pliku. `status` liczy API.
+      properties:
+        id: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
+        created_at: { $ref: '#/components/schemas/HostBackupTime' }
+        kind: { $ref: '#/components/schemas/HostBackupKind' }
+        size_bytes:
+          anyOf:
+            - { type: 'null' }
+            - { type: integer, minimum: 0 }
+        sha256: { type: string, pattern: '^[0-9a-fA-F]{64}$' }
+        status: { enum: [ok, partial, error], description: 'Wszystkie cele ok → ok; co najmniej jeden ok → partial; żaden ok → error.' }
+        error: { $ref: '#/components/schemas/HostBackupError' }
+        targets:
+          type: array
+          items: { $ref: '#/components/schemas/HostBackupTarget' }
+    HostBackupPendingRequest:
+      type: object
+      additionalProperties: false
+      required: [type, backup_id, requested_at]
+      description: Z obecności pliku w katalogu zleceń, nie z manifestu. Czas = mtime pliku.
+      properties:
+        type: { enum: [run_now, delete] }
+        backup_id:
+          anyOf:
+            - { type: 'null' }
+            - { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
+        requested_at: { $ref: '#/components/schemas/HostBackupTime' }
+    HostBackupRestoreTest:
+      type: object
+      additionalProperties: false
+      required: [at, ok, detail]
+      description: 'Z pliku: null → wszystko null. Obiekt → at=time_utc, ok=(status==ok), detail=message (obcięte, bez ścieżek).'
+      properties:
+        at: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        ok:
+          anyOf:
+            - { type: 'null' }
+            - { type: boolean }
+        detail: { $ref: '#/components/schemas/HostBackupError' }
+    HostBackupPanelLastRun:
+      type: object
+      additionalProperties: false
+      required: [kind, started_utc, finished_utc, status, error]
+      properties:
+        kind:
+          anyOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/HostBackupKind' }
+        started_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        finished_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        status:
+          anyOf:
+            - { type: 'null' }
+            - { enum: [ok, partial, error, running] }
+        error: { $ref: '#/components/schemas/HostBackupError' }
+    HostBackupPanelLastRequest:
+      type: object
+      additionalProperties: false
+      required: [type, id, status, time_utc, message]
+      properties:
+        type:
+          anyOf:
+            - { type: 'null' }
+            - { type: string }
+        id:
+          anyOf:
+            - { type: 'null' }
+            - { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
+        status:
+          anyOf:
+            - { type: 'null' }
+            - { enum: [ok, rejected, error] }
+        time_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        message: { $ref: '#/components/schemas/HostBackupError' }
+    HostBackupPanelStorage:
+      type: object
+      additionalProperties: false
+      properties:
+        external_disk: { enum: [ok, error] }
+        google_drive: { enum: [ok, error, not_configured] }
+    HostBackupPanel:
+      type: object
+      additionalProperties: false
+      required: [configured, updated_at, stale, last_restore_test, backups, pending_requests, last_run, last_request, storage]
+      properties:
+        configured: { type: boolean, enum: [true] }
+        updated_at: { $ref: '#/components/schemas/HostBackupTimeOrNull', description: '`generated_at` z pliku. null = szkielet przed pierwszym przebiegiem.' }
+        stale:
+          type: boolean
+          description: 'true, gdy generated_at jest null albo starsze niż 26 h, albo żadna kopia z ostatnich 26 h nie ma celu ok.'
+        last_restore_test: { $ref: '#/components/schemas/HostBackupRestoreTest' }
+        backups:
+          type: array
+          maxItems: 60
+          description: Malejąco po created_at (time_utc). error obcięte do 200 znaków, bez ścieżek.
+          items: { $ref: '#/components/schemas/HostBackup' }
+        pending_requests:
+          type: array
+          description: Pliki run-now.json i delete-<id>.json w katalogu zleceń.
+          items: { $ref: '#/components/schemas/HostBackupPendingRequest' }
+        last_run:
+          anyOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/HostBackupPanelLastRun' }
+        last_request:
+          anyOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/HostBackupPanelLastRequest' }
+        storage:
+          anyOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/HostBackupPanelStorage' }

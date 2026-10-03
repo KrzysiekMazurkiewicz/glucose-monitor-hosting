@@ -28,6 +28,8 @@ COPY --from=deps  --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
 # MIGRATIONS_DIR = dist/migrations (src/db.ts: ../migrations względem dist/src) – NIE /app/migrations
 COPY --chown=node:node migrations ./dist/migrations
+# Schemat manifestu backupów hosta (Ajv czyta openapi.yaml w runtime).
+COPY --chown=node:node openapi.yaml ./openapi.yaml
 COPY --chown=node:node package.json ./
 USER node
 EXPOSE 3000

@@ -21,5 +21,7 @@ RUN npm ci --omit=dev
 COPY --from=build /app/dist ./dist
 # MIGRATIONS_DIR = dist/migrations (src/db.ts: ../migrations względem dist/src) – nie /app/migrations
 COPY migrations ./dist/migrations
+# Schemat manifestu backupów hosta (alarm w schedulerze; Ajv czyta openapi.yaml w runtime).
+COPY openapi.yaml ./openapi.yaml
 USER node
 CMD ["node", "dist/src/orchestrator/main.js"]

@@ -14,6 +14,7 @@ import { registerAuthRoutes } from './routes/auth.js';
 import { registerMeRoutes } from './routes/me.js';
 import { registerAapsAdminRoutes, registerAapsPublicRoutes, registerAapsRoutes } from './routes/aaps.js';
 import { registerAdminRoutes } from './routes/admin.js';
+import { registerAdminBackupRoutes } from './routes/admin-backups.js';
 import { registerWebhookRoutes } from './routes/webhooks.js';
 import { getMe } from '../services/customer.js';
 
@@ -141,6 +142,7 @@ export async function buildApp(ctx: Ctx, opts: BuildAppOptions = {}): Promise<Fa
   await app.register(async (s) => {
     s.addHook('preHandler', requireAdmin);
     await registerAdminRoutes(s, ctx);
+    await registerAdminBackupRoutes(s, ctx);
   });
   await app.register(async (s) => {
     s.addHook('preHandler', requireWindowAdmin);
