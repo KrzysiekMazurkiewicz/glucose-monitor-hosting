@@ -93,8 +93,9 @@ describe('Dyżury (Opieka › Dyżury)', () => {
     await setReadings(h, a.instanceId, [70, 80, 90, 100]);
     await evaluateAlerts(h.ctx);
     await flushAlerts(h.ctx);
-    expect(textsTo(h, '222', 'koniec alarmu')).toHaveLength(1);
-    expect(textsTo(h, '111', 'koniec alarmu')).toHaveLength(1);
+    // „koniec alarmu: niski cukier” – samo „koniec alarmu” jest też w powitaniu bota
+    expect(textsTo(h, '222', 'koniec alarmu: niski cukier')).toHaveLength(1);
+    expect(textsTo(h, '111', 'koniec alarmu: niski cukier')).toHaveLength(1);
   });
 
   it('„Zajmuję się” osoby na dyżurze zatrzymuje eskalację i nie powiadamia reszty; bardzo niski od razu do wszystkich', async () => {
@@ -208,7 +209,8 @@ describe('Udostępnianie (Opieka › Udostępnianie)', () => {
     expect((await h.api('GET', `/v1/share/${ptok}`, { headers: { 'x-share-pin': p.json.pin } })).status).toBe(200);
 
     // wygaśnięcie, odwołanie, cudze konto
-    h.clock.advance(8 * 86_400_000);
+    // wygaśnięcie: termin linku w przeszłości (bez przesuwania zegara o tydzień – sesja by wygasła)
+    await h.ctx.db.query(`UPDATE share_links SET expires_at = $2 WHERE id = $1`, [c.json.link.id, new Date(h.clock.now().getTime() - 60_000)]);
     expect((await h.api('GET', `/v1/share/${tok}`)).status).toBe(404);
     const list = (await h.api('GET', '/v1/me/share', { token: a.token })).json.links;
     expect(list.find((l: any) => l.label === 'Trener').expired).toBe(true);
