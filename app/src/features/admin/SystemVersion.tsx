@@ -47,7 +47,7 @@ export function SidebarVersion() {
       }}
     >
       <span id={labelId}>
-        <span className="sr-only">{t('version')} </span>
+        <span className="sr-only">{t('version')}</span>{' '}
         <span data-testid="admin-version-label">{sidebarVersionText(data)}</span>
       </span>
       <span
