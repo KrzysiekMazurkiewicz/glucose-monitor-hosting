@@ -1,6 +1,6 @@
 import { CreditCard } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import { PAYMENT_METHOD_TYPES } from '@/api/types';
 import type { PaymentMethodInfoDto, PaymentMethodType, ProblemDetails } from '@/api/types';
 import { Banner } from '@/components/Banner';

@@ -11,7 +11,7 @@ Customers' Nightscout instances live on the operator's own domain: `<name>.<VITE
 ```bash
 npm install
 npm run dev          # mock API (default), http://localhost:5173
-npm run build        # tsc -b && vite build  → dist/
+npm run build        # tsc -b && vite build  → dist/; needs VITE_API_MODE=http (or VITE_ALLOW_MOCK_BUILD=true for a demo build), see below
 npm run preview      # serve dist/ (needs SPA fallback, see below)
 npm run lint         # eslint (incl. jsx-a11y), 0 warnings allowed to stay
 npm test             # Vitest + Testing Library (jsdom)
@@ -19,6 +19,8 @@ npm run e2e          # Playwright (builds with --mode e2e and serves on :4173)
 npm run audit        # overflow (390/1440) + AA contrast + axe over routes × PL/EN/DE × light/dark
 npm run shots        # screenshots → screens/*.png + montage screens/przeglad-app.png
 ```
+
+TypeScript: `tsc` is TypeScript 7 (`@typescript/native` = alias of `typescript@7`); the `typescript` package is an alias of `@typescript/typescript6` (TS 6 API, binary `tsc6`), because typescript-eslint does not support TS 7 yet (TS 7.0 ships no API). When typescript-eslint supports TS ≥ 7.1, drop both aliases.
 
 Playwright uses its own Chromium; to use a system Chrome: `PW_CHROME_PATH=/usr/bin/google-chrome npm run e2e`
 (one-off browser install otherwise: `npx playwright install chromium`).
@@ -49,6 +51,7 @@ Payment is one redirect to Stripe Checkout (mock page `/mock/checkout/…`: appr
 ```bash
 VITE_API_MODE=http VITE_API_BASE_URL=https://api.example.com npm run build
 ```
+`vite build` refuses to run without `VITE_API_MODE=http` (`src/lib/buildGuard.ts`): the default mock mode would ship the in-memory backend (fake sign-in and payments) with nothing on screen saying so. A deliberate demo build sets `VITE_ALLOW_MOCK_BUILD=true`; `.env.e2e` does, so `npm run e2e` and `vite build --mode e2e` keep working. The dev server, `vite preview` and Vitest are not affected.
 Backend env that must match the front origin: `APP_URL`, `CORS_ORIGIN`, `CHECKOUT_SUCCESS_URL_TEMPLATE` / `CHECKOUT_CANCEL_URL_TEMPLATE`
 (`/payment/return?ctx=…`), `MAGIC_LINK_URL_TEMPLATE`. Details, nginx and Traefik examples: **`DEPLOY.md`**. Smoke results against the backend on fakes:
 `/workspace/smoke/SMOKE.md` and `src/api/CONTRACT.md` §11. The session is an httpOnly cookie (`gh_session`) with CSRF (`gh_csrf` + `X-CSRF-Token`); the frontend never stores a token. The frontend and the API must be same-site (e.g. `app.example.com` + `api.example.com`) and the backend's `CORS_ORIGIN` must be the exact frontend origin (CORS with credentials).

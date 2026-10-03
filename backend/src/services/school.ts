@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { Ctx } from '../ctx.js';
+import { sha256Hex } from '../crypto/password.js';
+import { DAY_MS } from '../domain/time.js';
 import { audit } from './audit.js';
 import { findLiveSub } from './customer.js';
 import { ProblemError } from './errors.js';
@@ -10,7 +12,9 @@ import type { Reading } from './glucose.js';
  * Pakiet szkolny (Opieka › Pakiet szkolny). Rodzic wypełnia kartę dziecka (klasa, co robić przy niskim / wysokim cukrze,
  * glukagon, telefony) i dostaje link dla nauczycielki – bez logowania. Widok nauczycielki: tylko stan (w porządku / niski /
  * wysoki / brak danych), aktualna wartość ze strzałką i instrukcja rodzica; żadnych wykresów ani liczb do interpretacji.
- * Instrukcje pisze rodzic – GlucoHost nie udziela porad medycznych. Link można w każdej chwili wymienić albo wyłączyć.
+ * Instrukcje pisze rodzic – GlucoHost nie udziela porad medycznych. Link można w każdej chwili wymienić albo wyłączyć,
+ * a po SCHOOL_LINK_TTL_DAYS wygasa sam (404 jak wyłączony). W bazie tylko SHA-256 tokenu (wyszukiwanie) i token
+ * zaszyfrowany SecretBox (rodzic może go skopiować) – wyciek bazy nie daje działających linków.
  */
 
 const STALE_MS = 20 * 60_000;
@@ -30,7 +34,10 @@ export type SchoolBody = z.infer<typeof schoolBody>;
 
 interface CardRow {
   instance_id: string; child_name: string; class_name: string; condition: string; low_text: string; high_text: string; glucagon: string;
-  contacts: { name: string; phone: string }[]; low_threshold: number; high_threshold: number; token: string | null; token_at: Date | null; viewed_at: Date | null;
+  contacts: { name: string; phone: string }[]; low_threshold: number; high_threshold: number; token_at: Date | null; viewed_at: Date | null;
+  token_hash: string | null; token_enc: string | null; token_expires_at: Date | null;
+  /** jawny token sprzed migracji 021 – szyfruje go i kasuje sealLegacySchoolTokens */
+  token: string | null;
 }
 interface PersonRow { sub_id: string; instance_id: string; subdomain: string; settings: Record<string, any> | null }
 
@@ -38,6 +45,13 @@ const unitsOf = (settings: Record<string, any> | null): 'mg/dl' | 'mmol' => ((se
 const linkOf = (ctx: Ctx, token: string) => `${ctx.config.appUrl.replace(/\/$/, '')}/s/${token}`;
 /** Publiczne imię. Puste lub same białe znaki nie mogą odsłonić subdomeny Nightscouta. */
 const publicChildName = (raw: string | null | undefined) => (raw ?? '').trim() || 'Dziecko';
+const tokenAad = (instanceId: string) => `school_cards.token:${instanceId}`;
+const tokenOf = (ctx: Ctx, c: CardRow) => (c.token_enc ? ctx.secretBox.decrypt(c.token_enc, tokenAad(c.instance_id)) : c.token);
+
+function linkView(ctx: Ctx, c: CardRow | undefined) {
+  const token = c?.token_hash ? tokenOf(ctx, c) : null;
+  return c && token ? { url: linkOf(ctx, token), createdAt: c.token_at, viewedAt: c.viewed_at, expiresAt: c.token_expires_at } : null;
+}
 
 function cardView(ctx: Ctx, p: PersonRow, c: CardRow | undefined) {
   return {
@@ -57,7 +71,7 @@ function cardView(ctx: Ctx, p: PersonRow, c: CardRow | undefined) {
       highThreshold: c?.high_threshold ?? 250,
     },
     saved: !!c,
-    link: c?.token ? { url: linkOf(ctx, c.token), createdAt: c.token_at, viewedAt: c.viewed_at } : null,
+    link: linkView(ctx, c),
   };
 }
 
@@ -104,15 +118,18 @@ export async function saveSchool(ctx: Ctx, accountId: string, subscriptionId: st
   return cardView(ctx, p, await cardOf(ctx, p.instance_id));
 }
 
-/** POST /v1/me/school/link – nowy link dla nauczycielki (stary przestaje działać) */
+/** POST /v1/me/school/link – nowy link dla nauczycielki (stary przestaje działać); także odnowienie wygasłego */
 export async function createSchoolLink(ctx: Ctx, accountId: string, subscriptionId: string | undefined) {
   const p = await onePerson(ctx, accountId, subscriptionId);
   const now = ctx.clock.now();
   const token = randomBytes(24).toString('base64url');
+  const expires = new Date(now.getTime() + ctx.config.schoolLinkTtlDays * DAY_MS);
   await ctx.db.query(
-    `INSERT INTO school_cards(instance_id, child_name, token, token_at, viewed_at, updated_at) VALUES ($1,$2,$3,$4,NULL,$4)
-     ON CONFLICT (instance_id) DO UPDATE SET token=EXCLUDED.token, token_at=EXCLUDED.token_at, viewed_at=NULL, updated_at=EXCLUDED.updated_at`,
-    [p.instance_id, '', token, now],
+    `INSERT INTO school_cards(instance_id, child_name, token, token_hash, token_enc, token_at, token_expires_at, viewed_at, updated_at)
+     VALUES ($1,$2,NULL,$3,$4,$5,$6,NULL,$5)
+     ON CONFLICT (instance_id) DO UPDATE SET token=NULL, token_hash=EXCLUDED.token_hash, token_enc=EXCLUDED.token_enc, token_at=EXCLUDED.token_at,
+       token_expires_at=EXCLUDED.token_expires_at, viewed_at=NULL, updated_at=EXCLUDED.updated_at`,
+    [p.instance_id, '', sha256Hex(token), ctx.secretBox.encrypt(token, tokenAad(p.instance_id)), now, expires],
   );
   await audit(ctx.db, now, { actorType: 'customer', actorId: accountId, action: 'school.link_created', entityType: 'instance', entityId: p.instance_id });
   return cardView(ctx, p, await cardOf(ctx, p.instance_id));
@@ -122,7 +139,10 @@ export async function createSchoolLink(ctx: Ctx, accountId: string, subscription
 export async function revokeSchoolLink(ctx: Ctx, accountId: string, subscriptionId: string | undefined) {
   const p = await onePerson(ctx, accountId, subscriptionId);
   const now = ctx.clock.now();
-  await ctx.db.query('UPDATE school_cards SET token=NULL, token_at=NULL, viewed_at=NULL, updated_at=$2 WHERE instance_id=$1', [p.instance_id, now]);
+  await ctx.db.query(
+    `UPDATE school_cards SET token=NULL, token_hash=NULL, token_enc=NULL, token_at=NULL, token_expires_at=NULL, viewed_at=NULL, updated_at=$2 WHERE instance_id=$1`,
+    [p.instance_id, now],
+  );
   await audit(ctx.db, now, { actorType: 'customer', actorId: accountId, action: 'school.link_revoked', entityType: 'instance', entityId: p.instance_id });
   return cardView(ctx, p, await cardOf(ctx, p.instance_id));
 }
@@ -135,17 +155,17 @@ export function schoolStatus(last: Reading | undefined, low: number, high: numbe
   return last[1] < low ? 'low' : last[1] > high ? 'high' : 'ok';
 }
 
-/** GET /v1/school/:token – widok nauczycielki (publiczny, bez logowania; nieznany / wyłączony link = 404) */
+/** GET /v1/school/:token – widok nauczycielki (publiczny, bez logowania; nieznany / wyłączony / wygasły link = 404) */
 export async function teacherView(ctx: Ctx, token: string) {
   if (!/^[A-Za-z0-9_-]{20,64}$/.test(token)) throw new ProblemError(404, 'not_found', 'This link does not work');
+  const now = ctx.clock.now();
   const r = (await ctx.db.query(
     `SELECT c.*, i.subdomain, i.settings, i.status AS istatus, g.data->'readings' AS readings
        FROM school_cards c JOIN instances i ON i.id = c.instance_id LEFT JOIN glucose_snapshots g ON g.instance_id = c.instance_id
-      WHERE c.token = $1 AND i.status <> 'deleted'`,
-    [token],
+      WHERE c.token_hash = $1 AND c.token_expires_at > $2 AND i.status <> 'deleted'`,
+    [sha256Hex(token), now],
   )).rows[0] as (CardRow & { subdomain: string; settings: Record<string, any> | null; istatus: string; readings: Reading[] | null }) | undefined;
   if (!r) throw new ProblemError(404, 'not_found', 'This link does not work');
-  const now = ctx.clock.now();
   if (!r.viewed_at || now.getTime() - new Date(r.viewed_at).getTime() > 5 * 60_000) await ctx.db.query('UPDATE school_cards SET viewed_at=$2 WHERE instance_id=$1', [r.instance_id, now]);
   const readings = Array.isArray(r.readings) ? r.readings : [];
   const last = readings.at(-1);
@@ -166,4 +186,18 @@ export async function teacherView(ctx: Ctx, token: string) {
     lowThreshold: r.low_threshold,
     highThreshold: r.high_threshold,
   };
+}
+
+/** jawne tokeny sprzed migracji 021 → szyfrogram + skrót, kolumna `token` zerowana (zadanie `retention`) */
+export async function sealLegacySchoolTokens(ctx: Ctx, limit = 500): Promise<number> {
+  const rows = (await ctx.db.query('SELECT instance_id, token FROM school_cards WHERE token IS NOT NULL LIMIT $1', [limit])).rows as { instance_id: string; token: string }[];
+  let n = 0;
+  for (const r of rows) {
+    const u = await ctx.db.query(
+      `UPDATE school_cards SET token_enc=$3, token_hash=COALESCE(token_hash, $4), token=NULL WHERE instance_id=$1 AND token=$2`,
+      [r.instance_id, r.token, ctx.secretBox.encrypt(r.token, tokenAad(r.instance_id)), sha256Hex(r.token)],
+    );
+    n += u.rowCount ?? 0;
+  }
+  return n;
 }

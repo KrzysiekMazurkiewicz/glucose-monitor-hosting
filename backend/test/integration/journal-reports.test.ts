@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
+import { DAY_MS } from '../../src/domain/time.js';
 import { purgeSubscription } from '../../src/orchestrator/purge.js';
 import { pollGlucose } from '../../src/services/glucose.js';
 import { createHarness, type Harness } from '../helpers/harness.js';
@@ -21,7 +22,8 @@ async function withData(hh: Harness, subdomain = `jr${Math.random().toString(36)
   await hh.queue.drain();
   hh.clock.advanceDays(3);
   expect(await pollGlucose(hh.ctx)).toMatchObject({ failed: 0 });
-  return { ...u, subscriptionId: r.json.subscriptionId as string, instanceId: r.json.instanceId as string, subdomain };
+  // 3 dni > TTL sesji (12 h): token z rejestracji już wygasł
+  return { ...u, token: await hh.tokenFor(u.accountId), subscriptionId: r.json.subscriptionId as string, instanceId: r.json.instanceId as string, subdomain };
 }
 
 const iso = (hh: Harness, minutesAgo: number) => new Date(hh.clock.now().getTime() - minutesAgo * 60_000).toISOString();
@@ -53,8 +55,14 @@ describe('archiwum odczytów (orchestrator → glucose_readings / ns_treatments)
 describe('dziennik /v1/me/journal', () => {
   it('zapis posiłku z tagami, lista z wpisami z Nightscouta (tylko do odczytu), reakcja cukru i podsumowanie', async () => {
     h = await createHarness();
-    const a = await withData(h);
-    const c = await h.api('POST', '/v1/me/journal', { token: a.token, headers: idem(), body: { kind: 'meal', at: iso(h, 4 * 60), title: 'Obiad', carbs: 45, tags: ['Szkoła', 'obiad', 'obiad'] } });
+    // znana krzywa zamiast sinusoid zależnych od subdomeny: 110 do posiłku, szczyt 190 po 60 min, znów 110 po 120 min
+    const mealAt = h.clock.now().getTime() + 3 * DAY_MS - 4 * 3_600_000; // withData przesuwa zegar o 3 dni
+    h.nightscout.curves.set('jrmeal01', (t) => {
+      const m = (t - mealAt) / 60_000;
+      return m <= 0 || m >= 120 ? 110 : 190 - (80 * Math.abs(m - 60)) / 60;
+    });
+    const a = await withData(h, 'jrmeal01');
+    const c = await h.api('POST', '/v1/me/journal', { token: a.token, headers: idem(), body: { kind: 'meal', at: new Date(mealAt).toISOString(), title: 'Obiad', carbs: 45, tags: ['Szkoła', 'obiad', 'obiad'] } });
     expect(c.status).toBe(201);
     expect(c.json).toMatchObject({ source: 'own', editable: true, kind: 'meal', title: 'Obiad', carbs: 45, tags: ['szkoła', 'obiad'] });
 
@@ -62,8 +70,8 @@ describe('dziennik /v1/me/journal', () => {
     expect(j.status).toBe(200);
     expect(j.json).toMatchObject({ subscriptionId: a.subscriptionId, subdomain: a.subdomain, units: 'mg/dl', timeZone: 'Europe/Warsaw' });
     const own = j.json.items.find((x: any) => x.id === c.json.id);
-    expect(own.response.meal).toMatchObject({ complete: true });
-    expect(own.response.meal.peak).toBeGreaterThanOrEqual(own.response.meal.before);
+    // powrót = pierwszy odczyt ≤ przed + 20 mg/dL
+    expect(own.response.meal).toEqual({ before: 110, peak: 190, peakAfterMin: 60, after2h: 110, rise: 80, backAfterMin: 105, complete: true });
     const ns = j.json.items.filter((x: any) => x.source === 'nightscout');
     expect(ns.length).toBeGreaterThan(0);
     expect(ns.every((x: any) => x.editable === false && x.id.startsWith('ns:'))).toBe(true);

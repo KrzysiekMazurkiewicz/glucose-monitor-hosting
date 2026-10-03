@@ -54,7 +54,7 @@ export function ClientDrawer({ subscriptionId, onClose }: { subscriptionId: stri
       <DialogContent
         title={<span className="flex min-w-0 items-center gap-3"><span aria-hidden="true" className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-surface2 text-[0.875rem] font-extrabold text-muted">{initialsOf(title)}</span><span className="min-w-0 truncate text-[1.15rem]">{title}</span></span>}
         data-testid="admin-client"
-        className="bottom-0 left-auto right-0 top-0 h-dvh max-h-dvh w-full max-w-[560px] translate-x-0 translate-y-0 content-start gap-5 rounded-none sm:rounded-l-[18px]"
+        className="bottom-0 left-auto right-0 top-0 h-dvh max-h-dvh w-full max-w-[560px] translate-x-0 translate-y-0 content-start gap-5 rounded-none sm:rounded-l-xl"
       >
         {!c ? <Section a={customers} T={T}>{() => <p className="m-0 text-muted">{T.noClients}</p>}</Section> : (() => {
           const st = statusOf(c, grants.data);
@@ -110,7 +110,7 @@ export function ClientDrawer({ subscriptionId, onClose }: { subscriptionId: stri
                   {susp ? t('a_resume') : t('a_suspend')}
                 </Button>
               </div>
-              {problem ? <ProblemAlert problem={problem} title={t('a_action_failed')} className="!mb-0" /> : null}
+              {problem ? <ProblemAlert problem={problem} title={t('a_action_failed')} className="mb-0!" /> : null}
               <section aria-labelledby="adm-c-people" className="flex flex-col gap-2">
                 <h3 id="adm-c-people" className="m-0 text-[0.875rem] font-extrabold">{T.peopleH}</h3>
                 <Section a={detail} T={T} h="h-16">

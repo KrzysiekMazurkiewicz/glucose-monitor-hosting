@@ -21,7 +21,7 @@ research/, prototype/, *.md  dokumenty planistyczne
 
 ## CI lokalnie
 
-Wymagania: Linux x64, Node 20+, bash, uruchamianie jako zwykły użytkownik (nie root), wolne porty 3000/3001/54777.
+Wymagania: Linux x64, Node 24+, bash, uruchamianie jako zwykły użytkownik (nie root), wolne porty 3000/3001/54777.
 
 ```bash
 # app

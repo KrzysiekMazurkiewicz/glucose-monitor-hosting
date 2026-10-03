@@ -9,7 +9,7 @@ import { addDaysIso, addMonthsIso, formatDate, formatMoney } from '@/lib/format'
 function Mail({ subject, to, children, testId }: { subject: string; to: string; children: ReactNode; testId: string }) {
   const { t } = useTranslation();
   return (
-    <article aria-label={subject} className="overflow-hidden rounded-[14px] border border-border bg-surface" data-testid={testId}>
+    <article aria-label={subject} className="overflow-hidden rounded-lg border border-border bg-surface" data-testid={testId}>
       <div className="grid gap-0.5 border-b border-border bg-surface2 px-[18px] py-3.5 text-[0.92rem]">
         <div><b>{t('m_from')}:</b> {config.brand} &lt;{config.supportEmail}&gt;</div>
         <div><b>{t('m_to')}:</b> {to}</div>

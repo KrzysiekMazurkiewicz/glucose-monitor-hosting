@@ -255,7 +255,7 @@ describe('Idempotency-Key on payment operations and provisioning', () => {
     const u = await h.signup();
     expect((await h.api('POST', '/v1/checkout', { token: u.token, headers: { 'idempotency-key': 'short' }, body: body('badkey') })).status).toBe(400);
   });
-  it('a second checkout while a subscription exists -> 409; re-checkout while still pending_payment updates the order instead of duplicating', async () => {
+  it('re-checkout while still pending_payment updates the order instead of duplicating; once paid, the next checkout is a separate subscription (limit: multi-instance.test)', async () => {
     const o = await placeOrder(h, { subdomain: 'first-try' });
     const again = await h.api('POST', '/v1/checkout', { token: o.token, headers: { 'idempotency-key': randomUUID() }, body: { ...body('second-try'), method: 'blik', planId: 'standard-month-pln' } });
     expect(again.status).toBe(201);
@@ -264,7 +264,10 @@ describe('Idempotency-Key on payment operations and provisioning', () => {
     expect((await instRow(h, o.instanceId)).subdomain).toBe('second-try');
     await payRecurring(h, o, { amount: 1499, currency: 'pln' }); await h.queue.drain();
     const third = await h.api('POST', '/v1/checkout', { token: o.token, headers: { 'idempotency-key': randomUUID() }, body: body('third-try') });
-    expect(third.status).toBe(409);
+    expect(third.status).toBe(201);
+    expect(third.json.subscriptionId).not.toBe(o.subscriptionId);
+    expect(await n('SELECT count(*)::int AS n FROM instances')).toBe(2);
+    expect((await instRow(h, o.instanceId)).subdomain).toBe('second-try');
   });
   it('POST /v1/me/renew is idempotent too and only for manual_renewal', async () => {
     const o = await placeOrder(h, { method: 'blik', planId: 'standard-month-pln' });

@@ -167,7 +167,7 @@ export function EntryDialog({
             void save();
           }}
         >
-          {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+          {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
           {!editing ? (
             <div className="flex flex-col gap-1.5">
               <span className={label} id={`${uid}-kind`}>{d.kind}</span>
@@ -193,7 +193,7 @@ export function EntryDialog({
               <b className="text-[0.9rem]">{NT.attachH}</b>
               <span className="text-[0.85rem]">{fill(NT.attachP, { carbs: candidate.carbs ?? '—', time: new Intl.DateTimeFormat(i18n.language, { hour: '2-digit', minute: '2-digit' }).format(new Date(candidate.at)) })}</span>
               <label className="flex items-center gap-2 text-[0.85rem] font-semibold">
-                <input type="checkbox" checked={attach} onChange={(e) => setAttach(e.target.checked)} className="h-4 w-4 accent-[var(--primary)]" data-testid="entry-attach-check" />
+                <input type="checkbox" checked={attach} onChange={(e) => setAttach(e.target.checked)} className="h-4 w-4 accent-(--primary)" data-testid="entry-attach-check" />
                 {NT.attachCheck}
               </label>
             </div>
@@ -283,7 +283,7 @@ export function EntryDialog({
                 }}
                 aria-describedby={`${uid}-taghint`}
                 data-testid="entry-tag"
-                className="min-w-[8rem] flex-1 border-0 bg-transparent px-1 py-1 text-[0.95rem] outline-none"
+                className="min-w-32 flex-1 border-0 bg-transparent px-1 py-1 text-[0.95rem] outline-hidden"
               />
             </div>
             {suggest.length ? (

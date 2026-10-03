@@ -3,7 +3,7 @@ import type { NightscoutReader } from '../ports.js';
 
 /**
  * Udawane API Nightscouta (testy, tryb dev i staging na fake'ach): deterministyczne odczyty co 5 min (dwie sinusoidy zależne od
- * subdomeny), posiłki z insuliną, ruch, wpisy sprzętu i devicestatus AAPS. `empty` = instancja bez danych, `failing` = nieosiągalna.
+ * subdomeny albo krzywa z `curves`), posiłki z insuliną, ruch, wpisy sprzętu i devicestatus AAPS. `empty` = instancja bez danych, `failing` = nieosiągalna.
  */
 export class FakeNightscoutReader implements NightscoutReader {
   readonly empty = new Set<string>();
@@ -15,6 +15,8 @@ export class FakeNightscoutReader implements NightscoutReader {
   readonly profiles = new Map<string, Record<string, unknown>[]>();
   /** subdomeny bez pętli (devicestatus bez openaps) – instancja „pen / sam sensor” */
   readonly noLoop = new Set<string>();
+  /** własna krzywa odczytów (czas ms → mg/dL) zamiast sinusoid – testy ze znanym przebiegiem, np. reakcją na posiłek */
+  readonly curves = new Map<string, (t: number) => number>();
   private seq = 0;
   constructor(private clock: Clock) {}
 
@@ -60,7 +62,8 @@ export class FakeNightscoutReader implements NightscoutReader {
       if (empty) return [];
       const from = Number(q.get('find[date][$gte]') ?? now - 86_400_000);
       const count = Number(q.get('count') ?? 10);
-      const sgv = (t: number) => Math.round(138 + 42 * Math.sin(t / 11_160_000 + seed) + 14 * Math.sin(t / 2_820_000 + seed * 2));
+      const curve = this.curves.get(i.subdomain) ?? ((t: number) => 138 + 42 * Math.sin(t / 11_160_000 + seed) + 14 * Math.sin(t / 2_820_000 + seed * 2));
+      const sgv = (t: number) => Math.round(curve(t));
       const out: Record<string, unknown>[] = [];
       for (let t = Math.floor((now - 60_000) / 300_000) * 300_000; t >= from && out.length < count; t -= 300_000) {
         const d = sgv(t) - sgv(t - 900_000);

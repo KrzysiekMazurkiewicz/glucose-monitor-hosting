@@ -26,11 +26,12 @@ import { fill } from './text';
  * a link for the teacher (no login, /s/:token) with a QR code; "Print the card" prints it for the classroom.
  */
 
-const card = 'flex min-w-0 flex-col rounded-[18px] border border-border bg-surface';
+const card = 'flex min-w-0 flex-col rounded-xl border border-border bg-surface';
 const label = 'grid gap-1.5 text-[0.8rem] font-semibold';
-const area = 'min-h-[84px] w-full rounded-[10px] border border-border bg-surface px-3 py-2 text-[0.9rem] font-normal outline-none focus-visible:ring-2 focus-visible:ring-primary';
+const area = 'min-h-[84px] w-full rounded-[10px] border border-border bg-surface px-3 py-2 text-[0.9rem] font-normal outline-hidden focus-visible:ring-2 focus-visible:ring-primary';
 const LOWS = [60, 65, 70, 75, 80, 90, 100];
 const HIGHS = [180, 200, 220, 250, 270, 300, 350];
+const expired = (link: NonNullable<SchoolCardDto['link']>, now: number) => Date.parse(link.expiresAt) <= now;
 
 export function SchoolPage() {
   const { i18n } = useTranslation();
@@ -44,6 +45,7 @@ export function SchoolPage() {
   const items = list.data?.items ?? [];
   const fromList = items.find((x) => x.subscriptionId === picked?.sub.id) ?? items[0] ?? null;
   const d = override && override.subscriptionId === fromList?.subscriptionId ? override : fromList;
+  const [now] = useState(() => Date.now());
 
   return (
     <AccountShell current="school" me={me.data}>
@@ -51,25 +53,25 @@ export function SchoolPage() {
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="flex flex-col gap-1">
             <span className="text-[0.8rem] text-muted">{S.kicker}</span>
-            <PageHeading title={S.title} className="!m-0 text-[2rem] font-extrabold tracking-[-0.035em]" />
+            <PageHeading title={S.title} className="m-0! text-[2rem] font-extrabold tracking-[-0.035em]" />
             <p className="m-0 max-w-[720px] text-[0.9rem] leading-relaxed text-muted">{S.lead}</p>
           </div>
           <PersonPicker label={S.person} rows={rows} picked={picked} pick={pick} />
         </div>
         {list.status === 'error' && !list.data ? <ProblemAlert problem={list.error} onRetry={list.reload} /> : null}
-        {!list.data && list.status === 'loading' ? <Skeleton className="h-96 w-full rounded-[18px]" /> : null}
+        {!list.data && list.status === 'loading' ? <Skeleton className="h-96 w-full rounded-xl" /> : null}
         {list.data && !d ? <section className={cn(card, 'gap-2 p-6')} data-testid="school-empty"><h2 className="m-0 text-[1.05rem] font-bold">{S.emptyH}</h2><p className="m-0 text-muted">{S.emptyP}</p></section> : null}
         {d ? (
           <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
             <CardForm key={d.subscriptionId} d={d} S={S} onSaved={setOverride} />
             <div className="flex min-w-0 flex-col gap-5">
-              <LinkCard d={d} S={S} lang={lang} onChanged={(x) => { setOverride(x); list.reload(); }} />
+              <LinkCard d={d} S={S} lang={lang} now={now} onChanged={(x) => { setOverride(x); list.reload(); }} />
               <Preview d={d} S={S} lang={lang} />
             </div>
           </div>
         ) : null}
       </div>
-      {d ? <PrintCard d={d} S={S} /> : null}
+      {d ? <PrintCard d={d} S={S} live={!!d.link && !expired(d.link, now)} /> : null}
     </AccountShell>
   );
 }
@@ -131,7 +133,7 @@ function CardForm({ d, S, onSaved }: { d: SchoolCardDto; S: SchoolText; onSaved:
           </div>
         </fieldset>
         <p className="m-0 text-[0.8rem] text-muted">{S.ownWords}</p>
-        {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+        {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
         <Button type="submit" disabled={busy} className="justify-self-start" data-testid="school-save">{busy ? S.saving : S.save}</Button>
       </form>
     </section>
@@ -140,12 +142,14 @@ function CardForm({ d, S, onSaved }: { d: SchoolCardDto; S: SchoolText; onSaved:
 
 /* ------------------------------------------------------------------ the teacher link */
 
-function LinkCard({ d, S, lang, onChanged }: { d: SchoolCardDto; S: SchoolText; lang: string; onChanged: (x: SchoolCardDto) => void }) {
+function LinkCard({ d, S, lang, now, onChanged }: { d: SchoolCardDto; S: SchoolText; lang: string; now: number; onChanged: (x: SchoolCardDto) => void }) {
   const api = useApi();
   const { toast } = useLive();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
   const when = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const day = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'long', year: 'numeric' });
+  const gone = !!d.link && expired(d.link, now);
   async function run(fn: () => Promise<SchoolCardDto>, msg: string) {
     setBusy(true);
     setProblem(null);
@@ -170,13 +174,20 @@ function LinkCard({ d, S, lang, onChanged }: { d: SchoolCardDto; S: SchoolText; 
       <h2 id="school-link-h" className="m-0 text-[1.1rem] font-bold">{S.linkH}</h2>
       {d.link ? (
         <>
-          <div className="mx-auto h-40 w-40 overflow-hidden rounded-lg"><Qr text={d.link.url} label={S.linkH} testId="school-qr" /></div>
-          <code className="break-all rounded-lg bg-surface2 px-3 py-2 font-mono text-[0.8rem]" data-testid="school-url">{d.link.url}</code>
-          <div className="flex flex-wrap gap-2">
-            <button type="button" className={btn} onClick={() => void copy(d.link!.url)}><Copy aria-hidden="true" className="h-4 w-4" />{S.copy}</button>
-            <a className={cn(btn, 'text-foreground no-underline')} href={d.link.url} target="_blank" rel="noreferrer"><ExternalLink aria-hidden="true" className="h-4 w-4" />{S.open}</a>
-            <button type="button" className={btn} onClick={() => window.print()} data-testid="school-print"><Printer aria-hidden="true" className="h-4 w-4" />{S.print}</button>
-          </div>
+          {gone ? (
+            <p className="m-0 rounded-[10px] bg-[#FBEFD9] px-3 py-2 text-[0.9rem] text-[#7A4508] dark:bg-[#3A2E14] dark:text-[#F7CB84]" role="status" data-testid="school-expired">{fill(S.expired, { date: day.format(Date.parse(d.link.expiresAt)) })}</p>
+          ) : (
+            <>
+              <div className="mx-auto h-40 w-40 overflow-hidden rounded-lg"><Qr text={d.link.url} label={S.linkH} testId="school-qr" /></div>
+              <code className="break-all rounded-lg bg-surface2 px-3 py-2 font-mono text-[0.8rem]" data-testid="school-url">{d.link.url}</code>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={btn} onClick={() => void copy(d.link!.url)}><Copy aria-hidden="true" className="h-4 w-4" />{S.copy}</button>
+                <a className={cn(btn, 'text-foreground no-underline')} href={d.link.url} target="_blank" rel="noreferrer"><ExternalLink aria-hidden="true" className="h-4 w-4" />{S.open}</a>
+                <button type="button" className={btn} onClick={() => window.print()} data-testid="school-print"><Printer aria-hidden="true" className="h-4 w-4" />{S.print}</button>
+              </div>
+              <span className="text-[0.8rem] text-muted" data-testid="school-expires">{fill(S.expires, { date: day.format(Date.parse(d.link.expiresAt)) })}</span>
+            </>
+          )}
           <span className="text-[0.8rem] text-muted" data-testid="school-viewed">{d.link.viewedAt ? fill(S.viewed, { when: when.format(Date.parse(d.link.viewedAt)) }) : S.notViewed}</span>
           <div className="flex flex-wrap gap-2 border-t border-border pt-3">
             <button type="button" className={btn} disabled={busy} title={S.renewHint} onClick={() => void run(() => api.createSchoolLink(d.subscriptionId), S.renewed)} data-testid="school-renew"><RefreshCw aria-hidden="true" className="h-4 w-4" />{S.renew}</button>
@@ -190,7 +201,7 @@ function LinkCard({ d, S, lang, onChanged }: { d: SchoolCardDto; S: SchoolText; 
         </>
       )}
       <p className="m-0 text-[0.75rem] text-muted">{S.privacy}</p>
-      {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+      {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
     </section>
   );
 }
@@ -215,7 +226,7 @@ function Preview({ d, S, lang }: { d: SchoolCardDto; S: SchoolText; lang: string
 
 /* ------------------------------------------------------------------ the printed card (only when printing) */
 
-function PrintCard({ d, S }: { d: SchoolCardDto; S: SchoolText }) {
+function PrintCard({ d, S, live }: { d: SchoolCardDto; S: SchoolText; live: boolean }) {
   const c = d.card;
   const g = (n: number) => fmtValue(n, d.units, 'pl');
   return (
@@ -223,11 +234,11 @@ function PrintCard({ d, S }: { d: SchoolCardDto; S: SchoolText }) {
       <style>{'@media print { @page { margin: 14mm } header, footer, nav, [data-testid="account-nav"] { display: none !important } }'}</style>
       <div className="mx-auto max-w-[180mm] rounded-xl border-2 border-black p-6 text-black">
         <div className="flex items-start gap-5">
-          {d.link ? <div className="h-32 w-32 shrink-0"><Qr text={d.link.url} label={S.printScan} testId="school-print-qr" /></div> : null}
+          {d.link && live ? <div className="h-32 w-32 shrink-0"><Qr text={d.link.url} label={S.printScan} testId="school-print-qr" /></div> : null}
           <div className="min-w-0 flex-1">
             <b className="block text-[1.6rem]">{c.childName}</b>
             <span className="block text-[1rem]">{[c.className, c.condition].filter(Boolean).join(' · ')}</span>
-            {d.link ? <span className="mt-2 block text-[0.9rem]">{S.printScan}</span> : null}
+            {d.link && live ? <span className="mt-2 block text-[0.9rem]">{S.printScan}</span> : null}
           </div>
         </div>
         <dl className="mt-5 grid gap-3 text-[1rem]">

@@ -1,6 +1,6 @@
 import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import { Banner } from '@/components/Banner';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { buttonVariants } from '@/components/ui/button';

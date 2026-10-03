@@ -47,11 +47,11 @@ npm run create-admin -- admin@example.com 'haslo-min-10-znakow'   # opcjonalnie;
 ```bash
 npm run migrate && npm run seed            # seed: plany ze stripe_price_id = NULL – uzupełnić przed płatnościami recurring
 npm run create-admin -- admin@example.com 'haslo-min-10-znakow'
-npm run dev:api                            # http://localhost:3000  (GET /healthz, GET /v1/plans)
+npm run dev:api                            # http://localhost:3000  (GET /healthz, GET /readyz, GET /v1/plans)
 npm run dev:orchestrator                   # wymaga Redisa, Dockera, Mongo i S3 – patrz niżej
 ```
 
-Sesja: cookie `gh_session` (httpOnly) + CSRF (`GET /v1/auth/csrf` → cookie `gh_csrf`, nagłówek `X-CSRF-Token` na mutacjach); `Authorization: Bearer` działa w okresie przejściowym (`SESSION_BEARER_ENABLED=true`). Tryb `dev:api:fake` też ustawia cookie. CORS z `credentials` wymaga konkretnego `CORS_ORIGIN` – szczegóły i ograniczenie `SameSite=Lax`: `docs/DEPLOY.md`. Staging w sieci domowej (nginx + API na fake'ach, HTTP, `COOKIE_SECURE=false`): `deploy/staging/README-STAGING.md` (nie uruchamiany; lista blokad przed stagingiem z prawdziwą orkiestracją). Metody płatności (`GET /v1/payment-methods`, `PAYMENT_METHODS`): `docs/PAYMENT-METHODS.md`. Proxy i logi: `TRUST_PROXY` (domyślnie `false`; za nginx/Traefikiem lista IP/CIDR podsieci proxy, np. `172.29.28.0/22` – liczba skoków nie działa w Fastify 5 i jest odrzucana), `LOG_LEVEL`, redakcja sekretów w logach pino, zredukowany `webhook_events.payload` – `docs/DEPLOY.md`, `docs/WEBHOOKS.md`. Retencja: zawieszenie przez admina ma ten sam zegar co brak płatności (60 + 14 dni, `RETENTION_DAYS`/`DELETION_WARNING_DAYS`) – `docs/STATE-MACHINE.md`.
+Sesja: cookie `gh_session` (httpOnly) + CSRF (`GET /v1/auth/csrf` → cookie `gh_csrf`, nagłówek `X-CSRF-Token` na mutacjach); `Authorization: Bearer` działa tylko przy `SESSION_BEARER_ENABLED=true` (domyślnie `false`; ustaw `true` dla skryptów `curl` z tokenem, np. `smoke/flow.sh`). Tryb `dev:api:fake` też ustawia cookie. CORS z `credentials` wymaga konkretnego `CORS_ORIGIN` – szczegóły i ograniczenie `SameSite=Lax`: `docs/DEPLOY.md`. Staging w sieci domowej (nginx + API na fake'ach, HTTP, `COOKIE_SECURE=false`): `deploy/staging/README-STAGING.md` (nie uruchamiany; lista blokad przed stagingiem z prawdziwą orkiestracją). Metody płatności (`GET /v1/payment-methods`, `PAYMENT_METHODS`): `docs/PAYMENT-METHODS.md`. Proxy i logi: `TRUST_PROXY` (domyślnie `false`; za nginx/Traefikiem lista IP/CIDR podsieci proxy, np. `172.29.28.0/22` – liczba skoków nie działa w Fastify 5 i jest odrzucana), `LOG_LEVEL`, redakcja sekretów w logach pino, zredukowany `webhook_events.payload` – `docs/DEPLOY.md`, `docs/WEBHOOKS.md`. Retencja: zawieszenie przez admina ma ten sam zegar co brak płatności (60 + 14 dni, `RETENTION_DAYS`/`DELETION_WARNING_DAYS`) – `docs/STATE-MACHINE.md`.
 Pełny stos (Postgres, Redis, Mongo, docker-guard, Traefik, API, orchestrator): `docker-compose.yml` – **nie był budowany ani uruchamiany**.
 
 ## Testy
@@ -66,11 +66,11 @@ npm run typecheck
 - **Testcontainers nie są używane** – na maszynie deweloperskiej nie ma Dockera. Zamiast tego testy integracyjne startują **prawdziwy PostgreSQL (embedded-postgres, PG 18 z npm)** na losowym porcie, osobna baza na plik testowy. Można wskazać własny serwer: `TEST_DATABASE_URL=postgres://…`.
 - Stripe, Docker, Mongo, S3, poczta i Redis są za interfejsami (`src/ports.ts`); testy używają implementacji fake (`src/fakes/`, kolejka `InProcessQueue`). Podpis webhooka jest sprawdzany prawdziwym SDK Stripe na wygenerowanym nagłówku.
 - Czas sterowany `FakeClock` – testy dat (grace, retencja, koniec miesiąca, zmiana czasu) nie czekają.
-- Vitest v3 (v5 wymaga Node 22); hasła: `@node-rs/argon2` (natywny `argon2` nie zbudował się na tej maszynie).
+- Vitest 5 (wymaga Node ≥ 22.12; repo jest na Node 24); hasła: `@node-rs/argon2` (natywny `argon2` nie zbudował się na tej maszynie).
 
 ## Czego nie zweryfikowano (nie uruchamiane na tej maszynie)
 - Tryb `dev:api:fake` sprawdzony uruchomieniem procesu (start, `GET /v1/billing/capabilities`, odmowa przy `NODE_ENV=production`) i testem end-to-end na fake'ach; nie był używany z przeglądarką ani z prawdziwym Redisem.
-- Stripe: `StripePaymentProvider` (poza weryfikacją podpisu), BLIK `recurring` (API w preview – dostępność na koncie nieznana), PayPal recurring, SEPA Debit i Przelewy24 (tylko `payment_method_types`, nie uruchamiane na Stripe test), Apple/Google Pay (= `card`, konfiguracja konta poza backendem), przypięta wersja API.
+- Stripe: `StripePaymentProvider` (poza weryfikacją podpisu), BLIK `recurring` (API w preview – dostępność na koncie nieznana), PayPal recurring, SEPA Debit i Przelewy24 (tylko `allowed_payment_method_types`, nie uruchamiane na Stripe test), Apple/Google Pay (= `card`, konfiguracja konta poza backendem), przypięta wersja API.
 - Pakiet `deploy/staging/`: `docker build`/`docker compose up` NIE były uruchamiane (brak Dockera na maszynie deweloperskiej); sprawdzono `docker compose config`, `nginx -t`, build i start na zależnościach produkcyjnych oraz przebieg w Chromium na Postgresie/nginx poza kontenerami.
 - Cookie/CSRF sprawdzone testami na `inject` (nie w przeglądarce, nie przez HTTPS/proxy); działanie `SameSite=Lax` między prawdziwymi domenami frontu i API nie było testowane.
 - `DockerContainerRuntime` (prawdziwy Docker), `docker-guard` działa tylko na testach jednostkowych polityki (34), nie na prawdziwym sockecie.
@@ -87,6 +87,12 @@ src/domain/         czyste funkcje: maszyna stanów, czas, pojemność, subdomen
 src/orchestrator/   saga provisioning, reconcile, purge, scheduler, handlery jobów
 src/infra/          implementacje produkcyjne (Stripe, Docker, Mongo, S3, docker-guard)
 src/fakes/          implementacje testowe
-migrations/         SQL (001–005)   docs/schema.sql – podgląd schematu
+migrations/         SQL NNN_opis.sql (patrz „Migracje”)   docs/schema.sql – podgląd schematu
 test/               unit/ integration/
 ```
+
+## Migracje
+Runner (`src/db.ts`, start API) wykonuje `migrations/*.sql` w kolejności nazw i zapamiętuje **nazwę** pliku w `schema_migrations`. Dlatego:
+- nowa migracja = następny wolny numer po najwyższym w `migrations/` (`NNN_opis.sql`, małe litery i `_`); unikalność prefiksu sprawdza `test/unit/migrations-naming.test.ts`;
+- dwie gałęzie z tym samym numerem: przed scaleniem drugiej przenumeruj jej plik na kolejny wolny (dopóki nigdzie nie został zastosowany);
+- zastosowanego pliku nie wolno przemianować (wykonałby się drugi raz). Stąd historyczne pary `012_aaps_legacy_android`/`012_account_erase_on_last_purge` i `018_alert_resolved`/`018_plan_catalog` zostają – test ma je na liście wyjątków.

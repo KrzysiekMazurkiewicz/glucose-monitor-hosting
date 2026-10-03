@@ -194,10 +194,10 @@ export function TodayChart({ g, now, hours, lang, L, alt }: { g: GlucoseItemDto;
             </span>
           ) : null}
           {m.last ? (
-            <span className="absolute -ml-[7px] -mt-[7px] h-3.5 w-3.5 rounded-full bg-[var(--chart-line)] shadow-[0_0_0_3px_var(--surface),0_2px_6px_rgba(14,107,94,0.35)]" style={{ left: pct(m.last.x), top: `${(m.last.y / H) * 100}%` }} />
+            <span className="absolute ml-[-7px] mt-[-7px] h-3.5 w-3.5 rounded-full bg-(--chart-line) shadow-[0_0_0_3px_var(--surface),0_2px_6px_rgba(14,107,94,0.35)]" style={{ left: pct(m.last.x), top: `${(m.last.y / H) * 100}%` }} />
           ) : null}
           {near ? (
-            <span className="pointer-events-none absolute -ml-[6px] -mt-[6px] h-3 w-3 rounded-full border-2 border-surface bg-foreground" style={{ left: pct(xOf(near[0])), top: `${(yOf(near[1]) / H) * 100}%` }} />
+            <span className="pointer-events-none absolute ml-[-6px] mt-[-6px] h-3 w-3 rounded-full border-2 border-surface bg-foreground" style={{ left: pct(xOf(near[0])), top: `${(yOf(near[1]) / H) * 100}%` }} />
           ) : null}
         </div>
 
@@ -262,8 +262,8 @@ export function TodayChart({ g, now, hours, lang, L, alt }: { g: GlucoseItemDto;
           >
             <span className="font-semibold text-muted">{clock.format(near ? near[0] : hoverAt!)}</span>
             {near ? <span className="text-[1.05rem] font-extrabold">{fmtValue(near[1], g.units, lang)} <span className="text-[0.72rem] font-semibold text-muted">{unit}</span></span> : null}
-            {basal && hoverAt !== null && rateAt(hoverAt) !== null ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2 w-2 rounded-sm" style={{ background: BASAL_COLOR }} />{fill(C.basalRate, { r: num.format(rateAt(hoverAt)!) })}</span> : null}
-            {nearIns ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2 w-2 rounded-sm" style={{ background: KIND_COLOR.insulin.bg }} />{C.insulin} {fill(L.today.iob, { n: num.format(nearIns) })}</span> : null}
+            {basal && hoverAt !== null && rateAt(hoverAt) !== null ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2 w-2 rounded-xs" style={{ background: BASAL_COLOR }} />{fill(C.basalRate, { r: num.format(rateAt(hoverAt)!) })}</span> : null}
+            {nearIns ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2 w-2 rounded-xs" style={{ background: KIND_COLOR.insulin.bg }} />{C.insulin} {fill(L.today.iob, { n: num.format(nearIns) })}</span> : null}
             {nearOther.map((t, i) => <span key={i} className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2 w-2 rounded-full" style={{ background: KIND_COLOR[t.kind === 'meal' ? 'meal' : 'activity'].bg }} />{evLabel(t)}</span>)}
           </div>
         ) : null}

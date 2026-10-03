@@ -78,7 +78,7 @@ export function MockMenu() {
   if (!control) return null;
 
   return (
-    <div ref={root} className={cn('fixed bottom-2 z-[60]', side === 'left' ? 'left-2' : 'right-2')} data-testid="mock-menu" data-side={side}>
+    <div ref={root} className={cn('fixed bottom-2 z-60', side === 'left' ? 'left-2' : 'right-2')} data-testid="mock-menu" data-side={side}>
       <button
         type="button"
         aria-expanded={open}
@@ -87,7 +87,7 @@ export function MockMenu() {
         title={t('mock_menu')}
         data-testid="mock-menu-toggle"
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex h-11 w-11 items-center justify-center rounded-full border-2 border-primary bg-surface text-primary shadow-card focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-primary"
+        className="inline-flex h-11 w-11 items-center justify-center rounded-full border-2 border-primary bg-surface text-primary shadow-card focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-primary"
       >
         <FlaskConical aria-hidden="true" className="h-5 w-5" />
       </button>
@@ -95,7 +95,7 @@ export function MockMenu() {
         <ul
           id="mock-menu-list"
           className={cn(
-            'absolute bottom-[52px] grid max-h-[70vh] w-[270px] max-w-[calc(100vw-28px)] gap-0.5 overflow-auto rounded-[14px] border border-border bg-surface p-2.5 shadow-card',
+            'absolute bottom-[52px] grid max-h-[70vh] w-[270px] max-w-[calc(100vw-28px)] gap-0.5 overflow-auto rounded-lg border border-border bg-surface p-2.5 shadow-card',
             side === 'left' ? 'left-0' : 'right-0',
           )}
         >

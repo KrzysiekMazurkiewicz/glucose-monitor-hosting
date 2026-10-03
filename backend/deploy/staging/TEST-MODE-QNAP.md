@@ -152,7 +152,7 @@ Pozostałe ryzyka (nie zamknięte kodem):
 3. Że Nightscout startuje z wygenerowanymi zmiennymi (`MONGODB_URI`, `API_SECRET`, `INSECURE_USE_HTTP`, `PORT`) w 192 MB (heap 126 MB) – kluczowy test pamięci; OOM = restart w pętli.
 4. Że `MongoAdminImpl` ma uprawnienia do `createUser`/`dropDatabase` na koncie `MONGO_INITDB_ROOT_*` i że użytkownik instancji nie widzi innych baz.
 5. Że Traefik przeładowuje pliki z `watch: true` na wolumenie bind (inotify bywa zawodne na niektórych systemach plików QNAP) – inaczej restart Traefika po utworzeniu instancji.
-6. Że `ipAllowList` w `00-only-npm.yml` pasuje do adresu NPM (inaczej każda instancja zwraca 403), oraz składnia zgodna z `traefik:v3.1`.
+6. Że `ipAllowList` w `00-only-npm.yml` pasuje do adresu NPM na QNAP-ie (inaczej każda instancja zwraca 403). Składnię (`traefik.yml`, `00-only-npm.yml`, plik z `FileRouteWriter`) sprawdzono w kontenerze `traefik:v3.7.13` poza QNAP-em: 200 z adresu NPM, 403 z innego adresu, 404 dla nieznanego hosta.
 7. Że Resend: domena `xyz-365.com` zweryfikowana (SPF/DKIM), klucz z uprawnieniem „Sending access”, limity darmowego planu, dostarczalność (SPF/DKIM/DMARC).
 8. Że API w trybie `DEV_FAKES=false` działa z Redisem i BullMQ (wcześniej tylko `InProcessQueue`).
 9. Że `nazwa-gh.xyz-365.com` ma certyfikat brzegowy Cloudflare (Universal SSL, pkt 4.1) i że ręczny `server_name` regex w nginx faktycznie dostaje ruch (pkt 4.2: priorytet względem istniejącego `*.xyz-365.com`).

@@ -14,40 +14,56 @@ export async function enqueueEmail(
   return r.rowCount === 1;
 }
 
-/** Wysyłka z outboxu przez Mailer (fake albo Resend – patrz mailerFromConfig). FOR UPDATE SKIP LOCKED – bezpieczne dla wielu workerów. */
+/** po tylu próbach mail trafia do `failed` (z backoffem to ok. 3 h ponowień) */
+export const OUTBOX_MAX_ATTEMPTS = 10;
+/** wiersz `sending` starszy niż to (proces padł w trakcie wysyłki) wraca do kolejki */
+export const OUTBOX_SENDING_TIMEOUT_MS = 10 * 60_000;
+const BACKOFF_CAP_MS = 60 * 60_000;
+
+/** opóźnienie po `attempts` nieudanych próbach: pierwsze ponowienie w następnym ticku, potem 1, 2, 4… min (max 1 h) */
+export function outboxBackoffMs(attempts: number): number {
+  return attempts <= 1 ? 0 : Math.min(BACKOFF_CAP_MS, 60_000 * 2 ** (attempts - 2));
+}
+
+/**
+ * Wysyłka z outboxu przez Mailer (fake albo Resend – patrz mailerFromConfig). Bezpieczne dla wielu workerów:
+ *  1. wiersze porzucone w `sending` dłużej niż OUTBOX_SENDING_TIMEOUT_MS wracają do `pending`,
+ *  2. jedna krótka instrukcja zajmuje partię (`sending` + claimed_at, FOR UPDATE SKIP LOCKED) – bez transakcji na czas wysyłki,
+ *  3. wysyłka poza transakcją, potem `sent` albo ponowienie z backoffem (send_after) / `failed`.
+ * Klucz idempotencji u dostawcy to zawsze `outbox-<id>`, więc ponowienie maila, który jednak wyszedł, nie dubluje go.
+ */
 export async function flushOutbox(ctx: Ctx, limit = 50): Promise<{ sent: number; failed: number }> {
-  const now = ctx.clock.now();
-  const client = await ctx.db.connect();
+  const claimedAt = ctx.clock.now();
+  await ctx.db.query(
+    `UPDATE email_outbox SET status = CASE WHEN attempts >= $2 THEN 'failed' ELSE 'pending' END, claimed_at=NULL,
+       last_error = COALESCE(last_error, 'interrupted while sending')
+     WHERE status='sending' AND claimed_at < $1`,
+    [new Date(claimedAt.getTime() - OUTBOX_SENDING_TIMEOUT_MS), OUTBOX_MAX_ATTEMPTS],
+  );
+  const rows = (
+    await ctx.db.query(
+      `UPDATE email_outbox SET status='sending', claimed_at=$1, attempts=attempts+1
+        WHERE id IN (SELECT id FROM email_outbox WHERE status='pending' AND send_after <= $1 ORDER BY id LIMIT $2 FOR UPDATE SKIP LOCKED)
+        RETURNING *`,
+      [claimedAt, limit],
+    )
+  ).rows.sort((a, b) => a.id - b.id);
   let sent = 0, failed = 0;
-  try {
-    await client.query('BEGIN');
-    const rows = (
-      await client.query(
-        `SELECT * FROM email_outbox WHERE status='pending' AND send_after <= $1 ORDER BY id LIMIT $2 FOR UPDATE SKIP LOCKED`,
-        [now, limit],
-      )
-    ).rows;
-    for (const r of rows) {
-      try {
-        await ctx.mailer.send({ to: r.to_email, template: r.template, payload: r.payload, idempotencyKey: `outbox-${r.id}` });
-        await client.query(`UPDATE email_outbox SET status='sent', sent_at=$2, attempts=attempts+1 WHERE id=$1`, [r.id, now]);
-        sent++;
-      } catch (err) {
-        const dead = r.attempts + 1 >= 5;
-        await client.query(`UPDATE email_outbox SET status=$2, attempts=attempts+1, last_error=$3 WHERE id=$1`, [
-          r.id,
-          dead ? 'failed' : 'pending',
-          String((err as Error).message).slice(0, 500),
-        ]);
-        failed++;
-      }
+  for (const r of rows) {
+    try {
+      // e-mail alarmu: treść dopiero teraz (w outboxie bez danych zdrowotnych); import dynamiczny – alerts.ts importuje outbox
+      const payload = r.template === 'glucose_alert' ? await (await import('./alerts.js')).alertMailPayload(ctx, r.payload) : r.payload;
+      await ctx.mailer.send({ to: r.to_email, template: r.template, payload, idempotencyKey: `outbox-${r.id}` });
+      await ctx.db.query(`UPDATE email_outbox SET status='sent', sent_at=$2, claimed_at=NULL WHERE id=$1 AND status='sending' AND claimed_at=$3`, [r.id, ctx.clock.now(), claimedAt]);
+      sent++;
+    } catch (err) {
+      const dead = r.attempts >= OUTBOX_MAX_ATTEMPTS;
+      await ctx.db.query(
+        `UPDATE email_outbox SET status=$2, send_after=$3, last_error=$4, claimed_at=NULL WHERE id=$1 AND status='sending' AND claimed_at=$5`,
+        [r.id, dead ? 'failed' : 'pending', new Date(ctx.clock.now().getTime() + outboxBackoffMs(r.attempts)), String((err as Error).message).slice(0, 500), claimedAt],
+      );
+      failed++;
     }
-    await client.query('COMMIT');
-  } catch (e) {
-    await client.query('ROLLBACK');
-    throw e;
-  } finally {
-    client.release();
   }
   return { sent, failed };
 }
