@@ -780,7 +780,7 @@ paths:
     post:
       tags: [public]
       summary: Podgląd ceny z kodem promocyjnym przed płatnością
-      description: Kod działa raz na konto i tylko na pierwszą płatność (zakup, przejście z okresu próbnego, ręczne odnowienie). Po rabacie płatność nie może spaść poniżej minimum dostawcy (EUR 0,50, PLN 2,00). Odrzucony → 422 `promo_invalid`, powód w `errors[0].code`. Publiczne (zamówienie zaczyna się przed rejestracją); „raz na konto” (`already_used`) sprawdza dopiero checkout. Limit 20/min.
+      description: Kod działa raz na konto i tylko na pierwszą płatność (zakup, przejście z okresu próbnego, ręczne odnowienie). Po rabacie płatność nie może spaść poniżej minimum dostawcy (EUR 0,50, PLN 2,00). Odrzucony → 422 `promo_invalid`, powód w `errors[0].code`; limit użyć (`used_up`) liczy też otwarte płatności z tym kodem innych kont (przez `CHECKOUT_TTL_HOURS`) – checkout rezerwuje miejsce pod blokadą kodu. Publiczne (zamówienie zaczyna się przed rejestracją); „raz na konto” (`already_used`) sprawdza dopiero checkout. Limit 20/min.
       security: []
       requestBody:
         required: true
