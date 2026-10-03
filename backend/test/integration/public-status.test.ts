@@ -49,7 +49,7 @@ describe('GET /v1/status: stan z heartbeatów orchestratora i sond instancji', (
 
   it('pętle orchestratora świeże ⇒ alarmy i tło działają; heartbeat z prawdziwych pętli', async () => {
     h = await createHarness();
-    for (const l of createLoops(h.ctx, { maintenanceMs: 60_000, careMs: 60_000, telegramTimeoutSec: 25, healthPort: 0 })) await l.runOnce();
+    for (const l of createLoops(h.ctx, { maintenanceMs: 60_000, careMs: 60_000, telegramTimeoutSec: 25, healthPort: 0, healthHost: '127.0.0.1' })) await l.runOnce();
     const s = await status(h);
     expect(s.status).toBe('operational');
     expect(comp(s)).toEqual({ web: 'operational', instances: 'operational', alerts: 'operational', background: 'operational' });
