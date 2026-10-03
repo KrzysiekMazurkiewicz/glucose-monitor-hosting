@@ -1585,8 +1585,8 @@ export interface SchoolCardDto {
   units: 'mg/dl' | 'mmol';
   card: SchoolCardInput;
   saved: boolean;
-  /** the teacher link (no login); null = off */
-  link: { url: string; createdAt: string | null; viewedAt: string | null } | null;
+  /** the teacher link (no login); null = off. From `expiresAt` it answers 404 (SCHOOL_LINK_TTL_DAYS) – stays here so the parent can renew it */
+  link: { url: string; createdAt: string | null; viewedAt: string | null; expiresAt: string } | null;
 }
 
 export type SchoolStatus = 'ok' | 'low' | 'high' | 'stale' | 'none';

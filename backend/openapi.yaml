@@ -770,7 +770,7 @@ paths:
       tags: [public]
       summary: Widok nauczycielki (Pakiet szkolny) – bez logowania
       description: |
-        Stan z ostatniego odczytu: `ok` (w progach rodzica), `low`, `high`, `stale` (odczyt starszy niż 20 min), `none` (jeszcze brak odczytów). `instruction` – słowa rodzica dla niskiego / wysokiego (przy `ok` puste). Bez wykresów i bez adresu Nightscouta. Nieznany albo wyłączony link → 404. `Cache-Control: no-store`, limit 30/min.
+        Stan z ostatniego odczytu: `ok` (w progach rodzica), `low`, `high`, `stale` (odczyt starszy niż 20 min), `none` (jeszcze brak odczytów). `instruction` – słowa rodzica dla niskiego / wysokiego (przy `ok` puste). Bez wykresów i bez adresu Nightscouta. Nieznany, wyłączony albo wygasły (`link.expiresAt`) link → 404. `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, limit 30/min.
       security: []
       parameters: [{ name: token, in: path, required: true, schema: { type: string } }]
       responses:
@@ -802,7 +802,7 @@ paths:
     post:
       tags: [public]
       summary: Podgląd ceny z kodem promocyjnym przed płatnością
-      description: Kod działa raz na konto i tylko na pierwszą płatność (zakup, przejście z okresu próbnego, ręczne odnowienie). Po rabacie płatność nie może spaść poniżej minimum dostawcy (EUR 0,50, PLN 2,00). Odrzucony → 422 `promo_invalid`, powód w `errors[0].code`. Publiczne (zamówienie zaczyna się przed rejestracją); „raz na konto” (`already_used`) sprawdza dopiero checkout. Limit 20/min.
+      description: Kod działa raz na konto i tylko na pierwszą płatność (zakup, przejście z okresu próbnego, ręczne odnowienie). Po rabacie płatność nie może spaść poniżej minimum dostawcy (EUR 0,50, PLN 2,00). Odrzucony → 422 `promo_invalid`, powód w `errors[0].code`; limit użyć (`used_up`) liczy też otwarte płatności z tym kodem innych kont (przez `CHECKOUT_TTL_HOURS`) – checkout rezerwuje miejsce pod blokadą kodu. Publiczne (zamówienie zaczyna się przed rejestracją); „raz na konto” (`already_used`) sprawdza dopiero checkout. Limit 20/min.
       security: []
       requestBody:
         required: true
@@ -845,7 +845,7 @@ paths:
     post:
       tags: [me]
       summary: Nowy link dla nauczycielki (stary przestaje działać)
-      description: Link `APP_URL/s/<token>` otwiera widok nauczycielki bez logowania. Audyt `school.link_created`.
+      description: Link `APP_URL/s/<token>` otwiera widok nauczycielki bez logowania i wygasa po `SCHOOL_LINK_TTL_DAYS` (domyślnie 180) – ten sam POST tworzy nowy. W bazie tylko skrót SHA-256 tokenu i token zaszyfrowany. Audyt `school.link_created`.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
       responses:
@@ -2651,10 +2651,12 @@ components:
         saved: { type: boolean }
         link:
           type: [object, 'null']
+          required: [url, createdAt, viewedAt, expiresAt]
           properties:
             url: { type: string, format: uri }
             createdAt: { type: [string, 'null'], format: date-time }
             viewedAt: { type: [string, 'null'], format: date-time, description: ostatnie otwarcie przez nauczycielkę }
+            expiresAt: { type: string, format: date-time, description: 'od tej chwili link daje 404 (SCHOOL_LINK_TTL_DAYS); zostaje w odpowiedzi, by rodzic widział, że trzeba utworzyć nowy' }
     AdminPlanPatch:
       type: object
       additionalProperties: false

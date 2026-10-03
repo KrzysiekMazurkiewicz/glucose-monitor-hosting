@@ -11,6 +11,7 @@ import { activeGrantSql, endedGrantUntil } from '../services/grants.js';
 import { enqueueEmail, flushOutbox } from '../services/outbox.js';
 import { sweepUnprocessedWebhooks } from '../services/webhooks.js';
 import { purgeExpiredIdempotencyKeys } from '../services/idempotency.js';
+import { runRetention } from '../services/retention.js';
 import { capacitySnapshot } from './capacity.js';
 import { reconcileRoutes } from './routing.js';
 import { purgeSubscription } from './purge.js';
@@ -75,6 +76,7 @@ export async function runSchedulerTick(ctx: Ctx): Promise<TickReport> {
   await safe('webhookSweep', async () => { rep.webhooksSwept = await sweepUnprocessedWebhooks(ctx); });
   await safe('jobSweep', async () => { rep.recovered = await sweepLostJobs(ctx); });
   await safe('idempotencyPurge', async () => { rep.idempotencyPurged = await purgeExpiredIdempotencyKeys(ctx); });
+  await safe('retention', async () => { await runRetention(ctx); });
   await safe('outbox', async () => { rep.emails = await flushOutbox(ctx); });
   await safe('aaps', async () => {
     if (!ctx.aaps) return;

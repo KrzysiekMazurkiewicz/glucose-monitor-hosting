@@ -41,7 +41,7 @@ export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
   app.post('/v1/promo/check', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => checkPromo(ctx, null, promoCheckBody.parse(req.body ?? {})));
   // Pakiet szkolny: widok nauczycielki po linku od rodzica (bez logowania, odświeżany co minutę)
   app.get<{ Params: { token: string } }>('/v1/school/:token', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req, reply) => {
-    reply.header('cache-control', 'no-store').header('x-robots-tag', 'noindex');
+    reply.header('cache-control', 'no-store').header('x-robots-tag', 'noindex').header('referrer-policy', 'no-referrer');
     return teacherView(ctx, req.params.token);
   });
   app.post('/v1/waitlist', { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (req, reply) => {
