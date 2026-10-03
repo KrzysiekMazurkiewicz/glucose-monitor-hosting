@@ -49,7 +49,7 @@ describe('deploy/staging/nginx.conf: nagłówki bezpieczeństwa', () => {
     const inline = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
     expect(inline, 'dokładnie jeden inline <script>; więcej wymaga kolejnych hashy w CSP').toHaveLength(1);
     const hash = `sha256-${createHash('sha256').update(inline[0]!, 'utf8').digest('base64')}`;
-    for (const sel of FRONT_LOCATIONS) expect(block(sel), sel).toContain(`'${hash}'`);
+    for (const sel of [...FRONT_LOCATIONS, '/s/']) expect(block(sel), sel).toContain(`'${hash}'`);
   });
   it('HSTS nie jest ustawiane w nginx stagingu (robi to NPM, bez includeSubDomains); brak sekretów w pliku', () => {
     expect(conf).not.toMatch(/^\s*add_header\s+Strict-Transport-Security/mi);
@@ -61,5 +61,54 @@ describe('deploy/staging/nginx.conf: nagłówki bezpieczeństwa', () => {
     expect(conf).toContain('hash');
     expect(conf).toMatch(/HSTS NIE jest tu ustawiane/);
     expect(conf).toContain('server_name ~^[a-z0-9-]+-gh\\.xyz-365\\.com$;');
+  });
+});
+
+/** Sonda zdrowia nie niesie sekretu; ma access_log off od początku i nie jest trasą z tokenem. */
+const ACCESS_LOG_OFF_OK = new Set(['/s/', '/v1/school/', '= /nginx-health']);
+
+describe('deploy/staging/nginx.conf: access-log linku szkolnego', () => {
+  const locations = [...conf.matchAll(/^\s*location\s+([^{]+?)\s*\{/gm)].map((m) => m[1]!.trim());
+
+  it('location /s/ i /v1/school/ mają access_log off', () => {
+    expect(locations).toEqual(expect.arrayContaining(['/s/', '/v1/school/']));
+    for (const sel of ['/s/', '/v1/school/']) expect(block(sel), sel).toMatch(/\n\s*access_log off;/);
+  });
+
+  it('pozostałe location (poza sondą /nginx-health) nie wyłączają access-loga', () => {
+    const rest = locations.filter((sel) => !ACCESS_LOG_OFF_OK.has(sel));
+    expect(rest.length).toBeGreaterThan(0);
+    for (const sel of rest) expect(block(sel), sel).not.toMatch(/access_log\s+off/);
+    expect(block('= /nginx-health')).toMatch(/access_log off;/);
+  });
+
+  it('location /s/ serwuje index.html w tym samym bloku i trzyma no-store, noindex oraz nagłówki frontu', () => {
+    const b = block('/s/');
+    expect(b).toContain('try_files $uri /index.html =404;');
+    expect(b).not.toContain('/index.html;');
+    expect(b).toContain('add_header Cache-Control "no-store" always;');
+    expect(b).toContain('add_header X-Robots-Tag "noindex" always;');
+    expect(b).toContain('add_header Referrer-Policy "no-referrer" always;');
+    for (const h of HEADERS) {
+      if (h === 'Referrer-Policy') continue;
+      expect(b, h).toMatch(new RegExp(`add_header ${h} "[^"]+" always;`));
+    }
+    const csp = /add_header Content-Security-Policy "([^"]+)" always;/.exec(b)![1];
+    expect(csp).toBe(/add_header Content-Security-Policy "([^"]+)" always;/.exec(block('/'))![1]);
+  });
+
+  it('location /v1/school/ powtarza proxy z /v1/ oraz no-store i noindex; add_header nie gubi nagłówków z server', () => {
+    const b = block('/v1/school/');
+    for (const line of block('/v1/').split('\n')) {
+      const t = line.trim();
+      if (t.startsWith('proxy_')) expect(b, t).toContain(t);
+    }
+    expect(b).toContain('add_header Cache-Control "no-store" always;');
+    expect(b).toContain('add_header X-Robots-Tag "noindex" always;');
+    expect(b).toContain('add_header X-Content-Type-Options "nosniff" always;');
+    expect(b).toContain('add_header Referrer-Policy "strict-origin-when-cross-origin" always;');
+    expect(b).toContain('add_header X-Frame-Options "DENY" always;');
+    expect(b).not.toContain('Content-Security-Policy');
+    expect(b).not.toContain('Permissions-Policy');
   });
 });

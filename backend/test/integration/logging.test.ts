@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Writable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createHarness, type Harness } from '../helpers/harness.js';
@@ -136,6 +137,42 @@ describe('structured logger with redaction (QA N2)', () => {
     expect(first).toMatchObject({ level: 'error', jobId: 'j-1' });
     expect(first.err).toContain('Stripe failed');
     expect(JSON.parse(lines[1]!)).toMatchObject({ level: 'warn', msg: 'tick' });
+  });
+
+  it('GET /v1/school/<known token> at LOG_LEVEL=info does not log the token (path or instance) and records /v1/school/ + REDACTED', async () => {
+    const m = memStream();
+    h = await createHarness({ env: { LOG_LEVEL: 'info' }, logStream: m.stream });
+    const email = `school-log-${Math.random().toString(36).slice(2, 8)}@example.test`;
+    const u = await h.signup(email);
+    const subdomain = `logsz${Math.random().toString(36).slice(2, 8)}`;
+    const co = await h.api('POST', '/v1/checkout', {
+      token: u.token, headers: { 'idempotency-key': randomUUID() },
+      body: { planId: 'trial-14d', subdomain, apiSecret: 'school-log-secret-1234567', method: 'card', settings: { units: 'mg/dl' } },
+    });
+    expect(co.status).toBe(202);
+    await h.queue.drain();
+    const link = await h.api('POST', `/v1/me/school/link?subscriptionId=${co.json.subscriptionId}`, { token: u.token });
+    expect(link.status).toBe(200);
+    const token = String(link.json.link.url).split('/s/')[1]!;
+    expect(token).toMatch(/^[A-Za-z0-9_-]{20,64}$/);
+    const before = m.lines.length;
+    const res = await h.api('GET', `/v1/school/${token}`);
+    expect(res.status).toBe(200);
+    const produced = m.lines.slice(before);
+    const logged = produced.join('\n');
+    expect(logged).not.toContain(token);
+    expect(logged).toContain(`/v1/school/${REDACTED}`);
+    for (const line of produced) {
+      const rec = JSON.parse(line) as { path?: unknown; instance?: unknown };
+      if (typeof rec.path === 'string') expect(rec.path, line).not.toContain(token);
+      if (typeof rec.instance === 'string') expect(rec.instance, line).not.toContain(token);
+    }
+    const missing = 'SzkolnyTokenTestowy0123456789abcd';
+    const nf = await h.api('GET', `/v1/school/${missing}`);
+    expect(nf.status).toBe(404);
+    expect(nf.json.instance).toBe(`/v1/school/${REDACTED}`);
+    expect(m.text()).not.toContain(token);
+    expect(m.text()).not.toContain(missing);
   });
 
   it('M6: dev mailer in cookie mode (and in general) does not log the recipient e-mail; the magic link stays in the log (the only way to sign in without a mailbox)', async () => {
