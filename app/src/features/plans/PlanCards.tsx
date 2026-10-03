@@ -1,4 +1,4 @@
-import { Check, Minus } from 'lucide-react';
+import { Check, X } from 'lucide-react';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
@@ -12,7 +12,7 @@ import { useWizard } from '@/features/wizard/WizardContext';
 import type { AsyncState } from '@/lib/async';
 import { formatMoney } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { currenciesOf, featureLabel, featureRows, findPlan, initialCurrency, plusForSale, priceOf, unpurchasablePrice, yearSaving, type PlanOffer } from './offer';
+import { currenciesOf, featureLabel, PANEL_FEATURES, featureRows, findPlan, initialCurrency, plusForSale, priceOf, unpurchasablePrice, yearSaving, type PlanOffer } from './offer';
 import { usePlans } from './usePlans';
 
 /** Apply `suggestedCurrency` until the customer picks a currency. */
@@ -114,7 +114,9 @@ function PlanCard({
   const headId = `pl-${plan.id}`;
   const blocked = blockedMinor !== undefined && !plusMonth;
   const unavailable = !offer && !plusMonth && !blocked;
-  const price = offer && plan.tier !== 'trial' ? offer.priceMinor : blocked ? blockedMinor : plan.tier === 'trial' ? 0 : null;
+  // monthly view: Plus still shows its yearly price (and the monthly equivalent) instead of “unavailable”
+  const plusYear = plusMonth ? priceOf(plan, 'year', currency) : undefined;
+  const price = offer && plan.tier !== 'trial' ? offer.priceMinor : plusYear ?? (blocked ? blockedMinor : plan.tier === 'trial' ? 0 : null);
   return (
     <Card
       className={cn('relative flex flex-col', (plan.recommended || selected) && 'border-2 border-primary', (plusMonth || unavailable || blocked) && 'bg-surface2/70')}
@@ -137,7 +139,9 @@ function PlanCard({
         <div className="my-2 text-[clamp(1.8rem,4vw,2.4rem)] font-extrabold leading-[1.1] tracking-tight">
           {price === null ? <span>{t('plan_unavailable')}</span> : formatMoney(price, currency, lang)}
           {offer && plan.tier !== 'trial' ? <small className="ml-1 text-base font-semibold tracking-normal text-muted">{period === 'year' ? t('per_year') : t('per_month')}</small> : null}
+          {plusYear !== undefined ? <small className="ml-1 text-base font-semibold tracking-normal text-muted">{t('per_year')}</small> : null}
         </div>
+        {plusYear !== undefined ? <p className="m-0 text-[0.9rem] text-muted" data-testid="plan-plus-month-equiv">{t('price_month_equiv', { m: formatMoney(Math.round(plusYear / 12), currency, lang) })}</p> : null}
         {plan.tier === 'trial' ? <p className="m-0 min-h-[1.6em] text-[0.9rem] text-muted">{t('price_free_sub', { days: plan.trialDays ?? 14 })}</p> : null}
         {plusMonth ? (
           <p id={`${headId}-note`} className="m-0 text-[0.95rem] font-semibold text-foreground" data-testid="plan-plus-yearly-only">{t('plus_year_only')}</p>
@@ -154,7 +158,12 @@ function PlanCard({
             </li>
           ))}
         </ul>
-        {plusMonth ? (
+        <a href="#compare-h" className="-mt-3 mb-5 text-[0.9rem] font-semibold text-primary" data-testid="plan-all-features">{t('compare_all_link', { n: PANEL_FEATURES.length })}</a>
+        {plusMonth && mode === 'marketing' && plusYear !== undefined ? (
+          <Link to={orderTo ?? '/order/1'} onClick={onSelect} className={cn(buttonVariants({ variant: 'secondary' }), 'no-underline')} data-testid="plan-plus-choose-year">
+            {t('plus_year_choose', { plan: plan.name })}
+          </Link>
+        ) : plusMonth ? (
           <button type="button" className={buttonVariants({ variant: 'secondary' })} onClick={() => onPeriod('year')} data-testid="plan-switch-year">
             {t('plus_year_switch')}
           </button>
@@ -170,7 +179,6 @@ function PlanCard({
 
 function Compare({ plans, rows, lang }: { plans: PlanDto[]; rows: ReturnType<typeof featureRows>; lang: string }) {
   const { t } = useTranslation();
-  if (!rows.length) return null;
   const has = (plan: PlanDto, key: string) => plan.features.some((f) => f.key === key);
   return (
     <section aria-labelledby="compare-h" data-testid="plan-compare">
@@ -189,6 +197,18 @@ function Compare({ plans, rows, lang }: { plans: PlanDto[]; rows: ReturnType<typ
             </ul>
           </article>
         ))}
+        <article className="rounded-xl border border-border bg-surface p-4" aria-labelledby="cmp-all" data-testid="plan-compare-all">
+          <h4 id="cmp-all" className="m-0 text-[1rem]">{t('compare_all_h')}</h4>
+          <p className="m-0 mt-1 text-[0.9rem] text-muted">{t('compare_all_p')}</p>
+          <ul className="m-0 mt-2 grid list-none gap-2 p-0">
+            {PANEL_FEATURES.map((k) => (
+              <li key={k} className="flex items-start gap-2.5">
+                <Check aria-hidden="true" className="mt-1 h-4 w-4 shrink-0 text-ok" />
+                <span>{t(`compare_f_${k}`)}</span>
+              </li>
+            ))}
+          </ul>
+        </article>
       </div>
       <div className="hidden overflow-x-auto md:block">
         <table className="w-full min-w-xl border-collapse text-left text-[0.95rem]">
@@ -212,6 +232,21 @@ function Compare({ plans, rows, lang }: { plans: PlanDto[]; rows: ReturnType<typ
                 ))}
               </tr>
             ))}
+            <tr className="border-b border-border bg-surface2" data-testid="plan-compare-all">
+              <th scope="colgroup" colSpan={plans.length + 1} className="px-3 py-2.5 font-semibold">
+                {t('compare_all_h')} <span className="font-normal text-muted">– {t('compare_all_p')}</span>
+              </th>
+            </tr>
+            {PANEL_FEATURES.map((k) => (
+              <tr key={k} className="border-b border-border">
+                <th scope="row" className="px-3 py-2.5 font-medium">{t(`compare_f_${k}`)}</th>
+                {plans.map((p) => (
+                  <td key={p.id} className="px-3 py-2.5">
+                    <Included on yes={t('compare_in')} no={t('compare_out')} />
+                  </td>
+                ))}
+              </tr>
+            ))}
           </tbody>
         </table>
       </div>
@@ -221,9 +256,9 @@ function Compare({ plans, rows, lang }: { plans: PlanDto[]; rows: ReturnType<typ
 
 function Included({ on, yes, no }: { on: boolean; yes: string; no: string }) {
   return (
-    <span className={cn('inline-flex items-center gap-1.5 font-semibold', on ? 'text-ok' : 'text-muted')}>
-      {on ? <Check aria-hidden="true" className="h-4 w-4" /> : <Minus aria-hidden="true" className="h-4 w-4" />}
-      {on ? yes : no}
+    <span className={cn('inline-flex items-center', on ? 'text-ok' : 'text-muted')} title={on ? yes : no}>
+      {on ? <Check aria-hidden="true" className="h-5 w-5" strokeWidth={2.5} /> : <X aria-hidden="true" className="h-5 w-5 opacity-70" strokeWidth={2.5} />}
+      <span className="sr-only">{on ? yes : no}</span>
     </span>
   );
 }

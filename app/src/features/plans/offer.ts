@@ -231,6 +231,13 @@ export function tierOf(p: { tier?: PlanTier; priceMinor?: number; id?: string })
   return 'standard';
 }
 
+/**
+ * Panel screens every plan (trial included) gets. They are not entitlements: nothing on the backend gates them,
+ * so the comparison lists them as „in every plan” next to the plan modules from GET /v1/plans.
+ * Keep in step with the working (not „soon”) items of the account menu.
+ */
+export const PANEL_FEATURES = ['nightscout', 'today', 'journal', 'reports', 'meals', 'alerts', 'school', 'therapy', 'sources', 'gear'] as const;
+
 /** Union of feature keys in first-seen order (plans already sorted by sortOrder). */
 export function featureRows(plans: PlanDto[]): PlanFeatureDto[] {
   const seen = new Map<string, PlanFeatureDto>();
