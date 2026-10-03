@@ -232,6 +232,11 @@ const schema = z.object({
   S3_SECRET_ACCESS_KEY: z.string().default(''),
   BACKUP_PASSPHRASE: z.string().default(''),
   BACKUP_RETENTION_DAYS: z.coerce.number().int().default(14),
+  // Retencja danych technicznych w dniach (scheduler `retention`, services/retention.ts); 0 = nie kasuj.
+  OUTBOX_RETENTION_DAYS: z.coerce.number().int().min(0).default(30),
+  WEBHOOK_EVENTS_RETENTION_DAYS: z.coerce.number().int().min(0).default(90),
+  ALERT_LOG_RETENTION_DAYS: z.coerce.number().int().min(0).default(90),
+  AUDIT_LOG_RETENTION_DAYS: z.coerce.number().int().min(0).default(365),
 
   RATE_LIMIT_MAX: z.coerce.number().int().default(120),
   RATE_LIMIT_AUTH_MAX: z.coerce.number().int().default(10),
@@ -370,6 +375,8 @@ export type AppConfig = {
   s3: { endpoint: string; region: string; bucket: string; accessKeyId: string; secretAccessKey: string };
   backupPassphrase: string;
   backupRetentionDays: number;
+  /** retencja w dniach (0 = bez kasowania): outbox sent/failed, przetworzone webhooki, historia alarmów, audyt */
+  retention: { outboxDays: number; webhookEventsDays: number; alertLogDays: number; auditLogDays: number };
   rateLimit: { max: number; authMax: number; window: string };
   /** Zaufane proxy (X-Forwarded-For); domyślnie false. */
   trustProxy: TrustProxy;
@@ -489,6 +496,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     },
     backupPassphrase: e.BACKUP_PASSPHRASE,
     backupRetentionDays: e.BACKUP_RETENTION_DAYS,
+    retention: {
+      outboxDays: e.OUTBOX_RETENTION_DAYS, webhookEventsDays: e.WEBHOOK_EVENTS_RETENTION_DAYS,
+      alertLogDays: e.ALERT_LOG_RETENTION_DAYS, auditLogDays: e.AUDIT_LOG_RETENTION_DAYS,
+    },
     rateLimit: { max: e.RATE_LIMIT_MAX, authMax: e.RATE_LIMIT_AUTH_MAX, window: e.RATE_LIMIT_WINDOW },
     trustProxy: e.TRUST_PROXY,
     logLevel: e.LOG_LEVEL,
