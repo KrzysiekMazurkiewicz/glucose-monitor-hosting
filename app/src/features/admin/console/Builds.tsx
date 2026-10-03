@@ -8,6 +8,7 @@ import type { ProblemDetails } from '@/api/types';
 import { useAsync } from '@/lib/async';
 import { cn } from '@/lib/utils';
 import { fill } from '@/features/account/live/text';
+import { AboutSystem } from '../SystemVersion';
 import { BuildWindowCard } from '../BuildWindowCard';
 import { btnGhost, btnPrimary, card, Kpi, money, mono, PageTitle, Pill, Section, useConsole } from './shared';
 
@@ -228,6 +229,7 @@ export function Settings() {
           </div>
         )}
       </Section>
+      <AboutSystem />
     </>
   );
 }

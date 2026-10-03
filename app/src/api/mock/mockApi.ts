@@ -55,6 +55,7 @@ import type {
   SignupResultDto,
   StatusDto,
   StatusExtrasDto,
+  SystemVersionDto,
   SubdomainCheckDto,
   SubscriptionDto,
   WaitlistResultDto,
@@ -186,6 +187,14 @@ function structuralSettingsErrors(s: InstanceSettingsDto | undefined): FieldProb
  * In-memory backend with the same paths/shapes as backend/openapi.yaml (see GlucoApi).
  * Time-driven behaviour (Stripe "webhook" after payment, provisioning steps) is computed lazily on each read.
  */
+/** Shape returned by the mock `GET /v1/version` (same contract as the backend). */
+export const MOCK_SYSTEM_VERSION: SystemVersionDto = {
+  version: '0.9.0-beta.1',
+  commit: 'a1b2c3d4e5f6',
+  builtAt: '2026-03-15T14:30:00.000Z',
+  env: 'staging',
+};
+
 export class MockApi implements GlucoApi {
   constructor(
     private db: Db,
@@ -464,6 +473,11 @@ export class MockApi implements GlucoApi {
     await this.gate(o);
     const c = this.db.capacity;
     return { status: 'operational', beta: true, capacity: { total: c.total, taken: c.taken, free: Math.max(0, c.total - c.taken) }, instances: { online: 83, offline: 1 } };
+  }
+
+  async getSystemVersion(o?: CallOptions): Promise<SystemVersionDto> {
+    await this.gate(o);
+    return { ...MOCK_SYSTEM_VERSION };
   }
 
   async getStatusExtras(o?: CallOptions): Promise<StatusExtrasDto | null> {
