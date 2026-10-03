@@ -1702,8 +1702,9 @@ paths:
       description: |
         Czyta wyłącznie `manifest.json` (env `BACKUP_MANIFEST_PATH`, tylko odczyt). API nie ma roota, docker.sock ani dostępu do samych archiwów i nie udostępnia pobierania ani odtwarzania (odtwarza tylko skrypt na hoście).
         Gdy brak `BACKUP_MANIFEST_PATH` albo `BACKUP_REQUESTS_DIR` – 503 `backup_not_configured`. Zły lub pusty manifest – 502 `backup_manifest_invalid` bez treści pliku.
-        `stale` = true, gdy `updated_at` jest starsze niż 26 godzin albo nie ma backupu `ok`/`partial` z `created_at` w ciągu ostatnich 26 godzin (równo 26 h jeszcze nie jest stale) z co najmniej jednym celem `status=ok`. Liczą się wyłącznie cele `ok`. `unverified` nie jest sukcesem ani błędem. Gdy `storage.google_drive` = `not_configured`, cel `google_drive` ze statusem `missing` jest stanem oczekiwanym: w odpowiedzi dostaje `unverified` (UI odróżnia go od błędu) i nie wywołuje alarmu.
-        Nieznane pola manifestu (m.in. `last_run`, `last_request`, `alarms`, `errors`, `generated_at`) nie odrzucają całości. `backups` ma co najwyżej 60 wpisów, malejąco po `created_at`. Pola `error` są skracane do 200 znaków. Orchestrator (ta sama pętla, co 30 min) przy `stale` albo `last_restore_test.ok=false` wysyła mail na `BACKUP_ALERT_EMAIL` najwyżej raz na 24 h, bez treści błędów i bez ścieżek. Pusty adres = alarm wyłączony (warn w logu, bez błędu startu).
+        Plik na dysku jest taki, jak zapisuje skrypt QNAP (`generated_at`, `time_utc`, `targets` jako obiekt, `kind` z `manual`/`unknown`). API mapuje go na kształt poniżej. `updated_at` = `generated_at` (null = brak danych, wtedy `stale` = true i pusta lista, bez błędu). `created_at` = `time_utc`. `status` wpisu liczy API: wszystkie cele `ok` → `ok`, co najmniej jeden `ok` → `partial`, żaden `ok` → `error`. `google_drive: missing` przy `storage.google_drive=not_configured` jest w odpowiedzi `unverified` (nie błąd i nie `ok`).
+        `stale` = true, gdy `generated_at` jest null albo starsze niż 26 h, albo żadna kopia z ostatnich 26 h (równo 26 h jeszcze nie) nie ma celu `ok`. `pending_requests` pochodzą z plików `run-now.json` i `delete-<id>.json` (plik jest = oczekuje), nie z manifestu. `message`/`error` w `last_run` i `last_request` są obcięte do 200 znaków i bez ścieżek.
+        Orchestrator (ta sama pętla, co 30 min) przy `stale` albo nieudanym teście odtwarzania wysyła mail na `BACKUP_ALERT_EMAIL` najwyżej raz na 24 h. Pusty adres = alarm wyłączony (warn w logu, bez błędu startu).
       security: [{ bearer: [] }, { cookieAuth: [] }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/HostBackupPanel' } } } }
@@ -1718,8 +1719,8 @@ paths:
       tags: [admin]
       summary: Zleć natychmiastowy backup (plik run-now.json)
       description: |
-        API nie uruchamia backupu. Zapisuje atomowo (plik tymczasowy + rename, tryb 0600) `run-now.json` w `BACKUP_REQUESTS_DIR`. Skrypt hosta sprawdza katalog co minutę.
-        Idempotentne: jeśli plik już jest, 202 z tym samym `requested_at` i bez drugiego pliku. Nowe zlecenie nie częściej niż raz na 5 minut (liczone od najnowszego `pending_requests` typu `run_now` w manifeście) – inaczej 429 `backup_run_too_soon`.
+        API nie uruchamia backupu. Zapisuje atomowo (plik tymczasowy + rename, tryb 0600) `run-now.json` w `BACKUP_REQUESTS_DIR`. Skrypt QNAP czyta samo istnienie pliku, ignoruje treść i kasuje go przy odczycie.
+        Idempotentne: jeśli zwykły plik już jest, 202 z czasem pliku (mtime) i bez drugiego zapisu. Symlink nie liczy się jako zlecenie. Nowe zlecenie: 429 `backup_run_too_soon`, gdy `last_run.status` = `running` albo od najpóźniejszego z `last_request.time_utc` (type `run_now`) i `last_run.started_utc` minęło mniej niż 5 minut.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       responses:
@@ -1744,8 +1745,8 @@ paths:
       tags: [admin]
       summary: Zleć usunięcie backupu (plik delete-<id>.json)
       description: |
-        API nie kasuje archiwum. Po `{ confirm: true }` zapisuje zlecenie `delete-<id>.json` (atomowo, 0600). `id` musi pasować do `[A-Za-z0-9_-]{1,64}` i występować w manifeście – inaczej 404 `backup_not_found`. Id nie trafia do ścieżki bez tej walidacji.
-        Nie wolno zlecić usunięcia jedynego backupu o statusie `ok` (409 `last_ok_backup`).
+        API nie kasuje archiwum. Po `{ confirm: true }` zapisuje `delete-<id>.json` (atomowo, 0600). Id jest wyłącznie w nazwie pliku (`^[A-Za-z0-9_-]{1,64}$`, short id z manifestu). Skrypt ignoruje treść i kasuje plik przy odczycie. Brak id w manifeście albo zły wzorzec → 404 `backup_not_found`.
+        Nie wolno zlecić usunięcia jedynej kopii, która ma status `ok` albo `partial` z celem `ok` (409 `last_ok_backup`). Jeśli plik zlecenia już leży, 202 z czasem pliku, bez drugiego zapisu.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters:
         - name: id
@@ -3047,39 +3048,160 @@ components:
         - { type: 'null' }
         - { $ref: '#/components/schemas/HostBackupTime' }
     HostBackupError:
-      description: Tekst błędu ze skryptu albo null. W odpowiedzi HTTP skracany do 200 znaków. Nie jest logowany w całości.
+      description: Tekst błędu ze skryptu albo null. W odpowiedzi HTTP skracany do 200 znaków i bez ścieżek. Nie jest logowany w całości.
       anyOf:
         - { type: 'null' }
         - { type: string }
-    HostBackupTarget:
+    HostBackupKind:
+      enum: [daily, weekly, monthly, manual, unknown]
+    HostBackupDiskEntry:
       type: object
       additionalProperties: true
+      description: Jeden wpis w pliku manifestu QNAP (nie kształt odpowiedzi panelu).
+      required: [id, sha256, time_utc, kind, targets]
+      properties:
+        id: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$', description: 'short id snapshotu (zwykle 8 znaków). To samo id jest w nazwie delete-<id>.json.' }
+        sha256: { type: string, pattern: '^[0-9a-fA-F]{64}$', description: 'Pełne id snapshotu restic, 64 znaki hex.' }
+        time_utc: { $ref: '#/components/schemas/HostBackupTime' }
+        kind: { $ref: '#/components/schemas/HostBackupKind' }
+        tags: { type: array, items: {} }
+        size_bytes:
+          anyOf:
+            - { type: 'null' }
+            - { type: integer, minimum: 0 }
+        targets:
+          type: object
+          additionalProperties: true
+          properties:
+            external_disk: { enum: [ok, missing, error] }
+            google_drive: { enum: [ok, missing, error] }
+        error:
+          anyOf:
+            - { type: 'null' }
+            - { type: string }
+    HostBackupDiskLastRun:
+      type: object
+      additionalProperties: true
+      properties:
+        kind: { $ref: '#/components/schemas/HostBackupKind' }
+        started_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        finished_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        duration_s: {}
+        status: { enum: [ok, partial, error, running] }
+        stage: {}
+        error:
+          anyOf:
+            - { type: 'null' }
+            - { type: string }
+    HostBackupDiskLastRequest:
+      type: object
+      additionalProperties: true
+      properties:
+        type: { type: string }
+        id:
+          anyOf:
+            - { type: 'null' }
+            - { type: string }
+        status: { enum: [ok, rejected, error] }
+        message:
+          anyOf:
+            - { type: 'null' }
+            - { type: string }
+        time_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+    HostBackupDiskRestore:
+      type: object
+      additionalProperties: true
+      description: 'Obiekt z restore-test.sh. API używa status, time_utc i opcjonalnego message. Reszta pól jest ignorowana.'
+      properties:
+        status: { enum: [ok, error] }
+        time_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        message:
+          anyOf:
+            - { type: 'null' }
+            - { type: string }
+    HostBackupManifest:
+      type: object
+      additionalProperties: true
+      description: |
+        Plik manifest.json ze skryptu QNAP (`refresh_manifest`). Walidowany Ajv. Wymagane jest tylko `backups`.
+        `generated_at` i `last_restore_test` mogą być null (szkielet przed pierwszym przebiegiem). Nieznane pola nie odrzucają całości.
+        `updated_at`, `created_at`, `pending_requests` i `targets` jako tablica NIE są wymagane — to kształt odpowiedzi panelu, nie pliku.
+      required: [backups]
+      properties:
+        version: {}
+        generated_at: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        storage:
+          anyOf:
+            - { type: 'null' }
+            - type: object
+              additionalProperties: true
+              properties:
+                external_disk: { enum: [ok, error] }
+                google_drive: { enum: [ok, error, not_configured] }
+        backups:
+          type: array
+          maxItems: 60
+          items: { $ref: '#/components/schemas/HostBackupDiskEntry' }
+        last_run:
+          anyOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/HostBackupDiskLastRun' }
+        last_restore_test:
+          anyOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/HostBackupDiskRestore' }
+        last_request:
+          anyOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/HostBackupDiskLastRequest' }
+        alarms:
+          type: array
+          items: {}
+        errors:
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: true
+            properties:
+              time_utc: {}
+              stage: {}
+              error: {}
+    HostBackupTarget:
+      type: object
+      additionalProperties: false
       required: [name, status, error]
+      description: Cel w odpowiedzi panelu (z obiektu targets w pliku).
       properties:
         name: { enum: [external_disk, google_drive] }
         status:
           enum: [ok, error, missing, unverified]
-          description: '`google_drive`: `ok` / `missing` / `error`. `unverified` = brak potwierdzenia albo `missing` przy `storage.google_drive=not_configured` (stan oczekiwany, nie błąd). `stale` liczy wyłącznie `ok`.'
+          description: '`unverified` = `google_drive: missing` przy `storage.google_drive=not_configured`. Nie jest błędem i nie jest `ok`. `stale` liczy wyłącznie cel `ok` w pliku.'
         error: { $ref: '#/components/schemas/HostBackupError' }
     HostBackup:
       type: object
-      additionalProperties: true
+      additionalProperties: false
       required: [id, created_at, kind, size_bytes, sha256, status, error, targets]
+      description: Wpis w odpowiedzi panelu. `created_at` = `time_utc` z pliku. `status` liczy API.
       properties:
-        id: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$', description: 'To samo `[A-Za-z0-9_-]{1,64}` co nazwa pliku zlecenia `delete-<id>.json`.' }
+        id: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
         created_at: { $ref: '#/components/schemas/HostBackupTime' }
-        kind: { enum: [daily, weekly, monthly] }
-        size_bytes: { type: integer, minimum: 0 }
+        kind: { $ref: '#/components/schemas/HostBackupKind' }
+        size_bytes:
+          anyOf:
+            - { type: 'null' }
+            - { type: integer, minimum: 0 }
         sha256: { type: string, pattern: '^[0-9a-fA-F]{64}$' }
-        status: { enum: [ok, partial, error], description: '`partial` = nie wszystkie cele się udały (np. dysk ok, Google Drive missing).' }
+        status: { enum: [ok, partial, error], description: 'Wszystkie cele ok → ok; co najmniej jeden ok → partial; żaden ok → error.' }
         error: { $ref: '#/components/schemas/HostBackupError' }
         targets:
           type: array
           items: { $ref: '#/components/schemas/HostBackupTarget' }
     HostBackupPendingRequest:
       type: object
-      additionalProperties: true
+      additionalProperties: false
       required: [type, backup_id, requested_at]
+      description: Z obecności pliku w katalogu zleceń, nie z manifestu. Czas = mtime pliku.
       properties:
         type: { enum: [run_now, delete] }
         backup_id:
@@ -3089,70 +3211,86 @@ components:
         requested_at: { $ref: '#/components/schemas/HostBackupTime' }
     HostBackupRestoreTest:
       type: object
-      additionalProperties: true
+      additionalProperties: false
       required: [at, ok, detail]
+      description: 'Z pliku: null → wszystko null. Obiekt → at=time_utc, ok=(status==ok), detail=message (obcięte, bez ścieżek).'
       properties:
         at: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
         ok:
           anyOf:
             - { type: 'null' }
             - { type: boolean }
-        detail:
+        detail: { $ref: '#/components/schemas/HostBackupError' }
+    HostBackupPanelLastRun:
+      type: object
+      additionalProperties: false
+      required: [kind, started_utc, finished_utc, status, error]
+      properties:
+        kind:
+          anyOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/HostBackupKind' }
+        started_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        finished_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        status:
+          anyOf:
+            - { type: 'null' }
+            - { enum: [ok, partial, error, running] }
+        error: { $ref: '#/components/schemas/HostBackupError' }
+    HostBackupPanelLastRequest:
+      type: object
+      additionalProperties: false
+      required: [type, id, status, time_utc, message]
+      properties:
+        type:
           anyOf:
             - { type: 'null' }
             - { type: string }
-    HostBackupManifest:
+        id:
+          anyOf:
+            - { type: 'null' }
+            - { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
+        status:
+          anyOf:
+            - { type: 'null' }
+            - { enum: [ok, rejected, error] }
+        time_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        message: { $ref: '#/components/schemas/HostBackupError' }
+    HostBackupPanelStorage:
       type: object
-      additionalProperties: true
-      description: |
-        Plik manifest.json ze skryptu na QNAP. Walidowany Ajv. Nieznane pola (i pola spoza listy poniżej) nie odrzucają całości. Zła wartość znanego pola = 502 backup_manifest_invalid, bez treści pliku.
-        Pola dopisywane przez skrypt: `storage` (`google_drive` = `not_configured` oznacza, że `missing` na tym celu jest stanem oczekiwanym), `last_run`, `last_request`, `alarms`, `errors`, `generated_at`.
-      required: [updated_at, last_restore_test, backups, pending_requests]
+      additionalProperties: false
       properties:
-        updated_at: { $ref: '#/components/schemas/HostBackupTime' }
-        last_restore_test: { $ref: '#/components/schemas/HostBackupRestoreTest' }
-        backups:
-          type: array
-          maxItems: 60
-          items: { $ref: '#/components/schemas/HostBackup' }
-        pending_requests:
-          type: array
-          items: { $ref: '#/components/schemas/HostBackupPendingRequest' }
-        storage:
-          type: object
-          additionalProperties: true
-          description: Stan magazynów. `google_drive=not_configured` → cel missing nie jest błędem.
-          properties:
-            google_drive: {}
-            external_disk: {}
-        last_run: {}
-        last_request: {}
-        alarms: {}
-        errors: {}
-        generated_at: {}
+        external_disk: { enum: [ok, error] }
+        google_drive: { enum: [ok, error, not_configured] }
     HostBackupPanel:
       type: object
       additionalProperties: false
-      required: [configured, updated_at, stale, last_restore_test, backups, pending_requests]
+      required: [configured, updated_at, stale, last_restore_test, backups, pending_requests, last_run, last_request, storage]
       properties:
         configured: { type: boolean, enum: [true] }
-        updated_at: { $ref: '#/components/schemas/HostBackupTime' }
+        updated_at: { $ref: '#/components/schemas/HostBackupTimeOrNull', description: '`generated_at` z pliku. null = szkielet przed pierwszym przebiegiem.' }
         stale:
           type: boolean
-          description: 'true, gdy updated_at jest starsze niż 26 h albo żaden backup ok/partial z ostatnich 26 h (włącznie) nie ma celu ok. unverified nie liczy się jako ok i nie jest osobnym alarmem.'
+          description: 'true, gdy generated_at jest null albo starsze niż 26 h, albo żadna kopia z ostatnich 26 h nie ma celu ok.'
         last_restore_test: { $ref: '#/components/schemas/HostBackupRestoreTest' }
         backups:
           type: array
           maxItems: 60
-          description: Malejąco po created_at. error obcięte do 200 znaków. Nieznane pola manifestu nie są tu zwracane.
+          description: Malejąco po created_at (time_utc). error obcięte do 200 znaków, bez ścieżek.
           items: { $ref: '#/components/schemas/HostBackup' }
         pending_requests:
           type: array
+          description: Pliki run-now.json i delete-<id>.json w katalogu zleceń.
           items: { $ref: '#/components/schemas/HostBackupPendingRequest' }
+        last_run:
+          anyOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/HostBackupPanelLastRun' }
+        last_request:
+          anyOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/HostBackupPanelLastRequest' }
         storage:
-          type: object
-          additionalProperties: false
-          description: 'Tylko krótkie tokeny stanu (np. not_configured). Treść błędów ze skryptu tu nie trafia.'
-          properties:
-            external_disk: { type: string, pattern: '^[a-z0-9_]{1,40}$' }
-            google_drive: { type: string, pattern: '^[a-z0-9_]{1,40}$' }
+          anyOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/HostBackupPanelStorage' }

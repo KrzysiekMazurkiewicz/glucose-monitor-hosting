@@ -20,18 +20,22 @@ afterEach(async () => {
 });
 
 const sha = 'cd'.repeat(32);
-function backup(over: Record<string, unknown> = {}) {
+function entry(over: Record<string, unknown> = {}) {
   return {
-    id: 'daily-1', created_at: T0, kind: 'daily', size_bytes: 42, sha256: sha, status: 'ok', error: null,
-    targets: [
-      { name: 'external_disk', status: 'ok', error: null },
-      { name: 'google_drive', status: 'ok', error: null },
-    ],
+    id: 'daily-1', sha256: sha, time_utc: T0, kind: 'daily', tags: [], size_bytes: 42,
+    targets: { external_disk: 'ok', google_drive: 'ok' }, error: null,
     ...over,
   };
 }
 function manifest(over: Record<string, unknown> = {}) {
-  return { updated_at: T0, last_restore_test: { at: null, ok: null, detail: null }, backups: [backup()], pending_requests: [], ...over };
+  return {
+    version: 1, generated_at: T0, storage: { external_disk: 'ok', google_drive: 'ok' },
+    backups: [entry()], last_run: null, last_restore_test: null, last_request: null, alarms: [], errors: [],
+    ...over,
+  };
+}
+function skeleton() {
+  return { version: 1, generated_at: null, storage: null, backups: [], last_run: null, last_restore_test: null, last_request: null, alarms: [], errors: [] };
 }
 
 async function boot(env: Record<string, string> = {}, opts: { logStream?: NodeJS.WritableStream } = {}) {
@@ -100,14 +104,12 @@ describe('GET/POST/DELETE /v1/admin/backups', () => {
     const tail = 'TAILMARKER_SECRET';
     const longErr = `${'E'.repeat(200)}${tail}`;
     writeFileSync(manifestPath, JSON.stringify(manifest({
+      storage: { external_disk: 'ok', google_drive: 'not_configured' },
       backups: [
-        backup({ id: 'older', created_at: '2026-01-14T10:00:00.000Z' }),
-        backup({
-          id: 'newer', created_at: '2026-01-15T09:00:00.000Z', error: longErr,
-          targets: [
-            { name: 'external_disk', status: 'ok', error: null },
-            { name: 'google_drive', status: 'unverified', error: longErr },
-          ],
+        entry({ id: 'older', time_utc: '2026-01-14T10:00:00.000Z' }),
+        entry({
+          id: 'newer', time_utc: '2026-01-15T09:00:00.000Z', error: longErr,
+          targets: { external_disk: 'ok', google_drive: 'missing' },
         }),
       ],
     })));
@@ -115,26 +117,23 @@ describe('GET/POST/DELETE /v1/admin/backups', () => {
     expect(ok.status).toBe(200);
     expect(ok.json.configured).toBe(true);
     expect(ok.json.stale).toBe(false);
+    expect(ok.json.updated_at).toBe(T0);
     expect(ok.json.backups.map((b: { id: string }) => b.id)).toEqual(['newer', 'older']);
+    expect(ok.json.backups[0].created_at).toBe('2026-01-15T09:00:00.000Z');
+    expect(ok.json.backups[0].status).toBe('partial');
     expect(ok.json.backups[0].error).toBe('E'.repeat(200));
     expect(ok.json.backups[0].error).not.toContain(tail);
-    expect(ok.json.backups[0].targets.find((t: { name: string }) => t.name === 'google_drive').status).toBe('unverified');
-    expect(ok.json.backups[0].targets.find((t: { name: string }) => t.name === 'google_drive').error).toBe('E'.repeat(200));
+    expect(ok.json.backups[0].targets.find((t: { name: string }) => t.name === 'google_drive')).toEqual({ name: 'google_drive', status: 'unverified', error: null });
     expect(hostBackupPanelAccepts(ok.json)).toBe(true);
     expect(logs.join('')).not.toContain(tail);
     expect(readdirSync(requestsDir)).toEqual([]);
 
-    writeFileSync(manifestPath, JSON.stringify(manifest({ updated_at: new Date(Date.parse(T0) - STALE_AFTER_MS - 1).toISOString() })));
+    writeFileSync(manifestPath, JSON.stringify(manifest({ generated_at: new Date(Date.parse(T0) - STALE_AFTER_MS - 1).toISOString() })));
     expect((await h!.api('GET', '/v1/admin/backups', { token: a.token })).json.stale).toBe(true);
-    writeFileSync(manifestPath, JSON.stringify(manifest({ updated_at: new Date(Date.parse(T0) - STALE_AFTER_MS).toISOString() })));
+    writeFileSync(manifestPath, JSON.stringify(manifest({ generated_at: new Date(Date.parse(T0) - STALE_AFTER_MS).toISOString() })));
     expect((await h!.api('GET', '/v1/admin/backups', { token: a.token })).json.stale).toBe(false);
     writeFileSync(manifestPath, JSON.stringify(manifest({
-      backups: [backup({
-        targets: [
-          { name: 'external_disk', status: 'error', error: 'x' },
-          { name: 'google_drive', status: 'unverified', error: null },
-        ],
-      })],
+      backups: [entry({ targets: { external_disk: 'error', google_drive: 'error' } })],
     })));
     expect((await h!.api('GET', '/v1/admin/backups', { token: a.token })).json.stale).toBe(true);
   });
@@ -151,11 +150,15 @@ describe('GET/POST/DELETE /v1/admin/backups', () => {
     const file = join(requestsDir, 'run-now.json');
     expect(statSync(file).mode & 0o777).toBe(0o600);
     const bytes = readFileSync(file);
-    expect(JSON.parse(bytes.toString())).toMatchObject({ type: 'run_now', backup_id: null, requested_at: first.json.requested_at });
+    expect(JSON.parse(bytes.toString()).type).toBe('run_now');
+    writeFileSync(file, 'ignored-by-qnap');
+    const { utimesSync } = await import('node:fs');
+    utimesSync(file, new Date(first.json.requested_at), new Date(first.json.requested_at));
     h!.clock.advance(60_000);
     const again = await h!.api('POST', '/v1/admin/backups/run', { token: a.token });
+    expect(again.status).toBe(202);
     expect(again.json.requested_at).toBe(first.json.requested_at);
-    expect(readFileSync(file).equals(bytes)).toBe(true);
+    expect(readFileSync(file, 'utf8')).toBe('ignored-by-qnap');
     const audits = (await h!.ctx.db.query(`SELECT meta FROM audit_log WHERE action='admin.backup.run_requested'`)).rows;
     expect(audits).toHaveLength(1);
     expect(JSON.stringify(audits)).not.toContain('error');
@@ -163,7 +166,8 @@ describe('GET/POST/DELETE /v1/admin/backups', () => {
     rmSync(file);
     const nowIso = h!.clock.now().toISOString();
     writeFileSync(manifestPath, JSON.stringify(manifest({
-      pending_requests: [{ type: 'run_now', backup_id: null, requested_at: nowIso }, { type: 'delete', backup_id: 'daily-1', requested_at: nowIso }],
+      last_request: { type: 'run_now', id: null, status: 'ok', message: null, time_utc: nowIso },
+      last_run: { kind: 'daily', started_utc: new Date(Date.parse(nowIso) - 60 * 60 * 1000).toISOString(), finished_utc: nowIso, status: 'ok', error: null },
     })));
     const tooSoon = await h!.api('POST', '/v1/admin/backups/run', { token: a.token });
     expect(tooSoon.status).toBe(429);
@@ -185,6 +189,12 @@ describe('GET/POST/DELETE /v1/admin/backups', () => {
     expect(readFileSync(outside, 'utf8')).toBe('KEEP');
     expect(lstatSync(file).isSymbolicLink()).toBe(false);
     expect(statSync(file).mode & 0o777).toBe(0o600);
+    rmSync(file);
+    writeFileSync(manifestPath, JSON.stringify(manifest({
+      last_run: { kind: 'manual', started_utc: '2026-01-01T00:00:00.000Z', finished_utc: null, status: 'running', error: null },
+      last_request: null,
+    })));
+    expect((await h!.api('POST', '/v1/admin/backups/run', { token: a.token })).json.code).toBe('backup_run_too_soon');
   });
 
   it('path traversal w id nie tworzy plików; jedyny backup ok = 409; reszta 202', async () => {
@@ -220,9 +230,9 @@ describe('GET/POST/DELETE /v1/admin/backups', () => {
 
     writeFileSync(manifestPath, JSON.stringify(manifest({
       backups: [
-        backup({ id: 'keep-ok' }),
-        backup({ id: 'drop-err', status: 'error', error: 'boom-secret-error' }),
-        backup({ id: 'also-ok' }),
+        entry({ id: 'keep-ok' }),
+        entry({ id: 'drop-err', targets: { external_disk: 'error', google_drive: 'error' }, error: 'boom-secret-error' }),
+        entry({ id: 'also-ok' }),
       ],
     })));
     const dropErr = await h!.api('DELETE', '/v1/admin/backups/drop-err', { token: a.token, body: { confirm: true } });
@@ -244,35 +254,61 @@ describe('GET/POST/DELETE /v1/admin/backups', () => {
     const { manifestPath } = await boot();
     const a = await admin();
     const marker = 'QNAP_ERROR_BLOB_SECRET';
+    writeFileSync(manifestPath, JSON.stringify(skeleton()));
+    const bare = await h!.api('GET', '/v1/admin/backups', { token: a.token });
+    expect(bare.status).toBe(200);
+    expect(bare.json.backups).toEqual([]);
+    expect(bare.json.updated_at).toBeNull();
+    expect(bare.json.stale).toBe(true);
+    expect(bare.json.last_restore_test).toEqual({ at: null, ok: null, detail: null });
+    expect(hostBackupPanelAccepts(bare.json)).toBe(true);
+
+    const oldShape = {
+      updated_at: T0, pending_requests: [], last_restore_test: { at: null, ok: null, detail: null },
+      backups: [{ id: 'daily-1', created_at: T0, kind: 'daily', size_bytes: 1, sha256: sha, status: 'ok', error: null, targets: [{ name: 'external_disk', status: 'ok', error: null }] }],
+    };
+    writeFileSync(manifestPath, JSON.stringify(oldShape));
+    expect((await h!.api('GET', '/v1/admin/backups', { token: a.token })).status).toBe(502);
+
     writeFileSync(manifestPath, JSON.stringify({
-      ...manifest(),
+      ...manifest({ kind: undefined }),
       storage: { google_drive: 'not_configured', external_disk: 'ok', note: marker },
-      last_run: { detail: marker },
-      last_request: { id: marker },
-      alarms: [marker],
-      errors: [marker],
-      generated_at: 'not-iso',
+      last_run: { kind: 'daily', started_utc: T0, finished_utc: T0, duration_s: 4, status: 'partial', stage: 'copy', error: `/share/restic/${marker}` },
+      last_request: { type: 'delete', id: 'abcd9999', status: 'rejected', message: `/tmp/${marker}`, time_utc: T0 },
+      alarms: [{ code: marker }],
+      errors: [{ time_utc: T0, stage: 'restic', error: marker }],
+      generated_at: T0,
       vendor_field: marker,
-      backups: [backup({
-        status: 'partial',
-        error: null,
-        targets: [
-          { name: 'external_disk', status: 'ok', error: null },
-          { name: 'google_drive', status: 'missing', error: marker },
-        ],
-      })],
+      backups: [
+        entry({ id: 'abcd1234', kind: 'manual', size_bytes: null, targets: { external_disk: 'ok', google_drive: 'ok' } }),
+        entry({ id: 'abcd5678', kind: 'unknown', targets: { external_disk: 'ok', google_drive: 'missing' }, error: null }),
+        entry({ id: 'abcd9999', targets: { external_disk: 'error', google_drive: 'error' }, error: `/var/log/${marker}` }),
+      ],
+      last_restore_test: { status: 'error', time_utc: T0, message: `/var/backup/${marker}`, ignored_field: marker },
     }));
     const r = await h!.api('GET', '/v1/admin/backups', { token: a.token });
     expect(r.status).toBe(200);
     expect(r.json.stale).toBe(false);
     expect(r.json.storage).toEqual({ google_drive: 'not_configured', external_disk: 'ok' });
-    expect(r.json.backups[0].status).toBe('partial');
-    expect(r.json.backups[0].targets.find((t: { name: string }) => t.name === 'google_drive')).toEqual({
-      name: 'google_drive', status: 'unverified', error: null,
-    });
+    const byId = Object.fromEntries(r.json.backups.map((b: { id: string }) => [b.id, b]));
+    expect(byId.abcd1234.kind).toBe('manual');
+    expect(byId.abcd1234.status).toBe('ok');
+    expect(byId.abcd1234.size_bytes).toBeNull();
+    expect(byId.abcd5678.kind).toBe('unknown');
+    expect(byId.abcd5678.status).toBe('partial');
+    expect(byId.abcd5678.targets.find((t: { name: string }) => t.name === 'google_drive').status).toBe('unverified');
+    expect(byId.abcd9999.status).toBe('error');
+    expect(r.json.last_restore_test.ok).toBe(false);
+    expect(r.json.last_restore_test.at).toBe(T0);
+    expect(r.json.last_restore_test.detail).not.toContain(marker);
+    expect(r.json.last_restore_test.detail).not.toContain('/var/backup');
+    expect(r.json.last_run.status).toBe('partial');
+    expect(r.json.last_run.error).not.toContain('/share');
+    expect(r.json.last_request).toMatchObject({ type: 'delete', id: 'abcd9999', status: 'rejected' });
+    expect(r.json.last_request.message).not.toContain(marker);
     expect(JSON.stringify(r.json)).not.toContain(marker);
     expect(hostBackupPanelAccepts(r.json)).toBe(true);
-    expect((await h!.api('DELETE', '/v1/admin/backups/daily-1', { token: a.token, body: { confirm: true } })).json.code).toBe('last_ok_backup');
+    expect((await h!.api('DELETE', '/v1/admin/backups/abcd1234', { token: a.token, body: { confirm: true } })).status).toBe(202);
   });
 
   it('brak sesji 401, klient 403, cookie bez CSRF 403 csrf_invalid', async () => {

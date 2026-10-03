@@ -3,7 +3,7 @@ import { withTx } from '../db.js';
 import { audit } from '../services/audit.js';
 import { enqueueEmail } from '../services/outbox.js';
 import { hostBackupConfigured } from './host-requests.js';
-import { isHostBackupStale, readHostManifest } from './host-manifest.js';
+import { isHostBackupStale, readHostManifest, restoreTestFailed } from './host-manifest.js';
 
 /** Sprawdzenie w istniejącej pętli schedulera, nie co tick. */
 export const HOST_BACKUP_CHECK_MS = 30 * 60 * 1000;
@@ -62,7 +62,7 @@ async function checkLocked(ctx: Ctx): Promise<HostBackupAlertReport> {
     try {
       const manifest = await readHostManifest(manifestPath);
       stale = isHostBackupStale(manifest, now);
-      restoreFailed = manifest.last_restore_test.ok === false;
+      restoreFailed = restoreTestFailed(manifest);
     } catch {
       await saveState(tx, now, { lastCheckedAt: now.toISOString(), lastSentAt: state.lastSentAt ?? null });
       ctx.log.warn({ task: 'hostBackup' }, 'host backup manifest unreadable');

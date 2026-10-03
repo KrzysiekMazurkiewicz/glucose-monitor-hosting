@@ -21,16 +21,18 @@ const marker = 'SCRIPT_STDERR_SECRET_/share/secret.gpg';
 
 function manifest(over: Record<string, unknown> = {}) {
   return {
-    updated_at: T0,
-    last_restore_test: { at: T0, ok: true, detail: marker },
+    version: 1,
+    generated_at: T0,
+    storage: { external_disk: 'ok', google_drive: 'not_configured' },
     backups: [{
-      id: 'daily-1', created_at: T0, kind: 'daily', size_bytes: 4, sha256: sha, status: 'ok', error: marker,
-      targets: [
-        { name: 'external_disk', status: 'ok', error: null },
-        { name: 'google_drive', status: 'unverified', error: marker },
-      ],
+      id: 'abcd1234', sha256: sha, time_utc: T0, kind: 'daily', tags: [], size_bytes: 4,
+      targets: { external_disk: 'ok', google_drive: 'missing' }, error: marker,
     }],
-    pending_requests: [],
+    last_run: null,
+    last_restore_test: { status: 'ok', time_utc: T0, message: marker },
+    last_request: null,
+    alarms: [],
+    errors: [],
     ...over,
   };
 }
@@ -96,8 +98,8 @@ describe('alarm backupów hosta w schedulerze', () => {
     await addAccount('admin', 'deleted@example.test', true);
     await addAccount('customer', 'user@example.test');
     writeFileSync(manifestPath, JSON.stringify(manifest({
-      updated_at: new Date(Date.parse(T0) - 27 * 60 * 60 * 1000).toISOString(),
-      last_restore_test: { at: T0, ok: false, detail: marker },
+      generated_at: new Date(Date.parse(T0) - 27 * 60 * 60 * 1000).toISOString(),
+      last_restore_test: { status: 'error', time_utc: T0, message: marker },
     })));
     const first = await runSchedulerTick(h!.ctx);
     expect(first.hostBackup).toMatchObject({ reason: 'sent', sent: 1 });
@@ -139,8 +141,8 @@ describe('alarm backupów hosta w schedulerze', () => {
   it('brak BACKUP_ALERT_EMAIL wyłącza alarm (warn, bez maila i bez błędu ticku)', async () => {
     const { manifestPath } = await boot(true, '');
     writeFileSync(manifestPath, JSON.stringify(manifest({
-      updated_at: new Date(Date.parse(T0) - 27 * 60 * 60 * 1000).toISOString(),
-      last_restore_test: { at: T0, ok: false, detail: marker },
+      generated_at: new Date(Date.parse(T0) - 27 * 60 * 60 * 1000).toISOString(),
+      last_restore_test: { status: 'error', time_utc: T0, message: marker },
     })));
     const warns: string[] = [];
     h!.ctx.log = { info() {}, error() {}, warn(_o, msg) { warns.push(String(msg ?? '')); } };
@@ -164,7 +166,7 @@ describe('alarm backupów hosta w schedulerze', () => {
     expect(mails()).toHaveLength(0);
 
     writeFileSync(manifestPath, JSON.stringify(manifest({
-      last_restore_test: { at: T0, ok: false, detail: marker },
+      last_restore_test: { status: 'error', time_utc: T0, message: marker },
     })));
     h!.clock.advance(HOST_BACKUP_CHECK_MS);
     const failed = await runSchedulerTick(h!.ctx);

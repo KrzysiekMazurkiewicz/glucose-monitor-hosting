@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, open, rename, rm, stat } from 'node:fs/promises';
+import { lstat, open, readdir, rename, rm, stat, utimes } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { Ctx } from '../ctx.js';
 import { audit } from '../services/audit.js';
@@ -9,19 +9,20 @@ import {
   BACKUP_ID_RE,
   googleDriveNotConfigured,
   isHostBackupStale,
-  isIsoUtc,
   keepsHostBackup,
-  publicStorage,
+  mapBackup,
+  mapLastRequest,
+  mapLastRun,
+  mapRestore,
+  mapStorage,
   readHostManifest,
-  toPublicBackup,
-  type HostBackupManifest,
-  type HostBackupPending,
+  type DiskManifest,
+  type PanelPending,
 } from './host-manifest.js';
-import { z } from 'zod';
 
 export const RUN_COOLDOWN_MS = 5 * 60 * 1000;
-const REQUEST_MAX_BYTES = 64 * 1024;
 const NAME_RE = /^(?:run-now|delete-[A-Za-z0-9_-]{1,64})\.json$/;
+const DELETE_NAME = /^delete-([A-Za-z0-9_-]{1,64})\.json$/;
 
 export function hostBackupConfigured(ctx: Ctx): boolean {
   return Boolean(ctx.config.hostBackup.manifestPath && ctx.config.hostBackup.requestsDir);
@@ -33,10 +34,6 @@ function notConfigured(): never {
 
 function requestsUnavailable(): never {
   throw new ProblemError(503, 'backup_not_configured', 'Backup requests directory is not available');
-}
-
-function badRequestFile(): never {
-  throw new ProblemError(500, 'internal_error', 'Backup request file is unreadable');
 }
 
 /** Nazwa zlecenia jest allowlistą; surowe id z URL nigdy nie wchodzi do ścieżki bez tego sprawdzenia. */
@@ -74,47 +71,6 @@ export async function atomicWriteNewFile(dest: string, body: string): Promise<vo
   }
 }
 
-const requestSchema = z.object({
-  type: z.enum(['run_now', 'delete']),
-  backup_id: z.union([z.string().regex(BACKUP_ID_RE), z.null()]),
-  requested_at: z.string().refine(isIsoUtc),
-}).strict();
-
-type RequestBody = z.infer<typeof requestSchema>;
-
-async function readRequestFile(dest: string): Promise<RequestBody | null> {
-  let st;
-  try {
-    st = await lstat(dest);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw badRequestFile();
-  }
-  // Symlink zastępujemy (rename), zamiast czytać cel poza katalogiem zleceń.
-  if (st.isSymbolicLink()) return null;
-  if (!st.isFile() || st.size > REQUEST_MAX_BYTES) throw badRequestFile();
-  let raw: string;
-  try {
-    const fh = await open(dest, constants.O_RDONLY | constants.O_NOFOLLOW);
-    try {
-      raw = await fh.readFile({ encoding: 'utf8' });
-    } finally {
-      await fh.close();
-    }
-  } catch {
-    throw badRequestFile();
-  }
-  let data: unknown;
-  try {
-    data = JSON.parse(raw);
-  } catch {
-    throw badRequestFile();
-  }
-  const parsed = requestSchema.safeParse(data);
-  if (!parsed.success) throw badRequestFile();
-  return parsed.data;
-}
-
 async function ensureRequestsDir(ctx: Ctx): Promise<string> {
   const dir = ctx.config.hostBackup.requestsDir;
   if (!dir || !ctx.config.hostBackup.manifestPath) notConfigured();
@@ -127,43 +83,77 @@ async function ensureRequestsDir(ctx: Ctx): Promise<string> {
   return dir!;
 }
 
-async function loadManifest(ctx: Ctx): Promise<HostBackupManifest> {
+async function loadManifest(ctx: Ctx): Promise<DiskManifest> {
   const path = ctx.config.hostBackup.manifestPath;
   if (!path) notConfigured();
   return readHostManifest(path);
 }
 
-function latestRunAt(m: HostBackupManifest): number | null {
-  let max: number | null = null;
-  for (const p of m.pending_requests) {
-    if (p.type !== 'run_now') continue;
-    const t = Date.parse(p.requested_at);
-    if (!Number.isFinite(t)) continue;
-    if (max === null || t > max) max = t;
+/** Zwykły plik (nie symlink). QNAP symlink odrzuca; API też go nie traktuje jako zlecenia. */
+async function regularFile(path: string): Promise<{ mtimeMs: number } | null> {
+  try {
+    const st = await lstat(path);
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+    return { mtimeMs: st.mtimeMs };
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw e;
   }
-  return max;
+}
+
+/** Stan „oczekuje” = plik leży. Treści nie czytamy (QNAP ją ignoruje i kasuje plik przy odczycie). */
+export async function pendingFromDir(dir: string): Promise<PanelPending[]> {
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch {
+    return [];
+  }
+  const out: PanelPending[] = [];
+  for (const name of names) {
+    const del = DELETE_NAME.exec(name);
+    if (name !== 'run-now.json' && !del) continue;
+    const file = await regularFile(join(dir, name));
+    if (!file) continue;
+    out.push({
+      type: name === 'run-now.json' ? 'run_now' : 'delete',
+      backup_id: del ? del[1]! : null,
+      requested_at: new Date(file.mtimeMs).toISOString(),
+    });
+  }
+  out.sort((a, b) => a.type === b.type ? (a.backup_id ?? '').localeCompare(b.backup_id ?? '') : a.type === 'run_now' ? -1 : 1);
+  return out;
+}
+
+function latestRunMs(m: DiskManifest, runFileMs: number | null): number | null {
+  const times: number[] = [];
+  if (runFileMs != null) times.push(runFileMs);
+  if (m.last_request?.type === 'run_now') {
+    const t = Date.parse(m.last_request.time_utc ?? '');
+    if (Number.isFinite(t)) times.push(t);
+  }
+  const started = Date.parse(m.last_run?.started_utc ?? '');
+  if (Number.isFinite(started)) times.push(started);
+  return times.length ? Math.max(...times) : null;
 }
 
 export async function listHostBackups(ctx: Ctx) {
   if (!hostBackupConfigured(ctx)) notConfigured();
   const m = await loadManifest(ctx);
+  const dir = await ensureRequestsDir(ctx);
   const now = ctx.clock.now();
   const driveExpectedMissing = googleDriveNotConfigured(m);
-  const backups = m.backups.map((b) => toPublicBackup(b, driveExpectedMissing)).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
-  const pending_requests: HostBackupPending[] = m.pending_requests.map((p) => ({
-    type: p.type,
-    backup_id: p.backup_id,
-    requested_at: p.requested_at,
-  }));
-  const storage = publicStorage(m);
+  const backups = m.backups.map((b) => mapBackup(b, driveExpectedMissing)).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
   return {
     configured: true as const,
-    updated_at: m.updated_at,
+    updated_at: m.generated_at ?? null,
     stale: isHostBackupStale(m, now),
-    last_restore_test: { at: m.last_restore_test.at, ok: m.last_restore_test.ok, detail: m.last_restore_test.detail },
+    last_restore_test: mapRestore(m.last_restore_test),
     backups,
-    pending_requests,
-    ...(storage ? { storage } : {}),
+    pending_requests: await pendingFromDir(dir),
+    last_run: mapLastRun(m.last_run),
+    last_request: mapLastRequest(m.last_request),
+    storage: mapStorage(m.storage),
   };
 }
 
@@ -171,20 +161,21 @@ export async function requestHostBackupRun(ctx: Ctx, adminId: string): Promise<{
   if (!hostBackupConfigured(ctx)) notConfigured();
   const dir = await ensureRequestsDir(ctx);
   const dest = safeRequestPath(dir, 'run-now.json');
-  const existing = await readRequestFile(dest);
-  if (existing) {
-    if (existing.type !== 'run_now' || existing.backup_id !== null) badRequestFile();
-    return { requested_at: existing.requested_at };
-  }
+  const existing = await regularFile(dest);
+  if (existing) return { requested_at: new Date(existing.mtimeMs).toISOString() };
   const manifest = await loadManifest(ctx);
   const now = ctx.clock.now();
-  const last = latestRunAt(manifest);
+  if (manifest.last_run?.status === 'running') {
+    throw new ProblemError(429, 'backup_run_too_soon', 'A backup run is already in progress', { retryAfterSeconds: Math.ceil(RUN_COOLDOWN_MS / 1000) });
+  }
+  const last = latestRunMs(manifest, null);
   if (last !== null && now.getTime() - last < RUN_COOLDOWN_MS) {
     const retryAfterSeconds = Math.max(1, Math.ceil((RUN_COOLDOWN_MS - (now.getTime() - last)) / 1000));
     throw new ProblemError(429, 'backup_run_too_soon', 'A backup run was requested less than 5 minutes ago', { retryAfterSeconds });
   }
   const requested_at = now.toISOString();
   await atomicWriteNewFile(dest, JSON.stringify({ type: 'run_now', backup_id: null, requested_at }));
+  await utimes(dest, now, now);
   await audit(ctx.db, now, {
     actorType: 'admin', actorId: adminId, action: 'admin.backup.run_requested', entityType: 'backup_request', entityId: 'run_now',
     meta: { requestedAt: requested_at },
@@ -198,20 +189,19 @@ export async function requestHostBackupDelete(ctx: Ctx, adminId: string, rawId: 
   const dir = await ensureRequestsDir(ctx);
   const dest = safeRequestPath(dir, `delete-${rawId}.json`);
   const manifest = await loadManifest(ctx);
-  const matches = manifest.backups.filter((b) => b.id === rawId);
-  if (matches.length === 0) throw new ProblemError(404, 'backup_not_found', 'Backup not found');
-  const existing = await readRequestFile(dest);
-  if (existing) {
-    if (existing.type !== 'delete' || existing.backup_id !== rawId) badRequestFile();
-    return { requested_at: existing.requested_at };
-  }
-  const kept = manifest.backups.filter(keepsHostBackup);
-  if (matches.some(keepsHostBackup) && kept.length <= 1) {
+  const driveExpectedMissing = googleDriveNotConfigured(manifest);
+  const mapped = manifest.backups.filter((b) => b.id === rawId).map((b) => mapBackup(b, driveExpectedMissing));
+  if (mapped.length === 0) throw new ProblemError(404, 'backup_not_found', 'Backup not found');
+  const existing = await regularFile(dest);
+  if (existing) return { requested_at: new Date(existing.mtimeMs).toISOString() };
+  const kept = manifest.backups.map((b) => mapBackup(b, driveExpectedMissing)).filter(keepsHostBackup);
+  if (mapped.some(keepsHostBackup) && kept.length <= 1) {
     throw new ProblemError(409, 'last_ok_backup', 'Refusing to delete the only successful backup');
   }
   const now = ctx.clock.now();
   const requested_at = now.toISOString();
   await atomicWriteNewFile(dest, JSON.stringify({ type: 'delete', backup_id: rawId, requested_at }));
+  await utimes(dest, now, now);
   await audit(ctx.db, now, {
     actorType: 'admin', actorId: adminId, action: 'admin.backup.delete_requested', entityType: 'host_backup', entityId: rawId,
     meta: { requestedAt: requested_at },
