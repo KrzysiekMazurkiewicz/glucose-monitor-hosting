@@ -12,8 +12,9 @@ import type { TelegramButton } from '../ports.js';
 /*
  * Powiadomienia (Opieka › Powiadomienia). Dodatkowy podgląd dla rodziny – NIE zastępuje alarmów aplikacji CGM
  * (na iPhonie Telegram nie przebija trybu „Nie przeszkadzać”).
- * - Reguły osoby: brak danych i bardzo niski cukier (za darmo, przebijają godziny ciszy), niski, wysoki, szybki spadek,
- *   pętla nie działa, sensor się kończy, niska bateria telefonu. Progi w mg/dL niezależnie od jednostek instancji.
+ * - Reguły osoby: brak danych i bardzo niski cukier (za darmo, zawsze przebijają godziny ciszy), niski (przebija ciszę,
+ *   chyba że rodzic wyciszy go w nocy), wysoki, szybki spadek, pętla nie działa, sensor się kończy, niska bateria telefonu.
+ *   Progi w mg/dL niezależnie od jednostek instancji.
  * - Orchestrator co tick (60 s) liczy reguły ze skrótu glukozy (glucose_snapshots), prowadzi epizody (alert_state:
  *   start, ponowienie, drzemka, „zajmuję się”) i kolejkuje wysyłkę (alert_log status `queued`), potem wysyła:
  *   Telegram (bot, long polling – bez publicznego adresu) i e-mail (outbox). API tylko zapisuje ustawienia.
@@ -44,7 +45,9 @@ const SNOOZE_MS = 15 * MIN;
 const LINK_TTL_MS = 60 * MIN;
 const TEST_GAP_MS = 60_000;
 const HISTORY_LIMIT = 40;
-const DEFAULT_QUIET = { enabled: true, start: 22 * 60, end: 7 * 60 };
+const DEFAULT_QUIET: Quiet = { enabled: true, start: 22 * 60, end: 7 * 60, muteLow: false };
+/** godziny ciszy osoby; `muteLow` – wyciszają też zwykły „niski cukier” */
+export interface Quiet { enabled: boolean; start: number; end: number; muteLow: boolean }
 
 // ------------------------------------------------------------------------------------------------ ocena reguł (czysta)
 
@@ -111,6 +114,11 @@ export function evaluateRule(rule: AlertRule, threshold: number, x: EvalInput, n
 export function inQuiet(q: { enabled: boolean; start: number; end: number }, minute: number): boolean {
   if (!q.enabled || q.start === q.end) return false;
   return q.start < q.end ? minute >= q.start && minute < q.end : minute >= q.start || minute < q.end;
+}
+
+/** czy reguła dochodzi w godzinach ciszy: brak danych i bardzo niski zawsze, niski – dopóki rodzic nie wyciszy go w nocy */
+export function breaksQuiet(rule: AlertRule, q: Pick<Quiet, 'muteLow'>): boolean {
+  return !!RULE_DEFS[rule].breaksQuiet || (rule === 'low' && !q.muteLow);
 }
 
 // ------------------------------------------------------------------------------------------------ treść wiadomości
@@ -228,7 +236,7 @@ const ruleBody = z.object({
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 export const alertsBody = z.object({
   rules: z.array(ruleBody).max(ALERT_RULES.length).optional(),
-  quiet: z.object({ enabled: z.boolean(), start: hhmm, end: hhmm }).strict().optional(),
+  quiet: z.object({ enabled: z.boolean(), start: hhmm, end: hhmm, muteLow: z.boolean().optional() }).strict().optional(),
 }).strict();
 export const recipientPatch = z.object({ enabled: z.boolean().optional(), name: z.string().trim().min(1).max(60).optional() }).strict();
 
@@ -240,7 +248,7 @@ const tzOf = (settings: Record<string, any> | null, accountTz: string | null) =>
 const unitsOf = (settings: Record<string, any> | null): 'mg/dl' | 'mmol' => ((settings?.instanceSettings?.units ?? settings?.units) === 'mmol' ? 'mmol' : 'mg/dl');
 
 interface RuleRow { instance_id: string; rule: AlertRule; enabled: boolean; threshold: number | null; telegram: boolean; email: boolean }
-interface SettingsRow { instance_id: string; quiet_on: boolean; quiet_start: number; quiet_end: number }
+interface SettingsRow { instance_id: string; quiet_on: boolean; quiet_start: number; quiet_end: number; quiet_mute_low: boolean }
 
 function mergeRules(rows: RuleRow[]) {
   return ALERT_RULES.map((rule) => {
@@ -250,7 +258,7 @@ function mergeRules(rows: RuleRow[]) {
     return { rule, enabled: r?.enabled ?? d.enabled, threshold: Math.min(d.max, Math.max(d.min, threshold)), telegram: r?.telegram ?? true, email: r?.email ?? d.email };
   });
 }
-const quietOf = (s: SettingsRow | undefined) => (s ? { enabled: s.quiet_on, start: s.quiet_start, end: s.quiet_end } : DEFAULT_QUIET);
+const quietOf = (s: SettingsRow | undefined): Quiet => (s ? { enabled: s.quiet_on, start: s.quiet_start, end: s.quiet_end, muteLow: s.quiet_mute_low } : DEFAULT_QUIET);
 
 interface PersonRow { sub_id: string; instance_id: string; subdomain: string; settings: Record<string, any> | null; account_tz: string | null; istatus: string }
 
@@ -276,10 +284,10 @@ async function personView(ctx: Ctx, p: PersonRow) {
     running: p.istatus === 'running',
     timeZone: tzOf(p.settings, p.account_tz),
     units: unitsOf(p.settings),
-    quiet: { enabled: q.enabled, start: toHHMM(q.start), end: toHHMM(q.end) },
+    quiet: { enabled: q.enabled, start: toHHMM(q.start), end: toHHMM(q.end), muteLow: q.muteLow },
     rules: mergeRules(rules).map((r) => {
       const d = RULE_DEFS[r.rule];
-      return { ...r, free: !!d.free, breaksQuiet: !!d.breaksQuiet, unit: d.unit, min: d.min, max: d.max, active: active.has(r.rule) };
+      return { ...r, free: !!d.free, breaksQuiet: breaksQuiet(r.rule, q), unit: d.unit, min: d.min, max: d.max, active: active.has(r.rule) };
     }),
   };
 }
@@ -316,7 +324,7 @@ async function onePerson(ctx: Ctx, accountId: string, subscriptionId?: string): 
   return p;
 }
 
-/** PUT /v1/me/alerts – reguły i godziny ciszy osoby (próg spoza zakresu reguły = 422) */
+/** PUT /v1/me/alerts – reguły i godziny ciszy osoby (próg spoza zakresu reguły = 422); pominięte `quiet.muteLow` bez zmian */
 export async function updateAlerts(ctx: Ctx, accountId: string, subscriptionId: string | undefined, b: z.infer<typeof alertsBody>) {
   const p = await onePerson(ctx, accountId, subscriptionId);
   const now = ctx.clock.now();
@@ -337,12 +345,16 @@ export async function updateAlerts(ctx: Ctx, accountId: string, subscriptionId: 
   }
   if (b.quiet) {
     await ctx.db.query(
-      `INSERT INTO alert_settings(instance_id, quiet_on, quiet_start, quiet_end, updated_at) VALUES ($1,$2,$3,$4,$5)
-       ON CONFLICT (instance_id) DO UPDATE SET quiet_on=EXCLUDED.quiet_on, quiet_start=EXCLUDED.quiet_start, quiet_end=EXCLUDED.quiet_end, updated_at=EXCLUDED.updated_at`,
-      [p.instance_id, b.quiet.enabled, fromHHMM(b.quiet.start), fromHHMM(b.quiet.end), now],
+      `INSERT INTO alert_settings(instance_id, quiet_on, quiet_start, quiet_end, quiet_mute_low, updated_at) VALUES ($1,$2,$3,$4,COALESCE($6::boolean, false),$5)
+       ON CONFLICT (instance_id) DO UPDATE SET quiet_on=EXCLUDED.quiet_on, quiet_start=EXCLUDED.quiet_start, quiet_end=EXCLUDED.quiet_end,
+         quiet_mute_low=COALESCE($6::boolean, alert_settings.quiet_mute_low), updated_at=EXCLUDED.updated_at`,
+      [p.instance_id, b.quiet.enabled, fromHHMM(b.quiet.start), fromHHMM(b.quiet.end), now, b.quiet.muteLow ?? null],
     );
   }
-  await audit(ctx.db, now, { actorType: 'customer', actorId: accountId, action: 'alerts.updated', entityType: 'instance', entityId: p.instance_id, meta: { rules: (b.rules ?? []).map((r) => r.rule), quiet: !!b.quiet } });
+  await audit(ctx.db, now, {
+    actorType: 'customer', actorId: accountId, action: 'alerts.updated', entityType: 'instance', entityId: p.instance_id,
+    meta: { rules: (b.rules ?? []).map((r) => r.rule), quiet: !!b.quiet, ...(b.quiet?.muteLow !== undefined ? { muteLow: b.quiet.muteLow } : {}) },
+  });
   return personView(ctx, p);
 }
 
@@ -446,7 +458,7 @@ export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number }> {
       const snoozed = !fresh && st!.snooze_until && new Date(st!.snooze_until).getTime() > nowMs;
       const acked = !fresh && !!st!.acked_by;
       const due = !lastQueued || (d.repeatMin !== null && !acked && nowMs - new Date(lastQueued).getTime() >= d.repeatMin * MIN);
-      if (!due || snoozed || (quietNow && !d.breaksQuiet) || (!rule.telegram && !rule.email)) continue;
+      if (!due || snoozed || (quietNow && !breaksQuiet(rule.rule, quiet)) || (!rule.telegram && !rule.email)) continue;
       // poprzedni alarm tego epizodu jeszcze się ponawia – drugi tylko by go zdublował
       if (!fresh && (await ctx.db.query(`SELECT 1 FROM alert_log WHERE instance_id=$1 AND rule=$2 AND status='queued' AND at >= $3 LIMIT 1`, [r.instance_id, rule.rule, st!.since])).rowCount) continue;
       await ctx.db.query(

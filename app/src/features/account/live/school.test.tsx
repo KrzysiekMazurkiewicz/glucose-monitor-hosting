@@ -66,6 +66,57 @@ describe('School pack (/dashboard/school)', () => {
     expect(await screen.findByTestId('teacher-gone')).toHaveTextContent('Ten link nie działa');
   });
 
+  it('what the teacher sees: the number by default; "only the state" saves, the preview and the teacher page show the trend without a number', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const api = makeApi((db) => seedCustomer(db));
+    const save = vi.spyOn(api, 'saveSchool');
+    renderApp('/dashboard/school', api);
+
+    const form = await screen.findByTestId('school-form');
+    const show = within(form).getByTestId('school-show');
+    expect(show).toHaveTextContent('Co widzi nauczycielka');
+    expect(within(show).getByRole('radio', { name: /Cukier w liczbach/ })).toBeChecked();
+    expect(within(show).getByRole('radio', { name: /Tylko stan, bez liczby/ })).not.toBeChecked();
+    const prev = screen.getByTestId('school-preview');
+    expect(within(prev).getByTestId('teacher-value')).toHaveTextContent('128 mg/dL');
+    expect(screen.getByTestId('school-privacy')).toHaveTextContent('widzi imię, aktualny cukier i telefony');
+
+    await user.click(within(show).getByRole('radio', { name: /Tylko stan, bez liczby/ }));
+    expect(within(show).getByRole('radio', { name: /Tylko stan, bez liczby/ })).toBeChecked();
+    await user.click(within(form).getByTestId('school-save'));
+    await waitFor(() => expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ showValue: false }), expect.any(String)));
+    await waitFor(() => expect(within(screen.getByTestId('school-preview')).queryByTestId('teacher-value')).not.toBeInTheDocument());
+    const card = within(screen.getByTestId('school-preview')).getAllByTestId('teacher-card')[0]!;
+    expect(card).toHaveTextContent('W porządku. Nic nie trzeba robić.');
+    expect(within(card).getByTestId('teacher-trend')).toHaveTextContent(/^→\s*stabilnie$/);
+    expect(card).not.toHaveTextContent('mg/dL');
+    expect(screen.getByTestId('school-privacy')).toHaveTextContent('stan cukru (bez liczby)');
+
+    // the teacher page: the API answer itself has no number
+    const link = screen.getByTestId('school-link');
+    await user.click(within(link).getByTestId('school-create'));
+    const token = (await within(link).findByTestId('school-url')).textContent!.split('/s/')[1]!;
+    const answer = await api.getTeacherView(token);
+    expect(answer).toMatchObject({ showValue: false, value: null, delta5: null });
+    expect(answer.direction).not.toBeNull();
+  });
+
+  it('the teacher page with the number hidden: the state and the trend in words, no value', async () => {
+    await setupI18n('en');
+    const api = makeApi((db) => {
+      seedCustomer(db);
+      db.school = { [db.subscription!.id]: { card: { childName: 'Zosia', className: '3b', condition: '', lowText: '', highText: '', glucagon: '', contacts: [], lowThreshold: 70, highThreshold: 250, showValue: false }, token: 'tokHiddenValueTest12345678', tokenAt: new Date().toISOString(), viewedAt: null } };
+    });
+    renderApp('/s/tokHiddenValueTest12345678', api);
+    const card = await screen.findByTestId('teacher-card');
+    expect(['ok', 'low', 'high']).toContain(card.dataset.status);
+    expect(within(card).queryByTestId('teacher-value')).not.toBeInTheDocument();
+    expect(within(card).getByTestId('teacher-trend')).toHaveTextContent(/rising|falling|steady/);
+    expect(card).not.toHaveTextContent(/mg\/dL|mmol/);
+    expect(card).toHaveTextContent(/Reading/);
+  });
+
   it('an expired link: the teacher gets "does not work", the parent sees when it expired and makes a new one', async () => {
     await setupI18n('pl');
     const user = userEvent.setup();

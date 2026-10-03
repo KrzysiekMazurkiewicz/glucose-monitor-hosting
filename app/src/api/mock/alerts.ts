@@ -17,7 +17,7 @@ export const ALERT_RULES = Object.keys(RULE_DEFS) as AlertRule[];
 
 export interface MockAlerts {
   rules: Record<string, Partial<Record<AlertRule, { enabled: boolean; threshold: number; telegram: boolean; email: boolean }>>>;
-  quiet: Record<string, AlertPersonDto['quiet']>;
+  quiet: Record<string, Omit<AlertPersonDto['quiet'], 'muteLow'> & { muteLow?: boolean }>;
   recipients: AlertRecipientDto[];
   history: AlertHistoryDto[];
   /** rules with an episode on, per subscription (demo) */
@@ -32,14 +32,19 @@ export const emptyAlerts = (): MockAlerts => ({ rules: {}, quiet: {}, recipients
 export function personAlerts(a: MockAlerts, base: Pick<AlertPersonDto, 'subscriptionId' | 'instanceId' | 'subdomain' | 'running' | 'units'>): AlertPersonDto {
   const own = a.rules[base.subscriptionId] ?? {};
   const active = new Set(a.active?.[base.subscriptionId] ?? []);
+  // demo data saved before `muteLow` existed reads as "do not mute", like the backend migration 022
+  const quiet = { muteLow: false, ...(a.quiet[base.subscriptionId] ?? { enabled: true, start: '22:00', end: '07:00' }) };
   return {
     ...base,
     timeZone: 'Europe/Warsaw',
-    quiet: a.quiet[base.subscriptionId] ?? { enabled: true, start: '22:00', end: '07:00' },
+    quiet,
     rules: ALERT_RULES.map((rule) => {
       const d = RULE_DEFS[rule];
       const r = own[rule];
-      return { rule, ...d, enabled: r?.enabled ?? d.enabled, threshold: r?.threshold ?? d.threshold, telegram: r?.telegram ?? true, email: r?.email ?? d.email, active: active.has(rule) };
+      return {
+        rule, ...d, breaksQuiet: d.breaksQuiet || (rule === 'low' && !quiet.muteLow),
+        enabled: r?.enabled ?? d.enabled, threshold: r?.threshold ?? d.threshold, telegram: r?.telegram ?? true, email: r?.email ?? d.email, active: active.has(rule),
+      };
     }),
   };
 }

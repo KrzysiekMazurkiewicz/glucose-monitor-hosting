@@ -1446,6 +1446,7 @@ export interface AlertRuleDto {
   telegram: boolean;
   email: boolean;
   free: boolean;
+  /** comes through quiet hours: no_data and urgent_low always, low while `quiet.muteLow` is false */
   breaksQuiet: boolean;
   unit: 'min' | 'mgdl' | 'rate' | 'h' | 'pct';
   min: number;
@@ -1461,7 +1462,8 @@ export interface AlertPersonDto {
   running: boolean;
   timeZone: string;
   units: 'mg/dl' | 'mmol';
-  quiet: { enabled: boolean; start: string; end: string };
+  /** `muteLow`: quiet hours also silence the ordinary low (default false – low comes through) */
+  quiet: { enabled: boolean; start: string; end: string; muteLow: boolean };
   rules: AlertRuleDto[];
 }
 
@@ -1498,10 +1500,10 @@ export interface AlertsDto {
   history: AlertHistoryDto[];
 }
 
-/** PUT /v1/me/alerts – rules left out stay as they are */
+/** PUT /v1/me/alerts – rules left out stay as they are; `quiet.muteLow` left out stays as it is */
 export interface AlertsUpdate {
   rules?: { rule: AlertRule; enabled: boolean; threshold?: number; telegram: boolean; email: boolean }[];
-  quiet?: { enabled: boolean; start: string; end: string };
+  quiet?: { enabled: boolean; start: string; end: string; muteLow?: boolean };
 }
 
 /* ------------------------------------------------------------------ price list and promo codes */
@@ -1579,6 +1581,8 @@ export interface SchoolCardInput {
   /** mg/dL: below = low, above = high (high at least 40 above low) */
   lowThreshold: number;
   highThreshold: number;
+  /** the teacher sees the number (true) or only the state with the trend arrow (false); left out = unchanged, a new card true */
+  showValue?: boolean;
 }
 
 /** GET /v1/me/school – one person */
@@ -1587,7 +1591,7 @@ export interface SchoolCardDto {
   instanceId: string;
   subdomain: string;
   units: 'mg/dl' | 'mmol';
-  card: SchoolCardInput;
+  card: SchoolCardInput & { showValue: boolean };
   saved: boolean;
   /** the teacher link (no login); null = off. From `expiresAt` it answers 404 (SCHOOL_LINK_TTL_DAYS) – stays here so the parent can renew it */
   link: { url: string; createdAt: string | null; viewedAt: string | null; expiresAt: string } | null;
@@ -1601,6 +1605,8 @@ export interface TeacherViewDto {
   className: string;
   units: 'mg/dl' | 'mmol';
   status: SchoolStatus;
+  /** false = the parent hid the number: the server sends `value` and `delta5` as null, the state and `direction` stay */
+  showValue: boolean;
   /** mg/dL */
   value: number | null;
   direction: GlucoseDirection;

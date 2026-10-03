@@ -1272,9 +1272,10 @@ export class MockApi implements GlucoApi {
     const ins = slot.instance!;
     const row = this.db.school?.[subscriptionId];
     const name = ins.subdomain.charAt(0).toUpperCase() + ins.subdomain.slice(1);
+    const card = row?.card ?? { childName: name, className: '', condition: '', lowText: '', highText: '', glucagon: '', contacts: [], lowThreshold: 70, highThreshold: 250 };
     return {
       subscriptionId, instanceId: ins.id, subdomain: ins.subdomain, units: ins.settings?.units === 'mmol' ? 'mmol' : 'mg/dl',
-      card: row?.card ?? { childName: name, className: '', condition: '', lowText: '', highText: '', glucagon: '', contacts: [], lowThreshold: 70, highThreshold: 250 },
+      card: { ...card, showValue: card.showValue ?? true },
       saved: !!row,
       link: row?.token ? { url: `${window.location.origin}/s/${row.token}`, createdAt: row.tokenAt, viewedAt: row.viewedAt, expiresAt: schoolExpiry(row) } : null,
     };
@@ -1298,7 +1299,8 @@ export class MockApi implements GlucoApi {
     if (errors.length) fail('validation_error', 422, 'Request validation failed', { errors });
     const id = slot.subscription.id;
     const map = (this.db.school ??= {});
-    map[id] = { token: null, tokenAt: null, viewedAt: null, ...map[id], card: { ...body, contacts: body.contacts.map((c) => ({ name: c.name.trim(), phone: c.phone.trim() })) } };
+    const showValue = body.showValue ?? map[id]?.card.showValue ?? true;
+    map[id] = { token: null, tokenAt: null, viewedAt: null, ...map[id], card: { ...body, showValue, contacts: body.contacts.map((c) => ({ name: c.name.trim(), phone: c.phone.trim() })) } };
     this.persist(this.db);
     return this.schoolView(id);
   }
@@ -1341,9 +1343,11 @@ export class MockApi implements GlucoApi {
     const now = Date.now();
     const c = row.card;
     const status: TeacherViewDto['status'] = !last ? 'none' : now - last[0] > 20 * 60_000 ? 'stale' : last[1] < c.lowThreshold ? 'low' : last[1] > c.highThreshold ? 'high' : 'ok';
+    // like the backend: a hidden number is not in the response at all
+    const showValue = c.showValue !== false;
     return {
-      childName: c.childName, className: c.className, units: g?.units === 'mmol' ? 'mmol' : 'mg/dl', status,
-      value: last ? last[1] : null, direction: last?.[2] ?? null, delta5: last && prev ? last[1] - prev[1] : null, at: last ? new Date(last[0]).toISOString() : null,
+      childName: c.childName, className: c.className, units: g?.units === 'mmol' ? 'mmol' : 'mg/dl', status, showValue,
+      value: showValue && last ? last[1] : null, direction: last?.[2] ?? null, delta5: showValue && last && prev ? last[1] - prev[1] : null, at: last ? new Date(last[0]).toISOString() : null,
       instruction: status === 'low' ? c.lowText : status === 'high' ? c.highText : '', glucagon: c.glucagon, contacts: c.contacts, lowThreshold: c.lowThreshold, highThreshold: c.highThreshold,
     };
   }
@@ -1399,7 +1403,7 @@ export class MockApi implements GlucoApi {
       own[r.rule] = { enabled: r.enabled, threshold: r.threshold ?? own[r.rule]?.threshold ?? RULE_DEFS[r.rule].threshold, telegram: r.telegram, email: r.email };
       if (a.active?.[id]) a.active[id] = a.active[id]!.filter((x) => x !== r.rule);
     }
-    if (body.quiet) a.quiet[id] = body.quiet;
+    if (body.quiet) a.quiet[id] = { ...body.quiet, muteLow: body.quiet.muteLow ?? a.quiet[id]?.muteLow ?? false };
     this.persist(this.db);
     return this.alertPerson(id);
   }
