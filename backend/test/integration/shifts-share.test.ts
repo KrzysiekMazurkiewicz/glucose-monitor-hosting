@@ -4,7 +4,7 @@ import { withTx } from '../../src/db.js';
 import { purgeSubscription } from '../../src/orchestrator/purge.js';
 import { evaluateAlerts, flushAlerts, pollTelegram } from '../../src/services/alerts.js';
 import { pollGlucose } from '../../src/services/glucose.js';
-import { eraseAccount } from '../../src/services/retention.js';
+import { eraseAccount, runRetention } from '../../src/services/retention.js';
 import { sendNightReports } from '../../src/services/shifts.js';
 import { createHarness, type Harness } from '../helpers/harness.js';
 
@@ -247,6 +247,35 @@ describe('Udostępnianie (Opieka › Udostępnianie)', () => {
       [a.subscriptionId, h.clock.now()],
     );
     expect((await h.api('GET', `/v1/share/${tok}`, { headers: { 'x-share-pin': c.json.pin } })).status).toBe(404);
+  });
+
+  it('GET /v1/me/share ma Cache-Control: no-store i nie kasuje wygasłych linków; robi to retencja', async () => {
+    h = await createHarness();
+    const a = await trial(h);
+    const q = `?subscriptionId=${a.subscriptionId}`;
+    expect((await h.api('POST', `/v1/me/share${q}`, { token: a.token, body: { label: 'Bez limitu', scope: 'now', days: null, pin: false } })).status).toBe(201);
+    expect((await h.api('POST', `/v1/me/share${q}`, { token: a.token, body: { label: 'Krótki', scope: 'now', days: 1, pin: false } })).status).toBe(201);
+    const links = async () => Number((await h!.ctx.db.query('SELECT count(*)::int AS n FROM share_links WHERE account_id=$1', [a.accountId])).rows[0].n);
+
+    const first = await h.api('GET', '/v1/me/share', { token: a.token });
+    expect(first.headers['cache-control']).toBe('no-store');
+    expect(first.json.links).toHaveLength(2);
+
+    h.clock.advance(8 * 86_400_000);
+    const mid = await h.api('GET', '/v1/me/share', { token: await h.tokenFor(a.accountId) });
+    expect(mid.headers['cache-control']).toBe('no-store');
+    expect(mid.json.links.find((l: { label: string }) => l.label === 'Krótki').expired).toBe(true);
+    expect(await links()).toBe(2);
+
+    h.clock.advance(24 * 86_400_000);
+    const late = await h.api('GET', '/v1/me/share', { token: await h.tokenFor(a.accountId) });
+    expect(late.json.links.map((l: { label: string }) => l.label).sort()).toEqual(['Bez limitu', 'Krótki']);
+    expect(await links()).toBe(2);
+    expect((await runRetention(h.ctx)).shareLinks).toBe(1);
+    const after = await h.api('GET', '/v1/me/share', { token: await h.tokenFor(a.accountId) });
+    expect(after.headers['cache-control']).toBe('no-store');
+    expect(after.json.links.map((l: { label: string }) => l.label)).toEqual(['Bez limitu']);
+    expect(await links()).toBe(1);
   });
 });
 

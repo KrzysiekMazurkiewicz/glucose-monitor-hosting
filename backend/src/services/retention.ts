@@ -49,6 +49,8 @@ export interface RetentionReport {
   magicLinks: number;
   telegramCodes: number;
   schoolTokens: number;
+  /** wygasłe linki Udostępniania (30 dni po expires_at) */
+  shareLinks: number;
 }
 
 const BATCH = 1000;
@@ -56,6 +58,8 @@ const BATCH = 1000;
 const MAX_BATCHES = 20;
 /** wygasłe linki logowania zostają tyle dni (statystyki panelu admina liczą 7 dni wstecz) */
 const LINK_KEEP_DAYS = 30;
+/** wygasłe linki Udostępniania zostają tyle dni po expires_at; dawniej kasował je GET /v1/me/share */
+const SHARE_LINK_KEEP_DAYS = 30;
 
 /** `select` zwraca klucze do usunięcia (z LIMIT $2); każda partia to osobna, krótka instrukcja */
 async function deleteBatched(ctx: Ctx, table: string, key: string, select: string, cutoff: Date): Promise<number> {
@@ -78,12 +82,13 @@ const before = (now: Date, days: number) => new Date(now.getTime() - days * DAY_
  *  - alert_log (godzina i wartość alarmu – dane zdrowotne) starszy niż ALERT_LOG_RETENTION_DAYS, poza `queued`,
  *  - audit_log starszy niż AUDIT_LOG_RETENTION_DAYS (payments nie są ruszane),
  *  - zużyte / wygasłe linki logowania i kody Telegrama,
+ *  - wygasłe linki Udostępniania (30 dni po expires_at; GET /v1/me/share ich nie kasuje),
  *  - jawne tokeny linków szkolnych sprzed migracji 021 (szyfruje je, nie kasuje).
  */
 export async function runRetention(ctx: Ctx): Promise<RetentionReport> {
   const now = ctx.clock.now();
   const r = ctx.config.retention;
-  const rep: RetentionReport = { outbox: 0, webhookEvents: 0, alertLog: 0, auditLog: 0, magicLinks: 0, telegramCodes: 0, schoolTokens: 0 };
+  const rep: RetentionReport = { outbox: 0, webhookEvents: 0, alertLog: 0, auditLog: 0, magicLinks: 0, telegramCodes: 0, schoolTokens: 0, shareLinks: 0 };
   if (r.outboxDays > 0) {
     rep.outbox = await deleteBatched(ctx, 'email_outbox', 'id',
       `SELECT id FROM email_outbox WHERE created_at < $1 AND status IN ('sent','failed') LIMIT $2`, before(now, r.outboxDays));
@@ -103,6 +108,8 @@ export async function runRetention(ctx: Ctx): Promise<RetentionReport> {
     `SELECT token_hash FROM magic_links WHERE expires_at < $1 LIMIT $2`, before(now, LINK_KEEP_DAYS));
   rep.telegramCodes = await deleteBatched(ctx, 'telegram_link_codes', 'code',
     `SELECT code FROM telegram_link_codes WHERE expires_at < $1 LIMIT $2`, before(now, 1));
+  rep.shareLinks = await deleteBatched(ctx, 'share_links', 'id',
+    `SELECT id FROM share_links WHERE expires_at IS NOT NULL AND expires_at < $1 LIMIT $2`, before(now, SHARE_LINK_KEEP_DAYS));
   rep.schoolTokens = await sealLegacySchoolTokens(ctx);
   if (Object.values(rep).some((x) => x > 0)) ctx.log.info({ task: 'retention', ...rep }, 'retention: old rows deleted');
   return rep;

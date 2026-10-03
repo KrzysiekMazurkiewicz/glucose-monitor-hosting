@@ -25,8 +25,6 @@ const REPORT_DAYS = 14;
 const MAX_LINKS = 20;
 const PIN_TRIES = 5;
 const LOCK_MS = 15 * MIN;
-/** wygasłe linki znikają z listy po 30 dniach */
-const EXPIRED_KEEP_MS = 30 * DAY_MS;
 
 export const shareBody = z.object({
   label: z.string().trim().min(1).max(40),
@@ -78,10 +76,9 @@ function linkView(ctx: Ctx, l: LinkRow, list: PersonRow[], now: number) {
   };
 }
 
-/** GET /v1/me/share – linki konta i kto jeszcze ma dostęp (Telegram, link szkolny) */
+/** GET /v1/me/share – linki konta i kto jeszcze ma dostęp (Telegram, link szkolny). Czysty odczyt: wygasłe linki kasuje zadanie retention, nie ten GET. */
 export async function listShare(ctx: Ctx, accountId: string) {
   const now = ctx.clock.now();
-  await ctx.db.query('DELETE FROM share_links WHERE account_id=$1 AND expires_at < $2', [accountId, new Date(now.getTime() - EXPIRED_KEEP_MS)]);
   const list = await people(ctx, accountId);
   const links = (await ctx.db.query('SELECT * FROM share_links WHERE account_id=$1 ORDER BY created_at DESC', [accountId])).rows as LinkRow[];
   const telegram = (await ctx.db.query('SELECT name, enabled FROM alert_recipients WHERE account_id=$1 ORDER BY created_at', [accountId])).rows as { name: string; enabled: boolean }[];

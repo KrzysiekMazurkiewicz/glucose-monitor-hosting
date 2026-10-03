@@ -942,7 +942,9 @@ paths:
     get:
       tags: [me]
       summary: Udostępnianie – linki tylko do odczytu i kto jeszcze ma dostęp
-      description: Linki konta (najnowsze pierwsze; wygasłe znikają po 30 dniach) oraz `others` – odbiorcy na Telegramie (Powiadomienia) i aktywne linki szkolne (Pakiet szkolny).
+      description: |
+        Linki konta (najnowsze pierwsze) oraz `others` – odbiorcy na Telegramie (Powiadomienia) i aktywne linki szkolne (Pakiet szkolny).
+        `Cache-Control: no-store` (odpowiedź niesie URL z tokenem). Czysty odczyt: wygasłe linki (30 dni po `expires_at`) kasuje zadanie retencji schedulera, nie ten GET.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ShareList' } } } }
