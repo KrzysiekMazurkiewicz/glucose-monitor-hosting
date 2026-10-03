@@ -57,6 +57,7 @@ import type {
   AapsVersionsDto,
   TherapyDto,
   AdminPlanDto,
+  FeaturePreviewDto,
   AdminPlanUpdate,
   AlertPersonDto,
   AlertRecipientDto,
@@ -84,7 +85,7 @@ import type {
   PaymentCapabilitiesDto,
   PaymentMethodInfoDto,
   PaymentDto,
-  PlanDto,
+  PlansCatalogDto,
   RenewRequest,
   RenewResponseDto,
   RestartResultDto,
@@ -110,8 +111,8 @@ export interface CallOptions {
 
 export interface GlucoApi {
   /* public */
-  /** GET /v1/plans */
-  getPlans(o?: CallOptions): Promise<PlanDto[]>;
+  /** GET /v1/plans → `{ suggestedCurrency, items }`. `suggestedCurrency` is a hint. */
+  getPlans(o?: CallOptions): Promise<PlansCatalogDto>;
   /** GET /v1/status (seats come from here – there is no /capacity) */
   getStatus(o?: CallOptions): Promise<StatusDto>;
   /** GET /v1/version (public): `{version, commit, builtAt, env}`. `builtAt` is ISO 8601 or null. No session, no CSRF. */
@@ -222,7 +223,7 @@ export interface GlucoApi {
   /** GET /v1/school/:token – the teacher view, no login (404 for an unknown / turned-off link); `showValue` false → no `value` / `delta5` in the response */
   getTeacherView(token: string, o?: CallOptions): Promise<TeacherViewDto>;
   /** POST /v1/promo/check – the price with a promo code before paying (422 promo_invalid + errors[0].code) */
-  checkPromo(body: { code: string; planId: string }): Promise<PromoQuoteDto>;
+  checkPromo(body: { code: string; planId: string; interval?: 'month' | 'year'; currency?: 'EUR' | 'PLN' | 'USD' }): Promise<PromoQuoteDto>;
   /** GET /v1/me/alerts – alarm rules of every person, Telegram recipients, channels, history (Opieka › Powiadomienia) */
   getAlerts(o?: CallOptions): Promise<AlertsDto>;
   /** PUT /v1/me/alerts – rules and quiet hours of one person (422 validation_error for a threshold out of range); `quiet.muteLow` silences the ordinary low at night too */
@@ -334,8 +335,10 @@ export interface GlucoApi {
   getAdminSettings(o?: CallOptions): Promise<AdminSettingsDto>;
   /** GET /v1/admin/plans – the price list with subscribers per plan */
   getAdminPlans(o?: CallOptions): Promise<{ items: AdminPlanDto[] }>;
-  /** PUT /v1/admin/plans/:id – price, name, active, trial length (422 too_small / trial_plan / not_trial) */
+  /** PUT /v1/admin/plans/:id – the whole module (422 too_small / trial_plan / not_trial / plus_yearly_only / unknown_feature) */
   updateAdminPlan(id: string, body: AdminPlanUpdate): Promise<AdminPlanDto>;
+  /** POST /v1/admin/plans/:id/features/preview – how many customers a feature change would touch; nothing is saved */
+  previewAdminPlanFeatures(id: string, body: { features: string[]; featureRemoval?: 'retain' | 'end_of_period' }): Promise<FeaturePreviewDto>;
   getPromoCodes(o?: CallOptions): Promise<{ items: PromoCodeDto[] }>;
   /** POST /v1/admin/promo-codes – 409 promo_exists */
   createPromoCode(body: PromoCodeCreate): Promise<PromoCodeDto>;

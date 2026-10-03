@@ -42,7 +42,8 @@ import type {
   PaymentInfoDto,
   PaymentMethodInfoDto,
   PaymentMethodType,
-  PlanDto,
+  PlansCatalogDto,
+  FeaturePreviewDto,
   ProblemCode,
   ProblemDetails,
   ProvisionStep,
@@ -114,10 +115,10 @@ import { AAPS_KEYS_MAX, AAPS_REFRESH_MIN_MS, adminWindowDto, mockNextWindowStart
 import { buildCsv, buildJournal, buildMealCards, buildReport, buildTherapy, checkEntry, loopMealAt, normalizeTags, tzOf, unitsOf } from './journal';
 import { PAYMENT_METHOD_TYPES, canTransition } from '../types';
 import { emitSessionExpired } from '@/lib/sessionEvents';
-import { BACKEND_PLANS, INCIDENTS, METHOD_CURRENCY_RESTRICTIONS, RESERVED_SUBDOMAINS, capabilities, enabledMethods, methodMode, paymentMethods, planById } from './catalog';
+import { FEATURE_CATALOG, INCIDENTS, METHOD_CURRENCY_RESTRICTIONS, MIN_CHARGE, RESERVED_SUBDOMAINS, capabilities, cloneCatalog, enabledMethods, methodMode, paymentMethods, plansResponse, resolveOffer, yearlyHintMinor, type CatalogPlan, type ResolvedOffer } from './catalog';
 import type { CheckoutKind, CheckoutRec, Db } from './db';
 import { nextId } from './db';
-import { DEMO_EMAIL, RETENTION_DAYS, invoicePdfUrl, makeBackups, seedCustomer, subscriptionPlan } from './seed';
+import { DEMO_EMAIL, RETENTION_DAYS, entitlementsOf, invoicePdfUrl, makeBackups, seedCustomer, subscriptionPlan } from './seed';
 import { emailOk, subdomainProblem } from '@/lib/validation';
 import { DEFAULT_BUILD_WINDOW, validateWindow } from '@/lib/buildWindow';
 import { NS_LANGUAGES, type DataSourceType } from '../types';
@@ -284,7 +285,7 @@ export class MockApi implements GlucoApi {
   }
 
   /** 422 `currency_not_supported_for_method` (backend assertCurrencySupported): BLIK only PLN; a free plan is never checked */
-  private assertCurrencySupported(method: PaymentMethodType, plan: PlanDto): void {
+  private assertCurrencySupported(method: PaymentMethodType, plan: ResolvedOffer): void {
     if (plan.priceMinor === 0) return;
     const allowed = METHOD_CURRENCY_RESTRICTIONS[method];
     if (allowed && !allowed.includes(plan.currency)) {
@@ -387,10 +388,11 @@ export class MockApi implements GlucoApi {
   private settleCheckout(cs: CheckoutRec): void {
     const db = this.db;
     const sub = db.subscription;
-    const plan = planById(cs.planId);
+    const plan = this.lookup(cs.planId, cs.interval, cs.currency);
     cs.status = 'settled';
     if (!sub || !plan) return;
     sub.plan = subscriptionPlan(plan);
+    sub.entitlements = entitlementsOf(plan);
     sub.paymentMethod = cs.method;
     sub.billingMode = cs.billingMode;
     sub.blikMode = cs.method === 'blik' ? cs.billingMode : null;
@@ -437,40 +439,54 @@ export class MockApi implements GlucoApi {
 
   /* ------------------------------------------------------------ catalogue */
 
-  async getPlans(o?: CallOptions): Promise<PlanDto[]> {
+  private catalog(): CatalogPlan[] {
+    return (this.db.planCatalog ??= cloneCatalog());
+  }
+
+  /** resolve a catalog id or a legacy price id; 422 plus_yearly_only, 404 when it is not for sale */
+  private orderable(planId: string, interval?: string | null, currency?: string | null): ResolvedOffer {
+    const r = resolveOffer(this.catalog(), { planId, interval, currency });
+    if (r.kind === 'plus_monthly') fail('plus_yearly_only', 422, 'Plus is available only as a yearly plan');
+    if (r.kind === 'ok' && r.offer.tier !== 'trial' && r.offer.priceMinor > 0 && !r.offer.purchasable) {
+      fail('price_not_purchasable', 422, 'This price cannot be purchased');
+    }
+    if (r.kind !== 'ok' || !r.offer.active || (r.offer.tier !== 'trial' && r.offer.priceMinor <= 0)) fail('plan_not_found', 404, 'Unknown plan');
+    return r.offer;
+  }
+
+  /** like orderable, but a missing cell returns undefined (renew of an unknown snapshot) */
+  private lookup(planId: string, interval?: string | null, currency?: string | null): ResolvedOffer | undefined {
+    const r = resolveOffer(this.catalog(), { planId, interval, currency });
+    return r.kind === 'ok' ? r.offer : undefined;
+  }
+
+  async getPlans(o?: CallOptions): Promise<PlansCatalogDto> {
     await this.gate(o);
-    return BACKEND_PLANS.map((p) => this.planNow(p.id)!).filter((p) => this.db.planEdits?.[p.id]?.active !== false);
+    return plansResponse(this.catalog(), 'EUR');
   }
 
-  /** a catalogue plan with the admin's price list edits */
-  private planNow(id: string): PlanDto | undefined {
-    const p = planById(id);
-    if (!p) return undefined;
-    const e = this.db.planEdits?.[id];
-    return { ...p, ...(e?.name ? { name: e.name } : {}), ...(e?.priceMinor !== undefined ? { priceMinor: e.priceMinor } : {}), ...(e?.intervalCount ? { intervalCount: e.intervalCount } : {}) };
-  }
-
-  /** the backend's quotePromo (backend/src/services/promo.ts) */
-  private quotePromo(raw: string, plan: PlanDto): PromoQuoteDto {
+  /** the backend's quotePromo (backend/src/services/promo.ts). A code may name the catalog id or a legacy price id. */
+  private quotePromo(raw: string, plan: ResolvedOffer): PromoQuoteDto {
     const code = raw.trim().toUpperCase();
     const p = (this.db.promoCodes ?? []).find((x) => x.code === code);
     const reject = (reason: string, msg: string): never => fail('promo_invalid', 422, msg, { errors: [{ field: 'promoCode', code: reason, message: msg }] });
     if (!p || !p.active) return reject('not_found', 'This code does not exist or is no longer active');
     if (p.validUntil && Date.parse(p.validUntil) <= Date.now()) return reject('expired', 'This code has expired');
     if (p.maxRedemptions !== null && p.redemptions >= p.maxRedemptions) return reject('used_up', 'This code has been used up');
-    if (plan.priceMinor <= 0 || (p.planIds?.length && !p.planIds.includes(plan.id))) return reject('plan', 'This code is not valid for this plan');
+    const ids = [plan.publicId, plan.catalogId, plan.legacyId].filter((x): x is string => !!x);
+    if (plan.priceMinor <= 0 || (p.planIds?.length && !p.planIds.some((id) => ids.includes(id)))) return reject('plan', 'This code is not valid for this plan');
     if (p.amountOffMinor !== null && p.currency !== plan.currency) return reject('currency', 'This code is for another currency');
     if (this.db.session && (this.db.promoUsed ?? []).includes(code)) return reject('already_used', 'You have already used this code');
     const discountMinor = p.percentOff !== null ? Math.round((plan.priceMinor * p.percentOff) / 100) : p.amountOffMinor!;
     const amountMinor = plan.priceMinor - discountMinor;
-    if (amountMinor < (plan.currency === 'PLN' ? 200 : 50)) return reject('too_large', 'The discount is larger than this payment allows');
+    if (amountMinor < MIN_CHARGE[plan.currency]) return reject('too_large', 'The discount is larger than this payment allows');
     return { code, percentOff: p.percentOff, discountMinor, amountMinor, priceMinor: plan.priceMinor, currency: plan.currency };
   }
 
-  async checkPromo(body: { code: string; planId: string }): Promise<PromoQuoteDto> {
+  async checkPromo(body: { code: string; planId: string; interval?: string | null; currency?: string | null }): Promise<PromoQuoteDto> {
     await this.gate();
-    const plan = this.planNow(body.planId);
-    if (!plan) return fail('plan_not_found', 404, 'Unknown plan');
+    const plan = this.lookup(body.planId, body.interval, body.currency);
+    if (!plan || !plan.active || (plan.tier !== 'trial' && plan.priceMinor <= 0)) return fail('plan_not_found', 404, 'Unknown plan');
     return this.quotePromo(body.code, plan);
   }
 
@@ -739,11 +755,11 @@ export class MockApi implements GlucoApi {
     return structuredClone(this.sub(o?.subscriptionId));
   }
 
-  private startCheckout(kind: CheckoutKind, method: PaymentMethodType, plan: PlanDto, billingMode: CheckoutRec['billingMode'], promoCode?: string): PaymentInfoDto {
+  private startCheckout(kind: CheckoutKind, method: PaymentMethodType, plan: ResolvedOffer, billingMode: CheckoutRec['billingMode'], promoCode?: string): PaymentInfoDto {
     const quote = promoCode ? this.quotePromo(promoCode, plan) : null;
     const amountMinor = quote ? quote.amountMinor : plan.priceMinor;
     const id = nextId(this.db, 'cs');
-    const rec: CheckoutRec = { id, kind, method, planId: plan.id, amountMinor, currency: plan.currency, billingMode, status: 'open', confirmAt: null, subscriptionId: this.db.subscription?.id };
+    const rec: CheckoutRec = { id, kind, method, planId: plan.publicId, interval: plan.interval, amountMinor, currency: plan.currency, billingMode, status: 'open', confirmAt: null, subscriptionId: this.db.subscription?.id };
     this.db.checkouts[id] = rec;
     this.db.counters.checkouts += 1;
     return {
@@ -758,7 +774,7 @@ export class MockApi implements GlucoApi {
     };
   }
 
-  private billingModeFor(method: PaymentMethodType, plan: PlanDto): CheckoutRec['billingMode'] {
+  private billingModeFor(method: PaymentMethodType, plan: ResolvedOffer): CheckoutRec['billingMode'] {
     if (plan.priceMinor === 0) return 'manual_renewal';
     return methodMode(method, this.db.flags, plan.currency); // same source as GET /v1/payment-methods
   }
@@ -796,8 +812,7 @@ export class MockApi implements GlucoApi {
           });
         }
       }
-      const plan = this.planNow(req.planId);
-      if (!plan) fail('plan_not_found', 404, 'Unknown plan');
+      const plan = this.orderable(req.planId, req.interval, req.currency);
       this.assertCurrencySupported(req.method ?? 'card', plan);
       const bad = subdomainProblem(req.subdomain);
       if (bad) fail('subdomain_invalid', 422, `Subdomain is not allowed: ${bad}`, { detail: `Subdomain is not allowed: ${bad}`, reason: bad });
@@ -831,6 +846,7 @@ export class MockApi implements GlucoApi {
         id: subId,
         status: 'pending',
         plan: subscriptionPlan(plan),
+        entitlements: entitlementsOf(plan),
         billingMode,
         paymentMethod: effMethod,
         blikMode: effMethod === 'blik' ? billingMode : null,
@@ -881,7 +897,7 @@ export class MockApi implements GlucoApi {
       if (sub.suspensionReason === 'admin') suspendedByAdmin();
       if (sub.billingMode !== 'manual_renewal') fail('not_manual_renewal', 409, 'This subscription renews automatically');
       if (sub.status !== 'active' && sub.status !== 'past_due' && sub.status !== 'suspended') fail('renewal_not_allowed', 409, 'Renewal is not possible in the current state');
-      const plan = this.planNow(sub.plan.id);
+      const plan = this.lookup(sub.plan.id, sub.plan.interval, sub.plan.currency);
       if (!plan || plan.priceMinor === 0) fail('free_plan', 409, 'Free plan cannot be renewed with a payment');
       const method: PaymentMethodType = req.method ?? 'blik';
       this.assertCurrencySupported(method, plan);
@@ -995,12 +1011,13 @@ export class MockApi implements GlucoApi {
       const method: PaymentMethodType = req.method ?? 'card';
       this.assertMethodAvailable(method);
       if (sub.suspensionReason === 'admin') suspendedByAdmin();
-      if (sub.plan.priceMinor > 0) fail('already_paid_plan', 409, 'This Nightscout instance is already on a paid plan');
       if (sub.status !== 'active' && sub.status !== 'past_due' && sub.status !== 'suspended') fail('upgrade_not_allowed', 409, 'The plan cannot be changed in the current state');
-      const plan = this.planNow(req.planId);
-      if (!plan || plan.priceMinor === 0) fail('plan_not_found', 404, 'Unknown plan');
+      const plan = this.orderable(req.planId, req.interval, req.currency);
+      const toPlusYear = plan.catalogId === 'plus' && plan.interval === 'year';
+      const onPlus = sub.plan.tier === 'plus' || sub.plan.id === 'plus';
+      if (sub.plan.priceMinor > 0 && !(toPlusYear && !onPlus)) fail('already_paid_plan', 409, 'This Nightscout instance is already on a paid plan');
       this.assertCurrencySupported(method, plan);
-      return { subscriptionId: sub.id, planId: plan.id, payment: this.startCheckout('upgrade', method, plan, this.billingModeFor(method, plan), req.promoCode) };
+      return { subscriptionId: sub.id, planId: plan.publicId, payment: this.startCheckout('upgrade', method, plan, this.billingModeFor(method, plan), req.promoCode) };
     });
   }
 
@@ -1271,8 +1288,8 @@ export class MockApi implements GlucoApi {
     const slot = this.slots().find((s) => s.subscription.id === subscriptionId)!;
     const ins = slot.instance!;
     const row = this.db.school?.[subscriptionId];
-    const name = ins.subdomain.charAt(0).toUpperCase() + ins.subdomain.slice(1);
-    const card = row?.card ?? { childName: name, className: '', condition: '', lowText: '', highText: '', glucagon: '', contacts: [], lowThreshold: 70, highThreshold: 250 };
+    // empty until the parent types a name — never the Nightscout subdomain (#44)
+    const card = row?.card ?? { childName: '', className: '', condition: '', lowText: '', highText: '', glucagon: '', contacts: [], lowThreshold: 70, highThreshold: 250 };
     return {
       subscriptionId, instanceId: ins.id, subdomain: ins.subdomain, units: ins.settings?.units === 'mmol' ? 'mmol' : 'mg/dl',
       card: { ...card, showValue: card.showValue ?? true },
@@ -1300,7 +1317,7 @@ export class MockApi implements GlucoApi {
     const id = slot.subscription.id;
     const map = (this.db.school ??= {});
     const showValue = body.showValue ?? map[id]?.card.showValue ?? true;
-    map[id] = { token: null, tokenAt: null, viewedAt: null, ...map[id], card: { ...body, showValue, contacts: body.contacts.map((c) => ({ name: c.name.trim(), phone: c.phone.trim() })) } };
+    map[id] = { token: null, tokenAt: null, viewedAt: null, ...map[id], card: { ...body, childName: body.childName.trim(), showValue, contacts: body.contacts.map((c) => ({ name: c.name.trim(), phone: c.phone.trim() })) } };
     this.persist(this.db);
     return this.schoolView(id);
   }
@@ -1346,7 +1363,7 @@ export class MockApi implements GlucoApi {
     // like the backend: a hidden number is not in the response at all
     const showValue = c.showValue !== false;
     return {
-      childName: c.childName, className: c.className, units: g?.units === 'mmol' ? 'mmol' : 'mg/dl', status, showValue,
+      childName: c.childName.trim() || 'Dziecko', className: c.className, units: g?.units === 'mmol' ? 'mmol' : 'mg/dl', status, showValue,
       value: showValue && last ? last[1] : null, direction: last?.[2] ?? null, delta5: showValue && last && prev ? last[1] - prev[1] : null, at: last ? new Date(last[0]).toISOString() : null,
       instruction: status === 'low' ? c.lowText : status === 'high' ? c.highText : '', glucagon: c.glucagon, contacts: c.contacts, lowThreshold: c.lowThreshold, highThreshold: c.highThreshold,
     };
@@ -1973,8 +1990,7 @@ export class MockApi implements GlucoApi {
     return this.idem(key, 'change-plan', req, () => {
       const sub = this.sub();
       if (sub.suspensionReason === 'admin') suspendedByAdmin();
-      const plan = this.planNow(req.planId);
-      if (!plan) fail('plan_not_found', 404, 'Unknown plan');
+      const plan = this.orderable(req.planId, req.interval, req.currency);
       if (plan.priceMinor === 0) fail('validation_error', 422, 'Cannot switch to the trial plan');
       if (sub.plan.priceMinor === 0) {
         // trial → paid needs a payment: one redirect to (mock) Stripe Checkout
@@ -1983,6 +1999,7 @@ export class MockApi implements GlucoApi {
         return { subscription: structuredClone(sub), payment };
       }
       sub.plan = subscriptionPlan(plan);
+      sub.entitlements = entitlementsOf(plan);
       return { subscription: structuredClone(sub), payment: null };
     });
   }
@@ -2001,7 +2018,7 @@ export class MockApi implements GlucoApi {
     return this.idem(key, 'pm-update', {}, () => {
       const sub = this.sub();
       if (sub.suspensionReason === 'admin') suspendedByAdmin();
-      const plan = this.planNow(sub.plan.id);
+      const plan = this.lookup(sub.plan.id, sub.plan.interval, sub.plan.currency);
       if (!plan) fail('plan_not_found', 404, 'Unknown plan');
       this.db.counters.renewals += 1;
       return { subscriptionId: sub.id, payment: this.startCheckout('renewal', 'card', plan, 'recurring') };
@@ -2263,34 +2280,141 @@ export class MockApi implements GlucoApi {
   async getAdminPlans(o?: CallOptions): Promise<{ items: AdminPlanDto[] }> {
     await this.gate(o);
     this.requireAdmin();
-    return { items: BACKEND_PLANS.map((b) => this.adminPlan(b.id)) };
+    return { items: this.catalog().map((p) => this.adminView(p)) };
   }
 
-  private adminPlan(id: string): AdminPlanDto {
-    const p = this.planNow(id)!;
-    const e = this.db.planEdits?.[id];
-    const subscribers = this.db.adminCustomers.filter((c) => c.accountStatus === 'active' && (p.priceMinor === 0 ? c.plan === 'trial' : c.plan !== 'trial' && c.mrrMinorEur !== null && (p.currency === 'EUR') === !c.country?.startsWith('PL'))).length;
-    return { id: p.id, name: p.name, priceMinor: p.priceMinor, currency: p.currency, interval: p.interval, intervalCount: p.intervalCount, active: e?.active ?? true, trial: p.priceMinor === 0, subscribers, editedAt: e?.editedAt ?? null, minPriceMinor: p.priceMinor === 0 ? 0 : p.currency === 'PLN' ? 200 : 50 };
+  private adminView(p: CatalogPlan): AdminPlanDto {
+    const prices: AdminPlanDto['prices'] = {};
+    const yearlyHint: AdminPlanDto['yearlyHintMinor'] = {};
+    for (const currency of ['EUR', 'PLN', 'USD'] as const) {
+      for (const interval of ['month', 'year'] as const) {
+        const c = p.prices[interval]?.[currency];
+        if (!c) continue;
+        (prices[interval] ??= {})[currency] = { priceMinor: c.priceMinor, stripePriceId: c.stripePriceId ?? null, editedAt: c.editedAt ?? null, legacyId: c.legacyId };
+      }
+      const month = p.prices.month?.[currency]?.priceMinor;
+      yearlyHint[currency] = month && month > 0 ? yearlyHintMinor(month) : null;
+    }
+    return {
+      id: p.id,
+      name: p.name,
+      description: p.description,
+      tier: p.tier,
+      active: p.active,
+      recommended: p.recommended,
+      sortOrder: p.sortOrder,
+      intervals: [...p.intervals],
+      planVersion: p.planVersion,
+      trialDays: p.tier === 'trial' ? p.trialDays : null,
+      features: p.features.map((f) => ({ ...f })),
+      prices,
+      yearlyHintMinor: yearlyHint,
+      subscribers: p.subscribers,
+      editedAt: p.editedAt,
+      minPriceMinor: p.tier === 'trial' ? 0 : null,
+    };
   }
 
   async updateAdminPlan(id: string, body: AdminPlanUpdate): Promise<AdminPlanDto> {
     await this.gate();
     this.requireAdmin();
     this.csrfCheck();
-    const p = this.planNow(id);
+    const plans = this.catalog();
+    const p = plans.find((x) => x.id === id);
     if (!p) return fail('plan_not_found', 404, 'Unknown plan');
-    const trial = p.priceMinor === 0;
-    const min = trial ? 0 : p.currency === 'PLN' ? 200 : 50;
+    if (body.prices && p.tier === 'plus' && body.prices.some((c) => c.interval === 'month')) {
+      fail('plus_yearly_only', 422, 'Plus has no monthly price');
+    }
     const errors: FieldProblem[] = [];
-    if (body.priceMinor !== undefined && trial && body.priceMinor !== 0) errors.push({ field: 'priceMinor', code: 'trial_plan', message: 'The trial plan stays free' });
-    if (body.priceMinor !== undefined && !trial && (!Number.isInteger(body.priceMinor) || body.priceMinor < min)) errors.push({ field: 'priceMinor', code: 'too_small', message: `At least ${min}` });
-    if (body.trialDays !== undefined && !(trial && p.interval === 'day')) errors.push({ field: 'trialDays', code: 'not_trial', message: 'Only the trial plan has a length in days' });
+    if (body.trialDays !== undefined && p.tier !== 'trial') errors.push({ field: 'trialDays', code: 'not_trial', message: 'Only the trial plan has a length in days' });
+    if (body.prices && p.tier === 'trial') errors.push({ field: 'prices', code: 'trial_plan', message: 'The trial plan stays free' });
+    if (body.prices && p.tier !== 'trial') {
+      for (const cell of body.prices) {
+        if (cell.priceMinor > 0 && cell.priceMinor < MIN_CHARGE[cell.currency]) {
+          errors.push({ field: 'prices', code: 'too_small', message: `At least ${MIN_CHARGE[cell.currency]} (provider minimum) for ${cell.currency}` });
+        }
+      }
+    }
+    if (body.features) {
+      const known = new Set(FEATURE_CATALOG.map((f) => f.key));
+      for (const key of body.features) if (!known.has(key)) errors.push({ field: 'features', code: 'unknown_feature', message: key });
+    }
     if (errors.length) invalid(errors);
-    const edits = (this.db.planEdits ??= {});
-    edits[id] = { ...edits[id], ...(body.name ? { name: body.name.trim() } : {}), ...(body.priceMinor !== undefined ? { priceMinor: body.priceMinor } : {}), ...(body.active !== undefined ? { active: body.active } : {}), ...(body.trialDays ? { intervalCount: body.trialDays } : {}), editedAt: new Date().toISOString() };
+    const now = new Date().toISOString();
+    // backend adminUpdatePlan: the version moves only with a price, the trial length or the feature set
+    let versionBump = false;
+    if (body.name !== undefined) p.name = body.name.trim();
+    if (body.description !== undefined) p.description = body.description.trim();
+    if (body.active !== undefined) p.active = body.active;
+    if (body.recommended !== undefined) p.recommended = body.recommended;
+    if (body.trialDays !== undefined && body.trialDays !== p.trialDays) {
+      p.trialDays = body.trialDays;
+      versionBump = true;
+    }
+    if (body.prices && p.tier !== 'trial') {
+      for (const cell of body.prices) {
+        const row = (p.prices[cell.interval] ??= {});
+        const prev = row[cell.currency];
+        const same = prev?.priceMinor === cell.priceMinor;
+        if (!same) versionBump = true;
+        row[cell.currency] = { priceMinor: cell.priceMinor, legacyId: prev?.legacyId ?? null, purchasable: prev?.purchasable ?? true, stripePriceId: same ? prev?.stripePriceId ?? null : null, editedAt: now };
+      }
+      const intervals = new Set(p.intervals);
+      for (const cell of body.prices) if (cell.priceMinor > 0) intervals.add(cell.interval);
+      p.intervals = [...intervals];
+    }
+    if (body.features) {
+      const before = p.features.map((f) => f.key).sort().join(',');
+      this.applyFeatureSet(p, body.features, body.featureRemoval ?? 'retain');
+      p.features = body.features.map((key) => FEATURE_CATALOG.find((f) => f.key === key)!);
+      if (before !== [...body.features].sort().join(',')) versionBump = true;
+    }
+    if (versionBump) p.planVersion += 1;
+    p.editedAt = now;
     this.adminLog(`Cennik: ${p.name}`, id);
     this.persist(this.db);
-    return this.adminPlan(id);
+    return this.adminView(p);
+  }
+
+  async previewAdminPlanFeatures(id: string, body: { features: string[]; featureRemoval?: 'retain' | 'end_of_period' }): Promise<FeaturePreviewDto> {
+    await this.gate();
+    this.requireAdmin();
+    this.csrfCheck();
+    const p = this.catalog().find((x) => x.id === id);
+    if (!p) return fail('plan_not_found', 404, 'Unknown plan');
+    const known = new Set(FEATURE_CATALOG.map((f) => f.key));
+    const errors: FieldProblem[] = [];
+    for (const key of body.features) if (!known.has(key)) errors.push({ field: 'features', code: 'unknown_feature', message: key });
+    if (errors.length) invalid(errors);
+    const before = p.features.map((f) => f.key).sort().join(',');
+    const after = [...body.features].sort().join(',');
+    return { affectedCustomers: before === after ? 0 : p.subscribers };
+  }
+
+  /**
+   * Backend applyFeatureSet for the account's own subscriptions on this plan: an added key becomes `plan` (an active grant stays a grant),
+   * a removed `plan` key becomes `retained` (retain) or stays `plan` until the paid period ends (end_of_period; the mock never ends it).
+   */
+  private applyFeatureSet(p: CatalogPlan, nextKeys: string[], removal: 'retain' | 'end_of_period'): void {
+    const current = new Set(p.features.map((f) => f.key));
+    const next = new Set(nextKeys);
+    const added = [...next].filter((k) => !current.has(k));
+    const removed = [...current].filter((k) => !next.has(k));
+    for (const { subscription: s } of this.slots()) {
+      if (s.plan.tier !== p.tier || s.status === 'deleted') continue;
+      const ents = (s.entitlements ??= []);
+      for (const key of added) {
+        const row = ents.find((e) => e.key === key);
+        if (row?.source === 'grant' || row?.source === 'plan') continue;
+        if (row) row.source = 'plan';
+        else ents.push({ key, source: 'plan' });
+      }
+      for (const key of removed) {
+        const row = ents.find((e) => e.key === key);
+        if (row?.source === 'plan' && removal === 'retain') row.source = 'retained';
+      }
+      ents.sort((a, b) => a.key.localeCompare(b.key));
+    }
   }
 
   async getPromoCodes(o?: CallOptions): Promise<{ items: PromoCodeDto[] }> {
@@ -2386,4 +2510,4 @@ export class MockApi implements GlucoApi {
   }
 }
 
-export { BACKEND_PLANS, makeBackups };
+export { makeBackups };

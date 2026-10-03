@@ -122,11 +122,16 @@ export async function markPromoUsed(q: Queryable, subscriptionId: string, now: D
 
 // ------------------------------------------------------------------------------------------------ klient
 
-export const promoCheckBody = z.object({ code: z.string().trim().min(1).max(40), planId: z.string().min(1).max(64) }).strict();
+export const promoCheckBody = z.object({
+  code: z.string().trim().min(1).max(40),
+  planId: z.string().min(1).max(64),
+  interval: z.enum(['month', 'year']).optional(),
+  currency: z.enum(['EUR', 'PLN', 'USD']).optional(),
+}).strict();
 
 /** POST /v1/promo/check – podgląd ceny z kodem przed płatnością (publiczne: zamówienie zaczyna się przed rejestracją) */
 export async function checkPromo(ctx: Ctx, accountId: string | null, b: z.infer<typeof promoCheckBody>) {
-  const offer = await resolveOffer(ctx.db, { planId: b.planId });
+  const offer = await resolveOffer(ctx.db, { planId: b.planId, interval: b.interval, currency: b.currency });
   if (!offer || !offer.active) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
   return quotePromo(ctx.db, ctx.clock.now(), accountId, b.code, {
     id: offer.publicId, price_minor: offer.priceMinor, currency: offer.currency, catalogId: offer.catalogId, legacyId: offer.legacyId, publicId: offer.publicId, tier: offer.tier,

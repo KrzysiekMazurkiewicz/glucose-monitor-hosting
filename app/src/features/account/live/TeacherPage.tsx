@@ -79,6 +79,13 @@ export function TeacherPage() {
   const [now, setNow] = useState(() => Date.now());
   const data = useAsync<TeacherViewDto>((signal) => api.getTeacherView(token, { signal }), [api, token, tick]);
   useEffect(() => {
+    const meta = document.createElement('meta');
+    meta.name = 'robots';
+    meta.content = 'noindex';
+    document.head.appendChild(meta);
+    return () => meta.remove();
+  }, []);
+  useEffect(() => {
     const id = window.setInterval(() => { setTick((x) => x + 1); setNow(Date.now()); }, 60_000);
     return () => window.clearInterval(id);
   }, []);

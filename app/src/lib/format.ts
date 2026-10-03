@@ -1,6 +1,11 @@
 import { localeOf } from '@/config';
 import type { Currency, Iso } from '@/api/types';
 
+/** PLN and USD stay themselves. Anything else is shown as EUR. */
+export function moneyCurrency(code: string): Currency {
+  return code === 'PLN' || code === 'USD' ? code : 'EUR';
+}
+
 /** minor units (cents/grosze) → localised currency string; whole amounts without decimals. */
 export function formatMoney(minor: number, currency: Currency, lang: string): string {
   const major = minor / 100;

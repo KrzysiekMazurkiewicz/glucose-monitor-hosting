@@ -91,7 +91,7 @@ export function defaultDraft(lang: string): Draft {
   return {
     plan: 'trial',
     period: 'month',
-    currency: lang === 'pl' ? 'PLN' : 'EUR',
+    currency: 'EUR',
     currencyTouched: false,
     email: '',
     authMode: 'password',
@@ -167,11 +167,8 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   const [serverIssues, setServerIssues] = useState<SettingsIssue[] | null>(null);
   const [serverSubdomainReason, setServerSubdomainReason] = useState<string | null>(null);
 
-  // PLN is the default currency for the Polish UI until the customer picks one explicitly (derived, no effect)
-  const draft = useMemo<Draft>(
-    () => (stored.currencyTouched ? stored : { ...stored, currency: i18n.language === 'pl' ? 'PLN' : 'EUR' }),
-    [stored, i18n.language],
-  );
+  // Currency starts as the API hint (`suggestedCurrency`), applied once plans load. A choice the customer makes stays.
+  const draft = stored;
 
   useEffect(() => {
     writeJson(session(), KEY, stored);

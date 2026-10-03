@@ -6,7 +6,7 @@ import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AccountShell } from '@/features/dashboard/AccountNav';
-import { usePlans } from '@/features/plans/usePlans';
+import { paidOffered, tierOf, usePlans } from '@/features/plans/usePlans';
 import { formatDate, formatMoney } from '@/lib/format';
 import { methodLabel } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
@@ -74,7 +74,7 @@ export function StartPage() {
   }
 
   const rows = rowsOf(me.data);
-  const paidOffered = !plans.data || plans.data.some((p) => p.priceMinor > 0);
+  const offered = paidOffered(plans.data);
   const byId = new Map((glucose.data ?? []).map((g) => [g.subscriptionId, g]));
 
   return (
@@ -94,12 +94,12 @@ export function StartPage() {
             <section className="flex flex-col rounded-xl border border-border bg-surface" aria-labelledby="start-plan-h" data-testid="start-plans">
               <div className="flex flex-wrap items-baseline justify-between gap-3 px-[22px] pb-3 pt-5">
                 <h2 id="start-plan-h" className="m-0 text-[1.05rem] font-bold">{L.home.planH}</h2>
-                <span className="text-[0.8rem] text-muted">{paidOffered ? L.home.planP : L.home.planTestMode}</span>
+                <span className="text-[0.8rem] text-muted">{offered ? L.home.planP : L.home.planTestMode}</span>
               </div>
               <ul className="m-0 list-none p-0">
                 {rows.map((r) => {
                   const g = byId.get(r.sub.id);
-                  const action = actionOf(r.sub, paidOffered);
+                  const action = actionOf(r.sub, offered);
                   const plan = monthlyPlan(r.sub, plans.data, lang);
                   const method = r.sub.paymentMethod && r.sub.paymentMethod !== 'none' ? methodLabel(t, r.sub.paymentMethod) : L.noMethod;
                   const grant = isGranted(r.sub) ? r.sub.grant! : null;
@@ -126,8 +126,8 @@ export function StartPage() {
                         </span>
                       ) : (
                       <span className="ml-auto flex flex-wrap items-center justify-end gap-3">
-                        <PlanSwitch L={L} />
-                        <span className="min-w-[60px] text-right text-[1.1rem] font-extrabold">{plan ? formatMoney(plan.priceMinor, plan.currency as Currency, lang) : L.dash}</span>
+                        <PlanSwitch tier={tierOf(r.sub.plan)} />
+                        <span className="min-w-[60px] text-right text-[1.1rem] font-extrabold">{plan ? <>{formatMoney(plan.priceMinor, plan.currency as Currency, lang)} <span className="text-[0.7rem] font-semibold text-muted">{plan.interval === 'year' ? L.perYear : L.perMonth}</span></> : L.dash}</span>
                         {action === 'upgrade' || action === 'pay' || action === 'resume' ? (
                           <button type="button" onClick={() => pay.open(r.sub, action)} data-testid="start-row-cta" className="h-[38px] whitespace-nowrap rounded-[10px] bg-primary px-3.5 text-[0.8rem] font-bold text-primary-foreground hover:bg-primary-hover">{label}</button>
                         ) : (
@@ -143,11 +143,15 @@ export function StartPage() {
             </section>
             <div className="flex flex-wrap gap-4">
               {rows.some((r) => isTrial(r.sub)) ? <Without rows={rows} lang={lang} L={L} /> : null}
-              <section className="flex flex-[1_1_320px] flex-col gap-2.5 rounded-xl bg-primary-soft p-[22px]" data-testid="start-plus">
-                <h2 className="m-0 flex items-center gap-2 text-[0.95rem] font-bold text-primary"><Clock3 aria-hidden="true" className="h-4 w-4" />{L.home.plusH}</h2>
-                <p className="m-0 text-[0.875rem] leading-relaxed">{L.home.plusP}</p>
-                <p className="m-0 text-[0.8rem] leading-normal text-muted">{L.home.plusFree}</p>
-              </section>
+              {plans.data?.items.some((p) => p.tier === 'plus') ? (
+                <section className="flex flex-[1_1_320px] flex-col gap-2.5 rounded-xl bg-primary-soft p-[22px]" data-testid="start-plus">
+                  <h2 className="m-0 text-[0.95rem] font-bold text-primary">{L.plus}</h2>
+                  <ul className="m-0 list-none p-0 text-[0.875rem]">
+                    {(plans.data.items.find((p) => p.tier === 'plus')?.features ?? []).map((f) => <li key={f.key}>{lang.startsWith('pl') ? f.labelPl : f.labelEn}</li>)}
+                  </ul>
+                  <Link to="/dashboard/billing#your-plan" className="text-[0.875rem] font-bold text-primary">{L.home.toBilling}</Link>
+                </section>
+              ) : null}
             </div>
           </>
         )}
@@ -158,14 +162,11 @@ export function StartPage() {
 }
 
 /** Hosting / Plus switch of a person; Plus does not exist yet, so it is greyed with "soon" */
-export function PlanSwitch({ L }: { L: LiveText }) {
+export function PlanSwitch({ tier }: { L?: LiveText; tier?: 'trial' | 'standard' | 'plus' }) {
+  const { t } = useTranslation();
+  const label = tier === 'plus' ? t('p_plus') : tier === 'trial' ? t('p_trial') : t('p_standard');
   return (
-    <span role="group" aria-label={L.plus} className="flex gap-0.5 rounded-[10px] bg-surface2 p-[3px]">
-      <span aria-current="true" className="rounded-lg bg-surface px-3 py-1.5 text-[0.8rem] font-semibold text-foreground shadow-[0_1px_2px_rgba(20,32,30,0.08)]">{L.hosting}</span>
-      <button type="button" disabled title={L.soonHint} className="flex cursor-not-allowed items-center gap-1 rounded-lg px-3 py-1.5 text-[0.8rem] font-semibold text-g-soon">
-        {L.plus}<span className="text-[0.65rem] font-medium">({L.soon})</span>
-      </button>
-    </span>
+    <span className="rounded-lg bg-surface px-3 py-1.5 text-[0.8rem] font-semibold text-foreground shadow-[0_1px_2px_rgba(20,32,30,0.08)]">{label}</span>
   );
 }
 
@@ -200,7 +201,7 @@ function HeroCard({ rows, now, lang, L, daysLabel }: { rows: Row[]; now: number;
         {copy.desc ? <span className="max-w-[560px] text-[0.95rem] leading-relaxed text-[#C9D1CF] text-pretty">{copy.desc}</span> : null}
         <div className="flex flex-wrap gap-2.5 pt-1">
           <Link to="/dashboard/billing" className="flex h-12 items-center rounded-[13px] px-[22px] text-[0.95rem] font-extrabold text-[#14201E] no-underline hover:text-[#14201E] hover:opacity-90" style={{ background: c.accent }}>{copy.cta}</Link>
-          <Link to="/dashboard/billing#plany" className="flex h-12 items-center rounded-[13px] border border-white/20 px-[18px] text-[0.95rem] font-semibold text-[#F6F4EF] no-underline hover:bg-white/6 hover:text-white">{h.compare}</Link>
+          <Link to="/dashboard/billing#your-plan" className="flex h-12 items-center rounded-[13px] border border-white/20 px-[18px] text-[0.95rem] font-semibold text-[#F6F4EF] no-underline hover:bg-white/6 hover:text-white">{h.compare}</Link>
         </div>
       </div>
       {days !== null && kind !== 'suspended' && kind !== 'overdue' ? (
@@ -297,20 +298,25 @@ function Tiles({ rows, glucose, lang, L }: { rows: Row[]; glucose: GlucoseItemDt
 }
 
 function Total({ rows, plans, lang, L }: { rows: Row[]; plans: Parameters<typeof monthlyPlan>[1]; lang: string; L: LiveText }) {
-  const sums = new Map<string, number>();
+  const sums = new Map<string, { currency: Currency; interval: 'month' | 'year'; minor: number }>();
   for (const r of rows) {
     if (r.sub.status === 'pending' || isGranted(r.sub)) continue;
     const p = monthlyPlan(r.sub, plans, lang);
-    if (p) sums.set(p.currency, (sums.get(p.currency) ?? 0) + p.priceMinor);
+    if (!p) continue;
+    const interval = p.interval === 'year' ? 'year' : 'month';
+    const key = `${p.currency}|${interval}`;
+    const cur = sums.get(key) ?? { currency: p.currency as Currency, interval, minor: 0 };
+    cur.minor += p.priceMinor;
+    sums.set(key, cur);
   }
-  const sum = [...sums].map(([cur, minor]) => formatMoney(minor, cur as Currency, lang)).join(' + ');
+  const sum = [...sums.values()].map((s) => `${formatMoney(s.minor, s.currency, lang)} ${s.interval === 'year' ? L.perYear : L.perMonth}`).join(' + ');
   const first = trialEndOf(rows);
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-b-xl border-t border-border bg-surface2/50 px-[22px] py-4">
       <span className="text-[0.875rem] text-muted" data-testid="start-total">
         {sum ? (
           <>
-            {L.home.total} <b className="text-[1.1rem] text-foreground">{sum}</b> {L.perMonth}
+            {L.home.total} <b className="text-[1.1rem] text-foreground">{sum}</b>
             {first ? <span className="whitespace-nowrap"> · {fill(L.home.firstPayment, { date: formatDate(first, lang) })}</span> : null}
           </>
         ) : L.dash}

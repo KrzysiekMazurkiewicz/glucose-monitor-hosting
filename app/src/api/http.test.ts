@@ -41,11 +41,11 @@ function memStorage(initial: Record<string, string> = {}) {
 const CHECKOUT = { planId: 'standard-month-pln', subdomain: 'abc', apiSecret: 'a-very-long-secret', settings: { units: 'mg/dl' as const }, method: 'blik' as const };
 
 describe('HTTP adapter – paths and DTO shapes from openapi.yaml', () => {
-  it('prefixes every path with /v1 and unwraps {items} for GET /plans', async () => {
-    const plan = { id: 'trial-14d', name: 'Trial', priceMinor: 0, currency: 'EUR', interval: 'day', intervalCount: 14, maxInstances: 1 };
-    const { fetchImpl, calls } = fakeFetch(() => json({ items: [plan] }));
+  it('prefixes every path with /v1 and returns suggestedCurrency with items for GET /plans', async () => {
+    const body = { suggestedCurrency: 'EUR' as const, items: [{ id: 'trial', name: 'Trial', description: '', tier: 'trial' as const, intervals: [], sortOrder: 0, recommended: false, trialDays: 14, features: [], prices: {} }] };
+    const { fetchImpl, calls } = fakeFetch(() => json(body));
     const api = createHttpApi('https://api.example.test', { fetchImpl });
-    expect(await api.getPlans()).toEqual([plan]);
+    expect(await api.getPlans()).toEqual(body);
     expect(calls[0]?.url).toBe('https://api.example.test/v1/plans');
   });
 

@@ -46,15 +46,18 @@ export function buildInstanceSettings(d: Draft): InstanceSettingsDto | undefined
   return out;
 }
 
-/** POST /v1/checkout body. `method` is left out for the free plan. */
-export function buildCheckout(d: Draft, s: Secrets, planId: string): CheckoutRequest {
+/** POST /v1/checkout body. Catalog id + interval + currency. Plus is always yearly. `method` is left out for the free plan. */
+export function buildCheckout(d: Draft, s: Secrets, offer: { id: string; tier: 'trial' | 'standard' | 'plus'; priceMinor: number }): CheckoutRequest {
   const instanceSettings = buildInstanceSettings(d);
+  const free = offer.tier === 'trial' || offer.priceMinor === 0;
+  const interval = offer.tier === 'plus' ? 'year' : d.period;
   return {
-    planId,
+    planId: offer.id,
+    ...(free ? {} : { interval, currency: d.currency }),
     subdomain: d.subdomain.trim().toLowerCase(),
     apiSecret: s.apiSecret,
     settings: { units: wireUnits(d.units), timezone: d.timeZone, language: d.nsLang },
-    method: planId === 'trial-14d' ? undefined : d.pay,
+    method: free ? undefined : d.pay,
     ...(instanceSettings ? { instanceSettings } : {}),
   };
 }

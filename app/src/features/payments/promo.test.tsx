@@ -49,4 +49,12 @@ describe('promo code in the order', () => {
     await waitFor(() => expect(go).toHaveBeenCalledTimes(1));
     expect(sent).toEqual(['START20']);
   });
+
+  it('a Plus code is checked with the catalog id, the year and the currency', async () => {
+    const api = makeApi((db) => {
+      db.promoCodes = [{ code: 'PLUS10', percentOff: 10, amountOffMinor: null, currency: null, planIds: ['plus'], maxRedemptions: null, redemptions: 0, validUntil: null, active: true, note: null, createdAt: new Date().toISOString() }];
+    });
+    await expect(api.checkPromo({ code: 'PLUS10', planId: 'plus' })).rejects.toMatchObject({ problem: { status: 404, code: 'plan_not_found' } });
+    await expect(api.checkPromo({ code: 'PLUS10', planId: 'plus', interval: 'year', currency: 'EUR' })).resolves.toMatchObject({ code: 'PLUS10', priceMinor: 4990, currency: 'EUR' });
+  });
 });

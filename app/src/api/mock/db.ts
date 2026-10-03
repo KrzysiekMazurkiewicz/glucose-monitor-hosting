@@ -20,6 +20,7 @@ import type { MockAaps } from './aaps';
 import type { MockSupplies } from './gear';
 import type { MockAlerts } from './alerts';
 import type { MockConsole } from './adminConsole';
+import type { CatalogPlan } from './catalog';
 
 export interface MockFlags {
   /** every call fails with a network error (TypeError-like) */
@@ -58,6 +59,8 @@ export interface CheckoutRec {
   kind: CheckoutKind;
   method: PaymentMethodType;
   planId: string;
+  /** billing interval, so a catalog id (Plus) still resolves when the webhook lands */
+  interval?: string;
   amountMinor: number;
   currency: string;
   billingMode: BillingMode;
@@ -129,8 +132,10 @@ export interface Db {
   supplies?: Record<string, MockSupplies>;
   /** Powiadomienia: rules per subscription, Telegram recipients of the account, history */
   alerts?: MockAlerts;
-  /** price list edits from the admin console (over the catalogue) */
+  /** price list edits from the admin console (over the catalogue) — legacy shape, unused by the module editor */
   planEdits?: Record<string, { name?: string; priceMinor?: number; active?: boolean; intervalCount?: number; editedAt: string }>;
+  /** live catalogue (GET /v1/plans and GET /v1/admin/plans). Missing = DEFAULT_CATALOG. */
+  planCatalog?: CatalogPlan[];
   promoCodes?: PromoCodeDto[];
   /** Pakiet szkolny per subscription: the card and the teacher link token */
   school?: Record<string, { card: SchoolCardInput; token: string | null; tokenAt: string | null; viewedAt: string | null; expiresAt?: string | null }>;

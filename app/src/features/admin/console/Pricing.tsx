@@ -2,7 +2,8 @@ import { Plus } from 'lucide-react';
 import { useState } from 'react';
 import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
-import type { AdminPlanDto, PlanDto, ProblemDetails, PromoCodeCreate, PromoCodeDto } from '@/api/types';
+import type { AdminPlanDto, ProblemDetails, PromoCodeCreate, PromoCodeDto } from '@/api/types';
+import { PlanModules } from './PlanEditor';
 import { useLive } from '@/components/Live';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Dialog, DialogClose, DialogContent } from '@/components/ui/dialog';
@@ -98,7 +99,6 @@ const de: PT = { ...en, title: 'Preise & Aktionen', plansH: 'Pakete', promosH: '
 const textOf = (lang: string): PT => ({ pl, en, de } as Record<string, PT>)[lang.slice(0, 2)] ?? en;
 
 const toMinor = (v: string) => Math.round(Number(v.replace(',', '.')) * 100);
-const fromMinor = (m: number) => (m / 100).toFixed(2);
 
 export function Pricing() {
   const { T, lang } = useConsole();
@@ -106,39 +106,15 @@ export function Pricing() {
   const api = useApi();
   const plans = useAsync<{ items: AdminPlanDto[] }>((signal) => api.getAdminPlans({ signal }), [api]);
   const promos = useAsync<{ items: PromoCodeDto[] }>((signal) => api.getPromoCodes({ signal }), [api]);
-  const [edit, setEdit] = useState<AdminPlanDto | null>(null);
   const [creating, setCreating] = useState(false);
-  const date = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', year: 'numeric' });
   const th = 'px-5 py-2.5 text-left text-[0.7rem] font-bold uppercase tracking-[0.06em] text-muted';
-  const td = 'px-5 py-3 align-middle';
 
   return (
     <>
       <PageTitle title={P.title} sub={P.sub} />
       <Section a={plans} T={T} h="h-48">
         {(d) => (
-          <section className={cn(card, 'overflow-hidden')} aria-labelledby="adm-plans-h" data-testid="admin-plans">
-            <h2 id="adm-plans-h" className="m-0 px-5 pb-2 pt-4 text-[1rem] font-extrabold">{P.plansH}</h2>
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[620px] border-collapse text-[0.875rem]">
-                <thead><tr className="border-b border-border"><th className={th}>{P.colPlan}</th><th className={th}>{P.colPrice}</th><th className={th}>{P.colSubs}</th><th className={th}>{P.colStatus}</th><th className={th}><span className="sr-only">{P.edit}</span></th></tr></thead>
-                <tbody>
-                  {d.items.map((p) => (
-                    <tr key={p.id} className="border-b border-border last:border-0" data-testid={`admin-plan-${p.id}`}>
-                      <td className={td}><b>{p.name}</b><span className={cn('block text-[0.75rem] text-muted', mono)}>{p.id}</span></td>
-                      <td className={cn(td, 'tabular-nums')}>{p.trial ? <>{fill(P.per.day!, { n: p.intervalCount })} · {P.trial}</> : <><b>{money(p.priceMinor, p.currency, lang)}</b> {P.per[p.interval]?.replace('{n}', String(p.intervalCount))}</>}</td>
-                      <td className={cn(td, 'tabular-nums')}>{p.subscribers}</td>
-                      <td className={td}>
-                        <Pill className={p.active ? 'bg-[#E4F4EC] text-[#0B7A52]' : 'bg-surface2 text-muted'}>{p.active ? P.on : P.off}</Pill>
-                        {p.editedAt ? <span className="block pt-1 text-[0.7rem] text-muted">{fill(P.edited, { date: date.format(Date.parse(p.editedAt)) })}</span> : null}
-                      </td>
-                      <td className={cn(td, 'text-right')}><button type="button" className={btnGhost} onClick={() => setEdit(p)}>{P.edit}<span className="sr-only">: {p.name}</span></button></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
+          <PlanModules items={d.items} lang={lang} onSaved={plans.reload} />
         )}
       </Section>
       <Section a={promos} T={T} h="h-48">
@@ -159,7 +135,6 @@ export function Pricing() {
           </section>
         )}
       </Section>
-      {edit ? <PlanDialog p={edit} P={P} lang={lang} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); plans.reload(); }} /> : null}
       {creating && plans.data ? <PromoDialog plans={plans.data.items} P={P} lang={lang} onClose={() => setCreating(false)} onSaved={() => { setCreating(false); promos.reload(); }} /> : null}
     </>
   );
@@ -227,51 +202,10 @@ function useSubmit(onSaved: () => void, okText: string) {
 
 const label = 'grid gap-1.5 text-[0.8rem] font-semibold';
 
-function PlanDialog({ p, P, lang, onClose, onSaved }: { p: AdminPlanDto; P: PT; lang: string; onClose: () => void; onSaved: () => void }) {
+function PromoDialog({ plans, P, onClose, onSaved }: { plans: AdminPlanDto[]; P: PT; lang: string; onClose: () => void; onSaved: () => void }) {
   const api = useApi();
-  const [name, setName] = useState(p.name);
-  const [price, setPrice] = useState(fromMinor(p.priceMinor));
-  const [days, setDays] = useState(String(p.intervalCount));
-  const [active, setActive] = useState(p.active);
-  const { busy, problem, run } = useSubmit(onSaved, P.saved);
-  const priceMinor = toMinor(price);
-  const badPrice = !p.trial && (!Number.isFinite(priceMinor) || priceMinor < p.minPriceMinor);
-  const badDays = p.trial && (!Number.isInteger(Number(days)) || Number(days) < 1 || Number(days) > 90);
-  const save = () => run(() => api.updateAdminPlan(p.id, {
-    ...(name.trim() !== p.name ? { name: name.trim() } : {}),
-    ...(!p.trial && priceMinor !== p.priceMinor ? { priceMinor } : {}),
-    ...(p.trial && Number(days) !== p.intervalCount ? { trialDays: Number(days) } : {}),
-    ...(active !== p.active ? { active } : {}),
-  }));
-  return (
-    <Dialog open onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
-      <DialogContent title={fill(P.editH, { name: p.name })} description={P.editP} className="max-w-[480px]" data-testid="admin-plan-dialog">
-        <form className="grid gap-3.5" onSubmit={(e) => { e.preventDefault(); if (!badPrice && !badDays) void save(); }}>
-          <label className={label}>{P.name}<Input value={name} maxLength={60} onChange={(e) => setName(e.target.value)} /></label>
-          {p.trial ? (
-            <label className={label}>{P.trialDays}<Input type="number" min={1} max={90} value={days} onChange={(e) => setDays(e.target.value)} aria-invalid={badDays} /></label>
-          ) : (
-            <label className={label}>{fill(P.price, { cur: p.currency })}
-              <Input inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} aria-invalid={badPrice} aria-describedby="adm-plan-min" data-testid="admin-plan-price" />
-              <span id="adm-plan-min" className="text-[0.75rem] font-normal text-muted">{fill(P.minPrice, { v: money(p.minPriceMinor, p.currency, lang) })}</span>
-            </label>
-          )}
-          <label className="flex items-center gap-2 text-[0.875rem] font-semibold"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} className="h-4 w-4 accent-(--primary)" />{P.active}</label>
-          {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
-          <div className="flex justify-end gap-2.5">
-            <DialogClose asChild><button type="button" className={btnGhost} disabled={busy}>{P.cancel}</button></DialogClose>
-            <button type="submit" className={btnPrimary} disabled={busy || badPrice || badDays} data-testid="admin-plan-save">{busy ? P.saving : P.save}</button>
-          </div>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function PromoDialog({ plans, P, lang, onClose, onSaved }: { plans: AdminPlanDto[]; P: PT; lang: string; onClose: () => void; onSaved: () => void }) {
-  const api = useApi();
-  const paid = plans.filter((p) => !p.trial);
-  const currencies = [...new Set(paid.map((p) => p.currency))];
+  const paid = plans.filter((p) => p.tier !== 'trial');
+  const currencies = ['EUR', 'PLN', 'USD'];
   const [code, setCode] = useState('');
   const [kind, setKind] = useState<'pct' | 'amt'>('pct');
   const [pct, setPct] = useState('20');
@@ -297,7 +231,7 @@ function PromoDialog({ plans, P, lang, onClose, onSaved }: { plans: AdminPlanDto
     };
     return run(() => api.createPromoCode(body), fill(P.created, { code: norm }));
   };
-  const planLabel = (p: PlanDto | AdminPlanDto) => `${p.name} · ${money(p.priceMinor, p.currency, lang)}`;
+  const planLabel = (p: AdminPlanDto) => p.name;
   return (
     <Dialog open onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
       <DialogContent title={P.newH} description={P.newP} className="max-w-[560px]" data-testid="admin-promo-dialog">

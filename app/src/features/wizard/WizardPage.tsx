@@ -62,7 +62,7 @@ export function WizardPage() {
       ) : null}
       <div className="grid items-start gap-7 lg:grid-cols-[1fr_340px]">
         <Card className="min-w-0">
-          {step === 1 ? <StepPlan plans={plans} /> : null}
+          {step === 1 ? <StepPlan /> : null}
           {step === 2 ? <StepAccount /> : null}
           {step === 3 ? <StepNightscout canceled={canceled} /> : null}
           {step === 4 ? <StepPayment /> : null}

@@ -5,11 +5,11 @@ import type { RowAction } from './billingModel';
 
 /** the pay / upgrade dialog, mounted only while open; focus goes back to the button that opened it */
 export function usePayDialog() {
-  const [state, setState] = useState<{ sub: SubscriptionDto; mode: 'pay' | 'resume' | 'upgrade' } | null>(null);
+  const [state, setState] = useState<{ sub: SubscriptionDto; mode: 'pay' | 'resume' | 'upgrade'; target?: 'standard' | 'plus' } | null>(null);
   const opener = useRef<HTMLElement | null>(null);
-  const open = (sub: SubscriptionDto, action: Exclude<RowAction, null>) => {
+  const open = (sub: SubscriptionDto, action: Exclude<RowAction, null>, target?: 'standard' | 'plus') => {
     opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setState({ sub, mode: action === 'renew' ? 'pay' : action });
+    setState({ sub, mode: action === 'renew' ? 'pay' : action, target });
   };
   const close = () => {
     const el = opener.current;
@@ -17,6 +17,6 @@ export function usePayDialog() {
     setState(null);
     window.setTimeout(() => el?.isConnected && el.focus(), 0);
   };
-  const node = state ? <PayDialog open onOpenChange={(o) => { if (!o) close(); }} sub={state.sub} mode={state.mode} /> : null;
+  const node = state ? <PayDialog open onOpenChange={(o) => { if (!o) close(); }} sub={state.sub} mode={state.mode} target={state.target} /> : null;
   return { open, node };
 }

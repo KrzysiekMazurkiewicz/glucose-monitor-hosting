@@ -4,7 +4,7 @@ import type { AdminActivityDto, AdminCustomerDto, AdminGrantDto, AdminInstancesD
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Skeleton } from '@/components/ui/skeleton';
 import type { Async } from '@/lib/async';
-import { formatMoney } from '@/lib/format';
+import { formatMoney, moneyCurrency } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { fill } from '@/features/account/live/text';
 import type { ConsoleText } from '../consoleText';
@@ -112,7 +112,7 @@ export function Section<T>({ a, T, children, h = 'h-32' }: { a: Async<T>; T: Con
   return <Skeleton className={cn('w-full', h)} />;
 }
 
-export const money = (minor: number, currency: Currency | string, lang: string) => formatMoney(minor, (currency === 'PLN' ? 'PLN' : 'EUR') as Currency, lang);
+export const money = (minor: number, currency: Currency | string, lang: string) => formatMoney(minor, moneyCurrency(currency), lang);
 
 export function agoText(iso: string | null, now: number, T: ConsoleText): string {
   if (!iso) return '—';

@@ -15,8 +15,10 @@ export async function run() {
   const st = memStorage();
   const api = adapter.createHttpApi(API, { storage: st, fetchImpl: recordingFetch(() => label) });
   const L = (s: string) => { label = s; };
-  L('getPlans'); const plans = await api.getPlans();
-  check('adapter frontu', 'getPlans() → trial i standard (Plus nieaktywny schowany), maxInstances number, prices.month.PLN.purchasable', Array.isArray(plans) && eq(plans.map((p: any) => p.id).sort(), ['standard', 'trial']) && plans.every((p: any) => typeof p.maxInstances === 'number') && plans.find((p: any) => p.id === 'standard')?.prices?.month?.PLN?.purchasable === true);
+  L('getPlans'); const catalog = await api.getPlans();
+  const plans = catalog?.items;
+  const pln = Array.isArray(plans) ? plans.find((p: any) => p.id === 'standard')?.prices?.month?.PLN : undefined;
+  check('adapter frontu', 'getPlans() → {suggestedCurrency, items}: trial i standard (Plus nieaktywny schowany), maxInstances number, prices.month.PLN.priceMinor i purchasable', ['EUR', 'PLN', 'USD'].includes(catalog?.suggestedCurrency) && Array.isArray(plans) && eq(plans.map((p: any) => p.id).sort(), ['standard', 'trial']) && plans.every((p: any) => typeof p.maxInstances === 'number') && pln?.priceMinor === 1499 && pln?.purchasable === true, show({ suggestedCurrency: catalog?.suggestedCurrency, ids: Array.isArray(plans) ? plans.map((p: any) => p.id).sort() : plans, pln }));
   L('getPaymentCapabilities'); const caps = await api.getPaymentCapabilities();
   check('adapter frontu', 'getPaymentCapabilities(): card/blik/p24/sepa_debit, waluty EUR+PLN, blikMode manual_renewal, reminderDays [7,3,1]', eq(caps.currencies, { card: ['EUR', 'PLN'], blik: ['PLN'], p24: ['PLN'], sepa_debit: ['EUR'] }) && caps.blikMode === 'manual_renewal' && eq(caps.reminderDays, [7, 3, 1]));
   L('getStatus'); check('adapter frontu', 'getStatus() → capacity.{total,taken,free}', typeof (await api.getStatus()).capacity.free === 'number');
@@ -42,7 +44,8 @@ export async function run() {
   const co = await api.checkout({ planId: 'standard-month-pln', subdomain: sub('h'), apiSecret: sec, settings: { units: 'mg/dl' }, method: 'blik', instanceSettings: { units: 'mg/dl', alarmLow: false, bgLow: 62 } }, idem('h'));
   check('adapter frontu', 'checkout() BLIK PLN → CheckoutResponseDto (pending, payment.blikMode manual_renewal)', co.status === 'pending' && co.payment.blikMode === 'manual_renewal');
   L('getSubscription pending'); const hs = await api.getSubscription();
-  check('adapter frontu', 'getSubscription() pending: klucz suspensionReason obecny i null', hs.status === 'pending' && 'suspensionReason' in hs && hs.suspensionReason === null, show(hs));
+  const entOk = Array.isArray(hs.entitlements) && eq([...hs.entitlements].map((e: any) => ({ key: e.key, source: e.source })).sort((a: any, b: any) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0), [{ key: 'backups', source: 'plan' }, { key: 'export', source: 'plan' }, { key: 'support', source: 'plan' }]);
+  check('adapter frontu', 'getSubscription() pending: suspensionReason null oraz entitlements[] (backups, export, support, source plan)', hs.status === 'pending' && 'suspensionReason' in hs && hs.suspensionReason === null && entOk, show({ status: hs.status, suspensionReason: hs.suspensionReason, entitlements: hs.entitlements }));
   L('requestMagicLink'); await api.requestMagicLink(email);
   const th = await newMagicToken(email, new Set());
   L('verifyMagicLink'); const vs = await api.verifyMagicLink(th); wireToken('/v1/auth/magic-link/verify');

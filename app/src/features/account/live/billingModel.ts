@@ -1,5 +1,5 @@
-import type { Currency, InstanceDto, MeDto, PlanDto, SubscriptionDto } from '@/api/types';
-import { findPlan } from '@/features/plans/usePlans';
+import type { Currency, InstanceDto, MeDto, PlanDto, PlansCatalogDto, SubscriptionDto } from '@/api/types';
+import { findPlan, tierOf, upgradeOffer, type PlanOffer } from '@/features/plans/usePlans';
 
 /* Plan and payment state shared by Start and Plan & invoices: one row per Nightscout instance (= subscription). */
 
@@ -35,21 +35,48 @@ export function actionOf(sub: SubscriptionDto, paidOffered: boolean): RowAction 
   return null;
 }
 
-/** currency the customer pays a new plan in: PLN for Polish, otherwise EUR – the other one when the first has no paid plan */
-export function upgradeCurrency(lang: string, plans: PlanDto[] | undefined): Currency {
-  const first: Currency = lang.startsWith('pl') ? 'PLN' : 'EUR';
-  const other: Currency = first === 'PLN' ? 'EUR' : 'PLN';
-  if (!plans || findPlan(plans, 'standard', 'month', first)) return first;
-  return findPlan(plans, 'standard', 'month', other) ? other : first;
+/** Currency of the Standard cell a trial would move to. Suggested first, then any purchasable month, then a year. */
+export function upgradeCurrency(_lang: string, catalog: PlansCatalogDto | undefined): Currency {
+  return upgradeOffer(catalog?.items, catalog?.suggestedCurrency ?? 'EUR')?.currency ?? catalog?.suggestedCurrency ?? 'EUR';
 }
 
-/** monthly price of the plan an instance pays (or would pay after the trial) */
-export function monthlyPlan(sub: SubscriptionDto, plans: PlanDto[] | undefined, lang: string): PlanDto | undefined {
+function moneyCurrency(code: string): Currency {
+  return code === 'PLN' || code === 'USD' ? code : 'EUR';
+}
+
+/** The price this subscription is already on, when the live catalog cell cannot be bought. */
+function snapshotOffer(sub: SubscriptionDto, plan: PlanDto | undefined, tier: 'standard' | 'plus', period: 'month' | 'year', currency: Currency): PlanOffer | undefined {
+  if (sub.plan.priceMinor <= 0) return undefined;
+  const holder: PlanDto = plan ?? {
+    id: tier, name: tier, description: '', tier, intervals: [period], sortOrder: 0, recommended: false, trialDays: null, features: [], prices: {},
+  };
+  return {
+    plan: holder,
+    id: holder.id,
+    promoId: sub.plan.id,
+    tier,
+    priceMinor: sub.plan.priceMinor,
+    currency,
+    interval: period,
+    intervalCount: sub.plan.intervalCount || 1,
+  };
+}
+
+/**
+ * Catalog charge for this subscription’s own interval (a yearly plan stays yearly),
+ * or the monthly Standard price a trial would move to.
+ * A paid plan whose cell is missing or not for sale keeps the price already on the subscription.
+ */
+export function monthlyPlan(sub: SubscriptionDto, catalog: PlansCatalogDto | undefined, _lang: string): PlanOffer | undefined {
+  const items = catalog?.items;
   if (!isTrial(sub)) {
-    const cur: Currency = sub.plan.currency === 'PLN' ? 'PLN' : 'EUR';
-    return findPlan(plans, 'standard', 'month', cur) ?? plans?.find((p) => p.id === sub.plan.id);
+    const cur = moneyCurrency(sub.plan.currency);
+    const period = sub.plan.interval === 'year' ? 'year' : 'month';
+    const tier = tierOf(sub.plan);
+    if (tier !== 'plus' && tier !== 'standard') return undefined;
+    return findPlan(items, tier, period, cur) ?? snapshotOffer(sub, items?.find((p) => p.tier === tier), tier, period, cur);
   }
-  return findPlan(plans, 'standard', 'month', upgradeCurrency(lang, plans));
+  return upgradeOffer(items, catalog?.suggestedCurrency ?? 'EUR');
 }
 
 /** end of the earliest running free trial of the account */

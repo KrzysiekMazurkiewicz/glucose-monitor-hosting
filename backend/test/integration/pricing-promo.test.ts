@@ -213,4 +213,15 @@ describe('Kody promocyjne', () => {
     expect((await buy(u2.token, 'DOWN1')).status).toBe(201);
     expect(await redemptions('DOWN1')).toEqual([{ account_id: u2.accountId, status: 'pending' }]);
   });
+
+  it('Plus: sam id modułu nie wystarcza, z okresem i walutą kod się liczy', async () => {
+    const a = await makeAdmin();
+    const put = await h.api('PUT', '/v1/admin/plans/plus', { token: a.token, body: { prices: [{ interval: 'year', currency: 'EUR', priceMinor: 9900 }], active: true } });
+    expect(put.status).toBe(200);
+    await h.api('POST', '/v1/admin/promo-codes', { token: a.token, body: { code: 'PLUS10', percentOff: 10, planIds: ['plus'] } });
+    expect((await h.api('POST', '/v1/promo/check', { body: { code: 'PLUS10', planId: 'plus' } })).status).toBe(404);
+    const ok = await h.api('POST', '/v1/promo/check', { body: { code: 'PLUS10', planId: 'plus', interval: 'year', currency: 'EUR' } });
+    expect(ok.status).toBe(200);
+    expect(ok.json).toMatchObject({ code: 'PLUS10', priceMinor: 9900, discountMinor: 990, amountMinor: 8910, currency: 'EUR' });
+  });
 });

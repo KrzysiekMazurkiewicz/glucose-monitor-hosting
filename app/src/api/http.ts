@@ -35,7 +35,7 @@ import type {
   CheckoutResponseDto,
   ExportDto,
   MeDto,
-  PlanDto,
+  PlansCatalogDto,
   RenewResponseDto,
   SessionInfoDto,
   SessionTokenDto,
@@ -46,6 +46,7 @@ import type {
   WaitlistResultDto,
   GlucoseItemDto,
   AdminPlanDto,
+  FeaturePreviewDto,
   AlertPersonDto,
   AlertRecipientDto,
   AlertsDto,
@@ -271,7 +272,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
   }
 
   return {
-    getPlans: async (o) => (await get<{ items: PlanDto[] }>('/plans', o)).items,
+    getPlans: (o) => get<PlansCatalogDto>('/plans', o),
     getStatus: (o) => get<StatusDto>('/status', o),
     getSystemVersion: async (o) => parseSystemVersion(await get<unknown>('/version', o)),
     getStatusExtras: () => Promise.resolve(null),
@@ -452,6 +453,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     getAdminSettings: (o) => get<AdminSettingsDto>('/admin/settings', o),
     getAdminPlans: (o) => get<{ items: AdminPlanDto[] }>('/admin/plans', o),
     updateAdminPlan: (id, body) => request<AdminPlanDto>('PUT', `/admin/plans/${encodeURIComponent(id)}`, { body }),
+    previewAdminPlanFeatures: (id, body) => post<FeaturePreviewDto>(`/admin/plans/${encodeURIComponent(id)}/features/preview`, body),
     getPromoCodes: (o) => get<{ items: PromoCodeDto[] }>('/admin/promo-codes', o),
     createPromoCode: (body) => request<PromoCodeDto>('POST', '/admin/promo-codes', { body }),
     updatePromoCode: (code, body) => request<PromoCodeDto>('PATCH', `/admin/promo-codes/${encodeURIComponent(code)}`, { body }),

@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { seedCustomer } from '@/api/mock/seed';
-import type { GlucoseItemDto } from '@/api/types';
+import type { GlucoseItemDto, PlanDto, PlansCatalogDto } from '@/api/types';
 import { redirect } from '@/lib/redirect';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
 import { ago, chartModel, deltaPer5, fmtDelta, fmtValue, gearRows, statusOf } from './model';
@@ -143,18 +143,19 @@ describe('Start (/dashboard) and Plan & invoices (/dashboard/billing)', () => {
     renderApp('/dashboard', api);
     const hero = await screen.findByTestId('start-hero-trial');
     expect(hero).toHaveTextContent('Okres próbny do');
+    expect(within(hero).getByRole('link', { name: 'Porównaj Hosting i Plus' })).toHaveAttribute('href', '/dashboard/billing#your-plan');
     expect(screen.getByTestId('start-days')).toHaveTextContent('9');
     await waitFor(() => expect(screen.getByTestId('start-tile-readings')).not.toHaveTextContent(/^0/));
     expect(screen.getByTestId('start-without')).toHaveTextContent('koniec okresu próbnego');
-    expect(screen.getByTestId('start-plus')).toHaveTextContent('Plus – wkrótce');
-    expect(screen.getAllByRole('button', { name: /Plus/ })[0]).toBeDisabled();
-    // Polish customer → the plan is offered in PLN
-    expect(screen.getByTestId('start-total')).toHaveTextContent(/zł/);
+    expect(screen.getByTestId('start-plus')).not.toHaveTextContent(/wkrótce|coming soon/i);
+    expect(screen.getByTestId('start-plus')).toHaveTextContent('Budowanie AAPS');
+    // suggestedCurrency from the API is EUR, and Standard month has a EUR price
+    expect(screen.getByTestId('start-total')).toHaveTextContent(/€|EUR/);
     await user.click(screen.getByTestId('start-row-cta'));
     const dlg = await screen.findByTestId('pay-dialog');
     await user.click(within(dlg).getByTestId('pay-dialog-go'));
     await waitFor(() => expect(go).toHaveBeenCalledTimes(1));
-    expect(upgrade).toHaveBeenCalledWith(expect.objectContaining({ planId: 'standard-month-pln' }), expect.any(String), expect.any(String));
+    expect(upgrade).toHaveBeenCalledWith(expect.objectContaining({ planId: 'standard', interval: 'month', currency: 'EUR' }), expect.any(String), expect.any(String));
     expect(go.mock.calls[0]![0]).toMatch(/^\/mock\/checkout\//);
   });
 
@@ -168,8 +169,8 @@ describe('Start (/dashboard) and Plan & invoices (/dashboard/billing)', () => {
     const card = await screen.findByTestId(/^billing-person-/);
     expect(within(card).getByTestId('billing-status')).toHaveTextContent(/Renews|Paid until/);
     expect(within(card).getByText('Card')).toBeInTheDocument();
-    expect(screen.getByTestId('billing-plus')).toHaveTextContent('Price coming soon');
-    expect(within(screen.getByTestId('billing-plus')).getByRole('button')).toBeDisabled();
+    expect(screen.getByTestId('your-plan')).toBeInTheDocument();
+    expect(screen.getByTestId('your-plan')).not.toHaveTextContent(/coming soon|wkrótce/i);
     expect(await screen.findByTestId('billing-history')).toBeInTheDocument();
     const nav = screen.getByTestId('account-nav');
     expect(within(nav).getByRole('link', { name: /^Plan & invoices/ })).toHaveAttribute('aria-current', 'page');
@@ -211,5 +212,35 @@ describe('access granted by GlucoHost (admin › Special access)', () => {
     await router.navigate('/dashboard/billing');
     expect(await screen.findByTestId('billing-status')).toHaveTextContent(/Dostęp przyznany przez GlucoHost · do /);
     expect(screen.queryByTestId('billing-cta')).not.toBeInTheDocument();
+  });
+});
+
+describe('plan prices on Start and Plan & invoices', () => {
+  it('a yearly subscription is labelled yearly and is not added into a monthly total', async () => {
+    await setupI18n('en');
+    const api = makeApi((db) => seedCustomer(db, { planId: 'standard-year-eur' }));
+    const { router } = renderApp('/dashboard', api);
+    const total = await screen.findByTestId('start-total');
+    expect(total).toHaveTextContent('/ year');
+    expect(total).not.toHaveTextContent('/ month');
+    await router.navigate('/dashboard/billing');
+    const card = await screen.findByTestId(/^billing-person-/);
+    expect(card).toHaveTextContent('/ year');
+    expect(card).not.toHaveTextContent('/ month');
+  });
+
+  it('a trial does not offer an upgrade when the catalogue has no purchasable price', async () => {
+    await setupI18n('en');
+    const api = makeApi((db) => seedCustomer(db, { planId: 'trial-14d' }));
+    const listed: PlanDto = {
+      id: 'standard', name: 'Standard', description: '', tier: 'standard', intervals: ['month'], sortOrder: 10, recommended: true, trialDays: null, features: [],
+      prices: { month: { EUR: { priceMinor: 349, purchasable: false } } },
+    };
+    const catalog: PlansCatalogDto = { suggestedCurrency: 'EUR', items: [listed] };
+    api.getPlans = async () => catalog;
+    renderApp('/dashboard', api);
+    await screen.findByTestId('start-hero-trial');
+    expect(screen.queryByTestId('start-row-cta')).not.toBeInTheDocument();
+    expect(screen.getByTestId('start-plans')).toHaveTextContent('Paid plans are switched off');
   });
 });

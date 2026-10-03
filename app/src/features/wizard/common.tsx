@@ -9,8 +9,8 @@ import { addDaysIso, addMonthsIso, formatDate, formatMoney } from '@/lib/format'
 import { planLabel } from '@/lib/i18nHelpers';
 import { instanceHost } from '@/config';
 import { cn } from '@/lib/utils';
-import type { PlanDto } from '@/api/types';
-import { effectivePeriod, findPlan } from '@/features/plans/usePlans';
+import type { PlansCatalogDto } from '@/api/types';
+import { findPlan } from '@/features/plans/usePlans';
 import { useWizard } from './WizardContext';
 import type { FieldErrors } from './validate';
 
@@ -116,14 +116,14 @@ export function focusFirstError(errors: FieldErrors): void {
   window.requestAnimationFrame(() => document.getElementById(first)?.focus());
 }
 
-export function Summary({ plans }: { plans: PlanDto[] | undefined }) {
+export function Summary({ plans }: { plans: PlansCatalogDto | undefined }) {
   const { t, i18n } = useTranslation();
   const { draft } = useWizard();
   const lang = i18n.language;
-  const period = effectivePeriod(plans, draft.currency, draft.period);
-  const plan = findPlan(plans, draft.plan, period, draft.currency);
+  const period = draft.plan === 'plus' ? 'year' : draft.period;
+  const plan = findPlan(plans?.items, draft.plan, period, draft.currency);
   const price = plan ? plan.priceMinor : null;
-  const free = price === 0;
+  const free = plan?.tier === 'trial';
   const nextIso = free ? addDaysIso(plan?.intervalCount ?? 14) : period === 'year' ? addMonthsIso(12) : addMonthsIso(1);
   const addr = instanceHost(draft.subdomain || '…');
   return (

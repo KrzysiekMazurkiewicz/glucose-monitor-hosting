@@ -46,6 +46,21 @@ describe('School pack (/dashboard/school)', () => {
     expect(screen.getByTestId('school-printcard')).toHaveTextContent('Zosia M.');
   });
 
+  it('an empty name stays empty for the parent and the teacher sees „Dziecko”, never the subdomain', async () => {
+    await setupI18n('pl');
+    const api = makeApi((db) => seedCustomer(db));
+    renderApp('/dashboard/school', api);
+    const form = await screen.findByTestId('school-form');
+    expect(within(form).getByLabelText('Imię i nazwisko')).toHaveValue('');
+    expect(form).not.toHaveTextContent('kasia-cgm');
+    await userEvent.setup().click(screen.getByTestId('school-create'));
+    const url = await screen.findByTestId('school-url');
+    const token = url.textContent!.split('/s/')[1]!;
+    const view = await api.getTeacherView(token);
+    expect(view.childName).toBe('Dziecko');
+    expect(JSON.stringify(view).toLowerCase()).not.toContain('kasia-cgm');
+  });
+
   it('the teacher view (/s/:token): the state card and tap-to-call phones; an unknown link says it does not work', async () => {
     await setupI18n('pl');
     const api = makeApi((db) => {
@@ -58,12 +73,15 @@ describe('School pack (/dashboard/school)', () => {
     expect(['ok', 'low', 'high']).toContain(card.dataset.status);
     expect(screen.getByRole('link', { name: /Kamil/ })).toHaveAttribute('href', 'tel:600100200');
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+    expect(document.head.querySelector('meta[name="robots"]')).toHaveAttribute('content', 'noindex');
     expect(api.getDb().school![api.getDb().subscription!.id]!.viewedAt).not.toBeNull();
     expect(document.head.querySelector('meta[name="referrer"]')).toHaveAttribute('content', 'no-referrer');
     unmount();
+    expect(document.head.querySelector('meta[name="robots"]')).toBeNull();
     expect(document.head.querySelector('meta[name="referrer"]')).toBeNull();
     renderApp('/s/nopeNopeNopeNopeNope00', api);
     expect(await screen.findByTestId('teacher-gone')).toHaveTextContent('Ten link nie działa');
+    expect(document.head.querySelector('meta[name="robots"]')).toHaveAttribute('content', 'noindex');
   });
 
   it('what the teacher sees: the number by default; "only the state" saves, the preview and the teacher page show the trend without a number', async () => {

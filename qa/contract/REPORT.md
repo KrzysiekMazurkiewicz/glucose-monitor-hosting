@@ -1,6 +1,6 @@
 # Raport testów kontraktowych
 
-Wygenerowany przez `qa/contract/run.ts` (2026-10-03T09:39:00.778Z).
+Wygenerowany przez `qa/contract/run.ts` (2026-10-03T10:16:30.234Z).
 
 Przypadków: 296, przeszło: 296, nie: 0. Odpowiedzi nagrane: 253.
 
@@ -252,7 +252,7 @@ Przypadków: 296, przeszło: 296, nie: 0. Odpowiedzi nagrane: 253.
 | T244 | auth | złe hasło → 401 invalid_credentials | przeszedł |  |
 | T245 | logout | admin: POST /auth/logout → 204 bez ciała | przeszedł |  |
 | T246 | logout | admin: token po logout → 401 na /me i /admin/accounts (unieważniony) | przeszedł |  |
-| T247 | adapter frontu | getPlans() → trial i standard (Plus nieaktywny schowany), maxInstances number, prices.month.PLN.purchasable | przeszedł |  |
+| T247 | adapter frontu | getPlans() → {suggestedCurrency, items}: trial i standard (Plus nieaktywny schowany), maxInstances number, prices.month.PLN.priceMinor i purchasable | przeszedł |  |
 | T248 | adapter frontu | getPaymentCapabilities(): card/blik/p24/sepa_debit, waluty EUR+PLN, blikMode manual_renewal, reminderDays [7,3,1] | przeszedł |  |
 | T249 | adapter frontu | getStatus() → capacity.{total,taken,free} | przeszedł |  |
 | T250 | adapter frontu | signup() zwraca SignupResultDto bez tokenu w JS (tokenType Bearer, expiresAt ISO, gh-session-token niezapisywany; surowy JWT jest w ciele) | przeszedł |  |
@@ -262,7 +262,7 @@ Przypadków: 296, przeszło: 296, nie: 0. Odpowiedzi nagrane: 253.
 | T254 | adapter frontu | checkout() 422 → ApiError{code invalid_instance_settings, errors[0]={field instanceSettings.bgTargetTop, code wrong_units}} | przeszedł |  |
 | T255 | adapter frontu | checkout() BLIK+EUR → ApiError{currency_not_supported_for_method, method blik, currency EUR, allowedCurrencies [PLN]} przepisane przez problem.ts | przeszedł |  |
 | T256 | adapter frontu | checkout() BLIK PLN → CheckoutResponseDto (pending, payment.blikMode manual_renewal) | przeszedł |  |
-| T257 | adapter frontu | getSubscription() pending: klucz suspensionReason obecny i null | przeszedł |  |
+| T257 | adapter frontu | getSubscription() pending: suspensionReason null oraz entitlements[] (backups, export, support, source plan) | przeszedł |  |
 | T258 | adapter frontu | verifyMagicLink() → SessionInfoDto (tokenType Bearer, expiresAt) i nie zapisuje gh-session-token | przeszedł |  |
 | T259 | adapter frontu | verifyMagicLink() powtórka → ApiError token_used; cookie sesji zostaje (getMe 200, rola customer) | przeszedł |  |
 | T260 | adapter frontu | logout() klienta: 204 obsłużone, cookie gh_session wygaszone (getMe → 401 unauthorized), gh-session-token nigdy nie zapisany | przeszedł |  |

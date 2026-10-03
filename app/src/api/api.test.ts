@@ -88,10 +88,13 @@ describe('mock backend – same shapes as openapi.yaml', () => {
   const fresh = () => new MockApi(emptyDb({ latencyMs: 0, stepMs: 5, confirmMs: 5 }), () => undefined);
   const base = { subdomain: 'idem-one', apiSecret: 'a-very-long-secret', settings, method: 'card' as const, planId: 'standard-month-eur' };
 
-  it('GET /plans is the backend list (no plus, no USD) and every paid plan has priceMinor > 0', async () => {
+  it('GET /plans is one module per tier, with suggestedCurrency and nested prices', async () => {
     const plans = await fresh().getPlans();
-    expect(plans.map((p) => p.id)).toEqual(['trial-14d', 'standard-month-eur', 'standard-year-eur', 'standard-month-pln']);
-    expect(plans.some((p) => p.currency === ('USD' as string))).toBe(false);
+    expect(plans.suggestedCurrency).toBe('EUR');
+    expect(plans.items.map((p) => p.id)).toEqual(['trial', 'standard', 'plus']);
+    expect(plans.items.find((p) => p.id === 'standard')?.prices.month?.EUR?.priceMinor).toBe(349);
+    expect(plans.items.find((p) => p.id === 'standard')?.prices.month?.USD).toBeUndefined();
+    expect(plans.items.find((p) => p.id === 'plus')?.prices.month).toBeUndefined();
   });
 
   it('checkout of a paid plan returns 201-shaped pending subscription with ONE Stripe redirect and requires an Idempotency-Key', async () => {

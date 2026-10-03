@@ -2,7 +2,7 @@ import { upgradeCurrency } from '@/features/account/live/billingModel';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { BillingPeriod, Currency, PaymentMethodType, PlanDto, PlanTier, ProblemDetails, PromoQuoteDto, SubscriptionDto } from '@/api/types';
+import type { BillingPeriod, Currency, PaymentMethodType, ProblemDetails, PromoQuoteDto, SubscriptionDto } from '@/api/types';
 import { useApi } from '@/api/context';
 import { isServerFault, toProblem } from '@/api/problem';
 import { Field } from '@/components/Field';
@@ -11,14 +11,15 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogClose, DialogContent } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
-import { Segmented } from '@/features/pricing/PricingSection';
+import { Segmented } from '@/features/plans/PlanCards';
+import { CurrencyCheckoutNotice } from '@/features/payments/CurrencyCheckoutNotice';
 import { CurrencyMethodAlert, problemMethod } from '@/features/payments/CurrencyMethodAlert';
 import { MethodModeNote, MethodOptionBody, methodRadioA11y } from '@/features/payments/MethodOption';
 import { PromoField, promoReason } from '@/features/payments/PromoField';
-import { effectiveMethod, effectivePeriod, findMethod, findPlan, methodsBlockedFor, reminderDaysOf, tierOf, usePaymentCapabilities, usePaymentMethods, usePlans } from '@/features/plans/usePlans';
+import { alternateCurrency, currencyCheckoutFailure, effectiveMethod, findMethod, findPlan, methodsBlockedFor, plusYearCurrency, reminderDaysOf, tierOf, usePaymentCapabilities, usePaymentMethods, usePlans, type PlanOffer } from '@/features/plans/usePlans';
 import { redirect } from '@/lib/redirect';
 import { useIdempotencyKey } from '@/lib/idempotency';
-import { formatMoney } from '@/lib/format';
+import { formatMoney, moneyCurrency } from '@/lib/format';
 import { methodLabel, planLabel, tl } from '@/lib/i18nHelpers';
 import { generateSecret } from '@/lib/validation';
 import { cn } from '@/lib/utils';
@@ -180,34 +181,34 @@ export function ChangePlanDialog({
   const { toast } = useLive();
   const key = useIdempotencyKey();
   const plans = usePlans();
-  const currency: Currency = sub.plan.currency === 'PLN' ? 'PLN' : 'EUR';
+  const currency: Currency = moneyCurrency(sub.plan.currency);
   const [period, setPeriod] = useState<BillingPeriod>(sub.plan.interval === 'year' ? 'year' : 'month');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ProblemDetails | null>(null);
-  const eff = effectivePeriod(plans.data, currency, period);
-  const target = findPlan(plans.data, 'standard', eff, currency);
-  const yearOk = !plans.data || !!findPlan(plans.data, 'standard', 'year', currency);
+  const target = findPlan(plans.data?.items, 'standard', period, currency);
+  const yearOk = !plans.data || !!findPlan(plans.data.items, 'standard', 'year', currency);
+  const current = !!target && tierOf(sub.plan) === target.tier && (sub.plan.interval === 'year' ? 'year' : 'month') === (target.interval === 'year' ? 'year' : 'month') && currency === target.currency;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent title={t('change_plan')} description={t('change_note')}>
         {error ? <ProblemAlert problem={error} className="mb-0!" /> : null}
         <Segmented<BillingPeriod>
           label={t('change_plan_bill')}
-          value={eff}
+          value={yearOk ? period : 'month'}
           onChange={setPeriod}
           options={[{ value: 'month', label: t('monthly') }, { value: 'year', label: t('yearly'), disabled: !yearOk }]}
         />
-        {target ? <PlanOption p={target} currency={currency} current={sub.plan.id === target.id} lang={i18n.language} /> : null}
+        {target ? <PlanOption p={target} currency={currency} current={current} lang={i18n.language} /> : null}
         <div className="flex flex-wrap justify-end gap-3">
           <DialogClose asChild><Button variant="secondary">{t('cancel')}</Button></DialogClose>
           <Button
-            disabled={busy || !target || sub.plan.id === target.id}
+            disabled={busy || !target || current}
             onClick={async () => {
               if (!target) return;
               setBusy(true);
               setError(null);
               try {
-                const r = await api.changePlan({ planId: target.id }, key.keyFor(target.id));
+                const r = await api.changePlan({ planId: target.id, interval: target.interval === 'year' ? 'year' : 'month', currency }, key.keyFor(`${target.id}|${target.interval}|${currency}`));
                 key.settle();
                 onChanged(r.subscription);
                 onOpenChange(false);
@@ -227,9 +228,9 @@ export function ChangePlanDialog({
   );
 }
 
-function PlanOption({ p, currency, current, lang }: { p: PlanDto; currency: Currency; current: boolean; lang: string }) {
+function PlanOption({ p, currency, current, lang }: { p: PlanOffer; currency: Currency; current: boolean; lang: string }) {
   const { t } = useTranslation();
-  const tier: PlanTier = tierOf(p);
+  const tier = tierOf(p);
   return (
     <div className="flex min-h-[56px] items-start gap-3 rounded-xl border-2 border-primary bg-primary-soft px-4 py-3.5">
       <span className="min-w-0 flex-1">
@@ -253,11 +254,14 @@ export function PayDialog({
   onOpenChange,
   sub,
   mode,
+  target = 'standard',
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   sub: SubscriptionDto;
   mode: 'pay' | 'resume' | 'upgrade';
+  /** `plus` = Standard → Plus yearly. The monthly toggle is not a way to buy Plus. */
+  target?: 'standard' | 'plus';
 }) {
   const { t, i18n } = useTranslation();
   const lang = i18n.language;
@@ -265,19 +269,29 @@ export function PayDialog({
   const caps = usePaymentCapabilities();
   const plans = usePlans();
   const key = useIdempotencyKey();
-  const currency: Currency = mode === 'upgrade' && sub.plan.priceMinor === 0 ? upgradeCurrency(lang, plans.data) : sub.plan.currency === 'PLN' ? 'PLN' : 'EUR';
+  const subCurrency: Currency = moneyCurrency(sub.plan.currency);
+  const plusCurrency = plusYearCurrency(plans.data?.items, subCurrency);
+  const derived: Currency = mode === 'upgrade' && sub.plan.priceMinor === 0
+    ? upgradeCurrency(lang, plans.data)
+    : target === 'plus' && plusCurrency
+      ? plusCurrency
+      : subCurrency;
+  const [picked, setPicked] = useState<Currency | null>(null);
+  const currency: Currency = picked ?? derived;
   const [method, setMethod] = useState<PaymentMethodType>(sub.paymentMethod && sub.paymentMethod !== 'none' ? sub.paymentMethod : 'card');
-  const [period, setPeriod] = useState<BillingPeriod>('month');
+  const [period, setPeriod] = useState<BillingPeriod>(target === 'plus' ? 'year' : 'month');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const eff = effectivePeriod(plans.data, currency, period);
-  const yearOk = !plans.data || !!findPlan(plans.data, 'standard', 'year', currency);
-  const upgradePlan = findPlan(plans.data, 'standard', eff, currency);
+  const items = plans.data?.items;
+  const monthOk = target !== 'plus' && (!items || !!findPlan(items, 'standard', 'month', currency));
+  const bill: BillingPeriod = target === 'plus' || period === 'year' || !monthOk ? 'year' : 'month';
+  const yearOk = target === 'plus' || !plans.data || !!findPlan(items, 'standard', 'year', currency);
+  const upgradePlan = findPlan(items, target === 'plus' ? 'plus' : 'standard', bill, currency);
   const manual = sub.billingMode === 'manual_renewal';
   // a code: the upgrade or a manual renewal (a recurring card update has no payment to discount)
-  const promoPlanId = mode === 'upgrade' ? (upgradePlan?.id ?? null) : manual ? sub.plan.id : null;
+  const promoPlanId = mode === 'upgrade' ? (upgradePlan?.promoId ?? null) : manual ? sub.plan.id : null;
   const [promoState, setPromo] = useState<PromoQuoteDto | null>(null);
   const [promoErr, setPromoErr] = useState<string | null>(null);
   const basePrice = mode === 'upgrade' ? (upgradePlan?.priceMinor ?? 0) : sub.plan.priceMinor;
@@ -300,12 +314,18 @@ export function PayDialog({
     setProblem(null);
     setNotice(null);
     try {
-      const fp = `${mode}|${m}|${upgradePlan?.id ?? ''}|${promo?.code ?? ''}`;
+      const fp = `${mode}|${m}|${upgradePlan?.id ?? ''}|${upgradePlan?.interval ?? ''}|${currency}|${promo?.code ?? ''}`;
       const k = key.keyFor(fp);
       let url: string | null;
       if (mode === 'upgrade') {
         if (!upgradePlan) return;
-        url = (await api.upgrade({ planId: upgradePlan.id, method: m, ...(promo ? { promoCode: promo.code } : {}) }, k, sub.id)).payment.checkoutUrl;
+        url = (await api.upgrade({
+          planId: upgradePlan.id,
+          interval: upgradePlan.interval === 'year' ? 'year' : 'month',
+          currency,
+          method: m,
+          ...(promo ? { promoCode: promo.code } : {}),
+        }, k, sub.id)).payment.checkoutUrl;
       } else if (manual) {
         url = (await api.renew({ method: m, ...(promo ? { promoCode: promo.code } : {}) }, k, sub.id)).payment.checkoutUrl;
       } else {
@@ -327,6 +347,7 @@ export function PayDialog({
         setBusy(false);
         return;
       }
+      if (p.code === 'plus_yearly_only') setPeriod('year');
       if (p.code === 'currency_not_supported_for_method' || p.code === 'method_not_available') {
         // stale list (cached 60 s) or the method was switched off meanwhile: reload it, drop that method, the first remaining one is selected
         const gone = problemMethod(p, m);
@@ -359,18 +380,29 @@ export function PayDialog({
             }}
           />
         ) : problem ? (
-          <ProblemAlert problem={problem} onRetry={() => void go()} className="mb-0!" />
+          <>
+            <ProblemAlert problem={problem} onRetry={() => void go()} className="mb-0!" />
+            {currencyCheckoutFailure(problem) ? (
+              <CurrencyCheckoutNotice
+                currency={currency}
+                alternative={alternateCurrency(currency, plans.data?.items, bill, target === 'plus' ? 'plus' : 'standard')}
+                onSwitch={(next) => { setPicked(next); setProblem(null); }}
+              />
+            ) : null}
+          </>
         ) : null}
         {notice ? <p className="m-0 rounded-lg border-2 border-info bg-info-bg p-3 text-[0.92rem]" role="status" data-testid="currency-switched">{notice}</p> : null}
         {mode === 'upgrade' ? (
           <div className="grid gap-3">
-            <Segmented<BillingPeriod>
-              label={t('change_plan_bill')}
-              value={eff}
-              onChange={setPeriod}
-              options={[{ value: 'month', label: t('monthly') }, { value: 'year', label: t('yearly'), disabled: !yearOk }]}
-            />
-            {upgradePlan ? <PlanOption p={upgradePlan} currency={currency} current={false} lang={lang} /> : null}
+            {target === 'plus' ? <p className="m-0 text-[0.95rem] font-semibold" data-testid="pay-plus-yearly">{t('plus_year_only')}</p> : (
+              <Segmented<BillingPeriod>
+                label={t('change_plan_bill')}
+                value={bill}
+                onChange={setPeriod}
+                options={[{ value: 'month', label: t('monthly'), disabled: !monthOk }, { value: 'year', label: t('yearly'), disabled: !yearOk }]}
+              />
+            )}
+            {upgradePlan ? <PlanOption p={upgradePlan} currency={currency} current={false} lang={lang} /> : <p className="m-0" role="status">{t('plan_unavailable')}</p>}
           </div>
         ) : null}
         {choose ? (
@@ -412,7 +444,7 @@ export function PayDialog({
           </p>
         ))}
         {choose && info ? <MethodModeNote info={info} reminderDays={reminderDays} variant="plain" /> : null}
-        {promoPlanId ? <PromoField planId={promoPlanId} value={promo} onChange={(q) => { setPromo(q); setPromoErr(null); }} error={promoErr} /> : null}
+        {promoPlanId ? <PromoField planId={promoPlanId} interval={upgradePlan?.interval === 'year' || upgradePlan?.interval === 'month' ? upgradePlan.interval : sub.plan.interval === 'year' ? 'year' : 'month'} currency={currency} value={promo} onChange={(q) => { setPromo(q); setPromoErr(null); }} error={promoErr} /> : null}
         <p className="m-0 text-[0.92rem] text-muted">{t('pay_redirect_note')}</p>
         <div className="flex flex-wrap justify-end gap-3">
           <DialogClose asChild><Button variant="secondary" disabled={busy}>{t('cancel')}</Button></DialogClose>

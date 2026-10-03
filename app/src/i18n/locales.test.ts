@@ -55,7 +55,7 @@ describe('locales', () => {
       'validation_error', 'unauthorized', 'forbidden', 'not_found', 'capacity_full', 'subdomain_taken', 'subdomain_invalid', 'email_in_use', 'idempotency_key_required', 'idempotency_key_reuse',
       'idempotency_in_progress', 'idempotency_key_invalid', 'rate_limited', 'suspended_by_admin', 'not_suspended_by_admin', 'transition_not_allowed', 'subscription_exists', 'instance_limit_reached', 'outstanding_payment', 'not_manual_renewal',
       'renewal_not_allowed', 'free_plan', 'cancel_not_allowed', 'plan_not_found', 'subscription_not_found', 'instance_not_running', 'invalid_credentials', 'invalid_token', 'csrf_invalid', 'token_expired',
-      'token_used', 'admin_2fa_required', 'totp_required', 'method_not_available', 'currency_not_supported_for_method', 'invalid_instance_settings', 'payment_not_found',
+      'token_used', 'admin_2fa_required', 'totp_required', 'method_not_available', 'currency_not_supported_for_method', 'plus_yearly_only', 'price_not_purchasable', 'invalid_instance_settings', 'payment_not_found',
       'payment_not_received_on_admin_suspended', 'instance_not_found', 'empty_body', 'invalid_payload', 'invalid_signature', 'webhook_event_not_found', 'not_in_review',
       'aaps_window_invalid', 'aaps_window_forbidden', 'builder_unavailable', 'version_not_allowed', 'versions_unavailable', 'refresh_throttled', 'download_expired', 'aaps_key_limit_reached', 'aaps_limit_reached', 'aaps_builder_busy', 'bad_request', 'payload_too_large', 'unsupported_media_type', 'internal_error', 'network_error', 'server_error', 'not_in_backend', 'payment_provider_error',
     ];

@@ -17,10 +17,10 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { Card, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuth } from '@/features/auth/AuthContext';
-import { tierOf, usePlans } from '@/features/plans/usePlans';
+import { paidOffered, tierOf, usePlans } from '@/features/plans/usePlans';
 import { config } from '@/config';
 import { useAsync } from '@/lib/async';
-import { agoParts, formatBytes, formatDate, formatDateTime, formatMoney } from '@/lib/format';
+import { agoParts, formatBytes, formatDate, formatDateTime, formatMoney, moneyCurrency } from '@/lib/format';
 import { methodLabel, planLabel } from '@/lib/i18nHelpers';
 import { useIdempotencyKey } from '@/lib/idempotency';
 import { cn } from '@/lib/utils';
@@ -91,7 +91,7 @@ export function Dashboard() {
   const extras = mode === 'mock';
   // test mode (FREE_PLAN_ONLY_TEST_MODE): GET /v1/plans lists no paid plan – nothing to upgrade to, so no "choose plan and pay"
   const plans = usePlans();
-  const paidPlansOffered = !plans.data || plans.data.some((p) => p.priceMinor > 0);
+  const paidPlansOffered = paidOffered(plans.data);
   // a downloadable export does not exist in the backend yet (requestExport only reads backup metadata) – offer it in mock mode only
   const exportAvailable = extras;
   const [pay, setPayState] = useState<null | 'pay' | 'resume' | 'upgrade'>(null);
@@ -204,7 +204,7 @@ export function Dashboard() {
   const canceled = sub.cancelAtPeriodEnd && !suspended;
   const trial = sub.plan.priceMinor === 0;
   const badge = statusBadge(t, sub);
-  const curr = sub.plan.currency === 'PLN' ? 'PLN' : 'EUR';
+  const curr = sub.plan.currency === 'PLN' || sub.plan.currency === 'USD' ? sub.plan.currency : 'EUR';
   const retainedUntil = sub.dataRetainedUntil;
   // GET /me → dataDeletionAt; in scheduled_deletion the same deadline is in subscription.dataRetainedUntil
   const deletionAt = suspended ? ((isMain ? data.dataDeletionAt : null) ?? sub.dataRetainedUntil) : null;
@@ -545,7 +545,7 @@ export function Dashboard() {
                       <td className="border-b border-border px-3 py-3">{formatDate(i.issuedAt, lang)}</td>
                       <td className="border-b border-border px-3 py-3 font-mono">{i.number}</td>
                       <td className="border-b border-border px-3 py-3">{i.method ? methodLabel(t, i.method) : '—'}</td>
-                      <td className="border-b border-border px-3 py-3 text-right tabular-nums">{formatMoney(i.amountMinor, i.currency === 'PLN' ? 'PLN' : 'EUR', lang)}</td>
+                      <td className="border-b border-border px-3 py-3 text-right tabular-nums">{formatMoney(i.amountMinor, moneyCurrency(i.currency), lang)}</td>
                       <td className="border-b border-border px-3 py-3">
                         <Badge tone={i.status === 'paid' ? 'ok' : i.status === 'failed' ? 'bad' : i.status === 'open' ? 'warn' : 'neutral'}>
                           {i.status === 'paid' ? t('inv_paid') : i.status === 'failed' ? t('inv_failed') : i.status === 'open' ? t('inv_open') : t('inv_void')}
