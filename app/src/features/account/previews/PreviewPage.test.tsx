@@ -29,7 +29,9 @@ describe('account preview screens (/dashboard/:screen)', () => {
     const { router } = renderApp('/dashboard/nope', makeApi((db) => seedCustomer(db)));
     await waitFor(() => expect(router.state.location.pathname).toBe('/dashboard'));
     const nav = await screen.findByTestId('account-nav');
-    expect(within(nav).getByRole('link', { name: /^On-call/ })).toHaveTextContent(/Soon/);
+    expect(within(nav).getByRole('link', { name: /^ICE card/ })).toHaveTextContent(/Soon/);
+    expect(within(nav).getByRole('link', { name: /^On-call/ })).not.toHaveTextContent(/Soon/); // a real screen now
+    expect(within(nav).getByRole('link', { name: /^Sharing/ })).not.toHaveTextContent(/Soon/); // a real screen now
     expect(within(nav).getByRole('link', { name: /^Notifications/ })).not.toHaveTextContent(/Soon/); // a real screen now
     expect(within(nav).getByRole('link', { name: /Meal cards/ })).not.toHaveTextContent(/Soon/); // a real screen now
     expect(within(nav).getByRole('link', { name: /Devices & supplies/ })).not.toHaveTextContent(/Soon/); // a real screen now

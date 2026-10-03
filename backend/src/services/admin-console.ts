@@ -416,6 +416,9 @@ const LOG_TEXT: Record<string, string> = {
   'alerts.telegram_linked': 'Connected Telegram for notifications',
   'school.link_created': 'Created a school (teacher) link',
   'school.link_revoked': 'Turned off the school (teacher) link',
+  'share.link_created': 'Created a read-only share link',
+  'share.link_revoked': 'Revoked a read-only share link',
+  'shifts.updated': 'Changed the on-call schedule',
 };
 const SAFE_ACTION = /^[a-z0-9._]{1,80}$/i;
 

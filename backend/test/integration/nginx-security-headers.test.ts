@@ -65,7 +65,7 @@ describe('deploy/staging/nginx.conf: nagłówki bezpieczeństwa', () => {
 });
 
 /** Sonda zdrowia nie niesie sekretu; ma access_log off od początku i nie jest trasą z tokenem. */
-const ACCESS_LOG_OFF_OK = new Set(['/s/', '/v1/school/', '= /nginx-health']);
+const ACCESS_LOG_OFF_OK = new Set(['/s/', '/v1/school/', '/v/', '/v1/share/', '= /nginx-health']);
 
 describe('deploy/staging/nginx.conf: access-log linku szkolnego', () => {
   const locations = [...conf.matchAll(/^\s*location\s+([^{]+?)\s*\{/gm)].map((m) => m[1]!.trim());
@@ -110,5 +110,12 @@ describe('deploy/staging/nginx.conf: access-log linku szkolnego', () => {
     expect(b).toContain('add_header X-Frame-Options "DENY" always;');
     expect(b).not.toContain('Content-Security-Policy');
     expect(b).not.toContain('Permissions-Policy');
+  });
+
+  it('link z Udostępniania: /v/ i /v1/share/ są kopiami /s/ i /v1/school/ (access_log off, te same nagłówki)', () => {
+    expect(locations).toEqual(expect.arrayContaining(['/v/', '/v1/share/']));
+    const body = (sel: string) => block(sel).split('\n').slice(1).join('\n');
+    expect(body('/v/')).toBe(body('/s/'));
+    expect(body('/v1/share/')).toBe(body('/v1/school/'));
   });
 });

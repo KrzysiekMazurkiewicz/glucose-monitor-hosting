@@ -7,6 +7,7 @@ import { findLiveSub } from './customer.js';
 import { ProblemError } from './errors.js';
 import type { DeviceState, GlucoseSnapshot, LoopState, Reading } from './glucose.js';
 import { enqueueEmail } from './outbox.js';
+import { alertRouting } from './shifts.js';
 import type { TelegramButton } from '../ports.js';
 
 /*
@@ -19,6 +20,7 @@ import type { TelegramButton } from '../ports.js';
  *   start, ponowienie, drzemka, „zajmuję się”) i kolejkuje wysyłkę (alert_log status `queued`), potem wysyła:
  *   Telegram (bot, long polling – bez publicznego adresu) i e-mail (outbox). API tylko zapisuje ustawienia.
  * - Odbiorcy Telegram: każdy, kto otworzył link z panelu (t.me/<bot>?start=<kod>), dostaje alarmy wszystkich osób konta.
+ *   Z włączonymi dyżurami (shifts.ts) alarm idzie najpierw do osoby na dyżurze (`only_recipient`), bez reakcji – do wszystkich.
  */
 
 export const ALERT_RULES = ['no_data', 'urgent_low', 'low', 'high', 'fast_drop', 'loop_stale', 'sensor_ending', 'phone_battery'] as const;
@@ -401,21 +403,26 @@ export async function sendTest(ctx: Ctx, accountId: string, subscriptionId: stri
 
 // ------------------------------------------------------------------------------------------------ orchestrator
 
-interface InstRow { instance_id: string; subdomain: string; settings: Record<string, any> | null; account_tz: string | null; data: GlucoseSnapshot | null; sensor_life: number | null }
-interface StateRow { rule: AlertRule; since: Date; last_sent_at: Date | null; last_queued_at: Date | null; snooze_until: Date | null; acked_by: string | null; key: string | null }
+interface InstRow { account_id: string; instance_id: string; subdomain: string; settings: Record<string, any> | null; account_tz: string | null; data: GlucoseSnapshot | null; sensor_life: number | null }
+interface StateRow { rule: AlertRule; since: Date; last_sent_at: Date | null; last_queued_at: Date | null; snooze_until: Date | null; acked_by: string | null; key: string | null; routed_to: string | null; escalated_at: Date | null }
+/** reguły, które przy dyżurach (domyślnie) od razu idą do wszystkich */
+const URGENT = new Set<AlertRule>(['urgent_low', 'no_data']);
 
 /** Scheduler: reguły każdej działającej instancji → epizody → wiersze `queued` w alert_log */
 export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number }> {
   const now = ctx.clock.now();
   const nowMs = now.getTime();
   const rows = (await ctx.db.query(
-    `SELECT i.id AS instance_id, i.subdomain, i.settings, a.timezone AS account_tz, g.data,
+    `SELECT i.account_id, i.id AS instance_id, i.subdomain, i.settings, a.timezone AS account_tz, g.data,
             (SELECT life_days FROM instance_supplies s WHERE s.instance_id = i.id AND s.item = 'sensor') AS sensor_life
        FROM instances i JOIN accounts a ON a.id = i.account_id JOIN glucose_snapshots g ON g.instance_id = i.id
       WHERE i.status = 'running' AND g.fetched_at IS NOT NULL`,
   )).rows as InstRow[];
   let queued = 0;
+  const routes = new Map<string, Awaited<ReturnType<typeof alertRouting>>>();
   for (const r of rows) {
+    if (!routes.has(r.account_id)) routes.set(r.account_id, await alertRouting(ctx, r.account_id, nowMs));
+    const route = routes.get(r.account_id)!;
     const rules = mergeRules((await ctx.db.query('SELECT * FROM alert_rules WHERE instance_id=$1', [r.instance_id])).rows as RuleRow[]);
     const quiet = quietOf((await ctx.db.query('SELECT * FROM alert_settings WHERE instance_id=$1', [r.instance_id])).rows[0] as SettingsRow | undefined);
     const states = (await ctx.db.query('SELECT * FROM alert_state WHERE instance_id=$1', [r.instance_id])).rows as StateRow[];
@@ -434,23 +441,45 @@ export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number }> {
           await ctx.db.query('DELETE FROM alert_state WHERE instance_id=$1 AND rule=$2', [r.instance_id, rule.rule]);
           // alarm dotarł do rodziny → dostaje też „koniec alarmu” (inaczej nie wie, czy dalej trzeba działać)
           if (st.last_sent_at && rule.telegram && RESOLVES.has(rule.rule)) {
+            // „koniec alarmu” tam, gdzie szedł alarm: do osoby na dyżurze, a po eskalacji do wszystkich
             await ctx.db.query(
-              `INSERT INTO alert_log(instance_id, rule, of_rule, at, value, telegram, email, status) VALUES ($1,'resolved',$2,$3,$4,true,false,'queued')`,
-              [r.instance_id, rule.rule, now, input.readings.at(-1)?.[1] ?? null],
+              `INSERT INTO alert_log(instance_id, rule, of_rule, at, value, telegram, email, status, only_recipient) VALUES ($1,'resolved',$2,$3,$4,true,false,'queued',$5)`,
+              [r.instance_id, rule.rule, now, input.readings.at(-1)?.[1] ?? null, st.escalated_at ? null : st.routed_to],
             );
             queued++;
           }
         }
         continue;
       }
+      // dyżur: bez „Zajmuję się” po escalateMin (albo alarm do niej nie doszedł) – ten sam alarm do wszystkich
+      if (st && st.routed_to && !st.escalated_at && !st.acked_by && !(st.snooze_until && new Date(st.snooze_until).getTime() > nowMs)) {
+        const lastRow = (await ctx.db.query(
+          `SELECT id, status, sent_at, value, telegram, email FROM alert_log WHERE instance_id=$1 AND rule=$2 AND at >= $3 AND only_recipient IS NOT NULL ORDER BY id DESC LIMIT 1`,
+          [r.instance_id, rule.rule, st.since],
+        )).rows[0] as { id: string; status: string; sent_at: Date | null; value: number | null; telegram: boolean } | undefined;
+        const waitMs = (route?.escalateMin ?? 0) * MIN;
+        const undelivered = lastRow && (lastRow.status === 'failed' || lastRow.status === 'skipped');
+        const noAnswer = lastRow && (lastRow.status === 'sent' || lastRow.status === 'partial') && lastRow.sent_at && nowMs - new Date(lastRow.sent_at).getTime() >= waitMs;
+        if (undelivered || noAnswer || !route) {
+          await ctx.db.query(
+            `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, status, escalated) VALUES ($1,$2,$3,$4,true,false,'queued',true)`,
+            [r.instance_id, rule.rule, now, v.state === 'on' ? v.value : lastRow?.value ?? null],
+          );
+          await ctx.db.query('UPDATE alert_state SET escalated_at=$3, last_queued_at=$3 WHERE instance_id=$1 AND rule=$2', [r.instance_id, rule.rule, now]);
+          queued++;
+          continue;
+        }
+      }
       if (v.state === 'hold') continue;
       const d = RULE_DEFS[rule.rule];
       const fresh = !st || (v.key !== undefined && st.key !== v.key);
       if (fresh) {
+        const routedTo = route?.recipientId && !(route.urgentAll && URGENT.has(rule.rule)) && rule.telegram ? route.recipientId : null;
         await ctx.db.query(
-          `INSERT INTO alert_state(instance_id, rule, since, key) VALUES ($1,$2,$3,$4)
-           ON CONFLICT (instance_id, rule) DO UPDATE SET since=EXCLUDED.since, key=EXCLUDED.key, last_sent_at=NULL, last_queued_at=NULL, snooze_until=NULL, acked_by=NULL`,
-          [r.instance_id, rule.rule, now, v.key ?? null],
+          `INSERT INTO alert_state(instance_id, rule, since, key, routed_to) VALUES ($1,$2,$3,$4,$5)
+           ON CONFLICT (instance_id, rule) DO UPDATE SET since=EXCLUDED.since, key=EXCLUDED.key, last_sent_at=NULL, last_queued_at=NULL, snooze_until=NULL, acked_by=NULL,
+             routed_to=EXCLUDED.routed_to, escalated_at=NULL`,
+          [r.instance_id, rule.rule, now, v.key ?? null, routedTo],
         );
       }
       // rytm ponowień od późniejszego z: zakolejkowania, dostarczenia (ponowiona wysyłka nie skraca przerwy do następnego alarmu)
@@ -461,9 +490,13 @@ export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number }> {
       if (!due || snoozed || (quietNow && !breaksQuiet(rule.rule, quiet)) || (!rule.telegram && !rule.email)) continue;
       // poprzedni alarm tego epizodu jeszcze się ponawia – drugi tylko by go zdublował
       if (!fresh && (await ctx.db.query(`SELECT 1 FROM alert_log WHERE instance_id=$1 AND rule=$2 AND status='queued' AND at >= $3 LIMIT 1`, [r.instance_id, rule.rule, st!.since])).rowCount) continue;
+      // epizod zostaje przy osobie z dyżuru, w którym się zaczął (do eskalacji); nowy epizod – nowy routing
+      const only = fresh
+        ? (route?.recipientId && !(route.urgentAll && URGENT.has(rule.rule)) && rule.telegram ? route.recipientId : null)
+        : (st!.escalated_at ? null : st!.routed_to);
       await ctx.db.query(
-        `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, status) VALUES ($1,$2,$3,$4,$5,$6,'queued')`,
-        [r.instance_id, rule.rule, now, v.value, rule.telegram, rule.email],
+        `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, status, only_recipient) VALUES ($1,$2,$3,$4,$5,$6,'queued',$7)`,
+        [r.instance_id, rule.rule, now, v.value, rule.telegram, rule.email, only],
       );
       await ctx.db.query('UPDATE alert_state SET last_queued_at=$3 WHERE instance_id=$1 AND rule=$2', [r.instance_id, rule.rule, now]);
       queued++;
@@ -482,7 +515,7 @@ const FLUSH_MAX = 100;
 
 type TgOutcome = 'ok' | 'blocked' | 'failed';
 interface Delivery { tg?: Record<string, TgOutcome>; names?: string[]; email?: 'ok' }
-interface ClaimedRow { id: string; instance_id: string; rule: AlertRule | 'test' | 'resolved'; of_rule: AlertRule | null; at: Date; value: number | null; telegram: boolean; email: boolean; attempts: number; delivery: Delivery | null; acked_at: Date | null }
+interface ClaimedRow { id: string; instance_id: string; rule: AlertRule | 'test' | 'resolved'; of_rule: AlertRule | null; at: Date; value: number | null; telegram: boolean; email: boolean; attempts: number; delivery: Delivery | null; acked_at: Date | null; only_recipient: string | null; escalated: boolean }
 interface TargetRow { subdomain: string; settings: Record<string, any> | null; account_id: string; account_email: string; locale: string; account_tz: string | null; data: GlucoseSnapshot | null; since: Date | null }
 type FlushOutcome = 'sent' | 'partial' | 'failed' | 'skipped' | 'retry';
 
@@ -495,7 +528,7 @@ async function claimNext(ctx: Ctx, now: Date): Promise<ClaimedRow | undefined> {
     `UPDATE alert_log SET claimed_until = $2
       WHERE id = (SELECT id FROM alert_log WHERE status = 'queued' AND (next_attempt_at IS NULL OR next_attempt_at <= $1)
                     AND (claimed_until IS NULL OR claimed_until <= $1) ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
-      RETURNING id, instance_id, rule, of_rule, at, value, telegram, email, attempts, delivery, acked_at`,
+      RETURNING id, instance_id, rule, of_rule, at, value, telegram, email, attempts, delivery, acked_at, only_recipient, escalated`,
     [now, new Date(now.getTime() + CLAIM_MS)],
   )).rows[0] as ClaimedRow | undefined;
 }
@@ -556,8 +589,21 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
     const loc: 'pl' | 'en' = x.locale?.startsWith('pl') ? 'pl' : 'en';
     const base = messageBase(x, r.value);
     if (r.telegram && ctx.telegram) {
-      const tgText = telegramAlert(r.rule, { ...base, now: now.getTime(), timeZone: tzOf(x.settings, x.account_tz), ofRule: r.of_rule });
-      const rec = (await ctx.db.query('SELECT id, chat_id, name FROM alert_recipients WHERE account_id=$1 AND enabled ORDER BY created_at', [x.account_id])).rows as { id: string; chat_id: string; name: string }[];
+      let tgText = telegramAlert(r.rule, { ...base, now: now.getTime(), timeZone: tzOf(x.settings, x.account_tz), ofRule: r.of_rule });
+      // dyżury: dopisek dla osoby na dyżurze albo informacja, że alarm przeszedł do wszystkich
+      if (isAlarm && (r.only_recipient || r.escalated)) {
+        const sh = (await ctx.db.query(
+          `SELECT s.escalate_min, (SELECT name FROM alert_recipients WHERE id = st.routed_to) AS routed_name
+             FROM shift_settings s LEFT JOIN alert_state st ON st.instance_id = $2 AND st.rule = $3 WHERE s.account_id = $1`,
+          [x.account_id, r.instance_id, r.rule],
+        )).rows[0] as { escalate_min: number; routed_name: string | null } | undefined;
+        if (r.escalated) tgText = `${T(loc, `⏫ <i>Bez reakcji${sh?.routed_name ? ` od ${esc(sh.routed_name)}` : ''} – alarm idzie do wszystkich.</i>`, `⏫ <i>No answer${sh?.routed_name ? ` from ${esc(sh.routed_name)}` : ''} – the alarm goes to everyone.</i>`)}\n${tgText}`;
+        else tgText = `${tgText}\n${T(loc, `🩺 <i>Masz dyżur. Bez „Zajmuję się” po ${sh?.escalate_min ?? 10} min alarm dostanie reszta rodziny.</i>`, `🩺 <i>You are on call. Without “On it” the rest of the family gets it after ${sh?.escalate_min ?? 10} min.</i>`)}`;
+      }
+      const rec = (await ctx.db.query(
+        'SELECT id, chat_id, name FROM alert_recipients WHERE account_id=$1 AND enabled AND ($2::uuid IS NULL OR id = $2) ORDER BY created_at',
+        [x.account_id, r.only_recipient],
+      )).rows as { id: string; chat_id: string; name: string }[];
       const panel = panelLink(ctx.config.appUrl);
       const buttons: TelegramButton[] = [
         ...(r.rule === 'test' || (r.rule !== 'resolved' && RULE_DEFS[r.rule].buttons)
@@ -720,10 +766,10 @@ export async function pollTelegram(ctx: Ctx, opts: { timeoutSec?: number; signal
 async function handleButton(ctx: Ctx, chatId: string, name: string, cb: { id: string; data: string }, now: Date) {
   const m = /^([as]):(\d{1,18})$/.exec(cb.data);
   const log = m ? (await ctx.db.query(
-    `SELECT l.id, l.instance_id, l.rule, i.account_id, a.locale FROM alert_log l JOIN instances i ON i.id = l.instance_id JOIN accounts a ON a.id = i.account_id
+    `SELECT l.id, l.instance_id, l.rule, l.only_recipient, i.account_id, a.locale FROM alert_log l JOIN instances i ON i.id = l.instance_id JOIN accounts a ON a.id = i.account_id
       WHERE l.id=$1 AND EXISTS (SELECT 1 FROM alert_recipients r WHERE r.account_id = i.account_id AND r.chat_id = $2)`,
     [m[2], chatId],
-  )).rows[0] as { id: string; instance_id: string; rule: string; account_id: string; locale: string } | undefined : undefined;
+  )).rows[0] as { id: string; instance_id: string; rule: string; only_recipient: string | null; account_id: string; locale: string } | undefined : undefined;
   if (!m || !log) {
     await ctx.telegram!.answer(cb.id, '—');
     return;
@@ -732,7 +778,8 @@ async function handleButton(ctx: Ctx, chatId: string, name: string, cb: { id: st
   // „Zajmuję się” (pierwsze dla tego alarmu): reszta odbiorców konta dostaje krótką informację, kto działa
   const tellOthers = async () => {
     const first = (await ctx.db.query('UPDATE alert_log SET acked_at=$2, acked_by=$3 WHERE id=$1 AND acked_at IS NULL RETURNING id', [log.id, now, name.slice(0, 60)])).rowCount;
-    if (!first) return;
+    // alarm z dyżuru doszedł tylko do tej osoby – reszta rodziny nic o nim nie wie, więc nie dostaje „zajmuje się”
+    if (!first || log.only_recipient) return;
     const p = (await ctx.db.query('SELECT subdomain FROM instances WHERE id=$1', [log.instance_id])).rows[0] as { subdomain: string } | undefined;
     const label = log.rule === 'test' ? (pl ? 'test' : 'test') : ruleLabel(log.rule as AlertRule, log.locale);
     const others = (await ctx.db.query('SELECT chat_id FROM alert_recipients WHERE account_id=$1 AND enabled AND chat_id <> $2', [log.account_id, chatId])).rows as { chat_id: string }[];

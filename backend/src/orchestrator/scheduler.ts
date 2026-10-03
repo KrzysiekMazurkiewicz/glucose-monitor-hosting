@@ -7,6 +7,7 @@ import { applyEvent, lockSub } from '../services/subscriptions.js';
 import { checkStaleSources } from '../services/data-sources.js';
 import { syncSupplies } from '../services/supplies.js';
 import { evaluateAlerts, flushAlerts, pollTelegram } from '../services/alerts.js';
+import { sendNightReports } from '../services/shifts.js';
 import { activeGrantSql, endedGrantUntil } from '../services/grants.js';
 import { enqueueEmail, flushOutbox } from '../services/outbox.js';
 import { sweepUnprocessedWebhooks } from '../services/webhooks.js';
@@ -38,6 +39,7 @@ export interface TickReport {
   sources?: { checked: number; errors: number };
   /** Sprzęt i zapasy: wymiany z Nightscouta odjęte od stanu, wysłane przypomnienia */
   supplies?: { used: number; reminded: number };
+  nightReports?: number;
   /**
    * Powiadomienia: wiadomości do bota, alarmy zakolejkowane / wysłane / czekające na ponowienie.
    * `standby`: ocenę reguł robi teraz inny orchestrator (blokada `orchestrator:alerts`) – ten tylko wysyła kolejkę.
@@ -52,8 +54,8 @@ export interface TickReport {
   errors: string[];
 }
 
-export type MaintenanceReport = Omit<TickReport, 'glucose' | 'journalSync' | 'sources' | 'supplies' | 'alerts'>;
-export type CareReport = Pick<TickReport, 'glucose' | 'journalSync' | 'sources' | 'supplies' | 'alerts' | 'emails' | 'errors'>;
+export type MaintenanceReport = Omit<TickReport, 'glucose' | 'journalSync' | 'sources' | 'supplies' | 'nightReports' | 'alerts'>;
+export type CareReport = Pick<TickReport, 'glucose' | 'journalSync' | 'sources' | 'supplies' | 'nightReports' | 'alerts' | 'emails' | 'errors'>;
 export interface TelegramReport { updates: number; linked: number; standby: boolean; errors: string[] }
 
 /** jeden orchestrator naraz ocenia reguły i czyta bota (dwa getUpdates = 409 z Telegrama, dwie oceny = podwójne alarmy) */
@@ -140,6 +142,7 @@ export async function runCareTick(ctx: Ctx, opts: { telegram?: boolean } = {}): 
       rep.emails = { sent: rep.emails.sent + e.sent, failed: rep.emails.failed + e.failed };
     }
   });
+  await safe('nightReports', async () => { rep.nightReports = (await sendNightReports(ctx)).reports; });
   await safe('journalSync', async () => { rep.journalSync = await syncJournal(ctx); });
   return rep;
 }

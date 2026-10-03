@@ -12,6 +12,8 @@ import { checkDataSource, dataSourceBody, listDataSources, setDataSource, upload
 import { addDelivery, deliveryBody, listGear, reminderBody, setSupplyItem, setSupplyReminder, supplyItemBody } from '../../services/supplies.js';
 import { alertsBody, createTelegramLink, deleteRecipient, getAlerts, recipientPatch, sendTest, updateAlerts, updateRecipient } from '../../services/alerts.js';
 import { createSchoolLink, listSchool, revokeSchoolLink, saveSchool, schoolBody } from '../../services/school.js';
+import { createShare, listShare, revokeShare, shareBody } from '../../services/share.js';
+import { getShifts, overrideBody, setOverride, shiftsBody, updateShifts } from '../../services/shifts.js';
 import { getPrefs, getTherapy, prefsBody, profileBody, therapyQuery, updatePrefs, updateProfile } from '../../services/therapy.js';
 import { withIdempotency } from '../../services/idempotency.js';
 import { ProblemError } from '../../services/errors.js';
@@ -171,6 +173,23 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
   app.put('/v1/me/school', async (req) => saveSchool(ctx, principalOf(req).accountId, subOf(req.query), schoolBody.parse(req.body ?? {})));
   app.post('/v1/me/school/link', async (req) => createSchoolLink(ctx, principalOf(req).accountId, subOf(req.query)));
   app.delete('/v1/me/school/link', async (req) => revokeSchoolLink(ctx, principalOf(req).accountId, subOf(req.query)));
+
+  // Dyżury: grafik odbiorców Telegrama (dzień / noc), zamiany, eskalacja alarmu, raport z nocy
+  app.get('/v1/me/shifts', async (req) => getShifts(ctx, principalOf(req).accountId));
+  app.put('/v1/me/shifts', async (req) => updateShifts(ctx, principalOf(req).accountId, shiftsBody.parse(req.body ?? {})));
+  app.put('/v1/me/shifts/override', async (req) => setOverride(ctx, principalOf(req).accountId, overrideBody.parse(req.body ?? {})));
+
+  // Udostępnianie: linki tylko do odczytu (aktualny cukier albo raport 14 dni), PIN tylko w odpowiedzi POST – bez Idempotency-Key,
+  // żeby PIN nie trafił do zapisanej odpowiedzi
+  app.get('/v1/me/share', async (req) => listShare(ctx, principalOf(req).accountId));
+  app.post('/v1/me/share', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    return reply.status(201).send(await createShare(ctx, principalOf(req).accountId, subOf(req.query), shareBody.parse(req.body ?? {})));
+  });
+  app.delete<{ Params: { id: string } }>('/v1/me/share/:id', async (req, reply) => {
+    await revokeShare(ctx, principalOf(req).accountId, uuidParam(req.params.id));
+    return reply.status(204).send();
+  });
 
   // Powiadomienia: reguły alarmów osoby, odbiorcy na Telegramie, test, historia (wysyła orchestrator)
   app.get('/v1/me/alerts', async (req) => getAlerts(ctx, principalOf(req).accountId));

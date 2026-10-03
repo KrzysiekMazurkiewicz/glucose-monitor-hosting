@@ -98,6 +98,13 @@ import type {
   PromoCodeDto,
   PromoQuoteDto,
   SchoolCardDto,
+  ShareCreatedDto,
+  SharedViewDto,
+  ShareInput,
+  ShareListDto,
+  ShiftsDto,
+  ShiftsInput,
+  ShiftSlot,
   SchoolCardInput,
   TeacherViewDto,
   AlertsUpdate,
@@ -110,6 +117,7 @@ import type {
 import { emptyAlerts, personAlerts, RULE_DEFS } from './alerts';
 import { DEFAULT_LIFE, gearView, SUPPLY_ITEMS, type MockSupplies } from './gear';
 import { mockGlucose } from './glucose';
+import { addDays, emptyShifts, sharedViewOf, shiftsView, todayLocal, type MockShareLink } from './care';
 import { activityOf, buildsOf, clientOf, grantFrom, instancesOf, paymentsOf, revenueOf, seedConsole, serversOf, settingsOf, webhooksOf, type MockConsole } from './adminConsole';
 import { AAPS_KEYS_MAX, AAPS_REFRESH_MIN_MS, adminWindowDto, mockNextWindowStart, mockWindowOpen, AAPS_CONSENT_VERSION, AAPS_VERSIONS, demoAaps, downloadDto, listBuilds, liveBuild, newBuild, newKey, seedAaps, stateOf, versionsDto, type MockAaps } from './aaps';
 import { buildCsv, buildJournal, buildMealCards, buildReport, buildTherapy, checkEntry, loopMealAt, normalizeTags, tzOf, unitsOf } from './journal';
@@ -1367,6 +1375,129 @@ export class MockApi implements GlucoApi {
       value: showValue && last ? last[1] : null, direction: last?.[2] ?? null, delta5: showValue && last && prev ? last[1] - prev[1] : null, at: last ? new Date(last[0]).toISOString() : null,
       instruction: status === 'low' ? c.lowText : status === 'high' ? c.highText : '', glucagon: c.glucagon, contacts: c.contacts, lowThreshold: c.lowThreshold, highThreshold: c.highThreshold,
     };
+  }
+
+  /* ------------------------------------------------------- Dyżury */
+
+  private shiftsNow(): ShiftsDto {
+    const a = this.alertsDb();
+    return shiftsView(this.db.shifts ?? emptyShifts(), a.recipients.map((r) => ({ id: r.id, name: r.name, enabled: r.enabled })), a.telegram !== false);
+  }
+
+  async getShifts(o?: CallOptions): Promise<ShiftsDto> {
+    await this.gate(o);
+    this.requireSession();
+    return this.shiftsNow();
+  }
+
+  private checkRecipients(ids: { field: string; id: string | null }[]) {
+    const known = new Set(this.alertsDb().recipients.map((r) => r.id));
+    const errors: FieldProblem[] = ids.filter((x) => x.id && !known.has(x.id)).map((x) => ({ field: x.field, code: 'unknown_recipient', message: 'Not a Telegram recipient of this account' }));
+    if (errors.length) fail('validation_error', 422, 'Request validation failed', { errors });
+  }
+
+  async updateShifts(body: ShiftsInput): Promise<ShiftsDto> {
+    await this.gate();
+    this.csrfCheck();
+    const cur = this.db.shifts ?? emptyShifts();
+    const next = { ...cur, ...Object.fromEntries(Object.entries(body).filter(([, v]) => v !== undefined)) };
+    if (next.dayStart >= next.nightStart) fail('validation_error', 422, 'Request validation failed', { errors: [{ field: 'nightStart', code: 'order', message: 'The night shift must start after the day shift' }] });
+    if (body.week) this.checkRecipients(body.week.flatMap((w, i) => [{ field: `week.${i}.day`, id: w.day }, { field: `week.${i}.night`, id: w.night }]));
+    this.db.shifts = next;
+    this.persist(this.db);
+    return this.shiftsNow();
+  }
+
+  async setShiftOverride(body: { day: string; slot: ShiftSlot; recipientId: string | null }): Promise<ShiftsDto> {
+    await this.gate();
+    this.csrfCheck();
+    const today = todayLocal();
+    if (body.day < addDays(today, -1) || body.day > addDays(today, 14)) fail('validation_error', 422, 'Request validation failed', { errors: [{ field: 'day', code: 'out_of_range', message: 'From yesterday to 14 days ahead' }] });
+    if (body.recipientId) this.checkRecipients([{ field: 'recipientId', id: body.recipientId }]);
+    const s = (this.db.shifts ??= emptyShifts());
+    s.overrides = s.overrides.filter((o) => !(o.day === body.day && o.slot === body.slot));
+    if (body.recipientId) s.overrides.push({ day: body.day, slot: body.slot, recipientId: body.recipientId });
+    this.persist(this.db);
+    return this.shiftsNow();
+  }
+
+  /* ------------------------------------------------------- Udostępnianie */
+
+  private shareRow(l: MockShareLink): ShareListDto['links'][number] {
+    const { token: _t, pin: _p, instanceId: _i, pinFails: _f, lockedUntil: _l, ...dto } = l;
+    return { ...dto, expired: !!l.expiresAt && Date.parse(l.expiresAt) <= Date.now() };
+  }
+
+  async listShare(o?: CallOptions): Promise<ShareListDto> {
+    await this.gate(o);
+    this.requireSession();
+    const people = this.slots().filter((s) => s.instance).map((s) => ({ subscriptionId: s.subscription.id, instanceId: s.instance!.id, subdomain: s.instance!.subdomain }));
+    const school = Object.entries(this.db.school ?? {}).filter(([, r]) => r.token && Date.parse(schoolExpiry(r)) > Date.now()).map(([sub, r]) => ({
+      subscriptionId: sub, subdomain: people.find((p) => p.subscriptionId === sub)?.subdomain ?? '', expiresAt: schoolExpiry(r), viewedAt: r.viewedAt,
+    }));
+    return {
+      people,
+      links: (this.db.share ?? []).filter((l) => people.some((p) => p.instanceId === l.instanceId)).map((l) => this.shareRow(l)),
+      others: { telegram: this.alertsDb().recipients.map((r) => ({ name: r.name, enabled: r.enabled })), school },
+      maxLinks: 20,
+    };
+  }
+
+  async createShare(body: ShareInput, subscriptionId?: string): Promise<ShareCreatedDto> {
+    await this.gate();
+    this.csrfCheck();
+    const slot = this.slotOf(subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    const errors: FieldProblem[] = [];
+    if (!body.label.trim() || body.label.trim().length > 40) errors.push({ field: 'label', code: 'too_small', message: '1–40 characters' });
+    if (![1, 7, 30, 90, 365, null].includes(body.days)) errors.push({ field: 'days', code: 'invalid_union', message: '1, 7, 30, 90, 365 or null' });
+    if (errors.length) fail('validation_error', 422, 'Request validation failed', { errors });
+    const list = (this.db.share ??= []);
+    if (list.filter((l) => !l.expiresAt || Date.parse(l.expiresAt) > Date.now()).length >= 20) fail('share_limit_reached', 409, 'At most 20 active links – revoke one first');
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'[b % 64]).join('');
+    const pin = body.pin ? String(crypto.getRandomValues(new Uint32Array(1))[0]! % 10_000).padStart(4, '0') : null;
+    const row: MockShareLink = {
+      id: crypto.randomUUID(), subscriptionId: slot.subscription.id, subdomain: slot.instance.subdomain, label: body.label.trim(), scope: body.scope,
+      url: `${window.location.origin}/v/${token}`, hasPin: !!pin, createdAt: new Date().toISOString(), expiresAt: body.days ? new Date(Date.now() + body.days * 86_400_000).toISOString() : null,
+      expired: false, viewedAt: null, views: 0, token, pin, instanceId: slot.instance.id, pinFails: 0, lockedUntil: null,
+    };
+    list.unshift(row);
+    this.persist(this.db);
+    return { link: this.shareRow(row), pin };
+  }
+
+  async revokeShare(id: string): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    const list = this.db.share ?? [];
+    const i = list.findIndex((l) => l.id === id);
+    if (i < 0) fail('share_not_found', 404, 'No such link');
+    list.splice(i, 1);
+    this.persist(this.db);
+  }
+
+  async getSharedView(token: string, pin: string | null, o?: CallOptions): Promise<SharedViewDto> {
+    await this.gate(o);
+    const l = (this.db.share ?? []).find((x) => x.token === token && (!x.expiresAt || Date.parse(x.expiresAt) > Date.now()));
+    if (!l) return fail('not_found', 404, 'This link does not work');
+    if (l.pin) {
+      if (l.lockedUntil && l.lockedUntil > Date.now()) fail('pin_locked', 429, 'Too many wrong PINs – try again later', { retryAfterSeconds: Math.ceil((l.lockedUntil - Date.now()) / 1000) });
+      if (!pin) fail('pin_required', 401, 'This link needs a PIN');
+      if (pin !== l.pin) {
+        l.pinFails += 1;
+        const lock = l.pinFails >= 5;
+        if (lock) Object.assign(l, { pinFails: 0, lockedUntil: Date.now() + 15 * 60_000 });
+        this.persist(this.db);
+        if (lock) fail('pin_locked', 429, 'Too many wrong PINs – try again later', { retryAfterSeconds: 900 });
+        fail('pin_invalid', 401, 'Wrong PIN');
+      }
+      l.pinFails = 0;
+    }
+    if (!l.viewedAt || Date.now() - Date.parse(l.viewedAt) > 5 * 60_000) Object.assign(l, { viewedAt: new Date().toISOString(), views: l.views + 1 });
+    this.persist(this.db);
+    const g = mockGlucose(this.slots()).find((x) => x.instanceId === l.instanceId);
+    const person = l.subdomain.charAt(0).toUpperCase() + l.subdomain.slice(1);
+    return sharedViewOf(l, g, person);
   }
 
   /* ------------------------------------------------------- Powiadomienia */

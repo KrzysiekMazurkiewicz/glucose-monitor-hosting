@@ -19,6 +19,7 @@ import type {
 import type { MockAaps } from './aaps';
 import type { MockSupplies } from './gear';
 import type { MockAlerts } from './alerts';
+import type { MockShareLink, MockShifts } from './care';
 import type { MockConsole } from './adminConsole';
 import type { CatalogPlan } from './catalog';
 
@@ -139,6 +140,10 @@ export interface Db {
   promoCodes?: PromoCodeDto[];
   /** Pakiet szkolny per subscription: the card and the teacher link token */
   school?: Record<string, { card: SchoolCardInput; token: string | null; tokenAt: string | null; viewedAt: string | null; expiresAt?: string | null }>;
+  /** Dyżury of the account */
+  shifts?: MockShifts;
+  /** Udostępnianie: read-only links (token and PIN kept only in the mock) */
+  share?: MockShareLink[];
   /** codes paid with, per account (once per account) */
   promoUsed?: string[];
   prefs?: Record<string, { journalToNs: boolean; nsValues: boolean; nsValuesConfirmedAt: string | null; readTherapy: boolean }>;

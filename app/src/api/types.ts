@@ -112,6 +112,11 @@ export type ProblemCode =
   | 'test_throttled'
   | 'telegram_unavailable'
   | 'recipient_not_found'
+  | 'share_not_found'
+  | 'share_limit_reached'
+  | 'pin_required'
+  | 'pin_invalid'
+  | 'pin_locked'
   | 'promo_invalid'
   | 'promo_exists'
   | 'promo_not_found'
@@ -1727,4 +1732,97 @@ export interface TeacherViewDto {
   contacts: { name: string; phone: string }[];
   lowThreshold: number;
   highThreshold: number;
+}
+
+/* ------------------------------------------------------------------ Opieka › Dyżury */
+
+export type ShiftSlot = 'day' | 'night';
+/** who is on call: `recipientId` null = nobody assigned (the alarm goes to everyone); `overridden` = a swap for that day */
+export interface ShiftCellDto { slot: ShiftSlot; day: string; until: string; recipientId: string | null; overridden: boolean }
+
+/** GET /v1/me/shifts */
+export interface ShiftsDto {
+  enabled: boolean;
+  /** HH:MM in `timeZone`; the night shift belongs to the day it starts */
+  dayStart: string;
+  nightStart: string;
+  /** minutes without “On it” before the alarm goes to everyone */
+  escalateMin: number;
+  /** very low glucose and missing data go to everyone straight away */
+  urgentAll: boolean;
+  nightReport: boolean;
+  timeZone: string;
+  telegramAvailable: boolean;
+  recipients: { id: string; name: string; enabled: boolean }[];
+  /** [0] = Monday */
+  week: { day: string | null; night: string | null }[];
+  overrides: { day: string; slot: ShiftSlot; recipientId: string }[];
+  now: ShiftCellDto;
+  next: ShiftCellDto;
+  lastReport: { at: string; items: { person: string; lines: string[] }[] } | null;
+}
+
+/** PUT /v1/me/shifts – fields left out stay as they are */
+export interface ShiftsInput {
+  enabled?: boolean;
+  dayStart?: string;
+  nightStart?: string;
+  escalateMin?: number;
+  urgentAll?: boolean;
+  nightReport?: boolean;
+  week?: { day: string | null; night: string | null }[];
+}
+
+/* ------------------------------------------------------------------ Opieka › Udostępnianie */
+
+export type ShareScope = 'now' | 'report';
+export type ShareDays = 1 | 7 | 30 | 90 | 365 | null;
+
+export interface ShareLinkDto {
+  id: string;
+  subscriptionId: string | null;
+  subdomain: string;
+  label: string;
+  scope: ShareScope;
+  url: string;
+  hasPin: boolean;
+  createdAt: string;
+  /** null = no expiry */
+  expiresAt: string | null;
+  expired: boolean;
+  viewedAt: string | null;
+  views: number;
+}
+
+/** GET /v1/me/share */
+export interface ShareListDto {
+  people: { subscriptionId: string; instanceId: string; subdomain: string }[];
+  links: ShareLinkDto[];
+  /** who else can see the data: Telegram recipients (Powiadomienia) and live school links (Pakiet szkolny) */
+  others: { telegram: { name: string; enabled: boolean }[]; school: { subscriptionId: string; subdomain: string; expiresAt: string; viewedAt: string | null }[] };
+  maxLinks: number;
+}
+
+export interface ShareInput { label: string; scope: ShareScope; days: ShareDays; pin: boolean }
+/** POST /v1/me/share – the PIN is only in this answer */
+export interface ShareCreatedDto { link: ShareLinkDto; pin: string | null }
+
+/** GET /v1/share/:token – the read-only view (public; PIN in the X-Share-Pin header) */
+export interface SharedViewDto {
+  person: string;
+  label: string;
+  scope: ShareScope;
+  units: 'mg/dl' | 'mmol';
+  expiresAt: string | null;
+  current: { status: SchoolStatus; value: number | null; direction: GlucoseDirection; delta5: number | null; at: string | null };
+  /** [ms, mg/dL] of the last 3 h (scope `now`) */
+  chart: [number, number][] | null;
+  report: {
+    days: number; from: string; to: string; timeZone: string; readings: number; activePct: number;
+    /** % below 54 / 54–69 / 70–180 / 181–250 / above 250 */
+    bands: [number, number, number, number, number];
+    mean: number | null; gmi: number | null; cv: number | null;
+    hypos: { count: number; night: number; severe: number };
+    agp: ([number, number, number, number, number] | null)[];
+  } | null;
 }

@@ -5,6 +5,12 @@ const SCHOOL = 'SzkolnyToken_abc-XYZ0123456789';
 const AAPS = 'AapsPobranie_abc-XYZ0123456789';
 
 describe('pathOnly', () => {
+  it('zastępuje token linku z Udostępniania (/v1/share/<token>), ale nie /v1/me/share', () => {
+    expect(pathOnly(`/v1/share/${SCHOOL}`)).toBe(`/v1/share/${REDACTED}`);
+    expect(scrubText(`GET /v1/share/${SCHOOL}?x=1`)).toBe(`GET /v1/share/${REDACTED}?x=1`);
+    expect(pathOnly('/v1/me/share')).toBe('/v1/me/share');
+    expect(pathOnly('/v1/me/share/7d3f0c1e-1111-4222-8333-944455556666')).toBe('/v1/me/share/7d3f0c1e-1111-4222-8333-944455556666');
+  });
   it('zastępuje jeden segment tokenu po /v1/school/ (ukośnik na końcu zostaje; query i fragment odpadają)', () => {
     expect(pathOnly(`/v1/school/${SCHOOL}`)).toBe(`/v1/school/${REDACTED}`);
     expect(pathOnly(`/v1/school/${SCHOOL}/`)).toBe(`/v1/school/${REDACTED}/`);
