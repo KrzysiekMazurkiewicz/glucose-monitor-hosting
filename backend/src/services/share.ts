@@ -25,8 +25,6 @@ const REPORT_DAYS = 14;
 const MAX_LINKS = 20;
 const PIN_TRIES = 5;
 const LOCK_MS = 15 * MIN;
-/** wygasłe linki znikają z listy po 30 dniach */
-const EXPIRED_KEEP_MS = 30 * DAY_MS;
 
 export const shareBody = z.object({
   label: z.string().trim().min(1).max(40),
@@ -78,10 +76,9 @@ function linkView(ctx: Ctx, l: LinkRow, list: PersonRow[], now: number) {
   };
 }
 
-/** GET /v1/me/share – linki konta i kto jeszcze ma dostęp (Telegram, link szkolny) */
+/** GET /v1/me/share – linki konta i kto jeszcze ma dostęp (Telegram, link szkolny). Czysty odczyt: wygasłe linki kasuje zadanie retention, nie ten GET. */
 export async function listShare(ctx: Ctx, accountId: string) {
   const now = ctx.clock.now();
-  await ctx.db.query('DELETE FROM share_links WHERE account_id=$1 AND expires_at < $2', [accountId, new Date(now.getTime() - EXPIRED_KEEP_MS)]);
   const list = await people(ctx, accountId);
   const links = (await ctx.db.query('SELECT * FROM share_links WHERE account_id=$1 ORDER BY created_at DESC', [accountId])).rows as LinkRow[];
   const telegram = (await ctx.db.query('SELECT name, enabled FROM alert_recipients WHERE account_id=$1 ORDER BY created_at', [accountId])).rows as { name: string; enabled: boolean }[];
@@ -142,6 +139,8 @@ const samePin = (a: string, b: string) => a.length === b.length && timingSafeEqu
 
 /**
  * GET /v1/share/:token – widok linku (publiczny). Nieznany / odwołany / wygasły = 404.
+ * To samo 404 (nie 410: ten kod już oznacza martwy link i nie zdradza, czy konto żyje) gdy subskrypcja jest
+ * zawieszona albo w `scheduled_deletion` (żądanie usunięcia i konto zawieszone do purge) albo konto ma `deleted_at`.
  * Link z PIN-em: bez nagłówka X-Share-Pin 401 `pin_required`, zły PIN 401 `pin_invalid`, po 5 błędach 429 `pin_locked`.
  */
 export async function sharedView(ctx: Ctx, token: string, pin: string | undefined) {
@@ -150,9 +149,13 @@ export async function sharedView(ctx: Ctx, token: string, pin: string | undefine
   const nowMs = now.getTime();
   const r = (await ctx.db.query(
     `SELECT l.*, i.subdomain, i.settings, a.timezone AS account_tz, g.data->'readings' AS readings
-       FROM share_links l JOIN instances i ON i.id = l.instance_id JOIN accounts a ON a.id = l.account_id
+       FROM share_links l
+       JOIN instances i ON i.id = l.instance_id
+       JOIN subscriptions s ON s.id = i.subscription_id
+       JOIN accounts a ON a.id = l.account_id
        LEFT JOIN glucose_snapshots g ON g.instance_id = l.instance_id
-      WHERE l.token_hash = $1 AND (l.expires_at IS NULL OR l.expires_at > $2) AND i.status <> 'deleted'`,
+      WHERE l.token_hash = $1 AND (l.expires_at IS NULL OR l.expires_at > $2) AND i.status <> 'deleted'
+        AND a.deleted_at IS NULL AND s.status NOT IN ('suspended', 'scheduled_deletion', 'deleted')`,
     [sha256Hex(token), now],
   )).rows[0] as (LinkRow & { subdomain: string; settings: Record<string, any> | null; account_tz: string | null; readings: Reading[] | null }) | undefined;
   if (!r) throw new ProblemError(404, 'not_found', 'This link does not work');

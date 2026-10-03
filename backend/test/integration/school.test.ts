@@ -252,4 +252,29 @@ describe('Pakiet szkolny', () => {
     expect((await h.api('GET', '/v1/me/school', { token: a.token })).json.items[0].link.url).toMatch(new RegExp(`/s/${legacy}$`));
     expect((await runRetention(h.ctx)).schoolTokens).toBe(0);
   });
+
+  it('aktywne konto 200; zawieszone i po żądaniu usunięcia 404 (osobna ścieżka niż Udostępnianie)', async () => {
+    h = await createHarness();
+    const a = await trial(h);
+    await pollGlucose(h.ctx);
+    const q = `?subscriptionId=${a.subscriptionId}`;
+    const link = await h.api('POST', `/v1/me/school/link${q}`, { token: a.token });
+    const tok = (link.json.link.url as string).split('/s/')[1]!;
+    await setLast(h, a.instanceId, 120);
+    expect((await h.api('GET', `/v1/school/${tok}`)).status).toBe(200);
+
+    await h.ctx.db.query(`UPDATE subscriptions SET status='suspended', suspended_at=$2 WHERE id=$1`, [a.subscriptionId, h.clock.now()]);
+    const sus = await h.api('GET', `/v1/school/${tok}`);
+    expect(sus.status).toBe(404);
+    expect(sus.json.code).toBe('not_found');
+
+    await h.ctx.db.query(`UPDATE subscriptions SET status='active', suspended_at=NULL WHERE id=$1`, [a.subscriptionId]);
+    expect((await h.api('GET', `/v1/school/${tok}`)).status).toBe(200);
+
+    await h.ctx.db.query(
+      `UPDATE subscriptions SET status='scheduled_deletion', deletion_reason='gdpr', delete_after=$2 WHERE id=$1`,
+      [a.subscriptionId, h.clock.now()],
+    );
+    expect((await h.api('GET', `/v1/school/${tok}`)).status).toBe(404);
+  });
 });

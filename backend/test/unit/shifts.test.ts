@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addDays, nextShift, nightLines, shiftAt, summarizeNight, weekdayOf, whoOn, zonedTime } from '../../src/services/shifts.js';
+import { addDays, isCalendarDay, nextShift, nightLines, shiftAt, summarizeNight, weekdayOf, whoOn, zonedTime } from '../../src/services/shifts.js';
 import { shareStatus } from '../../src/services/share.js';
 
 const C = { dayStart: 7 * 60, nightStart: 22 * 60 };
@@ -10,6 +10,45 @@ describe('dyżury – czas', () => {
     expect(zonedTime('2026-01-15', 7 * 60, TZ).toISOString()).toBe('2026-01-15T06:00:00.000Z');
     expect(zonedTime('2026-07-15', 22 * 60, TZ).toISOString()).toBe('2026-07-15T20:00:00.000Z');
     expect(zonedTime('2026-03-29', 7 * 60, TZ).toISOString()).toBe('2026-03-29T05:00:00.000Z'); // dzień zmiany na czas letni
+  });
+
+  it('2026-02-31 nie jest dniem kalendarzowym; Date.parse przelewa go na marzec', () => {
+    expect(Number.isNaN(Date.parse('2026-02-31T00:00:00Z'))).toBe(false);
+    expect(isCalendarDay('2026-02-31')).toBe(false);
+    expect(isCalendarDay('2026-04-31')).toBe(false);
+    expect(isCalendarDay('2026-02-28')).toBe(true);
+    expect(isCalendarDay('2026-03-29')).toBe(true);
+    expect(isCalendarDay('2026-10-25')).toBe(true);
+  });
+
+  it('2026-03-29 (czas letni): w luce 02:00–03:00 koniec dyżuru nie jest równy „teraz”', () => {
+    for (let t = Date.parse('2026-03-29T00:00:00Z'); t < Date.parse('2026-03-29T01:00:00Z'); t += 15 * 60_000) {
+      const s = shiftAt(C, t, TZ);
+      expect(s.until.getTime()).toBeGreaterThan(t);
+      expect(s).toMatchObject({ slot: 'night', day: '2026-03-28' });
+    }
+    // początek dnia wypada w nieistniejącej godzinie 02:30 → noc kończy się skokiem na 03:00, nie w chwili zapytania
+    const gap = { dayStart: 150, nightStart: 22 * 60 };
+    const at = Date.parse('2026-03-29T00:30:00Z'); // 01:30 czasu Warszawy; 02:30 tego dnia nie istnieje
+    const s = shiftAt(gap, at, TZ);
+    expect(s.slot).toBe('night');
+    expect(s.until.toISOString()).toBe('2026-03-29T01:00:00.000Z');
+    expect(s.until.getTime()).toBeGreaterThan(at);
+    expect(zonedTime('2026-03-29', 7 * 60, TZ).toISOString()).toBe('2026-03-29T05:00:00.000Z');
+  });
+
+  it('2026-10-25 (czas zimowy): 02:00–03:00 występuje dwa razy, until jest po „teraz”', () => {
+    for (let t = Date.parse('2026-10-25T00:00:00Z'); t < Date.parse('2026-10-25T02:00:00Z'); t += 15 * 60_000) {
+      const s = shiftAt(C, t, TZ);
+      expect(s.until.getTime()).toBeGreaterThan(t);
+      expect(s).toMatchObject({ slot: 'night', day: '2026-10-24' });
+    }
+    // niejednoznaczne 02:30 → późniejsze wystąpienie (CET), jak przed poprawką luki wiosennej
+    expect(zonedTime('2026-10-25', 150, TZ).toISOString()).toBe('2026-10-25T01:30:00.000Z');
+    const gap = { dayStart: 150, nightStart: 22 * 60 };
+    const at = Date.parse('2026-10-25T01:00:00Z'); // drugie 02:00
+    const s = shiftAt(gap, at, TZ);
+    expect(s.until.getTime()).toBeGreaterThan(at);
   });
 
   it('dzień tygodnia (0 = poniedziałek) i dodawanie dni', () => {

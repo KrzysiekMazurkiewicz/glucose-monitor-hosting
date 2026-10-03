@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, onSendHookHandler } from 'fastify';
 import type { Ctx } from '../../ctx.js';
 import { billingCapabilities, joinWaitlist, publicPlans, publicStatus, subdomainAvailability } from '../../services/customer.js';
 import { listPaymentMethods } from '../../services/payment-methods.js';
@@ -7,6 +7,12 @@ import { teacherView } from '../../services/school.js';
 import { sharedView } from '../../services/share.js';
 import { systemVersion } from '../../system-version.js';
 import { paymentMethodsQuery, plansQuery, subdomainParam, waitlistBody } from '../schemas.js';
+
+/** jeden Referrer-Policy także na 429 z limitera (onRequest, zanim handler ustawi nagłówek); nie dokłada drugiego, gdy handler już go ma */
+const referrerNoReferrer: onSendHookHandler = (_req, reply, payload, done) => {
+  if (!reply.hasHeader('referrer-policy')) reply.header('referrer-policy', 'no-referrer');
+  done(null, payload);
+};
 
 export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
   app.get('/v1/plans', async (req) => {
@@ -44,12 +50,12 @@ export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
   // kod promocyjny: podgląd ceny w zamówieniu (przed rejestracją); „raz na konto” sprawdza checkout
   app.post('/v1/promo/check', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => checkPromo(ctx, null, promoCheckBody.parse(req.body ?? {})));
   // Pakiet szkolny: widok nauczycielki po linku od rodzica (bez logowania, odświeżany co minutę)
-  app.get<{ Params: { token: string } }>('/v1/school/:token', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req, reply) => {
+  app.get<{ Params: { token: string } }>('/v1/school/:token', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } }, onSend: referrerNoReferrer }, async (req, reply) => {
     reply.header('cache-control', 'no-store').header('x-robots-tag', 'noindex').header('referrer-policy', 'no-referrer');
     return teacherView(ctx, req.params.token);
   });
   // Udostępnianie: widok linku tylko do odczytu (PIN w nagłówku X-Share-Pin, nigdy w URL-u)
-  app.get<{ Params: { token: string } }>('/v1/share/:token', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req, reply) => {
+  app.get<{ Params: { token: string } }>('/v1/share/:token', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } }, onSend: referrerNoReferrer }, async (req, reply) => {
     reply.header('cache-control', 'no-store').header('x-robots-tag', 'noindex').header('referrer-policy', 'no-referrer');
     const pin = req.headers['x-share-pin'];
     return sharedView(ctx, req.params.token, typeof pin === 'string' ? pin : undefined);

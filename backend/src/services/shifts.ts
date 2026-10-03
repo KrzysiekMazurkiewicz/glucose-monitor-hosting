@@ -29,19 +29,41 @@ const toHHMM = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${
 const fromHHMM = (s: string) => Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5));
 export const shiftTz = (accountTz: string | null | undefined) => (accountTz && accountTz !== 'UTC' ? accountTz : 'Europe/Warsaw');
 export const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY).toISOString().slice(0, 10);
+/**
+ * `YYYY-MM-DD`, który istnieje w kalendarzu. `Date.parse('2026-02-31')` nie daje NaN – przelewa się na marzec,
+ * a Postgres odrzuca taką datę (500 zamiast 422).
+ */
+export function isCalendarDay(day: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
 /** 0 = poniedziałek … 6 = niedziela */
 export const weekdayOf = (day: string) => (new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7;
 
 /** chwila (UTC) odpowiadająca godzinie `minute` dnia `day` w strefie `tz` (także przy zmianie czasu) */
 export function zonedTime(day: string, minute: number, tz: string): Date {
   const clock = localClock(tz);
-  const want = Date.parse(`${day}T00:00:00Z`) + minute * MIN;
+  const key = (d: string, m: number) => Date.parse(`${d}T00:00:00Z`) + m * MIN;
+  const want = key(day, minute);
   let t = want;
   for (let i = 0; i < 3; i++) {
     const c = clock(t);
-    const got = Date.parse(`${c.day}T00:00:00Z`) + (c.hour * 60 + c.minute) * MIN;
-    if (got === want) break;
+    const got = key(c.day, c.hour * 60 + c.minute);
+    if (got === want) return new Date(t);
     t += want - got;
+  }
+  // Luka przy zmianie na czas letni (w PL 02:00–03:00 nie istnieje). Pętla zostawia `t` przed skokiem,
+  // więc `shiftAt.until` bywa równe „teraz”. Bierzemy pierwszą istniejącą chwilę tego dnia po żądanej godzinie (skok na 03:00).
+  // Niejednoznaczna godzina przy zmianie na czas zimowy schodzi się w pętli wyżej (późniejsze wystąpienie).
+  for (let cand = want - 2 * 60 * MIN; cand <= want + 3 * 60 * MIN; cand += MIN) {
+    const c = clock(cand);
+    if (c.day !== day) continue;
+    if (key(c.day, c.hour * 60 + c.minute) >= want) return new Date(cand);
   }
   return new Date(t);
 }
@@ -195,7 +217,10 @@ export async function updateShifts(ctx: Ctx, accountId: string, b: z.infer<typeo
 export async function setOverride(ctx: Ctx, accountId: string, b: z.infer<typeof overrideBody>) {
   const tz = await accountTz(ctx, accountId);
   const today = localClock(tz)(ctx.clock.now().getTime()).day;
-  if (Number.isNaN(Date.parse(`${b.day}T00:00:00Z`)) || b.day < addDays(today, -1) || b.day > addDays(today, 14)) {
+  if (!isCalendarDay(b.day)) {
+    throw new ProblemError(422, 'validation_error', 'Request validation failed', { errors: [{ field: 'day', code: 'invalid_date', message: 'Not a calendar date' }] });
+  }
+  if (b.day < addDays(today, -1) || b.day > addDays(today, 14)) {
     throw new ProblemError(422, 'validation_error', 'Request validation failed', { errors: [{ field: 'day', code: 'out_of_range', message: 'From yesterday to 14 days ahead' }] });
   }
   if (b.recipientId) {

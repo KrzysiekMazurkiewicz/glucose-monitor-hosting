@@ -160,14 +160,23 @@ export function schoolStatus(last: Reading | undefined, low: number, high: numbe
   return last[1] < low ? 'low' : last[1] > high ? 'high' : 'ok';
 }
 
-/** GET /v1/school/:token – widok nauczycielki (publiczny, bez logowania; nieznany / wyłączony / wygasły link = 404) */
+/**
+ * GET /v1/school/:token – widok nauczycielki (publiczny, bez logowania; nieznany / wyłączony / wygasły link = 404).
+ * Osobna ścieżka niż Udostępnianie. Ten sam 404 (nie 410), gdy subskrypcja jest zawieszona albo w `scheduled_deletion`,
+ * albo konto ma `deleted_at` – link nie zdradza, że konto jeszcze istnieje.
+ */
 export async function teacherView(ctx: Ctx, token: string) {
   if (!/^[A-Za-z0-9_-]{20,64}$/.test(token)) throw new ProblemError(404, 'not_found', 'This link does not work');
   const now = ctx.clock.now();
   const r = (await ctx.db.query(
     `SELECT c.*, i.subdomain, i.settings, i.status AS istatus, g.data->'readings' AS readings
-       FROM school_cards c JOIN instances i ON i.id = c.instance_id LEFT JOIN glucose_snapshots g ON g.instance_id = c.instance_id
-      WHERE c.token_hash = $1 AND c.token_expires_at > $2 AND i.status <> 'deleted'`,
+       FROM school_cards c
+       JOIN instances i ON i.id = c.instance_id
+       JOIN subscriptions s ON s.id = i.subscription_id
+       JOIN accounts a ON a.id = i.account_id
+       LEFT JOIN glucose_snapshots g ON g.instance_id = c.instance_id
+      WHERE c.token_hash = $1 AND c.token_expires_at > $2 AND i.status <> 'deleted'
+        AND a.deleted_at IS NULL AND s.status NOT IN ('suspended', 'scheduled_deletion', 'deleted')`,
     [sha256Hex(token), now],
   )).rows[0] as (CardRow & { subdomain: string; settings: Record<string, any> | null; istatus: string; readings: Reading[] | null }) | undefined;
   if (!r) throw new ProblemError(404, 'not_found', 'This link does not work');
