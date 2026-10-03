@@ -17,6 +17,7 @@ import { purgeSubscription } from './purge.js';
 import { aapsDispatcherTick, type TickResult as AapsTick } from '../services/aaps/dispatcher.js';
 import { aapsHousekeeping, type HousekeepingReport } from '../services/aaps/cleanup.js';
 import { containerNameFor } from '../services/instance-spec.js';
+import { checkHostBackupAlerts, type HostBackupAlertReport } from '../backup/host-alert.js';
 
 export interface TickReport {
   overdue: number;
@@ -39,6 +40,8 @@ export interface TickReport {
   /** Powiadomienia: wiadomości do bota, alarmy zakolejkowane i wysłane */
   alerts?: { telegram: number; queued: number; sent: number; failed: number };
   emails: { sent: number; failed: number };
+  /** Panel backupów hosta: sprawdzenie manifestu (co 30 min) i mail do admina (raz na 24 h). */
+  hostBackup?: HostBackupAlertReport;
   webhooksSwept: number;
   recovered: number;
   idempotencyPurged: number;
@@ -75,6 +78,8 @@ export async function runSchedulerTick(ctx: Ctx): Promise<TickReport> {
   await safe('webhookSweep', async () => { rep.webhooksSwept = await sweepUnprocessedWebhooks(ctx); });
   await safe('jobSweep', async () => { rep.recovered = await sweepLostJobs(ctx); });
   await safe('idempotencyPurge', async () => { rep.idempotencyPurged = await purgeExpiredIdempotencyKeys(ctx); });
+  // przed opróżnieniem outboxu, żeby mail o backupie wyszedł w tym samym ticku
+  await safe('hostBackup', async () => { rep.hostBackup = await checkHostBackupAlerts(ctx); });
   await safe('outbox', async () => { rep.emails = await flushOutbox(ctx); });
   await safe('aaps', async () => {
     if (!ctx.aaps) return;

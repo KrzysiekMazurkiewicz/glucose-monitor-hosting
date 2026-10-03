@@ -51,6 +51,32 @@ const trustProxy = z.string().optional().transform((v, ctx) => {
   try { return parseTrustProxy(v); } catch (e) { ctx.addIssue({ code: 'custom', message: (e as Error).message }); return z.NEVER; }
 });
 
+/** Jeden adres. Puste = alarm wyłączony (bez błędu startu). Więcej niż jeden adres albo śmieci = błąd startu. */
+function optionalAlertEmail(name: string) {
+  return z.string().optional().transform((v, ctx) => {
+    const s = (v ?? '').trim();
+    if (s.length === 0) return undefined;
+    if (s.length > 254 || !/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(s)) {
+      ctx.addIssue({ code: 'custom', message: `${name} must be a single email address` });
+      return z.NEVER;
+    }
+    return s;
+  });
+}
+
+/** Puste / białe znaki = brak (panel backupów hosta wyłączony). NUL i bardzo długie ścieżki odrzucamy przy starcie. */
+function optionalPath(name: string) {
+  return z.string().optional().transform((v, ctx) => {
+    const s = (v ?? '').trim();
+    if (s.length === 0) return undefined;
+    if (s.length > 4096 || s.includes('\0')) {
+      ctx.addIssue({ code: 'custom', message: `${name} is too long or contains NUL` });
+      return z.NEVER;
+    }
+    return s;
+  });
+}
+
 const urlTemplate = (name: string, required: string[] = []) =>
   z.string().default('').refine((v) => v === '' || /^https?:\/\//i.test(v), `${name} must start with http:// or https://`)
     .refine((v) => v === '' || required.every((r) => v.includes(r)), `${name} must contain ${required.join(', ')}`);
@@ -162,6 +188,12 @@ const schema = z.object({
   S3_SECRET_ACCESS_KEY: z.string().default(''),
   BACKUP_PASSPHRASE: z.string().default(''),
   BACKUP_RETENTION_DAYS: z.coerce.number().int().default(14),
+  // Panel backupów hosta (skrypt na QNAP, poza procesem). Puste = wyłączone (HTTP 503 backup_not_configured, orchestrator nie wysyła alarmu).
+  // Manifest jest tylko do odczytu. Katalog zleceń jest jedynym zapisem API (run-now.json / delete-<id>.json).
+  BACKUP_MANIFEST_PATH: optionalPath('BACKUP_MANIFEST_PATH'),
+  BACKUP_REQUESTS_DIR: optionalPath('BACKUP_REQUESTS_DIR'),
+  // Jeden adres alarmu o backupie hosta. Puste = alarm wyłączony (warn w logu orchestratora, proces wstaje).
+  BACKUP_ALERT_EMAIL: optionalAlertEmail('BACKUP_ALERT_EMAIL'),
 
   RATE_LIMIT_MAX: z.coerce.number().int().default(120),
   RATE_LIMIT_AUTH_MAX: z.coerce.number().int().default(10),
@@ -296,6 +328,8 @@ export type AppConfig = {
   s3: { endpoint: string; region: string; bucket: string; accessKeyId: string; secretAccessKey: string };
   backupPassphrase: string;
   backupRetentionDays: number;
+  /** Panel backupów hosta. manifestPath i requestsDir null = funkcja wyłączona. alertEmail null = brak maila. */
+  hostBackup: { manifestPath: string | null; requestsDir: string | null; alertEmail: string | null };
   rateLimit: { max: number; authMax: number; window: string };
   /** Zaufane proxy (X-Forwarded-For); domyślnie false. */
   trustProxy: TrustProxy;
@@ -413,6 +447,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     },
     backupPassphrase: e.BACKUP_PASSPHRASE,
     backupRetentionDays: e.BACKUP_RETENTION_DAYS,
+    hostBackup: {
+      manifestPath: e.BACKUP_MANIFEST_PATH ?? null,
+      requestsDir: e.BACKUP_REQUESTS_DIR ?? null,
+      alertEmail: e.BACKUP_ALERT_EMAIL ?? null,
+    },
     rateLimit: { max: e.RATE_LIMIT_MAX, authMax: e.RATE_LIMIT_AUTH_MAX, window: e.RATE_LIMIT_WINDOW },
     trustProxy: e.TRUST_PROXY,
     logLevel: e.LOG_LEVEL,

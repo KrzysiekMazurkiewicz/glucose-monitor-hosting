@@ -1,7 +1,7 @@
 # CONTRACT-DIFF – rozbieżności backend ↔ front
 
 **Stan na 2026-10-03.** Porównanie z `app/src/api/CONTRACT.md` (istnieje; §10 to zgłoszenia UI/UX po smoke teście, `/workspace/smoke/SMOKE.md`) oraz z warstwą typów frontu `app/src/api/{types,ports,problem,http}.ts` i `UX-PLAN.md`.
-Źródło prawdy po stronie backendu: `openapi.yaml` (**92 ścieżki, 104 operacje**; test `schema.test.ts` sprawdza zgodność tras Fastify ze specyfikacją w obie strony). Rozdziały 1–5 to porównanie historyczne (model danych), rozdział 6 to **aktualny stan wdrożonych zmian** – w razie sprzeczności obowiązuje rozdział 6.
+Źródło prawdy po stronie backendu: `openapi.yaml` (**95 ścieżek, 107 operacji**; test `schema.test.ts` sprawdza zgodność tras Fastify ze specyfikacją w obie strony). Rozdziały 1–5 to porównanie historyczne (model danych), rozdział 6 to **aktualny stan wdrożonych zmian** – w razie sprzeczności obowiązuje rozdział 6.
 
 Legenda: ✅ zgodne · ⚠️ różnica do decyzji · ❌ brak po stronie backendu.
 
@@ -177,3 +177,13 @@ Testy: `test/integration/qa-v3.test.ts` (sekcje M1–M6). openapi: nadal **32 ś
 ### 6.12 Edycja profilu terapii w panelu
 - `PUT /v1/me/therapy/profile` – bazy, przeliczniki, wrażliwość, cele i DIA edytowane w panelu (bloki co 30 min od 00:00). Kolejka `ns_profile_writes` (migracja 010) → orchestrator (`journalSync` → `syncProfiles`) zapisuje nowy dokument `/api/v1/profile` w jednostkach instancji. Przy pętli zapis wymaga `confirmLoop: true` (inaczej 409 `loop_detected`).
 - `GET /v1/me/therapy`: nowe pola `profileEditable` i `profileEdit` (`pending` / `synced`, błąd, czasy); oczekująca zmiana jest od razu widoczna jako `profile`.
+
+### 6.14 Panel backupów hosta (manifest na QNAP, bez dostępu do archiwów)
+Testy: `test/unit/host-backup.test.ts`, `test/integration/admin-host-backups.test.ts`, `test/integration/host-backup-alert.test.ts`. openapi: **95 ścieżek, 107 operacji**.
+
+- `GET /v1/admin/backups`, `POST /v1/admin/backups/run` (202), `DELETE /v1/admin/backups/{id}` (202, body `{ confirm: true }`). Sesja admina z 2FA, CSRF na mutacjach, audyt `admin.backup.run_requested` / `admin.backup.delete_requested` (bez treści błędów).
+- Komunikacja plikowa: `BACKUP_MANIFEST_PATH` (odczyt, schemat `HostBackupManifest` walidowany Ajv) i `BACKUP_REQUESTS_DIR` (jedyny zapis: `run-now.json`, `delete-<id>.json`, atomowo, 0600). Puste = 503 `backup_not_configured`. Zły manifest = 502 `backup_manifest_invalid` bez treści pliku. Brak pobierania i odtwarzania.
+- `stale` = `updated_at` starsze niż 26 h albo brak backupu `ok`/`partial` z ostatnich 26 h (włącznie z granicą) z celem `ok`. `targets[].status`: `ok` / `error` / `missing` / `unverified`. `unverified` nie jest błędem, nie liczy się jako `ok`, samo nie wysyła alarmu; UI ma pokazać je osobno. Gdy `storage.google_drive` = `not_configured`, `missing` na `google_drive` jest stanem oczekiwanym i w odpowiedzi staje się `unverified`. Status wpisu: `ok` / `partial` / `error`. `error` w odpowiedzi skrócone do 200 znaków. `backups` malejąco, najwyżej 60.
+- Parser (Ajv) toleruje nieznane pola oraz `storage`, `last_run`, `last_request`, `alarms`, `errors`, `generated_at` — nie odrzuca całego manifestu. Do odpowiedzi HTTP nie przechodzą treści błędów z tych pól.
+- Uruchomienie: idempotentne, gdy plik już leży; nowe zlecenie nie częściej niż raz na 5 minut (429 `backup_run_too_soon`). Usunięcie jedynej kopii ze statusem `ok` albo `partial` z celem `ok` = 409 `last_ok_backup`. Id `^[A-Za-z0-9_-]{1,64}$` (to samo w `delete-<id>.json`); inne albo nieobecne w manifeście = 404 `backup_not_found` (id nie wchodzi do ścieżki bez walidacji).
+- Orchestrator, ta sama pętla zadań: sprawdzenie co 30 min. Mail `host_backup_alert` na jeden adres `BACKUP_ALERT_EMAIL` (istniejący outbox / Resend), gdy `stale` albo `last_restore_test.ok === false`, najwyżej raz na 24 h. Pusty adres = alarm wyłączony, `warn` w logu, bez błędu startu i bez maila. Znacznik wysłania jest w `admin_settings` (`host_backup_alert`), nie w pamięci. Mail nie zawiera błędów ze skryptu ani ścieżek. Brak ścieżek manifestu/zleceń = brak maila.
