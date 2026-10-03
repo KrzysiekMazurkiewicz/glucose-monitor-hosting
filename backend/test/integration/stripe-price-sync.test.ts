@@ -4,6 +4,7 @@ import {
   PriceSyncError, assertTestModeKey, formatSyncReport, syncStripePrices, type PriceSyncClient, type SyncPrice, type SyncProduct,
 } from '../../src/services/stripe-price-sync.js';
 import { createHarness, placeOrder, type Harness } from '../helpers/harness.js';
+import { SANDBOX_PRICES } from '../helpers/stripe-dahlia.js';
 
 /** Stripe w pamięci z regułami, na których opiera się idempotencja: unikalny lookup_key (transfer_lookup_key), klucze idempotencji, 404. */
 class MemoryStripe implements PriceSyncClient {
@@ -166,6 +167,39 @@ describe('stripe-sync-prices: płatne komórki plan_prices → Ceny Stripe (tryb
     expect(h.payments.checkouts.at(-1)!.plan.providerPriceId).toBe(ids['standard-month-eur']);
     await placeOrder(h, { method: 'blik', planId: 'standard-month-pln' });
     expect(h.payments.checkouts.at(-1)).toMatchObject({ billingMode: 'manual_renewal' });
+  });
+});
+
+describe('stripe-sync-prices: konto testowe z cenami na prod_VMtxCzSD3eggGm (lookup_key = stare id planów)', () => {
+  beforeEach(() => {
+    stripe.productsById.set('prod_VMtxCzSD3eggGm', { id: 'prod_VMtxCzSD3eggGm', active: true, livemode: false, name: 'GlucoHost Standard' });
+    for (const p of SANDBOX_PRICES) stripe.pricesById.set(p.id, structuredClone(p));
+  });
+
+  it('przejmuje istniejące 3 ceny bez tworzenia czegokolwiek; drugi przebieg bez zmian', async () => {
+    const r = await syncStripePrices(h.ctx.db, stripe, { dryRun: false });
+    expect(stripe.writes).toEqual([]);
+    expect(r.map((x) => [x.lookupKey, x.source, x.priceId, x.db])).toEqual([
+      ['standard-month-eur', 'lookup_key', 'price_1UMA9QA0n6RjMTvvzfgNf1iJ', 'updated'],
+      ['standard-month-pln', 'lookup_key', 'price_1UMA9RA0n6RjMTvvrZNCxevO', 'updated'],
+      ['standard-year-eur', 'lookup_key', 'price_1UMA9QA0n6RjMTvvbsRCFM6Y', 'updated'],
+    ]);
+    expect(await dbPrices()).toEqual({ 'standard-month-eur': 'price_1UMA9QA0n6RjMTvvzfgNf1iJ', 'standard-month-pln': 'price_1UMA9RA0n6RjMTvvrZNCxevO', 'standard-year-eur': 'price_1UMA9QA0n6RjMTvvbsRCFM6Y' });
+    const again = await syncStripePrices(h.ctx.db, stripe, { dryRun: false });
+    expect(stripe.writes).toEqual([]);
+    expect(again.every((x) => x.source === 'db' && x.db === 'unchanged')).toBe(true);
+  });
+
+  it('nowa cena Standard (zmiana w panelu) trafia do istniejącego produktu planu; Plus dostaje własny produkt', async () => {
+    await syncStripePrices(h.ctx.db, stripe, { dryRun: false });
+    await h.ctx.db.query(`UPDATE plan_prices SET price_minor=399, stripe_price_id=NULL WHERE legacy_id='standard-month-eur'`);
+    await h.ctx.db.query(`UPDATE plan_prices SET price_minor=4990 WHERE plan_id='plus' AND currency='EUR'`);
+    stripe.writes = [];
+    const r = await syncStripePrices(h.ctx.db, stripe, { dryRun: false });
+    expect(stripe.writes).toEqual(['price.create standard-month-eur 399', 'product.create glucohost-plus', 'price.create plus-year-eur 4990']);
+    const fresh = r.find((x) => x.lookupKey === 'standard-month-eur')!.priceId!;
+    expect(stripe.pricesById.get(fresh)).toMatchObject({ product: 'prod_VMtxCzSD3eggGm', unit_amount: 399, lookup_key: 'standard-month-eur' });
+    expect(stripe.pricesById.get('price_1UMA9QA0n6RjMTvvzfgNf1iJ')).toMatchObject({ lookup_key: null, active: true });
   });
 });
 

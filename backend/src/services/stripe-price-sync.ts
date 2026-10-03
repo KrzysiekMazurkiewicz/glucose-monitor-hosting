@@ -1,7 +1,8 @@
 /**
  * Synchronizacja płatnych komórek cennika (`plan_prices`, price_minor > 0) z Produktami i Cenami Stripe w trybie testowym.
  * Idempotentna: cena jest szukana po `lookup_key` (= `<plan>-<interval>-<waluta>`, np. `standard-month-eur`, tak jak stare id planów),
- * a tworzona tylko wtedy, gdy żadna istniejąca nie pasuje kwotą, walutą i okresem. Wynik trafia do `plan_prices.stripe_price_id`.
+ * a tworzona tylko wtedy, gdy żadna istniejąca nie pasuje kwotą, walutą i okresem (w produkcie istniejącej ceny planu, inaczej `glucohost-<plan>`).
+ * Wynik trafia do `plan_prices.stripe_price_id`.
  * Ceny Stripe są niezmienne: zmiana kwoty w panelu = nowa cena, na którą przechodzi `lookup_key` (stara zostaje dla trwających subskrypcji).
  */
 import type { Queryable } from '../db.js';
@@ -92,9 +93,22 @@ export async function syncStripePrices(
   for (const k of Object.keys(adopt)) if (!known.has(k)) throw new PriceSyncError(`--adopt ${k}: no paid price cell with this lookup key (known: ${[...known].join(', ') || 'none'})`);
   const products = new Map<string, string | null>();
   const results: CellResult[] = [];
+  // ceny z lookup_key z góry, po planie (do 10 kluczy na zapytanie); produkt istniejącej ceny planu jest produktem nowych cen tego planu
+  const byKey = new Map<string, SyncPrice>();
+  const productOfPlan = new Map<string, string>();
+  for (const planId of [...new Set(cells.map((c) => c.planId))]) {
+    const keys = cells.filter((c) => c.planId === planId).map(lookupKeyOf);
+    for (let i = 0; i < keys.length; i += 10) {
+      for (const p of (await stripe.prices.list({ lookup_keys: keys.slice(i, i + 10), limit: 10 })).data) {
+        if (p.livemode) throw new PriceSyncError(`price ${p.id} is a LIVE-mode object: refusing`);
+        if (p.lookup_key) byKey.set(p.lookup_key, p);
+        if (!productOfPlan.has(planId)) productOfPlan.set(planId, typeof p.product === 'string' ? p.product : p.product.id);
+      }
+    }
+  }
 
   const ensureProduct = async (c: PriceCell): Promise<string | null> => {
-    const id = productIdOf(c.planId);
+    const id = productOfPlan.get(c.planId) ?? productIdOf(c.planId);
     if (products.has(id)) return products.get(id)!;
     let p: SyncProduct | null = null;
     try { p = await stripe.products.retrieve(id); } catch (e) { if (!isMissing(e)) throw e; }
@@ -125,7 +139,7 @@ export async function syncStripePrices(
       break;
     }
     if (!chosen) {
-      const found = (await stripe.prices.list({ lookup_keys: [key], limit: 1 })).data[0];
+      const found = byKey.get(key);
       if (found && !mismatch(found, c)) { chosen = found; source = 'lookup_key'; }
     }
     let lookupKeyMoved = false;
