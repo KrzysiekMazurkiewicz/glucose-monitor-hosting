@@ -106,7 +106,10 @@ describe('deploy/staging/nginx.conf: access-log linku szkolnego', () => {
     expect(b).toContain('add_header Cache-Control "no-store" always;');
     expect(b).toContain('add_header X-Robots-Tag "noindex" always;');
     expect(b).toContain('add_header X-Content-Type-Options "nosniff" always;');
-    expect(b).toContain('add_header Referrer-Policy "strict-origin-when-cross-origin" always;');
+    expect(b).toContain('proxy_hide_header Referrer-Policy;');
+    expect(b).toContain('add_header Referrer-Policy "no-referrer" always;');
+    expect(b.match(/add_header Referrer-Policy/g)).toHaveLength(1);
+    expect(b).not.toContain('strict-origin-when-cross-origin');
     expect(b).toContain('add_header X-Frame-Options "DENY" always;');
     expect(b).not.toContain('Content-Security-Policy');
     expect(b).not.toContain('Permissions-Policy');
