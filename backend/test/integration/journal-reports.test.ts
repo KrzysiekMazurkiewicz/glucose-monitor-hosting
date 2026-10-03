@@ -21,7 +21,8 @@ async function withData(hh: Harness, subdomain = `jr${Math.random().toString(36)
   await hh.queue.drain();
   hh.clock.advanceDays(3);
   expect(await pollGlucose(hh.ctx)).toMatchObject({ failed: 0 });
-  return { ...u, subscriptionId: r.json.subscriptionId as string, instanceId: r.json.instanceId as string, subdomain };
+  // 3 dni > TTL sesji (12 h): token z rejestracji już wygasł
+  return { ...u, token: await hh.tokenFor(u.accountId), subscriptionId: r.json.subscriptionId as string, instanceId: r.json.instanceId as string, subdomain };
 }
 
 const iso = (hh: Harness, minutesAgo: number) => new Date(hh.clock.now().getTime() - minutesAgo * 60_000).toISOString();
