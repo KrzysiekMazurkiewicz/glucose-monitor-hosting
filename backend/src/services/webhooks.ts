@@ -21,6 +21,7 @@ export const HANDLED_EVENT_TYPES = [
   'customer.subscription.deleted',
   'payment_intent.succeeded',
   'payment_intent.payment_failed',
+  'charge.refunded',
   'charge.dispute.created',
 ] as const;
 
@@ -130,12 +131,24 @@ async function dispatch(ctx: Ctx, tx: Tx, after: AfterCommit, type: string, payl
     case 'payment_intent.payment_failed':
       await audit(tx, ctx.clock.now(), { actorType: 'provider', action: 'payment_intent.payment_failed', entityType: 'payment_intent', entityId: String(obj.id), meta: { code: obj.last_payment_error?.code ?? null } });
       return { status: 'processed' };
+    case 'charge.refunded':
+      return onChargeRefunded(ctx, tx, obj);
     case 'charge.dispute.created':
-      await audit(tx, ctx.clock.now(), { actorType: 'provider', action: 'charge.dispute.created', entityType: 'charge', entityId: String(obj.charge ?? obj.id) });
-      return { status: 'manual_review', reason: 'dispute_opened' };
+      return onDisputeCreated(ctx, tx, obj);
     default:
       return { status: 'ignored', reason: 'unhandled_type' };
   }
+}
+
+const refId = (v: unknown): string | null => (typeof v === 'string' && v ? v : typeof (v as Obj | null)?.id === 'string' ? (v as Obj).id : null);
+
+/** Subskrypcja u dostawcy, do której należy faktura / sesja: od API basil `parent.subscription_details.subscription`, wcześniej `subscription`. */
+const providerSubIdOf = (obj: Obj): string | null => refId(obj.parent?.subscription_details?.subscription) ?? refId(obj.subscription);
+
+/** Koniec okresu subskrypcji: od API basil na pozycjach (`items.data[].current_period_end`), wcześniej na subskrypcji. */
+function subscriptionPeriodEnd(obj: Obj): Date | null {
+  const ends = Array.isArray(obj.items?.data) ? obj.items.data.map((i: Obj) => i?.current_period_end).filter((n: unknown): n is number => typeof n === 'number') : [];
+  return epoch(ends.length ? Math.max(...ends) : obj.current_period_end);
 }
 
 async function findSub(tx: Tx, ctx: Ctx, obj: Obj, extraMetaPaths: Array<Obj | undefined> = []): Promise<SubRow | null> {
@@ -145,7 +158,7 @@ async function findSub(tx: Tx, ctx: Ctx, obj: Obj, extraMetaPaths: Array<Obj | u
     const s = await lockSub(tx, ghId);
     if (s) return s;
   }
-  const providerSubId = typeof obj.subscription === 'string' ? obj.subscription : obj.object === 'subscription' ? obj.id : null;
+  const providerSubId = obj.object === 'subscription' ? refId(obj.id) : providerSubIdOf(obj);
   if (providerSubId) {
     const r = await tx.query('SELECT id FROM subscriptions WHERE provider=$1 AND provider_sub_id=$2', [ctx.payments.name, providerSubId]);
     if (r.rows[0]) return lockSub(tx, r.rows[0].id);
@@ -201,12 +214,13 @@ async function applyUpgrade(ctx: Ctx, tx: Tx, sub: SubRow, meta: Obj, paid: { am
 async function onCheckoutCompleted(ctx: Ctx, tx: Tx, _a: AfterCommit, obj: Obj, created: Date): Promise<HandlerResult> {
   const sub = await findSub(tx, ctx, obj);
   if (!sub) return { status: 'ignored', reason: 'subscription_not_found' };
-  if (obj.mode !== 'subscription' || typeof obj.subscription !== 'string') return { status: 'ignored', reason: 'not_subscription_mode' };
+  const providerSub = refId(obj.subscription);
+  if (obj.mode !== 'subscription' || !providerSub) return { status: 'ignored', reason: 'not_subscription_mode' };
   // druga opłacona sesja przejścia na płatny plan = druga subskrypcja u dostawcy: nie podpinamy, support ją anuluje i zwraca
-  if (metaOf(obj).gh_kind === 'upgrade' && sub.provider_sub_id && sub.provider_sub_id !== obj.subscription) return { status: 'manual_review', reason: 'duplicate_provider_subscription', subVersionAfter: sub.version };
+  if (metaOf(obj).gh_kind === 'upgrade' && sub.provider_sub_id && sub.provider_sub_id !== providerSub) return { status: 'manual_review', reason: 'duplicate_provider_subscription', subVersionAfter: sub.version };
   if (isStale(sub, created) && sub.provider_sub_id) return { status: 'skipped_stale' };
   const set: Record<string, unknown> = {};
-  if (!sub.provider_sub_id) set.provider_sub_id = obj.subscription;
+  if (!sub.provider_sub_id) set.provider_sub_id = providerSub;
   const method = obj.metadata?.gh_method;
   if (method && !sub.payment_method) set.payment_method = method;
   if (Object.keys(set).length === 0) return { status: 'processed', subVersionAfter: sub.version };
@@ -345,11 +359,12 @@ async function onInvoicePaid(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Obj, cre
   const found = await findSub(tx, ctx, obj);
   if (!found) return { status: 'ignored', reason: 'subscription_not_found' };
   const meta = metaOf(obj);
+  const providerSub = providerSubIdOf(obj);
   const pending = (found as SubRow & { pending_offer?: PendingOffer | null }).pending_offer;
   const plusSwitch = pending?.kind === 'plus_switch';
-  if (!plusSwitch && meta.gh_kind === 'upgrade' && found.provider_sub_id && typeof obj.subscription === 'string' && obj.subscription !== found.provider_sub_id)
+  if (!plusSwitch && meta.gh_kind === 'upgrade' && found.provider_sub_id && providerSub && providerSub !== found.provider_sub_id)
     return { status: 'manual_review', reason: 'upgrade_for_other_provider_subscription', subVersionAfter: found.version };
-  if (plusSwitch && found.provider_sub_id && typeof obj.subscription === 'string' && obj.subscription !== found.provider_sub_id) {
+  if (plusSwitch && found.provider_sub_id && providerSub && providerSub !== found.provider_sub_id) {
     const oldProvider = found.provider_sub_id;
     after(async () => {
       try { await ctx.payments.cancelSubscription({ providerSubId: oldProvider, atPeriodEnd: false }); } catch (e) {
@@ -366,11 +381,12 @@ async function onInvoicePaid(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Obj, cre
   const kind = sub.status === 'pending_payment' || obj.billing_reason === 'subscription_create' ? 'initial' : 'renewal';
   return recordPaymentAndApply(ctx, tx, after, sub, {
     paymentId: String(obj.id), amount, currency: String(obj.currency ?? ''), method: null, kind, periodEnd, paidAt: created, eventRowId,
-    providerSubId: typeof obj.subscription === 'string' ? obj.subscription : null,
+    providerSubId: providerSub,
   }, created, force);
 }
 
 async function onPaymentIntentSucceeded(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Obj, created: Date, force: boolean, eventRowId: number): Promise<HandlerResult> {
+  // `invoice` istnieje tylko w API sprzed basil; później PaymentIntent faktury rozpoznajemy po braku naszych metadata manual_renewal (niżej)
   if (obj.invoice) return { status: 'ignored', reason: 'covered_by_invoice_paid' };
   if (obj.metadata?.gh_billing_mode !== 'manual_renewal') return { status: 'ignored', reason: 'not_manual_renewal_payment' };
   const found = await findSub(tx, ctx, obj);
@@ -401,7 +417,7 @@ async function onSubscriptionUpdated(ctx: Ctx, tx: Tx, after: AfterCommit, obj: 
   if (isStale(sub, created)) return { status: 'skipped_stale', subVersionAfter: sub.version };
   const set: Record<string, unknown> = { last_event_at: maxDate(sub.last_event_at, created) };
   if (typeof obj.cancel_at_period_end === 'boolean') set.cancel_at_period_end = obj.cancel_at_period_end;
-  const pe = epoch(obj.current_period_end);
+  const pe = subscriptionPeriodEnd(obj);
   if (pe) set.current_period_end = maxDate(sub.current_period_end, pe);
   if (!sub.provider_sub_id && typeof obj.id === 'string') set.provider_sub_id = obj.id;
 
@@ -426,4 +442,46 @@ async function onSubscriptionDeleted(ctx: Ctx, tx: Tx, after: AfterCommit, obj: 
   });
   if (!r.applied) return { status: 'ignored', reason: r.denied ? `transition_denied:${r.denied}` : 'already_in_state', subVersionAfter: sub.version };
   return { status: 'processed', subVersionAfter: r.sub.version };
+}
+
+interface ChargedPayment { id: string; subscription_id: string | null; provider_payment_id: string; status: string }
+
+/**
+ * Wpłata, której dotyczy obciążenie (Charge albo Dispute): jednorazowa (BLIK/P24) jest zapisana pod id PaymentIntentu, a cykliczna pod id faktury.
+ * Od API basil obciążenie nie wskazuje faktury, więc fakturę PaymentIntentu podaje dostawca.
+ */
+async function paymentOfCharge(ctx: Ctx, tx: Tx, obj: Obj): Promise<ChargedPayment | null> {
+  const pi = refId(obj.payment_intent);
+  const byIds = async (ids: string[]) => ids.length
+    ? ((await tx.query(`SELECT id, subscription_id, provider_payment_id, status FROM payments WHERE provider=$1 AND provider_payment_id = ANY($2::text[]) ORDER BY created_at LIMIT 1 FOR UPDATE`, [ctx.payments.name, ids])).rows[0] as ChargedPayment | undefined) ?? null
+    : null;
+  const direct = await byIds([pi, refId(obj.invoice)].filter((x): x is string => !!x));
+  if (direct || !pi || !ctx.payments.invoiceIdForPaymentIntent) return direct;
+  const invoice = await ctx.payments.invoiceIdForPaymentIntent(pi);
+  return invoice ? byIds([invoice]) : null;
+}
+
+/** Zwrot nie zmienia stanu subskrypcji (o końcu usługi decyduje support, np. anulując subskrypcję w Stripe); pełny zwrot oznacza wpłatę jako zwróconą. */
+async function onChargeRefunded(ctx: Ctx, tx: Tx, obj: Obj): Promise<HandlerResult> {
+  const pay = await paymentOfCharge(ctx, tx, obj);
+  if (!pay) return { status: 'ignored', reason: 'payment_not_found' };
+  const now = ctx.clock.now();
+  const refunded = Number(obj.amount_refunded ?? 0);
+  const full = obj.refunded === true || (refunded > 0 && refunded >= Number(obj.amount ?? Number.POSITIVE_INFINITY));
+  await audit(tx, now, {
+    actorType: 'provider', action: full ? 'payment.refunded' : 'payment.partially_refunded', entityType: 'subscription', entityId: pay.subscription_id ?? pay.id,
+    meta: { paymentId: pay.provider_payment_id, chargeId: refId(obj.id), amountRefundedMinor: refunded, currency: String(obj.currency ?? '').toUpperCase() },
+  });
+  if (full) await tx.query(`UPDATE payments SET status='refunded', refund_handled_at=COALESCE(refund_handled_at, $2) WHERE id=$1 AND status <> 'refunded'`, [pay.id, now]);
+  return { status: 'processed' };
+}
+
+async function onDisputeCreated(ctx: Ctx, tx: Tx, obj: Obj): Promise<HandlerResult> {
+  const pay = await paymentOfCharge(ctx, tx, obj);
+  await audit(tx, ctx.clock.now(), {
+    actorType: 'provider', action: 'charge.dispute.created',
+    entityType: pay ? 'subscription' : 'charge', entityId: pay ? pay.subscription_id ?? pay.id : String(refId(obj.charge) ?? obj.id),
+    meta: { disputeId: refId(obj.id), chargeId: refId(obj.charge), paymentId: pay?.provider_payment_id ?? null, amountMinor: obj.amount ?? null, currency: String(obj.currency ?? '').toUpperCase(), reason: obj.reason ?? null },
+  });
+  return { status: 'manual_review', reason: 'dispute_opened' };
 }

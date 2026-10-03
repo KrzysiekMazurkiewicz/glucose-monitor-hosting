@@ -1,6 +1,8 @@
 import Stripe from 'stripe';
 import { WebhookSignatureError, type CheckoutRequest, type CheckoutSession, type PaymentProvider, type ProviderEvent } from '../ports.js';
 
+export const STRIPE_API_VERSION = '2026-09-30.endive' as const;
+
 /**
  * Implementacja Stripe (Billing + Checkout). NIE jest używana w testach i nie była uruchamiana z prawdziwym kluczem –
  * sprawdzona tylko typami i przez test weryfikacji podpisu (Stripe SDK `constructEvent` z sekretem testowym).
@@ -14,9 +16,10 @@ export class StripePaymentProvider implements PaymentProvider {
    */
   purchasablePrice(_stripePriceId: string | null): boolean { return true; }
   private stripe: Stripe;
-  constructor(secretKey: string, private webhookSecret: string) {
+  /** `client`: tylko testy (stripe-mock: host/port/protocol). */
+  constructor(secretKey: string, private webhookSecret: string, client: Pick<Stripe.StripeConfig, 'host' | 'port' | 'protocol' | 'maxNetworkRetries'> = {}) {
     // = wersja przypięta w SDK; podana jawnie, bo typ LatestApiVersion wymusza świadomą zmianę przy kolejnym majorze SDK
-    this.stripe = new Stripe(secretKey || 'sk_test_not_configured', { apiVersion: '2026-09-30.endive' });
+    this.stripe = new Stripe(secretKey || 'sk_test_not_configured', { apiVersion: STRIPE_API_VERSION, ...client });
   }
 
   async ensureCustomer(i: { accountId: string; email: string; existingCustomerId?: string | null }) {
@@ -75,6 +78,12 @@ export class StripePaymentProvider implements PaymentProvider {
   }
   async resumeSubscription(i: { providerSubId: string }) {
     await this.stripe.subscriptions.update(i.providerSubId, { cancel_at_period_end: false });
+  }
+
+  async invoiceIdForPaymentIntent(paymentIntentId: string): Promise<string | null> {
+    const r = await this.stripe.invoicePayments.list({ payment: { type: 'payment_intent', payment_intent: paymentIntentId }, limit: 1 });
+    const inv = r.data[0]?.invoice;
+    return typeof inv === 'string' ? inv : inv?.id ?? null;
   }
 
   parseWebhook(rawBody: Buffer, signatureHeader: string | undefined): ProviderEvent {

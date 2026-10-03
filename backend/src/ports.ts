@@ -63,6 +63,11 @@ export interface PaymentProvider {
    * Dostawca, który bez id nie wystawi sesji, zwraca false — checkout wtedy 422 `price_not_purchasable`.
    */
   purchasablePrice(stripePriceId: string | null): boolean;
+  /**
+   * Faktura opłacona danym PaymentIntentem. Od API 2025-03-31.basil Charge, PaymentIntent i Invoice nie wskazują już na siebie
+   * nawzajem, a zwrot (`charge.refunded`) i spór (`charge.dispute.created`) niosą tylko `payment_intent`. Brak powiązania = null.
+   */
+  invoiceIdForPaymentIntent?(paymentIntentId: string): Promise<string | null>;
 }
 
 // ------------------------------------------------------------------ odczyty z Nightscouta (orchestrator)
