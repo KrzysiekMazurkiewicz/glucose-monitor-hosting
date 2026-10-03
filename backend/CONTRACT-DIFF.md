@@ -204,6 +204,7 @@ Testy: `test/unit/host-backup.test.ts`, `test/integration/admin-host-backups.tes
 
 ### 6.18 Dyżury i Udostępnianie po przeglądzie #64
 - `GET /v1/share/{token}` i `GET /v1/school/{token}` (osobne ścieżki: `sharedView` i `teacherView`): 404 `not_found`, nie 410. 410 nie ma na tych trasach; 404 jest już odpowiedzią na nieznany, odwołany i wygasły link i nie zdradza, czy konto jeszcze istnieje. Dotyczy subskrypcji `suspended` (zawieszona do purge) i `scheduled_deletion` (żądanie usunięcia oraz retencja po mailu ostrzegawczym) oraz konta z `deleted_at`. Aktywna i `past_due` nadal 200.
-- `GET /v1/me/share`: `Cache-Control: no-store` (wcześniej tylko POST). Czysty odczyt – wygasłe linki (30 dni po `expires_at`) kasuje zadanie `retention` w schedulerze, nie ten GET.
+- `GET /v1/me/share`: `Cache-Control: no-store` (wcześniej tylko POST) na każdej odpowiedzi, także 401, 403 i 429 (hook `onSend`, nie sam handler). Czysty odczyt – wygasłe linki (30 dni po `expires_at`) kasuje zadanie `retention` w schedulerze, nie ten GET.
+- `GET /v1/share/{token}` i `GET /v1/school/{token}`: `Referrer-Policy: no-referrer` na każdej odpowiedzi, także 429 z limitera (hook `onSend`). 200 i 404 mają ten nagłówek dokładnie raz (handler go ustawia, hook nie dokłada drugiego).
 - `PUT /v1/me/shifts/override`: dzień, którego nie ma w kalendarzu (np. `2026-02-31`) → 422 `validation_error`, `errors[].code` = `invalid_date`. Wcześniej `Date.parse` przelewał datę, a Postgres odrzucał wstawienie (500). Poza oknem wczoraj…+14 dni nadal 422 `out_of_range`.
 

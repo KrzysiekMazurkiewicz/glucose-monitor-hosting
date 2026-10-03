@@ -368,3 +368,65 @@ describe('RODO art. 9: dyżury i udostępnianie', () => {
     expect(Number((await h.ctx.db.query('SELECT count(*)::int AS n FROM shift_slots WHERE account_id=$1', [u.accountId])).rows[0].n)).toBe(14);
   });
 });
+
+/** jeden nagłówek o tej wartości; tablica albo „a, a” = dubel z handlera i hooka */
+function headerOnce(headers: Record<string, unknown>, name: string, value: string) {
+  const v = headers[name];
+  expect(Array.isArray(v), `${name}=${JSON.stringify(v)}`).toBe(false);
+  expect(v).toBe(value);
+}
+
+describe('nagłówki także gdy odpowiedź schodzi przed handlerem', () => {
+  it('GET /v1/me/share: Cache-Control no-store przy 401 (brak sesji) i 403 (sesja admina)', async () => {
+    h = await createHarness();
+    const anon = await h.api('GET', '/v1/me/share');
+    expect(anon.status).toBe(401);
+    headerOnce(anon.headers, 'cache-control', 'no-store');
+
+    const u = await h.signup();
+    await h.ctx.db.query(`UPDATE accounts SET role='admin' WHERE id=$1`, [u.accountId]);
+    const admin = await h.api('GET', '/v1/me/share', { token: await h.tokenFor(u.accountId) });
+    expect(admin.status).toBe(403);
+    expect(admin.json.code).toBe('forbidden');
+    headerOnce(admin.headers, 'cache-control', 'no-store');
+  });
+
+  it('GET /v1/share i /v1/school: 200 i 404 mają jeden Referrer-Policy, 429 z limitera też', async () => {
+    h = await createHarness();
+    const a = await trial(h);
+    await pollGlucose(h.ctx);
+    const q = `?subscriptionId=${a.subscriptionId}`;
+    const share = await h.api('POST', `/v1/me/share${q}`, { token: a.token, body: { label: 'Babcia', scope: 'now', days: 7, pin: false } });
+    const stok = (share.json.link.url as string).split('/v/')[1]!;
+    const school = await h.api('POST', `/v1/me/school/link${q}`, { token: a.token });
+    const ktok = (school.json.link.url as string).split('/s/')[1]!;
+
+    const okShare = await h.api('GET', `/v1/share/${stok}`);
+    expect(okShare.status).toBe(200);
+    headerOnce(okShare.headers, 'referrer-policy', 'no-referrer');
+    const okSchool = await h.api('GET', `/v1/school/${ktok}`);
+    expect(okSchool.status).toBe(200);
+    headerOnce(okSchool.headers, 'referrer-policy', 'no-referrer');
+
+    const missShare = await h.api('GET', '/v1/share/nope');
+    expect(missShare.status).toBe(404);
+    headerOnce(missShare.headers, 'referrer-policy', 'no-referrer');
+    const missSchool = await h.api('GET', '/v1/school/nope');
+    expect(missSchool.status).toBe(404);
+    headerOnce(missSchool.headers, 'referrer-policy', 'no-referrer');
+
+    const burst = async (url: string) => {
+      let last = await h!.api('GET', url);
+      for (let i = 0; i < 40 && last.status !== 429; i++) last = await h!.api('GET', url);
+      return last;
+    };
+    const limitedShare = await burst('/v1/share/nope');
+    expect(limitedShare.status).toBe(429);
+    expect(limitedShare.json.code).toBe('rate_limited');
+    headerOnce(limitedShare.headers, 'referrer-policy', 'no-referrer');
+    const limitedSchool = await burst('/v1/school/nope');
+    expect(limitedSchool.status).toBe(429);
+    expect(limitedSchool.json.code).toBe('rate_limited');
+    headerOnce(limitedSchool.headers, 'referrer-policy', 'no-referrer');
+  });
+});

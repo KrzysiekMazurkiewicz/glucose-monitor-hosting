@@ -181,10 +181,13 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
 
   // Udostępnianie: linki tylko do odczytu (aktualny cukier albo raport 14 dni), PIN tylko w odpowiedzi POST – bez Idempotency-Key,
   // żeby PIN nie trafił do zapisanej odpowiedzi
-  app.get('/v1/me/share', async (req, reply) => {
-    reply.header('cache-control', 'no-store'); // URL-e z tokenem – nie do cache przeglądarki ani proxy
-    return listShare(ctx, principalOf(req).accountId);
-  });
+  // no-store na każdej odpowiedzi, także 401/403 z preHandler i 429 z limitera (handler ich nie widzi)
+  app.get('/v1/me/share', {
+    onSend(_req, reply, payload, done) {
+      reply.header('cache-control', 'no-store');
+      done(null, payload);
+    },
+  }, async (req) => listShare(ctx, principalOf(req).accountId));
   app.post('/v1/me/share', async (req, reply) => {
     reply.header('cache-control', 'no-store');
     return reply.status(201).send(await createShare(ctx, principalOf(req).accountId, subOf(req.query), shareBody.parse(req.body ?? {})));
