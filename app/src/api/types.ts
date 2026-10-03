@@ -1461,7 +1461,9 @@ export interface AlertHistoryDto {
   id: string;
   subscriptionId: string;
   subdomain: string;
-  rule: AlertRule | 'test';
+  /** `resolved` = the alarm `ofRule` is over (sent when the condition passed) */
+  rule: AlertRule | 'test' | 'resolved';
+  ofRule?: AlertRule | null;
   at: string;
   value: number | null;
   status: 'queued' | 'sent' | 'partial' | 'failed' | 'skipped';

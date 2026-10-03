@@ -7,6 +7,7 @@ import { findLiveSub } from './customer.js';
 import { ProblemError } from './errors.js';
 import type { DeviceState, GlucoseSnapshot, LoopState, Reading } from './glucose.js';
 import { enqueueEmail } from './outbox.js';
+import type { TelegramButton } from '../ports.js';
 
 /*
  * Powiadomienia (Opieka › Powiadomienia). Dodatkowy podgląd dla rodziny – NIE zastępuje alarmów aplikacji CGM
@@ -147,6 +148,74 @@ export function alertMessage(rule: AlertRule | 'test', o: { person: string; valu
   }
 }
 
+const LABELS: Record<AlertRule, [string, string]> = {
+  no_data: ['brak odczytów', 'no readings'], urgent_low: ['bardzo niski cukier', 'very low glucose'], low: ['niski cukier', 'low glucose'],
+  high: ['wysoki cukier', 'high glucose'], fast_drop: ['szybki spadek', 'fast drop'], loop_stale: ['pętla nie działa', 'loop not running'],
+  sensor_ending: ['sensor się kończy', 'sensor ending'], phone_battery: ['niska bateria telefonu', 'phone battery low'],
+};
+const EMOJI: Record<AlertRule, string> = { no_data: '⚠️', urgent_low: '🔴', low: '🟠', high: '🟡', fast_drop: '↘️', loop_stale: '⚙️', sensor_ending: '📅', phone_battery: '🔋' };
+/** alarmy, po których wysyłamy „koniec alarmu”, gdy warunek minie (tylko jeśli coś wysłano) */
+export const RESOLVES = new Set<AlertRule>(['no_data', 'urgent_low', 'low', 'high', 'loop_stale']);
+const esc = (x: string) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+export const ruleLabel = (rule: AlertRule, locale: string) => LABELS[rule][locale?.startsWith('pl') ? 0 : 1];
+
+/**
+ * Treść w Telegramie (HTML): kto i co (pogrubione), wartość ze strzałką i zmianą, kiedy był odczyt, ewentualnie co sprawdzić.
+ * `test` = przykładowy alarm „niski cukier” z panelu; `resolved` = koniec alarmu `ofRule`.
+ */
+export function telegramAlert(rule: AlertRule | 'test' | 'resolved', o: {
+  person: string; value: number | null; units: 'mg/dl' | 'mmol'; locale: string; last?: Reading | null; delta5?: number | null;
+  now: number; timeZone: string; ofRule?: AlertRule | null; threshold?: number | null;
+}): string {
+  const loc: 'pl' | 'en' = o.locale?.startsWith('pl') ? 'pl' : 'en';
+  const g = (x: number) => fmtG(x, o.units, loc);
+  const P = esc(o.person);
+  let time: Intl.DateTimeFormat;
+  try { time = new Intl.DateTimeFormat(loc === 'pl' ? 'pl-PL' : 'en-GB', { hour: '2-digit', minute: '2-digit', timeZone: o.timeZone }); } catch { time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }); }
+  const change = (d: number | null | undefined) => (d === null || d === undefined ? '' : ` (${d > 0 ? '+' : d < 0 ? '−' : '±'}${o.units === 'mmol' ? (Math.abs(d) / 18).toFixed(1).replace('.', loc === 'pl' ? ',' : '.') : Math.abs(d)} ${T(loc, 'w 5 min', 'in 5 min')})`);
+  const arrow = (r?: Reading | null) => (r?.[2] ? ` ${ARROWS[r[2]] ?? ''}` : '');
+  const when = (r: Reading) => {
+    const m = Math.max(0, Math.round((o.now - r[0]) / MIN));
+    return T(loc, `Odczyt ${m < 1 ? 'przed chwilą' : `${m} min temu`}, ${time.format(r[0])}`, `Reading ${m < 1 ? 'just now' : `${m} min ago`}, ${time.format(r[0])}`);
+  };
+  const head = (emoji: string, label: string) => `<b>${emoji} ${P} · ${esc(label)}</b>`;
+  if (rule === 'test') {
+    return [
+      T(loc, '🧪 <i>Test – tak wygląda alarm. Przyciski poniżej działają.</i>', '🧪 <i>Test – this is how an alarm looks. The buttons below work.</i>'),
+      head('🟠', LABELS.low[loc === 'pl' ? 0 : 1]),
+      `<b>${g(64)} ↘</b>${change(-4)}`,
+      when([o.now - 2 * MIN, 64, 'FortyFiveDown']),
+    ].join('\n');
+  }
+  if (rule === 'resolved') {
+    const of = o.ofRule ?? 'low';
+    const lines = [`<b>✅ ${P} · ${T(loc, 'koniec alarmu', 'alarm over')}: ${esc(LABELS[of][loc === 'pl' ? 0 : 1])}</b>`];
+    if (of === 'no_data') lines.push(T(loc, 'Odczyty znowu płyną.', 'Readings are coming in again.'));
+    if (of === 'loop_stale') lines.push(T(loc, 'Pętla znowu wysyła status.', 'The loop is reporting again.'));
+    if (o.last) lines.push(`${T(loc, 'Teraz', 'Now')} <b>${g(o.last[1])}${arrow(o.last)}</b>`);
+    return lines.join('\n');
+  }
+  const v = o.value ?? 0;
+  const label = LABELS[rule][loc === 'pl' ? 0 : 1];
+  switch (rule) {
+    case 'urgent_low':
+    case 'low':
+      return [head(EMOJI[rule], label), `<b>${g(v)}${arrow(o.last)}</b>${change(o.delta5)}`, ...(o.last ? [when(o.last)] : [])].join('\n');
+    case 'high':
+      return [head(EMOJI.high, label), `<b>${g(v)}${arrow(o.last)}</b>${change(o.delta5)}`, T(loc, 'Powyżej progu od co najmniej 30 min.', 'Above the threshold for at least 30 min.'), ...(o.last ? [when(o.last)] : [])].join('\n');
+    case 'fast_drop':
+      return [head(EMOJI.fast_drop, label), o.last ? `<b>${g(o.last[1])}${arrow(o.last)}</b>${change(v)}` : '', ...(o.last ? [when(o.last)] : [])].filter(Boolean).join('\n');
+    case 'no_data':
+      return [head(EMOJI.no_data, T(loc, `brak odczytów od ${v} min`, `no readings for ${v} min`)), ...(o.last ? [T(loc, `Ostatni: ${g(o.last[1])} o ${time.format(o.last[0])}`, `Last: ${g(o.last[1])} at ${time.format(o.last[0])}`)] : []), T(loc, 'Sprawdź telefon i sensor (zasięg, bateria, aplikacja).', 'Check the phone and the sensor (signal, battery, app).')].join('\n');
+    case 'loop_stale':
+      return [head(EMOJI.loop_stale, label), T(loc, `AAPS / Loop nie wysłał statusu od ${v} min.`, `AAPS / Loop has not reported for ${v} min.`), T(loc, 'Sprawdź telefon z pętlą i pompę.', 'Check the loop phone and the pump.')].join('\n');
+    case 'sensor_ending':
+      return [head(EMOJI.sensor_ending, label), T(loc, `Koniec za ok. ${v} h – przygotuj nowy sensor.`, `Ends in about ${v} h – have a new sensor ready.`)].join('\n');
+    case 'phone_battery':
+      return [head(EMOJI.phone_battery, label), T(loc, `Telefon wysyłający dane ma <b>${v}%</b>. Podłącz ładowarkę, żeby odczyty nie przestały płynąć.`, `The uploader phone is at <b>${v}%</b>. Plug in the charger so readings keep coming.`)].join('\n');
+  }
+}
+
 // ------------------------------------------------------------------------------------------------ ustawienia (API)
 
 const ruleBody = z.object({
@@ -221,7 +290,7 @@ export async function getAlerts(ctx: Ctx, accountId: string) {
   const recipients = (await ctx.db.query('SELECT id, name, enabled, created_at FROM alert_recipients WHERE account_id=$1 ORDER BY created_at', [accountId])).rows;
   const acc = (await ctx.db.query('SELECT email FROM accounts WHERE id=$1', [accountId])).rows[0] as { email: string } | undefined;
   const history = list.length ? (await ctx.db.query(
-    `SELECT l.id, l.instance_id, i.subdomain, l.rule, l.at, l.value, l.status, l.delivered, l.acked_at, l.acked_by, l.telegram, l.email
+    `SELECT l.id, l.instance_id, i.subdomain, l.rule, l.of_rule, l.at, l.value, l.status, l.delivered, l.acked_at, l.acked_by, l.telegram, l.email
        FROM alert_log l JOIN instances i ON i.id = l.instance_id WHERE l.instance_id = ANY($1::uuid[]) ORDER BY l.at DESC, l.id DESC LIMIT ${HISTORY_LIMIT}`,
     [list.map((p) => p.instance_id)],
   )).rows : [];
@@ -233,7 +302,7 @@ export async function getAlerts(ctx: Ctx, accountId: string) {
     recipients: recipients.map((r) => ({ id: r.id, name: r.name, enabled: r.enabled, createdAt: r.created_at })),
     items: await Promise.all(list.map((p) => personView(ctx, p))),
     history: history.map((h) => ({
-      id: String(h.id), subscriptionId: list.find((p) => p.instance_id === h.instance_id)!.sub_id, subdomain: h.subdomain, rule: h.rule, at: h.at, value: h.value,
+      id: String(h.id), subscriptionId: list.find((p) => p.instance_id === h.instance_id)!.sub_id, subdomain: h.subdomain, rule: h.rule, ofRule: h.of_rule ?? null, at: h.at, value: h.value,
       status: h.status, delivered: h.delivered, ackedAt: h.acked_at, ackedBy: h.acked_by, telegram: h.telegram, email: h.email,
     })),
   };
@@ -349,7 +418,17 @@ export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number }> {
       }
       const v = evaluateRule(rule.rule, rule.threshold, input, nowMs);
       if (v.state === 'off') {
-        if (st) await ctx.db.query('DELETE FROM alert_state WHERE instance_id=$1 AND rule=$2', [r.instance_id, rule.rule]);
+        if (st) {
+          await ctx.db.query('DELETE FROM alert_state WHERE instance_id=$1 AND rule=$2', [r.instance_id, rule.rule]);
+          // alarm był wysłany → rodzina dostaje „koniec alarmu” (inaczej nie wie, czy dalej trzeba działać)
+          if (st.last_sent_at && rule.telegram && RESOLVES.has(rule.rule)) {
+            await ctx.db.query(
+              `INSERT INTO alert_log(instance_id, rule, of_rule, at, value, telegram, email, status) VALUES ($1,'resolved',$2,$3,$4,true,false,'queued')`,
+              [r.instance_id, rule.rule, now, input.readings.at(-1)?.[1] ?? null],
+            );
+            queued++;
+          }
+        }
         continue;
       }
       if (v.state === 'hold') continue;
@@ -378,13 +457,13 @@ export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number }> {
   return { queued };
 }
 
-interface QueuedRow { id: string; instance_id: string; rule: AlertRule | 'test'; value: number | null; telegram: boolean; email: boolean; subdomain: string; settings: Record<string, any> | null; account_id: string; account_email: string; locale: string; data: GlucoseSnapshot | null }
+interface QueuedRow { id: string; instance_id: string; rule: AlertRule | 'test' | 'resolved'; of_rule: AlertRule | null; account_tz: string | null; value: number | null; telegram: boolean; email: boolean; subdomain: string; settings: Record<string, any> | null; account_id: string; account_email: string; locale: string; data: GlucoseSnapshot | null }
 
 /** Scheduler: wysyłka kolejki – Telegram do odbiorców konta, e-mail do właściciela (outbox) */
 export async function flushAlerts(ctx: Ctx): Promise<{ sent: number; failed: number }> {
   const now = ctx.clock.now();
   const rows = (await ctx.db.query(
-    `SELECT l.id, l.instance_id, l.rule, l.value, l.telegram, l.email, i.subdomain, i.settings, i.account_id, a.email AS account_email, a.locale, g.data
+    `SELECT l.id, l.instance_id, l.rule, l.of_rule, l.value, l.telegram, l.email, i.subdomain, i.settings, i.account_id, a.email AS account_email, a.locale, a.timezone AS account_tz, g.data
        FROM alert_log l JOIN instances i ON i.id = l.instance_id JOIN accounts a ON a.id = i.account_id
        LEFT JOIN glucose_snapshots g ON g.instance_id = l.instance_id
       WHERE l.status = 'queued' ORDER BY l.id LIMIT 100`,
@@ -396,19 +475,27 @@ export async function flushAlerts(ctx: Ctx): Promise<{ sent: number; failed: num
     const readings = r.data?.readings ?? [];
     const last = readings.at(-1) ?? null;
     const prev = last ? [...readings].reverse().find(([t]) => t <= last[0] - 4 * MIN && t >= last[0] - 6 * MIN) : undefined;
-    const msg = alertMessage(r.rule, { person: personOf(r.subdomain), value: r.value, units: unitsOf(r.settings), locale: r.locale, last, delta5: last && prev ? last[1] - prev[1] : null });
+    const base = { person: personOf(r.subdomain), value: r.value, units: unitsOf(r.settings), locale: r.locale, last, delta5: last && prev ? last[1] - prev[1] : null };
+    const msg = r.rule === 'resolved'
+      ? { title: `✅ ${base.person}: ${T(loc, 'koniec alarmu', 'alarm over')} – ${ruleLabel(r.of_rule ?? 'low', r.locale)}`, detail: '' }
+      : alertMessage(r.rule, base);
+    const tgText = telegramAlert(r.rule, { ...base, now: now.getTime(), timeZone: tzOf(r.settings, r.account_tz), ofRule: r.of_rule });
     const delivered: string[] = [];
     let attempted = 0;
     let ok = 0;
     if (r.telegram && ctx.telegram) {
       const rec = (await ctx.db.query('SELECT id, chat_id, name FROM alert_recipients WHERE account_id=$1 AND enabled ORDER BY created_at', [r.account_id])).rows as { id: string; chat_id: string; name: string }[];
-      const buttons = r.rule === 'test' || RULE_DEFS[r.rule].buttons
-        ? [{ text: T(loc, 'Zajmuję się', 'On it'), data: `a:${r.id}` }, { text: T(loc, 'Drzemka 15 min', 'Snooze 15 min'), data: `s:${r.id}` }]
-        : [];
+      const panel = panelLink(ctx.config.appUrl);
+      const buttons: TelegramButton[] = [
+        ...(r.rule === 'test' || (r.rule !== 'resolved' && RULE_DEFS[r.rule].buttons)
+          ? [{ text: T(loc, '✋ Zajmuję się', '✋ On it'), data: `a:${r.id}` }, { text: T(loc, '😴 Drzemka 15 min', '😴 Snooze 15 min'), data: `s:${r.id}` }]
+          : []),
+        ...(panel && r.rule !== 'resolved' ? [{ text: T(loc, '📈 Otwórz wykres', '📈 Open the chart'), url: `${panel}/dashboard/today` }] : []),
+      ];
       const names: string[] = [];
       for (const x of rec) {
         attempted++;
-        const res = await ctx.telegram.send(x.chat_id, [msg.title, msg.detail].filter(Boolean).join('\n'), buttons);
+        const res = await ctx.telegram.send(x.chat_id, tgText, buttons, { html: true });
         if (res.ok) {
           ok++;
           names.push(x.name);
@@ -419,7 +506,7 @@ export async function flushAlerts(ctx: Ctx): Promise<{ sent: number; failed: num
       }
       if (names.length) delivered.push(`${names.join(', ')} · Telegram`);
     }
-    if (r.email) {
+    if (r.email && r.rule !== 'resolved') {
       attempted++;
       const link = `${ctx.config.appUrl.replace(/\/$/, '')}/dashboard/alerts`;
       const queuedMail = await enqueueEmail(ctx.db, now, { to: r.account_email, template: 'glucose_alert', payload: { locale: r.locale, title: msg.title, detail: msg.detail, link }, dedupeKey: `alert:${r.id}` });
@@ -434,6 +521,17 @@ export async function flushAlerts(ctx: Ctx): Promise<{ sent: number; failed: num
     await ctx.db.query(`UPDATE alert_log SET status=$2, delivered=$3, sent_at=$4 WHERE id=$1`, [r.id, status, delivered.join('; ') || null, now]);
   }
   return { sent, failed };
+}
+
+/** przycisk „Otwórz wykres” tylko dla publicznego https (Telegram odrzuca localhost i adresy prywatne) */
+function panelLink(appUrl: string): string | null {
+  try {
+    const u = new URL(appUrl);
+    if (u.protocol !== 'https:' || /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(u.hostname)) return null;
+    return appUrl.replace(/\/$/, '');
+  } catch {
+    return null;
+  }
 }
 
 const OFFSET_KEY = 'telegram_offset';
@@ -470,9 +568,11 @@ export async function pollTelegram(ctx: Ctx): Promise<{ updates: number; linked:
       );
       await audit(ctx.db, now, { actorType: 'system', action: 'alerts.telegram_linked', entityType: 'account', entityId: code.account_id });
       const loc = ((await ctx.db.query('SELECT locale FROM accounts WHERE id=$1', [code.account_id])).rows[0]?.locale ?? 'pl') as string;
+      const who = ((await ctx.db.query(`SELECT subdomain FROM instances WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at`, [code.account_id])).rows as { subdomain: string }[]).map((x) => esc(personOf(x.subdomain))).join(', ');
+      const first = esc(u.name.split(' ')[0] ?? '');
       await ctx.telegram.send(u.chatId, loc.startsWith('pl')
-        ? 'Połączono z GlucoHost. Tu będą przychodzić powiadomienia o cukrze. To dodatek – alarmy aplikacji CGM zostaw włączone. /stop wyłącza.'
-        : 'Connected to GlucoHost. Glucose notifications will arrive here. This is an extra – keep your CGM app alarms on. /stop turns it off.');
+        ? [`👋 <b>Cześć${first ? ` ${first}` : ''}! Połączono z GlucoHost.</b>`, who ? `Będziesz dostawać powiadomienia o: <b>${who}</b>.` : '', '', 'Pod alarmem są przyciski:', '✋ <b>Zajmuję się</b> – reszta rodziny zobaczy, że działasz, i alarm przestanie się powtarzać,', '😴 <b>Drzemka 15 min</b> – cisza na kwadrans.', 'Gdy wszystko wróci do normy, przyjdzie ✅ „koniec alarmu”.', '', '<i>To dodatek – alarmy aplikacji CGM zostaw włączone.</i> /stop – wyłącz powiadomienia.'].filter((x, i) => x !== '' || i > 1).join('\n')
+        : [`👋 <b>Hi${first ? ` ${first}` : ''}! Connected to GlucoHost.</b>`, who ? `You will get notifications about: <b>${who}</b>.` : '', '', 'Under an alarm there are buttons:', '✋ <b>On it</b> – the rest of the family sees you are on it and the alarm stops repeating,', '😴 <b>Snooze 15 min</b> – quiet for a quarter of an hour.', 'When everything is back to normal, ✅ “alarm over” arrives.', '', '<i>This is an extra – keep your CGM app alarms on.</i> /stop – turn notifications off.'].filter((x, i) => x !== '' || i > 1).join('\n'), [], { html: true });
       linked++;
     } else if (/^\/stop(?:@\w+)?$/.test(text)) {
       await ctx.db.query('DELETE FROM alert_recipients WHERE chat_id=$1', [u.chatId]);
@@ -501,15 +601,26 @@ async function handleButton(ctx: Ctx, chatId: string, name: string, cb: { id: st
     return;
   }
   const pl = log.locale?.startsWith('pl');
+  // „Zajmuję się” (pierwsze dla tego alarmu): reszta odbiorców konta dostaje krótką informację, kto działa
+  const tellOthers = async () => {
+    const first = (await ctx.db.query('UPDATE alert_log SET acked_at=$2, acked_by=$3 WHERE id=$1 AND acked_at IS NULL RETURNING id', [log.id, now, name.slice(0, 60)])).rowCount;
+    if (!first) return;
+    const p = (await ctx.db.query('SELECT subdomain FROM instances WHERE id=$1', [log.instance_id])).rows[0] as { subdomain: string } | undefined;
+    const label = log.rule === 'test' ? (pl ? 'test' : 'test') : ruleLabel(log.rule as AlertRule, log.locale);
+    const others = (await ctx.db.query('SELECT chat_id FROM alert_recipients WHERE account_id=$1 AND enabled AND chat_id <> $2', [log.account_id, chatId])).rows as { chat_id: string }[];
+    for (const o of others) {
+      await ctx.telegram!.send(o.chat_id, pl ? `✋ <b>${esc(name)}</b> zajmuje się: ${esc(personOf(p?.subdomain ?? ''))} · ${esc(label)}` : `✋ <b>${esc(name)}</b> is on it: ${esc(personOf(p?.subdomain ?? ''))} · ${esc(label)}`, [], { html: true });
+    }
+  };
   if (log.rule === 'test') {
-    // przyciski testu: tylko odpowiedź (nie ma epizodu); „Zajmuję się” zapisuje się w historii jak przy prawdziwym alarmie
-    if (m[1] === 'a') await ctx.db.query('UPDATE alert_log SET acked_at=COALESCE(acked_at, $2), acked_by=COALESCE(acked_by, $3) WHERE id=$1', [log.id, now, name.slice(0, 60)]);
+    // przyciski testu: tylko odpowiedź (nie ma epizodu); „Zajmuję się” zapisuje się w historii i dochodzi do reszty rodziny jak przy prawdziwym alarmie
+    if (m[1] === 'a') await tellOthers();
     await ctx.telegram!.answer(cb.id, pl ? (m[1] === 'a' ? 'Test: przycisk „Zajmuję się” działa.' : 'Test: przycisk „Drzemka” działa.') : (m[1] === 'a' ? 'Test: “On it” works.' : 'Test: “Snooze” works.'));
     return;
   }
   if (m[1] === 'a') {
     await ctx.db.query('UPDATE alert_state SET acked_by=$3 WHERE instance_id=$1 AND rule=$2', [log.instance_id, log.rule, name.slice(0, 60)]);
-    await ctx.db.query('UPDATE alert_log SET acked_at=COALESCE(acked_at, $2), acked_by=COALESCE(acked_by, $3) WHERE id=$1', [log.id, now, name.slice(0, 60)]);
+    await tellOthers();
     await ctx.telegram!.answer(cb.id, pl ? 'Zapisano: zajmujesz się tym. Bez ponowień do końca epizodu.' : 'Saved: you are on it. No repeats until it is over.');
   } else {
     await ctx.db.query('UPDATE alert_state SET snooze_until=$3 WHERE instance_id=$1 AND rule=$2', [log.instance_id, log.rule, new Date(now.getTime() + SNOOZE_MS)]);

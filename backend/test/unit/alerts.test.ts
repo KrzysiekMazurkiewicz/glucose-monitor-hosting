@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alertMessage, evaluateRule, inQuiet, type EvalInput } from '../../src/services/alerts.js';
+import { alertMessage, evaluateRule, inQuiet, telegramAlert, type EvalInput } from '../../src/services/alerts.js';
 import type { Reading } from '../../src/services/glucose.js';
 
 const MIN = 60_000;
@@ -60,5 +60,19 @@ describe('alertMessage', () => {
     const t = alertMessage('test', { person: 'Zosia', value: null, units: 'mg/dl', locale: 'pl' });
     expect(t.title).toBe('🧪 TEST · 🟠 Zosia: 64 mg/dL ↘ – niski cukier');
     expect(t.detail).toContain('-4 mg/dL / 5 min');
+  });
+});
+
+describe('telegramAlert (HTML)', () => {
+  const base = { person: 'Patrycja', units: 'mg/dl' as const, locale: 'pl', now: NOW, timeZone: 'Europe/Warsaw' };
+  it('niski cukier: kto i co pogrubione, wartość ze strzałką i zmianą, kiedy był odczyt', () => {
+    const txt = telegramAlert('low', { ...base, value: 64, last: [NOW - 2 * MIN, 64, 'FortyFiveDown'], delta5: -4 });
+    expect(txt.split('\n')).toEqual(['<b>🟠 Patrycja · niski cukier</b>', '<b>64 mg/dL ↘</b> (−4 w 5 min)', 'Odczyt 2 min temu, 05:10']);
+  });
+  it('koniec alarmu, brak danych, test; imię escapowane', () => {
+    expect(telegramAlert('resolved', { ...base, value: 92, ofRule: 'low', last: [NOW, 92, 'Flat'] })).toBe('<b>✅ Patrycja · koniec alarmu: niski cukier</b>\nTeraz <b>92 mg/dL →</b>');
+    expect(telegramAlert('no_data', { ...base, value: 25, last: [NOW - 25 * MIN, 120, 'Flat'] })).toContain('brak odczytów od 25 min</b>\nOstatni: 120 mg/dL o 04:47');
+    expect(telegramAlert('test', { ...base, value: null })).toContain('<i>Test');
+    expect(telegramAlert('low', { ...base, person: '<Ola>', value: 60 })).toContain('&lt;Ola&gt;');
   });
 });

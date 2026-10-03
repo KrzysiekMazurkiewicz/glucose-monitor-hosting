@@ -94,6 +94,9 @@ describe('Powiadomienia (Opieka › Powiadomienia)', () => {
     expect(await logOf(h, a.instanceId, 'urgent_low')).toHaveLength(3);
 
     // test do wszystkich kanałów: raz na minutę, wysyła orchestrator (Telegram + e-mail)
+    // po powrocie cukru rodzina dostała „koniec alarmu”
+    await flushAlerts(h.ctx);
+    expect(h.telegram.sent.some((m) => m.chatId === '111' && m.text.includes('koniec alarmu') && m.text.includes('bardzo niski cukier'))).toBe(true);
     const t1 = await h.api('POST', `/v1/me/alerts/test${q}`, { token: a.token });
     expect(t1.status).toBe(202);
     expect((await h.api('POST', `/v1/me/alerts/test${q}`, { token: a.token })).status).toBe(429);
@@ -102,7 +105,8 @@ describe('Powiadomienia (Opieka › Powiadomienia)', () => {
     expect(test).toMatchObject({ status: 'sent', delivered: 'Kamil · Telegram; e-mail' });
     // test wygląda jak alarm z podglądu: wartość i przyciski; „Zajmuję się” na teście zapisuje się w historii
     const tmsg = h.telegram.sent.at(-1)!;
-    expect(tmsg.text).toContain('TEST');
+    expect(tmsg.text).toContain('Test');
+    expect(tmsg.html).toBe(true);
     expect(tmsg.text).toContain('64 mg/dL');
     expect(tmsg.buttons.map((b) => b.data)).toEqual([`a:${test.id}`, `s:${test.id}`]);
     h.telegram.push({ chatId: '111', name: 'Kamil', callback: { id: 'cbt', data: `a:${test.id}` } });
