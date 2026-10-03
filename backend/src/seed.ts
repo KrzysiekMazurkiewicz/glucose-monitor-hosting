@@ -12,9 +12,14 @@ export async function seedPlans(q: Queryable, plans: ReadonlyArray<Record<string
   for (const p of plans)
     await q.query(
       `INSERT INTO plans(id, name, price_minor, currency, interval, interval_count, max_instances, sort_order, stripe_price_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, price_minor=EXCLUDED.price_minor,
-         currency=EXCLUDED.currency, interval=EXCLUDED.interval, interval_count=EXCLUDED.interval_count, max_instances=EXCLUDED.max_instances,
-         sort_order=EXCLUDED.sort_order, stripe_price_id=COALESCE(plans.stripe_price_id, EXCLUDED.stripe_price_id)`,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (id) DO UPDATE SET
+         -- cena / nazwa zmienione w panelu admina (edited_at) zostają
+         name=CASE WHEN plans.edited_at IS NULL THEN EXCLUDED.name ELSE plans.name END,
+         price_minor=CASE WHEN plans.edited_at IS NULL THEN EXCLUDED.price_minor ELSE plans.price_minor END,
+         currency=EXCLUDED.currency, interval=EXCLUDED.interval,
+         interval_count=CASE WHEN plans.edited_at IS NULL THEN EXCLUDED.interval_count ELSE plans.interval_count END, max_instances=EXCLUDED.max_instances,
+         sort_order=EXCLUDED.sort_order,
+         stripe_price_id=CASE WHEN plans.edited_at IS NULL THEN COALESCE(plans.stripe_price_id, EXCLUDED.stripe_price_id) ELSE plans.stripe_price_id END`,
       [p.id, p.name, p.price_minor, p.currency, p.interval, p.interval_count, p.max_instances, p.sort_order, p.stripe_price_id],
     );
 }

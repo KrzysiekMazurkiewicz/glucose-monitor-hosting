@@ -1,4 +1,4 @@
-import { Activity, CreditCard, ExternalLink, Gift, Hammer, LayoutDashboard, LogOut, Menu, Search, Server, Settings as SettingsIcon, Users, X } from 'lucide-react';
+import { Activity, CreditCard, ExternalLink, Gift, Hammer, LayoutDashboard, LogOut, Menu, Search, Server, Settings as SettingsIcon, Tag, Users, X } from 'lucide-react';
 import { useEffect, useMemo, useState, type ComponentType } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -18,6 +18,7 @@ import { cn } from '@/lib/utils';
 import { fill } from '@/features/account/live/text';
 import { consoleText } from './consoleText';
 import { Builds, Logs, Settings } from './console/Builds';
+import { Pricing } from './console/Pricing';
 import { ClientDrawer } from './console/ClientDrawer';
 import { Clients } from './console/Clients';
 import { GrantDialog, Grants } from './console/Grants';
@@ -32,10 +33,10 @@ import { btnPrimary, ConsoleCtx, SCREENS, type ConsoleData, type Screen, useCons
 const NAV: { group: 'business' | 'system' | 'config'; items: { s: Screen; icon: ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' }> }[] }[] = [
   { group: 'business', items: [{ s: 'overview', icon: LayoutDashboard }, { s: 'clients', icon: Users }, { s: 'grants', icon: Gift }, { s: 'payments', icon: CreditCard }] },
   { group: 'system', items: [{ s: 'resources', icon: Server }, { s: 'builds', icon: Hammer }, { s: 'logs', icon: Activity }] },
-  { group: 'config', items: [{ s: 'settings', icon: SettingsIcon }] },
+  { group: 'config', items: [{ s: 'pricing', icon: Tag }, { s: 'settings', icon: SettingsIcon }] },
 ];
 
-const SCREEN_EL: Record<Screen, ComponentType> = { overview: Overview, clients: Clients, resources: Resources, grants: Grants, payments: Payments, builds: Builds, logs: Logs, settings: Settings };
+const SCREEN_EL: Record<Screen, ComponentType> = { overview: Overview, clients: Clients, resources: Resources, grants: Grants, payments: Payments, builds: Builds, logs: Logs, pricing: Pricing, settings: Settings };
 
 const notInBackendAsNull = <T,>(p: Promise<T>): Promise<T | null> => p.catch((e: unknown) => (toProblem(e).code === 'not_in_backend' ? null : Promise.reject(e)));
 

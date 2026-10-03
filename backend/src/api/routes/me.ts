@@ -51,7 +51,7 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
     const subscriptionId = subOf(req.query);
     const key = idemHeader(req.headers['idempotency-key']);
     // the selected instance is part of the request: the same key for another instance is a different request (422 reuse)
-    const r = await withIdempotency(ctx, { scope: accountId, endpoint: 'POST /v1/me/renew', key, body: subscriptionId ? { ...body, subscriptionId } : body, required: true }, () => renew(ctx, accountId, body.method, key, subscriptionId));
+    const r = await withIdempotency(ctx, { scope: accountId, endpoint: 'POST /v1/me/renew', key, body: subscriptionId ? { ...body, subscriptionId } : body, required: true }, () => renew(ctx, accountId, body.method, key, subscriptionId, body.promoCode));
     if (r.replayed) reply.header('idempotent-replayed', 'true');
     return reply.status(r.status).send(r.body);
   });
@@ -102,7 +102,7 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
     const body = upgradeBody.parse(req.body ?? {});
     const subscriptionId = subOf(req.query);
     const key = idemHeader(req.headers['idempotency-key']);
-    const r = await withIdempotency(ctx, { scope: accountId, endpoint: 'POST /v1/me/upgrade', key, body: subscriptionId ? { ...body, subscriptionId } : body, required: true }, () => upgrade(ctx, accountId, body.planId, body.method, key, subscriptionId));
+    const r = await withIdempotency(ctx, { scope: accountId, endpoint: 'POST /v1/me/upgrade', key, body: subscriptionId ? { ...body, subscriptionId } : body, required: true }, () => upgrade(ctx, accountId, body.planId, body.method, key, subscriptionId, body.promoCode));
     if (r.replayed) reply.header('idempotent-replayed', 'true');
     return reply.status(r.status).send(r.body);
   });

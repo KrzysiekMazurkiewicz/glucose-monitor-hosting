@@ -1,3 +1,4 @@
+import { markPromoUsed } from './promo.js';
 import type { Ctx } from '../ctx.js';
 import { withTx, type AfterCommit, type Tx } from '../db.js';
 import { addInterval } from '../domain/time.js';
@@ -208,7 +209,9 @@ async function recordPaymentAndApply(
   const plan = await getPlan(tx, sub.plan_id);
   if (!plan) return { status: 'manual_review', reason: 'plan_not_found' };
   const now = ctx.clock.now();
-  const mismatch = p.amount !== plan.price_minor || p.currency.toUpperCase() !== plan.currency;
+  // przyjmowane kwoty: aktualna cena planu, cena z chwili zakupu (cykliczne po zmianie cennika) i kwota otwartej płatności (rabat)
+  const accepted = [plan.price_minor, (sub as { locked_price_minor?: number | null }).locked_price_minor, (sub as { expected_amount_minor?: number | null }).expected_amount_minor].filter((x): x is number => typeof x === 'number');
+  const mismatch = !accepted.includes(p.amount) || p.currency.toUpperCase() !== plan.currency;
   const insertPayment = (status: string, periodStart: Date | null, periodEnd: Date | null) =>
     tx.query(
       `INSERT INTO payments(account_id, subscription_id, provider, provider_payment_id, kind, method, amount_minor, currency, status, period_start, period_end, webhook_event_id, created_at)
@@ -244,6 +247,9 @@ async function recordPaymentAndApply(
   if (force) await tx.query(`DELETE FROM payments WHERE provider=$1 AND provider_payment_id=$2 AND status='manual_review'`, [ctx.payments.name, p.paymentId]);
   const ins = await insertPayment('succeeded', periodStart, periodEnd);
   if (ins.rowCount === 0) return { status: 'ignored', reason: 'payment_already_recorded', subVersionAfter: sub.version }; // efekt już zastosowany przez inne zdarzenie
+  // kod promocyjny tej płatności: użyty (licznik kodu +1); otwarta kwota rozliczona
+  await markPromoUsed(tx, sub.id, now);
+  await tx.query('UPDATE subscriptions SET expected_amount_minor=NULL WHERE id=$1', [sub.id]);
 
   const stale = isStale(sub, created);
   const newEnd = maxDate(sub.current_period_end, periodEnd)!;

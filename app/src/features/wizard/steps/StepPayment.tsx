@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router-dom';
 import { useApi } from '@/api/context';
 import { isServerFault, toProblem } from '@/api/problem';
-import type { PaymentMethodInfoDto, PaymentMethodType, ProblemDetails } from '@/api/types';
+import type { PaymentMethodInfoDto, PaymentMethodType, ProblemDetails, PromoQuoteDto } from '@/api/types';
 import { Banner } from '@/components/Banner';
 import { FieldError } from '@/components/Field';
 import { useLive } from '@/components/Live';
@@ -14,6 +14,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { CurrencyMethodAlert, problemMethod } from '@/features/payments/CurrencyMethodAlert';
 import { MethodModeNote, MethodOptionBody, methodRadioA11y } from '@/features/payments/MethodOption';
+import { PromoField, promoReason } from '@/features/payments/PromoField';
 import { effectiveMethod, effectivePeriod, findMethod, findPlan, methodsBlockedFor, reminderDaysOf, usePaymentCapabilities, usePaymentMethods, usePlans } from '@/features/plans/usePlans';
 import { methodLabel, subdomainInvalidMessage } from '@/lib/i18nHelpers';
 import { addDaysIso, addMonthsIso, formatDate, formatMoney } from '@/lib/format';
@@ -48,11 +49,15 @@ export function StepPayment() {
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [promoState, setPromo] = useState<PromoQuoteDto | null>(null);
+  const [promoErr, setPromoErr] = useState<string | null>(null);
 
   const period = effectivePeriod(plans.data, draft.currency, draft.period);
   const plan = findPlan(plans.data, draft.plan, period, draft.currency);
   const free = plan ? plan.priceMinor === 0 : draft.plan === 'trial';
-  const price = plan?.priceMinor ?? null;
+  // a code checked for another plan (the period / currency changed) no longer applies
+  const promo = promoState && plan && promoState.priceMinor === plan.priceMinor && promoState.currency === plan.currency ? promoState : null;
+  const price = promo ? promo.amountMinor : (plan?.priceMinor ?? null);
   const currency = plan?.currency ?? draft.currency;
   // GET /v1/payment-methods?currency=<plan currency> decides what can be chosen (nothing hard-coded); a currency change reloads it
   const pm = usePaymentMethods(free ? undefined : currency);
@@ -86,7 +91,8 @@ export function StepPayment() {
         await api.signup(buildSignup(draft, secrets, lang));
         setSignedUp(email);
       }
-      const req = buildCheckout({ ...draft, pay: method ?? draft.pay }, secrets, plan.id);
+      const base = buildCheckout({ ...draft, pay: method ?? draft.pay }, secrets, plan.id);
+      const req = promo && !free ? { ...base, promoCode: promo.code } : base;
       // same key while this exact order is retried (network error / double click) → never two instances or charges
       const res = await api.checkout(req, key.keyFor(checkoutFingerprint(req)));
       key.settle();
@@ -105,6 +111,14 @@ export function StepPayment() {
         return;
       }
       if (p.code !== 'network_error' && !isServerFault(p)) key.settle();
+      const why = promoReason(err);
+      if (why) {
+        // the code went bad since it was checked (used up, already used on this account): the message goes to the field
+        setPromo(null);
+        setPromoErr(why);
+        setBusy(false);
+        return;
+      }
       if (p.code === 'method_not_available') {
         // the method went away since the list was loaded (e.g. PayPal switched off): reload the list, drop the method, the first remaining one is selected
         const gone = problemMethod(p, method ?? draft.pay);
@@ -238,6 +252,7 @@ export function StepPayment() {
               {t('pay_method_unavailable_currency', { method: methodLabel(t, m.method), currency, allowed: m.currencies.join(', ') || '—' })}
             </p>
           ))}
+          <PromoField planId={plan?.id ?? null} value={promo} onChange={(q) => { setPromo(q); setPromoErr(null); }} error={promoErr} />
           {methodInfo ? <MethodModeNote info={methodInfo} reminderDays={reminderDays} variant="banner" /> : null}
           <p className="m-0 text-[0.92rem] text-muted">{t('pay_redirect_note')}</p>
           <p className="m-0 text-[0.92rem] text-muted">{t('arch_paid')}</p>

@@ -296,7 +296,7 @@ paths:
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }, { $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
       requestBody:
-        content: { application/json: { schema: { type: object, additionalProperties: false, properties: { method: { enum: [card, blik, paypal, p24, sepa_debit], default: blik, description: "Jak `CheckoutRequest.method`; dostępność = GET /v1/billing/capabilities (metoda spoza GET /v1/payment-methods → 422 `method_not_available`)" } } } } }
+        content: { application/json: { schema: { type: object, additionalProperties: false, properties: { method: { enum: [card, blik, paypal, p24, sepa_debit], default: blik, description: "Jak `CheckoutRequest.method`; dostępność = GET /v1/billing/capabilities (metoda spoza GET /v1/payment-methods → 422 `method_not_available`)" }, promoCode: { type: string, maxLength: 40, description: 'Kod promocyjny – rabat od pierwszej płatności; zły → 422 promo_invalid (errors[0].code: not_found, expired, used_up, plan, currency, already_used, too_large)' } } } } }
       responses:
         '201': { description: Sesja płatności, headers: { Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' } }, content: { application/json: { schema: { type: object, properties: { subscriptionId: { type: string, format: uuid }, payment: { $ref: '#/components/schemas/PaymentInfo' } } } } } }
         '400': { $ref: '#/components/responses/Problem' }
@@ -411,14 +411,14 @@ paths:
       tags: [me]
       summary: Przejście z okresu próbnego (plan za 0) na płatny plan – sesja płatności dla istniejącej instancji
       description: |
-        Wymaga `Idempotency-Key`. Plan zmienia dopiero webhook wpłaty (`invoice.paid` dla `recurring`, `payment_intent.succeeded` dla `manual_renewal`) z metadanymi `gh_kind=upgrade` i `gh_plan_id`; kwota musi równać się cenie planu docelowego (inaczej plan zostaje, a wpłata trafia do `manual_review`).
+        Wymaga `Idempotency-Key`. Plan zmienia dopiero webhook wpłaty (`invoice.paid` dla `recurring`, `payment_intent.succeeded` dla `manual_renewal`) z metadanymi `gh_kind=upgrade` i `gh_plan_id`; kwota musi równać się cenie planu docelowego albo kwocie tej płatności po rabacie (inaczej plan zostaje, a wpłata trafia do `manual_review`).
         Powrót z płatności: `CHECKOUT_SUCCESS_URL_TEMPLATE` z `ctx=upgrade`.
         Błędy: 404 `plan_not_found` (plan nieznany, nieaktywny albo darmowy; także w trybie testowym `FREE_PLAN_ONLY_TEST_MODE`), 404 `subscription_not_found`, 409 `already_paid_plan` (instancja już na płatnym planie), 409 `upgrade_pending` (płatność przejścia przypięta u dostawcy, webhook w drodze), 409 `upgrade_not_allowed` (stan inny niż active/past_due/suspended albo retencja), 409 `suspended_by_admin`, 422 `method_not_available` / `currency_not_supported_for_method`.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }, { $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
       requestBody:
         required: true
-        content: { application/json: { schema: { type: object, additionalProperties: false, required: [planId], properties: { planId: { type: string, maxLength: 64 }, method: { enum: [card, blik, paypal, p24, sepa_debit], default: card } } } } }
+        content: { application/json: { schema: { type: object, additionalProperties: false, required: [planId], properties: { planId: { type: string, maxLength: 64 }, method: { enum: [card, blik, paypal, p24, sepa_debit], default: card }, promoCode: { type: string, maxLength: 40, description: 'Kod promocyjny – rabat od pierwszej płatności; zły → 422 promo_invalid (errors[0].code: not_found, expired, used_up, plan, currency, already_used, too_large)' } } } } }
       responses:
         '201': { description: Sesja płatności, headers: { Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' } }, content: { application/json: { schema: { type: object, required: [subscriptionId, planId, payment], properties: { subscriptionId: { type: string, format: uuid }, planId: { type: string }, payment: { $ref: '#/components/schemas/PaymentInfo' } } } } } }
         '400': { $ref: '#/components/responses/Problem' }
@@ -710,6 +710,23 @@ paths:
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/promo/check:
+    post:
+      tags: [public]
+      summary: Podgląd ceny z kodem promocyjnym przed płatnością
+      description: Kod działa raz na konto i tylko na pierwszą płatność (zakup, przejście z okresu próbnego, ręczne odnowienie). Po rabacie płatność nie może spaść poniżej minimum dostawcy (EUR 0,50, PLN 2,00). Odrzucony → 422 `promo_invalid`, powód w `errors[0].code`. Publiczne (zamówienie zaczyna się przed rejestracją); „raz na konto” (`already_used`) sprawdza dopiero checkout. Limit 20/min.
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, additionalProperties: false, required: [code, planId], properties: { code: { type: string, maxLength: 40 }, planId: { type: string, maxLength: 64 } } } } }
+      responses:
+        '200': { description: Cena po rabacie, content: { application/json: { schema: { type: object, required: [code, discountMinor, amountMinor, priceMinor, currency], properties: { code: { type: string }, percentOff: { type: [integer, 'null'] }, discountMinor: { type: integer }, amountMinor: { type: integer }, priceMinor: { type: integer }, currency: { type: string } } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
   /v1/me/alerts:
@@ -1570,6 +1587,83 @@ paths:
         '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/plans:
+    get:
+      tags: [admin]
+      summary: Cennik – wszystkie plany z liczbą aktywnych subskrypcji
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: Plany, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/AdminPlan' } } } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/plans/{id}:
+    put:
+      tags: [admin]
+      summary: Zmiana planu – cena, nazwa, aktywność, długość okresu próbnego
+      description: |
+        Nowa cena obowiązuje od nowych płatności; subskrypcje cykliczne zostają na cenie z chwili zakupu (webhook ją przyjmuje). Zmiana ceny czyści `stripe_price_id` (Checkout podaje cenę wprost). Plan zmieniony w panelu nie jest nadpisywany przez seed.
+        422 `validation_error`: `priceMinor` poniżej minimum dostawcy (`too_small`), cena dla planu próbnego (`trial_plan`), `trialDays` dla planu innego niż próbny (`not_trial`). Audyt `admin.plan.updated`.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, additionalProperties: false, properties: { name: { type: string, maxLength: 60 }, priceMinor: { type: integer, minimum: 0 }, active: { type: boolean }, trialDays: { type: integer, minimum: 1, maximum: 90 } } } } }
+      responses:
+        '200': { description: Plan, content: { application/json: { schema: { $ref: '#/components/schemas/AdminPlan' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/promo-codes:
+    get:
+      tags: [admin]
+      summary: Kody promocyjne
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: Kody, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/PromoCode' } } } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [admin]
+      summary: Nowy kod promocyjny
+      description: Procent (1–90) albo kwota z walutą; opcjonalnie tylko wybrane płatne plany, limit użyć i data ważności. Kod wielkimi literami (A–Z, 0–9, _ -). Istniejący → 409 `promo_exists`. Audyt `admin.promo.created`.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, additionalProperties: false, required: [code], properties: { code: { type: string, pattern: '^[A-Za-z0-9_-]{3,32}$' }, percentOff: { type: integer, minimum: 1, maximum: 90 }, amountOffMinor: { type: integer, minimum: 1 }, currency: { type: string, pattern: '^[A-Z]{3}$' }, planIds: { type: array, items: { type: string } }, maxRedemptions: { type: integer, minimum: 1 }, validUntil: { type: string, format: date-time }, note: { type: string, maxLength: 200 } } } } }
+      responses:
+        '201': { description: Kod, content: { application/json: { schema: { $ref: '#/components/schemas/PromoCode' } } } }
+        '409': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/promo-codes/{code}:
+    patch:
+      tags: [admin]
+      summary: Włącz / wyłącz kod
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: code, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, additionalProperties: false, required: [active], properties: { active: { type: boolean } } } } }
+      responses:
+        '200': { description: Kod, content: { application/json: { schema: { $ref: '#/components/schemas/PromoCode' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/admin/clients/{subscriptionId}:
     get:
       tags: [admin]
@@ -1964,6 +2058,7 @@ components:
             language: { enum: [en, pl, de] }
         method: { enum: [card, blik, paypal, p24, sepa_debit], default: card, description: "metoda musi być na liście GET /v1/payment-methods (`paypal` wymaga PAYPAL_ENABLED=true lub wpisu w PAYMENT_METHODS), inaczej 422 `method_not_available`; waluta planu musi być obsługiwana (inaczej 422 `currency_not_supported_for_method`)" }
         instanceSettings: { $ref: '#/components/schemas/InstanceSettings' }
+        promoCode: { type: string, maxLength: 40, description: 'Kod promocyjny – rabat od pierwszej płatności; zły → 422 promo_invalid (errors[0].code: not_found, expired, used_up, plan, currency, already_used, too_large)' }
     InstanceSettings:
       type: object
       additionalProperties: false
@@ -2017,6 +2112,10 @@ components:
         amountMinor: { type: integer }
         currency: { type: string }
         checkoutUrl: { type: [string, 'null'], format: uri }
+        promo:
+          type: [object, 'null']
+          description: Kod promocyjny tej płatności – `amountMinor` jest już po rabacie
+          properties: { code: { type: string }, priceMinor: { type: integer }, discountMinor: { type: integer } }
     CheckoutResponse:
       type: object
       required: [subscriptionId, instanceId, status, payment, instanceUrl]
@@ -2302,6 +2401,36 @@ components:
               peakAfterMin: { type: [integer, 'null'] }
               backAfterMin: { type: [integer, 'null'] }
               complete: { type: boolean }
+    AdminPlan:
+      type: object
+      required: [id, name, priceMinor, currency, interval, intervalCount, active, trial, subscribers, minPriceMinor]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        priceMinor: { type: integer }
+        currency: { type: string }
+        interval: { enum: [day, week, month, year] }
+        intervalCount: { type: integer }
+        active: { type: boolean }
+        trial: { type: boolean }
+        subscribers: { type: integer }
+        editedAt: { type: [string, 'null'], format: date-time }
+        minPriceMinor: { type: integer, description: minimum dostawcy dla waluty planu }
+    PromoCode:
+      type: object
+      required: [code, redemptions, active, createdAt]
+      properties:
+        code: { type: string }
+        percentOff: { type: [integer, 'null'] }
+        amountOffMinor: { type: [integer, 'null'] }
+        currency: { type: [string, 'null'] }
+        planIds: { type: [array, 'null'], items: { type: string } }
+        maxRedemptions: { type: [integer, 'null'] }
+        redemptions: { type: integer }
+        validUntil: { type: [string, 'null'], format: date-time }
+        active: { type: boolean }
+        note: { type: [string, 'null'] }
+        createdAt: { type: string, format: date-time }
     AlertRecipient:
       type: object
       required: [id, name, enabled, createdAt]

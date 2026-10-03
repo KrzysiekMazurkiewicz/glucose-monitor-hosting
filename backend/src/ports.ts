@@ -21,6 +21,8 @@ export interface CheckoutRequest {
   /** tylko kind=upgrade: plan, na który przechodzi subskrypcja (metadata gh_plan_id) */
   targetPlanId?: string;
   plan: { id: string; priceMinor: number; currency: string; interval: string; intervalCount: number; providerPriceId: string | null };
+  /** kod promocyjny: rabat od PIERWSZEJ płatności (kolejne odnowienia cykliczne w pełnej cenie) */
+  discount?: { code: string; amountOffMinor: number };
   successUrl: string;
   cancelUrl: string;
   idempotencyKey: string;

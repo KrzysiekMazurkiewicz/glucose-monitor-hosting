@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Ctx } from '../../ctx.js';
 import { billingCapabilities, joinWaitlist, publicPlans, publicStatus, subdomainAvailability } from '../../services/customer.js';
 import { listPaymentMethods } from '../../services/payment-methods.js';
+import { checkPromo, promoCheckBody } from '../../services/promo.js';
 import { paymentMethodsQuery, subdomainParam, waitlistBody } from '../schemas.js';
 
 export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
@@ -20,6 +21,8 @@ export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
     const { name } = subdomainParam.parse(req.params);
     return subdomainAvailability(ctx, name);
   });
+  // kod promocyjny: podgląd ceny w zamówieniu (przed rejestracją); „raz na konto” sprawdza checkout
+  app.post('/v1/promo/check', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => checkPromo(ctx, null, promoCheckBody.parse(req.body ?? {})));
   app.post('/v1/waitlist', { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (req, reply) => {
     const b = waitlistBody.parse(req.body);
     return reply.status(202).send(await joinWaitlist(ctx, b));

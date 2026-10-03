@@ -400,6 +400,14 @@ const LOG_TEXT: Record<string, string> = {
   'payment.refund_marked': 'Marked a payment refunded',
   'subscription.ADMIN_SUSPEND': 'Suspended an account',
   'subscription.ADMIN_RESUME': 'Resumed an account',
+  'admin.plan.updated': 'Changed a plan in the price list',
+  'admin.promo.created': 'Created a promo code',
+  'admin.promo.enabled': 'Enabled a promo code',
+  'admin.promo.disabled': 'Disabled a promo code',
+  'instance.api_secret_viewed': 'Viewed the API secret (phone setup)',
+  'instance.data_source_changed': 'Changed the data source',
+  'alerts.updated': 'Changed notification rules',
+  'alerts.telegram_linked': 'Connected Telegram for notifications',
 };
 const SAFE_ACTION = /^[a-z0-9._]{1,80}$/i;
 
