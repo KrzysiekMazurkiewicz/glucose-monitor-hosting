@@ -64,6 +64,9 @@ import type {
   AlertsUpdate,
   GearDto,
   PromoCodeCreate,
+  SchoolCardDto,
+  SchoolCardInput,
+  TeacherViewDto,
   PromoCodeDto,
   PromoQuoteDto,
   GearListDto,
@@ -208,6 +211,16 @@ export interface GlucoApi {
   checkDataSource(subscriptionId?: string): Promise<DataSourceDto>;
   /** GET /v1/me/data-source/uploader – URL + API secret for xDrip+ / AAPS / Loop, on demand */
   getUploaderConfig(subscriptionId?: string, o?: CallOptions): Promise<UploaderConfigDto>;
+  /** GET /v1/me/school – the school card and teacher link of every person (Opieka › Pakiet szkolny) */
+  listSchool(o?: CallOptions): Promise<{ items: SchoolCardDto[] }>;
+  /** PUT /v1/me/school – 422 when high is not at least 40 above low */
+  saveSchool(body: SchoolCardInput, subscriptionId?: string): Promise<SchoolCardDto>;
+  /** POST /v1/me/school/link – a new teacher link (the old one stops working) */
+  createSchoolLink(subscriptionId?: string): Promise<SchoolCardDto>;
+  /** DELETE /v1/me/school/link */
+  revokeSchoolLink(subscriptionId?: string): Promise<SchoolCardDto>;
+  /** GET /v1/school/:token – the teacher view, no login (404 for an unknown / turned-off link) */
+  getTeacherView(token: string, o?: CallOptions): Promise<TeacherViewDto>;
   /** POST /v1/promo/check – the price with a promo code before paying (422 promo_invalid + errors[0].code) */
   checkPromo(body: { code: string; planId: string }): Promise<PromoQuoteDto>;
   /** GET /v1/me/alerts – alarm rules of every person, Telegram recipients, channels, history (Opieka › Powiadomienia) */

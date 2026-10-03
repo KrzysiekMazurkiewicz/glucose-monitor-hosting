@@ -1560,3 +1560,51 @@ export interface PromoCodeCreate {
   validUntil?: string;
   note?: string;
 }
+
+/* ------------------------------------------------------------------ Opieka › Pakiet szkolny */
+
+export interface SchoolCardInput {
+  childName: string;
+  className: string;
+  condition: string;
+  /** what to do when low – the parent's words (GlucoHost gives no medical advice) */
+  lowText: string;
+  highText: string;
+  glucagon: string;
+  contacts: { name: string; phone: string }[];
+  /** mg/dL: below = low, above = high (high at least 40 above low) */
+  lowThreshold: number;
+  highThreshold: number;
+}
+
+/** GET /v1/me/school – one person */
+export interface SchoolCardDto {
+  subscriptionId: string;
+  instanceId: string;
+  subdomain: string;
+  units: 'mg/dl' | 'mmol';
+  card: SchoolCardInput;
+  saved: boolean;
+  /** the teacher link (no login); null = off */
+  link: { url: string; createdAt: string | null; viewedAt: string | null } | null;
+}
+
+export type SchoolStatus = 'ok' | 'low' | 'high' | 'stale' | 'none';
+
+/** GET /v1/school/:token – the teacher view (public) */
+export interface TeacherViewDto {
+  childName: string;
+  className: string;
+  units: 'mg/dl' | 'mmol';
+  status: SchoolStatus;
+  /** mg/dL */
+  value: number | null;
+  direction: GlucoseDirection;
+  delta5: number | null;
+  at: string | null;
+  instruction: string;
+  glucagon: string;
+  contacts: { name: string; phone: string }[];
+  lowThreshold: number;
+  highThreshold: number;
+}

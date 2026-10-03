@@ -131,30 +131,6 @@ function Share({ t }: { t: PreviewText }) {
   );
 }
 
-function School({ t }: { t: PreviewText }) {
-  const s = t.school;
-  return (
-    <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_300px]">
-      <Box action={<Off variant="primary">{s.print}</Off>}>
-        <div className="flex flex-wrap items-start gap-4">
-          <QrBox label={s.qr} />
-          <div className="min-w-0 flex-1"><b className="text-[1.25rem]">{s.name}</b><span className="block text-muted">{s.meta}</span><span className="mt-2 block text-[0.9rem]">{s.qr}</span></div>
-        </div>
-        <div className="mt-4"><Kv rows={s.rows} /></div>
-        <p className="mb-0 mt-3 text-[0.8rem] text-muted">{s.footnote}</p>
-      </Box>
-      <Box title={s.teacherH}>
-        <div className="rounded-2xl bg-ok-bg p-4 text-center">
-          <span className="text-[0.85rem] text-muted">{t.people[0]} · {t.ago[0]}</span>
-          <b className="block text-[2.5rem] text-ok">142 ↗</b>
-          <span className="font-semibold">{s.teacherOk}</span>
-        </div>
-        <p className="mb-0 mt-3 text-[0.85rem] text-muted">{s.teacherNote}</p>
-      </Box>
-    </div>
-  );
-}
-
 function Ice({ t }: { t: PreviewText }) {
   const s = t.ice;
   return (
@@ -229,7 +205,6 @@ function Integrations({ t }: { t: PreviewText }) {
 export const PREVIEW_SCREENS = {
   shifts: Shifts,
   share: Share,
-  school: School,
   ice: Ice,
   meds: Meds,
   modes: Modes,
