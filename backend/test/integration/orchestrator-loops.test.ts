@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { afterEach, describe, expect, it } from 'vitest';
+import { createLoops } from '../../src/orchestrator/loops.js';
 import { ALERTS_LOCK, TELEGRAM_LOCK, healthCheck, runCareTick, runSchedulerTick, runTelegramTick } from '../../src/orchestrator/scheduler.js';
 import { pollTelegram } from '../../src/services/alerts.js';
 import { pollGlucose } from '../../src/services/glucose.js';
@@ -162,5 +163,34 @@ describe('Wiele orchestratorów: ocena alarmów i bot Telegrama tylko w jednym',
     expect(h.telegram.updateCalls.length).toBe(calls + 1);
     expect(h.telegram.updateCalls.at(-1)!.timeoutSec).toBeUndefined();
     expect((await h.ctx.db.query(`SELECT count(*)::int AS n FROM alert_log WHERE instance_id=$1 AND rule='urgent_low'`, [f.instanceId])).rows[0].n).toBe(1);
+  });
+});
+
+describe('Pętle orchestratora: heartbeat w bazie', () => {
+  it('maintenance, care i telegram; każdy przebieg zapisuje heartbeat (czasy, nazwy zadań z błędem – bez treści błędu)', async () => {
+    h = await createHarness();
+    const loops = createLoops(h.ctx, { maintenanceMs: 60_000, careMs: 30_000, telegramTimeoutSec: 25, healthPort: 0 });
+    expect(loops.map((l) => l.name)).toEqual(['maintenance', 'care', 'telegram']);
+    for (const l of loops) await l.runOnce();
+    const rows = (await h.ctx.db.query('SELECT * FROM orchestrator_heartbeats ORDER BY loop')).rows;
+    expect(rows.map((r) => r.loop)).toEqual(['care', 'maintenance', 'telegram']);
+    expect(rows[0]).toMatchObject({ host_id: h.config.hostId, interval_ms: 30_000, stale_after_ms: 90_000, failed_tasks: [] });
+    expect(rows[0].finished_at.getTime()).toBe(h.clock.now().getTime());
+    expect(rows[2].interval_ms).toBe(40_000);
+    expect(h.telegram.updateCalls.at(-1)).toMatchObject({ timeoutSec: 25 });
+
+    h.telegram.updates = async () => { throw new Error('bot123:secret-token unreachable'); };
+    h.clock.advance(5_000);
+    await loops[2]!.runOnce();
+    const tg = (await h.ctx.db.query(`SELECT * FROM orchestrator_heartbeats WHERE loop='telegram'`)).rows;
+    expect(tg).toHaveLength(1);
+    expect(tg[0]).toMatchObject({ failed_tasks: ['telegram'] });
+    expect(tg[0].finished_at.getTime()).toBe(h.clock.now().getTime());
+    expect(JSON.stringify(tg)).not.toContain('secret');
+  });
+
+  it('bez tokenu bota nie ma pętli telegram', async () => {
+    h = await createHarness();
+    expect(createLoops({ ...h.ctx, telegram: undefined }, { maintenanceMs: 60_000, careMs: 60_000, telegramTimeoutSec: 25, healthPort: 0 }).map((l) => l.name)).toEqual(['maintenance', 'care']);
   });
 });

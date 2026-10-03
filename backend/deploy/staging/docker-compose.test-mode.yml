@@ -74,6 +74,13 @@ services:
       mongo: { condition: service_healthy }
       docker-guard: { condition: service_started }
     networks: [back, glucohost-ns]     # back: baza/Redis/guard; glucohost-ns: sonda http://ns-<sub>:1337 i wyjście do API Resend
+    healthcheck:
+      # 200, gdy każda pętla orchestratora skończyła przebieg w ostatnich 3 interwałach (src/orchestrator/loops.ts)
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:'+(process.env.ORCHESTRATOR_HEALTH_PORT||8081)+'/healthz',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 384m

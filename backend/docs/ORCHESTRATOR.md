@@ -42,11 +42,21 @@ Konto w `suspended` z `warn_deletion_at <= now` dostaje `RETENTION_WARNING_DUE` 
 Usunięcie wymaga `now >= delete_after`, a dla retencji także wysłanego maila ostrzegawczego. Awaria w połowie ⇒ rollback transakcji DB, ponowienie przez scheduler (operacje kasowania są idempotentne).
 Uwaga: usunięcie zasobów zewnętrznych (Docker/Mongo/S3) nie jest transakcyjne z DB – przy awarii po skasowaniu kontenera, a przed commitem, stan DB nadal mówi „instancja istnieje”; ponowienie jest bezpieczne, bo `remove`/`dropTenant`/`delete` są idempotentne.
 
-## Scheduler (`runSchedulerTick`, domyślnie co 60 s, `SCHEDULER_TICK_SECONDS`)
+## Scheduler: trzy pętle (`src/orchestrator/loops.ts`)
 
-Kolejność zadań: `overdue` (koniec okresu manual_renewal bez wpłaty) → `graceExpired` → `retentionWarning` → `purge` → `reminders` → `checkoutExpiry` → `waitlist` → `health` → `webhookSweep` → `jobSweep` (`sweepLostJobs`: odtwarza utracone joby provisioning/reconcile po awarii Redisa) → `outbox` (wysyłka maili).
-Każde zadanie w osobnym `try/catch` – awaria jednego nie blokuje pozostałych; błędy trafiają do raportu ticku i logu. Każda zmiana pod `FOR UPDATE`, więc dwa równoległe ticki nie zdublują efektu. **Zalecany jeden orchestrator na węzeł.**
-Wszystkie terminy liczone z wstrzykiwanego zegara (`Clock`) – w testach `FakeClock`.
+| Pętla | Rytm (env) | Zadania |
+|---|---|---|
+| `maintenance` (`runMaintenanceTick`) | `SCHEDULER_TICK_SECONDS` (60) | `overdue` (koniec okresu manual_renewal bez wpłaty) → `graceExpired` → `retentionWarning` → `purge` → `reminders` → `checkoutExpiry` → `waitlist` → `routes` → `health` (sondy instancji: 8 naraz, budżet 20 s; niesprawdzone idą na początek następnego przebiegu) → `webhookSweep` → `jobSweep` (`sweepLostJobs`: odtwarza utracone joby provisioning/reconcile po awarii Redisa) → `idempotencyPurge` → `outbox` → `aaps` |
+| `care` (`runCareTick`) | `CARE_TICK_SECONDS` (60) | `glucose` → `sources` → `supplies` → `alerts` (ocena reguł, wysyłka, e-maile alarmów) → `journalSync` |
+| `telegram` (`runTelegramTick`) | `TELEGRAM_POLL_TIMEOUT_SECONDS` (25) | long polling bota: `/start`, `/stop`, przyciski „Zajmuję się” / drzemka – obsługiwane od razu, bez czekania na tick; tylko z `TELEGRAM_BOT_TOKEN` |
+
+- Każda pętla ma własną osłonę: następny przebieg startuje dopiero po końcu poprzedniego (reszta interwału albo od razu, jeśli przebieg trwał dłużej) – wolne sondy instancji nie opóźniają alarmów, a long polling nie czeka na rozliczenia.
+- Każde zadanie w osobnym `try/catch` – awaria jednego nie blokuje pozostałych; błędy trafiają do raportu przebiegu i logu. Każda zmiana rozliczeń pod `FOR UPDATE`, więc dwa równoległe przebiegi nie zdublują efektu.
+- **Kilka orchestratorów** (np. chwilowo przy wdrożeniu): ocenę reguł alarmów (`orchestrator:alerts`) i czytanie bota (`orchestrator:telegram`, dwa `getUpdates` naraz = 409 z Telegrama) robi tylko ten, który ma blokadę doradczą Postgresa (`pg_try_advisory_lock`; zwalniana też przy zerwaniu połączenia). Drugi jest w `standby`: wysyła kolejkę alarmów (wiersze zajmowane atomowo), resztę zadań robi normalnie. Zalecany nadal jeden orchestrator na węzeł.
+- `runSchedulerTick` = wszystkie trzy części po kolei (Telegram bez czekania) – testy i ręczne uruchomienie.
+- Wszystkie terminy liczone z wstrzykiwanego zegara (`Clock`) – w testach `FakeClock`.
+
+**Zdrowie**: `GET /healthz` na `ORCHESTRATOR_HEALTH_PORT` (8081, `0.0.0.0`, tylko `node:http`; `0` = wyłączone) – 200, gdy każda pętla skończyła przebieg w ostatnich 3 interwałach (przed pierwszym: od startu procesu), inaczej 503; w treści czas i długość ostatniego przebiegu i liczba zadań z błędem (bez treści błędów). Port nie jest publikowany na hoście; używa go `healthcheck` w `docker-compose.yml` i `deploy/staging/docker-compose.test-mode.yml` (`start_period` 60 s). Ostatni przebieg każdej pętli trafia też do `orchestrator_heartbeats` (węzeł, pętla, czasy, nazwy zadań z błędem) – z tego liczy się publiczny status (`GET /v1/status`).
 
 ## Skróty glukozy (`src/services/glucose.ts`, zadanie `glucose` w ticku)
 Orchestrator to jedyny proces w sieci instancji, więc to on czyta Nightscouta (`http://ns-<subdomena>:1337`, nagłówek `api-secret` = sha1 sekretu): co tick dla każdej działającej instancji tego hosta (najdawniej odświeżane najpierw, 4 naraz, budżet 40 s) – odczyty i wpisy z 24 h oraz 5 ostatnich devicestatus; co 30 min także 14 dni odczytów (statystyki) i wiek sensora / wkłucia / insuliny. Wynik trafia do `glucose_snapshots` (jeden wiersz na instancję), `GET /v1/me/glucose` tylko go czyta. Błąd pobrania zapisuje `error`/`error_at` i zostawia ostatnie dane. Purge kasuje skrót. W trybie fake'ów (dev/staging bez Dockera) dane daje `FakeNightscoutReader`. Te same pobrania zasilają archiwum `glucose_readings` / `ns_treatments` (90 dni, dla dziennika i raportów): co tick dopisywane są odczyty nowsze niż ostatni zapisany i wpisy z 24 h, a raz na dobę pobierane jest pełne 90 dni wstecz (uzupełnia luki po przerwach). Odczyty starsze niż 92 dni są kasowane raz na godzinę.

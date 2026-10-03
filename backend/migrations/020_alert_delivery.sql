@@ -19,3 +19,19 @@ UPDATE email_outbox
    SET payload = (payload - 'title' - 'detail')
               || CASE WHEN dedupe_key LIKE 'alert:%' THEN jsonb_build_object('alertId', substring(dedupe_key FROM 7)) ELSE '{}'::jsonb END
  WHERE template = 'glucose_alert' AND (payload ? 'title' OR payload ? 'detail');
+
+-- pętle orchestratora (maintenance, care, telegram): ostatni skończony przebieg – publiczny status (/v1/status) i diagnostyka.
+-- Jeden wiersz na (węzeł, pętla); kilka kopii orchestratora na węźle nadpisuje ten sam wiersz (liczy się, że pętla w ogóle chodzi).
+-- failed_tasks = nazwy zadań, które rzuciły błąd (bez treści błędu).
+CREATE TABLE IF NOT EXISTS orchestrator_heartbeats (
+  host_id text NOT NULL,
+  loop text NOT NULL CHECK (loop IN ('maintenance', 'care', 'telegram')),
+  interval_ms integer NOT NULL,
+  stale_after_ms integer NOT NULL,
+  started_at timestamptz NOT NULL,
+  finished_at timestamptz NOT NULL,
+  duration_ms integer,
+  failed_tasks text[] NOT NULL DEFAULT '{}',
+  updated_at timestamptz NOT NULL,
+  PRIMARY KEY (host_id, loop)
+);
