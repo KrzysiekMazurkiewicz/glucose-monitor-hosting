@@ -410,7 +410,7 @@ function Editor({ plan, plans, lang, P, onSaved }: { plan: AdminPlanDto; plans: 
             ) : featuresDirty ? <p className="m-0 text-[0.8rem] text-muted">{P.previewFirst}</p> : null}
           </div>
         </fieldset>
-        {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+        {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
         <div className="flex justify-end">
           <button type="submit" className={btnPrimary} disabled={busy || badPrice || badDays} data-testid="admin-plan-save">{busy ? P.saving : P.save}</button>
         </div>
@@ -425,7 +425,7 @@ function Editor({ plan, plans, lang, P, onSaved }: { plan: AdminPlanDto; plans: 
             <button key={c} type="button" aria-pressed={viewCur === c} className={cn(btnGhost, 'h-9', viewCur === c && 'border-primary')} onClick={() => setViewCur(c)}>{c}</button>
           ))}
         </div>
-        <article className={cn('mt-3 rounded-[14px] border bg-surface p-4', recommended && 'border-primary', plus && view === 'month' && 'opacity-70')} aria-labelledby="adm-preview-h">
+        <article className={cn('mt-3 rounded-lg border bg-surface p-4', recommended && 'border-primary', plus && view === 'month' && 'opacity-70')} aria-labelledby="adm-preview-h">
           <h4 id="adm-preview-h" className="m-0">{name || plan.name}</h4>
           {description ? <p className="m-0 mt-1 text-[0.85rem] text-muted">{description}</p> : null}
           <p className="my-2 text-[1.6rem] font-extrabold">

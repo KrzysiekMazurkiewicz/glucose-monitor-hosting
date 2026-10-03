@@ -1,7 +1,7 @@
 import { Check, Minus } from 'lucide-react';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import type { BillingPeriod, Currency, PlanDto, PlansCatalogDto } from '@/api/types';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { buttonVariants } from '@/components/ui/button';
@@ -191,7 +191,7 @@ function Compare({ plans, rows, lang }: { plans: PlanDto[]; rows: ReturnType<typ
         ))}
       </div>
       <div className="hidden overflow-x-auto md:block">
-        <table className="w-full min-w-[36rem] border-collapse text-left text-[0.95rem]">
+        <table className="w-full min-w-xl border-collapse text-left text-[0.95rem]">
           <caption className="sr-only">{t('compare_caption')}</caption>
           <thead>
             <tr className="border-b border-border">
@@ -316,7 +316,7 @@ export function Segmented<T extends string>({
           disabled={o.disabled}
           onClick={() => onChange(o.value)}
           className={cn(
-            'min-h-[44px] whitespace-nowrap rounded-[9px] px-4 font-semibold text-foreground hover:bg-surface focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 aria-pressed:bg-primary aria-pressed:text-primary-foreground',
+            'min-h-[44px] whitespace-nowrap rounded-[9px] px-4 font-semibold text-foreground hover:bg-surface focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 aria-pressed:bg-primary aria-pressed:text-primary-foreground',
           )}
         >
           {o.label}

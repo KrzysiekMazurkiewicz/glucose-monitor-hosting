@@ -144,7 +144,7 @@ export function StartPage() {
             <div className="flex flex-wrap gap-4">
               {rows.some((r) => isTrial(r.sub)) ? <Without rows={rows} lang={lang} L={L} /> : null}
               {plans.data?.items.some((p) => p.tier === 'plus') ? (
-                <section className="flex flex-[1_1_320px] flex-col gap-2.5 rounded-[18px] bg-primary-soft p-[22px]" data-testid="start-plus">
+                <section className="flex flex-[1_1_320px] flex-col gap-2.5 rounded-xl bg-primary-soft p-[22px]" data-testid="start-plus">
                   <h2 className="m-0 text-[0.95rem] font-bold text-primary">{L.plus}</h2>
                   <ul className="m-0 list-none p-0 text-[0.875rem]">
                     {(plans.data.items.find((p) => p.tier === 'plus')?.features ?? []).map((f) => <li key={f.key}>{lang.startsWith('pl') ? f.labelPl : f.labelEn}</li>)}

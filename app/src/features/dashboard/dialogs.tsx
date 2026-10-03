@@ -374,7 +374,7 @@ export function PayDialog({
           />
         ) : problem ? (
           <>
-            <ProblemAlert problem={problem} onRetry={() => void go()} className="!mb-0" />
+            <ProblemAlert problem={problem} onRetry={() => void go()} className="mb-0!" />
             {currencyCheckoutFailure(problem) ? (
               <CurrencyCheckoutNotice
                 currency={currency}

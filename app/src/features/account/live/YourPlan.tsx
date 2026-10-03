@@ -46,7 +46,7 @@ function YourPlan({ sub, name, plans, lang, onPlus }: { sub: SubscriptionDto; na
       : t('yp_until', { date: formatDate(when, lang) });
   const ents = sub.entitlements ?? [];
   return (
-    <article className="flex flex-col gap-3 rounded-[18px] border border-border bg-surface p-5" data-testid={`your-plan-${sub.id}`} aria-labelledby={`yp-${sub.id}`}>
+    <article className="flex flex-col gap-3 rounded-xl border border-border bg-surface p-5" data-testid={`your-plan-${sub.id}`} aria-labelledby={`yp-${sub.id}`}>
       <h3 id={`yp-${sub.id}`} className="m-0 text-[1.05rem] font-bold">{name} · {planLabel(t, tier)}</h3>
       <p className="m-0 text-[0.95rem]">{interval}{renewal ? ` · ${renewal}` : ''}</p>
       <h4 className="m-0 text-[0.8rem] font-bold uppercase tracking-wide text-muted">{t('yp_features')}</h4>

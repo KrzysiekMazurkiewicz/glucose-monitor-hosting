@@ -23,7 +23,7 @@ export function CurrencyCheckoutNotice({
       {alternative ? (
         <button
           type="button"
-          className="mt-3 inline-flex min-h-[44px] items-center rounded-[10px] bg-primary px-4 font-semibold text-primary-foreground focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-primary"
+          className="mt-3 inline-flex min-h-[44px] items-center rounded-[10px] bg-primary px-4 font-semibold text-primary-foreground focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-primary"
           onClick={() => onSwitch(alternative)}
           data-testid="checkout-currency-switch"
         >
