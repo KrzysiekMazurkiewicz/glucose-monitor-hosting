@@ -20,6 +20,9 @@ VITE_API_MODE=http VITE_API_BASE_URL=https://api.example.com npm run build   # �
 ```
 `VITE_API_BASE_URL` to **origin** backendu bez `/v1` (adapter dokleja `/v1`). Puste = ten sam origin (wtedy proxy `/v1/` – przykład niżej). Zmienne `VITE_*` są wkompilowane w build.
 `/mock/checkout/*` istnieje tylko w trybie mock – w buildzie `http` nie ma tej trasy.
+**`vite build` bez `VITE_API_MODE=http` kończy się błędem** (`src/lib/buildGuard.ts`): domyślny tryb to mock API w pamięci przeglądarki (udawane logowanie i płatności), a działający build tego nie zdradza. Świadomy build demonstracyjny: `VITE_ALLOW_MOCK_BUILD=true` (tak robi `.env.e2e` dla Playwrighta).
+
+Po wdrożeniu stare pliki `assets/*-<hash>.js` znikają. Karta otwarta przed wdrożeniem przy przejściu na kolejną stronę dostaje 404 na chunk: front raz sam przeładuje stronę (znacznik w `sessionStorage`, bez pętli), a jeśli plik dalej nie istnieje, pokaże ekran „nowa wersja” z przyciskiem odświeżenia. Dlatego `index.html` musi mieć `no-cache`.
 
 ## 2. Zmienne po stronie backendu (muszą zgadzać się z adresem frontu)
 

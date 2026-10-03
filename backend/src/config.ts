@@ -141,8 +141,8 @@ const schema = z.object({
     (v) => v.split(',').map((x) => x.trim()).every((o) => /^https?:\/\/[^\/*\s,]+$/i.test(o)),
     'CORS_ORIGIN must be a list of concrete origins (scheme://host[:port], no path, no trailing slash, no wildcard) – cookies with credentials cannot use "*"',
   ),
-  // Okres przejściowy: Bearer (Authorization) działa obok cookie `gh_session`. false = tylko cookie (token nie trafia do body, nagłówek Authorization jest ignorowany).
-  SESSION_BEARER_ENABLED: bool.default(true),
+  // false (domyślnie) = tylko cookie `gh_session` (token nie trafia do body, nagłówek Authorization jest ignorowany). true = dodatkowo Bearer (skrypty, testy).
+  SESSION_BEARER_ENABLED: bool.default(false),
   // Atrybut Secure cookie `gh_session`/`gh_csrf`. Domyślnie true tylko przy NODE_ENV=production. `false` pozwala na staging po HTTP (np. sieć domowa) z NODE_ENV=production.
   // NIE wyłączaj na publicznym HTTPS: przeglądarka wysłałaby wtedy cookie sesji także po http://.
   COOKIE_SECURE: strictBool('COOKIE_SECURE'),
@@ -205,6 +205,8 @@ const schema = z.object({
   REMINDER_DAYS: z.string().default('7,3,1'),
 
   NS_IMAGE: z.string().default('nightscout/cgm-remote-monitor:latest'),
+  // NODE_ENV=production odmawia startu z NS_IMAGE bez tagu albo z :latest (patrz src/production-config.ts). true = świadomy wyjątek.
+  ALLOW_UNPINNED_NS_IMAGE: bool.default(false),
   DOCKER_NETWORK: z.string().default('ns-saas'),
   DOCKER_HOST_URL: z.string().default('http://docker-socket-proxy:2375'),
   MONGO_ADMIN_URI: z.string().default('mongodb://mongo-saas:27017'),
@@ -243,6 +245,10 @@ const schema = z.object({
   RATE_LIMIT_MAX: z.coerce.number().int().default(120),
   RATE_LIMIT_AUTH_MAX: z.coerce.number().int().default(10),
   RATE_LIMIT_WINDOW: z.string().default('1 minute'),
+  // Limit per konto (znormalizowany e-mail z body), niezależny od IP: nieudane logowania (klient i admin, wspólny licznik) oraz prośby o magic link w oknie RATE_LIMIT_ACCOUNT_WINDOW.
+  RATE_LIMIT_LOGIN_ACCOUNT_MAX: z.coerce.number().int().min(1).default(10),
+  RATE_LIMIT_MAGIC_LINK_ACCOUNT_MAX: z.coerce.number().int().min(1).default(5),
+  RATE_LIMIT_ACCOUNT_WINDOW: z.string().default('15 minutes'),
   // Zaufane proxy dla X-Forwarded-For (patrz parseTrustProxy). Domyślnie false = XFF ignorowany (limit nie do obejścia fałszywym nagłówkiem).
   TRUST_PROXY: trustProxy,
   // Poziom logów pino (API): fatal | error | warn | info | debug | trace | silent.
@@ -369,6 +375,7 @@ export type AppConfig = {
   idempotencyStaleSeconds: number;
   reminderDays: number[];
   nsImage: string;
+  allowUnpinnedNsImage: boolean;
   dockerNetwork: string;
   dockerHostUrl: string;
   mongoAdminUri: string;
@@ -380,7 +387,7 @@ export type AppConfig = {
   /** retencja w dniach (0 = bez kasowania): outbox sent/failed, przetworzone webhooki, historia alarmów, audyt */
   retention: { outboxDays: number; webhookEventsDays: number; alertLogDays: number; auditLogDays: number };
   schoolLinkTtlDays: number;
-  rateLimit: { max: number; authMax: number; window: string };
+  rateLimit: { max: number; authMax: number; window: string; loginAccountMax: number; magicLinkAccountMax: number; accountWindow: string };
   /** Zaufane proxy (X-Forwarded-For); domyślnie false. */
   trustProxy: TrustProxy;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
@@ -485,6 +492,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     idempotencyStaleSeconds: e.IDEMPOTENCY_STALE_SECONDS,
     reminderDays: e.REMINDER_DAYS.split(',').map((x) => Number(x.trim())).filter((n) => n > 0).sort((a, b) => b - a),
     nsImage: e.NS_IMAGE,
+    allowUnpinnedNsImage: e.ALLOW_UNPINNED_NS_IMAGE,
     dockerNetwork: e.DOCKER_NETWORK,
     dockerHostUrl: e.DOCKER_HOST_URL,
     mongoAdminUri: e.MONGO_ADMIN_URI,
@@ -504,7 +512,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       alertLogDays: e.ALERT_LOG_RETENTION_DAYS, auditLogDays: e.AUDIT_LOG_RETENTION_DAYS,
     },
     schoolLinkTtlDays: e.SCHOOL_LINK_TTL_DAYS,
-    rateLimit: { max: e.RATE_LIMIT_MAX, authMax: e.RATE_LIMIT_AUTH_MAX, window: e.RATE_LIMIT_WINDOW },
+    rateLimit: {
+      max: e.RATE_LIMIT_MAX, authMax: e.RATE_LIMIT_AUTH_MAX, window: e.RATE_LIMIT_WINDOW,
+      loginAccountMax: e.RATE_LIMIT_LOGIN_ACCOUNT_MAX, magicLinkAccountMax: e.RATE_LIMIT_MAGIC_LINK_ACCOUNT_MAX, accountWindow: e.RATE_LIMIT_ACCOUNT_WINDOW,
+    },
     trustProxy: e.TRUST_PROXY,
     logLevel: e.LOG_LEVEL,
     aaps: {
