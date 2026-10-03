@@ -35,7 +35,7 @@ Staging działa na `DEV_FAKES=true` + `ALLOW_FAKES_IN_PRODUCTION=true`: proces `
 
 | Obszar | Stan | Szczegóły |
 |---|---|---|
-| nginx, fallback SPA, proxy `/v1`, nagłówki | **realnie** | zweryfikowane na nginx 1.26 (nie w kontenerze 1.27) |
+| nginx, fallback SPA, proxy `/v1`, nagłówki | **realnie** | zweryfikowane w kontenerze nginx 1.31.6 (obraz i digest z `docker-compose.yml`) |
 | API: trasy, walidacja, błędy RFC 7807, rate limiting | **realnie** | te same trasy co produkcja |
 | Sesja cookie `gh_session` + CSRF `gh_csrf`/`X-CSRF-Token` po HTTP | **realnie** | `COOKIE_SECURE=false`; sprawdzone w Chromium przez nginx |
 | Postgres, migracje, maszyna stanów, `GET /v1/me`, retencja jako *dane* (`suspendedAt`, `dataDeletionAt`) | **realnie** | migracje wykonują się przy starcie API |
@@ -153,15 +153,19 @@ Kopia **nie zawiera `ENCRYPTION_KEY`** – trzymaj go osobno. Skrypty `backup-db
 ## Co zostało zweryfikowane, a co NIE
 **Zweryfikowane (maszyna deweloperska, bez Dockera):**
 - `npx tsc --noEmit`, pełny `npm test` (patrz raport), `npm run build`.
-- Etap `build` Dockerfile'a odtworzony ręcznie: `npm ci` → `npm run build` → `npm ci --omit=dev` w katalogu zawierającym wyłącznie pliki kopiowane do obrazu; wynik uruchomiony Node 20.19 na zależnościach produkcyjnych (bez dev deps).
+- Etap `build` Dockerfile'a odtworzony ręcznie: `npm ci` → `npm run build` → `npm ci --omit=dev` w katalogu zawierającym wyłącznie pliki kopiowane do obrazu; wynik uruchomiony Node 20.19 na zależnościach produkcyjnych (bez dev deps). Po przejściu na Node 24 zastąpione budową obrazu (niżej).
 - Migracje działają na takim układzie (`dist/migrations`, 4 pliki) – to **poprawka istniejących `Dockerfile`/`Dockerfile.orchestrator`**, które kopiowały je do `/app/migrations`, a `src/db.ts` szuka w `dist/migrations` (API wywaliłoby się przy starcie).
 - `docker compose config` (Compose v2.29.7) – plik i `.env.staging` z `init-env.sh` parsują się; profil `real-deps` dodaje `redis` i `mongo`; brak `latest`; brak wymaganego sekretu daje czytelny błąd.
 - `nginx -t` na `nginx.conf` (nginx 1.26.3 z pakietu systemowego, z podmienionym upstreamem); proxy, fallback SPA, 404 dla brakującego asset-u i dla `/v1/webhooks/*`.
 - Przebieg end-to-end bez Dockera: Postgres (embedded) + API w trybie fake z zestawem zmiennych jak w stagingu + nginx + front zbudowany z `build-front.sh`, w Chromium: rejestracja, `GET /v1/auth/csrf`, POST bez/z `X-CSRF-Token` (403/OK), cookie `gh_session` httpOnly bez `Secure`, logowanie z UI, przeżycie przeładowania, wylogowanie czyszczące oba cookie, zamówienie i symulowana płatność (`staging-pay` → `active`).
 - Digesty obrazów odczytane z rejestra Docker Hub (indeksy multi-arch).
 
+**Zweryfikowane w Dockerze (Docker Engine 29.1, amd64, `docker run` bez Compose i bez QNAP-a):**
+- `docker build -f deploy/staging/Dockerfile` (Node 24.21.0, zależności produkcyjne); kontener `api` z `read_only` + `tmpfs` + `cap_drop: ALL` jak w `docker-compose.yml`: migracje na `postgres:16.14` z compose, `/healthz` 200.
+- `web` na obrazie z compose (nginx 1.31.6) z `nginx.conf` i frontem z `build-front.sh`: `nginx -t`, start z `read_only` + `tmpfs` + `cap_drop: ALL` i czterema `cap_add`, healthcheck `wget`; statusy i nagłówki (SPA, fallback, 404 dla asset-u i `/v1/webhooks/*`, proxy `/v1`) takie same jak na wcześniejszym nginx 1.27.5.
+
 **NIE zweryfikowane:**
-- `docker build` i `docker compose up` – **Docker nie jest dostępny na tej maszynie**; obraz nie został zbudowany, kontenery nie były uruchomione. Możliwe niespodzianki: uprawnienia w `read_only` + `tmpfs`, start nginx z `cap_drop: ALL` (dodane `CHOWN/SETGID/SETUID/NET_BIND_SERVICE` – do potwierdzenia), kolejność startu, `wget` w healthchecku nginx (jest w obrazie alpine, nie sprawdzone), natywny moduł `@node-rs/argon2` na architekturze QNAP-a (x86_64 vs ARM – `package-lock.json` zawiera warianty, ale nie testowano na tym sprzęcie).
+- `docker compose up` (Compose na QNAP-ie / Container Station). Możliwe niespodzianki: kolejność startu, natywny moduł `@node-rs/argon2` na architekturze QNAP-a (x86_64 vs ARM – `package-lock.json` zawiera warianty, ale nie testowano na tym sprzęcie).
 - Architektura CPU QNAP-a: digesty to indeksy multi-arch (pasują do amd64/arm64), reszta nie sprawdzona.
 - Healthchecki kontenerów, limity pamięci (`mem_limit`) i zachowanie na Container Station (QNAP) – część składni Compose bywa tam ograniczona.
 - Działanie `SameSite=Lax` w innych przeglądarkach niż Chromium; dostęp z innego urządzenia w LAN.
