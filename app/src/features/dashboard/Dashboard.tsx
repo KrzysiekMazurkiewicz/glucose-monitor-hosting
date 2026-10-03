@@ -1,6 +1,6 @@
 import { DeletionCountdown } from './DeletionCountdown';
 import { CreditCard, Database, Download, ExternalLink, KeyRound, LifeBuoy, Mail, Plus, RefreshCw, Server, ShieldCheck } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
@@ -121,7 +121,10 @@ export function Dashboard() {
   const data = acct.data;
   // an account may hold several Nightscout instances (each its own subscription); `?i=<subscriptionId>` picks one, default = the main one of GET /me
   const [params, setParams] = useSearchParams();
-  const list = data?.instances?.length ? data.instances : data?.subscription ? [{ subscription: data.subscription, instance: data.instance }] : [];
+  const list = useMemo(
+    () => (data?.instances?.length ? data.instances : data?.subscription ? [{ subscription: data.subscription, instance: data.instance }] : []),
+    [data],
+  );
   const selected =
     list.find((x) => x.subscription.id === params.get('i')) ?? list.find((x) => x.subscription.id === data?.subscription?.id) ?? list[list.length - 1] ?? null;
   const selId = selected?.subscription.id;
