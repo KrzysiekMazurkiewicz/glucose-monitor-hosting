@@ -51,12 +51,46 @@ const trustProxy = z.string().optional().transform((v, ctx) => {
   try { return parseTrustProxy(v); } catch (e) { ctx.addIssue({ code: 'custom', message: (e as Error).message }); return z.NEVER; }
 });
 
+const ISO_8601 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/** ISO 8601 z czasem (date-time), nie sama data. Puste nie jest tu sprawdzane. */
+export function isIso8601(value: string): boolean {
+  return ISO_8601.test(value) && Number.isFinite(Date.parse(value));
+}
+
+/** APP_COMMIT: pusty lub `unknown` → `unknown`; hex 7–64 → pierwsze 12 znaków, małymi literami. */
+export function normalizeCommit(raw: string | undefined): string {
+  const s = (raw ?? '').trim();
+  if (s === '' || s.toLowerCase() === 'unknown') return 'unknown';
+  if (!/^[0-9a-f]{7,64}$/i.test(s)) throw new Error('APP_COMMIT must be a hex git hash (7–64 chars) or empty');
+  return s.toLowerCase().slice(0, 12);
+}
+
+/** APP_BUILT_AT: puste → null; inaczej dokładnie ten ciąg, gdy jest ISO 8601. */
+export function normalizeBuiltAt(raw: string | undefined): string | null {
+  const s = (raw ?? '').trim();
+  if (s === '') return null;
+  if (!isIso8601(s)) throw new Error('APP_BUILT_AT must be ISO 8601 (e.g. 2026-10-03T07:00:00Z) or empty');
+  return s;
+}
+
+const appCommit = z.string().optional().transform((v, ctx) => {
+  try { return normalizeCommit(v); } catch (e) { ctx.addIssue({ code: 'custom', message: (e as Error).message }); return z.NEVER; }
+});
+const appBuiltAt = z.string().optional().transform((v, ctx) => {
+  try { return normalizeBuiltAt(v); } catch (e) { ctx.addIssue({ code: 'custom', message: (e as Error).message }); return z.NEVER; }
+});
+
 const urlTemplate = (name: string, required: string[] = []) =>
   z.string().default('').refine((v) => v === '' || /^https?:\/\//i.test(v), `${name} must start with http:// or https://`)
     .refine((v) => v === '' || required.every((r) => v.includes(r)), `${name} must contain ${required.join(', ')}`);
 
 const schema = z.object({
   NODE_ENV: z.string().default('development'),
+  // Skrót commita tego wdrożenia (hex). Puste = 'unknown'. QNAP ustawia przy każdym wdrożeniu. Nie wkładaj tu sekretów ani ścieżek.
+  APP_COMMIT: appCommit,
+  // Czas zbudowania obrazu (ISO 8601). Puste = null w GET /v1/version.
+  APP_BUILT_AT: appBuiltAt,
   PORT: z.coerce.number().int().default(3000),
   DATABASE_URL: z.string().min(1),
   REDIS_URL: z.string().default('redis://localhost:6379'),
@@ -233,6 +267,10 @@ export function parsePaymentMethods(list: string, paypalEnabled: boolean): Payme
 
 export type AppConfig = {
   env: string;
+  /** APP_COMMIT: skrócony hash albo `unknown`. */
+  commit: string;
+  /** APP_BUILT_AT: ISO 8601 albo null, gdy zmienna pusta. */
+  builtAt: string | null;
   port: number;
   databaseUrl: string;
   redisUrl: string;
@@ -344,6 +382,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const maxInstances = e.MAX_INSTANCES ?? (e.FREE_PLAN_ONLY_TEST_MODE ? 3 : undefined);
   return {
     env: e.NODE_ENV,
+    commit: e.APP_COMMIT,
+    builtAt: e.APP_BUILT_AT,
     port: e.PORT,
     databaseUrl: e.DATABASE_URL,
     redisUrl: e.REDIS_URL,
