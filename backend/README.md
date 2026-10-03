@@ -87,6 +87,12 @@ src/domain/         czyste funkcje: maszyna stanów, czas, pojemność, subdomen
 src/orchestrator/   saga provisioning, reconcile, purge, scheduler, handlery jobów
 src/infra/          implementacje produkcyjne (Stripe, Docker, Mongo, S3, docker-guard)
 src/fakes/          implementacje testowe
-migrations/         SQL (001–005)   docs/schema.sql – podgląd schematu
+migrations/         SQL NNN_opis.sql (patrz „Migracje”)   docs/schema.sql – podgląd schematu
 test/               unit/ integration/
 ```
+
+## Migracje
+Runner (`src/db.ts`, start API) wykonuje `migrations/*.sql` w kolejności nazw i zapamiętuje **nazwę** pliku w `schema_migrations`. Dlatego:
+- nowa migracja = następny wolny numer po najwyższym w `migrations/` (`NNN_opis.sql`, małe litery i `_`); unikalność prefiksu sprawdza `test/unit/migrations-naming.test.ts`;
+- dwie gałęzie z tym samym numerem: przed scaleniem drugiej przenumeruj jej plik na kolejny wolny (dopóki nigdzie nie został zastosowany);
+- zastosowanego pliku nie wolno przemianować (wykonałby się drugi raz). Stąd historyczne pary `012_aaps_legacy_android`/`012_account_erase_on_last_purge` i `018_alert_resolved`/`018_plan_catalog` zostają – test ma je na liście wyjątków.
