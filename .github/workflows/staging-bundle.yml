@@ -68,7 +68,7 @@ jobs:
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SHA musi mieć 40 małych znaków hex: '$sha'"; exit 1; }
           { echo "sha=$sha"; echo "ci_run_id=$ci_run"; } >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ steps.target.outputs.sha }}
           persist-credentials: false
@@ -92,7 +92,7 @@ jobs:
           [ -n "$v" ] || { echo "::error::Brak NODE_VERSION w .github/workflows/ci.yml"; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ steps.node.outputs.version }}
           cache: npm
@@ -114,7 +114,7 @@ jobs:
 
       - name: Artefakt glucohost-staging-bundle
         id: upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: glucohost-staging-bundle
           path: |
@@ -195,7 +195,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: glucohost-staging-bundle
           path: artifact
@@ -234,7 +234,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
