@@ -1,5 +1,5 @@
 import { lazy, type ComponentType } from 'react';
-import { Navigate, Outlet, useSearchParams, type RouteObject } from 'react-router-dom';
+import { Navigate, Outlet, useSearchParams, type RouteObject } from 'react-router';
 import { Suspense } from 'react';
 import { RouteError } from '@/components/ErrorBoundary';
 import { Layout } from '@/components/layout/Layout';

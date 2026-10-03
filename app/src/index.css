@@ -1,6 +1,90 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import 'tailwindcss';
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@utility container {
+  margin-inline: auto;
+  padding-inline: 1.25rem;
+  @media (width >= --theme(--breakpoint-sm)) {
+    max-width: none;
+  }
+  @media (width >= 1160px) {
+    max-width: 1160px;
+  }
+}
+
+@theme {
+  --color-background: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface2: var(--surface2);
+  --color-foreground: var(--text);
+  --color-muted: var(--muted);
+  --color-border: var(--border);
+  --color-input-border: var(--input-border);
+
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-h);
+  --color-primary-foreground: var(--on-primary);
+  --color-primary-soft: var(--primary-soft);
+
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+
+  --color-ok: var(--ok);
+  --color-ok-bg: var(--ok-bg);
+
+  --color-warn: var(--warn);
+  --color-warn-bg: var(--warn-bg);
+
+  --color-bad: var(--bad);
+  --color-bad-bg: var(--bad-bg);
+
+  --color-info: var(--info);
+  --color-info-bg: var(--info-bg);
+
+  --color-g-ok: var(--g-ok);
+  --color-g-ok-bg: var(--g-ok-bg);
+  --color-g-high: var(--g-high);
+  --color-g-high-bg: var(--g-high-bg);
+  --color-g-low: var(--g-low);
+  --color-g-low-bg: var(--g-low-bg);
+  --color-g-stale: var(--g-stale);
+  --color-g-stale-bg: var(--g-stale-bg);
+  --color-g-soon: var(--g-soon);
+
+  --radius: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+
+  --shadow-card: var(--shadow);
+
+  --font-sans:
+    'Plus Jakarta Sans Variable', system-ui, -apple-system, 'Segoe UI', Roboto,
+    'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --animate-shimmer: shimmer 1.6s linear infinite;
+  --animate-fade-in: fade-in 0.18s ease-out;
+
+  @keyframes shimmer {
+    0% {
+      background-position: 200% 0;
+    }
+    100% {
+      background-position: -200% 0;
+    }
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+}
 
 /* Design tokens – light palette of the Claude Design mock-ups (Strona glowna v2, Moje konto v4); contrast ≥ 4.5:1 in both themes. */
 :root {
@@ -26,12 +110,13 @@
   --bad-bg: #fde6e9;
   --info: #1b4f8f;
   --info-bg: #e3eefb;
-  --shadow: 0 1px 2px rgba(23, 42, 46, 0.06), 0 8px 24px rgba(23, 42, 46, 0.07);
+  --shadow:
+    0 1px 2px rgba(23, 42, 46, 0.06), 0 8px 24px rgba(23, 42, 46, 0.07);
   --hero-grad: linear-gradient(180deg, #e6f3f1 0%, #f6f4ef 100%);
   --chart-band: #ddeee6;
   --chart-line: #0e6b5e;
   --glow-1: rgba(14, 107, 94, 0.16);
-  --glow-2: rgba(166, 61, 27, 0.10);
+  --glow-2: rgba(166, 61, 27, 0.1);
   --grid-line: rgba(23, 42, 46, 0.05);
   --glass: rgba(255, 255, 255, 0.78);
   --cta-bg: #0e6b5e; /* solid fallback under the gradient (and what contrast tools measure): white text ≥ 6:1 */
@@ -93,6 +178,92 @@
   --g-soon: #879c9e;
 }
 
+/*
+  The default border color has changed to `currentcolor` in Tailwind CSS v4,
+  so we've added these compatibility styles to make sure everything still
+  looks the same as it did with Tailwind CSS v3.
+
+  If we ever want to remove these styles, we need to add an explicit border
+  color utility to any element that depends on these defaults.
+*/
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentcolor);
+  }
+  /* v3 Preflight: pointer on buttons, gray placeholders (v4 uses cursor: default and 50% currentcolor) */
+  button:not(:disabled),
+  [role='button']:not(:disabled) {
+    cursor: pointer;
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-gray-400);
+  }
+}
+
+@utility skip-link {
+  @apply absolute left-2 top-2 z-100 -translate-y-24 rounded-lg bg-primary px-4 py-2.5 font-semibold text-primary-foreground no-underline;
+  &:focus {
+    @apply translate-y-0;
+    color: var(--on-primary);
+  }
+}
+
+@utility sr-only-x {
+  @apply sr-only;
+}
+
+@utility wrap {
+  @apply mx-auto w-full max-w-[1160px] px-4 sm:px-5;
+}
+
+@utility card-surface {
+  @apply rounded-lg border border-border bg-surface p-5 shadow-card sm:p-6;
+}
+
+@utility uptime-bar {
+  & i {
+    @apply block h-[30px] rounded-[3px];
+  }
+}
+
+@utility hero-bg {
+  /* landing: soft colour glows + a faint grid that fades out towards the bottom */
+  background:
+    radial-gradient(60rem 30rem at 85% -10%, var(--glow-1), transparent 60%),
+    radial-gradient(40rem 24rem at -10% 30%, var(--glow-2), transparent 60%),
+    var(--hero-grad);
+}
+
+@utility hero-grid {
+  background-image:
+    linear-gradient(var(--grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: linear-gradient(180deg, #000 0%, transparent 85%);
+}
+
+@utility glass {
+  background: var(--glass);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+@utility lift {
+  transition:
+    transform 0.18s ease,
+    box-shadow 0.18s ease,
+    border-color 0.18s ease;
+  &:hover {
+    transform: translateY(-3px);
+    border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
+  }
+}
+
 @layer base {
   html {
     -webkit-text-size-adjust: 100%;
@@ -136,32 +307,6 @@
       scroll-behavior: auto !important;
     }
   }
-}
-
-@layer components {
-  .skip-link {
-    @apply absolute left-2 top-2 z-[100] -translate-y-24 rounded-lg bg-primary px-4 py-2.5 font-semibold text-primary-foreground no-underline;
-  }
-  .skip-link:focus { @apply translate-y-0; color: var(--on-primary); }
-  .sr-only-x { @apply sr-only; }
-  .wrap { @apply mx-auto w-full max-w-[1160px] px-4 sm:px-5; }
-  .card-surface { @apply rounded-lg border border-border bg-surface p-5 shadow-card sm:p-6; }
-  .uptime-bar i { @apply block h-[30px] rounded-[3px]; }
-  /* landing: soft colour glows + a faint grid that fades out towards the bottom */
-  .hero-bg {
-    background:
-      radial-gradient(60rem 30rem at 85% -10%, var(--glow-1), transparent 60%),
-      radial-gradient(40rem 24rem at -10% 30%, var(--glow-2), transparent 60%),
-      var(--hero-grad);
-  }
-  .hero-grid {
-    background-image: linear-gradient(var(--grid-line) 1px, transparent 1px), linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
-    background-size: 44px 44px;
-    mask-image: linear-gradient(180deg, #000 0%, transparent 85%);
-  }
-  .glass { background: var(--glass); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
-  .lift { transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease; }
-  .lift:hover { transform: translateY(-3px); border-color: color-mix(in srgb, var(--primary) 35%, var(--border)); }
 }
 
 /* Printing a report (Raporty → "Drukuj / zapisz PDF"): only the report itself, on white */

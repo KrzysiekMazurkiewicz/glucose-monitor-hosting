@@ -32,7 +32,7 @@ const GROUPS: { key: keyof AlertsText['groups']; rules: AlertRuleDto['rule'][] }
   { key: 'glucose', rules: ['low', 'high', 'fast_drop'] },
   { key: 'devices', rules: ['loop_stale', 'sensor_ending', 'phone_battery'] },
 ];
-const card = 'flex min-w-0 flex-col rounded-[18px] border border-border bg-surface';
+const card = 'flex min-w-0 flex-col rounded-xl border border-border bg-surface';
 const TIMES = Array.from({ length: 48 }, (_, i) => `${String(Math.floor(i / 2)).padStart(2, '0')}:${i % 2 ? '30' : '00'}`);
 
 /** threshold choices of a rule within its range (the current value always among them) */
@@ -82,14 +82,14 @@ export function AlertsPage() {
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="flex flex-col gap-1">
             <span className="text-[0.8rem] text-muted">{A.kicker}</span>
-            <PageHeading title={A.title} className="!m-0 text-[2rem] font-extrabold tracking-[-0.035em]" />
+            <PageHeading title={A.title} className="m-0! text-[2rem] font-extrabold tracking-[-0.035em]" />
             <p className="m-0 max-w-[720px] text-[0.9rem] leading-relaxed text-muted">{A.lead}</p>
           </div>
           <PersonPicker label={A.person} rows={rows} picked={picked} pick={pick} />
         </div>
         <p className="m-0 rounded-xl border border-warn bg-warn-bg px-4 py-3 text-[0.9rem]" data-testid="alerts-disclaimer">{A.disclaimer}</p>
         {data.status === 'error' && !d ? <ProblemAlert problem={data.error} onRetry={data.reload} /> : null}
-        {!d && data.status === 'loading' ? <><Skeleton className="h-64 w-full rounded-[18px]" /><Skeleton className="h-48 w-full rounded-[18px]" /></> : null}
+        {!d && data.status === 'loading' ? <><Skeleton className="h-64 w-full rounded-xl" /><Skeleton className="h-48 w-full rounded-xl" /></> : null}
         {d && !p ? (
           <section className={cn(card, 'gap-2 p-6')} data-testid="alerts-empty"><h2 className="m-0 text-[1.05rem] font-bold">{A.emptyH}</h2><p className="m-0 text-muted">{A.emptyP}</p></section>
         ) : null}
@@ -147,7 +147,7 @@ function Switch({ on, label, disabled, onChange, testId }: { on: boolean; label:
   return (
     <button type="button" role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)} data-testid={testId}
       className={cn('inline-flex h-7 w-12 shrink-0 items-center rounded-full p-1 transition-colors disabled:opacity-60', on ? 'justify-end bg-primary' : 'justify-start bg-border')}>
-      <span className="h-5 w-5 rounded-full bg-surface shadow" />
+      <span className="h-5 w-5 rounded-full bg-surface shadow-sm" />
     </button>
   );
 }
@@ -187,7 +187,7 @@ function RuleRow({ p, r, lang, A, telegramOn, onSaved }: { p: AlertPersonDto; r:
           <span className="ml-auto flex flex-wrap gap-1.5">{chip('telegram', MessageCircle)}{chip('email', Mail)}</span>
         </div>
       ) : null}
-      {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+      {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
     </li>
   );
 }
@@ -218,7 +218,7 @@ function Quiet({ p, A, onSaved }: { p: AlertPersonDto; A: AlertsText; onSaved: (
           <span className="text-[0.75rem] font-normal text-muted">{fill(A.quietTz, { tz: p.timeZone })}</span>
         </div>
       ) : null}
-      {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+      {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
     </section>
   );
 }
@@ -308,7 +308,7 @@ function Channels({ d, A, onChanged }: { d: AlertsDto; A: AlertsText; onChanged:
         <span className="flex items-center gap-2 text-[0.9rem] font-bold"><Mail aria-hidden="true" className="h-4 w-4 text-primary" />{d.channels.email ? fill(A.emailTo, { email: d.channels.email }) : A.ch.email}</span>
         <span className="text-[0.8rem] text-muted">{A.emailHint}</span>
       </div>
-      {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+      {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
     </section>
   );
 }
@@ -349,7 +349,7 @@ function Preview({ p, A, onSent }: { p: AlertPersonDto; A: AlertsText; onSent: (
       </div>
       <p className="m-0 text-[0.8rem] text-muted">{A.previewNote}</p>
       <Button variant="secondary" size="sm" onClick={() => void test()} disabled={busy} data-testid="alerts-test">{A.test}</Button>
-      {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+      {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
     </section>
   );
 }

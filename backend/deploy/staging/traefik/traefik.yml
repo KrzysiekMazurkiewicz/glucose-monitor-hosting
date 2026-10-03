@@ -1,5 +1,5 @@
 # Traefik – konfiguracja STATYCZNA dla trybu testowego GlucoHost (TEST-MODE-QNAP.md).
-# PRZYKŁAD, niezweryfikowany z prawdziwym Traefikiem. Kluczowe: TYLKO file provider (brak providers.docker => Traefik nie ma dostępu do Dockera
+# PRZYKŁAD; uruchomiony w kontenerze traefik:v3.7.13 (poza QNAP-em). Kluczowe: TYLKO file provider (brak providers.docker => Traefik nie ma dostępu do Dockera
 # i nie widzi zmiennych środowiskowych kontenerów klientów), brak dashboardu, brak opublikowanych portów (wchodzi wyłącznie NPM przez sieć Dockera).
 # TLS kończy Nginx Proxy Manager (certyfikat origin wildcard, patrz TEST-MODE-QNAP.md 4.2), więc tu jest tylko entrypoint HTTP `web`.
 entryPoints:

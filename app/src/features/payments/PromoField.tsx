@@ -90,7 +90,7 @@ export function PromoField({ planId, value, onChange, error, className }: { plan
         <input
           id="promo-code" value={code} onChange={(e) => { setCode(e.target.value); setWhy(null); }} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void apply(); } }}
           autoComplete="off" maxLength={40} aria-invalid={!!reason} aria-describedby={reason ? 'promo-why' : undefined}
-          className="h-10 min-w-0 flex-1 rounded-[10px] border border-border bg-surface px-3 font-mono text-[0.9rem] uppercase outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          className="h-10 min-w-0 flex-1 rounded-[10px] border border-border bg-surface px-3 font-mono text-[0.9rem] uppercase outline-hidden focus-visible:ring-2 focus-visible:ring-primary"
           data-testid="promo-input"
         />
         <button type="button" onClick={() => void apply()} disabled={busy || !code.trim() || !planId} className="h-10 rounded-[10px] border border-border bg-surface px-4 text-[0.85rem] font-semibold hover:bg-surface2 disabled:opacity-50" data-testid="promo-apply">{busy ? S.checking : S.apply}</button>

@@ -1,5 +1,5 @@
 import { BookOpen, CloudCheck, CloudUpload, Footprints, Info, TrendingUp } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '@/api/context';
@@ -60,7 +60,7 @@ export function JournalPage() {
     <div className="flex flex-wrap items-end justify-between gap-4">
       <div className="flex flex-col gap-1">
         <span className="text-[0.8rem] text-muted">{tl(t, 'an_g_monitoring')}{person.name ? ` · ${person.name}` : ''}</span>
-        <PageHeading title={T.journal.title} className="!m-0 text-[2rem] font-extrabold tracking-[-0.035em]" />
+        <PageHeading title={T.journal.title} className="m-0! text-[2rem] font-extrabold tracking-[-0.035em]" />
       </div>
       <div className="flex flex-wrap items-center gap-2.5">
         <PersonPicker label={T.person} {...person} />
@@ -149,7 +149,7 @@ export function JournalPage() {
 
 function EmptyCard({ T }: { T: JournalText }) {
   return (
-    <section className="flex flex-col items-start gap-2 rounded-[18px] border border-dashed border-border bg-surface p-6" data-testid="journal-empty">
+    <section className="flex flex-col items-start gap-2 rounded-xl border border-dashed border-border bg-surface p-6" data-testid="journal-empty">
       <BookOpen aria-hidden="true" className="h-6 w-6 text-primary" />
       <h2 className="m-0 text-[1rem] font-bold">{T.journal.emptyH}</h2>
       <p className="m-0 max-w-[36em] text-[0.875rem] text-muted">{T.journal.emptyP}</p>
@@ -197,7 +197,7 @@ function DayGroups({ items, j, lang, T, now, onEdit, onDescribe }: { items: Jour
                 </span>
               ) : null}
             </div>
-            <ul className="m-0 flex list-none flex-col overflow-hidden rounded-[18px] border border-border bg-surface p-0">
+            <ul className="m-0 flex list-none flex-col overflow-hidden rounded-xl border border-border bg-surface p-0">
               {withMicroGroups(g.items).map((x) => {
                 if (x.type === 'group') {
                   const open = expanded.has(x.id);

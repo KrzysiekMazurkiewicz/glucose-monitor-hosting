@@ -54,7 +54,7 @@ export function ConfirmDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent title={title} data-testid={testId}>
         <div>{body}</div>
-        {error ? <ProblemAlert problem={error} className="!mb-0" /> : null}
+        {error ? <ProblemAlert problem={error} className="mb-0!" /> : null}
         <div className="flex flex-wrap justify-end gap-3">
           <DialogClose asChild>
             <Button variant="secondary">{t('cancel')}</Button>
@@ -81,7 +81,7 @@ export function SecretDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent title={t('act_secret')}>
-        {error ? <ProblemAlert problem={error} className="!mb-0" /> : null}
+        {error ? <ProblemAlert problem={error} className="mb-0!" /> : null}
         <Field label={t('secret_label_new')} hint={t('secret_warn')} error={short ? t('e_secret') : undefined} id="ns-sec">
           {(p) => (
             <div className="flex items-stretch gap-2">
@@ -131,7 +131,7 @@ export function DeleteDialog({ open, onOpenChange, onDeleted }: { open: boolean;
     <Dialog open={open} onOpenChange={(o) => { onOpenChange(o); if (!o) setText(''); }}>
       <DialogContent title={t('act_delete')}>
         <p className="m-0">{t('del_p')}</p>
-        {error ? <ProblemAlert problem={error} className="!mb-0" /> : null}
+        {error ? <ProblemAlert problem={error} className="mb-0!" /> : null}
         <Field label={t('del_type', { w: word })} id="del-c">
           {(p) => <Input {...p} autoComplete="off" value={text} onChange={(e) => setText(e.target.value)} />}
         </Field>
@@ -190,7 +190,7 @@ export function ChangePlanDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent title={t('change_plan')} description={t('change_note')}>
-        {error ? <ProblemAlert problem={error} className="!mb-0" /> : null}
+        {error ? <ProblemAlert problem={error} className="mb-0!" /> : null}
         <Segmented<BillingPeriod>
           label={t('change_plan_bill')}
           value={eff}
@@ -359,7 +359,7 @@ export function PayDialog({
             }}
           />
         ) : problem ? (
-          <ProblemAlert problem={problem} onRetry={() => void go()} className="!mb-0" />
+          <ProblemAlert problem={problem} onRetry={() => void go()} className="mb-0!" />
         ) : null}
         {notice ? <p className="m-0 rounded-lg border-2 border-info bg-info-bg p-3 text-[0.92rem]" role="status" data-testid="currency-switched">{notice}</p> : null}
         {mode === 'upgrade' ? (
@@ -377,7 +377,7 @@ export function PayDialog({
           <fieldset className="m-0 min-w-0 border-0 p-0">
             <legend className="mb-1.5 font-bold">{t('pay_method')}</legend>
             {pm.offered.status === 'error' ? (
-              <ProblemAlert problem={pm.offered.error} onRetry={pm.reload} className="!mb-0" />
+              <ProblemAlert problem={pm.offered.error} onRetry={pm.reload} className="mb-0!" />
             ) : listLoading ? (
               <p className="m-0 flex items-center gap-2 text-muted" role="status" data-testid="dlg-methods-loading">
                 <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
@@ -394,7 +394,7 @@ export function PayDialog({
                     key={v.method}
                     htmlFor={`dpm-${v.method}`}
                     className={cn(
-                      'flex min-h-[52px] cursor-pointer items-center gap-3 rounded-xl border-2 border-border bg-surface px-4 py-2.5 has-[:focus-visible]:outline has-[:focus-visible]:outline-[3px] has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-primary',
+                      'flex min-h-[52px] cursor-pointer items-center gap-3 rounded-xl border-2 border-border bg-surface px-4 py-2.5 has-focus-visible:outline-solid has-focus-visible:outline-[3px] has-focus-visible:outline-offset-2 has-focus-visible:outline-primary',
                       m === v.method && 'border-primary bg-primary-soft',
                     )}
                   >

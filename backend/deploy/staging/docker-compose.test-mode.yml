@@ -88,7 +88,7 @@ services:
   # Traefik: TYLKO file provider, bez dostępu do Dockera, bez portów na hoście. Ruch z NPM (sieć front) -> router wg Host() -> ns-<sub>:1337.
   traefik:
     profiles: ["real-deps"]
-    image: traefik:v3.1
+    image: traefik:v3.7.13@sha256:24841fe2de7304c149343d877d2923b4c8800a38ba015dea9174c23b20e344a0
     restart: unless-stopped
     command: ["--configFile=/etc/traefik/traefik.yml"]
     volumes:

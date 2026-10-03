@@ -1,6 +1,7 @@
 import { act, lazy, Suspense, type ReactNode } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { createMemoryRouter, RouterProvider, type RouteObject } from 'react-router-dom';
+import { createMemoryRouter, type RouteObject } from 'react-router';
+import { RouterProvider } from 'react-router/dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ErrorBoundary, RouteError } from '@/components/ErrorBoundary';
 import i18n from '@/i18n';

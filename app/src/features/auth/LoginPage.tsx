@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router';
 import { useApi, useApiMode } from '@/api/context';
 import { toProblem } from '@/api/problem';
 import type { ProblemDetails } from '@/api/types';
@@ -88,7 +88,7 @@ export function LoginPage() {
           {problem ? (
             <ProblemAlert problem={problem} title={problem.code === 'unauthorized' ? t('login_err') : undefined} />
           ) : null}
-          {sent ? <Banner tone="info" role="status" className="!mb-0"><p>{t('login_magic_sent', { email })}</p></Banner> : null}
+          {sent ? <Banner tone="info" role="status" className="mb-0!"><p>{t('login_magic_sent', { email })}</p></Banner> : null}
           <Field label={t('f_email')} id="l-email" error={errors.email}>
             {(p) => <Input {...p} ref={emailRef} type="email" inputMode="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} />}
           </Field>

@@ -93,7 +93,7 @@ export function DeletionCountdown({
             </p>
           ) : null}
         </div>
-        <dl className="m-0 min-w-[9rem] text-center sm:text-right">
+        <dl className="m-0 min-w-36 text-center sm:text-right">
           <dt className="text-[0.85rem] font-semibold text-muted">{t('del_cd_left')}</dt>
           <dd className="m-0 text-[1.6rem] font-extrabold leading-tight tabular-nums" data-testid="deletion-days">
             {overdue ? t('del_cd_overdue') : formatDays(days, lang)}

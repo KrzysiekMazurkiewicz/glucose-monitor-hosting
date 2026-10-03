@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router';
 import { useApi } from '@/api/context';
 import { isSessionLost } from '@/api/problem';
 import { useAuth } from '@/features/auth/AuthContext';

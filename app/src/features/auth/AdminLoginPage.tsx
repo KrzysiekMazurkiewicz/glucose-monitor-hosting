@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router';
 import { useApi, useApiMode } from '@/api/context';
 import { toProblem } from '@/api/problem';
 import type { ProblemDetails } from '@/api/types';
@@ -105,7 +105,7 @@ export function AdminLoginPage() {
                 maxLength={6}
                 value={totp}
                 onChange={(e) => setTotp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                className="max-w-[10rem] font-mono tracking-[0.3em]"
+                className="max-w-40 font-mono tracking-[0.3em]"
               />
             )}
           </Field>

@@ -26,9 +26,9 @@ import { fill } from './text';
  * a link for the teacher (no login, /s/:token) with a QR code; "Print the card" prints it for the classroom.
  */
 
-const card = 'flex min-w-0 flex-col rounded-[18px] border border-border bg-surface';
+const card = 'flex min-w-0 flex-col rounded-xl border border-border bg-surface';
 const label = 'grid gap-1.5 text-[0.8rem] font-semibold';
-const area = 'min-h-[84px] w-full rounded-[10px] border border-border bg-surface px-3 py-2 text-[0.9rem] font-normal outline-none focus-visible:ring-2 focus-visible:ring-primary';
+const area = 'min-h-[84px] w-full rounded-[10px] border border-border bg-surface px-3 py-2 text-[0.9rem] font-normal outline-hidden focus-visible:ring-2 focus-visible:ring-primary';
 const LOWS = [60, 65, 70, 75, 80, 90, 100];
 const HIGHS = [180, 200, 220, 250, 270, 300, 350];
 const expired = (link: NonNullable<SchoolCardDto['link']>, now: number) => Date.parse(link.expiresAt) <= now;
@@ -53,13 +53,13 @@ export function SchoolPage() {
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="flex flex-col gap-1">
             <span className="text-[0.8rem] text-muted">{S.kicker}</span>
-            <PageHeading title={S.title} className="!m-0 text-[2rem] font-extrabold tracking-[-0.035em]" />
+            <PageHeading title={S.title} className="m-0! text-[2rem] font-extrabold tracking-[-0.035em]" />
             <p className="m-0 max-w-[720px] text-[0.9rem] leading-relaxed text-muted">{S.lead}</p>
           </div>
           <PersonPicker label={S.person} rows={rows} picked={picked} pick={pick} />
         </div>
         {list.status === 'error' && !list.data ? <ProblemAlert problem={list.error} onRetry={list.reload} /> : null}
-        {!list.data && list.status === 'loading' ? <Skeleton className="h-96 w-full rounded-[18px]" /> : null}
+        {!list.data && list.status === 'loading' ? <Skeleton className="h-96 w-full rounded-xl" /> : null}
         {list.data && !d ? <section className={cn(card, 'gap-2 p-6')} data-testid="school-empty"><h2 className="m-0 text-[1.05rem] font-bold">{S.emptyH}</h2><p className="m-0 text-muted">{S.emptyP}</p></section> : null}
         {d ? (
           <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
@@ -133,7 +133,7 @@ function CardForm({ d, S, onSaved }: { d: SchoolCardDto; S: SchoolText; onSaved:
           </div>
         </fieldset>
         <p className="m-0 text-[0.8rem] text-muted">{S.ownWords}</p>
-        {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+        {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
         <Button type="submit" disabled={busy} className="justify-self-start" data-testid="school-save">{busy ? S.saving : S.save}</Button>
       </form>
     </section>
@@ -201,7 +201,7 @@ function LinkCard({ d, S, lang, now, onChanged }: { d: SchoolCardDto; S: SchoolT
         </>
       )}
       <p className="m-0 text-[0.75rem] text-muted">{S.privacy}</p>
-      {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+      {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
     </section>
   );
 }

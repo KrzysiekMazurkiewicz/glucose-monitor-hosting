@@ -3,7 +3,7 @@ import { CreditCard, Database, Download, ExternalLink, KeyRound, LifeBuoy, Mail,
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { useApi, useApiMode } from '@/api/context';
 import { isSessionLost, toProblem } from '@/api/problem';
 import type { BackupsDto, InvoiceDto, MeDto, ProblemDetails, SubscriptionDto } from '@/api/types';
@@ -38,7 +38,7 @@ function Kv({ rows }: { rows: { k: string; v: React.ReactNode; mono?: boolean }[
       {rows.map((r) => (
         <div key={r.k} className="contents">
           <dt className="mt-2 text-muted sm:mt-0">{r.k}</dt>
-          <dd className={cn('m-0 min-w-0 font-semibold [overflow-wrap:anywhere] sm:text-right', r.mono && 'font-mono text-[0.9rem]')}>{r.v}</dd>
+          <dd className={cn('m-0 min-w-0 font-semibold wrap-anywhere sm:text-right', r.mono && 'font-mono text-[0.9rem]')}>{r.v}</dd>
         </div>
       ))}
     </dl>
@@ -241,7 +241,7 @@ export function Dashboard() {
     <AccountShell current="people" me={data}>
       <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
-          <PageHeading title={t('an_people')} className="!mb-1" />
+          <PageHeading title={t('an_people')} className="mb-1!" />
           <p className="m-0 text-muted">{account.email}</p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -473,7 +473,7 @@ export function Dashboard() {
           {backups.status === 'loading' && !backups.data ? <Skeleton className="my-3 h-24 w-full" /> : null}
           {backups.data ? (
             <>
-              <dl className="my-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2.5 sm:max-w-[28rem]">
+              <dl className="my-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2.5 sm:max-w-md">
                 <dt className="text-muted">{t('bk_last')}</dt>
                 <dd className="m-0 font-semibold">{backups.data.lastBackupAt ? formatDateTime(backups.data.lastBackupAt, lang) : '—'}</dd>
                 <dt className="text-muted">{t('bk_freq')}</dt>

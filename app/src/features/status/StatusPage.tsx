@@ -1,6 +1,6 @@
 import { ArrowLeft } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import { useApi } from '@/api/context';
 import type { ComponentCode, ComponentState, DayState } from '@/api/types';
 import { Banner } from '@/components/Banner';
@@ -51,7 +51,7 @@ export function StatusPage() {
     <Page narrow={860}>
       <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
-          <PageHeading title={t('status_h')} className="!mb-1" />
+          <PageHeading title={t('status_h')} className="mb-1!" />
           <p className="m-0 font-mono text-muted">{config.statusHost}.{config.domain}</p>
         </div>
         <BetaTag />
@@ -107,7 +107,7 @@ export function StatusPage() {
             <div
               role="img"
               aria-label={counts ? t('up_alt', { ok: counts.ok, deg: counts.deg, out: counts.out }) : undefined}
-              className="mt-2 grid grid-cols-[repeat(30,minmax(0,1fr))] gap-[3px]"
+              className="mt-2 grid grid-cols-30 gap-[3px]"
               data-testid="uptime"
             >
               {x.days.map((day, i) => <i key={i} className={cn('block h-[30px] rounded-[3px]', dayColor(day))} title={t(`day_${day}`)} />)}

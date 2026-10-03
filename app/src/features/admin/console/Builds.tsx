@@ -198,7 +198,7 @@ export function Settings() {
                 <span className="text-[0.8rem] text-muted">{fill(T.seatsTaken, { taken: st.seats.taken, free: total - st.seats.taken })}</span>
               </div>
               <p className="m-0 text-[0.75rem] leading-relaxed text-muted">{T.seatsNote}</p>
-              {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+              {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
               <button type="button" disabled={busy || total === st.seats.total} onClick={() => void save()} className={cn(btnPrimary, 'self-start')}>{T.seatsSave}</button>
             </section>
             <section className={cn(card, 'px-[22px] py-5')} aria-labelledby="adm-prices-h">

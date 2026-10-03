@@ -66,11 +66,11 @@ npm run typecheck
 - **Testcontainers nie są używane** – na maszynie deweloperskiej nie ma Dockera. Zamiast tego testy integracyjne startują **prawdziwy PostgreSQL (embedded-postgres, PG 18 z npm)** na losowym porcie, osobna baza na plik testowy. Można wskazać własny serwer: `TEST_DATABASE_URL=postgres://…`.
 - Stripe, Docker, Mongo, S3, poczta i Redis są za interfejsami (`src/ports.ts`); testy używają implementacji fake (`src/fakes/`, kolejka `InProcessQueue`). Podpis webhooka jest sprawdzany prawdziwym SDK Stripe na wygenerowanym nagłówku.
 - Czas sterowany `FakeClock` – testy dat (grace, retencja, koniec miesiąca, zmiana czasu) nie czekają.
-- Vitest v3 (v5 wymaga Node 22); hasła: `@node-rs/argon2` (natywny `argon2` nie zbudował się na tej maszynie).
+- Vitest 5 (wymaga Node ≥ 22.12; repo jest na Node 24); hasła: `@node-rs/argon2` (natywny `argon2` nie zbudował się na tej maszynie).
 
 ## Czego nie zweryfikowano (nie uruchamiane na tej maszynie)
 - Tryb `dev:api:fake` sprawdzony uruchomieniem procesu (start, `GET /v1/billing/capabilities`, odmowa przy `NODE_ENV=production`) i testem end-to-end na fake'ach; nie był używany z przeglądarką ani z prawdziwym Redisem.
-- Stripe: `StripePaymentProvider` (poza weryfikacją podpisu), BLIK `recurring` (API w preview – dostępność na koncie nieznana), PayPal recurring, SEPA Debit i Przelewy24 (tylko `payment_method_types`, nie uruchamiane na Stripe test), Apple/Google Pay (= `card`, konfiguracja konta poza backendem), przypięta wersja API.
+- Stripe: `StripePaymentProvider` (poza weryfikacją podpisu), BLIK `recurring` (API w preview – dostępność na koncie nieznana), PayPal recurring, SEPA Debit i Przelewy24 (tylko `allowed_payment_method_types`, nie uruchamiane na Stripe test), Apple/Google Pay (= `card`, konfiguracja konta poza backendem), przypięta wersja API.
 - Pakiet `deploy/staging/`: `docker build`/`docker compose up` NIE były uruchamiane (brak Dockera na maszynie deweloperskiej); sprawdzono `docker compose config`, `nginx -t`, build i start na zależnościach produkcyjnych oraz przebieg w Chromium na Postgresie/nginx poza kontenerami.
 - Cookie/CSRF sprawdzone testami na `inject` (nie w przeglądarce, nie przez HTTPS/proxy); działanie `SameSite=Lax` między prawdziwymi domenami frontu i API nie było testowane.
 - `DockerContainerRuntime` (prawdziwy Docker), `docker-guard` działa tylko na testach jednostkowych polityki (34), nie na prawdziwym sockecie.

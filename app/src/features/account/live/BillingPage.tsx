@@ -1,7 +1,7 @@
 import { Clock3 } from 'lucide-react';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useLocation } from 'react-router-dom';
+import { useLocation } from 'react-router';
 import { useApi } from '@/api/context';
 import type { Currency, PaymentDto, PaymentMethodType, PlanDto, SubscriptionDto } from '@/api/types';
 import { PageHeading } from '@/components/PageHeading';
@@ -66,7 +66,7 @@ export function BillingPage() {
   const heading = (
     <div className="flex flex-col gap-1">
       <span className="text-[0.8rem] text-muted">{b.kicker}</span>
-      <PageHeading title={b.title} className="!m-0 text-[2rem] font-extrabold tracking-[-0.035em]" />
+      <PageHeading title={b.title} className="m-0! text-[2rem] font-extrabold tracking-[-0.035em]" />
     </div>
   );
   if (me.status === 'loading' && !me.data) {
@@ -98,16 +98,16 @@ export function BillingPage() {
       <div className="flex flex-col gap-5" data-testid="billing">
         {heading}
         {trialEnd ? (
-          <div className="flex flex-wrap justify-between gap-3 rounded-[14px] bg-[#14201E] px-[18px] py-3.5 text-[0.875rem] text-[#F6F4EF] dark:border dark:border-white/10" data-testid="billing-strip">
+          <div className="flex flex-wrap justify-between gap-3 rounded-lg bg-[#14201E] px-[18px] py-3.5 text-[0.875rem] text-[#F6F4EF] dark:border dark:border-white/10" data-testid="billing-strip">
             <span>{fill(b.trialStrip, { date: formatDate(trialEnd, lang) })}</span>
             <span className="font-bold text-[#F2B45A]">{fill(b.left, { n: t('days_count', { count: days ?? 0 }) })}</span>
           </div>
         ) : allPaid ? (
-          <div className="rounded-[14px] bg-g-ok-bg px-[18px] py-3.5 text-[0.875rem] font-semibold text-g-ok">{b.paidStrip}</div>
+          <div className="rounded-lg bg-g-ok-bg px-[18px] py-3.5 text-[0.875rem] font-semibold text-g-ok">{b.paidStrip}</div>
         ) : null}
 
         <div id="plany" className="flex scroll-mt-24 flex-wrap gap-4">
-          <section className="flex flex-[1_1_280px] flex-col gap-3.5 rounded-[18px] border border-border bg-surface p-6" data-testid="billing-hosting">
+          <section className="flex flex-[1_1_280px] flex-col gap-3.5 rounded-xl border border-border bg-surface p-6" data-testid="billing-hosting">
             <h2 className="m-0 text-[0.95rem] font-bold">{L.hosting}</h2>
             <div className="flex items-baseline gap-1.5">
               <span className="text-[2.5rem] font-extrabold tracking-[-0.04em]">{hosting ? formatMoney(hosting.priceMinor, cur, lang) : L.dash}</span>
@@ -122,7 +122,7 @@ export function BillingPage() {
               <span className="mt-auto flex h-[42px] items-center justify-center rounded-[11px] bg-surface2 text-[0.875rem] font-bold text-muted">{rows.some((r) => !isTrial(r.sub)) ? b.yourPlan : paidOffered ? L.dash : L.home.planTestMode}</span>
             )}
           </section>
-          <section className="flex flex-[1_1_280px] flex-col gap-3.5 rounded-[18px] border-2 border-dashed border-border bg-surface2/50 p-6" data-testid="billing-plus" data-soon="plus">
+          <section className="flex flex-[1_1_280px] flex-col gap-3.5 rounded-xl border-2 border-dashed border-border bg-surface2/50 p-6" data-testid="billing-plus" data-soon="plus">
             <div className="flex items-center justify-between gap-2">
               <h2 className="m-0 text-[0.95rem] font-bold text-g-soon">{b.plusName}</h2>
               <span className="flex items-center gap-1 rounded-full bg-surface px-[9px] py-[3px] text-[0.7rem] font-bold text-g-soon"><Clock3 aria-hidden="true" className="h-3 w-3" />{L.soon}</span>
@@ -143,10 +143,10 @@ export function BillingPage() {
           {rows.map((r) => <PersonCard key={r.sub.id} r={r} payments={payments.data ?? []} plans={plans.data} paidOffered={paidOffered} lang={lang} L={L} email={me.data?.email ?? ''} onAction={pay.open} />)}
         </section>
 
-        <section className="flex flex-col gap-3 rounded-[18px] border border-border bg-surface p-5 sm:p-6" aria-labelledby="billing-history-h" data-testid="billing-history">
+        <section className="flex flex-col gap-3 rounded-xl border border-border bg-surface p-5 sm:p-6" aria-labelledby="billing-history-h" data-testid="billing-history">
           <h2 id="billing-history-h" className="m-0 text-[1rem] font-bold">{b.historyH}</h2>
           {payments.status === 'error' && !payments.data ? (
-            <ProblemAlert problem={payments.error} onRetry={payments.reload} className="!mb-0" />
+            <ProblemAlert problem={payments.error} onRetry={payments.reload} className="mb-0!" />
           ) : !payments.data ? (
             <Skeleton className="h-16 w-full" />
           ) : payments.data.length === 0 ? (
@@ -196,7 +196,7 @@ function PersonCard({ r, payments, plans, paidOffered, lang, L, email, onAction 
   const ctaLabel = action === 'upgrade' ? b.cta.trial : action === 'pay' ? b.cta.pay : action === 'resume' ? b.cta.resume : action === 'renew' ? b.cta.renew : null;
   const cell = 'flex flex-col gap-[3px] bg-surface px-3.5 py-3';
   return (
-    <article className="flex flex-col gap-4 rounded-[18px] border border-border bg-surface px-[22px] py-5" aria-label={name} data-testid={`billing-person-${r.instance?.subdomain ?? r.sub.id}`}>
+    <article className="flex flex-col gap-4 rounded-xl border border-border bg-surface px-[22px] py-5" aria-label={name} data-testid={`billing-person-${r.instance?.subdomain ?? r.sub.id}`}>
       <div className="flex flex-wrap items-center gap-3.5">
         <span aria-hidden="true" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-primary-soft font-bold text-primary">{name.charAt(0)}</span>
         <div className="flex min-w-0 flex-[1_1_180px] flex-col gap-0.5">
