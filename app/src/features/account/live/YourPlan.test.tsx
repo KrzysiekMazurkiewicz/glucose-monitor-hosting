@@ -71,4 +71,38 @@ describe('Your plan', () => {
     await user.click(await screen.findByTestId('your-plan-upgrade'));
     expect(await screen.findByRole('dialog')).toHaveTextContent(/Plus/);
   });
+
+  it('opens Plus in a currency that can be bought when the subscription currency has no Plus price', async () => {
+    await setupI18n('en');
+    const user = userEvent.setup();
+    const api = makeApi((db) => seedCustomer(db, { planId: 'standard-month-pln' }));
+    const catalog = await api.getPlans();
+    api.getPlans = async () => ({
+      ...catalog,
+      items: catalog.items.map((p) => p.tier === 'plus'
+        ? { ...p, prices: { year: { EUR: { priceMinor: 4990, purchasable: true } } } }
+        : p),
+    });
+    renderApp('/dashboard/billing', api);
+    await user.click(await screen.findByTestId('your-plan-upgrade'));
+    const dialog = await screen.findByTestId('pay-dialog');
+    expect(dialog).toHaveTextContent('€49.90');
+    expect(dialog).not.toHaveTextContent('Not offered');
+    expect(screen.getByTestId('pay-dialog-go')).toBeEnabled();
+  });
+
+  it('keeps the feature name after the key is removed from every public plan', async () => {
+    await setupI18n('pl');
+    const api = makeApi((db) => {
+      seedCustomer(db, { planId: 'standard-month-eur' });
+      db.subscription!.entitlements = [{ key: 'export', source: 'retained' }];
+    });
+    const catalog = await api.getPlans();
+    api.getPlans = async () => ({
+      ...catalog,
+      items: catalog.items.map((p) => ({ ...p, features: p.features.filter((f) => f.key !== 'export') })),
+    });
+    renderApp('/dashboard/billing', api);
+    expect(await screen.findByTestId('entitlement-export')).toHaveTextContent('Eksport danych');
+  });
 });

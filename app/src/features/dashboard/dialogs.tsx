@@ -16,7 +16,7 @@ import { CurrencyCheckoutNotice } from '@/features/payments/CurrencyCheckoutNoti
 import { CurrencyMethodAlert, problemMethod } from '@/features/payments/CurrencyMethodAlert';
 import { MethodModeNote, MethodOptionBody, methodRadioA11y } from '@/features/payments/MethodOption';
 import { PromoField, promoReason } from '@/features/payments/PromoField';
-import { alternateCurrency, currencyCheckoutFailure, effectiveMethod, findMethod, findPlan, methodsBlockedFor, reminderDaysOf, tierOf, usePaymentCapabilities, usePaymentMethods, usePlans, type PlanOffer } from '@/features/plans/usePlans';
+import { alternateCurrency, currencyCheckoutFailure, effectiveMethod, findMethod, findPlan, methodsBlockedFor, plusYearCurrency, reminderDaysOf, tierOf, usePaymentCapabilities, usePaymentMethods, usePlans, type PlanOffer } from '@/features/plans/usePlans';
 import { redirect } from '@/lib/redirect';
 import { useIdempotencyKey } from '@/lib/idempotency';
 import { formatMoney, moneyCurrency } from '@/lib/format';
@@ -270,7 +270,12 @@ export function PayDialog({
   const plans = usePlans();
   const key = useIdempotencyKey();
   const subCurrency: Currency = moneyCurrency(sub.plan.currency);
-  const derived: Currency = mode === 'upgrade' && sub.plan.priceMinor === 0 ? upgradeCurrency(lang, plans.data) : subCurrency;
+  const plusCurrency = plusYearCurrency(plans.data?.items, subCurrency);
+  const derived: Currency = mode === 'upgrade' && sub.plan.priceMinor === 0
+    ? upgradeCurrency(lang, plans.data)
+    : target === 'plus' && plusCurrency
+      ? plusCurrency
+      : subCurrency;
   const [picked, setPicked] = useState<Currency | null>(null);
   const currency: Currency = picked ?? derived;
   const [method, setMethod] = useState<PaymentMethodType>(sub.paymentMethod && sub.paymentMethod !== 'none' ? sub.paymentMethod : 'card');

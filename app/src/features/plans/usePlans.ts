@@ -17,6 +17,7 @@ export {
   paidOffered,
   periodHasPrice,
   plusForSale,
+  plusYearCurrency,
   listedPrice,
   priceOf,
   promoPlanId,

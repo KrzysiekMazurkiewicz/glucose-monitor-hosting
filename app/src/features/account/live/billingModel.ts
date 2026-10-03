@@ -1,5 +1,5 @@
-import type { Currency, InstanceDto, MeDto, PlansCatalogDto, SubscriptionDto } from '@/api/types';
-import { findPlan, upgradeOffer, type PlanOffer } from '@/features/plans/usePlans';
+import type { Currency, InstanceDto, MeDto, PlanDto, PlansCatalogDto, SubscriptionDto } from '@/api/types';
+import { findPlan, tierOf, upgradeOffer, type PlanOffer } from '@/features/plans/usePlans';
 
 /* Plan and payment state shared by Start and Plan & invoices: one row per Nightscout instance (= subscription). */
 
@@ -44,18 +44,37 @@ function moneyCurrency(code: string): Currency {
   return code === 'PLN' || code === 'USD' ? code : 'EUR';
 }
 
+/** The price this subscription is already on, when the live catalog cell cannot be bought. */
+function snapshotOffer(sub: SubscriptionDto, plan: PlanDto | undefined, tier: 'standard' | 'plus', period: 'month' | 'year', currency: Currency): PlanOffer | undefined {
+  if (sub.plan.priceMinor <= 0) return undefined;
+  const holder: PlanDto = plan ?? {
+    id: tier, name: tier, description: '', tier, intervals: [period], sortOrder: 0, recommended: false, trialDays: null, features: [], prices: {},
+  };
+  return {
+    plan: holder,
+    id: holder.id,
+    promoId: sub.plan.id,
+    tier,
+    priceMinor: sub.plan.priceMinor,
+    currency,
+    interval: period,
+    intervalCount: sub.plan.intervalCount || 1,
+  };
+}
+
 /**
  * Catalog charge for this subscription’s own interval (a yearly plan stays yearly),
  * or the monthly Standard price a trial would move to.
+ * A paid plan whose cell is missing or not for sale keeps the price already on the subscription.
  */
 export function monthlyPlan(sub: SubscriptionDto, catalog: PlansCatalogDto | undefined, _lang: string): PlanOffer | undefined {
   const items = catalog?.items;
   if (!isTrial(sub)) {
     const cur = moneyCurrency(sub.plan.currency);
     const period = sub.plan.interval === 'year' ? 'year' : 'month';
-    const tier = sub.plan.tier ?? (sub.plan.priceMinor === 0 ? 'trial' : 'standard');
-    if (tier === 'plus' || tier === 'standard') return findPlan(items, tier, period === 'year' ? 'year' : 'month', cur);
-    return undefined;
+    const tier = tierOf(sub.plan);
+    if (tier !== 'plus' && tier !== 'standard') return undefined;
+    return findPlan(items, tier, period, cur) ?? snapshotOffer(sub, items?.find((p) => p.tier === tier), tier, period, cur);
   }
   return upgradeOffer(items, catalog?.suggestedCurrency ?? 'EUR');
 }

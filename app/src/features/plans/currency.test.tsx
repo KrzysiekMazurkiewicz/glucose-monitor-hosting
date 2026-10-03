@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiError, makeProblem } from '@/api/problem';
 import type { PlanDto, PlansCatalogDto } from '@/api/types';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
-import { alternateCurrency, initialCurrency, periodHasPrice, upgradeOffer } from './offer';
+import { alternateCurrency, initialCurrency, labelForKey, periodHasPrice, plusYearCurrency, upgradeOffer } from './offer';
 
 const feature = (key: string, labelEn: string, labelPl: string) => ({ key, labelEn, labelPl });
 const px = (priceMinor: number, purchasable = true) => ({ priceMinor, purchasable });
@@ -67,6 +67,23 @@ describe('default currency from suggestedCurrency', () => {
     expect(upgradeOffer(yearPln, 'USD')?.interval).toBe('year');
     const monthEur = [trial, standard({ month: { EUR: px(349) }, year: { PLN: px(14990) } })];
     expect(upgradeOffer(monthEur, 'PLN')).toMatchObject({ currency: 'EUR', interval: 'month' });
+  });
+
+  it('keeps a label for a feature removed from every public plan', () => {
+    expect(labelForKey([], 'export', 'pl')).toBe('Eksport danych');
+    expect(labelForKey([], 'export', 'en')).toBe('Data export');
+    expect(labelForKey([standard({ month: { EUR: px(349) } })], 'export', 'pl')).toBe('Eksport danych');
+    expect(labelForKey([], 'custom_key', 'en')).toBe('custom_key');
+  });
+
+  it('picks Plus yearly in the subscription currency, then any other currency that can be bought', () => {
+    const plus = (prices: PlanDto['prices']): PlanDto => ({ ...standard(prices), id: 'plus', name: 'Plus', tier: 'plus', intervals: ['year'] });
+    const eurOnly = [plus({ year: { EUR: px(4990) } })];
+    expect(plusYearCurrency(eurOnly, 'PLN')).toBe('EUR');
+    expect(plusYearCurrency(eurOnly, 'EUR')).toBe('EUR');
+    const plnToo = [plus({ year: { EUR: px(4990), PLN: px(19900) } })];
+    expect(plusYearCurrency(plnToo, 'PLN')).toBe('PLN');
+    expect(plusYearCurrency([plus({ year: { EUR: px(4990, false) } })], 'PLN')).toBeUndefined();
   });
 });
 

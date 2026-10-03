@@ -1,4 +1,4 @@
-import type { BillingPeriod, Currency, PlanDto, PlanFeatureDto, PlanPriceDto, PlanTier, PlansCatalogDto } from '@/api/types';
+import { KNOWN_FEATURES, type BillingPeriod, type Currency, type PlanDto, type PlanFeatureDto, type PlanPriceDto, type PlanTier, type PlansCatalogDto } from '@/api/types';
 
 /** Currencies the contract allows. The switcher shows only those that have a positive price. */
 export const ALL_CURRENCIES: readonly Currency[] = ['EUR', 'PLN', 'USD'];
@@ -74,7 +74,18 @@ export function labelForKey(plans: PlanDto[] | undefined, key: string, lang: str
     const f = p.features.find((x) => x.key === key);
     if (f) return featureLabel(f, lang);
   }
-  return key;
+  // a key removed from every public plan still has a label (retained and end-of-period entitlements)
+  const known = KNOWN_FEATURES.find((f) => f.key === key);
+  return known ? featureLabel(known, lang) : key;
+}
+
+/**
+ * Currency of the Plus yearly cell a Standard subscription can move to.
+ * The subscription’s own currency first, then any other purchasable Plus year.
+ */
+export function plusYearCurrency(plans: PlanDto[] | undefined, preferred: Currency): Currency | undefined {
+  if (findPlan(plans, 'plus', 'year', preferred)) return preferred;
+  return ALL_CURRENCIES.find((c) => c !== preferred && !!findPlan(plans, 'plus', 'year', c));
 }
 
 export interface PlanOffer {

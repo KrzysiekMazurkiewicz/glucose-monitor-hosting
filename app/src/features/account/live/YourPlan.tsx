@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import type { PlansCatalogDto, SubscriptionDto } from '@/api/types';
-import { findPlan, labelForKey, tierOf } from '@/features/plans/usePlans';
+import { findPlan, labelForKey, plusYearCurrency, tierOf } from '@/features/plans/usePlans';
 import { formatDate } from '@/lib/format';
 import { planLabel } from '@/lib/i18nHelpers';
 
@@ -35,7 +35,8 @@ function YourPlan({ sub, name, plans, lang, onPlus }: { sub: SubscriptionDto; na
   const tier = tierOf(sub.plan);
   const items = plans?.items;
   const currency = sub.plan.currency === 'PLN' || sub.plan.currency === 'USD' ? sub.plan.currency : 'EUR';
-  const plus = findPlan(items, 'plus', 'year', currency) ?? findPlan(items, 'plus', 'year', 'EUR');
+  const plusCurrency = plusYearCurrency(items, currency);
+  const plus = plusCurrency ? findPlan(items, 'plus', 'year', plusCurrency) : undefined;
   // POST /v1/me/upgrade: 409 upgrade_not_allowed outside these states, 409 suspended_by_admin on an admin suspension
   const canPlus = tier === 'standard' && !!plus && UPGRADABLE.has(sub.status) && sub.suspensionReason !== 'admin' && !sub.deletionRequestedByCustomer;
   // end_of_period removal keeps source `plan` until the paid period ends; the live plan (when listed) no longer has the key
