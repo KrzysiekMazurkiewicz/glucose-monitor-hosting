@@ -495,15 +495,15 @@ async function onSubscriptionUpdated(ctx: Ctx, tx: Tx, after: AfterCommit, obj: 
   const sub = await findSub(tx, ctx, obj);
   if (!sub) return { status: 'ignored', reason: 'subscription_not_found' };
   if (otherProviderSub(sub, refId(obj.id))) return { status: 'ignored', reason: 'other_provider_subscription', subVersionAfter: sub.version };
-  // nieprzypięta i nieaktywna (np. SEPA w trakcie albo po porażce): nie wiążemy jej z instancją
-  if (!sub.provider_sub_id && obj.status !== 'active' && obj.status !== 'trialing') return { status: 'ignored', reason: 'unbound_inactive_provider_subscription', subVersionAfter: sub.version };
+  // Przypina wyłącznie opłacona sesja albo invoice.paid. `active`/`trialing` przed wpłatą (SEPA w drodze, przejście z triala)
+  // nie może zająć provider_sub_id: invoice.payment_failed uznałby to za zaległość obecnej instancji i zablokował ponowienie.
+  if (!sub.provider_sub_id) return { status: 'ignored', reason: 'unbound_provider_subscription', subVersionAfter: sub.version };
   if (isStale(sub, created)) return { status: 'skipped_stale', subVersionAfter: sub.version };
   const set: Record<string, unknown> = { last_event_at: maxDate(sub.last_event_at, created) };
   if (typeof obj.cancel_at_period_end === 'boolean') set.cancel_at_period_end = obj.cancel_at_period_end;
   // Koniec opłaconego okresu ustawia wyłącznie wpłata (invoice.paid / payment_intent.succeeded).
   // Stripe przesuwa items.data[].current_period_end już przy otwarciu faktury odnowienia, także gdy status to past_due
   // i pieniądze nie weszły. Skopiowanie tego przedłużyłoby widoczny okres i anulowanie na jego koniec bez zapłaty.
-  if (!sub.provider_sub_id && typeof obj.id === 'string') set.provider_sub_id = obj.id;
 
   let event: SubEvent | null = null;
   if ((obj.status === 'past_due' || obj.status === 'unpaid') && sub.status === 'active') event = 'PAYMENT_OVERDUE';

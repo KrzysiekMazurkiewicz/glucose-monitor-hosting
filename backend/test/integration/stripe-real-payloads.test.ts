@@ -226,6 +226,22 @@ describe('SEPA: nieudane zamówienie i ponowienie (przepływy 10b i 10c)', () =>
     await deliver(subscription('customer.subscription.deleted', sid, { eventId: 'evt_up_A_deleted', created: 1791043400, id: A, status: 'canceled', meta }));
     expect((await subRow(h, sid)).status).toBe('active');
   });
+
+  it('subscription.updated active przed wpłatą nie przypina triala i nie blokuje ponowienia (SEPA)', async () => {
+    const u = await h.signup();
+    const tr = await h.api('POST', '/v1/checkout', { token: u.token, headers: { 'idempotency-key': 'trial-sepa-pin-1' }, body: { planId: 'trial-14d', subdomain: 'nstrialsepa2', apiSecret: 'free-secret-1234567', method: 'card', settings: { units: 'mg/dl' } } });
+    const sid = tr.json.subscriptionId as string;
+    await h.queue.drain();
+    expect((await h.api('POST', '/v1/me/upgrade', { token: u.token, headers: { 'idempotency-key': 'up-sepa-pin-1' }, body: { planId: 'standard-month-eur', method: 'sepa_debit' } })).status).toBe(201);
+    const meta = { gh_kind: 'upgrade', gh_plan_id: 'standard-month-eur', gh_method: 'sepa_debit' };
+    await deliver(subscription('customer.subscription.updated', sid, { eventId: 'evt_up_A_active', created: 1791043090, id: A, status: 'active', meta }));
+    expect(await lastEvent('evt_up_A_active')).toMatchObject({ status: 'ignored', last_error: 'unbound_provider_subscription' });
+    expect(await subRow(h, sid)).toMatchObject({ status: 'active', plan_id: 'trial', provider_sub_id: null });
+    await deliver(invoice('invoice.payment_failed', sid, { eventId: 'evt_up_A_failed_pin', created: 1791043101, id: 'in_up_A_pin', sub: A, meta }));
+    expect(await lastEvent('evt_up_A_failed_pin')).toMatchObject({ status: 'ignored', last_error: 'initial_payment_failed' });
+    expect(await subRow(h, sid)).toMatchObject({ status: 'active', plan_id: 'trial', provider_sub_id: null });
+    expect((await h.api('POST', '/v1/me/upgrade', { token: u.token, headers: { 'idempotency-key': 'up-sepa-pin-2' }, body: { planId: 'standard-month-eur', method: 'sepa_debit' } })).status).toBe(201);
+  });
 });
 
 describe('BLIK jednorazowo (przepływy 5 i 5c)', () => {
