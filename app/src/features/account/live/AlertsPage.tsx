@@ -203,20 +203,29 @@ function Quiet({ p, A, onSaved }: { p: AlertPersonDto; A: AlertsText; onSaved: (
       <div className="flex items-start gap-4">
         <div className="min-w-0 flex-1">
           <h2 id="al-quiet" className="m-0 text-[1.1rem] font-bold">{A.quietH}</h2>
-          <p className="m-0 mt-0.5 text-[0.9rem] text-muted">{A.quietText}</p>
+          <p className="m-0 mt-0.5 text-[0.9rem] text-muted" data-testid="alerts-quiet-text">{q.muteLow ? A.quietTextMuted : A.quietText}</p>
         </div>
         <Switch on={q.enabled} label={A.quietLabel} disabled={busy} onChange={(v) => put({ enabled: v })} testId="alerts-quiet-switch" />
       </div>
       {q.enabled ? (
-        <div className="flex flex-wrap items-center gap-3 text-[0.85rem] font-semibold">
-          <label className="flex items-center gap-2">{A.quietFrom}
-            <Select value={q.start} disabled={busy} onChange={(e) => put({ start: e.target.value })} className="h-9 w-auto" data-testid="alerts-quiet-start">{TIMES.map((x) => <option key={x}>{x}</option>)}</Select>
-          </label>
-          <label className="flex items-center gap-2">{A.quietTo}
-            <Select value={q.end} disabled={busy} onChange={(e) => put({ end: e.target.value })} className="h-9 w-auto" data-testid="alerts-quiet-end">{TIMES.map((x) => <option key={x}>{x}</option>)}</Select>
-          </label>
-          <span className="text-[0.75rem] font-normal text-muted">{fill(A.quietTz, { tz: p.timeZone })}</span>
-        </div>
+        <>
+          <div className="flex flex-wrap items-center gap-3 text-[0.85rem] font-semibold">
+            <label className="flex items-center gap-2">{A.quietFrom}
+              <Select value={q.start} disabled={busy} onChange={(e) => put({ start: e.target.value })} className="h-9 w-auto" data-testid="alerts-quiet-start">{TIMES.map((x) => <option key={x}>{x}</option>)}</Select>
+            </label>
+            <label className="flex items-center gap-2">{A.quietTo}
+              <Select value={q.end} disabled={busy} onChange={(e) => put({ end: e.target.value })} className="h-9 w-auto" data-testid="alerts-quiet-end">{TIMES.map((x) => <option key={x}>{x}</option>)}</Select>
+            </label>
+            <span className="text-[0.75rem] font-normal text-muted">{fill(A.quietTz, { tz: p.timeZone })}</span>
+          </div>
+          <div className="flex items-start gap-4 border-t border-border pt-3" data-testid="alerts-quiet-low">
+            <div className="min-w-0 flex-1">
+              <b className="block text-[0.95rem]">{A.muteLowH}</b>
+              <p className="m-0 mt-0.5 text-[0.85rem] text-muted">{q.muteLow ? A.muteLowOn : A.muteLowOff}</p>
+            </div>
+            <Switch on={q.muteLow} label={A.muteLowLabel} disabled={busy} onChange={(v) => put({ muteLow: v })} testId="alerts-quiet-mute-low" />
+          </div>
+        </>
       ) : null}
       {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
     </section>

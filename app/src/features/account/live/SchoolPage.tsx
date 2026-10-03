@@ -9,6 +9,7 @@ import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Button } from '@/components/ui/button';
 import { Input, Select } from '@/components/ui/input';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AccountShell } from '@/features/dashboard/AccountNav';
 import { useAsync } from '@/lib/async';
@@ -132,6 +133,20 @@ function CardForm({ d, S, onSaved }: { d: SchoolCardDto; S: SchoolText; onSaved:
             <label className="flex items-center gap-2 text-[0.85rem]">{S.highAbove}<Select value={String(f.highThreshold)} onChange={(e) => set('highThreshold', Number(e.target.value))} className="h-9 w-auto">{[...new Set([...HIGHS, f.highThreshold])].sort((a, b) => a - b).map((n) => <option key={n} value={n}>{g(n)}</option>)}</Select></label>
           </div>
         </fieldset>
+        <fieldset className="m-0 grid gap-2 border-0 p-0" data-testid="school-show">
+          <legend className="mb-1.5 text-[0.8rem] font-semibold">{S.showH}</legend>
+          <RadioGroup value={f.showValue === false ? 'status' : 'value'} onValueChange={(v) => set('showValue', v !== 'status')} aria-label={S.showH} className="sm:grid-cols-2">
+            {(['value', 'status'] as const).map((k) => (
+              <label key={k} htmlFor={`school-show-${k}`} className={cn('flex cursor-pointer items-start gap-3 rounded-xl border-2 border-border bg-surface px-3.5 py-3 has-focus-visible:outline-solid has-focus-visible:outline-[3px] has-focus-visible:outline-offset-2 has-focus-visible:outline-primary', (f.showValue === false) === (k === 'status') && 'border-primary bg-primary-soft')}>
+                <RadioGroupItem id={`school-show-${k}`} value={k} data-testid={`school-show-${k}`} />
+                <span className="min-w-0">
+                  <b className="block text-[0.9rem]">{k === 'value' ? S.showValue : S.showStatus}</b>
+                  <span className="block text-[0.8rem] font-normal text-muted">{k === 'value' ? S.showValueHint : S.showStatusHint}</span>
+                </span>
+              </label>
+            ))}
+          </RadioGroup>
+        </fieldset>
         <p className="m-0 text-[0.8rem] text-muted">{S.ownWords}</p>
         {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
         <Button type="submit" disabled={busy} className="justify-self-start" data-testid="school-save">{busy ? S.saving : S.save}</Button>
@@ -200,7 +215,7 @@ function LinkCard({ d, S, lang, now, onChanged }: { d: SchoolCardDto; S: SchoolT
           <Button onClick={() => void run(() => api.createSchoolLink(d.subscriptionId), S.created)} disabled={busy} className="justify-self-start" data-testid="school-create">{S.create}</Button>
         </>
       )}
-      <p className="m-0 text-[0.75rem] text-muted">{S.privacy}</p>
+      <p className="m-0 text-[0.75rem] text-muted" data-testid="school-privacy">{d.card.showValue ? S.privacy : S.privacyStatus}</p>
       {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
     </section>
   );
@@ -210,11 +225,12 @@ function LinkCard({ d, S, lang, now, onChanged }: { d: SchoolCardDto; S: SchoolT
 
 function Preview({ d, S, lang }: { d: SchoolCardDto; S: SchoolText; lang: string }) {
   const [now] = useState(() => Date.now());
+  const shown = d.card.showValue;
   const base: TeacherViewDto = {
-    childName: d.card.childName, className: d.card.className, units: d.units, status: 'ok', value: 128, direction: 'Flat', delta5: 2, at: new Date(now - 3 * 60_000).toISOString(),
+    childName: d.card.childName, className: d.card.className, units: d.units, status: 'ok', showValue: shown, value: shown ? 128 : null, direction: 'Flat', delta5: shown ? 2 : null, at: new Date(now - 3 * 60_000).toISOString(),
     instruction: '', glucagon: d.card.glucagon, contacts: d.card.contacts, lowThreshold: d.card.lowThreshold, highThreshold: d.card.highThreshold,
   };
-  const low: TeacherViewDto = { ...base, status: 'low', value: d.card.lowThreshold - 8, direction: 'FortyFiveDown', instruction: d.card.lowText };
+  const low: TeacherViewDto = { ...base, status: 'low', value: shown ? d.card.lowThreshold - 8 : null, direction: 'FortyFiveDown', instruction: d.card.lowText };
   return (
     <section className={cn(card, 'gap-3 p-5 sm:p-6')} aria-labelledby="school-prev-h" data-testid="school-preview">
       <h2 id="school-prev-h" className="m-0 text-[1.1rem] font-bold">{S.previewH}</h2>

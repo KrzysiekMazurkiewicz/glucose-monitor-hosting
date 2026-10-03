@@ -213,19 +213,19 @@ export interface GlucoApi {
   getUploaderConfig(subscriptionId?: string, o?: CallOptions): Promise<UploaderConfigDto>;
   /** GET /v1/me/school – the school card and teacher link of every person (Opieka › Pakiet szkolny) */
   listSchool(o?: CallOptions): Promise<{ items: SchoolCardDto[] }>;
-  /** PUT /v1/me/school – 422 when high is not at least 40 above low */
+  /** PUT /v1/me/school – 422 when high is not at least 40 above low; `showValue` = what the teacher sees (number or only the state) */
   saveSchool(body: SchoolCardInput, subscriptionId?: string): Promise<SchoolCardDto>;
   /** POST /v1/me/school/link – a new teacher link (the old one stops working) */
   createSchoolLink(subscriptionId?: string): Promise<SchoolCardDto>;
   /** DELETE /v1/me/school/link */
   revokeSchoolLink(subscriptionId?: string): Promise<SchoolCardDto>;
-  /** GET /v1/school/:token – the teacher view, no login (404 for an unknown / turned-off link) */
+  /** GET /v1/school/:token – the teacher view, no login (404 for an unknown / turned-off link); `showValue` false → no `value` / `delta5` in the response */
   getTeacherView(token: string, o?: CallOptions): Promise<TeacherViewDto>;
   /** POST /v1/promo/check – the price with a promo code before paying (422 promo_invalid + errors[0].code) */
   checkPromo(body: { code: string; planId: string }): Promise<PromoQuoteDto>;
   /** GET /v1/me/alerts – alarm rules of every person, Telegram recipients, channels, history (Opieka › Powiadomienia) */
   getAlerts(o?: CallOptions): Promise<AlertsDto>;
-  /** PUT /v1/me/alerts – rules and quiet hours of one person (422 validation_error for a threshold out of range) */
+  /** PUT /v1/me/alerts – rules and quiet hours of one person (422 validation_error for a threshold out of range); `quiet.muteLow` silences the ordinary low at night too */
   updateAlerts(body: AlertsUpdate, subscriptionId?: string): Promise<AlertPersonDto>;
   /** POST /v1/me/alerts/test – a test to every channel (once a minute, 429 test_throttled) */
   sendAlertTest(subscriptionId?: string): Promise<{ id: string; queued: boolean }>;

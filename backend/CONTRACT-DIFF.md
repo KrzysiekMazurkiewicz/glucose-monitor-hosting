@@ -186,7 +186,12 @@ Testy: `test/integration/qa-v3.test.ts` (sekcje M1–M6). openapi: nadal **32 ś
 - `GET /v1/school/{token}` – publiczny widok nauczycielki, bez sesji i bez CSRF (`no-store`, `noindex`). Nieznany albo wyłączony link → 404. `childName`: puste lub same białe znaki w karcie (także link utworzony zanim rodzic zapisze imię) wracają jako „Dziecko”; odpowiedź nie podstawia subdomeny Nightscouta.
 - `GET /v1/me/school`, `PUT /v1/me/school`, `POST /v1/me/school/link`, `DELETE /v1/me/school/link` – karta i link po stronie rodzica (sesja, CSRF na mutacjach). `PUT` zapisuje `childName` po `trim` (białe znaki na brzegach są obcinane); puste imię jest dozwolone i w odpowiedzi rodzica wraca puste (bez `personOf(subdomain)`). `POST /v1/me/school/link` przy pierwszym wierszu wstawia pusty `child_name`; odnowienie linku nie nadpisuje zapisanego imienia.
 
-### 6.16 Panel backupów hosta (manifest na QNAP, bez dostępu do archiwów)
+### 6.16 Niski cukier w godzinach ciszy, liczba w widoku nauczycielki
+- Migracja `022_quiet_low_school_value.sql`: `alert_settings.quiet_mute_low` (domyślnie `false`) i `school_cards.show_value` (domyślnie `true`). Oba ustawienia są per osoba (instancja), jak godziny ciszy i karta szkolna.
+- **Zmiana zachowania:** zwykły alarm `low` przebija godziny ciszy (dotąd był w nich zawsze wyciszony). `PUT /v1/me/alerts` `quiet.muteLow: true` wycisza go w nocy; pominięte pole = bez zmian. `AlertPerson.quiet.muteLow` jest zawsze w odpowiedzi, a `rules[].breaksQuiet` dla `low` odpowiada temu ustawieniu. `no_data` i `urgent_low` przebijają ciszę zawsze.
+- `PUT /v1/me/school` przyjmuje opcjonalne `showValue` (pominięte = bez zmian), `SchoolCard.card.showValue` jest zawsze w odpowiedzi. `GET /v1/school/{token}` ma nowe pole `showValue`; przy `false` `value` i `delta5` są `null` (zostają `status`, `direction`, `at`). Domyślnie liczba widoczna, jak dotąd.
+
+### 6.17 Panel backupów hosta (manifest na QNAP, bez dostępu do archiwów)
 Testy: `test/unit/host-backup.test.ts`, `test/integration/admin-host-backups.test.ts`, `test/integration/host-backup-alert.test.ts`. openapi: **101 ścieżek, 115 operacji**.
 
 - `GET /v1/admin/backups`, `POST /v1/admin/backups/run` (202), `DELETE /v1/admin/backups/{id}` (202, body `{ confirm: true }`). Sesja admina z 2FA, CSRF na mutacjach, audyt `admin.backup.run_requested` / `admin.backup.delete_requested` (bez treści błędów).
@@ -196,3 +201,4 @@ Testy: `test/unit/host-backup.test.ts`, `test/integration/admin-host-backups.tes
 - `pending_requests` biorą się z plików `run-now.json` i `delete-<id>.json` (plik jest = oczekuje; treść ignorowana, czas = mtime). Odpowiedź ma też skrócone `last_run`, `last_request` i `storage`. `message`/`error` obcięte do 200 znaków, bez ścieżek.
 - Uruchomienie: idempotentne, gdy plik już leży (202 z czasem pliku). Nowe zlecenie: 429 `backup_run_too_soon`, gdy `last_run.status=running` albo od najpóźniejszego z `last_request.time_utc` (type `run_now`) i `last_run.started_utc` minęło mniej niż 5 minut. Usunięcie jedynej kopii `ok` albo `partial` z celem `ok` = 409 `last_ok_backup` (kopie z czekającym `delete-<id>.json` nie liczą się jako zachowane; nakładające się DELETE są szeregowane blokadą w Postgresie). Id `^[A-Za-z0-9_-]{1,64}$` wyłącznie z nazwy `delete-<id>.json`.
 - Orchestrator, ta sama pętla zadań: sprawdzenie co 30 min. Mail `host_backup_alert` na jeden adres `BACKUP_ALERT_EMAIL` (istniejący outbox / Resend), gdy `stale` albo nieudany test odtwarzania, najwyżej raz na 24 h. Pusty adres = alarm wyłączony, `warn` w logu, bez błędu startu i bez maila. Znacznik wysłania jest w `admin_settings` (`host_backup_alert`), nie w pamięci. Mail nie zawiera błędów ze skryptu ani ścieżek. Brak ścieżek manifestu/zleceń = brak maila.
+
