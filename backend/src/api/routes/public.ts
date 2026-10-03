@@ -3,10 +3,19 @@ import type { Ctx } from '../../ctx.js';
 import { billingCapabilities, joinWaitlist, publicPlans, publicStatus, subdomainAvailability } from '../../services/customer.js';
 import { listPaymentMethods } from '../../services/payment-methods.js';
 import { checkPromo, promoCheckBody } from '../../services/promo.js';
-import { paymentMethodsQuery, subdomainParam, waitlistBody } from '../schemas.js';
+import { paymentMethodsQuery, plansQuery, subdomainParam, waitlistBody } from '../schemas.js';
 
 export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
-  app.get('/v1/plans', async () => ({ items: await publicPlans(ctx) }));
+  app.get('/v1/plans', async (req) => {
+    const q = plansQuery.parse(req.query ?? {});
+    const country = req.headers['cf-ipcountry'];
+    const lang = req.headers['accept-language'];
+    return publicPlans(ctx, {
+      currency: q.currency,
+      country: Array.isArray(country) ? country[0] : country,
+      acceptLanguage: Array.isArray(lang) ? lang[0] : lang,
+    });
+  });
   app.get('/v1/billing/capabilities', async (_req, reply) => {
     reply.header('cache-control', 'public, max-age=60'); // krótki cache: zależy od configu, nie od użytkownika
     return await billingCapabilities(ctx);

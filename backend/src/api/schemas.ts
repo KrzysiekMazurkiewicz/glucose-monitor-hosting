@@ -26,6 +26,8 @@ export const magicVerifyBody = z.object({ token: z.string().min(1).max(200) }).s
 
 export const checkoutBody = z.object({
   planId: z.string().min(1).max(64),
+  interval: z.enum(['month', 'year']).optional(),
+  currency: z.enum(['EUR', 'PLN', 'USD']).optional(),
   subdomain: z.string().min(1).max(63),
   apiSecret: z.string().min(12).max(64).regex(/^[\x21-\x7e]+$/, 'printable ASCII without spaces'),
   settings: z.object({ units: z.enum(['mg/dl', 'mmol']).default('mg/dl'), timezone: tz.optional(), language: z.enum(['en', 'pl', 'de']).optional() }).strict().default({ units: 'mg/dl' }),
@@ -38,13 +40,21 @@ export const checkoutBody = z.object({
 
 export const renewBody = z.object({ method: z.enum(PAYMENT_METHODS).default('blik'), promoCode: z.string().trim().min(1).max(40).optional() }).strict();
 /** POST /v1/me/upgrade – okres próbny → płatny plan tej samej instancji */
-export const upgradeBody = z.object({ planId: z.string().min(1).max(64), method: z.enum(PAYMENT_METHODS).default('card'), promoCode: z.string().trim().min(1).max(40).optional() }).strict();
+export const upgradeBody = z.object({
+  planId: z.string().min(1).max(64),
+  interval: z.enum(['month', 'year']).optional(),
+  currency: z.enum(['EUR', 'PLN', 'USD']).optional(),
+  method: z.enum(PAYMENT_METHODS).default('card'),
+  promoCode: z.string().trim().min(1).max(40).optional(),
+}).strict();
 export const waitlistBody = z.object({ email, planId: z.string().max(64).optional(), locale, consent: z.literal(true) }).strict();
 export const deleteMeBody = z.object({ confirm: z.literal('DELETE') }).strict();
 /** POST /v1/me/instance/remove – która jedna osoba (subskrypcja) schodzi ze stanu; brak albo nie-UUID => 422 */
 export const removeInstanceQuery = z.object({ subscriptionId: z.string().uuid() });
 /** ?currency=EUR – kod ISO 4217 wielkimi literami; inny zapis => 422 validation_error */
 export const paymentMethodsQuery = z.object({ currency: z.string().regex(/^[A-Z]{3}$/, 'ISO 4217 code, uppercase').optional() });
+/** ?currency= nadpisuje podpowiedź waluty (EUR, PLN, USD). Kraj z CF-IPCountry nie jest zapisywany. */
+export const plansQuery = z.object({ currency: z.enum(['EUR', 'PLN', 'USD']).optional() });
 export const subdomainParam = z.object({ name: z.string().min(1).max(100) });
 const pageBase = { limit: z.coerce.number().int().min(1).max(200).default(50), offset: z.coerce.number().int().min(0).default(0) };
 /** Lista kont: `status` to dowolny wewnętrzny status subskrypcji (openapi: string) – bez enuma, nieznany daje pustą listę. */

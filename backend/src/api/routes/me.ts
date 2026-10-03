@@ -102,7 +102,7 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
     const body = upgradeBody.parse(req.body ?? {});
     const subscriptionId = subOf(req.query);
     const key = idemHeader(req.headers['idempotency-key']);
-    const r = await withIdempotency(ctx, { scope: accountId, endpoint: 'POST /v1/me/upgrade', key, body: subscriptionId ? { ...body, subscriptionId } : body, required: true }, () => upgrade(ctx, accountId, body.planId, body.method, key, subscriptionId, body.promoCode));
+    const r = await withIdempotency(ctx, { scope: accountId, endpoint: 'POST /v1/me/upgrade', key, body: subscriptionId ? { ...body, subscriptionId } : body, required: true }, () => upgrade(ctx, accountId, body.planId, body.method, key, subscriptionId, body.promoCode, body.interval, body.currency));
     if (r.replayed) reply.header('idempotent-replayed', 'true');
     return reply.status(r.status).send(r.body);
   });

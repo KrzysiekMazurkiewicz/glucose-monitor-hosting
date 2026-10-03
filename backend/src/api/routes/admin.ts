@@ -1,4 +1,5 @@
-import { adminCreatePromo, adminPlans, adminPromoCodes, adminUpdatePlan, adminUpdatePromo, planPatch, promoCreateBody, promoPatch } from '../../services/promo.js';
+import { adminCreatePromo, adminPlans, adminPromoCodes, adminUpdatePlan, adminUpdatePromo, featurePreviewBody, planPatch, promoCreateBody, promoPatch } from '../../services/promo.js';
+import { adminPreviewFeatures } from '../../services/plans.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Ctx } from '../../ctx.js';
 import { adminListAccounts, adminListInstances, adminListWebhooks, adminMarkPaymentRefunded, adminResolveWebhook, adminResume, adminRetryProvisioning, adminSuspend, adminUnsuspend } from '../../services/admin.js';
@@ -50,6 +51,11 @@ export async function registerAdminRoutes(app: FastifyInstance, ctx: Ctx) {
   // cennik i kody promocyjne
   app.get('/v1/admin/plans', async () => adminPlans(ctx));
   app.put('/v1/admin/plans/:id', async (req) => adminUpdatePlan(ctx, principalOf(req).accountId, z.object({ id: z.string().min(1).max(64) }).parse(req.params).id, planPatch.parse(req.body ?? {})));
+  app.post('/v1/admin/plans/:id/features/preview', async (req) => {
+    const { id } = z.object({ id: z.string().min(1).max(64) }).parse(req.params);
+    const b = featurePreviewBody.parse(req.body ?? {});
+    return adminPreviewFeatures(ctx, id, b.features, b.featureRemoval ?? 'retain');
+  });
   app.get('/v1/admin/promo-codes', async () => adminPromoCodes(ctx));
   app.post('/v1/admin/promo-codes', async (req, reply) => reply.status(201).send(await adminCreatePromo(ctx, principalOf(req).accountId, promoCreateBody.parse(req.body ?? {}))));
   app.patch('/v1/admin/promo-codes/:code', async (req) => adminUpdatePromo(ctx, principalOf(req).accountId, z.object({ code: z.string().min(1).max(40) }).parse(req.params).code, promoPatch.parse(req.body ?? {})));

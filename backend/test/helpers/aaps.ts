@@ -15,7 +15,13 @@ export async function freeOrder(h: Harness, token: string, sub?: string) {
   const r = await h.api('POST', '/v1/checkout', { token, headers: { 'idempotency-key': `aaps-order-${subdomain}-0001` }, body: { planId: 'trial-14d', subdomain, apiSecret: 'free-secret-1234567', method: 'card' } });
   if (r.status !== 202) throw new Error(`order failed ${r.status} ${JSON.stringify(r.json)}`);
   await h.queue.drain();
-  return r.json.subscriptionId as string;
+  const subscriptionId = r.json.subscriptionId as string;
+  // Istniejące testy AAPS zamawiają trial. Uprawnienie dokładane w helperze, nie w produkcyjnym trialu.
+  await h.ctx.db.query(
+    `INSERT INTO subscription_entitlements (subscription_id, feature_key, source) VALUES ($1,'aaps_build','grant') ON CONFLICT DO NOTHING`,
+    [subscriptionId],
+  );
+  return subscriptionId;
 }
 
 export async function createKey(h: Harness, token: string, subscriptionId: string, name = 'Klucz testowy', password = PW) {
