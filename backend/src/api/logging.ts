@@ -90,7 +90,8 @@ export function registerAccessLog(app: FastifyInstance) {
       method: req.method, path, route: req.routeOptions?.url, status,
       responseTimeMs: Math.round(reply.elapsedTime * 10) / 10, ...(path === '/v1/plans' ? {} : { ip: req.ip }),
     };
-    if (req.url === '/healthz') req.log.debug(entry, 'request completed');
+    // sondy (liveness/readiness) co kilka sekund – tylko na debug; awarię /readyz zapisuje sama trasa (warn)
+    if (req.url === '/healthz' || req.url === '/readyz') req.log.debug(entry, 'request completed');
     else if (status >= 500) req.log.error(entry, 'request completed');
     else if (status >= 400) req.log.warn(entry, 'request completed');
     else req.log.info(entry, 'request completed');

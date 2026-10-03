@@ -14,9 +14,12 @@ async function makeAdmin() {
   const email = `admin-${randomUUID().slice(0, 6)}@example.test`;
   const id = (await h.ctx.db.query(`INSERT INTO accounts(email, password_hash, role, totp_enabled) VALUES ($1,$2,'admin',true) RETURNING id`, [email, await hashPassword('admin-password-123')])).rows[0].id as string;
   await h.ctx.db.query('UPDATE accounts SET totp_secret_enc=$2 WHERE id=$1', [id, h.ctx.secretBox.encrypt(secret, `accounts.totp:${id}`)]);
-  const res = await h.api('POST', '/v1/admin/login', { body: { email, password: 'admin-password-123', totp: totpCode(secret, h.clock.now()) } });
-  if (res.status !== 200) throw new Error(`admin login failed ${JSON.stringify(res.json)}`);
-  return { id, token: res.json.session.token as string };
+  const login = async () => {
+    const res = await h.api('POST', '/v1/admin/login', { body: { email, password: 'admin-password-123', totp: totpCode(secret, h.clock.now()) } });
+    if (res.status !== 200) throw new Error(`admin login failed ${JSON.stringify(res.json)}`);
+    return res.json.session.token as string;
+  };
+  return { id, token: await login(), login };
 }
 const payments = async (subId: string) => (await h.ctx.db.query('SELECT amount_minor, status FROM payments WHERE subscription_id=$1 ORDER BY id', [subId])).rows;
 
@@ -115,6 +118,7 @@ describe('Kody promocyjne', () => {
     await h.queue.drain();
     expect((await payments(order.subscriptionId)).map((p) => p.status)).toEqual(['succeeded', 'succeeded']);
 
+    a.token = await a.login(); // sesja admina trwa 2 h
     const listed = (await h.api('GET', '/v1/admin/promo-codes', { token: a.token })).json.items.find((p: any) => p.code === 'START20');
     expect(listed.redemptions).toBe(1);
     const other = await h.signup();
