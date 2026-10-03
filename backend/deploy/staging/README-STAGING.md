@@ -58,7 +58,7 @@ Staging działa na `DEV_FAKES=true` + `ALLOW_FAKES_IN_PRODUCTION=true`: proces `
 1. **Traefik czyta ENV kontenerów klientów.** Traefik z `providers.docker` przez `docker-socket-proxy-ro` widzi `GET /containers/{id}/json`, a tam są zmienne środowiskowe każdej instancji: `API_SECRET` i `MONGODB_URI` (z hasłem) każdego klienta. Wymagana zmiana: **file provider** – orchestrator generuje pliki routerów (np. `/etc/traefik/dynamic/ns-<sub>.yml`), Traefik nie dotyka socketu Dockera, a kontenery klientów nie niosą etykiet `traefik.*`. Dziś (`src/services/instance-spec.ts`) etykiety `traefik.*` są w specyfikacji kontenera, a `docker-compose.yml` w katalogu głównym używa providera docker. Opisane też w `docs/ORCHESTRATOR.md` → „Znane ryzyka” 1. **Do zrobienia przed jakimkolwiek stagingiem z prawdziwym Dockerem.**
 2. **Kroki provisioningu, które nigdy nie były uruchomione naprawdę** (testy używają fake'ów): `DockerContainerRuntime` (tworzenie/start/stop/usuwanie kontenerów, healthcheck), `MongoAdminImpl` (baza + użytkownik `readWrite`), sonda `GET /api/v1/status` po sieci `ns-saas`, `docker-guard` na prawdziwym sockecie (tylko 34 testy jednostkowe polityki), `mongodump`/`mongorestore` w backupach, S3, BullMQ na prawdziwym Redisie. Kroki sagi: capacity ✓(kod+testy), mongo ✗, container ✗, probe ✗, finalize ✓.
 3. **Poczta**: jest `ResendMailer` (`RESEND_API_KEY`, `MAIL_FROM`), ale nigdy nie wysłał prawdziwego maila; bez klucza maile trafiają tylko do logu. Szczegóły: `TEST-MODE-QNAP.md`.
-4. **Stripe**: tryb testowy jest przygotowany (sekcja „Plany płatne (Stripe, tryb testowy)”): wszystkie żądania `StripePaymentProvider` przechodzą walidację schematu `stripe-mock` dla API `2026-09-30.endive`, a webhooki obsługują kształt tej wersji i starszy. Płatności na prawdziwym koncie testowym sprawdza się po wdrożeniu (punkt 7 tej sekcji). PayPal recurring i SEPA dalej niezweryfikowane (`docs/PAYMENT-METHODS.md`).
+4. **Stripe**: tryb testowy jest przygotowany (sekcja „Plany płatne (Stripe, tryb testowy)”): wszystkie żądania `StripePaymentProvider` przechodzą walidację schematu `stripe-mock` dla API `2026-09-30.endive`, a webhooki obsługują kształt tej wersji i starszy. Przepływy karty, BLIK, P24, SEPA i PayPal sprawdzone na koncie testowym Stripe 2026-10-03 (lokalnie, `stripe listen`); na stagingu sprawdza się je po wdrożeniu (punkt 7 tej sekcji).
 5. **Ochrona Nightscoutów Zosi** przy prawdziwej orkiestracji: orchestrator potrzebuje dostępu do Dockera. Nawet przez `docker-guard` (dozwolone tylko `saas=true`) to dostęp do Dockera tego hosta. Przed uruchomieniem prawdziwej orkiestracji: osobny host/daemon (nie ten sam Docker co Zosia) albo zweryfikowane, że `docker-guard` nie widzi i nie dotyka kontenerów bez etykiety `saas=true`, oraz osobny `NS_IMAGE` przypięty do digestu.
 6. Katalog `ops/backup/` i `restore-test.sh` – nie sprawdzone.
 
@@ -125,7 +125,7 @@ Bez nakładki checkout kończy się `502 payment_provider_error` (`StripeConnect
 `nginx.conf` przepuszcza wyłącznie `POST /v1/webhooks/stripe` (inne metody 403, inne ścieżki pod `/v1/webhooks` 404). API sprawdza podpis przed zapisem. Dwie drogi, wybierz jedną:
 
 **A. Endpoint w Dashboardzie Stripe (zalecane, działa bez Maca).** `glucohost.xyz-365.com` nie jest za Cloudflare Access (stan 2026-10-03), więc Stripe dochodzi przez Cloudflare → NPM → `web` bez dodatkowych reguł.
-- Developers → Webhooks → Add endpoint: URL `https://glucohost.xyz-365.com/v1/webhooks/stripe`, wersja API `2026-09-30.endive` (handlery obsługują też starsze), zdarzenia: `checkout.session.completed`, `invoice.paid`, `invoice.payment_failed`, `customer.subscription.updated`, `customer.subscription.deleted`, `payment_intent.succeeded`, `payment_intent.payment_failed`, `charge.refunded`, `charge.dispute.created`.
+- Developers → Webhooks → Add endpoint: URL `https://glucohost.xyz-365.com/v1/webhooks/stripe`, wersja API `2026-09-30.endive` (handlery obsługują też starsze), zdarzenia: `checkout.session.completed`, `invoice.paid`, `invoice.payment_failed`, `customer.subscription.updated`, `customer.subscription.deleted`, `payment_intent.succeeded`, `payment_intent.payment_failed`, `charge.refunded`, `refund.updated`, `refund.failed`, `charge.dispute.created`, `charge.dispute.closed`.
 - „Signing secret” (`whsec_…`) wpisz jako `STRIPE_WEBHOOK_SECRET`.
 - Gdyby kiedyś włączyć Cloudflare Access na tej domenie: reguła **Bypass** tylko dla ścieżki `glucohost.xyz-365.com/v1/webhooks/stripe` (Stripe nie przejdzie logowania Access). Reguły WAF / Bot Fight Mode nie mogą blokować `POST` od Stripe (adresy: https://docs.stripe.com/ips).
 
@@ -133,7 +133,7 @@ Bez nakładki checkout kończy się `502 payment_provider_error` (`StripeConnect
 ```bash
 stripe login        # konto testowe
 stripe listen --forward-to https://glucohost.xyz-365.com/v1/webhooks/stripe \
-  --events checkout.session.completed,invoice.paid,invoice.payment_failed,customer.subscription.updated,customer.subscription.deleted,payment_intent.succeeded,payment_intent.payment_failed,charge.refunded,charge.dispute.created
+  --events checkout.session.completed,invoice.paid,invoice.payment_failed,customer.subscription.updated,customer.subscription.deleted,payment_intent.succeeded,payment_intent.payment_failed,charge.refunded,refund.updated,refund.failed,charge.dispute.created,charge.dispute.closed
 ```
 CLI wypisuje swój `whsec_…`: wpisz go jako `STRIPE_WEBHOOK_SECRET` i odtwórz `api`. Zdarzenia docierają tylko wtedy, gdy `stripe listen` działa. Po teście przywróć sekret endpointu z A.
 
@@ -163,6 +163,7 @@ docker compose $C exec api node dist/scripts/stripe-sync-prices.js             #
 - Nieudana płatność: karta `4000 0000 0000 0341` (zapisuje się, obciążenie pada) albo Dashboard → subskrypcja → „Update payment method” na nią i ręczne wystawienie faktury → `invoice.payment_failed` → `past_due`.
 - BLIK (PLN): Checkout testowy BLIK (kod `777123`), P24: przycisk „Authorize” na stronie testowej → `payment_intent.succeeded` → `active`.
 - Zwrot: Dashboard → płatność → Refund → `charge.refunded` → wpłata `refunded` (stan subskrypcji bez zmian).
+- Standard → Plus: po wpłacie Plus stara subskrypcja Standard jest anulowana w Stripe (jedna aktywna subskrypcja na klienta w Dashboardzie).
 
 ## Zmienne (`.env.staging`)
 | Zmienna | Wartość w stagingu | Uwagi |
