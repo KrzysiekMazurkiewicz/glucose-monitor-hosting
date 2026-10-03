@@ -220,15 +220,34 @@ export async function retryWaitlisted(ctx: Ctx): Promise<number> {
   return rows.length;
 }
 
-export async function healthCheck(ctx: Ctx): Promise<{ checked: number; unhealthy: number }> {
-  const rows = (await ctx.db.query(`SELECT id, subdomain FROM instances WHERE status='running' AND host_id=$1`, [ctx.config.hostId])).rows;
+const HEALTH_CONCURRENCY = 8;
+const HEALTH_BUDGET_MS = 20_000;
+
+/**
+ * Sonda `/api/v1/status` instancji tego hosta: kilka naraz, w budżecie czasu (wiszące instancje nie trzymają pętli).
+ * Najdawniej sprawdzane najpierw – czego nie zdążymy teraz, idzie na początek następnego przebiegu.
+ */
+export async function healthCheck(ctx: Ctx, opts: { budgetMs?: number; concurrency?: number } = {}): Promise<{ checked: number; unhealthy: number }> {
+  const rows = (await ctx.db.query(
+    `SELECT id, subdomain FROM instances WHERE status='running' AND host_id=$1 ORDER BY last_health_at NULLS FIRST, id`,
+    [ctx.config.hostId],
+  )).rows as { id: string; subdomain: string }[];
+  const started = Date.now();
+  const budget = opts.budgetMs ?? HEALTH_BUDGET_MS;
+  let next = 0;
+  let checked = 0;
   let unhealthy = 0;
-  for (const r of rows) {
-    const p = await ctx.runtime.probeStatus(containerNameFor(r.subdomain)).catch(() => ({ ok: false }));
-    if (!p.ok) unhealthy++;
-    await ctx.db.query(`UPDATE instances SET last_health_at=$2, health_ok=$3 WHERE id=$1`, [r.id, ctx.clock.now(), p.ok]);
-  }
-  return { checked: rows.length, unhealthy };
+  const worker = async () => {
+    while (next < rows.length && Date.now() - started < budget) {
+      const r = rows[next++]!;
+      const p = await ctx.runtime.probeStatus(containerNameFor(r.subdomain)).catch(() => ({ ok: false }));
+      checked++;
+      if (!p.ok) unhealthy++;
+      await ctx.db.query(`UPDATE instances SET last_health_at=$2, health_ok=$3 WHERE id=$1`, [r.id, ctx.clock.now(), p.ok]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(opts.concurrency ?? HEALTH_CONCURRENCY, rows.length) }, worker));
+  return { checked, unhealthy };
 }
 
 /**
