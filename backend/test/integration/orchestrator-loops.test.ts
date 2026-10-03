@@ -169,7 +169,7 @@ describe('Wiele orchestratorów: ocena alarmów i bot Telegrama tylko w jednym',
 describe('Pętle orchestratora: heartbeat w bazie', () => {
   it('maintenance, care i telegram; każdy przebieg zapisuje heartbeat (czasy, nazwy zadań z błędem – bez treści błędu)', async () => {
     h = await createHarness();
-    const loops = createLoops(h.ctx, { maintenanceMs: 60_000, careMs: 30_000, telegramTimeoutSec: 25, healthPort: 0 });
+    const loops = createLoops(h.ctx, { maintenanceMs: 60_000, careMs: 30_000, telegramTimeoutSec: 25, healthPort: 0, healthHost: '127.0.0.1' });
     expect(loops.map((l) => l.name)).toEqual(['maintenance', 'care', 'telegram']);
     for (const l of loops) await l.runOnce();
     const rows = (await h.ctx.db.query('SELECT * FROM orchestrator_heartbeats ORDER BY loop')).rows;
@@ -191,6 +191,6 @@ describe('Pętle orchestratora: heartbeat w bazie', () => {
 
   it('bez tokenu bota nie ma pętli telegram', async () => {
     h = await createHarness();
-    expect(createLoops({ ...h.ctx, telegram: undefined }, { maintenanceMs: 60_000, careMs: 60_000, telegramTimeoutSec: 25, healthPort: 0 }).map((l) => l.name)).toEqual(['maintenance', 'care']);
+    expect(createLoops({ ...h.ctx, telegram: undefined }, { maintenanceMs: 60_000, careMs: 60_000, telegramTimeoutSec: 25, healthPort: 0, healthHost: '127.0.0.1' }).map((l) => l.name)).toEqual(['maintenance', 'care']);
   });
 });

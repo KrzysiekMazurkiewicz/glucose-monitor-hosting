@@ -14,7 +14,7 @@ worker.on('failed', (job, err) => ctx.log.error({ job: job?.name, attempt: job?.
 const stop = new AbortController();
 const loops = createLoops(ctx, settings);
 for (const l of loops) l.start(stop.signal);
-const health = settings.healthPort ? await startHealthServer(settings.healthPort, loops, () => ctx.clock.now().getTime()) : null;
+const health = settings.healthPort ? await startHealthServer(settings.healthPort, loops, () => ctx.clock.now().getTime(), settings.healthHost) : null;
 
 // nocny backup (godz. wg BACKUP_HOUR_UTC, domyślnie 02:xx UTC); wiele kopii orchestratora nie zaszkodzi (klucz obiektu zawiera czas, ale zalecany jest jeden orchestrator na węzeł)
 let lastBackupDay = '';
@@ -29,7 +29,7 @@ const backupTimer = setInterval(async () => {
 
 console.log(JSON.stringify({
   level: 'info', msg: 'orchestrator started', hostId: config.hostId, loops: loops.map((l) => ({ loop: l.name, intervalMs: l.state.intervalMs })),
-  healthPort: settings.healthPort || null,
+  healthPort: settings.healthPort || null, healthHost: settings.healthPort ? settings.healthHost : null,
 }));
 
 let stopping = false;
