@@ -22,7 +22,7 @@ export function pickMetadata(m: unknown): Obj | undefined {
 const compact = (o: Obj): Obj => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 
 const SCALAR_KEYS = [
-  'id', 'object', 'mode', 'status', 'currency', 'billing_reason', 'cancel_at_period_end', 'current_period_end',
+  'id', 'object', 'mode', 'status', 'payment_status', 'currency', 'billing_reason', 'cancel_at_period_end', 'current_period_end',
   'amount', 'amount_paid', 'amount_received', 'amount_due', 'total_excluding_tax', 'amount_refunded', 'refunded', 'reason',
 ] as const;
 const STRING_REF_KEYS = ['subscription', 'invoice', 'charge', 'payment_intent'] as const; // w zdarzeniach bywają rozwinięte do obiektu – wtedy zapisujemy samo `id`
