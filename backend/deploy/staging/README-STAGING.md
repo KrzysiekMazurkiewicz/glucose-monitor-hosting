@@ -14,6 +14,7 @@
 | `.env.staging.example` | wszystkie zmienne; sekrety jako `CHANGE_ME` |
 | `init-env.sh` | tworzy `.env.staging` i wstawia sekrety z `openssl rand` (nie wypisuje ich) |
 | `build-front.sh` | buduje front do `./web` (tryb http, ten sam origin, cookie CSRF `gh_csrf`) |
+| `build-bundle.sh` | paczka dla NAS-a bez git i node: `backend/` + front z `build-front.sh` + `BUILD_INFO.json` + `SHA256SUMS`; uruchamia ją workflow `staging-bundle.yml` (patrz „Paczka z GitHub Actions”) |
 | `backup-db.sh`, `restore-db.sh` | kopia i odtworzenie Postgresa stagingu |
 | `.gitignore` | `.env.staging`, `web/`, `backups/` |
 
@@ -91,6 +92,18 @@ docker compose --env-file .env.staging exec api node dist/scripts/staging-pay.js
 # → checkout.session.completed 200 / invoice.paid 200; po kilku sekundach subskrypcja jest `active`
 ```
 `nginx.conf` blokuje `/v1/webhooks/*` od strony LAN (404), więc nikt z sieci nie może wysłać fałszywego zdarzenia. Skrypt łączy się z `127.0.0.1:3000` wewnątrz kontenera, a sekret bierze z `STRIPE_WEBHOOK_SECRET` kontenera.
+
+## Paczka z GitHub Actions (NAS bez git i node)
+Workflow `.github/workflows/staging-bundle.yml` buduje skryptem `build-bundle.sh` paczkę `glucohost-staging-<sha12>.tgz` i wystawia ją jako artefakt `glucohost-staging-bundle` (30 dni). Uruchamia się po udanym CI pusha na `main` (`workflow_run`, commit z tego przebiegu CI), ręcznie (`workflow_dispatch` z polem `sha`, domyślnie tylko dla SHA z udanym CI) i w PR-ach zmieniających workflow, `build-bundle.sh`, `build-front.sh`, `app/vite.config.ts` albo `app/src/lib/buildGuard.ts`. Paczka z PR-a służy do sprawdzenia, nie do wdrożenia. Nazwa przebiegu zawiera pełny SHA.
+
+| W paczce | Co to |
+|---|---|
+| `backend/` | bajt w bajt `git archive <sha> backend`: konteksty obrazów (`deploy/staging/Dockerfile`, `Dockerfile.orchestrator`), compose, `nginx.conf`, migracje |
+| `backend/deploy/staging/web/` | front z `build-front.sh` tego commita (`VITE_API_MODE=http`, ten sam origin, domyślne `-gh` i `xyz-365.com`); stąd montuje go `web` |
+| `BUILD_INFO.json` | `commit`, `commitShort`, `builtAt` (UTC), `node`, `appEnv.APP_COMMIT` i `appEnv.APP_BUILT_AT` do `.env.staging`, `front.entry` |
+| `SHA256SUMS` | sumy wszystkich pozostałych plików paczki |
+
+W artefakcie obok paczki leży `<paczka>.sha256` do kontroli po skopiowaniu. Job kończy się błędem, gdy strażnik mock API (`app/src/lib/buildGuard.ts`) nie zatrzymuje buildu bez `VITE_API_MODE=http`, gdy front zawiera kod mock API, gdy w paczce jest plik `.env*` (poza `*.example`), `node_modules`, klucz albo coś, co wygląda na sekret, i gdy `backend/` różni się od `git archive`. Polecenia pobrania tokenem fine-grained (Contents i Actions: read) są w podsumowaniu przebiegu. Rozpakowanie w nowym, pustym katalogu: `tar xzf glucohost-staging-<sha12>.tgz && sha256sum -c --quiet SHA256SUMS`.
 
 ## Zmienne (`.env.staging`)
 | Zmienna | Wartość w stagingu | Uwagi |
