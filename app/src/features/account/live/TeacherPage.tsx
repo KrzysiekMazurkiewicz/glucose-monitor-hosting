@@ -1,7 +1,7 @@
 import { Phone } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useParams } from 'react-router-dom';
+import { useParams } from 'react-router';
 import { useApi } from '@/api/context';
 import type { TeacherViewDto } from '@/api/types';
 import { useAsync } from '@/lib/async';
@@ -13,6 +13,7 @@ import { fill } from './text';
  * The teacher view of the school pack – /s/:token, no login, GET /v1/school/:token every minute. Only the state
  * (fine / low / high / no data), the value with its arrow and the parent's instructions; no charts, nothing to
  * interpret. Low is red with "what to do", the glucagon place and the parents' phones as tap-to-call buttons.
+ * An unknown, turned-off or expired link is a 404 → "this link does not work".
  */
 
 const ARROW: Record<string, string> = { DoubleUp: '⇈', SingleUp: '↑', FortyFiveUp: '↗', Flat: '→', FortyFiveDown: '↘', SingleDown: '↓', DoubleDown: '⇊' };
@@ -69,6 +70,15 @@ export function TeacherPage() {
   useEffect(() => {
     const id = window.setInterval(() => { setTick((x) => x + 1); setNow(Date.now()); }, 60_000);
     return () => window.clearInterval(id);
+  }, []);
+  useEffect(() => {
+    // the token is the whole secret – never send it on in a Referer (links, polls, anything the page loads)
+    const meta = document.createElement('meta');
+    meta.name = 'referrer';
+    meta.content = 'no-referrer';
+    meta.dataset.testid = 'teacher-referrer';
+    document.head.appendChild(meta);
+    return () => meta.remove();
   }, []);
   const v = data.data;
   const gone = !v && data.status === 'error' && data.error?.status === 404;

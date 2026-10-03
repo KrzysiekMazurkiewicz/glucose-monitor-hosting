@@ -1,7 +1,7 @@
 import { ChevronDown, Utensils } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import { useApi } from '@/api/context';
 import type { MealCardDto, MealCardsDto } from '@/api/types';
 import { PageHeading } from '@/components/PageHeading';
@@ -25,7 +25,7 @@ import { fill } from './text';
 
 const PERIODS = [14, 30, 90] as const;
 const COLORS = ['var(--primary)', '#C77A12'] as const;
-const card = 'flex min-w-0 flex-col rounded-[18px] border border-border bg-surface';
+const card = 'flex min-w-0 flex-col rounded-xl border border-border bg-surface';
 
 const plural = (forms: Record<string, string>, n: number, lang: string) => fill(forms[new Intl.PluralRules(lang).select(n)] ?? forms.other!, { n });
 function dur(min: number | null, M: MealsText): string {
@@ -90,7 +90,7 @@ export function MealsPage() {
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="flex flex-col gap-1">
             <span className="text-[0.8rem] text-muted">{M.kicker}</span>
-            <PageHeading title={M.title} className="!m-0 text-[2rem] font-extrabold tracking-[-0.035em]" />
+            <PageHeading title={M.title} className="m-0! text-[2rem] font-extrabold tracking-[-0.035em]" />
             <p className="m-0 text-[0.95rem] text-muted">{M.lead}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -104,7 +104,7 @@ export function MealsPage() {
         </div>
 
         {data.status === 'error' && !d ? <ProblemAlert problem={data.error} onRetry={data.reload} /> : null}
-        {!d && data.status !== 'error' ? <><Skeleton className="h-56 w-full rounded-[18px]" /><Skeleton className="h-32 w-full rounded-[18px]" /></> : null}
+        {!d && data.status !== 'error' ? <><Skeleton className="h-56 w-full rounded-xl" /><Skeleton className="h-32 w-full rounded-xl" /></> : null}
 
         {d && !cards.length ? (
           <section className={cn(card, 'items-start gap-3 p-6')} data-testid="meals-empty">
@@ -176,7 +176,7 @@ export function MealsPage() {
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className={cn('inline-flex cursor-pointer items-center gap-2 text-[0.8rem] font-semibold', !c.analysed && 'cursor-not-allowed opacity-50')}>
-                        <input type="checkbox" checked={on} disabled={!c.analysed} onChange={() => toggle(c.key)} className="h-4 w-4 accent-[var(--primary)]" />
+                        <input type="checkbox" checked={on} disabled={!c.analysed} onChange={() => toggle(c.key)} className="h-4 w-4 accent-(--primary)" />
                         {on ? M.compared : M.compare}
                         {idx >= 0 ? <span aria-hidden="true" className="h-[3px] w-4 rounded" style={{ background: COLORS[idx] }} /> : null}
                       </label>

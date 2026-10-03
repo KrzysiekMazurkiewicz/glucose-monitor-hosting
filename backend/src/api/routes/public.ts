@@ -5,10 +5,19 @@ import { listPaymentMethods } from '../../services/payment-methods.js';
 import { checkPromo, promoCheckBody } from '../../services/promo.js';
 import { teacherView } from '../../services/school.js';
 import { systemVersion } from '../../system-version.js';
-import { paymentMethodsQuery, subdomainParam, waitlistBody } from '../schemas.js';
+import { paymentMethodsQuery, plansQuery, subdomainParam, waitlistBody } from '../schemas.js';
 
 export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
-  app.get('/v1/plans', async () => ({ items: await publicPlans(ctx) }));
+  app.get('/v1/plans', async (req) => {
+    const q = plansQuery.parse(req.query ?? {});
+    const country = req.headers['cf-ipcountry'];
+    const lang = req.headers['accept-language'];
+    return publicPlans(ctx, {
+      currency: q.currency,
+      country: Array.isArray(country) ? country[0] : country,
+      acceptLanguage: Array.isArray(lang) ? lang[0] : lang,
+    });
+  });
   app.get('/v1/billing/capabilities', async (_req, reply) => {
     reply.header('cache-control', 'public, max-age=60'); // krótki cache: zależy od configu, nie od użytkownika
     return await billingCapabilities(ctx);
@@ -18,7 +27,10 @@ export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
     reply.header('cache-control', 'public, max-age=60');
     return listPaymentMethods(ctx, q.currency);
   });
-  app.get('/v1/status', async () => publicStatus(ctx));
+  app.get('/v1/status', async (_req, reply) => {
+    reply.header('cache-control', 'public, max-age=30'); // ten sam wynik dla każdego (bez sesji i danych klientów)
+    return publicStatus(ctx);
+  });
   // Publiczny numer wersji: bez sesji, bez CSRF, ten sam globalny limit co /v1/status (bez zaostrzenia).
   app.get('/v1/version', async (_req, reply) => {
     reply.header('cache-control', 'no-store');
@@ -32,7 +44,7 @@ export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
   app.post('/v1/promo/check', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => checkPromo(ctx, null, promoCheckBody.parse(req.body ?? {})));
   // Pakiet szkolny: widok nauczycielki po linku od rodzica (bez logowania, odświeżany co minutę)
   app.get<{ Params: { token: string } }>('/v1/school/:token', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req, reply) => {
-    reply.header('cache-control', 'no-store').header('x-robots-tag', 'noindex');
+    reply.header('cache-control', 'no-store').header('x-robots-tag', 'noindex').header('referrer-policy', 'no-referrer');
     return teacherView(ctx, req.params.token);
   });
   app.post('/v1/waitlist', { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (req, reply) => {

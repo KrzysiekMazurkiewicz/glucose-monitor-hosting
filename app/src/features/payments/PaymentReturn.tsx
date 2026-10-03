@@ -1,7 +1,7 @@
 import { Loader2, RefreshCw } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { Banner } from '@/components/Banner';
 import { useLive } from '@/components/Live';
 import { PageHeading } from '@/components/PageHeading';
@@ -32,7 +32,7 @@ function PaymentCanceled() {
   return (
     <Page narrow>
       <PageHeading title={t('ret_canceled_h')} />
-      <div ref={ref} tabIndex={-1} className="outline-none" data-testid="payment-canceled">
+      <div ref={ref} tabIndex={-1} className="outline-hidden" data-testid="payment-canceled">
         <Banner tone="info" role="status" title={t('ret_canceled_p')}>
           <p>{order ? t('ret_canceled_order') : t('ret_canceled_renewal')}</p>
           <div className="mt-2 flex flex-wrap gap-3">
@@ -85,7 +85,7 @@ function PaymentConfirming({ pollMs, timeoutMs }: { pollMs?: number; timeoutMs?:
           </p>
         </Card>
       ) : (
-        <div ref={timeoutRef} tabIndex={-1} className="outline-none" data-testid="confirm-timeout">
+        <div ref={timeoutRef} tabIndex={-1} className="outline-hidden" data-testid="confirm-timeout">
           <Banner tone="warn" role="alert" title={t('confirm_timeout_h')}>
             <p>{t('confirm_timeout_p')}</p>
             <div className="mt-2 flex flex-wrap gap-3">

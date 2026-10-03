@@ -56,6 +56,13 @@ export interface PaymentProvider {
   resumeSubscription(i: { providerSubId: string }): Promise<void>;
   /** Weryfikuje podpis NA SUROWYM CIELE. Rzuca WebhookSignatureError. Nic nie zapisuje. */
   parseWebhook(rawBody: Buffer, signatureHeader: string | undefined): ProviderEvent;
+  /**
+   * Czy komórka cennika da się kupić. Fałszywy dostawca: zawsze tak.
+   * Prawdziwy Stripe: recurring bierze `price`, a gdy brak `stripe_price_id` — `price_data`;
+   * płatność jednorazowa zawsze `price_data`. Id nie jest więc wymagane i komórka bez niego też jest kupowalna.
+   * Dostawca, który bez id nie wystawi sesji, zwraca false — checkout wtedy 422 `price_not_purchasable`.
+   */
+  purchasablePrice(stripePriceId: string | null): boolean;
 }
 
 // ------------------------------------------------------------------ odczyty z Nightscouta (orchestrator)
@@ -99,8 +106,11 @@ export type TelegramSendResult = { ok: true; messageId: number } | { ok: false; 
 export interface TelegramBot {
   /** `html`: tekst z <b>…</b> (reszta escapowana); przyciski z `data` w pierwszym rzędzie, z `url` (https) w drugim */
   send(chatId: string, text: string, buttons?: TelegramButton[], opts?: { html?: boolean }): Promise<TelegramSendResult>;
-  /** long polling bez webhooka (QNAP nie ma publicznego adresu); `offset` = ostatnie updateId + 1 */
-  updates(offset: number): Promise<TelegramUpdate[]>;
+  /**
+   * long polling bez webhooka (QNAP nie ma publicznego adresu); `offset` = ostatnie updateId + 1. `timeoutSec` = ile
+   * Telegram trzyma zapytanie bez nowych wiadomości (0 = od razu); `signal` przerywa czekanie (zatrzymanie procesu).
+   */
+  updates(offset: number, opts?: { timeoutSec?: number; signal?: AbortSignal }): Promise<TelegramUpdate[]>;
   answer(callbackId: string, text: string): Promise<void>;
 }
 

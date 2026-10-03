@@ -46,8 +46,8 @@ export async function provisionInstance(ctx: Ctx, instanceId: string, o: { final
 
 async function loadInstance(ctx: Ctx, id: string): Promise<{ inst: InstRow; subStatus: string; planPriceMinor: number } | null> {
   const r = await ctx.db.query(
-    `SELECT i.*, s.status AS sub_status, p.price_minor AS plan_price_minor
-       FROM instances i JOIN subscriptions s ON s.id=i.subscription_id JOIN plans p ON p.id=s.plan_id WHERE i.id=$1`,
+    `SELECT i.*, s.status AS sub_status, COALESCE(s.locked_price_minor, 0) AS plan_price_minor
+       FROM instances i JOIN subscriptions s ON s.id=i.subscription_id WHERE i.id=$1`,
     [id],
   );
   if (!r.rows[0]) return null;

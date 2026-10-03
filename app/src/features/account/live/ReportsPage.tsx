@@ -1,7 +1,7 @@
 import { CheckCircle2, Clock3, Download, Info, Printer, Trash2, TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
 import type { InsightDto, ProblemDetails, ReportDto, VisitQuestionDto } from '@/api/types';
@@ -59,7 +59,7 @@ export function ReportsPage() {
     <div className="flex flex-wrap items-end justify-between gap-4">
       <div className="flex flex-col gap-1">
         <span className="text-[0.8rem] text-muted">{tl(t, 'an_g_monitoring')}{person.name ? ` · ${person.name}` : ''}</span>
-        <PageHeading title={r.title} className="!m-0 text-[2rem] font-extrabold tracking-[-0.035em]" />
+        <PageHeading title={r.title} className="m-0! text-[2rem] font-extrabold tracking-[-0.035em]" />
       </div>
       <div className="no-print flex flex-wrap items-center gap-2.5">
         <PersonPicker label={T.person} {...person} />
@@ -76,7 +76,7 @@ export function ReportsPage() {
   } else if (report.status === 'error' && !report.data) {
     body = <ProblemAlert problem={report.error} onRetry={report.reload} />;
   } else if (!report.data || report.data.stats.readings === 0) {
-    body = <p className="m-0 rounded-[18px] border border-dashed border-border bg-surface p-6 text-muted" data-testid="reports-empty">{r.noData}</p>;
+    body = <p className="m-0 rounded-xl border border-dashed border-border bg-surface p-6 text-muted" data-testid="reports-empty">{r.noData}</p>;
   } else {
     body = <Report rep={report.data} lang={lang} T={T} name={person.name} onQuestions={(questions) => report.setData({ ...report.data!, questions })} />;
   }
@@ -132,7 +132,7 @@ function Report({ rep, lang, T, name, onQuestions }: { rep: ReportDto; lang: str
         </div>
       </div>
 
-      <section className="flex flex-col gap-4 rounded-[18px] border border-border bg-surface px-5 py-5 sm:px-6" aria-labelledby="rep-bands-h">
+      <section className="flex flex-col gap-4 rounded-xl border border-border bg-surface px-5 py-5 sm:px-6" aria-labelledby="rep-bands-h">
         <div className="flex flex-wrap items-baseline justify-between gap-3">
           <h2 id="rep-bands-h" className="m-0 text-[1rem] font-bold">{r.bandsH}</h2>
           {rep.dataSince ? <span className="text-[0.75rem] text-muted">{fill(r.since, { date: formatDate(rep.dataSince, lang) })}</span> : null}
@@ -160,7 +160,7 @@ function Report({ rep, lang, T, name, onQuestions }: { rep: ReportDto; lang: str
 
       <div className="flex flex-wrap gap-4">
         <Insights rep={rep} T={T} glu={glu} />
-        <section className="flex flex-[1_1_260px] flex-col gap-3 rounded-[18px] border border-border bg-surface p-[22px]" aria-labelledby="rep-therapy-h" data-testid="reports-therapy">
+        <section className="flex flex-[1_1_260px] flex-col gap-3 rounded-xl border border-border bg-surface p-[22px]" aria-labelledby="rep-therapy-h" data-testid="reports-therapy">
           <h2 id="rep-therapy-h" className="m-0 text-[0.95rem] font-bold">{r.therapyH}</h2>
           <dl className="m-0 grid grid-cols-2 gap-3">
             <div><dt className="text-[0.75rem] text-muted">{r.insulin}</dt><dd className="m-0 text-[1.35rem] font-extrabold">{num.format(rep.therapy.insulinPerDay)} {T.journal.units.replace('{u} ', '')}</dd></div>
@@ -214,16 +214,16 @@ function Agp({ rep, lang, T }: { rep: ReportDto; lang: string; T: JournalText })
   const median = segs.map((seg) => seg.map((i, k) => `${k ? 'L' : 'M'}${sx(i).toFixed(1)},${yOf(rep.agp[i]![2]!).toFixed(1)}`).join(' ')).join(' ');
   const v = (x: number) => fmtValue(x, rep.units, lang);
   return (
-    <section className="flex flex-col gap-4 rounded-[18px] border border-border bg-surface p-5 sm:p-6" aria-labelledby="rep-agp-h" data-testid="reports-agp">
+    <section className="flex flex-col gap-4 rounded-xl border border-border bg-surface p-5 sm:p-6" aria-labelledby="rep-agp-h" data-testid="reports-agp">
       <div className="flex flex-wrap justify-between gap-4">
         <div className="flex flex-col gap-1">
           <h2 id="rep-agp-h" className="m-0 text-[1.05rem] font-bold">{r.agpH}</h2>
           <span className="text-[0.8rem] text-muted">{fill(r.agpP, { n: rep.days })}</span>
         </div>
         <div className="flex flex-wrap items-center gap-4 text-[0.75rem] text-muted">
-          <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-[3px] w-3.5 bg-[var(--chart-line)]" />{r.median}</span>
-          <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2.5 w-3.5 rounded-sm bg-[#9CCBB8] dark:bg-[#2F6F5C]" />{r.iqr}</span>
-          <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2.5 w-3.5 rounded-sm bg-[#DCEBE6] dark:bg-[#1D3B33]" />{r.p95}</span>
+          <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-[3px] w-3.5 bg-(--chart-line)" />{r.median}</span>
+          <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2.5 w-3.5 rounded-xs bg-[#9CCBB8] dark:bg-[#2F6F5C]" />{r.iqr}</span>
+          <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2.5 w-3.5 rounded-xs bg-[#DCEBE6] dark:bg-[#1D3B33]" />{r.p95}</span>
         </div>
       </div>
       <div className="flex gap-2.5">
@@ -252,7 +252,7 @@ function Daily({ rep, lang, T }: { rep: ReportDto; lang: string; T: JournalText 
   const r = T.reports;
   const label = new Intl.DateTimeFormat(lang, { weekday: 'short', day: 'numeric', timeZone: 'UTC' });
   return (
-    <section className="flex flex-col gap-3.5 rounded-[18px] border border-border bg-surface p-5 sm:p-6" aria-labelledby="rep-daily-h" data-testid="reports-daily">
+    <section className="flex flex-col gap-3.5 rounded-xl border border-border bg-surface p-5 sm:p-6" aria-labelledby="rep-daily-h" data-testid="reports-daily">
       <div className="flex flex-col gap-1">
         <h2 id="rep-daily-h" className="m-0 text-[1.05rem] font-bold">{r.dailyH}</h2>
         <span className="text-[0.8rem] text-muted">{fill(r.dailyP, { n: rep.daily.length })}</span>
@@ -302,7 +302,7 @@ function insightText(i: InsightDto, T: JournalText, glu: (v: number) => string):
 function Insights({ rep, T, glu }: { rep: ReportDto; T: JournalText; glu: (v: number) => string }) {
   const r = T.reports;
   return (
-    <section className="flex flex-[2_1_380px] flex-col gap-3 rounded-[18px] border border-border bg-surface p-[22px]" aria-labelledby="rep-ins-h" data-testid="reports-insights">
+    <section className="flex flex-[2_1_380px] flex-col gap-3 rounded-xl border border-border bg-surface p-[22px]" aria-labelledby="rep-ins-h" data-testid="reports-insights">
       <div className="flex flex-col gap-1">
         <h2 id="rep-ins-h" className="m-0 text-[0.95rem] font-bold">{r.insightsH}</h2>
         <span className="text-[0.75rem] text-muted">{r.insightsP}</span>
@@ -347,9 +347,9 @@ function Export({ rep, T }: { rep: ReportDto; T: JournalText }) {
   }
   const soon = 'flex h-10 cursor-not-allowed items-center gap-1.5 rounded-[11px] border border-border bg-surface px-3.5 text-[0.85rem] font-semibold text-g-soon';
   return (
-    <section className="no-print flex flex-col gap-3 rounded-[18px] border border-border bg-surface p-[22px]" aria-labelledby="rep-exp-h" data-testid="reports-export">
+    <section className="no-print flex flex-col gap-3 rounded-xl border border-border bg-surface p-[22px]" aria-labelledby="rep-exp-h" data-testid="reports-export">
       <h2 id="rep-exp-h" className="m-0 text-[0.95rem] font-bold">{r.exportH}</h2>
-      {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+      {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
       <div className="flex flex-wrap gap-2">
         <button type="button" onClick={() => window.print()} className="flex h-10 items-center gap-1.5 rounded-[11px] bg-primary px-4 text-[0.875rem] font-bold text-primary-foreground hover:bg-primary-hover" data-testid="reports-print">
           <Printer aria-hidden="true" className="h-4 w-4" />{r.print}
@@ -391,7 +391,7 @@ function Visit({ rep, T, glu, onQuestions }: { rep: ReportDto; T: JournalText; g
       return [...rep.questions, q];
     });
   return (
-    <section className="flex flex-wrap gap-7 rounded-[18px] bg-[#14201E] p-6 text-[#F6F4EF] dark:border dark:border-white/10" aria-labelledby="rep-visit-h" data-testid="reports-visit">
+    <section className="flex flex-wrap gap-7 rounded-xl bg-[#14201E] p-6 text-[#F6F4EF] dark:border dark:border-white/10" aria-labelledby="rep-visit-h" data-testid="reports-visit">
       <div className="flex min-w-0 flex-[1_1_280px] flex-col gap-2.5">
         <span className="text-[0.69rem] font-bold uppercase tracking-[0.08em] text-[#A9B3B1]">{r.visitKicker}</span>
         <h2 id="rep-visit-h" className="m-0 text-[1.05rem] font-bold">{fill(r.changedH, { n: rep.days })}</h2>
@@ -403,11 +403,11 @@ function Visit({ rep, T, glu, onQuestions }: { rep: ReportDto; T: JournalText; g
       </div>
       <div className="flex min-w-0 flex-[1_1_280px] flex-col gap-2.5">
         <span className="text-[0.69rem] font-bold uppercase tracking-[0.08em] text-[#A9B3B1]">{r.questionsH}</span>
-        {problem ? <div className="text-foreground"><ProblemAlert problem={problem} className="!mb-0" /></div> : null}
+        {problem ? <div className="text-foreground"><ProblemAlert problem={problem} className="mb-0!" /></div> : null}
         {rep.questions.length ? (
           <ul className="m-0 flex list-none flex-col gap-2 p-0" data-testid="visit-questions">
             {rep.questions.map((q) => (
-              <li key={q.id} className="flex items-start gap-2.5 rounded-[10px] bg-white/[.06] px-3 py-2.5 text-[0.875rem] leading-normal">
+              <li key={q.id} className="flex items-start gap-2.5 rounded-[10px] bg-white/6 px-3 py-2.5 text-[0.875rem] leading-normal">
                 <input
                   type="checkbox"
                   checked={q.done}
@@ -427,7 +427,7 @@ function Visit({ rep, T, glu, onQuestions }: { rep: ReportDto; T: JournalText; g
         {adding ? (
           <form className="no-print flex gap-2" onSubmit={(e) => { e.preventDefault(); if (text.trim()) void add(); }}>
             <label className="sr-only" htmlFor="visit-q">{r.questionsH}</label>
-            <input id="visit-q" value={text} maxLength={200} ref={(el) => el?.focus()} placeholder={r.questionPh} onChange={(e) => setText(e.target.value)} className="h-10 min-w-0 flex-1 rounded-[10px] border border-white/20 bg-white/[.06] px-3 text-[0.875rem] text-white placeholder:text-[#A9B3B1]" data-testid="visit-q-input" />
+            <input id="visit-q" value={text} maxLength={200} ref={(el) => el?.focus()} placeholder={r.questionPh} onChange={(e) => setText(e.target.value)} className="h-10 min-w-0 flex-1 rounded-[10px] border border-white/20 bg-white/6 px-3 text-[0.875rem] text-white placeholder:text-[#A9B3B1]" data-testid="visit-q-input" />
             <button type="submit" disabled={busy || !text.trim()} className="h-10 rounded-[10px] bg-[#7FDCB5] px-4 text-[0.875rem] font-bold text-[#14201E] disabled:opacity-60" data-testid="visit-q-add">{r.questionAdd}</button>
           </form>
         ) : (

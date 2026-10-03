@@ -53,6 +53,19 @@ describe('structured logger with redaction (QA N2)', () => {
     for (const line of m.lines) expect(line.match(/"requestId"/g), line).toHaveLength(1); // M5: requestId raz na linię (binding child loggera, bez dubla w polach)
   });
 
+  it('GET /v1/plans at LOG_LEVEL=info does not log ip or country; other routes still log ip', async () => {
+    const m = memStream();
+    h = await createHarness({ env: { LOG_LEVEL: 'info' }, logStream: m.stream });
+    await h.api('GET', '/v1/plans', { headers: { 'cf-ipcountry': 'PL' } });
+    await h.api('GET', '/v1/status');
+    const plans = m.records().find((r) => r.msg === 'request completed' && r.path === '/v1/plans');
+    const status = m.records().find((r) => r.msg === 'request completed' && r.path === '/v1/status');
+    expect(plans).toBeTruthy();
+    expect(plans).not.toHaveProperty('ip');
+    expect(JSON.stringify(plans)).not.toMatch(/cf-ipcountry|"country"/);
+    expect(status).toHaveProperty('ip');
+  });
+
   it('500 is logged with requestId (and returned in X-Request-Id), without request body, query or secrets from the error text', async () => {
     const m = memStream();
     h = await createHarness({ env: { LOG_LEVEL: 'info' }, logStream: m.stream });

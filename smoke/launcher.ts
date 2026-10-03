@@ -58,7 +58,9 @@ const config = loadConfig({
   DATABASE_URL: url, JWT_SECRET: 'smoke-'.padEnd(48, 'x'), ENCRYPTION_KEY: generateKeyB64(), BASE_DOMAIN: 'ns.example.test',
   APP_URL: FRONT, CORS_ORIGIN: FRONT, PORT: String(PORT), PAYPAL_ENABLED: process.env.PAYPAL_ENABLED ?? 'false',
   NODE_MEMORY_MB: '4000', NODE_RESERVE_MB: '3000', INSTANCE_MEM_LIMIT_MB: '192',
-  RATE_LIMIT_MAX: '100000', RATE_LIMIT_AUTH_MAX: '100000', ...(process.env.SMOKE_ENV ? JSON.parse(process.env.SMOKE_ENV) : {}),
+  RATE_LIMIT_MAX: '100000', RATE_LIMIT_AUTH_MAX: '100000', RATE_LIMIT_LOGIN_ACCOUNT_MAX: '100000', RATE_LIMIT_MAGIC_LINK_ACCOUNT_MAX: '100000',
+  // qa/contract i smoke/flow.sh logują się tokenem z body i wysyłają Authorization: Bearer (domyślnie backend ma tylko cookie)
+  SESSION_BEARER_ENABLED: 'true', ...(process.env.SMOKE_ENV ? JSON.parse(process.env.SMOKE_ENV) : {}),
 });
 const db = new pg.Pool({ connectionString: url, max: 20 });
 await migrate(db);
@@ -92,8 +94,12 @@ setInterval(() => void queue.drain().catch((e: Error) => console.error('drain', 
 
 /** POST /pay?sub=<subscriptionId> → signed Stripe-like webhooks (checkout.session.completed + invoice.paid) through the real HTTP route */
 async function pay(subscriptionId: string) {
-  const pl = (await db.query('SELECT p.price_minor, p.currency FROM subscriptions s JOIN plans p ON p.id=s.plan_id WHERE s.id=$1', [subscriptionId])).rows[0];
-  const amount = Number(pl.price_minor), currency = String(pl.currency).toLowerCase();
+  // Cena jest snapshotem na subskrypcji. plans.price_minor/currency usunęła migracja 018.
+  const pl = (await db.query('SELECT plan_id, locked_price_minor, price_currency FROM subscriptions WHERE id=$1', [subscriptionId])).rows[0];
+  if (!pl) throw new Error(`subscription ${subscriptionId} not found`);
+  const trial = pl.plan_id === 'trial';
+  const amount = trial ? 0 : Number(pl.locked_price_minor);
+  const currency = String(trial ? 'EUR' : pl.price_currency).toLowerCase();
   const now = new Date();
   const providerSubId = `sub_fake_${subscriptionId.slice(0, 8)}`;
   const send = async (ev: object) => {

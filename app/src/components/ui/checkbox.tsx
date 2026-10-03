@@ -8,7 +8,7 @@ export const Checkbox = forwardRef<ElementRef<typeof CheckboxPrimitive.Root>, Co
     <CheckboxPrimitive.Root
       ref={ref}
       className={cn(
-        'mt-0.5 flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md border-2 border-input-border bg-surface text-primary-foreground data-[state=checked]:border-primary data-[state=checked]:bg-primary aria-[invalid=true]:border-bad',
+        'mt-0.5 flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md border-2 border-input-border bg-surface text-primary-foreground data-[state=checked]:border-primary data-[state=checked]:bg-primary aria-invalid:border-bad',
         className,
       )}
       {...props}

@@ -390,7 +390,7 @@ export async function sendTest(ctx: Ctx, accountId: string, subscriptionId: stri
 // ------------------------------------------------------------------------------------------------ orchestrator
 
 interface InstRow { instance_id: string; subdomain: string; settings: Record<string, any> | null; account_tz: string | null; data: GlucoseSnapshot | null; sensor_life: number | null }
-interface StateRow { rule: AlertRule; since: Date; last_sent_at: Date | null; snooze_until: Date | null; acked_by: string | null; key: string | null }
+interface StateRow { rule: AlertRule; since: Date; last_sent_at: Date | null; last_queued_at: Date | null; snooze_until: Date | null; acked_by: string | null; key: string | null }
 
 /** Scheduler: reguły każdej działającej instancji → epizody → wiersze `queued` w alert_log */
 export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number }> {
@@ -420,7 +420,7 @@ export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number }> {
       if (v.state === 'off') {
         if (st) {
           await ctx.db.query('DELETE FROM alert_state WHERE instance_id=$1 AND rule=$2', [r.instance_id, rule.rule]);
-          // alarm był wysłany → rodzina dostaje „koniec alarmu” (inaczej nie wie, czy dalej trzeba działać)
+          // alarm dotarł do rodziny → dostaje też „koniec alarmu” (inaczej nie wie, czy dalej trzeba działać)
           if (st.last_sent_at && rule.telegram && RESOLVES.has(rule.rule)) {
             await ctx.db.query(
               `INSERT INTO alert_log(instance_id, rule, of_rule, at, value, telegram, email, status) VALUES ($1,'resolved',$2,$3,$4,true,false,'queued')`,
@@ -437,54 +437,115 @@ export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number }> {
       if (fresh) {
         await ctx.db.query(
           `INSERT INTO alert_state(instance_id, rule, since, key) VALUES ($1,$2,$3,$4)
-           ON CONFLICT (instance_id, rule) DO UPDATE SET since=EXCLUDED.since, key=EXCLUDED.key, last_sent_at=NULL, snooze_until=NULL, acked_by=NULL`,
+           ON CONFLICT (instance_id, rule) DO UPDATE SET since=EXCLUDED.since, key=EXCLUDED.key, last_sent_at=NULL, last_queued_at=NULL, snooze_until=NULL, acked_by=NULL`,
           [r.instance_id, rule.rule, now, v.key ?? null],
         );
       }
-      const lastSent = fresh ? null : st!.last_sent_at;
+      // rytm ponowień od późniejszego z: zakolejkowania, dostarczenia (ponowiona wysyłka nie skraca przerwy do następnego alarmu)
+      const lastQueued = fresh ? null : [st!.last_queued_at, st!.last_sent_at].reduce<Date | null>((m, x) => (x && (!m || new Date(x) > new Date(m)) ? x : m), null);
       const snoozed = !fresh && st!.snooze_until && new Date(st!.snooze_until).getTime() > nowMs;
       const acked = !fresh && !!st!.acked_by;
-      const due = !lastSent || (d.repeatMin !== null && !acked && nowMs - new Date(lastSent).getTime() >= d.repeatMin * MIN);
+      const due = !lastQueued || (d.repeatMin !== null && !acked && nowMs - new Date(lastQueued).getTime() >= d.repeatMin * MIN);
       if (!due || snoozed || (quietNow && !d.breaksQuiet) || (!rule.telegram && !rule.email)) continue;
+      // poprzedni alarm tego epizodu jeszcze się ponawia – drugi tylko by go zdublował
+      if (!fresh && (await ctx.db.query(`SELECT 1 FROM alert_log WHERE instance_id=$1 AND rule=$2 AND status='queued' AND at >= $3 LIMIT 1`, [r.instance_id, rule.rule, st!.since])).rowCount) continue;
       await ctx.db.query(
         `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, status) VALUES ($1,$2,$3,$4,$5,$6,'queued')`,
         [r.instance_id, rule.rule, now, v.value, rule.telegram, rule.email],
       );
-      await ctx.db.query('UPDATE alert_state SET last_sent_at=$3 WHERE instance_id=$1 AND rule=$2', [r.instance_id, rule.rule, now]);
+      await ctx.db.query('UPDATE alert_state SET last_queued_at=$3 WHERE instance_id=$1 AND rule=$2', [r.instance_id, rule.rule, now]);
       queued++;
     }
   }
   return { queued };
 }
 
-interface QueuedRow { id: string; instance_id: string; rule: AlertRule | 'test' | 'resolved'; of_rule: AlertRule | null; account_tz: string | null; value: number | null; telegram: boolean; email: boolean; subdomain: string; settings: Record<string, any> | null; account_id: string; account_email: string; locale: string; data: GlucoseSnapshot | null }
+/** ponowienia chwilowo nieudanej wysyłki: po 30 s, 1, 2 i 4 min (co najmniej co przebieg pętli) – potem status końcowy */
+export const DELIVERY_ATTEMPTS = 5;
+const RETRY_BASE_MS = 30_000;
+/** dzierżawa zajętego wiersza: dłuższa niż wysyłka do wszystkich odbiorców (timeout Telegrama 10 s na wiadomość) */
+const CLAIM_MS = 2 * MIN;
+const FLUSH_BUDGET_MS = 30_000;
+const FLUSH_MAX = 100;
 
-/** Scheduler: wysyłka kolejki – Telegram do odbiorców konta, e-mail do właściciela (outbox) */
-export async function flushAlerts(ctx: Ctx): Promise<{ sent: number; failed: number }> {
-  const now = ctx.clock.now();
-  const rows = (await ctx.db.query(
-    `SELECT l.id, l.instance_id, l.rule, l.of_rule, l.value, l.telegram, l.email, i.subdomain, i.settings, i.account_id, a.email AS account_email, a.locale, a.timezone AS account_tz, g.data
-       FROM alert_log l JOIN instances i ON i.id = l.instance_id JOIN accounts a ON a.id = i.account_id
-       LEFT JOIN glucose_snapshots g ON g.instance_id = l.instance_id
-      WHERE l.status = 'queued' ORDER BY l.id LIMIT 100`,
-  )).rows as QueuedRow[];
+type TgOutcome = 'ok' | 'blocked' | 'failed';
+interface Delivery { tg?: Record<string, TgOutcome>; names?: string[]; email?: 'ok' }
+interface ClaimedRow { id: string; instance_id: string; rule: AlertRule | 'test' | 'resolved'; of_rule: AlertRule | null; at: Date; value: number | null; telegram: boolean; email: boolean; attempts: number; delivery: Delivery | null; acked_at: Date | null }
+interface TargetRow { subdomain: string; settings: Record<string, any> | null; account_id: string; account_email: string; locale: string; account_tz: string | null; data: GlucoseSnapshot | null; since: Date | null }
+type FlushOutcome = 'sent' | 'partial' | 'failed' | 'skipped' | 'retry';
+
+/**
+ * Zajmuje najstarszy gotowy wiersz kolejki na CLAIM_MS. SKIP LOCKED + warunek na claimed_until: drugi orchestrator (albo
+ * równoległy przebieg) nigdy nie dostanie tego samego wiersza, a po awarii procesu wiersz wraca do kolejki po dzierżawie.
+ */
+async function claimNext(ctx: Ctx, now: Date): Promise<ClaimedRow | undefined> {
+  return (await ctx.db.query(
+    `UPDATE alert_log SET claimed_until = $2
+      WHERE id = (SELECT id FROM alert_log WHERE status = 'queued' AND (next_attempt_at IS NULL OR next_attempt_at <= $1)
+                    AND (claimed_until IS NULL OR claimed_until <= $1) ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
+      RETURNING id, instance_id, rule, of_rule, at, value, telegram, email, attempts, delivery, acked_at`,
+    [now, new Date(now.getTime() + CLAIM_MS)],
+  )).rows[0] as ClaimedRow | undefined;
+}
+
+/**
+ * Scheduler: wysyłka kolejki – Telegram do odbiorców konta, e-mail do właściciela (outbox); chwilowe błędy Telegrama ponawiane.
+ * `emails` = e-maile alarmów dodane do outboxu w tym przebiegu (także przy ponowieniu Telegrama).
+ */
+export async function flushAlerts(ctx: Ctx, opts: { budgetMs?: number } = {}): Promise<{ sent: number; failed: number; retrying: number; emails: number }> {
+  const started = Date.now();
+  const budget = opts.budgetMs ?? FLUSH_BUDGET_MS;
   let sent = 0;
   let failed = 0;
-  for (const r of rows) {
-    const loc: 'pl' | 'en' = r.locale?.startsWith('pl') ? 'pl' : 'en';
-    const readings = r.data?.readings ?? [];
-    const last = readings.at(-1) ?? null;
-    const prev = last ? [...readings].reverse().find(([t]) => t <= last[0] - 4 * MIN && t >= last[0] - 6 * MIN) : undefined;
-    const base = { person: personOf(r.subdomain), value: r.value, units: unitsOf(r.settings), locale: r.locale, last, delta5: last && prev ? last[1] - prev[1] : null };
-    const msg = r.rule === 'resolved'
-      ? { title: `✅ ${base.person}: ${T(loc, 'koniec alarmu', 'alarm over')} – ${ruleLabel(r.of_rule ?? 'low', r.locale)}`, detail: '' }
-      : alertMessage(r.rule, base);
-    const tgText = telegramAlert(r.rule, { ...base, now: now.getTime(), timeZone: tzOf(r.settings, r.account_tz), ofRule: r.of_rule });
-    const delivered: string[] = [];
-    let attempted = 0;
-    let ok = 0;
+  let retrying = 0;
+  let emails = 0;
+  for (let n = 0; n < FLUSH_MAX && Date.now() - started < budget; n++) {
+    const now = ctx.clock.now();
+    const r = await claimNext(ctx, now);
+    if (!r) break;
+    const out = await deliverOne(ctx, r, now);
+    if (out.email) emails++;
+    if (out.outcome === 'sent' || out.outcome === 'partial') sent++;
+    else if (out.outcome === 'failed') failed++;
+    else if (out.outcome === 'retry') retrying++;
+  }
+  return { sent, failed, retrying, emails };
+}
+
+async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome: FlushOutcome; email: boolean }> {
+  const x = (await ctx.db.query(
+    `SELECT i.subdomain, i.settings, i.account_id, a.email AS account_email, a.locale, a.timezone AS account_tz, g.data,
+            (SELECT s.since FROM alert_state s WHERE s.instance_id = i.id AND s.rule = $2) AS since
+       FROM instances i JOIN accounts a ON a.id = i.account_id LEFT JOIN glucose_snapshots g ON g.instance_id = i.id
+      WHERE i.id = $1`,
+    [r.instance_id, r.rule],
+  )).rows[0] as TargetRow | undefined;
+  const attempt = r.attempts + 1;
+  const d = { tg: { ...r.delivery?.tg } as Record<string, TgOutcome>, names: [...(r.delivery?.names ?? [])], email: r.delivery?.email };
+  const isAlarm = r.rule !== 'test' && r.rule !== 'resolved';
+  // epizod minął (albo trwa już nowy) lub ktoś się tym zajmuje – spóźniony alarm tylko by mylił
+  const ended = (ackedAt: Date | null, since: Date | null) => isAlarm && (!!ackedAt || !since || new Date(since).getTime() > new Date(r.at).getTime());
+  // „Zajmuję się” obsługuje równolegle pętla Telegrama – w trakcie wysyłki stan czytany ponownie przed każdym kolejnym kanałem
+  const endedNow = async () => {
+    if (!isAlarm) return false;
+    const s = (await ctx.db.query(
+      'SELECT l.acked_at, s.since FROM alert_log l LEFT JOIN alert_state s ON s.instance_id = l.instance_id AND s.rule = l.rule WHERE l.id = $1',
+      [r.id],
+    )).rows[0] as { acked_at: Date | null; since: Date | null } | undefined;
+    return !s || ended(s.acked_at, s.since);
+  };
+  let over = !x || ended(r.acked_at, x.since);
+  const okBefore = d.names.length + (d.email ? 1 : 0);
+  let emailQueued = false;
+  let pending = false;
+  let lastError: string | null = null;
+  let sends = 0;
+  if (x && !over) {
+    const loc: 'pl' | 'en' = x.locale?.startsWith('pl') ? 'pl' : 'en';
+    const base = messageBase(x, r.value);
     if (r.telegram && ctx.telegram) {
-      const rec = (await ctx.db.query('SELECT id, chat_id, name FROM alert_recipients WHERE account_id=$1 AND enabled ORDER BY created_at', [r.account_id])).rows as { id: string; chat_id: string; name: string }[];
+      const tgText = telegramAlert(r.rule, { ...base, now: now.getTime(), timeZone: tzOf(x.settings, x.account_tz), ofRule: r.of_rule });
+      const rec = (await ctx.db.query('SELECT id, chat_id, name FROM alert_recipients WHERE account_id=$1 AND enabled ORDER BY created_at', [x.account_id])).rows as { id: string; chat_id: string; name: string }[];
       const panel = panelLink(ctx.config.appUrl);
       const buttons: TelegramButton[] = [
         ...(r.rule === 'test' || (r.rule !== 'resolved' && RULE_DEFS[r.rule].buttons)
@@ -492,35 +553,90 @@ export async function flushAlerts(ctx: Ctx): Promise<{ sent: number; failed: num
           : []),
         ...(panel && r.rule !== 'resolved' ? [{ text: T(loc, '📈 Otwórz wykres', '📈 Open the chart'), url: `${panel}/dashboard/today` }] : []),
       ];
-      const names: string[] = [];
-      for (const x of rec) {
-        attempted++;
-        const res = await ctx.telegram.send(x.chat_id, tgText, buttons, { html: true });
+      for (const p of rec) {
+        if (d.tg[p.id] === 'ok' || d.tg[p.id] === 'blocked') continue;
+        if (sends > 0 && (await endedNow())) {
+          over = true;
+          break;
+        }
+        sends++;
+        const res = await ctx.telegram.send(p.chat_id, tgText, buttons, { html: true });
         if (res.ok) {
-          ok++;
-          names.push(x.name);
+          d.tg[p.id] = 'ok';
+          d.names.push(p.name);
         } else if (res.error === 'blocked') {
-          // czat zablokował bota – przestajemy do niego pisać (klient widzi to na liście odbiorców)
-          await ctx.db.query('UPDATE alert_recipients SET enabled=false WHERE id=$1', [x.id]);
+          // czat zablokował bota – przestajemy do niego pisać (klient widzi to na liście odbiorców); bez ponowień
+          d.tg[p.id] = 'blocked';
+          await ctx.db.query('UPDATE alert_recipients SET enabled=false WHERE id=$1', [p.id]);
+        } else {
+          d.tg[p.id] = 'failed';
+          pending = true;
+          lastError = 'telegram_send_failed';
         }
       }
-      if (names.length) delivered.push(`${names.join(', ')} · Telegram`);
     }
-    if (r.email && r.rule !== 'resolved') {
-      attempted++;
+    const wantEmail = r.email && r.rule !== 'resolved' && !d.email;
+    if (wantEmail && !over && sends > 0 && (await endedNow())) over = true;
+    if (wantEmail && !over) {
       const link = `${ctx.config.appUrl.replace(/\/$/, '')}/dashboard/alerts`;
-      const queuedMail = await enqueueEmail(ctx.db, now, { to: r.account_email, template: 'glucose_alert', payload: { locale: r.locale, title: msg.title, detail: msg.detail, link }, dedupeKey: `alert:${r.id}` });
-      if (queuedMail) {
-        ok++;
-        delivered.push(T(loc, 'e-mail', 'e-mail'));
-      }
+      // w outboxie tylko id alarmu – treść (osoba, wartość) składa alertMailPayload przy wysyłce;
+      // dedupe po id: po ponowieniu (albo awarii między zapisami) ten sam mail nie trafi do kolejki drugi raz
+      await enqueueEmail(ctx.db, now, { to: x.account_email, template: 'glucose_alert', payload: { locale: x.locale, alertId: String(r.id), link }, dedupeKey: `alert:${r.id}` });
+      d.email = 'ok';
+      emailQueued = true;
     }
-    const status = attempted === 0 ? 'skipped' : ok === 0 ? 'failed' : ok < attempted ? 'partial' : 'sent';
-    if (status === 'sent' || status === 'partial') sent++;
-    else if (status === 'failed') failed++;
-    await ctx.db.query(`UPDATE alert_log SET status=$2, delivered=$3, sent_at=$4 WHERE id=$1`, [r.id, status, delivered.join('; ') || null, now]);
   }
-  return { sent, failed };
+  const okNow = d.names.length + (d.email ? 1 : 0);
+  if (isAlarm && okNow > okBefore) {
+    await ctx.db.query(
+      'UPDATE alert_state SET last_sent_at=$3 WHERE instance_id=$1 AND rule=$2 AND since <= $4 AND (last_sent_at IS NULL OR last_sent_at < $3)',
+      [r.instance_id, r.rule, now, r.at],
+    );
+  }
+  const loc: 'pl' | 'en' = x?.locale?.startsWith('pl') ? 'pl' : 'en';
+  const delivered = [...(d.names.length ? [`${d.names.join(', ')} · Telegram`] : []), ...(d.email ? [T(loc, 'e-mail', 'e-mail')] : [])].join('; ') || null;
+  if (pending && !over && attempt < DELIVERY_ATTEMPTS) {
+    await ctx.db.query(
+      `UPDATE alert_log SET attempts=$2, next_attempt_at=$3, claimed_until=NULL, delivery=$4::jsonb, delivered=$5, last_error=$6 WHERE id=$1`,
+      [r.id, attempt, new Date(now.getTime() + RETRY_BASE_MS * 2 ** (attempt - 1)), JSON.stringify(d), delivered, lastError],
+    );
+    return { outcome: 'retry', email: emailQueued };
+  }
+  const notOk = Object.values(d.tg).filter((s) => s !== 'ok').length;
+  const status: Exclude<FlushOutcome, 'retry'> = okNow === 0 ? (notOk === 0 ? 'skipped' : 'failed') : notOk > 0 ? 'partial' : 'sent';
+  await ctx.db.query(
+    `UPDATE alert_log SET status=$2, attempts=$3, next_attempt_at=NULL, claimed_until=NULL, delivery=$4::jsonb, delivered=$5, last_error=$6, sent_at=$7 WHERE id=$1`,
+    [r.id, status, attempt, JSON.stringify(d), delivered, over ? 'episode_over' : lastError, now],
+  );
+  return { outcome: status, email: emailQueued };
+}
+
+/** osoba, wartość alarmu i bieżący odczyt ze skrótu glukozy (strzałka, zmiana w 5 min) */
+function messageBase(x: { subdomain: string; settings: Record<string, any> | null; locale: string; data: GlucoseSnapshot | null }, value: number | null) {
+  const readings = x.data?.readings ?? [];
+  const last = readings.at(-1) ?? null;
+  const prev = last ? [...readings].reverse().find(([t]) => t <= last[0] - 4 * MIN && t >= last[0] - 6 * MIN) : undefined;
+  return { person: personOf(x.subdomain), value, units: unitsOf(x.settings), locale: x.locale, last, delta5: last && prev ? last[1] - prev[1] : null };
+}
+
+/**
+ * Outbox: treść e-maila alarmu w chwili wysyłki. email_outbox trzyma tylko { locale, alertId, link } – bez wartości
+ * cukru i imienia (dane zdrowotne są w alert_log i skrócie glukozy, usuwanych z instancją). Alarm już usunięty →
+ * ogólna wiadomość „zajrzyj do panelu” bez treści.
+ */
+export async function alertMailPayload(ctx: Ctx, p: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const id = typeof p.alertId === 'string' && /^\d{1,18}$/.test(p.alertId) ? p.alertId : null;
+  const x = id ? (await ctx.db.query(
+    `SELECT l.rule, l.value, i.subdomain, i.settings, a.locale, g.data
+       FROM alert_log l JOIN instances i ON i.id = l.instance_id JOIN accounts a ON a.id = i.account_id
+       LEFT JOIN glucose_snapshots g ON g.instance_id = i.id
+      WHERE l.id = $1`,
+    [id],
+  )).rows[0] as { rule: AlertRule | 'test' | 'resolved'; value: number | null; subdomain: string; settings: Record<string, any> | null; locale: string; data: GlucoseSnapshot | null } | undefined : undefined;
+  const { title: _t, detail: _d, alertId: _a, ...rest } = p;
+  if (!x || x.rule === 'resolved') return rest;
+  const msg = alertMessage(x.rule, messageBase(x, x.value));
+  return { ...rest, locale: x.locale, title: msg.title, detail: msg.detail };
 }
 
 /** przycisk „Otwórz wykres” tylko dla publicznego https (Telegram odrzuca localhost i adresy prywatne) */
@@ -537,13 +653,13 @@ function panelLink(appUrl: string): string | null {
 const OFFSET_KEY = 'telegram_offset';
 
 /** Scheduler: wiadomości do bota – /start <kod> (dołączenie odbiorcy), /stop, przyciski „Zajmuję się” / „Drzemka 15 min” */
-export async function pollTelegram(ctx: Ctx): Promise<{ updates: number; linked: number }> {
+export async function pollTelegram(ctx: Ctx, opts: { timeoutSec?: number; signal?: AbortSignal } = {}): Promise<{ updates: number; linked: number }> {
   if (!ctx.telegram) return { updates: 0, linked: 0 };
-  const now = ctx.clock.now();
   const row = (await ctx.db.query(`SELECT value FROM admin_settings WHERE key=$1`, [OFFSET_KEY])).rows[0] as { value?: { offset?: number } } | undefined;
   const offset = Number(row?.value?.offset ?? 0);
-  const updates = await ctx.telegram.updates(offset);
+  const updates = await ctx.telegram.updates(offset, opts);
   if (!updates.length) return { updates: 0, linked: 0 };
+  const now = ctx.clock.now();
   let linked = 0;
   for (const u of updates) {
     if (u.callback) {

@@ -1,7 +1,7 @@
 import { ArrowRight, Bell, Clock, Database, FileText, Moon, Users } from 'lucide-react';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import { buttonVariants } from '@/components/ui/button';
 import { PageHeading } from '@/components/PageHeading';
 import { config, instanceHost } from '@/config';
@@ -42,7 +42,7 @@ function HeroVisual() {
   const names = [t('l2_vis_p1'), t('l2_vis_p2'), t('l2_vis_p3')];
   return (
     <div role="img" aria-label={t('l2_vis_label')} className="relative min-w-0 pb-[70px] lg:flex-[1_1_560px]">
-      <div className="overflow-hidden rounded-[18px] border border-border bg-surface shadow-[0_40px_80px_-40px_rgba(20,32,30,0.45)] sm:mr-[110px]">
+      <div className="overflow-hidden rounded-xl border border-border bg-surface shadow-[0_40px_80px_-40px_rgba(20,32,30,0.45)] sm:mr-[110px]">
         <div className="flex items-center gap-2 border-b border-border bg-surface2 px-3.5 py-2.5" aria-hidden="true">
           <span className="h-2.5 w-2.5 rounded-full bg-border" />
           <span className="h-2.5 w-2.5 rounded-full bg-border" />
@@ -173,7 +173,7 @@ export function Landing() {
     <Link
       to={ctaTo}
       onClick={() => update({ plan: 'trial' })}
-      className={cn(buttonVariants({ size: 'lg' }), 'group h-[54px] rounded-[14px] px-6 text-base no-underline shadow-[0_10px_26px_-10px_var(--primary)]', extra)}
+      className={cn(buttonVariants({ size: 'lg' }), 'group h-[54px] rounded-lg px-6 text-base no-underline shadow-[0_10px_26px_-10px_var(--primary)]', extra)}
     >
       {full ? t('cta_waitlist') : t('l2_cta_trial')}
       <ArrowRight aria-hidden="true" className="h-5 w-5 transition-transform group-hover:translate-x-0.5" />
@@ -200,14 +200,14 @@ export function Landing() {
           <span className="self-start rounded-full bg-primary-soft px-3 py-1.5 text-[0.8rem] font-semibold text-primary">{t('l2_eyebrow')}</span>
           <PageHeading
             title={t('l2_hero_a')}
-            className="!m-0 text-[clamp(2.3rem,4.2vw,3.5rem)] font-extrabold !leading-[0.98] tracking-[-0.05em] [text-wrap:balance]"
+            className="m-0! text-[clamp(2.3rem,4.2vw,3.5rem)] font-extrabold leading-[0.98]! tracking-tighter text-balance"
           >
             {' '}<span className="text-primary">{t('l2_hero_b')}</span>
           </PageHeading>
-          <p className="m-0 max-w-[580px] text-[1.15rem] leading-[1.55] text-muted [text-wrap:pretty] sm:text-[1.2rem]">{t('l2_hero_p')}</p>
+          <p className="m-0 max-w-[580px] text-[1.15rem] leading-[1.55] text-muted text-pretty sm:text-[1.2rem]">{t('l2_hero_p')}</p>
           <div className="flex flex-wrap items-center gap-3">
             {ctaPrimary()}
-            <Link to="/how" className={cn(buttonVariants({ variant: 'secondary', size: 'lg' }), 'h-[54px] rounded-[14px] px-[22px] text-base no-underline')}>
+            <Link to="/how" className={cn(buttonVariants({ variant: 'secondary', size: 'lg' }), 'h-[54px] rounded-lg px-[22px] text-base no-underline')}>
               {t('cta_how')}
             </Link>
           </div>
@@ -267,7 +267,7 @@ export function Landing() {
             </li>
             <li className="flex flex-col gap-2.5 rounded-[22px] bg-black p-7 text-[#FF453A]">
               <h3 className="m-0 inline-flex items-center gap-2 text-[1.25rem] font-extrabold tracking-[-0.02em] text-[#FF6B61]"><Moon aria-hidden="true" className="h-5 w-5" />{t('l2_ft_clock_h')}</h3>
-              <span aria-hidden="true" className="text-[4rem] font-extrabold leading-none tracking-[-0.05em]">74 →</span>
+              <span aria-hidden="true" className="text-[4rem] font-extrabold leading-none tracking-tighter">74 →</span>
               <p className="m-0 text-[0.9rem] leading-normal text-[#F08A82]">{t('l2_ft_clock_p')}</p>
             </li>
             {feats.map((f) => (
@@ -351,7 +351,7 @@ export function Landing() {
       </section>
 
       {/* ---------------- closing band ---------------- */}
-      <section aria-labelledby="band-h" className="bg-[var(--cta-bg)] text-white">
+      <section aria-labelledby="band-h" className="bg-(--cta-bg) text-white">
         <div className="wrap flex flex-wrap items-center justify-between gap-7 py-[72px]">
           <div className="flex max-w-[640px] flex-col gap-3">
             <h2 id="band-h" className="m-0 text-[clamp(1.9rem,3.6vw,2.75rem)] font-extrabold leading-[1.05] tracking-[-0.04em] text-white">{t('l2_band_h')}</h2>
@@ -363,7 +363,7 @@ export function Landing() {
           <Link
             to={ctaTo}
             onClick={() => update({ plan: 'trial' })}
-            className="group inline-flex h-14 items-center gap-2 whitespace-nowrap rounded-[14px] bg-white px-7 text-base font-extrabold text-[#0a5a4f] no-underline hover:bg-[#F6F4EF] hover:text-[#0a5a4f]"
+            className="group inline-flex h-14 items-center gap-2 whitespace-nowrap rounded-lg bg-white px-7 text-base font-extrabold text-[#0a5a4f] no-underline hover:bg-[#F6F4EF] hover:text-[#0a5a4f]"
           >
             {full ? t('cta_waitlist') : t('l2_cta_trial')}
             <ArrowRight aria-hidden="true" className="h-5 w-5 transition-transform group-hover:translate-x-0.5" />

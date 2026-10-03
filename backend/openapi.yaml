@@ -23,18 +23,50 @@ paths:
     get:
       tags: [public]
       summary: Liveness
+      description: Proces API odpowiada (nic więcej nie sprawdza). Healthcheck kontenera `api` w docker-compose. Zależności sprawdza `GET /readyz`.
       responses:
         '200': { description: OK, content: { application/json: { schema: { type: object, properties: { ok: { type: boolean } } } } } }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /readyz:
+    get:
+      tags: [public]
+      summary: Readiness (Postgres i Redis)
+      description: |
+        Bez autoryzacji. Sprawdza `SELECT 1` w Postgresie i `PING` Redisa (Redis tylko w prawdziwym runtime; tryb fake nie ma Redisa), równolegle, każde z limitem 2 s.
+        Dla load balancera, orkiestratora z wieloma replikami i zewnętrznego monitoringu. Access-log tylko na poziomie debug (jak `/healthz`); nieudane sprawdzenie API zapisuje w logu jako `warn`.
+      responses:
+        '200':
+          description: Wszystkie zależności odpowiadają
+          content: { application/json: { schema: { type: object, required: [ok, checks], properties: { ok: { const: true }, checks: { type: object, additionalProperties: { enum: [ok, fail] }, description: 'np. {postgres: ok, redis: ok}' } } } } }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503':
+          description: Co najmniej jedna zależność nie odpowiada (`not_ready`); stan każdej w `checks`
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/Problem' }
+                  - { type: object, required: [checks], properties: { checks: { type: object, additionalProperties: { enum: [ok, fail] } } } }
   /v1/plans:
     get:
       tags: [public]
       summary: Plany i ceny (źródło prawdy dla landingu)
+      description: |
+        Jeden element = jeden moduł (trial, standard, plus). Ceny są zagnieżdżone: `prices[interval][currency].priceMinor`.
+        Plus nieaktywny (domyślnie, ceny 0) nie występuje na liście, dopóki admin go nie włączy.
+        `suggestedCurrency`: nagłówek `CF-IPCountry` (PL → PLN, strefa euro i reszta UE → EUR, reszta świata → USD); brak kraju → region z `Accept-Language`; brak obu → EUR.
+        `?currency=EUR|PLN|USD` nadpisuje podpowiedź (klient może wybrać walutę ręcznie). Kraj i adres IP nie są zapisywane. `CF-IPCountry` `XX` (nieznany) i `T1` (Tor) są jak brak nagłówka.
+        Każda komórka `prices[interval][currency]` ma `purchasable`. Fałszywy dostawca: true. Stripe: recurring i płatność jednorazowa używają `price_data`, gdy brak `stripe_price_id`, więc true także bez id. false tylko gdy dostawca wymaga id, a komórka go nie ma.
+        Tryb testowy (`FREE_PLAN_ONLY_TEST_MODE`): tylko plan trial.
+      parameters:
+        - { name: currency, in: query, required: false, schema: { enum: [EUR, PLN, USD] } }
       responses:
         '200':
-          description: Lista planów (cena 0 to zwykła wartość)
-          content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Plan' } } } } } }
+          description: Lista planów
+          content: { application/json: { schema: { type: object, required: [suggestedCurrency, items], properties: { suggestedCurrency: { enum: [EUR, PLN, USD] }, items: { type: array, items: { $ref: '#/components/schemas/Plan' } } } } } }
+        '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
   /v1/billing/capabilities:
@@ -73,6 +105,9 @@ paths:
     get:
       tags: [public]
       summary: Publiczny status i liczba wolnych miejsc
+      description: |
+        Stan liczony z sond instancji i heartbeatów pętli orchestratora (`orchestrator_heartbeats`). Bez sesji i bez danych klientów –
+        ten sam wynik dla każdego, `Cache-Control: public, max-age=30`.
       responses:
         '200': { description: Status, content: { application/json: { schema: { $ref: '#/components/schemas/PublicStatus' } } } }
         '429': { $ref: '#/components/responses/RateLimited' }
@@ -229,6 +264,7 @@ paths:
         Brak miejsc → 409 `capacity_full` (klient kieruje się na `/v1/waitlist`).
         Wiele instancji na konto: kolejny checkout zalogowanego konta zakłada KOLEJNĄ instancję (osobna subskrypcja). Limit `MAX_INSTANCES_PER_ACCOUNT` (domyślnie 5, w trybie testowym 3) → 409 `instance_limit_reached` (pola `limit` i `current` = ile instancji konto ma teraz); konto z niezapłaconą instancją (`past_due`, `suspended`, retencja) → 409 `outstanding_payment`. Porzucony checkout (`pending_payment`) jest ponownie użyty i nie liczy się do limitu.
         Metoda spoza `GET /v1/billing/capabilities` (`methods`) → 422 `method_not_available`; metoda niewspierająca waluty planu (BLIK/P24 poza PLN, `sepa_debit` poza EUR) → 422 `currency_not_supported_for_method` (`capabilities.currencies`). Plan za 0 nie sprawdza metody/waluty.
+        Komórka z `purchasable=false` (dostawca wymaga `stripe_price_id`, a komórka go nie ma) → 422 `price_not_purchasable`. Fałszywy dostawca i obecny Stripe (`price_data`, gdy brak id) mają `purchasable=true`.
         Semantyczny błąd `instanceSettings` (zakres per jednostka, złe jednostki, kolejność progów lub alarmów timeago) → 422 `invalid_instance_settings` z `errors[]` i czytelnym `detail`; nic nie jest zapisywane. `errors[].code` ∈ `out_of_range`, `wrong_units`, `threshold_order`, `timeago_order`; dokładne zakresy per jednostka (w tym lukę mmol 33,4–49 → `out_of_range`) opisuje schemat `InstanceSettings`.
         Konto zawieszone przez admina (`suspensionReason=admin`) → 409 problem+json (type `…/problems/suspended-by-admin`, code `suspended_by_admin`): płatność nie odblokuje konta.
       security: [{ bearer: [] }, { cookieAuth: [] }]
@@ -432,12 +468,13 @@ paths:
       description: |
         Wymaga `Idempotency-Key`. Plan zmienia dopiero webhook wpłaty (`invoice.paid` dla `recurring`, `payment_intent.succeeded` dla `manual_renewal`) z metadanymi `gh_kind=upgrade` i `gh_plan_id`; kwota musi równać się cenie planu docelowego albo kwocie tej płatności po rabacie (inaczej plan zostaje, a wpłata trafia do `manual_review`).
         Powrót z płatności: `CHECKOUT_SUCCESS_URL_TEMPLATE` z `ctx=upgrade`.
-        Błędy: 404 `plan_not_found` (plan nieznany, nieaktywny albo darmowy; także w trybie testowym `FREE_PLAN_ONLY_TEST_MODE`), 404 `subscription_not_found`, 409 `already_paid_plan` (instancja już na płatnym planie), 409 `upgrade_pending` (płatność przejścia przypięta u dostawcy, webhook w drodze), 409 `upgrade_not_allowed` (stan inny niż active/past_due/suspended albo retencja), 409 `suspended_by_admin`, 422 `method_not_available` / `currency_not_supported_for_method`.
+        Błędy: 404 `plan_not_found` (plan nieznany, nieaktywny albo darmowy; także w trybie testowym `FREE_PLAN_ONLY_TEST_MODE`), 404 `subscription_not_found`, 409 `already_paid_plan` (instancja już na płatnym planie i cel to nie Plus roczny), 409 `upgrade_pending` (płatność przejścia przypięta u dostawcy, webhook w drodze), 409 `upgrade_not_allowed` (stan inny niż active/past_due/suspended albo retencja), 409 `suspended_by_admin`, 422 `method_not_available` / `currency_not_supported_for_method` / `plus_yearly_only` (Plus z okresem miesięcznym) / `price_not_purchasable` (komórka nie do kupienia).
+        Standard miesięczny → Plus roczny: ta sama subskrypcja, przełączenie od razu po wpłacie (bez własnego prorata; rozliczenie niewykorzystanej części zostaje u operatora płatności). Nie powstaje druga subskrypcja.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }, { $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
       requestBody:
         required: true
-        content: { application/json: { schema: { type: object, additionalProperties: false, required: [planId], properties: { planId: { type: string, maxLength: 64 }, method: { enum: [card, blik, paypal, p24, sepa_debit], default: card }, promoCode: { type: string, maxLength: 40, description: 'Kod promocyjny – rabat od pierwszej płatności; zły → 422 promo_invalid (errors[0].code: not_found, expired, used_up, plan, currency, already_used, too_large)' } } } } }
+        content: { application/json: { schema: { type: object, additionalProperties: false, required: [planId], properties: { planId: { type: string, maxLength: 64 }, interval: { enum: [month, year] }, currency: { enum: [EUR, PLN, USD] }, method: { enum: [card, blik, paypal, p24, sepa_debit], default: card }, promoCode: { type: string, maxLength: 40, description: 'Kod promocyjny – rabat od pierwszej płatności; zły → 422 promo_invalid (errors[0].code: not_found, expired, used_up, plan, currency, already_used, too_large)' } } } } }
       responses:
         '201': { description: Sesja płatności, headers: { Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' } }, content: { application/json: { schema: { type: object, required: [subscriptionId, planId, payment], properties: { subscriptionId: { type: string, format: uuid }, planId: { type: string }, payment: { $ref: '#/components/schemas/PaymentInfo' } } } } } }
         '400': { $ref: '#/components/responses/Problem' }
@@ -736,7 +773,7 @@ paths:
       tags: [public]
       summary: Widok nauczycielki (Pakiet szkolny) – bez logowania
       description: |
-        Stan z ostatniego odczytu: `ok` (w progach rodzica), `low`, `high`, `stale` (odczyt starszy niż 20 min), `none` (jeszcze brak odczytów). `instruction` – słowa rodzica dla niskiego / wysokiego (przy `ok` puste). Bez wykresów i bez adresu Nightscouta. Nieznany albo wyłączony link → 404. `Cache-Control: no-store`, limit 30/min.
+        Stan z ostatniego odczytu: `ok` (w progach rodzica), `low`, `high`, `stale` (odczyt starszy niż 20 min), `none` (jeszcze brak odczytów). `instruction` – słowa rodzica dla niskiego / wysokiego (przy `ok` puste). Bez wykresów i bez adresu Nightscouta. Nieznany, wyłączony albo wygasły (`link.expiresAt`) link → 404. `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, limit 30/min.
       security: []
       parameters: [{ name: token, in: path, required: true, schema: { type: string } }]
       responses:
@@ -768,15 +805,13 @@ paths:
     post:
       tags: [public]
       summary: Podgląd ceny z kodem promocyjnym przed płatnością
-      description: Kod działa raz na konto i tylko na pierwszą płatność (zakup, przejście z okresu próbnego, ręczne odnowienie). Po rabacie płatność nie może spaść poniżej minimum dostawcy (EUR 0,50, PLN 2,00). Odrzucony → 422 `promo_invalid`, powód w `errors[0].code`. Publiczne (zamówienie zaczyna się przed rejestracją); „raz na konto” (`already_used`) sprawdza dopiero checkout. Limit 20/min.
+      description: Kod działa raz na konto i tylko na pierwszą płatność (zakup, przejście z okresu próbnego, ręczne odnowienie). Po rabacie płatność nie może spaść poniżej minimum dostawcy (EUR 0,50, PLN 2,00). Odrzucony → 422 `promo_invalid`, powód w `errors[0].code`; limit użyć (`used_up`) liczy też otwarte płatności z tym kodem innych kont (przez `CHECKOUT_TTL_HOURS`) – checkout rezerwuje miejsce pod blokadą kodu. Publiczne (zamówienie zaczyna się przed rejestracją); „raz na konto” (`already_used`) sprawdza dopiero checkout. Limit 20/min.
       security: []
       requestBody:
         required: true
         content: { application/json: { schema: { type: object, additionalProperties: false, required: [code, planId], properties: { code: { type: string, maxLength: 40 }, planId: { type: string, maxLength: 64 } } } } }
       responses:
         '200': { description: Cena po rabacie, content: { application/json: { schema: { type: object, required: [code, discountMinor, amountMinor, priceMinor, currency], properties: { code: { type: string }, percentOff: { type: [integer, 'null'] }, discountMinor: { type: integer }, amountMinor: { type: integer }, priceMinor: { type: integer }, currency: { type: string } } } } } }
-        '401': { $ref: '#/components/responses/Problem' }
-        '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
@@ -813,7 +848,7 @@ paths:
     post:
       tags: [me]
       summary: Nowy link dla nauczycielki (stary przestaje działać)
-      description: Link `APP_URL/s/<token>` otwiera widok nauczycielki bez logowania. Audyt `school.link_created`.
+      description: Link `APP_URL/s/<token>` otwiera widok nauczycielki bez logowania i wygasa po `SCHOOL_LINK_TTL_DAYS` (domyślnie 180) – ten sam POST tworzy nowy. W bazie tylko skrót SHA-256 tokenu i token zaszyfrowany. Audyt `school.link_created`.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
       responses:
@@ -1175,6 +1210,7 @@ paths:
         Wymaga `Idempotency-Key` (powtórka nie tworzy drugiego zlecenia). Kolejność w UI: najpierw klucz (`POST /v1/me/aaps/keys`), potem zlecenie.
         Błędy: 400 `version_not_allowed` (tag spoza listy z `GET /v1/me/aaps/versions`), 404 `aaps_key_not_found`/`subscription_not_found`, 409 `aaps_not_eligible`, `aaps_build_active` (osoba ma już zlecenie w kolejce/w toku),
         `aaps_limit_reached` (dzienny limit konta; pola `limit`, `resetsAt`), `aaps_storage_full` (5 plików / 500 MB na konto), 422 `validation_error` (`errors[].field`: version, keyId, consents, android, variant),
+        403 `aaps_build_not_entitled` gdy TA subskrypcja (`subscriptionId`) nie ma funkcji `aaps_build` (osoba z Plusem i drugą subskrypcją Standard buduje tylko dla Plusa). Sprawdzenie jest przy przyjęciu zlecenia: utrata funkcji blokuje nowe budowy, klucze i gotowe pliki zostają, zlecenie już w kolejce dobiega końca. `AAPS_BUILDER_ENABLED` domyślnie wyłączone (wtedy 503, zanim dojdzie do uprawnienia).
         503 `builder_unavailable` TYLKO gdy builder jest wyłączony albo niedostępny w chwili tworzenia zlecenia.
         Okno budowania, kod 75 hosta (za mało RAM) i brak miejsca na dysku NIE są błędami: zlecenie czeka w kolejce / wraca do niej z opóźnieniem.
       security: [{ bearer: [] }, { cookieAuth: [] }]
@@ -1709,17 +1745,38 @@ paths:
   /v1/admin/plans/{id}:
     put:
       tags: [admin]
-      summary: Zmiana planu – cena, nazwa, aktywność, długość okresu próbnego
+      summary: Zmiana planu jako całości – nazwa, opis, sprzedaż, polecany, tabela cen, funkcje, dni triala
       description: |
-        Nowa cena obowiązuje od nowych płatności; subskrypcje cykliczne zostają na cenie z chwili zakupu (webhook ją przyjmuje). Zmiana ceny czyści `stripe_price_id` (Checkout podaje cenę wprost). Plan zmieniony w panelu nie jest nadpisywany przez seed.
-        422 `validation_error`: `priceMinor` poniżej minimum dostawcy (`too_small`), cena dla planu próbnego (`trial_plan`), `trialDays` dla planu innego niż próbny (`not_trial`). Audyt `admin.plan.updated`.
+        Id to moduł: `trial`, `standard`, `plus`. Nowa cena i nowa liczba dni triala obowiązują od nowych zamówień; snapshot na subskrypcji zostaje. Zmiana ceny czyści `stripe_price_id` tej komórki. Plan zmieniony w panelu nie jest nadpisywany przez seed.
+        `prices[]` dopisuje albo zmienia komórkę (interval × currency). Plus z `interval=month` → 422 `plus_yearly_only`.
+        `features`: dodanie funkcji od razu dostają obecni klienci planu. Zabranie: `featureRemoval=retain` (domyślnie, source `retained` do końca nieprzerwanej subskrypcji) albo `end_of_period` (znikają po końcu opłaconego okresu).
+        `yearlyHintMinor` w odpowiedzi to podpowiedź (miesięczna × 12 × 0,8), nie wzór zapisu ceny rocznej.
+        422 `validation_error`: cena poniżej minimum (`too_small`), cena dla trialu (`trial_plan`), `trialDays` poza trialem (`not_trial`), nieznana funkcja (`unknown_feature`). Audyt `admin.plan.updated`. Zwykły użytkownik: 403.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
         required: true
-        content: { application/json: { schema: { type: object, additionalProperties: false, properties: { name: { type: string, maxLength: 60 }, priceMinor: { type: integer, minimum: 0 }, active: { type: boolean }, trialDays: { type: integer, minimum: 1, maximum: 90 } } } } }
+        content: { application/json: { schema: { $ref: '#/components/schemas/AdminPlanPatch' } } }
       responses:
         '200': { description: Plan, content: { application/json: { schema: { $ref: '#/components/schemas/AdminPlan' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/plans/{id}/features/preview:
+    post:
+      tags: [admin]
+      summary: Podgląd liczby klientów, których dotknie zmiana funkcji planu (bez zapisu)
+      description: 'Ta sama liczba, co przy późniejszym PUT z tym samym zestawem i trybem featureRemoval. Zwykły użytkownik: 403.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, additionalProperties: false, required: [features], properties: { features: { type: array, items: { type: string } }, featureRemoval: { enum: [retain, end_of_period], default: retain } } } } }
+      responses:
+        '200': { description: Liczba, content: { application/json: { schema: { type: object, required: [affectedCustomers], properties: { affectedCustomers: { type: integer, minimum: 0 } } } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
@@ -1894,7 +1951,7 @@ paths:
         '503': { $ref: '#/components/responses/Problem' }
 components:
   securitySchemes:
-    bearer: { type: http, scheme: bearer, bearerFormat: JWT, description: 'Okres przejściowy (SESSION_BEARER_ENABLED=true, domyślnie). Żądania z Bearer nie wymagają CSRF.' }
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT, description: 'Tylko przy SESSION_BEARER_ENABLED=true (domyślnie false; skrypty, testy). Żądania z Bearer nie wymagają CSRF.' }
     cookieAuth:
       type: apiKey
       in: cookie
@@ -1973,7 +2030,7 @@ components:
         status: { type: integer }
         code:
           type: string
-          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA. 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 403 `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu. Konsola admina – 404 `grant_not_found`; 422 `validation_failed` (PUT /v1/admin/settings/seats, gdy total < zajęte albo total > budżet pamięci węzła; errors[].field=total). Źródła danych – 422 `data_source_rejected` (producent odrzucił logowanie; powód w errors[].code – bad_credentials, terms, privacy_policy, verify_email, wrong_region, no_connection, locked), 429 `check_throttled` (Sprawdź ponownie częściej niż raz na minutę). Panel backupów hosta – 503 `backup_not_configured` (brak BACKUP_MANIFEST_PATH lub BACKUP_REQUESTS_DIR), 502 `backup_manifest_invalid` (manifest nieczytelny lub niezgodny ze schematem; treść pliku nie wraca w odpowiedzi ani w logu), 404 `backup_not_found`, 409 `last_ok_backup`, 429 `backup_run_too_soon` (nowe zlecenie uruchomienia częściej niż raz na 5 minut; może nieść `retryAfterSeconds`).
+          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA. 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 422 `plus_yearly_only` / `price_not_purchasable`; 403 `aaps_build_not_entitled` (ta subskrypcja nie ma funkcji `aaps_build`; osoba z Plusem i Standardem buduje tylko dla Plusa) / `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu. Konsola admina – 404 `grant_not_found`; 422 `validation_failed` (PUT /v1/admin/settings/seats, gdy total < zajęte albo total > budżet pamięci węzła; errors[].field=total). Źródła danych – 422 `data_source_rejected` (producent odrzucił logowanie; powód w errors[].code – bad_credentials, terms, privacy_policy, verify_email, wrong_region, no_connection, locked), 429 `check_throttled` (Sprawdź ponownie częściej niż raz na minutę). Alarmy – 404 `recipient_not_found`, 429 `test_throttled` (test częściej niż raz na minutę), 503 `telegram_unavailable` (bot Telegrama nieskonfigurowany). Kody promocyjne – 422 `promo_invalid` (powód w errors[].code), 409 `promo_exists`, 404 `promo_not_found`. Pakiet szkolny – 404 `not_found` (nieznany / wyłączony link nauczycielki). Gotowość – 503 `not_ready` (GET /readyz, Postgres lub Redis nie odpowiada; stan w `checks`). Panel backupów hosta – 503 `backup_not_configured` (brak BACKUP_MANIFEST_PATH lub BACKUP_REQUESTS_DIR), 502 `backup_manifest_invalid` (manifest nieczytelny lub niezgodny ze schematem; treść pliku nie wraca w odpowiedzi ani w logu), 404 `backup_not_found`, 409 `last_ok_backup`, 429 `backup_run_too_soon` (nowe zlecenie uruchomienia częściej niż raz na 5 minut; może nieść `retryAfterSeconds`).
         detail: { type: string }
         instance: { type: string }
         errors:
@@ -2173,7 +2230,7 @@ components:
       type: object
       required: [tokenType, expiresAt]
       description: |
-        Każde logowanie (signup, login, magic-link/verify, admin/login) ustawia cookie `gh_session` (httpOnly). Dopóki `SESSION_BEARER_ENABLED=true` (domyślnie, okres przejściowy) ciało zawiera też `token` (`tokenType=Bearer`) do nagłówka `Authorization`.
+        Każde logowanie (signup, login, magic-link/verify, admin/login) ustawia cookie `gh_session` (httpOnly). Przy `SESSION_BEARER_ENABLED=true` (domyślnie false) ciało zawiera też `token` (`tokenType=Bearer`) do nagłówka `Authorization`.
         Przy `SESSION_BEARER_ENABLED=false` (tryb cookie) ciało NIE zawiera `token`, a `tokenType=cookie`; nagłówek Authorization jest ignorowany.
       properties:
         token: { type: string, description: 'Tylko gdy SESSION_BEARER_ENABLED=true' }
@@ -2181,29 +2238,80 @@ components:
         expiresAt: { type: string, format: date-time }
     Plan:
       type: object
-      required: [id, name, priceMinor, currency, interval, intervalCount, maxInstances]
+      required: [id, name, description, tier, intervals, sortOrder, recommended, features, prices]
       properties:
-        id: { type: string }
+        id: { type: string, description: 'trial, standard albo plus' }
         name: { type: string }
-        priceMinor: { type: integer, minimum: 0, description: 'Grosze/centy; 0 to zwykła wartość' }
-        currency: { type: string, pattern: '^[A-Z]{3}$' }
-        interval: { enum: [day, week, month, year] }
-        intervalCount: { type: integer }
+        description: { type: string }
+        tier: { enum: [trial, standard, plus] }
+        intervals: { type: array, items: { enum: [month, year] } }
+        sortOrder: { type: integer }
+        recommended: { type: boolean }
+        trialDays: { type: [integer, 'null'], description: 'Długość okresu próbnego z ustawienia admina. null poza trialem. Zmiana nie rusza trwających subskrypcji.' }
         maxInstances: { type: integer }
+        features: { type: array, items: { $ref: '#/components/schemas/PlanFeature' } }
+        prices:
+          type: object
+          additionalProperties: false
+          description: 'prices[interval][currency].priceMinor. Brak komórki = brak ceny w tej walucie.'
+          properties:
+            month: { $ref: '#/components/schemas/PlanPriceByCurrency' }
+            year: { $ref: '#/components/schemas/PlanPriceByCurrency' }
+    PlanFeature:
+      type: object
+      required: [key, labelPl, labelEn]
+      properties:
+        key: { type: string }
+        labelPl: { type: string }
+        labelEn: { type: string }
+    PlanPriceByCurrency:
+      type: object
+      additionalProperties: false
+      properties:
+        EUR: { $ref: '#/components/schemas/PlanPrice' }
+        PLN: { $ref: '#/components/schemas/PlanPrice' }
+        USD: { $ref: '#/components/schemas/PlanPrice' }
+    PlanPrice:
+      type: object
+      required: [priceMinor, purchasable]
+      properties:
+        priceMinor: { type: integer, minimum: 0 }
+        purchasable:
+          type: boolean
+          description: 'Czy komórkę da się teraz kupić. Fałszywy dostawca: zawsze true. Stripe (recurring i jednorazowo) używa price_data, gdy brak stripe_price_id, więc true także bez id. false, gdy dostawca wymaga stripe_price_id, a go nie ma — checkout i upgrade zwracają wtedy 422 price_not_purchasable.'
+    Entitlement:
+      type: object
+      required: [key, source]
+      properties:
+        key: { type: string }
+        source: { enum: [plan, grant, retained] }
     Capacity:
       type: object
       properties: { total: { type: integer }, taken: { type: integer }, used: { type: integer }, free: { type: integer }, waitlist: { type: integer, description: 'Osoby na liście oczekujących (invited_at IS NULL). Pole dokładane przez GET /v1/admin/instances.' } }
     PublicStatus:
       type: object
-      required: [status, beta, capacity, instances]
+      required: [status, beta, capacity, instances, components, checkedAt]
       properties:
-        status: { const: operational }
+        status:
+          enum: [operational, degraded, outage]
+          description: 'outage – nie działa większość instancji albo stoi cały orchestrator; degraded – któryś komponent nie działa w pełni'
         beta: { type: boolean }
         capacity:
           type: object
           required: [total, taken, free]
           properties: { total: { type: integer }, taken: { type: integer }, free: { type: integer } }
         instances: { type: object, properties: { online: { type: integer }, offline: { type: integer } } }
+        components:
+          type: array
+          description: 'web i instances zawsze; alerts (pętla opieki: odczyty, alarmy, bot Telegrama) i background (rozliczenia, zakładanie instancji, poczta) tylko, gdy orchestrator zapisał heartbeat'
+          items:
+            type: object
+            additionalProperties: false
+            required: [code, state]
+            properties:
+              code: { enum: [web, instances, alerts, background] }
+              state: { enum: [operational, degraded, outage] }
+        checkedAt: { type: string, format: date-time }
     SystemVersion:
       type: object
       additionalProperties: false
@@ -2264,7 +2372,9 @@ components:
       required: [planId, subdomain, apiSecret]
       additionalProperties: false
       properties:
-        planId: { type: string }
+        planId: { type: string, description: 'Id katalogu (trial, standard, plus) albo stare id ceny (trial-14d, standard-month-eur, …)' }
+        interval: { enum: [month, year], description: 'Gdy planId to id katalogu płatnego. Plus + month → 422 plus_yearly_only.' }
+        currency: { enum: [EUR, PLN, USD] }
         subdomain: { type: string }
         apiSecret: { type: string, minLength: 12, maxLength: 64, description: 'API_SECRET Nightscouta (drukowalny ASCII bez spacji); szyfrowany AES-256-GCM, nigdy nie zwracany' }
         settings:
@@ -2345,11 +2455,12 @@ components:
         instanceUrl: { type: string, format: uri }
     Subscription:
       type: object
-      required: [id, status, plan, billingMode]
+      required: [id, status, plan, entitlements, billingMode]
       properties:
         id: { type: string, format: uuid }
         status: { enum: [pending, active, past_due, suspended, deleted] }
-        plan: { type: object, properties: { id: { type: string }, name: { type: string }, priceMinor: { type: integer }, currency: { type: string }, interval: { type: string }, intervalCount: { type: integer } } }
+        plan: { type: object, properties: { id: { type: string, description: 'Stare id ceny, jeśli zamówienie je miało (np. standard-month-eur), inaczej id katalogu' }, name: { type: string }, priceMinor: { type: integer }, currency: { type: string }, interval: { type: string }, intervalCount: { type: integer }, tier: { enum: [trial, standard, plus] } } }
+        entitlements: { type: array, items: { $ref: '#/components/schemas/Entitlement' }, description: 'Uprawnienia z zapisu subskrypcji (nie z żywej tabeli planu). source retained zostaje przy zwykłym odnowieniu.' }
         billingMode: { enum: [recurring, manual_renewal] }
         paymentMethod: { type: [string, 'null'] }
         blikMode: { type: [string, 'null'], enum: [recurring, manual_renewal, null] }
@@ -2645,25 +2756,60 @@ components:
         saved: { type: boolean }
         link:
           type: [object, 'null']
+          required: [url, createdAt, viewedAt, expiresAt]
           properties:
             url: { type: string, format: uri }
             createdAt: { type: [string, 'null'], format: date-time }
             viewedAt: { type: [string, 'null'], format: date-time, description: ostatnie otwarcie przez nauczycielkę }
+            expiresAt: { type: string, format: date-time, description: 'od tej chwili link daje 404 (SCHOOL_LINK_TTL_DAYS); zostaje w odpowiedzi, by rodzic widział, że trzeba utworzyć nowy' }
+    AdminPlanPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, maxLength: 80 }
+        description: { type: string, maxLength: 500 }
+        active: { type: boolean }
+        recommended: { type: boolean }
+        trialDays: { type: integer, minimum: 1, maximum: 90 }
+        prices:
+          type: array
+          items:
+            type: object
+            required: [interval, currency, priceMinor]
+            additionalProperties: false
+            properties:
+              interval: { enum: [month, year] }
+              currency: { enum: [EUR, PLN, USD] }
+              priceMinor: { type: integer, minimum: 0 }
+        features: { type: array, items: { type: string } }
+        featureRemoval: { enum: [retain, end_of_period] }
     AdminPlan:
       type: object
-      required: [id, name, priceMinor, currency, interval, intervalCount, active, trial, subscribers, minPriceMinor]
+      required: [id, name, description, tier, active, recommended, sortOrder, intervals, planVersion, features, prices, yearlyHintMinor, subscribers]
       properties:
         id: { type: string }
         name: { type: string }
-        priceMinor: { type: integer }
-        currency: { type: string }
-        interval: { enum: [day, week, month, year] }
-        intervalCount: { type: integer }
+        description: { type: string }
+        tier: { enum: [trial, standard, plus] }
         active: { type: boolean }
-        trial: { type: boolean }
+        recommended: { type: boolean }
+        sortOrder: { type: integer }
+        intervals: { type: array, items: { type: string } }
+        planVersion: { type: integer }
+        trialDays: { type: [integer, 'null'] }
+        features: { type: array, items: { $ref: '#/components/schemas/PlanFeature' } }
+        prices: { type: object, additionalProperties: true }
+        yearlyHintMinor:
+          type: object
+          description: 'Podpowiedź ceny rocznej (miesięczna × 12 × 0,8) per waluta. Nie jest zapisywana jako cena.'
+          additionalProperties: false
+          properties:
+            EUR: { type: [integer, 'null'] }
+            PLN: { type: [integer, 'null'] }
+            USD: { type: [integer, 'null'] }
         subscribers: { type: integer }
         editedAt: { type: [string, 'null'], format: date-time }
-        minPriceMinor: { type: integer, description: minimum dostawcy dla waluty planu }
+        minPriceMinor: { type: [integer, 'null'] }
     PromoCode:
       type: object
       required: [code, redemptions, active, createdAt]

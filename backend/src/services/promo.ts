@@ -3,6 +3,7 @@ import type { Ctx } from '../ctx.js';
 import type { Queryable } from '../db.js';
 import { audit } from './audit.js';
 import { ProblemError } from './errors.js';
+import { promoMatchesPlan, resolveOffer, type PlanOffer } from './plans.js';
 
 /*
  * Cennik (panel admina) i kody promocyjne.
@@ -22,22 +23,41 @@ interface PromoRow {
   code: string; percent_off: number | null; amount_off_minor: number | null; currency: string | null; plan_ids: string[] | null;
   max_redemptions: number | null; redemptions: number; valid_until: Date | null; active: boolean; note: string | null; created_at: Date;
 }
-interface PlanLike { id: string; price_minor: number; currency: string }
+interface PlanLike { id: string; price_minor: number; currency: string; catalogId?: string; legacyId?: string | null; publicId?: string; tier?: string }
 
 const normCode = (c: string) => c.trim().toUpperCase();
+/** jak długo otwarta płatność z kodem trzyma miejsce w limicie użyć – tyle, ile żyje sesja Checkout */
+export const promoHoldMs = (ctx: Ctx) => ctx.config.checkoutTtlHours * 3_600_000;
 const reject = (reason: string, msg: string): never => {
   throw new ProblemError(422, 'promo_invalid', msg, { errors: [{ field: 'promoCode', code: reason, message: msg }] });
 };
 
+/**
+ * Otwarte płatności z kodem innych kont – trzymają miejsce w limicie użyć, dopóki żyje ich sesja Checkout
+ * (`holdMs` = CHECKOUT_TTL_HOURS). Starsza rezerwacja już nie blokuje; gdyby mimo to została zapłacona – markPromoUsed.
+ */
+async function heldByOthers(q: Queryable, code: string, accountId: string | null, now: Date, holdMs: number): Promise<number> {
+  return (await q.query(
+    `SELECT count(*)::int AS n FROM promo_redemptions WHERE code=$1 AND status='pending' AND created_at > $2 AND ($3::uuid IS NULL OR account_id <> $3)`,
+    [code, new Date(now.getTime() - holdMs), accountId],
+  )).rows[0].n as number;
+}
+const usedUp = async (q: Queryable, p: PromoRow, accountId: string | null, now: Date, holdMs: number) =>
+  p.max_redemptions !== null && p.redemptions + (await heldByOthers(q, p.code, accountId, now, holdMs)) >= p.max_redemptions;
+
 /** rabat kodu dla planu (bez zapisu); odrzucony → 422 promo_invalid z powodem w errors[0].code */
-export async function quotePromo(q: Queryable, now: Date, accountId: string | null, rawCode: string, plan: PlanLike) {
+export async function quotePromo(q: Queryable, now: Date, accountId: string | null, rawCode: string, plan: PlanLike, holdMs: number) {
   const code = normCode(rawCode);
   const p = (await q.query('SELECT * FROM promo_codes WHERE code=$1', [code])).rows[0] as PromoRow | undefined;
   if (!p || !p.active) return reject('not_found', 'This code does not exist or is no longer active');
   if (p.valid_until && new Date(p.valid_until).getTime() <= now.getTime()) return reject('expired', 'This code has expired');
-  if (p.max_redemptions !== null && p.redemptions >= p.max_redemptions) return reject('used_up', 'This code has been used up');
+  if (await usedUp(q, p, accountId, now, holdMs)) return reject('used_up', 'This code has been used up');
   if (plan.price_minor <= 0) return reject('plan', 'This code is not valid for this plan');
-  if (p.plan_ids?.length && !p.plan_ids.includes(plan.id)) return reject('plan', 'This code is not valid for this plan');
+  const offerLike = {
+    catalogId: plan.catalogId ?? plan.id, publicId: plan.publicId ?? plan.id, legacyId: plan.legacyId ?? null,
+    priceMinor: plan.price_minor, currency: plan.currency, tier: plan.tier ?? 'standard',
+  } as PlanOffer;
+  if (!promoMatchesPlan(p.plan_ids, offerLike)) return reject('plan', 'This code is not valid for this plan');
   if (p.amount_off_minor !== null && p.currency !== plan.currency) return reject('currency', 'This code is for another currency');
   // bez konta (zamówienie przed rejestracją) ten warunek sprawdza dopiero checkout
   const used = accountId ? (await q.query(`SELECT 1 FROM promo_redemptions WHERE code=$1 AND account_id=$2 AND status='used'`, [code, accountId])).rowCount : 0;
@@ -49,23 +69,55 @@ export async function quotePromo(q: Queryable, now: Date, accountId: string | nu
 }
 export type PromoQuote = Awaited<ReturnType<typeof quotePromo>>;
 
-/** płatność z kodem otwarta: rezerwacja (pending) na konto i subskrypcję; ponowna próba nadpisuje rezerwację */
-export async function reservePromo(q: Queryable, now: Date, accountId: string, subscriptionId: string, quote: PromoQuote) {
-  await q.query(
+/**
+ * Płatność z kodem otwierana: rezerwacja (pending) na konto i subskrypcję – PRZED sesją u dostawcy; ponowna próba
+ * nadpisuje rezerwację. Wywołujący trzyma transakcję: wiersz kodu pod FOR UPDATE szereguje równoległe checkouty, więc
+ * ostatnie miejsce w limicie (zużyte + otwarte rezerwacje innych kont) dostaje tylko jeden. Kolejność blokad jak
+ * w markPromoUsed (kod → rezerwacja). Zwraca true, gdy rezerwacja jest nowa (do zwolnienia, jeśli sesja się nie uda).
+ */
+export async function reservePromo(tx: Queryable, now: Date, accountId: string, subscriptionId: string, quote: PromoQuote, holdMs: number): Promise<boolean> {
+  const p = (await tx.query('SELECT * FROM promo_codes WHERE code=$1 FOR UPDATE', [quote.code])).rows[0] as PromoRow | undefined;
+  if (!p || !p.active) return reject('not_found', 'This code does not exist or is no longer active');
+  if (p.valid_until && new Date(p.valid_until).getTime() <= now.getTime()) return reject('expired', 'This code has expired');
+  if (await usedUp(tx, p, accountId, now, holdMs)) return reject('used_up', 'This code has been used up');
+  const r = await tx.query(
     `INSERT INTO promo_redemptions(code, account_id, subscription_id, discount_minor, currency, status, created_at) VALUES ($1,$2,$3,$4,$5,'pending',$6)
      ON CONFLICT (code, account_id) DO UPDATE SET subscription_id=EXCLUDED.subscription_id, discount_minor=EXCLUDED.discount_minor,
-       currency=EXCLUDED.currency, created_at=EXCLUDED.created_at WHERE promo_redemptions.status = 'pending'`,
+       currency=EXCLUDED.currency, created_at=EXCLUDED.created_at WHERE promo_redemptions.status = 'pending'
+     RETURNING (xmax = 0) AS inserted`,
     [quote.code, accountId, subscriptionId, quote.discountMinor, quote.currency, now],
   );
+  if (!r.rowCount) return reject('already_used', 'You have already used this code');
+  return r.rows[0].inserted as boolean;
 }
 
-/** webhook wpłaty: rezerwacja tej subskrypcji → użyta, licznik kodu +1 */
+/** sesja u dostawcy nie powstała – nowa rezerwacja nie trzyma miejsca w limicie */
+export async function releasePromo(q: Queryable, accountId: string, subscriptionId: string, code: string) {
+  await q.query(`DELETE FROM promo_redemptions WHERE code=$1 AND account_id=$2 AND subscription_id=$3 AND status='pending'`, [code, accountId, subscriptionId]);
+}
+
+/**
+ * Webhook wpłaty: rezerwacja tej subskrypcji → użyta, licznik kodu +1 – warunkowo, nigdy ponad max_redemptions.
+ * Wpłata po wyczerpaniu limitu (np. stara sesja zapłacona po CHECKOUT_TTL_HOURS) jest przyjęta – klient zapłacił
+ * cenę z rabatem, a kod zostaje zużyty na tym koncie – ale trafia do audytu `promo.over_limit`.
+ */
 export async function markPromoUsed(q: Queryable, subscriptionId: string, now: Date) {
-  const used = (await q.query(
-    `UPDATE promo_redemptions SET status='used', used_at=$2 WHERE subscription_id=$1 AND status='pending' RETURNING code`,
-    [subscriptionId, now],
-  )).rows as { code: string }[];
-  for (const u of used) await q.query('UPDATE promo_codes SET redemptions = redemptions + 1 WHERE code=$1', [u.code]);
+  const codes = (await q.query(`SELECT code FROM promo_redemptions WHERE subscription_id=$1 AND status='pending' ORDER BY code`, [subscriptionId])).rows as { code: string }[];
+  for (const { code } of codes) {
+    const p = (await q.query('SELECT max_redemptions FROM promo_codes WHERE code=$1 FOR UPDATE', [code])).rows[0] as { max_redemptions: number | null } | undefined;
+    const used = await q.query(
+      `UPDATE promo_redemptions SET status='used', used_at=$3 WHERE subscription_id=$1 AND code=$2 AND status='pending' RETURNING account_id`,
+      [subscriptionId, code, now],
+    );
+    if (!used.rowCount || !p) continue;
+    const inc = await q.query('UPDATE promo_codes SET redemptions = redemptions + 1 WHERE code=$1 AND (max_redemptions IS NULL OR redemptions < max_redemptions)', [code]);
+    if (!inc.rowCount) {
+      await audit(q, now, {
+        actorType: 'provider', action: 'promo.over_limit', entityType: 'promo_code', entityId: code,
+        meta: { subscriptionId, accountId: used.rows[0].account_id, maxRedemptions: p.max_redemptions },
+      });
+    }
+  }
 }
 
 // ------------------------------------------------------------------------------------------------ klient
@@ -74,59 +126,15 @@ export const promoCheckBody = z.object({ code: z.string().trim().min(1).max(40),
 
 /** POST /v1/promo/check – podgląd ceny z kodem przed płatnością (publiczne: zamówienie zaczyna się przed rejestracją) */
 export async function checkPromo(ctx: Ctx, accountId: string | null, b: z.infer<typeof promoCheckBody>) {
-  const plan = (await ctx.db.query('SELECT id, price_minor, currency FROM plans WHERE id=$1 AND active', [b.planId])).rows[0] as PlanLike | undefined;
-  if (!plan) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
-  return quotePromo(ctx.db, ctx.clock.now(), accountId, b.code, plan);
+  const offer = await resolveOffer(ctx.db, { planId: b.planId });
+  if (!offer || !offer.active) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
+  return quotePromo(ctx.db, ctx.clock.now(), accountId, b.code, {
+    id: offer.publicId, price_minor: offer.priceMinor, currency: offer.currency, catalogId: offer.catalogId, legacyId: offer.legacyId, publicId: offer.publicId, tier: offer.tier,
+  }, promoHoldMs(ctx));
 }
 
-// ------------------------------------------------------------------------------------------------ admin: cennik
-
-export const planPatch = z.object({
-  name: z.string().trim().min(1).max(60).optional(),
-  priceMinor: z.number().int().min(0).max(1_000_000).optional(),
-  active: z.boolean().optional(),
-  /** tylko plan za 0 rozliczany w dniach (okres próbny): długość w dniach */
-  trialDays: z.number().int().min(1).max(90).optional(),
-}).strict();
-
-export async function adminPlans(ctx: Ctx) {
-  const rows = (await ctx.db.query(
-    `SELECT p.*, (SELECT count(*)::int FROM subscriptions s WHERE s.plan_id = p.id AND s.status IN ('active','past_due','provisioning')) AS subscribers
-       FROM plans p ORDER BY p.sort_order, p.id`,
-  )).rows;
-  return {
-    items: rows.map((p) => ({
-      id: p.id, name: p.name, priceMinor: p.price_minor, currency: p.currency, interval: p.interval, intervalCount: p.interval_count,
-      active: p.active, trial: p.price_minor === 0, subscribers: p.subscribers, editedAt: p.edited_at, minPriceMinor: p.price_minor === 0 ? 0 : minCharge(p.currency),
-    })),
-  };
-}
-
-/** PUT /v1/admin/plans/:id – cena / nazwa / aktywność / długość okresu próbnego */
-export async function adminUpdatePlan(ctx: Ctx, adminId: string, id: string, b: z.infer<typeof planPatch>) {
-  const p = (await ctx.db.query('SELECT * FROM plans WHERE id=$1', [id])).rows[0];
-  if (!p) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
-  const trial = p.price_minor === 0;
-  const errors: { field: string; code: string; message: string }[] = [];
-  if (b.priceMinor !== undefined) {
-    if (trial && b.priceMinor !== 0) errors.push({ field: 'priceMinor', code: 'trial_plan', message: 'The trial plan stays free – create a paid plan instead' });
-    if (!trial && b.priceMinor < minCharge(p.currency)) errors.push({ field: 'priceMinor', code: 'too_small', message: `At least ${minCharge(p.currency)} (provider minimum)` });
-  }
-  if (b.trialDays !== undefined && !(trial && p.interval === 'day')) errors.push({ field: 'trialDays', code: 'not_trial', message: 'Only the trial plan has a length in days' });
-  if (errors.length) throw new ProblemError(422, 'validation_error', 'Request validation failed', { errors });
-  const now = ctx.clock.now();
-  const priceChanged = b.priceMinor !== undefined && b.priceMinor !== p.price_minor;
-  await ctx.db.query(
-    `UPDATE plans SET name=COALESCE($2, name), price_minor=COALESCE($3, price_minor), active=COALESCE($4, active), interval_count=COALESCE($5, interval_count),
-       stripe_price_id = CASE WHEN $6 THEN NULL ELSE stripe_price_id END, edited_at=$7, edited_by=$8 WHERE id=$1`,
-    [id, b.name ?? null, b.priceMinor ?? null, b.active ?? null, b.trialDays ?? null, priceChanged, now, adminId],
-  );
-  await audit(ctx.db, now, {
-    actorType: 'admin', actorId: adminId, action: 'admin.plan.updated', entityType: 'plan', entityId: id,
-    meta: { ...(priceChanged ? { fromMinor: p.price_minor, toMinor: b.priceMinor, currency: p.currency } : {}), ...(b.active !== undefined ? { active: b.active } : {}), ...(b.trialDays !== undefined ? { trialDays: b.trialDays } : {}), ...(b.name ? { name: b.name } : {}) },
-  });
-  return (await adminPlans(ctx)).items.find((x) => x.id === id)!;
-}
+// Cennik w panelu: jeden plan = jeden moduł (src/services/plans.ts).
+export { adminPlans, adminPreviewFeatures, adminUpdatePlan, featurePreviewBody, planPatch } from './plans.js';
 
 // ------------------------------------------------------------------------------------------------ admin: kody promocyjne
 
@@ -158,7 +166,13 @@ export async function adminCreatePromo(ctx: Ctx, adminId: string, b: z.infer<typ
   const now = ctx.clock.now();
   if (b.validUntil && Date.parse(b.validUntil) <= now.getTime()) throw new ProblemError(422, 'validation_error', 'Request validation failed', { errors: [{ field: 'validUntil', code: 'past', message: 'The end date is in the past' }] });
   if (b.planIds?.length) {
-    const known = (await ctx.db.query('SELECT id FROM plans WHERE id = ANY($1::text[]) AND price_minor > 0', [b.planIds])).rows.map((r) => r.id as string);
+    const known = (await ctx.db.query(
+      `SELECT id FROM (
+         SELECT legacy_id AS id FROM plan_prices WHERE legacy_id IS NOT NULL AND price_minor > 0
+         UNION SELECT plan_id FROM plan_prices WHERE price_minor > 0
+       ) t WHERE id = ANY($1::text[])`,
+      [b.planIds],
+    )).rows.map((r) => r.id as string);
     const unknown = b.planIds.filter((x) => !known.includes(x));
     if (unknown.length) throw new ProblemError(422, 'validation_error', 'Request validation failed', { errors: [{ field: 'planIds', code: 'unknown_plan', message: `Unknown paid plan: ${unknown.join(', ')}` }] });
   }

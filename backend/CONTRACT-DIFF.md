@@ -1,7 +1,7 @@
 # CONTRACT-DIFF – rozbieżności backend ↔ front
 
 **Stan na 2026-10-03.** Porównanie z `app/src/api/CONTRACT.md` (istnieje; §10 to zgłoszenia UI/UX po smoke teście, `/workspace/smoke/SMOKE.md`) oraz z warstwą typów frontu `app/src/api/{types,ports,problem,http}.ts` i `UX-PLAN.md`.
-Źródło prawdy po stronie backendu: `openapi.yaml` (**99 ścieżek, 113 operacji**; test `schema.test.ts` sprawdza zgodność tras Fastify ze specyfikacją w obie strony). Rozdziały 1–5 to porównanie historyczne (model danych), rozdział 6 to **aktualny stan wdrożonych zmian** – w razie sprzeczności obowiązuje rozdział 6.
+Źródło prawdy po stronie backendu: `openapi.yaml` (**101 ścieżek, 115 operacji**; test `schema.test.ts` sprawdza zgodność tras Fastify ze specyfikacją w obie strony). Podgląd zmiany funkcji planu: `POST /v1/admin/plans/{id}/features/preview`. Komórka `GET /v1/plans` → `prices[interval][currency]` ma `purchasable` (boolean). Checkout i upgrade niekupowalnej komórki: 422 `price_not_purchasable`. Stripe w `stripe-provider.ts` nie wymaga `stripe_price_id` (recurring i płatność jednorazowa używają `price_data`), więc na prawdziwym Stripe i na atrapie `purchasable` jest true także bez id. Fałszywy dostawca zawsze true. `CF-IPCountry` `XX` i `T1` są jak brak kraju. Access-log `GET /v1/plans` nie zapisuje `ip`. `GET /v1/version` (publiczne, bez sesji i bez CSRF, ten sam globalny limit co `GET /v1/status`) → `{version, commit, builtAt, env}`. `GET /readyz` (publiczne, bez sesji, sonda gotowości) → 200 `{ok, checks}` albo 503 `not_ready` (Postgres `SELECT 1`, Redis `PING`). Pakiet szkolny (#42): `GET /v1/school/{token}` (widok nauczycielki bez logowania), `GET`/`PUT /v1/me/school`, `POST`/`DELETE /v1/me/school/link`. Rozdziały 1–5 to porównanie historyczne (model danych), rozdział 6 to **aktualny stan wdrożonych zmian** – w razie sprzeczności obowiązuje rozdział 6.
 
 Legenda: ✅ zgodne · ⚠️ różnica do decyzji · ❌ brak po stronie backendu.
 
@@ -115,7 +115,7 @@ Faktury (`GET /invoices`), zmiana planu, eksport danych, metryki/MRR, komponenty
 Testy: `test/integration/{session-csrf,retention-methods}.test.ts` (+ poprawki w `pass4`, `qa-contract`, `contract-backend`, `admin-suspend`, `state-machine`). openapi: **32 ścieżki, 33 operacje**.
 
 **A. Sesja w cookie httpOnly + CSRF (Bearer przejściowo działa)**
-- Logowanie/rejestracja/magic link/logowanie admina ustawiają cookie **`gh_session`** (`HttpOnly`, `Secure` wg `COOKIE_SECURE` – domyślnie tylko w `NODE_ENV=production`, `SameSite=Lax`, `Path=/`, `Max-Age` = czas życia tokenu: klient 12 h, admin 2 h). Ciało odpowiedzi `session` ma `tokenType` i `expiresAt`; pole `token` jest **opcjonalne** – zwracane tylko przy `SESSION_BEARER_ENABLED=true` (domyślnie; okres przejściowy). Przy `false`: `{tokenType:'cookie', expiresAt}` i nagłówek `Authorization` jest ignorowany.
+- Logowanie/rejestracja/magic link/logowanie admina ustawiają cookie **`gh_session`** (`HttpOnly`, `Secure` wg `COOKIE_SECURE` – domyślnie tylko w `NODE_ENV=production`, `SameSite=Lax`, `Path=/`, `Max-Age` = czas życia tokenu: klient 12 h, admin 2 h). Ciało odpowiedzi `session` ma `tokenType` i `expiresAt`; pole `token` jest **opcjonalne** – zwracane tylko przy `SESSION_BEARER_ENABLED=true` (domyślnie `false`; włączaj tylko dla skryptów/testów). Przy `false`: `{tokenType:'cookie', expiresAt}` i nagłówek `Authorization` jest ignorowany.
 - Nowy `GET /v1/auth/csrf` → `{csrfToken}` + cookie **`gh_csrf`** (nie httpOnly, `SameSite=Lax`, `Secure` wg `COOKIE_SECURE`/produkcja). Wzorzec double-submit; istniejące poprawne cookie jest ponownie używane.
 - `POST/PUT/PATCH/DELETE` uwierzytelnione cookie wymagają nagłówka **`X-CSRF-Token`** = cookie `gh_csrf` (porównanie stałoczasowe, sha256 + `timingSafeEqual`); brak/niezgodność ⇒ **403 `csrf_invalid`** (problem+json). Bez wymogu CSRF: żądania z `Authorization: Bearer`, webhooki Stripe (podpis), endpointy publiczne bez sesji (login, rejestracja, magic link, waitlist). Operacje dostępne cookie w openapi mają parametr `X-CSRF-Token` i odpowiedź 403 (także `POST /v1/auth/logout`).
 - Brak/wygasła/unieważniona sesja w cookie ⇒ **401 `invalid_token`** (Bearer: bez zmian, 401 `unauthorized`). Logout czyści `gh_session` i `gh_csrf` (`Max-Age=0`) i nadal podnosi `token_version` (wszystkie urządzenia).
@@ -181,8 +181,13 @@ Testy: `test/integration/qa-v3.test.ts` (sekcje M1–M6). openapi: nadal **32 ś
 ### 6.14 Numer wersji systemu
 - `GET /v1/version` (publiczne, bez sesji i bez CSRF, ten sam globalny limit co `GET /v1/status`) → `{version, commit, builtAt, env}`. `version` pochodzi wyłącznie z `backend/package.json` (semver, teraz `0.9.0-beta.1`). Front nie trzyma osobnego numeru. `commit` = skrót `APP_COMMIT` (albo `unknown`), `builtAt` = `APP_BUILT_AT` (ISO 8601 albo `null`), `env` = etykieta `NODE_ENV` bez hostów, ścieżek i sekretów.
 
-### 6.15 Panel backupów hosta (manifest na QNAP, bez dostępu do archiwów)
-Testy: `test/unit/host-backup.test.ts`, `test/integration/admin-host-backups.test.ts`, `test/integration/host-backup-alert.test.ts`. openapi: **99 ścieżek, 113 operacji**.
+### 6.15 Pakiet szkolny
+- Migracja `019_school.sql`: tabela `school_cards` (karta dziecka przy instancji, token linku dla nauczycielki).
+- `GET /v1/school/{token}` – publiczny widok nauczycielki, bez sesji i bez CSRF (`no-store`, `noindex`). Nieznany albo wyłączony link → 404.
+- `GET /v1/me/school`, `PUT /v1/me/school`, `POST /v1/me/school/link`, `DELETE /v1/me/school/link` – karta i link po stronie rodzica (sesja, CSRF na mutacjach).
+
+### 6.16 Panel backupów hosta (manifest na QNAP, bez dostępu do archiwów)
+Testy: `test/unit/host-backup.test.ts`, `test/integration/admin-host-backups.test.ts`, `test/integration/host-backup-alert.test.ts`. openapi: **101 ścieżek, 115 operacji**.
 
 - `GET /v1/admin/backups`, `POST /v1/admin/backups/run` (202), `DELETE /v1/admin/backups/{id}` (202, body `{ confirm: true }`). Sesja admina z 2FA, CSRF na mutacjach, audyt `admin.backup.run_requested` / `admin.backup.delete_requested` (bez treści błędów).
 - Komunikacja plikowa: `BACKUP_MANIFEST_PATH` (odczyt, schemat `HostBackupManifest` walidowany Ajv) i `BACKUP_REQUESTS_DIR` (jedyny zapis: `run-now.json`, `delete-<id>.json`, atomowo, 0600). Puste = 503 `backup_not_configured`. Zły manifest = 502 `backup_manifest_invalid` bez treści pliku. Brak pobierania i odtwarzania.

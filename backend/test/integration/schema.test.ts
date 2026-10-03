@@ -18,8 +18,10 @@ describe('schema constraints (real Postgres)', () => {
     await q(`INSERT INTO webhook_events(provider,event_id,type,payload,received_at) VALUES ('stripe','e1','t','{}',now())`);
     await expect(q(`INSERT INTO webhook_events(provider,event_id,type,payload,received_at) VALUES ('stripe','e1','t','{}',now())`)).rejects.toMatchObject({ code: '23505' });
     await q(`INSERT INTO webhook_events(provider,event_id,type,payload,received_at) VALUES ('other','e1','t','{}',now())`);
-    expect((await q(`SELECT price_minor FROM plans WHERE id='trial-14d'`)).rows[0].price_minor).toBe(0);
-    await expect(q(`INSERT INTO plans(id,name,price_minor,currency,interval) VALUES ('neg','n',-1,'EUR','month')`)).rejects.toMatchObject({ code: '23514' });
+    expect((await q(`SELECT price_minor FROM plan_prices WHERE legacy_id='standard-month-eur'`)).rows[0].price_minor).toBe(349);
+    expect((await q(`SELECT price_minor FROM plan_prices WHERE plan_id='plus' AND interval='year' AND currency='EUR'`)).rows[0].price_minor).toBe(0);
+    await expect(q(`INSERT INTO plan_prices(plan_id, interval, currency, price_minor) VALUES ('standard','year','USD',-1)`)).rejects.toMatchObject({ code: '23514' });
+    await expect(q(`INSERT INTO plan_prices(plan_id, interval, currency, price_minor) VALUES ('plus','month','EUR',1000)`)).rejects.toMatchObject({ code: '23514' });
   });
   it('subscription invariants: billing_mode enum, scheduled_deletion requires delete_after, several live subscriptions per account (migration 006)', async () => {
     const acc = (await h.ctx.db.query(`INSERT INTO accounts(email) VALUES ('s@x.co') RETURNING id`)).rows[0].id;

@@ -4,6 +4,7 @@ import { withTx } from '../db.js';
 import { computeMaxInstances } from '../domain/capacity.js';
 import { capacitySnapshot } from '../orchestrator/capacity.js';
 import { audit } from './audit.js';
+import { revokeGrantFeatures, syncGrantFeatures, trialDaysOf } from './plans.js';
 import { ProblemError } from './errors.js';
 import { enqueueEmail } from './outbox.js';
 import { readHostMetrics } from './host-metrics.js';
@@ -33,7 +34,11 @@ export function monthlyMinor(price: number, interval: string, count: number): nu
 interface PlanRow { id: string; name: string; price_minor: number; currency: string; interval: string; interval_count: number }
 
 async function plansOf(ctx: Ctx): Promise<PlanRow[]> {
-  return (await ctx.db.query(`SELECT id, name, price_minor, currency, interval, interval_count FROM plans WHERE active`)).rows as PlanRow[];
+  return (await ctx.db.query(
+    `SELECT COALESCE(pp.legacy_id, p.id) AS id, p.name, pp.price_minor, pp.currency, pp.interval, 1 AS interval_count
+       FROM plan_prices pp JOIN plans p ON p.id = pp.plan_id
+      WHERE p.is_active AND pp.price_minor > 0`,
+  )).rows as PlanRow[];
 }
 
 /** Cena „hosting” / „plus” do karty ustawień i wartości grantu. Plus = plan z id zawierającym „plus”, inaczej ta sama cena co hosting. */
@@ -134,6 +139,8 @@ export async function adminCreateGrant(ctx: Ctx, adminId: string, body: {
   const plans = await plansOf(ctx);
   const row = await withTx(ctx.db, async (tx) => {
     await tx.query(`DELETE FROM admin_grants WHERE subscription_id=$1`, [sub.id]);
+    await revokeGrantFeatures(tx, sub.id);
+    await syncGrantFeatures(tx, sub.id, body.plan, now);
     const ins = (await tx.query(
       `INSERT INTO admin_grants(subscription_id, plan, instance_ids, reason, note, notify, granted_by, granted_at, until)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
@@ -182,6 +189,7 @@ export async function adminRevokeGrant(ctx: Ctx, adminId: string, id: string) {
   const n = await withTx(ctx.db, async (tx) => {
     const g = (await tx.query(`DELETE FROM admin_grants WHERE id=$1 RETURNING subscription_id`, [id])).rows[0];
     if (!g) throw new ProblemError(404, 'grant_not_found', 'No such grant');
+    await revokeGrantFeatures(tx, g.subscription_id);
     await audit(tx, now, { actorType: 'admin', actorId: adminId, action: 'admin.grant.revoked', entityType: 'subscription', entityId: g.subscription_id, meta: { grantId: id } });
     return 1;
   });
@@ -250,7 +258,7 @@ export async function adminListPayments(ctx: Ctx) {
   }));
 }
 
-interface SubRev { id: string; status: string; plan_id: string; created_at: Date; updated_at: Date }
+interface SubRev { id: string; status: string; plan_id: string; created_at: Date; updated_at: Date; locked_price_minor: number | null; billing_interval: string | null; locked_interval_count: number | null; price_currency: string | null }
 
 function covered(grants: { subscription_id: string; granted_at: Date; until: Date | null }[], subId: string, start: Date, end: Date) {
   return grants.some((g) => g.subscription_id === subId && new Date(g.granted_at) < end && (g.until == null || new Date(g.until) > start));
@@ -258,17 +266,15 @@ function covered(grants: { subscription_id: string; granted_at: Date; until: Dat
 
 export async function adminRevenue(ctx: Ctx) {
   const now = ctx.clock.now();
-  const plans = await plansOf(ctx);
-  const planById = new Map(plans.map((p) => [p.id, p]));
   const subs = (await ctx.db.query(
-    `SELECT id, status, plan_id, created_at, updated_at FROM subscriptions WHERE status <> 'pending_payment'`,
+    `SELECT id, status, plan_id, created_at, updated_at, locked_price_minor, billing_interval, locked_interval_count, price_currency
+       FROM subscriptions WHERE status <> 'pending_payment'`,
   )).rows as SubRev[];
   const grants = (await ctx.db.query(`SELECT subscription_id, granted_at, until FROM admin_grants`)).rows as { subscription_id: string; granted_at: Date; until: Date | null }[];
 
   const live = (s: SubRev, start: Date, end: Date, current: boolean) => {
     if (new Date(s.created_at) >= end) return false;
-    const plan = planById.get(s.plan_id);
-    if (!plan || plan.price_minor <= 0) return false;
+    if (!s.locked_price_minor || s.locked_price_minor <= 0) return false;
     if (covered(grants, s.id, start, end)) return false;
     if (current) return s.status === 'active' || s.status === 'past_due';
     if (s.status === 'deleted' || s.status === 'failed') return new Date(s.updated_at) >= start;
@@ -279,8 +285,8 @@ export async function adminRevenue(ctx: Ctx) {
     const by = new Map<string, number>();
     for (const s of subs) {
       if (!live(s, start, end, current)) continue;
-      const plan = planById.get(s.plan_id)!;
-      by.set(plan.currency, (by.get(plan.currency) ?? 0) + monthlyMinor(plan.price_minor, plan.interval, plan.interval_count));
+      const currency = s.price_currency ?? 'EUR';
+      by.set(currency, (by.get(currency) ?? 0) + monthlyMinor(s.locked_price_minor ?? 0, s.billing_interval ?? 'month', s.locked_interval_count ?? 1));
     }
     return by;
   };
@@ -447,13 +453,13 @@ export async function adminLogs(ctx: Ctx, who: 'all' | 'admin' | 'customer' | 's
 export async function adminSettings(ctx: Ctx) {
   const cap = await capacitySnapshot(ctx);
   const plans = await plansOf(ctx);
-  const trial = plans.find((p) => p.price_minor === 0 && p.interval === 'day');
+  const trialDays = await trialDaysOf(ctx.db);
   const admins = (await ctx.db.query(`SELECT email FROM accounts WHERE role='admin' AND deleted_at IS NULL ORDER BY created_at, id`)).rows as { email: string }[];
   const a = ctx.config.aaps;
   return {
     seats: { total: cap.total, taken: cap.taken, waitlist: cap.waitlist },
     prices: tierPrices(plans),
-    trialDays: trial?.interval_count ?? 14,
+    trialDays,
     limits: {
       buildsPerDay: a.buildsPerDay,
       apkFiles: a.filesMax,

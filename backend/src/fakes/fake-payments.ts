@@ -13,6 +13,8 @@ import {
  */
 export class FakePaymentProvider implements PaymentProvider {
   readonly name = 'stripe';
+  /** Atrapa nie rozmawia ze Stripe, więc brak stripe_price_id nie blokuje zakupu. Test może nadpisać metodę. */
+  purchasablePrice(_stripePriceId: string | null): boolean { return true; }
   checkouts: Array<CheckoutRequest & CheckoutSession> = [];
   cancelled: Array<{ providerSubId: string; atPeriodEnd: boolean }> = [];
   resumed: string[] = [];

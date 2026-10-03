@@ -1,7 +1,7 @@
 import { pollGlucose } from '../services/glucose.js';
 import { syncJournal } from '../services/ns-sync.js';
 import type { Ctx } from '../ctx.js';
-import { withTx } from '../db.js';
+import { withAdvisoryLock, withTx } from '../db.js';
 import { DAY_MS } from '../domain/time.js';
 import { applyEvent, lockSub } from '../services/subscriptions.js';
 import { checkStaleSources } from '../services/data-sources.js';
@@ -11,6 +11,7 @@ import { activeGrantSql, endedGrantUntil } from '../services/grants.js';
 import { enqueueEmail, flushOutbox } from '../services/outbox.js';
 import { sweepUnprocessedWebhooks } from '../services/webhooks.js';
 import { purgeExpiredIdempotencyKeys } from '../services/idempotency.js';
+import { runRetention } from '../services/retention.js';
 import { capacitySnapshot } from './capacity.js';
 import { reconcileRoutes } from './routing.js';
 import { purgeSubscription } from './purge.js';
@@ -37,8 +38,11 @@ export interface TickReport {
   sources?: { checked: number; errors: number };
   /** Sprzęt i zapasy: wymiany z Nightscouta odjęte od stanu, wysłane przypomnienia */
   supplies?: { used: number; reminded: number };
-  /** Powiadomienia: wiadomości do bota, alarmy zakolejkowane i wysłane */
-  alerts?: { telegram: number; queued: number; sent: number; failed: number };
+  /**
+   * Powiadomienia: wiadomości do bota, alarmy zakolejkowane / wysłane / czekające na ponowienie.
+   * `standby`: ocenę reguł robi teraz inny orchestrator (blokada `orchestrator:alerts`) – ten tylko wysyła kolejkę.
+   */
+  alerts?: { telegram: number; queued: number; sent: number; failed: number; retrying: number; standby?: true };
   emails: { sent: number; failed: number };
   /** Panel backupów hosta: sprawdzenie manifestu (co 30 min) i mail do admina (raz na 24 h). */
   hostBackup?: HostBackupAlertReport;
@@ -48,24 +52,47 @@ export interface TickReport {
   errors: string[];
 }
 
-/**
- * Zadania okresowe – czysta logika względem `ctx.clock`. Każde zadanie jest idempotentne i bezpieczne dla wielu
- * równoległych instancji schedulera (FOR UPDATE + ponowna weryfikacja warunku pod blokadą).
- * Czas: wszystkie porównania na instantach (UTC). Progi „N dni” = N*24h (DST nie przesuwa terminów).
- */
-export async function runSchedulerTick(ctx: Ctx): Promise<TickReport> {
-  const rep: TickReport = {
-    overdue: 0, suspended: 0, warned: 0, purged: 0, reminders: 0, checkoutsExpired: 0, waitlistInvited: 0,
-    health: { checked: 0, unhealthy: 0 }, emails: { sent: 0, failed: 0 }, webhooksSwept: 0, recovered: 0, idempotencyPurged: 0, errors: [],
-  };
-  const safe = async (name: string, fn: () => Promise<void>) => {
+export type MaintenanceReport = Omit<TickReport, 'glucose' | 'journalSync' | 'sources' | 'supplies' | 'alerts'>;
+export type CareReport = Pick<TickReport, 'glucose' | 'journalSync' | 'sources' | 'supplies' | 'alerts' | 'emails' | 'errors'>;
+export interface TelegramReport { updates: number; linked: number; standby: boolean; errors: string[] }
+
+/** jeden orchestrator naraz ocenia reguły i czyta bota (dwa getUpdates = 409 z Telegrama, dwie oceny = podwójne alarmy) */
+export const ALERTS_LOCK = 'orchestrator:alerts';
+export const TELEGRAM_LOCK = 'orchestrator:telegram';
+
+type Safe = (name: string, fn: () => Promise<void>) => Promise<void>;
+function safeRunner(ctx: Ctx, errors: string[]): Safe {
+  return async (name, fn) => {
     try {
       await fn();
     } catch (e) {
-      rep.errors.push(`${name}: ${(e as Error).message}`);
+      errors.push(`${name}: ${(e as Error).message}`);
       ctx.log.error({ task: name, err: (e as Error).message }, 'scheduler task failed');
     }
   };
+}
+
+/**
+ * Wszystkie zadania jednym przebiegiem (testy, tryb jednej pętli): rozliczenia i utrzymanie, potem Telegram bez
+ * czekania i opieka. Orchestrator uruchamia te części w osobnych pętlach (`loops.ts`).
+ * Czas: wszystkie porównania na instantach (UTC). Progi „N dni” = N*24h (DST nie przesuwa terminów).
+ */
+export async function runSchedulerTick(ctx: Ctx): Promise<TickReport> {
+  const m = await runMaintenanceTick(ctx);
+  const c = await runCareTick(ctx, { telegram: true });
+  return { ...m, ...c, emails: { sent: m.emails.sent + c.emails.sent, failed: m.emails.failed + c.emails.failed }, errors: [...m.errors, ...c.errors] };
+}
+
+/**
+ * Rozliczenia i utrzymanie – czysta logika względem `ctx.clock`. Każde zadanie jest idempotentne i bezpieczne dla wielu
+ * równoległych instancji schedulera (FOR UPDATE + ponowna weryfikacja warunku pod blokadą).
+ */
+export async function runMaintenanceTick(ctx: Ctx): Promise<MaintenanceReport> {
+  const rep: MaintenanceReport = {
+    overdue: 0, suspended: 0, warned: 0, purged: 0, reminders: 0, checkoutsExpired: 0, waitlistInvited: 0,
+    health: { checked: 0, unhealthy: 0 }, emails: { sent: 0, failed: 0 }, webhooksSwept: 0, recovered: 0, idempotencyPurged: 0, errors: [],
+  };
+  const safe = safeRunner(ctx, rep.errors);
   await safe('overdue', async () => { rep.overdue = await markOverdue(ctx); });
   await safe('graceExpired', async () => { rep.suspended = await suspendAfterGrace(ctx); });
   await safe('retentionWarning', async () => { rep.warned = await warnBeforeDeletion(ctx); });
@@ -78,6 +105,7 @@ export async function runSchedulerTick(ctx: Ctx): Promise<TickReport> {
   await safe('webhookSweep', async () => { rep.webhooksSwept = await sweepUnprocessedWebhooks(ctx); });
   await safe('jobSweep', async () => { rep.recovered = await sweepLostJobs(ctx); });
   await safe('idempotencyPurge', async () => { rep.idempotencyPurged = await purgeExpiredIdempotencyKeys(ctx); });
+  await safe('retention', async () => { await runRetention(ctx); });
   // przed opróżnieniem outboxu, żeby mail o backupie wyszedł w tym samym ticku
   await safe('hostBackup', async () => { rep.hostBackup = await checkHostBackupAlerts(ctx); });
   await safe('outbox', async () => { rep.emails = await flushOutbox(ctx); });
@@ -86,22 +114,48 @@ export async function runSchedulerTick(ctx: Ctx): Promise<TickReport> {
     const dispatcher = await aapsDispatcherTick(ctx);
     rep.aaps = { dispatcher, housekeeping: await aapsHousekeeping(ctx) };
   });
-  // ostatnie: najdłuższe (sieć do instancji), ograniczone budżetem czasu – nie opóźnia zadań rozliczeniowych
+  return rep;
+}
+
+/**
+ * Opieka: skróty glukozy (sieć do instancji, budżet czasu), źródła, zapasy, potem powiadomienia ze świeżych odczytów
+ * i dziennik. `telegram: true` – najpierw przyciski z bota bez czekania (gdy nie działa osobna pętla Telegrama).
+ * Ocena reguł pod blokadą (jeden orchestrator); wysyłka kolejki bez – wiersze są zajmowane atomowo.
+ */
+export async function runCareTick(ctx: Ctx, opts: { telegram?: boolean } = {}): Promise<CareReport> {
+  const rep: CareReport = { emails: { sent: 0, failed: 0 }, errors: [] };
+  const safe = safeRunner(ctx, rep.errors);
   await safe('glucose', async () => { rep.glucose = await pollGlucose(ctx); });
   await safe('sources', async () => { rep.sources = await checkStaleSources(ctx); });
   await safe('supplies', async () => { rep.supplies = await syncSupplies(ctx); });
-  // powiadomienia zaraz po świeżych odczytach: przyciski z Telegrama (drzemka) przed oceną, potem wysyłka i e-maile w tym samym ticku
   await safe('alerts', async () => {
-    const tg = await pollTelegram(ctx);
-    const ev = await evaluateAlerts(ctx);
+    const tg = opts.telegram ? await runTelegramTick(ctx) : undefined;
+    if (tg?.errors.length) rep.errors.push(...tg.errors);
+    const ev = await withAdvisoryLock(ctx.db, ALERTS_LOCK, () => evaluateAlerts(ctx));
     const fl = await flushAlerts(ctx);
-    rep.alerts = { telegram: tg.updates, queued: ev.queued, sent: fl.sent, failed: fl.failed };
-    if (fl.sent || fl.failed) {
+    rep.alerts = { telegram: tg?.updates ?? 0, queued: ev.value?.queued ?? 0, sent: fl.sent, failed: fl.failed, retrying: fl.retrying, ...(ev.acquired ? {} : { standby: true as const }) };
+    // e-mail alarmu od razu, także gdy Telegram czeka na ponowienie – wtedy e-mail jest jedynym kanałem, który doszedł
+    if (fl.emails) {
       const e = await flushOutbox(ctx);
       rep.emails = { sent: rep.emails.sent + e.sent, failed: rep.emails.failed + e.failed };
     }
   });
   await safe('journalSync', async () => { rep.journalSync = await syncJournal(ctx); });
+  return rep;
+}
+
+/**
+ * Bot Telegrama: /start, /stop i przyciski („Zajmuję się”, drzemka). `timeoutSec` > 0 = long polling (pętla Telegrama;
+ * odpowiedź przychodzi od razu, gdy ktoś coś kliknie). Inny orchestrator trzyma blokadę ⇒ `standby`.
+ */
+export async function runTelegramTick(ctx: Ctx, opts: { timeoutSec?: number; signal?: AbortSignal } = {}): Promise<TelegramReport> {
+  const rep: TelegramReport = { updates: 0, linked: 0, standby: false, errors: [] };
+  if (!ctx.telegram) return rep;
+  await safeRunner(ctx, rep.errors)('telegram', async () => {
+    const r = await withAdvisoryLock(ctx.db, TELEGRAM_LOCK, () => pollTelegram(ctx, opts));
+    if (!r.acquired) rep.standby = true;
+    else Object.assign(rep, r.value);
+  });
   return rep;
 }
 
@@ -173,8 +227,7 @@ export async function sendRenewalReminders(ctx: Ctx): Promise<number> {
   const maxDays = Math.max(...ctx.config.reminderDays);
   const rows = (
     await ctx.db.query(
-      `SELECT s.id, s.current_period_end, a.email, a.locale, p.price_minor FROM subscriptions s JOIN accounts a ON a.id=s.account_id
-        JOIN plans p ON p.id=s.plan_id
+      `SELECT s.id, s.current_period_end, a.email, a.locale, COALESCE(s.locked_price_minor, 0) AS price_minor FROM subscriptions s JOIN accounts a ON a.id=s.account_id
         WHERE s.status='active' AND s.billing_mode='manual_renewal' AND NOT s.cancel_at_period_end
           AND s.current_period_end > $1 AND s.current_period_end <= $2 AND NOT ${activeGrantSql('s', '$1')}`,
       [now, new Date(now.getTime() + maxDays * DAY_MS)],
@@ -226,15 +279,34 @@ export async function retryWaitlisted(ctx: Ctx): Promise<number> {
   return rows.length;
 }
 
-export async function healthCheck(ctx: Ctx): Promise<{ checked: number; unhealthy: number }> {
-  const rows = (await ctx.db.query(`SELECT id, subdomain FROM instances WHERE status='running' AND host_id=$1`, [ctx.config.hostId])).rows;
+const HEALTH_CONCURRENCY = 8;
+const HEALTH_BUDGET_MS = 20_000;
+
+/**
+ * Sonda `/api/v1/status` instancji tego hosta: kilka naraz, w budżecie czasu (wiszące instancje nie trzymają pętli).
+ * Najdawniej sprawdzane najpierw – czego nie zdążymy teraz, idzie na początek następnego przebiegu.
+ */
+export async function healthCheck(ctx: Ctx, opts: { budgetMs?: number; concurrency?: number } = {}): Promise<{ checked: number; unhealthy: number }> {
+  const rows = (await ctx.db.query(
+    `SELECT id, subdomain FROM instances WHERE status='running' AND host_id=$1 ORDER BY last_health_at NULLS FIRST, id`,
+    [ctx.config.hostId],
+  )).rows as { id: string; subdomain: string }[];
+  const started = Date.now();
+  const budget = opts.budgetMs ?? HEALTH_BUDGET_MS;
+  let next = 0;
+  let checked = 0;
   let unhealthy = 0;
-  for (const r of rows) {
-    const p = await ctx.runtime.probeStatus(containerNameFor(r.subdomain)).catch(() => ({ ok: false }));
-    if (!p.ok) unhealthy++;
-    await ctx.db.query(`UPDATE instances SET last_health_at=$2, health_ok=$3 WHERE id=$1`, [r.id, ctx.clock.now(), p.ok]);
-  }
-  return { checked: rows.length, unhealthy };
+  const worker = async () => {
+    while (next < rows.length && Date.now() - started < budget) {
+      const r = rows[next++]!;
+      const p = await ctx.runtime.probeStatus(containerNameFor(r.subdomain)).catch(() => ({ ok: false }));
+      checked++;
+      if (!p.ok) unhealthy++;
+      await ctx.db.query(`UPDATE instances SET last_health_at=$2, health_ok=$3 WHERE id=$1`, [r.id, ctx.clock.now(), p.ok]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(opts.concurrency ?? HEALTH_CONCURRENCY, rows.length) }, worker));
+  return { checked, unhealthy };
 }
 
 /**

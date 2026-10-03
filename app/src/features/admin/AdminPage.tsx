@@ -1,7 +1,7 @@
 import { Activity, CreditCard, ExternalLink, Gift, Hammer, LayoutDashboard, LogOut, Menu, Search, Server, Settings as SettingsIcon, Tag, Users, X } from 'lucide-react';
 import { useEffect, useMemo, useState, type ComponentType } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useApi, useMockControl } from '@/api/context';
 import { toProblem } from '@/api/problem';
 import type { AdminCustomerDto } from '@/api/types';
@@ -164,11 +164,11 @@ function Sidebar({ screen, open, onClose }: { screen: Screen; open: boolean; onC
 
   return (
     <div className="lg:w-[248px] lg:shrink-0 lg:bg-[#12201E]">
-      {open ? <button type="button" aria-label={T.close} onClick={onClose} className="fixed inset-0 z-[60] bg-black/40 lg:hidden" /> : null}
+      {open ? <button type="button" aria-label={T.close} onClick={onClose} className="fixed inset-0 z-60 bg-black/40 lg:hidden" /> : null}
       <nav
         aria-label={t('admin_h')}
         className={cn(
-          'fixed inset-y-0 left-0 z-[61] flex w-[248px] shrink-0 flex-col gap-1 overflow-y-auto bg-[#12201E] px-3 py-5 text-[#C9D3D1] transition-transform lg:sticky lg:top-0 lg:h-dvh lg:translate-x-0',
+          'fixed inset-y-0 left-0 z-61 flex w-[248px] shrink-0 flex-col gap-1 overflow-y-auto bg-[#12201E] px-3 py-5 text-[#C9D3D1] transition-transform lg:sticky lg:top-0 lg:h-dvh lg:translate-x-0',
           open ? 'translate-x-0' : '-translate-x-full',
         )}
         data-testid="admin-sidebar"
@@ -231,7 +231,7 @@ function Topbar({ q, setQ, onMenu }: { q: string; setQ: (v: string) => void; onM
   const att = useAttention(null, webhooks.data);
   const date = new Intl.DateTimeFormat(lang, { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date());
   return (
-    <header className="sticky top-0 z-40 flex items-center gap-3 border-b border-border bg-surface/95 px-4 py-3 backdrop-blur sm:px-8">
+    <header className="sticky top-0 z-40 flex items-center gap-3 border-b border-border bg-surface/95 px-4 py-3 backdrop-blur-sm sm:px-8">
       <button type="button" onClick={onMenu} aria-label={T.menu} className="grid h-10 w-10 shrink-0 place-items-center rounded-[10px] border border-border lg:hidden"><Menu aria-hidden="true" className="h-5 w-5" /></button>
       <div className="relative min-w-0 max-w-[420px] flex-1">
         <label htmlFor="adm-q" className="sr-only">{T.search}</label>

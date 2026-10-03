@@ -3,6 +3,7 @@ import type { AfterCommit, Tx } from '../db.js';
 import { addDays } from '../domain/time.js';
 import { transition, type SubEvent, type SubStatus, type Effect } from '../domain/state-machine.js';
 import { audit } from './audit.js';
+import { dropRetained, resolveOffer } from './plans.js';
 import { enqueueEmail } from './outbox.js';
 
 export interface SubRow {
@@ -70,6 +71,8 @@ export async function applyEvent(ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubR
   const has = (e: Effect) => res.effects.includes(e);
   let mail: { template: string; payload: Record<string, unknown>; key: string } | null = null;
 
+  if (event === 'PAYMENT_OVERDUE' && res.ok && !res.noop) await dropRetained(tx, sub.id);
+
   if (has('set_grace')) {
     u.grace_until = addDays(o.graceBase ?? now, cfg.graceDays);
     mail = { template: 'payment_failed', payload: { graceUntil: u.grace_until }, key: `pastdue:${sub.id}:${sub.version}` };
@@ -134,7 +137,8 @@ export async function applyEvent(ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubR
   if (mail && !res.noop) {
     const acc = (await tx.query('SELECT email, locale FROM accounts WHERE id=$1', [sub.account_id])).rows[0];
     // free plan: nothing was charged and nothing can be renewed – the templates must not say "payment failed" / "renew"
-    const freePlan = (await getPlan(tx, sub.plan_id))?.price_minor === 0;
+    const locked = (sub as { locked_price_minor?: number | null }).locked_price_minor;
+    const freePlan = locked === 0 || sub.plan_id === 'trial';
     if (acc)
       await enqueueEmail(tx, now, {
         to: acc.email,
@@ -164,10 +168,14 @@ export async function applyEvent(ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubR
   return { applied: true, sub: next, from: sub.status, to: res.to };
 }
 
-/** Plan + zgodność kwoty. */
+/** Stare id ceny albo id katalogu z jednoznacznym okresem (trial). Płatny katalog bez okresu → undefined. */
 export async function getPlan(tx: Tx | Ctx['db'], id: string) {
-  const r = await tx.query('SELECT * FROM plans WHERE id=$1', [id]);
-  return r.rows[0] as
-    | { id: string; name: string; price_minor: number; currency: string; interval: 'day' | 'week' | 'month' | 'year'; interval_count: number; max_instances: number; stripe_price_id: string | null; active: boolean }
-    | undefined;
+  const o = await resolveOffer(tx, { planId: id });
+  if (!o || o.plusMonthly) return undefined;
+  if (o.catalogId !== 'trial' && o.publicId === o.catalogId && !o.legacyId && o.interval !== 'day') return undefined;
+  return {
+    id: o.catalogId, name: o.name, price_minor: o.priceMinor, currency: o.currency,
+    interval: o.interval, interval_count: o.intervalCount, max_instances: o.maxInstances,
+    stripe_price_id: o.stripePriceId, active: o.active,
+  };
 }

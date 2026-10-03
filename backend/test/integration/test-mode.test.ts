@@ -59,7 +59,7 @@ describe('tryb testowy w API: tylko plan darmowy, limit instancji', () => {
   it('GET /v1/plans pokazuje tylko darmowe, /v1/payment-methods jest puste; checkout płatnego planu = 404 plan_not_found i nic nie powstaje', async () => {
     h = await createHarness({ env: { FREE_PLAN_ONLY_TEST_MODE: 'true' } });
     const plans = await h.api('GET', '/v1/plans');
-    expect(plans.json.items.map((p: any) => p.id)).toEqual(['trial-14d']);
+    expect(plans.json.items.map((p: any) => p.id)).toEqual(['trial']);
     expect((await h.api('GET', '/v1/payment-methods')).json.items).toEqual([]);
     expect((await h.api('GET', '/v1/billing/capabilities')).json.methods).toEqual([]);
     const u = await h.signup();

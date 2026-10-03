@@ -737,6 +737,305 @@ CREATE TABLE IF NOT EXISTS promo_redemptions (
 ALTER TABLE alert_log ADD COLUMN IF NOT EXISTS of_rule text;
 
 
+-- ===== 018_plan_catalog.sql =====
+-- Katalog planów: jeden wiersz na moduł (trial / standard / plus), ceny w plan_prices.
+-- Stare identyfikatory (trial-14d, standard-month-eur, …) zostają w plan_prices.legacy_id
+-- i w subscriptions.legacy_plan_id. Skrypt jest idempotentny: drugie uruchomienie nie zmienia cen,
+-- nie dubluje uprawnień i nie cofa edycji z panelu.
+
+CREATE TABLE IF NOT EXISTS features (
+  key text PRIMARY KEY,
+  label_pl text NOT NULL,
+  label_en text NOT NULL
+);
+
+INSERT INTO features (key, label_pl, label_en) VALUES
+  ('aaps_build', 'Budowanie AAPS', 'AAPS build'),
+  ('backups', 'Kopie zapasowe', 'Backups'),
+  ('export', 'Eksport danych', 'Data export'),
+  ('support', 'Wsparcie', 'Support')
+ON CONFLICT (key) DO NOTHING;
+
+INSERT INTO admin_settings (key, value)
+VALUES ('trial_days', '14'::jsonb)
+ON CONFLICT (key) DO NOTHING;
+
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS description text NOT NULL DEFAULT '';
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS tier text;
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS recommended boolean NOT NULL DEFAULT false;
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS intervals text[] NOT NULL DEFAULT '{}';
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS plan_version integer NOT NULL DEFAULT 1;
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS is_active boolean;
+
+UPDATE plans SET is_active = active WHERE is_active IS NULL AND active IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS plan_prices (
+  plan_id text NOT NULL REFERENCES plans (id) ON DELETE CASCADE,
+  interval text NOT NULL CHECK (interval IN ('month', 'year')),
+  currency text NOT NULL CHECK (currency IN ('EUR', 'PLN', 'USD')),
+  price_minor integer NOT NULL CHECK (price_minor >= 0),
+  stripe_price_id text,
+  edited_at timestamptz,
+  edited_by uuid,
+  legacy_id text,
+  PRIMARY KEY (plan_id, interval, currency)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS plan_prices_legacy_uq ON plan_prices (legacy_id) WHERE legacy_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS plan_features (
+  plan_id text NOT NULL REFERENCES plans (id) ON DELETE CASCADE,
+  feature_key text NOT NULL REFERENCES features (key),
+  edited_at timestamptz,
+  edited_by uuid,
+  PRIMARY KEY (plan_id, feature_key)
+);
+
+ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS legacy_plan_id text;
+ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS billing_interval text;
+ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS price_currency text;
+ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS plan_version integer;
+ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS locked_interval_count integer;
+ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS locked_feature_keys text[];
+ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS pending_offer jsonb;
+
+CREATE TABLE IF NOT EXISTS subscription_entitlements (
+  subscription_id uuid NOT NULL REFERENCES subscriptions (id) ON DELETE CASCADE,
+  feature_key text NOT NULL REFERENCES features (key),
+  source text NOT NULL CHECK (source IN ('plan', 'grant', 'retained')),
+  valid_until timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (subscription_id, feature_key)
+);
+
+-- Plus nigdy nie ma ceny miesięcznej.
+CREATE OR REPLACE FUNCTION plan_prices_reject_plus_month() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.plan_id = 'plus' AND NEW.interval = 'month' THEN
+    RAISE EXCEPTION 'plus is yearly only' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS plan_prices_plus_month ON plan_prices;
+CREATE TRIGGER plan_prices_plus_month
+  BEFORE INSERT OR UPDATE OF plan_id, interval ON plan_prices
+  FOR EACH ROW EXECUTE FUNCTION plan_prices_reject_plus_month();
+
+-- Stary plan_id w INSERT/UPDATE (testy i zgodność wsteczna) → wiersz katalogu + snapshot ceny.
+CREATE OR REPLACE FUNCTION subscriptions_map_legacy_plan() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  leg plan_prices%ROWTYPE;
+  days integer;
+BEGIN
+  IF NEW.plan_id = 'trial-14d' THEN
+    SELECT COALESCE((value #>> '{}')::integer, 14) INTO days FROM admin_settings WHERE key = 'trial_days';
+    IF days IS NULL OR days < 1 THEN days := 14; END IF;
+    NEW.legacy_plan_id := COALESCE(NEW.legacy_plan_id, 'trial-14d');
+    NEW.billing_interval := COALESCE(NEW.billing_interval, 'day');
+    NEW.price_currency := COALESCE(NEW.price_currency, 'EUR');
+    NEW.locked_price_minor := COALESCE(NEW.locked_price_minor, 0);
+    NEW.locked_interval_count := COALESCE(NEW.locked_interval_count, days);
+    NEW.plan_version := COALESCE(NEW.plan_version, (SELECT plan_version FROM plans WHERE id = 'trial'));
+    IF NEW.locked_feature_keys IS NULL THEN
+      SELECT COALESCE(array_agg(feature_key ORDER BY feature_key), '{}') INTO NEW.locked_feature_keys
+        FROM plan_features WHERE plan_id = 'trial';
+    END IF;
+    NEW.plan_id := 'trial';
+  ELSIF NEW.plan_id LIKE 'standard-%' OR NEW.plan_id LIKE 'plus-%' THEN
+    SELECT * INTO leg FROM plan_prices WHERE legacy_id = NEW.plan_id;
+    IF FOUND THEN
+      NEW.legacy_plan_id := COALESCE(NEW.legacy_plan_id, leg.legacy_id);
+      NEW.billing_interval := COALESCE(NEW.billing_interval, leg.interval);
+      NEW.price_currency := COALESCE(NEW.price_currency, leg.currency);
+      NEW.locked_price_minor := COALESCE(NEW.locked_price_minor, leg.price_minor);
+      NEW.locked_interval_count := COALESCE(NEW.locked_interval_count, 1);
+      NEW.plan_version := COALESCE(NEW.plan_version, (SELECT plan_version FROM plans WHERE id = leg.plan_id));
+      IF NEW.locked_feature_keys IS NULL THEN
+        SELECT COALESCE(array_agg(feature_key ORDER BY feature_key), '{}') INTO NEW.locked_feature_keys
+          FROM plan_features WHERE plan_id = leg.plan_id;
+      END IF;
+      NEW.plan_id := leg.plan_id;
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS subscriptions_map_legacy_plan_trg ON subscriptions;
+CREATE TRIGGER subscriptions_map_legacy_plan_trg
+  BEFORE INSERT OR UPDATE OF plan_id ON subscriptions
+  FOR EACH ROW EXECUTE FUNCTION subscriptions_map_legacy_plan();
+
+-- Przeniesienie starych wierszy albo założenie katalogu na pustej bazie. Ceny już zapisane nie są ruszane.
+DO $$
+DECLARE
+  has_price boolean;
+  has_legacy boolean;
+  created boolean := false;
+BEGIN
+  SELECT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'plans' AND column_name = 'price_minor'
+  ) INTO has_price;
+  SELECT EXISTS (SELECT 1 FROM plans WHERE id = 'trial-14d') INTO has_legacy;
+
+  IF has_legacy AND has_price THEN
+    created := true;
+    INSERT INTO plans (id, name, description, price_minor, currency, interval, interval_count, max_instances, stripe_price_id, active, is_active, sort_order, tier, recommended, intervals, plan_version)
+    VALUES
+      ('trial', 'Trial', '', 0, 'EUR', 'day', 14, 1, NULL, true, true, 0, 'trial', false, '{}', 1),
+      ('standard', 'Standard', '', 0, 'EUR', 'month', 1, 1, NULL, true, true, 10, 'standard', false, ARRAY['month', 'year'], 1),
+      ('plus', 'Plus', '', 0, 'EUR', 'year', 1, 1, NULL, false, false, 20, 'plus', false, ARRAY['year'], 1)
+    ON CONFLICT (id) DO NOTHING;
+
+    INSERT INTO plan_prices (plan_id, interval, currency, price_minor, stripe_price_id, legacy_id)
+    SELECT 'standard', p.interval, p.currency, p.price_minor, p.stripe_price_id, p.id
+      FROM plans p
+     WHERE p.id IN ('standard-month-eur', 'standard-year-eur', 'standard-month-pln')
+       AND p.interval IN ('month', 'year')
+       AND p.currency IN ('EUR', 'PLN', 'USD')
+    ON CONFLICT (plan_id, interval, currency) DO NOTHING;
+
+    UPDATE subscriptions s SET
+      legacy_plan_id = s.plan_id,
+      billing_interval = p.interval,
+      price_currency = p.currency,
+      locked_price_minor = COALESCE(s.locked_price_minor, p.price_minor),
+      locked_interval_count = p.interval_count,
+      plan_version = 1,
+      plan_id = CASE
+        WHEN s.plan_id = 'trial-14d' THEN 'trial'
+        WHEN s.plan_id LIKE 'plus-%' THEN 'plus'
+        ELSE 'standard'
+      END
+    FROM plans p
+    WHERE p.id = s.plan_id
+      AND s.plan_id IN ('trial-14d', 'standard-month-eur', 'standard-year-eur', 'standard-month-pln');
+
+    UPDATE waitlist SET plan_id = CASE
+      WHEN plan_id = 'trial-14d' THEN 'trial'
+      WHEN plan_id LIKE 'plus-%' THEN 'plus'
+      ELSE 'standard'
+    END
+    WHERE plan_id IN ('trial-14d', 'standard-month-eur', 'standard-year-eur', 'standard-month-pln');
+
+    DELETE FROM plans WHERE id IN ('trial-14d', 'standard-month-eur', 'standard-year-eur', 'standard-month-pln');
+  ELSIF NOT EXISTS (SELECT 1 FROM plans WHERE id = 'trial') THEN
+    created := true;
+    IF has_price THEN
+      INSERT INTO plans (id, name, description, price_minor, currency, interval, interval_count, max_instances, active, is_active, sort_order, tier, recommended, intervals, plan_version)
+      VALUES
+        ('trial', 'Trial', '', 0, 'EUR', 'day', 14, 1, true, true, 0, 'trial', false, '{}', 1),
+        ('standard', 'Standard', '', 0, 'EUR', 'month', 1, 1, true, true, 10, 'standard', false, ARRAY['month', 'year'], 1),
+        ('plus', 'Plus', '', 0, 'EUR', 'year', 1, 1, false, false, 20, 'plus', false, ARRAY['year'], 1);
+    ELSE
+      INSERT INTO plans (id, name, description, max_instances, active, is_active, sort_order, tier, recommended, intervals, plan_version)
+      VALUES
+        ('trial', 'Trial', '', 1, true, true, 0, 'trial', false, '{}', 1),
+        ('standard', 'Standard', '', 1, true, true, 10, 'standard', false, ARRAY['month', 'year'], 1),
+        ('plus', 'Plus', '', 1, false, false, 20, 'plus', false, ARRAY['year'], 1);
+    END IF;
+  END IF;
+
+  UPDATE plans SET
+    tier = COALESCE(tier, CASE id WHEN 'trial' THEN 'trial' WHEN 'plus' THEN 'plus' ELSE 'standard' END),
+    is_active = COALESCE(is_active, active, true),
+    intervals = CASE
+      WHEN id = 'trial' THEN '{}'::text[]
+      WHEN id = 'plus' THEN ARRAY['year']::text[]
+      WHEN id = 'standard' AND (intervals IS NULL OR intervals = '{}') THEN ARRAY['month', 'year']::text[]
+      ELSE intervals
+    END
+  WHERE id IN ('trial', 'standard', 'plus');
+
+  -- Domyślne ceny, funkcje i uprawnienia tylko przy pierwszym założeniu katalogu.
+  -- Drugie uruchomienie nie wstawia z powrotem tego, co panel usunął albo zmienił.
+  IF created THEN
+    INSERT INTO plan_prices (plan_id, interval, currency, price_minor, legacy_id) VALUES
+      ('standard', 'month', 'EUR', 349, 'standard-month-eur'),
+      ('standard', 'year', 'EUR', 3490, 'standard-year-eur'),
+      ('standard', 'month', 'PLN', 1499, 'standard-month-pln')
+    ON CONFLICT (plan_id, interval, currency) DO NOTHING;
+
+    INSERT INTO plan_prices (plan_id, interval, currency, price_minor) VALUES
+      ('plus', 'year', 'EUR', 0),
+      ('plus', 'year', 'PLN', 0),
+      ('plus', 'year', 'USD', 0)
+    ON CONFLICT (plan_id, interval, currency) DO NOTHING;
+
+    INSERT INTO plan_features (plan_id, feature_key)
+    SELECT p, f FROM (VALUES
+      ('trial', 'backups'), ('trial', 'export'), ('trial', 'support'),
+      ('standard', 'backups'), ('standard', 'export'), ('standard', 'support'),
+      ('plus', 'backups'), ('plus', 'export'), ('plus', 'support'), ('plus', 'aaps_build')
+    ) AS t(p, f)
+    ON CONFLICT DO NOTHING;
+
+    INSERT INTO subscription_entitlements (subscription_id, feature_key, source, created_at)
+    SELECT s.id, f.feature_key, 'plan', now()
+      FROM subscriptions s
+      JOIN plan_features f ON f.plan_id = s.plan_id
+     WHERE s.status <> 'deleted'
+    ON CONFLICT (subscription_id, feature_key) DO NOTHING;
+
+    INSERT INTO subscription_entitlements (subscription_id, feature_key, source, created_at)
+    SELECT g.subscription_id, f.feature_key, 'grant', now()
+      FROM admin_grants g
+      JOIN plan_features f ON f.plan_id = 'plus'
+     WHERE g.plan = 'plus'
+       AND (g.until IS NULL OR g.until > now())
+    ON CONFLICT (subscription_id, feature_key) DO NOTHING;
+  END IF;
+END $$;
+
+UPDATE plans SET is_active = false, active = false WHERE id = 'plus' AND NOT EXISTS (
+  SELECT 1 FROM plan_prices WHERE plan_id = 'plus' AND price_minor > 0 AND edited_at IS NOT NULL
+) AND plan_version = 1 AND edited_at IS NULL;
+
+-- Kolumny ceny na plans znikają dopiero po przeniesieniu danych.
+ALTER TABLE plans DROP COLUMN IF EXISTS price_minor;
+ALTER TABLE plans DROP COLUMN IF EXISTS currency;
+ALTER TABLE plans DROP COLUMN IF EXISTS interval;
+ALTER TABLE plans DROP COLUMN IF EXISTS interval_count;
+ALTER TABLE plans DROP COLUMN IF EXISTS stripe_price_id;
+
+UPDATE plans SET tier = COALESCE(tier, 'standard') WHERE tier IS NULL;
+UPDATE plans SET is_active = COALESCE(is_active, active, false);
+ALTER TABLE plans ALTER COLUMN is_active SET NOT NULL;
+ALTER TABLE plans ALTER COLUMN tier SET NOT NULL;
+
+ALTER TABLE plans DROP CONSTRAINT IF EXISTS plans_tier_check;
+ALTER TABLE plans ADD CONSTRAINT plans_tier_check CHECK (tier IN ('trial', 'standard', 'plus'));
+
+-- Subskrypcje bez snapshotu (wstawione starym id zanim powstały ceny) dostają go z legacy_id.
+UPDATE subscriptions s SET
+  billing_interval = COALESCE(s.billing_interval, pp.interval),
+  price_currency = COALESCE(s.price_currency, pp.currency),
+  locked_price_minor = COALESCE(s.locked_price_minor, pp.price_minor),
+  locked_interval_count = COALESCE(s.locked_interval_count, 1),
+  legacy_plan_id = COALESCE(s.legacy_plan_id, pp.legacy_id)
+FROM plan_prices pp
+WHERE s.legacy_plan_id = pp.legacy_id
+  AND (s.billing_interval IS NULL OR s.price_currency IS NULL OR s.locked_price_minor IS NULL);
+
+UPDATE subscriptions s SET
+  billing_interval = COALESCE(s.billing_interval, 'day'),
+  price_currency = COALESCE(s.price_currency, 'EUR'),
+  locked_price_minor = COALESCE(s.locked_price_minor, 0),
+  locked_interval_count = COALESCE(s.locked_interval_count, COALESCE((SELECT (value #>> '{}')::integer FROM admin_settings WHERE key = 'trial_days'), 14)),
+  legacy_plan_id = COALESCE(s.legacy_plan_id, 'trial-14d')
+WHERE s.plan_id = 'trial' AND s.billing_interval IS NULL;
+
+UPDATE subscriptions s SET locked_feature_keys = src.keys
+FROM (
+  SELECT plan_id, array_agg(feature_key ORDER BY feature_key) AS keys FROM plan_features GROUP BY plan_id
+) src
+WHERE s.plan_id = src.plan_id AND s.locked_feature_keys IS NULL AND s.status <> 'deleted';
+
+-- Uprawnienia dopisywane są tylko w bloku pierwszego założenia katalogu (wyżej).
+
+
 -- ===== 019_school.sql =====
 -- Pakiet szkolny (Opieka › Pakiet szkolny): karta dziecka wypełniona przez rodzica i link dla nauczycielki bez logowania.
 -- Link pokazuje tylko stan „w porządku / niski / wysoki / brak danych”, aktualną wartość i instrukcję rodzica – bez wykresów.
@@ -757,4 +1056,74 @@ CREATE TABLE IF NOT EXISTS school_cards (
   viewed_at       timestamptz,                          -- ostatnie otwarcie linku (rodzic widzi, że działa)
   updated_at      timestamptz NOT NULL DEFAULT now()
 );
+
+
+-- ===== 020_alert_delivery.sql =====
+-- Powiadomienia: niezawodna wysyłka. Wiersz `queued` zajmuje (dzierżawa claimed_until) jeden orchestrator naraz;
+-- chwilowy błąd Telegrama = ponowienie z rosnącą przerwą (next_attempt_at), status końcowy dopiero po ostatniej próbie.
+-- delivery: wynik per odbiorca {"tg":{"<alert_recipients.id>":"ok"|"blocked"|"failed"},"names":["Kamil"],"email":"ok"} –
+-- ponowienie wysyła tylko tym, którzy jeszcze nie dostali.
+ALTER TABLE alert_log ADD COLUMN IF NOT EXISTS attempts smallint NOT NULL DEFAULT 0;
+ALTER TABLE alert_log ADD COLUMN IF NOT EXISTS next_attempt_at timestamptz;
+ALTER TABLE alert_log ADD COLUMN IF NOT EXISTS claimed_until timestamptz;
+ALTER TABLE alert_log ADD COLUMN IF NOT EXISTS delivery jsonb NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE alert_log ADD COLUMN IF NOT EXISTS last_error text;
+
+-- epizod: last_queued_at = ostatnie zakolejkowanie (rytm ponowień alarmu), last_sent_at = ostatnie DOSTARCZENIE
+-- (tylko wtedy rodzina dostaje „koniec alarmu”). Dotąd last_sent_at ustawiało kolejkowanie – trwające epizody przejmują tę wartość.
+ALTER TABLE alert_state ADD COLUMN IF NOT EXISTS last_queued_at timestamptz;
+UPDATE alert_state SET last_queued_at = last_sent_at WHERE last_queued_at IS NULL AND last_sent_at IS NOT NULL;
+
+-- e-mail alarmu: email_outbox bez danych zdrowotnych – tylko id alarmu, treść (osoba, wartość) składana przy wysyłce
+-- z alert_log i skrótu glukozy. Dotychczasowe wiersze (także wysłane) tracą tytuł i szczegóły.
+UPDATE email_outbox
+   SET payload = (payload - 'title' - 'detail')
+              || CASE WHEN dedupe_key LIKE 'alert:%' THEN jsonb_build_object('alertId', substring(dedupe_key FROM 7)) ELSE '{}'::jsonb END
+ WHERE template = 'glucose_alert' AND (payload ? 'title' OR payload ? 'detail');
+
+-- pętle orchestratora (maintenance, care, telegram): ostatni skończony przebieg – publiczny status (/v1/status) i diagnostyka.
+-- Jeden wiersz na (węzeł, pętla); kilka kopii orchestratora na węźle nadpisuje ten sam wiersz (liczy się, że pętla w ogóle chodzi).
+-- failed_tasks = nazwy zadań, które rzuciły błąd (bez treści błędu).
+CREATE TABLE IF NOT EXISTS orchestrator_heartbeats (
+  host_id text NOT NULL,
+  loop text NOT NULL CHECK (loop IN ('maintenance', 'care', 'telegram')),
+  interval_ms integer NOT NULL,
+  stale_after_ms integer NOT NULL,
+  started_at timestamptz NOT NULL,
+  finished_at timestamptz NOT NULL,
+  duration_ms integer,
+  failed_tasks text[] NOT NULL DEFAULT '{}',
+  updated_at timestamptz NOT NULL,
+  PRIMARY KEY (host_id, loop)
+);
+
+
+-- ===== 021_privacy_retention.sql =====
+-- Prywatność i retencja (RODO art. 5 ust. 1 lit. e).
+-- 1) Retencja danych technicznych (services/retention.ts, zadanie schedulera `retention`): stare maile z outboxu,
+--    przetworzone webhooki, historia alarmów i audyt są kasowane partiami. Indeksy po czasie, żeby pusty przebieg
+--    nie skanował całych tabel.
+CREATE INDEX IF NOT EXISTS email_outbox_created_idx ON email_outbox (created_at);
+CREATE INDEX IF NOT EXISTS alert_log_at_idx ON alert_log (at);
+CREATE INDEX IF NOT EXISTS audit_log_at_idx ON audit_log (at);
+
+-- 2) Outbox (services/outbox.ts): wiersz najpierw zajmowany krótką instrukcją (`sending` + claimed_at), mail wysyłany
+--    poza transakcją; porzucony `sending` (crash procesu) wraca do kolejki po 10 min z tym samym kluczem `outbox-<id>`.
+--    Ponowienia z backoffem przez send_after.
+ALTER TABLE email_outbox ADD COLUMN IF NOT EXISTS claimed_at timestamptz;
+ALTER TABLE email_outbox DROP CONSTRAINT IF EXISTS email_outbox_status_check;
+ALTER TABLE email_outbox ADD CONSTRAINT email_outbox_status_check CHECK (status IN ('pending', 'sending', 'sent', 'failed'));
+
+-- 3) Link dla nauczycielki (Pakiet szkolny): do wyszukiwania tylko SHA-256 tokenu (hex), sam token zaszyfrowany
+--    SecretBox (kontekst `school_cards.token:<instance_id>`), żeby rodzic mógł go dalej skopiować; ważność token_expires_at
+--    (SCHOOL_LINK_TTL_DAYS, domyślnie 180 dni). Istniejące linki: skrót liczy ta migracja (wbudowane sha256(), PG 11+),
+--    ważność = token_at + 180 dni. Jawny token szyfruje i kasuje zadanie `retention` w pierwszym ticku po wdrożeniu
+--    (SQL nie zna klucza SecretBox); do tego czasu widok nauczycielki szuka już tylko po skrócie.
+ALTER TABLE school_cards ADD COLUMN IF NOT EXISTS token_hash text;
+ALTER TABLE school_cards ADD COLUMN IF NOT EXISTS token_enc text;
+ALTER TABLE school_cards ADD COLUMN IF NOT EXISTS token_expires_at timestamptz;
+UPDATE school_cards SET token_hash = encode(sha256(convert_to(token, 'UTF8')), 'hex'),
+       token_expires_at = COALESCE(token_at, updated_at) + interval '180 days'
+ WHERE token IS NOT NULL AND token_hash IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS school_cards_token_hash_uq ON school_cards (token_hash) WHERE token_hash IS NOT NULL;
 

@@ -1,5 +1,5 @@
 # Jeden obraz, dwa entrypointy (api / orchestrator). Budowanie: docker build -t glucohost-backend .
-FROM node:20-bookworm-slim AS build
+FROM node:24-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -8,7 +8,7 @@ COPY src ./src
 COPY scripts ./scripts
 RUN npx tsc -p tsconfig.build.json
 
-FROM node:20-bookworm-slim
+FROM node:24-bookworm-slim
 ENV NODE_ENV=production
 WORKDIR /app
 # openssl (szyfrowanie backupów); mongodb-database-tools dodaj tylko w obrazie orchestratora (patrz docs/ORCHESTRATOR.md)

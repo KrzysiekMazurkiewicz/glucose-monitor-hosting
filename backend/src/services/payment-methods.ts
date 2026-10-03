@@ -32,7 +32,10 @@ export function assertCurrencySupported(method: PaymentMethod, currency: string)
 }
 
 export async function activePlanCurrencies(ctx: Ctx): Promise<string[]> {
-  return (await ctx.db.query('SELECT DISTINCT currency FROM plans WHERE active ORDER BY currency')).rows.map((r) => r.currency as string);
+  return (await ctx.db.query(
+    `SELECT DISTINCT pp.currency FROM plan_prices pp JOIN plans p ON p.id=pp.plan_id
+      WHERE p.is_active AND pp.price_minor > 0 ORDER BY pp.currency`,
+  )).rows.map((r) => r.currency as string);
 }
 
 /** Waluty metody = waluty aktywnych planów zawężone ograniczeniem metody. */

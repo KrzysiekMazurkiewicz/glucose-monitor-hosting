@@ -1,6 +1,6 @@
 import { Suspense, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Outlet, useLocation } from 'react-router-dom';
+import { Outlet, useLocation } from 'react-router';
 import { useAuth } from '@/features/auth/AuthContext';
 import { Skeleton } from '../ui/skeleton';
 import { DraftBar } from './DraftBar';

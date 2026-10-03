@@ -29,7 +29,7 @@ import { fill } from './text';
 const DAY = 86_400_000;
 const ITEMS: SupplyItem[] = ['sensor', 'site', 'reservoir'];
 const REMINDER_DAYS = [3, 5, 7, 10, 14, 21, 30] as const;
-const card = 'flex min-w-0 flex-col rounded-[18px] border border-border bg-surface';
+const card = 'flex min-w-0 flex-col rounded-xl border border-border bg-surface';
 
 const plural = (forms: Record<string, string>, n: number, lang: string) => fill(forms[new Intl.PluralRules(lang).select(n)] ?? forms.other!, { n });
 const startOfDay = (t: number) => {
@@ -99,13 +99,13 @@ export function GearPage() {
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="flex flex-col gap-1">
             <span className="text-[0.8rem] text-muted">{G.kicker}</span>
-            <PageHeading title={G.title} className="!m-0 text-[2rem] font-extrabold tracking-[-0.035em]" />
+            <PageHeading title={G.title} className="m-0! text-[2rem] font-extrabold tracking-[-0.035em]" />
             <p className="m-0 max-w-[720px] text-[0.9rem] leading-relaxed text-muted">{G.lead}</p>
           </div>
           <PersonPicker label={G.person} rows={rows} picked={picked} pick={pick} />
         </div>
         {list.status === 'error' && !list.data ? <ProblemAlert problem={list.error} onRetry={list.reload} /> : null}
-        {!list.data && list.status === 'loading' ? <><Skeleton className="h-56 w-full rounded-[18px]" /><Skeleton className="h-48 w-full rounded-[18px]" /></> : null}
+        {!list.data && list.status === 'loading' ? <><Skeleton className="h-56 w-full rounded-xl" /><Skeleton className="h-48 w-full rounded-xl" /></> : null}
         {list.data && !g ? (
           <section className={cn(card, 'gap-2 p-6')} data-testid="gear-empty"><h2 className="m-0 text-[1.05rem] font-bold">{G.emptyH}</h2><p className="m-0 text-muted">{G.emptyP}</p></section>
         ) : null}
@@ -230,7 +230,7 @@ function Reminder({ g, now, lang, G, onSaved }: { g: GearDto; now: number; lang:
 
   const text = !r.enabled ? G.reminderOff : !r.nextAt || !r.nextItem ? G.reminderNone : null;
   return (
-    <section className="flex flex-col gap-3 rounded-[18px] bg-surface2 p-4 sm:p-5" aria-label={G.reminderLabel} data-testid="gear-reminder">
+    <section className="flex flex-col gap-3 rounded-xl bg-surface2 p-4 sm:p-5" aria-label={G.reminderLabel} data-testid="gear-reminder">
       <div className="flex flex-wrap items-center gap-3">
         <button
           type="button"
@@ -242,7 +242,7 @@ function Reminder({ g, now, lang, G, onSaved }: { g: GearDto; now: number; lang:
           className={cn('inline-flex h-7 w-12 shrink-0 items-center rounded-full p-1 transition-colors disabled:opacity-60', r.enabled ? 'justify-end bg-primary' : 'justify-start bg-border')}
           data-testid="gear-reminder-toggle"
         >
-          <span className="h-5 w-5 rounded-full bg-surface shadow" />
+          <span className="h-5 w-5 rounded-full bg-surface shadow-sm" />
         </button>
         <p className="m-0 min-w-0 flex-[1_1_260px] text-[0.95rem]" data-testid="gear-reminder-text">
           {text ?? (
@@ -259,7 +259,7 @@ function Reminder({ g, now, lang, G, onSaved }: { g: GearDto; now: number; lang:
           </Select>
         </label>
       </div>
-      {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+      {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
     </section>
   );
 }
@@ -274,7 +274,7 @@ function History({ g, lang, G }: { g: GearDto; lang: string; G: GearText }) {
       <ul className="m-0 grid list-none gap-0 p-0">
         {g.log.map((l, i) => (
           <li key={`${l.at}-${l.item}-${i}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b border-border py-2.5 text-[0.9rem] last:border-0 last:pb-0">
-            <span className="w-[4.5rem] shrink-0 text-muted">{date.format(Date.parse(l.at))}</span>
+            <span className="w-18 shrink-0 text-muted">{date.format(Date.parse(l.at))}</span>
             <span className="min-w-0 flex-[1_1_200px]"><b>{G.items[l.item]}</b> <span className={cn('font-bold', l.delta < 0 ? 'text-muted' : 'text-g-ok')}>{l.delta > 0 ? `+${l.delta}` : l.delta}</span> · {G.reasons[l.reason]}</span>
             <span className="text-[0.8rem] text-muted">{fill(G.countAfter, { n: l.countAfter })}</span>
           </li>
@@ -344,7 +344,7 @@ function ItemDialog({ g, item, lang, G, onClose, onSaved }: { g: GearDto; item: 
               <Input id="gear-model" maxLength={60} value={model} onChange={(e) => setModel(e.target.value)} />
             </div>
           </div>
-          {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+          {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
           <div className="flex flex-wrap justify-end gap-2.5">
             <DialogClose asChild><Button type="button" variant="secondary" disabled={busy}>{G.cancel}</Button></DialogClose>
             <Button type="submit" disabled={busy || countBad || lifeBad} data-testid="gear-item-save">{busy ? G.saving : G.save}</Button>
@@ -391,7 +391,7 @@ function DeliveryDialog({ g, G, onClose, onSaved }: { g: GearDto; G: GearText; o
               <Input id={`gear-del-${k}`} type="number" inputMode="numeric" min={1} max={999} placeholder="0" value={vals[k]} onChange={(e) => setVals((v) => ({ ...v, [k]: e.target.value }))} className="w-28 text-right" />
             </div>
           ))}
-          {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+          {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
           <div className="flex flex-wrap justify-end gap-2.5">
             <DialogClose asChild><Button type="button" variant="secondary" disabled={busy}>{G.cancel}</Button></DialogClose>
             <Button type="submit" disabled={busy || !any || bad} data-testid="gear-delivery-save">{busy ? G.saving : G.save}</Button>

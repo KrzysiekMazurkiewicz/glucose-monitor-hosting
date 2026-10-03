@@ -55,7 +55,7 @@ export interface Harness {
 
 export const T0 = '2026-01-15T10:00:00.000Z';
 
-export async function createHarness(o: { env?: Record<string, string>; start?: string; maxAttempts?: number; logStream?: NodeJS.WritableStream } = {}): Promise<Harness> {
+export async function createHarness(o: { env?: Record<string, string | undefined>; start?: string; maxAttempts?: number; logStream?: NodeJS.WritableStream } = {}): Promise<Harness> {
   const adminUrl = inject('pgAdminUrl');
   const dbName = `t_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
   const admin = new pg.Client({ connectionString: adminUrl });
@@ -68,9 +68,15 @@ export async function createHarness(o: { env?: Record<string, string>; start?: s
     APK_VAULT_DIR: join(aapsDir, 'vault'), AAPS_KEY_DIR: join(aapsDir, 'keytmp'), AAPS_RUNNER: 'fake', AAPS_MIN_FREE_GB: '0',
     DATABASE_URL: url, JWT_SECRET: 'x'.repeat(48), ENCRYPTION_KEY: generateKeyB64(), BASE_DOMAIN: 'ns.example.test',
     NODE_MEMORY_MB: '4000', NODE_RESERVE_MB: '3000', INSTANCE_MEM_LIMIT_MB: '192', // 5 slotów
-    RATE_LIMIT_MAX: '100000', RATE_LIMIT_AUTH_MAX: '100000', LOG_LEVEL: 'silent', TELEGRAM_BOT_USERNAME: 'GlucoHostTestBot', ...o.env,
+    RATE_LIMIT_MAX: '100000', RATE_LIMIT_AUTH_MAX: '100000', RATE_LIMIT_LOGIN_ACCOUNT_MAX: '100000', RATE_LIMIT_MAGIC_LINK_ACCOUNT_MAX: '100000', LOG_LEVEL: 'silent', TELEGRAM_BOT_USERNAME: 'GlucoHostTestBot',
+    // testy wołają API przez Authorization: Bearer (h.api, signup().token); tryb domyślny (tylko cookie): env { SESSION_BEARER_ENABLED: undefined }
+    SESSION_BEARER_ENABLED: 'true',
+    ...o.env,
   });
   const db = new pg.Pool({ connectionString: url, max: 20 });
+  let closing = false;
+  // pool.end() kończy się, zanim gniazda się zamkną; DROP DATABASE … WITH (FORCE) przerywa je wtedy błędem 57P01 – tylko ten jest oczekiwany
+  db.on('error', (e) => { if (!closing || (e as { code?: string }).code !== '57P01') throw e; });
   const clock = new FakeClock(o.start ?? T0);
   const payments = new FakePaymentProvider();
   const runtime = new FakeContainerRuntime();
@@ -111,7 +117,11 @@ export async function createHarness(o: { env?: Record<string, string>; start?: s
     ctx, app, clock, payments, runtime, mongo, nightscout, cgmCloud, telegram, mailer, routes, queue, storage, config, api,
     aaps: { dir: aapsDir, vault: aapsVault, runner: aapsRunner, versions: aapsVersions },
     async close() {
+      closing = true;
       await app.close();
+      // pool.end() kończy się, zanim klienci zamkną gniazda; DROP … WITH (FORCE) niżej potrafi trafić zamykającego się
+      // klienta (57P01), a pula bez nasłuchu 'error' rzuca to jako nieobsłużony wyjątek i Vitest kończy się kodem 1
+      db.on('error', () => {});
       await db.end();
       rmSync(aapsDir, { recursive: true, force: true });
       const a = new pg.Client({ connectionString: adminUrl });

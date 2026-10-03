@@ -57,7 +57,7 @@ export function Grants() {
         <Kpi label={T.grantsPeople} value={grants.data ? String(list.reduce((a, g) => a + g.people, 0)) : '—'} />
         <Kpi label={T.grantsValue} value={grants.data ? money(list.reduce((a, g) => a + g.valueMinor, 0), 'PLN', lang) : '—'} />
       </div>
-      {problem ? <ProblemAlert problem={problem} className="!mb-0" /> : null}
+      {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
       <section className={cn(card, 'overflow-hidden')} data-testid="admin-grants">
         <Section a={grants} T={T}>
           {(gs) => (
@@ -188,7 +188,7 @@ export function GrantDialog({ initial, onClose }: { initial?: string; onClose: (
           <Input id="adm-g-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder={T.gNotePh} maxLength={500} />
         </div>
         <p className="m-0 rounded-xl bg-[#EEEAF6] px-4 py-3.5 text-[0.8rem] leading-relaxed text-[#3F3266]" data-testid="admin-grant-summary">{summary}</p>
-        <label className="flex cursor-pointer items-center gap-2.5 text-[0.8rem]"><input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} className="h-4 w-4 accent-[var(--primary)]" />{T.gNotify}</label>
+        <label className="flex cursor-pointer items-center gap-2.5 text-[0.8rem]"><input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} className="h-4 w-4 accent-(--primary)" />{T.gNotify}</label>
         {problem ? <Problem problem={problem} T={T} /> : null}
         <div className="flex flex-wrap justify-end gap-2.5">
           <DialogClose asChild><Button variant="secondary" disabled={busy}>{T.cancel}</Button></DialogClose>
