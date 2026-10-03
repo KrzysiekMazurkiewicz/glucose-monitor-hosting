@@ -1489,7 +1489,7 @@ export class MockApi implements GlucoApi {
         if (lock) Object.assign(l, { pinFails: 0, lockedUntil: Date.now() + 15 * 60_000 });
         this.persist(this.db);
         if (lock) fail('pin_locked', 429, 'Too many wrong PINs – try again later', { retryAfterSeconds: 900 });
-        fail('pin_invalid', 401, 'Wrong PIN');
+        fail('pin_invalid', 401, 'Wrong PIN', { triesLeft: 5 - l.pinFails });
       }
       l.pinFails = 0;
     }

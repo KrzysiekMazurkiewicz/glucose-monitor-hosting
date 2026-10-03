@@ -454,13 +454,18 @@ export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number }> {
       // dyżur: bez „Zajmuję się” po escalateMin (albo alarm do niej nie doszedł) – ten sam alarm do wszystkich
       if (st && st.routed_to && !st.escalated_at && !st.acked_by && !(st.snooze_until && new Date(st.snooze_until).getTime() > nowMs)) {
         const lastRow = (await ctx.db.query(
-          `SELECT id, status, sent_at, value, telegram, email FROM alert_log WHERE instance_id=$1 AND rule=$2 AND at >= $3 AND only_recipient IS NOT NULL ORDER BY id DESC LIMIT 1`,
+          `SELECT id, status, value FROM alert_log WHERE instance_id=$1 AND rule=$2 AND at >= $3 AND only_recipient IS NOT NULL ORDER BY id DESC LIMIT 1`,
           [r.instance_id, rule.rule, st.since],
-        )).rows[0] as { id: string; status: string; sent_at: Date | null; value: number | null; telegram: boolean } | undefined;
+        )).rows[0] as { id: string; status: string; value: number | null } | undefined;
+        // cisza liczona od PIERWSZEGO dostarczenia osobie na dyżurze – ponowienia (np. niski co 30 min) nie przesuwają eskalacji
+        const firstSent = (await ctx.db.query(
+          `SELECT min(sent_at) AS at FROM alert_log WHERE instance_id=$1 AND rule=$2 AND at >= $3 AND only_recipient IS NOT NULL AND status IN ('sent','partial')`,
+          [r.instance_id, rule.rule, st.since],
+        )).rows[0]?.at as Date | null | undefined;
         const waitMs = (route?.escalateMin ?? 0) * MIN;
         const undelivered = lastRow && (lastRow.status === 'failed' || lastRow.status === 'skipped');
-        const noAnswer = lastRow && (lastRow.status === 'sent' || lastRow.status === 'partial') && lastRow.sent_at && nowMs - new Date(lastRow.sent_at).getTime() >= waitMs;
-        if (undelivered || noAnswer || !route) {
+        const noAnswer = !!firstSent && nowMs - new Date(firstSent).getTime() >= waitMs;
+        if (undelivered || noAnswer || (!route && lastRow)) {
           await ctx.db.query(
             `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, status, escalated) VALUES ($1,$2,$3,$4,true,false,'queued',true)`,
             [r.instance_id, rule.rule, now, v.state === 'on' ? v.value : lastRow?.value ?? null],

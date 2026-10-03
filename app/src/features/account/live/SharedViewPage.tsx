@@ -65,26 +65,29 @@ export function SharedViewPage() {
 
   const code = data.status === 'error' ? data.error?.code : undefined;
   const status = data.status === 'error' ? data.error?.status : undefined;
-  const askPin = !v && (code === 'pin_required' || code === 'pin_invalid');
-  const locked = !v && code === 'pin_locked';
-  const gone = !v && status === 404;
-  const failed = !v && data.status === 'error' && !askPin && !locked && !gone;
+  // a revoked / expired link or a PIN problem wins over the last data shown (useAsync keeps it on error);
+  // only a failed refresh (network) keeps the last view, with a note
+  const askPin = code === 'pin_required' || code === 'pin_invalid';
+  const locked = code === 'pin_locked';
+  const gone = status === 404;
+  const failed = data.status === 'error' && !askPin && !locked && !gone;
   const day = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'long', year: 'numeric' });
 
   return (
     <main className={cn('mx-auto flex min-h-screen w-full flex-col gap-4 bg-background px-4 py-6 text-foreground print:max-w-none print:p-0', v?.scope === 'report' ? 'max-w-[880px]' : 'max-w-[560px]')} data-testid="shared-page">
       {askPin ? (
-        <PinForm S={S} wrong={code === 'pin_invalid'} triesLeft={(data.error as { triesLeft?: number } | undefined)?.triesLeft} onPin={setPin} />
+        <PinForm S={S} wrong={code === 'pin_invalid'} triesLeft={data.error?.triesLeft} onPin={(p) => { setPin(p); setTick((x) => x + 1); }} />
       ) : locked ? (
         <Notice title={S.v.pinH} text={S.v.locked} testId="shared-locked" />
       ) : gone ? (
         <Notice title={S.v.gone} text={S.v.goneP} testId="shared-gone" />
-      ) : failed ? (
+      ) : failed && !v ? (
         <section className="rounded-[22px] bg-surface2 p-8 text-center" role="alert"><b className="block text-[1.2rem]">{S.v.stale}</b><p className="m-0 mt-2 text-muted">{S.v.offline}</p><button type="button" className="mt-3 rounded-[10px] border border-border bg-surface px-4 py-2 font-semibold" onClick={data.reload}>{S.v.retry}</button></section>
       ) : !v ? (
         <div className="h-64 animate-pulse rounded-[22px] bg-surface2" aria-hidden="true" />
       ) : (
         <>
+          {failed ? <p className="m-0 rounded-[10px] bg-[#FBEFD9] px-3 py-2 text-center text-[0.85rem] text-[#7A4508] dark:bg-[#3A2E14] dark:text-[#F7CB84]" role="alert" data-testid="shared-offline">{S.v.offline}</p> : null}
           {v.scope === 'now' ? <NowView v={v} S={S} lang={lang} now={now} /> : <ReportView v={v} S={S} lang={lang} />}
           <footer className="flex flex-col gap-1 text-center text-[0.75rem] text-muted">
             <span>{S.v.sharedBy}</span>

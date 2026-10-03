@@ -180,6 +180,8 @@ export interface ProblemDetails {
   requestId?: string;
   errors?: FieldProblem[];
   retryAfterSeconds?: number;
+  /** 401 `pin_invalid` (Udostępnianie): PIN attempts left before the link locks */
+  triesLeft?: number;
   /** `instance_limit_reached`: how many instances the account holds now */
   current?: number;
   /** only 422 `aaps_key_invalid`: why the keystore was refused */

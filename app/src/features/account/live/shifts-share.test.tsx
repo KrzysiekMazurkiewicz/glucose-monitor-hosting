@@ -130,7 +130,11 @@ describe('Sharing (/dashboard/share) and the read-only view (/v/:token)', () => 
     const ask = await screen.findByTestId('shared-pin');
     await user.type(within(ask).getByTestId('shared-pin-input'), withPin.pin === '0000' ? '1111' : '0000');
     await user.click(within(ask).getByTestId('shared-pin-go'));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Zły PIN');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Zły PIN. Zostało prób: 4.');
+    // the same wrong PIN again is a new attempt (not a dead button)
+    await user.type(screen.getByTestId('shared-pin-input'), withPin.pin === '0000' ? '1111' : '0000');
+    await user.click(screen.getByTestId('shared-pin-go'));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Zostało prób: 3.'));
     await user.clear(screen.getByTestId('shared-pin-input'));
     await user.type(screen.getByTestId('shared-pin-input'), withPin.pin!);
     await user.click(screen.getByTestId('shared-pin-go'));
