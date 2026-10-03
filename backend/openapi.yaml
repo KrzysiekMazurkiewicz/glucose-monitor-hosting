@@ -760,7 +760,7 @@ paths:
                 type: object
                 required: [childName, className, units, status, value, instruction, glucagon, contacts, lowThreshold, highThreshold]
                 properties:
-                  childName: { type: string, description: 'Imię z karty. Puste lub same białe znaki → „Dziecko” (nigdy subdomena Nightscouta).' }
+                  childName: { type: string, description: 'Imię z karty. Puste lub same białe znaki, także gdy link powstał przed zapisem imienia → „Dziecko” (nigdy subdomena Nightscouta).' }
                   className: { type: string }
                   units: { enum: [mg/dl, mmol] }
                   status: { enum: [ok, low, high, stale, none] }
@@ -825,7 +825,7 @@ paths:
     post:
       tags: [me]
       summary: Nowy link dla nauczycielki (stary przestaje działać)
-      description: Link `APP_URL/s/<token>` otwiera widok nauczycielki bez logowania. Audyt `school.link_created`.
+      description: Link `APP_URL/s/<token>` otwiera widok nauczycielki bez logowania. Audyt `school.link_created`. Nowy wiersz karty dostaje puste `childName` (nie subdomenę). Istniejące imię przy odnowieniu linku zostaje.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
       responses:
@@ -2610,7 +2610,7 @@ components:
       additionalProperties: false
       required: [childName, className, condition, lowText, highText, glucagon, contacts, lowThreshold, highThreshold]
       properties:
-        childName: { type: string, maxLength: 60, description: 'Przy PUT obcinane są białe znaki na brzegach (trim). Puste imię jest dozwolone.' }
+        childName: { type: string, maxLength: 60, description: 'Przy PUT obcinane są białe znaki na brzegach (trim). Puste imię jest dozwolone i w GET/PUT /v1/me/school oraz w odpowiedzi linku wraca puste (bez podstawiania subdomeny).' }
         className: { type: string, maxLength: 40 }
         condition: { type: string, maxLength: 120 }
         lowText: { type: string, maxLength: 400 }

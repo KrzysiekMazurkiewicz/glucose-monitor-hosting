@@ -35,7 +35,6 @@ interface CardRow {
 interface PersonRow { sub_id: string; instance_id: string; subdomain: string; settings: Record<string, any> | null }
 
 const unitsOf = (settings: Record<string, any> | null): 'mg/dl' | 'mmol' => ((settings?.instanceSettings?.units ?? settings?.units) === 'mmol' ? 'mmol' : 'mg/dl');
-const personOf = (subdomain: string) => subdomain.charAt(0).toUpperCase() + subdomain.slice(1);
 const linkOf = (ctx: Ctx, token: string) => `${ctx.config.appUrl.replace(/\/$/, '')}/s/${token}`;
 /** Publiczne imię. Puste lub same białe znaki nie mogą odsłonić subdomeny Nightscouta. */
 const publicChildName = (raw: string | null | undefined) => (raw ?? '').trim() || 'Dziecko';
@@ -47,7 +46,7 @@ function cardView(ctx: Ctx, p: PersonRow, c: CardRow | undefined) {
     subdomain: p.subdomain,
     units: unitsOf(p.settings),
     card: {
-      childName: c?.child_name || personOf(p.subdomain),
+      childName: c?.child_name ?? '',
       className: c?.class_name ?? '',
       condition: c?.condition ?? '',
       lowText: c?.low_text ?? '',
@@ -113,7 +112,7 @@ export async function createSchoolLink(ctx: Ctx, accountId: string, subscription
   await ctx.db.query(
     `INSERT INTO school_cards(instance_id, child_name, token, token_at, viewed_at, updated_at) VALUES ($1,$2,$3,$4,NULL,$4)
      ON CONFLICT (instance_id) DO UPDATE SET token=EXCLUDED.token, token_at=EXCLUDED.token_at, viewed_at=NULL, updated_at=EXCLUDED.updated_at`,
-    [p.instance_id, personOf(p.subdomain), token, now],
+    [p.instance_id, '', token, now],
   );
   await audit(ctx.db, now, { actorType: 'customer', actorId: accountId, action: 'school.link_created', entityType: 'instance', entityId: p.instance_id });
   return cardView(ctx, p, await cardOf(ctx, p.instance_id));
