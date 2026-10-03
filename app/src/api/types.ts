@@ -141,6 +141,8 @@ export type ProblemCode =
   | 'unsupported_media_type'
   /* 500: details only in the server log under the requestId from the X-Request-Id response header (openapi Problem.code) */
   | 'internal_error'
+  /* 502: Stripe rejected the request or was unreachable (checkout, renew, upgrade, cancel) */
+  | 'payment_provider_error'
   /* client-side codes (never sent by the backend) */
   | 'network_error'
   | 'server_error'

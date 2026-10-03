@@ -723,6 +723,7 @@
   "problem_renewal_not_allowed": "Renewal is not possible in the current state of your account.",
   "problem_request_ref": "Reference: {{id}}",
   "problem_server_error": "Our server had a problem. Please try again in a moment. Nothing was charged twice.",
+  "problem_payment_provider_error": "The payment provider is not responding right now. Nothing was charged. Please try again in a few minutes.",
   "problem_subdomain_invalid": "This address is not valid: 3–{{subMax}} letters, numbers or single hyphens, not at the start or end.",
   "problem_subdomain_invalid_invalid_chars": "This address contains characters that are not allowed. Use only lowercase letters a–z, digits and hyphens.",
   "problem_subdomain_invalid_invalid_edges": "The address cannot start or end with a hyphen or contain two hyphens in a row.",

@@ -723,6 +723,7 @@
   "problem_renewal_not_allowed": "Eine Verlängerung ist im aktuellen Zustand Ihres Kontos nicht möglich.",
   "problem_request_ref": "Referenz: {{id}}",
   "problem_server_error": "Bei uns ist ein Fehler aufgetreten. Bitte versuchen Sie es gleich noch einmal. Es wurde nichts doppelt abgebucht.",
+  "problem_payment_provider_error": "Der Zahlungsanbieter antwortet gerade nicht. Es wurde nichts abgebucht. Bitte versuchen Sie es in ein paar Minuten erneut.",
   "problem_subdomain_invalid": "Diese Adresse ist ungültig: 3–{{subMax}} Buchstaben, Ziffern oder einzelne Bindestriche, nicht am Anfang oder Ende.",
   "problem_subdomain_invalid_invalid_chars": "Die Adresse enthält unzulässige Zeichen. Verwenden Sie nur Kleinbuchstaben a–z, Ziffern und Bindestriche.",
   "problem_subdomain_invalid_invalid_edges": "Die Adresse darf nicht mit einem Bindestrich beginnen oder enden und keine zwei Bindestriche hintereinander enthalten.",
