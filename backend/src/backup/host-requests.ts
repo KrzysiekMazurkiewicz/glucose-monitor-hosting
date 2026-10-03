@@ -183,9 +183,36 @@ export async function requestHostBackupRun(ctx: Ctx, adminId: string): Promise<{
   return { requested_at };
 }
 
+/** Szereguje nakładające się DELETE: inaczej dwa żądania widzą ten sam manifest i oba zapiszą plik. */
+const DELETE_LOCK = 'host-backup:delete';
+
+/** Tylko testy: pauza wewnątrz blokady, po odczycie zleceń, a przed zapisem pliku. */
+let beforeDeleteWrite: (() => Promise<void>) | undefined;
+export function setHostBackupDeletePauseForTests(fn: (() => Promise<void>) | undefined): void {
+  beforeDeleteWrite = fn;
+}
+
+async function withDeleteLock<T>(ctx: Ctx, fn: () => Promise<T>): Promise<T> {
+  const client = await ctx.db.connect();
+  try {
+    await client.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [DELETE_LOCK]);
+    try {
+      return await fn();
+    } finally {
+      await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [DELETE_LOCK]);
+    }
+  } finally {
+    client.release();
+  }
+}
+
 export async function requestHostBackupDelete(ctx: Ctx, adminId: string, rawId: string): Promise<{ requested_at: string }> {
   if (!hostBackupConfigured(ctx)) notConfigured();
   if (typeof rawId !== 'string' || !BACKUP_ID_RE.test(rawId)) throw new ProblemError(404, 'backup_not_found', 'Backup not found');
+  return withDeleteLock(ctx, () => requestHostBackupDeleteLocked(ctx, adminId, rawId));
+}
+
+async function requestHostBackupDeleteLocked(ctx: Ctx, adminId: string, rawId: string): Promise<{ requested_at: string }> {
   const dir = await ensureRequestsDir(ctx);
   const dest = safeRequestPath(dir, `delete-${rawId}.json`);
   const manifest = await loadManifest(ctx);
@@ -196,6 +223,7 @@ export async function requestHostBackupDelete(ctx: Ctx, adminId: string, rawId: 
   if (existing) return { requested_at: new Date(existing.mtimeMs).toISOString() };
   // zlecenia usunięcia czekające w katalogu: manifest jeszcze ich nie odzwierciedla, a QNAP je wykona
   const pendingDelete = new Set((await pendingFromDir(dir)).flatMap((p) => (p.type === 'delete' && p.backup_id ? [p.backup_id] : [])));
+  if (beforeDeleteWrite) await beforeDeleteWrite();
   const kept = manifest.backups.map((b) => mapBackup(b, driveExpectedMissing)).filter((b) => keepsHostBackup(b) && !pendingDelete.has(b.id));
   if (mapped.some(keepsHostBackup) && kept.length <= 1) {
     throw new ProblemError(409, 'last_ok_backup', 'Refusing to delete the only successful backup');

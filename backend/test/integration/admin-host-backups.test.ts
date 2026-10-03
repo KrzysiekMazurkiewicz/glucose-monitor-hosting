@@ -8,7 +8,7 @@ import { createHarness, T0, type Harness } from '../helpers/harness.js';
 import { hashPassword } from '../../src/crypto/password.js';
 import { generateTotpSecret, totpCode } from '../../src/crypto/totp.js';
 import { hostBackupPanelAccepts, STALE_AFTER_MS } from '../../src/backup/host-manifest.js';
-import { RUN_COOLDOWN_MS } from '../../src/backup/host-requests.js';
+import { RUN_COOLDOWN_MS, setHostBackupDeletePauseForTests } from '../../src/backup/host-requests.js';
 
 let h: Harness | undefined;
 let tmp: string | undefined;
@@ -252,6 +252,36 @@ describe('GET/POST/DELETE /v1/admin/backups', () => {
     expect(audits.length).toBeGreaterThan(0);
     expect(JSON.stringify(audits)).not.toContain('boom-secret-error');
     expect(JSON.stringify(audits)).not.toContain(tmp!);
+  });
+
+  it('dwa równoległe usunięcia dobrych kopii zostawiają jedną', async () => {
+    const { manifestPath, requestsDir } = await boot();
+    const a = await admin();
+    writeFileSync(manifestPath, JSON.stringify(manifest({
+      backups: [entry({ id: 'keep-ok' }), entry({ id: 'also-ok' })],
+    })));
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    setHostBackupDeletePauseForTests(async () => {
+      calls++;
+      if (calls === 1) await gate;
+    });
+    try {
+      const first = h!.api('DELETE', '/v1/admin/backups/keep-ok', { token: a.token, body: { confirm: true } });
+      for (let i = 0; i < 50 && calls < 1; i++) await new Promise((r) => setTimeout(r, 20));
+      expect(calls).toBe(1);
+      const second = h!.api('DELETE', '/v1/admin/backups/also-ok', { token: a.token, body: { confirm: true } });
+      await new Promise((r) => setTimeout(r, 100));
+      expect(calls).toBe(1);
+      release();
+      const [r1, r2] = await Promise.all([first, second]);
+      expect([r1.status, r2.status].sort()).toEqual([202, 409]);
+      expect(readdirSync(requestsDir).filter((n) => n.endsWith('.json'))).toHaveLength(1);
+    } finally {
+      release();
+      setHostBackupDeletePauseForTests(undefined);
+    }
   });
 
   it('manifest QNAP: nieznane pola nie odrzucają całości, missing przy not_configured to unverified', async () => {

@@ -1911,7 +1911,7 @@ paths:
       summary: Zleć usunięcie backupu (plik delete-<id>.json)
       description: |
         API nie kasuje archiwum. Po `{ confirm: true }` zapisuje `delete-<id>.json` (atomowo, 0600). Id jest wyłącznie w nazwie pliku (`^[A-Za-z0-9_-]{1,64}$`, short id z manifestu). Skrypt ignoruje treść i kasuje plik przy odczycie. Brak id w manifeście albo zły wzorzec → 404 `backup_not_found`.
-        Nie wolno zlecić usunięcia jedynej kopii, która ma status `ok` albo `partial` z celem `ok` (409 `last_ok_backup`). Kopie z czekającym zleceniem `delete-<id>.json` nie liczą się jako zachowane. Jeśli plik zlecenia już leży, 202 z czasem pliku, bez drugiego zapisu.
+        Nie wolno zlecić usunięcia jedynej kopii, która ma status `ok` albo `partial` z celem `ok` (409 `last_ok_backup`). Kopie z czekającym zleceniem `delete-<id>.json` nie liczą się jako zachowane. Nakładające się usunięcia są szeregowane (blokada w Postgresie), więc dwa równoległe DELETE różnych dobrych kopii nie przejdą oba. Jeśli plik zlecenia już leży, 202 z czasem pliku, bez drugiego zapisu.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters:
         - name: id
