@@ -1,9 +1,11 @@
 import Stripe from 'stripe';
-import { WebhookSignatureError, type CheckoutRequest, type CheckoutSession, type PaymentProvider, type ProviderEvent } from '../ports.js';
+import { PaymentProviderError, WebhookSignatureError, methodSupports, type CheckoutRequest, type CheckoutSession, type PaymentProvider, type ProviderEvent } from '../ports.js';
+
+export const STRIPE_API_VERSION = '2026-09-30.endive' as const;
 
 /**
- * Implementacja Stripe (Billing + Checkout). NIE jest używana w testach i nie była uruchamiana z prawdziwym kluczem –
- * sprawdzona tylko typami i przez test weryfikacji podpisu (Stripe SDK `constructEvent` z sekretem testowym).
+ * Implementacja Stripe (Billing + Checkout). Sprawdzona typami SDK, testem podpisu (`constructEvent`) i wszystkimi żądaniami przeciw
+ * stripe-mock, który waliduje je schematem OpenAPI przypiętej wersji (test/integration/stripe-mock.test.ts). Bez prawdziwego klucza w CI.
  * Klucze wyłącznie z env (STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET).
  */
 export class StripePaymentProvider implements PaymentProvider {
@@ -14,23 +16,38 @@ export class StripePaymentProvider implements PaymentProvider {
    */
   purchasablePrice(_stripePriceId: string | null): boolean { return true; }
   private stripe: Stripe;
-  constructor(secretKey: string, private webhookSecret: string) {
+  /** `client`: tylko testy (stripe-mock: host/port/protocol). */
+  constructor(secretKey: string, private webhookSecret: string, client: Pick<Stripe.StripeConfig, 'host' | 'port' | 'protocol' | 'maxNetworkRetries'> = {}) {
     // = wersja przypięta w SDK; podana jawnie, bo typ LatestApiVersion wymusza świadomą zmianę przy kolejnym majorze SDK
-    this.stripe = new Stripe(secretKey || 'sk_test_not_configured', { apiVersion: '2026-09-30.endive' });
+    this.stripe = new Stripe(secretKey || 'sk_test_not_configured', { apiVersion: STRIPE_API_VERSION, ...client });
+  }
+
+  /** Błąd Stripe → PaymentProviderError bez kodu HTTP Stripe'a; komunikat bez klucza (Stripe i tak go maskuje). */
+  private async call<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (e) {
+      if (!(e instanceof Stripe.errors.StripeError)) throw e;
+      throw new PaymentProviderError(`Stripe ${e.type}${e.code ? ` ${e.code}` : ''}`, {
+        type: e.type, ...(e.code ? { code: e.code } : {}), ...(e.statusCode ? { providerStatus: e.statusCode } : {}),
+        ...(e.requestId ? { requestId: e.requestId } : {}), ...(e.param ? { param: e.param } : {}),
+      });
+    }
   }
 
   async ensureCustomer(i: { accountId: string; email: string; existingCustomerId?: string | null }) {
     if (i.existingCustomerId) return { customerId: i.existingCustomerId };
-    const c = await this.stripe.customers.create({ email: i.email, metadata: { gh_account_id: i.accountId } }, { idempotencyKey: `cust:${i.accountId}` });
+    const c = await this.call(() => this.stripe.customers.create({ email: i.email, metadata: { gh_account_id: i.accountId } }, { idempotencyKey: `cust:${i.accountId}` }));
     return { customerId: c.id };
   }
 
   async createCheckout(i: CheckoutRequest): Promise<CheckoutSession> {
     const meta = { ...(i.discount ? { gh_promo: i.discount.code } : {}), gh_subscription_id: i.subscriptionId, gh_account_id: i.accountId, gh_billing_mode: i.billingMode, gh_method: i.method, gh_kind: i.kind, ...(i.targetPlanId ? { gh_plan_id: i.targetPlanId } : {}) };
     const common: any = { customer: i.customerId, success_url: i.successUrl, cancel_url: i.cancelUrl, client_reference_id: i.subscriptionId, metadata: meta };
-    // allowed_payment_method_types (API endive usunęło payment_method_types) tylko zawęża metody włączone w Dashboardzie Stripe:
-    // metoda wyłączona albo niezgodna z walutą/kwotą nie daje błędu, tylko znika z Checkout
+    // allowed_payment_method_types (API endive usunęło payment_method_types): metoda wyłączona w Dashboardzie albo niezgodna z walutą lub trybem
+    // daje 400 całej sesji, więc wysyłamy wyłącznie metodę zgodną z walutą i trybem (API odrzuca resztę wcześniej jako 422)
     type Allowed = Stripe.Checkout.SessionCreateParams.AllowedPaymentMethodType[];
+    if (!methodSupports(i.method, i.plan.currency, i.billingMode)) throw new Error(`payment method ${i.method} cannot be used for ${i.plan.currency} ${i.billingMode}`);
     let params: Stripe.Checkout.SessionCreateParams;
     const off = i.discount && i.discount.amountOffMinor > 0 ? i.discount : null;
     if (i.billingMode === 'recurring') {
@@ -46,35 +63,41 @@ export class StripePaymentProvider implements PaymentProvider {
           };
       // rabat tylko od pierwszej faktury: kupon „once” na kwotę (idempotentny na sesję)
       const coupon = off
-        ? await this.stripe.coupons.create({ amount_off: off.amountOffMinor, currency: i.plan.currency.toLowerCase(), duration: 'once', name: off.code, max_redemptions: 1 }, { idempotencyKey: `coupon:${i.idempotencyKey}` })
+        ? await this.call(() => this.stripe.coupons.create({ amount_off: off.amountOffMinor, currency: i.plan.currency.toLowerCase(), duration: 'once', name: off.code, max_redemptions: 1 }, { idempotencyKey: `coupon:${i.idempotencyKey}` }))
         : null;
       params = {
         ...common, mode: 'subscription',
         line_items: [line],
         ...(coupon ? { discounts: [{ coupon: coupon.id }] } : {}),
-        allowed_payment_method_types: [i.method === 'blik' ? 'blik' : i.method === 'paypal' ? 'paypal' : i.method === 'sepa_debit' ? 'sepa_debit' : 'card'] satisfies Allowed, // karta (w tym Apple Pay/Google Pay) = 'card'; paypal/sepa_debit recurring – NIEZWERYFIKOWANE na koncie Stripe (docs/PAYMENT-METHODS.md)
+        allowed_payment_method_types: [i.method] satisfies Allowed, // karta (w tym Apple Pay/Google Pay) = 'card'; BLIK cykliczny tylko przy BLIK_RECURRING_ENABLED
         subscription_data: { metadata: meta },
       } as Stripe.Checkout.SessionCreateParams;
     } else {
-      // jednorazowa płatność (BLIK) – odnowienie ręczne; okres przedłuża webhook payment_intent.succeeded
+      // jednorazowa płatność (BLIK, P24) – odnowienie ręczne; okres przedłuża webhook payment_intent.succeeded
       params = {
         ...common, mode: 'payment',
-        allowed_payment_method_types: [i.method] satisfies Allowed, // card | blik | p24 | paypal | sepa_debit (jednorazowo)
+        allowed_payment_method_types: [i.method] satisfies Allowed,
         line_items: [{ price_data: { currency: i.plan.currency.toLowerCase(), unit_amount: i.plan.priceMinor - (off?.amountOffMinor ?? 0), product_data: { name: `GlucoHost ${i.plan.id}${off ? ` (${off.code})` : ''}` } }, quantity: 1 }],
         payment_intent_data: { metadata: meta },
       } as Stripe.Checkout.SessionCreateParams;
     }
-    const s = await this.stripe.checkout.sessions.create(params, { idempotencyKey: i.idempotencyKey });
+    const s = await this.call(() => this.stripe.checkout.sessions.create(params, { idempotencyKey: i.idempotencyKey }));
     if (!s.url) throw new Error('Stripe returned a session without url');
     return { sessionId: s.id, url: s.url };
   }
 
   async cancelSubscription(i: { providerSubId: string; atPeriodEnd: boolean }) {
-    if (i.atPeriodEnd) await this.stripe.subscriptions.update(i.providerSubId, { cancel_at_period_end: true });
-    else await this.stripe.subscriptions.cancel(i.providerSubId).catch((e) => { if (e?.statusCode !== 404 && e?.code !== 'resource_missing') throw e; });
+    if (i.atPeriodEnd) await this.call(() => this.stripe.subscriptions.update(i.providerSubId, { cancel_at_period_end: true }));
+    else await this.call(() => this.stripe.subscriptions.cancel(i.providerSubId).catch((e) => { if (e?.statusCode !== 404 && e?.code !== 'resource_missing') throw e; }));
   }
   async resumeSubscription(i: { providerSubId: string }) {
-    await this.stripe.subscriptions.update(i.providerSubId, { cancel_at_period_end: false });
+    await this.call(() => this.stripe.subscriptions.update(i.providerSubId, { cancel_at_period_end: false }));
+  }
+
+  async invoiceIdForPaymentIntent(paymentIntentId: string): Promise<string | null> {
+    const r = await this.call(() => this.stripe.invoicePayments.list({ payment: { type: 'payment_intent', payment_intent: paymentIntentId }, limit: 1 }));
+    const inv = r.data[0]?.invoice;
+    return typeof inv === 'string' ? inv : inv?.id ?? null;
   }
 
   parseWebhook(rawBody: Buffer, signatureHeader: string | undefined): ProviderEvent {

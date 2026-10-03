@@ -172,9 +172,13 @@ describe('StripePaymentProvider.createCheckout (Stripe client stubbed)', () => {
   it('the method goes as allowed_payment_method_types (API 2026-09-30.endive rejects payment_method_types with 400)', async () => {
     const { p, sessions } = stub();
     await p.createCheckout({ ...base, billingMode: 'recurring', method: 'sepa_debit' });
-    await p.createCheckout({ ...base, billingMode: 'recurring', method: 'p24' });
+    await p.createCheckout({ ...base, billingMode: 'recurring', method: 'paypal' });
+    await p.createCheckout({ ...base, billingMode: 'recurring', method: 'blik', plan: { ...base.plan, currency: 'PLN' } });
     await p.createCheckout({ ...base, billingMode: 'manual_renewal', method: 'p24', plan: { ...base.plan, currency: 'PLN' } });
-    expect(sessions.map((s) => s.allowed_payment_method_types)).toEqual([['sepa_debit'], ['card'], ['p24']]);
+    expect(sessions.map((s) => s.allowed_payment_method_types)).toEqual([['sepa_debit'], ['paypal'], ['blik'], ['p24']]);
     for (const s of sessions) expect(s).not.toHaveProperty('payment_method_types');
+    // niezgodna metoda nie trafia do Stripe (Stripe odrzuciłby całą sesję 400)
+    await expect(p.createCheckout({ ...base, billingMode: 'recurring', method: 'p24' })).rejects.toThrow(/p24 cannot be used/);
+    expect(sessions).toHaveLength(4);
   });
 });

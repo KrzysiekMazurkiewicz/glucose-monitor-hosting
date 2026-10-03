@@ -726,6 +726,7 @@
   "problem_payment_declined": "Płatność została odrzucona. Nic nie pobrano. Spróbuj innej metody.",
   "problem_payment_not_found": "Ta płatność już nie istnieje. Odśwież listę.",
   "problem_payment_not_received_on_admin_suspended": "Ta płatność nie wpłynęła na koncie zawieszonym przez administratora, więc nie można jej oznaczyć jako zwróconej.",
+  "problem_payment_provider_error": "Operator płatności chwilowo nie odpowiada. Nic nie zostało pobrane. Spróbuj ponownie za kilka minut.",
   "problem_plan_not_found": "Ten plan jest niedostępny.",
   "problem_plus_yearly_only": "Plus jest dostępny tylko jako plan roczny. Przełącz na rok i spróbuj ponownie.",
   "problem_price_not_purchasable": "Tej ceny nie da się teraz zapłacić. Wybierz inną walutę i spróbuj ponownie. Nic nie zostało pobrane.",

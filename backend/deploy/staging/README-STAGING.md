@@ -9,7 +9,8 @@
 |---|---|
 | `Dockerfile` | multi-stage (`deps` → `build` → `runtime`): `npm ci`, `npm run build`, bez dev deps, użytkownik `node` (nie-root), obraz bazowy przypięty tagiem **i digestem** |
 | `docker-compose.yml` | `postgres`, `api`, `web` (nginx) + opcjonalnie `redis`, `mongo` (profil `real-deps`, patrz „Blokady”); osobne sieci i wolumeny, healthchecki, przypięte obrazy (brak `latest`) |
-| `nginx.conf` | front statyczny (fallback SPA) + proxy `/v1` → `api:3000`, nagłówki `X-Forwarded-*`, cookie przechodzą bez zmian; `/v1/webhooks/*` zablokowane; `set_real_ip_from` ufa tylko adresowi NPM; nagłówki bezpieczeństwa (patrz „Nagłówki bezpieczeństwa” niżej) |
+| `nginx.conf` | front statyczny (fallback SPA) + proxy `/v1` → `api:3000`, nagłówki `X-Forwarded-*`, cookie przechodzą bez zmian; z `/v1/webhooks*` przechodzi tylko `POST /v1/webhooks/stripe` (podpis sprawdza API), reszta 404; `set_real_ip_from` ufa tylko adresowi NPM; nagłówki bezpieczeństwa (patrz „Nagłówki bezpieczeństwa” niżej) |
+| `docker-compose.stripe.yml` | nakładka tylko dla planów płatnych: `api` dostaje sieć `egress` (ruch wychodzący do api.stripe.com). Patrz „Plany płatne (Stripe, tryb testowy)” |
 | `npm-glucohost.conf` | wpis Nginx Proxy Manager (HTTPS, zakresy Cloudflare) skopiowany z QNAP-a; **bez sekretów**, certyfikat tylko jako ścieżka. Patrz „HTTPS za Nginx Proxy Manager” |
 | `.env.staging.example` | wszystkie zmienne; sekrety jako `CHANGE_ME` |
 | `init-env.sh` | tworzy `.env.staging` i wstawia sekrety z `openssl rand` (nie wypisuje ich) |
@@ -58,7 +59,7 @@ Staging działa na `DEV_FAKES=true` + `ALLOW_FAKES_IN_PRODUCTION=true`: proces `
 1. **Traefik czyta ENV kontenerów klientów.** Traefik z `providers.docker` przez `docker-socket-proxy-ro` widzi `GET /containers/{id}/json`, a tam są zmienne środowiskowe każdej instancji: `API_SECRET` i `MONGODB_URI` (z hasłem) każdego klienta. Wymagana zmiana: **file provider** – orchestrator generuje pliki routerów (np. `/etc/traefik/dynamic/ns-<sub>.yml`), Traefik nie dotyka socketu Dockera, a kontenery klientów nie niosą etykiet `traefik.*`. Dziś (`src/services/instance-spec.ts`) etykiety `traefik.*` są w specyfikacji kontenera, a `docker-compose.yml` w katalogu głównym używa providera docker. Opisane też w `docs/ORCHESTRATOR.md` → „Znane ryzyka” 1. **Do zrobienia przed jakimkolwiek stagingiem z prawdziwym Dockerem.**
 2. **Kroki provisioningu, które nigdy nie były uruchomione naprawdę** (testy używają fake'ów): `DockerContainerRuntime` (tworzenie/start/stop/usuwanie kontenerów, healthcheck), `MongoAdminImpl` (baza + użytkownik `readWrite`), sonda `GET /api/v1/status` po sieci `ns-saas`, `docker-guard` na prawdziwym sockecie (tylko 34 testy jednostkowe polityki), `mongodump`/`mongorestore` w backupach, S3, BullMQ na prawdziwym Redisie. Kroki sagi: capacity ✓(kod+testy), mongo ✗, container ✗, probe ✗, finalize ✓.
 3. **Poczta**: jest `ResendMailer` (`RESEND_API_KEY`, `MAIL_FROM`), ale nigdy nie wysłał prawdziwego maila; bez klucza maile trafiają tylko do logu. Szczegóły: `TEST-MODE-QNAP.md`.
-4. **Stripe**: prawdziwy `StripePaymentProvider` nie był uruchamiany (nawet z kluczem testowym); PayPal recurring, SEPA, P24 niezweryfikowane (`docs/PAYMENT-METHODS.md`); plany nie mają `stripe_price_id` (recurring ich wymaga).
+4. **Stripe**: tryb testowy jest przygotowany (sekcja „Plany płatne (Stripe, tryb testowy)”): wszystkie żądania `StripePaymentProvider` przechodzą walidację schematu `stripe-mock` dla API `2026-09-30.endive`, a webhooki obsługują kształt tej wersji i starszy. Przepływy karty, BLIK, P24, SEPA i PayPal sprawdzone na koncie testowym Stripe 2026-10-03 (lokalnie, `stripe listen`); na stagingu sprawdza się je po wdrożeniu (punkt 7 tej sekcji).
 5. **Ochrona Nightscoutów Zosi** przy prawdziwej orkiestracji: orchestrator potrzebuje dostępu do Dockera. Nawet przez `docker-guard` (dozwolone tylko `saas=true`) to dostęp do Dockera tego hosta. Przed uruchomieniem prawdziwej orkiestracji: osobny host/daemon (nie ten sam Docker co Zosia) albo zweryfikowane, że `docker-guard` nie widzi i nie dotyka kontenerów bez etykiety `saas=true`, oraz osobny `NS_IMAGE` przypięty do digestu.
 6. Katalog `ops/backup/` i `restore-test.sh` – nie sprawdzone.
 
@@ -91,7 +92,79 @@ Po złożeniu zamówienia (stan `pending`) weź `subscriptionId` (np. z odpowied
 docker compose --env-file .env.staging exec api node dist/scripts/staging-pay.js <subscriptionId>
 # → checkout.session.completed 200 / invoice.paid 200; po kilku sekundach subskrypcja jest `active`
 ```
-`nginx.conf` blokuje `/v1/webhooks/*` od strony LAN (404), więc nikt z sieci nie może wysłać fałszywego zdarzenia. Skrypt łączy się z `127.0.0.1:3000` wewnątrz kontenera, a sekret bierze z `STRIPE_WEBHOOK_SECRET` kontenera.
+`nginx.conf` przepuszcza z sieci tylko `POST /v1/webhooks/stripe`, a API odrzuca (400) każde zdarzenie bez podpisu `STRIPE_WEBHOOK_SECRET`, więc nikt bez sekretu nie wyśle fałszywego zdarzenia. Skrypt łączy się z `127.0.0.1:3000` wewnątrz kontenera, a sekret bierze z `STRIPE_WEBHOOK_SECRET` kontenera. Przy planach płatnych na prawdziwym Stripe tego skryptu nie używaj.
+
+## Plany płatne (Stripe, tryb testowy)
+
+Dotyczy trybu testowego QNAP (`docker-compose.test-mode.yml`, `DEV_FAKES=false`) z `FREE_PLAN_ONLY_TEST_MODE=false`. Wyłącznie klucze **testowe** Stripe (`sk_test_…`); kluczy `sk_live_…` nie wpisuj na stagingu.
+
+### 1. Zmienne
+| Zmienna | Plik | Wartość |
+|---|---|---|
+| `FREE_PLAN_ONLY_TEST_MODE` | `.env.testmode` | `false` |
+| `STRIPE_SECRET_KEY` | `.env.staging` | `<sk_test_…>` z Dashboardu Stripe (Developers → API keys, tryb testowy). Sekret: tylko na QNAP-ie, `chmod 600` |
+| `STRIPE_WEBHOOK_SECRET` | `.env.staging` | `<whsec_…>` **endpointu** z punktu 3 (albo z `stripe listen`). Wartość z `init-env.sh` jest lokalna i Stripe jej nie zna: każde zdarzenie dostałoby 400 |
+| `PAYMENT_METHODS` | `.env.staging` | `card,blik,p24` (zalecane). `sepa_debit` tylko po włączeniu SEPA w Dashboardzie (tylko EUR) |
+| `BLIK_RECURRING_ENABLED` | `.env.staging` | `false` (BLIK = płatność jednorazowa + przypomnienia; BLIK cykliczny wymaga wersji preview API i zgody Stripe) |
+| `PAYPAL_ENABLED` | `.env.staging` | `false` (PayPal w Stripe wymaga osobnej aktywacji na koncie) |
+| `MAX_INSTANCES_PER_ACCOUNT` | `.env.testmode` | np. `5`. Bez wpisu: 5, gdy plany płatne są włączone (3 tylko w trybie „tylko darmowy”) |
+| `MAX_INSTANCES` | `.env.testmode` | `3` jak dziś (limit węzła). Bez wpisu przy planach płatnych liczy się tylko budżet pamięci |
+| `CHECKOUT_SUCCESS_URL_TEMPLATE`, `CHECKOUT_CANCEL_URL_TEMPLATE` | – | zostaw puste: domyślnie `${APP_URL}/payment/return?ctx={ctx}&session_id={CHECKOUT_SESSION_ID}` i `…&canceled=1` |
+| `APP_URL`, `CORS_ORIGIN`, `COOKIE_SECURE` | bez zmian | `https://glucohost.xyz-365.com`, `true` |
+| `NS_IMAGE`, `DEV_FAKES=false`, `ALLOW_FAKES_IN_PRODUCTION=false` | bez zmian | przypięty tag; strażnik produkcji wymaga niepustych `STRIPE_SECRET_KEY` i `STRIPE_WEBHOOK_SECRET` przy planach płatnych |
+
+W Dashboardzie Stripe (tryb testowy, Settings → Payment methods) włącz metody z `PAYMENT_METHODS`: Cards, BLIK, Przelewy24. Metoda wyłączona w Dashboardzie = Stripe odrzuca sesję Checkout, a API odpowiada `502 payment_provider_error`.
+
+### 2. Wyjście API do Stripe (`docker-compose.stripe.yml`)
+`api` jest wyłącznie w sieci `back` (`internal: true`), a przy planach płatnych samo woła `api.stripe.com` (klient, sesja Checkout, kupon, anulowanie). Nakładka dokłada sieć `egress` z samym ruchem wychodzącym (bez portów). Dopisz ją do **każdego** polecenia compose:
+```bash
+C="-f docker-compose.yml -f docker-compose.test-mode.yml -f docker-compose.stripe.yml -f /share/Container/glucohost-staging/docker-compose.aaps.yml --env-file .env.staging --profile real-deps"
+```
+Bez nakładki checkout kończy się `502 payment_provider_error` (`StripeConnectionError` w logu `api`).
+
+### 3. Webhook: jak Stripe dociera do stagingu
+`nginx.conf` przepuszcza wyłącznie `POST /v1/webhooks/stripe` (inne metody 403, inne ścieżki pod `/v1/webhooks` 404). API sprawdza podpis przed zapisem. Dwie drogi, wybierz jedną:
+
+**A. Endpoint w Dashboardzie Stripe (zalecane, działa bez Maca).** `glucohost.xyz-365.com` nie jest za Cloudflare Access (stan 2026-10-03), więc Stripe dochodzi przez Cloudflare → NPM → `web` bez dodatkowych reguł.
+- Developers → Webhooks → Add endpoint: URL `https://glucohost.xyz-365.com/v1/webhooks/stripe`, wersja API `2026-09-30.endive` (handlery obsługują też starsze), zdarzenia: `checkout.session.completed`, `invoice.paid`, `invoice.payment_failed`, `customer.subscription.updated`, `customer.subscription.deleted`, `payment_intent.succeeded`, `payment_intent.payment_failed`, `charge.refunded`, `refund.updated`, `refund.failed`, `charge.dispute.created`, `charge.dispute.closed`.
+- „Signing secret” (`whsec_…`) wpisz jako `STRIPE_WEBHOOK_SECRET`.
+- Gdyby kiedyś włączyć Cloudflare Access na tej domenie: reguła **Bypass** tylko dla ścieżki `glucohost.xyz-365.com/v1/webhooks/stripe` (Stripe nie przejdzie logowania Access). Reguły WAF / Bot Fight Mode nie mogą blokować `POST` od Stripe (adresy: https://docs.stripe.com/ips).
+
+**B. `stripe listen` z Maca (na czas testu, bez endpointu w Dashboardzie).**
+```bash
+stripe login        # konto testowe
+stripe listen --forward-to https://glucohost.xyz-365.com/v1/webhooks/stripe \
+  --events checkout.session.completed,invoice.paid,invoice.payment_failed,customer.subscription.updated,customer.subscription.deleted,payment_intent.succeeded,payment_intent.payment_failed,charge.refunded,refund.updated,refund.failed,charge.dispute.created,charge.dispute.closed
+```
+CLI wypisuje swój `whsec_…`: wpisz go jako `STRIPE_WEBHOOK_SECRET` i odtwórz `api`. Zdarzenia docierają tylko wtedy, gdy `stripe listen` działa. Po teście przywróć sekret endpointu z A.
+
+### 4. Ceny Stripe dla płatnych komórek cennika
+Po migracjach (`018_plan_catalog` przenosi ceny do `plan_prices`) w działającym kontenerze `api`:
+```bash
+docker compose $C exec api node dist/scripts/stripe-sync-prices.js --dry-run   # co zrobi; nic nie zmienia
+docker compose $C exec api node dist/scripts/stripe-sync-prices.js             # tworzy brakujące, zapisuje plan_prices.stripe_price_id
+```
+- Każda płatna komórka (`plan_prices.price_minor > 0`) dostaje cenę z `lookup_key` = `<plan>-<interval>-<waluta>` (np. `standard-month-eur`), w produkcie `glucohost-<plan>`. Drugie uruchomienie niczego nie tworzy.
+- Istniejące ceny z Dashboardu zamiast nowych: `--adopt standard-month-eur=price_… --adopt standard-year-eur=price_… --adopt standard-month-pln=price_…` (sprawdza kwotę, walutę i okres; niepasująca jest odrzucona z powodem).
+- Klucze `sk_live_`/`rk_live_` są odrzucane (kod 2). Klucz nie jest wypisywany.
+- Zmiana ceny w panelu admina zeruje `stripe_price_id` tej komórki (do czasu synchronizacji checkout używa `price_data`, więc sprzedaż działa). Po zmianie uruchom skrypt ponownie.
+
+### 5. Kolejność wdrożenia
+1. Zmienne z punktu 1 (sekrety wpisuje Krzysztof) i `envcheck`.
+2. Build obrazów, potem `up -d --no-deps --force-recreate api` z `$C` z punktu 2 (migracje).
+3. `stripe-sync-prices.js --dry-run`, potem bez `--dry-run`.
+4. `orchestrator`, `docker-guard`, `web` (`--force-recreate`, nowy `nginx.conf`).
+5. Webhook (A albo B), test w punkcie 7.
+
+### 6. Wycofanie
+`FREE_PLAN_ONLY_TEST_MODE=true` w `.env.testmode` i `up -d --no-deps --force-recreate api orchestrator`: plany płatne znikają z `GET /v1/plans`, checkout płatny → 404. Trwające subskrypcje Stripe anuluj w Dashboardzie (tryb testowy). Endpoint webhooka może zostać.
+
+### 7. Test na koncie testowym (po wdrożeniu)
+- Karta: zamówienie Standard, w Checkout `4242 4242 4242 4242`, dowolna przyszła data, CVC. W ciągu kilku sekund subskrypcja `active` i instancja startuje. W `webhook_events` statusy `processed`.
+- Nieudana płatność: karta `4000 0000 0000 0341` (zapisuje się, obciążenie pada) albo Dashboard → subskrypcja → „Update payment method” na nią i ręczne wystawienie faktury → `invoice.payment_failed` → `past_due`.
+- BLIK (PLN): Checkout testowy BLIK (kod `777123`), P24: przycisk „Authorize” na stronie testowej → `payment_intent.succeeded` → `active`.
+- Zwrot: Dashboard → płatność → Refund → `charge.refunded` → wpłata `refunded` (stan subskrypcji bez zmian).
+- Standard → Plus: po wpłacie Plus stara subskrypcja Standard jest anulowana w Stripe (jedna aktywna subskrypcja na klienta w Dashboardzie).
 
 ## Paczka z GitHub Actions (NAS bez git i node)
 Workflow `.github/workflows/staging-bundle.yml` buduje skryptem `build-bundle.sh` paczkę `glucohost-staging-<sha12>.tgz` i wystawia ją jako artefakt `glucohost-staging-bundle` (30 dni). Uruchamia się po każdym zakończonym CI pusha na `main` (`workflow_run`, commit z tego przebiegu CI) i ręcznie (`workflow_dispatch` z polem `sha`). Paczkę do wdrożenia buduje dopiero po bramce `.github/scripts/staging-bundle-ci-gate.sh`. Bramka wymaga, żeby przebieg `ci.yml` z pusha na `main` dla tego SHA miał teraz stan `completed/success`. Czerwone, anulowane albo niedokończone CI kończy przebieg błędem i paczka nie powstaje. Nazwa przebiegu zawiera pełny SHA, a `BUILD_INFO.json` → `ci` wskazuje sprawdzony przebieg CI.
@@ -178,6 +251,11 @@ Kopia **nie zawiera `ENCRYPTION_KEY`** – trzymaj go osobno. Skrypty `backup-db
 **Zweryfikowane w Dockerze (Docker Engine 29.1, amd64, `docker run` bez Compose i bez QNAP-a):**
 - `docker build -f deploy/staging/Dockerfile` (Node 24.21.0, zależności produkcyjne); kontener `api` z `read_only` + `tmpfs` + `cap_drop: ALL` jak w `docker-compose.yml`: migracje na `postgres:16.14` z compose, `/healthz` 200.
 - `web` na obrazie z compose (nginx 1.31.6) z `nginx.conf` i frontem z `build-front.sh`: `nginx -t`, start z `read_only` + `tmpfs` + `cap_drop: ALL` i czterema `cap_add`, healthcheck `wget`; statusy i nagłówki (SPA, fallback, 404 dla asset-u i `/v1/webhooks/*`, proxy `/v1`) takie same jak na wcześniejszym nginx 1.27.5.
+
+**Plany płatne (Docker Engine 29.8, Compose v5.6, 2026-10-03, bez prawdziwego klucza Stripe):**
+- `nginx.conf` na nginx 1.31.6 (digest z compose): `POST /v1/webhooks/stripe` dochodzi do upstreamu z nienaruszonym ciałem (podpis Stripe SDK się zgadza), inne metody 403, `/v1/webhooks`, `/v1/webhooks/`, `…/stripe/`, `…/stripex`, `…/paypal` 404; warianty zapisu (`//`, `%73`, `x/../`) trafiają do API jako dokładnie `/v1/webhooks/stripe`.
+- `docker compose config` z `docker-compose.stripe.yml`: `api` w sieciach `back` + `egress`, bez portów; reszta usług bez zmian. Kontener tylko w sieci internal nie rozwiązuje `api.stripe.com`; z siecią `egress` dostaje odpowiedź Stripe.
+- `docker compose up` (postgres, redis, api, web, orchestrator z `INSTANCE_RUNTIME=fake`) z `FREE_PLAN_ONLY_TEST_MODE=false` i kluczem-atrapą `sk_test_…`: strażnik produkcji przepuszcza, migracje do `021`, `stripe-sync-prices.js` działa w kontenerze `api` (`read_only`, `cap_drop: ALL`), dochodzi do Stripe (401 za atrapę, klucz zamaskowany), `sk_live_` odrzucony kodem 2. Checkout z kluczem-atrapą → `502 payment_provider_error`, sesja klienta zostaje. Podpisane zdarzenia `endive` przez nginx → API → Redis → orchestrator: `active` → odnowienie → `past_due` → `active`, wszystkie `processed`.
 
 **NIE zweryfikowane:**
 - `docker compose up` (Compose na QNAP-ie / Container Station). Możliwe niespodzianki: kolejność startu, natywny moduł `@node-rs/argon2` na architekturze QNAP-a (x86_64 vs ARM – `package-lock.json` zawiera warianty, ale nie testowano na tym sprzęcie).

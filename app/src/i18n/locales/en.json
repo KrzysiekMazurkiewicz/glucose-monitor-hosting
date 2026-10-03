@@ -726,6 +726,7 @@
   "problem_payment_declined": "The payment was declined. No money was taken. Try another method.",
   "problem_payment_not_found": "This payment no longer exists. Reload the list.",
   "problem_payment_not_received_on_admin_suspended": "This payment was not received on an account suspended by an administrator, so it cannot be marked as refunded.",
+  "problem_payment_provider_error": "The payment provider is not responding right now. Nothing was charged. Please try again in a few minutes.",
   "problem_plan_not_found": "This plan is not available.",
   "problem_plus_yearly_only": "Plus is available only as a yearly plan. Switch to yearly billing and try again.",
   "problem_price_not_purchasable": "This price cannot be paid right now. Choose another currency and try again. Nothing was charged.",

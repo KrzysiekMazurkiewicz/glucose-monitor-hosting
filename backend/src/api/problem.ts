@@ -1,5 +1,6 @@
 import type { FastifyError, FastifyInstance } from 'fastify';
 import { ZodError } from 'zod';
+import { PaymentProviderError } from '../ports.js';
 import { ProblemError, problemTitle, problemType } from '../services/errors.js';
 import { pathOnly } from './logging.js';
 
@@ -9,6 +10,11 @@ export function registerProblemHandlers(app: FastifyInstance) {
     if (err instanceof ProblemError) {
       ({ status, code, extra } = err);
       detail = err.detail;
+    } else if (err instanceof PaymentProviderError) {
+      status = 502;
+      code = 'payment_provider_error';
+      detail = 'The payment provider did not accept the request; try again later';
+      req.log.error({ method: req.method, path: pathOnly(req.url), provider: err.info }, 'payment provider error');
     } else if (err instanceof ZodError) {
       status = 422;
       code = 'validation_error';

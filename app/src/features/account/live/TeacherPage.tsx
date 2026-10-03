@@ -12,7 +12,8 @@ import { fill } from './text';
 /*
  * The teacher view of the school pack – /s/:token, no login, GET /v1/school/:token every minute. Only the state
  * (fine / low / high / no data), the value with its arrow and the parent's instructions; no charts, nothing to
- * interpret. Low is red with "what to do", the glucagon place and the parents' phones as tap-to-call buttons.
+ * interpret. When the parent hid the number (`showValue` false) the API sends no value and the card shows the trend in words.
+ * Low is red with "what to do", the glucagon place and the parents' phones as tap-to-call buttons.
  * An unknown, turned-off or expired link is a 404 → "this link does not work".
  */
 
@@ -37,16 +38,26 @@ function agoText(iso: string | null, now: number, S: SchoolText): string {
 
 /** the big state card – the same on the teacher page and as the preview in the panel */
 export function TeacherCard({ v, S, lang, now, compact = false }: { v: TeacherViewDto; S: SchoolText; lang: string; now: number; compact?: boolean }) {
-  const value = v.value !== null && (v.status === 'ok' || v.status === 'low' || v.status === 'high') ? `${fmtValue(v.value, v.units, lang)} ${v.direction ? ARROW[v.direction] ?? '' : ''}` : null;
+  const current = v.status === 'ok' || v.status === 'low' || v.status === 'high';
+  const arrow = v.direction ? ARROW[v.direction] ?? '' : '';
+  const value = v.value !== null && current ? `${fmtValue(v.value, v.units, lang)} ${arrow}` : null;
+  // the number is hidden (not sent at all): the trend arrow and its words instead
+  const trend = !value && current && arrow && v.direction ? { arrow, words: S.t.trend[v.direction] ?? '' } : null;
   const head = v.status === 'ok' ? S.t.ok : v.status === 'low' ? S.t.low : v.status === 'high' ? S.t.high : v.status === 'stale' ? S.t.stale : S.t.none;
   return (
     <section className={cn('flex flex-col gap-2 rounded-[22px] text-center', compact ? 'p-5' : 'p-7 sm:p-9', TONE[v.status])} data-testid="teacher-card" data-status={v.status} role="status" aria-live="polite">
       <span className={cn('font-semibold opacity-90', compact ? 'text-[0.85rem]' : 'text-[1rem]')}>{v.childName}{v.className ? ` · ${v.className}` : ''}</span>
-      {value ? <b className={cn('block font-extrabold tracking-[-0.03em]', compact ? 'text-[2.2rem]' : 'text-[3.5rem] leading-none sm:text-[4.5rem]')}>{value}</b> : null}
+      {value ? <b className={cn('block font-extrabold tracking-[-0.03em]', compact ? 'text-[2.2rem]' : 'text-[3.5rem] leading-none sm:text-[4.5rem]')} data-testid="teacher-value">{value}</b> : null}
+      {trend ? (
+        <span className="flex items-center justify-center gap-2" data-testid="teacher-trend">
+          <b aria-hidden="true" className={cn('font-extrabold leading-none', compact ? 'text-[2rem]' : 'text-[3rem] sm:text-[3.5rem]')}>{trend.arrow}</b>
+          <span className={cn('font-semibold', compact ? 'text-[0.95rem]' : 'text-[1.2rem]')}>{trend.words}</span>
+        </span>
+      ) : null}
       <b className={cn('block', compact ? 'text-[1rem]' : 'text-[1.4rem] sm:text-[1.6rem]')}>{head}</b>
       {v.status === 'stale' ? <span className="text-[0.95rem] opacity-80">{fill(S.t.staleP, { ago: agoText(v.at, now, S) })}</span> : null}
       {v.status === 'none' ? <span className="text-[0.95rem] opacity-80">{S.t.noneP}</span> : null}
-      {value && v.at ? <span className="text-[0.85rem] opacity-80">{fill(S.t.reading, { ago: agoText(v.at, now, S) })}</span> : null}
+      {current && v.at ? <span className="text-[0.85rem] opacity-80">{fill(S.t.reading, { ago: agoText(v.at, now, S) })}</span> : null}
       {v.instruction ? (
         <div className={cn('mt-2 rounded-2xl p-4 text-left', v.status === 'low' ? 'bg-white text-[#14201E]' : 'bg-white/70 dark:bg-black/20')} data-testid="teacher-instruction">
           <b className="block text-[0.8rem] uppercase tracking-[0.06em] opacity-70">{S.t.whatToDo}</b>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alertMessage, evaluateRule, inQuiet, telegramAlert, type EvalInput } from '../../src/services/alerts.js';
+import { alertMessage, breaksQuiet, evaluateRule, inQuiet, telegramAlert, type EvalInput } from '../../src/services/alerts.js';
 import type { Reading } from '../../src/services/glucose.js';
 
 const MIN = 60_000;
@@ -49,6 +49,18 @@ describe('inQuiet', () => {
     expect(inQuiet(q, 7 * 60)).toBe(false);
     expect(inQuiet({ enabled: true, start: 13 * 60, end: 15 * 60 }, 14 * 60)).toBe(true);
     expect(inQuiet({ ...q, enabled: false }, 23 * 60)).toBe(false);
+  });
+});
+
+describe('breaksQuiet', () => {
+  it('niski przebija ciszę, dopóki rodzic go nie wyciszy; brak danych i bardzo niski zawsze; reszta nigdy', () => {
+    expect(breaksQuiet('low', { muteLow: false })).toBe(true);
+    expect(breaksQuiet('low', { muteLow: true })).toBe(false);
+    for (const muteLow of [false, true]) {
+      expect(breaksQuiet('no_data', { muteLow })).toBe(true);
+      expect(breaksQuiet('urgent_low', { muteLow })).toBe(true);
+      for (const rule of ['high', 'fast_drop', 'loop_stale', 'sensor_ending', 'phone_battery'] as const) expect(breaksQuiet(rule, { muteLow })).toBe(false);
+    }
   });
 });
 

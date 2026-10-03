@@ -41,7 +41,7 @@ describe('Pakiet szkolny', () => {
 
     const saved = await h.api('PUT', `/v1/me/school${q}`, { token: a.token, body: card });
     expect(saved.status).toBe(200);
-    expect(saved.json).toMatchObject({ saved: true, card });
+    expect(saved.json).toMatchObject({ saved: true, card: { ...card, showValue: true } });
     expect((await h.api('PUT', `/v1/me/school${q}`, { token: a.token, body: { ...card, highThreshold: 100, lowThreshold: 80 } })).status).toBe(422);
     expect((await h.api('PUT', `/v1/me/school${q}`, { token: a.token, body: { ...card, contacts: [{ name: 'X', phone: 'abc' }] } })).status).toBe(422);
 
@@ -54,7 +54,7 @@ describe('Pakiet szkolny', () => {
     let v = await h.api('GET', `/v1/school/${tok}`);
     expect(v.status).toBe(200);
     expect(v.headers['cache-control']).toBe('no-store');
-    expect(v.json).toMatchObject({ childName: 'Zosia', className: '3b', status: 'ok', value: 120, instruction: '', contacts: card.contacts });
+    expect(v.json).toMatchObject({ childName: 'Zosia', className: '3b', status: 'ok', showValue: true, value: 120, instruction: '', contacts: card.contacts });
     await setLast(h, a.instanceId, 62);
     v = await h.api('GET', `/v1/school/${tok}`);
     expect(v.json).toMatchObject({ status: 'low', value: 62, instruction: card.lowText, glucagon: card.glucagon });
@@ -75,6 +75,60 @@ describe('Pakiet szkolny', () => {
     const other = await h.signup();
     expect((await h.api('GET', '/v1/me/school', { token: other.token })).json.items).toEqual([]);
     expect((await h.api('PUT', `/v1/me/school${q}`, { token: other.token, body: card })).status).toBe(404);
+  });
+
+  it('„co widzi nauczycielka”: domyślnie liczba; „tylko stan” – API widoku nie wysyła wartości ani zmiany, zostaje stan, strzałka i instrukcja', async () => {
+    h = await createHarness();
+    const a = await trial(h);
+    await pollGlucose(h.ctx);
+    const q = `?subscriptionId=${a.subscriptionId}`;
+    const now = () => h!.clock.now().getTime();
+    const setTwo = (prev: number, last: number) =>
+      h!.ctx.db.query(`UPDATE glucose_snapshots SET data = jsonb_set(data, '{readings}', $2::jsonb) WHERE instance_id=$1`, [a.instanceId, JSON.stringify([[now() - 6 * 60_000, prev, 'FortyFiveUp'], [now() - 60_000, last, 'FortyFiveUp']])]);
+    const view = async (t: string) => (await h!.api('GET', `/v1/school/${t}`)).json;
+    const numbers = (v: Record<string, unknown>, x: number) => Object.entries(v).filter(([, y]) => y === x).map(([k]) => k);
+
+    // link bez zapisanej karty: liczba widoczna (jak dotąd)
+    const link = await h.api('POST', `/v1/me/school/link${q}`, { token: a.token });
+    expect(link.json.card.showValue).toBe(true);
+    const tok = (link.json.link.url as string).split('/s/')[1]!;
+    await setTwo(113, 128);
+    expect(await view(tok)).toMatchObject({ status: 'ok', showValue: true, value: 128, delta5: 15, direction: 'FortyFiveUp' });
+
+    const saved = await h.api('PUT', `/v1/me/school${q}`, { token: a.token, body: { ...card, showValue: false } });
+    expect(saved.status).toBe(200);
+    expect(saved.json.card).toEqual({ ...card, showValue: false });
+    let v = await view(tok);
+    expect(v).toMatchObject({ status: 'ok', showValue: false, value: null, delta5: null, direction: 'FortyFiveUp', instruction: '' });
+    expect(v.at).not.toBeNull();
+    expect(numbers(v, 128)).toEqual([]);
+    expect(numbers(v, 15)).toEqual([]);
+    await setTwo(70, 62);
+    v = await view(tok);
+    expect(v).toMatchObject({ status: 'low', showValue: false, value: null, delta5: null, instruction: card.lowText, glucagon: card.glucagon });
+    expect(numbers(v, 62)).toEqual([]);
+
+    // zapis bez pola (starszy klient) i nowy link nie zmieniają ustawienia; powrót do liczby
+    expect((await h.api('PUT', `/v1/me/school${q}`, { token: a.token, body: card })).json.card.showValue).toBe(false);
+    const tok2 = ((await h.api('POST', `/v1/me/school/link${q}`, { token: a.token })).json.link.url as string).split('/s/')[1]!;
+    expect(await view(tok2)).toMatchObject({ showValue: false, value: null });
+    expect((await h.api('GET', '/v1/me/school', { token: a.token })).json.items[0].card.showValue).toBe(false);
+    expect((await h.api('PUT', `/v1/me/school${q}`, { token: a.token, body: { ...card, showValue: true } })).json.card.showValue).toBe(true);
+    expect(await view(tok2)).toMatchObject({ status: 'low', showValue: true, value: 62, delta5: -8 });
+    expect((await h.api('PUT', `/v1/me/school${q}`, { token: a.token, body: { ...card, showValue: 'no' } })).status).toBe(422);
+  });
+
+  it('karta zapisana przed migracją 022: nauczycielka dalej widzi liczbę', async () => {
+    h = await createHarness();
+    const a = await trial(h);
+    await pollGlucose(h.ctx);
+    const q = `?subscriptionId=${a.subscriptionId}`;
+    const tok = ((await h.api('POST', `/v1/me/school/link${q}`, { token: a.token })).json.link.url as string).split('/s/')[1]!;
+    await h.ctx.db.query('ALTER TABLE school_cards DROP COLUMN show_value');
+    await h.ctx.db.query(readFileSync(new URL('../../migrations/022_quiet_low_school_value.sql', import.meta.url), 'utf8'));
+    expect((await h.ctx.db.query('SELECT show_value FROM school_cards WHERE instance_id=$1', [a.instanceId])).rows[0].show_value).toBe(true);
+    await setLast(h, a.instanceId, 120);
+    expect((await h.api('GET', `/v1/school/${tok}`)).json).toMatchObject({ status: 'ok', showValue: true, value: 120 });
   });
 
   it('puste i białoznakowe childName w publicznym widoku to „Dziecko”, bez subdomeny', async () => {

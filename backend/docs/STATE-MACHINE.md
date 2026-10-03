@@ -80,7 +80,7 @@ Dla `suspensionReason='admin'`: `POST /v1/me/renew` i `POST /v1/checkout` zwraca
 | `suspended_at` | wejście w `suspended` (brak płatności **i** `ADMIN_SUSPEND`) | `now`; zerowane przy `→ active` (też `unsuspend`) |
 | `warn_deletion_at` | wejście w `suspended` | `now + RETENTION_DAYS` (domyślnie 60; konfigurowalne; ten sam zegar dla zawieszenia przez admina) – wtedy mail ostrzegawczy i `scheduled_deletion` |
 | `delete_after` | `suspended`: `warn_deletion_at + DELETION_WARNING_DAYS` (najwcześniejszy możliwy termin); `send_deletion_warning`: `max(obecny, now + DELETION_WARNING_DAYS)`; RODO: `now + GDPR_DELETE_DELAY_HOURS` | widoczne dla klienta jako `dataRetainedUntil` |
-| `current_period_end` | płatność | `recurring`: z faktury dostawcy; `manual_renewal`: `max(koniec okresu, moment wpłaty) + okres planu` |
+| `current_period_end` | płatność (`invoice.paid` / `payment_intent.succeeded`), nie `customer.subscription.updated` | `recurring`: z faktury dostawcy; `manual_renewal`: `max(koniec okresu, moment wpłaty) + okres planu` |
 
 Arytmetyka dat: UTC (`addInterval`), miesiące przycinane do długości miesiąca z **kotwicą** `anchor_day` (31 sty → 28 lut → 31 mar; 29 lut + rok = 28 lut), „N dni” = N×24 h (zmiana czasu w Europe/Warsaw nie przesuwa terminów).
 Strefa konta (`accounts.timezone`) służy wyłącznie do formatowania dat w mailach.

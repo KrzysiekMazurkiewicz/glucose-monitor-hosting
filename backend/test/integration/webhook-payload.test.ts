@@ -32,7 +32,8 @@ describe('webhook_events.payload minimisation (QA N3)', () => {
     for (const needle of ['4242', 'cvc', '123', 'jan.kowalski', 'Kowalski', 'Ulica', 'Warszawa', 'PL1234567890', 'FPRINT', 'secret customer note', 'internal_pan', 'idem-secret-key', 'billing_details', 'payment_method_details', 'customer_', 'description', 'price_x', 'was declined'])
       expect(dump, needle).not.toContain(needle);
     expect(row.payload).toMatchObject({ id: 'evt_pii1', object: 'event', type: 'invoice.paid', created: Math.floor(h.clock.now().getTime() / 1000) });
-    expect(row.payload.data.object).toMatchObject({ id: 'in_pii1', object: 'invoice', subscription: 'sub_pii1', amount_paid: 349, currency: 'eur', subscription_details: { metadata: { gh_subscription_id: o.subscriptionId } } });
+    expect(row.payload.data.object).toMatchObject({ id: 'in_pii1', object: 'invoice', amount_paid: 349, total_excluding_tax: 349, currency: 'eur', parent: { subscription_details: { subscription: 'sub_pii1', metadata: { gh_subscription_id: o.subscriptionId } } } });
+    expect(row.payload.data.object.subscription).toBeUndefined();
     expect(row.payload.data.object.metadata).toEqual({ gh_subscription_id: o.subscriptionId });
     expect(row.payload.data.object.last_payment_error).toEqual({ code: 'card_declined' });
     await h.queue.drain();
@@ -43,7 +44,7 @@ describe('webhook_events.payload minimisation (QA N3)', () => {
   it('manual_review (amount mismatch) -> admin approve re-processes from the minimised payload', async () => {
     h = await createHarness();
     const o = await placeOrder(h);
-    const bad = { ...dirty(o.subscriptionId), amount_paid: 100 };
+    const bad = { ...dirty(o.subscriptionId), amount_paid: 100, total: 100, total_excluding_tax: 100 };
     await h.postWebhook(stripeEvent('invoice.paid', bad, { created: h.clock.now(), id: 'evt_pii2' }));
     await h.queue.drain();
     const row = (await h.ctx.db.query(`SELECT id, status, payload FROM webhook_events WHERE event_id='evt_pii2'`)).rows[0];
@@ -63,6 +64,13 @@ describe('webhook_events.payload minimisation (QA N3)', () => {
     expect(sub.data.object).toEqual({ id: 'sub_1', object: 'subscription', status: 'active', cancel_at_period_end: true, current_period_end: 99 });
     const expanded = minimizeStripeEvent({ created: 5, data: { object: { id: 'dp_1', charge: { id: 'ch_1', billing_details: { name: 'A' } }, subscription: { id: 'sub_9', customer: 'cus' } } } }, { id: 'e', type: 'charge.dispute.created' });
     expect(expanded.data.object).toEqual({ id: 'dp_1', charge: 'ch_1', subscription: 'sub_9' });
+    // kształt od API basil: okres na pozycjach subskrypcji, subskrypcja faktury w parent, zwrot/spór z payment_intent
+    const subNew = minimizeStripeEvent({ created: 5, data: { object: { id: 'sub_2', object: 'subscription', status: 'active', items: { data: [{ id: 'si_1', current_period_end: 120, price: { unit_amount: 349 } }, { current_period_end: 99 }, 'junk'] } } } }, { id: 'e', type: 'customer.subscription.updated' });
+    expect(subNew.data.object).toEqual({ id: 'sub_2', object: 'subscription', status: 'active', items: { data: [{ current_period_end: 120 }, { current_period_end: 99 }] } });
+    const inv = minimizeStripeEvent({ created: 5, data: { object: { id: 'in_2', object: 'invoice', parent: { type: 'subscription_details', subscription_details: { subscription: { id: 'sub_3', customer: 'cus' }, metadata: { gh_subscription_id: 'x', email: 'a@b' } } } } } }, { id: 'e', type: 'invoice.paid' });
+    expect(inv.data.object).toEqual({ id: 'in_2', object: 'invoice', parent: { subscription_details: { subscription: 'sub_3', metadata: { gh_subscription_id: 'x' } } } });
+    const ch = minimizeStripeEvent({ created: 5, data: { object: { id: 'ch_1', object: 'charge', payment_intent: 'pi_9', amount: 349, amount_refunded: 349, refunded: true, reason: 'requested_by_customer', billing_details: { email: 'a@b' }, receipt_email: 'a@b' } } }, { id: 'e', type: 'charge.refunded' });
+    expect(ch.data.object).toEqual({ id: 'ch_1', object: 'charge', payment_intent: 'pi_9', amount: 349, amount_refunded: 349, refunded: true, reason: 'requested_by_customer' });
     for (const junk of [null, undefined, 'x', 5, [], { data: null }, { data: { object: 'str' } }]) expect(() => minimizeStripeEvent(junk, { id: 'e', type: 't' })).not.toThrow();
   });
 });
