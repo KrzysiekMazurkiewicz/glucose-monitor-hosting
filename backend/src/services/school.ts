@@ -12,6 +12,7 @@ import type { Reading } from './glucose.js';
  * Pakiet szkolny (Opieka › Pakiet szkolny). Rodzic wypełnia kartę dziecka (klasa, co robić przy niskim / wysokim cukrze,
  * glukagon, telefony) i dostaje link dla nauczycielki – bez logowania. Widok nauczycielki: tylko stan (w porządku / niski /
  * wysoki / brak danych), aktualna wartość ze strzałką i instrukcja rodzica; żadnych wykresów ani liczb do interpretacji.
+ * Rodzic może ukryć liczbę (`showValue` = false): wtedy API widoku nie wysyła wartości ani zmiany w 5 min, tylko stan i strzałkę.
  * Instrukcje pisze rodzic – GlucoHost nie udziela porad medycznych. Link można w każdej chwili wymienić albo wyłączyć,
  * a po SCHOOL_LINK_TTL_DAYS wygasa sam (404 jak wyłączony). W bazie tylko SHA-256 tokenu (wyszukiwanie) i token
  * zaszyfrowany SecretBox (rodzic może go skopiować) – wyciek bazy nie daje działających linków.
@@ -29,12 +30,14 @@ export const schoolBody = z.object({
   contacts: z.array(contact).max(4),
   lowThreshold: z.number().int().min(55).max(100),
   highThreshold: z.number().int().min(140).max(400),
+  /** nauczycielka widzi liczbę; pominięte = bez zmian (nowa karta: true) */
+  showValue: z.boolean().optional(),
 }).strict();
 export type SchoolBody = z.infer<typeof schoolBody>;
 
 interface CardRow {
   instance_id: string; child_name: string; class_name: string; condition: string; low_text: string; high_text: string; glucagon: string;
-  contacts: { name: string; phone: string }[]; low_threshold: number; high_threshold: number; token_at: Date | null; viewed_at: Date | null;
+  contacts: { name: string; phone: string }[]; low_threshold: number; high_threshold: number; show_value: boolean; token_at: Date | null; viewed_at: Date | null;
   token_hash: string | null; token_enc: string | null; token_expires_at: Date | null;
   /** jawny token sprzed migracji 021 – szyfruje go i kasuje sealLegacySchoolTokens */
   token: string | null;
@@ -68,6 +71,7 @@ function cardView(ctx: Ctx, p: PersonRow, c: CardRow | undefined) {
       contacts: c?.contacts ?? [],
       lowThreshold: c?.low_threshold ?? 70,
       highThreshold: c?.high_threshold ?? 250,
+      showValue: c?.show_value ?? true,
     },
     saved: !!c,
     link: linkView(ctx, c),
@@ -107,12 +111,13 @@ export async function saveSchool(ctx: Ctx, accountId: string, subscriptionId: st
   if (b.highThreshold <= b.lowThreshold + 40) throw new ProblemError(422, 'validation_error', 'Request validation failed', { errors: [{ field: 'highThreshold', code: 'order', message: 'High must be at least 40 above low' }] });
   const now = ctx.clock.now();
   await ctx.db.query(
-    `INSERT INTO school_cards(instance_id, child_name, class_name, condition, low_text, high_text, glucagon, contacts, low_threshold, high_threshold, updated_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+    `INSERT INTO school_cards(instance_id, child_name, class_name, condition, low_text, high_text, glucagon, contacts, low_threshold, high_threshold, show_value, updated_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($12::boolean, true),$11)
      ON CONFLICT (instance_id) DO UPDATE SET child_name=EXCLUDED.child_name, class_name=EXCLUDED.class_name, condition=EXCLUDED.condition,
        low_text=EXCLUDED.low_text, high_text=EXCLUDED.high_text, glucagon=EXCLUDED.glucagon, contacts=EXCLUDED.contacts,
-       low_threshold=EXCLUDED.low_threshold, high_threshold=EXCLUDED.high_threshold, updated_at=EXCLUDED.updated_at`,
-    [p.instance_id, b.childName, b.className, b.condition, b.lowText, b.highText, b.glucagon, JSON.stringify(b.contacts), b.lowThreshold, b.highThreshold, now],
+       low_threshold=EXCLUDED.low_threshold, high_threshold=EXCLUDED.high_threshold, show_value=COALESCE($12::boolean, school_cards.show_value),
+       updated_at=EXCLUDED.updated_at`,
+    [p.instance_id, b.childName, b.className, b.condition, b.lowText, b.highText, b.glucagon, JSON.stringify(b.contacts), b.lowThreshold, b.highThreshold, now, b.showValue ?? null],
   );
   return cardView(ctx, p, await cardOf(ctx, p.instance_id));
 }
@@ -170,14 +175,17 @@ export async function teacherView(ctx: Ctx, token: string) {
   const last = readings.at(-1);
   const prev = last ? [...readings].reverse().find(([t]) => t <= last[0] - 4 * 60_000 && t >= last[0] - 6 * 60_000) : undefined;
   const status = schoolStatus(last, r.low_threshold, r.high_threshold, now.getTime());
+  // ukryta liczba nie wychodzi z serwera wcale – ani wartość, ani zmiana w 5 min (stan i strzałka zostają)
+  const showValue = r.show_value !== false;
   return {
     childName: r.child_name || personOf(r.subdomain),
     className: r.class_name,
     units: unitsOf(r.settings),
     status,
-    value: last && status !== 'none' ? last[1] : null,
+    showValue,
+    value: showValue && last && status !== 'none' ? last[1] : null,
     direction: last?.[2] ?? null,
-    delta5: last && prev ? last[1] - prev[1] : null,
+    delta5: showValue && last && prev ? last[1] - prev[1] : null,
     at: last ? new Date(last[0]) : null,
     instruction: status === 'low' ? r.low_text : status === 'high' ? r.high_text : '',
     glucagon: r.glucagon,

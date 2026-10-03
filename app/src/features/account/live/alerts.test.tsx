@@ -37,8 +37,48 @@ describe('Notifications (/dashboard/alerts)', () => {
 
     // quiet hours 23:00
     await user.selectOptions(screen.getByTestId('alerts-quiet-start'), '23:00');
-    await waitFor(() => expect(save).toHaveBeenLastCalledWith({ quiet: { enabled: true, start: '23:00', end: '07:00' } }, expect.any(String)));
+    await waitFor(() => expect(save).toHaveBeenLastCalledWith({ quiet: { enabled: true, start: '23:00', end: '07:00', muteLow: false } }, expect.any(String)));
     expect(screen.getByTestId('alerts-history')).toHaveTextContent('Jeszcze nic nie wysłaliśmy.');
+  });
+
+  it('quiet hours: low comes through by default; "silence low at night" is the parent’s choice and saves at once', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const api = makeApi((db) => seedCustomer(db));
+    const save = vi.spyOn(api, 'updateAlerts');
+    renderApp('/dashboard/alerts', api);
+
+    const quiet = await screen.findByTestId('alerts-quiet');
+    const mute = within(quiet).getByTestId('alerts-quiet-mute-low');
+    expect(mute).toHaveAttribute('aria-checked', 'false');
+    expect(mute).toHaveAccessibleName('Wyciszaj niski cukier w godzinach ciszy');
+    expect(within(quiet).getByTestId('alerts-quiet-low')).toHaveTextContent('Wyłączone: alarm „Niski cukier” dochodzi też w godzinach ciszy.');
+    expect(within(quiet).getByTestId('alerts-quiet-text')).toHaveTextContent('dochodzą tylko brak danych, bardzo niski i niski cukier');
+    expect(screen.getByTestId('alert-rule-low')).toHaveTextContent('Przebija godziny ciszy');
+    expect(screen.getByTestId('alert-rule-high')).not.toHaveTextContent('Przebija godziny ciszy');
+
+    await user.click(mute);
+    await waitFor(() => expect(save).toHaveBeenLastCalledWith({ quiet: { enabled: true, start: '22:00', end: '07:00', muteLow: true } }, expect.any(String)));
+    await waitFor(() => expect(within(screen.getByTestId('alerts-quiet')).getByTestId('alerts-quiet-mute-low')).toHaveAttribute('aria-checked', 'true'));
+    expect(within(screen.getByTestId('alerts-quiet')).getByTestId('alerts-quiet-low')).toHaveTextContent('Bardzo niski cukier i brak danych dochodzą zawsze.');
+    expect(screen.getByTestId('alerts-quiet-text')).toHaveTextContent('dochodzą tylko brak danych i bardzo niski cukier');
+    expect(screen.getByTestId('alert-rule-low')).not.toHaveTextContent('Przebija godziny ciszy');
+    expect(screen.getByTestId('alert-rule-urgent_low')).toHaveTextContent('Przebija godziny ciszy');
+    expect((await api.getAlerts()).items[0]!.quiet.muteLow).toBe(true);
+
+    // quiet hours off: the option does not apply, so it is not shown
+    await user.click(within(screen.getByTestId('alerts-quiet')).getByTestId('alerts-quiet-switch'));
+    await waitFor(() => expect(within(screen.getByTestId('alerts-quiet')).queryByTestId('alerts-quiet-mute-low')).not.toBeInTheDocument());
+    expect(save).toHaveBeenLastCalledWith({ quiet: { enabled: false, start: '22:00', end: '07:00', muteLow: true } }, expect.any(String));
+  });
+
+  it('quiet hours saved before the option existed read as "do not silence low"; translated (de)', async () => {
+    await setupI18n('de');
+    renderApp('/dashboard/alerts', makeApi((db) => { seedCustomer(db); db.alerts = { rules: {}, quiet: { [db.subscription!.id]: { enabled: true, start: '21:00', end: '06:00' } }, recipients: [], history: [] }; }));
+    const quiet = await screen.findByTestId('alerts-quiet');
+    expect(within(quiet).getByTestId('alerts-quiet-mute-low')).toHaveAttribute('aria-checked', 'false');
+    expect(within(quiet).getByTestId('alerts-quiet-low')).toHaveTextContent('Niedrigen Zucker nachts auch stummschalten');
+    expect(within(quiet).getByTestId('alerts-quiet-text')).toHaveTextContent('sehr niedriger und niedriger Zucker');
   });
 
   it('Telegram: a one-off link with QR, the person who pressed Start joins; mute, test, history', async () => {

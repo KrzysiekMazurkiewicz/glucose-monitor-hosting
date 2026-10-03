@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { evaluateAlerts, flushAlerts, pollTelegram } from '../../src/services/alerts.js';
 import { pollGlucose } from '../../src/services/glucose.js';
@@ -42,7 +43,7 @@ describe('Powiadomienia (Opieka › Powiadomienia)', () => {
     const rules = g0.json.items[0].rules;
     expect(rules.find((r: any) => r.rule === 'urgent_low')).toMatchObject({ enabled: true, threshold: 54, free: true, breaksQuiet: true, telegram: true });
     expect(rules.find((r: any) => r.rule === 'fast_drop')).toMatchObject({ enabled: false });
-    expect(g0.json.items[0].quiet).toEqual({ enabled: true, start: '22:00', end: '07:00' });
+    expect(g0.json.items[0].quiet).toEqual({ enabled: true, start: '22:00', end: '07:00', muteLow: false });
 
     // połączenie Telegrama: link z panelu, /start <kod> w bocie
     const link = await h.api('POST', '/v1/me/alerts/telegram/link', { token: a.token });
@@ -118,6 +119,87 @@ describe('Powiadomienia (Opieka › Powiadomienia)', () => {
     const hist = (await h.api('GET', '/v1/me/alerts', { token: a.token })).json.history;
     expect(hist[0]).toMatchObject({ rule: 'test', status: 'sent', subscriptionId: a.subscriptionId });
     expect(hist.find((x: any) => x.rule === 'urgent_low' && x.ackedBy === 'Kamil')).toBeTruthy();
+  });
+
+  it('godziny ciszy: niski cukier w nocy domyślnie dochodzi; „wyciszaj w nocy” go wycisza, bardzo niski przebija zawsze; po 07:00 niski znowu wychodzi', async () => {
+    h = await createHarness();
+    const a = await trial(h);
+    await pollGlucose(h.ctx);
+    const q = `?subscriptionId=${a.subscriptionId}`;
+    // 02:00 czasu osoby (Europe/Warsaw, zimą UTC+1) – w domyślnych godzinach ciszy 22:00–07:00
+    h.clock.set('2026-01-16T01:00:00Z');
+    const token = await h.tokenFor(a.accountId);
+    const rule = (p: any, r: string) => p.rules.find((x: any) => x.rule === r);
+
+    const g = (await h.api('GET', '/v1/me/alerts', { token })).json.items[0];
+    expect(g.quiet).toEqual({ enabled: true, start: '22:00', end: '07:00', muteLow: false });
+    expect(rule(g, 'low')).toMatchObject({ breaksQuiet: true, free: false });
+    expect(rule(g, 'high')).toMatchObject({ breaksQuiet: false });
+    await setReadings(h, a.instanceId, [90, 80, 72, 66]);
+    await evaluateAlerts(h.ctx);
+    expect(await logOf(h, a.instanceId, 'low')).toMatchObject([{ status: 'queued', value: 66 }]);
+    // wysyłka zamyka wiersz kolejki – inaczej kolejne ponowienie i tak by poczekało na niego
+    await flushAlerts(h.ctx);
+
+    // rodzic włącza wyciszenie niskiego w nocy: ponowienie trwającego epizodu (co 30 min) i nowy epizod nie wychodzą
+    const put = await h.api('PUT', `/v1/me/alerts${q}`, { token, body: { quiet: { enabled: true, start: '22:00', end: '07:00', muteLow: true } } });
+    expect(put.status).toBe(200);
+    expect(put.json.quiet).toEqual({ enabled: true, start: '22:00', end: '07:00', muteLow: true });
+    expect(rule(put.json, 'low').breaksQuiet).toBe(false);
+    expect(rule(put.json, 'urgent_low').breaksQuiet).toBe(true);
+    expect(rule(put.json, 'no_data').breaksQuiet).toBe(true);
+    h.clock.advance(31 * 60_000);
+    await setReadings(h, a.instanceId, [72, 68, 66, 64]);
+    await evaluateAlerts(h.ctx);
+    expect(await logOf(h, a.instanceId, 'low')).toHaveLength(1);
+    await h.ctx.db.query('DELETE FROM alert_state WHERE instance_id=$1', [a.instanceId]);
+    await evaluateAlerts(h.ctx);
+    expect(await logOf(h, a.instanceId, 'low')).toHaveLength(1);
+    await setReadings(h, a.instanceId, [64, 58, 54, 50]);
+    await evaluateAlerts(h.ctx);
+    expect(await logOf(h, a.instanceId, 'urgent_low')).toMatchObject([{ status: 'queued', value: 50 }]);
+
+    // starszy klient bez muteLow: opcja zostaje; zapis w audycie
+    const keep = await h.api('PUT', `/v1/me/alerts${q}`, { token, body: { quiet: { enabled: true, start: '22:30', end: '07:00' } } });
+    expect(keep.json.quiet).toEqual({ enabled: true, start: '22:30', end: '07:00', muteLow: true });
+    const aud = (await h.ctx.db.query(`SELECT meta FROM audit_log WHERE action='alerts.updated' AND entity_id=$1 ORDER BY id`, [a.instanceId])).rows.map((r) => r.meta);
+    expect(aud).toEqual([{ rules: [], quiet: true, muteLow: true }, { rules: [], quiet: true }]);
+
+    // 07:30 – koniec godzin ciszy: trwający niski wychodzi mimo opcji
+    h.clock.set('2026-01-16T06:30:00Z');
+    await setReadings(h, a.instanceId, [72, 68, 66, 64]);
+    await evaluateAlerts(h.ctx);
+    expect(await logOf(h, a.instanceId, 'low')).toHaveLength(2);
+    await flushAlerts(h.ctx);
+
+    // opcja wyłączona: następnej nocy niski znowu dochodzi
+    h.clock.set('2026-01-17T01:00:00Z');
+    const t2 = await h.tokenFor(a.accountId);
+    const off = await h.api('PUT', `/v1/me/alerts${q}`, { token: t2, body: { quiet: { enabled: true, start: '22:00', end: '07:00', muteLow: false } } });
+    expect(rule(off.json, 'low').breaksQuiet).toBe(true);
+    await setReadings(h, a.instanceId, [72, 68, 66, 64]);
+    await evaluateAlerts(h.ctx);
+    expect(await logOf(h, a.instanceId, 'low')).toHaveLength(3);
+  });
+
+  it('godziny ciszy zapisane przed migracją 022: migracja ustawia „nie wyciszaj”, niski w nocy dochodzi, wysoki dalej wyciszony', async () => {
+    h = await createHarness();
+    const a = await trial(h);
+    await pollGlucose(h.ctx);
+    // baza sprzed 022 z godzinami ciszy zapisanymi przez dotychczasowy PUT
+    await h.ctx.db.query('ALTER TABLE alert_settings DROP COLUMN quiet_mute_low');
+    await h.ctx.db.query('INSERT INTO alert_settings(instance_id, quiet_on, quiet_start, quiet_end) VALUES ($1, true, 1320, 420)', [a.instanceId]);
+    await h.ctx.db.query(readFileSync(new URL('../../migrations/022_quiet_low_school_value.sql', import.meta.url), 'utf8'));
+    expect((await h.ctx.db.query('SELECT quiet_mute_low FROM alert_settings WHERE instance_id=$1', [a.instanceId])).rows[0].quiet_mute_low).toBe(false);
+    h.clock.set('2026-01-16T01:00:00Z');
+    const token = await h.tokenFor(a.accountId);
+    expect((await h.api('GET', '/v1/me/alerts', { token })).json.items[0].quiet).toEqual({ enabled: true, start: '22:00', end: '07:00', muteLow: false });
+    await setReadings(h, a.instanceId, [90, 80, 72, 66]);
+    await evaluateAlerts(h.ctx);
+    expect(await logOf(h, a.instanceId, 'low')).toHaveLength(1);
+    await setReadings(h, a.instanceId, [300, 300, 300, 300, 300, 300, 300, 300]);
+    await evaluateAlerts(h.ctx);
+    expect(await logOf(h, a.instanceId, 'high')).toHaveLength(0);
   });
 
   it('ustawienia: próg spoza zakresu 422, wyłączona reguła nie alarmuje, odbiorca tylko z własnego konta; zablokowany bot wyłącza odbiorcę', async () => {

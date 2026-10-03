@@ -185,3 +185,8 @@ Testy: `test/integration/qa-v3.test.ts` (sekcje M1–M6). openapi: nadal **32 ś
 - Migracja `019_school.sql`: tabela `school_cards` (karta dziecka przy instancji, token linku dla nauczycielki).
 - `GET /v1/school/{token}` – publiczny widok nauczycielki, bez sesji i bez CSRF (`no-store`, `noindex`). Nieznany albo wyłączony link → 404.
 - `GET /v1/me/school`, `PUT /v1/me/school`, `POST /v1/me/school/link`, `DELETE /v1/me/school/link` – karta i link po stronie rodzica (sesja, CSRF na mutacjach).
+
+### 6.16 Niski cukier w godzinach ciszy, liczba w widoku nauczycielki
+- Migracja `022_quiet_low_school_value.sql`: `alert_settings.quiet_mute_low` (domyślnie `false`) i `school_cards.show_value` (domyślnie `true`). Oba ustawienia są per osoba (instancja), jak godziny ciszy i karta szkolna.
+- **Zmiana zachowania:** zwykły alarm `low` przebija godziny ciszy (dotąd był w nich zawsze wyciszony). `PUT /v1/me/alerts` `quiet.muteLow: true` wycisza go w nocy; pominięte pole = bez zmian. `AlertPerson.quiet.muteLow` jest zawsze w odpowiedzi, a `rules[].breaksQuiet` dla `low` odpowiada temu ustawieniu. `no_data` i `urgent_low` przebijają ciszę zawsze.
+- `PUT /v1/me/school` przyjmuje opcjonalne `showValue` (pominięte = bez zmian), `SchoolCard.card.showValue` jest zawsze w odpowiedzi. `GET /v1/school/{token}` ma nowe pole `showValue`; przy `false` `value` i `delta5` są `null` (zostają `status`, `direction`, `at`). Domyślnie liczba widoczna, jak dotąd.
