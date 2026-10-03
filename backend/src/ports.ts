@@ -48,6 +48,17 @@ export class WebhookSignatureError extends Error {
   }
 }
 
+/**
+ * Dostawca odrzucił żądanie albo był nieosiągalny. Bez `statusCode`: kod HTTP dostawcy (np. 401 przy złym kluczu Stripe) nie może trafić
+ * do odpowiedzi API, bo front potraktowałby go jak własny (401 = wylogowanie). API odpowiada 502 `payment_provider_error`.
+ */
+export class PaymentProviderError extends Error {
+  constructor(message: string, readonly info: { type?: string; code?: string; providerStatus?: number; requestId?: string; param?: string }) {
+    super(message);
+    this.name = 'PaymentProviderError';
+  }
+}
+
 export interface PaymentProvider {
   readonly name: string;
   ensureCustomer(i: { accountId: string; email: string; existingCustomerId?: string | null }): Promise<{ customerId: string }>;

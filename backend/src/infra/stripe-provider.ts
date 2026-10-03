@@ -1,5 +1,5 @@
 import Stripe from 'stripe';
-import { WebhookSignatureError, type CheckoutRequest, type CheckoutSession, type PaymentProvider, type ProviderEvent } from '../ports.js';
+import { PaymentProviderError, WebhookSignatureError, type CheckoutRequest, type CheckoutSession, type PaymentProvider, type ProviderEvent } from '../ports.js';
 
 export const STRIPE_API_VERSION = '2026-09-30.endive' as const;
 
@@ -22,9 +22,22 @@ export class StripePaymentProvider implements PaymentProvider {
     this.stripe = new Stripe(secretKey || 'sk_test_not_configured', { apiVersion: STRIPE_API_VERSION, ...client });
   }
 
+  /** Błąd Stripe → PaymentProviderError bez kodu HTTP Stripe'a; komunikat bez klucza (Stripe i tak go maskuje). */
+  private async call<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (e) {
+      if (!(e instanceof Stripe.errors.StripeError)) throw e;
+      throw new PaymentProviderError(`Stripe ${e.type}${e.code ? ` ${e.code}` : ''}`, {
+        type: e.type, ...(e.code ? { code: e.code } : {}), ...(e.statusCode ? { providerStatus: e.statusCode } : {}),
+        ...(e.requestId ? { requestId: e.requestId } : {}), ...(e.param ? { param: e.param } : {}),
+      });
+    }
+  }
+
   async ensureCustomer(i: { accountId: string; email: string; existingCustomerId?: string | null }) {
     if (i.existingCustomerId) return { customerId: i.existingCustomerId };
-    const c = await this.stripe.customers.create({ email: i.email, metadata: { gh_account_id: i.accountId } }, { idempotencyKey: `cust:${i.accountId}` });
+    const c = await this.call(() => this.stripe.customers.create({ email: i.email, metadata: { gh_account_id: i.accountId } }, { idempotencyKey: `cust:${i.accountId}` }));
     return { customerId: c.id };
   }
 
@@ -49,7 +62,7 @@ export class StripePaymentProvider implements PaymentProvider {
           };
       // rabat tylko od pierwszej faktury: kupon „once” na kwotę (idempotentny na sesję)
       const coupon = off
-        ? await this.stripe.coupons.create({ amount_off: off.amountOffMinor, currency: i.plan.currency.toLowerCase(), duration: 'once', name: off.code, max_redemptions: 1 }, { idempotencyKey: `coupon:${i.idempotencyKey}` })
+        ? await this.call(() => this.stripe.coupons.create({ amount_off: off.amountOffMinor, currency: i.plan.currency.toLowerCase(), duration: 'once', name: off.code, max_redemptions: 1 }, { idempotencyKey: `coupon:${i.idempotencyKey}` }))
         : null;
       params = {
         ...common, mode: 'subscription',
@@ -67,21 +80,21 @@ export class StripePaymentProvider implements PaymentProvider {
         payment_intent_data: { metadata: meta },
       } as Stripe.Checkout.SessionCreateParams;
     }
-    const s = await this.stripe.checkout.sessions.create(params, { idempotencyKey: i.idempotencyKey });
+    const s = await this.call(() => this.stripe.checkout.sessions.create(params, { idempotencyKey: i.idempotencyKey }));
     if (!s.url) throw new Error('Stripe returned a session without url');
     return { sessionId: s.id, url: s.url };
   }
 
   async cancelSubscription(i: { providerSubId: string; atPeriodEnd: boolean }) {
-    if (i.atPeriodEnd) await this.stripe.subscriptions.update(i.providerSubId, { cancel_at_period_end: true });
-    else await this.stripe.subscriptions.cancel(i.providerSubId).catch((e) => { if (e?.statusCode !== 404 && e?.code !== 'resource_missing') throw e; });
+    if (i.atPeriodEnd) await this.call(() => this.stripe.subscriptions.update(i.providerSubId, { cancel_at_period_end: true }));
+    else await this.call(() => this.stripe.subscriptions.cancel(i.providerSubId).catch((e) => { if (e?.statusCode !== 404 && e?.code !== 'resource_missing') throw e; }));
   }
   async resumeSubscription(i: { providerSubId: string }) {
-    await this.stripe.subscriptions.update(i.providerSubId, { cancel_at_period_end: false });
+    await this.call(() => this.stripe.subscriptions.update(i.providerSubId, { cancel_at_period_end: false }));
   }
 
   async invoiceIdForPaymentIntent(paymentIntentId: string): Promise<string | null> {
-    const r = await this.stripe.invoicePayments.list({ payment: { type: 'payment_intent', payment_intent: paymentIntentId }, limit: 1 });
+    const r = await this.call(() => this.stripe.invoicePayments.list({ payment: { type: 'payment_intent', payment_intent: paymentIntentId }, limit: 1 }));
     const inv = r.data[0]?.invoice;
     return typeof inv === 'string' ? inv : inv?.id ?? null;
   }
