@@ -1,5 +1,5 @@
-import type { Currency, InstanceDto, MeDto, PlanDto, SubscriptionDto } from '@/api/types';
-import { findPlan } from '@/features/plans/usePlans';
+import type { Currency, InstanceDto, MeDto, PlansCatalogDto, SubscriptionDto } from '@/api/types';
+import { findPlan, type PlanOffer } from '@/features/plans/usePlans';
 
 /* Plan and payment state shared by Start and Plan & invoices: one row per Nightscout instance (= subscription). */
 
@@ -35,21 +35,29 @@ export function actionOf(sub: SubscriptionDto, paidOffered: boolean): RowAction 
   return null;
 }
 
-/** currency the customer pays a new plan in: PLN for Polish, otherwise EUR – the other one when the first has no paid plan */
-export function upgradeCurrency(lang: string, plans: PlanDto[] | undefined): Currency {
-  const first: Currency = lang.startsWith('pl') ? 'PLN' : 'EUR';
-  const other: Currency = first === 'PLN' ? 'EUR' : 'PLN';
-  if (!plans || findPlan(plans, 'standard', 'month', first)) return first;
-  return findPlan(plans, 'standard', 'month', other) ? other : first;
+/** currency for a new plan: the API hint when that currency has a monthly Standard price, otherwise the first one that does */
+/** Monthly Standard in `suggestedCurrency` when that cell exists; otherwise EUR. */
+export function upgradeCurrency(_lang: string, catalog: PlansCatalogDto | undefined): Currency {
+  const suggested: Currency = catalog?.suggestedCurrency ?? 'EUR';
+  if (findPlan(catalog?.items, 'standard', 'month', suggested)) return suggested;
+  return 'EUR';
 }
 
-/** monthly price of the plan an instance pays (or would pay after the trial) */
-export function monthlyPlan(sub: SubscriptionDto, plans: PlanDto[] | undefined, lang: string): PlanDto | undefined {
+function moneyCurrency(code: string): Currency {
+  return code === 'PLN' || code === 'USD' ? code : 'EUR';
+}
+
+/** price the instance pays now, or the monthly Standard price it would move to after a trial */
+export function monthlyPlan(sub: SubscriptionDto, catalog: PlansCatalogDto | undefined, lang: string): PlanOffer | undefined {
+  const items = catalog?.items;
   if (!isTrial(sub)) {
-    const cur: Currency = sub.plan.currency === 'PLN' ? 'PLN' : 'EUR';
-    return findPlan(plans, 'standard', 'month', cur) ?? plans?.find((p) => p.id === sub.plan.id);
+    const cur = moneyCurrency(sub.plan.currency);
+    const period = sub.plan.interval === 'year' ? 'year' : 'month';
+    const tier = sub.plan.tier ?? (sub.plan.priceMinor === 0 ? 'trial' : 'standard');
+    if (tier === 'plus' || tier === 'standard') return findPlan(items, tier, period === 'year' ? 'year' : 'month', cur);
+    return undefined;
   }
-  return findPlan(plans, 'standard', 'month', upgradeCurrency(lang, plans));
+  return findPlan(items, 'standard', 'month', upgradeCurrency(lang, catalog));
 }
 
 /** end of the earliest running free trial of the account */

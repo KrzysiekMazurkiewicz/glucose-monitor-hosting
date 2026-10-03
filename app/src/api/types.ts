@@ -10,10 +10,11 @@ export type Iso = string;
 
 /* ------------------------------------------------------------------ enums */
 
-/** UI tier derived from the backend plan id (`trial-14d`, `standard-month-eur`, …). */
-export type PlanTier = 'trial' | 'standard';
+/** openapi Plan.tier / Subscription.plan.tier. */
+export type PlanTier = 'trial' | 'standard' | 'plus';
 export type BillingPeriod = 'month' | 'year';
-export type Currency = 'EUR' | 'PLN';
+/** openapi prices and `suggestedCurrency`: EUR, PLN, USD. */
+export type Currency = 'EUR' | 'PLN' | 'USD';
 /**
  * openapi `method` enum (CheckoutRequest, renew, PaymentMethodInfo). Which of them are on offer is decided by GET /v1/payment-methods
  * (`paypal` only with PAYPAL_ENABLED); the front never hard-codes the list.
@@ -100,6 +101,10 @@ export type ProblemCode =
   | 'totp_required'
   | 'method_not_available'
   | 'currency_not_supported_for_method'
+  /** Plus with `interval=month` (checkout, upgrade, admin price cell) */
+  | 'plus_yearly_only'
+  /** price cell exists but the payment provider cannot charge it (422 on checkout and upgrade) */
+  | 'price_not_purchasable'
   | 'invalid_instance_settings'
   | 'grant_not_found'
   | 'data_source_rejected'
@@ -193,15 +198,54 @@ export interface ProblemDetails {
 
 /* ----------------------------------------------------------------- plans */
 
-/** GET /v1/plans → items[]. One plan per tier × period × currency. */
+/** openapi PlanFeature. German UI uses `labelEn` (the contract has no labelDe). */
+export interface PlanFeatureDto {
+  key: string;
+  labelPl: string;
+  labelEn: string;
+}
+
+/** openapi PlanPrice. `purchasable` is required: false means the cell is listed but cannot be bought. */
+export interface PlanPriceDto {
+  priceMinor: number;
+  purchasable: boolean;
+}
+
+/** openapi Plan.prices — `prices[interval][currency].priceMinor`. A missing cell means no price. */
+export interface PlanPricesDto {
+  month?: Partial<Record<Currency, PlanPriceDto>>;
+  year?: Partial<Record<Currency, PlanPriceDto>>;
+}
+
+/**
+ * GET /v1/plans → items[]. One module (trial, standard, plus), not one row per currency.
+ * Wire names are camelCase, exactly as in backend/openapi.yaml (`suggestedCurrency`, `sortOrder`, `priceMinor`).
+ */
 export interface PlanDto {
   id: string;
   name: string;
-  priceMinor: number;
-  currency: string;
-  interval: 'day' | 'week' | 'month' | 'year';
-  intervalCount: number;
-  maxInstances: number;
+  description: string;
+  tier: PlanTier;
+  intervals: BillingPeriod[];
+  sortOrder: number;
+  recommended: boolean;
+  /** length of the trial in days; null outside the trial plan */
+  trialDays: number | null;
+  maxInstances?: number;
+  features: PlanFeatureDto[];
+  prices: PlanPricesDto;
+}
+
+/** GET /v1/plans. `suggestedCurrency` is a hint (country / Accept-Language), not a lock. */
+export interface PlansCatalogDto {
+  suggestedCurrency: Currency;
+  items: PlanDto[];
+}
+
+/** openapi Entitlement. `source` is plan | grant | retained. No date on the object — the paid period is `currentPeriodEnd`. */
+export interface EntitlementDto {
+  key: string;
+  source: 'plan' | 'grant' | 'retained';
 }
 
 /** GET /v1/status (capacity comes from here – there is no /capacity). */
@@ -313,7 +357,11 @@ export interface AdminLoginRequest {
 export type WireUnits = 'mg/dl' | 'mmol';
 
 export interface CheckoutRequest {
+  /** catalog id (`trial`, `standard`, `plus`) or a legacy price id (`standard-month-eur`, …) */
   planId: string;
+  /** required when `planId` is a paid catalog id. Plus + `month` → 422 `plus_yearly_only`. */
+  interval?: BillingPeriod;
+  currency?: Currency;
   subdomain: string;
   /** 12–64 printable ASCII, no spaces; never returned by the API */
   apiSecret: string;
@@ -383,12 +431,14 @@ export interface RenewResponseDto {
 /* ------------------------------------------------------ subscription etc. */
 
 export interface SubscriptionPlanDto {
+  /** legacy price id when the order used one, otherwise the catalog id */
   id: string;
   name: string;
   priceMinor: number;
   currency: string;
   interval: string;
   intervalCount: number;
+  tier?: PlanTier;
 }
 
 /** GET /v1/me/subscription */
@@ -396,6 +446,8 @@ export interface SubscriptionDto {
   id: string;
   status: AccountStatus;
   plan: SubscriptionPlanDto;
+  /** entitlements stored on the subscription (not the live plan table). `retained` stays across a normal renewal. */
+  entitlements: EntitlementDto[];
   billingMode: BillingMode;
   paymentMethod: PaymentMethodType | 'none' | null;
   blikMode: BillingMode | null;
@@ -532,9 +584,14 @@ export interface InvoiceDto {
 
 /* ------------------------------------------------- trial → paid, payments */
 
-/** POST /v1/me/upgrade – trial instance → paid plan (Idempotency-Key required; the plan switches when the payment webhook arrives) */
+/**
+ * POST /v1/me/upgrade. Trial → a paid plan, or Standard → Plus yearly (same subscription, after the payment webhook).
+ * Plus + `month` → 422 `plus_yearly_only`. A paid plan that is not Plus yearly → 409 `already_paid_plan`.
+ */
 export interface UpgradeRequest {
   planId: string;
+  interval?: BillingPeriod;
+  currency?: Currency;
   method?: PaymentMethodType;
   promoCode?: string;
 }
@@ -852,6 +909,8 @@ export interface ProfileInput {
 
 export interface ChangePlanRequest {
   planId: string;
+  interval?: BillingPeriod;
+  currency?: Currency;
   /** trial → paid upgrade needs a payment method */
   method?: PaymentMethodType;
 }
@@ -1498,28 +1557,50 @@ export interface PromoQuoteDto {
   currency: string;
 }
 
-/** GET /v1/admin/plans */
+/** GET /v1/admin/plans → items[] and PUT /v1/admin/plans/{id}. Prices may include cells the public list hides (price 0). */
 export interface AdminPlanDto {
   id: string;
   name: string;
-  priceMinor: number;
-  currency: string;
-  interval: 'day' | 'week' | 'month' | 'year';
-  intervalCount: number;
+  description: string;
+  tier: PlanTier;
   active: boolean;
-  trial: boolean;
-  /** active subscriptions on this plan */
+  recommended: boolean;
+  sortOrder: number;
+  intervals: string[];
+  planVersion: number;
+  trialDays: number | null;
+  features: PlanFeatureDto[];
+  prices: PlanPricesDto;
+  /** hint only: monthly × 12 × 0.8 per currency. Not written as the yearly price. */
+  yearlyHintMinor: Partial<Record<Currency, number | null>>;
   subscribers: number;
   editedAt: string | null;
-  /** provider minimum for the currency (0 for the trial) */
-  minPriceMinor: number;
+  /** 0 on the trial; null on paid plans (the provider minimum comes back as 422 `too_small`) */
+  minPriceMinor: number | null;
 }
 
+/** one cell of PUT /v1/admin/plans/{id} `prices[]` */
+export interface AdminPlanPriceInput {
+  interval: BillingPeriod;
+  currency: Currency;
+  priceMinor: number;
+}
+
+/** PUT /v1/admin/plans/{id} (openapi AdminPlanPatch). Plus + month → 422 `plus_yearly_only`. */
 export interface AdminPlanUpdate {
   name?: string;
-  priceMinor?: number;
+  description?: string;
   active?: boolean;
+  recommended?: boolean;
   trialDays?: number;
+  prices?: AdminPlanPriceInput[];
+  features?: string[];
+  featureRemoval?: 'retain' | 'end_of_period';
+}
+
+/** POST /v1/admin/plans/{id}/features/preview — count only, nothing is saved. */
+export interface FeaturePreviewDto {
+  affectedCustomers: number;
 }
 
 export interface PromoCodeDto {

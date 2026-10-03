@@ -32,7 +32,7 @@ Zgodnie z `openapi.yaml` i `CONTRACT-DIFF.md` §6.6:
 
 | Metoda portu | Backend | Uwagi |
 |---|---|---|
-| `getPlans` | `GET /plans` → `{items}` | plany = kombinacje okres×waluta; UI grupuje w `usePlans.ts` (`trial`, `standard`). Brak `plus`, USD, listy cech – cechy są w i18n |
+| `getPlans` | `GET /plans` → `{suggestedCurrency, items}` | jeden moduł (`trial`/`standard`/`plus`); `prices[interval][currency] = {priceMinor, purchasable}`; `suggestedCurrency` to podpowiedź (camelCase jak w openapi). Komórka `purchasable:false` jest w cenniku, ale nie do kupienia. Checkout/upgrade takiej komórki → 422 `price_not_purchasable`. Plus + `month` → 422 `plus_yearly_only`. Front nie interpretuje `CF-IPCountry`. |
 | `getStatus` | `GET /status` | pojemność (`capacity{total,taken,free}`); **nie ma `/capacity`** |
 | `getPaymentMethods` | `GET /payment-methods[?currency=EUR]` → `{items:[{method,currencies,recurring,manualRenewal}]}` (publiczne) | **źródło listy metod w kreatorze i `PayDialog`** (§4): `card, blik, paypal, p24, sepa_debit`; `recurring`/`manualRenewal` = tryb odnowienia (dla `?currency=` – dla tej waluty) |
 | `initSession` | `GET /auth/csrf` → `{csrfToken}` | §0 |

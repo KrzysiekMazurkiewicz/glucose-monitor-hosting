@@ -17,7 +17,7 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { Card, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuth } from '@/features/auth/AuthContext';
-import { tierOf, usePlans } from '@/features/plans/usePlans';
+import { paidOffered, tierOf, usePlans } from '@/features/plans/usePlans';
 import { config } from '@/config';
 import { useAsync } from '@/lib/async';
 import { agoParts, formatBytes, formatDate, formatDateTime, formatMoney } from '@/lib/format';
@@ -91,7 +91,7 @@ export function Dashboard() {
   const extras = mode === 'mock';
   // test mode (FREE_PLAN_ONLY_TEST_MODE): GET /v1/plans lists no paid plan – nothing to upgrade to, so no "choose plan and pay"
   const plans = usePlans();
-  const paidPlansOffered = !plans.data || plans.data.some((p) => p.priceMinor > 0);
+  const paidPlansOffered = paidOffered(plans.data);
   // a downloadable export does not exist in the backend yet (requestExport only reads backup metadata) – offer it in mock mode only
   const exportAvailable = extras;
   const [pay, setPayState] = useState<null | 'pay' | 'resume' | 'upgrade'>(null);
@@ -201,7 +201,7 @@ export function Dashboard() {
   const canceled = sub.cancelAtPeriodEnd && !suspended;
   const trial = sub.plan.priceMinor === 0;
   const badge = statusBadge(t, sub);
-  const curr = sub.plan.currency === 'PLN' ? 'PLN' : 'EUR';
+  const curr = sub.plan.currency === 'PLN' || sub.plan.currency === 'USD' ? sub.plan.currency : 'EUR';
   const retainedUntil = sub.dataRetainedUntil;
   // GET /me → dataDeletionAt; in scheduled_deletion the same deadline is in subscription.dataRetainedUntil
   const deletionAt = suspended ? ((isMain ? data.dataDeletionAt : null) ?? sub.dataRetainedUntil) : null;

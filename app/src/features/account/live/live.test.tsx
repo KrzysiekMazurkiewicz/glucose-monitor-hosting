@@ -146,15 +146,15 @@ describe('Start (/dashboard) and Plan & invoices (/dashboard/billing)', () => {
     expect(screen.getByTestId('start-days')).toHaveTextContent('9');
     await waitFor(() => expect(screen.getByTestId('start-tile-readings')).not.toHaveTextContent(/^0/));
     expect(screen.getByTestId('start-without')).toHaveTextContent('koniec okresu próbnego');
-    expect(screen.getByTestId('start-plus')).toHaveTextContent('Plus – wkrótce');
-    expect(screen.getAllByRole('button', { name: /Plus/ })[0]).toBeDisabled();
-    // Polish customer → the plan is offered in PLN
-    expect(screen.getByTestId('start-total')).toHaveTextContent(/zł/);
+    expect(screen.getByTestId('start-plus')).not.toHaveTextContent(/wkrótce|coming soon/i);
+    expect(screen.getByTestId('start-plus')).toHaveTextContent('Budowanie AAPS');
+    // suggestedCurrency from the API is EUR, and Standard month has a EUR price
+    expect(screen.getByTestId('start-total')).toHaveTextContent(/€|EUR/);
     await user.click(screen.getByTestId('start-row-cta'));
     const dlg = await screen.findByTestId('pay-dialog');
     await user.click(within(dlg).getByTestId('pay-dialog-go'));
     await waitFor(() => expect(go).toHaveBeenCalledTimes(1));
-    expect(upgrade).toHaveBeenCalledWith(expect.objectContaining({ planId: 'standard-month-pln' }), expect.any(String), expect.any(String));
+    expect(upgrade).toHaveBeenCalledWith(expect.objectContaining({ planId: 'standard', interval: 'month', currency: 'EUR' }), expect.any(String), expect.any(String));
     expect(go.mock.calls[0]![0]).toMatch(/^\/mock\/checkout\//);
   });
 
@@ -168,8 +168,8 @@ describe('Start (/dashboard) and Plan & invoices (/dashboard/billing)', () => {
     const card = await screen.findByTestId(/^billing-person-/);
     expect(within(card).getByTestId('billing-status')).toHaveTextContent(/Renews|Paid until/);
     expect(within(card).getByText('Card')).toBeInTheDocument();
-    expect(screen.getByTestId('billing-plus')).toHaveTextContent('Price coming soon');
-    expect(within(screen.getByTestId('billing-plus')).getByRole('button')).toBeDisabled();
+    expect(screen.getByTestId('your-plan')).toBeInTheDocument();
+    expect(screen.getByTestId('your-plan')).not.toHaveTextContent(/coming soon|wkrótce/i);
     expect(await screen.findByTestId('billing-history')).toBeInTheDocument();
     const nav = screen.getByTestId('account-nav');
     expect(within(nav).getByRole('link', { name: /^Plan & invoices/ })).toHaveAttribute('aria-current', 'page');

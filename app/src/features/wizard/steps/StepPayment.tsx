@@ -15,7 +15,8 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { CurrencyMethodAlert, problemMethod } from '@/features/payments/CurrencyMethodAlert';
 import { MethodModeNote, MethodOptionBody, methodRadioA11y } from '@/features/payments/MethodOption';
 import { PromoField, promoReason } from '@/features/payments/PromoField';
-import { effectiveMethod, effectivePeriod, findMethod, findPlan, methodsBlockedFor, reminderDaysOf, usePaymentCapabilities, usePaymentMethods, usePlans } from '@/features/plans/usePlans';
+import { CurrencyCheckoutNotice } from '@/features/payments/CurrencyCheckoutNotice';
+import { alternateCurrency, currencyCheckoutFailure, effectiveMethod, findMethod, findPlan, methodsBlockedFor, reminderDaysOf, usePaymentCapabilities, usePaymentMethods, usePlans } from '@/features/plans/usePlans';
 import { methodLabel, subdomainInvalidMessage } from '@/lib/i18nHelpers';
 import { addDaysIso, addMonthsIso, formatDate, formatMoney } from '@/lib/format';
 import { useIdempotencyKey } from '@/lib/idempotency';
@@ -52,9 +53,9 @@ export function StepPayment() {
   const [promoState, setPromo] = useState<PromoQuoteDto | null>(null);
   const [promoErr, setPromoErr] = useState<string | null>(null);
 
-  const period = effectivePeriod(plans.data, draft.currency, draft.period);
-  const plan = findPlan(plans.data, draft.plan, period, draft.currency);
-  const free = plan ? plan.priceMinor === 0 : draft.plan === 'trial';
+  const period = draft.plan === 'plus' ? 'year' : draft.period;
+  const plan = findPlan(plans.data?.items, draft.plan, period, draft.currency);
+  const free = plan ? plan.tier === 'trial' : draft.plan === 'trial';
   // a code checked for another plan (the period / currency changed) no longer applies
   const promo = promoState && plan && promoState.priceMinor === plan.priceMinor && promoState.currency === plan.currency ? promoState : null;
   const price = promo ? promo.amountMinor : (plan?.priceMinor ?? null);
@@ -91,7 +92,7 @@ export function StepPayment() {
         await api.signup(buildSignup(draft, secrets, lang));
         setSignedUp(email);
       }
-      const base = buildCheckout({ ...draft, pay: method ?? draft.pay }, secrets, plan.id);
+      const base = buildCheckout({ ...draft, pay: method ?? draft.pay, period }, secrets, plan);
       const req = promo && !free ? { ...base, promoCode: promo.code } : base;
       // same key while this exact order is retried (network error / double click) → never two instances or charges
       const res = await api.checkout(req, key.keyFor(checkoutFingerprint(req)));
@@ -106,6 +107,7 @@ export function StepPayment() {
       nav(`/provision/${res.instanceId}`);
     } catch (err) {
       const p = toProblem(err);
+      if (p.code === 'plus_yearly_only') update({ period: 'year' });
       if (p.code === 'capacity_full') {
         nav('/waitlist');
         return;
@@ -206,7 +208,19 @@ export function StepPayment() {
           }}
         />
       ) : problem ? (
-        <ProblemAlert problem={problem} onRetry={() => void submit()} />
+        <>
+          <ProblemAlert problem={problem} onRetry={() => void submit()} />
+          {currencyCheckoutFailure(problem) ? (
+            <CurrencyCheckoutNotice
+              currency={draft.currency}
+              alternative={alternateCurrency(draft.currency, plans.data?.items, period, draft.plan)}
+              onSwitch={(next) => {
+                update({ currency: next, currencyTouched: true });
+                setProblem(null);
+              }}
+            />
+          ) : null}
+        </>
       ) : null}
       {notice ? <Banner tone="info" role="status" className="!mb-0" data-testid="currency-switched">{notice}</Banner> : null}
 
@@ -252,7 +266,7 @@ export function StepPayment() {
               {t('pay_method_unavailable_currency', { method: methodLabel(t, m.method), currency, allowed: m.currencies.join(', ') || '—' })}
             </p>
           ))}
-          <PromoField planId={plan?.id ?? null} value={promo} onChange={(q) => { setPromo(q); setPromoErr(null); }} error={promoErr} />
+          <PromoField planId={plan?.promoId ?? null} value={promo} onChange={(q) => { setPromo(q); setPromoErr(null); }} error={promoErr} />
           {methodInfo ? <MethodModeNote info={methodInfo} reminderDays={reminderDays} variant="banner" /> : null}
           <p className="m-0 text-[0.92rem] text-muted">{t('pay_redirect_note')}</p>
           <p className="m-0 text-[0.92rem] text-muted">{t('arch_paid')}</p>

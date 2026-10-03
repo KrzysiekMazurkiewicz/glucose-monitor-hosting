@@ -6,7 +6,7 @@ import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AccountShell } from '@/features/dashboard/AccountNav';
-import { usePlans } from '@/features/plans/usePlans';
+import { tierOf, usePlans } from '@/features/plans/usePlans';
 import { formatDate, formatMoney } from '@/lib/format';
 import { methodLabel } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
@@ -74,7 +74,7 @@ export function StartPage() {
   }
 
   const rows = rowsOf(me.data);
-  const paidOffered = !plans.data || plans.data.some((p) => p.priceMinor > 0);
+  const paidOffered = !plans.data || plans.data.items.some((p) => p.tier !== 'trial');
   const byId = new Map((glucose.data ?? []).map((g) => [g.subscriptionId, g]));
 
   return (
@@ -126,7 +126,7 @@ export function StartPage() {
                         </span>
                       ) : (
                       <span className="ml-auto flex flex-wrap items-center justify-end gap-3">
-                        <PlanSwitch L={L} />
+                        <PlanSwitch tier={tierOf(r.sub.plan)} />
                         <span className="min-w-[60px] text-right text-[1.1rem] font-extrabold">{plan ? formatMoney(plan.priceMinor, plan.currency as Currency, lang) : L.dash}</span>
                         {action === 'upgrade' || action === 'pay' || action === 'resume' ? (
                           <button type="button" onClick={() => pay.open(r.sub, action)} data-testid="start-row-cta" className="h-[38px] whitespace-nowrap rounded-[10px] bg-primary px-3.5 text-[0.8rem] font-bold text-primary-foreground hover:bg-primary-hover">{label}</button>
@@ -143,11 +143,15 @@ export function StartPage() {
             </section>
             <div className="flex flex-wrap gap-4">
               {rows.some((r) => isTrial(r.sub)) ? <Without rows={rows} lang={lang} L={L} /> : null}
-              <section className="flex flex-[1_1_320px] flex-col gap-2.5 rounded-[18px] bg-primary-soft p-[22px]" data-testid="start-plus">
-                <h2 className="m-0 flex items-center gap-2 text-[0.95rem] font-bold text-primary"><Clock3 aria-hidden="true" className="h-4 w-4" />{L.home.plusH}</h2>
-                <p className="m-0 text-[0.875rem] leading-relaxed">{L.home.plusP}</p>
-                <p className="m-0 text-[0.8rem] leading-normal text-muted">{L.home.plusFree}</p>
-              </section>
+              {plans.data?.items.some((p) => p.tier === 'plus') ? (
+                <section className="flex flex-[1_1_320px] flex-col gap-2.5 rounded-[18px] bg-primary-soft p-[22px]" data-testid="start-plus">
+                  <h2 className="m-0 text-[0.95rem] font-bold text-primary">{L.plus}</h2>
+                  <ul className="m-0 list-none p-0 text-[0.875rem]">
+                    {(plans.data.items.find((p) => p.tier === 'plus')?.features ?? []).map((f) => <li key={f.key}>{lang.startsWith('pl') ? f.labelPl : f.labelEn}</li>)}
+                  </ul>
+                  <Link to="/dashboard/billing#your-plan" className="text-[0.875rem] font-bold text-primary">{L.home.toBilling}</Link>
+                </section>
+              ) : null}
             </div>
           </>
         )}
@@ -158,14 +162,11 @@ export function StartPage() {
 }
 
 /** Hosting / Plus switch of a person; Plus does not exist yet, so it is greyed with "soon" */
-export function PlanSwitch({ L }: { L: LiveText }) {
+export function PlanSwitch({ tier }: { L?: LiveText; tier?: 'trial' | 'standard' | 'plus' }) {
+  const { t } = useTranslation();
+  const label = tier === 'plus' ? t('p_plus') : tier === 'trial' ? t('p_trial') : t('p_standard');
   return (
-    <span role="group" aria-label={L.plus} className="flex gap-0.5 rounded-[10px] bg-surface2 p-[3px]">
-      <span aria-current="true" className="rounded-lg bg-surface px-3 py-1.5 text-[0.8rem] font-semibold text-foreground shadow-[0_1px_2px_rgba(20,32,30,0.08)]">{L.hosting}</span>
-      <button type="button" disabled title={L.soonHint} className="flex cursor-not-allowed items-center gap-1 rounded-lg px-3 py-1.5 text-[0.8rem] font-semibold text-g-soon">
-        {L.plus}<span className="text-[0.65rem] font-medium">({L.soon})</span>
-      </button>
-    </span>
+    <span className="rounded-lg bg-surface px-3 py-1.5 text-[0.8rem] font-semibold text-foreground shadow-[0_1px_2px_rgba(20,32,30,0.08)]">{label}</span>
   );
 }
 

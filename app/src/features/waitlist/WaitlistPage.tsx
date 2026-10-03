@@ -58,7 +58,7 @@ export function WaitlistPage() {
     try {
       const email = draft.email.trim();
       // the backend knows planIds, not tiers; POST /v1/waitlist has no Idempotency-Key (a repeat returns the same position)
-      const planId = findPlan(plans.data, plan, 'month', draft.currency)?.id;
+      const planId = findPlan(plans.data?.items, plan, 'month', draft.currency)?.id;
       const r = await api.joinWaitlist({ email, ...(planId ? { planId } : {}), consent: true, locale: lang });
       setEntry({ email, position: r.position });
       announce(t('wl_ok_h'));

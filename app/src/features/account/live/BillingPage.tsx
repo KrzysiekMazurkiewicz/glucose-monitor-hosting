@@ -3,20 +3,21 @@ import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router-dom';
 import { useApi } from '@/api/context';
-import type { Currency, PaymentDto, PaymentMethodType, PlanDto, SubscriptionDto } from '@/api/types';
+import type { Currency, PaymentDto, PaymentMethodType, PlansCatalogDto, SubscriptionDto } from '@/api/types';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AccountShell } from '@/features/dashboard/AccountNav';
-import { findPlan, usePlans } from '@/features/plans/usePlans';
+import { tierOf, usePlans } from '@/features/plans/usePlans';
 import { useAsync } from '@/lib/async';
 import { formatDate, formatMoney } from '@/lib/format';
 import { methodLabel } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
-import { actionOf, isTrial, monthlyPlan, rowsOf, trialEndOf, upgradeCurrency, type Row } from './billingModel';
+import { actionOf, isTrial, monthlyPlan, rowsOf, trialEndOf, type Row } from './billingModel';
 import { useAccountMe, useNow } from './hooks';
 import { personName } from './model';
 import { PlanSwitch } from './StartPage';
+import { YourPlanList } from './YourPlan';
 import { fill, liveText, type LiveText } from './text';
 import { usePayDialog } from './usePayDialog';
 
@@ -85,12 +86,9 @@ export function BillingPage() {
   }
 
   const rows = rowsOf(me.data);
-  const paidOffered = !plans.data || plans.data.some((p) => p.priceMinor > 0);
-  const cur: Currency = upgradeCurrency(lang, plans.data);
-  const hosting = findPlan(plans.data, 'standard', 'month', cur);
+  const paidOffered = !plans.data || plans.data.items.some((p) => p.tier !== 'trial');
   const trialEnd = trialEndOf(rows);
   const days = trialEnd ? Math.max(0, Math.ceil((Date.parse(trialEnd) - now) / DAY)) : null;
-  const firstTrial = rows.find((r) => actionOf(r.sub, paidOffered) === 'upgrade');
   const allPaid = rows.length > 0 && rows.every((r) => !isTrial(r.sub) && r.sub.status === 'active');
 
   return (
@@ -106,34 +104,12 @@ export function BillingPage() {
           <div className="rounded-[14px] bg-g-ok-bg px-[18px] py-3.5 text-[0.875rem] font-semibold text-g-ok">{b.paidStrip}</div>
         ) : null}
 
-        <div id="plany" className="flex scroll-mt-24 flex-wrap gap-4">
-          <section className="flex flex-[1_1_280px] flex-col gap-3.5 rounded-[18px] border border-border bg-surface p-6" data-testid="billing-hosting">
-            <h2 className="m-0 text-[0.95rem] font-bold">{L.hosting}</h2>
-            <div className="flex items-baseline gap-1.5">
-              <span className="text-[2.5rem] font-extrabold tracking-[-0.04em]">{hosting ? formatMoney(hosting.priceMinor, cur, lang) : L.dash}</span>
-              <span className="text-[0.875rem] text-muted">{L.perPersonMonth}</span>
-            </div>
-            <ul className="m-0 flex list-none flex-col gap-2 p-0 text-[0.875rem] text-muted">
-              {b.hostingFeatures.map((f) => <li key={f}>{f}</li>)}
-            </ul>
-            {firstTrial ? (
-              <button type="button" onClick={() => pay.open(firstTrial.sub, 'upgrade')} className="mt-auto h-[42px] rounded-[11px] border border-border bg-surface text-[0.875rem] font-bold hover:bg-surface2">{b.chooseHosting}</button>
-            ) : (
-              <span className="mt-auto flex h-[42px] items-center justify-center rounded-[11px] bg-surface2 text-[0.875rem] font-bold text-muted">{rows.some((r) => !isTrial(r.sub)) ? b.yourPlan : paidOffered ? L.dash : L.home.planTestMode}</span>
-            )}
-          </section>
-          <section className="flex flex-[1_1_280px] flex-col gap-3.5 rounded-[18px] border-2 border-dashed border-border bg-surface2/50 p-6" data-testid="billing-plus" data-soon="plus">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="m-0 text-[0.95rem] font-bold text-g-soon">{b.plusName}</h2>
-              <span className="flex items-center gap-1 rounded-full bg-surface px-[9px] py-[3px] text-[0.7rem] font-bold text-g-soon"><Clock3 aria-hidden="true" className="h-3 w-3" />{L.soon}</span>
-            </div>
-            <div className="text-[1.5rem] font-extrabold tracking-[-0.03em] text-g-soon">{b.plusPrice}</div>
-            <ul className="m-0 flex list-none flex-col gap-2 p-0 text-[0.875rem] text-g-soon">
-              {b.plusFeatures.map((f) => <li key={f}>{f}</li>)}
-            </ul>
-            <button type="button" disabled title={L.soonHint} className="mt-auto h-[42px] cursor-not-allowed rounded-[11px] border border-border bg-surface text-[0.875rem] font-bold text-g-soon">{L.plus} · {L.soon}</button>
-          </section>
-        </div>
+        <YourPlanList
+          rows={rows.map((r) => ({ sub: r.sub, name: personName(r.instance?.subdomain ?? r.sub.id.slice(0, 6)) }))}
+          plans={plans.data}
+          lang={lang}
+          onPlus={(sub) => pay.open(sub, 'upgrade', 'plus')}
+        />
 
         <section id="osoby" className="flex scroll-mt-24 flex-col gap-3" aria-labelledby="billing-people-h">
           <div className="flex flex-wrap items-baseline justify-between gap-3">
@@ -183,7 +159,7 @@ export function BillingPage() {
   );
 }
 
-function PersonCard({ r, payments, plans, paidOffered, lang, L, email, onAction }: { r: Row; payments: PaymentDto[]; plans: PlanDto[] | undefined; paidOffered: boolean; lang: string; L: LiveText; email: string; onAction: ReturnType<typeof usePayDialog>['open'] }) {
+function PersonCard({ r, payments, plans, paidOffered, lang, L, email, onAction }: { r: Row; payments: PaymentDto[]; plans: PlansCatalogDto | undefined; paidOffered: boolean; lang: string; L: LiveText; email: string; onAction: ReturnType<typeof usePayDialog>['open'] }) {
   const { t } = useTranslation();
   const b = L.billing;
   const plan = monthlyPlan(r.sub, plans, lang);
@@ -203,7 +179,7 @@ function PersonCard({ r, payments, plans, paidOffered, lang, L, email, onAction 
           <span className="text-[1rem] font-bold">{name}</span>
           <span className="truncate font-mono text-[0.7rem] text-muted">{host}</span>
         </div>
-        <PlanSwitch L={L} />
+        <PlanSwitch tier={tierOf(r.sub.plan)} />
         <div className="flex min-w-[110px] items-baseline justify-end gap-1">
           <span className="text-[1.5rem] font-extrabold tracking-[-0.03em]">{plan ? formatMoney(plan.priceMinor, plan.currency as Currency, lang) : L.dash}</span>
           <span className="text-[0.8rem] text-muted">{L.perMonth}</span>

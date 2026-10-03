@@ -106,7 +106,7 @@ describe('wizard', () => {
     await user.click(submit);
     await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/provision\/ins_/));
     expect(api.getDb().counters.signups).toBe(1);
-    expect(api.getDb().subscription?.plan.id).toBe('trial-14d');
+    expect(api.getDb().subscription?.plan.id).toBe('trial');
     expect(api.getDb().instance?.subdomain).toBe('unit-free-flow');
     expect(go).not.toHaveBeenCalled();
   });

@@ -1,9 +1,10 @@
 import { instanceUrl } from '@/config';
 import { addDaysIso } from '@/lib/format';
-import { BACKEND_PLANS, methodMode, planById } from './catalog';
+import { methodMode, planById } from './catalog';
 import type { CheckoutRec, Db, MockFlags } from './db';
 import { DEFAULT_FLAGS } from './db';
-import type { AdminCustomerDto, AccountStatus, BillingMode, InstanceDto, InvoiceDto, PaymentMethodType, PlanDto, SubscriptionDto, SuspensionReason } from '../types';
+import type { AdminCustomerDto, AccountStatus, BillingMode, EntitlementDto, InstanceDto, InvoiceDto, PaymentMethodType, SubscriptionDto, SuspensionReason } from '../types';
+import type { ResolvedOffer } from './catalog';
 
 export const DEMO_EMAIL = 'krzysztof@example.com';
 export const DEMO_SUBDOMAIN = 'kasia-cgm';
@@ -141,13 +142,21 @@ export function makeBackups(): Db['backups'] {
 }
 
 /** Backend plan id for a tier / period / currency (trial is always `trial-14d`). */
-export function planIdFor(tier: 'trial' | 'standard', period: 'month' | 'year', currency: 'EUR' | 'PLN'): string {
+export function planIdFor(tier: 'trial' | 'standard' | 'plus', period: 'month' | 'year', currency: 'EUR' | 'PLN' | 'USD'): string {
   if (tier === 'trial') return 'trial-14d';
+  if (tier === 'plus') return 'plus';
   return `standard-${period}-${currency.toLowerCase()}`;
 }
 
-export function subscriptionPlan(p: PlanDto): SubscriptionDto['plan'] {
-  return { id: p.id, name: p.name, priceMinor: p.priceMinor, currency: p.currency, interval: p.interval, intervalCount: p.intervalCount };
+export function subscriptionPlan(p: ResolvedOffer): SubscriptionDto['plan'] {
+  return { id: p.publicId, name: p.name, priceMinor: p.priceMinor, currency: p.currency, interval: p.interval, intervalCount: p.intervalCount, tier: p.tier };
+}
+
+/** Features of the offer, source `plan`. A Plus grant adds `aaps_build` when the plan itself does not include it. */
+export function entitlementsOf(p: ResolvedOffer, grant?: { plan: 'hosting' | 'plus' } | null): EntitlementDto[] {
+  const items: EntitlementDto[] = p.features.map((f) => ({ key: f.key, source: 'plan' }));
+  if (grant?.plan === 'plus' && !items.some((e) => e.key === 'aaps_build')) items.push({ key: 'aaps_build', source: 'grant' });
+  return items.sort((a, b) => a.key.localeCompare(b.key));
 }
 
 export interface CustomerSeed {
@@ -178,7 +187,7 @@ export function seedCustomer(db: Db, o: CustomerSeed = {}): void {
   const subdomain = o.subdomain ?? DEMO_SUBDOMAIN;
   const status = o.status ?? 'active';
   // currency follows from the plan, the method from the currency: PLN ⇒ BLIK (manual renewal) when suspended, otherwise card; EUR ⇒ card. Never EUR+BLIK unless a scenario asks for it.
-  const plan = planById(o.planId ?? (o.method === 'blik' || (status === 'suspended' && !o.method) ? 'standard-month-pln' : 'standard-month-eur')) ?? BACKEND_PLANS[1]!;
+  const plan = planById(o.planId ?? (o.method === 'blik' || (status === 'suspended' && !o.method) ? 'standard-month-pln' : 'standard-month-eur')) ?? planById('standard-month-eur')!;
   const trial = plan.priceMinor === 0;
   const pln = plan.currency === 'PLN';
   const method: PaymentMethodType | 'none' = o.method ?? (trial ? 'none' : pln && status === 'suspended' ? 'blik' : 'card');
@@ -195,6 +204,7 @@ export function seedCustomer(db: Db, o: CustomerSeed = {}): void {
     id: DEMO_SUB_ID,
     status,
     plan: subscriptionPlan(plan),
+    entitlements: entitlementsOf(plan, o.grant),
     billingMode,
     paymentMethod: method,
     blikMode: method === 'blik' ? billingMode : null,
@@ -233,7 +243,7 @@ export function seedCustomer(db: Db, o: CustomerSeed = {}): void {
       id,
       kind: 'renewal',
       method: method === 'none' ? 'card' : method,
-      planId: plan.id,
+      planId: plan.publicId,
       amountMinor: plan.priceMinor,
       currency: plan.currency,
       billingMode,
@@ -273,7 +283,7 @@ export function invoicePdfUrl(number: string, amountMinor: number, currency: str
 }
 
 /** MOCK-ONLY invoices ("brak w backendzie") */
-export function makeInvoices(plan: PlanDto, method: PaymentMethodType | 'none', failedFirst: boolean): InvoiceDto[] {
+export function makeInvoices(plan: ResolvedOffer, method: PaymentMethodType | 'none', failedFirst: boolean): InvoiceDto[] {
   const mk = (i: number, status: InvoiceDto['status'], monthsAgo: number): InvoiceDto => {
     const d = new Date();
     d.setMonth(d.getMonth() - monthsAgo);

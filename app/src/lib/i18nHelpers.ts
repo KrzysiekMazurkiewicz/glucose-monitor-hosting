@@ -67,7 +67,7 @@ export function methodDescription(t: TFunction, m: PaymentMethodType): string {
   }
 }
 
-export const CURRENCIES: readonly Currency[] = ['EUR', 'PLN'];
+export const CURRENCIES: readonly Currency[] = ['EUR', 'PLN', 'USD'];
 
 /** `reason` values the backend sends with 422 `subdomain_invalid` (backend/src/domain/subdomain.ts) – each has its own message. */
 export const SUBDOMAIN_INVALID_REASONS = ['too_short', 'too_long', 'invalid_chars', 'invalid_edges', 'reserved'] as const;

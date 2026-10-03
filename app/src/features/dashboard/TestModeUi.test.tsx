@@ -11,7 +11,10 @@ describe('dashboard on a real backend in test mode (only the free plan is offere
   const trialOnly = () => {
     const api = makeApi((db) => seedCustomer(db, { planId: 'trial-14d' }));
     const all = api.getPlans.bind(api);
-    api.getPlans = async (o) => (await all(o)).filter((p) => p.priceMinor === 0);
+    api.getPlans = async (o) => {
+      const cat = await all(o);
+      return { ...cat, items: cat.items.filter((p) => p.tier === 'trial') };
+    };
     return api;
   };
 
