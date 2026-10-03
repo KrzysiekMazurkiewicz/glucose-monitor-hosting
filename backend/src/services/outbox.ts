@@ -51,7 +51,9 @@ export async function flushOutbox(ctx: Ctx, limit = 50): Promise<{ sent: number;
   let sent = 0, failed = 0;
   for (const r of rows) {
     try {
-      await ctx.mailer.send({ to: r.to_email, template: r.template, payload: r.payload, idempotencyKey: `outbox-${r.id}` });
+      // e-mail alarmu: treść dopiero teraz (w outboxie bez danych zdrowotnych); import dynamiczny – alerts.ts importuje outbox
+      const payload = r.template === 'glucose_alert' ? await (await import('./alerts.js')).alertMailPayload(ctx, r.payload) : r.payload;
+      await ctx.mailer.send({ to: r.to_email, template: r.template, payload, idempotencyKey: `outbox-${r.id}` });
       await ctx.db.query(`UPDATE email_outbox SET status='sent', sent_at=$2, claimed_at=NULL WHERE id=$1 AND status='sending' AND claimed_at=$3`, [r.id, ctx.clock.now(), claimedAt]);
       sent++;
     } catch (err) {

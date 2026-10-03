@@ -477,7 +477,19 @@ export class MockApi implements GlucoApi {
   async getStatus(o?: CallOptions): Promise<StatusDto> {
     await this.gate(o);
     const c = this.db.capacity;
-    return { status: 'operational', beta: true, capacity: { total: c.total, taken: c.taken, free: Math.max(0, c.total - c.taken) }, instances: { online: 83, offline: 1 } };
+    return {
+      status: 'degraded',
+      beta: true,
+      capacity: { total: c.total, taken: c.taken, free: Math.max(0, c.total - c.taken) },
+      instances: { online: 83, offline: 1 },
+      components: [
+        { code: 'web', state: 'operational' },
+        { code: 'instances', state: 'operational' },
+        { code: 'alerts', state: 'degraded' },
+        { code: 'background', state: 'operational' },
+      ],
+      checkedAt: new Date().toISOString(),
+    };
   }
 
   async getSystemVersion(o?: CallOptions): Promise<SystemVersionDto> {
@@ -490,14 +502,6 @@ export class MockApi implements GlucoApi {
     const now = Date.now();
     const days = Array.from({ length: 30 }, (_, i) => (i === 11 ? 'outage' : i === 4 || i === 17 ? 'degraded' : 'ok')) as StatusExtrasDto['days'];
     return structuredClone({
-      overall: 'partial' as const,
-      components: [
-        { code: 'web' as const, state: 'operational' as const },
-        { code: 'instances' as const, state: 'operational' as const },
-        { code: 'payments' as const, state: 'operational' as const },
-        { code: 'mail' as const, state: 'degraded' as const },
-        { code: 'backups' as const, state: 'operational' as const },
-      ],
       days,
       measuredUptimePct: 99.6,
       incidents: INCIDENTS.map((i) => ({

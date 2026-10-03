@@ -27,7 +27,10 @@ export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
     reply.header('cache-control', 'public, max-age=60');
     return listPaymentMethods(ctx, q.currency);
   });
-  app.get('/v1/status', async () => publicStatus(ctx));
+  app.get('/v1/status', async (_req, reply) => {
+    reply.header('cache-control', 'public, max-age=30'); // ten sam wynik dla każdego (bez sesji i danych klientów)
+    return publicStatus(ctx);
+  });
   // Publiczny numer wersji: bez sesji, bez CSRF, ten sam globalny limit co /v1/status (bez zaostrzenia).
   app.get('/v1/version', async (_req, reply) => {
     reply.header('cache-control', 'no-store');
