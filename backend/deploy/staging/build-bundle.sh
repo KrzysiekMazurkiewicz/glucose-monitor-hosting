@@ -12,7 +12,7 @@ SHA="$(git -C "$ROOT" rev-parse --verify "${1:-HEAD}^{commit}")"
 SHORT="${SHA:0:12}"
 NAME="glucohost-staging-$SHORT.tgz"
 OUT="${2:-$PWD}"; mkdir -p "$OUT"; OUT="$(cd "$OUT" && pwd)"
-tar --version 2>/dev/null | grep -q 'GNU tar' || die "potrzebny GNU tar"
+LC_ALL=C tar --version 2>/dev/null | grep -q 'GNU tar' || die "potrzebny GNU tar"
 command -v node >/dev/null && command -v npm >/dev/null && command -v sha256sum >/dev/null || die "potrzebne node, npm i sha256sum"
 
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
@@ -42,6 +42,8 @@ grep -q 'VITE_API_MODE' "$WORK/guard.log" && [ ! -e "$WORK/guard-check/index.htm
 echo "Strażnik mock API działa (build bez VITE_API_MODE=http zatrzymany)"
 if grep -rlF -e createMockBundle -e gh-mock-db "$STAGING/web"; then die "front zawiera mock API (pliki wyżej)"; fi
 
+# Front jest zbudowany w środowisku użytkownika; kontrole i pakowanie niżej nie mogą zależeć od lokalizacji.
+export LC_ALL=C
 BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 COMMIT_EPOCH="$(git -C "$ROOT" show -s --format=%ct "$SHA")"
 BI_NAME="$NAME" BI_SHA="$SHA" BI_SHORT="$SHORT" BI_BUILT_AT="$BUILT_AT" BI_ENTRY="$ENTRY" BI_HOSTS="$HOSTS" \
@@ -106,8 +108,9 @@ tar -xzf "$OUT/$NAME" -C "$V/bundle"
 (cd "$V/bundle" && sha256sum --quiet --strict -c SHA256SUMS) || die "SHA256SUMS nie zgadza się z plikami"
 [ "$(wc -l < "$V/bundle/SHA256SUMS")" -eq "$(cd "$V/bundle" && find . -type f ! -path ./SHA256SUMS | wc -l)" ] || die "SHA256SUMS nie obejmuje wszystkich plików"
 git -C "$ROOT" archive --format=tar "$SHA" backend | tar -x -C "$V/git"
-DIFF="$(diff -r "$V/git/backend" "$V/bundle/backend" || true)"
-[ "$DIFF" = "Only in $V/bundle/backend/deploy/staging: web" ] || { printf '%s\n' "$DIFF" >&2; die "backend/ różni się od git archive $SHA"; }
+[ -f "$V/bundle/backend/deploy/staging/web/index.html" ] || die "paczka nie ma backend/deploy/staging/web/index.html"
+mv "$V/bundle/backend/deploy/staging/web" "$V/web"
+diff -r "$V/git/backend" "$V/bundle/backend" >&2 || die "backend/ (bez web/) różni się od git archive $SHA"
 
 TGZ_SHA256="$(cut -d' ' -f1 "$OUT/$NAME.sha256")"
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
