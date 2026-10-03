@@ -20,6 +20,7 @@ import { checkoutReturnUrl } from './urls.js';
 import { activePlanCurrencies, assertCurrencySupported, assertMethodAvailable, availableMethods, methodCurrencies, methodMode } from './payment-methods.js';
 import { assertValidInstanceSettings, disabledAlarmKeys, disablesLowAlarm, type InstanceSettings } from './ns-settings.js';
 import { activeGrantOf } from './grants.js';
+import { serviceState } from './system-status.js';
 
 export interface CheckoutInput {
   planId: string;
@@ -108,11 +109,15 @@ export async function subdomainAvailability(ctx: Ctx, raw: string) {
 export async function publicStatus(ctx: Ctx) {
   const cap = await capacitySnapshot(ctx);
   const h = (await ctx.db.query(`SELECT count(*) FILTER (WHERE health_ok) AS online, count(*) FILTER (WHERE health_ok = false) AS offline FROM instances WHERE status='running'`)).rows[0];
+  const instances = { online: Number(h.online), offline: Number(h.offline) };
+  const s = await serviceState(ctx, instances);
   return {
-    status: 'operational' as const,
+    status: s.status,
     beta: true,
     capacity: { total: cap.total, taken: cap.used, free: cap.free },
-    instances: { online: Number(h.online), offline: Number(h.offline) },
+    instances,
+    components: s.components,
+    checkedAt: ctx.clock.now().toISOString(),
   };
 }
 

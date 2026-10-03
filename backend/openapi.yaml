@@ -83,6 +83,9 @@ paths:
     get:
       tags: [public]
       summary: Publiczny status i liczba wolnych miejsc
+      description: |
+        Stan liczony z sond instancji i heartbeatów pętli orchestratora (`orchestrator_heartbeats`). Bez sesji i bez danych klientów –
+        ten sam wynik dla każdego, `Cache-Control: public, max-age=30`.
       responses:
         '200': { description: Status, content: { application/json: { schema: { $ref: '#/components/schemas/PublicStatus' } } } }
         '429': { $ref: '#/components/responses/RateLimited' }
@@ -2176,15 +2179,28 @@ components:
       properties: { total: { type: integer }, taken: { type: integer }, used: { type: integer }, free: { type: integer }, waitlist: { type: integer, description: 'Osoby na liście oczekujących (invited_at IS NULL). Pole dokładane przez GET /v1/admin/instances.' } }
     PublicStatus:
       type: object
-      required: [status, beta, capacity, instances]
+      required: [status, beta, capacity, instances, components, checkedAt]
       properties:
-        status: { const: operational }
+        status:
+          enum: [operational, degraded, outage]
+          description: 'outage – nie działa większość instancji albo stoi cały orchestrator; degraded – któryś komponent nie działa w pełni'
         beta: { type: boolean }
         capacity:
           type: object
           required: [total, taken, free]
           properties: { total: { type: integer }, taken: { type: integer }, free: { type: integer } }
         instances: { type: object, properties: { online: { type: integer }, offline: { type: integer } } }
+        components:
+          type: array
+          description: 'web i instances zawsze; alerts (pętla opieki: odczyty, alarmy, bot Telegrama) i background (rozliczenia, zakładanie instancji, poczta) tylko, gdy orchestrator zapisał heartbeat'
+          items:
+            type: object
+            additionalProperties: false
+            required: [code, state]
+            properties:
+              code: { enum: [web, instances, alerts, background] }
+              state: { enum: [operational, degraded, outage] }
+        checkedAt: { type: string, format: date-time }
     SystemVersion:
       type: object
       additionalProperties: false
