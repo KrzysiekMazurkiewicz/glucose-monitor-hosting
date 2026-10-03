@@ -64,7 +64,7 @@ Staging działa na `DEV_FAKES=true` + `ALLOW_FAKES_IN_PRODUCTION=true`: proces `
 Profil `real-deps` w `docker-compose.yml` (osobny Redis i Mongo stagingu) jest tylko przygotowaniem pod to; **w trybie fake nie jest potrzebny i nie należy go włączać**. Prawdziwy orchestrator i `docker-socket-proxy` celowo **nie są** w tym pliku.
 
 ## Uruchomienie (po zgodzie Krzysztofa)
-Wymagania: Docker + Compose v2, `openssl`; do zbudowania frontu Node 20+. Wszystkie polecenia z `backend/deploy/staging/`.
+Wymagania: Docker + Compose v2, `openssl`; do zbudowania frontu Node 24+. Wszystkie polecenia z `backend/deploy/staging/`.
 ```bash
 ./init-env.sh 192.168.68.140 8088        # tworzy .env.staging z wygenerowanymi sekretami (chmod 600); nie nadpisuje istniejącego
 # zrób kopię ENCRYPTION_KEY POZA QNAP-em (menedżer haseł). Bez niego zaszyfrowane pola w bazie są nie do odczytania.

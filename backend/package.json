@@ -5,7 +5,7 @@
   "description": "GlucoHost (working name) - automated paid Nightscout hosting backend skeleton",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
@@ -30,7 +30,7 @@
   "devDependencies": {
     "@types/dockerode": "^4.0.1",
     "@types/jsonwebtoken": "^9.0.10",
-    "@types/node": "^20.19.43",
+    "@types/node": "^24.19.1",
     "@types/pg": "^8.23.1",
     "embedded-postgres": "^18.4.0-beta.17",
     "tsx": "^4.23.15",

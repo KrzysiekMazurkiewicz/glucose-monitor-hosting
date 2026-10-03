@@ -8,7 +8,7 @@
     "typecheck": "tsx gen-fixtures.ts && tsc -p tsconfig.fixtures.json"
   },
   "devDependencies": {
-    "@types/node": "^26.6.3",
+    "@types/node": "^24.19.1",
     "@types/pg": "^8.23.1",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
