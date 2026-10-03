@@ -85,6 +85,9 @@ const schema = z.object({
   CGM_CHECK_FROM_API: bool.default(false),
   /** opis lokalizacji węzła w panelu admina (np. „Warszawa”) */
   HOST_LOCATION: z.string().trim().max(40).optional(),
+  // Powiadomienia przez Telegram: token bota z @BotFather (tylko orchestrator wysyła) i jego nazwa (API buduje link t.me/<bot>)
+  TELEGRAM_BOT_TOKEN: z.string().trim().regex(/^(|\d+:[A-Za-z0-9_-]{30,})$/).optional(),
+  TELEGRAM_BOT_USERNAME: z.string().trim().regex(/^(|@?[A-Za-z0-9_]{5,32})$/).optional(),
   JWT_SECRET: z.string().min(32),
   ENCRYPTION_KEY: z.string().min(1), // base64, 32 bajty
   SESSION_TTL_HOURS: z.coerce.number().default(12),
@@ -248,6 +251,8 @@ export type AppConfig = {
   /** CGM_CHECK_FROM_API: API sprawdza logowanie u producenta synchronicznie (inaczej orchestrator w tle) */
   cgmCheckFromApi: boolean;
   hostLocation: string | null;
+  /** Telegram: token (tylko orchestrator) i nazwa bota (link do połączenia); brak = kanał Telegram niedostępny */
+  telegram: { token: string | null; bot: string | null };
   jwtSecret: string;
   encryptionKey: string;
   sessionTtlHours: number;
@@ -353,6 +358,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     hostLabel: e.HOST_LABEL || null,
     cgmCheckFromApi: e.CGM_CHECK_FROM_API,
     hostLocation: e.HOST_LOCATION || null,
+    telegram: { token: e.TELEGRAM_BOT_TOKEN || null, bot: e.TELEGRAM_BOT_USERNAME?.replace(/^@/, '') || null },
     jwtSecret: e.JWT_SECRET,
     encryptionKey: e.ENCRYPTION_KEY,
     sessionTtlHours: e.SESSION_TTL_HOURS,

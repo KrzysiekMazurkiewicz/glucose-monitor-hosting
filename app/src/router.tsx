@@ -30,6 +30,7 @@ const TherapyPage = page(() => import('@/features/account/live/TherapyPage'), 'T
 const SourcesPage = page(() => import('@/features/account/live/SourcesPage'), 'SourcesPage');
 const MealsPage = page(() => import('@/features/account/live/MealsPage'), 'MealsPage');
 const GearPage = page(() => import('@/features/account/live/GearPage'), 'GearPage');
+const AlertsPage = page(() => import('@/features/account/live/AlertsPage'), 'AlertsPage');
 const AapsPage = page(() => import('@/features/account/live/AapsPage'), 'AapsPage');
 const AdminPage = page(() => import('@/features/admin/AdminPage'), 'AdminPage');
 const AdminLoginPage = page(() => import('@/features/auth/AdminLoginPage'), 'AdminLoginPage');
@@ -92,6 +93,7 @@ export const routes: RouteObject[] = [
       { path: 'dashboard/sources', element: <SourcesPage /> },
       { path: 'dashboard/meals', element: <MealsPage /> },
       { path: 'dashboard/gear', element: <GearPage /> },
+      { path: 'dashboard/alerts', element: <AlertsPage /> },
       { path: 'aaps', element: <AapsShortLink /> },
       { path: 'dashboard/aaps', element: <AapsPage /> },
       { path: 'dashboard/people', element: <Dashboard /> },

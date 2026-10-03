@@ -82,6 +82,24 @@ export interface CgmCloud {
   probe(kind: CgmCloudKind, c: { region: string; username: string; password: string }): Promise<CgmProbeResult>;
 }
 
+// ------------------------------------------------------------------ Telegram (powiadomienia)
+export interface TelegramUpdate {
+  updateId: number;
+  chatId: string;
+  /** imię / nazwa z Telegrama (do listy odbiorców) */
+  name: string;
+  text?: string;
+  /** naciśnięty przycisk pod wiadomością */
+  callback?: { id: string; data: string };
+}
+export type TelegramSendResult = { ok: true; messageId: number } | { ok: false; error: 'blocked' | 'failed' };
+export interface TelegramBot {
+  send(chatId: string, text: string, buttons?: { text: string; data: string }[]): Promise<TelegramSendResult>;
+  /** long polling bez webhooka (QNAP nie ma publicznego adresu); `offset` = ostatnie updateId + 1 */
+  updates(offset: number): Promise<TelegramUpdate[]>;
+  answer(callbackId: string, text: string): Promise<void>;
+}
+
 // ------------------------------------------------------------------ kontenery
 export interface ContainerSpec {
   name: string; // ns-<subdomain>

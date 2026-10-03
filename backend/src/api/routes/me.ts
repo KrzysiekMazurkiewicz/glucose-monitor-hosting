@@ -10,6 +10,7 @@ import { listMealCards, mealCardsQuery,
 } from '../../services/journal.js';
 import { checkDataSource, dataSourceBody, listDataSources, setDataSource, uploaderConfig } from '../../services/data-sources.js';
 import { addDelivery, deliveryBody, listGear, reminderBody, setSupplyItem, setSupplyReminder, supplyItemBody } from '../../services/supplies.js';
+import { alertsBody, createTelegramLink, deleteRecipient, getAlerts, recipientPatch, sendTest, updateAlerts, updateRecipient } from '../../services/alerts.js';
 import { getPrefs, getTherapy, prefsBody, profileBody, therapyQuery, updatePrefs, updateProfile } from '../../services/therapy.js';
 import { withIdempotency } from '../../services/idempotency.js';
 import { ProblemError } from '../../services/errors.js';
@@ -18,6 +19,11 @@ import { principalOf } from '../app.js';
 
 const idemHeader = (h: unknown) => (Array.isArray(h) ? h[0] : (h as string | undefined));
 const subOf = (q: unknown) => subscriptionQuery.parse(q ?? {}).subscriptionId;
+/** id odbiorcy z URL: nie-UUID = 404 (jak nieznany), bez błędu bazy */
+const uuidParam = (id: string) => {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new ProblemError(404, 'recipient_not_found', 'No such recipient');
+  return id;
+};
 
 /** Wszystkie trasy: account_id pochodzi WYŁĄCZNIE z sesji (nigdy z URL/body) – brak IDOR. */
 export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
@@ -158,6 +164,17 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
     return reply.status(r.status).send(r.body);
   });
   app.put('/v1/me/gear/reminder', async (req) => setSupplyReminder(ctx, principalOf(req).accountId, subOf(req.query), reminderBody.parse(req.body ?? {})));
+
+  // Powiadomienia: reguły alarmów osoby, odbiorcy na Telegramie, test, historia (wysyła orchestrator)
+  app.get('/v1/me/alerts', async (req) => getAlerts(ctx, principalOf(req).accountId));
+  app.put('/v1/me/alerts', async (req) => updateAlerts(ctx, principalOf(req).accountId, subOf(req.query), alertsBody.parse(req.body ?? {})));
+  app.post('/v1/me/alerts/test', async (req, reply) => reply.status(202).send(await sendTest(ctx, principalOf(req).accountId, subOf(req.query))));
+  app.post('/v1/me/alerts/telegram/link', async (req) => createTelegramLink(ctx, principalOf(req).accountId));
+  app.patch<{ Params: { id: string } }>('/v1/me/alerts/recipients/:id', async (req) => updateRecipient(ctx, principalOf(req).accountId, uuidParam(req.params.id), recipientPatch.parse(req.body ?? {})));
+  app.delete<{ Params: { id: string } }>('/v1/me/alerts/recipients/:id', async (req, reply) => {
+    await deleteRecipient(ctx, principalOf(req).accountId, uuidParam(req.params.id));
+    return reply.status(204).send();
+  });
 
   app.get('/v1/me/instance/preferences', async (req) => getPrefs(ctx, principalOf(req).accountId, subOf(req.query)));
   app.put('/v1/me/instance/preferences', async (req) => updatePrefs(ctx, principalOf(req).accountId, subOf(req.query), prefsBody.parse(req.body ?? {})));

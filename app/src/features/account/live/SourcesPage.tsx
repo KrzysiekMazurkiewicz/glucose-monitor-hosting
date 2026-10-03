@@ -269,7 +269,8 @@ function SourceDialog({ s, regions, S, onClose, onSaved }: { s: DataSourceDto; r
 
 /* ------------------------------------------------------------------ the phone apps: address, API secret, QR */
 
-function Qr({ text, label }: { text: string; label: string }) {
+/** QR of `text` (also used by Powiadomienia for the Telegram link) */
+export function Qr({ text, label, testId = 'source-qr' }: { text: string; label: string; testId?: string }) {
   const cells = useMemo(() => {
     const q = qrcode(0, 'M');
     q.addData(text);
@@ -280,7 +281,7 @@ function Qr({ text, label }: { text: string; label: string }) {
     return { n, d };
   }, [text]);
   return (
-    <svg viewBox={`-2 -2 ${cells.n + 4} ${cells.n + 4}`} role="img" aria-label={label} className="h-full w-full" shapeRendering="crispEdges" data-testid="source-qr">
+    <svg viewBox={`-2 -2 ${cells.n + 4} ${cells.n + 4}`} role="img" aria-label={label} className="h-full w-full" shapeRendering="crispEdges" data-testid={testId}>
       <rect x="-2" y="-2" width={cells.n + 4} height={cells.n + 4} fill="#fff" />
       <path d={cells.d} fill="#14201E" />
     </svg>

@@ -1,4 +1,5 @@
 import { HttpCgmCloud } from './infra/cgm-cloud.js';
+import { HttpTelegramBot } from './infra/telegram.js';
 import { Redis } from 'ioredis';
 import { loadConfig, type AppConfig } from './config.js';
 import type { Ctx } from './ctx.js';
@@ -59,6 +60,8 @@ export function buildFromEnv(role: 'api' | 'orchestrator'): Built {
   };
   // logowanie u producenta: orchestrator zawsze (ma wyjście na internet); API tylko z CGM_CHECK_FROM_API=true (staging/QNAP: API w sieci internal)
   if (orchestrator || config.cgmCheckFromApi) ctx.cgmCloud = new HttpCgmCloud();
+  // powiadomienia Telegram wysyła tylko orchestrator (wyjście na internet); API zapisuje kolejkę w bazie
+  if (orchestrator && config.telegram.token) ctx.telegram = new HttpTelegramBot(config.telegram.token);
   ctx.aaps = buildAapsDeps(config); // API: availability + pobieranie plików; orchestrator: dyspozytor budowania
   // odczyty glukozy pobiera tylko orchestrator (jedyny proces w sieci instancji); INSTANCE_RUNTIME=fake => dane udawane
   if (orchestrator) ctx.nightscout = useFakeRuntime ? new FakeNightscoutReader(ctx.clock) : new HttpNightscoutReader();

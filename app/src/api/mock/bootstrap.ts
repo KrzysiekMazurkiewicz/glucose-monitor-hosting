@@ -1,6 +1,7 @@
 import { instanceUrl } from '@/config';
 import { readJson, session, writeJson } from '@/lib/storage';
 import type { MockControl } from '../ports';
+import type { AlertHistoryDto } from '../types';
 import type { Db, MockFlags } from './db';
 import { DEFAULT_FLAGS } from './db';
 import { MockApi } from './mockApi';
@@ -16,6 +17,7 @@ export const SCENARIOS = [
   'source-error',
   'meals',
   'gear',
+  'alerts',
   'granted-until',
   'canceled',
   'pastdue',
@@ -146,6 +148,32 @@ export function applyScenario(db: Db, names: string[]): Db {
           }
         }
         db.journal = { [sub]: list };
+        break;
+      }
+      case 'alerts': {
+        // Powiadomienia: Kamil and Ola connected on Telegram, a low going on now, yesterday's alarms with "On it"
+        seedCustomer(db);
+        const sub = db.subscription!.id;
+        const subdomain = db.instance!.subdomain;
+        const ago = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+        const row = (m: number, rule: AlertHistoryDto['rule'], value: number | null, delivered: string, ackedBy: string | null = null): AlertHistoryDto =>
+          ({ id: `h${m}`, subscriptionId: sub, subdomain, rule, at: ago(m), value, status: 'sent', delivered, ackedAt: ackedBy ? ago(m - 2) : null, ackedBy, telegram: true, email: rule === 'sensor_ending' });
+        db.alerts = {
+          rules: { [sub]: { fast_drop: { enabled: true, threshold: 30, telegram: true, email: false } } },
+          quiet: {},
+          recipients: [
+            { id: 'r-kamil', name: 'Kamil', enabled: true, createdAt: ago(60 * 24 * 12) },
+            { id: 'r-ola', name: 'Ola', enabled: true, createdAt: ago(60 * 24 * 11) },
+          ],
+          active: { [sub]: ['low'] },
+          history: [
+            row(6, 'low', 66, 'Kamil, Ola · Telegram'),
+            row(60 * 11, 'urgent_low', 52, 'Kamil, Ola · Telegram', 'Ola'),
+            row(60 * 15, 'no_data', 25, 'Kamil, Ola · Telegram; e-mail'),
+            row(60 * 26, 'sensor_ending', 23, 'Kamil, Ola · Telegram; e-mail'),
+            row(60 * 30, 'fast_drop', -18, 'Kamil, Ola · Telegram', 'Kamil'),
+          ],
+        };
         break;
       }
       case 'gear': {

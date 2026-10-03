@@ -16,6 +16,7 @@ import type {
 } from '../types';
 import type { MockAaps } from './aaps';
 import type { MockSupplies } from './gear';
+import type { MockAlerts } from './alerts';
 import type { MockConsole } from './adminConsole';
 
 export interface MockFlags {
@@ -124,6 +125,8 @@ export interface Db {
   dataSources?: Record<string, { kind: 'uploader' | 'linkup' | 'dexcomshare'; region: string | null; username: string | null; hasPassword: boolean; status: 'pending' | 'ok' | 'error'; errorCode: string | null; errorRegion: string | null; checkedAt: string | null; changedAt: string | null; staleMin?: number }>;
   /** Sprzęt i zapasy per subscription (stock at home, reminder, history) */
   supplies?: Record<string, MockSupplies>;
+  /** Powiadomienia: rules per subscription, Telegram recipients of the account, history */
+  alerts?: MockAlerts;
   prefs?: Record<string, { journalToNs: boolean; nsValues: boolean; nsValuesConfirmedAt: string | null; readTherapy: boolean }>;
   backups: BackupsDto['items'];
   exports: Record<string, ExportDto & { readyAt: number }>;

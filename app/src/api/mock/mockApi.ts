@@ -87,12 +87,17 @@ import type {
   UpgradeRequest,
   UpgradeResponseDto,
   VisitQuestionDto,
+  AlertPersonDto,
+  AlertRecipientDto,
+  AlertsDto,
+  AlertsUpdate,
   GearDto,
   GearListDto,
   SupplyDelivery,
   SupplyItemUpdate,
   SupplyReminderUpdate,
 } from '../types';
+import { emptyAlerts, personAlerts, RULE_DEFS } from './alerts';
 import { DEFAULT_LIFE, gearView, SUPPLY_ITEMS, type MockSupplies } from './gear';
 import { mockGlucose } from './glucose';
 import { activityOf, buildsOf, clientOf, grantFrom, instancesOf, paymentsOf, revenueOf, seedConsole, serversOf, settingsOf, webhooksOf, type MockConsole } from './adminConsole';
@@ -1192,6 +1197,112 @@ export class MockApi implements GlucoApi {
     const apiSecret = `demo-secret-${slot.instance.subdomain}`;
     const host = slot.instance.url.replace(/^https:\/\//, '');
     return { url: slot.instance.url, apiSecret, xdripUrl: `https://${encodeURIComponent(apiSecret)}@${host}/api/v1/` };
+  }
+
+  /* ------------------------------------------------------- Powiadomienia */
+
+  private alertsDb() {
+    return (this.db.alerts ??= emptyAlerts());
+  }
+
+  private alertPerson(subscriptionId: string): AlertPersonDto {
+    const slot = this.slots().find((s) => s.subscription.id === subscriptionId)!;
+    const units = slot.instance!.settings?.units === 'mmol' ? 'mmol' : 'mg/dl';
+    return personAlerts(this.alertsDb(), { subscriptionId, instanceId: slot.instance!.id, subdomain: slot.instance!.subdomain, running: slot.instance!.state === 'online', units });
+  }
+
+  async getAlerts(o?: CallOptions): Promise<AlertsDto> {
+    await this.gate(o);
+    this.requireSession();
+    const a = this.alertsDb();
+    if (a.pendingLink) {
+      // the demo: the family member opened the link and pressed Start in Telegram
+      a.recipients.push({ id: crypto.randomUUID(), name: a.recipients.length ? 'Ola' : 'Kamil', enabled: true, createdAt: new Date().toISOString() });
+      a.pendingLink = false;
+      this.persist(this.db);
+    }
+    const people = this.slots().filter((s) => s.instance);
+    return {
+      channels: { telegram: { available: a.telegram !== false, bot: a.telegram !== false ? 'GlucoHostBot' : null }, email: this.db.account?.email ?? null },
+      recipients: a.recipients,
+      items: people.map((s) => this.alertPerson(s.subscription.id)),
+      history: a.history.filter((h) => people.some((p) => p.subscription.id === h.subscriptionId)).slice(0, 40),
+    };
+  }
+
+  async updateAlerts(body: AlertsUpdate, subscriptionId?: string): Promise<AlertPersonDto> {
+    await this.gate();
+    this.csrfCheck();
+    const slot = this.slotOf(subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    const id = slot.subscription.id;
+    const a = this.alertsDb();
+    const errors: FieldProblem[] = [];
+    (body.rules ?? []).forEach((r, i) => {
+      const d = RULE_DEFS[r.rule];
+      if (!d) errors.push({ field: `rules.${i}.rule`, code: 'invalid_enum_value', message: 'Unknown rule' });
+      else if (r.threshold !== undefined && (!Number.isInteger(r.threshold) || r.threshold < d.min || r.threshold > d.max)) errors.push({ field: `rules.${i}.threshold`, code: 'out_of_range', message: `${d.min}–${d.max}` });
+    });
+    if (body.quiet && ![body.quiet.start, body.quiet.end].every((x) => /^([01]\d|2[0-3]):[0-5]\d$/.test(x))) errors.push({ field: 'quiet.start', code: 'invalid_string', message: 'HH:MM' });
+    if (errors.length) fail('validation_error', 422, 'Request validation failed', { errors });
+    const own = (a.rules[id] ??= {});
+    for (const r of body.rules ?? []) {
+      own[r.rule] = { enabled: r.enabled, threshold: r.threshold ?? own[r.rule]?.threshold ?? RULE_DEFS[r.rule].threshold, telegram: r.telegram, email: r.email };
+      if (a.active?.[id]) a.active[id] = a.active[id]!.filter((x) => x !== r.rule);
+    }
+    if (body.quiet) a.quiet[id] = body.quiet;
+    this.persist(this.db);
+    return this.alertPerson(id);
+  }
+
+  async sendAlertTest(subscriptionId?: string): Promise<{ id: string; queued: boolean }> {
+    await this.gate();
+    this.csrfCheck();
+    const slot = this.slotOf(subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    const a = this.alertsDb();
+    const id = slot.subscription.id;
+    if (a.history.some((h) => h.subscriptionId === id && h.rule === 'test' && Date.now() - Date.parse(h.at) < 60_000)) {
+      fail('test_throttled', 429, 'A test was sent a moment ago – try again in a minute', { retryAfterSeconds: 60 } as Partial<ProblemDetails>);
+    }
+    const names = a.recipients.filter((r) => r.enabled).map((r) => r.name);
+    const delivered = [names.length ? `${names.join(', ')} · Telegram` : null, 'e-mail'].filter(Boolean).join('; ');
+    const row = { id: String(Date.now()), subscriptionId: id, subdomain: slot.instance.subdomain, rule: 'test' as const, at: new Date().toISOString(), value: null, status: 'sent' as const, delivered, ackedAt: null, ackedBy: null, telegram: true, email: true };
+    a.history.unshift(row);
+    this.persist(this.db);
+    return { id: row.id, queued: true };
+  }
+
+  async createTelegramLink(): Promise<{ url: string; expiresAt: string }> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const a = this.alertsDb();
+    if (a.telegram === false) fail('telegram_unavailable', 503, 'Telegram notifications are not configured on this server');
+    a.pendingLink = true;
+    this.persist(this.db);
+    return { url: `https://t.me/GlucoHostBot?start=demo${Math.random().toString(36).slice(2, 10)}`, expiresAt: new Date(Date.now() + 3_600_000).toISOString() };
+  }
+
+  async updateAlertRecipient(id: string, body: { enabled?: boolean; name?: string }): Promise<AlertRecipientDto> {
+    await this.gate();
+    this.csrfCheck();
+    const r = this.alertsDb().recipients.find((x) => x.id === id);
+    if (!r) return fail('recipient_not_found', 404, 'No such recipient');
+    if (body.enabled !== undefined) r.enabled = body.enabled;
+    if (body.name?.trim()) r.name = body.name.trim().slice(0, 60);
+    this.persist(this.db);
+    return r;
+  }
+
+  async deleteAlertRecipient(id: string): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    const a = this.alertsDb();
+    const i = a.recipients.findIndex((x) => x.id === id);
+    if (i < 0) fail('recipient_not_found', 404, 'No such recipient');
+    a.recipients.splice(i, 1);
+    this.persist(this.db);
   }
 
   /* ------------------------------------------------------- Sprzęt i zapasy */

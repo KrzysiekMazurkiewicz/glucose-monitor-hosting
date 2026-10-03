@@ -429,6 +429,8 @@ export async function requestAccountDeletion(ctx: Ctx, accountId: string) {
         `UPDATE accounts SET email=$2, password_hash=NULL, consents='{}'::jsonb, token_version=token_version+1, deleted_at=$3 WHERE id=$1`,
         [accountId, `deleted+${accountId}@invalid.local`, now],
       );
+      await tx.query('DELETE FROM alert_recipients WHERE account_id=$1', [accountId]);
+      await tx.query('DELETE FROM telegram_link_codes WHERE account_id=$1', [accountId]);
       await audit(tx, now, { actorType: 'customer', actorId: accountId, action: 'account.deleted_no_subscription', entityType: 'account', entityId: accountId });
       return { deleted: true as const, deleteAfter: null };
     }

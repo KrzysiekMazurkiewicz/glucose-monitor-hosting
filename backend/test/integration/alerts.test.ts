@@ -1,0 +1,137 @@
+import { randomUUID } from 'node:crypto';
+import { afterEach, describe, expect, it } from 'vitest';
+import { evaluateAlerts, flushAlerts, pollTelegram } from '../../src/services/alerts.js';
+import { pollGlucose } from '../../src/services/glucose.js';
+import { createHarness, type Harness } from '../helpers/harness.js';
+
+let h: Harness | undefined;
+afterEach(async () => { await h?.close(); h = undefined; });
+
+async function trial(hh: Harness) {
+  const u = await hh.signup();
+  const subdomain = `al${Math.random().toString(36).slice(2, 8)}`;
+  const r = await hh.api('POST', '/v1/checkout', {
+    token: u.token, headers: { 'idempotency-key': randomUUID() },
+    body: { planId: 'trial-14d', subdomain, apiSecret: 'free-secret-1234567', method: 'card', settings: { units: 'mg/dl' } },
+  });
+  expect(r.status).toBe(202);
+  await hh.queue.drain();
+  return { ...u, subscriptionId: r.json.subscriptionId as string, instanceId: r.json.instanceId as string, subdomain };
+}
+
+/** odczyty co 5 min kończące się minutę temu (ostatni = values.at(-1)) */
+const setReadings = (hh: Harness, instanceId: string, values: number[]) => {
+  const now = hh.clock.now().getTime();
+  const readings = values.map((v, i) => [now - 60_000 - (values.length - 1 - i) * 300_000, v, 'FortyFiveDown']);
+  return hh.ctx.db.query(`UPDATE glucose_snapshots SET data = jsonb_set(data, '{readings}', $2::jsonb) WHERE instance_id=$1`, [instanceId, JSON.stringify(readings)]);
+};
+const logOf = async (hh: Harness, instanceId: string, rule: string) =>
+  (await hh.ctx.db.query('SELECT * FROM alert_log WHERE instance_id=$1 AND rule=$2 ORDER BY id', [instanceId, rule])).rows;
+
+describe('Powiadomienia (Opieka › Powiadomienia)', () => {
+  it('Telegram: link → odbiorca; bardzo niski cukier → alarm z przyciskami, ponowienie po 15 min, „Zajmuję się” zatrzymuje ponowienia; test i historia', async () => {
+    h = await createHarness();
+    const a = await trial(h);
+    await pollGlucose(h.ctx);
+    const q = `?subscriptionId=${a.subscriptionId}`;
+
+    const g0 = await h.api('GET', '/v1/me/alerts', { token: a.token });
+    expect(g0.status).toBe(200);
+    expect(g0.json.channels.telegram).toEqual({ available: true, bot: 'GlucoHostTestBot' });
+    expect(g0.json.recipients).toEqual([]);
+    const rules = g0.json.items[0].rules;
+    expect(rules.find((r: any) => r.rule === 'urgent_low')).toMatchObject({ enabled: true, threshold: 54, free: true, breaksQuiet: true, telegram: true });
+    expect(rules.find((r: any) => r.rule === 'fast_drop')).toMatchObject({ enabled: false });
+    expect(g0.json.items[0].quiet).toEqual({ enabled: true, start: '22:00', end: '07:00' });
+
+    // połączenie Telegrama: link z panelu, /start <kod> w bocie
+    const link = await h.api('POST', '/v1/me/alerts/telegram/link', { token: a.token });
+    expect(link.status).toBe(200);
+    const code = new URL(link.json.url).searchParams.get('start')!;
+    expect(link.json.url).toContain('https://t.me/GlucoHostTestBot?start=');
+    h.telegram.push({ chatId: '111', name: 'Kamil', text: `/start ${code}` });
+    expect((await pollTelegram(h.ctx)).linked).toBe(1);
+    h.telegram.push({ chatId: '222', name: 'Obcy', text: `/start ${code}` }); // ten sam kod drugi raz – nie działa
+    await pollTelegram(h.ctx);
+    const rec = (await h.api('GET', '/v1/me/alerts', { token: a.token })).json.recipients;
+    expect(rec.map((r: any) => r.name)).toEqual(['Kamil']);
+
+    // bez godzin ciszy (test nie zależy od pory); bardzo niski cukier
+    const put = await h.api('PUT', `/v1/me/alerts${q}`, { token: a.token, body: { quiet: { enabled: false, start: '22:00', end: '07:00' } } });
+    expect(put.status).toBe(200);
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    const urgent = await logOf(h, a.instanceId, 'urgent_low');
+    expect(urgent).toHaveLength(1);
+    expect(urgent[0]).toMatchObject({ status: 'sent', value: 52, delivered: 'Kamil · Telegram' });
+    const msg = h.telegram.sent.find((m) => m.chatId === '111' && m.text.includes('52 mg/dL'))!;
+    expect(msg.buttons.map((b) => b.data)).toEqual([`a:${urgent[0].id}`, `s:${urgent[0].id}`]);
+    expect(h.telegram.sent.some((m) => m.chatId === '222' && m.text.includes('mg/dL'))).toBe(false);
+
+    // ta sama minuta – bez duplikatu; po 16 min – ponowienie
+    await evaluateAlerts(h.ctx);
+    expect(await logOf(h, a.instanceId, 'urgent_low')).toHaveLength(1);
+    h.clock.advance(16 * 60_000);
+    await setReadings(h, a.instanceId, [60, 55, 52, 50]);
+    await evaluateAlerts(h.ctx);
+    const again = await logOf(h, a.instanceId, 'urgent_low');
+    expect(again).toHaveLength(2);
+
+    // „Zajmuję się” z Telegrama → koniec ponowień tego epizodu
+    h.telegram.push({ chatId: '111', name: 'Kamil', callback: { id: 'cb1', data: `a:${again[1].id}` } });
+    await pollTelegram(h.ctx);
+    expect(h.telegram.answers.at(-1)?.id).toBe('cb1');
+    h.clock.advance(16 * 60_000);
+    await setReadings(h, a.instanceId, [52, 51, 50, 49]);
+    await evaluateAlerts(h.ctx);
+    expect(await logOf(h, a.instanceId, 'urgent_low')).toHaveLength(2);
+    // cukier wrócił → epizod się kończy; nowy spadek = nowy alarm
+    await setReadings(h, a.instanceId, [70, 80, 90, 100]);
+    await evaluateAlerts(h.ctx);
+    await setReadings(h, a.instanceId, [70, 60, 55, 50]);
+    await evaluateAlerts(h.ctx);
+    expect(await logOf(h, a.instanceId, 'urgent_low')).toHaveLength(3);
+
+    // test do wszystkich kanałów: raz na minutę, wysyła orchestrator (Telegram + e-mail)
+    const t1 = await h.api('POST', `/v1/me/alerts/test${q}`, { token: a.token });
+    expect(t1.status).toBe(202);
+    expect((await h.api('POST', `/v1/me/alerts/test${q}`, { token: a.token })).status).toBe(429);
+    await flushAlerts(h.ctx);
+    expect((await logOf(h, a.instanceId, 'test'))[0]).toMatchObject({ status: 'sent', delivered: 'Kamil · Telegram; e-mail' });
+    expect((await h.ctx.db.query(`SELECT 1 FROM email_outbox WHERE template='glucose_alert'`)).rowCount).toBeGreaterThan(0);
+
+    const hist = (await h.api('GET', '/v1/me/alerts', { token: a.token })).json.history;
+    expect(hist[0]).toMatchObject({ rule: 'test', status: 'sent', subscriptionId: a.subscriptionId });
+    expect(hist.find((x: any) => x.rule === 'urgent_low' && x.ackedBy === 'Kamil')).toBeTruthy();
+  });
+
+  it('ustawienia: próg spoza zakresu 422, wyłączona reguła nie alarmuje, odbiorca tylko z własnego konta; zablokowany bot wyłącza odbiorcę', async () => {
+    h = await createHarness();
+    const a = await trial(h);
+    const other = await h.signup();
+    await pollGlucose(h.ctx);
+    const q = `?subscriptionId=${a.subscriptionId}`;
+    const bad = await h.api('PUT', `/v1/me/alerts${q}`, { token: a.token, body: { rules: [{ rule: 'low', enabled: true, threshold: 20, telegram: true, email: false }] } });
+    expect(bad.status).toBe(422);
+    expect(bad.json.errors[0].field).toBe('rules.0.threshold');
+    const off = await h.api('PUT', `/v1/me/alerts${q}`, { token: a.token, body: { quiet: { enabled: false, start: '22:00', end: '07:00' }, rules: [{ rule: 'low', enabled: false, telegram: true, email: false }, { rule: 'urgent_low', enabled: false, telegram: true, email: false }] } });
+    expect(off.json.rules.find((r: any) => r.rule === 'low').enabled).toBe(false);
+    await setReadings(h, a.instanceId, [70, 60, 50, 45]);
+    await evaluateAlerts(h.ctx);
+    expect(await logOf(h, a.instanceId, 'low')).toHaveLength(0);
+    expect(await logOf(h, a.instanceId, 'urgent_low')).toHaveLength(0);
+
+    const code = new URL((await h.api('POST', '/v1/me/alerts/telegram/link', { token: a.token })).json.url).searchParams.get('start')!;
+    h.telegram.push({ chatId: '333', name: 'Ola', text: `/start ${code}` });
+    await pollTelegram(h.ctx);
+    const r0 = (await h.api('GET', '/v1/me/alerts', { token: a.token })).json.recipients[0];
+    expect((await h.api('DELETE', `/v1/me/alerts/recipients/${r0.id}`, { token: other.token })).status).toBe(404);
+    expect((await h.api('PATCH', `/v1/me/alerts/recipients/not-a-uuid`, { token: a.token, body: { enabled: false } })).status).toBe(404);
+    h.telegram.blocked.add('333');
+    await h.api('POST', `/v1/me/alerts/test${q}`, { token: a.token });
+    await flushAlerts(h.ctx);
+    expect((await h.api('GET', '/v1/me/alerts', { token: a.token })).json.recipients[0].enabled).toBe(false);
+    expect((await h.api('DELETE', `/v1/me/alerts/recipients/${r0.id}`, { token: a.token })).status).toBe(204);
+  });
+});

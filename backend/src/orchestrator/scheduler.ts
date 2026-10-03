@@ -6,6 +6,7 @@ import { DAY_MS } from '../domain/time.js';
 import { applyEvent, lockSub } from '../services/subscriptions.js';
 import { checkStaleSources } from '../services/data-sources.js';
 import { syncSupplies } from '../services/supplies.js';
+import { evaluateAlerts, flushAlerts, pollTelegram } from '../services/alerts.js';
 import { activeGrantSql, endedGrantUntil } from '../services/grants.js';
 import { enqueueEmail, flushOutbox } from '../services/outbox.js';
 import { sweepUnprocessedWebhooks } from '../services/webhooks.js';
@@ -35,6 +36,8 @@ export interface TickReport {
   sources?: { checked: number; errors: number };
   /** Sprzęt i zapasy: wymiany z Nightscouta odjęte od stanu, wysłane przypomnienia */
   supplies?: { used: number; reminded: number };
+  /** Powiadomienia: wiadomości do bota, alarmy zakolejkowane i wysłane */
+  alerts?: { telegram: number; queued: number; sent: number; failed: number };
   emails: { sent: number; failed: number };
   webhooksSwept: number;
   recovered: number;
@@ -82,6 +85,17 @@ export async function runSchedulerTick(ctx: Ctx): Promise<TickReport> {
   await safe('glucose', async () => { rep.glucose = await pollGlucose(ctx); });
   await safe('sources', async () => { rep.sources = await checkStaleSources(ctx); });
   await safe('supplies', async () => { rep.supplies = await syncSupplies(ctx); });
+  // powiadomienia zaraz po świeżych odczytach: przyciski z Telegrama (drzemka) przed oceną, potem wysyłka i e-maile w tym samym ticku
+  await safe('alerts', async () => {
+    const tg = await pollTelegram(ctx);
+    const ev = await evaluateAlerts(ctx);
+    const fl = await flushAlerts(ctx);
+    rep.alerts = { telegram: tg.updates, queued: ev.queued, sent: fl.sent, failed: fl.failed };
+    if (fl.sent || fl.failed) {
+      const e = await flushOutbox(ctx);
+      rep.emails = { sent: rep.emails.sent + e.sent, failed: rep.emails.failed + e.failed };
+    }
+  });
   await safe('journalSync', async () => { rep.journalSync = await syncJournal(ctx); });
   return rep;
 }

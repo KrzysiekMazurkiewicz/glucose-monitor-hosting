@@ -104,6 +104,9 @@ export type ProblemCode =
   | 'grant_not_found'
   | 'data_source_rejected'
   | 'check_throttled'
+  | 'test_throttled'
+  | 'telegram_unavailable'
+  | 'recipient_not_found'
   | 'aaps_not_eligible'
   | 'aaps_limit_reached'
   | 'aaps_build_active'
@@ -1404,4 +1407,72 @@ export type SupplyDelivery = Partial<Record<SupplyItem, number>>;
 export interface SupplyReminderUpdate {
   enabled: boolean;
   daysBefore: number;
+}
+
+/* ------------------------------------------------------------------ Opieka › Powiadomienia */
+
+export type AlertRule = 'no_data' | 'urgent_low' | 'low' | 'high' | 'fast_drop' | 'loop_stale' | 'sensor_ending' | 'phone_battery';
+
+/** one rule of a person; thresholds always mg/dL (`rate` = mg/dL per minute × 10) */
+export interface AlertRuleDto {
+  rule: AlertRule;
+  enabled: boolean;
+  threshold: number;
+  telegram: boolean;
+  email: boolean;
+  free: boolean;
+  breaksQuiet: boolean;
+  unit: 'min' | 'mgdl' | 'rate' | 'h' | 'pct';
+  min: number;
+  max: number;
+  /** the condition holds right now (an episode is on) */
+  active: boolean;
+}
+
+export interface AlertPersonDto {
+  subscriptionId: string;
+  instanceId: string;
+  subdomain: string;
+  running: boolean;
+  timeZone: string;
+  units: 'mg/dl' | 'mmol';
+  quiet: { enabled: boolean; start: string; end: string };
+  rules: AlertRuleDto[];
+}
+
+export interface AlertRecipientDto {
+  id: string;
+  name: string;
+  /** false = muted, or the chat blocked the bot */
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface AlertHistoryDto {
+  id: string;
+  subscriptionId: string;
+  subdomain: string;
+  rule: AlertRule | 'test';
+  at: string;
+  value: number | null;
+  status: 'queued' | 'sent' | 'partial' | 'failed' | 'skipped';
+  delivered: string | null;
+  ackedAt: string | null;
+  ackedBy: string | null;
+  telegram: boolean;
+  email: boolean;
+}
+
+/** GET /v1/me/alerts */
+export interface AlertsDto {
+  channels: { telegram: { available: boolean; bot: string | null }; email: string | null };
+  recipients: AlertRecipientDto[];
+  items: AlertPersonDto[];
+  history: AlertHistoryDto[];
+}
+
+/** PUT /v1/me/alerts – rules left out stay as they are */
+export interface AlertsUpdate {
+  rules?: { rule: AlertRule; enabled: boolean; threshold?: number; telegram: boolean; email: boolean }[];
+  quiet?: { enabled: boolean; start: string; end: string };
 }
