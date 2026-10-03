@@ -336,10 +336,16 @@ function Preview({ p, A, onSent }: { p: AlertPersonDto; A: AlertsText; onSent: (
   return (
     <section className={cn(card, 'gap-3 p-5 sm:p-6')} aria-labelledby="al-prev" data-testid="alerts-preview">
       <h2 id="al-prev" className="m-0 text-[1.1rem] font-bold">{A.previewH}</h2>
-      <div className="rounded-2xl bg-[#EAF4FB] p-4 text-[#14201E] dark:bg-[#15293A] dark:text-[#E8F1F8]">
-        <b className="block text-[1rem]">🟠 {fill(A.previewMsg, { name: personName(p.subdomain) })}</b>
-        <span className="block text-[0.85rem] opacity-80">{A.previewSub}</span>
+      <div className="rounded-2xl bg-[#EAF4FB] p-4 text-[#14201E] dark:bg-[#15293A] dark:text-[#E8F1F8]" data-testid="alerts-preview-msg">
+        <b className="block text-[0.95rem]">🟠 {fill(A.previewMsg, { name: personName(p.subdomain) })}</b>
+        <span className="block text-[1.25rem] font-extrabold tracking-[-0.01em]">{A.previewValue} <span className="text-[0.85rem] font-normal opacity-80">{A.previewSub}</span></span>
+        <span className="block text-[0.8rem] opacity-70">{A.previewTime}</span>
         <div className="mt-3 grid grid-cols-2 gap-2">{A.previewButtons.map((b) => <span key={b} className="rounded-lg bg-white/80 py-2 text-center text-[0.8rem] font-bold text-[#1F6FA3] dark:bg-white/10 dark:text-[#8CC8F0]">{b}</span>)}</div>
+        <span className="mt-2 block rounded-lg bg-white/80 py-2 text-center text-[0.8rem] font-bold text-[#1F6FA3] dark:bg-white/10 dark:text-[#8CC8F0]">{A.previewOpen}</span>
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <span className="text-[0.8rem] font-semibold">{A.previewAfterH}</span>
+        {A.previewAfter.map((x) => <span key={x} className="rounded-xl bg-[#EAF4FB] px-3 py-2 text-[0.8rem] text-[#14201E] dark:bg-[#15293A] dark:text-[#E8F1F8]">{fill(x, { name: personName(p.subdomain) })}</span>)}
       </div>
       <p className="m-0 text-[0.8rem] text-muted">{A.previewNote}</p>
       <Button variant="secondary" size="sm" onClick={() => void test()} disabled={busy} data-testid="alerts-test">{A.test}</Button>
@@ -362,6 +368,7 @@ function History({ items, lang, A }: { items: AlertHistoryDto[]; lang: string; A
     return `${date.format(t)} ${time.format(t)}`;
   };
   const what = (h: AlertHistoryDto) => {
+    if (h.rule === 'resolved') return `${A.names.resolved}: ${(A.names[h.ofRule ?? ''] ?? '').toLowerCase()}`;
     const n = A.names[h.rule] ?? h.rule;
     if (h.value === null) return n;
     const v = h.rule === 'no_data' || h.rule === 'loop_stale' ? fill(A.min, { n: h.value }) : h.rule === 'sensor_ending' ? fill(A.hours, { n: h.value }) : h.rule === 'phone_battery' ? `${h.value}%` : h.rule === 'fast_drop' ? `${h.value} mg/dL / 5 min` : `${h.value} mg/dL`;

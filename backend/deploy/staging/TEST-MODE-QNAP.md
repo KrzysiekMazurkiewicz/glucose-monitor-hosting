@@ -67,6 +67,7 @@ Wzór pliku: `.env.testmode.example` (ładowany po `.env.staging`). Wszystkie ma
 | `HOST_ID` | `qnap-test-1` | (istniejąca) identyfikator węzła – zapisany przy każdej instancji (`instances.host_id`); **nie zmieniaj go na działającym serwerze** |
 | `CGM_CHECK_FROM_API` | `false` | Źródła danych: logowanie LibreLinkUp / Dexcom sprawdza orchestrator w tle (API w sieci internal nie ma internetu). `true` tylko, gdy API ma wyjście na internet |
 | `HOST_LABEL`, `HOST_LOCATION` | `QNAP · Dom`, `Polska` | Nazwa i miejsce węzła w panelu admina (Zasoby serwera, szuflada klienta). Puste = pokazuje `HOST_ID` |
+| `APP_COMMIT`, `APP_BUILT_AT` | puste w `.env.staging` | **QNAP ustawia je przy każdym wdrożeniu** (skrót git i czas zbudowania obrazu, ISO 8601). Puste = `unknown` / `null` w `GET /v1/version`. Bez sekretów, hostów i ścieżek. Wzór: `.env.staging.example` |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME` | token z @BotFather, `GlucoHostBot` | Powiadomienia przez Telegram. Token potrzebny **orchestratorowi** (wysyła i odbiera przez long polling – bez webhooka i publicznego adresu), nazwa bota **API** (link `t.me/<bot>?start=…`). Puste = w panelu tylko e-mail |
 
 ## 4. Kroki dla QNAP-a (kolejność; **żaden nie jest jeszcze wykonany**)

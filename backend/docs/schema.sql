@@ -731,3 +731,8 @@ CREATE TABLE IF NOT EXISTS promo_redemptions (
   UNIQUE (code, account_id)
 );
 
+
+-- ===== 018_alert_resolved.sql =====
+-- Powiadomienia: wiadomość „koniec alarmu” (rule = 'resolved') pamięta, którego alarmu dotyczy.
+ALTER TABLE alert_log ADD COLUMN IF NOT EXISTS of_rule text;
+

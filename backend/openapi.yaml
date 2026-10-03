@@ -87,6 +87,25 @@ paths:
         '200': { description: Status, content: { application/json: { schema: { $ref: '#/components/schemas/PublicStatus' } } } }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/version:
+    get:
+      tags: [public]
+      summary: Numer wersji systemu (publiczny, bez sesji)
+      description: |
+        Jedno źródło numeru: pole `version` w `backend/package.json` (semver). Front nie trzyma osobnej wersji i czyta ten endpoint (admin i klient).
+        Bez sesji i bez CSRF. Limit żądań jest globalny (`RATE_LIMIT_MAX`), taki sam jak `GET /v1/status` (nie zaostrzony). `Cache-Control: no-store`.
+        `commit` to skrócony hash z `APP_COMMIT` (max 12 znaków hex) albo `unknown`. `builtAt` to `APP_BUILT_AT` albo `null`. Akceptowany jest tylko ścisły ISO 8601 date-time (po parsowaniu składowe muszą wrócić te same; `2026-02-31T07:00:00Z` i `2026-10-03T24:00:00Z` odpadają). Pusta albo nieprawidłowa wartość nie zatrzymuje startu: `commit` = `unknown`, `builtAt` = `null`, jedno ostrzeżenie w logu z samą nazwą zmiennej. `env` to `NODE_ENV` wyłącznie z listy `development`, `staging`, `production`, `test`; każda inna wartość (np. `localhost`) to `unknown`.
+      security: []
+      responses:
+        '200':
+          description: Wersja systemu
+          headers:
+            Cache-Control: { description: no-store, schema: { type: string, enum: [no-store] } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SystemVersion' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/subdomain/{name}/available:
     get:
       tags: [public]
@@ -2079,6 +2098,27 @@ components:
           required: [total, taken, free]
           properties: { total: { type: integer }, taken: { type: integer }, free: { type: integer } }
         instances: { type: object, properties: { online: { type: integer }, offline: { type: integer } } }
+    SystemVersion:
+      type: object
+      additionalProperties: false
+      required: [version, commit, builtAt, env]
+      description: 'Publiczny numer systemu. version wyłącznie z backend/package.json. builtAt = null, gdy APP_BUILT_AT jest puste albo nie jest ścisłym ISO 8601 (nie łańcuch unknown).'
+      properties:
+        version:
+          type: string
+          pattern: '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$'
+          description: Semver z pola version w backend/package.json
+        commit:
+          type: string
+          description: 'Skrócony hash (7–12 znaków hex) z APP_COMMIT albo unknown'
+        builtAt:
+          type: [string, 'null']
+          format: date-time
+          description: 'Ścisły ISO 8601 date-time z APP_BUILT_AT; null, gdy zmienna jest pusta albo odrzucona'
+        env:
+          type: string
+          enum: [development, staging, production, test, unknown]
+          description: 'NODE_ENV tylko z development, staging, production, test. Inna wartość (np. localhost) to unknown'
     SubdomainAvailability:
       type: object
       required: [name, available]
@@ -2596,7 +2636,8 @@ components:
               id: { type: string }
               subscriptionId: { type: string, format: uuid }
               subdomain: { type: string }
-              rule: { type: string, description: reguła albo test }
+              rule: { type: string, description: 'reguła, test albo resolved (koniec alarmu – której reguły: ofRule)' }
+              ofRule: { type: [string, 'null'] }
               at: { type: string, format: date-time }
               value: { type: [integer, 'null'] }
               status: { enum: [queued, sent, partial, failed, skipped] }

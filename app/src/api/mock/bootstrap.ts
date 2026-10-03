@@ -168,6 +168,7 @@ export function applyScenario(db: Db, names: string[]): Db {
           active: { [sub]: ['low'] },
           history: [
             row(6, 'low', 66, 'Kamil, Ola · Telegram'),
+            { ...row(60 * 11 - 14, 'resolved', 84, 'Kamil, Ola · Telegram'), ofRule: 'urgent_low' },
             row(60 * 11, 'urgent_low', 52, 'Kamil, Ola · Telegram', 'Ola'),
             row(60 * 15, 'no_data', 25, 'Kamil, Ola · Telegram; e-mail'),
             row(60 * 26, 'sensor_ending', 23, 'Kamil, Ola · Telegram; e-mail'),
