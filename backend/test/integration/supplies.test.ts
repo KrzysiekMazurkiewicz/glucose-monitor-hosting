@@ -28,6 +28,7 @@ describe('Sprzęt i zapasy (Konfiguracja › Sprzęt i zapasy)', () => {
     const a = await trial(h);
     h.clock.advanceDays(1);
     await pollGlucose(h.ctx);
+    a.token = await h.tokenFor(a.accountId); // doba > TTL sesji (12 h)
     const q = `?subscriptionId=${a.subscriptionId}`;
 
     const first = await h.api('GET', '/v1/me/gear', { token: a.token });
@@ -55,6 +56,7 @@ describe('Sprzęt i zapasy (Konfiguracja › Sprzęt i zapasy)', () => {
     const s1 = await syncSupplies(h.ctx);
     expect(s1.used).toBe(1);
     expect((await syncSupplies(h.ctx)).used).toBe(0); // ta sama wymiana nie odejmuje drugi raz
+    a.token = await h.tokenFor(a.accountId);
     const after = (await h.api('GET', '/v1/me/gear', { token: a.token })).json.items[0];
     expect(after.items[0].count).toBe(2);
     expect(after.log[0]).toMatchObject({ item: 'sensor', delta: -1, countAfter: 2, reason: 'used' });

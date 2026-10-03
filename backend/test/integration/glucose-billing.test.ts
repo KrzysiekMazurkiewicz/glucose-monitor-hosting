@@ -38,6 +38,9 @@ describe('glukoza: orchestrator pobiera skróty z Nightscouta, GET /v1/me/glucos
     h.clock.advanceDays(2);
     expect(await pollGlucose(h.ctx)).toEqual({ polled: 1, failed: 0 });
     expect(h.nightscout.calls.some((c) => c.startsWith(`${a.subdomain} /api/v1/devicestatus.json`))).toBe(true);
+    // 2 dni > TTL sesji (12 h): stare tokeny wygasły
+    a.token = await h.tokenFor(a.accountId);
+    other.token = await h.tokenFor(other.accountId);
 
     const g = await h.api('GET', '/v1/me/glucose', { token: a.token });
     const it0 = g.json.items[0];
@@ -142,6 +145,7 @@ describe('POST /v1/me/upgrade: z okresu próbnego na płatny plan', () => {
     await h.queue.drain();
     expect((await subRow(h, a.subscriptionId)).status).not.toBe('active');
 
+    a.token = await h.tokenFor(a.accountId); // po 24 dniach token z rejestracji wygasł
     const r = await h.api('POST', '/v1/me/upgrade', { token: a.token, headers: idem(), body: { planId: 'standard-month-eur', method: 'card' } });
     expect(r.status).toBe(201);
     expect(r.json.payment.billingMode).toBe('recurring');
