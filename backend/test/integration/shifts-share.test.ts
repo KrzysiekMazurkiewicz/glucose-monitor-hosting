@@ -208,15 +208,15 @@ describe('Udostępnianie (Opieka › Udostępnianie)', () => {
     h.clock.advance(16 * 60_000);
     expect((await h.api('GET', `/v1/share/${ptok}`, { headers: { 'x-share-pin': p.json.pin } })).status).toBe(200);
 
-    // wygaśnięcie, odwołanie, cudze konto
-    // wygaśnięcie: termin linku w przeszłości (bez przesuwania zegara o tydzień – sesja by wygasła)
-    await h.ctx.db.query(`UPDATE share_links SET expires_at = $2 WHERE id = $1`, [c.json.link.id, new Date(h.clock.now().getTime() - 60_000)]);
+    // wygaśnięcie (ważność 7 dni), odwołanie, cudze konto. 8 dni > TTL sesji (12 h) – lista i odwołanie nowym tokenem
+    h.clock.advance(8 * 86_400_000);
     expect((await h.api('GET', `/v1/share/${tok}`)).status).toBe(404);
-    const list = (await h.api('GET', '/v1/me/share', { token: a.token })).json.links;
+    const owner = await h.tokenFor(a.accountId);
+    const list = (await h.api('GET', '/v1/me/share', { token: owner })).json.links;
     expect(list.find((l: any) => l.label === 'Trener').expired).toBe(true);
     const other = await h.signup();
     expect((await h.api('DELETE', `/v1/me/share/${p.json.link.id}`, { token: other.token })).status).toBe(404);
-    expect((await h.api('DELETE', `/v1/me/share/${p.json.link.id}`, { token: a.token })).status).toBe(204);
+    expect((await h.api('DELETE', `/v1/me/share/${p.json.link.id}`, { token: owner })).status).toBe(204);
     expect((await h.api('GET', `/v1/share/${ptok}`, { headers: { 'x-share-pin': p.json.pin } })).status).toBe(404);
     expect((await h.api('GET', '/v1/share/nope')).status).toBe(404);
     expect((await h.api('GET', '/v1/me/share', { token: other.token })).json.links).toEqual([]);
