@@ -189,6 +189,11 @@ describe('konfiguracja BACKUP_*', () => {
     expect(() => loadConfig({ ...baseEnv, BACKUP_ALERT_EMAIL: 'not-an-email' })).toThrow(/BACKUP_ALERT_EMAIL/);
     expect(() => loadConfig({ ...baseEnv, BACKUP_ALERT_EMAIL: 'a@example.test, b@example.test' })).toThrow(/BACKUP_ALERT_EMAIL/);
   });
+  it('obrazy API i orchestratora mają openapi.yaml (schemat manifestu w runtime)', () => {
+    for (const f of ['Dockerfile', 'Dockerfile.orchestrator', 'deploy/staging/Dockerfile']) {
+      expect(readFileSync(new URL(`../../${f}`, import.meta.url), 'utf8'), f).toMatch(/^COPY (--chown=node:node )?openapi\.yaml \.\/openapi\.yaml$/m);
+    }
+  });
 });
 
 describe('mail alarmu nie niesie błędów ani ścieżek', () => {
