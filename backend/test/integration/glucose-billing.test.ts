@@ -142,6 +142,7 @@ describe('POST /v1/me/upgrade: z okresu próbnego na płatny plan', () => {
     await h.queue.drain();
     expect((await subRow(h, a.subscriptionId)).status).not.toBe('active');
 
+    a.token = await h.tokenFor(a.accountId); // po 24 dniach token z rejestracji wygasł
     const r = await h.api('POST', '/v1/me/upgrade', { token: a.token, headers: idem(), body: { planId: 'standard-month-eur', method: 'card' } });
     expect(r.status).toBe(201);
     expect(r.json.payment.billingMode).toBe('recurring');
