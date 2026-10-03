@@ -1,7 +1,7 @@
 import { ArrowRight, Loader2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router';
 import { useApi } from '@/api/context';
 import { isServerFault, toProblem } from '@/api/problem';
 import type { PaymentMethodInfoDto, PaymentMethodType, ProblemDetails, PromoQuoteDto } from '@/api/types';

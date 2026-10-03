@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router';
 import { useApi, useMockControl } from '@/api/context';
 import type { AapsDemoStage } from '@/api/ports';
 import { toProblem } from '@/api/problem';

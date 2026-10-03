@@ -1,6 +1,6 @@
 import { ArrowRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router';
 import { Banner } from '@/components/Banner';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Badge } from '@/components/ui/badge';

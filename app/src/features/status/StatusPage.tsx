@@ -1,6 +1,6 @@
 import { ArrowLeft } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import { useApi } from '@/api/context';
 import type { ComponentCode, ComponentState, DayState } from '@/api/types';
 import { Banner } from '@/components/Banner';

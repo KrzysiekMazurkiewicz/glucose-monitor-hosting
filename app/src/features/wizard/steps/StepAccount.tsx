@@ -1,7 +1,7 @@
 import { ArrowRight, Eye, EyeOff, Mail } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router';
 import { Banner } from '@/components/Banner';
 import { Field } from '@/components/Field';
 import { Button, buttonVariants } from '@/components/ui/button';

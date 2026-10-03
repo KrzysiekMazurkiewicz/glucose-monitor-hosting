@@ -1,7 +1,7 @@
 import { ArrowRight, Check, Eye, EyeOff, RefreshCw, TriangleAlert } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router';
 import { Banner } from '@/components/Banner';
 import { Field, FieldError } from '@/components/Field';
 import { useLive } from '@/components/Live';

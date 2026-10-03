@@ -1,7 +1,7 @@
 import { Activity, CreditCard, ExternalLink, Gift, Hammer, LayoutDashboard, LogOut, Menu, Search, Server, Settings as SettingsIcon, Tag, Users, X } from 'lucide-react';
 import { useEffect, useMemo, useState, type ComponentType } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useApi, useMockControl } from '@/api/context';
 import { toProblem } from '@/api/problem';
 import type { AdminCustomerDto } from '@/api/types';

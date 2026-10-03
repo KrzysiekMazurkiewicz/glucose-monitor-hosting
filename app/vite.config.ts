@@ -14,7 +14,7 @@ export default defineConfig({
         codeSplitting: {
           groups: [
             // framework code changes rarely: its own long-cached chunk, so an app deploy does not re-download ~300 kB of React
-            { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler|react-router|react-router-dom|i18next|react-i18next)[\\/]/, priority: 10 },
+            { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler|react-router|i18next|react-i18next)[\\/]/, priority: 10 },
           ],
         },
       },

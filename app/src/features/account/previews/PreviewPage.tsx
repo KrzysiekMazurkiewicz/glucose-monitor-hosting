@@ -1,7 +1,7 @@
 import { Eye } from 'lucide-react';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Navigate, useNavigate, useParams } from 'react-router-dom';
+import { Navigate, useNavigate, useParams } from 'react-router';
 import { useApi } from '@/api/context';
 import { PageHeading } from '@/components/PageHeading';
 import { useAuth } from '@/features/auth/AuthContext';

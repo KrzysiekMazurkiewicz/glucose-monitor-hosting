@@ -1,5 +1,5 @@
 import { BookOpen, CloudCheck, CloudUpload, Footprints, Info, TrendingUp } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '@/api/context';

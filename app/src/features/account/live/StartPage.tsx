@@ -1,6 +1,6 @@
 import { Clock3, Gift, Infinity as InfinityIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import type { Currency, GlucoseItemDto } from '@/api/types';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';

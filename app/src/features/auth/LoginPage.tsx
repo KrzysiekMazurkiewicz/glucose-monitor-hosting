@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router';
 import { useApi, useApiMode } from '@/api/context';
 import { toProblem } from '@/api/problem';
 import type { ProblemDetails } from '@/api/types';

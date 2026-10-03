@@ -1,7 +1,7 @@
 import { ArrowRight, Bell, Clock, Database, FileText, Moon, Users } from 'lucide-react';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import { buttonVariants } from '@/components/ui/button';
 import { PageHeading } from '@/components/PageHeading';
 import { config, instanceHost } from '@/config';

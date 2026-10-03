@@ -1,7 +1,7 @@
 import { Check, Clock3 } from 'lucide-react';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router';
 import { useApi } from '@/api/context';
 import { PageHeading } from '@/components/PageHeading';
 import { Button, buttonVariants } from '@/components/ui/button';

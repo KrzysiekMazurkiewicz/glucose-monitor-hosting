@@ -1,4 +1,4 @@
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router';
 import type { MeDto } from '@/api/types';
 import { cn } from '@/lib/utils';
 import { rowsOf } from './billingModel';

@@ -1,7 +1,7 @@
 import { Phone } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useParams } from 'react-router-dom';
+import { useParams } from 'react-router';
 import { useApi } from '@/api/context';
 import type { TeacherViewDto } from '@/api/types';
 import { useAsync } from '@/lib/async';

@@ -3,7 +3,7 @@ import { CreditCard, Database, Download, ExternalLink, KeyRound, LifeBuoy, Mail,
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { useApi, useApiMode } from '@/api/context';
 import { isSessionLost, toProblem } from '@/api/problem';
 import type { BackupsDto, InvoiceDto, MeDto, ProblemDetails, SubscriptionDto } from '@/api/types';

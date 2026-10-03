@@ -1,7 +1,7 @@
 import { Check, Copy, ExternalLink, Loader2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router';
 import { useApi } from '@/api/context';
 import { isAbort, isSessionLost, toProblem } from '@/api/problem';
 import type { MeDto, ProblemDetails, ProvisionStep } from '@/api/types';

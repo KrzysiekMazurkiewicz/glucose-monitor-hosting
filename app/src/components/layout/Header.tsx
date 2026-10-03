@@ -2,7 +2,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { LogIn, LogOut, Menu, Moon, Sun, UserRound, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, NavLink, useLocation } from 'react-router-dom';
+import { Link, NavLink, useLocation } from 'react-router';
 import { config } from '@/config';
 import { useLive } from '@/components/Live';
 import { useAuth } from '@/features/auth/AuthContext';
