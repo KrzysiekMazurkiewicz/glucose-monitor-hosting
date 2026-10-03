@@ -68,6 +68,9 @@ export function treatmentDoc(e: SyncEntry, o: { values: boolean; locale: string 
     enteredBy: ENTERED_BY,
     notes: noteText(e, o.locale),
     glucohost_id: e.id,
+    // Nightscout 15 scala wpisy bez identifier po (created_at, eventType) i przy takiej aktualizacji nie zwraca _id.
+    // Id wpisu dziennika rozdziela wpisy z tą samą minutą i sprawia, że ponowienie POST oddaje to samo _id.
+    identifier: e.id,
   };
   if (e.attached_to) return { ...base, eventType: 'Note' };
   if (e.kind === 'activity') return { ...base, eventType: 'Exercise', duration: e.minutes ?? 0 };

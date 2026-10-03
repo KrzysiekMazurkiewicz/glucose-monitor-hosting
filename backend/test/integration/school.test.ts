@@ -131,6 +131,62 @@ describe('Pakiet szkolny', () => {
     expect((await h.api('GET', `/v1/school/${tok}`)).json).toMatchObject({ status: 'ok', showValue: true, value: 120 });
   });
 
+  it('puste i białoznakowe childName w publicznym widoku to „Dziecko”, bez subdomeny', async () => {
+    h = await createHarness();
+    const a = await trial(h);
+    const q = `?subscriptionId=${a.subscriptionId}`;
+    const link = await h.api('POST', `/v1/me/school/link${q}`, { token: a.token });
+    const tok = (link.json.link.url as string).split('/s/')[1]!;
+    const storedName = async () => (await h!.ctx.db.query('SELECT child_name FROM school_cards WHERE instance_id=$1', [a.instanceId])).rows[0].child_name as string;
+    const publicView = async () => {
+      const v = await h!.api('GET', `/v1/school/${tok}`);
+      expect(v.status).toBe(200);
+      expect(JSON.stringify(v.json).toLowerCase()).not.toContain(a.subdomain.toLowerCase());
+      return v.json;
+    };
+
+    const trimmed = await h.api('PUT', `/v1/me/school${q}`, { token: a.token, body: { ...card, childName: '  Zosia  ' } });
+    expect(trimmed.status).toBe(200);
+    expect(await storedName()).toBe('Zosia');
+    expect((await publicView()).childName).toBe('Zosia');
+
+    for (const childName of ['', '   ', '\t\n ']) {
+      const saved = await h.api('PUT', `/v1/me/school${q}`, { token: a.token, body: { ...card, childName } });
+      expect(saved.status).toBe(200);
+      expect(saved.json.card.childName).toBe('');
+      expect(await storedName()).toBe('');
+      expect((await publicView()).childName).toBe('Dziecko');
+    }
+
+    await h.ctx.db.query('UPDATE school_cards SET child_name=$2 WHERE instance_id=$1', [a.instanceId, ' \t\n\u00A0 ']);
+    expect(await storedName()).toBe(' \t\n\u00A0 ');
+    expect((await publicView()).childName).toBe('Dziecko');
+  });
+
+  it('link bez zapisanej karty zostawia puste child_name: publicznie „Dziecko”, GET /v1/me/school puste imię', async () => {
+    h = await createHarness();
+    const a = await trial(h);
+    const q = `?subscriptionId=${a.subscriptionId}`;
+
+    const before = await h.api('GET', '/v1/me/school', { token: a.token });
+    expect(before.json.items[0]).toMatchObject({ saved: false, link: null, subdomain: a.subdomain, card: { childName: '' } });
+
+    const link = await h.api('POST', `/v1/me/school/link${q}`, { token: a.token });
+    expect(link.status).toBe(200);
+    expect(link.json.card.childName).toBe('');
+    const tok = (link.json.link.url as string).split('/s/')[1]!;
+    expect((await h.ctx.db.query('SELECT child_name FROM school_cards WHERE instance_id=$1', [a.instanceId])).rows[0].child_name).toBe('');
+
+    const me = await h.api('GET', '/v1/me/school', { token: a.token });
+    expect(me.json.items[0].card.childName).toBe('');
+    expect(me.json.items[0].saved).toBe(true);
+
+    const v = await h.api('GET', `/v1/school/${tok}`);
+    expect(v.status).toBe(200);
+    expect(v.json.childName).toBe('Dziecko');
+    expect(JSON.stringify(v.json).toLowerCase()).not.toContain(a.subdomain.toLowerCase());
+  });
+
   it('link wygasa po SCHOOL_LINK_TTL_DAYS (404 jak wyłączony), odnowienie; w bazie tylko skrót i szyfrogram; bez Referer', async () => {
     h = await createHarness();
     const a = await trial(h);

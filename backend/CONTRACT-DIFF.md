@@ -183,8 +183,8 @@ Testy: `test/integration/qa-v3.test.ts` (sekcje M1–M6). openapi: nadal **32 ś
 
 ### 6.15 Pakiet szkolny
 - Migracja `019_school.sql`: tabela `school_cards` (karta dziecka przy instancji, token linku dla nauczycielki).
-- `GET /v1/school/{token}` – publiczny widok nauczycielki, bez sesji i bez CSRF (`no-store`, `noindex`). Nieznany albo wyłączony link → 404.
-- `GET /v1/me/school`, `PUT /v1/me/school`, `POST /v1/me/school/link`, `DELETE /v1/me/school/link` – karta i link po stronie rodzica (sesja, CSRF na mutacjach).
+- `GET /v1/school/{token}` – publiczny widok nauczycielki, bez sesji i bez CSRF (`no-store`, `noindex`). Nieznany albo wyłączony link → 404. `childName`: puste lub same białe znaki w karcie (także link utworzony zanim rodzic zapisze imię) wracają jako „Dziecko”; odpowiedź nie podstawia subdomeny Nightscouta.
+- `GET /v1/me/school`, `PUT /v1/me/school`, `POST /v1/me/school/link`, `DELETE /v1/me/school/link` – karta i link po stronie rodzica (sesja, CSRF na mutacjach). `PUT` zapisuje `childName` po `trim` (białe znaki na brzegach są obcinane); puste imię jest dozwolone i w odpowiedzi rodzica wraca puste (bez `personOf(subdomain)`). `POST /v1/me/school/link` przy pierwszym wierszu wstawia pusty `child_name`; odnowienie linku nie nadpisuje zapisanego imienia.
 
 ### 6.16 Niski cukier w godzinach ciszy, liczba w widoku nauczycielki
 - Migracja `022_quiet_low_school_value.sql`: `alert_settings.quiet_mute_low` (domyślnie `false`) i `school_cards.show_value` (domyślnie `true`). Oba ustawienia są per osoba (instancja), jak godziny ciszy i karta szkolna.
