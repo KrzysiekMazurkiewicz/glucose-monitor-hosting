@@ -196,12 +196,35 @@ export const sign = (secret: string, body: string, ts = Math.floor(Date.now() / 
 export const sha256Hex = (s: string) => createHash('sha256').update(s).digest('hex');
 
 // ------------------------------------------------------------------ fetch nagrywający dla prawdziwego adaptera HTTP frontu
+// Node fetch nie trzyma ciasteczek. Adapter (app/src/api/http.ts) liczy na cookie `gh_session` / `gh_csrf`
+// (`credentials: 'include'`), więc każdy recordingFetch ma własny słoik i odtwarza Set-Cookie, także Max-Age=0.
+function absorbSetCookie(jar: Map<string, string>, res: Response): void {
+  const lines = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+  for (const line of lines) {
+    const semi = line.indexOf(';');
+    const pair = (semi === -1 ? line : line.slice(0, semi)).trim();
+    const attrs = semi === -1 ? '' : line.slice(semi + 1);
+    const eq = pair.indexOf('=');
+    if (eq < 1) continue;
+    const name = pair.slice(0, eq).trim();
+    const value = pair.slice(eq + 1).trim();
+    const maxAge = /(?:^|;)\s*max-age=(\d+)/i.exec(attrs);
+    if ((maxAge && Number(maxAge[1]) === 0) || value === '') jar.delete(name);
+    else jar.set(name, value);
+  }
+}
+
 export function recordingFetch(labelOf: () => string): typeof fetch {
+  const jar = new Map<string, string>();
   return (async (input: any, init: any) => {
     const url = String(input);
     const path = url.replace(API, '');
     const method = (init?.method ?? 'GET').toUpperCase();
-    const res = await fetch(url, init);
+    const headers = new Headers(init?.headers ?? undefined);
+    if (jar.size > 0) headers.set('cookie', [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; '));
+    const sentSession = jar.has('gh_session');
+    const res = await fetch(url, { ...init, headers });
+    absorbSetCookie(jar, res);
     const text = await res.text();
     let body: any;
     if (text) { try { body = JSON.parse(text); } catch { body = undefined; } }
@@ -210,7 +233,7 @@ export function recordingFetch(labelOf: () => string): typeof fetch {
     try { reqBody = init?.body ? JSON.parse(init.body) : undefined; } catch { /* ignore */ }
     const rec: Rec = {
       n: nextId(), label: `[adapter frontu] ${labelOf()}`, method, path, status: res.status, ctype, reqBody, body, bodyText: text,
-      auth: init?.headers?.Authorization ? 'bearer' : 'none', validation: validateResponse(method, path, res.status, ctype, res.headers, text, body),
+      auth: headers.get('authorization') ? 'bearer' : sentSession ? 'cookie' : 'none', validation: validateResponse(method, path, res.status, ctype, res.headers, text, body),
       reqIssues: res.status < 400 && reqBody !== undefined ? validateRequestBody(method, path, reqBody) : [], replayed: res.headers.get('idempotent-replayed') === 'true',
     };
     (rec as any).headers = Object.fromEntries(res.headers.entries());

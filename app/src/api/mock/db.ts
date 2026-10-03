@@ -8,6 +8,7 @@ import type {
   InstanceDto,
   InvoiceDto,
   PromoCodeDto,
+  SchoolCardInput,
   PaymentMethodType,
   Role,
   SubscriptionDto,
@@ -136,6 +137,8 @@ export interface Db {
   /** live catalogue (GET /v1/plans and GET /v1/admin/plans). Missing = DEFAULT_CATALOG. */
   planCatalog?: CatalogPlan[];
   promoCodes?: PromoCodeDto[];
+  /** Pakiet szkolny per subscription: the card and the teacher link token */
+  school?: Record<string, { card: SchoolCardInput; token: string | null; tokenAt: string | null; viewedAt: string | null }>;
   /** codes paid with, per account (once per account) */
   promoUsed?: string[];
   prefs?: Record<string, { journalToNs: boolean; nsValues: boolean; nsValuesConfirmedAt: string | null; readTherapy: boolean }>;

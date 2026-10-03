@@ -1,6 +1,7 @@
 import { config } from '@/config';
 import { emitSessionExpired } from '@/lib/sessionEvents';
 import { ApiError, isSessionLost, makeProblem, networkProblem, notInBackend, problemFromResponse } from './problem';
+import { parseSystemVersion } from './systemVersion';
 import type { CallOptions, GlucoApi } from './ports';
 import type {
   AdminActivityDto,
@@ -51,6 +52,8 @@ import type {
   AlertsDto,
   GearDto,
   PromoCodeDto,
+  SchoolCardDto,
+  TeacherViewDto,
   PromoQuoteDto,
   GearListDto,
   InstancePrefsDto,
@@ -271,6 +274,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
   return {
     getPlans: (o) => get<PlansCatalogDto>('/plans', o),
     getStatus: (o) => get<StatusDto>('/status', o),
+    getSystemVersion: async (o) => parseSystemVersion(await get<unknown>('/version', o)),
     getStatusExtras: () => Promise.resolve(null),
     getPaymentCapabilities: (o) => get<PaymentCapabilitiesDto>('/billing/capabilities', o),
     getPaymentMethods: async (currency, o) =>
@@ -352,6 +356,11 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     setDataSource: (body, subscriptionId) => request<DataSourceDto>('PUT', `/me/data-source${subQ(subscriptionId)}`, { body }),
     checkDataSource: (subscriptionId) => request<DataSourceDto>('POST', `/me/data-source/check${subQ(subscriptionId)}`, {}),
     getUploaderConfig: (subscriptionId, o) => get<UploaderConfigDto>(`/me/data-source/uploader${subQ(subscriptionId)}`, o),
+    listSchool: (o) => get<{ items: SchoolCardDto[] }>('/me/school', o),
+    saveSchool: (body, subscriptionId) => request<SchoolCardDto>('PUT', `/me/school${subQ(subscriptionId)}`, { body }),
+    createSchoolLink: (subscriptionId) => request<SchoolCardDto>('POST', `/me/school/link${subQ(subscriptionId)}`, {}),
+    revokeSchoolLink: (subscriptionId) => request<SchoolCardDto>('DELETE', `/me/school/link${subQ(subscriptionId)}`),
+    getTeacherView: (token, o) => get<TeacherViewDto>(`/school/${encodeURIComponent(token)}`, o),
     checkPromo: (body) => request<PromoQuoteDto>('POST', '/promo/check', { body }),
     getAlerts: (o) => get<AlertsDto>('/me/alerts', o),
     updateAlerts: (body, subscriptionId) => request<AlertPersonDto>('PUT', `/me/alerts${subQ(subscriptionId)}`, { body }),

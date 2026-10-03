@@ -3,6 +3,8 @@ import type { Ctx } from '../../ctx.js';
 import { billingCapabilities, joinWaitlist, publicPlans, publicStatus, subdomainAvailability } from '../../services/customer.js';
 import { listPaymentMethods } from '../../services/payment-methods.js';
 import { checkPromo, promoCheckBody } from '../../services/promo.js';
+import { teacherView } from '../../services/school.js';
+import { systemVersion } from '../../system-version.js';
 import { paymentMethodsQuery, plansQuery, subdomainParam, waitlistBody } from '../schemas.js';
 
 export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
@@ -26,12 +28,22 @@ export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
     return listPaymentMethods(ctx, q.currency);
   });
   app.get('/v1/status', async () => publicStatus(ctx));
+  // Publiczny numer wersji: bez sesji, bez CSRF, ten sam globalny limit co /v1/status (bez zaostrzenia).
+  app.get('/v1/version', async (_req, reply) => {
+    reply.header('cache-control', 'no-store');
+    return systemVersion(ctx.config);
+  });
   app.get('/v1/subdomain/:name/available', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => {
     const { name } = subdomainParam.parse(req.params);
     return subdomainAvailability(ctx, name);
   });
   // kod promocyjny: podgląd ceny w zamówieniu (przed rejestracją); „raz na konto” sprawdza checkout
   app.post('/v1/promo/check', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => checkPromo(ctx, null, promoCheckBody.parse(req.body ?? {})));
+  // Pakiet szkolny: widok nauczycielki po linku od rodzica (bez logowania, odświeżany co minutę)
+  app.get<{ Params: { token: string } }>('/v1/school/:token', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req, reply) => {
+    reply.header('cache-control', 'no-store').header('x-robots-tag', 'noindex');
+    return teacherView(ctx, req.params.token);
+  });
   app.post('/v1/waitlist', { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (req, reply) => {
     const b = waitlistBody.parse(req.body);
     return reply.status(202).send(await joinWaitlist(ctx, b));

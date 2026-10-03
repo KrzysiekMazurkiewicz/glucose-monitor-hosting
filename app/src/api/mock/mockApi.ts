@@ -56,6 +56,7 @@ import type {
   SignupResultDto,
   StatusDto,
   StatusExtrasDto,
+  SystemVersionDto,
   SubdomainCheckDto,
   SubscriptionDto,
   WaitlistResultDto,
@@ -96,6 +97,9 @@ import type {
   PromoCodeCreate,
   PromoCodeDto,
   PromoQuoteDto,
+  SchoolCardDto,
+  SchoolCardInput,
+  TeacherViewDto,
   AlertsUpdate,
   GearDto,
   GearListDto,
@@ -184,6 +188,14 @@ function structuralSettingsErrors(s: InstanceSettingsDto | undefined): FieldProb
  * In-memory backend with the same paths/shapes as backend/openapi.yaml (see GlucoApi).
  * Time-driven behaviour (Stripe "webhook" after payment, provisioning steps) is computed lazily on each read.
  */
+/** Shape returned by the mock `GET /v1/version` (same contract as the backend). */
+export const MOCK_SYSTEM_VERSION: SystemVersionDto = {
+  version: '0.9.0-beta.1',
+  commit: 'a1b2c3d4e5f6',
+  builtAt: '2026-03-15T14:30:00.000Z',
+  env: 'staging',
+};
+
 export class MockApi implements GlucoApi {
   constructor(
     private db: Db,
@@ -477,6 +489,11 @@ export class MockApi implements GlucoApi {
     await this.gate(o);
     const c = this.db.capacity;
     return { status: 'operational', beta: true, capacity: { total: c.total, taken: c.taken, free: Math.max(0, c.total - c.taken) }, instances: { online: 83, offline: 1 } };
+  }
+
+  async getSystemVersion(o?: CallOptions): Promise<SystemVersionDto> {
+    await this.gate(o);
+    return { ...MOCK_SYSTEM_VERSION };
   }
 
   async getStatusExtras(o?: CallOptions): Promise<StatusExtrasDto | null> {
@@ -1254,6 +1271,89 @@ export class MockApi implements GlucoApi {
     const apiSecret = `demo-secret-${slot.instance.subdomain}`;
     const host = slot.instance.url.replace(/^https:\/\//, '');
     return { url: slot.instance.url, apiSecret, xdripUrl: `https://${encodeURIComponent(apiSecret)}@${host}/api/v1/` };
+  }
+
+  /* ------------------------------------------------------- Pakiet szkolny */
+
+  private schoolView(subscriptionId: string): SchoolCardDto {
+    const slot = this.slots().find((s) => s.subscription.id === subscriptionId)!;
+    const ins = slot.instance!;
+    const row = this.db.school?.[subscriptionId];
+    const name = ins.subdomain.charAt(0).toUpperCase() + ins.subdomain.slice(1);
+    return {
+      subscriptionId, instanceId: ins.id, subdomain: ins.subdomain, units: ins.settings?.units === 'mmol' ? 'mmol' : 'mg/dl',
+      card: row?.card ?? { childName: name, className: '', condition: '', lowText: '', highText: '', glucagon: '', contacts: [], lowThreshold: 70, highThreshold: 250 },
+      saved: !!row,
+      link: row?.token ? { url: `${window.location.origin}/s/${row.token}`, createdAt: row.tokenAt, viewedAt: row.viewedAt } : null,
+    };
+  }
+
+  async listSchool(o?: CallOptions): Promise<{ items: SchoolCardDto[] }> {
+    await this.gate(o);
+    this.requireSession();
+    return { items: this.slots().filter((s) => s.instance).map((s) => this.schoolView(s.subscription.id)) };
+  }
+
+  async saveSchool(body: SchoolCardInput, subscriptionId?: string): Promise<SchoolCardDto> {
+    await this.gate();
+    this.csrfCheck();
+    const slot = this.slotOf(subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    const errors: FieldProblem[] = [];
+    if (body.lowThreshold < 55 || body.lowThreshold > 100) errors.push({ field: 'lowThreshold', code: 'too_small', message: '55–100' });
+    if (body.highThreshold <= body.lowThreshold + 40) errors.push({ field: 'highThreshold', code: 'order', message: 'High must be at least 40 above low' });
+    if (body.contacts.some((c) => !/^[0-9+()\s-]{3,30}$/.test(c.phone.trim()) || !c.name.trim())) errors.push({ field: 'contacts', code: 'invalid_string', message: 'Name and phone' });
+    if (errors.length) fail('validation_error', 422, 'Request validation failed', { errors });
+    const id = slot.subscription.id;
+    const map = (this.db.school ??= {});
+    map[id] = { token: null, tokenAt: null, viewedAt: null, ...map[id], card: { ...body, contacts: body.contacts.map((c) => ({ name: c.name.trim(), phone: c.phone.trim() })) } };
+    this.persist(this.db);
+    return this.schoolView(id);
+  }
+
+  async createSchoolLink(subscriptionId?: string): Promise<SchoolCardDto> {
+    await this.gate();
+    this.csrfCheck();
+    const slot = this.slotOf(subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    const id = slot.subscription.id;
+    const map = (this.db.school ??= {});
+    const cur = map[id] ?? { card: this.schoolView(id).card, token: null, tokenAt: null, viewedAt: null };
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'[b % 64]).join('');
+    map[id] = { ...cur, token, tokenAt: new Date().toISOString(), viewedAt: null };
+    this.persist(this.db);
+    return this.schoolView(id);
+  }
+
+  async revokeSchoolLink(subscriptionId?: string): Promise<SchoolCardDto> {
+    await this.gate();
+    this.csrfCheck();
+    const slot = this.slotOf(subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    const row = this.db.school?.[slot.subscription.id];
+    if (row) Object.assign(row, { token: null, tokenAt: null, viewedAt: null });
+    this.persist(this.db);
+    return this.schoolView(slot.subscription.id);
+  }
+
+  async getTeacherView(token: string, o?: CallOptions): Promise<TeacherViewDto> {
+    await this.gate(o);
+    const entry = Object.entries(this.db.school ?? {}).find(([, r]) => r.token === token);
+    if (!entry) return fail('not_found', 404, 'This link does not work');
+    const [subId, row] = entry;
+    row.viewedAt = new Date().toISOString();
+    this.persist(this.db);
+    const g = mockGlucose(this.slots()).find((x) => x.subscriptionId === subId);
+    const last = g?.readings.at(-1);
+    const prev = g?.readings.at(-2);
+    const now = Date.now();
+    const c = row.card;
+    const status: TeacherViewDto['status'] = !last ? 'none' : now - last[0] > 20 * 60_000 ? 'stale' : last[1] < c.lowThreshold ? 'low' : last[1] > c.highThreshold ? 'high' : 'ok';
+    return {
+      childName: c.childName, className: c.className, units: g?.units === 'mmol' ? 'mmol' : 'mg/dl', status,
+      value: last ? last[1] : null, direction: last?.[2] ?? null, delta5: last && prev ? last[1] - prev[1] : null, at: last ? new Date(last[0]).toISOString() : null,
+      instruction: status === 'low' ? c.lowText : status === 'high' ? c.highText : '', glucagon: c.glucagon, contacts: c.contacts, lowThreshold: c.lowThreshold, highThreshold: c.highThreshold,
+    };
   }
 
   /* ------------------------------------------------------- Powiadomienia */

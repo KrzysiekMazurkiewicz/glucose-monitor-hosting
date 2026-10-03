@@ -63,6 +63,26 @@ describe('HTTP adapter – paths and DTO shapes from openapi.yaml', () => {
     expect(hdr(calls[0])['Idempotency-Key']).toBeUndefined();
   });
 
+  it('GET /v1/version returns SystemVersion, including builtAt null, without CSRF or an idempotency key', async () => {
+    const body = { version: '0.9.0-beta.1', commit: 'a1b2c3d4e5f6', builtAt: null, env: 'staging', extra: 'dropped' };
+    const { fetchImpl, calls } = fakeFetch(() => json(body));
+    await expect(createHttpApi('', { fetchImpl }).getSystemVersion()).resolves.toEqual({
+      version: '0.9.0-beta.1',
+      commit: 'a1b2c3d4e5f6',
+      builtAt: null,
+      env: 'staging',
+    });
+    expect(calls[0]?.url).toBe('/v1/version');
+    expect(calls[0]?.init.method).toBe('GET');
+    expect(hdr(calls[0])['Idempotency-Key']).toBeUndefined();
+    expect(hdr(calls[0])['X-CSRF-Token']).toBeUndefined();
+  });
+
+  it('GET /v1/version rejects a body that is not the contract (builtAt is null or ISO, never the string unknown)', async () => {
+    const { fetchImpl } = fakeFetch(() => json({ version: '0.9.0-beta.1', commit: 'a1b2c3d4e5f6', builtAt: 'unknown', env: 'staging' }));
+    await expect(createHttpApi('', { fetchImpl }).getSystemVersion()).rejects.toMatchObject({ problem: { code: 'server_error', status: 502 } });
+  });
+
   it('POST /v1/checkout sends the Idempotency-Key and the CheckoutRequest body untouched', async () => {
     const { fetchImpl, calls } = fakeFetch(() => json({ subscriptionId: 's', instanceId: 'i', status: 'pending', payment: {}, instanceUrl: 'u' }, 201));
     await createHttpApi('', { fetchImpl }).checkout(CHECKOUT, 'key-abc');

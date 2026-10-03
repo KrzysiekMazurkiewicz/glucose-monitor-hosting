@@ -119,9 +119,11 @@ export async function run() {
   check('renew', 'renew method=paypal → 422 method_not_available (method:"paypal")', isProblem(r3, 422, 'method_not_available') && r3.body?.method === 'paypal', show(r3.body));
   check('renew', 'renew bez Idempotency-Key → 400 idempotency_key_required', isProblem(await call('C renew bez klucza', 'POST', '/v1/me/renew', { token: C.token, body: { method: 'blik' } }), 400, 'idempotency_key_required'));
   // renew + EUR wymaga planu EUR przy manual_renewal – nieosiągalne przez API (BLIK EUR jest odrzucany), więc tymczasowo zmieniamy plan w FAKE bazie launchera
-  await db.query(`UPDATE subscriptions SET plan_id='standard-month-eur' WHERE id=$1`, [C.sub]);
+  // Stare id ceny nie zmienia waluty snapshotu: trigger zostawia już zapisane price_currency (COALESCE).
+  // Żeby odnowienie poszło w EUR, ustawiamy katalog standard i snapshot tej komórki (legacy standard-month-eur).
+  await db.query(`UPDATE subscriptions SET plan_id='standard', legacy_plan_id='standard-month-eur', billing_interval='month', price_currency='EUR', locked_price_minor=349 WHERE id=$1`, [C.sub]);
   const r5 = await call('C renew blik, plan EUR (zmiana planu w bazie fake)', 'POST', '/v1/me/renew', { token: C.token, key: idem('C-renew'), body: { method: 'blik' } });
-  await db.query(`UPDATE subscriptions SET plan_id='standard-month-pln' WHERE id=$1`, [C.sub]);
+  await db.query(`UPDATE subscriptions SET plan_id='standard', legacy_plan_id='standard-month-pln', billing_interval='month', price_currency='PLN', locked_price_minor=1499 WHERE id=$1`, [C.sub]);
   check('renew', 'renew BLIK przy planie EUR → 422 currency_not_supported_for_method {blik, EUR, [PLN]} (wymagało zmiany planu w bazie fake)', isProblem(r5, 422, 'currency_not_supported_for_method') && r5.body?.method === 'blik' && r5.body?.currency === 'EUR' && eq(r5.body?.allowedCurrencies, ['PLN']), show(r5.body));
 
   // ---------- D: BLIK EUR i błędy checkout
