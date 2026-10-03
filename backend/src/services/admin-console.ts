@@ -639,7 +639,7 @@ export async function adminBuilds(ctx: Ctx) {
     `SELECT error_code FROM aaps_builds WHERE status='error' AND error_code IS NOT NULL ORDER BY finished_at DESC NULLS LAST LIMIT 1`,
   )).rows[0];
   const recent = (await ctx.db.query(
-    `SELECT b.id, b.created_at, b.version, b.status, b.started_at, b.finished_at, a.email, i.subdomain
+    `SELECT b.id, b.created_at, b.version, b.status, b.started_at, b.finished_at, b.error_code, b.error_message, b.error_ref, a.email, i.subdomain
        FROM aaps_builds b
        JOIN accounts a ON a.id=b.account_id
        LEFT JOIN LATERAL (
@@ -672,6 +672,40 @@ export async function adminBuilds(ctx: Ctx) {
       version: r.version as string,
       status: r.status as string,
       durationMin: r.started_at && r.finished_at ? Math.max(0, Math.round((new Date(r.finished_at).getTime() - new Date(r.started_at).getTime()) / 60_000)) : null,
+      error: r.status === 'error' ? { code: (r.error_code as string | null) ?? null, message: (r.error_message as string | null) ?? null, ref: (r.error_ref as string | null) ?? null } : null,
     })),
+  };
+}
+
+/**
+ * GET /v1/admin/aaps/builds/:id – szczegóły buildu dla admina: błąd (kod, komunikat, ref, powód techniczny),
+ * dziennik etapów (ten sam co klient) i ogon logu hosta (do 60 linii, zamaskowany). Bez klucza i bez plików.
+ */
+export async function adminBuildDetail(ctx: Ctx, id: string) {
+  const r = (await ctx.db.query(
+    `SELECT b.id, b.created_at, b.version, b.status, b.stage, b.started_at, b.finished_at, b.attempts, b.source_commit,
+            b.error_code, b.error_message, b.error_ref, b.logs, b.admin_diag, a.email, i.subdomain
+       FROM aaps_builds b JOIN accounts a ON a.id = b.account_id
+       LEFT JOIN LATERAL (SELECT subdomain FROM instances WHERE subscription_id = b.subscription_id AND status <> 'deleted' ORDER BY created_at LIMIT 1) i ON true
+      WHERE b.id = $1`,
+    [id],
+  )).rows[0];
+  if (!r) throw new ProblemError(404, 'aaps_build_not_found', 'Build not found');
+  const diag = (r.admin_diag ?? null) as { detail?: string; hostTail?: string[] } | null;
+  return {
+    id: r.id as string,
+    at: new Date(r.created_at).toISOString(),
+    subdomain: (r.subdomain as string | null) ?? '—',
+    email: r.email as string,
+    version: r.version as string,
+    status: r.status as string,
+    stage: (r.stage as string | null) ?? null,
+    attempts: Number(r.attempts ?? 0),
+    sourceCommit: (r.source_commit as string | null) ?? null,
+    startedAt: r.started_at ? new Date(r.started_at).toISOString() : null,
+    finishedAt: r.finished_at ? new Date(r.finished_at).toISOString() : null,
+    error: r.status === 'error' ? { code: (r.error_code as string | null) ?? null, message: (r.error_message as string | null) ?? null, ref: (r.error_ref as string | null) ?? null, detail: diag?.detail ?? null } : null,
+    logs: (Array.isArray(r.logs) ? r.logs : []) as { at: string; text: string; level: string }[],
+    hostTail: Array.isArray(diag?.hostTail) ? diag!.hostTail! : [],
   };
 }

@@ -11,8 +11,8 @@ import type { ConsoleText } from '../consoleText';
 
 /* the admin console's shared data and small building blocks (1:1 the "Panel admina" mock-up) */
 
-export type Screen = 'overview' | 'clients' | 'resources' | 'grants' | 'payments' | 'builds' | 'logs' | 'pricing' | 'settings';
-export const SCREENS: Screen[] = ['overview', 'clients', 'resources', 'grants', 'payments', 'builds', 'logs', 'pricing', 'settings'];
+export type Screen = 'overview' | 'clients' | 'resources' | 'grants' | 'payments' | 'builds' | 'backups' | 'logs' | 'pricing' | 'settings';
+export const SCREENS: Screen[] = ['overview', 'clients', 'resources', 'grants', 'payments', 'builds', 'backups', 'logs', 'pricing', 'settings'];
 
 export type ClientStatus = 'active' | 'trial' | 'failed' | 'unpaid' | 'granted' | 'suspended';
 

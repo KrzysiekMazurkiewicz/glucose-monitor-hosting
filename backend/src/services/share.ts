@@ -125,7 +125,7 @@ export async function createShare(ctx: Ctx, accountId: string, subscriptionId: s
 
 /** DELETE /v1/me/share/:id – link przestaje działać od razu */
 export async function revokeShare(ctx: Ctx, accountId: string, id: string) {
-  if (!/^[0-9a-f-]{36}$/i.test(id)) throw new ProblemError(404, 'share_not_found', 'No such link');
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new ProblemError(404, 'share_not_found', 'No such link');
   const r = (await ctx.db.query('DELETE FROM share_links WHERE id=$1 AND account_id=$2 RETURNING instance_id', [id, accountId])).rows[0] as { instance_id: string } | undefined;
   if (!r) throw new ProblemError(404, 'share_not_found', 'No such link');
   await audit(ctx.db, ctx.clock.now(), { actorType: 'customer', actorId: accountId, action: 'share.link_revoked', entityType: 'instance', entityId: r.instance_id });

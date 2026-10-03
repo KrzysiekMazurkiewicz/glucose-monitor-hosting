@@ -233,7 +233,7 @@ Nic poza zasobami `glucohost-staging-*` i obrazem `glucohost-backend:staging` ni
 
 ## Panel backupów hosta (manifest skryptu na QNAP)
 
-Nocny backup (pg_dump, zrzuty Mongo, konfiguracja z `ENCRYPTION_KEY`, szyfrowanie GPG) robi **osobny skrypt na hoście**, nie ta aplikacja. Po przebiegu zapisuje `manifest.json`. API tylko go czyta (`BACKUP_MANIFEST_PATH`). Zlecenia „zrób teraz” i „usuń” zapisuje jako `run-now.json` albo `delete-<id>.json` w `BACKUP_REQUESTS_DIR` (atomowo, tryb `0600`). Skrypt zagląda tam co minutę.
+Nocny backup (pg_dump, zrzuty Mongo, konfiguracja z `ENCRYPTION_KEY`, szyfrowanie resticiem na dysk zewnętrzny i Google Drive) robi **osobny skrypt na hoście**, nie ta aplikacja: `backend/ops/backup/glucohost-backup.sh` (instalacja, cron i podłączenie panelu: `backend/ops/backup/README.md`). Katalog skryptu wskazuje `BACKUP_HOST_DIR` w `.env.staging` – compose montuje `state/` (tylko odczyt) i `requests/` do API. Po przebiegu zapisuje `manifest.json`. API tylko go czyta (`BACKUP_MANIFEST_PATH`). Zlecenia „zrób teraz” i „usuń” zapisuje jako `run-now.json` albo `delete-<id>.json` w `BACKUP_REQUESTS_DIR` (atomowo, tryb `0600`). Skrypt zagląda tam co minutę.
 
 Oba puste = panel wyłączony. Kontener nie dostaje roota, `docker.sock` ani katalogu z archiwami. Wolumen manifestu montuj tylko do odczytu, katalog zleceń tylko do zapisu. Odtwarzanie jest na QNAP-ie; w API nie ma pobierania ani restore.
 

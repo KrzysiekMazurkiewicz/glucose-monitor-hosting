@@ -113,6 +113,11 @@ export type ProblemCode =
   | 'telegram_unavailable'
   | 'recipient_not_found'
   | 'share_not_found'
+  | 'backup_not_configured'
+  | 'backup_manifest_invalid'
+  | 'backup_not_found'
+  | 'last_ok_backup'
+  | 'backup_run_too_soon'
   | 'share_limit_reached'
   | 'pin_required'
   | 'pin_invalid'
@@ -1328,7 +1333,25 @@ export interface AdminBuildsDto {
   runner: { name: string; state: 'working' | 'idle' | 'off'; current: { subdomain: string; version: string; stage: AapsBuildStage; progress: number; cpuPct: number; ramGb: number; ramTotalGb: number; etaMin: number } | null };
   queue: { position: number; subdomain: string; email: string; version: string; etaMin: number }[];
   stats: { queued: number; today: number; avgMin: number | null; errorsToday: number; lastError: string | null };
-  recent: { id: string; at: Iso; subdomain: string; email: string; version: string; status: AapsBuildStatus; durationMin: number | null }[];
+  recent: { id: string; at: Iso; subdomain: string; email: string; version: string; status: AapsBuildStatus; durationMin: number | null; error?: { code: string | null; message: string | null; ref: string | null } | null }[];
+}
+
+/** GET /v1/admin/aaps/builds/{id} – what went wrong: error, stage log and the host build.log tail (masked) */
+export interface AdminBuildDetailDto {
+  id: string;
+  at: Iso;
+  subdomain: string;
+  email: string;
+  version: string;
+  status: AapsBuildStatus;
+  stage: string | null;
+  attempts: number;
+  sourceCommit: string | null;
+  startedAt: Iso | null;
+  finishedAt: Iso | null;
+  error: { code: string | null; message: string | null; ref: string | null; detail: string | null } | null;
+  logs: { at: string; text: string; level: string }[];
+  hostTail: string[];
 }
 
 export type AdminLogWho = 'admin' | 'customer' | 'system' | 'billing';
@@ -1827,4 +1850,32 @@ export interface SharedViewDto {
     hypos: { count: number; night: number; severe: number };
     agp: ([number, number, number, number, number] | null)[];
   } | null;
+}
+
+/* ------------------------------------------------------------------ admin: host backups (GET /v1/admin/backups) */
+
+export type HostBackupTargetStatus = 'ok' | 'missing' | 'error' | 'unverified';
+export interface HostBackupDto {
+  id: string;
+  created_at: string;
+  kind: 'daily' | 'weekly' | 'monthly' | 'manual' | 'unknown';
+  size_bytes: number | null;
+  sha256: string;
+  status: 'ok' | 'partial' | 'error';
+  error: string | null;
+  targets: { name: 'external_disk' | 'google_drive'; status: HostBackupTargetStatus; error: string | null }[];
+}
+/** The QNAP backup script's manifest as the panel sees it (snake_case, as in openapi HostBackupPanel). */
+export interface HostBackupPanelDto {
+  configured: true;
+  /** when the script last wrote the manifest; null = never */
+  updated_at: string | null;
+  /** no successful copy within 26 h (or no manifest yet) */
+  stale: boolean;
+  last_restore_test: { at: string | null; ok: boolean | null; detail: string | null };
+  backups: HostBackupDto[];
+  pending_requests: { type: 'run_now' | 'delete'; backup_id: string | null; requested_at: string }[];
+  last_run: { kind: HostBackupDto['kind'] | null; started_utc: string | null; finished_utc: string | null; status: 'ok' | 'partial' | 'error' | 'running' | null; error: string | null } | null;
+  last_request: { type: string | null; id: string | null; status: 'ok' | 'rejected' | 'error' | null; time_utc: string | null; message: string | null } | null;
+  storage: { external_disk?: 'ok' | 'error'; google_drive?: 'ok' | 'error' | 'not_configured' } | null;
 }

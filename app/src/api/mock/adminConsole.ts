@@ -230,6 +230,7 @@ export function buildsOf(rows: AdminCustomerDto[], now: number): AdminBuildsDto 
   const recent: AdminBuildsDto['recent'] = rows.slice(0, 6).map((r, i) => ({
     id: `b_${r.subdomain}`, at: iso(now - (i * 3 + 1) * HOUR), subdomain: r.subdomain, email: r.email, version: i === 4 ? '3.4.2.5' : '3.4.2.6',
     status: i === 1 ? 'error' : i === 5 ? 'canceled' : 'done', durationMin: i === 5 ? null : 17 + Math.round(rnd(r.subdomain, 11) * 6),
+    error: i === 1 ? { code: 'aaps_build_failed', message: 'The build failed on our build server', ref: 'E-7F3A21' } : null,
   }));
   return {
     runner: { name: 'build-1', state: 'working', current: a ? { subdomain: a.subdomain, version: '3.4.2.6', stage: 'compile', progress: 62, cpuPct: 96, ramGb: 7.1, ramTotalGb: 8, etaMin: 8 } : null },

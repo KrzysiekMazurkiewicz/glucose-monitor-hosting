@@ -59,7 +59,7 @@ async function readHostArtifacts(ctx: Ctx, row: BuildRow): Promise<{ commit: str
         const len = Math.min(st.size, 64 * 1024);
         const buf = Buffer.alloc(len);
         await fh.read(buf, 0, len, st.size - len);
-        tail.push(...buf.toString('utf8').split('\n').filter((l) => l.trim()).slice(-25));
+        tail.push(...buf.toString('utf8').split('\n').filter((l) => l.trim()).slice(-60));
       } finally { await fh.close(); }
     }
   } catch { /* brak logu hosta */ }
@@ -108,9 +108,12 @@ async function fail(ctx: Ctx, tx: Tx, row: BuildRow, now: Date, code: string, me
   for (const l of art.tail.slice(-8)) logs = addLog({ ...row, logs }, now, l, 'info', secrets, [ctx.aaps!.runner.keyDirBase(), ctx.aaps!.vault.root]);
   logs = addLog({ ...row, logs }, now, `Build failed: ${message}`, 'error');
   const ref = `E-${randomBytes(3).toString('hex').toUpperCase()}`;
+  // dla admina: powód techniczny i dłuższy ogon logu hosta (zamaskowany jak dziennik klienta)
+  const hide = [ctx.aaps!.runner.keyDirBase(), ctx.aaps!.vault.root];
+  const diag = { detail: sanitizeLogLine(detail, secrets, hide).slice(0, 500), hostTail: art.tail.map((l) => sanitizeLogLine(l, secrets, hide).slice(0, 400)) };
   await tx.query(
-    `UPDATE aaps_builds SET status='error', finished_at=$2, error_code=$3, error_message=$4, error_ref=$5, counts_to_limit=$6, logs=$7::jsonb, source_commit=COALESCE(source_commit,$8) WHERE id=$1`,
-    [row.id, now, code, message, ref, countsToLimit, JSON.stringify(logs), art.commit],
+    `UPDATE aaps_builds SET status='error', finished_at=$2, error_code=$3, error_message=$4, error_ref=$5, counts_to_limit=$6, logs=$7::jsonb, source_commit=COALESCE(source_commit,$8), admin_diag=$9::jsonb WHERE id=$1`,
+    [row.id, now, code, message, ref, countsToLimit, JSON.stringify(logs), art.commit, JSON.stringify(diag)],
   );
   await audit(tx, now, { actorType: 'system', action: 'aaps.build.error', entityType: 'aaps_build', entityId: row.id, meta: { code, ref, detail: detail.slice(0, 200) } });
   await notify(ctx, tx, { ...row, error_ref: ref }, now, 'failed');

@@ -71,6 +71,12 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
+    volumes:
+      # Panel kopii zapasowych (konsola admina): manifest skryptu kopii z hosta tylko do odczytu, katalog zleceń
+      # („zrób teraz”, „usuń”) do zapisu (uid 1000). BACKUP_HOST_DIR = katalog skryptu na QNAP-ie (backend/ops/backup/README.md).
+      # Puste BACKUP_MANIFEST_PATH / BACKUP_REQUESTS_DIR w .env.staging = panel wyłączony, montowanie niczego nie zmienia.
+      - ${BACKUP_HOST_DIR:-./host-backup}/state:/backup/state:ro
+      - ${BACKUP_HOST_DIR:-./host-backup}/requests:/backup/requests
     mem_limit: 256m
     read_only: true
     tmpfs: ["/tmp"]

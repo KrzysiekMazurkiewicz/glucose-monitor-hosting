@@ -1796,6 +1796,20 @@ paths:
         '403': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/aaps/builds/{id}:
+    get:
+      tags: [admin]
+      summary: Szczegóły buildu APK dla admina – błąd, dziennik etapów i ogon logu hosta (bez klucza i plików)
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminBuildDetail' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/admin/logs:
     get:
       tags: [admin]
@@ -3485,6 +3499,37 @@ components:
               version: { type: string }
               status: { enum: [queued, building, done, error, canceled] }
               durationMin: { type: [number, 'null'] }
+              error:
+                type: [object, 'null']
+                description: 'Tylko przy status=error: kod, komunikat i ref błędu (szczegóły: GET /v1/admin/aaps/builds/{id}).'
+                properties:
+                  code: { type: [string, 'null'] }
+                  message: { type: [string, 'null'] }
+                  ref: { type: [string, 'null'] }
+    AdminBuildDetail:
+      type: object
+      required: [id, at, subdomain, email, version, status, stage, attempts, sourceCommit, startedAt, finishedAt, error, logs, hostTail]
+      properties:
+        id: { type: string, format: uuid }
+        at: { type: string, format: date-time }
+        subdomain: { type: string }
+        email: { type: string }
+        version: { type: string }
+        status: { enum: [queued, building, done, error, canceled] }
+        stage: { type: [string, 'null'] }
+        attempts: { type: integer }
+        sourceCommit: { type: [string, 'null'] }
+        startedAt: { type: [string, 'null'], format: date-time }
+        finishedAt: { type: [string, 'null'], format: date-time }
+        error:
+          type: [object, 'null']
+          properties:
+            code: { type: [string, 'null'] }
+            message: { type: [string, 'null'] }
+            ref: { type: [string, 'null'] }
+            detail: { type: [string, 'null'], description: 'Powód techniczny z dispatchera (np. host exit 1, build timeout); null dla błędów sprzed migracji 024.' }
+        logs: { type: array, items: { type: object, properties: { at: { type: string }, text: { type: string }, level: { type: string } } } }
+        hostTail: { type: array, items: { type: string }, description: 'Do 60 ostatnich linii build.log hosta z chwili błędu, zamaskowane (hasła klucza, ścieżki hosta).' }
     AdminLog:
       type: object
       required: [id, at, who, text, target]

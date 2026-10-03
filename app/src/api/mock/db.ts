@@ -19,6 +19,7 @@ import type {
 import type { MockAaps } from './aaps';
 import type { MockSupplies } from './gear';
 import type { MockAlerts } from './alerts';
+import type { HostBackupPanelDto } from '../types';
 import type { MockShareLink, MockShifts } from './care';
 import type { MockConsole } from './adminConsole';
 import type { CatalogPlan } from './catalog';
@@ -140,6 +141,8 @@ export interface Db {
   promoCodes?: PromoCodeDto[];
   /** Pakiet szkolny per subscription: the card and the teacher link token */
   school?: Record<string, { card: SchoolCardInput; token: string | null; tokenAt: string | null; viewedAt: string | null; expiresAt?: string | null }>;
+  /** admin: the QNAP backup manifest the mock serves (missing = a demo history); null = panel not configured */
+  hostBackups?: HostBackupPanelDto | null;
   /** Dyżury of the account */
   shifts?: MockShifts;
   /** Udostępnianie: read-only links (token and PIN kept only in the mock) */

@@ -1,6 +1,6 @@
 import { useApi } from '@/api/context';
-import type { AdminBuildsDto, AdminLogDto, AdminLogWho, AdminSettingsDto } from '@/api/types';
-import { useState } from 'react';
+import type { AdminBuildDetailDto, AdminBuildsDto, AdminLogDto, AdminLogWho, AdminSettingsDto } from '@/api/types';
+import { Fragment, useState } from 'react';
 import { useLive } from '@/components/Live';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { toProblem } from '@/api/problem';
@@ -27,6 +27,8 @@ export function Builds() {
   const api = useApi();
   const builds = useAsync<AdminBuildsDto>((signal) => api.getAdminBuilds({ signal }), [api]);
   const b = builds.data;
+  const [open, setOpen] = useState<string | null>(null);
+  const E = ERR_TEXT[lang.slice(0, 2)] ?? ERR_TEXT.en!;
   const dt = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   return (
     <>
@@ -86,13 +88,28 @@ export function Builds() {
                 <table className="w-full min-w-[640px] border-collapse text-[0.8rem]" data-testid="admin-builds">
                   <tbody>
                     {d.recent.map((r) => (
-                      <tr key={r.id} className="border-b border-border last:border-b-0">
-                        <td className="whitespace-nowrap px-[22px] py-3 tabular-nums text-muted">{dt.format(new Date(r.at))}</td>
-                        <td className="px-2 py-3"><b className={cn('block', mono)}>{r.subdomain}</b><span className="text-[0.75rem] text-muted">{r.email}</span></td>
-                        <td className="px-2 py-3 text-muted">AAPS {r.version}</td>
-                        <td className="px-2 py-3"><Pill className={B_TONE[r.status]}>{T.bStatus[r.status]}</Pill></td>
-                        <td className="px-[22px] py-3 text-right tabular-nums">{r.durationMin != null ? fill(T.bk.avgV, { n: r.durationMin }) : '—'}</td>
-                      </tr>
+                      <Fragment key={r.id}>
+                        <tr className="border-b border-border last:border-b-0">
+                          <td className="whitespace-nowrap px-[22px] py-3 tabular-nums text-muted">{dt.format(new Date(r.at))}</td>
+                          <td className="px-2 py-3"><b className={cn('block', mono)}>{r.subdomain}</b><span className="text-[0.75rem] text-muted">{r.email}</span></td>
+                          <td className="px-2 py-3 text-muted">AAPS {r.version}</td>
+                          <td className="px-2 py-3">
+                            {r.status === 'error' ? (
+                              <button type="button" className="inline-flex items-center gap-1.5" aria-expanded={open === r.id} onClick={() => setOpen((x) => (x === r.id ? null : r.id))} data-testid="admin-build-error">
+                                <Pill className={B_TONE.error}>{T.bStatus.error}</Pill>
+                                <span className="text-[0.75rem] font-semibold text-primary underline">{open === r.id ? E.hide : E.show}</span>
+                              </button>
+                            ) : <Pill className={B_TONE[r.status]}>{T.bStatus[r.status]}</Pill>}
+                            {r.status === 'error' && r.error?.code ? <span className={cn('mt-0.5 block text-[0.7rem] text-muted', mono)}>{r.error.code}{r.error.ref ? ` · ${r.error.ref}` : ''}</span> : null}
+                          </td>
+                          <td className="px-[22px] py-3 text-right tabular-nums">{r.durationMin != null ? fill(T.bk.avgV, { n: r.durationMin }) : '—'}</td>
+                        </tr>
+                        {open === r.id ? (
+                          <tr className="border-b border-border bg-surface2/60">
+                            <td colSpan={5} className="px-[22px] py-4"><BuildError id={r.id} /></td>
+                          </tr>
+                        ) : null}
+                      </Fragment>
                     ))}
                   </tbody>
                 </table>
@@ -102,6 +119,76 @@ export function Builds() {
         </div>
       </section>
     </>
+  );
+}
+
+const ERR_TEXT: Record<string, { show: string; hide: string; h: string; code: string; msg: string; ref: string; detail: string; stage: string; attempts: string; commit: string; times: string; logsH: string; tailH: string; tailNone: string; copy: string; copied: string; hint: string }> = {
+  pl: {
+    show: 'szczegóły', hide: 'zwiń', h: 'Co poszło nie tak', code: 'Kod', msg: 'Komunikat', ref: 'Numer zgłoszenia', detail: 'Powód techniczny', stage: 'Etap',
+    attempts: 'Próby', commit: 'Commit AAPS', times: 'Start / koniec', logsH: 'Dziennik buildu', tailH: 'Koniec logu kompilacji (build.log)',
+    tailNone: 'Brak logu hosta – błąd wystąpił przed kompilacją albo build jest sprzed tej zmiany.', copy: 'Kopiuj raport', copied: 'Skopiowano raport błędu',
+    hint: 'Raport nie zawiera haseł klucza ani ścieżek serwera – możesz go wkleić, żeby poprawić błąd.',
+  },
+  en: {
+    show: 'details', hide: 'hide', h: 'What went wrong', code: 'Code', msg: 'Message', ref: 'Reference', detail: 'Technical reason', stage: 'Stage',
+    attempts: 'Attempts', commit: 'AAPS commit', times: 'Start / end', logsH: 'Build log', tailH: 'End of the compile log (build.log)',
+    tailNone: 'No host log – the error happened before compiling or the build predates this change.', copy: 'Copy report', copied: 'Error report copied',
+    hint: 'The report has no key passwords or server paths – you can paste it to get the error fixed.',
+  },
+};
+
+/** the error of one APK build: code, message, technical reason, the stage log and the host build.log tail, with "Copy report" */
+function BuildError({ id }: { id: string }) {
+  const { lang } = useConsole();
+  const E = ERR_TEXT[lang.slice(0, 2)] ?? ERR_TEXT.en!;
+  const api = useApi();
+  const { toast } = useLive();
+  const d = useAsync<AdminBuildDetailDto>((signal) => api.getAdminBuild(id, { signal }), [api, id]);
+  if (d.status === 'error' && !d.data) return <ProblemAlert problem={d.error} onRetry={d.reload} className="mb-0!" />;
+  if (!d.data) return <div className="h-24 animate-pulse rounded-lg bg-surface2" aria-hidden="true" />;
+  const b = d.data;
+  const report = [
+    `GlucoHost – błąd buildu APK`,
+    `build: ${b.id}`,
+    `osoba: ${b.subdomain} (${b.email})`,
+    `AAPS: ${b.version}${b.sourceCommit ? ` @ ${b.sourceCommit}` : ''}`,
+    `etap: ${b.stage ?? '—'} · próby: ${b.attempts}`,
+    `start: ${b.startedAt ?? '—'} · koniec: ${b.finishedAt ?? '—'}`,
+    `kod: ${b.error?.code ?? '—'} · ref: ${b.error?.ref ?? '—'}`,
+    `komunikat: ${b.error?.message ?? '—'}`,
+    `powód: ${b.error?.detail ?? '—'}`,
+    '',
+    '--- dziennik ---',
+    ...b.logs.map((l) => `${l.at} [${l.level}] ${l.text}`),
+    '',
+    '--- build.log (koniec) ---',
+    ...(b.hostTail.length ? b.hostTail : ['(brak)']),
+  ].join('\n');
+  const kv: [string, string][] = [
+    [E.code, b.error?.code ?? '—'], [E.ref, b.error?.ref ?? '—'], [E.msg, b.error?.message ?? '—'], [E.detail, b.error?.detail ?? '—'],
+    [E.stage, b.stage ?? '—'], [E.attempts, String(b.attempts)], [E.commit, b.sourceCommit ?? '—'],
+  ];
+  return (
+    <div className="flex flex-col gap-3" data-testid="admin-build-detail">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <b className="text-[0.9rem]">{E.h}</b>
+        <button type="button" className={btnGhost} onClick={() => void navigator.clipboard?.writeText(report).then(() => toast(E.copied), () => undefined)} data-testid="admin-build-copy">{E.copy}</button>
+      </div>
+      <dl className="m-0 grid gap-x-6 gap-y-1 text-[0.8rem] sm:grid-cols-2">
+        {kv.map(([k, v]) => <div key={k} className="flex gap-2"><dt className="shrink-0 text-muted">{k}:</dt><dd className={cn('m-0 min-w-0 break-words', mono)}>{v}</dd></div>)}
+      </dl>
+      <div>
+        <span className="mb-1 block text-[0.75rem] font-semibold text-muted">{E.logsH}</span>
+        <pre className={cn('m-0 max-h-48 overflow-auto rounded-lg bg-[#14201E] p-3 text-[0.72rem] leading-relaxed text-[#D6E4E0]', mono)}>{b.logs.map((l) => `${l.at.slice(11, 19)} ${l.level === 'error' ? '✖' : '·'} ${l.text}`).join('\n') || '—'}</pre>
+      </div>
+      <div>
+        <span className="mb-1 block text-[0.75rem] font-semibold text-muted">{E.tailH}</span>
+        {b.hostTail.length
+          ? <pre className={cn('m-0 max-h-72 overflow-auto rounded-lg bg-[#14201E] p-3 text-[0.72rem] leading-relaxed text-[#F2C9C9]', mono)} data-testid="admin-build-tail">{b.hostTail.join('\n')}</pre>
+          : <p className="m-0 text-[0.8rem] text-muted">{E.tailNone}</p>}
+      </div>
+      <p className="m-0 text-[0.75rem] text-muted">{E.hint}</p>
+    </div>
   );
 }
 
