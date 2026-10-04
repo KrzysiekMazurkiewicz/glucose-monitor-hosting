@@ -85,6 +85,12 @@ Every grant, revoke, seat change and webhook resolution should also write a log 
 
 The "To refund" filter and badge come from `paidWhileAdminSuspended` / `unrefundedPayments` (unchanged).
 
+## Plans › feature matrix and the APK builder flag
+
+`GET /v1/admin/plans` and `PUT /v1/admin/plans/{id}` edit each plan's `features`. The matrix saves only plans whose feature set changed, and previews each of them with `POST /v1/admin/plans/{id}/features/preview` (the response is still per plan; the screen lists those counts together).
+
+`AAPS_BUILDER_ENABLED` is `builderEnabled` on `GET /v1/me/aaps/builder`. An admin session is `403 forbidden` on `/v1/me/*`, and `GET /v1/admin/settings` (`AdminSettingsDto`) has no builder flag. The plans screen therefore treats `GET /v1/admin/aaps/builds` → `runner.state === "off"` as “the builder is switched off”. The backend sets `off` only when the flag is false **and** no build is currently running, so a build that is still finishing hides the warning. A plan that includes `aaps_build` cannot be put on sale while that signal is off.
+
 ## Still not in the backend (left as the UI left them)
 
 - Adding administrators and roles (Support / Finance): the button stays disabled ("soon"). `GET /v1/admin/settings` lists existing `role=admin` accounts as `owner`.

@@ -2383,7 +2383,11 @@ export class MockApi implements GlucoApi {
   async getAdminBuilds(o?: CallOptions): Promise<AdminBuildsDto> {
     await this.gate(o);
     this.requireAdmin();
-    return structuredClone(buildsOf(this.db.adminCustomers, Date.now()));
+    const dto = buildsOf(this.db.adminCustomers, Date.now());
+    // Backend: runner.state is `off` only when AAPS_BUILDER_ENABLED is false and nothing is building.
+    // The mock scenario has no in-flight build, so the flag alone is `off` (the plans screen reads this).
+    if (this.db.aapsBuilderOff) dto.runner = { name: dto.runner.name, state: 'off', current: null };
+    return structuredClone(dto);
   }
 
   async getAdminBuild(id: string, o?: CallOptions): Promise<AdminBuildDetailDto> {
