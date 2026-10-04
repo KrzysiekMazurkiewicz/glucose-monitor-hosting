@@ -49,5 +49,19 @@ main() {
   done
   echo "po $((i*3)) s: api=$a orchestrator=$o"
   [ "$a" = healthy ] && [ "$o" = healthy ] || echo "UWAGA: nie ma stanu healthy, rozważ cofnięcie (09-rollback.sh) i pokaż surowe logi"
+  # Po odtworzeniu api nginx (kontener web) może trzymać stary adres IP api i zwracać 502: compose odtwarza api i orchestrator równolegle i ich adresy
+  # w sieci stosu mogą się zamienić. Łagodne przeładowanie konfiguracji (nginx -s reload) wymusza ponowne rozwiązanie nazwy api. Kontener web NIE jest
+  # restartowany, trwające połączenia nie są przerywane.
+  echo "=== nginx (web) -> api po odtworzeniu"
+  if docker exec glucohost-staging-web-1 wget -q -O /dev/null http://127.0.0.1/healthz 2>/dev/null; then
+    echo "nginx widzi api (200), przeładowanie niepotrzebne"
+  else
+    echo "nginx trzyma stary adres api (błąd proxy): nginx -s reload w kontenerze web (bez restartu kontenera)"
+    docker exec glucohost-staging-web-1 nginx -t 2>&1 | cut -c1-160
+    docker exec glucohost-staging-web-1 nginx -s reload 2>&1 | cut -c1-160
+    sleep 3
+    printf '/healthz przez nginx po przeładowaniu: '; docker exec glucohost-staging-web-1 wget -q -O - http://127.0.0.1/healthz 2>&1 | head -c 120; echo
+    printf '/readyz przez nginx po przeładowaniu: '; docker exec glucohost-staging-web-1 wget -q -O - http://127.0.0.1/readyz 2>&1 | head -c 160; echo
+  fi
 }
 main </dev/null
