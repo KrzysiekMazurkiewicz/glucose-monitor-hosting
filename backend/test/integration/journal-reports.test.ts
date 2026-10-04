@@ -148,7 +148,7 @@ describe('raporty /v1/me/reports, CSV i pytania do lekarza', () => {
     const res = await h.app.inject({ method: 'GET', url: '/v1/me/reports/export.csv?days=14', headers: { authorization: `Bearer ${a.token}` } });
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toMatch(/^text\/csv/);
-    expect(res.headers['content-disposition']).toMatch(/attachment; filename="glucohost-jrcsv01-14d-\d{4}-\d{2}-\d{2}\.csv"/);
+    expect(res.headers['content-disposition']).toMatch(/attachment; filename="glucarehub-jrcsv01-14d-\d{4}-\d{2}-\d{2}\.csv"/);
     const lines = res.body.replace(/^﻿/, '').trim().split('\r\n');
     expect(lines[0]).toBe('time_utc,time_local (Europe/Warsaw),type,glucose_mgdl,glucose_mmol,carbs_g,insulin_u,minutes,hba1c_pct,title,tags,note');
     expect(lines.filter((l) => l.includes(',glucose,')).length).toBeGreaterThan(800);

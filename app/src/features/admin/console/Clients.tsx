@@ -43,7 +43,7 @@ export function Clients() {
     const blob = new Blob([csv(rows, (c) => statusOf(c, grants.data))], { type: 'text/csv;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = 'glucohost-clients.csv';
+    a.download = 'glucarehub-clients.csv';
     a.click();
     URL.revokeObjectURL(a.href);
   }
