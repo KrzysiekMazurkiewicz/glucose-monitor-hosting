@@ -80,7 +80,7 @@ export class CutoverRefused extends Error {
 export function assertCutoverDomains(config: { baseDomain: string; legacyBaseDomain: string }): void {
   if (!config.legacyBaseDomain || config.legacyBaseDomain === config.baseDomain) {
     throw new CutoverConfigError(
-      'domain:cutover: BASE_DOMAIN must differ from LEGACY_BASE_DOMAIN. This process does not know the new domain. Run a one-off container with the new env already set (BASE_DOMAIN=glucarehub.com, empty INSTANCE_HOST_SUFFIX, LEGACY_BASE_DOMAIN=xyz-365.com, LEGACY_INSTANCE_HOST_SUFFIX=-gh) and the full staging env. Do not docker exec into the old API.',
+      'domain:cutover: BASE_DOMAIN must differ from LEGACY_BASE_DOMAIN. This process does not know the new domain. Run a one-off container with the new env already set (BASE_DOMAIN is the new domain, INSTANCE_HOST_SUFFIX is empty, LEGACY_BASE_DOMAIN and LEGACY_INSTANCE_HOST_SUFFIX are the old domain and suffix) and the full staging env. Do not docker exec into the old API.',
     );
   }
 }
