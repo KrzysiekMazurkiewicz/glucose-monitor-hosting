@@ -42,15 +42,20 @@ for n in "$PG" "$ND"; do
   if docker ps -a --format '{{.Names}}' | grep -qx "$n"; then echo "Kontener $n już istnieje. Usuń go ręcznie (docker rm -f $n), jeśli to pozostałość po poprzednim teście." >&2; exit 1; fi
 done
 
+BUILD_CFG=""
 cleanup() {
   docker rm -fv "$ND" "$PG" >/dev/null 2>&1 || true   # -v: usuwa też anonimowy wolumen Postgresa
   docker network rm "$NET" >/dev/null 2>&1 || true
+  [ -z "$BUILD_CFG" ] || rm -rf "$BUILD_CFG"
 }
 trap cleanup EXIT
 
 if ! docker image inspect "$TOOLS_IMAGE" >/dev/null 2>&1; then
   echo "Buduję obraz $TOOLS_IMAGE (node + openssl, jq, git), jednorazowo..."
-  printf 'FROM %s\nRUN apt-get update && apt-get install -y --no-install-recommends openssl jq git ca-certificates && rm -rf /var/lib/apt/lists/*\n' "$NODE_IMAGE" | docker build -q -t "$TOOLS_IMAGE" - >/dev/null
+  # Container Station kieruje konfigurację dockera zwykłego użytkownika do .qpkg/container-station/homes/<user>, którego to konto nie utworzy
+  # (docker build/buildx: "mkdir ...: permission denied"). Własny, tymczasowy DOCKER_CONFIG obok kopii repo, sprzątany w trapie.
+  BUILD_CFG="$(mktemp -d "$REPO_DIR.dockercfg.XXXXXX")"
+  printf 'FROM %s\nRUN apt-get update && apt-get install -y --no-install-recommends openssl jq git ca-certificates && rm -rf /var/lib/apt/lists/*\n' "$NODE_IMAGE" | DOCKER_CONFIG="$BUILD_CFG" docker build -q -t "$TOOLS_IMAGE" - >/dev/null
 fi
 
 docker network inspect "$NET" >/dev/null 2>&1 || docker network create "$NET" >/dev/null
