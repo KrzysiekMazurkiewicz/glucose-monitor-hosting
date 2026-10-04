@@ -16,8 +16,32 @@ Domyślnie `./host-backup` **względem tego pliku compose**. W stagingu domyśln
 | `$BACKUP_HOST_DIR/private/` | `/ctl/private` | tylko kontener (kopia robocza `rclone.conf`, log narzędzi) |
 | `$BACKUP_HOST_DIR/secrets/` | `/run/secrets` (`:ro`) | tylko kontener |
 | `$BACKUP_DISK_DIR` (domyślnie `./host-backup/disk`) | `/backup` | repozytorium restic na dysku |
-| `$STAGING_DIR` | `/src/gh` (`:ro`) | `.env.staging` i compose — tylko odczyt |
+| `$STAGING_DIR` | `/src/gh` (`:ro`) | katalog główny stosu (z `backend/deploy/staging` i `docker-compose.aaps.yml`): pliki `.env*`, compose, traefik, nginx, front — tylko odczyt, w snapshocie w całości |
 | `$VAULT_DIR` | `/src/vault` (`:ro`) | vault — tylko odczyt |
+| `$EXTRA_NPM_DIR` (opcjonalnie, `docker-compose.extra.yml`) | `/src/extra/npm` (`:ro`) | dane Nginx Proxy Manager — każdy podkatalog `/src/extra/*` trafia do snapshotu |
+
+## Co obejmuje kopia (całe środowisko)
+
+Jeden snapshot restic (`--host glucohost-backup`) zawiera wszystko, czego trzeba do postawienia środowiska na nowym sprzęcie:
+
+| Element środowiska | W kopii | Ścieżka w snapshocie |
+|---|---|---|
+| Postgres (cała baza aplikacji, także zaszyfrowane sekrety instancji) | tak, `pg_dump -Fc` | `/ctl/work/staging/postgres.dump` |
+| Mongo, bazy Nightscoutów `ns_*` | tak, jedno archiwum na bazę | `/ctl/work/staging/mongo-ns_*.archive` |
+| Użytkownicy Mongo instancji | **nie** (odtwarza je `restore:instances` z Postgresa i `ENCRYPTION_KEY`) | — |
+| `.env.staging`, `.env.testmode` (m.in. `ENCRYPTION_KEY`, hasła baz) | tak, szyfrowane z resztą repozytorium; `components.config` = `error`, gdy w `.env` brakuje klucza | `/ctl/work/staging/config/deploy-staging/` i `/src/gh/...` |
+| Pliki compose (base, test-mode, stripe, `docker-compose.aaps.yml`) | tak | `/ctl/work/staging/config/` i `/src/gh/...` |
+| Traefik (konfiguracja statyczna, `00-only-npm.yml` z adresem NPM, pliki tras instancji), nginx, front `web/`, skrypty stosu | tak, cały katalog stosu | `/src/gh/...` |
+| Vault APK i klucze AAPS zapisane w vaulcie | tak | `/src/vault/...` |
+| Klucze AAPS w `/dev/shm` (pamięć RAM) | **nie**, ulotne z założenia | — |
+| Redis (kolejki BullMQ) | **nie**: stan jest w Postgresie, osierocone zadania nadrabia sweeper | — |
+| Obrazy Docker (api, orchestrator, Nightscout) | **nie**: budujesz z repo i `docker pull $NS_IMAGE` | — |
+| Nginx Proxy Manager (hosty proxy, certyfikaty) | opcjonalnie (`docker-compose.extra.yml`) | `/src/extra/npm/...` |
+| Hasło restic, `rclone.conf` (token Google Drive) | **nie, celowo**: trzymaj poza NAS-em | — |
+
+Katalog stosu wraca jednym poleceniem: `restic restore <id>:/src/gh --target <nowy katalog stosu>`. Wykluczenia stosu są zakotwiczone w `$SRC_GH` (nie dotykają zrzutów ani vaultu): `node_modules`, `.git`, `dist`, `coverage`, `backups`, `host-backup`, `secrets`, `*.log`, `web.step*`, a globalnie `*.bak-*`. `BACKUP_STACK_TREE=0` wyłącza kopię katalogu stosu. Test odtworzenia sprawdza, że katalog stosu jest w snapshocie (`stack_tree` w `last_restore_test`) i że odtworzony `.env` ma `ENCRYPTION_KEY` oraz hasła baz.
+
+Pełna procedura po utracie sprzętu: [`../RUNBOOK-ODTWARZANIE.md`](../RUNBOOK-ODTWARZANIE.md). Narzędzia z tego obrazu (`restic`, `pg_restore`, `mongorestore`) służą do odtworzenia; `scripts/restore.sh` tworzy pliki sekretów z odtworzonego `.env` i wczytuje bazy bez wpisywania haseł w argumenty.
 
 W repozytorium jest `manifest.json` jako **przykład kształtu** (szkielet). Żywy plik powstaje w `state/manifest.json`. `state/` nie może zawierać sekretów: panel montuje go do API.
 
@@ -112,4 +136,12 @@ restic -r /sciezka/do/dysku/restic snapshots --host glucohost-backup
 restic -r /sciezka/do/dysku/restic restore <id> --target /sciezka/odtworzone
 ```
 
-Z Google Drive: remote `gdrive` i `restic -r rclone:gdrive:glucohost-restic`. W odtworzonym drzewie są `postgres.dump` (format custom, `pg_restore`), `mongo-ns_*.archive`, `config/` (w tym `.env.staging` z `ENCRYPTION_KEY`) i vault. Pełna kolejność po utracie NAS-a, z listą rzeczy trzymanych poza urządzeniem: [`../RUNBOOK-ODTWARZANIE.md`](../RUNBOOK-ODTWARZANIE.md).
+Z Google Drive: remote `gdrive` i `restic -r rclone:gdrive:glucohost-restic`. Części snapshotu odtwarzasz osobno, każdą jednym poleceniem (`<id>` z `restic snapshots`):
+
+```sh
+restic -r <repo> restore <id>:/ctl/work/staging --target /out/dump    # postgres.dump, mongo-ns_*.archive, config/
+restic -r <repo> restore <id>:/src/gh --target /out/stack             # katalog stosu (compose, .env*, traefik, nginx, web)
+restic -r <repo> restore <id>:/src/vault --target /out/vault          # vault
+```
+
+Bazy wczytuje `scripts/restore.sh` z tego obrazu (`secrets`, `postgres`, `mongo`), a instancje Nightscout (użytkownicy Mongo, kontenery, trasy) `restore:instances` w orchestratorze. Pełna kolejność po utracie NAS-a, z listą rzeczy trzymanych poza urządzeniem: [`../RUNBOOK-ODTWARZANIE.md`](../RUNBOOK-ODTWARZANIE.md).

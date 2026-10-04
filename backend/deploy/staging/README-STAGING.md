@@ -248,7 +248,8 @@ docker compose --env-file .env.staging stop api
 ./restore-db.sh backups/glucohost-<data>.sql.gz # najpierw kopia bieżącej bazy, potem transakcja; wymaga wpisania TAK. Cofnięcie: ./restore-db.sh backups/pre-restore-<data>.sql.gz
 docker compose --env-file .env.staging start api
 ```
-Kopia **nie zawiera `ENCRYPTION_KEY`** – trzymaj go osobno. Skrypty `backup-db.sh`/`restore-db.sh` sprawdzono tylko składniowo (`bash -n`); **pg_dump/restore nie były uruchomione** (brak Dockera na maszynie, na której przygotowano pakiet). Wolumen Postgresa można też skopiować na zatrzymanym kontenerze.
+`backup-db.sh` to ręczna, doraźna kopia samej bazy Postgres (np. przed wdrożeniem). **Kopią całego środowiska** (Postgres, Mongo, `.env`, katalog stosu, vault, w tym `ENCRYPTION_KEY` w zaszyfrowanym repozytorium) jest kontener `ops/backup/container`; odtworzenie od zera, także na innym sprzęcie: [`ops/backup/RUNBOOK-ODTWARZANIE.md`](../../ops/backup/RUNBOOK-ODTWARZANIE.md).
+Kopia z `backup-db.sh` **nie zawiera `ENCRYPTION_KEY`** – trzymaj go osobno. Skrypty `backup-db.sh`/`restore-db.sh` sprawdzono tylko składniowo (`bash -n`); **pg_dump/restore nie były uruchomione** (brak Dockera na maszynie, na której przygotowano pakiet). Wolumen Postgresa można też skopiować na zatrzymanym kontenerze.
 
 ## Co zostało zweryfikowane, a co NIE
 **Zweryfikowane (maszyna deweloperska, bez Dockera):**
