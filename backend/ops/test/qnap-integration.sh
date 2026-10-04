@@ -14,6 +14,10 @@
 #   SRC=/share/Container/glucohost-test/backend ./qnap-integration.sh                 # domyślnie: testy cutoveru + trasy + schemat
 #   SRC=... ./qnap-integration.sh test/integration/domain-cutover.test.ts             # własny filtr plików
 #   SRC=... ALL=1 ./qnap-integration.sh                                               # cały zestaw backendu (wolniej)
+# Obraz testowy `ghtest-node-tools` powstaje raz (node + openssl, jq, git: wymagają ich testy kopii zapasowych) i zostaje do ponownego użycia;
+# usuń go, gdy niepotrzebny: docker rmi ghtest-node-tools:1. Całe repo (rodzic katalogu SRC) jest montowane jako /repo i dostaje `git init`,
+# bo test .gitignore woła `git check-ignore` względem katalogu głównego repo (kopia z `git archive` nie ma .git).
+# Na QNAP-ie nie ma nohup: w tle uruchamiaj tak: ( trap '' HUP; ALL=1 SRC=... bash ...qnap-integration.sh > log 2>&1 ) &
 # Zmienne: PG_IMAGE (domyślnie postgres:18-alpine), NODE_IMAGE (node:24-bookworm-slim), PG_MEM (512m), NODE_MEM (2g).
 set -euo pipefail
 
@@ -22,12 +26,15 @@ PG_IMAGE="${PG_IMAGE:-postgres:18-alpine}"
 NODE_IMAGE="${NODE_IMAGE:-node:24-bookworm-slim}"
 PG_MEM="${PG_MEM:-512m}"
 NODE_MEM="${NODE_MEM:-2g}"
+TOOLS_IMAGE="ghtest-node-tools:1"
 NET=ghtest-net
 PG=ghtest-pg
 ND=ghtest-node
 
+REPO_DIR="$(cd "$SRC/.." && pwd)"
 [ -f "$SRC/package.json" ] && [ -d "$SRC/test" ] || { echo "SRC nie wygląda na katalog backend (brak package.json albo test/): $SRC" >&2; exit 1; }
 case "$SRC" in *glucohost-staging*) echo "SRC wskazuje na katalog stagingu. Użyj osobnej, rozpakowanej kopii." >&2; exit 1;; esac
+command -v docker >/dev/null 2>&1 || export PATH="$PATH:/share/CACHEDEV1_DATA/.qpkg/container-station/bin"
 command -v docker >/dev/null || { echo "Brak docker w PATH (Container Station)." >&2; exit 1; }
 
 # nie nadpisuj cudzych zasobów o tych samych nazwach
@@ -40,6 +47,11 @@ cleanup() {
   docker network rm "$NET" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
+
+if ! docker image inspect "$TOOLS_IMAGE" >/dev/null 2>&1; then
+  echo "Buduję obraz $TOOLS_IMAGE (node + openssl, jq, git), jednorazowo..."
+  printf 'FROM %s\nRUN apt-get update && apt-get install -y --no-install-recommends openssl jq git ca-certificates && rm -rf /var/lib/apt/lists/*\n' "$NODE_IMAGE" | docker build -q -t "$TOOLS_IMAGE" - >/dev/null
+fi
 
 docker network inspect "$NET" >/dev/null 2>&1 || docker network create "$NET" >/dev/null
 docker run -d --name "$PG" --network "$NET" --memory "$PG_MEM" \
@@ -59,10 +71,10 @@ else FILES=(test/integration/domain-cutover.test.ts test/integration/traefik-rou
 fi
 
 set +e
-docker run --rm --name "$ND" --network "$NET" --memory "$NODE_MEM" -u "$(id -u):$(id -g)" -v "$SRC":/app -w /app \
+docker run --rm --name "$ND" --network "$NET" --memory "$NODE_MEM" -u "$(id -u):$(id -g)" -v "$REPO_DIR":/repo -w /repo/backend \
   -e HOME=/tmp -e npm_config_cache=/tmp/.npm \
   -e TEST_DATABASE_URL="postgres://postgres:pw@$PG:5432/postgres" -e CI=true \
-  "$NODE_IMAGE" bash -c 'npm ci --no-audit --no-fund && npx tsc --noEmit && npx vitest run "$@"' _ ${FILES[@]+"${FILES[@]}"}
+  "$TOOLS_IMAGE" bash -c '[ -d /repo/.git ] || git init -q /repo; npm ci --no-audit --no-fund && npx tsc --noEmit && npx vitest run "$@"' _ ${FILES[@]+"${FILES[@]}"}
 code=$?
 set -e
 echo
