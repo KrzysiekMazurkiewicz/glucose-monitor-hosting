@@ -23,25 +23,37 @@ export interface CutoverArgs {
   help: boolean;
   /** Subdomeny albo etykiety legacy (`zosiam`, `zosiam-gh`), które cutover pomija. */
   except: string[];
+  /** Subdomeny albo etykiety legacy, które `--apply` może ruszyć. Pusta lista znaczy: brak allowlisty. */
+  only: string[];
+  /** Zapis wszystkich instancji spoza denylisty. Nie łączy się z `--only`. */
+  allConfirmed: boolean;
   /** Ponowienie maila, gdy poprzedni wiersz outboxu jest `failed` (albo go nie ma), a znacznik już stoi. */
   renotify: boolean;
 }
 
-const FLAGS = new Set(['--dry-run', '--apply', '--rollback', '--expire', '--notify', '--renotify', '--help', '-h']);
+const FLAGS = new Set(['--dry-run', '--apply', '--rollback', '--expire', '--notify', '--renotify', '--all-confirmed', '--help', '-h']);
+
+function pushList(target: string[], raw: string | undefined, flag: '--except' | '--only'): void {
+  if (!raw || raw.startsWith('--')) throw new Error(`${flag} needs a comma-separated list of subdomains or legacy labels`);
+  for (const part of raw.split(',')) {
+    const name = part.trim().toLowerCase();
+    if (name) target.push(name);
+  }
+}
 
 /** Domyślnie migracja w trybie dry-run. Zapis dopiero z `--apply`. `--dry-run` wygrywa z `--apply`. Jedna akcja naraz. */
 export function parseCutoverArgs(argv: string[]): CutoverArgs {
   const except: string[] = [];
+  const only: string[] = [];
   const flags: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === '--except' || a.startsWith('--except=')) {
-      const raw = a === '--except' ? argv[++i] : a.slice('--except='.length);
-      if (!raw || raw.startsWith('--')) throw new Error('--except needs a comma-separated list of subdomains or legacy labels');
-      for (const part of raw.split(',')) {
-        const name = part.trim().toLowerCase();
-        if (name) except.push(name);
-      }
+      pushList(except, a === '--except' ? argv[++i] : a.slice('--except='.length), '--except');
+      continue;
+    }
+    if (a === '--only' || a.startsWith('--only=')) {
+      pushList(only, a === '--only' ? argv[++i] : a.slice('--only='.length), '--only');
       continue;
     }
     flags.push(a);
@@ -52,10 +64,20 @@ export function parseCutoverArgs(argv: string[]): CutoverArgs {
   const expire = flags.includes('--expire');
   const notify = flags.includes('--notify');
   const renotify = flags.includes('--renotify');
+  const allConfirmed = flags.includes('--all-confirmed');
   const picked = [rollback, expire, notify || renotify].filter(Boolean).length;
   if (picked > 1) throw new Error('choose one of --rollback, --expire, --notify (default action is migrate)');
+  if (allConfirmed && only.length) throw new Error('choose one of --only or --all-confirmed');
   const action: CutoverAction = rollback ? 'rollback' : expire ? 'expire' : (notify || renotify) ? 'notify' : 'migrate';
-  return { action, dryRun: flags.includes('--dry-run') || !flags.includes('--apply'), help: flags.includes('--help') || flags.includes('-h'), except, renotify };
+  return {
+    action,
+    dryRun: flags.includes('--dry-run') || !flags.includes('--apply'),
+    help: flags.includes('--help') || flags.includes('-h'),
+    except,
+    only,
+    allConfirmed,
+    renotify,
+  };
 }
 
 /** Konfiguracja skryptu: proces musi znać nową domenę. Kod wyjścia 2. */
@@ -76,6 +98,56 @@ export class CutoverRefused extends Error {
   }
 }
 
+/** `--apply` bez listy instancji albo bez denylisty przy `--all-confirmed`. Kod wyjścia 2. Sprawdzane przed pulą bazy. */
+export class CutoverScopeError extends Error {
+  readonly exitCode = 2;
+  constructor(message: string) {
+    super(message);
+    this.name = 'CutoverScopeError';
+  }
+}
+
+function names(values: readonly string[] | undefined): string[] {
+  return (values ?? []).map((s) => s.trim().toLowerCase()).filter(Boolean);
+}
+
+/**
+ * Zapis (`dryRun: false`) wymaga `--only` albo `--all-confirmed` z denylistą
+ * (`--except` / `CUTOVER_EXCLUDE` / `RESERVED_SUBDOMAINS_EXTRA`).
+ * Dry-run i tick schedulera (`maintenance`) przechodzą bez tej bramki.
+ */
+export function assertCutoverScope(o: {
+  dryRun: boolean;
+  only?: readonly string[];
+  allConfirmed?: boolean;
+  except?: readonly string[];
+  maintenance?: boolean;
+  config?: { reservedSubdomainsExtra?: readonly string[]; cutoverExclude?: readonly string[] };
+}): void {
+  if (o.dryRun || o.maintenance) return;
+  const only = names(o.only);
+  const allConfirmed = o.allConfirmed === true;
+  if (allConfirmed && only.length) throw new CutoverScopeError('domain:cutover: choose one of --only or --all-confirmed');
+  const denylist = names([
+    ...(o.except ?? []),
+    ...(o.config?.reservedSubdomainsExtra ?? []),
+    ...(o.config?.cutoverExclude ?? []),
+  ]);
+  if (allConfirmed) {
+    if (denylist.length === 0) {
+      throw new CutoverScopeError(
+        'domain:cutover: --all-confirmed requires a denylist (--except, CUTOVER_EXCLUDE, or RESERVED_SUBDOMAINS_EXTRA)',
+      );
+    }
+    return;
+  }
+  if (only.length === 0) {
+    throw new CutoverScopeError(
+      'domain:cutover: --apply requires --only a,b,c or --all-confirmed together with a denylist (--except / CUTOVER_EXCLUDE / RESERVED_SUBDOMAINS_EXTRA)',
+    );
+  }
+}
+
 /** `BASE_DOMAIN` ma się różnić od niepustego `LEGACY_BASE_DOMAIN`. Inaczej proces nie zna nowej domeny. */
 export function assertCutoverDomains(config: { baseDomain: string; legacyBaseDomain: string }): void {
   if (!config.legacyBaseDomain || config.legacyBaseDomain === config.baseDomain) {
@@ -85,6 +157,11 @@ export function assertCutoverDomains(config: { baseDomain: string; legacyBaseDom
   }
 }
 
+export interface CutoverHeld {
+  subdomain: string;
+  reason: 'suspended' | 'scheduled_deletion';
+}
+
 export interface CutoverResult {
   action: CutoverAction;
   dryRun: boolean;
@@ -92,8 +169,17 @@ export interface CutoverResult {
   changed: number;
   skipped: number;
   notified: number;
-  /** Subdomeny pominięte przez --except, RESERVED_SUBDOMAINS_EXTRA albo CUTOVER_EXCLUDE. */
+  /** Subdomeny pominięte przez --except, RESERVED_SUBDOMAINS_EXTRA albo CUTOVER_EXCLUDE. Denylista wygrywa z --only. */
   excluded: string[];
+  /** Instancje pominięte, bo subskrypcja jest suspended albo scheduled_deletion (także przy instances.status=running). */
+  held: CutoverHeld[];
+  /** Błędy pojedynczych wierszy. Nie przerywają reszty. CutoverRefused nadal jest fatalny przed zapisem. */
+  errors: number;
+}
+
+/** Kod procesu po przebiegu, który nie rzucił: 1 gdy któryś wiersz się wywrócił, inaczej 0. */
+export function exitCodeAfterCutover(result: Pick<CutoverResult, 'errors'>): number {
+  return result.errors > 0 ? 1 : 0;
 }
 
 interface Row {
@@ -106,10 +192,13 @@ interface Row {
   domain_notice_sent_at: Date | null;
   email: string;
   locale: string | null;
+  subscription_status: string;
 }
 
-const SELECT = `SELECT i.id, i.subdomain, i.status, i.canonical_host, i.legacy_host, i.legacy_until, i.domain_notice_sent_at, a.email, a.locale
-  FROM instances i JOIN accounts a ON a.id = i.account_id
+const SELECT = `SELECT i.id, i.subdomain, i.status, i.canonical_host, i.legacy_host, i.legacy_until, i.domain_notice_sent_at, a.email, a.locale, s.status AS subscription_status
+  FROM instances i
+  JOIN accounts a ON a.id = i.account_id
+  JOIN subscriptions s ON s.id = i.subscription_id
   WHERE i.host_id = $1 AND i.status <> 'deleted'`;
 
 function addDays(now: Date, days: number): Date {
@@ -120,12 +209,23 @@ function exclusionTokens(cfg: AppConfig, except: readonly string[]): string[] {
   return [...except, ...cfg.reservedSubdomainsExtra, ...cfg.cutoverExclude].map((s) => s.trim().toLowerCase()).filter(Boolean);
 }
 
+function tokenMatches(subdomain: string, token: string): boolean {
+  const host = token.includes('.') ? token : `${token}.skip.test`;
+  return legacyLabelMatches(subdomain, host);
+}
+
+function hostSuffixes(cfg: AppConfig): string[] {
+  return [cfg.instanceHostSuffix, cfg.legacyHostSuffix];
+}
+
 /** Subdomena albo etykieta legacy (`<sub>` / `<sub>-gh`) z listy wyłączeń. */
 export function isCutoverExcluded(subdomain: string, cfg: AppConfig, except: readonly string[] = []): boolean {
-  return exclusionTokens(cfg, except).some((token) => {
-    const host = token.includes('.') ? token : `${token}.skip.test`;
-    return legacyLabelMatches(subdomain, host);
-  });
+  return exclusionTokens(cfg, except).some((token) => tokenMatches(subdomain, token));
+}
+
+function holdReason(status: string): CutoverHeld['reason'] | null {
+  if (status === 'suspended' || status === 'scheduled_deletion') return status;
+  return null;
 }
 
 function soleHostOnProcessDomain(fileHosts: string[], baseDomain: string): boolean {
@@ -144,25 +244,67 @@ export async function runDomainCutover(o: {
   dryRun: boolean;
   action: CutoverAction;
   except?: readonly string[];
+  only?: readonly string[];
+  allConfirmed?: boolean;
+  /** Tick schedulera (wygaszanie). Nie podlega bramce operatora `--only` / `--all-confirmed`. */
+  maintenance?: boolean;
   renotify?: boolean;
   log?: (entry: Record<string, unknown>) => void;
 }): Promise<CutoverResult> {
   const log = o.log ?? (() => undefined);
-  const except = o.except ?? [];
-  const result: CutoverResult = { action: o.action, dryRun: o.dryRun, examined: 0, changed: 0, skipped: 0, notified: 0, excluded: [] };
+  const except = names(o.except);
+  const only = names(o.only);
+  assertCutoverScope({
+    dryRun: o.dryRun,
+    only,
+    allConfirmed: o.allConfirmed,
+    except,
+    maintenance: o.maintenance,
+    config: o.config,
+  });
+  const result: CutoverResult = {
+    action: o.action, dryRun: o.dryRun, examined: 0, changed: 0, skipped: 0, notified: 0, excluded: [], held: [], errors: 0,
+  };
   const rows = (await o.db.query(SELECT, [o.config.hostId])).rows as Row[];
+  const inOnly = (subdomain: string): boolean => only.length === 0 || only.some((token) => tokenMatches(subdomain, token));
   const skip = (row: Row): boolean => {
     if (!isCutoverExcluded(row.subdomain, o.config, except)) return false;
     if (!result.excluded.includes(row.subdomain)) result.excluded.push(row.subdomain);
     log({ action: o.action, dryRun: o.dryRun, subdomain: row.subdomain, result: 'excluded' });
     return true;
   };
+  const noteHeld = (row: Row): boolean => {
+    const reason = holdReason(row.subscription_status);
+    if (!reason) return false;
+    if (!result.held.some((h) => h.subdomain === row.subdomain)) result.held.push({ subdomain: row.subdomain, reason });
+    log({ action: o.action, dryRun: o.dryRun, subdomain: row.subdomain, result: 'held', reason });
+    return true;
+  };
+  const outOfOnly = (row: Row): boolean => {
+    if (inOnly(row.subdomain)) return false;
+    log({ action: o.action, dryRun: o.dryRun, subdomain: row.subdomain, result: 'out-of-only' });
+    return true;
+  };
+  /** Denylista i zawieszona subskrypcja wygrywają z `--only`: wiersz nie dostaje pliku, bazy ani maila. */
+  const blocked = (row: Row): boolean => noteHeld(row) || skip(row) || outOfOnly(row);
+  const guard = async (row: Row, fn: () => Promise<void>): Promise<void> => {
+    try {
+      await fn();
+    } catch (err) {
+      if (err instanceof CutoverRefused) throw err;
+      result.errors++;
+      log({
+        action: o.action, dryRun: o.dryRun, subdomain: row.subdomain, result: 'error',
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
 
   if (o.action === 'migrate') {
     if (!o.writer.readRoute || !o.writer.render) throw new Error('domain migrate requires a file route writer');
     for (const row of rows) {
       if (row.status !== 'running' && row.status !== 'stopped') continue;
-      if (isCutoverExcluded(row.subdomain, o.config, except)) continue;
+      if (holdReason(row.subscription_status) || isCutoverExcluded(row.subdomain, o.config, except) || !inOnly(row.subdomain)) continue;
       const fresh = instanceHost(o.config, row.subdomain);
       if (row.canonical_host === fresh) continue;
       const current = await o.writer.readRoute(row.subdomain);
@@ -175,64 +317,77 @@ export async function runDomainCutover(o: {
     }
     for (const row of rows) {
       if (row.status !== 'running' && row.status !== 'stopped') continue;
-      if (skip(row)) continue;
+      if (blocked(row)) continue;
       result.examined++;
-      const changed = await migrateOne(o, row, log);
-      if (changed) result.changed++;
-      else result.skipped++;
+      await guard(row, async () => {
+        const changed = await migrateOne(o, row, log);
+        if (changed) result.changed++;
+        else result.skipped++;
+      });
     }
   } else if (o.action === 'rollback') {
     for (const row of rows) {
       if (row.status !== 'running' || !row.legacy_host) continue;
-      if (skip(row)) continue;
+      if (blocked(row)) continue;
       result.examined++;
-      if (!isHostName(row.legacy_host) || !legacyLabelMatches(row.subdomain, row.legacy_host) || (o.config.legacyBaseDomain && !hostOnDomain(row.legacy_host, o.config.legacyBaseDomain))) {
-        log({ action: 'rollback', dryRun: o.dryRun, subdomain: row.subdomain, result: 'rejected-legacy', legacy: row.legacy_host });
-        result.skipped++;
-        continue;
-      }
-      if (o.dryRun) {
-        log({ action: 'rollback', dryRun: true, subdomain: row.subdomain, restore: row.legacy_host });
+      await guard(row, async () => {
+        if (!isHostName(row.legacy_host!) || !legacyLabelMatches(row.subdomain, row.legacy_host!, hostSuffixes(o.config)) || (o.config.legacyBaseDomain && !hostOnDomain(row.legacy_host!, o.config.legacyBaseDomain))) {
+          log({ action: 'rollback', dryRun: o.dryRun, subdomain: row.subdomain, result: 'rejected-legacy', legacy: row.legacy_host });
+          result.skipped++;
+          return;
+        }
+        if (o.dryRun) {
+          log({ action: 'rollback', dryRun: true, subdomain: row.subdomain, restore: row.legacy_host });
+          result.changed++;
+          return;
+        }
+        const dropped = o.writer.canonicalHost?.(row.subdomain) ?? null;
+        await o.writer.writeRoute(row.subdomain, { primaryHost: row.legacy_host });
+        await o.db.query(
+          `UPDATE instances SET canonical_host=$2, legacy_host=NULL, legacy_until=NULL, updated_at=$3 WHERE id=$1`,
+          [row.id, row.legacy_host, o.now],
+        );
+        log({ action: 'rollback', dryRun: false, subdomain: row.subdomain, canonical: row.legacy_host, dropped });
         result.changed++;
-        continue;
-      }
-      const dropped = o.writer.canonicalHost?.(row.subdomain) ?? null;
-      await o.writer.writeRoute(row.subdomain, { primaryHost: row.legacy_host });
-      await o.db.query(
-        `UPDATE instances SET canonical_host=$2, legacy_host=NULL, legacy_until=NULL, updated_at=$3 WHERE id=$1`,
-        [row.id, row.legacy_host, o.now],
-      );
-      log({ action: 'rollback', dryRun: false, subdomain: row.subdomain, canonical: row.legacy_host, dropped });
-      result.changed++;
+      });
     }
   } else if (o.action === 'expire') {
     for (const row of rows) {
       if (!row.legacy_host || !row.legacy_until || new Date(row.legacy_until).getTime() > o.now.getTime()) continue;
-      if (skip(row)) continue;
+      if (blocked(row)) continue;
       result.examined++;
-      if (o.dryRun) {
-        log({ action: 'expire', dryRun: true, subdomain: row.subdomain, drop: row.legacy_host });
-        result.changed++;
-        continue;
-      }
-      const outcome = await expireLocked(o, row);
-      if (outcome === 'skipped') result.skipped++;
-      else result.changed++;
-      log({ action: 'expire', dryRun: false, subdomain: row.subdomain, result: outcome, drop: row.legacy_host });
+      await guard(row, async () => {
+        if (o.dryRun) {
+          log({ action: 'expire', dryRun: true, subdomain: row.subdomain, drop: row.legacy_host });
+          result.changed++;
+          return;
+        }
+        const outcome = await expireLocked(o, row);
+        if (outcome === 'skipped') result.skipped++;
+        else result.changed++;
+        log({ action: 'expire', dryRun: false, subdomain: row.subdomain, result: outcome, drop: row.legacy_host });
+      });
     }
   } else {
     for (const row of rows) {
-      if ((row.status !== 'running' && row.status !== 'stopped') || !row.legacy_host || !row.legacy_until) continue;
+      if (row.status !== 'running' && row.status !== 'stopped') continue;
+      if (blocked(row)) continue;
+      if (!row.legacy_host || !row.legacy_until) continue;
       if (new Date(row.legacy_until).getTime() <= o.now.getTime()) continue;
       if (!row.canonical_host) continue;
-      if (skip(row)) continue;
       result.examined++;
-      const sent = await notifyOne(o, row, log);
-      if (sent) result.notified++;
-      else result.skipped++;
+      await guard(row, async () => {
+        const sent = await notifyOne(o, row, log);
+        if (sent) result.notified++;
+        else result.skipped++;
+      });
     }
   }
-  log({ action: o.action, dryRun: o.dryRun, summary: true, examined: result.examined, changed: result.changed, skipped: result.skipped, notified: result.notified, excluded: result.excluded });
+  log({
+    action: o.action, dryRun: o.dryRun, summary: true,
+    examined: result.examined, changed: result.changed, skipped: result.skipped, notified: result.notified,
+    excluded: result.excluded, held: result.held, errors: result.errors,
+  });
   return result;
 }
 
@@ -307,7 +462,7 @@ async function primaryOnly(o: { db: Db; config: AppConfig }, row: Row): Promise<
   const stored = (await o.db.query(`SELECT canonical_host FROM instances WHERE id=$1`, [row.id])).rows[0] as { canonical_host: string | null } | undefined;
   const host = stored?.canonical_host?.trim().toLowerCase() || row.canonical_host;
   const computed = instanceHost(o.config, row.subdomain);
-  if (!host || host === computed || !isHostName(host) || !legacyLabelMatches(row.subdomain, host) || !hostOnDomain(host, o.config.baseDomain)) return {};
+  if (!host || host === computed || !isHostName(host) || !legacyLabelMatches(row.subdomain, host, hostSuffixes(o.config)) || !hostOnDomain(host, o.config.baseDomain)) return {};
   return { primaryHost: host };
 }
 
@@ -379,7 +534,7 @@ async function migrateOne(
 }
 
 function previousHost(cfg: AppConfig, row: Row, fresh: string, fileHosts: string[]): string | null {
-  if (row.canonical_host && row.canonical_host !== fresh && isHostName(row.canonical_host) && legacyLabelMatches(row.subdomain, row.canonical_host)) return row.canonical_host;
+  if (row.canonical_host && row.canonical_host !== fresh && isHostName(row.canonical_host) && legacyLabelMatches(row.subdomain, row.canonical_host, hostSuffixes(cfg))) return row.canonical_host;
   const others = fileHosts.filter((h) => h !== fresh);
   if (others.length === 1) return others[0]!;
   if (others.length > 1) return others.find((h) => h === row.legacy_host) ?? others[0]!;

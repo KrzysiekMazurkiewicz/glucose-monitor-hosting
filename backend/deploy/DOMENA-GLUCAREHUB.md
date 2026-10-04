@@ -74,12 +74,20 @@ Nie używaj `docker exec` w starym API. Ten proces ma `BASE_DOMAIN=xyz-365.com` 
    ```bash
    npm run migrate
    npm run domain:cutover -- --except zosiam,mama
-   npm run domain:cutover -- --except zosiam,mama --apply
+   npm run domain:cutover -- --all-confirmed --except zosiam,mama --apply
    ```
 
-   Samo `npm run domain:cutover` to dry-run (nic nie zapisuje). Log to linie JSON (subdomena, stary host, nowy host, data końca, lista `excluded`). Nie ma tam adresów e-mail. Skrypt nie woła Nightscouta po HTTP i nie rusza kontenerów.
+   `npm run migrate` nakłada też `029_instance_host_unique.sql` (po `028`, której nie zmieniamy): częściowe unikalne indeksy na `canonical_host` i `legacy_host`, tylko `WHERE NOT NULL`. Dwa NULL zostają. Powtórne odpalenie jest idempotentne.
+
+   Samo `npm run domain:cutover` to dry-run (nic nie zapisuje). Log to linie JSON (subdomena, stary host, nowy host, data końca, listy `excluded` i `held`, licznik `errors`). Nie ma tam adresów e-mail. Skrypt nie woła Nightscouta po HTTP i nie rusza kontenerów.
+
+   `--apply` bez zakresu odmawia i kończy kodem 2, zanim otworzy pulę bazy. Dwie drogi zapisu: `--only anna,beata` (tylko te subdomeny albo etykiety legacy) albo `--all-confirmed` razem z denylistą. Denylista to `--except`, `CUTOVER_EXCLUDE` albo `RESERVED_SUBDOMAINS_EXTRA` (wystarczy jedna niepusta pozycja). Samo `--all-confirmed` bez denylisty też kończy kodem 2. Denylista wygrywa z `--only`: nazwa na obu listach jest pomijana. Dry-run bez listy działa i pokazuje, kogo zapis pominie.
 
    `--except zosiam,mama` to domyślne wyłączenie na stagingu: subdomena albo etykieta legacy (`zosiam-gh` też pasuje). Tych dwóch nazw nie zgaduj dalej. Pełnej listy Nightscoutów rodziny nie ma w tym pliku. Poproś na QNAP-ie o `docker ps` (nazwy kontenerów i hosty) i dopisz brakujące do `--except` albo do `CUTOVER_EXCLUDE` / `RESERVED_SUBDOMAINS_EXTRA`. Te dwie zmienne skrypt pomija zawsze, także bez flagi. Pominięte subdomeny są w raporcie dry-run i `--apply` (`excluded`). Nie ruszaj ich plików.
+
+   Subskrypcja `suspended` albo `scheduled_deletion` jest pomijana nawet gdy `instances.status` to `running`. W raporcie jest `held` (`{subdomain, reason}`). Nie ma zmiany pliku, bazy ani maila.
+
+   Błąd zapisu jednej instancji nie przerywa reszty. Raport ma `errors`. Gdy `errors` jest większe od zera, proces kończy się kodem różnym od 0. Odmowa, gdy jedyny Host w pliku jest w domenie `BASE_DOMAIN`, nadal przerywa całość przed zapisem.
 
 5. Dla każdej instancji `running`, która nie jest wyłączona: plik `ns-<sub>.yml` dostaje router `Host(\`<sub>.glucarehub.com\`)` i **zostawia** router `Host(\`<sub>-gh.xyz-365.com\`)` (`ns-<sub>-legacy`) na tym samym serwisie `http://ns-<sub>:1337`, z tymi samymi middleware. To nie jest 301. POST i API-secret działają na obu hostach. W bazie `canonical_host` = nowy host, `legacy_host` + `legacy_until` = stary host i teraz + `LEGACY_HOST_DAYS`. Drugi `--apply` nie przedłuża daty.
 
@@ -89,13 +97,13 @@ Nie używaj `docker exec` w starym API. Ten proces ma `BASE_DOMAIN=xyz-365.com` 
 
    ```bash
    npm run domain:cutover -- --except zosiam,mama --notify --dry-run
-   npm run domain:cutover -- --except zosiam,mama --notify --apply
+   npm run domain:cutover -- --all-confirmed --except zosiam,mama --notify --apply
    ```
 
    `--apply` tylko kolejkuje szablon `domain_moved` (PL/EN: nowy URL i data końca starego). Wysyła go najbliższe opróżnienie outboxu orchestratora. Drugi `--notify --apply` nie dokłada wiersza. Gdy wysyłka w outboxie jest `failed`, ponowienie czyści znacznik i klucz deduplikacji:
 
    ```bash
-   npm run domain:cutover -- --except zosiam,mama --notify --renotify --apply
+   npm run domain:cutover -- --all-confirmed --except zosiam,mama --notify --renotify --apply
    ```
 
    Wiersz `sent` zostaje. Drugi mail sam nie wyjdzie.
@@ -103,8 +111,10 @@ Nie używaj `docker exec` w starym API. Ten proces ma `BASE_DOMAIN=xyz-365.com` 
 
    ```bash
    npm run domain:cutover -- --expire --dry-run
-   npm run domain:cutover -- --expire --apply
+   npm run domain:cutover -- --all-confirmed --except zosiam,mama --expire --apply
    ```
+
+   Tick orchestratora (`legacyHosts`) wygasza sam, z `maintenance: true`, więc nie wpada w bramkę `--only` / `--all-confirmed`. Ręczne `--expire --apply` tę bramkę ma.
 
 ## 4. Cofnięcie
 
@@ -112,7 +122,7 @@ Dopóki `legacy_until` nie minął:
 
 ```bash
 npm run domain:cutover -- --rollback --dry-run
-npm run domain:cutover -- --rollback --apply
+npm run domain:cutover -- --all-confirmed --except zosiam,mama --rollback --apply
 ```
 
 W pliku zostaje tylko stary host, `canonical_host` wraca na niego, kolumny legacy są puste. Znacznik „mail już poszedł” zostaje (drugi mail sam nie wyjdzie). Potem, w tej kolejności:

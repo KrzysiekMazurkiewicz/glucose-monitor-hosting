@@ -262,5 +262,9 @@ Testy: `test/integration/domain-cutover.test.ts`, `test/unit/traefik-file.test.t
 
 - `legacyHost` (string albo null) i `legacyUntil` (date-time albo null) są zawsze w obiekcie `Instance`. Oba null, gdy nie ma okresu przejściowego albo `legacy_until` już minął. W oknie: stary host (bez schematu) i koniec okresu. To nie jest przekierowanie: oba hosty wskazują ten sam serwis.
 - `POST /v1/checkout` → `instanceUrl` to ten sam kanoniczny adres zapisany przy tworzeniu wiersza.
-- Mail `domain_moved` nie wychodzi przy starcie procesu. Kolejkuje go tylko świadome `npm run domain:cutover -- --notify --apply` (raz na instancję). Wysyłka jest w zwykłym opróżnieniu outboxu.
+- Mail `domain_moved` nie wychodzi przy starcie procesu. Kolejkuje go tylko świadome `npm run domain:cutover -- --all-confirmed --except <denylist> --notify --apply` (raz na instancję, z zakresem zapisu). Wysyłka jest w zwykłym opróżnieniu outboxu.
+- **Bramka zapisu.** `--apply` bez `--only` albo bez `--all-confirmed` z denylistą (`--except`, `CUTOVER_EXCLUDE`, `RESERVED_SUBDOMAINS_EXTRA`) rzuca `CutoverScopeError` i kończy się kodem 2, zanim otworzy pulę bazy. Samo `--all-confirmed` bez denylisty też jest kodem 2. Denylista wygrywa z `--only`. Dry-run bez listy zostaje i pokazuje `excluded` oraz `held`. Tick `legacyHosts` przekazuje `maintenance: true`, więc wygaszanie schedulera nie jest tą bramką blokowane.
+- **Pominięte subskrypcje.** Instancja, której subskrypcja jest `suspended` albo `scheduled_deletion`, jest pomijana także przy `instances.status=running` (dry-run i zapis). Wynik ma `held: [{subdomain, reason}]`. Plik, baza i mail się nie zmieniają. SELECT łączy `subscriptions`.
+- **Błąd jednego wiersza.** Wyjątek przy zapisie jednej instancji nie przerywa pozostałych. Wynik ma `errors`. `exitCodeAfterCutover` daje kod różny od 0, gdy `errors` > 0. `CutoverRefused` (jedyny Host w domenie procesu) nadal przerywa przed jakimkolwiek zapisem.
+- **Migracja `029_instance_host_unique.sql`.** Częściowe unikalne indeksy `instances_canonical_host_uq` i `instances_legacy_host_uq` (`WHERE NOT NULL`). Dwa NULL zostają. `028_instance_hosts.sql` nie jest ruszane.
 

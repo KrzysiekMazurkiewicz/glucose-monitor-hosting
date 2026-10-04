@@ -9,17 +9,21 @@ interface HostRow {
   legacy_until: Date | null;
 }
 
+function hostSuffixes(cfg: Ctx['config']): string[] {
+  return [cfg.instanceHostSuffix, cfg.legacyHostSuffix];
+}
+
 /** Kanoniczny host w pliku: etykieta tej instancji i wyłącznie domena `BASE_DOMAIN`. */
 function canonicalAccepted(cfg: Ctx['config'], subdomain: string, host: string): boolean {
-  return isHostName(host) && legacyLabelMatches(subdomain, host) && hostOnDomain(host, cfg.baseDomain);
+  return isHostName(host) && legacyLabelMatches(subdomain, host, hostSuffixes(cfg)) && hostOnDomain(host, cfg.baseDomain);
 }
 
 /**
- * Stary host w pliku: etykieta tej instancji (`legacyLabelMatches`).
+ * Stary host w pliku: etykieta tej instancji (`legacyLabelMatches`, sufiks z konfiguracji, gdy jest ustawiony).
  * Gdy `LEGACY_BASE_DOMAIN` jest ustawione, host musi być w tej domenie. Inaczej odrzucamy host z domeny procesu.
  */
 export function legacyAccepted(cfg: Ctx['config'], subdomain: string, host: string): boolean {
-  if (!isHostName(host) || !legacyLabelMatches(subdomain, host)) return false;
+  if (!isHostName(host) || !legacyLabelMatches(subdomain, host, hostSuffixes(cfg))) return false;
   if (cfg.legacyBaseDomain) return hostOnDomain(host, cfg.legacyBaseDomain);
   return !hostOnDomain(host, cfg.baseDomain);
 }
@@ -31,14 +35,16 @@ export function routeFileOpts(
   subdomain: string,
   row: HostRow | undefined,
 ): { legacyHost?: string; primaryHost?: string } {
+  const suffixes = hostSuffixes(cfg);
   const computed = instanceHost(cfg, subdomain);
   const stored = row?.canonical_host?.trim().toLowerCase() || null;
-  const primary = stored && stored !== computed && canonicalAccepted(cfg, subdomain, stored) ? stored : undefined;
+  const primary = stored && stored !== computed && legacyLabelMatches(subdomain, stored, suffixes) && canonicalAccepted(cfg, subdomain, stored) ? stored : undefined;
   const shown = primary ?? computed;
   const until = row?.legacy_until ? new Date(row.legacy_until).getTime() : 0;
   const legacy = row?.legacy_host?.trim().toLowerCase() || null;
-  if (!legacy || until <= now.getTime() || legacy === shown || !legacyAccepted(cfg, subdomain, legacy)) return primary ? { primaryHost: primary } : {};
-  return { ...(primary ? { primaryHost: primary } : {}), legacyHost: legacy };
+  const legacyOk = !!legacy && legacyLabelMatches(subdomain, legacy, suffixes) && legacyAccepted(cfg, subdomain, legacy);
+  if (!legacyOk || until <= now.getTime() || legacy === shown) return primary ? { primaryHost: primary } : {};
+  return { ...(primary ? { primaryHost: primary } : {}), legacyHost: legacy! };
 }
 
 /** TRAEFIK_MODE=file: zapis/usunięcie pliku routingu instancji. W trybie labels nic nie robi (routing niesie kontener). */

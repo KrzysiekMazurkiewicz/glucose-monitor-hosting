@@ -109,6 +109,7 @@ export async function runMaintenanceTick(ctx: Ctx): Promise<MaintenanceReport> {
     if (ctx.config.traefik.mode !== 'file' || !ctx.routes) return;
     const r = await runDomainCutover({
       db: ctx.db, writer: ctx.routes, config: ctx.config, now: ctx.clock.now(), dryRun: false, action: 'expire',
+      maintenance: true,
     });
     rep.legacyExpired = r.changed;
   });

@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { generateKeyB64 } from '../../src/crypto/secretbox.js';
 import { loadConfig } from '../../src/config.js';
 import { routeFileOpts } from '../../src/orchestrator/routing.js';
+import { legacyLabelMatches } from '../../src/services/instance-address.js';
 import { assertCutoverDomains } from '../../src/services/domain-cutover.js';
 
 const root = join(import.meta.dirname, '../..');
@@ -27,6 +28,24 @@ describe('routeFileOpts przyjmuje tylko hosty tej instancji i właściwej domeny
     expect(routeFileOpts(cfg, now, 'anna', {
       canonical_host: 'not-anna.glucarehub.com', legacy_host: 'anna-gh.other.example', legacy_until: until,
     })).toEqual({});
+    expect(routeFileOpts(cfg, now, 'anna', {
+      canonical_host: 'anna.glucarehub.com', legacy_host: 'anna-other.xyz-365.com', legacy_until: until,
+    })).toEqual({});
+    expect(routeFileOpts(cfg, now, 'anna', {
+      canonical_host: 'anna-staging.glucarehub.com', legacy_host: null, legacy_until: null,
+    })).toEqual({});
+  });
+});
+
+describe('legacyLabelMatches', () => {
+  it('przy skonfigurowanym sufiksie przyjmuje tylko ten sufiks, a host musi być nazwą', () => {
+    expect(legacyLabelMatches('anna', 'anna-gh.example.com', ['-gh'])).toBe(true);
+    expect(legacyLabelMatches('anna', 'anna.example.com', ['-gh'])).toBe(true);
+    expect(legacyLabelMatches('anna', 'anna-other.example.com', ['-gh'])).toBe(false);
+    expect(legacyLabelMatches('anna', 'annabelle.example.com', ['-gh'])).toBe(false);
+    expect(legacyLabelMatches('ann', 'anna-gh.example.com', ['-gh'])).toBe(false);
+    expect(legacyLabelMatches('anna', 'anna.example.com.')).toBe(false);
+    expect(legacyLabelMatches('anna', 'anna.example.com/secret')).toBe(false);
   });
 });
 
@@ -57,6 +76,29 @@ describe('skrypt domain:cutover', () => {
     });
     expect(r.status).toBe(2);
     expect(`${r.stderr}`).toMatch(/LEGACY_BASE_DOMAIN/);
+  });
+
+  it('kończy kodem 2, gdy --apply nie ma --only ani --all-confirmed z denylistą', () => {
+    const env = {
+      ...process.env,
+      DATABASE_URL: 'postgres://127.0.0.1:1/none',
+      JWT_SECRET: 'x'.repeat(48),
+      ENCRYPTION_KEY: generateKeyB64(),
+      BASE_DOMAIN: 'glucarehub.com',
+      INSTANCE_HOST_SUFFIX: '',
+      LEGACY_BASE_DOMAIN: 'old.example',
+      LEGACY_INSTANCE_HOST_SUFFIX: '-gh',
+      TRAEFIK_MODE: 'file',
+      CUTOVER_EXCLUDE: '',
+      RESERVED_SUBDOMAINS_EXTRA: '',
+    };
+    const bare = spawnSync('npx', ['tsx', 'scripts/domain-cutover.ts', '--apply'], { cwd: root, encoding: 'utf8', env });
+    expect(bare.status).not.toBe(0);
+    expect(bare.status).toBe(2);
+    expect(`${bare.stderr}`).toMatch(/--only|all-confirmed/);
+    const confirmed = spawnSync('npx', ['tsx', 'scripts/domain-cutover.ts', '--all-confirmed', '--apply'], { cwd: root, encoding: 'utf8', env });
+    expect(confirmed.status).toBe(2);
+    expect(`${confirmed.stderr}`).toMatch(/denylist|--except|CUTOVER_EXCLUDE|all-confirmed/);
   });
 });
 
