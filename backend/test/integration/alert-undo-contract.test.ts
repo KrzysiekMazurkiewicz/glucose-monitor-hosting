@@ -32,7 +32,8 @@ describe('kontrakt cofnięcia potwierdzenia', () => {
     expect(historyItem.properties.undoneAt).toMatchObject({ type: ['string', 'null'], format: 'date-time' });
     expect(historyItem.properties.undoneBy).toMatchObject({ type: ['string', 'null'] });
     expect(historyItem.required).toEqual(expect.arrayContaining(['ackedAt', 'ackedBy', 'undoneAt', 'undoneBy', 'events']));
-    expect(historyItem.properties.events.items.properties.action.enum).toEqual(['ack', 'undo', 'snooze']);
+    expect(historyItem.properties.events.items.properties.action.enum).toEqual(['ack', 'undo', 'snooze', 'delivered']);
+    expect(historyItem.properties.events.items.properties.channel.enum).toEqual(['telegram', 'email']);
     expect(historyItem.properties.events.items.required).toEqual(['action', 'by', 'at']);
     expect(historyItem.properties.events.items.additionalProperties).toBe(false);
     expect(historyItem.additionalProperties).toBe(false);
@@ -56,7 +57,10 @@ describe('kontrakt cofnięcia potwierdzenia', () => {
     expect(validate(row), JSON.stringify(validate.errors)).toBe(true);
     expect(row).toMatchObject({ ackedAt: null, ackedBy: null, undoneBy: 'Ola' });
     expect(row.undoneAt).toEqual(expect.any(String));
-    expect(row.events).toEqual([{ action: 'undo', by: 'Ola', at: row.undoneAt }]);
+    expect(row.events).toEqual([
+      { action: 'delivered', by: 'Ola', channel: 'telegram', at: row.at },
+      { action: 'undo', by: 'Ola', at: row.undoneAt },
+    ]);
     const fresh = { ...row, ackedAt: row.undoneAt, ackedBy: 'Ola', undoneAt: null, undoneBy: null };
     expect(validate(fresh)).toBe(true);
     expect(validate({ ...row, secret: 'nope' })).toBe(false);

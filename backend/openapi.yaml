@@ -3194,14 +3194,15 @@ components:
               undoneBy: { type: [string, 'null'], description: 'kto cofnął potwierdzenie; ślad zostaje, choć ackedBy wraca do null' }
               events:
                 type: array
-                description: 'Oś zdarzeń rosnąco. Wiersz bez wpisów w alert_events: wyprowadzone z ackedAt/ackedBy i undoneAt/undoneBy (snooze nie da się odtworzyć).'
+                description: 'Oś zdarzeń rosnąco: dostarczenia (delivered) i kliknięcia (ack, undo, snooze). Wiersz bez wpisów w alert_events: kliknięcia z ackedAt/ackedBy i undoneAt/undoneBy (snooze nie da się odtworzyć), dostarczenia z tekstu delivered, jeśli pasuje do „Imię · Telegram; e-mail” – inaczej pominięte. Gdy są kliknięcia, a brak delivered w tabeli, dostarczenia i tak są wyprowadzane z tekstu.'
                 items:
                   type: object
                   additionalProperties: false
                   required: [action, by, at]
                   properties:
-                    action: { enum: [ack, undo, snooze] }
-                    by: { type: string, description: 'imię aktora, jak ackedBy' }
+                    action: { enum: [ack, undo, snooze, delivered] }
+                    by: { type: string, description: 'odbiorca (delivered) albo imię aktora kliknięcia, jak ackedBy' }
+                    channel: { enum: [telegram, email], description: 'tylko przy action=delivered' }
                     at: { type: string, format: date-time }
               telegram: { type: boolean }
               email: { type: boolean }

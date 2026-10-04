@@ -1674,9 +1674,11 @@ export interface AlertRecipientDto {
 
 /** One step on an alarm’s timeline (`GET /v1/me/alerts` history[].events), oldest first. */
 export interface AlertEventDto {
-  action: 'ack' | 'undo' | 'snooze';
-  /** actor name, same text as `ackedBy` */
+  action: 'ack' | 'undo' | 'snooze' | 'delivered';
+  /** recipient (delivered) or the clicker’s name, same text as `ackedBy` */
   by: string;
+  /** set only when `action` is `delivered` */
+  channel?: 'telegram' | 'email';
   at: string;
 }
 
@@ -1696,7 +1698,7 @@ export interface AlertHistoryDto {
   /** set when someone undid “On it”; the history line hides the acknowledgement once `ackedBy` is null */
   undoneAt: string | null;
   undoneBy: string | null;
-  /** oldest first; empty when nobody answered. Rows from before the events table are filled from the ack/undo columns. */
+  /** oldest first. Deliveries (`delivered`) and clicks. Rows from before the events table are filled from the ack/undo columns and, when it parses, the `delivered` text. */
   events: AlertEventDto[];
   telegram: boolean;
   email: boolean;

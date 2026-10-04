@@ -311,16 +311,56 @@ async function personView(ctx: Ctx, p: PersonRow) {
   };
 }
 
-type AlertEventAction = 'ack' | 'undo' | 'snooze';
-interface HistoryEvent { action: AlertEventAction; by: string; at: Date }
+type AlertEventAction = 'ack' | 'undo' | 'snooze' | 'delivered';
+type AlertChannel = 'telegram' | 'email';
+interface HistoryEvent { action: AlertEventAction; by: string; at: Date; channel?: AlertChannel }
+
+const eventRank = (a: AlertEventAction) => (a === 'delivered' ? 0 : a === 'ack' ? 1 : a === 'snooze' ? 2 : 3);
+
+function sortEvents(ev: HistoryEvent[]): HistoryEvent[] {
+  return ev.sort((a, b) => a.at.getTime() - b.at.getTime() || eventRank(a.action) - eventRank(b.action));
+}
 
 /** Wiersz sprzed tabeli zdarzeń: oś z kolumn, które jeszcze zostały (ack i undo wg czasów). */
-function derivedEvents(h: { acked_at: Date | null; acked_by: string | null; undone_at: Date | null; undone_by: string | null }): HistoryEvent[] {
+function derivedClicks(h: { acked_at: Date | null; acked_by: string | null; undone_at: Date | null; undone_by: string | null }): HistoryEvent[] {
   const ev: HistoryEvent[] = [];
   if (h.acked_at && h.acked_by) ev.push({ action: 'ack', by: h.acked_by, at: h.acked_at });
   if (h.undone_at && h.undone_by) ev.push({ action: 'undo', by: h.undone_by, at: h.undone_at });
-  ev.sort((a, b) => a.at.getTime() - b.at.getTime());
   return ev;
+}
+
+/**
+ * Tekst `alert_log.delivered`: „Kamil, Ola · Telegram; e-mail”.
+ * Fragment, który nie pasuje do tego wzorca, jest pomijany (nic nie wymyślamy).
+ * E-mail nie ma imienia w kolumnie – odbiorcą jest adres konta, jeśli go znamy.
+ */
+function derivedDeliveries(delivered: string | null, at: Date, emailBy: string | null): HistoryEvent[] {
+  if (!delivered?.trim()) return [];
+  const ev: HistoryEvent[] = [];
+  for (const raw of delivered.split(';')) {
+    const part = raw.trim();
+    const tg = /^(.*) · Telegram$/.exec(part);
+    if (tg) {
+      for (const name of tg[1].split(',').map((s) => s.trim()).filter(Boolean)) {
+        ev.push({ action: 'delivered', by: name, channel: 'telegram', at });
+      }
+      continue;
+    }
+    if (part === 'e-mail' && emailBy) ev.push({ action: 'delivered', by: emailBy, channel: 'email', at });
+  }
+  return ev;
+}
+
+function eventsFor(
+  h: { at: Date; sent_at: Date | null; delivered: string | null; acked_at: Date | null; acked_by: string | null; undone_at: Date | null; undone_by: string | null },
+  stored: HistoryEvent[] | undefined,
+  emailBy: string | null,
+): HistoryEvent[] {
+  const when = h.sent_at ?? h.at;
+  const deliveries = derivedDeliveries(h.delivered, when, emailBy);
+  if (!stored?.length) return sortEvents([...deliveries, ...derivedClicks(h)]);
+  if (stored.some((e) => e.action === 'delivered')) return stored;
+  return sortEvents([...deliveries, ...stored]);
 }
 
 /** W tej samej transakcji co zmiana alert_log / alert_state przyciskiem. */
@@ -337,20 +377,22 @@ export async function getAlerts(ctx: Ctx, accountId: string) {
   const recipients = (await ctx.db.query('SELECT id, name, enabled, created_at FROM alert_recipients WHERE account_id=$1 ORDER BY created_at', [accountId])).rows;
   const acc = (await ctx.db.query('SELECT email FROM accounts WHERE id=$1', [accountId])).rows[0] as { email: string } | undefined;
   const history = list.length ? (await ctx.db.query(
-    `SELECT l.id, l.instance_id, i.subdomain, l.rule, l.of_rule, l.at, l.value, l.status, l.delivered, l.acked_at, l.acked_by, l.undone_at, l.undone_by, l.telegram, l.email
+    `SELECT l.id, l.instance_id, i.subdomain, l.rule, l.of_rule, l.at, l.sent_at, l.value, l.status, l.delivered, l.acked_at, l.acked_by, l.undone_at, l.undone_by, l.telegram, l.email
        FROM alert_log l JOIN instances i ON i.id = l.instance_id WHERE l.instance_id = ANY($1::uuid[]) ORDER BY l.at DESC, l.id DESC LIMIT ${HISTORY_LIMIT}`,
     [list.map((p) => p.instance_id)],
   )).rows : [];
   const ids = history.map((h) => h.id);
   const stored = ids.length ? (await ctx.db.query(
-    `SELECT alert_id, action, actor_name, at FROM alert_events WHERE alert_id = ANY($1::bigint[]) ORDER BY at ASC, id ASC`,
+    `SELECT alert_id, action, actor_name, channel, at FROM alert_events WHERE alert_id = ANY($1::bigint[]) ORDER BY at ASC, id ASC`,
     [ids],
-  )).rows as { alert_id: number; action: AlertEventAction; actor_name: string; at: Date }[] : [];
+  )).rows as { alert_id: number; action: AlertEventAction; actor_name: string; channel: string | null; at: Date }[] : [];
   const byAlert = new Map<string, HistoryEvent[]>();
   for (const e of stored) {
     const k = String(e.alert_id);
     const listEv = byAlert.get(k) ?? [];
-    listEv.push({ action: e.action, by: e.actor_name, at: e.at });
+    const ev: HistoryEvent = { action: e.action, by: e.actor_name, at: e.at };
+    if (e.channel === 'telegram' || e.channel === 'email') ev.channel = e.channel;
+    listEv.push(ev);
     byAlert.set(k, listEv);
   }
   return {
@@ -363,7 +405,7 @@ export async function getAlerts(ctx: Ctx, accountId: string) {
     history: history.map((h) => ({
       id: String(h.id), subscriptionId: list.find((p) => p.instance_id === h.instance_id)!.sub_id, subdomain: h.subdomain, rule: h.rule, ofRule: h.of_rule ?? null, at: h.at, value: h.value,
       status: h.status, delivered: h.delivered, ackedAt: h.acked_at, ackedBy: h.acked_by, undoneAt: h.undone_at, undoneBy: h.undone_by, telegram: h.telegram, email: h.email,
-      events: byAlert.get(String(h.id)) ?? derivedEvents(h),
+      events: eventsFor(h, byAlert.get(String(h.id)), acc?.email ?? null),
     })),
   };
 }
@@ -707,6 +749,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
   let over = !x || ended(r.acked_at, x.since);
   const okBefore = d.names.length + (d.email ? 1 : 0);
   let emailQueued = false;
+  const freshTg: string[] = [];
   let pending = false;
   let lastError: string | null = null;
   let sends = 0;
@@ -730,6 +773,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
         if (res.ok) {
           d.tg[p.id] = 'ok';
           d.names.push(p.name);
+          freshTg.push(p.name);
           d.messages = { ...d.messages, [String(res.messageId)]: tgText };
           d.chats = { ...d.chats, [String(res.messageId)]: p.chat_id };
         } else if (res.error === 'blocked') {
@@ -763,19 +807,40 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
   }
   const loc: 'pl' | 'en' = x?.locale?.startsWith('pl') ? 'pl' : 'en';
   const delivered = [...(d.names.length ? [`${d.names.join(', ')} · Telegram`] : []), ...(d.email ? [T(loc, 'e-mail', 'e-mail')] : [])].join('; ') || null;
+  // Tylko nowi odbiorcy tej próby – ponowienie nie dubluje zdarzeń osób już zapisanych w delivery.
+  const recordFresh = async (tx: Queryable) => {
+    for (const name of freshTg) {
+      await tx.query(
+        `INSERT INTO alert_events(alert_id, action, actor_name, channel, at) VALUES ($1,'delivered',$2,'telegram',$3)`,
+        [r.id, name, now],
+      );
+    }
+    if (emailQueued && x) {
+      await tx.query(
+        `INSERT INTO alert_events(alert_id, action, actor_name, channel, at) VALUES ($1,'delivered',$2,'email',$3)`,
+        [r.id, x.account_email, now],
+      );
+    }
+  };
   if (pending && !over && attempt < DELIVERY_ATTEMPTS) {
-    await ctx.db.query(
-      `UPDATE alert_log SET attempts=$2, next_attempt_at=$3, claimed_until=NULL, delivery=$4::jsonb, delivered=$5, last_error=$6 WHERE id=$1`,
-      [r.id, attempt, new Date(now.getTime() + RETRY_BASE_MS * 2 ** (attempt - 1)), JSON.stringify(d), delivered, lastError],
-    );
+    await withTx(ctx.db, async (tx) => {
+      await tx.query(
+        `UPDATE alert_log SET attempts=$2, next_attempt_at=$3, claimed_until=NULL, delivery=$4::jsonb, delivered=$5, last_error=$6 WHERE id=$1`,
+        [r.id, attempt, new Date(now.getTime() + RETRY_BASE_MS * 2 ** (attempt - 1)), JSON.stringify(d), delivered, lastError],
+      );
+      await recordFresh(tx);
+    });
     return { outcome: 'retry', email: emailQueued };
   }
   const notOk = Object.values(d.tg).filter((s) => s !== 'ok').length;
   const status: Exclude<FlushOutcome, 'retry'> = okNow === 0 ? (notOk === 0 ? 'skipped' : 'failed') : notOk > 0 ? 'partial' : 'sent';
-  await ctx.db.query(
-    `UPDATE alert_log SET status=$2, attempts=$3, next_attempt_at=NULL, claimed_until=NULL, delivery=$4::jsonb, delivered=$5, last_error=$6, sent_at=$7 WHERE id=$1`,
-    [r.id, status, attempt, JSON.stringify(d), delivered, over ? 'episode_over' : lastError, now],
-  );
+  await withTx(ctx.db, async (tx) => {
+    await tx.query(
+      `UPDATE alert_log SET status=$2, attempts=$3, next_attempt_at=NULL, claimed_until=NULL, delivery=$4::jsonb, delivered=$5, last_error=$6, sent_at=$7 WHERE id=$1`,
+      [r.id, status, attempt, JSON.stringify(d), delivered, over ? 'episode_over' : lastError, now],
+    );
+    await recordFresh(tx);
+  });
   return { outcome: status, email: emailQueued };
 }
 
@@ -900,13 +965,21 @@ function logPress(ctx: Ctx, e: { user: string; chatId: string; alertId: string |
 
 interface PressOut { result: PressResult; reason: string; notify?: boolean }
 
-/** Krótka wiadomość do pozostałych włączonych odbiorców. Przy dyżurze (`only_recipient`) nikt jej nie dostaje – reszta rodziny alarmu nie widziała. */
+/**
+ * Krótka notka do włączonych odbiorców, którzy NIE dostali kopii alarmu (nie ma czego edytować).
+ * Kto ma kopię w `delivery.chats`, widzi edycję oryginału – druga wiadomość tylko by ją dublowała.
+ * Przy dyżurze (`only_recipient`) nikt jej nie dostaje – reszta rodziny alarmu nie widziała.
+ */
 async function tellFamily(ctx: Ctx, log: ButtonLog, chatId: string, text: string) {
+  const edited = new Set(Object.values(log.delivery?.chats ?? {}));
   const others = (await ctx.db.query(
     'SELECT chat_id FROM alert_recipients WHERE account_id=$1 AND enabled AND chat_id <> $2',
     [log.account_id, chatId],
   )).rows as { chat_id: string }[];
-  for (const o of others) await ctx.telegram!.send(o.chat_id, text, [], { html: true });
+  for (const o of others) {
+    if (edited.has(o.chat_id)) continue;
+    await ctx.telegram!.send(o.chat_id, text, [], { html: true });
+  }
 }
 
 function familyLabel(log: ButtonLog): string {
@@ -969,9 +1042,18 @@ async function handleButton(ctx: Ctx, chatId: string, name: string, cb: { id: st
     await ctx.telegram!.answer(cb.id, text);
   };
   // Edycja wewnątrz transakcji (po zapisie, przed commitem): równoległe Cofnij czeka na blokadzie i nie nadpisze świeższego stanu.
-  const editClaim = async (messageId: number | undefined) => {
+  // Każda kopia z delivery.messages/chats. „Cofnij” tylko u osoby, która potwierdziła; reszta bez przycisków albo z samym „Otwórz wykres”.
+  const editClaimAll = async () => {
     const hm = formatHm(now, zone);
-    await safeEdit(ctx, chatId, messageId, `${await originalText(messageId)}\n${pl ? `✋ Zajmujesz się tym od ${hm}` : `✋ On it since ${hm}`}`, undoButton());
+    const line = pl ? `✋ ${esc(who)} zajmuje się od ${hm}` : `✋ ${esc(who)} is on it since ${hm}`;
+    const chart = alarmButtons(ctx, log, loc).filter((b) => b.url);
+    const ids = new Set<string>([...Object.keys(log.delivery?.messages ?? {}), ...(cb.messageId != null ? [String(cb.messageId)] : [])]);
+    for (const id of ids) {
+      const mid = Number(id);
+      const dest = log.delivery?.chats?.[id] ?? (mid === cb.messageId ? chatId : undefined);
+      if (!dest) continue;
+      await safeEdit(ctx, dest, mid, `${await originalText(mid)}\n${line}`, dest === chatId ? undoButton() : chart);
+    }
   };
   const editSnooze = async (messageId: number | undefined, until: Date) => {
     const hm = formatHm(until, zone);
@@ -1021,7 +1103,7 @@ async function handleButton(ctx: Ctx, chatId: string, name: string, cb: { id: st
         );
         if (!first.rowCount) return { result: 'rejected', reason: 'already' } satisfies PressOut;
         await recordAlertEvent(tx, log.id, 'ack', who, now);
-        await editClaim(cb.messageId);
+        await editClaimAll();
         return { result: 'ok', reason: 'acked', notify: !row.only_recipient } satisfies PressOut;
       }
       if (snoozeOn) return { result: 'rejected', reason: 'already' } satisfies PressOut;
@@ -1088,7 +1170,7 @@ async function handleButton(ctx: Ctx, chatId: string, name: string, cb: { id: st
         [log.id, now, who],
       );
       await recordAlertEvent(tx, log.id, 'ack', who, now);
-      await editClaim(cb.messageId);
+      await editClaimAll();
       return { result: 'ok', reason: 'acked', notify: !!first.rowCount && !row.only_recipient } satisfies PressOut;
     }
     if (st?.snooze_until && new Date(st.snooze_until).getTime() > now.getTime()) return { result: 'rejected', reason: 'already' } satisfies PressOut;

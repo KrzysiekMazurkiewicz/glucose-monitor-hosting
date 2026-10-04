@@ -153,9 +153,12 @@ describe('Notifications (/dashboard/alerts)', () => {
           id: 'h1', subscriptionId: sub, subdomain: db.instance!.subdomain, rule: 'urgent_low', at: at('14:07'), value: 52, status: 'sent', delivered: 'Telegram',
           ackedAt: at('14:10'), ackedBy: 'Krzychu', undoneAt: at('14:09'), undoneBy: 'Krzychu', telegram: true, email: false,
           events: [
+            { action: 'delivered', by: 'Ola', channel: 'telegram', at: at('14:07') },
+            { action: 'delivered', by: 'kamil@example.com', channel: 'email', at: at('14:07') },
             { action: 'ack', by: 'Krzychu', at: at('14:08') },
             { action: 'undo', by: 'Krzychu', at: at('14:09') },
             { action: 'ack', by: 'Krzychu', at: at('14:10') },
+            { action: 'delivered', by: 'Basia', channel: 'telegram', at: at('14:11') },
           ],
         }],
       };
@@ -164,6 +167,8 @@ describe('Notifications (/dashboard/alerts)', () => {
     const hist = await screen.findByTestId('alerts-history');
     expect(hist).toHaveTextContent('potwierdził(a): Krzychu');
     expect(hist).not.toHaveTextContent('cofnął');
+    expect(hist).not.toHaveTextContent('Basia');
+    expect(hist).not.toHaveTextContent('kamil@example.com');
     const toggle = within(hist).getByTestId('alert-events-toggle');
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(toggle).toHaveAccessibleName('Oś zdarzeń');
@@ -176,19 +181,29 @@ describe('Notifications (/dashboard/alerts)', () => {
     expect(toggle).toHaveFocus();
     await user.keyboard('{Enter}');
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    const list = within(hist).getByTestId('alert-events');
-    expect(list.tagName).toBe('UL');
-    const lines = within(list).getAllByRole('listitem').map((li) => li.textContent);
-    expect(lines).toEqual([
+    const panel = within(hist).getByTestId('alert-events');
+    expect(within(panel).getByRole('heading', { name: 'Dostali' })).toBeInTheDocument();
+    expect(within(panel).getByRole('heading', { name: 'Co kto kliknął' })).toBeInTheDocument();
+    const got = within(panel).getByTestId('alert-delivered');
+    const clicks = within(panel).getByTestId('alert-clicks');
+    expect(got.tagName).toBe('UL');
+    expect(clicks.tagName).toBe('UL');
+    expect(within(got).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'Ola - Telegram - 14:07',
+      'kamil@example.com - E-mail - 14:07',
+      'Basia - Telegram - 14:11',
+    ]);
+    expect(within(clicks).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
       'Krzychu: zajmuje się - 14:08',
       'Krzychu: cofnął - 14:09',
       'Krzychu: zajmuje się - 14:10',
     ]);
 
     document.documentElement.dataset['theme'] = 'dark';
-    expect(list).toHaveTextContent('Krzychu: cofnął - 14:09');
-    expect(list.className).toMatch(/bg-surface2/);
-    expect(list.className).toMatch(/text-foreground/);
+    expect(clicks).toHaveTextContent('Krzychu: cofnął - 14:09');
+    expect(clicks.className).toMatch(/bg-surface2/);
+    expect(clicks.className).toMatch(/text-foreground/);
+    expect(got.className).toMatch(/bg-surface2/);
     document.documentElement.dataset['theme'] = 'light';
 
     await user.click(toggle);

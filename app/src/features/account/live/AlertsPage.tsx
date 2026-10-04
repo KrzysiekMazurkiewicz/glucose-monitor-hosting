@@ -369,21 +369,22 @@ function timelineOf(h: AlertHistoryDto): AlertEventDto[] {
   return [...(h.events ?? [])].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 
-/** Last ack/undo on the timeline. Snooze is not an acknowledgement. No events → the row’s ackedBy. */
+/** Last ack/undo on the timeline. Delivery and snooze are not an acknowledgement. No clicks → the row’s ackedBy. */
 function confirmedName(h: AlertHistoryDto): string | null {
-  const ev = timelineOf(h);
-  if (!ev.length) return h.ackedBy;
-  for (let i = ev.length - 1; i >= 0; i--) {
-    const e = ev[i]!;
-    if (e.action === 'ack') return e.by;
-    if (e.action === 'undo') return null;
-  }
-  return null;
+  const clicks = timelineOf(h).filter((e) => e.action === 'ack' || e.action === 'undo');
+  const last = clicks.at(-1);
+  if (!last) return h.ackedBy;
+  return last.action === 'ack' ? last.by : null;
 }
 
 function eventLine(e: AlertEventDto, A: AlertsText, time: string): string {
   const tpl = e.action === 'ack' ? A.eventAck : e.action === 'undo' ? A.eventUndo : A.eventSnooze;
   return fill(tpl, { name: e.by, time });
+}
+
+function deliveredLine(e: AlertEventDto, A: AlertsText, time: string): string {
+  const channel = e.channel === 'email' ? A.channelEmail : e.channel === 'telegram' ? A.channelTelegram : '—';
+  return fill(A.deliveredLine, { name: e.by, channel, time });
 }
 
 /** Godzina lokalna zawsze z dwukropkiem (`14:08`), niezależnie od separatora locale. */
@@ -420,6 +421,8 @@ function History({ items, lang, A }: { items: AlertHistoryDto[]; lang: string; A
         <ul className="m-0 grid list-none p-0">
           {items.map((h) => {
             const events = timelineOf(h);
+            const got = events.filter((e) => e.action === 'delivered');
+            const clicks = events.filter((e) => e.action !== 'delivered');
             const who = confirmedName(h);
             const expanded = !!open[h.id];
             const listId = `alert-events-${h.id}`;
@@ -442,9 +445,24 @@ function History({ items, lang, A }: { items: AlertHistoryDto[]; lang: string; A
                       {expanded ? A.eventsHide : A.eventsShow}
                     </button>
                     {expanded ? (
-                      <ul id={listId} className="m-0 mt-1 list-disc space-y-1 rounded-lg border border-border bg-surface2 py-2 pl-8 pr-3 text-[0.85rem] text-foreground" data-testid="alert-events">
-                        {events.map((e, i) => <li key={`${e.action}-${e.at}-${i}`}>{eventLine(e, A, clockHm(time, e.at))}</li>)}
-                      </ul>
+                      <div id={listId} className="mt-1 space-y-2" data-testid="alert-events">
+                        {got.length ? (
+                          <div>
+                            <h3 className="m-0 text-[0.8rem] font-semibold text-muted">{A.gotH}</h3>
+                            <ul className="m-0 mt-1 list-disc space-y-1 rounded-lg border border-border bg-surface2 py-2 pl-8 pr-3 text-[0.85rem] text-foreground" data-testid="alert-delivered">
+                              {got.map((e, i) => <li key={`${e.by}-${e.channel}-${e.at}-${i}`}>{deliveredLine(e, A, clockHm(time, e.at))}</li>)}
+                            </ul>
+                          </div>
+                        ) : null}
+                        {clicks.length ? (
+                          <div>
+                            <h3 className="m-0 text-[0.8rem] font-semibold text-muted">{A.clicksH}</h3>
+                            <ul className="m-0 mt-1 list-disc space-y-1 rounded-lg border border-border bg-surface2 py-2 pl-8 pr-3 text-[0.85rem] text-foreground" data-testid="alert-clicks">
+                              {clicks.map((e, i) => <li key={`${e.action}-${e.at}-${i}`}>{eventLine(e, A, clockHm(time, e.at))}</li>)}
+                            </ul>
+                          </div>
+                        ) : null}
+                      </div>
                     ) : null}
                   </div>
                 ) : null}

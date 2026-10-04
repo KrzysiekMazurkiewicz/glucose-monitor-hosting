@@ -58,9 +58,9 @@ function alarmOf(hh: Harness, chatId: string, needle: string) {
 
 const eventsOf = async (hh: Harness, alertId: string) =>
   (await hh.ctx.db.query(
-    `SELECT action, actor_name, at FROM alert_events WHERE alert_id=$1 ORDER BY at ASC, id ASC`,
+    `SELECT action, actor_name, channel, at FROM alert_events WHERE alert_id=$1 ORDER BY at ASC, id ASC`,
     [alertId],
-  )).rows as { action: string; actor_name: string; at: Date }[];
+  )).rows as { action: string; actor_name: string; channel: string | null; at: Date }[];
 
 /** Linie po znaczniku `-- down:` (runner ich nie wykonuje). */
 function downStatements(sql: string): string[] {
@@ -94,24 +94,28 @@ describe('oś zdarzeń alarmu', () => {
     await click(h, '111', 'Kamil', `a:${logId}`, alarm.messageId, 'ack3');
 
     const ev = await eventsOf(h, String(logId));
-    expect(ev.map((e) => e.action)).toEqual(['ack', 'undo', 'ack']);
-    expect(ev.map((e) => e.actor_name)).toEqual(['Kamil', 'Kamil', 'Kamil']);
-    expect(ev[0]!.at.getTime()).toBeLessThan(ev[1]!.at.getTime());
-    expect(ev[1]!.at.getTime()).toBeLessThan(ev[2]!.at.getTime());
+    expect(ev.map((e) => e.action)).toEqual(['delivered', 'ack', 'undo', 'ack']);
+    expect(ev[0]).toMatchObject({ actor_name: 'Kamil', channel: 'telegram' });
+    const clicks = ev.filter((e) => e.action !== 'delivered');
+    expect(clicks.map((e) => e.actor_name)).toEqual(['Kamil', 'Kamil', 'Kamil']);
+    expect(clicks[0]!.at.getTime()).toBeLessThan(clicks[1]!.at.getTime());
+    expect(clicks[1]!.at.getTime()).toBeLessThan(clicks[2]!.at.getTime());
 
     const hist = (await h.api('GET', '/v1/me/alerts', { token: a.token })).json.history.find((x: { id: string }) => x.id === String(logId));
-    expect(hist.events.map((e: { action: string }) => e.action)).toEqual(['ack', 'undo', 'ack']);
-    expect(hist.events.map((e: { by: string; at: string }) => e.by)).toEqual(['Kamil', 'Kamil', 'Kamil']);
+    expect(hist.events.map((e: { action: string }) => e.action)).toEqual(['delivered', 'ack', 'undo', 'ack']);
+    expect(hist.events[0]).toEqual({ action: 'delivered', by: 'Kamil', channel: 'telegram', at: ev[0]!.at.toISOString() });
+    expect(hist.events[1]).not.toHaveProperty('channel');
+    expect(hist.events.slice(1).map((e: { by: string }) => e.by)).toEqual(['Kamil', 'Kamil', 'Kamil']);
     expect(hist.events.map((e: { at: string }) => e.at)).toEqual(ev.map((e) => e.at.toISOString()));
     // kolumny zostają ostatnim stanem wiersza: jest i ponowny ack, i ślad cofnięcia
     expect(hist.ackedBy).toBe('Kamil');
-    expect(hist.ackedAt).toBe(ev[2]!.at.toISOString());
+    expect(hist.ackedAt).toBe(clicks[2]!.at.toISOString());
     expect(hist.undoneBy).toBe('Kamil');
-    expect(hist.undoneAt).toBe(ev[1]!.at.toISOString());
+    expect(hist.undoneAt).toBe(clicks[1]!.at.toISOString());
 
     await click(h, '111', 'Kamil', `s:${logId}`, alarm.messageId, 'sn1');
     await click(h, '111', 'Kamil', `s:${logId}`, alarm.messageId, 'sn2');
-    expect((await eventsOf(h, String(logId))).map((e) => e.action)).toEqual(['ack', 'undo', 'ack', 'snooze']);
+    expect((await eventsOf(h, String(logId))).map((e) => e.action)).toEqual(['delivered', 'ack', 'undo', 'ack', 'snooze']);
   });
 
   it('wiersz sprzed zdarzeń: oś z kolumn ack i undo, po czasach; pusta, gdy nikt nie odpowiadał', async () => {
@@ -144,6 +148,77 @@ describe('oś zdarzeń alarmu', () => {
     ]);
     expect(row(onlyUndo).events).toEqual([{ action: 'undo', by: 'Ola', at: tUndo.toISOString() }]);
     expect(row(none).events).toEqual([]);
+  });
+
+  it('stary wiersz: delivered z tekstu, śmieci pominięte; sam ack w tabeli nie gubi dostarczeń i nie dubluje kliknięcia', async () => {
+    h = await createHarness();
+    const a = await trial(h);
+    const tSent = new Date('2026-01-15T09:00:00.000Z');
+    const tAck = new Date('2026-01-15T09:05:00.000Z');
+    const parsed = (await h.ctx.db.query(
+      `INSERT INTO alert_log(instance_id, rule, at, sent_at, value, telegram, email, status, delivered, acked_at, acked_by)
+       VALUES ($1,'low',$2,$3,66,true,true,'sent','Kamil, Ola · Telegram; e-mail',$4,'Kamil') RETURNING id`,
+      [a.instanceId, tSent, tSent, tAck],
+    )).rows[0].id;
+    const garbage = (await h.ctx.db.query(
+      `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, status, delivered, acked_at, acked_by)
+       VALUES ($1,'high',$2,220,true,false,'sent','doręczono inaczej',$2,'Ola') RETURNING id`,
+      [a.instanceId, tAck],
+    )).rows[0].id;
+    const storedAck = (await h.ctx.db.query(
+      `INSERT INTO alert_log(instance_id, rule, at, sent_at, value, telegram, email, status, delivered, acked_at, acked_by)
+       VALUES ($1,'fast_drop',$2,$3,-20,true,false,'sent','Ola · Telegram',$4,'Ola') RETURNING id`,
+      [a.instanceId, tSent, tSent, tAck],
+    )).rows[0].id;
+    await h.ctx.db.query(
+      `INSERT INTO alert_events(alert_id, action, actor_name, at) VALUES ($1,'ack','Ola',$2)`,
+      [storedAck, tAck],
+    );
+    const storedWins = (await h.ctx.db.query(
+      `INSERT INTO alert_log(instance_id, rule, at, sent_at, value, telegram, email, status, delivered)
+       VALUES ($1,'no_data',$2,$3,20,true,false,'sent','Kamil · Telegram') RETURNING id`,
+      [a.instanceId, tSent, tSent],
+    )).rows[0].id;
+    await h.ctx.db.query(
+      `INSERT INTO alert_events(alert_id, action, actor_name, channel, at) VALUES ($1,'delivered','Basia','telegram',$2)`,
+      [storedWins, tSent],
+    );
+
+    const hist = (await h.api('GET', '/v1/me/alerts', { token: a.token })).json.history as { id: string; events: { action: string; by: string; channel?: string; at: string }[] }[];
+    const row = (id: unknown) => hist.find((x) => x.id === String(id))!;
+    expect(row(parsed).events).toEqual([
+      { action: 'delivered', by: 'Kamil', channel: 'telegram', at: tSent.toISOString() },
+      { action: 'delivered', by: 'Ola', channel: 'telegram', at: tSent.toISOString() },
+      { action: 'delivered', by: a.email, channel: 'email', at: tSent.toISOString() },
+      { action: 'ack', by: 'Kamil', at: tAck.toISOString() },
+    ]);
+    expect(row(garbage).events).toEqual([{ action: 'ack', by: 'Ola', at: tAck.toISOString() }]);
+    expect(row(storedAck).events).toEqual([
+      { action: 'delivered', by: 'Ola', channel: 'telegram', at: tSent.toISOString() },
+      { action: 'ack', by: 'Ola', at: tAck.toISOString() },
+    ]);
+    expect(row(storedWins).events).toEqual([{ action: 'delivered', by: 'Basia', channel: 'telegram', at: tSent.toISOString() }]);
+  });
+
+  it('ponowienie dopisuje delivered tylko nowym odbiorcom', async () => {
+    h = await createHarness();
+    const a = await trial(h);
+    await join(h, a.token, '111', 'Kamil');
+    await join(h, a.token, '222', 'Ola');
+    await quietOff(h, a);
+    h.telegram.failing.add('222');
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    const id = (await h.ctx.db.query(`SELECT id FROM alert_log WHERE instance_id=$1 AND rule='urgent_low'`, [a.instanceId])).rows[0].id as string;
+    expect((await eventsOf(h, String(id))).map((e) => [e.action, e.actor_name, e.channel])).toEqual([['delivered', 'Kamil', 'telegram']]);
+    h.telegram.failing.delete('222');
+    h.clock.advance(60_000);
+    await flushAlerts(h.ctx);
+    expect((await eventsOf(h, String(id))).map((e) => [e.action, e.actor_name, e.channel])).toEqual([
+      ['delivered', 'Kamil', 'telegram'],
+      ['delivered', 'Ola', 'telegram'],
+    ]);
   });
 
   it('migracja 027: down kasuje tabelę, ponowne nałożenie ją przywraca', async () => {
@@ -202,6 +277,10 @@ describe('test alarmu wychodzi od razu', () => {
     const msg = alarmOf(h, '111', 'Test');
     await click(h, '111', 'Kamil', `s:${t1.json.id}`, msg.messageId, 'sn');
     await click(h, '111', 'Kamil', `s:${t1.json.id}`, msg.messageId, 'sn2');
-    expect((await eventsOf(h, t1.json.id)).map((e) => [e.action, e.actor_name])).toEqual([['snooze', 'Kamil']]);
+    expect((await eventsOf(h, t1.json.id)).map((e) => [e.action, e.actor_name, e.channel])).toEqual([
+      ['delivered', 'Kamil', 'telegram'],
+      ['delivered', a.email, 'email'],
+      ['snooze', 'Kamil', null],
+    ]);
   });
 });
