@@ -58,6 +58,8 @@ jobs:
       - name: Build
         run: npm run build
       # backend nie ma skryptu lint – krok pominięty
+      - name: shellcheck (skrypty paczki stagingu)
+        run: sudo apt-get update -y && sudo apt-get install -y shellcheck
       - name: Tests (unit + integration, embedded-postgres)
         run: npm test
 

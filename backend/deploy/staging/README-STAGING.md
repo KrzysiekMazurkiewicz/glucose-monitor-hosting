@@ -1,4 +1,6 @@
-# GlucoHost – pakiet stagingu (QNAP 192.168.68.140; w LAN po HTTP albo za Nginx Proxy Manager na HTTPS)
+# GlucoHost – pakiet stagingu (LAN po HTTP albo za Nginx Proxy Manager na HTTPS)
+
+Adres, port i zakres zaufania proxy **nie są wpisane w plikach pakietu**. Domyślnie nginx słucha na `127.0.0.1:8088` i nikomu nie ufa w nagłówku klienta. Dzisiejszy staging na QNAP-ie zostaje taki sam, gdy w `.env.staging` ustawisz wartości z sekcji „Dzisiejszy QNAP”.
 
 **Status: pakiet przygotowany, NIE uruchomiony na QNAP-ie i NIE wdrożony.** Start dopiero po zgodzie Krzysztofa. Nic z tego katalogu nie wysyła niczego poza maszynę, na której go uruchomisz.
 
@@ -9,13 +11,14 @@
 |---|---|
 | `Dockerfile` | multi-stage (`deps` → `build` → `runtime`): `npm ci`, `npm run build`, bez dev deps, użytkownik `node` (nie-root), obraz bazowy przypięty tagiem **i digestem** |
 | `docker-compose.yml` | `postgres`, `api`, `web` (nginx) + opcjonalnie `redis`, `mongo` (profil `real-deps`, patrz „Blokady”); osobne sieci i wolumeny, healthchecki, przypięte obrazy (brak `latest`) |
-| `nginx.conf` | front statyczny (fallback SPA) + proxy `/v1` → `api:3000`, nagłówki `X-Forwarded-*`, cookie przechodzą bez zmian; z `/v1/webhooks*` przechodzi tylko `POST /v1/webhooks/stripe` (podpis sprawdza API), reszta 404; `set_real_ip_from` ufa tylko adresowi NPM; nagłówki bezpieczeństwa (patrz „Nagłówki bezpieczeństwa” niżej) |
+| `nginx.conf` | front statyczny (fallback SPA) + proxy `/v1` → `api:3000`, nagłówki `X-Forwarded-*`, cookie przechodzą bez zmian; z `/v1/webhooks*` przechodzi tylko `POST /v1/webhooks/stripe` (podpis sprawdza API), reszta 404; `include` pliku z `set_real_ip_from` (składa go `render-real-ip.sh`); nagłówki bezpieczeństwa (patrz „Nagłówki bezpieczeństwa” niżej) |
+| `render-real-ip.sh`, `real-ip.default.conf` | zakres zaufania nginx z `REAL_IP_FROM` / `REAL_IP_HEADER`. Domyślny plik nie ufa nikomu. Wygenerowany `real-ip.conf` jest w `.gitignore` |
 | `docker-compose.stripe.yml` | nakładka tylko dla planów płatnych: `api` dostaje sieć `egress` (ruch wychodzący do api.stripe.com). Patrz „Plany płatne (Stripe, tryb testowy)” |
 | `npm-glucohost.conf` | wpis Nginx Proxy Manager (HTTPS, zakresy Cloudflare) skopiowany z QNAP-a; **bez sekretów**, certyfikat tylko jako ścieżka. Patrz „HTTPS za Nginx Proxy Manager” |
 | `.env.staging.example` | wszystkie zmienne; sekrety jako `CHANGE_ME` |
-| `init-env.sh` | tworzy `.env.staging` i wstawia sekrety z `openssl rand` (nie wypisuje ich) |
+| `init-env.sh` | tworzy `.env.staging`, wstawia sekrety z `openssl rand` (nie wypisuje ich) i składa `real-ip.conf` |
 | `build-front.sh` | buduje front do `./web` (tryb http, ten sam origin, cookie CSRF `gh_csrf`) |
-| `build-bundle.sh` | paczka dla NAS-a bez git i node: `backend/` + front z `build-front.sh` + `BUILD_INFO.json` + `SHA256SUMS`; uruchamia ją workflow `staging-bundle.yml` po bramce CI (patrz „Paczka z GitHub Actions”) |
+| `build-bundle.sh` | paczka dla NAS-a bez git i node: `backend/` + front z `build-front.sh` + `BUILD_INFO.json` + `SHA256SUMS`; czas ściany jest w pliku obok archiwum; uruchamia ją workflow `staging-bundle.yml` po bramce CI (patrz „Paczka z GitHub Actions”) |
 | `backup-db.sh`, `restore-db.sh` | kopia i odtworzenie Postgresa stagingu |
 | `.gitignore` | `.env.staging`, `web/`, `backups/` |
 
@@ -23,12 +26,12 @@ Dodatkowo w backendzie: `scripts/staging-pay.ts` (symulacja płatności), `src/d
 
 ## Architektura i izolacja
 ```
-LAN ──► 192.168.68.140:8088 ──► [web: nginx] ──/v1──► [api] ──► [postgres]
-              (jedyny port)        sieć front+back      sieć back (internal)
+LAN ──► STAGING_BIND:STAGING_PORT ──► [web: nginx] ──/v1──► [api] ──► [postgres]
+                 (jedyny port)            sieć front+back      sieć back (internal)
 ```
-- **Jeden origin** (`http://192.168.68.140:8088`): nginx serwuje front i proxuje `/v1`, więc `SameSite=Lax` wystarcza, a CORS nie jest faktycznie używany (`CORS_ORIGIN` jest mimo to wymagany i walidowany przez backend).
+- **Jeden origin** (`APP_URL`, domyślnie `http://127.0.0.1:8088`): nginx serwuje front i proxuje `/v1`, więc `SameSite=Lax` wystarcza, a CORS nie jest faktycznie używany (`CORS_ORIGIN` jest mimo to wymagany i walidowany przez backend). Na dzisiejszym QNAP-ie origin to `http://192.168.68.140:8088`.
 - Dwie sieci Dockera, **osobne od wszystkiego innego** (`glucohost-staging-back`, `glucohost-staging-front`; nie ma tu `ns-saas`, `edge` ani sieci z głównego `docker-compose.yml`). `back` jest `internal` – `api` i `postgres` nie mają trasy do internetu i nie są widoczne z LAN.
-- Jedyny opublikowany port to `web`, domyślnie wiązany do `STAGING_BIND` (adres QNAP-a w LAN), **nie** `0.0.0.0`. Sam `web` mówi po HTTP; TLS kończy Nginx Proxy Manager przed nim (sekcja „HTTPS za Nginx Proxy Manager”). Bez Traefika.
+- Jedyny opublikowany port to `web`, domyślnie `127.0.0.1` (loopback), **nie** `0.0.0.0`. Adres LAN hosta wpisujesz w `STAGING_BIND`. Sam `web` mówi po HTTP; TLS kończy Nginx Proxy Manager przed nim (sekcja „HTTPS za Nginx Proxy Manager”). Bez Traefika.
 - Wolumeny z prefiksem `glucohost-staging-*` (osobne od produkcyjnych). Brak montowania `/var/run/docker.sock` – żaden kontener stagingu nie ma dostępu do Dockera hosta, więc **nie może dotknąć żadnego innego kontenera, w tym Nightscoutów Zosi**. Nie ma też żadnego połączenia z ich bazami Mongo.
 - Przed uruchomieniem sprawdź na QNAP-ie, że port (`STAGING_PORT`, domyślnie 8088) jest wolny oraz że nazwy `glucohost-staging-*` nie kolidują z istniejącymi zasobami.
 
@@ -68,16 +71,18 @@ Profil `real-deps` w `docker-compose.yml` (osobny Redis i Mongo stagingu) jest t
 ## Uruchomienie (po zgodzie Krzysztofa)
 Wymagania: Docker + Compose v2, `openssl`; do zbudowania frontu Node 24+. Wszystkie polecenia z `backend/deploy/staging/`.
 ```bash
-./init-env.sh 192.168.68.140 8088        # tworzy .env.staging z wygenerowanymi sekretami (chmod 600); nie nadpisuje istniejącego
-# zrób kopię ENCRYPTION_KEY POZA QNAP-em (menedżer haseł). Bez niego zaszyfrowane pola w bazie są nie do odczytania.
+./init-env.sh                             # .env.staging (sekrety, chmod 600) + real-ip.conf; domyślnie 127.0.0.1:8088; nie nadpisuje istniejącego
+# Dzisiejszy QNAP, jednym poleceniem (to samo, co dotychczasowe adresy):
+# TRUST_PROXY=172.29.28.0/22 REAL_IP_FROM=172.29.32.4 REAL_IP_HEADER=X-Real-IP ./init-env.sh 192.168.68.140 8088
+# zrób kopię ENCRYPTION_KEY POZA maszyną (menedżer haseł). Bez niego zaszyfrowane pola w bazie są nie do odczytania.
 ./build-front.sh                          # buduje ../../../app → ./web (albo skopiuj gotowy dist/ do ./web)
 docker compose --env-file .env.staging config >/dev/null && echo OK   # walidacja
 docker compose --env-file .env.staging up -d --build
 docker compose --env-file .env.staging ps          # postgres/api/web powinny być healthy
-curl -s http://192.168.68.140:8088/healthz         # {"ok":true}
-curl -s http://192.168.68.140:8088/v1/payment-methods
+curl -s http://127.0.0.1:8088/healthz              # {"ok":true}; na QNAP-ie adres z STAGING_BIND
+curl -s http://127.0.0.1:8088/v1/payment-methods
 ```
-Front: **http://192.168.68.140:8088/** . `docker compose up` wymaga `./web/index.html` (inaczej nginx serwuje 404 na `/`).
+Front: **http://127.0.0.1:8088/** (albo `http://<STAGING_BIND>:<STAGING_PORT>/`). `docker compose up` wymaga `./web/index.html` (inaczej nginx serwuje 404 na `/`).
 
 ### Pierwsze uruchomienie: plany i admin
 Plany tworzą się przy starcie (tryb fake robi `seedPlans`). Konto admina (hasło + TOTP; TOTP pokazany **raz**):
@@ -175,20 +180,22 @@ W PR-ach zmieniających workflow, `.github/scripts/staging-bundle-*`, `build-bun
 |---|---|
 | `backend/` | bajt w bajt `git archive <sha> backend`: konteksty obrazów (`deploy/staging/Dockerfile`, `Dockerfile.orchestrator`), compose, `nginx.conf`, migracje |
 | `backend/deploy/staging/web/` | front z `build-front.sh` tego commita (`VITE_API_MODE=http`, ten sam origin, domyślne `-gh` i `xyz-365.com`); stąd montuje go `web` |
-| `BUILD_INFO.json` | `commit`, `commitShort`, `builtAt` (UTC), `node`, `appEnv.APP_COMMIT` i `appEnv.APP_BUILT_AT` do `.env.staging`, `front.entry`, `ci` (przebieg CI z bramki albo `null`) |
-| `SHA256SUMS` | sumy wszystkich pozostałych plików paczki |
+| `BUILD_INFO.json` | `schemaVersion` 2, `commit`, `commitShort`, `commitDate` (czas commita, stały), `builtAtFile` (nazwa pliku obok archiwum), `node`, `appEnv.APP_COMMIT`; `appEnv.APP_BUILT_AT` jest `null`. Nie ma pola `builtAt` |
+| `SHA256SUMS` | sumy plików wewnątrz archiwum (bez samego `SHA256SUMS` i bez czasu ściany) |
+| `<paczka>.built-at` | obok `.tgz`, nie w środku: jedna linia ISO 8601 UTC (`APP_BUILT_AT`). Dwa buildy tego samego commita mają ten sam SHA-256 paczki i te same `SHA256SUMS`; ten plik może się różnić |
 
-W artefakcie obok paczki leży `<paczka>.sha256` do kontroli po skopiowaniu. Job kończy się błędem, gdy strażnik mock API (`app/src/lib/buildGuard.ts`) nie zatrzymuje buildu bez `VITE_API_MODE=http`, gdy front zawiera kod mock API, gdy w paczce jest plik `.env*` (poza `*.example`), `node_modules`, klucz albo coś, co wygląda na sekret, i gdy `backend/` (poza `web/`) różni się od `git archive`. Polecenia pobrania tokenem fine-grained (Contents i Actions: read) są w podsumowaniu przebiegu. Rozpakowanie w nowym, pustym katalogu: `tar xzf glucohost-staging-<sha12>.tgz && sha256sum -c --quiet SHA256SUMS`.
+W artefakcie obok paczki leżą `<paczka>.sha256` (kontrola po skopiowaniu) i `<paczka>.built-at` (czas ściany). Job kończy się błędem, gdy strażnik mock API (`app/src/lib/buildGuard.ts`) nie zatrzymuje buildu bez `VITE_API_MODE=http`, gdy front zawiera kod mock API, gdy w paczce jest plik `.env*` (poza `*.example`), `node_modules`, klucz albo coś, co wygląda na sekret, i gdy `backend/` (poza `web/`) różni się od `git archive`. Polecenia pobrania tokenem fine-grained (Contents i Actions: read) są w podsumowaniu przebiegu. Rozpakowanie w nowym, pustym katalogu: `tar xzf glucohost-staging-<sha12>.tgz && sha256sum -c --quiet SHA256SUMS`. Do `.env.staging`: `APP_COMMIT` z `BUILD_INFO.json`, `APP_BUILT_AT` z pliku `.built-at`. Archiwum jest składane z sortowaniem nazw, stałym mtime (czas commita), ownerem 0 i `gzip -n`, więc suma nie zależy od zegara maszyny budującej.
 
 ## Zmienne (`.env.staging`)
 | Zmienna | Wartość w stagingu | Uwagi |
 |---|---|---|
-| `STAGING_BIND`, `STAGING_PORT` | `192.168.68.140`, `8088` | adres/port publikowany przez nginx |
-| `APP_URL`, `CORS_ORIGIN` | `http://192.168.68.140:8088` | spójne z powyższym; bez końcowego `/`; `init-env.sh` ustawia je za Ciebie |
+| `STAGING_BIND`, `STAGING_PORT` | `127.0.0.1`, `8088` | adres/port publikowany przez nginx. Nie `0.0.0.0`. Na dzisiejszym QNAP-ie: `192.168.68.140` i `8088` |
+| `APP_URL`, `CORS_ORIGIN` | `http://127.0.0.1:8088` | spójne z powyższym; bez końcowego `/`; `init-env.sh` ustawia je za Ciebie. Na QNAP-ie: `http://192.168.68.140:8088` |
 | `NODE_ENV` | `production` | w `GET /v1/version` pole `env` tylko dla `development`, `staging`, `production`, `test`; inna wartość (np. `localhost`) to `unknown`. Na stagingu zostaje `production` |
 | `APP_COMMIT`, `APP_BUILT_AT` | puste | **QNAP ustawia je przy każdym wdrożeniu** (w `.env.staging`, które `env_file` podaje kontenerowi `api`): skrót git (hex) i czas zbudowania obrazu, ścisły ISO 8601 date-time (np. `2026-10-03T07:00:00Z`; niemożliwa data w rodzaju `2026-02-31T07:00:00Z` nie przechodzi). Puste albo nieprawidłowe = `commit` `unknown` i `builtAt` `null`, plus jedno ostrzeżenie w logu z samą nazwą zmiennej (bez wartości). Nie zatrzymuje startu API. Nie wpisuj tu sekretów, hostów ani ścieżek. |
 | `DEV_FAKES`, `ALLOW_FAKES_IN_PRODUCTION` | `true`, `true` | tryb fake; bez drugiej flagi backend odmawia startu przy `production` |
-| `TRUST_PROXY` | `172.29.28.0/22` (przykład) | komu API wierzy w `X-Forwarded-For`: **podsieć sieci `back`** (lista IP/CIDR; backend akceptuje też `false` i `true`; **liczba skoków, np. `1`, nie działa** i zatrzymuje start). Wartość zależy od sieci Dockera na hoście – sprawdź i wpisz własną. **Nie ustawiaj `true`**. Szczegóły w „HTTPS za Nginx Proxy Manager” |
+| `TRUST_PROXY` | `false` | komu API wierzy w `X-Forwarded-For`. `false` = nikt (bezpieczne: wspólny licznik, brak podszycia). Na hoście wpisz **podsieć sieci `back`** (lista IP/CIDR; backend akceptuje też `true`; **liczba skoków, np. `1`, nie działa** i zatrzymuje start). Na dzisiejszym QNAP-ie: `172.29.28.0/22` — sprawdź `docker network inspect`, bo po odtworzeniu sieci może być inna. **Nie ustawiaj `true`** |
+| `REAL_IP_FROM`, `REAL_IP_HEADER`, `REAL_IP_CONF` | puste, `X-Real-IP`, `./real-ip.default.conf` | zakres `set_real_ip_from`. Puste = nikt. Wariant prywatny albo lista Cloudflare: sekcja „Adres klienta w nginx”. `render-real-ip.sh` zapisuje `real-ip.conf` i przestawia `REAL_IP_CONF` |
 | `LOG_LEVEL` | `info` | logi JSON (`docker compose logs api`): access-log (metoda, ścieżka bez query, status, czas, `requestId`) i błędy 500; sekrety redagowane |
 | `BACKUP_MANIFEST_PATH`, `BACKUP_REQUESTS_DIR` | puste | panel backupów hosta; puste = wyłączony (`503 backup_not_configured`). Patrz niżej |
 | `BACKUP_ALERT_EMAIL` | puste | jeden adres alarmu o backupie hosta; puste = alarm wyłączony (warn w logu, start bez błędu). Nie trzymaj tu prawdziwego adresu |
@@ -201,13 +208,51 @@ W artefakcie obok paczki leży `<paczka>.sha256` do kontroli po skopiowaniu. Job
 | `REDIS_PASSWORD`, `MONGO_INITDB_ROOT_PASSWORD` | `CHANGE_ME` → `init-env.sh` | tylko profil `real-deps` |
 
 ### `TRUST_PROXY` i logi API
-- Limit żądań liczy się per IP z `req.ip`. Gdyby API wierzyło każdemu `X-Forwarded-For` (`TRUST_PROXY=true`), klient zmieniałby nagłówek i omijał limit logowań (QA N1). Dlatego domyślnie w backendzie `TRUST_PROXY=false`, a na stagingu wpisujemy **podsieć sieci `back`** (w `.env.staging.example`: `172.29.28.0/22` jako przykład z QNAP-a). Nginx `web` **nadpisuje** `X-Forwarded-For` adresem klienta, a API siedzi tylko w sieci `internal`, więc nikt poza nginx nie może do niego dotrzeć z własnym nagłówkiem.
-- Podsieć zależy od Dockera na hoście i **nie jest przypięta w `docker-compose.yml`** – po odtworzeniu sieci może się zmienić. Sprawdź: `docker network inspect glucohost-staging-back --format '{{(index .IPAM.Config 0).Subnet}}'`. Zła podsieć = backend nie ufa nginx-owi i wszyscy klienci dzielą jeden licznik (limit po adresie nginx). `docker-compose.yml` bierze wartość z `.env.staging` (`${TRUST_PROXY:-172.29.28.0/22}`; domyślna to tylko przykład z QNAP-a).
+- Limit żądań liczy się per IP z `req.ip`. Gdyby API wierzyło każdemu `X-Forwarded-For` (`TRUST_PROXY=true`), klient zmieniałby nagłówek i omijał limit logowań (QA N1). Dlatego domyślnie w backendzie i w `.env.staging.example` jest `TRUST_PROXY=false`. Na hoście wpisujesz **podsieć sieci `back`**. Nginx `web` **nadpisuje** `X-Forwarded-For` adresem klienta, a API siedzi tylko w sieci `internal`, więc nikt poza nginx nie może do niego dotrzeć z własnym nagłówkiem.
+- Podsieć zależy od Dockera na hoście i **nie jest przypięta w `docker-compose.yml`** – po odtworzeniu sieci może się zmienić. Sprawdź: `docker network inspect glucohost-staging-back --format '{{(index .IPAM.Config 0).Subnet}}'`. Zła podsieć = backend nie ufa nginx-owi i wszyscy klienci dzielą jeden licznik (limit po adresie nginx). `docker-compose.yml` bierze wartość z `.env.staging` (`${TRUST_PROXY:-false}`).
 - **Liczba skoków (np. `1`) nie działa:** Fastify 5.12.5 traktuje liczbę fail-closed (nie ufa nikomu), więc `req.ip` byłby zawsze adresem nginx i wszyscy klienci dzieliliby jeden licznik limitu. Dlatego backend odrzuca liczbę przy starcie z czytelnym komunikatem – użyj listy IP/CIDR.
 - **Podsieć jako `TRUST_PROXY` jest bezpieczna tylko dopóki w sieci `back` są wyłącznie `web`, `api` i `postgres`.** Każdy inny kontener dołączony do `back` (albo profil `real-deps`: redis/mongo) mógłby wysłać do API własny `X-Forwarded-For` i podszyć się pod dowolny adres.
 - Wartość spoza `false | true | IP/CIDR,…` (w tym liczba) zatrzymuje start API z błędem.
 - Sprawdzenie: 15 logowań z różnymi `X-Forwarded-For` wprost do API (z kontenera) musi dać `429` od 11. próby. Test automatyczny: `test/integration/qa-v3.test.ts`.
 - Logi: `docker compose logs api` (JSON, rotacja z `logging: *logging`). Zredagowane: `Authorization`, `Cookie`, `Set-Cookie`, `X-CSRF-Token`, hasła, `API_SECRET`, tokeny, dane karty, e-maile; ciał żądań i query nie ma w logach. **Wyjątek stagingu:** w trybie fake `LoggingFakeMailer` zapisuje całą wiadomość, w tym link magic-linku (z tokenem) – to celowe (brak skrzynki), ale znaczy, że logi stagingu są wrażliwe jak hasło; nie wysyłaj ich nikomu.
+
+## Dzisiejszy QNAP
+
+Te wartości odtwarzają dotychczasowe zachowanie (adres LAN, podsieć `back`, jeden adres NPM). Wpisz je w `.env.staging` i uruchom `./render-real-ip.sh .env.staging` (przy nowym pliku robi to `init-env.sh`, jeśli podasz je w środowisku).
+
+| Zmienna | Wartość |
+|---|---|
+| `STAGING_BIND` | `192.168.68.140` |
+| `STAGING_PORT` | `8088` |
+| `APP_URL`, `CORS_ORIGIN` | `http://192.168.68.140:8088` |
+| `TRUST_PROXY` | `172.29.28.0/22` |
+| `REAL_IP_FROM` | `172.29.32.4` |
+| `REAL_IP_HEADER` | `X-Real-IP` |
+| `REAL_IP_CONF` | `./real-ip.conf` |
+
+`172.29.28.0/22` to podsieć sieci `back` z tego hosta, a `172.29.32.4` to adres kontenera NPM w sieci `front`. Po odtworzeniu sieci obie liczby mogą być inne (`docker network inspect glucohost-staging-back` i `glucohost-staging-front`). Sam wzór `.env.staging.example` ich nie zawiera.
+
+```bash
+TRUST_PROXY=172.29.28.0/22 REAL_IP_FROM=172.29.32.4 REAL_IP_HEADER=X-Real-IP \
+  ./init-env.sh 192.168.68.140 8088
+```
+
+## Adres klienta w nginx (`set_real_ip_from`)
+
+`nginx.conf` nie ma własnego adresu. W bloku `server` jest tylko `include /etc/nginx/real-ip.conf`. Compose montuje tam `REAL_IP_CONF` (domyślnie `real-ip.default.conf`: sam `real_ip_header`, bez `set_real_ip_from`). `./render-real-ip.sh .env.staging` czyta `REAL_IP_FROM` i `REAL_IP_HEADER` i zapisuje `real-ip.conf` (plik jest w `.gitignore`). Każdy adres lub CIDR to osobna linia `set_real_ip_from`. Potem restart kontenera `web`.
+
+Są dwa warianty.
+
+**Wariant prywatny** (dzisiejszy staging za Nginx Proxy Manager). `REAL_IP_FROM` to jeden adres albo krótka lista, którą naprawdę kontrolujesz (adres kontenera NPM w sieci `front`). `REAL_IP_HEADER=X-Real-IP`. NPM bierze klienta z `CF-Connecting-IP` tylko ze swoich zakresów Cloudflare i wstawia go w `X-Real-IP`. Ten nginx ufa nagłówkowi wyłącznie od podanego adresu, potem **nadpisuje** `X-Forwarded-For` wartością `$remote_addr`. API ufa tylko podsieci `back` (`TRUST_PROXY`). Od kogoś z LAN, kto trafia wprost w nginx, nagłówek jest ignorowany.
+
+**Wariant Cloudflare** (ten nginx widzi ruch wprost z Cloudflare, bez osobnego NPM po drodze). `REAL_IP_FROM` to lista CIDR z <https://www.cloudflare.com/ips/>, po przecinku, IPv4 i IPv6. `REAL_IP_HEADER=CF-Connecting-IP`. Lista w `npm-glucohost.conf` jest osobna (to nginx NPM) i nadal wymaga ręcznej aktualizacji. Skrypt nie pobiera listy z sieci.
+
+**Ryzyko podszycia `X-Forwarded-For` i `CF-Connecting-IP`.** `set_real_ip_from` mówi, komu wolno ustawić adres klienta. Nginx potem wpisuje ten adres w `X-Forwarded-For`, a API — gdy `TRUST_PROXY` obejmuje nginx — liczy limit logowań i logi po nim.
+
+- Zakres za szeroki (cała sieć LAN, cała podsieć Dockera, cudzy adres) oznacza, że ktoś łączący się z „zaufanego” adresu może wysłać dowolny `X-Real-IP` albo `CF-Connecting-IP` i udawać innego klienta. `render-real-ip.sh` odrzuca `0.0.0.0/0` i `::/0`, ale nie zgadnie, że podsieć jest za duża.
+- Zakres za wąski albo nieaktualny (NPM dostał nowy adres po odtworzeniu kontenera, Cloudflare dodał prefiks) sprawia, że nginx ignoruje nagłówek. Wszyscy klienci dzielą jeden licznik: adres gniazda proxy.
+- Zły nagłówek przy dobrej liście (CIDR Cloudflare z `X-Real-IP`, albo adres NPM z `CF-Connecting-IP`) też daje zły adres: albo podszycie, albo wspólny licznik.
+- `TRUST_PROXY=true` po stronie API ufa każdemu `X-Forwarded-For`, nawet gdy nginx jest ustawiony wąsko. Zostaw listę podsieci `back`, nie `true`.
 
 ## HTTPS za Nginx Proxy Manager (stan na QNAP-ie)
 Staging na QNAP-ie nie jest wystawiony po samym HTTP z LAN: przed nim stoi **Nginx Proxy Manager (NPM)** z HTTPS i Cloudflare Access (domena stagingu, np. `glucohost.xyz-365.com`).
@@ -217,7 +262,7 @@ Internet ─► Cloudflare (Access) ─► NPM :443 (TLS) ─► [web: nginx] �
 ```
 - **Cookie i adres.** W `.env.staging` ustaw `APP_URL` i `CORS_ORIGIN` na `https://<domena>` oraz **`COOKIE_SECURE=true`**. Przy `COOKIE_SECURE=true` cookie `gh_session`/`gh_csrf` ma atrybut `Secure`, więc **działa tylko adres HTTPS**: wejście przez `http://192.168.68.140:8088` nie utrzyma sesji (przeglądarka nie zapisze cookie). `.env.staging.example` zostawia `COOKIE_SECURE=false` (wariant LAN po HTTP); `false` jest dopuszczalne tylko tam, nigdy na publicznym HTTPS.
 - **Wpis NPM.** `npm-glucohost.conf` to **ręczny wpis**, nie wygenerowany z panelu NPM: ponowny zapis hosta w panelu NPM **nadpisze plik** i trzeba go przywrócić. Zawiera: przekierowanie 80 → 443, certyfikat (tylko ścieżki do `fullchain.pem`/`privkey.pem` w `/etc/letsencrypt`; **sekretów w pliku nie ma**), `set_real_ip_from` dla zakresów Cloudflare + `real_ip_header CF-Connecting-IP`, HSTS, `X-Robots-Tag: noindex` i `proxy_pass` do kontenera `web`. Upstream jest rozwiązywany przez resolver Dockera (`127.0.0.11`), nazwa kontenera `glucohost-staging-web-1` wynika z `name: glucohost-staging` w `docker-compose.yml`.
-- **Skąd backend zna adres klienta.** NPM wyciąga adres z `CF-Connecting-IP` (tylko gdy żądanie przyszło z zakresu Cloudflare) i wysyła go w `X-Real-IP`; `nginx.conf` (`set_real_ip_from 172.29.32.4; real_ip_header X-Real-IP;`) ufa **wyłącznie** adresowi kontenera NPM w sieci `front`, nadpisuje `X-Forwarded-For`, a API ufa podsieci `back` (`TRUST_PROXY`). Adres `172.29.32.4` to wartość z QNAP-a – po odtworzeniu sieci `front`/kontenera NPM może się zmienić (`docker network inspect glucohost-staging-front`).
+- **Skąd backend zna adres klienta.** NPM wyciąga adres z `CF-Connecting-IP` (tylko gdy żądanie przyszło z zakresu Cloudflare) i wysyła go w `X-Real-IP`. Ten nginx ufa nagłówkowi tylko zakresowi z `real-ip.conf` (na dzisiejszym QNAP-ie: `REAL_IP_FROM=172.29.32.4` i `REAL_IP_HEADER=X-Real-IP`), nadpisuje `X-Forwarded-For`, a API ufa podsieci `back` (`TRUST_PROXY`). Adres kontenera NPM po odtworzeniu sieci `front` może się zmienić (`docker network inspect glucohost-staging-front`). Oba warianty i ryzyko podszycia: „Adres klienta w nginx”.
 - **Zakresy Cloudflare są wpisane ręcznie i bez IPv6.** Lista `set_real_ip_from` w `npm-glucohost.conf` (IPv4) wymaga **okresowej aktualizacji** (źródło: https://www.cloudflare.com/ips/). Jeśli się zdezaktualizuje, NPM przestaje brać `CF-Connecting-IP` z nowych adresów Cloudflare i **limit logowań liczy po adresie Cloudflare**, czyli wszyscy klienci dzielą liczniki. Połączenia przez IPv6 Cloudflare nie są objęte listą.
 - **Port 443 tylko dla Cloudflare.** Access działa wyłącznie przez Cloudflare, więc bezpośrednie wejście na IP/port 443 powinno być zablokowane: `allow` tylko dla zakresów Cloudflare + `deny all` (NPM → Access List / `allow`/`deny` w konfiguracji) **albo** Authenticated Origin Pulls (mTLS z Cloudflare). To wymóg, nie ozdoba: staging ma **fałszywe płatności** (każdy zalogowany może „opłacić” zamówienie symulacją) i **linki magic-link w logach** (`dev mail (not sent)`), więc otwarty origin omija Cloudflare Access. Bez takiej blokady każdy, kto trafi wprost w origin, ominie Cloudflare Access; `set_real_ip_from` (zakresy Cloudflare) ufa `CF-Connecting-IP` tylko z adresów Cloudflare, ale nie zamyka dostępu dla pozostałych.
 - **Co nie zostało zweryfikowane z repozytorium:** konfiguracja Cloudflare Access, reguły `allow`/`deny` na porcie 443, Authenticated Origin Pulls, faktyczna podsieć `back` i adres NPM – to stan QNAP-a, który tu tylko opisano.

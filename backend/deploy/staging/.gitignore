@@ -1,5 +1,7 @@
 # Sekrety i artefakty lokalne – nigdy do repozytorium
 .env.staging
+# zakres real_ip złożony na hoście (może zawierać adres tego hosta)
+real-ip.conf
 web/
 backups/
 *.bak
