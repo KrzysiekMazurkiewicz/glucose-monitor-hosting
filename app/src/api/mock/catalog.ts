@@ -1,3 +1,4 @@
+import { TRIAL_PERIOD_DAYS } from '../../domain/trialPeriod';
 import type { BillingMode, Currency, LocalizedText, PaymentCapabilitiesDto, PaymentMethodInfoDto, PaymentMethodType, PlanDto, PlanFeatureDto, PlanTier, PlansCatalogDto } from '../types';
 import { KNOWN_FEATURES, PAYMENT_METHOD_TYPES } from '../types';
 
@@ -57,7 +58,7 @@ export const DEFAULT_CATALOG: CatalogPlan[] = [
     recommended: false,
     sortOrder: 0,
     intervals: [],
-    trialDays: 14,
+    trialDays: TRIAL_PERIOD_DAYS,
     maxInstances: 1,
     features: BASE_FEATURES,
     prices: {},
@@ -94,7 +95,7 @@ export const DEFAULT_CATALOG: CatalogPlan[] = [
     recommended: false,
     sortOrder: 20,
     intervals: ['year'],
-    trialDays: null,
+    trialDays: TRIAL_PERIOD_DAYS,
     maxInstances: 1,
     features: [...BASE_FEATURES, feature('aaps_build')],
     prices: {
@@ -180,7 +181,7 @@ export function resolveOffer(
         priceMinor: 0,
         currency: 'EUR',
         interval: 'day',
-        intervalCount: plan.trialDays ?? 14,
+        intervalCount: plan.trialDays ?? TRIAL_PERIOD_DAYS,
       }),
     };
   }
@@ -195,7 +196,7 @@ export function resolveOffer(
         priceMinor: 0,
         currency: 'EUR',
         interval: 'day',
-        intervalCount: plan.trialDays ?? 14,
+        intervalCount: plan.trialDays ?? TRIAL_PERIOD_DAYS,
       }),
     };
   }
@@ -268,7 +269,7 @@ export function publicItems(plans: CatalogPlan[], freeOnly = false): PlanDto[] {
       intervals: p.intervals,
       sortOrder: p.sortOrder,
       recommended: p.recommended,
-      trialDays: p.tier === 'trial' ? p.trialDays : null,
+      trialDays: p.tier === 'trial' || p.tier === 'plus' ? p.trialDays : null,
       maxInstances: p.maxInstances,
       features: p.features.map((f) => ({ ...f })),
       prices,

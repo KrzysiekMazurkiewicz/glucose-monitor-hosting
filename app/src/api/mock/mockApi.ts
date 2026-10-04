@@ -1,4 +1,5 @@
 import { instanceUrl } from '@/config';
+import { TRIAL_PERIOD_DAYS } from '@/domain/trialPeriod';
 import { addDaysIso, addMonthsIso } from '@/lib/format';
 import { sleep } from '@/lib/async';
 import { ApiError, makeProblem, networkProblem } from '../problem';
@@ -2423,10 +2424,15 @@ export class MockApi implements GlucoApi {
     return structuredClone(who === 'all' ? all : all.filter((l) => l.who === who));
   }
 
+  private trialOffer(): { days: number; version: number } {
+    const plan = this.catalog().find((p) => p.tier === 'trial');
+    return { days: plan?.trialDays ?? TRIAL_PERIOD_DAYS, version: this.db.trialVersion ?? 0 };
+  }
+
   async getAdminSettings(o?: CallOptions): Promise<AdminSettingsDto> {
     await this.gate(o);
     this.requireAdmin();
-    return structuredClone(settingsOf(this.adminCapacity(), this.db.seatMax));
+    return structuredClone(settingsOf(this.adminCapacity(), this.db.seatMax, this.trialOffer()));
   }
 
   async updateAdminSeats(total: number): Promise<AdminSettingsDto> {
@@ -2445,7 +2451,32 @@ export class MockApi implements GlucoApi {
     this.db.capacity.total = total;
     this.adminLog(`Limit miejsc w becie: ${total}`, '');
     this.persist(this.db);
-    return structuredClone(settingsOf(this.adminCapacity(), this.db.seatMax));
+    return structuredClone(settingsOf(this.adminCapacity(), this.db.seatMax, this.trialOffer()));
+  }
+
+  async updateAdminTrial(body: { days: number; version: number }): Promise<{ value: { days: number }; version: number }> {
+    await this.gate();
+    this.requireAdmin();
+    this.csrfCheck();
+    const current = this.db.trialVersion ?? 0;
+    if (!Number.isInteger(body.version) || body.version !== current) {
+      fail('stale_version', 409, 'Trial length was updated in another session', { version: current });
+    }
+    const bounds = { days: { min: 0, max: 60 } };
+    if (typeof body.days !== 'number' || !Number.isInteger(body.days)) {
+      fail('validation_failed', 422, 'Trial length is out of range', { errors: [{ field: 'days', code: 'type', message: 'Must be an integer' }], bounds });
+    }
+    if (body.days < 0 || body.days > 60) {
+      const code = body.days < 0 ? 'min' : 'max';
+      fail('validation_failed', 422, 'Trial length is out of range', {
+        errors: [{ field: 'days', code, message: body.days < 0 ? 'Must be at least 0' : 'Must be at most 60' }],
+        bounds,
+      });
+    }
+    this.db.trialVersion = current + 1;
+    for (const plan of this.catalog()) if (plan.tier === 'trial' || plan.tier === 'plus') plan.trialDays = body.days;
+    this.persist(this.db);
+    return { value: { days: body.days }, version: current + 1 };
   }
 
   async getAdminPlans(o?: CallOptions): Promise<{ items: AdminPlanDto[] }> {
@@ -2476,7 +2507,7 @@ export class MockApi implements GlucoApi {
       sortOrder: p.sortOrder,
       intervals: [...p.intervals],
       planVersion: p.planVersion,
-      trialDays: p.tier === 'trial' ? p.trialDays : null,
+      trialDays: p.tier === 'trial' || p.tier === 'plus' ? p.trialDays : null,
       features: p.features.map((f) => ({ ...f })),
       prices,
       yearlyHintMinor: yearlyHint,
@@ -2497,7 +2528,8 @@ export class MockApi implements GlucoApi {
       fail('plus_yearly_only', 422, 'Plus has no monthly price');
     }
     const errors: FieldProblem[] = [];
-    if (body.trialDays !== undefined && p.tier !== 'trial') errors.push({ field: 'trialDays', code: 'not_trial', message: 'Only the trial plan has a length in days' });
+    if (body.trialDays !== undefined && p.tier !== 'trial' && p.tier !== 'plus') errors.push({ field: 'trialDays', code: 'not_trial', message: 'Only the trial and Plus plans have a trial length' });
+    if (body.trialDays !== undefined && (p.tier === 'trial' || p.tier === 'plus')) errors.push({ field: 'trialDays', code: 'use_settings', message: 'Trial length is changed with PUT /v1/admin/settings/trial' });
     if (body.prices && p.tier === 'trial') errors.push({ field: 'prices', code: 'trial_plan', message: 'The trial plan stays free' });
     if (body.prices && p.tier !== 'trial') {
       for (const cell of body.prices) {
@@ -2518,10 +2550,6 @@ export class MockApi implements GlucoApi {
     if (body.description !== undefined) p.description = body.description.trim();
     if (body.active !== undefined) p.active = body.active;
     if (body.recommended !== undefined) p.recommended = body.recommended;
-    if (body.trialDays !== undefined && body.trialDays !== p.trialDays) {
-      p.trialDays = body.trialDays;
-      versionBump = true;
-    }
     if (body.prices && p.tier !== 'trial') {
       for (const cell of body.prices) {
         const row = (p.prices[cell.interval] ??= {});

@@ -70,7 +70,10 @@ export class StripePaymentProvider implements PaymentProvider {
         line_items: [line],
         ...(coupon ? { discounts: [{ coupon: coupon.id }] } : {}),
         allowed_payment_method_types: [i.method] satisfies Allowed, // karta (w tym Apple Pay/Google Pay) = 'card'; BLIK cykliczny tylko przy BLIK_RECURRING_ENABLED
-        subscription_data: { metadata: meta },
+        subscription_data: {
+          metadata: meta,
+          ...(i.trialPeriodDays && i.trialPeriodDays > 0 ? { trial_period_days: i.trialPeriodDays } : {}),
+        },
       } as Stripe.Checkout.SessionCreateParams;
     } else {
       // jednorazowa płatność (BLIK, P24) – odnowienie ręczne; okres przedłuża webhook payment_intent.succeeded

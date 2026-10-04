@@ -162,6 +162,8 @@ export interface Db {
    * and the write is still capped at MOCK_SEAT_HARDWARE.
    */
   seatMax: number | null;
+  /** Wersja ustawienia trial.days. Brak = 0. */
+  trialVersion?: number;
   waitlist: string[];
   adminCustomers: AdminCustomerDto[];
   /** admin console state: special access grants, notes, logs (src/api/mock/adminConsole.ts) */

@@ -4,6 +4,8 @@
  * a tworzona tylko wtedy, gdy żadna istniejąca nie pasuje kwotą, walutą i okresem (w produkcie istniejącej ceny planu, inaczej `glucohost-<plan>`).
  * Wynik trafia do `plan_prices.stripe_price_id`.
  * Ceny Stripe są niezmienne: zmiana kwoty w panelu = nowa cena, na którą przechodzi `lookup_key` (stara zostaje dla trwających subskrypcji).
+ * Okres próbny NIE jest właściwością Ceny. Ten skrypt nie ustawia `trial_period_days` i nie archiwizuje cen z jego powodu
+ * (`TRIAL_PERIOD_DAYS` idzie w Checkout: `subscription_data.trial_period_days`, tylko nowe zamówienie Plusa).
  */
 import type { Queryable } from '../db.js';
 

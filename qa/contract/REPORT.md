@@ -1,6 +1,6 @@
 # Raport testów kontraktowych
 
-Wygenerowany przez `qa/contract/run.ts` (2026-10-03T10:16:30.234Z).
+Wygenerowany przez `qa/contract/run.ts` (2026-10-04T09:24:00.117Z).
 
 Przypadków: 296, przeszło: 296, nie: 0. Odpowiedzi nagrane: 253.
 
@@ -9,8 +9,8 @@ Przypadków: 296, przeszło: 296, nie: 0. Odpowiedzi nagrane: 253.
 | T001 | public | GET /healthz → 200 {ok:true} | przeszedł |  |
 | T002 | public | GET /v1/plans → 200 i dokładnie trzy moduły: plus, standard, trial | przeszedł |  |
 | T003 | public | Trial: tier trial, trialDays 14, funkcje backups/export/support, bez aaps_build, prices puste | przeszedł |  |
-| T004 | public | Standard: dokładnie trzy komórki month/EUR 349, month/PLN 1499, year/EUR 3490, każda purchasable true, bez USD i bez aaps_build | przeszedł |  |
-| T005 | public | Plus: tylko year/EUR 9900 purchasable true, brak month i innych walut, intervals [year], funkcje aaps_build/backups/export/support | przeszedł |  |
+| T004 | public | Standard: dokładnie trzy komórki month/EUR 349, month/PLN 1499, year/EUR 3490, każda purchasable true, trialDays null, bez USD i bez aaps_build | przeszedł |  |
+| T005 | public | Plus: trialDays 14, tylko year/EUR 9900 purchasable true, brak month i innych walut, intervals [year], funkcje aaps_build/backups/export/support | przeszedł |  |
 | T006 | public | suggestedCurrency: CF-IPCountry PL → PLN | przeszedł |  |
 | T007 | public | suggestedCurrency: CF-IPCountry DE → EUR | przeszedł |  |
 | T008 | public | suggestedCurrency: CF-IPCountry US → USD | przeszedł |  |

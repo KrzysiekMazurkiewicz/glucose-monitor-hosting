@@ -6,6 +6,7 @@ import { useLive } from '@/components/Live';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { TRIAL_PERIOD_DAYS } from '@/domain/trialPeriod';
 import { featureLabel, MIN_CHARGE, yearlyHintMinor } from '@/features/plans/offer';
 import { formatMoney } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -203,7 +204,7 @@ function Editor({ plan, plans, lang, P, onSaved }: { plan: AdminPlanDto; plans: 
   const [description, setDescription] = useState(plan.description);
   const [active, setActive] = useState(plan.active);
   const [recommended, setRecommended] = useState(plan.recommended);
-  const [days, setDays] = useState(String(plan.trialDays ?? 14));
+  const [days, setDays] = useState(String(plan.trialDays ?? TRIAL_PERIOD_DAYS));
   const [cells, setCells] = useState<Record<string, string>>(() => {
     const out: Record<string, string> = {};
     for (const interval of INTERVALS) for (const currency of CURRENCIES) out[cellKey(interval, currency)] = readCell(plan, interval, currency);
@@ -222,6 +223,7 @@ function Editor({ plan, plans, lang, P, onSaved }: { plan: AdminPlanDto; plans: 
   const featuresDirty = featureKey !== plan.features.map((f) => f.key).sort().join(',');
   const plus = plan.tier === 'plus';
   const trial = plan.tier === 'trial';
+  const hasTrial = trial || plus;
 
   function minorAt(interval: BillingPeriod, currency: Currency): number {
     const raw = cells[cellKey(interval, currency)]?.trim() ?? '';
@@ -234,7 +236,7 @@ function Editor({ plan, plans, lang, P, onSaved }: { plan: AdminPlanDto; plans: 
     const n = minorAt(interval, currency);
     return Number.isNaN(n) || (n > 0 && n < MIN_CHARGE[currency]);
   }));
-  const badDays = trial && (!Number.isInteger(Number(days)) || Number(days) < 1 || Number(days) > 90);
+  const badDays = hasTrial && (!Number.isInteger(Number(days)) || Number(days) < 0 || Number(days) > 60);
 
   function pricesBody(): AdminPlanUpdate['prices'] {
     if (trial) return undefined;
@@ -269,16 +271,19 @@ function Editor({ plan, plans, lang, P, onSaved }: { plan: AdminPlanDto; plans: 
     setBusy(true);
     setProblem(null);
     try {
+      if (hasTrial && Number(days) !== plan.trialDays) {
+        const settings = await api.getAdminSettings();
+        await api.updateAdminTrial({ days: Number(days), version: settings.trial.version });
+      }
       const body: AdminPlanUpdate = {
         ...(name.trim() !== plan.name ? { name: name.trim() } : {}),
         ...(description.trim() !== plan.description ? { description: description.trim() } : {}),
         ...(active !== plan.active ? { active } : {}),
         ...(recommended !== plan.recommended ? { recommended } : {}),
-        ...(trial && Number(days) !== plan.trialDays ? { trialDays: Number(days) } : {}),
         ...(pricesBody() ? { prices: pricesBody() } : {}),
         ...(withFeatures ? { features, featureRemoval: removal } : {}),
       };
-      await api.updateAdminPlan(plan.id, body);
+      if (Object.keys(body).length > 0) await api.updateAdminPlan(plan.id, body);
       toast(P.saved);
       setConfirm(false);
       onSaved();
@@ -319,11 +324,12 @@ function Editor({ plan, plans, lang, P, onSaved }: { plan: AdminPlanDto; plans: 
           <label className="flex items-center gap-2 text-[0.875rem] font-semibold"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} />{P.active}</label>
           <label className="flex items-center gap-2 text-[0.875rem] font-semibold"><input type="checkbox" checked={recommended} onChange={(e) => setRecommended(e.target.checked)} />{P.recommended}</label>
         </div>
-        {trial ? (
-          <label className="grid gap-1.5 text-[0.8rem] font-semibold">{P.trialDays}
-            <Input type="number" min={1} max={90} value={days} onChange={(e) => setDays(e.target.value)} aria-invalid={badDays} />
+        {hasTrial ? (
+          <label className="grid gap-1.5 text-[0.8rem] font-semibold" data-testid="admin-trial-days">{P.trialDays}
+            <Input type="number" min={0} max={60} value={days} onChange={(e) => setDays(e.target.value)} aria-invalid={badDays} />
           </label>
-        ) : (
+        ) : null}
+        {trial ? null : (
           <fieldset className="m-0 grid gap-2 border-0 p-0" data-testid="admin-price-table">
             <legend className="text-[0.8rem] font-semibold">{P.prices}</legend>
             <p className="m-0 text-[0.8rem] text-muted">{P.pricesHint}</p>

@@ -2,6 +2,7 @@ import { Clock3, Gift, Infinity as InfinityIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import type { Currency, GlucoseItemDto } from '@/api/types';
+import { TRIAL_PERIOD_DAYS } from '@/domain/trialPeriod';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -84,7 +85,7 @@ export function StartPage() {
         {rows.length === 0 ? (
           <section className="flex flex-col items-start gap-3 rounded-[22px] bg-[#14201E] p-7 text-[#F6F4EF] dark:border dark:border-white/10" data-testid="start-empty">
             <span className="text-[clamp(1.6rem,3vw,2.25rem)] font-extrabold leading-[1.08] tracking-[-0.035em]">{L.home.emptyH}</span>
-            <span className="max-w-[560px] text-[0.95rem] leading-relaxed text-[#C9D1CF]">{L.home.emptyP}</span>
+            <span className="max-w-[560px] text-[0.95rem] leading-relaxed text-[#C9D1CF]">{fill(L.home.emptyP, { days: plans.data?.items.find((p) => p.tier === 'trial')?.trialDays ?? TRIAL_PERIOD_DAYS })}</span>
             <Link to="/order/1" className="flex h-12 items-center rounded-[13px] bg-[#7FDCB5] px-[22px] text-[0.95rem] font-extrabold text-[#14201E] no-underline hover:text-[#14201E] hover:opacity-90">{L.home.emptyCta}</Link>
           </section>
         ) : (

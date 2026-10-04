@@ -58,6 +58,8 @@ export type ProblemCode =
   | 'validation_error'
   /** 422 when a value is outside a server limit. PUT /v1/admin/settings/seats: `errors[].field` is `total`, `code` is `min` or `max`. */
   | 'validation_failed'
+  /** 409 when PUT settings sends a version that is no longer current. The body includes the current `version`. */
+  | 'stale_version'
   | 'unauthorized'
   | 'forbidden'
   | 'not_found'
@@ -210,6 +212,10 @@ export interface ProblemDetails {
   allowedCurrencies?: string[];
   /** `instance_limit_reached` (409 on /v1/checkout): how many Nightscout instances one account may hold; `aaps_limit_reached`: builds per day; `aaps_key_limit_reached`: keys per person */
   limit?: number;
+  /** 422 validation_failed on admin limits and trial length: bounds of the fields that failed */
+  bounds?: Record<string, { min: number; max: number }>;
+  /** 409 stale_version: the current version of the settings row */
+  version?: number;
 }
 
 /* ----------------------------------------------------------------- plans */
@@ -1376,6 +1382,8 @@ export interface AdminSettingsDto {
   seats: { total: number; taken: number; waitlist: number; max?: number };
   prices: { plan: AdminGrantPlan; amountMinor: number; currency: Currency }[];
   trialDays: number;
+  /** Aktualna długość próby nowych zakupów. `days` 0 = brak próby. `version` do PUT /admin/settings/trial. */
+  trial: { days: number; version: number; bounds: { min: number; max: number } };
   limits: { buildsPerDay: number; apkFiles: number; apkStorageMb: number; fileDays: number; dataAfterSuspendDays: number };
   admins: { email: string; name: string; role: 'owner' | 'support' | 'finance' }[];
 }

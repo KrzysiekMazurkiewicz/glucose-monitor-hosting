@@ -4,7 +4,8 @@ import { withTx } from '../db.js';
 import { computeMaxInstances } from '../domain/capacity.js';
 import { capacitySnapshot } from '../orchestrator/capacity.js';
 import { audit } from './audit.js';
-import { revokeGrantFeatures, syncGrantFeatures, trialDaysOf } from './plans.js';
+import { revokeGrantFeatures, syncGrantFeatures } from './plans.js';
+import { TRIAL_DAYS_BOUNDS, readTrialSetting } from './admin-trial.js';
 import { ProblemError } from './errors.js';
 import { enqueueEmail } from './outbox.js';
 import { readHostMetrics } from './host-metrics.js';
@@ -460,13 +461,14 @@ export async function adminSettings(ctx: Ctx) {
   const roles = await panelRoles(ctx);
   const cap = await capacitySnapshot(ctx);
   const plans = await plansOf(ctx);
-  const trialDays = await trialDaysOf(ctx.db);
+  const trial = await readTrialSetting(ctx.db);
   const admins = (await ctx.db.query(`SELECT email FROM accounts WHERE role='admin' AND deleted_at IS NULL ORDER BY created_at, id`)).rows as { email: string }[];
   const a = ctx.config.aaps;
   return {
     seats: { total: cap.total, taken: cap.taken, waitlist: cap.waitlist, max: computeMaxInstances(ctx.config.capacity) },
     prices: tierPrices(plans),
-    trialDays,
+    trialDays: trial.days,
+    trial: { days: trial.days, version: trial.version, bounds: TRIAL_DAYS_BOUNDS },
     limits: {
       buildsPerDay: effective.buildsPerDay,
       apkFiles: effective.apkFiles,

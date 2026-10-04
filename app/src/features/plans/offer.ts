@@ -1,4 +1,5 @@
 import { KNOWN_FEATURES, type BillingPeriod, type Currency, type PlanDto, type PlanFeatureDto, type PlanPriceDto, type PlanTier, type PlansCatalogDto } from '@/api/types';
+import { TRIAL_PERIOD_DAYS } from '@/domain/trialPeriod';
 
 /** Currencies the contract allows. The switcher shows only those that have a positive price. */
 export const ALL_CURRENCIES: readonly Currency[] = ['EUR', 'PLN', 'USD'];
@@ -112,7 +113,7 @@ export function findPlan(plans: PlanDto[] | undefined, tier: PlanTier, period: B
       priceMinor: 0,
       currency,
       interval: 'day',
-      intervalCount: plan.trialDays ?? 14,
+      intervalCount: plan.trialDays ?? TRIAL_PERIOD_DAYS,
     };
   }
   if (tier === 'plus' && period === 'month') return undefined;

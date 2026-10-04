@@ -18,6 +18,7 @@ import { PromoField, promoReason } from '@/features/payments/PromoField';
 import { CurrencyCheckoutNotice } from '@/features/payments/CurrencyCheckoutNotice';
 import { alternateCurrency, currencyCheckoutFailure, effectiveMethod, findMethod, findPlan, methodsBlockedFor, reminderDaysOf, usePaymentCapabilities, usePaymentMethods, usePlans } from '@/features/plans/usePlans';
 import { methodLabel, subdomainInvalidMessage } from '@/lib/i18nHelpers';
+import { TRIAL_PERIOD_DAYS } from '@/domain/trialPeriod';
 import { addDaysIso, addMonthsIso, formatDate, formatMoney } from '@/lib/format';
 import { useIdempotencyKey } from '@/lib/idempotency';
 import { redirect } from '@/lib/redirect';
@@ -72,7 +73,7 @@ export function StepPayment() {
   const methodInfo = method ? findMethod(available, method) : undefined;
   const manualRenewal = !free && !!methodInfo && !methodInfo.recurring;
   const reminderDays = reminderDaysOf(caps.data);
-  const nextIso = free ? addDaysIso(plan?.intervalCount ?? 14) : period === 'year' ? addMonthsIso(12) : addMonthsIso(1);
+  const nextIso = free ? addDaysIso(plan?.intervalCount ?? TRIAL_PERIOD_DAYS) : period === 'year' ? addMonthsIso(12) : addMonthsIso(1);
 
   async function submit() {
     setProblem(null);
@@ -227,7 +228,7 @@ export function StepPayment() {
       {free ? (
         <>
           <Banner tone="info" role="note" title={t('free_h')} className="mb-0!">
-            <p>{t('free_p', { days: plan?.intervalCount ?? 14, d: formatDate(nextIso, lang) })}</p>
+            <p>{t('free_p', { days: plan?.intervalCount ?? TRIAL_PERIOD_DAYS, d: formatDate(nextIso, lang) })}</p>
           </Banner>
           <p className="m-0 text-[0.92rem] text-muted">{t('arch_free')}</p>
           <RenewCheckbox label={t('renew_free')} error={errors[F.renew]} />

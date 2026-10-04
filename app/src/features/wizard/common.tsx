@@ -8,6 +8,7 @@ import { Card } from '@/components/ui/card';
 import { addDaysIso, addMonthsIso, formatDate, formatMoney } from '@/lib/format';
 import { planLabel } from '@/lib/i18nHelpers';
 import { instanceHost } from '@/config';
+import { TRIAL_PERIOD_DAYS } from '@/domain/trialPeriod';
 import { cn } from '@/lib/utils';
 import type { PlansCatalogDto } from '@/api/types';
 import { findPlan } from '@/features/plans/usePlans';
@@ -124,7 +125,7 @@ export function Summary({ plans }: { plans: PlansCatalogDto | undefined }) {
   const plan = findPlan(plans?.items, draft.plan, period, draft.currency);
   const price = plan ? plan.priceMinor : null;
   const free = plan?.tier === 'trial';
-  const nextIso = free ? addDaysIso(plan?.intervalCount ?? 14) : period === 'year' ? addMonthsIso(12) : addMonthsIso(1);
+  const nextIso = free ? addDaysIso(plan?.intervalCount ?? TRIAL_PERIOD_DAYS) : period === 'year' ? addMonthsIso(12) : addMonthsIso(1);
   const addr = instanceHost(draft.subdomain || '…');
   return (
     <aside aria-labelledby="sum-h" className="lg:sticky lg:top-24">

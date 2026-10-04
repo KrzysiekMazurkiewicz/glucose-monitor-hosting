@@ -10,7 +10,7 @@ const base = { description: '', recommended: false, trialDays: null, prices: {} 
 const trial: PlanDto = { ...base, id: 'trial', name: 'Trial', tier: 'trial', intervals: [], sortOrder: 0, trialDays: 14, features: [{ key: 'backups', labelEn: 'Backups', labelPl: 'Kopie zapasowe' }] };
 const standard: PlanDto = { ...base, id: 'standard', name: 'Standard', tier: 'standard', intervals: ['month', 'year'], sortOrder: 10, features: trial.features, prices: { month: { EUR: px(349) }, year: { EUR: px(3490) } } };
 const plus: PlanDto = {
-  ...base, id: 'plus', name: 'Plus', tier: 'plus', intervals: ['year'], sortOrder: 20,
+  ...base, id: 'plus', name: 'Plus', tier: 'plus', intervals: ['year'], sortOrder: 20, trialDays: 14,
   features: [...trial.features, { key: 'aaps_build', labelEn: 'AAPS build', labelPl: 'Budowanie AAPS' }],
   prices: { year: { EUR: px(6000) } },
 };
@@ -41,6 +41,7 @@ describe('pricing on the landing page', () => {
     expect(card.getByText(/€60/)).toBeInTheDocument();
     expect(card.getByTestId('plan-plus-month-equiv')).toHaveTextContent('€5');
     expect(card.getByTestId('plan-plus-yearly-only')).toBeInTheDocument();
+    expect(card.getByTestId('plan-plus-trial')).toHaveTextContent('14-day trial');
     await user.click(card.getByTestId('plan-plus-choose-year'));
     expect(await screen.findByRole('radio', { name: 'Plus' })).toBeChecked();
     expect(screen.getByRole('button', { name: /yearly/i, pressed: true })).toBeInTheDocument();

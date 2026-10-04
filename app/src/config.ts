@@ -5,6 +5,8 @@
  * VITE_INSTANCE_BASE_DOMAIN = the domain of the instances (falls back to VITE_DOMAIN); VITE_INSTANCE_HOST_SUFFIX (default empty, e.g. `-gh`) is glued
  * to the customer's name in the same DNS label: `abc` + `-gh` → `abc-gh.xyz-365.com` (backend: INSTANCE_HOST_SUFFIX + BASE_DOMAIN).
  */
+import { TRIAL_PERIOD_DAYS } from './domain/trialPeriod';
+
 export type LangCode = 'en' | 'pl' | 'de';
 export type SoonLangCode = 'es' | 'fr' | 'nl';
 
@@ -62,7 +64,7 @@ export const config = {
   supportEmail: `help@${domain}`,
   statusHost: 'status',
   termsVersion: '2026-09-draft-1',
-  trialDays: 14,
+  trialDays: TRIAL_PERIOD_DAYS,
   apiMode: (import.meta.env.VITE_API_MODE ?? 'mock') as 'mock' | 'http',
   /** origin of the backend ('' = same origin); every path in the http adapter starts with /v1 (see src/api/http.ts) */
   apiBaseUrl: (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, ''),

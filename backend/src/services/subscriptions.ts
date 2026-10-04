@@ -29,6 +29,9 @@ export interface SubRow {
   last_event_at: Date | null;
   suspended_by_admin: boolean;
   version: number;
+  /** Snapshot długości z chwili startu. Null = wiersz sprzed zapisu albo plan bez próby. */
+  trial_days?: number | null;
+  trial_ends_at?: Date | null;
 }
 
 export async function lockSub(tx: Tx, id: string): Promise<SubRow | null> {

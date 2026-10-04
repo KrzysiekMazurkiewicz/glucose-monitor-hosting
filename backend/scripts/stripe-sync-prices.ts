@@ -3,6 +3,7 @@
 //   docker compose … exec api node dist/scripts/stripe-sync-prices.js --dry-run
 //   docker compose … exec api node dist/scripts/stripe-sync-prices.js
 // Istniejąca cena z Dashboardu zamiast nowej: --adopt standard-month-eur=price_… (można powtarzać). Klucze sk_live_/rk_live_ są odrzucane.
+// Okres próbny (TRIAL_PERIOD_DAYS) nie jest właściwością Ceny: ten skrypt go nie ustawia i nie archiwizuje cen z jego powodu.
 import Stripe from 'stripe';
 import { createPool } from '../src/db.js';
 import { STRIPE_API_VERSION } from '../src/infra/stripe-provider.js';
