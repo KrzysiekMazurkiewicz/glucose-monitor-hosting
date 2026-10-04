@@ -930,6 +930,7 @@
   "problem_refresh_throttled_in": "Die Versionsliste wurde gerade aktualisiert. Versuchen Sie es in {{time}} erneut.",
   "problem_renewal_not_allowed": "Eine Verlängerung ist im aktuellen Zustand Ihres Kontos nicht möglich.",
   "problem_request_ref": "Referenz: {{id}}",
+  "problem_screen_not_entitled": "Ihr Tarif enthält diesen Bildschirm nicht. Wählen Sie einen Tarif, der ihn enthält, oder kontaktieren Sie uns.",
   "problem_server_error": "Bei uns ist ein Fehler aufgetreten. Bitte versuchen Sie es gleich noch einmal. Es wurde nichts doppelt abgebucht.",
   "problem_share_limit_reached": "Sie haben bereits 20 aktive Links. Widerrufen Sie einen, um einen neuen zu erstellen.",
   "problem_share_not_found": "Diesen Link gibt es nicht – Seite neu laden.",

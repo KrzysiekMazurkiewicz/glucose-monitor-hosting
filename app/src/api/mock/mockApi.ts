@@ -113,6 +113,9 @@ import type {
   ShiftSlot,
   SchoolCardInput,
   TeacherViewDto,
+  IceCardDto,
+  IceCardInput,
+  IcePublicCardDto,
   AlertsUpdate,
   GearDto,
   GearListDto,
@@ -135,6 +138,7 @@ import type { CheckoutKind, CheckoutRec, Db } from './db';
 import { nextId } from './db';
 import { DEMO_EMAIL, RETENTION_DAYS, entitlementsOf, invoicePdfUrl, makeBackups, seedCustomer, subscriptionPlan } from './seed';
 import { emailOk, subdomainProblem } from '@/lib/validation';
+import { ICE_DEFAULT_PUBLIC, ICE_LIMITS, icePublicOf, normalizeIcePhone } from '@/lib/ice';
 import { DEFAULT_BUILD_WINDOW, validateWindow } from '@/lib/buildWindow';
 import { NS_LANGUAGES, type DataSourceType } from '../types';
 import { TIMEAGO_MINUTES, disablesLowAlarm, validateInstanceSettings } from '@/lib/instanceSettings';
@@ -1393,6 +1397,135 @@ export class MockApi implements GlucoApi {
     };
   }
 
+  /* ------------------------------------------------------- Karta ICE */
+
+  /** like the server: the screen is a plan feature (`screen_ice`), checked on every read and write of the card (not when the link is turned off) */
+  private iceEntitled(subscriptionId: string): boolean {
+    return !!this.slots().find((s) => s.subscription.id === subscriptionId)?.subscription.entitlements?.some((e) => e.key === 'screen_ice');
+  }
+
+  private iceView(subscriptionId: string): IceCardDto {
+    const slot = this.slots().find((s) => s.subscription.id === subscriptionId)!;
+    const ins = slot.instance!;
+    const row = this.db.ice?.[subscriptionId];
+    // empty until the owner types a name: never the Nightscout subdomain
+    const card = row?.card ?? {
+      fullName: '', birthDate: null, diabetesType: 'unspecified' as const, helps: '', equipment: '', allergies: '', medications: '', doctorName: '', doctorPhone: '',
+      contacts: [], notes: '', lang: 'pl' as const, publicFields: { ...ICE_DEFAULT_PUBLIC },
+    };
+    return {
+      subscriptionId, instanceId: ins.id, subdomain: ins.subdomain, card, saved: !!row,
+      link: row?.token ? { url: `${window.location.origin}/i/${row.token}`, createdAt: row.linkCreatedAt, lastViewedAt: row.lastViewedAt, viewCount: row.viewCount } : null,
+      preview: row ? icePublicOf(row.card, row.updatedAt) : null,
+    };
+  }
+
+  async listIce(subscriptionId?: string, o?: CallOptions): Promise<{ items: IceCardDto[] }> {
+    await this.gate(o);
+    this.requireSession();
+    if (subscriptionId) {
+      const slot = this.slotOf(subscriptionId);
+      if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+      if (!this.iceEntitled(slot.subscription.id)) fail('screen_not_entitled', 403, 'This subscription does not include the ice screen');
+      return { items: [this.iceView(slot.subscription.id)] };
+    }
+    const people = this.slots().filter((s) => s.instance);
+    const entitled = people.filter((s) => this.iceEntitled(s.subscription.id));
+    if (people.length && !entitled.length) fail('screen_not_entitled', 403, 'This subscription does not include the ice screen');
+    return { items: entitled.map((s) => this.iceView(s.subscription.id)) };
+  }
+
+  async saveIce(body: IceCardInput, subscriptionId?: string): Promise<IceCardDto> {
+    await this.gate();
+    this.csrfCheck();
+    const slot = this.slotOf(subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    if (!this.iceEntitled(slot.subscription.id)) fail('screen_not_entitled', 403, 'This subscription does not include the ice screen');
+    const L = ICE_LIMITS;
+    const errors: FieldProblem[] = [];
+    const tooLong = (field: string, v: string, max: number) => { if (v.trim().length > max) errors.push({ field, code: 'too_big', message: `max ${max}` }); };
+    if (!body.fullName.trim()) errors.push({ field: 'fullName', code: 'too_small', message: 'required' });
+    tooLong('fullName', body.fullName, L.fullName);
+    tooLong('helps', body.helps, L.helps);
+    tooLong('equipment', body.equipment, L.equipment);
+    tooLong('allergies', body.allergies, L.allergies);
+    tooLong('medications', body.medications, L.medications);
+    tooLong('doctorName', body.doctorName, L.doctorName);
+    tooLong('notes', body.notes, L.notes);
+    const doctorPhone = body.doctorPhone.trim() ? normalizeIcePhone(body.doctorPhone) : '';
+    if (doctorPhone === null) errors.push({ field: 'doctorPhone', code: 'custom', message: 'invalid_phone' });
+    if (body.contacts.length > L.contacts) errors.push({ field: 'contacts', code: 'too_big', message: `max ${L.contacts}` });
+    const contacts = body.contacts.map((c, i) => {
+      const phone = normalizeIcePhone(c.phone);
+      if (!c.name.trim()) errors.push({ field: `contacts.${i}.name`, code: 'too_small', message: 'required' });
+      if (phone === null) errors.push({ field: `contacts.${i}.phone`, code: 'custom', message: 'invalid_phone' });
+      tooLong(`contacts.${i}.name`, c.name, L.contactName);
+      tooLong(`contacts.${i}.relation`, c.relation, L.relation);
+      return { name: c.name.trim(), relation: c.relation.trim(), phone: phone ?? '' };
+    });
+    if (body.birthDate !== null) {
+      const [y, m, d] = body.birthDate.split('-').map(Number);
+      const dt = new Date(Date.UTC(y!, (m ?? 1) - 1, d ?? 1));
+      const valid = /^\d{4}-\d{2}-\d{2}$/.test(body.birthDate) && dt.getUTCFullYear() === y && dt.getUTCMonth() === (m ?? 1) - 1 && dt.getUTCDate() === d;
+      const maxDay = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+      if (!valid || body.birthDate < '1900-01-01' || body.birthDate > maxDay) errors.push({ field: 'birthDate', code: 'custom', message: 'invalid_date' });
+    }
+    if (errors.length) fail('validation_error', 422, 'Request validation failed', { errors });
+    const id = slot.subscription.id;
+    const map = (this.db.ice ??= {});
+    const cur = map[id];
+    map[id] = {
+      token: null, linkCreatedAt: null, lastViewedAt: null, viewCount: 0, ...cur,
+      card: {
+        fullName: body.fullName.trim(), birthDate: body.birthDate, diabetesType: body.diabetesType, helps: body.helps.trim(), equipment: body.equipment.trim(),
+        allergies: body.allergies.trim(), medications: body.medications.trim(), doctorName: body.doctorName.trim(), doctorPhone: doctorPhone ?? '', contacts,
+        notes: body.notes.trim(), lang: body.lang, publicFields: body.publicFields ?? cur?.card.publicFields ?? { ...ICE_DEFAULT_PUBLIC },
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    this.persist(this.db);
+    return this.iceView(id);
+  }
+
+  async createIceLink(subscriptionId?: string): Promise<IceCardDto> {
+    await this.gate();
+    this.csrfCheck();
+    const slot = this.slotOf(subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    const id = slot.subscription.id;
+    if (!this.iceEntitled(id)) fail('screen_not_entitled', 403, 'This subscription does not include the ice screen');
+    const row = this.db.ice?.[id];
+    if (!row || !row.card.fullName.trim()) fail('validation_error', 422, 'Request validation failed', { errors: [{ field: 'card', code: 'required', message: 'Save the card with a name before creating the link' }] });
+    // 192 bits like the server (24 random bytes, base64url: 32 characters)
+    row.token = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'[b % 64]).join('');
+    row.linkCreatedAt = new Date().toISOString();
+    row.lastViewedAt = null;
+    row.viewCount = 0;
+    this.persist(this.db);
+    return this.iceView(id);
+  }
+
+  /** always allowed (also without the screen): the owner must be able to turn a public link off */
+  async revokeIceLink(subscriptionId?: string): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    const slot = this.slotOf(subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    const row = this.db.ice?.[slot.subscription.id];
+    if (row) Object.assign(row, { token: null, linkCreatedAt: null, lastViewedAt: null, viewCount: 0 });
+    this.persist(this.db);
+  }
+
+  async getIcePublicCard(token: string, o?: CallOptions): Promise<IcePublicCardDto> {
+    await this.gate(o);
+    const row = Object.values(this.db.ice ?? {}).find((r) => r.token !== null && r.token === token);
+    if (!row) return fail('not_found', 404, 'This link does not work');
+    row.viewCount += 1;
+    row.lastViewedAt = new Date().toISOString();
+    this.persist(this.db);
+    return icePublicOf(row.card, row.updatedAt);
+  }
+
   /* ------------------------------------------------------- Dyżury */
 
   private shiftsNow(): ShiftsDto {
@@ -1451,10 +1584,13 @@ export class MockApi implements GlucoApi {
     const school = Object.entries(this.db.school ?? {}).filter(([, r]) => r.token && Date.parse(schoolExpiry(r)) > Date.now()).map(([sub, r]) => ({
       subscriptionId: sub, subdomain: people.find((p) => p.subscriptionId === sub)?.subdomain ?? '', expiresAt: schoolExpiry(r), viewedAt: r.viewedAt,
     }));
+    const ice = Object.entries(this.db.ice ?? {}).filter(([sub, r]) => r.token && people.some((p) => p.subscriptionId === sub)).map(([sub, r]) => ({
+      subscriptionId: sub, subdomain: people.find((p) => p.subscriptionId === sub)?.subdomain ?? '', createdAt: r.linkCreatedAt, viewedAt: r.lastViewedAt,
+    }));
     return {
       people,
       links: (this.db.share ?? []).filter((l) => people.some((p) => p.instanceId === l.instanceId)).map((l) => this.shareRow(l)),
-      others: { telegram: this.alertsDb().recipients.map((r) => ({ name: r.name, enabled: r.enabled })), school },
+      others: { telegram: this.alertsDb().recipients.map((r) => ({ name: r.name, enabled: r.enabled })), school, ice },
       maxLinks: 20,
     };
   }

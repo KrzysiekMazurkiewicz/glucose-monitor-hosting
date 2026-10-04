@@ -10,6 +10,8 @@ import type {
   InvoiceDto,
   PromoCodeDto,
   SchoolCardInput,
+  IceCardInput,
+  IcePublicFields,
   PaymentMethodType,
   Role,
   SubscriptionDto,
@@ -142,6 +144,8 @@ export interface Db {
   promoCodes?: PromoCodeDto[];
   /** Pakiet szkolny per subscription: the card and the teacher link token */
   school?: Record<string, { card: SchoolCardInput; token: string | null; tokenAt: string | null; viewedAt: string | null; expiresAt?: string | null }>;
+  /** Karta ICE per subscription: the card, the emergency link token and its counters (no expiry: the card has to work from a printout years later) */
+  ice?: Record<string, { card: IceCardInput & { publicFields: IcePublicFields }; token: string | null; linkCreatedAt: string | null; lastViewedAt: string | null; viewCount: number; updatedAt: string }>;
   /** admin: the QNAP backup manifest the mock serves (missing = a demo history); null = panel not configured */
   hostBackups?: HostBackupPanelDto | null;
   /** Dyżury of the account */
