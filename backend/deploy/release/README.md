@@ -18,7 +18,7 @@ Czego nie robisz nigdy w tym wdrożeniu: nie czytasz i nie zmieniasz `.env.stagi
 - Adresy nowych instancji się nie zmieniają (`BASE_DOMAIN` i `INSTANCE_HOST_SUFFIX` z env), aż do cutoveru.
 - Migracje 028 i 029 (kolumny i częściowe indeksy na instancjach, wszystkie wartości NULL, bez zmiany istniejących wierszy) oraz 030 (15 funkcji `screen_*` w planach i w uprawnieniach subskrypcji). Starsze obrazy z nimi działają, więc rollback nie wymaga ruszania bazy (wniosek z SQL, nie z testu starego obrazu).
 - Plany i cennik: ekrany menu konta wynikają z funkcji planu, a anulowanie odnowienia nie zabiera zachowanych funkcji przed końcem opłaconego okresu.
-- Backup: nowy kod w obrazach (`restore:instances` i status gotowości w API). Samo wdrożenie nie zmienia działania kontenera kopii zapasowych. Jego przebudowa to osobny krok (`../../ops/backup/RUNBOOK-ODTWARZANIE.md`) i wymaga zgody Krzysztofa.
+- Backup: nowy kod w obrazach (`restore:instances` i status gotowości w API). Samo wdrożenie obrazów nie zmienia działania kontenera kopii zapasowych. Jego wymiana to osobny krok 8 (opis kopii: `../../ops/backup/RUNBOOK-ODTWARZANIE.md`) i wymaga zgody Krzysztofa.
 - Front (krok 7) pokazuje markę, menu z planu i kartę „Gotowość odtworzenia". Bez wdrożenia frontu w tym samym oknie publiczny cennik pokazałby 15 dodatkowych punktów przy planach, bo stary front listuje wszystkie funkcje.
 - Bez zmian: kontenery `ns-*`, pliki `traefik/dynamic`, bazy Nightscoutów, docker-guard (jego kod się nie zmienił), kontener `web`, pliki env.
 
@@ -90,13 +90,33 @@ QNAP=$Q $R/07-front.sh staging
 
 Odśwież `http://192.168.68.140:8088/` z wyczyszczonym cache: tytuł karty to GlucareHub.
 
+**8. Kontener kopii zapasowych.** Wymienia kontener `glucohost-backup` na wersję z kandydata: kopia obejmuje cały katalog stosu, manifest dostaje status elementów (`components`), a panel pokaże kartę „Gotowość odtworzenia". Rób to po krokach 1 do 7 i dopiero za zgodą Krzysztofa, bo to kontener, który robi kopie. Kopia commita z kroku 3 wystarcza (zmienna `COPY`).
+
+```
+ssh -o ServerAliveInterval=30 $Q \
+  "SHA=$SHA COPY=/share/Container/glucohost-test/release-$SHA/backend sh -s" \
+  < $R/08-kopie-zapasowe.sh
+```
+
+Przed zmianą skrypt sprawdza, że kontener jest zdrowy i nie robi właśnie kopii, że `docker-compose.yml` na QNAP-ie jest taki sam jak w repo, że `Dockerfile` różni się najwyżej komentarzami, że jest miejsce na dysku kopii i że `compose --dry-run` nie widzi dryfu. Gdy cokolwiek się nie zgadza, kończy się komunikatem STOP i niczego nie zmienia. Potem zapisuje kopię konfiguracji (`backup-ctl.bak-...`, bez `.env` i `secrets/`) oraz tag poprzedniego obrazu (`glucohost-backup:prev-...`), podmienia skrypty z repo, buduje obraz, sprawdza go w jednorazowym kontenerze bez sieci (`bash -n`, `restic`, `jq`), odtwarza tylko kontener `glucohost-backup` i zleca jedną kopię tym samym mechanizmem co przycisk w panelu. Nie rusza `.env`, `secrets/`, `state/`, `work/`, `private/`, `logs/`, `docker-compose.yml` ani innych kontenerów.
+
+Oczekiwane: `healthy`, kopia ze statusem `ok` i nowym `snapshot`, w manifeście elementy `postgres`, `mongo`, `config` i `local_disk`. Pierwsza kopia nowej wersji jest większa i dłuższa niż dotychczasowe (dochodzi cały katalog stosu), skrypt wypisuje rozmiar przed i po. Kody wyjścia: 0 dobrze, 1 STOP (nic nie zostało zmienione), 2 po wdrożeniu coś nie działa (rozważ cofnięcie), 3 kopia nie skończyła się w limicie czasu (sprawdź później: `MODE=verify`).
+
+Dwa stany są po tym kroku normalne i nie są błędem wdrożenia: `google_drive` jako `disabled` (brak `secrets/rclone.conf`) i `restore_test` jako `never_run` (test odtworzenia startuje w niedzielę o 5:30). Panel pokaże wtedy „niegotowe" z tych dwóch powodów. Natomiast `config` jako `error` z tekstem „w .env brakuje: ..." to prawdziwa luka: w `.env` brakuje klucza (np. `ENCRYPTION_KEY`), a kopia bez niego nie wystarczy do odtworzenia. Skrypt wypisuje wtedy tylko nazwy brakujących kluczy, nigdy wartości.
+
+Sam odczyt stanu, bez zmian (z `RUN_NOW=1` zleca przy okazji kopię):
+
+```
+ssh $Q "MODE=verify sh -s" < $R/08-kopie-zapasowe.sh
+```
+
 ## Test dymny po wdrożeniu (ręcznie, ok. 10 minut)
 
 Wykonuje QA albo wykonawca po kroku 7, w przeglądarce na `http://192.168.68.140:8088/`.
 
 1. Strona główna i cennik: marka GlucareHub, plany z cenami i funkcjami takimi, jak w panelu admina (bez dodatkowych punktów, które pokazywał stary front po migracji 030).
 2. Konto testowe na planie darmowym: menu konta pokazuje tylko ekrany z planu, a niewykupione ekrany mają zachętę do zmiany planu.
-3. Panel admina, zakładka Kopie zapasowe: widoczna karta „Gotowość odtworzenia". Stan „niegotowe" jest oczekiwany do czasu przebudowy kontenera kopii zapasowych.
+3. Panel admina, zakładka Kopie zapasowe: widoczna karta „Gotowość odtworzenia". Stan „niegotowe" jest oczekiwany do czasu kroku 8, a po nim nadal, dopóki nie ma kopii zewnętrznej (`rclone.conf`) i pierwszego testu odtworzenia.
 4. Nowa instancja (konto testowe, plan darmowy): powstaje, adres `nazwa-gh.xyz-365.com` odpowiada (200 albo 401 na `/api/v1/status`), mail „instancja gotowa" ma markę GlucareHub.
 5. Istniejące instancje (`ns-antekk`, `ns-m2lmajaloop`, `ns-patrycja`, `ns-test111`) nadal działają pod dotychczasowymi adresami.
 
@@ -113,6 +133,12 @@ Front cofasz kopią z kroku 7 (zastąp `ZNACZNIK` znacznikiem z nazwy kopii):
 ```
 ssh $Q 'cd /share/Container/glucohost-staging/backend/deploy/staging \
   && cp -a web.bak-front-ZNACZNIK/. web/'
+```
+
+Kontener kopii zapasowych (krok 8) cofasz osobno. Wraca poprzedni obraz i poprzednie skrypty z kopii konfiguracji, a kopie zrobione przez nową wersję zostają w repozytorium restic (są poprawne).
+
+```
+ssh -o ServerAliveInterval=30 $Q "MODE=rollback sh -s" < $R/08-kopie-zapasowe.sh
 ```
 
 ## Znane ograniczenia
