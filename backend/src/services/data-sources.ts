@@ -6,7 +6,7 @@ import { DEXCOM_REGIONS, LINKUP_REGIONS } from '../infra/cgm-cloud.js';
 import { audit } from './audit.js';
 import { findLiveSub } from './customer.js';
 import { ProblemError } from './errors.js';
-import { instanceUrl } from './instance-spec.js';
+import { publicInstanceUrl } from './instance-address.js';
 import { enqueueEmail } from './outbox.js';
 
 /*
@@ -45,13 +45,13 @@ export const dataSourceBody = z.discriminatedUnion('kind', [
 export type DataSourceBody = z.infer<typeof dataSourceBody>;
 
 interface Row {
-  sub_id: string; instance_id: string; subdomain: string; istatus: string; settings: Record<string, unknown>;
+  sub_id: string; instance_id: string; subdomain: string; canonical_host: string | null; istatus: string; settings: Record<string, unknown>;
   kind: DataSourceKind | null; region: string | null; username: string | null; password_enc: string | null;
   status: 'pending' | 'ok' | 'error' | null; error_code: string | null; error_region: string | null;
   checked_at: Date | null; changed_at: Date | null; updated_at: Date | null; last_at: Date | null;
 }
 
-const SELECT = `SELECT s.id AS sub_id, i.id AS instance_id, i.subdomain, i.status AS istatus, i.settings,
+const SELECT = `SELECT s.id AS sub_id, i.id AS instance_id, i.subdomain, i.canonical_host, i.status AS istatus, i.settings,
        d.kind, d.region, d.username, d.password_enc, d.status, d.error_code, d.error_region, d.checked_at, d.changed_at, d.updated_at,
        (SELECT max(r.at) FROM glucose_readings r WHERE r.instance_id = i.id) AS last_at
   FROM subscriptions s JOIN instances i ON i.subscription_id = s.id AND i.status <> 'deleted'
@@ -76,7 +76,7 @@ function view(ctx: Ctx, r: Row) {
     subscriptionId: r.sub_id,
     instanceId: r.instance_id,
     subdomain: r.subdomain,
-    url: instanceUrl(ctx.config, r.subdomain),
+    url: publicInstanceUrl(ctx.config, { subdomain: r.subdomain, canonical_host: r.canonical_host }),
     kind,
     configured: r.kind !== null,
     chosenAtSignup: r.kind ? null : chosenAtSignup(r.settings),
@@ -223,7 +223,7 @@ export async function uploaderConfig(ctx: Ctx, accountId: string, subscriptionId
   const row = (await ctx.db.query('SELECT api_secret_enc FROM instances WHERE id=$1', [r.instance_id])).rows[0];
   const apiSecret = ctx.secretBox.decrypt(row.api_secret_enc, `instances.api_secret:${r.instance_id}`);
   await audit(ctx.db, ctx.clock.now(), { actorType: 'customer', actorId: accountId, action: 'instance.api_secret_viewed', entityType: 'instance', entityId: r.instance_id });
-  const url = instanceUrl(ctx.config, r.subdomain);
+  const url = publicInstanceUrl(ctx.config, { subdomain: r.subdomain, canonical_host: r.canonical_host });
   const host = url.replace(/^https:\/\//, '');
   return {
     url,

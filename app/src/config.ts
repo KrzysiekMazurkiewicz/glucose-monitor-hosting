@@ -3,7 +3,7 @@
  * (or through VITE_BRAND / VITE_DOMAIN) – they mirror prototype/assets/config.js.
  * Customer instances live at https://<subdomain><VITE_INSTANCE_HOST_SUFFIX>.<instance base domain> (see instanceHost()).
  * VITE_INSTANCE_BASE_DOMAIN = the domain of the instances (falls back to VITE_DOMAIN); VITE_INSTANCE_HOST_SUFFIX (default empty, e.g. `-gh`) is glued
- * to the customer's name in the same DNS label: `abc` + `-gh` → `abc-gh.xyz-365.com` (backend: INSTANCE_HOST_SUFFIX + BASE_DOMAIN).
+ * to the customer's name in the same DNS label: `abc` + `-gh` → `abc-gh.example.test` (backend: INSTANCE_HOST_SUFFIX + BASE_DOMAIN).
  * Public contact mailboxes use CONTACT_DOMAIN below, not VITE_DOMAIN. Change that one constant to move every inbox.
  */
 export type LangCode = 'en' | 'pl' | 'de';
@@ -16,7 +16,7 @@ export interface LangOption {
   soon?: boolean;
 }
 
-const domain = import.meta.env.VITE_DOMAIN ?? 'glucohost.example';
+const domain = import.meta.env.VITE_DOMAIN ?? 'example.test';
 
 /**
  * Domain of the addresses people write to. One value: every entry in CONTACT_EMAILS is built from it.

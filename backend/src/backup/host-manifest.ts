@@ -264,7 +264,7 @@ export function keepsHostBackup(b: Pick<PanelBackup, 'status' | 'targets'>): boo
   return b.status === 'partial' && b.targets.some((t) => t.status === 'ok');
 }
 
-const SCHEMA_BASE = 'https://glucohost.example/schemas/';
+const SCHEMA_BASE = 'https://glucarehub.com/schemas/';
 
 function locateOpenApi(): string {
   const here = dirname(fileURLToPath(import.meta.url));

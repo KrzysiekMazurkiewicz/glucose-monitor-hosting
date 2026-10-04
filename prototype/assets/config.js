@@ -3,7 +3,7 @@ window.GH = window.GH || {};
 GH.cfg = {
   brand: 'GlucoHost',          // NAZWA ROBOCZA – podmień tutaj (używana w {brand} w tłumaczeniach)
   brandDraft: true,            // pokazuje pasek "nazwa robocza"
-  domain: 'glucohost.example', // domena instancji: <subdomena>.<domain>
+  domain: 'example.test', // domena podglądu: <subdomena>.<domain>; istniejąca instancja bierze adres z API
   supportEmail: 'support@glucarehub.com', // skrzynka support; to samo co CONTACT_EMAILS.support w app/src/config.ts (prototyp ładuje ten plik)
   currencies: ['EUR', 'PLN', 'USD'],
   /* ceny: [waluta][plan][okres]; trial = 0 */

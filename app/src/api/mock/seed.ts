@@ -226,6 +226,8 @@ export function seedCustomer(db: Db, o: CustomerSeed = {}): void {
     id: 'ins_demo',
     subdomain,
     url: instanceUrl(subdomain),
+    legacyHost: null,
+    legacyUntil: null,
     state: suspended ? 'stopped' : 'online',
     healthy: suspended ? null : true,
     lastHealthAt: suspended ? null : new Date(now - 2 * 60_000).toISOString(),

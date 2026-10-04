@@ -209,10 +209,18 @@ const schema = z.object({
   DATABASE_URL: z.string().min(1),
   REDIS_URL: z.string().default('redis://localhost:6379'),
   BASE_DOMAIN: z.string().min(3).default('ns.example.test'),
-  // Opcjonalny sufiks etykiety hosta instancji: host = <subdomena><INSTANCE_HOST_SUFFIX>.<BASE_DOMAIN> (np. `-gh` + xyz-365.com => anna-gh.xyz-365.com).
+  // Opcjonalny sufiks etykiety hosta instancji: host = <subdomena><INSTANCE_HOST_SUFFIX>.<BASE_DOMAIN> (np. `-gh` + example.test => anna-gh.example.test).
   // Pusty = <subdomena>.<BASE_DOMAIN> (bez zmian). Wartość: '-' + [a-z0-9-], bez kropki, bez '-' na końcu i bez '--', max 16 znaków. Sufiks pozwala użyć istniejącego
   // wildcardu pierwszego poziomu (*.domena) i nie zderzyć się z innymi hostami; patrz deploy/staging/TEST-MODE-QNAP.md.
   INSTANCE_HOST_SUFFIX: z.string().default('').refine(isValidHostSuffix, `INSTANCE_HOST_SUFFIX must be empty or '-' followed by [a-z0-9-] (no dot, no trailing '-', no '--', max ${HOST_SUFFIX_MAX} chars)`),
+  // Ile dni stary host instancji zostaje obok nowego po migracji domeny (kolumna legacy_until). Domyślnie 60.
+  LEGACY_HOST_DAYS: z.coerce.number().int().min(1).max(3650).default(60),
+  // Poprzednia domena instancji, tylko dla skryptu migracji, gdy plik Traefika nie ma jeszcze Host(). Puste = bierz stary host z pliku.
+  LEGACY_BASE_DOMAIN: z.string().trim().toLowerCase().default('').refine(
+    (v) => v === '' || /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(v),
+    'LEGACY_BASE_DOMAIN must be empty or a bare domain',
+  ),
+  LEGACY_INSTANCE_HOST_SUFFIX: z.string().default('').refine(isValidHostSuffix, `LEGACY_INSTANCE_HOST_SUFFIX must be empty or '-' followed by [a-z0-9-] (no dot, no trailing '-', no '--', max ${HOST_SUFFIX_MAX} chars)`),
   APP_URL: z.string().default('http://localhost:5173'),
   // Widoczna marka (maile, Telegram, User-Agent, nazwa produktu w Stripe). Nie jest nazwą kontenera ani kluczem technicznym.
   BRAND: z.string().trim().min(1).max(40).default(DEFAULT_BRAND).refine((v) => /^[A-Za-z0-9][A-Za-z0-9 ._-]*$/.test(v), 'BRAND must be a short display name (letters, digits, space, . _ -)'),
@@ -419,6 +427,12 @@ export type AppConfig = {
   baseDomain: string;
   /** INSTANCE_HOST_SUFFIX ('' albo np. '-gh'): host instancji = <sub><suffix>.<baseDomain> */
   instanceHostSuffix: string;
+  /** LEGACY_HOST_DAYS: ile dni stary host zostaje obok nowego. */
+  legacyHostDays: number;
+  /** LEGACY_BASE_DOMAIN (pusty = nie ustawiono): poprzednia domena, gdy plik Traefika nie podaje starego Host. */
+  legacyBaseDomain: string;
+  /** LEGACY_INSTANCE_HOST_SUFFIX: sufiks starego hosta, para do legacyBaseDomain. */
+  legacyHostSuffix: string;
   appUrl: string;
   /** BRAND: widoczna nazwa marki. */
   brand: string;
@@ -546,6 +560,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     redisUrl: e.REDIS_URL,
     baseDomain: e.BASE_DOMAIN,
     instanceHostSuffix: e.INSTANCE_HOST_SUFFIX,
+    legacyHostDays: e.LEGACY_HOST_DAYS,
+    legacyBaseDomain: e.LEGACY_BASE_DOMAIN,
+    legacyHostSuffix: e.LEGACY_INSTANCE_HOST_SUFFIX,
     appUrl: e.APP_URL,
     brand: e.BRAND,
     errorTypeBaseUrl: e.ERROR_TYPE_BASE_URL.endsWith('/') ? e.ERROR_TYPE_BASE_URL : `${e.ERROR_TYPE_BASE_URL}/`,

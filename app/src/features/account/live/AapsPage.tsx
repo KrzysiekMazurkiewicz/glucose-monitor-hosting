@@ -6,6 +6,7 @@ import type { AapsDemoStage } from '@/api/ports';
 import { toProblem } from '@/api/problem';
 import type { AapsAndroid, AapsBuilderDto, AapsBuildDto, AapsDownloadDto, AapsKeyDto, AapsStateDto, AapsVariant, AapsVersionDto, AapsVersionsDto, ProblemDetails } from '@/api/types';
 import { useLive } from '@/components/Live';
+import { LegacyHostNote } from '@/components/LegacyHostNote';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Button } from '@/components/ui/button';
@@ -676,7 +677,7 @@ function Building({ b, name, now, T, onCancel }: { b: AapsBuildDto; name: string
   );
 }
 
-function Done({ b, s, subId, name, now, T, lang, host, go, autoLink, onAutoLink }: { b: AapsBuildDto; s: AapsStateDto; subId: string; name: string; now: number; T: AapsText; lang: string; host: string | null; go: (l: Local) => void; autoLink?: boolean; onAutoLink?: () => void }) {
+function Done({ b, s, subId, name, now, T, lang, host, legacyHost, legacyUntil, go, autoLink, onAutoLink }: { b: AapsBuildDto; s: AapsStateDto; subId: string; name: string; now: number; T: AapsText; lang: string; host: string | null; legacyHost: string | null; legacyUntil: string | null; go: (l: Local) => void; autoLink?: boolean; onAutoLink?: () => void }) {
   const api = useApi();
   const [copied, setCopied] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
@@ -805,6 +806,7 @@ function Done({ b, s, subId, name, now, T, lang, host, go, autoLink, onAutoLink 
               <span>{T.install3}</span>
               <span className="flex flex-wrap items-center gap-2.5">
                 {host ? <span className={cn('rounded-[9px] border border-border bg-surface2/60 px-3 py-2 text-[0.8rem] wrap-anywhere', mono)}>{host}</span> : null}
+                <LegacyHostNote host={legacyHost} until={legacyUntil} lang={lang} className="mt-0 w-full" />
                 <Link to="/dashboard/sources" className="text-[0.8rem] font-semibold">{T.tokenLink}</Link>
               </span>
             </>
@@ -1214,7 +1216,7 @@ export function AapsPage() {
         {view === 'wizard' ? <Wizard key={`${subId}-${local?.retry?.id ?? ''}`} s={s} name={name} versions={versions.data ?? null} T={T} lang={lang} subId={subId} retry={local?.retry} builderDown={builderDown} onVersions={versions.setData} onStale={versions.reload} onCancel={() => go(null)} onDone={() => { setLocal(null); setNow(Date.now()); reloadStates(); }} /> : null}
         {view === 'queue' && s.active ? <Queue b={s.active} s={s} name={name} now={now} T={T} lang={lang} builder={builder.data ?? null} onCancel={() => void cancel(s.active!)} /> : null}
         {view === 'building' && s.active ? <Building b={s.active} name={name} now={now} T={T} onCancel={() => void cancel(s.active!)} /> : null}
-        {view === 'done' && shownBuild ? <Done b={shownBuild} s={s} subId={subId} autoLink={!!fresh && fresh === shownBuild.id} onAutoLink={() => setFresh(null)} name={name} now={now} T={T} lang={lang} host={instance?.url ?? null} go={go} /> : null}
+        {view === 'done' && shownBuild ? <Done b={shownBuild} s={s} subId={subId} autoLink={!!fresh && fresh === shownBuild.id} onAutoLink={() => setFresh(null)} name={name} now={now} T={T} lang={lang} host={instance?.url ?? null} legacyHost={instance?.legacyHost ?? null} legacyUntil={instance?.legacyUntil ?? null} go={go} /> : null}
         {view === 'error' && shownBuild ? <ErrorView b={shownBuild} T={T} go={go} /> : null}
         {(view === 'done' || view === 'error') && !shownBuild ? (extra.status === 'error' ? <ProblemAlert problem={extra.error} onRetry={extra.reload} /> : <Skeleton className="h-64 w-full" />) : null}
         {view === 'history' ? <History s={s} subId={subId} name={name} T={T} lang={lang} go={go} /> : null}

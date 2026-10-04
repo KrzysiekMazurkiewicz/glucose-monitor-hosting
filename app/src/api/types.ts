@@ -541,6 +541,9 @@ export interface InstanceDto {
   id: string;
   subdomain: string;
   url: string;
+  /** previous hostname, served in parallel until `legacyUntil`; both null when there is no transition */
+  legacyHost: string | null;
+  legacyUntil: Iso | null;
   state: InstanceState;
   healthy: boolean | null;
   lastHealthAt: Iso | null;

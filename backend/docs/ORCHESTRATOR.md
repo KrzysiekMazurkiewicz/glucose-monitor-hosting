@@ -46,7 +46,7 @@ Uwaga: usunięcie zasobów zewnętrznych (Docker/Mongo/S3) nie jest transakcyjne
 
 | Pętla | Rytm (env) | Zadania |
 |---|---|---|
-| `maintenance` (`runMaintenanceTick`) | `SCHEDULER_TICK_SECONDS` (60) | `overdue` (koniec okresu manual_renewal bez wpłaty) → `graceExpired` → `retentionWarning` → `purge` → `reminders` → `checkoutExpiry` → `waitlist` → `routes` → `health` (sondy instancji: 8 naraz, budżet 20 s; niesprawdzone idą na początek następnego przebiegu) → `webhookSweep` → `jobSweep` (`sweepLostJobs`: odtwarza utracone joby provisioning/reconcile po awarii Redisa) → `idempotencyPurge` → `outbox` → `aaps` |
+| `maintenance` (`runMaintenanceTick`) | `SCHEDULER_TICK_SECONDS` (60) | `overdue` (koniec okresu manual_renewal bez wpłaty) → `graceExpired` → `retentionWarning` → `purge` → `reminders` → `checkoutExpiry` → `waitlist` → `legacyHosts` (zdejmuje stary Host po `legacy_until`; nie wysyła maila) → `routes` → `health` (sondy instancji: 8 naraz, budżet 20 s; niesprawdzone idą na początek następnego przebiegu) → `webhookSweep` → `jobSweep` (`sweepLostJobs`: odtwarza utracone joby provisioning/reconcile po awarii Redisa) → `idempotencyPurge` → `outbox` → `aaps` |
 | `care` (`runCareTick`) | `CARE_TICK_SECONDS` (60) | `glucose` → `sources` → `supplies` → `alerts` (ocena reguł, wysyłka, e-maile alarmów) → `journalSync` |
 | `telegram` (`runTelegramTick`) | `TELEGRAM_POLL_TIMEOUT_SECONDS` (25) | long polling bota: `/start`, `/stop`, przyciski „Zajmuję się” / drzemka – obsługiwane od razu, bez czekania na tick; tylko z `TELEGRAM_BOT_TOKEN` |
 

@@ -35,6 +35,20 @@ const TEMPLATES: Record<string, Builder> = {
     lines: [t(l, 'Twoja instancja Nightscout została uruchomiona.', 'Your Nightscout instance is up and running.')],
     link: safeUrl(p.url) ? { url: safeUrl(p.url), label: safeUrl(p.url) } : undefined,
   }),
+  domain_moved: (p, l) => {
+    const until = fmtDate(p.legacyUntil, l);
+    const old = str(p.legacyHost);
+    return {
+      subject: t(l, 'Nowy adres Twojego Nightscouta', 'New address of your Nightscout'),
+      lines: [
+        t(l, 'Adres Twojego Nightscouta się zmienił. Od teraz używaj nowego adresu.', 'The address of your Nightscout has changed. Use the new address from now on.'),
+        old && until
+          ? t(l, `Poprzedni adres ${old} działa do ${until}. Telefony (xDrip+, AAPS, Loop), które mają stary adres, nadal wysyłają dane.`, `The previous address ${old} keeps working until ${until}. Phones (xDrip+, AAPS, Loop) that still have the old address keep uploading.`)
+          : t(l, 'Poprzedni adres działa jeszcze przez okres przejściowy.', 'The previous address keeps working through the transition.'),
+      ],
+      link: safeUrl(p.url) ? { url: safeUrl(p.url), label: safeUrl(p.url) } : undefined,
+    };
+  },
   provisioning_failed: (_p, l) => ({
     subject: t(l, 'Nie udało się uruchomić Twojego Nightscouta', 'We could not start your Nightscout'),
     lines: [t(l, 'Podczas zakładania instancji wystąpił błąd. Nic nie zostało naliczone ponad to, co już zapłacono; skontaktujemy się z Tobą lub spróbujemy ponownie.', 'An error occurred while creating your instance. We will contact you or retry shortly.')],

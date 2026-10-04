@@ -1,6 +1,6 @@
 import { ADMIN_LIMIT_FIELDS, type AdminLimitBound, type AdminLimitField, type FieldProblem, type ProblemCode, type ProblemDetails } from './types';
 
-const BASE = 'https://glucohost.example/problems/';
+const BASE = 'https://glucarehub.com/problems/';
 
 export function problemType(code: ProblemCode): string {
   // the backend uses hyphens in the type URI and underscores in `code` (…/suspended-by-admin ↔ suspended_by_admin)
@@ -58,8 +58,8 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 }
 
 function codeFromType(type: string): ProblemCode | undefined {
-  if (!type.startsWith(BASE)) return undefined;
-  return type.slice(BASE.length).replace(/-/g, '_') as ProblemCode;
+  const m = /^https:\/\/[^/]+\/problems\/([a-z0-9_-]+)$/.exec(type);
+  return m ? (m[1]!.replace(/-/g, '_') as ProblemCode) : undefined;
 }
 
 function parseFieldErrors(v: unknown): FieldProblem[] | undefined {
