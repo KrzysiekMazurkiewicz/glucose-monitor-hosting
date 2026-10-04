@@ -37,5 +37,9 @@ export interface Ctx {
   log: Logger;
   sleep: (ms: number) => Promise<void>;
   /** Test seam: wołany po każdym kroku sagi; wyjątek = symulowany crash procesu (bez rollbacku). */
-  hooks?: { afterProvisionStep?: (step: string) => void | Promise<void> };
+  hooks?: {
+    afterProvisionStep?: (step: string) => void | Promise<void>;
+    /** Po FOR UPDATE wiersza alarmu, przed zapisem przycisku. Sam test wyścigu; produkcja nie ustawia. */
+    afterAlertButtonLock?: (info: { action: 'ack' | 'snooze' | 'undo'; alertId: string }) => void | Promise<void>;
+  };
 }

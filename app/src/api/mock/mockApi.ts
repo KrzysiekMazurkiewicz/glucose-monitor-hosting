@@ -1575,7 +1575,7 @@ export class MockApi implements GlucoApi {
     }
     const names = a.recipients.filter((r) => r.enabled).map((r) => r.name);
     const delivered = [names.length ? `${names.join(', ')} · Telegram` : null, 'e-mail'].filter(Boolean).join('; ');
-    const row = { id: String(Date.now()), subscriptionId: id, subdomain: slot.instance.subdomain, rule: 'test' as const, at: new Date().toISOString(), value: null, status: 'sent' as const, delivered, ackedAt: null, ackedBy: null, telegram: true, email: true };
+    const row = { id: String(Date.now()), subscriptionId: id, subdomain: slot.instance.subdomain, rule: 'test' as const, at: new Date().toISOString(), value: null, status: 'sent' as const, delivered, ackedAt: null, ackedBy: null, undoneAt: null, undoneBy: null, events: [], telegram: true, email: true };
     a.history.unshift(row);
     this.persist(this.db);
     return { id: row.id, queued: true };

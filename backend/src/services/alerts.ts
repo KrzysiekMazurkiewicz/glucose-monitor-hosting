@@ -1,13 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { Ctx } from '../ctx.js';
-import { withTx } from '../db.js';
+import { withTx, type Queryable } from '../db.js';
 import { localClock } from './analysis.js';
 import { audit } from './audit.js';
 import { findLiveSub } from './customer.js';
 import { ProblemError } from './errors.js';
 import type { DeviceState, GlucoseSnapshot, LoopState, Reading } from './glucose.js';
-import { enqueueEmail } from './outbox.js';
+import { enqueueEmail, flushOutbox } from './outbox.js';
 import { alertRouting } from './shifts.js';
 import type { TelegramButton } from '../ports.js';
 
@@ -19,7 +19,9 @@ import type { TelegramButton } from '../ports.js';
  *   Progi w mg/dL niezależnie od jednostek instancji.
  * - Orchestrator co tick (60 s) liczy reguły ze skrótu glukozy (glucose_snapshots), prowadzi epizody (alert_state:
  *   start, ponowienie, drzemka, „zajmuję się”) i kolejkuje wysyłkę (alert_log status `queued`), potem wysyła:
- *   Telegram (bot, long polling – bez publicznego adresu) i e-mail (outbox). API tylko zapisuje ustawienia.
+ *   Telegram (bot, long polling – bez publicznego adresu) i e-mail (outbox). API zapisuje ustawienia.
+ *   Test z panelu wychodzi od razu po POST (ta sama dzierżawa wiersza co pętla – bez drugiej wysyłki).
+ *   Prawdziwe alarmy zostają w kolejce do następnego ticku.
  * - Odbiorcy Telegram: każdy, kto otworzył link z panelu (t.me/<bot>?start=<kod>), dostaje alarmy wszystkich osób konta.
  *   Z włączonymi dyżurami (shifts.ts) alarm idzie najpierw do osoby na dyżurze (`only_recipient`), bez reakcji – do wszystkich.
  */
@@ -309,16 +311,90 @@ async function personView(ctx: Ctx, p: PersonRow) {
   };
 }
 
+type AlertEventAction = 'ack' | 'undo' | 'snooze' | 'delivered';
+type AlertChannel = 'telegram' | 'email';
+interface HistoryEvent { action: AlertEventAction; by: string; at: Date; channel?: AlertChannel }
+
+const eventRank = (a: AlertEventAction) => (a === 'delivered' ? 0 : a === 'ack' ? 1 : a === 'snooze' ? 2 : 3);
+
+function sortEvents(ev: HistoryEvent[]): HistoryEvent[] {
+  return ev.sort((a, b) => a.at.getTime() - b.at.getTime() || eventRank(a.action) - eventRank(b.action));
+}
+
+/** Wiersz sprzed tabeli zdarzeń: oś z kolumn, które jeszcze zostały (ack i undo wg czasów). */
+function derivedClicks(h: { acked_at: Date | null; acked_by: string | null; undone_at: Date | null; undone_by: string | null }): HistoryEvent[] {
+  const ev: HistoryEvent[] = [];
+  if (h.acked_at && h.acked_by) ev.push({ action: 'ack', by: h.acked_by, at: h.acked_at });
+  if (h.undone_at && h.undone_by) ev.push({ action: 'undo', by: h.undone_by, at: h.undone_at });
+  return ev;
+}
+
+/**
+ * Tekst `alert_log.delivered`: „Kamil, Ola · Telegram; e-mail”.
+ * Fragment, który nie pasuje do tego wzorca, jest pomijany (nic nie wymyślamy).
+ * E-mail nie ma imienia w kolumnie – odbiorcą jest adres konta, jeśli go znamy.
+ */
+function derivedDeliveries(delivered: string | null, at: Date, emailBy: string | null): HistoryEvent[] {
+  if (!delivered?.trim()) return [];
+  const ev: HistoryEvent[] = [];
+  for (const raw of delivered.split(';')) {
+    const part = raw.trim();
+    const tg = /^(.*) · Telegram$/.exec(part);
+    if (tg) {
+      for (const name of tg[1].split(',').map((s) => s.trim()).filter(Boolean)) {
+        ev.push({ action: 'delivered', by: name, channel: 'telegram', at });
+      }
+      continue;
+    }
+    if (part === 'e-mail' && emailBy) ev.push({ action: 'delivered', by: emailBy, channel: 'email', at });
+  }
+  return ev;
+}
+
+function eventsFor(
+  h: { at: Date; sent_at: Date | null; delivered: string | null; acked_at: Date | null; acked_by: string | null; undone_at: Date | null; undone_by: string | null },
+  stored: HistoryEvent[] | undefined,
+  emailBy: string | null,
+): HistoryEvent[] {
+  const when = h.sent_at ?? h.at;
+  const deliveries = derivedDeliveries(h.delivered, when, emailBy);
+  if (!stored?.length) return sortEvents([...deliveries, ...derivedClicks(h)]);
+  if (stored.some((e) => e.action === 'delivered')) return stored;
+  return sortEvents([...deliveries, ...stored]);
+}
+
+/** W tej samej transakcji co zmiana alert_log / alert_state przyciskiem. */
+async function recordAlertEvent(tx: Queryable, alertId: string | number, action: AlertEventAction, actor: string, at: Date) {
+  await tx.query(
+    `INSERT INTO alert_events(alert_id, action, actor_name, at) VALUES ($1,$2,$3,$4)`,
+    [alertId, action, actor, at],
+  );
+}
+
 /** GET /v1/me/alerts – reguły każdej osoby, odbiorcy, kanały i historia */
 export async function getAlerts(ctx: Ctx, accountId: string) {
   const list = await people(ctx, accountId);
   const recipients = (await ctx.db.query('SELECT id, name, enabled, created_at FROM alert_recipients WHERE account_id=$1 ORDER BY created_at', [accountId])).rows;
   const acc = (await ctx.db.query('SELECT email FROM accounts WHERE id=$1', [accountId])).rows[0] as { email: string } | undefined;
   const history = list.length ? (await ctx.db.query(
-    `SELECT l.id, l.instance_id, i.subdomain, l.rule, l.of_rule, l.at, l.value, l.status, l.delivered, l.acked_at, l.acked_by, l.telegram, l.email
+    `SELECT l.id, l.instance_id, i.subdomain, l.rule, l.of_rule, l.at, l.sent_at, l.value, l.status, l.delivered, l.acked_at, l.acked_by, l.undone_at, l.undone_by, l.telegram, l.email
        FROM alert_log l JOIN instances i ON i.id = l.instance_id WHERE l.instance_id = ANY($1::uuid[]) ORDER BY l.at DESC, l.id DESC LIMIT ${HISTORY_LIMIT}`,
     [list.map((p) => p.instance_id)],
   )).rows : [];
+  const ids = history.map((h) => h.id);
+  const stored = ids.length ? (await ctx.db.query(
+    `SELECT alert_id, action, actor_name, channel, at FROM alert_events WHERE alert_id = ANY($1::bigint[]) ORDER BY at ASC, id ASC`,
+    [ids],
+  )).rows as { alert_id: number; action: AlertEventAction; actor_name: string; channel: string | null; at: Date }[] : [];
+  const byAlert = new Map<string, HistoryEvent[]>();
+  for (const e of stored) {
+    const k = String(e.alert_id);
+    const listEv = byAlert.get(k) ?? [];
+    const ev: HistoryEvent = { action: e.action, by: e.actor_name, at: e.at };
+    if (e.channel === 'telegram' || e.channel === 'email') ev.channel = e.channel;
+    listEv.push(ev);
+    byAlert.set(k, listEv);
+  }
   return {
     channels: {
       telegram: { available: !!ctx.config.telegram.bot, bot: ctx.config.telegram.bot },
@@ -328,7 +404,8 @@ export async function getAlerts(ctx: Ctx, accountId: string) {
     items: await Promise.all(list.map((p) => personView(ctx, p))),
     history: history.map((h) => ({
       id: String(h.id), subscriptionId: list.find((p) => p.instance_id === h.instance_id)!.sub_id, subdomain: h.subdomain, rule: h.rule, ofRule: h.of_rule ?? null, at: h.at, value: h.value,
-      status: h.status, delivered: h.delivered, ackedAt: h.acked_at, ackedBy: h.acked_by, telegram: h.telegram, email: h.email,
+      status: h.status, delivered: h.delivered, ackedAt: h.acked_at, ackedBy: h.acked_by, undoneAt: h.undone_at, undoneBy: h.undone_by, telegram: h.telegram, email: h.email,
+      events: eventsFor(h, byAlert.get(String(h.id)), acc?.email ?? null),
     })),
   };
 }
@@ -403,7 +480,7 @@ export async function deleteRecipient(ctx: Ctx, accountId: string, id: string) {
   if (!r.rowCount) throw new ProblemError(404, 'recipient_not_found', 'No such recipient');
 }
 
-/** POST /v1/me/alerts/test – test do wszystkich kanałów osoby (wysyła orchestrator w ciągu minuty); raz na minutę */
+/** POST /v1/me/alerts/test – test do wszystkich kanałów osoby, wysłany od razu (nie czeka na tick); raz na minutę */
 export async function sendTest(ctx: Ctx, accountId: string, subscriptionId: string | undefined) {
   const p = await onePerson(ctx, accountId, subscriptionId);
   const now = ctx.clock.now();
@@ -413,6 +490,7 @@ export async function sendTest(ctx: Ctx, accountId: string, subscriptionId: stri
     `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, status) VALUES ($1,'test',$2,NULL,true,true,'queued') RETURNING id`,
     [p.instance_id, now],
   )).rows[0];
+  await deliverTestNow(ctx, String(r.id));
   return { id: String(r.id), queued: true };
 }
 
@@ -547,8 +625,8 @@ const FLUSH_BUDGET_MS = 30_000;
 const FLUSH_MAX = 100;
 
 type TgOutcome = 'ok' | 'blocked' | 'failed';
-/** `messages` = oryginalna treść per message_id (cofanie edycji). Wartość glukozy i tak jest w alert_log.value. */
-interface Delivery { tg?: Record<string, TgOutcome>; names?: string[]; email?: 'ok'; messages?: Record<string, string> }
+/** `messages` = oryginalna treść per message_id, `chats` = czat tej wiadomości (cofnięcie przywraca każdą kopię). Wartość glukozy i tak jest w alert_log.value. */
+interface Delivery { tg?: Record<string, TgOutcome>; names?: string[]; email?: 'ok'; messages?: Record<string, string>; chats?: Record<string, string> }
 interface ClaimedRow { id: string; instance_id: string; rule: AlertRule | 'test' | 'resolved'; of_rule: AlertRule | null; at: Date; value: number | null; telegram: boolean; email: boolean; attempts: number; delivery: Delivery | null; acked_at: Date | null; only_recipient: string | null; escalated: boolean }
 interface TargetRow { subdomain: string; settings: Record<string, any> | null; account_id: string; account_email: string; locale: string; account_tz: string | null; data: GlucoseSnapshot | null; since: Date | null }
 type FlushOutcome = 'sent' | 'partial' | 'failed' | 'skipped' | 'retry';
@@ -597,6 +675,26 @@ async function claimNext(ctx: Ctx, now: Date): Promise<ClaimedRow | undefined> {
 }
 
 /**
+ * Test z POST: ta sama dzierżawa co `claimNext`, tylko ten wiersz i tylko `rule=test`.
+ * Pętla nie weźmie go drugi raz (status przestaje być `queued`, a w trakcie wysyłki `claimed_until` jest w przyszłości).
+ * Prawdziwy alarm zostaje w kolejce do ticku.
+ */
+async function deliverTestNow(ctx: Ctx, id: string): Promise<void> {
+  const now = ctx.clock.now();
+  const r = (await ctx.db.query(
+    `UPDATE alert_log SET claimed_until = $2
+      WHERE id = $1 AND rule = 'test' AND status = 'queued'
+        AND (next_attempt_at IS NULL OR next_attempt_at <= $3)
+        AND (claimed_until IS NULL OR claimed_until <= $3)
+      RETURNING id, instance_id, rule, of_rule, at, value, telegram, email, attempts, delivery, acked_at, only_recipient, escalated`,
+    [id, new Date(now.getTime() + CLAIM_MS), now],
+  )).rows[0] as ClaimedRow | undefined;
+  if (!r) return;
+  const out = await deliverOne(ctx, r, now);
+  if (out.email) await flushOutbox(ctx, 5, { dedupeKey: `alert:${id}` });
+}
+
+/**
  * Scheduler: wysyłka kolejki – Telegram do odbiorców konta, e-mail do właściciela (outbox); chwilowe błędy Telegrama ponawiane.
  * `emails` = e-maile alarmów dodane do outboxu w tym przebiegu (także przy ponowieniu Telegrama).
  */
@@ -634,6 +732,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
     names: [...(r.delivery?.names ?? [])],
     ...(r.delivery?.email ? { email: r.delivery.email } : {}),
     ...(r.delivery?.messages ? { messages: { ...r.delivery.messages } } : {}),
+    ...(r.delivery?.chats ? { chats: { ...r.delivery.chats } } : {}),
   };
   const isAlarm = r.rule !== 'test' && r.rule !== 'resolved';
   // epizod minął (albo trwa już nowy) lub ktoś się tym zajmuje – spóźniony alarm tylko by mylił
@@ -650,6 +749,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
   let over = !x || ended(r.acked_at, x.since);
   const okBefore = d.names.length + (d.email ? 1 : 0);
   let emailQueued = false;
+  const freshTg: string[] = [];
   let pending = false;
   let lastError: string | null = null;
   let sends = 0;
@@ -673,7 +773,9 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
         if (res.ok) {
           d.tg[p.id] = 'ok';
           d.names.push(p.name);
+          freshTg.push(p.name);
           d.messages = { ...d.messages, [String(res.messageId)]: tgText };
+          d.chats = { ...d.chats, [String(res.messageId)]: p.chat_id };
         } else if (res.error === 'blocked') {
           // czat zablokował bota – przestajemy do niego pisać (klient widzi to na liście odbiorców); bez ponowień
           d.tg[p.id] = 'blocked';
@@ -705,19 +807,40 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
   }
   const loc: 'pl' | 'en' = x?.locale?.startsWith('pl') ? 'pl' : 'en';
   const delivered = [...(d.names.length ? [`${d.names.join(', ')} · Telegram`] : []), ...(d.email ? [T(loc, 'e-mail', 'e-mail')] : [])].join('; ') || null;
+  // Tylko nowi odbiorcy tej próby – ponowienie nie dubluje zdarzeń osób już zapisanych w delivery.
+  const recordFresh = async (tx: Queryable) => {
+    for (const name of freshTg) {
+      await tx.query(
+        `INSERT INTO alert_events(alert_id, action, actor_name, channel, at) VALUES ($1,'delivered',$2,'telegram',$3)`,
+        [r.id, name, now],
+      );
+    }
+    if (emailQueued && x) {
+      await tx.query(
+        `INSERT INTO alert_events(alert_id, action, actor_name, channel, at) VALUES ($1,'delivered',$2,'email',$3)`,
+        [r.id, x.account_email, now],
+      );
+    }
+  };
   if (pending && !over && attempt < DELIVERY_ATTEMPTS) {
-    await ctx.db.query(
-      `UPDATE alert_log SET attempts=$2, next_attempt_at=$3, claimed_until=NULL, delivery=$4::jsonb, delivered=$5, last_error=$6 WHERE id=$1`,
-      [r.id, attempt, new Date(now.getTime() + RETRY_BASE_MS * 2 ** (attempt - 1)), JSON.stringify(d), delivered, lastError],
-    );
+    await withTx(ctx.db, async (tx) => {
+      await tx.query(
+        `UPDATE alert_log SET attempts=$2, next_attempt_at=$3, claimed_until=NULL, delivery=$4::jsonb, delivered=$5, last_error=$6 WHERE id=$1`,
+        [r.id, attempt, new Date(now.getTime() + RETRY_BASE_MS * 2 ** (attempt - 1)), JSON.stringify(d), delivered, lastError],
+      );
+      await recordFresh(tx);
+    });
     return { outcome: 'retry', email: emailQueued };
   }
   const notOk = Object.values(d.tg).filter((s) => s !== 'ok').length;
   const status: Exclude<FlushOutcome, 'retry'> = okNow === 0 ? (notOk === 0 ? 'skipped' : 'failed') : notOk > 0 ? 'partial' : 'sent';
-  await ctx.db.query(
-    `UPDATE alert_log SET status=$2, attempts=$3, next_attempt_at=NULL, claimed_until=NULL, delivery=$4::jsonb, delivered=$5, last_error=$6, sent_at=$7 WHERE id=$1`,
-    [r.id, status, attempt, JSON.stringify(d), delivered, over ? 'episode_over' : lastError, now],
-  );
+  await withTx(ctx.db, async (tx) => {
+    await tx.query(
+      `UPDATE alert_log SET status=$2, attempts=$3, next_attempt_at=NULL, claimed_until=NULL, delivery=$4::jsonb, delivered=$5, last_error=$6, sent_at=$7 WHERE id=$1`,
+      [r.id, status, attempt, JSON.stringify(d), delivered, over ? 'episode_over' : lastError, now],
+    );
+    await recordFresh(tx);
+  });
   return { outcome: status, email: emailQueued };
 }
 
@@ -832,125 +955,240 @@ async function safeEdit(ctx: Ctx, chatId: string, messageId: number | undefined,
   }
 }
 
+type ButtonAction = 'ack' | 'snooze' | 'undo' | 'invalid';
+type PressResult = 'ok' | 'rejected';
+
+/** Każde naciśnięcie: kto, który alarm, akcja, wynik. Bez tokenu, bez callback id i bez treści wiadomości. */
+function logPress(ctx: Ctx, e: { user: string; chatId: string; alertId: string | null; action: ButtonAction; result: PressResult; reason: string }) {
+  ctx.log.info({ user: e.user, chatId: e.chatId, alertId: e.alertId, action: e.action, result: e.result, reason: e.reason }, 'telegram button');
+}
+
+interface PressOut { result: PressResult; reason: string; notify?: boolean }
+
+/**
+ * Krótka notka do włączonych odbiorców, którzy NIE dostali kopii alarmu (nie ma czego edytować).
+ * Kto ma kopię w `delivery.chats`, widzi edycję oryginału – druga wiadomość tylko by ją dublowała.
+ * Przy dyżurze (`only_recipient`) nikt jej nie dostaje – reszta rodziny alarmu nie widziała.
+ */
+async function tellFamily(ctx: Ctx, log: ButtonLog, chatId: string, text: string) {
+  const edited = new Set(Object.values(log.delivery?.chats ?? {}));
+  const others = (await ctx.db.query(
+    'SELECT chat_id FROM alert_recipients WHERE account_id=$1 AND enabled AND chat_id <> $2',
+    [log.account_id, chatId],
+  )).rows as { chat_id: string }[];
+  for (const o of others) {
+    if (edited.has(o.chat_id)) continue;
+    await ctx.telegram!.send(o.chat_id, text, [], { html: true });
+  }
+}
+
+function familyLabel(log: ButtonLog): string {
+  return log.rule === 'test' || log.rule === 'resolved' ? log.rule : ruleLabel(log.rule as AlertRule, log.locale);
+}
+
 async function handleButton(ctx: Ctx, chatId: string, name: string, cb: { id: string; data: string; messageId?: number }, now: Date) {
   // callback_data: akcja + id alarmu, bez danych wrażliwych, max 64 bajty (limit Bot API)
   if (Buffer.byteLength(cb.data) > 64) {
+    logPress(ctx, { user: name, chatId, alertId: null, action: 'invalid', result: 'rejected', reason: 'too_long' });
     await ctx.telegram!.answer(cb.id, '—');
     return;
   }
   const m = /^([asu]):(\d{1,18})$/.exec(cb.data);
-  const log = m ? (await ctx.db.query(
+  if (!m) {
+    logPress(ctx, { user: name, chatId, alertId: null, action: 'invalid', result: 'rejected', reason: 'unknown' });
+    await ctx.telegram!.answer(cb.id, '—');
+    return;
+  }
+  const action = m[1] === 'a' ? 'ack' : m[1] === 's' ? 'snooze' : 'undo';
+  const log = (await ctx.db.query(
     `SELECT l.id, l.instance_id, l.rule, l.of_rule, l.at, l.value, l.only_recipient, l.escalated, l.delivery, l.acked_at,
             i.account_id, i.subdomain, i.settings, a.locale, a.timezone AS account_tz, g.data
        FROM alert_log l JOIN instances i ON i.id = l.instance_id JOIN accounts a ON a.id = i.account_id
        LEFT JOIN glucose_snapshots g ON g.instance_id = i.id
       WHERE l.id=$1 AND EXISTS (SELECT 1 FROM alert_recipients r WHERE r.account_id = i.account_id AND r.chat_id = $2)`,
     [m[2], chatId],
-  )).rows[0] as ButtonLog | undefined : undefined;
-  if (!m || !log) {
+  )).rows[0] as ButtonLog | undefined;
+  if (!log) {
+    const known = (await ctx.db.query('SELECT 1 FROM alert_log WHERE id=$1', [m[2]])).rowCount;
+    logPress(ctx, { user: name, chatId, alertId: m[2], action, result: 'rejected', reason: known ? 'not_recipient' : 'not_found' });
     await ctx.telegram!.answer(cb.id, '—');
     return;
   }
   const pl = !!log.locale?.startsWith('pl');
   const loc: 'pl' | 'en' = pl ? 'pl' : 'en';
+  const who = name.slice(0, 60);
   const already = pl ? 'To już zapisane' : 'Already saved';
   const cannot = pl ? 'Nie da się już cofnąć.' : 'This can no longer be undone.';
-  const answer = (text: string) => ctx.telegram!.answer(cb.id, text);
   const zone = tzOf(log.settings, log.account_tz);
   const undoButton = (): TelegramButton[] => [{ text: pl ? 'Cofnij' : 'Undo', data: `u:${log.id}` }];
-  const originalText = async () => {
-    const stored = cb.messageId != null ? log.delivery?.messages?.[String(cb.messageId)] : undefined;
-    if (stored) return stored;
-    return telegramBody(ctx, log, log, new Date(log.at));
+  const storedText = (messageId: number | undefined) => (messageId != null ? log.delivery?.messages?.[String(messageId)] : undefined);
+  const originalText = async (messageId: number | undefined) => storedText(messageId) ?? telegramBody(ctx, log, log, new Date(log.at));
+  const person = personOf(log.subdomain);
+  const label = familyLabel(log);
+  const claimNote = pl
+    ? `✋ <b>${esc(name)}</b> zajmuje się: ${esc(person)} · ${esc(label)}`
+    : `✋ <b>${esc(name)}</b> is on it: ${esc(person)} · ${esc(label)}`;
+  const undoNote = pl
+    ? `↩️ <b>${esc(name)}</b> cofa potwierdzenie: ${esc(person)} · ${esc(label)}`
+    : `↩️ <b>${esc(name)}</b> undid the acknowledgement: ${esc(person)} · ${esc(label)}`;
+  const finish = async (out: PressOut, text: string) => {
+    logPress(ctx, { user: name, chatId, alertId: String(log.id), action, result: out.result, reason: out.reason });
+    // Powiadomienie dopiero po commicie i tylko gdy zapis nadal taki, jaki dał ten przycisk (wyścig z Cofnij / ponownym „Zajmuję się”).
+    if (out.result === 'ok' && out.notify && !log.only_recipient) {
+      const still = (await ctx.db.query('SELECT acked_at FROM alert_log WHERE id=$1', [log.id])).rows[0] as { acked_at: Date | null } | undefined;
+      const acked = !!still?.acked_at;
+      if ((out.reason === 'acked' && acked) || (out.reason === 'undone' && !acked)) await tellFamily(ctx, log, chatId, out.reason === 'undone' ? undoNote : claimNote);
+    }
+    await ctx.telegram!.answer(cb.id, text);
   };
-  const stateRow = async () => (await ctx.db.query(
-    `SELECT since, escalated_at, acked_by, snooze_until FROM alert_state WHERE instance_id=$1 AND rule=$2`,
-    [log.instance_id, log.rule],
-  )).rows[0] as { since: Date; escalated_at: Date | null; acked_by: string | null; snooze_until: Date | null } | undefined;
-  // „Zajmuję się” (pierwsze dla tego alarmu): reszta odbiorców konta dostaje krótką informację, kto działa
-  const tellOthers = async () => {
-    const first = (await ctx.db.query('UPDATE alert_log SET acked_at=$2, acked_by=$3 WHERE id=$1 AND acked_at IS NULL RETURNING id', [log.id, now, name.slice(0, 60)])).rowCount;
-    // alarm z dyżuru doszedł tylko do tej osoby – reszta rodziny nic o nim nie wie, więc nie dostaje „zajmuje się”
-    if (!first || log.only_recipient) return;
-    const label = log.rule === 'test' || log.rule === 'resolved' ? log.rule : ruleLabel(log.rule, log.locale);
-    const others = (await ctx.db.query('SELECT chat_id FROM alert_recipients WHERE account_id=$1 AND enabled AND chat_id <> $2', [log.account_id, chatId])).rows as { chat_id: string }[];
-    for (const o of others) {
-      await ctx.telegram!.send(o.chat_id, pl ? `✋ <b>${esc(name)}</b> zajmuje się: ${esc(personOf(log.subdomain))} · ${esc(label)}` : `✋ <b>${esc(name)}</b> is on it: ${esc(personOf(log.subdomain))} · ${esc(label)}`, [], { html: true });
-    }
-  };
-  if (log.rule === 'test') {
-    // przyciski testu: tylko odpowiedź (nie ma epizodu); „Zajmuję się” zapisuje się w historii i dochodzi do reszty rodziny jak przy prawdziwym alarmie
-    if (m[1] === 'u') {
-      await answer(cannot);
-      return;
-    }
-    if (m[1] === 'a' && log.acked_at) {
-      await answer(already);
-      return;
-    }
-    if (m[1] === 'a') await tellOthers();
-    await answer(pl ? (m[1] === 'a' ? 'Test: przycisk „Zajmuję się” działa.' : 'Test: przycisk „Drzemka” działa.') : (m[1] === 'a' ? 'Test: “On it” works.' : 'Test: “Snooze” works.'));
-    return;
-  }
-  if (m[1] === 'u') {
-    const cleared = await ctx.db.query(
-      `UPDATE alert_state SET acked_by=NULL, snooze_until=NULL
-        WHERE instance_id=$1 AND rule=$2 AND escalated_at IS NULL AND since <= $3
-          AND (acked_by IS NOT NULL OR (snooze_until IS NOT NULL AND snooze_until > $4))
-        RETURNING instance_id`,
-      [log.instance_id, log.rule, log.at, now],
-    );
-    if (!cleared.rowCount) {
-      const st = await stateRow();
-      const same = !!st && !st.escalated_at && new Date(st.since).getTime() <= new Date(log.at).getTime();
-      await answer(same ? already : cannot);
-      return;
-    }
-    await safeEdit(ctx, chatId, cb.messageId, await originalText(), alarmButtons(ctx, log, loc));
-    await answer(pl ? 'Cofnięto.' : 'Undone.');
-    return;
-  }
-  if (m[1] === 'a') {
-    const st = await stateRow();
-    if (st?.acked_by || (!st && log.acked_at)) {
-      await answer(already);
-      return;
-    }
-    if (st) {
-      const won = await ctx.db.query(
-        `UPDATE alert_state SET acked_by=$3 WHERE instance_id=$1 AND rule=$2 AND acked_by IS NULL RETURNING acked_by`,
-        [log.instance_id, log.rule, name.slice(0, 60)],
-      );
-      if (!won.rowCount) {
-        await answer(already);
-        return;
-      }
-    }
-    await tellOthers();
+  // Edycja wewnątrz transakcji (po zapisie, przed commitem): równoległe Cofnij czeka na blokadzie i nie nadpisze świeższego stanu.
+  // Każda kopia z delivery.messages/chats. „Cofnij” tylko u osoby, która potwierdziła; reszta bez przycisków albo z samym „Otwórz wykres”.
+  const editClaimAll = async () => {
     const hm = formatHm(now, zone);
-    await safeEdit(ctx, chatId, cb.messageId, `${await originalText()}\n${pl ? `✋ Zajmujesz się tym od ${hm}` : `✋ On it since ${hm}`}`, undoButton());
-    await answer(pl ? 'Zapisano: zajmujesz się tym.' : 'Saved: you are on it.');
+    const line = pl ? `✋ ${esc(who)} zajmuje się od ${hm}` : `✋ ${esc(who)} is on it since ${hm}`;
+    const chart = alarmButtons(ctx, log, loc).filter((b) => b.url);
+    const ids = new Set<string>([...Object.keys(log.delivery?.messages ?? {}), ...(cb.messageId != null ? [String(cb.messageId)] : [])]);
+    for (const id of ids) {
+      const mid = Number(id);
+      const dest = log.delivery?.chats?.[id] ?? (mid === cb.messageId ? chatId : undefined);
+      if (!dest) continue;
+      await safeEdit(ctx, dest, mid, `${await originalText(mid)}\n${line}`, dest === chatId ? undoButton() : chart);
+    }
+  };
+  const editSnooze = async (messageId: number | undefined, until: Date) => {
+    const hm = formatHm(until, zone);
+    await safeEdit(ctx, chatId, messageId, `${await originalText(messageId)}\n${pl ? `😴 Drzemka do ${hm}` : `😴 Snooze until ${hm}`}`, undoButton());
+  };
+  const editRestored = async () => {
+    const buttons = alarmButtons(ctx, log, loc);
+    const ids = new Set<string>([...Object.keys(log.delivery?.messages ?? {}), ...(cb.messageId != null ? [String(cb.messageId)] : [])]);
+    for (const id of ids) {
+      const mid = Number(id);
+      const dest = log.delivery?.chats?.[id] ?? (mid === cb.messageId ? chatId : undefined);
+      if (!dest) continue;
+      await safeEdit(ctx, dest, mid, await originalText(mid), buttons);
+    }
+  };
+
+  if (log.rule === 'test') {
+    // Test nie tworzy alert_state (żadnej reguły). Potwierdzenie i drzemka żyją tylko na tym wierszu alert_log.
+    const out = await withTx(ctx.db, async (tx) => {
+      const row = (await tx.query(
+        `SELECT acked_at, only_recipient, snooze_until FROM alert_log WHERE id=$1 FOR UPDATE`,
+        [log.id],
+      )).rows[0] as { acked_at: Date | null; only_recipient: string | null; snooze_until: Date | null };
+      await ctx.hooks?.afterAlertButtonLock?.({ action, alertId: String(log.id) });
+      const snoozeOn = !!row.snooze_until && new Date(row.snooze_until).getTime() > now.getTime();
+      if (action === 'undo') {
+        if (!row.acked_at && !snoozeOn) return { result: 'rejected', reason: 'already' } satisfies PressOut;
+        const cleared = await tx.query(
+          `UPDATE alert_log SET
+             undone_at = CASE WHEN acked_at IS NOT NULL THEN $2 ELSE undone_at END,
+             undone_by = CASE WHEN acked_at IS NOT NULL THEN $3 ELSE undone_by END,
+             acked_at = NULL, acked_by = NULL, snooze_until = NULL
+           WHERE id=$1 AND (acked_at IS NOT NULL OR (snooze_until IS NOT NULL AND snooze_until > $4))
+           RETURNING id`,
+          [log.id, now, who, now],
+        );
+        if (!cleared.rowCount) return { result: 'rejected', reason: 'already' } satisfies PressOut;
+        await recordAlertEvent(tx, log.id, 'undo', who, now);
+        await editRestored();
+        return { result: 'ok', reason: 'undone', notify: !!row.acked_at && !row.only_recipient } satisfies PressOut;
+      }
+      if (action === 'ack') {
+        if (row.acked_at) return { result: 'rejected', reason: 'already' } satisfies PressOut;
+        const first = await tx.query(
+          `UPDATE alert_log SET acked_at=$2, acked_by=$3 WHERE id=$1 AND acked_at IS NULL RETURNING id`,
+          [log.id, now, who],
+        );
+        if (!first.rowCount) return { result: 'rejected', reason: 'already' } satisfies PressOut;
+        await recordAlertEvent(tx, log.id, 'ack', who, now);
+        await editClaimAll();
+        return { result: 'ok', reason: 'acked', notify: !row.only_recipient } satisfies PressOut;
+      }
+      if (snoozeOn) return { result: 'rejected', reason: 'already' } satisfies PressOut;
+      const until = new Date(now.getTime() + SNOOZE_MS);
+      const won = await tx.query(
+        `UPDATE alert_log SET snooze_until=$2 WHERE id=$1 AND (snooze_until IS NULL OR snooze_until <= $3) RETURNING snooze_until`,
+        [log.id, until, now],
+      );
+      if (!won.rowCount) return { result: 'rejected', reason: 'already' } satisfies PressOut;
+      await recordAlertEvent(tx, log.id, 'snooze', who, now);
+      await editSnooze(cb.messageId, until);
+      return { result: 'ok', reason: 'snoozed' } satisfies PressOut;
+    });
+    const toast = out.result === 'rejected'
+      ? (out.reason === 'cannot' ? cannot : already)
+      : out.reason === 'acked' ? (pl ? 'Zapisano: zajmujesz się tym.' : 'Saved: you are on it.')
+        : out.reason === 'undone' ? (pl ? 'Cofnięto.' : 'Undone.')
+          : (pl ? 'Drzemka 15 min.' : 'Snoozed for 15 min.');
+    await finish(out, toast);
     return;
   }
-  const st = await stateRow();
-  if (st?.snooze_until && new Date(st.snooze_until).getTime() > now.getTime()) {
-    await answer(already);
-    return;
-  }
-  if (!st) {
-    await answer(cannot);
-    return;
-  }
-  const until = new Date(now.getTime() + SNOOZE_MS);
-  const won = await ctx.db.query(
-    `UPDATE alert_state SET snooze_until=$3 WHERE instance_id=$1 AND rule=$2 AND (snooze_until IS NULL OR snooze_until <= $4) RETURNING snooze_until`,
-    [log.instance_id, log.rule, until, now],
-  );
-  if (!won.rowCount) {
-    await answer(already);
-    return;
-  }
-  const hm = formatHm(until, zone);
-  await safeEdit(ctx, chatId, cb.messageId, `${await originalText()}\n${pl ? `😴 Drzemka do ${hm}` : `😴 Snooze until ${hm}`}`, undoButton());
-  await answer(pl ? 'Drzemka 15 min.' : 'Snoozed for 15 min.');
+
+  const out = await withTx(ctx.db, async (tx) => {
+    const row = (await tx.query(
+      `SELECT acked_at, only_recipient FROM alert_log WHERE id=$1 FOR UPDATE`,
+      [log.id],
+    )).rows[0] as { acked_at: Date | null; only_recipient: string | null };
+    const st = (await tx.query(
+      `SELECT since, escalated_at, acked_by, snooze_until FROM alert_state WHERE instance_id=$1 AND rule=$2 FOR UPDATE`,
+      [log.instance_id, log.rule],
+    )).rows[0] as { since: Date; escalated_at: Date | null; acked_by: string | null; snooze_until: Date | null } | undefined;
+    await ctx.hooks?.afterAlertButtonLock?.({ action, alertId: String(log.id) });
+    if (action === 'undo') {
+      const cleared = await tx.query(
+        `UPDATE alert_state SET acked_by=NULL, snooze_until=NULL
+          WHERE instance_id=$1 AND rule=$2 AND escalated_at IS NULL AND since <= $3
+            AND (acked_by IS NOT NULL OR (snooze_until IS NOT NULL AND snooze_until > $4))
+          RETURNING instance_id`,
+        [log.instance_id, log.rule, log.at, now],
+      );
+      if (!cleared.rowCount) {
+        const same = !!st && !st.escalated_at && new Date(st.since).getTime() <= new Date(log.at).getTime();
+        return { result: 'rejected', reason: same ? 'already' : 'cannot' } satisfies PressOut;
+      }
+      const undid = await tx.query(
+        `UPDATE alert_log SET acked_at=NULL, acked_by=NULL, undone_at=$2, undone_by=$3 WHERE id=$1 AND acked_at IS NOT NULL RETURNING id`,
+        [log.id, now, who],
+      );
+      await recordAlertEvent(tx, log.id, 'undo', who, now);
+      await editRestored();
+      return { result: 'ok', reason: 'undone', notify: !!undid.rowCount && !row.only_recipient } satisfies PressOut;
+    }
+    if (action === 'ack') {
+      if (st?.acked_by || (!st && row.acked_at)) return { result: 'rejected', reason: 'already' } satisfies PressOut;
+      if (st) {
+        const won = await tx.query(
+          `UPDATE alert_state SET acked_by=$3 WHERE instance_id=$1 AND rule=$2 AND acked_by IS NULL RETURNING acked_by`,
+          [log.instance_id, log.rule, who],
+        );
+        if (!won.rowCount) return { result: 'rejected', reason: 'already' } satisfies PressOut;
+      }
+      const first = await tx.query(
+        `UPDATE alert_log SET acked_at=$2, acked_by=$3 WHERE id=$1 AND acked_at IS NULL RETURNING id`,
+        [log.id, now, who],
+      );
+      await recordAlertEvent(tx, log.id, 'ack', who, now);
+      await editClaimAll();
+      return { result: 'ok', reason: 'acked', notify: !!first.rowCount && !row.only_recipient } satisfies PressOut;
+    }
+    if (st?.snooze_until && new Date(st.snooze_until).getTime() > now.getTime()) return { result: 'rejected', reason: 'already' } satisfies PressOut;
+    if (!st) return { result: 'rejected', reason: 'cannot' } satisfies PressOut;
+    const until = new Date(now.getTime() + SNOOZE_MS);
+    const won = await tx.query(
+      `UPDATE alert_state SET snooze_until=$3 WHERE instance_id=$1 AND rule=$2 AND (snooze_until IS NULL OR snooze_until <= $4) RETURNING snooze_until`,
+      [log.instance_id, log.rule, until, now],
+    );
+    if (!won.rowCount) return { result: 'rejected', reason: 'already' } satisfies PressOut;
+    await recordAlertEvent(tx, log.id, 'snooze', who, now);
+    await editSnooze(cb.messageId, until);
+    return { result: 'ok', reason: 'snoozed' } satisfies PressOut;
+  });
+  const toast = out.result === 'rejected'
+    ? (out.reason === 'cannot' ? cannot : already)
+    : out.reason === 'acked' ? (pl ? 'Zapisano: zajmujesz się tym.' : 'Saved: you are on it.')
+      : out.reason === 'undone' ? (pl ? 'Cofnięto.' : 'Undone.')
+        : (pl ? 'Drzemka 15 min.' : 'Snoozed for 15 min.');
+  await finish(out, toast);
 }
