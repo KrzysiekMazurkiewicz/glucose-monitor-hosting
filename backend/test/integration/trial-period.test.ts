@@ -88,7 +88,8 @@ describe('okres próbny 14 dni', () => {
   it('GET /v1/plans pokazuje 14 dla trial i plus, null dla standard', async () => {
     await enablePlus();
     const plans = await h.api('GET', '/v1/plans');
-    const byId = Object.fromEntries((plans.json.items as { id: string }[]).map((p) => [p.id, p])) as Record<string, { trialDays: number | null; features: { key: string }[] }>;
+    const items = plans.json.items as { id: string; trialDays: number | null; features: { key: string }[] }[];
+    const byId = Object.fromEntries(items.map((p) => [p.id, p]));
     expect(byId.trial.trialDays).toBe(TRIAL_PERIOD_DAYS);
     expect(byId.plus.trialDays).toBe(TRIAL_PERIOD_DAYS);
     expect(byId.standard.trialDays).toBeNull();
