@@ -93,8 +93,8 @@ describe('admin plan feature matrix', () => {
     await user.click(screen.getByRole('switch', { name: 'Dziś w planie Standard' }));
     expect(screen.getByTestId('admin-plan-draft')).toHaveTextContent('Niezapisane zmiany: 2');
     const removal = screen.getByTestId('admin-feature-removal');
-    expect(removal).toHaveTextContent('Klienci zachowują funkcję');
-    expect(removal).toHaveTextContent('znika z końcem opłaconego okresu');
+    expect(removal).toHaveTextContent('Obecni klienci zachowują ją do końca subskrypcji');
+    expect(removal).toHaveTextContent('mają ją do końca już opłaconego okresu, potem znika');
     await user.click(screen.getByTestId('admin-features-matrix-preview'));
     const affected = await screen.findByTestId('admin-features-matrix-affected');
     expect(affected).toHaveTextContent('Trial');

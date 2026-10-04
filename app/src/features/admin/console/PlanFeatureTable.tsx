@@ -42,6 +42,8 @@ type Copy = {
   discard: string;
   dirty: string;
   confirmH: string;
+  confirmOne: string;
+  confirmNone: string;
   confirmRetain: string;
   confirmEnd: string;
   confirmGo: string;
