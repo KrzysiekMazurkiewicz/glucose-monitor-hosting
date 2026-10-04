@@ -144,10 +144,14 @@ D=/ścieżka/host-backup; DISK=/ścieżka/dysk-kopii
 mkdir -p "$D"/state "$D"/requests "$D"/work "$D"/private "$D"/secrets "$DISK" && touch "$DISK/.glucobackup-marker"
 cp "$W"/secrets/{restic.pass,pgpass,mongo.pass,pg.env,mongo.env} "$D/secrets/"
 cp "$W/private/rclone.conf" "$D/secrets/rclone.conf"
-chown -R 1000:100 "$D" "$DISK" && chmod 700 "$D"/secrets "$D"/private "$D"/work && chmod 600 "$D"/secrets/*
-# nowe repozytorium na nowym dysku z TYM SAMYM hasłem i parametrami chunkera (kopia historii z Google Drive):
-docker run --rm -v "$D/secrets:/run/secrets:ro" -v "$D/private:/ctl/private" -v "$DISK:/backup" -e RESTIC_PASSWORD_FILE=/run/secrets/restic.pass -e RCLONE_CONFIG=/ctl/private/rclone.conf \
-  --entrypoint restic $IMG -r /backup/restic init --from-repo rclone:gdrive:glucohost-restic --from-password-file /run/secrets/restic.pass --copy-chunker-params
+cp "$W/private/rclone.conf" "$D/private/rclone.conf"     # kopia robocza tylko na czas poniższych poleceń (kontener sam robi swoją)
+chown -R 1000:100 "$D" "$DISK" && chmod 700 "$D"/secrets "$D"/private "$D"/work && chmod 600 "$D"/secrets/* "$D"/private/rclone.conf
+RXD="docker run --rm -v $D/secrets:/run/secrets:ro -v $D/private:/ctl/private -v $DISK:/backup \
+  -e RESTIC_PASSWORD_FILE=/run/secrets/restic.pass -e RCLONE_CONFIG=/ctl/private/rclone.conf --entrypoint restic $IMG"
+# nowe repozytorium na nowym dysku z TYM SAMYM hasłem i parametrami chunkera (dzięki nim kopie się deduplikują):
+$RXD -r /backup/restic init --from-repo rclone:gdrive:glucohost-restic --from-password-file /run/secrets/restic.pass --copy-chunker-params
+# opcjonalnie: historia snapshotów z Google Drive na nowy dysk (init sam niczego nie kopiuje; nocna kopia robi tylko A -> Google Drive)
+$RXD -r /backup/restic copy --from-repo rclone:gdrive:glucohost-restic --from-password-file /run/secrets/restic.pass
 export BACKUP_HOST_DIR=$D BACKUP_DISK_DIR=$DISK STAGING_DIR=$STACK VAULT_DIR=$VAULT
 docker compose up -d --build
 docker exec glucohost-backup /app/backup.sh manual
