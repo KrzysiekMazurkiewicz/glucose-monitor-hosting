@@ -1,7 +1,8 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { notInBackend } from '@/api/problem';
+import { ApiError, makeProblem, notInBackend } from '@/api/problem';
+import { settingsOf } from '@/api/mock/adminConsole';
 import { seedAdmin } from '@/api/mock/seed';
 import i18n from '@/i18n';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
@@ -141,6 +142,95 @@ describe('admin console – settings and webhooks', () => {
     await user.click(await within(box).findByRole('button', { name: 'Approve' }));
     await waitFor(() => expect(resolve).toHaveBeenCalledWith(expect.any(Number), 'approve', expect.any(String)));
     await waitFor(() => expect(within(box).queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument());
+  });
+
+  it('saving 20 when the server allows at most 10 names the memory limit at the field', async () => {
+    await act(() => i18n.changeLanguage('pl'));
+    const user = userEvent.setup();
+    const api = adminApi();
+    vi.spyOn(api, 'getAdminSettings').mockResolvedValue(settingsOf({ total: 19, taken: 8, waitlist: 0 }, null));
+    vi.spyOn(api, 'updateAdminSeats').mockRejectedValue(new ApiError(makeProblem('validation_failed', 422, 'Seat limit is out of range', {
+      errors: [{ field: 'total', code: 'max', message: 'Must be at most 10' }],
+    })));
+    renderApp('/admin/settings', api);
+    await user.click(await screen.findByRole('button', { name: 'Zwiększ limit' }));
+    expect(screen.getByTestId('admin-seats-total')).toHaveTextContent('20');
+    await user.click(screen.getByRole('button', { name: 'Zapisz limit' }));
+    const err = await screen.findByTestId('admin-seats-error');
+    expect(err).toHaveTextContent('Maksymalnie 10 miejsc (limit pamięci serwera)');
+    expect(err).not.toHaveTextContent('Must be at most');
+    expect(screen.queryByText(/Nieoczekiwany błąd/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('problem-alert')).not.toBeInTheDocument();
+    await act(() => i18n.changeLanguage('en'));
+  });
+
+  it('a total below the taken seats names how many are taken', async () => {
+    await act(() => i18n.changeLanguage('pl'));
+    const user = userEvent.setup();
+    const api = adminApi();
+    vi.spyOn(api, 'getAdminSettings').mockResolvedValue(settingsOf({ total: 20, taken: 5, waitlist: 0 }, null));
+    vi.spyOn(api, 'updateAdminSeats').mockRejectedValue(new ApiError(makeProblem('validation_failed', 422, 'Seat limit is out of range', {
+      errors: [{ field: 'total', code: 'min', message: 'Must be at least 12' }],
+    })));
+    renderApp('/admin/settings', api);
+    await user.click(await screen.findByRole('button', { name: 'Zmniejsz limit' }));
+    expect(screen.getByTestId('admin-seats-total')).toHaveTextContent('19');
+    await user.click(screen.getByRole('button', { name: 'Zapisz limit' }));
+    expect(await screen.findByTestId('admin-seats-error')).toHaveTextContent('Co najmniej 12 (tyle jest zajętych)');
+    expect(screen.queryByText(/Nieoczekiwany błąd/)).not.toBeInTheDocument();
+    await act(() => i18n.changeLanguage('en'));
+  });
+
+  it('the plus button stops at seats.max', async () => {
+    const user = userEvent.setup();
+    const api = makeApi((db) => {
+      seedAdmin(db);
+      db.capacity = { total: 10, taken: 4, waitlist: 0 };
+      db.seatMax = 12;
+    });
+    renderApp('/admin/settings', api);
+    const plus = await screen.findByRole('button', { name: 'Raise the limit' });
+    const total = screen.getByTestId('admin-seats-total');
+    expect(screen.getByTestId('admin-seats-max')).toHaveTextContent('max. 12');
+    expect(plus).toBeEnabled();
+    expect(plus).toHaveAttribute('aria-disabled', 'false');
+    await user.click(plus);
+    await user.click(plus);
+    expect(total).toHaveTextContent('12');
+    expect(plus).toBeDisabled();
+    expect(plus).toHaveAttribute('aria-disabled', 'true');
+    await user.click(plus);
+    expect(total).toHaveTextContent('12');
+  });
+
+  it('settings show no amounts and the link opens the price list', async () => {
+    await act(() => i18n.changeLanguage('pl'));
+    const user = userEvent.setup();
+    const { router } = renderApp('/admin/settings', adminApi());
+    const page = await screen.findByTestId('admin-screen-settings');
+    expect(await within(page).findByTestId('admin-settings-plans')).toBeInTheDocument();
+    expect(page).toHaveTextContent('Beta, limity i administratorzy.');
+    expect(page).toHaveTextContent('Ceny i funkcje planów ustawiasz w Cenniku i promocjach.');
+    expect(page).toHaveTextContent(/Okres próbny: \d+ dni \(zmiana w Cenniku\)/);
+    expect(page).not.toHaveTextContent('Ceny planów');
+    expect(page.textContent ?? '').not.toMatch(/14[,.]99|zł|€|\$|\bEUR\b|\bUSD\b|\bPLN\b|\/\s*mies/);
+    expect(page).toHaveTextContent('Tylko do odczytu. Zmiana jest w konfiguracji serwera.');
+    expect(within(page).getByRole('heading', { name: 'Klient' })).toBeInTheDocument();
+    expect(within(page).getByRole('heading', { name: 'Serwer' })).toBeInTheDocument();
+    expect(page).toHaveTextContent('Pliki APK');
+    expect(page).toHaveTextContent('Przechowywanie plików');
+    expect(page).toHaveTextContent('Dane po zawieszeniu');
+    expect(page).toHaveTextContent('Buildy APK dziennie');
+    const add = within(page).getByRole('button', { name: 'Dodaj · wkrótce' });
+    expect(add).toBeDisabled();
+    expect(add).toHaveAttribute('aria-disabled', 'true');
+    expect(document.getElementById(add.getAttribute('aria-describedby') ?? '')).toHaveTextContent('Dodawanie administratorów nie jest jeszcze dostępne.');
+    const link = within(page).getByRole('link', { name: 'Cenniku i promocjach' });
+    expect(link).toHaveAttribute('href', '/admin/pricing');
+    await user.click(link);
+    await waitFor(() => expect(router.state.location.pathname).toBe('/admin/pricing'));
+    expect(await screen.findByTestId('admin-screen-pricing')).toBeInTheDocument();
+    await act(() => i18n.changeLanguage('en'));
   });
 
   it('is translated (pl)', async () => {

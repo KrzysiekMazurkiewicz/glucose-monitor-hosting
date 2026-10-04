@@ -56,6 +56,8 @@ export type SuspensionReason = 'payment' | 'admin';
 
 export type ProblemCode =
   | 'validation_error'
+  /** 422 when a value is outside a server limit. PUT /v1/admin/settings/seats: `errors[].field` is `total`, `code` is `min` or `max`. */
+  | 'validation_failed'
   | 'unauthorized'
   | 'forbidden'
   | 'not_found'
@@ -1365,9 +1367,13 @@ export interface AdminLogDto {
   target: string;
 }
 
-/** GET /v1/admin/settings */
+/**
+ * GET /v1/admin/settings.
+ * `seats.max` is the memory budget (`computeMaxInstances`). The backend does not send it yet;
+ * when it is missing the UI does not invent a cap and shows the 422 `validation_failed` instead.
+ */
 export interface AdminSettingsDto {
-  seats: { total: number; taken: number; waitlist: number };
+  seats: { total: number; taken: number; waitlist: number; max?: number };
   prices: { plan: AdminGrantPlan; amountMinor: number; currency: Currency }[];
   trialDays: number;
   limits: { buildsPerDay: number; apkFiles: number; apkStorageMb: number; fileDays: number; dataAfterSuspendDays: number };

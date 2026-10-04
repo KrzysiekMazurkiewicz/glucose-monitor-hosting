@@ -1,4 +1,5 @@
 import { instanceUrl } from '@/config';
+import { MOCK_SEAT_MAX } from './adminConsole';
 import { addDaysIso } from '@/lib/format';
 import { methodMode, planById } from './catalog';
 import type { CheckoutRec, Db, MockFlags } from './db';
@@ -28,6 +29,7 @@ export function emptyDb(flags: Partial<MockFlags> = {}): Db {
     provisioning: null,
     idem: {},
     capacity: { total: 100, taken: 83, waitlist: 14 },
+    seatMax: null,
     waitlist: [],
     adminCustomers: seedCustomers(),
     events: seedEvents(),
@@ -256,6 +258,7 @@ export function seedCustomer(db: Db, o: CustomerSeed = {}): void {
 
 export function seedAdmin(db: Db, o: { otp?: boolean } = {}): void {
   db.session = { email: ADMIN_EMAIL, role: 'admin', otp: o.otp ?? true };
+  db.seatMax = MOCK_SEAT_MAX;
 }
 
 /** tiny but valid one-page PDF as a data URL, so "PDF" downloads really open */

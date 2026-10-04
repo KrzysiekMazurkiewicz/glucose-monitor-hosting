@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { makeProblem, problemFromResponse, toProblem, ApiError, isSuspendedByAdmin } from './problem';
+import { makeProblem, problemFromResponse, toProblem, validationFailedText, ApiError, isSuspendedByAdmin } from './problem';
 import { ACCOUNT_TRANSITIONS, canTransition, type AccountStatus, type ProblemCode } from './types';
 import { MockApi } from './mock/mockApi';
 import { REGULAR_PAYMENT_ID, UNKNOWN_PAYMENT_ID, emptyDb, seedAdmin, seedCustomer } from './mock/seed';
@@ -461,6 +461,35 @@ describe('subdomainInvalidMessage (422 subdomain_invalid → text per reason)', 
       expect(subdomainInvalidMessage(i.t, undefined)).toBe(res.problem_subdomain_invalid);
       expect(subdomainInvalidMessage(i.t, 'something_new')).toBe(res.problem_subdomain_invalid);
     }
+  });
+});
+
+describe('admin seats – 422 validation_failed', () => {
+  it('parses min and max from errors[] and ignores any other code', () => {
+    const max = makeProblem('validation_failed', 422, 'Seat limit is out of range', { errors: [{ field: 'total', code: 'max', message: 'Must be at most 10' }] });
+    const min = makeProblem('validation_failed', 422, 'Seat limit is out of range', { errors: [{ field: 'total', code: 'min', message: 'Must be at least 8' }] });
+    expect(validationFailedText(max)).toEqual({ key: 'problem_validation_failed_total_max', values: { max: 10 } });
+    expect(validationFailedText(min)).toEqual({ key: 'problem_validation_failed_total_min', values: { taken: 8 } });
+    expect(validationFailedText(makeProblem('validation_failed', 422, 'x'))).toEqual({ key: 'problem_validation_failed' });
+    expect(validationFailedText(makeProblem('validation_error', 422, 'x', { errors: [{ field: 'total', code: 'max', message: 'Must be at most 10' }] }))).toBeNull();
+    expect(problemFromResponse(422, { type: 'about:blank', title: 'Seat limit is out of range', status: 422, code: 'validation_failed', errors: [{ field: 'total', code: 'max', message: 'Must be at most 10' }] }).code).toBe('validation_failed');
+  });
+
+  it('the mock returns optional seats.max and 422 validation_failed with errors[]', async () => {
+    const api = new MockApi(emptyDb({ latencyMs: 0 }), () => undefined);
+    seedAdmin(api.getDb());
+    api.getDb().capacity = { total: 8, taken: 3, waitlist: 0 };
+    api.getDb().seatMax = 10;
+    expect((await api.getAdminSettings()).seats).toMatchObject({ total: 8, taken: 3, max: 10 });
+    await expect(api.updateAdminSeats(20)).rejects.toMatchObject({ problem: { status: 422, code: 'validation_failed', errors: [{ field: 'total', code: 'max', message: 'Must be at most 10' }] } });
+    await expect(api.updateAdminSeats(1)).rejects.toMatchObject({ problem: { status: 422, code: 'validation_failed', errors: [{ field: 'total', code: 'min', message: 'Must be at least 3' }] } });
+    expect((await api.updateAdminSeats(10)).seats).toMatchObject({ total: 10, max: 10 });
+
+    const hidden = new MockApi(emptyDb({ latencyMs: 0 }), () => undefined);
+    seedAdmin(hidden.getDb());
+    hidden.getDb().seatMax = null;
+    expect((await hidden.getAdminSettings()).seats.max).toBeUndefined();
+    await expect(hidden.updateAdminSeats(1001)).rejects.toMatchObject({ problem: { status: 422, code: 'validation_failed', errors: [{ field: 'total', code: 'max', message: 'Must be at most 1000' }] } });
   });
 });
 

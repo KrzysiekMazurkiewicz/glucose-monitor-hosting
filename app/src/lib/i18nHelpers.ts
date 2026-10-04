@@ -1,4 +1,5 @@
 import type { TFunction } from 'i18next';
+import { validationFailedText } from '@/api/problem';
 import type { ProblemDetails } from '@/api/types';
 import type { Currency, PaymentMethodType, PlanTier } from '@/api/types';
 
@@ -17,6 +18,8 @@ export function formatWait(seconds: number): string {
 export function problemMessage(t: TFunction, p: ProblemDetails, o: { lang?: string; timeZone?: string } = {}): string {
   const lang = o.lang ?? 'en';
   const timeZone = o.timeZone;
+  const mapped = validationFailedText(p);
+  if (mapped) return tl(t, mapped.key, 'values' in mapped ? mapped.values : undefined);
   const code = p.code ?? 'unknown';
   if (code === 'subdomain_invalid') return subdomainInvalidMessage(t, p.reason);
   // AAPS: the same code reads better with the numbers the server sends (limit, resetsAt, Retry-After)

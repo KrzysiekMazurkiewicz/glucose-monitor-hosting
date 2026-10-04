@@ -34,7 +34,9 @@ The console endpoints below are implemented. `not_in_backend` remains only for c
 
 `/v1/admin/instances` items include `subscriptionId` (opens the client) and `metrics` (always `null` until a per-instance sampler exists; the table shows "—").
 `capacity` is `{ total, taken, used, free, waitlist }`. `taken` is the slots in use on this host; `waitlist` is rows in `waitlist` with `invited_at IS NULL`.
-The beta seat cap (`PUT /v1/admin/settings/seats`) lowers `total` (never above the memory budget). Checkout and provisioning use that cap.
+The beta seat cap (`PUT /v1/admin/settings/seats`) sets `total`. Checkout and provisioning use that cap.
+A total above the memory budget (`computeMaxInstances`) or below the seats already taken is **422** `validation_failed` with `errors: [{ field: 'total', code: 'min' | 'max', message: 'Must be at least N' | 'Must be at most N' }]`.
+`GET /v1/admin/settings` may include optional `seats.max` (that same budget). The backend does not send `seats.max` yet. The UI treats it as optional and does not guess a number: with `max`, the plus control stops there; without it, the 422 message is the only cap.
 
 ## Implemented
 
@@ -46,7 +48,8 @@ Per-instance metrics stay `null`.
 Link opens are `magic_links.used_at`. "Alerts" are sent operational emails (`email_outbox.status=sent`, template other than `magic_link`) — counts only, no body.
 Nothing from glucose or therapy settings is written into these series.
 
-Grant `valueMinor` and settings prices come from the `plans` table (monthly PLN standard = hosting). Plus uses a plan whose id contains `plus` when one exists; otherwise the same amount as hosting.
+Grant `valueMinor` comes from the `plans` table (monthly PLN standard = hosting). Plus uses a plan whose id contains `plus` when one exists; otherwise the same amount as hosting.
+`GET /v1/admin/settings` still returns `prices` the same way. The Settings screen does not render them and shows no amounts: plan prices and features are edited only in Cennik i promocje (`/admin/pricing`). The screen shows the trial length and a link.
 The grant dialog's preview still multiplies the mock-up prices (29 / 42 PLN) on the client; the saved grant and the grants list use the server amount.
 MRR ignores subscriptions covered by an active grant and plans with price 0. One currency: the one with the largest current MRR. No FX conversion.
 An admin note is stored on the subscription and is not copied into `audit_log`.
@@ -65,8 +68,8 @@ Every grant, revoke, seat change and note update writes an audit row (`who: admi
 | GET | `/v1/admin/payments` | – | `AdminPaymentDto[]`, newest first | Payments › recent payments |
 | GET | `/v1/admin/aaps/builds` | – | `AdminBuildsDto` (runner + current build, queue, stats, recent) | APK builds |
 | GET | `/v1/admin/logs?who=all\|admin\|customer\|system\|billing` | – | `AdminLogDto[]`, newest first | Activity & logs (the top search filters it client-side) |
-| GET | `/v1/admin/settings` | – | `AdminSettingsDto` (seats, prices, trial days, limits, admins) | Settings |
-| PUT | `/v1/admin/settings/seats` | `{ total }` (integer, ≥ taken) | `AdminSettingsDto`; 422 `validation_failed` (`total`) | Settings › beta seats |
+| GET | `/v1/admin/settings` | – | `AdminSettingsDto` (seats with optional `max`, prices, trial days, limits, admins). Settings does not render `prices`. | Settings |
+| PUT | `/v1/admin/settings/seats` | `{ total }` (integer) | `AdminSettingsDto`. 422 `validation_failed`, `errors[].field=total`, `errors[].code` `min` (below taken) or `max` (above the memory budget), `message` `Must be at least N` / `Must be at most N` | Settings › beta seats |
 | GET | `/v1/admin/clients/{subscriptionId}` | – | `AdminClientDto` (createdAt, people + metrics, payments, admin note) | client drawer |
 | PUT | `/v1/admin/clients/{subscriptionId}/note` | `{ note }` (≤ 2000 chars) | 204 | client drawer › admin note |
 
@@ -85,6 +88,7 @@ The "To refund" filter and badge come from `paidWhileAdminSuspended` / `unrefund
 ## Still not in the backend (left as the UI left them)
 
 - Adding administrators and roles (Support / Finance): the button stays disabled ("soon"). `GET /v1/admin/settings` lists existing `role=admin` accounts as `owner`.
+- `seats.max` on `GET /v1/admin/settings` (the value of `computeMaxInstances`). Until the backend sends it, the client learns the cap only from the 422 `validation_failed` on `total`.
 - "Account preview" (impersonation) is not offered.
 - Per-instance CPU/RAM/disk/request metrics (`metrics: null`).
 - `getAdminMetrics` and `listAdminEvents` stay `not_in_backend` (they are not a console screen).
