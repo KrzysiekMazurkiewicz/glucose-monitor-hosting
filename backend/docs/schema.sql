@@ -1211,3 +1211,51 @@ CREATE INDEX IF NOT EXISTS share_links_account_idx ON share_links (account_id);
 -- hosta (te same maskowania co w dzienniku klienta: hasła klucza i ścieżki hosta). Klient widzi dalej tylko swój dziennik.
 ALTER TABLE aaps_builds ADD COLUMN IF NOT EXISTS admin_diag jsonb;
 
+
+-- ===== 025_admin_panel_role.sql =====
+-- Rola w panelu admina. NULL = właściciel (pełny administrator), jak dotychczas.
+-- support i finance logują się jak admin (role=admin, 2FA), ale nie zapisują limitów ani podglądu pojemności.
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS panel_role text;
+ALTER TABLE accounts DROP CONSTRAINT IF EXISTS accounts_panel_role_chk;
+ALTER TABLE accounts ADD CONSTRAINT accounts_panel_role_chk CHECK (panel_role IS NULL OR panel_role IN ('owner', 'support', 'finance'));
+
+
+-- ===== 026_alert_undo.sql =====
+-- Cofnięcie „Zajmuję się”: ślad zostaje, bieżące potwierdzenie znika z historii.
+-- undone_at / undone_by – kto i kiedy cofnął (acked_at / acked_by wracają do NULL).
+-- snooze_until – drzemka alarmu testowego. Prawdziwy epizod dalej trzyma drzemkę w alert_state;
+-- test nie dostaje wiersza alert_state, więc nie rusza eskalacji ani ponowień prawdziwych reguł.
+ALTER TABLE alert_log ADD COLUMN IF NOT EXISTS undone_at timestamptz;
+ALTER TABLE alert_log ADD COLUMN IF NOT EXISTS undone_by text;
+ALTER TABLE alert_log ADD COLUMN IF NOT EXISTS snooze_until timestamptz;
+
+-- down:
+-- ALTER TABLE alert_log DROP COLUMN IF EXISTS snooze_until;
+-- ALTER TABLE alert_log DROP COLUMN IF EXISTS undone_by;
+-- ALTER TABLE alert_log DROP COLUMN IF EXISTS undone_at;
+
+
+-- ===== 027_alert_events.sql =====
+-- Oś zdarzeń alarmu. alert_log trzyma tylko ostatni stan (acked_by / undone_by),
+-- więc Zajmuję się → Cofnij → Zajmuję się gubi wcześniejsze kroki.
+-- Imię aktora jak w alert_log.acked_by (tekst z Telegrama), nie user_id konta:
+-- przycisk klika odbiorca czatu, który nie musi mieć konta.
+-- `delivered`: kto dostał alarm i którym kanałem (telegram | email). channel jest
+-- wtedy wymagany; przy ack / undo / snooze zostaje NULL.
+CREATE TABLE IF NOT EXISTS alert_events (
+  id          bigserial PRIMARY KEY,
+  alert_id    bigint NOT NULL REFERENCES alert_log(id) ON DELETE CASCADE,
+  action      text NOT NULL CHECK (action IN ('ack', 'undo', 'snooze', 'delivered')),
+  actor_name  text NOT NULL,
+  channel     text,
+  at          timestamptz NOT NULL DEFAULT now(),
+  CHECK (
+    (action = 'delivered' AND channel IN ('telegram', 'email'))
+    OR (action <> 'delivered' AND channel IS NULL)
+  )
+);
+CREATE INDEX IF NOT EXISTS alert_events_alert_at_idx ON alert_events (alert_id, at);
+
+-- down:
+-- DROP TABLE IF EXISTS alert_events;
+

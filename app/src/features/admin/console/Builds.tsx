@@ -10,6 +10,7 @@ import { ProblemAlert } from '@/components/ProblemAlert';
 import { useAsync } from '@/lib/async';
 import { cn } from '@/lib/utils';
 import { fill } from '@/features/account/live/text';
+import { LimitsCard } from './LimitsCard';
 import { AboutSystem } from '../SystemVersion';
 import { BuildWindowCard } from '../BuildWindowCard';
 import { btnGhost, btnPrimary, card, Kpi, mono, PageTitle, Pill, Section, useConsole } from './shared';
@@ -242,28 +243,7 @@ export function Logs() {
   );
 }
 
-const limitRow = 'flex flex-wrap items-start justify-between gap-3 border-b border-border py-3 text-[0.875rem] last:border-b-0';
 const textLink = 'rounded-sm font-semibold text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-primary';
-
-function LimitGroup({ id, title, intro, rows }: { id: string; title: string; intro: string; rows: { label: string; desc: string; value: string }[] }) {
-  return (
-    <div className="mt-4">
-      <h3 id={id} className="m-0 text-[0.85rem] font-bold">{title}</h3>
-      <p className="m-0 text-[0.75rem] leading-relaxed text-muted">{intro}</p>
-      <dl aria-labelledby={id} className="m-0">
-        {rows.map((r) => (
-          <div key={r.label} className={limitRow}>
-            <dt className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="font-semibold">{r.label}</span>
-              <span className="text-[0.75rem] font-normal leading-relaxed text-muted">{r.desc}</span>
-            </dt>
-            <dd className="m-0 shrink-0 pt-0.5 font-bold tabular-nums">{r.value}</dd>
-          </div>
-        ))}
-      </dl>
-    </div>
-  );
-}
 
 export function Settings() {
   const { T, reloadAll } = useConsole();
@@ -352,26 +332,7 @@ export function Settings() {
                 </p>
                 <p className="m-0 text-[0.875rem] leading-relaxed">{fill(T.trialNote, { n: st.trialDays })}</p>
               </section>
-              <section className={cn(card, 'px-[22px] py-5')} aria-labelledby="adm-limits-h" data-testid="admin-settings-limits">
-                <h2 id="adm-limits-h" className="m-0 text-[1rem] font-extrabold">{T.limitsH}</h2>
-                <p className="m-0 mt-1 text-[0.8rem] leading-relaxed text-muted">{T.limitsRo}</p>
-                <LimitGroup
-                  id="adm-lim-client"
-                  title={T.lim.clientH}
-                  intro={T.lim.clientP}
-                  rows={[
-                    { label: T.lim.files, desc: T.lim.filesD, value: fill(T.lim.filesV, { n: st.limits.apkFiles, mb: st.limits.apkStorageMb }) },
-                    { label: T.lim.keep, desc: T.lim.keepD, value: fill(T.daysV, { n: st.limits.fileDays }) },
-                    { label: T.lim.after, desc: T.lim.afterD, value: fill(T.daysV, { n: st.limits.dataAfterSuspendDays }) },
-                  ]}
-                />
-                <LimitGroup
-                  id="adm-lim-server"
-                  title={T.lim.serverH}
-                  intro={T.lim.serverP}
-                  rows={[{ label: T.lim.builds, desc: T.lim.buildsD, value: fill(T.lim.buildsV, { n: st.limits.buildsPerDay }) }]}
-                />
-              </section>
+              <LimitsCard settings={st} onReload={() => { settings.reload(); reloadAll(); }} />
               <section className={cn(card, 'gap-1 px-[22px] py-5')} aria-labelledby="adm-admins-h">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <h2 id="adm-admins-h" className="m-0 text-[1rem] font-extrabold">{T.adminsH}</h2>

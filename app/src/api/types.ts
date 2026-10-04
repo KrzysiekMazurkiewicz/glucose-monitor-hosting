@@ -56,8 +56,10 @@ export type SuspensionReason = 'payment' | 'admin';
 
 export type ProblemCode =
   | 'validation_error'
-  /** 422 when a value is outside a server limit. PUT /v1/admin/settings/seats: `errors[].field` is `total`, `code` is `min` or `max`. */
+  /** 422 when a value is outside a server limit. PUT /v1/admin/settings/seats: `errors[].field` is `total`, `code` is `min` or `max`. PUT /v1/admin/settings/limits: `errors[].field` is a limit name, `code` is `min`, `max` or `type`. */
   | 'validation_failed'
+  /** 409 PUT /v1/admin/settings/limits: the `version` in the body is not the current one. `version` on the problem is the current one. */
+  | 'stale_version'
   | 'unauthorized'
   | 'forbidden'
   | 'not_found'
@@ -186,6 +188,10 @@ export interface ProblemDetails {
   /** client-side: value of the `X-Request-Id` response header (set by the HTTP adapter) – what a customer quotes to support; only meaningful for 5xx */
   requestId?: string;
   errors?: FieldProblem[];
+  /** 422 `validation_failed` on PUT /v1/admin/settings/limits: bounds of the fields that failed. */
+  bounds?: Partial<Record<AdminLimitField, AdminLimitBound>>;
+  /** 409 `stale_version`: the limits version currently stored. */
+  version?: number;
   retryAfterSeconds?: number;
   /** 401 `pin_invalid` (Udostępnianie): PIN attempts left before the link locks */
   triesLeft?: number;
@@ -214,7 +220,7 @@ export interface ProblemDetails {
 
 /* ----------------------------------------------------------------- plans */
 
-/** openapi PlanFeature. German UI uses `labelEn` (the contract has no labelDe). */
+/** openapi PlanFeature. The contract has no `labelDe`; German UI uses `FEATURE_LABEL_DE` in `features/plans/offer.ts` (DE-1). */
 export interface PlanFeatureDto {
   key: string;
   labelPl: string;
@@ -1367,6 +1373,89 @@ export interface AdminLogDto {
   target: string;
 }
 
+/** The five instance limits edited on Settings. Order is the order of the form. */
+export const ADMIN_LIMIT_FIELDS = ['buildsPerDay', 'apkFiles', 'apkStorageMb', 'fileDays', 'dataAfterSuspendDays'] as const;
+export type AdminLimitField = (typeof ADMIN_LIMIT_FIELDS)[number];
+export type AdminLimitValues = Record<AdminLimitField, number>;
+export interface AdminLimitBound {
+  min: number;
+  max: number;
+}
+
+/**
+ * Effective limits plus the ranges, defaults and optimistic-lock version.
+ * `bounds`, `defaults` and `version` are additive. Until the backend sends them the Settings screen stays read-only.
+ */
+export interface AdminLimitsDto extends AdminLimitValues {
+  bounds?: Record<AdminLimitField, AdminLimitBound>;
+  defaults?: AdminLimitValues;
+  version?: number;
+}
+
+/** Limits object once bounds, defaults and version are present (what PUT returns and what the editor needs). */
+export interface AdminLimitsState extends AdminLimitValues {
+  bounds: Record<AdminLimitField, AdminLimitBound>;
+  defaults: AdminLimitValues;
+  version: number;
+}
+
+/** PUT /v1/admin/settings/limits – only the fields to change, plus the required version. */
+export type AdminLimitsUpdate = Partial<AdminLimitValues> & { version: number };
+
+/** 200 from PUT /v1/admin/settings/limits. */
+export interface AdminLimitsUpdateResult {
+  limits: AdminLimitsState;
+}
+
+export type CapacityStatus = 'ok' | 'warn' | 'over' | 'unknown';
+export type AssumptionSource = 'measured' | 'assumed';
+
+export interface SourcedNumber {
+  value: number;
+  source: AssumptionSource;
+}
+
+/** POST /v1/admin/settings/limits/preview – no side effects. Omit `accounts` for “today”. */
+export interface AdminLimitsPreviewRequest {
+  limits?: Partial<AdminLimitValues>;
+  accounts?: number;
+}
+
+/**
+ * Capacity preview. The server computes every figure. `fitsAccounts` is how many accounts of this shape
+ * fit in the night window (the UI only displays it). Null numbers and status `unknown` mean “not measured”.
+ */
+export interface AdminLimitsPreviewDto {
+  assumptions: {
+    accounts: number;
+    avgApkMb: SourcedNumber;
+    avgBuildMinutes: SourcedNumber;
+    builderConcurrency: number;
+    buildWindow: { start: string; end: string; timeZone: string; minutes: number };
+    diskTotalMb: number | null;
+    diskFreeMb: number | null;
+  };
+  disk: {
+    currentUsedMb: number | null;
+    worstCaseMb: number | null;
+    freeAfterWorstCaseMb: number | null;
+    status: CapacityStatus;
+  };
+  builders: {
+    worstCaseBuildsPerDay: number | null;
+    worstCaseMinutes: number | null;
+    windowMinutes: number | null;
+    /** How many accounts at these per-account limits fit in the night window. Null when it cannot be said. */
+    fitsAccounts: number | null;
+    status: CapacityStatus;
+  };
+  dataAfterSuspend: { currentMb: number | null; worstCaseMb: number | null };
+  impacted: {
+    accountsOverNewLimits: number;
+    byLimit: Partial<Record<AdminLimitField, number>>;
+  };
+}
+
 /**
  * GET /v1/admin/settings.
  * `seats.max` is the memory budget (`computeMaxInstances`). The backend does not send it yet;
@@ -1376,7 +1465,7 @@ export interface AdminSettingsDto {
   seats: { total: number; taken: number; waitlist: number; max?: number };
   prices: { plan: AdminGrantPlan; amountMinor: number; currency: Currency }[];
   trialDays: number;
-  limits: { buildsPerDay: number; apkFiles: number; apkStorageMb: number; fileDays: number; dataAfterSuspendDays: number };
+  limits: AdminLimitsDto;
   admins: { email: string; name: string; role: 'owner' | 'support' | 'finance' }[];
 }
 
@@ -1583,6 +1672,16 @@ export interface AlertRecipientDto {
   createdAt: string;
 }
 
+/** One step on an alarm’s timeline (`GET /v1/me/alerts` history[].events), oldest first. */
+export interface AlertEventDto {
+  action: 'ack' | 'undo' | 'snooze' | 'delivered';
+  /** recipient (delivered) or the clicker’s name, same text as `ackedBy` */
+  by: string;
+  /** set only when `action` is `delivered` */
+  channel?: 'telegram' | 'email';
+  at: string;
+}
+
 export interface AlertHistoryDto {
   id: string;
   subscriptionId: string;
@@ -1596,6 +1695,11 @@ export interface AlertHistoryDto {
   delivered: string | null;
   ackedAt: string | null;
   ackedBy: string | null;
+  /** set when someone undid “On it”; the history line hides the acknowledgement once `ackedBy` is null */
+  undoneAt: string | null;
+  undoneBy: string | null;
+  /** oldest first. Deliveries (`delivered`) and clicks. Rows from before the events table are filled from the ack/undo columns and, when it parses, the `delivered` text. */
+  events: AlertEventDto[];
   telegram: boolean;
   email: boolean;
 }

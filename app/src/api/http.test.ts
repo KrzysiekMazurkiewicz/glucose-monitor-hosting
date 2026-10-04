@@ -827,6 +827,8 @@ describe('HTTP adapter – admin console', () => {
     await api.listAdminLogs('admin');
     await api.getAdminSettings();
     await api.updateAdminSeats(4);
+    await api.updateAdminLimits({ version: 1, buildsPerDay: 4 });
+    await api.previewAdminLimits({ accounts: 10 });
     await api.getAdminClient('sub 1');
     await api.setAdminNote('sub 1', 'hi');
     const urls = real(calls).map((c) => `${c.init.method} ${c.url}`);
@@ -845,11 +847,15 @@ describe('HTTP adapter – admin console', () => {
       'GET /v1/admin/logs?who=admin',
       'GET /v1/admin/settings',
       'PUT /v1/admin/settings/seats',
+      'PUT /v1/admin/settings/limits',
+      'POST /v1/admin/settings/limits/preview',
       'GET /v1/admin/clients/sub%201',
       'PUT /v1/admin/clients/sub%201/note',
     ]);
     expect(JSON.parse(String(calls.find((c) => c.url.endsWith('/v1/admin/grants') && c.init.method === 'POST')?.init.body))).toMatchObject({ plan: 'plus', notify: true });
     expect(JSON.parse(String(calls.find((c) => c.url.endsWith('/seats'))?.init.body))).toEqual({ total: 4 });
+    expect(JSON.parse(String(calls.find((c) => c.url.endsWith('/limits'))?.init.body))).toEqual({ version: 1, buildsPerDay: 4 });
+    expect(JSON.parse(String(calls.find((c) => c.url.endsWith('/preview'))?.init.body))).toEqual({ accounts: 10 });
     expect(JSON.parse(String(calls.find((c) => c.url.endsWith('/note'))?.init.body))).toEqual({ note: 'hi' });
   });
 });

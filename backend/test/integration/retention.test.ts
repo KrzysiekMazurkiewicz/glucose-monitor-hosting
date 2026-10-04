@@ -86,12 +86,12 @@ describe('retencja: zawieszenie przez admina ma ten sam zegar co brak płatnośc
     expect((s2.warn_deletion_at as Date).getTime() - (s2.suspended_at as Date).getTime()).toBe(60 * DAY_MS);
     expect((s2.suspended_at as Date).getTime()).toBe(h.clock.now().getTime());
   });
-  it('wartości konfigurowalne: RETENTION_DAYS=10, DELETION_WARNING_DAYS=3 działają też dla zawieszenia przez admina; scheduled_deletion po terminie, purge po delete_after; domyślnie 60/14', async () => {
+  it('RETENTION_DAYS=10 jest dociśnięte do 30 przy zawieszeniu; DELETION_WARNING_DAYS=3 zostaje; scheduled_deletion po terminie; domyślny config 60/14', async () => {
     h = await createHarness({ env: { RETENTION_DAYS: '10', DELETION_WARNING_DAYS: '3' } });
     const o = await activeOrder();
     await suspend(o);
     const s = await subRow(h, o.subscriptionId);
-    expect((s.warn_deletion_at as Date).getTime() - (s.suspended_at as Date).getTime()).toBe(10 * DAY_MS);
+    expect((s.warn_deletion_at as Date).getTime() - (s.suspended_at as Date).getTime()).toBe(30 * DAY_MS);
     expect((s.delete_after as Date).getTime() - (s.warn_deletion_at as Date).getTime()).toBe(3 * DAY_MS);
     h.clock.set(s.warn_deletion_at as Date);
     await runSchedulerTick(h.ctx); await h.queue.drain();

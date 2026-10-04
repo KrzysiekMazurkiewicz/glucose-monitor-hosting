@@ -1,0 +1,663 @@
+import type { TFunction } from 'i18next';
+import { AlertTriangle, Check, CircleHelp, XCircle } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useApi, useApiMode } from '@/api/context';
+import { isAbort, toProblem } from '@/api/problem';
+import type { AdminLimitField, AdminLimitValues, AdminLimitsPreviewDto, AdminLimitsState, AdminSettingsDto, CapacityStatus, ProblemDetails } from '@/api/types';
+import { ADMIN_LIMIT_FIELDS } from '@/api/types';
+import { Field, FieldError } from '@/components/Field';
+import { useLive } from '@/components/Live';
+import { ProblemAlert } from '@/components/ProblemAlert';
+import { Input } from '@/components/ui/input';
+import { useAuth } from '@/features/auth/AuthContext';
+import { ConfirmDialog } from '@/features/dashboard/dialogs';
+import {
+  builderFillPct,
+  changedFields,
+  diskFillPct,
+  durationPhrase,
+  fitSentence,
+  impactSentence,
+  limitIssue,
+  limitsReady,
+  limitsSummary,
+  overallStatus,
+  parseWhole,
+  suggestRelief,
+  valuesOf,
+  type LimitIssue,
+} from '@/features/admin/limits/model';
+import { cn } from '@/lib/utils';
+import { tl } from '@/lib/i18nHelpers';
+import { btnGhost, btnPrimary, card, mb, useConsole } from './shared';
+
+/* Settings › Limits: a local draft, a debounced capacity preview, and an atomic save. */
+
+const CUSTOM_BOUND = { min: 0, max: 100_000 };
+type Scenario = 'today' | 'seats' | 'custom';
+
+const TONE: Record<CapacityStatus, string> = {
+  ok: 'border-ok bg-ok-bg text-ok',
+  warn: 'border-warn bg-warn-bg text-warn',
+  over: 'border-bad bg-bad-bg text-bad',
+  unknown: 'border-border bg-surface2 text-foreground',
+};
+
+const BAR: Record<CapacityStatus, string> = {
+  ok: 'bg-ok',
+  warn: 'bg-warn',
+  over: 'bg-bad',
+  unknown: 'bg-muted',
+};
+
+function StatusIcon({ status }: { status: CapacityStatus }) {
+  const Icon = status === 'ok' ? Check : status === 'warn' ? AlertTriangle : status === 'over' ? XCircle : CircleHelp;
+  return <Icon aria-hidden="true" className="h-4 w-4 shrink-0" />;
+}
+
+/** `mb` is for a non-negative size. A negative remainder (over capacity) keeps the unit of its magnitude. */
+function signedMb(v: number, lang: string): string {
+  return v < 0 ? `−${mb(-v, lang)}` : mb(v, lang);
+}
+
+function issueText(t: TFunction, issue: LimitIssue, min: number, max: number): string {
+  if (issue === 'min') return tl(t, 'lim_err_min', { min });
+  if (issue === 'max') return tl(t, 'lim_err_max', { max });
+  return tl(t, 'lim_err_type');
+}
+
+export function LimitsCard({ settings, onReload }: { settings: AdminSettingsDto; onReload: () => void }) {
+  if (!limitsReady(settings.limits)) return <LegacyLimits settings={settings} />;
+  return <LimitsEditor settings={{ ...settings, limits: settings.limits }} onReload={onReload} />;
+}
+
+function LegacyLimits({ settings }: { settings: AdminSettingsDto }) {
+  const { T } = useConsole();
+  const { t } = useTranslation();
+  const l = settings.limits;
+  const rows = [
+    [T.lim.builds, l.buildsPerDay],
+    [T.lim.files, l.apkFiles],
+    [T.lim.storage, l.apkStorageMb],
+    [T.lim.keep, l.fileDays],
+    [T.lim.after, l.dataAfterSuspendDays],
+  ] as const;
+  return (
+    <section className={cn(card, 'col-span-full gap-3 px-[22px] py-5')} aria-labelledby="adm-limits-h" data-testid="admin-settings-limits">
+      <h2 id="adm-limits-h" className="m-0 text-[1rem] font-extrabold">{T.limitsH}</h2>
+      <p className="m-0 text-[0.8rem] leading-relaxed text-muted" data-testid="lim-legacy">{t('lim_legacy')}</p>
+      <dl className="m-0">
+        {rows.map(([label, value]) => (
+          <div key={label} className="flex justify-between gap-3 border-b border-border py-2 text-[0.875rem] last:border-b-0">
+            <dt>{label}</dt>
+            <dd className="m-0 font-bold tabular-nums">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
+function LimitsEditor({ settings, onReload }: { settings: AdminSettingsDto & { limits: AdminLimitsState }; onReload: () => void }) {
+  const { T } = useConsole();
+  const { t } = useTranslation();
+  const api = useApi();
+  const mode = useApiMode();
+  const { session } = useAuth();
+  const { toast } = useLive();
+  const staff = settings.admins.find((a) => a.email === session?.email)?.role;
+  const [forcedReadOnly, setForcedReadOnly] = useState(false);
+  const readOnly = forcedReadOnly || staff === 'support' || staff === 'finance';
+  const [text, setText] = useState<Record<AdminLimitField, string> | null>(null);
+  const [boundExtra, setBoundExtra] = useState<Partial<AdminLimitsState['bounds']>>({});
+  const [serverErr, setServerErr] = useState<Partial<Record<AdminLimitField, LimitIssue>>>({});
+  const [serverBound, setServerBound] = useState<Partial<AdminLimitsState['bounds']>>({});
+  const [stale, setStale] = useState(false);
+  const [versionOverride, setVersionOverride] = useState<number | null>(null);
+  const [applied, setApplied] = useState<AdminLimitsState | null>(null);
+  const [seenVersion, setSeenVersion] = useState(settings.limits.version);
+  const [preview, setPreview] = useState<AdminLimitsPreviewDto | null>(null);
+  const [previewKey, setPreviewKey] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState<ProblemDetails | null>(null);
+  const [errorKey, setErrorKey] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<ProblemDetails | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [scenario, setScenario] = useState<Scenario>('today');
+  const [customText, setCustomText] = useState('50');
+  const [retry, setRetry] = useState(0);
+  if (settings.limits.version !== seenVersion) {
+    setSeenVersion(settings.limits.version);
+    setVersionOverride(null);
+    if (applied && settings.limits.version >= applied.version) setApplied(null);
+  }
+  const limits = applied ?? settings.limits;
+  const saved = valuesOf(limits);
+
+  const bounds = { ...limits.bounds, ...boundExtra };
+  const shown: Record<AdminLimitField, string> = text ?? {
+    buildsPerDay: String(saved.buildsPerDay),
+    apkFiles: String(saved.apkFiles),
+    apkStorageMb: String(saved.apkStorageMb),
+    fileDays: String(saved.fileDays),
+    dataAfterSuspendDays: String(saved.dataAfterSuspendDays),
+  };
+  const shownKey = ADMIN_LIMIT_FIELDS.map((f) => shown[f]).join(',');
+  const issues = Object.fromEntries(ADMIN_LIMIT_FIELDS.map((f) => [f, limitIssue(shown[f], bounds[f])])) as Record<AdminLimitField, LimitIssue | null>;
+  const draftOk = ADMIN_LIMIT_FIELDS.every((f) => issues[f] === null);
+  const draft: AdminLimitValues | null = draftOk
+    ? {
+        buildsPerDay: parseWhole(shown.buildsPerDay)!,
+        apkFiles: parseWhole(shown.apkFiles)!,
+        apkStorageMb: parseWhole(shown.apkStorageMb)!,
+        fileDays: parseWhole(shown.fileDays)!,
+        dataAfterSuspendDays: parseWhole(shown.dataAfterSuspendDays)!,
+      }
+    : null;
+  const dirty = draft ? Object.keys(changedFields(saved, draft)).length : ADMIN_LIMIT_FIELDS.filter((f) => shown[f] !== String(saved[f])).length;
+  const customIssue = scenario === 'custom' ? limitIssue(customText, CUSTOM_BOUND) : null;
+  const customN = customIssue === null ? parseWhole(customText) : null;
+  const requestAccounts = scenario === 'seats' ? settings.seats.total : scenario === 'custom' ? customN : null;
+  const requestKey = draft && customIssue === null ? JSON.stringify({ limits: valuesOf(draft), accounts: requestAccounts }) : null;
+
+  useEffect(() => {
+    if (!draft || customIssue !== null || !requestKey) return;
+    const ac = new AbortController();
+    const key = requestKey;
+    const body = requestAccounts === null ? { limits: valuesOf(draft) } : { limits: valuesOf(draft), accounts: requestAccounts };
+    const timer = window.setTimeout(() => {
+      api.previewAdminLimits(body, { signal: ac.signal }).then(
+        (p) => {
+          if (ac.signal.aborted) return;
+          setPreview(p);
+          setPreviewKey(key);
+          setPreviewError(null);
+        },
+        (e: unknown) => {
+          if (ac.signal.aborted || isAbort(e)) return;
+          setPreviewError(toProblem(e));
+          setErrorKey(key);
+        },
+      );
+    }, 400);
+    return () => {
+      window.clearTimeout(timer);
+      ac.abort();
+    };
+    // shownKey stands in for the draft digits; requestKey is derived from them
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, shownKey, scenario, customText, settings.seats.total, retry]);
+
+  const version = versionOverride != null && versionOverride > limits.version ? versionOverride : limits.version;
+  const fresh = preview && previewKey === requestKey ? preview : null;
+  const failed = previewError && errorKey === requestKey ? previewError : null;
+  const previewBusy = requestKey != null && !fresh && !failed;
+  const status = fresh ? overallStatus(fresh) : null;
+  const relief = fresh && status === 'over' && draft ? suggestRelief(fresh, draft, bounds) : null;
+  const canSave = !readOnly && !busy && dirty > 0 && !!draft && !!fresh && !previewBusy && status !== 'over' && status !== null;
+
+  function edit(field: AdminLimitField, raw: string) {
+    setText((prev) => ({ ...(prev ?? shown), [field]: raw }));
+    setServerErr((e) => ({ ...e, [field]: undefined }));
+    setSaveError(null);
+  }
+
+  function labelOf(field: AdminLimitField): string {
+    if (field === 'buildsPerDay') return T.lim.builds;
+    if (field === 'apkFiles') return T.lim.files;
+    if (field === 'apkStorageMb') return T.lim.storage;
+    if (field === 'fileDays') return T.lim.keep;
+    return T.lim.after;
+  }
+  function descOf(field: AdminLimitField): string {
+    if (field === 'buildsPerDay') return T.lim.buildsD;
+    if (field === 'apkFiles') return T.lim.filesD;
+    if (field === 'apkStorageMb') return T.lim.storageD;
+    if (field === 'fileDays') return T.lim.keepD;
+    return T.lim.afterD;
+  }
+  function unitOf(field: AdminLimitField): string {
+    if (field === 'buildsPerDay') return t('lim_unit_per_day');
+    if (field === 'apkFiles') return t('lim_unit_files');
+    if (field === 'apkStorageMb') return t('lim_unit_mb');
+    return t('lim_unit_day');
+  }
+
+  async function doSave() {
+    if (!draft) return;
+    setConfirm(false);
+    setBusy(true);
+    setSaveError(null);
+    try {
+      const res = await api.updateAdminLimits({ version, ...changedFields(saved, draft) });
+      setApplied(res.limits);
+      setText(null);
+      setStale(false);
+      setServerErr({});
+      setVersionOverride(null);
+      toast(t('lim_saved'));
+      onReload();
+    } catch (e) {
+      const p = toProblem(e);
+      if (p.status === 409 && p.code === 'stale_version') {
+        setStale(true);
+        if (typeof p.version === 'number') setVersionOverride(p.version);
+        onReload();
+      } else if (p.status === 422 && p.code === 'validation_failed') {
+        const next: Partial<Record<AdminLimitField, LimitIssue>> = {};
+        for (const err of p.errors ?? []) {
+          if (!ADMIN_LIMIT_FIELDS.includes(err.field as AdminLimitField)) continue;
+          const code = err.code === 'min' || err.code === 'max' || err.code === 'type' ? err.code : 'type';
+          next[err.field as AdminLimitField] = code;
+        }
+        setServerErr(next);
+        if (p.bounds) {
+          setServerBound((b) => ({ ...b, ...p.bounds }));
+          setBoundExtra((b) => ({ ...b, ...p.bounds }));
+        }
+      } else if (p.status === 403) {
+        setForcedReadOnly(true);
+      } else {
+        setSaveError(p);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function onSave() {
+    if (!canSave || !status) return;
+    if (status === 'warn') setConfirm(true);
+    else void doSave();
+  }
+
+  const meta = (field: AdminLimitField) => ({ label: labelOf(field), desc: descOf(field), unit: unitOf(field) });
+
+  return (
+    <section className={cn(card, 'col-span-full gap-4 px-[22px] py-5')} aria-labelledby="adm-limits-h" data-testid="admin-settings-limits">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 id="adm-limits-h" className="m-0 text-[1rem] font-extrabold">{T.limitsH}</h2>
+        <span className="text-[0.75rem] text-muted tabular-nums" data-testid="lim-version">{t('lim_version', { n: version })}</span>
+      </div>
+      {mode === 'mock' ? <p className="m-0 text-[0.75rem] text-muted" data-testid="lim-mock">{t('lim_mock')}</p> : null}
+      {readOnly ? <p id="lim-readonly" className="m-0 text-[0.8rem] leading-relaxed text-muted" data-testid="lim-readonly">{t('lim_readonly')}</p> : null}
+
+      <div className="grid items-start gap-6 lg:grid-cols-2">
+        <div>
+          <Group id="adm-lim-server" title={T.lim.serverH} intro={T.lim.serverP}>
+            <LimitField field="buildsPerDay" meta={meta('buildsPerDay')} shown={shown.buildsPerDay} bound={bounds.buildsPerDay} defaults={limits.defaults.buildsPerDay} issue={issues.buildsPerDay} server={serverErr.buildsPerDay} serverBound={serverBound.buildsPerDay} readOnly={readOnly} onEdit={edit} />
+          </Group>
+          <Group id="adm-lim-client" title={T.lim.clientH} intro={T.lim.clientP}>
+            {(['apkFiles', 'apkStorageMb', 'fileDays', 'dataAfterSuspendDays'] as const).map((field) => (
+              <LimitField
+                key={field}
+                field={field}
+                meta={meta(field)}
+                shown={shown[field]}
+                bound={bounds[field]}
+                defaults={limits.defaults[field]}
+                issue={issues[field]}
+                server={serverErr[field]}
+                serverBound={serverBound[field]}
+                gdpr={field === 'dataAfterSuspendDays'}
+                readOnly={readOnly}
+                onEdit={edit}
+              />
+            ))}
+          </Group>
+          <p className="m-0 mt-3 text-[0.75rem] leading-relaxed text-muted" data-testid="lim-keep">{t('lim_keep')}</p>
+          {stale ? (
+            <div role="alert" data-testid="lim-stale" className="mt-3 rounded-lg border border-warn bg-warn-bg px-3 py-2 text-[0.8rem] text-warn">
+              <p className="m-0 font-semibold">{t('lim_stale')}</p>
+              <ul className="m-0 mt-1 list-disc pl-5">
+                {ADMIN_LIMIT_FIELDS.filter((f) => shown[f] !== String(saved[f])).map((f) => (
+                  <li key={f}>{labelOf(f)}: {t('lim_stale_row', { saved: saved[f], draft: shown[f] })}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {!readOnly && dirty > 0 ? (
+            <div className="mt-4 flex flex-wrap items-center gap-2" data-testid="lim-unsaved">
+              <p className="m-0 text-[0.85rem] font-semibold" role="status" aria-live="polite">{t('lim_unsaved', { n: dirty })}</p>
+              <button type="button" className={btnGhost} onClick={() => { setText(null); setServerErr({}); setStale(false); setSaveError(null); }}>{t('lim_discard')}</button>
+              <button
+                type="button"
+                className={btnPrimary}
+                disabled={!canSave}
+                aria-disabled={!canSave}
+                aria-describedby={status === 'over' ? 'lim-over' : undefined}
+                data-testid="lim-save"
+                onClick={onSave}
+              >
+                {t('lim_save')}
+              </button>
+            </div>
+          ) : null}
+          {status === 'over' ? (
+            <div id="lim-over" role="alert" data-testid="lim-over" className="mt-3 rounded-lg border border-bad bg-bad-bg px-3 py-2 text-[0.8rem] text-bad">
+              <p className="m-0 font-semibold">{t('lim_over_block')}</p>
+              <p className="m-0 mt-1">{relief?.field ? t('lim_over_down', { field: labelOf(relief.field) }) : t('lim_over_generic')}</p>
+              {relief?.value != null && relief.field ? (
+                <p className="m-0 mt-2 flex flex-wrap items-center gap-2">
+                  <span>{t('lim_suggest', { field: labelOf(relief.field), n: relief.value })}</span>
+                  <button
+                    type="button"
+                    className={btnGhost}
+                    data-testid="lim-apply"
+                    onClick={() => edit(relief.field!, String(relief.value))}
+                  >
+                    {t('lim_apply')}
+                  </button>
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+          {status === 'unknown' ? <p className="m-0 mt-3 text-[0.8rem] leading-relaxed text-muted" data-testid="lim-unknown">{t('lim_unknown_warn')}</p> : null}
+          {!draftOk ? <p className="m-0 mt-3 text-[0.8rem] text-muted" data-testid="lim-wait">{t('lim_wait')}</p> : null}
+          {saveError ? <ProblemAlert problem={saveError} className="mb-0! mt-3" /> : null}
+        </div>
+
+        <PreviewPanel
+          labelOf={labelOf}
+          scenario={scenario}
+          setScenario={setScenario}
+          customText={customText}
+          setCustomText={setCustomText}
+          customIssue={customIssue}
+          preview={fresh}
+          busy={previewBusy && !fresh}
+          error={failed}
+          onRetry={() => { setPreviewError(null); setRetry((n) => n + 1); }}
+        />
+      </div>
+      <ConfirmDialog
+        open={confirm}
+        onOpenChange={setConfirm}
+        title={t('lim_confirm_h')}
+        body={<p className="m-0 text-[0.9rem] leading-relaxed">{t('lim_confirm_p')}</p>}
+        confirmLabel={t('lim_confirm')}
+        busy={busy}
+        onConfirm={() => void doSave()}
+        testId="lim-confirm"
+      />
+    </section>
+  );
+}
+
+function Group({ id, title, intro, children }: { id: string; title: string; intro: string; children: ReactNode }) {
+  return (
+    <div className="mt-4">
+      <h3 id={id} className="m-0 text-[0.85rem] font-bold">{title}</h3>
+      <p className="m-0 text-[0.75rem] leading-relaxed text-muted">{intro}</p>
+      <div className="mt-3 flex flex-col gap-4">{children}</div>
+    </div>
+  );
+}
+
+function LimitField({
+  field, meta, shown, bound, defaults, issue, server, serverBound, gdpr, readOnly, onEdit,
+}: {
+  field: AdminLimitField;
+  meta: { label: string; desc: string; unit: string };
+  shown: string;
+  bound: { min: number; max: number };
+  defaults: number;
+  issue: LimitIssue | null;
+  server?: LimitIssue;
+  serverBound?: { min: number; max: number };
+  gdpr?: boolean;
+  readOnly: boolean;
+  onEdit: (field: AdminLimitField, raw: string) => void;
+}) {
+  const { t } = useTranslation();
+  const show = issue ?? server ?? null;
+  const msgBound = server && !issue && serverBound ? serverBound : bound;
+  const msg = show ? issueText(t, show, msgBound.min, msgBound.max) : null;
+  const n = parseWhole(shown);
+  const atMin = n != null && n <= bound.min;
+  const atMax = n != null && n >= bound.max;
+  const errId = msg ? `lim-${field}-alert` : undefined;
+  return (
+    <div data-testid={`lim-field-${field}`}>
+      <Field
+        id={`lim-${field}`}
+        label={meta.label}
+        hint={
+          <>
+            {meta.desc} {t('lim_range', { min: bound.min, max: bound.max })} ({meta.unit}). {t('lim_default', { n: defaults })}
+            {gdpr ? ` ${t('lim_gdpr')}` : ''}
+          </>
+        }
+        error={undefined}
+      >
+        {(p) => (
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" aria-label={t('lim_dec', { field: meta.label })} disabled={readOnly || atMin} onClick={() => onEdit(field, String(Math.max(bound.min, (n ?? bound.min) - 1)))} className={cn(btnGhost, 'h-10 w-10 px-0 text-[1.1rem]')}>−</button>
+            <Input
+              {...p}
+              aria-describedby={[p['aria-describedby'], errId].filter(Boolean).join(' ') || undefined}
+              aria-invalid={msg ? true : undefined}
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              disabled={readOnly}
+              value={shown}
+              onChange={(e) => onEdit(field, e.target.value)}
+              className="w-28 text-center tabular-nums"
+              data-testid={`lim-input-${field}`}
+            />
+            <button type="button" aria-label={t('lim_inc', { field: meta.label })} disabled={readOnly || atMax} onClick={() => onEdit(field, String(Math.min(bound.max, (n ?? bound.min) + 1)))} className={cn(btnGhost, 'h-10 w-10 px-0 text-[1.1rem]')}>+</button>
+            <span className="text-[0.8rem] text-muted">{meta.unit}</span>
+            <button
+              type="button"
+              className={cn(btnGhost, 'h-10')}
+              disabled={readOnly || n === defaults}
+              aria-label={t('lim_reset_field', { field: meta.label })}
+              onClick={() => onEdit(field, String(defaults))}
+            >
+              {t('lim_reset')}
+            </button>
+          </div>
+        )}
+      </Field>
+      {msg ? (
+        <div id={errId} role="alert" data-testid={`lim-error-${field}`} className="mt-1">
+          <FieldError>{msg}</FieldError>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function PreviewPanel({
+  labelOf, scenario, setScenario, customText, setCustomText, customIssue, preview, busy, error, onRetry,
+}: {
+  labelOf: (f: AdminLimitField) => string;
+  scenario: Scenario;
+  setScenario: (s: Scenario) => void;
+  customText: string;
+  setCustomText: (s: string) => void;
+  customIssue: LimitIssue | null;
+  preview: AdminLimitsPreviewDto | null;
+  busy: boolean;
+  error: ProblemDetails | null;
+  onRetry: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const lang = i18n.language;
+  const status = preview ? overallStatus(preview) : null;
+  const disk = preview ? diskFillPct(preview) : null;
+  const builders = preview ? builderFillPct(preview) : null;
+  return (
+    <div className="flex flex-col gap-3 rounded-xl border border-border bg-surface2/40 p-4" aria-labelledby="lim-panel-h" data-testid="lim-panel">
+      <h3 id="lim-panel-h" className="m-0 text-[1rem] font-extrabold">{t('lim_panel')}</h3>
+      <fieldset className="m-0 border-0 p-0">
+        <legend className="mb-1 text-[0.8rem] font-semibold">{t('lim_scenario')}</legend>
+        <div className="flex flex-col gap-1.5">
+          {(['today', 'seats', 'custom'] as const).map((id) => (
+            <label key={id} className="flex items-start gap-2 text-[0.85rem] leading-snug">
+              <input
+                type="radio"
+                name="lim-scenario"
+                value={id}
+                checked={scenario === id}
+                onChange={() => setScenario(id)}
+                data-testid={`lim-scenario-${id}`}
+                className="mt-1"
+              />
+              <span>{id === 'today' ? t('lim_today') : id === 'seats' ? t('lim_seats') : t('lim_custom')}</span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      {scenario === 'custom' ? (
+        <Field id="lim-custom" label={t('lim_custom_h')} error={customIssue ? issueText(t, customIssue, CUSTOM_BOUND.min, CUSTOM_BOUND.max) : undefined}>
+          {(p) => (
+            <Input
+              {...p}
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              value={customText}
+              onChange={(e) => setCustomText(e.target.value)}
+              className="w-32 tabular-nums"
+              data-testid="lim-custom-accounts"
+            />
+          )}
+        </Field>
+      ) : null}
+      {busy ? (
+        <p className="m-0 text-[0.85rem] text-muted" role="status" data-testid="lim-loading">{t('lim_loading')}</p>
+      ) : null}
+      {error ? (
+        <div className="flex flex-col items-start gap-2" data-testid="lim-preview-error">
+          <ProblemAlert problem={error} className="mb-0!" />
+          <button type="button" className={btnGhost} onClick={onRetry}>{t('lim_retry')}</button>
+        </div>
+      ) : null}
+      {preview && status ? (
+        <>
+          <p role="status" className={cn('m-0 flex items-center gap-2 rounded-lg border px-3 py-2 text-[0.85rem] font-semibold', TONE[status])} data-testid="lim-status" aria-live="polite">
+            <StatusIcon status={status} />
+            <span>{tl(t, `lim_status_${status}`)}</span>
+          </p>
+          <p className="m-0 text-[0.85rem] leading-relaxed" data-testid="lim-summary">{limitsSummary(t, lang, preview)}</p>
+          {preview.assumptions.accounts === 0 ? <p className="m-0 text-[0.8rem] text-muted">{t('lim_empty')}</p> : null}
+          <p className="m-0 text-[0.75rem] leading-relaxed text-muted">
+            {t('lim_avg_apk', { mb: preview.assumptions.avgApkMb.value })}
+            {preview.assumptions.avgApkMb.source === 'assumed' ? <span data-testid="lim-assumed-apk"> — {t('lim_assumed')}</span> : null}
+            {'. '}
+            {t('lim_avg_build', { min: preview.assumptions.avgBuildMinutes.value })}
+            {preview.assumptions.avgBuildMinutes.source === 'assumed' ? <span data-testid="lim-assumed-build"> — {t('lim_assumed')}</span> : null}
+            {'. '}
+            {t('lim_concurrency', { n: preview.assumptions.builderConcurrency })}
+            {'. '}
+            {t('lim_window', { start: preview.assumptions.buildWindow.start, end: preview.assumptions.buildWindow.end, tz: preview.assumptions.buildWindow.timeZone })}
+          </p>
+
+          <h4 className="m-0 text-[0.85rem] font-bold">{t('lim_disk')}</h4>
+          {preview.disk.status === 'unknown' || !disk ? (
+            <p className="m-0 text-[0.8rem] text-muted">{t('lim_status_unknown')}</p>
+          ) : (
+            <>
+              <Meter label={t('lim_disk')} now={disk.now} worst={disk.worst} status={preview.disk.status} />
+              <p className="m-0 text-[0.8rem] text-muted">
+                {t('lim_disk_now', { now: mb(preview.disk.currentUsedMb ?? 0, lang) })}
+                {' · '}
+                {t('lim_disk_worst', { worst: mb(preview.disk.worstCaseMb ?? 0, lang) })}
+                {' · '}
+                {t('lim_disk_free', { free: signedMb(preview.disk.freeAfterWorstCaseMb ?? 0, lang) })}
+              </p>
+            </>
+          )}
+
+          <h4 className="m-0 text-[0.85rem] font-bold">{t('lim_builders')}</h4>
+          {builders == null || preview.builders.worstCaseMinutes == null ? (
+            <p className="m-0 text-[0.8rem] text-muted">{t('lim_status_unknown')}</p>
+          ) : (
+            <>
+              <Meter label={t('lim_builders')} now={null} worst={builders} status={preview.builders.status} />
+              <p className="m-0 text-[0.8rem] leading-relaxed text-muted">
+                {t('lim_build_line', { used: preview.builders.worstCaseMinutes, window: preview.builders.windowMinutes })}
+              </p>
+              {preview.builders.fitsAccounts != null ? <p className="m-0 text-[0.8rem] leading-relaxed">{fitSentence(t, lang, preview.builders.fitsAccounts)}</p> : null}
+              {preview.builders.windowMinutes != null && preview.builders.worstCaseMinutes > preview.builders.windowMinutes ? (
+                <p className="m-0 text-[0.8rem] leading-relaxed">{t('lim_hours', { duration: durationPhrase(t, lang, preview.builders.worstCaseMinutes) })}</p>
+              ) : null}
+            </>
+          )}
+
+          <h4 className="m-0 text-[0.85rem] font-bold">{t('lim_data')}</h4>
+          <p className="m-0 text-[0.8rem] text-muted">
+            {t('lim_disk_now', { now: mb(preview.dataAfterSuspend.currentMb ?? 0, lang) })}
+            {' · '}
+            {t('lim_disk_worst', { worst: mb(preview.dataAfterSuspend.worstCaseMb ?? 0, lang) })}
+          </p>
+          <p className="m-0 text-[0.75rem] leading-relaxed text-muted">{t('lim_keep')}</p>
+
+          <h4 className="m-0 text-[0.85rem] font-bold">{t('lim_impact_h')}</h4>
+          <p className="m-0 text-[0.85rem]" data-testid="lim-impact">{impactSentence(t, lang, preview.impacted.accountsOverNewLimits)}</p>
+          {ADMIN_LIMIT_FIELDS.some((f) => (preview.impacted.byLimit[f] ?? 0) > 0) ? (
+            <ul className="m-0 list-disc pl-5 text-[0.8rem]">
+              {ADMIN_LIMIT_FIELDS.filter((f) => (preview.impacted.byLimit[f] ?? 0) > 0).map((f) => (
+                <li key={f}>{t('lim_by', { label: labelOf(f), n: preview.impacted.byLimit[f] ?? 0 })}</li>
+              ))}
+            </ul>
+          ) : null}
+
+          <table className="sr-only">
+            <caption>{t('lim_table')}</caption>
+            <thead>
+              <tr>
+                <th>{t('lim_th_measure')}</th>
+                <th>{t('lim_th_now')}</th>
+                <th>{t('lim_th_worst')}</th>
+                <th>{t('lim_th_status')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th>{t('lim_disk')}</th>
+                <td>{preview.disk.currentUsedMb ?? '—'}</td>
+                <td>{preview.disk.worstCaseMb ?? '—'}</td>
+                <td>{tl(t, `lim_status_${preview.disk.status}`)}</td>
+              </tr>
+              <tr>
+                <th>{t('lim_builders')}</th>
+                <td>—</td>
+                <td>{preview.builders.worstCaseMinutes ?? '—'}</td>
+                <td>{tl(t, `lim_status_${preview.builders.status}`)}</td>
+              </tr>
+              <tr>
+                <th>{t('lim_data')}</th>
+                <td>{preview.dataAfterSuspend.currentMb ?? '—'}</td>
+                <td>{preview.dataAfterSuspend.worstCaseMb ?? '—'}</td>
+                <td>—</td>
+              </tr>
+            </tbody>
+          </table>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function Meter({ label, now, worst, status }: { label: string; now: number | null; worst: number; status: CapacityStatus }) {
+  const width = Math.max(0, Math.min(100, worst));
+  const mark = now == null ? null : Math.max(0, Math.min(100, now));
+  return (
+    <div
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.round(width)}
+      aria-valuetext={`${label}: ${Math.round(worst)}%`}
+      className="relative h-3 overflow-hidden rounded-lg border border-border bg-surface"
+    >
+      <div className={cn('h-full', BAR[status])} style={{ width: `${width}%` }} />
+      {mark != null ? <div aria-hidden="true" className="absolute inset-y-0 w-0.5 bg-foreground" style={{ left: `${mark}%` }} /> : null}
+    </div>
+  );
+}

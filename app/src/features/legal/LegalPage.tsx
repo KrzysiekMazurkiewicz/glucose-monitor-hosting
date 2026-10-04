@@ -1,12 +1,24 @@
 import { ArrowLeft, AlertTriangle } from 'lucide-react';
-import { useTranslation } from 'react-i18next';
+import { Trans, useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import { Banner } from '@/components/Banner';
+import { EmailAddress } from '@/components/EmailAddress';
 import { PageHeading } from '@/components/PageHeading';
 import { Page } from '@/components/PageShell';
 import { buttonVariants } from '@/components/ui/button';
+import { CONTACT_EMAILS, type ContactMailboxId } from '@/config';
 import { tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
+
+/** Mailto whose visible text is the inbox from CONTACT_EMAILS (domain lives in config.ts). */
+function LegalMailto({ mailbox }: { mailbox: ContactMailboxId }) {
+  const email = CONTACT_EMAILS[mailbox];
+  return (
+    <a href={`mailto:${email}`} className="inline-block max-w-full hyphens-none break-normal align-baseline" data-testid={`legal-email-${mailbox}`}>
+      <EmailAddress email={email} />
+    </a>
+  );
+}
 
 /** Terms / privacy drafts (texts in locales). The Beta "no SLA" warning is part of the terms. */
 export function LegalPage({ kind }: { kind: 'terms' | 'privacy' }) {
@@ -24,6 +36,22 @@ export function LegalPage({ kind }: { kind: 'terms' | 'privacy' }) {
           <p className="m-0">{tl(t, `${kind}_p${i}`)}</p>
         </section>
       ))}
+      <section aria-labelledby={`${kind}-h6`} data-testid="legal-contact">
+        <h2 id={`${kind}-h6`} className="mb-1.5 mt-6 text-[1.2rem]">{t(kind === 'privacy' ? 'privacy_h6' : 'terms_h6')}</h2>
+        <p className="m-0">
+          {kind === 'privacy' ? (
+            <Trans i18nKey="privacy_p6" components={{ privacyLink: <LegalMailto mailbox="privacy" /> }} />
+          ) : (
+            <Trans
+              i18nKey="terms_p6"
+              components={{
+                billingLink: <LegalMailto mailbox="billing" />,
+                supportLink: <LegalMailto mailbox="support" />,
+              }}
+            />
+          )}
+        </p>
+      </section>
       <p className="mt-6 flex items-start gap-2 text-[0.92rem] text-muted"><AlertTriangle aria-hidden="true" className="mt-1 h-4 w-4 shrink-0" />{t('disc_body')}</p>
       <Link to="/" className={cn(buttonVariants({ variant: 'secondary' }), 'mt-4 no-underline')}><ArrowLeft aria-hidden="true" className="h-4 w-4" />{t('nav_home')}</Link>
     </Page>

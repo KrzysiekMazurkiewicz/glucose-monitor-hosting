@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { EmailAddress } from '@/components/EmailAddress';
 import { PageHeading } from '@/components/PageHeading';
 import { Page } from '@/components/PageShell';
 import { config, instanceHost } from '@/config';
@@ -11,7 +12,7 @@ function Mail({ subject, to, children, testId }: { subject: string; to: string; 
   return (
     <article aria-label={subject} className="overflow-hidden rounded-lg border border-border bg-surface" data-testid={testId}>
       <div className="grid gap-0.5 border-b border-border bg-surface2 px-[18px] py-3.5 text-[0.92rem]">
-        <div><b>{t('m_from')}:</b> {config.brand} &lt;{config.supportEmail}&gt;</div>
+        <div><b>{t('m_from')}:</b> {config.brand} &lt;<EmailAddress email={config.supportEmail} />&gt;</div>
         <div><b>{t('m_to')}:</b> {to}</div>
         <div><b>{t('m_subj')}:</b> {subject}</div>
       </div>
