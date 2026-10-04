@@ -55,7 +55,7 @@ export async function buildApp(ctx: Ctx, opts: BuildAppOptions = {}): Promise<Fa
     for (const m of Array.isArray(r.method) ? r.method : [r.method]) if (m !== 'HEAD' && m !== 'OPTIONS') routes.push({ method: m, url: r.url });
   });
   app.decorate('routeTable', routes);
-  registerProblemHandlers(app);
+  registerProblemHandlers(app, ctx.config.errorTypeBaseUrl);
   // Cookie sesji wymaga credentials:true, a to wyklucza '*' – config odrzuca CORS_ORIGIN inny niż lista konkretnych originów.
   await app.register(cors, {
     origin: ctx.config.corsOrigin.split(',').map((s) => s.trim()), credentials: true,

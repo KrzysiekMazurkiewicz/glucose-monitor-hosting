@@ -54,7 +54,7 @@ export function buildFromEnv(role: 'api' | 'orchestrator'): Built {
   if (mail.kind === 'fake') logger.warn({ mailer: 'LoggingFakeMailer' }, 'RESEND_API_KEY not set: e-mails are NOT sent (only logged)');
   const ctx: Ctx = {
     db: createPool(config.databaseUrl), config, clock: new SystemClock(), secretBox: new SecretBox(config.encryptionKey),
-    payments: new StripePaymentProvider(config.stripeSecretKey, config.stripeWebhookSecret),
+    payments: new StripePaymentProvider(config.stripeSecretKey, config.stripeWebhookSecret, {}, config.brand),
     runtime, mongo, queue: bull,
     ...(orchestrator && config.traefik.mode === 'file' ? { routes: routeWriterFromConfig(config) as RouteWriter } : {}),
     mailer: mail.mailer, // RESEND_API_KEY => Resend; brak klucza => LoggingFakeMailer (nic nie wychodzi)

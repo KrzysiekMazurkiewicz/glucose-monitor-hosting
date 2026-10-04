@@ -6,6 +6,7 @@ import { useApi } from '@/api/context';
 import { isAbort, isSessionLost, toProblem } from '@/api/problem';
 import type { MeDto, ProblemDetails, ProvisionStep } from '@/api/types';
 import { Banner } from '@/components/Banner';
+import { LegacyHostNote } from '@/components/LegacyHostNote';
 import { useLive } from '@/components/Live';
 import { PageHeading } from '@/components/PageHeading';
 import { Page } from '@/components/PageShell';
@@ -40,6 +41,8 @@ interface View {
   rolledBack?: boolean;
   steps: { code: ListedStep; status: StepStatus }[];
   url: string;
+  legacyHost: string | null;
+  legacyUntil: string | null;
 }
 
 /**
@@ -55,10 +58,12 @@ function frozenSteps(prev: View | null): View['steps'] {
 function toView(me: MeDto, prev: View | null): View {
   const ins = me.instance;
   const url = ins?.url ?? '';
-  if (ins?.state === 'online') return { state: 'ready', url, steps: STEP_ORDER.map((code) => ({ code, status: 'done' as const })) };
+  const legacyHost = ins?.legacyHost ?? null;
+  const legacyUntil = ins?.legacyUntil ?? null;
+  if (ins?.state === 'online') return { state: 'ready', url, legacyHost, legacyUntil, steps: STEP_ORDER.map((code) => ({ code, status: 'done' as const })) };
   const step = ins?.provisioning?.step;
-  if (step === 'rolling_back') return { state: 'running', rollingBack: true, url, steps: frozenSteps(prev) };
-  if (step === 'rolled_back') return { state: 'failed', rolledBack: true, url, steps: frozenSteps(prev) };
+  if (step === 'rolling_back') return { state: 'running', rollingBack: true, url, legacyHost, legacyUntil, steps: frozenSteps(prev) };
+  if (step === 'rolled_back') return { state: 'failed', rolledBack: true, url, legacyHost, legacyUntil, steps: frozenSteps(prev) };
   const failed = ins?.state === 'failed' || !!ins?.provisioning?.failed;
   // an unknown / null step = not started (or a newer backend value): start of the list; `done` = the last item, finishing until the instance reports online
   const known = step ? STEP_ORDER.indexOf(step) : -1;
@@ -66,6 +71,8 @@ function toView(me: MeDto, prev: View | null): View {
   return {
     state: failed ? 'failed' : 'running',
     url,
+    legacyHost,
+    legacyUntil,
     steps: STEP_ORDER.map((code, i) => ({
       code,
       status: i < at ? 'done' : i === at ? (failed ? 'failed' : 'running') : 'waiting',
@@ -75,7 +82,7 @@ function toView(me: MeDto, prev: View | null): View {
 
 /** Instance set-up with live progress. Polls GET /v1/me; announces each step politely. */
 export function ProvisionPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const api = useApi();
   const nav = useNavigate();
   const { announce, toast } = useLive();
@@ -249,6 +256,7 @@ export function ProvisionPage() {
               </a>
               <Link to="/dashboard" className={cn(buttonVariants({ variant: 'secondary' }), 'no-underline')}>{t('go_dash')}</Link>
             </div>
+            <LegacyHostNote host={data.legacyHost} until={data.legacyUntil} lang={i18n.language} />
             <p className="mb-0 mt-3.5 text-[0.9rem] text-muted">{t('pv_next')}</p>
           </div>
         ) : null}

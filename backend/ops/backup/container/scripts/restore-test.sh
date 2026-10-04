@@ -33,7 +33,7 @@ finish() { # status [error]
   manifest_set --argjson r "$RES" '.last_restore_test=$r'
   log "WYNIK status=$status"
   if [ "$status" != ok ]; then
-    send_alarm "restore_test_failed" "[GlucoHost backup] test odtworzenia nieudany" "Test odtworzenia zakończył się błędem. Szczegóły są w manifeście (last_restore_test)." || true
+    send_alarm "restore_test_failed" "[$BRAND backup] test odtworzenia nieudany" "Test odtworzenia zakończył się błędem. Szczegóły są w manifeście (last_restore_test)." || true
     exit 1
   fi
   exit 0

@@ -4,7 +4,7 @@ import { PaymentProviderError } from '../ports.js';
 import { ProblemError, problemTitle, problemType } from '../services/errors.js';
 import { pathOnly } from './logging.js';
 
-export function registerProblemHandlers(app: FastifyInstance) {
+export function registerProblemHandlers(app: FastifyInstance, errorTypeBaseUrl: string) {
   app.setErrorHandler((err: FastifyError | ProblemError | ZodError | Error, req, reply) => {
     let status = 500, code = 'internal_error', detail: string | undefined, extra: Record<string, unknown> = {};
     if (err instanceof ProblemError) {
@@ -35,12 +35,12 @@ export function registerProblemHandlers(app: FastifyInstance) {
     }
     if (status === 429 && typeof extra?.retryAfterSeconds === 'number' && !reply.hasHeader('retry-after')) reply.header('retry-after', String(extra.retryAfterSeconds));
     reply.status(status).header('content-type', 'application/problem+json').send({
-      type: problemType(code), title: problemTitle(status), status, code, ...(detail ? { detail } : {}), instance: pathOnly(req.url), ...extra,
+      type: problemType(code, errorTypeBaseUrl), title: problemTitle(status), status, code, ...(detail ? { detail } : {}), instance: pathOnly(req.url), ...extra,
     });
   });
   app.setNotFoundHandler((req, reply) => {
     reply.status(404).header('content-type', 'application/problem+json').send({
-      type: problemType('not_found'), title: 'Not Found', status: 404, code: 'not_found', instance: pathOnly(req.url),
+      type: problemType('not_found', errorTypeBaseUrl), title: 'Not Found', status: 404, code: 'not_found', instance: pathOnly(req.url),
     });
   });
 }

@@ -180,8 +180,11 @@ export interface ContainerRuntime {
 
 // ------------------------------------------------------------------ routing (Traefik file provider)
 export interface RouteWriter {
-  /** Idempotentne: zapisuje (atomowo) konfigurację routera dla `ns-<subdomain>`. Plik NIE zawiera ENV ani sekretów kontenera. */
-  writeRoute(subdomain: string): Promise<void>;
+  /**
+   * Idempotentne: zapisuje (atomowo) konfigurację routera dla `ns-<subdomain>`. Plik NIE zawiera ENV ani sekretów kontenera.
+   * `legacyHost` – drugi router na ten sam serwis (okres przejściowy domeny). Brak = tylko host kanoniczny.
+   */
+  writeRoute(subdomain: string, opts?: { legacyHost?: string | null; primaryHost?: string | null }): Promise<void>;
   /** Idempotentne; brak pliku = sukces. */
   removeRoute(subdomain: string): Promise<void>;
   /** Subdomeny, dla których istnieje plik zarządzany przez orchestrator (do uzgadniania). */

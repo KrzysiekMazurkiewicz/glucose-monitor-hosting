@@ -20,6 +20,7 @@
     "seed": "tsx scripts/seed.ts",
     "create-admin": "tsx scripts/create-admin.ts",
     "schema:dump": "tsx scripts/dump-schema.ts",
+    "domain:cutover": "tsx scripts/domain-cutover.ts",
     "test": "vitest run",
     "test:unit": "vitest run test/unit",
     "test:int": "vitest run test/integration",

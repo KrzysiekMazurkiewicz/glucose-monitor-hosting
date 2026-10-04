@@ -880,6 +880,8 @@ export class MockApi implements GlucoApi {
         id: instId,
         subdomain: sd,
         url: instanceUrl(sd),
+        legacyHost: null,
+        legacyUntil: null,
         state: 'provisioning',
         healthy: null,
         lastHealthAt: null,

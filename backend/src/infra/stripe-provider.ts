@@ -1,4 +1,5 @@
 import Stripe from 'stripe';
+import { DEFAULT_BRAND } from '../config.js';
 import { PaymentProviderError, WebhookSignatureError, methodSupports, type CheckoutRequest, type CheckoutSession, type PaymentProvider, type ProviderEvent } from '../ports.js';
 
 export const STRIPE_API_VERSION = '2026-09-30.endive' as const;
@@ -17,7 +18,7 @@ export class StripePaymentProvider implements PaymentProvider {
   purchasablePrice(_stripePriceId: string | null): boolean { return true; }
   private stripe: Stripe;
   /** `client`: tylko testy (stripe-mock: host/port/protocol). */
-  constructor(secretKey: string, private webhookSecret: string, client: Pick<Stripe.StripeConfig, 'host' | 'port' | 'protocol' | 'maxNetworkRetries'> = {}) {
+  constructor(secretKey: string, private webhookSecret: string, client: Pick<Stripe.StripeConfig, 'host' | 'port' | 'protocol' | 'maxNetworkRetries'> = {}, private brand = DEFAULT_BRAND) {
     // = wersja przypięta w SDK; podana jawnie, bo typ LatestApiVersion wymusza świadomą zmianę przy kolejnym majorze SDK
     this.stripe = new Stripe(secretKey || 'sk_test_not_configured', { apiVersion: STRIPE_API_VERSION, ...client });
   }
@@ -56,7 +57,7 @@ export class StripePaymentProvider implements PaymentProvider {
         ? { price: i.plan.providerPriceId, quantity: 1 }
         : {
             price_data: {
-              currency: i.plan.currency.toLowerCase(), unit_amount: i.plan.priceMinor, product_data: { name: `GlucoHost ${i.plan.id}` },
+              currency: i.plan.currency.toLowerCase(), unit_amount: i.plan.priceMinor, product_data: { name: `${this.brand} ${i.plan.id}` },
               recurring: { interval: i.plan.interval as 'day' | 'week' | 'month' | 'year', interval_count: i.plan.intervalCount },
             },
             quantity: 1,
@@ -77,7 +78,7 @@ export class StripePaymentProvider implements PaymentProvider {
       params = {
         ...common, mode: 'payment',
         allowed_payment_method_types: [i.method] satisfies Allowed,
-        line_items: [{ price_data: { currency: i.plan.currency.toLowerCase(), unit_amount: i.plan.priceMinor - (off?.amountOffMinor ?? 0), product_data: { name: `GlucoHost ${i.plan.id}${off ? ` (${off.code})` : ''}` } }, quantity: 1 }],
+        line_items: [{ price_data: { currency: i.plan.currency.toLowerCase(), unit_amount: i.plan.priceMinor - (off?.amountOffMinor ?? 0), product_data: { name: `${this.brand} ${i.plan.id}${off ? ` (${off.code})` : ''}` } }, quantity: 1 }],
         payment_intent_data: { metadata: meta },
       } as Stripe.Checkout.SessionCreateParams;
     }

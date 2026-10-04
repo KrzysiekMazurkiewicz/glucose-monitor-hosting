@@ -6,6 +6,58 @@ import { parseWindowEnv, type BuildWindow } from './services/aaps/window.js';
 import { REPO_RE } from './services/aaps/vault.js';
 import { PAYMENT_METHODS, type BillingMode, type PaymentMethod } from './ports.js';
 
+/** Widoczna marka. Jedno miejsce: maile, alarmy, User-Agent, nazwy w Stripe. */
+export const DEFAULT_BRAND = 'GlucareHub';
+/** Prefiks pola `type` w problem+json. Zawsze https, ze ścieżką, z końcowym `/` po normalizacji. */
+export const DEFAULT_ERROR_TYPE_BASE_URL = 'https://glucarehub.com/problems/';
+/** Domena skrzynek kontaktowych (apex, Cloudflare Email Routing). */
+export const DEFAULT_CONTACT_DOMAIN = 'glucarehub.com';
+/** Nadawca systemowy na subdomenie `send.` (apex ma Email Routing, więc From nie może być na apexie). */
+export const DEFAULT_MAIL_FROM = 'noreply@send.glucarehub.com';
+
+export interface ContactAddresses {
+  support: string;
+  hello: string;
+  billing: string;
+  privacy: string;
+  security: string;
+}
+
+/** Pięć skrzynek z jednej domeny. Reply-To maili systemowych = `support`. */
+export function contactAddresses(domain: string): ContactAddresses {
+  return {
+    support: `support@${domain}`,
+    hello: `hello@${domain}`,
+    billing: `billing@${domain}`,
+    privacy: `privacy@${domain}`,
+    security: `security@${domain}`,
+  };
+}
+
+/** Token marki do nagłówków (małe litery, bez spacji). */
+export function brandToken(brand: string): string {
+  return brand.toLowerCase().replace(/[^a-z0-9]+/g, '') || 'app';
+}
+
+/** User-Agent wysyłany do cudzych API (Resend, GitHub). */
+export function productUserAgent(brand: string, component: string): string {
+  return `${brandToken(brand)}-${component}/1`;
+}
+
+/** Gdy MAIL_FROM to sam adres, dokleja widoczną nazwę marki. `Nazwa <adres>` zostaje jak jest. */
+export function formatMailFrom(mailFrom: string, brand: string): string {
+  return mailFrom.includes('<') ? mailFrom : `${brand} <${mailFrom}>`;
+}
+
+const httpsPathPrefix = (name: string) => z.string().trim().refine((v) => {
+  try {
+    const u = new URL(v);
+    return u.protocol === 'https:' && u.username === '' && u.password === '' && u.search === '' && u.hash === '' && u.pathname !== '' && u.pathname !== '/';
+  } catch {
+    return false;
+  }
+}, `${name} must be an https URL with a path, without userinfo, query or fragment`);
+
 const bool = z
   .union([z.boolean(), z.string()])
   .transform((v) => (typeof v === 'boolean' ? v : ['1', 'true', 'yes', 'on'].includes(v.toLowerCase())));
@@ -157,11 +209,28 @@ const schema = z.object({
   DATABASE_URL: z.string().min(1),
   REDIS_URL: z.string().default('redis://localhost:6379'),
   BASE_DOMAIN: z.string().min(3).default('ns.example.test'),
-  // Opcjonalny sufiks etykiety hosta instancji: host = <subdomena><INSTANCE_HOST_SUFFIX>.<BASE_DOMAIN> (np. `-gh` + xyz-365.com => anna-gh.xyz-365.com).
+  // Opcjonalny sufiks etykiety hosta instancji: host = <subdomena><INSTANCE_HOST_SUFFIX>.<BASE_DOMAIN> (np. `-gh` + example.test => anna-gh.example.test).
   // Pusty = <subdomena>.<BASE_DOMAIN> (bez zmian). Wartość: '-' + [a-z0-9-], bez kropki, bez '-' na końcu i bez '--', max 16 znaków. Sufiks pozwala użyć istniejącego
   // wildcardu pierwszego poziomu (*.domena) i nie zderzyć się z innymi hostami; patrz deploy/staging/TEST-MODE-QNAP.md.
   INSTANCE_HOST_SUFFIX: z.string().default('').refine(isValidHostSuffix, `INSTANCE_HOST_SUFFIX must be empty or '-' followed by [a-z0-9-] (no dot, no trailing '-', no '--', max ${HOST_SUFFIX_MAX} chars)`),
+  // Ile dni stary host instancji zostaje obok nowego po migracji domeny (kolumna legacy_until). Domyślnie 60.
+  LEGACY_HOST_DAYS: z.coerce.number().int().min(1).max(3650).default(60),
+  // Poprzednia domena instancji, tylko dla skryptu migracji, gdy plik Traefika nie ma jeszcze Host(). Puste = bierz stary host z pliku.
+  LEGACY_BASE_DOMAIN: z.string().trim().toLowerCase().default('').refine(
+    (v) => v === '' || /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(v),
+    'LEGACY_BASE_DOMAIN must be empty or a bare domain',
+  ),
+  LEGACY_INSTANCE_HOST_SUFFIX: z.string().default('').refine(isValidHostSuffix, `LEGACY_INSTANCE_HOST_SUFFIX must be empty or '-' followed by [a-z0-9-] (no dot, no trailing '-', no '--', max ${HOST_SUFFIX_MAX} chars)`),
   APP_URL: z.string().default('http://localhost:5173'),
+  // Widoczna marka (maile, Telegram, User-Agent, nazwa produktu w Stripe). Nie jest nazwą kontenera ani kluczem technicznym.
+  BRAND: z.string().trim().min(1).max(40).default(DEFAULT_BRAND).refine((v) => /^[A-Za-z0-9][A-Za-z0-9 ._-]*$/.test(v), 'BRAND must be a short display name (letters, digits, space, . _ -)'),
+  // Pole `type` w application/problem+json. Domyślnie https://glucarehub.com/problems/ (normalizowane tak, by kończyło się `/`).
+  ERROR_TYPE_BASE_URL: httpsPathPrefix('ERROR_TYPE_BASE_URL').default(DEFAULT_ERROR_TYPE_BASE_URL),
+  // Skrzynki support@ hello@ billing@ privacy@ security@ oraz Reply-To. Apex (Email Routing), nie subdomena send.
+  CONTACT_EMAIL_DOMAIN: z.string().trim().toLowerCase().default(DEFAULT_CONTACT_DOMAIN).refine(
+    (v) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(v),
+    'CONTACT_EMAIL_DOMAIN must be a bare domain',
+  ),
   // Z credentials:true CORS wymaga KONKRETNYCH originów (lista po przecinku): schemat://host[:port], bez ścieżki, bez końcowego '/', bez '*'.
   CORS_ORIGIN: z.string().default('http://localhost:5173').refine(
     (v) => v.split(',').map((x) => x.trim()).every((o) => /^https?:\/\/[^\/*\s,]+$/i.test(o)),
@@ -251,7 +320,7 @@ const schema = z.object({
   // Poczta transakcyjna przez Resend (https://resend.com). Brak klucza = mailer tylko loguje (LoggingFakeMailer). Klucz WYŁĄCZNIE z env, nigdy do repo/logów.
   RESEND_API_KEY: z.string().trim().default('').refine((v) => v === '' || /^[\x21-\x7e]+$/.test(v), 'RESEND_API_KEY must be printable ASCII without spaces'),
   // Nadawca: `adres@domena` albo `Nazwa <adres@domena>`; domena MUSI być zweryfikowana w Resend (SPF/DKIM).
-  MAIL_FROM: z.string().trim().default('noreply@xyz-365.com').refine((v) => /^([^<>\r\n]+<[^<>\s@]+@[^<>\s@]+\.[^<>\s@]+>|[^<>\s@]+@[^<>\s@]+\.[^<>\s@]+)$/.test(v), 'MAIL_FROM must be "addr@domain" or "Name <addr@domain>"'),
+  MAIL_FROM: z.string().trim().default(DEFAULT_MAIL_FROM).refine((v) => /^([^<>\r\n]+<[^<>\s@]+@[^<>\s@]+\.[^<>\s@]+>|[^<>\s@]+@[^<>\s@]+\.[^<>\s@]+)$/.test(v), 'MAIL_FROM must be "addr@domain" or "Name <addr@domain>"'),
 
   S3_ENDPOINT: z.string().default(''),
   S3_REGION: z.string().default('eu-central-1'),
@@ -358,7 +427,21 @@ export type AppConfig = {
   baseDomain: string;
   /** INSTANCE_HOST_SUFFIX ('' albo np. '-gh'): host instancji = <sub><suffix>.<baseDomain> */
   instanceHostSuffix: string;
+  /** LEGACY_HOST_DAYS: ile dni stary host zostaje obok nowego. */
+  legacyHostDays: number;
+  /** LEGACY_BASE_DOMAIN (pusty = nie ustawiono): poprzednia domena, gdy plik Traefika nie podaje starego Host. */
+  legacyBaseDomain: string;
+  /** LEGACY_INSTANCE_HOST_SUFFIX: sufiks starego hosta, para do legacyBaseDomain. */
+  legacyHostSuffix: string;
   appUrl: string;
+  /** BRAND: widoczna nazwa marki. */
+  brand: string;
+  /** ERROR_TYPE_BASE_URL z końcowym `/`. */
+  errorTypeBaseUrl: string;
+  /** Skrzynki z CONTACT_EMAIL_DOMAIN. */
+  contacts: ContactAddresses;
+  /** Reply-To maili systemowych (= contacts.support). */
+  mailReplyTo: string;
   corsOrigin: string;
   sessionBearerEnabled: boolean;
   /** Atrybut Secure na cookie sesji/CSRF (domyślnie: env === 'production'; nadpisywane przez COOKIE_SECURE). */
@@ -465,6 +548,7 @@ export interface AapsConfig {
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
   const e = schema.parse(env);
   const appBase = e.APP_URL.replace(/\/+$/, '');
+  const contacts = contactAddresses(e.CONTACT_EMAIL_DOMAIN);
   const maxInstancesPerAccount = e.MAX_INSTANCES_PER_ACCOUNT ?? (e.FREE_PLAN_ONLY_TEST_MODE ? 3 : 5);
   const maxInstances = e.MAX_INSTANCES ?? (e.FREE_PLAN_ONLY_TEST_MODE ? 3 : undefined);
   return {
@@ -476,7 +560,14 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     redisUrl: e.REDIS_URL,
     baseDomain: e.BASE_DOMAIN,
     instanceHostSuffix: e.INSTANCE_HOST_SUFFIX,
+    legacyHostDays: e.LEGACY_HOST_DAYS,
+    legacyBaseDomain: e.LEGACY_BASE_DOMAIN,
+    legacyHostSuffix: e.LEGACY_INSTANCE_HOST_SUFFIX,
     appUrl: e.APP_URL,
+    brand: e.BRAND,
+    errorTypeBaseUrl: e.ERROR_TYPE_BASE_URL.endsWith('/') ? e.ERROR_TYPE_BASE_URL : `${e.ERROR_TYPE_BASE_URL}/`,
+    contacts,
+    mailReplyTo: contacts.support,
     corsOrigin: e.CORS_ORIGIN,
     sessionBearerEnabled: e.SESSION_BEARER_ENABLED,
     cookieSecure: e.COOKIE_SECURE ?? e.NODE_ENV === 'production',

@@ -34,7 +34,8 @@ describe('ResendMailer (fetch podstawiony, bez sieci)', () => {
     expect(calls[0]!.init.headers.authorization).toBe(`Bearer ${KEY}`);
     expect(calls[0]!.init.headers['idempotency-key']).toBe('outbox-7');
     const body = JSON.parse(calls[0]!.init.body);
-    expect(body).toMatchObject({ from: 'noreply@xyz-365.com', to: ['Anna@Example.com'] });
+    expect(body).toMatchObject({ from: 'noreply@xyz-365.com', to: ['Anna@Example.com'], reply_to: 'support@glucarehub.com' });
+    expect(calls[0]!.init.headers['user-agent']).toBe('glucarehub-orchestrator/1');
     expect(body.subject).toMatch(/logowania/);
     expect(body.html).toContain('href="https://app.example/#/auth/verify?token=abc"');
     expect(body.text).toContain('https://app.example/#/auth/verify?token=abc');
@@ -50,10 +51,12 @@ describe('ResendMailer (fetch podstawiony, bez sieci)', () => {
   it('locale en => treść angielska; nieznany szablon nie wysyła pustego tematu', async () => {
     expect(renderMail({ template: 'instance_ready', payload: { url: 'https://a.b.example', locale: 'en' } }).subject).toBe('Your Nightscout is ready');
     expect(renderMail({ template: 'instance_ready', payload: { url: 'https://a.b.example', locale: 'pl-PL' } }).subject).toBe('Twój Nightscout jest gotowy');
-    expect(renderMail({ template: 'nope', payload: {} }).subject).toBe('GlucoHost');
+    expect(renderMail({ template: 'nope', payload: {} }).subject).toBe('GlucareHub');
+    expect(renderMail({ template: 'nope', payload: {} }, 'InnaMarka').text).toContain('— InnaMarka');
+    expect(renderMail({ template: 'magic_link', payload: { locale: 'pl' } }).subject).toContain('GlucareHub');
   });
   it('każdy używany szablon ma treść w obu językach', () => {
-    const used = ['magic_link', 'instance_ready', 'provisioning_failed', 'waitlisted_paid', 'payment_received', 'payment_failed', 'renewal_reminder', 'suspended', 'service_restored', 'deletion_warning', 'admin_access_granted', 'gdpr_deletion_scheduled', 'instance_removal_scheduled', 'aaps_build_done', 'aaps_build_failed', 'data_source_error', 'supplies_low', 'glucose_alert', 'host_backup_alert'];
+    const used = ['magic_link', 'instance_ready', 'domain_moved', 'provisioning_failed', 'waitlisted_paid', 'payment_received', 'payment_failed', 'renewal_reminder', 'suspended', 'service_restored', 'deletion_warning', 'admin_access_granted', 'gdpr_deletion_scheduled', 'instance_removal_scheduled', 'aaps_build_done', 'aaps_build_failed', 'data_source_error', 'supplies_low', 'glucose_alert', 'host_backup_alert'];
     expect(KNOWN_TEMPLATES.sort()).toEqual([...used].sort());
     for (const t of used) for (const locale of ['pl', 'en']) {
       const r = renderMail({ template: t, payload: { locale, link: 'https://x.example/l', url: 'https://x.example', periodEnd: '2026-12-01T00:00:00Z', deleteAfter: '2026-12-01T00:00:00Z', graceUntil: '2026-12-01T00:00:00Z', dataRetainedUntil: '2026-12-01T00:00:00Z', daysBefore: 3 } });
@@ -117,10 +120,12 @@ describe('wybór mailera i redakcja klucza w logach', () => {
     expect(JSON.stringify(out)).not.toContain('a@b.example');
     expect(out[0]).toMatchObject({ template: 'magic_link' });
   });
-  it('brak RESEND_API_KEY => fallback (LoggingFakeMailer); z kluczem => ResendMailer; domyślny MAIL_FROM = noreply@xyz-365.com', () => {
+  it('brak RESEND_API_KEY => fallback (LoggingFakeMailer); z kluczem => ResendMailer; domyślny MAIL_FROM = noreply@send.glucarehub.com', () => {
     const c0 = loadConfig(base);
     expect(c0.resendApiKey).toBe('');
-    expect(c0.mailFrom).toBe('noreply@xyz-365.com');
+    expect(c0.mailFrom).toBe('noreply@send.glucarehub.com');
+    expect(c0.mailReplyTo).toBe('support@glucarehub.com');
+    expect(c0.brand).toBe('GlucareHub');
     const none = mailerFromConfig(c0, () => new LoggingFakeMailer(() => {}), silent);
     expect(none.kind).toBe('fake');
     expect(none.mailer).toBeInstanceOf(LoggingFakeMailer);

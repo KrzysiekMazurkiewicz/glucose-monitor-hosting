@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { DEFAULT_BRAND, DEFAULT_CONTACT_DOMAIN, contactAddresses, productUserAgent } from '../config.js';
 import type { Mailer, OutgoingEmail } from '../ports.js';
 import { renderMail } from './mail-templates.js';
 
@@ -18,7 +19,7 @@ export class ResendMailer implements Mailer {
   constructor(
     apiKey: string,
     private from: string,
-    private o: { fetchImpl?: FetchLike; log?: (obj: unknown, msg?: string) => void; timeoutMs?: number; apiUrl?: string } = {},
+    private o: { fetchImpl?: FetchLike; log?: (obj: unknown, msg?: string) => void; timeoutMs?: number; apiUrl?: string; replyTo?: string; brand?: string; userAgent?: string } = {},
   ) {
     if (!apiKey) throw new Error('ResendMailer requires an API key');
     this.#apiKey = apiKey;
@@ -26,7 +27,10 @@ export class ResendMailer implements Mailer {
   toJSON() { return { type: 'ResendMailer', from: this.from }; } // klucz nie wycieknie przez JSON.stringify(ctx)
 
   async send(m: OutgoingEmail): Promise<void> {
-    const mail = renderMail(m);
+    const brand = this.o.brand ?? DEFAULT_BRAND;
+    const mail = renderMail(m, brand);
+    const replyTo = this.o.replyTo ?? contactAddresses(DEFAULT_CONTACT_DOMAIN).support;
+    const userAgent = this.o.userAgent ?? productUserAgent(brand, 'orchestrator');
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), this.o.timeoutMs ?? 10_000);
     const doFetch: FetchLike = this.o.fetchImpl ?? ((url, init) => fetch(url, init));
@@ -37,10 +41,10 @@ export class ResendMailer implements Mailer {
         headers: {
           authorization: `Bearer ${this.#apiKey}`,
           'content-type': 'application/json',
-          'user-agent': 'glucohost-orchestrator/1',
+          'user-agent': userAgent,
           ...(m.idempotencyKey ? { 'idempotency-key': m.idempotencyKey.slice(0, 256) } : {}),
         },
-        body: JSON.stringify({ from: this.from, to: [m.to], subject: mail.subject, html: mail.html, text: mail.text }),
+        body: JSON.stringify({ from: this.from, to: [m.to], reply_to: replyTo, subject: mail.subject, html: mail.html, text: mail.text }),
         signal: ctl.signal,
       });
     } catch (e) {

@@ -15,7 +15,8 @@ Legenda: ✅ zgodne · ⚠️ różnica do decyzji · ❌ brak po stronie backen
 | `dataRetainedUntil` (= `delete_after`) dla `suspended` | ✅ | `GET /v1/me/subscription` |
 | Tryb BLIK `recurring` / `manual_renewal` w odpowiedzi o płatności | ✅ (nazwy: pkt 3.3) | `payment.blikMode` |
 | Kody problem: `validation_error`, `capacity_full`, `email_in_use`, `idempotency_key_reuse`, `rate_limited`, `unauthorized`, `forbidden`, `not_found`, `subdomain_taken` | ✅ | |
-| Prefiks typu problemu `https://glucohost.example/problems/<code>` | ✅ | taki sam jak `problemType()` we froncie |
+| Prefiks typu problemu | ⚠️ **zmiana kontraktu (2026-10-04)** | Backend i front: `https://glucarehub.com/problems/<code>` (`ERROR_TYPE_BASE_URL`, domyślnie; wyjątek `suspended_by_admin` → `…/suspended-by-admin`). Historyczna zaślepka: `https://glucohost.example/problems/`. Szczegóły: §6.22 |
+| Adres instancji | ⚠️ **zmiana kontraktu** | `Instance.url` to zapisany adres kanoniczny. Nowe pola `legacyHost` i `legacyUntil` (zawsze obecne, para albo oba null). Szczegóły: §6.23 |
 
 ## 2. Ścieżki i transport
 
@@ -242,4 +243,24 @@ Testy: `test/integration/alert-events.test.ts`, `test/integration/alert-undo-con
 - `POST /v1/me/alerts/test` dalej zwraca 202 `{id, queued: true}` i throttle 1/min. Wysyłka (Telegram i e-mail tego testu) dzieje się w tym żądaniu, tą samą dzierżawą wiersza `queued` co pętla. Drugi przebieg `flushAlerts` tego wiersza nie bierze. Prawdziwy alarm zostaje `queued` do ticku. E-mail testu idzie z outboxu tylko po `dedupe_key=alert:<id>` – inne maile czekają na pętlę.
 - Front: pod wpisem historii przycisk z `aria-expanded` rozwija dwie listy: „Dostali” (osoba - kanał - godzina) i „Co kto kliknął” (`Imię: zajmuje się - 14:08`). Pusta grupa się nie pokazuje. Nagłówek bierze ostatnie `ack` albo `undo` (`delivered` i `snooze` go nie zmieniają): `ack` → „potwierdził(a): X”, `undo` → bez potwierdzenia. Brak kliknięć → zostaje `ackedBy`.
 - Telegram, wielu odbiorców: „Zajmuję się” edytuje oryginał każdego, kto ma kopię w `delivery.messages` / `delivery.chats`, na `✋ <imię> zajmuje się od HH:MM`. Przycisk „Cofnij” zostaje tylko u osoby, która potwierdziła; pozostali bez przycisków albo z samym „Otwórz wykres”. „Cofnij” przywraca trzy przyciski na wszystkich kopiach. Osobna notka do rodziny zostaje tylko u kogoś, kto kopii nie dostał (inaczej dublowałaby edycję). Dyżur (`only_recipient`) nadal nikogo dodatkowo nie budzi.
+
+### 6.22 Marka GlucareHub i prefiks `type` (decyzja właściciela 2026-10-04)
+Testy: `test/unit/brand-config.test.ts`, `test/integration/openapi-errors.test.ts`, `test/integration/admin-suspend.test.ts`, `test/integration/session-csrf.test.ts`, `test/unit/misc.test.ts`. Bez nowej trasy (nadal 107 ścieżek, 123 operacji).
+
+**Zmiana kontraktu.** Pole `type` w `application/problem+json` nie wskazuje już zaślepki `https://glucohost.example/problems/<code>`. Domyślnie jest `https://glucarehub.com/problems/<code>` (`ERROR_TYPE_BASE_URL`, normalizowane tak, by kończyło się `/`). Wyjątek bez zmiany kształtu: 409 `suspended_by_admin` ma `type` `…/problems/suspended-by-admin` (myślniki, kod zostaje `suspended_by_admin`). Front (`app/src/api/problem.ts`, `problemType()`) składa ten sam prefiks `https://glucarehub.com/problems/`. Klient, który porównuje `type` co do znaku ze starą zaślepką `https://glucohost.example/problems/`, zobaczy różnicę. `qa/contract` sprawdza tylko sufiks `…/problems/suspended-by-admin`.
+
+**Czego nie ma w HTTP.** Nie ma `GET /v1/config` ani innego publicznego endpointu konfiguracji marki i skrzynek. Adresy `support@`, `hello@`, `billing@`, `privacy@`, `security@` (domena `CONTACT_EMAIL_DOMAIN`, domyślnie `glucarehub.com`) oraz `Reply-To` (`support@…`) są tylko w konfiguracji procesu. Front nie może ich dziś odczytać z API. Nowego endpointu nie dodano.
+
+**Cookie.** `gh_session` i `gh_csrf` nie mają atrybutu `Domain` (host-only). To było już tak; test pilnuje, żeby `Domain` nie wrócił. Sesja z `api.glucarehub.com` nie jest wysyłana na `<sub>.glucarehub.com` ani na `app.glucarehub.com`.
+
+**Subdomeny.** Do `RESERVED_SUBDOMAINS` doszły brakujące: `send`, `hello`, `privacy` oraz etykieta marki `glucarehub` (obok istniejącego `glucohost`). Reszta z listy (`app`, `api`, `www`, `mail`, `support`, `billing`, `security`, `status`, `admin`, `staging`, `docs`, `blog`, `cdn`, `static`, `assets`, `noreply`, `smtp`, `imap`, `ftp`, `ns1`, `ns2`) już była.
+
+### 6.23 Adres kanoniczny i stary host
+Testy: `test/integration/domain-cutover.test.ts`, `test/unit/traefik-file.test.ts`, `test/unit/domain-cutover-args.test.ts`, `test/unit/no-staging-domain.test.ts`, `app/src/features/provision/ProvisionPage.test.tsx`. Bez nowej trasy. Migracja `028_instance_hosts.sql` (down w komentarzu pliku: cztery kolumny i cztery CHECK-i).
+
+**Zmiana kontraktu.** `GET /v1/me` (pole `instance` i każdy `instances[].instance`), a także `url` w `GET /v1/me/data-sources` i `GET /v1/me/data-source/uploader`, zwracają adres kanoniczny: `https://` + `instances.canonical_host`. Gdy kolumna jest pusta, host jest złożony z aktualnego `BASE_DOMAIN` (jak przed migracją). Front pokazuje `url` z API. Nie składa domeny ze stałej.
+
+- `legacyHost` (string albo null) i `legacyUntil` (date-time albo null) są zawsze w obiekcie `Instance`. Oba null, gdy nie ma okresu przejściowego albo `legacy_until` już minął. W oknie: stary host (bez schematu) i koniec okresu. To nie jest przekierowanie: oba hosty wskazują ten sam serwis.
+- `POST /v1/checkout` → `instanceUrl` to ten sam kanoniczny adres zapisany przy tworzeniu wiersza.
+- Mail `domain_moved` nie wychodzi przy starcie procesu. Kolejkuje go tylko świadome `npm run domain:cutover -- --notify --apply` (raz na instancję). Wysyłka jest w zwykłym opróżnieniu outboxu.
 

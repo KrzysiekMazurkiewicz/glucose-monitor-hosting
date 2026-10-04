@@ -537,6 +537,8 @@
   "language": "Language",
   "last_data": "Last reading",
   "last_health": "Last check",
+  "legacy_copy": "Copy the previous address {{host}}",
+  "legacy_host": "The previous address {{host}} keeps working until {{date}}.",
   "legal_draft": "Draft – to be reviewed by a lawyer before launch.",
   "lim_acc_few": "{{n}} accounts",
   "lim_acc_many": "{{n}} accounts",

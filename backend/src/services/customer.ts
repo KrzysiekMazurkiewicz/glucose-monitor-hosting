@@ -15,7 +15,8 @@ import { capacitySnapshot } from '../orchestrator/capacity.js';
 import { audit } from './audit.js';
 import { ProblemError, problemType } from './errors.js';
 import { applyEvent, lockSub, type SubRow } from './subscriptions.js';
-import { instanceUrl } from './instance-spec.js';
+import { legacyView, publicInstanceUrl } from './instance-address.js';
+import { instanceHost, instanceUrl } from './instance-spec.js';
 import { checkoutReturnUrl } from './urls.js';
 import { activePlanCurrencies, assertCurrencySupported, assertMethodAvailable, availableMethods, methodCurrencies, methodMode } from './payment-methods.js';
 import { assertValidInstanceSettings, disabledAlarmKeys, disablesLowAlarm, type InstanceSettings } from './ns-settings.js';
@@ -39,8 +40,8 @@ export interface CheckoutInput {
 }
 
 /** 409: konto zawieszone ręcznie przez admina – płatność go nie odblokuje (eksport danych i support pozostają dostępne). */
-export const suspendedByAdminProblem = () =>
-  new ProblemError(409, 'suspended_by_admin', 'This account was suspended by an administrator; a payment will not restore it. Contact support.', { suspensionReason: 'admin', type: problemType('suspended-by-admin') });
+export const suspendedByAdminProblem = (errorTypeBaseUrl: string) =>
+  new ProblemError(409, 'suspended_by_admin', 'This account was suspended by an administrator; a payment will not restore it. Contact support.', { suspensionReason: 'admin', type: problemType('suspended-by-admin', errorTypeBaseUrl) });
 
 /** Tryb rozliczania wynika z metody i configu (patrz payment-methods.ts); cena 0 (trial) => bez dostawcy. */
 const promoInfo = (q: PromoQuote | null) => (q ? { code: q.code, priceMinor: q.priceMinor, discountMinor: q.discountMinor } : null);
@@ -170,7 +171,7 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
   // instanceSettings.units (jeśli podane) nadpisuje settings.units – jedno źródło prawdy o jednostkach
   const settings: Record<string, unknown> = { ...input.settings, ...(input.instanceSettings?.units ? { units: input.instanceSettings.units } : {}), ...(input.instanceSettings ? { instanceSettings: input.instanceSettings } : {}) };
   const existing = (await ctx.db.query(`SELECT status, suspended_by_admin FROM subscriptions WHERE account_id=$1 AND status <> 'deleted'`, [accountId])).rows;
-  if (existing.some((x) => suspensionReasonOf(x) === 'admin')) throw suspendedByAdminProblem(); // przed walidacją planu: płatność niczego nie odblokuje
+  if (existing.some((x) => suspensionReasonOf(x) === 'admin')) throw suspendedByAdminProblem(ctx.config.errorTypeBaseUrl); // przed walidacją planu: płatność niczego nie odblokuje
   const plan = assertOrderable(await resolveOffer(ctx.db, { planId: input.planId, interval: input.interval, currency: input.currency }), ctx.config.freePlanOnlyTestMode);
   if (plan.tier !== 'trial' && !ctx.payments.purchasablePrice(plan.stripePriceId)) {
     throw new ProblemError(422, 'price_not_purchasable', 'This price cannot be purchased', { interval: plan.interval, currency: plan.currency });
@@ -191,7 +192,7 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
   const { sub, instanceId, freshPromo } = await withTx(ctx.db, async (tx) => {
     await tx.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
     const all = (await tx.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at FOR UPDATE`, [accountId])).rows as SubRow[];
-    if (all.some((x) => suspensionReasonOf(x) === 'admin')) throw suspendedByAdminProblem();
+    if (all.some((x) => suspensionReasonOf(x) === 'admin')) throw suspendedByAdminProblem(ctx.config.errorTypeBaseUrl);
     // niezapłacona instancja (zaległość / zawieszenie / retencja) – najpierw ją uregulować, dopiero potem kolejna
     if (all.some((x) => ['past_due', 'suspended'].includes(x.status) || (x.status === 'scheduled_deletion' && x.deletion_reason === 'retention')))
       throw new ProblemError(409, 'outstanding_payment', 'Settle the unpaid Nightscout instance first');
@@ -211,8 +212,8 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
           [live.id, snap.planId, snap.legacyPlanId, snap.billingInterval, snap.priceCurrency, snap.planVersion, snap.lockedPriceMinor, snap.lockedIntervalCount, snap.lockedFeatureKeys, mode, plan.priceMinor === 0 ? 'none' : input.method, now],
         );
         await replacePlanFeatures(tx, live.id, plan.featureKeys, now);
-        await tx.query(`UPDATE instances SET subdomain=$2, api_secret_enc=$3, settings=$4, updated_at=$5 WHERE id=$1`, [
-          inst.id, sd.name, ctx.secretBox.encrypt(input.apiSecret, `instances.api_secret:${inst.id}`), JSON.stringify(settings), now,
+        await tx.query(`UPDATE instances SET subdomain=$2, canonical_host=$6, api_secret_enc=$3, settings=$4, updated_at=$5 WHERE id=$1`, [
+          inst.id, sd.name, ctx.secretBox.encrypt(input.apiSecret, `instances.api_secret:${inst.id}`), JSON.stringify(settings), now, instanceHost(ctx.config, sd.name),
         ]);
         await auditAlarmsDisabled(tx, now, accountId, inst.id as string, input.instanceSettings);
         const freshPromo = quote ? await reservePromo(tx, now, accountId, live.id, quote, promoHoldMs(ctx)) : false;
@@ -226,9 +227,9 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
       await materializePlanFeatures(tx, s.id, plan.featureKeys, now);
       const iid = randomUUID();
       await tx.query(
-        `INSERT INTO instances(id, account_id, subscription_id, subdomain, status, api_secret_enc, settings, mem_limit_mb, host_id, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,'requested',$5,$6,$7,$8,$9,$9)`,
-        [iid, accountId, s.id, sd.name, ctx.secretBox.encrypt(input.apiSecret, `instances.api_secret:${iid}`), JSON.stringify(settings), ctx.config.capacity.instanceMemLimitMb, ctx.config.hostId, now],
+        `INSERT INTO instances(id, account_id, subscription_id, subdomain, canonical_host, status, api_secret_enc, settings, mem_limit_mb, host_id, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,'requested',$6,$7,$8,$9,$10,$10)`,
+        [iid, accountId, s.id, sd.name, instanceHost(ctx.config, sd.name), ctx.secretBox.encrypt(input.apiSecret, `instances.api_secret:${iid}`), JSON.stringify(settings), ctx.config.capacity.instanceMemLimitMb, ctx.config.hostId, now],
       );
       await audit(tx, now, { actorType: 'customer', actorId: accountId, action: 'checkout.created', entityType: 'subscription', entityId: s.id, meta: { planId: plan.publicId, catalogId: plan.catalogId, planVersion: plan.planVersion, method: input.method, billingMode: mode } });
       await auditAlarmsDisabled(tx, now, accountId, iid, input.instanceSettings);
@@ -285,7 +286,7 @@ export async function renew(ctx: Ctx, accountId: string, method: PaymentMethod, 
   assertMethodAvailable(ctx, method);
   const sub = await findLiveSub(ctx.db, accountId, subscriptionId);
   if (!sub) throw new ProblemError(404, 'subscription_not_found', 'No subscription');
-  if (suspensionReasonOf(sub) === 'admin') throw suspendedByAdminProblem();
+  if (suspensionReasonOf(sub) === 'admin') throw suspendedByAdminProblem(ctx.config.errorTypeBaseUrl);
   const plan = await offerFromSubscription(ctx.db, sub);
   if (!plan) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
   // Plus miesięczny: 422 zanim 409 za tryb rozliczeń — dotyczy zamówienia, zmiany planu i odnowienia.
@@ -327,7 +328,7 @@ export async function upgrade(ctx: Ctx, accountId: string, planId: string, metho
   assertMethodAvailable(ctx, method);
   const sub = await findLiveSub(ctx.db, accountId, subscriptionId);
   if (!sub) throw new ProblemError(404, 'subscription_not_found', 'No subscription');
-  if (suspensionReasonOf(sub) === 'admin') throw suspendedByAdminProblem();
+  if (suspensionReasonOf(sub) === 'admin') throw suspendedByAdminProblem(ctx.config.errorTypeBaseUrl);
   const current = await offerFromSubscription(ctx.db, sub);
   if (!current) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
   const plan = assertOrderable(await resolveOffer(ctx.db, { planId, interval, currency }));
@@ -435,8 +436,10 @@ export async function getInstanceView(ctx: Ctx, accountId: string, subscriptionI
   if (!i) return null;
   const s = (await ctx.db.query('SELECT status FROM subscriptions WHERE id=$1 AND account_id=$2', [i.subscription_id, accountId])).rows[0];
   const step = i.provision_step as string | null;
+  const legacy = legacyView(i, ctx.clock.now());
   return {
-    id: i.id, subdomain: i.subdomain, url: instanceUrl(ctx.config, i.subdomain),
+    id: i.id, subdomain: i.subdomain, url: publicInstanceUrl(ctx.config, i),
+    legacyHost: legacy.legacyHost, legacyUntil: legacy.legacyUntil,
     state: i.status === 'running' ? 'online' : i.status === 'stopped' ? 'stopped' : i.status === 'waitlisted' ? 'waitlisted' : i.status === 'failed' ? 'failed' : 'provisioning',
     healthy: i.health_ok, lastHealthAt: i.last_health_at, memLimitMb: i.mem_limit_mb,
     settings: i.settings, // bez sekretów

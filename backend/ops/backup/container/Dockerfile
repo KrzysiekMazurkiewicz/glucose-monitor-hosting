@@ -1,4 +1,4 @@
-# GlucoHost backup: restic (dysk + Google Drive przez rclone) + supercronic.
+# Backup hosta: restic (dysk + Google Drive przez rclone) + supercronic. Obraz zostaje glucohost-backup (nazwa techniczna).
 # Baza = Postgres 16.14 (ta sama wersja główna co staging) => zgodne pg_dump/pg_restore/initdb.
 # Digest manifestu linux/amd64 (obraz i tak instaluje binarki amd64), rejestr Docker Hub, 2026-10-04.
 # Indeks multi-arch tagu 16.14-bookworm: sha256:64154d0babcb1741988719e703419af0382b19953706149f9872fbd0f438efa8

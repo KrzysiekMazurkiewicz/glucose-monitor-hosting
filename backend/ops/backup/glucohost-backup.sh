@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# GlucoHost – kopia zapasowa hosta (QNAP). Robi kopię baz i konfiguracji stagingu, szyfruje ją resticiem na dysk zewnętrzny
+# Kopia zapasowa hosta (QNAP). Robi kopię baz i konfiguracji stagingu, szyfruje ją resticiem na dysk zewnętrzny
 # i (opcjonalnie) Google Drive przez rclone, pilnuje retencji, robi test odtwarzania i zapisuje manifest.json, który czyta
 # panel admina (konsola › Kopie zapasowe). Zlecenia z panelu („zrób teraz”, „usuń”) to pliki w requests/ – obsługuje je `tick`.
 #

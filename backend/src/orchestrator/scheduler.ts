@@ -14,6 +14,7 @@ import { sweepUnprocessedWebhooks } from '../services/webhooks.js';
 import { purgeExpiredIdempotencyKeys } from '../services/idempotency.js';
 import { runRetention } from '../services/retention.js';
 import { capacitySnapshot } from './capacity.js';
+import { runDomainCutover } from '../services/domain-cutover.js';
 import { reconcileRoutes } from './routing.js';
 import { purgeSubscription } from './purge.js';
 import { aapsDispatcherTick, type TickResult as AapsTick } from '../services/aaps/dispatcher.js';
@@ -51,6 +52,8 @@ export interface TickReport {
   webhooksSwept: number;
   recovered: number;
   idempotencyPurged: number;
+  /** Instancje, którym skończył się okres starego hosta (router legacy zdjęty, kolumny wyzerowane). */
+  legacyExpired: number;
   errors: string[];
 }
 
@@ -92,7 +95,7 @@ export async function runSchedulerTick(ctx: Ctx): Promise<TickReport> {
 export async function runMaintenanceTick(ctx: Ctx): Promise<MaintenanceReport> {
   const rep: MaintenanceReport = {
     overdue: 0, suspended: 0, warned: 0, purged: 0, reminders: 0, checkoutsExpired: 0, waitlistInvited: 0,
-    health: { checked: 0, unhealthy: 0 }, emails: { sent: 0, failed: 0 }, webhooksSwept: 0, recovered: 0, idempotencyPurged: 0, errors: [],
+    health: { checked: 0, unhealthy: 0 }, emails: { sent: 0, failed: 0 }, webhooksSwept: 0, recovered: 0, idempotencyPurged: 0, legacyExpired: 0, errors: [],
   };
   const safe = safeRunner(ctx, rep.errors);
   await safe('overdue', async () => { rep.overdue = await markOverdue(ctx); });
@@ -102,6 +105,13 @@ export async function runMaintenanceTick(ctx: Ctx): Promise<MaintenanceReport> {
   await safe('reminders', async () => { rep.reminders = await sendRenewalReminders(ctx); });
   await safe('checkoutExpiry', async () => { rep.checkoutsExpired = await expireAbandonedCheckouts(ctx); });
   await safe('waitlist', async () => { rep.waitlistInvited = await retryWaitlisted(ctx); });
+  await safe('legacyHosts', async () => {
+    if (ctx.config.traefik.mode !== 'file' || !ctx.routes) return;
+    const r = await runDomainCutover({
+      db: ctx.db, writer: ctx.routes, config: ctx.config, now: ctx.clock.now(), dryRun: false, action: 'expire',
+    });
+    rep.legacyExpired = r.changed;
+  });
   await safe('routes', async () => { await reconcileRoutes(ctx); });
   await safe('health', async () => { rep.health = await healthCheck(ctx); });
   await safe('webhookSweep', async () => { rep.webhooksSwept = await sweepUnprocessedWebhooks(ctx); });

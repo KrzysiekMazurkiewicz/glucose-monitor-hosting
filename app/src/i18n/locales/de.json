@@ -537,6 +537,8 @@
   "language": "Sprache",
   "last_data": "Letzter Wert",
   "last_health": "Letzte Prüfung",
+  "legacy_copy": "Vorherige Adresse {{host}} kopieren",
+  "legacy_host": "Die vorherige Adresse {{host}} funktioniert bis {{date}}.",
   "legal_draft": "Entwurf – vor dem Start von einer Anwältin bzw. einem Anwalt zu prüfen.",
   "lim_acc_few": "{{n}} Konten",
   "lim_acc_many": "{{n}} Konten",

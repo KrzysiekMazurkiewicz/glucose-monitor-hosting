@@ -25,6 +25,22 @@ describe('Traefik file provider (FileRouteWriter)', () => {
     expect(y).toContain('certResolver: "cf"');
     expect(y).toContain('url: "http://ns-anna-cgm:1337"');
   });
+  it('dwa Host na jednym serwisie: kanoniczny i legacy, te same middleware, bez przekierowania', () => {
+    const y = new FileRouteWriter({ dir, baseDomain: 'example.test', entryPoint: 'web', tls: false, middlewares: ['only-npm@file'] })
+      .render('anna', { legacyHost: 'anna-gh.old.example' });
+    expect(y).toContain('rule: "Host(`anna.example.test`)"');
+    expect(y).toContain('ns-anna-legacy:');
+    expect(y).toContain('rule: "Host(`anna-gh.old.example`)"');
+    expect(y.match(/url: "http:\/\/ns-anna:1337"/g)).toHaveLength(1);
+    expect(y.match(/only-npm@file/g)).toHaveLength(2);
+    expect(y).not.toMatch(/redirect|301|302|permanent/i);
+  });
+  it('primaryHost i legacyHost naraz: proces ze starym BASE_DOMAIN nie kasuje nowego routera', () => {
+    const y = writer().render('anna-cgm', { primaryHost: 'anna-cgm.example.test', legacyHost: 'anna-cgm-gh.old.example' });
+    expect(y).toContain('rule: "Host(`anna-cgm.example.test`)"');
+    expect(y).toContain('rule: "Host(`anna-cgm-gh.old.example`)"');
+    expect(y.match(/url: "http:\/\/ns-anna-cgm:1337"/g)).toHaveLength(1);
+  });
   it('middleware (np. cloudflare-only@file) i tryb bez TLS (TLS kończy NPM)', async () => {
     const y = writer({ middlewares: ['cloudflare-only@file'], tls: false, entryPoint: 'web' }).render('anna-cgm');
     expect(y).toContain('middlewares:\n        - "cloudflare-only@file"');

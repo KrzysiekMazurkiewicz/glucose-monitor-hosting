@@ -101,6 +101,21 @@ describe('openapi <-> backend conformance: 429/500, Problem.code, provisionStep,
     expect(notDocumented).toEqual([]);
   });
 
+  it('Problem.type uses the default ERROR_TYPE_BASE_URL (contract: https://glucarehub.com/problems/)', async () => {
+    expect(spec.components.schemas.Problem.properties.type.description).toContain('https://glucarehub.com/problems/');
+    expect(spec.components.schemas.Problem.properties.type.description).toContain('glucohost.example');
+    h = await createHarness();
+    const bad = await h.app.inject({ method: 'POST', url: '/v1/auth/login', headers: { 'content-type': 'application/json' }, payload: '{nope' });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json().type).toBe('https://glucarehub.com/problems/bad_request');
+  });
+
+  it('ERROR_TYPE_BASE_URL overrides Problem.type, including a base without a trailing slash', async () => {
+    h = await createHarness({ env: { ERROR_TYPE_BASE_URL: 'https://errors.example.test/p' } });
+    const bad = await h.app.inject({ method: 'POST', url: '/v1/auth/login', headers: { 'content-type': 'application/json' }, payload: '{nope' });
+    expect(bad.json().type).toBe('https://errors.example.test/p/bad_request');
+  });
+
   it('the three generic HTTP codes are really emitted as documented (400 bad JSON, 413 oversize, 415 unsupported media type)', async () => {
     h = await createHarness();
     const bad = await h.app.inject({ method: 'POST', url: '/v1/auth/login', headers: { 'content-type': 'application/json' }, payload: '{nope' });

@@ -537,6 +537,8 @@
   "language": "Język",
   "last_data": "Ostatni odczyt",
   "last_health": "Ostatnia kontrola",
+  "legacy_copy": "Kopiuj poprzedni adres {{host}}",
+  "legacy_host": "Poprzedni adres {{host}} działa do {{date}}.",
   "legal_draft": "Szkic – do weryfikacji przez prawnika przed startem.",
   "lim_acc_few": "{{n}} kontach",
   "lim_acc_many": "{{n}} kontach",

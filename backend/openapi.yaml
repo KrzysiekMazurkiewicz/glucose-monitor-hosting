@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: GlucoHost API (nazwa robocza)
+  title: GlucareHub API
   version: 0.1.0
   summary: Backend płatnego hostingu instancji Nightscout
   description: |
@@ -2138,13 +2138,13 @@ components:
       type: apiKey
       in: cookie
       name: gh_session
-      description: 'Docelowa sesja: JWT w cookie httpOnly `gh_session` (SameSite=Lax, Path=/, Secure gdy `COOKIE_SECURE` (domyślnie: NODE_ENV=production), czas życia = czas życia tokenu). Każde POST/PUT/PATCH/DELETE z tym cookie wymaga nagłówka `X-CSRF-Token` równego cookie `gh_csrf` (GET /v1/auth/csrf) – inaczej 403 `csrf_invalid`. Brak/wygasła/unieważniona sesja w cookie → 401 `invalid_token`. Front: `fetch(..., { credentials: "include" })`.'
+      description: 'Docelowa sesja: JWT w cookie httpOnly `gh_session` (SameSite=Lax, Path=/, bez atrybutu Domain – cookie host-only, nie idzie na inne hosty, także `<sub>.` tej samej domeny; Secure gdy `COOKIE_SECURE` (domyślnie: NODE_ENV=production), czas życia = czas życia tokenu). Każde POST/PUT/PATCH/DELETE z tym cookie wymaga nagłówka `X-CSRF-Token` równego cookie `gh_csrf` (GET /v1/auth/csrf) – inaczej 403 `csrf_invalid`. Brak/wygasła/unieważniona sesja w cookie → 401 `invalid_token`. Front: `fetch(..., { credentials: "include" })`.'
   headers:
     SetSessionCookie:
-      description: 'Ustawia `gh_session=<JWT>; HttpOnly; SameSite=Lax; Path=/; Max-Age=<czas życia tokenu>` (+ `Secure` gdy `COOKIE_SECURE`, domyślnie NODE_ENV=production). Token CSRF pobiera się osobno: GET /v1/auth/csrf.'
+      description: 'Ustawia `gh_session=<JWT>; HttpOnly; SameSite=Lax; Path=/; Max-Age=<czas życia tokenu>` (+ `Secure` gdy `COOKIE_SECURE`, domyślnie NODE_ENV=production). Bez atrybutu Domain (host-only). Token CSRF pobiera się osobno: GET /v1/auth/csrf.'
       schema: { type: string }
     SetCsrfCookie:
-      description: 'Ustawia `gh_csrf=<losowy token>; SameSite=Lax; Path=/` (NIE httpOnly – front może go odczytać; + `Secure` gdy `COOKIE_SECURE`, domyślnie w production).'
+      description: 'Ustawia `gh_csrf=<losowy token>; SameSite=Lax; Path=/` (NIE httpOnly – front na tym samym hoście może go odczytać; + `Secure` gdy `COOKIE_SECURE`, domyślnie w production). Bez atrybutu Domain (host-only).'
       schema: { type: string }
     ClearCookies:
       description: 'Czyści `gh_session` i `gh_csrf` (Max-Age=0).'
@@ -2207,7 +2207,10 @@ components:
       type: object
       required: [type, title, status, code]
       properties:
-        type: { type: string, format: uri }
+        type:
+          type: string
+          format: uri
+          description: 'URI typu problemu: `{ERROR_TYPE_BASE_URL}{code}`. Domyślnie `https://glucarehub.com/problems/<code>` (https, ze ścieżką, z końcowym `/`). Zmiana kontraktu 2026-10-04: wcześniej zaślepka `https://glucohost.example/problems/<code>`. Wyjątek: 409 `suspended_by_admin` ma type `…/problems/suspended-by-admin` (myślniki). Front składa ten sam prefiks `https://glucarehub.com/problems/`.'
         title: { type: string }
         status: { type: integer }
         code:
@@ -2646,7 +2649,7 @@ components:
         instanceId: { type: string, format: uuid }
         status: { const: pending }
         payment: { $ref: '#/components/schemas/PaymentInfo' }
-        instanceUrl: { type: string, format: uri }
+        instanceUrl: { type: string, format: uri, description: 'Adres kanoniczny nowej instancji (https + host z BASE_DOMAIN w chwili zamówienia, zapisany jako canonical_host).' }
     Subscription:
       type: object
       required: [id, status, plan, entitlements, billingMode]
@@ -2681,10 +2684,13 @@ components:
             grantedAt: { type: string, format: date-time }
     Instance:
       type: object
+      required: [id, subdomain, url, state, legacyHost, legacyUntil]
       properties:
         id: { type: string, format: uuid }
         subdomain: { type: string }
-        url: { type: string, format: uri }
+        url: { type: string, format: uri, description: 'Kanoniczny adres (https + canonical_host). Front pokazuje to pole i nie składa domeny ze stałej.' }
+        legacyHost: { type: [string, 'null'], description: 'Poprzedni host bez schematu. Serwowany równolegle (ten sam kontener, nie przekierowanie) do legacyUntil. null, gdy nie ma okresu przejściowego albo już minął.' }
+        legacyUntil: { type: [string, 'null'], format: date-time, description: 'Koniec okresu starego hosta. null razem z legacyHost.' }
         state: { enum: [online, stopped, waitlisted, failed, provisioning] }
         healthy: { type: [boolean, 'null'] }
         lastHealthAt: { type: [string, 'null'], format: date-time }
@@ -3266,7 +3272,7 @@ components:
         subscriptionId: { type: string, format: uuid }
         instanceId: { type: string, format: uuid }
         subdomain: { type: string }
-        url: { type: string, format: uri }
+        url: { type: string, format: uri, description: 'Adres kanoniczny instancji (to samo źródło co Instance.url).' }
         kind: { enum: [uploader, linkup, dexcomshare] }
         configured: { type: boolean, description: 'false = jeszcze nie ustawione w panelu (domyślnie telefon)' }
         chosenAtSignup: { type: [string, 'null'], enum: [uploader, linkup, dexcomshare, null], description: 'Wybór z kreatora zamówienia, dopóki źródło nie jest ustawione' }
