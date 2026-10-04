@@ -30,10 +30,13 @@ export async function run() {
       { interval: 'month', currency: 'PLN', priceMinor: 1499, purchasable: true },
       { interval: 'year', currency: 'EUR', priceMinor: 3490, purchasable: true },
     ]) && eq(standard?.intervals, ['month', 'year']) && eq(featureKeys(standard), ['backups', 'export', 'support']), show(priceCells(standard?.prices)));
-  check('public', 'Plus: tylko year/EUR 9900 purchasable true, brak month i innych walut, intervals [year], funkcje aaps_build/backups/export/support',
+  check('public', 'Plus: tylko year/EUR 9900 purchasable false (AAPS_BUILDER_ENABLED wyłączone, plan ma aaps_build), brak month i innych walut, intervals [year], funkcje aaps_build/backups/export/support',
     plus?.tier === 'plus' && eq(plus?.intervals, ['year'])
-    && eq(priceCells(plus?.prices), [{ interval: 'year', currency: 'EUR', priceMinor: 9900, purchasable: true }])
+    && eq(priceCells(plus?.prices), [{ interval: 'year', currency: 'EUR', priceMinor: 9900, purchasable: false }])
     && eq(featureKeys(plus), ['aaps_build', 'backups', 'export', 'support']), show({ intervals: plus?.intervals, cells: priceCells(plus?.prices), features: featureKeys(plus) }));
+  check('public', 'GET /v1/plans Cache-Control = "public, max-age=60" i Vary = "Accept-Language, CF-IPCountry"',
+    (plans as any).headers['cache-control'] === 'public, max-age=60' && (plans as any).headers['vary'] === 'Accept-Language, CF-IPCountry',
+    `cache=${String((plans as any).headers['cache-control'])} vary=${String((plans as any).headers['vary'])}`);
   await db.query(`UPDATE plan_prices SET price_minor=0 WHERE plan_id='plus' AND interval='year' AND currency='EUR'`);
   await db.query(`UPDATE plans SET is_active=false, active=false WHERE id='plus'`);
 

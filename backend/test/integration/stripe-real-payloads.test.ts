@@ -95,6 +95,7 @@ describe('Standard → Plus (przepływy 12 i 12b)', () => {
   async function plusUpgradeStarted() {
     await h.ctx.db.query(`UPDATE plans SET is_active=true, active=true WHERE id='plus'`);
     await h.ctx.db.query(`UPDATE plan_prices SET price_minor=4990 WHERE plan_id='plus' AND currency='EUR'`);
+    h.ctx.config.aaps.enabled = true; // zakup Plusa jest możliwy tylko przy włączonym builderze
     const o = await cardActive();
     const r = await h.api('POST', '/v1/me/upgrade', { token: o.token, headers: { 'idempotency-key': 'plus-switch-real-1' }, body: { planId: 'plus', interval: 'year', currency: 'EUR', method: 'card' } });
     expect(r.status).toBe(201);

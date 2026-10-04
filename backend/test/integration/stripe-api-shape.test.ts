@@ -135,6 +135,7 @@ describe('przejście na płatny plan i Plus: subskrypcja u dostawcy z parent.sub
     await h.ctx.db.query(`UPDATE accounts SET role='admin' WHERE id=$1`, [admin.accountId]);
     await h.ctx.db.query(`UPDATE plans SET is_active=true, active=true WHERE id='plus'`);
     await h.ctx.db.query(`UPDATE plan_prices SET price_minor=12000 WHERE plan_id='plus' AND currency='EUR'`);
+    h.ctx.config.aaps.enabled = true; // zakup Plusa jest możliwy tylko przy włączonym builderze
     const o = await placeOrder(h);
     await deliver('checkout.session.completed', StripeFixtures.checkoutSubscriptionCompleted({ sessionId: 'cs_std', subscriptionId: o.subscriptionId, providerSubId: 'sub_std_old' }));
     await deliver('invoice.paid', StripeFixtures.invoicePaid({ invoiceId: 'in_std', subscriptionId: o.subscriptionId, providerSubId: 'sub_std_old', amount: 349, currency: 'eur', periodStart: h.clock.now(), periodEnd: new Date(h.clock.now().getTime() + 31 * DAY), reason: 'subscription_create' }));

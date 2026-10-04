@@ -212,6 +212,7 @@ describe('Plus tylko roczny i snapshot ceny', () => {
     const again = await placeOrder(h, { planId: 'standard-month-eur' });
     await payRecurring(h, again, { providerSubId: 'sub_std_keep', amount: 349 });
     await h.queue.drain();
+    h.ctx.config.aaps.enabled = true; // zakup Plusa jest możliwy tylko przy włączonym builderze
     const sw = await h.api('POST', '/v1/me/upgrade', {
       token: again.token, headers: idem(),
       body: { planId: 'plus', interval: 'year', currency: 'EUR', method: 'card' },
@@ -431,5 +432,170 @@ describe('uprawnienia planu', () => {
     const again = await h.api('POST', '/v1/me/aaps/builds', { token: u.token, headers: idem(), body: body(plusOrder.subscriptionId, plusKey.id) });
     expect(again.status).toBe(403);
     expect(again.json.code).toBe('aaps_build_not_entitled');
+  });
+});
+
+const PROBLEM = 'application/problem+json';
+const priceCells = (prices: Record<string, Record<string, { purchasable?: boolean; priceMinor?: number }>> | undefined) =>
+  Object.entries(prices ?? {}).flatMap(([interval, byCur]) =>
+    Object.entries(byCur).map(([currency, cell]) => ({ interval, currency, purchasable: cell.purchasable, priceMinor: cell.priceMinor })),
+  );
+
+async function plusOnSale() {
+  await enablePlus(9900);
+  await h.ctx.db.query(`UPDATE plan_prices SET price_minor=39900, edited_at=now() WHERE plan_id='plus' AND interval='year' AND currency='PLN'`);
+  await h.ctx.db.query(`UPDATE plan_prices SET price_minor=10900, edited_at=now() WHERE plan_id='plus' AND interval='year' AND currency='USD'`);
+}
+
+describe('plan z aaps_build przy wyłączonym builderze', () => {
+  it('GET /v1/plans: komórki planu z aaps_build mają purchasable false, Standard zostaje kupowalny, Cache-Control public 60 s', async () => {
+    expect(h.ctx.config.aaps.enabled).toBe(false);
+    await plusOnSale();
+    const listed = await h.api('GET', '/v1/plans');
+    expect(listed.status).toBe(200);
+    expect(listed.headers['cache-control']).toBe('public, max-age=60');
+    const plus = listed.json.items.find((p: { id: string }) => p.id === 'plus');
+    const standard = listed.json.items.find((p: { id: string }) => p.id === 'standard');
+    expect(plus.features.map((f: { key: string }) => f.key)).toContain('aaps_build');
+    expect(priceCells(plus.prices).map((c) => c.purchasable)).toEqual([false, false, false]);
+    expect(priceCells(plus.prices).map((c) => `${c.interval}/${c.currency}:${c.priceMinor}`).sort()).toEqual(['year/EUR:9900', 'year/PLN:39900', 'year/USD:10900']);
+    expect(priceCells(standard.prices).every((c) => c.purchasable === true)).toBe(true);
+    expect(standard.features.map((f: { key: string }) => f.key)).not.toContain('aaps_build');
+
+    await h.ctx.db.query(`INSERT INTO plan_features (plan_id, feature_key) VALUES ('standard', 'aaps_build') ON CONFLICT DO NOTHING`);
+    const after = await h.api('GET', '/v1/plans');
+    const stdBlocked = after.json.items.find((p: { id: string }) => p.id === 'standard');
+    expect(priceCells(stdBlocked.prices).every((c) => c.purchasable === false)).toBe(true);
+  });
+
+  it('POST /v1/checkout planu z aaps_build → 422 plan_unavailable (problem+json) i nic nie powstaje; Standard nadal 201', async () => {
+    await plusOnSale();
+    const u = await h.signup();
+    const blocked = await h.api('POST', '/v1/checkout', {
+      token: u.token, headers: idem(),
+      body: { planId: 'plus', interval: 'year', currency: 'EUR', subdomain: 'plusoff', apiSecret: 'my-very-secret-api-123', method: 'card' },
+    });
+    expect(blocked.status).toBe(422);
+    expect(blocked.headers['content-type']).toContain(PROBLEM);
+    expect(blocked.json).toMatchObject({
+      status: 422, code: 'plan_unavailable', feature: 'aaps_build',
+      type: 'https://glucohost.example/problems/plan_unavailable',
+    });
+    expect((await h.ctx.db.query('SELECT count(*)::int AS n FROM subscriptions')).rows[0].n).toBe(0);
+    expect(h.payments.checkouts).toHaveLength(0);
+
+    const pln = await h.api('POST', '/v1/checkout', {
+      token: u.token, headers: idem(),
+      body: { planId: 'plus', interval: 'year', currency: 'PLN', subdomain: 'pluspln', apiSecret: 'my-very-secret-api-123', method: 'blik' },
+    });
+    expect(pln.status).toBe(422);
+    expect(pln.json.code).toBe('plan_unavailable');
+
+    const std = await h.api('POST', '/v1/checkout', {
+      token: u.token, headers: idem(),
+      body: { planId: 'standard-month-eur', subdomain: 'stdok', apiSecret: 'my-very-secret-api-123', method: 'card' },
+    });
+    expect(std.status).toBe(201);
+
+    await h.ctx.db.query(`INSERT INTO plan_features (plan_id, feature_key) VALUES ('standard', 'aaps_build') ON CONFLICT DO NOTHING`);
+    const u2 = await h.signup();
+    const stdBlocked = await h.api('POST', '/v1/checkout', {
+      token: u2.token, headers: idem(),
+      body: { planId: 'standard-month-eur', subdomain: 'stdblk', apiSecret: 'my-very-secret-api-123', method: 'card' },
+    });
+    expect(stdBlocked.status).toBe(422);
+    expect(stdBlocked.json.code).toBe('plan_unavailable');
+    expect(stdBlocked.json.feature).toBe('aaps_build');
+  });
+
+  it('POST /v1/me/upgrade na plan z aaps_build → 422 plan_unavailable; Plus miesięczny nadal plus_yearly_only', async () => {
+    await plusOnSale();
+    const u = await h.signup();
+    const trial = await h.api('POST', '/v1/checkout', {
+      token: u.token, headers: idem(),
+      body: { planId: 'trial-14d', subdomain: 'upoff', apiSecret: 'free-secret-1234567', method: 'card' },
+    });
+    expect(trial.status).toBe(202);
+    await h.queue.drain();
+    expect((await subRow(h, trial.json.subscriptionId)).status).toBe('active');
+    const before = h.payments.checkouts.length;
+    const up = await h.api('POST', '/v1/me/upgrade', {
+      token: u.token, headers: idem(),
+      body: { planId: 'plus', interval: 'year', currency: 'EUR', method: 'card' },
+    });
+    expect(up.status).toBe(422);
+    expect(up.headers['content-type']).toContain(PROBLEM);
+    expect(up.json).toMatchObject({ status: 422, code: 'plan_unavailable', feature: 'aaps_build' });
+    expect(h.payments.checkouts).toHaveLength(before);
+    expect((await subRow(h, trial.json.subscriptionId)).plan_id).toBe('trial');
+
+    const month = await h.api('POST', '/v1/me/upgrade', {
+      token: u.token, headers: idem(),
+      body: { planId: 'plus', interval: 'month', currency: 'EUR', method: 'card' },
+    });
+    expect(month.status).toBe(422);
+    expect(month.json.code).toBe('plus_yearly_only');
+  });
+
+  it('openapi i CONTRACT-DIFF opisują plan_unavailable oraz Cache-Control listy planów', () => {
+    const spec = parse(readFileSync(new URL('../../openapi.yaml', import.meta.url), 'utf8'));
+    const diff = readFileSync(new URL('../../CONTRACT-DIFF.md', import.meta.url), 'utf8');
+    expect(spec.paths['/v1/plans'].get.responses['200'].headers['Cache-Control'].schema.const).toBe('public, max-age=60');
+    expect(spec.paths['/v1/plans'].get.description).toContain('AAPS_BUILDER_ENABLED');
+    expect(spec.paths['/v1/checkout'].post.description).toContain('plan_unavailable');
+    expect(spec.paths['/v1/me/upgrade'].post.description).toContain('plan_unavailable');
+    expect(spec.components.schemas.PlanPrice.properties.purchasable.description).toContain('aaps_build');
+    expect(spec.components.schemas.Problem.properties.code.description).toContain('plan_unavailable');
+    expect(spec.components.schemas.Problem.properties.feature.enum).toEqual(['aaps_build']);
+    expect(diff).toContain('plan_unavailable');
+    expect(diff).toContain('GET /v1/plans: Cache-Control public, max-age=60');
+  });
+});
+
+describe('plan z aaps_build przy włączonym builderze', () => {
+  it('GET /v1/plans, checkout i upgrade Plusa działają jak dotąd (purchasable true, 201)', async () => {
+    await h.close();
+    h = await createHarness({ env: { AAPS_BUILDER_ENABLED: 'true' } });
+    expect(h.ctx.config.aaps.enabled).toBe(true);
+    await plusOnSale();
+    const listed = await h.api('GET', '/v1/plans');
+    expect(listed.headers['cache-control']).toBe('public, max-age=60');
+    const plus = listed.json.items.find((p: { id: string }) => p.id === 'plus');
+    const standard = listed.json.items.find((p: { id: string }) => p.id === 'standard');
+    expect(priceCells(plus.prices).every((c) => c.purchasable === true)).toBe(true);
+    expect(priceCells(standard.prices).every((c) => c.purchasable === true)).toBe(true);
+
+    const u = await h.signup();
+    const bought = await h.api('POST', '/v1/checkout', {
+      token: u.token, headers: idem(),
+      body: { planId: 'plus', interval: 'year', currency: 'EUR', subdomain: 'pluson', apiSecret: 'my-very-secret-api-123', method: 'card' },
+    });
+    expect(bought.status).toBe(201);
+    expect(bought.json.payment.amountMinor).toBe(9900);
+
+    const trialUser = await h.signup();
+    const trial = await h.api('POST', '/v1/checkout', {
+      token: trialUser.token, headers: idem(),
+      body: { planId: 'trial-14d', subdomain: 'upon', apiSecret: 'free-secret-1234567', method: 'card' },
+    });
+    expect(trial.status).toBe(202);
+    await h.queue.drain();
+    const up = await h.api('POST', '/v1/me/upgrade', {
+      token: trialUser.token, headers: idem(),
+      body: { planId: 'plus', interval: 'year', currency: 'USD', method: 'card' },
+    });
+    expect(up.status).toBe(201);
+    expect(up.json.payment.amountMinor).toBe(10900);
+    expect(up.json.payment.currency).toBe('USD');
+
+    h.ctx.payments.purchasablePrice = () => false;
+    const hidden = await h.api('GET', '/v1/plans');
+    expect(hidden.json.items.find((p: { id: string }) => p.id === 'plus').prices.year.EUR.purchasable).toBe(false);
+    const denied = await h.api('POST', '/v1/checkout', {
+      token: trialUser.token, headers: idem(),
+      body: { planId: 'plus', interval: 'year', currency: 'EUR', subdomain: 'plusnop', apiSecret: 'my-very-secret-api-123', method: 'card' },
+    });
+    expect(denied.status).toBe(422);
+    expect(denied.json.code).toBe('price_not_purchasable');
   });
 });
