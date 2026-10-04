@@ -245,11 +245,17 @@ export function buildsOf(rows: AdminCustomerDto[], now: number): AdminBuildsDto 
   };
 }
 
-export function settingsOf(capacity: { total: number; taken: number; waitlist: number }, seatMax?: number | null): AdminSettingsDto {
+export function settingsOf(
+  capacity: { total: number; taken: number; waitlist: number },
+  seatMax?: number | null,
+  trial?: { days: number; version: number },
+): AdminSettingsDto {
+  const days = trial?.days ?? TRIAL_PERIOD_DAYS;
   return {
     seats: seatMax == null ? { ...capacity } : { ...capacity, max: seatMax },
     prices: [{ plan: 'hosting', amountMinor: PRICE_MINOR.hosting, currency: 'PLN' }, { plan: 'plus', amountMinor: PRICE_MINOR.plus, currency: 'PLN' }],
-    trialDays: TRIAL_PERIOD_DAYS,
+    trialDays: days,
+    trial: { days, version: trial?.version ?? 0, bounds: { min: 0, max: 60 } },
     limits: { buildsPerDay: 3, apkFiles: 5, apkStorageMb: 500, fileDays: 30, dataAfterSuspendDays: 30 },
     admins: [{ email: 'admin@glucohost.example', name: 'Krzysztof M.', role: 'owner' }],
   };

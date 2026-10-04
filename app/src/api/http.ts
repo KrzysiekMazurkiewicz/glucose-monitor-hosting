@@ -478,6 +478,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     createPromoCode: (body) => request<PromoCodeDto>('POST', '/admin/promo-codes', { body }),
     updatePromoCode: (code, body) => request<PromoCodeDto>('PATCH', `/admin/promo-codes/${encodeURIComponent(code)}`, { body }),
     updateAdminSeats: (total) => request<AdminSettingsDto>('PUT', '/admin/settings/seats', { body: { total } }),
+    updateAdminTrial: (body) => request<{ value: { days: number }; version: number }>('PUT', '/admin/settings/trial', { body }),
     getAdminClient: (subscriptionId, o) => get<AdminClientDto>(`/admin/clients/${enc(subscriptionId)}`, o),
     setAdminNote: async (subscriptionId, note) => { await request<void>('PUT', `/admin/clients/${enc(subscriptionId)}/note`, { body: { note } }); },
     updateAapsBuildWindow: (body) => request<AapsBuildWindowAdminDto>('PUT', '/admin/aaps/build-window', { body }),

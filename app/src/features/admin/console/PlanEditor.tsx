@@ -236,7 +236,7 @@ function Editor({ plan, plans, lang, P, onSaved }: { plan: AdminPlanDto; plans: 
     const n = minorAt(interval, currency);
     return Number.isNaN(n) || (n > 0 && n < MIN_CHARGE[currency]);
   }));
-  const badDays = hasTrial && (!Number.isInteger(Number(days)) || Number(days) < 1 || Number(days) > 90);
+  const badDays = hasTrial && (!Number.isInteger(Number(days)) || Number(days) < 0 || Number(days) > 60);
 
   function pricesBody(): AdminPlanUpdate['prices'] {
     if (trial) return undefined;
@@ -271,16 +271,19 @@ function Editor({ plan, plans, lang, P, onSaved }: { plan: AdminPlanDto; plans: 
     setBusy(true);
     setProblem(null);
     try {
+      if (hasTrial && Number(days) !== plan.trialDays) {
+        const settings = await api.getAdminSettings();
+        await api.updateAdminTrial({ days: Number(days), version: settings.trial.version });
+      }
       const body: AdminPlanUpdate = {
         ...(name.trim() !== plan.name ? { name: name.trim() } : {}),
         ...(description.trim() !== plan.description ? { description: description.trim() } : {}),
         ...(active !== plan.active ? { active } : {}),
         ...(recommended !== plan.recommended ? { recommended } : {}),
-        ...(hasTrial && Number(days) !== plan.trialDays ? { trialDays: Number(days) } : {}),
         ...(pricesBody() ? { prices: pricesBody() } : {}),
         ...(withFeatures ? { features, featureRemoval: removal } : {}),
       };
-      await api.updateAdminPlan(plan.id, body);
+      if (Object.keys(body).length > 0) await api.updateAdminPlan(plan.id, body);
       toast(P.saved);
       setConfirm(false);
       onSaved();
@@ -323,7 +326,7 @@ function Editor({ plan, plans, lang, P, onSaved }: { plan: AdminPlanDto; plans: 
         </div>
         {hasTrial ? (
           <label className="grid gap-1.5 text-[0.8rem] font-semibold" data-testid="admin-trial-days">{P.trialDays}
-            <Input type="number" min={1} max={90} value={days} onChange={(e) => setDays(e.target.value)} aria-invalid={badDays} />
+            <Input type="number" min={0} max={60} value={days} onChange={(e) => setDays(e.target.value)} aria-invalid={badDays} />
           </label>
         ) : null}
         {trial ? null : (
