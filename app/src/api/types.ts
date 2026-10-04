@@ -524,10 +524,17 @@ export interface SubscriptionDto {
   grant?: SubscriptionGrantDto | null;
 }
 
+/** why GlucareHub gave the access (the same reasons as the admin console, shown to the customer with a friendly label) */
+export type SubscriptionGrantReason = 'tester' | 'foundation' | 'family' | 'compensation' | 'other';
+
 export interface SubscriptionGrantDto {
   plan: 'hosting' | 'plus';
   until: Iso | null;
   grantedAt: Iso;
+  /** missing on older backends */
+  reason?: SubscriptionGrantReason;
+  /** null / missing = the whole subscription; a list = only these instances (the other people of the subscription show their normal billing) */
+  instanceIds?: string[] | null;
 }
 
 export type InstanceState = 'online' | 'stopped' | 'waitlisted' | 'failed' | 'provisioning';

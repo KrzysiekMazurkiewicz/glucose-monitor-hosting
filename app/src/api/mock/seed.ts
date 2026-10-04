@@ -201,7 +201,7 @@ export interface CustomerSeed {
   /** `scheduled_deletion`: the deletion is scheduled (GDPR request or retention over) → `deletionScheduled` */
   deletionScheduled?: boolean;
   /** access granted by GlucareHub (admin): `until` in days from now, null = no end date */
-  grant?: { plan: 'hosting' | 'plus'; untilDays: number | null };
+  grant?: { plan: 'hosting' | 'plus'; untilDays: number | null; reason?: 'tester' | 'foundation' | 'family' | 'compensation' | 'other'; instanceIds?: string[] | null };
   /**
    * `all` snapshots every toggleable menu screen onto this subscription (a buyer who already had them).
    * Default `plan` copies only the features of the plan they are on.
@@ -247,7 +247,7 @@ export function seedCustomer(db: Db, o: CustomerSeed = {}): void {
     dataRetainedUntil: suspended ? addDaysIso(deletionIn, now) : null,
     deletionScheduled: suspended && !!o.deletionScheduled,
     deletionRequestedByCustomer: suspended && !!o.deletionScheduled && reason === 'payment',
-    grant: o.grant ? { plan: o.grant.plan, until: o.grant.untilDays === null ? null : addDaysIso(o.grant.untilDays, now), grantedAt: addDaysIso(-1, now) } : null,
+    grant: o.grant ? { plan: o.grant.plan, until: o.grant.untilDays === null ? null : addDaysIso(o.grant.untilDays, now), grantedAt: addDaysIso(-1, now), reason: o.grant.reason ?? 'family', instanceIds: o.grant.instanceIds ?? null } : null,
   };
   const instance: InstanceDto = {
     id: 'ins_demo',
