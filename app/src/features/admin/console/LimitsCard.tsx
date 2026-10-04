@@ -56,6 +56,11 @@ function StatusIcon({ status }: { status: CapacityStatus }) {
   return <Icon aria-hidden="true" className="h-4 w-4 shrink-0" />;
 }
 
+/** `mb` is for a non-negative size. A negative remainder (over capacity) keeps the unit of its magnitude. */
+function signedMb(v: number, lang: string): string {
+  return v < 0 ? `−${mb(-v, lang)}` : mb(v, lang);
+}
+
 function issueText(t: TFunction, issue: LimitIssue, min: number, max: number): string {
   if (issue === 'min') return tl(t, 'lim_err_min', { min });
   if (issue === 'max') return tl(t, 'lim_err_max', { max });
@@ -562,7 +567,7 @@ function PreviewPanel({
                 {' · '}
                 {t('lim_disk_worst', { worst: mb(preview.disk.worstCaseMb ?? 0, lang) })}
                 {' · '}
-                {t('lim_disk_free', { free: mb(preview.disk.freeAfterWorstCaseMb ?? 0, lang) })}
+                {t('lim_disk_free', { free: signedMb(preview.disk.freeAfterWorstCaseMb ?? 0, lang) })}
               </p>
             </>
           )}
