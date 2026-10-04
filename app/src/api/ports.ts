@@ -20,6 +20,10 @@ import type {
   AdminRevenueDto,
   AdminServersDto,
   AdminSettingsDto,
+  AdminLimitsPreviewDto,
+  AdminLimitsPreviewRequest,
+  AdminLimitsUpdate,
+  AdminLimitsUpdateResult,
   AdminWebhookDto,
   AdminLoginRequest,
   MarkRefundedResultDto,
@@ -376,6 +380,15 @@ export interface GlucoApi {
   updatePromoCode(code: string, body: { active: boolean }): Promise<PromoCodeDto>;
   /** PUT /v1/admin/settings/seats { total }. 422 `validation_failed` when total is below taken or above the memory budget (`errors[].field` = `total`, code `min` | `max`). */
   updateAdminSeats(total: number): Promise<AdminSettingsDto>;
+  /**
+   * PUT /v1/admin/settings/limits. Partial fields plus required `version`.
+   * 200 `{ limits }` (new version). 409 `stale_version` (`version` is the current one).
+   * 422 `validation_failed` with `errors[{ field, code: min|max|type }]` and `bounds` for the fields that failed.
+   * 403 for Support / Finance.
+   */
+  updateAdminLimits(body: AdminLimitsUpdate): Promise<AdminLimitsUpdateResult>;
+  /** POST /v1/admin/settings/limits/preview. No side effects. Omit `accounts` to preview today’s active accounts. */
+  previewAdminLimits(body: AdminLimitsPreviewRequest, o?: CallOptions): Promise<AdminLimitsPreviewDto>;
   /** GET /v1/admin/clients/{subscriptionId} */
   getAdminClient(subscriptionId: string, o?: CallOptions): Promise<AdminClientDto>;
   /** PUT /v1/admin/clients/{subscriptionId}/note { note } */

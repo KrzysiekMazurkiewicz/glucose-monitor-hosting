@@ -17,6 +17,10 @@ import type {
   AdminRevenueDto,
   AdminServersDto,
   AdminSettingsDto,
+  AdminLimitsPreviewDto,
+  AdminLimitsPreviewRequest,
+  AdminLimitsUpdate,
+  AdminLimitsUpdateResult,
   AdminWebhookDto,
   InstanceDto,
   AdminCustomersQuery,
@@ -121,6 +125,7 @@ import { DEFAULT_LIFE, gearView, SUPPLY_ITEMS, type MockSupplies } from './gear'
 import { mockGlucose } from './glucose';
 import { addDays, emptyShifts, sharedViewOf, shiftsView, todayLocal, type MockShareLink } from './care';
 import { activityOf, buildsOf, clientOf, grantFrom, instancesOf, MOCK_SEAT_HARDWARE, paymentsOf, revenueOf, seedConsole, serversOf, settingsOf, webhooksOf, type MockConsole } from './adminConsole';
+import { countActiveAccounts, limitWriteErrors, limitsState, mergeLimits, previewAdminLimits, type LimitsProbe } from './adminLimits';
 import { AAPS_KEYS_MAX, AAPS_REFRESH_MIN_MS, adminWindowDto, mockNextWindowStart, mockWindowOpen, AAPS_CONSENT_VERSION, AAPS_VERSIONS, demoAaps, downloadDto, listBuilds, liveBuild, newBuild, newKey, seedAaps, stateOf, versionsDto, type MockAaps } from './aaps';
 import { buildCsv, buildJournal, buildMealCards, buildReport, buildTherapy, checkEntry, loopMealAt, normalizeTags, tzOf, unitsOf } from './journal';
 import { PAYMENT_METHOD_TYPES, canTransition } from '../types';
@@ -2427,10 +2432,19 @@ export class MockApi implements GlucoApi {
     return structuredClone(who === 'all' ? all : all.filter((l) => l.who === who));
   }
 
+  private currentLimits() {
+    const stored = this.db.adminLimits;
+    return limitsState(stored?.values, stored?.version ?? 1);
+  }
+
+  private settingsNow(): AdminSettingsDto {
+    return settingsOf(this.adminCapacity(), this.db.seatMax, this.currentLimits(), this.db.adminStaffRole ?? 'owner');
+  }
+
   async getAdminSettings(o?: CallOptions): Promise<AdminSettingsDto> {
     await this.gate(o);
     this.requireAdmin();
-    return structuredClone(settingsOf(this.adminCapacity(), this.db.seatMax));
+    return structuredClone(this.settingsNow());
   }
 
   async updateAdminSeats(total: number): Promise<AdminSettingsDto> {
@@ -2449,7 +2463,42 @@ export class MockApi implements GlucoApi {
     this.db.capacity.total = total;
     this.adminLog(`Limit miejsc w becie: ${total}`, '');
     this.persist(this.db);
-    return structuredClone(settingsOf(this.adminCapacity(), this.db.seatMax));
+    return structuredClone(this.settingsNow());
+  }
+
+  async updateAdminLimits(body: AdminLimitsUpdate): Promise<AdminLimitsUpdateResult> {
+    await this.gate();
+    this.requireAdmin();
+    this.csrfCheck();
+    if ((this.db.adminStaffRole ?? 'owner') !== 'owner') fail('forbidden', 403, 'Only the owner can change limits');
+    const current = this.currentLimits();
+    if (!Number.isInteger(body.version) || body.version !== current.version) {
+      fail('stale_version', 409, 'Limits were changed', { version: current.version });
+    }
+    const { version: _version, ...patch } = body;
+    const invalid = limitWriteErrors(patch);
+    if (invalid) fail('validation_failed', 422, 'Limit is out of range', invalid);
+    const values = mergeLimits(current, patch);
+    const next = limitsState(values, current.version + 1);
+    this.db.adminLimits = { values, version: next.version };
+    this.adminLog('Limity instancji zapisane', '');
+    this.persist(this.db);
+    return { limits: structuredClone(next) };
+  }
+
+  async previewAdminLimits(body: AdminLimitsPreviewRequest, o?: CallOptions): Promise<AdminLimitsPreviewDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    this.csrfCheck();
+    const saved = this.currentLimits();
+    const probe: LimitsProbe = this.db.limitsProbe ?? 'measured';
+    return previewAdminLimits({
+      saved,
+      requested: body.limits,
+      accounts: body.accounts,
+      activeAccounts: countActiveAccounts(this.db.adminCustomers),
+      probe,
+    });
   }
 
   async getAdminPlans(o?: CallOptions): Promise<{ items: AdminPlanDto[] }> {

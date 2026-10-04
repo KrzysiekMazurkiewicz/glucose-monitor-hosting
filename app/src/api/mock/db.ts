@@ -1,6 +1,7 @@
 import type {
   AapsBuildWindowDto,
   AdminCustomerDto,
+  AdminLimitValues,
   AdminEventDto,
   BackupsDto,
   BillingMode,
@@ -166,6 +167,12 @@ export interface Db {
   adminCustomers: AdminCustomerDto[];
   /** admin console state: special access grants, notes, logs (src/api/mock/adminConsole.ts) */
   adminConsole?: MockConsole;
+  /** Saved instance limits (PUT /v1/admin/settings/limits). Missing → the defaults at version 1. */
+  adminLimits?: { values: AdminLimitValues; version: number };
+  /** Preview averages and whether free disk space can be measured. */
+  limitsProbe?: 'measured' | 'assumed' | 'unknown';
+  /** Role of the signed-in admin on the Settings screen. Support and Finance cannot write limits (403). */
+  adminStaffRole?: 'owner' | 'support' | 'finance';
   events: AdminEventDto[];
   /** observable side-effect counters (used by tests to prove idempotency) */
   counters: {
