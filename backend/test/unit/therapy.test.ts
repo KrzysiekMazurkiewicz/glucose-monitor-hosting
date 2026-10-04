@@ -27,7 +27,7 @@ describe('Nightscout profile and temp basals', () => {
     expect(buildProfile([{ store: { X: { basal: [] } } }])).toBeNull();
   });
 
-  it('buildTempBasals: absolute or rate, duration in minutes or ms; percent-only skipped; own GlucoHost entries never archived', () => {
+  it('buildTempBasals: absolute or rate, duration in minutes or ms; percent-only skipped; own entries (GlucareHub and the former GlucoHost) never archived', () => {
     const t = buildTempBasals([
       { eventType: 'Temp Basal', created_at: '2026-03-10T02:00:00Z', absolute: 0.3, duration: 30 },
       { eventType: 'Temp Basal', created_at: '2026-03-10T01:00:00Z', rate: 1.2, durationInMilliseconds: 1_800_000 },
@@ -35,7 +35,11 @@ describe('Nightscout profile and temp basals', () => {
       { eventType: 'Meal Bolus', created_at: '2026-03-10T04:00:00Z', carbs: 20 },
     ]);
     expect(t.map((x) => [x.rate, x.minutes])).toEqual([[1.2, 30], [0.3, 30]]);
-    expect(buildTreatments([{ eventType: 'Note', created_at: '2026-03-10T04:00:00Z', notes: 'x', enteredBy: 'GlucoHost' }, { eventType: 'Note', created_at: '2026-03-10T04:00:00Z', notes: 'y' }])).toHaveLength(1);
+    expect(buildTreatments([
+      { eventType: 'Note', created_at: '2026-03-10T04:00:00Z', notes: 'x', enteredBy: 'GlucareHub' },
+      { eventType: 'Note', created_at: '2026-03-10T04:00:00Z', notes: 'w', enteredBy: 'GlucoHost' }, // wpis zapisany przed zmianą marki: nadal własny, nie wraca do archiwum jako duble
+      { eventType: 'Note', created_at: '2026-03-10T04:00:00Z', notes: 'y' },
+    ])).toHaveLength(1);
   });
 
   it('basal by day: the schedule, temp basals override it until they end or the next one starts (UTC day)', () => {
@@ -60,7 +64,7 @@ describe('Nightscout profile and temp basals', () => {
 describe('journal → Nightscout documents (safety)', () => {
   it('a meal is a text note by default – no carbs field the loop could use', () => {
     const d = treatmentDoc(entry({ kind: 'meal', title: 'Obiad', carbs: '45', tags: ['szkoła'], note: 'pizza' }), { values: false, locale: 'pl' });
-    expect(d).toMatchObject({ eventType: 'Note', enteredBy: 'GlucoHost', created_at: '2026-03-10T11:30:00.000Z', glucohost_id: '11111111-1111-1111-1111-111111111111', identifier: '11111111-1111-1111-1111-111111111111' });
+    expect(d).toMatchObject({ eventType: 'Note', enteredBy: 'GlucareHub', created_at: '2026-03-10T11:30:00.000Z', glucohost_id: '11111111-1111-1111-1111-111111111111', identifier: '11111111-1111-1111-1111-111111111111' });
     expect(d).not.toHaveProperty('carbs');
     expect(d.notes).toBe('Posiłek: Obiad · 45 g węglowodanów #szkoła – pizza');
     const ins = treatmentDoc(entry({ kind: 'insulin', insulin: 3.5 }), { values: false, locale: 'en' });
@@ -108,7 +112,7 @@ describe('profile editor', () => {
     const at = new Date('2026-03-10T10:00:00Z');
     const prof = { name: 'Szkoła', units: 'mmol' as const, timezone: 'Europe/Warsaw', dia: 5, basal: body.basal, carbRatio: body.carbRatio, sens: [{ min: 0, value: 45 }], targetLow: [{ min: 0, value: 100 }], targetHigh: [{ min: 0, value: 120 }], startDate: null };
     const doc = profileDoc(prof, at) as any;
-    expect(doc).toMatchObject({ defaultProfile: 'Szkoła', startDate: at.toISOString(), units: 'mmol', enteredBy: 'GlucoHost' });
+    expect(doc).toMatchObject({ defaultProfile: 'Szkoła', startDate: at.toISOString(), units: 'mmol', enteredBy: 'GlucareHub' });
     expect(doc.store['Szkoła'].basal[1]).toEqual({ time: '06:30', value: 0.8, timeAsSeconds: 23400 });
     expect(doc.store['Szkoła'].sens[0].value).toBe(2.5);
     const back = buildProfile([doc])!;

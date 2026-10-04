@@ -65,7 +65,7 @@ function Ice({ t }: { t: PreviewText }) {
         <div className="p-5">
           <b className="text-[1.25rem]">{s.name}</b><span className="mb-4 block text-muted">{s.meta}</span>
           <Kv rows={s.rows} />
-          <div className="mt-4 flex items-center gap-4"><QrBox label="QR" /><code className="break-all text-[0.8rem] text-muted">glucohost.eu/ice/Qp7Zr2Kx9mWc4Tn8</code></div>
+          <div className="mt-4 flex items-center gap-4"><QrBox label="QR" /><code className="break-all text-[0.8rem] text-muted">glucarehub.com/ice/Qp7Zr2Kx9mWc4Tn8</code></div>
         </div>
       </div>
       <div className="flex flex-wrap gap-2">{s.actions.map((a) => <Off key={a}>{a}</Off>)}</div>

@@ -15,10 +15,10 @@ export function rowsOf(me: MeDto | null | undefined): Row[] {
   return list.filter((x) => x.subscription.status !== 'deleted').map((x) => ({ sub: x.subscription, instance: x.instance }));
 }
 
-/** access granted by GlucoHost (admin) and still running: no trial countdown, nothing to pay */
+/** access granted by GlucareHub (admin) and still running: no trial countdown, nothing to pay */
 export const isGranted = (sub: SubscriptionDto) => !!sub.grant;
 
-/** a free plan the customer has to replace with a paid one – not when GlucoHost granted the access */
+/** a free plan the customer has to replace with a paid one – not when GlucareHub granted the access */
 export const isTrial = (sub: SubscriptionDto) => sub.plan.priceMinor === 0 && !isGranted(sub);
 
 /** what the customer can do about the payment of one instance; `renew` = pay ahead (manual renewal), opens the same dialog as `pay` */

@@ -851,7 +851,7 @@ paths:
     put:
       tags: [me]
       summary: Zapis karty szkolnej
-      description: Instrukcje pisze rodzic (GlucoHost nie udziela porad medycznych). Próg wysoki co najmniej 40 mg/dL nad niskim – inaczej 422 (`highThreshold`, `order`). Do 4 telefonów. `showValue` – czy nauczycielka widzi liczbę (pominięte = bez zmian, nowa karta `true`).
+      description: Instrukcje pisze rodzic (GlucareHub nie udziela porad medycznych). Próg wysoki co najmniej 40 mg/dL nad niskim – inaczej 422 (`highThreshold`, `order`). Do 4 telefonów. `showValue` – czy nauczycielka widzi liczbę (pominięte = bez zmian, nowa karta `true`).
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
       requestBody:
@@ -1163,7 +1163,7 @@ paths:
       tags: [me]
       summary: Ustawienia osoby – dziennik w Nightscoucie, zapis wartości węglowodanów / insuliny, pobieranie terapii
       description: |
-        `journalToNightscout` (domyślnie true): wpisy dziennika trafiają do Nightscouta (`/api/v1/treatments`, `enteredBy: GlucoHost`) – posiłek i insulina jako notatka tekstowa (eventType `Note`, bez pól `carbs` / `insulin`), ruch jako `Exercise`.
+        `journalToNightscout` (domyślnie true): wpisy dziennika trafiają do Nightscouta (`/api/v1/treatments`, `enteredBy: GlucareHub`; wpisy zapisane wcześniej jako `GlucoHost` są nadal rozpoznawane) – posiłek i insulina jako notatka tekstowa (eventType `Note`, bez pól `carbs` / `insulin`), ruch jako `Exercise`.
         `valuesToNightscout` (domyślnie false): węglowodany i insulina jako wartości (`Carb Correction`, `Correction Bolus`). `valuesActive` – faktycznie zapisywane: włączone, potwierdzone i bez pętli (aktywność pętli w ostatnich 7 dniach blokuje zapis wartości; wpisy wracają wtedy do notatek tekstowych).
         `readTherapy` (domyślnie true): orchestrator pobiera profil Nightscouta (bazy, przeliczniki, wrażliwość, cele, DIA) i bazy tymczasowe pętli – tylko odczyt. `sync` – stan kolejki zapisu.
       security: [{ bearer: [] }, { cookieAuth: [] }]
@@ -2676,7 +2676,7 @@ components:
         deletionRequestedByCustomer: { type: boolean }
         grant:
           type: [object, 'null']
-          description: 'Dostęp przyznany przez GlucoHost (admin) – plan bez płatności. Póki trwa, koniec okresu nie przestawia subskrypcji w past_due, nie ma przypomnień o płatności, a renewalRequired=false. null = brak aktywnego dostępu.'
+          description: 'Dostęp przyznany przez GlucareHub (admin) – plan bez płatności. Póki trwa, koniec okresu nie przestawia subskrypcji w past_due, nie ma przypomnień o płatności, a renewalRequired=false. null = brak aktywnego dostępu.'
           required: [plan, until, grantedAt]
           properties:
             plan: { enum: [hosting, plus] }
@@ -3343,7 +3343,7 @@ components:
       additionalProperties: false
       required: [dia, basal, carbRatio, sens, targets]
       properties:
-        name: { type: string, minLength: 1, maxLength: 40, default: GlucoHost }
+        name: { type: string, minLength: 1, maxLength: 40, default: GlucareHub }
         confirmLoop: { const: true, description: 'wymagane, gdy osoba ma pętlę' }
         dia: { type: number, minimum: 2, maximum: 10 }
         basal: { $ref: '#/components/schemas/ProfileBlocks' }

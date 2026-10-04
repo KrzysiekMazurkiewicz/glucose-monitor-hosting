@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
 import type { ProblemDetails, ProfileBlockDto, ProfileInput, TherapyDto } from '@/api/types';
+import { config } from '@/config';
 import { useLive } from '@/components/Live';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
@@ -131,7 +132,7 @@ function draftOf(t: TherapyDto, lang: string): Draft {
   const rows = (b: ProfileBlockDto[] | undefined, def: string, f: (v: number) => string) => (b?.length ? b.map((x) => ({ min: x.min, v: f(x.value) })) : [{ min: 0, v: def }]);
   const highAt = (min: number) => [...(p?.targetHigh ?? [])].reverse().find((h) => h.min <= min) ?? p?.targetHigh[0];
   return {
-    name: p?.name ?? 'GlucoHost',
+    name: p?.name ?? config.brand,
     dia: nf(p?.dia ?? 5, 1),
     basal: rows(p?.basal, nf(0.5, 2), (v) => nf(v, 3)),
     ratio: rows(p?.carbRatio, '10', (v) => nf(v, 1)),
@@ -173,7 +174,7 @@ function validate(d: Draft, mmol: boolean, S: ReturnType<typeof therapyText>, la
   });
   if (Object.keys(errors).length) return { errors, body: null };
   const r1 = (v: number) => Math.round(v * 10) / 10;
-  return { errors, body: { name: d.name.trim() || 'GlucoHost', dia: dia!, basal, carbRatio, sens: sens.map((b) => ({ ...b, value: r1(b.value) })), targets } };
+  return { errors, body: { name: d.name.trim() || config.brand, dia: dia!, basal, carbRatio, sens: sens.map((b) => ({ ...b, value: r1(b.value) })), targets } };
 }
 
 function TimeSelect({ value, onChange, disabled, label }: { value: number; onChange: (v: number) => void; disabled?: boolean; label: string }) {

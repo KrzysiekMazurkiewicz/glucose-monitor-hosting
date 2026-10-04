@@ -1,4 +1,4 @@
-# GlucoHost (nazwa robocza) – plan UX i wymagania backendu
+# GlucareHub (dawniej robocza nazwa GlucoHost) – plan UX i wymagania backendu
 
 > Nazwa produktu jest **robocza** i zmienia się w jednym miejscu: `prototype/assets/config.js` → `GH.cfg.brand` (domena instancji: `GH.cfg.domain`). Prototyp: `prototype/index.html` (czysty HTML/CSS/JS, zero zasobów zewnętrznych, działa z `file://`). Skróty URL: `?lang=pl|en|de`, `?theme=dark|light`, `?reset=1`, `?noproto=1` (ukrywa menu ekranów prototypu).
 
@@ -129,10 +129,10 @@ Pełna tabela: `research/porownanie-konkurencji.md`.
 | nightscout4u.com | Regular – Yearly | €36 / instancję / rok | 99% uptime, do 5 instancji, zewn. MongoDB, env vars, raporty i eksport, 1,5 GB, priorytetowe wsparcie; +4 GB €5/rok, +9 GB €10/rok | brak danych (są „trial terms”) |
 | ns.10be.de | 1/3/6/12 mies. | €4.99 / €13.99 / €25.99 / €49.99 (od 01.10.2026: 5.99 / 16.99 / 30.99 / 59.99) | unlimited storage/traffic, monitoring, status page, importy, eksport CSV, backupy 47 dni, 99,0% uptime | brak danych |
 
-**Pozycjonowanie GlucoHost (prototyp)**: Standard €3.49/mies. (€34.90/rok) – w środku stawki (10be €4.99–5.99, nightscout.cloud €2, nightscout.pro £3.99, 4u ≈ €3/mies. przy rocznym); wyróżniki: trial 14 dni bez karty, PayPal+BLIK+karta, PL/EN/DE, uczciwe „beta bez SLA”, publiczny status, backupy i eksport w panelu. Ceny w prototypie są testowe.
+**Pozycjonowanie GlucareHub (prototyp)**: Standard €3.49/mies. (€34.90/rok) – w środku stawki (10be €4.99–5.99, nightscout.cloud €2, nightscout.pro £3.99, 4u ≈ €3/mies. przy rocznym); wyróżniki: trial 14 dni bez karty, PayPal+BLIK+karta, PL/EN/DE, uczciwe „beta bez SLA”, publiczny status, backupy i eksport w panelu. Ceny w prototypie są testowe.
 
 ## 9. Ryzyka / do decyzji
 - Prawne: regulamin i polityka prywatności (szkic) – weryfikacja prawnika; dane zdrowotne (art. 9), DPIA; brak roszczeń medycznych.
 - Operacyjne: hosting na QNAP – dostępność łącza/zasilania, backup off-site, limit miejsc zależny od RAM/CPU.
 - Płatności: BLIK recurring w Stripe – potwierdzić dostęp (preview) i wymogi; PayPal recurring w Stripe „may require approval”.
-- Marka: „GlucoHost” to nazwa robocza – sprawdzić dostępność domeny i znaku towarowego.
+- Marka: GlucareHub (dawniej robocza nazwa „GlucoHost”), domena glucarehub.com. Znak towarowy do sprawdzenia.

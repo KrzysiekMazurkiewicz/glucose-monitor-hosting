@@ -184,13 +184,13 @@ describe('Start (/dashboard) and Plan & invoices (/dashboard/billing)', () => {
   });
 });
 
-describe('access granted by GlucoHost (admin › Special access)', () => {
-  it('no end date: "Access from GlucoHost" hero instead of the trial countdown, no "Choose a plan", nothing to pay, no trial days in the menu', async () => {
+describe('access granted by GlucareHub (admin › Special access)', () => {
+  it('no end date: "Access from GlucareHub" hero instead of the trial countdown, no "Choose a plan", nothing to pay, no trial days in the menu', async () => {
     await setupI18n('pl');
     const api = makeApi((db) => seedCustomer(db, { planId: 'trial-14d', billingMode: 'manual_renewal', grant: { plan: 'plus', untilDays: null } }));
     renderApp('/dashboard', api);
     const hero = await screen.findByTestId('start-hero-granted');
-    expect(hero).toHaveTextContent('Dostęp od GlucoHost · Plus');
+    expect(hero).toHaveTextContent('Dostęp od GlucareHub · Plus');
     expect(hero).toHaveTextContent('Bez opłat, bez daty końca');
     expect(screen.getByTestId('start-grant-term')).toHaveTextContent('bezterminowo');
     expect(screen.queryByTestId('start-hero-trial')).not.toBeInTheDocument();
@@ -210,7 +210,7 @@ describe('access granted by GlucoHost (admin › Special access)', () => {
     expect(hero).toHaveTextContent('Bez opłat do');
     expect(screen.getByTestId('start-grant-term')).toHaveTextContent('80');
     await router.navigate('/dashboard/billing');
-    expect(await screen.findByTestId('billing-status')).toHaveTextContent(/Dostęp przyznany przez GlucoHost · do /);
+    expect(await screen.findByTestId('billing-status')).toHaveTextContent(/Dostęp przyznany przez GlucareHub · do /);
     expect(screen.queryByTestId('billing-cta')).not.toBeInTheDocument();
   });
 });

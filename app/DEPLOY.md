@@ -16,7 +16,7 @@ Pliki z `assets/` mają hashe w nazwach: cache `immutable`; `index.html` – `no
 ## 1. Build
 
 ```bash
-VITE_API_MODE=http VITE_API_BASE_URL=https://api.example.com npm run build   # → dist/
+VITE_API_MODE=http VITE_API_BASE_URL=https://api.glucarehub.com npm run build   # → dist/
 ```
 `VITE_API_BASE_URL` to **origin** backendu bez `/v1` (adapter dokleja `/v1`). Puste = ten sam origin (wtedy proxy `/v1/` – przykład niżej). Zmienne `VITE_*` są wkompilowane w build.
 `/mock/checkout/*` istnieje tylko w trybie mock – w buildzie `http` nie ma tej trasy.
@@ -78,7 +78,7 @@ server {
 }
 ```
 
-Wariant B – API na innym hoście (`api.example.com`): usuń `location /v1/`, zbuduj front z `VITE_API_BASE_URL=https://api.example.com` i ustaw na backendzie `CORS_ORIGIN=https://app.example.com`.
+Wariant B – API na innym hoście (`api.glucarehub.com`): usuń `location /v1/`, zbuduj front z `VITE_API_BASE_URL=https://api.glucarehub.com` i ustaw na backendzie `CORS_ORIGIN` na dokładny origin frontu.
 Minimalny fallback (bez cache) to jedna linia: `location / { try_files $uri /index.html; }`.
 
 ## 4. Traefik
@@ -129,7 +129,7 @@ server {
 }
 ```
 
-Build dla tego układu: `VITE_API_BASE_URL=` (puste, ten sam origin). Jeśli wolisz API pod `api.example.com`, dodaj drugi router z `Host(...)` i zbuduj front z pełnym originem + `CORS_ORIGIN`.
+Build dla tego układu: `VITE_API_BASE_URL=` (puste, ten sam origin). Jeśli wolisz API pod `api.glucarehub.com`, dodaj drugi router z `Host(...)` i zbuduj front z pełnym originem + `CORS_ORIGIN`.
 
 ## 5. Sprawdzenie po wdrożeniu (curl)
 
@@ -140,5 +140,5 @@ done
 curl -s -o /dev/null -w "%{http_code} (404 oczekiwane)\n" https://app.example.com/assets/nie-ma.js
 curl -s https://app.example.com/v1/billing/capabilities   # {"methods":[…],"blikMode":…,"reminderDays":[…]}
 ```
-Dla originu innego niż API dodatkowo: `curl -si -X OPTIONS https://api.example.com/v1/checkout -H 'Origin: https://app.example.com' -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: content-type,authorization,idempotency-key'` → 204 z `access-control-allow-origin: https://app.example.com`.
+Dla originu innego niż API dodatkowo: `curl -si -X OPTIONS https://api.glucarehub.com/v1/checkout -H 'Origin: https://app.glucarehub.com' -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: content-type,authorization,idempotency-key'` → 204 z `access-control-allow-origin: https://app.glucarehub.com`.
 Lokalnie to samo robi serwer smoke'a (`/workspace/smoke/serve.mjs`): fallback SPA + CORS, patrz `/workspace/smoke/SMOKE.md`.

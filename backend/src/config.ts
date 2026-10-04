@@ -273,7 +273,7 @@ const schema = z.object({
   CHECKOUT_SUCCESS_URL_TEMPLATE: urlTemplate('CHECKOUT_SUCCESS_URL_TEMPLATE'),
   CHECKOUT_CANCEL_URL_TEMPLATE: urlTemplate('CHECKOUT_CANCEL_URL_TEMPLATE'),
 
-  // Tryb testowy GlucoHost: prawdziwe instancje powstają tylko dla planu darmowego (cena 0), plany płatne są wyłączone (404 plan_not_found, brak na GET /v1/plans),
+  // Tryb testowy GlucareHub: prawdziwe instancje powstają tylko dla planu darmowego (cena 0), plany płatne są wyłączone (404 plan_not_found, brak na GET /v1/plans),
   // a limit instancji domyślnie wynosi 3 (nadpisywalny MAX_INSTANCES). Patrz deploy/staging/TEST-MODE-QNAP.md.
   FREE_PLAN_ONLY_TEST_MODE: bool.default(false),
   // Co tworzy orchestrator: docker (prawdziwe kontenery przez docker-guard + prawdziwe Mongo) albo fake (w pamięci procesu; tylko do prób bez Dockera).

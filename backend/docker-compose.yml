@@ -1,4 +1,4 @@
-# GlucoHost – stack produkcyjny/stagingowy. PRZENOŚNY: QNAP (Container Station) ⇄ VPS – różnią się tylko wartości w .env
+# GlucareHub – stack produkcyjny/stagingowy. PRZENOŚNY: QNAP (Container Station) ⇄ VPS – różnią się tylko wartości w .env
 # (BASE_DOMAIN, HOST_ID, NODE_MEMORY_MB/RESERVE). PLIK NIE JEST URUCHAMIANY przez to repo; nie wdrażaj na QNAP bez przeglądu (docs/ORCHESTRATOR.md).
 #
 # Sieci:

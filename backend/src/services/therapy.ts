@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DEFAULT_BRAND } from '../config.js';
 import type { Ctx } from '../ctx.js';
 import { basalByDay, localClock } from './analysis.js';
 import { audit } from './audit.js';
@@ -43,7 +44,7 @@ function timeline<T extends { min: number }>(list: T[], ctx: z.RefinementCtx, pa
 
 /** profil edytowany w panelu: bazy (j/h), przelicznik (g / 1 j), wrażliwość i cele w mg/dL, DIA (h) */
 export const profileBody = z.object({
-  name: z.string().trim().min(1).max(40).default('GlucoHost'),
+  name: z.string().trim().min(1).max(40).default(DEFAULT_BRAND),
   dia: z.number().min(2).max(10),
   basal: z.array(block(15)).min(1).max(48),
   carbRatio: z.array(block(150, 1)).min(1).max(48),

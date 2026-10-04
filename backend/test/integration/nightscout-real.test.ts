@@ -93,7 +93,7 @@ describe.skipIf(!baseUrl || !apiSecret)('prawdziwy Nightscout (NS_REAL_URL)', ()
     expect(new Set(ours.map((d) => d._id)).size).toBe(2);
     for (const id of ids) {
       const doc = ours.find((d) => d.glucohost_id === id);
-      expect(doc).toMatchObject({ eventType: 'Note', enteredBy: 'GlucoHost', identifier: id, glucohost_id: id });
+      expect(doc).toMatchObject({ eventType: 'Note', enteredBy: 'GlucareHub', identifier: id, glucohost_id: id });
       expect(doc!.notes).toContain(notes[ids.indexOf(id)]!);
     }
   });
@@ -114,7 +114,7 @@ describe.skipIf(!baseUrl || !apiSecret)('prawdziwy Nightscout (NS_REAL_URL)', ()
     const docs = await ns('GET', '/api/v1/profile.json?count=10');
     const doc = (docs as { defaultProfile?: string; enteredBy?: string; store?: Record<string, { dia?: number; basal?: { value: number }[] }> }[])
       .find((d) => d.defaultProfile === name);
-    expect(doc).toMatchObject({ enteredBy: 'GlucoHost', defaultProfile: name });
+    expect(doc).toMatchObject({ enteredBy: 'GlucareHub', defaultProfile: name });
     expect(doc!.store![name]).toMatchObject({ dia: 4.5, basal: [{ time: '00:00', value: 0.5, timeAsSeconds: 0 }, { time: '07:00', value: 0.9, timeAsSeconds: 25200 }] });
     const view = await h.api('GET', '/v1/me/therapy', { token });
     expect(view.json.profileEdit).toMatchObject({ state: 'synced' });

@@ -1,6 +1,6 @@
 # glucose-monitor-hosting
 
-Paid Nightscout hosting service (working name: GlucoHost).
+Paid Nightscout hosting service: GlucareHub (https://glucarehub.com/), formerly "GlucoHost". Technical identifiers (package and container names such as `glucohost-backend`, the `glucohost_id` field of Nightscout entries) keep the old spelling on purpose.
 
 - `app/` – React 19 + TypeScript + Tailwind frontend (PL/EN/DE), see `app/README.md` and `app/DEPLOY.md`
 - `backend/` – Fastify + Postgres + Stripe API and orchestrator, see `backend/README.md` and `backend/openapi.yaml`

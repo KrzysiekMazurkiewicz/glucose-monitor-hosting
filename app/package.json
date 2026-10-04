@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "GlucoHost (working name) – frontend for paid Nightscout hosting",
+  "description": "GlucareHub – frontend for paid Nightscout hosting",
   "engines": {
     "node": ">=24"
   },

@@ -470,7 +470,7 @@ export async function getSubscriptionView(ctx: Ctx, accountId: string, subscript
     dataRetainedUntil: status === 'suspended' ? s.delete_after : null, // ustalone z UI: = delete_after
     deletionScheduled: s.status === 'scheduled_deletion',
     deletionRequestedByCustomer: s.deletion_reason === 'gdpr',
-    // dostęp przyznany przez GlucoHost (admin): plan bez płatności, `until` null = bez daty końca; null = brak aktywnego grantu
+    // dostęp przyznany przez GlucareHub (admin): plan bez płatności, `until` null = bez daty końca; null = brak aktywnego grantu
     grant: grant ? { plan: grant.plan, until: grant.until, grantedAt: grant.grantedAt } : null,
   };
   return view;
