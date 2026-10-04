@@ -29,8 +29,12 @@ describe('instanceHost – host = <sub><suffix>.<base domain>', () => {
     expect(cfg.instanceHost('abc')).toBe('abc-gh.xyz-365.com');
     expect(cfg.instanceUrl('abc')).toBe('https://abc-gh.xyz-365.com');
     expect(cfg.config.instanceHostSuffix).toBe('-gh');
-    // the support address / status page stay on VITE_DOMAIN
-    expect(cfg.config.supportEmail).toBe(`help@${cfg.config.domain}`);
+    // the status host stays on VITE_DOMAIN; public mailboxes use CONTACT_DOMAIN, not the instance host
+    expect(`${cfg.config.statusHost}.${cfg.config.domain}`).toBe(`status.${cfg.config.domain}`);
+    expect(cfg.CONTACT_DOMAIN).toBe('glucarehub.com');
+    expect(cfg.config.supportEmail).toBe('support@glucarehub.com');
+    expect(cfg.config.supportEmail).toBe(cfg.CONTACT_EMAILS.support);
+    expect(cfg.config.supportEmail).not.toContain(cfg.config.domain);
   });
 
   it('no suffix when the variable is empty or unset (the default): <sub>.<VITE_DOMAIN>', async () => {

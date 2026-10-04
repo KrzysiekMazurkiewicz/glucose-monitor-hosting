@@ -4,12 +4,15 @@ import { Link } from 'react-router';
 import { useApiMode } from '@/api/context';
 import { config } from '@/config';
 import { FooterVersion } from '@/features/system/FooterVersion';
+import { contactMailboxes } from '@/features/contact/mailboxes';
+import { EmailAddress } from '../EmailAddress';
 import { LogoMark, LogoText } from '../Logo';
 
 export function Footer() {
   const { t } = useTranslation();
   const mode = useApiMode(); // the e-mail preview page is demo material: mock builds only
   const linkCls = 'text-foreground';
+  const mailCls = `${linkCls} inline-block max-w-full hyphens-none break-normal`;
   return (
     <footer className="border-t border-border bg-surface pb-24 pt-10">
       <div className="wrap">
@@ -37,10 +40,22 @@ export function Footer() {
             <ul className="grid gap-1.5">
               <li><Link className={linkCls} to="/terms">{t('terms')}</Link></li>
               <li><Link className={linkCls} to="/privacy">{t('privacy')}</Link></li>
-              <li><a className={linkCls} href={`mailto:${config.supportEmail}`}>{t('contact')}</a></li>
+              <li><Link className={linkCls} to="/contact">{t('contact')}</Link></li>
             </ul>
           </nav>
         </div>
+        <nav aria-label={t('ftr_contact')} className="mt-8" data-testid="footer-emails">
+          <ul className="m-0 flex list-none flex-wrap gap-x-6 gap-y-3 p-0">
+            {contactMailboxes(t).map((box) => (
+              <li key={box.id} className="max-w-full min-w-0">
+                <a className={mailCls} href={`mailto:${box.email}`} aria-label={`${box.title}: ${box.email}`} data-testid={`footer-email-${box.id}`}>
+                  <span className="font-semibold">{box.title}</span>
+                  <span className="block"><EmailAddress email={box.email} /></span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </nav>
         <div role="note" className="mt-7 flex items-start gap-3 rounded-[10px] border border-warn bg-warn-bg p-4">
           <Info aria-hidden="true" className="mt-1 h-5 w-5 shrink-0 text-warn" />
           <p className="m-0"><b>{t('beta_title')}</b> {t('beta_short')}</p>
