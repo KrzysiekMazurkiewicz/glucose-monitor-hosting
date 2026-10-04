@@ -161,6 +161,34 @@ describe('okno starego hosta w orchestratorze', () => {
     }
   });
 
+  it('reconcileRoutes nie ruszy istniejącego pliku instancji bez canonical_host (pominięta przez cutover), nawet po zmianie BASE_DOMAIN', async () => {
+    h = await createHarness({ env: envNew });
+    const dir = await mkdtemp(join(tmpdir(), 'excluded-'));
+    try {
+      await active('route-keep');
+      const old = new FileRouteWriter({
+        dir, baseDomain: 'old.example', hostSuffix: '-gh', entryPoint: h.config.traefik.entryPoint,
+        tls: h.config.traefik.tls, middlewares: h.config.traefik.middlewares,
+      });
+      await old.writeRoute('route-keep');
+      h.ctx.routes = new FileRouteWriter({
+        dir, baseDomain: 'glucarehub.com', hostSuffix: '', entryPoint: h.config.traefik.entryPoint,
+        tls: h.config.traefik.tls, middlewares: h.config.traefik.middlewares,
+      });
+      await h.ctx.db.query(`UPDATE instances SET canonical_host=NULL, legacy_host=NULL, legacy_until=NULL WHERE subdomain='route-keep'`);
+      const before = await readFile(join(dir, 'ns-route-keep.yml'), 'utf8');
+      expect(before).toContain('route-keep-gh.old.example');
+      expect(await reconcileRoutes(h.ctx)).toEqual({ written: 0, removed: 0 });
+      expect(await readFile(join(dir, 'ns-route-keep.yml'), 'utf8')).toBe(before);
+      // brak pliku: dopisany jak dotąd, z hostem z aktualnego BASE_DOMAIN
+      await h.ctx.routes.removeRoute('route-keep');
+      expect(await reconcileRoutes(h.ctx)).toEqual({ written: 1, removed: 0 });
+      expect(await readFile(join(dir, 'ns-route-keep.yml'), 'utf8')).toContain('route-keep.glucarehub.com');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('pad po commicie wygaszenia, a przed zapisem pliku: najbliższy reconcileRoutes zdejmuje stary router', async () => {
     h = await createHarness({ env: envNew });
     const dir = await mkdtemp(join(tmpdir(), 'crash-'));

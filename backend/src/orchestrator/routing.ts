@@ -87,7 +87,10 @@ export async function reconcileRoutes(ctx: Ctx): Promise<{ written: number; remo
     const opts = routeFileOpts(ctx.config, now, row.subdomain, row);
     const writeOpts = opts.legacyHost || opts.primaryHost ? opts : undefined;
     let differs = !present.has(row.subdomain);
-    if (!differs && readable.readRoute && readable.render) {
+    // Istniejący plik przepisujemy po porównaniu treści tylko dla instancji z zapisanym canonical_host (po cutoverze albo założonych po nim).
+    // Bez niego (pominięte przez --except / CUTOVER_EXCLUDE, zawieszone, jeszcze nie migrowane) plik zostaje: render użyłby nowego BASE_DOMAIN
+    // i zdjąłby stary Host bez okna przejściowego i bez maila.
+    if (!differs && row.canonical_host && readable.readRoute && readable.render) {
       const current = await readable.readRoute(row.subdomain);
       differs = current !== readable.render(row.subdomain, writeOpts);
     }
