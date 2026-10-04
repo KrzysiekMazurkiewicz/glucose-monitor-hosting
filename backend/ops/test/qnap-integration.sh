@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || { command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"; echo 'Ten skrypt wymaga bash (tablice). Uruchom: bash qnap-integration.sh' >&2; exit 1; }
 # Testy backendu (w tym integracyjne) na QNAP-ie, bez GitHub Actions i bez ruszania czegokolwiek poza własnymi zasobami.
 #
 # Co tworzy (i tylko to): sieć `ghtest-net`, kontener `ghtest-pg` (Postgres), kontener `ghtest-node` (Node, jednorazowy).
@@ -35,7 +36,7 @@ for n in "$PG" "$ND"; do
 done
 
 cleanup() {
-  docker rm -f "$ND" "$PG" >/dev/null 2>&1 || true
+  docker rm -fv "$ND" "$PG" >/dev/null 2>&1 || true   # -v: usuwa też anonimowy wolumen Postgresa
   docker network rm "$NET" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -58,7 +59,8 @@ else FILES=(test/integration/domain-cutover.test.ts test/integration/traefik-rou
 fi
 
 set +e
-docker run --rm --name "$ND" --network "$NET" --memory "$NODE_MEM" -v "$SRC":/app -w /app \
+docker run --rm --name "$ND" --network "$NET" --memory "$NODE_MEM" -u "$(id -u):$(id -g)" -v "$SRC":/app -w /app \
+  -e HOME=/tmp -e npm_config_cache=/tmp/.npm \
   -e TEST_DATABASE_URL="postgres://postgres:pw@$PG:5432/postgres" -e CI=true \
   "$NODE_IMAGE" bash -c 'npm ci --no-audit --no-fund && npx tsc --noEmit && npx vitest run "$@"' _ ${FILES[@]+"${FILES[@]}"}
 code=$?
