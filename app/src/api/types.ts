@@ -1978,6 +1978,27 @@ export interface HostBackupDto {
   error: string | null;
   targets: { name: 'external_disk' | 'google_drive'; status: HostBackupTargetStatus; error: string | null }[];
 }
+/** The six elements of the last backup, always in this order (openapi HostBackupPanel.components). `config` also covers the stack directory and the vault. */
+export type HostBackupComponentCode = 'postgres' | 'mongo' | 'config' | 'local_disk' | 'google_drive' | 'restore_test';
+export type HostBackupComponentStatus = 'ok' | 'error' | 'disabled' | 'never_run' | 'unknown';
+export interface HostBackupComponentDto {
+  code: HostBackupComponentCode;
+  status: HostBackupComponentStatus;
+  /** when this element was last backed up (or tested) successfully; null = never */
+  last_ok_utc: string | null;
+  /** public detail of a failure, e.g. which .env keys are missing (never a secret); null when there is nothing to add */
+  detail: string | null;
+}
+/**
+ * One thing that stops a restore after losing the NAS (openapi HostBackupDisasterGap). `code` is one of a closed list (see backupReadinessText) but stays a
+ * string so a code added by a newer server still shows; `message` is English and has no secrets – the panel translates by `code` and falls back to it.
+ */
+export interface HostBackupGapDto { code: string; message: string }
+export interface HostBackupDisasterRecoveryDto {
+  /** computed by the API: Postgres, Mongo and config ok, an off-device copy ok and younger than 26 h, a restore test ok and younger than 8 days */
+  ready: boolean;
+  missing: HostBackupGapDto[];
+}
 /** The QNAP backup script's manifest as the panel sees it (snake_case, as in openapi HostBackupPanel). */
 export interface HostBackupPanelDto {
   configured: true;
@@ -1991,4 +2012,8 @@ export interface HostBackupPanelDto {
   last_run: { kind: HostBackupDto['kind'] | null; started_utc: string | null; finished_utc: string | null; status: 'ok' | 'partial' | 'error' | 'running' | null; error: string | null } | null;
   last_request: { type: string | null; id: string | null; status: 'ok' | 'rejected' | 'error' | null; time_utc: string | null; message: string | null } | null;
   storage: { external_disk?: 'ok' | 'error'; google_drive?: 'ok' | 'error' | 'not_configured' } | null;
+  /** status of each element of the last backup (always six); a server older than this field omits it, so the panel treats it as optional at runtime */
+  components: HostBackupComponentDto[];
+  /** can the environment be rebuilt from this backup (computed by the API) */
+  disasterRecovery: HostBackupDisasterRecoveryDto;
 }

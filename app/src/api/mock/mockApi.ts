@@ -2664,12 +2664,19 @@ export class MockApi implements GlucoApi {
         status: (i === 4 ? 'partial' : 'ok') as 'partial' | 'ok', error: i === 4 ? 'google_drive: upload timed out' : null,
         targets: i === 4 ? [both[0]!, { name: 'google_drive' as const, status: 'error' as const, error: 'upload timed out' }] : both,
       }));
+      // the six elements in the order of the contract (HostBackupPanel.components); `detail` of config is what the backup script writes when all is well
+      const part = (code: HostBackupPanelDto['components'][number]['code'], last: string, detail: string | null = null) => ({ code, status: 'ok' as const, last_ok_utc: last, detail });
       this.db.hostBackups = {
         configured: true, updated_at: backups[0]!.created_at, stale: false,
         last_restore_test: { at: at(2), ok: true, detail: 'pg_restore --list i mongorestore --dryRun: OK' },
         backups, pending_requests: [],
         last_run: { kind: 'daily', started_utc: at(0), finished_utc: new Date(Date.parse(at(0)) + 6 * 60_000).toISOString(), status: 'ok', error: null },
         last_request: null, storage: { external_disk: 'ok', google_drive: 'ok' },
+        components: [
+          part('postgres', at(0)), part('mongo', at(0)), part('config', at(0), 'config, vault i katalog stosu w snapshotcie'),
+          part('local_disk', at(0)), part('google_drive', at(0)), part('restore_test', at(2)),
+        ],
+        disasterRecovery: { ready: true, missing: [] },
       };
     }
     return this.db.hostBackups;
