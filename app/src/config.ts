@@ -4,6 +4,7 @@
  * Customer instances live at https://<subdomain><VITE_INSTANCE_HOST_SUFFIX>.<instance base domain> (see instanceHost()).
  * VITE_INSTANCE_BASE_DOMAIN = the domain of the instances (falls back to VITE_DOMAIN); VITE_INSTANCE_HOST_SUFFIX (default empty, e.g. `-gh`) is glued
  * to the customer's name in the same DNS label: `abc` + `-gh` → `abc-gh.xyz-365.com` (backend: INSTANCE_HOST_SUFFIX + BASE_DOMAIN).
+ * Public contact mailboxes use CONTACT_DOMAIN below, not VITE_DOMAIN. Change that one constant to move every inbox.
  */
 export type LangCode = 'en' | 'pl' | 'de';
 export type SoonLangCode = 'es' | 'fr' | 'nl';
@@ -16,6 +17,23 @@ export interface LangOption {
 }
 
 const domain = import.meta.env.VITE_DOMAIN ?? 'glucohost.example';
+
+/**
+ * Domain of the addresses people write to. One value: every entry in CONTACT_EMAILS is built from it.
+ * Not the instance / staging domain (VITE_DOMAIN, VITE_INSTANCE_BASE_DOMAIN).
+ */
+export const CONTACT_DOMAIN = 'glucarehub.com';
+
+/** Public inboxes. No noreply@ — that technical sender is not shown in the UI. */
+export const CONTACT_EMAILS = {
+  support: `support@${CONTACT_DOMAIN}`,
+  hello: `hello@${CONTACT_DOMAIN}`,
+  billing: `billing@${CONTACT_DOMAIN}`,
+  privacy: `privacy@${CONTACT_DOMAIN}`,
+  security: `security@${CONTACT_DOMAIN}`,
+} as const;
+
+export type ContactMailboxId = keyof typeof CONTACT_EMAILS;
 
 /** a DNS label is at most 63 characters – the customer's name and the suffix share one label */
 export const DNS_LABEL_MAX = 63;
@@ -59,7 +77,9 @@ export const config = {
   instanceBaseDomain,
   /** appended to the name inside the DNS label (VITE_INSTANCE_HOST_SUFFIX, default '') */
   instanceHostSuffix,
-  supportEmail: `help@${domain}`,
+  /** Public support inbox. Alias of CONTACT_EMAILS.support (not help@VITE_DOMAIN). */
+  supportEmail: CONTACT_EMAILS.support,
+  contactEmails: CONTACT_EMAILS,
   statusHost: 'status',
   termsVersion: '2026-09-draft-1',
   trialDays: 14,

@@ -46,6 +46,7 @@ const EmailsPage = page(() => import('@/features/emails/EmailsPage'), 'EmailsPag
 const LoginPage = page(() => import('@/features/auth/LoginPage'), 'LoginPage');
 const VerifyPage = page(() => import('@/features/auth/VerifyPage'), 'VerifyPage');
 const NotFound = page(() => import('@/features/NotFound'), 'NotFound');
+const ContactPage = page(() => import('@/features/contact/ContactPage'), 'ContactPage');
 const LegalPage = lazy(async () => ({ default: (await import('@/features/legal/LegalPage')).LegalPage }));
 
 /**
@@ -114,6 +115,7 @@ export const routes: RouteObject[] = [
       { path: 'admin/login', element: <AdminLoginPage /> },
       { path: 'admin/:screen', element: <AdminPage /> },
       { path: 'status', element: <StatusPage /> },
+      { path: 'contact', element: <ContactPage /> },
       { path: 'terms', element: <LegalPage kind="terms" /> },
       { path: 'privacy', element: <LegalPage kind="privacy" /> },
       { path: 'emails', element: <EmailsPage /> },
