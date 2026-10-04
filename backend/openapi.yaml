@@ -1857,6 +1857,60 @@ paths:
         '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/settings/limits:
+    put:
+      tags: [admin]
+      summary: Zapis limitów (częściowy) z optymistyczną wersją
+      description: >
+        Body niesie tylko zmieniane pola oraz wymagane `version` (z GET /v1/admin/settings → limits.version; brak wiersza = 0).
+        Zapis atomowy. Niezgodna wersja → 409 `stale_version` i aktualna `version` (problem+json).
+        Poza granicami albo zły typ → 422 `validation_failed`: dotychczasowy kształt `errors[{field, code: min|max|type, message}]`
+        (message po angielsku, np. `Must be at most N`) oraz addytywnie `bounds` z granicami pól, które nie przeszły.
+        Tylko rola admin (`accounts.panel_role` NULL albo owner). support i finance → 403 `forbidden`.
+        Zapis niczego nie kasuje wstecz: istniejące `file_expires_at` i terminy kasowania kont zostają.
+        Audyt `admin.limits.updated` (stare i nowe wartości pól, bez danych klientów).
+        Ten sam globalny limit żądań co pozostałe trasy /v1/admin. CSRF jak przy innych mutacjach.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminLimitsPut' }
+      responses:
+        '200': { description: Nowy stan limitów, content: { application/json: { schema: { $ref: '#/components/schemas/AdminLimitsState' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/settings/limits/preview:
+    post:
+      tags: [admin]
+      summary: Kalkulator pojemności limitów (bez zapisu)
+      description: >
+        Zero zapisów i zero audytu. `limits` to częściowa symulacja (te same granice i 422 `validation_failed` co PUT, z `errors` i `bounds`).
+        `accounts` to liczba całkowita od 0 do 1000000 włącznie; powyżej → 422 `validation_failed`, `errors[{field: accounts, code: max, message}]`. Pominięte = aktualna liczba kont klientów. Tylko rola admin; support i finance → 403 `forbidden`.
+        Ten sam globalny limit żądań co pozostałe trasy /v1/admin.
+        `avgApkMb` i `avgBuildMinutes` z ostatnich plików i buildów (do 20). Brak danych → stała i `source: assumed`, nigdy `measured`.
+        Wolne miejsce z systemu plików katalogu artefaktów. Gdy odczyt się nie uda: `diskTotalMb` i `diskFreeMb` są null, `disk.status` = `unknown` (bez zgadywania).
+        Status zasobu: ok poniżej 70%, warn od 70% do 100% włącznie, over powyżej 100% (dysk: przyrost względem wolnego miejsca; buildery: minuty względem okna 180).
+        `impacted.byLimit` ma zawsze wszystkie pięć kluczy limitów, liczby całkowite, także 0. Każdy klucz to liczba kont, które ten konkretny limit by przekroczył; konto może być w kilku. `accountsOverNewLimits` to liczba unikalnych kont. `dataAfterSuspendDays` nie mierzy się z plików: konta zawieszone w retencji, których zapisany termin ostrzeżenia jest dalszy niż nowy limit (`warn_deletion_at − suspended_at` > nowy limit), albo 0.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminLimitsPreviewRequest' }
+      responses:
+        '200': { description: Symulacja, content: { application/json: { schema: { $ref: '#/components/schemas/AdminLimitsPreview' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/admin/plans:
     get:
       tags: [admin]
@@ -2156,7 +2210,7 @@ components:
         status: { type: integer }
         code:
           type: string
-          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA. 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). 502 `payment_provider_error` (dostawca płatności odrzucił żądanie albo był nieosiągalny, np. zły klucz Stripe; kod HTTP dostawcy nie jest przekazywany, szczegóły w logu serwera) – `POST /v1/checkout`, `/v1/me/renew`, `/v1/me/upgrade`, `/v1/me/cancel`. Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 422 `plus_yearly_only` / `price_not_purchasable`; 403 `aaps_build_not_entitled` (ta subskrypcja nie ma funkcji `aaps_build`; osoba z Plusem i Standardem buduje tylko dla Plusa) / `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu. Konsola admina – 404 `grant_not_found`; 422 `validation_failed` (PUT /v1/admin/settings/seats, gdy total < zajęte albo total > twardy sufit węzła `seats.max`; dotychczasowy kształt errors[0] (field=total, code=max albo min, message) zostaje; zmiana addytywna, przy przekroczeniu sufitu obok dochodzi pole `max`). Źródła danych – 422 `data_source_rejected` (producent odrzucił logowanie; powód w errors[].code – bad_credentials, terms, privacy_policy, verify_email, wrong_region, no_connection, locked), 429 `check_throttled` (Sprawdź ponownie częściej niż raz na minutę). Alarmy – 404 `recipient_not_found`, 429 `test_throttled` (test częściej niż raz na minutę), 503 `telegram_unavailable` (bot Telegrama nieskonfigurowany). Kody promocyjne – 422 `promo_invalid` (powód w errors[].code), 409 `promo_exists`, 404 `promo_not_found`. Pakiet szkolny – 404 `not_found` (nieznany / wyłączony link nauczycielki). Udostępnianie – 404 `not_found` (nieznany / odwołany / wygasły link), 404 `share_not_found`, 409 `share_limit_reached` (20 aktywnych linków), 401 `pin_required` / `pin_invalid` (z `triesLeft`), 429 `pin_locked` (5 złych PIN-ów, 15 min, `retryAfterSeconds`). Gotowość – 503 `not_ready` (GET /readyz, Postgres lub Redis nie odpowiada; stan w `checks`). Panel backupów hosta – 503 `backup_not_configured` (brak BACKUP_MANIFEST_PATH lub BACKUP_REQUESTS_DIR), 502 `backup_manifest_invalid` (manifest nieczytelny lub niezgodny ze schematem; treść pliku nie wraca w odpowiedzi ani w logu), 404 `backup_not_found`, 409 `last_ok_backup`, 429 `backup_run_too_soon` (nowe zlecenie uruchomienia częściej niż raz na 5 minut; może nieść `retryAfterSeconds`).
+          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA. 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). 502 `payment_provider_error` (dostawca płatności odrzucił żądanie albo był nieosiągalny, np. zły klucz Stripe; kod HTTP dostawcy nie jest przekazywany, szczegóły w logu serwera) – `POST /v1/checkout`, `/v1/me/renew`, `/v1/me/upgrade`, `/v1/me/cancel`. Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 422 `plus_yearly_only` / `price_not_purchasable`; 403 `aaps_build_not_entitled` (ta subskrypcja nie ma funkcji `aaps_build`; osoba z Plusem i Standardem buduje tylko dla Plusa) / `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu. Konsola admina – 404 `grant_not_found`; 422 `validation_failed` (PUT /v1/admin/settings/seats, gdy total < zajęte albo total > twardy sufit węzła `seats.max`; dotychczasowy kształt errors[0] (field=total, code=max albo min, message) zostaje; zmiana addytywna, przy przekroczeniu sufitu obok dochodzi pole `max`). Źródła danych – 422 `data_source_rejected` (producent odrzucił logowanie; powód w errors[].code – bad_credentials, terms, privacy_policy, verify_email, wrong_region, no_connection, locked), 429 `check_throttled` (Sprawdź ponownie częściej niż raz na minutę). Alarmy – 404 `recipient_not_found`, 429 `test_throttled` (test częściej niż raz na minutę), 503 `telegram_unavailable` (bot Telegrama nieskonfigurowany). Kody promocyjne – 422 `promo_invalid` (powód w errors[].code), 409 `promo_exists`, 404 `promo_not_found`. Pakiet szkolny – 404 `not_found` (nieznany / wyłączony link nauczycielki). Udostępnianie – 404 `not_found` (nieznany / odwołany / wygasły link), 404 `share_not_found`, 409 `share_limit_reached` (20 aktywnych linków), 401 `pin_required` / `pin_invalid` (z `triesLeft`), 429 `pin_locked` (5 złych PIN-ów, 15 min, `retryAfterSeconds`). Gotowość – 503 `not_ready` (GET /readyz, Postgres lub Redis nie odpowiada; stan w `checks`). Panel backupów hosta – 503 `backup_not_configured` (brak BACKUP_MANIFEST_PATH lub BACKUP_REQUESTS_DIR), 502 `backup_manifest_invalid` (manifest nieczytelny lub niezgodny ze schematem; treść pliku nie wraca w odpowiedzi ani w logu), 404 `backup_not_found`, 409 `last_ok_backup`, 429 `backup_run_too_soon` (nowe zlecenie uruchomienia częściej niż raz na 5 minut; może nieść `retryAfterSeconds`). 409 `stale_version` (PUT /v1/admin/settings/limits, niezgodna version; odpowiedź niesie aktualną version i nic nie zmienia).
         detail: { type: string }
         instance: { type: string }
         errors:
@@ -2174,6 +2228,17 @@ components:
         currency: { type: string, pattern: '^[A-Z]{3}$', description: 'Tylko dla 422 `currency_not_supported_for_method`: waluta planu, której metoda nie obsługuje (np. EUR)' }
         allowedCurrencies: { type: array, items: { type: string, pattern: '^[A-Z]{3}$' }, description: 'Tylko dla 422 `currency_not_supported_for_method`: waluty obsługiwane przez metodę (dziś BLIK: [PLN]); ta sama lista co `GET /v1/billing/capabilities` → `currencies[method]` bez ograniczenia do aktywnych planów' }
         reason: { type: string, enum: [too_short, too_long, invalid_chars, invalid_edges, reserved], description: 'Tylko dla 422 `subdomain_invalid` (POST /v1/checkout). too_short: < 3 znaki; too_long: > 40; invalid_chars: znak spoza [a-z0-9-] (po zamianie na małe litery); invalid_edges: myślnik na początku/końcu albo `--`; reserved: nazwa zarezerwowana albo prefiks `xn--`. Te same wartości co `reason` w GET /v1/subdomain/{name}/available (tam dodatkowo `taken`).' }
+        bounds:
+          type: object
+          additionalProperties:
+            type: object
+            required: [min, max]
+            properties: { min: { type: integer }, max: { type: integer } }
+          description: 'Addytywnie, obok errors, dla 422 validation_failed na PUT /v1/admin/settings/limits i POST /v1/admin/settings/limits/preview. Granice {min,max} tylko tych pól limitów, które nie przeszły.'
+        version:
+          type: integer
+          minimum: 0
+          description: '409 stale_version na PUT /v1/admin/settings/limits: aktualna wersja wiersza limits. Zapis z niezgodną wersją niczego nie zmienia.'
     AapsBuildWindow:
       type: object
       required: [enabled, start, end, timezone, days]
@@ -3562,13 +3627,17 @@ components:
         trialDays: { type: integer }
         limits:
           type: object
-          required: [buildsPerDay, apkFiles, apkStorageMb, fileDays, dataAfterSuspendDays]
+          description: 'Pola płaskie zostają i pokazują wartość efektywną. bounds, defaults i version są addytywne.'
+          required: [buildsPerDay, apkFiles, apkStorageMb, fileDays, dataAfterSuspendDays, bounds, defaults, version]
           properties:
             buildsPerDay: { type: integer }
             apkFiles: { type: integer }
             apkStorageMb: { type: integer }
             fileDays: { type: integer }
-            dataAfterSuspendDays: { type: integer }
+            dataAfterSuspendDays: { type: integer, description: 'Efektywne RETENTION_DAYS (dni od zawieszenia do maila ostrzegawczego). + DELETION_WARNING_DAYS do purge jest liczone przy zawieszeniu i zostaje w wierszu.' }
+            bounds: { $ref: '#/components/schemas/AdminLimitBounds' }
+            defaults: { $ref: '#/components/schemas/AdminLimitValues' }
+            version: { type: integer, minimum: 0 }
         admins:
           type: array
           items:
@@ -3578,6 +3647,132 @@ components:
               email: { type: string }
               name: { type: string }
               role: { enum: [owner, support, finance] }
+    AdminLimitValues:
+      type: object
+      required: [buildsPerDay, apkFiles, apkStorageMb, fileDays, dataAfterSuspendDays]
+      properties:
+        buildsPerDay: { type: integer, minimum: 1, maximum: 20 }
+        apkFiles: { type: integer, minimum: 1, maximum: 10 }
+        apkStorageMb: { type: integer, minimum: 50, maximum: 2000 }
+        fileDays: { type: integer, minimum: 1, maximum: 90 }
+        dataAfterSuspendDays: { type: integer, minimum: 30, maximum: 90 }
+    AdminLimitBound:
+      type: object
+      required: [min, max]
+      properties: { min: { type: integer }, max: { type: integer } }
+    AdminLimitBounds:
+      type: object
+      required: [buildsPerDay, apkFiles, apkStorageMb, fileDays, dataAfterSuspendDays]
+      properties:
+        buildsPerDay: { $ref: '#/components/schemas/AdminLimitBound' }
+        apkFiles: { $ref: '#/components/schemas/AdminLimitBound' }
+        apkStorageMb: { $ref: '#/components/schemas/AdminLimitBound' }
+        fileDays: { $ref: '#/components/schemas/AdminLimitBound' }
+        dataAfterSuspendDays: { $ref: '#/components/schemas/AdminLimitBound' }
+    AdminLimitsPut:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: { type: integer, minimum: 0 }
+        buildsPerDay: { type: integer, minimum: 1, maximum: 20 }
+        apkFiles: { type: integer, minimum: 1, maximum: 10 }
+        apkStorageMb: { type: integer, minimum: 50, maximum: 2000 }
+        fileDays: { type: integer, minimum: 1, maximum: 90 }
+        dataAfterSuspendDays: { type: integer, minimum: 30, maximum: 90 }
+    AdminLimitsState:
+      type: object
+      required: [value, version]
+      properties:
+        value: { $ref: '#/components/schemas/AdminLimitValues' }
+        version: { type: integer, minimum: 0 }
+    AdminLimitsPreviewRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        limits:
+          type: object
+          additionalProperties: false
+          properties:
+            buildsPerDay: { type: integer, minimum: 1, maximum: 20 }
+            apkFiles: { type: integer, minimum: 1, maximum: 10 }
+            apkStorageMb: { type: integer, minimum: 50, maximum: 2000 }
+            fileDays: { type: integer, minimum: 1, maximum: 90 }
+            dataAfterSuspendDays: { type: integer, minimum: 30, maximum: 90 }
+        accounts: { type: integer, minimum: 0, maximum: 1000000, description: 'Powyżej 1000000 → 422 validation_failed, errors[].field=accounts, code=max.' }
+    AdminLimitsPreview:
+      type: object
+      required: [assumptions, disk, builders, dataAfterSuspend, impacted]
+      properties:
+        assumptions:
+          type: object
+          required: [accounts, avgApkMb, avgBuildMinutes, builderConcurrency, buildWindow, diskTotalMb, diskFreeMb]
+          properties:
+            accounts: { type: integer, minimum: 0 }
+            avgApkMb:
+              type: object
+              required: [value, source]
+              properties:
+                value: { type: number }
+                source: { enum: [measured, assumed] }
+            avgBuildMinutes:
+              type: object
+              required: [value, source]
+              properties:
+                value: { type: number }
+                source: { enum: [measured, assumed] }
+            builderConcurrency: { type: integer, minimum: 1 }
+            buildWindow:
+              type: object
+              required: [start, end, tz, minutes]
+              properties:
+                start: { type: string, enum: ['02:00'] }
+                end: { type: string, enum: ['05:00'] }
+                tz: { type: string, enum: ['Europe/Warsaw'] }
+                minutes: { type: integer, enum: [180] }
+            diskTotalMb: { type: [integer, 'null'], minimum: 0 }
+            diskFreeMb: { type: [integer, 'null'], minimum: 0 }
+        disk:
+          type: object
+          required: [currentUsedMb, worstCaseMb, freeAfterWorstCaseMb, status]
+          properties:
+            currentUsedMb: { type: number }
+            worstCaseMb: { type: number }
+            freeAfterWorstCaseMb: { type: [number, 'null'] }
+            status: { enum: [ok, warn, over, unknown] }
+        builders:
+          type: object
+          required: [worstCaseBuildsPerDay, worstCaseMinutes, windowMinutes, status]
+          properties:
+            worstCaseBuildsPerDay: { type: number }
+            worstCaseMinutes: { type: number }
+            windowMinutes: { type: integer }
+            status: { enum: [ok, warn, over] }
+        dataAfterSuspend:
+          type: object
+          required: [currentMb, worstCaseMb]
+          properties:
+            currentMb: { type: number }
+            worstCaseMb: { type: number }
+        impacted:
+          type: object
+          required: [accountsOverNewLimits, byLimit]
+          properties:
+            accountsOverNewLimits:
+              type: integer
+              minimum: 0
+              description: 'Liczba unikalnych kont, które przekraczają choć jeden zasymulowany limit. Konto policzone w kilku kluczach byLimit liczy się tutaj raz.'
+            byLimit:
+              type: object
+              additionalProperties: false
+              description: 'Zawsze dokładnie te pięć kluczy. Każda wartość to liczba całkowita ≥ 0, także gdy nikt limitu nie przekracza. Klucz liczy konta, które przekroczyłyby ten konkretny limit; to samo konto może wejść do kilku kluczy.'
+              required: [buildsPerDay, apkFiles, apkStorageMb, fileDays, dataAfterSuspendDays]
+              properties:
+                buildsPerDay: { type: integer, minimum: 0, description: 'Konta z większą liczbą buildów liczących się do limitu od lokalnej północy niż zasymulowany buildsPerDay.' }
+                apkFiles: { type: integer, minimum: 0, description: 'Konta z większą liczbą żywych plików APK (done, nieusunięte, file_expires_at w przyszłości) niż zasymulowany apkFiles.' }
+                apkStorageMb: { type: integer, minimum: 0, description: 'Konta, których suma żywych plików APK przekracza zasymulowany apkStorageMb.' }
+                fileDays: { type: integer, minimum: 0, description: 'Konta z żywym plikiem, którego file_expires_at jest później niż coalesce(finished_at, created_at) plus zasymulowany fileDays.' }
+                dataAfterSuspendDays: { type: integer, minimum: 0, description: 'Tego limitu nie da się zmierzyć z plików konta. Liczba unikalnych kont zawieszonych w retencji (status suspended albo scheduled_deletion, deletion_reason=retention), których już zapisany termin ostrzeżenia jest dalszy niż nowy limit: warn_deletion_at − suspended_at > dataAfterSuspendDays. Brak takich kont → 0.' }
     AdminClient:
       type: object
       required: [subscriptionId, createdAt, people, payments, note]

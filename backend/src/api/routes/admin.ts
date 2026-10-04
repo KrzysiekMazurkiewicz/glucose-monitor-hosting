@@ -4,6 +4,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Ctx } from '../../ctx.js';
 import { adminListAccounts, adminListInstances, adminListWebhooks, adminMarkPaymentRefunded, adminResolveWebhook, adminResume, adminRetryProvisioning, adminSuspend, adminUnsuspend } from '../../services/admin.js';
 import { adminActivity, adminBuildDetail, adminBuilds, adminCreateGrant, adminExtendGrant, adminGetClient, adminListGrants, adminListPayments, adminLogs, adminRevenue, adminRevokeGrant, adminServers, adminSetNote, adminSettings, adminUpdateSeats } from '../../services/admin-console.js';
+import { previewAdminLimits, updateAdminLimits } from '../../services/admin-limits.js';
 import { adminGrantBody, adminGrantExtendBody, adminLogsQuery, adminNoteBody, adminSeatsBody, pageQuery, resolveBody, webhookListQuery } from '../schemas.js';
 import { principalOf } from '../app.js';
 import { z } from 'zod';
@@ -49,6 +50,8 @@ export async function registerAdminRoutes(app: FastifyInstance, ctx: Ctx) {
   app.get('/v1/admin/logs', async (req) => adminLogs(ctx, adminLogsQuery.parse(req.query).who));
   app.get('/v1/admin/settings', async () => adminSettings(ctx));
   app.put('/v1/admin/settings/seats', async (req) => adminUpdateSeats(ctx, principalOf(req).accountId, adminSeatsBody.parse(req.body).total));
+  app.put('/v1/admin/settings/limits', async (req) => updateAdminLimits(ctx, principalOf(req).accountId, req.body));
+  app.post('/v1/admin/settings/limits/preview', async (req) => previewAdminLimits(ctx, principalOf(req).accountId, req.body));
   // cennik i kody promocyjne
   app.get('/v1/admin/plans', async () => adminPlans(ctx));
   app.put('/v1/admin/plans/:id', async (req) => adminUpdatePlan(ctx, principalOf(req).accountId, z.object({ id: z.string().min(1).max(64) }).parse(req.params).id, planPatch.parse(req.body ?? {})));
