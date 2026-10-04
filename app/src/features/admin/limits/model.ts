@@ -7,8 +7,9 @@ import type {
   AdminLimitsPreviewDto,
   AdminLimitsState,
   CapacityStatus,
+  ProblemDetails,
 } from '@/api/types';
-import { ADMIN_LIMIT_FIELDS } from '@/api/types';
+import { ADMIN_LIMIT_FIELDS, PREVIEW_ACCOUNTS_MAX } from '@/api/types';
 import { mb } from '@/features/admin/console/shared';
 import { tl } from '@/lib/i18nHelpers';
 
@@ -49,10 +50,29 @@ export function parseWhole(raw: string): number | null {
   const s = raw.trim();
   if (!/^\d+$/.test(s)) return null;
   const n = Number(s);
-  return Number.isInteger(n) ? n : null;
+  return Number.isSafeInteger(n) ? n : null;
 }
 
 export type LimitIssue = 'type' | 'min' | 'max';
+
+/**
+ * Local check for the calculator's account count. There is no local ceiling:
+ * 1_000_000 is valid, and anything above it is sent so the server can answer 422.
+ */
+export function accountsIssue(raw: string): LimitIssue | null {
+  return parseWhole(raw) === null ? 'type' : null;
+}
+
+/** 422 `validation_failed` whose `errors[]` name the `accounts` field. `max` comes from the English message, else the contract ceiling. */
+export function accountsServerIssue(p: ProblemDetails): { issue: LimitIssue; max: number } | null {
+  if (p.status !== 422 || p.code !== 'validation_failed') return null;
+  const err = p.errors?.find((e) => e.field === 'accounts');
+  if (!err) return null;
+  const issue: LimitIssue = err.code === 'min' || err.code === 'max' || err.code === 'type' ? err.code : 'type';
+  const matched = err.message?.match(/(\d+)\s*$/);
+  const parsed = matched ? Number(matched[1]) : Number.NaN;
+  return { issue, max: Number.isSafeInteger(parsed) ? parsed : PREVIEW_ACCOUNTS_MAX };
+}
 
 export function limitIssue(raw: string, bound: AdminLimitBound): LimitIssue | null {
   const n = parseWhole(raw);
@@ -82,17 +102,21 @@ export function diskFillPct(p: AdminLimitsPreviewDto): { now: number; worst: num
   const free = p.assumptions.diskFreeMb;
   const worst = p.disk.worstCaseMb;
   const current = p.disk.currentUsedMb;
-  if (total == null || free == null || worst == null || current == null || total <= 0) return null;
+  if (total == null || free == null || !Number.isFinite(total) || !Number.isFinite(free) || !Number.isFinite(worst) || !Number.isFinite(current) || total <= 0) return null;
   const growth = Math.max(0, worst - current);
   const base = total - free;
-  return { now: (base / total) * 100, worst: ((base + growth) / total) * 100 };
+  const now = (base / total) * 100;
+  const worstPct = ((base + growth) / total) * 100;
+  if (!Number.isFinite(now) || !Number.isFinite(worstPct)) return null;
+  return { now, worst: worstPct };
 }
 
 export function builderFillPct(p: AdminLimitsPreviewDto): number | null {
   const used = p.builders.worstCaseMinutes;
   const cap = p.builders.windowMinutes;
-  if (used == null || cap == null || cap <= 0) return null;
-  return (used / cap) * 100;
+  if (!Number.isFinite(used) || !Number.isFinite(cap) || cap <= 0) return null;
+  const pct = (used / cap) * 100;
+  return Number.isFinite(pct) ? pct : null;
 }
 
 function phrase(t: TFunction, lang: string, table: Record<PluralCat, string>, n: number, extra?: Record<string, unknown>): string {
@@ -101,10 +125,12 @@ function phrase(t: TFunction, lang: string, table: Record<PluralCat, string>, n:
 
 /** “95 z 180 minut” — the unit follows the window (the number after “z”). */
 export function minutesSpan(t: TFunction, lang: string, used: number, window: number): string {
+  if (!Number.isFinite(used) || !Number.isFinite(window)) return '—';
   return tl(t, MIN[pluralCat(lang, window)], { used, window });
 }
 
 export function durationPhrase(t: TFunction, lang: string, totalMinutes: number): string {
+  if (!Number.isFinite(totalMinutes) || totalMinutes < 0) return '—';
   const h = Math.floor(totalMinutes / 60);
   const m = totalMinutes % 60;
   const parts = [h ? phrase(t, lang, HOUR, h) : '', m || !h ? phrase(t, lang, MINUTE, m) : ''].filter(Boolean);
@@ -116,22 +142,20 @@ export function fitSentence(t: TFunction, lang: string, n: number): string {
 }
 
 export function impactSentence(t: TFunction, lang: string, n: number): string {
+  if (!Number.isFinite(n)) return '—';
   if (n <= 0) return tl(t, 'lim_impact_none');
   return phrase(t, lang, IMPACT, n);
 }
 
 /** One sentence from the preview. Sizes and plurals are formatting; the figures come from the server. */
 export function limitsSummary(t: TFunction, lang: string, p: AdminLimitsPreviewDto): string {
-  const accounts = phrase(t, lang, ACC, p.assumptions.accounts);
-  const diskKnown = p.disk.status !== 'unknown' && p.disk.worstCaseMb != null && p.assumptions.diskFreeMb != null;
-  const buildersKnown = p.builders.worstCaseMinutes != null && p.builders.windowMinutes != null && p.builders.status !== 'unknown';
-  const used = diskKnown ? mb(p.disk.worstCaseMb!, lang) : '';
-  const free = diskKnown ? mb(p.assumptions.diskFreeMb!, lang) : '';
-  const minutes = buildersKnown ? minutesSpan(t, lang, p.builders.worstCaseMinutes!, p.builders.windowMinutes!) : '';
-  if (diskKnown && buildersKnown) return tl(t, 'lim_sum', { accounts, used, free, minutes });
-  if (diskKnown) return tl(t, 'lim_sum_disk', { accounts, used, free });
-  if (buildersKnown) return tl(t, 'lim_sum_builders', { accounts, minutes });
-  return tl(t, 'lim_sum_none', { accounts });
+  const accounts = Number.isFinite(p.assumptions.accounts) ? phrase(t, lang, ACC, p.assumptions.accounts) : '—';
+  const minutes = minutesSpan(t, lang, p.builders.worstCaseMinutes, p.builders.windowMinutes);
+  const freeMb = p.assumptions.diskFreeMb;
+  if (p.disk.status !== 'unknown' && freeMb != null) {
+    return tl(t, 'lim_sum', { accounts, used: mb(p.disk.worstCaseMb, lang), free: mb(freeMb, lang), minutes });
+  }
+  return tl(t, 'lim_sum_builders', { accounts, minutes });
 }
 
 export interface Relief {

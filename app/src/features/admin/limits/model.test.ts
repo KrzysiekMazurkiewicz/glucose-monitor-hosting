@@ -10,7 +10,6 @@ function preview(partial: {
   freeMb: number;
   minutes: number;
   window: number;
-  fits?: number;
   impacted?: number;
   disk?: AdminLimitsPreviewDto['disk']['status'];
 }): AdminLimitsPreviewDto {
@@ -20,7 +19,7 @@ function preview(partial: {
       avgApkMb: { value: 40, source: 'measured' },
       avgBuildMinutes: { value: 10, source: 'measured' },
       builderConcurrency: 20,
-      buildWindow: { start: '02:00', end: '05:00', timeZone: 'Europe/Warsaw', minutes: partial.window },
+      buildWindow: { start: '02:00', end: '05:00', tz: 'Europe/Warsaw', minutes: partial.window },
       diskTotalMb: 40960,
       diskFreeMb: partial.freeMb,
     },
@@ -34,11 +33,13 @@ function preview(partial: {
       worstCaseBuildsPerDay: partial.accounts,
       worstCaseMinutes: partial.minutes,
       windowMinutes: partial.window,
-      fitsAccounts: partial.fits ?? partial.accounts,
       status: 'ok',
     },
     dataAfterSuspend: { currentMb: 640, worstCaseMb: 800 },
-    impacted: { accountsOverNewLimits: partial.impacted ?? 0, byLimit: {} },
+    impacted: {
+      accountsOverNewLimits: partial.impacted ?? 0,
+      byLimit: { buildsPerDay: 0, apkFiles: 0, apkStorageMb: 0, fileDays: 0, dataAfterSuspendDays: 0 },
+    },
   };
 }
 

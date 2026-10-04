@@ -26,15 +26,24 @@ export function formatDateTime(iso: Iso | Date, lang: string): string {
   return new Intl.DateTimeFormat(localeOf(lang), { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(iso));
 }
 
-export function formatNumber(n: number, lang: string, digits = 1): string {
+const DASH = '—';
+
+function finite(n: number | null | undefined): n is number {
+  return typeof n === 'number' && Number.isFinite(n);
+}
+
+export function formatNumber(n: number | null | undefined, lang: string, digits = 1): string {
+  if (!finite(n)) return DASH;
   return new Intl.NumberFormat(localeOf(lang), { maximumFractionDigits: digits, minimumFractionDigits: 0 }).format(n);
 }
 
-export function formatPercent(pct: number, lang: string): string {
+export function formatPercent(pct: number | null | undefined, lang: string): string {
+  if (!finite(pct)) return DASH;
   return `${new Intl.NumberFormat(localeOf(lang), { maximumFractionDigits: 1, minimumFractionDigits: 1 }).format(pct)}\u00A0%`;
 }
 
-export function formatBytes(bytes: number, lang: string): string {
+export function formatBytes(bytes: number | null | undefined, lang: string): string {
+  if (!finite(bytes)) return DASH;
   const mb = bytes / (1024 * 1024);
   return `${new Intl.NumberFormat(localeOf(lang), { maximumFractionDigits: 1, minimumFractionDigits: 1 }).format(mb)} MB`;
 }

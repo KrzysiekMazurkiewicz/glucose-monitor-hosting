@@ -624,7 +624,7 @@
   "lim_over_generic": "Lower a limit until the preview is no longer over capacity.",
   "lim_panel": "Will it fit?",
   "lim_range": "Allowed: {{min}}–{{max}}",
-  "lim_readonly": "This role can only view limits. Saving is available to the owner.",
+  "lim_readonly": "These limits are read-only. Saving is available to the owner.",
   "lim_reset": "Restore default",
   "lim_reset_field": "Restore the default for {{field}}",
   "lim_retry": "Try again",

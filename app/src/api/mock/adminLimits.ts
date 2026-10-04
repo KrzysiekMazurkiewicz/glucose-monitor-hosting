@@ -1,12 +1,14 @@
-import type { FieldProblem } from '../types';
-import type {
-  AdminLimitBound,
-  AdminLimitField,
-  AdminLimitValues,
-  AdminLimitsPreviewDto,
-  AdminLimitsState,
-  AssumptionSource,
-  CapacityStatus,
+import {
+  ADMIN_LIMIT_FIELDS,
+  PREVIEW_ACCOUNTS_MAX,
+  type AdminLimitBound,
+  type AdminLimitField,
+  type AdminLimitValues,
+  type AdminLimitsPreviewDto,
+  type AdminLimitsState,
+  type AssumptionSource,
+  type CapacityStatus,
+  type FieldProblem,
 } from '../types';
 
 /**
@@ -42,7 +44,8 @@ const DATA_MB_PER_ACCOUNT_30D = 48;
 const MEASURED = { apkMb: 40, buildMin: 10 };
 const ASSUMED = { apkMb: 25, buildMin: 15 };
 export const BUILDER_CONCURRENCY = 20;
-export const BUILD_WINDOW = { start: '02:00', end: '05:00', timeZone: 'Europe/Warsaw', minutes: 180 };
+/** OpenAPI `assumptions.buildWindow`: `tz`, not `timeZone`. The night window is fixed. */
+export const BUILD_WINDOW = { start: '02:00', end: '05:00', tz: 'Europe/Warsaw', minutes: 180 } as const;
 
 /**
  * Usage of the six active demo accounts, all inside the defaults.
@@ -68,8 +71,19 @@ export function limitsState(values: AdminLimitValues = MOCK_LIMIT_DEFAULTS, vers
   return { ...values, bounds: MOCK_LIMIT_BOUNDS, defaults: { ...MOCK_LIMIT_DEFAULTS }, version };
 }
 
+/** The five limit numbers only. Drops `bounds`, `defaults` and `version` if a full settings object was passed. */
+export function limitValues(saved: AdminLimitValues): AdminLimitValues {
+  return {
+    buildsPerDay: saved.buildsPerDay,
+    apkFiles: saved.apkFiles,
+    apkStorageMb: saved.apkStorageMb,
+    fileDays: saved.fileDays,
+    dataAfterSuspendDays: saved.dataAfterSuspendDays,
+  };
+}
+
 export function mergeLimits(saved: AdminLimitValues, patch?: Partial<AdminLimitValues>): AdminLimitValues {
-  const next = { ...saved };
+  const next = limitValues(saved);
   if (!patch) return next;
   for (const field of Object.keys(MOCK_LIMIT_BOUNDS) as AdminLimitField[]) {
     const v = patch[field];
@@ -102,21 +116,33 @@ export function limitWriteErrors(patch: Partial<AdminLimitValues>): { errors: Fi
   return errors.length ? { errors, bounds } : null;
 }
 
-function statusOf(ratio: number): CapacityStatus {
+/**
+ * 422 for preview `accounts`. Same messages as the backend `checkInt` (English `message`, codes min/max/type).
+ * `null` when the value is an integer from 0 through {@link PREVIEW_ACCOUNTS_MAX}.
+ * `bounds` is not attached: `accounts` is not a stored limit field.
+ */
+export function accountFieldError(value: unknown): FieldProblem | null {
+  if (typeof value !== 'number' || !Number.isInteger(value)) return { field: 'accounts', code: 'type', message: 'Must be an integer' };
+  if (value < 0) return { field: 'accounts', code: 'min', message: 'Must be at least 0' };
+  if (value > PREVIEW_ACCOUNTS_MAX) return { field: 'accounts', code: 'max', message: `Must be at most ${PREVIEW_ACCOUNTS_MAX}` };
+  return null;
+}
+
+function statusOf(ratio: number): Exclude<CapacityStatus, 'unknown'> {
   if (ratio > 1) return 'over';
   if (ratio >= 0.7) return 'warn';
   return 'ok';
 }
 
 function impacted(limits: AdminLimitValues): AdminLimitsPreviewDto['impacted'] {
-  const byLimit: Partial<Record<AdminLimitField, number>> = {};
+  const byLimit = Object.fromEntries(ADMIN_LIMIT_FIELDS.map((f) => [f, 0])) as Record<AdminLimitField, number>;
   const fields: AdminLimitField[] = ['buildsPerDay', 'apkFiles', 'apkStorageMb', 'fileDays'];
   let activeOver = 0;
   for (const row of ACTIVE_USAGE) {
     let hit = false;
     for (const field of fields) {
       if (row[field] > limits[field]) {
-        byLimit[field] = (byLimit[field] ?? 0) + 1;
+        byLimit[field] += 1;
         hit = true;
       }
     }
@@ -125,7 +151,7 @@ function impacted(limits: AdminLimitValues): AdminLimitsPreviewDto['impacted'] {
   let suspendedOver = 0;
   for (const age of SUSPEND_AGE_DAYS) {
     if (age > limits.dataAfterSuspendDays) {
-      byLimit.dataAfterSuspendDays = (byLimit.dataAfterSuspendDays ?? 0) + 1;
+      byLimit.dataAfterSuspendDays += 1;
       suspendedOver += 1;
     }
   }
@@ -166,9 +192,6 @@ export function previewAdminLimits(input: PreviewInput): AdminLimitsPreviewDto {
     avg.buildMin > 0 && BUILDER_CONCURRENCY > 0
       ? Math.ceil((worstCaseBuildsPerDay * avg.buildMin) / BUILDER_CONCURRENCY)
       : 0;
-  const perAccountMinutes = (limits.buildsPerDay * avg.buildMin) / BUILDER_CONCURRENCY;
-  const fitsAccounts = perAccountMinutes > 0 ? Math.floor(windowMinutes / perAccountMinutes) : null;
-
   return {
     assumptions: {
       accounts,
@@ -179,19 +202,16 @@ export function previewAdminLimits(input: PreviewInput): AdminLimitsPreviewDto {
       diskTotalMb: diskKnown ? DISK_TOTAL_MB : null,
       diskFreeMb: diskKnown ? DISK_FREE_MB : null,
     },
-    disk: diskKnown
-      ? {
-          currentUsedMb: APK_CURRENT_MB,
-          worstCaseMb,
-          freeAfterWorstCaseMb: DISK_FREE_MB - growthMb,
-          status: statusOf(usedAfter / DISK_TOTAL_MB),
-        }
-      : { currentUsedMb: null, worstCaseMb: null, freeAfterWorstCaseMb: null, status: 'unknown' },
+    disk: {
+      currentUsedMb: APK_CURRENT_MB,
+      worstCaseMb,
+      freeAfterWorstCaseMb: diskKnown ? DISK_FREE_MB - growthMb : null,
+      status: diskKnown ? statusOf(usedAfter / DISK_TOTAL_MB) : 'unknown',
+    },
     builders: {
       worstCaseBuildsPerDay,
       worstCaseMinutes,
       windowMinutes,
-      fitsAccounts,
       status: statusOf(worstCaseMinutes / windowMinutes),
     },
     dataAfterSuspend: {

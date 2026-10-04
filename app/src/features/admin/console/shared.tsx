@@ -128,8 +128,18 @@ export function plural(forms: Record<string, string>, n: number, lang: string): 
   return fill(forms[cat] ?? forms.other!, { n });
 }
 
-export const mb = (v: number, lang: string) => (v >= 1024 ? `${new Intl.NumberFormat(lang, { maximumFractionDigits: 1 }).format(v / 1024)} GB` : `${Math.round(v)} MB`);
-export const pct = (v: number, lang: string) => `${new Intl.NumberFormat(lang, { maximumFractionDigits: 1 }).format(v)}%`;
+const DASH = '—';
+
+/** Megabytes, or gigabytes from 1024 MB. NaN, Infinity and null are an em dash, never “NaN MB” or “∞ GB”. */
+export function mb(v: number | null | undefined, lang: string): string {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return DASH;
+  return v >= 1024 ? `${new Intl.NumberFormat(lang, { maximumFractionDigits: 1 }).format(v / 1024)} GB` : `${Math.round(v)} MB`;
+}
+
+export function pct(v: number | null | undefined, lang: string): string {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return DASH;
+  return `${new Intl.NumberFormat(lang, { maximumFractionDigits: 1 }).format(v)}%`;
+}
 
 /** step path of a series in a 600×h viewBox */
 export function linePath(values: number[], w: number, h: number, max = 100): { line: string; area: string } {

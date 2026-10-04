@@ -16,7 +16,14 @@ describe('mock limits preview and writes', () => {
     const today = await mock.previewAdminLimits({});
     expect(today.assumptions.accounts).toBe(6);
     expect(today.assumptions.avgApkMb.source).toBe('measured');
-    expect(today.assumptions.buildWindow).toMatchObject({ start: '02:00', end: '05:00', timeZone: 'Europe/Warsaw', minutes: 180 });
+    expect(today.assumptions.buildWindow).toEqual({ start: '02:00', end: '05:00', tz: 'Europe/Warsaw', minutes: 180 });
+    expect(today.impacted.byLimit).toEqual({
+      buildsPerDay: 0,
+      apkFiles: 0,
+      apkStorageMb: 0,
+      fileDays: 0,
+      dataAfterSuspendDays: 2,
+    });
     expect(overallStatus(today)).toBe('ok');
 
     const seats = await mock.previewAdminLimits({ accounts: (await mock.getAdminSettings()).seats.total });
@@ -34,10 +41,13 @@ describe('mock limits preview and writes', () => {
     mock.getDb().limitsProbe = 'unknown';
     const unknown = await mock.previewAdminLimits({});
     expect(unknown.disk.status).toBe('unknown');
-    expect(unknown.disk.worstCaseMb).toBeNull();
+    expect(unknown.disk.freeAfterWorstCaseMb).toBeNull();
+    expect(Number.isFinite(unknown.disk.currentUsedMb)).toBe(true);
+    expect(Number.isFinite(unknown.disk.worstCaseMb)).toBe(true);
     expect(unknown.assumptions.diskFreeMb).toBeNull();
     expect(unknown.assumptions.diskTotalMb).toBeNull();
-    expect(unknown.builders.worstCaseMinutes).not.toBeNull();
+    expect(Number.isFinite(unknown.builders.worstCaseMinutes)).toBe(true);
+    expect(unknown.builders).not.toHaveProperty('fitsAccounts');
 
     mock.getDb().limitsProbe = 'assumed';
     const assumed = await mock.previewAdminLimits({});
@@ -64,13 +74,41 @@ describe('mock limits preview and writes', () => {
     expect((await mock.getAdminSettings()).limits).toMatchObject({ buildsPerDay: 3, version: 1 });
 
     const saved = await mock.updateAdminLimits({ version: 1, buildsPerDay: 4 });
-    expect(saved.limits).toMatchObject({ buildsPerDay: 4, version: 2, apkFiles: 5 });
+    expect(saved).toEqual({
+      value: { buildsPerDay: 4, apkFiles: 5, apkStorageMb: 500, fileDays: 30, dataAfterSuspendDays: 30 },
+      version: 2,
+    });
+    expect(saved).not.toHaveProperty('limits');
     expect((await mock.getAdminSettings()).limits.version).toBe(2);
 
     mock.getDb().adminStaffRole = 'finance';
     await expect(mock.updateAdminLimits({ version: 2, apkFiles: 2 })).rejects.toMatchObject({ problem: { status: 403, code: 'forbidden' } });
     expect((await mock.getAdminSettings()).limits.apkFiles).toBe(5);
     expect((await mock.getAdminSettings()).admins[0]?.role).toBe('finance');
+  });
+
+  it('accepts 1000000 accounts and rejects 1000001 with field accounts code max', async () => {
+    const mock = api();
+    const ok = await mock.previewAdminLimits({ accounts: 1_000_000 });
+    expect(ok.assumptions.accounts).toBe(1_000_000);
+    const rejected = await mock.previewAdminLimits({ accounts: 1_000_001 }).then(
+      () => null,
+      (e: { problem: { status: number; code: string; errors?: { field: string; code: string; message?: string }[]; bounds?: unknown } }) => e,
+    );
+    expect(rejected?.problem).toMatchObject({
+      status: 422,
+      code: 'validation_failed',
+      errors: [{ field: 'accounts', code: 'max', message: 'Must be at most 1000000' }],
+    });
+    expect(rejected?.problem.bounds).toBeUndefined();
+  });
+
+  it('support and finance are forbidden from the preview', async () => {
+    const mock = api();
+    mock.getDb().adminStaffRole = 'support';
+    await expect(mock.previewAdminLimits({})).rejects.toMatchObject({ problem: { status: 403, code: 'forbidden' } });
+    mock.getDb().adminStaffRole = 'finance';
+    await expect(mock.previewAdminLimits({ accounts: 1 })).rejects.toMatchObject({ problem: { status: 403, code: 'forbidden' } });
   });
 
   it('a preview does not change the stored limits', async () => {

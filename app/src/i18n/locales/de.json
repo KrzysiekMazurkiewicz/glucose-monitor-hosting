@@ -624,7 +624,7 @@
   "lim_over_generic": "Senken Sie ein Limit, bis die Vorschau keine Überschreitung mehr zeigt.",
   "lim_panel": "Passt das?",
   "lim_range": "Erlaubt: {{min}}–{{max}}",
-  "lim_readonly": "Diese Rolle kann Limits nur ansehen. Speichern kann der Inhaber.",
+  "lim_readonly": "Diese Limits sind nur zum Lesen. Speichern kann der Inhaber.",
   "lim_reset": "Standard wiederherstellen",
   "lim_reset_field": "Standard wiederherstellen: {{field}}",
   "lim_retry": "Erneut versuchen",
