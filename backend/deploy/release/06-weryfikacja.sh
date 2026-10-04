@@ -36,7 +36,8 @@ main() {
   echo "=== wszystkie kontenery: różnice przed -> po (oczekiwane tylko api i orchestrator)"
   docker ps -a --format '{{.Names}}' | sort | while read -r c; do docker inspect "$c" --format '{{.Name}} {{.State.Status}} started={{.State.StartedAt}} restarts={{.RestartCount}} image={{.Image}}'; done | sed 's#^/##' > "$SD/po-kontenery.txt"
   echo "kontenerów przed: $(wc -l < "$SD/przed-kontenery.txt"), po: $(wc -l < "$SD/po-kontenery.txt")"
-  diff "$SD/przed-kontenery.txt" "$SD/po-kontenery.txt" | grep '^[<>]' | awk '{print $1, $2, $3, $4}' | sed 's/^/  /'
+  # diff na QNAP-ie (busybox) wypisuje format ujednolicony: stąd -u i filtr na linie z + i - (bez nagłówków ---/+++).
+  diff -u "$SD/przed-kontenery.txt" "$SD/po-kontenery.txt" | grep -E '^[-+]' | grep -vE '^(---|\+\+\+)' | awk '{print $1, $2, $3, $4}' | sed 's/^/  /'
   echo "=== ns-*: liczba i stan przed -> po"
   grep '^ns-' "$SD/po-kontenery.txt" | awk '{print $1, $2}' > "$SD/po-ns.txt"
   echo "przed: $(wc -l < "$SD/przed-ns.txt"), po: $(wc -l < "$SD/po-ns.txt")"
