@@ -30,6 +30,11 @@ finish() { # status [error]
     --arg ca "${CHECK_A:-skipped}" --arg cb "${CHECK_B:-skipped}" \
     --argjson pg "${PG_RES:-null}" --arg mg "${MONGO_RES:-skipped}" --arg cf "${CFG_RES:-skipped}" \
     '{status:$st,time_utc:$t,message:(if $e=="" then "ok" else $e end),started_utc:$s,finished_utc:$t,duration_s:$d,source_repo:$src,snapshot_id:$snap,check_a:$ca,check_b:$cb,postgres:$pg,mongo_dryrun:$mg,config_files:$cf,error:(if $e=="" then null else $e end)}')
+  if [ "$status" = ok ]; then
+    component_set restore_test ok "test odtworzenia" || log "nie zapisano komponentu restore_test"
+  else
+    component_set restore_test error "test odtworzenia nieudany" || log "nie zapisano komponentu restore_test"
+  fi
   manifest_set --argjson r "$RES" '.last_restore_test=$r'
   log "WYNIK status=$status"
   if [ "$status" != ok ]; then

@@ -2051,6 +2051,7 @@ paths:
         Gdy brak `BACKUP_MANIFEST_PATH` albo `BACKUP_REQUESTS_DIR` – 503 `backup_not_configured`. Zły lub pusty manifest – 502 `backup_manifest_invalid` bez treści pliku.
         Plik na dysku jest taki, jak zapisuje skrypt QNAP (`generated_at`, `time_utc`, `targets` jako obiekt, `kind` z `manual`/`unknown`). API mapuje go na kształt poniżej. `updated_at` = `generated_at` (null = brak danych, wtedy `stale` = true i pusta lista, bez błędu). `created_at` = `time_utc`. `status` wpisu liczy API: wszystkie cele `ok` → `ok`, co najmniej jeden `ok` → `partial`, żaden `ok` → `error`. `google_drive: missing` przy `storage.google_drive=not_configured` jest w odpowiedzi `unverified` (nie błąd i nie `ok`).
         `stale` = true, gdy `generated_at` jest null albo starsze niż 26 h, albo żadna kopia z ostatnich 26 h (równo 26 h jeszcze nie) nie ma celu `ok`. `pending_requests` pochodzą z plików `run-now.json` i `delete-<id>.json` (plik jest = oczekuje), nie z manifestu. `message`/`error` w `last_run` i `last_request` są obcięte do 200 znaków i bez ścieżek.
+        `components` to status każdego elementu z pliku (brak klucza → `unknown`, bez 500). `disasterRecovery` liczy API: `ready` tylko gdy Postgres, Mongo i config są `ok`, kopia zewnętrzna (`google_drive`) jest `ok` i nie starsza niż 26 h, a `restore_test` jest `ok` i nie starszy niż 8 dni. `local_disk` jest w `components`, ale nie wchodzi do `ready` (dysk ginie z NAS-em). `missing[].message` jest po angielsku i bez sekretów.
         Orchestrator (ta sama pętla, co 30 min) przy `stale` albo nieudanym teście odtwarzania wysyła mail na `BACKUP_ALERT_EMAIL` najwyżej raz na 24 h. Pusty adres = alarm wyłączony (warn w logu, bez błędu startu).
       security: [{ bearer: [] }, { cookieAuth: [] }]
       responses:
@@ -3954,6 +3955,32 @@ components:
               time_utc: {}
               stage: {}
               error: {}
+        components:
+          description: |
+            Status elementów ostatniej kopii. Pole jest opcjonalne: stary manifest bez niego przechodzi walidację.
+            API mapuje brak klucza na `unknown` w odpowiedzi panelu.
+          anyOf:
+            - { type: 'null' }
+            - type: object
+              additionalProperties: true
+              properties:
+                postgres: { $ref: '#/components/schemas/HostBackupDiskComponent' }
+                mongo: { $ref: '#/components/schemas/HostBackupDiskComponent' }
+                config: { $ref: '#/components/schemas/HostBackupDiskComponent' }
+                local_disk: { $ref: '#/components/schemas/HostBackupDiskComponent' }
+                google_drive: { $ref: '#/components/schemas/HostBackupDiskComponent' }
+                restore_test: { $ref: '#/components/schemas/HostBackupDiskComponent' }
+    HostBackupDiskComponent:
+      type: object
+      additionalProperties: true
+      description: Jeden element w pliku manifestu. `unknown` nie występuje w pliku — to status odpowiedzi, gdy klucza nie ma.
+      properties:
+        status: { enum: [ok, error, disabled, never_run] }
+        last_ok_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        detail:
+          anyOf:
+            - { type: 'null' }
+            - { type: string }
     HostBackupTarget:
       type: object
       additionalProperties: false
@@ -4049,10 +4076,64 @@ components:
       properties:
         external_disk: { enum: [ok, error] }
         google_drive: { enum: [ok, error, not_configured] }
+    HostBackupComponent:
+      type: object
+      additionalProperties: false
+      required: [code, status, last_ok_utc, detail]
+      description: Element kopii w odpowiedzi panelu. `unknown` = stary manifest bez tego klucza albo nieznany status.
+      properties:
+        code: { enum: [postgres, mongo, config, local_disk, google_drive, restore_test] }
+        status: { enum: [ok, error, disabled, never_run, unknown] }
+        last_ok_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        detail: { $ref: '#/components/schemas/HostBackupError' }
+    HostBackupDisasterGap:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum:
+            - postgres_failed
+            - postgres_never_run
+            - postgres_unknown
+            - postgres_disabled
+            - mongo_failed
+            - mongo_never_run
+            - mongo_unknown
+            - mongo_disabled
+            - config_failed
+            - config_never_run
+            - config_unknown
+            - config_disabled
+            - offsite_not_configured
+            - offsite_never_run
+            - offsite_failed
+            - offsite_unknown
+            - offsite_stale
+            - restore_test_never_run
+            - restore_test_failed
+            - restore_test_unknown
+            - restore_test_disabled
+            - restore_test_stale
+        message: { type: string, minLength: 1 }
+    HostBackupDisasterRecovery:
+      type: object
+      additionalProperties: false
+      required: [ready, missing]
+      description: |
+        Liczone po stronie serwera. `ready` jest true tylko gdy Postgres, Mongo i config mają status `ok`,
+        `google_drive` jest `ok` i `last_ok_utc` nie jest starsze niż 26 h, a `restore_test` jest `ok` i nie starsze niż 8 dni.
+        Równe 26 h i równe 8 dni jeszcze są świeże. `local_disk` nie blokuje `ready`.
+      properties:
+        ready: { type: boolean }
+        missing:
+          type: array
+          items: { $ref: '#/components/schemas/HostBackupDisasterGap' }
     HostBackupPanel:
       type: object
       additionalProperties: false
-      required: [configured, updated_at, stale, last_restore_test, backups, pending_requests, last_run, last_request, storage]
+      required: [configured, updated_at, stale, last_restore_test, backups, pending_requests, last_run, last_request, storage, components, disasterRecovery]
       properties:
         configured: { type: boolean, enum: [true] }
         updated_at: { $ref: '#/components/schemas/HostBackupTimeOrNull', description: '`generated_at` z pliku. null = szkielet przed pierwszym przebiegiem.' }
@@ -4081,3 +4162,10 @@ components:
           anyOf:
             - { type: 'null' }
             - { $ref: '#/components/schemas/HostBackupPanelStorage' }
+        components:
+          type: array
+          minItems: 6
+          maxItems: 6
+          description: Zawsze sześć elementów, w kolejności postgres, mongo, config, local_disk, google_drive, restore_test.
+          items: { $ref: '#/components/schemas/HostBackupComponent' }
+        disasterRecovery: { $ref: '#/components/schemas/HostBackupDisasterRecovery' }

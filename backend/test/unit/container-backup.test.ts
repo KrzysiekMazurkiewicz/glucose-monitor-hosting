@@ -127,6 +127,7 @@ exit 0
 `);
   writeExec(join(dir, 'mongosh'), `#!/bin/bash
 ${guard()}
+if [ -f "\${STUB_STATE:?}/fail-mongo" ]; then exit 0; fi
 file=""
 prev=""
 for a in "$@"; do
@@ -265,6 +266,15 @@ describe('kontener backupu: backup.sh i manifest panelu', () => {
       expect(['daily', 'weekly', 'monthly']).toContain(m.last_run?.kind);
       expect(m.last_run?.status).toBe('ok');
       expect(m.storage).toMatchObject({ external_disk: 'ok', google_drive: 'ok' });
+      const raw = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+        components: Record<string, { status: string; last_ok_utc: string | null; detail: string | null }>;
+      };
+      for (const code of ['postgres', 'mongo', 'config', 'local_disk', 'google_drive']) {
+        expect(raw.components[code]?.status, code).toBe('ok');
+        expect(raw.components[code]?.last_ok_utc, code).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+      }
+      expect(raw.components.restore_test).toEqual({ status: 'never_run', last_ok_utc: null, detail: null });
+      expect(JSON.stringify(raw.components)).not.toContain(CANARY);
       const panel = mapBackup(m.backups[0]!, googleDriveNotConfigured(m));
       expect(panel.status).toBe('ok');
       expect(panel.targets.map((t) => t.status)).toEqual(['ok', 'ok']);
@@ -391,6 +401,66 @@ describe('kontener backupu: pliki Mongo dla mongosh i mongodump', () => {
       );
       expect(yml).toBe('uri: "mongodb://mongoadmin:***@mongo:27017/?authSource=admin"\n');
       expect(`${probe.stdout}\n${probe.stderr}`).not.toContain(CANARY);
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('kontener backupu: status elementów', () => {
+  it('bez rclone.conf Google Drive jest disabled, a nieudany mongo nie udaje sukcesu', () => {
+    const L = layout();
+    try {
+      rmSync(join(L.secrets, 'rclone.conf'));
+      const offsite = run(L, 'backup.sh', ['scheduled']);
+      expect(offsite.status, `${offsite.stdout}\n${offsite.stderr}`).toBe(0);
+      const raw = JSON.parse(readFileSync(join(L.ctl, 'state', 'manifest.json'), 'utf8')) as {
+        components: Record<string, { status: string; detail: string | null }>;
+      };
+      expect(raw.components.google_drive).toMatchObject({ status: 'disabled', detail: 'brak rclone.conf' });
+      expect(raw.components.postgres.status).toBe('ok');
+      expect(raw.components.restore_test.status).toBe('never_run');
+      assertNoSecrets(`${offsite.stdout}\n${offsite.stderr}\n${JSON.stringify(raw.components)}`, 'disabled drive');
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('pusty mongosh zostawia mongo error, a postgres nie jest ok', () => {
+    const L = layout();
+    try {
+      writeFileSync(join(L.stubState, 'fail-mongo'), '1');
+      const bad = run(L, 'backup.sh', ['manual']);
+      expect(bad.status, `${bad.stdout}\n${bad.stderr}`).not.toBe(0);
+      const raw = JSON.parse(readFileSync(join(L.ctl, 'state', 'manifest.json'), 'utf8')) as {
+        components: Record<string, { status: string }>;
+      };
+      expect(raw.components.mongo.status).toBe('error');
+      expect(raw.components.postgres.status).toBe('never_run');
+      expect(raw.components.local_disk.status).toBe('never_run');
+      expect(raw.components.config.status).toBe('never_run');
+      expect(raw.components.restore_test.status).toBe('never_run');
+      expect(raw.components.google_drive.status).not.toBe('ok');
+      assertNoSecrets(`${bad.stdout}\n${bad.stderr}\n${JSON.stringify(raw)}`, 'mongo error');
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('restore-test bez snapshotu zapisuje error, nie ok', () => {
+    const L = layout();
+    try {
+      const probe = run(L, 'restore-test.sh');
+      expect(probe.status, `${probe.stdout}\n${probe.stderr}`).not.toBe(0);
+      const raw = JSON.parse(readFileSync(join(L.ctl, 'state', 'manifest.json'), 'utf8')) as {
+        last_restore_test: { status: string };
+        components: { restore_test: { status: string; last_ok_utc: string | null; detail: string | null } };
+      };
+      expect(raw.last_restore_test.status).toBe('error');
+      expect(raw.components.restore_test).toEqual({
+        status: 'error', last_ok_utc: null, detail: 'test odtworzenia nieudany',
+      });
+      assertNoSecrets(`${probe.stdout}\n${probe.stderr}\n${JSON.stringify(raw.components)}`, 'restore-test');
     } finally {
       rmSync(L.root, { recursive: true, force: true });
     }
