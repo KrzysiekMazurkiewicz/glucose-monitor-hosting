@@ -1,3 +1,4 @@
+import { DEFAULT_BRAND } from '../config.js';
 import type { Ctx } from '../ctx.js';
 
 /*
@@ -53,9 +54,14 @@ export function buildReadings(entries: unknown): Reading[] {
 }
 
 /** treatments → znaczniki na wykresie (posiłek / insulina / ruch / notatka); techniczne wpisy (bazy, zmiany sprzętu) pominięte */
-/** `enteredBy` wpisów, które GlucoHost zapisuje do Nightscouta z dziennika (nie wracają do archiwum jako duble) */
-export const ENTERED_BY = 'GlucoHost';
-const ours = (r: Record<string, unknown>) => typeof r.enteredBy === 'string' && r.enteredBy.startsWith(ENTERED_BY);
+/**
+ * `enteredBy` wpisów, które serwis zapisuje do Nightscouta z dziennika (nie wracają do archiwum jako duble). Nowe wpisy niosą markę GlucareHub.
+ * Wpisy z dawnej marki już leżą w Nightscoutach klientów, więc `LEGACY_ENTERED_BY` nadal jest rozpoznawane (inaczej wróciłyby do archiwum jako dublety).
+ */
+export const ENTERED_BY = DEFAULT_BRAND;
+export const LEGACY_ENTERED_BY = ['GlucoHost'] as const;
+const ours = (r: Record<string, unknown>) =>
+  typeof r.enteredBy === 'string' && [ENTERED_BY, ...LEGACY_ENTERED_BY].some((p) => (r.enteredBy as string).startsWith(p));
 
 export function buildTreatments(raw: unknown): Treatment[] {
   if (!Array.isArray(raw)) return [];
