@@ -27,7 +27,7 @@ Czego nie robisz nigdy w tym wdrożeniu: nie czytasz i nie zmieniasz `.env.stagi
 
 W środku: `main` do #90 (marka GlucareHub), #91 (kod domeny z poprawkami przeglądu), #72, #83 i #87, marka (`claude/brand-glucarehub`), plany i cennik z panelu admina z zachowaniem funkcji do końca opłaconego okresu (`claude/plans-admin`), kopia całego środowiska i karta „Gotowość odtworzenia" (`claude/backup-dr`, `claude/backup-dr-ui`), a do tego #85, #84, #76 i #81.
 
-Poza wydaniem: #80 (jedna asercja w jego teście ma jeszcze stary adres `glucohost.example` zamiast `glucarehub.com`; poprawka wymaga zgody, bo to zmiana asercji, rozwiązanie konfliktów leży na gałęzi `claude/release-candidate-z-80`), #75 (okres próbny: kolizja numerów migracji 025 i 026 i szeroki konflikt z edytorem planu), #82 (dwa testy skryptowe czerwone, zmienia generowanie konfiguracji nginx) oraz `fix-red-tests` (tylko na życzenie).
+Poza wydaniem: #82 (dwa testy skryptowe czerwone, zmienia generowanie konfiguracji nginx) oraz `fix-red-tests` (tylko na życzenie).
 
 ## Przygotowanie (komputer z klonem repo)
 
@@ -91,7 +91,7 @@ Front stosu staging to port 8089. Port 8088 na tym QNAP-ie to osobny kontener `g
 
 Kryteria „dobrze": `api` i `orchestrator` w stanie `healthy`, `/healthz` i `/readyz` zwracają 200 wewnątrz kontenera API i przez nginx (skrypt sprawdza `wget` z kontenera `web`, wynik to JSON `{"ok":true...}`, a nie błąd 502), w logach brak wpisów `error` i `fatal` oraz błędów migracji, migracje 028, 029 i 030 są w `schema_migrations`, indeksy `instances_canonical_host_uq` i `instances_legacy_host_uq` istnieją, liczba i stan `ns-*` bez zmian (także start i liczba restartów), sumy plików `traefik/dynamic` identyczne, a różnice w liście kontenerów dotyczą tylko `api` i `orchestrator` (po kroku 8 także `glucohost-backup`). Adres IP `api` może się zmienić: to normalne, o ile sekcja „nginx -> api” pokazuje JSON. Jeśli pokazuje 502, uruchom `docker exec glucohost-staging-web-1 nginx -s reload` (nie restartuj kontenera `web`).
 
-**7. Front.** Buduje lokalnie (Node 24+) i wgrywa do istniejącego katalogu `web/` z kopią `web.bak-front-<znacznik>`, bez restartu nginx. Na końcu sprawdza SHA-256 KAŻDEGO pliku nowej budowy przez HTTP (nie tylko `index.html`) i kończy się błędem, gdy któryś plik jest niezgodny albo zwraca 404.
+**7. Front.** Buduje lokalnie (Node 24+) i wgrywa do istniejącego katalogu `web/` z kopią `web.bak-front-<znacznik>`, bez restartu nginx. Na końcu sprawdza SHA-256 KAŻDEGO pliku nowej budowy przez HTTP (nie tylko `index.html`) i kończy się błędem, gdy któryś plik jest niezgodny albo zwraca 404. Przestarzałe pliki z `assets/` kasuje dopiero po 3 dniach (zmienna `KEEP_DAYS`): karta przeglądarki otwarta przed wdrożeniem dociąga paczki starego frontu po ich nazwach, więc natychmiastowe skasowanie dawało jej 404.
 
 ```
 QNAP=$Q $R/07-front.sh staging
