@@ -21,6 +21,7 @@ import { withTx } from '../db.js';
 import { audit } from './audit.js';
 import { ProblemError } from './errors.js';
 import { isIanaZone, localParts, localToUtc } from './aaps/window.js';
+import { TRIAL_DAYS_BOUNDS, TRIAL_PREVIEW_MESSAGE, countActiveTrials, readTrialSetting } from './admin-trial.js';
 
 export const LIMIT_FIELDS = ['buildsPerDay', 'apkFiles', 'apkStorageMb', 'fileDays', 'dataAfterSuspendDays'] as const;
 export type LimitField = (typeof LIMIT_FIELDS)[number];
@@ -167,11 +168,12 @@ async function assertLimitsWriter(ctx: Ctx, accountId: string): Promise<void> {
   }
 }
 
-function failValidation(errors: FieldError[]): never {
-  const bounds: Partial<Record<LimitField, { min: number; max: number }>> = {};
+function failValidation(errors: FieldError[], extra?: Record<string, { min: number; max: number }>): never {
+  const bounds: Record<string, { min: number; max: number }> = {};
   for (const e of errors) {
-    if ((LIMIT_FIELDS as readonly string[]).includes(e.field)) bounds[e.field as LimitField] = LIMIT_BOUNDS[e.field as LimitField];
+    if ((LIMIT_FIELDS as readonly string[]).includes(e.field)) bounds[e.field] = LIMIT_BOUNDS[e.field as LimitField];
   }
+  Object.assign(bounds, extra);
   throw new ProblemError(422, 'validation_failed', 'Limit value is out of range', {
     errors,
     ...(Object.keys(bounds).length ? { bounds } : {}),
@@ -384,7 +386,13 @@ export async function previewAdminLimits(ctx: Ctx, adminId: string, body: unknow
   await assertLimitsWriter(ctx, adminId);
   const rec = asRecord(body);
   const errors: FieldError[] = [];
-  for (const k of Object.keys(rec)) if (k !== 'limits' && k !== 'accounts') errors.push({ field: k, code: 'type', message: 'Unknown field' });
+  for (const k of Object.keys(rec)) if (k !== 'limits' && k !== 'accounts' && k !== 'trialDays') errors.push({ field: k, code: 'type', message: 'Unknown field' });
+  let simulatedTrial: number | undefined;
+  if ('trialDays' in rec) {
+    const err = checkInt('trialDays', rec.trialDays, TRIAL_DAYS_BOUNDS);
+    if (err) errors.push(err);
+    else simulatedTrial = rec.trialDays as number;
+  }
   let accountsGiven: number | undefined;
   if ('accounts' in rec) {
     const err = checkInt('accounts', rec.accounts, { min: 0, max: PREVIEW_ACCOUNTS_MAX });
@@ -400,7 +408,7 @@ export async function previewAdminLimits(ctx: Ctx, adminId: string, body: unknow
       patch = parsed.values;
     }
   }
-  if (errors.length) failValidation(errors);
+  if (errors.length) failValidation(errors, errors.some((e) => e.field === 'trialDays') ? { trialDays: { ...TRIAL_DAYS_BOUNDS } } : undefined);
 
   const base = await effectiveAdminLimits(ctx);
   const limits: LimitValues = { ...base, ...patch };
@@ -422,6 +430,12 @@ export async function previewAdminLimits(ctx: Ctx, adminId: string, body: unknow
   const worstCaseBuildsPerDay = accounts * limits.buildsPerDay;
   const worstCaseMinutes = round1(worstCaseBuildsPerDay * avgBuildMinutes.value / BUILDER_CONCURRENCY);
   const impacted = await impactedOf(ctx, limits, now);
+  const currentTrial = await readTrialSetting(ctx.db);
+  const trial = {
+    days: simulatedTrial ?? currentTrial.days,
+    activeTrials: await countActiveTrials(ctx.db, now),
+    message: TRIAL_PREVIEW_MESSAGE,
+  };
   return {
     assumptions: {
       accounts,
@@ -446,5 +460,6 @@ export async function previewAdminLimits(ctx: Ctx, adminId: string, body: unknow
     },
     dataAfterSuspend,
     impacted,
+    trial,
   };
 }

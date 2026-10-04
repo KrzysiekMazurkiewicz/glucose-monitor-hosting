@@ -54,7 +54,9 @@ describe('Cennik (panel admina)', () => {
     expect((await h.api('PUT', '/v1/admin/plans/standard', { token: a.token, body: { prices: [{ interval: 'month', currency: 'EUR', priceMinor: 30 }] } })).json.errors[0].code).toBe('too_small');
     expect((await h.api('PUT', '/v1/admin/plans/trial', { token: a.token, body: { prices: [{ interval: 'month', currency: 'EUR', priceMinor: 100 }] } })).json.errors[0].code).toBe('trial_plan');
     expect((await h.api('PUT', '/v1/admin/plans/standard', { token: a.token, body: { trialDays: 7 } })).json.errors[0].code).toBe('not_trial');
-    expect((await h.api('PUT', '/v1/admin/plans/trial', { token: a.token, body: { trialDays: 21 } })).json.trialDays).toBe(21);
+    expect((await h.api('PUT', '/v1/admin/plans/trial', { token: a.token, body: { trialDays: 21 } })).json.errors[0].code).toBe('use_settings');
+    expect((await h.api('PUT', '/v1/admin/settings/trial', { token: a.token, body: { days: 21, version: 0 } })).status).toBe(200);
+    expect((await h.api('GET', '/v1/admin/plans', { token: a.token })).json.items.find((p: any) => p.id === 'trial').trialDays).toBe(21);
     expect((await h.api('PUT', '/v1/admin/plans/nope', { token: a.token, body: { active: false } })).status).toBe(404);
 
     await seedPlans(h.ctx.db);

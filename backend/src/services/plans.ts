@@ -6,7 +6,7 @@
 import { z } from 'zod';
 import type { Ctx } from '../ctx.js';
 import type { Queryable } from '../db.js';
-import { TRIAL_PERIOD_DAYS } from '../domain/trial.js';
+import { readTrialSetting } from './admin-trial.js';
 import { audit } from './audit.js';
 import { ProblemError } from './errors.js';
 
@@ -75,10 +75,9 @@ export function planHasTrial(tier: PlanTier): boolean {
   return tier === 'trial' || tier === 'plus';
 }
 
+/** Aktualna długość z ustawienia admina (0–60, domyślnie 14). Nie czyta snapshotu subskrypcji. */
 export async function trialDaysOf(db: Queryable): Promise<number> {
-  const v = (await db.query(`SELECT value FROM admin_settings WHERE key='trial_days'`)).rows[0]?.value;
-  const n = typeof v === 'number' ? v : Number(v);
-  return Number.isInteger(n) && n >= 1 && n <= 90 ? n : TRIAL_PERIOD_DAYS;
+  return (await readTrialSetting(db)).days;
 }
 
 async function featureKeysOf(db: Queryable, planId: string): Promise<string[]> {
@@ -460,7 +459,7 @@ export const planPatch = z.object({
   description: z.string().trim().max(500).optional(),
   active: z.boolean().optional(),
   recommended: z.boolean().optional(),
-  trialDays: z.number().int().min(1).max(90).optional(),
+  trialDays: z.number().int().min(1).max(90).optional(), // odrzucane: długość jest w PUT /v1/admin/settings/trial
   prices: z.array(priceInput).max(12).optional(),
   features: z.array(z.string().min(1).max(40)).max(20).optional(),
   featureRemoval: z.enum(['retain', 'end_of_period']).optional(),
@@ -518,6 +517,7 @@ export async function adminUpdatePlan(ctx: Ctx, adminId: string, id: string, b: 
   if (!p) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
   const errors: { field: string; code: string; message: string }[] = [];
   if (b.trialDays !== undefined && !planHasTrial(p.tier)) errors.push({ field: 'trialDays', code: 'not_trial', message: 'Only the trial and Plus plans have a trial length' });
+  if (b.trialDays !== undefined && planHasTrial(p.tier)) errors.push({ field: 'trialDays', code: 'use_settings', message: 'Trial length is changed with PUT /v1/admin/settings/trial' });
   if (b.prices && p.tier === 'trial') errors.push({ field: 'prices', code: 'trial_plan', message: 'The trial plan stays free' });
   if (b.prices && p.tier === 'plus' && b.prices.some((x) => x.interval === 'month')) {
     throw new ProblemError(422, 'plus_yearly_only', 'Plus has no monthly price', { interval: 'month' });
@@ -552,14 +552,6 @@ export async function adminUpdatePlan(ctx: Ctx, adminId: string, id: string, b: 
       if (changed) versionBump = true;
     }
   }
-  if (b.trialDays !== undefined && b.trialDays !== await trialDaysOf(ctx.db)) {
-    await ctx.db.query(
-      `INSERT INTO admin_settings (key, value, updated_at, updated_by) VALUES ('trial_days', to_jsonb($1::int), $2, $3)
-       ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=EXCLUDED.updated_at, updated_by=EXCLUDED.updated_by`,
-      [b.trialDays, now, adminId],
-    );
-    versionBump = true;
-  }
   if (b.features) {
     const before = (await featureKeysOf(ctx.db, id)).join(',');
     const removal = b.featureRemoval ?? 'retain';
@@ -583,7 +575,6 @@ export async function adminUpdatePlan(ctx: Ctx, adminId: string, id: string, b: 
     meta: {
       ...(b.name ? { name: b.name } : {}),
       ...(b.active !== undefined ? { active: b.active } : {}),
-      ...(b.trialDays !== undefined ? { trialDays: b.trialDays } : {}),
       ...(b.prices ? { prices: b.prices } : {}),
       ...(b.features ? { features: b.features, featureRemoval: b.featureRemoval ?? 'retain' } : {}),
     },

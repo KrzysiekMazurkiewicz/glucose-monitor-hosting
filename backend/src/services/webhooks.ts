@@ -1,11 +1,12 @@
 import { markPromoUsed } from './promo.js';
 import type { Ctx } from '../ctx.js';
 import { withTx, type AfterCommit, type Tx } from '../db.js';
+import { TRIAL_PERIOD_DAYS } from '../domain/trial.js';
 import { addInterval } from '../domain/time.js';
 import type { SubEvent } from '../domain/state-machine.js';
 import { WebhookSignatureError } from '../ports.js';
 import { audit } from './audit.js';
-import { offerFromSubscription, replacePlanFeatures, resolveOffer, trialDaysOf, type PendingOffer } from './plans.js';
+import { offerFromSubscription, replacePlanFeatures, resolveOffer, type PendingOffer } from './plans.js';
 import { applyEvent, lockSub, type SubRow } from './subscriptions.js';
 import { enqueueEmail } from './outbox.js';
 import { minimizeStripeEvent } from './webhook-payload.js';
@@ -332,13 +333,16 @@ async function recordPaymentAndApply(
   }
 
   // Okres: recurring -> z faktury dostawcy; manual_renewal -> baza = max(koniec bieżącego okresu, moment wpłaty) + okres planu.
-  // Start triala Plusa: linia faktury albo TRIAL_PERIOD_DAYS (nie rok planu).
+  // Start triala Plusa: snapshot trial_days z checkoutu (nie żywe ustawienie i nie okres z Ceny Stripe).
   let periodStart: Date;
   let periodEnd: Date;
   let anchor = sub.anchor_day;
+  let plusTrialDays: number | null = null;
   if (plusTrialStart) {
+    const stored = sub.trial_days;
+    plusTrialDays = typeof stored === 'number' && Number.isInteger(stored) && stored >= 0 && stored <= 60 ? stored : TRIAL_PERIOD_DAYS;
     periodStart = p.paidAt;
-    periodEnd = p.periodEnd ?? addInterval(p.paidAt, 'day', await trialDaysOf(tx));
+    periodEnd = plusTrialDays > 0 ? addInterval(p.paidAt, 'day', plusTrialDays) : p.paidAt;
   } else if (sub.billing_mode === 'manual_renewal') {
     const cpe = sub.current_period_end;
     const useCpe = cpe && cpe.getTime() > p.paidAt.getTime();
@@ -369,6 +373,10 @@ async function recordPaymentAndApply(
   // Dojście tu oznacza, że INSERT płatności się udał (duplikat wyszedł wyżej jako payment_already_recorded) => wpis powstaje raz.
   if (sub.suspended_by_admin) await auditPaymentOnAdminSuspended(tx, now, sub, p, periodEnd, stale);
   const set: Record<string, unknown> = { current_period_end: newEnd, next_billing_at: newEnd, anchor_day: anchor };
+  if (plusTrialStart && plusTrialDays !== null) {
+    set.trial_ends_at = periodEnd;
+    if (sub.trial_days == null) set.trial_days = plusTrialDays;
+  }
   if (p.providerSubId && (!sub.provider_sub_id || p.replaces?.providerSubId === sub.provider_sub_id)) set.provider_sub_id = p.providerSubId;
   if (p.method && !sub.payment_method) set.payment_method = p.method;
   const replaced = async () => { if (p.replaces && p.providerSubId) await replaceProviderSub(ctx, tx, after, sub, p.replaces.providerSubId, p.providerSubId, p.replaces.reason); };

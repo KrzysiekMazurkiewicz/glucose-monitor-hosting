@@ -264,7 +264,7 @@ describe('Plus tylko roczny i snapshot ceny', () => {
       body: { planId: 'trial', subdomain: 'trydays', apiSecret: 'free-secret-1234567', method: 'card' },
     });
     expect((await subRow(h, t1.json.subscriptionId)).locked_interval_count).toBe(14);
-    await h.api('PUT', '/v1/admin/plans/trial', { token: admin.token, body: { trialDays: 21 } });
+    expect((await h.api('PUT', '/v1/admin/settings/trial', { token: admin.token, body: { days: 21, version: 0 } })).status).toBe(200);
     expect((await subRow(h, t1.json.subscriptionId)).locked_interval_count).toBe(14);
     const u2 = await h.signup();
     const t2 = await h.api('POST', '/v1/checkout', {

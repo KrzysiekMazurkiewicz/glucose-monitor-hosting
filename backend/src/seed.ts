@@ -57,7 +57,7 @@ export async function seedPlans(q: Queryable): Promise<void> {
     }
   }
   await q.query(
-    `INSERT INTO admin_settings (key, value) VALUES ('trial_days', to_jsonb($1::int)) ON CONFLICT (key) DO NOTHING`,
+    `INSERT INTO admin_settings (key, value) VALUES ('trial_days', jsonb_build_object('version', 0, 'days', $1::int)) ON CONFLICT (key) DO NOTHING`,
     [TRIAL_PERIOD_DAYS],
   );
 }

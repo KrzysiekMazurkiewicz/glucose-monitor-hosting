@@ -188,7 +188,14 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
 
   // 1) wiersze pending (subskrypcja + instancja) – pod FOR UPDATE na koncie (serializacja równoległych checkoutów tego samego konta);
   //    w tej samej transakcji rezerwacja kodu promocyjnego (limit użyć pod blokadą kodu, przed sesją u dostawcy)
-  const { sub, instanceId, freshPromo } = await withTx(ctx.db, async (tx) => {
+  const { sub, instanceId, freshPromo, trialDays } = await withTx(ctx.db, async (tx) => {
+    const stampTrial = async (id: string): Promise<number | null> => {
+      const days = plan.tier === 'trial' || (plan.tier === 'plus' && mode === 'recurring') ? await trialDaysOf(tx) : null;
+      if (days === null) await tx.query(`UPDATE subscriptions SET trial_days=NULL, trial_ends_at=NULL WHERE id=$1`, [id]);
+      else if (plan.tier === 'trial') await tx.query(`UPDATE subscriptions SET trial_days=$2, trial_ends_at=NULL, locked_interval_count=$2 WHERE id=$1`, [id, days]);
+      else await tx.query(`UPDATE subscriptions SET trial_days=$2, trial_ends_at=NULL WHERE id=$1`, [id, days]);
+      return days;
+    };
     await tx.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
     const all = (await tx.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at FOR UPDATE`, [accountId])).rows as SubRow[];
     if (all.some((x) => suspensionReasonOf(x) === 'admin')) throw suspendedByAdminProblem();
@@ -216,7 +223,7 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
         ]);
         await auditAlarmsDisabled(tx, now, accountId, inst.id as string, input.instanceSettings);
         const freshPromo = quote ? await reservePromo(tx, now, accountId, live.id, quote, promoHoldMs(ctx)) : false;
-        return { sub: { ...live, billing_mode: mode } as SubRow, instanceId: inst.id as string, freshPromo };
+        return { sub: { ...live, billing_mode: mode } as SubRow, instanceId: inst.id as string, freshPromo, trialDays: await stampTrial(live.id) };
       }
       const s = (await tx.query(
         `INSERT INTO subscriptions(account_id, plan_id, legacy_plan_id, billing_interval, price_currency, plan_version, locked_price_minor, locked_interval_count, locked_feature_keys, status, provider, billing_mode, payment_method, created_at, updated_at)
@@ -233,7 +240,7 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
       await audit(tx, now, { actorType: 'customer', actorId: accountId, action: 'checkout.created', entityType: 'subscription', entityId: s.id, meta: { planId: plan.publicId, catalogId: plan.catalogId, planVersion: plan.planVersion, method: input.method, billingMode: mode } });
       await auditAlarmsDisabled(tx, now, accountId, iid, input.instanceSettings);
       const freshPromo = quote ? await reservePromo(tx, now, accountId, s.id, quote, promoHoldMs(ctx)) : false;
-      return { sub: s, instanceId: iid, freshPromo };
+      return { sub: s, instanceId: iid, freshPromo, trialDays: await stampTrial(s.id) };
     } catch (e: any) {
       if (e.code === '23505' && String(e.constraint).includes('subdomain')) throw new ProblemError(409, 'subdomain_taken', 'Subdomain is already taken');
       throw e;
@@ -243,7 +250,8 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
   const base = { blikMode: input.method === 'blik' ? mode : null };
   // 2a) cena 0 => bez dostawcy: aktywacja okresu próbnego od razu
   if (plan.priceMinor === 0) {
-    const end = addInterval(now, plan.interval, plan.intervalCount);
+    const days = plan.tier === 'trial' ? (trialDays ?? 0) : plan.intervalCount;
+    const end = plan.tier === 'trial' ? (days > 0 ? addInterval(now, 'day', days) : now) : addInterval(now, plan.interval, plan.intervalCount);
     await withTx(ctx.db, async (tx, after) => {
       const locked = (await lockSub(tx, sub.id))!;
       await tx.query(
@@ -252,7 +260,10 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
         [accountId, sub.id, `free:${sub.id}`, plan.currency, now, end],
       );
       await applyEvent(ctx, tx, after, locked, 'PAYMENT_SUCCEEDED', {
-        set: { current_period_end: end, next_billing_at: end, anchor_day: now.getUTCDate() }, actor: { type: 'customer', id: accountId }, reason: 'free_plan',
+        set: {
+          current_period_end: end, next_billing_at: end, anchor_day: now.getUTCDate(),
+          ...(plan.tier === 'trial' ? { trial_days: days, trial_ends_at: end } : {}),
+        }, actor: { type: 'customer', id: accountId }, reason: 'free_plan',
       });
     });
     const payment: PaymentInfo = { method: 'none', provider: null, billingMode: mode, blikMode: null, amountMinor: 0, currency: plan.currency, checkoutUrl: null };
@@ -268,7 +279,7 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
       plan: { id: plan.publicId, priceMinor: plan.priceMinor, currency: plan.currency, interval: plan.interval, intervalCount: plan.intervalCount, providerPriceId: plan.stripePriceId },
       successUrl: checkoutReturnUrl(ctx.config.checkoutSuccessUrlTemplate, 'order'), cancelUrl: checkoutReturnUrl(ctx.config.checkoutCancelUrlTemplate, 'order'),
       idempotencyKey: `co:${sub.id}:${input.method}:${input.idempotencyKey ?? randomUUID()}`,
-      ...(plan.tier === 'plus' && mode === 'recurring' ? { trialPeriodDays: await trialDaysOf(ctx.db) } : {}),
+      ...(plan.tier === 'plus' && mode === 'recurring' && typeof trialDays === 'number' && trialDays > 0 ? { trialPeriodDays: trialDays } : {}),
       ...(quote ? { discount: { code: quote.code, amountOffMinor: quote.discountMinor } } : {}),
     });
   });
