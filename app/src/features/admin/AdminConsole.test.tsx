@@ -214,10 +214,13 @@ describe('admin console – settings and webhooks', () => {
     expect(page).toHaveTextContent(/Okres próbny: \d+ dni \(zmiana w Cenniku\)/);
     expect(page).not.toHaveTextContent('Ceny planów');
     expect(page.textContent ?? '').not.toMatch(/14[,.]99|zł|€|\$|\bEUR\b|\bUSD\b|\bPLN\b|\/\s*mies/);
-    expect(page).toHaveTextContent('Tylko do odczytu. Zmiana jest w konfiguracji serwera.');
+    expect(page).not.toHaveTextContent('Tylko do odczytu. Zmiana jest w konfiguracji serwera.');
+    expect(within(page).getByRole('heading', { name: 'Limity' })).toBeInTheDocument();
+    expect(within(page).getByRole('heading', { name: 'Czy się zmieści?' })).toBeInTheDocument();
     expect(within(page).getByRole('heading', { name: 'Klient' })).toBeInTheDocument();
     expect(within(page).getByRole('heading', { name: 'Serwer' })).toBeInTheDocument();
     expect(page).toHaveTextContent('Pliki APK');
+    expect(page).toHaveTextContent('Rozmiar APK');
     expect(page).toHaveTextContent('Przechowywanie plików');
     expect(page).toHaveTextContent('Dane po zawieszeniu');
     expect(page).toHaveTextContent('Buildy APK dziennie');

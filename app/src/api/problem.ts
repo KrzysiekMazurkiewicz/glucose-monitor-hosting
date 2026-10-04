@@ -1,4 +1,4 @@
-import type { FieldProblem, ProblemCode, ProblemDetails } from './types';
+import { ADMIN_LIMIT_FIELDS, type AdminLimitBound, type AdminLimitField, type FieldProblem, type ProblemCode, type ProblemDetails } from './types';
 
 const BASE = 'https://glucohost.example/problems/';
 
@@ -40,6 +40,17 @@ const STATUS_CODES: Record<number, ProblemCode> = {
 /** the id is shown to the customer and may be pasted into an e-mail: keep it short and printable */
 function cleanRequestId(id: string): string {
   return id.replace(/[^\w.:-]/g, '').slice(0, 64);
+}
+
+function parseLimitBounds(v: unknown): Partial<Record<AdminLimitField, AdminLimitBound>> | undefined {
+  if (!isRecord(v)) return undefined;
+  const out: Partial<Record<AdminLimitField, AdminLimitBound>> = {};
+  for (const field of ADMIN_LIMIT_FIELDS) {
+    const b = v[field];
+    if (!isRecord(b) || typeof b['min'] !== 'number' || typeof b['max'] !== 'number') continue;
+    out[field] = { min: b['min'], max: b['max'] };
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -95,6 +106,9 @@ export function problemFromResponse(status: number, body: unknown, requestId?: s
     if (Array.isArray(allowed)) p.allowedCurrencies = allowed.filter((c): c is string => typeof c === 'string');
     const errors = parseFieldErrors(body['errors']);
     if (errors) p.errors = errors;
+    if (typeof body['version'] === 'number' && Number.isInteger(body['version'])) p.version = body['version'];
+    const bounds = parseLimitBounds(body['bounds']);
+    if (bounds) p.bounds = bounds;
     if (requestId && status >= 500) p.requestId = cleanRequestId(requestId);
     // 429 `refresh_throttled` / `rate_limited`: the Retry-After header (whole seconds) when the body has no retryAfterSeconds
     if (p.retryAfterSeconds === undefined && status === 429 && retryAfter && /^\d{1,6}$/.test(retryAfter.trim())) p.retryAfterSeconds = Number(retryAfter.trim());

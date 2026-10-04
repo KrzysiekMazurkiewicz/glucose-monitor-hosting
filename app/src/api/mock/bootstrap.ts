@@ -50,6 +50,8 @@ export const SCENARIOS = [
   'aaps-backup-password',
   'aaps-client-off',
   'second-person',
+  'limits-unknown',
+  'limits-assumed',
 ] as const;
 
 function envFlags(): Partial<MockFlags> {
@@ -313,6 +315,12 @@ export function applyScenario(db: Db, names: string[]): Db {
         break;
       case 'admin-no-2fa':
         seedAdmin(db, { otp: false });
+        break;
+      case 'limits-unknown':
+        db.limitsProbe = 'unknown';
+        break;
+      case 'limits-assumed':
+        db.limitsProbe = 'assumed';
         break;
       default:
         break;
