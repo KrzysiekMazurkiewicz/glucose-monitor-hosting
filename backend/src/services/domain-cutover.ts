@@ -346,7 +346,7 @@ export async function runDomainCutover(o: {
     }
   } else if (o.action === 'rollback') {
     for (const row of rows) {
-      if (row.status !== 'running' || !row.legacy_host) continue;
+      if ((row.status !== 'running' && row.status !== 'stopped') || !row.legacy_host) continue;
       if (blocked(row)) continue;
       result.examined++;
       await guard(row, async () => {
@@ -361,7 +361,8 @@ export async function runDomainCutover(o: {
           return;
         }
         const dropped = o.writer.canonicalHost?.(row.subdomain) ?? null;
-        await o.writer.writeRoute(row.subdomain, { primaryHost: row.legacy_host });
+        // stopped: bez pliku (migracja też go nie ruszała), cofamy tylko bazę; publishRoute po wznowieniu złoży stary host
+        if (row.status === 'running') await o.writer.writeRoute(row.subdomain, { primaryHost: row.legacy_host });
         await o.db.query(
           `UPDATE instances SET canonical_host=$2, legacy_host=NULL, legacy_until=NULL, updated_at=$3 WHERE id=$1`,
           [row.id, row.legacy_host, o.now],

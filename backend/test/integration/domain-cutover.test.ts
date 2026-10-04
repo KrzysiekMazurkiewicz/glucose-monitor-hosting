@@ -254,6 +254,18 @@ describe('domain cutover (pliki Traefika + baza, bez HTTP do Nightscouta)', () =
     expect(zosiaFile).not.toContain('glucarehub.com');
   });
 
+  it('rollback cofa też instancję stopped: baza wraca na stary host, plik bez zmian', async () => {
+    await running('stoppy', 'stopped');
+    await new FileRouteWriter({ dir, baseDomain: 'old.example', hostSuffix: '-gh', entryPoint: 'web', tls: false, middlewares: ['only-npm@file'] }).writeRoute('stoppy');
+    const fileBefore = await readFile(fileOf('stoppy'), 'utf8');
+    expect((await go('migrate', false)).changed).toBe(1);
+    expect(await row('stoppy')).toMatchObject({ canonical_host: 'stoppy.glucarehub.com', legacy_host: 'stoppy-gh.old.example' });
+    const rolled = await go('rollback', false);
+    expect(rolled.changed).toBe(1);
+    expect(await row('stoppy')).toMatchObject({ canonical_host: 'stoppy-gh.old.example', legacy_host: null, legacy_until: null });
+    expect(await readFile(fileOf('stoppy'), 'utf8')).toBe(fileBefore);
+  });
+
   it('rollback odrzuca legacy spoza etykiety instancji i spoza LEGACY_BASE_DOMAIN', async () => {
     await running('anna');
     const until = new Date(h.clock.now().getTime() + 60 * DAY);
