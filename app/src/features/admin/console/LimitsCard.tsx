@@ -4,7 +4,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi, useApiMode } from '@/api/context';
 import { isAbort, toProblem } from '@/api/problem';
-import type { AdminLimitField, AdminLimitValues, AdminLimitsPreviewDto, AdminLimitsState, AdminSettingsDto, CapacityStatus, ProblemDetails } from '@/api/types';
+import type { AdminLimitField, AdminLimitValues, AdminLimitsPreviewDto, AdminLimitsPreviewRequest, AdminLimitsState, AdminSettingsDto, CapacityStatus, ProblemDetails } from '@/api/types';
 import { ADMIN_LIMIT_FIELDS } from '@/api/types';
 import { Field, FieldError } from '@/components/Field';
 import { useLive } from '@/components/Live';
@@ -27,6 +27,7 @@ import {
   parseWhole,
   suggestRelief,
   valuesOf,
+  worsensCapacity,
   type LimitIssue,
 } from '@/features/admin/limits/model';
 import { formatNumber } from '@/lib/format';
@@ -75,9 +76,10 @@ function issueText(t: TFunction, issue: LimitIssue, min: number, max: number): s
   return tl(t, 'lim_err_type');
 }
 
-export function LimitsCard({ settings, onReload }: { settings: AdminSettingsDto; onReload: () => void }) {
+/** `seatsDraft`: the unsaved number from the seats card; the preview evaluates memory (and the “all seats” scenario) for it. */
+export function LimitsCard({ settings, onReload, seatsDraft }: { settings: AdminSettingsDto; onReload: () => void; seatsDraft?: number }) {
   if (!limitsReady(settings.limits)) return <LegacyLimits settings={settings} />;
-  return <LimitsEditor settings={{ ...settings, limits: settings.limits }} onReload={onReload} />;
+  return <LimitsEditor settings={{ ...settings, limits: settings.limits }} onReload={onReload} seatsDraft={seatsDraft} />;
 }
 
 function LegacyLimits({ settings }: { settings: AdminSettingsDto }) {
@@ -107,7 +109,7 @@ function LegacyLimits({ settings }: { settings: AdminSettingsDto }) {
   );
 }
 
-function LimitsEditor({ settings, onReload }: { settings: AdminSettingsDto & { limits: AdminLimitsState }; onReload: () => void }) {
+function LimitsEditor({ settings, onReload, seatsDraft }: { settings: AdminSettingsDto & { limits: AdminLimitsState }; onReload: () => void; seatsDraft?: number }) {
   const { T } = useConsole();
   const { t } = useTranslation();
   const api = useApi();
@@ -168,14 +170,20 @@ function LimitsEditor({ settings, onReload }: { settings: AdminSettingsDto & { l
   const dirty = draft ? Object.keys(changedFields(saved, draft)).length : ADMIN_LIMIT_FIELDS.filter((f) => shown[f] !== String(saved[f])).length;
   const customIssue = scenario === 'custom' ? accountsIssue(customText) : null;
   const customN = customIssue === null && scenario === 'custom' ? parseWhole(customText) : null;
-  const requestAccounts = scenario === 'seats' ? settings.seats.total : scenario === 'custom' ? customN : null;
-  const requestKey = draft && customIssue === null ? JSON.stringify({ limits: valuesOf(draft), accounts: requestAccounts }) : null;
+  // the unsaved seat count (when it differs from the saved one) goes to the preview: memory and the “all seats” scenario are evaluated for it
+  const requestSeats = seatsDraft !== undefined && seatsDraft !== settings.seats.total ? seatsDraft : null;
+  const requestAccounts = scenario === 'seats' ? (requestSeats ?? settings.seats.total) : scenario === 'custom' ? customN : null;
+  const requestKey = draft && customIssue === null ? JSON.stringify({ limits: valuesOf(draft), accounts: requestAccounts, seats: requestSeats }) : null;
 
   useEffect(() => {
     if (!draft || customIssue !== null || !requestKey) return;
     const ac = new AbortController();
     const key = requestKey;
-    const body = requestAccounts === null ? { limits: valuesOf(draft) } : { limits: valuesOf(draft), accounts: requestAccounts };
+    const body: AdminLimitsPreviewRequest = {
+      limits: valuesOf(draft),
+      ...(requestAccounts === null ? {} : { accounts: requestAccounts }),
+      ...(requestSeats === null ? {} : { seats: requestSeats }),
+    };
     const timer = window.setTimeout(() => {
       api.previewAdminLimits(body, { signal: ac.signal }).then(
         (p) => {
@@ -219,7 +227,7 @@ function LimitsEditor({ settings, onReload }: { settings: AdminSettingsDto & { l
     };
     // shownKey stands in for the draft digits; requestKey is derived from them
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, shownKey, scenario, customText, settings.seats.total, retry]);
+  }, [api, shownKey, scenario, customText, settings.seats.total, requestSeats, retry]);
 
   const version = versionOverride != null && versionOverride > limits.version ? versionOverride : limits.version;
   const accountsFaultNow = accountsFault?.key === requestKey ? accountsFault : null;
@@ -228,8 +236,12 @@ function LimitsEditor({ settings, onReload }: { settings: AdminSettingsDto & { l
   const failed = previewError && errorKey === requestKey ? previewError : null;
   const previewBusy = requestKey != null && !fresh && !failed && !accountsFaultNow && !denied;
   const status = fresh ? overallStatus(fresh) : null;
-  const relief = fresh && status === 'over' && draft ? suggestRelief(fresh, draft, bounds) : null;
-  const canSave = !readOnly && !busy && dirty > 0 && !!draft && !!fresh && !previewBusy && status !== 'over' && status !== null;
+  // Przy „nie mieści się” blokujemy tylko zmianę, która pogarsza najgorszy przypadek (podnosi buildy na dobę, liczbę plików albo miejsce na pliki).
+  // Obniżenie limitu albo zmiana pola, które do tych liczb nie wchodzi, jest dozwolone: inaczej przy dzisiejszym przekroczeniu nie da się zapisać nic.
+  const worse = draft ? worsensCapacity(saved, draft) : false;
+  const blocked = status === 'over' && worse;
+  const relief = fresh && blocked && draft ? suggestRelief(fresh, draft, bounds) : null;
+  const canSave = !readOnly && !busy && dirty > 0 && !!draft && !!fresh && !previewBusy && !blocked && status !== null;
 
   function edit(field: AdminLimitField, raw: string) {
     setText((prev) => ({ ...(prev ?? shown), [field]: raw }));
@@ -360,7 +372,7 @@ function LimitsEditor({ settings, onReload }: { settings: AdminSettingsDto & { l
                 className={btnPrimary}
                 disabled={!canSave}
                 aria-disabled={!canSave}
-                aria-describedby={status === 'over' ? 'lim-over' : undefined}
+                aria-describedby={blocked ? 'lim-over' : undefined}
                 data-testid="lim-save"
                 onClick={onSave}
               >
@@ -368,7 +380,10 @@ function LimitsEditor({ settings, onReload }: { settings: AdminSettingsDto & { l
               </button>
             </div>
           ) : null}
-          {status === 'over' ? (
+          {status === 'over' && !worse && dirty > 0 && !readOnly ? (
+            <p role="status" data-testid="lim-over-existing" className="m-0 mt-3 text-[0.8rem] leading-relaxed text-muted">{t('lim_over_existing')}</p>
+          ) : null}
+          {blocked ? (
             <div id="lim-over" role="alert" data-testid="lim-over" className="mt-3 rounded-lg border border-bad bg-bad-bg px-3 py-2 text-[0.8rem] text-bad">
               <p className="m-0 font-semibold">{t('lim_over_block')}</p>
               <p className="m-0 mt-1">{relief?.field ? t('lim_over_down', { field: labelOf(relief.field) }) : t('lim_over_generic')}</p>
@@ -401,6 +416,8 @@ function LimitsEditor({ settings, onReload }: { settings: AdminSettingsDto & { l
           customIssue={customIssue}
           accountsFault={scenario === 'custom' ? accountsFaultNow : null}
           preview={fresh}
+          seatsTaken={settings.seats.taken}
+          seatsDraft={requestSeats}
           busy={previewBusy && !fresh}
           error={failed}
           onRetry={() => { setPreviewError(null); setRetry((n) => n + 1); }}
@@ -514,7 +531,7 @@ function accountsErrorText(t: TFunction, lang: string, local: LimitIssue | null,
 }
 
 function PreviewPanel({
-  labelOf, scenario, setScenario, customText, setCustomText, customIssue, accountsFault, preview, busy, error, onRetry,
+  labelOf, scenario, setScenario, customText, setCustomText, customIssue, accountsFault, preview, seatsTaken, seatsDraft, busy, error, onRetry,
 }: {
   labelOf: (f: AdminLimitField) => string;
   scenario: Scenario;
@@ -524,6 +541,10 @@ function PreviewPanel({
   customIssue: LimitIssue | null;
   accountsFault: AccountsFault | null;
   preview: AdminLimitsPreviewDto | null;
+  /** seats taken now (instances); the calculator counts accounts, so the two can differ */
+  seatsTaken: number;
+  /** the unsaved seat count the preview was evaluated for, or null when it is the saved one */
+  seatsDraft: number | null;
   busy: boolean;
   error: ProblemDetails | null;
   onRetry: () => void;
@@ -556,6 +577,7 @@ function PreviewPanel({
           ))}
         </div>
       </fieldset>
+      {seatsDraft !== null ? <p className="m-0 text-[0.8rem] leading-relaxed text-muted" data-testid="lim-seats-draft">{t('lim_seats_draft', { n: formatNumber(seatsDraft, lang, 0) })}</p> : null}
       {scenario === 'custom' ? (
         <div>
           <Field id="lim-custom" label={t('lim_custom_h')} error={undefined}>
@@ -598,6 +620,9 @@ function PreviewPanel({
           </p>
           <p className="m-0 text-[0.85rem] leading-relaxed" data-testid="lim-summary">{limitsSummary(t, lang, preview)}</p>
           {preview.assumptions.accounts === 0 ? <p className="m-0 text-[0.8rem] text-muted">{t('lim_empty')}</p> : null}
+          {scenario === 'today' && preview.assumptions.accounts !== seatsTaken ? (
+            <p className="m-0 text-[0.75rem] leading-relaxed text-muted" data-testid="lim-accounts-note">{t('lim_accounts_note')}</p>
+          ) : null}
           <p className="m-0 text-[0.75rem] leading-relaxed text-muted">
             {t('lim_avg_apk', { mb: formatNumber(preview.assumptions.avgApkMb.value, lang, 1) })}
             {preview.assumptions.avgApkMb.source === 'assumed' ? <span data-testid="lim-assumed-apk"> — {t('lim_assumed')}</span> : null}
@@ -633,6 +658,29 @@ function PreviewPanel({
           </p>
           {Number.isFinite(preview.builders.worstCaseMinutes) && preview.builders.worstCaseMinutes > preview.builders.windowMinutes ? (
             <p className="m-0 text-[0.8rem] leading-relaxed">{t('lim_hours', { duration: durationPhrase(t, lang, preview.builders.worstCaseMinutes) })}</p>
+          ) : null}
+
+          {preview.memory ? (
+            <div data-testid="lim-memory">
+              <h4 className="m-0 text-[0.85rem] font-bold">{t('lim_memory')}: {tl(t, `lim_status_${preview.memory.status}`)}</h4>
+              <div className="mt-2">
+                <Meter
+                  label={t('lim_memory')}
+                  now={preview.memory.budgetMb > 0 ? (preview.memory.usedMb / preview.memory.budgetMb) * 100 : null}
+                  worst={preview.memory.budgetMb > 0 ? (preview.memory.worstCaseMb / preview.memory.budgetMb) * 100 : preview.memory.worstCaseMb > 0 ? 100 : 0}
+                  status={preview.memory.status}
+                />
+              </div>
+              <p className="m-0 mt-2 text-[0.8rem] leading-relaxed text-muted">
+                {t('lim_memory_line', {
+                  seats: formatNumber(preview.memory.seats, lang, 0),
+                  worst: mb(preview.memory.worstCaseMb, lang),
+                  budget: mb(preview.memory.budgetMb, lang),
+                  each: formatNumber(preview.memory.perInstanceMb, lang, 0),
+                })}
+              </p>
+              <p className="m-0 text-[0.8rem] text-muted">{t('lim_memory_now', { n: formatNumber(preview.memory.instancesNow, lang, 0), used: mb(preview.memory.usedMb, lang) })}</p>
+            </div>
           ) : null}
 
           <h4 className="m-0 text-[0.85rem] font-bold">{t('lim_data')}</h4>
@@ -677,6 +725,14 @@ function PreviewPanel({
                   <td>{finiteText(preview.builders.worstCaseMinutes)}</td>
                   <td>{tl(t, `lim_status_${preview.builders.status}`)}</td>
                 </tr>
+                {preview.memory ? (
+                  <tr>
+                    <th>{t('lim_memory')}</th>
+                    <td>{finiteText(preview.memory.usedMb)}</td>
+                    <td>{finiteText(preview.memory.worstCaseMb)}</td>
+                    <td>{tl(t, `lim_status_${preview.memory.status}`)}</td>
+                  </tr>
+                ) : null}
                 <tr>
                   <th>{t('lim_data')}</th>
                   <td>{finiteText(preview.dataAfterSuspend.currentMb)}</td>

@@ -11,6 +11,7 @@ import type {
 } from '@/api/types';
 import { ADMIN_LIMIT_FIELDS, PREVIEW_ACCOUNTS_MAX } from '@/api/types';
 import { mb } from '@/features/admin/console/shared';
+import { formatNumber } from '@/lib/format';
 import { tl } from '@/lib/i18nHelpers';
 
 export type PluralCat = 'one' | 'few' | 'many' | 'other';
@@ -126,13 +127,16 @@ function phrase(t: TFunction, lang: string, table: Record<PluralCat, string>, n:
 /** “95 z 180 minut” — the unit follows the window (the number after “z”). */
 export function minutesSpan(t: TFunction, lang: string, used: number, window: number): string {
   if (!Number.isFinite(used) || !Number.isFinite(window)) return '—';
-  return tl(t, MIN[pluralCat(lang, window)], { used, window });
+  // liczby przez formatNumber (przecinek dziesiętny w PL), jak reszta panelu; surowe 1507.8 wyglądało inaczej niż „1507,8” kilka linii niżej
+  return tl(t, MIN[pluralCat(lang, window)], { used: formatNumber(used, lang, 1), window: formatNumber(window, lang, 0) });
 }
 
 export function durationPhrase(t: TFunction, lang: string, totalMinutes: number): string {
   if (!Number.isFinite(totalMinutes) || totalMinutes < 0) return '—';
-  const h = Math.floor(totalMinutes / 60);
-  const m = totalMinutes % 60;
+  // pełne minuty: ułamek (1507,8) i szum zmiennoprzecinkowy (27.799999999999955) nie trafiają do zdania
+  const whole = Math.round(totalMinutes);
+  const h = Math.floor(whole / 60);
+  const m = whole % 60;
   const parts = [h ? phrase(t, lang, HOUR, h) : '', m || !h ? phrase(t, lang, MINUTE, m) : ''].filter(Boolean);
   return parts.join(' ');
 }
@@ -156,6 +160,15 @@ export function limitsSummary(t: TFunction, lang: string, p: AdminLimitsPreviewD
     return tl(t, 'lim_sum', { accounts, used: mb(p.disk.worstCaseMb, lang), free: mb(freeMb, lang), minutes });
   }
   return tl(t, 'lim_sum_builders', { accounts, minutes });
+}
+
+/**
+ * Czy zapis pogorszyłby pojemność względem zapisanych limitów. Najgorszy przypadek (dysk i czas budowania) rośnie wyłącznie z buildsPerDay, apkFiles
+ * i apkStorageMb: fileDays i dataAfterSuspendDays nie wchodzą do tych liczb. Zmiana, która żadnego z tych trzech nie podnosi, nie może więc pogorszyć
+ * wyniku kalkulatora: zapis nie powinien być blokowany tylko dlatego, że już teraz się nie mieści (inaczej nie da się nawet obniżyć limitu).
+ */
+export function worsensCapacity(saved: AdminLimitValues, draft: AdminLimitValues): boolean {
+  return draft.buildsPerDay > saved.buildsPerDay || draft.apkFiles > saved.apkFiles || draft.apkStorageMb > saved.apkStorageMb;
 }
 
 export interface Relief {

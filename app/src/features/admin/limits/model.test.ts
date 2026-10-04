@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { AdminLimitsPreviewDto } from '@/api/types';
 import i18n from '@/i18n';
 import { setupI18n } from '@/test/render';
-import { fitSentence, impactSentence, limitsSummary, minutesSpan } from './model';
+import type { AdminLimitValues } from '@/api/types';
+import { durationPhrase, fitSentence, impactSentence, limitsSummary, minutesSpan, worsensCapacity } from './model';
 
 function preview(partial: {
   accounts: number;
@@ -66,5 +67,43 @@ describe('limits summary – Polish plurals', () => {
     expect(impactSentence(t, 'pl', 2)).toBe('2 obecne konta przekroczą nowe limity.');
     expect(impactSentence(t, 'pl', 5)).toBe('5 obecnych kont przekroczy nowe limity.');
     await setupI18n('en');
+  });
+});
+
+describe('limits summary – decimal minutes follow the panel formatting', () => {
+  it('prints 1507,8 (not 1507.8) in PL and 1,507.8 in EN, the same as the figures below the summary', async () => {
+    await setupI18n('pl');
+    const t = i18n.t.bind(i18n);
+    expect(minutesSpan(t, 'pl', 1507.8, 180)).toBe('1507,8 z 180 minut');
+    expect(limitsSummary(t, 'pl', preview({ accounts: 7, worstMb: 2970, freeMb: 6300000, minutes: 1507.8, window: 180 }))).toContain('najwyżej 1507,8 z 180 minut okna nocnego');
+    await setupI18n('en');
+    expect(minutesSpan(i18n.t.bind(i18n), 'en', 1507.8, 180)).toBe('1,507.8 of 180 minutes');
+  });
+
+  it('a duration with a fraction is rounded to whole minutes, so no floating-point noise reaches the sentence', async () => {
+    await setupI18n('pl');
+    const t = i18n.t.bind(i18n);
+    expect(1507.8 % 60).not.toBe(7.8); // the raw remainder is 7.799999999999955
+    expect(durationPhrase(t, 'pl', 1507.8)).toBe('25 godzin 8 minut');
+    expect(durationPhrase(t, 'pl', 61)).toBe('1 godzina 1 minuta');
+    expect(durationPhrase(t, 'pl', 59.4)).toBe('59 minut');
+    expect(durationPhrase(t, 'pl', 120)).toBe('2 godziny');
+    expect(durationPhrase(t, 'pl', Number.NaN)).toBe('—');
+    expect(durationPhrase(t, 'pl', -1)).toBe('—');
+    await setupI18n('en');
+  });
+});
+
+describe('worsensCapacity – when a limit change can make the calculator result worse', () => {
+  const saved: AdminLimitValues = { buildsPerDay: 3, apkFiles: 5, apkStorageMb: 500, fileDays: 30, dataAfterSuspendDays: 60 };
+  it('only a higher buildsPerDay, apkFiles or apkStorageMb worsens it; lowering, equal and unrelated fields do not', () => {
+    expect(worsensCapacity(saved, saved)).toBe(false);
+    expect(worsensCapacity(saved, { ...saved, buildsPerDay: 4 })).toBe(true);
+    expect(worsensCapacity(saved, { ...saved, apkFiles: 6 })).toBe(true);
+    expect(worsensCapacity(saved, { ...saved, apkStorageMb: 501 })).toBe(true);
+    expect(worsensCapacity(saved, { ...saved, buildsPerDay: 2, apkFiles: 4, apkStorageMb: 100 })).toBe(false);
+    expect(worsensCapacity(saved, { ...saved, fileDays: 90, dataAfterSuspendDays: 90 })).toBe(false);
+    expect(worsensCapacity(saved, { ...saved, fileDays: 1, dataAfterSuspendDays: 30 })).toBe(false);
+    expect(worsensCapacity(saved, { ...saved, buildsPerDay: 1, apkFiles: 6 })).toBe(true); // one field up is enough
   });
 });
