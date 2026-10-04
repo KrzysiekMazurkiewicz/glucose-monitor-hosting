@@ -45,6 +45,8 @@ export interface RetentionReport {
   outbox: number;
   webhookEvents: number;
   alertLog: number;
+  /** zakończone aktywacje trybów starsze niż ALERT_LOG_RETENTION_DAYS (historia „Choroba”, „Sport” to dane zdrowotne) */
+  modeHistory: number;
   auditLog: number;
   magicLinks: number;
   telegramCodes: number;
@@ -80,6 +82,7 @@ const before = (now: Date, days: number) => new Date(now.getTime() - days * DAY_
  *  - webhook_events `processed` / `ignored` / `skipped_stale` starsze niż WEBHOOK_EVENTS_RETENTION_DAYS
  *    (`manual_review`, `failed`, `rejected` i nieprzetworzone zostają – to sprawy do wyjaśnienia),
  *  - alert_log (godzina i wartość alarmu – dane zdrowotne) starszy niż ALERT_LOG_RETENTION_DAYS, poza `queued`,
+ *    i zakończone aktywacje trybów (alert_mode_activations) starsze niż ALERT_LOG_RETENTION_DAYS,
  *  - audit_log starszy niż AUDIT_LOG_RETENTION_DAYS (payments nie są ruszane),
  *  - zużyte / wygasłe linki logowania i kody Telegrama,
  *  - wygasłe linki Udostępniania (30 dni po expires_at; GET /v1/me/share ich nie kasuje),
@@ -88,7 +91,7 @@ const before = (now: Date, days: number) => new Date(now.getTime() - days * DAY_
 export async function runRetention(ctx: Ctx): Promise<RetentionReport> {
   const now = ctx.clock.now();
   const r = ctx.config.retention;
-  const rep: RetentionReport = { outbox: 0, webhookEvents: 0, alertLog: 0, auditLog: 0, magicLinks: 0, telegramCodes: 0, schoolTokens: 0, shareLinks: 0 };
+  const rep: RetentionReport = { outbox: 0, webhookEvents: 0, alertLog: 0, modeHistory: 0, auditLog: 0, magicLinks: 0, telegramCodes: 0, schoolTokens: 0, shareLinks: 0 };
   if (r.outboxDays > 0) {
     rep.outbox = await deleteBatched(ctx, 'email_outbox', 'id',
       `SELECT id FROM email_outbox WHERE created_at < $1 AND status IN ('sent','failed') LIMIT $2`, before(now, r.outboxDays));
@@ -100,6 +103,8 @@ export async function runRetention(ctx: Ctx): Promise<RetentionReport> {
   if (r.alertLogDays > 0) {
     rep.alertLog = await deleteBatched(ctx, 'alert_log', 'id',
       `SELECT id FROM alert_log WHERE at < $1 AND status <> 'queued' LIMIT $2`, before(now, r.alertLogDays));
+    rep.modeHistory = await deleteBatched(ctx, 'alert_mode_activations', 'id',
+      `SELECT id FROM alert_mode_activations WHERE ended_at IS NOT NULL AND ended_at < $1 LIMIT $2`, before(now, r.alertLogDays));
   }
   if (r.auditLogDays > 0) {
     rep.auditLog = await deleteBatched(ctx, 'audit_log', 'id', `SELECT id FROM audit_log WHERE at < $1 LIMIT $2`, before(now, r.auditLogDays));

@@ -12,6 +12,7 @@ import { checkDataSource, dataSourceBody, listDataSources, setDataSource, upload
 import { addDelivery, deliveryBody, listGear, reminderBody, setSupplyItem, setSupplyReminder, supplyItemBody } from '../../services/supplies.js';
 import { alertsBody, createTelegramLink, deleteRecipient, getAlerts, recipientPatch, sendTest, updateAlerts, updateRecipient } from '../../services/alerts.js';
 import { createSchoolLink, listSchool, revokeSchoolLink, saveSchool, schoolBody } from '../../services/school.js';
+import { activateBody, activateMode, createMode, deactivateMode, deleteMode, getModes, modeBody, updateMode } from '../../services/modes.js';
 import { createShare, listShare, revokeShare, shareBody } from '../../services/share.js';
 import { getShifts, overrideBody, setOverride, shiftsBody, updateShifts } from '../../services/shifts.js';
 import { getPrefs, getTherapy, prefsBody, profileBody, therapyQuery, updatePrefs, updateProfile } from '../../services/therapy.js';
@@ -202,6 +203,13 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
   app.put('/v1/me/alerts', async (req) => updateAlerts(ctx, principalOf(req).accountId, subOf(req.query), alertsBody.parse(req.body ?? {})));
   app.post('/v1/me/alerts/test', async (req, reply) => reply.status(202).send(await sendTest(ctx, principalOf(req).accountId, subOf(req.query))));
   app.post('/v1/me/alerts/telegram/link', async (req) => createTelegramLink(ctx, principalOf(req).accountId));
+  // Tryby (Opieka › Tryby): progi alarmów low i high osoby na czas sportu, choroby, nocy. Funkcja screen_modes sprawdzana w serwisie.
+  app.get('/v1/me/modes', async (req) => getModes(ctx, principalOf(req).accountId, subOf(req.query)));
+  app.post('/v1/me/modes', async (req, reply) => reply.status(201).send(await createMode(ctx, principalOf(req).accountId, subOf(req.query), modeBody.parse(req.body ?? {}))));
+  app.post('/v1/me/modes/deactivate', async (req) => deactivateMode(ctx, principalOf(req).accountId, subOf(req.query)));
+  app.put<{ Params: { id: string } }>('/v1/me/modes/:id', async (req) => updateMode(ctx, principalOf(req).accountId, subOf(req.query), req.params.id, modeBody.parse(req.body ?? {})));
+  app.delete<{ Params: { id: string } }>('/v1/me/modes/:id', async (req) => deleteMode(ctx, principalOf(req).accountId, subOf(req.query), req.params.id));
+  app.post<{ Params: { id: string } }>('/v1/me/modes/:id/activate', async (req) => activateMode(ctx, principalOf(req).accountId, subOf(req.query), req.params.id, activateBody.parse(req.body ?? {})));
   app.patch<{ Params: { id: string } }>('/v1/me/alerts/recipients/:id', async (req) => updateRecipient(ctx, principalOf(req).accountId, uuidParam(req.params.id), recipientPatch.parse(req.body ?? {})));
   app.delete<{ Params: { id: string } }>('/v1/me/alerts/recipients/:id', async (req, reply) => {
     await deleteRecipient(ctx, principalOf(req).accountId, uuidParam(req.params.id));
