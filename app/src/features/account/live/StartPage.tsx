@@ -6,7 +6,7 @@ import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AccountShell } from '@/features/dashboard/AccountNav';
-import { paidOffered, tierOf, usePlans } from '@/features/plans/usePlans';
+import { featureLabel, paidOffered, tierOf, usePlans } from '@/features/plans/usePlans';
 import { formatDate, formatMoney } from '@/lib/format';
 import { methodLabel } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
@@ -147,7 +147,7 @@ export function StartPage() {
                 <section className="flex flex-[1_1_320px] flex-col gap-2.5 rounded-xl bg-primary-soft p-[22px]" data-testid="start-plus">
                   <h2 className="m-0 text-[0.95rem] font-bold text-primary">{L.plus}</h2>
                   <ul className="m-0 list-none p-0 text-[0.875rem]">
-                    {(plans.data.items.find((p) => p.tier === 'plus')?.features ?? []).map((f) => <li key={f.key}>{lang.startsWith('pl') ? f.labelPl : f.labelEn}</li>)}
+                    {(plans.data.items.find((p) => p.tier === 'plus')?.features ?? []).map((f) => <li key={f.key}>{featureLabel(f, lang)}</li>)}
                   </ul>
                   <Link to="/dashboard/billing#your-plan" className="text-[0.875rem] font-bold text-primary">{L.home.toBilling}</Link>
                 </section>
