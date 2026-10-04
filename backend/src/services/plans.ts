@@ -261,6 +261,18 @@ export async function assertEntitled(db: Queryable, subscriptionId: string, feat
   }
 }
 
+/**
+ * 403 `screen_not_entitled`, gdy TA subskrypcja nie ma ekranu menu konta jako funkcji planu (`screen_<klucz>`: z planu, z grantu albo zachowanej do końca
+ * opłaconego okresu). Wspólne sprawdzenie dla tras API nowych ekranów (ICE, leki i pomiary, tryby): menu ukrywa ekran tylko w interfejsie, więc serwer
+ * sprawdza sam przy KAŻDYM odczycie i zapisie danych ekranu.
+ */
+export async function assertScreenEntitled(db: Queryable, subscriptionId: string, screen: string, now: Date): Promise<void> {
+  const key = `screen_${screen}`;
+  if (!(await hasEntitlement(db, subscriptionId, key, now))) {
+    throw new ProblemError(403, 'screen_not_entitled', `This subscription does not include the ${screen} screen`, { feature: key });
+  }
+}
+
 /** Wstawia brakujące funkcje planu. Nie rusza retained ani grant. */
 export async function materializePlanFeatures(db: Queryable, subscriptionId: string, keys: string[], now: Date): Promise<void> {
   for (const key of keys) {
