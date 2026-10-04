@@ -8,6 +8,7 @@ import { useApi, useApiMode } from '@/api/context';
 import { isSessionLost, toProblem } from '@/api/problem';
 import type { BackupsDto, InvoiceDto, MeDto, ProblemDetails, SubscriptionDto } from '@/api/types';
 import { Banner } from '@/components/Banner';
+import { LegacyHostNote } from '@/components/LegacyHostNote';
 import { useLive } from '@/components/Live';
 import { PageHeading } from '@/components/PageHeading';
 import { Page } from '@/components/PageShell';
@@ -422,6 +423,7 @@ export function Dashboard() {
             </Button>
             <Link to="/status" className={cn(buttonVariants({ variant: 'ghost' }), 'no-underline')}>{t('nav_status')}</Link>
           </div>
+          <LegacyHostNote host={instance.legacyHost} until={instance.legacyUntil} lang={lang} />
           {suspended && retainedUntil ? (
             <p className="mb-0 mt-4 flex items-start gap-2 rounded-lg bg-surface2 p-3 text-[0.93rem]" data-testid="retention-note">
               <ShieldCheck aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-ok" />

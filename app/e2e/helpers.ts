@@ -25,7 +25,7 @@ export interface WizardOptions {
   plan?: 'trial' | 'standard';
   currency?: 'PLN' | 'EUR';
   sub?: string;
-  /** host shown in the availability message (default: the e2e build's glucohost.example) */
+  /** host shown in the availability message (default: the e2e build's example.test) */
   host?: (sub: string) => string;
 }
 
@@ -57,7 +57,7 @@ export async function fillWizardToPayment(page: Page, o: WizardOptions = {}): Pr
   await expect(page.getByTestId('step-heading')).toBeFocused();
 
   await page.locator('#f-sub').fill(sub);
-  await expect(page.getByTestId('sub-status')).toContainText((o.host ?? ((x: string) => `${x}.glucohost.example`))(sub));
+  await expect(page.getByTestId('sub-status')).toContainText((o.host ?? ((x: string) => `${x}.example.test`))(sub));
   await page.locator('#f-sec').fill(SECRET);
   await page.getByRole('button', { name: /^continue/i }).click();
   await expect(page).toHaveURL(/\/order\/4$/);

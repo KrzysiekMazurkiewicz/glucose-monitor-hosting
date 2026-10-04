@@ -15,7 +15,8 @@ import { capacitySnapshot } from '../orchestrator/capacity.js';
 import { audit } from './audit.js';
 import { ProblemError, problemType } from './errors.js';
 import { applyEvent, lockSub, type SubRow } from './subscriptions.js';
-import { instanceUrl } from './instance-spec.js';
+import { legacyView, publicInstanceUrl } from './instance-address.js';
+import { instanceHost, instanceUrl } from './instance-spec.js';
 import { checkoutReturnUrl } from './urls.js';
 import { activePlanCurrencies, assertCurrencySupported, assertMethodAvailable, availableMethods, methodCurrencies, methodMode } from './payment-methods.js';
 import { assertValidInstanceSettings, disabledAlarmKeys, disablesLowAlarm, type InstanceSettings } from './ns-settings.js';
@@ -211,8 +212,8 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
           [live.id, snap.planId, snap.legacyPlanId, snap.billingInterval, snap.priceCurrency, snap.planVersion, snap.lockedPriceMinor, snap.lockedIntervalCount, snap.lockedFeatureKeys, mode, plan.priceMinor === 0 ? 'none' : input.method, now],
         );
         await replacePlanFeatures(tx, live.id, plan.featureKeys, now);
-        await tx.query(`UPDATE instances SET subdomain=$2, api_secret_enc=$3, settings=$4, updated_at=$5 WHERE id=$1`, [
-          inst.id, sd.name, ctx.secretBox.encrypt(input.apiSecret, `instances.api_secret:${inst.id}`), JSON.stringify(settings), now,
+        await tx.query(`UPDATE instances SET subdomain=$2, canonical_host=$6, api_secret_enc=$3, settings=$4, updated_at=$5 WHERE id=$1`, [
+          inst.id, sd.name, ctx.secretBox.encrypt(input.apiSecret, `instances.api_secret:${inst.id}`), JSON.stringify(settings), now, instanceHost(ctx.config, sd.name),
         ]);
         await auditAlarmsDisabled(tx, now, accountId, inst.id as string, input.instanceSettings);
         const freshPromo = quote ? await reservePromo(tx, now, accountId, live.id, quote, promoHoldMs(ctx)) : false;
@@ -226,9 +227,9 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
       await materializePlanFeatures(tx, s.id, plan.featureKeys, now);
       const iid = randomUUID();
       await tx.query(
-        `INSERT INTO instances(id, account_id, subscription_id, subdomain, status, api_secret_enc, settings, mem_limit_mb, host_id, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,'requested',$5,$6,$7,$8,$9,$9)`,
-        [iid, accountId, s.id, sd.name, ctx.secretBox.encrypt(input.apiSecret, `instances.api_secret:${iid}`), JSON.stringify(settings), ctx.config.capacity.instanceMemLimitMb, ctx.config.hostId, now],
+        `INSERT INTO instances(id, account_id, subscription_id, subdomain, canonical_host, status, api_secret_enc, settings, mem_limit_mb, host_id, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,'requested',$6,$7,$8,$9,$10,$10)`,
+        [iid, accountId, s.id, sd.name, instanceHost(ctx.config, sd.name), ctx.secretBox.encrypt(input.apiSecret, `instances.api_secret:${iid}`), JSON.stringify(settings), ctx.config.capacity.instanceMemLimitMb, ctx.config.hostId, now],
       );
       await audit(tx, now, { actorType: 'customer', actorId: accountId, action: 'checkout.created', entityType: 'subscription', entityId: s.id, meta: { planId: plan.publicId, catalogId: plan.catalogId, planVersion: plan.planVersion, method: input.method, billingMode: mode } });
       await auditAlarmsDisabled(tx, now, accountId, iid, input.instanceSettings);
@@ -435,8 +436,10 @@ export async function getInstanceView(ctx: Ctx, accountId: string, subscriptionI
   if (!i) return null;
   const s = (await ctx.db.query('SELECT status FROM subscriptions WHERE id=$1 AND account_id=$2', [i.subscription_id, accountId])).rows[0];
   const step = i.provision_step as string | null;
+  const legacy = legacyView(i, ctx.clock.now());
   return {
-    id: i.id, subdomain: i.subdomain, url: instanceUrl(ctx.config, i.subdomain),
+    id: i.id, subdomain: i.subdomain, url: publicInstanceUrl(ctx.config, i),
+    legacyHost: legacy.legacyHost, legacyUntil: legacy.legacyUntil,
     state: i.status === 'running' ? 'online' : i.status === 'stopped' ? 'stopped' : i.status === 'waitlisted' ? 'waitlisted' : i.status === 'failed' ? 'failed' : 'provisioning',
     healthy: i.health_ok, lastHealthAt: i.last_health_at, memLimitMb: i.mem_limit_mb,
     settings: i.settings, // bez sekretów

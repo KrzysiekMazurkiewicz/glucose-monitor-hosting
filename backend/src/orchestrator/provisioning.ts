@@ -5,7 +5,8 @@ import { withAdvisoryLock, withTx } from '../db.js';
 import { applyEvent, lockSub } from '../services/subscriptions.js';
 import { enqueueEmail } from '../services/outbox.js';
 import { audit } from '../services/audit.js';
-import { buildContainerSpec, containerNameFor, instanceUrl, mongoDbNameFor, mongoUserFor } from '../services/instance-spec.js';
+import { publicInstanceUrl } from '../services/instance-address.js';
+import { buildContainerSpec, containerNameFor, mongoDbNameFor, mongoUserFor } from '../services/instance-spec.js';
 import { effectiveMaxInstances, usedSlots } from './capacity.js';
 import { publishRoute, unpublishRoute } from './routing.js';
 
@@ -25,7 +26,7 @@ const STEP_ATTEMPTS = 2;
 interface InstRow {
   id: string; account_id: string; subscription_id: string; subdomain: string; status: string;
   container_id: string | null; mongo_db: string | null; mongo_user: string | null; mongo_password_enc: string | null;
-  api_secret_enc: string; provision_step?: string | null; provision_error?: string | null; settings: Record<string, unknown>; mem_limit_mb: number; host_id: string;
+  api_secret_enc: string; canonical_host?: string | null; provision_step?: string | null; provision_error?: string | null; settings: Record<string, unknown>; mem_limit_mb: number; host_id: string;
 }
 
 /**
@@ -174,7 +175,7 @@ async function runSaga(ctx: Ctx, instanceId: string, o: { finalAttempt?: boolean
       await tx.query(`UPDATE instances SET status='running', provision_step='done', provision_error=NULL, last_health_at=$2, health_ok=true, updated_at=$2 WHERE id=$1`, [inst.id, now]);
       await applyEvent(ctx, tx, after, sub, 'PROVISION_OK', { actor: { type: 'system' } });
       const acc = (await tx.query('SELECT email, locale FROM accounts WHERE id=$1', [inst.account_id])).rows[0];
-      await enqueueEmail(tx, now, { to: acc.email, template: 'instance_ready', payload: { url: instanceUrl(ctx.config, inst.subdomain), locale: acc.locale }, dedupeKey: `ready:${inst.id}` });
+      await enqueueEmail(tx, now, { to: acc.email, template: 'instance_ready', payload: { url: publicInstanceUrl(ctx.config, inst), locale: acc.locale }, dedupeKey: `ready:${inst.id}` });
       return 'active' as const;
     });
     return done === 'active' ? 'active' : 'skipped';

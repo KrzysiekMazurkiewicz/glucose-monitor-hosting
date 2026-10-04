@@ -4,7 +4,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
-import type { DataSourceDto, DataSourceKind, DataSourcesDto, ProblemDetails, UploaderConfigDto } from '@/api/types';
+import type { DataSourceDto, DataSourceKind, DataSourcesDto, MeDto, ProblemDetails, UploaderConfigDto } from '@/api/types';
+import { LegacyHostNote } from '@/components/LegacyHostNote';
 import { useLive } from '@/components/Live';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
@@ -113,7 +114,7 @@ export function SourcesPage() {
             </ul>
           </section>
         ) : null}
-        {items.length ? <UploaderCard items={items} S={S} /> : null}
+        {items.length ? <UploaderCard items={items} S={S} me={me.data} lang={lang} /> : null}
       </div>
       {edit && list.data ? <SourceDialog s={edit} regions={list.data.regions} S={S} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); list.reload(); }} /> : null}
     </AccountShell>
@@ -308,7 +309,7 @@ function CopyRow({ label, value, shown, S, testId }: { label: string; value: str
   );
 }
 
-function UploaderCard({ items, S }: { items: DataSourceDto[]; S: SourcesText }) {
+function UploaderCard({ items, S, me, lang }: { items: DataSourceDto[]; S: SourcesText; me: MeDto | null | undefined; lang: string }) {
   const api = useApi();
   const [sub, setSub] = useState(items.find((s) => s.kind === 'uploader')?.subscriptionId ?? items[0]!.subscriptionId);
   const [app, setApp] = useState<keyof SourcesText['how']>('xdrip');
@@ -345,6 +346,7 @@ function UploaderCard({ items, S }: { items: DataSourceDto[]; S: SourcesText }) 
         </div>
         <div className="flex min-w-0 flex-[1_1_320px] flex-col">
           <CopyRow label={S.url} value={current.url} shown={current.url} S={S} testId="source-url" />
+          <LegacyHostNote host={me?.instances?.find((x) => x.subscription.id === current.subscriptionId)?.instance?.legacyHost} until={me?.instances?.find((x) => x.subscription.id === current.subscriptionId)?.instance?.legacyUntil} lang={lang} />
           {cfg ? (
             <>
               <CopyRow label={S.secret} value={cfg.apiSecret} shown={cfg.apiSecret} S={S} testId="source-secret" />

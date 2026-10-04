@@ -76,6 +76,22 @@ describe('provisioning page – backend saga capacity → mongo → container �
     expect([...seen].some((s) => s === 'waiting,waiting,waiting,waiting,waiting')).toBe(false);
   });
 
+  it('ready: the address is the API url, and the previous host stays copyable until the date', async () => {
+    const api = makeApi((db) => {
+      seedCustomer(db, { status: 'active' });
+      db.instance!.url = 'https://kasia.example.test';
+      db.instance!.legacyHost = 'kasia-gh.old.example';
+      db.instance!.legacyUntil = '2026-12-03T00:00:00.000Z';
+      db.instance!.state = 'online';
+    });
+    renderApp('/provision/ins_demo', api);
+    expect(await screen.findByTestId('instance-url')).toHaveTextContent('https://kasia.example.test');
+    const note = await screen.findByTestId('legacy-host');
+    expect(note).toHaveTextContent('kasia-gh.old.example');
+    expect(note).toHaveTextContent('2026');
+    expect(screen.getByTestId('legacy-copy')).toHaveAccessibleName(/kasia-gh.old.example/);
+  });
+
   it('PL: "Wycofujemy zmiany…"', async () => {
     await act(() => i18n.changeLanguage('pl'));
     renderApp('/provision/ins_demo', apiAt('rolling_back'));

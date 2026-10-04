@@ -50,6 +50,7 @@ export const SCENARIOS = [
   'aaps-backup-password',
   'aaps-client-off',
   'second-person',
+  'domain-move',
   'limits-unknown',
   'limits-assumed',
 ] as const;
@@ -133,6 +134,14 @@ export function applyScenario(db: Db, names: string[]): Db {
     switch (name) {
       case 'active':
         seedCustomer(db);
+        break;
+      case 'domain-move':
+        seedCustomer(db);
+        if (db.instance) {
+          db.instance.url = 'https://kasia.glucarehub.com';
+          db.instance.legacyHost = 'kasia-gh.old.example';
+          db.instance.legacyUntil = '2026-12-03T00:00:00.000Z';
+        }
         break;
       case 'trial':
         seedCustomer(db, { planId: 'trial-14d' });

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router';
 import { useApi } from '@/api/context';
 import type { Currency, PaymentDto, PaymentMethodType, PlansCatalogDto, SubscriptionDto } from '@/api/types';
+import { LegacyHostNote } from '@/components/LegacyHostNote';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -178,6 +179,7 @@ function PersonCard({ r, payments, plans, paidOffered, lang, L, email, onAction 
         <div className="flex min-w-0 flex-[1_1_180px] flex-col gap-0.5">
           <span className="text-[1rem] font-bold">{name}</span>
           <span className="truncate font-mono text-[0.7rem] text-muted">{host}</span>
+          <LegacyHostNote host={r.instance?.legacyHost} until={r.instance?.legacyUntil} lang={lang} className="mt-1" />
         </div>
         <PlanSwitch tier={tierOf(r.sub.plan)} />
         <div className="flex min-w-[110px] items-baseline justify-end gap-1">

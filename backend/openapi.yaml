@@ -2210,7 +2210,7 @@ components:
         type:
           type: string
           format: uri
-          description: 'URI typu problemu: `{ERROR_TYPE_BASE_URL}{code}`. Domyślnie `https://glucarehub.com/problems/<code>` (https, ze ścieżką, z końcowym `/`). Zmiana kontraktu 2026-10-04: wcześniej zaślepka `https://glucohost.example/problems/<code>`. Wyjątek: 409 `suspended_by_admin` ma type `…/problems/suspended-by-admin` (myślniki). Front (`app/`) nadal składa zaślepkę – ten plik jej nie zmienia.'
+          description: 'URI typu problemu: `{ERROR_TYPE_BASE_URL}{code}`. Domyślnie `https://glucarehub.com/problems/<code>` (https, ze ścieżką, z końcowym `/`). Zmiana kontraktu 2026-10-04: wcześniej zaślepka `https://glucohost.example/problems/<code>`. Wyjątek: 409 `suspended_by_admin` ma type `…/problems/suspended-by-admin` (myślniki). Front składa ten sam prefiks `https://glucarehub.com/problems/`.'
         title: { type: string }
         status: { type: integer }
         code:
@@ -2649,7 +2649,7 @@ components:
         instanceId: { type: string, format: uuid }
         status: { const: pending }
         payment: { $ref: '#/components/schemas/PaymentInfo' }
-        instanceUrl: { type: string, format: uri }
+        instanceUrl: { type: string, format: uri, description: 'Adres kanoniczny nowej instancji (https + host z BASE_DOMAIN w chwili zamówienia, zapisany jako canonical_host).' }
     Subscription:
       type: object
       required: [id, status, plan, entitlements, billingMode]
@@ -2684,10 +2684,13 @@ components:
             grantedAt: { type: string, format: date-time }
     Instance:
       type: object
+      required: [id, subdomain, url, state, legacyHost, legacyUntil]
       properties:
         id: { type: string, format: uuid }
         subdomain: { type: string }
-        url: { type: string, format: uri }
+        url: { type: string, format: uri, description: 'Kanoniczny adres (https + canonical_host). Front pokazuje to pole i nie składa domeny ze stałej.' }
+        legacyHost: { type: [string, 'null'], description: 'Poprzedni host bez schematu. Serwowany równolegle (ten sam kontener, nie przekierowanie) do legacyUntil. null, gdy nie ma okresu przejściowego albo już minął.' }
+        legacyUntil: { type: [string, 'null'], format: date-time, description: 'Koniec okresu starego hosta. null razem z legacyHost.' }
         state: { enum: [online, stopped, waitlisted, failed, provisioning] }
         healthy: { type: [boolean, 'null'] }
         lastHealthAt: { type: [string, 'null'], format: date-time }
@@ -3269,7 +3272,7 @@ components:
         subscriptionId: { type: string, format: uuid }
         instanceId: { type: string, format: uuid }
         subdomain: { type: string }
-        url: { type: string, format: uri }
+        url: { type: string, format: uri, description: 'Adres kanoniczny instancji (to samo źródło co Instance.url).' }
         kind: { enum: [uploader, linkup, dexcomshare] }
         configured: { type: boolean, description: 'false = jeszcze nie ustawione w panelu (domyślnie telefon)' }
         chosenAtSignup: { type: [string, 'null'], enum: [uploader, linkup, dexcomshare, null], description: 'Wybór z kreatora zamówienia, dopóki źródło nie jest ustawione' }

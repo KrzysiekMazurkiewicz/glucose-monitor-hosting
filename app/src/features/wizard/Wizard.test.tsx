@@ -77,7 +77,7 @@ describe('wizard', () => {
     await waitFor(() => expect(screen.getByTestId('sub-status')).toHaveTextContent(/"admin" is reserved/));
     await user.clear(sub);
     await user.type(sub, 'unit-free-one');
-    await waitFor(() => expect(screen.getByTestId('sub-status')).toHaveTextContent('Available: unit-free-one.glucohost.example'));
+    await waitFor(() => expect(screen.getByTestId('sub-status')).toHaveTextContent('Available: unit-free-one.example.test'));
     expect(screen.getByTestId('sub-live')).toHaveTextContent('Available');
   });
 

@@ -15,7 +15,7 @@ test.describe('wizard', () => {
     await expect(page.getByTestId('prov-progress')).toBeVisible();
     await expect(page.getByTestId('prov-ready')).toBeVisible();
     await expect(page.getByTestId('prov-ready')).toBeFocused();
-    await expect(page.getByTestId('instance-url')).toHaveText(`https://${sub}.glucohost.example`);
+    await expect(page.getByTestId('instance-url')).toHaveText(`https://${sub}.example.test`);
     const steps = page.getByTestId('prov-steps').locator('li');
     await expect(steps).toHaveCount(5);
     for (const li of await steps.all()) await expect(li).toHaveAttribute('data-status', 'done');
@@ -43,7 +43,7 @@ test.describe('wizard', () => {
     await expect(page.getByTestId('confirming')).toContainText('Confirming your payment');
     await expect(page).toHaveURL(/\/provision\/ins_/);
     await expect(page.getByTestId('prov-ready')).toBeVisible();
-    await expect(page.getByTestId('instance-url')).toContainText(`${sub}.glucohost.example`);
+    await expect(page.getByTestId('instance-url')).toContainText(`${sub}.example.test`);
     const db = await mockDb(page);
     expect(db.counters['signups']).toBe(1);
     expect(db.counters['checkouts']).toBe(1);
@@ -217,7 +217,7 @@ test.describe('wizard', () => {
     await input.fill('admin');
     await expect(page.getByTestId('sub-status')).toContainText('reserved');
     await input.fill('some-free-name');
-    await expect(page.getByTestId('sub-status')).toContainText('Available: some-free-name.glucohost.example');
+    await expect(page.getByTestId('sub-status')).toContainText('Available: some-free-name.example.test');
     await expect(page.getByTestId('sub-live')).toContainText('Available');
   });
 
