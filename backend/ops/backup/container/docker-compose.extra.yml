@@ -1,0 +1,16 @@
+# Opcjonalna NAKŁADKA na docker-compose.yml kontenera kopii: dodatkowe katalogi hosta (tylko do odczytu) trafiają do snapshotu.
+# Po co: konfiguracja Nginx Proxy Manager (hosty proxy, certyfikaty) leży poza stosem, a po utracie sprzętu trzeba ją mieć pod ręką.
+# Nie dołączaj, dopóki nie ustawisz EXTRA_NPM_DIR (compose odmówi startu bez niego, żeby nie zacząć działać po cichu bez kopii).
+# Każdy podkatalog /src/extra/* backup.sh dokłada do snapshotu (SRC_EXTRA), więc kolejne katalogi dopisujesz tak samo (nowy wpis volumes).
+#
+# Użycie (z tego katalogu, te same zmienne co przy zwykłym starcie):
+#   EXTRA_NPM_DIR=/share/Container/nginx-proxy-manager docker compose -f docker-compose.yml -f docker-compose.extra.yml up -d
+# Uwaga: katalog NPM zawiera klucze prywatne certyfikatów. Są w repozytorium restic (szyfrowanym hasłem z restic.pass), nigdzie indziej.
+services:
+  backup:
+    volumes:
+      - type: bind
+        source: ${EXTRA_NPM_DIR:?ustaw EXTRA_NPM_DIR (katalog danych Nginx Proxy Manager na hoście)}
+        target: /src/extra/npm
+        read_only: true
+        bind: { create_host_path: false }

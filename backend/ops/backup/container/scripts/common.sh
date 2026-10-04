@@ -23,6 +23,8 @@ PASS_FILE=${RESTIC_PASSWORD_FILE:-${PASS_FILE:-$SECRETS/restic.pass}}
 export RESTIC_PASSWORD_FILE=$PASS_FILE
 SRC_GH=${SRC_GH:-/src/gh}
 SRC_VAULT=${SRC_VAULT:-/src/vault}
+# Opcjonalne dodatkowe katalogi tylko do odczytu (np. dane Nginx Proxy Manager): każdy podkatalog $SRC_EXTRA/* trafia do snapshotu. Brak = nic.
+SRC_EXTRA=${SRC_EXTRA:-/src/extra}
 HOSTTAG=${HOSTTAG:-glucohost-backup}
 # Marka w tematach maili. Domyślnie jak DEFAULT_BRAND w backend/src/config.ts. HOSTTAG zostaje nazwą techniczną restic.
 BRAND=${BRAND:-GlucareHub}
@@ -100,6 +102,21 @@ file_secret_present() {
   [ -f "$1" ] && [ -s "$1" ] || return 1
   t=$(tr -d '\r' <"$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
   [ -n "$t" ]
+}
+
+# Czy plik env ma niepustą wartość klucza (innego niż wzór z *.example). Zwraca tylko status i NIGDY nie wypisuje wartości.
+# Ostatnie wystąpienie wygrywa, jak przy ładowaniu env. Służy do oceny, czy kopia wystarczy do odtworzenia (ENCRYPTION_KEY, hasła baz).
+env_has() { # plik klucz
+  local v
+  [ -f "$1" ] || return 1
+  v=$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$2=(.*)$/\\2/p" "$1" | tail -n 1)
+  v=${v%%#*}
+  v=$(printf '%s' "$v" | tr -d "\"' \t\r")
+  [ -n "$v" ] || return 1
+  case "$(printf '%s' "$v" | tr '[:lower:]' '[:upper:]')" in
+    CHANGE_ME*|CHANGEME*|ZMIEN*|REPLACE_ME*) return 1 ;;
+  esac
+  return 0
 }
 
 # Tekst do components.google_drive, gdy kopia zewnętrzna jest wyłączona. Bez sekretów.

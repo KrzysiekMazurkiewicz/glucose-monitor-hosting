@@ -127,6 +127,14 @@ done
 shopt -u nullglob
 cfg "$D/build-front.sh" deploy-staging/build-front.sh
 cfg "$SRC_GH/docker-compose.aaps.yml" glucohost-staging/docker-compose.aaps.yml
+# Kopia bez kluczy z .env nie wystarczy do odtworzenia: ENCRYPTION_KEY odszyfrowuje sekrety instancji w Postgresie, a hasła baz
+# są potrzebne do startu stosu. Sprawdzamy tylko OBECNOŚĆ (env_has nic nie wypisuje); brak = config=error, snapshot i tak powstaje.
+MISSING_KEYS=""
+env_has "$D/.env.staging" ENCRYPTION_KEY || env_has "$D/.env.testmode" ENCRYPTION_KEY || MISSING_KEYS="$MISSING_KEYS ENCRYPTION_KEY"
+for k in POSTGRES_PASSWORD MONGO_INITDB_ROOT_PASSWORD REDIS_PASSWORD; do
+  env_has "$D/.env.staging" "$k" || MISSING_KEYS="$MISSING_KEYS $k"
+done
+[ -z "$MISSING_KEYS" ] || warn "w .env brakuje:$MISSING_KEYS"
 if [ -d "$APP_DIR" ]; then
   mkdir -p "$WORK/config/backup-ctl"
   cp -a "$APP_DIR" "$WORK/config/backup-ctl/scripts" 2>>"$PRIVATE/last.err" || true
@@ -136,7 +144,7 @@ jq -n --arg t "$(now_utc)" --arg mode "$KIND" \
   --arg r "$(restic version 2>/dev/null | awk 'NR==1{print $2}')" \
   --arg pg "$(pg_dump --version 2>/dev/null | awk '{print $3}')" \
   --arg mt "$(mongodump --version 2>/dev/null | awk 'NR==1{print $NF}')" \
-  '{created_utc:$t,mode:$mode,restic:$r,pg_dump:$pg,mongodump:$mt,contents:["postgres.dump","mongo-<db>.archive","pg_row_counts.tsv","config/","vault"]}' \
+  '{created_utc:$t,mode:$mode,restic:$r,pg_dump:$pg,mongodump:$mt,contents:["postgres.dump","mongo-<db>.archive","pg_row_counts.tsv","config/","vault","stack (cały katalog stosu, ścieżka źródłowa)","extra (opcjonalne katalogi)"]}' \
   >"$WORK/meta.json"
 
 # 5. restic backup -> A
@@ -147,7 +155,24 @@ else
   [ "$(date +%u)" = 7 ] && TAGS+=(--tag weekly)
   [ "$(date +%d)" = 01 ] && TAGS+=(--tag monthly)
 fi
-ra backup --host "$HOSTTAG" "${TAGS[@]}" --exclude '*.bak-*' --exclude '/dev/shm' --json -q "$WORK" "$SRC_VAULT" \
+# Źródła: zrzuty i config ($WORK), vault, CAŁY katalog stosu ($SRC_GH: traefik, nginx, skrypty, front, pliki compose także te spoza listy
+# wyżej) oraz opcjonalne katalogi z $SRC_EXTRA. Katalog stosu wraca jednym poleceniem: restic restore <snap>:$SRC_GH --target <nowy katalog>.
+# Wykluczenia stosu są zakotwiczone w $SRC_GH (nie dotykają zrzutów ani vaultu): zależności i artefakty budowy, zrzuty bazy ze skryptu
+# backup-db.sh (kopia robi własne), katalog kontenera kopii i każdy katalog `secrets` (nie wkładamy haseł kopii do jej własnego repozytorium).
+BK_PATHS=("$WORK" "$SRC_VAULT")
+BK_EXCL=(--exclude '*.bak-*' --exclude '/dev/shm')
+if [ "${BACKUP_STACK_TREE:-1}" != 0 ] && [ -d "$SRC_GH" ]; then   # BACKUP_STACK_TREE=0 wyłącza kopię całego katalogu stosu
+  BK_PATHS+=("$SRC_GH")
+  for pat in node_modules .git dist coverage backups host-backup secrets '*.log' 'web.step*'; do
+    BK_EXCL+=(--exclude "$SRC_GH/**/$pat")
+  done
+fi
+shopt -s nullglob
+for xd in "$SRC_EXTRA"/*/; do
+  [ -d "$xd" ] && BK_PATHS+=("${xd%/}")
+done
+shopt -u nullglob
+ra backup --host "$HOSTTAG" "${TAGS[@]}" "${BK_EXCL[@]}" --exclude-if-present .glucobackup-marker --exclude-caches --json -q "${BK_PATHS[@]}" \
   >"$PRIVATE/backup.json" 2>>"$PRIVATE/last.err"
 RC=$?
 if [ "$RC" -ne 0 ] && [ "$RC" -ne 3 ]; then mark local_disk error "restic na dysku nieudany"; fail "$KIND" restic_backup "restic backup rc=$RC: $(errtail)" "$START"; fi
@@ -158,7 +183,8 @@ SNAP=$(printf '%s' "$SUM" | jq -r '.snapshot_id')
 [[ "$SNAP" =~ ^[0-9a-fA-F]{64}$ ]] || { mark local_disk error "restic na dysku nieudany"; fail "$KIND" restic_backup "zły identyfikator snapshotu" "$START"; }
 mark postgres ok "pg_dump w snapshotcie"
 mark mongo ok "zrzut baz ns_*"
-mark config ok "config i vault w snapshotcie"
+if [ -z "$MISSING_KEYS" ]; then mark config ok "config, vault i katalog stosu w snapshotcie"
+else mark config error "w .env brakuje:$MISSING_KEYS"; fi
 mark local_disk ok "snapshot restic na dysku"
 SHORT=${SNAP:0:8}
 
