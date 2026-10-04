@@ -1931,7 +1931,7 @@ paths:
       description: |
         Id to moduł: `trial`, `standard`, `plus`. Nowa cena i nowa liczba dni triala obowiązują od nowych zamówień; snapshot na subskrypcji zostaje. Zmiana ceny czyści `stripe_price_id` tej komórki. Plan zmieniony w panelu nie jest nadpisywany przez seed.
         `prices[]` dopisuje albo zmienia komórkę (interval × currency). Plus z `interval=month` → 422 `plus_yearly_only`.
-        `features`: dodanie funkcji od razu dostają obecni klienci planu. Zabranie: `featureRemoval=retain` (domyślnie, source `retained` do końca nieprzerwanej subskrypcji) albo `end_of_period` (znikają po końcu opłaconego okresu).
+        `features`: dodanie funkcji od razu dostają obecni klienci planu. Zabranie: `featureRemoval=retain` (domyślnie, source `retained` do końca nieprzerwanej subskrypcji; anulowanie odnowienia skraca to do końca opłaconego okresu, wznowienie to cofa, brak płatności zdejmuje) albo `end_of_period` (znikają po końcu opłaconego okresu). Funkcje to moduły (`backups`, `export`, `support`, `aaps_build`) oraz ekrany menu konta `screen_<ekran>` (migracja 030); kto kupił plan, nie traci żadnej z nich przed końcem umowy.
         `yearlyHintMinor` w odpowiedzi to podpowiedź (miesięczna × 12 × 0,8), nie wzór zapisu ceny rocznej.
         422 `validation_error`: cena poniżej minimum (`too_small`), cena dla trialu (`trial_plan`), `trialDays` poza trialem (`not_trial`), nieznana funkcja (`unknown_feature`). Audyt `admin.plan.updated`. Zwykły użytkownik: 403.
       security: [{ bearer: [] }, { cookieAuth: [] }]

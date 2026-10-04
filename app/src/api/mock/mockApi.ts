@@ -765,9 +765,16 @@ export class MockApi implements GlucoApi {
     });
   }
 
+  /**
+   * GET /v1/me/subscription. `entitlements[]` is what the account menu reads.
+   * `screen_*` keys are mocked here until the backend `features` table lists them;
+   * `aaps_build` is the real AAPS key.
+   */
   async getSubscription(o?: CallOptions & { subscriptionId?: string }): Promise<SubscriptionDto> {
     await this.gate(o);
-    return structuredClone(this.sub(o?.subscriptionId));
+    const sub = structuredClone(this.sub(o?.subscriptionId));
+    sub.entitlements ??= [];
+    return sub;
   }
 
   private startCheckout(kind: CheckoutKind, method: PaymentMethodType, plan: ResolvedOffer, billingMode: CheckoutRec['billingMode'], promoCode?: string): PaymentInfoDto {

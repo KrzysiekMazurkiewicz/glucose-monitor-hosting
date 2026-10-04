@@ -44,7 +44,7 @@ export async function run() {
   const co = await api.checkout({ planId: 'standard-month-pln', subdomain: sub('h'), apiSecret: sec, settings: { units: 'mg/dl' }, method: 'blik', instanceSettings: { units: 'mg/dl', alarmLow: false, bgLow: 62 } }, idem('h'));
   check('adapter frontu', 'checkout() BLIK PLN → CheckoutResponseDto (pending, payment.blikMode manual_renewal)', co.status === 'pending' && co.payment.blikMode === 'manual_renewal');
   L('getSubscription pending'); const hs = await api.getSubscription();
-  const entOk = Array.isArray(hs.entitlements) && eq([...hs.entitlements].map((e: any) => ({ key: e.key, source: e.source })).sort((a: any, b: any) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0), [{ key: 'backups', source: 'plan' }, { key: 'export', source: 'plan' }, { key: 'support', source: 'plan' }]);
+  const entOk = Array.isArray(hs.entitlements) && eq([...hs.entitlements].filter((e: any) => !String(e.key).startsWith('screen_')).map((e: any) => ({ key: e.key, source: e.source })).sort((a: any, b: any) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0), [{ key: 'backups', source: 'plan' }, { key: 'export', source: 'plan' }, { key: 'support', source: 'plan' }]);
   check('adapter frontu', 'getSubscription() pending: suspensionReason null oraz entitlements[] (backups, export, support, source plan)', hs.status === 'pending' && 'suspensionReason' in hs && hs.suspensionReason === null && entOk, show({ status: hs.status, suspensionReason: hs.suspensionReason, entitlements: hs.entitlements }));
   L('requestMagicLink'); await api.requestMagicLink(email);
   const th = await newMagicToken(email, new Set());

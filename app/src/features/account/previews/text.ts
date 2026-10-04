@@ -104,7 +104,7 @@ const pl = {
   },
   integrations: {
     title: 'Integracje',
-    list: [['Philips Hue', 'Lampa w sypialni zmienia kolor przy niskim cukrze.', 'Połącz'], ['Home Assistant', 'Cukier jako czujnik w automatyzacjach domu.', 'Połącz'], ['Amazon Alexa', '„Alexa, jaki cukier ma mama?”', 'Połącz'], ['Tidepool', 'Wysyłka danych do konta Tidepool poradni.', 'Połącz'], ['Glooko', 'Wysyłka danych do konta Glooko poradni.', 'Połącz'], ['Garmin', 'Tarcza zegarka z aktualnym cukrem.', 'Instrukcja'], ['Telefon z komunikatem', 'Automatyczne połączenie przy bardzo niskim cukrze. Dodatek PLUS.', 'Włącz']],
+    list: [['Philips Hue', 'Lampa w sypialni zmienia kolor przy niskim cukrze.', 'Połącz'], ['Home Assistant', 'Cukier jako czujnik w automatyzacjach domu.', 'Połącz'], ['Amazon Alexa', '„Alexa, jaki cukier ma mama?”', 'Połącz'], ['Tidepool', 'Wysyłka danych do konta Tidepool poradni.', 'Połącz'], ['Glooko', 'Wysyłka danych do konta Glooko poradni.', 'Połącz'], ['Garmin', 'Tarcza zegarka z aktualnym cukrem.', 'Instrukcja'], ['Telefon z komunikatem', 'Automatyczne połączenie przy bardzo niskim cukrze.', 'Włącz']],
   },
 };
 
@@ -211,7 +211,7 @@ const en: PreviewText = {
   },
   integrations: {
     title: 'Integrations',
-    list: [['Philips Hue', 'The bedroom lamp changes colour on low glucose.', 'Connect'], ['Home Assistant', 'Glucose as a sensor in home automations.', 'Connect'], ['Amazon Alexa', '“Alexa, what is Mum’s glucose?”', 'Connect'], ['Tidepool', 'Send data to the clinic’s Tidepool account.', 'Connect'], ['Glooko', 'Send data to the clinic’s Glooko account.', 'Connect'], ['Garmin', 'A watch face with the current glucose.', 'Guide'], ['Phone call', 'An automatic call on very low glucose. PLUS add-on.', 'Turn on']],
+    list: [['Philips Hue', 'The bedroom lamp changes colour on low glucose.', 'Connect'], ['Home Assistant', 'Glucose as a sensor in home automations.', 'Connect'], ['Amazon Alexa', '“Alexa, what is Mum’s glucose?”', 'Connect'], ['Tidepool', 'Send data to the clinic’s Tidepool account.', 'Connect'], ['Glooko', 'Send data to the clinic’s Glooko account.', 'Connect'], ['Garmin', 'A watch face with the current glucose.', 'Guide'], ['Phone call', 'An automatic call on very low glucose.', 'Turn on']],
   },
 };
 
@@ -316,7 +316,7 @@ const de: PreviewText = {
   },
   integrations: {
     title: 'Integrationen',
-    list: [['Philips Hue', 'Die Lampe im Schlafzimmer wechselt bei niedrigem Zucker die Farbe.', 'Verbinden'], ['Home Assistant', 'Zucker als Sensor in Hausautomationen.', 'Verbinden'], ['Amazon Alexa', '„Alexa, wie ist Mamas Zucker?“', 'Verbinden'], ['Tidepool', 'Daten an das Tidepool-Konto der Praxis senden.', 'Verbinden'], ['Glooko', 'Daten an das Glooko-Konto der Praxis senden.', 'Verbinden'], ['Garmin', 'Ein Zifferblatt mit dem aktuellen Zucker.', 'Anleitung'], ['Anruf', 'Automatischer Anruf bei sehr niedrigem Zucker. PLUS-Zusatz.', 'Einschalten']],
+    list: [['Philips Hue', 'Die Lampe im Schlafzimmer wechselt bei niedrigem Zucker die Farbe.', 'Verbinden'], ['Home Assistant', 'Zucker als Sensor in Hausautomationen.', 'Verbinden'], ['Amazon Alexa', '„Alexa, wie ist Mamas Zucker?“', 'Verbinden'], ['Tidepool', 'Daten an das Tidepool-Konto der Praxis senden.', 'Verbinden'], ['Glooko', 'Daten an das Glooko-Konto der Praxis senden.', 'Verbinden'], ['Garmin', 'Ein Zifferblatt mit dem aktuellen Zucker.', 'Anleitung'], ['Anruf', 'Automatischer Anruf bei sehr niedrigem Zucker.', 'Einschalten']],
   },
 };
 

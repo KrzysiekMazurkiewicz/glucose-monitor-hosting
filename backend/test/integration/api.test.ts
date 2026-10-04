@@ -375,7 +375,10 @@ describe('public endpoints', () => {
     expect(body.suggestedCurrency).toBe('EUR');
     const trial = body.items.find((x: any) => x.id === 'trial');
     expect(trial).toMatchObject({ tier: 'trial', trialDays: 14, prices: {}, sortOrder: 0, recommended: false });
-    expect(trial.features.map((f: any) => f.key).sort()).toEqual(['backups', 'export', 'support']);
+    // moduły planu: dokładnie te trzy; ekrany menu (screen_*, migracja 030) są osobną, dodatkową warstwą funkcji
+    const trialKeys = trial.features.map((f: any) => f.key as string);
+    expect(trialKeys.filter((k: string) => !k.startsWith('screen_')).sort()).toEqual(['backups', 'export', 'support']);
+    expect(trialKeys.filter((k: string) => k.startsWith('screen_'))).toHaveLength(15);
     const std = body.items.find((x: any) => x.id === 'standard');
     expect(std.prices.month.EUR.priceMinor).toBe(349);
     expect(std.prices.year.EUR.priceMinor).toBe(3490);

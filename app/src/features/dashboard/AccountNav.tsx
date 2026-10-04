@@ -5,18 +5,20 @@ import type { MeDto } from '@/api/types';
 import { useLive } from '@/components/Live';
 import { config } from '@/config';
 import { useAuth } from '@/features/auth/AuthContext';
+import { useEntitlements } from '@/features/entitlements/useEntitlements';
 import { tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
 
 /**
  * Side menu of the customer account – 1:1 the "Moje konto v4" mock-up: the "First steps" card on top, five groups,
  * Help and Sign out at the bottom. Screens that do not work yet open a preview (/dashboard/:screen) and are greyed
- * with a clock icon ("soon").
+ * with a clock icon ("soon"). A screen missing from the subscription snapshot stays in the menu, greyed, with the
+ * name of the lowest plan that includes it. Nothing here decides which plan that is.
  */
-type Item = { k: string; to: string; plus?: boolean; soon?: boolean; beta?: boolean };
+type Item = { k: string; to: string; soon?: boolean; beta?: boolean };
 export const NAV_GROUPS: { g: string; items: Item[] }[] = [
-  { g: 'monitoring', items: [{ k: 'start', to: '/dashboard' }, { k: 'today', to: '/dashboard/today' }, { k: 'journal', to: '/dashboard/journal' }, { k: 'reports', to: '/dashboard/reports', plus: true }, { k: 'meals', to: '/dashboard/meals', plus: true }] },
-  { g: 'care', items: [{ k: 'alerts', to: '/dashboard/alerts' }, { k: 'shifts', to: '/dashboard/shifts', plus: true }, { k: 'share', to: '/dashboard/share' }, { k: 'school', to: '/dashboard/school' }, { k: 'ice', to: '/dashboard/ice', soon: true }] },
+  { g: 'monitoring', items: [{ k: 'start', to: '/dashboard' }, { k: 'today', to: '/dashboard/today' }, { k: 'journal', to: '/dashboard/journal' }, { k: 'reports', to: '/dashboard/reports' }, { k: 'meals', to: '/dashboard/meals' }] },
+  { g: 'care', items: [{ k: 'alerts', to: '/dashboard/alerts' }, { k: 'shifts', to: '/dashboard/shifts' }, { k: 'share', to: '/dashboard/share' }, { k: 'school', to: '/dashboard/school' }, { k: 'ice', to: '/dashboard/ice', soon: true }] },
   { g: 'health', items: [{ k: 'therapy', to: '/dashboard/therapy' }, { k: 'meds', to: '/dashboard/meds', soon: true }, { k: 'modes', to: '/dashboard/modes', soon: true }] },
   { g: 'config', items: [{ k: 'people', to: '/dashboard/people' }, { k: 'sources', to: '/dashboard/sources' }, { k: 'aaps', to: '/dashboard/aaps', beta: true }, { k: 'gear', to: '/dashboard/gear' }, { k: 'integrations', to: '/dashboard/integrations', soon: true }] },
   { g: 'account', items: [{ k: 'billing', to: '/dashboard/billing' }] },
@@ -44,11 +46,12 @@ export function trialDaysLeft(me: MeDto | null | undefined, now = Date.now()): n
 
 const row = 'flex items-center justify-between gap-2 rounded-[9px] px-3 py-2 text-[0.875rem] no-underline';
 
-function NavBody({ current, me }: { current: string; me?: MeDto | null }) {
+function NavBody({ current, me, idPrefix }: { current: string; me?: MeDto | null; idPrefix: string }) {
   const { t } = useTranslation();
   const { signOut } = useAuth();
   const { toast } = useLive();
   const nav = useNavigate();
+  const ent = useEntitlements(me);
   const done = firstStepsDone(me);
   const days = trialDaysLeft(me);
   async function doSignOut() {
@@ -81,10 +84,15 @@ function NavBody({ current, me }: { current: string; me?: MeDto | null }) {
             {items.map((it) => {
               const label = tl(t, `an_${it.k}`);
               const active = current === it.k;
-              const badge = it.plus ? (
-                <span className="whitespace-nowrap rounded-full bg-primary-soft px-[7px] py-0.5 text-[0.62rem] font-bold tracking-[0.03em] text-primary">PLUS</span>
-              ) : it.beta ? (
-                <span className="whitespace-nowrap rounded-full bg-[#E3ECF8] px-[7px] py-0.5 text-[0.62rem] font-bold tracking-[0.03em] text-[#2A5DA8]">BETA</span>
+              const access = ent.screen(it.k);
+              const locked = !access.pending && !access.allowed;
+              const planName = access.plan?.name;
+              const descId = `${idPrefix}-plan-${it.k}`;
+              const lockedText = planName ? t('an_locked_desc', { plan: planName }) : t('an_locked_unknown');
+              const badge = locked && planName ? (
+                <span className="whitespace-nowrap rounded-full bg-primary-soft px-[7px] py-0.5 text-[0.62rem] font-bold tracking-[0.03em] text-primary" data-testid={`nav-plan-badge-${it.k}`}>{planName}</span>
+              ) : !locked && it.beta ? (
+                <span className="whitespace-nowrap rounded-full bg-[#E3ECF8] px-[7px] py-0.5 text-[0.62rem] font-bold tracking-[0.03em] text-[#2A5DA8] dark:bg-[#1E3358] dark:text-[#C5D8F5]">BETA</span>
               ) : it.k === 'billing' && days !== null ? (
                 <span className="whitespace-nowrap rounded-full bg-g-high-bg px-[7px] py-0.5 text-[0.62rem] font-bold tracking-[0.03em] text-g-high">{t('days_count', { count: days })}</span>
               ) : null;
@@ -93,7 +101,10 @@ function NavBody({ current, me }: { current: string; me?: MeDto | null }) {
                   <Link
                     to={it.to}
                     aria-current={active ? 'page' : undefined}
+                    aria-describedby={locked ? descId : undefined}
                     data-soon={it.soon ? it.k : undefined}
+                    data-locked={locked ? 'true' : undefined}
+                    data-testid={`nav-${it.k}`}
                     title={it.soon ? t('an_soon_hint') : undefined}
                     onClick={() => {
                       // same page: react-router does not scroll to a #hash on its own
@@ -104,17 +115,18 @@ function NavBody({ current, me }: { current: string; me?: MeDto | null }) {
                     className={cn(
                       row,
                       'hover:bg-surface2 hover:text-foreground',
-                      active ? 'bg-surface font-bold text-foreground shadow-[0_1px_2px_rgba(20,32,30,0.06)]' : it.soon ? 'font-medium text-g-soon' : 'font-medium text-muted',
+                      active ? 'bg-surface font-bold text-foreground shadow-[0_1px_2px_rgba(20,32,30,0.06)]' : locked || it.soon ? 'font-medium text-g-soon' : 'font-medium text-muted',
                     )}
                   >
                     <span className="min-w-0">
                       {label}
                       {it.soon ? <span className="sr-only"> ({t('l2_soon_badge')})</span> : null}
+                      {locked ? <span id={descId} className="sr-only"> {lockedText}</span> : null}
                     </span>
                     {badge || it.soon ? (
                       <span className="flex shrink-0 items-center gap-1.5">
                         {badge}
-                        {it.soon ? <Clock3 aria-hidden="true" className="h-3.5 w-3.5 opacity-80" /> : null}
+                        {it.soon ? <Clock3 aria-hidden="true" className="h-3.5 w-3.5" /> : null}
                       </span>
                     ) : null}
                   </Link>
@@ -148,11 +160,11 @@ export function AccountNav({ current = 'start', me }: { current?: string; me?: M
           {t('an_menu')}
         </summary>
         <nav aria-label={t('an_menu')} className="border-t border-border p-2">
-          <NavBody current={current} me={me} />
+          <NavBody current={current} me={me} idPrefix="nav-m" />
         </nav>
       </details>
       <nav aria-label={t('an_menu')} className="hidden lg:block" data-testid="account-nav">
-        <NavBody current={current} me={me} />
+        <NavBody current={current} me={me} idPrefix="nav-d" />
       </nav>
     </>
   );

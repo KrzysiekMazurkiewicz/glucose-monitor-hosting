@@ -1,7 +1,8 @@
 import { check, eq, show, call, specRequired, isProblem, RUN, emails, db } from '../common.ts';
 export const name = 'publiczne i capabilities';
 
-const featureKeys = (plan: any) => (plan?.features ?? []).map((f: { key: string }) => f.key).sort();
+// moduły planu; ekrany menu (screen_*, migracja 030) są osobną warstwą i nie wchodzą do tego porównania
+const featureKeys = (plan: any) => (plan?.features ?? []).map((f: { key: string }) => f.key).filter((k: string) => !k.startsWith('screen_')).sort();
 const priceCells = (prices: any) => Object.entries(prices ?? {}).flatMap(([interval, byCur]) =>
   Object.entries(byCur as Record<string, { priceMinor?: number; purchasable?: boolean }>).map(([currency, cell]) => ({
     interval, currency, priceMinor: cell?.priceMinor, purchasable: cell?.purchasable,

@@ -20,7 +20,7 @@ const serious = async (page: Page) => {
 
 test.describe('AAPS – a second person of the same account', () => {
   test('sees an empty state of their own, never the first person\'s build or key', async ({ page }) => {
-    await page.goto('/dashboard/aaps?mock=active,second-person');
+    await page.goto('/dashboard/aaps?mock=plus,second-person');
     await expect(page.getByTestId('aaps-person')).toHaveCount(2);
     await page.getByTestId('aaps-demo').getByRole('button', { name: 'Ready', exact: true }).click();
     await expect(page.getByTestId('aaps-done')).toBeVisible();

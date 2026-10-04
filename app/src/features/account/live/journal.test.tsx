@@ -11,7 +11,7 @@ describe('Dziennik (/dashboard/journal)', () => {
   it('lists Nightscout entries read-only with the glucose response and an analysis column; filters by kind', async () => {
     await setupI18n('pl');
     const user = userEvent.setup();
-    renderApp('/dashboard/journal', makeApi((db) => seedCustomer(db)));
+    renderApp('/dashboard/journal', makeApi((db) => seedCustomer(db, { menu: 'all' })));
     const list = await screen.findByTestId('journal-list');
     const entries = within(list).getAllByTestId('journal-entry');
     expect(entries.length).toBeGreaterThan(5);
@@ -30,7 +30,7 @@ describe('Dziennik (/dashboard/journal)', () => {
   it('adds a meal with tags, edits it and deletes it – the list and the tag analysis follow', async () => {
     await setupI18n('en');
     const user = userEvent.setup();
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     const create = vi.spyOn(api, 'createJournalEntry');
     renderApp('/dashboard/journal', api);
     await user.click(await screen.findByTestId('journal-new'));
@@ -66,7 +66,7 @@ describe('Dziennik (/dashboard/journal)', () => {
   });
 
   it('the mock API applies the backend rules: fields per kind, time range, unknown ids', async () => {
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     const now = new Date().toISOString();
     await expect(api.createJournalEntry({ kind: 'insulin', at: now })).rejects.toMatchObject({ problem: { code: 'validation_error', status: 422 } });
     await expect(api.createJournalEntry({ kind: 'note', at: new Date(Date.now() - 2 * 365 * 86_400_000).toISOString(), note: 'x' })).rejects.toMatchObject({ problem: { code: 'journal_at_out_of_range' } });
@@ -81,7 +81,7 @@ describe('Raporty (/dashboard/reports)', () => {
   it('tiles, ranges, AGP, daily profiles, insights and therapy from the report; the period switch reloads', async () => {
     await setupI18n('pl');
     const user = userEvent.setup();
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     const get = vi.spyOn(api, 'getReport');
     renderApp('/dashboard/reports', api);
     const tiles = await screen.findByTestId('reports-tiles');
@@ -100,7 +100,7 @@ describe('Raporty (/dashboard/reports)', () => {
   it('CSV export downloads a file; questions for the doctor are added, ticked and removed', async () => {
     await setupI18n('en');
     const user = userEvent.setup();
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     const created = vi.fn(() => 'blob:csv');
     Object.assign(URL, { createObjectURL: created, revokeObjectURL: vi.fn() });
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
@@ -133,7 +133,7 @@ describe('Dziś: quick add', () => {
   it('"+ Activity" opens the entry dialog on the activity kind and saves into the journal', async () => {
     await setupI18n('en');
     const user = userEvent.setup();
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     renderApp('/dashboard/today', api);
     await user.click(await screen.findByTestId('today-add-activity'));
     const dlg = await screen.findByTestId('entry-dialog');

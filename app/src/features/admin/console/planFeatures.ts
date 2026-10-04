@@ -1,20 +1,18 @@
-import { KNOWN_FEATURES, type PlanFeatureDto } from '@/api/types';
+import type { PlanFeatureDto } from '@/api/types';
+import { NAV_GROUPS } from '@/features/dashboard/AccountNav';
+import { screenFeatureDto, screenRows } from '@/features/entitlements/screenCatalog';
 
 /**
- * Differentiating plan modules from `KNOWN_FEATURES` (copies, export, support, AAPS build).
- * Panel screens that every plan includes are `PANEL_FEATURES` and stay read-only.
- * Do not add keys here — the catalogue is the backend `features` table.
+ * The matrix is the account menu (toggleable screens only). Module keys
+ * (backups, export, support, aaps_build) stay on the plan when a screen set is saved.
+ * Which plan includes which screen is data, not a list in this file.
  */
-export const MATRIX_FEATURE_KEYS = ['backups', 'export', 'support', 'aaps_build'] as const;
+export const MATRIX_FEATURE_KEYS: readonly string[] = screenRows(NAV_GROUPS).filter((r) => !r.locked).map((r) => r.featureKey);
 
 const MATRIX_SET = new Set<string>(MATRIX_FEATURE_KEYS);
 
 export function matrixRows(): PlanFeatureDto[] {
-  return MATRIX_FEATURE_KEYS.map((key) => {
-    const row = KNOWN_FEATURES.find((f) => f.key === key);
-    if (!row) throw new Error(`missing feature ${key}`);
-    return row;
-  });
+  return screenRows(NAV_GROUPS).filter((r) => !r.locked).map((r) => screenFeatureDto(r.navKey));
 }
 
 export function draftFrom(plans: { id: string; features: { key: string }[] }[]): Record<string, string[]> {
@@ -42,7 +40,7 @@ export function toggleKey(keys: readonly string[], key: string, on: boolean): st
   return on ? [...keys, key] : keys.filter((k) => k !== key);
 }
 
-/** Known keys in catalogue order, then any key the plan already had that is not in the matrix. */
+/** Screen keys in menu order, then any key the plan already had that is not a matrix row (module features). */
 export function orderedFeatures(keys: readonly string[]): string[] {
   const set = new Set(keys);
   const known = MATRIX_FEATURE_KEYS.filter((k) => set.has(k));
@@ -70,7 +68,7 @@ export function changeCount(plans: { id: string; features: { key: string }[] }[]
 }
 
 /**
- * Feature × plan inclusion for the matrix (and for tests). Only `MATRIX_FEATURE_KEYS`.
+ * Screen × plan inclusion for the matrix (and for tests). Only toggleable `screen_*` keys.
  */
 export function featureMatrix(plans: { id: string; features: { key: string }[] }[]): Record<string, Record<string, boolean>> {
   const out: Record<string, Record<string, boolean>> = {};

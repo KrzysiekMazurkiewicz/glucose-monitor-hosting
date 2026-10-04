@@ -7,6 +7,7 @@ import { useLive } from '@/components/Live';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { isScreenFeatureKey } from '@/features/entitlements/screenCatalog';
 import { featureLabel, MIN_CHARGE, yearlyHintMinor } from '@/features/plans/offer';
 import { useAsync } from '@/lib/async';
 import { formatMoney } from '@/lib/format';
@@ -36,10 +37,10 @@ const copy = {
     hint: 'Podpowiedź roczna: {{amount}} (miesięczna × 12 × 0,8). Nic się nie zapisuje, dopóki jej nie przyjmiesz i nie klikniesz Zapisz.',
     useHint: 'Użyj podpowiedzi',
     features: 'Funkcje planu',
-    removal: 'Gdy zabierasz funkcję',
-    retain: 'Zostaje do końca subskrypcji (także przy zwykłym odnowieniu)',
-    end: 'Znika po końcu opłaconego okresu',
-    removalNote: 'Nikt nie traci od razu tego, za co już zapłacił. „Zostaje” trzyma funkcję przy odnowieniu. „Koniec okresu” zostawia ją do daty, do której klient już zapłacił.',
+    removal: 'Gdy odznaczasz funkcję',
+    retain: 'Klienci zachowują funkcję (retained), także przy zwykłym odnowieniu.',
+    end: 'Funkcja znika z końcem opłaconego okresu. Do tej daty zostaje.',
+    removalNote: 'Odznaczenie nie zabiera funkcji od razu. „Zachowują” zostawia ją przy odnowieniu. „Koniec okresu” zostawia ją tylko do daty, do której klient już zapłacił. Podgląd mówi, ilu obecnych klientów planu ta zmiana dotyczy.',
     preview: 'Podgląd skutków',
     previewBusy: 'Liczę…',
     affected: 'Ta zmiana dotyczy {{n}} klientów.',
@@ -65,11 +66,12 @@ const copy = {
     view: 'Widok funkcji',
     viewTable: 'Tabela',
     viewTabs: 'Zakładki',
-    matrixCaption: 'Funkcje, które różnią plany. Włączony przełącznik oznacza, że plan zawiera tę funkcję.',
+    matrixCaption: 'Pozycje menu konta. Włączony przełącznik oznacza, że plan zawiera tę pozycję.',
+    snapshot: 'Dodanie funkcji działa od razu: obecni klienci tego planu dostają ją natychmiast.',
     dirty: 'Niezapisane zmiany: {{n}}',
     discard: 'Odrzuć',
-    always: 'W każdym planie',
-    alwaysNote: 'Te funkcje panelu są w Trial, Standard i Plus. Nie da się ich tu zmienić.',
+    always: 'Zawsze dostępne',
+    alwaysNote: 'Start, Osoby oraz Plan i faktury są w każdym planie. Nie da się ich tu wyłączyć.',
     aapsWarn: 'Niekupowalne: budowanie APK jest wyłączone na serwerze',
     savedSome: 'Zapisano: {{names}}.',
     failedSome: 'Nie zapisano: {{names}}.',
@@ -93,10 +95,10 @@ const copy = {
     hint: 'Yearly suggestion: {{amount}} (monthly × 12 × 0.8). Nothing is stored until you accept it and press Save.',
     useHint: 'Use suggestion',
     features: 'Plan features',
-    removal: 'When you remove a feature',
-    retain: 'Kept for the rest of the subscription (including a normal renewal)',
-    end: 'Drops at the end of the paid period',
-    removalNote: 'Nobody loses at once what they already paid for. “Kept” stays across a renewal. “End of period” leaves it until the date they have paid through.',
+    removal: 'When you turn a feature off',
+    retain: 'Customers keep the feature (retained), including on a normal renewal.',
+    end: 'The feature drops at the end of the paid period. It stays until that date.',
+    removalNote: 'Turning a feature off does not remove it at once. “Keep” leaves it across a renewal. “End of period” leaves it only until the date already paid. The preview says how many current customers of the plan this change touches.',
     preview: 'Preview the effect',
     previewBusy: 'Counting…',
     affected: 'This change affects {{n}} customers.',
@@ -122,11 +124,12 @@ const copy = {
     view: 'Feature view',
     viewTable: 'Table',
     viewTabs: 'Tabs',
-    matrixCaption: 'Features that differ between plans. A switch on means the plan includes that feature.',
+    matrixCaption: 'Account menu items. A switch on means the plan includes that item.',
+    snapshot: 'Adding a feature applies at once: current customers of that plan receive it immediately.',
     dirty: 'Unsaved changes: {{n}}',
     discard: 'Discard',
-    always: 'In every plan',
-    alwaysNote: 'These panel features are in Trial, Standard and Plus. They cannot be changed here.',
+    always: 'Always available',
+    alwaysNote: 'Start, People and Plan & invoices are in every plan. They cannot be turned off here.',
     aapsWarn: 'Not for sale: APK building is switched off on the server',
     savedSome: 'Saved: {{names}}.',
     failedSome: 'Not saved: {{names}}.',
@@ -150,10 +153,10 @@ const copy = {
     hint: 'Jahresvorschlag: {{amount}} (monatlich × 12 × 0,8). Nichts wird gespeichert, bis du ihn übernimmst und Speichern drückst.',
     useHint: 'Vorschlag übernehmen',
     features: 'Tariffunktionen',
-    removal: 'Wenn du eine Funktion wegnimmst',
-    retain: 'Bleibt bis zum Ende des Abos (auch bei normaler Verlängerung)',
-    end: 'Fällt am Ende des bezahlten Zeitraums weg',
-    removalNote: 'Niemand verliert sofort, wofür er schon bezahlt hat. „Bleibt“ hält die Funktion bei der Verlängerung. „Ende des Zeitraums“ lässt sie bis zum bezahlten Datum.',
+    removal: 'Wenn du eine Funktion abschaltest',
+    retain: 'Kunden behalten die Funktion (retained), auch bei normaler Verlängerung.',
+    end: 'Die Funktion fällt am Ende des bezahlten Zeitraums weg. Bis zu diesem Datum bleibt sie.',
+    removalNote: 'Abschalten nimmt die Funktion nicht sofort weg. „Behalten“ lässt sie bei der Verlängerung bestehen. „Ende des Zeitraums“ lässt sie nur bis zum bereits bezahlten Datum. Die Vorschau sagt, wie viele bisherigen Kunden des Tarifs die Änderung betrifft.',
     preview: 'Auswirkung ansehen',
     previewBusy: 'Zähle…',
     affected: 'Diese Änderung betrifft {{n}} Kunden.',
@@ -179,11 +182,12 @@ const copy = {
     view: 'Funktionsansicht',
     viewTable: 'Tabelle',
     viewTabs: 'Reiter',
-    matrixCaption: 'Funktionen, die Tarife unterscheiden. Ein eingeschalteter Schalter bedeutet, dass der Tarif die Funktion enthält.',
+    matrixCaption: 'Punkte des Kontomenüs. Ein eingeschalteter Schalter bedeutet, dass der Tarif den Punkt enthält.',
+    snapshot: 'Eine hinzugefügte Funktion gilt sofort: bisherige Kunden dieses Tarifs bekommen sie gleich.',
     dirty: 'Ungespeicherte Änderungen: {{n}}',
     discard: 'Verwerfen',
-    always: 'In jedem Tarif',
-    alwaysNote: 'Diese Panel-Funktionen sind in Trial, Standard und Plus. Sie lassen sich hier nicht ändern.',
+    always: 'Immer verfügbar',
+    alwaysNote: 'Start, Personen und Tarif & Rechnungen sind in jedem Tarif. Sie lassen sich hier nicht ausschalten.',
     aapsWarn: 'Nicht kaufbar: APK-Builds sind auf dem Server ausgeschaltet',
     savedSome: 'Gespeichert: {{names}}.',
     failedSome: 'Nicht gespeichert: {{names}}.',
@@ -344,7 +348,8 @@ function Editor({ plan, plans, lang, P, builderOff, onSaved }: { plan: AdminPlan
     const map = new Map<string, PlanFeatureDto>();
     for (const p of plans) for (const f of p.features) if (!map.has(f.key)) map.set(f.key, f);
     for (const f of KNOWN_FEATURES) if (!map.has(f.key)) map.set(f.key, f);
-    return [...map.values()];
+    // Menu screens are edited in the matrix. A save from these tabs still keeps their keys.
+    return [...map.values()].filter((f) => !isScreenFeatureKey(f.key));
   }, [plans]);
   const [name, setName] = useState(plan.name);
   const [description, setDescription] = useState(plan.description);
@@ -466,7 +471,7 @@ function Editor({ plan, plans, lang, P, builderOff, onSaved }: { plan: AdminPlan
   }
 
   const shown = minorAt(view, viewCur);
-  const previewFeatures = catalog.filter((f) => features.includes(f.key));
+  const previewFeatures = catalog.filter((f) => features.includes(f.key) && !isScreenFeatureKey(f.key));
   return (
     <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_280px]">
       <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); void save(); }} data-testid="admin-plan-editor">
