@@ -258,6 +258,8 @@ Testy: `test/unit/brand-config.test.ts`, `test/integration/openapi-errors.test.t
 ### 6.23 Adres kanoniczny i stary host
 Testy: `test/integration/domain-cutover.test.ts`, `test/unit/traefik-file.test.ts`, `test/unit/domain-cutover-args.test.ts`, `test/unit/no-staging-domain.test.ts`, `app/src/features/provision/ProvisionPage.test.tsx`. Bez nowej trasy. Migracja `028_instance_hosts.sql` (down w komentarzu pliku: cztery kolumny i cztery CHECK-i).
 
+Migracja `029_instance_host_unique.sql` dodaje dwa częściowe unikalne indeksy na `canonical_host` i `legacy_host` (`WHERE NOT NULL`). `--apply` wymaga albo `--only`, albo `--all-confirmed` razem z denylistą (`--except`, `CUTOVER_EXCLUDE` albo `RESERVED_SUBDOMAINS_EXTRA`).
+
 **Zmiana kontraktu.** `GET /v1/me` (pole `instance` i każdy `instances[].instance`), a także `url` w `GET /v1/me/data-sources` i `GET /v1/me/data-source/uploader`, zwracają adres kanoniczny: `https://` + `instances.canonical_host`. Gdy kolumna jest pusta, host jest złożony z aktualnego `BASE_DOMAIN` (jak przed migracją). Front pokazuje `url` z API. Nie składa domeny ze stałej.
 
 - `legacyHost` (string albo null) i `legacyUntil` (date-time albo null) są zawsze w obiekcie `Instance`. Oba null, gdy nie ma okresu przejściowego albo `legacy_until` już minął. W oknie: stary host (bez schematu) i koniec okresu. To nie jest przekierowanie: oba hosty wskazują ten sam serwis.

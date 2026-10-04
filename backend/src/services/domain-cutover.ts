@@ -111,10 +111,36 @@ function names(values: readonly string[] | undefined): string[] {
   return (values ?? []).map((s) => s.trim().toLowerCase()).filter(Boolean);
 }
 
+function hasScopeToken(values: readonly string[]): boolean {
+  return values.some((token) => token.trim().length > 0);
+}
+
 /**
  * Zapis (`dryRun: false`) wymaga `--only` albo `--all-confirmed` z denylistą
  * (`--except` / `CUTOVER_EXCLUDE` / `RESERVED_SUBDOMAINS_EXTRA`).
- * Dry-run i tick schedulera (`maintenance`) przechodzą bez tej bramki.
+ * Dry-run wraca od razu. Niepuste `--only` przechodzi: denylista i tak działa na wierszach.
+ */
+export function assertApplyScope(o: {
+  dryRun: boolean;
+  only: readonly string[];
+  allConfirmed: boolean;
+  except: readonly string[];
+  reservedSubdomainsExtra: readonly string[];
+  cutoverExclude: readonly string[];
+}): void {
+  if (o.dryRun) return;
+  const only = names(o.only);
+  if (only.length > 0 && o.allConfirmed) throw new CutoverScopeError('domain:cutover: choose one of --only or --all-confirmed');
+  if (only.length > 0) return;
+  if (o.allConfirmed && (hasScopeToken(o.except) || hasScopeToken(o.reservedSubdomainsExtra) || hasScopeToken(o.cutoverExclude))) return;
+  throw new CutoverScopeError(
+    'domain:cutover: --apply requires --only or --all-confirmed together with a denylist (--except, CUTOVER_EXCLUDE, or RESERVED_SUBDOMAINS_EXTRA)',
+  );
+}
+
+/**
+ * Adapter skryptu. Tick schedulera (`maintenance`) pomija bramkę.
+ * `--only` i `--all-confirmed` naraz są odrzucane, zanim lista trafi do `assertApplyScope`.
  */
 export function assertCutoverScope(o: {
   dryRun: boolean;
@@ -124,28 +150,18 @@ export function assertCutoverScope(o: {
   maintenance?: boolean;
   config?: { reservedSubdomainsExtra?: readonly string[]; cutoverExclude?: readonly string[] };
 }): void {
-  if (o.dryRun || o.maintenance) return;
+  if (o.maintenance) return;
   const only = names(o.only);
   const allConfirmed = o.allConfirmed === true;
-  if (allConfirmed && only.length) throw new CutoverScopeError('domain:cutover: choose one of --only or --all-confirmed');
-  const denylist = names([
-    ...(o.except ?? []),
-    ...(o.config?.reservedSubdomainsExtra ?? []),
-    ...(o.config?.cutoverExclude ?? []),
-  ]);
-  if (allConfirmed) {
-    if (denylist.length === 0) {
-      throw new CutoverScopeError(
-        'domain:cutover: --all-confirmed requires a denylist (--except, CUTOVER_EXCLUDE, or RESERVED_SUBDOMAINS_EXTRA)',
-      );
-    }
-    return;
-  }
-  if (only.length === 0) {
-    throw new CutoverScopeError(
-      'domain:cutover: --apply requires --only a,b,c or --all-confirmed together with a denylist (--except / CUTOVER_EXCLUDE / RESERVED_SUBDOMAINS_EXTRA)',
-    );
-  }
+  if (!o.dryRun && allConfirmed && only.length) throw new CutoverScopeError('domain:cutover: choose one of --only or --all-confirmed');
+  assertApplyScope({
+    dryRun: o.dryRun,
+    only,
+    allConfirmed,
+    except: names(o.except),
+    reservedSubdomainsExtra: names(o.config?.reservedSubdomainsExtra),
+    cutoverExclude: names(o.config?.cutoverExclude),
+  });
 }
 
 /** `BASE_DOMAIN` ma się różnić od niepustego `LEGACY_BASE_DOMAIN`. Inaczej proces nie zna nowej domeny. */
@@ -178,7 +194,7 @@ export interface CutoverResult {
 }
 
 /** Kod procesu po przebiegu, który nie rzucił: 1 gdy któryś wiersz się wywrócił, inaczej 0. */
-export function exitCodeAfterCutover(result: Pick<CutoverResult, 'errors'>): number {
+export function exitCodeAfterCutover(result: { errors: number }): number {
   return result.errors > 0 ? 1 : 0;
 }
 
@@ -254,14 +270,16 @@ export async function runDomainCutover(o: {
   const log = o.log ?? (() => undefined);
   const except = names(o.except);
   const only = names(o.only);
-  assertCutoverScope({
-    dryRun: o.dryRun,
-    only,
-    allConfirmed: o.allConfirmed,
-    except,
-    maintenance: o.maintenance,
-    config: o.config,
-  });
+  if (!o.maintenance) {
+    assertApplyScope({
+      dryRun: o.dryRun,
+      only,
+      allConfirmed: o.allConfirmed === true,
+      except,
+      reservedSubdomainsExtra: o.config.reservedSubdomainsExtra,
+      cutoverExclude: o.config.cutoverExclude,
+    });
+  }
   const result: CutoverResult = {
     action: o.action, dryRun: o.dryRun, examined: 0, changed: 0, skipped: 0, notified: 0, excluded: [], held: [], errors: 0,
   };
@@ -277,6 +295,7 @@ export async function runDomainCutover(o: {
     const reason = holdReason(row.subscription_status);
     if (!reason) return false;
     if (!result.held.some((h) => h.subdomain === row.subdomain)) result.held.push({ subdomain: row.subdomain, reason });
+    result.skipped++;
     log({ action: o.action, dryRun: o.dryRun, subdomain: row.subdomain, result: 'held', reason });
     return true;
   };
@@ -285,8 +304,8 @@ export async function runDomainCutover(o: {
     log({ action: o.action, dryRun: o.dryRun, subdomain: row.subdomain, result: 'out-of-only' });
     return true;
   };
-  /** Denylista i zawieszona subskrypcja wygrywają z `--only`: wiersz nie dostaje pliku, bazy ani maila. */
-  const blocked = (row: Row): boolean => noteHeld(row) || skip(row) || outOfOnly(row);
+  /** Denylista wygrywa z `--only`. Zawieszona subskrypcja też: bez pliku, bazy i maila. */
+  const blocked = (row: Row): boolean => skip(row) || noteHeld(row) || outOfOnly(row);
   const guard = async (row: Row, fn: () => Promise<void>): Promise<void> => {
     try {
       await fn();
