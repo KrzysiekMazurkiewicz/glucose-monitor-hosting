@@ -65,7 +65,22 @@ export function unpurchasablePrice(plan: PlanDto | undefined, interval: BillingP
   return cell.priceMinor;
 }
 
-export function featureLabel(f: Pick<PlanFeatureDto, 'labelPl' | 'labelEn'>, lang: string): string {
+/**
+ * German names for the catalogue features. The API has no `labelDe` (DE-1); unknown keys keep `labelEn`.
+ * Polish and English stay on the feature object (`labelPl` / `labelEn`).
+ */
+export const FEATURE_LABEL_DE: Record<string, string> = {
+  backups: 'Datensicherungen',
+  export: 'Datenexport',
+  support: 'Unterstützung',
+  aaps_build: 'AAPS bauen',
+};
+
+export function featureLabel(f: { labelPl: string; labelEn: string; key?: string }, lang: string): string {
+  if (lang.startsWith('de') && f.key) {
+    const de = FEATURE_LABEL_DE[f.key];
+    if (de) return de;
+  }
   return lang.startsWith('pl') ? f.labelPl : f.labelEn;
 }
 

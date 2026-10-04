@@ -31,6 +31,18 @@ describe('pricing on the landing page', () => {
     expect(screen.getAllByTestId('plan-all-features')[0]).toHaveTextContent(`+ ${PANEL_FEATURES.length} panel features`);
   });
 
+  it('names the differentiating features in German, not with the English API label', async () => {
+    await setupI18n('de');
+    const api = makeApi();
+    api.getPlans = async () => ({ suggestedCurrency: 'EUR', items: [trial, standard, plus] });
+    renderApp('/', api);
+    const table = within(await screen.findByRole('table'));
+    expect(table.getByRole('rowheader', { name: 'AAPS bauen' })).toBeInTheDocument();
+    expect(table.getByRole('rowheader', { name: 'Datensicherungen' })).toBeInTheDocument();
+    expect(table.queryByRole('rowheader', { name: 'AAPS build' })).not.toBeInTheDocument();
+    expect(table.queryByRole('rowheader', { name: 'Backups' })).not.toBeInTheDocument();
+  });
+
   it('shows the Plus yearly price in the monthly view and lets the customer choose it', async () => {
     await setupI18n('en');
     const user = userEvent.setup();

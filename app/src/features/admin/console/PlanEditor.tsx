@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { Check } from 'lucide-react';
+import { useMemo, useState, type KeyboardEvent } from 'react';
 import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
 import { KNOWN_FEATURES, type AdminPlanDto, type AdminPlanUpdate, type BillingPeriod, type Currency, type PlanFeatureDto, type ProblemDetails } from '@/api/types';
@@ -7,8 +8,12 @@ import { ProblemAlert } from '@/components/ProblemAlert';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { featureLabel, MIN_CHARGE, yearlyHintMinor } from '@/features/plans/offer';
+import { useAsync } from '@/lib/async';
 import { formatMoney } from '@/lib/format';
+import { local } from '@/lib/storage';
 import { cn } from '@/lib/utils';
+import { AapsSaleWarning, PlanFeatureTable } from './PlanFeatureTable';
+import { blocksPurchasableAaps, builderOffFromRunner, draftFrom, plansStamp, withHold } from './planFeatures';
 import { btnGhost, btnPrimary, card } from './shared';
 
 const CURRENCIES: Currency[] = ['EUR', 'PLN', 'USD'];
@@ -57,6 +62,20 @@ const copy = {
     perYear: '/ rok',
     unavailable: 'Niedostępny w tym widoku',
     tooSmall: 'Za mało (minimum operatora płatności).',
+    view: 'Widok funkcji',
+    viewTable: 'Tabela',
+    viewTabs: 'Zakładki',
+    matrixCaption: 'Funkcje, które różnią plany. Włączony przełącznik oznacza, że plan zawiera tę funkcję.',
+    dirty: 'Niezapisane zmiany: {{n}}',
+    discard: 'Odrzuć',
+    always: 'W każdym planie',
+    alwaysNote: 'Te funkcje panelu są w Trial, Standard i Plus. Nie da się ich tu zmienić.',
+    aapsWarn: 'Niekupowalne: budowanie APK jest wyłączone na serwerze',
+    savedSome: 'Zapisano: {{names}}.',
+    failedSome: 'Nie zapisano: {{names}}.',
+    savedMany: 'Zapisano plany',
+    confirmMany: 'Podgląd skutków całego zapisu. Tryb zabrania: {{mode}}.',
+    cell: '{{feature}} w planie {{plan}}',
   },
   en: {
     modules: 'Plans',
@@ -100,6 +119,20 @@ const copy = {
     perYear: '/ year',
     unavailable: 'Not offered in this view',
     tooSmall: 'Too small (payment provider minimum).',
+    view: 'Feature view',
+    viewTable: 'Table',
+    viewTabs: 'Tabs',
+    matrixCaption: 'Features that differ between plans. A switch on means the plan includes that feature.',
+    dirty: 'Unsaved changes: {{n}}',
+    discard: 'Discard',
+    always: 'In every plan',
+    alwaysNote: 'These panel features are in Trial, Standard and Plus. They cannot be changed here.',
+    aapsWarn: 'Not for sale: APK building is switched off on the server',
+    savedSome: 'Saved: {{names}}.',
+    failedSome: 'Not saved: {{names}}.',
+    savedMany: 'Plans saved',
+    confirmMany: 'Effect of this whole save. Removal: {{mode}}.',
+    cell: '{{feature}} in the {{plan}} plan',
   },
   de: {
     modules: 'Tarife',
@@ -143,6 +176,20 @@ const copy = {
     perYear: '/ Jahr',
     unavailable: 'In dieser Ansicht nicht angeboten',
     tooSmall: 'Zu klein (Minimum des Zahlungsanbieters).',
+    view: 'Funktionsansicht',
+    viewTable: 'Tabelle',
+    viewTabs: 'Reiter',
+    matrixCaption: 'Funktionen, die Tarife unterscheiden. Ein eingeschalteter Schalter bedeutet, dass der Tarif die Funktion enthält.',
+    dirty: 'Ungespeicherte Änderungen: {{n}}',
+    discard: 'Verwerfen',
+    always: 'In jedem Tarif',
+    alwaysNote: 'Diese Panel-Funktionen sind in Trial, Standard und Plus. Sie lassen sich hier nicht ändern.',
+    aapsWarn: 'Nicht kaufbar: APK-Builds sind auf dem Server ausgeschaltet',
+    savedSome: 'Gespeichert: {{names}}.',
+    failedSome: 'Nicht gespeichert: {{names}}.',
+    savedMany: 'Tarife gespeichert',
+    confirmMany: 'Auswirkung dieses gesamten Speicherns. Entzug: {{mode}}.',
+    cell: '{{feature}} im Tarif {{plan}}',
   },
 };
 type Copy = typeof copy.pl;
@@ -161,36 +208,136 @@ function readCell(plan: AdminPlanDto, interval: BillingPeriod, currency: Currenc
   return n && n > 0 ? fromMinor(n) : '';
 }
 
+export const PLAN_VIEW_KEY = 'gh-admin-plans-view';
+
+function initialView(): 'table' | 'tabs' {
+  try {
+    const saved = local()?.getItem(PLAN_VIEW_KEY);
+    if (saved === 'table' || saved === 'tabs') return saved;
+  } catch {
+    /* storage unavailable */
+  }
+  if (typeof window.matchMedia === 'function' && window.matchMedia('(min-width: 1024px)').matches) return 'table';
+  return 'tabs';
+}
+
+function rememberView(v: 'table' | 'tabs') {
+  try {
+    local()?.setItem(PLAN_VIEW_KEY, v);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 export function PlanModules({ items, lang, onSaved }: { items: AdminPlanDto[]; lang: string; onSaved: () => void }) {
+  const api = useApi();
   const P = textOf(lang);
+  const builds = useAsync((signal) => api.getAdminBuilds({ signal }), [api]);
+  const builderOff = builderOffFromRunner(builds.data?.runner.state);
+  const [view, setView] = useState<'table' | 'tabs'>(initialView);
   const [id, setId] = useState(items.find((p) => p.id === 'standard')?.id ?? items[0]?.id ?? '');
+  const [draft, setDraft] = useState<Record<string, string[]>>(() => draftFrom(items));
+  const [hold, setHold] = useState<Record<string, string[]> | null>(null);
+  const stamp = plansStamp(items);
+  const [seen, setSeen] = useState(stamp);
+  if (seen !== stamp) {
+    const keep = hold;
+    setSeen(stamp);
+    if (hold) setHold(null);
+    setDraft(withHold(draftFrom(items), keep));
+  }
   const plan = items.find((p) => p.id === id) ?? items[0];
+  const builderState = builds.status === 'success' ? (builderOff ? 'off' : 'on') : builds.status;
+
+  function choose(next: 'table' | 'tabs') {
+    setView(next);
+    rememberView(next);
+  }
+
+  function onTabKey(e: KeyboardEvent<HTMLButtonElement>, index: number) {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') return;
+    e.preventDefault();
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (index + (e.key === 'ArrowRight' ? 1 : -1) + items.length) % items.length;
+    const target = items[next];
+    if (!target) return;
+    setId(target.id);
+    e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+  }
+
   if (!plan) return <p className="m-0 text-muted">{P.modules}</p>;
   return (
-    <section className={cn(card, 'gap-4 p-5')} aria-labelledby="adm-plans-h" data-testid="admin-plans">
-      <h2 id="adm-plans-h" className="m-0 text-[1rem] font-extrabold">{P.modules}</h2>
-      <div role="tablist" aria-label={P.pick} className="flex flex-wrap gap-2">
-        {items.map((p) => (
-          <button
-            key={p.id}
-            type="button"
-            role="tab"
-            aria-selected={p.id === plan.id}
-            className={cn(btnGhost, 'h-11', p.id === plan.id && 'border-primary bg-primary-soft text-foreground')}
-            onClick={() => setId(p.id)}
-            data-testid={`admin-plan-${p.id}`}
-          >
-            {p.name}
-            <span className="sr-only">, {p.active ? P.on : P.off}</span>
-          </button>
-        ))}
+    <section className={cn(card, 'gap-4 p-5')} aria-labelledby="adm-plans-h" data-testid="admin-plans" data-builder={builderState}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id="adm-plans-h" className="m-0 text-[1rem] font-extrabold">{P.modules}</h2>
+        <div role="group" aria-label={P.view} className="flex flex-wrap gap-2">
+          {(['table', 'tabs'] as const).map((v) => (
+            <button
+              key={v}
+              type="button"
+              aria-pressed={view === v}
+              className={cn(
+                'inline-flex h-11 items-center gap-2 rounded-[9px] border-2 bg-surface px-3 text-[0.8rem]',
+                view === v ? 'border-foreground font-extrabold underline decoration-2 decoration-foreground underline-offset-4' : 'border-border font-semibold',
+              )}
+              onClick={() => choose(v)}
+              data-testid={`admin-plans-view-${v}`}
+            >
+              {view === v ? <Check aria-hidden="true" className="h-4 w-4" strokeWidth={3} /> : <span aria-hidden="true" className="inline-block h-4 w-4" />}
+              {v === 'table' ? P.viewTable : P.viewTabs}
+            </button>
+          ))}
+        </div>
       </div>
-      <Editor key={plan.id + ':' + plan.planVersion} plan={plan} plans={items} lang={lang} P={P} onSaved={onSaved} />
+      {view === 'table' ? (
+        <PlanFeatureTable
+          plans={items}
+          lang={lang}
+          P={P}
+          builderOff={builderOff}
+          draft={draft}
+          setDraft={setDraft}
+          onHold={setHold}
+          onSaved={onSaved}
+        />
+      ) : (
+        <>
+          <div role="tablist" aria-label={P.pick} className="flex flex-wrap gap-2">
+            {items.map((p, index) => {
+              const selected = p.id === plan.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  role="tab"
+                  id={`admin-plan-tab-${p.id}`}
+                  aria-selected={selected}
+                  aria-controls={`admin-plan-panel-${p.id}`}
+                  tabIndex={0}
+                  className={cn(
+                    'inline-flex h-11 items-center gap-2 rounded-[9px] border-2 bg-surface px-3 text-[0.8rem]',
+                    selected ? 'border-foreground font-extrabold underline decoration-2 decoration-foreground underline-offset-4' : 'border-border font-semibold',
+                  )}
+                  onClick={() => setId(p.id)}
+                  onKeyDown={(e) => onTabKey(e, index)}
+                  data-testid={`admin-plan-${p.id}`}
+                >
+                  {selected ? <Check aria-hidden="true" className="h-4 w-4" strokeWidth={3} /> : <span aria-hidden="true" className="inline-block h-4 w-4" />}
+                  {p.name}
+                  <span className="sr-only">, {p.active ? P.on : P.off}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div role="tabpanel" id={`admin-plan-panel-${plan.id}`} aria-labelledby={`admin-plan-tab-${plan.id}`}>
+            <Editor key={plan.id + ':' + plan.planVersion} plan={plan} plans={items} lang={lang} P={P} builderOff={builderOff} onSaved={onSaved} />
+          </div>
+        </>
+      )}
     </section>
   );
 }
 
-function Editor({ plan, plans, lang, P, onSaved }: { plan: AdminPlanDto; plans: AdminPlanDto[]; lang: string; P: Copy; onSaved: () => void }) {
+function Editor({ plan, plans, lang, P, builderOff, onSaved }: { plan: AdminPlanDto; plans: AdminPlanDto[]; lang: string; P: Copy; builderOff: boolean; onSaved: () => void }) {
   const api = useApi();
   const { toast } = useLive();
   const catalog = useMemo(() => {
@@ -215,11 +362,21 @@ function Editor({ plan, plans, lang, P, onSaved }: { plan: AdminPlanDto; plans: 
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
+  const [saleAttempt, setSaleAttempt] = useState(false);
   const [view, setView] = useState<BillingPeriod>(plan.tier === 'plus' ? 'year' : 'month');
   const [viewCur, setViewCur] = useState<Currency>('EUR');
 
   const featureKey = [...features].sort().join(',');
   const featuresDirty = featureKey !== plan.features.map((f) => f.key).sort().join(',');
+  const saleBlocked = blocksPurchasableAaps({
+    builderOff,
+    active,
+    wasActive: plan.active,
+    features,
+    hadAaps: plan.features.some((f) => f.key === 'aaps_build'),
+    featuresDirty,
+  });
+  const aapsOn = features.includes('aaps_build');
   const plus = plan.tier === 'plus';
   const trial = plan.tier === 'trial';
 
@@ -292,6 +449,10 @@ function Editor({ plan, plans, lang, P, onSaved }: { plan: AdminPlanDto; plans: 
 
   async function save() {
     if (badPrice || badDays) return;
+    if (saleBlocked) {
+      setSaleAttempt(true);
+      return;
+    }
     if (!featuresDirty) {
       await persist(false);
       return;
@@ -316,7 +477,23 @@ function Editor({ plan, plans, lang, P, onSaved }: { plan: AdminPlanDto; plans: 
           <Input value={description} maxLength={500} onChange={(e) => setDescription(e.target.value)} />
         </label>
         <div className="flex flex-wrap gap-4">
-          <label className="flex items-center gap-2 text-[0.875rem] font-semibold"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} />{P.active}</label>
+          <label className="flex items-center gap-2 text-[0.875rem] font-semibold">
+            <input
+              type="checkbox"
+              checked={active}
+              disabled={builderOff && aapsOn && !active}
+              aria-describedby={builderOff && aapsOn ? 'admin-aaps-sale' : undefined}
+              onChange={(e) => {
+                if (e.target.checked && builderOff && aapsOn) {
+                  setSaleAttempt(true);
+                  return;
+                }
+                setSaleAttempt(false);
+                setActive(e.target.checked);
+              }}
+            />
+            {P.active}
+          </label>
           <label className="flex items-center gap-2 text-[0.875rem] font-semibold"><input type="checkbox" checked={recommended} onChange={(e) => setRecommended(e.target.checked)} />{P.recommended}</label>
         </div>
         {trial ? (
@@ -396,6 +573,8 @@ function Editor({ plan, plans, lang, P, onSaved }: { plan: AdminPlanDto; plans: 
               {featureLabel(f, lang)}
             </label>
           ))}
+          {builderOff && aapsOn ? <AapsSaleWarning id="admin-aaps-sale" text={P.aapsWarn} testId="admin-aaps-unpurchasable" /> : null}
+          {saleAttempt && saleBlocked ? <p role="alert" data-testid="admin-aaps-block" className="m-0 text-[0.9rem] font-semibold text-warn">{P.aapsWarn}</p> : null}
           <legend className="mt-2 text-[0.8rem] font-semibold">{P.removal}</legend>
           <label className="flex items-start gap-2 text-[0.875rem]"><input type="radio" name="removal" checked={removal === 'retain'} onChange={() => setRemoval('retain')} />{P.retain}</label>
           <label className="flex items-start gap-2 text-[0.875rem]"><input type="radio" name="removal" checked={removal === 'end_of_period'} onChange={() => setRemoval('end_of_period')} />{P.end}</label>

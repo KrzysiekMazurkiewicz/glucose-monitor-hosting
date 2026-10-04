@@ -214,7 +214,7 @@ export interface ProblemDetails {
 
 /* ----------------------------------------------------------------- plans */
 
-/** openapi PlanFeature. German UI uses `labelEn` (the contract has no labelDe). */
+/** openapi PlanFeature. The contract has no `labelDe`; German UI uses `FEATURE_LABEL_DE` in `features/plans/offer.ts` (DE-1). */
 export interface PlanFeatureDto {
   key: string;
   labelPl: string;
