@@ -33,6 +33,8 @@ export interface BackupReadinessText {
   elementsH: string;
   lastOk: string;
   noOk: string;
+  /** the backup script reports a missing .env key as "w .env brakuje: KEY1 KEY2"; the card words it in its own language (any other detail is shown as the server sent it) */
+  missingKeys: string;
   runbook: string;
   /** label of an element's status pill */
   status: Record<RowStatus, string>;
@@ -54,7 +56,8 @@ const pl: BackupReadinessText = {
   noReason: 'Serwer nie podał powodu.',
   elementsH: 'Elementy kopii',
   lastOk: 'ostatnio OK: {when}',
-  noOk: 'brak udanej kopii',
+  noOk: 'brak udanego przebiegu',
+  missingKeys: 'W .env brakuje: {keys}',
   runbook: 'Odtworzenie od zera: backend/ops/backup/RUNBOOK-ODTWARZANIE.md. Hasło restic i dostęp do Google Drive trzymaj poza NAS-em.',
   status: { ok: 'OK', error: 'Błąd', disabled: 'Wyłączone', never_run: 'Jeszcze nie było', unknown: 'Brak danych', stale: 'Nieaktualne' },
   driveOff: 'Nieskonfigurowana',
@@ -104,7 +107,8 @@ const en: BackupReadinessText = {
   noReason: 'The server gave no reason.',
   elementsH: 'Backup elements',
   lastOk: 'last OK: {when}',
-  noOk: 'no successful backup yet',
+  noOk: 'no successful run yet',
+  missingKeys: 'Missing in .env: {keys}',
   runbook: 'Restoring from scratch: backend/ops/backup/RUNBOOK-ODTWARZANIE.md. Keep the restic password and the Google Drive access outside the NAS.',
   status: { ok: 'OK', error: 'Error', disabled: 'Off', never_run: 'Not run yet', unknown: 'No data', stale: 'Stale' },
   driveOff: 'Not configured',
@@ -154,7 +158,8 @@ const de: BackupReadinessText = {
   noReason: 'Der Server hat keinen Grund genannt.',
   elementsH: 'Elemente der Sicherung',
   lastOk: 'zuletzt OK: {when}',
-  noOk: 'noch keine erfolgreiche Sicherung',
+  noOk: 'noch kein erfolgreicher Lauf',
+  missingKeys: 'In der .env fehlt: {keys}',
   runbook: 'Wiederherstellung von Grund auf: backend/ops/backup/RUNBOOK-ODTWARZANIE.md. Das restic-Passwort und den Google-Drive-Zugang außerhalb des NAS aufbewahren.',
   status: { ok: 'OK', error: 'Fehler', disabled: 'Aus', never_run: 'Noch nie gelaufen', unknown: 'Keine Daten', stale: 'Veraltet' },
   driveOff: 'Nicht eingerichtet',

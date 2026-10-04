@@ -28,6 +28,11 @@ export function BackupReadiness({ d, lang }: { d: HostBackupPanelDto; lang: stri
   const S = backupReadinessText(lang);
   const when = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
   const fmt = (iso: string) => when.format(Date.parse(iso));
+  // the backup script reports a missing key as "w .env brakuje: KEY1 KEY2" (upper-case names, never values): worded here in the card's language; any other detail stays as sent
+  const detailText = (detail: string): string => {
+    const m = /^w \.env brakuje:((?:\s+[A-Z][A-Z0-9_]*)+)\s*$/.exec(detail);
+    return m ? fill(S.missingKeys, { keys: (m[1] ?? '').trim().split(/\s+/).join(', ') }) : detail;
+  };
   const { ready, missing } = disasterRecovery;
   const last = d.backups[0]?.created_at ?? null;
   const gapCodes = new Set(missing.map((g) => g.code));
@@ -74,7 +79,7 @@ export function BackupReadiness({ d, lang }: { d: HostBackupPanelDto; lang: stri
                 <div className="flex min-w-0 flex-col gap-0.5">
                   <b className="text-[0.9rem]">{text.name}</b>
                   <span className="text-[0.8rem] text-muted">{text.covers}</span>
-                  {c.detail && c.status !== 'ok' ? <span className="text-[0.75rem] text-muted" data-testid={`backups-component-${c.code}-detail`}>{c.detail}</span> : null}
+                  {c.detail && c.status !== 'ok' ? <span className="text-[0.75rem] text-muted" data-testid={`backups-component-${c.code}-detail`}>{detailText(c.detail)}</span> : null}
                 </div>
                 <div className="flex flex-col gap-1 sm:items-end">
                   <Pill className={rowTone(status)} testId={`backups-component-${c.code}-status`}>{c.code === 'google_drive' && status === 'disabled' ? S.driveOff : S.status[status]}</Pill>

@@ -109,7 +109,7 @@ describe('BackupReadiness – not ready', () => {
     const cfgRow = screen.getByTestId('backups-component-config');
     expect(cfgRow).toHaveAttribute('data-status', 'error');
     expect(within(cfgRow).getByTestId('backups-component-config-status')).toHaveTextContent('Błąd');
-    expect(within(cfgRow).getByTestId('backups-component-config-detail')).toHaveTextContent('w .env brakuje: ENCRYPTION_KEY');
+    expect(within(cfgRow).getByTestId('backups-component-config-detail')).toHaveTextContent('W .env brakuje: ENCRYPTION_KEY');
 
     const drive = screen.getByTestId('backups-component-google_drive');
     expect(drive).toHaveAttribute('data-status', 'stale');
@@ -119,7 +119,7 @@ describe('BackupReadiness – not ready', () => {
     const restore = screen.getByTestId('backups-component-restore_test');
     expect(restore).toHaveAttribute('data-status', 'never_run');
     expect(within(restore).getByTestId('backups-component-restore_test-status')).toHaveTextContent('Jeszcze nie było');
-    expect(restore).toHaveTextContent('brak udanej kopii');
+    expect(restore).toHaveTextContent('brak udanego przebiegu');
 
     for (const code of ['postgres', 'mongo', 'local_disk'] as const) expect(screen.getByTestId(`backups-component-${code}`)).toHaveAttribute('data-status', 'ok');
   });
@@ -138,6 +138,23 @@ describe('BackupReadiness – not ready', () => {
     expect(card).not.toHaveTextContent(polish);
     expect(card).not.toHaveTextContent('English API message');
     expect(screen.getByTestId('backups-component-google_drive')).toHaveTextContent(fmt(lang, iso(30)));
+  });
+
+  it.each([
+    ['pl', 'W .env brakuje: ENCRYPTION_KEY, POSTGRES_PASSWORD'],
+    ['en', 'Missing in .env: ENCRYPTION_KEY, POSTGRES_PASSWORD'],
+    ['de', 'In der .env fehlt: ENCRYPTION_KEY, POSTGRES_PASSWORD'],
+  ])('%s: the script’s "w .env brakuje: KEY KEY" is worded in the card’s language, and only the key names are shown', (lang, expected) => {
+    const d = panel({ components: CODES.map((c) => c === 'config' ? part('config', 'error', null, 'w .env brakuje: ENCRYPTION_KEY POSTGRES_PASSWORD') : part(c)) });
+    render(<BackupReadiness d={d} lang={lang} />);
+    expect(screen.getByTestId('backups-component-config-detail')).toHaveTextContent(expected);
+    expect(screen.getByTestId('backups-component-config-detail')).not.toHaveTextContent('w .env brakuje');
+  });
+
+  it('any other detail of a failing element stays exactly as the server sent it', () => {
+    const d = panel({ components: CODES.map((c) => c === 'mongo' ? part('mongo', 'error', null, 'mongodump nieudany dla ns_alpha') : part(c)) });
+    render(<BackupReadiness d={d} lang="de" />);
+    expect(screen.getByTestId('backups-component-mongo-detail')).toHaveTextContent('mongodump nieudany dla ns_alpha');
   });
 
   it('a gap code the front does not know yet shows the server’s English message instead of a blank line', () => {
@@ -218,6 +235,8 @@ describe('backupReadinessText – the contract', () => {
     expect(Object.keys(S.gaps).sort()).toEqual([...CONTRACT].sort());
     expect(Object.keys(S.components).sort()).toEqual([...CODES].sort());
     for (const t of [...Object.values(S.gaps), ...Object.values(S.status), ...Object.values(S.components).flatMap((c) => [c.name, c.covers])]) expect(t.trim()).not.toBe('');
+    expect(S.missingKeys).toContain('{keys}');
+    expect(S.sub).toContain('{brand}');
   });
 
   it('the three languages are really three: the verdict differs between them', () => {
