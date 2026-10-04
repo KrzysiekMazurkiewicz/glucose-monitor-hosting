@@ -1,8 +1,8 @@
 import { AlertTriangle, Info } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
-import { useApiMode } from '@/api/context';
 import { config } from '@/config';
+import { useEmailTemplatesAccess } from '@/features/emails/useEmailTemplatesAccess';
 import { FooterVersion } from '@/features/system/FooterVersion';
 import { contactMailboxes } from '@/features/contact/mailboxes';
 import { EmailAddress } from '../EmailAddress';
@@ -10,7 +10,7 @@ import { LogoMark, LogoText } from '../Logo';
 
 export function Footer() {
   const { t } = useTranslation();
-  const mode = useApiMode(); // the e-mail preview page is demo material: mock builds only
+  const emails = useEmailTemplatesAccess();
   const linkCls = 'text-foreground';
   const mailCls = `${linkCls} inline-block max-w-full hyphens-none break-normal`;
   return (
@@ -32,7 +32,7 @@ export function Footer() {
               <li><Link className={linkCls} to="/faq">{t('nav_faq')}</Link></li>
               <li><Link className={linkCls} to="/status">{t('nav_status')}</Link></li>
               <li><Link className={linkCls} to="/dashboard">{t('nav_dash')}</Link></li>
-              {mode === 'mock' ? <li><Link className={linkCls} to="/emails">{t('emails_h')}</Link></li> : null}
+              {emails.allowed ? <li><Link className={linkCls} to="/emails">{t('emails_h')}</Link></li> : null}
             </ul>
           </nav>
           <nav aria-label={t('ftr_legal')}>

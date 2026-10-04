@@ -18,6 +18,7 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { Card, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuth } from '@/features/auth/AuthContext';
+import { useEmailTemplatesAccess } from '@/features/emails/useEmailTemplatesAccess';
 import { paidOffered, tierOf, usePlans } from '@/features/plans/usePlans';
 import { config } from '@/config';
 import { useAsync } from '@/lib/async';
@@ -90,6 +91,7 @@ export function Dashboard() {
   const acct = useAsync((signal) => (isAdmin ? Promise.resolve(null) : api.getMe({ signal })), [api, session?.email, isAdmin]);
   // "brak w backendzie" features (invoices, plan change, API_SECRET change) exist only in the mock adapter
   const extras = mode === 'mock';
+  const emailTemplates = useEmailTemplatesAccess();
   // test mode (FREE_PLAN_ONLY_TEST_MODE): GET /v1/plans lists no paid plan – nothing to upgrade to, so no "choose plan and pay"
   const plans = usePlans();
   const paidPlansOffered = paidOffered(plans.data);
@@ -250,8 +252,8 @@ export function Dashboard() {
             <Plus aria-hidden="true" className="h-4 w-4" />
             {t('inst_add')}
           </Link>
-        {extras ? (
-          <Link to="/emails" className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'no-underline')}>
+        {emailTemplates.allowed ? (
+          <Link to="/emails" className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'no-underline')} data-testid="emails-link">
             <Mail aria-hidden="true" className="h-4 w-4" />
             {t('emails_h')}
           </Link>
@@ -475,7 +477,7 @@ export function Dashboard() {
           {backups.status === 'loading' && !backups.data ? <Skeleton className="my-3 h-24 w-full" /> : null}
           {backups.data ? (
             <>
-              <dl className="my-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2.5 sm:max-w-md">
+              <dl className="my-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2.5 [hyphens:none] [overflow-wrap:break-word] sm:max-w-md" data-testid="backup-facts">
                 <dt className="text-muted">{t('bk_last')}</dt>
                 <dd className="m-0 font-semibold">{backups.data.lastBackupAt ? formatDateTime(backups.data.lastBackupAt, lang) : '—'}</dd>
                 <dt className="text-muted">{t('bk_freq')}</dt>
