@@ -12,13 +12,14 @@ export function LegacyHostNote({ host, until, lang, className }: { host: string 
   if (!host || !until) return null;
   const date = formatDate(until, lang);
   return (
-    <p className={cn('mb-0 mt-3 flex flex-wrap items-center gap-2 text-[0.9rem] text-muted', className)} data-testid="legacy-host">
+    <div className={cn('mb-0 mt-3 flex flex-wrap items-center gap-2 text-[0.9rem] text-muted', className)} data-testid="legacy-host">
       <span className="min-w-0 break-all">{t('legacy_host', { host, date })}</span>
       <Button
         type="button"
         size="sm"
         variant="secondary"
-        aria-label={t('legacy_copy', { host })}
+        aria-live="polite"
+        aria-label={done ? t('copied') : t('legacy_copy', { host })}
         data-testid="legacy-copy"
         onClick={() => {
           void navigator.clipboard?.writeText(host).then(() => {
@@ -30,6 +31,6 @@ export function LegacyHostNote({ host, until, lang, className }: { host: string 
         <Copy aria-hidden="true" className="h-4 w-4" />
         {done ? t('copied') : t('copy')}
       </Button>
-    </p>
+    </div>
   );
 }

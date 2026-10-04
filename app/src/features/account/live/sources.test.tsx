@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
+import { ApiError, makeProblem } from '@/api/problem';
 import { seedCustomer } from '@/api/mock/seed';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
 
@@ -96,6 +97,15 @@ describe('Data sources (/dashboard/sources)', () => {
     await waitFor(() => expect(screen.queryByText('Sprawdzamy logowanie…')).not.toBeInTheDocument(), { timeout: 6000 });
     expect(calls).toBeGreaterThanOrEqual(2);
   }, 10_000);
+
+  it('GET /v1/me error shows ProblemAlert, like billing', async () => {
+    await setupI18n('pl');
+    const api = makeApi((db) => seedCustomer(db));
+    api.getMe = () => Promise.reject(new ApiError(makeProblem('internal_error', 500, 'Internal Server Error')));
+    renderApp('/dashboard/sources', api);
+    const alert = await screen.findByTestId('problem-alert');
+    expect(alert).toHaveAttribute('data-problem-code', 'internal_error');
+  });
 
   it('is translated (en)', async () => {
     await setupI18n('en');

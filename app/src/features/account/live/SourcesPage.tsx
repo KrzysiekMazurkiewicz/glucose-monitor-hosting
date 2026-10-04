@@ -68,15 +68,25 @@ export function SourcesPage() {
     const id = window.setInterval(() => list.reload(), 4000);
     return () => window.clearInterval(id);
   }, [verifying, list]);
+  const heading = (
+    <div className="flex flex-col gap-1">
+      <span className="text-[0.8rem] text-muted">{S.kicker}</span>
+      <PageHeading title={S.title} className="m-0! text-[2rem] font-extrabold tracking-[-0.035em]" />
+      <p className="m-0 max-w-[720px] text-[0.9rem] leading-relaxed text-muted">{S.lead}</p>
+    </div>
+  );
+  if (me.status === 'error' && !me.data) {
+    return (
+      <AccountShell current="sources">
+        <div className="flex flex-col gap-5" data-testid="sources">{heading}<ProblemAlert problem={me.error} onRetry={me.reload} /></div>
+      </AccountShell>
+    );
+  }
 
   return (
     <AccountShell current="sources" me={me.data}>
       <div className="flex flex-col gap-5" data-testid="sources">
-        <div className="flex flex-col gap-1">
-          <span className="text-[0.8rem] text-muted">{S.kicker}</span>
-          <PageHeading title={S.title} className="m-0! text-[2rem] font-extrabold tracking-[-0.035em]" />
-          <p className="m-0 max-w-[720px] text-[0.9rem] leading-relaxed text-muted">{S.lead}</p>
-        </div>
+        {heading}
         {list.status === 'error' && !list.data ? <ProblemAlert problem={list.error} onRetry={list.reload} /> : null}
         {!list.data && list.status === 'loading' ? <><Skeleton className="h-28 w-full rounded-xl" /><Skeleton className="h-48 w-full rounded-xl" /></> : null}
         {list.data && !items.length ? (
