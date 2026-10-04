@@ -1,5 +1,5 @@
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -92,6 +92,13 @@ exit 0
 `);
   writeExec(join(dir, 'psql'), `#!/bin/bash
 ${guard()}
+if [ "\${STUB_ORPHAN_LOCK:-}" = 1 ]; then
+  bash -c 'sleep 120' >/dev/null 2>&1 &
+  echo \$! > "\${STUB_STATE:?}/grandchild.pid"
+  sleep 0.2
+  kill -9 "\$PPID" 2>/dev/null || true
+  exit 0
+fi
 exit 0
 `);
   writeExec(join(dir, 'pg_restore'), `#!/bin/bash
@@ -203,11 +210,21 @@ function envOf(L: Layout, extra: Record<string, string> = {}): NodeJS.ProcessEnv
   };
 }
 
-function run(L: Layout, script: string, args: string[] = [], extra: Record<string, string> = {}) {
+function run(L: Layout, script: string, args: string[] = [], extra: Record<string, string> = {}, timeout?: number) {
   return spawnSync('bash', [join(SCRIPTS, script), ...args], {
     env: envOf(L, extra),
     encoding: 'utf8',
+    timeout,
   });
+}
+
+function linkBins(dir: string, names: string[]) {
+  mkdirSync(dir, { recursive: true });
+  for (const name of names) {
+    const found = spawnSync('bash', ['-lc', `command -v ${name}`], { encoding: 'utf8' });
+    const src = found.stdout.trim();
+    if (found.status === 0 && src) symlinkSync(src, join(dir, name));
+  }
 }
 
 function treeText(dir: string): string {
@@ -426,6 +443,138 @@ describe('kontener backupu: repo bez sekretów i bez ścieżek QNAP', () => {
         encoding: 'utf8',
       });
       expect(keep.status, example).not.toBe(0);
+    }
+  });
+});
+
+describe('kontener backupu: QA #70 — hasło, jq, przerwany flock', () => {
+  it('mongo.pass z samą nową linią albo białymi znakami nie przechodzi bramki', async () => {
+    for (const blank of ['\n', ' \t\n']) {
+      const L = layout();
+      try {
+        writeFileSync(join(L.secrets, 'mongo.pass'), blank, { mode: 0o600 });
+        const bad = run(L, 'backup.sh', ['scheduled']);
+        expect(bad.status, `${JSON.stringify(blank)} ${bad.stdout}\n${bad.stderr}`).not.toBe(0);
+        const raw = JSON.parse(readFileSync(join(L.ctl, 'state', 'manifest.json'), 'utf8')) as {
+          last_run?: { status?: string; stage?: string; error?: string };
+        };
+        expect(raw.last_run?.status).toBe('error');
+        expect(raw.last_run?.stage).toBe('gate');
+        expect(raw.last_run?.error).toBe('mongo_pass_empty');
+      } finally {
+        rmSync(L.root, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('przycina białe znaki hasła Mongo w pliku uri', () => {
+    const L = layout();
+    try {
+      writeFileSync(join(L.secrets, 'mongo.pass'), `  ${CANARY}  \n`, { mode: 0o600 });
+      const ymlPath = join(L.stubState, 'mongo.yml');
+      const probe = spawnSync('bash', ['-c', `
+        set -u
+        . "$1"
+        load_env
+        write_mongo_tools_config "$2"
+      `, 'probe', join(SCRIPTS, 'common.sh'), ymlPath], {
+        env: envOf(L),
+        encoding: 'utf8',
+      });
+      expect(probe.status, `${probe.stdout}\n${probe.stderr}`).toBe(0);
+      expect(readFileSync(ymlPath, 'utf8')).toBe(`uri: "mongodb://mongoadmin:${CANARY}@mongo:27017/?authSource=admin"\n`);
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('bez jq write_mongo_tools_config i alarm.sh kończą się błędem i nie zostawiają pustego pliku', () => {
+    const L = layout();
+    const bin = join(L.root, 'nojq');
+    try {
+      linkBins(bin, ['mkdir', 'date', 'chmod', 'mktemp', 'mv', 'rm', 'cat', 'tr', 'sed', 'dirname', 'pwd']);
+      const bash = spawnSync('bash', ['-lc', 'command -v bash'], { encoding: 'utf8' }).stdout.trim();
+      const dest = join(L.stubState, 'mongo.yml');
+      const probe = spawnSync(bash, ['-c', `
+        set -u
+        . "$1"
+        load_env
+        write_mongo_tools_config "$2"
+      `, 'probe', join(SCRIPTS, 'common.sh'), dest], {
+        env: { ...envOf(L), PATH: bin },
+        encoding: 'utf8',
+      });
+      expect(probe.status, `${probe.stdout}\n${probe.stderr}`).not.toBe(0);
+      expect(existsSync(dest)).toBe(false);
+      expect(`${probe.stdout}\n${probe.stderr}`).toMatch(/brak programu: jq/);
+
+      const alarm = spawnSync(bash, [join(SCRIPTS, 'alarm.sh')], {
+        env: { ...envOf(L), PATH: bin },
+        encoding: 'utf8',
+      });
+      expect(alarm.status, `${alarm.stdout}\n${alarm.stderr}`).not.toBe(0);
+      expect(existsSync(join(L.ctl, 'state', 'manifest.json'))).toBe(false);
+      const stateFiles = existsSync(join(L.ctl, 'state')) ? readdirSync(join(L.ctl, 'state')) : [];
+      for (const name of stateFiles) {
+        const p = join(L.ctl, 'state', name);
+        if (statSync(p).isFile()) expect(statSync(p).size, name).toBeGreaterThan(0);
+      }
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('przerwany backup nie zostawia flocka wnukowi: kolejny przebieg to błąd, alarm i puste work/', async () => {
+    const L = layout();
+    const grandchild = join(L.stubState, 'grandchild.pid');
+    const staging = join(L.ctl, 'work', 'staging');
+    try {
+      writeFileSync(join(L.secrets, 'alert.to'), 'ops@example.test\n', { mode: 0o600 });
+      writeFileSync(join(L.secrets, 'resend.key'), 're_test_not_a_secret\n', { mode: 0o600 });
+      const first = run(L, 'backup.sh', ['scheduled'], { STUB_ORPHAN_LOCK: '1', ALARM_DRY_RUN: '1' }, 15000);
+      expect(existsSync(grandchild), `${first.stdout}\n${first.stderr}`).toBe(true);
+      expect(existsSync(staging)).toBe(true);
+      const mid = JSON.parse(readFileSync(join(L.ctl, 'state', 'manifest.json'), 'utf8')) as { last_run?: { status?: string } };
+      expect(mid.last_run?.status).toBe('running');
+
+      const second = run(L, 'backup.sh', ['scheduled'], { ALARM_DRY_RUN: '1' }, 15000);
+      expect(second.status, `${second.stdout}\n${second.stderr}`).not.toBe(0);
+      expect(`${second.stdout}\n${second.stderr}`).toMatch(/ALARM\[backup_interrupted\] dry-run/);
+      const after = JSON.parse(readFileSync(join(L.ctl, 'state', 'manifest.json'), 'utf8')) as {
+        last_run?: { status?: string; error?: string };
+      };
+      expect(after.last_run?.status).toBe('error');
+      expect(after.last_run?.error).toMatch(/przerwany/);
+      expect(existsSync(staging)).toBe(false);
+    } finally {
+      if (existsSync(grandchild)) {
+        const pid = Number(readFileSync(grandchild, 'utf8').trim());
+        if (pid > 0) {
+          try { process.kill(pid, 'SIGKILL'); } catch { /* już nie żyje */ }
+        }
+      }
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('gdy blokada jest naprawdę zajęta, przebieg kończy się kodem 0', () => {
+    const L = layout();
+    const lock = join(L.ctl, 'state', 'run.lock');
+    const hold = spawn('flock', ['-n', lock, 'sleep', '8'], { stdio: 'ignore' });
+    try {
+      let held = false;
+      for (let i = 0; i < 40 && !held; i++) {
+        const probe = spawnSync('flock', ['-n', '-E', '86', lock, 'true']);
+        held = probe.status === 86;
+        if (!held) spawnSync('sleep', ['0.05']);
+      }
+      expect(held).toBe(true);
+      const busy = run(L, 'backup.sh', ['scheduled'], {}, 10000);
+      expect(busy.status, `${busy.stdout}\n${busy.stderr}`).toBe(0);
+      expect(`${busy.stdout}\n${busy.stderr}`).toContain('inny job w toku');
+    } finally {
+      hold.kill('SIGKILL');
+      rmSync(L.root, { recursive: true, force: true });
     }
   });
 });

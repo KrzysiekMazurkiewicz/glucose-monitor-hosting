@@ -111,6 +111,42 @@ set_last_request() { # type id status message
 
 # ------------------------------------------------------------------------------------------- kopia
 
+# mongodump w kontenerze mongo. Hasło nie wchodzi do argv: plik --config (0600), trap kasuje plik.
+# Skrypt jedzie na stdin (`sh -s`), więc treść nie jest argumentem procesu.
+dump_mongo_archive() {
+  # shellcheck disable=SC2016
+  compose exec -T mongo sh -s <<'EOS'
+set -eu
+umask 077
+cfg=$(mktemp)
+chmod 600 "$cfg"
+trap 'rm -f "$cfg"' EXIT
+uri_encode() {
+  s=$1
+  out=
+  while [ -n "$s" ]; do
+    c=$(printf '%.1s' "$s")
+    s=${s#?}
+    case "$c" in
+      [a-zA-Z0-9.~_-]) out="$out$c" ;;
+      *)
+        o=$(printf '%d' "'$c")
+        hex=$(printf '%02X' "$o")
+        out="$out%$hex"
+        ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+enc_user=$(uri_encode "$MONGO_INITDB_ROOT_USERNAME")
+enc_pass=$(uri_encode "$MONGO_INITDB_ROOT_PASSWORD")
+[ -n "$enc_pass" ] || { echo "puste hasło Mongo" >&2; exit 1; }
+printf 'uri: "mongodb://%s:%s@127.0.0.1:27017/?authSource=admin"\n' "$enc_user" "$enc_pass" >"$cfg"
+unset MONGO_INITDB_ROOT_PASSWORD MONGO_INITDB_ROOT_USERNAME
+mongodump --quiet --archive --gzip --config="$cfg"
+EOS
+}
+
 dump_all() {
   local d="$WORK/dump"
   rm -rf "$d"; mkdir -p "$d"
@@ -118,7 +154,7 @@ dump_all() {
   gzip -t "$d/postgres.sql.gz"
   # Mongo Nightscoutów (tylko gdy kontener działa – profil real-deps)
   if compose ps --status running --services 2>/dev/null | grep -qx mongo; then
-    compose exec -T mongo sh -c 'mongodump --quiet --archive --gzip -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin' >"$d/mongo.archive.gz"
+    dump_mongo_archive >"$d/mongo.archive.gz"
     gzip -t "$d/mongo.archive.gz"
   fi
   # konfiguracja (sekrety: .env.staging z ENCRYPTION_KEY) – całość i tak szyfruje restic

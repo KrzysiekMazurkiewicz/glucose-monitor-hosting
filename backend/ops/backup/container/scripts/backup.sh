@@ -12,19 +12,29 @@ case "$MODE" in
   *) log "nieznany tryb"; exit 2 ;;
 esac
 
+need jq
 if [ -z "${LOCK_HELD:-}" ]; then
-  exec 9>"$STATE/run.lock"
-  if ! flock -n 9; then log "inny job w toku - pomijam"; exit 0; fi
+  export LOCK_HELD=1
+  # flock --close: proces potomny i wnuk nie dziedziczą deskryptora blokady.
+  flock -n -E 86 -o "$STATE/run.lock" "$APP_DIR/backup.sh" "$@"
+  rc=$?
+  if [ "$rc" -eq 86 ]; then
+    log "inny job w toku - pomijam"
+    exit 0
+  fi
+  exit "$rc"
 fi
 
-heal_stale_running || true
+cleanup() { rm -rf "$WORK" "$PRIVATE"/mongo.* "$PRIVATE"/list-ns.js "$PRIVATE"/backup.json; }
+trap cleanup EXIT
+
+if ! heal_stale_running; then
+  exit 1
+fi
 KIND=$(kind_for "$MODE")
 START=$(now_utc)
 T0=$(date +%s)
 : >"$PRIVATE/last.err"
-
-cleanup() { rm -rf "$WORK" "$PRIVATE"/mongo.* "$PRIVATE"/list-ns.js "$PRIVATE"/backup.json; }
-trap cleanup EXIT
 
 fail() { # kind stage msg started
   local kind=$1 stage=$2 msg started=$4

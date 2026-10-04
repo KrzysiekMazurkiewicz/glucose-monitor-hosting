@@ -5,6 +5,7 @@ export APP_DIR
 # shellcheck source=common.sh
 . "$APP_DIR/common.sh"
 export LOG_TAG=alarm
+need jq
 NOW=$(date +%s)
 ACTIVE=()
 if [ ! -f "$BACKUP_DIR/.glucobackup-marker" ]; then
