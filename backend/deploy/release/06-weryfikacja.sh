@@ -38,7 +38,10 @@ main() {
   grep '^ns-' "$SD/po-kontenery.txt" | awk '{print $1, $2}' > "$SD/po-ns.txt"
   echo "przed: $(wc -l < "$SD/przed-ns.txt"), po: $(wc -l < "$SD/po-ns.txt")"
   diff "$SD/przed-ns.txt" "$SD/po-ns.txt" && echo "ns-*: BEZ ZMIAN (liczba i stan)"
-  diff <(grep '^ns-' "$SD/przed-kontenery.txt") <(grep '^ns-' "$SD/po-kontenery.txt") && echo "ns-*: BEZ ZMIAN (start, restarty, obraz identyczne)"
+  # Bez podstawiania procesów <( ): zdalne sh to bash w trybie POSIX i takiej składni nie przyjmuje.
+  grep '^ns-' "$SD/przed-kontenery.txt" > "$SD/przed-ns-pelne.txt"
+  grep '^ns-' "$SD/po-kontenery.txt" > "$SD/po-ns-pelne.txt"
+  diff "$SD/przed-ns-pelne.txt" "$SD/po-ns-pelne.txt" && echo "ns-*: BEZ ZMIAN (start, restarty, obraz identyczne)"
   echo "=== traefik/dynamic: sumy kontrolne przed -> po (bez treści)"
   ( cd "$ST/traefik/dynamic" && sha256sum *.yml ) > "$SD/po-traefik.sha"
   diff "$SD/przed-traefik.sha" "$SD/po-traefik.sha" && echo "traefik/dynamic: BEZ ZMIAN ($(wc -l < "$SD/po-traefik.sha") plików, sumy identyczne)"

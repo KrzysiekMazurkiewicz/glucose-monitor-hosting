@@ -22,7 +22,7 @@ main() {
   echo "linie ERROR przy odtwarzaniu: $(grep -c 'ERROR' $SD/proba-odtwarzanie.log)"; grep 'ERROR' $SD/proba-odtwarzanie.log | sort | uniq -c | sort -rn | head -5 | cut -c1-200
   Q() { docker exec "$PG" psql -U postgres -d glucohost -Atc "$1" 2>&1; }
   snap() {
-    for t in instances subscriptions subscription_entitlements features plan_features plans accounts users; do
+    for t in instances subscriptions subscription_entitlements features plan_features plans accounts; do
       r=$(Q "SELECT CASE WHEN to_regclass('public.$t') IS NULL THEN '(brak tabeli)' ELSE (SELECT count(*)::text FROM public.$t) END"); printf '  %-26s %s\n' "$t" "$r"
     done
   }
