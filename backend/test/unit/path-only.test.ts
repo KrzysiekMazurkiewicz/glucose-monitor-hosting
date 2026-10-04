@@ -11,6 +11,14 @@ describe('pathOnly', () => {
     expect(pathOnly('/v1/me/share')).toBe('/v1/me/share');
     expect(pathOnly('/v1/me/share/7d3f0c1e-1111-4222-8333-944455556666')).toBe('/v1/me/share/7d3f0c1e-1111-4222-8333-944455556666');
   });
+  it('zastępuje token linku awaryjnego Karty ICE (/v1/ice/<token>), ale nie /v1/me/ice', () => {
+    expect(pathOnly(`/v1/ice/${SCHOOL}`)).toBe(`/v1/ice/${REDACTED}`);
+    expect(pathOnly(`/v1/ice/${SCHOOL}?x=1#frag`)).toBe(`/v1/ice/${REDACTED}`);
+    expect(pathOnly(`/v1/ice/${SCHOOL}/`)).toBe(`/v1/ice/${REDACTED}/`);
+    expect(scrubText(`GET /v1/ice/${SCHOOL}?x=1`)).toBe(`GET /v1/ice/${REDACTED}?x=1`);
+    expect(pathOnly('/v1/me/ice')).toBe('/v1/me/ice');
+    expect(pathOnly('/v1/me/ice/link')).toBe('/v1/me/ice/link');
+  });
   it('zastępuje jeden segment tokenu po /v1/school/ (ukośnik na końcu zostaje; query i fragment odpadają)', () => {
     expect(pathOnly(`/v1/school/${SCHOOL}`)).toBe(`/v1/school/${REDACTED}`);
     expect(pathOnly(`/v1/school/${SCHOOL}/`)).toBe(`/v1/school/${REDACTED}/`);
