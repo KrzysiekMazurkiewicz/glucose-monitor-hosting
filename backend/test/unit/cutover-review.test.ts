@@ -133,6 +133,8 @@ describe('dokumenty cutoveru', () => {
     expect(runbook).toMatch(/build-front\.sh/);
     expect(runbook).toMatch(/INSTANCE_BASE_DOMAIN=glucarehub\.com INSTANCE_HOST_SUFFIX=/);
     expect(runbook).toMatch(/STRIPE_WEBHOOK_SECRET/);
+    expect(runbook).toMatch(/no-legacy-host/);
+    expect(runbook).toMatch(/MAX_INSTANCES=0/);
     expect(runbook).toMatch(/run --rm --no-deps orchestrator/);
     expect(runbook).toMatch(/CORS_ORIGIN/);
     expect(runbook).toMatch(/includeSubDomains/);

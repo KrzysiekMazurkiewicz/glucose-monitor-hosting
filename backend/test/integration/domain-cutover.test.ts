@@ -266,6 +266,15 @@ describe('domain cutover (pliki Traefika + baza, bez HTTP do Nightscouta)', () =
     expect(await readFile(fileOf('stoppy'), 'utf8')).toBe(fileBefore);
   });
 
+  it('rollback ostrzega w logu o instancji bez starego hosta (założonej po cutoverze)', async () => {
+    await running('nowy');
+    await h.ctx.db.query(`UPDATE instances SET canonical_host='nowy.glucarehub.com' WHERE subdomain='nowy'`);
+    const lines: Record<string, unknown>[] = [];
+    const r = await runDomainCutover({ db: h.ctx.db, writer: writer(), config: cfg(), now: h.clock.now(), dryRun: true, action: 'rollback', log: (e) => lines.push(e) });
+    expect(r).toMatchObject({ examined: 0, changed: 0, errors: 0 });
+    expect(lines).toContainEqual(expect.objectContaining({ subdomain: 'nowy', result: 'no-legacy-host' }));
+  });
+
   it('rollback odrzuca legacy spoza etykiety instancji i spoza LEGACY_BASE_DOMAIN', async () => {
     await running('anna');
     const until = new Date(h.clock.now().getTime() + 60 * DAY);

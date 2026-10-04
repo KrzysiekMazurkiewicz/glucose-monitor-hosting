@@ -346,7 +346,13 @@ export async function runDomainCutover(o: {
     }
   } else if (o.action === 'rollback') {
     for (const row of rows) {
-      if ((row.status !== 'running' && row.status !== 'stopped') || !row.legacy_host) continue;
+      if ((row.status !== 'running' && row.status !== 'stopped') || !row.legacy_host) {
+        // założona po cutoverze (albo po wygaszeniu): nie ma starego hosta, rollback jej nie cofnie. Tylko ostrzeżenie w logu.
+        if (row.canonical_host && hostOnDomain(row.canonical_host, o.config.baseDomain) && !isCutoverExcluded(row.subdomain, o.config, except)) {
+          log({ action: 'rollback', dryRun: o.dryRun, subdomain: row.subdomain, result: 'no-legacy-host', canonical: row.canonical_host });
+        }
+        continue;
+      }
       if (blocked(row)) continue;
       result.examined++;
       await guard(row, async () => {

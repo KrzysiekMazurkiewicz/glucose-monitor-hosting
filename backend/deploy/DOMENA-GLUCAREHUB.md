@@ -24,15 +24,15 @@ Domena jest kupiona w Cloudflare. Dzisiejszy staging, który migracja zostawia j
    - `api`
    - wildcard `*.glucarehub.com` (instancje `<sub>.glucarehub.com`)
 2. Certyfikat origin na NPM: wildcard `*.glucarehub.com` **oraz osobno** apex `glucarehub.com`. Wildcard nie pokrywa apexu. Wyzwanie DNS-01 (token Cloudflare tylko do tej strefy, nie do repo). `app`, `api`, `send` i `<sub>` są pierwszym poziomem, więc łapie je `*.glucarehub.com`.
-3. NPM, **zanim** włączysz wildcard: osobny vhost `app.glucarehub.com` i osobny vhost `api.glucarehub.com` (dokładne nazwy, nie łapane dopiero przez `*`). Oba wskazują na istniejący `web`. Dopiero potem vhost `*.glucarehub.com`. Ruch `<sub>.glucarehub.com` ma iść tą samą drogą co dziś `<sub>-gh.xyz-365.com`: NPM → Traefik → `ns-<sub>:1337`. Middleware w pliku Traefika zostaje `only-npm@file`. Vhosty kopiuj z `deploy/staging/npm-glucohost.conf`: bloki `set_real_ip_from` Cloudflare, `real_ip_header CF-Connecting-IP`, `X-Forwarded-Proto https`. Bez nich limity żądań widzą adres Cloudflare. Wildcard dla instancji to ręczny wpis z regexem `server_name` (panel NPM go nie przyjmie, patrz komentarz w `nginx.conf` i `TEST-MODE-QNAP.md` 4.2), z `Host $host` do Traefika. Adres NPM w sieci musi zostać ten z `00-only-npm.yml` (`sourceRange`). Kolejność vhostów nie ma znaczenia (dokładny `server_name` wygrywa z wildcardem), ale `app` i `api` muszą istnieć.
+3. NPM, **zanim** włączysz wildcard: osobny vhost `app.glucarehub.com`, osobny `api.glucarehub.com` i osobny dla apexu `glucarehub.com` (wildcard apexu nie obejmuje; dokładne nazwy, nie łapane dopiero przez `*`). Wszystkie wskazują na istniejący `web`. Dopiero potem vhost `*.glucarehub.com`. Ruch `<sub>.glucarehub.com` ma iść tą samą drogą co dziś `<sub>-gh.xyz-365.com`: NPM → Traefik → `ns-<sub>:1337`. Middleware w pliku Traefika zostaje `only-npm@file`. Vhosty kopiuj z `deploy/staging/npm-glucohost.conf`: bloki `set_real_ip_from` Cloudflare, `real_ip_header CF-Connecting-IP`, `X-Forwarded-Proto https`. Bez nich limity żądań widzą adres Cloudflare. Wildcard dla instancji to ręczny wpis z regexem `server_name` (panel NPM go nie przyjmie, patrz komentarz w `nginx.conf` i `TEST-MODE-QNAP.md` 4.2), z `Host $host` do Traefika. Adres NPM w sieci musi zostać ten z `00-only-npm.yml` (`sourceRange`). Kolejność vhostów nie ma znaczenia (dokładny `server_name` wygrywa z wildcardem), ale `app`, `api` i apex muszą istnieć. Stary vhost `glucohost.xyz-365.com` zostaje na czas okna: maile z magic linkiem wysłane przed cutoverem prowadzą na stary `APP_URL`, a sesje (cookie host-only) nie przechodzą na nowy host, więc klienci logują się ponownie.
 4. HSTS na tych vhostach **bez** `includeSubDomains`, dopóki wildcard TLS (`*.glucarehub.com` i apex) nie działa w przeglądarce. Z `includeSubDomains` przeglądarka zapamięta HTTPS także dla hostów, które jeszcze nie mają certyfikatu.
 5. Sprawdź w przeglądarce, że `https://app.glucarehub.com` i `https://api.glucarehub.com/healthz` mają certyfikat, zanim ruszysz bazę. Sam DNS bez certyfikatu zostawia uploadery na błędzie TLS.
 
 Rekordów dla `send` **nie** dodawaj jako proxied A/CNAME: Resend podaje tam MX i TXT (SPF) oraz `resend._domainkey` (DKIM), a CNAME z nimi się wyklucza. Wildcard `*` ich nie przesłania, bo rekord dokładny wygrywa.
 
-Stripe, zanim ruszysz bazę (backend przyjmuje jeden `STRIPE_WEBHOOK_SECRET`, więc dwa endpointy naraz nie zadziałają):
+Stripe, tylko gdy płatności są włączone (przy `FREE_PLAN_ONLY_TEST_MODE=true` pomiń cały ten blok), zanim ruszysz bazę (backend przyjmuje jeden `STRIPE_WEBHOOK_SECRET`, więc dwa endpointy naraz nie zadziałają):
 
-1. W Stripe dodaj endpoint `https://api.glucarehub.com/v1/webhooks/stripe` (te same zdarzenia co dotychczasowy). Ma on własny sekret `whsec_…`.
+1. W Stripe dodaj endpoint `https://api.glucarehub.com/v1/webhooks/stripe` (zapisany na **te same** zdarzenia co dotychczasowy: każdy endpoint dostaje własną kopię zdarzenia, a obsługa dedupuje po `event_id`, więc dwa naraz nie szkodzą). Ma on własny sekret `whsec_…`.
 2. Nowy sekret wpisz do `.env.staging` (`STRIPE_WEBHOOK_SECRET`) w kroku 2 sekcji 3, razem z resztą zmiennych. Stary endpoint zostaw do końca kroku 7 sekcji 3.
 3. Po restarcie API (krok 7 sekcji 3) wyślij z panelu Stripe testowe zdarzenie na nowy endpoint (200) i dopiero wtedy usuń stary. Adresy zwrotne checkoutu i portalu składają się z `APP_URL`, więc zmieniają się same.
 
@@ -69,7 +69,7 @@ Procesy, które już działają, trzymają stary env do czasu odtworzenia konten
 
 `BASE_DOMAIN` musi różnić się od `LEGACY_BASE_DOMAIN`. Skrypt to sprawdza i przy równych albo pustym `LEGACY_BASE_DOMAIN` kończy się błędem, zanim cokolwiek zapisze. `LEGACY_*` jest zapasem, gdy plik Traefika nie ma reguły `Host()`. Przy istniejącym `ns-<sub>.yml` skrypt bierze stary host z pliku (`<sub>-gh.xyz-365.com`). Dopasowanie etykiety legacy jest ścisłe: gdy ustawione jest `LEGACY_INSTANCE_HOST_SUFFIX` albo `INSTANCE_HOST_SUFFIX`, przyjmowany jest tylko ten sufiks, nie dowolny. Puste szablony URL (`MAGIC_LINK_URL_TEMPLATE` i checkout) składają się z `APP_URL`.
 
-Na czas przejścia, gdy panel na starej domenie woła API na nowej, `CORS_ORIGIN` ma **oba** originy (po przecinku, bez spacji w środku originu): `https://glucohost.xyz-365.com,https://app.glucarehub.com`. Gdy panel jest już na `app.glucarehub.com`, zostaw sam nowy origin.
+Opcjonalnie (front z `build-front.sh` woła `/v1` na własnym originie, więc zwykle niepotrzebne): gdy panel na starej domenie woła API na nowej, `CORS_ORIGIN` ma **oba** originy (po przecinku, bez spacji w środku originu): `https://glucohost.xyz-365.com,https://app.glucarehub.com`. Gdy panel jest już na `app.glucarehub.com`, zostaw sam nowy origin.
 
 Front budujesz skryptem `deploy/staging/build-front.sh` (sam ustawia `VITE_API_MODE=http`). Adres istniejącej instancji przychodzi z API (`url`). Podgląd nazwy w kreatorze bierze domenę ze zmiennych **skryptu**, nie `VITE_*`: `INSTANCE_BASE_DOMAIN=glucarehub.com INSTANCE_HOST_SUFFIX= ./build-front.sh` (ustawiona, ale pusta zmienna zostaje pusta; bez niej skrypt przyjmie `-gh` i `xyz-365.com`). `VITE_*` podane z zewnątrz skrypt nadpisuje.
 
@@ -78,9 +78,9 @@ Front budujesz skryptem `deploy/staging/build-front.sh` (sam ustawia `VITE_API_M
 Nie używaj `docker exec` w starym API. Ten proces ma `BASE_DOMAIN=xyz-365.com` i sufiks `-gh`. Cutover w nim kończy się błędem i **nie** zapisuje starego hosta jako `canonical_host`.
 
 1. DNS, certyfikat i Stripe z sekcji 1. Stary `*.xyz-365.com` zostaje.
-2. Wpisz zmienne z sekcji 2 do właściwych plików (`.env.testmode`, `.env.staging`). **Nie** odtwarzaj jeszcze procesów. Każde `docker compose up -d` odtworzy kontenery z nowym env przed krokiem 5, więc w tym czasie używaj tylko `build` i `run`.
+2. Wpisz zmienne z sekcji 2 do właściwych plików (`.env.testmode`, `.env.staging`). **Nie** odtwarzaj jeszcze procesów. Każde `docker compose up -d` odtworzy kontenery z nowym env przed krokiem 6, więc w tym czasie używaj tylko `build` i `run`.
 3. Zbuduj obrazy z kodem tego PR-a, bez restartu: `docker compose -f docker-compose.yml -f docker-compose.test-mode.yml --env-file .env.staging --profile real-deps build api orchestrator`. Skrypt, migracja 029 i nowy routing są tylko w nowym obrazie.
-4. Uruchom **jednorazowy** kontener z usługi `orchestrator` (tylko ona ma zamontowane `traefik/dynamic`; `api` jest `read_only` i katalogu nie widzi). `run` czyta oba pliki env w chwili startu, więc nowe wartości już obowiązują. Wzór: `docker compose -f docker-compose.yml -f docker-compose.test-mode.yml --env-file .env.staging --profile real-deps run --rm --no-deps orchestrator node dist/scripts/domain-cutover.js <flagi>`. Env w tym kontenerze: `BASE_DOMAIN=glucarehub.com`, pusty `INSTANCE_HOST_SUFFIX`, `LEGACY_BASE_DOMAIN=xyz-365.com`, `LEGACY_INSTANCE_HOST_SUFFIX=-gh`, `TRAEFIK_MODE=file`. Kontener widzi bazę i katalog `traefik/dynamic` (ten sam, co orchestrator).
+4. Uruchom **jednorazowy** kontener z usługi `orchestrator` (tylko ona ma zamontowane `traefik/dynamic`; `api` jest `read_only` i katalogu nie widzi). `run` czyta oba pliki env w chwili startu, więc nowe wartości już obowiązują. Wzór: `docker compose -f docker-compose.yml -f docker-compose.test-mode.yml --env-file .env.staging --profile real-deps run --rm --no-deps orchestrator node dist/scripts/domain-cutover.js <flagi>`. Env kontenera to zmienne z sekcji 2 (w szczególności `BASE_DOMAIN`, pusty `INSTANCE_HOST_SUFFIX`, `LEGACY_*`, `TRAEFIK_MODE=file`). Kontener widzi bazę i katalog `traefik/dynamic` (ten sam, co orchestrator).
 5. W tym kontenerze (ta sama komenda `run`, inne polecenie), najpierw migracja schematu, potem podgląd, potem zapis:
 
    ```bash
@@ -131,6 +131,8 @@ Nie używaj `docker exec` w starym API. Ten proces ma `BASE_DOMAIN=xyz-365.com` 
 Tick orchestratora (`legacyHosts`) wygasza sam, z `maintenance: true`, więc nie wpada w bramkę `--only` / `--all-confirmed`. Ręczne `--expire --apply` tę bramkę ma.
 
 ## 4. Cofnięcie
+
+Rollback jest bezpieczny tylko dopóki nie powstały nowe instancje: nowa instancja dostaje `canonical_host` na nowej domenie i nie ma `legacy_host`, więc rollback jej nie cofnie, a po powrocie do starego env jej adres z panelu przestanie działać. Na czas okna ustaw `MAX_INSTANCES=0` (albo zamroź rejestrację) i przed rollbackiem sprawdź, czy dry-run nie loguje `no-legacy-host`. Każda taka linia to instancja do ręcznego rozstrzygnięcia przed cofnięciem.
 
 Dopóki `legacy_until` nie minął:
 
