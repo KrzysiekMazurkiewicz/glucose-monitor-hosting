@@ -12,19 +12,33 @@ case "$MODE" in
   *) log "nieznany tryb"; exit 2 ;;
 esac
 
+need jq
 if [ -z "${LOCK_HELD:-}" ]; then
-  exec 9>"$STATE/run.lock"
-  if ! flock -n 9; then log "inny job w toku - pomijam"; exit 0; fi
+  export LOCK_HELD=1
+  # flock --close: proces potomny i wnuk nie dziedziczą deskryptora blokady.
+  flock -n -E 86 -o "$STATE/run.lock" "$APP_DIR/backup.sh" "$@"
+  rc=$?
+  if [ "$rc" -eq 86 ]; then
+    log "inny job w toku - pomijam"
+    exit 0
+  fi
+  exit "$rc"
 fi
 
-heal_stale_running || true
+cleanup() { rm -rf "$WORK" "$PRIVATE"/mongo.* "$PRIVATE"/list-ns.js "$PRIVATE"/backup.json; }
+trap cleanup EXIT
+
+if ! heal_stale_running; then
+  exit 1
+fi
 KIND=$(kind_for "$MODE")
 START=$(now_utc)
 T0=$(date +%s)
 : >"$PRIVATE/last.err"
 
-cleanup() { rm -rf "$WORK" "$PRIVATE"/mongo.* "$PRIVATE"/list-ns.js "$PRIVATE"/backup.json; }
-trap cleanup EXIT
+mark() { # component status detail — stały tekst, bez errtail
+  component_set "$1" "$2" "$3" || log "nie zapisano komponentu $1"
+}
 
 fail() { # kind stage msg started
   local kind=$1 stage=$2 msg started=$4
@@ -46,6 +60,7 @@ if ! gate; then fail "$KIND" gate "$GATE_ERR" "$START"; fi
 load_env
 validate_keep || fail "$KIND" config "zła retencja" "$START"
 manifest_init
+component_set_if_absent restore_test never_run "" || true
 manifest_set --arg k "$KIND" --arg st "$START" \
   '.last_run={kind:$k,started_utc:$st,finished_utc:null,status:"running",stage:"start",error:null}'
 
@@ -55,25 +70,25 @@ mkdir -p "$WORK/config"
 # 1. repo A
 if ! ra cat config >/dev/null 2>>"$PRIVATE/last.err"; then
   log "inicjalizacja repo A"
-  ra init >>"$PRIVATE/last.err" 2>&1 || fail "$KIND" repo_a "restic init A: $(errtail)" "$START"
+  ra init >>"$PRIVATE/last.err" 2>&1 || { mark local_disk error "restic na dysku nieudany"; fail "$KIND" repo_a "restic init A: $(errtail)" "$START"; }
 fi
 
 # 2. Postgres — sieć compose (PGHOST z pg.env), hasło tylko z PGPASSFILE
 log "pg_dump"
-psql -X -At -F $'\t' -v ON_ERROR_STOP=1 >"$WORK/pg_row_counts.tsv" 2>>"$PRIVATE/last.err" <<'SQL' || fail "$KIND" pg_counts "psql: $(errtail)" "$START"
+psql -X -At -F $'\t' -v ON_ERROR_STOP=1 >"$WORK/pg_row_counts.tsv" 2>>"$PRIVATE/last.err" <<'SQL' || { mark postgres error "pg_dump nieudany"; fail "$KIND" pg_counts "psql: $(errtail)" "$START"; }
 SELECT format('SELECT %L, count(*) FROM %I.%I', schemaname||'.'||tablename, schemaname, tablename)
 FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema') ORDER BY schemaname, tablename \gexec
 SQL
-pg_dump -Fc -Z0 -f "$WORK/postgres.dump" 2>>"$PRIVATE/last.err" || fail "$KIND" pg_dump "pg_dump: $(errtail)" "$START"
-pg_restore -l "$WORK/postgres.dump" >/dev/null 2>>"$PRIVATE/last.err" || fail "$KIND" pg_dump "pg_restore -l: $(errtail)" "$START"
+pg_dump -Fc -Z0 -f "$WORK/postgres.dump" 2>>"$PRIVATE/last.err" || { mark postgres error "pg_dump nieudany"; fail "$KIND" pg_dump "pg_dump: $(errtail)" "$START"; }
+pg_restore -l "$WORK/postgres.dump" >/dev/null 2>>"$PRIVATE/last.err" || { mark postgres error "pg_dump nieudany"; fail "$KIND" pg_dump "pg_restore -l: $(errtail)" "$START"; }
 
 # 3. Mongo — tylko bazy ns_* stagingu. URI w pliku konfiguracyjnym, nie w argv.
 log "mongodump"
 MCFG=$PRIVATE/mongo.yml
-write_mongo_tools_config "$MCFG" || fail "$KIND" mongodump "konfiguracja mongo" "$START"
+write_mongo_tools_config "$MCFG" || { mark mongo error "mongodump nieudany"; fail "$KIND" mongodump "konfiguracja mongo" "$START"; }
 LISTJS=$PRIVATE/list-ns.js
-write_mongo_list_js "$LISTJS" || fail "$KIND" mongodump "lista baz mongo" "$START"
-DBS=$(mongosh --quiet --norc --nodb --file "$LISTJS" 2>>"$PRIVATE/last.err") || fail "$KIND" mongodump "listDatabases: $(errtail)" "$START"
+write_mongo_list_js "$LISTJS" || { mark mongo error "mongodump nieudany"; fail "$KIND" mongodump "lista baz mongo" "$START"; }
+DBS=$(mongosh --quiet --norc --nodb --file "$LISTJS" 2>>"$PRIVATE/last.err") || { mark mongo error "mongodump nieudany"; fail "$KIND" mongodump "listDatabases: $(errtail)" "$START"; }
 NDB=0
 while IFS= read -r d; do
   [ -n "$d" ] || continue
@@ -82,11 +97,11 @@ while IFS= read -r d; do
     *) continue ;;
   esac
   mongodump --config="$MCFG" --db="$d" --archive="$WORK/mongo-$d.archive" --quiet 2>>"$PRIVATE/last.err" \
-    || fail "$KIND" mongodump "mongodump: $(errtail)" "$START"
+    || { mark mongo error "mongodump nieudany"; fail "$KIND" mongodump "mongodump: $(errtail)" "$START"; }
   NDB=$((NDB + 1))
 done <<< "$DBS"
 rm -f "$MCFG" "$LISTJS"
-[ "$NDB" -gt 0 ] || fail "$KIND" mongodump "brak baz ns_*" "$START"
+[ "$NDB" -gt 0 ] || { mark mongo error "brak baz ns_*"; fail "$KIND" mongodump "brak baz ns_*" "$START"; }
 log "mongodump: $NDB baz"
 
 # 4. konfiguracja (w środku snapshotu restic; nie w manifeście)
@@ -95,8 +110,9 @@ D=$SRC_GH/backend/deploy/staging
 cfg() { # źródło cel [req]
   if [ -f "$1" ]; then
     mkdir -p "$(dirname "$WORK/config/$2")"
-    cp -p "$1" "$WORK/config/$2" 2>>"$PRIVATE/last.err" || fail "$KIND" config "cp: $(errtail)" "$START"
+    cp -p "$1" "$WORK/config/$2" 2>>"$PRIVATE/last.err" || { mark config error "konfiguracja niekompletna"; fail "$KIND" config "cp: $(errtail)" "$START"; }
   elif [ "${3:-}" = req ]; then
+    mark config error "konfiguracja niekompletna"
     fail "$KIND" config "brak wymaganego pliku konfiguracji" "$START"
   else
     warn "brak opcjonalnego pliku konfiguracji"
@@ -111,16 +127,24 @@ done
 shopt -u nullglob
 cfg "$D/build-front.sh" deploy-staging/build-front.sh
 cfg "$SRC_GH/docker-compose.aaps.yml" glucohost-staging/docker-compose.aaps.yml
+# Kopia bez kluczy z .env nie wystarczy do odtworzenia: ENCRYPTION_KEY odszyfrowuje sekrety instancji w Postgresie, a hasła baz
+# są potrzebne do startu stosu. Sprawdzamy tylko OBECNOŚĆ (env_has nic nie wypisuje); brak = config=error, snapshot i tak powstaje.
+MISSING_KEYS=""
+env_has "$D/.env.staging" ENCRYPTION_KEY || env_has "$D/.env.testmode" ENCRYPTION_KEY || MISSING_KEYS="$MISSING_KEYS ENCRYPTION_KEY"
+for k in POSTGRES_PASSWORD MONGO_INITDB_ROOT_PASSWORD REDIS_PASSWORD; do
+  env_has "$D/.env.staging" "$k" || MISSING_KEYS="$MISSING_KEYS $k"
+done
+[ -z "$MISSING_KEYS" ] || warn "w .env brakuje:$MISSING_KEYS"
 if [ -d "$APP_DIR" ]; then
   mkdir -p "$WORK/config/backup-ctl"
   cp -a "$APP_DIR" "$WORK/config/backup-ctl/scripts" 2>>"$PRIVATE/last.err" || true
 fi
-[ -d "$SRC_VAULT" ] || fail "$KIND" config "brak vaultu" "$START"
+[ -d "$SRC_VAULT" ] || { mark config error "konfiguracja niekompletna"; fail "$KIND" config "brak vaultu" "$START"; }
 jq -n --arg t "$(now_utc)" --arg mode "$KIND" \
   --arg r "$(restic version 2>/dev/null | awk 'NR==1{print $2}')" \
   --arg pg "$(pg_dump --version 2>/dev/null | awk '{print $3}')" \
   --arg mt "$(mongodump --version 2>/dev/null | awk 'NR==1{print $NF}')" \
-  '{created_utc:$t,mode:$mode,restic:$r,pg_dump:$pg,mongodump:$mt,contents:["postgres.dump","mongo-<db>.archive","pg_row_counts.tsv","config/","vault"]}' \
+  '{created_utc:$t,mode:$mode,restic:$r,pg_dump:$pg,mongodump:$mt,contents:["postgres.dump","mongo-<db>.archive","pg_row_counts.tsv","config/","vault","stack (cały katalog stosu, ścieżka źródłowa)","extra (opcjonalne katalogi)"]}' \
   >"$WORK/meta.json"
 
 # 5. restic backup -> A
@@ -131,15 +155,37 @@ else
   [ "$(date +%u)" = 7 ] && TAGS+=(--tag weekly)
   [ "$(date +%d)" = 01 ] && TAGS+=(--tag monthly)
 fi
-ra backup --host "$HOSTTAG" "${TAGS[@]}" --exclude '*.bak-*' --exclude '/dev/shm' --json -q "$WORK" "$SRC_VAULT" \
+# Źródła: zrzuty i config ($WORK), vault, CAŁY katalog stosu ($SRC_GH: traefik, nginx, skrypty, front, pliki compose także te spoza listy
+# wyżej) oraz opcjonalne katalogi z $SRC_EXTRA. Katalog stosu wraca jednym poleceniem: restic restore <snap>:$SRC_GH --target <nowy katalog>.
+# Wykluczenia stosu są zakotwiczone w $SRC_GH (nie dotykają zrzutów ani vaultu): zależności i artefakty budowy, zrzuty bazy ze skryptu
+# backup-db.sh (kopia robi własne), katalog kontenera kopii i każdy katalog `secrets` (nie wkładamy haseł kopii do jej własnego repozytorium).
+BK_PATHS=("$WORK" "$SRC_VAULT")
+BK_EXCL=(--exclude '*.bak-*' --exclude '/dev/shm')
+if [ "${BACKUP_STACK_TREE:-1}" != 0 ] && [ -d "$SRC_GH" ]; then   # BACKUP_STACK_TREE=0 wyłącza kopię całego katalogu stosu
+  BK_PATHS+=("$SRC_GH")
+  for pat in node_modules .git dist coverage backups host-backup secrets '*.log' 'web.step*'; do
+    BK_EXCL+=(--exclude "$SRC_GH/**/$pat")
+  done
+fi
+shopt -s nullglob
+for xd in "$SRC_EXTRA"/*/; do
+  [ -d "$xd" ] && BK_PATHS+=("${xd%/}")
+done
+shopt -u nullglob
+ra backup --host "$HOSTTAG" "${TAGS[@]}" "${BK_EXCL[@]}" --exclude-if-present .glucobackup-marker --exclude-caches --json -q "${BK_PATHS[@]}" \
   >"$PRIVATE/backup.json" 2>>"$PRIVATE/last.err"
 RC=$?
-if [ "$RC" -ne 0 ] && [ "$RC" -ne 3 ]; then fail "$KIND" restic_backup "restic backup rc=$RC: $(errtail)" "$START"; fi
+if [ "$RC" -ne 0 ] && [ "$RC" -ne 3 ]; then mark local_disk error "restic na dysku nieudany"; fail "$KIND" restic_backup "restic backup rc=$RC: $(errtail)" "$START"; fi
 [ "$RC" -eq 3 ] && warn "restic: część plików nieczytelna"
 SUM=$(jq -c 'select(.message_type=="summary")' "$PRIVATE/backup.json" | tail -1)
-[ -n "$SUM" ] || fail "$KIND" restic_backup "brak podsumowania snapshotu" "$START"
+[ -n "$SUM" ] || { mark local_disk error "restic na dysku nieudany"; fail "$KIND" restic_backup "brak podsumowania snapshotu" "$START"; }
 SNAP=$(printf '%s' "$SUM" | jq -r '.snapshot_id')
-[[ "$SNAP" =~ ^[0-9a-fA-F]{64}$ ]] || fail "$KIND" restic_backup "zły identyfikator snapshotu" "$START"
+[[ "$SNAP" =~ ^[0-9a-fA-F]{64}$ ]] || { mark local_disk error "restic na dysku nieudany"; fail "$KIND" restic_backup "zły identyfikator snapshotu" "$START"; }
+mark postgres ok "pg_dump w snapshotcie"
+mark mongo ok "zrzut baz ns_*"
+if [ -z "$MISSING_KEYS" ]; then mark config ok "config, vault i katalog stosu w snapshotcie"
+else mark config error "w .env brakuje:$MISSING_KEYS"; fi
+mark local_disk ok "snapshot restic na dysku"
 SHORT=${SNAP:0:8}
 
 # 6. kopia A -> B
@@ -169,8 +215,15 @@ retain() {
     >>"$PRIVATE/last.err" 2>&1 || return 1
   if [ "$PRUNE" -eq 1 ]; then "$1" prune >>"$PRIVATE/last.err" 2>&1 || return 1; fi
 }
-retain ra || fail "$KIND" retention "forget/prune A: $(errtail)" "$START"
+retain ra || { mark local_disk error "retencja na dysku nieudana"; fail "$KIND" retention "forget/prune A: $(errtail)" "$START"; }
 if [ "$BSTATUS" = ok ]; then retain rb || { BSTATUS=error; warn "forget/prune B"; }; fi
+if [ "$BSTATUS" = disabled ]; then
+  mark google_drive disabled "$(google_drive_disabled_detail)"
+elif [ "$BSTATUS" = ok ]; then
+  mark google_drive ok "kopia restic na Google Drive"
+else
+  mark google_drive error "kopia na Google Drive nieudana"
+fi
 
 # 8. manifest. refresh widzi jeszcze status running, więc generated_at = teraz (nie null po poprzednim błędzie).
 refresh_manifest || fail "$KIND" manifest "manifest: $(errtail)" "$START"

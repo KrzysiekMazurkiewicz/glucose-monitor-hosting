@@ -7,10 +7,12 @@ import { audit } from '../services/audit.js';
 import { ProblemError } from '../services/errors.js';
 import {
   BACKUP_ID_RE,
+  assessDisasterRecovery,
   googleDriveNotConfigured,
   isHostBackupStale,
   keepsHostBackup,
   mapBackup,
+  mapComponents,
   mapLastRequest,
   mapLastRun,
   mapRestore,
@@ -144,6 +146,7 @@ export async function listHostBackups(ctx: Ctx) {
   const now = ctx.clock.now();
   const driveExpectedMissing = googleDriveNotConfigured(m);
   const backups = m.backups.map((b) => mapBackup(b, driveExpectedMissing)).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+  const components = mapComponents(m.components);
   return {
     configured: true as const,
     updated_at: m.generated_at ?? null,
@@ -154,6 +157,8 @@ export async function listHostBackups(ctx: Ctx) {
     last_run: mapLastRun(m.last_run),
     last_request: mapLastRequest(m.last_request),
     storage: mapStorage(m.storage),
+    components,
+    disasterRecovery: assessDisasterRecovery(components, now),
   };
 }
 

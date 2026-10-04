@@ -28,8 +28,13 @@ finish() { # status [error]
     --argjson d "$(( $(date +%s) - T0 ))" \
     --arg src "${SRC:-}" --arg snap "${SNAPSHORT:-}" \
     --arg ca "${CHECK_A:-skipped}" --arg cb "${CHECK_B:-skipped}" \
-    --argjson pg "${PG_RES:-null}" --arg mg "${MONGO_RES:-skipped}" --arg cf "${CFG_RES:-skipped}" \
-    '{status:$st,time_utc:$t,message:(if $e=="" then "ok" else $e end),started_utc:$s,finished_utc:$t,duration_s:$d,source_repo:$src,snapshot_id:$snap,check_a:$ca,check_b:$cb,postgres:$pg,mongo_dryrun:$mg,config_files:$cf,error:(if $e=="" then null else $e end)}')
+    --argjson pg "${PG_RES:-null}" --arg mg "${MONGO_RES:-skipped}" --arg cf "${CFG_RES:-skipped}" --arg sk "${STACK_RES:-skipped}" \
+    '{status:$st,time_utc:$t,message:(if $e=="" then "ok" else $e end),started_utc:$s,finished_utc:$t,duration_s:$d,source_repo:$src,snapshot_id:$snap,check_a:$ca,check_b:$cb,postgres:$pg,mongo_dryrun:$mg,config_files:$cf,stack_tree:$sk,error:(if $e=="" then null else $e end)}')
+  if [ "$status" = ok ]; then
+    component_set restore_test ok "test odtworzenia" || log "nie zapisano komponentu restore_test"
+  else
+    component_set restore_test error "test odtworzenia nieudany" || log "nie zapisano komponentu restore_test"
+  fi
   manifest_set --argjson r "$RES" '.last_restore_test=$r'
   log "WYNIK status=$status"
   if [ "$status" != ok ]; then
@@ -72,7 +77,22 @@ for f in deploy-staging/.env.staging deploy-staging/.env.testmode; do
   [ -s "$R/out/config/$f" ] || CFG_RES="brak pliku konfiguracji"
 done
 [ -d "$R/out/config" ] || CFG_RES="brak config"
+# Odtworzony .env ma pozwolić postawić stos i odszyfrować dane: klucze muszą być (tylko obecność, wartości nigdy nie są wypisywane).
+ENVD="$R/out/config/deploy-staging"
+MISS=""
+env_has "$ENVD/.env.staging" ENCRYPTION_KEY || env_has "$ENVD/.env.testmode" ENCRYPTION_KEY || MISS="$MISS ENCRYPTION_KEY"
+for k in POSTGRES_PASSWORD MONGO_INITDB_ROOT_PASSWORD REDIS_PASSWORD; do
+  env_has "$ENVD/.env.staging" "$k" || MISS="$MISS $k"
+done
+[ -z "$MISS" ] || CFG_RES="w odtworzonym .env brakuje:$MISS"
+# Katalog stosu ma być w snapshocie (jedno polecenie przywraca go na nowym sprzęcie). BACKUP_STACK_TREE=0 = świadomie wyłączone.
+# grep bez -q: przy pipefail wczesne wyjście grep -q daje SIGPIPE (141) i fałszywy błąd.
+STACK_RES=skipped
+if [ "${BACKUP_STACK_TREE:-1}" != 0 ]; then
+  if rx ls "$SNAP" "$SRC_GH/backend/deploy/staging" 2>>"$PRIVATE/last.err" | grep '/docker-compose\.yml$' >/dev/null; then STACK_RES=ok; else STACK_RES=error; fi
+fi
 [ "$CFG_RES" = ok ] || finish error "config: $CFG_RES"
+[ "$STACK_RES" != error ] || finish error "katalog stosu nie jest w snapshocie"
 
 initdb -D "$R/pgdata" -U postgres -A trust -E UTF8 --no-sync >/dev/null 2>>"$PRIVATE/last.err" \
   || finish error "initdb: $(tail -c 300 "$PRIVATE/last.err" | sanitize)"

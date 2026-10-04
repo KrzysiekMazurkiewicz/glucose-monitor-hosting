@@ -11,11 +11,15 @@ import {
   STALE_AFTER_MS,
   clipError,
   clipPublicText,
+  COMPONENT_CODES,
+  RESTORE_TEST_MAX_AGE_MS,
+  assessDisasterRecovery,
   hostBackupManifestAccepts,
   hostBackupPanelAccepts,
   isHostBackupStale,
   isIsoUtc,
   mapBackup,
+  mapComponents,
   mapLastRequest,
   mapRestore,
   readHostManifest,
@@ -114,13 +118,20 @@ describe('manifest QNAP (Ajv ← openapi)', () => {
     expect(mapLastRequest({ type: 'run_now', id: 'abcd1234', status: 'rejected', time_utc: T0, message: 'no /tmp/x' })).toMatchObject({
       type: 'run_now', id: 'abcd1234', status: 'rejected', message: 'no [path]',
     });
+    const components = mapComponents(undefined);
+    const disasterRecovery = assessDisasterRecovery(components, new Date(T0));
     const panel = {
       configured: true, updated_at: null, stale: true,
       last_restore_test: { at: null, ok: null, detail: null },
       backups: [], pending_requests: [], last_run: null, last_request: null, storage: null,
+      components, disasterRecovery,
     };
     expect(hostBackupPanelAccepts(panel)).toBe(true);
+    expect(spec.components.schemas.HostBackupPanel.required).toEqual(expect.arrayContaining(['components', 'disasterRecovery']));
+    expect(spec.components.schemas.HostBackupPanel.properties.components.minItems).toBe(6);
     expect(hostBackupPanelAccepts({ ...panel, configured: false })).toBe(false);
+    const { components: _c, disasterRecovery: _d, ...without } = panel;
+    expect(hostBackupPanelAccepts(without)).toBe(false);
   });
   it('pusty i zły plik manifestu daje 502 bez treści', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gh-manifest-'));
@@ -136,6 +147,80 @@ describe('manifest QNAP (Ajv ← openapi)', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('disasterRecovery z manifestu', () => {
+  const now = new Date('2026-10-04T12:00:00.000Z');
+  const fresh = new Date(now.getTime() - 60 * 60 * 1000).toISOString();
+  const piece = (status: string, at: string | null, detail: string | null = null) => ({ status, last_ok_utc: at, detail });
+  const okAll = () => ({
+    postgres: piece('ok', fresh),
+    mongo: piece('ok', fresh),
+    config: piece('ok', fresh),
+    local_disk: piece('ok', fresh),
+    google_drive: piece('ok', fresh),
+    restore_test: piece('ok', fresh),
+  });
+
+  it('stary manifest bez components: unknown, ready false', () => {
+    expect(hostBackupManifestAccepts(manifest())).toBe(true);
+    expect(hostBackupManifestAccepts(manifest({ components: null }))).toBe(true);
+    const components = mapComponents(undefined);
+    expect(components.map((c) => c.code)).toEqual([...COMPONENT_CODES]);
+    expect(components.every((c) => c.status === 'unknown' && c.last_ok_utc === null && c.detail === null)).toBe(true);
+    const dr = assessDisasterRecovery(components, now);
+    expect(dr.ready).toBe(false);
+    expect(dr.missing.map((m) => m.code)).toEqual([
+      'postgres_unknown', 'mongo_unknown', 'config_unknown', 'offsite_unknown', 'restore_test_unknown',
+    ]);
+    expect(dr.missing.every((m) => /^[A-Za-z].+\.$/.test(m.message))).toBe(true);
+    expect(hostBackupPanelAccepts({
+      configured: true, updated_at: T0, stale: false,
+      last_restore_test: { at: null, ok: null, detail: null },
+      backups: [], pending_requests: [], last_run: null, last_request: null, storage: null,
+      components, disasterRecovery: dr,
+    })).toBe(true);
+  });
+
+  it('częściowa awaria: mongo error, reszta świeża', () => {
+    const components = mapComponents({ ...okAll(), mongo: piece('error', null, 'brak baz /secret/ns') });
+    expect(components.find((c) => c.code === 'mongo')?.detail).toBe('brak baz [path]');
+    const dr = assessDisasterRecovery(components, now);
+    expect(dr.ready).toBe(false);
+    expect(dr.missing).toEqual([{ code: 'mongo_failed', message: 'The latest backup did not include Mongo databases.' }]);
+  });
+
+  it('wszystko ok i świeże, błąd dysku lokalnego nie blokuje ready', () => {
+    const dr = assessDisasterRecovery(mapComponents({ ...okAll(), local_disk: piece('error', null, 'dysk') }), now);
+    expect(dr).toEqual({ ready: true, missing: [] });
+    const edge = assessDisasterRecovery(mapComponents({
+      ...okAll(),
+      google_drive: piece('ok', new Date(now.getTime() - STALE_AFTER_MS).toISOString()),
+      restore_test: piece('ok', new Date(now.getTime() - RESTORE_TEST_MAX_AGE_MS).toISOString()),
+    }), now);
+    expect(edge.ready).toBe(true);
+  });
+
+  it('przeterminowany restore_test', () => {
+    const stale = new Date(now.getTime() - RESTORE_TEST_MAX_AGE_MS - 1).toISOString();
+    const dr = assessDisasterRecovery(mapComponents({ ...okAll(), restore_test: piece('ok', stale, 'test') }), now);
+    expect(dr.ready).toBe(false);
+    expect(dr.missing).toEqual([{ code: 'restore_test_stale', message: 'The restore test is older than 8 days.' }]);
+  });
+
+  it('brak rclone.conf i kopia zewnętrzna starsza niż 26 h', () => {
+    const disabled = assessDisasterRecovery(mapComponents({
+      ...okAll(),
+      google_drive: piece('disabled', null, 'brak rclone.conf'),
+      restore_test: piece('never_run', null),
+    }), now);
+    expect(disabled.ready).toBe(false);
+    expect(disabled.missing.map((m) => m.code)).toEqual(['offsite_not_configured', 'restore_test_never_run']);
+    expect(disabled.missing[0]?.message).toBe('Offsite copy is not configured (no rclone.conf).');
+    const staleDrive = new Date(now.getTime() - STALE_AFTER_MS - 1).toISOString();
+    const stale = assessDisasterRecovery(mapComponents({ ...okAll(), google_drive: piece('ok', staleDrive) }), now);
+    expect(stale.missing.map((m) => m.code)).toEqual(['offsite_stale']);
   });
 });
 

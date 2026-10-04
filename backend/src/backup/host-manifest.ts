@@ -28,6 +28,13 @@ export interface DiskManifest {
   last_request?: DiskLastRequest | null;
   alarms?: unknown[];
   errors?: unknown[];
+  components?: Record<string, DiskComponent> | null;
+}
+
+export interface DiskComponent {
+  status?: string;
+  last_ok_utc?: string | null;
+  detail?: string | null;
 }
 
 export interface DiskBackup {
@@ -113,6 +120,30 @@ export interface PanelLastRequest {
 export interface PanelStorage {
   external_disk?: 'ok' | 'error';
   google_drive?: 'ok' | 'error' | 'not_configured';
+}
+
+export const COMPONENT_CODES = ['postgres', 'mongo', 'config', 'local_disk', 'google_drive', 'restore_test'] as const;
+export type ComponentCode = (typeof COMPONENT_CODES)[number];
+export type ComponentStatus = 'ok' | 'error' | 'disabled' | 'never_run' | 'unknown';
+
+/** Test odtworzenia starszy niż 8 dni (równo 8 dni jeszcze jest świeży). */
+export const RESTORE_TEST_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000;
+
+export interface PanelComponent {
+  code: ComponentCode;
+  status: ComponentStatus;
+  last_ok_utc: string | null;
+  detail: string | null;
+}
+
+export interface DisasterGap {
+  code: string;
+  message: string;
+}
+
+export interface DisasterRecovery {
+  ready: boolean;
+  missing: DisasterGap[];
 }
 
 /** Kalendarzowo poprawny znacznik ISO-8601 w UTC z sufiksem Z (bez offsetu). */
@@ -243,6 +274,93 @@ export function mapLastRun(raw: DiskLastRun | null | undefined): PanelLastRun | 
     status,
     error: clipPublicText(raw.error),
   };
+}
+
+function componentStatus(s: unknown): ComponentStatus {
+  if (s === 'ok' || s === 'error' || s === 'disabled' || s === 'never_run') return s;
+  return 'unknown';
+}
+
+/** Brak `components` albo brak klucza → `unknown`. Nie zgadujemy `never_run`, gdy stary plik po prostu milczy. */
+export function mapComponents(raw: unknown): PanelComponent[] {
+  const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  return COMPONENT_CODES.map((code) => {
+    const item = obj[code];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { code, status: 'unknown', last_ok_utc: null, detail: null };
+    }
+    const c = item as DiskComponent;
+    return {
+      code,
+      status: componentStatus(c.status),
+      last_ok_utc: isoOrNull(c.last_ok_utc),
+      detail: clipPublicText(c.detail),
+    };
+  });
+}
+
+function olderThan(iso: string | null, now: Date, maxMs: number): boolean {
+  if (iso == null) return true;
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return true;
+  return now.getTime() - t > maxMs;
+}
+
+function gap(code: string, message: string): DisasterGap {
+  return { code, message };
+}
+
+function dataGap(c: PanelComponent, failed: string, neverRun: string, unknown: string, disabled: string): DisasterGap | null {
+  if (c.status === 'ok') return null;
+  if (c.status === 'error') return gap(`${c.code}_failed`, failed);
+  if (c.status === 'never_run') return gap(`${c.code}_never_run`, neverRun);
+  if (c.status === 'disabled') return gap(`${c.code}_disabled`, disabled);
+  return gap(`${c.code}_unknown`, unknown);
+}
+
+/**
+ * Gotowość odtworzenia po utracie NAS-a. `local_disk` jest w `components`, ale nie wchodzi do `ready`:
+ * dysk ginie razem z urządzeniem. Liczy się zrzut w ostatniej kopii, świeża kopia zewnętrzna i test odtworzenia.
+ */
+export function assessDisasterRecovery(components: PanelComponent[], now: Date): DisasterRecovery {
+  const by = new Map(components.map((c) => [c.code, c]));
+  const postgres = by.get('postgres');
+  const mongo = by.get('mongo');
+  const config = by.get('config');
+  const drive = by.get('google_drive');
+  const restore = by.get('restore_test');
+  const missing: DisasterGap[] = [];
+  const push = (g: DisasterGap | null) => { if (g) missing.push(g); };
+  if (postgres) push(dataGap(postgres,
+    'The latest backup did not include a usable Postgres dump.',
+    'Postgres has not been backed up yet.',
+    'Postgres backup status is missing from the manifest.',
+    'Postgres backup is disabled.'));
+  if (mongo) push(dataGap(mongo,
+    'The latest backup did not include Mongo databases.',
+    'Mongo has not been backed up yet.',
+    'Mongo backup status is missing from the manifest.',
+    'Mongo backup is disabled.'));
+  if (config) push(dataGap(config,
+    'The latest backup configuration is incomplete: a configuration file or a required .env key (encryption key, database passwords) is missing; see the config component detail.',
+    'Configuration has not been backed up yet.',
+    'Configuration backup status is missing from the manifest.',
+    'Configuration backup is disabled.'));
+  if (drive) {
+    if (drive.status === 'disabled') push(gap('offsite_not_configured', 'Offsite copy is not configured (no rclone.conf).'));
+    else if (drive.status === 'never_run') push(gap('offsite_never_run', 'Offsite copy has not run yet.'));
+    else if (drive.status === 'error') push(gap('offsite_failed', 'The latest offsite copy failed.'));
+    else if (drive.status !== 'ok') push(gap('offsite_unknown', 'Offsite copy status is missing from the manifest.'));
+    else if (olderThan(drive.last_ok_utc, now, STALE_AFTER_MS)) push(gap('offsite_stale', 'The offsite copy is older than 26 hours.'));
+  }
+  if (restore) {
+    if (restore.status === 'never_run') push(gap('restore_test_never_run', 'A restore test has not run yet.'));
+    else if (restore.status === 'error') push(gap('restore_test_failed', 'The latest restore test failed.'));
+    else if (restore.status === 'disabled') push(gap('restore_test_disabled', 'Restore test is disabled.'));
+    else if (restore.status !== 'ok') push(gap('restore_test_unknown', 'Restore test status is missing from the manifest.'));
+    else if (olderThan(restore.last_ok_utc, now, RESTORE_TEST_MAX_AGE_MS)) push(gap('restore_test_stale', 'The restore test is older than 8 days.'));
+  }
+  return { ready: missing.length === 0, missing };
 }
 
 export function mapLastRequest(raw: DiskLastRequest | null | undefined): PanelLastRequest | null {

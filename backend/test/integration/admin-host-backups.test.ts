@@ -295,7 +295,41 @@ describe('GET/POST/DELETE /v1/admin/backups', () => {
     expect(bare.json.updated_at).toBeNull();
     expect(bare.json.stale).toBe(true);
     expect(bare.json.last_restore_test).toEqual({ at: null, ok: null, detail: null });
+    expect(bare.json.components.map((c: { code: string; status: string }) => [c.code, c.status])).toEqual([
+      ['postgres', 'unknown'], ['mongo', 'unknown'], ['config', 'unknown'],
+      ['local_disk', 'unknown'], ['google_drive', 'unknown'], ['restore_test', 'unknown'],
+    ]);
+    expect(bare.json.disasterRecovery.ready).toBe(false);
+    expect(bare.json.disasterRecovery.missing.map((m: { code: string }) => m.code)).toEqual([
+      'postgres_unknown', 'mongo_unknown', 'config_unknown', 'offsite_unknown', 'restore_test_unknown',
+    ]);
     expect(hostBackupPanelAccepts(bare.json)).toBe(true);
+
+    const slot = (status: string, at: string | null) => ({ status, last_ok_utc: at, detail: null });
+    writeFileSync(manifestPath, JSON.stringify(manifest({
+      components: {
+        postgres: slot('ok', T0), mongo: slot('ok', T0), config: slot('ok', T0),
+        local_disk: slot('error', null), google_drive: slot('ok', T0), restore_test: slot('ok', T0),
+      },
+    })));
+    const ready = await h!.api('GET', '/v1/admin/backups', { token: a.token });
+    expect(ready.status).toBe(200);
+    expect(ready.json.disasterRecovery).toEqual({ ready: true, missing: [] });
+    expect(ready.json.components.find((c: { code: string }) => c.code === 'local_disk').status).toBe('error');
+    expect(hostBackupPanelAccepts(ready.json)).toBe(true);
+
+    const staleRestore = new Date(Date.parse(T0) - 8 * 24 * 60 * 60 * 1000 - 1).toISOString();
+    writeFileSync(manifestPath, JSON.stringify(manifest({
+      components: {
+        postgres: slot('ok', T0), mongo: slot('error', null), config: slot('ok', T0),
+        local_disk: slot('ok', T0), google_drive: slot('ok', T0), restore_test: slot('ok', staleRestore),
+      },
+    })));
+    const partial = await h!.api('GET', '/v1/admin/backups', { token: a.token });
+    expect(partial.status).toBe(200);
+    expect(partial.json.disasterRecovery.ready).toBe(false);
+    expect(partial.json.disasterRecovery.missing.map((m: { code: string }) => m.code)).toEqual(['mongo_failed', 'restore_test_stale']);
+    expect(hostBackupPanelAccepts(partial.json)).toBe(true);
 
     const oldShape = {
       updated_at: T0, pending_requests: [], last_restore_test: { at: null, ok: null, detail: null },
