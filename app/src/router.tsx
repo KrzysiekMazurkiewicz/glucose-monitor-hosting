@@ -42,7 +42,7 @@ const AapsPage = page(() => import('@/features/account/live/AapsPage'), 'AapsPag
 const AdminPage = page(() => import('@/features/admin/AdminPage'), 'AdminPage');
 const AdminLoginPage = page(() => import('@/features/auth/AdminLoginPage'), 'AdminLoginPage');
 const StatusPage = page(() => import('@/features/status/StatusPage'), 'StatusPage');
-const EmailsPage = page(() => import('@/features/emails/EmailsPage'), 'EmailsPage');
+const EmailsRoute = page(() => import('@/features/emails/EmailsRoute'), 'EmailsRoute');
 const LoginPage = page(() => import('@/features/auth/LoginPage'), 'LoginPage');
 const VerifyPage = page(() => import('@/features/auth/VerifyPage'), 'VerifyPage');
 const NotFound = page(() => import('@/features/NotFound'), 'NotFound');
@@ -116,7 +116,7 @@ export const routes: RouteObject[] = [
       { path: 'status', element: <StatusPage /> },
       { path: 'terms', element: <LegalPage kind="terms" /> },
       { path: 'privacy', element: <LegalPage kind="privacy" /> },
-      { path: 'emails', element: <EmailsPage /> },
+      { path: 'emails', element: <EmailsRoute /> },
       { path: 'login', element: <LoginPage /> },
       // magic link from the e-mail; the hash form /#/auth/verify?token= is rewritten to this path in main.tsx (lib/hashRoute)
       { path: 'auth/verify', element: <VerifyPage /> },

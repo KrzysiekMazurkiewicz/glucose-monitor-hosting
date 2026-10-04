@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router';
 import { useApi } from '@/api/context';
-import { isServerFault, toProblem } from '@/api/problem';
+import { isServerFault, isSessionLost, toProblem } from '@/api/problem';
 import type { PaymentMethodInfoDto, PaymentMethodType, ProblemDetails, PromoQuoteDto } from '@/api/types';
 import { Banner } from '@/components/Banner';
 import { FieldError } from '@/components/Field';
@@ -41,7 +41,7 @@ export function StepPayment() {
   const api = useApi();
   const nav = useNavigate();
   const { announce } = useLive();
-  const { draft, secrets, update, signedUp, setSignedUp, setServerIssues, setServerSubdomainReason } = useWizard();
+  const { draft, secrets, update, signedUp, setSignedUp, dropSession, setServerIssues, setServerSubdomainReason } = useWizard();
   const plans = usePlans();
   const existing = useExistingAccount();
   const caps = usePaymentCapabilities();
@@ -113,6 +113,15 @@ export function StepPayment() {
         return;
       }
       if (p.code !== 'network_error' && !isServerFault(p)) key.settle();
+      if (isSessionLost(p)) {
+        // 401 from POST /v1/checkout: the session died (or the account was deleted) although the draft says `signedUp`.
+        // Forget the sign-up and send the customer back to step 2 – not a "sign-in link" error, the customer never clicked a link.
+        dropSession();
+        announce(t('wiz_session_h'));
+        setBusy(false);
+        nav('/order/2');
+        return;
+      }
       const why = promoReason(err);
       if (why) {
         // the code went bad since it was checked (used up, already used on this account): the message goes to the field

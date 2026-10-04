@@ -50,7 +50,29 @@ export function resolveBrandIsDraft(env: { VITE_BRAND_DRAFT?: string | undefined
   return env.DEV === true || (env.VITE_API_MODE ?? 'mock') !== 'http';
 }
 
+/**
+ * The e-mail template preview (/emails and the links that lead to it). Build-time switch
+ * VITE_SHOW_EMAIL_TEMPLATES=true|false. Unset = open to every visitor on the dev server and in mock/demo builds;
+ * a build against the real API (VITE_API_MODE=http, not DEV) is admins only. The route still checks the runtime API mode.
+ */
+export function resolveEmailTemplatesPublic(env: { VITE_SHOW_EMAIL_TEMPLATES?: string | undefined; VITE_API_MODE?: string | undefined; DEV?: boolean | undefined }): boolean {
+  const v = env.VITE_SHOW_EMAIL_TEMPLATES?.trim().toLowerCase();
+  if (v === 'true' || v === '1') return true;
+  if (v === 'false' || v === '0') return false;
+  return env.DEV === true || (env.VITE_API_MODE ?? 'mock') !== 'http';
+}
+
+/** `true` / `false` when VITE_SHOW_EMAIL_TEMPLATES forces the preview open or shut; `null` = no override */
+export function emailTemplatesOverride(env: { VITE_SHOW_EMAIL_TEMPLATES?: string | undefined }): boolean | null {
+  const v = env.VITE_SHOW_EMAIL_TEMPLATES?.trim().toLowerCase();
+  if (v === 'true' || v === '1') return true;
+  if (v === 'false' || v === '0') return false;
+  return null;
+}
+
 export const config = {
+  /** the e-mail template preview is open to every visitor at build time (see resolveEmailTemplatesPublic) */
+  emailTemplatesPublic: resolveEmailTemplatesPublic(import.meta.env),
   brand: import.meta.env.VITE_BRAND ?? 'GlucoHost',
   /** shows the "working name" notice bar (see resolveBrandIsDraft) */
   brandIsDraft: resolveBrandIsDraft(import.meta.env),

@@ -208,3 +208,18 @@ describe('manual renewal – PayPal and method_not_available', () => {
     expect(alert).toHaveTextContent(/not available right now/i);
   });
 });
+
+describe.each(['en', 'pl', 'de'] as const)('dashboard – backups retention is not hyphenated [%s]', (lang) => {
+  beforeEach(async () => {
+    await setupI18n(lang);
+  });
+
+  it('the retention row of the backups card never hyphenates ("ser-wis"): hyphens none + break-word', async () => {
+    const api = makeApi((db) => seedCustomer(db, { status: 'active' }));
+    renderApp('/dashboard/people', api);
+    const facts = await screen.findByTestId('backup-facts');
+    expect(facts.className).toContain('[hyphens:none]');
+    expect(facts.className).toContain('[overflow-wrap:break-word]');
+    expect(facts.className).not.toMatch(/hyphens-auto|\[hyphens:auto\]/);
+  });
+});
