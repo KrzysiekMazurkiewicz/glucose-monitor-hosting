@@ -101,15 +101,36 @@ exit 0
   writeExec(join(dir, 'mongodump'), `#!/bin/bash
 ${guard()}
 if [[ "$*" == *--version* ]]; then echo "mongodump version: 100.19.1"; exit 0; fi
+config=""
+prev=""
 for a in "$@"; do
   case "$a" in
+    --config=*) config="\${a#--config=}" ;;
     --archive=*) printf 'arch' > "\${a#--archive=}" ;;
   esac
+  if [ "$prev" = "--config" ]; then config=$a; fi
+  prev=$a
 done
+if [ -n "$config" ]; then
+  first=$(head -c 1 "$config" || true)
+  if [ "$first" = '"' ]; then echo "config YAML jest zacytowanym JSON" >&2; exit 1; fi
+  grep -q '^uri: "mongodb://' "$config" || { echo "config YAML bez uri" >&2; exit 1; }
+fi
 exit 0
 `);
   writeExec(join(dir, 'mongosh'), `#!/bin/bash
 ${guard()}
+file=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--file" ]; then file=$a; fi
+  prev=$a
+done
+if [ -n "$file" ]; then
+  first=$(head -c 1 "$file" || true)
+  if [ "$first" = '"' ]; then echo "plik JS jest zacytowanym JSON" >&2; exit 1; fi
+  grep -q 'listDatabases' "$file" || { echo "plik JS bez listDatabases" >&2; exit 1; }
+fi
 printf 'ns_alpha\\n'
 exit 0
 `);
@@ -324,6 +345,41 @@ describe('kontener backupu: backup.sh i manifest panelu', () => {
   });
 });
 
+describe('kontener backupu: pliki Mongo dla mongosh i mongodump', () => {
+  it('zapisuje surowy JS z listDatabases i YAML z uri, nie zacytowany string JSON', () => {
+    const L = layout();
+    try {
+      const jsPath = join(L.stubState, 'list-ns.js');
+      const ymlPath = join(L.stubState, 'mongo.yml');
+      const probe = spawnSync('bash', ['-c', `
+        set -euo pipefail
+        . "$1"
+        load_env
+        write_mongo_list_js "$2"
+        write_mongo_tools_config "$3"
+      `, 'probe', join(SCRIPTS, 'common.sh'), jsPath, ymlPath], {
+        env: envOf(L),
+        encoding: 'utf8',
+      });
+      expect(probe.status, `${probe.stdout}\n${probe.stderr}`).toBe(0);
+      const js = readFileSync(jsPath, 'utf8').replaceAll(CANARY, '***');
+      const yml = readFileSync(ymlPath, 'utf8').replaceAll(CANARY, '***');
+      expect(js.startsWith('"')).toBe(false);
+      expect(yml.startsWith('"')).toBe(false);
+      expect(js).toBe(
+        'const m = new Mongo("mongodb://mongoadmin:***@mongo:27017/?authSource=admin");\n'
+        + 'const res = m.getDB("admin").adminCommand({listDatabases:1, nameOnly:true});\n'
+        + 'const names = (res.databases || []).map(function(d){ return d.name; }).filter(function(n){ return /^ns_[A-Za-z0-9_]+$/.test(n); });\n'
+        + 'print(names.join("\\n"));\n\n',
+      );
+      expect(yml).toBe('uri: "mongodb://mongoadmin:***@mongo:27017/?authSource=admin"\n');
+      expect(`${probe.stdout}\n${probe.stderr}`).not.toContain(CANARY);
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('kontener backupu: repo bez sekretów i bez ścieżek QNAP', () => {
   it('pliki w repo nie mają haseł, a secrets/ poza przykładami jest ignorowane', () => {
     const chunks: string[] = [];
@@ -346,15 +402,20 @@ describe('kontener backupu: repo bez sekretów i bez ścieżek QNAP', () => {
     expect(example).toMatch(/token =\s*$/m);
     expect(example).toMatch(/client_secret =\s*$/m);
 
-    const ignore = spawnSync('git', ['check-ignore', '-q', '--', 'backend/ops/backup/container/secrets/restic.pass'], {
-      cwd: fileURLToPath(new URL('../../..', import.meta.url)),
-      encoding: 'utf8',
-    });
-    expect(ignore.status).toBe(0);
-    const keep = spawnSync('git', ['check-ignore', '-q', '--', 'backend/ops/backup/container/secrets/rclone.conf.example'], {
-      cwd: fileURLToPath(new URL('../../..', import.meta.url)),
-      encoding: 'utf8',
-    });
-    expect(keep.status).not.toBe(0);
+    const repo = fileURLToPath(new URL('../../..', import.meta.url));
+    for (const secret of ['secrets/restic.pass', 'secrets/pgpass', 'secrets/mongo.pass']) {
+      const ignore = spawnSync('git', ['check-ignore', '-q', '--', `backend/ops/backup/container/${secret}`], {
+        cwd: repo,
+        encoding: 'utf8',
+      });
+      expect(ignore.status, secret).toBe(0);
+    }
+    for (const example of ['secrets/rclone.conf.example', 'secrets/pgpass.example', 'secrets/mongo.pass.example', 'secrets/pg.env.example', 'secrets/mongo.env.example']) {
+      const keep = spawnSync('git', ['check-ignore', '-q', '--', `backend/ops/backup/container/${example}`], {
+        cwd: repo,
+        encoding: 'utf8',
+      });
+      expect(keep.status, example).not.toBe(0);
+    }
   });
 });

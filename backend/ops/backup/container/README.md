@@ -27,15 +27,17 @@ Na dysku (`BACKUP_DISK_DIR`) musi leżeć pusty plik `.glucobackup-marker`. Bez 
 
 W gicie zostaje tylko `secrets/*.example`. Katalog `secrets/` jest w `.gitignore`.
 
-| Plik (chmod 600) | Rola |
-|---|---|
-| `restic.pass` | hasło repozytoriów restic. Kontener czyta je jako `RESTIC_PASSWORD_FILE`. Nie ustawiaj `RESTIC_PASSWORD`. |
-| `pgpass` | hasło Postgresa (`PGPASSFILE`, format libpq). Nie ustawiaj `PGPASSWORD`. |
-| `pg.env` | `PGHOST=postgres`, port, użytkownik, baza, ścieżka `PGPASSFILE`. Bez hasła. |
-| `mongo.pass` | jedna linia, hasło Mongo. |
-| `mongo.env` | `MONGO_HOST=mongo` i reszta bez hasła. |
-| `rclone.conf` | remote `gdrive`. Bez tego pliku Google Drive jest `not_configured` (kopia na dysk i tak powstaje). |
-| `alert.to`, `resend.key` | opcjonalny mail z kontenera. Brak plików = alarm tylko w `alarms` manifestu i w panelu (`BACKUP_ALERT_EMAIL`). |
+Hasła baz nie są w `pg.env` ani w `mongo.env`. Te dwa pliki to parametry połączenia bez hasła (wzory `pg.env.example` i `mongo.env.example`). Hasła są osobno:
+
+| Plik na hoście (chmod 600) | Wzór w repo | Rola |
+|---|---|---|
+| `secrets/pgpass` | `secrets/pgpass.example` | hasło Postgresa, format libpq (`host:port:baza:użytkownik:hasło`). Kontener ustawia `PGPASSFILE` na ten plik. Nie ustawiaj `PGPASSWORD` i nie wkładaj hasła do `pg.env`. |
+| `secrets/mongo.pass` | `secrets/mongo.pass.example` | jedna linia: hasło Mongo. Nie wkładaj go do `mongo.env`. |
+| `secrets/restic.pass` | — (wygeneruj lokalnie, nie trzymaj wzoru z hasłem) | hasło repozytoriów restic. Kontener czyta je jako `RESTIC_PASSWORD_FILE`. Nie ustawiaj `RESTIC_PASSWORD`. |
+| `secrets/pg.env` | `secrets/pg.env.example` | `PGHOST=postgres`, port, użytkownik, baza, ścieżka `PGPASSFILE`. Bez hasła. |
+| `secrets/mongo.env` | `secrets/mongo.env.example` | `MONGO_HOST=mongo` i reszta bez hasła. |
+| `secrets/rclone.conf` | `secrets/rclone.conf.example` | remote `gdrive`. Bez tego pliku Google Drive jest `not_configured` (kopia na dysk i tak powstaje). |
+| `secrets/alert.to`, `secrets/resend.key` | — | opcjonalny mail z kontenera. Brak plików = alarm tylko w `alarms` manifestu i w panelu (`BACKUP_ALERT_EMAIL`). |
 
 `pg_dump` i `mongodump` łączą się po sieci compose (`postgres` / `mongo` na `glucohost-staging-back`). Hasło nie wchodzi do argumentów tych programów: Postgres przez `PGPASSFILE`, Mongo przez plik konfiguracyjny pisany z `mongo.pass`.
 
