@@ -92,6 +92,19 @@ export type ProblemCode =
   | 'loop_detected'
   | 'attach_target_not_found'
   | 'meal_already_described'
+  /** 403: this subscription (person) does not have the account-menu screen as a plan feature (`feature: screen_<key>`) */
+  | 'screen_not_entitled'
+  /** Leki i pomiary */
+  | 'medication_not_found'
+  | 'intake_not_found'
+  | 'measurement_not_found'
+  | 'medication_archived'
+  | 'medication_in_use'
+  | 'too_many_medications'
+  | 'intake_duplicate'
+  | 'measurement_duplicate'
+  | 'meds_at_out_of_range'
+  | 'meds_range_too_long'
   | 'cancel_not_allowed'
   | 'plan_not_found'
   | 'subscription_not_found'
@@ -828,6 +841,120 @@ export interface JournalDto {
   summary: JournalSummaryDto;
   /** tags used on this instance (suggestions) */
   tags: string[];
+}
+
+/* ------------------------------------------------------------- meds and readings (Leki i pomiary) */
+
+export type MedKind = 'insulin_rapid' | 'insulin_long' | 'oral' | 'other';
+/** u = insulin units, mg, ml, tab = tablets */
+export type MedUnit = 'u' | 'mg' | 'ml' | 'tab';
+export type ReadingType = 'glucose' | 'weight' | 'blood_pressure' | 'ketones' | 'temperature';
+export type GlucoseUnit = 'mg/dl' | 'mmol';
+/** the unit a reading was entered in: glucose mg/dl | mmol, the other types have one fixed unit */
+export type ReadingUnit = GlucoseUnit | 'kg' | 'mmhg' | 'mmol/l' | 'c';
+/** the `kinds` filter of GET /v1/me/meds; HbA1c comes from the Journal (read-only here) */
+export type MedsFilterKind = 'intake' | ReadingType | 'hba1c';
+
+export interface MedicationDto {
+  id: string;
+  name: string;
+  kind: MedKind;
+  unit: MedUnit;
+  defaultDose: number | null;
+  archived: boolean;
+  createdAt: Iso;
+}
+export interface MedicationInput {
+  name: string;
+  kind: MedKind;
+  unit: MedUnit;
+  defaultDose?: number | null;
+}
+export type MedicationPatch = Partial<MedicationInput> & { archived?: boolean };
+
+/** POST /v1/me/meds/intakes – only `medicationId` = a quick save: now, with the default dose */
+export interface IntakeInput {
+  medicationId: string;
+  at?: Iso;
+  dose?: number;
+  note?: string | null;
+}
+export interface IntakePatch {
+  at?: Iso;
+  dose?: number;
+  note?: string | null;
+}
+export interface ReadingInput {
+  type: ReadingType;
+  at?: Iso;
+  value: number;
+  /** blood pressure only: the diastolic value */
+  value2?: number | null;
+  /** glucose only (default: the instance units) */
+  unit?: GlucoseUnit;
+  note?: string | null;
+}
+export interface ReadingPatch {
+  at?: Iso;
+  value?: number;
+  value2?: number | null;
+  unit?: ReadingUnit;
+  note?: string | null;
+}
+
+export interface MedsIntakeItemDto {
+  id: string;
+  source: 'meds';
+  kind: 'intake';
+  at: Iso;
+  medicationId: string;
+  medication: { name: string; kind: MedKind; unit: MedUnit };
+  dose: number;
+  unit: MedUnit;
+  note: string | null;
+}
+export interface MedsReadingItemDto {
+  id: string;
+  source: 'meds';
+  kind: 'reading';
+  type: ReadingType;
+  at: Iso;
+  /** blood pressure: systolic */
+  value: number;
+  value2: number | null;
+  unit: ReadingUnit;
+  /** glucose only: the value in mg/dL (converted once from mmol/L); the stored value is never rounded */
+  valueMgdl: number | null;
+  note: string | null;
+}
+/** HbA1c from the Journal (`source: 'journal'`): edit and delete go through /v1/me/journal */
+export interface MedsHba1cItemDto {
+  id: string;
+  source: 'journal';
+  kind: 'hba1c';
+  at: Iso;
+  /** HbA1c in % */
+  value: number;
+  note: string | null;
+}
+export type MedsItemDto = MedsIntakeItemDto | MedsReadingItemDto | MedsHba1cItemDto;
+
+/** GET /v1/me/meds */
+export interface MedsViewDto {
+  subscriptionId: string;
+  subdomain: string | null;
+  units: GlucoseUnit;
+  /** the person's time zone (IANA); every time in the API is UTC */
+  timeZone: string;
+  from: Iso;
+  to: Iso;
+  /** active first, archived last */
+  medications: MedicationDto[];
+  /** medication id → time of the last intake (the whole history) */
+  lastIntakes: Record<string, Iso>;
+  /** newest first, at most 1000 */
+  items: MedsItemDto[];
+  truncated: boolean;
 }
 
 /* ------------------------------------------------------------- reports */

@@ -89,6 +89,17 @@ import type {
   JournalEntryInput,
   JournalEntryPatch,
   JournalKind,
+  IntakeInput,
+  IntakePatch,
+  MedicationDto,
+  MedicationInput,
+  MedicationPatch,
+  MedsFilterKind,
+  MedsIntakeItemDto,
+  MedsReadingItemDto,
+  MedsViewDto,
+  ReadingInput,
+  ReadingPatch,
   ReportDto,
   VisitQuestionDto,
   InvoiceDto,
@@ -210,6 +221,32 @@ export interface GlucoApi {
   updateJournalEntry(id: string, patch: JournalEntryPatch): Promise<JournalEntryDto>;
   /** DELETE /v1/me/journal/{id} */
   deleteJournalEntry(id: string): Promise<void>;
+  /**
+   * Health › Leki i pomiary (plan feature screen_meds, 403 screen_not_entitled without it).
+   * GET /v1/me/meds – the person's medications, the entries in a range (intakes, readings, HbA1c from the Journal) and the last intake of each medication.
+   * Range: `from`/`to` (ISO, at most 366 days) or the last `days`; `kinds` filters. Nothing here is sent to Nightscout.
+   */
+  getMeds(q: { subscriptionId?: string; from?: string; to?: string; days?: number; kinds?: MedsFilterKind[] }, o?: CallOptions): Promise<MedsViewDto>;
+  /** POST /v1/me/meds/medications (Idempotency-Key optional; 409 too_many_medications) */
+  createMedication(input: MedicationInput, key?: string, subscriptionId?: string): Promise<MedicationDto>;
+  /** PATCH /v1/me/meds/medications/{id} – also archive and restore (`archived`) */
+  updateMedication(id: string, patch: MedicationPatch): Promise<MedicationDto>;
+  /** DELETE /v1/me/meds/medications/{id} (409 medication_in_use when it has intakes: archive instead) */
+  deleteMedication(id: string): Promise<void>;
+  /** POST /v1/me/meds/intakes – only `medicationId` = now with the default dose (a double click with the same key is one entry) */
+  createIntake(input: IntakeInput, key?: string): Promise<MedsIntakeItemDto>;
+  /** PATCH /v1/me/meds/intakes/{id} */
+  updateIntake(id: string, patch: IntakePatch): Promise<MedsIntakeItemDto>;
+  /** DELETE /v1/me/meds/intakes/{id} (also "undo" after a quick save) */
+  deleteIntake(id: string): Promise<void>;
+  /** POST /v1/me/meds/readings – glucose (finger stick), weight, blood pressure, ketones, temperature (HbA1c goes through the Journal) */
+  createReading(input: ReadingInput, key?: string, subscriptionId?: string): Promise<MedsReadingItemDto>;
+  /** PATCH /v1/me/meds/readings/{id} */
+  updateReading(id: string, patch: ReadingPatch): Promise<MedsReadingItemDto>;
+  /** DELETE /v1/me/meds/readings/{id} */
+  deleteReading(id: string): Promise<void>;
+  /** GET /v1/me/meds/export.csv – the CSV text (medications, intakes, readings, HbA1c) */
+  exportMedsCsv(q: { subscriptionId?: string; days?: number }): Promise<string>;
   /** GET /v1/me/reports – 14 / 30 / 90 days */
   getReport(q: { subscriptionId?: string; days?: 14 | 30 | 90 }, o?: CallOptions): Promise<ReportDto>;
   /** GET /v1/me/reports/export.csv – the CSV text (readings + journal) */
