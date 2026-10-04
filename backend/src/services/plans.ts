@@ -146,6 +146,18 @@ export async function resolveOffer(db: Queryable, input: { planId: string; inter
   });
 }
 
+/** Plan z funkcją `aaps_build` nie jest w sprzedaży, gdy builder jest wyłączony (`AAPS_BUILDER_ENABLED`). */
+export function aapsPlanOffSale(featureKeys: readonly string[], aapsBuilderEnabled: boolean): boolean {
+  return !aapsBuilderEnabled && featureKeys.includes('aaps_build');
+}
+
+/** 422 `plan_unavailable`, zanim checkout albo upgrade otworzy płatność. Plus miesięczny nadal łapie `assertOrderable` (`plus_yearly_only`). */
+export function assertAapsPlanOnSale(offer: { featureKeys: readonly string[] }, aapsBuilderEnabled: boolean): void {
+  if (aapsPlanOffSale(offer.featureKeys, aapsBuilderEnabled)) {
+    throw new ProblemError(422, 'plan_unavailable', 'This plan cannot be purchased while AAPS builds are switched off', { feature: 'aaps_build' });
+  }
+}
+
 /** 422 plus_yearly_only zanim schowamy plan jako nieznany. Potem 404, gdy planu nie ma w sprzedaży albo cena nie jest ustawiona. */
 export function assertOrderable(offer: PlanOffer | null, testModeFreeOnly = false): PlanOffer {
   if (offer?.plusMonthly) {
@@ -409,7 +421,7 @@ async function featuresByPlan(db: Queryable): Promise<Map<string, FeatureView[]>
   return map;
 }
 
-export async function publicPlanItems(db: Queryable, testModeFreeOnly: boolean, purchasable: (stripePriceId: string | null) => boolean) {
+export async function publicPlanItems(db: Queryable, testModeFreeOnly: boolean, purchasable: (stripePriceId: string | null) => boolean, aapsBuilderEnabled = false) {
   const plans = (await db.query(`SELECT * FROM plans WHERE is_active ORDER BY sort_order, id`)).rows as PlanRow[];
   const prices = (await db.query(`SELECT * FROM plan_prices WHERE price_minor > 0`)).rows as { plan_id: string; interval: string; currency: string; price_minor: number; stripe_price_id: string | null }[];
   const feats = await featuresByPlan(db);
@@ -419,10 +431,12 @@ export async function publicPlanItems(db: Queryable, testModeFreeOnly: boolean, 
     const cells = prices.filter((c) => c.plan_id === p.id);
     if (testModeFreeOnly && p.tier !== 'trial') continue;
     if (p.tier !== 'trial' && cells.length === 0) continue;
+    const features = feats.get(p.id) ?? [];
+    const onSale = !aapsPlanOffSale(features.map((f) => f.key), aapsBuilderEnabled);
     const nested: Record<string, Record<string, { priceMinor: number; purchasable: boolean }>> = {};
     for (const c of cells) {
       nested[c.interval] ??= {};
-      nested[c.interval]![c.currency] = { priceMinor: c.price_minor, purchasable: purchasable(c.stripe_price_id) };
+      nested[c.interval]![c.currency] = { priceMinor: c.price_minor, purchasable: onSale && purchasable(c.stripe_price_id) };
     }
     items.push({
       id: p.id,
@@ -434,7 +448,7 @@ export async function publicPlanItems(db: Queryable, testModeFreeOnly: boolean, 
       recommended: p.recommended,
       trialDays: p.tier === 'trial' ? days : null,
       maxInstances: p.max_instances,
-      features: feats.get(p.id) ?? [],
+      features,
       prices: nested,
     });
   }

@@ -1,6 +1,6 @@
 import { promoHoldMs, quotePromo, releasePromo, reservePromo, type PromoQuote } from './promo.js';
 import {
-  assertOrderable, dropRetained, listEntitlements, materializePlanFeatures, offerFromSubscription, pendingFromOffer, publicPlanItems,
+  assertAapsPlanOnSale, assertOrderable, dropRetained, listEntitlements, materializePlanFeatures, offerFromSubscription, pendingFromOffer, publicPlanItems,
   replacePlanFeatures, resolveOffer, snapshotParams, suggestCurrency, type Currency, type PlanOffer,
 } from './plans.js';
 import { randomUUID } from 'node:crypto';
@@ -105,7 +105,7 @@ export async function billingCapabilities(ctx: Ctx) {
 
 export async function publicPlans(ctx: Ctx, hint: { currency?: Currency; country?: string; acceptLanguage?: string } = {}) {
   const suggestedCurrency = hint.currency ?? suggestCurrency(hint.country, hint.acceptLanguage);
-  const items = await publicPlanItems(ctx.db, ctx.config.freePlanOnlyTestMode, (id) => ctx.payments.purchasablePrice(id));
+  const items = await publicPlanItems(ctx.db, ctx.config.freePlanOnlyTestMode, (id) => ctx.payments.purchasablePrice(id), ctx.config.aaps.enabled);
   return { suggestedCurrency, items };
 }
 
@@ -172,6 +172,7 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
   const existing = (await ctx.db.query(`SELECT status, suspended_by_admin FROM subscriptions WHERE account_id=$1 AND status <> 'deleted'`, [accountId])).rows;
   if (existing.some((x) => suspensionReasonOf(x) === 'admin')) throw suspendedByAdminProblem(); // przed walidacją planu: płatność niczego nie odblokuje
   const plan = assertOrderable(await resolveOffer(ctx.db, { planId: input.planId, interval: input.interval, currency: input.currency }), ctx.config.freePlanOnlyTestMode);
+  assertAapsPlanOnSale(plan, ctx.config.aaps.enabled);
   if (plan.tier !== 'trial' && !ctx.payments.purchasablePrice(plan.stripePriceId)) {
     throw new ProblemError(422, 'price_not_purchasable', 'This price cannot be purchased', { interval: plan.interval, currency: plan.currency });
   }
@@ -332,6 +333,7 @@ export async function upgrade(ctx: Ctx, accountId: string, planId: string, metho
   if (!current) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
   const plan = assertOrderable(await resolveOffer(ctx.db, { planId, interval, currency }));
   if (plan.tier === 'trial' || plan.priceMinor <= 0) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
+  assertAapsPlanOnSale(plan, ctx.config.aaps.enabled);
   if (!ctx.payments.purchasablePrice(plan.stripePriceId)) {
     throw new ProblemError(422, 'price_not_purchasable', 'This price cannot be purchased', { interval: plan.interval, currency: plan.currency });
   }

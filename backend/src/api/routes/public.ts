@@ -15,15 +15,20 @@ const referrerNoReferrer: onSendHookHandler = (_req, reply, payload, done) => {
 };
 
 export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
-  app.get('/v1/plans', async (req) => {
+  app.get('/v1/plans', async (req, reply) => {
     const q = plansQuery.parse(req.query ?? {});
     const country = req.headers['cf-ipcountry'];
     const lang = req.headers['accept-language'];
-    return publicPlans(ctx, {
+    const body = await publicPlans(ctx, {
       currency: q.currency,
       country: Array.isArray(country) ? country[0] : country,
       acceptLanguage: Array.isArray(lang) ? lang[0] : lang,
     });
+    // Jak /v1/billing/capabilities i /v1/payment-methods: wynik zależy od configu i cennika, nie od sesji.
+    // max-age=60: zgodny cache nie odda starego purchasable dłużej niż minutę po zmianie flagi albo ceny.
+    // Vary: suggestedCurrency zależy od tych nagłówków; ceny i purchasable są takie same dla każdego.
+    reply.header('cache-control', 'public, max-age=60').header('vary', 'Accept-Language, CF-IPCountry');
+    return body;
   });
   app.get('/v1/billing/capabilities', async (_req, reply) => {
     reply.header('cache-control', 'public, max-age=60'); // krótki cache: zależy od configu, nie od użytkownika
