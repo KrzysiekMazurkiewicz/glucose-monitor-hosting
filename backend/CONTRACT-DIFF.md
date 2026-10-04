@@ -232,3 +232,12 @@ Test: `test/integration/admin-console.test.ts`. Bez nowej trasy (nadal 107 ście
 - `PUT /v1/admin/settings/seats`: `total` równy `max` → 200 i `seats.total === max`. `total` powyżej `max` → 422 `validation_failed`. Dotychczasowy kształt zostaje: `errors[0] = { field: 'total', code: 'max', message }` (po angielsku, `Must be at most N`). Zmiana addytywna: obok, na poziomie problem+json, pole `max` (ta sama liczba). `total` poniżej zajętych → 422, `errors[0].code = min`, bez pola `max`.
 - Front (`app/src/api/types.ts`, `AdminSettingsDto.seats`) jeszcze nie ma `max`. Ten backend go nie dopisuje – osobny agent UI.
 
+### 6.21 Oś zdarzeń alarmu i natychmiastowy test
+Testy: `test/integration/alert-events.test.ts`, `test/integration/alert-undo-contract.test.ts`, `app/src/features/account/live/alerts.test.tsx`. Bez nowej trasy. Migracja `027_alert_events.sql` (down: `DROP TABLE alert_events`).
+
+- `GET /v1/me/alerts` → `history[]` dokłada wymagane `events` (rosnąco): `{action: ack|undo|snooze, by, at}`. `additionalProperties: false` na wpisie i na zdarzeniu. `ackedAt` / `ackedBy` / `undoneAt` / `undoneBy` zostają i znaczą to samo: ostatni stan wiersza `alert_log` (po Zajmuję się → Cofnij → Zajmuję się wiersz ma i ack, i undo). Oś jest w `events`, nie w tych polach.
+- Zdarzenie powstaje w tej samej transakcji co zmiana z przycisku Telegrama (prawdziwy epizod i alarm testowy): udany `ack`, `undo` albo `snooze`. Drugie kliknięcie (już zapisane) nie dopisuje zdarzenia. Imię aktora jak `acked_by` (tekst, nie `user_id` konta).
+- Wiersz sprzed migracji (zero wierszy w `alert_events`): `events` wyprowadzone z kolumn, posortowane po czasie – `ack` z `ackedAt`/`ackedBy`, `undo` z `undoneAt`/`undoneBy`. Snooze sprzed migracji nie da się odtworzyć (brak aktora). Pusta oś, gdy nikt nie potwierdzał i nie cofał.
+- `POST /v1/me/alerts/test` dalej zwraca 202 `{id, queued: true}` i throttle 1/min. Wysyłka (Telegram i e-mail tego testu) dzieje się w tym żądaniu, tą samą dzierżawą wiersza `queued` co pętla. Drugi przebieg `flushAlerts` tego wiersza nie bierze. Prawdziwy alarm zostaje `queued` do ticku. E-mail testu idzie z outboxu tylko po `dedupe_key=alert:<id>` – inne maile czekają na pętlę.
+- Front: pod wpisem historii przycisk z `aria-expanded` rozwija `<ul>` osi (`Imię: zajmuje się - 14:08`). Nagłówek bierze ostatnie zdarzenie inne niż `snooze`: `ack` → „potwierdził(a): X”, `undo` → bez potwierdzenia.
+

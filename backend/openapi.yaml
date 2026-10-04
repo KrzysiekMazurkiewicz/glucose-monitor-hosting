@@ -990,7 +990,7 @@ paths:
       summary: Powiadomienia – reguły alarmów każdej osoby, odbiorcy na Telegramie, kanały i historia
       description: |
         Dodatkowy podgląd dla rodziny – nie zastępuje alarmów aplikacji CGM. Alarmy liczy orchestrator co minutę ze skrótu glukozy (epizody z histerezą, ponowienie, drzemka i „Zajmuję się” z przycisków w Telegramie) i wysyła przez Telegram (bot, TELEGRAM_BOT_TOKEN / TELEGRAM_BOT_USERNAME) oraz e-mail (szablon `glucose_alert`).
-        Progi zawsze w mg/dL (`unit`: `mgdl`, `min`, `h`, `pct`, `rate` = mg/dL/min × 10). `free` – za darmo; `breaksQuiet` – przebija godziny ciszy (`no_data` i `urgent_low` zawsze, `low` dopóki `quiet.muteLow` = false). `active` – epizod trwa. Historia: 40 ostatnich wpisów konta (`status`: queued, sent, partial, failed, skipped). Po „Cofnij” `ackedAt` i `ackedBy` wracają do null (brak „potwierdził(a)”); ślad jest w `undoneAt` i `undoneBy`.
+        Progi zawsze w mg/dL (`unit`: `mgdl`, `min`, `h`, `pct`, `rate` = mg/dL/min × 10). `free` – za darmo; `breaksQuiet` – przebija godziny ciszy (`no_data` i `urgent_low` zawsze, `low` dopóki `quiet.muteLow` = false). `active` – epizod trwa. Historia: 40 ostatnich wpisów konta (`status`: queued, sent, partial, failed, skipped). Po „Cofnij” `ackedAt` i `ackedBy` wracają do null (brak „potwierdził(a)”); ślad jest w `undoneAt` i `undoneBy`. `events` to oś rosnąco (`ack`, `undo`, `snooze`); pola ack/undo zostają ostatnim stanem wiersza.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Alerts' } } } }
@@ -1027,7 +1027,7 @@ paths:
       tags: [me]
       summary: Test do wszystkich kanałów osoby
       description: |
-        Kolejkuje wiadomość testową (Telegram do odbiorców konta + e-mail); wysyła orchestrator w ciągu minuty. Raz na minutę na osobę – 429 `test_throttled`.
+        Zapisuje wiadomość testową i wysyła ją od razu (ta sama dzierżawa wiersza `queued` co pętla orchestratora – druga wysyłka nie powstaje). Prawdziwe alarmy dalej czekają na tick. Raz na minutę na osobę – 429 `test_throttled`.
         Przyciski działają jak przy prawdziwym alarmie („Zajmuję się”, „Cofnij”, „Drzemka 15 min”, „Otwórz wykres”), ale test nie tworzy wiersza `alert_state` i nie zmienia eskalacji ani ponowień prawdziwych reguł. Drzemka testu jest tylko na tym wierszu historii.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
@@ -3177,7 +3177,7 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [id, subscriptionId, subdomain, rule, at, status, ackedAt, ackedBy, undoneAt, undoneBy]
+            required: [id, subscriptionId, subdomain, rule, at, status, ackedAt, ackedBy, undoneAt, undoneBy, events]
             properties:
               id: { type: string }
               subscriptionId: { type: string, format: uuid }
@@ -3192,6 +3192,17 @@ components:
               ackedBy: { type: [string, 'null'] }
               undoneAt: { type: [string, 'null'], format: date-time, description: 'kiedy cofnięto potwierdzenie; null, jeśli nikt nie cofał' }
               undoneBy: { type: [string, 'null'], description: 'kto cofnął potwierdzenie; ślad zostaje, choć ackedBy wraca do null' }
+              events:
+                type: array
+                description: 'Oś zdarzeń rosnąco. Wiersz bez wpisów w alert_events: wyprowadzone z ackedAt/ackedBy i undoneAt/undoneBy (snooze nie da się odtworzyć).'
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [action, by, at]
+                  properties:
+                    action: { enum: [ack, undo, snooze] }
+                    by: { type: string, description: 'imię aktora, jak ackedBy' }
+                    at: { type: string, format: date-time }
               telegram: { type: boolean }
               email: { type: boolean }
     Gear:

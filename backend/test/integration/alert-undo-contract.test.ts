@@ -31,7 +31,10 @@ describe('kontrakt cofnięcia potwierdzenia', () => {
   it('historia alarmu zgadza się z openapi: po cofnięciu nie ma ackedBy, jest undoneBy', async () => {
     expect(historyItem.properties.undoneAt).toMatchObject({ type: ['string', 'null'], format: 'date-time' });
     expect(historyItem.properties.undoneBy).toMatchObject({ type: ['string', 'null'] });
-    expect(historyItem.required).toEqual(expect.arrayContaining(['ackedAt', 'ackedBy', 'undoneAt', 'undoneBy']));
+    expect(historyItem.required).toEqual(expect.arrayContaining(['ackedAt', 'ackedBy', 'undoneAt', 'undoneBy', 'events']));
+    expect(historyItem.properties.events.items.properties.action.enum).toEqual(['ack', 'undo', 'snooze']);
+    expect(historyItem.properties.events.items.required).toEqual(['action', 'by', 'at']);
+    expect(historyItem.properties.events.items.additionalProperties).toBe(false);
     expect(historyItem.additionalProperties).toBe(false);
     const validate = historyValidator();
 
@@ -53,6 +56,7 @@ describe('kontrakt cofnięcia potwierdzenia', () => {
     expect(validate(row), JSON.stringify(validate.errors)).toBe(true);
     expect(row).toMatchObject({ ackedAt: null, ackedBy: null, undoneBy: 'Ola' });
     expect(row.undoneAt).toEqual(expect.any(String));
+    expect(row.events).toEqual([{ action: 'undo', by: 'Ola', at: row.undoneAt }]);
     const fresh = { ...row, ackedAt: row.undoneAt, ackedBy: 'Ola', undoneAt: null, undoneBy: null };
     expect(validate(fresh)).toBe(true);
     expect(validate({ ...row, secret: 'nope' })).toBe(false);

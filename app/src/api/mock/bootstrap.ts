@@ -216,8 +216,16 @@ export function applyScenario(db: Db, names: string[]): Db {
         const sub = db.subscription!.id;
         const subdomain = db.instance!.subdomain;
         const ago = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
-        const row = (m: number, rule: AlertHistoryDto['rule'], value: number | null, delivered: string, ackedBy: string | null = null): AlertHistoryDto =>
-          ({ id: `h${m}`, subscriptionId: sub, subdomain, rule, at: ago(m), value, status: 'sent', delivered, ackedAt: ackedBy ? ago(m - 2) : null, ackedBy, undoneAt: null, undoneBy: null, telegram: true, email: rule === 'sensor_ending' });
+        const row = (m: number, rule: AlertHistoryDto['rule'], value: number | null, delivered: string, ackedBy: string | null = null): AlertHistoryDto => {
+          const at = ago(m);
+          const ackedAt = ackedBy ? ago(m - 2) : null;
+          return {
+            id: `h${m}`, subscriptionId: sub, subdomain, rule, at, value, status: 'sent', delivered,
+            ackedAt, ackedBy, undoneAt: null, undoneBy: null,
+            events: ackedBy && ackedAt ? [{ action: 'ack', by: ackedBy, at: ackedAt }] : [],
+            telegram: true, email: rule === 'sensor_ending',
+          };
+        };
         db.alerts = {
           rules: { [sub]: { fast_drop: { enabled: true, threshold: 30, telegram: true, email: false } } },
           quiet: {},

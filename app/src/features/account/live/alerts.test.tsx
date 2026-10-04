@@ -113,7 +113,7 @@ describe('Notifications (/dashboard/alerts)', () => {
       db.alerts = {
         rules: {}, quiet: {}, active: { [sub]: ['low'] },
         recipients: [{ id: 'r1', name: 'Ola', enabled: true, createdAt: new Date().toISOString() }],
-        history: [{ id: 'h1', subscriptionId: sub, subdomain: db.instance!.subdomain, rule: 'urgent_low', at: new Date().toISOString(), value: 52, status: 'sent', delivered: 'Ola · Telegram', ackedAt: new Date().toISOString(), ackedBy: 'Ola', undoneAt: null, undoneBy: null, telegram: true, email: false }],
+        history: [{ id: 'h1', subscriptionId: sub, subdomain: db.instance!.subdomain, rule: 'urgent_low', at: new Date().toISOString(), value: 52, status: 'sent', delivered: 'Ola · Telegram', ackedAt: new Date().toISOString(), ackedBy: 'Ola', undoneAt: null, undoneBy: null, events: [{ action: 'ack', by: 'Ola', at: new Date().toISOString() }], telegram: true, email: false }],
       };
     });
     renderApp('/dashboard/alerts', api);
@@ -130,7 +130,7 @@ describe('Notifications (/dashboard/alerts)', () => {
       db.alerts = {
         rules: {}, quiet: {}, active: {},
         recipients: [],
-        history: [{ id: 'h1', subscriptionId: sub, subdomain: db.instance!.subdomain, rule: 'urgent_low', at: new Date().toISOString(), value: 52, status: 'sent', delivered: 'Telegram', ackedAt: null, ackedBy: null, undoneAt: new Date().toISOString(), undoneBy: 'Ola', telegram: true, email: false }],
+        history: [{ id: 'h1', subscriptionId: sub, subdomain: db.instance!.subdomain, rule: 'urgent_low', at: new Date().toISOString(), value: 52, status: 'sent', delivered: 'Telegram', ackedAt: null, ackedBy: null, undoneAt: new Date().toISOString(), undoneBy: 'Ola', events: [{ action: 'undo', by: 'Ola', at: new Date().toISOString() }], telegram: true, email: false }],
       };
     });
     renderApp('/dashboard/alerts', api);
@@ -138,6 +138,63 @@ describe('Notifications (/dashboard/alerts)', () => {
     expect(hist).toHaveTextContent(/Bardzo niski cukier 52 mg\/dL/);
     expect(hist).not.toHaveTextContent('potwierdził');
     expect(hist).not.toHaveTextContent('Ola');
+  });
+
+  it('event timeline: ack, undo, ack again – header follows the last event; the list is a button with aria-expanded', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const at = (hm: string) => `2026-10-04T${hm}:00.000Z`;
+    const api = makeApi((db) => {
+      seedCustomer(db);
+      const sub = db.subscription!.id;
+      db.alerts = {
+        rules: {}, quiet: {}, recipients: [],
+        history: [{
+          id: 'h1', subscriptionId: sub, subdomain: db.instance!.subdomain, rule: 'urgent_low', at: at('14:07'), value: 52, status: 'sent', delivered: 'Telegram',
+          ackedAt: at('14:10'), ackedBy: 'Krzychu', undoneAt: at('14:09'), undoneBy: 'Krzychu', telegram: true, email: false,
+          events: [
+            { action: 'ack', by: 'Krzychu', at: at('14:08') },
+            { action: 'undo', by: 'Krzychu', at: at('14:09') },
+            { action: 'ack', by: 'Krzychu', at: at('14:10') },
+          ],
+        }],
+      };
+    });
+    renderApp('/dashboard/alerts', api);
+    const hist = await screen.findByTestId('alerts-history');
+    expect(hist).toHaveTextContent('potwierdził(a): Krzychu');
+    expect(hist).not.toHaveTextContent('cofnął');
+    const toggle = within(hist).getByTestId('alert-events-toggle');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(toggle).toHaveAccessibleName('Oś zdarzeń');
+    expect(toggle.className).toMatch(/focus-visible:outline/);
+    expect(toggle.className).toMatch(/min-h-11/);
+    expect(toggle.className).toMatch(/w-full/);
+    expect(within(hist).queryByTestId('alert-events')).not.toBeInTheDocument();
+
+    toggle.focus();
+    expect(toggle).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const list = within(hist).getByTestId('alert-events');
+    expect(list.tagName).toBe('UL');
+    const lines = within(list).getAllByRole('listitem').map((li) => li.textContent);
+    expect(lines).toEqual([
+      'Krzychu: zajmuje się - 14:08',
+      'Krzychu: cofnął - 14:09',
+      'Krzychu: zajmuje się - 14:10',
+    ]);
+
+    document.documentElement.dataset['theme'] = 'dark';
+    expect(list).toHaveTextContent('Krzychu: cofnął - 14:09');
+    expect(list.className).toMatch(/bg-surface2/);
+    expect(list.className).toMatch(/text-foreground/);
+    document.documentElement.dataset['theme'] = 'light';
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(within(hist).queryByTestId('alert-events')).not.toBeInTheDocument();
+    expect(hist).toHaveTextContent('potwierdził(a): Krzychu');
   });
 
   it('Telegram not enabled on the server: says so, e-mail stays; translated (en)', async () => {

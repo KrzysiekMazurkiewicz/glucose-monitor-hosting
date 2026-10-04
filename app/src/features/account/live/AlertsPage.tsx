@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
-import type { AlertHistoryDto, AlertPersonDto, AlertRecipientDto, AlertRuleDto, AlertsDto, ProblemDetails } from '@/api/types';
+import type { AlertEventDto, AlertHistoryDto, AlertPersonDto, AlertRecipientDto, AlertRuleDto, AlertsDto, ProblemDetails } from '@/api/types';
 import { useLive } from '@/components/Live';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
@@ -365,10 +365,40 @@ function Preview({ p, A, onSent }: { p: AlertPersonDto; A: AlertsText; onSent: (
 
 /* ------------------------------------------------------------------ history */
 
+function timelineOf(h: AlertHistoryDto): AlertEventDto[] {
+  return [...(h.events ?? [])].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+}
+
+/** Last ack/undo on the timeline. Snooze is not an acknowledgement. No events → the row’s ackedBy. */
+function confirmedName(h: AlertHistoryDto): string | null {
+  const ev = timelineOf(h);
+  if (!ev.length) return h.ackedBy;
+  for (let i = ev.length - 1; i >= 0; i--) {
+    const e = ev[i]!;
+    if (e.action === 'ack') return e.by;
+    if (e.action === 'undo') return null;
+  }
+  return null;
+}
+
+function eventLine(e: AlertEventDto, A: AlertsText, time: string): string {
+  const tpl = e.action === 'ack' ? A.eventAck : e.action === 'undo' ? A.eventUndo : A.eventSnooze;
+  return fill(tpl, { name: e.by, time });
+}
+
+/** Godzina lokalna zawsze z dwukropkiem (`14:08`), niezależnie od separatora locale. */
+function clockHm(fmt: Intl.DateTimeFormat, iso: string): string {
+  const parts = fmt.formatToParts(new Date(iso));
+  const h = parts.find((p) => p.type === 'hour')?.value ?? '';
+  const m = parts.find((p) => p.type === 'minute')?.value ?? '';
+  return `${h}:${m}`;
+}
+
 function History({ items, lang, A }: { items: AlertHistoryDto[]; lang: string; A: AlertsText }) {
-  const time = new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit' });
+  const time = new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   const date = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short' });
   const [now] = useState(() => Date.now());
+  const [open, setOpen] = useState<Record<string, boolean>>({});
   const when = (iso: string) => {
     const t = Date.parse(iso);
     const day = (x: number) => new Date(x).toDateString();
@@ -388,12 +418,39 @@ function History({ items, lang, A }: { items: AlertHistoryDto[]; lang: string; A
       <h2 id="al-hist" className="m-0 mb-3 text-[1.1rem] font-bold">{A.historyH}</h2>
       {items.length ? (
         <ul className="m-0 grid list-none p-0">
-          {items.map((h) => (
-            <li key={h.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 border-b border-border py-2.5 text-[0.9rem] last:border-0 last:pb-0">
-              <span className="min-w-0"><span className="text-muted">{when(h.at)}</span> · <b>{personName(h.subdomain)} · {what(h)}</b></span>
-              <span className="text-[0.8rem] text-muted">{[h.delivered, A.status[h.status], h.ackedBy ? fill(A.ackedBy, { name: h.ackedBy }) : null].filter(Boolean).join(' · ')}</span>
-            </li>
-          ))}
+          {items.map((h) => {
+            const events = timelineOf(h);
+            const who = confirmedName(h);
+            const expanded = !!open[h.id];
+            const listId = `alert-events-${h.id}`;
+            return (
+              <li key={h.id} className="flex flex-col gap-1 border-b border-border py-2.5 text-[0.9rem] last:border-0 last:pb-0">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
+                  <span className="min-w-0"><span className="text-muted">{when(h.at)}</span> · <b>{personName(h.subdomain)} · {what(h)}</b></span>
+                  <span className="text-[0.8rem] text-muted">{[h.delivered, A.status[h.status], who ? fill(A.ackedBy, { name: who }) : null].filter(Boolean).join(' · ')}</span>
+                </div>
+                {events.length ? (
+                  <div className="min-w-0">
+                    <button
+                      type="button"
+                      aria-expanded={expanded}
+                      aria-controls={listId}
+                      data-testid="alert-events-toggle"
+                      onClick={() => setOpen((s) => ({ ...s, [h.id]: !s[h.id] }))}
+                      className="inline-flex min-h-11 w-full items-center justify-start rounded-lg border border-border bg-surface px-3 text-left text-[0.85rem] font-semibold text-foreground hover:bg-surface2 focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-primary sm:w-auto"
+                    >
+                      {expanded ? A.eventsHide : A.eventsShow}
+                    </button>
+                    {expanded ? (
+                      <ul id={listId} className="m-0 mt-1 list-disc space-y-1 rounded-lg border border-border bg-surface2 py-2 pl-8 pr-3 text-[0.85rem] text-foreground" data-testid="alert-events">
+                        {events.map((e, i) => <li key={`${e.action}-${e.at}-${i}`}>{eventLine(e, A, clockHm(time, e.at))}</li>)}
+                      </ul>
+                    ) : null}
+                  </div>
+                ) : null}
+              </li>
+            );
+          })}
         </ul>
       ) : <p className="m-0 text-[0.9rem] text-muted">{A.historyEmpty}</p>}
     </section>
