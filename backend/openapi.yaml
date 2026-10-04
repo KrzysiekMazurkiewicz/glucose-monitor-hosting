@@ -1870,6 +1870,10 @@ paths:
         Zapis niczego nie kasuje wstecz: istniejące `file_expires_at` i terminy kasowania kont zostają.
         Audyt `admin.limits.updated` (stare i nowe wartości pól, bez danych klientów).
         Ten sam globalny limit żądań co pozostałe trasy /v1/admin. CSRF jak przy innych mutacjach.
+        Odpowiedź 200 `{value, version}` to wartości efektywne: te same liczby co płaskie pola następnego GET /v1/admin/settings → limits. `value.dataAfterSuspendDays` jest dociśnięte do 30–90.
+        Ciało z `dataAfterSuspendDays` poza 30–90 albo niebędące liczbą całkowitą → 422 `validation_failed` i zero zapisu (nie ciche dociskanie).
+        Wiersz `admin_settings.limits` dostaje tylko pola z ciała, które przeszły walidację, złączone z poprzednim override. Surowe `RETENTION_DAYS` z env nie jest dopisywane do wiersza.
+        Override retencji już leżący poza 30–90 jest przy najbliższym udanym PUT przepisywany na wartość dociśniętą; audyt ma stare i nowe.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
@@ -3634,9 +3638,9 @@ components:
             apkFiles: { type: integer }
             apkStorageMb: { type: integer }
             fileDays: { type: integer }
-            dataAfterSuspendDays: { type: integer, description: 'Efektywne RETENTION_DAYS (dni od zawieszenia do maila ostrzegawczego). + DELETION_WARNING_DAYS do purge jest liczone przy zawieszeniu i zostaje w wierszu.' }
+            dataAfterSuspendDays: { type: integer, minimum: 30, maximum: 90, description: 'Efektywne RETENTION_DAYS (dni od zawieszenia do maila ostrzegawczego), dociśnięte do 30–90. Ta sama liczba co PUT 200 value.dataAfterSuspendDays. + DELETION_WARNING_DAYS do purge jest liczone przy zawieszeniu i zostaje w wierszu subskrypcji.' }
             bounds: { $ref: '#/components/schemas/AdminLimitBounds' }
-            defaults: { $ref: '#/components/schemas/AdminLimitValues' }
+            defaults: { $ref: '#/components/schemas/AdminLimitDefaults' }
             version: { type: integer, minimum: 0 }
         admins:
           type: array
@@ -3655,7 +3659,19 @@ components:
         apkFiles: { type: integer, minimum: 1, maximum: 10 }
         apkStorageMb: { type: integer, minimum: 50, maximum: 2000 }
         fileDays: { type: integer, minimum: 1, maximum: 90 }
-        dataAfterSuspendDays: { type: integer, minimum: 30, maximum: 90 }
+        dataAfterSuspendDays: { type: integer, minimum: 30, maximum: 90, description: 'Wartość efektywna, dociśnięta do 30–90. PUT 200 value używa tego schematu.' }
+    AdminLimitDefaults:
+      type: object
+      description: 'Wartości z env, bez override i bez dociskania retencji.'
+      required: [buildsPerDay, apkFiles, apkStorageMb, fileDays, dataAfterSuspendDays]
+      properties:
+        buildsPerDay: { type: integer, minimum: 1, maximum: 20 }
+        apkFiles: { type: integer, minimum: 1, maximum: 10 }
+        apkStorageMb: { type: integer, minimum: 50, maximum: 2000 }
+        fileDays: { type: integer, minimum: 1, maximum: 90 }
+        dataAfterSuspendDays:
+          type: integer
+          description: 'Surowe RETENTION_DAYS, gdy jest liczbą całkowitą (także poza 30–90). Wartość niebędąca liczbą całkowitą (abc, 10.5) nie wywala startu: config bierze domyślne 60 i loguje ostrzeżenie, więc to pole też ma 60.'
     AdminLimitBound:
       type: object
       required: [min, max]

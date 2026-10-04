@@ -243,6 +243,63 @@ describe('admin limits: retencja dociśnięta do 30–90', () => {
   });
 });
 
+describe('admin limits: PUT zwraca efektywną retencję', () => {
+  it('ciało 10 albo 29 → 422 validation_failed i brak zapisu (kontrakt, nie ciche dociskanie)', async () => {
+    h = await createHarness();
+    const a = await makeAdmin(h);
+    for (const raw of [10, 29]) {
+      const res = await putLimits(h, a.token, { version: 0, dataAfterSuspendDays: raw });
+      expect(res.status, String(raw)).toBe(422);
+      expect(res.json.code).toBe('validation_failed');
+      expect(res.json.errors[0]).toEqual({ field: 'dataAfterSuspendDays', code: 'min', message: 'Must be at least 30' });
+      expect(res.json.bounds.dataAfterSuspendDays).toEqual({ min: 30, max: 90 });
+    }
+    expect(await limitsRow(h)).toBeUndefined();
+    expect(await auditCount(h)).toBe(0);
+  });
+
+  it('200 z PUT przy RETENTION_DAYS 10 albo 29 pokazuje 30, tak samo jak późniejszy GET; env nie jest zapisywany', async () => {
+    for (const env of ['10', '29']) {
+      const hh = await createHarness({ env: { RETENTION_DAYS: env } });
+      try {
+        const a = await makeAdmin(hh);
+        const put = await putLimits(hh, a.token, { version: 0, buildsPerDay: 2 });
+        expect(put.status, env).toBe(200);
+        expect(put.json.value.dataAfterSuspendDays, env).toBe(30);
+        const get = await hh.api('GET', '/v1/admin/settings', { token: a.token });
+        expect(get.json.limits.dataAfterSuspendDays, env).toBe(put.json.value.dataAfterSuspendDays);
+        const row = (await limitsRow(hh))?.value as { version?: number; buildsPerDay?: number; dataAfterSuspendDays?: number };
+        expect(row, env).toMatchObject({ version: 1, buildsPerDay: 2 });
+        expect(row, env).not.toHaveProperty('dataAfterSuspendDays');
+      } finally {
+        await hh.close();
+      }
+    }
+  });
+
+  it('wiersz z retencją 29: udany PUT zapisuje 30 i 200 jest zgodne z GET', async () => {
+    h = await createHarness();
+    const a = await makeAdmin(h);
+    await h.ctx.db.query(
+      `INSERT INTO admin_settings(key, value, updated_at) VALUES ('limits', $1::jsonb, now())`,
+      [JSON.stringify({ version: 0, dataAfterSuspendDays: 29 })],
+    );
+    const put = await putLimits(h, a.token, { version: 0, buildsPerDay: 2 });
+    expect(put.status).toBe(200);
+    expect(put.json.value.dataAfterSuspendDays).toBe(30);
+    expect(put.json.value.buildsPerDay).toBe(2);
+    const get = await h.api('GET', '/v1/admin/settings', { token: a.token });
+    expect(get.json.limits.dataAfterSuspendDays).toBe(30);
+    const row = (await limitsRow(h))?.value as { version: number; buildsPerDay: number; dataAfterSuspendDays: number };
+    expect(row).toMatchObject({ version: 1, buildsPerDay: 2, dataAfterSuspendDays: 30 });
+    const meta = (await h.ctx.db.query(`SELECT meta FROM audit_log WHERE action='admin.limits.updated'`)).rows[0].meta as { changes: Array<{ field: string; from: number; to: number }> };
+    expect(meta.changes).toEqual(expect.arrayContaining([
+      { field: 'buildsPerDay', from: 3, to: 2 },
+      { field: 'dataAfterSuspendDays', from: 29, to: 30 },
+    ]));
+  });
+});
+
 describe('admin limits: podgląd pojemności', () => {
   it('bez plików source=assumed; z plikiem measured; accounts 0 jest ok, duża liczba jest over; podgląd niczego nie zapisuje', async () => {
     h = await createHarness();
@@ -381,8 +438,18 @@ describe('admin limits: zgodność OpenAPI', () => {
     expect(byLimit.properties.dataAfterSuspendDays.description).toContain('0');
     expect(spec.components.schemas.Problem.properties.code.description).toContain('stale_version');
     expect(spec.components.schemas.AdminLimitsPreviewRequest.properties.accounts.maximum).toBe(1_000_000);
+    expect(spec.components.schemas.AdminLimitsPut.properties.dataAfterSuspendDays).toMatchObject({ minimum: 30, maximum: 90 });
+    expect(spec.components.schemas.AdminLimitValues.properties.dataAfterSuspendDays).toMatchObject({ minimum: 30, maximum: 90 });
+    expect(spec.components.schemas.AdminLimitDefaults.properties.dataAfterSuspendDays.minimum).toBeUndefined();
+    expect(spec.components.schemas.AdminLimitDefaults.properties.dataAfterSuspendDays.maximum).toBeUndefined();
+    expect(spec.components.schemas.AdminSettings.properties.limits.properties.defaults.$ref).toBe('#/components/schemas/AdminLimitDefaults');
+    expect(JSON.stringify(put)).toContain('dociśnięte do 30–90');
+    expect(JSON.stringify(put)).toContain('nie ciche dociskanie');
     expect(diff).toContain('109 ścieżek, 125 operacji');
     expect(diff).toContain('admin.limits.updated');
+    expect(diff).toContain('nie ciche dociskanie');
+    expect(diff).toContain('niebędące liczbą całkowitą');
+    expect(diff).toContain('AdminLimitDefaults');
     expect(readFileSync(new URL('../../docs/schema.sql', import.meta.url), 'utf8')).toContain('panel_role');
   });
 });

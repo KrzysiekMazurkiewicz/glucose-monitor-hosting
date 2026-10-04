@@ -4,6 +4,9 @@
  * env (`AAPS_*`, `RETENTION_DAYS`) zostaje wartością domyślną. Zapis z panelu nie może wyjść poza granice.
  * `dataAfterSuspendDays` przy odczycie efektywnym jest dociśnięte do 30–90 (RODO): env albo wiersz
  * poza oknem nie skraca i nie wydłuża retencji. Start aplikacji tego nie odrzuca.
+ * PUT 200 zwraca ten sam zestaw co płaskie pola GET. Ciało poza 30–90 to 422, nie ciche dociskanie.
+ * Zapis: tylko pola z ciała, które przeszły walidację. Env nie jest dopisywany. Override już poza oknem
+ * jest przy udanym PUT przepisywany na wartość dociśniętą.
  *
  * Granice są węższe albo równe walidacji env:
  *   buildsPerDay        1..20     ⊂ AAPS_BUILDS_PER_DAY 1..100
@@ -17,6 +20,7 @@
 import { statfs } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { Ctx } from '../ctx.js';
+import { RETENTION_DAYS_DEFAULT } from '../domain/retention-days.js';
 import { withTx } from '../db.js';
 import { audit } from './audit.js';
 import { ProblemError } from './errors.js';
@@ -122,9 +126,13 @@ export async function readAdminLimits(ctx: Ctx): Promise<{ values: LimitValues; 
   return { ...loaded, defaults, bounds: LIMIT_BOUNDS };
 }
 
-/** Dociśnięcie dni retencji do okna panelu. Czysta funkcja, bez logu. */
+/**
+ * Dociśnięcie dni retencji do okna panelu. Czysta funkcja, bez logu.
+ * NaN i ±Infinity nie przechodzą: to nie jest liczba dni, więc fallback do domyślnych 60 (nie do krawędzi 30/90).
+ */
 export function clampDataAfterSuspendDays(days: number): number {
   const { min, max } = LIMIT_BOUNDS.dataAfterSuspendDays;
+  if (!Number.isFinite(days)) return RETENTION_DAYS_DEFAULT;
   if (days < min) return min;
   if (days > max) return max;
   return days;
@@ -142,8 +150,8 @@ export async function effectiveAdminLimits(ctx: Ctx): Promise<LimitValues> {
   const values = (await readAdminLimits(ctx)).values;
   const raw = values.dataAfterSuspendDays;
   const applied = clampDataAfterSuspendDays(raw);
-  if (applied === raw) return values;
-  if (retentionClampWarned.get(ctx.db) !== raw) {
+  if (Object.is(applied, raw)) return values;
+  if (!Object.is(retentionClampWarned.get(ctx.db), raw)) {
     retentionClampWarned.set(ctx.db, raw);
     ctx.log.warn(
       { field: 'dataAfterSuspendDays', from: raw, to: applied, min: LIMIT_BOUNDS.dataAfterSuspendDays.min, max: LIMIT_BOUNDS.dataAfterSuspendDays.max },
@@ -226,9 +234,19 @@ export async function updateAdminLimits(ctx: Ctx, adminId: string, body: unknown
       throw new ProblemError(409, 'stale_version', 'Limits were updated in another session', { version: stored.version });
     }
     const before = merge(defaults, stored);
-    const nextStored: Stored = { version: stored.version + 1, values: { ...stored.values, ...values } };
+    const nextValues: Partial<LimitValues> = { ...stored.values, ...values };
+    // Polityka zapisu: ciało poza 30–90 nie dochodzi tutaj (422 wyżej). Override już leżący poza oknem
+    // jest przepisywany na wartość dociśniętą, żeby wiersz zgadzał się z odczytem. Env nie jest dopisywany.
+    if (nextValues.dataAfterSuspendDays !== undefined) {
+      nextValues.dataAfterSuspendDays = clampDataAfterSuspendDays(nextValues.dataAfterSuspendDays);
+    }
+    const nextStored: Stored = { version: stored.version + 1, values: nextValues };
     const after = merge(defaults, nextStored);
-    const changes = (Object.keys(values) as LimitField[])
+    const touched = new Set<LimitField>(Object.keys(values) as LimitField[]);
+    if (stored.values.dataAfterSuspendDays !== undefined && !Object.is(stored.values.dataAfterSuspendDays, nextValues.dataAfterSuspendDays)) {
+      touched.add('dataAfterSuspendDays');
+    }
+    const changes = [...touched]
       .filter((f) => before[f] !== after[f])
       .map((f) => ({ field: f, from: before[f], to: after[f] }));
     const payload = { version: nextStored.version, ...nextStored.values };
@@ -241,10 +259,11 @@ export async function updateAdminLimits(ctx: Ctx, adminId: string, body: unknown
       actorType: 'admin', actorId: adminId, action: 'admin.limits.updated', entityType: 'admin_settings', entityId: LIMITS_KEY,
       meta: { version: nextStored.version, changes },
     });
-    return { value: after, version: nextStored.version };
+    return nextStored.version;
   });
   invalidateAdminLimits(ctx.db);
-  return saved;
+  // 200 to ten sam zestaw co płaskie pola GET: retencja dociśnięta, także gdy źródłem jest samo env.
+  return { value: await effectiveAdminLimits(ctx), version: saved };
 }
 
 const MB = 1024 * 1024;
