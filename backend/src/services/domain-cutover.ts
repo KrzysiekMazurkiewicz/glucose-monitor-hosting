@@ -353,7 +353,8 @@ export async function runDomainCutover(o: {
         }
         continue;
       }
-      if (blocked(row)) continue;
+      // rollback jest całkowity: zawieszona subskrypcja go nie blokuje (wiersz mógł zostać zawieszony już po migracji)
+      if (skip(row) || outOfOnly(row)) continue;
       result.examined++;
       await guard(row, async () => {
         if (!isHostName(row.legacy_host!) || !legacyLabelMatches(row.subdomain, row.legacy_host!, hostSuffixes(o.config)) || (o.config.legacyBaseDomain && !hostOnDomain(row.legacy_host!, o.config.legacyBaseDomain))) {

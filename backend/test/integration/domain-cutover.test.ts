@@ -275,6 +275,31 @@ describe('domain cutover (pliki Traefika + baza, bez HTTP do Nightscouta)', () =
     expect(lines).toContainEqual(expect.objectContaining({ subdomain: 'nowy', result: 'no-legacy-host' }));
   });
 
+  it('rollback cofa też instancję zawieszoną po migracji; --expire stopped czyści tylko bazę', async () => {
+    await running('wstrz');
+    await running('stoppy2', 'stopped');
+    const old = new FileRouteWriter({ dir, baseDomain: 'old.example', hostSuffix: '-gh', entryPoint: 'web', tls: false, middlewares: ['only-npm@file'] });
+    await old.writeRoute('wstrz');
+    await old.writeRoute('stoppy2');
+    expect((await go('migrate', false)).changed).toBe(2);
+    await h.ctx.db.query(`UPDATE subscriptions SET status='suspended' WHERE id = (SELECT subscription_id FROM instances WHERE subdomain='wstrz')`);
+    const rolled = await go('rollback', false);
+    expect(rolled.held).toEqual([]);
+    expect(await row('wstrz')).toMatchObject({ canonical_host: 'wstrz-gh.old.example', legacy_host: null, legacy_until: null });
+    expect(await row('stoppy2')).toMatchObject({ canonical_host: 'stoppy2-gh.old.example', legacy_host: null });
+    expect(await readFile(fileOf('wstrz'), 'utf8')).not.toContain('wstrz.glucarehub.com');
+
+    await h.ctx.db.query(`UPDATE subscriptions SET status='active' WHERE id = (SELECT subscription_id FROM instances WHERE subdomain='wstrz')`);
+    expect((await go('migrate', false)).changed).toBe(2);
+    h.clock.advanceDays(61);
+    const fileBefore = await readFile(fileOf('stoppy2'), 'utf8');
+    const expired = await go('expire', false, h.clock.now());
+    expect(expired.changed).toBe(2);
+    expect(await row('stoppy2')).toMatchObject({ legacy_host: null, legacy_until: null, canonical_host: 'stoppy2.glucarehub.com' });
+    expect(await readFile(fileOf('stoppy2'), 'utf8')).toBe(fileBefore);
+    expect(await readFile(fileOf('wstrz'), 'utf8')).not.toContain('ns-wstrz-legacy');
+  });
+
   it('rollback odrzuca legacy spoza etykiety instancji i spoza LEGACY_BASE_DOMAIN', async () => {
     await running('anna');
     const until = new Date(h.clock.now().getTime() + 60 * DAY);
