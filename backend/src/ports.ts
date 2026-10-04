@@ -122,14 +122,21 @@ export interface TelegramUpdate {
   /** imię / nazwa z Telegrama (do listy odbiorców) */
   name: string;
   text?: string;
-  /** naciśnięty przycisk pod wiadomością */
-  callback?: { id: string; data: string };
+  /** naciśnięty przycisk pod wiadomością; `messageId` = `callback_query.message.message_id` */
+  callback?: { id: string; data: string; messageId?: number };
 }
 export type TelegramButton = { text: string; data?: string; url?: string };
 export type TelegramSendResult = { ok: true; messageId: number } | { ok: false; error: 'blocked' | 'failed' };
+/** `not_modified` = treść ta sama; `gone` = usunięta albo starsza niż 48 h. Wynik nie niesie tokenu ani opisu z API. */
+export type TelegramEditResult = { ok: true } | { ok: false; error: 'not_modified' | 'gone' | 'failed' };
 export interface TelegramBot {
   /** `html`: tekst z <b>…</b> (reszta escapowana); przyciski z `data` w pierwszym rzędzie, z `url` (https) w drugim */
   send(chatId: string, text: string, buttons?: TelegramButton[], opts?: { html?: boolean }): Promise<TelegramSendResult>;
+  /**
+   * editMessageText tej samej wiadomości: `parse_mode` i `reply_markup` jak w send. Nie rzuca; błąd edycji (wiadomość
+   * niezmieniona, usunięta, starsza niż 48 h) wraca jako kod, bez tokenu i bez opisu Telegrama.
+   */
+  edit(chatId: string, messageId: number, text: string, buttons?: TelegramButton[], opts?: { html?: boolean }): Promise<TelegramEditResult>;
   /**
    * long polling bez webhooka (QNAP nie ma publicznego adresu); `offset` = ostatnie updateId + 1. `timeoutSec` = ile
    * Telegram trzyma zapytanie bez nowych wiadomości (0 = od razu); `signal` przerywa czekanie (zatrzymanie procesu).

@@ -197,10 +197,11 @@ heal_stale_running() {
 }
 
 # Konfiguracja mongodump/mongorestore. Hasło czyta jq z pliku (--rawfile), nie z argv.
+# -r jest wymagane: filtr zwraca string. Bez -r jq zapisuje zacytowany JSON, a mongosh nic nie drukuje.
 write_mongo_tools_config() {
   local dest=$1
   umask 077
-  jq -Rn --rawfile pass "$SECRETS/mongo.pass" \
+  jq -Rnr --rawfile pass "$SECRETS/mongo.pass" \
     --arg user "${MONGO_USER:?}" --arg host "${MONGO_HOST:?}" --arg port "${MONGO_PORT:?}" --arg auth "${MONGO_AUTHDB:?}" '
       ($pass | gsub("[\r\n]"; "")) as $p
       | "uri: " + ("mongodb://\($user|@uri):\($p|@uri)@\($host):\($port)/?authSource=\($auth|@uri)" | tojson)
@@ -209,10 +210,11 @@ write_mongo_tools_config() {
 }
 
 # Skrypt mongosh: hasło tylko w pliku 600, uruchamiany jako `mongosh --file` (bez URI w argv).
+# -r jak wyżej: inaczej plik to jeden string JSON i listDatabases nie zwraca baz ns_*.
 write_mongo_list_js() {
   local dest=$1
   umask 077
-  jq -Rn --rawfile pass "$SECRETS/mongo.pass" \
+  jq -Rnr --rawfile pass "$SECRETS/mongo.pass" \
     --arg user "${MONGO_USER:?}" --arg host "${MONGO_HOST:?}" --arg port "${MONGO_PORT:?}" --arg auth "${MONGO_AUTHDB:?}" '
       ($pass | gsub("[\r\n]"; "")) as $p
       | ("mongodb://\($user|@uri):\($p|@uri)@\($host):\($port)/?authSource=\($auth|@uri)") as $uri

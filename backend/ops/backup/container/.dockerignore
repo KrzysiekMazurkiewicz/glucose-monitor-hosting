@@ -1,3 +1,4 @@
+# Obraz dostaje tylko scripts/. Szablony secrets.example/ i sekrety z hosta tu nie wchodzą.
 *
 !scripts
 !scripts/**

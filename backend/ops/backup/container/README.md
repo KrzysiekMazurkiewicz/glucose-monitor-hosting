@@ -25,17 +25,33 @@ Na dysku (`BACKUP_DISK_DIR`) musi leżeć pusty plik `.glucobackup-marker`. Bez 
 
 ## Sekrety
 
-W gicie zostaje tylko `secrets/*.example`. Katalog `secrets/` jest w `.gitignore`.
+Kontener czyta prawdziwe pliki tylko z `$BACKUP_HOST_DIR/secrets/` (montowanie `:ro` na `/run/secrets`). Ta ścieżka na hoście się nie zmienia.
 
-| Plik (chmod 600) | Rola |
-|---|---|
-| `restic.pass` | hasło repozytoriów restic. Kontener czyta je jako `RESTIC_PASSWORD_FILE`. Nie ustawiaj `RESTIC_PASSWORD`. |
-| `pgpass` | hasło Postgresa (`PGPASSFILE`, format libpq). Nie ustawiaj `PGPASSWORD`. |
-| `pg.env` | `PGHOST=postgres`, port, użytkownik, baza, ścieżka `PGPASSFILE`. Bez hasła. |
-| `mongo.pass` | jedna linia, hasło Mongo. |
-| `mongo.env` | `MONGO_HOST=mongo` i reszta bez hasła. |
-| `rclone.conf` | remote `gdrive`. Bez tego pliku Google Drive jest `not_configured` (kopia na dysk i tak powstaje). |
-| `alert.to`, `resend.key` | opcjonalny mail z kontenera. Brak plików = alarm tylko w `alarms` manifestu i w panelu (`BACKUP_ALERT_EMAIL`). |
+W repozytorium szablony leżą w `secrets.example/`, nie w katalogu o nazwie `secrets`. Paczka stagingu odrzuca każdy katalog `secrets`, także gdy w środku są same wzory. Kopiujesz szablony na hosta i zdejmujesz sufiks `.example`, potem `chmod 600`:
+
+```sh
+mkdir -p "$BACKUP_HOST_DIR/secrets"
+cp backend/ops/backup/container/secrets.example/* "$BACKUP_HOST_DIR/secrets/"
+(
+  cd "$BACKUP_HOST_DIR/secrets"
+  for f in *.example; do mv "$f" "${f%.example}"; done
+  chmod 600 *
+)
+```
+
+`restic.pass` nie ma wzoru w repo. Wygeneruj go na hoście (`head -c 32 /dev/urandom | base64 > "$BACKUP_HOST_DIR/secrets/restic.pass" && chmod 600 "$BACKUP_HOST_DIR/secrets/restic.pass"`) i trzymaj kopię poza NAS-em.
+
+Hasła baz nie są w `pg.env` ani w `mongo.env`. Te dwa pliki to parametry połączenia bez hasła. Hasła są osobno:
+
+| Plik na hoście `$BACKUP_HOST_DIR/secrets/` (chmod 600) | Wzór w repo (`secrets.example/`) | Rola |
+|---|---|---|
+| `pgpass` | `pgpass.example` | hasło Postgresa, format libpq (`host:port:baza:użytkownik:hasło`). Kontener ustawia `PGPASSFILE` na ten plik. Nie ustawiaj `PGPASSWORD` i nie wkładaj hasła do `pg.env`. |
+| `mongo.pass` | `mongo.pass.example` | jedna linia: hasło Mongo. Nie wkładaj go do `mongo.env`. |
+| `restic.pass` | — (wygeneruj lokalnie, nie trzymaj wzoru z hasłem) | hasło repozytoriów restic. Kontener czyta je jako `RESTIC_PASSWORD_FILE`. Nie ustawiaj `RESTIC_PASSWORD`. |
+| `pg.env` | `pg.env.example` | `PGHOST=postgres`, port, użytkownik, baza, ścieżka `PGPASSFILE`. Bez hasła. |
+| `mongo.env` | `mongo.env.example` | `MONGO_HOST=mongo` i reszta bez hasła. |
+| `rclone.conf` | `rclone.conf.example` | remote `gdrive`. Bez tego pliku Google Drive jest `not_configured` (kopia na dysk i tak powstaje). |
+| `alert.to`, `resend.key` | — | opcjonalny mail z kontenera. Brak plików = alarm tylko w `alarms` manifestu i w panelu (`BACKUP_ALERT_EMAIL`). |
 
 `pg_dump` i `mongodump` łączą się po sieci compose (`postgres` / `mongo` na `glucohost-staging-back`). Hasło nie wchodzi do argumentów tych programów: Postgres przez `PGPASSFILE`, Mongo przez plik konfiguracyjny pisany z `mongo.pass`.
 
@@ -68,7 +84,14 @@ mkdir -p "$D/state" "$D/requests" "$D/work" "$D/private" "$D/secrets" "$DISK"
 touch "$DISK/.glucobackup-marker"
 chown -R 1000:100 "$D" "$DISK"
 chmod 700 "$D/secrets" "$D/private" "$D/work"
-# pliki sekretów: wzory w secrets/*.example, chmod 600
+# Szablony z repo (secrets.example/), na hoście bez sufiksu .example. Ścieżka hosta zostaje $D/secrets.
+cp secrets.example/* "$D/secrets/"
+(
+  cd "$D/secrets"
+  for f in *.example; do mv "$f" "${f%.example}"; done
+  chmod 600 *
+)
+# restic.pass nie ma wzoru: head -c 32 /dev/urandom | base64 > "$D/secrets/restic.pass" && chmod 600 "$D/secrets/restic.pass"
 # init repozytorium (hasło tylko z pliku):
 #   restic -r "$DISK/restic" --password-file "$D/secrets/restic.pass" init
 export BACKUP_HOST_DIR=$D BACKUP_DISK_DIR=$DISK STAGING_DIR=/absolutna/sciezka/staging VAULT_DIR=/absolutna/sciezka/vault

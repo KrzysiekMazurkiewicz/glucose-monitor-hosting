@@ -16,6 +16,39 @@ function slowFetch(ms: number, result: unknown = { ok: true, result: [] }) {
   return { f, calls };
 }
 
+describe('HttpTelegramBot: editMessageText', () => {
+  const token = '123456789:AAHsecret-token-value-not-for-logs';
+
+  it('wysyła editMessageText z parse_mode HTML i reply_markup; z callbacku bierze message_id', async () => {
+    const { f, calls } = slowFetch(0, { ok: true, result: { message_id: 4 } });
+    const bot = new HttpTelegramBot(token, f, 50);
+    expect(await bot.edit('9', 4, '<b>hi</b>', [{ text: 'Cofnij', data: 'u:12' }], { html: true })).toEqual({ ok: true });
+    expect(calls[0]!.url).toBe(`https://api.telegram.org/bot${token}/editMessageText`);
+    expect(calls[0]!.body).toEqual({
+      chat_id: '9', message_id: 4, text: '<b>hi</b>', disable_web_page_preview: true, parse_mode: 'HTML',
+      reply_markup: { inline_keyboard: [[{ text: 'Cofnij', callback_data: 'u:12' }]] },
+    });
+    const updates = slowFetch(0, { ok: true, result: [{ update_id: 8, callback_query: { id: 'c1', data: 'a:12', from: { first_name: 'Ola' }, message: { message_id: 44, chat: { id: 5 } } } }] });
+    const bot2 = new HttpTelegramBot('T', updates.f, 50);
+    expect(await bot2.updates(0)).toEqual([{ updateId: 8, chatId: '5', name: 'Ola', callback: { id: 'c1', data: 'a:12', messageId: 44 } }]);
+  });
+
+  it('„message is not modified”, wiadomość usunięta i starsza niż 48 h oraz wyjątek z tokenem w URL wracają jako kod bez tokenu', async () => {
+    const describeAs = (description: string) => {
+      const { f } = slowFetch(0, { ok: false, description });
+      return new HttpTelegramBot(token, f, 50).edit('1', 2, 't', []);
+    };
+    expect(await describeAs('Bad Request: message is not modified')).toEqual({ ok: false, error: 'not_modified' });
+    expect(await describeAs('Bad Request: message to edit not found')).toEqual({ ok: false, error: 'gone' });
+    expect(await describeAs("Bad Request: message can't be edited")).toEqual({ ok: false, error: 'gone' });
+    const boom = (async (url: string) => { throw new Error(`connect ECONNREFUSED ${url}`); }) as unknown as typeof fetch;
+    const failed = await new HttpTelegramBot(token, boom, 50).edit('1', 2, 't', []);
+    expect(failed).toEqual({ ok: false, error: 'failed' });
+    expect(JSON.stringify(failed)).not.toContain(token);
+    expect(JSON.stringify(failed)).not.toContain('api.telegram.org');
+  });
+});
+
 describe('HttpTelegramBot: long polling getUpdates', () => {
   it('przekazuje timeout do Telegrama (max 50 s), a własny limit czasu ma dłuższy niż czekanie', async () => {
     const { f, calls } = slowFetch(0, { ok: true, result: [{ update_id: 7, message: { chat: { id: 5 }, from: { first_name: 'Ola' }, text: '/start' } }] });

@@ -1,4 +1,4 @@
-import type { TelegramBot, TelegramButton, TelegramSendResult, TelegramUpdate } from '../ports.js';
+import type { TelegramBot, TelegramButton, TelegramEditResult, TelegramSendResult, TelegramUpdate } from '../ports.js';
 
 /**
  * Atrapa bota: zapamiętuje wysłane wiadomości; testy dokładają przychodzące (`push`), blokują czaty (`blocked`) i psują
@@ -6,7 +6,12 @@ import type { TelegramBot, TelegramButton, TelegramSendResult, TelegramUpdate } 
  */
 export class FakeTelegramBot implements TelegramBot {
   readonly sent: { chatId: string; text: string; buttons: TelegramButton[]; html: boolean }[] = [];
+  readonly edits: { chatId: string; messageId: number; text: string; buttons: TelegramButton[]; html: boolean }[] = [];
   readonly answers: { id: string; text: string }[] = [];
+  /** następna edycja kończy się tym kodem i nie zmienia zapisanej wiadomości */
+  editError: 'not_modified' | 'gone' | 'failed' | null = null;
+  /** następna edycja rzuca (np. sieć); treść wyjątku nie może wyciec do logu wyżej */
+  editThrow: Error | null = null;
   readonly blocked = new Set<string>();
   readonly failing = new Set<string>();
   readonly updateCalls: { offset: number; timeoutSec?: number }[] = [];
@@ -29,6 +34,18 @@ export class FakeTelegramBot implements TelegramBot {
     const messageId = this.sent.length;
     await this.onSent?.(chatId);
     return { ok: true, messageId };
+  }
+
+  async edit(chatId: string, messageId: number, text: string, buttons: TelegramButton[] = [], opts?: { html?: boolean }): Promise<TelegramEditResult> {
+    this.edits.push({ chatId, messageId, text, buttons: buttons.map((b) => ({ ...b })), html: !!opts?.html });
+    if (this.editThrow) throw this.editThrow;
+    if (this.editError) return { ok: false, error: this.editError };
+    const msg = this.sent[messageId - 1];
+    if (!msg || msg.chatId !== chatId) return { ok: false, error: 'gone' };
+    msg.text = text;
+    msg.buttons = buttons.map((b) => ({ ...b }));
+    msg.html = !!opts?.html;
+    return { ok: true };
   }
 
   async updates(offset: number, opts?: { timeoutSec?: number; signal?: AbortSignal }): Promise<TelegramUpdate[]> {

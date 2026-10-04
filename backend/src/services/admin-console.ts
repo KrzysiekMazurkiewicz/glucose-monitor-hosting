@@ -463,7 +463,7 @@ export async function adminSettings(ctx: Ctx) {
   const admins = (await ctx.db.query(`SELECT email FROM accounts WHERE role='admin' AND deleted_at IS NULL ORDER BY created_at, id`)).rows as { email: string }[];
   const a = ctx.config.aaps;
   return {
-    seats: { total: cap.total, taken: cap.taken, waitlist: cap.waitlist },
+    seats: { total: cap.total, taken: cap.taken, waitlist: cap.waitlist, max: computeMaxInstances(ctx.config.capacity) },
     prices: tierPrices(plans),
     trialDays,
     limits: {
@@ -490,7 +490,11 @@ export async function adminUpdateSeats(ctx: Ctx, adminId: string, total: number)
   const hardware = computeMaxInstances(ctx.config.capacity);
   const cap = await capacitySnapshot(ctx);
   if (!Number.isInteger(total) || total < cap.taken || total > hardware) {
-    throw new ProblemError(422, 'validation_failed', 'Seat limit is out of range', { errors: [{ field: 'total', code: total < cap.taken ? 'min' : 'max', message: total < cap.taken ? `Must be at least ${cap.taken}` : `Must be at most ${hardware}` }] });
+    const belowTaken = total < cap.taken;
+    throw new ProblemError(422, 'validation_failed', 'Seat limit is out of range', {
+      ...(total > hardware ? { max: hardware } : {}),
+      errors: [{ field: 'total', code: belowTaken ? 'min' : 'max', message: belowTaken ? `Must be at least ${cap.taken}` : `Must be at most ${hardware}` }],
+    });
   }
   const now = ctx.clock.now();
   await ctx.db.query(

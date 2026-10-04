@@ -1,10 +1,26 @@
-import type { TelegramBot, TelegramButton, TelegramSendResult, TelegramUpdate } from '../ports.js';
+import type { TelegramBot, TelegramButton, TelegramEditResult, TelegramSendResult, TelegramUpdate } from '../ports.js';
 
 /*
- * Bot API Telegrama (https://core.telegram.org/bots/api): sendMessage z przyciskami, getUpdates (long polling – bez
- * webhooka, bo węzeł nie musi mieć publicznego adresu) i answerCallbackQuery. Token nie trafia do logów ani błędów.
+ * Bot API Telegrama (https://core.telegram.org/bots/api): sendMessage i editMessageText z przyciskami, getUpdates
+ * (long polling – bez webhooka, bo węzeł nie musi mieć publicznego adresu) i answerCallbackQuery. Token nie trafia
+ * do logów ani błędów (wyjątek z fetcha niesie URL z tokenem – łapiemy go tutaj i zwracamy tylko krótki kod).
  */
 type Fetch = typeof fetch;
+
+function inlineKeyboard(buttons?: TelegramButton[]) {
+  return [
+    (buttons ?? []).filter((b) => b.data).map((b) => ({ text: b.text, callback_data: b.data })),
+    (buttons ?? []).filter((b) => b.url).map((b) => ({ text: b.text, url: b.url })),
+  ].filter((r) => r.length);
+}
+
+/** Opis z Bot API → krótki kod. Sam opis nie wraca wyżej (nie logujemy go – mógłby przyrosnąć do URL z tokenem). */
+function editError(description: string): 'not_modified' | 'gone' | 'failed' {
+  const d = description.toLowerCase();
+  if (d.includes('not modified')) return 'not_modified';
+  if (d.includes('not found') || d.includes("can't be edited") || d.includes('can not be edited') || d.includes('message_id_invalid')) return 'gone';
+  return 'failed';
+}
 
 export class HttpTelegramBot implements TelegramBot {
   constructor(private readonly token: string, private readonly f: Fetch = fetch, private readonly timeoutMs = 10_000) {}
@@ -21,10 +37,7 @@ export class HttpTelegramBot implements TelegramBot {
   }
 
   async send(chatId: string, text: string, buttons?: TelegramButton[], opts?: { html?: boolean }): Promise<TelegramSendResult> {
-    const rows = [
-      (buttons ?? []).filter((b) => b.data).map((b) => ({ text: b.text, callback_data: b.data })),
-      (buttons ?? []).filter((b) => b.url).map((b) => ({ text: b.text, url: b.url })),
-    ].filter((r) => r.length);
+    const rows = inlineKeyboard(buttons);
     try {
       const r = await this.call('sendMessage', {
         chat_id: chatId, text, disable_web_page_preview: true,
@@ -34,6 +47,20 @@ export class HttpTelegramBot implements TelegramBot {
       if (r.json?.ok) return { ok: true, messageId: Number(r.json.result?.message_id) };
       // 403: użytkownik zablokował bota albo usunął czat
       return { ok: false, error: r.status === 403 ? 'blocked' : 'failed' };
+    } catch {
+      return { ok: false, error: 'failed' };
+    }
+  }
+
+  async edit(chatId: string, messageId: number, text: string, buttons?: TelegramButton[], opts?: { html?: boolean }): Promise<TelegramEditResult> {
+    try {
+      const r = await this.call('editMessageText', {
+        chat_id: chatId, message_id: messageId, text, disable_web_page_preview: true,
+        ...(opts?.html ? { parse_mode: 'HTML' } : {}),
+        reply_markup: { inline_keyboard: inlineKeyboard(buttons) },
+      });
+      if (r.json?.ok) return { ok: true };
+      return { ok: false, error: editError(String(r.json?.description ?? '')) };
     } catch {
       return { ok: false, error: 'failed' };
     }
@@ -57,7 +84,7 @@ export class HttpTelegramBot implements TelegramBot {
           chatId: String(msg?.chat?.id ?? from.id ?? ''),
           name: [from.first_name, from.last_name].filter(Boolean).join(' ') || (from.username ? `@${from.username}` : 'Telegram'),
           ...(typeof u.message?.text === 'string' ? { text: u.message.text } : {}),
-          ...(u.callback_query ? { callback: { id: String(u.callback_query.id), data: String(u.callback_query.data ?? '') } } : {}),
+          ...(u.callback_query ? { callback: { id: String(u.callback_query.id), data: String(u.callback_query.data ?? ''), ...(u.callback_query.message?.message_id != null ? { messageId: Number(u.callback_query.message.message_id) } : {}) } } : {}),
         };
       }).filter((u) => u.chatId);
     } catch {
