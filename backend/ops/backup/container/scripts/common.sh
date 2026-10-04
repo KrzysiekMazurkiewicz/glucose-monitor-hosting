@@ -1,0 +1,254 @@
+#!/bin/bash
+# Wspólne funkcje kontenera kopii GlucoHost.
+# Hasło restic: wyłącznie plik RESTIC_PASSWORD_FILE. Nigdy RESTIC_PASSWORD (ani w logu, ani w manifeście).
+# Hasła Postgres/Mongo: pliki (PGPASSFILE, secrets/mongo.pass), nie argumenty pg_dump/mongodump.
+set -u -o pipefail
+
+unset RESTIC_PASSWORD RESTIC_PASSWORD_COMMAND || true
+unset PGPASSWORD || true
+
+export TZ="${TZ:-Europe/Warsaw}"
+CTL=${BACKUP_CTL_DIR:-/ctl}
+STATE=$CTL/state
+MANIFEST=$STATE/manifest.json
+REQ=$CTL/requests
+WORKROOT=$CTL/work
+export WORK=$WORKROOT/staging
+PRIVATE=$CTL/private
+SECRETS=${SECRETS_DIR:-/run/secrets}
+BACKUP_DIR=${BACKUP_DIR:-/backup}
+REPO_A=${REPO_A:-$BACKUP_DIR/restic}
+REPO_B=${REPO_B:-}
+PASS_FILE=${RESTIC_PASSWORD_FILE:-${PASS_FILE:-$SECRETS/restic.pass}}
+export RESTIC_PASSWORD_FILE=$PASS_FILE
+SRC_GH=${SRC_GH:-/src/gh}
+SRC_VAULT=${SRC_VAULT:-/src/vault}
+HOSTTAG=${HOSTTAG:-glucohost-backup}
+KEEP_DAILY=${KEEP_DAILY:-7}
+KEEP_WEEKLY=${KEEP_WEEKLY:-4}
+KEEP_MONTHLY=${KEEP_MONTHLY:-6}
+APP_DIR=${APP_DIR:-/app}
+export RESTIC_CACHE_DIR=${RESTIC_CACHE_DIR:-$PRIVATE/restic-cache}
+export RCLONE_CONFIG=${RCLONE_CONFIG:-$PRIVATE/rclone.conf}
+export PGPASSFILE=${PGPASSFILE:-$SECRETS/pgpass}
+
+mkdir -p "$STATE" "$REQ" "$WORKROOT" "$PRIVATE" "$RESTIC_CACHE_DIR" 2>/dev/null || true
+umask 077
+
+log() { printf '%s [%s] %s\n' "$(date -u +%FT%TZ)" "${LOG_TAG:-backup}" "$*"; }
+now_utc() { date -u +%FT%TZ; }
+
+ra() { TZ=UTC restic -r "$REPO_A" --password-file "$RESTIC_PASSWORD_FILE" "$@"; }
+rb() { TZ=UTC restic -r "$REPO_B" --password-file "$RESTIC_PASSWORD_FILE" "$@"; }
+
+# Rodzaj kopii zgodny z enum panelu (daily|weekly|monthly|manual|unknown). Czas: Europe/Warsaw.
+kind_for() {
+  if [ "$1" = manual ]; then echo manual; return; fi
+  if [ "$(date +%d)" = 01 ]; then echo monthly
+  elif [ "$(date +%u)" = 7 ]; then echo weekly
+  else echo daily
+  fi
+}
+
+load_env() {
+  set -a
+  # shellcheck disable=SC1090
+  [ -f "$SECRETS/pg.env" ] && . "$SECRETS/pg.env"
+  # shellcheck disable=SC1090
+  [ -f "$SECRETS/mongo.env" ] && . "$SECRETS/mongo.env"
+  set +a
+  # Plik env nie może przemycić hasła do środowiska procesu.
+  if [ -n "${PGPASSWORD:-}" ]; then
+    unset PGPASSWORD
+    log "PGPASSWORD z pliku zignorowane — hasło Postgresa tylko przez PGPASSFILE"
+  fi
+  unset RESTIC_PASSWORD RESTIC_PASSWORD_COMMAND || true
+  export RESTIC_PASSWORD_FILE=$PASS_FILE
+  export PGPASSFILE="${PGPASSFILE:-$SECRETS/pgpass}"
+}
+
+validate_keep() {
+  local n name
+  for name in KEEP_DAILY KEEP_WEEKLY KEEP_MONTHLY; do
+    n=${!name}
+    case "$n" in
+      ''|*[!0-9]*) log "zła retencja $name"; return 1 ;;
+    esac
+  done
+}
+
+# B włączone? rclone: wymaga niepustego secrets/rclone.conf. Kopia robocza tokenu jest w private/, nie w state/ (panel go nie widzi).
+b_enabled() {
+  [ -n "$REPO_B" ] || return 1
+  case "$REPO_B" in
+    rclone:*)
+      [ -s "$SECRETS/rclone.conf" ] || return 1
+      if [ ! -f "$RCLONE_CONFIG" ] || [ "$SECRETS/rclone.conf" -nt "$RCLONE_CONFIG" ]; then
+        cp -f "$SECRETS/rclone.conf" "$RCLONE_CONFIG" && chmod 600 "$RCLONE_CONFIG"
+      fi
+      ;;
+  esac
+  return 0
+}
+
+# Dysk kopii musi być prawdziwym dyskiem, nie warstwą zapisu kontenera. BACKUP_FS_CHECK=0 tylko dla testów z atrapami.
+gate() {
+  export GATE_ERR=""
+  if [ ! -f "$BACKUP_DIR/.glucobackup-marker" ]; then GATE_ERR="marker_missing"; return 1; fi
+  if [ "${BACKUP_FS_CHECK:-1}" != 0 ]; then
+    local fst
+    fst=$(stat -f -c %T "$BACKUP_DIR" 2>/dev/null || echo unknown)
+    case "$fst" in
+      tmpfs|overlayfs|overlay|ramfs|rootfs) GATE_ERR="backup_dir_on_$fst"; return 1 ;;
+    esac
+  fi
+  if [ ! -s "$RESTIC_PASSWORD_FILE" ]; then GATE_ERR="restic_pass_missing"; return 1; fi
+  if [ ! -s "$PGPASSFILE" ]; then GATE_ERR="pgpass_missing"; return 1; fi
+  if [ ! -s "$SECRETS/mongo.pass" ]; then GATE_ERR="mongo_pass_missing"; return 1; fi
+  if [ ! -s "$SECRETS/pg.env" ] || [ ! -s "$SECRETS/mongo.env" ]; then GATE_ERR="db_env_missing"; return 1; fi
+  return 0
+}
+
+# Zapis atomowy: plik tymczasowy w tym samym katalogu + mv.
+atomic_write() {
+  local tmp
+  tmp=$(mktemp "$STATE/.manifest.XXXXXX") || return 1
+  if ! cat >"$tmp"; then rm -f "$tmp"; return 1; fi
+  chmod 644 "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$MANIFEST"
+}
+
+manifest_init() {
+  [ -s "$MANIFEST" ] && return 0
+  printf '%s\n' '{"version":1,"generated_at":null,"storage":null,"backups":[],"last_run":null,"last_restore_test":null,"last_request":null,"alarms":[],"errors":[]}' | atomic_write
+}
+
+manifest_set() {
+  (
+    flock 8
+    manifest_init
+    local out
+    out=$(jq "$@" "$MANIFEST") || exit 1
+    printf '%s\n' "$out" | atomic_write
+  ) 8>"$STATE/manifest.lock"
+}
+
+# Jedna linia, bez haseł, tokenów i URI. Nie wstawiaj tu treści plików sekretów (trafiłaby do argv seda).
+sanitize() {
+  tr '\n' ' ' | sed -E \
+    -e 's/(password|PASSWORD|passwd|secret|token|Bearer|api[_-]?key|client_secret|access_token|refresh_token)["'\'' ]*[:=][^[:space:]]*/\1=***/Ig' \
+    -e 's#mongodb(\+srv)?://[^[:space:]]+#mongodb://***#g' \
+    -e 's#postgres(ql)?://[^[:space:]]+#postgres://***#g' \
+    | cut -c1-300
+}
+
+# generated_at zostaje null, gdy ostatni przebieg jest błędem: parser panelu (isHostBackupStale)
+# traktuje null jako nieaktualne, więc świeża kopia z celem ok nie gasi pigułki „Aktualna”.
+refresh_manifest() {
+  local A B bstate=disabled
+  A=$(ra snapshots --host "$HOSTTAG" --json 2>>"$PRIVATE/last.err") || { log "refresh: snapshots A failed"; return 1; }
+  [ -n "$A" ] || A='[]'
+  if b_enabled; then
+    if B=$(rb snapshots --host "$HOSTTAG" --json 2>>"$PRIVATE/last.err"); then bstate=ok; else B='[]'; bstate=error; fi
+    [ -n "$B" ] || B='[]'
+  else
+    B='[]'
+  fi
+  manifest_set --argjson a "$A" --argjson b "$B" --arg bstate "$bstate" --arg now "$(now_utc)" '
+    def kind: (.tags // []) as $t
+      | if ($t|index("manual")) then "manual" elif ($t|index("monthly")) then "monthly"
+        elif ($t|index("weekly")) then "weekly" elif ($t|index("daily")) then "daily" else "unknown" end;
+    def utc: sub("\\.[0-9]+"; "") | sub("[+]00:00$"; "Z") | if endswith("Z") then . else . end;
+    def bytes: if (.summary.total_bytes_processed | type) == "number" then (.summary.total_bytes_processed | floor) else null end;
+    (($b // []) | map([.id, .original] | map(select(. != null))) | flatten) as $bids
+    | .generated_at = (if (.last_run.status // "") == "error" then null else $now end)
+    | .storage = {external_disk: "ok",
+                  google_drive: (if $bstate=="ok" then "ok" elif $bstate=="error" then "error" else "not_configured" end)}
+    | .backups = ((($a // []) | map(select((.id | type) == "string" and (.id | test("^[0-9a-fA-F]{64}$")))) | sort_by(.time) | reverse | .[:60]) | map(
+        . as $s | {
+          id: (.short_id // .id[0:8]),
+          sha256: .id,
+          time_utc: (.time | utc),
+          kind: kind,
+          tags: (.tags // []),
+          size_bytes: bytes,
+          targets: {external_disk: "ok",
+                    google_drive: (if $bstate=="error" then "error"
+                                   elif ($bstate=="ok" and any($bids[]; . == $s.id)) then "ok"
+                                   else "missing" end)},
+          error: null }))'
+}
+
+# Przerwany przebieg zostawia status running — panel odrzuca wtedy „Zrób kopię teraz”.
+heal_stale_running() {
+  [ -s "$MANIFEST" ] || return 0
+  [ "$(jq -r '.last_run.status // empty' "$MANIFEST" 2>/dev/null || true)" = running ] || return 0
+  local k
+  k=$(jq -r '.last_run.kind // "unknown"' "$MANIFEST" 2>/dev/null || echo unknown)
+  case "$k" in daily|weekly|monthly|manual|unknown) ;; *) k=unknown ;; esac
+  log "last_run: przerwany przebieg oznaczony jako błąd"
+  manifest_set --arg t "$(now_utc)" --arg k "$k" '
+    .generated_at = null
+    | .last_run.status = "error"
+    | .last_run.finished_utc = $t
+    | .last_run.kind = $k
+    | .last_run.error = "przebieg przerwany (restart albo zabity proces)"
+  '
+}
+
+# Konfiguracja mongodump/mongorestore. Hasło czyta jq z pliku (--rawfile), nie z argv.
+write_mongo_tools_config() {
+  local dest=$1
+  umask 077
+  jq -Rn --rawfile pass "$SECRETS/mongo.pass" \
+    --arg user "${MONGO_USER:?}" --arg host "${MONGO_HOST:?}" --arg port "${MONGO_PORT:?}" --arg auth "${MONGO_AUTHDB:?}" '
+      ($pass | gsub("[\r\n]"; "")) as $p
+      | "uri: " + ("mongodb://\($user|@uri):\($p|@uri)@\($host):\($port)/?authSource=\($auth|@uri)" | tojson)
+    ' >"$dest"
+  chmod 600 "$dest"
+}
+
+# Skrypt mongosh: hasło tylko w pliku 600, uruchamiany jako `mongosh --file` (bez URI w argv).
+write_mongo_list_js() {
+  local dest=$1
+  umask 077
+  jq -Rn --rawfile pass "$SECRETS/mongo.pass" \
+    --arg user "${MONGO_USER:?}" --arg host "${MONGO_HOST:?}" --arg port "${MONGO_PORT:?}" --arg auth "${MONGO_AUTHDB:?}" '
+      ($pass | gsub("[\r\n]"; "")) as $p
+      | ("mongodb://\($user|@uri):\($p|@uri)@\($host):\($port)/?authSource=\($auth|@uri)") as $uri
+      | "const m = new Mongo(\($uri|tojson));\nconst res = m.getDB(\"admin\").adminCommand({listDatabases:1, nameOnly:true});\nconst names = (res.databases || []).map(function(d){ return d.name; }).filter(function(n){ return /^ns_[A-Za-z0-9_]+$/.test(n); });\nprint(names.join(\"\\n\"));\n"
+    ' >"$dest"
+  chmod 600 "$dest"
+}
+
+# Alarm mailowy (Resend). Brak plików = tylko log, bez treści sekretów. Klucz nie trafia do argv curla (plik nagłówka).
+send_alarm() {
+  local kind=$1 subj=$2 body=$3 f="$STATE/alarm-$1.ts" now last to key from hf code
+  now=$(date +%s)
+  if [ -f "$f" ]; then
+    last=$(cat "$f")
+    [ $((now - last)) -lt "${ALARM_THROTTLE_S:-21600}" ] && return 0
+  fi
+  to=$( [ -r "$SECRETS/alert.to" ] && tr -d '\r\n ' <"$SECRETS/alert.to" || true )
+  key=$(tr -d '\r\n ' <"$SECRETS/resend.key" 2>/dev/null || true)
+  from=$(grep -E '^MAIL_FROM=' "$SRC_GH/backend/deploy/staging/.env.staging" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "\"'\r" || true)
+  if [ -z "$to" ] || [ -z "$key" ] || [ -z "$from" ]; then
+    log "ALARM[$kind] bez wysyłki: brak alert.to, resend.key albo MAIL_FROM"
+    return 1
+  fi
+  if [ -n "${ALARM_DRY_RUN:-}" ]; then
+    log "ALARM[$kind] dry-run (bez wysyłki)"
+    return 0
+  fi
+  local payload
+  payload=$(jq -n --arg f "$from" --arg t "$to" --arg s "$subj" --arg b "$body" '{from:$f,to:[$t],subject:$s,text:$b}')
+  hf=$(mktemp "$PRIVATE/hdr.XXXXXX")
+  printf 'Authorization: Bearer %s\nContent-Type: application/json\n' "$key" >"$hf"
+  key=""
+  code=$(curl -s -o /dev/null -w '%{http_code}' -m 20 -X POST https://api.resend.com/emails -H @"$hf" -d "$payload" || true)
+  rm -f "$hf"
+  payload=""
+  if [ "$code" = "200" ] || [ "$code" = "201" ]; then echo "$now" >"$f"; log "ALARM[$kind] wysłany (HTTP $code)"; return 0; fi
+  log "ALARM[$kind] błąd wysyłki (HTTP $code)"
+  return 1
+}

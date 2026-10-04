@@ -1,0 +1,90 @@
+# Kontener kopii zapasowych (zalecany na QNAP)
+
+Obraz `glucohost-backup` (restic + rclone + supercronic, uid 1000, bez docker.sock, bez portów). Kopia jest poza aplikacją. Panel tylko czyta `state/manifest.json` i zapisuje zlecenia w `requests/`.
+
+Wersje przypięte w `Dockerfile`: Postgres `16.14-bookworm` (digest manifestu amd64), restic 0.19.1, rclone 1.75.1, supercronic 0.2.49, mongodb-database-tools 100.19.1, mongosh 2.12.0. Sumy SHA-256 są sprawdzane przy budowaniu obrazu.
+
+## Układ `BACKUP_HOST_DIR`
+
+Domyślnie `./host-backup` **względem tego pliku compose**. W stagingu domyślne `./host-backup` jest względem `deploy/staging`. Na hoście ustaw tę samą ścieżkę absolutną w obu miejscach (wzorzec zmiennych: `backup.env.example`).
+
+| Ścieżka na hoście | W kontenerze | Kto czyta |
+|---|---|---|
+| `$BACKUP_HOST_DIR/state/` | `/ctl/state` | API tylko `manifest.json` (`:ro` w compose stagingu) |
+| `$BACKUP_HOST_DIR/requests/` | `/ctl/requests` | API zapisuje `run-now.json` i `delete-<id>.json` |
+| `$BACKUP_HOST_DIR/work/` | `/ctl/work` | tylko kontener (zrzuty; kasowane po przebiegu) |
+| `$BACKUP_HOST_DIR/private/` | `/ctl/private` | tylko kontener (kopia robocza `rclone.conf`, log narzędzi) |
+| `$BACKUP_HOST_DIR/secrets/` | `/run/secrets` (`:ro`) | tylko kontener |
+| `$BACKUP_DISK_DIR` (domyślnie `./host-backup/disk`) | `/backup` | repozytorium restic na dysku |
+| `$STAGING_DIR` | `/src/gh` (`:ro`) | `.env.staging` i compose — tylko odczyt |
+| `$VAULT_DIR` | `/src/vault` (`:ro`) | vault — tylko odczyt |
+
+W repozytorium jest `manifest.json` jako **przykład kształtu** (szkielet). Żywy plik powstaje w `state/manifest.json`. `state/` nie może zawierać sekretów: panel montuje go do API.
+
+Na dysku (`BACKUP_DISK_DIR`) musi leżeć pusty plik `.glucobackup-marker`. Bez niego kontener nie robi kopii (żeby nie pisać w przypadkowy katalog).
+
+## Sekrety
+
+W gicie zostaje tylko `secrets/*.example`. Katalog `secrets/` jest w `.gitignore`.
+
+| Plik (chmod 600) | Rola |
+|---|---|
+| `restic.pass` | hasło repozytoriów restic. Kontener czyta je jako `RESTIC_PASSWORD_FILE`. Nie ustawiaj `RESTIC_PASSWORD`. |
+| `pgpass` | hasło Postgresa (`PGPASSFILE`, format libpq). Nie ustawiaj `PGPASSWORD`. |
+| `pg.env` | `PGHOST=postgres`, port, użytkownik, baza, ścieżka `PGPASSFILE`. Bez hasła. |
+| `mongo.pass` | jedna linia, hasło Mongo. |
+| `mongo.env` | `MONGO_HOST=mongo` i reszta bez hasła. |
+| `rclone.conf` | remote `gdrive`. Bez tego pliku Google Drive jest `not_configured` (kopia na dysk i tak powstaje). |
+| `alert.to`, `resend.key` | opcjonalny mail z kontenera. Brak plików = alarm tylko w `alarms` manifestu i w panelu (`BACKUP_ALERT_EMAIL`). |
+
+`pg_dump` i `mongodump` łączą się po sieci compose (`postgres` / `mongo` na `glucohost-staging-back`). Hasło nie wchodzi do argumentów tych programów: Postgres przez `PGPASSFILE`, Mongo przez plik konfiguracyjny pisany z `mongo.pass`.
+
+Żadna wartość sekretu nie powinna trafić do logu kontenera ani do `manifest.json`.
+
+## Harmonogram (Europe/Warsaw)
+
+- 01:00 codziennie: kopia. Tagi: `daily`, w niedzielę także `weekly`, 1. dnia miesiąca także `monthly`. Potem kopia repozytorium na Google Drive (`restic copy`) i retencja **7 dziennych / 4 tygodniowe / 6 miesięcznych**. `prune` w niedzielę.
+- co minutę: zlecenia panelu. „Zrób kopię teraz” startuje w tej minucie.
+- co godzinę o :05: alarm, gdy brak udanej kopii dłużej niż 26 h, brak znacznika dysku albo ostatni test odtworzenia się nie udał.
+- niedziela 05:30: `restic check --read-data-subset=10%` i test odtworzenia (tymczasowy Postgres + `mongorestore --dryRun`).
+
+„Usuń” nie skasuje ostatniej kopii, która została na dysku.
+
+## Manifest a panel
+
+Plik jest zgodny ze schematem `HostBackupManifest` (Ajv w API). Zapis jest atomowy (plik tymczasowy w `state/` + `mv`).
+
+Po kopii zakończonej błędem `last_run.status` = `error`, a `generated_at` = `null`. Parser panelu traktuje `generated_at: null` jako kopię nieaktualną, także gdy w `backups` została wcześniejsza kopia z celem `ok`. Pigułka nie pokazuje wtedy „Aktualna”. Udany następny przebieg ustawia `generated_at` i status `ok` albo `partial` (dysk udał się, Google Drive nie).
+
+HEALTHCHECK jest czerwony, gdy `manifest.json` jest starszy niż 26 h albo stan awarii jest oznaczony (`last_run.status=error`, nieudany test odtworzenia, `storage.external_disk=error`).
+
+## Przygotowanie katalogów
+
+```sh
+cd backend/ops/backup/container
+D=/absolutna/sciezka/host-backup          # ta sama wartość co BACKUP_HOST_DIR w .env.staging
+DISK=/absolutna/sciezka/dysk-kopii        # np. punkt montowania USB
+mkdir -p "$D/state" "$D/requests" "$D/work" "$D/private" "$D/secrets" "$DISK"
+touch "$DISK/.glucobackup-marker"
+chown -R 1000:100 "$D" "$DISK"
+chmod 700 "$D/secrets" "$D/private" "$D/work"
+# pliki sekretów: wzory w secrets/*.example, chmod 600
+# init repozytorium (hasło tylko z pliku):
+#   restic -r "$DISK/restic" --password-file "$D/secrets/restic.pass" init
+export BACKUP_HOST_DIR=$D BACKUP_DISK_DIR=$DISK STAGING_DIR=/absolutna/sciezka/staging VAULT_DIR=/absolutna/sciezka/vault
+docker compose up -d --build
+```
+
+Sieć `glucohost-staging-back` musi już istnieć (compose stagingu). Kontener dostaje drugą sieć z wyjściem na internet, bo rclone i opcjonalny Resend nie przejdą przez sieć `internal`.
+
+## Odtworzenie
+
+Hasło repozytorium trzymaj też poza NAS-em. Bez niego snapshoty są nieczytelne.
+
+```sh
+export RESTIC_PASSWORD_FILE=/sciezka/restic.pass
+restic -r /sciezka/do/dysku/restic snapshots --host glucohost-backup
+restic -r /sciezka/do/dysku/restic restore <id> --target /sciezka/odtworzone
+```
+
+Z Google Drive: remote `gdrive` i `restic -r rclone:gdrive:glucohost-restic`. W odtworzonym drzewie są `postgres.dump` (format custom, `pg_restore`), `mongo-ns_*.archive`, `config/` (w tym `.env.staging` z `ENCRYPTION_KEY`) i vault.

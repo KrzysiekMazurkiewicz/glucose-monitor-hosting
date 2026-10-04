@@ -1,0 +1,3 @@
+# jq jest w pojedynczych cudzysłowach celowo (SC2016). trap wygląda na martwy kod (SC2317).
+# . "$APP_DIR/common.sh" i pliki env są dynamiczne (SC1091). A && B || true jest świadome (SC2015).
+disable=SC1091,SC2016,SC2317,SC2015

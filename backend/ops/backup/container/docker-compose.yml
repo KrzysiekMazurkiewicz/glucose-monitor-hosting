@@ -1,0 +1,87 @@
+# Kontener kopii zapasowych. Nie uruchamiać, dopóki katalogi i pliki sekretów nie istnieją (README.md).
+# Żadnych haseł w tym pliku — tylko ścieżki. Ta sama BACKUP_HOST_DIR co w compose stagingu (ścieżka absolutna).
+name: glucohost-backup
+services:
+  backup:
+    build: .
+    image: glucohost-backup:restic-0.19.1
+    container_name: glucohost-backup
+    restart: unless-stopped
+    init: true
+    user: "1000:100"
+    mem_limit: 768m
+    memswap_limit: 768m
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      TZ: Europe/Warsaw
+      BACKUP_CTL_DIR: /ctl
+      SECRETS_DIR: /run/secrets
+      BACKUP_DIR: /backup
+      REPO_A: /backup/restic
+      REPO_B: ${REPO_B:-rclone:gdrive:glucohost-restic}
+      RESTIC_PASSWORD_FILE: /run/secrets/restic.pass
+      PGPASSFILE: /run/secrets/pgpass
+      SRC_GH: /src/gh
+      SRC_VAULT: /src/vault
+      KEEP_DAILY: "7"
+      KEEP_WEEKLY: "4"
+      KEEP_MONTHLY: "6"
+      GOGC: "50"
+    volumes:
+      - type: bind
+        source: ${BACKUP_HOST_DIR:-./host-backup}/state
+        target: /ctl/state
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${BACKUP_HOST_DIR:-./host-backup}/requests
+        target: /ctl/requests
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${BACKUP_HOST_DIR:-./host-backup}/work
+        target: /ctl/work
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${BACKUP_HOST_DIR:-./host-backup}/private
+        target: /ctl/private
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${BACKUP_DISK_DIR:-./host-backup/disk}
+        target: /backup
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${BACKUP_HOST_DIR:-./host-backup}/secrets
+        target: /run/secrets
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${STAGING_DIR:-./staging}
+        target: /src/gh
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${VAULT_DIR:-./vault}
+        target: /src/vault
+        read_only: true
+        bind: { create_host_path: false }
+    networks: [staging_back, egress]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    healthcheck:
+      test: ["CMD", "/app/healthcheck.sh"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
+networks:
+  # Ta sama sieć co Postgres i Mongo stagingu (internal). Stąd pg_dump/mongodump widzą nazwy postgres i mongo.
+  staging_back:
+    external: true
+    name: ${BACKUP_NETWORK:-glucohost-staging-back}
+  # Wyjście na internet dla rclone (Google Drive) i opcjonalnego maila. Sieć stagingu jest internal i sama go nie da.
+  egress:
+    name: ${BACKUP_EGRESS_NETWORK:-glucohost-backup-egress}

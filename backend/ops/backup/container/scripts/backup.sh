@@ -1,0 +1,193 @@
+#!/bin/bash
+# Użycie: backup.sh [scheduled|manual]
+# Kopia Postgres + Mongo (ns_*) + konfiguracja, restic na dysk i (gdy jest rclone.conf) kopia na Google Drive.
+APP_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+export APP_DIR
+# shellcheck source=common.sh
+. "$APP_DIR/common.sh"
+export LOG_TAG=backup
+MODE=${1:-scheduled}
+case "$MODE" in
+  scheduled|manual) ;;
+  *) log "nieznany tryb"; exit 2 ;;
+esac
+
+if [ -z "${LOCK_HELD:-}" ]; then
+  exec 9>"$STATE/run.lock"
+  if ! flock -n 9; then log "inny job w toku - pomijam"; exit 0; fi
+fi
+
+heal_stale_running || true
+KIND=$(kind_for "$MODE")
+START=$(now_utc)
+T0=$(date +%s)
+: >"$PRIVATE/last.err"
+
+cleanup() { rm -rf "$WORK" "$PRIVATE"/mongo.* "$PRIVATE"/list-ns.js "$PRIVATE"/backup.json; }
+trap cleanup EXIT
+
+fail() { # kind stage msg started
+  local kind=$1 stage=$2 msg started=$4
+  msg=$(printf '%s' "$3" | sanitize)
+  log "FAIL stage=$stage: $msg"
+  manifest_set --arg t "$(now_utc)" --arg k "$kind" --arg s "$stage" --arg m "$msg" --arg st "$started" '
+    .generated_at = null
+    | .last_run = {kind:$k, started_utc:$st, finished_utc:$t, status:"error", stage:$s, error:(if $m=="" then null else $m end)}
+    | .errors = (((.errors // []) + [{time_utc:$t, stage:$s, error:(if $m=="" then null else $m end)}]) | .[-20:])
+  ' || log "nie udało się zapisać manifestu błędu"
+  # Treść błędu zostaje w manifeście (po sanitize). Mail nie powtarza jej, żeby nie rozesłać resztek z logu narzędzia.
+  send_alarm "backup_failed" "[GlucoHost backup] błąd kopii" "Kopia zakończyła się błędem. Panel pokaże awarię (kopia nieaktualna). Szczegóły: log kontenera." || true
+  exit 1
+}
+errtail() { tail -c 400 "$PRIVATE/last.err" 2>/dev/null | sanitize || true; }
+warn() { WARN="${WARN:-}$1; "; log "WARN: $1"; }
+
+if ! gate; then fail "$KIND" gate "$GATE_ERR" "$START"; fi
+load_env
+validate_keep || fail "$KIND" config "zła retencja" "$START"
+manifest_init
+manifest_set --arg k "$KIND" --arg st "$START" \
+  '.last_run={kind:$k,started_utc:$st,finished_utc:null,status:"running",stage:"start",error:null}'
+
+rm -rf "$WORK"
+mkdir -p "$WORK/config"
+
+# 1. repo A
+if ! ra cat config >/dev/null 2>>"$PRIVATE/last.err"; then
+  log "inicjalizacja repo A"
+  ra init >>"$PRIVATE/last.err" 2>&1 || fail "$KIND" repo_a "restic init A: $(errtail)" "$START"
+fi
+
+# 2. Postgres — sieć compose (PGHOST z pg.env), hasło tylko z PGPASSFILE
+log "pg_dump"
+psql -X -At -F $'\t' -v ON_ERROR_STOP=1 >"$WORK/pg_row_counts.tsv" 2>>"$PRIVATE/last.err" <<'SQL' || fail "$KIND" pg_counts "psql: $(errtail)" "$START"
+SELECT format('SELECT %L, count(*) FROM %I.%I', schemaname||'.'||tablename, schemaname, tablename)
+FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema') ORDER BY schemaname, tablename \gexec
+SQL
+pg_dump -Fc -Z0 -f "$WORK/postgres.dump" 2>>"$PRIVATE/last.err" || fail "$KIND" pg_dump "pg_dump: $(errtail)" "$START"
+pg_restore -l "$WORK/postgres.dump" >/dev/null 2>>"$PRIVATE/last.err" || fail "$KIND" pg_dump "pg_restore -l: $(errtail)" "$START"
+
+# 3. Mongo — tylko bazy ns_* stagingu. URI w pliku konfiguracyjnym, nie w argv.
+log "mongodump"
+MCFG=$PRIVATE/mongo.yml
+write_mongo_tools_config "$MCFG" || fail "$KIND" mongodump "konfiguracja mongo" "$START"
+LISTJS=$PRIVATE/list-ns.js
+write_mongo_list_js "$LISTJS" || fail "$KIND" mongodump "lista baz mongo" "$START"
+DBS=$(mongosh --quiet --norc --nodb --file "$LISTJS" 2>>"$PRIVATE/last.err") || fail "$KIND" mongodump "listDatabases: $(errtail)" "$START"
+NDB=0
+while IFS= read -r d; do
+  [ -n "$d" ] || continue
+  case "$d" in
+    ns_[A-Za-z0-9_]*) ;;
+    *) continue ;;
+  esac
+  mongodump --config="$MCFG" --db="$d" --archive="$WORK/mongo-$d.archive" --quiet 2>>"$PRIVATE/last.err" \
+    || fail "$KIND" mongodump "mongodump: $(errtail)" "$START"
+  NDB=$((NDB + 1))
+done <<< "$DBS"
+rm -f "$MCFG" "$LISTJS"
+[ "$NDB" -gt 0 ] || fail "$KIND" mongodump "brak baz ns_*" "$START"
+log "mongodump: $NDB baz"
+
+# 4. konfiguracja (w środku snapshotu restic; nie w manifeście)
+log "konfiguracja"
+D=$SRC_GH/backend/deploy/staging
+cfg() { # źródło cel [req]
+  if [ -f "$1" ]; then
+    mkdir -p "$(dirname "$WORK/config/$2")"
+    cp -p "$1" "$WORK/config/$2" 2>>"$PRIVATE/last.err" || fail "$KIND" config "cp: $(errtail)" "$START"
+  elif [ "${3:-}" = req ]; then
+    fail "$KIND" config "brak wymaganego pliku konfiguracji" "$START"
+  else
+    warn "brak opcjonalnego pliku konfiguracji"
+  fi
+}
+cfg "$D/.env.staging" deploy-staging/.env.staging req
+cfg "$D/.env.testmode" deploy-staging/.env.testmode req
+shopt -s nullglob
+for f in "$D"/docker-compose*.yml; do
+  cfg "$f" "deploy-staging/$(basename "$f")"
+done
+shopt -u nullglob
+cfg "$D/build-front.sh" deploy-staging/build-front.sh
+cfg "$SRC_GH/docker-compose.aaps.yml" glucohost-staging/docker-compose.aaps.yml
+if [ -d "$APP_DIR" ]; then
+  mkdir -p "$WORK/config/backup-ctl"
+  cp -a "$APP_DIR" "$WORK/config/backup-ctl/scripts" 2>>"$PRIVATE/last.err" || true
+fi
+[ -d "$SRC_VAULT" ] || fail "$KIND" config "brak vaultu" "$START"
+jq -n --arg t "$(now_utc)" --arg mode "$KIND" \
+  --arg r "$(restic version 2>/dev/null | awk 'NR==1{print $2}')" \
+  --arg pg "$(pg_dump --version 2>/dev/null | awk '{print $3}')" \
+  --arg mt "$(mongodump --version 2>/dev/null | awk 'NR==1{print $NF}')" \
+  '{created_utc:$t,mode:$mode,restic:$r,pg_dump:$pg,mongodump:$mt,contents:["postgres.dump","mongo-<db>.archive","pg_row_counts.tsv","config/","vault"]}' \
+  >"$WORK/meta.json"
+
+# 5. restic backup -> A
+log "restic backup -> A"
+if [ "$MODE" = manual ]; then TAGS=(--tag manual)
+else
+  TAGS=(--tag daily)
+  [ "$(date +%u)" = 7 ] && TAGS+=(--tag weekly)
+  [ "$(date +%d)" = 01 ] && TAGS+=(--tag monthly)
+fi
+ra backup --host "$HOSTTAG" "${TAGS[@]}" --exclude '*.bak-*' --exclude '/dev/shm' --json -q "$WORK" "$SRC_VAULT" \
+  >"$PRIVATE/backup.json" 2>>"$PRIVATE/last.err"
+RC=$?
+if [ "$RC" -ne 0 ] && [ "$RC" -ne 3 ]; then fail "$KIND" restic_backup "restic backup rc=$RC: $(errtail)" "$START"; fi
+[ "$RC" -eq 3 ] && warn "restic: część plików nieczytelna"
+SUM=$(jq -c 'select(.message_type=="summary")' "$PRIVATE/backup.json" | tail -1)
+[ -n "$SUM" ] || fail "$KIND" restic_backup "brak podsumowania snapshotu" "$START"
+SNAP=$(printf '%s' "$SUM" | jq -r '.snapshot_id')
+[[ "$SNAP" =~ ^[0-9a-fA-F]{64}$ ]] || fail "$KIND" restic_backup "zły identyfikator snapshotu" "$START"
+SHORT=${SNAP:0:8}
+
+# 6. kopia A -> B
+BSTATUS=disabled
+if b_enabled; then
+  log "restic copy A -> B"
+  BSTATUS=ok
+  if ! rb cat config >/dev/null 2>>"$PRIVATE/last.err"; then
+    rb init --from-repo "$REPO_A" --from-password-file "$RESTIC_PASSWORD_FILE" --copy-chunker-params >>"$PRIVATE/last.err" 2>&1 \
+      || { BSTATUS=error; warn "init repo B"; }
+  fi
+  if [ "$BSTATUS" = ok ]; then
+    rb copy --from-repo "$REPO_A" --from-password-file "$RESTIC_PASSWORD_FILE" >>"$PRIVATE/last.err" 2>&1 \
+      || { BSTATUS=error; warn "restic copy"; }
+  fi
+else
+  log "repo B nieskonfigurowane - pomijam Google Drive"
+fi
+
+# 7. retencja 7 dziennych / 4 tygodniowe / 6 miesięcznych. Prune w niedzielę (scheduled) albo FORCE_PRUNE=1.
+log "retencja"
+PRUNE=0
+if [ "$MODE" = scheduled ] && { [ "$(date +%u)" = 7 ] || [ -n "${FORCE_PRUNE:-}" ]; }; then PRUNE=1; fi
+retain() {
+  "$1" forget --host "$HOSTTAG" --group-by host \
+    --keep-daily "$KEEP_DAILY" --keep-weekly "$KEEP_WEEKLY" --keep-monthly "$KEEP_MONTHLY" \
+    >>"$PRIVATE/last.err" 2>&1 || return 1
+  if [ "$PRUNE" -eq 1 ]; then "$1" prune >>"$PRIVATE/last.err" 2>&1 || return 1; fi
+}
+retain ra || fail "$KIND" retention "forget/prune A: $(errtail)" "$START"
+if [ "$BSTATUS" = ok ]; then retain rb || { BSTATUS=error; warn "forget/prune B"; }; fi
+
+# 8. manifest. refresh widzi jeszcze status running, więc generated_at = teraz (nie null po poprzednim błędzie).
+refresh_manifest || fail "$KIND" manifest "manifest: $(errtail)" "$START"
+STATUS=ok
+[ "$BSTATUS" = error ] && STATUS=partial
+T1=$(date +%s)
+echo "$T1" >"$STATE/last_success"
+WARN_SANITIZED=$(printf '%s' "${WARN:-}" | sanitize)
+manifest_set --arg k "$KIND" --arg st "$START" --arg t "$(now_utc)" --arg status "$STATUS" \
+  --arg sid "$SHORT" --arg full "$SNAP" --argjson d "$((T1 - T0))" --arg b "$BSTATUS" --arg w "$WARN_SANITIZED" '
+  .last_run = {
+    kind:$k, started_utc:$st, finished_utc:$t, duration_s:$d, status:$status, stage:"done",
+    error:(if $w=="" then null else $w end),
+    snapshot_id:$sid, snapshot_sha256:$full, repo_b:$b
+  }'
+log "OK status=$STATUS snapshot=$SHORT czas=$((T1 - T0))s"
+if [ "$STATUS" = partial ]; then
+  send_alarm "copy_b_failed" "[GlucoHost backup] kopia do Google Drive nieudana" "Snapshot jest na dysku, kopia na Google Drive się nie powiodła." || true
+fi
+exit 0

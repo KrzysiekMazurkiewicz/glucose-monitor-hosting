@@ -1,0 +1,5 @@
+# Czas lokalny kontenera (TZ=Europe/Warsaw).
+0 1 * * * /app/backup.sh scheduled
+* * * * * /app/requests.sh
+5 * * * * /app/alarm.sh
+30 5 * * 0 /app/restore-test.sh
