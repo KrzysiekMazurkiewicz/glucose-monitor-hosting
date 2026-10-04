@@ -297,7 +297,7 @@ export function PricingBoard({ full }: { full?: boolean }) {
       {plans.status === 'loading' && !plans.data ? (
         <div className="grid gap-5 md:grid-cols-3" aria-busy="true">
           {[0, 1, 2].map((i) => <Skeleton key={i} className="h-[420px]" />)}
-          <p className="sr-only" role="status">{t('pay_methods_loading')}</p>
+          <p className="sr-only" role="status">{t('pricing_loading')}</p>
         </div>
       ) : null}
       {plans.data ? (

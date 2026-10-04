@@ -15,7 +15,7 @@ import { local } from '@/lib/storage';
 import { cn } from '@/lib/utils';
 import { AapsSaleWarning, PlanFeatureTable } from './PlanFeatureTable';
 import { blocksPurchasableAaps, builderOffFromRunner, draftFrom, plansStamp, withHold } from './planFeatures';
-import { btnGhost, btnPrimary, card } from './shared';
+import { btnGhost, btnPrimary, card, useNarrow } from './shared';
 
 const CURRENCIES: Currency[] = ['EUR', 'PLN', 'USD'];
 const INTERVALS: BillingPeriod[] = ['month', 'year'];
@@ -332,7 +332,7 @@ export function PlanModules({ items, lang, onSaved }: { items: AdminPlanDto[]; l
               );
             })}
           </div>
-          <div role="tabpanel" id={`admin-plan-panel-${plan.id}`} aria-labelledby={`admin-plan-tab-${plan.id}`}>
+          <div role="tabpanel" className="min-w-0" id={`admin-plan-panel-${plan.id}`} aria-labelledby={`admin-plan-tab-${plan.id}`}>
             <Editor key={plan.id + ':' + plan.planVersion} plan={plan} plans={items} lang={lang} P={P} builderOff={builderOff} onSaved={onSaved} />
           </div>
         </>
@@ -344,6 +344,7 @@ export function PlanModules({ items, lang, onSaved }: { items: AdminPlanDto[]; l
 function Editor({ plan, plans, lang, P, builderOff, onSaved }: { plan: AdminPlanDto; plans: AdminPlanDto[]; lang: string; P: Copy; builderOff: boolean; onSaved: () => void }) {
   const api = useApi();
   const { toast } = useLive();
+  const narrow = useNarrow();
   const catalog = useMemo(() => {
     const map = new Map<string, PlanFeatureDto>();
     for (const p of plans) for (const f of p.features) if (!map.has(f.key)) map.set(f.key, f);
@@ -470,11 +471,49 @@ function Editor({ plan, plans, lang, P, builderOff, onSaved }: { plan: AdminPlan
     setConfirm(true);
   }
 
+  function priceCell(interval: BillingPeriod, currency: Currency) {
+    const locked = plus && interval === 'month';
+    const n = minorAt(interval, currency);
+    const invalid = !locked && !trial && !Number.isNaN(n) && n > 0 && n < MIN_CHARGE[currency];
+    const month = minorAt('month', currency);
+    const hint = interval === 'year' && month > 0 ? yearlyHintMinor(month) : null;
+    const period = interval === 'month' ? P.month : P.year;
+    return (
+      <div className="min-w-0">
+        <input
+          inputMode="decimal"
+          aria-label={`${plan.name} ${currency} ${period}`}
+          aria-invalid={invalid || undefined}
+          disabled={locked}
+          aria-describedby={locked ? 'plus-month-note' : undefined}
+          value={locked ? '' : cells[cellKey(interval, currency)]}
+          onChange={(e) => setCells((s) => ({ ...s, [cellKey(interval, currency)]: e.target.value }))}
+          className="h-10 w-full min-w-0 rounded-[8px] border border-border bg-surface px-2 text-foreground disabled:cursor-not-allowed disabled:bg-surface2"
+          data-testid={`admin-price-${plan.id}-${interval}-${currency}`}
+        />
+        {invalid ? <span className="mt-1 block text-[0.75rem] text-bad">{P.tooSmall}</span> : null}
+        {hint !== null ? (
+          <span className="mt-1 block break-words text-[0.75rem] text-muted" data-testid={`admin-hint-${currency}`}>
+            {fill(P.hint, { amount: formatMoney(hint, currency, lang) })}
+            <button
+              type="button"
+              className="mt-1 block text-left font-semibold text-primary underline"
+              onClick={() => setCells((s) => ({ ...s, [cellKey('year', currency)]: fromMinor(hint) }))}
+              data-testid={`admin-hint-apply-${currency}`}
+            >
+              {P.useHint}
+            </button>
+          </span>
+        ) : null}
+      </div>
+    );
+  }
+
   const shown = minorAt(view, viewCur);
   const previewFeatures = catalog.filter((f) => features.includes(f.key) && !isScreenFeatureKey(f.key));
   return (
-    <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_280px]">
-      <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); void save(); }} data-testid="admin-plan-editor">
+    <div className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_280px]">
+      <form className="grid min-w-0 gap-4" onSubmit={(e) => { e.preventDefault(); void save(); }} data-testid="admin-plan-editor">
         <label className="grid gap-1.5 text-[0.8rem] font-semibold">{P.name}
           <Input value={name} maxLength={80} onChange={(e) => setName(e.target.value)} data-testid="admin-plan-name" />
         </label>
@@ -482,9 +521,10 @@ function Editor({ plan, plans, lang, P, builderOff, onSaved }: { plan: AdminPlan
           <Input value={description} maxLength={500} onChange={(e) => setDescription(e.target.value)} />
         </label>
         <div className="flex flex-wrap gap-4">
-          <label className="flex items-center gap-2 text-[0.875rem] font-semibold">
+          <label className="flex min-w-0 items-center gap-2 text-[0.875rem] font-semibold">
             <input
               type="checkbox"
+              className="shrink-0"
               checked={active}
               disabled={builderOff && aapsOn && !active}
               aria-describedby={builderOff && aapsOn ? 'admin-aaps-sale' : undefined}
@@ -497,92 +537,77 @@ function Editor({ plan, plans, lang, P, builderOff, onSaved }: { plan: AdminPlan
                 setActive(e.target.checked);
               }}
             />
-            {P.active}
+            <span className="min-w-0">{P.active}</span>
           </label>
-          <label className="flex items-center gap-2 text-[0.875rem] font-semibold"><input type="checkbox" checked={recommended} onChange={(e) => setRecommended(e.target.checked)} />{P.recommended}</label>
+          <label className="flex min-w-0 items-center gap-2 text-[0.875rem] font-semibold"><input type="checkbox" className="shrink-0" checked={recommended} onChange={(e) => setRecommended(e.target.checked)} /><span className="min-w-0">{P.recommended}</span></label>
         </div>
         {trial ? (
           <label className="grid gap-1.5 text-[0.8rem] font-semibold">{P.trialDays}
             <Input type="number" min={1} max={90} value={days} onChange={(e) => setDays(e.target.value)} aria-invalid={badDays} />
           </label>
         ) : (
-          <fieldset className="m-0 grid gap-2 border-0 p-0" data-testid="admin-price-table">
+          <fieldset className="m-0 grid min-w-0 gap-2 border-0 p-0" data-testid="admin-price-table">
             <legend className="text-[0.8rem] font-semibold">{P.prices}</legend>
-            <p className="m-0 text-[0.8rem] text-muted">{P.pricesHint}</p>
-            {plus ? <p className="m-0 text-[0.9rem] font-semibold" id="plus-month-note" data-testid="admin-plus-month">{P.plusMonth}</p> : null}
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[520px] border-collapse text-[0.875rem]">
-                <caption className="sr-only">{P.prices}</caption>
-                <thead>
-                  <tr>
-                    <th scope="col" className="px-2 py-2 text-left">{P.prices}</th>
-                    {CURRENCIES.map((c) => <th key={c} scope="col" className="px-2 py-2 text-left">{c}</th>)}
-                  </tr>
-                </thead>
-                <tbody>
-                  {INTERVALS.map((interval) => (
-                    <tr key={interval} className="border-t border-border">
-                      <th scope="row" className="px-2 py-2 text-left">{interval === 'month' ? P.month : P.year}</th>
-                      {CURRENCIES.map((currency) => {
-                        const locked = plus && interval === 'month';
-                        const n = minorAt(interval, currency);
-                        const invalid = !locked && !trial && !Number.isNaN(n) && n > 0 && n < MIN_CHARGE[currency];
-                        const month = minorAt('month', currency);
-                        const hint = interval === 'year' && month > 0 ? yearlyHintMinor(month) : null;
-                        return (
-                          <td key={currency} className="px-2 py-2 align-top">
-                            <input
-                              inputMode="decimal"
-                              aria-label={`${plan.name} ${currency} ${interval === 'month' ? P.month : P.year}`}
-                              aria-invalid={invalid || undefined}
-                              disabled={locked}
-                              aria-describedby={locked ? 'plus-month-note' : undefined}
-                              value={locked ? '' : cells[cellKey(interval, currency)]}
-                              onChange={(e) => setCells((s) => ({ ...s, [cellKey(interval, currency)]: e.target.value }))}
-                              className="h-10 w-full rounded-[8px] border border-border bg-surface px-2 disabled:cursor-not-allowed disabled:bg-surface2"
-                              data-testid={`admin-price-${plan.id}-${interval}-${currency}`}
-                            />
-                            {invalid ? <span className="mt-1 block text-[0.75rem] text-bad">{P.tooSmall}</span> : null}
-                            {hint !== null ? (
-                              <span className="mt-1 block text-[0.75rem] text-muted" data-testid={`admin-hint-${currency}`}>
-                                {fill(P.hint, { amount: formatMoney(hint, currency, lang) })}
-                                <button
-                                  type="button"
-                                  className="mt-1 block font-semibold text-primary underline"
-                                  onClick={() => setCells((s) => ({ ...s, [cellKey('year', currency)]: fromMinor(hint) }))}
-                                  data-testid={`admin-hint-apply-${currency}`}
-                                >
-                                  {P.useHint}
-                                </button>
-                              </span>
-                            ) : null}
-                          </td>
-                        );
-                      })}
+            <p className="m-0 break-words text-[0.8rem] text-muted">{P.pricesHint}</p>
+            {plus ? <p className="m-0 break-words text-[0.9rem] font-semibold" id="plus-month-note" data-testid="admin-plus-month">{P.plusMonth}</p> : null}
+            {narrow ? (
+              <div className="grid gap-3" data-testid="admin-price-cards">
+                {INTERVALS.map((interval) => (
+                  <div key={interval} className="grid min-w-0 gap-3 rounded-xl border border-border bg-surface2 p-3">
+                    <h3 className="m-0 text-[0.85rem] font-extrabold">{interval === 'month' ? P.month : P.year}</h3>
+                    {CURRENCIES.map((currency) => (
+                      <div key={currency} className="grid min-w-0 gap-1">
+                        <span className="text-[0.8rem] font-semibold">{currency}</span>
+                        {priceCell(interval, currency)}
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard access to the scrollport when the table is wider than the pane
+              <div className="min-w-0 overflow-x-auto" tabIndex={0} role="region" aria-label={P.prices}>
+                <table className="w-full min-w-[520px] border-collapse text-[0.875rem]">
+                  <caption className="sr-only">{P.prices}</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col" className="px-2 py-2 text-left">{P.prices}</th>
+                      {CURRENCIES.map((c) => <th key={c} scope="col" className="px-2 py-2 text-left">{c}</th>)}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {INTERVALS.map((interval) => (
+                      <tr key={interval} className="border-t border-border">
+                        <th scope="row" className="px-2 py-2 text-left">{interval === 'month' ? P.month : P.year}</th>
+                        {CURRENCIES.map((currency) => (
+                          <td key={currency} className="px-2 py-2 align-top">{priceCell(interval, currency)}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </fieldset>
         )}
         <fieldset className="m-0 grid gap-2 border-0 p-0">
           <legend className="text-[0.8rem] font-semibold">{P.features}</legend>
           {catalog.map((f) => (
-            <label key={f.key} className="flex items-center gap-2 text-[0.875rem]">
+            <label key={f.key} className="flex min-w-0 items-start gap-2 text-[0.875rem]">
               <input
                 type="checkbox"
+                className="mt-1 shrink-0"
                 checked={features.includes(f.key)}
                 onChange={(e) => setFeatures((xs) => (e.target.checked ? [...xs, f.key] : xs.filter((k) => k !== f.key)))}
               />
-              {featureLabel(f, lang)}
+              <span className="min-w-0 break-words">{featureLabel(f, lang)}</span>
             </label>
           ))}
           {builderOff && aapsOn ? <AapsSaleWarning id="admin-aaps-sale" text={P.aapsWarn} testId="admin-aaps-unpurchasable" /> : null}
           {saleAttempt && saleBlocked ? <p role="alert" data-testid="admin-aaps-block" className="m-0 text-[0.9rem] font-semibold text-warn">{P.aapsWarn}</p> : null}
           <legend className="mt-2 text-[0.8rem] font-semibold">{P.removal}</legend>
-          <label className="flex items-start gap-2 text-[0.875rem]"><input type="radio" name="removal" checked={removal === 'retain'} onChange={() => setRemoval('retain')} />{P.retain}</label>
-          <label className="flex items-start gap-2 text-[0.875rem]"><input type="radio" name="removal" checked={removal === 'end_of_period'} onChange={() => setRemoval('end_of_period')} />{P.end}</label>
+          <label className="flex min-w-0 items-start gap-2 text-[0.875rem]"><input type="radio" name="removal" className="mt-1 shrink-0" checked={removal === 'retain'} onChange={() => setRemoval('retain')} /><span className="min-w-0 break-words">{P.retain}</span></label>
+          <label className="flex min-w-0 items-start gap-2 text-[0.875rem]"><input type="radio" name="removal" className="mt-1 shrink-0" checked={removal === 'end_of_period'} onChange={() => setRemoval('end_of_period')} /><span className="min-w-0 break-words">{P.end}</span></label>
           <p className="m-0 text-[0.8rem] text-muted">{P.removalNote}</p>
           <div className="flex flex-wrap items-center gap-3">
             <button type="button" className={btnGhost} disabled={busy || !featuresDirty} onClick={() => void runPreview()} data-testid="admin-features-preview">
@@ -600,7 +625,7 @@ function Editor({ plan, plans, lang, P, builderOff, onSaved }: { plan: AdminPlan
           <button type="submit" className={btnPrimary} disabled={busy || badPrice || badDays} data-testid="admin-plan-save">{busy ? P.saving : P.save}</button>
         </div>
       </form>
-      <aside className="rounded-[16px] border border-border bg-surface2/40 p-4" aria-label={P.previewCard} data-testid="admin-plan-preview">
+      <aside className="min-w-0 rounded-[16px] border border-border bg-surface2/40 p-4" aria-label={P.previewCard} data-testid="admin-plan-preview">
         <h3 className="m-0 text-[0.8rem] font-bold uppercase tracking-wide text-muted">{P.previewCard}</h3>
         <div className="mt-2 flex flex-wrap gap-1">
           {(['month', 'year'] as const).map((p) => (

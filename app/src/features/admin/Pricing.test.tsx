@@ -101,6 +101,23 @@ describe('admin console – Cennik i promocje', () => {
     expect(screen.getByTestId('admin-price-plus-month-EUR')).toBeDisabled();
   });
 
+  it('while plans load, says so — not that payment methods are loading', async () => {
+    const api = makeApi((db) => seedAdmin(db));
+    const real = api.getAdminPlans.bind(api);
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    vi.spyOn(api, 'getAdminPlans').mockImplementation(async (o) => {
+      await gate;
+      return real(o);
+    });
+    renderApp('/admin/pricing', api);
+    const loading = await screen.findByTestId('admin-pricing-loading');
+    expect(loading).toHaveTextContent('Wczytuję plany');
+    expect(loading).not.toHaveTextContent(/płatno/i);
+    release();
+    expect(await screen.findByTestId('admin-plan-editor')).toBeInTheDocument();
+  });
+
   it('creates a promo code (percent, one plan, limit), lists it and disables it', async () => {
     const user = userEvent.setup();
     const api = makeApi((db) => seedAdmin(db));
