@@ -56,6 +56,8 @@ Plik jest zgodny ze schematem `HostBackupManifest` (Ajv w API). Zapis jest atomo
 
 Po kopii zakończonej błędem `last_run.status` = `error`, a `generated_at` = `null`. Parser panelu traktuje `generated_at: null` jako kopię nieaktualną, także gdy w `backups` została wcześniejsza kopia z celem `ok`. Pigułka nie pokazuje wtedy „Aktualna”. Udany następny przebieg ustawia `generated_at` i status `ok` albo `partial` (dysk udał się, Google Drive nie).
 
+`components` opisuje `postgres`, `mongo`, `config`, `local_disk`, `google_drive` i `restore_test` (`ok`, `error`, `disabled`, `never_run`). Bez `rclone.conf` Google Drive jest `disabled`, nie `ok`. `restore_test` zostaje `never_run`, dopóki nie skończy się `restore-test.sh`. Skrypt nie wpisuje `ready` — to liczy API. Procedura po utracie NAS-a: [`../RUNBOOK-ODTWARZANIE.md`](../RUNBOOK-ODTWARZANIE.md).
+
 HEALTHCHECK jest czerwony, gdy `manifest.json` jest starszy niż 26 h albo stan awarii jest oznaczony (`last_run.status=error`, nieudany test odtworzenia, `storage.external_disk=error`).
 
 ## Przygotowanie katalogów
@@ -87,4 +89,4 @@ restic -r /sciezka/do/dysku/restic snapshots --host glucohost-backup
 restic -r /sciezka/do/dysku/restic restore <id> --target /sciezka/odtworzone
 ```
 
-Z Google Drive: remote `gdrive` i `restic -r rclone:gdrive:glucohost-restic`. W odtworzonym drzewie są `postgres.dump` (format custom, `pg_restore`), `mongo-ns_*.archive`, `config/` (w tym `.env.staging` z `ENCRYPTION_KEY`) i vault.
+Z Google Drive: remote `gdrive` i `restic -r rclone:gdrive:glucohost-restic`. W odtworzonym drzewie są `postgres.dump` (format custom, `pg_restore`), `mongo-ns_*.archive`, `config/` (w tym `.env.staging` z `ENCRYPTION_KEY`) i vault. Pełna kolejność po utracie NAS-a, z listą rzeczy trzymanych poza urządzeniem: [`../RUNBOOK-ODTWARZANIE.md`](../RUNBOOK-ODTWARZANIE.md).

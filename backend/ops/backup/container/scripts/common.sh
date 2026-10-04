@@ -91,6 +91,13 @@ b_enabled() {
   return 0
 }
 
+# Tekst do components.google_drive, gdy kopia zewnętrzna jest wyłączona. Bez sekretów.
+google_drive_disabled_detail() {
+  if [ -z "$REPO_B" ]; then printf '%s\n' "REPO_B puste"
+  else printf '%s\n' "brak rclone.conf"
+  fi
+}
+
 # Dysk kopii musi być prawdziwym dyskiem, nie warstwą zapisu kontenera. BACKUP_FS_CHECK=0 tylko dla testów z atrapami.
 gate() {
   export GATE_ERR=""
@@ -120,7 +127,39 @@ atomic_write() {
 
 manifest_init() {
   [ -s "$MANIFEST" ] && return 0
-  printf '%s\n' '{"version":1,"generated_at":null,"storage":null,"backups":[],"last_run":null,"last_restore_test":null,"last_request":null,"alarms":[],"errors":[]}' | atomic_write
+  printf '%s\n' '{"version":1,"generated_at":null,"storage":null,"backups":[],"last_run":null,"last_restore_test":null,"last_request":null,"alarms":[],"errors":[],"components":{"postgres":{"status":"never_run","last_ok_utc":null,"detail":null},"mongo":{"status":"never_run","last_ok_utc":null,"detail":null},"config":{"status":"never_run","last_ok_utc":null,"detail":null},"local_disk":{"status":"never_run","last_ok_utc":null,"detail":null},"google_drive":{"status":"never_run","last_ok_utc":null,"detail":null},"restore_test":{"status":"never_run","last_ok_utc":null,"detail":null}}}' | atomic_write
+}
+
+# Status elementu kopii. detail to krótki tekst bez haseł i URI (nie przekazuj tu errtail).
+# error zostawia poprzednie last_ok_utc. disabled i never_run zerują je — nie udajemy sukcesu.
+component_set() { # name status detail
+  local name=$1 status=$2 detail=${3:-}
+  case "$status" in
+    ok|error|disabled|never_run) ;;
+    *) log "zły status komponentu"; return 1 ;;
+  esac
+  manifest_init
+  manifest_set --arg n "$name" --arg st "$status" --arg d "$detail" --arg now "$(now_utc)" '
+    .components = (.components // {})
+    | .components[$n] = (
+        (.components[$n] // {}) as $prev
+        | {
+            status: $st,
+            last_ok_utc: (
+              if $st == "ok" then $now
+              elif $st == "error" then (if ($prev.last_ok_utc | type) == "string" then $prev.last_ok_utc else null end)
+              else null end
+            ),
+            detail: (if $d == "" then null else $d end)
+          }
+      )'
+}
+
+component_set_if_absent() { # name status detail
+  local name=$1 st
+  manifest_init
+  st=$(jq -r --arg n "$name" '.components[$n].status // empty' "$MANIFEST" 2>/dev/null || true)
+  if [ -z "$st" ]; then component_set "$name" "$2" "${3:-}"; fi
 }
 
 manifest_set() {
