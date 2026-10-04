@@ -9,7 +9,7 @@ import { ProblemError } from './errors.js';
 import { enqueueEmail } from './outbox.js';
 import { readHostMetrics } from './host-metrics.js';
 import { loadQueueModel, medianBuildMs } from './aaps/queue-model.js';
-import { LIMIT_BOUNDS, panelRoles, readAdminLimits } from './admin-limits.js';
+import { LIMIT_BOUNDS, effectiveAdminLimits, panelRoles, readAdminLimits } from './admin-limits.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const MONTH = 30 * DAY;
@@ -456,6 +456,7 @@ export async function adminLogs(ctx: Ctx, who: 'all' | 'admin' | 'customer' | 's
 
 export async function adminSettings(ctx: Ctx) {
   const limitView = await readAdminLimits(ctx);
+  const effective = await effectiveAdminLimits(ctx);
   const roles = await panelRoles(ctx);
   const cap = await capacitySnapshot(ctx);
   const plans = await plansOf(ctx);
@@ -467,11 +468,11 @@ export async function adminSettings(ctx: Ctx) {
     prices: tierPrices(plans),
     trialDays,
     limits: {
-      buildsPerDay: limitView.values.buildsPerDay,
-      apkFiles: limitView.values.apkFiles,
-      apkStorageMb: limitView.values.apkStorageMb,
-      fileDays: limitView.values.fileDays,
-      dataAfterSuspendDays: limitView.values.dataAfterSuspendDays,
+      buildsPerDay: effective.buildsPerDay,
+      apkFiles: effective.apkFiles,
+      apkStorageMb: effective.apkStorageMb,
+      fileDays: effective.fileDays,
+      dataAfterSuspendDays: effective.dataAfterSuspendDays,
       bounds: LIMIT_BOUNDS,
       defaults: {
         buildsPerDay: a.buildsPerDay,

@@ -6,7 +6,7 @@ import { createHarness, payRecurring, placeOrder, subRow, type Harness, type Ord
 import { hashPassword } from '../../src/crypto/password.js';
 import { generateTotpSecret, totpCode } from '../../src/crypto/totp.js';
 import { DAY_MS } from '../../src/domain/time.js';
-import { LIMIT_BOUNDS } from '../../src/services/admin-limits.js';
+import { LIMIT_BOUNDS, PREVIEW_ACCOUNTS_MAX, effectiveAdminLimits } from '../../src/services/admin-limits.js';
 import { makeAdmin as makeAapsAdmin, postBuild, runToEnd, setup, buildRow, type AapsFixture } from '../helpers/aaps.js';
 
 let h: Harness | undefined;
@@ -206,6 +206,43 @@ describe('admin limits: efektywna wartość w AAPS i brak kasowania wstecz', () 
   });
 });
 
+describe('admin limits: retencja dociśnięta do 30–90', () => {
+  it('env 10 → 30, env 500 → 90, env 45 → 45; start się udaje; ostrzeżenie bez danych klientów', async () => {
+    for (const [env, want, warns] of [['10', 30, true], ['500', 90, true], ['45', 45, false]] as const) {
+      const hh = await createHarness({ env: { RETENTION_DAYS: env } });
+      const seen: unknown[] = [];
+      hh.ctx.log = { info() {}, error() {}, warn(obj) { seen.push(obj); } };
+      try {
+        expect(hh.ctx.config.retentionDays, env).toBe(Number(env));
+        const eff = await effectiveAdminLimits(hh.ctx);
+        expect(eff.dataAfterSuspendDays, env).toBe(want);
+        await effectiveAdminLimits(hh.ctx);
+        expect(seen, env).toHaveLength(warns ? 1 : 0);
+        const text = JSON.stringify(seen);
+        expect(text).not.toMatch(/@|account|email|subdomain/i);
+        const settings = await hh.api('GET', '/v1/admin/settings', { token: (await makeAdmin(hh)).token });
+        expect(settings.json.limits.dataAfterSuspendDays, env).toBe(want);
+        expect(settings.json.limits.defaults.dataAfterSuspendDays, env).toBe(Number(env));
+      } finally {
+        await hh.close();
+      }
+    }
+  });
+
+  it('nowe zawieszenie dostaje okno z wartości dociśniętej (env 10 → 30 dni)', async () => {
+    h = await createHarness({ env: { RETENTION_DAYS: '10', DELETION_WARNING_DAYS: '14' } });
+    const o = await placeOrder(h);
+    await payRecurring(h, o, { providerSubId: `sub_${o.subdomain}` });
+    await h.queue.drain();
+    const a = await makeAdmin(h);
+    expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: a.token })).status).toBe(200);
+    await h.queue.drain();
+    const s = await subRow(h, o.subscriptionId);
+    expect((s.warn_deletion_at as Date).getTime() - (s.suspended_at as Date).getTime()).toBe(30 * DAY_MS);
+    expect((s.delete_after as Date).getTime() - (s.warn_deletion_at as Date).getTime()).toBe(14 * DAY_MS);
+  });
+});
+
 describe('admin limits: podgląd pojemności', () => {
   it('bez plików source=assumed; z plikiem measured; accounts 0 jest ok, duża liczba jest over; podgląd niczego nie zapisuje', async () => {
     h = await createHarness();
@@ -241,6 +278,10 @@ describe('admin limits: podgląd pojemności', () => {
     expect(zero.json.assumptions.accounts).toBe(0);
     expect(zero.json.builders.status).toBe('ok');
     expect(zero.json.disk.status).toBe('ok');
+    const overAccounts = await preview(h, a.token, { accounts: 1e308 });
+    expect(overAccounts.status).toBe(422);
+    expect(overAccounts.json.code).toBe('validation_failed');
+    expect(overAccounts.json.errors).toEqual([{ field: 'accounts', code: 'max', message: `Must be at most ${PREVIEW_ACCOUNTS_MAX}` }]);
     const huge = await preview(h, a.token, { accounts: 100_000 });
     expect(huge.json.builders.status).toBe('over');
     expect(huge.json.disk.status).toBe('over');
@@ -338,6 +379,8 @@ describe('admin limits: zgodność OpenAPI', () => {
     expect(byLimit.additionalProperties).toBe(false);
     expect(byLimit.properties.dataAfterSuspendDays.description).toContain('warn_deletion_at');
     expect(byLimit.properties.dataAfterSuspendDays.description).toContain('0');
+    expect(spec.components.schemas.Problem.properties.code.description).toContain('stale_version');
+    expect(spec.components.schemas.AdminLimitsPreviewRequest.properties.accounts.maximum).toBe(1_000_000);
     expect(diff).toContain('109 ścieżek, 125 operacji');
     expect(diff).toContain('admin.limits.updated');
     expect(readFileSync(new URL('../../docs/schema.sql', import.meta.url), 'utf8')).toContain('panel_role');

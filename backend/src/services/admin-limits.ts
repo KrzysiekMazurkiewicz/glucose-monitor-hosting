@@ -1,8 +1,9 @@
 /**
  * Limity konsoli admina (klucz `admin_settings.limits`).
  * Wartość efektywna = override z bazy, inaczej config/env. Granice są stałymi w kodzie;
- * env (`AAPS_*`, `RETENTION_DAYS`) zostaje wartością domyślną i może leżeć poza granicami
- * (testy retencji używają RETENTION_DAYS 5 i 10). Zapis z panelu nie może wyjść poza granice.
+ * env (`AAPS_*`, `RETENTION_DAYS`) zostaje wartością domyślną. Zapis z panelu nie może wyjść poza granice.
+ * `dataAfterSuspendDays` przy odczycie efektywnym jest dociśnięte do 30–90 (RODO): env albo wiersz
+ * poza oknem nie skraca i nie wydłuża retencji. Start aplikacji tego nie odrzuca.
  *
  * Granice są węższe albo równe walidacji env:
  *   buildsPerDay        1..20     ⊂ AAPS_BUILDS_PER_DAY 1..100
@@ -59,7 +60,8 @@ export const BUILDER_CONCURRENCY = 1;
 export const PREVIEW_BUILD_WINDOW = { start: '02:00', end: '05:00', tz: 'Europe/Warsaw', minutes: 180 } as const;
 
 const LIMITS_KEY = 'limits';
-const STALE_VERSION = 'stale_version';
+/** Sufit liczby kont w podglądzie. Powyżej: 422, bez liczenia pojemności. */
+export const PREVIEW_ACCOUNTS_MAX = 1_000_000;
 
 export interface FieldError { field: string; code: 'min' | 'max' | 'type'; message: string }
 
@@ -120,9 +122,35 @@ export async function readAdminLimits(ctx: Ctx): Promise<{ values: LimitValues; 
   return { ...loaded, defaults, bounds: LIMIT_BOUNDS };
 }
 
-/** Wartości efektywne dla serwisu AAPS i przejścia w zawieszenie. */
+/** Dociśnięcie dni retencji do okna panelu. Czysta funkcja, bez logu. */
+export function clampDataAfterSuspendDays(days: number): number {
+  const { min, max } = LIMIT_BOUNDS.dataAfterSuspendDays;
+  if (days < min) return min;
+  if (days > max) return max;
+  return days;
+}
+
+/** Ostatnia wartość spoza okna, dla której ten proces już zalogował ostrzeżenie (per pula). */
+const retentionClampWarned = new WeakMap<object, number>();
+
+/**
+ * Wartości efektywne dla serwisu AAPS i przejścia w zawieszenie.
+ * `dataAfterSuspendDays` (env albo zapisany limit) jest zawsze w 30–90.
+ * Poza oknem: ostrzeżenie z samymi liczbami, bez danych klientów. Aplikacja i tak startuje.
+ */
 export async function effectiveAdminLimits(ctx: Ctx): Promise<LimitValues> {
-  return (await readAdminLimits(ctx)).values;
+  const values = (await readAdminLimits(ctx)).values;
+  const raw = values.dataAfterSuspendDays;
+  const applied = clampDataAfterSuspendDays(raw);
+  if (applied === raw) return values;
+  if (retentionClampWarned.get(ctx.db) !== raw) {
+    retentionClampWarned.set(ctx.db, raw);
+    ctx.log.warn(
+      { field: 'dataAfterSuspendDays', from: raw, to: applied, min: LIMIT_BOUNDS.dataAfterSuspendDays.min, max: LIMIT_BOUNDS.dataAfterSuspendDays.max },
+      'effective retention days clamped to 30..90',
+    );
+  }
+  return { ...values, dataAfterSuspendDays: applied };
 }
 
 export async function panelRoles(ctx: Ctx): Promise<Map<string, PanelRole>> {
@@ -195,7 +223,7 @@ export async function updateAdminLimits(ctx: Ctx, adminId: string, body: unknown
     const row = (await tx.query(`SELECT value FROM admin_settings WHERE key=$1 FOR UPDATE`, [LIMITS_KEY])).rows[0] as { value?: unknown } | undefined;
     const stored = parseStored(row?.value);
     if (stored.version !== expected) {
-      throw new ProblemError(409, STALE_VERSION, 'Limits were updated in another session', { version: stored.version });
+      throw new ProblemError(409, 'stale_version', 'Limits were updated in another session', { version: stored.version });
     }
     const before = merge(defaults, stored);
     const nextStored: Stored = { version: stored.version + 1, values: { ...stored.values, ...values } };
@@ -359,7 +387,7 @@ export async function previewAdminLimits(ctx: Ctx, adminId: string, body: unknow
   for (const k of Object.keys(rec)) if (k !== 'limits' && k !== 'accounts') errors.push({ field: k, code: 'type', message: 'Unknown field' });
   let accountsGiven: number | undefined;
   if ('accounts' in rec) {
-    const err = checkInt('accounts', rec.accounts, { min: 0 });
+    const err = checkInt('accounts', rec.accounts, { min: 0, max: PREVIEW_ACCOUNTS_MAX });
     if (err) errors.push(err);
     else accountsGiven = rec.accounts as number;
   }
@@ -374,8 +402,8 @@ export async function previewAdminLimits(ctx: Ctx, adminId: string, body: unknow
   }
   if (errors.length) failValidation(errors);
 
-  const base = await readAdminLimits(ctx);
-  const limits: LimitValues = { ...base.values, ...patch };
+  const base = await effectiveAdminLimits(ctx);
+  const limits: LimitValues = { ...base, ...patch };
   const now = ctx.clock.now();
   const accounts = accountsGiven ?? await customerCount(ctx);
   const { avgApkMb, avgBuildMinutes } = await measured(ctx);
