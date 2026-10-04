@@ -1,4 +1,4 @@
-import { Check, QrCode } from 'lucide-react';
+import { Check } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -32,47 +32,7 @@ function Toggle({ on }: { on: boolean }) {
   );
 }
 
-function Kv({ rows }: { rows: string[][] }) {
-  return (
-    <dl className="m-0 grid gap-3">
-      {rows.map(([k, v, note]) => (
-        <div key={k} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 border-b border-border pb-3 last:border-0 last:pb-0">
-          <dt className="text-muted">{k}</dt>
-          <dd className="m-0 min-w-0 text-right font-semibold wrap-anywhere">{v}{note ? <span className="block text-[0.85rem] font-normal text-muted">{note}</span> : null}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
-function QrBox({ label }: { label: string }) {
-  return (
-    <div className="grid h-28 w-28 shrink-0 place-items-center rounded-xl border-2 border-dashed border-border text-muted" role="img" aria-label={label}>
-      <QrCode aria-hidden="true" className="h-12 w-12" />
-    </div>
-  );
-}
-
 /* ------------------------------------------------------------------ screens */
-
-function Ice({ t }: { t: PreviewText }) {
-  const s = t.ice;
-  return (
-    <div className="grid gap-5">
-      <p className="m-0 text-muted">{s.intro}</p>
-      <div className="max-w-[560px] overflow-hidden rounded-xl border-2 border-[#A3182A] bg-surface">
-        <div className="flex flex-wrap justify-between gap-2 bg-[#A3182A] px-5 py-3 font-bold text-white"><span>{s.head}</span><span>{s.now}</span></div>
-        <div className="p-5">
-          <b className="text-[1.25rem]">{s.name}</b><span className="mb-4 block text-muted">{s.meta}</span>
-          <Kv rows={s.rows} />
-          <div className="mt-4 flex items-center gap-4"><QrBox label="QR" /><code className="break-all text-[0.8rem] text-muted">glucarehub.com/ice/Qp7Zr2Kx9mWc4Tn8</code></div>
-        </div>
-      </div>
-      <div className="flex flex-wrap gap-2">{s.actions.map((a) => <Off key={a}>{a}</Off>)}</div>
-      <p className="m-0 text-[0.85rem] text-muted">{s.note}</p>
-    </div>
-  );
-}
 
 function Meds({ t }: { t: PreviewText }) {
   const s = t.meds;
@@ -127,7 +87,6 @@ function Integrations({ t }: { t: PreviewText }) {
 }
 
 export const PREVIEW_SCREENS = {
-  ice: Ice,
   meds: Meds,
   modes: Modes,
   integrations: Integrations,

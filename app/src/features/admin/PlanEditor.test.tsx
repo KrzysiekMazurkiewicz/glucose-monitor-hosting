@@ -57,7 +57,8 @@ describe('admin plan feature matrix', () => {
     expect(table.getByRole('switch', { name: 'Raporty w planie Plus' })).toBeChecked();
     expect(table.getByRole('switch', { name: 'Raporty w planie Standard' })).not.toBeChecked();
     expect(table.getByRole('switch', { name: 'Raporty w planie Trial' })).not.toBeChecked();
-    expect(table.getByRole('rowheader', { name: /Karta ICE/ })).toHaveTextContent('Wkrótce');
+    expect(table.getByRole('rowheader', { name: /Integracje/ })).toHaveTextContent('Wkrótce');
+    expect(table.getByRole('rowheader', { name: /Karta ICE/ })).not.toHaveTextContent('Wkrótce'); // prawdziwy ekran
     expect(screen.getByTestId('admin-plan-snapshot')).toHaveTextContent('Dodanie funkcji działa od razu');
     expect(table.getByRole('switch', { name: 'Aplikacja AAPS w planie Plus' })).toBeChecked();
     expect(table.getByRole('switch', { name: 'Aplikacja AAPS w planie Standard' })).not.toBeChecked();
