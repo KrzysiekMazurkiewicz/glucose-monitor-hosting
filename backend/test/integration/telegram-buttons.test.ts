@@ -277,7 +277,7 @@ describe('Przyciski Telegrama edytują wiadomość alarmu', () => {
     expect(h.telegram.edits.length).toBe(editsBefore + 1);
     expect(h.telegram.sent[first.messageId - 1]!.text).toContain('Zajmujesz się tym od');
 
-    // zamknięty epizod: cofnięcie nie wskrzesza wiersza
+    // zamknięty epizod: cofnięcie nie wskrzesza wiersza i nie czyści historii
     await setReadings(h, a.instanceId, [90, 100, 110, 120]);
     await evaluateAlerts(h.ctx);
     expect(await stateOf(h, a.instanceId, 'low')).toBeUndefined();
@@ -286,5 +286,257 @@ describe('Przyciski Telegrama edytują wiadomość alarmu', () => {
     expect(h.telegram.answers.at(-1)?.text).toBe('Nie da się już cofnąć.');
     expect(await stateOf(h, a.instanceId, 'low')).toBeUndefined();
     expect(h.telegram.edits.length).toBe(editsClosed);
+    expect(await logAck(h, logId)).toMatchObject({ acked_by: 'Kamil', undone_at: null });
+  });
+});
+
+const logAck = async (hh: Harness, id: string) =>
+  (await hh.ctx.db.query(`SELECT acked_at, acked_by, undone_at, undone_by, snooze_until FROM alert_log WHERE id=$1`, [id])).rows[0] as {
+    acked_at: Date | null; acked_by: string | null; undone_at: Date | null; undone_by: string | null; snooze_until: Date | null;
+  };
+
+const stateRules = async (hh: Harness, instanceId: string) =>
+  (await hh.ctx.db.query(`SELECT rule, acked_by, snooze_until, escalated_at FROM alert_state WHERE instance_id=$1 ORDER BY rule`, [instanceId])).rows as {
+    rule: string; acked_by: string | null; snooze_until: Date | null; escalated_at: Date | null;
+  }[];
+
+describe('Cofnięcie potwierdzenia i alarm testowy', () => {
+  it('Cofnij na prawdziwym alarmie zdejmuje historię, wraca przyciski i mówi o tym reszcie; drugie kliknięcie i inny odbiorca są idempotentne', async () => {
+    h = await createHarness();
+    const a = await trial(h);
+    await join(h, a.token, '111', 'Kamil');
+    await join(h, a.token, '222', 'Ola');
+    await quietOff(h, a);
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    const alarm = alarmOf(h, '111', 'bardzo niski');
+    const logId = alarm.buttons.find((b) => b.data?.startsWith('a:'))!.data!.slice(2);
+    const sentBefore = h.telegram.sent.length;
+
+    await click(h, '111', 'Kamil', `a:${logId}`, alarm.messageId, 'ack');
+    expect((await logAck(h, logId)).acked_by).toBe('Kamil');
+    const claimed = (await h.api('GET', '/v1/me/alerts', { token: a.token })).json.history.find((x: { id: string }) => x.id === logId);
+    expect(claimed.ackedBy).toBe('Kamil');
+    expect(h.telegram.sent.slice(sentBefore).some((m) => m.chatId === '222' && m.text.includes('zajmuje się'))).toBe(true);
+
+    const beforeUndo = h.telegram.sent.length;
+    await click(h, '222', 'Ola', `u:${logId}`, alarmOf(h, '222', 'bardzo niski').messageId, 'undo-ola');
+    expect(h.telegram.answers.at(-1)?.text).toBe('Cofnięto.');
+    expect(await stateOf(h, a.instanceId, 'urgent_low')).toMatchObject({ acked_by: null });
+    const cleared = await logAck(h, logId);
+    expect(cleared.acked_at).toBeNull();
+    expect(cleared.acked_by).toBeNull();
+    expect(cleared.undone_by).toBe('Ola');
+    expect(cleared.undone_at).toBeInstanceOf(Date);
+    const hist = (await h.api('GET', '/v1/me/alerts', { token: a.token })).json.history.find((x: { id: string }) => x.id === logId);
+    expect(hist.ackedAt).toBeNull();
+    expect(hist.ackedBy).toBeNull();
+    expect(hist.undoneBy).toBe('Ola');
+    expect(typeof hist.undoneAt).toBe('string');
+    const edited = h.telegram.sent[alarm.messageId - 1]!;
+    expect(edited.text).toBe(alarm.text);
+    expect(edited.buttons).toEqual(alarm.buttons);
+    const notes = h.telegram.sent.slice(beforeUndo).filter((m) => m.text.includes('cofa potwierdzenie'));
+    expect(notes).toEqual([expect.objectContaining({ chatId: '111', html: true })]);
+    expect(notes[0]!.text).toContain('Ola');
+    expect(notes[0]!.text).not.toContain(alarm.text);
+
+    const undoneAt = cleared.undone_at!.toISOString();
+    await click(h, '222', 'Ola', `u:${logId}`, alarmOf(h, '222', 'bardzo niski').messageId, 'undo-2');
+    expect(h.telegram.answers.at(-1)?.text).toBe('To już zapisane');
+    expect((await logAck(h, logId)).undone_at!.toISOString()).toBe(undoneAt);
+    expect(h.telegram.sent.filter((m) => m.text.includes('cofa potwierdzenie'))).toHaveLength(1);
+
+    h.clock.advance(16 * 60_000);
+    await setReadings(h, a.instanceId, [60, 55, 52, 50]);
+    await evaluateAlerts(h.ctx);
+    expect((await h.ctx.db.query(`SELECT count(*)::int AS n FROM alert_log WHERE instance_id=$1 AND rule='urgent_low'`, [a.instanceId])).rows[0].n).toBe(2);
+  });
+
+  it('po eskalacji Cofnij zostaje „Nie da się już cofnąć” i nie rusza historii', async () => {
+    h = await createHarness();
+    const a = await trial(h);
+    await join(h, a.token, '111', 'Kamil');
+    await quietOff(h, a);
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    const alarm = alarmOf(h, '111', 'bardzo niski');
+    const logId = alarm.buttons.find((b) => b.data?.startsWith('a:'))!.data!.slice(2);
+    await click(h, '111', 'Kamil', `a:${logId}`, alarm.messageId, 'ack');
+    await h.ctx.db.query(`UPDATE alert_state SET escalated_at=$2 WHERE instance_id=$1 AND rule='urgent_low'`, [a.instanceId, h.clock.now()]);
+    await click(h, '111', 'Kamil', `u:${logId}`, alarm.messageId, 'undo-esc');
+    expect(h.telegram.answers.at(-1)?.text).toBe('Nie da się już cofnąć.');
+    expect((await stateOf(h, a.instanceId, 'urgent_low'))?.acked_by).toBe('Kamil');
+    expect(await logAck(h, logId)).toMatchObject({ acked_by: 'Kamil', undone_at: null });
+    expect(h.telegram.sent[alarm.messageId - 1]!.text).toContain('Zajmujesz się tym od');
+  });
+
+  it('wyścig Zajmuję się i Cofnij: Cofnij czeka na transakcję i zdejmuje oba zapisy', async () => {
+    h = await createHarness();
+    const hh = h;
+    const a = await trial(hh);
+    await join(hh, a.token, '111', 'Kamil');
+    await join(hh, a.token, '222', 'Ola');
+    await quietOff(hh, a);
+    await setReadings(hh, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(hh.ctx);
+    await flushAlerts(hh.ctx);
+    const alarm = alarmOf(hh, '111', 'bardzo niski');
+    const ola = alarmOf(hh, '222', 'bardzo niski');
+    const logId = alarm.buttons.find((b) => b.data?.startsWith('a:'))!.data!.slice(2);
+    const offset = Number((await hh.ctx.db.query(`SELECT value->>'offset' AS o FROM admin_settings WHERE key='telegram_offset'`)).rows[0]?.o ?? 0);
+    let undoGo: Promise<unknown> | undefined;
+    hh.ctx.hooks = {
+      afterAlertButtonLock: async ({ action }) => {
+        if (action !== 'ack' || undoGo) return;
+        await hh.ctx.db.query(
+          `INSERT INTO admin_settings(key, value, updated_at) VALUES ('telegram_offset', $1::jsonb, $2)
+           ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=EXCLUDED.updated_at`,
+          [JSON.stringify({ offset: offset + 1 }), hh.clock.now()],
+        );
+        hh.telegram.push({ chatId: '222', name: 'Ola', callback: { id: 'undo-race', data: `u:${logId}`, messageId: ola.messageId } });
+        undoGo = pollTelegram(hh.ctx);
+        const deadline = Date.now() + 4_000;
+        let locked = false;
+        while (Date.now() < deadline) {
+          const w = await hh.ctx.db.query(
+            `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND query ILIKE '%alert_log%'`,
+          );
+          if (w.rowCount) { locked = true; break; }
+          await new Promise((r) => setTimeout(r, 15));
+        }
+        expect(locked, 'Cofnij czeka na blokadzie alert_log').toBe(true);
+      },
+    };
+    await click(hh, '111', 'Kamil', `a:${logId}`, alarm.messageId, 'ack-race');
+    expect(undoGo, 'sejwa po blokadzie').toBeDefined();
+    await undoGo;
+    expect(await stateOf(hh, a.instanceId, 'urgent_low')).toMatchObject({ acked_by: null });
+    expect(await logAck(hh, logId)).toMatchObject({ acked_at: null, acked_by: null, undone_by: 'Ola' });
+    expect(hh.telegram.answers.some((x) => x.id === 'undo-race' && x.text === 'Cofnięto.')).toBe(true);
+  });
+
+  it('alarm testowy: Zajmuję się, Cofnij, Drzemka i Otwórz wykres; bez alert_state i bez wpływu na prawdziwy epizod; throttle 1/min', async () => {
+    h = await createHarness({ env: { APP_URL: 'https://app.example.com' } });
+    const a = await trial(h);
+    await join(h, a.token, '111', 'Kamil');
+    await join(h, a.token, '222', 'Ola');
+    await quietOff(h, a);
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    const realBefore = await stateRules(h, a.instanceId);
+    expect(realBefore.map((r) => r.rule)).toContain('urgent_low');
+    const q = `?subscriptionId=${a.subscriptionId}`;
+    const t1 = await h.api('POST', `/v1/me/alerts/test${q}`, { token: a.token });
+    expect(t1.status).toBe(202);
+    expect((await h.api('POST', `/v1/me/alerts/test${q}`, { token: a.token })).status).toBe(429);
+    await flushAlerts(h.ctx);
+    const msg = alarmOf(h, '111', 'tak wygląda alarm');
+    const logId = msg.buttons.find((b) => b.data?.startsWith('a:'))!.data!.slice(2);
+    expect(msg.buttons).toEqual([
+      { text: '✋ Zajmuję się', data: `a:${logId}` },
+      { text: '😴 Drzemka 15 min', data: `s:${logId}` },
+      { text: '📈 Otwórz wykres', url: 'https://app.example.com/dashboard/today' },
+    ]);
+
+    await click(h, '111', 'Kamil', `s:${logId}`, msg.messageId, 'sn');
+    expect(h.telegram.sent[msg.messageId - 1]!.text).toBe(`${msg.text}\n😴 Drzemka do 11:15`);
+    expect(h.telegram.sent[msg.messageId - 1]!.buttons).toEqual([{ text: 'Cofnij', data: `u:${logId}` }]);
+    expect(h.telegram.answers.at(-1)?.text).toBe('Drzemka 15 min.');
+    expect(new Date((await logAck(h, logId)).snooze_until!).toISOString()).toBe('2026-01-15T10:15:00.000Z');
+    expect(await stateRules(h, a.instanceId)).toEqual(realBefore);
+    expect((await h.ctx.db.query(`SELECT 1 FROM alert_state WHERE instance_id=$1 AND rule='test'`, [a.instanceId])).rowCount).toBe(0);
+
+    await click(h, '111', 'Kamil', `s:${logId}`, msg.messageId, 'sn2');
+    expect(h.telegram.answers.at(-1)?.text).toBe('To już zapisane');
+
+    await click(h, '111', 'Kamil', `u:${logId}`, msg.messageId, 'un-sn');
+    expect(h.telegram.answers.at(-1)?.text).toBe('Cofnięto.');
+    expect(h.telegram.sent[msg.messageId - 1]!.text).toBe(msg.text);
+    expect(h.telegram.sent[msg.messageId - 1]!.buttons).toEqual(msg.buttons);
+    expect(await logAck(h, logId)).toMatchObject({ acked_at: null, snooze_until: null, undone_at: null });
+    expect(h.telegram.sent.some((m) => m.text.includes('cofa potwierdzenie'))).toBe(false);
+
+    const beforeAck = h.telegram.sent.length;
+    await click(h, '111', 'Kamil', `a:${logId}`, msg.messageId, 'ack');
+    expect(h.telegram.sent[msg.messageId - 1]!.text).toBe(`${msg.text}\n✋ Zajmujesz się tym od 11:00`);
+    expect(h.telegram.sent[msg.messageId - 1]!.buttons).toEqual([{ text: 'Cofnij', data: `u:${logId}` }]);
+    expect(h.telegram.answers.at(-1)?.text).toBe('Zapisano: zajmujesz się tym.');
+    expect((await logAck(h, logId)).acked_by).toBe('Kamil');
+    expect(h.telegram.sent.slice(beforeAck).some((m) => m.chatId === '222' && m.text.includes('zajmuje się'))).toBe(true);
+    let hist = (await h.api('GET', '/v1/me/alerts', { token: a.token })).json.history.find((x: { id: string }) => x.id === logId);
+    expect(hist).toMatchObject({ rule: 'test', ackedBy: 'Kamil' });
+
+    await click(h, '111', 'Kamil', `u:${logId}`, msg.messageId, 'un-ack');
+    expect(h.telegram.answers.at(-1)?.text).toBe('Cofnięto.');
+    expect(h.telegram.sent[msg.messageId - 1]!.buttons).toEqual(msg.buttons);
+    expect(await logAck(h, logId)).toMatchObject({ acked_at: null, acked_by: null, undone_by: 'Kamil' });
+    hist = (await h.api('GET', '/v1/me/alerts', { token: a.token })).json.history.find((x: { id: string }) => x.id === logId);
+    expect(hist.ackedBy).toBeNull();
+    expect(hist.undoneBy).toBe('Kamil');
+    expect(h.telegram.sent.filter((m) => m.chatId === '222' && m.text.includes('cofa potwierdzenie'))).toHaveLength(1);
+    await click(h, '111', 'Kamil', `u:${logId}`, msg.messageId, 'un-2');
+    expect(h.telegram.answers.at(-1)?.text).toBe('To już zapisane');
+
+    expect(await stateRules(h, a.instanceId)).toEqual(realBefore);
+    expect((await h.ctx.db.query(`SELECT 1 FROM alert_state WHERE rule='test'`)).rowCount).toBe(0);
+    h.clock.advance(16 * 60_000);
+    await setReadings(h, a.instanceId, [60, 55, 52, 50]);
+    await evaluateAlerts(h.ctx);
+    expect((await h.ctx.db.query(`SELECT count(*)::int AS n FROM alert_log WHERE instance_id=$1 AND rule='urgent_low'`, [a.instanceId])).rows[0].n).toBe(2);
+    expect((await stateOf(h, a.instanceId, 'urgent_low'))?.acked_by).toBeNull();
+  });
+
+  it('każde naciśnięcie przycisku loguje info: kto, alarm, akcja, wynik i powód, bez tokenu i bez treści', async () => {
+    h = await createHarness();
+    const a = await trial(h);
+    await join(h, a.token, '111', 'Kamil');
+    await quietOff(h, a);
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    const alarm = alarmOf(h, '111', 'bardzo niski');
+    const logId = alarm.buttons.find((b) => b.data?.startsWith('a:'))!.data!.slice(2);
+    const logs: { obj: Record<string, unknown>; msg?: string }[] = [];
+    h.ctx.log = {
+      info(obj, msg) { logs.push({ obj: obj as Record<string, unknown>, msg }); },
+      warn() {},
+      error() {},
+    };
+    const token = '123456789:AAHsecret-token-value-not-for-logs';
+    h.telegram.editThrow = new Error(`connect ECONNREFUSED https://api.telegram.org/bot${token}/editMessageText`);
+
+    await click(h, '999', 'Obcy', `a:${logId}`, alarm.messageId, 'stranger');
+    await click(h, '111', 'Kamil', `a:${'1'.repeat(70)}`, alarm.messageId, 'long');
+    await click(h, '111', 'Kamil', 'x:1', alarm.messageId, 'bad');
+    await click(h, '111', 'Kamil', `a:${logId}`, alarm.messageId, 'ack');
+    await click(h, '111', 'Kamil', `a:${logId}`, alarm.messageId, 'ack2');
+    h.telegram.editThrow = null;
+    await click(h, '111', 'Kamil', `u:${logId}`, alarm.messageId, 'undo');
+    await click(h, '111', 'Kamil', `u:${logId}`, alarm.messageId, 'undo2');
+    await click(h, '111', 'Kamil', `s:${logId}`, alarm.messageId, 'sn');
+    await click(h, '111', 'Kamil', `s:${logId}`, alarm.messageId, 'sn2');
+
+    const presses = logs.filter((l) => l.msg === 'telegram button');
+    expect(presses.map((l) => l.obj)).toEqual([
+      { user: 'Obcy', chatId: '999', alertId: logId, action: 'ack', result: 'rejected', reason: 'not_recipient' },
+      { user: 'Kamil', chatId: '111', alertId: null, action: 'invalid', result: 'rejected', reason: 'too_long' },
+      { user: 'Kamil', chatId: '111', alertId: null, action: 'invalid', result: 'rejected', reason: 'unknown' },
+      { user: 'Kamil', chatId: '111', alertId: logId, action: 'ack', result: 'ok', reason: 'acked' },
+      { user: 'Kamil', chatId: '111', alertId: logId, action: 'ack', result: 'rejected', reason: 'already' },
+      { user: 'Kamil', chatId: '111', alertId: logId, action: 'undo', result: 'ok', reason: 'undone' },
+      { user: 'Kamil', chatId: '111', alertId: logId, action: 'undo', result: 'rejected', reason: 'already' },
+      { user: 'Kamil', chatId: '111', alertId: logId, action: 'snooze', result: 'ok', reason: 'snoozed' },
+      { user: 'Kamil', chatId: '111', alertId: logId, action: 'snooze', result: 'rejected', reason: 'already' },
+    ]);
+    const dump = JSON.stringify(presses);
+    expect(dump).not.toContain(token);
+    expect(dump).not.toContain('api.telegram.org');
+    expect(dump).not.toContain(alarm.text.slice(0, 40));
+    expect(dump).not.toContain('mg/dL');
+    expect(dump).not.toContain('callback');
   });
 });

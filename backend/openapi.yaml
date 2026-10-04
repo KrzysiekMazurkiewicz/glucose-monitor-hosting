@@ -990,7 +990,7 @@ paths:
       summary: Powiadomienia – reguły alarmów każdej osoby, odbiorcy na Telegramie, kanały i historia
       description: |
         Dodatkowy podgląd dla rodziny – nie zastępuje alarmów aplikacji CGM. Alarmy liczy orchestrator co minutę ze skrótu glukozy (epizody z histerezą, ponowienie, drzemka i „Zajmuję się” z przycisków w Telegramie) i wysyła przez Telegram (bot, TELEGRAM_BOT_TOKEN / TELEGRAM_BOT_USERNAME) oraz e-mail (szablon `glucose_alert`).
-        Progi zawsze w mg/dL (`unit`: `mgdl`, `min`, `h`, `pct`, `rate` = mg/dL/min × 10). `free` – za darmo; `breaksQuiet` – przebija godziny ciszy (`no_data` i `urgent_low` zawsze, `low` dopóki `quiet.muteLow` = false). `active` – epizod trwa. Historia: 40 ostatnich wpisów konta (`status`: queued, sent, partial, failed, skipped).
+        Progi zawsze w mg/dL (`unit`: `mgdl`, `min`, `h`, `pct`, `rate` = mg/dL/min × 10). `free` – za darmo; `breaksQuiet` – przebija godziny ciszy (`no_data` i `urgent_low` zawsze, `low` dopóki `quiet.muteLow` = false). `active` – epizod trwa. Historia: 40 ostatnich wpisów konta (`status`: queued, sent, partial, failed, skipped). Po „Cofnij” `ackedAt` i `ackedBy` wracają do null (brak „potwierdził(a)”); ślad jest w `undoneAt` i `undoneBy`.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Alerts' } } } }
@@ -1026,7 +1026,9 @@ paths:
     post:
       tags: [me]
       summary: Test do wszystkich kanałów osoby
-      description: Kolejkuje wiadomość testową (Telegram do odbiorców konta + e-mail); wysyła orchestrator w ciągu minuty. Raz na minutę na osobę – 429 `test_throttled`.
+      description: |
+        Kolejkuje wiadomość testową (Telegram do odbiorców konta + e-mail); wysyła orchestrator w ciągu minuty. Raz na minutę na osobę – 429 `test_throttled`.
+        Przyciski działają jak przy prawdziwym alarmie („Zajmuję się”, „Cofnij”, „Drzemka 15 min”, „Otwórz wykres”), ale test nie tworzy wiersza `alert_state` i nie zmienia eskalacji ani ponowień prawdziwych reguł. Drzemka testu jest tylko na tym wierszu historii.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
       responses:
@@ -3109,7 +3111,8 @@ components:
           type: array
           items:
             type: object
-            required: [id, subscriptionId, subdomain, rule, at, status]
+            additionalProperties: false
+            required: [id, subscriptionId, subdomain, rule, at, status, ackedAt, ackedBy, undoneAt, undoneBy]
             properties:
               id: { type: string }
               subscriptionId: { type: string, format: uuid }
@@ -3120,8 +3123,10 @@ components:
               value: { type: [integer, 'null'] }
               status: { enum: [queued, sent, partial, failed, skipped] }
               delivered: { type: [string, 'null'] }
-              ackedAt: { type: [string, 'null'], format: date-time }
+              ackedAt: { type: [string, 'null'], format: date-time, description: 'kiedy ktoś wcisnął „Zajmuję się”; null po cofnięciu (wtedy historia nie pokazuje potwierdzenia)' }
               ackedBy: { type: [string, 'null'] }
+              undoneAt: { type: [string, 'null'], format: date-time, description: 'kiedy cofnięto potwierdzenie; null, jeśli nikt nie cofał' }
+              undoneBy: { type: [string, 'null'], description: 'kto cofnął potwierdzenie; ślad zostaje, choć ackedBy wraca do null' }
               telegram: { type: boolean }
               email: { type: boolean }
     Gear:

@@ -113,13 +113,31 @@ describe('Notifications (/dashboard/alerts)', () => {
       db.alerts = {
         rules: {}, quiet: {}, active: { [sub]: ['low'] },
         recipients: [{ id: 'r1', name: 'Ola', enabled: true, createdAt: new Date().toISOString() }],
-        history: [{ id: 'h1', subscriptionId: sub, subdomain: db.instance!.subdomain, rule: 'urgent_low', at: new Date().toISOString(), value: 52, status: 'sent', delivered: 'Ola · Telegram', ackedAt: new Date().toISOString(), ackedBy: 'Ola', telegram: true, email: false }],
+        history: [{ id: 'h1', subscriptionId: sub, subdomain: db.instance!.subdomain, rule: 'urgent_low', at: new Date().toISOString(), value: 52, status: 'sent', delivered: 'Ola · Telegram', ackedAt: new Date().toISOString(), ackedBy: 'Ola', undoneAt: null, undoneBy: null, telegram: true, email: false }],
       };
     });
     renderApp('/dashboard/alerts', api);
     expect(within(await screen.findByTestId('alert-rule-low')).getByTestId('alert-active')).toHaveTextContent('Trwa teraz');
     expect(screen.getByTestId('alerts-history')).toHaveTextContent(/Bardzo niski cukier 52 mg\/dL/);
     expect(screen.getByTestId('alerts-history')).toHaveTextContent('Ola · Telegram · dostarczone · potwierdził(a): Ola');
+  });
+
+  it('undone acknowledgement is not shown as confirmed', async () => {
+    await setupI18n('pl');
+    const api = makeApi((db) => {
+      seedCustomer(db);
+      const sub = db.subscription!.id;
+      db.alerts = {
+        rules: {}, quiet: {}, active: {},
+        recipients: [],
+        history: [{ id: 'h1', subscriptionId: sub, subdomain: db.instance!.subdomain, rule: 'urgent_low', at: new Date().toISOString(), value: 52, status: 'sent', delivered: 'Telegram', ackedAt: null, ackedBy: null, undoneAt: new Date().toISOString(), undoneBy: 'Ola', telegram: true, email: false }],
+      };
+    });
+    renderApp('/dashboard/alerts', api);
+    const hist = await screen.findByTestId('alerts-history');
+    expect(hist).toHaveTextContent(/Bardzo niski cukier 52 mg\/dL/);
+    expect(hist).not.toHaveTextContent('potwierdził');
+    expect(hist).not.toHaveTextContent('Ola');
   });
 
   it('Telegram not enabled on the server: says so, e-mail stays; translated (en)', async () => {

@@ -217,7 +217,7 @@ export function applyScenario(db: Db, names: string[]): Db {
         const subdomain = db.instance!.subdomain;
         const ago = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
         const row = (m: number, rule: AlertHistoryDto['rule'], value: number | null, delivered: string, ackedBy: string | null = null): AlertHistoryDto =>
-          ({ id: `h${m}`, subscriptionId: sub, subdomain, rule, at: ago(m), value, status: 'sent', delivered, ackedAt: ackedBy ? ago(m - 2) : null, ackedBy, telegram: true, email: rule === 'sensor_ending' });
+          ({ id: `h${m}`, subscriptionId: sub, subdomain, rule, at: ago(m), value, status: 'sent', delivered, ackedAt: ackedBy ? ago(m - 2) : null, ackedBy, undoneAt: null, undoneBy: null, telegram: true, email: rule === 'sensor_ending' });
         db.alerts = {
           rules: { [sub]: { fast_drop: { enabled: true, threshold: 30, telegram: true, email: false } } },
           quiet: {},

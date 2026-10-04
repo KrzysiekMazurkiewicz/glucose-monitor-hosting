@@ -208,6 +208,14 @@ Testy: `test/unit/host-backup.test.ts`, `test/integration/admin-host-backups.tes
 - `GET /v1/share/{token}` i `GET /v1/school/{token}`: `Referrer-Policy: no-referrer` na każdej odpowiedzi, także 429 z limitera (hook `onSend`). 200 i 404 mają ten nagłówek dokładnie raz (handler go ustawia, hook nie dokłada drugiego).
 - `PUT /v1/me/shifts/override`: dzień, którego nie ma w kalendarzu (np. `2026-02-31`) → 422 `validation_error`, `errors[].code` = `invalid_date`. Wcześniej `Date.parse` przelewał datę, a Postgres odrzucał wstawienie (500). Poza oknem wczoraj…+14 dni nadal 422 `out_of_range`.
 
+### 6.20 Cofnięcie potwierdzenia alarmu i przyciski testu
+Testy: `test/integration/telegram-buttons.test.ts`, `test/integration/alert-undo-contract.test.ts`. Bez nowej trasy (nadal 107 ścieżek, 123 operacje). Migracja `025_alert_undo.sql`.
+
+- `GET /v1/me/alerts` → `history[]` dokłada `undoneAt` i `undoneBy` (oba zawsze, `null` gdy nikt nie cofał). Po „Cofnij” `ackedAt` i `ackedBy` wracają do `null` – historia nie niesie już potwierdzenia. Ślad cofnięcia jest w nowych polach. Wpis historii ma `additionalProperties: false`.
+- Alarm testowy (`POST /v1/me/alerts/test`, throttle 1/min bez zmian): „Zajmuję się”, „Cofnij” i „Drzemka 15 min” robią to samo na wiadomości co prawdziwy alarm. Drzemka i potwierdzenie testu siedzą na wierszu `alert_log` (`snooze_until`, `acked_at`), nie w `alert_state`. Test nie tworzy epizodu żadnej reguły i nie zatrzymuje eskalacji ani ponowień prawdziwego alarmu. „Otwórz wykres” to dotychczasowy link `https` + `/dashboard/today` (na localhost przycisku nie ma – Telegram i tak odrzuca adres prywatny).
+- Cofnięcie prawdziwego epizodu czyści `alert_state` i `alert_log` w jednej transakcji. Pozostałym włączonym odbiorcom idzie krótka wiadomość o wycofaniu, tym samym kanałem co „zajmuje się”. Nie idzie, gdy alarm był tylko do osoby na dyżurze (`only_recipient`) ani gdy cofana była sama drzemka (nikt nie dostał „zajmuje się”).
+- Front (`AlertHistoryDto`) ma `undoneAt` / `undoneBy`. UI dalej pokazuje „potwierdził(a)” wyłącznie z `ackedBy`, więc po cofnięciu linia znika.
+
 ### 6.19 Sufit miejsc w becie (`seats.max`)
 Test: `test/integration/admin-console.test.ts`. Bez nowej trasy (nadal 107 ścieżek, 123 operacji).
 

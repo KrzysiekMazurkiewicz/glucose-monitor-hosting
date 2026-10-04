@@ -1685,6 +1685,9 @@ export interface AlertHistoryDto {
   delivered: string | null;
   ackedAt: string | null;
   ackedBy: string | null;
+  /** set when someone undid “On it”; the history line hides the acknowledgement once `ackedBy` is null */
+  undoneAt: string | null;
+  undoneBy: string | null;
   telegram: boolean;
   email: boolean;
 }
