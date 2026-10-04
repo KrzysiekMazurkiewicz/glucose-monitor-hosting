@@ -124,7 +124,7 @@ const pl = {
   revokeH: 'Odebrać dostęp specjalny?',
   revokeP: '{email} wraca do zwykłego rozliczenia. Klient dostanie powiadomienie.',
   noGrants: 'Brak aktywnych dostępów specjalnych.',
-  grantsFoot: 'Klient widzi w panelu „Dostęp przyznany przez GlucoHost” z datą końca. 7 dni przed końcem dostaje przypomnienie, a potem wraca zwykłe rozliczenie. Każde przyznanie i odebranie trafia do logów.',
+  grantsFoot: 'Klient widzi w panelu „Dostęp przyznany przez GlucareHub” z datą końca. 7 dni przed końcem dostaje przypomnienie, a potem wraca zwykłe rozliczenie. Każde przyznanie i odebranie trafia do logów.',
   reasons: { tester: 'Tester bety', foundation: 'Fundacja', family: 'Rodzina i znajomi', compensation: 'Rekompensata', other: 'Inne' },
   wholeAccount: 'całe konto',
   // grant dialog
@@ -345,7 +345,7 @@ const en: ConsoleText = {
   revokeH: 'Revoke the special access?',
   revokeP: '{email} goes back to normal billing. The client is notified.',
   noGrants: 'No active special access.',
-  grantsFoot: 'The client sees “Access granted by GlucoHost” with the end date. 7 days before the end they get a reminder, then normal billing returns. Every grant and revocation is logged.',
+  grantsFoot: 'The client sees “Access granted by GlucareHub” with the end date. 7 days before the end they get a reminder, then normal billing returns. Every grant and revocation is logged.',
   reasons: { tester: 'Beta tester', foundation: 'Foundation', family: 'Family & friends', compensation: 'Compensation', other: 'Other' },
   wholeAccount: 'the whole account',
   gH: 'Grant access',

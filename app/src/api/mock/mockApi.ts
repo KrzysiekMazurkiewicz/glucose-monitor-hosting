@@ -1,4 +1,4 @@
-import { instanceUrl } from '@/config';
+import { config, instanceUrl } from '@/config';
 import { addDaysIso, addMonthsIso } from '@/lib/format';
 import { sleep } from '@/lib/async';
 import { ApiError, makeProblem, networkProblem } from '../problem';
@@ -1752,7 +1752,7 @@ export class MockApi implements GlucoApi {
     this.db.profiles[id] = {
       at,
       profile: {
-        name: (body.name ?? 'GlucoHost').trim().slice(0, 40) || 'GlucoHost',
+        name: (body.name ?? config.brand).trim().slice(0, 40) || config.brand,
         units: unitsOf(slot),
         timezone: tzOf(slot),
         dia: body.dia,

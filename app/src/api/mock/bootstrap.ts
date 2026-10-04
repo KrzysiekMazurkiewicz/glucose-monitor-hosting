@@ -307,7 +307,7 @@ export function applyScenario(db: Db, names: string[]): Db {
         db.dataSources = { [db.subscription!.id]: { kind: 'linkup', region: 'EU', username: 'rodzina@example.com', hasPassword: true, status: 'error', errorCode: 'terms', errorRegion: null, checkedAt: new Date(Date.now() - 5 * 60_000).toISOString(), changedAt: new Date(Date.now() - 20 * 86_400_000).toISOString(), staleMin: 47 } };
         break;
       case 'granted':
-        // the trial account GlucoHost gave Plus for free, without an end date (admin console › Special access)
+        // the trial account GlucareHub gave Plus for free, without an end date (admin console › Special access)
         seedCustomer(db, { planId: 'trial-14d', billingMode: 'manual_renewal', grant: { plan: 'plus', untilDays: null } });
         break;
       case 'granted-until':

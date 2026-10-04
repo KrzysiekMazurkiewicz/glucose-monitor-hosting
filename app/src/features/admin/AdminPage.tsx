@@ -5,6 +5,7 @@ import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-r
 import { useApi, useMockControl } from '@/api/context';
 import { toProblem } from '@/api/problem';
 import type { AdminCustomerDto } from '@/api/types';
+import { config } from '@/config';
 import { Banner } from '@/components/Banner';
 import { useLive } from '@/components/Live';
 import { LogoMark } from '@/components/Logo';
@@ -176,7 +177,7 @@ function Sidebar({ screen, open, onClose }: { screen: Screen; open: boolean; onC
       >
         <div className="flex items-center gap-2.5 px-2.5 pb-4">
           <LogoMark />
-          <span className="text-[1.05rem] font-extrabold tracking-[-0.02em] text-white">GlucoHost</span>
+          <span className="text-[1.05rem] font-extrabold tracking-[-0.02em] text-white">{config.brand}</span>
           <span className="rounded-md bg-[#2A3A37] px-1.5 py-0.5 text-[0.62rem] font-extrabold tracking-[0.08em] text-[#9FE0C4]">{T.admin}</span>
           <button type="button" onClick={onClose} aria-label={T.close} className="ml-auto grid h-8 w-8 place-items-center rounded-lg hover:bg-white/10 lg:hidden"><X aria-hidden="true" className="h-4 w-4" /></button>
         </div>

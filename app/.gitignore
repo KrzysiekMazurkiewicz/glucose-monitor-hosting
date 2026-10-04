@@ -1,5 +1,7 @@
 node_modules
 dist
+# Track the production build env (root .gitignore ignores .env.*).
+!.env.production
 playwright-report
 test-results
 *.tsbuildinfo

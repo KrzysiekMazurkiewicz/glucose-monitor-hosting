@@ -1,4 +1,4 @@
-# GlucoHost – kontrakt API frontu (zestawiony z `backend/openapi.yaml`)
+# GlucareHub – kontrakt API frontu (zestawiony z `backend/openapi.yaml`)
 
 Stan: **2026-10-01** (sesja w cookie + CSRF, `suspendedAt`/`dataDeletionAt`, `GET /payment-methods` – `backend/CONTRACT-DIFF.md` §6.6; wcześniej:  `currencies` w capabilities, 422 `currency_not_supported_for_method`, `required` w `Me`, logout admina, zakresy `instanceSettings`). Źródło prawdy po stronie backendu: `/workspace/ns-hosting/backend/openapi.yaml` (+ `docs/WEBHOOKS.md`, `docs/STATE-MACHINE.md`).
 Po stronie frontu: `src/api/types.ts` (DTO = kształty z openapi), `src/api/ports.ts` (interfejs `GlucoApi`), `src/api/http.ts` (jedyne miejsce znające URL-e), `src/api/mock/*` (zwraca **te same kształty i kody błędów**).
@@ -9,7 +9,7 @@ Przełączniki (`.env*`):
 | Zmienna | Domyślnie | Znaczenie |
 |---|---|---|
 | `VITE_API_MODE` | `mock` | `mock` \| `http` |
-| `VITE_API_BASE_URL` | `` (ten sam origin) | **Origin** backendu bez `/v1` – prefiks `/v1` dokleja adapter |
+| `VITE_API_BASE_URL` | `` (ten sam origin); build produkcyjny bez zmiennej: `https://api.glucarehub.com` | **Origin** backendu bez `/v1` – prefiks `/v1` dokleja adapter. Pusty string zostaje pusty (staging, ten sam origin) |
 | `VITE_CSRF_COOKIE` / `VITE_CSRF_HEADER` | `gh_csrf` / `X-CSRF-Token` | nazwa czytelnego dla JS ciasteczka CSRF i nagłówka (double submit). **`VITE_AUTH_MODE` już nie istnieje** – front zawsze używa sesji w cookie `gh_session` (httpOnly) |
 | `VITE_CONFIRM_TIMEOUT_MS` | `60000` | po tym czasie ekran powrotu ze Stripe pokazuje „potwierdzenie może potrwać” + „Odśwież” |
 | `VITE_POLL_MS` | `1200` | baza backoffu (opóźnienie = `POLL_MS·2^n`, max `8·POLL_MS`) |
@@ -25,7 +25,7 @@ Zgodnie z `openapi.yaml` i `CONTRACT-DIFF.md` §6.6:
 - **403 `csrf_invalid`** → odświeżenie tokenu i **jedna** ponowna próba z tym samym `Idempotency-Key` i body. Drugi 403 trafia do UI (`problem_csrf_invalid`), **bez pętli**.
 - **401** (`invalid_token`; dla Bearera `unauthorized` – front traktuje oba jako utratę sesji) na wywołaniu uwierzytelnionym → zdarzenie „sesja wygasła” (`lib/sessionEvents.ts`; tylko gdy front wiedział o sesji) → `AuthContext` ustawia „wylogowany”, `Dashboard`/`ProvisionPage` przechodzą na `/login` z banerem (`login_expired_*`, `data-testid=session-expired`), w tle pobierany jest nowy token CSRF. Nieudane logowanie, martwy magic link i logout to nie „wygaśnięcie sesji”.
 - **Odpowiedź logowania.** `{tokenType, expiresAt, token?}`. `token` (tylko przy `SESSION_BEARER_ENABLED=true`, przejściowo) jest **ignorowany** – nie jest zapisywany, zwracany ani wysyłany jako `Authorization`. Typy: `SessionTokenDto` (token opcjonalny), `SessionInfoDto` (bez tokenu).
-- **Wymaganie wdrożeniowe.** Front i API muszą być same-site (np. `app.glucohost.pl` + `api.glucohost.pl`); `CORS_ORIGIN` = dokładny origin frontu (CORS z `credentials`). Smoke zbudowany z `VITE_AUTH_MODE=bearer` nie ma już sensu (zmienna jest ignorowana).
+- **Wymaganie wdrożeniowe.** Front i API muszą być same-site (np. `app.glucarehub.com` + `api.glucarehub.com`); `CORS_ORIGIN` = dokładny origin frontu (CORS z `credentials`). Smoke zbudowany z `VITE_AUTH_MODE=bearer` nie ma już sensu (zmienna jest ignorowana).
 - **Mock** (`?mock=csrf-stale`, `csrf-broken`, `session-expired`) odtwarza te przypadki; liczniki `csrfFetches`, `csrfRejections`, `sessionRejections` w `gh-mock-db-v3`.
 
 ## 1. Mapowanie front ↔ openapi (wszystko pod `/v1`)

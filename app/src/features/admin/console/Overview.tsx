@@ -44,7 +44,7 @@ export function Overview() {
   const items = instances.data?.items ?? [];
   const cap = instances.data?.capacity;
   const nf = new Intl.NumberFormat(lang);
-  // a client GlucoHost granted access to is not on trial any more (statusOf: granted wins over the free plan)
+  // a client GlucareHub granted access to is not on trial any more (statusOf: granted wins over the free plan)
   const trial = rows.filter((c) => statusOf(c, grants.data) === 'trial').length;
   const grantValue = (grants.data ?? []).reduce((a, g) => a + g.valueMinor, 0);
   const atRisk = revenue.data ? rows.filter((c) => statusOf(c, grants.data) === 'failed' || statusOf(c, grants.data) === 'unpaid').length : 0;

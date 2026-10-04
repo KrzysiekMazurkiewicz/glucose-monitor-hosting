@@ -51,7 +51,7 @@ describe('Aplikacja AAPS (/dashboard/aaps)', () => {
     await user.click(within(wiz).getByRole('radio', { name: /3\.4\.2\.6/ }));
     await user.click(within(wiz).getByTestId('aaps-next'));
     // step 2: built here → the existing key, marked as matching
-    expect(within(wiz).getByRole('radio', { name: /Yes, built here in GlucoHost/ })).toBeChecked();
+    expect(within(wiz).getByRole('radio', { name: /Yes, built here in GlucareHub/ })).toBeChecked();
     expect(within(wiz).getByRole('radio', { name: /Klucz – kasia-cgm/ })).toBeChecked();
     expect(within(wiz).getByTestId('aaps-keys-q')).toHaveTextContent('Matches your answer');
     await user.click(within(wiz).getByTestId('aaps-next'));
