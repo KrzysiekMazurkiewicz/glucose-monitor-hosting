@@ -4,18 +4,17 @@ Kolejność i komendy dla stagingu na QNAP-ie. Źródłem prawdy o mechanizmie, 
 
 ## Kto co robi
 
-- Backend (sesja pracująca w repo): kod, testy, wdrożenie kodu na stagingu (obrazy api i orchestrator, migracje, front), kopie przed wdrożeniem i cofnięcie kodu. Napisze „kod wdrożony".
-- Wykonawca cutoveru: panele z Części A i polecenia z Części B. Nie wdraża kodu.
+- Backend (sesja pracująca w repo): kod, testy i przekazanie sha wydania (komunikat „GOTOWE DO WDROŻENIA"). Nie wdraża kodu na staging.
+- Wykonawca (agent QNAP): wdrożenie kodu z gita według `release/README.md`, a potem cutover: panele z Części A i polecenia z Części B.
 - Właściciel (Krzysztof): konta Stripe, BotFather i Resend, lista instancji rodziny, wyraźne „tak" przed mailami do właścicieli.
 
 ## Warunki startu Części B
 
-Część A można robić wcześniej. Część B zaczynasz dopiero, gdy wszystkie cztery punkty są prawdziwe:
+Część A można robić wcześniej. Część B zaczynasz dopiero, gdy wszystkie trzy punkty są prawdziwe:
 
-1. Backend napisał „kod wdrożony": api i orchestrator działają na nowych obrazach, migracje 028 do 030 są w bazie, nowy front jest wgrany.
-2. Backend podał, że gotowy front z nową domeną leży na QNAP-ie w `/share/Container/glucohost-test/front-cutover` razem z plikiem `SHA256SUMS`.
-3. HTTPS działa dla app.glucarehub.com i api.glucarehub.com (koniec Części A).
-4. Masz od Krzysztofa listę instancji rodziny, które nie wchodzą w przenosiny.
+1. Kod wydania jest wdrożony według `release/README.md` (kroki 1 do 7) i spełnia kryteria „dobrze" z jego kroku 6, razem z frontem w trybie staging.
+2. HTTPS działa dla app.glucarehub.com i api.glucarehub.com (koniec Części A).
+3. Masz od Krzysztofa listę instancji rodziny, które nie wchodzą w przenosiny.
 
 Sekretów (klucz Resend, `whsec_…`) nie wklejasz do czatu ani do repo. Wpisujesz je wyłącznie do plików env na QNAP-ie.
 
@@ -136,13 +135,10 @@ curl -s -o /dev/null -w '%{http_code}\n' https://api.glucarehub.com/readyz
 
 Oczekiwane: kontenery `healthy` i dwa razy 200. Jeśli nie, przejdź do sekcji Cofnięcie.
 
-**B6. Front z nową domeną.** Gotowy front leży na QNAP-ie (patrz warunki startu), więc nie potrzebujesz repozytorium. Sprawdź sumy, zrób kopię obecnego `web/` i skopiuj nową zawartość do ISTNIEJĄCEGO katalogu (nie podmieniaj samego katalogu, bo kontener `web` trzyma jego inode).
+**B6. Front z nową domeną.** Z komputera z klonem repo na tej samej wersji wydania i z Node 24. Skrypt buduje front z domeną glucarehub.com w podglądzie nazw instancji, robi kopię `web.bak-front-<znacznik>` i wgrywa nowe pliki do ISTNIEJĄCEGO katalogu `web/` (nie podmienia samego katalogu, bo kontener `web` trzyma jego inode).
 
 ```
-cd $ST
-(cd /share/Container/glucohost-test/front-cutover && sha256sum -c SHA256SUMS)
-cp -a web web.bak-cutover-$TS
-cp -a /share/Container/glucohost-test/front-cutover/. web/
+QNAP=krzymaz@192.168.68.140 backend/deploy/release/07-front.sh cutover
 ```
 
 Odśwież `https://app.glucarehub.com` z wyczyszczonym cache. Tytuł karty to GlucareHub, a kreator nowej instancji pokazuje adres `nazwa.glucarehub.com`.
@@ -187,7 +183,7 @@ $DC run --rm --no-deps orchestrator \
 ```
 
 - Przywróć pliki env z kopii z kroku B1: `cp -p .env.testmode.bak-cutover-RRRR .env.testmode` i to samo dla `.env.staging` (RRRR to znacznik czasu z nazwy kopii).
-- Przywróć front: skopiuj zawartość `web.bak-cutover-RRRR/` z powrotem do `web/`.
+- Przywróć front: skopiuj zawartość `web.bak-front-RRRR/` (kopia z kroku B6) z powrotem do `web/`.
 - Odtwórz procesy poleceniem z kroku B5 (pierwszy wiersz).
 - Jeśli panel ma wrócić na starą domenę, wyłącz vhosty NPM `app`, `api` i wildcard glucarehub.com.
 - Katalogu `traefik/dynamic` nie kasuj.
