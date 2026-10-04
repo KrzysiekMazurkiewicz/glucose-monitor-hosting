@@ -42,7 +42,14 @@ async function quietOff(hh: Harness, a: { token: string; subscriptionId: string 
 
 /** message_id atrapy = pozycja w sent (1-based), tak jak przy wysyłce */
 function alarmOf(hh: Harness, chatId: string, needle: string) {
-  const idx = hh.telegram.sent.findLastIndex((m) => m.chatId === chatId && m.text.includes(needle));
+  let idx = -1;
+  for (let i = hh.telegram.sent.length - 1; i >= 0; i--) {
+    const m = hh.telegram.sent[i]!;
+    if (m.chatId === chatId && m.text.includes(needle)) {
+      idx = i;
+      break;
+    }
+  }
   expect(idx, needle).toBeGreaterThanOrEqual(0);
   const msg = hh.telegram.sent[idx]!;
   return { messageId: idx + 1, text: msg.text, buttons: msg.buttons.map((b) => ({ ...b })) };
