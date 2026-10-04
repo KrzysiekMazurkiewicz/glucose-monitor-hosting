@@ -276,7 +276,7 @@ describe('Plus tylko roczny i snapshot ceny', () => {
 });
 
 describe('uprawnienia planu', () => {
-  it('podgląd liczy tych samych klientów co zapis; retained zostaje przy odnowieniu, znika przy anulowaniu i braku płatności; nowy zakup jest bez zabranej funkcji', async () => {
+  it('podgląd liczy tych samych klientów co zapis; retained zostaje przy odnowieniu i do końca okresu po anulowaniu, znika przy braku płatności; nowy zakup jest bez zabranej funkcji', async () => {
     const admin = await makeAdmin(h);
     const live = await placeOrder(h);
     await payRecurring(h, live, { amount: 349 });
@@ -304,8 +304,21 @@ describe('uprawnienia planu', () => {
     const fresh = await placeOrder(h);
     expect((await keysOf(fresh.subscriptionId)).map((r) => r.feature_key)).not.toContain('export');
 
-    expect((await h.api('POST', '/v1/me/cancel', { token: await h.tokenFor(live.accountId) })).status).toBe(200);
-    expect((await keysOf(live.subscriptionId)).some((r) => r.feature_key === 'export')).toBe(false);
+    // Anulowanie odnowienia nie zabiera niczego przed końcem opłaconego okresu: retained dostaje termin = koniec okresu
+    // (wcześniej znikało od razu). Wznowienie zdejmuje termin, a po końcu okresu funkcji już nie ma (test w plan-screens.test.ts).
+    const liveToken = await h.tokenFor(live.accountId);
+    expect((await h.api('POST', '/v1/me/cancel', { token: liveToken })).status).toBe(200);
+    const held = (await h.ctx.db.query(
+      `SELECT e.source, e.valid_until, s.current_period_end FROM subscription_entitlements e JOIN subscriptions s ON s.id=e.subscription_id
+        WHERE e.subscription_id=$1 AND e.feature_key='export'`,
+      [live.subscriptionId],
+    )).rows[0];
+    expect(held.source).toBe('retained');
+    expect(new Date(held.valid_until).toISOString()).toBe(new Date(held.current_period_end).toISOString());
+    expect((await h.api('GET', '/v1/me/subscription', { token: liveToken })).json.entitlements.map((e: { key: string }) => e.key)).toContain('export');
+    expect((await h.api('POST', '/v1/me/resume', { token: liveToken })).status).toBe(200);
+    expect((await h.ctx.db.query(`SELECT valid_until FROM subscription_entitlements WHERE subscription_id=$1 AND feature_key='export'`, [live.subscriptionId])).rows[0].valid_until).toBeNull();
+    expect((await h.api('POST', '/v1/me/cancel', { token: liveToken })).status).toBe(200);
 
     const overdue = await placeOrder(h);
     await payRecurring(h, overdue, { amount: 349, providerSubId: 'sub_overdue', invoiceId: 'in_overdue_ok' });

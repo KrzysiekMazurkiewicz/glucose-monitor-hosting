@@ -294,6 +294,25 @@ export async function dropRetained(db: Queryable, subscriptionId: string): Promi
   await db.query(`DELETE FROM subscription_entitlements WHERE subscription_id=$1 AND source='retained'`, [subscriptionId]);
 }
 
+/**
+ * Anulowanie odnowienia: zachowane funkcje (retained) działają do końca opłaconego okresu, nic nie znika przed końcem umowy.
+ * Bez daty końca okresu termin = teraz (nie ma za co dłużej trzymać).
+ */
+export async function limitRetainedToPeriod(db: Queryable, subscriptionId: string, periodEnd: Date | null, now: Date): Promise<void> {
+  await db.query(
+    `UPDATE subscription_entitlements SET valid_until = COALESCE($2::timestamptz, $3::timestamptz) WHERE subscription_id=$1 AND source='retained'`,
+    [subscriptionId, periodEnd, now],
+  );
+}
+
+/** Wznowienie odnowienia: zachowane funkcje, które jeszcze działają, znów nie mają terminu. Wygasłych nie wskrzesza. */
+export async function unlimitRetained(db: Queryable, subscriptionId: string, now: Date): Promise<void> {
+  await db.query(
+    `UPDATE subscription_entitlements SET valid_until=NULL WHERE subscription_id=$1 AND source='retained' AND valid_until > $2`,
+    [subscriptionId, now],
+  );
+}
+
 export async function syncGrantFeatures(db: Queryable, subscriptionId: string, grantPlan: 'hosting' | 'plus', now: Date): Promise<void> {
   if (grantPlan !== 'plus') return;
   const keys = await featureKeysOf(db, 'plus');
@@ -456,12 +475,12 @@ export const planPatch = z.object({
   recommended: z.boolean().optional(),
   trialDays: z.number().int().min(1).max(90).optional(),
   prices: z.array(priceInput).max(12).optional(),
-  features: z.array(z.string().min(1).max(40)).max(20).optional(),
+  features: z.array(z.string().min(1).max(40)).max(40).optional(),
   featureRemoval: z.enum(['retain', 'end_of_period']).optional(),
 }).strict();
 
 export const featurePreviewBody = z.object({
-  features: z.array(z.string().min(1).max(40)).max(20),
+  features: z.array(z.string().min(1).max(40)).max(40),
   featureRemoval: z.enum(['retain', 'end_of_period']).optional(),
 }).strict();
 
