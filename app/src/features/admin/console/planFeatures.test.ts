@@ -2,21 +2,20 @@ import { describe, expect, it } from 'vitest';
 import { blocksPurchasableAaps, cellChanges, featureMatrix, matrixPlanBlocked, orderedFeatures } from './planFeatures';
 
 describe('feature × plan comparison', () => {
-  const trial = { id: 'trial', features: [{ key: 'backups' }, { key: 'export' }, { key: 'support' }] };
-  const plus = { id: 'plus', features: [...trial.features, { key: 'aaps_build' }] };
+  const standard = { id: 'standard', features: [{ key: 'screen_today' }, { key: 'backups' }] };
+  const plus = { id: 'plus', features: [{ key: 'screen_today' }, { key: 'screen_reports' }, { key: 'backups' }] };
 
-  it('compares only the differentiating catalogue, plan by plan', () => {
-    const matrix = featureMatrix([trial, plus]);
-    expect(Object.keys(matrix)).toEqual(['backups', 'export', 'support', 'aaps_build']);
-    expect(matrix.backups).toEqual({ trial: true, plus: true });
-    expect(matrix.export).toEqual({ trial: true, plus: true });
-    expect(matrix.support).toEqual({ trial: true, plus: true });
-    expect(matrix.aaps_build).toEqual({ trial: false, plus: true });
-    expect(cellChanges(['backups', 'export', 'support'], ['backups', 'support', 'aaps_build'])).toBe(2);
+  it('compares toggleable menu screens, plan by plan, and ignores module keys', () => {
+    const matrix = featureMatrix([standard, plus]);
+    expect(Object.keys(matrix)).toHaveLength(16);
+    expect(matrix.screen_today).toEqual({ standard: true, plus: true });
+    expect(matrix.screen_reports).toEqual({ standard: false, plus: true });
+    expect(matrix.backups).toBeUndefined();
+    expect(cellChanges(['screen_today', 'backups'], ['screen_reports', 'backups'])).toBe(2);
   });
 
-  it('keeps keys outside the catalogue when a feature set is saved', () => {
-    expect(orderedFeatures(['export', 'custom', 'backups'])).toEqual(['backups', 'export', 'custom']);
+  it('keeps module keys when a screen set is saved, in menu order', () => {
+    expect(orderedFeatures(['screen_reports', 'custom', 'screen_today'])).toEqual(['screen_today', 'screen_reports', 'custom']);
   });
 
   it('blocks putting a plan on sale with AAPS builds while the builder is off', () => {

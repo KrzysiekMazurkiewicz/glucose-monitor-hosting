@@ -1,5 +1,5 @@
 import { TriangleAlert } from 'lucide-react';
-import { useState, type KeyboardEvent } from 'react';
+import { Fragment, useEffect, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
@@ -7,12 +7,13 @@ import type { AdminPlanDto, ProblemDetails } from '@/api/types';
 import { useLive } from '@/components/Live';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
-import { featureLabel, PANEL_FEATURES } from '@/features/plans/offer';
+import { NAV_GROUPS } from '@/features/dashboard/AccountNav';
+import { screenRows, type ScreenRow } from '@/features/entitlements/screenCatalog';
+import { tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
 import {
   cellChanges,
   matrixPlanBlocked,
-  matrixRows,
   orderedFeatures,
   sameKeys,
   toggleKey,
@@ -49,10 +50,23 @@ type Copy = {
   cell: string;
   aapsWarn: string;
   always: string;
-  alwaysNote: string;
+  snapshot: string;
   on: string;
   off: string;
 };
+
+function useCompact(): boolean {
+  const query = '(max-width: 767px)';
+  const [on, setOn] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia(query).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(query);
+    const apply = () => setOn(mq.matches);
+    apply();
+    mq.addEventListener('change', apply);
+    return () => mq.removeEventListener('change', apply);
+  }, []);
+  return on;
+}
 
 const fill = (s: string, vars: Record<string, string | number>) => s.replace(/\{\{(\w+)\}\}/g, (_, k: string) => String(vars[k] ?? ''));
 
@@ -62,16 +76,16 @@ function previewStamp(list: { id: string }[], draft: Record<string, string[]>, r
 
 export function AapsSaleWarning({ id, text, testId }: { id?: string; text: string; testId: string }) {
   return (
-    <p id={id} role="status" data-testid={testId} className="m-0 flex items-start gap-2 rounded-lg border border-warn bg-warn-bg px-3 py-2 text-[0.8rem] font-semibold text-warn">
+    <p id={id} role="status" data-testid={testId} className="m-0 flex max-w-full items-start gap-2 rounded-lg border border-warn bg-warn-bg px-3 py-2 text-[0.8rem] font-semibold text-warn">
       <TriangleAlert aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
-      <span>{text}</span>
+      <span className="min-w-0">{text}</span>
     </p>
   );
 }
 
 export function PlanFeatureTable({
   plans,
-  lang,
+  lang: _lang,
   P,
   builderOff,
   draft,
@@ -91,7 +105,10 @@ export function PlanFeatureTable({
   const api = useApi();
   const { toast } = useLive();
   const { t } = useTranslation();
-  const rows = matrixRows();
+  const menu = screenRows(NAV_GROUPS);
+  const groups = NAV_GROUPS.map((g) => ({ g: g.g, items: menu.filter((r) => r.group === g.g) }));
+  const toggles = menu.filter((r) => !r.locked);
+  const compact = useCompact();
   const [removal, setRemoval] = useState<Removal>('retain');
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -200,7 +217,7 @@ export function PlanFeatureTable({
     const el = e.currentTarget;
     const row = Number(el.dataset.row);
     const col = Number(el.dataset.col);
-    const rowCount = rows.length;
+    const rowCount = toggles.length;
     const colCount = plans.length;
     let r = row;
     let c = col;
@@ -212,81 +229,150 @@ export function PlanFeatureTable({
     else c = colCount - 1;
     if (r === row && c === col) return;
     e.preventDefault();
-    el.closest('table')?.querySelector<HTMLInputElement>(`input[data-row="${r}"][data-col="${c}"]`)?.focus();
+    el.closest('[data-matrix-grid]')?.querySelector<HTMLInputElement>(`input[data-row="${r}"][data-col="${c}"]`)?.focus();
   }
 
   const shown = fresh ? preview : null;
+  const rowIndex = new Map(toggles.map((r, i) => [r.navKey, i]));
+
+  function labelOf(row: ScreenRow): string {
+    return tl(t, `an_${row.navKey}`);
+  }
+
+  function cellControl(row: ScreenRow, plan: AdminPlanDto, col: number) {
+    const name = labelOf(row);
+    if (row.locked) {
+      const label = `${fill(P.cell, { feature: name, plan: plan.name })}. ${P.always}`;
+      return (
+        <label className="inline-flex h-11 items-center gap-2">
+          <input
+            type="checkbox"
+            checked
+            disabled
+            aria-disabled="true"
+            aria-label={label}
+            aria-describedby={`admin-always-${row.navKey}`}
+            data-testid={`admin-matrix-locked-${plan.id}-${row.navKey}`}
+            className="h-5 w-5 accent-primary"
+          />
+          <span className="text-[0.75rem] font-semibold text-muted">{P.always}</span>
+        </label>
+      );
+    }
+    const on = (draft[plan.id] ?? []).includes(row.featureKey);
+    const label = fill(P.cell, { feature: name, plan: plan.name });
+    return (
+      <label className="relative inline-flex h-11 w-14 items-center justify-center">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={on}
+          disabled={busy}
+          aria-label={label}
+          data-row={rowIndex.get(row.navKey)}
+          data-col={col}
+          data-testid={`admin-matrix-${plan.id}-${row.featureKey}`}
+          onChange={(e) => setCell(plan.id, row.featureKey, e.target.checked)}
+          onKeyDown={onCellKey}
+          className="peer absolute inset-0 z-10 m-0 cursor-pointer opacity-0 disabled:cursor-not-allowed"
+        />
+        <span aria-hidden="true" className="pointer-events-none relative block h-7 w-12 rounded-full peer-focus-visible:outline-solid peer-focus-visible:outline-[3px] peer-focus-visible:outline-offset-2 peer-focus-visible:outline-primary">
+          <span className={cn('absolute inset-0 rounded-full border-2', on ? 'border-primary bg-primary' : 'border-input-border bg-surface2')} />
+          <span className={cn('absolute top-1 h-5 w-5 rounded-full', on ? 'left-6 bg-primary-foreground' : 'left-1 bg-muted')} />
+        </span>
+      </label>
+    );
+  }
+
+  function rowTitle(row: ScreenRow) {
+    return (
+      <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+        <span>{labelOf(row)}</span>
+        {row.soon ? <span className="rounded-full bg-surface2 px-1.5 py-0.5 text-[0.62rem] font-bold uppercase tracking-wide text-g-soon">{t('l2_soon_badge')}</span> : null}
+        {row.beta ? <span className="rounded-full bg-[#E3ECF8] px-1.5 py-0.5 text-[0.62rem] font-bold tracking-wide text-[#2A5DA8] dark:bg-[#1E3358] dark:text-[#C5D8F5]">{t('beta')}</span> : null}
+      </span>
+    );
+  }
+
+  function planHead(p: AdminPlanDto) {
+    const warn = builderOff && (draft[p.id] ?? []).includes('aaps_build');
+    return (
+      <span data-testid={`admin-plan-col-${p.id}`}>
+        <span className="block font-extrabold">{p.name}</span>
+        <span className="mt-0.5 block text-[0.75rem] font-semibold text-muted">{p.active ? P.on : P.off}</span>
+        {warn ? <span className="mt-2 block"><AapsSaleWarning id={`admin-aaps-warn-${p.id}`} text={P.aapsWarn} testId={`admin-aaps-unpurchasable-${p.id}`} /></span> : null}
+      </span>
+    );
+  }
+
   return (
-    <div className="grid gap-4" data-testid="admin-plan-matrix">
+    <div className="grid min-w-0 gap-4" data-testid="admin-plan-matrix">
       <div>
         <h3 className="m-0 text-[0.8rem] font-semibold">{P.features}</h3>
         <p className="m-0 mt-1 text-[0.8rem] text-muted">{P.matrixCaption}</p>
+        <p role="note" data-testid="admin-plan-snapshot" className="m-0 mt-2 rounded-lg border border-border bg-surface2 px-3 py-2 text-[0.85rem] text-foreground">{P.snapshot}</p>
       </div>
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[640px] border-collapse text-left text-[0.875rem]">
-          <caption className="sr-only">{P.matrixCaption}</caption>
-          <thead>
-            <tr className="border-b border-border">
-              <th scope="col" className="sticky left-0 bg-surface px-3 py-2 font-semibold">{P.features}</th>
-              {plans.map((p) => {
-                const warn = builderOff && (draft[p.id] ?? []).includes('aaps_build');
-                return (
-                  <th key={p.id} scope="col" className="min-w-[150px] px-3 py-2 align-top font-semibold" data-testid={`admin-plan-col-${p.id}`}>
-                    <span className="block font-extrabold">{p.name}</span>
-                    <span className="mt-0.5 block text-[0.75rem] font-semibold text-muted">{p.active ? P.on : P.off}</span>
-                    {warn ? <span className="mt-2 block"><AapsSaleWarning id={`admin-aaps-warn-${p.id}`} text={P.aapsWarn} testId={`admin-aaps-unpurchasable-${p.id}`} /></span> : null}
-                  </th>
-                );
-              })}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((f, row) => (
-              <tr key={f.key} className="border-b border-border">
-                <th scope="row" className="sticky left-0 bg-surface px-3 py-2 font-semibold">{featureLabel(f, lang)}</th>
-                {plans.map((p, col) => {
-                  const on = (draft[p.id] ?? []).includes(f.key);
-                  const label = fill(P.cell, { feature: featureLabel(f, lang), plan: p.name });
-                  const warn = builderOff && f.key === 'aaps_build' && on;
-                  return (
-                    <td key={p.id} className="px-3 py-2 text-center">
-                      <label className="relative inline-flex h-11 w-14 items-center justify-center">
-                        <input
-                          type="checkbox"
-                          role="switch"
-                          checked={on}
-                          disabled={busy}
-                          aria-label={label}
-                          aria-describedby={warn ? `admin-aaps-warn-${p.id}` : undefined}
-                          data-row={row}
-                          data-col={col}
-                          data-testid={`admin-matrix-${p.id}-${f.key}`}
-                          onChange={(e) => setCell(p.id, f.key, e.target.checked)}
-                          onKeyDown={onCellKey}
-                          className="peer absolute inset-0 z-10 m-0 cursor-pointer opacity-0 disabled:cursor-not-allowed"
-                        />
-                        <span aria-hidden="true" className="pointer-events-none relative block h-7 w-12 rounded-full peer-focus-visible:outline-solid peer-focus-visible:outline-[3px] peer-focus-visible:outline-offset-2 peer-focus-visible:outline-primary">
-                          <span className={cn('absolute inset-0 rounded-full border-2', on ? 'border-primary bg-primary' : 'border-input-border bg-surface2')} />
-                          <span className={cn('absolute top-1 h-5 w-5 rounded-full', on ? 'left-6 bg-primary-foreground' : 'left-1 bg-muted')} />
-                        </span>
-                      </label>
-                    </td>
-                  );
-                })}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      <div className="sr-only">
+        {menu.filter((r) => r.locked).map((r) => <span key={r.navKey} id={`admin-always-${r.navKey}`}>{P.always}</span>)}
       </div>
-      <section aria-labelledby="admin-plan-always-h" data-testid="admin-plan-always" className="rounded-xl border border-border bg-surface2/50 px-4 py-3">
-        <h3 id="admin-plan-always-h" className="m-0 text-[0.9rem] font-extrabold">{P.always}</h3>
-        <p className="m-0 mt-1 text-[0.8rem] text-muted">{P.alwaysNote}</p>
-        <ul className="m-0 mt-2 grid list-none gap-1.5 p-0 sm:grid-cols-2">
-          {PANEL_FEATURES.map((k) => (
-            <li key={k} className="text-[0.875rem]">{t(`compare_f_${k}`)}</li>
+      {compact ? (
+        <div className="grid gap-4" data-matrix-grid data-testid="admin-plan-matrix-cards">
+          <ul className="m-0 grid list-none gap-2 p-0">
+            {plans.map((p) => <li key={p.id}>{planHead(p)}</li>)}
+          </ul>
+          {groups.map((g) => (
+            <section key={g.g} aria-labelledby={`admin-cards-${g.g}`} className="grid gap-2">
+              <h4 id={`admin-cards-${g.g}`} className="m-0 text-[0.69rem] font-bold uppercase tracking-[0.08em] text-muted" data-testid={`admin-matrix-group-${g.g}`}>{tl(t, `an_g_${g.g}`)}</h4>
+              {g.items.map((row) => (
+                <article key={row.navKey} aria-labelledby={`admin-card-${row.navKey}`} className="rounded-xl border border-border bg-surface px-3 py-3" data-testid={`admin-matrix-row-${row.navKey}`}>
+                  <h5 id={`admin-card-${row.navKey}`} className="m-0 text-[0.95rem] font-semibold">{rowTitle(row)}</h5>
+                  <ul className="m-0 mt-2 grid list-none gap-1 p-0">
+                    {plans.map((p, col) => (
+                      <li key={p.id} className="flex items-center justify-between gap-2 border-t border-border py-1 first:border-0">
+                        <span className="min-w-0 text-[0.85rem] font-semibold">{p.name}</span>
+                        {cellControl(row, p, col)}
+                      </li>
+                    ))}
+                  </ul>
+                </article>
+              ))}
+            </section>
           ))}
-        </ul>
-      </section>
+        </div>
+      ) : (
+        <div data-matrix-grid data-testid="admin-plan-matrix-table">
+          <table className="w-full table-fixed border-collapse text-left text-[0.875rem]">
+            <caption className="sr-only">{P.matrixCaption}</caption>
+            <thead>
+              <tr className="border-b border-border">
+                <th scope="col" className="w-[34%] bg-surface px-3 py-2 font-semibold">{P.features}</th>
+                {plans.map((p) => (
+                  <th key={p.id} scope="col" className="bg-surface px-2 py-2 align-top font-semibold">{planHead(p)}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {groups.map((g) => (
+                <Fragment key={g.g}>
+                  <tr className="border-b border-border bg-surface2">
+                    <th scope="colgroup" colSpan={plans.length + 1} className="px-3 py-2 text-left text-[0.69rem] font-bold uppercase tracking-[0.08em] text-muted" data-testid={`admin-matrix-group-${g.g}`}>
+                      {tl(t, `an_g_${g.g}`)}
+                    </th>
+                  </tr>
+                  {g.items.map((row) => (
+                    <tr key={row.navKey} className="border-b border-border" data-testid={`admin-matrix-row-${row.navKey}`}>
+                      <th scope="row" className="bg-surface px-3 py-2 font-semibold">{rowTitle(row)}</th>
+                      {plans.map((p, col) => (
+                        <td key={p.id} className="px-2 py-2 text-center">{cellControl(row, p, col)}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </Fragment>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       <fieldset className="m-0 grid gap-2 border-0 p-0">
         <legend className="text-[0.8rem] font-semibold">{P.removal}</legend>
         <label className="flex items-start gap-2 text-[0.875rem]"><input type="radio" name="matrix-removal" checked={removal === 'retain'} onChange={() => setRemoval('retain')} />{P.retain}</label>

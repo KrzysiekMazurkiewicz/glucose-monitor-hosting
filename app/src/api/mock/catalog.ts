@@ -1,3 +1,5 @@
+import { NAV_GROUPS } from '@/features/dashboard/AccountNav';
+import { screenFeatureDto, screenRows } from '@/features/entitlements/screenCatalog';
 import type { BillingMode, Currency, LocalizedText, PaymentCapabilitiesDto, PaymentMethodInfoDto, PaymentMethodType, PlanDto, PlanFeatureDto, PlanTier, PlansCatalogDto } from '../types';
 import { KNOWN_FEATURES, PAYMENT_METHOD_TYPES } from '../types';
 
@@ -9,10 +11,23 @@ import { KNOWN_FEATURES, PAYMENT_METHOD_TYPES } from '../types';
  * because openapi accepts them beside the catalog id.
  */
 
-export const FEATURE_CATALOG: readonly PlanFeatureDto[] = KNOWN_FEATURES;
+/**
+ * Seed only. These nav keys start on the higher catalogue plan and not on trial or standard.
+ * The UI never reads this set — it reads whatever the plan and the subscription actually contain.
+ */
+const SEED_HIGHER_ONLY = new Set(['reports', 'meals', 'shifts', 'aaps']);
+
+const SCREEN_FEATURES: PlanFeatureDto[] = screenRows(NAV_GROUPS).filter((r) => !r.locked).map((r) => screenFeatureDto(r.navKey));
+
+export const FEATURE_CATALOG: readonly PlanFeatureDto[] = [...KNOWN_FEATURES, ...SCREEN_FEATURES];
 
 const feature = (key: string): PlanFeatureDto => FEATURE_CATALOG.find((f) => f.key === key)!;
 const BASE_FEATURES = ['backups', 'export', 'support'].map(feature);
+
+function seedScreenFeatures(planId: string): PlanFeatureDto[] {
+  const higher = planId === 'plus';
+  return SCREEN_FEATURES.filter((f) => higher || !SEED_HIGHER_ONLY.has(f.key.slice('screen_'.length)));
+}
 
 export interface PriceCell {
   priceMinor: number;
@@ -59,7 +74,7 @@ export const DEFAULT_CATALOG: CatalogPlan[] = [
     intervals: [],
     trialDays: 14,
     maxInstances: 1,
-    features: BASE_FEATURES,
+    features: [...BASE_FEATURES, ...seedScreenFeatures('trial')],
     prices: {},
     subscribers: 1,
     planVersion: 1,
@@ -76,7 +91,7 @@ export const DEFAULT_CATALOG: CatalogPlan[] = [
     intervals: ['month', 'year'],
     trialDays: null,
     maxInstances: 1,
-    features: BASE_FEATURES,
+    features: [...BASE_FEATURES, ...seedScreenFeatures('standard')],
     prices: {
       month: { EUR: cell(349, 'standard-month-eur', 'price_mock_standard_month_eur'), PLN: cell(1499, 'standard-month-pln', 'price_mock_standard_month_pln') },
       year: { EUR: cell(3490, 'standard-year-eur', 'price_mock_standard_year_eur') },
@@ -96,7 +111,7 @@ export const DEFAULT_CATALOG: CatalogPlan[] = [
     intervals: ['year'],
     trialDays: null,
     maxInstances: 1,
-    features: [...BASE_FEATURES, feature('aaps_build')],
+    features: [...BASE_FEATURES, feature('aaps_build'), ...seedScreenFeatures('plus')],
     prices: {
       year: { EUR: cell(4990), PLN: cell(19900) },
     },

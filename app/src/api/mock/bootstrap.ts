@@ -12,6 +12,7 @@ const KEY = 'gh-mock-db-v3';
 export const SCENARIOS = [
   'reset',
   'active',
+  'plus',
   'trial',
   'granted',
   'source-error',
@@ -134,12 +135,15 @@ export function applyScenario(db: Db, names: string[]): Db {
       case 'active':
         seedCustomer(db);
         break;
+      case 'plus':
+        seedCustomer(db, { planId: 'plus' });
+        break;
       case 'trial':
         seedCustomer(db, { planId: 'trial-14d' });
         break;
       case 'meals': {
         // Karty posiłków: the family named the loop meals of the last 3 weeks (breakfast alternates, the same lunch, pizza on Fridays)
-        seedCustomer(db);
+        seedCustomer(db, { menu: 'all' });
         const sub = db.subscription!.id;
         const day = 86_400_000;
         const today = Math.floor(Date.now() / day) * day;

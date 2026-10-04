@@ -11,7 +11,9 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useWizard } from '@/features/wizard/WizardContext';
 import type { AsyncState } from '@/lib/async';
 import { formatMoney } from '@/lib/format';
+import { tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
+import { isScreenFeatureKey, navKeyFromFeature } from '@/features/entitlements/screenCatalog';
 import { currenciesOf, featureLabel, PANEL_FEATURES, featureRows, findPlan, initialCurrency, plusForSale, priceOf, unpurchasablePrice, yearSaving, type PlanOffer } from './offer';
 import { usePlans } from './usePlans';
 
@@ -54,6 +56,8 @@ export function PlanCards({
   const lang = i18n.language;
   const items = [...plans.items].sort((a, b) => a.sortOrder - b.sortOrder);
   const rows = featureRows(items);
+  const screenRowsInCatalog = rows.filter((f) => isScreenFeatureKey(f.key));
+  const panelCount = screenRowsInCatalog.length > 0 ? screenRowsInCatalog.length : PANEL_FEATURES.length;
   if (!items.length) {
     return <p className="m-0 rounded-xl border border-border bg-surface2 p-6 text-center" role="status">{t('pricing_empty')}</p>;
   }
@@ -69,6 +73,8 @@ export function PlanCards({
       onSelect={() => onSelect?.(plan.tier)}
       onPeriod={onPeriod}
       orderTo={orderTo}
+      panelCount={panelCount}
+      screensInCatalog={screenRowsInCatalog.length > 0}
     />
   ));
   return (
@@ -80,7 +86,7 @@ export function PlanCards({
       ) : (
         <div className="grid items-stretch gap-5 md:grid-cols-2 xl:grid-cols-3">{cards}</div>
       )}
-      <Compare plans={items} rows={rows} lang={lang} />
+      <Compare plans={items} rows={rows} lang={lang} screensInCatalog={screenRowsInCatalog.length > 0} />
     </div>
   );
 }
@@ -95,6 +101,8 @@ function PlanCard({
   onSelect,
   onPeriod,
   orderTo,
+  panelCount,
+  screensInCatalog,
 }: {
   plan: PlanDto;
   period: BillingPeriod;
@@ -105,6 +113,8 @@ function PlanCard({
   onSelect: () => void;
   onPeriod: (period: BillingPeriod) => void;
   orderTo?: string;
+  panelCount: number;
+  screensInCatalog: boolean;
 }) {
   const { t } = useTranslation();
   const offer = findPlan([plan], plan.tier, period, currency);
@@ -151,14 +161,14 @@ function PlanCard({
         ) : null}
         {unavailable ? <p className="m-0 text-[0.95rem] text-muted" data-testid={`plan-missing-${plan.tier}`}>{t('plan_unavailable')}</p> : null}
         <ul className="my-4 mb-6 grid flex-1 list-none gap-2.5 p-0">
-          {plan.features.map((f) => (
+          {plan.features.filter((f) => !isScreenFeatureKey(f.key)).map((f) => (
             <li key={f.key} className="flex items-start gap-2.5">
               <Check aria-hidden="true" className="mt-1 h-4 w-4 shrink-0 text-ok" />
               <span>{featureLabel(f, lang)}</span>
             </li>
           ))}
         </ul>
-        <a href="#compare-h" className="-mt-3 mb-5 text-[0.9rem] font-semibold text-primary" data-testid="plan-all-features">{t('compare_all_link', { n: PANEL_FEATURES.length })}</a>
+        <a href="#compare-h" className="-mt-3 mb-5 text-[0.9rem] font-semibold text-primary" data-testid="plan-all-features">{t(screensInCatalog ? 'compare_menu_link' : 'compare_all_link', { n: panelCount })}</a>
         {plusMonth && mode === 'marketing' && plusYear !== undefined ? (
           <Link to={orderTo ?? '/order/1'} onClick={onSelect} className={cn(buttonVariants({ variant: 'secondary' }), 'no-underline')} data-testid="plan-plus-choose-year">
             {t('plus_year_choose', { plan: plan.name })}
@@ -177,16 +187,24 @@ function PlanCard({
   );
 }
 
-function Compare({ plans, rows, lang }: { plans: PlanDto[]; rows: ReturnType<typeof featureRows>; lang: string }) {
+function nameOf(f: { key: string; labelPl: string; labelEn: string }, lang: string, t: Parameters<typeof tl>[0]): string {
+  const nav = navKeyFromFeature(f.key);
+  return nav ? tl(t, `an_${nav}`) : featureLabel(f, lang);
+}
+
+function Compare({ plans, rows, lang, screensInCatalog }: { plans: PlanDto[]; rows: ReturnType<typeof featureRows>; lang: string; screensInCatalog: boolean }) {
   const { t } = useTranslation();
   const has = (plan: PlanDto, key: string) => plan.features.some((f) => f.key === key);
+  const modules = rows.filter((f) => !isScreenFeatureKey(f.key));
+  const screens = rows.filter((f) => isScreenFeatureKey(f.key));
+  const shown = screensInCatalog ? [...modules, ...screens] : modules;
   return (
     <section aria-labelledby="compare-h" data-testid="plan-compare">
       <h3 id="compare-h" className="mb-3">{t('compare_h')}</h3>
       <div className="grid gap-3 md:hidden">
-        {rows.map((f) => (
+        {shown.map((f) => (
           <article key={f.key} className="rounded-xl border border-border bg-surface p-4" aria-labelledby={`cmp-${f.key}`}>
-            <h4 id={`cmp-${f.key}`} className="m-0 text-[1rem]">{featureLabel(f, lang)}</h4>
+            <h4 id={`cmp-${f.key}`} className="m-0 text-[1rem]">{nameOf(f, lang, t)}</h4>
             <ul className="m-0 mt-2 list-none p-0">
               {plans.map((p) => (
                 <li key={p.id} className="flex items-center justify-between gap-3 border-t border-border py-2 first:border-0">
@@ -197,7 +215,7 @@ function Compare({ plans, rows, lang }: { plans: PlanDto[]; rows: ReturnType<typ
             </ul>
           </article>
         ))}
-        <article className="rounded-xl border border-border bg-surface p-4" aria-labelledby="cmp-all" data-testid="plan-compare-all">
+        {screensInCatalog ? null : <article className="rounded-xl border border-border bg-surface p-4" aria-labelledby="cmp-all" data-testid="plan-compare-all">
           <h4 id="cmp-all" className="m-0 text-[1rem]">{t('compare_all_h')}</h4>
           <p className="m-0 mt-1 text-[0.9rem] text-muted">{t('compare_all_p')}</p>
           <ul className="m-0 mt-2 grid list-none gap-2 p-0">
@@ -208,7 +226,7 @@ function Compare({ plans, rows, lang }: { plans: PlanDto[]; rows: ReturnType<typ
               </li>
             ))}
           </ul>
-        </article>
+        </article>}
       </div>
       <div className="hidden overflow-x-auto md:block">
         <table className="w-full min-w-xl border-collapse text-left text-[0.95rem]">
@@ -222,9 +240,9 @@ function Compare({ plans, rows, lang }: { plans: PlanDto[]; rows: ReturnType<typ
             </tr>
           </thead>
           <tbody>
-            {rows.map((f) => (
+            {shown.map((f) => (
               <tr key={f.key} className="border-b border-border">
-                <th scope="row" className="px-3 py-2.5 font-medium">{featureLabel(f, lang)}</th>
+                <th scope="row" className="px-3 py-2.5 font-medium">{nameOf(f, lang, t)}</th>
                 {plans.map((p) => (
                   <td key={p.id} className="px-3 py-2.5">
                     <Included on={has(p, f.key)} yes={t('compare_in')} no={t('compare_out')} />
@@ -232,12 +250,14 @@ function Compare({ plans, rows, lang }: { plans: PlanDto[]; rows: ReturnType<typ
                 ))}
               </tr>
             ))}
-            <tr className="border-b border-border bg-surface2" data-testid="plan-compare-all">
-              <th scope="colgroup" colSpan={plans.length + 1} className="px-3 py-2.5 font-semibold">
-                {t('compare_all_h')} <span className="font-normal text-muted">– {t('compare_all_p')}</span>
-              </th>
-            </tr>
-            {PANEL_FEATURES.map((k) => (
+            {screensInCatalog ? null : (
+              <tr className="border-b border-border bg-surface2" data-testid="plan-compare-all">
+                <th scope="colgroup" colSpan={plans.length + 1} className="px-3 py-2.5 font-semibold">
+                  {t('compare_all_h')} <span className="font-normal text-muted">– {t('compare_all_p')}</span>
+                </th>
+              </tr>
+            )}
+            {screensInCatalog ? null : PANEL_FEATURES.map((k) => (
               <tr key={k} className="border-b border-border">
                 <th scope="row" className="px-3 py-2.5 font-medium">{t(`compare_f_${k}`)}</th>
                 {plans.map((p) => (

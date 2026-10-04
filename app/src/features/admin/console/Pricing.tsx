@@ -119,14 +119,14 @@ export function Pricing() {
       </Section>
       <Section a={promos} T={T} h="h-48">
         {(d) => (
-          <section className={cn(card, 'overflow-hidden')} aria-labelledby="adm-promo-h" data-testid="admin-promos">
+          <section className={cn(card, 'min-w-0 overflow-hidden')} aria-labelledby="adm-promo-h" data-testid="admin-promos">
             <div className="flex flex-wrap items-center justify-between gap-3 px-5 pb-2 pt-4">
               <h2 id="adm-promo-h" className="m-0 text-[1rem] font-extrabold">{P.promosH}</h2>
               <button type="button" className={cn(btnPrimary, 'inline-flex h-[34px] items-center gap-1.5 px-3 text-[0.8rem]')} onClick={() => setCreating(true)} data-testid="admin-promo-new"><Plus aria-hidden="true" className="h-4 w-4" />{P.newCode}</button>
             </div>
             {d.items.length ? (
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[720px] border-collapse text-[0.875rem]">
+              <div className="w-0 min-w-full overflow-x-auto">
+                <table className="w-full table-fixed border-collapse text-[0.875rem] md:min-w-[720px] md:table-auto">
                   <thead><tr className="border-b border-border"><th className={th}>{P.colCode}</th><th className={th}>{P.colDiscount}</th><th className={th}>{P.colUse}</th><th className={th}>{P.colValid}</th><th className={th}><span className="sr-only">{P.disable}</span></th></tr></thead>
                   <tbody>{d.items.map((c) => <PromoRow key={c.code} c={c} P={P} lang={lang} onChanged={promos.reload} />)}</tbody>
                 </table>

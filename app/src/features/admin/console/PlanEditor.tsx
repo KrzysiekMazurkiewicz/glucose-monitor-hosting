@@ -7,6 +7,7 @@ import { useLive } from '@/components/Live';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { isScreenFeatureKey } from '@/features/entitlements/screenCatalog';
 import { featureLabel, MIN_CHARGE, yearlyHintMinor } from '@/features/plans/offer';
 import { useAsync } from '@/lib/async';
 import { formatMoney } from '@/lib/format';
@@ -65,11 +66,12 @@ const copy = {
     view: 'Widok funkcji',
     viewTable: 'Tabela',
     viewTabs: 'Zakładki',
-    matrixCaption: 'Funkcje, które różnią plany. Włączony przełącznik oznacza, że plan zawiera tę funkcję.',
+    matrixCaption: 'Pozycje menu konta. Włączony przełącznik oznacza, że nowy zakup tego planu dostaje tę pozycję.',
+    snapshot: 'Zmiana planu dotyczy tylko nowych zakupów. Kto już kupił, zachowuje funkcje z chwili zakupu.',
     dirty: 'Niezapisane zmiany: {{n}}',
     discard: 'Odrzuć',
-    always: 'W każdym planie',
-    alwaysNote: 'Te funkcje panelu są w Trial, Standard i Plus. Nie da się ich tu zmienić.',
+    always: 'Zawsze dostępne',
+    alwaysNote: 'Start, Osoby oraz Plan i faktury są w każdym planie. Nie da się ich tu wyłączyć.',
     aapsWarn: 'Niekupowalne: budowanie APK jest wyłączone na serwerze',
     savedSome: 'Zapisano: {{names}}.',
     failedSome: 'Nie zapisano: {{names}}.',
@@ -122,11 +124,12 @@ const copy = {
     view: 'Feature view',
     viewTable: 'Table',
     viewTabs: 'Tabs',
-    matrixCaption: 'Features that differ between plans. A switch on means the plan includes that feature.',
+    matrixCaption: 'Account menu items. A switch on means a new purchase of that plan includes the item.',
+    snapshot: 'A plan change applies only to new purchases. Anyone who already bought keeps the features from the moment of purchase.',
     dirty: 'Unsaved changes: {{n}}',
     discard: 'Discard',
-    always: 'In every plan',
-    alwaysNote: 'These panel features are in Trial, Standard and Plus. They cannot be changed here.',
+    always: 'Always available',
+    alwaysNote: 'Start, People and Plan & invoices are in every plan. They cannot be turned off here.',
     aapsWarn: 'Not for sale: APK building is switched off on the server',
     savedSome: 'Saved: {{names}}.',
     failedSome: 'Not saved: {{names}}.',
@@ -179,11 +182,12 @@ const copy = {
     view: 'Funktionsansicht',
     viewTable: 'Tabelle',
     viewTabs: 'Reiter',
-    matrixCaption: 'Funktionen, die Tarife unterscheiden. Ein eingeschalteter Schalter bedeutet, dass der Tarif die Funktion enthält.',
+    matrixCaption: 'Punkte des Kontomenüs. Ein eingeschalteter Schalter bedeutet, dass ein neuer Kauf dieses Tarifs den Punkt enthält.',
+    snapshot: 'Eine Tarifänderung gilt nur für neue Käufe. Wer schon gekauft hat, behält die Funktionen vom Zeitpunkt des Kaufs.',
     dirty: 'Ungespeicherte Änderungen: {{n}}',
     discard: 'Verwerfen',
-    always: 'In jedem Tarif',
-    alwaysNote: 'Diese Panel-Funktionen sind in Trial, Standard und Plus. Sie lassen sich hier nicht ändern.',
+    always: 'Immer verfügbar',
+    alwaysNote: 'Start, Personen und Tarif & Rechnungen sind in jedem Tarif. Sie lassen sich hier nicht ausschalten.',
     aapsWarn: 'Nicht kaufbar: APK-Builds sind auf dem Server ausgeschaltet',
     savedSome: 'Gespeichert: {{names}}.',
     failedSome: 'Nicht gespeichert: {{names}}.',
@@ -344,7 +348,8 @@ function Editor({ plan, plans, lang, P, builderOff, onSaved }: { plan: AdminPlan
     const map = new Map<string, PlanFeatureDto>();
     for (const p of plans) for (const f of p.features) if (!map.has(f.key)) map.set(f.key, f);
     for (const f of KNOWN_FEATURES) if (!map.has(f.key)) map.set(f.key, f);
-    return [...map.values()];
+    // Menu screens are edited in the matrix. A save from these tabs still keeps their keys.
+    return [...map.values()].filter((f) => !isScreenFeatureKey(f.key));
   }, [plans]);
   const [name, setName] = useState(plan.name);
   const [description, setDescription] = useState(plan.description);
@@ -466,7 +471,7 @@ function Editor({ plan, plans, lang, P, builderOff, onSaved }: { plan: AdminPlan
   }
 
   const shown = minorAt(view, viewCur);
-  const previewFeatures = catalog.filter((f) => features.includes(f.key));
+  const previewFeatures = catalog.filter((f) => features.includes(f.key) && !isScreenFeatureKey(f.key));
   return (
     <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_280px]">
       <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); void save(); }} data-testid="admin-plan-editor">
