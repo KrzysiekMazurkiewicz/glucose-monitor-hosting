@@ -132,7 +132,7 @@ const pl = {
     plusP: 'Raporty, eskalację alarmów, dyżury i karty posiłków przygotowujemy w pakiecie Plus. Dziś każdy plan to Hosting.',
     plusFree: 'Alarm „brak danych” i bardzo niski cukier będą w każdym planie bez dopłaty.',
     emptyH: 'Dodaj pierwszą osobę',
-    emptyP: 'Załóż instancję Nightscout – 14 dni za darmo, bez karty. Potem wybierzesz plan.',
+    emptyP: 'Załóż instancję Nightscout – {days} dni za darmo, bez karty. Potem wybierzesz plan.',
     emptyCta: 'Dodaj osobę',
   },
   billing: {
@@ -309,7 +309,7 @@ const en: LiveText = {
     plusP: 'Reports, alarm escalation, shifts and meal cards are coming in the Plus package. Today every plan is Hosting.',
     plusFree: 'The “no data” alarm and very low glucose will be in every plan at no extra cost.',
     emptyH: 'Add your first person',
-    emptyP: 'Set up a Nightscout instance – 14 days free, no card. Choose a plan afterwards.',
+    emptyP: 'Set up a Nightscout instance – {days} days free, no card. Choose a plan afterwards.',
     emptyCta: 'Add a person',
   },
   billing: {
@@ -484,7 +484,7 @@ const de: LiveText = {
     plusP: 'Berichte, Alarmeskalation, Dienste und Mahlzeitkarten kommen im Paket Plus. Heute ist jeder Tarif Hosting.',
     plusFree: 'Der Alarm „keine Daten“ und sehr niedrige Glukose sind in jedem Tarif ohne Aufpreis enthalten.',
     emptyH: 'Erste Person hinzufügen',
-    emptyP: 'Richten Sie eine Nightscout-Instanz ein – 14 Tage kostenlos, ohne Karte. Den Tarif wählen Sie danach.',
+    emptyP: 'Richten Sie eine Nightscout-Instanz ein – {days} Tage kostenlos, ohne Karte. Den Tarif wählen Sie danach.',
     emptyCta: 'Person hinzufügen',
   },
   billing: {

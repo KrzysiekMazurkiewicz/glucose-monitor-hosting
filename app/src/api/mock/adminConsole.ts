@@ -15,6 +15,7 @@ import type {
   AdminSettingsDto,
   AdminWebhookDto,
 } from '../types';
+import { TRIAL_PERIOD_DAYS } from '../../domain/trialPeriod';
 
 /*
  * Data of the admin console for the mock API – mirrors the contract in src/api/ADMIN-API.md. Everything that is not
@@ -248,7 +249,7 @@ export function settingsOf(capacity: { total: number; taken: number; waitlist: n
   return {
     seats: seatMax == null ? { ...capacity } : { ...capacity, max: seatMax },
     prices: [{ plan: 'hosting', amountMinor: PRICE_MINOR.hosting, currency: 'PLN' }, { plan: 'plus', amountMinor: PRICE_MINOR.plus, currency: 'PLN' }],
-    trialDays: 14,
+    trialDays: TRIAL_PERIOD_DAYS,
     limits: { buildsPerDay: 3, apkFiles: 5, apkStorageMb: 500, fileDays: 30, dataAfterSuspendDays: 30 },
     admins: [{ email: 'admin@glucohost.example', name: 'Krzysztof M.', role: 'owner' }],
   };

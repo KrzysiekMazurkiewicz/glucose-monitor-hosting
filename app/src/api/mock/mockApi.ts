@@ -2476,7 +2476,7 @@ export class MockApi implements GlucoApi {
       sortOrder: p.sortOrder,
       intervals: [...p.intervals],
       planVersion: p.planVersion,
-      trialDays: p.tier === 'trial' ? p.trialDays : null,
+      trialDays: p.tier === 'trial' || p.tier === 'plus' ? p.trialDays : null,
       features: p.features.map((f) => ({ ...f })),
       prices,
       yearlyHintMinor: yearlyHint,
@@ -2497,7 +2497,7 @@ export class MockApi implements GlucoApi {
       fail('plus_yearly_only', 422, 'Plus has no monthly price');
     }
     const errors: FieldProblem[] = [];
-    if (body.trialDays !== undefined && p.tier !== 'trial') errors.push({ field: 'trialDays', code: 'not_trial', message: 'Only the trial plan has a length in days' });
+    if (body.trialDays !== undefined && p.tier !== 'trial' && p.tier !== 'plus') errors.push({ field: 'trialDays', code: 'not_trial', message: 'Only the trial and Plus plans have a trial length' });
     if (body.prices && p.tier === 'trial') errors.push({ field: 'prices', code: 'trial_plan', message: 'The trial plan stays free' });
     if (body.prices && p.tier !== 'trial') {
       for (const cell of body.prices) {
@@ -2518,8 +2518,8 @@ export class MockApi implements GlucoApi {
     if (body.description !== undefined) p.description = body.description.trim();
     if (body.active !== undefined) p.active = body.active;
     if (body.recommended !== undefined) p.recommended = body.recommended;
-    if (body.trialDays !== undefined && body.trialDays !== p.trialDays) {
-      p.trialDays = body.trialDays;
+    if (body.trialDays !== undefined && (p.tier === 'trial' || p.tier === 'plus') && body.trialDays !== p.trialDays) {
+      for (const other of plans) if (other.tier === 'trial' || other.tier === 'plus') other.trialDays = body.trialDays;
       versionBump = true;
     }
     if (body.prices && p.tier !== 'trial') {

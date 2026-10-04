@@ -12,6 +12,7 @@ import { useWizard } from '@/features/wizard/WizardContext';
 import type { AsyncState } from '@/lib/async';
 import { formatMoney } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { TRIAL_PERIOD_DAYS } from '@/domain/trialPeriod';
 import { currenciesOf, featureLabel, PANEL_FEATURES, featureRows, findPlan, initialCurrency, plusForSale, priceOf, unpurchasablePrice, yearSaving, type PlanOffer } from './offer';
 import { usePlans } from './usePlans';
 
@@ -142,7 +143,8 @@ function PlanCard({
           {plusYear !== undefined ? <small className="ml-1 text-base font-semibold tracking-normal text-muted">{t('per_year')}</small> : null}
         </div>
         {plusYear !== undefined ? <p className="m-0 text-[0.9rem] text-muted" data-testid="plan-plus-month-equiv">{t('price_month_equiv', { m: formatMoney(Math.round(plusYear / 12), currency, lang) })}</p> : null}
-        {plan.tier === 'trial' ? <p className="m-0 min-h-[1.6em] text-[0.9rem] text-muted">{t('price_free_sub', { days: plan.trialDays ?? 14 })}</p> : null}
+        {plan.tier === 'trial' ? <p className="m-0 min-h-[1.6em] text-[0.9rem] text-muted">{t('price_free_sub', { days: plan.trialDays ?? TRIAL_PERIOD_DAYS })}</p> : null}
+        {plan.tier === 'plus' && plan.trialDays != null ? <p className="m-0 text-[0.9rem] text-muted" data-testid="plan-plus-trial">{t('days_trial', { days: plan.trialDays })}</p> : null}
         {plusMonth ? (
           <p id={`${headId}-note`} className="m-0 text-[0.95rem] font-semibold text-foreground" data-testid="plan-plus-yearly-only">{t('plus_year_only')}</p>
         ) : null}

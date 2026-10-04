@@ -24,16 +24,16 @@ export async function run() {
   check('public', 'GET /v1/plans → 200 i dokładnie trzy moduły: plus, standard, trial', plans.status === 200 && eq(items.map((p: any) => p.id).sort(), ['plus', 'standard', 'trial']), show(items.map((p: any) => p.id)));
   check('public', 'Trial: tier trial, trialDays 14, funkcje backups/export/support, bez aaps_build, prices puste',
     trial?.tier === 'trial' && trial.trialDays === 14 && eq(featureKeys(trial), ['backups', 'export', 'support']) && eq(priceCells(trial?.prices), []), show(priceCells(trial?.prices)));
-  check('public', 'Standard: dokładnie trzy komórki month/EUR 349, month/PLN 1499, year/EUR 3490, każda purchasable true, bez USD i bez aaps_build',
-    eq(priceCells(standard?.prices), [
+  check('public', 'Standard: dokładnie trzy komórki month/EUR 349, month/PLN 1499, year/EUR 3490, każda purchasable true, trialDays null, bez USD i bez aaps_build',
+    standard?.trialDays === null && eq(priceCells(standard?.prices), [
       { interval: 'month', currency: 'EUR', priceMinor: 349, purchasable: true },
       { interval: 'month', currency: 'PLN', priceMinor: 1499, purchasable: true },
       { interval: 'year', currency: 'EUR', priceMinor: 3490, purchasable: true },
     ]) && eq(standard?.intervals, ['month', 'year']) && eq(featureKeys(standard), ['backups', 'export', 'support']), show(priceCells(standard?.prices)));
-  check('public', 'Plus: tylko year/EUR 9900 purchasable true, brak month i innych walut, intervals [year], funkcje aaps_build/backups/export/support',
-    plus?.tier === 'plus' && eq(plus?.intervals, ['year'])
+  check('public', 'Plus: trialDays 14, tylko year/EUR 9900 purchasable true, brak month i innych walut, intervals [year], funkcje aaps_build/backups/export/support',
+    plus?.tier === 'plus' && plus.trialDays === 14 && eq(plus?.intervals, ['year'])
     && eq(priceCells(plus?.prices), [{ interval: 'year', currency: 'EUR', priceMinor: 9900, purchasable: true }])
-    && eq(featureKeys(plus), ['aaps_build', 'backups', 'export', 'support']), show({ intervals: plus?.intervals, cells: priceCells(plus?.prices), features: featureKeys(plus) }));
+    && eq(featureKeys(plus), ['aaps_build', 'backups', 'export', 'support']), show({ intervals: plus?.intervals, trialDays: plus?.trialDays, cells: priceCells(plus?.prices), features: featureKeys(plus) }));
   await db.query(`UPDATE plan_prices SET price_minor=0 WHERE plan_id='plus' AND interval='year' AND currency='EUR'`);
   await db.query(`UPDATE plans SET is_active=false, active=false WHERE id='plus'`);
 

@@ -175,7 +175,7 @@ export function Landing() {
       onClick={() => update({ plan: 'trial' })}
       className={cn(buttonVariants({ size: 'lg' }), 'group h-[54px] rounded-lg px-6 text-base no-underline shadow-[0_10px_26px_-10px_var(--primary)]', extra)}
     >
-      {full ? t('cta_waitlist') : t('l2_cta_trial')}
+      {full ? t('cta_waitlist') : t('l2_cta_trial', { days: config.trialDays })}
       <ArrowRight aria-hidden="true" className="h-5 w-5 transition-transform group-hover:translate-x-0.5" />
     </Link>
   );
@@ -354,7 +354,7 @@ export function Landing() {
       <section aria-labelledby="band-h" className="bg-(--cta-bg) text-white">
         <div className="wrap flex flex-wrap items-center justify-between gap-7 py-[72px]">
           <div className="flex max-w-[640px] flex-col gap-3">
-            <h2 id="band-h" className="m-0 text-[clamp(1.9rem,3.6vw,2.75rem)] font-extrabold leading-[1.05] tracking-[-0.04em] text-white">{t('l2_band_h')}</h2>
+            <h2 id="band-h" className="m-0 text-[clamp(1.9rem,3.6vw,2.75rem)] font-extrabold leading-[1.05] tracking-[-0.04em] text-white">{t('l2_band_h', { days: config.trialDays })}</h2>
             <p className="m-0 text-[0.95rem] text-white/85" data-testid="band-seats">
               {t('slots_note')}
               {capacity && free !== null ? <> <span data-testid="seats-free">{free === 0 ? t('slots_none') : t('slots_free', { n: free, total: capacity.total })}</span>.</> : null}
@@ -365,7 +365,7 @@ export function Landing() {
             onClick={() => update({ plan: 'trial' })}
             className="group inline-flex h-14 items-center gap-2 whitespace-nowrap rounded-lg bg-white px-7 text-base font-extrabold text-[#0a5a4f] no-underline hover:bg-[#F6F4EF] hover:text-[#0a5a4f]"
           >
-            {full ? t('cta_waitlist') : t('l2_cta_trial')}
+            {full ? t('cta_waitlist') : t('l2_cta_trial', { days: config.trialDays })}
             <ArrowRight aria-hidden="true" className="h-5 w-5 transition-transform group-hover:translate-x-0.5" />
           </Link>
         </div>
