@@ -1,8 +1,7 @@
-# GlucoHost – frontend (Beta)
+# GlucareHub – frontend (Beta)
 
 React 19 + TypeScript (strict) + Vite + Tailwind + shadcn-style components (Radix) + react-router + react-i18next.
-"GlucoHost" is a working name; brand and domain come from `src/config.ts` (overridable with `VITE_BRAND`, `VITE_DOMAIN`).
-Customers' Nightscout instances live on the operator's own domain: `<name>.<VITE_DOMAIN>` (default `glucohost.example`).
+The product name is GlucareHub (`VITE_BRAND`, default in `src/config.ts`). Customer Nightscout addresses are `<name>.<VITE_DOMAIN>`. A production build (`vite build`, mode `production`) uses `glucarehub.com` and `https://api.glucarehub.com` when those variables are unset. Dev, Vitest and `vite build --mode e2e` keep the placeholder domain `example.test`.
 
 **Nothing in this app is real**: payments, e-mails and the backend are mocks, prices are test prices, legal texts are drafts.
 
@@ -49,12 +48,12 @@ Payment is one redirect to Stripe Checkout (mock page `/mock/checkout/…`: appr
 ## Against the real backend
 
 ```bash
-VITE_API_MODE=http VITE_API_BASE_URL=https://api.example.com npm run build
+VITE_API_MODE=http VITE_API_BASE_URL=https://api.glucarehub.com npm run build
 ```
 `vite build` refuses to run without `VITE_API_MODE=http` (`src/lib/buildGuard.ts`): the default mock mode would ship the in-memory backend (fake sign-in and payments) with nothing on screen saying so. A deliberate demo build sets `VITE_ALLOW_MOCK_BUILD=true`; `.env.e2e` does, so `npm run e2e` and `vite build --mode e2e` keep working. The dev server, `vite preview` and Vitest are not affected.
 Backend env that must match the front origin: `APP_URL`, `CORS_ORIGIN`, `CHECKOUT_SUCCESS_URL_TEMPLATE` / `CHECKOUT_CANCEL_URL_TEMPLATE`
 (`/payment/return?ctx=…`), `MAGIC_LINK_URL_TEMPLATE`. Details, nginx and Traefik examples: **`DEPLOY.md`**. Smoke results against the backend on fakes:
-`/workspace/smoke/SMOKE.md` and `src/api/CONTRACT.md` §11. The session is an httpOnly cookie (`gh_session`) with CSRF (`gh_csrf` + `X-CSRF-Token`); the frontend never stores a token. The frontend and the API must be same-site (e.g. `app.example.com` + `api.example.com`) and the backend's `CORS_ORIGIN` must be the exact frontend origin (CORS with credentials).
+`/workspace/smoke/SMOKE.md` and `src/api/CONTRACT.md` §11. The session is an httpOnly cookie (`gh_session`) with CSRF (`gh_csrf` + `X-CSRF-Token`); the frontend never stores a token. The frontend and the API must be same-site (e.g. `app.glucarehub.com` + `api.glucarehub.com`) and the backend's `CORS_ORIGIN` must be the exact frontend origin (CORS with credentials).
 
 Roles: `GET /me` → `role`. Admins go to `/admin` (sign in at `/admin/login` with e-mail + password + TOTP); customers never see the admin panel.
 

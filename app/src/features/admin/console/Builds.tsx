@@ -1,6 +1,7 @@
 import { useApi } from '@/api/context';
 import { toProblem, validationFailedText } from '@/api/problem';
 import type { AdminBuildDetailDto, AdminBuildsDto, AdminLogDto, AdminLogWho, AdminSettingsDto, ProblemDetails } from '@/api/types';
+import { config } from '@/config';
 import { Fragment, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
@@ -151,7 +152,7 @@ function BuildError({ id }: { id: string }) {
   if (!d.data) return <div className="h-24 animate-pulse rounded-lg bg-surface2" aria-hidden="true" />;
   const b = d.data;
   const report = [
-    `GlucoHost – błąd buildu APK`,
+    `${config.brand} – błąd buildu APK`,
     `build: ${b.id}`,
     `osoba: ${b.subdomain} (${b.email})`,
     `AAPS: ${b.version}${b.sourceCommit ? ` @ ${b.sourceCommit}` : ''}`,

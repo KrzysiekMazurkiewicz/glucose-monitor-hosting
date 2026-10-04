@@ -517,7 +517,7 @@ export interface SubscriptionDto {
   deletionScheduled: boolean;
   deletionRequestedByCustomer: boolean;
   /**
-   * Access granted by GlucoHost (admin console › Special access): the plan without payment. While it lasts the period end
+   * Access granted by GlucareHub (admin console › Special access): the plan without payment. While it lasts the period end
    * does not make the subscription past_due, there are no payment reminders and `renewalRequired` is false.
    * `until` null = no end date. null / missing (older backends) = no active grant.
    */
@@ -1826,7 +1826,7 @@ export interface SchoolCardInput {
   childName: string;
   className: string;
   condition: string;
-  /** what to do when low – the parent's words (GlucoHost gives no medical advice) */
+  /** what to do when low – the parent's words (GlucareHub gives no medical advice) */
   lowText: string;
   highText: string;
   glucagon: string;

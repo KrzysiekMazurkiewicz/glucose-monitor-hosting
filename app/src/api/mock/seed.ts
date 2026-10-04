@@ -178,7 +178,7 @@ export interface CustomerSeed {
   deletionInDays?: number;
   /** `scheduled_deletion`: the deletion is scheduled (GDPR request or retention over) → `deletionScheduled` */
   deletionScheduled?: boolean;
-  /** access granted by GlucoHost (admin): `until` in days from now, null = no end date */
+  /** access granted by GlucareHub (admin): `until` in days from now, null = no end date */
   grant?: { plan: 'hosting' | 'plus'; untilDays: number | null };
 }
 
