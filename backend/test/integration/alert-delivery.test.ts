@@ -223,7 +223,9 @@ describe('Powiadomienia: niezawodna wysyłka (ponowienia, zajmowanie kolejki)', 
     expect(await flushAlerts(hh.ctx)).toEqual({ sent: 1, failed: 0, retrying: 0, emails: 0 });
     const [row] = await logOf(hh, f.instanceId, 'urgent_low');
     expect(row).toMatchObject({ status: 'sent', attempts: 1, delivered: 'Kamil · Telegram', last_error: 'episode_over', acked_by: 'Kamil', next_attempt_at: null });
-    expect(row.delivery).toEqual({ tg: { [f.recipient('111').id]: 'ok' }, names: ['Kamil'] });
+    const { messages, ...rest } = row.delivery;
+    expect(rest).toEqual({ tg: { [f.recipient('111').id]: 'ok' }, names: ['Kamil'] });
+    expect(Object.values(messages as Record<string, string>).some((t) => t.includes('mg/dL'))).toBe(true);
     expect(deliveriesOf(hh, '111', row.id)).toBe(1);
     expect(deliveriesOf(hh, '222', row.id)).toBe(0);
     expect(hh.telegram.sent.filter((m) => m.chatId === '222' && m.text.includes('zajmuje się'))).toHaveLength(1);
