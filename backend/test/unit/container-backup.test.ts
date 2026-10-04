@@ -731,11 +731,11 @@ describe('kontener backupu: kopia całego środowiska', () => {
       expect(line).not.toBe('');
       const work = join(L.ctl, 'work', 'staging');
       expect(line.endsWith(` -q ${work} ${L.vault} ${L.src} ${join(extra, 'npm')}`), line).toBe(true);
-      for (const pat of ['node_modules', '.git', 'dist', 'coverage', 'backups', 'host-backup', 'secrets', '*.log', 'web.step*']) {
+      for (const pat of ['node_modules', '.git', 'dist', 'coverage', 'backups', 'host-backup', 'backup-ctl', 'secrets', '*.log', 'web.step*']) {
         expect(line, pat).toContain(`--exclude ${L.src}/**/${pat}`);
       }
       // wykluczenia ogólne nie mogą dotykać zrzutów ani vaultu (np. katalogu o nazwie secrets albo dist w vaulcie)
-      expect(line).not.toMatch(/--exclude (node_modules|secrets|\.git|dist|backups|host-backup)( |$)/);
+      expect(line).not.toMatch(/--exclude (node_modules|secrets|\.git|dist|backups|host-backup|backup-ctl)( |$)/);
       expect(line).toContain('--exclude-if-present .glucobackup-marker');
       expect(line).toContain('--host glucohost-backup');
       assertNoSecrets(`${ok.stdout}\n${ok.stderr}`, 'pełne środowisko');
