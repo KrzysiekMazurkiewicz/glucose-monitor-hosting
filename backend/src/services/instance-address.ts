@@ -41,3 +41,10 @@ export function legacyLabelMatches(subdomain: string, host: string): boolean {
   if (!label.startsWith(subdomain)) return false;
   return isValidHostSuffix(label.slice(subdomain.length));
 }
+
+/** Host jest tą domeną albo jej subdomeną (`anna.glucarehub.com` przy `glucarehub.com`). Pusta domena nie pasuje do niczego. */
+export function hostOnDomain(host: string, domain: string): boolean {
+  const d = domain.trim().toLowerCase();
+  const h = host.trim().toLowerCase();
+  return d !== '' && (h === d || h.endsWith(`.${d}`));
+}

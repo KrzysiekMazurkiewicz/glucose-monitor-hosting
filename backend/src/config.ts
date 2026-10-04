@@ -284,6 +284,8 @@ const schema = z.object({
   MAX_INSTANCES: z.preprocess((v) => (v === '' || v === null ? undefined : v), z.coerce.number().int().min(0).max(10000).optional()),
   // Dodatkowe zarezerwowane subdomeny (lista po przecinku), np. nazwy hostów i kontenerów, których klient nie może zająć (Nightscouty Zosi).
   RESERVED_SUBDOMAINS_EXTRA: z.string().default(''),
+  // Subdomeny albo etykiety legacy pomijane przez domain:cutover (po przecinku), oprócz --except i RESERVED_SUBDOMAINS_EXTRA.
+  CUTOVER_EXCLUDE: z.string().default(''),
   NODE_MEMORY_MB: z.coerce.number().int().default(24576),
   NODE_RESERVE_MB: z.coerce.number().int().default(12800),
   INSTANCE_MEM_LIMIT_MB: z.coerce.number().int().default(192),
@@ -475,6 +477,8 @@ export type AppConfig = {
   maxInstancesPerAccount: number;
   instanceRuntime: 'docker' | 'fake';
   reservedSubdomainsExtra: string[];
+  /** CUTOVER_EXCLUDE: subdomeny lub etykiety legacy, których domain:cutover nie rusza. */
+  cutoverExclude: string[];
   traefik: { mode: 'labels' | 'file'; dynamicDir: string; entryPoint: string; tls: boolean; middlewares: string[] };
   /** Klucz Resend (sekret!). Nigdy nie loguj całego configu. */
   resendApiKey: string;
@@ -602,6 +606,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     maxInstancesPerAccount,
     instanceRuntime: e.INSTANCE_RUNTIME,
     reservedSubdomainsExtra: e.RESERVED_SUBDOMAINS_EXTRA.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
+    cutoverExclude: e.CUTOVER_EXCLUDE.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
     traefik: {
       mode: e.TRAEFIK_MODE, dynamicDir: e.TRAEFIK_DYNAMIC_DIR, entryPoint: e.TRAEFIK_ENTRYPOINT, tls: e.TRAEFIK_TLS,
       middlewares: e.TRAEFIK_ROUTER_MIDDLEWARES.split(',').map((x) => x.trim()).filter(Boolean),

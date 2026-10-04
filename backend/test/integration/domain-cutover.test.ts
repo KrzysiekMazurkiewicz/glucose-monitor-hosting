@@ -140,9 +140,152 @@ describe('domain cutover (pliki Traefika + baza, bez HTTP do Nightscouta)', () =
   it('instancja zatrzymana nie dostaje nowego pliku', async () => {
     await running('route-one', 'stopped');
     const r = await go('migrate', false);
-    expect(r).toMatchObject({ examined: 0, changed: 0 });
+    expect(r).toMatchObject({ examined: 1, changed: 0, skipped: 1 });
     expect(await row('route-one')).toMatchObject({ canonical_host: null, legacy_host: null });
     await expect(readFile(fileOf('route-one'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
     expect(h.runtime.containers.size).toBe(0);
+  });
+
+  it('jedyny host w domenie BASE_DOMAIN nie staje się canonical_host', async () => {
+    await running('anna');
+    const old = new FileRouteWriter({ dir, baseDomain: 'xyz-365.com', hostSuffix: '-gh', entryPoint: 'web', tls: false, middlewares: ['only-npm@file'] });
+    await old.writeRoute('anna');
+    const before = await readFile(fileOf('anna'), 'utf8');
+    expect(before.match(/Host\(`/g)).toHaveLength(1);
+    const stale = {
+      ...h.config,
+      baseDomain: 'xyz-365.com',
+      instanceHostSuffix: '-gh',
+      legacyBaseDomain: 'glucarehub.com',
+      legacyHostSuffix: '',
+      legacyHostDays: 60,
+    };
+    await expect(runDomainCutover({
+      db: h.ctx.db, writer: old, config: stale, now: h.clock.now(), dryRun: false, action: 'migrate',
+    })).rejects.toThrow(/canonical_host|BASE_DOMAIN|nowej domeny/);
+    expect(await row('anna')).toMatchObject({ canonical_host: null, legacy_host: null });
+    expect(await readFile(fileOf('anna'), 'utf8')).toBe(before);
+  });
+
+  it('przegrany --expire nie wpisuje z powrotem starego routera', async () => {
+    await running('anna');
+    await new FileRouteWriter({ dir, baseDomain: 'old.example', hostSuffix: '-gh', entryPoint: 'web', tls: false, middlewares: ['only-npm@file'] }).writeRoute('anna');
+    expect((await go('migrate', false)).changed).toBe(1);
+    h.clock.advanceDays(61);
+    const later = h.clock.now();
+    const real = writer();
+    let armed = false;
+    const racing = {
+      readRoute: (sub: string) => real.readRoute(sub),
+      render: (sub: string, opts?: { legacyHost?: string | null; primaryHost?: string | null }) => real.render(sub, opts),
+      canonicalHost: (sub: string) => real.canonicalHost(sub),
+      removeRoute: (sub: string) => real.removeRoute(sub),
+      listRoutes: () => real.listRoutes(),
+      async writeRoute(sub: string, opts?: { legacyHost?: string | null; primaryHost?: string | null }) {
+        if (!armed && !opts?.legacyHost) {
+          armed = true;
+          const future = new Date(later.getTime() + 365 * DAY);
+          await h.ctx.db.query(`UPDATE instances SET legacy_until=$2 WHERE subdomain=$1 AND legacy_host IS NOT NULL`, [sub, future]);
+        }
+        await real.writeRoute(sub, opts);
+      },
+    };
+    await runDomainCutover({ db: h.ctx.db, writer: racing, config: cfg(), now: later, dryRun: false, action: 'expire' });
+    const y = await readFile(fileOf('anna'), 'utf8');
+    expect(y).toContain('rule: "Host(`anna.glucarehub.com`)"');
+    expect(y).not.toContain('old.example');
+    expect(y).not.toContain('-legacy:');
+    expect((await row('anna')).legacy_host).toBeNull();
+  });
+
+  it('instancja stopped dostaje okno 60 dni w bazie, bez pliku, i jeden mail', async () => {
+    const u = await running('halted', 'stopped');
+    const c = { ...cfg(), legacyBaseDomain: 'old.example', legacyHostSuffix: '-gh' };
+    const applied = await runDomainCutover({ db: h.ctx.db, writer: writer(), config: c, now: h.clock.now(), dryRun: false, action: 'migrate' });
+    expect(applied.changed).toBe(1);
+    const saved = await row('halted');
+    expect(saved.canonical_host).toBe('halted.glucarehub.com');
+    expect(saved.legacy_host).toBe('halted-gh.old.example');
+    expect(new Date(saved.legacy_until!).getTime()).toBe(h.clock.now().getTime() + 60 * DAY);
+    await expect(readFile(fileOf('halted'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    const again = await runDomainCutover({ db: h.ctx.db, writer: writer(), config: c, now: h.clock.now(), dryRun: false, action: 'migrate' });
+    expect(again.changed).toBe(0);
+    expect(new Date((await row('halted')).legacy_until!).getTime()).toBe(new Date(saved.legacy_until!).getTime());
+    const note = await runDomainCutover({ db: h.ctx.db, writer: writer(), config: c, now: h.clock.now(), dryRun: false, action: 'notify' });
+    expect(note.notified).toBe(1);
+    expect((await h.ctx.db.query(`SELECT count(*)::int AS n FROM email_outbox WHERE template='domain_moved'`)).rows[0].n).toBe(1);
+    expect((await runDomainCutover({ db: h.ctx.db, writer: writer(), config: c, now: h.clock.now(), dryRun: false, action: 'notify' })).notified).toBe(0);
+    expect((await h.ctx.db.query(`SELECT count(*)::int AS n FROM email_outbox`)).rows[0].n).toBe(1);
+    const opts = (await import('../../src/orchestrator/routing.js')).routeFileOpts(c, h.clock.now(), 'halted', await row('halted'));
+    const resumed = writer().render('halted', opts);
+    expect(resumed).toContain('rule: "Host(`halted.glucarehub.com`)"');
+    expect(resumed).toContain('rule: "Host(`halted-gh.old.example`)"');
+    expect(h.runtime.containers.size).toBe(0);
+    expect(u.email).toBeTruthy();
+  });
+
+  it('--except, RESERVED_SUBDOMAINS_EXTRA i CUTOVER_EXCLUDE pomijają wiersz w raporcie', async () => {
+    await running('zosiam');
+    await running('mama');
+    await running('anna');
+    await new FileRouteWriter({ dir, baseDomain: 'old.example', hostSuffix: '-gh', entryPoint: 'web', tls: false, middlewares: ['only-npm@file'] }).writeRoute('anna');
+    await new FileRouteWriter({ dir, baseDomain: 'old.example', hostSuffix: '-gh', entryPoint: 'web', tls: false, middlewares: ['only-npm@file'] }).writeRoute('zosiam');
+    await new FileRouteWriter({ dir, baseDomain: 'old.example', hostSuffix: '-gh', entryPoint: 'web', tls: false, middlewares: ['only-npm@file'] }).writeRoute('mama');
+    const c = { ...cfg(), legacyBaseDomain: 'old.example', legacyHostSuffix: '-gh', reservedSubdomainsExtra: ['mama'], cutoverExclude: ['mama-gh'] };
+    const preview = await runDomainCutover({
+      db: h.ctx.db, writer: writer(), config: c, now: h.clock.now(), dryRun: true, action: 'migrate', except: ['zosiam'],
+    } as Parameters<typeof runDomainCutover>[0]);
+    expect(preview.excluded).toEqual(expect.arrayContaining(['zosiam', 'mama']));
+    expect(preview.excluded).not.toContain('anna');
+    expect(preview.changed).toBe(1);
+    expect(await row('zosiam')).toMatchObject({ canonical_host: null });
+    const applied = await runDomainCutover({
+      db: h.ctx.db, writer: writer(), config: c, now: h.clock.now(), dryRun: false, action: 'migrate', except: ['zosiam-gh'],
+    } as Parameters<typeof runDomainCutover>[0]);
+    expect(applied.excluded).toEqual(expect.arrayContaining(['zosiam', 'mama']));
+    expect((await row('anna')).canonical_host).toBe('anna.glucarehub.com');
+    expect((await row('zosiam')).canonical_host).toBeNull();
+    expect((await row('mama')).canonical_host).toBeNull();
+    const zosiaFile = await readFile(fileOf('zosiam'), 'utf8');
+    expect(zosiaFile).not.toContain('glucarehub.com');
+  });
+
+  it('rollback odrzuca legacy spoza etykiety instancji i spoza LEGACY_BASE_DOMAIN', async () => {
+    await running('anna');
+    const until = new Date(h.clock.now().getTime() + 60 * DAY);
+    await h.ctx.db.query(
+      `UPDATE instances SET canonical_host=$2, legacy_host=$3, legacy_until=$4 WHERE subdomain=$1`,
+      ['anna', 'anna.glucarehub.com', 'evil.old.example', until],
+    );
+    await writer().writeRoute('anna', { legacyHost: 'anna-gh.old.example' });
+    const before = await readFile(fileOf('anna'), 'utf8');
+    const c = { ...cfg(), legacyBaseDomain: 'old.example', legacyHostSuffix: '-gh' };
+    const rolled = await runDomainCutover({ db: h.ctx.db, writer: writer(), config: c, now: h.clock.now(), dryRun: false, action: 'rollback' });
+    expect(rolled).toMatchObject({ changed: 0, skipped: 1 });
+    expect(await readFile(fileOf('anna'), 'utf8')).toBe(before);
+    expect((await row('anna')).legacy_host).toBe('evil.old.example');
+  });
+
+  it('--renotify po failed czyści znacznik i klucz, a sent zostawia', async () => {
+    await running('anna');
+    await new FileRouteWriter({ dir, baseDomain: 'old.example', hostSuffix: '-gh', entryPoint: 'web', tls: false, middlewares: ['only-npm@file'] }).writeRoute('anna');
+    const c = { ...cfg(), legacyBaseDomain: 'old.example', legacyHostSuffix: '-gh' };
+    await runDomainCutover({ db: h.ctx.db, writer: writer(), config: c, now: h.clock.now(), dryRun: false, action: 'migrate' });
+    await runDomainCutover({ db: h.ctx.db, writer: writer(), config: c, now: h.clock.now(), dryRun: false, action: 'notify' });
+    const id = (await h.ctx.db.query(`SELECT id FROM instances WHERE subdomain='anna'`)).rows[0].id as string;
+    await h.ctx.db.query(`UPDATE email_outbox SET status='failed', last_error='smtp down' WHERE dedupe_key=$1`, [`domain-moved:${id}`]);
+    expect((await runDomainCutover({ db: h.ctx.db, writer: writer(), config: c, now: h.clock.now(), dryRun: false, action: 'notify' })).notified).toBe(0);
+    const again = await runDomainCutover({
+      db: h.ctx.db, writer: writer(), config: c, now: h.clock.now(), dryRun: false, action: 'notify', renotify: true,
+    } as Parameters<typeof runDomainCutover>[0]);
+    expect(again.notified).toBe(1);
+    const queued = (await h.ctx.db.query(`SELECT status FROM email_outbox WHERE dedupe_key=$1`, [`domain-moved:${id}`])).rows;
+    expect(queued).toEqual([{ status: 'pending' }]);
+    await h.ctx.db.query(`UPDATE email_outbox SET status='sent', sent_at=$2 WHERE dedupe_key=$1`, [`domain-moved:${id}`, h.clock.now()]);
+    const sent = await runDomainCutover({
+      db: h.ctx.db, writer: writer(), config: c, now: h.clock.now(), dryRun: false, action: 'notify', renotify: true,
+    } as Parameters<typeof runDomainCutover>[0]);
+    expect(sent.notified).toBe(0);
+    expect((await h.ctx.db.query(`SELECT count(*)::int AS n FROM email_outbox WHERE dedupe_key=$1 AND status='sent'`, [`domain-moved:${id}`])).rows[0].n).toBe(1);
   });
 });

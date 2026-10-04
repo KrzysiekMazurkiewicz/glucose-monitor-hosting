@@ -1,4 +1,8 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { FileRouteWriter } from '../../src/infra/traefik-file.js';
 import { StripeFixtures, createHarness, payRecurring, placeOrder, stripeEvent, subRow, type Harness } from '../helpers/harness.js';
 import { runSchedulerTick } from '../../src/orchestrator/scheduler.js';
 import { reconcileRoutes } from '../../src/orchestrator/routing.js';
@@ -90,5 +94,30 @@ describe('TRAEFIK_MODE=file w sadze i cyklu życia instancji', () => {
     h = await createHarness();
     h.routes.routes.add('x-orphan');
     expect(await reconcileRoutes(h.ctx)).toEqual({ written: 0, removed: 0 });
+  });
+  it('reconcileRoutes przepisuje plik running, gdy treść różni się od routeFileOpts', async () => {
+    h = await createHarness({ env: { ...fileMode, BASE_DOMAIN: 'glucarehub.com', INSTANCE_HOST_SUFFIX: '', LEGACY_BASE_DOMAIN: 'old.example', LEGACY_INSTANCE_HOST_SUFFIX: '-gh' } });
+    await active('route-keep');
+    const dir = await mkdtemp(join(tmpdir(), 'reconcile-'));
+    try {
+      const w = new FileRouteWriter({
+        dir, baseDomain: 'glucarehub.com', hostSuffix: '', entryPoint: h.config.traefik.entryPoint,
+        tls: h.config.traefik.tls, middlewares: h.config.traefik.middlewares,
+      });
+      await h.ctx.db.query(
+        `UPDATE instances SET canonical_host=$2, legacy_host=NULL, legacy_until=NULL WHERE subdomain=$1`,
+        ['route-keep', 'route-keep.glucarehub.com'],
+      );
+      await w.writeRoute('route-keep', { legacyHost: 'route-keep-gh.old.example' });
+      h.ctx.routes = w;
+      expect(await reconcileRoutes(h.ctx)).toEqual({ written: 1, removed: 0 });
+      const y = await readFile(join(dir, 'ns-route-keep.yml'), 'utf8');
+      expect(y).toContain('rule: "Host(`route-keep.glucarehub.com`)"');
+      expect(y).not.toContain('old.example');
+      expect(y).not.toContain('-legacy:');
+      expect(await reconcileRoutes(h.ctx)).toEqual({ written: 0, removed: 0 });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

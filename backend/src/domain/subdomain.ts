@@ -3,7 +3,7 @@ export const RESERVED_SUBDOMAINS = new Set([
   'docs','help','support','billing','pay','payments','dashboard','login','auth','account','accounts','blog','stats','db','mongo',
   'redis','postgres','traefik','proxy','git','ci','dev','staging','test','demo','beta','root','system','nightscout','glucohost','glucarehub',
   'webhook','webhooks','orchestrator','internal','monitor','metrics','grafana','security','abuse','postmaster','hostmaster','noreply',
-  'send','hello','privacy',
+  'send','hello','privacy','autodiscover','webmail','email','mta-sts','panel',
 ]);
 
 export const SUBDOMAIN_MIN = 3;

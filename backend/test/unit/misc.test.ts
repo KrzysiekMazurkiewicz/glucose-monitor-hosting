@@ -36,7 +36,7 @@ describe('subdomain validation', () => {
     expect(validateSubdomain(' Anna-CGM ')).toEqual({ ok: true, name: 'anna-cgm' });
   });
   it('nazwy hostów GlucareHub są zarezerwowane', () => {
-    const names = ['app', 'api', 'www', 'mail', 'send', 'support', 'hello', 'billing', 'privacy', 'security', 'status', 'admin', 'staging', 'docs', 'blog', 'cdn', 'static', 'assets', 'noreply', 'smtp', 'imap', 'ftp', 'ns1', 'ns2'];
+    const names = ['app', 'api', 'www', 'mail', 'send', 'support', 'hello', 'billing', 'privacy', 'security', 'status', 'admin', 'staging', 'docs', 'blog', 'cdn', 'static', 'assets', 'noreply', 'smtp', 'imap', 'ftp', 'ns1', 'ns2', 'autodiscover', 'webmail', 'email', 'mta-sts', 'panel'];
     for (const name of names) expect(validateSubdomain(name), name).toEqual({ ok: false, reason: 'reserved' });
     expect(validateSubdomain('glucarehub')).toEqual({ ok: false, reason: 'reserved' });
   });

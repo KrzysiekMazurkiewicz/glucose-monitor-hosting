@@ -1,10 +1,27 @@
 import type { Ctx } from '../ctx.js';
+import type { RouteWriter } from '../ports.js';
+import { hostOnDomain, isHostName, legacyLabelMatches } from '../services/instance-address.js';
 import { containerNameFor, instanceHost } from '../services/instance-spec.js';
 
 interface HostRow {
   canonical_host: string | null;
   legacy_host: string | null;
   legacy_until: Date | null;
+}
+
+/** Kanoniczny host w pliku: etykieta tej instancji i wyłącznie domena `BASE_DOMAIN`. */
+function canonicalAccepted(cfg: Ctx['config'], subdomain: string, host: string): boolean {
+  return isHostName(host) && legacyLabelMatches(subdomain, host) && hostOnDomain(host, cfg.baseDomain);
+}
+
+/**
+ * Stary host w pliku: etykieta tej instancji (`legacyLabelMatches`).
+ * Gdy `LEGACY_BASE_DOMAIN` jest ustawione, host musi być w tej domenie. Inaczej odrzucamy host z domeny procesu.
+ */
+export function legacyAccepted(cfg: Ctx['config'], subdomain: string, host: string): boolean {
+  if (!isHostName(host) || !legacyLabelMatches(subdomain, host)) return false;
+  if (cfg.legacyBaseDomain) return hostOnDomain(host, cfg.legacyBaseDomain);
+  return !hostOnDomain(host, cfg.baseDomain);
 }
 
 /** Opcje pliku: zapisany adres kanoniczny (gdy różni się od aktualnego BASE_DOMAIN) i stary host, dopóki okno trwa. */
@@ -16,11 +33,11 @@ export function routeFileOpts(
 ): { legacyHost?: string; primaryHost?: string } {
   const computed = instanceHost(cfg, subdomain);
   const stored = row?.canonical_host?.trim().toLowerCase() || null;
-  const primary = stored && stored !== computed ? stored : undefined;
+  const primary = stored && stored !== computed && canonicalAccepted(cfg, subdomain, stored) ? stored : undefined;
   const shown = primary ?? computed;
   const until = row?.legacy_until ? new Date(row.legacy_until).getTime() : 0;
   const legacy = row?.legacy_host?.trim().toLowerCase() || null;
-  if (!legacy || until <= now.getTime() || legacy === shown) return primary ? { primaryHost: primary } : {};
+  if (!legacy || until <= now.getTime() || legacy === shown || !legacyAccepted(cfg, subdomain, legacy)) return primary ? { primaryHost: primary } : {};
   return { ...(primary ? { primaryHost: primary } : {}), legacyHost: legacy };
 }
 
@@ -56,9 +73,20 @@ export async function reconcileRoutes(ctx: Ctx): Promise<{ written: number; remo
   const present = new Set(await ctx.routes.listRoutes());
   const now = ctx.clock.now();
   let written = 0, removed = 0;
-  for (const row of running) if (!present.has(row.subdomain)) {
+  const readable = ctx.routes as RouteWriter & {
+    readRoute?(subdomain: string): Promise<string | null>;
+    render?(subdomain: string, opts?: { legacyHost?: string | null; primaryHost?: string | null }): string;
+  };
+  for (const row of running) {
     const opts = routeFileOpts(ctx.config, now, row.subdomain, row);
-    await ctx.routes.writeRoute(row.subdomain, opts.legacyHost || opts.primaryHost ? opts : undefined);
+    const writeOpts = opts.legacyHost || opts.primaryHost ? opts : undefined;
+    let differs = !present.has(row.subdomain);
+    if (!differs && readable.readRoute && readable.render) {
+      const current = await readable.readRoute(row.subdomain);
+      differs = current !== readable.render(row.subdomain, writeOpts);
+    }
+    if (!differs) continue;
+    await ctx.routes.writeRoute(row.subdomain, writeOpts);
     written++;
   }
   for (const sub of present) if (!keep.has(sub)) { await ctx.routes.removeRoute(sub); removed++; }
