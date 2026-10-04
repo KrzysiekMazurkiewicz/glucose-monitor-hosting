@@ -68,7 +68,7 @@ Response (every figure is computed by the server; the UI only formats it, names 
 
 Save is allowed on `ok`, after a confirmation on `warn`, and on `unknown` with a warning that capacity was not measured. `over` disables save and names the limit to lower. The mock (`src/api/mock/adminLimits.ts`) is deterministic: today’s defaults are `ok`, every beta seat on the defaults is `warn`, a large account count is `over`. `?mock=admin,limits-unknown` leaves disk unmeasured; `?mock=admin,limits-assumed` marks the averages as assumptions. A write with the wrong `version` is `409`; a value outside `bounds` or not an integer is `422`.
 
-This shape follows OpenAPI on PR #71 (not merged to `main`). `src/api/types.ts` matches that contract: `buildWindow.tz`, preview `accounts` max 1_000_000, and PUT `{ value, version }`.
+This shape follows OpenAPI on `main` (PR #71). `src/api/types.ts` matches that contract: `buildWindow.tz`, preview `accounts` max 1_000_000, and PUT `{ value, version }`.
 
 ## Implemented
 
@@ -125,11 +125,12 @@ The "To refund" filter and badge come from `paidWhileAdminSuspended` / `unrefund
 
 `AAPS_BUILDER_ENABLED` is `builderEnabled` on `GET /v1/me/aaps/builder`. An admin session is `403 forbidden` on `/v1/me/*`, and `GET /v1/admin/settings` (`AdminSettingsDto`) has no builder flag. The plans screen therefore treats `GET /v1/admin/aaps/builds` → `runner.state === "off"` as “the builder is switched off”. The backend sets `off` only when the flag is false **and** no build is currently running, so a build that is still finishing hides the warning. A plan that includes `aaps_build` cannot be put on sale while that signal is off.
 
+`limits.bounds`, `limits.defaults`, `limits.version`, `PUT /v1/admin/settings/limits` and `POST /v1/admin/settings/limits/preview` are on `main` (PR #71). The HTTP adapter calls them; the mock answers with the same contract (`{ value, version }`, `buildWindow.tz`, `accounts` max 1_000_000).
+
 ## Still not in the backend (left as the UI left them)
 
 - Adding administrators and roles (Support / Finance): the button stays disabled ("soon"). `GET /v1/admin/settings` lists existing `role=admin` accounts as `owner`.
 - `seats.max` on `GET /v1/admin/settings` (the value of `computeMaxInstances`). Until the backend sends it, the client learns the cap only from the 422 `validation_failed` on `total`.
-- `limits.bounds`, `limits.defaults`, `limits.version`, `PUT /v1/admin/settings/limits` and `POST /v1/admin/settings/limits/preview` are specified on PR #71 and are not on `main` yet. The HTTP adapter calls them; the mock answers with that contract (`{ value, version }`, `buildWindow.tz`, `accounts` max 1_000_000).
 - "Account preview" (impersonation) is not offered.
 - Per-instance CPU/RAM/disk/request metrics (`metrics: null`).
 - `getAdminMetrics` and `listAdminEvents` stay `not_in_backend` (they are not a console screen).

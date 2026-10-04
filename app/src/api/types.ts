@@ -1432,7 +1432,7 @@ export interface AdminLimitsPreviewRequest {
 }
 
 /**
- * Capacity preview (OpenAPI `AdminLimitsPreview` on PR #71). The server computes every figure.
+ * Capacity preview (OpenAPI `AdminLimitsPreview`, on `main` via PR #71). The server computes every figure.
  * `disk.currentUsedMb` and `disk.worstCaseMb` are always numbers. Null is only `diskTotalMb`,
  * `diskFreeMb` and `freeAfterWorstCaseMb`. `disk.status` is `unknown` when free space could not be read.
  * `impacted.byLimit` always has all five keys.
