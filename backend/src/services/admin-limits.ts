@@ -328,6 +328,8 @@ async function impactedOf(ctx: Ctx, limits: LimitValues, now: Date): Promise<{ a
     if (r.long_files > 0) { byLimit.fileDays++; over.add(r.account_id); }
   }
 
+  // dataAfterSuspendDays nie wynika z plików konta: konta już zawieszone w retencji,
+  // których zapisany termin ostrzeżenia jest dalszy niż nowy limit (albo 0).
   const subs = (await ctx.db.query(
     `SELECT account_id, suspended_at, warn_deletion_at FROM subscriptions
       WHERE deletion_reason='retention' AND status IN ('suspended', 'scheduled_deletion')

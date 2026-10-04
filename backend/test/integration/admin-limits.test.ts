@@ -265,6 +265,51 @@ describe('admin limits: podgląd pojemności', () => {
     expect(JSON.stringify(meta)).not.toContain(customer.email);
     expect(JSON.stringify(meta)).not.toContain(o.email);
   });
+
+  it('byLimit zawsze ma pięć kluczy (także 0); konto w kilku limitach liczy się raz jako unikalne', async () => {
+    h = await createHarness({ env: { RETENTION_DAYS: '60', DELETION_WARNING_DAYS: '14' } });
+    const a = await makeAdmin(h);
+    const keys = ['apkFiles', 'apkStorageMb', 'buildsPerDay', 'dataAfterSuspendDays', 'fileDays'];
+    const empty = await preview(h, a.token, { accounts: 0 });
+    expect(empty.status).toBe(200);
+    expect(Object.keys(empty.json.impacted.byLimit).sort()).toEqual(keys);
+    expect(empty.json.impacted.byLimit).toEqual({ buildsPerDay: 0, apkFiles: 0, apkStorageMb: 0, fileDays: 0, dataAfterSuspendDays: 0 });
+    expect(empty.json.impacted.accountsOverNewLimits).toBe(0);
+    for (const k of keys) expect(Number.isInteger(empty.json.impacted.byLimit[k]), k).toBe(true);
+
+    const wide = await placeOrder(h);
+    await payRecurring(h, wide);
+    await h.queue.drain();
+    expect((await h.api('POST', `/v1/admin/subscriptions/${wide.subscriptionId}/suspend`, { token: a.token })).status).toBe(200);
+    await h.queue.drain();
+    const now = h.clock.now();
+    const expires = new Date(now.getTime() + 10 * DAY_MS);
+    for (let i = 0; i < 2; i++) {
+      await h.ctx.db.query(
+        `INSERT INTO aaps_builds(account_id, subscription_id, key_name, version, variant, android, status, stage, consent_version, consent_at,
+           created_at, finished_at, file_name, file_size_bytes, file_expires_at, counts_to_limit)
+         VALUES ($1,$2,'klucz','3.4.2.0','full','12+','done','done','v1',$3,$3,$3,'a.apk',1024,$4,true)`,
+        [wide.accountId, wide.subscriptionId, now, expires],
+      );
+    }
+    const buildsOnly = await placeOrder(h);
+    await payRecurring(h, buildsOnly);
+    await h.queue.drain();
+    for (let i = 0; i < 2; i++) {
+      await h.ctx.db.query(
+        `INSERT INTO aaps_builds(account_id, subscription_id, key_name, version, variant, android, status, stage, consent_version, consent_at, created_at, counts_to_limit)
+         VALUES ($1,$2,'klucz','3.4.2.0','full','12+','canceled','queued','v1',$3,$3,true)`,
+        [buildsOnly.accountId, buildsOnly.subscriptionId, now],
+      );
+    }
+    const sim = await preview(h, a.token, {
+      limits: { buildsPerDay: 1, apkFiles: 1, apkStorageMb: 50, fileDays: 1, dataAfterSuspendDays: 30 },
+    });
+    expect(sim.status).toBe(200);
+    expect(Object.keys(sim.json.impacted.byLimit).sort()).toEqual(keys);
+    expect(sim.json.impacted.byLimit).toEqual({ buildsPerDay: 2, apkFiles: 1, apkStorageMb: 0, fileDays: 1, dataAfterSuspendDays: 1 });
+    expect(sim.json.impacted.accountsOverNewLimits).toBe(2);
+  });
 });
 
 describe('admin limits: zgodność OpenAPI', () => {
@@ -288,6 +333,11 @@ describe('admin limits: zgodność OpenAPI', () => {
     expect(spec.components.schemas.Problem.properties.bounds).toBeDefined();
     expect(spec.components.schemas.Problem.properties.version).toBeDefined();
     expect(spec.components.schemas.AdminLimitsState.required).toEqual(['value', 'version']);
+    const byLimit = spec.components.schemas.AdminLimitsPreview.properties.impacted.properties.byLimit;
+    expect(byLimit.required).toEqual(['buildsPerDay', 'apkFiles', 'apkStorageMb', 'fileDays', 'dataAfterSuspendDays']);
+    expect(byLimit.additionalProperties).toBe(false);
+    expect(byLimit.properties.dataAfterSuspendDays.description).toContain('warn_deletion_at');
+    expect(byLimit.properties.dataAfterSuspendDays.description).toContain('0');
     expect(diff).toContain('109 ścieżek, 125 operacji');
     expect(diff).toContain('admin.limits.updated');
     expect(readFileSync(new URL('../../docs/schema.sql', import.meta.url), 'utf8')).toContain('panel_role');

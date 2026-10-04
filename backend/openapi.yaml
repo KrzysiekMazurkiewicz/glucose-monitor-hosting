@@ -1896,6 +1896,7 @@ paths:
         `avgApkMb` i `avgBuildMinutes` z ostatnich plików i buildów (do 20). Brak danych → stała i `source: assumed`, nigdy `measured`.
         Wolne miejsce z systemu plików katalogu artefaktów. Gdy odczyt się nie uda: `diskTotalMb` i `diskFreeMb` są null, `disk.status` = `unknown` (bez zgadywania).
         Status zasobu: ok poniżej 70%, warn od 70% do 100% włącznie, over powyżej 100% (dysk: przyrost względem wolnego miejsca; buildery: minuty względem okna 180).
+        `impacted.byLimit` ma zawsze wszystkie pięć kluczy limitów, liczby całkowite, także 0. Każdy klucz to liczba kont, które ten konkretny limit by przekroczył; konto może być w kilku. `accountsOverNewLimits` to liczba unikalnych kont. `dataAfterSuspendDays` nie mierzy się z plików: konta zawieszone w retencji, których zapisany termin ostrzeżenia jest dalszy niż nowy limit (`warn_deletion_at − suspended_at` > nowy limit), albo 0.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
@@ -3756,16 +3757,21 @@ components:
           type: object
           required: [accountsOverNewLimits, byLimit]
           properties:
-            accountsOverNewLimits: { type: integer, minimum: 0 }
+            accountsOverNewLimits:
+              type: integer
+              minimum: 0
+              description: 'Liczba unikalnych kont, które przekraczają choć jeden zasymulowany limit. Konto policzone w kilku kluczach byLimit liczy się tutaj raz.'
             byLimit:
               type: object
+              additionalProperties: false
+              description: 'Zawsze dokładnie te pięć kluczy. Każda wartość to liczba całkowita ≥ 0, także gdy nikt limitu nie przekracza. Klucz liczy konta, które przekroczyłyby ten konkretny limit; to samo konto może wejść do kilku kluczy.'
               required: [buildsPerDay, apkFiles, apkStorageMb, fileDays, dataAfterSuspendDays]
               properties:
-                buildsPerDay: { type: integer, minimum: 0 }
-                apkFiles: { type: integer, minimum: 0 }
-                apkStorageMb: { type: integer, minimum: 0 }
-                fileDays: { type: integer, minimum: 0 }
-                dataAfterSuspendDays: { type: integer, minimum: 0 }
+                buildsPerDay: { type: integer, minimum: 0, description: 'Konta z większą liczbą buildów liczących się do limitu od lokalnej północy niż zasymulowany buildsPerDay.' }
+                apkFiles: { type: integer, minimum: 0, description: 'Konta z większą liczbą żywych plików APK (done, nieusunięte, file_expires_at w przyszłości) niż zasymulowany apkFiles.' }
+                apkStorageMb: { type: integer, minimum: 0, description: 'Konta, których suma żywych plików APK przekracza zasymulowany apkStorageMb.' }
+                fileDays: { type: integer, minimum: 0, description: 'Konta z żywym plikiem, którego file_expires_at jest później niż coalesce(finished_at, created_at) plus zasymulowany fileDays.' }
+                dataAfterSuspendDays: { type: integer, minimum: 0, description: 'Tego limitu nie da się zmierzyć z plików konta. Liczba unikalnych kont zawieszonych w retencji (status suspended albo scheduled_deletion, deletion_reason=retention), których już zapisany termin ostrzeżenia jest dalszy niż nowy limit: warn_deletion_at − suspended_at > dataAfterSuspendDays. Brak takich kont → 0.' }
     AdminClient:
       type: object
       required: [subscriptionId, createdAt, people, payments, note]
