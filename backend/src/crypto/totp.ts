@@ -1,4 +1,5 @@
 import { createHmac, randomBytes } from 'node:crypto';
+import { DEFAULT_BRAND } from '../config.js';
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
@@ -64,6 +65,6 @@ export function verifyTotp(secretB32: string, code: string, at: Date, window = 1
   return null;
 }
 
-export function otpauthUri(secretB32: string, email: string, issuer = 'GlucoHost'): string {
+export function otpauthUri(secretB32: string, email: string, issuer = DEFAULT_BRAND): string {
   return `otpauth://totp/${encodeURIComponent(issuer)}:${encodeURIComponent(email)}?secret=${secretB32}&issuer=${encodeURIComponent(issuer)}`;
 }

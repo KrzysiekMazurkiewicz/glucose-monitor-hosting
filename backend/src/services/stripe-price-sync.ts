@@ -5,6 +5,7 @@
  * Wynik trafia do `plan_prices.stripe_price_id`.
  * Ceny Stripe są niezmienne: zmiana kwoty w panelu = nowa cena, na którą przechodzi `lookup_key` (stara zostaje dla trwających subskrypcji).
  */
+import { DEFAULT_BRAND } from '../config.js';
 import type { Queryable } from '../db.js';
 
 export interface SyncPrice {
@@ -85,9 +86,10 @@ export async function loadPaidCells(db: Queryable): Promise<PriceCell[]> {
 }
 
 export async function syncStripePrices(
-  db: Queryable, stripe: PriceSyncClient, o: { dryRun: boolean; adopt?: Record<string, string> },
+  db: Queryable, stripe: PriceSyncClient, o: { dryRun: boolean; adopt?: Record<string, string>; brand?: string },
 ): Promise<CellResult[]> {
   const cells = await loadPaidCells(db);
+  const brand = o.brand ?? DEFAULT_BRAND;
   const adopt = o.adopt ?? {};
   const known = new Set(cells.map(lookupKeyOf));
   for (const k of Object.keys(adopt)) if (!known.has(k)) throw new PriceSyncError(`--adopt ${k}: no paid price cell with this lookup key (known: ${[...known].join(', ') || 'none'})`);
@@ -114,7 +116,7 @@ export async function syncStripePrices(
     try { p = await stripe.products.retrieve(id); } catch (e) { if (!isMissing(e)) throw e; }
     if (p?.livemode) throw new PriceSyncError(`product ${id} is a LIVE-mode object: refusing`);
     if (!o.dryRun) {
-      if (!p) p = await stripe.products.create({ id, name: `GlucoHost ${c.planName}`, metadata: { gh_plan_id: c.planId, gh_managed: 'true' } }, { idempotencyKey: `gh-product:${id}` });
+      if (!p) p = await stripe.products.create({ id, name: `${brand} ${c.planName}`, metadata: { gh_plan_id: c.planId, gh_managed: 'true' } }, { idempotencyKey: `gh-product:${id}` });
       else if (!p.active) p = await stripe.products.update(id, { active: true });
     }
     const out = p ? p.id : null;

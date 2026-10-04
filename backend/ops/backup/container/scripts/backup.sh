@@ -36,7 +36,7 @@ fail() { # kind stage msg started
     | .errors = (((.errors // []) + [{time_utc:$t, stage:$s, error:(if $m=="" then null else $m end)}]) | .[-20:])
   ' || log "nie udało się zapisać manifestu błędu"
   # Treść błędu zostaje w manifeście (po sanitize). Mail nie powtarza jej, żeby nie rozesłać resztek z logu narzędzia.
-  send_alarm "backup_failed" "[GlucoHost backup] błąd kopii" "Kopia zakończyła się błędem. Panel pokaże awarię (kopia nieaktualna). Szczegóły: log kontenera." || true
+  send_alarm "backup_failed" "[$BRAND backup] błąd kopii" "Kopia zakończyła się błędem. Panel pokaże awarię (kopia nieaktualna). Szczegóły: log kontenera." || true
   exit 1
 }
 errtail() { tail -c 400 "$PRIVATE/last.err" 2>/dev/null | sanitize || true; }
@@ -188,6 +188,6 @@ manifest_set --arg k "$KIND" --arg st "$START" --arg t "$(now_utc)" --arg status
   }'
 log "OK status=$STATUS snapshot=$SHORT czas=$((T1 - T0))s"
 if [ "$STATUS" = partial ]; then
-  send_alarm "copy_b_failed" "[GlucoHost backup] kopia do Google Drive nieudana" "Snapshot jest na dysku, kopia na Google Drive się nie powiodła." || true
+  send_alarm "copy_b_failed" "[$BRAND backup] kopia do Google Drive nieudana" "Snapshot jest na dysku, kopia na Google Drive się nie powiodła." || true
 fi
 exit 0

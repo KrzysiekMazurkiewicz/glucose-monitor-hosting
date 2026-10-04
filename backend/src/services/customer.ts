@@ -39,8 +39,8 @@ export interface CheckoutInput {
 }
 
 /** 409: konto zawieszone ręcznie przez admina – płatność go nie odblokuje (eksport danych i support pozostają dostępne). */
-export const suspendedByAdminProblem = () =>
-  new ProblemError(409, 'suspended_by_admin', 'This account was suspended by an administrator; a payment will not restore it. Contact support.', { suspensionReason: 'admin', type: problemType('suspended-by-admin') });
+export const suspendedByAdminProblem = (errorTypeBaseUrl: string) =>
+  new ProblemError(409, 'suspended_by_admin', 'This account was suspended by an administrator; a payment will not restore it. Contact support.', { suspensionReason: 'admin', type: problemType('suspended-by-admin', errorTypeBaseUrl) });
 
 /** Tryb rozliczania wynika z metody i configu (patrz payment-methods.ts); cena 0 (trial) => bez dostawcy. */
 const promoInfo = (q: PromoQuote | null) => (q ? { code: q.code, priceMinor: q.priceMinor, discountMinor: q.discountMinor } : null);
@@ -170,7 +170,7 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
   // instanceSettings.units (jeśli podane) nadpisuje settings.units – jedno źródło prawdy o jednostkach
   const settings: Record<string, unknown> = { ...input.settings, ...(input.instanceSettings?.units ? { units: input.instanceSettings.units } : {}), ...(input.instanceSettings ? { instanceSettings: input.instanceSettings } : {}) };
   const existing = (await ctx.db.query(`SELECT status, suspended_by_admin FROM subscriptions WHERE account_id=$1 AND status <> 'deleted'`, [accountId])).rows;
-  if (existing.some((x) => suspensionReasonOf(x) === 'admin')) throw suspendedByAdminProblem(); // przed walidacją planu: płatność niczego nie odblokuje
+  if (existing.some((x) => suspensionReasonOf(x) === 'admin')) throw suspendedByAdminProblem(ctx.config.errorTypeBaseUrl); // przed walidacją planu: płatność niczego nie odblokuje
   const plan = assertOrderable(await resolveOffer(ctx.db, { planId: input.planId, interval: input.interval, currency: input.currency }), ctx.config.freePlanOnlyTestMode);
   if (plan.tier !== 'trial' && !ctx.payments.purchasablePrice(plan.stripePriceId)) {
     throw new ProblemError(422, 'price_not_purchasable', 'This price cannot be purchased', { interval: plan.interval, currency: plan.currency });
@@ -191,7 +191,7 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
   const { sub, instanceId, freshPromo } = await withTx(ctx.db, async (tx) => {
     await tx.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
     const all = (await tx.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at FOR UPDATE`, [accountId])).rows as SubRow[];
-    if (all.some((x) => suspensionReasonOf(x) === 'admin')) throw suspendedByAdminProblem();
+    if (all.some((x) => suspensionReasonOf(x) === 'admin')) throw suspendedByAdminProblem(ctx.config.errorTypeBaseUrl);
     // niezapłacona instancja (zaległość / zawieszenie / retencja) – najpierw ją uregulować, dopiero potem kolejna
     if (all.some((x) => ['past_due', 'suspended'].includes(x.status) || (x.status === 'scheduled_deletion' && x.deletion_reason === 'retention')))
       throw new ProblemError(409, 'outstanding_payment', 'Settle the unpaid Nightscout instance first');
@@ -285,7 +285,7 @@ export async function renew(ctx: Ctx, accountId: string, method: PaymentMethod, 
   assertMethodAvailable(ctx, method);
   const sub = await findLiveSub(ctx.db, accountId, subscriptionId);
   if (!sub) throw new ProblemError(404, 'subscription_not_found', 'No subscription');
-  if (suspensionReasonOf(sub) === 'admin') throw suspendedByAdminProblem();
+  if (suspensionReasonOf(sub) === 'admin') throw suspendedByAdminProblem(ctx.config.errorTypeBaseUrl);
   const plan = await offerFromSubscription(ctx.db, sub);
   if (!plan) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
   // Plus miesięczny: 422 zanim 409 za tryb rozliczeń — dotyczy zamówienia, zmiany planu i odnowienia.
@@ -327,7 +327,7 @@ export async function upgrade(ctx: Ctx, accountId: string, planId: string, metho
   assertMethodAvailable(ctx, method);
   const sub = await findLiveSub(ctx.db, accountId, subscriptionId);
   if (!sub) throw new ProblemError(404, 'subscription_not_found', 'No subscription');
-  if (suspensionReasonOf(sub) === 'admin') throw suspendedByAdminProblem();
+  if (suspensionReasonOf(sub) === 'admin') throw suspendedByAdminProblem(ctx.config.errorTypeBaseUrl);
   const current = await offerFromSubscription(ctx.db, sub);
   if (!current) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
   const plan = assertOrderable(await resolveOffer(ctx.db, { planId, interval, currency }));

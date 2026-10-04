@@ -15,7 +15,7 @@ Legenda: ✅ zgodne · ⚠️ różnica do decyzji · ❌ brak po stronie backen
 | `dataRetainedUntil` (= `delete_after`) dla `suspended` | ✅ | `GET /v1/me/subscription` |
 | Tryb BLIK `recurring` / `manual_renewal` w odpowiedzi o płatności | ✅ (nazwy: pkt 3.3) | `payment.blikMode` |
 | Kody problem: `validation_error`, `capacity_full`, `email_in_use`, `idempotency_key_reuse`, `rate_limited`, `unauthorized`, `forbidden`, `not_found`, `subdomain_taken` | ✅ | |
-| Prefiks typu problemu `https://glucohost.example/problems/<code>` | ✅ | taki sam jak `problemType()` we froncie |
+| Prefiks typu problemu | ⚠️ **zmiana kontraktu (2026-10-04)** | Backend: `https://glucarehub.com/problems/<code>` (`ERROR_TYPE_BASE_URL`, domyślnie; wyjątek `suspended_by_admin` → `…/suspended-by-admin`). Front `problemType()` nadal `https://glucohost.example/problems/`. Szczegóły: §6.20 |
 
 ## 2. Ścieżki i transport
 
@@ -214,4 +214,15 @@ Test: `test/integration/admin-console.test.ts`. Bez nowej trasy (nadal 107 ście
 - `GET /v1/admin/settings` dokłada `seats.max` (integer ≥ 0): twardy sufit węzła `min(budżet pamięci, MAX_INSTANCES)`. Pole addytywne. `seats.total` zostaje efektywnym limitem – wiersz `admin_settings.beta_seats` może go tylko obniżyć, nie podnieść ponad `max`.
 - `PUT /v1/admin/settings/seats`: `total` równy `max` → 200 i `seats.total === max`. `total` powyżej `max` → 422 `validation_failed`. Dotychczasowy kształt zostaje: `errors[0] = { field: 'total', code: 'max', message }` (po angielsku, `Must be at most N`). Zmiana addytywna: obok, na poziomie problem+json, pole `max` (ta sama liczba). `total` poniżej zajętych → 422, `errors[0].code = min`, bez pola `max`.
 - Front (`app/src/api/types.ts`, `AdminSettingsDto.seats`) jeszcze nie ma `max`. Ten backend go nie dopisuje – osobny agent UI.
+
+### 6.20 Marka GlucareHub i prefiks `type` (decyzja właściciela 2026-10-04)
+Testy: `test/unit/brand-config.test.ts`, `test/integration/openapi-errors.test.ts`, `test/integration/admin-suspend.test.ts`, `test/integration/session-csrf.test.ts`, `test/unit/misc.test.ts`. Bez nowej trasy (nadal 107 ścieżek, 123 operacji).
+
+**Zmiana kontraktu.** Pole `type` w `application/problem+json` nie wskazuje już zaślepki `https://glucohost.example/problems/<code>`. Domyślnie jest `https://glucarehub.com/problems/<code>` (`ERROR_TYPE_BASE_URL`, normalizowane tak, by kończyło się `/`). Wyjątek bez zmiany kształtu: 409 `suspended_by_admin` ma `type` `…/problems/suspended-by-admin` (myślniki, kod zostaje `suspended_by_admin`). Front (`app/src/api/problem.ts`, `problemType()`) **nadal** składa `https://glucohost.example/problems/`. Ten PR nie rusza `app/`. Klient, który porównuje `type` co do znaku ze starą zaślepką, zobaczy różnicę. `qa/contract` sprawdza tylko sufiks `…/problems/suspended-by-admin`.
+
+**Czego nie ma w HTTP.** Nie ma `GET /v1/config` ani innego publicznego endpointu konfiguracji marki i skrzynek. Adresy `support@`, `hello@`, `billing@`, `privacy@`, `security@` (domena `CONTACT_EMAIL_DOMAIN`, domyślnie `glucarehub.com`) oraz `Reply-To` (`support@…`) są tylko w konfiguracji procesu. Front nie może ich dziś odczytać z API. Nowego endpointu nie dodano.
+
+**Cookie.** `gh_session` i `gh_csrf` nie mają atrybutu `Domain` (host-only). To było już tak; test pilnuje, żeby `Domain` nie wrócił. Sesja z `api.glucarehub.com` nie jest wysyłana na `<sub>.glucarehub.com` ani na `app.glucarehub.com`.
+
+**Subdomeny.** Do `RESERVED_SUBDOMAINS` doszły brakujące: `send`, `hello`, `privacy` oraz etykieta marki `glucarehub` (obok istniejącego `glucohost`). Reszta z listy (`app`, `api`, `www`, `mail`, `support`, `billing`, `security`, `status`, `admin`, `staging`, `docs`, `blog`, `cdn`, `static`, `assets`, `noreply`, `smtp`, `imap`, `ftp`, `ns1`, `ns2`) już była.
 

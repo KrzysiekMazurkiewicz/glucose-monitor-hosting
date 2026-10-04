@@ -70,7 +70,7 @@ Flaga nigdy nie otwiera ścieżki do `deleted`; **nie ma krawędzi `suspended �
 
 `status` bez zmian (`suspended`). Nowe opcjonalne pole `suspensionReason: 'payment' | 'admin' | null` w `GET /v1/me/subscription` (i `subscription` w `GET /v1/me`): tylko gdy `status=suspended` (także `scheduled_deletion`), w pozostałych stanach `null`.
 `GET /v1/me` zwraca ponadto na górnym poziomie `suspendedAt` (= `suspended_at`) i `dataDeletionAt` (= `delete_after` = `subscription.dataRetainedUntil`) – ISO albo `null`, `null` gdy konto nie jest zawieszone (`status≠suspended`, także po odwieszeniu i w `scheduled_deletion`: wtedy patrz `subscription.dataRetainedUntil`).
-Dla `suspensionReason='admin'`: `POST /v1/me/renew` i `POST /v1/checkout` zwracają **409** `application/problem+json` (`type=https://glucohost.example/problems/suspended-by-admin`, `code=suspended_by_admin`, `suspensionReason='admin'`), bo płatność nie odblokuje konta; `renewalRequired=false`. Eksport danych (`/v1/me/backups`), profil, kontakt z supportem i RODO (`DELETE /v1/me`) pozostają dostępne.
+Dla `suspensionReason='admin'`: `POST /v1/me/renew` i `POST /v1/checkout` zwracają **409** `application/problem+json` (`type=https://glucarehub.com/problems/suspended-by-admin` przy domyślnym `ERROR_TYPE_BASE_URL`, `code=suspended_by_admin`, `suspensionReason='admin'`), bo płatność nie odblokuje konta; `renewalRequired=false`. Eksport danych (`/v1/me/backups`), profil, kontakt z supportem i RODO (`DELETE /v1/me`) pozostają dostępne.
 
 ## Czasy
 

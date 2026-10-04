@@ -784,7 +784,7 @@ export async function pollTelegram(ctx: Ctx, opts: { timeoutSec?: number; signal
         [start[1], now],
       )).rows[0] as { account_id: string } | undefined;
       if (!code) {
-        await ctx.telegram.send(u.chatId, 'Ten link wygasł albo był już użyty. Wygeneruj nowy w panelu GlucoHost (Powiadomienia › Kanały).\nThis link has expired or was already used – create a new one in the GlucoHost panel.');
+        await ctx.telegram.send(u.chatId, `Ten link wygasł albo był już użyty. Wygeneruj nowy w panelu ${ctx.config.brand} (Powiadomienia › Kanały).\nThis link has expired or was already used – create a new one in the ${ctx.config.brand} panel.`);
         continue;
       }
       await ctx.db.query(
@@ -797,14 +797,14 @@ export async function pollTelegram(ctx: Ctx, opts: { timeoutSec?: number; signal
       const who = ((await ctx.db.query(`SELECT subdomain FROM instances WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at`, [code.account_id])).rows as { subdomain: string }[]).map((x) => esc(personOf(x.subdomain))).join(', ');
       const first = esc(u.name.split(' ')[0] ?? '');
       await ctx.telegram.send(u.chatId, loc.startsWith('pl')
-        ? [`👋 <b>Cześć${first ? ` ${first}` : ''}! Połączono z GlucoHost.</b>`, who ? `Będziesz dostawać powiadomienia o: <b>${who}</b>.` : '', '', 'Pod alarmem są przyciski:', '✋ <b>Zajmuję się</b> – reszta rodziny zobaczy, że działasz, i alarm przestanie się powtarzać,', '😴 <b>Drzemka 15 min</b> – cisza na kwadrans.', 'Gdy wszystko wróci do normy, przyjdzie ✅ „koniec alarmu”.', '', '<i>To dodatek – alarmy aplikacji CGM zostaw włączone.</i> /stop – wyłącz powiadomienia.'].filter((x, i) => x !== '' || i > 1).join('\n')
-        : [`👋 <b>Hi${first ? ` ${first}` : ''}! Connected to GlucoHost.</b>`, who ? `You will get notifications about: <b>${who}</b>.` : '', '', 'Under an alarm there are buttons:', '✋ <b>On it</b> – the rest of the family sees you are on it and the alarm stops repeating,', '😴 <b>Snooze 15 min</b> – quiet for a quarter of an hour.', 'When everything is back to normal, ✅ “alarm over” arrives.', '', '<i>This is an extra – keep your CGM app alarms on.</i> /stop – turn notifications off.'].filter((x, i) => x !== '' || i > 1).join('\n'), [], { html: true });
+        ? [`👋 <b>Cześć${first ? ` ${first}` : ''}! Połączono z ${ctx.config.brand}.</b>`, who ? `Będziesz dostawać powiadomienia o: <b>${who}</b>.` : '', '', 'Pod alarmem są przyciski:', '✋ <b>Zajmuję się</b> – reszta rodziny zobaczy, że działasz, i alarm przestanie się powtarzać,', '😴 <b>Drzemka 15 min</b> – cisza na kwadrans.', 'Gdy wszystko wróci do normy, przyjdzie ✅ „koniec alarmu”.', '', '<i>To dodatek – alarmy aplikacji CGM zostaw włączone.</i> /stop – wyłącz powiadomienia.'].filter((x, i) => x !== '' || i > 1).join('\n')
+        : [`👋 <b>Hi${first ? ` ${first}` : ''}! Connected to ${ctx.config.brand}.</b>`, who ? `You will get notifications about: <b>${who}</b>.` : '', '', 'Under an alarm there are buttons:', '✋ <b>On it</b> – the rest of the family sees you are on it and the alarm stops repeating,', '😴 <b>Snooze 15 min</b> – quiet for a quarter of an hour.', 'When everything is back to normal, ✅ “alarm over” arrives.', '', '<i>This is an extra – keep your CGM app alarms on.</i> /stop – turn notifications off.'].filter((x, i) => x !== '' || i > 1).join('\n'), [], { html: true });
       linked++;
     } else if (/^\/stop(?:@\w+)?$/.test(text)) {
       await ctx.db.query('DELETE FROM alert_recipients WHERE chat_id=$1', [u.chatId]);
-      await ctx.telegram.send(u.chatId, 'Nie będziesz już dostawać powiadomień GlucoHost. / You will no longer get GlucoHost notifications.');
+      await ctx.telegram.send(u.chatId, `Nie będziesz już dostawać powiadomień ${ctx.config.brand}. / You will no longer get ${ctx.config.brand} notifications.`);
     } else if (/^\/start/.test(text)) {
-      await ctx.telegram.send(u.chatId, 'Otwórz link z panelu GlucoHost (Powiadomienia › Kanały), żeby się połączyć. / Open the link from the GlucoHost panel to connect.');
+      await ctx.telegram.send(u.chatId, `Otwórz link z panelu ${ctx.config.brand} (Powiadomienia › Kanały), żeby się połączyć. / Open the link from the ${ctx.config.brand} panel to connect.`);
     }
   }
   const next = Math.max(...updates.map((u) => u.updateId)) + 1;

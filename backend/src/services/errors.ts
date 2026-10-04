@@ -14,4 +14,9 @@ const titles: Record<number, string> = {
   415: 'Unsupported Media Type', 422: 'Unprocessable Entity', 429: 'Too Many Requests', 500: 'Internal Server Error', 502: 'Bad Gateway', 503: 'Service Unavailable',
 };
 export const problemTitle = (status: number) => titles[status] ?? 'Error';
-export const problemType = (code: string) => `https://glucohost.example/problems/${code}`;
+
+/** URI typu problemu: `{baseUrl}{code}`. `baseUrl` pochodzi z `ERROR_TYPE_BASE_URL` (config). */
+export function problemType(code: string, baseUrl: string): string {
+  const base = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+  return `${base}${code}`;
+}

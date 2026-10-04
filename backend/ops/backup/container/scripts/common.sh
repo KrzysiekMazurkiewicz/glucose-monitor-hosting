@@ -1,5 +1,5 @@
 #!/bin/bash
-# Wspólne funkcje kontenera kopii GlucoHost.
+# Wspólne funkcje kontenera kopii. Widoczna marka w mailach alarmowych = BRAND (ta sama wartość co config.brand w backendzie).
 # Hasło restic: wyłącznie plik RESTIC_PASSWORD_FILE. Nigdy RESTIC_PASSWORD (ani w logu, ani w manifeście).
 # Hasła Postgres/Mongo: pliki (PGPASSFILE, secrets/mongo.pass), nie argumenty pg_dump/mongodump.
 set -u -o pipefail
@@ -24,6 +24,8 @@ export RESTIC_PASSWORD_FILE=$PASS_FILE
 SRC_GH=${SRC_GH:-/src/gh}
 SRC_VAULT=${SRC_VAULT:-/src/vault}
 HOSTTAG=${HOSTTAG:-glucohost-backup}
+# Marka w tematach maili. Domyślnie jak DEFAULT_BRAND w backend/src/config.ts. HOSTTAG zostaje nazwą techniczną restic.
+BRAND=${BRAND:-GlucareHub}
 KEEP_DAILY=${KEEP_DAILY:-7}
 KEEP_WEEKLY=${KEEP_WEEKLY:-4}
 KEEP_MONTHLY=${KEEP_MONTHLY:-6}

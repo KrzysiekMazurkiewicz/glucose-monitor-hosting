@@ -333,7 +333,7 @@ describe('E-mail alarmu bez danych zdrowotnych w outboxie', () => {
     for (const m of mails) {
       const out = renderMail(m);
       expect(out.text).not.toMatch(/Zosia|mg\/dL/);
-      expect(out.text).toMatch(/Nowe powiadomienie – szczegóły w panelu GlucoHost|New notification – details in the GlucoHost panel/);
+      expect(out.text).toMatch(/Nowe powiadomienie – szczegóły w panelu GlucareHub|New notification – details in the GlucareHub panel/);
     }
   });
 });

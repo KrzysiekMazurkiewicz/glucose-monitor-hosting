@@ -3,6 +3,7 @@
  * Lista dozwolonych = tagi `X.Y.Z[.W]` >= AAPS_MIN_VERSION plus przypięte wersje starszego Androida (LEGACY_AAPS_LINES); najnowszy z linii bieżącej = stable, reszta old; tagi testowe (`X.Y.Z-rc1`) tylko za flagą. Cache w bazie (TTL),
  * przy awarii GitHuba serwujemy ostatnią znaną listę.
  */
+import { DEFAULT_BRAND, productUserAgent } from '../../config.js';
 import type { Ctx } from '../../ctx.js';
 import { ProblemError } from '../errors.js';
 import { getSetting, putSetting } from './settings.js';
@@ -43,11 +44,11 @@ export function compareVersions(a: string, b: string): number {
 
 /** Implementacja produkcyjna (api.github.com). Timeout, obsługa limitu zapytań i błędów sieci -> VersionSourceError. */
 export class GitHubVersionSource implements VersionSource {
-  constructor(private readonly fetchFn: typeof fetch = fetch, private readonly timeoutMs = 8000) {}
+  constructor(private readonly fetchFn: typeof fetch = fetch, private readonly timeoutMs = 8000, private readonly userAgent = productUserAgent(DEFAULT_BRAND, 'aaps-builder')) {}
   private async get(url: string): Promise<unknown> {
     let res: Response;
     try {
-      res = await this.fetchFn(url, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'glucohost-aaps-builder' }, signal: AbortSignal.timeout(this.timeoutMs) });
+      res = await this.fetchFn(url, { headers: { accept: 'application/vnd.github+json', 'user-agent': this.userAgent }, signal: AbortSignal.timeout(this.timeoutMs) });
     } catch (e) { throw new VersionSourceError(`network error: ${(e as Error).name}`); }
     if (res.status === 403 || res.status === 429) throw new VersionSourceError(`GitHub rate limit (${res.status})`, true);
     if (!res.ok) throw new VersionSourceError(`GitHub responded ${res.status}`);

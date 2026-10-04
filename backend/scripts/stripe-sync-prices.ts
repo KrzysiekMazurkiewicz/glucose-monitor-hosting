@@ -4,6 +4,7 @@
 //   docker compose … exec api node dist/scripts/stripe-sync-prices.js
 // Istniejąca cena z Dashboardu zamiast nowej: --adopt standard-month-eur=price_… (można powtarzać). Klucze sk_live_/rk_live_ są odrzucane.
 import Stripe from 'stripe';
+import { DEFAULT_BRAND, brandToken } from '../src/config.js';
 import { createPool } from '../src/db.js';
 import { STRIPE_API_VERSION } from '../src/infra/stripe-provider.js';
 import { PriceSyncError, assertTestModeKey, formatSyncReport, syncStripePrices } from '../src/services/stripe-price-sync.js';
@@ -32,10 +33,12 @@ try {
   process.exit(2);
 }
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, { apiVersion: STRIPE_API_VERSION, maxNetworkRetries: 2, appInfo: { name: 'glucohost-stripe-sync-prices' } });
+const brandEnv = process.env.BRAND?.trim() ?? '';
+const brand = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/.test(brandEnv) ? brandEnv : DEFAULT_BRAND;
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, { apiVersion: STRIPE_API_VERSION, maxNetworkRetries: 2, appInfo: { name: `${brandToken(brand)}-stripe-sync-prices` } });
 const db = createPool(process.env.DATABASE_URL!, 1);
 try {
-  const results = await syncStripePrices(db, stripe, { dryRun, adopt });
+  const results = await syncStripePrices(db, stripe, { dryRun, adopt, brand });
   console.log(formatSyncReport(results, dryRun));
   if (results.some((r) => r.db === 'changed_meanwhile')) process.exitCode = 1;
 } catch (e) {

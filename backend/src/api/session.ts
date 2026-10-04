@@ -25,6 +25,7 @@ export function parseCookies(header: string | undefined): Record<string, string>
   return out;
 }
 
+/** Host-only: celowo bez atrybutu `Domain`. Cookie sesji z `api.` nie może iść na `<sub>.` instancji klienta ani na `app.`. */
 export function serializeCookie(name: string, value: string, o: { maxAgeSec: number; httpOnly: boolean; secure: boolean }): string {
   return `${name}=${value}; Max-Age=${Math.max(0, Math.floor(o.maxAgeSec))}; Path=/; SameSite=Lax${o.httpOnly ? '; HttpOnly' : ''}${o.secure ? '; Secure' : ''}`;
 }

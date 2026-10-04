@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import type { AppConfig } from '../../config.js';
+import { productUserAgent, type AppConfig } from '../../config.js';
 import { FakeBuildRunner } from './fake-host.js';
 import { SpoolBuildRunner, type BuildRunner } from './runner.js';
 import { GitHubVersionSource, type VersionSource } from './versions.js';
@@ -16,5 +16,5 @@ export function buildAapsDeps(config: AppConfig): AapsDeps {
     throw new Error('AAPS_RUNNER=fake with AAPS_BUILDER_ENABLED is refused when NODE_ENV=production (the fake runner produces fake APK files; staging in a trusted network: ALLOW_FAKES_IN_PRODUCTION=true)');
   const keyBase = a.keyDir || join(vault.root, 'keytmp');
   const runner: BuildRunner = a.runner === 'spool' ? new SpoolBuildRunner(vault, keyBase) : new FakeBuildRunner(vault, keyBase, true);
-  return { vault, runner, versions: new GitHubVersionSource() };
+  return { vault, runner, versions: new GitHubVersionSource(fetch, 8000, productUserAgent(config.brand, 'aaps-builder')) };
 }

@@ -35,6 +35,11 @@ describe('subdomain validation', () => {
   it('normalises to lower case', () => {
     expect(validateSubdomain(' Anna-CGM ')).toEqual({ ok: true, name: 'anna-cgm' });
   });
+  it('nazwy hostów GlucareHub są zarezerwowane', () => {
+    const names = ['app', 'api', 'www', 'mail', 'send', 'support', 'hello', 'billing', 'privacy', 'security', 'status', 'admin', 'staging', 'docs', 'blog', 'cdn', 'static', 'assets', 'noreply', 'smtp', 'imap', 'ftp', 'ns1', 'ns2'];
+    for (const name of names) expect(validateSubdomain(name), name).toEqual({ ok: false, reason: 'reserved' });
+    expect(validateSubdomain('glucarehub')).toEqual({ ok: false, reason: 'reserved' });
+  });
 });
 
 describe('secretbox AES-256-GCM', () => {

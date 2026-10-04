@@ -316,7 +316,7 @@ describe('customer API: suspensionReason, renew/checkout refused for admin suspe
     const r = await h.api('POST', '/v1/me/renew', { token: await h.tokenFor(o.accountId), headers: { 'idempotency-key': 'renew-admin-0001' }, body: { method: 'blik' } });
     expect(r.status).toBe(409);
     expect(r.headers['content-type']).toContain(PROBLEM);
-    expect(r.json).toMatchObject({ type: 'https://glucohost.example/problems/suspended-by-admin', status: 409, code: 'suspended_by_admin', suspensionReason: 'admin' });
+    expect(r.json).toMatchObject({ type: 'https://glucarehub.com/problems/suspended-by-admin', status: 409, code: 'suspended_by_admin', suspensionReason: 'admin' });
     expect(h.payments.checkouts.filter((c) => c.kind === 'renewal')).toHaveLength(0);
     // klucz idempotencji nie zostaje zablokowany po błędzie
     expect((await h.api('POST', '/v1/me/renew', { token: await h.tokenFor(o.accountId), headers: { 'idempotency-key': 'renew-admin-0001' }, body: { method: 'blik' } })).status).toBe(409);
@@ -328,7 +328,7 @@ describe('customer API: suspensionReason, renew/checkout refused for admin suspe
     const r = await h.api('POST', '/v1/checkout', { token: await h.tokenFor(o.accountId), headers: { 'idempotency-key': randomUUID() }, body });
     expect(r.status).toBe(409);
     expect(r.headers['content-type']).toContain(PROBLEM);
-    expect(r.json).toMatchObject({ type: 'https://glucohost.example/problems/suspended-by-admin', code: 'suspended_by_admin', suspensionReason: 'admin' });
+    expect(r.json).toMatchObject({ type: 'https://glucarehub.com/problems/suspended-by-admin', code: 'suspended_by_admin', suspensionReason: 'admin' });
     expect(await n('SELECT count(*)::int AS n FROM subscriptions')).toBe(before);
     expect(h.payments.checkouts.filter((c) => c.subscriptionId === o.subscriptionId && c.kind !== 'initial')).toHaveLength(0);
   });

@@ -1,3 +1,4 @@
+import { DEFAULT_BRAND } from '../config.js';
 import type { OutgoingEmail } from '../ports.js';
 
 /**
@@ -19,12 +20,12 @@ function fmtDate(v: unknown, loc: 'pl' | 'en'): string {
 }
 
 interface Body { subject: string; lines: string[]; link?: { url: string; label: string } }
-type Builder = (p: Record<string, unknown>, loc: 'pl' | 'en') => Body;
+type Builder = (p: Record<string, unknown>, loc: 'pl' | 'en', brand: string) => Body;
 const t = (loc: 'pl' | 'en', pl: string, en: string) => (loc === 'pl' ? pl : en);
 
 const TEMPLATES: Record<string, Builder> = {
-  magic_link: (p, l) => ({
-    subject: t(l, 'Twój link do logowania w GlucoHost', 'Your GlucoHost sign-in link'),
+  magic_link: (p, l, brand) => ({
+    subject: t(l, `Twój link do logowania w ${brand}`, `Your ${brand} sign-in link`),
     lines: [t(l, `Kliknij, aby się zalogować. Link jest ważny ${str(p.expiresInMinutes) || '15'} min i działa jednorazowo.`, `Click to sign in. The link is valid for ${str(p.expiresInMinutes) || '15'} minutes and works once.`),
       t(l, 'Jeśli to nie Ty, zignoruj tę wiadomość.', 'If this was not you, ignore this message.')],
     link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Zaloguj się', 'Sign in') } : undefined,
@@ -86,8 +87,8 @@ const TEMPLATES: Record<string, Builder> = {
     lines: [t(l, `Budowanie aplikacji AAPS${str(p.version) ? ` ${str(p.version)}` : ''} nie powiodło się${str(p.ref) ? ` (kod: ${str(p.ref)})` : ''}. To błąd po naszej stronie – nie wlicza się do dziennego limitu. Spróbuj ponownie w panelu.`, `Building AAPS${str(p.version) ? ` ${str(p.version)}` : ''} failed${str(p.ref) ? ` (reference: ${str(p.ref)})` : ''}. This is on our side and does not count toward your daily limit. Please try again in the panel.`)],
     link: safeUrl(p.panelUrl) ? { url: safeUrl(p.panelUrl), label: t(l, 'Otwórz panel', 'Open the panel') } : undefined,
   }),
-  admin_access_granted: (p, l) => ({
-    subject: t(l, 'Przyznano Ci dostęp w GlucoHost', 'You have been granted access on GlucoHost'),
+  admin_access_granted: (p, l, brand) => ({
+    subject: t(l, `Przyznano Ci dostęp w ${brand}`, `You have been granted access on ${brand}`),
     lines: [p.until
       ? t(l, `Przyznano Ci plan ${str(p.plan) || 'hosting'} do ${fmtDate(p.until, l) || 'wskazanej daty'}. Płatność nie jest wymagana.`, `You have been granted the ${str(p.plan) || 'hosting'} plan until ${fmtDate(p.until, l) || 'the given date'}. No payment is required.`)
       : t(l, `Przyznano Ci plan ${str(p.plan) || 'hosting'} bez daty końca. Płatność nie jest wymagana.`, `You have been granted the ${str(p.plan) || 'hosting'} plan with no end date. No payment is required.`)],
@@ -116,12 +117,12 @@ const TEMPLATES: Record<string, Builder> = {
       link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Otwórz Źródła danych', 'Open Data sources') } : undefined,
     };
   },
-  glucose_alert: (p, l) => ({
-    subject: str(p.title) || t(l, 'Powiadomienie GlucoHost', 'GlucoHost notification'),
-    lines: [str(p.title) || t(l, 'Nowe powiadomienie – szczegóły w panelu GlucoHost.', 'New notification – details in the GlucoHost panel.'), str(p.detail), t(l, 'To dodatkowe powiadomienie – alarmy aplikacji CGM zostaw włączone.', 'This is an extra notification – keep your CGM app alarms on.')].filter(Boolean),
+  glucose_alert: (p, l, brand) => ({
+    subject: str(p.title) || t(l, `Powiadomienie ${brand}`, `${brand} notification`),
+    lines: [str(p.title) || t(l, `Nowe powiadomienie – szczegóły w panelu ${brand}.`, `New notification – details in the ${brand} panel.`), str(p.detail), t(l, 'To dodatkowe powiadomienie – alarmy aplikacji CGM zostaw włączone.', 'This is an extra notification – keep your CGM app alarms on.')].filter(Boolean),
     link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Ustawienia powiadomień', 'Notification settings') } : undefined,
   }),
-  supplies_low: (p, l) => {
+  supplies_low: (p, l, brand) => {
     const who = str(p.person) || 'Nightscout';
     const names: Record<string, [string, string]> = { sensor: ['Sensory', 'Sensors'], site: ['Wkłucia', 'Infusion sets'], reservoir: ['Zbiorniki na insulinę', 'Insulin reservoirs'] };
     const items = Array.isArray(p.items) ? (p.items as Record<string, unknown>[]).filter((x) => x && names[str(x.item)]) : [];
@@ -132,19 +133,19 @@ const TEMPLATES: Record<string, Builder> = {
     });
     return {
       subject: t(l, `${who}: zapas sprzętu się kończy`, `${who}: supplies are running low`),
-      lines: [t(l, `Według stanu w GlucoHost zapas sprzętu osoby ${who} wkrótce się skończy – czas na receptę lub zamówienie.`, `According to GlucoHost, the supplies of ${who} will run out soon – time for a prescription or an order.`), ...lines,
+      lines: [t(l, `Według stanu w ${brand} zapas sprzętu osoby ${who} wkrótce się skończy – czas na receptę lub zamówienie.`, `According to ${brand}, the supplies of ${who} will run out soon – time for a prescription or an order.`), ...lines,
         t(l, 'Po dostawie dopisz ją w panelu – przypomnienie wróci przy następnym końcu zapasu.', 'After the delivery, add it in the panel – the reminder comes back before the next run-out.')],
       link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Otwórz Sprzęt i zapasy', 'Open Devices & supplies') } : undefined,
     };
   },
-  host_backup_alert: (p, l) => {
+  host_backup_alert: (p, l, brand) => {
     const lines: string[] = [];
     if (p.stale === true) lines.push(t(l, 'Kopia zapasowa hosta jest nieaktualna: od ponad 26 godzin nie ma świeżego zapisu potwierdzonego na celu albo manifest nie był odświeżany.', 'The host backup is stale: there has been no fresh copy confirmed on a target for over 26 hours, or the manifest has not been refreshed.'));
     if (p.restoreFailed === true) lines.push(t(l, 'Ostatni test odtwarzania nie powiódł się.', 'The latest restore test did not succeed.'));
     if (!lines.length) lines.push(t(l, 'Kopia zapasowa hosta wymaga uwagi.', 'The host backup needs attention.'));
     lines.push(t(l, 'Szczegóły są w panelu administratora. Ta wiadomość nie zawiera treści błędów ani ścieżek plików.', 'Details are in the admin panel. This message does not include error text or file paths.'));
     return {
-      subject: t(l, 'GlucoHost: kopia zapasowa hosta wymaga uwagi', 'GlucoHost: host backup needs attention'),
+      subject: t(l, `${brand}: kopia zapasowa hosta wymaga uwagi`, `${brand}: host backup needs attention`),
       lines,
       link: safeUrl(p.panelUrl) ? { url: safeUrl(p.panelUrl), label: t(l, 'Otwórz panel', 'Open the panel') } : undefined,
     };
@@ -157,11 +158,11 @@ const TEMPLATES: Record<string, Builder> = {
 
 export const KNOWN_TEMPLATES = Object.keys(TEMPLATES);
 
-export function renderMail(m: Pick<OutgoingEmail, 'template' | 'payload'>): RenderedMail {
+export function renderMail(m: Pick<OutgoingEmail, 'template' | 'payload'>, brand: string = DEFAULT_BRAND): RenderedMail {
   const loc: 'pl' | 'en' = String(m.payload?.locale ?? '').toLowerCase().startsWith('pl') ? 'pl' : 'en';
-  const b = (TEMPLATES[m.template] ?? ((): Body => ({ subject: 'GlucoHost', lines: [] })))(m.payload ?? {}, loc);
-  const text = [...b.lines, ...(b.link ? [b.link.url] : []), '', '— GlucoHost'].join('\n\n').replace(/\n\n\n\n/g, '\n\n');
+  const b = (TEMPLATES[m.template] ?? ((): Body => ({ subject: brand, lines: [] })))(m.payload ?? {}, loc, brand);
+  const text = [...b.lines, ...(b.link ? [b.link.url] : []), '', `— ${brand}`].join('\n\n').replace(/\n\n\n\n/g, '\n\n');
   const html = `<!doctype html><html><body style="font-family:system-ui,sans-serif;line-height:1.5;color:#1a1a1a">${b.lines.map((x) => `<p>${esc(x)}</p>`).join('')}${
-    b.link ? `<p><a href="${esc(b.link.url)}">${esc(b.link.label)}</a></p>` : ''}<p style="color:#666">— GlucoHost</p></body></html>`;
+    b.link ? `<p><a href="${esc(b.link.url)}">${esc(b.link.label)}</a></p>` : ''}<p style="color:#666">— ${esc(brand)}</p></body></html>`;
   return { subject: b.subject, text, html };
 }

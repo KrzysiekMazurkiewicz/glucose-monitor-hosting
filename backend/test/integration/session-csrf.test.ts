@@ -53,6 +53,7 @@ describe('cookie session + CSRF (double submit)', () => {
     expect(attr(c, 'SameSite=Lax')).toBe(true);
     expect(attr(c, 'Path=/')).toBe(true);
     expect(attr(c, 'Secure')).toBe(false);
+    expect(attr(c, 'Domain')).toBe(false);
     expect(Number(/Max-Age=(\d+)/.exec(c)![1])).toBe(12 * 3600);
     expect(r.json.session).toMatchObject({ tokenType: 'Bearer' });
     expect(r.json.session.token).toBeTruthy();
@@ -68,6 +69,7 @@ describe('cookie session + CSRF (double submit)', () => {
     expect(attr(c, 'HttpOnly')).toBe(false);
     expect(attr(c, 'SameSite=Lax')).toBe(true);
     expect(attr(c, 'Path=/')).toBe(true);
+    expect(attr(c, 'Domain')).toBe(false);
     expect(r.json.csrfToken).toMatch(/^[A-Za-z0-9_-]{32,128}$/);
     const again = await b.call('GET', '/v1/auth/csrf');
     expect(again.json.csrfToken).toBe(r.json.csrfToken);
@@ -101,6 +103,7 @@ describe('cookie session + CSRF (double submit)', () => {
       expect(attr(c, 'Path=/')).toBe(true);
       expect(attr(c, 'HttpOnly')).toBe(false);
       expect(attr(c, 'Secure')).toBe(production);
+      expect(attr(c, 'Domain')).toBe(false);
       if (!production) { const x = h; (h as unknown) = undefined; await x.close(); }
     }
   });
@@ -374,6 +377,8 @@ describe('cookie helpers and contract', () => {
     expect(parseCookies(undefined)).toEqual({});
     expect(serializeCookie('n', 'v', { maxAgeSec: 10.7, httpOnly: true, secure: true })).toBe('n=v; Max-Age=10; Path=/; SameSite=Lax; HttpOnly; Secure');
     expect(serializeCookie('n', 'v', { maxAgeSec: -5, httpOnly: false, secure: false })).toBe('n=v; Max-Age=0; Path=/; SameSite=Lax');
+    expect(serializeCookie('gh_session', 't', { maxAgeSec: 1, httpOnly: true, secure: true })).not.toMatch(/Domain=/i);
+    expect(serializeCookie('gh_csrf', 't', { maxAgeSec: 1, httpOnly: false, secure: false })).not.toMatch(/Domain=/i);
     const t = 'a'.repeat(43);
     expect(csrfMatches(t, t)).toBe(true);
     expect(csrfMatches(t, 'b'.repeat(43))).toBe(false);
