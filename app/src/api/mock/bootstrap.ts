@@ -5,7 +5,7 @@ import type { AlertHistoryDto } from '../types';
 import type { Db, MockFlags } from './db';
 import { DEFAULT_FLAGS } from './db';
 import { MockApi } from './mockApi';
-import { emptyDb, seedAdmin, seedCustomer } from './seed';
+import { DEMO_EMAIL, emptyDb, seedAdmin, seedCustomer } from './seed';
 
 const KEY = 'gh-mock-db-v3';
 
@@ -216,8 +216,27 @@ export function applyScenario(db: Db, names: string[]): Db {
         const sub = db.subscription!.id;
         const subdomain = db.instance!.subdomain;
         const ago = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
-        const row = (m: number, rule: AlertHistoryDto['rule'], value: number | null, delivered: string, ackedBy: string | null = null): AlertHistoryDto =>
-          ({ id: `h${m}`, subscriptionId: sub, subdomain, rule, at: ago(m), value, status: 'sent', delivered, ackedAt: ackedBy ? ago(m - 2) : null, ackedBy, undoneAt: null, undoneBy: null, telegram: true, email: rule === 'sensor_ending' });
+        const fromDelivered = (text: string, at: string): AlertHistoryDto['events'] => {
+          const out: AlertHistoryDto['events'] = [];
+          for (const raw of text.split(';')) {
+            const part = raw.trim();
+            const tg = /^(.*) · Telegram$/.exec(part);
+            if (tg) {
+              for (const name of tg[1].split(',').map((s) => s.trim()).filter(Boolean)) out.push({ action: 'delivered', by: name, channel: 'telegram', at });
+            } else if (part === 'e-mail') out.push({ action: 'delivered', by: DEMO_EMAIL, channel: 'email', at });
+          }
+          return out;
+        };
+        const row = (m: number, rule: AlertHistoryDto['rule'], value: number | null, delivered: string, ackedBy: string | null = null): AlertHistoryDto => {
+          const at = ago(m);
+          const ackedAt = ackedBy ? ago(m - 2) : null;
+          return {
+            id: `h${m}`, subscriptionId: sub, subdomain, rule, at, value, status: 'sent', delivered,
+            ackedAt, ackedBy, undoneAt: null, undoneBy: null,
+            events: [...fromDelivered(delivered, at), ...(ackedBy && ackedAt ? [{ action: 'ack' as const, by: ackedBy, at: ackedAt }] : [])],
+            telegram: true, email: rule === 'sensor_ending',
+          };
+        };
         db.alerts = {
           rules: { [sub]: { fast_drop: { enabled: true, threshold: 30, telegram: true, email: false } } },
           quiet: {},
@@ -227,6 +246,22 @@ export function applyScenario(db: Db, names: string[]): Db {
           ],
           active: { [sub]: ['low'] },
           history: [
+            (() => {
+              const mins = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+              return {
+                id: 'h-trail', subscriptionId: sub, subdomain, rule: 'urgent_low' as const, at: mins(12), value: 52, status: 'sent' as const,
+                delivered: 'Krzychu, Ola · Telegram; e-mail', ackedAt: mins(8), ackedBy: 'Krzychu', undoneAt: mins(10), undoneBy: 'Krzychu',
+                events: [
+                  { action: 'delivered' as const, by: 'Krzychu', channel: 'telegram' as const, at: mins(13) },
+                  { action: 'delivered' as const, by: 'Ola', channel: 'telegram' as const, at: mins(13) },
+                  { action: 'delivered' as const, by: DEMO_EMAIL, channel: 'email' as const, at: mins(13) },
+                  { action: 'ack' as const, by: 'Krzychu', at: mins(12) },
+                  { action: 'undo' as const, by: 'Krzychu', at: mins(10) },
+                  { action: 'ack' as const, by: 'Krzychu', at: mins(8) },
+                ],
+                telegram: true, email: false,
+              };
+            })(),
             row(6, 'low', 66, 'Kamil, Ola · Telegram'),
             { ...row(60 * 11 - 14, 'resolved', 84, 'Kamil, Ola · Telegram'), ofRule: 'urgent_low' },
             row(60 * 11, 'urgent_low', 52, 'Kamil, Ola · Telegram', 'Ola'),
