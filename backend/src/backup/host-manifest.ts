@@ -342,7 +342,7 @@ export function assessDisasterRecovery(components: PanelComponent[], now: Date):
     'Mongo backup status is missing from the manifest.',
     'Mongo backup is disabled.'));
   if (config) push(dataGap(config,
-    'The latest backup did not include configuration files.',
+    'The latest backup configuration is incomplete: a configuration file or a required .env key (encryption key, database passwords) is missing; see the config component detail.',
     'Configuration has not been backed up yet.',
     'Configuration backup status is missing from the manifest.',
     'Configuration backup is disabled.'));
