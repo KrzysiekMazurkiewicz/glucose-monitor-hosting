@@ -56,9 +56,9 @@ export type SuspensionReason = 'payment' | 'admin';
 
 export type ProblemCode =
   | 'validation_error'
-  /** 422 when a value is outside a server limit. PUT /v1/admin/settings/seats: `errors[].field` is `total`, `code` is `min` or `max`. PUT /v1/admin/settings/limits and POST …/limits/preview: `errors[].field` is a limit name, `code` is `min`, `max` or `type`. Preview `accounts` above 1_000_000: `errors[{ field: 'accounts', code: 'max' }]`. */
+  /** 422 when a value is outside a server limit. PUT /v1/admin/settings/seats: `errors[].field` is `total`, `code` is `min`, `max` or `type` (`max` = above the technical bound 1000; a total below the taken seats is allowed). PUT /v1/admin/settings/limits and POST …/limits/preview: `errors[].field` is a limit name, `code` is `min`, `max` or `type`. Preview `accounts` above 1_000_000: `errors[{ field: 'accounts', code: 'max' }]`. */
   | 'validation_failed'
-  /** 409 PUT /v1/admin/settings/limits: the `version` in the body is not the current one. `version` on the problem is the current one. */
+  /** 409 PUT /v1/admin/settings/limits and PUT /v1/admin/settings/seats: the `version` in the body is not the current one. `version` on the problem is the current one. */
   | 'stale_version'
   | 'unauthorized'
   | 'forbidden'
@@ -1428,10 +1428,14 @@ export interface SourcedNumber {
   source: AssumptionSource;
 }
 
-/** POST /v1/admin/settings/limits/preview – no side effects. Omit `accounts` for “today”. */
+/**
+ * POST /v1/admin/settings/limits/preview – no side effects. Omit `accounts` for “today”.
+ * `seats` (0..1000) is the number of beta seats the memory block is evaluated for; omitted = the current effective seat limit.
+ */
 export interface AdminLimitsPreviewRequest {
   limits?: Partial<AdminLimitValues>;
   accounts?: number;
+  seats?: number;
 }
 
 /**
@@ -1464,6 +1468,19 @@ export interface AdminLimitsPreviewDto {
     status: Exclude<CapacityStatus, 'unknown'>;
   };
   dataAfterSuspend: { currentMb: number; worstCaseMb: number };
+  /**
+   * Node memory with every beta seat filled (container memory limits, not measured use). It never feeds the status that blocks saving APK limits.
+   * Optional: a server older than this field does not send it and the panel simply hides the block.
+   */
+  memory?: {
+    seats: number;
+    instancesNow: number;
+    perInstanceMb: number;
+    usedMb: number;
+    worstCaseMb: number;
+    budgetMb: number;
+    status: Exclude<CapacityStatus, 'unknown'>;
+  };
   impacted: {
     accountsOverNewLimits: number;
     byLimit: Record<AdminLimitField, number>;
@@ -1472,11 +1489,13 @@ export interface AdminLimitsPreviewDto {
 
 /**
  * GET /v1/admin/settings.
- * `seats.max` is the memory budget (`computeMaxInstances`). The backend does not send it yet;
- * when it is missing the UI does not invent a cap and shows the 422 `validation_failed` instead.
+ * `seats.max` is only the TECHNICAL bound of the field (1000, a guard against typos), not a hardware limit: the owner may set any number
+ * up to it, even above the node's memory budget. `memoryBudget` (instances that fit the node memory) is a hint the panel warns with.
+ * `frozen`: the server config has MAX_INSTANCES=0, so no new instance is created whatever the panel says. `version`: optimistic concurrency.
+ * All of them are optional for a server older than this contract; a missing `max` is not guessed (the 422 is shown instead).
  */
 export interface AdminSettingsDto {
-  seats: { total: number; taken: number; waitlist: number; max?: number };
+  seats: { total: number; taken: number; waitlist: number; max?: number; memoryBudget?: number; frozen?: boolean; version?: number };
   prices: { plan: AdminGrantPlan; amountMinor: number; currency: Currency }[];
   trialDays: number;
   limits: AdminLimitsDto;

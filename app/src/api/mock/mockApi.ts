@@ -124,8 +124,8 @@ import { emptyAlerts, personAlerts, RULE_DEFS } from './alerts';
 import { DEFAULT_LIFE, gearView, SUPPLY_ITEMS, type MockSupplies } from './gear';
 import { mockGlucose } from './glucose';
 import { addDays, emptyShifts, sharedViewOf, shiftsView, todayLocal, type MockShareLink } from './care';
-import { activityOf, buildsOf, clientOf, grantFrom, instancesOf, MOCK_SEAT_HARDWARE, paymentsOf, revenueOf, seedConsole, serversOf, settingsOf, webhooksOf, type MockConsole } from './adminConsole';
-import { accountFieldError, countActiveAccounts, limitValues, limitWriteErrors, limitsState, mergeLimits, previewAdminLimits, type LimitsProbe } from './adminLimits';
+import { activityOf, buildsOf, clientOf, grantFrom, instancesOf, MOCK_INSTANCE_MEM_MB, MOCK_SEAT_HARDWARE, MOCK_SEAT_MEMORY_BUDGET, paymentsOf, revenueOf, seedConsole, serversOf, settingsOf, webhooksOf, type MockConsole } from './adminConsole';
+import { accountFieldError, countActiveAccounts, limitValues, limitWriteErrors, limitsState, mergeLimits, previewAdminLimits, seatsFieldError, type LimitsProbe } from './adminLimits';
 import { AAPS_KEYS_MAX, AAPS_REFRESH_MIN_MS, adminWindowDto, mockNextWindowStart, mockWindowOpen, AAPS_CONSENT_VERSION, AAPS_VERSIONS, demoAaps, downloadDto, listBuilds, liveBuild, newBuild, newKey, seedAaps, stateOf, versionsDto, type MockAaps } from './aaps';
 import { buildCsv, buildJournal, buildMealCards, buildReport, buildTherapy, checkEntry, loopMealAt, normalizeTags, tzOf, unitsOf } from './journal';
 import { PAYMENT_METHOD_TYPES, canTransition } from '../types';
@@ -2446,8 +2446,12 @@ export class MockApi implements GlucoApi {
     return limitsState(stored?.values, stored?.version ?? 1);
   }
 
+  private seatsExtra() {
+    return { memoryBudget: this.db.seatMemoryBudget === undefined ? MOCK_SEAT_MEMORY_BUDGET : this.db.seatMemoryBudget, frozen: this.db.seatsFrozen ?? false, version: this.db.seatsVersion ?? 0 };
+  }
+
   private settingsNow(): AdminSettingsDto {
-    return settingsOf(this.adminCapacity(), this.db.seatMax, this.currentLimits(), this.db.adminStaffRole ?? 'owner');
+    return settingsOf(this.adminCapacity(), this.db.seatMax, this.currentLimits(), this.db.adminStaffRole ?? 'owner', this.seatsExtra());
   }
 
   async getAdminSettings(o?: CallOptions): Promise<AdminSettingsDto> {
@@ -2456,20 +2460,24 @@ export class MockApi implements GlucoApi {
     return structuredClone(this.settingsNow());
   }
 
-  async updateAdminSeats(total: number): Promise<AdminSettingsDto> {
+  async updateAdminSeats(total: number, version?: number): Promise<AdminSettingsDto> {
     await this.gate();
     this.requireAdmin();
     this.csrfCheck();
-    const taken = this.db.capacity.taken;
-    const hardware = this.db.seatMax ?? MOCK_SEAT_HARDWARE;
-    // same shape as backend adminUpdateSeats: 422 validation_failed, errors[{ field: 'total', code: 'min' | 'max' }]
-    if (!Number.isInteger(total) || total < taken || total > hardware) {
-      const below = total < taken;
+    // same as the backend adminUpdateSeats: owner only; 0..bound (it may exceed the node memory budget and be below the taken seats);
+    // 422 validation_failed errors[{ field: 'total', code: 'min' | 'max' | 'type' }]; a stale `version` is 409 stale_version
+    if ((this.db.adminStaffRole ?? 'owner') !== 'owner') fail('forbidden', 403, 'Only an administrator can change these settings');
+    const bound = this.db.seatMax ?? MOCK_SEAT_HARDWARE;
+    if (!Number.isInteger(total) || total < 0 || total > bound) {
+      const code = !Number.isInteger(total) ? 'type' : total < 0 ? 'min' : 'max';
       fail('validation_failed', 422, 'Seat limit is out of range', {
-        errors: [{ field: 'total', code: below ? 'min' : 'max', message: below ? `Must be at least ${taken}` : `Must be at most ${hardware}` }],
+        errors: [{ field: 'total', code, message: code === 'type' ? 'Must be an integer' : code === 'min' ? 'Must be at least 0' : `Must be at most ${bound}` }],
       });
     }
+    const current = this.db.seatsVersion ?? 0;
+    if (version !== undefined && version !== current) fail('stale_version', 409, 'The seat limit was updated in another session', { version: current });
     this.db.capacity.total = total;
+    this.db.seatsVersion = current + 1;
     this.adminLog(`Limit miejsc w becie: ${total}`, '');
     this.persist(this.db);
     return structuredClone(this.settingsNow());
@@ -2505,6 +2513,10 @@ export class MockApi implements GlucoApi {
       const err = accountFieldError(body.accounts);
       if (err) errors.push(err);
     }
+    if (body.seats !== undefined) {
+      const err = seatsFieldError(body.seats);
+      if (err) errors.push(err);
+    }
     const invalid = body.limits ? limitWriteErrors(body.limits) : null;
     if (invalid) errors.push(...invalid.errors);
     if (errors.length) {
@@ -2515,12 +2527,19 @@ export class MockApi implements GlucoApi {
     }
     const saved = this.currentLimits();
     const probe: LimitsProbe = this.db.limitsProbe ?? 'measured';
+    const budgetInstances = this.db.seatMemoryBudget === undefined ? MOCK_SEAT_MEMORY_BUDGET : this.db.seatMemoryBudget;
     return previewAdminLimits({
       saved,
       requested: body.limits,
       accounts: body.accounts,
       activeAccounts: countActiveAccounts(this.db.adminCustomers),
       probe,
+      memory: {
+        seats: body.seats ?? (this.db.seatsFrozen ? 0 : this.db.capacity.total),
+        instancesNow: this.db.capacity.taken,
+        perInstanceMb: MOCK_INSTANCE_MEM_MB,
+        budgetMb: (budgetInstances ?? 0) * MOCK_INSTANCE_MEM_MB,
+      },
     });
   }
 

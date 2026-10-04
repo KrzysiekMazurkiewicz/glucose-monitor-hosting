@@ -28,10 +28,14 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 export const NODES = ['ns-1', 'ns-2'] as const;
 export const PRICE_MINOR: Record<AdminGrantPlan, number> = { hosting: 2900, plus: 4200 };
-/** Demo cap, above the seeded total (100), so the stepper can still move. Sent as `seats.max`. */
-export const MOCK_SEAT_MAX = 120;
-/** Write cap when `seatMax` is null — GET settings then omits `max`, matching the backend today. */
+/** Technical bound of the seats field, as the backend sends it (`seats.max`: 1000, not a hardware limit). */
+export const MOCK_SEAT_MAX = 1000;
+/** Write cap when `seatMax` is null — GET settings then omits `max` (a server older than the unlocked-seats contract). */
 export const MOCK_SEAT_HARDWARE = 1000;
+/** `seats.memoryBudget` of the demo node: above the seeded total (100), so the demo shows no memory warning until the owner goes past it. */
+export const MOCK_SEAT_MEMORY_BUDGET = 120;
+/** Memory limit of one instance container (backend INSTANCE_MEM_LIMIT_MB) and the node budget derived from the demo memory budget. */
+export const MOCK_INSTANCE_MEM_MB = 192;
 
 export interface MockConsole {
   grants: AdminGrantDto[];
@@ -246,14 +250,25 @@ export function buildsOf(rows: AdminCustomerDto[], now: number): AdminBuildsDto 
   };
 }
 
+export interface MockSeatsExtra { memoryBudget?: number | null; frozen?: boolean; version?: number }
+
 export function settingsOf(
   capacity: { total: number; taken: number; waitlist: number },
   seatMax?: number | null,
   limits?: AdminLimitsState,
   staffRole: 'owner' | 'support' | 'finance' = 'owner',
+  extra: MockSeatsExtra = {},
 ): AdminSettingsDto {
+  const frozen = extra.frozen ?? false;
   return {
-    seats: seatMax == null ? { ...capacity } : { ...capacity, max: seatMax },
+    seats: {
+      ...capacity,
+      ...(frozen ? { total: 0 } : {}),
+      ...(seatMax == null ? {} : { max: seatMax }),
+      ...(extra.memoryBudget == null ? {} : { memoryBudget: extra.memoryBudget }),
+      frozen,
+      version: extra.version ?? 0,
+    },
     prices: [{ plan: 'hosting', amountMinor: PRICE_MINOR.hosting, currency: 'PLN' }, { plan: 'plus', amountMinor: PRICE_MINOR.plus, currency: 'PLN' }],
     trialDays: 14,
     limits: limits ?? limitsState(),

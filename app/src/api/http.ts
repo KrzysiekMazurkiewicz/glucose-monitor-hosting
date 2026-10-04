@@ -481,7 +481,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     deleteHostBackup: (id) => request<{ requested_at: string }>('DELETE', `/admin/backups/${encodeURIComponent(id)}`, { body: { confirm: true } }),
     createPromoCode: (body) => request<PromoCodeDto>('POST', '/admin/promo-codes', { body }),
     updatePromoCode: (code, body) => request<PromoCodeDto>('PATCH', `/admin/promo-codes/${encodeURIComponent(code)}`, { body }),
-    updateAdminSeats: (total) => request<AdminSettingsDto>('PUT', '/admin/settings/seats', { body: { total } }),
+    updateAdminSeats: (total, version) => request<AdminSettingsDto>('PUT', '/admin/settings/seats', { body: version === undefined ? { total } : { total, version } }),
     updateAdminLimits: (body: AdminLimitsUpdate) => request<AdminLimitsUpdateResult>('PUT', '/admin/settings/limits', { body }),
     previewAdminLimits: (body: AdminLimitsPreviewRequest, o) => request<AdminLimitsPreviewDto>('POST', '/admin/settings/limits/preview', { body, signal: o?.signal }),
     getAdminClient: (subscriptionId, o) => get<AdminClientDto>(`/admin/clients/${enc(subscriptionId)}`, o),
