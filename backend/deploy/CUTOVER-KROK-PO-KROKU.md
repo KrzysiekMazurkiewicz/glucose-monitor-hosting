@@ -1,6 +1,6 @@
 # Cutover na glucarehub.com: instrukcja dla osoby wykonującej (QNAP)
 
-Kolejność i komendy dla stagingu na QNAP-ie. Mechanizm, zmienne i cofnięcie opisuje `DOMENA-GLUCAREHUB.md`. Ten plik nie zawiera sekretów. Format jest celowo prosty (bez tabel, komendy w krótkich liniach), żeby przeżył kopiowanie z terminala i czatu. Ta sama treść jest w wersji z przyciskami „Kopiuj" na stronie przygotowanej przez zespół.
+Kolejność i komendy dla stagingu na QNAP-ie. Źródłem prawdy o mechanizmie, zmiennych i cofnięciu jest `DOMENA-GLUCAREHUB.md` z tego samego commita. Ta ściągawka zawiera te same kroki jako gotowe komendy i jest z nim zgodna. Ten plik nie zawiera sekretów. Format jest celowo prosty (bez tabel, komendy w krótkich liniach), żeby przeżył kopiowanie z terminala i czatu. Ta sama treść jest w wersji z przyciskami „Kopiuj" na stronie przygotowanej przez zespół.
 
 ## Kto co robi
 

@@ -4,6 +4,8 @@ Jedno wdrożenie: nowe instancje od razu na `glucarehub.com`, istniejące Nights
 
 Domena jest kupiona w Cloudflare. Dzisiejszy staging, który migracja zostawia jako drugi Host, to `xyz-365.com` (instancje `<sub>-gh.xyz-365.com`, panel `glucohost.xyz-365.com`). Pliki w `deploy/staging/` opisują ten układ i ten dokument ich nie przepisuje.
 
+**Komendy na QNAP-ie (staging, konto `krzymaz`).** Działający stos jest uruchomiony czterema plikami compose: `docker-compose.yml`, `docker-compose.test-mode.yml`, `docker-compose.stripe.yml` i `/share/Container/glucohost-staging/docker-compose.aaps.yml`. Do tego `docker compose build`, `run` i `up` wymagają własnego `DOCKER_CONFIG` (Container Station nie pozwala temu kontu zapisać konfiguracji dockera, inaczej kończą się błędem `permission denied`). Wszędzie niżej, gdzie występuje `$DC`, chodzi o pełne polecenie z czterema plikami, `--env-file .env.staging` i `--profile real-deps`, zdefiniowane w kroku B0 pliku `CUTOVER-KROK-PO-KROKU.md`. Ten dokument jest źródłem prawdy o mechanizmie, a `CUTOVER-KROK-PO-KROKU.md` zawiera te same kroki jako gotowe komendy dla QNAP-a.
+
 ## Docelowe hosty
 
 | Host | Rola |
@@ -71,7 +73,7 @@ Procesy, które już działają, trzymają stary env do czasu odtworzenia konten
 
 Opcjonalnie (front z `build-front.sh` woła `/v1` na własnym originie, więc zwykle niepotrzebne): gdy panel na starej domenie woła API na nowej, `CORS_ORIGIN` ma **oba** originy (po przecinku, bez spacji w środku originu): `https://glucohost.xyz-365.com,https://app.glucarehub.com`. Gdy panel jest już na `app.glucarehub.com`, zostaw sam nowy origin.
 
-Front budujesz skryptem `deploy/staging/build-front.sh` (sam ustawia `VITE_API_MODE=http`). Adres istniejącej instancji przychodzi z API (`url`). Podgląd nazwy w kreatorze bierze domenę ze zmiennych **skryptu**, nie `VITE_*`: `INSTANCE_BASE_DOMAIN=glucarehub.com INSTANCE_HOST_SUFFIX= ./build-front.sh` (ustawiona, ale pusta zmienna zostaje pusta; bez niej skrypt przyjmie `-gh` i `xyz-365.com`). `VITE_*` podane z zewnątrz skrypt nadpisuje.
+Front budujesz skryptem `deploy/staging/build-front.sh` (sam ustawia `VITE_API_MODE=http`). Adres istniejącej instancji przychodzi z API (`url`). Podgląd nazwy w kreatorze bierze domenę ze zmiennych **skryptu**, nie `VITE_*`: `INSTANCE_BASE_DOMAIN=glucarehub.com INSTANCE_HOST_SUFFIX= ./build-front.sh` (ustawiona, ale pusta zmienna zostaje pusta; bez niej skrypt przyjmie `-gh` i `xyz-365.com`). `VITE_*` podane z zewnątrz skrypt nadpisuje. Na QNAP-ie gotowy front z nową domeną przygotowuje Backend w `/share/Container/glucohost-test/front-cutover` (z plikiem `SHA256SUMS`). Wgrywasz go do ISTNIEJĄCEGO katalogu `web/` (nie podmieniaj samego katalogu, bo kontener `web` trzyma jego inode), po kopii `web.bak-cutover-<znacznik>`, jak w kroku B6 pliku `CUTOVER-KROK-PO-KROKU.md`.
 
 ## 3. Kolejność na QNAP
 
@@ -79,8 +81,8 @@ Nie używaj `docker exec` w starym API. Ten proces ma `BASE_DOMAIN=xyz-365.com` 
 
 1. DNS, certyfikat i Stripe z sekcji 1. Stary `*.xyz-365.com` zostaje.
 2. Wpisz zmienne z sekcji 2 do właściwych plików (`.env.testmode`, `.env.staging`). **Nie** odtwarzaj jeszcze procesów. Każde `docker compose up -d` odtworzy kontenery z nowym env przed krokiem 6, więc w tym czasie używaj tylko `build` i `run`.
-3. Zbuduj obrazy z kodem tego PR-a, bez restartu: `docker compose -f docker-compose.yml -f docker-compose.test-mode.yml --env-file .env.staging --profile real-deps build api orchestrator`. Skrypt, migracja 029 i nowy routing są tylko w nowym obrazie.
-4. Uruchom **jednorazowy** kontener z usługi `orchestrator` (tylko ona ma zamontowane `traefik/dynamic`; `api` jest `read_only` i katalogu nie widzi). `run` czyta oba pliki env w chwili startu, więc nowe wartości już obowiązują. Wzór: `docker compose -f docker-compose.yml -f docker-compose.test-mode.yml --env-file .env.staging --profile real-deps run --rm --no-deps orchestrator node dist/scripts/domain-cutover.js <flagi>`. Env kontenera to zmienne z sekcji 2 (w szczególności `BASE_DOMAIN`, pusty `INSTANCE_HOST_SUFFIX`, `LEGACY_*`, `TRAEFIK_MODE=file`). Kontener widzi bazę i katalog `traefik/dynamic` (ten sam, co orchestrator).
+3. Zbuduj obrazy z kodem tego PR-a, bez restartu: `$DC build api orchestrator` (przy wdrożeniu kodu robi to Backend, a cutover zaczyna się, gdy obrazy już są). Skrypt, migracja 029 i nowy routing są tylko w nowym obrazie.
+4. Uruchom **jednorazowy** kontener z usługi `orchestrator` (tylko ona ma zamontowane `traefik/dynamic`; `api` jest `read_only` i katalogu nie widzi). `run` czyta oba pliki env w chwili startu, więc nowe wartości już obowiązują. Wzór: `$DC run --rm --no-deps orchestrator node dist/scripts/domain-cutover.js <flagi>`. Env kontenera to zmienne z sekcji 2 (w szczególności `BASE_DOMAIN`, pusty `INSTANCE_HOST_SUFFIX`, `LEGACY_*`, `TRAEFIK_MODE=file`). Kontener widzi bazę i katalog `traefik/dynamic` (ten sam, co orchestrator).
 5. W tym kontenerze (ta sama komenda `run`, inne polecenie), najpierw migracja schematu, potem podgląd, potem zapis:
 
    ```bash
