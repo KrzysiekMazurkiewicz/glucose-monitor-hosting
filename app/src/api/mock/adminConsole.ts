@@ -26,6 +26,10 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 export const NODES = ['ns-1', 'ns-2'] as const;
 export const PRICE_MINOR: Record<AdminGrantPlan, number> = { hosting: 2900, plus: 4200 };
+/** Demo cap, above the seeded total (100), so the stepper can still move. Sent as `seats.max`. */
+export const MOCK_SEAT_MAX = 120;
+/** Write cap when `seatMax` is null — GET settings then omits `max`, matching the backend today. */
+export const MOCK_SEAT_HARDWARE = 1000;
 
 export interface MockConsole {
   grants: AdminGrantDto[];
@@ -240,9 +244,9 @@ export function buildsOf(rows: AdminCustomerDto[], now: number): AdminBuildsDto 
   };
 }
 
-export function settingsOf(capacity: { total: number; taken: number; waitlist: number }): AdminSettingsDto {
+export function settingsOf(capacity: { total: number; taken: number; waitlist: number }, seatMax?: number | null): AdminSettingsDto {
   return {
-    seats: capacity,
+    seats: seatMax == null ? { ...capacity } : { ...capacity, max: seatMax },
     prices: [{ plan: 'hosting', amountMinor: PRICE_MINOR.hosting, currency: 'PLN' }, { plan: 'plus', amountMinor: PRICE_MINOR.plus, currency: 'PLN' }],
     trialDays: 14,
     limits: { buildsPerDay: 3, apkFiles: 5, apkStorageMb: 500, fileDays: 30, dataAfterSuspendDays: 30 },

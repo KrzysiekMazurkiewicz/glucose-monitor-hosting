@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
+import { validationFailedText } from '@/api/problem';
 import type { ProblemDetails } from '@/api/types';
-import { problemMessage } from '@/lib/i18nHelpers';
+import { problemMessage, tl } from '@/lib/i18nHelpers';
 import { Banner } from './Banner';
 import { Button } from './ui/button';
 
@@ -20,9 +21,12 @@ export function ProblemAlert({
   className?: string | undefined;
 }) {
   const { t, i18n } = useTranslation();
+  // `validation_failed` carries field errors (`errors[]`). Show those sentences, not the generic "unexpected error".
+  const mapped = validationFailedText(problem);
+  const text = mapped ? tl(t, mapped.key, 'values' in mapped ? mapped.values : undefined) : problemMessage(t, problem, { lang: i18n.language });
   return (
     <Banner tone="bad" role="alert" title={title ?? t('err_h')} className={className} data-testid="problem-alert" data-problem-code={problem.code}>
-      <p>{problemMessage(t, problem, { lang: i18n.language })}</p>
+      <p>{text}</p>
       <p className="text-[0.85rem] text-muted">
         {t('problem_ref', { code: problem.code ?? problem.status })}
         {problem.requestId ? (

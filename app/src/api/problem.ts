@@ -131,6 +131,32 @@ export function fieldProblem(p: ProblemDetails, field: string): FieldProblem | u
   return p.errors?.find((e) => e.field === field);
 }
 
+export type ValidationFailedText =
+  | { key: 'problem_validation_failed_total_max'; values: { max: number } }
+  | { key: 'problem_validation_failed_total_min'; values: { taken: number } }
+  | { key: 'problem_validation_failed' };
+
+/** Last non-negative integer in a server field message (`Must be at most 10`). The English sentence itself is never shown. */
+function boundOf(message: string | undefined): number | undefined {
+  const matches = message?.match(/\d+/g);
+  if (!matches?.length) return undefined;
+  const n = Number(matches[matches.length - 1]);
+  return Number.isInteger(n) ? n : undefined;
+}
+
+/**
+ * 422 `validation_failed`: turn `errors[]` into a translation key.
+ * Seats (`field: total`, `code: min | max`) carry the bound from the message; anything else stays the generic sentence.
+ */
+export function validationFailedText(p: ProblemDetails): ValidationFailedText | null {
+  if (p.code !== 'validation_failed') return null;
+  const err = p.errors?.find((e) => e.field === 'total');
+  const bound = boundOf(err?.message);
+  if (err?.code === 'max' && bound !== undefined) return { key: 'problem_validation_failed_total_max', values: { max: bound } };
+  if (err?.code === 'min' && bound !== undefined) return { key: 'problem_validation_failed_total_min', values: { taken: bound } };
+  return { key: 'problem_validation_failed' };
+}
+
 /** true when the suspension cannot be lifted by paying (409 suspended_by_admin). */
 export function isSuspendedByAdmin(p: ProblemDetails): boolean {
   return p.code === 'suspended_by_admin' || p.suspensionReason === 'admin';

@@ -1,16 +1,18 @@
 import { useApi } from '@/api/context';
-import type { AdminBuildDetailDto, AdminBuildsDto, AdminLogDto, AdminLogWho, AdminSettingsDto } from '@/api/types';
+import { toProblem, validationFailedText } from '@/api/problem';
+import type { AdminBuildDetailDto, AdminBuildsDto, AdminLogDto, AdminLogWho, AdminSettingsDto, ProblemDetails } from '@/api/types';
 import { Fragment, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router';
+import { FieldError } from '@/components/Field';
 import { useLive } from '@/components/Live';
 import { ProblemAlert } from '@/components/ProblemAlert';
-import { toProblem } from '@/api/problem';
-import type { ProblemDetails } from '@/api/types';
 import { useAsync } from '@/lib/async';
 import { cn } from '@/lib/utils';
 import { fill } from '@/features/account/live/text';
 import { AboutSystem } from '../SystemVersion';
 import { BuildWindowCard } from '../BuildWindowCard';
-import { btnGhost, btnPrimary, card, Kpi, money, mono, PageTitle, Pill, Section, useConsole } from './shared';
+import { btnGhost, btnPrimary, card, Kpi, mono, PageTitle, Pill, Section, useConsole } from './shared';
 
 /* Buildy APK, Aktywność i logi, Ustawienia – the three "System / Konfiguracja" screens of the mock-up */
 
@@ -240,8 +242,32 @@ export function Logs() {
   );
 }
 
+const limitRow = 'flex flex-wrap items-start justify-between gap-3 border-b border-border py-3 text-[0.875rem] last:border-b-0';
+const textLink = 'rounded-sm font-semibold text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary focus-visible:outline-solid focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-primary';
+
+function LimitGroup({ id, title, intro, rows }: { id: string; title: string; intro: string; rows: { label: string; desc: string; value: string }[] }) {
+  return (
+    <div className="mt-4">
+      <h3 id={id} className="m-0 text-[0.85rem] font-bold">{title}</h3>
+      <p className="m-0 text-[0.75rem] leading-relaxed text-muted">{intro}</p>
+      <dl aria-labelledby={id} className="m-0">
+        {rows.map((r) => (
+          <div key={r.label} className={limitRow}>
+            <dt className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="font-semibold">{r.label}</span>
+              <span className="text-[0.75rem] font-normal leading-relaxed text-muted">{r.desc}</span>
+            </dt>
+            <dd className="m-0 shrink-0 pt-0.5 font-bold tabular-nums">{r.value}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
 export function Settings() {
-  const { T, lang, reloadAll } = useConsole();
+  const { T, reloadAll } = useConsole();
+  const { t } = useTranslation();
   const api = useApi();
   const { toast } = useLive();
   const settings = useAsync<AdminSettingsDto>((signal) => api.getAdminSettings({ signal }), [api]);
@@ -250,8 +276,23 @@ export function Settings() {
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
   const s = settings.data;
   // the draft belongs to the loaded total: a reload with another total drops it
-  const total = draft && s && draft.base === s.seats.total ? draft.v : (s?.seats.total ?? 0);
-  const setTotal = (v: number) => s && setDraft({ base: s.seats.total, v: Math.max(s.seats.taken, v) });
+  const raw = draft && s && draft.base === s.seats.total ? draft.v : (s?.seats.total ?? 0);
+  // only a server-sent max clamps the control; a missing max is not guessed
+  const total = s && typeof s.seats.max === 'number' ? Math.min(s.seats.max, raw) : raw;
+  const setTotal = (v: number) => {
+    if (!s) return;
+    const hi = s.seats.max;
+    const next = typeof hi === 'number' ? Math.min(hi, Math.max(s.seats.taken, v)) : Math.max(s.seats.taken, v);
+    setDraft({ base: s.seats.total, v: next });
+    setProblem(null);
+  };
+
+  const mapped = problem ? validationFailedText(problem) : null;
+  const fieldMsg = mapped?.key === 'problem_validation_failed_total_max'
+    ? t('problem_validation_failed_total_max', { max: mapped.values.max })
+    : mapped?.key === 'problem_validation_failed_total_min'
+      ? t('problem_validation_failed_total_min', { taken: mapped.values.taken })
+      : null;
 
   async function save() {
     setBusy(true);
@@ -274,47 +315,89 @@ export function Settings() {
     <>
       <PageTitle title={T.settingsH} sub={T.settingsP} />
       <Section a={settings} T={T} h="h-64">
-        {(st) => (
-          <div className="grid grid-cols-[repeat(auto-fit,minmax(340px,1fr))] gap-4">
-            <section className={cn(card, 'gap-3 px-[22px] py-5')} aria-labelledby="adm-seats-h" data-testid="admin-settings-seats">
-              <h2 id="adm-seats-h" className="m-0 text-[1rem] font-extrabold">{T.seatsH}</h2>
-              <div className="flex items-center gap-3">
-                <button type="button" aria-label={T.seatsMinus} disabled={total <= st.seats.taken} onClick={() => setTotal(total - 1)} className={cn(btnGhost, 'h-10 w-10 px-0 text-[1.1rem]')}>−</button>
-                <output aria-live="polite" className="min-w-[64px] text-center text-[2rem] font-extrabold tabular-nums" data-testid="admin-seats-total">{total}</output>
-                <button type="button" aria-label={T.seatsPlus} onClick={() => setTotal(total + 1)} className={cn(btnGhost, 'h-10 w-10 px-0 text-[1.1rem]')}>+</button>
-                <span className="text-[0.8rem] text-muted">{fill(T.seatsTaken, { taken: st.seats.taken, free: total - st.seats.taken })}</span>
-              </div>
-              <p className="m-0 text-[0.75rem] leading-relaxed text-muted">{T.seatsNote}</p>
-              {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
-              <button type="button" disabled={busy || total === st.seats.total} onClick={() => void save()} className={cn(btnPrimary, 'self-start')}>{T.seatsSave}</button>
-            </section>
-            <section className={cn(card, 'px-[22px] py-5')} aria-labelledby="adm-prices-h">
-              <h2 id="adm-prices-h" className="m-0 mb-1 text-[1rem] font-extrabold">{T.pricesH}</h2>
-              {st.prices.map((p) => <div key={p.plan} className={row}><span>{T.plans[p.plan]}</span><b className="tabular-nums">{fill(T.perPerson, { v: money(p.amountMinor, p.currency, lang) })}</b></div>)}
-              <div className={row}><span>{T.trialRow}</span><b>{fill(T.daysV, { n: st.trialDays })}</b></div>
-            </section>
-            <section className={cn(card, 'px-[22px] py-5')} aria-labelledby="adm-limits-h">
-              <h2 id="adm-limits-h" className="m-0 mb-1 text-[1rem] font-extrabold">{T.limitsH}</h2>
-              <div className={row}><span>{T.lim.builds}</span><b>{fill(T.lim.buildsV, { n: st.limits.buildsPerDay })}</b></div>
-              <div className={row}><span>{T.lim.files}</span><b>{fill(T.lim.filesV, { n: st.limits.apkFiles, mb: st.limits.apkStorageMb })}</b></div>
-              <div className={row}><span>{T.lim.keep}</span><b>{fill(T.daysV, { n: st.limits.fileDays })}</b></div>
-              <div className={row}><span>{T.lim.after}</span><b>{fill(T.daysV, { n: st.limits.dataAfterSuspendDays })}</b></div>
-            </section>
-            <section className={cn(card, 'gap-1 px-[22px] py-5')} aria-labelledby="adm-admins-h">
-              <div className="flex items-center justify-between gap-3">
-                <h2 id="adm-admins-h" className="m-0 text-[1rem] font-extrabold">{T.adminsH}</h2>
-                <button type="button" disabled className={btnGhost} title={T.soon}>{T.add} · {T.soon}</button>
-              </div>
-              {st.admins.map((a) => (
-                <div key={a.email} className={row}>
-                  <span className="flex min-w-0 flex-col"><b>{a.name}</b><span className="truncate text-[0.75rem] text-muted">{a.email}</span></span>
-                  <Pill className="bg-surface2 text-muted">{T.roles[a.role]}</Pill>
+        {(st) => {
+          const cap = st.seats.max;
+          const atFloor = total <= st.seats.taken;
+          const atCap = typeof cap === 'number' && total >= cap;
+          const errId = fieldMsg ? 'adm-seats-err' : undefined;
+          const describedBy = ['adm-seats-note', typeof cap === 'number' ? 'adm-seats-max' : null, errId].filter(Boolean).join(' ');
+          return (
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(340px,1fr))] items-start gap-4">
+              <section className={cn(card, 'gap-3 px-[22px] py-5')} aria-labelledby="adm-seats-h" data-testid="admin-settings-seats">
+                <h2 id="adm-seats-h" className="m-0 text-[1rem] font-extrabold">{T.seatsH}</h2>
+                <div className="flex flex-wrap items-center gap-3" role="group" aria-labelledby="adm-seats-h">
+                  <button type="button" aria-label={T.seatsMinus} aria-describedby={describedBy} disabled={atFloor} aria-disabled={atFloor} onClick={() => setTotal(total - 1)} className={cn(btnGhost, 'h-10 w-10 px-0 text-[1.1rem]')}>−</button>
+                  <output aria-live="polite" aria-describedby={describedBy} className="min-w-[64px] text-center text-[2rem] font-extrabold tabular-nums" data-testid="admin-seats-total">{total}</output>
+                  <button type="button" aria-label={T.seatsPlus} aria-describedby={describedBy} disabled={atCap} aria-disabled={atCap} onClick={() => setTotal(total + 1)} className={cn(btnGhost, 'h-10 w-10 px-0 text-[1.1rem]')}>+</button>
+                  <span className="text-[0.8rem] text-muted">
+                    {fill(T.seatsTaken, { taken: st.seats.taken, free: Math.max(0, total - st.seats.taken) })}
+                    {typeof cap === 'number' ? <> · <span id="adm-seats-max" data-testid="admin-seats-max">{fill(T.seatsMax, { max: cap })}</span></> : null}
+                  </span>
                 </div>
-              ))}
-              <p className="m-0 pt-2 text-[0.75rem] leading-relaxed text-muted">{T.rolesNote}</p>
-            </section>
-          </div>
-        )}
+                {fieldMsg ? (
+                  <div id="adm-seats-err" role="alert" data-testid="admin-seats-error" className="rounded-lg border border-bad bg-bad-bg px-3 py-2">
+                    <FieldError>{fieldMsg}</FieldError>
+                  </div>
+                ) : null}
+                <p id="adm-seats-note" className="m-0 text-[0.75rem] leading-relaxed text-muted">{T.seatsNote}</p>
+                {problem && !fieldMsg ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
+                <button type="button" disabled={busy || total === st.seats.total} onClick={() => void save()} className={cn(btnPrimary, 'self-start')}>{T.seatsSave}</button>
+              </section>
+              <section className={cn(card, 'gap-2 px-[22px] py-5')} aria-labelledby="adm-prices-h" data-testid="admin-settings-plans">
+                <h2 id="adm-prices-h" className="m-0 text-[1rem] font-extrabold">{T.pricesH}</h2>
+                <p className="m-0 text-[0.875rem] leading-relaxed">
+                  {T.pricesLead}{' '}
+                  <Link to="/admin/pricing" className={textLink}>{T.pricesLink}</Link>
+                  {T.pricesAfter}
+                </p>
+                <p className="m-0 text-[0.875rem] leading-relaxed">{fill(T.trialNote, { n: st.trialDays })}</p>
+              </section>
+              <section className={cn(card, 'px-[22px] py-5')} aria-labelledby="adm-limits-h" data-testid="admin-settings-limits">
+                <h2 id="adm-limits-h" className="m-0 text-[1rem] font-extrabold">{T.limitsH}</h2>
+                <p className="m-0 mt-1 text-[0.8rem] leading-relaxed text-muted">{T.limitsRo}</p>
+                <LimitGroup
+                  id="adm-lim-client"
+                  title={T.lim.clientH}
+                  intro={T.lim.clientP}
+                  rows={[
+                    { label: T.lim.files, desc: T.lim.filesD, value: fill(T.lim.filesV, { n: st.limits.apkFiles, mb: st.limits.apkStorageMb }) },
+                    { label: T.lim.keep, desc: T.lim.keepD, value: fill(T.daysV, { n: st.limits.fileDays }) },
+                    { label: T.lim.after, desc: T.lim.afterD, value: fill(T.daysV, { n: st.limits.dataAfterSuspendDays }) },
+                  ]}
+                />
+                <LimitGroup
+                  id="adm-lim-server"
+                  title={T.lim.serverH}
+                  intro={T.lim.serverP}
+                  rows={[{ label: T.lim.builds, desc: T.lim.buildsD, value: fill(T.lim.buildsV, { n: st.limits.buildsPerDay }) }]}
+                />
+              </section>
+              <section className={cn(card, 'gap-1 px-[22px] py-5')} aria-labelledby="adm-admins-h">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h2 id="adm-admins-h" className="m-0 text-[1rem] font-extrabold">{T.adminsH}</h2>
+                  <button
+                    type="button"
+                    disabled
+                    aria-disabled={true}
+                    aria-describedby="adm-admins-soon"
+                    data-testid="admin-admins-add"
+                    className="h-[34px] shrink-0 cursor-not-allowed rounded-[9px] border border-dashed border-border bg-transparent px-3 text-[0.8rem] font-semibold text-g-soon disabled:cursor-not-allowed disabled:opacity-100"
+                  >
+                    {T.add} · {T.soon}
+                  </button>
+                </div>
+                <p id="adm-admins-soon" className="m-0 text-[0.75rem] leading-relaxed text-muted">{T.addSoonDesc}</p>
+                {st.admins.map((a) => (
+                  <div key={a.email} className={row}>
+                    <span className="flex min-w-0 flex-col"><b>{a.name}</b><span className="truncate text-[0.75rem] text-muted">{a.email}</span></span>
+                    <Pill className="bg-surface2 text-muted">{T.roles[a.role]}</Pill>
+                  </div>
+                ))}
+                <p className="m-0 pt-2 text-[0.75rem] leading-relaxed text-muted">{T.rolesNote}</p>
+              </section>
+            </div>
+          );
+        }}
       </Section>
       <AboutSystem />
     </>

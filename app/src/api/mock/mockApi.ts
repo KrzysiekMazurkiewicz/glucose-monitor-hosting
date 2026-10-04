@@ -120,7 +120,7 @@ import { emptyAlerts, personAlerts, RULE_DEFS } from './alerts';
 import { DEFAULT_LIFE, gearView, SUPPLY_ITEMS, type MockSupplies } from './gear';
 import { mockGlucose } from './glucose';
 import { addDays, emptyShifts, sharedViewOf, shiftsView, todayLocal, type MockShareLink } from './care';
-import { activityOf, buildsOf, clientOf, grantFrom, instancesOf, paymentsOf, revenueOf, seedConsole, serversOf, settingsOf, webhooksOf, type MockConsole } from './adminConsole';
+import { activityOf, buildsOf, clientOf, grantFrom, instancesOf, MOCK_SEAT_HARDWARE, paymentsOf, revenueOf, seedConsole, serversOf, settingsOf, webhooksOf, type MockConsole } from './adminConsole';
 import { AAPS_KEYS_MAX, AAPS_REFRESH_MIN_MS, adminWindowDto, mockNextWindowStart, mockWindowOpen, AAPS_CONSENT_VERSION, AAPS_VERSIONS, demoAaps, downloadDto, listBuilds, liveBuild, newBuild, newKey, seedAaps, stateOf, versionsDto, type MockAaps } from './aaps';
 import { buildCsv, buildJournal, buildMealCards, buildReport, buildTherapy, checkEntry, loopMealAt, normalizeTags, tzOf, unitsOf } from './journal';
 import { PAYMENT_METHOD_TYPES, canTransition } from '../types';
@@ -2426,18 +2426,26 @@ export class MockApi implements GlucoApi {
   async getAdminSettings(o?: CallOptions): Promise<AdminSettingsDto> {
     await this.gate(o);
     this.requireAdmin();
-    return structuredClone(settingsOf(this.adminCapacity()));
+    return structuredClone(settingsOf(this.adminCapacity(), this.db.seatMax));
   }
 
   async updateAdminSeats(total: number): Promise<AdminSettingsDto> {
     await this.gate();
     this.requireAdmin();
     this.csrfCheck();
-    if (!Number.isInteger(total) || total < this.db.capacity.taken || total > 1000) invalid([{ field: 'total', code: 'out_of_range', message: `${this.db.capacity.taken}–1000` }]);
+    const taken = this.db.capacity.taken;
+    const hardware = this.db.seatMax ?? MOCK_SEAT_HARDWARE;
+    // same shape as backend adminUpdateSeats: 422 validation_failed, errors[{ field: 'total', code: 'min' | 'max' }]
+    if (!Number.isInteger(total) || total < taken || total > hardware) {
+      const below = total < taken;
+      fail('validation_failed', 422, 'Seat limit is out of range', {
+        errors: [{ field: 'total', code: below ? 'min' : 'max', message: below ? `Must be at least ${taken}` : `Must be at most ${hardware}` }],
+      });
+    }
     this.db.capacity.total = total;
     this.adminLog(`Limit miejsc w becie: ${total}`, '');
     this.persist(this.db);
-    return structuredClone(settingsOf(this.adminCapacity()));
+    return structuredClone(settingsOf(this.adminCapacity(), this.db.seatMax));
   }
 
   async getAdminPlans(o?: CallOptions): Promise<{ items: AdminPlanDto[] }> {

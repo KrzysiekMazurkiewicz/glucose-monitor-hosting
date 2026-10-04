@@ -156,6 +156,12 @@ export interface Db {
   provisioning: ProvisioningRec | null;
   idem: Record<string, { fingerprint: string; result: unknown }>;
   capacity: { total: number; taken: number; waitlist: number };
+  /**
+   * Memory budget for PUT /v1/admin/settings/seats.
+   * A number is returned as `seats.max` and enforced. `null` omits `max` (the backend does this today)
+   * and the write is still capped at MOCK_SEAT_HARDWARE.
+   */
+  seatMax: number | null;
   waitlist: string[];
   adminCustomers: AdminCustomerDto[];
   /** admin console state: special access grants, notes, logs (src/api/mock/adminConsole.ts) */
