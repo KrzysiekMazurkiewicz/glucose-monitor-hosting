@@ -122,7 +122,9 @@ describe('seed nie cofa edycji panelu', () => {
     await h.ctx.db.query(`UPDATE plan_prices SET price_minor=399, edited_at=NULL WHERE legacy_id='standard-month-eur'`);
     await seedPlans(h.ctx.db);
     const feats = (await h.ctx.db.query(`SELECT feature_key FROM plan_features WHERE plan_id='standard' ORDER BY 1`)).rows.map((r) => r.feature_key as string);
-    expect(feats).toEqual(['backups', 'support']);
+    // moduły: usunięty export nie wraca; ekrany menu (screen_*, migracja 030) są domyślnie w planie i też zostają bez zmian
+    expect(feats.filter((k) => !k.startsWith('screen_'))).toEqual(['backups', 'support']);
+    expect(feats.filter((k) => k.startsWith('screen_'))).toHaveLength(15);
     expect((await h.ctx.db.query(`SELECT price_minor::int AS n FROM plan_prices WHERE legacy_id='standard-month-eur'`)).rows[0].n).toBe(399);
   });
 });
