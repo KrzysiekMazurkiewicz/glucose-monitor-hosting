@@ -3,6 +3,7 @@ import { Navigate, Outlet, useSearchParams, type RouteObject } from 'react-route
 import { Suspense } from 'react';
 import { RouteError } from '@/components/ErrorBoundary';
 import { Layout } from '@/components/layout/Layout';
+import { ScreenGate } from '@/features/entitlements/ScreenGate';
 import { Landing } from '@/features/landing/Landing';
 import { WizardProvider } from '@/features/wizard/WizardContext';
 import { loadWizard } from '@/lib/prefetch';
@@ -94,20 +95,20 @@ export const routes: RouteObject[] = [
       { path: 'payment/return', element: <PaymentReturn /> },
       { path: 'mock/checkout/:paymentId', element: <MockCheckout /> },
       { path: 'dashboard', element: <StartPage /> },
-      { path: 'dashboard/today', element: <TodayPage /> },
+      { path: 'dashboard/today', element: <ScreenGate screen="today"><TodayPage /></ScreenGate> },
       { path: 'dashboard/billing', element: <BillingPage /> },
-      { path: 'dashboard/journal', element: <JournalPage /> },
-      { path: 'dashboard/reports', element: <ReportsPage /> },
-      { path: 'dashboard/therapy', element: <TherapyPage /> },
-      { path: 'dashboard/sources', element: <SourcesPage /> },
-      { path: 'dashboard/meals', element: <MealsPage /> },
-      { path: 'dashboard/gear', element: <GearPage /> },
-      { path: 'dashboard/alerts', element: <AlertsPage /> },
-      { path: 'dashboard/school', element: <SchoolPage /> },
-      { path: 'dashboard/shifts', element: <ShiftsPage /> },
-      { path: 'dashboard/share', element: <SharePage /> },
+      { path: 'dashboard/journal', element: <ScreenGate screen="journal"><JournalPage /></ScreenGate> },
+      { path: 'dashboard/reports', element: <ScreenGate screen="reports"><ReportsPage /></ScreenGate> },
+      { path: 'dashboard/therapy', element: <ScreenGate screen="therapy"><TherapyPage /></ScreenGate> },
+      { path: 'dashboard/sources', element: <ScreenGate screen="sources"><SourcesPage /></ScreenGate> },
+      { path: 'dashboard/meals', element: <ScreenGate screen="meals"><MealsPage /></ScreenGate> },
+      { path: 'dashboard/gear', element: <ScreenGate screen="gear"><GearPage /></ScreenGate> },
+      { path: 'dashboard/alerts', element: <ScreenGate screen="alerts"><AlertsPage /></ScreenGate> },
+      { path: 'dashboard/school', element: <ScreenGate screen="school"><SchoolPage /></ScreenGate> },
+      { path: 'dashboard/shifts', element: <ScreenGate screen="shifts"><ShiftsPage /></ScreenGate> },
+      { path: 'dashboard/share', element: <ScreenGate screen="share"><SharePage /></ScreenGate> },
       { path: 'aaps', element: <AapsShortLink /> },
-      { path: 'dashboard/aaps', element: <AapsPage /> },
+      { path: 'dashboard/aaps', element: <ScreenGate screen="aaps"><AapsPage /></ScreenGate> },
       { path: 'dashboard/people', element: <Dashboard /> },
       { path: 'dashboard/steps', element: <FirstSteps /> },
       { path: 'dashboard/:screen', element: <AccountPreview /> },

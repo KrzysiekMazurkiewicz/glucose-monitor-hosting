@@ -22,7 +22,7 @@ const SAT_EVENING = Date.parse('2026-10-24T20:00:00Z'); // 22:00 in Warsaw (CEST
 async function queued(window: AapsBuildWindowDto, nextWindowStart: string) {
   vi.useFakeTimers({ toFake: ['Date'], now: SAT_EVENING });
   const api = makeApi((db) => {
-    seedCustomer(db);
+    seedCustomer(db, { menu: 'all' });
     db.aapsWindow = window;
   });
   api.aapsDemo((await api.getMe()).subscription!.id, 'queue');

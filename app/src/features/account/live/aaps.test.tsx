@@ -13,7 +13,7 @@ const subOf = async (api: ReturnType<typeof makeApi>) => (await api.getMe()).sub
 describe('Aplikacja AAPS (/dashboard/aaps)', () => {
   it('overview: installed → available version, last build, limits; the menu item is a real screen with BETA', async () => {
     await setupI18n('pl');
-    renderApp('/dashboard/aaps', makeApi((db) => seedCustomer(db)));
+    renderApp('/dashboard/aaps', makeApi((db) => seedCustomer(db, { menu: 'all' })));
     const ov = await screen.findByTestId('aaps-overview');
     expect(within(ov).getByTestId('aaps-installed')).toHaveTextContent('3.4.2.5');
     expect(ov).toHaveTextContent('Dostępna');
@@ -31,7 +31,7 @@ describe('Aplikacja AAPS (/dashboard/aaps)', () => {
   it('wizard: version → existing key → three consents → summary → queued; the build request carries the consents', async () => {
     await setupI18n('en');
     const user = userEvent.setup();
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     const create = vi.spyOn(api, 'createAapsBuild');
     renderApp('/dashboard/aaps', api);
     await user.click(await screen.findByTestId('aaps-start'));
@@ -75,7 +75,7 @@ describe('Aplikacja AAPS (/dashboard/aaps)', () => {
   it('first app: a new key needs a name and an 8+ character password and is created before the build', async () => {
     await setupI18n('en');
     const user = userEvent.setup();
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     api.aapsDemo(await subOf(api), 'empty');
     const key = vi.spyOn(api, 'createAapsKey');
     renderApp('/dashboard/aaps', api);
@@ -99,7 +99,7 @@ describe('Aplikacja AAPS (/dashboard/aaps)', () => {
   it('building, done with SHA and a one-time link, error with logs and retry through the consents', async () => {
     await setupI18n('en');
     const user = userEvent.setup();
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     const sub = await subOf(api);
     api.aapsDemo(sub, 'building');
     const { unmount } = renderApp('/dashboard/aaps', api);
@@ -138,7 +138,7 @@ describe('Aplikacja AAPS (/dashboard/aaps)', () => {
   it('history and keys & files: rows, encrypted key copy, deleting a file asks first', async () => {
     await setupI18n('en');
     const user = userEvent.setup();
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     const del = vi.spyOn(api, 'deleteAapsFile');
     renderApp('/dashboard/aaps', api);
     await screen.findByTestId('aaps-overview');
@@ -161,7 +161,7 @@ describe('Aplikacja AAPS (/dashboard/aaps)', () => {
   it('limit: starting a build shows the daily limit; not eligible: the gate links to People', async () => {
     await setupI18n('en');
     const user = userEvent.setup();
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     const sub = await subOf(api);
     api.aapsDemo(sub, 'limit');
     const r = renderApp('/dashboard/aaps', api);
@@ -209,7 +209,7 @@ describe('Aplikacja AAPS – build window in the queue (read-only, GET /v1/me/aa
   const win = closedWindow();
   const queueApi = async () => {
     const api = makeApi((db) => {
-      seedCustomer(db);
+      seedCustomer(db, { menu: 'all' });
       db.aapsWindow = { enabled: win.enabled, start: win.start, end: win.end, timezone: win.timezone, days: win.days };
     });
     const id = await subOf(api);

@@ -25,7 +25,7 @@ describe('Meal cards (/dashboard/meals)', () => {
   it('groups the named meals, compares the two most eaten, shows the measurements line and the history', async () => {
     await setupI18n('pl');
     const user = userEvent.setup();
-    const api = makeApi((db) => { seedCustomer(db); db.journal = named(db.subscription!.id); });
+    const api = makeApi((db) => { seedCustomer(db, { menu: 'all' }); db.journal = named(db.subscription!.id); });
     const list = vi.spyOn(api, 'listMealCards');
     renderApp('/dashboard/meals', api);
     const cards = await screen.findAllByTestId('meal-card');
@@ -52,7 +52,7 @@ describe('Meal cards (/dashboard/meals)', () => {
 
   it('no named meals yet: explains how a card is made and links to the Journal', async () => {
     await setupI18n('pl');
-    renderApp('/dashboard/meals', makeApi((db) => seedCustomer(db)));
+    renderApp('/dashboard/meals', makeApi((db) => seedCustomer(db, { menu: 'all' })));
     const empty = await screen.findByTestId('meals-empty');
     expect(empty).toHaveTextContent('Nie ma jeszcze kart posiłków');
     expect(within(empty).getByRole('link', { name: 'Otwórz Dziennik' })).toHaveAttribute('href', expect.stringContaining('/dashboard/journal'));
@@ -60,7 +60,7 @@ describe('Meal cards (/dashboard/meals)', () => {
 
   it('is translated (en)', async () => {
     await setupI18n('en');
-    renderApp('/dashboard/meals', makeApi((db) => seedCustomer(db)));
+    renderApp('/dashboard/meals', makeApi((db) => seedCustomer(db, { menu: 'all' })));
     expect(await screen.findByRole('heading', { level: 1, name: 'Meal cards' })).toBeInTheDocument();
     expect(await screen.findByTestId('meals-empty')).toHaveTextContent('No meal cards yet');
   });

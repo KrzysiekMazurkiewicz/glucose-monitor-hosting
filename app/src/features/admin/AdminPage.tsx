@@ -126,11 +126,11 @@ function AdminConsole() {
   const El = SCREEN_EL[screen];
   return (
     <ConsoleCtx.Provider value={data}>
-      <div className="flex min-h-dvh bg-[#F6F4EF] text-foreground dark:bg-background" data-testid="admin-console">
+      <div className="flex min-h-dvh max-w-full overflow-x-hidden bg-[#F6F4EF] text-foreground dark:bg-background" data-testid="admin-console">
         <Sidebar screen={screen} open={menu} onClose={() => setMenu(false)} />
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex min-w-0 flex-1 flex-col overflow-x-clip">
           <Topbar q={q} setQ={setQ} onMenu={() => setMenu(true)} />
-          <div className="mx-auto flex w-full max-w-[1320px] flex-col gap-5 px-4 py-6 sm:px-8 sm:py-7" data-testid={`admin-screen-${screen}`}>
+          <div className="mx-auto flex w-full min-w-0 max-w-[1320px] flex-col gap-5 px-4 py-6 sm:px-8 sm:py-7" data-testid={`admin-screen-${screen}`}>
             <El />
           </div>
         </div>

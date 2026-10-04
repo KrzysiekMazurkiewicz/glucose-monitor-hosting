@@ -14,7 +14,7 @@ const recipients = [
 describe('On-call (/dashboard/shifts)', () => {
   it('without Telegram recipients it sends you to Notifications first', async () => {
     await setupI18n('pl');
-    renderApp('/dashboard/shifts', makeApi((db) => seedCustomer(db)));
+    renderApp('/dashboard/shifts', makeApi((db) => seedCustomer(db, { menu: 'all' })));
     const need = await screen.findByTestId('shifts-need-telegram');
     expect(need).toHaveTextContent('Najpierw dodaj osoby na Telegramie');
     expect(within(need).getByRole('link', { name: 'Przejdź do Powiadomień' })).toHaveAttribute('href', '/dashboard/alerts');
@@ -24,7 +24,7 @@ describe('On-call (/dashboard/shifts)', () => {
     await setupI18n('pl');
     const user = userEvent.setup();
     const api = makeApi((db) => {
-      seedCustomer(db);
+      seedCustomer(db, { menu: 'all' });
       db.alerts = { rules: {}, quiet: {}, history: [], recipients };
     });
     const update = vi.spyOn(api, 'updateShifts');
@@ -66,7 +66,7 @@ describe('On-call (/dashboard/shifts)', () => {
   it('demo scenario: the night report from this morning is shown', async () => {
     await setupI18n('en');
     const api = makeApi((db) => {
-      seedCustomer(db);
+      seedCustomer(db, { menu: 'all' });
       db.alerts = { rules: {}, quiet: {}, history: [], recipients };
       db.shifts = {
         enabled: true, dayStart: '07:00', nightStart: '22:00', escalateMin: 10, urgentAll: true, nightReport: true, overrides: [],
@@ -85,7 +85,7 @@ describe('Sharing (/dashboard/share) and the read-only view (/v/:token)', () => 
     await setupI18n('pl');
     const user = userEvent.setup();
     const api = makeApi((db) => {
-      seedCustomer(db);
+      seedCustomer(db, { menu: 'all' });
       db.alerts = { rules: {}, quiet: {}, history: [], recipients };
     });
     const create = vi.spyOn(api, 'createShare');
@@ -124,7 +124,7 @@ describe('Sharing (/dashboard/share) and the read-only view (/v/:token)', () => 
   it('/v/:token asks for the PIN, then shows the 14-day report; a link without a PIN shows the current glucose and chart', async () => {
     await setupI18n('pl');
     const user = userEvent.setup();
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     const withPin = await api.createShare({ label: 'dr Nowak', scope: 'report', days: 7, pin: true });
     renderApp(`/v/${withPin.link.url.split('/v/')[1]}`, api);
     const ask = await screen.findByTestId('shared-pin');
@@ -146,7 +146,7 @@ describe('Sharing (/dashboard/share) and the read-only view (/v/:token)', () => 
 
   it('a link without a PIN shows the current glucose; an unknown link says it does not work', async () => {
     await setupI18n('pl');
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     const open = await api.createShare({ label: 'Babcia', scope: 'now', days: null, pin: false });
     const { unmount } = renderApp(`/v/${open.link.url.split('/v/')[1]}`, api);
     const now = await screen.findByTestId('shared-now');
