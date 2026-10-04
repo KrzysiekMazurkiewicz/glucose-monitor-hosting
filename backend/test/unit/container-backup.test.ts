@@ -381,16 +381,20 @@ describe('kontener backupu: pliki Mongo dla mongosh i mongodump', () => {
 });
 
 describe('kontener backupu: repo bez sekretów i bez ścieżek QNAP', () => {
-  it('pliki w repo nie mają haseł, a secrets/ poza przykładami jest ignorowane', () => {
+  it('nie ma katalogu secrets, a szablony leżą w secrets.example i nie są ignorowane', () => {
     const chunks: string[] = [];
     const walk = (d: string) => {
       for (const name of readdirSync(d)) {
         const p = join(d, name);
-        if (statSync(p).isDirectory()) walk(p);
-        else chunks.push(readFileSync(p, 'utf8'));
+        if (statSync(p).isDirectory()) {
+          expect(name, p).not.toBe('secrets');
+          walk(p);
+        } else chunks.push(readFileSync(p, 'utf8'));
       }
     };
     walk(CONTAINER);
+    expect(existsSync(join(CONTAINER, 'secrets'))).toBe(false);
+    expect(existsSync(join(CONTAINER, 'secrets.example'))).toBe(true);
     const src = chunks.join('\n');
     expect(src).not.toContain(CANARY);
     expect(src).not.toMatch(/(^|\n)\s*(export\s+)?RESTIC_PASSWORD=/);
@@ -398,7 +402,7 @@ describe('kontener backupu: repo bez sekretów i bez ścieżek QNAP', () => {
     expect(src).not.toMatch(/BEGIN [A-Z ]*PRIVATE KEY/);
     expect(src).not.toMatch(/\/share\/(CACHEDEV|external)/);
     expect(src).not.toMatch(/DEV330/);
-    const example = readFileSync(join(CONTAINER, 'secrets/rclone.conf.example'), 'utf8');
+    const example = readFileSync(join(CONTAINER, 'secrets.example/rclone.conf.example'), 'utf8');
     expect(example).toMatch(/token =\s*$/m);
     expect(example).toMatch(/client_secret =\s*$/m);
 
@@ -410,7 +414,13 @@ describe('kontener backupu: repo bez sekretów i bez ścieżek QNAP', () => {
       });
       expect(ignore.status, secret).toBe(0);
     }
-    for (const example of ['secrets/rclone.conf.example', 'secrets/pgpass.example', 'secrets/mongo.pass.example', 'secrets/pg.env.example', 'secrets/mongo.env.example']) {
+    for (const example of [
+      'secrets.example/rclone.conf.example',
+      'secrets.example/pgpass.example',
+      'secrets.example/mongo.pass.example',
+      'secrets.example/pg.env.example',
+      'secrets.example/mongo.env.example',
+    ]) {
       const keep = spawnSync('git', ['check-ignore', '-q', '--', `backend/ops/backup/container/${example}`], {
         cwd: repo,
         encoding: 'utf8',
