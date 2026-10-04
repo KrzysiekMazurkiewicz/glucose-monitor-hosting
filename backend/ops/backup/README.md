@@ -86,7 +86,7 @@ export RESTIC_PASSWORD_FILE=/share/Container/glucohost-backup/restic-password
 restic -r /share/external/DEV3301_1/glucohost-restic snapshots --tag gh
 restic -r /share/external/DEV3301_1/glucohost-restic restore <id> --target /share/tmp/restore
 # Postgres (DESTRUKCYJNE – nadpisuje bazę):  gunzip -c dump/postgres.sql.gz | docker compose --env-file .env.staging exec -T postgres psql -U glucohost -d glucohost
-# Mongo:  docker compose ... exec -T mongo sh -c 'mongorestore --archive --gzip --drop -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin' < dump/mongo.archive.gz
+# Mongo: plik konfiguracyjny 0600 z polem `uri` i `mongorestore --config=<plik> --archive --gzip --drop`; potem skasować plik. Hasła nie podawać w argv.
 ```
 
 ## Starsze elementy

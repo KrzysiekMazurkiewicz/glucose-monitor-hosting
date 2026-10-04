@@ -1,4 +1,7 @@
 import { spawn } from 'node:child_process';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Ctx } from '../ctx.js';
 import { DAY_MS } from '../domain/time.js';
 import { audit } from '../services/audit.js';
@@ -89,7 +92,22 @@ export async function restoreTest(ctx: Ctx, dumper: TenantDumper, backupId: stri
   return { ok: true as const, bytes: plain.length };
 }
 
-/** Produkcyjny dumper: mongodump --archive --gzip (hasło przez stdin-config nie jest wspierane => przez URI w env, nie w argv). */
+/**
+ * `sh -c`: $1 to plik konfiguracyjny, dalej nazwa narzędzia i jego argumenty.
+ * Hasło jest już w pliku. trap kasuje go przy wyjściu (także po błędzie narzędzia).
+ */
+const MONGO_TOOL_SH = `
+set -eu
+cfg=$1
+trap 'rm -f "$cfg"' EXIT
+chmod 600 "$cfg"
+shift
+tool=$1
+shift
+"$tool" --config="$cfg" "$@"
+`.trim();
+
+/** Produkcyjny dumper: mongodump/mongorestore --archive --gzip. URI z hasłem jest w pliku --config (tryb 0600), usuwany w trap. */
 export class MongodumpDumper implements TenantDumper {
   constructor(private host: string) {}
   private run(cmd: string, args: string[], input?: Buffer, env: Record<string, string> = {}): Promise<Buffer> {
@@ -105,12 +123,25 @@ export class MongodumpDumper implements TenantDumper {
       else p.stdin.end();
     });
   }
+  private withConfig(uri: string, bin: string, args: string[], input?: Buffer): Promise<Buffer> {
+    const dir = mkdtempSync(join(tmpdir(), 'gh-mongo-'));
+    const cfg = join(dir, 'mongo.yml');
+    try {
+      writeFileSync(cfg, `uri: ${JSON.stringify(uri)}\n`, { mode: 0o600 });
+      chmodSync(cfg, 0o600);
+    } catch (e) {
+      rmSync(dir, { recursive: true, force: true });
+      throw e;
+    }
+    return this.run('sh', ['-c', MONGO_TOOL_SH, 'mongo', cfg, bin, ...args], input).finally(() => {
+      rmSync(dir, { recursive: true, force: true });
+    });
+  }
   dump(i: { db: string; user: string; password: string }) {
-    // mongodump czyta URI z --config (plik) albo --uri; używamy --uri z hasłem w env GH_URI przez `sh -c`, by nie trafiło do argv
     const uri = `mongodb://${encodeURIComponent(i.user)}:${encodeURIComponent(i.password)}@${this.host}/${i.db}?authSource=${i.db}`;
-    return this.run('sh', ['-c', 'exec mongodump --uri "$GH_URI" --archive --gzip --quiet'], undefined, { GH_URI: uri });
+    return this.withConfig(uri, 'mongodump', ['--archive', '--gzip', '--quiet']);
   }
   async restore(i: { targetUri: string; db: string; data: Buffer }) {
-    await this.run('sh', ['-c', 'exec mongorestore --uri "$GH_URI" --archive --gzip --drop --quiet'], i.data, { GH_URI: i.targetUri });
+    await this.withConfig(i.targetUri, 'mongorestore', ['--archive', '--gzip', '--drop', '--quiet'], i.data);
   }
 }

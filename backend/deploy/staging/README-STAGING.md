@@ -243,9 +243,9 @@ Manifest ze skryptu może mieć pola `storage`, `last_run`, `last_request`, `ala
 
 ## Backup i restore bazy
 ```bash
-./backup-db.sh                                  # → backups/glucohost-<data>.sql.gz (pg_dump w kontenerze, gzip -t)
+./backup-db.sh                                  # → backups/glucohost-<data>.sql.gz dopiero po udanym pg_dump|gzip
 docker compose --env-file .env.staging stop api
-./restore-db.sh backups/glucohost-<data>.sql.gz # DESTRUKCYJNE: DROP SCHEMA public CASCADE; wymaga wpisania TAK
+./restore-db.sh backups/glucohost-<data>.sql.gz # najpierw kopia bieżącej bazy, potem transakcja; wymaga wpisania TAK. Cofnięcie: ./restore-db.sh backups/pre-restore-<data>.sql.gz
 docker compose --env-file .env.staging start api
 ```
 Kopia **nie zawiera `ENCRYPTION_KEY`** – trzymaj go osobno. Skrypty `backup-db.sh`/`restore-db.sh` sprawdzono tylko składniowo (`bash -n`); **pg_dump/restore nie były uruchomione** (brak Dockera na maszynie, na której przygotowano pakiet). Wolumen Postgresa można też skopiować na zatrzymanym kontenerze.
