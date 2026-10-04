@@ -55,7 +55,14 @@ if [ -s "$TMP/przestarzale.lista" ] && grep -Fxq -f "$TMP/nowe.lista" "$TMP/prze
   echo "STOP: lista do skasowania zawiera pliki nowej budowy (błąd porównania list). Niczego nie kasuję; front ma już wszystkie nowe pliki."; exit 1
 fi
 echo "przestarzałych: $(wc -l < "$TMP/przestarzale.lista" | tr -d ' ')"
-if [ -s "$TMP/przestarzale.lista" ]; then rssh "cd '$STACK/web' && xargs rm -f" < "$TMP/przestarzale.lista"; fi
+# Przestarzałe pliki kasujemy dopiero po KEEP_DAYS dniach (domyślnie 3): karta przeglądarki otwarta przed wdrożeniem dociąga leniwe paczki starego
+# frontu po ich nazwach, a natychmiastowe skasowanie dawało jej 404. Czas pliku to czas jego budowy (tar go zachowuje).
+KEEP_DAYS="${KEEP_DAYS:-3}"
+: > "$TMP/skasowane.lista"
+if [ -s "$TMP/przestarzale.lista" ]; then
+  rssh "cd '$STACK/web' && while IFS= read -r f; do if [ -n \"\$(find \"\$f\" -mtime +$KEEP_DAYS 2>/dev/null)\" ]; then rm -f \"\$f\" && echo \"\$f\"; fi; done" < "$TMP/przestarzale.lista" > "$TMP/skasowane.lista"
+fi
+echo "skasowanych (starszych niż $KEEP_DAYS dni): $(wc -l < "$TMP/skasowane.lista" | tr -d ' ')"
 
 echo "=== 6/7 weryfikacja: KAŻDY plik nowej budowy serwowany bajt w bajt (SHA-256 przez ${CHECK_URL%/})"
 bad=0; n=0
