@@ -1,19 +1,22 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 import { createHarness, payRecurring, placeOrder, type Harness } from '../helpers/harness.js';
 import { hashPassword } from '../../src/crypto/password.js';
 import { generateTotpSecret, totpCode } from '../../src/crypto/totp.js';
+import { computeMaxInstances } from '../../src/domain/capacity.js';
 
 let h: Harness;
 beforeEach(async () => { h = await createHarness(); });
 afterEach(async () => { await h.close(); });
 
-async function makeAdmin() {
+async function makeAdmin(hh: Harness = h) {
   const secret = generateTotpSecret();
   const email = `admin-${randomUUID().slice(0, 6)}@example.test`;
-  const id = (await h.ctx.db.query(`INSERT INTO accounts(email, password_hash, role, totp_enabled) VALUES ($1,$2,'admin',true) RETURNING id`, [email, await hashPassword('admin-password-123')])).rows[0].id as string;
-  await h.ctx.db.query('UPDATE accounts SET totp_secret_enc=$2 WHERE id=$1', [id, h.ctx.secretBox.encrypt(secret, `accounts.totp:${id}`)]);
-  const res = await h.api('POST', '/v1/admin/login', { body: { email, password: 'admin-password-123', totp: totpCode(secret, h.clock.now()) } });
+  const id = (await hh.ctx.db.query(`INSERT INTO accounts(email, password_hash, role, totp_enabled) VALUES ($1,$2,'admin',true) RETURNING id`, [email, await hashPassword('admin-password-123')])).rows[0].id as string;
+  await hh.ctx.db.query('UPDATE accounts SET totp_secret_enc=$2 WHERE id=$1', [id, hh.ctx.secretBox.encrypt(secret, `accounts.totp:${id}`)]);
+  const res = await hh.api('POST', '/v1/admin/login', { body: { email, password: 'admin-password-123', totp: totpCode(secret, hh.clock.now()) } });
   if (res.status !== 200) throw new Error(`admin login failed ${JSON.stringify(res.json)}`);
   return { id, email, token: res.json.session.token as string };
 }
@@ -85,7 +88,7 @@ describe('admin console routes', () => {
     expect(builds.json.queue).toEqual([]);
     expect(builds.json.stats.queued).toBe(0);
     const settings = await h.api('GET', '/v1/admin/settings', { token: a.token });
-    expect(settings.json.seats).toMatchObject({ total: 5, taken: 1 });
+    expect(settings.json.seats).toMatchObject({ total: 5, taken: 1, max: 5 });
     expect(settings.json.prices).toEqual([
       { plan: 'hosting', amountMinor: 1499, currency: 'PLN' },
       { plan: 'plus', amountMinor: 1499, currency: 'PLN' },
@@ -105,11 +108,14 @@ describe('admin console routes', () => {
     const a = await makeAdmin();
     const high = await h.api('PUT', '/v1/admin/settings/seats', { token: a.token, body: { total: 9 } });
     expect(high.status).toBe(422);
+    expect(high.headers['content-type']).toContain('application/problem+json');
     expect(high.json.code).toBe('validation_failed');
-    expect(high.json.errors[0].field).toBe('total');
+    expect(high.json.max).toBe(5);
+    expect(high.json.errors[0]).toMatchObject({ field: 'total', code: 'max', message: 'Must be at most 5' });
     const set = await h.api('PUT', '/v1/admin/settings/seats', { token: a.token, body: { total: 1 } });
     expect(set.status).toBe(200);
     expect(set.json.seats.total).toBe(1);
+    expect(set.json.seats.max).toBe(5);
     expect((await h.api('GET', '/v1/status')).json.capacity.total).toBe(1);
     const o = await placeOrder(h);
     await payRecurring(h, o);
@@ -124,9 +130,57 @@ describe('admin console routes', () => {
     expect(checkout.json.code).toBe('capacity_full');
     const low = await h.api('PUT', '/v1/admin/settings/seats', { token: a.token, body: { total: 0 } });
     expect(low.json.code).toBe('validation_failed');
+    expect(low.json.errors[0].code).toBe('min');
+    expect(low.json.max).toBeUndefined();
     const audited = (await h.ctx.db.query(`SELECT meta FROM audit_log WHERE action='admin.seats.updated'`)).rows;
     expect(audited.length).toBeGreaterThan(0);
     expect(JSON.stringify(audited)).not.toContain('my-very-secret');
+  });
+
+  it('seats.max matches node capacity; saving max works and max+1 is 422 with max (openapi)', async () => {
+    const spec = parse(readFileSync(new URL('../../openapi.yaml', import.meta.url), 'utf8'));
+    const seats = spec.components.schemas.AdminSettings.properties.seats;
+    expect(seats.required).toEqual(expect.arrayContaining(['total', 'taken', 'waitlist', 'max']));
+    expect(seats.properties.max).toMatchObject({ type: 'integer', minimum: 0 });
+    expect(spec.components.schemas.Problem.properties.max).toMatchObject({ type: 'integer', minimum: 0 });
+    expect(spec.paths['/v1/admin/settings/seats'].put.description).toContain('max');
+    const diff = readFileSync(new URL('../../CONTRACT-DIFF.md', import.meta.url), 'utf8');
+    expect(diff).toContain('seats.max');
+
+    const cap = computeMaxInstances(h.config.capacity);
+    expect(cap).toBe(5);
+    const a = await makeAdmin();
+    const got = await h.api('GET', '/v1/admin/settings', { token: a.token });
+    expect(got.status).toBe(200);
+    expect(got.json.seats.max).toBe(cap);
+    expect(Number.isInteger(got.json.seats.max) && got.json.seats.max >= 0).toBe(true);
+    const ok = await h.api('PUT', '/v1/admin/settings/seats', { token: a.token, body: { total: cap } });
+    expect(ok.status).toBe(200);
+    expect(ok.json.seats).toMatchObject({ total: cap, max: cap });
+    const over = await h.api('PUT', '/v1/admin/settings/seats', { token: a.token, body: { total: cap + 1 } });
+    expect(over.status).toBe(422);
+    expect(over.headers['content-type']).toContain('application/problem+json');
+    expect(over.json).toMatchObject({ code: 'validation_failed', max: cap, detail: 'Seat limit is out of range' });
+    expect(over.json.errors[0]).toMatchObject({ field: 'total', code: 'max', message: `Must be at most ${cap}` });
+    expect(JSON.stringify(over.json)).toMatch(/^[\x00-\x7F]*$/); // treść problemu po angielsku
+
+    const h2 = await createHarness({ env: { MAX_INSTANCES: '2' } });
+    try {
+      const capped = computeMaxInstances(h2.config.capacity);
+      expect(capped).toBe(2);
+      const a2 = await makeAdmin(h2);
+      const g2 = await h2.api('GET', '/v1/admin/settings', { token: a2.token });
+      expect(g2.json.seats.max).toBe(2);
+      expect(g2.json.seats.total).toBe(2);
+      const fit = await h2.api('PUT', '/v1/admin/settings/seats', { token: a2.token, body: { total: 2 } });
+      expect(fit.status).toBe(200);
+      expect(fit.json.seats.total).toBe(2);
+      const too = await h2.api('PUT', '/v1/admin/settings/seats', { token: a2.token, body: { total: 3 } });
+      expect(too.status).toBe(422);
+      expect(too.json.max).toBe(2);
+    } finally {
+      await h2.close();
+    }
   });
 
   it('grants, client note, revenue, payments, activity and logs stay inside the subscription and omit secrets', async () => {
