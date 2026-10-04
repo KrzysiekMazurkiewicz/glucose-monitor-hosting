@@ -5,7 +5,7 @@ import { addInterval } from '../domain/time.js';
 import type { SubEvent } from '../domain/state-machine.js';
 import { WebhookSignatureError } from '../ports.js';
 import { audit } from './audit.js';
-import { offerFromSubscription, replacePlanFeatures, resolveOffer, type PendingOffer } from './plans.js';
+import { offerFromSubscription, replacePlanFeatures, resolveOffer, trialDaysOf, type PendingOffer } from './plans.js';
 import { applyEvent, lockSub, type SubRow } from './subscriptions.js';
 import { enqueueEmail } from './outbox.js';
 import { minimizeStripeEvent } from './webhook-payload.js';
@@ -309,7 +309,11 @@ async function recordPaymentAndApply(
   const now = ctx.clock.now();
   // Kwota ze snapshotu zamówienia (locked) i z otwartej płatności (rabat). Żywa cena katalogu nie wchodzi — zmiana w panelu dotyczy tylko nowych zamówień.
   const accepted = [plan.priceMinor, (sub as { expected_amount_minor?: number | null }).expected_amount_minor].filter((x): x is number => typeof x === 'number');
-  const mismatch = !accepted.includes(p.amount) || p.currency.toUpperCase() !== plan.currency;
+  const currencyOk = p.currency.toUpperCase() === plan.currency;
+  // Pierwsza faktura nowego Plusa w Stripe Trial ma kwotę 0. To start okresu próbnego, nie zła wpłata.
+  // Przejście na Plus i odnowienie (kind ≠ initial) nadal muszą równać się cenie roku.
+  const plusTrialStart = p.amount === 0 && currencyOk && plan.tier === 'plus' && plan.interval === 'year' && p.kind === 'initial';
+  const mismatch = !plusTrialStart && (!accepted.includes(p.amount) || !currencyOk);
   const insertPayment = (status: string, periodStart: Date | null, periodEnd: Date | null) =>
     tx.query(
       `INSERT INTO payments(account_id, subscription_id, provider, provider_payment_id, kind, method, amount_minor, currency, status, period_start, period_end, webhook_event_id, created_at)
@@ -327,11 +331,15 @@ async function recordPaymentAndApply(
     return { status: 'manual_review', reason: `payment_for_${sub.status === 'scheduled_deletion' ? 'gdpr_deletion' : sub.status}_subscription`, subVersionAfter: sub.version };
   }
 
-  // Okres: recurring -> z faktury dostawcy; manual_renewal -> baza = max(koniec bieżącego okresu, moment wpłaty) + okres planu
+  // Okres: recurring -> z faktury dostawcy; manual_renewal -> baza = max(koniec bieżącego okresu, moment wpłaty) + okres planu.
+  // Start triala Plusa: linia faktury albo TRIAL_PERIOD_DAYS (nie rok planu).
   let periodStart: Date;
   let periodEnd: Date;
   let anchor = sub.anchor_day;
-  if (sub.billing_mode === 'manual_renewal') {
+  if (plusTrialStart) {
+    periodStart = p.paidAt;
+    periodEnd = p.periodEnd ?? addInterval(p.paidAt, 'day', await trialDaysOf(tx));
+  } else if (sub.billing_mode === 'manual_renewal') {
     const cpe = sub.current_period_end;
     const useCpe = cpe && cpe.getTime() > p.paidAt.getTime();
     periodStart = useCpe ? cpe! : p.paidAt;
@@ -345,12 +353,18 @@ async function recordPaymentAndApply(
   if (force) await tx.query(`DELETE FROM payments WHERE provider=$1 AND provider_payment_id=$2 AND status='manual_review'`, [ctx.payments.name, p.paymentId]);
   const ins = await insertPayment('succeeded', periodStart, periodEnd);
   if (ins.rowCount === 0) return { status: 'ignored', reason: 'payment_already_recorded', subVersionAfter: sub.version }; // efekt już zastosowany przez inne zdarzenie
-  // kod promocyjny tej płatności: użyty (licznik kodu +1); otwarta kwota rozliczona
-  await markPromoUsed(tx, sub.id, now);
-  await tx.query('UPDATE subscriptions SET expected_amount_minor=NULL WHERE id=$1', [sub.id]);
+  // Faktura 0 zł otwiera trial: kod promocyjny i oczekiwana kwota roku zostają na pierwszą prawdziwą wpłatę.
+  if (!plusTrialStart) {
+    await markPromoUsed(tx, sub.id, now);
+    await tx.query('UPDATE subscriptions SET expected_amount_minor=NULL WHERE id=$1', [sub.id]);
+  }
 
   const stale = isStale(sub, created);
   const newEnd = maxDate(sub.current_period_end, periodEnd)!;
+  const notifyPaid = async () => {
+    if (p.amount === 0) return;
+    await enqueueEmail(tx, now, { to: await emailOf(tx, sub.account_id), template: 'payment_received', payload: { periodEnd: newEnd }, dedupeKey: `paid:${ctx.payments.name}:${p.paymentId}` });
+  };
   // Wpłata na koncie zawieszonym przez admina: jawny ślad do ręcznego zwrotu przez support (obie ścieżki: zwykła i spóźniona).
   // Dojście tu oznacza, że INSERT płatności się udał (duplikat wyszedł wyżej jako payment_already_recorded) => wpis powstaje raz.
   if (sub.suspended_by_admin) await auditPaymentOnAdminSuspended(tx, now, sub, p, periodEnd, stale);
@@ -371,7 +385,7 @@ async function recordPaymentAndApply(
       const r = await applyEvent(ctx, tx, after, sub, 'PAYMENT_SUCCEEDED', { set, actor: { type: 'provider' }, reason: `payment:${p.paymentId}:late_event` });
       if (r.applied) {
         await replaced();
-        await enqueueEmail(tx, now, { to: await emailOf(tx, sub.account_id), template: 'payment_received', payload: { periodEnd: newEnd }, dedupeKey: `paid:${ctx.payments.name}:${p.paymentId}` });
+        await notifyPaid();
         return { status: 'processed', subVersionAfter: r.sub.version };
       }
       // przejście odmówione (nie powinno się zdarzyć dla past_due/suspended) – zachowawczo: tylko fakty, bez zmiany statusu
@@ -379,7 +393,7 @@ async function recordPaymentAndApply(
     set.updated_at = now;
     await setCols(tx, sub.id, set, true);
     await replaced();
-    await enqueueEmail(tx, now, { to: await emailOf(tx, sub.account_id), template: 'payment_received', payload: { periodEnd: newEnd }, dedupeKey: `paid:${ctx.payments.name}:${p.paymentId}` });
+    await notifyPaid();
     return { status: 'skipped_stale', reason: 'older_than_last_applied_event', subVersionAfter: sub.version + 1 };
   }
   set.last_event_at = maxDate(sub.last_event_at, created);
@@ -390,9 +404,9 @@ async function recordPaymentAndApply(
   }
   await replaced();
   if (sub.status === 'pending_payment') {
-    await enqueueEmail(tx, now, { to: await emailOf(tx, sub.account_id), template: 'payment_received', payload: { periodEnd: newEnd }, dedupeKey: `paid:${ctx.payments.name}:${p.paymentId}` });
+    await notifyPaid();
   } else {
-    await enqueueEmail(tx, now, { to: await emailOf(tx, sub.account_id), template: 'payment_received', payload: { periodEnd: newEnd }, dedupeKey: `paid:${ctx.payments.name}:${p.paymentId}` });
+    await notifyPaid();
   }
   return { status: 'processed', subVersionAfter: r.sub.version };
 }

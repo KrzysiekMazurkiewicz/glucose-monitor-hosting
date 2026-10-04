@@ -1931,7 +1931,7 @@ paths:
         `prices[]` dopisuje albo zmienia komórkę (interval × currency). Plus z `interval=month` → 422 `plus_yearly_only`.
         `features`: dodanie funkcji od razu dostają obecni klienci planu. Zabranie: `featureRemoval=retain` (domyślnie, source `retained` do końca nieprzerwanej subskrypcji) albo `end_of_period` (znikają po końcu opłaconego okresu).
         `yearlyHintMinor` w odpowiedzi to podpowiedź (miesięczna × 12 × 0,8), nie wzór zapisu ceny rocznej.
-        422 `validation_error`: cena poniżej minimum (`too_small`), cena dla trialu (`trial_plan`), `trialDays` poza trialem (`not_trial`), nieznana funkcja (`unknown_feature`). Audyt `admin.plan.updated`. Zwykły użytkownik: 403.
+        422 `validation_error`: cena poniżej minimum (`too_small`), cena dla trialu (`trial_plan`), `trialDays` poza trialem i Plusem (`not_trial`), nieznana funkcja (`unknown_feature`). Audyt `admin.plan.updated`. Zwykły użytkownik: 403.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
@@ -2439,7 +2439,7 @@ components:
         intervals: { type: array, items: { enum: [month, year] } }
         sortOrder: { type: integer }
         recommended: { type: boolean }
-        trialDays: { type: [integer, 'null'], description: 'Długość okresu próbnego z ustawienia admina. null poza trialem. Zmiana nie rusza trwających subskrypcji.' }
+        trialDays: { type: [integer, 'null'], description: 'Długość okresu próbnego z admin_settings.trial_days (domyślnie 14, TRIAL_PERIOD_DAYS). Liczba dla tier trial i plus, null dla standard. Zmiana ustawienia nie rusza trwających subskrypcji (zostaje current_period_end i locked_interval_count).' }
         maxInstances: { type: integer }
         features: { type: array, items: { $ref: '#/components/schemas/PlanFeature' } }
         prices:
@@ -3093,7 +3093,7 @@ components:
         sortOrder: { type: integer }
         intervals: { type: array, items: { type: string } }
         planVersion: { type: integer }
-        trialDays: { type: [integer, 'null'] }
+        trialDays: { type: [integer, 'null'], description: 'Wspólna długość dla trial i plus (admin_settings.trial_days, domyślnie 14). null dla standard.' }
         features: { type: array, items: { $ref: '#/components/schemas/PlanFeature' } }
         prices: { type: object, additionalProperties: true }
         yearlyHintMinor:

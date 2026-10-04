@@ -1,4 +1,5 @@
 import type { Queryable } from './db.js';
+import { TRIAL_PERIOD_DAYS } from './domain/trial.js';
 
 /**
  * Katalog startowy. Nic, co już jest w bazie, nie jest ruszane: istniejący wiersz planu,
@@ -55,5 +56,8 @@ export async function seedPlans(q: Queryable): Promise<void> {
       );
     }
   }
-  await q.query(`INSERT INTO admin_settings (key, value) VALUES ('trial_days', '14'::jsonb) ON CONFLICT (key) DO NOTHING`);
+  await q.query(
+    `INSERT INTO admin_settings (key, value) VALUES ('trial_days', to_jsonb($1::int)) ON CONFLICT (key) DO NOTHING`,
+    [TRIAL_PERIOD_DAYS],
+  );
 }

@@ -224,3 +224,15 @@ Test: `test/integration/admin-console.test.ts`. Bez nowej trasy (nadal 107 ście
 - `PUT /v1/admin/settings/seats`: `total` równy `max` → 200 i `seats.total === max`. `total` powyżej `max` → 422 `validation_failed`. Dotychczasowy kształt zostaje: `errors[0] = { field: 'total', code: 'max', message }` (po angielsku, `Must be at most N`). Zmiana addytywna: obok, na poziomie problem+json, pole `max` (ta sama liczba). `total` poniżej zajętych → 422, `errors[0].code = min`, bez pola `max`.
 - Front (`app/src/api/types.ts`, `AdminSettingsDto.seats`) jeszcze nie ma `max`. Ten backend go nie dopisuje – osobny agent UI.
 
+### 6.20 Okres próbny: 14 dni, także Plus
+Decyzja właściciela (Krzysiek, 2026-10-04). Jedno źródło: `TRIAL_PERIOD_DAYS = 14` (`backend/src/domain/trial.ts`). Ta sama liczba w `app/src/domain/trialPeriod.ts` (zapas, gdy API nie poda `trialDays`). Migracja `025_trial_period_14.sql` ustawia `admin_settings.trial_days` na 14 i **nie zmienia wierszy `subscriptions`**.
+
+**Co było wcześniej.** Plan `trial` miał już 14 dni (`trial-14d`, seed, `admin_settings.trial_days`). Plan **Plus nie miał okresu próbnego**: `GET /v1/plans` i widok admina zwracały `trialDays: null`, checkout nie wysyłał `trial_period_days`, a `stripe-sync-prices` w ogóle nie zna tego pola (to nie jest właściwość Ceny Stripe).
+
+**Co jest teraz.**
+- `trialDays` w `GET /v1/plans` i `GET /v1/admin/plans`: liczba dla `trial` i `plus` (wspólne `admin_settings.trial_days`, domyślnie 14, zakres zapisu 1–90), `null` dla `standard`. `PUT` z `trialDays` na standardzie nadal 422 `not_trial` („Only the trial and Plus plans have a trial length”).
+- Nowa subskrypcja planu `trial` (cena 0) kończy się po tylu dniach. Istniejący wiersz trzyma własny `current_period_end` i `locked_interval_count` — późniejsza zmiana ustawienia ani migracja 025 ich nie skraca i nie wydłuża.
+- Nowe zamówienie Plusa w trybie `recurring` (karta, SEPA) dostaje w Checkout `subscription_data.trial_period_days` = ta sama liczba. Pierwsza faktura `invoice.paid` o kwocie 0 (`kind=initial`, waluta planu, rok) otwiera okres: koniec z linii faktury albo +14 dni. Nie czyści `expected_amount_minor`, nie oznacza kodu promocyjnego jako użytego i nie wysyła `payment_received`. Kolejna faktura roczna jest zwykłą wpłatą.
+- BLIK/P24 (manual_renewal) i przejście na Plus (`upgrade` / Standard → Plus) **nie** dostają `trial_period_days` — opłata roku jest od razu. Inaczej faktura 0 zł nie przeszłaby sprawdzenia kwoty w `applyUpgrade` i plan by się nie przełączył.
+- `stripe-sync-prices` nie ustawia okresu próbnego i nie archiwizuje cen z jego powodu. Ceny Stripe zostają. Na stagingu tego skryptu **nie trzeba** uruchamiać; wystarczy wdrożenie API (migracja 025 przy starcie). Nowe checkouty Plusa (karta/SEPA) wysyłają `trial_period_days` same.
+

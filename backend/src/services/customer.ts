@@ -1,7 +1,7 @@
 import { promoHoldMs, quotePromo, releasePromo, reservePromo, type PromoQuote } from './promo.js';
 import {
   assertOrderable, dropRetained, listEntitlements, materializePlanFeatures, offerFromSubscription, pendingFromOffer, publicPlanItems,
-  replacePlanFeatures, resolveOffer, snapshotParams, suggestCurrency, type Currency, type PlanOffer,
+  replacePlanFeatures, resolveOffer, snapshotParams, suggestCurrency, trialDaysOf, type Currency, type PlanOffer,
 } from './plans.js';
 import { randomUUID } from 'node:crypto';
 import type { Ctx } from '../ctx.js';
@@ -268,6 +268,7 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
       plan: { id: plan.publicId, priceMinor: plan.priceMinor, currency: plan.currency, interval: plan.interval, intervalCount: plan.intervalCount, providerPriceId: plan.stripePriceId },
       successUrl: checkoutReturnUrl(ctx.config.checkoutSuccessUrlTemplate, 'order'), cancelUrl: checkoutReturnUrl(ctx.config.checkoutCancelUrlTemplate, 'order'),
       idempotencyKey: `co:${sub.id}:${input.method}:${input.idempotencyKey ?? randomUUID()}`,
+      ...(plan.tier === 'plus' && mode === 'recurring' ? { trialPeriodDays: await trialDaysOf(ctx.db) } : {}),
       ...(quote ? { discount: { code: quote.code, amountOffMinor: quote.discountMinor } } : {}),
     });
   });

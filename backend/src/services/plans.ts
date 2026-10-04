@@ -6,6 +6,7 @@
 import { z } from 'zod';
 import type { Ctx } from '../ctx.js';
 import type { Queryable } from '../db.js';
+import { TRIAL_PERIOD_DAYS } from '../domain/trial.js';
 import { audit } from './audit.js';
 import { ProblemError } from './errors.js';
 
@@ -69,10 +70,15 @@ interface PlanRow {
 
 const CUSTOMER_STATUSES = `('active','past_due','provisioning','suspended')`;
 
+/** Trial i Plus dzielą jedną długość (`admin_settings.trial_days`). Standard nie ma okresu próbnego. */
+export function planHasTrial(tier: PlanTier): boolean {
+  return tier === 'trial' || tier === 'plus';
+}
+
 export async function trialDaysOf(db: Queryable): Promise<number> {
   const v = (await db.query(`SELECT value FROM admin_settings WHERE key='trial_days'`)).rows[0]?.value;
   const n = typeof v === 'number' ? v : Number(v);
-  return Number.isInteger(n) && n >= 1 && n <= 90 ? n : 14;
+  return Number.isInteger(n) && n >= 1 && n <= 90 ? n : TRIAL_PERIOD_DAYS;
 }
 
 async function featureKeysOf(db: Queryable, planId: string): Promise<string[]> {
@@ -432,7 +438,7 @@ export async function publicPlanItems(db: Queryable, testModeFreeOnly: boolean, 
       intervals: p.intervals ?? [],
       sortOrder: p.sort_order,
       recommended: p.recommended,
-      trialDays: p.tier === 'trial' ? days : null,
+      trialDays: planHasTrial(p.tier) ? days : null,
       maxInstances: p.max_instances,
       features: feats.get(p.id) ?? [],
       prices: nested,
@@ -494,7 +500,7 @@ export async function adminPlanView(ctx: Ctx, id: string) {
   return {
     id: p.id, name: p.name, description: p.description ?? '', tier: p.tier, active: p.is_active, recommended: p.recommended,
     sortOrder: p.sort_order, intervals: p.intervals ?? [], planVersion: p.plan_version,
-    trialDays: p.tier === 'trial' ? await trialDaysOf(ctx.db) : null,
+    trialDays: planHasTrial(p.tier) ? await trialDaysOf(ctx.db) : null,
     features: feats, ...tree, subscribers, editedAt: p.edited_at,
     minPriceMinor: p.tier === 'trial' ? 0 : null,
   };
@@ -511,7 +517,7 @@ export async function adminUpdatePlan(ctx: Ctx, adminId: string, id: string, b: 
   const p = await planById(ctx.db, id);
   if (!p) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
   const errors: { field: string; code: string; message: string }[] = [];
-  if (b.trialDays !== undefined && p.tier !== 'trial') errors.push({ field: 'trialDays', code: 'not_trial', message: 'Only the trial plan has a length in days' });
+  if (b.trialDays !== undefined && !planHasTrial(p.tier)) errors.push({ field: 'trialDays', code: 'not_trial', message: 'Only the trial and Plus plans have a trial length' });
   if (b.prices && p.tier === 'trial') errors.push({ field: 'prices', code: 'trial_plan', message: 'The trial plan stays free' });
   if (b.prices && p.tier === 'plus' && b.prices.some((x) => x.interval === 'month')) {
     throw new ProblemError(422, 'plus_yearly_only', 'Plus has no monthly price', { interval: 'month' });

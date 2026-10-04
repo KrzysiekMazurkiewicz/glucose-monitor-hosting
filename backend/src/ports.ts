@@ -29,6 +29,11 @@ export interface CheckoutRequest {
   /** tylko kind=upgrade: plan, na który przechodzi subskrypcja (metadata gh_plan_id) */
   targetPlanId?: string;
   plan: { id: string; priceMinor: number; currency: string; interval: string; intervalCount: number; providerPriceId: string | null };
+  /**
+   * Okres próbny subskrypcji u dostawcy (`subscription_data.trial_period_days`).
+   * Tylko nowe zamówienie Plusa w trybie recurring. Nie dotyczy cen Stripe — `stripe-sync-prices` tego nie ustawia.
+   */
+  trialPeriodDays?: number;
   /** kod promocyjny: rabat od PIERWSZEJ płatności (kolejne odnowienia cykliczne w pełnej cenie) */
   discount?: { code: string; amountOffMinor: number };
   successUrl: string;
