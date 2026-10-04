@@ -82,8 +82,11 @@ else FILES=(test/integration/domain-cutover.test.ts test/integration/traefik-rou
 fi
 
 set +e
+# GIT_CONFIG_*: safe.directory=* (właściciel zamontowanego /repo bywa inny niż użytkownik w kontenerze, np. Docker Desktop na Macu; bez tego
+# `git check-ignore` w teście .gitignore kończy się kodem 128 „dubious ownership"). Na QNAP-ie (zgodny UID) nic nie zmienia.
 docker run --rm --name "$ND" --network "$NET" --memory "$NODE_MEM" -u "$(id -u):$(id -g)" -v "$REPO_DIR":/repo -w /repo/backend \
   -e HOME=/tmp -e npm_config_cache=/tmp/.npm \
+  -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
   -e TEST_DATABASE_URL="postgres://postgres:pw@$PG:5432/postgres" -e CI=true \
   "$TOOLS_IMAGE" bash -c '[ -d /repo/.git ] || git init -q /repo; npm ci --no-audit --no-fund && npx tsc --noEmit && npx vitest run "$@"' _ ${FILES[@]+"${FILES[@]}"}
 code=$?
