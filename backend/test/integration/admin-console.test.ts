@@ -143,7 +143,10 @@ describe('admin console routes', () => {
     expect(seats.required).toEqual(expect.arrayContaining(['total', 'taken', 'waitlist', 'max']));
     expect(seats.properties.max).toMatchObject({ type: 'integer', minimum: 0 });
     expect(spec.components.schemas.Problem.properties.max).toMatchObject({ type: 'integer', minimum: 0 });
-    expect(spec.paths['/v1/admin/settings/seats'].put.description).toContain('max');
+    const putDesc = spec.paths['/v1/admin/settings/seats'].put.description as string;
+    expect(putDesc).toContain('addytywn');
+    expect(putDesc).toContain('errors[{ field: total, code: max, message }]');
+    expect(spec.components.schemas.Problem.properties.max.description).toContain('addytywn');
     const diff = readFileSync(new URL('../../CONTRACT-DIFF.md', import.meta.url), 'utf8');
     expect(diff).toContain('seats.max');
 
@@ -177,10 +180,24 @@ describe('admin console routes', () => {
       expect(fit.json.seats.total).toBe(2);
       const too = await h2.api('PUT', '/v1/admin/settings/seats', { token: a2.token, body: { total: 3 } });
       expect(too.status).toBe(422);
-      expect(too.json.max).toBe(2);
+      expect(too.json).toMatchObject({
+        max: 2,
+        errors: [{ field: 'total', code: 'max', message: 'Must be at most 2' }],
+      });
     } finally {
       await h2.close();
     }
+  });
+
+  it('422 over the seat ceiling keeps errors[0] and adds max beside it', async () => {
+    const cap = computeMaxInstances(h.config.capacity);
+    const a = await makeAdmin();
+    const over = await h.api('PUT', '/v1/admin/settings/seats', { token: a.token, body: { total: cap + 1 } });
+    expect(over.status).toBe(422);
+    expect(over.headers['content-type']).toContain('application/problem+json');
+    expect(over.json.errors).toEqual([{ field: 'total', code: 'max', message: `Must be at most ${cap}` }]);
+    expect(over.json.max).toBe(cap);
+    expect(Object.keys(over.json.errors[0]).sort()).toEqual(['code', 'field', 'message']);
   });
 
   it('grants, client note, revenue, payments, activity and logs stay inside the subscription and omit secrets', async () => {

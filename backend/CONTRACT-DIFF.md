@@ -212,6 +212,6 @@ Testy: `test/unit/host-backup.test.ts`, `test/integration/admin-host-backups.tes
 Test: `test/integration/admin-console.test.ts`. Bez nowej trasy (nadal 107 ścieżek, 123 operacji).
 
 - `GET /v1/admin/settings` dokłada `seats.max` (integer ≥ 0): twardy sufit węzła `min(budżet pamięci, MAX_INSTANCES)`. Pole addytywne. `seats.total` zostaje efektywnym limitem – wiersz `admin_settings.beta_seats` może go tylko obniżyć, nie podnieść ponad `max`.
-- `PUT /v1/admin/settings/seats`: `total` równy `max` → 200 i `seats.total === max`. `total` powyżej `max` → 422 `validation_failed`, `errors[].field=total`, `errors[].code=max`, oraz pole `max` w `application/problem+json` (ta sama liczba, treść po angielsku: `Must be at most N`). `total` poniżej zajętych → bez zmian (422, `errors[].code=min`, bez pola `max`).
+- `PUT /v1/admin/settings/seats`: `total` równy `max` → 200 i `seats.total === max`. `total` powyżej `max` → 422 `validation_failed`. Dotychczasowy kształt zostaje: `errors[0] = { field: 'total', code: 'max', message }` (po angielsku, `Must be at most N`). Zmiana addytywna: obok, na poziomie problem+json, pole `max` (ta sama liczba). `total` poniżej zajętych → 422, `errors[0].code = min`, bez pola `max`.
 - Front (`app/src/api/types.ts`, `AdminSettingsDto.seats`) jeszcze nie ma `max`. Ten backend go nie dopisuje – osobny agent UI.
 
