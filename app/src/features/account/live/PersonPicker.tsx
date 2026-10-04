@@ -3,6 +3,7 @@ import type { MeDto } from '@/api/types';
 import { cn } from '@/lib/utils';
 import { rowsOf } from './billingModel';
 import { personName } from './model';
+import { PersonAvatar, personTone } from './PersonCard';
 
 /** the instance (person) an account screen is about: `?i=<subscriptionId>`, default = the oldest one */
 export function usePerson(me: MeDto | null | undefined) {
@@ -30,9 +31,10 @@ export function PersonPicker({ label, rows, picked, pick }: { label: string } & 
             type="button"
             aria-pressed={on}
             onClick={() => pick(r.sub.id)}
-            className={cn('max-w-48 truncate rounded-lg px-3 py-1.5 text-[0.8rem] font-semibold', on ? 'bg-surface text-foreground shadow-[0_1px_2px_rgba(20,32,30,0.08)]' : 'text-muted hover:text-foreground')}
+            className={cn('inline-flex max-w-48 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[0.8rem] font-semibold', on ? 'bg-surface text-foreground shadow-[0_1px_2px_rgba(20,32,30,0.08)]' : 'text-muted hover:text-foreground')}
           >
-            {personName(r.instance!.subdomain)}
+            <PersonAvatar name={personName(r.instance!.subdomain)} tone={personTone(r.instance!.subdomain)} size="sm" />
+            <span className="truncate">{personName(r.instance!.subdomain)}</span>
           </button>
         );
       })}
