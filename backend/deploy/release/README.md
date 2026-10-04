@@ -90,6 +90,16 @@ QNAP=$Q $R/07-front.sh staging
 
 Odśwież `http://192.168.68.140:8088/` z wyczyszczonym cache: tytuł karty to GlucareHub.
 
+## Test dymny po wdrożeniu (ręcznie, ok. 10 minut)
+
+Wykonuje QA albo wykonawca po kroku 7, w przeglądarce na `http://192.168.68.140:8088/`.
+
+1. Strona główna i cennik: marka GlucareHub, plany z cenami i funkcjami takimi, jak w panelu admina (bez dodatkowych punktów, które pokazywał stary front po migracji 030).
+2. Konto testowe na planie darmowym: menu konta pokazuje tylko ekrany z planu, a niewykupione ekrany mają zachętę do zmiany planu.
+3. Panel admina, zakładka Kopie zapasowe: widoczna karta „Gotowość odtworzenia". Stan „niegotowe" jest oczekiwany do czasu przebudowy kontenera kopii zapasowych.
+4. Nowa instancja (konto testowe, plan darmowy): powstaje, adres `nazwa-gh.xyz-365.com` odpowiada (200 albo 401 na `/api/v1/status`), mail „instancja gotowa" ma markę GlucareHub.
+5. Istniejące instancje (`ns-antekk`, `ns-m2lmajaloop`, `ns-patrycja`, `ns-test111`) nadal działają pod dotychczasowymi adresami.
+
 ## Cofnięcie
 
 Gdy cokolwiek z kroku 6 nie jest w porządku: zatrzymaj się, zbierz surowe logi i wróć na obrazy rollback. Bazy nie ruszaj ręcznie.
