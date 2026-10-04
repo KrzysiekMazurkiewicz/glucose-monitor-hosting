@@ -40,6 +40,25 @@ describe('schema constraints (real Postgres)', () => {
     await ins('fine-name');
     await expect(ins('fine-name')).rejects.toMatchObject({ code: '23505' });
   });
+  it('canonical_host i legacy_host są unikalne, gdy nie są NULL', async () => {
+    const q = (s: string, p: unknown[] = []) => h.ctx.db.query(s, p);
+    const acc = (await q(`INSERT INTO accounts(email) VALUES ('hosts@x.co') RETURNING id`)).rows[0].id as string;
+    const sub = (await q(`INSERT INTO subscriptions(account_id,plan_id,status,billing_mode) VALUES ($1,'standard-month-eur','active','recurring') RETURNING id`, [acc])).rows[0].id as string;
+    const ins = (sd: string) => q(
+      `INSERT INTO instances(account_id, subscription_id, subdomain, api_secret_enc, mem_limit_mb, host_id) VALUES ($1,$2,$3,'x',192,'n')`,
+      [acc, sub, sd],
+    );
+    await ins('host-a');
+    await ins('host-b');
+    await q(`UPDATE instances SET canonical_host=NULL WHERE subdomain IN ('host-a','host-b')`);
+    await q(`UPDATE instances SET canonical_host='shared.example.com' WHERE subdomain='host-a'`);
+    await expect(q(`UPDATE instances SET canonical_host='shared.example.com' WHERE subdomain='host-b'`)).rejects.toMatchObject({ code: '23505' });
+    await q(`UPDATE instances SET canonical_host=NULL, legacy_host='old.example.com', legacy_until=now() WHERE subdomain='host-a'`);
+    await expect(q(`UPDATE instances SET legacy_host='old.example.com', legacy_until=now() WHERE subdomain='host-b'`)).rejects.toMatchObject({ code: '23505' });
+    await q(`UPDATE instances SET legacy_host=NULL, legacy_until=NULL WHERE subdomain='host-a'`);
+    const nulls = (await q(`SELECT count(*)::int AS n FROM instances WHERE subdomain IN ('host-a','host-b') AND canonical_host IS NULL AND legacy_host IS NULL`)).rows[0].n;
+    expect(nulls).toBe(2);
+  });
   it('audit_log and email_outbox contain no health data / secrets after a full customer journey', async () => {
     const { placeOrder, payRecurring } = await import('../helpers/harness.js');
     const o = await placeOrder(h, { subdomain: 'audit-clean' });
