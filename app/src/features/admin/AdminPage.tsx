@@ -130,7 +130,7 @@ function AdminConsole() {
         <Sidebar screen={screen} open={menu} onClose={() => setMenu(false)} />
         <div className="flex min-w-0 flex-1 flex-col">
           <Topbar q={q} setQ={setQ} onMenu={() => setMenu(true)} />
-          <div className="mx-auto flex w-full max-w-[1320px] flex-col gap-5 px-4 py-6 sm:px-8 sm:py-7" data-testid={`admin-screen-${screen}`}>
+          <div className="mx-auto flex w-full min-w-0 max-w-[1320px] flex-col gap-5 px-4 py-6 sm:px-8 sm:py-7" data-testid={`admin-screen-${screen}`}>
             <El />
           </div>
         </div>

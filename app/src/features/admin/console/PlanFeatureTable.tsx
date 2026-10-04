@@ -217,12 +217,14 @@ export function PlanFeatureTable({
 
   const shown = fresh ? preview : null;
   return (
-    <div className="grid gap-4" data-testid="admin-plan-matrix">
+    <div className="grid min-w-0 gap-4" data-testid="admin-plan-matrix">
       <div>
         <h3 className="m-0 text-[0.8rem] font-semibold">{P.features}</h3>
         <p className="m-0 mt-1 text-[0.8rem] text-muted">{P.matrixCaption}</p>
       </div>
-      <div className="overflow-x-auto">
+      {/* keyboard access to the scrollport when the matrix is wider than the pane */}
+      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
+      <div className="min-w-0 overflow-x-auto" tabIndex={0} role="region" aria-label={P.matrixCaption}>
         <table className="w-full min-w-[640px] border-collapse text-left text-[0.875rem]">
           <caption className="sr-only">{P.matrixCaption}</caption>
           <thead>
@@ -289,8 +291,8 @@ export function PlanFeatureTable({
       </section>
       <fieldset className="m-0 grid gap-2 border-0 p-0">
         <legend className="text-[0.8rem] font-semibold">{P.removal}</legend>
-        <label className="flex items-start gap-2 text-[0.875rem]"><input type="radio" name="matrix-removal" checked={removal === 'retain'} onChange={() => setRemoval('retain')} />{P.retain}</label>
-        <label className="flex items-start gap-2 text-[0.875rem]"><input type="radio" name="matrix-removal" checked={removal === 'end_of_period'} onChange={() => setRemoval('end_of_period')} />{P.end}</label>
+        <label className="flex min-w-0 items-start gap-2 text-[0.875rem]"><input type="radio" name="matrix-removal" className="mt-1 shrink-0" checked={removal === 'retain'} onChange={() => setRemoval('retain')} /><span className="min-w-0 break-words">{P.retain}</span></label>
+        <label className="flex min-w-0 items-start gap-2 text-[0.875rem]"><input type="radio" name="matrix-removal" className="mt-1 shrink-0" checked={removal === 'end_of_period'} onChange={() => setRemoval('end_of_period')} /><span className="min-w-0 break-words">{P.end}</span></label>
         <p className="m-0 text-[0.8rem] text-muted">{P.removalNote}</p>
       </fieldset>
       {shown ? (
