@@ -302,7 +302,7 @@ export function Settings() {
           const errId = fieldMsg ? 'adm-seats-err' : undefined;
           const describedBy = ['adm-seats-note', typeof cap === 'number' ? 'adm-seats-max' : null, errId].filter(Boolean).join(' ');
           return (
-            <div className="grid grid-cols-[repeat(auto-fit,minmax(340px,1fr))] items-start gap-4">
+            <div className="grid min-w-0 items-start gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr))]">
               <section className={cn(card, 'gap-3 px-[22px] py-5')} aria-labelledby="adm-seats-h" data-testid="admin-settings-seats">
                 <h2 id="adm-seats-h" className="m-0 text-[1rem] font-extrabold">{T.seatsH}</h2>
                 <div className="flex flex-wrap items-center gap-3" role="group" aria-labelledby="adm-seats-h">

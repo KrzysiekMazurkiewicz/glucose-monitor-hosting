@@ -601,7 +601,7 @@
   "lim_over_generic": "Obniż limit, aż podgląd przestanie pokazywać przekroczenie.",
   "lim_panel": "Czy się zmieści?",
   "lim_range": "Dozwolone: {{min}}–{{max}}",
-  "lim_readonly": "Ta rola może tylko oglądać limity. Zapis jest dostępny dla właściciela.",
+  "lim_readonly": "Te limity są tylko do odczytu. Zapis jest dostępny dla właściciela.",
   "lim_reset": "Przywróć domyślną",
   "lim_reset_field": "Przywróć domyślną: {{field}}",
   "lim_retry": "Spróbuj ponownie",

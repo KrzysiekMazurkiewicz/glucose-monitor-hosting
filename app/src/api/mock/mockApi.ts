@@ -125,7 +125,7 @@ import { DEFAULT_LIFE, gearView, SUPPLY_ITEMS, type MockSupplies } from './gear'
 import { mockGlucose } from './glucose';
 import { addDays, emptyShifts, sharedViewOf, shiftsView, todayLocal, type MockShareLink } from './care';
 import { activityOf, buildsOf, clientOf, grantFrom, instancesOf, MOCK_SEAT_HARDWARE, paymentsOf, revenueOf, seedConsole, serversOf, settingsOf, webhooksOf, type MockConsole } from './adminConsole';
-import { countActiveAccounts, limitWriteErrors, limitsState, mergeLimits, previewAdminLimits, type LimitsProbe } from './adminLimits';
+import { accountFieldError, countActiveAccounts, limitValues, limitWriteErrors, limitsState, mergeLimits, previewAdminLimits, type LimitsProbe } from './adminLimits';
 import { AAPS_KEYS_MAX, AAPS_REFRESH_MIN_MS, adminWindowDto, mockNextWindowStart, mockWindowOpen, AAPS_CONSENT_VERSION, AAPS_VERSIONS, demoAaps, downloadDto, listBuilds, liveBuild, newBuild, newKey, seedAaps, stateOf, versionsDto, type MockAaps } from './aaps';
 import { buildCsv, buildJournal, buildMealCards, buildReport, buildTherapy, checkEntry, loopMealAt, normalizeTags, tzOf, unitsOf } from './journal';
 import { PAYMENT_METHOD_TYPES, canTransition } from '../types';
@@ -2478,18 +2478,32 @@ export class MockApi implements GlucoApi {
     const { version: _version, ...patch } = body;
     const invalid = limitWriteErrors(patch);
     if (invalid) fail('validation_failed', 422, 'Limit is out of range', invalid);
-    const values = mergeLimits(current, patch);
+    const values = limitValues(mergeLimits(current, patch));
     const next = limitsState(values, current.version + 1);
     this.db.adminLimits = { values, version: next.version };
     this.adminLog('Limity instancji zapisane', '');
     this.persist(this.db);
-    return { limits: structuredClone(next) };
+    return { value: structuredClone(values), version: next.version };
   }
 
   async previewAdminLimits(body: AdminLimitsPreviewRequest, o?: CallOptions): Promise<AdminLimitsPreviewDto> {
     await this.gate(o);
     this.requireAdmin();
     this.csrfCheck();
+    if ((this.db.adminStaffRole ?? 'owner') !== 'owner') fail('forbidden', 403, 'Only an administrator can change these limits');
+    const errors: FieldProblem[] = [];
+    if (body.accounts !== undefined) {
+      const err = accountFieldError(body.accounts);
+      if (err) errors.push(err);
+    }
+    const invalid = body.limits ? limitWriteErrors(body.limits) : null;
+    if (invalid) errors.push(...invalid.errors);
+    if (errors.length) {
+      fail('validation_failed', 422, 'Limit value is out of range', {
+        errors,
+        ...(invalid?.bounds && Object.keys(invalid.bounds).length ? { bounds: invalid.bounds } : {}),
+      });
+    }
     const saved = this.currentLimits();
     const probe: LimitsProbe = this.db.limitsProbe ?? 'measured';
     return previewAdminLimits({

@@ -56,7 +56,7 @@ export type SuspensionReason = 'payment' | 'admin';
 
 export type ProblemCode =
   | 'validation_error'
-  /** 422 when a value is outside a server limit. PUT /v1/admin/settings/seats: `errors[].field` is `total`, `code` is `min` or `max`. PUT /v1/admin/settings/limits: `errors[].field` is a limit name, `code` is `min`, `max` or `type`. */
+  /** 422 when a value is outside a server limit. PUT /v1/admin/settings/seats: `errors[].field` is `total`, `code` is `min` or `max`. PUT /v1/admin/settings/limits and POST …/limits/preview: `errors[].field` is a limit name, `code` is `min`, `max` or `type`. Preview `accounts` above 1_000_000: `errors[{ field: 'accounts', code: 'max' }]`. */
   | 'validation_failed'
   /** 409 PUT /v1/admin/settings/limits: the `version` in the body is not the current one. `version` on the problem is the current one. */
   | 'stale_version'
@@ -188,7 +188,7 @@ export interface ProblemDetails {
   /** client-side: value of the `X-Request-Id` response header (set by the HTTP adapter) – what a customer quotes to support; only meaningful for 5xx */
   requestId?: string;
   errors?: FieldProblem[];
-  /** 422 `validation_failed` on PUT /v1/admin/settings/limits: bounds of the fields that failed. */
+  /** 422 `validation_failed` on PUT /v1/admin/settings/limits and POST …/limits/preview: bounds of the limit fields that failed. Not set for `accounts`. */
   bounds?: Partial<Record<AdminLimitField, AdminLimitBound>>;
   /** 409 `stale_version`: the limits version currently stored. */
   version?: number;
@@ -1402,9 +1402,19 @@ export interface AdminLimitsState extends AdminLimitValues {
 /** PUT /v1/admin/settings/limits – only the fields to change, plus the required version. */
 export type AdminLimitsUpdate = Partial<AdminLimitValues> & { version: number };
 
-/** 200 from PUT /v1/admin/settings/limits. */
+/**
+ * Integer ceiling for `accounts` on POST /v1/admin/settings/limits/preview (OpenAPI).
+ * The UI does not clip to this. Above it the server answers 422 `validation_failed`.
+ */
+export const PREVIEW_ACCOUNTS_MAX = 1_000_000;
+
+/**
+ * 200 from PUT /v1/admin/settings/limits.
+ * OpenAPI schema `AdminLimitsState`: `{ value, version }` — not `{ limits }` and not the GET settings object.
+ */
 export interface AdminLimitsUpdateResult {
-  limits: AdminLimitsState;
+  value: AdminLimitValues;
+  version: number;
 }
 
 export type CapacityStatus = 'ok' | 'warn' | 'over' | 'unknown';
@@ -1422,8 +1432,10 @@ export interface AdminLimitsPreviewRequest {
 }
 
 /**
- * Capacity preview. The server computes every figure. `fitsAccounts` is how many accounts of this shape
- * fit in the night window (the UI only displays it). Null numbers and status `unknown` mean “not measured”.
+ * Capacity preview (OpenAPI `AdminLimitsPreview` on PR #71). The server computes every figure.
+ * `disk.currentUsedMb` and `disk.worstCaseMb` are always numbers. Null is only `diskTotalMb`,
+ * `diskFreeMb` and `freeAfterWorstCaseMb`. `disk.status` is `unknown` when free space could not be read.
+ * `impacted.byLimit` always has all five keys.
  */
 export interface AdminLimitsPreviewDto {
   assumptions: {
@@ -1431,28 +1443,27 @@ export interface AdminLimitsPreviewDto {
     avgApkMb: SourcedNumber;
     avgBuildMinutes: SourcedNumber;
     builderConcurrency: number;
-    buildWindow: { start: string; end: string; timeZone: string; minutes: number };
+    /** Night window. The contract field is `tz` (IANA), not `timeZone`. */
+    buildWindow: { start: string; end: string; tz: string; minutes: number };
     diskTotalMb: number | null;
     diskFreeMb: number | null;
   };
   disk: {
-    currentUsedMb: number | null;
-    worstCaseMb: number | null;
+    currentUsedMb: number;
+    worstCaseMb: number;
     freeAfterWorstCaseMb: number | null;
     status: CapacityStatus;
   };
   builders: {
-    worstCaseBuildsPerDay: number | null;
-    worstCaseMinutes: number | null;
-    windowMinutes: number | null;
-    /** How many accounts at these per-account limits fit in the night window. Null when it cannot be said. */
-    fitsAccounts: number | null;
-    status: CapacityStatus;
+    worstCaseBuildsPerDay: number;
+    worstCaseMinutes: number;
+    windowMinutes: number;
+    status: Exclude<CapacityStatus, 'unknown'>;
   };
-  dataAfterSuspend: { currentMb: number | null; worstCaseMb: number | null };
+  dataAfterSuspend: { currentMb: number; worstCaseMb: number };
   impacted: {
     accountsOverNewLimits: number;
-    byLimit: Partial<Record<AdminLimitField, number>>;
+    byLimit: Record<AdminLimitField, number>;
   };
 }
 

@@ -3,39 +3,59 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, makeProblem } from '@/api/problem';
 import { seedAdmin } from '@/api/mock/seed';
-import type { AdminLimitsPreviewDto } from '@/api/types';
+import type { AdminLimitField, AdminLimitsPreviewDto } from '@/api/types';
+import { formatNumber } from '@/lib/format';
 import i18n from '@/i18n';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
 
+const ZERO_BY_LIMIT: Record<AdminLimitField, number> = {
+  buildsPerDay: 0,
+  apkFiles: 0,
+  apkStorageMb: 0,
+  fileDays: 0,
+  dataAfterSuspendDays: 0,
+};
+
 const adminApi = () => makeApi((db) => seedAdmin(db));
 
-function shaped(partial: Partial<AdminLimitsPreviewDto> & { accounts: number }): AdminLimitsPreviewDto {
+function shaped(partial: Omit<Partial<AdminLimitsPreviewDto>, 'impacted' | 'assumptions' | 'builders' | 'disk' | 'dataAfterSuspend'> & {
+  accounts: number;
+  assumptions?: Partial<AdminLimitsPreviewDto['assumptions']>;
+  disk?: Partial<AdminLimitsPreviewDto['disk']>;
+  builders?: Partial<AdminLimitsPreviewDto['builders']>;
+  dataAfterSuspend?: Partial<AdminLimitsPreviewDto['dataAfterSuspend']>;
+  impacted?: { accountsOverNewLimits?: number; byLimit?: Partial<Record<AdminLimitField, number>> };
+}): AdminLimitsPreviewDto {
   return {
     assumptions: {
       accounts: partial.accounts,
       avgApkMb: { value: 40, source: 'measured' },
       avgBuildMinutes: { value: 10, source: 'measured' },
       builderConcurrency: 20,
-      buildWindow: { start: '02:00', end: '05:00', timeZone: 'Europe/Warsaw', minutes: 180 },
+      buildWindow: { start: '02:00', end: '05:00', tz: 'Europe/Warsaw', minutes: 180 },
       diskTotalMb: 40 * 1024,
       diskFreeMb: 40 * 1024,
       ...partial.assumptions,
     },
-    disk: partial.disk ?? {
+    disk: {
       currentUsedMb: 512,
       worstCaseMb: Math.round(8.2 * 1024),
       freeAfterWorstCaseMb: 40 * 1024,
       status: 'ok',
+      ...partial.disk,
     },
-    builders: partial.builders ?? {
+    builders: {
       worstCaseBuildsPerDay: partial.accounts * 3,
       worstCaseMinutes: 95,
       windowMinutes: 180,
-      fitsAccounts: 2,
       status: 'ok',
+      ...partial.builders,
     },
-    dataAfterSuspend: partial.dataAfterSuspend ?? { currentMb: 640, worstCaseMb: 800 },
-    impacted: partial.impacted ?? { accountsOverNewLimits: 5, byLimit: { buildsPerDay: 5 } },
+    dataAfterSuspend: { currentMb: 640, worstCaseMb: 800, ...partial.dataAfterSuspend },
+    impacted: {
+      accountsOverNewLimits: partial.impacted?.accountsOverNewLimits ?? 5,
+      byLimit: { ...ZERO_BY_LIMIT, ...(partial.impacted ? partial.impacted.byLimit : { buildsPerDay: 5 }) },
+    },
   };
 }
 
@@ -153,12 +173,21 @@ describe('settings limits', () => {
         ...base,
         admins: [{ email: 'admin@glucohost.example', name: 'Ada', role }],
       });
+      api.getDb().adminStaffRole = role;
+      const preview = vi.spyOn(api, 'previewAdminLimits');
       const { unmount } = renderApp('/admin/settings', api);
-      expect(await screen.findByTestId('lim-readonly')).toHaveTextContent('only view limits');
+      expect(await screen.findByTestId('lim-readonly')).toHaveTextContent(/read-only/i);
       expect(screen.getByTestId('lim-input-buildsPerDay')).toBeDisabled();
       expect(screen.getByRole('button', { name: 'Restore the default for APK builds per day' })).toBeDisabled();
       expect(screen.queryByTestId('lim-save')).not.toBeInTheDocument();
       expect(screen.getByTestId('lim-scenario-today')).toBeEnabled();
+      await waitFor(() => expect(preview).toHaveBeenCalled(), { timeout: 2500 });
+      await act(async () => {
+        await Promise.allSettled(preview.mock.results.map((r) => r.value));
+      });
+      expect(screen.queryByTestId('lim-loading')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('problem-alert')).not.toBeInTheDocument();
+      expect(screen.queryByText(/don't have access/i)).not.toBeInTheDocument();
       unmount();
     }
   });
@@ -208,15 +237,123 @@ describe('settings limits', () => {
     expect(screen.queryByTestId('lim-preview-error')).not.toBeInTheDocument();
   });
 
-  it('renders the Polish summary with plural forms for accounts, the window and the fit line', async () => {
+  it('renders the Polish summary and the night window with its time zone', async () => {
     await act(() => i18n.changeLanguage('pl'));
     const api = adminApi();
     vi.spyOn(api, 'previewAdminLimits').mockResolvedValue(shaped({ accounts: 50 }));
     renderApp('/admin/settings', api);
     const summary = await screen.findByTestId('lim-summary', {}, { timeout: 2500 });
     expect(summary).toHaveTextContent('Przy 50 kontach i tych limitach zajmiesz do 8,2 GB z 40 GB wolnych; budowanie potrwa najwyżej 95 z 180 minut okna nocnego.');
-    expect(screen.getByText('W oknie nocnym zmieszczą się 2 konta przy tych limitach.')).toBeInTheDocument();
+    expect(screen.getByTestId('lim-panel')).toHaveTextContent('02:00–05:00 (Europe/Warsaw)');
     expect(screen.getByTestId('lim-impact')).toHaveTextContent('5 obecnych kont przekroczy nowe limity.');
+    await act(() => i18n.changeLanguage('en'));
+  });
+
+  it('sends 1000000, and shows the 422 for 1000001 on the accounts field without clipping', async () => {
+    const user = userEvent.setup();
+    const api = adminApi();
+    const preview = vi.spyOn(api, 'previewAdminLimits');
+    renderApp('/admin/settings', api);
+    await user.click(await screen.findByTestId('lim-scenario-custom'));
+    const custom = screen.getByTestId('lim-custom-accounts');
+    await user.clear(custom);
+    await user.type(custom, '1000000');
+    await waitFor(() => expect(preview.mock.calls.at(-1)?.[0].accounts).toBe(1_000_000), { timeout: 2500 });
+    expect(await screen.findByTestId('lim-status', {}, { timeout: 2500 })).toBeInTheDocument();
+    expect(screen.queryByTestId('lim-error-accounts')).not.toBeInTheDocument();
+    expect(custom).toHaveValue('1000000');
+
+    await user.clear(custom);
+    await user.type(custom, '1000001');
+    const err = await screen.findByTestId('lim-error-accounts', {}, { timeout: 2500 });
+    expect(preview.mock.calls.at(-1)?.[0].accounts).toBe(1_000_001);
+    expect(custom).toHaveValue('1000001');
+    expect(custom).toHaveAttribute('aria-invalid', 'true');
+    const grouped = (lang: string) => formatNumber(1_000_000, lang, 0).replaceAll('\u00a0', ' ');
+    const text = () => (screen.getByTestId('lim-error-accounts').textContent ?? '').replaceAll('\u00a0', ' ');
+    expect(text()).toContain(grouped('en'));
+    expect(err).not.toHaveTextContent('Must be at most');
+    await act(() => i18n.changeLanguage('pl'));
+    expect(text()).toContain('Maksymalnie');
+    expect(text()).toContain(grouped('pl'));
+    await act(() => i18n.changeLanguage('de'));
+    expect(text()).toContain('Höchstens');
+    expect(text()).toContain(grouped('de'));
+    await act(() => i18n.changeLanguage('en'));
+  });
+
+  it('shows the saved value and version from the PUT response when a reload still has the old row', async () => {
+    const user = userEvent.setup();
+    const api = adminApi();
+    const base = await api.getAdminSettings();
+    vi.spyOn(api, 'getAdminSettings').mockResolvedValue(structuredClone(base));
+    vi.spyOn(api, 'updateAdminLimits').mockResolvedValue({
+      value: {
+        buildsPerDay: 4,
+        apkFiles: base.limits.apkFiles,
+        apkStorageMb: base.limits.apkStorageMb,
+        fileDays: base.limits.fileDays,
+        dataAfterSuspendDays: base.limits.dataAfterSuspendDays,
+      },
+      version: 7,
+    });
+    renderApp('/admin/settings', api);
+    const builds = await screen.findByTestId('lim-input-buildsPerDay');
+    await user.click(screen.getByRole('button', { name: 'Increase APK builds per day' }));
+    await waitFor(() => expect(screen.getByTestId('lim-save')).toBeEnabled(), { timeout: 2500 });
+    await user.click(screen.getByTestId('lim-save'));
+    await waitFor(() => expect(screen.getByTestId('live-region')).toHaveTextContent('Limits saved'));
+    expect(builds).toHaveValue('4');
+    expect(screen.getByTestId('lim-version')).toHaveTextContent('Version 7');
+  });
+
+  it('prints an em dash for NaN and Infinity, never NaN MB or ∞ GB', async () => {
+    const api = adminApi();
+    vi.spyOn(api, 'previewAdminLimits').mockResolvedValue(shaped({
+      accounts: 6,
+      assumptions: {
+        accounts: 6,
+        avgApkMb: { value: Number.NaN, source: 'measured' },
+        avgBuildMinutes: { value: Number.POSITIVE_INFINITY, source: 'measured' },
+        builderConcurrency: 1,
+        buildWindow: { start: '02:00', end: '05:00', tz: 'Europe/Warsaw', minutes: 180 },
+        diskTotalMb: 40 * 1024,
+        diskFreeMb: Number.POSITIVE_INFINITY,
+      },
+      disk: {
+        currentUsedMb: Number.NaN,
+        worstCaseMb: Number.POSITIVE_INFINITY,
+        freeAfterWorstCaseMb: Number.NaN,
+        status: 'ok',
+      },
+      builders: {
+        worstCaseBuildsPerDay: Number.POSITIVE_INFINITY,
+        worstCaseMinutes: Number.NaN,
+        windowMinutes: 180,
+        status: 'ok',
+      },
+      dataAfterSuspend: { currentMb: Number.POSITIVE_INFINITY, worstCaseMb: Number.NaN },
+    }));
+    renderApp('/admin/settings', api);
+    const panel = await screen.findByTestId('lim-panel');
+    await screen.findByTestId('lim-summary', {}, { timeout: 2500 });
+    expect(panel.textContent ?? '').not.toMatch(/NaN|Infinity|∞/);
+    expect(panel.textContent ?? '').toContain('—');
+  });
+
+  it('a 403 on the preview says read-only in PL, EN and DE and locks the editors', async () => {
+    const api = adminApi();
+    vi.spyOn(api, 'previewAdminLimits').mockRejectedValue(new ApiError(makeProblem('forbidden', 403, 'Only an administrator can change these limits')));
+    renderApp('/admin/settings', api);
+    expect(await screen.findByTestId('lim-readonly', {}, { timeout: 2500 })).toHaveTextContent(/read-only/i);
+    expect(screen.getByTestId('lim-input-buildsPerDay')).toBeDisabled();
+    expect(screen.getByTestId('lim-input-apkFiles')).toBeDisabled();
+    expect(screen.queryByTestId('problem-alert')).not.toBeInTheDocument();
+    expect(screen.queryByText(/don't have access/i)).not.toBeInTheDocument();
+    await act(() => i18n.changeLanguage('pl'));
+    expect(screen.getByTestId('lim-readonly')).toHaveTextContent('tylko do odczytu');
+    await act(() => i18n.changeLanguage('de'));
+    expect(screen.getByTestId('lim-readonly')).toHaveTextContent('nur zum Lesen');
     await act(() => i18n.changeLanguage('en'));
   });
 

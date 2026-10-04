@@ -48,27 +48,27 @@ A total above the memory budget (`computeMaxInstances`) or below the seats alrea
 
 Until `bounds`, `defaults` and `version` are present the card stays read-only.
 
-`PUT /v1/admin/settings/limits` is atomic. The body is only the fields that change, plus `version`. `200` is `{ limits }` (the new state, including the new version). Shortening a limit does **not** delete files or suspension data that already have a deadline; it applies to new files and new suspensions only.
+`PUT /v1/admin/settings/limits` is atomic. The body is only the fields that change, plus `version`. `200` is `{ value, version }` (`value` is the five saved numbers, `version` is the new one). The screen shows those, not the previous field values. Shortening a limit does **not** delete files or suspension data that already have a deadline; it applies to new files and new suspensions only.
 
-- `409` `stale_version` — someone else saved. The problem carries the current `version`. The screen says so, reloads, and keeps the unsaved draft so the two can be compared.
-- `422` `validation_failed` — `errors[]` items are `{ field, code: min | max | type, message }`. `bounds` on the same problem lists the fields that failed. The message is shown on that field (the English `message` is not shown).
-- `403` — Support and Finance. The fields are read-only and there is no save button. The owner is the admin whose email matches `admins[]` with `role: owner`.
+- `409` `stale_version` — someone else saved. The problem carries the current `version` and nothing is written. The screen says so, reloads, and keeps the unsaved draft so the two can be compared.
+- `422` `validation_failed` — `errors[]` items are `{ field, code: min | max | type, message }`. `bounds` on the same problem lists the limit fields that failed (not `accounts`). The message is shown on that field (the English `message` is not shown).
+- `403` `forbidden` — Support and Finance, on the write and on the preview. The fields are read-only and there is no save button. The screen says the limits are read-only, not the generic “no access” problem. The owner is the admin whose email matches `admins[]` with `role: owner`.
 
-`POST /v1/admin/settings/limits/preview` changes nothing. Body: `{ limits?:` partial, `accounts?:` number `}`. Omit `accounts` to use today’s active accounts (`accountStatus = active`); the response `assumptions.accounts` is that count. The beta-seat scenario sends `accounts = seats.total`.
+`POST /v1/admin/settings/limits/preview` changes nothing. Body: `{ limits?:` partial, `accounts?:` number `}`. `accounts` is an integer from 0 to 1_000_000. Above that the server returns 422 `validation_failed` with `errors[{ field: 'accounts', code: 'max' }]`. The UI does not clip the typed number; it shows that error on the field. Omit `accounts` to use today’s active accounts (`accountStatus = active`); the response `assumptions.accounts` is that count. The beta-seat scenario sends `accounts = seats.total`.
 
 Response (every figure is computed by the server; the UI only formats it, names the worst resource, and — when the numbers determine one — offers a lower value):
 
-- `assumptions`: `accounts`, `avgApkMb` and `avgBuildMinutes` as `{ value, source: measured | assumed }`, `builderConcurrency`, `buildWindow` (`02:00`–`05:00`, `Europe/Warsaw`, `minutes: 180`), `diskTotalMb`, `diskFreeMb`.
-- `disk`: `currentUsedMb`, `worstCaseMb`, `freeAfterWorstCaseMb`, `status`.
-- `builders`: `worstCaseBuildsPerDay`, `worstCaseMinutes`, `windowMinutes`, `fitsAccounts` (how many accounts of this shape fit in the window; null when it cannot be said), `status`.
-- `dataAfterSuspend`: `currentMb`, `worstCaseMb`.
-- `impacted`: `accountsOverNewLimits`, `byLimit` (count of current accounts already over each new limit).
+- `assumptions`: `accounts`, `avgApkMb` and `avgBuildMinutes` as `{ value, source: measured | assumed }`, `builderConcurrency`, `buildWindow` (`start: 02:00`, `end: 05:00`, `tz: Europe/Warsaw`, `minutes: 180` — the zone field is `tz`), `diskTotalMb`, `diskFreeMb` (null when free space could not be read).
+- `disk`: `currentUsedMb` and `worstCaseMb` (numbers), `freeAfterWorstCaseMb` (number or null), `status`.
+- `builders`: `worstCaseBuildsPerDay`, `worstCaseMinutes`, `windowMinutes`, `status` (`ok` | `warn` | `over`).
+- `dataAfterSuspend`: `currentMb`, `worstCaseMb` (numbers).
+- `impacted`: `accountsOverNewLimits`, `byLimit` with all five keys (each a count, including 0).
 
-`status` is `ok` (under 70%), `warn` (70–100%), `over` (over 100%). When free disk cannot be measured, the disk numbers are null and `disk.status` is `unknown`. `source: assumed` is labelled “assumption, not measured”.
+`status` is `ok` (under 70%), `warn` (70–100%), `over` (over 100%). When free disk cannot be measured, `diskTotalMb`, `diskFreeMb` and `freeAfterWorstCaseMb` are null and `disk.status` is `unknown`. `source: assumed` is labelled “assumption, not measured”. NaN and Infinity are shown as “—”.
 
 Save is allowed on `ok`, after a confirmation on `warn`, and on `unknown` with a warning that capacity was not measured. `over` disables save and names the limit to lower. The mock (`src/api/mock/adminLimits.ts`) is deterministic: today’s defaults are `ok`, every beta seat on the defaults is `warn`, a large account count is `over`. `?mock=admin,limits-unknown` leaves disk unmeasured; `?mock=admin,limits-assumed` marks the averages as assumptions. A write with the wrong `version` is `409`; a value outside `bounds` or not an integer is `422`.
 
-This shape is not in `backend/openapi.yaml` yet. The source of truth will be the backend PR from agent `bc-d283e3fe-b534-55c9-b5cf-cc36224c0be7`. If that OpenAPI differs, the types in `src/api/types.ts` should follow it.
+This shape follows OpenAPI on PR #71 (not merged to `main`). `src/api/types.ts` matches that contract: `buildWindow.tz`, preview `accounts` max 1_000_000, and PUT `{ value, version }`.
 
 ## Implemented
 
@@ -102,8 +102,8 @@ Every grant, revoke, seat change and note update writes an audit row (`who: admi
 | GET | `/v1/admin/logs?who=all\|admin\|customer\|system\|billing` | – | `AdminLogDto[]`, newest first | Activity & logs (the top search filters it client-side) |
 | GET | `/v1/admin/settings` | – | `AdminSettingsDto` (seats with optional `max`, prices, trial days, limits, admins). Settings does not render `prices`. `limits` keeps the five effective numbers and adds `bounds`, `defaults` and `version` (see below). | Settings |
 | PUT | `/v1/admin/settings/seats` | `{ total }` (integer) | `AdminSettingsDto`. 422 `validation_failed`, `errors[].field=total`, `errors[].code` `min` (below taken) or `max` (above the memory budget), `message` `Must be at least N` / `Must be at most N` | Settings › beta seats |
-| PUT | `/v1/admin/settings/limits` | partial limit fields + required `version` | `{ limits }` with the new `version`. 409 `stale_version` (`version` = current). 422 `validation_failed`, `errors[{ field, code: min\|max\|type }]`, plus `bounds` for the fields that failed. 403 for Support / Finance. | Settings › limits |
-| POST | `/v1/admin/settings/limits/preview` | `{ limits?: partial, accounts?: number }` | Capacity preview. No side effects. Omit `accounts` for today’s active accounts. | Settings › “Will it fit?” |
+| PUT | `/v1/admin/settings/limits` | partial limit fields + required `version` | `{ value, version }`. `value` is the five numbers. 409 `stale_version` (`version` = current, nothing written). 422 `validation_failed`, `errors[{ field, code: min\|max\|type }]`, plus `bounds` for the limit fields that failed. 403 `forbidden` for Support / Finance. | Settings › limits |
+| POST | `/v1/admin/settings/limits/preview` | `{ limits?: partial, accounts?: number }` (accounts 0…1_000_000) | Capacity preview. No side effects. Omit `accounts` for today’s active accounts. Above 1_000_000: 422 `validation_failed`, `errors[{ field: accounts, code: max }]`. 403 `forbidden` for Support / Finance. `buildWindow.tz`. | Settings › “Will it fit?” |
 | GET | `/v1/admin/clients/{subscriptionId}` | – | `AdminClientDto` (createdAt, people + metrics, payments, admin note) | client drawer |
 | PUT | `/v1/admin/clients/{subscriptionId}/note` | `{ note }` (≤ 2000 chars) | 204 | client drawer › admin note |
 
@@ -129,7 +129,7 @@ The "To refund" filter and badge come from `paidWhileAdminSuspended` / `unrefund
 
 - Adding administrators and roles (Support / Finance): the button stays disabled ("soon"). `GET /v1/admin/settings` lists existing `role=admin` accounts as `owner`.
 - `seats.max` on `GET /v1/admin/settings` (the value of `computeMaxInstances`). Until the backend sends it, the client learns the cap only from the 422 `validation_failed` on `total`.
-- `limits.bounds`, `limits.defaults`, `limits.version`, `PUT /v1/admin/settings/limits` and `POST /v1/admin/settings/limits/preview` (see above). The HTTP adapter already calls them; until the backend ships them the mock is the working copy.
+- `limits.bounds`, `limits.defaults`, `limits.version`, `PUT /v1/admin/settings/limits` and `POST /v1/admin/settings/limits/preview` are specified on PR #71 and are not on `main` yet. The HTTP adapter calls them; the mock answers with that contract (`{ value, version }`, `buildWindow.tz`, `accounts` max 1_000_000).
 - "Account preview" (impersonation) is not offered.
 - Per-instance CPU/RAM/disk/request metrics (`metrics: null`).
 - `getAdminMetrics` and `listAdminEvents` stay `not_in_backend` (they are not a console screen).
