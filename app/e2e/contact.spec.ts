@@ -33,7 +33,7 @@ test.describe('contact addresses (PL)', () => {
             await expect(link).toBeVisible();
             await expect(link).toContainText(email);
             const broken = await link.evaluate((el) => {
-              const text = el.innerText;
+              const text = el instanceof HTMLElement ? el.innerText : '';
               const parts = [...el.querySelectorAll('span.whitespace-nowrap')].map((s) => {
                 const cs = getComputedStyle(s);
                 return { whiteSpace: cs.whiteSpace, overflowWrap: cs.overflowWrap, hyphens: cs.hyphens };

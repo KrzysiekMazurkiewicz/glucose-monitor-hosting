@@ -65,7 +65,8 @@ describe('public contact addresses', () => {
         expect(link.querySelectorAll('.whitespace-nowrap')).toHaveLength(2);
         expect(link.className).toContain('hyphens-none');
       });
-      expect(within(footer!).getByRole('link', { name: lang === 'en' ? 'Contact' : 'Kontakt', exact: true })).toHaveAttribute('href', '/contact');
+      const pageLink = lang === 'en' ? 'Contact' : 'Kontakt';
+      expect(within(footer!).getByRole('link', { name: (name) => name === pageLink })).toHaveAttribute('href', '/contact');
       expectClean(footer!.textContent ?? '');
       expect(footer!.textContent ?? '').not.toMatch(/noreply@/i);
     });
