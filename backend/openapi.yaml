@@ -2682,11 +2682,16 @@ components:
         grant:
           type: [object, 'null']
           description: 'Dostęp przyznany przez GlucareHub (admin) – plan bez płatności. Póki trwa, koniec okresu nie przestawia subskrypcji w past_due, nie ma przypomnień o płatności, a renewalRequired=false. null = brak aktywnego dostępu.'
-          required: [plan, until, grantedAt]
+          required: [plan, until, grantedAt, reason, instanceIds]
           properties:
             plan: { enum: [hosting, plus] }
             until: { type: [string, 'null'], format: date-time, description: 'null = bez daty końca' }
             grantedAt: { type: string, format: date-time }
+            reason: { enum: [tester, foundation, family, compensation, other], description: 'Powód przyznania (ten sam co w panelu admina: Tester bety, Fundacja, Rodzina i znajomi, Rekompensata, Inne). Notatka admina nie jest zwracana klientowi.' }
+            instanceIds:
+              type: [array, 'null']
+              items: { type: string, format: uuid }
+              description: 'null = grant obejmuje całą subskrypcję (wszystkie osoby). Lista = tylko wskazane instancje; pozostałe osoby tej subskrypcji pokazują zwykły stan rozliczeń.'
     Instance:
       type: object
       required: [id, subdomain, url, state, legacyHost, legacyUntil]

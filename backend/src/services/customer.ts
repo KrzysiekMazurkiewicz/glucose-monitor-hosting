@@ -471,7 +471,7 @@ export async function getSubscriptionView(ctx: Ctx, accountId: string, subscript
     deletionScheduled: s.status === 'scheduled_deletion',
     deletionRequestedByCustomer: s.deletion_reason === 'gdpr',
     // dostęp przyznany przez GlucareHub (admin): plan bez płatności, `until` null = bez daty końca; null = brak aktywnego grantu
-    grant: grant ? { plan: grant.plan, until: grant.until, grantedAt: grant.grantedAt } : null,
+    grant: grant ? { plan: grant.plan, until: grant.until, grantedAt: grant.grantedAt, reason: grant.reason, instanceIds: grant.instanceIds } : null,
   };
   return view;
 }
