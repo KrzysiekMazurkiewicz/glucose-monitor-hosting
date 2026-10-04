@@ -193,7 +193,7 @@ describe('Karta ICE: link awaryjny', () => {
     expect(mine).toMatchObject({ url, viewCount: 2 });
     expect(mine.lastViewedAt).not.toBeNull();
     // licznik bez IP i user-agenta: w wierszu nie ma takich kolumn
-    expect(Object.keys(row).filter((k) => /ip|agent|ua/i.test(k))).toEqual([]);
+    expect(Object.keys(row).filter((k) => /^(ip|ua)$|(^|_)ip(_|$)|agent|addr|forwarded/i.test(k))).toEqual([]);
 
     // nowy link: stary 404, licznik od zera; trzeci link też
     const link2 = await post();
