@@ -1,5 +1,6 @@
 # Kontener kopii zapasowych. Nie uruchamiać, dopóki katalogi i pliki sekretów nie istnieją (README.md).
 # Żadnych haseł w tym pliku — tylko ścieżki. Ta sama BACKUP_HOST_DIR co w compose stagingu (ścieżka absolutna).
+# Szablony w repo: ./secrets.example/ . Na hoście kontener czyta $BACKUP_HOST_DIR/secrets (mount /run/secrets).
 name: glucohost-backup
 services:
   backup:
@@ -52,6 +53,7 @@ services:
         source: ${BACKUP_DISK_DIR:-./host-backup/disk}
         target: /backup
         bind: { create_host_path: false }
+      # Host: $BACKUP_HOST_DIR/secrets (po skopiowaniu secrets.example/* bez sufiksu .example). Nie katalog z repo.
       - type: bind
         source: ${BACKUP_HOST_DIR:-./host-backup}/secrets
         target: /run/secrets

@@ -6,7 +6,7 @@ dist
 .vault
 .vitest
 
-# Sekrety kontenera kopii. W repo zostają tylko pliki *.example.
-ops/backup/container/secrets/**
-!ops/backup/container/secrets/
-!ops/backup/container/secrets/*.example
+# Lokalne sekrety kontenera kopii (na hoście: $BACKUP_HOST_DIR/secrets).
+# Szablony w repo są w ops/backup/container/secrets.example/ — katalog nie nazywa się secrets,
+# bo paczka stagingu odrzuca każdy katalog o tej nazwie.
+ops/backup/container/secrets/
