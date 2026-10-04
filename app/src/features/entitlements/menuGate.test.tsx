@@ -14,6 +14,7 @@ describe('account menu follows the subscription snapshot', () => {
     const link = () => screen.getAllByTestId('nav-reports')[0]!;
     await waitFor(() => expect(link()).toHaveAttribute('data-locked', 'true'));
     expect(link()).toHaveTextContent('Plus');
+    await waitFor(() => expect(screen.getAllByTestId('nav-aaps')[0]).toHaveAttribute('data-locked', 'true'));
     const desc = document.getElementById(link().getAttribute('aria-describedby') ?? '');
     expect(desc).toHaveTextContent('Dostępne w planie Plus');
     await user.click(link());
@@ -48,5 +49,19 @@ describe('account menu follows the subscription snapshot', () => {
     expect(await screen.findByTestId('reports')).toBeInTheDocument();
     expect(screen.queryByTestId('plan-upgrade-prompt')).not.toBeInTheDocument();
     expect(screen.getAllByTestId('nav-reports')[0]).not.toHaveAttribute('data-locked');
+  });
+
+  it('uses entitlements from GET /v1/me/subscription, not the copy on GET /v1/me', async () => {
+    await setupI18n('pl');
+    const api = makeApi((db) => seedCustomer(db));
+    const orig = api.getSubscription.bind(api);
+    api.getSubscription = async (o) => {
+      const sub = await orig(o);
+      return { ...sub, entitlements: [...sub.entitlements, { key: 'screen_reports', source: 'plan' as const }] };
+    };
+    renderApp('/dashboard', api);
+    await screen.findByTestId('start-hero-paid');
+    await waitFor(() => expect(screen.getAllByTestId('nav-reports')[0]).not.toHaveAttribute('data-locked'));
+    expect(api.getDb().subscription!.entitlements.some((e) => e.key === 'screen_reports')).toBe(false);
   });
 });

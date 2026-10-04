@@ -8,6 +8,8 @@ describe('feature × plan comparison', () => {
   it('compares toggleable menu screens, plan by plan, and ignores module keys', () => {
     const matrix = featureMatrix([standard, plus]);
     expect(Object.keys(matrix)).toHaveLength(16);
+    expect(matrix.aaps_build).toEqual({ standard: false, plus: false });
+    expect(matrix.screen_aaps).toBeUndefined();
     expect(matrix.screen_today).toEqual({ standard: true, plus: true });
     expect(matrix.screen_reports).toEqual({ standard: false, plus: true });
     expect(matrix.backups).toBeUndefined();

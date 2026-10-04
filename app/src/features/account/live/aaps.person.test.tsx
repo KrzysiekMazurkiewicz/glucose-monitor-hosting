@@ -19,7 +19,7 @@ async function twoPeople() {
   await api.checkout({ planId: 'trial-14d', subdomain: 'second-kid', apiSecret: 'free-secret-1234567', method: 'card' }, 'aaps-person-0001');
   const second = api.getDb().subscription!.id;
   const sub = api.getDb().subscription!;
-  if (!sub.entitlements.some((e) => e.key === 'screen_aaps')) sub.entitlements.push({ key: 'screen_aaps', source: 'plan' });
+  if (!sub.entitlements.some((e) => e.key === 'aaps_build')) sub.entitlements.push({ key: 'aaps_build', source: 'plan' });
   const own = api.getDb().aaps![first]!;
   return { api, first, second, build: own.builds[0]!, key: own.keys[0]! };
 }

@@ -1,22 +1,21 @@
 /**
  * Menu screens as plan features.
  *
- * Contract (openapi `PlanFeature.key` / `Entitlement.key`, both plain strings): `screen_<nav key>`.
- * The nav key is the `k` of `NAV_GROUPS` in `features/dashboard/AccountNav.tsx`
- * (screen_reports, screen_aaps, …). There is no other mapping.
+ * Contract (openapi `PlanFeature.key` / `Entitlement.key`, both plain strings).
+ * Fifteen screens use `screen_<nav key>` from `NAV_GROUPS` in AccountNav.tsx.
+ * The AAPS menu row uses the existing key `aaps_build`, not `screen_aaps`.
+ * Start, People and Plan & invoices have no feature key.
  *
- * The backend `features` table (migrations/018_plan_catalog.sql) only has
- * aaps_build, backups, export, support. PUT /v1/admin/plans rejects any other key
- * with 422 `unknown_feature`, and the array is capped at 20. Until those rows exist,
- * the mock catalogue carries `screen_*` in the same shape and `access.ts` does not
- * lock the menu when no plan publishes a `screen_*` key.
- *
- * Start, People and Plan & invoices (`start`, `people`, `billing`) are always on.
- * They are not entitlements and are not sent in the feature set (the cap is 20,
- * and a Plus plan that already holds the four module keys plus 16 screens is full).
+ * The features table in the repo today only has aaps_build, backups, export and support,
+ * so `screen_*` is still rejected as 422 `unknown_feature` until the backend PR.
+ * The array cap on the architect's contract is 40. This menu set is 19 keys at most
+ * (15 screens + backups, export, support, aaps_build). The mock serves them on
+ * GET /v1/me/subscription `entitlements[]` until that PR lands.
  */
 
 export const SCREEN_PREFIX = 'screen_';
+/** The AAPS menu item. Already a row of the backend `features` table. */
+export const AAPS_FEATURE_KEY = 'aaps_build';
 
 const ALWAYS = new Set(['start', 'people', 'billing']);
 
@@ -69,6 +68,13 @@ export function screenFeatureKey(navKey: string): string {
   return `${SCREEN_PREFIX}${navKey}`;
 }
 
+/** Feature key for a menu row. Always-on rows have none. AAPS is `aaps_build`. */
+export function featureKeyForNav(navKey: string): string | null {
+  if (isAlwaysNav(navKey)) return null;
+  if (navKey === 'aaps') return AAPS_FEATURE_KEY;
+  return screenFeatureKey(navKey);
+}
+
 export function isScreenFeatureKey(key: string): boolean {
   return key.startsWith(SCREEN_PREFIX);
 }
@@ -91,7 +97,7 @@ export function screenRows(groups: readonly ScreenNavGroup[]): ScreenRow[] {
   return groups.flatMap((g) => g.items.map((it) => ({
     group: g.g,
     navKey: it.k,
-    featureKey: screenFeatureKey(it.k),
+    featureKey: featureKeyForNav(it.k) ?? '',
     to: it.to,
     soon: !!it.soon,
     beta: !!it.beta,

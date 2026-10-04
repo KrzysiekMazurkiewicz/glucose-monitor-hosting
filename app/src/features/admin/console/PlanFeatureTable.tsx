@@ -116,6 +116,7 @@ export function PlanFeatureTable({
   const [previewProblems, setPreviewProblems] = useState<{ id: string; name: string; problem: ProblemDetails }[]>([]);
   const [result, setResult] = useState<{ saved: string[]; failed: { id: string; name: string; problem?: ProblemDetails; message?: string }[] } | null>(null);
 
+  const removals = plans.reduce((n, p) => n + p.features.filter((f) => !(draft[p.id] ?? []).includes(f.key)).length, 0);
   const dirty = plans.filter((p) => !sameKeys(p.features.map((f) => f.key), draft[p.id] ?? []));
   const changes = plans.reduce((n, p) => n + cellChanges(p.features.map((f) => f.key), draft[p.id] ?? []), 0);
   const blockedOf = (p: AdminPlanDto) => matrixPlanBlocked(p.active, draft[p.id] ?? [], builderOff);
@@ -261,6 +262,7 @@ export function PlanFeatureTable({
     }
     const on = (draft[plan.id] ?? []).includes(row.featureKey);
     const label = fill(P.cell, { feature: name, plan: plan.name });
+    const warn = builderOff && row.featureKey === 'aaps_build' && on;
     return (
       <label className="relative inline-flex h-11 w-14 items-center justify-center">
         <input
@@ -269,6 +271,7 @@ export function PlanFeatureTable({
           checked={on}
           disabled={busy}
           aria-label={label}
+          aria-describedby={warn ? `admin-aaps-warn-${plan.id}` : undefined}
           data-row={rowIndex.get(row.navKey)}
           data-col={col}
           data-testid={`admin-matrix-${plan.id}-${row.featureKey}`}
@@ -373,12 +376,14 @@ export function PlanFeatureTable({
           </table>
         </div>
       )}
-      <fieldset className="m-0 grid gap-2 border-0 p-0">
-        <legend className="text-[0.8rem] font-semibold">{P.removal}</legend>
-        <label className="flex items-start gap-2 text-[0.875rem]"><input type="radio" name="matrix-removal" checked={removal === 'retain'} onChange={() => setRemoval('retain')} />{P.retain}</label>
-        <label className="flex items-start gap-2 text-[0.875rem]"><input type="radio" name="matrix-removal" checked={removal === 'end_of_period'} onChange={() => setRemoval('end_of_period')} />{P.end}</label>
-        <p className="m-0 text-[0.8rem] text-muted">{P.removalNote}</p>
-      </fieldset>
+      {removals > 0 ? (
+        <fieldset className="m-0 grid gap-2 border-0 p-0" data-testid="admin-feature-removal">
+          <legend className="text-[0.8rem] font-semibold">{P.removal}</legend>
+          <label className="flex items-start gap-2 text-[0.875rem]"><input type="radio" name="matrix-removal" checked={removal === 'retain'} onChange={() => setRemoval('retain')} />{P.retain}</label>
+          <label className="flex items-start gap-2 text-[0.875rem]"><input type="radio" name="matrix-removal" checked={removal === 'end_of_period'} onChange={() => setRemoval('end_of_period')} />{P.end}</label>
+          <p className="m-0 text-[0.8rem] text-muted">{P.removalNote}</p>
+        </fieldset>
+      ) : null}
       {shown ? (
         <ul className="m-0 grid list-none gap-1 p-0" data-testid="admin-features-matrix-affected">
           {shown.rows.map((r) => (

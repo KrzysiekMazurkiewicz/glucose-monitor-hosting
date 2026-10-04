@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_CATALOG } from '@/api/mock/catalog';
 import { hasFeature, lowestPlanForFeature, plansPublishScreens, screenAllowed } from './access';
-import { screenFeatureKey, screenRows } from './screenCatalog';
+import { featureKeyForNav, screenFeatureKey, screenRows } from './screenCatalog';
 import { NAV_GROUPS } from '@/features/dashboard/AccountNav';
 
 describe('screen entitlements', () => {
@@ -11,13 +11,19 @@ describe('screen entitlements', () => {
     expect(rows).toHaveLength(19);
     expect(rows.filter((r) => r.locked).map((r) => r.navKey)).toEqual(['start', 'people', 'billing']);
     expect(rows.filter((r) => r.soon).map((r) => r.navKey)).toEqual(['ice', 'meds', 'modes', 'integrations']);
-    expect(new Set(rows.map((r) => r.featureKey)).size).toBe(19);
+    expect(rows.filter((r) => !r.locked && r.featureKey.startsWith('screen_'))).toHaveLength(15);
+    expect(featureKeyForNav('aaps')).toBe('aaps_build');
+    expect(featureKeyForNav('reports')).toBe('screen_reports');
+    expect(featureKeyForNav('billing')).toBeNull();
+    expect(rows.some((r) => r.featureKey === 'screen_aaps')).toBe(false);
   });
 
   it('allows a screen only when the subscription snapshot has its key', () => {
     const keys = ['screen_today', 'backups'];
     expect(screenAllowed({ navKey: 'today', entitlementKeys: keys, plansPublishScreens: true })).toBe(true);
     expect(screenAllowed({ navKey: 'reports', entitlementKeys: keys, plansPublishScreens: true })).toBe(false);
+    expect(screenAllowed({ navKey: 'aaps', entitlementKeys: keys, plansPublishScreens: true })).toBe(false);
+    expect(screenAllowed({ navKey: 'aaps', entitlementKeys: ['aaps_build'], plansPublishScreens: false })).toBe(true);
     expect(screenAllowed({ navKey: 'billing', entitlementKeys: [], plansPublishScreens: true })).toBe(true);
     expect(hasFeature(keys, 'screen_today', true)).toBe(true);
     expect(hasFeature(keys, screenFeatureKey('reports'), true)).toBe(false);
@@ -41,15 +47,19 @@ describe('screen entitlements', () => {
 
   it('seeds the higher plan with four screens the others do not have, and stays within 20 keys', () => {
     const byId = Object.fromEntries(DEFAULT_CATALOG.map((p) => [p.id, new Set(p.features.map((f) => f.key))]));
-    for (const nav of ['reports', 'meals', 'shifts', 'aaps']) {
+    for (const nav of ['reports', 'meals', 'shifts']) {
       const key = screenFeatureKey(nav);
       expect(byId.plus!.has(key)).toBe(true);
       expect(byId.standard!.has(key)).toBe(false);
       expect(byId.trial!.has(key)).toBe(false);
     }
+    expect(byId.plus!.has('aaps_build')).toBe(true);
+    expect(byId.standard!.has('aaps_build')).toBe(false);
     expect(byId.standard!.has('screen_today')).toBe(true);
     expect(byId.plus!.has('screen_today')).toBe(true);
-    expect(byId.plus!.size).toBeLessThanOrEqual(20);
+    expect(byId.plus!.size).toBe(19);
+    expect(byId.plus!.has('screen_aaps')).toBe(false);
+    expect(byId.standard!.has('aaps_build')).toBe(false);
     expect(byId.standard!.has('backups')).toBe(true);
     expect(byId.plus!.has('aaps_build')).toBe(true);
   });

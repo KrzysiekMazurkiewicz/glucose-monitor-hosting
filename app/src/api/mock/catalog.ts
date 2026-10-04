@@ -12,12 +12,14 @@ import { KNOWN_FEATURES, PAYMENT_METHOD_TYPES } from '../types';
  */
 
 /**
- * Seed only. These nav keys start on the higher catalogue plan and not on trial or standard.
- * The UI never reads this set — it reads whatever the plan and the subscription actually contain.
+ * Seed only. These screen keys start on the higher catalogue plan and not on trial or standard.
+ * AAPS is `aaps_build`, added on that plan beside the module keys. The UI never reads this set.
  */
-const SEED_HIGHER_ONLY = new Set(['reports', 'meals', 'shifts', 'aaps']);
+const SEED_HIGHER_ONLY = new Set(['reports', 'meals', 'shifts']);
 
-const SCREEN_FEATURES: PlanFeatureDto[] = screenRows(NAV_GROUPS).filter((r) => !r.locked).map((r) => screenFeatureDto(r.navKey));
+const SCREEN_FEATURES: PlanFeatureDto[] = screenRows(NAV_GROUPS)
+  .filter((r) => !r.locked && r.featureKey.startsWith('screen_'))
+  .map((r) => screenFeatureDto(r.navKey));
 
 export const FEATURE_CATALOG: readonly PlanFeatureDto[] = [...KNOWN_FEATURES, ...SCREEN_FEATURES];
 

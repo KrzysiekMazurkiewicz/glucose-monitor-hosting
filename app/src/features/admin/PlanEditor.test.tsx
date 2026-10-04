@@ -58,7 +58,9 @@ describe('admin plan feature matrix', () => {
     expect(table.getByRole('switch', { name: 'Raporty w planie Standard' })).not.toBeChecked();
     expect(table.getByRole('switch', { name: 'Raporty w planie Trial' })).not.toBeChecked();
     expect(table.getByRole('rowheader', { name: /Karta ICE/ })).toHaveTextContent('Wkrótce');
-    expect(screen.getByTestId('admin-plan-snapshot')).toHaveTextContent('Zmiana planu dotyczy tylko nowych zakupów');
+    expect(screen.getByTestId('admin-plan-snapshot')).toHaveTextContent('Dodanie funkcji działa od razu');
+    expect(table.getByRole('switch', { name: 'Aplikacja AAPS w planie Plus' })).toBeChecked();
+    expect(table.getByRole('switch', { name: 'Aplikacja AAPS w planie Standard' })).not.toBeChecked();
     expect(screen.getByTestId('admin-matrix-group-monitoring')).toHaveTextContent('Monitoring');
     expect(screen.getAllByText('Zawsze dostępne').length).toBeGreaterThan(0);
   });
@@ -90,6 +92,9 @@ describe('admin plan feature matrix', () => {
     await user.click(await screen.findByRole('switch', { name: 'Dziennik w planie Trial' }));
     await user.click(screen.getByRole('switch', { name: 'Dziś w planie Standard' }));
     expect(screen.getByTestId('admin-plan-draft')).toHaveTextContent('Niezapisane zmiany: 2');
+    const removal = screen.getByTestId('admin-feature-removal');
+    expect(removal).toHaveTextContent('Klienci zachowują funkcję');
+    expect(removal).toHaveTextContent('znika z końcem opłaconego okresu');
     await user.click(screen.getByTestId('admin-features-matrix-preview'));
     const affected = await screen.findByTestId('admin-features-matrix-affected');
     expect(affected).toHaveTextContent('Trial');
@@ -231,6 +236,7 @@ describe('admin plan feature matrix', () => {
     expect(screen.getByRole('switch', { name: 'Berichte im Tarif Standard' })).not.toBeChecked();
     expect(screen.getByRole('rowheader', { name: 'Tagebuch' })).toBeInTheDocument();
     expect(screen.queryByRole('rowheader', { name: 'Backups' })).not.toBeInTheDocument();
-    expect(screen.getByTestId('admin-plan-snapshot')).toHaveTextContent('Eine Tarifänderung gilt nur für neue Käufe');
+    expect(screen.getByTestId('admin-plan-snapshot')).toHaveTextContent('Eine hinzugefügte Funktion gilt sofort');
+    expect(screen.getByRole('switch', { name: 'AAPS-App im Tarif Plus' })).toBeChecked();
   });
 });
