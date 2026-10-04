@@ -124,6 +124,8 @@ test.describe('axe (WCAG 2.1 A/AA)', () => {
     ['suspended dashboard', '/dashboard/people?mock=suspended'],
     ['status', '/status'],
     ['emails', '/emails'],
+    ['terms', '/terms'],
+    ['privacy', '/privacy'],
     ['admin sign-in', '/admin/login'],
     ['admin console: overview', '/admin?mock=admin'],
     ['admin console: clients', '/admin/clients?mock=admin'],
