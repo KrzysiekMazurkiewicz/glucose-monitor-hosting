@@ -60,7 +60,7 @@ export function BackupReadiness({ d, lang }: { d: HostBackupPanelDto; lang: stri
           </ul>
         </div>
       ) : ready ? (
-        <p className="m-0 rounded-xl bg-[#E4F4EC] px-4 py-3 text-[0.85rem] text-[#0B7A52] dark:bg-[#12301F] dark:text-[#8FD6B0]" data-testid="backups-readiness-ok">{fill(S.allGood, { brand: config.brand })}</p>
+        <p className="m-0 rounded-xl bg-[#E4F4EC] px-4 py-3 text-[0.85rem] text-[#0B7A52] dark:bg-[#12301F] dark:text-[#8FD6B0]" data-testid="backups-readiness-ok">{S.allGood}</p>
       ) : (
         <p className="m-0 rounded-xl bg-[#FBE4E4] px-4 py-3 text-[0.85rem] text-[#7A2020] dark:bg-[#3A1717] dark:text-[#F2B5B5]" data-testid="backups-readiness-gaps">{S.noReason}</p>
       )}
