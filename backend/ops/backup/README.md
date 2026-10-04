@@ -1,3 +1,18 @@
+# Kopie zapasowe hosta
+
+## Wariant w kontenerze (zalecany na QNAP)
+
+Na QNAP-ie nie ma roota, więc domyślny wariant to kontener: [`container/`](container/README.md) (`Dockerfile`, `docker-compose.yml`, `scripts/`).
+
+Panel admina jest ten sam co przy skrypcie hostowym. Ustaw **jedną** ścieżkę absolutną `BACKUP_HOST_DIR` (domyślnie w compose `./host-backup`, względem katalogu danego pliku — na hoście podaj absolutną, tę samą w obu compose):
+
+- manifest: `<BACKUP_HOST_DIR>/state/manifest.json` → w API `BACKUP_MANIFEST_PATH=/backup/state/manifest.json`
+- zlecenia: `<BACKUP_HOST_DIR>/requests` → `BACKUP_REQUESTS_DIR=/backup/requests`
+
+„Zrób kopię teraz” i „Usuń” zostają plikami w `requests/`. Kontener wykonuje je co minutę. Retencja 7/4/6, kopia o 01:00 czasu Europe/Warsaw, dysk zewnętrzny i Google Drive, niedzielny `restic check` i test odtworzenia.
+
+Skrypt hostowy poniżej zostaje dla maszyny z rootem. Na QNAP-ie go nie używaj.
+
 # Kopie zapasowe hosta (QNAP) – `glucohost-backup.sh`
 
 Skrypt robi kopię **całego stagingu**:
