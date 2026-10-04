@@ -3,6 +3,7 @@ import type { AfterCommit, Tx } from '../db.js';
 import { addDays } from '../domain/time.js';
 import { transition, type SubEvent, type SubStatus, type Effect } from '../domain/state-machine.js';
 import { audit } from './audit.js';
+import { effectiveAdminLimits } from './admin-limits.js';
 import { dropRetained, resolveOffer } from './plans.js';
 import { enqueueEmail } from './outbox.js';
 
@@ -78,7 +79,10 @@ export async function applyEvent(ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubR
     mail = { template: 'payment_failed', payload: { graceUntil: u.grace_until }, key: `pastdue:${sub.id}:${sub.version}` };
   }
   if (has('set_retention')) {
-    const warnAt = addDays(now, cfg.retentionDays);
+    // Termin kasowania liczy się TERAZ (wejście w suspended), nie w chwili purge.
+    // warn_deletion_at = now + efektywne dataAfterSuspendDays; delete_after = to + DELETION_WARNING_DAYS.
+    // Job później tylko porównuje zapisane znaczniki. Zmiana limitu nie rusza istniejących wierszy.
+    const warnAt = addDays(now, (await effectiveAdminLimits(ctx)).dataAfterSuspendDays);
     u.suspended_at = now;
     u.warn_deletion_at = warnAt;
     u.delete_after = addDays(warnAt, cfg.deletionWarningDays); // najwcześniejszy możliwy moment usunięcia; widoczny jako dataRetainedUntil

@@ -9,6 +9,7 @@ import { ProblemError } from './errors.js';
 import { enqueueEmail } from './outbox.js';
 import { readHostMetrics } from './host-metrics.js';
 import { loadQueueModel, medianBuildMs } from './aaps/queue-model.js';
+import { LIMIT_BOUNDS, panelRoles, readAdminLimits } from './admin-limits.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const MONTH = 30 * DAY;
@@ -454,6 +455,8 @@ export async function adminLogs(ctx: Ctx, who: 'all' | 'admin' | 'customer' | 's
 }
 
 export async function adminSettings(ctx: Ctx) {
+  const limitView = await readAdminLimits(ctx);
+  const roles = await panelRoles(ctx);
   const cap = await capacitySnapshot(ctx);
   const plans = await plansOf(ctx);
   const trialDays = await trialDaysOf(ctx.db);
@@ -464,13 +467,22 @@ export async function adminSettings(ctx: Ctx) {
     prices: tierPrices(plans),
     trialDays,
     limits: {
-      buildsPerDay: a.buildsPerDay,
-      apkFiles: a.filesMax,
-      apkStorageMb: a.storageLimitMb,
-      fileDays: a.fileDays,
-      dataAfterSuspendDays: ctx.config.retentionDays,
+      buildsPerDay: limitView.values.buildsPerDay,
+      apkFiles: limitView.values.apkFiles,
+      apkStorageMb: limitView.values.apkStorageMb,
+      fileDays: limitView.values.fileDays,
+      dataAfterSuspendDays: limitView.values.dataAfterSuspendDays,
+      bounds: LIMIT_BOUNDS,
+      defaults: {
+        buildsPerDay: a.buildsPerDay,
+        apkFiles: a.filesMax,
+        apkStorageMb: a.storageLimitMb,
+        fileDays: a.fileDays,
+        dataAfterSuspendDays: ctx.config.retentionDays,
+      },
+      version: limitView.version,
     },
-    admins: admins.map((x) => ({ email: x.email, name: x.email.split('@')[0] || x.email, role: 'owner' as const })),
+    admins: admins.map((x) => ({ email: x.email, name: x.email.split('@')[0] || x.email, role: roles.get(x.email) ?? 'owner' })),
   };
 }
 

@@ -1857,6 +1857,59 @@ paths:
         '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/settings/limits:
+    put:
+      tags: [admin]
+      summary: Zapis limitów (częściowy) z optymistyczną wersją
+      description: >
+        Body niesie tylko zmieniane pola oraz wymagane `version` (z GET /v1/admin/settings → limits.version; brak wiersza = 0).
+        Zapis atomowy. Niezgodna wersja → 409 `stale_version` i aktualna `version` (problem+json).
+        Poza granicami albo zły typ → 422 `validation_failed`: dotychczasowy kształt `errors[{field, code: min|max|type, message}]`
+        (message po angielsku, np. `Must be at most N`) oraz addytywnie `bounds` z granicami pól, które nie przeszły.
+        Tylko rola admin (`accounts.panel_role` NULL albo owner). support i finance → 403 `forbidden`.
+        Zapis niczego nie kasuje wstecz: istniejące `file_expires_at` i terminy kasowania kont zostają.
+        Audyt `admin.limits.updated` (stare i nowe wartości pól, bez danych klientów).
+        Ten sam globalny limit żądań co pozostałe trasy /v1/admin. CSRF jak przy innych mutacjach.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminLimitsPut' }
+      responses:
+        '200': { description: Nowy stan limitów, content: { application/json: { schema: { $ref: '#/components/schemas/AdminLimitsState' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/settings/limits/preview:
+    post:
+      tags: [admin]
+      summary: Kalkulator pojemności limitów (bez zapisu)
+      description: >
+        Zero zapisów i zero audytu. `limits` to częściowa symulacja (te same granice i 422 `validation_failed` co PUT, z `errors` i `bounds`).
+        `accounts` ≥ 0; pominięte = aktualna liczba kont klientów. Tylko rola admin; support i finance → 403 `forbidden`.
+        Ten sam globalny limit żądań co pozostałe trasy /v1/admin.
+        `avgApkMb` i `avgBuildMinutes` z ostatnich plików i buildów (do 20). Brak danych → stała i `source: assumed`, nigdy `measured`.
+        Wolne miejsce z systemu plików katalogu artefaktów. Gdy odczyt się nie uda: `diskTotalMb` i `diskFreeMb` są null, `disk.status` = `unknown` (bez zgadywania).
+        Status zasobu: ok poniżej 70%, warn od 70% do 100% włącznie, over powyżej 100% (dysk: przyrost względem wolnego miejsca; buildery: minuty względem okna 180).
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminLimitsPreviewRequest' }
+      responses:
+        '200': { description: Symulacja, content: { application/json: { schema: { $ref: '#/components/schemas/AdminLimitsPreview' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/admin/plans:
     get:
       tags: [admin]
@@ -2173,6 +2226,17 @@ components:
         currency: { type: string, pattern: '^[A-Z]{3}$', description: 'Tylko dla 422 `currency_not_supported_for_method`: waluta planu, której metoda nie obsługuje (np. EUR)' }
         allowedCurrencies: { type: array, items: { type: string, pattern: '^[A-Z]{3}$' }, description: 'Tylko dla 422 `currency_not_supported_for_method`: waluty obsługiwane przez metodę (dziś BLIK: [PLN]); ta sama lista co `GET /v1/billing/capabilities` → `currencies[method]` bez ograniczenia do aktywnych planów' }
         reason: { type: string, enum: [too_short, too_long, invalid_chars, invalid_edges, reserved], description: 'Tylko dla 422 `subdomain_invalid` (POST /v1/checkout). too_short: < 3 znaki; too_long: > 40; invalid_chars: znak spoza [a-z0-9-] (po zamianie na małe litery); invalid_edges: myślnik na początku/końcu albo `--`; reserved: nazwa zarezerwowana albo prefiks `xn--`. Te same wartości co `reason` w GET /v1/subdomain/{name}/available (tam dodatkowo `taken`).' }
+        bounds:
+          type: object
+          additionalProperties:
+            type: object
+            required: [min, max]
+            properties: { min: { type: integer }, max: { type: integer } }
+          description: 'Addytywnie, obok errors, dla 422 validation_failed na PUT /v1/admin/settings/limits i POST /v1/admin/settings/limits/preview. Granice {min,max} tylko tych pól limitów, które nie przeszły.'
+        version:
+          type: integer
+          minimum: 0
+          description: '409 stale_version na PUT /v1/admin/settings/limits: aktualna wersja wiersza limits. Zapis z niezgodną wersją niczego nie zmienia.'
     AapsBuildWindow:
       type: object
       required: [enabled, start, end, timezone, days]
@@ -3561,13 +3625,17 @@ components:
         trialDays: { type: integer }
         limits:
           type: object
-          required: [buildsPerDay, apkFiles, apkStorageMb, fileDays, dataAfterSuspendDays]
+          description: 'Pola płaskie zostają i pokazują wartość efektywną. bounds, defaults i version są addytywne.'
+          required: [buildsPerDay, apkFiles, apkStorageMb, fileDays, dataAfterSuspendDays, bounds, defaults, version]
           properties:
             buildsPerDay: { type: integer }
             apkFiles: { type: integer }
             apkStorageMb: { type: integer }
             fileDays: { type: integer }
-            dataAfterSuspendDays: { type: integer }
+            dataAfterSuspendDays: { type: integer, description: 'Efektywne RETENTION_DAYS (dni od zawieszenia do maila ostrzegawczego). + DELETION_WARNING_DAYS do purge jest liczone przy zawieszeniu i zostaje w wierszu.' }
+            bounds: { $ref: '#/components/schemas/AdminLimitBounds' }
+            defaults: { $ref: '#/components/schemas/AdminLimitValues' }
+            version: { type: integer, minimum: 0 }
         admins:
           type: array
           items:
@@ -3577,6 +3645,127 @@ components:
               email: { type: string }
               name: { type: string }
               role: { enum: [owner, support, finance] }
+    AdminLimitValues:
+      type: object
+      required: [buildsPerDay, apkFiles, apkStorageMb, fileDays, dataAfterSuspendDays]
+      properties:
+        buildsPerDay: { type: integer, minimum: 1, maximum: 20 }
+        apkFiles: { type: integer, minimum: 1, maximum: 10 }
+        apkStorageMb: { type: integer, minimum: 50, maximum: 2000 }
+        fileDays: { type: integer, minimum: 1, maximum: 90 }
+        dataAfterSuspendDays: { type: integer, minimum: 30, maximum: 90 }
+    AdminLimitBound:
+      type: object
+      required: [min, max]
+      properties: { min: { type: integer }, max: { type: integer } }
+    AdminLimitBounds:
+      type: object
+      required: [buildsPerDay, apkFiles, apkStorageMb, fileDays, dataAfterSuspendDays]
+      properties:
+        buildsPerDay: { $ref: '#/components/schemas/AdminLimitBound' }
+        apkFiles: { $ref: '#/components/schemas/AdminLimitBound' }
+        apkStorageMb: { $ref: '#/components/schemas/AdminLimitBound' }
+        fileDays: { $ref: '#/components/schemas/AdminLimitBound' }
+        dataAfterSuspendDays: { $ref: '#/components/schemas/AdminLimitBound' }
+    AdminLimitsPut:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: { type: integer, minimum: 0 }
+        buildsPerDay: { type: integer, minimum: 1, maximum: 20 }
+        apkFiles: { type: integer, minimum: 1, maximum: 10 }
+        apkStorageMb: { type: integer, minimum: 50, maximum: 2000 }
+        fileDays: { type: integer, minimum: 1, maximum: 90 }
+        dataAfterSuspendDays: { type: integer, minimum: 30, maximum: 90 }
+    AdminLimitsState:
+      type: object
+      required: [value, version]
+      properties:
+        value: { $ref: '#/components/schemas/AdminLimitValues' }
+        version: { type: integer, minimum: 0 }
+    AdminLimitsPreviewRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        limits:
+          type: object
+          additionalProperties: false
+          properties:
+            buildsPerDay: { type: integer, minimum: 1, maximum: 20 }
+            apkFiles: { type: integer, minimum: 1, maximum: 10 }
+            apkStorageMb: { type: integer, minimum: 50, maximum: 2000 }
+            fileDays: { type: integer, minimum: 1, maximum: 90 }
+            dataAfterSuspendDays: { type: integer, minimum: 30, maximum: 90 }
+        accounts: { type: integer, minimum: 0 }
+    AdminLimitsPreview:
+      type: object
+      required: [assumptions, disk, builders, dataAfterSuspend, impacted]
+      properties:
+        assumptions:
+          type: object
+          required: [accounts, avgApkMb, avgBuildMinutes, builderConcurrency, buildWindow, diskTotalMb, diskFreeMb]
+          properties:
+            accounts: { type: integer, minimum: 0 }
+            avgApkMb:
+              type: object
+              required: [value, source]
+              properties:
+                value: { type: number }
+                source: { enum: [measured, assumed] }
+            avgBuildMinutes:
+              type: object
+              required: [value, source]
+              properties:
+                value: { type: number }
+                source: { enum: [measured, assumed] }
+            builderConcurrency: { type: integer, minimum: 1 }
+            buildWindow:
+              type: object
+              required: [start, end, tz, minutes]
+              properties:
+                start: { type: string, enum: ['02:00'] }
+                end: { type: string, enum: ['05:00'] }
+                tz: { type: string, enum: ['Europe/Warsaw'] }
+                minutes: { type: integer, enum: [180] }
+            diskTotalMb: { type: [integer, 'null'], minimum: 0 }
+            diskFreeMb: { type: [integer, 'null'], minimum: 0 }
+        disk:
+          type: object
+          required: [currentUsedMb, worstCaseMb, freeAfterWorstCaseMb, status]
+          properties:
+            currentUsedMb: { type: number }
+            worstCaseMb: { type: number }
+            freeAfterWorstCaseMb: { type: [number, 'null'] }
+            status: { enum: [ok, warn, over, unknown] }
+        builders:
+          type: object
+          required: [worstCaseBuildsPerDay, worstCaseMinutes, windowMinutes, status]
+          properties:
+            worstCaseBuildsPerDay: { type: number }
+            worstCaseMinutes: { type: number }
+            windowMinutes: { type: integer }
+            status: { enum: [ok, warn, over] }
+        dataAfterSuspend:
+          type: object
+          required: [currentMb, worstCaseMb]
+          properties:
+            currentMb: { type: number }
+            worstCaseMb: { type: number }
+        impacted:
+          type: object
+          required: [accountsOverNewLimits, byLimit]
+          properties:
+            accountsOverNewLimits: { type: integer, minimum: 0 }
+            byLimit:
+              type: object
+              required: [buildsPerDay, apkFiles, apkStorageMb, fileDays, dataAfterSuspendDays]
+              properties:
+                buildsPerDay: { type: integer, minimum: 0 }
+                apkFiles: { type: integer, minimum: 0 }
+                apkStorageMb: { type: integer, minimum: 0 }
+                fileDays: { type: integer, minimum: 0 }
+                dataAfterSuspendDays: { type: integer, minimum: 0 }
     AdminClient:
       type: object
       required: [subscriptionId, createdAt, people, payments, note]
