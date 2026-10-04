@@ -18,7 +18,8 @@
 # usuń go, gdy niepotrzebny: docker rmi ghtest-node-tools:1. Całe repo (rodzic katalogu SRC) jest montowane jako /repo i dostaje `git init`,
 # bo test .gitignore woła `git check-ignore` względem katalogu głównego repo (kopia z `git archive` nie ma .git).
 # Na QNAP-ie nie ma nohup: w tle uruchamiaj tak: ( trap '' HUP; ALL=1 SRC=... bash ...qnap-integration.sh > log 2>&1 ) &
-# Zmienne: PG_IMAGE (domyślnie postgres:18-alpine), NODE_IMAGE (node:24-bookworm-slim), PG_MEM (512m), NODE_MEM (2g).
+# Zmienne: PG_IMAGE (domyślnie postgres:18-alpine), NODE_IMAGE (node:24-bookworm-slim), PG_MEM (512m), NODE_MEM (2g), GHTEST_PREFIX (ghtest: prefiks nazw sieci i kontenerów).
+# Działa też lokalnie (Docker Desktop): na kopii z `git archive`, np. GHTEST_PREFIX=ghlocal-x SRC=/tmp/kopia/backend bash qnap-integration.sh test/unit/x.test.ts
 set -euo pipefail
 
 SRC="${SRC:?ustaw SRC=<katalog backend z rozpakowaną gałęzią testową>}"
@@ -27,9 +28,10 @@ NODE_IMAGE="${NODE_IMAGE:-node:24-bookworm-slim}"
 PG_MEM="${PG_MEM:-512m}"
 NODE_MEM="${NODE_MEM:-2g}"
 TOOLS_IMAGE="ghtest-node-tools:1"
-NET=ghtest-net
-PG=ghtest-pg
-ND=ghtest-node
+P="${GHTEST_PREFIX:-ghtest}"   # prefiks nazw zasobów; lokalnie kilka przebiegów naraz: GHTEST_PREFIX=ghlocal-<nazwa>
+NET="$P-net"
+PG="$P-pg"
+ND="$P-node"
 
 REPO_DIR="$(cd "$SRC/.." && pwd)"
 [ -f "$SRC/package.json" ] && [ -d "$SRC/test" ] || { echo "SRC nie wygląda na katalog backend (brak package.json albo test/): $SRC" >&2; exit 1; }
@@ -52,10 +54,14 @@ trap cleanup EXIT
 
 if ! docker image inspect "$TOOLS_IMAGE" >/dev/null 2>&1; then
   echo "Buduję obraz $TOOLS_IMAGE (node + openssl, jq, git), jednorazowo..."
-  # Container Station kieruje konfigurację dockera zwykłego użytkownika do .qpkg/container-station/homes/<user>, którego to konto nie utworzy
-  # (docker build/buildx: "mkdir ...: permission denied"). Własny, tymczasowy DOCKER_CONFIG obok kopii repo, sprzątany w trapie.
-  BUILD_CFG="$(mktemp -d "$REPO_DIR.dockercfg.XXXXXX")"
-  printf 'FROM %s\nRUN apt-get update && apt-get install -y --no-install-recommends openssl jq git ca-certificates && rm -rf /var/lib/apt/lists/*\n' "$NODE_IMAGE" | DOCKER_CONFIG="$BUILD_CFG" docker build -q -t "$TOOLS_IMAGE" - >/dev/null
+  TOOLS_DOCKERFILE="$(printf 'FROM %s\nRUN apt-get update && apt-get install -y --no-install-recommends openssl jq git ca-certificates && rm -rf /var/lib/apt/lists/*' "$NODE_IMAGE")"
+  if ! printf '%s\n' "$TOOLS_DOCKERFILE" | docker build -q -t "$TOOLS_IMAGE" - >/dev/null 2>&1; then
+    # Container Station (QNAP) kieruje konfigurację dockera zwykłego użytkownika do .qpkg/container-station/homes/<user>, którego to konto nie utworzy
+    # (docker build/buildx: "mkdir ...: permission denied"). Druga próba z własnym, tymczasowym DOCKER_CONFIG obok kopii repo, sprzątanym w trapie.
+    # Pierwsza próba jest zwykła, bo pusty DOCKER_CONFIG zgubiłby np. kontekst demona Docker Desktop (Mac).
+    BUILD_CFG="$(mktemp -d "$REPO_DIR.dockercfg.XXXXXX")"
+    printf '%s\n' "$TOOLS_DOCKERFILE" | DOCKER_CONFIG="$BUILD_CFG" docker build -q -t "$TOOLS_IMAGE" - >/dev/null
+  fi
 fi
 
 docker network inspect "$NET" >/dev/null 2>&1 || docker network create "$NET" >/dev/null
