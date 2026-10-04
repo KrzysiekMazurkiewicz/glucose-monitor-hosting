@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import { z } from 'zod';
 import { createConsoleLogger } from './api/logging.js';
+import { RETENTION_DAYS_DEFAULT, readRetentionDays } from './domain/retention-days.js';
 import { HOST_SUFFIX_MAX, isValidHostSuffix } from './domain/subdomain.js';
 import { parseWindowEnv, type BuildWindow } from './services/aaps/window.js';
 import { REPO_RE } from './services/aaps/vault.js';
@@ -293,7 +294,9 @@ const schema = z.object({
   INSTANCE_CPUS: z.preprocess((v) => (v === '' || v === null ? undefined : v), z.coerce.number().min(0).max(64).optional()),
 
   GRACE_DAYS: z.coerce.number().int().default(7),
-  RETENTION_DAYS: z.coerce.number().int().default(60),
+  // Liczba całkowita. Brak = 60. Poza 30–90 zostaje w configu; odczyt limitów dociska (admin-limits).
+  // Niecałkowite (`abc`, `10.5`) nie dochodzi do zoda: readRetentionDays w loadConfig podstawia 60 i loguje ostrzeżenie.
+  RETENTION_DAYS: z.coerce.number().int().default(RETENTION_DAYS_DEFAULT),
   DELETION_WARNING_DAYS: z.coerce.number().int().default(14),
   GDPR_DELETE_DELAY_HOURS: z.coerce.number().int().default(72),
   CHECKOUT_TTL_HOURS: z.coerce.number().int().default(24),
@@ -549,8 +552,19 @@ export interface AapsConfig {
   keyRateMax: number;
 }
 
-export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
-  const e = schema.parse(env);
+export function loadConfig(
+  env: Record<string, string | undefined> = process.env,
+  warn?: (obj: unknown, msg?: string) => void,
+): AppConfig {
+  const retention = readRetentionDays(env.RETENTION_DAYS);
+  const normalized = retention.warning ? { ...env, RETENTION_DAYS: String(retention.days) } : env;
+  if (retention.warning) {
+    (warn ?? createConsoleLogger().warn)(
+      { field: 'RETENTION_DAYS', fallback: retention.days, rejected: retention.rejected },
+      retention.warning,
+    );
+  }
+  const e = schema.parse(normalized);
   const appBase = e.APP_URL.replace(/\/+$/, '');
   const contacts = contactAddresses(e.CONTACT_EMAIL_DOMAIN);
   const maxInstancesPerAccount = e.MAX_INSTANCES_PER_ACCOUNT ?? (e.FREE_PLAN_ONLY_TEST_MODE ? 3 : 5);
