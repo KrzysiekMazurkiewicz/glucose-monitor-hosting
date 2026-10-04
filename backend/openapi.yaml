@@ -1845,17 +1845,25 @@ paths:
   /v1/admin/settings/seats:
     put:
       tags: [admin]
-      summary: Ustaw limit miejsc w becie (nie poniżej zajętych, nie powyżej twardego sufitu seats.max)
-      description: 'Zapis w admin_settings.beta_seats. Obniża effectiveMaxInstances (checkout i provisioning), nie podnosi ponad seats.max (min budżetu pamięci i MAX_INSTANCES). total równy max → 200. total powyżej max → 422 validation_failed. Dotychczasowy kształt błędu zostaje: errors[{ field: total, code: max, message }] (message po angielsku, np. Must be at most N). Zmiana addytywna: obok errors, na poziomie problem+json, dochodzi pole max (ta sama liczba co seats.max). total poniżej zajętych → 422 validation_failed, errors[{ field: total, code: min, message }], bez pola max.'
+      summary: Ustaw limit miejsc w becie (0..1000, tylko właściciel; wartość z panelu zastępuje wartość startową z konfiguracji)
+      description: >
+        Zapis w admin_settings.beta_seats (`{ total, version }`), audyt `admin.seats.updated` z `from` i `to`. Tylko właściciel panelu: support i finance → 403 `forbidden`.
+        Wartość z panelu ZASTĘPUJE wartość startową z konfiguracji (min(budżet pamięci, MAX_INSTANCES)) i może ją przekroczyć: budżet pamięci węzła nie jest sufitem,
+        `seats.memoryBudget` i kalkulator pojemności pokazują skutek, a decyzja należy do właściciela. Jedyny sufit to techniczna granica pola `seats.max` (1000, ochrona przed literówką).
+        total w 0..max → 200 z pełnymi ustawieniami. total powyżej max → 422 validation_failed z `max`; błąd ma kształt addytywny: errors[{ field: total, code: max, message }] (message po angielsku). total ujemny albo nie-liczba całkowita → 422.
+        total niższy niż liczba zajętych miejsc jest dozwolony: to sufit tylko dla NOWYCH rejestracji i zakładania instancji (wolne = 0, kolejka oczekujących), istniejące instancje nie są ruszane ani zatrzymywane.
+        `version` jest opcjonalna: jeśli podana i różna od `seats.version`, 409 `stale_version` z aktualną `version` i bez zapisu (ktoś zmienił limit w międzyczasie). Pominięta = ostatni zapis wygrywa.
+        Wyjątek: MAX_INSTANCES=0 w konfiguracji serwera to zamrożenie (runbook cutoveru i tryb testowy): nowe instancje nie powstają niezależnie od panelu (`seats.frozen` = true, `seats.total` = 0), wartość z panelu zostaje zapisana i zacznie działać po zdjęciu zamrożenia.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
         required: true
-        content: { application/json: { schema: { type: object, required: [total], additionalProperties: false, properties: { total: { type: integer, minimum: 0 } } } } }
+        content: { application/json: { schema: { type: object, required: [total], additionalProperties: false, properties: { total: { type: integer, minimum: 0, description: 'Liczba miejsc w becie. 0..seats.max (1000).' }, version: { type: integer, minimum: 0, description: 'Opcjonalna kontrola współbieżnej edycji: wartość seats.version z ostatniego odczytu.' } } } } }
       responses:
         '200': { description: Ustawienia, content: { application/json: { schema: { $ref: '#/components/schemas/AdminSettings' } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
@@ -1898,6 +1906,7 @@ paths:
       description: >
         Zero zapisów i zero audytu. `limits` to częściowa symulacja (te same granice i 422 `validation_failed` co PUT, z `errors` i `bounds`).
         `accounts` to liczba całkowita od 0 do 1000000 włącznie; powyżej → 422 `validation_failed`, `errors[{field: accounts, code: max, message}]`. Pominięte = aktualna liczba kont klientów. Tylko rola admin; support i finance → 403 `forbidden`.
+        `seats` (0..1000, opcjonalne) to liczba miejsc do oceny pamięci w bloku `memory` (addytywnie); pominięte = aktualny efektywny limit miejsc. `memory` nie wpływa na status zapisu limitów APK.
         Ten sam globalny limit żądań co pozostałe trasy /v1/admin.
         `avgApkMb` i `avgBuildMinutes` z ostatnich plików i buildów (do 20). Brak danych → stała i `source: assumed`, nigdy `measured`.
         Wolne miejsce z systemu plików katalogu artefaktów. Gdy odczyt się nie uda: `diskTotalMb` i `diskFreeMb` są null, `disk.status` = `unknown` (bez zgadywania).
@@ -2229,7 +2238,7 @@ components:
           items: { type: object, properties: { field: { type: string }, code: { type: string }, message: { type: string } } }
         retryAfterSeconds: { type: integer, description: 'Dla rate_limited, refresh_throttled i backup_run_too_soon' }
         limit: { type: integer, description: 'Dla instance_limit_reached, aaps_limit_reached, aaps_key_limit_reached: obowiązujący limit' }
-        max: { type: integer, minimum: 0, description: 'Zmiana addytywna. Tylko dla 422 validation_failed na PUT /v1/admin/settings/seats, gdy total przekracza twardy sufit węzła. Pole stoi na poziomie problem+json, obok errors[{ field: total, code: max, message }]; tablica errors zostaje w dotychczasowym kształcie. Ta sama liczba co AdminSettings.seats.max.' }
+        max: { type: integer, minimum: 0, description: 'Zmiana addytywna. Tylko dla 422 validation_failed na PUT /v1/admin/settings/seats, gdy total przekracza techniczną granicę pola (1000, nie limit sprzętu). Pole stoi na poziomie problem+json, obok errors[{ field: total, code: max, message }]; tablica errors zostaje w dotychczasowym kształcie. Ta sama liczba co AdminSettings.seats.max.' }
         current: { type: integer, description: 'Tylko dla instance_limit_reached: ile instancji konto ma teraz' }
         resetsAt: { type: string, format: date-time, description: 'Tylko dla aaps_limit_reached: kiedy dzienny limit się zeruje (lokalna północ konta)' }
         cause: { enum: [not_keystore, bad_password, unsupported, no_key], description: 'Tylko dla 422 aaps_key_invalid' }
@@ -3641,8 +3650,15 @@ components:
       properties:
         seats:
           type: object
-          required: [total, taken, waitlist, max]
-          properties: { total: { type: integer }, taken: { type: integer }, waitlist: { type: integer }, max: { type: integer, minimum: 0, description: 'Twardy sufit węzła: min(budżet pamięci, MAX_INSTANCES). Liczba całkowita >= 0. Wiersz beta_seats może obniżyć seats.total, nie może go podnieść ponad max.' } }
+          required: [total, taken, waitlist, max, memoryBudget, frozen, version]
+          properties:
+            total: { type: integer, minimum: 0, description: 'Efektywny limit miejsc: ustawienie z panelu, a bez niego wartość startowa z konfiguracji min(budżet pamięci, MAX_INSTANCES). 0 przy zamrożeniu (frozen).' }
+            taken: { type: integer, minimum: 0, description: 'Zajęte miejsca: instancje tego węzła w stanie provisioning, running albo stopped (to INSTANCJE, nie konta: jedno konto może mieć kilka).' }
+            waitlist: { type: integer, minimum: 0 }
+            max: { type: integer, minimum: 0, description: 'Techniczna górna granica pola total w PUT (1000, ochrona przed literówką). To NIE jest limit sprzętu: wcześniej pole niosło sufit sprzętowy min(budżet pamięci, MAX_INSTANCES), teraz ten sufit zastępuje ustawienie z panelu (dodane addytywnie memoryBudget).' }
+            memoryBudget: { type: integer, minimum: 0, description: 'Ile instancji mieści budżet pamięci węzła: floor((NODE_MEMORY_MB − NODE_RESERVE_MB) / INSTANCE_MEM_LIMIT_MB). Podpowiedź, nie sufit: total może być wyższe, ale panel ostrzega.' }
+            frozen: { type: boolean, description: 'true, gdy w konfiguracji serwera MAX_INSTANCES=0 (zamrożenie nowych instancji). Wtedy total=0, a zapis z panelu nie ma skutku do czasu zdjęcia zamrożenia.' }
+            version: { type: integer, minimum: 0, description: 'Wersja zapisu z panelu (0 = nigdy nie zapisywano). Do przekazania w PUT dla kontroli współbieżnej edycji.' }
         prices:
           type: array
           items:
@@ -3740,9 +3756,10 @@ components:
             fileDays: { type: integer, minimum: 1, maximum: 90 }
             dataAfterSuspendDays: { type: integer, minimum: 30, maximum: 90 }
         accounts: { type: integer, minimum: 0, maximum: 1000000, description: 'Powyżej 1000000 → 422 validation_failed, errors[].field=accounts, code=max.' }
+        seats: { type: integer, minimum: 0, maximum: 1000, description: 'Liczba miejsc w becie do oceny pamięci (blok memory). Pominięte = aktualny efektywny limit miejsc. Powyżej 1000 → 422 validation_failed, errors[].field=seats, code=max.' }
     AdminLimitsPreview:
       type: object
-      required: [assumptions, disk, builders, dataAfterSuspend, impacted]
+      required: [assumptions, disk, builders, dataAfterSuspend, memory, impacted]
       properties:
         assumptions:
           type: object
@@ -3794,6 +3811,18 @@ components:
           properties:
             currentMb: { type: number }
             worstCaseMb: { type: number }
+        memory:
+          type: object
+          description: 'Pamięć węzła przy pełnych miejscach w becie. Liczone z limitów pamięci kontenerów (nie z pomiaru zużycia). Nie wchodzi do statusu zapisu limitów APK: zmiana limitów nie zmienia pamięci.'
+          required: [seats, instancesNow, perInstanceMb, usedMb, worstCaseMb, budgetMb, status]
+          properties:
+            seats: { type: integer, minimum: 0, description: 'Miejsca użyte w obliczeniu: pole seats z żądania albo aktualny efektywny limit.' }
+            instancesNow: { type: integer, minimum: 0, description: 'Zajęte teraz miejsca (instancje).' }
+            perInstanceMb: { type: integer, minimum: 1, description: 'INSTANCE_MEM_LIMIT_MB: limit pamięci jednego kontenera instancji.' }
+            usedMb: { type: number, description: 'instancesNow × perInstanceMb.' }
+            worstCaseMb: { type: number, description: 'seats × perInstanceMb: pamięć przy pełnych miejscach.' }
+            budgetMb: { type: number, minimum: 0, description: 'NODE_MEMORY_MB − NODE_RESERVE_MB (nigdy ujemny).' }
+            status: { enum: [ok, warn, over], description: 'ok poniżej 70% budżetu, warn od 70% do 100% włącznie, over powyżej 100%.' }
         impacted:
           type: object
           required: [accountsOverNewLimits, byLimit]
