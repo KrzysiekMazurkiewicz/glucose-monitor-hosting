@@ -6,13 +6,13 @@
 # Użycie (z katalogu repo, ssh po kluczu bez hasła):
 #   QNAP=krzymaz@192.168.68.140 backend/deploy/release/07-front.sh staging    # adresy instancji <nazwa>-gh.xyz-365.com (dzisiejszy układ)
 #   QNAP=krzymaz@192.168.68.140 backend/deploy/release/07-front.sh cutover    # adresy instancji <nazwa>.glucarehub.com (dopiero przy cutoverze)
-# Zmienne: QNAP (wymagana), STACK (katalog stosu na QNAP-ie), CHECK_URL (adres do sprawdzenia tytułu, domyślnie http://192.168.68.140:8088/).
+# Zmienne: QNAP (wymagana), STACK (katalog stosu na QNAP-ie), CHECK_URL (adres frontu stosu staging do sprawdzenia, domyślnie http://192.168.68.140:8089/; port 8088 to osobny kontener glucohost-preview).
 set -euo pipefail
 
 MODE="${1:-staging}"
 QNAP="${QNAP:?ustaw QNAP=użytkownik@adres}"
 STACK="${STACK:-/share/Container/glucohost-staging/backend/deploy/staging}"
-CHECK_URL="${CHECK_URL:-http://192.168.68.140:8088/}"
+CHECK_URL="${CHECK_URL:-http://192.168.68.140:8089/}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 STAGING_DIR="$HERE/../staging"
 TS="$(date +%m%d-%H%M)"
@@ -52,5 +52,9 @@ echo "=== 6/6 weryfikacja: suma index.html i tytuł strony"
 L="$(shasum -a 256 "$WEB/index.html" | cut -d' ' -f1)"
 R="$(rssh "sha256sum '$STACK/web/index.html'" | cut -d' ' -f1)"
 [ "$L" = "$R" ] && echo "index.html: sumy zgodne" || { echo "index.html: SUMY NIEZGODNE (lokalnie $L, QNAP $R)"; exit 1; }
-curl -s --max-time 10 "$CHECK_URL" | grep -o '<title>[^<]*</title>' || echo "(nie udało się odczytać tytułu z $CHECK_URL)"
+PAGE="$TMP/served.html"
+curl -s --max-time 10 "$CHECK_URL" -o "$PAGE" || true
+S="$(shasum -a 256 "$PAGE" | cut -d' ' -f1)"
+[ "$S" = "$L" ] && echo "pod $CHECK_URL serwowany jest dokładnie zbudowany index.html" || { echo "UWAGA: pod $CHECK_URL serwowany jest INNY index.html (zły adres lub port, albo nginx widzi inny katalog)"; exit 1; }
+grep -o '<title>[^<]*</title>' "$PAGE" || echo "(brak tytułu w odpowiedzi)"
 echo "Gotowe. Kopia poprzedniego frontu: $STACK/web.bak-front-$TS (cofnięcie: skopiuj jej zawartość z powrotem do web/)."

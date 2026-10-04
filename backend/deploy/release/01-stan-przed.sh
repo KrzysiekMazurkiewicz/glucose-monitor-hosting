@@ -12,6 +12,12 @@ main() {
   # Ta sama lista czterech plików compose co działający stos (z etykiety kontenera), profil real-deps.
   DC="docker compose -f $ST/docker-compose.yml -f $ST/docker-compose.test-mode.yml -f $ST/docker-compose.stripe.yml -f /share/Container/glucohost-staging/docker-compose.aaps.yml --env-file $ST/.env.staging --profile real-deps"
   cd "$ST" || exit 1
+  # Zapis stanu z wcześniejszego przebiegu nie jest kasowany: ląduje w archiwum, bo mógł być punktem odniesienia sprzed cudzego wdrożenia.
+  if ls "$SD"/przed-* >/dev/null 2>&1; then
+    ARCH="$SD/archiwum-$(date +%m%d-%H%M%S)"; mkdir -p "$ARCH"
+    for f in "$SD"/przed-* "$SD"/po-*; do [ -e "$f" ] && mv "$f" "$ARCH/"; done
+    echo "poprzedni zapis stanu przeniesiony do $ARCH"
+  fi
   echo "=== obrazy działających kontenerów api i orchestrator"
   for s in api orchestrator; do echo "$s: $(docker inspect glucohost-staging-$s-1 --format 'ID={{.Image}} tag={{.Config.Image}} start={{.State.StartedAt}} zdrowie={{if .State.Health}}{{.State.Health.Status}}{{else}}-{{end}}')"; done
   echo "=== docker compose ps"; $DC ps 2>&1 | tee "$SD/przed-compose-ps.txt"

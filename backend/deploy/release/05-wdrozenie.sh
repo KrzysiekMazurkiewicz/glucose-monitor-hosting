@@ -18,7 +18,17 @@ main() {
     docker image inspect $i:cand-$SHA >/dev/null 2>&1 || { echo "STOP: brak obrazu $i:cand-$SHA (uruchom 03)"; exit 1; }
   done
   [ -s "$SD/tag-rollback" ] || { echo "STOP: brak tagu rollback (uruchom 02)"; exit 1; }
-  echo "tag rollback: $(cat "$SD/tag-rollback")"
+  T=$(cat "$SD/tag-rollback")
+  echo "tag rollback: $T"
+  # Tag rollback musi wskazywać obrazy, na których kontenery działają TERAZ. Gdy ktoś wdrożył w międzyczasie (albo 02 nie było po ostatnim wdrożeniu),
+  # cofnięcie wróciłoby do starszego stanu, a nie do tego sprzed tego wdrożenia: wtedy STOP.
+  for pair in "api:glucohost-backend" "orchestrator:glucohost-orchestrator"; do
+    svc=${pair%%:*}; img=${pair#*:}
+    cid=$(docker inspect glucohost-staging-$svc-1 --format '{{.Image}}')
+    rid=$(docker image inspect "$img:$T" --format '{{.Id}}' 2>/dev/null)
+    [ "$cid" = "$rid" ] || { echo "STOP: $img:$T wskazuje ${rid:-brak}, a $svc działa na $cid. Tag rollback jest nieaktualny. Uruchom 02 ponownie."; exit 1; }
+  done
+  echo "tag rollback zgodny z działającymi obrazami api i orchestrator"
   echo "=== bezpiecznik: symulacja przed zmianą obrazów (oczekiwane: oba kontenery Running, bez Recreate)"
   out=$($DC --dry-run up -d --no-deps api orchestrator 2>&1)
   echo "$out" | sed -E 's/time="[^"]*" //' | sort -u

@@ -19,6 +19,9 @@ main() {
   for s in api orchestrator; do echo "$s: $(docker inspect glucohost-staging-$s-1 --format 'ID={{.Image}} tag={{.Config.Image}} start={{.State.StartedAt}} restarty={{.RestartCount}}')"; done
   echo "=== /healthz i /readyz API (wewnątrz kontenera, 127.0.0.1:3000)"
   for p in healthz readyz; do printf '%s -> ' $p; docker exec glucohost-staging-api-1 node -e "require('http').get('http://127.0.0.1:3000/$p',r=>{console.log(r.statusCode);process.exit(0)}).on('error',e=>{console.log('ERR '+e.message);process.exit(1)})"; done
+  echo "=== nginx (kontener web) -> api: /healthz i /readyz przez proxy (wykrywa nieaktualny adres api trzymany przez nginx; błąd HTTP wypisze wget)"
+  for p in healthz readyz; do printf '%s -> ' $p; docker exec glucohost-staging-web-1 wget -q -O - "http://127.0.0.1/$p" 2>&1 | head -c 200; echo; done
+  echo "port opublikowany przez web: $(docker port glucohost-staging-web-1 80/tcp 2>&1 | head -1)  (8088 to osobny kontener glucohost-preview, nie ten stos)"
   echo "=== /healthz orchestratora (wewnątrz kontenera)"
   docker exec glucohost-staging-orchestrator-1 node -e "const p=process.env.ORCHESTRATOR_HEALTH_PORT||8081; require('http').get('http://127.0.0.1:'+p+'/healthz',r=>{console.log(r.statusCode);process.exit(0)}).on('error',e=>{console.log('ERR '+e.message);process.exit(1)})"
   for c in api orchestrator; do
@@ -45,7 +48,7 @@ main() {
   echo "=== traefik/dynamic: sumy kontrolne przed -> po (bez treści)"
   ( cd "$ST/traefik/dynamic" && sha256sum *.yml ) > "$SD/po-traefik.sha"
   diff "$SD/przed-traefik.sha" "$SD/po-traefik.sha" && echo "traefik/dynamic: BEZ ZMIAN ($(wc -l < "$SD/po-traefik.sha") plików, sumy identyczne)"
-  echo "=== adres IP api przed -> po (nginx trzyma adres z chwili startu: przy zmianie sprawdź /healthz przez port 8088)"
+  echo "=== adres IP api przed -> po (nginx trzyma adres z chwili startu: przy zmianie sprawdź sekcję nginx -> api powyżej)"
   echo "przed: $(cat "$SD/przed-api-ip.txt")"
   echo "po:    $(docker inspect glucohost-staging-api-1 --format '{{range $n,$c := .NetworkSettings.Networks}}{{$n}}={{$c.IPAddress}} {{end}}')"
 }
