@@ -58,8 +58,8 @@ describe('kontrakt cofnięcia potwierdzenia', () => {
     expect(validate({ ...row, secret: 'nope' })).toBe(false);
   });
 
-  it('migracja 025 ma cofnięcie (down) i da się je wykonać, a potem nałożyć z powrotem', async () => {
-    const sql = readFileSync(new URL('../../migrations/025_alert_undo.sql', import.meta.url), 'utf8');
+  it('migracja 026 ma cofnięcie (down) i da się je wykonać, a potem nałożyć z powrotem', async () => {
+    const sql = readFileSync(new URL('../../migrations/026_alert_undo.sql', import.meta.url), 'utf8');
     const down = downStatements(sql);
     expect(down.map((s) => s.replace(/\s+/g, ' '))).toEqual([
       'ALTER TABLE alert_log DROP COLUMN IF EXISTS snooze_until;',
@@ -75,6 +75,6 @@ describe('kontrakt cofnięcia potwierdzenia', () => {
     expect(await cols()).toEqual([]);
     await h.ctx.db.query(sql);
     expect(await cols()).toEqual(['snooze_until', 'undone_at', 'undone_by']);
-    expect(readFileSync(new URL('../../docs/schema.sql', import.meta.url), 'utf8')).toContain('025_alert_undo.sql');
+    expect(readFileSync(new URL('../../docs/schema.sql', import.meta.url), 'utf8')).toContain('026_alert_undo.sql');
   });
 });

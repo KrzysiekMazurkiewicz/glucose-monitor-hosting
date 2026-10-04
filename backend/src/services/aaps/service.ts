@@ -10,6 +10,7 @@ import { audit } from '../audit.js';
 import { findLiveSub } from '../customer.js';
 import { assertEntitled } from '../plans.js';
 import { ProblemError } from '../errors.js';
+import { effectiveAdminLimits } from '../admin-limits.js';
 import { buildPkcs12, generateKeystore, KeystoreError, parseKeystore } from './keystore.js';
 import { loadQueueModel, type QueueModel } from './queue-model.js';
 import { getBuildWindow, nextWindowStartIso, windowDto } from './settings.js';
@@ -152,7 +153,7 @@ async function keysOf(q: Queryable, subscriptionId: string): Promise<AapsKeyDto[
 export async function getState(ctx: Ctx, accountId: string, subscriptionId?: string) {
   const p = await person(ctx, accountId, subscriptionId);
   const now = ctx.clock.now();
-  const cfg = ctx.config.aaps;
+  const eff = await effectiveAdminLimits(ctx);
   const model = await loadQueueModel(ctx);
   const rows = (await ctx.db.query('SELECT * FROM aaps_builds WHERE subscription_id=$1 ORDER BY created_at DESC, queue_seq DESC LIMIT 30', [p.sub.id])).rows as BuildRow[];
   const active = rows.find((r) => r.status === 'queued' || r.status === 'building') ?? null;
@@ -172,7 +173,7 @@ export async function getState(ctx: Ctx, accountId: string, subscriptionId?: str
     active: active ? buildDto(ctx, active, model) : null,
     last: last ? buildDto(ctx, last, model) : null,
     lastDone: lastDone ? buildDto(ctx, lastDone, model) : null,
-    limits: { buildsToday: u.buildsToday, buildsPerDay: cfg.buildsPerDay, resetsAt: u.resetsAt.toISOString(), storageUsedMb: mb(u.bytes), storageLimitMb: cfg.storageLimitMb, filesMax: cfg.filesMax, fileDays: cfg.fileDays },
+    limits: { buildsToday: u.buildsToday, buildsPerDay: eff.buildsPerDay, resetsAt: u.resetsAt.toISOString(), storageUsedMb: mb(u.bytes), storageLimitMb: eff.apkStorageMb, filesMax: eff.apkFiles, fileDays: eff.fileDays },
     notify: ['email'] as ('email' | 'telegram')[], // kanał Telegram nie ma po stronie backendu żadnego haka
     keys: await keysOf(ctx.db, p.sub.id), files, consentVersion: CONSENT_VERSION,
   };
@@ -319,10 +320,11 @@ export async function createBuild(ctx: Ctx, accountId: string, input: CreateBuil
       const active = (await tx.query(`SELECT 1 FROM aaps_builds WHERE subscription_id=$1 AND status IN ${ACTIVE}`, [p.sub.id])).rowCount;
       if (active) throw new ProblemError(409, 'aaps_build_active', 'This person already has a build in progress');
       const u = await usage(ctx, tx, accountId, now);
-      if (u.buildsToday >= cfg.buildsPerDay)
-        throw new ProblemError(409, 'aaps_limit_reached', `Daily build limit (${cfg.buildsPerDay}) reached`, { limit: cfg.buildsPerDay, resetsAt: u.resetsAt.toISOString() });
-      if (u.files + u.active + 1 > cfg.filesMax || u.bytes + (u.active + 1) * cfg.apkEstimateMb * 1024 * 1024 > cfg.storageLimitMb * 1024 * 1024)
-        throw new ProblemError(409, 'aaps_storage_full', 'Storage for finished APK files is full – delete an old file first', { filesMax: cfg.filesMax, storageLimitMb: cfg.storageLimitMb });
+      const eff = await effectiveAdminLimits(ctx);
+      if (u.buildsToday >= eff.buildsPerDay)
+        throw new ProblemError(409, 'aaps_limit_reached', `Daily build limit (${eff.buildsPerDay}) reached`, { limit: eff.buildsPerDay, resetsAt: u.resetsAt.toISOString() });
+      if (u.files + u.active + 1 > eff.apkFiles || u.bytes + (u.active + 1) * cfg.apkEstimateMb * 1024 * 1024 > eff.apkStorageMb * 1024 * 1024)
+        throw new ProblemError(409, 'aaps_storage_full', 'Storage for finished APK files is full – delete an old file first', { filesMax: eff.apkFiles, storageLimitMb: eff.apkStorageMb });
       const stillThere = (await tx.query('SELECT 1 FROM aaps_keys WHERE id=$1 FOR SHARE', [key.id])).rowCount;
       if (!stillThere) throw new ProblemError(404, 'aaps_key_not_found', 'No such key');
       const first: LogLine = { at: now.toISOString(), text: `Build queued (AAPS ${input.version}, ${input.variant})`, level: 'info' };

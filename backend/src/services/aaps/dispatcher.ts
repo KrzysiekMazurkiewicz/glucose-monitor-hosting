@@ -21,6 +21,7 @@ import { MAX_LOG_LINES, sanitizeLogLine } from './sanitize.js';
 import { UUID_RE, VaultError } from './vault.js';
 import type { BuildRow, LogLevel, LogLine } from './types.js';
 import { isInWindow } from './window.js';
+import { effectiveAdminLimits } from '../admin-limits.js';
 
 const LOCK_KEY = 'aaps-dispatcher';
 export const SIGNED_NAMES = ['signed.apk', 'app-signed.apk'];
@@ -86,7 +87,7 @@ async function notify(ctx: Ctx, tx: Tx, row: BuildRow, now: Date, kind: 'done' |
   // w mailu NIE ma linku do pobrania (jednorazowy link powstaje dopiero w panelu) – tylko wejście do panelu
   await enqueueEmail(tx, now, {
     to: a.email, template: kind === 'done' ? 'aaps_build_done' : 'aaps_build_failed', dedupeKey: `aaps:${row.id}:${kind}`,
-    payload: { locale: a.locale, version: row.version, ref: row.error_ref ?? undefined, fileDays: ctx.config.aaps.fileDays, panelUrl: ctx.config.appUrl },
+    payload: { locale: a.locale, version: row.version, ref: row.error_ref ?? undefined, fileDays: (await effectiveAdminLimits(ctx)).fileDays, panelUrl: ctx.config.appUrl },
   });
 }
 
@@ -174,7 +175,7 @@ async function finalize(ctx: Ctx, tx: Tx, row: BuildRow, now: Date): Promise<voi
     ctx.log.warn({ build: row.id }, 'aaps key dir was left behind by the host and has been wiped');
     await audit(tx, now, { actorType: 'system', action: 'aaps.key_dir_left_behind', entityType: 'aaps_build', entityId: row.id });
   }
-  const expires = new Date(now.getTime() + cfg.fileDays * 86_400_000);
+  const expires = new Date(now.getTime() + (await effectiveAdminLimits(ctx)).fileDays * 86_400_000);
   const logs = addLog(row, now, `Build finished: ${(st.size / 1048576).toFixed(1)} MB, SHA-256 ${sha.slice(0, 16)}…`, 'ok');
   await tx.query(
     `UPDATE aaps_builds SET status='done', stage='done', finished_at=$2, file_name=$3, file_size_bytes=$4, file_sha256=$5, file_expires_at=$6,
