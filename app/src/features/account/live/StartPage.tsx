@@ -218,7 +218,7 @@ function HeroCard({ rows, now, lang, L, daysLabel }: { rows: Row[]; now: number;
   );
 }
 
-/** a person GlucoHost gave the plan for free (admin › Special access): no countdown, no "choose a plan" – a calm "you are covered" card */
+/** a person GlucareHub gave the plan for free (admin › Special access): no countdown, no "choose a plan" – a calm "you are covered" card */
 function GrantHero({ rows, now, lang, L, daysLabel }: { rows: Row[]; now: number; lang: string; L: LiveText; daysLabel: (n: number) => string }) {
   const h = L.home;
   const c = HERO.granted;

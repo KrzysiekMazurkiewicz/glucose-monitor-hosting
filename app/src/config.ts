@@ -16,7 +16,22 @@ export interface LangOption {
   soon?: boolean;
 }
 
-const domain = import.meta.env.VITE_DOMAIN ?? 'example.test';
+/** Instance preview domain and API origin baked into `vite build` (mode production) when the variables are unset. */
+export const PRODUCTION_DOMAIN = 'glucarehub.com';
+export const PRODUCTION_API_ORIGIN = 'https://api.glucarehub.com';
+
+/** Dev, Vitest and `vite build --mode e2e` keep the placeholder so tests do not depend on the public domain. */
+export function resolveDomain(env: { VITE_DOMAIN?: string | undefined; MODE?: string | undefined }): string {
+  return env.VITE_DOMAIN ?? (env.MODE === 'production' ? PRODUCTION_DOMAIN : 'example.test');
+}
+
+/** Empty string stays empty (same origin). Only an unset variable on a production build points at the public API. */
+export function resolveApiBaseUrl(env: { VITE_API_BASE_URL?: string | undefined; MODE?: string | undefined }): string {
+  const raw = env.VITE_API_BASE_URL ?? (env.MODE === 'production' ? PRODUCTION_API_ORIGIN : '');
+  return raw.replace(/\/+$/, '');
+}
+
+const domain = resolveDomain(import.meta.env);
 
 /**
  * Domain of the addresses people write to. One value: every entry in CONTACT_EMAILS is built from it.
@@ -69,7 +84,7 @@ export function resolveBrandIsDraft(env: { VITE_BRAND_DRAFT?: string | undefined
 }
 
 export const config = {
-  brand: import.meta.env.VITE_BRAND ?? 'GlucoHost',
+  brand: import.meta.env.VITE_BRAND ?? 'GlucareHub',
   /** shows the "working name" notice bar (see resolveBrandIsDraft) */
   brandIsDraft: resolveBrandIsDraft(import.meta.env),
   domain,
@@ -85,7 +100,7 @@ export const config = {
   trialDays: 14,
   apiMode: (import.meta.env.VITE_API_MODE ?? 'mock') as 'mock' | 'http',
   /** origin of the backend ('' = same origin); every path in the http adapter starts with /v1 (see src/api/http.ts) */
-  apiBaseUrl: (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, ''),
+  apiBaseUrl: resolveApiBaseUrl(import.meta.env),
   /**
    * Session = httpOnly cookie `gh_session` (set by the backend, invisible to JS) + CSRF double submit: the backend sets the JS-readable cookie `gh_csrf`
    * (GET /v1/auth/csrf) and wants its value back in `X-CSRF-Token` on every POST/PUT/PATCH/DELETE (openapi, CONTRACT-DIFF §6.6). The front stores no token.
