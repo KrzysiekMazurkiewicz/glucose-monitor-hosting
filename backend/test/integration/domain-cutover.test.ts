@@ -341,6 +341,23 @@ describe('domain cutover (pliki Traefika + baza, bez HTTP do Nightscouta)', () =
     expect((await h.ctx.db.query(`SELECT count(*)::int AS n FROM email_outbox WHERE dedupe_key=$1 AND status='sent'`, [`domain-moved:${id}`])).rows[0].n).toBe(1);
   });
 
+  it('--renotify nie rusza maila pending ani sending', async () => {
+    await running('anna');
+    await new FileRouteWriter({ dir, baseDomain: 'old.example', hostSuffix: '-gh', entryPoint: 'web', tls: false, middlewares: ['only-npm@file'] }).writeRoute('anna');
+    const c = { ...cfg(), legacyBaseDomain: 'old.example', legacyHostSuffix: '-gh' };
+    const base = { db: h.ctx.db, writer: writer(), config: c, now: h.clock.now(), allConfirmed: true, except: ['__out_of_cutover__'] };
+    await runDomainCutover({ ...base, dryRun: false, action: 'migrate' });
+    await runDomainCutover({ ...base, dryRun: false, action: 'notify' });
+    const id = (await h.ctx.db.query(`SELECT id FROM instances WHERE subdomain='anna'`)).rows[0].id as string;
+    for (const status of ['pending', 'sending']) {
+      await h.ctx.db.query(`UPDATE email_outbox SET status=$2 WHERE dedupe_key=$1`, [`domain-moved:${id}`, status]);
+      const again = await runDomainCutover({ ...base, dryRun: false, action: 'notify', renotify: true });
+      expect(again.notified).toBe(0);
+      expect((await h.ctx.db.query(`SELECT status FROM email_outbox WHERE dedupe_key=$1`, [`domain-moved:${id}`])).rows).toEqual([{ status }]);
+      expect((await row('anna')).domain_notice_sent_at).toBeTruthy();
+    }
+  });
+
   it('--apply bez --only i bez --all-confirmed odmawia, dry-run pokazuje pominięte, wykluczona instancja stoi', async () => {
     await running('anna');
     await running('zosiam');
