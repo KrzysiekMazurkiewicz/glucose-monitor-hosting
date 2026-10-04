@@ -1,14 +1,14 @@
 // Przejście domeny Nightscoutów. Domyślnie dry-run (nic nie zapisuje). Zapis: --apply.
 // Nie startuje sam, nie woła Nightscouta po HTTP i nie rusza kontenerów.
 // Uruchamiaj jednorazowy kontener z już podstawionym nowym env, nie docker exec w starym API.
-//   npm run migrate
-//   npm run domain:cutover -- --except zosiam,mama
-//   npm run domain:cutover -- --all-confirmed --except zosiam,mama --apply
-//   npm run domain:cutover -- --only anna,beata --apply
-//   npm run domain:cutover -- --all-confirmed --except zosiam,mama --notify --apply
-//   npm run domain:cutover -- --all-confirmed --except zosiam,mama --notify --renotify --apply
-//   npm run domain:cutover -- --expire --dry-run
-//   npm run domain:cutover -- --all-confirmed --except zosiam,mama --rollback --apply
+//   node dist/scripts/migrate.js
+//   node dist/scripts/domain-cutover.js --except zosiam,mama
+//   node dist/scripts/domain-cutover.js --all-confirmed --except zosiam,mama --apply
+//   node dist/scripts/domain-cutover.js --only anna,beata --apply
+//   node dist/scripts/domain-cutover.js --all-confirmed --except zosiam,mama --notify --apply
+//   node dist/scripts/domain-cutover.js --all-confirmed --except zosiam,mama --notify --renotify --apply
+//   node dist/scripts/domain-cutover.js --expire --dry-run
+//   node dist/scripts/domain-cutover.js --all-confirmed --except zosiam,mama --rollback --apply
 // --apply bez --only albo bez --all-confirmed z denylistą kończy kodem 2, zanim otworzy bazę.
 import { loadConfig } from '../src/config.js';
 import { createPool } from '../src/db.js';

@@ -126,9 +126,14 @@ describe('dokumenty cutoveru', () => {
     expect(runbook).toMatch(/only-npm@file/);
     expect(runbook).toMatch(/--except zosiam,mama/);
     expect(runbook).toMatch(/docker exec/);
-    expect(runbook).toMatch(/npm run migrate/);
-    expect(runbook).toMatch(/VITE_INSTANCE_BASE_DOMAIN/);
-    expect(runbook).toMatch(/VITE_INSTANCE_HOST_SUFFIX/);
+    expect(runbook).toMatch(/node dist\/scripts\/migrate\.js/);
+    expect(runbook).toMatch(/node dist\/scripts\/domain-cutover\.js/);
+    expect(runbook).not.toMatch(/npm run (migrate|domain:cutover)/);
+    expect(runbook).toMatch(/\.env\.testmode/);
+    expect(runbook).toMatch(/build-front\.sh/);
+    expect(runbook).toMatch(/INSTANCE_BASE_DOMAIN=glucarehub\.com INSTANCE_HOST_SUFFIX=/);
+    expect(runbook).toMatch(/STRIPE_WEBHOOK_SECRET/);
+    expect(runbook).toMatch(/run --rm --no-deps orchestrator/);
     expect(runbook).toMatch(/CORS_ORIGIN/);
     expect(runbook).toMatch(/includeSubDomains/);
     expect(runbook).toMatch(/webhook/i);
