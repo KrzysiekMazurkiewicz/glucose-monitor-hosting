@@ -47,10 +47,14 @@ describe('restore-instances: odtworzenie instancji po przywróceniu baz na nowym
     const stored = (await h.ctx.db.query(`SELECT container_id FROM instances WHERE subdomain='rest-one'`)).rows[0] as { container_id: string };
     expect(stored.container_id).toBe(h.runtime.containers.get('ns-rest-one')!.id);
 
+    // licznik utworzeń: raz w sadze, raz po „utracie hosta”
+    const createdOnce = h.runtime.created.get('ns-rest-one');
+    expect(createdOnce).toBe(2);
+
     // drugi przebieg: nic nie tworzy ponownie, istniejący kontener zostaje
     const again = await restoreInstances(h.ctx, { apply: true });
     expect(again.results[0]).toMatchObject({ mongoTenant: 'ensured', container: 'present', route: 'published' });
-    expect(h.runtime.created.get('ns-rest-one')).toBe(1);
+    expect(h.runtime.created.get('ns-rest-one')).toBe(createdOnce);
     expect(h.runtime.containers.size).toBe(1);
   });
 
