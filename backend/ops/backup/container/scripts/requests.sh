@@ -36,17 +36,10 @@ do_delete() {
     log "delete odrzucone (ostatnia kopia)"
     return
   fi
+  # Only the local disk (A). The off-site repository B is never touched here: its own retention is the only thing that removes snapshots
+  # from it, so one mistaken click in the panel cannot delete the only off-site copy.
   fail=""
   ra forget "$snap" >>"$PRIVATE/last.err" 2>&1 || fail="dysk zewnętrzny"
-  if b_enabled; then
-    local B bsnap b
-    B=$(rb snapshots --host "$HOSTTAG" --json 2>>"$PRIVATE/last.err") || B='[]'
-    bsnap=$(printf '%s' "$B" | jq -r --arg s "$snap" 'map(select(.id==$s or .original==$s)) | .[].id')
-    while IFS= read -r b; do
-      [ -n "$b" ] || continue
-      rb forget "$b" >>"$PRIVATE/last.err" 2>&1 || fail="${fail:+$fail, }Google Drive"
-    done <<< "$bsnap"
-  fi
   refresh_manifest || true
   if [ -n "$fail" ]; then
     req_result delete "$id" error "nie udało się usunąć: $fail"
