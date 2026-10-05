@@ -348,7 +348,7 @@ export async function pollGlucose(ctx: Ctx, opts: { budgetMs?: number } = {}): P
         await ctx.db.query(
           `INSERT INTO glucose_snapshots(instance_id, error, error_at, updated_at) VALUES ($1,$2,$3,$3)
            ON CONFLICT (instance_id) DO UPDATE SET error=EXCLUDED.error, error_at=EXCLUDED.error_at, updated_at=EXCLUDED.updated_at`,
-          [row.id, (e as Error).message.slice(0, 300), ctx.clock.now()],
+          [row.id, clipText(String((e as Error)?.message ?? e), 300), ctx.clock.now()], // komunikat bywa z treści odpowiedzi (np. U+0000 z błędu JSON): bez czyszczenia zapis błędu padał, a z nim wątek ticku
         );
       }
     }
