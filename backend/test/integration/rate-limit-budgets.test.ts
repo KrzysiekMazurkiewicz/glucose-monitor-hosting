@@ -116,8 +116,11 @@ describe('budżety limitu żądań (P4)', () => {
   it('GET /v1/admin/rate-limits: odpowiedzi 429 per wzorzec trasy z ostatniej godziny, tylko dla admina z 2FA', async () => {
     h = await createHarness({ env: env({ RATE_LIMIT_READ_MAX: '2', RATE_LIMIT_MAX: '1000' }) });
     const u = await h.signup();
+    // Osobna sesja = osobny budżet odczytów: sesja `u` jest po pętli niżej wyczerpana (max 2), a limiter działa przed sprawdzeniem
+    // uprawnień, więc zapytanie o /v1/admin/rate-limits tą samą sesją dałoby 429 zamiast 403.
+    const other = await h.signup();
     for (let i = 0; i < 5; i++) await h.api('GET', '/v1/me/glucose', { token: u.token, headers: IP });
-    expect((await h.api('GET', '/v1/admin/rate-limits', { token: u.token })).status).toBe(403);
+    expect((await h.api('GET', '/v1/admin/rate-limits', { token: other.token })).status).toBe(403);
     const admin = await makeAdmin(h);
     const r = await h.api('GET', '/v1/admin/rate-limits', { token: admin });
     expect(r.status).toBe(200);
