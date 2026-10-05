@@ -5,7 +5,7 @@ import { useWizard } from './WizardContext';
 /**
  * Does this order have to name a country (step 1)?
  *  - `ask`: a new account, or a signed-in one that has none: the field is shown and must be filled; the sign-up / checkout saves it;
- *  - `created`: the account was created by this wizard, the country went with the sign-up: the field is shown, locked;
+ *  - `created`: the account was created by this wizard, the country went with the sign-up: the field is shown, a change is a correction (PUT /v1/me/country);
  *  - `known`: a signed-in account that has a country: nothing to ask;
  *  - `loading`: the session is still loading.
  */

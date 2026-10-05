@@ -56,8 +56,11 @@ export interface MockFlags {
   confirmHold: boolean;
   /** GET /v1/country/hint answers this country (`source: 'language'`); null = no hint. Undefined (a database saved by an older build) = PL. */
   countryHint?: string | null;
-  /** countries whose region does not take people yet (backend: a `preparing` region): sign-up and checkout answer 409 `region_not_open`. Undefined = US and CA. */
-  closedCountries?: string[];
+  /**
+   * countries whose region does not take people yet, as country → region key (backend: `region_countries` rows of a `preparing` region): sign-up, checkout and
+   * the correction of the country answer 409 `region_not_open` with that region. Undefined = DEFAULT_CLOSED_COUNTRIES.
+   */
+  closedCountries?: Record<string, string>;
   latencyMs: number;
   stepMs: number;
   /** delay between paying at the mock Stripe page and the "webhook" that confirms it */
@@ -239,6 +242,9 @@ export interface Db {
   /** demo / tests: the server has no VAPID keys (GET /me/onboarding pushPublicKey=null; the app step counts the standalone mode) */
   pushOff?: boolean;
 }
+
+/** US and CA are mapped to the `us-east` region, which is `preparing` (migration 037) */
+export const DEFAULT_CLOSED_COUNTRIES: Readonly<Record<string, string>> = { US: 'us-east', CA: 'us-east' };
 
 export const DEFAULT_FLAGS: MockFlags = {
   offline: false,

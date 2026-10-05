@@ -38,7 +38,7 @@ describe('mock API: sign-up with a country', () => {
 
   it('a value that is not a country is 422 validation_error on the field `country`, and no account is created', async () => {
     const api = makeApi();
-    for (const country of ['ZZ', 'XX', 'T1', 'EU', 'Poland', '']) {
+    for (const country of ['ZZ', 'XX', 'T1', 'EU', 'Poland', '', 'ß', 'ﬁ']) {
       const e = await caught(api.signup(signupBody({ country })));
       expect(e, country).toMatchObject({ problem: { code: 'validation_error', status: 422 } });
       expect(e?.problem.errors?.[0]?.field).toBe('country');
@@ -57,8 +57,8 @@ describe('mock API: sign-up with a country', () => {
   });
 
   it('the closed countries are data of the scenario: a country the server adds is refused, and the UI list is not the authority', async () => {
-    const api = makeApi((db) => void (db.flags.closedCountries = ['BR']));
-    expect(await caught(api.signup(signupBody({ country: 'BR' })))).toMatchObject({ problem: { code: 'region_not_open', country: 'BR' } });
+    const api = makeApi((db) => void (db.flags.closedCountries = { BR: 'sa-east' }));
+    expect(await caught(api.signup(signupBody({ country: 'BR' })))).toMatchObject({ problem: { code: 'region_not_open', country: 'BR', region: 'sa-east' } });
     await api.signup(signupBody({ country: 'US' }, 'us.user@example.com')); // not closed in this scenario
     expect((await api.getMe()).country).toBe('US');
   });
@@ -110,6 +110,88 @@ describe('mock API: checkout and the country of the account', () => {
     const e = await caught(api.checkout(order({ country: 'ZZ' }), 'country-key-0006'));
     expect(e).toMatchObject({ problem: { code: 'validation_error', status: 422 } });
     expect(e?.problem.errors?.[0]?.field).toBe('country');
+  });
+});
+
+describe('mock API: checkout judges the country where the backend does, and saves it only when the order goes through', () => {
+  it('a closed country is refused before the subdomain is looked at: region_not_open, not subdomain_taken', async () => {
+    const api = makeApi();
+    await api.signup(signupBody());
+    const e = await caught(api.checkout(order({ country: 'US', subdomain: 'kasia-cgm' }), 'country-key-0010')); // kasia-cgm is taken in the demo data
+    expect(e).toMatchObject({ problem: { code: 'region_not_open', country: 'US', region: 'us-east' } });
+    expect(await caught(api.checkout(order({ subdomain: 'kasia-cgm' }), 'country-key-0011'))).toMatchObject({ problem: { code: 'subdomain_taken' } });
+  });
+
+  it('an order that fails later (subdomain taken) saves no country on the account', async () => {
+    const api = makeApi();
+    await api.signup(signupBody());
+    expect(await caught(api.checkout(order({ country: 'DE', subdomain: 'kasia-cgm' }), 'country-key-0012'))).toMatchObject({ problem: { code: 'subdomain_taken' } });
+    expect((await api.getMe()).country).toBeNull();
+  });
+
+  it('an order refused for an unpaid person (outstanding_payment) saves no country on the account', async () => {
+    const api = makeApi((db) => {
+      seedCustomer(db, { status: 'suspended' });
+      db.account!.country = null;
+    });
+    expect(await caught(api.checkout(order({ country: 'DE' }), 'country-key-0013'))).toMatchObject({ problem: { code: 'outstanding_payment' } });
+    expect((await api.getMe()).country).toBeNull();
+  });
+
+  it('the region in region_not_open is the one the data says, not a fixed one', async () => {
+    const api = makeApi((db) => void (db.flags.closedCountries = { PL: 'eu-test' }));
+    await api.signup(signupBody());
+    expect(await caught(api.checkout(order({ country: 'PL' }), 'country-key-0014'))).toMatchObject({ problem: { code: 'region_not_open', country: 'PL', region: 'eu-test' } });
+  });
+});
+
+describe('mock API: PUT /v1/me/country', () => {
+  it('sets the country of an account that has none; the same value again is not a change', async () => {
+    const api = makeApi();
+    await api.signup(signupBody());
+    expect(await api.setCountry(' cz ')).toEqual({ country: 'CZ' });
+    expect((await api.getMe()).country).toBe('CZ');
+    expect(await api.setCountry('CZ')).toEqual({ country: 'CZ' });
+  });
+
+  it('corrects the country before the first person exists', async () => {
+    const api = makeApi();
+    await api.signup(signupBody({ country: 'SK' }));
+    expect(await api.setCountry('uk')).toEqual({ country: 'GB' });
+    expect((await api.getSession()).country).toBe('GB');
+  });
+
+  it('is locked once a person exists: 409 country_locked, and the country stays', async () => {
+    const api = makeApi();
+    await api.signup(signupBody({ country: 'PL' }));
+    await api.checkout(order(), 'country-key-0020'); // a pending order is a person already
+    expect(await caught(api.setCountry('DE'))).toMatchObject({ problem: { code: 'country_locked', status: 409 } });
+    expect((await api.getMe()).country).toBe('PL');
+    expect(await api.setCountry('PL')).toEqual({ country: 'PL' }); // the value it has is not a change
+  });
+
+  it('an account without a country (from before the field) can set it even with people', async () => {
+    const api = makeApi((db) => {
+      seedCustomer(db);
+      db.account!.country = null;
+    });
+    expect(await api.setCountry('DE')).toEqual({ country: 'DE' });
+    expect(await caught(api.setCountry('PL'))).toMatchObject({ problem: { code: 'country_locked' } });
+  });
+
+  it('refuses a country whose region is not open, with the region from the data, and a value that is not a country', async () => {
+    const api = makeApi((db) => void (db.flags.closedCountries = { CA: 'ca-central' }));
+    await api.signup(signupBody({ country: 'PL' }));
+    expect(await caught(api.setCountry('ca'))).toMatchObject({ problem: { code: 'region_not_open', country: 'CA', region: 'ca-central' } });
+    const bad = await caught(api.setCountry('ß'));
+    expect(bad).toMatchObject({ problem: { code: 'validation_error', status: 422 } });
+    expect(bad?.problem.errors?.[0]?.field).toBe('country');
+    expect((await api.getMe()).country).toBe('PL');
+  });
+
+  it('needs a customer session: 401 without one, 403 for an administrator', async () => {
+    expect(await caught(makeApi().setCountry('PL'))).toMatchObject({ problem: { status: 401 } });
+    expect(await caught(makeApi((db) => seedAdmin(db)).setCountry('PL'))).toMatchObject({ problem: { status: 403, code: 'forbidden' } });
   });
 });
 

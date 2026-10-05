@@ -39,6 +39,7 @@ import type {
   BackupsDto,
   CheckoutResponseDto,
   CountryHintDto,
+  CountryResultDto,
   ExportDto,
   MeDto,
   PlansCatalogDto,
@@ -363,6 +364,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     },
 
     getMe: (o) => get<MeDto>('/me', o),
+    setCountry: (country) => request<CountryResultDto>('PUT', '/me/country', { body: { country } }),
     getSubscription: (o) => get<SubscriptionDto>(`/me/subscription${subQ(o?.subscriptionId)}`, o),
     checkout: (req, key) => post<CheckoutResponseDto>('/checkout', req, key),
     renew: (req, key, subscriptionId) => post<RenewResponseDto>(`/me/renew${subQ(subscriptionId)}`, req, key),

@@ -62,6 +62,26 @@ describe('the country on the wire', () => {
   });
 });
 
+describe('PUT /v1/me/country', () => {
+  it('sends {country} with the CSRF token (it is a mutation of the signed-in account) and returns {country}', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json({ country: 'DE' }));
+    expect(await createHttpApi({ fetchImpl }).setCountry('de')).toEqual({ country: 'DE' });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe('/v1/me/country');
+    expect(calls[0]?.init.method).toBe('PUT');
+    expect(bodyOf(calls[0])).toEqual({ country: 'de' }); // the server normalizes
+    expect(hdr(calls[0])['X-CSRF-Token']).toBe('csrf-test');
+    expect(hdr(calls[0])['Idempotency-Key']).toBeUndefined();
+  });
+
+  it('409 country_locked and 409 region_not_open come back as problems the form can read', async () => {
+    const locked = fakeFetch(() => json({ type: 'https://glucarehub.com/problems/country-locked', title: 'Conflict', status: 409, code: 'country_locked' }, 409, 'application/problem+json'));
+    expect(toProblem(await createHttpApi({ fetchImpl: locked.fetchImpl }).setCountry('DE').catch((e: unknown) => e))).toMatchObject({ status: 409, code: 'country_locked' });
+    const closed = fakeFetch(() => json({ type: 'https://glucarehub.com/problems/region-not-open', title: 'Conflict', status: 409, code: 'region_not_open', country: 'US', region: 'us-east' }, 409, 'application/problem+json'));
+    expect(toProblem(await createHttpApi({ fetchImpl: closed.fetchImpl }).setCountry('US').catch((e: unknown) => e))).toMatchObject({ code: 'region_not_open', country: 'US', region: 'us-east' });
+  });
+});
+
 describe('GET /v1/me and the session view', () => {
   const me = (country: unknown, role = 'customer') => json({ id: 'a', email: 'x@y.test', role, country, subscription: null, instance: null });
 

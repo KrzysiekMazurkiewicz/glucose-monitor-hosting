@@ -43,7 +43,10 @@ export function StepPlan() {
         window.requestAnimationFrame(() => document.getElementById(F.country)?.focus());
         return;
       }
-      if (isClosedCountry(country, refusedCountries)) return; // the waiting-list notice is on screen
+      if (isClosedCountry(country, refusedCountries)) {
+        if (!draft.country) update({ country }); // the notice is shown from the draft: the answer that came in with the click has to be in it
+        return;
+      }
     }
     if (draft.plan === 'plus') update({ period: 'year' });
     nav(existing ? '/order/3' : '/order/2');

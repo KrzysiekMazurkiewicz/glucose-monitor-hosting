@@ -32,9 +32,14 @@ export function isCountryCode(value: string): boolean {
   return COUNTRY_CODES.includes(value);
 }
 
-/** The backend's normalization (domain/country.ts): trimmed, upper case, `UK` read as `GB`; null when it is not a country. */
+/**
+ * The backend's normalization (domain/country.ts): trimmed, exactly two ASCII letters, upper case, `UK` read as `GB`; null when it is not a country.
+ * The shape is checked before the case is changed: `toUpperCase` turns `ß` into SS, `ﬁ` into FI, `ıt` into IT and `ſk` into SK, which are countries.
+ */
 export function normalizeCountry(raw: string): string | null {
-  const code = raw.trim().toUpperCase();
+  const trimmed = raw.trim();
+  if (!/^[A-Za-z]{2}$/.test(trimmed)) return null;
+  const code = trimmed.toUpperCase();
   const iso = code === 'UK' ? 'GB' : code;
   return isCountryCode(iso) ? iso : null;
 }

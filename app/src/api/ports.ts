@@ -37,6 +37,7 @@ import type {
   CheckoutRequest,
   CheckoutResponseDto,
   CountryHintDto,
+  CountryResultDto,
   DeleteAccountResultDto,
   RemoveInstanceResultDto,
   ExportDto,
@@ -196,6 +197,12 @@ export interface GlucoApi {
   initSession(): Promise<void>;
   /** POST /v1/auth/logout – customer and admin; revokes ALL tokens of the account server-side (token_version); a 401 (token already dead) is not an error */
   logout(): Promise<void>;
+  /**
+   * PUT /v1/me/country `{ country }` → `{ country }` (normalized). Allowed while the account has no country or no person yet; afterwards 409 `country_locked`
+   * (support changes it). 409 `region_not_open` for a country whose region takes no people yet (US, CA), 422 `validation_error` on `country`.
+   * The wizard calls it when the customer corrects the country after the wizard created the account and before the first person exists.
+   */
+  setCountry(country: string): Promise<CountryResultDto>;
   /** GET /v1/me folded into the UI session view (`role` customer | admin is always present) */
   getSession(o?: CallOptions): Promise<SessionDto>;
 

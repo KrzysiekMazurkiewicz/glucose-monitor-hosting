@@ -165,7 +165,10 @@ interface WizardCtx {
    * Resolves to the suggestion, null when there is none or the request failed (a failed hint is no hint).
    */
   requestCountryHint: () => Promise<string | null>;
-  /** the chosen country; when none is chosen yet, waits for the hint (a quick click on "Continue" must not beat the answer) and returns what ends up chosen, '' = nothing */
+  /**
+   * The chosen country, '' = nothing. Only while the suggestion is still on its way does an empty field wait for it (a quick click on "Continue" must not beat the
+   * answer); once the suggestion is in, an empty field is the customer's own choice and stays empty.
+   */
   ensureCountry: () => Promise<string>;
   /** countries the server refused with 409 `region_not_open` in this session (the waiting list is shown for them, also when they are not on the built-in list) */
   refusedCountries: string[];
@@ -202,6 +205,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   const [refusedCountries, setRefusedCountries] = useState<string[]>([]);
   const [countryError, setCountryError] = useState(false);
   const hintRequest = useRef<Promise<string | null> | null>(null);
+  const hintState = useRef<'idle' | 'pending' | 'done'>('idle');
 
   // Currency starts as the API hint (`suggestedCurrency`), applied once plans load. A choice the customer makes stays.
   const draft = stored;
@@ -210,27 +214,39 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     writeJson(session(), KEY, stored);
   }, [stored]);
 
-  const latestCountry = useRef(stored.country);
+  // the draft as the last render and the last pre-fill left it (read by the async functions below, which must not see a stale copy)
+  const draftRef = useRef(stored);
   useEffect(() => {
-    latestCountry.current = stored.country;
+    draftRef.current = stored;
   });
 
   const requestCountryHint = useCallback((): Promise<string | null> => {
-    hintRequest.current ??= api.getCountryHint().then(
-      (hint) => hint.country,
-      () => null,
-    ).then((country) => {
-      setSuggestedCountry(country);
-      // only an empty field is pre-filled; once the account exists its country is not up to the wizard any more
-      if (country) setDraft((d) => (d.country || d.accountCreated !== null ? d : { ...d, country }));
-      return country;
-    });
+    if (!hintRequest.current) {
+      hintState.current = 'pending';
+      hintRequest.current = api.getCountryHint().then(
+        (hint) => hint.country,
+        () => null,
+      ).then((country) => {
+        hintState.current = 'done';
+        setSuggestedCountry(country);
+        // only an empty field is pre-filled (what the customer picked meanwhile stays); once the account exists its country is not up to the suggestion
+        const d = draftRef.current;
+        if (country && !d.country && d.accountCreated === null) {
+          draftRef.current = { ...d, country };
+          setDraft((cur) => (cur.country || cur.accountCreated !== null ? cur : { ...cur, country }));
+        }
+        return country;
+      });
+    }
     return hintRequest.current;
   }, [api]);
   const ensureCountry = useCallback(async (): Promise<string> => {
-    if (latestCountry.current) return latestCountry.current;
+    if (draftRef.current.country) return draftRef.current.country;
+    // the suggestion is in and the field is empty: that is the customer's own choice (they cleared it), and it stays empty
+    if (hintState.current === 'done') return '';
+    // the suggestion is still on its way: wait for it
     const suggested = await requestCountryHint();
-    return latestCountry.current || suggested || '';
+    return draftRef.current.country || suggested || '';
   }, [requestCountryHint]);
   const refuseCountry = useCallback((country: string) => setRefusedCountries((c) => (c.includes(country) ? c : [...c, country])), []);
 
@@ -279,6 +295,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     setServerSubdomainReason(null);
     setCountryError(false);
     hintRequest.current = null; // a clean draft asks for the hint again
+    hintState.current = 'idle';
     setDraft(defaultDraft(i18n.language));
   }, [i18n.language]);
 

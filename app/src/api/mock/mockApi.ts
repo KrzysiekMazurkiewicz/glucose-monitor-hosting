@@ -1,6 +1,6 @@
 import { withAccess } from '../access';
 import { config, instanceUrl } from '@/config';
-import { normalizeCountry, WAITLIST_COUNTRIES } from '@/lib/countries';
+import { normalizeCountry } from '@/lib/countries';
 import { addDaysIso, addMonthsIso } from '@/lib/format';
 import { sleep } from '@/lib/async';
 import { ApiError, makeProblem, networkProblem } from '../problem';
@@ -38,6 +38,7 @@ import type {
   CheckoutRequest,
   CheckoutResponseDto,
   CountryHintDto,
+  CountryResultDto,
   DeleteAccountResultDto,
   RemoveInstanceResultDto,
   ExportDto,
@@ -166,7 +167,7 @@ import { PAYMENT_METHOD_TYPES, canTransition } from '../types';
 import { emitSessionExpired } from '@/lib/sessionEvents';
 import { FEATURE_CATALOG, INCIDENTS, METHOD_CURRENCY_RESTRICTIONS, MIN_CHARGE, RESERVED_SUBDOMAINS, capabilities, cloneCatalog, enabledMethods, methodMode, paymentMethods, plansResponse, resolveOffer, yearlyHintMinor, type CatalogPlan, type ResolvedOffer } from './catalog';
 import type { CheckoutKind, CheckoutRec, Db } from './db';
-import { nextId } from './db';
+import { DEFAULT_CLOSED_COUNTRIES, nextId } from './db';
 import { DEMO_EMAIL, RETENTION_DAYS, entitlementsOf, invoicePdfUrl, makeBackups, seedCustomer, subscriptionPlan } from './seed';
 import { emailOk, subdomainProblem } from '@/lib/validation';
 import { ICE_DEFAULT_PUBLIC, ICE_LIMITS, icePublicOf, normalizeIcePhone } from '@/lib/ice';
@@ -617,11 +618,11 @@ export class MockApi implements GlucoApi {
     return country as string;
   }
 
-  /** the backend's `assertCountryOpen`: a country whose region does not take people yet is 409 `region_not_open`; nothing is created */
+  /** the backend's `assertCountryOpen`: a country whose region does not take people yet is 409 `region_not_open` (with the region from the data); nothing is created */
   private assertCountryOpen(country: string | null | undefined): void {
-    if (country && (this.db.flags.closedCountries ?? WAITLIST_COUNTRIES).includes(country)) {
-      fail('region_not_open', 409, 'GlucareHub does not serve this country yet: join the waiting list', { country, region: 'us-east' });
-    }
+    if (!country) return;
+    const region = (this.db.flags.closedCountries ?? DEFAULT_CLOSED_COUNTRIES)[country];
+    if (region !== undefined) fail('region_not_open', 409, 'GlucareHub does not serve this country yet: join the waiting list', { country, region });
   }
 
   async joinWaitlist(req: JoinWaitlistRequest): Promise<WaitlistResultDto> {
@@ -831,6 +832,27 @@ export class MockApi implements GlucoApi {
   }
 
   /**
+   * PUT /v1/me/country (backend `setOwnCountry`): allowed while the account has no country (also with people: accounts from before the field) or no person yet;
+   * then 409 `country_locked`. The same value again changes nothing. A country whose region is not open is 409 `region_not_open`, a non-country is 422.
+   */
+  async setCountry(country: string): Promise<CountryResultDto> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const next = this.countryInput(country) as string;
+    const account = this.db.account;
+    const from = account?.country ?? null;
+    if (from === next) return { country: next };
+    if (from !== null && this.slots().some((x) => x.subscription.status !== 'deleted')) {
+      fail('country_locked', 409, 'The country can no longer be changed here: contact support');
+    }
+    this.assertCountryOpen(next);
+    if (account) account.country = next;
+    this.persist(this.db);
+    return { country: next };
+  }
+
+  /**
    * GET /v1/me/subscription. `entitlements[]` is what the account menu reads.
    * `screen_*` keys are mocked here until the backend `features` table lists them;
    * `aaps_build` is the real AAPS key.
@@ -906,11 +928,10 @@ export class MockApi implements GlucoApi {
       if (bad) fail('subdomain_invalid', 422, `Subdomain is not allowed: ${bad}`, { detail: `Subdomain is not allowed: ${bad}`, reason: bad });
       const sd = req.subdomain.trim().toLowerCase();
       if (RESERVED_SUBDOMAINS.includes(sd)) fail('subdomain_invalid', 422, 'Subdomain is not allowed: reserved', { detail: 'Subdomain is not allowed: reserved', reason: 'reserved' });
-      if (db.adminCustomers.some((c) => c.subdomain === sd)) fail('subdomain_taken', 409, 'Subdomain is already taken');
-      // the country of the account (backend countryForCheckout): its own wins; the one in the order fills an account that has none; a closed region refuses the order
+      // the country of the account (backend countryForCheckout, before the checks that follow): its own wins, else the one in the order; a closed region refuses the order
       const country = db.account?.country ?? orderCountry ?? null;
       this.assertCountryOpen(country);
-      if (db.account && !db.account.country && country) db.account.country = country;
+      if (db.adminCustomers.some((c) => c.subdomain === sd)) fail('subdomain_taken', 409, 'Subdomain is already taken');
       if (!live) {
         if (all.some((x) => x.status === 'past_due' || x.status === 'suspended' || x.deletionScheduled)) {
           fail('outstanding_payment', 409, 'Settle the unpaid instance first');
@@ -926,6 +947,8 @@ export class MockApi implements GlucoApi {
         }
       }
       if (!live && db.capacity.taken >= db.capacity.total) fail('capacity_full', 409, 'No free slots – join the waitlist');
+      // the order goes through: an account that had no country keeps the one it ordered with (a refused order saves nothing, as the backend rolls the transaction back)
+      if (db.account && !db.account.country && country) db.account.country = country;
       const method: PaymentMethodType = req.method ?? 'card';
       const billingMode = this.billingModeFor(method, plan);
       const free = plan.priceMinor === 0;

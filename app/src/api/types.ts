@@ -403,6 +403,11 @@ export interface WaitlistResultDto {
   position: number;
 }
 
+/** PUT /v1/me/country → 200 `{ country }`: the saved country, normalized (`UK` is `GB`) */
+export interface CountryResultDto {
+  country: string;
+}
+
 /** GET /v1/country/hint – where the visitor probably is (`CF-IPCountry`, then the region of `Accept-Language`); only a suggestion for the form, nothing is stored */
 export interface CountryHintDto {
   country: string | null;

@@ -1,7 +1,8 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { seedCustomer } from '@/api/mock/seed';
+import { ApiError, makeProblem } from '@/api/problem';
+import { DEMO_EMAIL, seedCustomer } from '@/api/mock/seed';
 import i18n from '@/i18n';
 import { redirect } from '@/lib/redirect';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
@@ -27,6 +28,13 @@ async function fillNightscout(user: User, sub: string) {
 
 const next = (user: User) => user.click(screen.getByRole('button', { name: /continue/i }));
 const countryField = () => screen.findByLabelText('Country') as Promise<HTMLSelectElement>;
+const placeholder = () => screen.getByRole('option', { name: 'Choose your country' });
+const renewBox = () => screen.getByRole('checkbox', { name: /trial ends automatically/i });
+/** the draft as the wizard keeps it in the session storage */
+const draftOf = () => JSON.parse(window.sessionStorage.getItem('gh-wizard-v2') ?? '{}') as { country?: string; accountCreated?: string | null };
+/** a wizard that has created the account (the sign-up went through) and is back on step 1 */
+const seedCreated = (email: string, country = 'PL') => window.sessionStorage.setItem('gh-wizard-v2', JSON.stringify({ plan: 'trial', country, email, accountCreated: email, subdomain: 'created-sub' }));
+const accountOf = (email: string, country: string | null) => ({ id: 'acc_created', email, locale: 'en', timezone: 'UTC', country, createdAt: new Date().toISOString() });
 
 /** the free plan up to the payment step, past a country that is already chosen */
 async function toPaymentStep(user: User, sub: string) {
@@ -133,6 +141,46 @@ describe('step 1: the country field', () => {
     expect(await screen.findByText('Choose your country.')).toBeInTheDocument();
     expect(select).toHaveValue('');
   });
+
+  it('a customer who clears the suggested country is asked for one: "Continue" does not slip through to step 2 with an empty field', async () => {
+    const user = userEvent.setup();
+    const { router } = renderApp('/order/1');
+    const select = await countryField();
+    await waitFor(() => expect(select).toHaveValue('PL'));
+    await user.selectOptions(select, placeholder());
+    expect(select).toHaveValue('');
+    await waitFor(() => expect(screen.getByRole('button', { name: /continue/i })).toBeEnabled());
+    await next(user);
+    expect(await screen.findByText('Choose your country.')).toBeInTheDocument();
+    await waitFor(() => expect(select).toHaveFocus());
+    expect(select).toHaveAttribute('aria-invalid', 'true');
+    expect(router.state.location.pathname).toBe('/order/1');
+    // and the empty choice stays the customer's: nothing puts the suggestion back
+    expect(select).toHaveValue('');
+  });
+
+  it('a click that beats the suggestion still takes the suggestion, once; after that an empty field is a choice', async () => {
+    const user = userEvent.setup();
+    const api = makeApi();
+    const hint = api.getCountryHint.bind(api);
+    vi.spyOn(api, 'getCountryHint').mockImplementation(async (o) => {
+      await new Promise((r) => setTimeout(r, 60));
+      return hint(o);
+    });
+    const { router } = renderApp('/order/1', api);
+    await waitFor(() => expect(screen.getByRole('button', { name: /continue/i })).toBeEnabled());
+    await next(user); // before the answer: waits for it and goes on with Poland
+    await waitFor(() => expect(router.state.location.pathname).toBe('/order/2'));
+    await act(async () => {
+      await router.navigate('/order/1');
+    });
+    const select = await countryField();
+    expect(select).toHaveValue('PL');
+    await user.selectOptions(select, placeholder());
+    await next(user); // the answer is in: the empty field is asked for, not refilled
+    expect(await screen.findByText('Choose your country.')).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe('/order/1');
+  });
 });
 
 describe('step 1: a country that is not open yet', () => {
@@ -147,6 +195,34 @@ describe('step 1: a country that is not open yet', () => {
     await user.selectOptions(await countryField(), 'DE');
     expect(screen.queryByTestId('country-closed')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /continue/i })).toBeEnabled();
+  });
+
+  it('a customer who clears a suggested closed country gets the question, not a button that does nothing', async () => {
+    const user = userEvent.setup();
+    const { router } = renderApp('/order/1', makeApi((db) => void (db.flags.countryHint = 'US')));
+    await screen.findByTestId('country-closed');
+    await user.selectOptions(await countryField(), placeholder());
+    expect(screen.queryByTestId('country-closed')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: /continue/i })).toBeEnabled());
+    await next(user);
+    expect(await screen.findByText('Choose your country.')).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe('/order/1');
+  });
+
+  it('a click that beats a suggestion that is a closed country ends on the waiting-list notice (the answer goes into the draft)', async () => {
+    const user = userEvent.setup();
+    const api = makeApi((db) => void (db.flags.countryHint = 'US'));
+    const hint = api.getCountryHint.bind(api);
+    vi.spyOn(api, 'getCountryHint').mockImplementation(async (o) => {
+      await new Promise((r) => setTimeout(r, 60));
+      return hint(o);
+    });
+    const { router } = renderApp('/order/1', api);
+    await waitFor(() => expect(screen.getByRole('button', { name: /continue/i })).toBeEnabled());
+    await next(user);
+    expect(await screen.findByTestId('country-closed')).toHaveTextContent('(United States)');
+    expect(router.state.location.pathname).toBe('/order/1');
+    expect(draftOf().country).toBe('US');
   });
 
   it('Canada is on the list too, and the notice names it', async () => {
@@ -175,7 +251,7 @@ describe('step 1: a country that is not open yet', () => {
 
   it('the server is the authority: a country it refuses (here Poland) at the payment sends the order to the waiting list, with that country', async () => {
     const user = userEvent.setup();
-    const api = makeApi((db) => void (db.flags.closedCountries = ['PL']));
+    const api = makeApi((db) => void (db.flags.closedCountries = { PL: 'eu-test' }));
     const { router } = renderApp('/order/1', api);
     await toPaymentStepFrom(user, router);
     await user.click(screen.getByRole('checkbox', { name: /trial ends automatically/i }));
@@ -230,18 +306,120 @@ describe('the account decides when it has a country', () => {
     expect(api.getDb().account?.country).toBe('SK');
   });
 
-  it('once the wizard has created the account, the field is locked and says why', async () => {
-    const email = 'locked.user@example.com';
-    window.sessionStorage.setItem('gh-wizard-v2', JSON.stringify({ plan: 'trial', country: 'PL', email, accountCreated: email, subdomain: 'locked-sub' }));
+  it('once the wizard has created the account the field stays open: a correction goes to the server and the draft follows', async () => {
+    const user = userEvent.setup();
+    const email = 'created.user@example.com';
+    seedCreated(email);
     const api = makeApi((db) => {
-      db.account = { id: 'acc_locked', email, locale: 'en', timezone: 'UTC', country: 'PL', createdAt: new Date().toISOString() };
+      db.account = accountOf(email, 'PL');
+      db.session = { email, role: 'customer' };
+    });
+    const setCountry = vi.spyOn(api, 'setCountry');
+    renderApp('/order/1', api, true);
+    const select = await countryField();
+    expect(select).toBeEnabled();
+    expect(select).toHaveValue('PL');
+    expect(screen.getByText(/You can still correct it here/i)).toBeInTheDocument();
+    expect(placeholder()).toBeDisabled(); // the account has a country: no way back to none
+    await user.selectOptions(select, 'DE');
+    await waitFor(() => expect(select).toHaveValue('DE'));
+    expect(setCountry).toHaveBeenCalledWith('DE');
+    expect(api.getDb().account?.country).toBe('DE');
+    expect(draftOf().country).toBe('DE');
+    expect(select).toBeEnabled();
+  });
+
+  it('the server refuses the correction (a person exists): the message is at the field and the choice stays what the account has', async () => {
+    const user = userEvent.setup();
+    seedCreated(DEMO_EMAIL);
+    const api = makeApi((db) => seedCustomer(db)); // the demo account: country PL, one person
+    renderApp('/order/1', api, true);
+    const select = await countryField();
+    await user.selectOptions(select, 'DE');
+    // the message is at the field (also announced in the live region, hence the id)
+    await waitFor(() => expect(document.getElementById('f-country-err')).toHaveTextContent('The country can no longer be changed here. Contact support.'));
+    expect(select).toHaveAttribute('aria-invalid', 'true');
+    expect(select).toHaveValue('PL');
+    expect(api.getDb().account?.country).toBe('PL');
+    expect(draftOf().country).toBe('PL');
+    // choosing again clears the old message
+    await user.selectOptions(select, 'PL');
+    expect(document.getElementById('f-country-err')).toBeNull();
+  });
+
+  it('a correction to a country that is not open yet shows the waiting-list notice and leaves the account as it was; going back clears it', async () => {
+    const user = userEvent.setup();
+    const email = 'closed.user@example.com';
+    seedCreated(email);
+    const api = makeApi((db) => {
+      db.account = accountOf(email, 'PL');
       db.session = { email, role: 'customer' };
     });
     renderApp('/order/1', api, true);
     const select = await countryField();
-    expect(select).toBeDisabled();
+    await user.selectOptions(select, 'US');
+    expect(await screen.findByTestId('country-closed')).toHaveTextContent('(United States)');
+    expect(screen.getByRole('button', { name: /continue/i })).toBeDisabled();
+    expect(api.getDb().account?.country).toBe('PL');
+    await user.selectOptions(select, 'PL');
+    await waitFor(() => expect(screen.queryByTestId('country-closed')).not.toBeInTheDocument());
     expect(select).toHaveValue('PL');
-    expect(screen.getByText(/The country is saved with your account/i)).toBeInTheDocument();
+  });
+
+  it('a session that died meanwhile forgets the sign-up and carries the new country to the next one', async () => {
+    const user = userEvent.setup();
+    const email = 'dead.session@example.com';
+    seedCreated(email);
+    const api = makeApi((db) => {
+      db.account = accountOf(email, 'PL');
+      db.session = { email, role: 'customer' };
+    });
+    vi.spyOn(api, 'setCountry').mockRejectedValue(new ApiError(makeProblem('invalid_token', 401, 'Unauthorized')));
+    renderApp('/order/1', api, true);
+    const select = await countryField();
+    await user.selectOptions(select, 'DE');
+    await waitFor(() => expect(draftOf().accountCreated).toBeNull());
+    expect(draftOf().country).toBe('DE');
+    expect(select).toHaveValue('DE');
+    expect(select).toBeEnabled();
+  });
+
+  it('the usual path: the sign-up went through, the checkout was refused, the customer corrects the country and orders again', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(redirect, 'to').mockImplementation(() => undefined);
+    const api = makeApi();
+    const signup = vi.spyOn(api, 'signup');
+    const checkout = vi.spyOn(api, 'checkout').mockRejectedValueOnce(new ApiError(makeProblem('payment_provider_error', 502, 'Bad Gateway')));
+    const { router } = renderApp('/order/1', api);
+    await waitFor(async () => expect(await countryField()).toHaveValue('PL'));
+    await toPaymentStep(user, 'second-try');
+    await user.click(renewBox());
+    await user.click(screen.getByTestId('pay-submit'));
+    expect(await screen.findByTestId('problem-alert')).toBeInTheDocument();
+    expect(signup).toHaveBeenCalledTimes(1);
+    expect(api.getDb().account?.country).toBe('PL');
+    // back on step 1 the account exists, and the country can still be corrected
+    await act(async () => {
+      await router.navigate('/order/1');
+    });
+    const select = await countryField();
+    expect(select).toBeEnabled();
+    await user.selectOptions(select, 'DE');
+    await waitFor(() => expect(api.getDb().account?.country).toBe('DE'));
+    await waitFor(() => expect(select).toBeEnabled());
+    await next(user);
+    await screen.findByRole('heading', { name: 'Create your account' });
+    await next(user);
+    await screen.findByRole('heading', { name: 'Set up your Nightscout' });
+    await next(user);
+    await screen.findByRole('heading', { name: 'No payment – card not needed' });
+    if (renewBox().getAttribute('aria-checked') !== 'true') await user.click(renewBox());
+    await user.click(screen.getByTestId('pay-submit'));
+    await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/provision\/ins_/));
+    expect(signup).toHaveBeenCalledTimes(1); // the account exists: no second sign-up
+    expect(checkout).toHaveBeenCalledTimes(2);
+    expect(checkout.mock.calls[1]?.[0]).toMatchObject({ country: 'DE' });
+    expect(api.getDb().account?.country).toBe('DE');
   });
 });
 

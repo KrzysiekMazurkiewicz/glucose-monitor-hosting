@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { COUNTRY_CODES, WAITLIST_COUNTRIES, countryName, countryOptions, isCountryCode, normalizeCountry } from './countries';
 
@@ -16,11 +19,31 @@ describe('the list of countries', () => {
     }
   });
 
-  it('is the list the backend accepts: the same 250 codes, which the server checks again', () => {
-    // backend/src/domain/country.ts holds the same string; a drift would show here as a different count or a code the server refuses
+  it('answers for single codes: a country is true, a non-country and a lower-case code are false', () => {
     expect(isCountryCode('PL')).toBe(true);
     expect(isCountryCode('ZZ')).toBe(false);
     expect(isCountryCode('pl')).toBe(false);
+  });
+});
+
+/** the string literals of `const COUNTRY_CODES = ( 'AD AE …' + '…' ).split(' ')` in a source file, as the list they spell */
+const HERE = dirname(fileURLToPath(import.meta.url));
+const codesIn = (file: string): string[] => {
+  const text = readFileSync(file, 'utf8');
+  const start = text.indexOf('const COUNTRY_CODES');
+  const block = text.slice(start, text.indexOf(".split(' ')", start));
+  return [...block.matchAll(/'([A-Z ]+)'/g)].map((m) => m[1]!).join('').split(' ').filter(Boolean);
+};
+
+describe('the list of countries in the front and in the backend', () => {
+  it('is the same as backend/src/domain/country.ts, code by code and in the same order: the form offers exactly what the server accepts', () => {
+    const backend = codesIn(join(HERE, '..', '..', '..', 'backend', 'src', 'domain', 'country.ts'));
+    expect(backend).toHaveLength(250);
+    expect([...COUNTRY_CODES]).toEqual(backend);
+  });
+
+  it('is read from the front source the same way (so the comparison above compares the real lists)', () => {
+    expect(codesIn(join(HERE, 'countries.ts'))).toEqual([...COUNTRY_CODES]);
   });
 });
 
@@ -33,6 +56,12 @@ describe('normalizeCountry', () => {
 
   it('is null for what is not a country', () => {
     for (const value of ['', 'ZZ', 'XX', 'T1', 'EU', 'POL', 'P']) expect(normalizeCountry(value), value).toBeNull();
+  });
+
+  it('is null for letters outside ASCII whose upper case is a country: ß (SS), ﬁ (FI), ıt (IT), ſk (SK), and look-alikes', () => {
+    // toUpperCase alone would let each of them through as South Sudan, Finland, Italy and Slovakia
+    for (const value of ['ß', 'ﬁ', 'ıt', 'ſk', 'ſs', 'ＰＬ', 'pł', 'ük', 'p\u0307l']) expect(normalizeCountry(value), value).toBeNull();
+    expect(normalizeCountry('\u00A0pl\u00A0')).toBe('PL'); // surrounding white space, also the non-breaking one, is trimmed
   });
 });
 
