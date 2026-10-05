@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DAY_MS } from '../../src/domain/time.js';
-import { runSchedulerTick, sendRenewalReminders } from '../../src/orchestrator/scheduler.js';
-import { adminRevokeGrant } from '../../src/services/admin-console.js';
+import { renderMail } from '../../src/infra/mail-templates.js';
+import { runSchedulerTick, sendGrantEndingReminders, sendRenewalReminders } from '../../src/orchestrator/scheduler.js';
+import { adminExtendGrant, adminRevokeGrant } from '../../src/services/admin-console.js';
 import { createHarness, instRow, subRow, type Harness } from '../helpers/harness.js';
 
 /**
@@ -147,5 +148,65 @@ describe('grant w odpowiedziach dla klienta', () => {
   it('bez grantu pole grant jest null', async () => {
     const o = await trial();
     expect((await h.api('GET', '/v1/me/subscription', { token: o.token })).json.grant).toBeNull();
+  });
+});
+
+/** Obietnica z panelu admina i z ekranów klienta: „7 dni przed końcem dostaną przypomnienie”. */
+describe('przypomnienie o końcu dostępu przyznanego (7 dni przed)', () => {
+  const ending = async () => (await h.ctx.db.query(`SELECT to_email, payload, dedupe_key FROM email_outbox WHERE template='admin_access_ending' ORDER BY id`)).rows;
+
+  it('jeden mail dokładnie 7 dni przed końcem: nie wcześniej, nie drugi raz, a po przedłużeniu grantu nowy na nowy termin', async () => {
+    const o = await trial();
+    const until = new Date(h.clock.now().getTime() + 10 * DAY_MS);
+    const gid = ((await grant(o.subscriptionId, o.accountId, until)).rows[0] as { id: string }).id;
+    expect(await sendGrantEndingReminders(h.ctx)).toBe(0); // 10 dni do końca: za wcześnie
+    h.clock.advanceDays(3); // dokładnie 7 dni do końca
+    expect(await sendGrantEndingReminders(h.ctx)).toBe(1);
+    expect(await sendGrantEndingReminders(h.ctx)).toBe(0); // ten sam termin: raz
+    h.clock.advanceDays(2);
+    expect(await sendGrantEndingReminders(h.ctx)).toBe(0);
+    const mails = await ending();
+    expect(mails).toHaveLength(1);
+    expect(mails[0].payload).toMatchObject({ plan: 'plus', until: until.toISOString() });
+    expect(mails[0].payload.panelUrl).toMatch(/\/dashboard\/billing$/);
+
+    const extended = await adminExtendGrant(h.ctx, o.accountId, gid, 1); // +1 miesiąc od dotychczasowego końca
+    h.clock.set(new Date(Date.parse(extended.until!) - 7 * DAY_MS));
+    expect(await sendGrantEndingReminders(h.ctx)).toBe(1); // nowy termin: nowe przypomnienie
+    expect(await ending()).toHaveLength(2);
+  });
+
+  it('wychodzi z ticku schedulera i jest policzone w reminders; treść zawiera datę końca po polsku i angielsku', async () => {
+    const o = await trial();
+    const until = new Date(h.clock.now().getTime() + 5 * DAY_MS);
+    await grant(o.subscriptionId, o.accountId, until);
+    const rep = await runSchedulerTick(h.ctx);
+    expect(rep.reminders).toBe(1);
+    const mail = (await ending())[0];
+    for (const locale of ['pl', 'en'] as const) {
+      const r = renderMail({ template: 'admin_access_ending', payload: { ...mail.payload, locale } });
+      expect(r.subject).toMatch(/2026/);
+      expect(r.text).toContain('/dashboard/billing');
+    }
+  });
+
+  it('bez daty końca, po odebraniu grantu i przy zawieszeniu przez admina: bez maila', async () => {
+    const a = await trial();
+    await grant(a.subscriptionId, a.accountId, null); // bezterminowo
+    const b = await trial();
+    const gb = ((await grant(b.subscriptionId, b.accountId, new Date(h.clock.now().getTime() + 3 * DAY_MS))).rows[0] as { id: string }).id;
+    await adminRevokeGrant(h.ctx, b.accountId, gb); // odebrany przed terminem
+    const c = await trial();
+    await grant(c.subscriptionId, c.accountId, new Date(h.clock.now().getTime() + 3 * DAY_MS));
+    await h.ctx.db.query(`UPDATE subscriptions SET suspended_by_admin=true WHERE id=$1`, [c.subscriptionId]);
+    expect(await sendGrantEndingReminders(h.ctx)).toBe(0);
+    expect(await ending()).toHaveLength(0);
+  });
+
+  it('grant, który już się skończył, nie dostaje maila', async () => {
+    const o = await trial();
+    await grant(o.subscriptionId, o.accountId, new Date(h.clock.now().getTime() + 2 * DAY_MS));
+    h.clock.advanceDays(3);
+    expect(await sendGrantEndingReminders(h.ctx)).toBe(0);
   });
 });
