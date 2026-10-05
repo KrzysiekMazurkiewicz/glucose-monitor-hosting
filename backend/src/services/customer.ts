@@ -10,7 +10,7 @@ import { suspensionReasonOf, toClientStatus } from '../domain/client-status.js';
 import { computeMaxInstances } from '../domain/capacity.js';
 import { addInterval } from '../domain/time.js';
 import { validateSubdomain } from '../domain/subdomain.js';
-import type { BillingMode, PaymentMethod } from '../ports.js';
+import { PaymentProviderError, type BillingMode, type PaymentMethod } from '../ports.js';
 import { capacitySnapshot } from '../orchestrator/capacity.js';
 import { audit } from './audit.js';
 import { ProblemError, problemType } from './errors.js';
@@ -317,6 +317,36 @@ export async function renew(ctx: Ctx, accountId: string, method: PaymentMethod, 
     amountMinor: charged, currency: plan.currency, checkoutUrl: session.url, promo: promoInfo(quote),
   };
   return { status: 201, body: { subscriptionId: sub.id, payment } };
+}
+
+/**
+ * Klient z automatycznym odnawianiem (karta, BLIK cykliczny): zmiana metody płatności i dopłata zaległej przez portal płatności dostawcy.
+ * Odpowiedź ma kształt jak `renew` (`payment.checkoutUrl` = adres portalu, ważny kilka minut), więc front używa jednego okna płatności. Adresu portalu
+ * nie zapisujemy i nie powtarzamy z cache idempotencji (każde wywołanie to nowa sesja). Ręczne odnowienie (BLIK, Przelewy24 jednorazowo) ma własną
+ * ścieżkę: `renew`. Wymaga skonfigurowanego portalu w Dashboardzie Stripe (inaczej 502 `payment_provider_error`).
+ */
+export async function updatePaymentMethod(ctx: Ctx, accountId: string, subscriptionId?: string) {
+  const sub = await findLiveSub(ctx.db, accountId, subscriptionId);
+  if (!sub) throw new ProblemError(404, 'subscription_not_found', 'No subscription');
+  if (suspensionReasonOf(sub) === 'admin') throw suspendedByAdminProblem(ctx.config.errorTypeBaseUrl);
+  const plan = await offerFromSubscription(ctx.db, sub);
+  if (!plan) throw new ProblemError(404, 'plan_not_found', 'Unknown plan');
+  if (plan.priceMinor === 0) throw new ProblemError(409, 'free_plan', 'A free plan has no payment method – choose a paid plan');
+  if (!['active', 'past_due', 'suspended'].includes(sub.status) && !(sub.status === 'scheduled_deletion' && sub.deletion_reason === 'retention'))
+    throw new ProblemError(409, 'renewal_not_allowed', 'Changing the payment method is not possible in the current state');
+  if (sub.billing_mode !== 'recurring' || !sub.provider_sub_id) throw new ProblemError(409, 'not_recurring', 'This subscription is paid by hand: use renew');
+  if (!ctx.payments.createPortalSession) throw new PaymentProviderError('the payment provider has no customer portal', {});
+  const acc = (await ctx.db.query('SELECT email, provider_customer_id FROM accounts WHERE id=$1', [accountId])).rows[0];
+  const { customerId } = await ctx.payments.ensureCustomer({ accountId, email: acc.email, existingCustomerId: acc.provider_customer_id });
+  if (customerId !== acc.provider_customer_id) await ctx.db.query('UPDATE accounts SET provider_customer_id=$2 WHERE id=$1', [accountId, customerId]);
+  const session = await ctx.payments.createPortalSession({ customerId, returnUrl: `${ctx.config.appUrl}/dashboard/billing` });
+  await audit(ctx.db, ctx.clock.now(), { actorType: 'customer', actorId: accountId, action: 'payment_method.portal_opened', entityType: 'subscription', entityId: sub.id });
+  const method = (sub.payment_method ?? 'card') as PaymentMethod;
+  const payment: PaymentInfo = {
+    method, provider: ctx.payments.name, billingMode: 'recurring', blikMode: method === 'blik' ? 'recurring' : null,
+    amountMinor: plan.priceMinor, currency: plan.currency, checkoutUrl: session.url,
+  };
+  return { status: 200, body: { subscriptionId: sub.id, payment } };
 }
 
 /**

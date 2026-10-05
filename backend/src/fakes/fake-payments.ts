@@ -43,6 +43,13 @@ export class FakePaymentProvider implements PaymentProvider {
   async resumeSubscription(i: { providerSubId: string }) {
     this.resumed.push(i.providerSubId);
   }
+  /** Sesje portalu płatności (Stripe: billingPortal.sessions.create): test sprawdza klienta i adres powrotu. */
+  portals: Array<{ customerId: string; returnUrl: string; url: string }> = [];
+  async createPortalSession(i: { customerId: string; returnUrl: string }) {
+    const s = { ...i, url: `https://billing.fake.invalid/portal/${i.customerId}/${this.portals.length + 1}` };
+    this.portals.push(s);
+    return { url: s.url };
+  }
   /** PaymentIntent → faktura (Stripe: invoicePayments.list); test wpisuje powiązanie sam. */
   invoiceByPaymentIntent = new Map<string, string>();
   async invoiceIdForPaymentIntent(paymentIntentId: string) {
