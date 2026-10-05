@@ -1,0 +1,24 @@
+# GlucareHub – target layout (docker-compose.yml, service `mongo-saas`) with Mongo as a single-member replica set for change streams
+# (GLUCOSE_SOURCE=changestream). OPT-IN OVERLAY: without this file mongod stays standalone and the orchestrator keeps polling.
+# Same procedure as the QNAP runbook ops/mongo/REPLSET-QNAP.md, with these names: service `mongo-saas`, member address mongo-saas:27017,
+# keyfile volume glucohost-mongokey.
+#
+#   docker volume create glucohost-mongokey   # + key generation, see ops/mongo/REPLSET-QNAP.md step 2
+#   docker compose -f docker-compose.yml -f docker-compose.mongo-replset.yml up -d --no-deps mongo-saas
+#   MONGO_ADMIN_URI_FROM=<orchestrator container> MONGO_CONTAINER=<mongo-saas container> RS_HOST=mongo-saas:27017 sh ops/mongo/init-replset.sh
+#
+# A fresh volume works too: the image entrypoint creates the root user without --replSet/--keyFile first, then init-replset.sh initiates the set.
+# The command repeats the base `mongo-saas` command plus --replSet, --keyFile and --oplogSize 1024 MB (test/unit/mongo-replset.test.ts keeps them
+# in step). Size the oplog for many more instances with `replSetResizeOplog` later; the stream only needs the hours of a restart.
+name: glucohost
+
+volumes:
+  mongokey:
+    name: glucohost-mongokey
+    external: true
+
+services:
+  mongo-saas:
+    command: ["mongod", "--wiredTigerCacheSizeGB", "1", "--auth", "--bind_ip_all", "--replSet", "rs0", "--keyFile", "/etc/mongo-keyfile/keyfile", "--oplogSize", "1024"]
+    volumes:
+      - mongokey:/etc/mongo-keyfile:ro

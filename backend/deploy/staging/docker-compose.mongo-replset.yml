@@ -1,0 +1,31 @@
+# GlucareHub – Mongo as a single-member replica set (change streams, GLUCOSE_SOURCE=changestream). OPT-IN OVERLAY, not part of the deployed stack:
+# deploying main (backend/deploy/release, steps 01–07) never reads this file, so Mongo stays a standalone mongod until a person runs the runbook
+# ../../ops/mongo/REPLSET-QNAP.md (backup, keyfile volume, restart of `mongo` only, init-replset.sh, checks, rollback).
+#
+# Why opt-in: mongod started with --replSet refuses every write until `rs.initiate()` has run (Nightscout answers HTTP 500, uploads fail),
+# and with --auth a replica set also needs a keyfile (without it mongod exits: "security.keyFile is required when authorization is enabled
+# with replica sets"). Both steps are in the runbook, in this order.
+#
+# Usage (from deploy/staging/, the same file list as the running stack plus this file as the LAST one):
+#   docker compose -f docker-compose.yml -f docker-compose.test-mode.yml -f docker-compose.stripe.yml -f /share/Container/glucohost-staging/docker-compose.aaps.yml \
+#     -f docker-compose.mongo-replset.yml --env-file .env.staging --profile real-deps up -d --no-deps mongo
+# Rollback: the same command WITHOUT this file (mongod starts standalone on the same volume, data stays).
+#
+# The command repeats the base `mongo` command from docker-compose.yml plus --replSet, --keyFile and --oplogSize (compose replaces a command,
+# it does not append to it); test/unit/mongo-replset.test.ts fails when the two drift apart.
+# --oplogSize 1024 (MB, used when rs.initiate creates the oplog): without it MongoDB takes 5% of the free disk, up to 50 GB on a NAS, and keeps
+# months of history nobody needs. 1 GB holds weeks of uploads for ~10 instances; the stream needs only the minutes or hours of a restart.
+name: glucohost-staging
+
+volumes:
+  # created once by the runbook (random 756-byte base64 key, owner 999 = user mongodb in the image, mode 400); never stored in the repo or in .env.
+  # external: compose refuses to start `mongo` when the volume is missing instead of starting mongod without a key.
+  mongokey:
+    name: glucohost-staging-mongokey
+    external: true
+
+services:
+  mongo:
+    command: ["mongod", "--wiredTigerCacheSizeGB", "0.25", "--auth", "--bind_ip_all", "--replSet", "rs0", "--keyFile", "/etc/mongo-keyfile/keyfile", "--oplogSize", "1024"]
+    volumes:
+      - mongokey:/etc/mongo-keyfile:ro
