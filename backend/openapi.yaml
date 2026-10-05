@@ -3481,7 +3481,7 @@ components:
         value: { type: number }
         value2: { type: [number, 'null'] }
         unit: { enum: [mg/dl, mmol, kg, mmhg, mmol/l, c] }
-        valueMgdl: { type: [number, 'null'], description: 'Tylko glukoza: wartość w mg/dL (dla mmol/L przeliczona raz, 1 miejsce po przecinku, stała 18,016); zapisana wartość nie jest zaokrąglana.' }
+        valueMgdl: { type: [number, 'null'], description: 'Tylko glukoza: wartość w mg/dL (dla mmol/L przeliczona raz, 1 miejsce po przecinku, stała 18,01559); zapisana wartość nie jest zaokrąglana.' }
         note: { type: [string, 'null'] }
     MedsHba1cItem:
       type: object
