@@ -231,7 +231,8 @@ export class GlucoseStream implements GlucoseFeed {
       this.ctx.log.debug?.({ db, collection: ev.ns?.coll, op: ev.operationType }, 'glucose stream: change in a database without a running instance on this node, ignored');
       return;
     }
-    const doc = (ev.fullDocument ?? null) as Record<string, unknown> | null;
+    // the same JSON Nightscout's API returns (ObjectId and Date as strings), so the build functions see what polling sees
+    const doc = ev.fullDocument ? (JSON.parse(JSON.stringify(ev.fullDocument)) as Record<string, unknown>) : null;
     const result = await this.opts.apply({ instanceId, collection: ev.ns.coll as WatchedCollection, op: ev.operationType as ChangeOp, doc });
     if (result === 'full') this.requestFull(instanceId);
     this.lastEventAt = this.now();
