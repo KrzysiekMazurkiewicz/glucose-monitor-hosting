@@ -46,6 +46,10 @@ Front: `i18next-icu` i `intl-messageformat`; backend: `intl-messageformat`. Po c
 8. **Gotowość języka liczona per obszar:** strona publiczna DE jest kompletna i może iść od razu, panel DE dopiero po przetłumaczeniu 426 zdań z modułów `*Text` i komunikatów `safety`.
 9. **Teksty z liczbami w modułach `*Text`** zmieniane przez plan jednostek (kroki UF3–UF6) wchodzą w starym formacie; konwerter katalogów jest idempotentny i zbiera je przy ponownym uruchomieniu, więc te kroki się nie blokują.
 
+### Odchylenia od zlecenia P16 (`PROMPTY-CLAUDE-CODE-v3.md`)
+
+Przy sprzeczności planu z promptem obowiązuje prompt, dopóki właściciel nie zdecyduje. Świadome odchylenia: (1) P16.3 wymienia „format daty” jako ustawienie użytkownika: plan nie robi osobnego pola kolejności dat, tylko region + trzy nadpisania (decyzja 13); (2) P16.5 mówi o języku z nagłówka `Accept-Language`: plan używa `navigator.languages` w przeglądarce (to samo źródło, ale bez 3xx i bez negocjacji po stronie serwera, która psułaby podglądy i crawlerów); (3) P16.3 „zmienialne w Pomocy / ustawieniach konta”: nowy ekran Ustawień konta i przełącznik w nagłówku, strona Pomocy nie powstaje (jest `mailto`); (4) tabela kolejności mówi „P13 zależy od P16” i plan to zachowuje, z jednym wyjątkiem: **UB1 (czyste liczby jednostek) idzie przed rdzeniem i18n**, bo formatery po stronie i18n wołają `toDisplay` (`zbiorczy-jednostki.md`, 4.8).
+
 ## 5. Zmiana schematu
 
 Tylko `041_locale_model.sql` (same ADD, NULL = zachowanie bez zmian, rollback jako komentarz `-- down:`, nic nie usuwamy): `accounts` + `locale_format jsonb`, `locale_source`; `alert_recipients` + `locale`, `locale_format`, `time_zone`; `telegram_link_codes`, `share_links`, `school_cards` + `locale`; `ice_cards` poszerzony CHECK języka. Istniejące `accounts.locale` zostaje jako `source = default`. Dockerfile i Dockerfile.orchestrator muszą kopiować katalogi JSON (build to `tsc`), do sprawdzenia w pierwszym kroku.
