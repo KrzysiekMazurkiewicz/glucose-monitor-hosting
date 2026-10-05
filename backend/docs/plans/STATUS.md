@@ -1,4 +1,4 @@
-# STATUS (5.10.2026, ok. 16:50)
+# STATUS (5.10.2026, ok. 17:15)
 
 Format wg handoffu właściciela: zadanie / plan / czeka na ok / wdrożenie krok X z Y / scalone / migracja / co blokuje. Odpowiedzi do właściciela po polsku, zaczynają się od „DECYZJA:” albo „INFO:”, najwyżej jedna DECYZJA naraz, bez raportów agentów w kawałkach.
 
@@ -44,7 +44,8 @@ Format wg handoffu właściciela: zadanie / plan / czeka na ok / wdrożenie krok
 |---|---|---|
 | Scalanie po przeglądzie | P3 (042), P1 | `qa-p2a-95` (P3), `qa-p1` (P1): czekam na werdykty; QNAP zielony |
 | Integracja i testy | P15 (043, push z P3) | `p15-integrate`; potem QNAP pełny (slot 1 lub 2) i przegląd QA (ścieżka alarmów) |
-| Implementacja w toku | P11-GD (kopie na Drive), IB1 (backend i18n, od 14:40) | `plan-offsite`, `ib1-i18n-core` |
+| Implementacja w toku | P11-GD (kopie na Drive), **RL2: poprawki po przeglądzie QA (F1 obowiązkowa: „Dalej” po wyczyszczeniu kraju; F3 zmiana kraju w stanie „created”; F4, F5, F6; odroczone: F2 zamknięte kraje z API przed otwarciem USA, F7 instrukcja wsparcia, F8 prawnik `privacy_p2`/`privacy_p5`)** | `plan-offsite`, `rl2-country` |
+| Gotowe, QNAP w toku | **IB1** (backend i18n: `backend/src/i18n`, `intl-messageformat` 12.1.2, 4 commity na 91875a8, `claude/i18n-ib1-core`; testy celowane 13 plików/207 zielone; fallback EN formatowany regułami EN (decyzja lidera: poprawne, wzór dla frontu); pełny backend QNAP w toku `ci-ib1.out`) | `ib1-i18n-core` (idle) |
 | Gotowe, czeka na scalenie | **RL2** (kraj konta; QNAP pełny ZIELONY 132 pliki/1763 testy, 770 s; przegląd QA `qa-p2a-95` w toku); **UF1** (warstwa jednostek front, `claude/units-uf1-layer` 0abf4fa, 13 plików +1933/−1, pakiet bez zmian (diff -r pusty), 64/64 celowane, pełny front 1181/1183 z 2 niestabilnymi w izolacji zielonymi; licznik startowy testu statycznego 174 trafienia w 32 plikach + 3 KEPT) — **scalenie UF1 wstrzymane do wejścia frontowych gałęzi P1, P15, RL2** (jego test z licznikiem czerwieniłby ich scalenia; po nich merge main i aktualizacja tabeli `TO_CLEAN`); backlog UB4/UB5: sekcja `defs` i `defaultUnitByCountry` w `units.json` małym PR-em backendowym | `rl2-country` (idle), `uf1-glucose-layer` (idle) |
 | Analiza (GOTOWA) | H0: **warunkowo** (jedno z trzech zabezpieczeń przed „Gotowe” w niedzielę 11.10 05:30: H0, API z integracji, albo odłożenie `rclone.conf`); H0 NIE naprawia obecnego stanu (kontener unhealthy, `restore_test: error` po ręcznym teście 12:18, krok 08 zatrzymuje się na unhealthy): najpierw zerowanie błędu w manifeście (zapis na produkcji, zgoda właściciela); pełna analiza w `h0-analiza.md` | `qa-h0` (idle); **DECYZJA do właściciela: zgoda na dwa zapisy w dzień roboczy 6–8.10 10:00–15:00 (zerowanie błędu + H0 krokiem 08, pomijamy H0 jeśli P11-GD wejdzie do czw. 8.10); do tego czasu NIE uruchamiać ręcznie `/app/restore-test.sh`** |
 | Po zależnościach | porządek P1 ↔ i18n (po scaleniu P1) → IF2 ‖ IF4/IF6; IB2 po RL2; UB2 po P15 i RL2; RL3 po RL2 (openapi/CONTRACT-DIFF), RL4 po P11-GD, RL5 po P3/P15 | start, gdy zależność wejdzie do `main` |
