@@ -207,6 +207,13 @@ Ustalenia przeglądu QA (qa-p15) świadomie niepoprawiane przed scaleniem. Czę�
   i nigdy nie są sprzątane. Po zmianie pary kluczy wyczyść subskrypcje i kanały push, a użytkownicy włączają push od nowa:
   `DELETE FROM push_subscriptions; DELETE FROM alert_channels WHERE kind = 'push';`. W backlogu: samokontrola przy starcie orchestratora (próbny JWT zweryfikowany kluczem publicznym; przy rozjeździe
   ostrzeżenie i wyłączenie push) albo mapowanie powtarzających się 401 / 403 urządzenia na `gone` po N dniach.
+- **Przeniesienie endpointu między kontami naraz w obie strony (Q17, D):** ta sama przeglądarka zapisana równocześnie na koncie A (z urządzenia B) i na koncie B (z urządzenia A) bierze blokady
+  właścicieli w odwrotnej kolejności; Postgres przerywa jedną transakcję (deadlock 40P01), a to żądanie kończy się błędem 500 do ponowienia. Stan zostaje spójny, a sytuacja jest praktycznie
+  nieistotna (jedna przeglądarka należy w danej chwili do jednego konta); ewentualna poprawka: blokady właścicieli w kolejności id.
+
+### Konfiguracja kanałów opcjonalnych (Q14)
+- **Cicha dezaktywacja kanału po błędnej konfiguracji (F):** kanał wyłączony przez niepełne lub błędne `PUSH_VAPID_*`, `TWILIO_*` albo `PUBLIC_API_URL` jest widoczny tylko w logu (`optional channel … is disabled`)
+  i na stronie Powiadomień (`misconfigured`); docelowo powinien być też wiersz w widoku admina (zdrowie systemu), żeby literówka w `.env` nie czekała na zauważenie w logu.
 
 ### Warunki przed włączeniem SMS na produkcji (Q15; nie blokują scalenia)
 Dziś numer odbiorcy nie jest weryfikowany (żaden opt-in), przyjmuje się dowolny numer E.164 (także premium i zagraniczny), a jedynym ogranicznikiem jest limit miesięczny per konto bez limitu globalnego:
