@@ -719,6 +719,7 @@
   "mk_csrf_stale": "Nieaktualny token CSRF (jedna ponowna próba)",
   "mk_empty": "Pusty panel",
   "mk_full": "Brak wolnych miejsc beta",
+  "mk_ice": "Karta ICE z działającym linkiem",
   "mk_no_methods": "Brak metod płatności",
   "mk_offline": "Brak sieci",
   "mk_pastdue": "Nieudana płatność (past_due)",

@@ -719,6 +719,7 @@
   "mk_csrf_stale": "Veraltetes CSRF-Token (ein Wiederholungsversuch)",
   "mk_empty": "Leeres Kundenportal",
   "mk_full": "Beta-Plätze voll",
+  "mk_ice": "ICE-Karte mit aktivem Link",
   "mk_no_methods": "Keine Zahlungsmethoden",
   "mk_offline": "Netzwerk ausgefallen",
   "mk_pastdue": "Zahlung fehlgeschlagen (past_due)",

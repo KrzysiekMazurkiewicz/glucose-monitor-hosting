@@ -719,6 +719,7 @@
   "mk_csrf_stale": "Outdated CSRF token (one retry)",
   "mk_empty": "Empty dashboard",
   "mk_full": "Beta seats full",
+  "mk_ice": "ICE card with a live link",
   "mk_no_methods": "No payment methods offered",
   "mk_offline": "Network down",
   "mk_pastdue": "Payment failed (past_due)",

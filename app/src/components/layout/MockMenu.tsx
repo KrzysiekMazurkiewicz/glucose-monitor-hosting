@@ -15,6 +15,7 @@ const ITEMS: { scenario: string; to: string; apply?: string }[] = [
   { scenario: 'gear', to: '/dashboard/gear' },
   { scenario: 'alerts', to: '/dashboard/alerts' },
   { scenario: 'school', to: '/dashboard/school' },
+  { scenario: 'ice', to: '/dashboard/ice' },
   { scenario: 'shifts', to: '/dashboard/shifts' },
   { scenario: 'share', to: '/dashboard/share' },
   { scenario: 'canceled', to: '/dashboard' },

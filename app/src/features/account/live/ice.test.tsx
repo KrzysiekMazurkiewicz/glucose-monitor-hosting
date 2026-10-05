@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { applyScenario } from '@/api/mock/bootstrap';
 import type { Db } from '@/api/mock/db';
 import { seedCustomer } from '@/api/mock/seed';
 import { ApiError, makeProblem } from '@/api/problem';
@@ -232,6 +233,19 @@ describe('Karta ICE: the emergency link', () => {
     expect(screen.queryByTestId('ice-printcard')).not.toBeInTheDocument();
     expect(within(link).getByTestId('ice-create')).toBeDisabled(); // a fresh link needs a fresh consent
     await expect(api.getIcePublicCard(second)).rejects.toMatchObject({ problem: { status: 404 } });
+  });
+
+  it('the demo scenario ?mock=ice is a filled-in card with a live link whose public view hides the private groups', async () => {
+    await setupI18n('pl');
+    const api = makeApi((db) => void applyScenario(db, ['ice']));
+    renderApp('/dashboard/ice', api);
+    const link = await screen.findByTestId('ice-link');
+    expect(await within(link).findByTestId('ice-url')).toHaveTextContent(/\/i\/demoIceCardZosiaKowalska7Qp2xR9vL4$/);
+    expect(within(link).getByTestId('ice-stats')).toHaveTextContent(/^Otwarć: 2/);
+    expect(within(screen.getByTestId('ice-preview')).getByTestId('ice-name')).toHaveTextContent('Zosia Kowalska');
+    const open = await api.getIcePublicCard('demoIceCardZosiaKowalska7Qp2xR9vL4');
+    expect(open).toMatchObject({ birthDate: null, doctor: null, notes: null });
+    expect(open.contacts).toHaveLength(2);
   });
 
   it('shows the opens counter and the time of the last open', async () => {
