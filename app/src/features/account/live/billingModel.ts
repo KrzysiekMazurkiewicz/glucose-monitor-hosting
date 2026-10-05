@@ -42,7 +42,7 @@ export function rowsOf(me: MeDto | null | undefined): Row[] {
 export const isGranted = (sub: SubscriptionDto) => accessOf(sub).source === 'grant';
 
 /** a free plan the customer has to replace with a paid one – not when GlucareHub granted the access */
-export const isTrial = (sub: SubscriptionDto) => (sub.access ? sub.access.source === 'trial' : sub.plan.priceMinor === 0 && !isGranted(sub));
+export const isTrial = (sub: SubscriptionDto) => sub.plan.priceMinor === 0 && !isGranted(sub);
 
 /** the tier shown to the customer: a grant shows the plan it gives (Hosting = standard), not the free trial it sits on */
 export function shownTier(sub: SubscriptionDto): PlanTier {

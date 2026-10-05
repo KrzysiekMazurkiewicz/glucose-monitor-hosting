@@ -124,6 +124,12 @@ describe('a grant covers the people it names', () => {
     expect(actionOf(trialSub({ ...GRANT }), true)).toBeNull();
     expect(actionOf(trialSub(), true)).toBe('upgrade');
   });
+
+  it('a suspended, ended trial has no access left (source none) and is still the free plan to replace, not one to "restore"', () => {
+    const ended = { ...trialSub(), status: 'suspended', access: { source: 'none', tier: 'trial', until: null, features: [] } } as SubscriptionDto;
+    expect(isTrial(ended)).toBe(true);
+    expect(actionOf(ended, true)).toBe('upgrade');
+  });
 });
 
 describe('withSubscription', () => {
