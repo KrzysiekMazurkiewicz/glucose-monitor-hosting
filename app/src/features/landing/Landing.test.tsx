@@ -142,6 +142,23 @@ describe('landing page per market (P1)', () => {
     expect(screen.getByTestId('plan-card-plus')).toBeInTheDocument();
   });
 
+  it('a price cache of another shape (an older release) never takes the page down: prices come from the API, or the last known ones when it is down', async () => {
+    const poisoned = JSON.stringify({ at: Date.now(), data: { suggestedCurrency: 'EUR', items: [{ id: 'standard', name: 'Standard', tier: 'standard' }] } });
+    window.localStorage.setItem('gh-plans-cache', poisoned);
+    renderApp('/');
+    expect(await screen.findByTestId('plan-card-standard')).toHaveTextContent('€3.49');
+    expect(screen.queryByText('Something went wrong')).toBeNull();
+    cleanup();
+    clearCachedPlans();
+    window.localStorage.setItem('gh-plans-cache', poisoned);
+    const api = makeApi();
+    vi.spyOn(api, 'getPlans').mockRejectedValue(new ApiError(makeProblem('rate_limited', 429, 'Too many requests')));
+    renderApp('/', api);
+    expect(await screen.findByTestId('pricing-stale')).toBeInTheDocument();
+    expect(screen.getByTestId('plan-card-standard')).toHaveTextContent('€3.49');
+    expect(screen.queryByText('Something went wrong')).toBeNull();
+  });
+
   it('a second visit within 5 minutes renders prices from the cache without calling the API again', async () => {
     const api = makeApi();
     const spy = vi.spyOn(api, 'getPlans');

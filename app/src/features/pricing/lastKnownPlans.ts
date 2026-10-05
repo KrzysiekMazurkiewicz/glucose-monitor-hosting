@@ -5,9 +5,10 @@ import { screenFeatureDto } from '@/features/entitlements/screenCatalog';
 /**
  * Last line of defence for the price block (P1): the catalogue the storefront shows when GET /v1/plans fails
  * AND nothing was cached yet (first visit while the API is down or rate-limited). Any successful fetch replaces it
- * and the page says the prices are the last known ones. Mirrors the catalogue seed (backend/src/seed.ts,
- * app/src/api/mock/catalog.ts): one row per module, prices in minor units.
- * Update by hand when the public catalogue changes (release checklist) – `PlansSnapshotTest` compares the shape.
+ * and the page says the prices are the last known ones. It is a copy of the mock catalogue (app/src/api/mock/catalog.ts, the one default
+ * catalogue of the repo): one row per module, prices in minor units. `lastKnownPlans.test.ts` fails when the two differ, so a change of the
+ * default catalogue cannot leave the snapshot behind. The backend seed and the live catalogue are edited in the admin console and may
+ * differ (which screens a plan has, whether Plus is on sale): the snapshot is only what is shown when nothing better is known.
  */
 const base = ['backups', 'export', 'support'].map((key) => KNOWN_FEATURES.find((f) => f.key === key)!);
 const screens = (keys: string[]) => keys.map(screenFeatureDto);

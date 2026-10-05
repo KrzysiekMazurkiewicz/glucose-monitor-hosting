@@ -31,12 +31,37 @@ export interface PlansResult {
 
 let memory: CachedPlans | null = null;
 
+function isPlan(p: unknown): boolean {
+  if (!p || typeof p !== 'object') return false;
+  const o = p as Record<string, unknown>;
+  return typeof o.id === 'string' && (o.tier === 'trial' || o.tier === 'standard' || o.tier === 'plus') && Array.isArray(o.intervals) && Array.isArray(o.features) && !!o.prices && typeof o.prices === 'object' && !Array.isArray(o.prices);
+}
+
+/**
+ * Whether an answer has the shape the price cards read: a list of plans, each with an id, a known tier and the three collections the
+ * cards use (intervals, features, prices). A cache entry of another release, a hand-edited storage entry or an odd API answer that fails
+ * this is not a catalogue: the price block then falls back to the last good one or the bundled one instead of crashing the page.
+ */
+export function isPlansCatalog(x: unknown): x is PlansCatalogDto {
+  if (!x || typeof x !== 'object') return false;
+  const o = x as Record<string, unknown>;
+  return typeof o.suggestedCurrency === 'string' && Array.isArray(o.items) && o.items.every(isPlan);
+}
+
 export function readCachedPlans(): CachedPlans | null {
   if (memory) return memory;
   const stored = readJson<CachedPlans>(local(), PLANS_CACHE_KEY);
-  if (stored && typeof stored.at === 'number' && stored.data && Array.isArray(stored.data.items)) {
+  if (stored && typeof stored.at === 'number' && isPlansCatalog(stored.data)) {
     memory = stored;
     return stored;
+  }
+  if (stored) {
+    // an entry that is no catalogue (another release, edited by hand) is dropped for good, not parsed again on every read
+    try {
+      local()?.removeItem(PLANS_CACHE_KEY);
+    } catch {
+      /* ignore */
+    }
   }
   return null;
 }
@@ -110,6 +135,8 @@ export async function loadPlans(api: Pick<GlucoApi, 'getPlans'>, o: { signal?: A
   if (!o.force && isFresh(cached, now())) return { data: cached.data, source: 'cache' };
   try {
     const data = await untilAborted(fetchCatalogue(api, !!o.force), o.signal);
+    // an answer that is no catalogue is a failure like any other: never cached, never rendered
+    if (!isPlansCatalog(data)) throw new Error('GET /v1/plans answered with something that is not a plan catalogue');
     writeCachedPlans(data, now());
     return { data, source: 'live' };
   } catch (e) {

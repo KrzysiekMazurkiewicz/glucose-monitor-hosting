@@ -70,4 +70,61 @@ describe('price catalogue cache (P1: never an error instead of prices)', () => {
     const api = { getPlans: vi.fn().mockRejectedValue(new DOMException('Aborted', 'AbortError')) };
     await expect(loadPlans(api)).rejects.toMatchObject({ name: 'AbortError' });
   });
+
+  it('a cache entry that is no catalogue (another release, hand-edited) is dropped for good, and the price block falls back instead of crashing', async () => {
+    const poisoned = { at: 0, data: { suggestedCurrency: 'EUR', items: [{ id: 'standard', name: 'Standard', tier: 'standard' }] } }; // no prices, features, intervals
+    window.localStorage.setItem(PLANS_CACHE_KEY, JSON.stringify(poisoned));
+    expect(readCachedPlans()).toBeNull();
+    expect(window.localStorage.getItem(PLANS_CACHE_KEY)).toBeNull(); // not parsed again on every read
+    window.localStorage.setItem(PLANS_CACHE_KEY, JSON.stringify({ at: 0, data: { suggestedCurrency: 'EUR', items: [{ ...LAST_KNOWN_PLANS.items[1]!, tier: 'gold' }] } }));
+    expect(readCachedPlans()).toBeNull();
+    window.localStorage.setItem(PLANS_CACHE_KEY, JSON.stringify({ at: 0, data: { items: [] } })); // no suggestedCurrency
+    expect(readCachedPlans()).toBeNull();
+    window.localStorage.setItem(PLANS_CACHE_KEY, JSON.stringify({ at: 1, data: { suggestedCurrency: 'EUR', items: [] } })); // "no plans on sale" is a catalogue
+    expect(readCachedPlans()?.at).toBe(1);
+    clearCachedPlans();
+    window.localStorage.setItem(PLANS_CACHE_KEY, JSON.stringify(poisoned));
+    const r = await loadPlans({ getPlans: vi.fn().mockRejectedValue(problem) }); // API down too: the bundled snapshot, not a crash
+    expect(r.source).toBe('bundled');
+    expect(r.data).toBe(LAST_KNOWN_PLANS);
+  });
+
+  it('an answer of the API that is no catalogue is a failure: not cached, not rendered; the last good catalogue comes back as stale', async () => {
+    writeCachedPlans(live, 0);
+    const api = { getPlans: vi.fn().mockResolvedValue({ suggestedCurrency: 'EUR', items: [{}] }) };
+    const r = await loadPlans(api, { now: () => 10 * PLANS_TTL_MS });
+    expect(r.source).toBe('stale');
+    expect(r.data).toEqual(live);
+    expect(readCachedPlans()).toEqual({ at: 0, data: live }); // the odd answer did not replace it
+    clearCachedPlans();
+    expect((await loadPlans(api)).source).toBe('bundled');
+  });
+
+  it('callers that ask while a request runs share it (the app shell and the price block mount together); a forced reload sends its own', async () => {
+    let release: (c: PlansCatalogDto) => void = () => undefined;
+    const api = { getPlans: vi.fn(() => new Promise<PlansCatalogDto>((resolve) => { release = resolve; })) };
+    const a = loadPlans(api);
+    const b = loadPlans(api);
+    expect(api.getPlans).toHaveBeenCalledTimes(1);
+    release(live);
+    expect((await a).source).toBe('live');
+    expect((await b).source).toBe('live');
+    const c = loadPlans(api, { force: true });
+    expect(api.getPlans).toHaveBeenCalledTimes(2);
+    release(live);
+    await c;
+  });
+
+  it('a caller that gives up does not cancel the request for the others', async () => {
+    let release: (c: PlansCatalogDto) => void = () => undefined;
+    const api = { getPlans: vi.fn(() => new Promise<PlansCatalogDto>((resolve) => { release = resolve; })) };
+    const quitter = new AbortController();
+    const first = loadPlans(api, { signal: quitter.signal });
+    const second = loadPlans(api);
+    quitter.abort();
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    release(live);
+    expect((await second).source).toBe('live');
+    expect(api.getPlans).toHaveBeenCalledTimes(1);
+  });
 });
