@@ -150,7 +150,8 @@ describe('public/sw.js', () => {
   });
 
   it('a tap opens only pages of this app: a foreign, protocol-relative or unparsable url in the payload falls back to /dashboard (QA F5)', async () => {
-    for (const url of ['https://evil.example/phish', '//evil.example/phish', 'javascript:alert(1)', 'http://app.example.test.evil.example/', 'https://app.example.test:8443/dashboard']) {
+    // blob: and filesystem: URLs of this very origin report that origin but are not pages of the app (QA F5)
+    for (const url of ['https://evil.example/phish', '//evil.example/phish', 'javascript:alert(1)', 'http://app.example.test.evil.example/', 'https://app.example.test:8443/dashboard', 'blob:https://app.example.test/3f7a0c1e-52b4-4e0a-9d3b-1f6c8a2e7b90', 'filesystem:https://app.example.test/temporary/x.html']) {
       const w = loadWorker();
       await w.fire('notificationclick', clickEvent({ ...ALERT, url }));
       expect(w.opened, url).toEqual(['https://app.example.test/dashboard']);

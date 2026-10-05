@@ -8,12 +8,15 @@
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
 
-/** a tap opens a page of THIS app only: the URL comes from the payload, so anything off-origin (or unparsable) falls back to the dashboard */
+/**
+ * a tap opens a page of THIS app only: the URL comes from the payload, so anything off-origin (or unparsable) falls back to the dashboard.
+ * Only http(s): `blob:https://<this origin>/…` and `filesystem:` URLs report this origin too, yet are not pages of the app.
+ */
 const ownUrl = (raw) => {
   const home = new URL('/dashboard', self.location.origin).href;
   try {
     const u = new URL(raw || '/dashboard', self.location.origin);
-    return u.origin === self.location.origin ? u.href : home;
+    return (u.protocol === 'https:' || u.protocol === 'http:') && u.origin === self.location.origin ? u.href : home;
   } catch {
     return home;
   }
