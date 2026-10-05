@@ -1,4 +1,4 @@
-# STATUS (5.10.2026, ok. 15:40)
+# STATUS (5.10.2026, ok. 16:00)
 
 Format wg handoffu właściciela: zadanie / plan / czeka na ok / wdrożenie krok X z Y / scalone / migracja / co blokuje. Odpowiedzi do właściciela po polsku, zaczynają się od „DECYZJA:” albo „INFO:”, najwyżej jedna DECYZJA naraz, bez raportów agentów w kawałkach.
 
@@ -45,7 +45,7 @@ Format wg handoffu właściciela: zadanie / plan / czeka na ok / wdrożenie krok
 | Scalanie po przeglądzie | P3 (042), P1 | `qa-p2a-95` (P3), `qa-p1` (P1): czekam na werdykty; QNAP zielony |
 | Integracja i testy | P15 (043, push z P3) | `p15-integrate`; potem QNAP pełny (slot 1 lub 2) i przegląd QA (ścieżka alarmów) |
 | Implementacja w toku | RL2 (kraj konta), P11-GD (kopie na Drive), IB1 (backend i18n, od 14:40), UF1 (warstwa jednostek front, od 14:40) | `rl2-country`, `plan-offsite`, `ib1-i18n-core`, `uf1-glucose-layer` |
-| Analiza | H0 (czy potrzebny; stan NAS: kontener unhealthy po ręcznym teście 12:18) | `qa-h0` |
+| Analiza (GOTOWA) | H0: **warunkowo** (jedno z trzech zabezpieczeń przed „Gotowe” w niedzielę 11.10 05:30: H0, API z integracji, albo odłożenie `rclone.conf`); H0 NIE naprawia obecnego stanu (kontener unhealthy, `restore_test: error` po ręcznym teście 12:18, krok 08 zatrzymuje się na unhealthy): najpierw zerowanie błędu w manifeście (zapis na produkcji, zgoda właściciela); pełna analiza w `h0-analiza.md` | `qa-h0` (idle); **DECYZJA do właściciela: zgoda na dwa zapisy w dzień roboczy 6–8.10 10:00–15:00 (zerowanie błędu + H0 krokiem 08, pomijamy H0 jeśli P11-GD wejdzie do czw. 8.10); do tego czasu NIE uruchamiać ręcznie `/app/restore-test.sh`** |
 | Po zależnościach | porządek P1 ↔ i18n (po scaleniu P1) → IF2 ‖ IF4/IF6; IB2 po RL2; UB2 po P15 i RL2; RL3 po RL2 (openapi/CONTRACT-DIFF), RL4 po P11-GD, RL5 po P3/P15 | start, gdy zależność wejdzie do `main` |
 | Wdrożenie | jedno „wdróż” z `main` (+ H0 osobno krok 08) | czeka na właściciela; przypomnienia: nginx `/sw.js`, VAPID, TWILIO_*, PUBLIC_API_URL, SMS_MONTHLY_LIMITS, `restic.drill.pass`, OAuth |
 
