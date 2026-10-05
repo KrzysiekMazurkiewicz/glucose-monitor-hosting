@@ -181,6 +181,19 @@ describe('instrukcja Google Drive (faza 1)', () => {
     expect(doc).toMatch(/darmowe konto konsumenckie ma 15 GB/);
   });
 
+  it('opisuje zniknięty folder repozytorium: kod repo_missing, brak cichego zakładania nowego repozytorium, przywrócenie z kosza albo świadome allow-new-repo', () => {
+    const { en, pl } = sections(read(DOC));
+    for (const part of [en, pl]) {
+      expect(part).toContain('`repo_missing`');
+      expect(part).toContain('docker exec glucohost-backup /app/offsite.sh allow-new-repo');
+      expect(part).toContain('/app/offsite.sh sync');
+    }
+    expect(en).toContain('If the whole folder `glucohost-restic` is gone');
+    expect(en).toMatch(/does not create a new, empty repository under the same name/);
+    expect(pl).toContain('Gdy zniknął cały folder `glucohost-restic`');
+    expect(pl).toMatch(/nie zakłada nowego, pustego repozytorium pod tą samą nazwą/);
+  });
+
   it('opisuje ograniczenia fazy 1 (brak Object Lock, brak testu na obcej maszynie) i uwagę RODO o koncie konsumenckim i Workspace', () => {
     const { en, pl } = sections(read(DOC));
     expect(en).toMatch(/No Object Lock/);
@@ -322,6 +335,14 @@ describe('runbook odtwarzania (Google Drive, faza 1)', () => {
     expect(text).not.toContain('password_source: shared');
     expect(text).not.toMatch(/drill używa `restic\.pass`/);
     expect(text).not.toMatch(/Darmowe konto ma 15 GB; wolne miejsce/);
+  });
+
+  it('runbook §13: zniknięty folder to kod repo_missing, a nowe repozytorium powstaje dopiero po świadomym allow-new-repo', () => {
+    const text = read(RUNBOOK);
+    const s13 = text.slice(text.search(/^## 13\. /m), text.search(/^## 14\. /m));
+    expect(s13).toMatch(/`repo_missing`/);
+    expect(s13).toContain('docker exec glucohost-backup /app/offsite.sh allow-new-repo');
+    expect(s13).toMatch(/historia z Drive \(30 dziennych i 12 miesięcznych\) przepada/);
   });
 
   it('próba kwartalna wymaga hasła z menedżera, nowej autoryzacji i pomiaru czasu, a Faza 2 streszcza odłożone plany', () => {

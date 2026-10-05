@@ -920,6 +920,77 @@ describe('offsite.sh: first use of B and the failures that must not be "fixed" w
       });
     }
   });
+
+  const LAST_OK = '2026-10-04T01:05:00Z';
+  const seedGoodCopy = (L: Layout) => seedManifest(L, { components: { offsite: { status: 'ok', last_ok_utc: LAST_OK, detail: 'snapshots copied to the off-site repository' } } });
+
+  it('B existed and is gone (exit 10 after a good copy): repo_missing, nothing is created or copied, last_ok_utc stays; allow-new-repo is the deliberate way out', () => {
+    withLayout((L) => {
+      setA(L, [snapOf(1, 5)]);
+      seedGoodCopy(L);
+      wrapRestic(L, `${missingB}\n${markInit}`);
+      const res = run(L, 'backup.sh', ['scheduled']);
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      for (const sub of ['init', 'copy', 'forget', 'prune']) expect(subsOnB(L), sub).not.toContain(sub);
+      expect(mf(L).last_run).toMatchObject({ status: 'partial', repo_b: 'error' });
+      expect(mf(L).components.offsite).toMatchObject({ status: 'error', last_ok_utc: LAST_OK });
+      expect(mf(L).offsite).toMatchObject({ failure_class: 'repo_missing' });
+      expect(res.stdout).not.toContain('initialising the off-site repository');
+
+      // the hourly retry says the same and still writes nothing
+      const again = sync(L);
+      expect(again.status, `${again.stdout}\n${again.stderr}`).toBe(0);
+      for (const sub of ['init', 'copy', 'forget', 'prune']) expect(subsOnB(L), sub).not.toContain(sub);
+      expect(mf(L).offsite).toMatchObject({ failure_class: 'repo_missing' });
+
+      // the operator says so on purpose: the component starts again from "never run" and the next sync creates the repository
+      const allowed = run(L, 'offsite.sh', ['allow-new-repo']);
+      expect(allowed.status, `${allowed.stdout}\n${allowed.stderr}`).toBe(0);
+      expect(allowed.stdout).toContain('creates a NEW repository');
+      expect(mf(L).components.offsite).toMatchObject({ status: 'never_run', last_ok_utc: null });
+      expect(mf(L).offsite).toMatchObject({ failure_class: null });
+      expect(subsOnB(L)).not.toContain('init');
+      const created = sync(L);
+      expect(created.status, `${created.stdout}\n${created.stderr}`).toBe(0);
+      expect(subsOnB(L).filter((x) => x === 'init')).toHaveLength(1);
+      expect(subsOnB(L)).toContain('copy');
+      expect(mf(L).components.offsite).toMatchObject({ status: 'ok' });
+      expect(mf(L).components.offsite.last_ok_utc).toMatch(ISO);
+      assertNoSecrets(`${res.stdout}\n${res.stderr}\n${again.stdout}\n${allowed.stdout}\n${created.stdout}`, 'repo_missing');
+    });
+  });
+
+  it('a failure that cannot be recognised after a good copy is not "fixed" with an init either', () => {
+    withLayout((L) => {
+      setA(L, [snapOf(1, 5)]);
+      seedGoodCopy(L);
+      wrapRestic(L, failWhen(toB('cat'), 1, 'Fatal: something odd the scripts have never seen'));
+      const res = run(L, 'backup.sh', ['scheduled']);
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(subsOnB(L)).not.toContain('init');
+      expect(subsOnB(L)).not.toContain('copy');
+      expect(mf(L).components.offsite).toMatchObject({ status: 'error', last_ok_utc: LAST_OK });
+      expect(mf(L).offsite).toMatchObject({ failure_class: 'unknown' });
+    });
+  });
+
+  it('check says that B is MISSING when a copy used to succeed, and allow-new-repo refuses while the off-site copy is off', () => {
+    withLayout((L) => {
+      seedGoodCopy(L);
+      wrapRestic(L, failWhen(toB('cat'), 10, 'Fatal: unable to open config file: file does not exist'));
+      const check = run(L, 'offsite.sh', ['check']);
+      expect(check.status).toBe(1);
+      expect(check.stdout).toContain('repository: MISSING on the Drive although a copy succeeded before');
+      expect(check.stdout).toContain('offsite.sh allow-new-repo');
+      assertNoSecrets(`${check.stdout}\n${check.stderr}`, 'check');
+
+      rmSync(join(L.secrets, 'rclone.conf'));
+      const off = run(L, 'offsite.sh', ['allow-new-repo']);
+      expect(off.status).toBe(1);
+      expect(off.stderr).toContain('the off-site copy is off (rclone.conf missing)');
+      expect(mf(L).components.offsite).toMatchObject({ status: 'ok', last_ok_utc: LAST_OK });
+    });
+  });
 });
 
 describe('offsite.sh: tuning of the transfer', () => {

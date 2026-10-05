@@ -124,9 +124,12 @@ docker exec glucohost-backup sh -c 'cp /run/secrets/rclone.conf /tmp/rclone-test
 
 On a new machine (no container yet) run the same `rclone backend untrash gdrive:glucohost-restic --dry-run` with your own `rclone.conf` (runbook, section 2). Then verify the repository (runbook, section 13).
 
+**If the whole folder `glucohost-restic` is gone.** The panel then shows the off-device copy as failed with the code `repo_missing`, and the container writes nothing to the Drive: it does not create a new, empty repository under the same name, because that would upload only what the local disk holds (7 daily, 4 weekly, 6 monthly) and silently lose the history on the Drive (30 daily, 12 monthly). First restore the folder from the trash as above; the next hourly retry continues on its own. Only when the folder cannot be restored (the trash was emptied, or more than 30 days passed), say so on purpose: `docker exec glucohost-backup /app/offsite.sh allow-new-repo`. The next sync (within the hour, or `docker exec glucohost-backup /app/offsite.sh sync`) creates a NEW repository in the same place and uploads what the disk holds; the old history is lost. The same command is needed after you point `REPO_B` at a new folder on purpose (runbook, section 13).
+
 ### 7. Troubleshooting
 
 - `invalid_grant`, "Token has been expired or revoked", "couldn't fetch token", HTTP 401: the token is expired or revoked. Section 5.
+- `repo_missing` (the code the panel shows): the Drive folder with the repository is gone and nothing was written. Section 6, "If the whole folder `glucohost-restic` is gone".
 - `storageQuotaExceeded`: the account is full. Check `rclone about` (`free`, `trashed`). Free space in a deliberate way; never run `rclone cleanup`. Deleted files stay in the trash for 30 days and still count, so the quick remedy is a larger Google plan, not deleting.
 - The panel warns before that: a warning above 80% of the quota used and an alarm from 95% (only the alarm is e-mailed). The quota counts the trash and everything else on the account, not only the repository. Act on the warning: look at `rclone about`, decide about a larger plan, and write the value in section 10.
 - `rateLimitExceeded`, `userRateLimitExceeded`: Drive is throttling. It is temporary; the next hourly retry continues.
@@ -278,9 +281,12 @@ docker exec glucohost-backup sh -c 'cp /run/secrets/rclone.conf /tmp/rclone-test
 
 Na nowej maszynie (bez kontenera) uruchom to samo `rclone backend untrash gdrive:glucohost-restic --dry-run` z własnym `rclone.conf` (runbook, sekcja 2). Potem zweryfikuj repozytorium (runbook, sekcja 13).
 
+**Gdy zniknął cały folder `glucohost-restic`.** Panel pokazuje wtedy kopię poza urządzeniem jako nieudaną z kodem `repo_missing`, a kontener niczego nie zapisuje na Drive: nie zakłada nowego, pustego repozytorium pod tą samą nazwą, bo wysłałby tylko to, co ma dysk lokalny (7 dziennych, 4 tygodniowe, 6 miesięcznych), i po cichu zgubił historię z Drive (30 dziennych, 12 miesięcznych). Najpierw przywróć folder z kosza jak wyżej; najbliższe godzinowe ponowienie ruszy samo. Dopiero gdy folderu nie da się przywrócić (kosz opróżniono albo minęło więcej niż 30 dni), powiedz to świadomie: `docker exec glucohost-backup /app/offsite.sh allow-new-repo`. Najbliższy sync (w ciągu godziny albo `docker exec glucohost-backup /app/offsite.sh sync`) założy NOWE repozytorium w tym samym miejscu i wyśle to, co ma dysk; stara historia przepada. To samo polecenie jest potrzebne, gdy świadomie wskażesz `REPO_B` na nowy folder (runbook, sekcja 13).
+
 ### 7. Rozwiązywanie problemów
 
 - `invalid_grant`, „Token has been expired or revoked”, „couldn't fetch token”, HTTP 401: token wygasł albo został unieważniony. Sekcja 5.
+- `repo_missing` (kod, który pokazuje panel): folder na Drive z repozytorium zniknął i nic nie zostało zapisane. Sekcja 6, „Gdy zniknął cały folder `glucohost-restic`”.
 - `storageQuotaExceeded`: konto jest pełne. Sprawdź `rclone about` (`free`, `trashed`). Zwalniaj miejsce świadomie; nigdy `rclone cleanup`. Skasowane pliki zostają w koszu 30 dni i nadal się liczą, więc szybkim lekarstwem jest większy plan Google, nie kasowanie.
 - Panel ostrzega wcześniej: ostrzeżenie powyżej 80% zajętego limitu i alarm od 95% (mailem idzie tylko alarm). Limit liczy kosz i wszystko inne na koncie, nie tylko repozytorium. Reaguj już na ostrzeżenie: zobacz `rclone about`, zdecyduj o większym planie i wpisz wartość w sekcji 10.
 - `rateLimitExceeded`, `userRateLimitExceeded`: Drive ogranicza tempo. To chwilowe; najbliższe godzinowe ponowienie kontynuuje.

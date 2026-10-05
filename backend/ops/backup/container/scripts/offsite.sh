@@ -3,7 +3,8 @@
 #
 # Two ways to use it:
 #   - sourced by backup.sh, which calls offsite_sync inline right after the snapshot reached repository A (nightly and manual runs);
-#   - run by cron: `offsite.sh sync` (hourly catch-up and token check), `offsite.sh prune` (weekly), and `offsite.sh check` by hand.
+#   - run by cron: `offsite.sh sync` (hourly catch-up and token check), `offsite.sh prune` (weekly); by hand: `offsite.sh check` and, only after a
+#     deliberate decision, `offsite.sh allow-new-repo` (see offsite_sync: B is never re-created behind the owner's back).
 #
 # B only ever receives snapshots through `restic copy` from A: every snapshot of A that B does not hold yet. B keeps its own retention
 # (KEEP_B_*, 30 daily / 12 monthly by default), WIDER than A's (7 / 4 / 6), so B's `forget` never removes a snapshot that A still holds and
@@ -43,6 +44,7 @@ offsite_class_detail() { # class
     network) printf '%s' 'Drive unreachable (network error); the copy is retried hourly' ;;
     timeout) printf '%s' 'Off-site copy timed out; it resumes at the next hourly run' ;;
     repo_password) printf '%s' 'The off-site repository rejected the restic password' ;;
+    repo_missing) printf '%s' 'Off-site repository missing on the Drive; nothing was written. Restore it from the trash or allow a new one (OFFSITE-GOOGLE-DRIVE.md)' ;;
     unsupported_kind) printf '%s' 'S3 offsite is not supported yet (phase 2)' ;;
     *) printf '%s' 'Off-site copy failed; see the container log' ;;
   esac
@@ -67,6 +69,14 @@ offsite_since_utc() {
 # alarm.sh all call this, whichever sees the configured copy first).
 offsite_mark_first_seen() {
   [ -f "$STATE/offsite_first_seen" ] || date +%s >"$STATE/offsite_first_seen"
+}
+
+# Has a copy ever succeeded? A last_ok_utc (components.offsite, or the google_drive entry an older container wrote) is the proof that B existed.
+# Nothing else in the manifest says so, and offsite_sync must know: an empty repository may only be created where none has ever been.
+offsite_ever_ok() {
+  local t
+  t=$(jq -r '(.components.offsite.last_ok_utc // .components.google_drive.last_ok_utc // empty)' "$MANIFEST" 2>/dev/null || true)
+  [ -n "$t" ]
 }
 
 # kind, label, last attempt and its duration (refreshed by every attempt) and since_utc (always the same value): the common part of manifest.offsite.
@@ -205,11 +215,19 @@ offsite_sync() { # mode
   : >"$PRIVATE/last.err"
   # First use: create B with A's chunker parameters (same parameters = deduplication across the copies, and `copy` needs them). Only when B
   # really is not there: a clear password, token, quota or network failure is reported as such instead of being "fixed" with an init.
+  # And only the very first time: once a copy has succeeded, a B that is gone (the folder was deleted, a token of someone else, another Google
+  # account) is a failure of its own (repo_missing), never "fixed" by quietly creating an empty repository under the same name, which would
+  # upload only what A holds today (7/4/6) and lose the history of B (30 daily + 12 monthly) without a word. Nothing is written to the Drive;
+  # the operator restores the folder from the trash or says so on purpose: `offsite.sh allow-new-repo`.
   rb cat config >/dev/null 2>>"$PRIVATE/last.err"
   rc=$?
   if [ "$rc" -ne 0 ]; then
     cls=$(offsite_classify "$rc")
     if [ "$rc" -ne 10 ] && [ "$cls" != unknown ]; then offsite_fail "$cls"; return 1; fi
+    if offsite_ever_ok; then
+      if [ "$rc" -eq 10 ]; then offsite_fail repo_missing; else offsite_fail unknown; fi
+      return 1
+    fi
     log "offsite: initialising the off-site repository"
     if ! rb init --from-repo "$REPO_A" --from-password-file "$RESTIC_PASSWORD_FILE" --copy-chunker-params >>"$PRIVATE/last.err" 2>&1; then
       cls=$(offsite_classify)
@@ -384,7 +402,7 @@ offsite_cli_prune() {
 
 # By hand: what an operator needs to know, never a secret. Exit code 0 when everything answers.
 offsite_cli_check() {
-  local kind cls j snaps rc=0
+  local kind cls j snaps rcb rc=0
   need jq
   export LOG_TAG=offsite
   : >"$PRIVATE/last.err" 2>/dev/null || true
@@ -405,11 +423,30 @@ offsite_cli_check() {
     snaps=$(jq 'length' <<<"${j:-[]}" 2>/dev/null || echo "?")
     echo "repository: reachable ($snaps snapshots of this host)"
   else
-    cls=$(offsite_classify)
-    echo "repository: not reachable or not initialised yet (class=$cls)"
+    rcb=$?
+    cls=$(offsite_classify "$rcb")
+    if [ "$rcb" -eq 10 ] && offsite_ever_ok; then
+      echo "repository: MISSING on the Drive although a copy succeeded before (restore it from the trash, or: offsite.sh allow-new-repo)"
+    else
+      echo "repository: not reachable or not initialised yet (class=$cls)"
+    fi
     rc=1
   fi
   return "$rc"
+}
+
+# By hand, after a DELIBERATE decision: B is gone for good (the folder was deleted and the trash cannot give it back) or REPO_B points to a new, empty
+# place. Allows the next sync to create a NEW repository: it forgets that a copy ever succeeded (components.offsite goes to never_run, last_ok_utc
+# null) and restarts the 26 h clock. It deletes nothing, on the Drive or here; where a repository still exists at REPO_B, the sync keeps using it.
+# The history of the old B is lost with it: only what A holds (7 daily, 4 weekly, 6 monthly) is uploaded again.
+offsite_cli_allow_new_repo() {
+  offsite_cli_prepare || return 1
+  b_enabled || { echo "the off-site copy is off ($(offsite_disabled_detail)): nothing to allow" >&2; return 1; }
+  component_set offsite never_run "a new off-site repository was allowed by hand" || return 1
+  manifest_set '.offsite = ((.offsite // {}) + {failure_class: null})' || true
+  date +%s >"$STATE/offsite_first_seen"
+  log "offsite: a new off-site repository is allowed; the next sync creates it and uploads what A holds"
+  echo "ok: the next sync (at most an hour away; or: /app/offsite.sh sync) creates a NEW repository at the off-site location if none is there"
 }
 
 offsite_main() {
@@ -418,7 +455,8 @@ offsite_main() {
     sync) offsite_cli_sync ;;
     prune) offsite_cli_prune ;;
     check) offsite_cli_check ;;
-    *) echo "usage: offsite.sh sync | prune | check" >&2; return 2 ;;
+    allow-new-repo) offsite_cli_allow_new_repo ;;
+    *) echo "usage: offsite.sh sync | prune | check | allow-new-repo" >&2; return 2 ;;
   esac
 }
 

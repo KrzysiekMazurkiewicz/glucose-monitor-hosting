@@ -220,7 +220,7 @@ Adresy healthchecks (`secrets/hc.copy.url`, `secrets/hc.drill.url`) i wymagany d
 
 ## 13. Skasowanie w magazynie poza urządzeniem (kosz Drive)
 
-Kiedy: ktoś (albo błąd, albo przejęty token) skasował pliki lub cały folder `glucohost-restic` na Drive; kopia przestała się wysyłać z błędem o brakujących plikach; `restic check` zgłasza brakujące paczki.
+Kiedy: ktoś (albo błąd, albo przejęty token) skasował pliki lub cały folder `glucohost-restic` na Drive; kopia przestała się wysyłać z błędem o brakujących plikach albo z kodem `repo_missing` (cały folder zniknął); `restic check` zgłasza brakujące paczki.
 
 1. Zatrzymaj dalsze zapisy w uszkodzonym repozytorium: `docker stop glucohost-backup` (nocny `forget` i `prune` mogłyby usunąć kolejne dane). Nie rób nic więcej na Drive, dopóki nie wiesz, co zniknęło.
 2. Kosz Drive trzyma skasowane pliki 30 dni (nadal liczą się do limitu). Zaloguj się na konto z kopiami na drive.google.com, wejdź w „Kosz”, zaznacz folder `glucohost-restic` albo jego pliki i wybierz „Przywróć”. Przez rclone najpierw podgląd (`--dry-run`), potem przywrócenie. Na nowej maszynie, z obrazu z §1 i konfiguracji z §2:
@@ -231,7 +231,7 @@ Kiedy: ktoś (albo błąd, albo przejęty token) skasował pliki lub cały folde
    ```
    W działającym kontenerze kopii: [instrukcja Drive](../../docs/OFFSITE-GOOGLE-DRIVE.md), sekcja 6.
 3. Zweryfikuj repozytorium hasłem z menedżera: `$RX -r $REPO --no-lock snapshots --host glucohost-backup`, potem `$RX -r $REPO --no-lock check` (struktura) albo `check --read-data-subset=5%` (próbka danych). Wszystkie snapshoty widoczne i `check` bez błędów: repozytorium jest przywrócone.
-4. Jeśli kosz opróżniono albo minęło więcej niż 30 dni, dane na Drive przepadły. Nie naprawiaj ich na własną rękę (`restic repair`, ręczne kasowanie resztek). Źródłem zostaje dysk lokalny, jeśli urządzenie działa: załóż nowy folder na Drive (w `.env` kontenera kopii ustaw `REPO_B=rclone:gdrive:glucohost-restic-2`, potem `docker compose up -d` w katalogu kontenera) i zrób kopię ręczną: wyśle wszystko od nowa. Starego folderu nie kasuj, dopóki nowy nie przejdzie `check`.
+4. Jeśli kosz opróżniono albo minęło więcej niż 30 dni, dane na Drive przepadły. Nie naprawiaj ich na własną rękę (`restic repair`, ręczne kasowanie resztek). Źródłem zostaje dysk lokalny, jeśli urządzenie działa: załóż nowy folder na Drive (w `.env` kontenera kopii ustaw `REPO_B=rclone:gdrive:glucohost-restic-2`, potem `docker compose up -d` w katalogu kontenera), **powiedz świadomie, że ma powstać nowe repozytorium**: `docker exec glucohost-backup /app/offsite.sh allow-new-repo` (bez tego kontener zgłasza `repo_missing` i niczego nie zapisuje na Drive, żeby po cichu nie zgubić historii), i zrób kopię ręczną: wyśle to, co ma dysk (7 dziennych, 4 tygodniowe, 6 miesięcznych); historia z Drive (30 dziennych i 12 miesięcznych) przepada. To samo polecenie obowiązuje, gdy zostajesz przy nazwie `glucohost-restic`. Starego folderu nie kasuj, dopóki nowy nie przejdzie `check`.
 5. Ustal, jak do tego doszło. Przy podejrzeniu wycieku tokena: cofnij dostęp aplikacji w koncie Google (Bezpieczeństwo, dostęp aplikacji innych firm), zmień hasło konta, zrób nową autoryzację ([instrukcja Drive](../../docs/OFFSITE-GOOGLE-DRIVE.md), sekcja 5) i przejrzyj aktywność konta. Przy zakresie `drive.file` cofnięcie dostępu osieraca repozytorium (instrukcja Drive, „Zakres”).
 6. Uruchom kontener kopii (`docker start glucohost-backup`) i zrób kopię ręczną w dzień.
 
