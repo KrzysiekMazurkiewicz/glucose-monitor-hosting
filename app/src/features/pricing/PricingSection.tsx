@@ -6,7 +6,7 @@ import { Banner } from '@/components/Banner';
 import { buttonVariants } from '@/components/ui/button';
 import { config } from '@/config';
 import { legalReview } from '@/features/landing/legalReview';
-import { SELECTABLE_COUNTRIES, currencyForCountry, isEuMember, type Market } from '@/features/landing/market';
+import { SELECTABLE_COUNTRIES, currencyForCountry, isEuropeanUnion, type Market } from '@/features/landing/market';
 import { useCapacity } from '@/features/landing/useCapacity';
 import { PricingBoardView } from '@/features/plans/PlanCards';
 import { initialCurrency } from '@/features/plans/offer';
@@ -39,7 +39,7 @@ export function PricingSection({ catalog, market, chosen, onCountry }: { catalog
   const { draft, update } = useWizard();
   const stale = catalog.result && (catalog.result.source === 'stale' || catalog.result.source === 'bundled');
   // a country the list does not name: 'EU' for a member state of the EU (its currency is EUR), 'OTHER' for the rest (euro users outside the EU included)
-  const selectValue = (SELECTABLE_COUNTRIES as readonly string[]).includes(market.country) ? market.country : isEuMember(market.country) ? 'EU' : 'OTHER';
+  const selectValue = (SELECTABLE_COUNTRIES as readonly string[]).includes(market.country) ? market.country : isEuropeanUnion(market.country) ? 'EU' : 'OTHER';
   return (
     <>
       <div className="mb-6 flex flex-wrap items-center justify-center gap-3">

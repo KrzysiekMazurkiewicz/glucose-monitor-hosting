@@ -53,8 +53,10 @@ export interface Market {
 export const SELECTABLE_COUNTRIES = ['PL', 'CZ', 'SK', 'UA', 'DE', 'GB', 'FR', 'ES', 'NL', 'US', 'CA', 'EU', 'OTHER'] as const;
 export type SelectableCountry = (typeof SELECTABLE_COUNTRIES)[number];
 
-const EUROZONE = new Set(['AT', 'BE', 'CY', 'DE', 'EE', 'ES', 'FI', 'FR', 'GR', 'HR', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PT', 'SI', 'SK', 'AD', 'MC', 'SM', 'VA', 'ME', 'XK']);
-const EU_NONEURO = new Set(['BG', 'CZ', 'DK', 'HU', 'RO', 'SE']);
+/** The 27 member states of the EU – membership, not the euro: Poland, Czechia or Sweden are members, Montenegro is not. */
+const EU_MEMBERS = new Set(['AT', 'BE', 'BG', 'CY', 'CZ', 'DE', 'DK', 'EE', 'ES', 'FI', 'FR', 'GR', 'HR', 'HU', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PL', 'PT', 'RO', 'SE', 'SI', 'SK']);
+/** countries that pay in euro without being members of the EU: EUR prices and the EU tax line, but never called "EU" */
+const EURO_OUTSIDE_EU = new Set(['AD', 'MC', 'SM', 'VA', 'ME', 'XK']);
 const EEA_EXTRA = new Set(['NO', 'IS', 'LI']);
 /**
  * markets that count glucose in mmol/L: the approved country → unit table of the units plan (GB, IE, CZ, SK, NL, DK, SE, NO, FI, CA, AU and
@@ -74,34 +76,27 @@ const NORTH_AMERICA = new Set(['US', 'CA']);
 const DEVICES_EU = ['FreeStyle Libre 2 / 3', 'Dexcom G6 / G7 / ONE+', 'AAPS', 'Loop', 'xDrip+', 'Nightscout'] as const;
 const DEVICES_US = ['Dexcom G7 / G6', 'FreeStyle Libre 2 / 3', 'Loop', 'xDrip+', 'AAPS', 'Nightscout'] as const;
 
+/** a member state of the EU (a label that says "EU" names only these; the euro users outside the EU are not members) */
 export function isEuropeanUnion(cc: string): boolean {
-  return cc === 'PL' || EUROZONE.has(cc) || EU_NONEURO.has(cc);
-}
-
-/**
- * The 27 member states of the EU. `isEuropeanUnion` above is the currency rule and also counts the countries that pay in euro without being
- * members (AD, MC, SM, VA, ME, XK); a label that says "EU" must not. (N5 merges the two rules.)
- */
-const EU_MEMBERS = new Set(['AT', 'BE', 'BG', 'CY', 'CZ', 'DE', 'DK', 'EE', 'ES', 'FI', 'FR', 'GR', 'HR', 'HU', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PL', 'PT', 'RO', 'SE', 'SI', 'SK']);
-
-export function isEuMember(cc: string): boolean {
   return EU_MEMBERS.has(cc);
 }
 
 /**
- * The one currency rule of the storefront, the same as the backend's `suggestCurrency` (services/plans.ts): PL → PLN, the EU ('EU' = "somewhere
- * in the EU") → EUR, everything else (UK, the rest of the EEA, the US, Ukraine, "other") → USD. GBP arrives with P2. The "Prices for" picker uses it too.
+ * The one currency rule of the storefront, the same as the backend's `suggestCurrency` (services/plans.ts), and both are checked on the shared
+ * vectors (qa/contract/vectors/currency.json): PL → PLN, the EU ('EU' = "somewhere in the EU") and the euro users outside it → EUR, everything
+ * else (UK, the rest of the EEA, the US, Ukraine, "other") → USD. GBP arrives with P2. The "Prices for" picker uses it too.
  */
 export function currencyForCountry(cc: string): Currency {
   if (cc === 'PL') return 'PLN';
-  if (cc === 'EU' || isEuropeanUnion(cc)) return 'EUR';
+  if (cc === 'EU' || isEuropeanUnion(cc) || EURO_OUTSIDE_EU.has(cc)) return 'EUR';
   return 'USD';
 }
 
 export function marketFor(countryRaw: string | null | undefined): Market {
   const cc = normalizeMarketKey(countryRaw) ?? 'EU';
   const northAmerica = NORTH_AMERICA.has(cc);
-  const eu = cc === 'EU' || isEuropeanUnion(cc) || EEA_EXTRA.has(cc);
+  // the EU tax line: the EU, the euro users outside it and the rest of the EEA
+  const eu = cc === 'EU' || isEuropeanUnion(cc) || EURO_OUTSIDE_EU.has(cc) || EEA_EXTRA.has(cc);
   return {
     country: cc,
     region: northAmerica ? 'us-east' : 'eu-central',
