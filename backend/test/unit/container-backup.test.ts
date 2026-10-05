@@ -465,6 +465,23 @@ describe('kontener backupu: kopia całego środowiska', () => {
     }
   });
 
+  it('katalog kontenera drilla (drill-ctl, obok katalogu kontenera kopii w stosie) jest wykluczony ze snapshotu tak samo jak katalog kontenera kopii', () => {
+    const L = layout();
+    try {
+      // 10-drill.sh zakłada DD=$(dirname "$BC")/drill-ctl w katalogu stosu; plik w nim, którego uid 1000 nie odczyta, dawałby co noc kod 3 restica
+      mkdirSync(join(L.src, 'drill-ctl'), { recursive: true });
+      writeFileSync(join(L.src, 'drill-ctl', '.env'), 'DRILL_STATE_DIR=/x\n');
+      const ok = run(L, 'backup.sh', ['scheduled']);
+      expect(ok.status, `${ok.stdout}\n${ok.stderr}`).toBe(0);
+      const line = backupCommandLine(L);
+      expect(line).toContain(`--exclude ${L.src}/**/drill-ctl `);
+      // zakotwiczone w stosie, jak pozostałe: bez gołego wzorca, który dotknąłby zrzutów albo vaultu
+      expect(line).not.toMatch(/--exclude drill-ctl( |$)/);
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
   it('bez dodatkowych katalogów źródłami są zrzuty, vault i stos; BACKUP_STACK_TREE=0 pomija stos', () => {
     const A = layout();
     const B = layout();

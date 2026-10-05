@@ -167,12 +167,14 @@ fi
 # wyżej) oraz opcjonalne katalogi z $SRC_EXTRA. Katalog stosu wraca jednym poleceniem: restic restore <snap>:$SRC_GH --target <nowy katalog>.
 # Wykluczenia stosu są zakotwiczone w $SRC_GH (nie dotykają zrzutów ani vaultu): zależności i artefakty budowy, zrzuty bazy ze skryptu
 # backup-db.sh (kopia robi własne), katalog kontenera kopii (host-backup albo backup-ctl, zależnie od układu hosta: w nim są work, private z kopią
-# rclone.conf, state i logi) i każdy katalog `secrets` (nie wkładamy haseł kopii do jej własnego repozytorium).
+# rclone.conf, state i logi), katalog kontenera drilla `drill-ctl` (10-drill.sh zakłada go obok katalogu kontenera kopii, w katalogu stosu: compose i skrypty
+# do odtworzenia z repo oraz .env ze ścieżkami; plik, którego właściciel nie jest uid 1000, dawałby co noc kod 3 restica) i każdy katalog `secrets`
+# (nie wkładamy haseł kopii do jej własnego repozytorium).
 BK_PATHS=("$WORK" "$SRC_VAULT")
 BK_EXCL=(--exclude '*.bak-*' --exclude '/dev/shm')
 if [ "${BACKUP_STACK_TREE:-1}" != 0 ] && [ -d "$SRC_GH" ]; then   # BACKUP_STACK_TREE=0 wyłącza kopię całego katalogu stosu
   BK_PATHS+=("$SRC_GH")
-  for pat in node_modules .git dist coverage backups host-backup backup-ctl secrets '*.log' 'web.step*'; do
+  for pat in node_modules .git dist coverage backups host-backup backup-ctl drill-ctl secrets '*.log' 'web.step*'; do
     BK_EXCL+=(--exclude "$SRC_GH/**/$pat")
   done
 fi
