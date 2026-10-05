@@ -540,7 +540,7 @@ Testy czytające oba pliki: `test/unit/cutover-review.test.ts` (nagłówek liczy
 
 **Testy.** `test/unit/region-rules.test.ts` (rejestr ma jawny boolean dla każdej funkcji w każdym regionie, fail closed także dla nazw typu `constructor`), `test/integration/region-aaps.test.ts` (przejście po tablicy tras: osoba w us-east i w regionie bez wpisu dostaje 403 na każdej trasie, także z `subscriptionId` w query i w ciele, i nic nie powstaje; konto z dwiema osobami; osoba domyślna i multipart zamknięte przez serwis; obca subskrypcja to 404; konto bez osób; link pobrania bez bramki; rejestr regionów z bazy ma wpisy w kodzie).
 
-### 6.40 Regiony w panelu admina, tylko odczyt (regiony „lite”, RL4, 2026-10-05; numer roboczy, zmienia się przy scaleniu)
+### 6.40 Regiony w panelu admina, tylko odczyt (regiony „lite”, RL4, 2026-10-05)
 Testy czytające oba pliki: `test/unit/cutover-review.test.ts` (nagłówek liczy ścieżki i operacje z `openapi.yaml`: po tej zmianie **134 ścieżek, 160 operacji**, jedna nowa trasa), `test/integration/{schema,openapi-errors,qa-contract,contract-backend,pass4,staging-docs}.test.ts`. Bez migracji (czyta `instances.data_region`, `regions` i `servers` z 037), bez nowych zależności i bez żadnego zapisu: rejestr serwerów i regiony zmienia się w bazie do przeprowadzki na hosting.
 
 **Zmiana kontraktu (addytywna).**
