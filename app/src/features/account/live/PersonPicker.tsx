@@ -1,14 +1,17 @@
 import { useSearchParams } from 'react-router';
 import type { MeDto } from '@/api/types';
 import { cn } from '@/lib/utils';
-import { rowsOf } from './billingModel';
+import { rowsOf, type Row } from './billingModel';
 import { personName } from './model';
 import { PersonAvatar, personTone } from './PersonCard';
 
-/** the instance (person) an account screen is about: `?i=<subscriptionId>`, default = the oldest one */
-export function usePerson(me: MeDto | null | undefined) {
+/**
+ * the instance (person) an account screen is about: `?i=<subscriptionId>`, default = the oldest one.
+ * `accept` leaves out the people the screen cannot serve (AAPS: those whose region does not offer it); the picker and the default only see the rest.
+ */
+export function usePerson(me: MeDto | null | undefined, accept: (row: Row) => boolean = () => true) {
   const [params, setParams] = useSearchParams();
-  const rows = rowsOf(me).filter((r) => r.instance);
+  const rows = rowsOf(me).filter((r) => r.instance && accept(r));
   const picked = rows.find((r) => r.sub.id === params.get('i')) ?? rows[0] ?? null;
   const pick = (id: string) => {
     const next = new URLSearchParams(params);

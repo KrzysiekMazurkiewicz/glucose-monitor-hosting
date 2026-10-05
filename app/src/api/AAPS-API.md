@@ -192,6 +192,7 @@ Problem fields the UI reads (all optional): `limit`, `current`, `resetsAt` (ISO)
 | `refresh_throttled` | 429 | `POST /versions/refresh` too early; `Retry-After` / `retryAfterSeconds` | the button is disabled with a countdown "Kolejne odświeżenie za 4:32" |
 | `download_expired` | 404 | download token expired, used or unknown (`GET /v1/aaps/downloads/{token}`) | "Link wygasł" + button „Wygenerować nowy link” |
 | `builder_unavailable` | 503 | the builder is off / not ready **when a key or build is created** | message (the banner above is shown before that) |
+| **`feature_not_in_region`** | **403** | the region that holds this person's data does not offer AAPS (every `/v1/me/aaps*` route; `feature` and `region` on the problem). Not a plan matter | the UI does not get here on purpose: such a person has no menu row and no screen (see **Region** below); a stray 403 is a plain message |
 | `validation_error` | 422 | `errors[]` names one of: `version`, `keyId`, `consents`, `android` (the chosen tag does not install on that Android: 11 → 3.3.2.1, 9–10 → 3.2.0.4, 8 → 2.8.2.1, 7 → 2.6.2, 12+/unknown → the current line), `name`, `password` (at least 8 characters; on `/backup` the key's password), **`variant`** (`client` while the server has the client-only variant switched off) | `variant` → step 1, the full variant is selected, a note says so; `password` on `/backup` → a password dialog; other fields → message |
 | `idempotency_key_required` / `_invalid` / `_reuse` | 400 / 400 / 422 | `POST /builds` without a key / a bad key / the key used with another body | the UI never triggers them (see below) |
 
@@ -204,6 +205,10 @@ RAM; **does not count to the daily limit**; the screen says "Serwer budujący je
 - **Limit.** Builds per day are counted for the whole account. These do not count:
   - a build canceled before it started;
   - a build that failed on our side (`error.countsToLimit = false`).
+- **Region.** `GET /v1/me` → `instance.regionFeatures.aaps_build` says whether the region of THIS person's data offers AAPS (missing = offered: an older backend gates nothing).
+  `false` for every person of the account: no AAPS row in the menu (not greyed, no plan badge), and `/dashboard/aaps` (also through the short `/aaps`) shows a notice
+  with no way to upgrade. `false` for some of the people: the screen lists only the others and never calls `GET /v1/me/aaps` for the rest (one 403 would take
+  the whole screen down). The mock answers like the backend: set `instance.regionFeatures = { aaps_build: false }` and every AAPS call of that person is 403.
 - **Polling.** While a build is `queued` or `building`, the UI polls `GET /v1/me/aaps` and `GET /v1/me/aaps/builder` every 10 s (every 3 s in the mock).
 - **Which view is shown.** After a build finishes, the UI shows:
   - **done**, when the last build succeeded within the last 24 h;

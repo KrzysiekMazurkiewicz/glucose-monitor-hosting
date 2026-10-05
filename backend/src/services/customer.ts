@@ -8,6 +8,7 @@ import type { Ctx } from '../ctx.js';
 import { withTx, type Tx } from '../db.js';
 import { suspensionReasonOf, toClientStatus } from '../domain/client-status.js';
 import { computeMaxInstances } from '../domain/capacity.js';
+import { regionFeaturesOf } from '../domain/region-rules.js';
 import { addInterval } from '../domain/time.js';
 import { accountPrefsOf } from '../i18n/locale-prefs.js';
 import { validateSubdomain } from '../domain/subdomain.js';
@@ -485,6 +486,7 @@ export async function getInstanceView(ctx: Ctx, accountId: string, subscriptionI
     healthy: i.health_ok, lastHealthAt: i.last_health_at, memLimitMb: i.mem_limit_mb,
     settings: i.settings, // bez sekretów
     provisioning: s && ['pending_payment', 'provisioning', 'failed'].includes(s.status) ? { step: step, failed: i.status === 'failed', waitlisted: i.status === 'waitlisted' } : null,
+    regionFeatures: regionFeaturesOf(i.data_region as string), // czy region danych tej osoby oferuje funkcję (dziś tylko `aaps_build`); region bez wpisu w kodzie: wszystko false
   };
 }
 

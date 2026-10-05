@@ -70,6 +70,8 @@ export type ProblemCode =
   | 'region_not_open'
   /** 409 PUT /v1/me/country: the account has a country and a person; support changes it */
   | 'country_locked'
+  /** 403 on every /v1/me/aaps* route: the region that holds this person's data does not offer the feature (`feature`, `region` on the problem). Not a plan matter: there is nothing to upgrade to. */
+  | 'feature_not_in_region'
   | 'subdomain_taken'
   | 'subdomain_invalid'
   | 'email_in_use'
@@ -223,7 +225,7 @@ export interface ProblemDetails {
   /** 409 `stale_version`: the limits version currently stored. */
   version?: number;
   retryAfterSeconds?: number;
-  /** 403 `screen_not_entitled`: the missing plan feature, e.g. `screen_alerts` */
+  /** 403 `screen_not_entitled`: the missing plan feature, e.g. `screen_alerts`; 403 `feature_not_in_region`: the feature the region does not offer, e.g. `aaps_build` */
   feature?: string;
   /** 401 `pin_invalid` (Udostępnianie): PIN attempts left before the link locks */
   triesLeft?: number;
@@ -250,7 +252,7 @@ export interface ProblemDetails {
   limit?: number;
   /** only `region_not_open`: the country the server refused (ISO 3166-1 alpha-2, normalized) */
   country?: string;
-  /** only `region_not_open`: the region of that country (e.g. `us-east`) */
+  /** `region_not_open`: the region of that country (e.g. `us-east`); `feature_not_in_region`: the region that holds the person's data */
   region?: string;
 }
 
@@ -627,6 +629,12 @@ export interface InstanceDto {
   settings: Record<string, unknown>;
   /** present while the subscription is pending/provisioning/failed; there is no provisioning endpoint. openapi types `step` as a plain string – the UI tolerates values it does not know */
   provisioning: { step: ProvisionStep | null; failed: boolean; waitlisted: boolean } | null;
+  /**
+   * What the region that holds THIS person's data offers (openapi `Instance.regionFeatures`; a flag per feature, today only `aaps_build`). Nothing to do with the plan:
+   * a feature that is `false` here is not shown at all (no menu row, no screen, no "upgrade"), and its routes answer 403 `feature_not_in_region`.
+   * Optional because an older backend does not send it and gates nothing: a missing field, or a missing flag, means "offered".
+   */
+  regionFeatures?: Partial<Record<string, boolean>>;
 }
 
 /**
