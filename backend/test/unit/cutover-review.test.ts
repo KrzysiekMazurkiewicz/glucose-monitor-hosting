@@ -112,7 +112,8 @@ describe('dokumenty cutoveru', () => {
     const section = contract.split('### 6.22')[1]?.split('### 6.23')[0] ?? '';
     // liczby z samej specyfikacji (a nie zapisane na sztywno): każda zmiana tras przestawia je razem z nagłówkiem
     const spec = parse(readFileSync(join(root, 'openapi.yaml'), 'utf8')) as { paths: Record<string, Record<string, unknown>> };
-    const methods = new Set(['get', 'put', 'post', 'patch', 'delete', 'head', 'options']);
+    // jak dotąd w dokumencie: operacje to get, put, post, patch i delete (jedyny `head` w specyfikacji jest odpowiednikiem GET i nie jest liczony)
+    const methods = new Set(['get', 'put', 'post', 'patch', 'delete']);
     const paths = Object.keys(spec.paths).length;
     const operations = Object.values(spec.paths).reduce((n, item) => n + Object.keys(item).filter((k) => methods.has(k)).length, 0);
     expect(header).toContain(`**${paths} ścieżek, ${operations} operacji**`);
