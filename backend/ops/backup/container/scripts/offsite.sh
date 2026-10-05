@@ -237,8 +237,10 @@ offsite_sync() { # mode
       return 1
     fi
     log "offsite: initialising the off-site repository"
-    if ! rb init --from-repo "$REPO_A" --from-password-file "$RESTIC_PASSWORD_FILE" --copy-chunker-params >>"$PRIVATE/last.err" 2>&1; then
-      cls=$(offsite_classify)
+    rb init --from-repo "$REPO_A" --from-password-file "$RESTIC_PASSWORD_FILE" --copy-chunker-params >>"$PRIVATE/last.err" 2>&1
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+      cls=$(offsite_classify "$rc")   # the exit code tells a timeout (124) and a wrong password (12) from the text in the log
       offsite_fail "$cls"
       return 1
     fi

@@ -238,6 +238,17 @@ describe('instrukcja Google Drive (faza 1)', () => {
     expect(read(join(BACKEND, 'deploy/release/README.md'))).toContain('starsza nazwa `healthchecks.restore.url`');
   });
 
+  it('README i szablon kontenera opisują limity czasu odczytów B (OFFSITE_CALL_TIMEOUT_S), pakiety tymczasowe na dysku i dwa połączenia rclone', () => {
+    const readme = read(join(CONTAINER, 'README.md'));
+    expect(readme).toContain('`OFFSITE_CALL_TIMEOUT_S` (domyślnie 300 s');
+    expect(readme).toMatch(/klasa `timeout` \(bez zapisu na Drive/);
+    expect(readme).toContain('`private/tmp`');
+    expect(readme).toContain('`OFFSITE_CONNECTIONS`');
+    const env = read(join(CONTAINER, 'secrets.example/offsite.env.example'));
+    expect(env).toMatch(/^# OFFSITE_CALL_TIMEOUT_S=300$/m);
+    expect(env).toMatch(/^# OFFSITE_CONNECTIONS=2$/m);
+  });
+
   it('opisuje ograniczenia fazy 1 (brak Object Lock, brak testu na obcej maszynie) i uwagę RODO o koncie konsumenckim i Workspace', () => {
     const { en, pl } = sections(read(DOC));
     expect(en).toMatch(/No Object Lock/);

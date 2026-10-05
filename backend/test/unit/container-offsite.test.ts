@@ -1043,6 +1043,72 @@ describe('offsite.sh: first use of B and the failures that must not be "fixed" w
   });
 });
 
+describe('offsite.sh: the calls on B that only read have a limit of their own', () => {
+  /** A restic that hangs on the given subcommand of B (the call is logged first, so the test can see it was made). */
+  const hang = (sub: string) => `if ${toB(sub)}; then printf '%s\\n' "$*" >> "$STUB_LOG"; exec sleep 30; fi`;
+  const lockFree = (L: Layout) => spawnSync('flock', ['-n', join(L.ctl, 'state', 'run.lock'), 'true']).status === 0;
+
+  it('a hanging cat or snapshots ends as the class timeout, writes nothing to B and leaves run.lock free', () => {
+    for (const sub of ['cat', 'snapshots']) {
+      withLayout((L) => {
+        setA(L, [snapOf(1, 5)]);
+        shortTimeouts(L);
+        wrapRestic(L, hang(sub));
+        const t0 = Date.now();
+        const res = sync(L);
+        expect(res.status, `${sub}: ${res.stdout}\n${res.stderr}`).toBe(0);
+        expect(Date.now() - t0, sub).toBeLessThan(40_000);
+        expect(mf(L).components.offsite, sub).toMatchObject({ status: 'error' });
+        expect(mf(L).offsite, sub).toMatchObject({ failure_class: 'timeout' });
+        expect(subsOnB(L), sub).toContain(sub);
+        for (const w of ['init', 'copy', 'forget', 'prune']) expect(subsOnB(L), `${sub}: ${w}`).not.toContain(w);
+        expect(lockFree(L), `${sub}: run.lock is free again`).toBe(true);
+      });
+    }
+  });
+
+  it('a hanging init on the first use is the class timeout too, not unknown', () => {
+    withLayout((L) => {
+      setA(L, [snapOf(1, 5)]);
+      shortTimeouts(L);
+      wrapRestic(L, `${failWhen(toB('cat'), 10, 'Fatal: unable to open config file: file does not exist')}\n${hang('init')}`);
+      const res = sync(L);
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(subsOnB(L)).toContain('init');
+      expect(subsOnB(L)).not.toContain('copy');
+      expect(mf(L).offsite).toMatchObject({ failure_class: 'timeout' });
+      expect(lockFree(L)).toBe(true);
+    });
+  });
+
+  it('the limit is OFFSITE_CALL_TIMEOUT_S (default 300 s, 0 = none, a bad value means 300); copy and prune keep limits of their own', () => {
+    withLayout((L) => {
+      const limit = (extra: Record<string, string> = {}) => sourceCommon(L, 'rb_call_timeout', extra).stdout.trim();
+      expect(limit()).toBe('300');
+      expect(limit({ OFFSITE_CALL_TIMEOUT_S: '45' })).toBe('45');
+      expect(limit({ OFFSITE_CALL_TIMEOUT_S: '0' })).toBe('0');
+      for (const bad of ['', 'soon', '-5', '1.5']) expect(limit({ OFFSITE_CALL_TIMEOUT_S: bad }), JSON.stringify(bad)).toBe('300');
+
+      // what the calls really get: the argument of `timeout` (a stub that records its command line, then runs the command)
+      writeExec(join(L.stubs, 'timeout'), `#!/bin/bash
+printf '%s\\n' "$*" >> "$STUB_STATE/timeout.args"
+while [ "$#" -gt 0 ]; do case "$1" in -s|-k) shift 2 ;; -*) shift ;; *) break ;; esac; done
+shift
+exec "$@"
+`);
+      setA(L, [snapOf(1, 5)]);
+      expect(sync(L, { OFFSITE_CALL_TIMEOUT_S: '45' }).status).toBe(0);
+      const lines = (stubFile(L, 'timeout.args') ?? '').split('\n').filter((l) => l.includes(' restic -r '));
+      const first = (sub: string) => lines.find((l) => new RegExp(` ${sub}( |$)`).test(l)) ?? '';
+      expect(first('cat'), lines.join('\n')).toMatch(/^-s INT -k 5m 45 env /);
+      expect(first('snapshots')).toMatch(/^-s INT -k 5m 45 env /);
+      expect(first('unlock')).toMatch(/^-s INT -k 5m 45 env /);
+      expect(first('copy')).toMatch(/^-s INT -k 5m \d+ env /);
+      expect(first('copy')).not.toMatch(/ 45 env /);
+    });
+  });
+});
+
 describe('offsite.sh: tuning of the transfer', () => {
   it('restic builds its temp packs on the disk of the container (private/tmp), not in the 64 MB /tmp tmpfs, and uploads over two connections', () => {
     withLayout((L) => {

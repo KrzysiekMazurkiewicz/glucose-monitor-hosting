@@ -100,7 +100,17 @@ rb_run() { # timeout_s restic-args...
     restic -r "$REPO_B" --password-file "$RESTIC_PASSWORD_FILE" -o "rclone.connections=$conn" ${extra[@]+"${extra[@]}"} "$@")
   if [ "$tmo" -gt 0 ]; then timeout -s INT -k 5m "$tmo" "${cmd[@]}"; else "${cmd[@]}"; fi
 }
-rb() { rb_run 0 "$@"; }
+# The calls that only read or touch a few small files (cat, snapshots, unlock, init, forget) have a limit of their own: OFFSITE_CALL_TIMEOUT_S
+# (default 300 s; 0 = none). A link that hangs would otherwise keep run.lock until the nightly backup at 01:00 found it taken (flock -n) and
+# skipped the night, and the local backup is worth more than the off-site one. Running out of time is the class `timeout`, as in the long
+# jobs, and nothing is written. Those (copy, prune, stats) use rb_timed with a limit of their own.
+rb_call_timeout() {
+  local t
+  t=$(offsite_cfg OFFSITE_CALL_TIMEOUT_S 300)
+  case "$t" in ''|*[!0-9]*) t=300 ;; esac
+  printf '%s\n' "$t"
+}
+rb() { rb_run "$(rb_call_timeout)" "$@"; }
 rb_timed() { rb_run "$@"; } # seconds restic-args...
 
 # Rodzaj kopii zgodny z enum panelu (daily|weekly|monthly|manual|unknown). Czas: Europe/Warsaw.
