@@ -552,3 +552,45 @@ describe('the language of the UI and of the browser never picks the market: an E
     expect(document.querySelector('section[data-market]')).toHaveAttribute('data-market', 'PL');
   });
 });
+
+describe('the alarm sample shows what the product really sends: Polish or English, never a German alarm that does not exist', () => {
+  it('the German page shows the English sample – message, buttons, the "taken" line and the hero card – with a German note that alarm texts are in English', async () => {
+    renderApp('/de', makeApi());
+    const example = await screen.findByTestId('alarm-example');
+    expect(example).toHaveAttribute('data-alarm-lang', 'en');
+    expect(screen.getByTestId('alarm-message')).toHaveTextContent('Zoe: low glucose, 64 mg/dL and falling. Last reading 2 min ago.');
+    expect(within(example).getByText('On it')).toBeInTheDocument();
+    expect(within(example).getByText('Snooze 15 min')).toBeInTheDocument();
+    expect(within(example).getByText(/is on it – the others see it/)).toBeInTheDocument();
+    expect(screen.getByTestId('alarm-lang-note')).toHaveTextContent('Alarmtexte derzeit auf Englisch');
+    expect(screen.getByText('Low glucose – check what is going on')).toBeInTheDocument(); // the hero card
+    // the German prose around the sample names the button the product really has
+    expect(example.textContent).toContain('„On it“');
+    expect(example.textContent).not.toMatch(/Ich kümmere mich/);
+  });
+
+  it('a number in the sample follows the language of the sample, not of the page: a German page in an mmol/L market shows "3.6 mmol/L" like the English alert', async () => {
+    window.history.replaceState(null, '', '/de?country=CZ');
+    renderApp('/de', makeApi());
+    expect(await screen.findByTestId('alarm-message')).toHaveTextContent('Zoe: low glucose, 3.6 mmol/L and falling.');
+    expect(screen.getByTestId('hero-alarm')).toHaveTextContent('3.6 mmol/L');
+  });
+
+  it('the Polish page shows the Polish sample (the product sends Polish alarms) and the English page the English one: no note on either', async () => {
+    await setupI18n('pl');
+    renderApp('/pl', makeApi());
+    const polish = await screen.findByTestId('alarm-example');
+    expect(polish).toHaveAttribute('data-alarm-lang', 'pl');
+    expect(within(polish).getByText('Zajmuję się')).toBeInTheDocument();
+    expect(screen.queryByTestId('alarm-lang-note')).toBeNull();
+    cleanup();
+    resetMarketStore();
+    window.history.replaceState(null, '', '/en?country=DE'); // a Telegram market, so the sample has its buttons
+    await act(() => i18n.changeLanguage('en'));
+    renderApp('/en', makeApi());
+    const english = await screen.findByTestId('alarm-example');
+    expect(english).toHaveAttribute('data-alarm-lang', 'en');
+    expect(within(english).getByText('On it')).toBeInTheDocument();
+    expect(screen.queryByTestId('alarm-lang-note')).toBeNull();
+  });
+});

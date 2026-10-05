@@ -17,6 +17,19 @@ export type Units = 'mg/dl' | 'mmol/l';
  * Only channels the product has: push and SMS join this list when the channel layer (P15) ships them.
  */
 export type AlarmChannel = 'telegram' | 'email';
+/**
+ * The languages the product writes its alarms in: the backend sends Telegram and e-mail alerts in Polish or English only (services/alerts.ts `loc: 'pl' | 'en'`,
+ * the e-mail templates the same; every other locale gets English). The "how an alarm looks" sample must show what the product really sends, so on a page in
+ * another language (German today) it is the English sample, with a note in the page's own language. The catalogues hold the English text under the sample keys
+ * of such a language, and `alarmLanguages.test.ts` keeps it so: when German alerts exist, add 'de' here and translate the keys.
+ */
+export const ALARM_LANGUAGES: readonly string[] = ['en', 'pl'];
+
+/** the language the alarm sample is in on a page in `lang`: its own when the product has alarms in it, else English */
+export function alarmLanguage(lang: string): string {
+  return ALARM_LANGUAGES.includes(lang) ? lang : 'en';
+}
+
 export type SchoolDoc = 'pl' | 'us' | 'uk' | 'generic';
 export type TaxRule = 'eu' | 'uk' | 'us' | 'none';
 export type DisclaimerKind = 'eu' | 'us';

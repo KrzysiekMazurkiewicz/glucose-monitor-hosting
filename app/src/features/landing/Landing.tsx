@@ -17,7 +17,7 @@ import { useLangPath } from '@/seo/useLangPath';
 import { useSeo } from '@/seo/useSeo';
 import { MODULE_ICONS, PERSONAS, availableModules, planBadgeFor, soonModules } from './catalog';
 import { legalReview } from './legalReview';
-import { exampleGlucose, exampleGlucoseWithUnit, unitLabel, type Market } from './market';
+import { alarmLanguage, exampleGlucose, exampleGlucoseWithUnit, unitLabel, type Market } from './market';
 import { useCapacity } from './useCapacity';
 import { useMarket } from './useMarket';
 
@@ -60,6 +60,7 @@ function HeroVisual({ market }: { market: Market }) {
   const unit = unitLabel(market.units);
   const delta = (mgdl: number) => `+${g(mgdl)} ${unit}`;
   const channel = market.channel === 'telegram' ? t('la_channel_telegram') : t('la_channel_email');
+  const alarmLang = alarmLanguage(lang);
   return (
     <div role="img" aria-label={t('l2_vis_label')} className="relative min-w-0 pb-[70px] lg:flex-[1_1_560px]">
       <div className="overflow-hidden rounded-xl border border-border bg-surface shadow-[0_40px_80px_-40px_rgba(20,32,30,0.45)] sm:mr-[110px]">
@@ -162,7 +163,7 @@ function HeroVisual({ market }: { market: Market }) {
       {/* alarm notification, on the channel this market uses (Telegram or e-mail – the two the product has) */}
       <div aria-hidden="true" className="absolute bottom-4 left-0 flex w-[240px] flex-col gap-1.5 rounded-2xl border border-border bg-surface p-3.5 shadow-[0_20px_40px_-20px_rgba(20,32,30,0.4)] lg:-left-4">
         <span className="inline-flex items-center gap-1.5 text-[0.7rem] font-bold text-info">{market.channel === 'telegram' ? <MessageCircle className="h-3.5 w-3.5" /> : <Mail className="h-3.5 w-3.5" />}{channel}</span>
-        <span className="text-[0.95rem] font-extrabold" data-testid="hero-alarm">{t('l2_vis_alarm_p', { name: names[0], value: exampleGlucoseWithUnit(EX.low, market.units, lang) })}</span>
+        <span className="text-[0.95rem] font-extrabold" data-testid="hero-alarm">{t('l2_vis_alarm_p', { name: names[0], value: exampleGlucoseWithUnit(EX.low, market.units, alarmLang) })}</span>
         <span className="text-[0.75rem] text-muted">{t('l2_vis_alarm_n')}</span>
       </div>
     </div>
@@ -195,16 +196,18 @@ function ModuleChip({ k, label }: { k: string; label: string }) {
 
 /**
  * "How an alarm looks", in the market's unit and on a channel the product really has: a Telegram message with its buttons
- * (on-call shifts and "I'm on it" live there), or an e-mail (the account's alarm e-mail). Push and SMS are not shown until they exist.
+ * (on-call shifts and "On it" live there), or an e-mail (the account's alarm e-mail). Push and SMS are not shown until they exist.
+ * The sample is in the language the product sends alarms in (see `ALARM_LANGUAGES`): on a German page it is English, with a German note.
  */
 function AlarmExample({ market }: { market: Market }) {
   const { t, i18n } = useTranslation();
   const lang = i18n.language;
   const name = t('l2_vis_p1');
-  const msg = t('la_msg', { name, value: exampleGlucoseWithUnit(EX.low, market.units, lang) });
+  const alarmLang = alarmLanguage(lang);
+  const msg = t('la_msg', { name, value: exampleGlucoseWithUnit(EX.low, market.units, alarmLang) });
   const telegram = market.channel === 'telegram';
   return (
-    <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]" data-testid="alarm-example" data-channel={market.channel}>
+    <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]" data-testid="alarm-example" data-channel={market.channel} data-alarm-lang={alarmLang}>
       <figure className="m-0 flex flex-col gap-3 rounded-[22px] border border-border bg-surface p-5 sm:p-6" aria-labelledby="alarm-ex-cap">
         <span className="inline-flex items-center gap-1.5 text-[0.8rem] font-bold text-muted">
           {telegram ? <MessageCircle aria-hidden="true" className="h-4 w-4 text-info" /> : <Mail aria-hidden="true" className="h-4 w-4 text-info" />}
@@ -230,7 +233,10 @@ function AlarmExample({ market }: { market: Market }) {
             {t('la_taken', { who: t('l2_vis_p2') })}
           </div>
         ) : null}
-        <figcaption id="alarm-ex-cap" className="text-[0.78rem] text-muted">{t('la_note')}</figcaption>
+        <figcaption id="alarm-ex-cap" className="text-[0.78rem] text-muted">
+          {t('la_note')}
+          {alarmLang === lang ? null : <> <span data-testid="alarm-lang-note">{t('la_lang_note')}</span></>}
+        </figcaption>
       </figure>
       <div className="flex flex-col justify-center gap-4">
         <p className="m-0 text-[1.05rem] leading-[1.55] text-muted">{t(telegram ? 'la_p' : 'la_p_email')}</p>

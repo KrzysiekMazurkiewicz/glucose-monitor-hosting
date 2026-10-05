@@ -571,6 +571,7 @@
   "la_email_note": "To dodatkowe powiadomienie – alarmy aplikacji CGM zostaw włączone.",
   "la_escalation": "Przy dyżurach alarm idzie najpierw do osoby na dyżurze; bez „Zajmuję się” w ustawionym czasie dostają go wszyscy.",
   "la_h": "Jak wygląda alarm",
+  "la_lang_note": "Teksty alarmów są na razie po angielsku.",
   "la_msg": "{{name}}: niski cukier, {{value}}, spada. Ostatni odczyt 2 min temu.",
   "la_note": "Przykładowa wiadomość z danymi testowymi.",
   "la_onit": "Zajmuję się",

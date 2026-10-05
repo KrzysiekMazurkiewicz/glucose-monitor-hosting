@@ -15,6 +15,17 @@ test.describe('landing page per market', () => {
     }
   });
 
+  test('the German page shows the English alarm sample (the product has no German alarm) with a German note; the Polish page shows the Polish one', async ({ page }) => {
+    await page.goto('/de');
+    await expect(page.getByTestId('alarm-example')).toHaveAttribute('data-alarm-lang', 'en');
+    await expect(page.getByTestId('alarm-message')).toContainText('low glucose');
+    await expect(page.getByTestId('alarm-lang-note')).toHaveText('Alarmtexte derzeit auf Englisch.');
+    await page.goto('/pl');
+    await expect(page.getByTestId('alarm-example')).toHaveAttribute('data-alarm-lang', 'pl');
+    await expect(page.getByTestId('alarm-message')).toContainText('niski cukier');
+    await expect(page.getByTestId('alarm-lang-note')).toHaveCount(0);
+  });
+
   test('the only "coming soon" tile is Integrations (what the account menu marks soon); ICE card, medication, modes, alarms, sharing, school and reports are feature cards', async ({ page }) => {
     await page.goto('/en');
     const soon = page.getByTestId('coming-soon');
