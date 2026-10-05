@@ -1,0 +1,4 @@
+{
+  "alert.low.title": "Niedriger Zucker: {name}",
+  "common.days": "{count, plural, one {# Tag} other {# Tage}}"
+}

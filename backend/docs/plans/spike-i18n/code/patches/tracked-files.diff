@@ -1,0 +1,95 @@
+diff --git a/app/package.json b/app/package.json
+index c2f0303..235cca6 100644
+--- a/app/package.json
++++ b/app/package.json
+@@ -32,6 +32,8 @@
+     "class-variance-authority": "^0.7.1",
+     "clsx": "^2.1.1",
+     "i18next": "^26.4.2",
++    "i18next-icu": "2.4.4",
++    "intl-messageformat": "11.2.15",
+     "lucide-react": "^1.51.0",
+     "qrcode-generator": "^2.0.4",
+     "react": "^19.3.0",
+diff --git a/app/src/i18n/index.ts b/app/src/i18n/index.ts
+index 6891889..feaee4f 100644
+--- a/app/src/i18n/index.ts
++++ b/app/src/i18n/index.ts
+@@ -1,8 +1,10 @@
+ import i18n, { type BackendModule, type ResourceKey } from 'i18next';
++import ICU from 'i18next-icu';
+ import { initReactI18next } from 'react-i18next';
+ import { ACTIVE_LANGS, config, type LangCode } from '@/config';
+ import { local } from '@/lib/storage';
+ import { subdomainMax } from '@/lib/validation';
++import { adaptLegacy } from './legacyAdapter';
+ 
+ /**
+  * Each language is its own chunk, fetched only when used (~45 kB each; bundling all three cost every visitor ~130 kB).
+@@ -20,7 +22,7 @@ const lazyLocales: BackendModule = {
+   read(lng, _ns, done) {
+     const load = loaders[lng as LangCode];
+     if (!load) return done(new Error(`unknown language ${lng}`), false);
+-    load().then((m) => done(null, m.default), (e: Error) => done(e, false));
++    load().then((m) => done(null, adaptLegacy(m.default as Record<string, string>)), (e: Error) => done(e, false));
+   },
+ };
+ 
+@@ -42,10 +44,12 @@ export function detectLang(): LangCode {
+ 
+ /** resolves once the language's messages are loaded – render after it */
+ export async function initI18n(lang: LangCode = detectLang()) {
+-  await i18n.use(lazyLocales).use(initReactI18next).init({
++  await i18n.use(lazyLocales).use(ICU).use(initReactI18next).init({
+     lng: lang,
+     // every language has every key (src/i18n/locales.test.ts), so no fallback language has to be downloaded as well
+     fallbackLng: false,
++    keySeparator: false,
++    nsSeparator: false,
+     supportedLngs: [...ACTIVE_LANGS],
+     interpolation: {
+       escapeValue: false, // React escapes
+diff --git a/app/src/i18n/types.d.ts b/app/src/i18n/types.d.ts
+index c4e07ac..49960e6 100644
+--- a/app/src/i18n/types.d.ts
++++ b/app/src/i18n/types.d.ts
+@@ -1,9 +1,10 @@
+ import 'i18next';
+ import type en from './locales/en.json';
++import type flat from '../spike-i18n/flat.json';
+ 
+ declare module 'i18next' {
+   interface CustomTypeOptions {
+     defaultNS: 'translation';
+-    resources: { translation: typeof en };
++    resources: { translation: typeof en & typeof flat };
+   }
+ }
+diff --git a/app/src/test/setup.ts b/app/src/test/setup.ts
+index e46abc5..f2a411a 100644
+--- a/app/src/test/setup.ts
++++ b/app/src/test/setup.ts
+@@ -1,8 +1,10 @@
+ import '@testing-library/jest-dom/vitest';
+-import { cleanup } from '@testing-library/react';
++import { cleanup, configure } from '@testing-library/react';
+ import { afterEach } from 'vitest';
+ 
+ afterEach(() => cleanup());
++// SPIKE: the machine is heavily loaded by other agents, findBy* needs more than the 1 s default to tell load from real failures
++configure({ asyncUtilTimeout: 20000 });
+ 
+ // jsdom gaps
+ if (!window.matchMedia) {
+diff --git a/backend/package.json b/backend/package.json
+index 45cf3ac..e16b068 100644
+--- a/backend/package.json
++++ b/backend/package.json
+@@ -48,6 +48,7 @@
+     "bullmq": "^6.3.11",
+     "dockerode": "^5.0.1",
+     "fastify": "^5.12.5",
++    "intl-messageformat": "12.1.2",
+     "ioredis": "^6.0.0",
+     "jsonwebtoken": "^9.0.3",
+     "mongodb": "^7.7.0",

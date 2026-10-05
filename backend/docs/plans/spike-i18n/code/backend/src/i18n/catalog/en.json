@@ -1,0 +1,12 @@
+{
+  "alert.low.title": "Low glucose: {name}",
+  "alert.low.body": "<b>{name}</b>: {value} {unit}, reading from {minutes, plural, one {# minute} other {# minutes}} ago.",
+  "alert.nodata.body": "{name}: no readings for {minutes, plural, one {# minute} other {# minutes}}. Check the sensor and the phone.",
+  "alert.escalated.body": "No one has taken this over for {minutes, plural, one {# minute} other {# minutes}}. Next in line: {next}.",
+  "alert.range.body": "Range is below 70 mg/dL (<70) for {name}; threshold '{'low'}' stays literal. It's a test: don't panic.",
+  "common.days": "{count, plural, one {# day} other {# days}}",
+  "market.hint": "{market, select, PL {Polish hint} US {US hint} other {Default hint}} for {brand}",
+  "broken.syntax": "Broken {n, plural, one {# day}",
+  "broken.noother": "{kind, select, a {A} b {B}}",
+  "only.en": "English only for {name}"
+}

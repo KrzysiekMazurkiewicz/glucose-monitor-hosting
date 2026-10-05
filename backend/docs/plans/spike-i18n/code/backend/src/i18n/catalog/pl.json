@@ -1,0 +1,8 @@
+{
+  "alert.low.title": "Niska glukoza: {name}",
+  "alert.low.body": "<b>{name}</b>: {value} {unit}, odczyt sprzed {minutes, plural, one {# minuty} few {# minut} many {# minut} other {# minuty}}.",
+  "alert.nodata.body": "{name}: brak odczytów od {minutes, plural, one {# minuty} few {# minut} many {# minut} other {# minuty}}. Sprawdź sensor i telefon.",
+  "alert.escalated.body": "Nikt nie przejął alarmu od {minutes, plural, one {# minuty} few {# minut} many {# minut} other {# minuty}}. Następny w kolejce: {next}. Miejsce: {place}.",
+  "common.days": "{count, plural, one {# dzień} few {# dni} many {# dni} other {# dnia}}",
+  "market.hint": "{market, select, PL {Podpowiedź dla PL} other {Podpowiedź domyślna}} dla {brand}"
+}

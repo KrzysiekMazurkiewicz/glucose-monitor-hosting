@@ -1,0 +1,8 @@
+{
+  "account.alerts.rule.low.title": "Low glucose",
+  "account.days": "{count, plural, one {# day} other {# days}}",
+  "rows": "{count, plural, one {{count} row} other {{count} rows}}",
+  "greeting": "Hi {name}, {n, plural, one {# alert} other {# alerts}}",
+  "legal.contact": "Write to <mail>support@glucarehub.com</mail>",
+  "legacy_x": "Hello {{name}}"
+}

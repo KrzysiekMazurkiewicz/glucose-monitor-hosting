@@ -10,7 +10,7 @@ Plany nie są zatwierdzoną specyfikacją, dopóki właściciel nie powie „ok�
 
 `HANDOFF-2026-10-05.md`: stan prac i decyzje właściciela z 5.10.2026 (fakty o produkcie, siedem obowiązujących decyzji, tabela stanu zadań, zasady pracy z liderem, kolejne kroki). Przy sprzeczności z planami agentów obowiązuje handoff, a po nim pakiet promptów. Uwaga z handoffu: raport, który wyglądał na wykonanie P1, dotyczył P11; P1 nie został rozpoczęty.
 
-Stan realizacji względem tabeli z pakietu (5.10.2026): P11 w implementacji (wariant P11-GD, patrz niżej); P16 ma zatwierdzony plan zbiorczy, pierwszy krok to spike IB0/IF0 (go/no-go); P13 ma plan zbiorczy do przeglądu; P14 ma plan zbiorczy w zakresie „lite” do przeglądu. Pozostałe (P2, P15, P4, P1, P3, P9, P12, P5, P8, P6, P7, P10) nie zostały jeszcze rozpoczęte.
+Stan realizacji względem tabeli z pakietu (5.10.2026): P11 w implementacji (wariant P11-GD, patrz niżej); P16 ma zatwierdzony plan zbiorczy, spike IB0/IF0 wykonany (GO, `spike-i18n-wynik.md`), następny krok IF1a; P13 ma plan zbiorczy do przeglądu; P14 ma plan zbiorczy w zakresie „lite” do przeglądu. Pozostałe (P2, P15, P4, P1, P3, P9, P12, P5, P8, P6, P7, P10) nie zostały jeszcze rozpoczęte.
 
 ## Jak to czytać
 
@@ -27,6 +27,7 @@ Stan realizacji względem tabeli z pakietu (5.10.2026): P11 w implementacji (war
 - `plan-i18n-mechanism.md`: mechanizm (klucze EN, ICU, lint, katalogi, admin po angielsku, wytyczne dla tłumacza). Kompletny.
 - `plan-i18n-site.md`: strona główna `/pl /en /de`, hreflang, kształt locale i formatery frontu, ekran ustawień, słownik terminów per rynek. Kompletny, razem z aktualizacją po kontrakcie kraju konta.
 - `zbiorczy-i18n.md`: **plan zbiorczy do przeglądu (zacznij od niego):** połączenie trzech planów, rozstrzygnięcia lidera, kroki, kryteria i 16 decyzji do właściciela z rekomendacjami.
+- `spike-i18n-wynik.md` i `spike-i18n/code/`: wynik spike’u IB0/IF0 (GO dla frontu i backendu: dokładne wersje, rozmiar, pułapki ICU, korekty planu) oraz prototypy (silnik, adapter legacy, `msg()`, testy) dla implementatorów IF1b i IB1.
 - `zbiorczy-jednostki-i18n-uzgodnienia.md`: uzgodnienia wspólne z jednostkami (kraj konta, numery migracji 037–041, właściciel formaterów glikemii).
 
 ### 2. Jednostka glikemii (P13)

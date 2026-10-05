@@ -1,0 +1,13 @@
+import i18next from 'i18next';
+import ICU from 'i18next-icu';
+const res = { pl: { translation: { simple: 'Cześć {{name}}, witaj w {{brand}}', plural: '{{count}} dni', simpleIcu: 'Cześć {name}, witaj w {brand}', pluralIcu: '{count, plural, one {{count} dzień} few {{count} dni} many {{count} dni} other {{count} dnia}}', plain: 'Zapisz' } } };
+const base = { lng: 'pl', fallbackLng: false, keySeparator: false, nsSeparator: false, interpolation: { escapeValue: false, defaultVariables: { brand: 'GlucareHub' } }, resources: res };
+const legacy = i18next.createInstance(); await legacy.init(base);
+const icu = i18next.createInstance(); await icu.use(new ICU()).init(base);
+const N = 200000;
+const bench = (name, fn) => { fn(); fn(); const t = process.hrtime.bigint(); for (let i = 0; i < N; i++) fn(i); const ms = Number(process.hrtime.bigint() - t) / 1e6; console.log(name.padEnd(34), (ms / N * 1000).toFixed(2), 'us/call'); };
+bench('legacy plain key', () => legacy.t('plain'));
+bench('legacy {{name}} {{brand}}', (i) => legacy.t('simple', { name: 'Ola' }));
+bench('ICU plain key', () => icu.t('plain'));
+bench('ICU {name} {brand}', (i) => icu.t('simpleIcu', { name: 'Ola' }));
+bench('ICU plural 4 forms', (i) => icu.t('pluralIcu', { count: i % 30 }));

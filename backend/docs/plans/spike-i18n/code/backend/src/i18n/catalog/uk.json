@@ -1,0 +1,4 @@
+{
+  "alert.nodata.body": "{name}: немає даних уже {minutes, plural, one {# хвилину} few {# хвилини} many {# хвилин} other {# хвилини}}.",
+  "common.days": "{count, plural, one {# день} few {# дні} many {# днів} other {# дня}}"
+}
