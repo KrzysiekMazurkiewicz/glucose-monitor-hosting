@@ -26,6 +26,7 @@ import {
   run,
   stubLog,
   treeText,
+  writeExec,
   type Layout,
 } from '../helpers/backup-container.js';
 
