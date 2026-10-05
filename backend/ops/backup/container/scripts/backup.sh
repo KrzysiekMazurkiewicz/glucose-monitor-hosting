@@ -68,7 +68,7 @@ manifest_init
 component_set_if_absent restore_test never_run "" || true
 component_set_if_absent offsite never_run "" || true
 # a configured off-site copy: the "no copy for 26 h" alarm counts from the first time it was seen until the first success
-if b_enabled && [ ! -f "$STATE/offsite_first_seen" ]; then date +%s >"$STATE/offsite_first_seen"; fi
+if b_enabled; then offsite_mark_first_seen; fi
 manifest_set --arg k "$KIND" --arg st "$START" \
   '.last_run={kind:$k,started_utc:$st,finished_utc:null,status:"running",stage:"start",error:null}'
 

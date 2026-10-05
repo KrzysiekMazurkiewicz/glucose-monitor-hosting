@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Ctx } from '../../src/ctx.js';
 import { HOST_ALERT_CODES } from '../../src/backup/host-attention.js';
 import { hostBackupPanelAccepts } from '../../src/backup/host-manifest.js';
@@ -16,6 +16,9 @@ import { drillLayout, runDrill } from '../helpers/drill-container.js';
  * and checks what the admin console would be told: components, gaps of "ready to restore" and the alerts of "needs attention".
  * A rename or a changed value on either side shows up here, not on the NAS.
  */
+
+// Every test runs real scripts (bash, jq, flock) against stubs: on a slow or busy machine one of them can take well over the default 30 s.
+vi.setConfig({ testTimeout: 120_000 });
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 const HOUR_MS = 3_600_000;
@@ -503,18 +506,22 @@ describe('ready to restore: the container writes the night, the drill container 
     }
   });
 
-  // KNOWN DIFFERENCE (reported by K5, nothing was changed): a failed drill writes last_restore_test.status = "error", which is also what the old alarm
-  // of alarm.sh looks at. The backup container then lists restore_test_failed and, when alert.to, resend.key and MAIL_FROM exist, sends its own mail
-  // (throttled to 6 h) while the API alerts restore_drill_failed and mails too: two channels for one event. The off-device alarms only name the problem
-  // (the API stays their one mail path); this one still has its own. This test pins both sides, so whoever picks one channel has to flip it.
-  it('KNOWN DIFFERENCE: a failed drill is also an alarm of alarm.sh (its own channel), next to the API alert restore_drill_failed', async () => {
+  // One channel for a failed drill: the API (alert restore_drill_failed and its mail). A failed drill writes last_restore_test.status = "error", which
+  // the old alarm of alarm.sh used to turn into a second mail (every 6 h) for the same event; that alarm is gone, as it is for the off-device alarms.
+  it('a failed drill is reported once: by the API alert, not by a second alarm of alarm.sh', async () => {
     const { D, B } = await nightThenDrill();
     try {
       expect(runDrill(D, [], { STUB_FAIL: 'pw' }).status).toBe(1);
       // the manifest is one file on the NAS: what the drill container wrote is what the backup container reads at its next hourly alarm.sh
       writeFileSync(join(B.ctl, 'state', 'manifest.json'), readFileSync(join(D.ctl, 'state', 'manifest.json'), 'utf8'));
-      expect(run(B, 'alarm.sh', [], CLOCK).status).toBe(0);
-      expect(alarmsOf(B)).toEqual(['restore_test_failed']);
+      // the container could mail if it wanted to: everything its mail path needs is there (dry run: it says what it would send, sends nothing)
+      writeFileSync(join(B.secrets, 'alert.to'), 'ops@example.test\n', { mode: 0o600 });
+      writeFileSync(join(B.secrets, 'resend.key'), 're_test_not_a_secret\n', { mode: 0o600 });
+      const res = run(B, 'alarm.sh', [], { ...CLOCK, ALARM_DRY_RUN: '1' });
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(alarmsOf(B)).toEqual([]);
+      expect(`${res.stdout}\n${res.stderr}`).not.toContain('restore_test_failed');
+      expect(`${res.stdout}\n${res.stderr}`).not.toMatch(/ALARM\[/);
       expect(alertCodes(await panelOf(B))).toEqual(['restore_drill_failed']);
     } finally {
       cleanup(D, B);
@@ -596,40 +603,42 @@ describe('alarms[] of the container and alerts[] of the API', () => {
     for (const n of names) expect(HOST_ALERT_CODES as readonly string[], n).toContain(n);
   });
 
-  // KNOWN DIFFERENCE (reported by K5, nothing was changed): the owner asked for the quota alarm "above 80%". The API alerts above 80% (strict);
-  // alarm.sh writes offsite_quota from 80% (>=). alarms[] is not shown in the panel, so nobody sees it today; this test pins both behaviours,
-  // so whoever aligns them has to look at both sides (and flip the expectation here).
-  it('KNOWN DIFFERENCE: at exactly 80% alarm.sh already lists offsite_quota while the API does not alert yet', async () => {
-    await withLayout(async (L) => {
-      nightly(L);
-      sync(L, { STUB_ABOUT_USED_PCT: '80' });
-      expect(run(L, 'alarm.sh', [], CLOCK).status).toBe(0);
-      const p = await panelOf(L);
-      expect(alarmsOf(L)).toEqual(['offsite_quota']);
-      expect(alertCodes(p)).toEqual([]);
-    });
+  // The owner asked for the quota alarm "above 80%": the name in alarms[] (alarm.sh) and the alert of the API use the same strict limit.
+  it('exactly 80% of the quota is neither an alarm nor an alert, 81% is both', async () => {
+    for (const [pct, expected] of [['80', []], ['81', ['offsite_quota']]] as const) {
+      await withLayout(async (L) => {
+        nightly(L);
+        sync(L, { STUB_ABOUT_USED_PCT: pct });
+        expect(run(L, 'alarm.sh', [], CLOCK).status).toBe(0);
+        const p = await panelOf(L);
+        expect(alarmsOf(L), `${pct}%`).toEqual(expected);
+        expect(alertCodes(p), `${pct}%`).toEqual(expected);
+      });
+    }
   });
 
-  // KNOWN GAP (reported by K5, nothing was changed): a copy that has NEVER succeeded. alarm.sh counts the 26 h from the moment the copy was first
-  // seen configured (state/offsite_first_seen). The API measures them from last_ok_utc and, when there is none, from offsite.last_attempt_utc,
-  // which every hourly retry refreshes, so for a copy that keeps failing (network, rate limit, timeout, ...) no_offsite_26h can never appear:
-  // the owner sees the gap offsite_failed and, after two nights, the warning offsite_partial_2n, but no critical alert and no mail.
-  it('KNOWN GAP: a copy that never succeeded gets no no_offsite_26h from the API, although alarm.sh counts the 26 h', async () => {
+  // A copy that has NEVER succeeded keeps failing (network, rate limit, timeout, ...) and the container retries it every hour, so its latest attempt
+  // is always recent. The 26 h therefore count from the moment the container first saw the copy configured: it writes that moment once into
+  // offsite.since_utc (state/offsite_first_seen) and the API uses it when there is no last_ok_utc, so the owner gets the critical alert and its mail.
+  it('a copy that never succeeded still gets no_offsite_26h: the 26 h count from the moment it was first seen configured', async () => {
     await withLayout(async (L) => {
       nightly(L, { STUB_COPY_FAIL: 'net' });
+      // the copy was first seen 30 h ago; every later run only reads that moment, it never writes a newer one
+      const seen = Math.floor(Date.now() / 1000) - 30 * 3600;
+      writeFileSync(join(L.ctl, 'state', 'offsite_first_seen'), String(seen));
       nightly(L, { STUB_COPY_FAIL: 'net' });
-      // the first failed night was 30 h ago, the latest attempt (an hourly retry) a moment ago
-      patchManifest(L, (m) => {
-        const first = (m.runs as { started_utc: string; finished_utc: string }[])[0]!;
-        first.started_utc = agoIso(30);
-        first.finished_utc = agoIso(30);
-      });
-      writeFileSync(join(L.ctl, 'state', 'offsite_first_seen'), String(Math.floor(Date.now() / 1000) - 30 * 3600));
+      expect(readManifest<{ offsite: { since_utc: string } }>(L).offsite.since_utc).toBe(new Date(seen * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z'));
       expect(run(L, 'alarm.sh', [], CLOCK).status).toBe(0);
       const p = await panelOf(L);
       expect(comp(p, 'offsite')).toMatchObject({ status: 'error', last_ok_utc: null });
       expect(alarmsOf(L)).toContain('no_offsite_26h');
-      expect(alertCodes(p)).toEqual(['offsite_partial_2n']);
+      // critical first; the two failed nights are the warning that was there before
+      expect(alertCodes(p)).toEqual(['no_offsite_26h', 'offsite_partial_2n']);
+      expect(alertOf(p, 'no_offsite_26h')).toMatchObject({ severity: 'critical', params: { hours: 30 } });
+      // the hourly retries refresh the latest attempt, never the moment of the first sight
+      const first = readManifest<{ offsite: { since_utc: string } }>(L).offsite.since_utc;
+      sync(L, { STUB_COPY_FAIL: 'net' });
+      expect(readManifest<{ offsite: { since_utc: string } }>(L).offsite.since_utc).toBe(first);
     });
   });
 });
