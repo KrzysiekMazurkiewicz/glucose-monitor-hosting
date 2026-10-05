@@ -29,8 +29,12 @@ export interface GlucoseSnapshot {
 const DAY = 86_400_000;
 const DIRECTIONS = new Set(['DoubleUp', 'SingleUp', 'FortyFiveUp', 'Flat', 'FortyFiveDown', 'SingleDown', 'DoubleDown']);
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+/**
+ * czas w ms jako liczba całkowita: Nightscout zapisuje `date` tak, jak przysłał uploader, także z ułamkiem milisekundy, a archiwa rzutują czas
+ * na bigint (ułamek = błąd zapisu w każdym ticku przez 24 h: zamrożona migawka, fałszywy „brak danych”, nieoceniane niskie cukry)
+ */
 const time = (v: unknown): number | null => {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'number' && Number.isFinite(v)) return Math.round(v);
   if (typeof v === 'string') {
     const t = Date.parse(v);
     return Number.isFinite(t) ? t : null;
