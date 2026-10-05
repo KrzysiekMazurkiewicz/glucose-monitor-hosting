@@ -1,6 +1,7 @@
 import type { Currency } from '@/api/types';
 import { localeOf } from '@/config';
 import { LANGUAGES } from '@/i18n/languages';
+import { normalizeCountry as isoCountry } from '@/lib/countries';
 import { MMOL_TO_MGDL } from '@/lib/instanceSettings';
 
 /**
@@ -62,6 +63,12 @@ const EEA_EXTRA = new Set(['NO', 'IS', 'LI']);
 const MMOL = new Set(['GB', 'IE', 'CZ', 'SK', 'NL', 'DK', 'SE', 'NO', 'FI', 'CA', 'AU', 'UA', 'NZ', 'CH']);
 /** Telegram is the alarm channel real beta users rely on in these countries; elsewhere the example shows the e-mail alarm */
 const TELEGRAM = new Set(['PL', 'DE', 'UA', 'CZ', 'SK']);
+/**
+ * The countries of the `us-east` data region, which this market model calls North America (US wording, Dexcom first): a front copy of the backend's
+ * `region_countries` rows of that region (migration 037). The model reads it from the region profile once that reaches the front (IF6, see the plan).
+ * It is not `WAITLIST_COUNTRIES` of lib/countries: that is the countries the order form closes today (the same two), and a region that opens leaves
+ * that list while it stays North America here.
+ */
 const NORTH_AMERICA = new Set(['US', 'CA']);
 
 const DEVICES_EU = ['FreeStyle Libre 2 / 3', 'Dexcom G6 / G7 / ONE+', 'AAPS', 'Loop', 'xDrip+', 'Nightscout'] as const;
@@ -82,7 +89,7 @@ export function currencyForCountry(cc: string): Currency {
 }
 
 export function marketFor(countryRaw: string | null | undefined): Market {
-  const cc = normalizeCountry(countryRaw) ?? 'EU';
+  const cc = normalizeMarketKey(countryRaw) ?? 'EU';
   const northAmerica = NORTH_AMERICA.has(cc);
   const eu = cc === 'EU' || isEuropeanUnion(cc) || EEA_EXTRA.has(cc);
   return {
@@ -98,13 +105,17 @@ export function marketFor(countryRaw: string | null | undefined): Market {
   };
 }
 
-/** 'pl-PL' → 'PL'; 'UK' → 'GB' (ISO has no UK); 'EU' and 'OTHER' pass through; anything that is not two letters → null */
-export function normalizeCountry(raw: string | null | undefined): string | null {
-  const v = raw?.trim().toUpperCase() ?? '';
-  if (v === 'EU' || v === 'OTHER') return v;
-  const m = /^(?:[A-Z]{2,3}-)?([A-Z]{2})$/.exec(v);
-  if (!m) return null;
-  return m[1] === 'UK' ? 'GB' : m[1]!;
+/**
+ * A market key from input a visitor or the API gives (`?country=`, the stored choice, the picker, the API hint): one of the two catch-alls ('EU' =
+ * "somewhere in the EU", 'OTHER' = a country the list does not name), or an
+ * ISO 3166-1 country by the shared rule of `lib/countries` (the backend's own: two ASCII letters, `UK` read as `GB`, a code that is a country), also
+ * written as a language-region tag (`pl-PL` → 'PL'). Anything else – two letters that are no country (`ZZ`) included – is no market key (null).
+ */
+export function normalizeMarketKey(raw: string | null | undefined): string | null {
+  const v = raw?.trim() ?? '';
+  // the shape is checked before the case is changed (lib/countries says why: `toUpperCase` turns `ß` into SS, which is a country)
+  if (/^(eu|other)$/i.test(v)) return v.toUpperCase();
+  return isoCountry(v.replace(/^[A-Za-z]{2,3}-(?=[A-Za-z]{2}$)/, ''));
 }
 
 /**
@@ -136,7 +147,7 @@ export function resolveCountry(src: {
   addressLang?: string | null | undefined;
   suggested?: string | null | undefined;
 }): string {
-  return normalizeCountry(src.override) ?? addressMarket(src.addressLang) ?? normalizeCountry(src.suggested) ?? 'EU';
+  return normalizeMarketKey(src.override) ?? addressMarket(src.addressLang) ?? normalizeMarketKey(src.suggested) ?? 'EU';
 }
 
 /**

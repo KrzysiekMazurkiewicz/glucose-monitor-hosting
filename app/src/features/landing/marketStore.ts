@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { local } from '@/lib/storage';
 import { clearCountryHint, knownCountryHint } from './countryHint';
-import { normalizeCountry } from './market';
+import { normalizeMarketKey } from './market';
 
 /**
  * What the market of the page is made of, in two tiny external stores, so the landing sections, the price block, the migration page
@@ -23,7 +23,7 @@ function read(): string | null {
   if (override !== undefined) return override;
   let fromUrl: string | null = null;
   try {
-    fromUrl = normalizeCountry(new URLSearchParams(window.location.search).get('country'));
+    fromUrl = normalizeMarketKey(new URLSearchParams(window.location.search).get('country'));
   } catch {
     /* no window */
   }
@@ -37,7 +37,7 @@ function read(): string | null {
     return fromUrl;
   }
   try {
-    override = normalizeCountry(local()?.getItem(COUNTRY_KEY));
+    override = normalizeMarketKey(local()?.getItem(COUNTRY_KEY));
   } catch {
     // storage that answers with an error is no choice: the footer of every page reads this, so it must never take the page down
     override = null;
@@ -50,7 +50,7 @@ export function getCountryOverride(): string | null {
 }
 
 export function setCountryOverride(country: string | null): void {
-  override = normalizeCountry(country);
+  override = normalizeMarketKey(country);
   try {
     if (override) local()?.setItem(COUNTRY_KEY, override);
     else local()?.removeItem(COUNTRY_KEY);
@@ -62,12 +62,12 @@ export function setCountryOverride(country: string | null): void {
 
 /** the API's hint; before the first answer, what the five-minute hint cache still knows (nothing: no hint) */
 export function getSuggestedCountry(): string | null {
-  if (suggested === undefined) suggested = normalizeCountry(knownCountryHint());
+  if (suggested === undefined) suggested = normalizeMarketKey(knownCountryHint());
   return suggested;
 }
 
 export function setSuggestedCountry(country: string | null | undefined): void {
-  const next = normalizeCountry(country);
+  const next = normalizeMarketKey(country);
   if (next === getSuggestedCountry()) return;
   suggested = next;
   listeners.forEach((l) => l());
