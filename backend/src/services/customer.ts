@@ -1,5 +1,5 @@
 import { promoHoldMs, quotePromo, releasePromo, reservePromo, type PromoQuote } from './promo.js';
-import {
+import { accessOf,
   assertOrderable, limitRetainedToPeriod, listEntitlements, materializePlanFeatures, offerFromSubscription, pendingFromOffer, publicPlanItems,
   replacePlanFeatures, resolveOffer, snapshotParams, suggestCurrency, unlimitRetained, type Currency, type PlanOffer,
 } from './plans.js';
@@ -488,10 +488,13 @@ export async function getSubscriptionView(ctx: Ctx, accountId: string, subscript
   const status = toClientStatus(s.status);
   const grant = await activeGrantOf(ctx.db, s.id, ctx.clock.now());
   const entitlements = await listEntitlements(ctx.db, s.id, ctx.clock.now());
+  // jedno źródło prawdy o stanie planu (P2.1): skąd dostęp, do kiedy, które funkcje i dlaczego
+  const access = await accessOf(ctx.db, { status: s.status, currentPeriodEnd: s.current_period_end, offer: p, grant, entitlements });
   const view: Record<string, unknown> = {
     id: s.id, status,
     plan: { id: p.publicId, name: p.name, priceMinor: p.priceMinor, currency: p.currency, interval: p.interval, intervalCount: p.intervalCount, tier: p.tier },
     entitlements,
+    access,
     billingMode: s.billing_mode, paymentMethod: s.payment_method,
     blikMode: s.payment_method === 'blik' ? s.billing_mode : null,
     currentPeriodEnd: s.current_period_end, nextBillingAt: s.billing_mode === 'recurring' && !s.cancel_at_period_end ? s.next_billing_at : null,

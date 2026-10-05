@@ -261,6 +261,12 @@ async function onCheckoutCompleted(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Ob
   const sub = await findSub(tx, ctx, obj);
   if (!sub) return { status: 'ignored', reason: 'subscription_not_found' };
   const providerSub = refId(obj.subscription);
+  if (obj.mode === 'payment') {
+    // BLIK / P24 jednorazowo: dowód wpłaty i okres daje payment_intent.succeeded; tu tylko metoda płatności. Udana płatność nie może kończyć się „ignored” w panelu admina.
+    const method = obj.metadata?.gh_method;
+    if (method && !sub.payment_method) await setCols(tx, sub.id, { payment_method: method, updated_at: ctx.clock.now() });
+    return { status: 'processed', reason: 'payment_mode_bound_by_payment_intent', subVersionAfter: sub.version };
+  }
   if (obj.mode !== 'subscription' || !providerSub) return { status: 'ignored', reason: 'not_subscription_mode' };
   // SEPA (i inne metody rozliczane później): sesja kończy się przed obciążeniem; nieudana próba nie może zostać przypięta, więc wiąże dopiero invoice.paid
   if (obj.payment_status === 'unpaid') return { status: 'ignored', reason: 'payment_pending', subVersionAfter: sub.version };

@@ -176,8 +176,13 @@ describe('BLIK / P24 jednorazowo: payment_intent.succeeded', () => {
     expect((await subRow(h, o.subscriptionId)).status).toBe('pending_payment');
     expect(await n(`SELECT count(*)::int AS n FROM audit_log WHERE action='payment_intent.payment_failed' AND entity_id=$1`, [`pi_${method}_0`])).toBe(1);
 
+    // the order stores the method when it is placed; clear it so that the session is what binds it
+    await h.ctx.db.query(`UPDATE subscriptions SET payment_method=NULL WHERE id=$1`, [o.subscriptionId]);
     await deliver('checkout.session.completed', StripeFixtures.checkoutPaymentCompleted({ sessionId: `cs_${method}`, subscriptionId: o.subscriptionId, piId: `pi_${method}_1`, amount: 1499, currency: 'pln', method }));
-    expect(await lastEvent('checkout.session.completed')).toMatchObject({ status: 'ignored', last_error: 'not_subscription_mode' });
+    // P2.5: udana płatność jednorazowa nie jest „ignored” – sesja wiąże metodę, okres daje payment_intent.succeeded
+    expect(await lastEvent('checkout.session.completed')).toMatchObject({ status: 'processed', last_error: 'payment_mode_bound_by_payment_intent' });
+    expect(await subRow(h, o.subscriptionId)).toMatchObject({ status: 'pending_payment', payment_method: method });
+    expect(await payment(`pi_${method}_1`)).toBeUndefined();
     await deliver('payment_intent.succeeded', StripeFixtures.paymentIntentSucceeded({ piId: `pi_${method}_1`, subscriptionId: o.subscriptionId, amount: 1499, currency: 'pln', method }));
     const s = await subRow(h, o.subscriptionId);
     expect(s).toMatchObject({ status: 'active', provider_sub_id: null, payment_method: method });
