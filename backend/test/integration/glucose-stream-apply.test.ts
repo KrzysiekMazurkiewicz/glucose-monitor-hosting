@@ -90,7 +90,7 @@ const windowOf = (d: GlucoseSnapshot) => ({ readings: d.readings, treatments: d.
 function liveStream(ctx: Ctx, o: Partial<GlucoseStreamOptions> = {}): { s: GlucoseStream; results: string[] } {
   const results: string[] = [];
   const s = new GlucoseStream(ctx, {
-    client: new MongoClient(rs.getUri()), maxAwaitMs: 50, retryMs: 50, maxRetryMs: 200, idleMs: 7 * DAY,
+    client: new MongoClient(rs.getUri()), maxAwaitMs: 50, retryMs: 50, maxRetryMs: 200, quietMs: 7 * DAY, idleMs: 7 * DAY,
     apply: async (c) => { const r = await applyGlucoseChange(ctx, c); results.push(`${c.collection}:${c.op}:${r}`); return r; },
     ...o,
   });

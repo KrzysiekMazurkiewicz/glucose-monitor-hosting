@@ -10,9 +10,13 @@ import type { Ctx } from '../ctx.js';
  * harmless (merge by time, archive ON CONFLICT DO NOTHING), losing one is not: the token is written only after `apply` succeeded.
  *
  * Fail-safe, never a start error: no replica set, a lost connection or an error in `apply` switch the node back to polling (`streaming()` =
- * false, every instance gets a full 24 h fetch) and the stream retries with a growing pause. A resume token the server rejects (oplog rolled
- * over) is dropped: full fetch, new stream from now. Heartbeat: 5 minutes without an event from any running instance = warn + metric
- * (idle_count) + polling until events come back (the cursor is reopened once, in case it died silently).
+ * false, every instance gets a full 24 h fetch) and the stream retries with a growing pause. An event that `apply` keeps failing on (a
+ * document the database refuses) is skipped after APPLY_ATTEMPTS tries: warn without the document, its position saved, a full fetch of
+ * that one instance – otherwise it would hold the stream of every instance forever. A resume token the server rejects (oplog rolled over)
+ * is dropped: full fetch, new stream from now.
+ * Heartbeat: 5 minutes (STREAM_QUIET_MS) without an event from any running instance = warn; 10 minutes (STREAM_IDLE_MS, two CGM intervals)
+ * = warn + metric (idle_count) + polling until events come back (the cursor is reopened once, in case it died silently). The switch waits
+ * for the second window because one CGM uploading every ~5 min is regularly a few seconds late: at 5 min the mode would flap all night.
  * Polling stays as the check: with a live stream pollGlucose still runs the hourly full window and the 30-minute statistics.
  */
 
@@ -20,8 +24,12 @@ export const WATCHED_COLLECTIONS = ['entries', 'treatments', 'devicestatus'] as 
 export type WatchedCollection = (typeof WATCHED_COLLECTIONS)[number];
 export type ChangeOp = 'insert' | 'update' | 'replace' | 'delete';
 export type StreamMode = 'stream' | 'poll' | 'idle';
-/** heartbeat: this long without an event from a running instance = polling until events come back */
-export const STREAM_IDLE_MS = 5 * 60_000;
+/** heartbeat: this long without an event from a running instance = a warning (the plan's 5 minutes) */
+export const STREAM_QUIET_MS = 5 * 60_000;
+/** this long = polling until events come back (idle_count + 1); two CGM intervals, so one late upload does not switch the mode */
+export const STREAM_IDLE_MS = 10 * 60_000;
+/** an event `apply` fails on this many times in a row is skipped (full fetch of its instance), the stream goes on */
+export const APPLY_ATTEMPTS = 3;
 
 export interface GlucoseChange {
   instanceId: string;
@@ -87,6 +95,9 @@ export interface GlucoseStreamOptions {
   /** MONGO_ADMIN_URI client (root); the stream connects it and closes it in stop() */
   client: MongoClient;
   apply: ApplyChange;
+  /** warning after this long without events (STREAM_QUIET_MS) */
+  quietMs?: number;
+  /** polling after this long without events (STREAM_IDLE_MS) */
   idleMs?: number;
   /** first pause after an error; doubles up to maxRetryMs */
   retryMs?: number;
@@ -109,6 +120,10 @@ export class GlucoseStream implements GlucoseFeed {
   private mapStale = true;
   private mapAt = 0;
   private lastEventAt = 0;
+  /** the 5-minute warning of the current quiet period was logged */
+  private quietWarned = false;
+  /** consecutive `apply` failures on the same event (JSON of its _id) */
+  private failing: { key: string; count: number } | null = null;
   private tokenSavedAt = 0;
   private tokenJson: string | null = null;
   private stopped = false;
@@ -118,7 +133,7 @@ export class GlucoseStream implements GlucoseFeed {
 
   constructor(private readonly ctx: Ctx, private readonly opts: GlucoseStreamOptions) {
     this.o = {
-      idleMs: opts.idleMs ?? STREAM_IDLE_MS, retryMs: opts.retryMs ?? 5_000, maxRetryMs: opts.maxRetryMs ?? 5 * 60_000,
+      quietMs: opts.quietMs ?? STREAM_QUIET_MS, idleMs: opts.idleMs ?? STREAM_IDLE_MS, retryMs: opts.retryMs ?? 5_000, maxRetryMs: opts.maxRetryMs ?? 5 * 60_000,
       maxAwaitMs: opts.maxAwaitMs ?? 1_000, tokenEveryMs: opts.tokenEveryMs ?? 60_000, mapEveryMs: opts.mapEveryMs ?? 60_000,
     };
   }
@@ -199,6 +214,7 @@ export class GlucoseStream implements GlucoseFeed {
     // after the heartbeat reopened the cursor the node stays on polling until the next event (handle() switches back)
     if (this.mode !== 'idle') {
       this.lastEventAt = this.now();
+      this.quietWarned = false;
       await this.setMode('stream', token === null ? 'started without a stored position' : 'resumed');
     }
     let ev = first;
@@ -233,9 +249,26 @@ export class GlucoseStream implements GlucoseFeed {
     }
     // the same JSON Nightscout's API returns (ObjectId and Date as strings), so the build functions see what polling sees
     const doc = ev.fullDocument ? (JSON.parse(JSON.stringify(ev.fullDocument)) as Record<string, unknown>) : null;
-    const result = await this.opts.apply({ instanceId, collection: ev.ns.coll as WatchedCollection, op: ev.operationType as ChangeOp, doc });
+    const change: GlucoseChange = { instanceId, collection: ev.ns.coll as WatchedCollection, op: ev.operationType as ChangeOp, doc };
+    let result: Awaited<ReturnType<ApplyChange>>;
+    try {
+      result = await this.opts.apply(change);
+      this.failing = null;
+    } catch (e) {
+      const key = JSON.stringify(ev._id);
+      this.failing = this.failing?.key === key ? { key, count: this.failing.count + 1 } : { key, count: 1 };
+      if (this.failing.count < APPLY_ATTEMPTS) throw e; // stream lost: polling meanwhile, the same event again after the pause
+      // the same event failed APPLY_ATTEMPTS times: skip it so that the other instances keep their stream; polling fetches this one in full
+      this.ctx.log.warn(
+        { metric: 'glucose_stream_skipped', db, collection: change.collection, op: change.op, attempts: this.failing.count, err: scrub(e) },
+        'glucose stream: a change could not be applied several times, skipped; full fetch of that instance in the next tick',
+      );
+      this.failing = null;
+      result = 'full';
+    }
     if (result === 'full') this.requestFull(instanceId);
     this.lastEventAt = this.now();
+    this.quietWarned = false;
     if (this.mode !== 'stream') {
       this.ctx.log.info({ metric: 'glucose_stream_back' }, 'glucose stream: change events again, polling back to the periodic check');
       await this.setMode('stream', 'events');
@@ -248,13 +281,20 @@ export class GlucoseStream implements GlucoseFeed {
     const now = this.now();
     if (now - this.tokenSavedAt >= this.o.tokenEveryMs && cursor.resumeToken) await this.saveToken(cursor.resumeToken, false);
     if (this.mapStale || now - this.mapAt >= this.o.mapEveryMs) await this.reloadMap();
+    if (this.mode === 'stream' && this.map.size > 0 && now - this.lastEventAt >= this.o.quietMs && now - this.lastEventAt < this.o.idleMs && !this.quietWarned) {
+      this.quietWarned = true;
+      this.ctx.log.warn(
+        { metric: 'glucose_stream_quiet', quietMs: now - this.lastEventAt, runningInstances: this.map.size },
+        'glucose stream: no change event from running instances for 5 minutes (polling takes over at 10 minutes)',
+      );
+    }
     if (this.mode === 'stream' && this.map.size > 0 && now - this.lastEventAt >= this.o.idleMs) {
       this.ctx.log.warn(
         { metric: 'glucose_stream_idle', idleMs: now - this.lastEventAt, runningInstances: this.map.size },
-        'glucose stream: no change event from running instances for 5 minutes, polling Nightscout until events come back',
+        'glucose stream: no change event from running instances for 10 minutes, polling Nightscout until events come back',
       );
       await this.ctx.db.query('UPDATE glucose_stream_state SET idle_count = idle_count + 1 WHERE host_id=$1', [this.ctx.config.hostId]);
-      await this.setMode('idle', 'no events for 5 minutes');
+      await this.setMode('idle', 'no events for 10 minutes');
       if (cursor.resumeToken) await this.saveToken(cursor.resumeToken, false);
       return true;
     }

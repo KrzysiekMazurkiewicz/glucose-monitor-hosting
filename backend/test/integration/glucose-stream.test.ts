@@ -219,7 +219,7 @@ describe('glucose stream (change streams, real replica set)', () => {
     expect(positionLost({ code: 6 })).toBe(false); // HostUnreachable: keep the position, retry
   });
 
-  it('heartbeat: 5 minutes without an event from running instances = warn + idle_count + polling; the next event switches back', async () => {
+  it('heartbeat: 5 minutes without an event from running instances = warn; 10 minutes = warn + idle_count + polling; the next event switches back', async () => {
     h = await createHarness();
     const a = await instance(h, `i${uniq()}`);
     const { ctx, logs } = capture(h.ctx);
@@ -228,8 +228,15 @@ describe('glucose stream (change streams, real replica set)', () => {
     await waitFor(() => s.streaming(), 5_000, 'stream mode');
     h.clock.advance(4 * 60_000);
     await new Promise((r) => setTimeout(r, 200));
-    expect(s.streaming()).toBe(true);
+    expect(logs.filter((l) => l.obj.metric === 'glucose_stream_quiet')).toEqual([]);
     h.clock.advance(60_000);
+    await waitFor(() => logs.some((l) => l.obj.metric === 'glucose_stream_quiet'), 3_000, 'quiet warning');
+    await new Promise((r) => setTimeout(r, 200));
+    // 5 minutes: a warning (once), the stream stays the source – one CGM a few seconds late must not flip the mode
+    expect(logs.filter((l) => l.obj.metric === 'glucose_stream_quiet')).toEqual([expect.objectContaining({ level: 'warn', obj: expect.objectContaining({ runningInstances: 1 }) })]);
+    expect(s.streaming()).toBe(true);
+    expect((await stateRow(h)).idle_count).toBe(0);
+    h.clock.advance(5 * 60_000);
     await waitFor(() => s.state().mode === 'idle', 3_000, 'idle mode');
     expect(s.streaming()).toBe(false); // pollGlucose polls every instance again
     expect(logs.filter((l) => l.obj.metric === 'glucose_stream_idle')).toEqual([expect.objectContaining({ level: 'warn', obj: expect.objectContaining({ runningInstances: 1 }) })]);
@@ -243,6 +250,62 @@ describe('glucose stream (change streams, real replica set)', () => {
     expect(seen).toEqual([`${a.id}:entries:insert:130`]);
     expect(logs.find((l) => l.obj.metric === 'glucose_stream_back')?.level).toBe('info');
     expect(await stateRow(h)).toMatchObject({ mode: 'stream', idle_count: 1 });
+  });
+
+  it('one uploader a few seconds late every time: a quiet warning now and then, never a switch to polling', async () => {
+    h = await createHarness();
+    const a = await instance(h, `n${uniq()}`);
+    const { ctx, logs } = capture(h.ctx);
+    const seen: string[] = [];
+    const s = stream(ctx, async (c) => { seen.push(label(c)); });
+    await waitFor(() => s.streaming(), 5_000, 'stream mode');
+    for (let i = 1; i <= 3; i++) {
+      h.clock.advance(5 * 60_000 + 7_000); // Dexcom every 5 min, the upload 7 s late
+      await waitFor(() => logs.filter((l) => l.obj.metric === 'glucose_stream_quiet').length === i, 3_000, `quiet warning ${i}`);
+      await writer.db(a.db).collection('entries').insertOne({ sgv: 100 + i, date: Date.now() });
+      await waitFor(() => seen.length === i, 3_000, `reading ${i}`);
+      expect(s.streaming()).toBe(true);
+    }
+    expect(logs.filter((l) => l.obj.metric === 'glucose_stream_idle')).toEqual([]);
+    expect(await stateRow(h)).toMatchObject({ mode: 'stream', idle_count: 0 });
+  });
+
+  it('an event apply can never store (e.g. a text the database refuses) is skipped after 3 tries; the next reading of another person still comes through the stream', async () => {
+    h = await createHarness();
+    const a = await instance(h, `p${uniq()}`);
+    const b = await instance(h, `q${uniq()}`);
+    const { ctx, logs } = capture(h.ctx);
+    const seen: string[] = [];
+    let tries = 0;
+    const s = stream(ctx, async (c) => {
+      if (typeof c.doc?.notes === 'string') {
+        tries++;
+        await ctx.db.query('SELECT $1::text', [c.doc.notes]); // Postgres refuses U+0000 in text: the same error every time
+      }
+      seen.push(label(c));
+    });
+    await waitFor(() => s.streaming(), 5_000, 'stream mode');
+    s.takeFullRefresh();
+    await writer.db(a.db).collection('treatments').insertOne({ eventType: 'Note', notes: 'a\u0000b', created_at: new Date().toISOString() });
+    await writer.db(b.db).collection('entries').insertOne({ sgv: 222, date: Date.now() });
+    await waitFor(() => seen.length === 1, 5_000, 'reading of the other person');
+    expect(seen).toEqual([`${b.id}:entries:insert:222`]);
+    expect(tries).toBe(3);
+    const skipped = logs.filter((l) => l.obj.metric === 'glucose_stream_skipped');
+    expect(skipped).toEqual([{ level: 'warn', obj: { metric: 'glucose_stream_skipped', db: a.db, collection: 'treatments', op: 'insert', attempts: 3, err: expect.stringMatching(/0x00|byte sequence/) }, msg: expect.any(String) }]);
+    expect(JSON.stringify(skipped)).not.toContain('a\\u0000b'); // no document content in the log
+    expect(logs.filter((l) => l.obj.metric === 'glucose_stream_lost')).toHaveLength(2); // tries 1 and 2: stream lost, polling meanwhile
+    await waitFor(() => s.streaming(), 3_000, 'stream again');
+    const full = s.takeFullRefresh();
+    expect(full === 'all' || full.has(a.id)).toBe(true); // that instance is fetched in full by polling
+    // the position moved past the skipped event: a restart does not try it again
+    await s.stop();
+    streams.splice(streams.indexOf(s), 1);
+    tries = 0;
+    const again = stream(ctx, async (c) => { if (typeof c.doc?.notes === 'string') tries++; seen.push(label(c)); });
+    await waitFor(() => again.streaming(), 5_000, 'stream mode after restart');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(tries).toBe(0);
   });
 
   it('no running instance: silence is not an alarm', async () => {

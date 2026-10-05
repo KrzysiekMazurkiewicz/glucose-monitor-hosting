@@ -1918,7 +1918,8 @@ CREATE INDEX IF NOT EXISTS alert_followups_pending_idx ON alert_followups (id) W
 --   applied twice is harmless (merge by time, ON CONFLICT DO NOTHING). NULL = no position: the stream starts at "now" and every instance gets a
 --   full 24 h fetch first. A token the server rejects (oplog rolled over) is cleared the same way.
 -- mode: what feeds the snapshots right now: `stream` (change events, polling only as the hourly check), `poll` (stream not running: no replica set,
---   connection lost) or `idle` (stream open, but no event from any running instance for 5 minutes: polling until events come back).
+--   connection lost) or `idle` (stream open, but no event from any running instance for 10 minutes: polling until events come back;
+--   at 5 minutes only a warning, so one CGM uploading a few seconds late does not flip the mode).
 -- idle_count / lost_count: how often the heartbeat switched to polling and how often the stream was lost (metric for the alarm-engine heartbeat).
 -- No health data: the token holds a database name and a document id, never a reading.
 CREATE TABLE IF NOT EXISTS glucose_stream_state (
