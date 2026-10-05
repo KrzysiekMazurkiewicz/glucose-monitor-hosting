@@ -105,7 +105,7 @@ export function IcePage() {
           </div>
         ) : null}
       </div>
-      {d?.preview && d.link ? <PrintCard d={d} /> : null}
+      {d?.preview && d.link?.active ? <PrintCard d={d} /> : null}
     </AccountShell>
   );
 }
@@ -313,7 +313,7 @@ function LinkCard({ d, S, lang, onChanged, onRevoked }: { d: IceCardDto; S: IceT
           <div className="flex flex-wrap gap-2">
             <button type="button" className={btn} onClick={() => void copy(d.link!.url)} data-testid="ice-copy"><Copy aria-hidden="true" className="h-4 w-4" />{S.copy}</button>
             <a className={cn(btn, 'text-foreground no-underline')} href={d.link.url} target="_blank" rel="noreferrer"><ExternalLink aria-hidden="true" className="h-4 w-4" />{S.open}</a>
-            <button type="button" className={btn} onClick={() => window.print()} data-testid="ice-print"><Printer aria-hidden="true" className="h-4 w-4" />{S.print}</button>
+            {d.link.active ? <button type="button" className={btn} onClick={() => window.print()} data-testid="ice-print"><Printer aria-hidden="true" className="h-4 w-4" />{S.print}</button> : null}
           </div>
           <span className="text-[0.8rem] text-muted" data-testid="ice-stats">
             {fill(S.views, { n: d.link.viewCount })} · {d.link.lastViewedAt ? fill(S.viewedAt, { when: when.format(Date.parse(d.link.lastViewedAt)) }) : S.notViewed}

@@ -277,6 +277,9 @@ describe('Karta ICE: the emergency link', () => {
     const link = await screen.findByTestId('ice-link');
     expect(await within(link).findByTestId('ice-link-inactive')).toHaveTextContent('Ten link nie działa, bo konto czeka na usunięcie.');
     expect(within(link).getByTestId('ice-revoke')).toBeEnabled();
+    // nie zachęcamy do wydruku karty z martwym adresem
+    expect(within(link).queryByTestId('ice-print')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('ice-printcard')).not.toBeInTheDocument();
   });
 
   it('shows no such note while the link works', async () => {
