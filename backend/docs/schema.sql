@@ -1306,3 +1306,98 @@ CREATE UNIQUE INDEX IF NOT EXISTS instances_legacy_host_uq
 -- DROP INDEX IF EXISTS instances_legacy_host_uq;
 -- DROP INDEX IF EXISTS instances_canonical_host_uq;
 
+
+-- ===== 030_screen_features.sql =====
+-- Ekrany menu konta jako funkcje planu (`screen_<ekran>`): panel admina ustawia, które ekrany wchodzą do którego planu,
+-- a menu aplikacji i cennik czytają to z katalogu (GET /v1/plans, uprawnienia subskrypcji). AAPS zostaje pod `aaps_build`;
+-- Start, Osoby i Plan i faktury są zawsze (bez klucza).
+--
+-- Wprowadzenie jest NEUTRALNE dla klientów: każdy plan dostaje wszystkie ekrany, a każda istniejąca subskrypcja wszystkie te
+-- uprawnienia (source 'plan'), więc nikomu nic nie znika. Dopiero późniejsza edycja w panelu coś odbiera, z ochroną kupionych
+-- planów (retained albo koniec opłaconego okresu).
+-- Idempotentne: blok wykonuje się tylko przy pierwszym wprowadzeniu. Drugie uruchomienie nie przywraca tego, co panel usunął.
+
+DO $$
+DECLARE
+  first_time boolean := NOT EXISTS (SELECT 1 FROM features WHERE key = 'screen_today');
+BEGIN
+  INSERT INTO features (key, label_pl, label_en) VALUES
+    ('screen_today', 'Dziś', 'Today'),
+    ('screen_journal', 'Dziennik', 'Logbook'),
+    ('screen_reports', 'Raporty', 'Reports'),
+    ('screen_meals', 'Karty posiłków', 'Meal cards'),
+    ('screen_alerts', 'Powiadomienia', 'Notifications'),
+    ('screen_shifts', 'Dyżury', 'On-call'),
+    ('screen_share', 'Udostępnianie', 'Sharing'),
+    ('screen_school', 'Pakiet szkolny', 'School pack'),
+    ('screen_ice', 'Karta ICE', 'ICE card'),
+    ('screen_therapy', 'Terapia', 'Therapy'),
+    ('screen_meds', 'Leki i pomiary', 'Medication & readings'),
+    ('screen_modes', 'Tryby', 'Modes'),
+    ('screen_sources', 'Źródła danych', 'Data sources'),
+    ('screen_gear', 'Sprzęt i zapasy', 'Devices & supplies'),
+    ('screen_integrations', 'Integracje', 'Integrations')
+  ON CONFLICT (key) DO NOTHING;
+
+  IF first_time THEN
+    INSERT INTO plan_features (plan_id, feature_key)
+    SELECT p.id, f.key FROM plans p CROSS JOIN features f
+     WHERE f.key LIKE 'screen\_%' ESCAPE '\'
+    ON CONFLICT DO NOTHING;
+
+    INSERT INTO subscription_entitlements (subscription_id, feature_key, source, created_at)
+    SELECT s.id, pf.feature_key, 'plan', now()
+      FROM subscriptions s
+      JOIN plan_features pf ON pf.plan_id = s.plan_id
+     WHERE pf.feature_key LIKE 'screen\_%' ESCAPE '\'
+       AND s.status <> 'deleted'
+    ON CONFLICT (subscription_id, feature_key) DO NOTHING;
+
+    -- Snapshot zestawu funkcji z chwili zakupu: ekrany były wtedy dostępne dla wszystkich, więc dochodzą do snapshotu.
+    UPDATE subscriptions s SET locked_feature_keys = (
+      SELECT array_agg(DISTINCT k ORDER BY k)
+        FROM unnest(s.locked_feature_keys || ARRAY(SELECT key FROM features WHERE key LIKE 'screen\_%' ESCAPE '\')) AS k
+    )
+    WHERE s.locked_feature_keys IS NOT NULL AND s.status <> 'deleted';
+  END IF;
+END $$;
+
+
+-- ===== 031_ice_card.sql =====
+-- Karta ICE (Opieka › Karta ICE): karta na wypadek, gdy osoba nie może sama powiedzieć, co jej pomaga, plus link awaryjny tylko do odczytu.
+-- Jedna karta na osobę (instancję), kasowana razem z instancją. Pola zdrowotne to dane z art. 9 RODO: kasuje je purge osoby (orchestrator/purge.ts).
+-- Link: token 24 losowe bajty (base64url), w bazie SHA-256 (wyszukiwanie) i szyfrogram SecretBox (właściciel może go znów pokazać i wydrukować kod QR),
+-- nigdy jawny token. Nowy link unieważnia stary, wyłączenie zeruje kolumny tokenu. Link NIE wygasa sam: karta ma działać także po latach na wydruku;
+-- wyłącza go właściciel albo usunięcie danych osoby. Bez adresów IP i user-agentów: tylko licznik i czas ostatniego otwarcia.
+-- Widok publiczny pokazuje wyłącznie grupy pól oznaczone w `public_fields` (domyślnie: imię, typ cukrzycy, co pomaga, sprzęt, alergie, leki, kontakty;
+-- domyślnie ukryte: data urodzenia, lekarz, uwagi).
+-- Idempotentne: IF NOT EXISTS, nic nie zmienia w istniejących wierszach.
+CREATE TABLE IF NOT EXISTS ice_cards (
+  instance_id      uuid PRIMARY KEY REFERENCES instances(id) ON DELETE CASCADE,
+  full_name        text NOT NULL DEFAULT '' CHECK (char_length(full_name) <= 80),
+  birth_date       date,
+  diabetes_type    text NOT NULL DEFAULT 'unspecified' CHECK (diabetes_type IN ('type1', 'type2', 'other', 'unspecified')),
+  helps_text       text NOT NULL DEFAULT '' CHECK (char_length(helps_text) <= 1000),   -- co pomaga (np. przy niskim cukrze, gdzie jest glukagon)
+  equipment        text NOT NULL DEFAULT '' CHECK (char_length(equipment) <= 300),     -- pompa, CGM
+  allergies        text NOT NULL DEFAULT '' CHECK (char_length(allergies) <= 300),
+  medications      text NOT NULL DEFAULT '' CHECK (char_length(medications) <= 500),   -- ważne leki, zwykły tekst
+  doctor_name      text NOT NULL DEFAULT '' CHECK (char_length(doctor_name) <= 80),
+  doctor_phone     text NOT NULL DEFAULT '' CHECK (char_length(doctor_phone) <= 20),   -- znormalizowany (cyfry, opcjonalny +)
+  contacts         jsonb NOT NULL DEFAULT '[]'::jsonb
+                   CHECK (jsonb_typeof(contacts) = 'array' AND jsonb_array_length(contacts) <= 5), -- [{ name, relation, phone }]
+  notes            text NOT NULL DEFAULT '' CHECK (char_length(notes) <= 500),
+  lang             text NOT NULL DEFAULT 'pl' CHECK (lang IN ('pl', 'en')),            -- język karty w widoku publicznym
+  public_fields    jsonb NOT NULL DEFAULT '{"name": true, "birthDate": false, "diabetesType": true, "helps": true, "equipment": true, "allergies": true, "medications": true, "doctor": false, "contacts": true, "notes": false}'::jsonb
+                   CHECK (jsonb_typeof(public_fields) = 'object'),
+  token_hash       text UNIQUE,
+  token_enc        text,
+  link_created_at  timestamptz,
+  last_viewed_at   timestamptz,
+  view_count       integer NOT NULL DEFAULT 0 CHECK (view_count >= 0),
+  updated_at       timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT ice_cards_token_pair CHECK ((token_hash IS NULL) = (token_enc IS NULL))
+);
+
+-- down:
+-- DROP TABLE IF EXISTS ice_cards;
+
