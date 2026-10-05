@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { evaluateAlerts } from '../../src/services/alerts.js';
-import { FULL_EVERY_MS, forgetPollMemory, pollGlucose } from '../../src/services/glucose.js';
+import { ENTRIES_LOOKBACK_MS, FULL_EVERY_MS, forgetPollMemory, pollGlucose } from '../../src/services/glucose.js';
 import { createHarness, type Harness } from '../helpers/harness.js';
 import { ScriptedNightscout } from '../helpers/scripted-nightscout.js';
 
@@ -107,7 +107,7 @@ async function setup(n = 1, env?: Record<string, string>) {
 }
 
 describe('glucose: incremental Nightscout fetch (GL1)', () => {
-  it('first tick: full 24 h window; next tick: only from the newest known document ($gte, count 60 / 100) and devicestatus', async () => {
+  it('first tick: full 24 h window; next tick: readings from 30 min before the newest known one, treatments from the newest known ($gte, count 60 / 100), devicestatus', async () => {
     const { hh, ns, people: [a] } = await setup();
     const phone = new Phone(ns, [a!.subdomain], hh.clock.now().getTime());
     await tick(hh, phone, [], 0);
@@ -123,7 +123,7 @@ describe('glucose: incremental Nightscout fetch (GL1)', () => {
     const mark = ns.calls.length;
     await tick(hh, phone, []);
     expect(callsOf(ns, a!.subdomain, mark)).toEqual([
-      `/api/v1/entries/sgv.json?count=60&find[date][$gte]=${lastReading}`,
+      `/api/v1/entries/sgv.json?count=60&find[date][$gte]=${lastReading - ENTRIES_LOOKBACK_MS}`,
       `/api/v1/treatments.json?count=100&find[created_at][$gte]=${encodeURIComponent(iso(lastMarker))}`,
       '/api/v1/devicestatus.json?count=5',
     ]);
@@ -286,6 +286,63 @@ describe('glucose: incremental Nightscout fetch (GL1)', () => {
     expect((await snapshot(hh, a!.instanceId)).readings.at(-1)[0]).toBeGreaterThan(last + 15 * MIN);
   });
 
+  it('a reading sent back-dated between known ones (LibreLinkUp historic point, no hole) inside the high window: high alarm in the same minute as the full fetch', async () => {
+    const { hh, ns, people: [a, b] } = await setup(2);
+    const both = [a!.subdomain, b!.subdomain];
+    const t0 = hh.clock.now().getTime();
+    let t = Math.floor((t0 - DAY) / (5 * MIN)) * 5 * MIN + 40_000;
+    for (; t <= t0 - MIN; t += 5 * MIN) for (const s of both) ns.addEntry(s, { sgv: 150, date: t, dateString: iso(t), direction: 'Flat' });
+    await tick(hh, null, [b!.instanceId], 0);
+    // high for 45 min (262–265, every 5 min); at minute 20 a historic point 245 dated 8 min back arrives 6 min later
+    const pending: { at: number; deliver: number }[] = [];
+    const firstHigh: Record<string, number> = {};
+    for (let m = 1; m <= 50; m++) {
+      const now = hh.clock.now().getTime() + MIN;
+      for (; t <= now - 20_000; t += 5 * MIN) for (const s of both) ns.addEntry(s, { sgv: 262 + (m % 4), date: t, dateString: iso(t), direction: 'Flat' });
+      if (m === 20) pending.push({ at: now - 8 * MIN, deliver: now + 6 * MIN });
+      for (const p of pending.filter((x) => x.deliver <= now)) {
+        for (const s of both) ns.addEntry(s, { sgv: 245, date: p.at, dateString: iso(p.at), direction: 'Flat' });
+        pending.splice(pending.indexOf(p), 1);
+      }
+      await tick(hh, null, [b!.instanceId]);
+      await evaluateAlerts(hh.ctx);
+      expect(await snapshot(hh, a!.instanceId), `minute ${m}`).toEqual(await snapshot(hh, b!.instanceId));
+      for (const [k, id] of [['A', a!.instanceId], ['B', b!.instanceId]] as const) {
+        if (firstHigh[k] === undefined && (await alerts(hh, id)).log.some((r: { rule: string }) => r.rule === 'high')) firstHigh[k] = m;
+      }
+    }
+    expect(firstHigh.B).toBeDefined();
+    expect(firstHigh.A).toBe(firstHigh.B);
+    expect(await alerts(hh, a!.instanceId)).toEqual(await alerts(hh, b!.instanceId));
+  });
+
+  it('fast_drop with a back-dated point at the start of the 15-min window (no hole): alarm in the same minute as the full fetch', async () => {
+    const { hh, ns, people: [a, b] } = await setup(2);
+    for (const p of [a!, b!]) await hh.ctx.db.query(`INSERT INTO alert_rules(instance_id, rule, enabled, threshold, telegram, email) VALUES ($1,'fast_drop',true,20,true,false)`, [p.instanceId]);
+    const both = [a!.subdomain, b!.subdomain];
+    const t0 = hh.clock.now().getTime();
+    let t = Math.floor((t0 - DAY) / (5 * MIN)) * 5 * MIN + 40_000;
+    for (; t <= t0 - MIN; t += 5 * MIN) for (const s of both) ns.addEntry(s, { sgv: 200, date: t, dateString: iso(t), direction: 'Flat' });
+    await tick(hh, null, [b!.instanceId], 0);
+    const start = t;
+    const firstDrop: Record<string, number> = {};
+    for (let m = 1; m <= 30; m++) {
+      const now = hh.clock.now().getTime() + MIN;
+      // current readings fall 1.5 mg/dL/min – below the 2.0 threshold on their own
+      for (; t <= now - 20_000; t += 5 * MIN) for (const s of both) ns.addEntry(s, { sgv: Math.round(200 - (1.5 * (t - start)) / MIN), date: t, dateString: iso(t), direction: 'FortyFiveDown' });
+      // a historic point between two current readings (no hole), still 200, delivered at minute 12
+      if (m === 12) for (const s of both) ns.addEntry(s, { sgv: 200, date: start + 150_000 + 5 * MIN, dateString: iso(start + 150_000 + 5 * MIN), direction: 'Flat' });
+      await tick(hh, null, [b!.instanceId]);
+      await evaluateAlerts(hh.ctx);
+      expect(await snapshot(hh, a!.instanceId), `minute ${m}`).toEqual(await snapshot(hh, b!.instanceId));
+      for (const [k, id] of [['A', a!.instanceId], ['B', b!.instanceId]] as const) {
+        if (firstDrop[k] === undefined && (await alerts(hh, id)).log.some((r: { rule: string }) => r.rule === 'fast_drop')) firstDrop[k] = m;
+      }
+    }
+    expect(firstDrop.B).toBeDefined();
+    expect(firstDrop.A).toBe(firstDrop.B);
+  });
+
   it('every doubt ⇒ full window in the same tick: gap larger than count, Nightscout ignoring the filter, newest reading deleted, snapshot changed outside', async () => {
     const { hh, ns, people: [a, b] } = await setup(2);
     const phone = new Phone(ns, [a!.subdomain, b!.subdomain], hh.clock.now().getTime());
@@ -393,7 +450,8 @@ describe('glucose: incremental Nightscout fetch (GL1)', () => {
     // first tick: 2 full + devicestatus + 14-day stats (1 entries + 4 device ages) + profile + 90-day archive (2)
     expect(lines[0]).toMatchObject({ task: 'glucose', instances: 1, polled: 1, failed: 0, requests: 11, full: 2, incremental: 0, devicestatus: 1, stats: 6, backfill: 2, fallbacks: {} });
     expect(lines[1]).toMatchObject({ requests: 3, full: 0, incremental: 2, devicestatus: 1, stats: 0, backfill: 0 });
-    expect(lines[1]!.docs).toBeLessThan(10);
+    // readings of the last 30 min (lookback, ~7 at a 5-min CGM) + the newest treatment + devicestatus – instead of ~300
+    expect(lines[1]!.docs).toBeLessThan(15);
     expect(lines.reduce((s, l) => s + l.requests, 0)).toBe(ns.calls.length);
   });
 

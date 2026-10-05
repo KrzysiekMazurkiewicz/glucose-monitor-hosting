@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { HIGH_FOR_MS } from '../../src/services/alerts.js';
 import {
-  HOLE_MS, HOLE_WATCH_MS, buildReadings, buildTempBasals, buildTreatments, incrementReadings, incrementTreatments, incrementalFrom, mergeReadings,
+  ENTRIES_LOOKBACK_MS, HOLE_MS, HOLE_WATCH_MS, buildReadings, buildTempBasals, buildTreatments, incrementReadings, incrementTreatments, incrementalFrom, mergeReadings,
   mergeTreatments, readWindowLists, recentHole, trimWindow, windowDigest, type Reading, type WindowLists,
 } from '../../src/services/glucose.js';
 
@@ -68,6 +68,10 @@ describe('incremental glucose fetch: pure merge functions', () => {
     expect(incrementalFrom(T0 + 60 * MIN, T0 - MIN, since)).toBe(T0 - MIN);
     expect(incrementalFrom(null, T0 - MIN, since)).toBe(since);
     expect(incrementalFrom(since - DAY, T0 - MIN, since)).toBe(since);
+    // look back from the boundary (back-dated documents), never before the window
+    expect(incrementalFrom(T0 - 4 * MIN, T0 - MIN, since, 30 * MIN)).toBe(T0 - 34 * MIN);
+    expect(incrementalFrom(T0 + 60 * MIN, T0 - MIN, since, 30 * MIN)).toBe(T0 - 31 * MIN);
+    expect(incrementalFrom(since + 10 * MIN, T0 - MIN, since, 30 * MIN)).toBe(since);
   });
 
   it('recentHole: a gap of a missed 5-min reading closed within the alarm windows forces the full window; older gaps and 1-min jitter do not', () => {
@@ -79,9 +83,12 @@ describe('incremental glucose fetch: pure merge functions', () => {
     expect(recentHole(r([-8, -4, 0]), T0)).toBe(false);
     expect(recentHole([], T0)).toBe(false);
     expect(HOLE_MS).toBeLessThan(10 * MIN);
-    // the watch covers the longest multi-reading rule window (high), so the alarm engine sees backfilled readings like with the full fetch
-    expect(HOLE_WATCH_MS).toBeGreaterThanOrEqual(HIGH_FOR_MS);
-    expect(HOLE_WATCH_MS).toBeGreaterThanOrEqual(15 * MIN); // fast_drop
+    expect(HOLE_WATCH_MS).toBeGreaterThanOrEqual(ENTRIES_LOOKBACK_MS);
+  });
+
+  it('the readings lookback covers the longest multi-reading alarm window, so rules never see fewer readings than with the full fetch', () => {
+    expect(ENTRIES_LOOKBACK_MS).toBeGreaterThanOrEqual(HIGH_FOR_MS);
+    expect(ENTRIES_LOOKBACK_MS).toBeGreaterThanOrEqual(15 * MIN); // fast_drop
   });
 
   it('incrementReadings: the boundary reading comes back with $gte and is not duplicated; new readings appended; window trimmed', () => {
@@ -180,6 +187,8 @@ describe('incremental glucose fetch: pure merge functions', () => {
       { name: 'one new reading', minutes: 5, entries: [sgv(P + 4 * MIN, 150)] },
       { name: 'readings leave the 24 h window (35 min later)', minutes: 35, entries: [5, 10, 15, 20, 25, 30].map((m) => sgv(P + m * MIN - MIN, 140 + m)) },
       { name: 'duplicate of a known reading (same date, same value) and a new one', minutes: 6, entries: [sgv(P - MIN, Math.round(curve(P - MIN))), sgv(P + 4 * MIN, 151)] },
+      // a LibreLinkUp historic point (nightscout-connect) or a second uploader: back-dated between two known readings, no hole
+      { name: 'reading sent back-dated between known ones (no hole)', minutes: 2, entries: [sgv(P - 8.5 * MIN, 245), sgv(P + MIN, 150)] },
       { name: 'new treatment, a second one in the same millisecond as the newest known', minutes: 3, treatments: [{ eventType: 'Carb Correction', carbs: 15, created_at: iso(P + MIN) }, { eventType: 'Note', notes: 'juice', created_at: iso(P - 10 * MIN) }] },
     ];
     for (const s of scenarios) {
@@ -188,7 +197,7 @@ describe('incremental glucose fetch: pure merge functions', () => {
       const entries = [...baseEntries.filter((d) => !(s.entries ?? []).some((x) => x.date === d.date)), ...(s.entries ?? [])];
       const treatments = [...baseTreatments, ...(s.treatments ?? [])];
       const since = N - DAY;
-      const eFrom = incrementalFrom(before.readings.at(-1)?.[0] ?? null, P, since);
+      const eFrom = incrementalFrom(before.readings.at(-1)?.[0] ?? null, P, since, ENTRIES_LOOKBACK_MS);
       const tFrom = incrementalFrom(Number.isFinite(lastAt(before)) ? lastAt(before) : null, P, since);
       const r = incrementReadings(before.readings, entriesFrom(entries, eFrom), { from: eFrom, since, count: 60 });
       const t = incrementTreatments(before, treatmentsFrom(treatments, tFrom), { from: tFrom, since, count: 100, readTherapy: true });
