@@ -109,7 +109,7 @@ describe('dokumenty cutoveru', () => {
   it('CONTRACT-DIFF liczy ścieżki i operacje (nagłówek: stan bieżący, sekcja 6.22: stan z tamtej zmiany)', () => {
     const header = contract.split('## 1.')[0] ?? '';
     const section = contract.split('### 6.22')[1]?.split('### 6.23')[0] ?? '';
-    expect(header).toMatch(/117 ścieżek, 137 operacji/); // 109 i 126 + osiem ścieżek i jedenaście operacji ekranu Leki i pomiary (6.26)
+    expect(header).toMatch(/117 ścieżek, 136 operacji/); // 109 i 125 + osiem ścieżek i jedenaście operacji ekranu Leki i pomiary (6.26); liczby jak w openapi.yaml (wymaga ich też pass4)
     expect(header).not.toMatch(/107 ścieżek, 123 operacji/);
     expect(section).toMatch(/109 ścieżek, 125 operacji/);
     expect(section).not.toMatch(/107 ścieżek, 123 operacji/);
