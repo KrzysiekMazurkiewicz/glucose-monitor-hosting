@@ -1,4 +1,4 @@
-import type { ChangeStream, Document, MongoClient } from 'mongodb';
+import { MongoClient, type ChangeStream, type Document } from 'mongodb';
 import type { Ctx } from '../ctx.js';
 
 /*
@@ -30,7 +30,11 @@ export interface GlucoseChange {
   /** document after the change (insert, replace, update via updateLookup); null for delete or when it was gone before the lookup */
   doc: Record<string, unknown> | null;
 }
-export type ApplyChange = (change: GlucoseChange) => Promise<void>;
+/**
+ * Applies one change to the snapshot and the archive. `full` = it cannot be merged without the old document (a delete, an edited
+ * treatment): the instance gets a full 24 h fetch in the next care tick (takeFullRefresh). Anything else = applied or not relevant.
+ */
+export type ApplyChange = (change: GlucoseChange) => Promise<void | 'applied' | 'skipped' | 'full'>;
 
 /** What polling asks the stream (`ctx.glucoseFeed`); absent = GLUCOSE_SOURCE=poll. */
 export interface GlucoseFeed {
@@ -54,6 +58,20 @@ export function changePipeline(): Document[] {
  */
 export function positionLost(e: unknown): boolean {
   return [280, 286, 260, 9, 14].includes(Number((e as { code?: unknown })?.code));
+}
+
+/**
+ * The stream of an orchestrator with GLUCOSE_SOURCE=changestream (not started yet), or null: `poll`, or INSTANCE_RUNTIME=fake (no real
+ * Mongo; a warning, polling). `apply` comes from the caller (services/glucose.ts applyGlucoseChange) so that this module stays free of
+ * the snapshot logic.
+ */
+export function createGlucoseStream(ctx: Ctx, apply: ApplyChange, client?: MongoClient): GlucoseStream | null {
+  if (ctx.config.glucoseSource !== 'changestream') return null;
+  if (ctx.config.instanceRuntime === 'fake') {
+    ctx.log.warn({ glucoseSource: 'changestream', instanceRuntime: 'fake' }, 'GLUCOSE_SOURCE=changestream needs the real Mongo (INSTANCE_RUNTIME=docker): the orchestrator polls');
+    return null;
+  }
+  return new GlucoseStream(ctx, { client: client ?? new MongoClient(ctx.config.mongoAdminUri, { serverSelectionTimeoutMS: 5_000 }), apply });
 }
 
 class NotReplicaSet extends Error {
@@ -214,7 +232,8 @@ export class GlucoseStream implements GlucoseFeed {
       return;
     }
     const doc = (ev.fullDocument ?? null) as Record<string, unknown> | null;
-    await this.opts.apply({ instanceId, collection: ev.ns.coll as WatchedCollection, op: ev.operationType as ChangeOp, doc });
+    const result = await this.opts.apply({ instanceId, collection: ev.ns.coll as WatchedCollection, op: ev.operationType as ChangeOp, doc });
+    if (result === 'full') this.requestFull(instanceId);
     this.lastEventAt = this.now();
     if (this.mode !== 'stream') {
       this.ctx.log.info({ metric: 'glucose_stream_back' }, 'glucose stream: change events again, polling back to the periodic check');

@@ -2,7 +2,7 @@ import { MongoClient } from 'mongodb';
 import type { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { Ctx } from '../../src/ctx.js';
-import { GlucoseStream, changePipeline, positionLost, type GlucoseChange, type GlucoseStreamOptions } from '../../src/services/glucose-stream.js';
+import { GlucoseStream, changePipeline, createGlucoseStream, positionLost, type GlucoseChange, type GlucoseStreamOptions } from '../../src/services/glucose-stream.js';
 import { createHarness, type Harness } from '../helpers/harness.js';
 import { MONGOD_START_TIMEOUT_MS, startReplSet, startStandalone, waitFor } from '../helpers/mongo-replset.js';
 
@@ -103,6 +103,23 @@ describe('glucose stream (change streams, real replica set)', () => {
       `${a.id}:treatments:insert:30`, `${a.id}:devicestatus:insert:openaps://AndroidAPS`, `${a.id}:entries:insert:140`, `${a.id}:entries:update:141`, `${a.id}:entries:delete:-`,
     ]);
     expect(changePipeline()[0]).toEqual({ $match: { operationType: { $in: ['insert', 'update', 'replace', 'delete'] }, 'ns.db': { $regex: '^ns_' }, 'ns.coll': { $in: ['entries', 'treatments', 'devicestatus'] } } });
+  });
+
+  it('apply answers `full` (e.g. a delete): that instance gets a full fetch in the next tick, the stream goes on', async () => {
+    h = await createHarness();
+    const a = await instance(h, `l${uniq()}`);
+    const b = await instance(h, `m${uniq()}`);
+    const seen: string[] = [];
+    const s = stream(h.ctx, async (c) => { seen.push(label(c)); return c.op === 'delete' ? 'full' : 'applied'; });
+    await waitFor(() => s.streaming(), 5_000, 'stream mode');
+    expect(s.takeFullRefresh()).toBe('all');
+    const e = await writer.db(a.db).collection('entries').insertOne({ sgv: 150, date: Date.now() });
+    await writer.db(a.db).collection('entries').deleteOne({ _id: e.insertedId });
+    await writer.db(b.db).collection('entries').insertOne({ sgv: 151, date: Date.now() });
+    await waitFor(() => seen.length === 3, 3_000, 'three events');
+    expect(s.takeFullRefresh()).toEqual(new Set([a.id]));
+    expect(s.takeFullRefresh()).toEqual(new Set());
+    expect(s.streaming()).toBe(true);
   });
 
   it('a database without a running instance is ignored with a debug log; instancesChanged() maps a new instance before its first event', async () => {
@@ -263,4 +280,22 @@ describe('glucose stream without a replica set (standalone mongod, as the stack 
       await standalone.stop();
     }
   }, MONGOD_START_TIMEOUT_MS);
+});
+
+describe('createGlucoseStream (orchestrator start)', () => {
+  it('poll: no stream; changestream with INSTANCE_RUNTIME=fake: a warning and polling; changestream with Docker: a stream (started by the caller)', async () => {
+    h = await createHarness();
+    expect(createGlucoseStream(h.ctx, async () => {})).toBeNull();
+    await h.close();
+    h = await createHarness({ env: { GLUCOSE_SOURCE: 'changestream', INSTANCE_RUNTIME: 'fake' } });
+    const fake = capture(h.ctx);
+    expect(createGlucoseStream(fake.ctx, async () => {})).toBeNull();
+    expect(fake.logs).toEqual([{ level: 'warn', obj: { glucoseSource: 'changestream', instanceRuntime: 'fake' }, msg: 'GLUCOSE_SOURCE=changestream needs the real Mongo (INSTANCE_RUNTIME=docker): the orchestrator polls' }]);
+    await h.close();
+    h = await createHarness({ env: { GLUCOSE_SOURCE: 'changestream' } });
+    const s = createGlucoseStream(h.ctx, async () => {}, new MongoClient(rs.getUri()));
+    expect(s).toBeInstanceOf(GlucoseStream);
+    expect(s!.streaming()).toBe(false); // not started yet: polling until the stream runs
+    await s!.stop();
+  });
 });
