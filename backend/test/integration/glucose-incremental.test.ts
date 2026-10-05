@@ -560,4 +560,41 @@ describe('glucose: incremental Nightscout fetch (GL1)', () => {
     // … but the full window (the expensive part) runs once instead of 60 times per instance, and Nightscout returns far fewer documents
     expect(after.docs).toBeLessThan(before.docs / 5);
   });
+
+  it('documents before / after for clients older than 14 days (the 14-day statistics every 30 min stay as they are): steady state, 2 instances × 60 ticks', async () => {
+    const run = async (incremental: boolean) => {
+      const { hh, ns, people } = await setup(2);
+      const both = people.map((p) => p.subdomain);
+      const t0 = hh.clock.now().getTime();
+      await hh.ctx.db.query('UPDATE instances SET created_at=$2 WHERE id = ANY($1::uuid[])', [people.map((p) => p.instanceId), new Date(t0 - 30 * DAY)]);
+      for (let t = t0 - 15 * DAY; t <= t0 - MIN; t += 5 * MIN) for (const s of both) ns.addEntry(s, { sgv: 140, date: t, dateString: iso(t), direction: 'Flat' });
+      for (let t = t0 - 2 * DAY; t <= t0 - MIN; t += 10 * MIN) for (const s of both) ns.addTreatment(s, { eventType: 'Temp Basal', absolute: 0.8, duration: 30, created_at: iso(t) });
+      const sum: Record<string, number> = { requests: 0, full: 0, incremental: 0, stats: 0, docs: 0 };
+      let steady = false;
+      hh.ctx.log = { ...hh.ctx.log, info: (obj: any, msg?: string) => { if (steady && msg === 'glucose poll: nightscout requests') for (const k of Object.keys(sum)) sum[k]! += obj[k]; } };
+      let next = Math.floor((t0 - MIN) / (5 * MIN)) * 5 * MIN + 5 * MIN;
+      for (let m = 0; m <= 60; m++) {
+        steady = m >= 1; // without the first tick (90-day archive backfill); ticks 1..60 hold one hourly full window and two 14-day statistics
+        hh.clock.advance(m === 0 ? 0 : MIN);
+        const now = hh.clock.now().getTime();
+        for (; next <= now - 20_000; next += 5 * MIN) {
+          for (const s of both) {
+            ns.addEntry(s, { sgv: 141, date: next, dateString: iso(next), direction: 'Flat' });
+            ns.addDeviceStatus(s, { created_at: iso(next), uploader: { battery: 70 } });
+          }
+        }
+        if (m % 10 === 0) for (const s of both) ns.addTreatment(s, { eventType: 'Temp Basal', absolute: 0.9, duration: 30, created_at: iso(now - 5_000) });
+        if (!incremental) forgetPollMemory();
+        expect((await pollGlucose(hh.ctx)).polled).toBe(2);
+      }
+      await hh.close();
+      h = undefined;
+      return sum;
+    };
+    const before = await run(false);
+    const after = await run(true);
+    console.log('GL1 documents, clients older than 14 days (2 instances × 60 ticks)', JSON.stringify({ before, after, change: `${Math.round((after.docs / before.docs - 1) * 100)}%` }));
+    expect(after.requests).toBe(before.requests);
+    expect(after.docs).toBeLessThan(before.docs / 2);
+  });
 });
