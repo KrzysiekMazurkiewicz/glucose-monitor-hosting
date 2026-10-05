@@ -85,6 +85,7 @@ src/api/            trasy Fastify, schematy zod, RFC 7807
 src/services/       logika: konta, checkout, subskrypcje (applyEvent), webhooki, idempotencja, admin
 src/domain/         czyste funkcje: maszyna stanów, czas, pojemność, subdomeny, mapowanie statusów klienta, jednostki glikemii (glucose-units.ts, glycemia-defs.ts)
 src/orchestrator/   saga provisioning, reconcile, purge, scheduler, handlery jobów
+src/i18n/           język i formaty wiadomości odbiorcy: locale (resolveLocale), format (czas, data, liczby, glikemia), zone, msg() (ICU) i katalogi catalog/*.json
 src/infra/          implementacje produkcyjne (Stripe, Docker, Mongo, S3, docker-guard)
 src/fakes/          implementacje testowe
 migrations/         SQL NNN_opis.sql (patrz „Migracje”)   docs/schema.sql – podgląd schematu
