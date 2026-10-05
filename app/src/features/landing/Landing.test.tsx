@@ -536,6 +536,28 @@ describe('the price block is in the currency of the market the page shows, not o
     }
   });
 
+  it('a card of the price block opens the wizard in the currency the card showed: /pl from a German IP stays PLN, /en?country=GB from a Polish IP stays EUR', async () => {
+    const order = async (route: string, group: string) => {
+      const card = await screen.findByTestId('plan-card-standard');
+      await waitFor(() => expect(pressed(group), route).toBe(route === '/pl' ? 'PLN' : 'EUR'));
+      const user = userEvent.setup();
+      await user.click(within(card).getAllByRole('link').find((a) => a.getAttribute('href') === '/order/1')!);
+      await screen.findByTestId('step-heading');
+      await act(() => new Promise((r) => setTimeout(r, 20))); // the wizard's own currency effect has had its turn
+      return pressed(group);
+    };
+    await setupI18n('pl');
+    renderApp('/pl', fromIp('DE'));
+    expect(await order('/pl', 'Waluta')).toBe('PLN');
+    cleanup();
+    resetMarketStore();
+    clearCachedPlans();
+    await act(() => i18n.changeLanguage('en'));
+    window.history.replaceState(null, '', '/en?country=GB');
+    renderApp('/en', fromIp('PL'));
+    expect(await order('/en?country=GB', 'Currency')).toBe('EUR');
+  });
+
   it('the order wizard still takes the currency the API suggests from the IP', async () => {
     renderApp('/order/1', fromIp('PL'));
     await screen.findByTestId('step-heading');

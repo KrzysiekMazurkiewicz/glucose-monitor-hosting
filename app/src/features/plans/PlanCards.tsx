@@ -324,7 +324,8 @@ export function PricingBoardView({ plans, full, currency }: { plans: AsyncState<
           period={draft.period}
           currency={draft.currency}
           mode="marketing"
-          onSelect={(tier) => update({ plan: tier, ...(tier === 'plus' ? { period: 'year' as const } : {}) })}
+          // a card shown in the given currency keeps it: the wizard it opens must not swap in the API's suggestion for the price the visitor clicked
+          onSelect={(tier) => update({ plan: tier, ...(currency ? { currencyTouched: true } : {}), ...(tier === 'plus' ? { period: 'year' as const } : {}) })}
           onPeriod={(period) => update({ period })}
           orderTo={full ? '/waitlist' : '/order/1'}
         />
