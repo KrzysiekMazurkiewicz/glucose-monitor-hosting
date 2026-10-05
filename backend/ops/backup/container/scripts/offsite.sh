@@ -183,6 +183,16 @@ offsite_missing_ids() {
     | .[] | .id | select(type == "string" and test("^[0-9a-fA-F]{64}$")) | select(. as $i | ($have | any(. == $i)) | not)' <<<"$1"
 }
 
+# The first `restic init` of B through rclone creates the 256 directories data/00..ff one by one (some 260 calls; at RCLONE_TPSLIMIT=8 on a Drive that
+# is minutes, not measured), which the 300 s of the other small calls (rb_call_timeout) may not cover. It has a limit of its own, OFFSITE_INIT_TIMEOUT_S
+# (default 900 s; 0 = none; a value that is not a number means 900). Running out of time is still the class `timeout`, and the next hourly run finishes.
+offsite_init_timeout() {
+  local t
+  t=$(offsite_cfg OFFSITE_INIT_TIMEOUT_S 900)
+  case "$t" in ''|*[!0-9]*) t=900 ;; esac
+  printf '%s\n' "$t"
+}
+
 # Removes the temp packs a killed copy or prune left in private/tmp (restic deletes its own when it ends normally). Only files older than two
 # hours: a run that is still writing never has one that old. The directory is created here too, in case the host directory was cleaned.
 offsite_clean_tmp() {
@@ -237,7 +247,7 @@ offsite_sync() { # mode
       return 1
     fi
     log "offsite: initialising the off-site repository"
-    rb init --from-repo "$REPO_A" --from-password-file "$RESTIC_PASSWORD_FILE" --copy-chunker-params >>"$PRIVATE/last.err" 2>&1
+    rb_timed "$(offsite_init_timeout)" init --from-repo "$REPO_A" --from-password-file "$RESTIC_PASSWORD_FILE" --copy-chunker-params >>"$PRIVATE/last.err" 2>&1
     rc=$?
     if [ "$rc" -ne 0 ]; then
       cls=$(offsite_classify "$rc")   # the exit code tells a timeout (124) and a wrong password (12) from the text in the log
@@ -454,8 +464,10 @@ offsite_cli_allow_new_repo() {
   offsite_cli_prepare || return 1
   b_enabled || { echo "the off-site copy is off ($(offsite_disabled_detail)): nothing to allow" >&2; return 1; }
   component_set offsite never_run "a new off-site repository was allowed by hand" || return 1
-  manifest_set '.offsite = ((.offsite // {}) + {failure_class: null})' || true
+  # The 26 h clock restarts NOW, in the manifest as well: with last_ok_utc gone, the API measures from manifest.offsite.since_utc, which would still
+  # be the old moment the copy was first seen configured and would raise no_offsite_26h at once.
   date +%s >"$STATE/offsite_first_seen"
+  manifest_set --arg s "$(offsite_since_utc)" '.offsite = ((.offsite // {}) + {failure_class: null, since_utc: (if $s == "" then null else $s end)})' || true
   log "offsite: a new off-site repository is allowed; the next sync creates it and uploads what A holds"
   echo "ok: the next sync (at most an hour away; or: /app/offsite.sh sync) creates a NEW repository at the off-site location if none is there"
 }

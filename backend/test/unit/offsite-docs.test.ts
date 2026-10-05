@@ -413,6 +413,24 @@ describe('runbook odtwarzania (Google Drive, faza 1)', () => {
     expect(part).toMatch(/09-rollback\.sh/);
   });
 
+  it('runbook §13: kontener zatrzymany w kroku 1 jest uruchamiany (docker start) PRZED docker exec ... allow-new-repo, a krok 6 nie zakłada, że jeszcze stoi', () => {
+    const text = read(RUNBOOK);
+    const s13 = text.slice(text.search(/^## 13\. /m), text.search(/^## 14\. /m));
+    expect(s13).toContain('`docker stop glucohost-backup`');
+    const step4 = s13.slice(s13.indexOf('4. Jeśli kosz opróżniono'), s13.indexOf('5. Ustal, jak do tego doszło'));
+    expect(step4.length).toBeGreaterThan(300);
+    const start = step4.indexOf('`docker start glucohost-backup`');
+    const exec = step4.indexOf('`docker exec glucohost-backup /app/offsite.sh allow-new-repo`');
+    expect(start, 'docker start w kroku 4').toBeGreaterThan(0);
+    expect(exec, 'docker exec w kroku 4').toBeGreaterThan(0);
+    expect(start).toBeLessThan(exec);
+    expect(step4).toContain('container is not running');
+    expect(step4).toMatch(/najwyżej sync znów zgłosi `repo_missing`/);
+    const step6 = s13.slice(s13.indexOf('6. Kontener kopii'));
+    expect(step6).toMatch(/musi działać/);
+    expect(step6).toContain('`docker start glucohost-backup`');
+  });
+
   it('próba kwartalna wymaga hasła z menedżera, nowej autoryzacji i pomiaru czasu, a Faza 2 streszcza odłożone plany', () => {
     const text = read(RUNBOOK);
     const s15 = text.slice(text.search(/^## 15\. /m), text.search(/^## 16\. /m));

@@ -761,3 +761,29 @@ describe('the health check of the backup container', () => {
     });
   });
 });
+
+describe('allow-new-repo: the container and the API agree that the 26 h clock restarts', () => {
+  it('after the folder of B was lost for good and a new repository was allowed, no_offsite_26h does not fire on the old moments (last_ok_utc, since_utc)', async () => {
+    await withLayout(async (L) => {
+      nightly(L);
+      // the state of a copy that worked for weeks, then lost B: the last good copy and the first-seen moment are days old
+      patchManifest(L, (m) => {
+        const c = m.components as Record<string, Record<string, unknown>>;
+        c.offsite = { status: 'error', last_ok_utc: agoIso(60), detail: 'Off-site repository missing on the Drive; nothing was written. Restore it from the trash or allow a new one (OFFSITE-GOOGLE-DRIVE.md)' };
+        m.offsite = { ...(m.offsite as object), since_utc: agoIso(24 * 30), failure_class: 'repo_missing', last_attempt_utc: agoIso(1) };
+      });
+      const lost = await panelOf(L);
+      expect(alertCodes(lost)).toContain('no_offsite_26h');
+      expect(gaps(lost)).toContain('offsite_failed');
+
+      const res = run(L, 'offsite.sh', ['allow-new-repo'], CLOCK);
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      const after = await panelOf(L);
+      expect(comp(after, 'offsite')).toMatchObject({ status: 'never_run', last_ok_utc: null });
+      expect(alertCodes(after)).not.toContain('no_offsite_26h');
+      expect(gaps(after)).toContain('offsite_never_run');
+      // the clock does run: a day and a bit later, with no copy in between, the alert is back
+      expect(alertCodes(await panelOf(L, 27))).toContain('no_offsite_26h');
+    });
+  });
+});

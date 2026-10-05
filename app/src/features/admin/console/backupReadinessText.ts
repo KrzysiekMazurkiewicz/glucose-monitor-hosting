@@ -20,7 +20,7 @@ export type GapCode = (typeof GAP_CODES)[number];
 
 /** Why the last off-device copy failed (`offsite.failure_class`): the classes the backup script writes. Any other closed word is shown with its code. */
 export const OFFSITE_FAILURE_CLASSES = [
-  'auth_expired', 'quota_exceeded', 'rate_limited', 'network', 'timeout', 'unsupported_kind', 'repo_password', 'unknown',
+  'auth_expired', 'quota_exceeded', 'rate_limited', 'network', 'timeout', 'unsupported_kind', 'repo_password', 'repo_missing', 'unknown',
 ] as const;
 export type OffsiteFailureClass = (typeof OFFSITE_FAILURE_CLASSES)[number];
 
@@ -107,6 +107,7 @@ const pl: BackupReadinessText = {
     timeout: 'Wysyłanie trwało za długo i zostało przerwane. Kopia ponowi próbę sama w ciągu godziny.',
     unsupported_kind: 'Ustawiony rodzaj magazynu nie jest jeszcze obsługiwany.',
     repo_password: 'Hasło z pliku nie otwiera repozytorium w magazynie. Nie twórz nowego: sprawdź, czy plik hasła jest właściwy.',
+    repo_missing: 'Folder z repozytorium zniknął z magazynu, a kontener niczego nie zapisał: nie zakłada pustego repozytorium po cichu. Przywróć folder z kosza Drive albo świadomie zezwól na nowe repozytorium (instrukcja: backend/docs/OFFSITE-GOOGLE-DRIVE.md, sekcja 6, i runbook, §13).',
     unknown: 'Kopia poza urządzeniem nie powiodła się z nieznanego powodu. Sprawdź log kontenera kopii.',
   },
   failureOther: 'Kopia poza urządzeniem nie powiodła się (kod: {code}). Sprawdź log kontenera kopii.',
@@ -199,6 +200,7 @@ const en: BackupReadinessText = {
     timeout: 'The upload took too long and was stopped. The copy retries by itself within the hour.',
     unsupported_kind: 'The configured kind of store is not supported yet.',
     repo_password: 'The password from the file does not open the repository in the store. Do not create a new one: check that the password file is the right one.',
+    repo_missing: 'The folder with the repository is gone from the store, and the backup container wrote nothing: it never creates an empty repository quietly. Restore the folder from the Drive trash, or allow a new repository on purpose (guide: backend/docs/OFFSITE-GOOGLE-DRIVE.md, section 6, and the runbook, section 13).',
     unknown: 'The off-device copy failed for an unknown reason. Check the log of the backup container.',
   },
   failureOther: 'The off-device copy failed (code: {code}). Check the log of the backup container.',
@@ -291,6 +293,7 @@ const de: BackupReadinessText = {
     timeout: 'Das Hochladen dauerte zu lange und wurde abgebrochen. Die Kopie versucht es innerhalb einer Stunde von selbst erneut.',
     unsupported_kind: 'Die eingestellte Art des Speichers wird noch nicht unterstützt.',
     repo_password: 'Das Passwort aus der Datei öffnet das Repository im Speicher nicht. Kein neues erzeugen: prüfen, ob die Passwortdatei die richtige ist.',
+    repo_missing: 'Der Ordner mit dem Repository ist aus dem Speicher verschwunden, und der Sicherungs-Container hat nichts geschrieben: Er legt nie stillschweigend ein leeres Repository an. Den Ordner aus dem Drive-Papierkorb wiederherstellen oder ein neues Repository bewusst erlauben (Anleitung: backend/docs/OFFSITE-GOOGLE-DRIVE.md, Abschnitt 6, und Runbook, Abschnitt 13).',
     unknown: 'Die Kopie außerhalb des Geräts ist aus unbekanntem Grund fehlgeschlagen. Das Log des Sicherungs-Containers prüfen.',
   },
   failureOther: 'Die Kopie außerhalb des Geräts ist fehlgeschlagen (Code: {code}). Das Log des Sicherungs-Containers prüfen.',
