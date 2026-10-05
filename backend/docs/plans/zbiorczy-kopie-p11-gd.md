@@ -6,7 +6,7 @@ Google Drive jako kopia poza urzadzeniem, test odtworzenia w osobnym kontenerze 
 
 ## Decyzje obowiązujące (5.10.2026, po wiadomościach właściciela w czacie głównym)
 
-- **Google Drive: 15 TB** (w wiadomości z ok. 11:35 pole „15 GB albo 15 TB” było nieuzupełnione; przyjęto 15 TB z wcześniejszej wypowiedzi „na drive mam 15TB”; jeśli to miało być 15 GB, wraca retencja 14/4/3 i kopiowanie selektywne).
+- **Google Drive: 5 TB** (korekta właściciela z 5.10.2026: wcześniejsze „15 TB” było błędem; 5 TB to więcej niż 15 GB, więc retencja 30+12 zostaje; teksty poniżej z „15 TB” są historyczne).
 - **Retencja zdalnej kopii B: 30 dziennych + 12 miesięcznych**, zwykłe `restic copy` (bez kopiowania selektywnego).
 - **Alarmy kwoty Drive 80% (ostrzeżenie) i 95% (alarm, mail od 95%) zostają** niezależnie od ilości miejsca (zmiana względem wcześniejszej uwagi „progi kwoty opcjonalne”).
 - Plan S3/VPS jest w `archive/plan-offsite-s3-faza2.md` (faza 2, po przeprowadzce na hosting); agent `plan-restore` zatrzymany.

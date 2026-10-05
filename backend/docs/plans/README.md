@@ -41,7 +41,7 @@ Stan realizacji względem tabeli z pakietu (5.10.2026): P11 w implementacji (war
 - `zbiorczy-regiony.md`: **plan zbiorczy w zakresie „lite”** (handoff, decyzja 5: kraj konta, pole regionu, rejestr z jednym serwerem, flaga AAPS, kolumna w adminie, inwentarz danych zdrowotnych, USA/Kanada na liście oczekujących) z 4 decyzjami do właściciela; Załącznik A na końcu to pełny plan (wielowęzłowy orkiestrator, agent, domeny, dziennik zgód, USA), odroczony do przeprowadzki na hosting i otwarcia USA.
 
 ### 4. Kopie zapasowe (P11)
-- `plan-offsite.md`: obowiązujący wariant P11-GD (Google Drive, test odtworzenia w kontenerze na NAS-ie, bez VPS): części 10–16 to plan, 17–18 start implementacji. Decyzje właściciela: Drive 15 TB, retencja zdalnej kopii 30 dziennych + 12 miesięcznych, alarmy kwoty 80/95% zostają.
+- `plan-offsite.md`: obowiązujący wariant P11-GD (Google Drive, test odtworzenia w kontenerze na NAS-ie, bez VPS): części 10–16 to plan, 17–18 start implementacji. Decyzje właściciela: Drive 5 TB (korekta, nie 15 TB), retencja zdalnej kopii 30 dziennych + 12 miesięcznych, alarmy kwoty 80/95% zostają.
 - `archive/plan-offsite-s3-faza2.md`: plan S3/VPS jako faza 2 (raport `plan-restore` w całości + części 1–9 raportu `plan-offsite`); agent `plan-restore` zatrzymany.
 - `zbiorczy-kopie-p11-gd.md`: obowiązujący plan zbiorczy i odpowiedzi właściciela.
 - `archive/zbiorczy-kopie-s3-vps-nieaktualny.md`, `archive/zbiorczy-kopie-s3-vps-spec.md`: wariant S3/VPS, nieaktualny.
