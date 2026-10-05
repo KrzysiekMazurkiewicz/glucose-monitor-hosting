@@ -209,7 +209,7 @@ export function BillingPage() {
           ) : payments.data.length === 0 ? (
             <p className="m-0 text-[0.875rem] text-muted">{b.historyEmpty}</p>
           ) : (
-            <div className="overflow-x-auto" tabIndex={0} role="region" aria-labelledby="billing-history-h" /* eslint-disable-line jsx-a11y/no-noninteractive-tabindex -- a scroll region keyboard users can scroll */>
+            <div className="relative overflow-x-auto" tabIndex={0} role="region" aria-labelledby="billing-history-h" /* eslint-disable-line jsx-a11y/no-noninteractive-tabindex -- a scroll region keyboard users can scroll */>
               <table className="w-full border-collapse text-[0.875rem]">
                 <thead>
                   <tr className="text-left text-[0.75rem] text-muted">
