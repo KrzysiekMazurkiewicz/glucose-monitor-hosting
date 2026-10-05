@@ -1061,6 +1061,29 @@ describe('offsite.sh: first use of B and the failures that must not be "fixed" w
       expect(mf(L).components.offsite).toMatchObject({ status: 'ok', last_ok_utc: LAST_OK });
     });
   });
+
+  it('allow-new-repo restarts the 26 h clock at once: manifest.offsite.since_utc becomes the new first-seen moment, not the old one', () => {
+    withLayout((L) => {
+      const oldSince = '2026-10-01T10:00:00Z';
+      seedManifest(L, {
+        components: { offsite: { status: 'error', last_ok_utc: LAST_OK, detail: 'x' } },
+        offsite: { kind: 'rclone', label: 'Google Drive', since_utc: oldSince, failure_class: 'repo_missing', last_attempt_utc: '2026-10-04T12:00:00Z' },
+      });
+      writeFileSync(join(L.ctl, 'state', 'offsite_first_seen'), String(Date.parse(oldSince) / 1000));
+      const t0 = Date.now();
+      const res = run(L, 'offsite.sh', ['allow-new-repo']);
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      const since = mf(L).offsite!.since_utc!;
+      expect(since).toMatch(ISO);
+      expect(Date.parse(since)).toBeGreaterThanOrEqual(t0 - 2000);
+      expect(Date.parse(since)).toBeLessThanOrEqual(Date.now() + 2000);
+      expect(mf(L).offsite).toMatchObject({ kind: 'rclone', label: 'Google Drive', failure_class: null });
+      expect(mf(L).components.offsite).toMatchObject({ status: 'never_run', last_ok_utc: null });
+      // the file the next sync reads agrees with the manifest
+      expect(Number(readFileSync(join(L.ctl, 'state', 'offsite_first_seen'), 'utf8').trim()) * 1000).toBeGreaterThanOrEqual(t0 - 2000);
+      assertNoSecrets(`${res.stdout}\n${res.stderr}`, 'allow-new-repo');
+    });
+  });
 });
 
 describe('offsite.sh: the calls on B that only read have a limit of their own', () => {

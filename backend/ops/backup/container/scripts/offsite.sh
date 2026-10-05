@@ -454,8 +454,10 @@ offsite_cli_allow_new_repo() {
   offsite_cli_prepare || return 1
   b_enabled || { echo "the off-site copy is off ($(offsite_disabled_detail)): nothing to allow" >&2; return 1; }
   component_set offsite never_run "a new off-site repository was allowed by hand" || return 1
-  manifest_set '.offsite = ((.offsite // {}) + {failure_class: null})' || true
+  # The 26 h clock restarts NOW, in the manifest as well: with last_ok_utc gone, the API measures from manifest.offsite.since_utc, which would still
+  # be the old moment the copy was first seen configured and would raise no_offsite_26h at once.
   date +%s >"$STATE/offsite_first_seen"
+  manifest_set --arg s "$(offsite_since_utc)" '.offsite = ((.offsite // {}) + {failure_class: null, since_utc: (if $s == "" then null else $s end)})' || true
   log "offsite: a new off-site repository is allowed; the next sync creates it and uploads what A holds"
   echo "ok: the next sync (at most an hour away; or: /app/offsite.sh sync) creates a NEW repository at the off-site location if none is there"
 }
