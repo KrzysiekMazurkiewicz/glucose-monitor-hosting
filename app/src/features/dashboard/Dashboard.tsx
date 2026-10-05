@@ -68,8 +68,10 @@ function DashboardSkeleton() {
 }
 
 function statusBadge(t: TFunction, sub: SubscriptionDto): { tone: BadgeTone; label: string } {
-  if (sub.status === 'suspended') return { tone: 'bad', label: sub.suspensionReason === 'admin' ? t('susp_badge_admin') : t('pay_unpaid') };
-  if (sub.status === 'past_due') return { tone: 'warn', label: t('pay_failed') };
+  // a free plan (not granted) that ran out: no payment was ever due, so the badge says the trial ended
+  const trialOver = sub.plan.priceMinor === 0 && !isGranted(sub);
+  if (sub.status === 'suspended') return { tone: 'bad', label: sub.suspensionReason === 'admin' ? t('susp_badge_admin') : trialOver ? t('trial_ended_badge') : t('pay_unpaid') };
+  if (sub.status === 'past_due') return { tone: 'warn', label: trialOver ? t('trial_ended_badge') : t('pay_failed') };
   if (sub.status === 'pending') return { tone: 'info', label: t('inst_provisioning') };
   if (sub.status === 'deleted') return { tone: 'neutral', label: t('acct_deleted_badge') };
   // access given by GlucareHub: no trial, no payment; it outranks a cancelled renewal (the grant keeps the person running)
@@ -213,6 +215,8 @@ export function Dashboard() {
   const granted = isGranted(sub) && !suspended && !pastDue && !deleted;
   const canceled = sub.cancelAtPeriodEnd && !suspended && !granted;
   const trial = sub.plan.priceMinor === 0 && !isGranted(sub);
+  // a free trial that ran out (grace period or suspension): "choose a plan", never "your payment failed" or "renew"
+  const trialEnded = trial && (pastDue || (suspended && !byAdmin));
   const badge = statusBadge(t, sub);
   const curr = sub.plan.currency === 'PLN' || sub.plan.currency === 'USD' ? sub.plan.currency : 'EUR';
   const retainedUntil = sub.dataRetainedUntil;
@@ -328,11 +332,17 @@ export function Dashboard() {
         </Banner>
       ) : null}
       {suspended && !byAdmin ? (
-        <Banner tone="bad" role="alert" title={t('susp_h')} data-testid="suspended-banner" data-suspension-reason="payment">
-          <p data-testid="suspended-keep">{retainedUntil ? t('susp_p', { d: formatDate(retainedUntil, lang) }) : t('susp_p_nodate')}</p>
+        <Banner tone="bad" role="alert" title={trialEnded ? t('trial_susp_h') : t('susp_h')} data-testid="suspended-banner" data-suspension-reason="payment">
+          <p data-testid="suspended-keep">{trialEnded
+            ? (retainedUntil ? t('trial_susp_p', { d: formatDate(retainedUntil, lang) }) : t('trial_susp_p_nodate'))
+            : (retainedUntil ? t('susp_p', { d: formatDate(retainedUntil, lang) }) : t('susp_p_nodate'))}</p>
           <p>{t('susp_p2')}</p>
           <div className="mt-2 flex flex-wrap gap-3">
-            <Button size="sm" onClick={() => setPay('resume')} data-testid="pay-resume">{t('pay_and_resume')}</Button>
+            {trialEnded ? (
+              paidPlansOffered ? <Button size="sm" onClick={() => setPay('upgrade')} data-testid="trial-upgrade">{t('trial_cta')}</Button> : null
+            ) : (
+              <Button size="sm" onClick={() => setPay('resume')} data-testid="pay-resume">{t('pay_and_resume')}</Button>
+            )}
             {exportAvailable ? (
               <Button size="sm" variant="secondary" onClick={startExport} disabled={exporter.busy} data-testid="export-data">
                 <Download aria-hidden="true" className="h-4 w-4" />
@@ -362,7 +372,7 @@ export function Dashboard() {
       ) : null}
 
       {/* ---------------- past_due: dunning ---------------- */}
-      {pastDue ? (
+      {pastDue && !trialEnded ? (
         <Banner tone="warn" role="alert" title={t('dun_pd_h')} data-testid="pastdue-banner">
           <p>{sub.graceUntil ? t('dun_pd_p', { d: formatDate(sub.graceUntil, lang) }) : t('dun_pd_p_nodate')}</p>
           <div className="mt-2 flex flex-wrap gap-3">
@@ -395,7 +405,18 @@ export function Dashboard() {
         </Banner>
       ) : null}
 
-      {trial && !suspended && !deleted ? (
+      {trialEnded && pastDue ? (
+        <Banner tone="warn" role="alert" title={t('trial_ended_h')} data-testid="trial-ended-banner">
+          <p>{sub.graceUntil ? t('trial_ended_p', { d: formatDate(sub.graceUntil, lang) }) : t('trial_ended_p_nodate')}</p>
+          {paidPlansOffered ? (
+            <Button size="sm" className="mt-2" onClick={() => setPay('upgrade')} data-testid="trial-upgrade">{t('trial_cta')}</Button>
+          ) : (
+            <p data-testid="trial-test-mode">{t('trial_p_test')}</p>
+          )}
+        </Banner>
+      ) : null}
+
+      {trial && !suspended && !deleted && !pastDue ? (
         <Banner tone="info" role="note" title={t('trial_h', { d: sub.currentPeriodEnd ? formatDate(sub.currentPeriodEnd, lang) : '—' })}>
           {paidPlansOffered ? (
             <>
@@ -476,7 +497,7 @@ export function Dashboard() {
             ] : [
               { k: t('plan'), v: `${planLabel(t, tier)}${trial ? '' : ` · ${formatMoney(sub.plan.priceMinor, curr, lang)} ${sub.plan.interval === 'year' ? t('per_year') : t('per_month')}`}` },
               trial
-                ? { k: t('trial_ends_on'), v: sub.currentPeriodEnd ? formatDate(sub.currentPeriodEnd, lang) : '—' }
+                ? { k: trialEnded ? t('trial_ended_on') : t('trial_ends_on'), v: sub.currentPeriodEnd ? formatDate(sub.currentPeriodEnd, lang) : '—' }
                 : canceled
                   ? { k: t('access_until'), v: sub.currentPeriodEnd ? formatDate(sub.currentPeriodEnd, lang) : '—' }
                   : { k: t('next_payment'), v: sub.nextBillingAt ? `${formatDate(sub.nextBillingAt, lang)} · ${formatMoney(sub.plan.priceMinor, curr, lang)}` : sub.renewalRequired && sub.currentPeriodEnd ? `${t('renew_by')} ${formatDate(sub.currentPeriodEnd, lang)}` : '—' },

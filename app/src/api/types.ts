@@ -79,6 +79,7 @@ export type ProblemCode =
   | 'instance_limit_reached'
   | 'outstanding_payment'
   | 'not_manual_renewal'
+  | 'not_recurring'
   | 'renewal_not_allowed'
   | 'free_plan'
   | 'already_paid_plan'

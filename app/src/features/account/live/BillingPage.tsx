@@ -302,6 +302,8 @@ function PersonCard({ r, payments, plans, paidOffered, lang, L, email, reminderD
   // nothing is taken before the end of the paid period: cancelling only switches the next renewal off, and can be undone until then
   const canCancel = sub.status === 'active' && !trial && !granted && !sub.cancelAtPeriodEnd && sub.suspensionReason !== 'admin';
   const canResumeRenewal = sub.status === 'active' && sub.cancelAtPeriodEnd && !granted && !trial;
+  // automatic renewal (card): change the card in the provider's payment portal; a person paid by hand picks the method at "Renew now"
+  const canChangeMethod = sub.status === 'active' && sub.billingMode === 'recurring' && !trial && !granted && !sub.cancelAtPeriodEnd && sub.suspensionReason !== 'admin';
   const cell = 'flex flex-col gap-[3px] bg-surface px-3.5 py-3';
   return (
     <article className="flex flex-col gap-4 rounded-xl border border-border bg-surface px-[22px] py-5" aria-label={name} data-testid={`billing-person-${r.instance?.subdomain ?? sub.id}`}>
@@ -339,10 +341,13 @@ function PersonCard({ r, payments, plans, paidOffered, lang, L, email, reminderD
         <div className={cell}><dt className="text-[0.75rem] text-muted">{b.lastK}</dt><dd className="m-0 text-[0.875rem] font-bold">{last ? `${formatDate(last.createdAt, lang)} · ${formatMoney(last.amountMinor, moneyCurrency(last.currency), lang)}` : L.dash}</dd></div>
         <div className={cn(cell, 'sm:col-span-2')}><dt className="text-[0.75rem] text-muted">{b.renewalK}</dt><dd className="m-0 text-[0.875rem] font-semibold" data-testid="billing-renewal">{renewalText(sub, L, lang, reminderDays)}</dd></div>
       </dl>
-      {action && ctaLabel || canCancel || canResumeRenewal ? (
+      {action && ctaLabel || canCancel || canResumeRenewal || canChangeMethod ? (
         <div className="flex flex-wrap items-center gap-2.5">
           {action && ctaLabel ? (
             <button type="button" onClick={() => onAction(sub, action)} data-testid="billing-cta" className="min-h-11 rounded-[11px] bg-primary px-4 text-[0.875rem] font-bold text-primary-foreground hover:bg-primary-hover">{ctaLabel}</button>
+          ) : null}
+          {canChangeMethod ? (
+            <Button type="button" variant="secondary" disabled={busy} onClick={() => onAction(sub, 'method')} data-testid="billing-change-method">{b.cta.method}</Button>
           ) : null}
           {canResumeRenewal ? (
             <Button type="button" variant="secondary" disabled={busy} onClick={() => onResume(sub)} data-testid="billing-resume-renewal">{b.cta.resumeRenewal}</Button>

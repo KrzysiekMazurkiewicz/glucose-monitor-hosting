@@ -1,7 +1,9 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError, makeProblem } from '@/api/problem';
 import { seedCustomer, type CustomerSeed } from '@/api/mock/seed';
+import { redirect } from '@/lib/redirect';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
 
 /**
@@ -115,6 +117,63 @@ describe('Plan & invoices: the person card in every state', () => {
       for (const b of within(card).queryAllByRole('button')) expect(b).not.toBeDisabled();
       document.body.innerHTML = '';
     }
+  });
+});
+
+describe('Plan & invoices: changing the payment method (automatic renewal)', () => {
+  beforeEach(async () => {
+    await setupI18n('en');
+  });
+
+  it('only a person on automatic renewal gets the button – not a trial, a manual renewal, a cancelled renewal or a granted access', async () => {
+    const { card } = await open({});
+    expect(within(card).getByTestId('billing-change-method')).toBeInTheDocument();
+    for (const seed of [TRIAL, { method: 'blik', planId: 'standard-month-pln' }, { canceled: true }, { ...GRANT, grant: { plan: 'plus', untilDays: null } }] as CustomerSeed[]) {
+      document.body.innerHTML = '';
+      const other = await open(seed);
+      expect(within(other.card).queryByTestId('billing-change-method'), JSON.stringify(seed)).not.toBeInTheDocument();
+    }
+  });
+
+  it('opens a dialog that says nothing is charged, has no amount or discount field, and sends the person to the payment portal', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(redirect, 'to').mockImplementation(() => undefined);
+    const { api, card } = await open({});
+    const update = vi.spyOn(api, 'updatePaymentMethod');
+    await user.click(within(card).getByTestId('billing-change-method'));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent('Change payment method');
+    expect(dialog).toHaveTextContent('Going there does not charge anything');
+    expect(within(dialog).queryByRole('button', { name: 'I have a discount code' })).not.toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent('€');
+    await user.click(within(dialog).getByRole('button', { name: 'Go to the payment panel' }));
+    await waitFor(() => expect(update).toHaveBeenCalled());
+    expect(update.mock.calls[0]?.[1]).toBe(api.getDb().subscription!.id);
+    await waitFor(() => expect(redirect.to).toHaveBeenCalledTimes(1));
+  });
+
+  it('a card customer whose payment failed can pay: "Pay now" goes to the portal for THAT person', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(redirect, 'to').mockImplementation(() => undefined);
+    const { api, card } = await open({ status: 'past_due' });
+    const update = vi.spyOn(api, 'updatePaymentMethod');
+    await user.click(within(card).getByTestId('billing-cta'));
+    await user.click(await within(await screen.findByRole('dialog')).findByTestId('pay-dialog-go'));
+    await waitFor(() => expect(update).toHaveBeenCalled());
+    expect(update.mock.calls[0]?.[1]).toBe(api.getDb().subscription!.id);
+    await waitFor(() => expect(redirect.to).toHaveBeenCalledTimes(1));
+  });
+
+  it('a provider error is shown in the dialog (portal not configured) and nothing leaves the page', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(redirect, 'to').mockImplementation(() => undefined);
+    const { api, card } = await open({});
+    vi.spyOn(api, 'updatePaymentMethod').mockRejectedValue(new ApiError(makeProblem('payment_provider_error', 502, 'Bad gateway')));
+    await user.click(within(card).getByTestId('billing-change-method'));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByTestId('pay-dialog-go'));
+    expect(await within(dialog).findByText(/payment provider is not responding/i)).toBeInTheDocument();
+    expect(redirect.to).not.toHaveBeenCalled();
   });
 });
 

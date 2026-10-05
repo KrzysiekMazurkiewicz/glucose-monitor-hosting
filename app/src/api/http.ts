@@ -443,7 +443,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     listInvoices: () => Promise.reject(notInBackend('invoices')),
     changePlan: () => Promise.reject(notInBackend('plan change')),
     changeApiSecret: () => Promise.reject(notInBackend('API_SECRET change')),
-    updatePaymentMethod: () => Promise.reject(notInBackend('payment method update for recurring billing')),
+    updatePaymentMethod: (key, subscriptionId) => post<RenewResponseDto>(`/me/payment-method${subQ(subscriptionId)}`, {}, key),
     getAdminMetrics: () => Promise.reject(notInBackend('admin metrics')),
     listAdminEvents: () => Promise.reject(notInBackend('admin events')),
 
