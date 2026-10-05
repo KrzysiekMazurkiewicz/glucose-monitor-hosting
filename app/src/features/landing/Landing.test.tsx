@@ -537,6 +537,24 @@ describe('the price block is in the currency of the market the page shows, not o
     }
   });
 
+  it('the picker names the countries in the language of the page (the browser\'s names, as in the order form) and the two catch-alls in our words', async () => {
+    const names = {
+      pl: ['Polska', 'Czechy', 'Słowacja', 'Ukraina', 'Niemcy', 'Wielka Brytania', 'Francja', 'Hiszpania', 'Holandia', 'Stany Zjednoczone', 'Kanada', 'Inny kraj UE', 'Inny'],
+      en: ['Poland', 'Czechia', 'Slovakia', 'Ukraine', 'Germany', 'United Kingdom', 'France', 'Spain', 'Netherlands', 'United States', 'Canada', 'Other EU country', 'Other'],
+      de: ['Polen', 'Tschechien', 'Slowakei', 'Ukraine', 'Deutschland', 'Vereinigtes Königreich', 'Frankreich', 'Spanien', 'Niederlande', 'Vereinigte Staaten', 'Kanada', 'Anderes EU-Land', 'Anderes'],
+    } as const;
+    for (const lang of ['pl', 'en', 'de'] as const) {
+      cleanup();
+      resetMarketStore();
+      clearCachedPlans();
+      await act(() => i18n.changeLanguage(lang));
+      renderApp(`/${lang}`);
+      const select = (await screen.findByTestId('pricing-country')) as HTMLSelectElement;
+      expect([...select.options].map((o) => o.value), lang).toEqual(['PL', 'CZ', 'SK', 'UA', 'DE', 'GB', 'FR', 'ES', 'NL', 'US', 'CA', 'EU', 'OTHER']);
+      expect([...select.options].map((o) => o.textContent), lang).toEqual(names[lang]);
+    }
+  });
+
   it('a card of the price block opens the wizard in the currency the card showed: /pl from a German IP stays PLN, /en?country=GB from a Polish IP stays EUR', async () => {
     const order = async (route: string, group: string) => {
       const card = await screen.findByTestId('plan-card-standard');
@@ -691,6 +709,26 @@ describe('the alarm sample shows what the product really sends: Polish or Englis
     expect(english).toHaveAttribute('data-alarm-lang', 'en');
     expect(within(english).getByText('On it')).toBeInTheDocument();
     expect(screen.queryByTestId('alarm-lang-note')).toBeNull();
+  });
+});
+
+describe('the price block and the beta seats', () => {
+  const hrefs = (el: HTMLElement) => within(el).getAllByRole('link').map((a) => a.getAttribute('href'));
+
+  it('a full beta sends the cards of the price block to the waiting list, free seats to the order form – from the one status request of the page', async () => {
+    const full = makeApi((db) => void (db.capacity = { ...db.capacity, taken: db.capacity.total }));
+    const status = vi.spyOn(full, 'getStatus');
+    renderApp('/', full);
+    const card = await screen.findByTestId('plan-card-standard');
+    await waitFor(() => expect(hrefs(card)).toContain('/waitlist'));
+    expect(hrefs(card)).not.toContain('/order/1');
+    expect(status).toHaveBeenCalledTimes(2); // the header and the page; the price block asks nobody
+    cleanup();
+    clearCachedPlans();
+    renderApp('/', makeApi());
+    const open = await screen.findByTestId('plan-card-standard');
+    expect(hrefs(open)).toContain('/order/1');
+    expect(hrefs(open)).not.toContain('/waitlist');
   });
 });
 

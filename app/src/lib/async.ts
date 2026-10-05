@@ -49,15 +49,5 @@ export function useAsync<T>(fn: (signal: AbortSignal) => Promise<T>, deps: reado
   return { ...state, reload, setData };
 }
 
-export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const t = setTimeout(resolve, ms);
-    signal?.addEventListener('abort', () => {
-      clearTimeout(t);
-      reject(new DOMException('Aborted', 'AbortError'));
-    });
-  });
-}
-
 /** what useAsync returns (state + reload / setData) */
 export type Async<T> = ReturnType<typeof useAsync<T>>;

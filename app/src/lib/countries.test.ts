@@ -2,7 +2,9 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { COUNTRY_CODES, WAITLIST_COUNTRIES, countryName, countryOptions, isCountryCode, normalizeCountry } from './countries';
+import { DEFAULT_CLOSED_COUNTRIES } from '@/api/mock/db';
+import { marketFor } from '@/features/landing/market';
+import { CLOSED_REGIONS, COUNTRY_CODES, REGION_COUNTRIES, WAITLIST_COUNTRIES, countryName, countryOptions, isCountryCode, normalizeCountry } from './countries';
 
 describe('the list of countries', () => {
   it('is the 249 ISO 3166-1 alpha-2 codes plus XK, each once, as two upper-case letters', () => {
@@ -93,5 +95,12 @@ describe('the countries on the waiting list', () => {
   it('are real countries: the United States and Canada while their region is preparing', () => {
     expect([...WAITLIST_COUNTRIES]).toEqual(['US', 'CA']);
     for (const code of WAITLIST_COUNTRIES) expect(isCountryCode(code), code).toBe(true);
+  });
+
+  it('come from the one table of region countries, like the market\'s North America and the closed countries of the mock', () => {
+    expect(REGION_COUNTRIES).toEqual({ 'us-east': ['US', 'CA'] });
+    expect([...CLOSED_REGIONS]).toEqual(['us-east']);
+    expect(DEFAULT_CLOSED_COUNTRIES).toEqual({ US: 'us-east', CA: 'us-east' });
+    for (const code of COUNTRY_CODES) expect(marketFor(code).region, code).toBe(code === 'US' || code === 'CA' ? 'us-east' : 'eu-central');
   });
 });

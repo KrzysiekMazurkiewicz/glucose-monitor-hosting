@@ -1,5 +1,6 @@
 import { config } from '@/config';
 import { emitSessionExpired } from '@/lib/sessionEvents';
+import { sleep as pause } from '@/lib/sleep';
 import { ApiError, isSessionLost, makeProblem, networkProblem, notInBackend, problemFromResponse } from './problem';
 import { parseSystemVersion } from './systemVersion';
 import type { CallOptions, GlucoApi } from './ports';
@@ -98,8 +99,8 @@ import type {
 
 export interface HttpOptions {
   fetchImpl?: typeof fetch;
-  /** injectable for tests: the pause before the single retry of a GET answered with 429 */
-  sleep?: (ms: number) => Promise<void>;
+  /** injectable for tests: the pause before the single retry of a GET answered with 429 (ends early when the request is aborted) */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   /** CSRF double-submit: name of the (JS-readable) cookie and of the request header. Defaults: `gh_csrf` / `X-CSRF-Token` (openapi). */
   csrf?: { cookie: string; header: string };
   /** injectable for tests */
@@ -184,7 +185,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
   const csrf = opts.csrf ?? { cookie: config.csrfCookie, header: config.csrfHeader };
   const readCookie = opts.readCookie ?? defaultReadCookie;
   const storage = 'storage' in opts ? opts.storage : safeStorage();
-  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const sleep = opts.sleep ?? pause;
 
   let csrfToken: string | null = null;
   let csrfInflight: Promise<string> | null = null;
@@ -209,9 +210,10 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     }
     if (res.status === 204) return { status: 204, body: undefined };
     if (res.status === 429 && method === 'GET' && !init.retried) {
-      // a read bumped into the request budget: wait what the server asks (capped) and try exactly once more; a second 429 is an error like any other
+      // a read bumped into the request budget: wait what the server asks (capped) and try exactly once more; a second 429 is an error like any other.
+      // A caller that aborts meanwhile gets its AbortError at once, as from fetch, instead of after the pause.
       const secs = Number(res.headers?.get?.('retry-after') ?? '');
-      await sleep(Math.min(Number.isFinite(secs) && secs > 0 ? secs * 1000 : 1000, RETRY_AFTER_CAP_MS));
+      await sleep(Math.min(Number.isFinite(secs) && secs > 0 ? secs * 1000 : 1000, RETRY_AFTER_CAP_MS), init.signal);
       return send(method, path, headers, { ...init, retried: true });
     }
     const text = await res.text();

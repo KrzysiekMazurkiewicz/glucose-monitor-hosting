@@ -1,7 +1,8 @@
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router';
 import { PageHeading } from '@/components/PageHeading';
-import { AccountShell, groupOf } from '@/features/dashboard/AccountNav';
+import { AccountShell } from '@/features/dashboard/AccountNav';
+import { groupOf } from '@/features/dashboard/navGroups';
 import { tl } from '@/lib/i18nHelpers';
 import { useAccountMe } from '@/features/account/live/hooks';
 import { navKeyFromFeature } from './screenCatalog';

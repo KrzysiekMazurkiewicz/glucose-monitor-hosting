@@ -5,7 +5,7 @@ import { seedCustomer } from '@/api/mock/seed';
 import type { GlucoseItemDto, PlanDto, PlansCatalogDto } from '@/api/types';
 import { redirect } from '@/lib/redirect';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
-import { ago, chartModel, deltaPer5, fmtDelta, fmtValue, gearRows, statusOf } from './model';
+import { ago, agoText, chartModel, deltaPer5, fmtDelta, fmtValue, gearRows, statusOf } from './model';
 import { liveText } from './text';
 
 afterEach(() => vi.restoreAllMocks());
@@ -74,6 +74,18 @@ describe('glucose model', () => {
   it('relative time', () => {
     expect(ago(NOW - 3 * 60_000, NOW, 'en')).toMatch(/3 min/);
     expect(ago(NOW - 5 * 3_600_000, NOW, 'en')).toMatch(/5 hr/);
+  });
+
+  it('"X ago" of the last reading in the words of Źródła danych and Pierwsze kroki: minutes, hours under 48 h, then days', () => {
+    const W = { now: 'przed chwilą', min: '{n} min temu', h: '{n} h temu', d: '{n} dni temu' };
+    const at = (ms: number) => new Date(NOW - ms).toISOString();
+    expect(agoText(null, NOW, W)).toBe('');
+    expect(agoText(at(29_000), NOW, W)).toBe('przed chwilą');
+    expect(agoText(at(-60_000), NOW, W)).toBe('przed chwilą'); // a clock ahead of ours is "just now", never negative
+    expect(agoText(at(59 * 60_000), NOW, W)).toBe('59 min temu');
+    expect(agoText(at(60 * 60_000), NOW, W)).toBe('1 h temu');
+    expect(agoText(at(47 * 3_600_000 + 59 * 60_000), NOW, W)).toBe('48 h temu');
+    expect(agoText(at(48 * 3_600_000), NOW, W)).toBe('2 dni temu');
   });
 });
 

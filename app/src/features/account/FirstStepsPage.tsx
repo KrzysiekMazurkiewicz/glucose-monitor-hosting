@@ -17,21 +17,12 @@ import { currentPushSubscription } from '@/lib/push';
 import { cn } from '@/lib/utils';
 import { firstStepsNavText } from './firstStepsNavText';
 import { firstStepsText, type FirstStepsText } from './firstStepsText';
-import { personName } from './live/model';
+import { agoText, personName } from './live/model';
 import { fill } from './live/text';
 import { useNow } from './live/hooks';
 import { InstallDialog } from './onboarding/InstallDialog';
 import { InvitePanel } from './onboarding/InvitePanel';
 import { useOnboarding } from './onboarding/useOnboarding';
-
-/** "X ago" for the last reading of a person whose readings stopped (same wording as Źródła danych) */
-function agoText(iso: string, now: number, F: FirstStepsText): string {
-  const m = Math.max(0, Math.round((now - Date.parse(iso)) / 60_000));
-  if (m < 1) return F.source.ago.now;
-  if (m < 60) return fill(F.source.ago.min, { n: m });
-  if (m < 48 * 60) return fill(F.source.ago.h, { n: Math.round(m / 60) });
-  return fill(F.source.ago.d, { n: Math.round(m / 1440) });
-}
 
 /*
  * `/dashboard/steps` – "Pierwsze kroki". Every step is computed by the server from real data (GET /v1/me/onboarding, P3): a person exists,
@@ -232,7 +223,7 @@ function FirstStepsBody({ me }: { me: MeDto | null | undefined }) {
       const health = next?.source?.health;
       const last = next?.source?.lastReadingAt ?? null;
       // the last reading is older than 24 h: say when it was, instead of "waiting for the first reading"
-      const base = health === 'error' ? S.error : last ? fill(S.stale, { ago: agoText(last, now, F) }) : next?.source?.configured ? S.waiting : S.p;
+      const base = health === 'error' ? S.error : last ? fill(S.stale, { ago: agoText(last, now, S.ago) }) : next?.source?.configured ? S.waiting : S.p;
       const body = step.state === 'done'
         ? many ? fill(S.doneMany, { total: p!.total }) : S.done
         : [base, many && next ? fill(S.many, { done: p!.done, total: p!.total, name: personName(next.subdomain) }) : ''].filter(Boolean).join(' ');

@@ -291,12 +291,6 @@ function Included({ on, yes, no }: { on: boolean; yes: string; no: string }) {
   );
 }
 
-export function PricingBoard({ full }: { full?: boolean }) {
-  // the view applies suggestedCurrency itself, so plain usePlans() here (no double effect)
-  const plans = usePlans();
-  return <PricingBoardView plans={plans} full={full} />;
-}
-
 /**
  * the public price block over any catalogue state – live (usePlans) or cached (features/pricing/plansCache);
  * `currency`: the currency to suggest instead of the catalogue's (the landing page passes its market's)

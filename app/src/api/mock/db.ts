@@ -30,6 +30,7 @@ import type { HostBackupPanelDto } from '../types';
 import type { MockShareLink, MockShifts } from './care';
 import type { MockConsole } from './adminConsole';
 import type { CatalogPlan } from './catalog';
+import { CLOSED_REGIONS, REGION_COUNTRIES } from '@/lib/countries';
 
 export interface MockFlags {
   /** every call fails with a network error (TypeError-like) */
@@ -245,8 +246,10 @@ export interface Db {
   pushMisconfigured?: boolean;
 }
 
-/** US and CA are mapped to the `us-east` region, which is `preparing` (migration 037) */
-export const DEFAULT_CLOSED_COUNTRIES: Readonly<Record<string, string>> = { US: 'us-east', CA: 'us-east' };
+/** every country of a region that is `preparing` (lib/countries: US and CA → `us-east`, migration 037), as country → region */
+export const DEFAULT_CLOSED_COUNTRIES: Readonly<Record<string, string>> = Object.fromEntries(
+  CLOSED_REGIONS.flatMap((region) => (REGION_COUNTRIES[region] ?? []).map((country) => [country, region])),
+);
 
 export const DEFAULT_FLAGS: MockFlags = {
   offline: false,
