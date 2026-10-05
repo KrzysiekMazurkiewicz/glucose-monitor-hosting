@@ -1,10 +1,31 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { seedCustomer } from '@/api/mock/seed';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
 
 /* Opieka › Powiadomienia (P15): recipients with channels, adding a person by SMS / e-mail, channel chips, push and SMS cards, deliveries in the history, the e-mail link page */
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  delete (navigator as { serviceWorker?: unknown }).serviceWorker;
+});
+
+/** a browser that can subscribe to push (service worker, PushManager, Notification) and remembers its subscription like the real one */
+function fakePushBrowser() {
+  let sub: { endpoint: string; toJSON: () => unknown; unsubscribe: () => Promise<boolean> } | null = null;
+  const made = {
+    endpoint: 'https://push.example/device-1',
+    toJSON: () => ({ endpoint: 'https://push.example/device-1', expirationTime: null, keys: { p256dh: 'BPZ3k7mY1ZbQ6kYt0Gm5l4eIhQ6Hvx6yY1c0lH1nQ2gQ8bQ1', auth: 'k8JV6sjdbhAi1OTFoZ1qXg' } }),
+    unsubscribe: vi.fn(async () => { sub = null; return true; }),
+  };
+  const registration = { pushManager: { getSubscription: vi.fn(async () => sub), subscribe: vi.fn(async () => (sub = made)) } };
+  Object.defineProperty(navigator, 'serviceWorker', { value: { register: vi.fn(async () => registration), ready: Promise.resolve(registration), getRegistration: vi.fn(async () => registration) }, configurable: true });
+  vi.stubGlobal('PushManager', class {});
+  vi.stubGlobal('Notification', { permission: 'granted', requestPermission: vi.fn(async () => 'granted') });
+  return { subscription: made, registration };
+}
 
 describe('Notifications – channels (/dashboard/alerts)', () => {
   it('adds a person with an SMS number, then an e-mail channel; a bad number is a 422 shown in the form; a chip toggles the channel', async () => {
@@ -58,6 +79,62 @@ describe('Notifications – channels (/dashboard/alerts)', () => {
     for (const name of [/Push dla „Niski cukier”/, /Telegram dla „Niski cukier”/, /SMS dla „Niski cukier”/, /E-mail dla „Niski cukier”/]) expect(within(low).getByRole('button', { name })).toBeInTheDocument();
     expect(within(low).getByRole('button', { name: /SMS dla „Niski cukier”/ })).toHaveAttribute('aria-pressed', 'true');
     expect(within(screen.getByTestId('alert-rule-high')).getByRole('button', { name: /SMS dla „Wysoki cukier”/ })).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('push on this device: one switch saves the device on the account (the shared PUT /v1/me/push-subscriptions), the owner appears with ONE push chip, and turning it off removes the device again', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const { subscription } = fakePushBrowser();
+    const api = makeApi((db) => seedCustomer(db));
+    const save = vi.spyOn(api, 'savePushSubscription');
+    const del = vi.spyOn(api, 'deletePushSubscription');
+    renderApp('/dashboard/alerts', api);
+    const card = await screen.findByTestId('alerts-push', {}, { timeout: 5000 });
+    const enable = await within(card).findByTestId('alerts-push-enable');
+    await waitFor(() => expect(enable).toBeEnabled());
+    await user.click(enable);
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0]![0]).toMatchObject({ endpoint: 'https://push.example/device-1', keys: { p256dh: expect.any(String), auth: expect.any(String) } });
+    expect(await within(card).findByTestId('alerts-push-on')).toBeInTheDocument();
+    expect(card).toHaveTextContent('Urządzeń z push: 1');
+    // the owner is a recipient now, with the single push channel (not one per device)
+    const list = await screen.findByTestId('alerts-recipients');
+    expect(within(list).getAllByTestId('alerts-channel-push')).toHaveLength(1);
+    expect(list).toHaveTextContent('· Ty'); // the owner of the account
+    expect((await api.getAlerts()).recipients[0]).toMatchObject({ isOwner: true, channels: [{ kind: 'push', enabled: true }] });
+
+    await user.click(within(card).getByTestId('alerts-push-disable'));
+    await waitFor(() => expect(del).toHaveBeenCalledWith('https://push.example/device-1'));
+    expect(subscription.unsubscribe).toHaveBeenCalled();
+    await waitFor(() => expect(within(card).queryByTestId('alerts-push-on')).not.toBeInTheDocument());
+    expect((await api.getAlerts()).channels.push.devices).toBe(0);
+    expect((await api.getAlerts()).recipients[0]!.channels).toEqual([]);
+  });
+
+  it('push: a server without VAPID keys says so instead of offering the switch', async () => {
+    await setupI18n('pl');
+    fakePushBrowser();
+    renderApp('/dashboard/alerts', makeApi((db) => { seedCustomer(db); db.pushOff = true; }));
+    const card = await screen.findByTestId('alerts-push', {}, { timeout: 5000 });
+    expect(await within(card).findByTestId('alerts-push-off')).toHaveTextContent('nie włączył jeszcze push');
+    expect(within(card).queryByTestId('alerts-push-enable')).not.toBeInTheDocument();
+  });
+
+  it('push: denied permission is shown and nothing is saved', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const { registration } = fakePushBrowser();
+    (Notification.requestPermission as ReturnType<typeof vi.fn>).mockResolvedValue('denied');
+    const api = makeApi((db) => seedCustomer(db));
+    const save = vi.spyOn(api, 'savePushSubscription');
+    renderApp('/dashboard/alerts', api);
+    const card = await screen.findByTestId('alerts-push', {}, { timeout: 5000 });
+    const enable = await within(card).findByTestId('alerts-push-enable');
+    await waitFor(() => expect(enable).toBeEnabled());
+    await user.click(enable);
+    expect(await within(card).findByTestId('alerts-push-denied')).toBeInTheDocument();
+    expect(save).not.toHaveBeenCalled();
+    expect(registration.pushManager.subscribe).not.toHaveBeenCalled();
   });
 
   it('a test alarm lists deliveries per channel in the history; the owner e-mail is one of them', async () => {

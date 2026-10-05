@@ -1,0 +1,116 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
+import { describe, expect, it } from 'vitest';
+
+/*
+ * public/sw.js (the one service worker of the app: Web Push only). Loaded into a sandbox with a fake `self`: the alarm is shown with its two buttons,
+ * the buttons answer POST <act> with the token from the payload (no session), a tap opens the app, and there is no `fetch` handler (nothing cached).
+ */
+
+const code = readFileSync(join(process.cwd(), 'public', 'sw.js'), 'utf8'); // vitest runs in app/
+
+interface ShownOptions { body?: string; tag?: string; renotify?: boolean; requireInteraction?: boolean; lang?: string; data?: unknown; actions?: { action: string; title: string }[] }
+type WorkerEvent = Record<string, unknown>;
+
+function loadWorker(opts: { windows?: { url: string; navigate?: (u: string) => Promise<unknown>; focus: () => Promise<unknown> }[]; fetchResult?: () => Promise<unknown> } = {}) {
+  const handlers: Record<string, (e: WorkerEvent) => void> = {};
+  const shown: { title: string; options: ShownOptions }[] = [];
+  const opened: string[] = [];
+  const fetched: { url: string; init: { method?: string; headers?: Record<string, string>; body: string } }[] = [];
+  const self = {
+    location: { origin: 'https://app.example.test' },
+    addEventListener: (type: string, fn: (e: WorkerEvent) => void) => { handlers[type] = fn; },
+    skipWaiting: () => undefined,
+    clients: { claim: () => Promise.resolve(), matchAll: async () => opts.windows ?? [], openWindow: async (u: string) => { opened.push(u); } },
+    registration: { showNotification: async (title: string, options: ShownOptions) => { shown.push({ title, options }); } },
+  };
+  const fetchFn = async (url: string, init: { method?: string; headers?: Record<string, string>; body: string }) => {
+    fetched.push({ url, init });
+    return opts.fetchResult ? opts.fetchResult() : { json: async () => ({ ok: true, reason: 'acked', message: 'Zapisano: zajmujesz się tym.' }) };
+  };
+  runInNewContext(code, { self, fetch: fetchFn, URL, JSON, Promise, Array });
+  /** fires a handler and waits for everything the worker handed to event.waitUntil */
+  const fire = async (type: string, event: WorkerEvent) => {
+    const pending: Promise<unknown>[] = [];
+    handlers[type]!({ ...event, waitUntil: (p: Promise<unknown>) => pending.push(p) });
+    await Promise.all(pending);
+  };
+  return { handlers, shown, opened, fetched, fire };
+}
+
+const ALERT = {
+  v: 1, kind: 'alert', id: '42', rule: 'low', tag: 'alert-42', title: '🟠 Zosia: 62 mg/dL – niski cukier', body: '−4 mg/dL / 5 min', locale: 'pl', renotify: true,
+  url: 'https://app.example.test/dashboard/today', act: 'https://app.example.test/v1/alerts/act', token: 'v1.42.chan.9.sig',
+  actions: [{ action: 'ack', title: '✋ Zajmuję się' }, { action: 'snooze', title: '😴 Drzemka 15 min' }, { action: 'extra', title: 'ignored' }],
+};
+const pushEvent = (payload: unknown) => ({ data: { json: () => payload, text: () => String(payload) } });
+const clickEvent = (data: unknown, action = '') => ({ action, notification: { data, close: () => undefined } });
+
+describe('public/sw.js', () => {
+  it('handles push and notification clicks only: no fetch handler, nothing cached', () => {
+    const w = loadWorker();
+    expect(Object.keys(w.handlers).sort()).toEqual(['activate', 'install', 'notificationclick', 'push']);
+    expect(code).not.toMatch(/caches\./);
+  });
+
+  it('shows the alarm in the recipient language with two buttons at most, stays until dismissed and renotifies on a repeat', async () => {
+    const w = loadWorker();
+    await w.fire('push', pushEvent(ALERT));
+    expect(w.shown).toHaveLength(1);
+    expect(w.shown[0]!.title).toBe(ALERT.title);
+    expect(w.shown[0]!.options).toMatchObject({ body: ALERT.body, tag: 'alert-42', renotify: true, requireInteraction: true, lang: 'pl', data: ALERT });
+    expect(w.shown[0]!.options.actions).toEqual([{ action: 'ack', title: '✋ Zajmuję się' }, { action: 'snooze', title: '😴 Drzemka 15 min' }]);
+  });
+
+  it('a note (not an alarm) is a plain notification without buttons; a payload that is not JSON still shows its text', async () => {
+    const w = loadWorker();
+    await w.fire('push', pushEvent({ kind: 'note', title: 'Kamil zajmuje się', tag: 'alert-42', actions: [], renotify: false }));
+    expect(w.shown[0]!.options).toMatchObject({ requireInteraction: false, renotify: false, actions: [] });
+    const broken = { data: { json: () => { throw new Error('not json'); }, text: () => 'raw text' } };
+    await w.fire('push', broken);
+    expect(w.shown[1]!.title).toBe('raw text');
+  });
+
+  it('"On it" and "Snooze" post the token from the payload to the act URL (no session) and report what the server answered', async () => {
+    const w = loadWorker();
+    await w.fire('notificationclick', clickEvent(ALERT, 'ack'));
+    expect(w.fetched).toHaveLength(1);
+    expect(w.fetched[0]!.url).toBe(ALERT.act);
+    expect(w.fetched[0]!.init).toMatchObject({ method: 'POST', headers: { 'content-type': 'application/json' } });
+    expect(JSON.parse(w.fetched[0]!.init.body)).toEqual({ token: ALERT.token, action: 'ack' });
+    expect(w.shown.at(-1)).toMatchObject({ title: 'GlucareHub', options: { body: 'Zapisano: zajmujesz się tym.', tag: 'alert-42-done' } });
+    await w.fire('notificationclick', clickEvent(ALERT, 'snooze'));
+    expect(JSON.parse(w.fetched[1]!.init.body).action).toBe('snooze');
+    expect(w.opened).toEqual([]); // the app is not opened by a button
+  });
+
+  it('a failed answer says so (in the alarm language) instead of staying silent', async () => {
+    const w = loadWorker({ fetchResult: () => Promise.reject(new Error('offline')) });
+    await w.fire('notificationclick', clickEvent(ALERT, 'ack'));
+    expect(w.shown.at(-1)!.options.body).toBe('Nie udało się zapisać – otwórz aplikację.');
+    const en = loadWorker({ fetchResult: () => Promise.reject(new Error('offline')) });
+    await en.fire('notificationclick', clickEvent({ ...ALERT, locale: 'en' }, 'ack'));
+    expect(en.shown.at(-1)!.options.body).toBe('Could not save – open the app.');
+  });
+
+  it('a tap on the notification opens the app at its URL, or focuses and navigates a window that is already open', async () => {
+    const closed = loadWorker();
+    await closed.fire('notificationclick', clickEvent({ ...ALERT, url: '/dashboard/alerts' }));
+    expect(closed.opened).toEqual(['https://app.example.test/dashboard/alerts']);
+    expect(closed.fetched).toEqual([]);
+
+    const calls: string[] = [];
+    const open = loadWorker({ windows: [{ url: 'https://app.example.test/dashboard', navigate: async (u) => { calls.push(`navigate ${u}`); return { focus: async () => { calls.push('focus'); } }; }, focus: async () => { calls.push('focus-open'); } }] });
+    await open.fire('notificationclick', clickEvent(ALERT));
+    expect(calls).toEqual(['navigate https://app.example.test/dashboard/today', 'focus']);
+    expect(open.opened).toEqual([]);
+  });
+
+  it('a button without a token in the payload falls back to opening the app', async () => {
+    const w = loadWorker();
+    await w.fire('notificationclick', clickEvent({ kind: 'note', url: '/dashboard' }, 'ack'));
+    expect(w.fetched).toEqual([]);
+    expect(w.opened).toEqual(['https://app.example.test/dashboard']);
+  });
+});
