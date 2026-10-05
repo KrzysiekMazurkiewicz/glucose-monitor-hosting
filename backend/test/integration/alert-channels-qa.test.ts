@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { twilioSignature } from '../../src/infra/twilio.js';
+import { ensurePushChannel, prunePushChannel } from '../../src/services/alert-channels.js';
 import { evaluateAlerts, flushAlerts, handleSmsInbound, pollTelegram } from '../../src/services/alerts.js';
 import { pollGlucose } from '../../src/services/glucose.js';
 import { flushOutbox } from '../../src/services/outbox.js';
@@ -367,5 +368,77 @@ describe('Q9: ten sam adres e-mail u właściciela i u odbiorcy', () => {
     await flushOutbox(h.ctx);
     expect({ wlasciciel: mailsTo(h, a.email).length, tata: mailsTo(h, 'tata@example.test').length }).toEqual({ wlasciciel: 1, tata: 1 });
     expect(mailsTo(h, a.email)[0]!.payload.ackUrl).toBeUndefined(); // list właściciela jest bez linku, bo nie ma kanału odbiorcy
+  });
+});
+
+describe('Q17: wyścig zapisu nowego urządzenia push z wyrejestrowaniem ostatniego (to samo konto)', () => {
+  const KEYS = { p256dh: 'B'.repeat(87), auth: 'a'.repeat(22) };
+  const FCM = 'https://fcm.googleapis.com/fcm/send';
+  const pushChannels = async (hh: Harness, accountId: string) => (await hh.ctx.db.query(`SELECT c.enabled, c.failed_at FROM alert_channels c JOIN alert_recipients r ON r.id=c.recipient_id WHERE r.account_id=$1 AND c.kind='push'`, [accountId])).rows as { enabled: boolean; failed_at: Date | null }[];
+  const endpointsOf = async (hh: Harness, accountId: string) => (await hh.ctx.db.query('SELECT endpoint FROM push_subscriptions WHERE account_id=$1', [accountId])).rows.map((r) => r.endpoint as string);
+  const insertDevice = (c: { query: (sql: string, p?: unknown[]) => Promise<unknown> }, accountId: string, endpoint: string) =>
+    c.query(`INSERT INTO push_subscriptions(account_id, endpoint, p256dh, auth, user_agent, created_at, last_seen_at) VALUES ($1,$2,$3,$4,'qa',now(),now())`, [accountId, endpoint, KEYS.p256dh, KEYS.auth]);
+
+  it('prune zaczyna po commicie zapisu i widzi nowe urządzenie: kanał push zostaje (przeplot na prawdziwych ensurePushChannel i prunePushChannel)', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await h.signup();
+    expect((await h.api('PUT', '/v1/me/push-subscriptions', { token: a.token, body: { endpoint: `${FCM}/inter-d1`, keys: KEYS, device: 'QA' } })).status).toBe(200);
+    const c1 = await h.ctx.db.connect();
+    const c2 = await h.ctx.db.connect();
+    try {
+      await c1.query('BEGIN');
+      await c2.query('BEGIN');
+      // transakcja 1 = PUT nowego urządzenia: wiersz subskrypcji i ensurePushChannel
+      await insertDevice(c1, a.accountId, `${FCM}/inter-d2`);
+      await ensurePushChannel(c1, a.accountId, h.clock.now());
+      // transakcja 2 = DELETE ostatniego widocznego urządzenia: prunePushChannel czeka na blokadzie właściciela, aż transakcja 1 się zatwierdzi
+      await c2.query('DELETE FROM push_subscriptions WHERE account_id=$1 AND endpoint=$2', [a.accountId, `${FCM}/inter-d1`]);
+      const pruned = prunePushChannel(c2, a.accountId);
+      await new Promise((r) => setTimeout(r, 300));
+      await c1.query('COMMIT');
+      await pruned;
+      await c2.query('COMMIT');
+    } finally {
+      c1.release();
+      c2.release();
+    }
+    expect(await endpointsOf(h, a.accountId)).toEqual([`${FCM}/inter-d2`]);
+    expect(await pushChannels(h, a.accountId)).toEqual([{ enabled: true, failed_at: null }]);
+    expect((await h.api('GET', '/v1/me/alerts', { token: a.token })).json.channels.push.devices).toBe(1);
+  });
+
+  it('prune zatwierdzony przed zapisem: ensurePushChannel odtwarza kanał dla nowego urządzenia', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await h.signup();
+    expect((await h.api('PUT', '/v1/me/push-subscriptions', { token: a.token, body: { endpoint: `${FCM}/inter-d1`, keys: KEYS, device: 'QA' } })).status).toBe(200);
+    const c1 = await h.ctx.db.connect();
+    const c2 = await h.ctx.db.connect();
+    try {
+      await c2.query('BEGIN');
+      await c2.query('DELETE FROM push_subscriptions WHERE account_id=$1 AND endpoint=$2', [a.accountId, `${FCM}/inter-d1`]);
+      await prunePushChannel(c2, a.accountId); // transakcja 2 trzyma blokadę właściciela
+      await c1.query('BEGIN');
+      await insertDevice(c1, a.accountId, `${FCM}/inter-d2`);
+      const ensured = ensurePushChannel(c1, a.accountId, h.clock.now()); // czeka, aż transakcja 2 skończy
+      await new Promise((r) => setTimeout(r, 300));
+      await c2.query('COMMIT');
+      await ensured;
+      await c1.query('COMMIT');
+    } finally {
+      c1.release();
+      c2.release();
+    }
+    expect(await endpointsOf(h, a.accountId)).toEqual([`${FCM}/inter-d2`]);
+    expect(await pushChannels(h, a.accountId)).toEqual([{ enabled: true, failed_at: null }]);
+  });
+
+  it('zwykłe wyrejestrowanie ostatniego urządzenia nadal zdejmuje kanał push, a konto bez właściciela nie rzuca', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await h.signup();
+    await prunePushChannel(h.ctx.db, a.accountId); // jeszcze nie ma odbiorcy-właściciela
+    expect((await h.api('PUT', '/v1/me/push-subscriptions', { token: a.token, body: { endpoint: `${FCM}/solo`, keys: KEYS, device: 'QA' } })).status).toBe(200);
+    expect(await pushChannels(h, a.accountId)).toHaveLength(1);
+    expect((await h.api('DELETE', '/v1/me/push-subscriptions', { token: a.token, body: { endpoint: `${FCM}/solo` } })).status).toBe(204);
+    expect(await pushChannels(h, a.accountId)).toEqual([]);
   });
 });

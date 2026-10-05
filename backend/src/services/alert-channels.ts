@@ -177,12 +177,23 @@ export async function ownerRecipient(q: Queryable, accountId: string, now: Date)
 }
 
 /**
+ * Zapis nowego urządzenia (`ensurePushChannel`) i wyrejestrowanie ostatniego (`prunePushChannel`) tego samego konta idą po kolei: obie funkcje zaczynają od
+ * blokady wiersza właściciela do końca swojej transakcji. Bez niej prune liczył urządzenia PRZED commitem zapisu, a jego DELETE kanału czekał na blokadzie
+ * wiersza kanału i kasował go PO commicie: urządzenie było zapisane, a kanału push nie było (panel: „push włączony”, alarm tam nie szedł; QA Q17).
+ * Po blokadzie każde zapytanie (READ COMMITTED) widzi już zatwierdzony stan drugiej strony.
+ */
+async function lockOwner(q: Queryable, ownerId: string): Promise<void> {
+  await q.query('SELECT 1 FROM alert_recipients WHERE id=$1 FOR UPDATE', [ownerId]);
+}
+
+/**
  * Kanał push właściciela razem z jego urządzeniami: wołane po zapisaniu subskrypcji (PUT /v1/me/push-subscriptions). Tworzy właściciela-
  * odbiorcę i jego kanał push (priorytet 5 – przed Telegramem), włącza go i czyści błąd trwały. Właściciel wyciszony tylko dlatego, że
  * nie miał żadnego działającego kanału (ostatnie urządzenie wygasło), wraca do odbioru; wyciszony świadomie (ma inny działający kanał) zostaje.
  */
 export async function ensurePushChannel(q: Queryable, accountId: string, now: Date): Promise<void> {
   const owner = await ownerRecipient(q, accountId, now);
+  await lockOwner(q, owner.id);
   await q.query(
     `INSERT INTO alert_channels(recipient_id, kind, address, priority, verified_at, created_at) VALUES ($1,'push',$2,5,$3,$3)
      ON CONFLICT (recipient_id, kind, address) DO UPDATE SET enabled = true, failed_at = NULL`,
@@ -198,6 +209,9 @@ export async function ensurePushChannel(q: Queryable, accountId: string, now: Da
 
 /** konto nie ma już urządzeń push (ktoś je wyrejestrował albo przeglądarka przeszła na inne konto): znika też kanał push właściciela */
 export async function prunePushChannel(q: Queryable, accountId: string): Promise<void> {
+  const owner = (await q.query('SELECT id FROM alert_recipients WHERE account_id=$1 AND is_owner ORDER BY created_at LIMIT 1', [accountId])).rows[0] as { id: string } | undefined;
+  if (!owner) return; // bez właściciela nie ma kanału push do zdjęcia
+  await lockOwner(q, owner.id);
   const left = (await q.query('SELECT count(*)::int AS n FROM push_subscriptions WHERE account_id=$1', [accountId])).rows[0]!.n as number;
   if (left > 0) return;
   await q.query(`DELETE FROM alert_channels c USING alert_recipients r WHERE c.recipient_id = r.id AND r.account_id=$1 AND c.kind='push'`, [accountId]);
