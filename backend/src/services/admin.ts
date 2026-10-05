@@ -17,7 +17,7 @@ const unrefunded = (x: { sub_id: string | null; unrefunded_payments: Array<Omit<
 /** Admin widzi metadane operacyjne. Żadnych sekretów (API_SECRET, hasła Mongo) ani ustawień terapii. */
 export async function adminListAccounts(ctx: Ctx, q: { limit: number; offset: number; status?: string }) {
   const r = await ctx.db.query(
-    `SELECT a.id, a.email, a.country, a.created_at, a.deleted_at, s.id AS sub_id, s.status, s.billing_mode, s.current_period_end, s.delete_after, s.suspended_by_admin, s.plan_id, i.subdomain,
+    `SELECT a.id, a.email, a.country, a.created_at, a.deleted_at, s.id AS sub_id, s.status, s.billing_mode, s.current_period_end, s.delete_after, s.suspended_by_admin, s.plan_id, i.subdomain, i.data_region AS region,
             (SELECT COALESCE(jsonb_agg(jsonb_build_object('id', pm.id, 'amountMinor', pm.amount_minor, 'currency', pm.currency, 'receivedAt', al.at) ORDER BY al.at, al.id), '[]'::jsonb)
                FROM payments pm
                JOIN audit_log al ON al.meta->>'paymentId' = pm.provider_payment_id AND al.action='payment.received_on_admin_suspended'
@@ -30,19 +30,20 @@ export async function adminListAccounts(ctx: Ctx, q: { limit: number; offset: nu
     id: x.id, email: x.email, country: (x.country as string | null) ?? null, createdAt: x.created_at, deleted: !!x.deleted_at,
     subscription: x.sub_id ? { id: x.sub_id, status: x.status, clientStatus: toClientStatus(x.status), billingMode: x.billing_mode, planId: x.plan_id, currentPeriodEnd: x.current_period_end, deleteAfter: x.delete_after, suspendedByAdmin: x.suspended_by_admin, paidWhileAdminSuspended: unrefunded(x).length > 0, unrefundedPayments: unrefunded(x) } : null,
     subdomain: x.subdomain ?? null,
+    region: (x.region as string | null) ?? null, // region danych osoby (instancji tej subskrypcji); null = konto bez osoby
   }));
 }
 
 export async function adminListInstances(ctx: Ctx, q: { limit: number; offset: number }) {
   const r = await ctx.db.query(
-    `SELECT id, account_id, subscription_id, subdomain, status, host_id, mem_limit_mb, last_health_at, health_ok, provision_step FROM instances ORDER BY created_at DESC LIMIT $1 OFFSET $2`,
+    `SELECT id, account_id, subscription_id, subdomain, status, host_id, data_region, mem_limit_mb, last_health_at, health_ok, provision_step FROM instances ORDER BY created_at DESC LIMIT $1 OFFSET $2`,
     [q.limit, q.offset],
   );
   const cap = await capacitySnapshot(ctx);
   return {
     capacity: { total: cap.total, used: cap.used, free: cap.free, taken: cap.taken, waitlist: cap.waitlist },
     items: r.rows.map((i) => ({
-      id: i.id, accountId: i.account_id, subscriptionId: i.subscription_id, subdomain: i.subdomain, status: i.status, hostId: hostLabelOf(ctx.config, i.host_id), memLimitMb: i.mem_limit_mb,
+      id: i.id, accountId: i.account_id, subscriptionId: i.subscription_id, subdomain: i.subdomain, status: i.status, hostId: hostLabelOf(ctx.config, i.host_id), serverId: i.host_id, region: i.data_region, memLimitMb: i.mem_limit_mb,
       lastHealthAt: i.last_health_at, healthy: i.health_ok, provisionStep: i.provision_step, metrics: null,
     })),
   };

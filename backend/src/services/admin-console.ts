@@ -9,6 +9,7 @@ import { ProblemError } from './errors.js';
 import { enqueueEmail } from './outbox.js';
 import { readHostMetrics } from './host-metrics.js';
 import { loadQueueModel, medianBuildMs } from './aaps/queue-model.js';
+import { adminRegistry } from './admin-regions.js';
 import { LIMIT_BOUNDS, assertLimitsWriter, effectiveAdminLimits, panelRoles, readAdminLimits } from './admin-limits.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -222,7 +223,7 @@ export async function adminGetClient(ctx: Ctx, subscriptionId: string) {
   const sub = await liveSub(ctx, subscriptionId);
   if (!sub) throw new ProblemError(404, 'subscription_not_found', 'No such subscription');
   const people = (await ctx.db.query(
-    `SELECT id, subdomain, status, host_id FROM instances WHERE subscription_id=$1 AND status <> 'deleted' ORDER BY created_at, id`,
+    `SELECT id, subdomain, status, host_id, data_region FROM instances WHERE subscription_id=$1 AND status <> 'deleted' ORDER BY created_at, id`,
     [sub.id],
   )).rows;
   const pays = (await ctx.db.query(
@@ -238,6 +239,7 @@ export async function adminGetClient(ctx: Ctx, subscriptionId: string) {
       name: i.subdomain as string,
       subdomain: i.subdomain as string,
       node: hostLabelOf(ctx.config, (i.host_id as string) ?? null),
+      region: i.data_region as string,
       state: i.status as string,
       metrics: null,
     })),
@@ -594,15 +596,25 @@ export async function adminServers(ctx: Ctx) {
   const freeGb = Math.max(0, Math.round((diskTotal - diskUsed) * 10) / 10);
   const systemGb = Math.max(0, Math.round((diskUsed - backupsGb - apkGb) * 10) / 10);
 
+  // rejestr serwerów (tylko do odczytu): region, status i limit każdego węzła; host spoza rejestru (nie powinno się zdarzyć) dostaje region domyślny
+  const registry = await adminRegistry(ctx.db);
+  const registered = new Map(registry.map((r) => [r.id, r]));
+  const defaultRegion = ((await ctx.db.query('SELECT key FROM regions WHERE is_default')).rows[0]?.key as string | undefined) ?? 'eu-central';
+
   const nodes = [...known.values()].map((h) => {
     const mine = h.host_id === ctx.config.hostId;
+    const entry = registered.get(h.host_id);
     const cpuSeries = seriesOf(samples.filter((s) => s.host_id === h.host_id), now);
     const cpuPct = mine && reading.cpuPct != null ? reading.cpuPct : (cpuSeries[cpuSeries.length - 1] ?? 0);
     const ramTotalGb = mine && reading.ramTotalGb ? reading.ramTotalGb : cfgRam || 0.1;
     const ramUsedGb = mine && reading.ramUsedGb != null ? reading.ramUsedGb : Math.round((h.reserved_mb / 1024) * 10) / 10;
     const hot = cpuPct >= 85 || ramUsedGb / ramTotalGb >= 0.9 || h.unhealthy > 0;
     return {
+      id: h.host_id,
       name: hostLabelOf(ctx.config, h.host_id) ?? h.host_id,
+      region: entry?.region ?? defaultRegion,
+      registryStatus: entry?.status ?? null,
+      maxInstances: entry?.maxInstances ?? null,
       spec: `${ramTotalGb} GB RAM`,
       location: (mine && ctx.config.hostLocation) || '—',
       status: (hot ? 'warn' : 'ok') as 'ok' | 'warn' | 'down',
@@ -619,6 +631,7 @@ export async function adminServers(ctx: Ctx) {
   const cpu24h = nodes[0]!.cpu24h.map((_, i) => Math.round((nodes.reduce((a, n) => a + (n.cpu24h[i] ?? 0), 0) / nodes.length) * 10) / 10);
   return {
     nodes,
+    registry,
     cpu24h,
     storage: [
       { key: 'mongo' as const, gb: 0 },
