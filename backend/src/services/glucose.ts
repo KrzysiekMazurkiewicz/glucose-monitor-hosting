@@ -310,9 +310,9 @@ export function buildStats(readings: Reading[], from: number, to: number, timeZo
  * - odczytów wstecznych: Libre / xDrip / nightscout-connect dosyłają paczki z `date` starszym niż ostatni znany odczyt (uzupełnianie
  *   luk). Nightscout API v1 nie ma indeksowanego pola z czasem zapisu na serwerze: entries indeksuje date, type, sgv, mbg, sysTime,
  *   dateString (wszystkie z czasu urządzenia; sysTime = dateString / date, upsert po sysTime + type), treatments – created_at
- *   (czas zdarzenia). `_id` (ObjectId z sekundą wstawienia) jest indeksowany, ale `find[_id][$gt]` zamienia na ObjectId dopiero
- *   Nightscout 15.0.8 – starszy po cichu zwraca pustą listę (nowe odczyty byłyby niewidoczne = przegapiony alarm), a upsert
- *   istniejącego odczytu i `_id` nadane przez klienta nie zmieniają się. Dlatego go nie używamy;
+ *   (czas zdarzenia). `_id` (ObjectId z sekundą wstawienia) jest indeksowany, ale wartość z `find[_id][$gt]` zamienia na ObjectId
+ *   Nightscout 15.0.8, a 15.0.3 jeszcze nie – tam zapytanie po cichu zwraca pustą listę (nowe odczyty byłyby niewidoczne =
+ *   przegapiony alarm); do tego upsert istniejącego odczytu i `_id` nadane przez klienta nie zmieniają się. Dlatego go nie używamy;
  * - zmian i usunięć starszych wpisów (Careportal, edycja w aplikacji) i odczytów.
  */
 
@@ -565,6 +565,9 @@ function planFetch(row: PollRow, nowMs: number, since: number): { base: WindowLi
   const base = readWindowLists(row.data);
   if (!base || windowDigest(base) !== mem.digest) return full;
   const fresh = (s: StreamMemory) => !s.dense && nowMs >= s.fullAt && nowMs - s.fullAt < FULL_EVERY_MS;
+  // granica wpisów = najnowszy ZNACZNIK z migawki; dokumenty bez znacznika po nim (bazy tymczasowe przy wyłączonym pobieraniu
+  // terapii, BG Check, wpisy z dziennika GlucareHub) wracają co tick – nieszkodliwe (scalanie przedziałami), a gdy jest ich
+  // `count` lub więcej, tick bierze pełne okno
   const newestTreatment = Math.max(base.treatments.at(-1)?.at ?? -Infinity, base.tempBasals.at(-1)?.at ?? -Infinity);
   return {
     base,
