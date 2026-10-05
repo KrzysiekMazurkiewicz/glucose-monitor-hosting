@@ -10,6 +10,7 @@ export function buildSignup(d: Draft, s: Secrets, lang: LangCode): SignupRequest
     ...(d.authMode === 'password' ? { password: s.password } : {}),
     locale: lang,
     timezone: d.timeZone,
+    ...(d.country ? { country: d.country } : {}),
     consents: { terms: true, privacy: true, healthData: true, termsVersion: config.termsVersion },
   };
 }
@@ -59,6 +60,8 @@ export function buildCheckout(d: Draft, s: Secrets, offer: { id: string; tier: '
     settings: { units: wireUnits(d.units), timezone: d.timeZone, language: d.nsLang },
     method: free ? undefined : d.pay,
     ...(instanceSettings ? { instanceSettings } : {}),
+    // the server saves it on an account that has no country yet and ignores it otherwise
+    ...(d.country ? { country: d.country } : {}),
   };
 }
 

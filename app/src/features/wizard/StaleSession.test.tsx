@@ -33,6 +33,7 @@ function seedDraft(lang: Lang) {
     'gh-wizard-v2',
     JSON.stringify({
       plan: 'trial',
+      country: 'PL', // a draft that passed step 1 carries the country; without it the payment step sends the customer back there
       email: EMAIL,
       authMode: 'password',
       consents: { terms: true, health: true, adult: true, marketing: false },

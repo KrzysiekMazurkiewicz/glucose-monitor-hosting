@@ -38,6 +38,7 @@ import type {
   AdminCustomersQuery,
   BackupsDto,
   CheckoutResponseDto,
+  CountryHintDto,
   ExportDto,
   MeDto,
   PlansCatalogDto,
@@ -295,6 +296,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
   interface AdminAccountWire {
     id: string;
     email: string;
+    country?: string | null;
     subdomain: string | null;
     subscription: null | {
       id: string;
@@ -315,6 +317,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     getPaymentCapabilities: (o) => get<PaymentCapabilitiesDto>('/billing/capabilities', o),
     getPaymentMethods: async (currency, o) =>
       (await get<{ items: PaymentMethodInfoDto[] }>(`/payment-methods${currency ? `?currency=${enc(currency)}` : ''}`, o)).items,
+    getCountryHint: (o) => get<CountryHintDto>('/country/hint', o),
     checkSubdomain: (name, o) => get<SubdomainCheckDto>(`/subdomain/${enc(name)}/available`, o),
     joinWaitlist: (req) => post<WaitlistResultDto>('/waitlist', req),
 
@@ -354,7 +357,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     },
     getSession: async (o) => {
       const me = await get<MeDto>('/me', o);
-      return { authenticated: true, email: me.email, role: me.role };
+      return { authenticated: true, email: me.email, role: me.role, ...(me.country !== undefined ? { country: me.country } : {}) };
     },
 
     getMe: (o) => get<MeDto>('/me', o),
@@ -573,7 +576,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
           billingMode: s.billingMode,
           unrefundedPayments: s.unrefundedPayments ?? [],
           paidWhileAdminSuspended: s.paidWhileAdminSuspended ?? (s.unrefundedPayments?.length ?? 0) > 0,
-          country: null,
+          country: a.country ?? null,
           mrrMinorEur: null,
           instanceState: null,
         });

@@ -1,5 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useApi } from '@/api/context';
 import type { BillingPeriod, Currency, DataSourceType, GlucoseUnits, NsLanguage, PaymentMethodType, PlanTier, WireUnits } from '@/api/types';
 import type { LangCode } from '@/config';
 import { isLang } from '@/i18n';
@@ -31,6 +32,8 @@ export interface Draft {
   period: BillingPeriod;
   currency: Currency;
   currencyTouched: boolean;
+  /** country of the account (ISO 3166-1 alpha-2), '' = not chosen yet. Pre-filled from GET /v1/country/hint in step 1, sent with the sign-up and the checkout. */
+  country: string;
   email: string;
   authMode: 'password' | 'magic_link';
   consents: Consents;
@@ -94,6 +97,7 @@ export function defaultDraft(lang: string): Draft {
     period: 'month',
     currency: 'EUR',
     currencyTouched: false,
+    country: '',
     email: '',
     authMode: 'password',
     consents: { terms: false, health: false, adult: false, marketing: false },
@@ -154,6 +158,21 @@ interface WizardCtx {
    */
   serverSubdomainReason: string | null;
   setServerSubdomainReason: (r: string | null) => void;
+  /** the country GET /v1/country/hint suggested (memory only); null = no hint or not asked yet */
+  suggestedCountry: string | null;
+  /**
+   * Asks GET /v1/country/hint once (the answer is kept; asking again returns it) and pre-fills an EMPTY `country`: what the customer picked meanwhile is never overwritten.
+   * Resolves to the suggestion, null when there is none or the request failed (a failed hint is no hint).
+   */
+  requestCountryHint: () => Promise<string | null>;
+  /** the chosen country; when none is chosen yet, waits for the hint (a quick click on "Continue" must not beat the answer) and returns what ends up chosen, '' = nothing */
+  ensureCountry: () => Promise<string>;
+  /** countries the server refused with 409 `region_not_open` in this session (the waiting list is shown for them, also when they are not on the built-in list) */
+  refusedCountries: string[];
+  refuseCountry: (country: string) => void;
+  /** a step past the first was reached without a country: step 1 shows the error at the field (memory only) */
+  countryError: boolean;
+  setCountryError: (on: boolean) => void;
 }
 
 const Ctx = createContext<WizardCtx | null>(null);
@@ -178,6 +197,11 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   const [serverIssues, setServerIssues] = useState<SettingsIssue[] | null>(null);
   const [serverSubdomainReason, setServerSubdomainReason] = useState<string | null>(null);
   const [sessionLost, setSessionLost] = useState(false);
+  const api = useApi();
+  const [suggestedCountry, setSuggestedCountry] = useState<string | null>(null);
+  const [refusedCountries, setRefusedCountries] = useState<string[]>([]);
+  const [countryError, setCountryError] = useState(false);
+  const hintRequest = useRef<Promise<string | null> | null>(null);
 
   // Currency starts as the API hint (`suggestedCurrency`), applied once plans load. A choice the customer makes stays.
   const draft = stored;
@@ -185,6 +209,30 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     writeJson(session(), KEY, stored);
   }, [stored]);
+
+  const latestCountry = useRef(stored.country);
+  useEffect(() => {
+    latestCountry.current = stored.country;
+  });
+
+  const requestCountryHint = useCallback((): Promise<string | null> => {
+    hintRequest.current ??= api.getCountryHint().then(
+      (hint) => hint.country,
+      () => null,
+    ).then((country) => {
+      setSuggestedCountry(country);
+      // only an empty field is pre-filled; once the account exists its country is not up to the wizard any more
+      if (country) setDraft((d) => (d.country || d.accountCreated !== null ? d : { ...d, country }));
+      return country;
+    });
+    return hintRequest.current;
+  }, [api]);
+  const ensureCountry = useCallback(async (): Promise<string> => {
+    if (latestCountry.current) return latestCountry.current;
+    const suggested = await requestCountryHint();
+    return latestCountry.current || suggested || '';
+  }, [requestCountryHint]);
+  const refuseCountry = useCallback((country: string) => setRefusedCountries((c) => (c.includes(country) ? c : [...c, country])), []);
 
   const update = useCallback((patch: Partial<Draft>) => setDraft((d) => ({ ...d, ...patch })), []);
   const updateConsents = useCallback((patch: Partial<Consents>) => setDraft((d) => ({ ...d, consents: { ...d.consents, ...patch } })), []);
@@ -229,12 +277,20 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     setSecrets(emptySecrets());
     setServerIssues(null);
     setServerSubdomainReason(null);
+    setCountryError(false);
+    hintRequest.current = null; // a clean draft asks for the hint again
     setDraft(defaultDraft(i18n.language));
   }, [i18n.language]);
 
   const value = useMemo<WizardCtx>(
-    () => ({ draft, secrets, update, updateConsents, setSecret, setUnits, setThreshold, setAlarm, reset, signedUp: draft.accountCreated, setSignedUp, dropSession, sessionLost, dismissSessionLost, serverIssues, setServerIssues, serverSubdomainReason, setServerSubdomainReason }),
-    [draft, secrets, update, updateConsents, setSecret, setUnits, setThreshold, setAlarm, reset, setSignedUp, dropSession, sessionLost, dismissSessionLost, serverIssues, serverSubdomainReason],
+    () => ({
+      draft, secrets, update, updateConsents, setSecret, setUnits, setThreshold, setAlarm, reset, signedUp: draft.accountCreated, setSignedUp, dropSession, sessionLost, dismissSessionLost,
+      serverIssues, setServerIssues, serverSubdomainReason, setServerSubdomainReason, suggestedCountry, requestCountryHint, ensureCountry, refusedCountries, refuseCountry, countryError, setCountryError,
+    }),
+    [
+      draft, secrets, update, updateConsents, setSecret, setUnits, setThreshold, setAlarm, reset, setSignedUp, dropSession, sessionLost, dismissSessionLost, serverIssues, serverSubdomainReason,
+      suggestedCountry, requestCountryHint, ensureCountry, refusedCountries, refuseCountry, countryError,
+    ],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

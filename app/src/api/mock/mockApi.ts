@@ -1,5 +1,6 @@
 import { withAccess } from '../access';
 import { config, instanceUrl } from '@/config';
+import { normalizeCountry, WAITLIST_COUNTRIES } from '@/lib/countries';
 import { addDaysIso, addMonthsIso } from '@/lib/format';
 import { sleep } from '@/lib/async';
 import { ApiError, makeProblem, networkProblem } from '../problem';
@@ -36,6 +37,7 @@ import type {
   ChangePlanResultDto,
   CheckoutRequest,
   CheckoutResponseDto,
+  CountryHintDto,
   DeleteAccountResultDto,
   RemoveInstanceResultDto,
   ExportDto,
@@ -595,10 +597,33 @@ export class MockApi implements GlucoApi {
     return { name: n, available: true };
   }
 
+  /** GET /v1/country/hint: the demo visitor is in Poland unless a scenario says otherwise (`flags.countryHint`) */
+  async getCountryHint(o?: CallOptions): Promise<CountryHintDto> {
+    await this.gate(o);
+    const country = this.db.flags.countryHint === undefined ? 'PL' : this.db.flags.countryHint;
+    return country ? { country, source: 'language' } : { country: null, source: null };
+  }
+
+  /** the backend's `countryCode` schema: a value that is not a country is 422 on the field `country`; undefined stays undefined */
+  private countryInput(raw: string | undefined): string | undefined {
+    if (raw === undefined) return undefined;
+    const country = typeof raw === 'string' ? normalizeCountry(raw) : null;
+    if (!country) invalid([{ field: 'country', code: 'custom' }]);
+    return country as string;
+  }
+
+  /** the backend's `assertCountryOpen`: a country whose region does not take people yet is 409 `region_not_open`; nothing is created */
+  private assertCountryOpen(country: string | null | undefined): void {
+    if (country && (this.db.flags.closedCountries ?? WAITLIST_COUNTRIES).includes(country)) {
+      fail('region_not_open', 409, 'GlucareHub does not serve this country yet: join the waiting list', { country, region: 'us-east' });
+    }
+  }
+
   async joinWaitlist(req: JoinWaitlistRequest): Promise<WaitlistResultDto> {
     await this.gate();
     if (!emailOk(req.email)) invalid([{ field: 'email', code: 'invalid_string' }]);
     if (!req.consent) invalid([{ field: 'consent', code: 'invalid_literal' }]);
+    const country = this.countryInput(req.country);
     const email = req.email.trim().toLowerCase();
     let idx = this.db.waitlist.indexOf(email);
     if (idx < 0) {
@@ -606,6 +631,8 @@ export class MockApi implements GlucoApi {
       this.db.counters.waitlist += 1;
       idx = this.db.waitlist.length - 1;
     }
+    const countries = (this.db.waitlistCountry ??= {});
+    if (country && !countries[email]) countries[email] = country;
     this.persist(this.db);
     return { position: this.db.capacity.waitlist + idx + 1 };
   }
@@ -627,12 +654,14 @@ export class MockApi implements GlucoApi {
     if (!req.consents?.privacy) errors.push({ field: 'consents.privacy', code: 'invalid_literal' });
     if (!req.consents?.healthData) errors.push({ field: 'consents.healthData', code: 'invalid_literal' });
     if (errors.length) invalid(errors);
+    const country = this.countryInput(req.country);
+    this.assertCountryOpen(country);
     const email = req.email.trim().toLowerCase();
     if (this.db.adminCustomers.some((c) => c.email === email) || (this.db.account?.email === email && this.db.subscription)) {
       fail('email_in_use', 409, 'An account with this e-mail already exists');
     }
     this.db.counters.signups += 1;
-    this.db.account = { id: nextId(this.db, 'acc'), email, locale: req.locale, timezone: req.timezone, createdAt: new Date().toISOString() };
+    this.db.account = { id: nextId(this.db, 'acc'), email, locale: req.locale, timezone: req.timezone, country: country ?? null, createdAt: new Date().toISOString() };
     this.db.subscription = null;
     this.db.instance = null;
     this.db.invoices = [];
@@ -725,7 +754,8 @@ export class MockApi implements GlucoApi {
     // GET /auth/session never answers 401: no (or a dead) cookie → `{authenticated:false}`. The `session-expired` flag is consumed by the next data call instead.
     const s = this.db.session;
     if (s?.role === 'admin' && s.otp === false) return { authenticated: false };
-    return s ? { authenticated: true, email: s.email, role: s.role } : { authenticated: false };
+    if (!s) return { authenticated: false };
+    return s.role === 'customer' ? { authenticated: true, email: s.email, role: s.role, country: this.db.account?.country ?? null } : { authenticated: true, email: s.email, role: s.role };
   }
 
   /* -------------------------------------------------------------- customer */
@@ -771,7 +801,7 @@ export class MockApi implements GlucoApi {
     const s = this.requireAnySession();
     if (s.role === 'admin') {
       // openapi Me: an admin (2FA session) has role=admin, subscription = instance = null
-      return { id: 'acc_admin', email: s.email, role: 'admin', locale: 'en', timezone: 'UTC', createdAt: addDaysIso(-400), status: null, subscription: null, instance: null, instances: [], suspendedAt: null, dataDeletionAt: null };
+      return { id: 'acc_admin', email: s.email, role: 'admin', locale: 'en', timezone: 'UTC', country: null, createdAt: addDaysIso(-400), status: null, subscription: null, instance: null, instances: [], suspendedAt: null, dataDeletionAt: null };
     }
     this.settleDue();
     const a = this.db.account;
@@ -782,6 +812,7 @@ export class MockApi implements GlucoApi {
       role: s.role,
       locale: a?.locale ?? 'en',
       timezone: a?.timezone ?? 'UTC',
+      country: a?.country ?? null,
       createdAt: a?.createdAt ?? new Date().toISOString(),
       status: sub?.status ?? null,
       // `access` like the backend: derived from the current grant / plan / status at read time, never stored
@@ -851,6 +882,7 @@ export class MockApi implements GlucoApi {
       if (req.method && !(PAYMENT_METHOD_TYPES as readonly string[]).includes(req.method)) errors.push({ field: 'method', code: 'invalid_enum_value' });
       errors.push(...structuralSettingsErrors(req.instanceSettings));
       if (errors.length) invalid(errors);
+      const orderCountry = this.countryInput(req.country);
       // backend order: method availability → semantic instanceSettings check → plan / subdomain / capacity
       if (req.method) this.assertMethodAvailable(req.method);
       if (req.instanceSettings) {
@@ -870,6 +902,10 @@ export class MockApi implements GlucoApi {
       const sd = req.subdomain.trim().toLowerCase();
       if (RESERVED_SUBDOMAINS.includes(sd)) fail('subdomain_invalid', 422, 'Subdomain is not allowed: reserved', { detail: 'Subdomain is not allowed: reserved', reason: 'reserved' });
       if (db.adminCustomers.some((c) => c.subdomain === sd)) fail('subdomain_taken', 409, 'Subdomain is already taken');
+      // the country of the account (backend countryForCheckout): its own wins; the one in the order fills an account that has none; a closed region refuses the order
+      const country = db.account?.country ?? orderCountry ?? null;
+      this.assertCountryOpen(country);
+      if (db.account && !db.account.country && country) db.account.country = country;
       if (!live) {
         if (all.some((x) => x.status === 'past_due' || x.status === 'suspended' || x.deletionScheduled)) {
           fail('outstanding_payment', 409, 'Settle the unpaid instance first');

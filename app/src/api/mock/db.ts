@@ -54,6 +54,10 @@ export interface MockFlags {
   expireSession: boolean;
   /** the "webhook" never arrives: a paid checkout stays unconfirmed (drives ?mock=confirming and the timeout message) */
   confirmHold: boolean;
+  /** GET /v1/country/hint answers this country (`source: 'language'`); null = no hint. Undefined (a database saved by an older build) = PL. */
+  countryHint?: string | null;
+  /** countries whose region does not take people yet (backend: a `preparing` region): sign-up and checkout answer 409 `region_not_open`. Undefined = US and CA. */
+  closedCountries?: string[];
   latencyMs: number;
   stepMs: number;
   /** delay between paying at the mock Stripe page and the "webhook" that confirms it */
@@ -94,6 +98,8 @@ export interface MockAccount {
   email: string;
   locale: string;
   timezone: string;
+  /** ISO 3166-1 alpha-2, null = none yet (undefined = a database saved by an older build) */
+  country?: string | null;
   createdAt: string;
 }
 
@@ -182,6 +188,8 @@ export interface Db {
   /** `seats.version`: bumped by every PUT (optimistic concurrency). Missing → 0. */
   seatsVersion?: number;
   waitlist: string[];
+  /** country given with a waiting-list entry (POST /v1/waitlist `country`), by e-mail; the entry keeps the first one */
+  waitlistCountry?: Record<string, string>;
   adminCustomers: AdminCustomerDto[];
   /** admin console state: special access grants, notes, logs (src/api/mock/adminConsole.ts) */
   adminConsole?: MockConsole;
