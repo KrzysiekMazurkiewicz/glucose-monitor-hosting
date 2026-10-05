@@ -275,7 +275,7 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
     return reply.status(204).send();
   });
 
-  // Dyżury: grafik odbiorców Telegrama (dzień / noc), zamiany, eskalacja alarmu, raport z nocy
+  // Dyżury: grafik odbiorców alarmów (dzień / noc; alarm przejmuje osoba z push, SMS albo Telegramem, sam e-mail nie), zamiany, eskalacja alarmu, raport z nocy
   app.get('/v1/me/shifts', async (req) => getShifts(ctx, principalOf(req).accountId));
   app.put('/v1/me/shifts', async (req) => updateShifts(ctx, principalOf(req).accountId, shiftsBody.parse(req.body ?? {})));
   app.put('/v1/me/shifts/override', async (req) => setOverride(ctx, principalOf(req).accountId, overrideBody.parse(req.body ?? {})));

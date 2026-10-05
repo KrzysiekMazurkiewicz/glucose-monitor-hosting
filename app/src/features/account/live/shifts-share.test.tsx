@@ -18,7 +18,11 @@ describe('On-call (/dashboard/shifts)', () => {
     const need = await screen.findByTestId('shifts-need-telegram');
     expect(screen.getByTestId('medical-notice')).toHaveTextContent('To nie wyrób medyczny.');
     expect(need).toHaveTextContent('Najpierw dodaj odbiorców alarmów');
-    expect(need).toHaveTextContent('push, SMS, Telegram albo e-mail');
+    // CONTRACT CHANGE (duty texts): the roster is made of any recipients, but only push, SMS and Telegram take an alarm over; a person with only an e-mail can be on it and does not
+    // (was: „przez push, SMS, Telegram albo e-mail”, which made e-mail look like a duty channel)
+    expect(need).toHaveTextContent('push, SMS albo Telegram');
+    expect(need).toHaveTextContent('osoba tylko z e-mailem może być na grafiku, ale go nie przejmuje (e-mail nie jest kanałem pilnym)');
+    expect(need).not.toHaveTextContent('push, SMS, Telegram albo e-mail');
     expect(within(need).getByRole('link', { name: 'Przejdź do Powiadomień' })).toHaveAttribute('href', '/dashboard/alerts');
   });
 
@@ -63,6 +67,31 @@ describe('On-call (/dashboard/shifts)', () => {
     await user.click(screen.getByTestId('shifts-report-switch'));
     await waitFor(() => expect(update).toHaveBeenLastCalledWith({ nightReport: true }));
     expect(await screen.findByTestId('shifts-report')).toHaveTextContent('Jeszcze nie było raportu');
+  });
+
+  it('the escalation and the footnote say which channels take an alarm over (push, SMS, Telegram) and that an e-mail does not, in Polish, English and German', async () => {
+    const cases = [
+      ['pl', 'Na jej pilnych kanałach: push, SMS albo Telegram', 'Osoba tylko z e-mailem nie przejmuje alarmu.', 'Dyżury dotyczą kanałów pilnych: push, SMS i Telegramu (e-mail nie przejmuje alarmu)', 'Wszyscy odbiorcy'],
+      ['en', 'On their urgent channels: push, SMS or Telegram', 'A person with only an e-mail does not take the alarm over.', 'On-call is about the urgent channels: push, SMS and Telegram (an e-mail does not take the alarm over)', 'All recipients'],
+      ['de', 'Auf ihren dringenden Kanälen: Push, SMS oder Telegram', 'Wer nur eine E-Mail hat, übernimmt den Alarm nicht.', 'Bereitschaft betrifft die dringenden Kanäle: Push, SMS und Telegram (eine E-Mail übernimmt den Alarm nicht)', 'Alle Empfänger'],
+    ] as const;
+    for (const [lang, hint, hintNo, note, everyone] of cases) {
+      await setupI18n(lang);
+      const api = makeApi((db) => {
+        seedCustomer(db, { menu: 'all' });
+        db.alerts = { rules: {}, quiet: {}, history: [], recipients };
+        db.shifts = { enabled: true, dayStart: '07:00', nightStart: '22:00', escalateMin: 10, urgentAll: true, nightReport: false, overrides: [], week: Array.from({ length: 7 }, () => ({ day: 'r-kamil', night: 'r-ola' })), lastReport: null };
+      });
+      const view = renderApp('/dashboard/shifts', api);
+      const escalation = await screen.findByTestId('shifts-escalation');
+      expect(escalation, lang).toHaveTextContent(hint);
+      expect(escalation, lang).toHaveTextContent(hintNo);
+      expect(escalation, lang).toHaveTextContent(everyone);
+      expect(screen.getByTestId('shifts'), lang).toHaveTextContent(note);
+      // nothing on the page still says that on-call is about Telegram only or that every channel takes an alarm over
+      expect(screen.getByTestId('shifts').textContent, lang).not.toMatch(/on Telegram|about Telegram|Telegram with the|dotyczą Telegrama|Na jej kanałach|z każdym kanałem|every channel/);
+      view.unmount();
+    }
   });
 
   it('demo scenario: the night report from this morning is shown', async () => {

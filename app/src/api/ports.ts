@@ -310,7 +310,7 @@ export interface GlucoApi {
   revokeIceLink(subscriptionId?: string): Promise<void>;
   /** GET /v1/ice/:token – what a stranger sees (public, no login); 404 for an unknown, turned-off or blocked link */
   getIcePublicCard(token: string, o?: CallOptions): Promise<IcePublicCardDto>;
-  /** GET /v1/me/shifts – the on-call schedule of the account's Telegram recipients (Opieka › Dyżury) */
+  /** GET /v1/me/shifts – the on-call schedule of the account's alarm recipients (Opieka › Dyżury); only push, SMS and Telegram take an alarm over, an e-mail does not */
   getShifts(o?: CallOptions): Promise<ShiftsDto>;
   /** PUT /v1/me/shifts – 422 when the night does not start after the day or a recipient is not the account's */
   updateShifts(body: ShiftsInput): Promise<ShiftsDto>;
