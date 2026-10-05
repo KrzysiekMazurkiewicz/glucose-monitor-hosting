@@ -1277,8 +1277,8 @@ paths:
   /v1/me/shifts:
     get:
       tags: [me]
-      summary: Dyżury – grafik odbiorców alarmów (dowolny kanał), kto ma dyżur teraz i potem, ostatni raport z nocy
-      description: Dyżur dzienny od `dayStart` do `nightStart`, nocny od `nightStart` do `dayStart` następnego dnia (należy do dnia, w którym się zaczyna). Godziny w strefie konta (`timeZone`; konto z UTC → Europe/Warsaw). `week[0]` = poniedziałek. `recipientId` null = dyżur nieobsadzony (alarm do wszystkich). `overrides` – zamiany od wczoraj w przód.
+      summary: Dyżury – grafik odbiorców alarmów (dowolny kanał; alarm przejmuje osoba z pilnym kanałem – push, SMS, Telegram), kto ma dyżur teraz i potem, ostatni raport z nocy
+      description: Dyżur dzienny od `dayStart` do `nightStart`, nocny od `nightStart` do `dayStart` następnego dnia (należy do dnia, w którym się zaczyna). Godziny w strefie konta (`timeZone`; konto z UTC → Europe/Warsaw). `week[0]` = poniedziałek. `recipientId` null = dyżur nieobsadzony (alarm do wszystkich). `overrides` – zamiany od wczoraj w przód. Na grafiku może być osoba tylko z e-mailem, ale nie przejmuje alarmu (e-mail nie jest kanałem pilnym) – bez pilnego kanału dla reguły (push, SMS albo Telegram włączony w regule i dostępny na serwerze) alarm idzie od razu do wszystkich.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Shifts' } } } }
@@ -1289,7 +1289,7 @@ paths:
     put:
       tags: [me]
       summary: Ustawienia dyżurów i grafik tygodnia
-      description: Pominięte pola bez zmian. Włączone dyżury = alarm najpierw tylko do osoby na dyżurze; bez „Zajmuję się” po `escalateMin` minutach (albo gdy wiadomość do niej nie doszła) ten sam alarm idzie do wszystkich. `urgentAll` – bardzo niski cukier i brak danych od razu do wszystkich. `nightReport` – rano raport z nocy na Telegramie (do dyżuru nocnego i dziennego, bez dyżurów do wszystkich). 422 `validation_error` – `nightStart` nie później niż `dayStart` (`order`) albo nieznany odbiorca (`unknown_recipient`).
+      description: Pominięte pola bez zmian. Włączone dyżury = alarm najpierw tylko do osoby na dyżurze, o ile ma pilny kanał dla reguły (push, SMS albo Telegram; osoba tylko z e-mailem alarmu nie przejmuje, więc alarm idzie od razu do wszystkich); bez „Zajmuję się” po `escalateMin` minutach (albo gdy wiadomość do niej nie doszła) ten sam alarm idzie do wszystkich. `urgentAll` – bardzo niski cukier i brak danych od razu do wszystkich. `nightReport` – rano raport z nocy w Telegramie i push (do dyżuru nocnego i dziennego, bez dyżurów do wszystkich). 422 `validation_error` – `nightStart` nie później niż `dayStart` (`order`) albo nieznany odbiorca (`unknown_recipient`).
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:

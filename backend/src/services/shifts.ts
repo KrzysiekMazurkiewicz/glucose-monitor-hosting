@@ -11,9 +11,10 @@ import { pushCanSend, smsAvailable } from './alert-channels.js';
  * Dyżury (Opieka › Dyżury). Tygodniowy grafik odbiorców alarmów konta (osoby z dowolnym kanałem: Telegram, SMS, push, e-mail –
  * alert-channels.ts): dyżur dzienny i nocny na każdy dzień
  * tygodnia, zamiana na konkretny dzień („Zamień się dziś”). Gdy dyżury są włączone, alarm idzie najpierw tylko
- * do osoby na dyżurze; bez „Zajmuję się” po `escalateMin` minutach (albo gdy nie dało się jej dostarczyć) – do
+ * do osoby na dyżurze, o ile ma pilny kanał dla reguły (push, SMS albo Telegram; sam e-mail nie jest kanałem pilnym, więc osoba tylko z e-mailem
+ * alarmu nie przejmuje: alerts.ts `dutyFor`); bez „Zajmuję się” po `escalateMin` minutach (albo gdy nie dało się jej dostarczyć) – do
  * wszystkich (alerts.ts). Bardzo niski cukier i brak danych domyślnie od razu do wszystkich. Pusty dyżur = wszyscy.
- * Raport z nocy: rano (początek dyżuru dziennego) krótkie podsumowanie nocy każdej osoby na Telegramie.
+ * Raport z nocy: rano (początek dyżuru dziennego) krótkie podsumowanie nocy każdej osoby w Telegramie i push (kanały bezpłatne).
  * Godziny w strefie konta; dyżur nocny należy do dnia, w którym się zaczyna (pon 22:00 → wt 7:00 = noc poniedziałku).
  */
 
