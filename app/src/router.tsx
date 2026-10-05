@@ -1,10 +1,11 @@
-import { lazy, type ComponentType } from 'react';
-import { Navigate, Outlet, useSearchParams, type RouteObject } from 'react-router';
+import { lazy, useEffect, type ComponentType } from 'react';
+import { Navigate, Outlet, useParams, useSearchParams, type RouteObject } from 'react-router';
 import { Suspense } from 'react';
 import { RouteError } from '@/components/ErrorBoundary';
 import { Layout } from '@/components/layout/Layout';
 import { ScreenGate } from '@/features/entitlements/ScreenGate';
 import { Landing } from '@/features/landing/Landing';
+import i18n, { changeLang, isLang } from '@/i18n';
 import { WizardProvider } from '@/features/wizard/WizardContext';
 import { loadWizard } from '@/lib/prefetch';
 
@@ -18,6 +19,7 @@ function page<M extends Record<string, unknown>, K extends keyof M>(load: () => 
 
 const WizardPage = page(loadWizard, 'WizardPage');
 const WaitlistPage = page(() => import('@/features/waitlist/WaitlistPage'), 'WaitlistPage');
+const MigratePage = page(() => import('@/features/landing/MigratePage'), 'MigratePage');
 const ProvisionPage = page(() => import('@/features/provision/ProvisionPage'), 'ProvisionPage');
 const PaymentReturn = page(() => import('@/features/payments/PaymentReturn'), 'PaymentReturn');
 const MockCheckout = page(() => import('@/features/payments/MockCheckout'), 'MockCheckout');
@@ -73,8 +75,25 @@ function WizardScope() {
 }
 
 /**
+ * Language-prefixed public pages (/en, /pl, /de, /pl/migrate … – P1 §8, hreflang targets). The prefix is the language of the page:
+ * on a fresh page load `detectLang()` already read it before the first render (no flash of another language), and here a client-side
+ * move to such an address switches the UI language too. The address only fills an EMPTY stored choice; an unknown two-letter prefix
+ * is a 404. The unprefixed paths show the language the visitor chose or the browser has.
+ */
+export function LangScope() {
+  const { lang } = useParams();
+  const known = isLang(lang);
+  useEffect(() => {
+    if (known && i18n.language !== lang) changeLang(lang, { onlyIfNoneStored: true });
+  }, [known, lang]);
+  if (!known) return <NotFound />;
+  return <Outlet />;
+}
+
+/**
  * Real paths (no hash routes; the one exception is the e-mail link /#/auth/verify, normalised by lib/hashRoute). The landing sections /who, /features, /how, /pricing and /faq render the landing page
- * and scroll to their section. The SPA host must serve index.html for all paths (see README).
+ * and scroll to their section. /migrate is the migration page; /en, /pl, /de and /<lang>/migrate are their language versions (sitemap + hreflang).
+ * The SPA host must serve index.html for all paths (see README).
  */
 export const routes: RouteObject[] = [
   {
@@ -90,9 +109,19 @@ export const routes: RouteObject[] = [
           { path: 'how', element: <Landing /> },
           { path: 'pricing', element: <Landing /> },
           { path: 'faq', element: <Landing /> },
+          { path: 'migrate', element: <MigratePage /> },
           { path: 'order', element: <WizardPage /> },
           { path: 'order/:step', element: <WizardPage /> },
           { path: 'waitlist', element: <WaitlistPage /> },
+          // /en, /pl, /de (+ /migrate): the same pages in a fixed language – static paths above win over this dynamic one
+          {
+            path: ':lang',
+            element: <LangScope />,
+            children: [
+              { index: true, element: <Landing /> },
+              { path: 'migrate', element: <MigratePage /> },
+            ],
+          },
         ],
       },
       { path: 'provision/:instanceId', element: <ProvisionPage /> },

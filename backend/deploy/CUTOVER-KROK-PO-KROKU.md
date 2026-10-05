@@ -137,11 +137,13 @@ Oczekiwane: kontenery `healthy` i dwa razy 200. Jeśli nie, przejdź do sekcji C
 
 **B6. Front z nową domeną.** Z komputera z klonem repo na tej samej wersji wydania i z Node 24. Skrypt buduje front z domeną glucarehub.com w podglądzie nazw instancji, robi kopię `web.bak-front-<znacznik>` i wgrywa nowe pliki do ISTNIEJĄCEGO katalogu `web/` (nie podmienia samego katalogu, bo kontener `web` trzyma jego inode).
 
+Strona publiczna ma dwie flagi budowy, obie domyślnie wyłączone (to bezpieczny stan staging i podglądu). Budowa na cutover MUSI je ustawić, inaczej publiczna domena wyjdzie „zamknięta”: bez `VITE_SITE_INDEXABLE=true` plik `robots.txt` ma `Disallow: /` i strony mają `noindex` (Google ich nie zaindeksuje), a bez `VITE_LAUNCHED=true` strona cennika dopisuje „ceny testowe do czasu startu”. Skrypt 07 przekazuje zmienne środowiska do `vite build`, więc wystarczy ustawić je w poleceniu (skryptu nie zmieniamy). Jeśli cutover ma iść przed startem sprzedaży, `VITE_LAUNCHED=true` pomiń (decyduje właściciel), `VITE_SITE_INDEXABLE=true` zostaje.
+
 ```
-QNAP=krzymaz@192.168.68.140 backend/deploy/release/07-front.sh cutover
+VITE_SITE_INDEXABLE=true VITE_LAUNCHED=true QNAP=krzymaz@192.168.68.140 backend/deploy/release/07-front.sh cutover
 ```
 
-Odśwież `https://app.glucarehub.com` z wyczyszczonym cache. Tytuł karty to GlucareHub, a kreator nowej instancji pokazuje adres `nazwa.glucarehub.com`.
+Odśwież `https://app.glucarehub.com` z wyczyszczonym cache. Tytuł karty to GlucareHub, a kreator nowej instancji pokazuje adres `nazwa.glucarehub.com`. Sprawdź jeszcze `https://glucarehub.com/robots.txt`: ma zawierać `Allow: /` i linię `Sitemap: https://glucarehub.com/sitemap.xml` (nie `Disallow: /`), a strona główna nie ma w `<head>` znacznika `meta name="robots"` z `noindex` (narzędzia przeglądarki).
 
 **B7. Maile do właścicieli o nowym adresie.** Wysyłkę (drugie polecenie) wykonujesz dopiero po wyraźnym „tak" od Krzysztofa. Najpierw podgląd.
 

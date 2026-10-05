@@ -17,7 +17,7 @@ const PORT = Number(args[args.indexOf('--port') + 1]) || 4180;
 const BASE = `http://localhost:${PORT}`;
 
 const ROUTES = [
-  '/', '/pricing', '/order/1', '/order/2', '/order/3', '/order/4', '/status', '/terms', '/privacy', '/emails', '/login',
+  '/', '/pricing', '/migrate', '/pl', '/de/migrate', '/order/1', '/order/2', '/order/3', '/order/4', '/status', '/terms', '/privacy', '/emails', '/login',
   '/dashboard?mock=active', '/dashboard?mock=pastdue', '/dashboard?mock=suspended', '/dashboard?mock=suspended-admin', '/dashboard?mock=empty',
   '/dashboard?mock=trial', '/dashboard?mock=canceled', '/admin?mock=admin', '/waitlist', '/provision/ins_missing',
   // back from Stripe: "Confirming your payment" (held, so the state is stable) and the timeout message with the refresh button

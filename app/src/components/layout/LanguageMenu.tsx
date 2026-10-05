@@ -1,9 +1,11 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { Check, ChevronDown, Globe } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { useLocation, useNavigate } from 'react-router';
 import { config, type LangCode } from '@/config';
 import { changeLang, isLang } from '@/i18n';
 import { cn } from '@/lib/utils';
+import { splitLangPrefix, withLang } from '@/seo/publicRoutes';
 
 /**
  * Compact language switcher: the bar only shows a globe + the language code (fixed width, so nothing moves when the language changes);
@@ -11,8 +13,16 @@ import { cn } from '@/lib/utils';
  */
 export function LanguageMenu({ className }: { className?: string }) {
   const { t, i18n } = useTranslation();
+  const loc = useLocation();
+  const navigate = useNavigate();
   const lang = (isLang(i18n.language) ? i18n.language : 'en') as LangCode;
   const current = config.langs.find((l) => l.code === lang);
+  const pick = (v: string) => {
+    if (!isLang(v)) return;
+    changeLang(v);
+    // on a language-prefixed page (/pl, /de/migrate) the address follows the language, so the URL and hreflang stay truthful
+    if (splitLangPrefix(loc.pathname).lang) navigate(`${withLang(loc.pathname, v)}${loc.search}${loc.hash}`, { replace: true });
+  };
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger
@@ -36,7 +46,7 @@ export function LanguageMenu({ className }: { className?: string }) {
           className="z-90 min-w-[200px] max-w-[calc(100vw-16px)] rounded-lg border border-border bg-surface p-1.5 text-foreground shadow-card"
         >
           <DropdownMenu.Label className="px-3 py-1.5 text-[0.8rem] font-bold uppercase tracking-wide text-muted">{t('lang_menu_hint')}</DropdownMenu.Label>
-          <DropdownMenu.RadioGroup value={lang} onValueChange={(v) => { if (isLang(v)) changeLang(v); }}>
+          <DropdownMenu.RadioGroup value={lang} onValueChange={pick}>
             {config.langs.map((l) => {
               const soon = 'soon' in l && l.soon === true;
               return (

@@ -17,18 +17,23 @@ import { isScreenFeatureKey, navKeyFromFeature } from '@/features/entitlements/s
 import { currenciesOf, featureLabel, PANEL_FEATURES, featureRows, findPlan, initialCurrency, plusForSale, priceOf, unpurchasablePrice, yearSaving, type PlanOffer } from './offer';
 import { usePlans } from './usePlans';
 
-/** Apply `suggestedCurrency` until the customer picks a currency. */
-export function useCatalogCurrency() {
-  const plans = usePlans();
+/** Apply the catalogue's `suggestedCurrency` to the order draft until the customer picks a currency. */
+export function useApplySuggestedCurrency(catalog: PlansCatalogDto | undefined) {
   const { draft, update } = useWizard();
-  const suggested = plans.data?.suggestedCurrency;
-  const items = plans.data?.items;
+  const suggested = catalog?.suggestedCurrency;
+  const items = catalog?.items;
   const period = draft.plan === 'plus' ? 'year' : draft.period;
   useEffect(() => {
     if (!suggested || !items || draft.currencyTouched) return;
     const next = initialCurrency(suggested, items, period, false, draft.currency, draft.plan);
     if (next !== draft.currency) update({ currency: next });
   }, [suggested, items, period, draft.plan, draft.currencyTouched, draft.currency, update]);
+}
+
+/** GET /v1/plans + `suggestedCurrency` applied (the order wizard). The landing page uses the cached variant, see features/pricing. */
+export function useCatalogCurrency() {
+  const plans = usePlans();
+  useApplySuggestedCurrency(plans.data);
   return plans;
 }
 
@@ -284,9 +289,16 @@ function Included({ on, yes, no }: { on: boolean; yes: string; no: string }) {
 }
 
 export function PricingBoard({ full }: { full?: boolean }) {
+  // the view applies suggestedCurrency itself, so plain usePlans() here (no double effect)
+  const plans = usePlans();
+  return <PricingBoardView plans={plans} full={full} />;
+}
+
+/** the public price block over any catalogue state – live (usePlans) or cached (features/pricing/plansCache) */
+export function PricingBoardView({ plans, full }: { plans: AsyncState<PlansCatalogDto> & { reload: () => void }; full?: boolean }) {
   const { t } = useTranslation();
   const { draft, update } = useWizard();
-  const plans = useCatalogCurrency();
+  useApplySuggestedCurrency(plans.data);
   const items = plans.data?.items;
   const save = yearSaving(items, draft.currency);
   const currencies = currenciesOf(items);

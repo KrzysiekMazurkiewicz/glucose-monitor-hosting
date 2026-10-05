@@ -9,6 +9,7 @@ import { useAuth } from '@/features/auth/AuthContext';
 import { useCapacity } from '@/features/landing/useCapacity';
 import { useTheme } from '@/lib/theme';
 import { cn } from '@/lib/utils';
+import { useLangPath } from '@/seo/useLangPath';
 import { BetaTag } from '../BetaTag';
 import { LogoMark, LogoText } from '../Logo';
 import { buttonVariants } from '../ui/button';
@@ -40,6 +41,7 @@ export function Header() {
   const { toast } = useLive();
   const { full } = useCapacity();
   const loc = useLocation();
+  const langPath = useLangPath();
   // the sheet is "open for this location": navigating anywhere closes it without an effect
   const place = `${loc.pathname}${loc.hash}`;
   const [openAt, setOpenAt] = useState<string | null>(null);
@@ -89,7 +91,7 @@ export function Header() {
     <header className="sticky top-0 z-40 border-b border-border/80 bg-background/80 backdrop-blur-md supports-[not(backdrop-filter:blur(1px))]:bg-background/95" data-testid="site-header">
       <div className="wrap flex h-16 flex-nowrap items-center gap-2 max-[379px]:px-3 sm:gap-3">
         <Link
-          to="/"
+          to={langPath('/')}
           aria-label={`${config.brand} – ${t('nav_home')}`}
           className="flex shrink-0 flex-nowrap items-center gap-2 whitespace-nowrap rounded-lg text-foreground no-underline hover:text-foreground sm:gap-2.5"
         >
