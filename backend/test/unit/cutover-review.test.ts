@@ -106,10 +106,10 @@ describe('dokumenty cutoveru', () => {
   const runbook = readFileSync(join(root, 'deploy/DOMENA-GLUCAREHUB.md'), 'utf8');
   const contract = readFileSync(join(root, 'CONTRACT-DIFF.md'), 'utf8');
 
-  it('CONTRACT-DIFF liczy 109 ścieżek i 125 operacji', () => {
+  it('CONTRACT-DIFF liczy ścieżki i operacje (nagłówek: stan bieżący, sekcja 6.22: stan z tamtej zmiany)', () => {
     const header = contract.split('## 1.')[0] ?? '';
     const section = contract.split('### 6.22')[1]?.split('### 6.23')[0] ?? '';
-    expect(header).toMatch(/109 ścieżek, 125 operacji/);
+    expect(header).toMatch(/117 ścieżek, 137 operacji/); // 109 i 126 + osiem ścieżek i jedenaście operacji ekranu Leki i pomiary (6.26)
     expect(header).not.toMatch(/107 ścieżek, 123 operacji/);
     expect(section).toMatch(/109 ścieżek, 125 operacji/);
     expect(section).not.toMatch(/107 ścieżek, 123 operacji/);
