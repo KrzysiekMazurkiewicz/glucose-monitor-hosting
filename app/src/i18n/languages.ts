@@ -79,6 +79,11 @@ export function languageOf(code: LanguageCode): Language {
   return language;
 }
 
+/** the language's default locale tag, BCP 47: `${code}-${regions[0]}` (`pl-PL`, `en-GB`); the one table of default locales – nothing else lists them */
+export function localeTagOf(code: LanguageCode): string {
+  return `${code}-${languageOf(code).regions[0]}`;
+}
+
 /** the languages the app ships a catalog for, in registry order: what a stored choice, `?lang=` and i18next may switch to */
 export const SHIPPED_LANGUAGES: readonly LangCode[] = LANGUAGES.filter((l): l is Language & { code: LangCode } => l.status === 'source' || l.status === 'reviewed' || l.status === 'draft').map((l) => l.code);
 

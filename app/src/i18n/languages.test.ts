@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ACTIVE_LANGS } from '@/config';
-import { isLanguageCode, isShippedLanguage, isSiteLanguage, LANGUAGES, languageOf, menuLanguages, SHIPPED_LANGUAGES, SITE_LANGUAGES, SOURCE_LANG, type LangCode } from './languages';
+import { ACTIVE_LANGS, localeOf } from '@/config';
+import { isLanguageCode, isShippedLanguage, isSiteLanguage, LANGUAGES, languageOf, localeTagOf, menuLanguages, SHIPPED_LANGUAGES, SITE_LANGUAGES, SOURCE_LANG, type LangCode } from './languages';
 import { readMessages } from './readMessages';
 
 describe('language registry', () => {
@@ -77,5 +77,18 @@ describe('where a language is offered: one registry, three questions', () => {
     const site: readonly LangCode[] = SITE_LANGUAGES;
     expect(site.length).toBeGreaterThan(0);
     for (const code of SITE_LANGUAGES) expect(isShippedLanguage(code), code).toBe(true);
+  });
+});
+
+describe('default locale tags: one table, the registry', () => {
+  it('a language\'s default locale is its code and its first region; the six tags the app listed before are unchanged', () => {
+    expect(LANGUAGES.map((l) => [l.code, localeTagOf(l.code)])).toEqual([
+      ['en', 'en-GB'], ['pl', 'pl-PL'], ['de', 'de-DE'], ['cs', 'cs-CZ'], ['sk', 'sk-SK'], ['uk', 'uk-UA'], ['es', 'es-ES'], ['fr', 'fr-FR'], ['nl', 'nl-NL'],
+    ]);
+  });
+
+  it('localeOf (the locale the app formats with) reads that table, and gives English (GB) for what the registry does not know', () => {
+    for (const l of LANGUAGES) expect(localeOf(l.code), l.code).toBe(localeTagOf(l.code));
+    for (const value of ['xx', '', 'EN', 'pl-PL']) expect(localeOf(value), value).toBe('en-GB');
   });
 });

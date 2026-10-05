@@ -277,6 +277,15 @@ describe('landing page per market (P1)', () => {
     expect(document.head.querySelector('meta[name="robots"]')).toBeNull();
   });
 
+  it('og:locale is the default locale tag of the page\'s language with an underscore (en_GB, pl_PL, de_DE), read from the language registry', async () => {
+    for (const [route, expected] of [['/en', 'en_GB'], ['/pl', 'pl_PL'], ['/de', 'de_DE']] as const) {
+      cleanup();
+      renderApp(route);
+      await screen.findByTestId('hero-value');
+      await waitFor(() => expect(document.head.querySelector('meta[property="og:locale"]')).toHaveAttribute('content', expected));
+    }
+  });
+
   it('internal links of a language page keep the prefix (the Polish page links to /pl/migrate, its footer and logo too); plain pages stay plain', async () => {
     const r = renderApp('/pl');
     await screen.findByTestId('migrate-teaser');
