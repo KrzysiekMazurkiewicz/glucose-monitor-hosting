@@ -4,10 +4,12 @@ import { buildFromEnv } from '../runtime.js';
 import { createHandlers } from './handlers.js';
 import { createLoops, loopSettingsFromEnv, startHealthServer } from './loops.js';
 import { runBackups, MongodumpDumper } from '../backup/service.js';
+import { ensureLocalServer } from '../services/server-registry.js';
 
 const { ctx, config, redis } = buildFromEnv('orchestrator');
 const settings = loopSettingsFromEnv();
 await migrate(ctx.db);
+await ensureLocalServer(ctx);
 const worker = startWorker(redis as any, createHandlers(ctx), Number(process.env.WORKER_CONCURRENCY ?? 4));
 worker.on('failed', (job, err) => ctx.log.error({ job: job?.name, attempt: job?.attemptsMade, err: err.message }, 'job failed'));
 
