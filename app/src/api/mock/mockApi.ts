@@ -3399,25 +3399,35 @@ export class MockApi implements GlucoApi {
       const day = 86_400_000;
       const at = (d: number) => { const t = new Date(Date.now() - d * day); t.setUTCHours(1, 30, 0, 0); return t.toISOString(); };
       const hex = (n: number) => Array.from({ length: 64 }, (_, i) => '0123456789abcdef'[(n * 7 + i * 13) % 16]).join('');
-      const both = [{ name: 'external_disk' as const, status: 'ok' as const, error: null }, { name: 'google_drive' as const, status: 'ok' as const, error: null }];
+      const both = [{ name: 'external_disk' as const, status: 'ok' as const, error: null }, { name: 'offsite' as const, status: 'ok' as const, error: null }];
       const backups = [0, 1, 2, 3, 4, 5, 6, 13, 20].map((d, i) => ({
         id: hex(i + 1).slice(0, 8), created_at: at(d), kind: (d >= 13 ? 'weekly' : 'daily') as 'weekly' | 'daily', size_bytes: 180_000_000 + i * 3_100_000, sha256: hex(i + 1),
-        status: (i === 4 ? 'partial' : 'ok') as 'partial' | 'ok', error: i === 4 ? 'google_drive: upload timed out' : null,
-        targets: i === 4 ? [both[0]!, { name: 'google_drive' as const, status: 'error' as const, error: 'upload timed out' }] : both,
+        status: (i === 4 ? 'partial' : 'ok') as 'partial' | 'ok', error: i === 4 ? 'offsite: upload timed out' : null,
+        targets: i === 4 ? [both[0]!, { name: 'offsite' as const, status: 'error' as const, error: 'upload timed out' }] : both,
       }));
       // the six elements in the order of the contract (HostBackupPanel.components); `detail` of config is what the backup script writes when all is well
       const part = (code: HostBackupPanelDto['components'][number]['code'], last: string, detail: string | null = null) => ({ code, status: 'ok' as const, last_ok_utc: last, detail });
       this.db.hostBackups = {
         configured: true, updated_at: backups[0]!.created_at, stale: false,
-        last_restore_test: { at: at(2), ok: true, detail: 'pg_restore --list i mongorestore --dryRun: OK' },
+        // the last conclusive restore drill: it read from the off-device copy and took 14 min (the new fields of HostBackupRestoreTest)
+        last_restore_test: {
+          at: at(2), ok: true, detail: 'ok', outcome: 'ok', failure_class: null, duration_s: 840, snapshot: hex(1).slice(0, 8), instance_ref: '1f2e3d4c',
+          source: 'offsite', password_source: 'separate', started_utc: new Date(Date.parse(at(2)) - 840_000).toISOString(), finished_utc: at(2),
+          last_attempt: { finished_utc: at(2), outcome: 'ok', failure_class: null },
+        },
         backups, pending_requests: [],
         last_run: { kind: 'daily', started_utc: at(0), finished_utc: new Date(Date.parse(at(0)) + 6 * 60_000).toISOString(), status: 'ok', error: null },
-        last_request: null, storage: { external_disk: 'ok', google_drive: 'ok' },
+        last_request: null, storage: { external_disk: 'ok', offsite: 'ok' },
         components: [
           part('postgres', at(0)), part('mongo', at(0)), part('config', at(0), 'config, vault i katalog stosu w snapshotcie'),
-          part('local_disk', at(0)), part('google_drive', at(0)), part('restore_test', at(2)),
+          part('local_disk', at(0)), part('offsite', at(0)), part('restore_test', at(2)),
         ],
         disasterRecovery: { ready: true, missing: [] },
+        offsite: {
+          kind: 'rclone', label: 'Google Drive', snapshots: backups.length, last_attempt_utc: at(0), last_duration_s: 190,
+          quota_used_bytes: 4_400_000_000, quota_total_bytes: 16_106_127_360, quota_trashed_bytes: 120_000_000, repo_bytes: 310_000_000, failure_class: null, retention: 'ok',
+        },
+        alerts: [],
       };
     }
     return this.db.hostBackups;

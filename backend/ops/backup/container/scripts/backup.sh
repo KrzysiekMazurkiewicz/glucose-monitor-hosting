@@ -1,10 +1,12 @@
 #!/bin/bash
 # Użycie: backup.sh [scheduled|manual]
-# Kopia Postgres + Mongo (ns_*) + konfiguracja, restic na dysk i (gdy jest rclone.conf) kopia na Google Drive.
+# Kopia Postgres + Mongo (ns_*) + konfiguracja, restic na dysk i (gdy jest rclone.conf) kopia poza urządzeniem (offsite.sh).
 APP_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export APP_DIR
 # shellcheck source=common.sh
 . "$APP_DIR/common.sh"
+# shellcheck source=offsite.sh
+. "$APP_DIR/offsite.sh"
 export LOG_TAG=backup
 MODE=${1:-scheduled}
 case "$MODE" in
@@ -25,7 +27,7 @@ if [ -z "${LOCK_HELD:-}" ]; then
   exit "$rc"
 fi
 
-cleanup() { rm -rf "$WORK" "$PRIVATE"/mongo.* "$PRIVATE"/list-ns.js "$PRIVATE"/backup.json; }
+cleanup() { rm -rf "$WORK" "$PRIVATE"/mongo.* "$PRIVATE"/list-ns.js "$PRIVATE"/backup.json "$PRIVATE"/hc.*; }
 trap cleanup EXIT
 
 if ! heal_stale_running; then
@@ -41,14 +43,17 @@ mark() { # component status detail — stały tekst, bez errtail
 }
 
 fail() { # kind stage msg started
-  local kind=$1 stage=$2 msg started=$4
+  local kind=$1 stage=$2 msg started=$4 t_now
   msg=$(printf '%s' "$3" | sanitize)
+  t_now=$(now_utc)
   log "FAIL stage=$stage: $msg"
-  manifest_set --arg t "$(now_utc)" --arg k "$kind" --arg s "$stage" --arg m "$msg" --arg st "$started" '
+  manifest_set --arg t "$t_now" --arg k "$kind" --arg s "$stage" --arg m "$msg" --arg st "$started" '
     .generated_at = null
     | .last_run = {kind:$k, started_utc:$st, finished_utc:$t, status:"error", stage:$s, error:(if $m=="" then null else $m end)}
     | .errors = (((.errors // []) + [{time_utc:$t, stage:$s, error:(if $m=="" then null else $m end)}]) | .[-20:])
   ' || log "nie udało się zapisać manifestu błędu"
+  # a failed run is recorded too: the run never reached the copy, so the off-site part is "error" (or "disabled" when the copy is off)
+  runs_append "$kind" "$started" "$t_now" error "$(offsite_runs_state)" || log "runs: the failed run was not recorded"
   # Treść błędu zostaje w manifeście (po sanitize). Mail nie powtarza jej, żeby nie rozesłać resztek z logu narzędzia.
   send_alarm "backup_failed" "[$BRAND backup] błąd kopii" "Kopia zakończyła się błędem. Panel pokaże awarię (kopia nieaktualna). Szczegóły: log kontenera." || true
   exit 1
@@ -61,6 +66,9 @@ load_env
 validate_keep || fail "$KIND" config "zła retencja" "$START"
 manifest_init
 component_set_if_absent restore_test never_run "" || true
+component_set_if_absent offsite never_run "" || true
+# a configured off-site copy: the "no copy for 26 h" alarm counts from the first time it was seen until the first success
+if b_enabled; then offsite_mark_first_seen; fi
 manifest_set --arg k "$KIND" --arg st "$START" \
   '.last_run={kind:$k,started_utc:$st,finished_utc:null,status:"running",stage:"start",error:null}'
 
@@ -159,12 +167,14 @@ fi
 # wyżej) oraz opcjonalne katalogi z $SRC_EXTRA. Katalog stosu wraca jednym poleceniem: restic restore <snap>:$SRC_GH --target <nowy katalog>.
 # Wykluczenia stosu są zakotwiczone w $SRC_GH (nie dotykają zrzutów ani vaultu): zależności i artefakty budowy, zrzuty bazy ze skryptu
 # backup-db.sh (kopia robi własne), katalog kontenera kopii (host-backup albo backup-ctl, zależnie od układu hosta: w nim są work, private z kopią
-# rclone.conf, state i logi) i każdy katalog `secrets` (nie wkładamy haseł kopii do jej własnego repozytorium).
+# rclone.conf, state i logi), katalog kontenera drilla `drill-ctl` (10-drill.sh zakłada go obok katalogu kontenera kopii, w katalogu stosu: compose i skrypty
+# do odtworzenia z repo oraz .env ze ścieżkami; plik, którego właściciel nie jest uid 1000, dawałby co noc kod 3 restica) i każdy katalog `secrets`
+# (nie wkładamy haseł kopii do jej własnego repozytorium).
 BK_PATHS=("$WORK" "$SRC_VAULT")
 BK_EXCL=(--exclude '*.bak-*' --exclude '/dev/shm')
 if [ "${BACKUP_STACK_TREE:-1}" != 0 ] && [ -d "$SRC_GH" ]; then   # BACKUP_STACK_TREE=0 wyłącza kopię całego katalogu stosu
   BK_PATHS+=("$SRC_GH")
-  for pat in node_modules .git dist coverage backups host-backup backup-ctl secrets '*.log' 'web.step*'; do
+  for pat in node_modules .git dist coverage backups host-backup backup-ctl drill-ctl secrets '*.log' 'web.step*'; do
     BK_EXCL+=(--exclude "$SRC_GH/**/$pat")
   done
 fi
@@ -189,24 +199,17 @@ else mark config error "w .env brakuje:$MISSING_KEYS"; fi
 mark local_disk ok "snapshot restic na dysku"
 SHORT=${SNAP:0:8}
 
-# 6. kopia A -> B
-BSTATUS=disabled
-if b_enabled; then
-  log "restic copy A -> B"
-  BSTATUS=ok
-  if ! rb cat config >/dev/null 2>>"$PRIVATE/last.err"; then
-    rb init --from-repo "$REPO_A" --from-password-file "$RESTIC_PASSWORD_FILE" --copy-chunker-params >>"$PRIVATE/last.err" 2>&1 \
-      || { BSTATUS=error; warn "init repo B"; }
-  fi
-  if [ "$BSTATUS" = ok ]; then
-    rb copy --from-repo "$REPO_A" --from-password-file "$RESTIC_PASSWORD_FILE" >>"$PRIVATE/last.err" 2>&1 \
-      || { BSTATUS=error; warn "restic copy"; }
-  fi
-else
-  log "repo B nieskonfigurowane - pomijam Google Drive"
-fi
+# 6. off-site copy A -> B (offsite.sh): `restic copy` of every snapshot B does not hold yet. It sets OFFSITE_STATE
+#    (disabled | ok | error), the components.offsite entry and the manifest.offsite object. A failure here never fails the local backup:
+#    it makes the run "partial", and offsite.sh sync retries every hour.
+offsite_sync "$MODE"
+BSTATUS=$OFFSITE_STATE
+[ "$BSTATUS" != error ] || warn "off-site copy failed (${OFFSITE_CLASS:-unknown})"
 
-# 7. retencja 7 dziennych / 4 tygodniowe / 6 miesięcznych. Prune w niedzielę (scheduled) albo FORCE_PRUNE=1.
+# 7. retencja A: 7 dziennych / 4 tygodniowe / 6 miesięcznych. Prune w niedzielę (scheduled) albo FORCE_PRUNE=1.
+#    B has its own, wider retention (KEEP_B_*, 30 daily / 12 monthly): `forget` only in the nightly run and only after a good copy; a
+#    failure of it is a warning (manifest.offsite.retention) and does not change the copy's result. Its `prune` is a separate weekly job
+#    (offsite.sh prune).
 log "retencja"
 PRUNE=0
 if [ "$MODE" = scheduled ] && { [ "$(date +%u)" = 7 ] || [ -n "${FORCE_PRUNE:-}" ]; }; then PRUNE=1; fi
@@ -217,14 +220,7 @@ retain() {
   if [ "$PRUNE" -eq 1 ]; then "$1" prune >>"$PRIVATE/last.err" 2>&1 || return 1; fi
 }
 retain ra || { mark local_disk error "retencja na dysku nieudana"; fail "$KIND" retention "forget/prune A: $(errtail)" "$START"; }
-if [ "$BSTATUS" = ok ]; then retain rb || { BSTATUS=error; warn "forget/prune B"; }; fi
-if [ "$BSTATUS" = disabled ]; then
-  mark google_drive disabled "$(google_drive_disabled_detail)"
-elif [ "$BSTATUS" = ok ]; then
-  mark google_drive ok "kopia restic na Google Drive"
-else
-  mark google_drive error "kopia na Google Drive nieudana"
-fi
+if [ "$MODE" = scheduled ]; then offsite_forget || warn "retention of the off-site repository failed"; fi
 
 # 8. manifest. refresh widzi jeszcze status running, więc generated_at = teraz (nie null po poprzednim błędzie).
 refresh_manifest || fail "$KIND" manifest "manifest: $(errtail)" "$START"
@@ -233,15 +229,17 @@ STATUS=ok
 T1=$(date +%s)
 echo "$T1" >"$STATE/last_success"
 WARN_SANITIZED=$(printf '%s' "${WARN:-}" | sanitize)
-manifest_set --arg k "$KIND" --arg st "$START" --arg t "$(now_utc)" --arg status "$STATUS" \
+T_END=$(now_utc)
+manifest_set --arg k "$KIND" --arg st "$START" --arg t "$T_END" --arg status "$STATUS" \
   --arg sid "$SHORT" --arg full "$SNAP" --argjson d "$((T1 - T0))" --arg b "$BSTATUS" --arg w "$WARN_SANITIZED" '
   .last_run = {
     kind:$k, started_utc:$st, finished_utc:$t, duration_s:$d, status:$status, stage:"done",
     error:(if $w=="" then null else $w end),
     snapshot_id:$sid, snapshot_sha256:$full, repo_b:$b
   }'
+runs_append "$KIND" "$START" "$T_END" "$STATUS" "$BSTATUS" || log "runs: the run was not recorded"
 log "OK status=$STATUS snapshot=$SHORT czas=$((T1 - T0))s"
-if [ "$STATUS" = partial ]; then
-  send_alarm "copy_b_failed" "[$BRAND backup] kopia do Google Drive nieudana" "Snapshot jest na dysku, kopia na Google Drive się nie powiodła." || true
-fi
+# The mail about a failed copy comes from the API (after 26 h without a good copy, or at once for an expired token), not from here.
+# The dead-man's-switch ping goes last, after the manifest is written: it may take a while when the network is down.
+if [ "${OFFSITE_COPIED:-0}" = 1 ]; then hc_ping copy; fi
 exit 0
