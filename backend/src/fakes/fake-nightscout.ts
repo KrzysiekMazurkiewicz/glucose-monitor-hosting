@@ -9,7 +9,7 @@ export class FakeNightscoutReader implements NightscoutReader {
   readonly empty = new Set<string>();
   readonly failing = new Set<string>();
   calls: string[] = [];
-  /** wpisy zapisane przez GlucoHost (POST/PUT/DELETE /api/v1/treatments), per subdomena */
+  /** wpisy zapisane przez GlucareHub (POST/PUT/DELETE /api/v1/treatments), per subdomena */
   readonly written = new Map<string, Record<string, unknown>[]>();
   /** profile zapisane przez orchestrator (POST /api/v1/profile) – najnowszy zastępuje wbudowany */
   readonly profiles = new Map<string, Record<string, unknown>[]>();

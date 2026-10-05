@@ -31,13 +31,28 @@ export function legacyView(
 }
 
 /**
- * Stary host musi być etykietą tej instancji (`<sub>` albo `<sub><sufiks>` jak `-gh`), nie cudzym hostem.
- * Inaczej plik Traefika mógłby przejąć ruch API albo panelu.
+ * Etykieta hosta należy do tej subdomeny: dokładnie `<sub>` albo `<sub>` + sufiks.
+ * Sufiks musi być poprawny (`-gh`, bez `--`). Gdy podano niepuste `allowedSuffixes`,
+ * liczy się tylko któryś z nich, nie dowolny sufiks. Host musi być nazwą DNS (bez kropki na końcu i bez ścieżki).
  */
-export function legacyLabelMatches(subdomain: string, host: string): boolean {
-  const label = host.split('.')[0] ?? '';
-  if (!label || host.split('.').length < 2) return false;
-  if (label === subdomain) return true;
-  if (!label.startsWith(subdomain)) return false;
-  return isValidHostSuffix(label.slice(subdomain.length));
+export function legacyLabelMatches(subdomain: string, host: string, allowedSuffixes?: readonly string[]): boolean {
+  const sub = subdomain.trim().toLowerCase();
+  const h = host.trim().toLowerCase();
+  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(sub)) return false;
+  if (!isHostName(h)) return false;
+  const label = h.split('.')[0] ?? '';
+  if (label === sub) return true;
+  if (!label.startsWith(`${sub}-`)) return false;
+  const suffix = label.slice(sub.length);
+  if (!isValidHostSuffix(suffix)) return false;
+  const configured = (allowedSuffixes ?? []).map((s) => s.trim().toLowerCase()).filter((s) => s.length > 0);
+  if (configured.length === 0) return true;
+  return configured.includes(suffix);
+}
+
+/** Host jest tą domeną albo jej subdomeną (`anna.glucarehub.com` przy `glucarehub.com`). Pusta domena nie pasuje do niczego. */
+export function hostOnDomain(host: string, domain: string): boolean {
+  const d = domain.trim().toLowerCase();
+  const h = host.trim().toLowerCase();
+  return d !== '' && (h === d || h.endsWith(`.${d}`));
 }

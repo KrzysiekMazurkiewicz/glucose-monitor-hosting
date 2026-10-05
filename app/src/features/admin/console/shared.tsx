@@ -1,5 +1,5 @@
 import { Info } from 'lucide-react';
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import type { AdminActivityDto, AdminCustomerDto, AdminGrantDto, AdminInstancesDto, Currency, ProblemDetails } from '@/api/types';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -40,6 +40,21 @@ export function useConsole(): ConsoleData {
   return v;
 }
 
+/** True when the viewport is at most `maxPx` wide. jsdom's matchMedia matches nothing, so tests keep the wide layout. */
+export function useNarrow(maxPx = 767): boolean {
+  const query = `(max-width: ${maxPx}px)`;
+  const [narrow, setNarrow] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia(query).matches);
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia(query);
+    const apply = () => setNarrow(mq.matches);
+    apply();
+    mq.addEventListener('change', apply);
+    return () => mq.removeEventListener('change', apply);
+  }, [query]);
+  return narrow;
+}
+
 /** the status pill of a client in the mock-up's words */
 export function statusOf(c: AdminCustomerDto, grants: AdminGrantDto[] | null | undefined): ClientStatus {
   if (c.accountStatus === 'suspended') return 'suspended';
@@ -71,9 +86,9 @@ export const btnPrimary = 'h-10 whitespace-nowrap rounded-[11px] bg-primary px-4
 export function PageTitle({ title, sub, children }: { title: string; sub: string; children?: ReactNode }) {
   return (
     <div className="flex flex-wrap items-end justify-between gap-4">
-      <div className="flex flex-col gap-1">
-        <h1 className={h1}>{title}</h1>
-        <span className="max-w-[640px] text-[0.875rem] text-muted">{sub}</span>
+      <div className="flex min-w-0 flex-col gap-1">
+        <h1 className={cn(h1, 'break-words')}>{title}</h1>
+        <span className="max-w-[640px] break-words text-[0.875rem] text-muted">{sub}</span>
       </div>
       {children}
     </div>
@@ -128,8 +143,18 @@ export function plural(forms: Record<string, string>, n: number, lang: string): 
   return fill(forms[cat] ?? forms.other!, { n });
 }
 
-export const mb = (v: number, lang: string) => (v >= 1024 ? `${new Intl.NumberFormat(lang, { maximumFractionDigits: 1 }).format(v / 1024)} GB` : `${Math.round(v)} MB`);
-export const pct = (v: number, lang: string) => `${new Intl.NumberFormat(lang, { maximumFractionDigits: 1 }).format(v)}%`;
+const DASH = '—';
+
+/** Megabytes, or gigabytes from 1024 MB. NaN, Infinity and null are an em dash, never “NaN MB” or “∞ GB”. */
+export function mb(v: number | null | undefined, lang: string): string {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return DASH;
+  return v >= 1024 ? `${new Intl.NumberFormat(lang, { maximumFractionDigits: 1 }).format(v / 1024)} GB` : `${Math.round(v)} MB`;
+}
+
+export function pct(v: number | null | undefined, lang: string): string {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return DASH;
+  return `${new Intl.NumberFormat(lang, { maximumFractionDigits: 1 }).format(v)}%`;
+}
 
 /** step path of a series in a 600×h viewBox */
 export function linePath(values: number[], w: number, h: number, max = 100): { line: string; area: string } {

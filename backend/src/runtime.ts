@@ -35,7 +35,7 @@ export interface Built {
 
 /** Składanie zależności z env. `needDocker`: API nie potrzebuje Dockera/Mongo – dostaje implementacje leniwe (nigdy nie wołane). */
 export function buildFromEnv(role: 'api' | 'orchestrator'): Built {
-  const config = loadConfig();
+  const config = loadConfig(process.env, appLog.warn);
   assertProductionConfig(config, { fakes: false }, appLog.warn);
   const redis = new Redis(config.redisUrl, { maxRetriesPerRequest: null });
   const bull = new BullQueue(redis as any);

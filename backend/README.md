@@ -1,4 +1,4 @@
-# GlucoHost – backend (szkic / szkielet)
+# GlucareHub – backend (szkic / szkielet; dawniej GlucoHost)
 
 Backend SaaS do hostowania instancji Nightscout: API klienta i admina, webhooki Stripe, maszyna stanów subskrypcji, orchestrator (provisioning, reconcile, purge, backup).
 TypeScript (Node ≥ 20, ESM), Fastify, PostgreSQL, BullMQ/Redis, Docker (przez własny proxy polityk), MongoDB (współdzielony, baza na tenanta).

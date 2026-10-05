@@ -13,11 +13,12 @@ import { Input } from '@/components/ui/input';
 import { useAuth } from '@/features/auth/AuthContext';
 import { ConfirmDialog } from '@/features/dashboard/dialogs';
 import {
+  accountsIssue,
+  accountsServerIssue,
   builderFillPct,
   changedFields,
   diskFillPct,
   durationPhrase,
-  fitSentence,
   impactSentence,
   limitIssue,
   limitsReady,
@@ -28,14 +29,20 @@ import {
   valuesOf,
   type LimitIssue,
 } from '@/features/admin/limits/model';
+import { formatNumber } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { tl } from '@/lib/i18nHelpers';
 import { btnGhost, btnPrimary, card, mb, useConsole } from './shared';
 
 /* Settings › Limits: a local draft, a debounced capacity preview, and an atomic save. */
 
-const CUSTOM_BOUND = { min: 0, max: 100_000 };
 type Scenario = 'today' | 'seats' | 'custom';
+type AccountsFault = { key: string; issue: LimitIssue; max: number };
+
+/** Finite numbers stay as text. NaN, Infinity and null are an em dash (the sr-only table included). */
+function finiteText(n: number | null | undefined): string {
+  return typeof n === 'number' && Number.isFinite(n) ? String(n) : '—';
+}
 
 const TONE: Record<CapacityStatus, string> = {
   ok: 'border-ok bg-ok-bg text-ok',
@@ -57,7 +64,8 @@ function StatusIcon({ status }: { status: CapacityStatus }) {
 }
 
 /** `mb` is for a non-negative size. A negative remainder (over capacity) keeps the unit of its magnitude. */
-function signedMb(v: number, lang: string): string {
+function signedMb(v: number | null, lang: string): string {
+  if (v == null || !Number.isFinite(v)) return '—';
   return v < 0 ? `−${mb(-v, lang)}` : mb(v, lang);
 }
 
@@ -121,6 +129,8 @@ function LimitsEditor({ settings, onReload }: { settings: AdminSettingsDto & { l
   const [previewKey, setPreviewKey] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<ProblemDetails | null>(null);
   const [errorKey, setErrorKey] = useState<string | null>(null);
+  const [accountsFault, setAccountsFault] = useState<AccountsFault | null>(null);
+  const [deniedKey, setDeniedKey] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<ProblemDetails | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -156,8 +166,8 @@ function LimitsEditor({ settings, onReload }: { settings: AdminSettingsDto & { l
       }
     : null;
   const dirty = draft ? Object.keys(changedFields(saved, draft)).length : ADMIN_LIMIT_FIELDS.filter((f) => shown[f] !== String(saved[f])).length;
-  const customIssue = scenario === 'custom' ? limitIssue(customText, CUSTOM_BOUND) : null;
-  const customN = customIssue === null ? parseWhole(customText) : null;
+  const customIssue = scenario === 'custom' ? accountsIssue(customText) : null;
+  const customN = customIssue === null && scenario === 'custom' ? parseWhole(customText) : null;
   const requestAccounts = scenario === 'seats' ? settings.seats.total : scenario === 'custom' ? customN : null;
   const requestKey = draft && customIssue === null ? JSON.stringify({ limits: valuesOf(draft), accounts: requestAccounts }) : null;
 
@@ -173,10 +183,32 @@ function LimitsEditor({ settings, onReload }: { settings: AdminSettingsDto & { l
           setPreview(p);
           setPreviewKey(key);
           setPreviewError(null);
+          setErrorKey(null);
+          setAccountsFault((cur) => (cur?.key === key ? null : cur));
+          setDeniedKey((cur) => (cur === key ? null : cur));
         },
         (e: unknown) => {
           if (ac.signal.aborted || isAbort(e)) return;
-          setPreviewError(toProblem(e));
+          const p = toProblem(e);
+          if (p.status === 403 && p.code === 'forbidden') {
+            setForcedReadOnly(true);
+            setPreviewError(null);
+            setErrorKey(null);
+            setAccountsFault(null);
+            setDeniedKey(key);
+            return;
+          }
+          const accounts = accountsServerIssue(p);
+          if (accounts) {
+            setAccountsFault({ key, ...accounts });
+            setPreviewError(null);
+            setErrorKey(null);
+            setDeniedKey((cur) => (cur === key ? null : cur));
+            return;
+          }
+          setAccountsFault((cur) => (cur?.key === key ? null : cur));
+          setDeniedKey((cur) => (cur === key ? null : cur));
+          setPreviewError(p);
           setErrorKey(key);
         },
       );
@@ -190,9 +222,11 @@ function LimitsEditor({ settings, onReload }: { settings: AdminSettingsDto & { l
   }, [api, shownKey, scenario, customText, settings.seats.total, retry]);
 
   const version = versionOverride != null && versionOverride > limits.version ? versionOverride : limits.version;
+  const accountsFaultNow = accountsFault?.key === requestKey ? accountsFault : null;
+  const denied = deniedKey === requestKey;
   const fresh = preview && previewKey === requestKey ? preview : null;
   const failed = previewError && errorKey === requestKey ? previewError : null;
-  const previewBusy = requestKey != null && !fresh && !failed;
+  const previewBusy = requestKey != null && !fresh && !failed && !accountsFaultNow && !denied;
   const status = fresh ? overallStatus(fresh) : null;
   const relief = fresh && status === 'over' && draft ? suggestRelief(fresh, draft, bounds) : null;
   const canSave = !readOnly && !busy && dirty > 0 && !!draft && !!fresh && !previewBusy && status !== 'over' && status !== null;
@@ -231,7 +265,7 @@ function LimitsEditor({ settings, onReload }: { settings: AdminSettingsDto & { l
     setSaveError(null);
     try {
       const res = await api.updateAdminLimits({ version, ...changedFields(saved, draft) });
-      setApplied(res.limits);
+      setApplied({ ...res.value, bounds: limits.bounds, defaults: limits.defaults, version: res.version });
       setText(null);
       setStale(false);
       setServerErr({});
@@ -281,7 +315,7 @@ function LimitsEditor({ settings, onReload }: { settings: AdminSettingsDto & { l
         <span className="text-[0.75rem] text-muted tabular-nums" data-testid="lim-version">{t('lim_version', { n: version })}</span>
       </div>
       {mode === 'mock' ? <p className="m-0 text-[0.75rem] text-muted" data-testid="lim-mock">{t('lim_mock')}</p> : null}
-      {readOnly ? <p id="lim-readonly" className="m-0 text-[0.8rem] leading-relaxed text-muted" data-testid="lim-readonly">{t('lim_readonly')}</p> : null}
+      {readOnly ? <p id="lim-readonly" role="status" className="m-0 text-[0.8rem] leading-relaxed text-muted" data-testid="lim-readonly">{t('lim_readonly')}</p> : null}
 
       <div className="grid items-start gap-6 lg:grid-cols-2">
         <div>
@@ -365,6 +399,7 @@ function LimitsEditor({ settings, onReload }: { settings: AdminSettingsDto & { l
           customText={customText}
           setCustomText={setCustomText}
           customIssue={customIssue}
+          accountsFault={scenario === 'custom' ? accountsFaultNow : null}
           preview={fresh}
           busy={previewBusy && !fresh}
           error={failed}
@@ -470,8 +505,16 @@ function LimitField({
   );
 }
 
+function accountsErrorText(t: TFunction, lang: string, local: LimitIssue | null, server: AccountsFault | null): string | null {
+  if (local === 'type' || local === 'min') return issueText(t, local, 0, 0);
+  if (!server) return null;
+  if (server.issue === 'max') return tl(t, 'lim_err_max', { max: formatNumber(server.max, lang, 0) });
+  if (server.issue === 'min') return tl(t, 'lim_err_min', { min: 0 });
+  return tl(t, 'lim_err_type');
+}
+
 function PreviewPanel({
-  labelOf, scenario, setScenario, customText, setCustomText, customIssue, preview, busy, error, onRetry,
+  labelOf, scenario, setScenario, customText, setCustomText, customIssue, accountsFault, preview, busy, error, onRetry,
 }: {
   labelOf: (f: AdminLimitField) => string;
   scenario: Scenario;
@@ -479,6 +522,7 @@ function PreviewPanel({
   customText: string;
   setCustomText: (s: string) => void;
   customIssue: LimitIssue | null;
+  accountsFault: AccountsFault | null;
   preview: AdminLimitsPreviewDto | null;
   busy: boolean;
   error: ProblemDetails | null;
@@ -486,11 +530,12 @@ function PreviewPanel({
 }) {
   const { t, i18n } = useTranslation();
   const lang = i18n.language;
+  const accountsError = accountsErrorText(t, lang, customIssue, accountsFault);
   const status = preview ? overallStatus(preview) : null;
   const disk = preview ? diskFillPct(preview) : null;
   const builders = preview ? builderFillPct(preview) : null;
   return (
-    <div className="flex flex-col gap-3 rounded-xl border border-border bg-surface2/40 p-4" aria-labelledby="lim-panel-h" data-testid="lim-panel">
+    <div className="relative flex flex-col gap-3 rounded-xl border border-border bg-surface2/40 p-4" aria-labelledby="lim-panel-h" data-testid="lim-panel">
       <h3 id="lim-panel-h" className="m-0 text-[1rem] font-extrabold">{t('lim_panel')}</h3>
       <fieldset className="m-0 border-0 p-0">
         <legend className="mb-1 text-[0.8rem] font-semibold">{t('lim_scenario')}</legend>
@@ -512,20 +557,29 @@ function PreviewPanel({
         </div>
       </fieldset>
       {scenario === 'custom' ? (
-        <Field id="lim-custom" label={t('lim_custom_h')} error={customIssue ? issueText(t, customIssue, CUSTOM_BOUND.min, CUSTOM_BOUND.max) : undefined}>
-          {(p) => (
-            <Input
-              {...p}
-              type="text"
-              inputMode="numeric"
-              autoComplete="off"
-              value={customText}
-              onChange={(e) => setCustomText(e.target.value)}
-              className="w-32 tabular-nums"
-              data-testid="lim-custom-accounts"
-            />
-          )}
-        </Field>
+        <div>
+          <Field id="lim-custom" label={t('lim_custom_h')} error={undefined}>
+            {(p) => (
+              <Input
+                {...p}
+                aria-describedby={[p['aria-describedby'], accountsError ? 'lim-accounts-alert' : null].filter(Boolean).join(' ') || undefined}
+                aria-invalid={accountsError ? true : undefined}
+                type="text"
+                inputMode="numeric"
+                autoComplete="off"
+                value={customText}
+                onChange={(e) => setCustomText(e.target.value)}
+                className="w-32 tabular-nums"
+                data-testid="lim-custom-accounts"
+              />
+            )}
+          </Field>
+          {accountsError ? (
+            <div id="lim-accounts-alert" role="alert" data-testid="lim-error-accounts" className="mt-1">
+              <FieldError>{accountsError}</FieldError>
+            </div>
+          ) : null}
+        </div>
       ) : null}
       {busy ? (
         <p className="m-0 text-[0.85rem] text-muted" role="status" data-testid="lim-loading">{t('lim_loading')}</p>
@@ -545,98 +599,93 @@ function PreviewPanel({
           <p className="m-0 text-[0.85rem] leading-relaxed" data-testid="lim-summary">{limitsSummary(t, lang, preview)}</p>
           {preview.assumptions.accounts === 0 ? <p className="m-0 text-[0.8rem] text-muted">{t('lim_empty')}</p> : null}
           <p className="m-0 text-[0.75rem] leading-relaxed text-muted">
-            {t('lim_avg_apk', { mb: preview.assumptions.avgApkMb.value })}
+            {t('lim_avg_apk', { mb: formatNumber(preview.assumptions.avgApkMb.value, lang, 1) })}
             {preview.assumptions.avgApkMb.source === 'assumed' ? <span data-testid="lim-assumed-apk"> — {t('lim_assumed')}</span> : null}
             {'. '}
-            {t('lim_avg_build', { min: preview.assumptions.avgBuildMinutes.value })}
+            {t('lim_avg_build', { min: formatNumber(preview.assumptions.avgBuildMinutes.value, lang, 1) })}
             {preview.assumptions.avgBuildMinutes.source === 'assumed' ? <span data-testid="lim-assumed-build"> — {t('lim_assumed')}</span> : null}
             {'. '}
-            {t('lim_concurrency', { n: preview.assumptions.builderConcurrency })}
+            {t('lim_concurrency', { n: formatNumber(preview.assumptions.builderConcurrency, lang, 0) })}
             {'. '}
-            {t('lim_window', { start: preview.assumptions.buildWindow.start, end: preview.assumptions.buildWindow.end, tz: preview.assumptions.buildWindow.timeZone })}
+            {t('lim_window', { start: preview.assumptions.buildWindow.start, end: preview.assumptions.buildWindow.end, tz: preview.assumptions.buildWindow.tz })}
           </p>
 
           <h4 className="m-0 text-[0.85rem] font-bold">{t('lim_disk')}</h4>
-          {preview.disk.status === 'unknown' || !disk ? (
+          {preview.disk.status === 'unknown' ? (
             <p className="m-0 text-[0.8rem] text-muted">{t('lim_status_unknown')}</p>
           ) : (
             <>
-              <Meter label={t('lim_disk')} now={disk.now} worst={disk.worst} status={preview.disk.status} />
+              {disk ? <Meter label={t('lim_disk')} now={disk.now} worst={disk.worst} status={preview.disk.status} /> : null}
               <p className="m-0 text-[0.8rem] text-muted">
-                {t('lim_disk_now', { now: mb(preview.disk.currentUsedMb ?? 0, lang) })}
+                {t('lim_disk_now', { now: mb(preview.disk.currentUsedMb, lang) })}
                 {' · '}
-                {t('lim_disk_worst', { worst: mb(preview.disk.worstCaseMb ?? 0, lang) })}
+                {t('lim_disk_worst', { worst: mb(preview.disk.worstCaseMb, lang) })}
                 {' · '}
-                {t('lim_disk_free', { free: signedMb(preview.disk.freeAfterWorstCaseMb ?? 0, lang) })}
+                {t('lim_disk_free', { free: signedMb(preview.disk.freeAfterWorstCaseMb, lang) })}
               </p>
             </>
           )}
 
           <h4 className="m-0 text-[0.85rem] font-bold">{t('lim_builders')}</h4>
-          {builders == null || preview.builders.worstCaseMinutes == null ? (
-            <p className="m-0 text-[0.8rem] text-muted">{t('lim_status_unknown')}</p>
-          ) : (
-            <>
-              <Meter label={t('lim_builders')} now={null} worst={builders} status={preview.builders.status} />
-              <p className="m-0 text-[0.8rem] leading-relaxed text-muted">
-                {t('lim_build_line', { used: preview.builders.worstCaseMinutes, window: preview.builders.windowMinutes })}
-              </p>
-              {preview.builders.fitsAccounts != null ? <p className="m-0 text-[0.8rem] leading-relaxed">{fitSentence(t, lang, preview.builders.fitsAccounts)}</p> : null}
-              {preview.builders.windowMinutes != null && preview.builders.worstCaseMinutes > preview.builders.windowMinutes ? (
-                <p className="m-0 text-[0.8rem] leading-relaxed">{t('lim_hours', { duration: durationPhrase(t, lang, preview.builders.worstCaseMinutes) })}</p>
-              ) : null}
-            </>
-          )}
+          {builders != null ? <Meter label={t('lim_builders')} now={null} worst={builders} status={preview.builders.status} /> : null}
+          <p className="m-0 text-[0.8rem] leading-relaxed text-muted">
+            {t('lim_build_line', { used: formatNumber(preview.builders.worstCaseMinutes, lang, 1), window: formatNumber(preview.builders.windowMinutes, lang, 0) })}
+          </p>
+          {Number.isFinite(preview.builders.worstCaseMinutes) && preview.builders.worstCaseMinutes > preview.builders.windowMinutes ? (
+            <p className="m-0 text-[0.8rem] leading-relaxed">{t('lim_hours', { duration: durationPhrase(t, lang, preview.builders.worstCaseMinutes) })}</p>
+          ) : null}
 
           <h4 className="m-0 text-[0.85rem] font-bold">{t('lim_data')}</h4>
           <p className="m-0 text-[0.8rem] text-muted">
-            {t('lim_disk_now', { now: mb(preview.dataAfterSuspend.currentMb ?? 0, lang) })}
+            {t('lim_disk_now', { now: mb(preview.dataAfterSuspend.currentMb, lang) })}
             {' · '}
-            {t('lim_disk_worst', { worst: mb(preview.dataAfterSuspend.worstCaseMb ?? 0, lang) })}
+            {t('lim_disk_worst', { worst: mb(preview.dataAfterSuspend.worstCaseMb, lang) })}
           </p>
           <p className="m-0 text-[0.75rem] leading-relaxed text-muted">{t('lim_keep')}</p>
 
           <h4 className="m-0 text-[0.85rem] font-bold">{t('lim_impact_h')}</h4>
           <p className="m-0 text-[0.85rem]" data-testid="lim-impact">{impactSentence(t, lang, preview.impacted.accountsOverNewLimits)}</p>
-          {ADMIN_LIMIT_FIELDS.some((f) => (preview.impacted.byLimit[f] ?? 0) > 0) ? (
+          {ADMIN_LIMIT_FIELDS.some((f) => preview.impacted.byLimit[f] > 0) ? (
             <ul className="m-0 list-disc pl-5 text-[0.8rem]">
-              {ADMIN_LIMIT_FIELDS.filter((f) => (preview.impacted.byLimit[f] ?? 0) > 0).map((f) => (
-                <li key={f}>{t('lim_by', { label: labelOf(f), n: preview.impacted.byLimit[f] ?? 0 })}</li>
+              {ADMIN_LIMIT_FIELDS.filter((f) => preview.impacted.byLimit[f] > 0).map((f) => (
+                <li key={f}>{t('lim_by', { label: labelOf(f), n: preview.impacted.byLimit[f] })}</li>
               ))}
             </ul>
           ) : null}
 
-          <table className="sr-only">
-            <caption>{t('lim_table')}</caption>
-            <thead>
-              <tr>
-                <th>{t('lim_th_measure')}</th>
-                <th>{t('lim_th_now')}</th>
-                <th>{t('lim_th_worst')}</th>
-                <th>{t('lim_th_status')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th>{t('lim_disk')}</th>
-                <td>{preview.disk.currentUsedMb ?? '—'}</td>
-                <td>{preview.disk.worstCaseMb ?? '—'}</td>
-                <td>{tl(t, `lim_status_${preview.disk.status}`)}</td>
-              </tr>
-              <tr>
-                <th>{t('lim_builders')}</th>
-                <td>—</td>
-                <td>{preview.builders.worstCaseMinutes ?? '—'}</td>
-                <td>{tl(t, `lim_status_${preview.builders.status}`)}</td>
-              </tr>
-              <tr>
-                <th>{t('lim_data')}</th>
-                <td>{preview.dataAfterSuspend.currentMb ?? '—'}</td>
-                <td>{preview.dataAfterSuspend.worstCaseMb ?? '—'}</td>
-                <td>—</td>
-              </tr>
-            </tbody>
-          </table>
+          <div className="sr-clip" data-testid="lim-figures">
+            <table>
+              <caption>{t('lim_table')}</caption>
+              <thead>
+                <tr>
+                  <th>{t('lim_th_measure')}</th>
+                  <th>{t('lim_th_now')}</th>
+                  <th>{t('lim_th_worst')}</th>
+                  <th>{t('lim_th_status')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th>{t('lim_disk')}</th>
+                  <td>{finiteText(preview.disk.currentUsedMb)}</td>
+                  <td>{finiteText(preview.disk.worstCaseMb)}</td>
+                  <td>{tl(t, `lim_status_${preview.disk.status}`)}</td>
+                </tr>
+                <tr>
+                  <th>{t('lim_builders')}</th>
+                  <td>—</td>
+                  <td>{finiteText(preview.builders.worstCaseMinutes)}</td>
+                  <td>{tl(t, `lim_status_${preview.builders.status}`)}</td>
+                </tr>
+                <tr>
+                  <th>{t('lim_data')}</th>
+                  <td>{finiteText(preview.dataAfterSuspend.currentMb)}</td>
+                  <td>{finiteText(preview.dataAfterSuspend.worstCaseMb)}</td>
+                  <td>—</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </>
       ) : null}
     </div>
@@ -644,8 +693,9 @@ function PreviewPanel({
 }
 
 function Meter({ label, now, worst, status }: { label: string; now: number | null; worst: number; status: CapacityStatus }) {
-  const width = Math.max(0, Math.min(100, worst));
-  const mark = now == null ? null : Math.max(0, Math.min(100, now));
+  const safeWorst = Number.isFinite(worst) ? worst : 0;
+  const width = Math.max(0, Math.min(100, safeWorst));
+  const mark = now == null || !Number.isFinite(now) ? null : Math.max(0, Math.min(100, now));
   return (
     <div
       role="progressbar"
@@ -653,7 +703,7 @@ function Meter({ label, now, worst, status }: { label: string; now: number | nul
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(width)}
-      aria-valuetext={`${label}: ${Math.round(worst)}%`}
+      aria-valuetext={`${label}: ${Math.round(safeWorst)}%`}
       className="relative h-3 overflow-hidden rounded-lg border border-border bg-surface"
     >
       <div className={cn('h-full', BAR[status])} style={{ width: `${width}%` }} />

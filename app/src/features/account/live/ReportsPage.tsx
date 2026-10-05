@@ -335,7 +335,7 @@ function Export({ rep, T }: { rep: ReportDto; T: JournalText }) {
       const url = URL.createObjectURL(new Blob([text.startsWith('\ufeff') ? text : `\ufeff${text}`], { type: 'text/csv;charset=utf-8' }));
       const a = document.createElement('a');
       a.href = url;
-      a.download = `glucohost-${rep.subdomain ?? 'raport'}-${rep.days}d.csv`;
+      a.download = `glucarehub-${rep.subdomain ?? 'raport'}-${rep.days}d.csv`;
       document.body.appendChild(a);
       a.click();
       a.remove();

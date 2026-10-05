@@ -30,8 +30,6 @@ const APP = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const ALLOWED_GLUCOHOST_IDENTIFIERS = [
   'admin@glucohost.example',
   'glucohost-backup.sh',
-  'glucohost-clients.csv',
-  'glucohost-${',
   'GlucoHostBot',
   'glucohost:api-mode-guard',
 ] as const;

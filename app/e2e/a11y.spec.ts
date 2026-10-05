@@ -105,7 +105,7 @@ test.describe('no horizontal overflow – German (longest words)', () => {
           document.documentElement.dataset['theme'] = th;
         }, theme);
         await page.setViewportSize({ width, height: 900 });
-        const routes = ['/', '/pricing', '/order/1', '/order/2', '/status', '/terms', '/privacy', '/emails', '/login', '/dashboard/people?mock=suspended', '/dashboard/people?mock=pastdue', '/dashboard?mock=active', '/dashboard?mock=trial', '/dashboard/billing?mock=active', '/dashboard/today?mock=active', '/dashboard/journal?mock=active', '/dashboard/alerts?mock=active', '/dashboard/share?mock=active', '/dashboard/reports?mock=active', '/admin?mock=admin', '/admin/clients?mock=admin', '/admin/resources?mock=admin', '/admin/grants?mock=admin', '/admin/payments?mock=admin', '/admin/builds?mock=admin', '/admin/logs?mock=admin', '/admin/settings?mock=admin', '/admin/pricing?mock=admin', '/admin/login', '/payment/return?ctx=order&canceled=1', '/waitlist'];
+        const routes = ['/', '/pricing', '/order/1', '/order/2', '/status', '/terms', '/privacy', '/emails', '/login', '/dashboard/people?mock=suspended', '/dashboard/people?mock=pastdue', '/dashboard?mock=active', '/dashboard?mock=trial', '/dashboard/billing?mock=active', '/dashboard/today?mock=active', '/dashboard/journal?mock=active', '/dashboard/alerts?mock=active', '/dashboard/share?mock=active', '/dashboard/reports?mock=plus', '/admin?mock=admin', '/admin/clients?mock=admin', '/admin/resources?mock=admin', '/admin/grants?mock=admin', '/admin/payments?mock=admin', '/admin/builds?mock=admin', '/admin/logs?mock=admin', '/admin/settings?mock=admin', '/admin/pricing?mock=admin', '/admin/login', '/payment/return?ctx=order&canceled=1', '/waitlist'];
         for (const r of routes) {
           await page.goto(r);
           await expect(page.locator('html')).toHaveAttribute('lang', 'de');
@@ -248,12 +248,12 @@ test.describe('axe – account screens on real data (Start, Today, Plan & invoic
     ['billing (trial)', '/dashboard/billing?mock=trial', 'billing-strip'],
     ['billing (active)', '/dashboard/billing?mock=active', 'billing-history'],
     ['journal', '/dashboard/journal?mock=active', 'journal-analysis'],
-    ['reports', '/dashboard/reports?mock=active', 'reports-agp'],
+    ['reports', '/dashboard/reports?mock=plus', 'reports-agp'],
     ['therapy', '/dashboard/therapy?mock=active', 'therapy-profile'],
-    ['aaps', '/dashboard/aaps?mock=active', 'aaps-overview'],
+    ['aaps', '/dashboard/aaps?mock=plus', 'aaps-overview'],
     ['sources', '/dashboard/sources?mock=active', 'sources-list'],
     ['meals', '/dashboard/meals?mock=meals', 'meals-compare'],
-    ['meals (empty)', '/dashboard/meals?mock=active', 'meals-empty'],
+    ['meals (empty)', '/dashboard/meals?mock=plus', 'meals-empty'],
     ['sources (error)', '/dashboard/sources?mock=source-error', 'source-alert'],
     ['gear', '/dashboard/gear?mock=gear', 'gear-history'],
     ['gear (not counted)', '/dashboard/gear?mock=active', 'gear-supplies'],
@@ -320,12 +320,12 @@ test.describe('axe – AAPS: builder banner, phone link instead of a QR, version
         document.documentElement.dataset['theme'] = th;
       }, theme);
       await page.setViewportSize({ width: 390, height: 900 });
-      await page.goto('/dashboard/aaps?mock=active,aaps-builder-off');
+      await page.goto('/dashboard/aaps?mock=plus,aaps-builder-off');
       await expect(page.getByTestId('aaps-unavailable')).toBeVisible();
       expect(await axe(page)).toEqual([]);
       await noHorizontalOverflow(page);
 
-      await page.goto('/dashboard/aaps?mock=active');
+      await page.goto('/dashboard/aaps?mock=plus');
       await expect(page.getByTestId('aaps-overview')).toBeVisible();
       await page.getByTestId('aaps-demo').getByRole('button', { name: 'Ready', exact: true }).click();
       await expect(page.getByTestId('aaps-done')).toBeVisible();

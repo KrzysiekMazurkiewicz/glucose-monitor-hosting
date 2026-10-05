@@ -217,6 +217,24 @@
   @apply sr-only;
 }
 
+/*
+ * Screen-reader only, without widening the page.
+ * `sr-only` on a <table> does not stick: the table's min-content width ignores width:1px
+ * and the absolute box grows the document (PL/DE/EN by different amounts).
+ * Clip a non-table wrapper instead. The table stays in the accessibility tree.
+ */
+.sr-clip {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  border: 0;
+  white-space: nowrap;
+}
+
 @utility wrap {
   @apply mx-auto w-full max-w-[1160px] px-4 sm:px-5;
 }

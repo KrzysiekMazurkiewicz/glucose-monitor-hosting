@@ -261,6 +261,18 @@ export async function assertEntitled(db: Queryable, subscriptionId: string, feat
   }
 }
 
+/**
+ * 403 `screen_not_entitled`, gdy TA subskrypcja nie ma ekranu menu konta jako funkcji planu (`screen_<klucz>`: z planu, z grantu albo zachowanej do końca
+ * opłaconego okresu). Wspólne sprawdzenie dla tras API nowych ekranów (ICE, leki i pomiary, tryby): menu ukrywa ekran tylko w interfejsie, więc serwer
+ * sprawdza sam przy KAŻDYM odczycie i zapisie danych ekranu.
+ */
+export async function assertScreenEntitled(db: Queryable, subscriptionId: string, screen: string, now: Date): Promise<void> {
+  const key = `screen_${screen}`;
+  if (!(await hasEntitlement(db, subscriptionId, key, now))) {
+    throw new ProblemError(403, 'screen_not_entitled', `This subscription does not include the ${screen} screen`, { feature: key });
+  }
+}
+
 /** Wstawia brakujące funkcje planu. Nie rusza retained ani grant. */
 export async function materializePlanFeatures(db: Queryable, subscriptionId: string, keys: string[], now: Date): Promise<void> {
   for (const key of keys) {
@@ -292,6 +304,25 @@ export async function replacePlanFeatures(db: Queryable, subscriptionId: string,
 
 export async function dropRetained(db: Queryable, subscriptionId: string): Promise<void> {
   await db.query(`DELETE FROM subscription_entitlements WHERE subscription_id=$1 AND source='retained'`, [subscriptionId]);
+}
+
+/**
+ * Anulowanie odnowienia: zachowane funkcje (retained) działają do końca opłaconego okresu, nic nie znika przed końcem umowy.
+ * Bez daty końca okresu termin = teraz (nie ma za co dłużej trzymać).
+ */
+export async function limitRetainedToPeriod(db: Queryable, subscriptionId: string, periodEnd: Date | null, now: Date): Promise<void> {
+  await db.query(
+    `UPDATE subscription_entitlements SET valid_until = COALESCE($2::timestamptz, $3::timestamptz) WHERE subscription_id=$1 AND source='retained'`,
+    [subscriptionId, periodEnd, now],
+  );
+}
+
+/** Wznowienie odnowienia: zachowane funkcje, które jeszcze działają, znów nie mają terminu. Wygasłych nie wskrzesza. */
+export async function unlimitRetained(db: Queryable, subscriptionId: string, now: Date): Promise<void> {
+  await db.query(
+    `UPDATE subscription_entitlements SET valid_until=NULL WHERE subscription_id=$1 AND source='retained' AND valid_until > $2`,
+    [subscriptionId, now],
+  );
 }
 
 export async function syncGrantFeatures(db: Queryable, subscriptionId: string, grantPlan: 'hosting' | 'plus', now: Date): Promise<void> {
@@ -456,12 +487,12 @@ export const planPatch = z.object({
   recommended: z.boolean().optional(),
   trialDays: z.number().int().min(1).max(90).optional(),
   prices: z.array(priceInput).max(12).optional(),
-  features: z.array(z.string().min(1).max(40)).max(20).optional(),
+  features: z.array(z.string().min(1).max(40)).max(40).optional(),
   featureRemoval: z.enum(['retain', 'end_of_period']).optional(),
 }).strict();
 
 export const featurePreviewBody = z.object({
-  features: z.array(z.string().min(1).max(40)).max(20),
+  features: z.array(z.string().min(1).max(40)).max(40),
   featureRemoval: z.enum(['retain', 'end_of_period']).optional(),
 }).strict();
 

@@ -125,7 +125,7 @@ import { DEFAULT_LIFE, gearView, SUPPLY_ITEMS, type MockSupplies } from './gear'
 import { mockGlucose } from './glucose';
 import { addDays, emptyShifts, sharedViewOf, shiftsView, todayLocal, type MockShareLink } from './care';
 import { activityOf, buildsOf, clientOf, grantFrom, instancesOf, MOCK_SEAT_HARDWARE, paymentsOf, revenueOf, seedConsole, serversOf, settingsOf, webhooksOf, type MockConsole } from './adminConsole';
-import { countActiveAccounts, limitWriteErrors, limitsState, mergeLimits, previewAdminLimits, type LimitsProbe } from './adminLimits';
+import { accountFieldError, countActiveAccounts, limitValues, limitWriteErrors, limitsState, mergeLimits, previewAdminLimits, type LimitsProbe } from './adminLimits';
 import { AAPS_KEYS_MAX, AAPS_REFRESH_MIN_MS, adminWindowDto, mockNextWindowStart, mockWindowOpen, AAPS_CONSENT_VERSION, AAPS_VERSIONS, demoAaps, downloadDto, listBuilds, liveBuild, newBuild, newKey, seedAaps, stateOf, versionsDto, type MockAaps } from './aaps';
 import { buildCsv, buildJournal, buildMealCards, buildReport, buildTherapy, checkEntry, loopMealAt, normalizeTags, tzOf, unitsOf } from './journal';
 import { PAYMENT_METHOD_TYPES, canTransition } from '../types';
@@ -765,9 +765,16 @@ export class MockApi implements GlucoApi {
     });
   }
 
+  /**
+   * GET /v1/me/subscription. `entitlements[]` is what the account menu reads.
+   * `screen_*` keys are mocked here until the backend `features` table lists them;
+   * `aaps_build` is the real AAPS key.
+   */
   async getSubscription(o?: CallOptions & { subscriptionId?: string }): Promise<SubscriptionDto> {
     await this.gate(o);
-    return structuredClone(this.sub(o?.subscriptionId));
+    const sub = structuredClone(this.sub(o?.subscriptionId));
+    sub.entitlements ??= [];
+    return sub;
   }
 
   private startCheckout(kind: CheckoutKind, method: PaymentMethodType, plan: ResolvedOffer, billingMode: CheckoutRec['billingMode'], promoCode?: string): PaymentInfoDto {
@@ -2480,18 +2487,32 @@ export class MockApi implements GlucoApi {
     const { version: _version, ...patch } = body;
     const invalid = limitWriteErrors(patch);
     if (invalid) fail('validation_failed', 422, 'Limit is out of range', invalid);
-    const values = mergeLimits(current, patch);
+    const values = limitValues(mergeLimits(current, patch));
     const next = limitsState(values, current.version + 1);
     this.db.adminLimits = { values, version: next.version };
     this.adminLog('Limity instancji zapisane', '');
     this.persist(this.db);
-    return { limits: structuredClone(next) };
+    return { value: structuredClone(values), version: next.version };
   }
 
   async previewAdminLimits(body: AdminLimitsPreviewRequest, o?: CallOptions): Promise<AdminLimitsPreviewDto> {
     await this.gate(o);
     this.requireAdmin();
     this.csrfCheck();
+    if ((this.db.adminStaffRole ?? 'owner') !== 'owner') fail('forbidden', 403, 'Only an administrator can change these limits');
+    const errors: FieldProblem[] = [];
+    if (body.accounts !== undefined) {
+      const err = accountFieldError(body.accounts);
+      if (err) errors.push(err);
+    }
+    const invalid = body.limits ? limitWriteErrors(body.limits) : null;
+    if (invalid) errors.push(...invalid.errors);
+    if (errors.length) {
+      fail('validation_failed', 422, 'Limit value is out of range', {
+        errors,
+        ...(invalid?.bounds && Object.keys(invalid.bounds).length ? { bounds: invalid.bounds } : {}),
+      });
+    }
     const saved = this.currentLimits();
     const probe: LimitsProbe = this.db.limitsProbe ?? 'measured';
     return previewAdminLimits({
@@ -2657,12 +2678,19 @@ export class MockApi implements GlucoApi {
         status: (i === 4 ? 'partial' : 'ok') as 'partial' | 'ok', error: i === 4 ? 'google_drive: upload timed out' : null,
         targets: i === 4 ? [both[0]!, { name: 'google_drive' as const, status: 'error' as const, error: 'upload timed out' }] : both,
       }));
+      // the six elements in the order of the contract (HostBackupPanel.components); `detail` of config is what the backup script writes when all is well
+      const part = (code: HostBackupPanelDto['components'][number]['code'], last: string, detail: string | null = null) => ({ code, status: 'ok' as const, last_ok_utc: last, detail });
       this.db.hostBackups = {
         configured: true, updated_at: backups[0]!.created_at, stale: false,
         last_restore_test: { at: at(2), ok: true, detail: 'pg_restore --list i mongorestore --dryRun: OK' },
         backups, pending_requests: [],
         last_run: { kind: 'daily', started_utc: at(0), finished_utc: new Date(Date.parse(at(0)) + 6 * 60_000).toISOString(), status: 'ok', error: null },
         last_request: null, storage: { external_disk: 'ok', google_drive: 'ok' },
+        components: [
+          part('postgres', at(0)), part('mongo', at(0)), part('config', at(0), 'config, vault i katalog stosu w snapshotcie'),
+          part('local_disk', at(0)), part('google_drive', at(0)), part('restore_test', at(2)),
+        ],
+        disasterRecovery: { ready: true, missing: [] },
       };
     }
     return this.db.hostBackups;

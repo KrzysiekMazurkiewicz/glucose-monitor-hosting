@@ -4,6 +4,7 @@ import type { BillingPeriod, Currency, DataSourceType, GlucoseUnits, NsLanguage,
 import type { LangCode } from '@/config';
 import { isLang } from '@/i18n';
 import { NS_DEFAULT_THRESHOLDS_MGDL, THRESHOLD_KEYS, convertDisplay, mgdlToDisplay, type SettingsIssue, type ThresholdKey } from '@/lib/instanceSettings';
+import { emitSessionExpired } from '@/lib/sessionEvents';
 import { readJson, session, writeJson } from '@/lib/storage';
 
 export interface Consents {
@@ -134,6 +135,16 @@ interface WizardCtx {
    */
   signedUp: string | null;
   setSignedUp: (email: string | null) => void;
+  /**
+   * The session behind `signedUp` is gone (GET /v1/me or POST /v1/checkout answered 401: expired, or the account was deleted).
+   * Drops `accountCreated` (the only session-dependent value in the draft) so the next order signs up again, raises
+   * `sessionLost` (memory only) so step 2 explains why the customer is back there, and tells AuthContext the cookie is dead
+   * so "add another instance" does not bounce them off the account step.
+   */
+  dropSession: () => void;
+  /** true after `dropSession` until the customer continues from step 2 (or the wizard is reset) */
+  sessionLost: boolean;
+  dismissSessionLost: () => void;
   /** 422 invalid_instance_settings from POST /v1/checkout (step 4) – shown at the fields when the customer is sent back to step 3 */
   serverIssues: SettingsIssue[] | null;
   setServerIssues: (i: SettingsIssue[] | null) => void;
@@ -166,6 +177,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   const [secrets, setSecrets] = useState<Secrets>(emptySecrets);
   const [serverIssues, setServerIssues] = useState<SettingsIssue[] | null>(null);
   const [serverSubdomainReason, setServerSubdomainReason] = useState<string | null>(null);
+  const [sessionLost, setSessionLost] = useState(false);
 
   // Currency starts as the API hint (`suggestedCurrency`), applied once plans load. A choice the customer makes stays.
   const draft = stored;
@@ -206,7 +218,14 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     });
   }, []);
   const setSignedUp = useCallback((email: string | null) => setDraft((d) => ({ ...d, accountCreated: email })), []);
+  const dropSession = useCallback(() => {
+    setDraft((d) => ({ ...d, accountCreated: null }));
+    setSessionLost(true);
+    emitSessionExpired();
+  }, []);
+  const dismissSessionLost = useCallback(() => setSessionLost(false), []);
   const reset = useCallback(() => {
+    setSessionLost(false);
     setSecrets(emptySecrets());
     setServerIssues(null);
     setServerSubdomainReason(null);
@@ -214,8 +233,8 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   }, [i18n.language]);
 
   const value = useMemo<WizardCtx>(
-    () => ({ draft, secrets, update, updateConsents, setSecret, setUnits, setThreshold, setAlarm, reset, signedUp: draft.accountCreated, setSignedUp, serverIssues, setServerIssues, serverSubdomainReason, setServerSubdomainReason }),
-    [draft, secrets, update, updateConsents, setSecret, setUnits, setThreshold, setAlarm, reset, setSignedUp, serverIssues, serverSubdomainReason],
+    () => ({ draft, secrets, update, updateConsents, setSecret, setUnits, setThreshold, setAlarm, reset, signedUp: draft.accountCreated, setSignedUp, dropSession, sessionLost, dismissSessionLost, serverIssues, setServerIssues, serverSubdomainReason, setServerSubdomainReason }),
+    [draft, secrets, update, updateConsents, setSecret, setUnits, setThreshold, setAlarm, reset, setSignedUp, dropSession, sessionLost, dismissSessionLost, serverIssues, serverSubdomainReason],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

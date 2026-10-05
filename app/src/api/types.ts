@@ -56,7 +56,7 @@ export type SuspensionReason = 'payment' | 'admin';
 
 export type ProblemCode =
   | 'validation_error'
-  /** 422 when a value is outside a server limit. PUT /v1/admin/settings/seats: `errors[].field` is `total`, `code` is `min` or `max`. PUT /v1/admin/settings/limits: `errors[].field` is a limit name, `code` is `min`, `max` or `type`. */
+  /** 422 when a value is outside a server limit. PUT /v1/admin/settings/seats: `errors[].field` is `total`, `code` is `min` or `max`. PUT /v1/admin/settings/limits and POST …/limits/preview: `errors[].field` is a limit name, `code` is `min`, `max` or `type`. Preview `accounts` above 1_000_000: `errors[{ field: 'accounts', code: 'max' }]`. */
   | 'validation_failed'
   /** 409 PUT /v1/admin/settings/limits: the `version` in the body is not the current one. `version` on the problem is the current one. */
   | 'stale_version'
@@ -188,7 +188,7 @@ export interface ProblemDetails {
   /** client-side: value of the `X-Request-Id` response header (set by the HTTP adapter) – what a customer quotes to support; only meaningful for 5xx */
   requestId?: string;
   errors?: FieldProblem[];
-  /** 422 `validation_failed` on PUT /v1/admin/settings/limits: bounds of the fields that failed. */
+  /** 422 `validation_failed` on PUT /v1/admin/settings/limits and POST …/limits/preview: bounds of the limit fields that failed. Not set for `accounts`. */
   bounds?: Partial<Record<AdminLimitField, AdminLimitBound>>;
   /** 409 `stale_version`: the limits version currently stored. */
   version?: number;
@@ -1405,9 +1405,19 @@ export interface AdminLimitsState extends AdminLimitValues {
 /** PUT /v1/admin/settings/limits – only the fields to change, plus the required version. */
 export type AdminLimitsUpdate = Partial<AdminLimitValues> & { version: number };
 
-/** 200 from PUT /v1/admin/settings/limits. */
+/**
+ * Integer ceiling for `accounts` on POST /v1/admin/settings/limits/preview (OpenAPI).
+ * The UI does not clip to this. Above it the server answers 422 `validation_failed`.
+ */
+export const PREVIEW_ACCOUNTS_MAX = 1_000_000;
+
+/**
+ * 200 from PUT /v1/admin/settings/limits.
+ * OpenAPI schema `AdminLimitsState`: `{ value, version }` — not `{ limits }` and not the GET settings object.
+ */
 export interface AdminLimitsUpdateResult {
-  limits: AdminLimitsState;
+  value: AdminLimitValues;
+  version: number;
 }
 
 export type CapacityStatus = 'ok' | 'warn' | 'over' | 'unknown';
@@ -1425,8 +1435,10 @@ export interface AdminLimitsPreviewRequest {
 }
 
 /**
- * Capacity preview. The server computes every figure. `fitsAccounts` is how many accounts of this shape
- * fit in the night window (the UI only displays it). Null numbers and status `unknown` mean “not measured”.
+ * Capacity preview (OpenAPI `AdminLimitsPreview`, on `main` via PR #71). The server computes every figure.
+ * `disk.currentUsedMb` and `disk.worstCaseMb` are always numbers. Null is only `diskTotalMb`,
+ * `diskFreeMb` and `freeAfterWorstCaseMb`. `disk.status` is `unknown` when free space could not be read.
+ * `impacted.byLimit` always has all five keys.
  */
 export interface AdminLimitsPreviewDto {
   assumptions: {
@@ -1434,28 +1446,27 @@ export interface AdminLimitsPreviewDto {
     avgApkMb: SourcedNumber;
     avgBuildMinutes: SourcedNumber;
     builderConcurrency: number;
-    buildWindow: { start: string; end: string; timeZone: string; minutes: number };
+    /** Night window. The contract field is `tz` (IANA), not `timeZone`. */
+    buildWindow: { start: string; end: string; tz: string; minutes: number };
     diskTotalMb: number | null;
     diskFreeMb: number | null;
   };
   disk: {
-    currentUsedMb: number | null;
-    worstCaseMb: number | null;
+    currentUsedMb: number;
+    worstCaseMb: number;
     freeAfterWorstCaseMb: number | null;
     status: CapacityStatus;
   };
   builders: {
-    worstCaseBuildsPerDay: number | null;
-    worstCaseMinutes: number | null;
-    windowMinutes: number | null;
-    /** How many accounts at these per-account limits fit in the night window. Null when it cannot be said. */
-    fitsAccounts: number | null;
-    status: CapacityStatus;
+    worstCaseBuildsPerDay: number;
+    worstCaseMinutes: number;
+    windowMinutes: number;
+    status: Exclude<CapacityStatus, 'unknown'>;
   };
-  dataAfterSuspend: { currentMb: number | null; worstCaseMb: number | null };
+  dataAfterSuspend: { currentMb: number; worstCaseMb: number };
   impacted: {
     accountsOverNewLimits: number;
-    byLimit: Partial<Record<AdminLimitField, number>>;
+    byLimit: Record<AdminLimitField, number>;
   };
 }
 
@@ -1978,6 +1989,27 @@ export interface HostBackupDto {
   error: string | null;
   targets: { name: 'external_disk' | 'google_drive'; status: HostBackupTargetStatus; error: string | null }[];
 }
+/** The six elements of the last backup, always in this order (openapi HostBackupPanel.components). `config` also covers the stack directory and the vault. */
+export type HostBackupComponentCode = 'postgres' | 'mongo' | 'config' | 'local_disk' | 'google_drive' | 'restore_test';
+export type HostBackupComponentStatus = 'ok' | 'error' | 'disabled' | 'never_run' | 'unknown';
+export interface HostBackupComponentDto {
+  code: HostBackupComponentCode;
+  status: HostBackupComponentStatus;
+  /** when this element was last backed up (or tested) successfully; null = never */
+  last_ok_utc: string | null;
+  /** public detail of a failure, e.g. which .env keys are missing (never a secret); null when there is nothing to add */
+  detail: string | null;
+}
+/**
+ * One thing that stops a restore after losing the NAS (openapi HostBackupDisasterGap). `code` is one of a closed list (see backupReadinessText) but stays a
+ * string so a code added by a newer server still shows; `message` is English and has no secrets – the panel translates by `code` and falls back to it.
+ */
+export interface HostBackupGapDto { code: string; message: string }
+export interface HostBackupDisasterRecoveryDto {
+  /** computed by the API: Postgres, Mongo and config ok, an off-device copy ok and younger than 26 h, a restore test ok and younger than 8 days */
+  ready: boolean;
+  missing: HostBackupGapDto[];
+}
 /** The QNAP backup script's manifest as the panel sees it (snake_case, as in openapi HostBackupPanel). */
 export interface HostBackupPanelDto {
   configured: true;
@@ -1991,4 +2023,8 @@ export interface HostBackupPanelDto {
   last_run: { kind: HostBackupDto['kind'] | null; started_utc: string | null; finished_utc: string | null; status: 'ok' | 'partial' | 'error' | 'running' | null; error: string | null } | null;
   last_request: { type: string | null; id: string | null; status: 'ok' | 'rejected' | 'error' | null; time_utc: string | null; message: string | null } | null;
   storage: { external_disk?: 'ok' | 'error'; google_drive?: 'ok' | 'error' | 'not_configured' } | null;
+  /** status of each element of the last backup (always six); a server older than this field omits it, so the panel treats it as optional at runtime */
+  components: HostBackupComponentDto[];
+  /** can the environment be rebuilt from this backup (computed by the API) */
+  disasterRecovery: HostBackupDisasterRecoveryDto;
 }

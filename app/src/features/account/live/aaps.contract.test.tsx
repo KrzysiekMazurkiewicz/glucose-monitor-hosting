@@ -34,7 +34,7 @@ describe('AAPS – builder state (GET /v1/me/aaps/builder)', () => {
   it('builderEnabled=false: the banner "Budowanie chwilowo niedostępne", the start button of the empty screen is off', async () => {
     await setupI18n('pl');
     const api = makeApi((db) => {
-      seedCustomer(db);
+      seedCustomer(db, { menu: 'all' });
       db.aapsBuilderOff = true;
     });
     api.aapsDemo(await subOf(api), 'empty');
@@ -47,7 +47,7 @@ describe('AAPS – builder state (GET /v1/me/aaps/builder)', () => {
   it('available=false with the builder on is the same state; in the wizard the last step cannot be submitted', async () => {
     await setupI18n('en');
     const user = userEvent.setup();
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     const real = api.getAapsBuilder.bind(api);
     vi.spyOn(api, 'getAapsBuilder').mockImplementation(async (o) => ({ ...(await real(o)), available: false }));
     const create = vi.spyOn(api, 'createAapsBuild');
@@ -63,7 +63,7 @@ describe('AAPS – builder state (GET /v1/me/aaps/builder)', () => {
 
   it('the banner is absent when the builder is fine', async () => {
     await setupI18n('en');
-    renderApp('/dashboard/aaps', makeApi((db) => seedCustomer(db)));
+    renderApp('/dashboard/aaps', makeApi((db) => seedCustomer(db, { menu: 'all' })));
     await screen.findByTestId('aaps-overview');
     expect(screen.queryByTestId('aaps-unavailable')).not.toBeInTheDocument();
   });
@@ -77,7 +77,7 @@ describe('AAPS – builder state (GET /v1/me/aaps/builder)', () => {
     const queue = async (patch?: (b: AapsBuilderDto) => AapsBuilderDto, etaPlusMin?: number) => {
       const w = closed();
       const api = makeApi((db) => {
-        seedCustomer(db);
+        seedCustomer(db, { menu: 'all' });
         db.aapsWindow = { enabled: true, start: w.start, end: w.end, timezone: 'UTC', days: [1, 2, 3, 4, 5, 6, 7] };
       });
       api.aapsDemo(await subOf(api), 'queue');
@@ -135,7 +135,7 @@ describe('AAPS – wizard: errors of the backend', () => {
   it('version_not_allowed (400): back to step 1 with a note, the list is read again and the stable version is chosen', async () => {
     await setupI18n('pl');
     const user = userEvent.setup();
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     const versions = vi.spyOn(api, 'getAapsVersions');
     vi.spyOn(api, 'createAapsBuild').mockRejectedValueOnce(new ApiError(makeProblem('version_not_allowed', 400, 'not allowed')));
     renderApp('/dashboard/aaps', api);
@@ -151,7 +151,7 @@ describe('AAPS – wizard: errors of the backend', () => {
   });
 
   it('the mock answers an unknown tag with 400 version_not_allowed (not 422)', async () => {
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     const sub = await subOf(api);
     const keyId = (await api.getAaps(sub)).keys[0]!.id;
     await expect(api.createAapsBuild({ subscriptionId: sub, version: '9.9.9.9', variant: 'full', android: '12+', keyId, consents: { version: '2026-10', accepted: [true, true, true] }, notify: false }, 'version-test-key')).rejects.toMatchObject({ problem: { status: 400, code: 'version_not_allowed' } });
@@ -167,7 +167,7 @@ describe('AAPS – wizard: errors of the backend', () => {
     ] as const) {
       await setupI18n(lang);
       const user = userEvent.setup();
-      const api = makeApi((db) => seedCustomer(db));
+      const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
       vi.spyOn(api, 'createAapsBuild').mockRejectedValueOnce(new ApiError(makeProblem('aaps_limit_reached', 409, 'limit', { limit: 3, resetsAt })));
       const { unmount } = renderApp('/dashboard/aaps', api);
       await screen.findByTestId('aaps-overview');
@@ -184,7 +184,7 @@ describe('AAPS – wizard: errors of the backend', () => {
     await setupI18n('en');
     const user = userEvent.setup();
     const api = makeApi((db) => {
-      seedCustomer(db);
+      seedCustomer(db, { menu: 'all' });
       db.aapsClientOff = true;
     });
     renderApp('/dashboard/aaps', api);
@@ -199,7 +199,7 @@ describe('AAPS – wizard: errors of the backend', () => {
   it('a retry repeats the Idempotency-Key and does not create a second key; a changed request gets a new one', async () => {
     await setupI18n('en');
     const user = userEvent.setup();
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     api.aapsDemo(await subOf(api), 'empty');
     const key = vi.spyOn(api, 'createAapsKey');
     const build = vi.spyOn(api, 'createAapsBuild');
@@ -228,7 +228,7 @@ describe('AAPS – wizard: errors of the backend', () => {
 describe('AAPS – mock: Idempotency-Key of POST /builds', () => {
   const req = (sub: string, keyId: string, version = '3.4.2.6') => ({ subscriptionId: sub, version, variant: 'full' as const, android: '12+' as const, keyId, consents: { version: '2026-10', accepted: [true, true, true] as [true, true, true] }, notify: false });
   it('the same key + body → the same build (no second one); another body with the key → 422; no key → 400', async () => {
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     const sub = await subOf(api);
     const keyId = (await api.getAaps(sub)).keys[0]!.id;
     const a = await api.createAapsBuild(req(sub, keyId), 'idem-key-0001');
@@ -244,7 +244,7 @@ describe('AAPS – version list refresh (POST /v1/me/aaps/versions/refresh)', ()
   it('button with a loading state; the second press is throttled: 429 refresh_throttled → disabled with a countdown', async () => {
     await setupI18n('en');
     const user = userEvent.setup();
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     const refresh = vi.spyOn(api, 'refreshAapsVersions');
     renderApp('/dashboard/aaps', api);
     await screen.findByTestId('aaps-overview');
@@ -261,7 +261,7 @@ describe('AAPS – version list refresh (POST /v1/me/aaps/versions/refresh)', ()
   });
 
   it('mock: 5 minutes between refreshes, the 429 carries retryAfterSeconds', async () => {
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     const first = await api.refreshAapsVersions();
     expect(first.versions.length).toBeGreaterThan(0);
     await expect(api.refreshAapsVersions()).rejects.toMatchObject({ problem: { status: 429, code: 'refresh_throttled', retryAfterSeconds: expect.any(Number) } });
@@ -270,7 +270,7 @@ describe('AAPS – version list refresh (POST /v1/me/aaps/versions/refresh)', ()
   it('a generic failure is shown as a problem and does not start a countdown', async () => {
     await setupI18n('en');
     const user = userEvent.setup();
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     vi.spyOn(api, 'refreshAapsVersions').mockRejectedValue(new ApiError(makeProblem('versions_unavailable', 503, 'down')));
     renderApp('/dashboard/aaps', api);
     await screen.findByTestId('aaps-overview');
@@ -283,7 +283,7 @@ describe('AAPS – version list refresh (POST /v1/me/aaps/versions/refresh)', ()
 
 describe('AAPS – one-time download link (qrPng is null)', () => {
   const doneApi = async () => {
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     api.aapsDemo(await subOf(api), 'done');
     return api;
   };
@@ -341,7 +341,7 @@ describe('AAPS – build errors', () => {
       ['de', 'Der Build-Server ist ausgelastet', 'das Tageslimit nicht verbraucht'],
     ] as const) {
       await setupI18n(lang);
-      const api = makeApi((db) => seedCustomer(db));
+      const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
       const sub = await subOf(api);
       api.aapsDemo(sub, 'error');
       const b = api.getDb().aaps![sub]!.builds[0]!;
@@ -362,7 +362,7 @@ describe('AAPS – keys', () => {
     await setupI18n('en');
     const user = userEvent.setup();
     const api = makeApi((db) => {
-      seedCustomer(db);
+      seedCustomer(db, { menu: 'all' });
       db.aapsBackupRequirePassword = true;
     });
     const real = api.aapsKeyBackup.bind(api);
@@ -385,7 +385,7 @@ describe('AAPS – keys', () => {
   it('a key file over 256 KB is refused in the upload dialog before any request', async () => {
     await setupI18n('en');
     const user = userEvent.setup();
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     const up = vi.spyOn(api, 'uploadAapsKey');
     renderApp('/dashboard/aaps', api);
     await screen.findByTestId('aaps-overview');
@@ -400,7 +400,7 @@ describe('AAPS – keys', () => {
   });
 
   it('mock: key limit per person → 409 aaps_key_limit_reached with `limit`; an upload over 256 KiB is refused', async () => {
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     const sub = await subOf(api);
     let err: unknown;
     for (let i = 0; i < 8 && !err; i += 1) await api.createAapsKey({ subscriptionId: sub, name: `k${i}`, password: 'long-enough-pw' }).catch((e: unknown) => { err = e; });

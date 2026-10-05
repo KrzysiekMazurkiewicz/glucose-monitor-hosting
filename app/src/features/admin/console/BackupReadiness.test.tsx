@@ -1,0 +1,293 @@
+import { render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { seedAdmin } from '@/api/mock/seed';
+import type { HostBackupComponentCode, HostBackupComponentDto, HostBackupComponentStatus, HostBackupPanelDto } from '@/api/types';
+import { config } from '@/config';
+import { makeApi, renderApp, setupI18n } from '@/test/render';
+import { BackupReadiness } from './BackupReadiness';
+import { backupReadinessText, GAP_CODES } from './backupReadinessText';
+
+/* System › Kopie zapasowe › "Gotowość odtworzenia": the card shows `components` and `disasterRecovery` of GET /v1/admin/backups (it decides nothing itself) */
+
+const HOUR = 3_600_000;
+const iso = (hoursAgo: number) => new Date(Date.UTC(2026, 9, 4, 12, 0, 0) - hoursAgo * HOUR).toISOString();
+/** the date the way the card writes it, formatted here in the same time zone, so the test does not depend on TZ; whitespace is collapsed as the DOM matchers do */
+const fmt = (lang: string, at: string) => new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(Date.parse(at)).replace(/\s+/g, ' ');
+
+const CODES: HostBackupComponentCode[] = ['postgres', 'mongo', 'config', 'local_disk', 'google_drive', 'restore_test'];
+
+function part(code: HostBackupComponentCode, status: HostBackupComponentStatus = 'ok', lastOkHoursAgo: number | null = 3, detail: string | null = null): HostBackupComponentDto {
+  return { code, status, last_ok_utc: lastOkHoursAgo === null ? null : iso(lastOkHoursAgo), detail };
+}
+
+/** a panel as the API sends it when everything is fine */
+function panel(over: Partial<HostBackupPanelDto> = {}): HostBackupPanelDto {
+  return {
+    configured: true,
+    updated_at: iso(3),
+    stale: false,
+    last_restore_test: { at: iso(40), ok: true, detail: null },
+    backups: [{
+      id: 'abcd1234', created_at: iso(3), kind: 'daily', size_bytes: 1024, sha256: 'a'.repeat(64), status: 'ok', error: null,
+      targets: [{ name: 'external_disk', status: 'ok', error: null }, { name: 'google_drive', status: 'ok', error: null }],
+    }],
+    pending_requests: [],
+    last_run: null,
+    last_request: null,
+    storage: { external_disk: 'ok', google_drive: 'ok' },
+    // what the backup script writes for config when all is well: it must not be echoed on screen
+    components: CODES.map((c) => part(c, 'ok', 3, c === 'config' ? 'config, vault i katalog stosu w snapshotcie' : null)),
+    disasterRecovery: { ready: true, missing: [] },
+    ...over,
+  };
+}
+
+/** the configuration lost a key, the off-device copy is 30 h old, the restore test never ran: the API's English messages are deliberately different from the card's copy */
+function notReady(): HostBackupPanelDto {
+  return panel({
+    components: [
+      part('postgres'), part('mongo'),
+      part('config', 'error', 27, 'w .env brakuje: ENCRYPTION_KEY'),
+      part('local_disk'),
+      part('google_drive', 'ok', 30),
+      part('restore_test', 'never_run', null),
+    ],
+    disasterRecovery: {
+      ready: false,
+      missing: [
+        { code: 'config_failed', message: 'English API message about the configuration' },
+        { code: 'offsite_stale', message: 'English API message about the offsite copy' },
+        { code: 'restore_test_never_run', message: 'English API message about the restore test' },
+      ],
+    },
+  });
+}
+
+describe('BackupReadiness – ready', () => {
+  it('says ready in Polish, lists the six elements in the order of the contract and shows the last backup and each last OK', () => {
+    render(<BackupReadiness d={panel()} lang="pl" />);
+    const card = screen.getByTestId('backups-readiness');
+    expect(card).toHaveAttribute('data-ready', 'true');
+    expect(screen.getByTestId('backups-readiness-verdict')).toHaveTextContent('Gotowe do odtworzenia');
+    expect(screen.getByTestId('backups-readiness-last')).toHaveTextContent(`Ostatnia kopia: ${fmt('pl', iso(3))}`);
+    expect(screen.getByTestId('backups-readiness-ok')).toBeInTheDocument();
+    expect(screen.queryByTestId('backups-readiness-gaps')).not.toBeInTheDocument();
+    const rows = within(screen.getByTestId('backups-readiness-elements')).getAllByRole('listitem');
+    expect(rows.map((r) => r.getAttribute('data-testid'))).toEqual(CODES.map((c) => `backups-component-${c}`));
+    for (const code of CODES) {
+      const row = screen.getByTestId(`backups-component-${code}`);
+      expect(row).toHaveAttribute('data-status', 'ok');
+      expect(within(row).getByTestId(`backups-component-${code}-status`)).toHaveTextContent('OK');
+      expect(row).toHaveTextContent(`ostatnio OK: ${fmt('pl', iso(3))}`);
+    }
+    expect(screen.getByTestId('backups-component-config')).toHaveTextContent('Konfiguracja, stos i vault');
+    expect(screen.getByTestId('backups-component-postgres')).toHaveTextContent('Baza danych (Postgres)');
+  });
+
+  it('does not echo the detail of an element that is ok (it is the script’s own wording, not the card’s)', () => {
+    render(<BackupReadiness d={panel()} lang="pl" />);
+    expect(screen.queryByTestId('backups-component-config-detail')).not.toBeInTheDocument();
+    expect(screen.getByTestId('backups-readiness')).not.toHaveTextContent('katalog stosu w snapshotcie');
+  });
+});
+
+describe('BackupReadiness – not ready', () => {
+  it('names what is missing in Polish (not the API’s English text) and marks the failing, the stale and the never-run element', () => {
+    render(<BackupReadiness d={notReady()} lang="pl" />);
+    expect(screen.getByTestId('backups-readiness')).toHaveAttribute('data-ready', 'false');
+    expect(screen.getByTestId('backups-readiness-verdict')).toHaveTextContent('Niegotowe do odtworzenia');
+    expect(screen.queryByTestId('backups-readiness-ok')).not.toBeInTheDocument();
+
+    const gaps = screen.getAllByTestId('backups-readiness-gap');
+    expect(gaps).toHaveLength(3);
+    expect(gaps[0]).toHaveTextContent('Konfiguracja w kopii jest niekompletna');
+    expect(gaps[1]).toHaveTextContent('Kopia poza urządzeniem jest starsza niż 26 h.');
+    expect(gaps[2]).toHaveTextContent('Test odtworzenia jeszcze się nie odbył.');
+    expect(screen.getByTestId('backups-readiness-gaps')).not.toHaveTextContent('English API message');
+    expect(screen.getByTestId('backups-readiness-gaps')).toHaveTextContent('Czego brakuje');
+
+    const cfgRow = screen.getByTestId('backups-component-config');
+    expect(cfgRow).toHaveAttribute('data-status', 'error');
+    expect(within(cfgRow).getByTestId('backups-component-config-status')).toHaveTextContent('Błąd');
+    expect(within(cfgRow).getByTestId('backups-component-config-detail')).toHaveTextContent('W .env brakuje: ENCRYPTION_KEY');
+
+    const drive = screen.getByTestId('backups-component-google_drive');
+    expect(drive).toHaveAttribute('data-status', 'stale');
+    expect(within(drive).getByTestId('backups-component-google_drive-status')).toHaveTextContent('Nieaktualne');
+    expect(drive).toHaveTextContent(`ostatnio OK: ${fmt('pl', iso(30))}`);
+
+    const restore = screen.getByTestId('backups-component-restore_test');
+    expect(restore).toHaveAttribute('data-status', 'never_run');
+    expect(within(restore).getByTestId('backups-component-restore_test-status')).toHaveTextContent('Jeszcze nie było');
+    expect(restore).toHaveTextContent('brak udanego przebiegu');
+
+    for (const code of ['postgres', 'mongo', 'local_disk'] as const) expect(screen.getByTestId(`backups-component-${code}`)).toHaveAttribute('data-status', 'ok');
+  });
+
+  it.each([
+    ['en', 'Not ready to restore', 'What is missing', 'The off-device copy is older than 26 hours.', 'Stale', 'Not run yet', 'Niegotowe'],
+    ['de', 'Nicht bereit zur Wiederherstellung', 'Was fehlt', 'Die Kopie außerhalb des Geräts ist älter als 26 Stunden.', 'Veraltet', 'Noch nie gelaufen', 'Niegotowe'],
+  ])('%s: the same panel is worded in that language', (lang, verdict, missingH, staleGap, stale, never, polish) => {
+    render(<BackupReadiness d={notReady()} lang={lang} />);
+    const card = screen.getByTestId('backups-readiness');
+    expect(screen.getByTestId('backups-readiness-verdict')).toHaveTextContent(verdict);
+    expect(screen.getByTestId('backups-readiness-gaps')).toHaveTextContent(missingH);
+    expect(card).toHaveTextContent(staleGap);
+    expect(screen.getByTestId('backups-component-google_drive-status')).toHaveTextContent(stale);
+    expect(screen.getByTestId('backups-component-restore_test-status')).toHaveTextContent(never);
+    expect(card).not.toHaveTextContent(polish);
+    expect(card).not.toHaveTextContent('English API message');
+    expect(screen.getByTestId('backups-component-google_drive')).toHaveTextContent(fmt(lang, iso(30)));
+  });
+
+  it.each([
+    ['pl', 'W .env brakuje: ENCRYPTION_KEY, POSTGRES_PASSWORD'],
+    ['en', 'Missing in .env: ENCRYPTION_KEY, POSTGRES_PASSWORD'],
+    ['de', 'In der .env fehlt: ENCRYPTION_KEY, POSTGRES_PASSWORD'],
+  ])('%s: the script’s "w .env brakuje: KEY KEY" is worded in the card’s language, and only the key names are shown', (lang, expected) => {
+    const d = panel({ components: CODES.map((c) => c === 'config' ? part('config', 'error', null, 'w .env brakuje: ENCRYPTION_KEY POSTGRES_PASSWORD') : part(c)) });
+    render(<BackupReadiness d={d} lang={lang} />);
+    expect(screen.getByTestId('backups-component-config-detail')).toHaveTextContent(expected);
+    expect(screen.getByTestId('backups-component-config-detail')).not.toHaveTextContent('w .env brakuje');
+  });
+
+  it('any other detail of a failing element stays exactly as the server sent it', () => {
+    const d = panel({ components: CODES.map((c) => c === 'mongo' ? part('mongo', 'error', null, 'mongodump nieudany dla ns_alpha') : part(c)) });
+    render(<BackupReadiness d={d} lang="de" />);
+    expect(screen.getByTestId('backups-component-mongo-detail')).toHaveTextContent('mongodump nieudany dla ns_alpha');
+  });
+
+  it('a gap code the front does not know yet shows the server’s English message instead of a blank line', () => {
+    const d = panel({ disasterRecovery: { ready: false, missing: [{ code: 'future_gap_code', message: 'Something new stops a restore' }] } });
+    render(<BackupReadiness d={d} lang="pl" />);
+    expect(screen.getByTestId('backups-readiness-gap')).toHaveTextContent('Something new stops a restore');
+  });
+
+  it('not ready with no reasons says the server gave none', () => {
+    render(<BackupReadiness d={panel({ disasterRecovery: { ready: false, missing: [] } })} lang="pl" />);
+    expect(screen.getByTestId('backups-readiness-verdict')).toHaveTextContent('Niegotowe do odtworzenia');
+    expect(screen.getByTestId('backups-readiness-gaps')).toHaveTextContent('Serwer nie podał powodu.');
+  });
+
+  it('the off-device copy without rclone.conf reads as not configured, and an element the response omits reads as no data', () => {
+    const d = panel({
+      components: [part('postgres'), part('config'), part('local_disk'), part('google_drive', 'disabled', null), part('restore_test')],
+      disasterRecovery: { ready: false, missing: [{ code: 'offsite_not_configured', message: 'x' }] },
+    });
+    render(<BackupReadiness d={d} lang="pl" />);
+    expect(screen.getByTestId('backups-component-google_drive-status')).toHaveTextContent('Nieskonfigurowana');
+    expect(screen.getByTestId('backups-readiness-gap')).toHaveTextContent('brak rclone.conf');
+    expect(screen.getByTestId('backups-component-mongo')).toHaveAttribute('data-status', 'unknown');
+    expect(screen.getByTestId('backups-component-mongo-status')).toHaveTextContent('Brak danych');
+  });
+
+  it('no backup yet: the last backup reads "jeszcze nie było"', () => {
+    render(<BackupReadiness d={panel({ backups: [] })} lang="pl" />);
+    expect(screen.getByTestId('backups-readiness-last')).toHaveTextContent('Ostatnia kopia: jeszcze nie było');
+  });
+});
+
+describe('BackupReadiness – a server older than the fields', () => {
+  it('renders nothing when the response has neither components nor disasterRecovery', () => {
+    const { components: _c, disasterRecovery: _d, ...legacy } = panel();
+    const { container } = render(<BackupReadiness d={legacy as unknown as HostBackupPanelDto} lang="pl" />);
+    expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe('BackupReadiness – the brand', () => {
+  const original = config.brand;
+  afterEach(() => {
+    (config as { brand: string }).brand = original;
+  });
+
+  it.each(['pl', 'en', 'de'])('%s: the product name is config.brand, never a name written in the copy', (lang) => {
+    (config as { brand: string }).brand = 'Acme Care';
+    render(<BackupReadiness d={panel()} lang={lang} />);
+    const card = screen.getByTestId('backups-readiness');
+    expect(card).toHaveTextContent('Acme Care');
+    expect(card).not.toHaveTextContent('GlucareHub');
+    expect(card).not.toHaveTextContent('{brand}');
+  });
+
+  it.each(['pl', 'en', 'de'])('%s: the copy module names no product at all (only the {brand} placeholder)', (lang) => {
+    expect(JSON.stringify(backupReadinessText(lang))).not.toMatch(/glucohost|glucarehub/i);
+  });
+});
+
+describe('backupReadinessText – the contract', () => {
+  /** openapi HostBackupDisasterGap.code, copied from backend/openapi.yaml */
+  const CONTRACT = [
+    'postgres_failed', 'postgres_never_run', 'postgres_unknown', 'postgres_disabled',
+    'mongo_failed', 'mongo_never_run', 'mongo_unknown', 'mongo_disabled',
+    'config_failed', 'config_never_run', 'config_unknown', 'config_disabled',
+    'offsite_not_configured', 'offsite_never_run', 'offsite_failed', 'offsite_unknown', 'offsite_stale',
+    'restore_test_never_run', 'restore_test_failed', 'restore_test_unknown', 'restore_test_disabled', 'restore_test_stale',
+  ];
+
+  it('GAP_CODES is the contract’s list of gap codes, without duplicates', () => {
+    expect([...GAP_CODES].sort()).toEqual([...CONTRACT].sort());
+    expect(new Set(GAP_CODES).size).toBe(GAP_CODES.length);
+  });
+
+  it.each(['pl', 'en', 'de'])('%s: every gap code and every element has a non-empty text, and nothing else is there', (lang) => {
+    const S = backupReadinessText(lang);
+    expect(Object.keys(S.gaps).sort()).toEqual([...CONTRACT].sort());
+    expect(Object.keys(S.components).sort()).toEqual([...CODES].sort());
+    for (const t of [...Object.values(S.gaps), ...Object.values(S.status), ...Object.values(S.components).flatMap((c) => [c.name, c.covers])]) expect(t.trim()).not.toBe('');
+    expect(S.missingKeys).toContain('{keys}');
+    expect(S.sub).toContain('{brand}');
+  });
+
+  it('the three languages are really three: the verdict differs between them', () => {
+    const verdicts = ['pl', 'en', 'de'].map((l) => backupReadinessText(l).ready);
+    expect(new Set(verdicts).size).toBe(3);
+  });
+});
+
+describe('admin console – Kopie zapasowe: the card on the page', () => {
+  beforeEach(async () => {
+    await setupI18n('pl');
+  });
+
+  it('shows the card from the API response (the demo data is ready)', async () => {
+    renderApp('/admin/backups', makeApi((db) => seedAdmin(db)));
+    const card = await screen.findByTestId('backups-readiness');
+    expect(card).toHaveAttribute('data-ready', 'true');
+    expect(within(card).getByTestId('backups-readiness-verdict')).toHaveTextContent('Gotowe do odtworzenia');
+    expect(within(card).getAllByRole('listitem')).toHaveLength(6);
+    expect(card).toHaveTextContent(config.brand);
+  });
+
+  it('shows what is missing when the API says the environment cannot be restored yet', async () => {
+    renderApp('/admin/backups', makeApi((db) => {
+      seedAdmin(db);
+      db.hostBackups = notReady();
+    }));
+    const card = await screen.findByTestId('backups-readiness');
+    expect(card).toHaveAttribute('data-ready', 'false');
+    expect(within(card).getByTestId('backups-readiness-verdict')).toHaveTextContent('Niegotowe do odtworzenia');
+    expect(within(card).getAllByTestId('backups-readiness-gap')).toHaveLength(3);
+    expect(within(card).getByTestId('backups-component-config-detail')).toHaveTextContent('ENCRYPTION_KEY');
+  });
+
+  it('speaks the language of the console', async () => {
+    await setupI18n('de');
+    renderApp('/admin/backups', makeApi((db) => {
+      seedAdmin(db);
+      db.hostBackups = notReady();
+    }));
+    const card = await screen.findByTestId('backups-readiness');
+    expect(within(card).getByTestId('backups-readiness-verdict')).toHaveTextContent('Nicht bereit zur Wiederherstellung');
+  });
+
+  it('a stored demo database from before the fields keeps the page working, just without the card', async () => {
+    const { components: _c, disasterRecovery: _d, ...legacy } = panel();
+    renderApp('/admin/backups', makeApi((db) => {
+      seedAdmin(db);
+      db.hostBackups = legacy as unknown as HostBackupPanelDto;
+    }));
+    expect(await screen.findByTestId('backups-fresh')).toBeInTheDocument();
+    expect(screen.queryByTestId('backups-readiness')).not.toBeInTheDocument();
+  });
+});

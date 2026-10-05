@@ -4,7 +4,8 @@ import { ENTERED_BY, type ProfileBlock, type TherapyProfile } from './glucose.js
 /*
  * Dziennik → Nightscout (zadanie orchestratora `journalSync`, co tick). API nie ma trasy do instancji, więc zapis
  * idzie stąd: wpisy w stanie `pending` trafiają do `/api/v1/treatments` (POST nowy, PUT zmieniony), usunięte w panelu
- * są kasowane (DELETE). Każdy wpis ma `enteredBy: GlucoHost` i `glucohost_id` – archiwum go pomija (bez dubli).
+ * są kasowane (DELETE). Każdy wpis ma `enteredBy: GlucareHub` (dawne wpisy `GlucoHost` też są rozpoznawane) i `glucohost_id` – archiwum go pomija (bez dubli).
+ * `glucohost_id` zostaje pod starą nazwą: to klucz techniczny wpisów już zapisanych w Nightscoutach klientów.
  *
  * Bezpieczeństwo dawkowania: domyślnie posiłek i insulina idą jako NOTATKA tekstowa (eventType `Note`, bez pól
  * `carbs` / `insulin`) – pętla (AAPS, Loop) ich nie użyje. Wartości (`Carb Correction` z `carbs`, `Correction Bolus`

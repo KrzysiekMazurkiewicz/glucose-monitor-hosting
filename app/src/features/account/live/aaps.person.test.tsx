@@ -13,11 +13,13 @@ afterEach(() => vi.restoreAllMocks());
 
 /** two people on one account: the first (kasia-cgm) has keys and a finished build, the second (second-kid) has nothing */
 async function twoPeople() {
-  const api = makeApi((db) => seedCustomer(db));
+  const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
   const first = api.getDb().subscription!.id;
   api.aapsDemo(first, 'error');
   await api.checkout({ planId: 'trial-14d', subdomain: 'second-kid', apiSecret: 'free-secret-1234567', method: 'card' }, 'aaps-person-0001');
   const second = api.getDb().subscription!.id;
+  const sub = api.getDb().subscription!;
+  if (!sub.entitlements.some((e) => e.key === 'aaps_build')) sub.entitlements.push({ key: 'aaps_build', source: 'plan' });
   const own = api.getDb().aaps![first]!;
   return { api, first, second, build: own.builds[0]!, key: own.keys[0]! };
 }

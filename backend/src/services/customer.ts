@@ -1,7 +1,7 @@
 import { promoHoldMs, quotePromo, releasePromo, reservePromo, type PromoQuote } from './promo.js';
 import {
-  assertOrderable, dropRetained, listEntitlements, materializePlanFeatures, offerFromSubscription, pendingFromOffer, publicPlanItems,
-  replacePlanFeatures, resolveOffer, snapshotParams, suggestCurrency, type Currency, type PlanOffer,
+  assertOrderable, limitRetainedToPeriod, listEntitlements, materializePlanFeatures, offerFromSubscription, pendingFromOffer, publicPlanItems,
+  replacePlanFeatures, resolveOffer, snapshotParams, suggestCurrency, unlimitRetained, type Currency, type PlanOffer,
 } from './plans.js';
 import { randomUUID } from 'node:crypto';
 import type { Ctx } from '../ctx.js';
@@ -470,7 +470,7 @@ export async function getSubscriptionView(ctx: Ctx, accountId: string, subscript
     dataRetainedUntil: status === 'suspended' ? s.delete_after : null, // ustalone z UI: = delete_after
     deletionScheduled: s.status === 'scheduled_deletion',
     deletionRequestedByCustomer: s.deletion_reason === 'gdpr',
-    // dostęp przyznany przez GlucoHost (admin): plan bez płatności, `until` null = bez daty końca; null = brak aktywnego grantu
+    // dostęp przyznany przez GlucareHub (admin): plan bez płatności, `until` null = bez daty końca; null = brak aktywnego grantu
     grant: grant ? { plan: grant.plan, until: grant.until, grantedAt: grant.grantedAt } : null,
   };
   return view;
@@ -482,7 +482,10 @@ export async function cancelSubscription(ctx: Ctx, accountId: string, cancel: bo
     if (!s) throw new ProblemError(404, 'subscription_not_found', 'No subscription');
     if (s.status !== 'active' && s.status !== 'past_due') throw new ProblemError(409, 'cancel_not_allowed', 'Only an active subscription can be changed');
     if (s.cancel_at_period_end === cancel) return s;
-    if (cancel) await dropRetained(tx, s.id);
+    // Zachowane funkcje (retained) działają do końca opłaconego okresu: anulowanie odnowienia nie zabiera niczego przed końcem umowy.
+    // Wznowienie przywraca te, które jeszcze działają. Brak płatności (PAYMENT_OVERDUE) nadal je zdejmuje.
+    if (cancel) await limitRetainedToPeriod(tx, s.id, s.current_period_end ?? null, ctx.clock.now());
+    else await unlimitRetained(tx, s.id, ctx.clock.now());
     if (s.provider_sub_id) {
       // wywołanie dostawcy (idempotentne po stronie Stripe). Błąd => cała operacja się wycofa.
       if (cancel) await ctx.payments.cancelSubscription({ providerSubId: s.provider_sub_id, atPeriodEnd: true });

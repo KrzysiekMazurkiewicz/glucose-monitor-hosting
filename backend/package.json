@@ -2,7 +2,7 @@
   "name": "glucohost-backend",
   "version": "0.9.0-beta.1",
   "private": true,
-  "description": "GlucoHost (working name) - automated paid Nightscout hosting backend skeleton",
+  "description": "GlucareHub (formerly GlucoHost) - automated paid Nightscout hosting backend skeleton",
   "type": "module",
   "engines": {
     "node": ">=24"
@@ -21,6 +21,7 @@
     "create-admin": "tsx scripts/create-admin.ts",
     "schema:dump": "tsx scripts/dump-schema.ts",
     "domain:cutover": "tsx scripts/domain-cutover.ts",
+    "restore:instances": "tsx scripts/restore-instances.ts",
     "test": "vitest run",
     "test:unit": "vitest run test/unit",
     "test:int": "vitest run test/integration",

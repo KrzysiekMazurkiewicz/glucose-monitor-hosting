@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import { z } from 'zod';
 import { createConsoleLogger } from './api/logging.js';
+import { RETENTION_DAYS_DEFAULT, readRetentionDays } from './domain/retention-days.js';
 import { HOST_SUFFIX_MAX, isValidHostSuffix } from './domain/subdomain.js';
 import { parseWindowEnv, type BuildWindow } from './services/aaps/window.js';
 import { REPO_RE } from './services/aaps/vault.js';
@@ -273,7 +274,7 @@ const schema = z.object({
   CHECKOUT_SUCCESS_URL_TEMPLATE: urlTemplate('CHECKOUT_SUCCESS_URL_TEMPLATE'),
   CHECKOUT_CANCEL_URL_TEMPLATE: urlTemplate('CHECKOUT_CANCEL_URL_TEMPLATE'),
 
-  // Tryb testowy GlucoHost: prawdziwe instancje powstają tylko dla planu darmowego (cena 0), plany płatne są wyłączone (404 plan_not_found, brak na GET /v1/plans),
+  // Tryb testowy GlucareHub: prawdziwe instancje powstają tylko dla planu darmowego (cena 0), plany płatne są wyłączone (404 plan_not_found, brak na GET /v1/plans),
   // a limit instancji domyślnie wynosi 3 (nadpisywalny MAX_INSTANCES). Patrz deploy/staging/TEST-MODE-QNAP.md.
   FREE_PLAN_ONLY_TEST_MODE: bool.default(false),
   // Co tworzy orchestrator: docker (prawdziwe kontenery przez docker-guard + prawdziwe Mongo) albo fake (w pamięci procesu; tylko do prób bez Dockera).
@@ -284,6 +285,8 @@ const schema = z.object({
   MAX_INSTANCES: z.preprocess((v) => (v === '' || v === null ? undefined : v), z.coerce.number().int().min(0).max(10000).optional()),
   // Dodatkowe zarezerwowane subdomeny (lista po przecinku), np. nazwy hostów i kontenerów, których klient nie może zająć (Nightscouty Zosi).
   RESERVED_SUBDOMAINS_EXTRA: z.string().default(''),
+  // Subdomeny albo etykiety legacy pomijane przez domain:cutover (po przecinku), oprócz --except i RESERVED_SUBDOMAINS_EXTRA.
+  CUTOVER_EXCLUDE: z.string().default(''),
   NODE_MEMORY_MB: z.coerce.number().int().default(24576),
   NODE_RESERVE_MB: z.coerce.number().int().default(12800),
   INSTANCE_MEM_LIMIT_MB: z.coerce.number().int().default(192),
@@ -291,7 +294,9 @@ const schema = z.object({
   INSTANCE_CPUS: z.preprocess((v) => (v === '' || v === null ? undefined : v), z.coerce.number().min(0).max(64).optional()),
 
   GRACE_DAYS: z.coerce.number().int().default(7),
-  RETENTION_DAYS: z.coerce.number().int().default(60),
+  // Liczba całkowita. Brak = 60. Poza 30–90 zostaje w configu; odczyt limitów dociska (admin-limits).
+  // Niecałkowite (`abc`, `10.5`) nie dochodzi do zoda: readRetentionDays w loadConfig podstawia 60 i loguje ostrzeżenie.
+  RETENTION_DAYS: z.coerce.number().int().default(RETENTION_DAYS_DEFAULT),
   DELETION_WARNING_DAYS: z.coerce.number().int().default(14),
   GDPR_DELETE_DELAY_HOURS: z.coerce.number().int().default(72),
   CHECKOUT_TTL_HOURS: z.coerce.number().int().default(24),
@@ -475,6 +480,8 @@ export type AppConfig = {
   maxInstancesPerAccount: number;
   instanceRuntime: 'docker' | 'fake';
   reservedSubdomainsExtra: string[];
+  /** CUTOVER_EXCLUDE: subdomeny lub etykiety legacy, których domain:cutover nie rusza. */
+  cutoverExclude: string[];
   traefik: { mode: 'labels' | 'file'; dynamicDir: string; entryPoint: string; tls: boolean; middlewares: string[] };
   /** Klucz Resend (sekret!). Nigdy nie loguj całego configu. */
   resendApiKey: string;
@@ -545,8 +552,19 @@ export interface AapsConfig {
   keyRateMax: number;
 }
 
-export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
-  const e = schema.parse(env);
+export function loadConfig(
+  env: Record<string, string | undefined> = process.env,
+  warn?: (obj: unknown, msg?: string) => void,
+): AppConfig {
+  const retention = readRetentionDays(env.RETENTION_DAYS);
+  const normalized = retention.warning ? { ...env, RETENTION_DAYS: String(retention.days) } : env;
+  if (retention.warning) {
+    (warn ?? createConsoleLogger().warn)(
+      { field: 'RETENTION_DAYS', fallback: retention.days, rejected: retention.rejected },
+      retention.warning,
+    );
+  }
+  const e = schema.parse(normalized);
   const appBase = e.APP_URL.replace(/\/+$/, '');
   const contacts = contactAddresses(e.CONTACT_EMAIL_DOMAIN);
   const maxInstancesPerAccount = e.MAX_INSTANCES_PER_ACCOUNT ?? (e.FREE_PLAN_ONLY_TEST_MODE ? 3 : 5);
@@ -602,6 +620,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     maxInstancesPerAccount,
     instanceRuntime: e.INSTANCE_RUNTIME,
     reservedSubdomainsExtra: e.RESERVED_SUBDOMAINS_EXTRA.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
+    cutoverExclude: e.CUTOVER_EXCLUDE.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
     traefik: {
       mode: e.TRAEFIK_MODE, dynamicDir: e.TRAEFIK_DYNAMIC_DIR, entryPoint: e.TRAEFIK_ENTRYPOINT, tls: e.TRAEFIK_TLS,
       middlewares: e.TRAEFIK_ROUTER_MIDDLEWARES.split(',').map((x) => x.trim()).filter(Boolean),

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DEFAULT_BRAND, brandToken } from '../config.js';
 import type { Ctx } from '../ctx.js';
 import { activityResponse, agp, dailyProfiles, dayPart, insights, localClock, mealCards, mealCurve, mealResponse, periodStats, CURVE_STEPS, type ActivityResponse, type DayPart, type MealResponse, type Pt } from './analysis.js';
 import { findLiveSub } from './customer.js';
@@ -414,7 +415,7 @@ export async function exportCsv(ctx: Ctx, accountId: string, q: z.infer<typeof r
   const head = ['time_utc', `time_local (${t.timeZone})`, 'type', 'glucose_mgdl', 'glucose_mmol', 'carbs_g', 'insulin_u', 'minutes', 'hba1c_pct', 'title', 'tags', 'note'];
   const body = [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
   const day = new Date(now).toISOString().slice(0, 10);
-  return { filename: `glucohost-${t.subdomain ?? 'export'}-${q.days}d-${day}.csv`, body };
+  return { filename: `${brandToken(DEFAULT_BRAND)}-${t.subdomain ?? 'export'}-${q.days}d-${day}.csv`, body };
 }
 
 // ------------------------------------------------------------------------------------------------ pytania do lekarza

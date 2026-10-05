@@ -1,4 +1,5 @@
 import Docker from 'dockerode';
+import { DEFAULT_BRAND } from '../config.js';
 import type { ContainerInfo, ContainerRuntime, ContainerSpec } from '../ports.js';
 
 /**
@@ -25,7 +26,7 @@ export class DockerContainerRuntime implements ContainerRuntime {
    * Kontener o tej samej nazwie bez tej etykiety NIE jest „adoptowany” ani modyfikowany (ensure/start/stop/restart = błąd, remove = no-op) (to druga linia obrony obok docker-guard).
    */
   private owned<T extends { info: Docker.ContainerInspectInfo }>(name: string, f: T | null): T | null {
-    if (f && f.info.Config?.Labels?.saas !== 'true') throw new Error(`container ${name} exists but is not managed by GlucoHost (label saas=true missing) – refusing to touch it`);
+    if (f && f.info.Config?.Labels?.saas !== 'true') throw new Error(`container ${name} exists but is not managed by ${DEFAULT_BRAND} (label saas=true missing) – refusing to touch it`);
     return f;
   }
 

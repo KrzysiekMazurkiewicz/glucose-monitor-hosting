@@ -23,6 +23,8 @@ PASS_FILE=${RESTIC_PASSWORD_FILE:-${PASS_FILE:-$SECRETS/restic.pass}}
 export RESTIC_PASSWORD_FILE=$PASS_FILE
 SRC_GH=${SRC_GH:-/src/gh}
 SRC_VAULT=${SRC_VAULT:-/src/vault}
+# Opcjonalne dodatkowe katalogi tylko do odczytu (np. dane Nginx Proxy Manager): każdy podkatalog $SRC_EXTRA/* trafia do snapshotu. Brak = nic.
+SRC_EXTRA=${SRC_EXTRA:-/src/extra}
 HOSTTAG=${HOSTTAG:-glucohost-backup}
 # Marka w tematach maili. Domyślnie jak DEFAULT_BRAND w backend/src/config.ts. HOSTTAG zostaje nazwą techniczną restic.
 BRAND=${BRAND:-GlucareHub}
@@ -39,6 +41,7 @@ umask 077
 
 log() { printf '%s [%s] %s\n' "$(date -u +%FT%TZ)" "${LOG_TAG:-backup}" "$*"; }
 now_utc() { date -u +%FT%TZ; }
+need() { command -v "$1" >/dev/null 2>&1 || { log "brak programu: $1"; exit 1; }; }
 
 ra() { TZ=UTC restic -r "$REPO_A" --password-file "$RESTIC_PASSWORD_FILE" "$@"; }
 rb() { TZ=UTC restic -r "$REPO_B" --password-file "$RESTIC_PASSWORD_FILE" "$@"; }
@@ -93,6 +96,36 @@ b_enabled() {
   return 0
 }
 
+# Plik sekretu po obcięciu białych znaków (w tym samej nowej linii) musi zostać niepusty.
+file_secret_present() {
+  local t
+  [ -f "$1" ] && [ -s "$1" ] || return 1
+  t=$(tr -d '\r' <"$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+  [ -n "$t" ]
+}
+
+# Czy plik env ma niepustą wartość klucza (innego niż wzór z *.example). Zwraca tylko status i NIGDY nie wypisuje wartości.
+# Ostatnie wystąpienie wygrywa, jak przy ładowaniu env. Służy do oceny, czy kopia wystarczy do odtworzenia (ENCRYPTION_KEY, hasła baz).
+env_has() { # plik klucz
+  local v
+  [ -f "$1" ] || return 1
+  v=$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$2=(.*)$/\\2/p" "$1" | tail -n 1)
+  v=${v%%#*}
+  v=$(printf '%s' "$v" | tr -d "\"' \t\r")
+  [ -n "$v" ] || return 1
+  case "$(printf '%s' "$v" | tr '[:lower:]' '[:upper:]')" in
+    CHANGE_ME*|CHANGEME*|ZMIEN*|REPLACE_ME*) return 1 ;;
+  esac
+  return 0
+}
+
+# Tekst do components.google_drive, gdy kopia zewnętrzna jest wyłączona. Bez sekretów.
+google_drive_disabled_detail() {
+  if [ -z "$REPO_B" ]; then printf '%s\n' "REPO_B puste"
+  else printf '%s\n' "brak rclone.conf"
+  fi
+}
+
 # Dysk kopii musi być prawdziwym dyskiem, nie warstwą zapisu kontenera. BACKUP_FS_CHECK=0 tylko dla testów z atrapami.
 gate() {
   export GATE_ERR=""
@@ -107,6 +140,7 @@ gate() {
   if [ ! -s "$RESTIC_PASSWORD_FILE" ]; then GATE_ERR="restic_pass_missing"; return 1; fi
   if [ ! -s "$PGPASSFILE" ]; then GATE_ERR="pgpass_missing"; return 1; fi
   if [ ! -s "$SECRETS/mongo.pass" ]; then GATE_ERR="mongo_pass_missing"; return 1; fi
+  if ! file_secret_present "$SECRETS/mongo.pass"; then GATE_ERR="mongo_pass_empty"; return 1; fi
   if [ ! -s "$SECRETS/pg.env" ] || [ ! -s "$SECRETS/mongo.env" ]; then GATE_ERR="db_env_missing"; return 1; fi
   return 0
 }
@@ -122,7 +156,39 @@ atomic_write() {
 
 manifest_init() {
   [ -s "$MANIFEST" ] && return 0
-  printf '%s\n' '{"version":1,"generated_at":null,"storage":null,"backups":[],"last_run":null,"last_restore_test":null,"last_request":null,"alarms":[],"errors":[]}' | atomic_write
+  printf '%s\n' '{"version":1,"generated_at":null,"storage":null,"backups":[],"last_run":null,"last_restore_test":null,"last_request":null,"alarms":[],"errors":[],"components":{"postgres":{"status":"never_run","last_ok_utc":null,"detail":null},"mongo":{"status":"never_run","last_ok_utc":null,"detail":null},"config":{"status":"never_run","last_ok_utc":null,"detail":null},"local_disk":{"status":"never_run","last_ok_utc":null,"detail":null},"google_drive":{"status":"never_run","last_ok_utc":null,"detail":null},"restore_test":{"status":"never_run","last_ok_utc":null,"detail":null}}}' | atomic_write
+}
+
+# Status elementu kopii. detail to krótki tekst bez haseł i URI (nie przekazuj tu errtail).
+# error zostawia poprzednie last_ok_utc. disabled i never_run zerują je — nie udajemy sukcesu.
+component_set() { # name status detail
+  local name=$1 status=$2 detail=${3:-}
+  case "$status" in
+    ok|error|disabled|never_run) ;;
+    *) log "zły status komponentu"; return 1 ;;
+  esac
+  manifest_init
+  manifest_set --arg n "$name" --arg st "$status" --arg d "$detail" --arg now "$(now_utc)" '
+    .components = (.components // {})
+    | .components[$n] = (
+        (.components[$n] // {}) as $prev
+        | {
+            status: $st,
+            last_ok_utc: (
+              if $st == "ok" then $now
+              elif $st == "error" then (if ($prev.last_ok_utc | type) == "string" then $prev.last_ok_utc else null end)
+              else null end
+            ),
+            detail: (if $d == "" then null else $d end)
+          }
+      )'
+}
+
+component_set_if_absent() { # name status detail
+  local name=$1 st
+  manifest_init
+  st=$(jq -r --arg n "$name" '.components[$n].status // empty' "$MANIFEST" 2>/dev/null || true)
+  if [ -z "$st" ]; then component_set "$name" "$2" "${3:-}"; fi
 }
 
 manifest_set() {
@@ -181,7 +247,7 @@ refresh_manifest() {
           error: null }))'
 }
 
-# Przerwany przebieg zostawia status running — panel odrzuca wtedy „Zrób kopię teraz”.
+# Przerwany przebieg zostawia status running. Kolejny start: błąd, alarm i sprzątanie work/.
 heal_stale_running() {
   [ -s "$MANIFEST" ] || return 0
   [ "$(jq -r '.last_run.status // empty' "$MANIFEST" 2>/dev/null || true)" = running ] || return 0
@@ -195,34 +261,54 @@ heal_stale_running() {
     | .last_run.finished_utc = $t
     | .last_run.kind = $k
     | .last_run.error = "przebieg przerwany (restart albo zabity proces)"
-  '
+  ' || return 1
+  rm -rf "$WORK"
+  send_alarm "backup_interrupted" "[$BRAND backup] przerwany przebieg" "Poprzednia kopia została przerwana. Katalog roboczy został usunięty. Panel pokaże awarię." || true
+  return 1
 }
 
 # Konfiguracja mongodump/mongorestore. Hasło czyta jq z pliku (--rawfile), nie z argv.
 # -r jest wymagane: filtr zwraca string. Bez -r jq zapisuje zacytowany JSON, a mongosh nic nie drukuje.
+# Białe znaki na brzegach są obcinane; puste hasło to błąd (nie URI z pustym hasłem).
 write_mongo_tools_config() {
-  local dest=$1
+  local dest=$1 tmp
+  need jq
   umask 077
-  jq -Rnr --rawfile pass "$SECRETS/mongo.pass" \
+  tmp=$(mktemp "$(dirname "$dest")/.mongo.XXXXXX") || exit 1
+  if ! jq -Rnr --rawfile pass "$SECRETS/mongo.pass" \
     --arg user "${MONGO_USER:?}" --arg host "${MONGO_HOST:?}" --arg port "${MONGO_PORT:?}" --arg auth "${MONGO_AUTHDB:?}" '
-      ($pass | gsub("[\r\n]"; "")) as $p
-      | "uri: " + ("mongodb://\($user|@uri):\($p|@uri)@\($host):\($port)/?authSource=\($auth|@uri)" | tojson)
-    ' >"$dest"
-  chmod 600 "$dest"
+      ($pass | sub("^\\s+"; "") | sub("\\s+$"; "")) as $p
+      | if $p == "" then error("empty mongo password") else
+          "uri: " + ("mongodb://\($user|@uri):\($p|@uri)@\($host):\($port)/?authSource=\($auth|@uri)" | tojson)
+        end
+    ' >"$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$dest"
 }
 
 # Skrypt mongosh: hasło tylko w pliku 600, uruchamiany jako `mongosh --file` (bez URI w argv).
 # -r jak wyżej: inaczej plik to jeden string JSON i listDatabases nie zwraca baz ns_*.
 write_mongo_list_js() {
-  local dest=$1
+  local dest=$1 tmp
+  need jq
   umask 077
-  jq -Rnr --rawfile pass "$SECRETS/mongo.pass" \
+  tmp=$(mktemp "$(dirname "$dest")/.mongo.XXXXXX") || exit 1
+  if ! jq -Rnr --rawfile pass "$SECRETS/mongo.pass" \
     --arg user "${MONGO_USER:?}" --arg host "${MONGO_HOST:?}" --arg port "${MONGO_PORT:?}" --arg auth "${MONGO_AUTHDB:?}" '
-      ($pass | gsub("[\r\n]"; "")) as $p
-      | ("mongodb://\($user|@uri):\($p|@uri)@\($host):\($port)/?authSource=\($auth|@uri)") as $uri
-      | "const m = new Mongo(\($uri|tojson));\nconst res = m.getDB(\"admin\").adminCommand({listDatabases:1, nameOnly:true});\nconst names = (res.databases || []).map(function(d){ return d.name; }).filter(function(n){ return /^ns_[A-Za-z0-9_]+$/.test(n); });\nprint(names.join(\"\\n\"));\n"
-    ' >"$dest"
-  chmod 600 "$dest"
+      ($pass | sub("^\\s+"; "") | sub("\\s+$"; "")) as $p
+      | if $p == "" then error("empty mongo password") else
+          ("mongodb://\($user|@uri):\($p|@uri)@\($host):\($port)/?authSource=\($auth|@uri)") as $uri
+          | "const m = new Mongo(\($uri|tojson));\nconst res = m.getDB(\"admin\").adminCommand({listDatabases:1, nameOnly:true});\nconst names = (res.databases || []).map(function(d){ return d.name; }).filter(function(n){ return /^ns_[A-Za-z0-9_]+$/.test(n); });\nprint(names.join(\"\\n\"));\n"
+        end
+    ' >"$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$dest"
 }
 
 # Alarm mailowy (Resend). Brak plików = tylko log, bez treści sekretów. Klucz nie trafia do argv curla (plik nagłówka).

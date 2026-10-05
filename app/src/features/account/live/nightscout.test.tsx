@@ -9,7 +9,7 @@ afterEach(() => vi.restoreAllMocks());
 describe('Journal ↔ Nightscout, person settings, therapy', () => {
   it('People: the journal is saved as text by default; values are blocked while the person uses a loop', async () => {
     await setupI18n('en');
-    renderApp('/dashboard/people', makeApi((db) => seedCustomer(db)));
+    renderApp('/dashboard/people', makeApi((db) => seedCustomer(db, { menu: 'all' })));
     const card = await screen.findByTestId('ns-prefs');
     expect(await within(card).findByTestId('ns-journal')).toHaveAttribute('aria-checked', 'true');
     expect(within(card).getByTestId('ns-values')).toHaveAttribute('aria-checked', 'false');
@@ -21,7 +21,7 @@ describe('Journal ↔ Nightscout, person settings, therapy', () => {
   it('People: values need an explicit confirmation for a person without a loop', async () => {
     await setupI18n('en');
     const user = userEvent.setup();
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     vi.spyOn(api as unknown as { hasLoop: () => boolean }, 'hasLoop').mockReturnValue(false);
     const update = vi.spyOn(api, 'updateInstancePrefs');
     renderApp('/dashboard/people', api);
@@ -39,7 +39,7 @@ describe('Journal ↔ Nightscout, person settings, therapy', () => {
 
   it('Therapy: with reading the therapy turned off, the section says so', async () => {
     await setupI18n('en');
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     await api.updateInstancePrefs({ readTherapy: false }, (await api.getMe()).subscription!.id);
     renderApp('/dashboard/therapy', api);
     expect(await screen.findByTestId('therapy-off')).toHaveTextContent('turned off');
@@ -47,7 +47,7 @@ describe('Journal ↔ Nightscout, person settings, therapy', () => {
 
   it('Therapy: insulin per day, the profile and the loop now; with a loop the profile is read-only', async () => {
     await setupI18n('en');
-    renderApp('/dashboard/therapy', makeApi((db) => seedCustomer(db)));
+    renderApp('/dashboard/therapy', makeApi((db) => seedCustomer(db, { menu: 'all' })));
     const th = await screen.findByTestId('therapy');
     expect(within(th).getByTestId('therapy-tdd')).toHaveTextContent(/\d U/);
     expect(within(screen.getByTestId('therapy-days')).getAllByRole('listitem').length).toBeGreaterThan(10);
@@ -63,7 +63,7 @@ describe('Journal ↔ Nightscout, person settings, therapy', () => {
   it('Therapy: without a loop the profile is edited in the panel – validation, mmol-free mg/dL body, saved state', async () => {
     await setupI18n('en');
     const user = userEvent.setup();
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     vi.spyOn(api as unknown as { hasLoop: () => boolean }, 'hasLoop').mockReturnValue(false);
     const put = vi.spyOn(api, 'updateTherapyProfile');
     renderApp('/dashboard/therapy', api);
@@ -92,7 +92,7 @@ describe('Journal ↔ Nightscout, person settings, therapy', () => {
   it('Therapy: with a loop the profile is edited after a conscious confirmation and saved with confirmLoop', async () => {
     await setupI18n('en');
     const user = userEvent.setup();
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     const put = vi.spyOn(api, 'updateTherapyProfile');
     renderApp('/dashboard/therapy', api);
     await user.click(await screen.findByTestId('profile-edit'));
@@ -111,14 +111,14 @@ describe('Journal ↔ Nightscout, person settings, therapy', () => {
 
   it('Reports link to the therapy screen', async () => {
     await setupI18n('en');
-    renderApp('/dashboard/reports', makeApi((db) => seedCustomer(db)));
+    renderApp('/dashboard/reports', makeApi((db) => seedCustomer(db, { menu: 'all' })));
     expect(await screen.findByTestId('reports-therapy-link')).toHaveTextContent('Go to Therapy');
   });
 
   it('Journal: own entries show the Nightscout state; a loop meal can be described without counting the carbs twice', async () => {
     await setupI18n('en');
     const user = userEvent.setup();
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     const create = vi.spyOn(api, 'createJournalEntry');
     renderApp('/dashboard/journal', api);
     expect(await screen.findByTestId('journal-ns-note')).toHaveTextContent('saved as text only');
@@ -146,7 +146,7 @@ describe('Journal ↔ Nightscout, person settings, therapy', () => {
   it('Journal: loop microboluses fold into one row with the total; the day header sums insulin and carbs', async () => {
     await setupI18n('en');
     const user = userEvent.setup();
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     const real = api.getJournal.bind(api);
     vi.spyOn(api, 'getJournal').mockImplementation(async (q, o) => {
       const j = await real(q, o);

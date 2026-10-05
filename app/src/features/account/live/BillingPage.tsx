@@ -1,5 +1,5 @@
 import { Clock3 } from 'lucide-react';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router';
 import { useApi } from '@/api/context';
@@ -57,8 +57,21 @@ export function BillingPage() {
   const plans = usePlans();
   const now = useNow(60_000);
   const pay = usePayDialog();
-  const { hash } = useLocation();
+  const { hash, state: locState } = useLocation();
+  const upgradeTier = (locState as { upgradeTier?: string } | null)?.upgradeTier;
+  const openedUpgrade = useRef(false);
   const payments = useAsync<PaymentDto[]>((signal) => (me.data ? api.listPayments({ signal }) : Promise.resolve([])), [api, !!me.data]);
+
+  // the menu's upgrade prompt lands here and opens the existing pay dialog for the plan that has the feature
+  useEffect(() => {
+    if (openedUpgrade.current) return;
+    if (upgradeTier !== 'standard' && upgradeTier !== 'plus') return;
+    if (!me.data) return;
+    const sub = rowsOf(me.data)[0]?.sub;
+    if (!sub) return;
+    openedUpgrade.current = true;
+    pay.open(sub, 'upgrade', upgradeTier);
+  }, [upgradeTier, me.data, pay]);
 
   // the Start screen links here with #your-plan / #osoby: scroll once the content is there
   useEffect(() => {

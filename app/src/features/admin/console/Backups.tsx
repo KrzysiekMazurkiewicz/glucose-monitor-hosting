@@ -8,6 +8,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { fill } from '@/features/account/live/text';
 import { useAsync } from '@/lib/async';
 import { cn } from '@/lib/utils';
+import { BackupReadiness } from './BackupReadiness';
 import { btnGhost, btnPrimary, card, mono, PageTitle, Pill, useConsole } from './shared';
 
 /*
@@ -15,6 +16,7 @@ import { btnGhost, btnPrimary, card, mono, PageTitle, Pill, useConsole } from '.
  * The nightly copy itself is made by the script on the server (ops/backup/glucohost-backup.sh): Postgres, the
  * Nightscout Mongo databases and the config, encrypted with restic to the external disk and Google Drive. It writes
  * manifest.json; the API only reads it and leaves "run now" / "delete" requests for the script (it checks every minute).
+ * The "restore readiness" card (BackupReadiness) shows `components` and `disasterRecovery` of the same response.
  */
 
 const pl = {
@@ -224,6 +226,7 @@ function Panel({ d, S, lang, fmt, busy, onDelete }: { d: HostBackupPanelDto; S: 
           })}
         </Tile>
       </div>
+      <BackupReadiness d={d} lang={lang} />
       {d.pending_requests.length || lr ? (
         <section className="flex flex-col gap-1 rounded-xl bg-[#E3ECF8] px-4 py-3 text-[0.85rem] text-[#1F3F6E] dark:bg-[#1A2B44] dark:text-[#BFD3F2]" role="status" data-testid="backups-requests">
           {d.pending_requests.map((p) => (

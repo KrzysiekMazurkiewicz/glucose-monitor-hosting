@@ -38,11 +38,11 @@ describe('dziennik → Nightscout (zadanie journalSync)', () => {
     expect(await syncJournal(h.ctx)).toMatchObject({ written: 1, failed: 0 });
     const docs = written(h, a.subdomain);
     expect(docs).toHaveLength(1);
-    expect(docs[0]).toMatchObject({ eventType: 'Note', enteredBy: 'GlucoHost', glucohost_id: c.json.id, notes: 'Posiłek: Obiad · 45 g węglowodanów #szkoła' });
+    expect(docs[0]).toMatchObject({ eventType: 'Note', enteredBy: 'GlucareHub', glucohost_id: c.json.id, notes: 'Posiłek: Obiad · 45 g węglowodanów #szkoła' });
     expect(docs[0]).not.toHaveProperty('carbs');
     const j = await h.api('GET', '/v1/me/journal?days=1', { token: a.token });
     expect(j.json.items.find((x: any) => x.id === c.json.id).nightscout).toMatchObject({ state: 'synced' });
-    // kolejne pobranie z Nightscouta nie robi z notatki GlucoHost wpisu „z Nightscouta”
+    // kolejne pobranie z Nightscouta nie robi z notatki GlucareHub wpisu „z Nightscouta”
     h.clock.advance(60_000);
     await pollGlucose(h.ctx);
     const j2 = await h.api('GET', '/v1/me/journal?days=1', { token: a.token });
@@ -209,7 +209,7 @@ describe('edycja profilu w panelu PUT /v1/me/therapy/profile', () => {
     expect(await syncJournal(h.ctx)).toMatchObject({ profiles: 1 });
     const prof = h.nightscout.profiles.get(a.subdomain)!;
     expect(prof).toHaveLength(1);
-    expect(prof[0]).toMatchObject({ defaultProfile: 'Szkoła', enteredBy: 'GlucoHost' });
+    expect(prof[0]).toMatchObject({ defaultProfile: 'Szkoła', enteredBy: 'GlucareHub' });
     const t = await h.api('GET', '/v1/me/therapy', { token: a.token });
     expect(t.json.profileEdit).toMatchObject({ state: 'synced' });
     expect(t.json.profile).toMatchObject({ name: 'Szkoła', basal: body.basal });

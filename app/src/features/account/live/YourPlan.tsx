@@ -1,8 +1,9 @@
 import { useTranslation } from 'react-i18next';
 import type { PlansCatalogDto, SubscriptionDto } from '@/api/types';
+import { navKeyFromFeature } from '@/features/entitlements/screenCatalog';
 import { findPlan, labelForKey, plusYearCurrency, tierOf } from '@/features/plans/usePlans';
 import { formatDate } from '@/lib/format';
-import { planLabel } from '@/lib/i18nHelpers';
+import { planLabel, tl } from '@/lib/i18nHelpers';
 
 const UPGRADABLE = new Set<SubscriptionDto['status']>(['active', 'past_due', 'suspended']);
 
@@ -61,7 +62,7 @@ function YourPlan({ sub, name, plans, lang, onPlus }: { sub: SubscriptionDto; na
         <ul className="m-0 list-none p-0">
           {ents.map((e) => (
             <li key={e.key} className="flex flex-wrap items-baseline justify-between gap-2 border-t border-border py-2 first:border-0" data-testid={`entitlement-${e.key}`} data-source={e.source}>
-              <span className="font-semibold">{labelForKey(items, e.key, lang)}</span>
+              <span className="font-semibold">{navKeyFromFeature(e.key) ? tl(t, `an_${navKeyFromFeature(e.key)}`) : labelForKey(items, e.key, lang)}</span>
               <span className="text-[0.85rem] text-muted">
                 {e.source === 'grant' ? t('yp_grant') : e.source === 'retained' ? t('yp_retained') : ending(e.key) ? t('yp_ending') : t('yp_plan')}
               </span>

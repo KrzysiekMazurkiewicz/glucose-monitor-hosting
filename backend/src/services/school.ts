@@ -13,7 +13,7 @@ import type { Reading } from './glucose.js';
  * glukagon, telefony) i dostaje link dla nauczycielki – bez logowania. Widok nauczycielki: tylko stan (w porządku / niski /
  * wysoki / brak danych), aktualna wartość ze strzałką i instrukcja rodzica; żadnych wykresów ani liczb do interpretacji.
  * Rodzic może ukryć liczbę (`showValue` = false): wtedy API widoku nie wysyła wartości ani zmiany w 5 min, tylko stan i strzałkę.
- * Instrukcje pisze rodzic – GlucoHost nie udziela porad medycznych. Link można w każdej chwili wymienić albo wyłączyć,
+ * Instrukcje pisze rodzic – GlucareHub nie udziela porad medycznych. Link można w każdej chwili wymienić albo wyłączyć,
  * a po SCHOOL_LINK_TTL_DAYS wygasa sam (404 jak wyłączony). W bazie tylko SHA-256 tokenu (wyszukiwanie) i token
  * zaszyfrowany SecretBox (rodzic może go skopiować) – wyciek bazy nie daje działających linków.
  */

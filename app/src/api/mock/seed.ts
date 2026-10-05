@@ -1,4 +1,6 @@
 import { instanceUrl } from '@/config';
+import { NAV_GROUPS } from '@/features/dashboard/AccountNav';
+import { screenRows } from '@/features/entitlements/screenCatalog';
 import { MOCK_SEAT_MAX } from './adminConsole';
 import { addDaysIso } from '@/lib/format';
 import { methodMode, planById } from './catalog';
@@ -154,11 +156,31 @@ export function subscriptionPlan(p: ResolvedOffer): SubscriptionDto['plan'] {
   return { id: p.publicId, name: p.name, priceMinor: p.priceMinor, currency: p.currency, interval: p.interval, intervalCount: p.intervalCount, tier: p.tier };
 }
 
-/** Features of the offer, source `plan`. A Plus grant adds `aaps_build` when the plan itself does not include it. */
+/**
+ * Features of the offer, source `plan`. A grant copies the features of that catalogue plan
+ * (`plus` or standard for `hosting`) that this subscription does not already have.
+ * The grant API still names the plan `hosting` | `plus`; which keys that adds is the catalogue.
+ */
 export function entitlementsOf(p: ResolvedOffer, grant?: { plan: 'hosting' | 'plus' } | null): EntitlementDto[] {
   const items: EntitlementDto[] = p.features.map((f) => ({ key: f.key, source: 'plan' }));
-  if (grant?.plan === 'plus' && !items.some((e) => e.key === 'aaps_build')) items.push({ key: 'aaps_build', source: 'grant' });
+  if (grant) {
+    const from = planById(grant.plan === 'plus' ? 'plus' : 'standard-month-eur');
+    for (const f of from?.features ?? []) {
+      if (!items.some((e) => e.key === f.key)) items.push({ key: f.key, source: 'grant' });
+    }
+  }
   return items.sort((a, b) => a.key.localeCompare(b.key));
+}
+
+/** Test and scenario helper: keep every toggleable screen on the subscription, whatever the plan says. */
+function withMenu(items: EntitlementDto[], menu: 'plan' | 'all' | undefined): EntitlementDto[] {
+  if (menu !== 'all') return items;
+  const next = [...items];
+  for (const row of screenRows(NAV_GROUPS)) {
+    if (row.locked || next.some((e) => e.key === row.featureKey)) continue;
+    next.push({ key: row.featureKey, source: 'plan' });
+  }
+  return next.sort((a, b) => a.key.localeCompare(b.key));
 }
 
 export interface CustomerSeed {
@@ -180,6 +202,11 @@ export interface CustomerSeed {
   deletionScheduled?: boolean;
   /** access granted by GlucareHub (admin): `until` in days from now, null = no end date */
   grant?: { plan: 'hosting' | 'plus'; untilDays: number | null };
+  /**
+   * `all` snapshots every toggleable menu screen onto this subscription (a buyer who already had them).
+   * Default `plan` copies only the features of the plan they are on.
+   */
+  menu?: 'plan' | 'all';
 }
 
 /** Creates the signed-in demo customer in the requested lifecycle state (shapes = openapi Subscription / Instance). */
@@ -206,7 +233,7 @@ export function seedCustomer(db: Db, o: CustomerSeed = {}): void {
     id: DEMO_SUB_ID,
     status,
     plan: subscriptionPlan(plan),
-    entitlements: entitlementsOf(plan, o.grant),
+    entitlements: withMenu(entitlementsOf(plan, o.grant), o.menu),
     billingMode,
     paymentMethod: method,
     blikMode: method === 'blik' ? billingMode : null,

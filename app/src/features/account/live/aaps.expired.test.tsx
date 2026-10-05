@@ -13,7 +13,7 @@ afterEach(() => vi.restoreAllMocks());
 
 const subOf = async (api: ReturnType<typeof makeApi>) => (await api.getMe()).subscription!.id;
 const DONE = async () => {
-  const api = makeApi((db) => seedCustomer(db));
+  const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
   api.aapsDemo(await subOf(api), 'done');
   return api;
 };
@@ -74,7 +74,7 @@ describe('/aaps?download=expired', () => {
 
   it('no finished file: the message stays, there is no "new link" button, only "Close"', async () => {
     await setupI18n('en');
-    const api = makeApi((db) => seedCustomer(db));
+    const api = makeApi((db) => seedCustomer(db, { menu: 'all' }));
     api.aapsDemo(await subOf(api), 'empty');
     renderApp('/dashboard/aaps?download=expired', api);
     const box = await screen.findByTestId('aaps-expired-notice');
@@ -86,7 +86,11 @@ describe('/aaps?download=expired', () => {
   it('without a session: sign-in first, then back to /dashboard/aaps?download=expired', async () => {
     await setupI18n('en');
     const user = userEvent.setup();
-    const r = renderApp('/aaps?download=expired', makeApi());
+    const api = makeApi((db) => {
+      seedCustomer(db, { menu: 'all' });
+      db.session = null;
+    });
+    const r = renderApp('/aaps?download=expired', api);
     await waitFor(() => expect(r.router.state.location.pathname).toBe('/login'));
     expect(r.router.state.location.state).toMatchObject({ reason: 'expired', from: '/dashboard/aaps?download=expired' });
     await user.type(await screen.findByLabelText('E-mail'), 'krzysztof@example.com');
