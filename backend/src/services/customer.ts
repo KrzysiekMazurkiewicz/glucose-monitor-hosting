@@ -9,6 +9,7 @@ import { withTx, type Tx } from '../db.js';
 import { suspensionReasonOf, toClientStatus } from '../domain/client-status.js';
 import { computeMaxInstances } from '../domain/capacity.js';
 import { addInterval } from '../domain/time.js';
+import { accountPrefsOf } from '../i18n/locale-prefs.js';
 import { validateSubdomain } from '../domain/subdomain.js';
 import { PaymentProviderError, type BillingMode, type PaymentMethod } from '../ports.js';
 import { capacitySnapshot } from '../orchestrator/capacity.js';
@@ -437,7 +438,7 @@ export async function listPayments(ctx: Ctx, accountId: string) {
 
 // ------------------------------------------------------------------------------------------------ odczyt (WSZYSTKO zawężone do account_id)
 export async function getMe(ctx: Ctx, accountId: string) {
-  const a = (await ctx.db.query('SELECT id, email, locale, timezone, role, country, created_at FROM accounts WHERE id=$1', [accountId])).rows[0];
+  const a = (await ctx.db.query('SELECT id, email, locale, locale_format, locale_source, timezone, role, country, created_at FROM accounts WHERE id=$1', [accountId])).rows[0];
   const sub = await getSubscriptionView(ctx, accountId);
   const inst = await getInstanceView(ctx, accountId);
   const instances = await listInstances(ctx, accountId);
@@ -449,7 +450,7 @@ export async function getMe(ctx: Ctx, accountId: string) {
   const cap = await capacitySnapshot(ctx);
   const instancesLimit = Math.max(used, Math.min(ctx.config.maxInstancesPerAccount, used + cap.free));
   return {
-    id: a.id, email: a.email, role: a.role as 'customer' | 'admin', locale: a.locale, timezone: a.timezone, country: (a.country as string | null) ?? null, createdAt: a.created_at, status: sub?.status ?? null,
+    id: a.id, email: a.email, role: a.role as 'customer' | 'admin', locale: a.locale, localePrefs: accountPrefsOf(a), timezone: a.timezone, country: (a.country as string | null) ?? null, createdAt: a.created_at, status: sub?.status ?? null,
     suspendedAt: suspended ? ((sub!.suspendedAt as Date | null) ?? null) : null, dataDeletionAt: suspended ? ((sub!.dataRetainedUntil as Date | null) ?? null) : null,
     subscription: sub, instance: inst,
     instancesUsed: used, instancesLimit,

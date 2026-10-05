@@ -411,6 +411,7 @@ const LOG_TEXT: Record<string, string> = {
   'admin.seats.updated': 'Changed the beta seat limit',
   'admin.note.updated': 'Updated an admin note',
   'account.country_changed': 'Changed the account country',
+  'account.locale_changed': 'Changed the account language and formats',
   'webhook.review_approved': 'Approved a webhook',
   'webhook.review_rejected': 'Rejected a webhook',
   'payment.refund_marked': 'Marked a payment refunded',
