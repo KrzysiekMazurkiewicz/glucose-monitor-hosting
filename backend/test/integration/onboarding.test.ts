@@ -329,27 +329,31 @@ describe('cykl życia: ukończenie, znikanie pigułki po 3 dniach, przywrócenie
     const stamped = h.clock.now().toISOString();
     expect(done.json.completedAt).toBe(stamped);
 
+    // sesja żyje 12 godzin, więc po przesunięciu zegara o dni bierzemy świeży token
     h.clock.advance(3 * DAY - 60_000);
-    let j = await get(h, u.token);
+    let tok = await h.tokenFor(u.accountId);
+    let j = await get(h, tok);
     expect(j).toMatchObject({ allDone: true, visible: true, completedAt: stamped }); // chwila ukończenia się nie przesuwa
     h.clock.advance(60_000);
-    j = await get(h, u.token);
+    tok = await h.tokenFor(u.accountId);
+    j = await get(h, tok);
     expect(j.visible).toBe(false); // dokładnie po 3 dniach
     expect(j.dismissedAt).toBeNull();
 
     // regres (źródło przestało działać) nie przywraca pigułki: nie nękamy
     await h.ctx.db.query('DELETE FROM glucose_readings WHERE instance_id=$1', [p.instanceId]);
-    j = await get(h, u.token);
+    j = await get(h, tok);
     expect(j).toMatchObject({ allDone: false, visible: false });
 
     // przywrócenie (link „Pokaż pierwsze kroki”): lista wraca, 3 dni liczą się od nowa
-    const back = await put(h, u.token, { dismissed: false });
+    const back = await put(h, tok, { dismissed: false });
     expect(back.json).toMatchObject({ visible: true, completedAt: null });
     await reading(h, p.instanceId);
-    j = await get(h, u.token);
+    j = await get(h, tok);
     expect(j).toMatchObject({ allDone: true, visible: true, completedAt: h.clock.now().toISOString() });
     h.clock.advance(3 * DAY);
-    expect((await get(h, u.token)).visible).toBe(false);
+    tok = await h.tokenFor(u.accountId);
+    expect((await get(h, tok)).visible).toBe(false);
   });
 
   it('komunikat „wszystko gotowe” jest jednorazowy: potwierdzenie zapisane na koncie, powtórka nie przesuwa czasu, przywrócenie listy czyści', async () => {
@@ -371,13 +375,16 @@ describe('cykl życia: ukończenie, znikanie pigułki po 3 dniach, przywrócenie
     expect((await get(h, await h.tokenFor(u.accountId))).doneSeenAt).toBe(at); // na koncie, nie na urządzeniu
     // przywrócenie listy (link „Pokaż pierwsze kroki”): komunikat wróci, a 3 dni liczą się od nowa
     h.clock.advance(3 * DAY);
-    expect((await get(h, u.token)).visible).toBe(false);
-    const back = await put(h, u.token, { dismissed: false });
+    let tok = await h.tokenFor(u.accountId);
+    expect((await get(h, tok)).visible).toBe(false);
+    const back = await put(h, tok, { dismissed: false });
     expect(back.json).toMatchObject({ visible: true, allDone: true, doneSeenAt: null, completedAt: h.clock.now().toISOString() });
     h.clock.advance(3 * DAY - 1000);
-    expect((await get(h, u.token)).visible).toBe(true);
+    tok = await h.tokenFor(u.accountId);
+    expect((await get(h, tok)).visible).toBe(true);
     h.clock.advance(1000);
-    expect((await get(h, u.token)).visible).toBe(false);
+    tok = await h.tokenFor(u.accountId);
+    expect((await get(h, tok)).visible).toBe(false);
   });
 
   it('pominięcie obu kroków opcjonalnych wystarcza do „gotowe”, a ukończenie opcjonalnego nie wymaga pominięcia', async () => {

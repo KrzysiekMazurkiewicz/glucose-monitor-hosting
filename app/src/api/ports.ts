@@ -97,6 +97,8 @@ import type {
   MeDto,
   PaymentCapabilitiesDto,
   PaymentMethodInfoDto,
+  OnboardingDto,
+  OnboardingInput,
   PaymentDto,
   PlansCatalogDto,
   RenewRequest,
@@ -401,6 +403,14 @@ export interface GlucoApi {
   resumeCustomer(subscriptionId: string, byAdmin: boolean): Promise<void>;
   /** POST /v1/admin/payments/{id}/mark-refunded (id = unrefundedPayments[].id). Idempotent (alreadyMarked). 404 payment_not_found, 409 payment_not_received_on_admin_suspended, 403 without a 2FA session */
   markPaymentRefunded(paymentId: string): Promise<MarkRefundedResultDto>;
+
+  // ---- Pierwsze kroki (lista startowa konta)
+  /** GET /v1/me/onboarding – the state of the list, computed by the server from real data (people, readings, alert rules, Telegram recipients) */
+  getOnboarding(o?: CallOptions): Promise<OnboardingDto>;
+  /** PUT /v1/me/onboarding – hide or restore the list, skip or restore an optional step, report the standalone display mode, confirm the "all done" message; returns the new state */
+  updateOnboarding(body: OnboardingInput): Promise<OnboardingDto>;
+  /** POST /v1/me/onboarding/no-data-alarm – turns the "no data" alarm on for every person whose alarm would not arrive (idempotent); 403 screen_not_entitled, 404 instance_not_found */
+  enableNoDataAlarm(): Promise<OnboardingDto>;
 }
 
 /** Only exists in mock mode; drives demo scenarios (see features/mock). */
