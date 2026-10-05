@@ -34,6 +34,7 @@ Stan realizacji względem tabeli z pakietu (5.10.2026): P11 w implementacji (war
 - `plan-units-backend.md`: backend (moduł konwersji, kolumna jednostki osoby, synchronizacja z Nightscoutem, definicje, test regresji). Kompletny, razem z aktualizacjami 1 i 2.
 - `plan-units-front.md`: front (warstwa `lib/glucose`, generator list, wybór jednostki, test statyczny). Kompletny, razem z korektą po kontrakcie kraju konta.
 - `zbiorczy-jednostki.md`: **plan zbiorczy do przeglądu:** połączenie backendu i frontu, rozstrzygnięcia lidera, kroki, kryteria i 9 decyzji do właściciela (w tym błąd istniejący do hotfixu).
+- `plan-zw1.md`: ZW1 (zastrzeżenie „to nie wyrób medyczny” na Dziś, Leki, Tryby, Dyżury): lista plików, brzmienie PL/EN/DE do przeglądu prawnika, testy; **plan do zatwierdzenia, bez implementacji**.
 
 ### 3. Model regionu (P14)
 - `plan-region-model.md`: model danych, rejestr serwerów, wybór regionu i serwera, kraj konta.
