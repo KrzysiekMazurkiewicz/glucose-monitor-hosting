@@ -104,6 +104,7 @@ export function problemFromResponse(status: number, body: unknown, requestId?: s
     if (typeof body['currency'] === 'string') p.currency = body['currency'];
     if (typeof body['country'] === 'string') p.country = body['country'];
     if (typeof body['region'] === 'string') p.region = body['region'];
+    if (typeof body['feature'] === 'string') p.feature = body['feature']; // 403 `screen_not_entitled` and `feature_not_in_region`
     const allowed = body['allowedCurrencies'];
     if (Array.isArray(allowed)) p.allowedCurrencies = allowed.filter((c): c is string => typeof c === 'string');
     const errors = parseFieldErrors(body['errors']);

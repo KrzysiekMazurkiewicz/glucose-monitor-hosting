@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z, ZodError } from 'zod';
 import type { Ctx } from '../../ctx.js';
 import { cancelBuild, builderInfo, createBuild, createKey, deleteAllFiles, deleteFile, deleteKey, getBuild, getState, getVersions, issueApkDownload, issueKeyBackup, listBuilds, peekDownload, redeemDownload, uploadKey } from '../../services/aaps/service.js';
@@ -8,6 +8,7 @@ import { refreshVersions } from '../../services/aaps/versions.js';
 import { getBuildWindow, setBuildWindow, windowAdminView } from '../../services/aaps/settings.js';
 import { ProblemError } from '../../services/errors.js';
 import { withIdempotency } from '../../services/idempotency.js';
+import { assertRegionFeature } from '../../services/region-features.js';
 import { principalOf } from '../app.js';
 import { aapsOf } from '../../services/aaps/service.js';
 
@@ -45,7 +46,30 @@ function idOr404(v: unknown, code: string): string {
 }
 const noContent = (reply: FastifyReply) => reply.status(204).send();
 
+/** osoba wskazana w żądaniu: `?subscriptionId=` albo `subscriptionId` w ciele JSON (upload multipart wskazuje ją w polach formularza; sprawdza ją tam serwis) */
+function namedPerson(req: FastifyRequest): string | undefined {
+  const fromQuery = uuid.safeParse((req.query as { subscriptionId?: unknown } | undefined)?.subscriptionId);
+  if (fromQuery.success) return fromQuery.data;
+  const body = req.body;
+  const fromBody = uuid.safeParse(body && typeof body === 'object' && !Buffer.isBuffer(body) ? (body as { subscriptionId?: unknown }).subscriptionId : undefined);
+  return fromBody.success ? fromBody.data : undefined;
+}
+
+/**
+ * Wszystkie trasy `/v1/me/aaps*` są za bramką regionu: osoba, której region danych nie ma funkcji `aaps_build`, dostaje 403 `feature_not_in_region`
+ * (services/region-features.ts). Bramka to hook zakresu, w którym rejestrowane są trasy, więc trasa dopisana do `aapsRoutes` jej nie ominie;
+ * `test/integration/region-aaps.test.ts` przechodzi po tablicy tras, żeby tak zostało.
+ */
 export async function registerAapsRoutes(app: FastifyInstance, ctx: Ctx) {
+  await app.register(async (scope) => {
+    scope.addHook('preHandler', async (req) => {
+      await assertRegionFeature(ctx.db, principalOf(req).accountId, 'aaps_build', namedPerson(req));
+    });
+    await aapsRoutes(scope, ctx);
+  });
+}
+
+async function aapsRoutes(app: FastifyInstance, ctx: Ctx) {
   const acc = (req: Parameters<typeof principalOf>[0]) => principalOf(req).accountId;
   /** kontekst osoby w trasach po ID: opcjonalne ?subscriptionId= (zasób innej osoby tego samego konta = 404) */
   const person = (req: { query?: unknown }) => parse(subQuery, req.query ?? {}).subscriptionId;
