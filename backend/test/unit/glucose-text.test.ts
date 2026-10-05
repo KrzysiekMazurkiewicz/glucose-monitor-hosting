@@ -33,6 +33,14 @@ describe('text from Nightscout in the glucose snapshot (jsonb)', () => {
     expect(broken(JSON.stringify(t))).toBe(false);
   });
 
+  it('buildProfile: a time zone the runtime does not know is dropped (Intl.DateTimeFormat would throw on the chart)', () => {
+    const doc = (timezone: unknown) => [{ defaultProfile: 'D', startDate: new Date(T0).toISOString(), store: { D: { units: 'mg/dl', timezone, basal: [{ time: '00:00', value: 0.5, timeAsSeconds: 0 }] } } }];
+    expect(buildProfile(doc('Europe/Warsaw'))?.timezone).toBe('Europe/Warsaw');
+    expect(buildProfile(doc('Mars/Phobos'))?.timezone).toBeNull();
+    expect(buildProfile(doc('Europe/War\u0000saw'))?.timezone).toBeNull();
+    expect(buildProfile(doc(42))?.timezone).toBeNull();
+  });
+
   it('buildProfile: a profile name with an emoji at the 60th unit stays well-formed', () => {
     const name = `${'P'.repeat(59)}🌙 noc`;
     const p = buildProfile([{ defaultProfile: name, startDate: new Date(T0).toISOString(), store: { [name]: { units: 'mg/dl', basal: [{ time: '00:00', value: 0.5, timeAsSeconds: 0 }] } } }]);

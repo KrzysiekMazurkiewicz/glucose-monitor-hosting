@@ -1,6 +1,7 @@
 import { DEFAULT_BRAND } from '../config.js';
 import type { Ctx } from '../ctx.js';
 import { MGDL_PER_MMOL } from '../domain/glucose-units.js';
+import { isValidZone } from '../i18n/zone.js';
 
 /*
  * Glukoza dla panelu klienta („Dziś”, „Start”). Orchestrator co tick pobiera z Nightscouta każdej działającej instancji
@@ -179,7 +180,7 @@ export function buildProfile(raw: unknown): TherapyProfile | null {
   return {
     name: clipText(String(name), 60),
     units: mmol ? 'mmol' : 'mg/dl',
-    timezone: typeof p.timezone === 'string' ? p.timezone : null,
+    timezone: isValidZone(p.timezone) ? p.timezone : null, // nieznana strefa wywracałaby Intl.DateTimeFormat (wykres „Dziś”)
     dia: num(p.dia),
     basal,
     carbRatio: blocks(p.carbratio),
