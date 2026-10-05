@@ -45,6 +45,11 @@ describe.skipIf(!conn)('stripe-mock: żądania w wersji API przypiętej w SDK', 
     expect(await p.invoiceIdForPaymentIntent('pi_mock')).toMatch(/^in_|invoice/);
   });
 
+  it('portal płatności: billingPortal.sessions.create z adresem powrotu zwraca adres sesji (https)', async () => {
+    const r = await provider().createPortalSession({ customerId: 'cus_mock', returnUrl: 'https://glucohost.example/dashboard/billing' });
+    expect(r.url).toMatch(/^https:\/\//);
+  });
+
   it('stary parametr payment_method_types jest odrzucany przez schemat endive (stripe-mock zna tę wersję)', async () => {
     const s = new Stripe('sk_test_mock', { apiVersion: STRIPE_API_VERSION, ...conn!, maxNetworkRetries: 0 });
     await expect(s.checkout.sessions.create({ mode: 'payment', success_url: 'https://x/ok', line_items: [{ price_data: { currency: 'pln', unit_amount: 1499, product_data: { name: 'x' } }, quantity: 1 }], payment_method_types: ['blik'] } as any))
