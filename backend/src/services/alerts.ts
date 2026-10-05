@@ -74,7 +74,7 @@ function kindsFor(ctx: Ctx, r: { rule: string; telegram: boolean; email: boolean
 const MIN = 60_000;
 const DAY = 86_400_000;
 const FRESH_MS = 15 * MIN;
-const HIGH_FOR_MS = 30 * MIN;
+export const HIGH_FOR_MS = 30 * MIN;
 const LINK_TTL_MS = 60 * MIN;
 const TEST_GAP_MS = 60_000;
 const HISTORY_LIMIT = 40;
