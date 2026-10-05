@@ -14,6 +14,12 @@ describe('evaluateRule', () => {
     expect(evaluateRule('no_data', 20, input({ readings: series([120], 5) }), NOW)).toEqual({ state: 'off' });
     expect(evaluateRule('no_data', 20, input(), NOW)).toEqual({ state: 'off' });
   });
+
+  it('no_data: pusta migawka po dobie ciszy liczy wiek od ostatniego odczytu z archiwum (nie kończy alarmu)', () => {
+    expect(evaluateRule('no_data', 20, input({ lastReadingAt: NOW - 25 * 60 * MIN }), NOW)).toEqual({ state: 'on', value: 1500 });
+    expect(evaluateRule('no_data', 20, input({ lastReadingAt: null }), NOW)).toEqual({ state: 'off' }); // ani w migawce, ani w archiwum
+    expect(evaluateRule('no_data', 20, input({ readings: series([120], 5), lastReadingAt: NOW - 25 * 60 * MIN }), NOW)).toEqual({ state: 'off' }); // migawka ma pierwszeństwo
+  });
   it('niski / bardzo niski z histerezą 5 mg/dL; nieświeży odczyt = bez zmian', () => {
     expect(evaluateRule('urgent_low', 54, input({ readings: series([70, 60, 52]) }), NOW)).toEqual({ state: 'on', value: 52 });
     expect(evaluateRule('low', 70, input({ readings: series([72]) }), NOW)).toEqual({ state: 'hold' });

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { DEFAULT_BRAND } from '../config.js';
 import type { Ctx } from '../ctx.js';
 import { MGDL_PER_MMOL } from '../domain/glucose-units.js';
+import { isValidZone } from '../i18n/zone.js';
 
 /*
  * Glukoza dla panelu klienta („Dziś”, „Start”). Orchestrator co tick ma dla każdej działającej instancji skrót ostatnich 24 h
@@ -47,15 +48,16 @@ const time = (v: unknown): number | null => {
 const round1 = (n: number) => Math.round(n * 10) / 10;
 
 /**
- * Samotny surogat UTF-16 (emoji przecięte na pół albo zepsuty uploader): JSON.stringify zapisuje go jako `\udXXX`, a Postgres odrzuca taki tekst
- * w jsonb („invalid input syntax for type json”). W migawce to oznacza błąd zapisu w każdym ticku: zamrożona migawka, fałszywy „brak danych”
+ * Znaki, których Postgres nie przyjmie w tekście z Nightscouta: samotny surogat UTF-16 (emoji przecięte na pół albo zepsuty uploader;
+ * JSON.stringify zapisuje go jako `\udXXX`, a jsonb go odrzuca) i U+0000 (text: „invalid byte sequence for encoding UTF8: 0x00”, jsonb:
+ * „unsupported Unicode escape sequence”). W migawce to oznacza błąd zapisu w każdym ticku: zamrożona migawka, fałszywy „brak danych”
  * i nieoceniane niskie cukry, dopóki wpis jest w oknie 24 h.
  */
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const NOT_STORABLE = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
-/** tekst z Nightscouta: najwyżej `max` jednostek UTF-16 bez przecinania znaku na pół, samotne surogaty zamienione na U+FFFD */
+/** tekst z Nightscouta: najwyżej `max` jednostek UTF-16 bez przecinania znaku na pół, znaki nie do zapisania w Postgresie zamienione na U+FFFD */
 export function clipText(s: string, max: number): string {
-  let t = s.replace(LONE_SURROGATE, '\uFFFD');
+  let t = s.replace(NOT_STORABLE, '\uFFFD');
   if (t.length > max) {
     t = t.slice(0, max);
     if (/[\uD800-\uDBFF]$/.test(t)) t = t.slice(0, -1);
@@ -63,9 +65,9 @@ export function clipText(s: string, max: number): string {
   return t;
 }
 
-/** JSON do kolumn jsonb z danymi z Nightscouta: każdy tekst poprawny (bez samotnych surogatów), poza tym bajt w bajt jak JSON.stringify */
+/** JSON do kolumn jsonb z danymi z Nightscouta: każdy tekst do zapisania (bez samotnych surogatów i U+0000), poza tym bajt w bajt jak JSON.stringify */
 export function jsonbText(v: unknown): string {
-  return JSON.stringify(v, (_k, x: unknown) => (typeof x === 'string' ? x.replace(LONE_SURROGATE, '\uFFFD') : x));
+  return JSON.stringify(v, (_k, x: unknown) => (typeof x === 'string' ? x.replace(NOT_STORABLE, '\uFFFD') : x));
 }
 
 /** entries (sgv) → odczyty rosnąco, bez duplikatów czasu i wartości spoza 20–600 mg/dL */
@@ -181,7 +183,7 @@ export function buildProfile(raw: unknown): TherapyProfile | null {
   return {
     name: clipText(String(name), 60),
     units: mmol ? 'mmol' : 'mg/dl',
-    timezone: typeof p.timezone === 'string' ? p.timezone : null,
+    timezone: isValidZone(p.timezone) ? p.timezone : null, // nieznana strefa wywracałaby Intl.DateTimeFormat (wykres „Dziś”)
     dia: num(p.dia),
     basal,
     carbRatio: blocks(p.carbratio),
@@ -703,7 +705,7 @@ export async function pollGlucose(ctx: Ctx, opts: { budgetMs?: number } = {}): P
         await ctx.db.query(
           `INSERT INTO glucose_snapshots(instance_id, error, error_at, updated_at) VALUES ($1,$2,$3,$3)
            ON CONFLICT (instance_id) DO UPDATE SET error=EXCLUDED.error, error_at=EXCLUDED.error_at, updated_at=EXCLUDED.updated_at`,
-          [row.id, (e as Error).message.slice(0, 300), ctx.clock.now()],
+          [row.id, clipText(String((e as Error)?.message ?? e), 300), ctx.clock.now()], // komunikat bywa z treści odpowiedzi (np. U+0000 z błędu JSON): bez czyszczenia zapis błędu padał, a z nim wątek ticku
         );
       }
     }
