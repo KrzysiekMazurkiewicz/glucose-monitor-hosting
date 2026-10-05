@@ -6,7 +6,7 @@ import { parse } from 'yaml';
 import { withTx } from '../../src/db.js';
 import { pollTelegram } from '../../src/services/alerts.js';
 import { eraseAccount } from '../../src/services/retention.js';
-import { createHarness, type Harness } from '../helpers/harness.js';
+import { CHANNELS_ENV, createHarness, type Harness } from '../helpers/harness.js';
 
 /*
  * Pierwsze kroki (GET/PUT /v1/me/onboarding, POST /v1/me/onboarding/no-data-alarm): postęp wylicza serwer z prawdziwych danych (P3: odczyt z ostatnich 24 h,
@@ -151,7 +151,7 @@ describe('GET /v1/me/onboarding: stan wyliczony z prawdziwych danych', () => {
   });
 
   it('bez bota Telegrama krok drugiego opiekuna zostaje (odbiorcę dodaje się SMS-em albo e-mailem), a telegramAvailable jest false', async () => {
-    h = await createHarness({ env: { TELEGRAM_BOT_USERNAME: undefined } });
+    h = await createHarness({ env: { ...CHANNELS_ENV, TELEGRAM_BOT_USERNAME: undefined } });
     const u = await h.signup();
     const j = await get(h, u.token);
     expect(j.telegramAvailable).toBe(false);
@@ -480,11 +480,11 @@ describe('dyżury (rodzina) i aplikacja (push)', () => {
     expect(j.total).toBe(5);
   });
 
-  it('bez bota Telegrama nie ma kroku dyżurów (dyżury idą po Telegramie)', async () => {
+  it('bez bota Telegrama nie ma kroku dyżurów (zaproszenie do dyżurów idzie po Telegramie), a drugi opiekun zostaje (P15: odbiorcę da się dodać SMS-em albo e-mailem)', async () => {
     h = await createHarness({ env: { TELEGRAM_BOT_USERNAME: undefined } });
     const u = await h.signup();
     await person(h, u.token, 'onb-shifts-tg');
-    expect(keysOf(await get(h, u.token))).toEqual(['person', 'source', 'no_data_alarm', 'app']);
+    expect(keysOf(await get(h, u.token))).toEqual(['person', 'source', 'no_data_alarm', 'second_caregiver', 'app']);
   });
 
   it('z kluczem VAPID krok aplikacji liczy subskrypcje push: tryb standalone nie wystarcza, pierwsze urządzenie daje gotowe, usunięcie cofa', async () => {

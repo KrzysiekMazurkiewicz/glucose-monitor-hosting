@@ -1,16 +1,21 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { twilioSignature } from '../../src/infra/twilio.js';
-import { evaluateAlerts, flushAlerts, pollTelegram } from '../../src/services/alerts.js';
+import { withTx } from '../../src/db.js';
+import { evaluateAlerts, flushAlerts, handleSmsInbound, pollTelegram } from '../../src/services/alerts.js';
+import { eraseAccount, runRetention } from '../../src/services/retention.js';
 import { flushOutbox } from '../../src/services/outbox.js';
 import { pollGlucose } from '../../src/services/glucose.js';
 import { runCareTick } from '../../src/orchestrator/scheduler.js';
-import { createHarness, TEST_TWILIO_TOKEN, type Harness } from '../helpers/harness.js';
+import { CHANNELS_ENV, createHarness, TEST_TWILIO_TOKEN, type Harness } from '../helpers/harness.js';
 
 /*
  * Kanały alarmów (P15): odbiorca = osoba z kanałami (Telegram, SMS, push, e-mail); alarm testowy i prawdziwy docierają na każdy kanał
  * jednej osoby; „1” przez SMS zatrzymuje ponowienia i wysyła „X zajmuje się” na pozostałe kanały; przycisk push i link w e-mailu
  * działają tokenem; limit SMS planu; Dyżury bez Telegrama; doręczenia w historii i na kafelku Start; locale i jednostka odbiorcy.
+ * Push (po integracji z P3): urządzenia właściciela to push_subscriptions (PUT /v1/me/push-subscriptions), a kanał push odbiorcy-właściciela
+ * w alert_channels je rozwija na osobne wysyłki; serwer testowy ma SMS i push tylko z `CHANNELS_ENV` (domyślny harness ich nie ma).
  */
 
 let h: Harness | undefined;
@@ -37,7 +42,17 @@ const setReadings = (hh: Harness, instanceId: string, values: number[]) => {
 };
 const logOf = async (hh: Harness, instanceId: string, rule: string) => (await hh.ctx.db.query('SELECT * FROM alert_log WHERE instance_id=$1 AND rule=$2 ORDER BY id', [instanceId, rule])).rows;
 const deliveriesOf = async (hh: Harness, alertId: string) => (await hh.ctx.db.query('SELECT kind, status, recipient_name, error FROM alert_deliveries WHERE alert_id=$1 ORDER BY id', [alertId])).rows as { kind: string; status: string; recipient_name: string; error: string | null }[];
-const PUSH = { endpoint: 'https://push.example.test/send/kamil-phone', keys: { p256dh: 'B'.repeat(87), auth: 'a'.repeat(22) } };
+const PUSH = { endpoint: 'https://push.example.test/send/kamil-phone', keys: { p256dh: 'B'.repeat(87), auth: 'a'.repeat(22) }, device: 'iPhone' };
+const PUSH2 = { endpoint: 'https://push.example.test/send/kamil-laptop', keys: { p256dh: 'C'.repeat(87), auth: 'b'.repeat(22) }, device: 'Mac' };
+const recipientsOf = async (hh: Harness, token: string) => (await hh.api('GET', '/v1/me/alerts', { token })).json.recipients as any[];
+/** push to urządzenie właściciela: zapis przez PUT zakłada odbiorcę-właściciela z jednym kanałem push; test robi z niego osobę o danym imieniu */
+async function ownerPush(hh: Harness, token: string, name: string, device: typeof PUSH = PUSH) {
+  const put = await hh.api('PUT', '/v1/me/push-subscriptions', { token, body: device });
+  expect(put.status).toBe(200);
+  const owner = (await recipientsOf(hh, token)).find((r) => r.isOwner)!;
+  if (owner.name !== name) expect((await hh.api('PATCH', `/v1/me/alerts/recipients/${owner.id}`, { token, body: { name } })).status).toBe(200);
+  return owner.id as string;
+}
 
 async function joinTelegram(hh: Harness, token: string, chatId: string, name: string, recipientId?: string) {
   const link = await hh.api('POST', '/v1/me/alerts/telegram/link', { token, ...(recipientId ? { body: { recipientId } } : {}) });
@@ -46,31 +61,31 @@ async function joinTelegram(hh: Harness, token: string, chatId: string, name: st
   expect((await pollTelegram(hh.ctx)).linked).toBe(1);
 }
 
-/** jedna osoba (Kamil) z czterema kanałami: SMS, e-mail, Telegram (link do istniejącej osoby) i push (w teście dopisany wprost w bazie) */
+/** jedna osoba (Kamil) z czterema kanałami: push (urządzenie właściciela konta, więc to właściciel), SMS, e-mail i Telegram (link do istniejącej osoby) */
 async function kamilEverywhere(hh: Harness, a: { token: string }) {
-  const add = await hh.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Kamil', channel: { kind: 'sms', address: '+48 500 100 200' } } });
-  expect(add.status).toBe(201);
-  const id = add.json.id as string;
+  const id = await ownerPush(hh, a.token, 'Kamil');
+  expect((await hh.api('POST', `/v1/me/alerts/recipients/${id}/channels`, { token: a.token, body: { kind: 'sms', address: '+48 500 100 200' } })).status).toBe(201);
   expect((await hh.api('POST', `/v1/me/alerts/recipients/${id}/channels`, { token: a.token, body: { kind: 'email', address: 'Kamil@Example.test' } })).status).toBe(201);
   await joinTelegram(hh, a.token, '111', 'Kamil', id);
-  await hh.ctx.db.query(`INSERT INTO alert_channels(recipient_id, kind, address, keys, priority, verified_at, created_at) VALUES ($1,'push',$2,$3::jsonb,5,$4,$4)`, [id, PUSH.endpoint, JSON.stringify(PUSH.keys), hh.clock.now()]);
   return id;
 }
 
 describe('Kanały alarmów: odbiorca z listą kanałów', () => {
   it('odbiorca z SMS, e-mailem, Telegramem (link do istniejącej osoby) i push; adresy zamaskowane; zły numer = 422; kanały włącz / usuń; locale i jednostka', async () => {
-    h = await createHarness();
+    h = await createHarness({ env: CHANNELS_ENV });
     const a = await trial(h);
     const g0 = await h.api('GET', '/v1/me/alerts', { token: a.token });
     expect(g0.json.channels).toMatchObject({ telegram: { available: true }, sms: { available: true, used: 0, limit: 100, exhausted: false }, push: { available: true, devices: 0 } });
+    expect(g0.json.recipients).toEqual([]); // push zakłada właściciela dopiero przy pierwszym urządzeniu
     expect(g0.json.channels.push.publicKey).toMatch(/^[A-Za-z0-9_-]{87}$/);
     const id = await kamilEverywhere(h, a);
     const rec = (await h.api('GET', '/v1/me/alerts', { token: a.token })).json.recipients;
     expect(rec).toHaveLength(1);
-    expect(rec[0]).toMatchObject({ id, name: 'Kamil', enabled: true, isOwner: false, locale: null, units: null });
+    expect(rec[0]).toMatchObject({ id, name: 'Kamil', enabled: true, isOwner: true, locale: null, units: null });
     expect(rec[0].channels.map((c: any) => [c.kind, c.address, c.enabled])).toEqual([
       ['push', null, true], ['telegram', null, true], ['sms', '+48•••200', true], ['email', 'ka•••@example.test', true],
     ]);
+    expect((await h.api('GET', '/v1/me/alerts', { token: a.token })).json.channels.push.devices).toBe(1);
     expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'sms', address: '500100200' } } })).json).toMatchObject({ status: 422, code: 'validation_error', errors: [{ field: 'address', code: 'invalid_phone' }] });
     expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'email', address: 'nope' } } })).json.errors[0].code).toBe('invalid_email');
     expect((await h.api('POST', `/v1/me/alerts/recipients/${id}/channels`, { token: a.token, body: { kind: 'sms', address: '+48500100200' } })).status).toBe(201);
@@ -86,7 +101,7 @@ describe('Kanały alarmów: odbiorca z listą kanałów', () => {
   });
 
   it('alarm testowy dociera na push, SMS, Telegram i e-mail do jednej osoby; doręczenia w historii; SMS bez wartości', async () => {
-    h = await createHarness();
+    h = await createHarness({ env: CHANNELS_ENV });
     const a = await trial(h);
     const id = await kamilEverywhere(h, a);
     const t = await h.api('POST', `/v1/me/alerts/test${a.q}`, { token: a.token });
@@ -118,7 +133,7 @@ describe('Kanały alarmów: odbiorca z listą kanałów', () => {
   });
 
   it('„1” przez SMS zatrzymuje ponowienia, zapisuje ack z via=sms, wysyła „Kamil zajmuje się” na pozostałe kanały i potwierdza doręczenie; zły podpis 400; duplikat SID raz; status Twilio z ceną', async () => {
-    h = await createHarness();
+    h = await createHarness({ env: CHANNELS_ENV });
     const a = await trial(h);
     await kamilEverywhere(h, a);
     const ola = await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48600100200' } } });
@@ -170,7 +185,7 @@ describe('Kanały alarmów: odbiorca z listą kanałów', () => {
   });
 
   it('przycisk push i link w e-mailu: POST /v1/alerts/act z tokenem – drzemka i „Zajmuję się” z via=push, „Cofnij” z via=email; zły token 401; drugi raz „already”', async () => {
-    h = await createHarness();
+    h = await createHarness({ env: CHANNELS_ENV });
     const a = await trial(h);
     await kamilEverywhere(h, a);
     await h.api('PUT', `/v1/me/alerts${a.q}`, { token: a.token, body: { rules: [{ rule: 'low', enabled: true, telegram: true, email: true }] } });
@@ -200,7 +215,7 @@ describe('Kanały alarmów: odbiorca z listą kanałów', () => {
   });
 
   it('limit SMS planu: po wyczerpaniu SMS pominięty (skipped, sms_limit), alarm idzie kanałami bezpłatnymi; panel pokazuje exhausted', async () => {
-    h = await createHarness({ env: { SMS_MONTHLY_LIMITS: 'trial=2,standard=30,plus=100' } });
+    h = await createHarness({ env: { ...CHANNELS_ENV, SMS_MONTHLY_LIMITS: 'trial=2,standard=30,plus=100' } });
     const a = await trial(h);
     await kamilEverywhere(h, a);
     for (let i = 0; i < 3; i++) {
@@ -218,11 +233,11 @@ describe('Kanały alarmów: odbiorca z listą kanałów', () => {
   });
 
   it('Dyżury działają bez Telegrama: osoba na dyżurze z SMS dostaje alarm sama, bez reakcji po escalateMin reszta (push, e-mail); „koniec alarmu” kanałami bezpłatnymi', async () => {
-    h = await createHarness({ env: { TELEGRAM_BOT_USERNAME: undefined } });
+    h = await createHarness({ env: { ...CHANNELS_ENV, TELEGRAM_BOT_USERNAME: undefined } });
     const a = await trial(h);
     const kamil = (await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Kamil', channel: { kind: 'sms', address: '+48500100200' } } })).json.id as string;
-    const ola = (await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'email', address: 'ola@example.test' } } })).json.id as string;
-    await h.ctx.db.query(`INSERT INTO alert_channels(recipient_id, kind, address, keys, priority, verified_at, created_at) VALUES ($1,'push',$2,$3::jsonb,5,$4,$4)`, [ola, PUSH.endpoint, JSON.stringify(PUSH.keys), h.clock.now()]);
+    const ola = await ownerPush(h, a.token, 'Ola'); // urządzenie właściciela = push Oli (jedyna osoba z kontem)
+    expect((await h.api('POST', `/v1/me/alerts/recipients/${ola}/channels`, { token: a.token, body: { kind: 'email', address: 'ola@example.test' } })).status).toBe(201);
     const sh = await h.api('GET', '/v1/me/shifts', { token: a.token });
     expect(sh.json).toMatchObject({ telegramAvailable: false, channelsAvailable: true, channels: { telegram: false, sms: true, push: true, email: true } });
     expect(sh.json.recipients.map((r: any) => r.name)).toEqual(['Kamil', 'Ola']);
@@ -259,7 +274,7 @@ describe('Kanały alarmów: odbiorca z listą kanałów', () => {
   });
 
   it('treść w locale i jednostce ODBIORCY: babcia po polsku w mg/dL, tata po angielsku w mmol/L z tego samego alarmu', async () => {
-    h = await createHarness();
+    h = await createHarness({ env: CHANNELS_ENV });
     const a = await trial(h, 'mg/dl');
     const babcia = (await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Babcia', channel: { kind: 'email', address: 'babcia@example.test' } } })).json.id as string;
     await joinTelegram(h, a.token, '111', 'Babcia', babcia);
@@ -284,31 +299,155 @@ describe('Kanały alarmów: odbiorca z listą kanałów', () => {
     expect(await logOf(h, a.instanceId, 'urgent_low')).toHaveLength(1);
   });
 
-  it('push właściciela: POST /v1/me/alerts/push tworzy odbiorcę-właściciela, liczy się do drugiego opiekuna i kroku „aplikacja”; wygasła subskrypcja wyłącza kanał; DELETE zdejmuje', async () => {
-    h = await createHarness();
+  it('push właściciela: PUT /v1/me/push-subscriptions zakłada odbiorcę-właściciela z JEDNYM kanałem push (drugie urządzenie go nie dubluje), liczy się do drugiego opiekuna i kroku „aplikacja”', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
     const a = await trial(h);
-    const sub = await h.api('POST', '/v1/me/alerts/push', { token: a.token, body: { ...PUSH, label: 'iPhone' } });
-    expect(sub.status).toBe(201);
-    expect(sub.json).toMatchObject({ isOwner: true, channels: [{ kind: 'push', label: 'iPhone', enabled: true }] });
-    expect(sub.json.name).toBe(a.email.split('@')[0]!.split(/[._+-]/)[0]!.replace(/^./, (c: string) => c.toUpperCase()));
+    expect((await h.api('PUT', '/v1/me/push-subscriptions', { token: a.token, body: PUSH })).json).toEqual({ devices: 1 });
+    const rec = await recipientsOf(h, a.token);
+    expect(rec).toHaveLength(1);
+    expect(rec[0]).toMatchObject({ isOwner: true, enabled: true, channels: [{ kind: 'push', address: null, enabled: true, failed: false, verified: true }] });
+    expect(rec[0].name).toBe(a.email.split('@')[0]!.split(/[._+-]/)[0]!.replace(/^./, (c: string) => c.toUpperCase()));
+    // drugie urządzenie: ten sam kanał, dwa urządzenia
+    expect((await h.api('PUT', '/v1/me/push-subscriptions', { token: a.token, body: PUSH2 })).json).toEqual({ devices: 2 });
+    expect((await recipientsOf(h, a.token))[0].channels).toHaveLength(1);
+    expect((await h.ctx.db.query(`SELECT count(*)::int AS n FROM alert_recipients WHERE account_id=$1 AND is_owner`, [a.accountId])).rows[0].n).toBe(1);
+    expect((await h.api('GET', '/v1/me/alerts', { token: a.token })).json.channels.push).toMatchObject({ available: true, devices: 2 });
+    // jedyne miejsce zapisu urządzeń: kluczy nie ma w alert_channels
+    expect((await h.ctx.db.query(`SELECT column_name FROM information_schema.columns WHERE table_name='alert_channels' AND column_name='keys'`)).rowCount).toBe(0);
     const ob = (await h.api('GET', '/v1/me/onboarding', { token: a.token })).json;
-    expect(ob.steps.find((s: any) => s.key === 'app')).toMatchObject({ state: 'done', installed: true, pushDevices: 1 });
+    expect(ob.steps.find((s: any) => s.key === 'app')).toMatchObject({ state: 'done', installed: false, pushDevices: 2 }); // semantyka P3: krok = subskrypcja push
     expect(ob.steps.find((s: any) => s.key === 'second_caregiver')).toMatchObject({ recipients: 1 });
     expect(ob.steps.find((s: any) => s.key === 'no_data_alarm').channels).toEqual({ email: true, telegram: false, sms: false, push: true });
-    expect((await h.api('GET', '/v1/me/alerts', { token: a.token })).json.channels.push.devices).toBe(1);
+    expect(ob.channels).toEqual({ telegram: true, sms: true, push: true, email: true });
+  });
+
+  it('alarm idzie na KAŻDE urządzenie osobno: chwilowy błąd jednego ponawia tylko je (drugie nie dostaje dubla), wygasłe znika, ostatnie wyłącza kanał i wycisza właściciela, nowa subskrypcja go przywraca', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await ownerPush(h, a.token, 'Kamil', PUSH);
+    await ownerPush(h, a.token, 'Kamil', PUSH2);
+    await h.api('PUT', `/v1/me/alerts${a.q}`, { token: a.token, body: { rules: [{ rule: 'urgent_low', enabled: true, telegram: true, email: false, sms: false, push: true }, { rule: 'low', enabled: false, telegram: true, email: false }] } });
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    h.push.failing.add(PUSH2.endpoint);
+    expect((await evaluateAlerts(h.ctx)).queued).toBe(1);
+    expect(await flushAlerts(h.ctx)).toMatchObject({ retrying: 1 });
+    expect(h.push.sent.map((p) => p.endpoint)).toEqual([PUSH.endpoint]); // laptop padł chwilowo, telefon dostał
+    const [row] = await logOf(h, a.instanceId, 'urgent_low');
+    expect(row).toMatchObject({ status: 'queued', attempts: 1, last_error: 'push_send_failed' });
+    expect(Object.keys(row.delivery.ch)).toHaveLength(2); // wynik per urządzenie: <kanał>:<urządzenie>
+    h.push.failing.delete(PUSH2.endpoint);
+    h.clock.advance(31_000);
+    await flushAlerts(h.ctx);
+    expect(h.push.sent.map((p) => p.endpoint).sort()).toEqual([PUSH.endpoint, PUSH2.endpoint].sort()); // telefon NIE dostał drugi raz
+    expect((await logOf(h, a.instanceId, 'urgent_low'))[0]).toMatchObject({ status: 'sent', delivered: 'Kamil · push' });
+    expect((await deliveriesOf(h, row.id)).map((d) => [d.kind, d.status, d.recipient_name])).toEqual([['push', 'sent', 'Kamil'], ['push', 'sent', 'Kamil']]);
+
+    // jedno urządzenie wygasło (410): znika z push_subscriptions, kanał i właściciel zostają, drugie dalej dostaje
+    h.clock.advance(61_000);
     h.push.gone.add(PUSH.endpoint);
     await h.api('POST', `/v1/me/alerts/test${a.q}`, { token: a.token });
-    const rec = (await h.api('GET', '/v1/me/alerts', { token: a.token })).json.recipients[0];
-    expect(rec).toMatchObject({ enabled: false, channels: [{ kind: 'push', enabled: false, failed: true }] });
-    h.push.gone.delete(PUSH.endpoint);
-    expect((await h.api('POST', '/v1/me/alerts/push', { token: a.token, body: PUSH })).json.channels[0]).toMatchObject({ enabled: true, failed: false });
-    expect((await h.api('DELETE', '/v1/me/alerts/push', { token: a.token, body: { endpoint: PUSH.endpoint } })).status).toBe(204);
-    expect((await h.api('GET', '/v1/me/alerts', { token: a.token })).json.recipients[0].channels).toEqual([]);
-    expect((await h.api('GET', '/v1/me/onboarding', { token: a.token })).json.steps.find((s: any) => s.key === 'app')).toMatchObject({ installed: false, pushDevices: 0 });
+    expect((await h.ctx.db.query('SELECT endpoint FROM push_subscriptions WHERE account_id=$1', [a.accountId])).rows).toEqual([{ endpoint: PUSH2.endpoint }]);
+    expect((await recipientsOf(h, a.token))[0]).toMatchObject({ enabled: true, channels: [{ kind: 'push', enabled: true, failed: false }] });
+    expect(h.push.sent.at(-1)!.endpoint).toBe(PUSH2.endpoint);
+    // ostatnie też: kanał dostaje błąd trwały, właściciel bez innego kanału jest wyciszony, Pierwsze kroki nie liczą go jako odbiorcy
+    h.clock.advance(61_000);
+    h.push.gone.add(PUSH2.endpoint);
+    await h.api('POST', `/v1/me/alerts/test${a.q}`, { token: a.token });
+    expect((await h.ctx.db.query('SELECT 1 FROM push_subscriptions WHERE account_id=$1', [a.accountId])).rowCount).toBe(0);
+    expect((await recipientsOf(h, a.token))[0]).toMatchObject({ enabled: false, channels: [{ kind: 'push', enabled: false, failed: true }] });
+    const ob = (await h.api('GET', '/v1/me/onboarding', { token: a.token })).json;
+    expect(ob.steps.find((s: any) => s.key === 'second_caregiver')).toMatchObject({ recipients: 0 });
+    expect(ob.steps.find((s: any) => s.key === 'app')).toMatchObject({ state: 'todo', pushDevices: 0 });
+    // nowa subskrypcja przywraca kanał i właściciela (wyciszonego tylko przez ten błąd)
+    h.push.gone.clear();
+    expect((await h.api('PUT', '/v1/me/push-subscriptions', { token: a.token, body: PUSH })).json).toEqual({ devices: 1 });
+    expect((await recipientsOf(h, a.token))[0]).toMatchObject({ enabled: true, channels: [{ kind: 'push', enabled: true, failed: false }] });
+  });
+
+  it('wyrejestrowanie: DELETE /v1/me/push-subscriptions zdejmuje kanał z ostatnim urządzeniem; usunięcie kanału push albo właściciela w panelu wyrejestrowuje urządzenia; endpoint przechodzi na inne konto razem z kanałem', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await ownerPush(h, a.token, 'Kamil', PUSH);
+    await ownerPush(h, a.token, 'Kamil', PUSH2);
+    expect((await h.api('DELETE', '/v1/me/push-subscriptions', { token: a.token, body: { endpoint: PUSH.endpoint } })).status).toBe(204);
+    expect((await recipientsOf(h, a.token))[0].channels).toHaveLength(1); // zostało drugie urządzenie
+    expect((await h.api('DELETE', '/v1/me/push-subscriptions', { token: a.token, body: { endpoint: PUSH2.endpoint } })).status).toBe(204);
+    expect((await recipientsOf(h, a.token))[0].channels).toEqual([]); // właściciel zostaje, bez kanałów
+    expect((await h.api('GET', '/v1/me/onboarding', { token: a.token })).json.steps.find((s: any) => s.key === 'app')).toMatchObject({ state: 'todo', pushDevices: 0 });
+
+    // kosz przy kanale push w panelu = wszystkie urządzenia konta
+    const id = await ownerPush(h, a.token, 'Kamil', PUSH);
+    await ownerPush(h, a.token, 'Kamil', PUSH2);
+    const ch = (await recipientsOf(h, a.token))[0].channels[0];
+    expect((await h.api('DELETE', `/v1/me/alerts/recipients/${id}/channels/${ch.id}`, { token: a.token })).status).toBe(204);
+    expect((await h.ctx.db.query('SELECT 1 FROM push_subscriptions WHERE account_id=$1', [a.accountId])).rowCount).toBe(0);
+    // usunięcie właściciela też
+    await ownerPush(h, a.token, 'Kamil', PUSH);
+    expect((await h.api('DELETE', `/v1/me/alerts/recipients/${id}`, { token: a.token })).status).toBe(204);
+    expect((await h.ctx.db.query('SELECT 1 FROM push_subscriptions WHERE account_id=$1', [a.accountId])).rowCount).toBe(0);
+    expect((await recipientsOf(h, a.token))).toEqual([]);
+
+    // ta sama przeglądarka loguje się na inne konto: stare traci urządzenie i kanał push, nowe dostaje kanał
+    await ownerPush(h, a.token, 'Kamil', PUSH);
+    const b = await trial(h);
+    expect((await h.api('PUT', '/v1/me/push-subscriptions', { token: b.token, body: PUSH })).json).toEqual({ devices: 1 });
+    expect((await recipientsOf(h, a.token))[0].channels).toEqual([]);
+    expect((await recipientsOf(h, b.token))[0]).toMatchObject({ isOwner: true, channels: [{ kind: 'push', enabled: true }] });
+  });
+
+  it('migracja 043: idempotentna, jeden właściciel na konto, doręczenia znikają przy anonimizacji konta (RODO), a odpowiedzi SMS starsze niż 30 dni przy kolejnym SMS-ie', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const sql = readFileSync(new URL('../../migrations/043_alert_channels.sql', import.meta.url), 'utf8');
+    await h.ctx.db.query(sql); // drugie uruchomienie nie wywraca się
+    expect(sql).toMatch(/-- down:\n/);
+    expect(readFileSync(new URL('../../docs/schema.sql', import.meta.url), 'utf8')).toContain('CREATE TABLE IF NOT EXISTS alert_channels');
+    const a = await trial(h);
+    await h.api('PUT', '/v1/me/push-subscriptions', { token: a.token, body: PUSH });
+    await expect(h.ctx.db.query(`INSERT INTO alert_recipients(account_id, name, is_owner) VALUES ($1,'Drugi',true)`, [a.accountId])).rejects.toThrow(/alert_recipients_one_owner_idx/);
+    await h.api('POST', `/v1/me/alerts/test${a.q}`, { token: a.token });
+    const [row] = await logOf(h, a.instanceId, 'test');
+    expect((await deliveriesOf(h, row.id)).length).toBeGreaterThan(0);
+    await withTx(h.ctx.db, async (tx) => { await eraseAccount(tx, a.accountId, h!.clock.now()); });
+    expect((await h.ctx.db.query('SELECT 1 FROM alert_deliveries WHERE account_id=$1', [a.accountId])).rowCount).toBe(0);
+    expect((await h.ctx.db.query('SELECT 1 FROM alert_channels c JOIN alert_recipients r ON r.id = c.recipient_id WHERE r.account_id=$1', [a.accountId])).rowCount).toBe(0);
+    // sms_inbound (numer nadawcy + treść) nie ma konta: znika z wiekiem (retencja) i przy kolejnym SMS-ie; dedupe po MessageSid wystarcza na godziny, nie tygodnie
+    const old = new Date(h.clock.now().getTime() - 31 * 86_400_000);
+    await h.ctx.db.query(`INSERT INTO sms_inbound(provider_ref, from_number, body, handled, at) VALUES ('SMold', '+48500100200', '1', 'ack:ok:acked', $1), ('SMold2', '+48500100201', '2', 'ignored', $1), ('SMfresh', '+48500100202', '1', 'ignored', $2)`, [old, h.clock.now()]);
+    await runRetention(h.ctx);
+    expect((await h.ctx.db.query(`SELECT provider_ref FROM sms_inbound ORDER BY provider_ref`)).rows).toEqual([{ provider_ref: 'SMfresh' }]);
+    await h.ctx.db.query(`INSERT INTO sms_inbound(provider_ref, from_number, body, handled, at) VALUES ('SMold3', '+48500100203', '1', 'ignored', $1)`, [old]);
+    await handleSmsInbound(h.ctx, { sid: 'SMnew', from: '+48600000000', body: '1' });
+    expect((await h.ctx.db.query(`SELECT provider_ref FROM sms_inbound ORDER BY provider_ref`)).rows).toEqual([{ provider_ref: 'SMfresh' }, { provider_ref: 'SMnew' }]);
+  });
+
+  it('„Odcisz” po zablokowanym bocie daje kanałowi kolejną szansę (jak dotąd: odciszony odbiorca dostaje znów próby), a reguła bez Telegrama i e-maila nie ożywa domyślnym push / SMS', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await joinTelegram(h, a.token, '111', 'Kamil');
+    h.telegram.blocked.add('111');
+    await h.api('POST', `/v1/me/alerts/test${a.q}`, { token: a.token });
+    const [r0] = await recipientsOf(h, a.token);
+    expect(r0).toMatchObject({ enabled: false, channels: [{ kind: 'telegram', enabled: false, failed: true }] });
+    h.telegram.blocked.clear();
+    expect((await h.api('PATCH', `/v1/me/alerts/recipients/${r0.id}`, { token: a.token, body: { enabled: true } })).json).toMatchObject({ enabled: true, channels: [{ kind: 'telegram', enabled: true, failed: false }] });
+    h.clock.advance(61_000);
+    h.telegram.sent.length = 0;
+    await h.api('POST', `/v1/me/alerts/test${a.q}`, { token: a.token });
+    expect(h.telegram.sent.filter((m) => m.chatId === '111')).toHaveLength(1);
+
+    // reguła, którą klient zostawił bez żadnego kanału (Telegram i e-mail wyłączone), zostaje bez kanału także po migracji 043: nie produkuje wierszy „skipped”
+    await h.api('PUT', `/v1/me/alerts${a.q}`, { token: a.token, body: { rules: [{ rule: 'urgent_low', enabled: true, telegram: false, email: false }] } });
+    await h.ctx.db.query(`UPDATE alert_rules SET sms = NULL, push = NULL WHERE instance_id=$1 AND rule='urgent_low'`, [a.instanceId]); // jak wiersz sprzed migracji
+    await h.ctx.db.query(readFileSync(new URL('../../migrations/043_alert_channels.sql', import.meta.url), 'utf8'));
+    expect((await h.ctx.db.query(`SELECT sms, push FROM alert_rules WHERE instance_id=$1 AND rule='urgent_low'`, [a.instanceId])).rows[0]).toEqual({ sms: false, push: false });
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx); // „niski” (domyślnie z Telegramem) może się zakolejkować; „bardzo niski” bez kanału – nie
+    await flushAlerts(h.ctx);
+    expect(await logOf(h, a.instanceId, 'urgent_low')).toHaveLength(0);
   });
 
   it('kafelek Start: GET /v1/me/glucose liczy alarmy z 14 dni dostarczone i potwierdzone; pętla opieki wysyła raport z nocy kanałami bezpłatnymi', async () => {
-    h = await createHarness();
+    h = await createHarness({ env: CHANNELS_ENV });
     const a = await trial(h);
     await kamilEverywhere(h, a);
     await setReadings(h, a.instanceId, [90, 75, 62, 52]);

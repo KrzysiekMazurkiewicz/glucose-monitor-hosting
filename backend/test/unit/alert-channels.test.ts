@@ -45,6 +45,14 @@ describe('token akcji (push, e-mail)', () => {
     expect(parseActionToken('secret-a', t.replace(/\.42\./, '.43.'), now)).toBeNull();
     expect(parseActionToken('secret-a', 'garbage', now)).toBeNull();
   });
+  it('podpisany kluczem wyprowadzonym z sekretu (etykieta przeznaczenia), nie samym sekretem', () => {
+    const t = actionToken('secret-a', 42, ch, now);
+    const body = t.slice(0, t.lastIndexOf('.'));
+    const raw = createHmac('sha256', 'secret-a').update(body).digest('base64url').slice(0, 32);
+    expect(t.endsWith(`.${raw}`)).toBe(false);
+    const derived = createHmac('sha256', createHmac('sha256', 'secret-a').update('glucarehub:alert-action:v1').digest()).update(body).digest('base64url').slice(0, 32);
+    expect(t.endsWith(`.${derived}`)).toBe(true);
+  });
 });
 
 describe('SMS: treść bez wartości glikemii', () => {
