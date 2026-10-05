@@ -305,7 +305,6 @@
   "del_type": "Zur Bestätigung {{w}} eingeben",
   "del_word": "LÖSCHEN",
   "disc_body": "Nightscout und dieser Dienst sind keine zugelassenen Medizinprodukte. Treffen Sie Therapieentscheidungen nicht allein anhand dieser Daten. Glukosedaten sind Gesundheitsdaten nach DSGVO.",
-  "disc_title": "Kein Medizinprodukt.",
   "dlg_close": "Dialog schließen",
   "draft_note": "{{brand}} ist ein Arbeitsname – änderbar in src/config.ts",
   "ds_dexcom": "Dexcom Share",

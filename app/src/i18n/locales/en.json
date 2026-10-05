@@ -305,7 +305,6 @@
   "del_type": "Type {{w}} to confirm",
   "del_word": "DELETE",
   "disc_body": "Nightscout and this service are not approved medical devices. Do not make treatment decisions based only on this data. Glucose data is health data processed under GDPR.",
-  "disc_title": "Not a medical device.",
   "dlg_close": "Close dialog",
   "draft_note": "{{brand}} is a working name – change it in src/config.ts",
   "ds_dexcom": "Dexcom Share",

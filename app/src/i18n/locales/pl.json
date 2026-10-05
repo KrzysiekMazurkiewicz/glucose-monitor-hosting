@@ -305,7 +305,6 @@
   "del_type": "Wpisz {{w}}, aby potwierdzić",
   "del_word": "USUŃ",
   "disc_body": "Nightscout i ta usługa nie są zatwierdzonymi wyrobami medycznymi. Nie podejmuj decyzji terapeutycznych wyłącznie na podstawie tych danych. Dane o glikemii to dane zdrowotne przetwarzane zgodnie z RODO.",
-  "disc_title": "To nie jest wyrób medyczny.",
   "dlg_close": "Zamknij okno",
   "draft_note": "{{brand}} to nazwa robocza – zmiana w src/config.ts",
   "ds_dexcom": "Dexcom Share",
