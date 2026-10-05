@@ -2,6 +2,7 @@ import { ArrowLeftRight, FlaskConical } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMockControl } from '@/api/context';
+import { clearCachedPlans } from '@/features/pricing/plansCache';
 import { tl } from '@/lib/i18nHelpers';
 import { readJson, session, writeJson } from '@/lib/storage';
 import { cn } from '@/lib/utils';
@@ -119,6 +120,8 @@ export function MockMenu() {
                 type="button"
                 className="w-full rounded-lg px-2.5 py-2.5 text-left text-[0.95rem] text-foreground hover:bg-surface2"
                 onClick={() => {
+                  // the scenario resets the mock database, the plan catalogue included: a catalogue cached before it (5 minutes, also in localStorage) must not outlive it
+                  clearCachedPlans();
                   control.apply(new URLSearchParams({ mock: i.apply ?? i.scenario }));
                   setOpen(false);
                   // full reload: every data hook refetches from the freshly seeded mock database

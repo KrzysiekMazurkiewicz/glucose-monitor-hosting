@@ -211,7 +211,10 @@ function untilAborted<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> 
   });
 }
 
-/** tests and the mock menu reset the catalogue between scenarios */
+/**
+ * Forgets the catalogue (memory, localStorage and the request in flight): the next read asks the API. For whoever knows it is out of date: the admin
+ * console after it has stored a plan, the demo scenario menu (it resets the mock database, the catalogue included) and the tests, which start every case from nothing.
+ */
 export function clearCachedPlans(): void {
   memory = null;
   inflight = null;
