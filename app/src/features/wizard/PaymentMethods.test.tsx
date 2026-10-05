@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { seedCustomer } from '@/api/mock/seed';
 import { ApiError, makeProblem } from '@/api/problem';
+import { clearCachedPlans } from '@/features/pricing/plansCache';
 import i18n from '@/i18n';
 import { redirect } from '@/lib/redirect';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
@@ -109,6 +110,33 @@ describe('wizard step 4 – the payment methods come from GET /v1/payment-method
     expect(screen.getByTestId('pay-submit')).toBeDisabled();
     await act(async () => releases.forEach((r) => r()));
     await screen.findByTestId('pay-methods');
+  });
+
+  it('without the catalogue the step says so with a retry – no blocked "Go to payment (€0)" button, no renewal text with a made-up price – and the retry brings the real price', async () => {
+    const user = userEvent.setup();
+    const api = makeApi();
+    const { router } = renderApp('/order/1', api);
+    await toPaymentStep(user, 'pm-nocat', 'EUR');
+    await screen.findByTestId('pay-methods');
+    await waitFor(() => expect(screen.getByTestId('pay-submit')).toHaveTextContent('Go to payment (€3.49)'));
+    // the catalogue is gone (cache dropped) and the API fails when the payment step is opened again
+    clearCachedPlans();
+    const orig = api.getPlans.bind(api);
+    let down = true;
+    vi.spyOn(api, 'getPlans').mockImplementation((o) => (down ? Promise.reject(new ApiError(makeProblem('server_error', 503, 'down'))) : orig(o)));
+    await act(() => router.navigate('/order/1'));
+    await act(() => router.navigate('/order/4'));
+    const alert = await screen.findByTestId('problem-alert');
+    expect(alert).toHaveAttribute('role', 'alert');
+    expect(screen.getByTestId('pay-submit')).toBeDisabled();
+    expect(screen.getByTestId('pay-submit')).toHaveTextContent('Continue');
+    expect(screen.getByTestId('pay-submit')).not.toHaveTextContent(/€|0[.,]00/);
+    expect(screen.queryByText(/€0/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('pay-methods')).not.toBeInTheDocument();
+    down = false;
+    await user.click(within(alert).getByRole('button', { name: /try again|retry/i }));
+    await waitFor(() => expect(screen.getByTestId('pay-submit')).toHaveTextContent('Go to payment (€3.49)'));
+    expect(screen.queryByTestId('problem-alert')).not.toBeInTheDocument();
   });
 
   it('API error → an alert with "Try again" that loads the list again', async () => {
