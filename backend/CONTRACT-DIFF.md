@@ -405,3 +405,13 @@ Testy czytające oba pliki: `test/unit/cutover-review.test.ts` (nagłówek liczy
 **Odstępstwo od pakietu promptów.** `PROMPTY-CLAUDE-CODE-v3.md` (P13.1) mówił 18,0182. Właściciel zdecydował (2026-10-05), że obowiązuje **18,01559**: zgodność z Nightscoutem, który klient widzi obok panelu. Przy 18,0182 osiem z 361 wartości 40–400 mg/dL (17 z 581 w zakresie 20–600) wyświetlałoby się o 0,1 inaczej niż w Nightscoucie osoby, np. 100 mg/dL: 5,5 u nas, 5,6 w Nightscoucie.
 
 **Czego ten wpis nie zmienia.** Kod ma jeszcze inne stałe (18,016 w `src/services/{glucose,meds,ns-sync,journal}.ts` i na froncie w `model.ts` oraz `medsRules.ts`, goły 18 w tekstach alarmów w `src/services/alerts.ts`); ujednolicenie do jednej stałej 18,01559 to osobny krok planu jednostek. Do tego czasu opis `valueMgdl` w pomiarach (Leki i pomiary) nadal mówi „stała 18,016”, bo opisuje stan kodu (`src/services/meds.ts`), i zmieni się razem z nim.
+
+### 6.33 Jedno źródło prawdy o stanie planu: `access` (P2.1, 2026-10-05)
+
+**Zmiana kontraktu (addytywna).** `GET /v1/me/subscription` i każda subskrypcja w `GET /v1/me` dostają pole `access` (`src/services/plans.ts` → `accessOf`): `{ source: grant | trial | paid | retained | none, tier, until, features[{ key, enabled, reason }] }`. Powód: Start pokazywał „Plus w prezencie, bezterminowo”, a „Plan i faktury” tej samej osoby „Okres próbny · opłacone do …”, bo każdy ekran składał stan osobno z `grant`, `plan.priceMinor` i `status`. Front (`billingModel.ts`) czyta teraz `access`; przy starszym backendzie bez pola wylicza je lokalnie tą samą regułą (`app/src/api/access.ts`). `grant`, `entitlements` i `plan` zostają bez zmian (zgodność wstecz).
+
+- `features` to pełny katalog `features` z flagą: `reason` = źródło uprawnienia (`plan`, `grant`, `retained`) albo `not_included`. Blokady ekranów (`screen_not_entitled`) nie zmieniają zasady, dostają tylko wspólne źródło.
+- **Webhook (P2.5):** `checkout.session.completed` w trybie `payment` (BLIK, P24) zwraca `processed · payment_mode_bound_by_payment_intent` i przypina metodę płatności, zamiast `ignored · not_subscription_mode`. Okres i dostęp nadal daje `payment_intent.succeeded` (subskrypcja ręczna z datą końca, liczona do MRR jak dotąd).
+- Raporty: usunięty dopisek „Później będą częścią pakietu Plus” (`journalText.ts`, PL/EN/DE).
+- Testy: `test/integration/plan-access.test.ts`, `stripe-api-shape.test.ts` (zmieniona asercja statusu sesji), front `app/src/api/access.test.ts`. Bez migracji i bez nowych zależności.
+

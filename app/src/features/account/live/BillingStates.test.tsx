@@ -41,6 +41,12 @@ describe('Plan & invoices: the person card in every state', () => {
     expect(within(card).getByTestId('billing-cta')).toHaveTextContent('Choose a plan and pay');
   });
 
+  it('free trial that ended and was suspended (no access left): still the free plan to replace, never a plan to "restore" (a renewal is refused as free_plan)', async () => {
+    const { card } = await open({ ...TRIAL, status: 'suspended' });
+    expect(within(card).getByTestId('billing-status')).toHaveTextContent('The free trial has ended');
+    expect(within(card).getByTestId('billing-cta')).toHaveTextContent('Choose a plan and pay');
+  });
+
   it('paid, card, automatic renewal: next charge, the price it is locked on, how renewal works, cancel – and no pay button', async () => {
     const { card } = await open({});
     expect(within(card).getByTestId('billing-status')).toHaveTextContent(/Renews /);
