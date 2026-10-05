@@ -2183,8 +2183,8 @@ export interface IceCardDto {
   subdomain: string;
   card: IceCardInput & { publicFields: IcePublicFields };
   saved: boolean;
-  /** the emergency link (no login, /i/:token); null = off. It does not expire by itself */
-  link: { url: string; createdAt: string | null; lastViewedAt: string | null; viewCount: number } | null;
+  /** the emergency link (no login, /i/:token); null = off. It does not expire by itself. `active` false = the account waits for deletion, so the address shows nothing to a stranger (the owner can still turn it off) */
+  link: { url: string; createdAt: string | null; lastViewedAt: string | null; viewCount: number; active: boolean } | null;
   preview: IcePublicCardDto | null;
 }
 

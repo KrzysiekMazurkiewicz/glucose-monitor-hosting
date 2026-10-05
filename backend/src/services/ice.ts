@@ -20,7 +20,10 @@ import { assertScreenEntitled, hasEntitlement } from './plans.js';
  *  - Link: 24 losowe bajty (192 bity), w bazie SHA-256 + szyfrogram SecretBox (jak link szkolny), jeden aktywny na osobę, nowy unieważnia stary,
  *    wyłączenie jednym wywołaniem. Tworzenie wymaga jawnej zgody (`consent: true`). Link nie wygasa sam (karta ma działać na wydruku po latach).
  *  - Widok publiczny: 404 jednakowy dla nieznanego, wyłączonego i zablokowanego linku. Działa także po utracie ekranu `screen_ice` przez plan
- *    (karta bezpieczeństwa), ale nie dla usuniętego konta, usuniętej instancji ani subskrypcji `deleted` / `scheduled_deletion` z powodu RODO.
+ *    i przy zawieszonej subskrypcji (karta bezpieczeństwa nie znika przez zaległą opłatę), czyli przez cały okres przechowywania danych
+ *    (`RETENTION_DAYS`, domyślnie 60 dni od zawieszenia). Przestaje działać, gdy konto przechodzi w usuwanie (`scheduled_deletion`, z powodu
+ *    retencji albo RODO), i dla usuniętego konta, instancji i subskrypcji `deleted`: po dezaktywacji nikt nie aktualizuje karty, a dane zdrowotne
+ *    nie powinny wisieć pod publicznym adresem dłużej, niż je przechowujemy. Po odnowieniu planu w oknie ostrzeżenia link działa znowu.
  *  - Trasy właściciela sprawdzają `screen_ice` na serwerze (`assertScreenEntitled`). Wyjątek: wyłączenie linku jest zawsze dozwolone (prywatność).
  *  - Zdarzenia utworzenia i unieważnienia linku trafiają do audytu (bez treści karty). Bez adresów IP i user-agentów: tylko licznik otwarć i czas ostatniego.
  *  - GlucareHub nie udziela porad medycznych: treść karty pisze właściciel.
@@ -99,7 +102,7 @@ interface IceRow {
   public_fields: Partial<PublicFields> | null; token_hash: string | null; token_enc: string | null; link_created_at: Date | null; last_viewed_at: Date | null;
   view_count: number; updated_at: Date;
 }
-interface PersonRow { sub_id: string; instance_id: string; subdomain: string }
+interface PersonRow { sub_id: string; instance_id: string; subdomain: string; sub_status: string }
 
 const SELECT_ROW = `SELECT c.*, c.birth_date::text AS birth_date_text FROM ice_cards c`;
 const tokenAad = (instanceId: string) => `ice_cards.token:${instanceId}`;
@@ -159,14 +162,15 @@ function iceView(ctx: Ctx, p: PersonRow, row: IceRow | undefined) {
     subdomain: p.subdomain,
     card: cardFields(row),
     saved: !!row,
-    link: row && token ? { url: linkOf(ctx, token), createdAt: row.link_created_at, lastViewedAt: row.last_viewed_at, viewCount: row.view_count } : null,
+    // `active`: czy adres odpowiada obcej osobie. Konto w usuwaniu (retencja) widzi swoją kartę i może wyłączyć link, ale widok publiczny jest wtedy wyłączony.
+    link: row && token ? { url: linkOf(ctx, token), createdAt: row.link_created_at, lastViewedAt: row.last_viewed_at, viewCount: row.view_count, active: p.sub_status !== 'scheduled_deletion' } : null,
     preview: row ? publicCard(row) : null,
   };
 }
 
 async function people(ctx: Ctx, accountId: string, subscriptionId?: string): Promise<PersonRow[]> {
   return (await ctx.db.query(
-    `SELECT s.id AS sub_id, i.id AS instance_id, i.subdomain
+    `SELECT s.id AS sub_id, i.id AS instance_id, i.subdomain, s.status AS sub_status
        FROM subscriptions s JOIN instances i ON i.subscription_id = s.id AND i.status <> 'deleted'
       WHERE s.account_id = $1 AND s.status <> 'deleted' AND NOT (s.status = 'scheduled_deletion' AND s.deletion_reason = 'gdpr')
         AND ($2::uuid IS NULL OR s.id = $2) ORDER BY s.created_at, s.id`,
@@ -265,8 +269,8 @@ export async function revokeIceLink(ctx: Ctx, accountId: string, subscriptionId:
 
 /**
  * GET /v1/ice/:token – karta dla ratownika (publiczna, bez logowania). Nieznany, wyłączony i zablokowany link dają ten sam 404.
- * Nie sprawdza `screen_ice` (karta bezpieczeństwa działa także po zmianie planu). Blokuje: usunięte konto, usuniętą instancję, subskrypcję
- * `deleted` oraz `scheduled_deletion` z powodu RODO (żądanie usunięcia danych). Zlicza otwarcie (licznik i czas), bez IP i user-agenta.
+ * Nie sprawdza `screen_ice` (karta bezpieczeństwa działa także po zmianie planu i przy zawieszeniu). Blokuje: usunięte konto, usuniętą instancję,
+ * subskrypcję `deleted` oraz każde `scheduled_deletion` (retencja po 60 dniach zawieszenia albo żądanie RODO). Zlicza otwarcie (licznik i czas), bez IP i user-agenta.
  */
 export async function icePublicView(ctx: Ctx, token: string): Promise<IcePublicCard> {
   if (!/^[A-Za-z0-9_-]{20,64}$/.test(token)) throw new ProblemError(404, 'not_found', 'This link does not work');
@@ -278,7 +282,7 @@ export async function icePublicView(ctx: Ctx, token: string): Promise<IcePublicC
        JOIN subscriptions s ON s.id = i.subscription_id
        JOIN accounts a ON a.id = i.account_id
       WHERE c.token_hash = $1 AND i.status <> 'deleted' AND a.deleted_at IS NULL
-        AND s.status <> 'deleted' AND NOT (s.status = 'scheduled_deletion' AND s.deletion_reason = 'gdpr')`,
+        AND s.status NOT IN ('deleted', 'scheduled_deletion')`,
     [sha256Hex(token)],
   )).rows[0] as IceRow | undefined;
   if (!r) throw new ProblemError(404, 'not_found', 'This link does not work');

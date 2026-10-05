@@ -384,7 +384,7 @@ describe('Karta ICE: konta, uprawnienia, stany subskrypcji', () => {
     expect(only.map((i: any) => i.subscriptionId)).toEqual([a.subscriptionId]);
   });
 
-  it('widok publiczny: działa dla aktywnego, zawieszonego i usuwanego z retencji; 404 dla żądania RODO, usuniętego konta, instancji i subskrypcji', async () => {
+  it('widok publiczny: działa dla aktywnego i zawieszonego; 404 od chwili usuwania (retencja albo RODO) oraz dla usuniętego konta, instancji i subskrypcji', async () => {
     h = await createHarness();
     const a = await trial(h);
     await h.api('PUT', `/v1/me/ice${q(a)}`, { token: a.token, body: card });
@@ -397,9 +397,17 @@ describe('Karta ICE: konta, uprawnienia, stany subskrypcji', () => {
     expect(await status(), 'zawieszona (np. brak płatności): karta bezpieczeństwa działa').toBe(200);
     await setSub(`status='active', suspended_at=NULL`);
 
+    // CONTRACT CHANGE (decyzja właściciela 5.10.2026): wcześniej retencja dawała 200. Po okresie przechowywania konto jest dezaktywowane,
+    // nikt nie aktualizuje karty, więc adres przestaje odpowiadać; po odnowieniu planu w oknie ostrzeżenia działa znowu.
+    const ownerLink = async () => (await h!.api('GET', `/v1/me/ice${q(a)}`, { token: a.token })).json.items[0].link;
+    expect((await ownerLink()).active, 'konto aktywne: link odpowiada').toBe(true);
     await setSub(`status='scheduled_deletion', deletion_reason='retention', delete_after=$2`, h.clock.now());
-    expect(await status(), 'usunięcie z retencji jeszcze nie nastąpiło').toBe(200);
-    await setSub(`deletion_reason='gdpr'`);
+    expect(await status(), 'retencja minęła, konto w usuwaniu: adres nie odpowiada').toBe(404);
+    expect((await ownerLink()).active, 'właściciel widzi, że link jest wyłączony, i nadal może nim zarządzać').toBe(false);
+    await setSub(`status='active', deletion_reason=NULL, delete_after=NULL`);
+    expect(await status(), 'plan odnowiony w oknie ostrzeżenia: link wraca').toBe(200);
+    expect((await ownerLink()).active).toBe(true);
+    await setSub(`status='scheduled_deletion', deletion_reason='gdpr', delete_after=$2`, h.clock.now());
     expect(await status(), 'żądanie usunięcia danych (RODO)').toBe(404);
     await setSub(`status='active', deletion_reason=NULL, delete_after=NULL`);
     expect(await status()).toBe(200);

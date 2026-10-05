@@ -1035,7 +1035,7 @@ paths:
       summary: Karta ICE dla ratownika (link awaryjny) – bez logowania
       description: |
         Widok awaryjny tylko do odczytu po linku od właściciela (`APP_URL/i/<token>`). Zwraca WYŁĄCZNIE grupy pól oznaczone przez właściciela jako publiczne (`card.publicFields`); pole ukryte albo puste wychodzi jako `null` (`contacts` jako `[]`), więc serwer nie zdradza, czy ukryte pole ma treść. Bez adresu Nightscouta, identyfikatorów i e-maila. Ten sam kształt co `preview` w `GET /v1/me/ice`.
-        404 jednakowy dla nieznanego, źle sformatowanego i wyłączonego tokenu oraz dla usuniętego konta, usuniętej instancji, subskrypcji `deleted` i `scheduled_deletion` z powodu RODO. Zawieszona subskrypcja i usuwanie z retencji NIE blokują karty (karta bezpieczeństwa). Nie wymaga funkcji `screen_ice` (działa po zmianie planu). Każde udane otwarcie zwiększa licznik i ustawia czas ostatniego otwarcia (bez adresu IP i user-agenta). Limit 30 żądań na minutę; token jest redagowany w logach API i nginx.
+        404 jednakowy dla nieznanego, źle sformatowanego i wyłączonego tokenu oraz dla usuniętego konta, usuniętej instancji, subskrypcji `deleted` i każdego `scheduled_deletion` (po okresie przechowywania albo z powodu RODO). Zawieszona subskrypcja NIE blokuje karty (karta bezpieczeństwa; do końca okresu przechowywania danych, domyślnie 60 dni od zawieszenia). Nie wymaga funkcji `screen_ice` (działa po zmianie planu). Każde udane otwarcie zwiększa licznik i ustawia czas ostatniego otwarcia (bez adresu IP i user-agenta). Limit 30 żądań na minutę; token jest redagowany w logach API i nginx.
       security: []
       parameters: [{ name: token, in: path, required: true, schema: { type: string } }]
       responses:
@@ -3757,13 +3757,14 @@ components:
         saved: { type: boolean }
         link:
           type: [object, 'null']
-          required: [url, createdAt, lastViewedAt, viewCount]
+          required: [url, createdAt, lastViewedAt, viewCount, active]
           properties:
             url: { type: string, format: uri }
             createdAt: { type: [string, 'null'], format: date-time }
             lastViewedAt: { type: [string, 'null'], format: date-time, description: ostatnie otwarcie linku }
             viewCount: { type: integer, minimum: 0, description: 'liczba otwarć od utworzenia linku (bez IP i user-agenta)' }
         preview:
+            active: { type: boolean, description: 'czy adres odpowiada obcej osobie; false, gdy konto czeka na usunięcie (po okresie przechowywania): link można wtedy tylko wyłączyć, a po odnowieniu planu w oknie ostrzeżenia działa znowu' }
           description: 'to, co zobaczy obca osoba po linku (ta sama projekcja co widok publiczny); null przed pierwszym zapisem'
           oneOf: [{ $ref: '#/components/schemas/IcePublicCard' }, { type: 'null' }]
     AdminPlanPatch:

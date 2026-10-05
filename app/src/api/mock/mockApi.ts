@@ -1661,7 +1661,7 @@ export class MockApi implements GlucoApi {
     };
     return {
       subscriptionId, instanceId: ins.id, subdomain: ins.subdomain, card, saved: !!row,
-      link: row?.token ? { url: `${window.location.origin}/i/${row.token}`, createdAt: row.linkCreatedAt, lastViewedAt: row.lastViewedAt, viewCount: row.viewCount } : null,
+      link: row?.token ? { url: `${window.location.origin}/i/${row.token}`, createdAt: row.linkCreatedAt, lastViewedAt: row.lastViewedAt, viewCount: row.viewCount, active: true } : null,
       preview: row ? icePublicOf(row.card, row.updatedAt) : null,
     };
   }

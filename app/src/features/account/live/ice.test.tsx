@@ -31,7 +31,7 @@ function withCard(db: Db, token: string | null = TOKEN, card: Partial<Card> = {}
 }
 
 describe('Karta ICE (/dashboard/ice): the card form', () => {
-  it('a new card starts with the person’s name; wrong fields are caught before the server and the first one gets the focus', async () => {
+  it('a new card starts with an empty name and a hint; wrong fields are caught before the server and the first one gets the focus', async () => {
     await setupI18n('pl');
     const user = userEvent.setup();
     const api = makeApi((db) => seedCustomer(db));
@@ -40,7 +40,9 @@ describe('Karta ICE (/dashboard/ice): the card form', () => {
 
     const form = await screen.findByTestId('ice-form');
     const name = within(form).getByTestId('ice-fullname');
-    expect(name).toHaveValue('Kasia-cgm');
+    // CONTRACT CHANGE (decyzja właściciela 5.10.2026): wcześniej pole było wypełnione nazwą subdomeny ('Kasia-cgm'); teraz nowa karta ma puste imię z podpowiedzią.
+    expect(name).toHaveValue('');
+    expect(name).toHaveAttribute('placeholder', 'np. Anna Kowalska');
     expect(screen.getByTestId('ice-preview-none')).toHaveTextContent('Zapisz kartę, aby zobaczyć podgląd.');
 
     await user.clear(name);
@@ -168,6 +170,8 @@ describe('Karta ICE: the emergency link', () => {
     expect(within(link).getByTestId('ice-need-save')).toHaveTextContent('Najpierw zapisz kartę z imieniem i nazwiskiem.');
     expect(within(link).getByTestId('ice-consent')).toBeDisabled();
     expect(within(link).getByTestId('ice-create')).toBeDisabled();
+    // CONTRACT CHANGE (decyzja właściciela 5.10.2026): imię nie jest już wstępnie wypełnione nazwą subdomeny, więc właściciel je wpisuje
+    await user.type(within(screen.getByTestId('ice-form')).getByTestId('ice-fullname'), 'Kasia Nowak');
     await user.click(within(screen.getByTestId('ice-form')).getByTestId('ice-save'));
     await within(screen.getByTestId('ice-preview')).findByTestId('ice-card');
 
@@ -188,11 +192,11 @@ describe('Karta ICE: the emergency link', () => {
     // the A6 print card carries the same QR and the public groups only
     const printCard = screen.getByTestId('ice-printcard');
     expect(within(printCard).getByTestId('ice-print-qr')).toBeInTheDocument();
-    expect(printCard).toHaveTextContent('Kasia-cgm');
+    expect(printCard).toHaveTextContent('Kasia Nowak');
     expect(printCard.querySelector('style')?.textContent).toContain('size: A6');
     // and what the link serves is that card
     const token = url.textContent!.split('/i/')[1]!;
-    await expect(api.getIcePublicCard(token)).resolves.toMatchObject({ name: 'Kasia-cgm', notes: null, doctor: null, birthDate: null });
+    await expect(api.getIcePublicCard(token)).resolves.toMatchObject({ name: 'Kasia Nowak', notes: null, doctor: null, birthDate: null });
   });
 
   it('a new link and turning the link off ask first; cancelling changes nothing, confirming kills the old link at once', async () => {
@@ -259,6 +263,28 @@ describe('Karta ICE: the emergency link', () => {
     renderApp('/dashboard/ice', api);
     const stats = await screen.findByTestId('ice-stats');
     expect(stats).toHaveTextContent(/^Otwarć: 3 · Ostatnio otwarty: /);
+  });
+
+  it('says so when the address is off because the account waits for deletion, and the owner can still turn the link off', async () => {
+    await setupI18n('pl');
+    const api = makeApi((db) => withCard(db));
+    const real = api.listIce.bind(api);
+    vi.spyOn(api, 'listIce').mockImplementation(async (...a) => {
+      const r = await real(...a);
+      return { items: r.items.map((x) => ({ ...x, link: x.link ? { ...x.link, active: false } : null })) };
+    });
+    renderApp('/dashboard/ice', api);
+    const link = await screen.findByTestId('ice-link');
+    expect(await within(link).findByTestId('ice-link-inactive')).toHaveTextContent('Ten link nie działa, bo konto czeka na usunięcie.');
+    expect(within(link).getByTestId('ice-revoke')).toBeEnabled();
+  });
+
+  it('shows no such note while the link works', async () => {
+    await setupI18n('pl');
+    renderApp('/dashboard/ice', makeApi((db) => withCard(db)));
+    const link = await screen.findByTestId('ice-link');
+    expect(await within(link).findByTestId('ice-url')).toBeInTheDocument();
+    expect(within(link).queryByTestId('ice-link-inactive')).not.toBeInTheDocument();
   });
 
   it('a failed link action shows the problem and keeps the page', async () => {

@@ -19,7 +19,6 @@ import { cn } from '@/lib/utils';
 import { IceCardView } from './IceCardView';
 import { icePubText, iceText, type IceText } from './iceText';
 import { useAccountMe } from './hooks';
-import { personName } from './model';
 import { PersonPicker, usePerson } from './PersonPicker';
 import { Qr } from './SourcesPage';
 import { fill } from './text';
@@ -125,8 +124,8 @@ function PublicToggle({ k, name, f, setPf, S }: { k: IcePublicKey; name: string;
 function CardForm({ d, S, onSaved, onDirty }: { d: IceCardDto; S: IceText; onSaved: (x: IceCardDto) => void; onDirty: (x: boolean) => void }) {
   const api = useApi();
   const { toast } = useLive();
-  // a new card starts with the person's name from the profile (editable)
-  const [f, setF] = useState<Draft>(() => (d.saved ? d.card : { ...d.card, fullName: personName(d.subdomain) }));
+  // a new card starts with an empty name: the profile name is a technical subdomain, and a stranger must never be shown it as the person's name
+  const [f, setF] = useState<Draft>(() => d.card);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
   const [errs, setErrs] = useState<Errors | null>(null);
@@ -164,7 +163,7 @@ function CardForm({ d, S, onSaved, onDirty }: { d: IceCardDto; S: IceText; onSav
       <form ref={formRef} className="grid gap-5" noValidate onSubmit={(e) => { e.preventDefault(); void save(); }}>
         <div className="grid gap-2">
           <label className={label}>{S.fullName}
-            <Input value={f.fullName} maxLength={ICE_LIMITS.fullName} aria-invalid={!!errs?.fullName} aria-describedby={errs?.fullName ? 'ice-err-name' : undefined} data-testid="ice-fullname" onChange={(e) => set('fullName', e.target.value)} />
+            <Input value={f.fullName} placeholder={S.fullNamePh} maxLength={ICE_LIMITS.fullName} aria-invalid={!!errs?.fullName} aria-describedby={errs?.fullName ? 'ice-err-name' : undefined} data-testid="ice-fullname" onChange={(e) => set('fullName', e.target.value)} />
           </label>
           {errs?.fullName ? <span id="ice-err-name" className={err} role="alert">{errs.fullName}</span> : null}
           <PublicToggle k="name" name={S.fullName} f={f} setPf={setPf} S={S} />
@@ -308,6 +307,7 @@ function LinkCard({ d, S, lang, onChanged, onRevoked }: { d: IceCardDto; S: IceT
       <h2 id="ice-link-h" className="m-0 text-[1.1rem] font-bold">{S.linkH}</h2>
       {d.link ? (
         <>
+          {!d.link.active ? <p className="m-0 rounded-lg bg-surface2 px-3 py-2 text-[0.85rem] font-semibold" role="status" data-testid="ice-link-inactive">{S.linkInactive}</p> : null}
           <div className="mx-auto h-40 w-40 overflow-hidden rounded-lg"><Qr text={d.link.url} label={S.linkH} testId="ice-qr" /></div>
           <code className="break-all rounded-lg bg-surface2 px-3 py-2 font-mono text-[0.8rem]" data-testid="ice-url">{d.link.url}</code>
           <div className="flex flex-wrap gap-2">
