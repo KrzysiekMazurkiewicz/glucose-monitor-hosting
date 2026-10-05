@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { Ctx } from '../ctx.js';
 import { withTx, type Queryable } from '../db.js';
+import { toDisplay } from '../domain/glucose-units.js';
 import { localClock } from './analysis.js';
 import { audit } from './audit.js';
 import { findLiveSub } from './customer.js';
@@ -143,7 +144,7 @@ export function breaksQuiet(rule: AlertRule, q: Pick<Quiet, 'muteLow'>): boolean
 
 const ARROWS: Record<string, string> = { DoubleUp: '⇈', SingleUp: '↑', FortyFiveUp: '↗', Flat: '→', FortyFiveDown: '↘', SingleDown: '↓', DoubleDown: '⇊' };
 const fmtG = (mgdl: number, units: 'mg/dl' | 'mmol', loc: 'pl' | 'en') =>
-  units === 'mmol' ? `${(mgdl / 18).toFixed(1).replace('.', loc === 'pl' ? ',' : '.')} mmol/L` : `${mgdl} mg/dL`;
+  units === 'mmol' ? `${toDisplay(mgdl, 'mmol').toFixed(1).replace('.', loc === 'pl' ? ',' : '.')} mmol/L` : `${mgdl} mg/dL`;
 const T = (loc: 'pl' | 'en', pl: string, en: string) => (loc === 'pl' ? pl : en);
 
 /** tytuł i szczegóły (Telegram i e-mail); dane z chwili wysyłki */
@@ -152,12 +153,12 @@ export function alertMessage(rule: AlertRule | 'test', o: { person: string; valu
   const v = o.value ?? 0;
   const g = (x: number) => fmtG(x, o.units, loc);
   const arrow = o.last?.[2] ? ` ${ARROWS[o.last[2]] ?? ''}` : '';
-  const delta = o.delta5 !== null && o.delta5 !== undefined ? `${o.delta5 > 0 ? '+' : ''}${o.units === 'mmol' ? (o.delta5 / 18).toFixed(1) : o.delta5} ${o.units === 'mmol' ? 'mmol/L' : 'mg/dL'} / 5 min` : '';
+  const delta = o.delta5 !== null && o.delta5 !== undefined ? `${o.delta5 > 0 ? '+' : ''}${o.units === 'mmol' ? toDisplay(o.delta5, 'mmol').toFixed(1) : o.delta5} ${o.units === 'mmol' ? 'mmol/L' : 'mg/dL'} / 5 min` : '';
   const P = o.person;
   switch (rule) {
     // test = przykładowy alarm „niski cukier” jak podgląd w panelu (64 mg/dL ↘, −4 / 5 min) z tymi samymi przyciskami
     case 'test': {
-      const d5 = o.units === 'mmol' ? `-${(4 / 18).toFixed(1)} mmol/L / 5 min` : '-4 mg/dL / 5 min';
+      const d5 = o.units === 'mmol' ? `-${toDisplay(4, 'mmol').toFixed(1)} mmol/L / 5 min` : '-4 mg/dL / 5 min';
       return {
         title: T(loc, `🧪 TEST · 🟠 ${P}: ${g(64)} ↘ – niski cukier`, `🧪 TEST · 🟠 ${P}: ${g(64)} ↘ – low glucose`),
         detail: T(loc, `${d5}\nTo tylko test – tak wygląda alarm. Przyciski poniżej działają.`, `${d5}\nJust a test – this is how an alarm looks. The buttons below work.`),
@@ -216,7 +217,7 @@ export function telegramAlert(rule: AlertRule | 'test' | 'resolved', o: {
   const P = esc(o.person);
   let time: Intl.DateTimeFormat;
   try { time = new Intl.DateTimeFormat(loc === 'pl' ? 'pl-PL' : 'en-GB', { hour: '2-digit', minute: '2-digit', timeZone: o.timeZone }); } catch { time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }); }
-  const change = (d: number | null | undefined) => (d === null || d === undefined ? '' : ` (${d > 0 ? '+' : d < 0 ? '−' : '±'}${o.units === 'mmol' ? (Math.abs(d) / 18).toFixed(1).replace('.', loc === 'pl' ? ',' : '.') : Math.abs(d)} ${T(loc, 'w 5 min', 'in 5 min')})`);
+  const change = (d: number | null | undefined) => (d === null || d === undefined ? '' : ` (${d > 0 ? '+' : d < 0 ? '−' : '±'}${o.units === 'mmol' ? toDisplay(Math.abs(d), 'mmol').toFixed(1).replace('.', loc === 'pl' ? ',' : '.') : Math.abs(d)} ${T(loc, 'w 5 min', 'in 5 min')})`);
   const arrow = (r?: Reading | null) => (r?.[2] ? ` ${ARROWS[r[2]] ?? ''}` : '');
   const when = (r: Reading) => {
     const m = Math.max(0, Math.round((o.now - r[0]) / MIN));

@@ -1,5 +1,6 @@
 import { DEFAULT_BRAND } from '../config.js';
 import type { Ctx } from '../ctx.js';
+import { MGDL_PER_MMOL } from '../domain/glucose-units.js';
 
 /*
  * Glukoza dla panelu klienta („Dziś”, „Start”). Orchestrator co tick pobiera z Nightscouta każdej działającej instancji
@@ -145,7 +146,7 @@ export function buildProfile(raw: unknown): TherapyProfile | null {
   const p = name ? doc.store[name] : null;
   if (!p) return null;
   const mmol = String(p.units ?? doc.units ?? '').toLowerCase().startsWith('mmol');
-  const f = mmol ? 18.016 : 1;
+  const f = mmol ? MGDL_PER_MMOL : 1;
   const basal = blocks(p.basal);
   if (!basal.length) return null;
   return {

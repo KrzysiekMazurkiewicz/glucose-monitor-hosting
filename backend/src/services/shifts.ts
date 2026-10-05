@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Ctx } from '../ctx.js';
+import { toDisplay } from '../domain/glucose-units.js';
 import { localClock } from './analysis.js';
 import { audit } from './audit.js';
 import { ProblemError } from './errors.js';
@@ -269,7 +270,7 @@ export function summarizeNight(pts: [number, number][], alarms: { acked_by: stri
   };
 }
 
-const fmtG = (mgdl: number, units: 'mg/dl' | 'mmol', pl: boolean) => (units === 'mmol' ? `${(mgdl / 18).toFixed(1).replace('.', pl ? ',' : '.')} mmol/L` : `${mgdl} mg/dL`);
+const fmtG = (mgdl: number, units: 'mg/dl' | 'mmol', pl: boolean) => (units === 'mmol' ? `${toDisplay(mgdl, 'mmol').toFixed(1).replace('.', pl ? ',' : '.')} mmol/L` : `${mgdl} mg/dL`);
 
 /** linie raportu jednej osoby (bez imienia) */
 export function nightLines(s: NightSummary, o: { units: 'mg/dl' | 'mmol'; locale: string; timeZone: string }): string[] {
