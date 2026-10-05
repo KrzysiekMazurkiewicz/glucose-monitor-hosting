@@ -54,8 +54,9 @@ Stan realizacji względem tabeli z pakietu (5.10.2026): P11 w implementacji (war
 - Implementacja trwa na gałęziach `claude/p11-gd-*`. Hotfix H0 trzeba wdrożyć najpóźniej w sobotę 10.10.2026.
 
 ### 5. Wspólne
-- `plan-wdrozenia.md`: propozycja lidera: etapy wdrożenia na staging A (main + kopie P11-GD), B (P1), C (P15): warunki wstępne, kroki 01–10, ryzyka z przeglądów QA, co potwierdza właściciel. **Do zatwierdzenia, nic nie jest wdrożone.**
-- `p15-przeglad-qa-p15.md`: niezależny przegląd integracji P15 (`qa-p15`, 5.10): werdykt OK po poprawkach Q1–Q6, ustalenia Q1–Q16, F1–F8 z P3, potwierdzenia, ryzyka wdrożeniowe w kolejności kroków i warunki przed włączeniem SMS.
+- `plan-wdrozenia.md`: plan JEDNEGO wdrożenia na staging wszystkiego, co jest w `main` (kandydat 11c6a54, 5.10 wieczorem): skład, dowody (QNAP pełny backend, front, e2e, nginx, werdykty QA), warunki wstępne, kroki 01–10 i test alarmu po wdrożeniu, ryzyka z przeglądów QA, co potwierdza właściciel. **Gotowy do uruchomienia na „wdróż”, nic nie jest wdrożone.**
+- `e2e-kandydat-uwagi.md`: werdykt e2e kandydata (`qa-p2a-95`, 5.10): OK z uwagami (342 testy, 25 czerwonych = punkt odniesienia, zero nowych), uwagi S1–S9 (S1 naprawione w #123, reszta backlog frontu po wdrożeniu), przegląd ekranu Dyżurów PL/EN/DE.
+- `p15-przeglad-qa-p15.md`: niezależny przegląd integracji P15 (`qa-p15`, 5.10; trzy przeglądy, trzeci dotyczy eskalacji Dyżurów z e-mailami odbiorców): werdykt OK po poprawkach Q1–Q6, ustalenia Q1–Q16, F1–F8 z P3, potwierdzenia, ryzyka wdrożeniowe w kolejności kroków i warunki przed włączeniem SMS.
 - `p15-integracja-raport.md`: P15 (kanały alarmów: push, SMS, Telegram, e-mail), raport końcowy integracji z P3 i main (`p15-integrate`, 5.10): commity, rozwiązania duplikatów, zmienione asercje, wyniki testów, ryzyka dostarczania alarmów i luki pokrycia, otwarte decyzje.
 - `zbiorczy-dziennik-wiadomosci-team-leada.md`: wszystkie wiadomości lidera do agentów (decyzje koordynacyjne), chronologicznie.
 
