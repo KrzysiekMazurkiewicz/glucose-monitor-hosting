@@ -1,11 +1,19 @@
 import { PAYMENT_METHODS } from '../ports.js';
 import { z } from 'zod';
 import { normalizeCountry } from '../domain/country.js';
+import { LANGUAGE_REGIONS, isLanguageCode } from '../i18n/languages.js';
+import { isSupportedLocaleTag } from '../i18n/locale.js';
+import { isValidZone } from '../i18n/zone.js';
 import { instanceSettingsSchema } from '../services/ns-settings.js';
 
 export const email = z.string().trim().toLowerCase().email().max(254);
 export const password = z.string().min(10).max(200);
-export const locale = z.enum(['en', 'pl', 'de']).default('en');
+/**
+ * A language tag of the registry (src/i18n/catalog/languages.json): a language with no region (`pl`) or with one of the regions it is offered with
+ * (`en-US`; `en-PL` is not one). Case and `_` are tolerated. The sign-up and the waiting list read it as optional: without it the language comes from
+ * `Accept-Language`, then from the country, then it is English (registrationLocale).
+ */
+export const localeTag = z.string().max(35).refine(isSupportedLocaleTag, 'not a supported language tag: a language of the registry, with no region or one of its regions');
 const tz = z.string().max(64).default('UTC').refine((v) => {
   try {
     new Intl.DateTimeFormat('en', { timeZone: v });
@@ -25,8 +33,30 @@ export const countryCode = z.string().max(8)
 /** PUT /v1/me/country i PUT /v1/admin/clients/{subscriptionId}/country */
 export const countryBody = z.object({ country: countryCode }).strict();
 
+/**
+ * PUT /v1/me/locale. `localePrefs` replaces the language, the region and the three overrides as a whole: what is missing or null is "what the region
+ * does". `region` is optional (the default region of the language) and must be one the language is offered with. `timeZone` is the zone of the
+ * account and is left alone when it is not sent. `followers` answers the 409 `recipients_follow_account`: keep their language, or change it with
+ * the account's.
+ */
+export const localeBody = z.object({
+  localePrefs: z.object({
+    language: z.string().refine(isLanguageCode, 'not a language of the registry'),
+    region: z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/, 'a region is two letters (ISO 3166-1 alpha-2)').optional(),
+    hourCycle: z.enum(['h12', 'h23']).nullable().optional(),
+    decimal: z.enum(['point', 'comma']).nullable().optional(),
+    weekStart: z.union([z.literal(1), z.literal(6), z.literal(7)]).nullable().optional(),
+  }).strict().superRefine((p, ctx) => {
+    if (p.region && isLanguageCode(p.language) && !LANGUAGE_REGIONS[p.language]?.includes(p.region)) {
+      ctx.addIssue({ code: 'custom', path: ['region'], message: `${p.language} is not offered with the region ${p.region}` });
+    }
+  }),
+  timeZone: z.string().max(64).refine(isValidZone, 'invalid IANA timezone').optional(),
+  followers: z.enum(['keep', 'follow']).optional(),
+}).strict();
+
 export const signupBody = z.object({
-  email, password: password.optional(), locale, timezone: tz, country: countryCode.optional(),
+  email, password: password.optional(), locale: localeTag.optional(), timezone: tz, country: countryCode.optional(),
   consents: z.object({ terms: z.literal(true), privacy: z.literal(true), healthData: z.literal(true), termsVersion: z.string().max(32).default('beta-1') }),
 }).strict();
 
@@ -60,7 +90,7 @@ export const upgradeBody = z.object({
   method: z.enum(PAYMENT_METHODS).default('card'),
   promoCode: z.string().trim().min(1).max(40).optional(),
 }).strict();
-export const waitlistBody = z.object({ email, planId: z.string().max(64).optional(), locale, consent: z.literal(true), country: countryCode.optional() }).strict();
+export const waitlistBody = z.object({ email, planId: z.string().max(64).optional(), locale: localeTag.optional(), consent: z.literal(true), country: countryCode.optional() }).strict();
 export const deleteMeBody = z.object({ confirm: z.literal('DELETE') }).strict();
 /** POST /v1/me/instance/remove – która jedna osoba (subskrypcja) schodzi ze stanu; brak albo nie-UUID => 422 */
 export const removeInstanceQuery = z.object({ subscriptionId: z.string().uuid() });

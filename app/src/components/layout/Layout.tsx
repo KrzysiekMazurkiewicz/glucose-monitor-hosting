@@ -2,6 +2,7 @@ import { Suspense, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Outlet, useLocation } from 'react-router';
 import { useAuth } from '@/features/auth/AuthContext';
+import { MarketHint } from '@/features/landing/MarketHint';
 import { Skeleton } from '../ui/skeleton';
 import { DraftBar } from './DraftBar';
 import { Footer } from './Footer';
@@ -72,7 +73,13 @@ export function Layout() {
           <Outlet />
         </Suspense>
       </main>
-      {adminConsole ? null : <Footer />}
+      {adminConsole ? null : (
+        <>
+          {/* the footer disclaimer and every page share one market: the API's country hint is loaded here, once for the shell */}
+          <MarketHint />
+          <Footer />
+        </>
+      )}
       <MockMenu />
     </>
   );

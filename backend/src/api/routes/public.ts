@@ -1,6 +1,7 @@
 import type { FastifyInstance, onSendHookHandler } from 'fastify';
 import type { Ctx } from '../../ctx.js';
 import { countryHint } from '../../domain/country.js';
+import { registrationLocale } from '../../i18n/locale-prefs.js';
 import { billingCapabilities, joinWaitlist, publicPlans, publicStatus, subdomainAvailability } from '../../services/customer.js';
 import { listPaymentMethods } from '../../services/payment-methods.js';
 import { checkPromo, promoCheckBody } from '../../services/promo.js';
@@ -80,6 +81,7 @@ export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
   });
   app.post('/v1/waitlist', { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (req, reply) => {
     const b = waitlistBody.parse(req.body);
-    return reply.status(202).send(await joinWaitlist(ctx, b));
+    const locale = registrationLocale({ locale: b.locale, country: b.country, acceptLanguage: req.headers['accept-language'] });
+    return reply.status(202).send(await joinWaitlist(ctx, { ...b, locale }));
   });
 }
