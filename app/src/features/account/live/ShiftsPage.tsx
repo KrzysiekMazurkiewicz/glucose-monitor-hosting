@@ -22,8 +22,10 @@ import { fill } from './text';
 
 /*
  * Opieka › Dyżury – GET/PUT /v1/me/shifts, PUT /v1/me/shifts/override. The weekly schedule of the account's
- * Telegram recipients (day / night), a swap for one shift, the escalation (on call first, everyone after N minutes
+ * alarm recipients (day / night), a swap for one shift, the escalation (on call first, everyone after N minutes
  * without “On it”) and the night report. The backend routes the alarms; this page only edits the schedule.
+ * The person on call takes an alarm over only on an URGENT channel (push, SMS, Telegram): a recipient with only an e-mail can be on the
+ * schedule but does not take the alarm over, so the texts (shiftsText.ts) say so and the alarm then goes to everyone at once.
  */
 
 const card = 'flex min-w-0 flex-col rounded-xl border border-border bg-surface';
@@ -48,7 +50,7 @@ export function ShiftsPage() {
   const data = useAsync<ShiftsDto>((signal) => api.getShifts({ signal }), [api]);
   const [override, setOverride] = useState<ShiftsDto | null>(null);
   const d = override ?? data.data;
-  // on-call is made of recipients of any channel (Telegram, SMS, push, e-mail – P15): Telegram is not required
+  // the schedule is made of recipients of any channel (Telegram, SMS, push, e-mail – P15): Telegram is not required; only push, SMS and Telegram take an alarm over (e-mail is not urgent)
   const ready = !!d && d.recipients.length > 0;
 
   return (
