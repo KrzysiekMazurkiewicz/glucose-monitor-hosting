@@ -328,6 +328,32 @@ describe('pollGlucose with a live stream: polling is only the periodic check', (
     expect((await tick(1)).some((c) => c.includes('count=400&'))).toBe(true);
   });
 
+  it('acceptance (3 instances × 60 ticks of 1 min): requests to the Nightscouts with a live stream vs polling (N2 incremental)', async () => {
+    const { hh, ns } = await setup();
+    const insts = [await instance(hh), await instance(hh), await instance(hh)];
+    const start = hh.clock.now().getTime();
+    for (const i of insts) await seedDay(i.db, start);
+    const run = async (feed: GlucoseFeed | undefined) => {
+      hh.clock.set(start);
+      forgetPollMemory();
+      hh.ctx.glucoseFeed = feed;
+      ns.calls = [];
+      for (let t = 0; t < 60; t++) { await pollGlucose(hh.ctx); hh.clock.advance(MIN); }
+      return ns.calls.length;
+    };
+    const live: GlucoseFeed = { streaming: () => true, takeFullRefresh: () => new Set(), instancesChanged: () => {} };
+    // the same three instances: once polled every minute, once with the stream doing the minute-to-minute work
+    const polling = await run(undefined);
+    await hh.ctx.db.query('UPDATE glucose_snapshots SET stats_at=NULL, backfilled_at=NULL');
+    const streaming = await run(live);
+    console.log('N3 acceptance (3 instances × 60 ticks)', JSON.stringify({ polling, streaming }));
+    // polling: 3 requests per instance and tick (+ statistics, archive) = 582 on 5 Oct 2026; stream: the first tick (window, statistics, archive)
+    // and the statistics after 30 min = 20 per instance (60); the hourly full window falls on tick 60, just outside
+    expect(polling).toBeGreaterThanOrEqual(3 * 60 * 3);
+    expect(streaming).toBeLessThanOrEqual(3 * 25);
+    expect(streaming * 5).toBeLessThan(polling);
+  });
+
   it('GLUCOSE_SOURCE=poll (no feed): every tick polls and the log line is the same as without change streams', async () => {
     const { hh, ns } = await setup();
     const a = await instance(hh);
