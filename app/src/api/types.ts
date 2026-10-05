@@ -1528,6 +1528,12 @@ export interface AdminLogDto {
   target: string;
 }
 
+/** GET /v1/admin/rate-limits – 429 responses per route pattern over the last hour (`route` is the Fastify pattern, not a concrete URL). */
+export interface AdminRateLimitsDto {
+  windowMinutes: number;
+  items: { method: string; route: string; count: number }[];
+}
+
 /** The five instance limits edited on Settings. Order is the order of the form. */
 export const ADMIN_LIMIT_FIELDS = ['buildsPerDay', 'apkFiles', 'apkStorageMb', 'fileDays', 'dataAfterSuspendDays'] as const;
 export type AdminLimitField = (typeof ADMIN_LIMIT_FIELDS)[number];

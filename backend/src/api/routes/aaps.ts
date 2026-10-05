@@ -78,7 +78,8 @@ export async function registerAapsRoutes(app: FastifyInstance, ctx: Ctx) {
   app.get('/v1/me/aaps/builds', async (req) => listBuilds(ctx, acc(req), parse(subQuery, req.query ?? {}).subscriptionId));
   app.get('/v1/me/aaps/builds/:id', async (req) => getBuild(ctx, acc(req), idOr404((req.params as { id: string }).id, 'aaps_build_not_found'), person(req)));
 
-  app.post('/v1/me/aaps/builds', async (req, reply) => {
+  // zlecenie buildu: ostry limit per sesja (RATE_LIMIT_AUTH_MAX w RATE_LIMIT_STRICT_WINDOW); dzienny limit buildów konta jest osobno w serwisie
+  app.post('/v1/me/aaps/builds', { config: { rateLimit: { max: ctx.config.rateLimit.authMax, timeWindow: ctx.config.rateLimit.strictWindow } } }, async (req, reply) => {
     const accountId = acc(req);
     const body = parse(createBuildBody, req.body);
     const key = idemHeader(req.headers['idempotency-key']);

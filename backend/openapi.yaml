@@ -2245,6 +2245,18 @@ paths:
         '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/rate-limits:
+    get:
+      tags: [admin]
+      summary: Odpowiedzi 429 per trasa z ostatniej godziny (metryka limitu żądań)
+      description: 'Liczniki w koszykach minutowych (Redis `gh-rl:429:<minuta>`, wspólne dla replik; bez Redisa w pamięci procesu). `route` to wzorzec trasy Fastify (np. `/v1/me/aaps/builds/:id`), nie konkretny URL. Posortowane malejąco po `count`. Próg alarmu („> 50/h” do „Wymaga uwagi”) nie jest tu liczony.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminRateLimits' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/admin/settings:
     get:
       tags: [admin]
@@ -2672,7 +2684,7 @@ components:
     SubId: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
   responses:
     RateLimited:
-      description: 'Przekroczony limit żądań (per IP, patrz `TRUST_PROXY`): globalnie `RATE_LIMIT_MAX`/min, ostrzej `/v1/auth/*` (`RATE_LIMIT_AUTH_MAX`), `/v1/waitlist`, `/v1/subdomain/{name}/available`. Poza limitem tylko `POST /v1/webhooks/stripe`. Nagłówek `Retry-After` (sekundy) i pole `retryAfterSeconds` niosą tę samą wartość.'
+      description: 'Przekroczony limit żądań. Budżety: bez sesji per IP (`RATE_LIMIT_MAX` w `RATE_LIMIT_WINDOW`, IP wg `TRUST_PROXY`); z sesją per sesja: odczyty `RATE_LIMIT_READ_MAX` i zapisy `RATE_LIMIT_WRITE_MAX` w `RATE_LIMIT_BUDGET_WINDOW`; publiczne GET z cache (`/v1/plans`, `/v1/billing/capabilities`, `/v1/payment-methods`, `/v1/status`, `/v1/version`) tylko per IP `RATE_LIMIT_PUBLIC_IP_MAX` w tym oknie; ostro (`RATE_LIMIT_AUTH_MAX` w `RATE_LIMIT_STRICT_WINDOW`) `/v1/auth/*`, `/v1/signup`, `/v1/admin/login`, `POST /v1/checkout`, `POST /v1/me/aaps/builds`; osobno `/v1/waitlist`, `/v1/subdomain/{name}/available`, linki z tokenem. Poza limitem tylko `POST /v1/webhooks/stripe`. Nagłówek `Retry-After` (sekundy) i pole `retryAfterSeconds` niosą tę samą wartość; klient ponawia GET raz po `Retry-After`.'
       headers:
         Retry-After: { $ref: '#/components/headers/RetryAfter' }
       content:
@@ -4441,6 +4453,20 @@ components:
         who: { enum: [admin, customer, system, billing] }
         text: { type: string }
         target: { type: string }
+    AdminRateLimits:
+      type: object
+      required: [windowMinutes, items]
+      properties:
+        windowMinutes: { type: integer, description: 'Długość okna liczników (60).' }
+        items:
+          type: array
+          items:
+            type: object
+            required: [method, route, count]
+            properties:
+              method: { type: string, example: GET }
+              route: { type: string, example: /v1/me/glucose }
+              count: { type: integer, minimum: 1 }
     AdminSettings:
       type: object
       required: [seats, prices, trialDays, limits, admins]

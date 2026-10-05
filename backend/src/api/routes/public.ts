@@ -16,10 +16,13 @@ const referrerNoReferrer: onSendHookHandler = (_req, reply, payload, done) => {
 };
 
 export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
-  app.get('/v1/plans', async (req) => {
+  // Publiczne GET z cache 5 min (P4): ten sam wynik dla każdego przy tych samych nagłówkach; liczone tylko do globalnego limitu per IP.
+  app.get('/v1/plans', async (req, reply) => {
     const q = plansQuery.parse(req.query ?? {});
     const country = req.headers['cf-ipcountry'];
     const lang = req.headers['accept-language'];
+    reply.header('cache-control', 'public, max-age=300');
+    reply.header('vary', 'Accept-Language, CF-IPCountry');
     return publicPlans(ctx, {
       currency: q.currency,
       country: Array.isArray(country) ? country[0] : country,
@@ -27,12 +30,12 @@ export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
     });
   });
   app.get('/v1/billing/capabilities', async (_req, reply) => {
-    reply.header('cache-control', 'public, max-age=60'); // krótki cache: zależy od configu, nie od użytkownika
+    reply.header('cache-control', 'public, max-age=300'); // zależy od configu, nie od użytkownika
     return await billingCapabilities(ctx);
   });
   app.get('/v1/payment-methods', async (req, reply) => {
     const q = paymentMethodsQuery.parse(req.query);
-    reply.header('cache-control', 'public, max-age=60');
+    reply.header('cache-control', 'public, max-age=300');
     return listPaymentMethods(ctx, q.currency);
   });
   app.get('/v1/status', async (_req, reply) => {
