@@ -196,6 +196,38 @@ describe('change stream → snapshot and archive (applyGlucoseChange)', () => {
     expect({ readings: await count(hh, 'glucose_readings', a.id), markers: await count(hh, 'ns_treatments', a.id), temps: await count(hh, 'ns_temp_basals', a.id) }).toEqual(archive);
   });
 
+  it('readings with a fraction of a millisecond in `date` (as some uploaders send it) come through the stream: rounded like polling, archived, the next poll stays incremental and equal; documents polling cannot see are skipped', async () => {
+    const { hh, ns } = await setup();
+    const a = await instance(hh);
+    const now = hh.clock.now().getTime();
+    await seedDay(a.db, now - 5 * MIN);
+    await pollGlucose(hh.ctx);
+    const { s, results } = liveStream(hh.ctx);
+    await waitFor(() => s.streaming(), 5_000, 'stream mode');
+    // Nightscout stores `date` exactly as the uploader sent it; the archive casts times to bigint (a fraction = failed INSERT before hotfix P2)
+    await a.db.collection('entries').insertOne({ ...sgv(now - 4 * MIN, 61), date: now - 4 * MIN + 0.6 });
+    await a.db.collection('entries').insertOne({ ...sgv(now - 3 * MIN, 58), date: now - 3 * MIN - 0.4 });
+    await a.db.collection('treatments').insertOne({ eventType: 'Carb Correction', created_at: iso(now - 2 * MIN), date: now - 2 * MIN + 0.7, carbs: 15 });
+    // not visible to the API queries polling uses (sgv.json = type sgv, find[date] numeric, find[created_at]): the stream skips them too
+    await a.db.collection('entries').insertOne({ sgv: 70, date: now - 90_000, dateString: iso(now - 90_000) });
+    await a.db.collection('entries').insertOne({ type: 'sgv', sgv: 71, date: iso(now - 80_000), dateString: iso(now - 80_000) });
+    await a.db.collection('treatments').insertOne({ eventType: 'Carb Correction', date: now - 70_000, carbs: 9 });
+    await waitFor(() => results.length === 6, 3_000, 'six events');
+    expect(results).toEqual(['entries:insert:applied', 'entries:insert:applied', 'treatments:insert:applied', 'entries:insert:skipped', 'entries:insert:skipped', 'treatments:insert:skipped']);
+    const viaStream = await snapshot(hh, a.id);
+    expect(viaStream.readings.slice(-2)).toEqual([[now - 4 * MIN + 1, 61, 'Flat'], [now - 3 * MIN, 58, 'Flat']]);
+    expect(viaStream.treatments.at(-1)).toEqual({ at: now - 2 * MIN, kind: 'meal', carbs: 15 });
+    const archived = (await hh.ctx.db.query('SELECT (extract(epoch FROM at) * 1000)::bigint AS t, mgdl FROM glucose_readings WHERE instance_id=$1 AND at > $2 ORDER BY at', [a.id, new Date(now - 5 * MIN)])).rows;
+    expect(archived).toEqual([{ t: now - 4 * MIN + 1, mgdl: 61 }, { t: now - 3 * MIN, mgdl: 58 }]);
+    expect((await hh.ctx.db.query('SELECT count(*)::int AS n FROM ns_treatments WHERE instance_id=$1 AND at=$2', [a.id, new Date(now - 2 * MIN)])).rows).toEqual([{ n: 1 }]);
+    await s.stop();
+    hh.ctx.glucoseFeed = undefined;
+    ns.calls = [];
+    await pollGlucose(hh.ctx);
+    expect(ns.calls.filter((c) => /count=400&/.test(c))).toEqual([]); // incremental: the rounded times match what polling builds
+    expect(windowOf(await snapshot(hh, a.id))).toEqual(windowOf(viaStream));
+  });
+
   it('a delete or an edited treatment cannot be merged: `full`, and the next tick fetches that instance in full', async () => {
     const { hh, ns } = await setup();
     const a = await instance(hh);

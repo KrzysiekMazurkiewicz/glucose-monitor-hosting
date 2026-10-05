@@ -903,13 +903,17 @@ function addMissing<T extends { at: number }>(prev: T[], fresh: T[], key: (x: T)
  *  - treatments insert: znaczniki (posiłek, insulina, ruch, notatka) i bazy tymczasowe dopisane, jeśli jeszcze ich nie ma;
  *  - devicestatus: pętla z tego dokumentu (dokument bez pętli zostawia poprzednią), baterie i zbiornik z niego albo poprzednie (odpytywanie
  *    bierze pierwszą wartość z 5 ostatnich dokumentów i co 30 min liczy to od nowa); dokument starszy niż znana pętla niczego nie zmienia;
- *  - usunięcie, edycja wpisu, dokument zniknął przed odczytem albo migawka nieczytelna: `full` – pełne okno 24 h w najbliższym ticku.
+ *  - usunięcie, edycja wpisu, dokument zniknął przed odczytem albo migawka nieczytelna: `full` – pełne okno 24 h w najbliższym ticku;
+ *  - dokument, którego odpytywanie nie zobaczy (odczyt bez `type: 'sgv'` albo bez liczbowego `date`, wpis bez `created_at`, devicestatus
+ *    bez `created_at` – zapytania API filtrują po tych polach): `skipped`, żeby migawka ze strumienia była tą samą co z odpytywania.
+ * Czasy biorą build* przez time() (zaokrąglenie do całej ms, hotfix P2), więc `date` z ułamkiem ms nie psuje archiwum (bigint).
  * Statystyki 14 dni, wiek sprzętu i profil zostają przy odpytywaniu co 30 min. Instancja niedziałająca albo jeszcze bez udanego pobrania:
  * `skipped` (pierwszą migawkę buduje odpytywanie; po purge nic nie powstaje na nowo).
  */
 export async function applyGlucoseChange(ctx: Ctx, c: GlucoseChange): Promise<'applied' | 'skipped' | 'full'> {
   if (c.op === 'delete' || !c.doc || (c.collection === 'treatments' && c.op !== 'insert')) return 'full';
   const doc = c.doc;
+  if (c.collection === 'entries' ? doc.type !== 'sgv' || typeof doc.date !== 'number' : typeof doc.created_at !== 'string') return 'skipped';
   return withInstanceLock(c.instanceId, async () => {
     const out = await withTx(ctx.db, async (tx) => {
       const row = (await tx.query(
