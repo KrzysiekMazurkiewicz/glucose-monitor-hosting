@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import { DEFAULT_BRAND } from '../config.js';
 import type { Ctx } from '../ctx.js';
+import { withTx } from '../db.js';
 import { MGDL_PER_MMOL } from '../domain/glucose-units.js';
+import type { GlucoseChange } from './glucose-stream.js';
 
 /*
  * Glukoza dla panelu klienta („Dziś”, „Start”). Orchestrator co tick ma dla każdej działającej instancji skrót ostatnich 24 h
@@ -10,6 +12,8 @@ import { MGDL_PER_MMOL } from '../domain/glucose-units.js';
  * z poprzednim skrótem), a pełne okno 24 h raz na godzinę i zawsze, gdy coś budzi wątpliwość – patrz „Pobieranie przyrostowe”.
  * Wynik (skrót) trafia do glucose_snapshots. API tylko czyta skrót – nie ma trasy do instancji. Funkcje build*, merge*,
  * increment* i trimWindow są czyste (testy jednostkowe).
+ * Z GLUCOSE_SOURCE=changestream nowe dokumenty przychodzą zdarzeniami z Mongo (applyGlucoseChange, services/glucose-stream.ts),
+ * a odpytywanie przy żywym strumieniu jest tylko kontrolą (controlDue): pełne okno co godzinę, statystyki co 30 min, archiwum raz na dobę.
  */
 
 export type Direction = 'DoubleUp' | 'SingleUp' | 'FortyFiveUp' | 'Flat' | 'FortyFiveDown' | 'SingleDown' | 'DoubleDown' | null;
@@ -607,6 +611,15 @@ export async function pollGlucose(ctx: Ctx, opts: { budgetMs?: number } = {}): P
     [ctx.config.hostId],
   )).rows as PollRow[];
   await pruneArchive(ctx);
+  // change streams (GLUCOSE_SOURCE=changestream): instancje, których zmian strumień nie scalił (usunięcie, edycja; po utracie strumienia
+  // wszystkie), dostają pełne okno – pamięć pobierania przyrostowego znika; przy żywym strumieniu reszta czeka na kontrolę (controlDue)
+  const feed = ctx.glucoseFeed;
+  const forced = feed?.takeFullRefresh() ?? new Set<string>();
+  if (forced === 'all') pollMemory.clear();
+  else for (const id of forced) pollMemory.delete(id);
+  const streaming = feed?.streaming() ?? false;
+  const tickMs = ctx.clock.now().getTime();
+  const due = streaming ? rows.filter((r) => controlDue(r, tickMs)) : rows;
   const started = Date.now();
   const budget = opts.budgetMs ?? TICK_BUDGET_MS;
   const m: PollMetrics = { full: 0, incremental: 0, devicestatus: 0, stats: 0, backfill: 0, fallbacks: {}, docs: 0 };
@@ -614,10 +627,10 @@ export async function pollGlucose(ctx: Ctx, opts: { budgetMs?: number } = {}): P
   let failed = 0;
   let next = 0;
   const worker = async () => {
-    while (next < rows.length && Date.now() - started < budget) {
-      const row = rows[next++]!;
+    while (next < due.length && Date.now() - started < budget) {
+      const row = due[next++]!;
       try {
-        await pollOne(ctx, row, m);
+        await withInstanceLock(row.id, () => pollOne(ctx, row, m));
         polled++;
       } catch (e) {
         failed++;
@@ -631,14 +644,16 @@ export async function pollGlucose(ctx: Ctx, opts: { budgetMs?: number } = {}): P
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, rows.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, due.length) }, worker));
   // pamięć tylko dla instancji odpytywanych na bieżąco (starszy wpis i tak wymusiłby pełne okno)
   const nowMs = ctx.clock.now().getTime();
   for (const [id, s] of pollMemory) if (nowMs - s.writtenAt > 2 * FULL_EVERY_MS || s.writtenAt > nowMs) pollMemory.delete(id);
   // metryka: jedna linia na tick (grep: "glucose poll: nightscout requests"); requests = full + incremental + devicestatus + stats + backfill
   if (rows.length) {
     const requests = m.full + m.incremental + m.devicestatus + m.stats + m.backfill;
-    ctx.log.info({ task: 'glucose', instances: rows.length, polled, failed, requests, ...m }, 'glucose poll: nightscout requests');
+    // z GLUCOSE_SOURCE=changestream: źródło w tym ticku i instancje pominięte, bo strumień trzyma ich migawki
+    const source = feed ? { source: streaming ? 'stream' : 'poll', skipped: rows.length - due.length } : {};
+    ctx.log.info({ task: 'glucose', instances: rows.length, polled, failed, requests, ...source, ...m }, 'glucose poll: nightscout requests');
   }
   return { polled, failed };
 }
@@ -760,6 +775,119 @@ async function pollOne(ctx: Ctx, row: PollRow, m: PollMetrics): Promise<void> {
   // pętla widziana w ostatnim devicestatus: blokuje zapis węglowodanów i insuliny jako wartości do Nightscouta
   if (data.loop) await ctx.db.query('UPDATE glucose_snapshots SET loop_seen_at=GREATEST(COALESCE(loop_seen_at, $2), $2) WHERE instance_id=$1', [row.id, new Date(data.loop.at)]);
   pollMemory.set(row.id, { writtenAt: nowMs, digest: windowDigest({ readings, ...lists }), readTherapy: row.read_therapy, entries: entriesMem, treatments: treatmentsMem });
+}
+
+// ------------------------------------------------------------------------------------------------ change streams (GLUCOSE_SOURCE=changestream)
+
+/**
+ * Przy żywym strumieniu instancja potrzebuje HTTP tylko wtedy, gdy strumień jej nie wystarcza: brak pamięci pobierania (start procesu,
+ * pełne okno wymuszone przez strumień, migawkę zapisał ktoś inny), błąd poprzedniego pobrania, pełne okno starsze niż godzina (FULL_EVERY_MS:
+ * kontrola luk, edycji i usunięć), strumień „gęsty” (pełne okno co tick jak przy odpytywaniu), statystyki 14 dni / wiek sprzętu / profil
+ * (co 30 min) albo archiwum 90 dni (raz na dobę). Odczyty, wpisy i devicestatus między kontrolami dochodzą zdarzeniami.
+ */
+function controlDue(row: PollRow, nowMs: number): boolean {
+  const mem = pollMemory.get(row.id);
+  const fetchedAt = row.fetched_at?.getTime() ?? null;
+  if (!mem || fetchedAt === null || mem.writtenAt !== fetchedAt) return true;
+  if (row.error_at && row.error_at.getTime() >= fetchedAt) return true;
+  if (mem.entries.dense || mem.treatments.dense || nowMs - Math.min(mem.entries.fullAt, mem.treatments.fullAt) >= FULL_EVERY_MS) return true;
+  if (!row.stats_at || nowMs - row.stats_at.getTime() >= STATS_EVERY_MS) return true;
+  return !row.backfilled_at || nowMs - row.backfilled_at.getTime() >= DAY;
+}
+
+/**
+ * Jedno pobranie albo jedno zdarzenie strumienia naraz na instancję w tym procesie: bez tego pobranie, które pobrało dane przed zapisem
+ * dokumentu, nadpisałoby migawkę zaktualizowaną w międzyczasie przez strumień (a strumień nie przyśle tego dokumentu drugi raz).
+ */
+const instanceLocks = new Map<string, Promise<unknown>>();
+async function withInstanceLock<T>(instanceId: string, fn: () => Promise<T>): Promise<T> {
+  const run = (instanceLocks.get(instanceId) ?? Promise.resolve()).catch(() => {}).then(fn);
+  instanceLocks.set(instanceId, run);
+  try {
+    return await run;
+  } finally {
+    if (instanceLocks.get(instanceId) === run) instanceLocks.delete(instanceId);
+  }
+}
+
+/** dopisuje elementy, których jeszcze nie ma (po kluczu): powtórzone zdarzenie strumienia (wznowienie po restarcie) niczego nie dubluje */
+function addMissing<T extends { at: number }>(prev: T[], fresh: T[], key: (x: T) => string): T[] {
+  const have = new Set(prev.map(key));
+  return [...prev, ...fresh.filter((x) => !have.has(key(x)))].sort((a, b) => a.at - b.at);
+}
+
+/**
+ * Change stream (GLUCOSE_SOURCE=changestream, services/glucose-stream.ts): jeden dokument zapisany w Mongo instancji trafia do migawki
+ * i archiwum tymi samymi klockami co odpytywanie (build*, mergeReadings, trimWindow, limit pełnego okna) – migawka ma kształt i treść
+ * pełnego pobrania tych samych danych:
+ *  - entries insert/update/replace: odczyt scalony po czasie (nowa wartość tej samej chwili zastępuje starą), archiwum ON CONFLICT DO NOTHING;
+ *  - treatments insert: znaczniki (posiłek, insulina, ruch, notatka) i bazy tymczasowe dopisane, jeśli jeszcze ich nie ma;
+ *  - devicestatus: pętla z tego dokumentu (dokument bez pętli zostawia poprzednią), baterie i zbiornik z niego albo poprzednie (odpytywanie
+ *    bierze pierwszą wartość z 5 ostatnich dokumentów i co 30 min liczy to od nowa); dokument starszy niż znana pętla niczego nie zmienia;
+ *  - usunięcie, edycja wpisu, dokument zniknął przed odczytem albo migawka nieczytelna: `full` – pełne okno 24 h w najbliższym ticku.
+ * Statystyki 14 dni, wiek sprzętu i profil zostają przy odpytywaniu co 30 min. Instancja niedziałająca albo jeszcze bez udanego pobrania:
+ * `skipped` (pierwszą migawkę buduje odpytywanie; po purge nic nie powstaje na nowo).
+ */
+export async function applyGlucoseChange(ctx: Ctx, c: GlucoseChange): Promise<'applied' | 'skipped' | 'full'> {
+  if (c.op === 'delete' || !c.doc || (c.collection === 'treatments' && c.op !== 'insert')) return 'full';
+  const doc = c.doc;
+  return withInstanceLock(c.instanceId, async () => {
+    const out = await withTx(ctx.db, async (tx) => {
+      const row = (await tx.query(
+        `SELECT g.data, g.fetched_at, COALESCE(p.read_therapy, true) AS read_therapy
+           FROM instances i JOIN glucose_snapshots g ON g.instance_id = i.id LEFT JOIN instance_prefs p ON p.instance_id = i.id
+          WHERE i.id = $1 AND i.status = 'running' AND g.fetched_at IS NOT NULL FOR UPDATE OF g`,
+        [c.instanceId],
+      )).rows[0] as { data: GlucoseSnapshot; fetched_at: Date; read_therapy: boolean } | undefined;
+      if (!row) return { result: 'skipped' as const };
+      const base = readWindowLists(row.data);
+      if (!base) return { result: 'full' as const };
+      const nowMs = ctx.clock.now().getTime();
+      const since = nowMs - DAY;
+      let { readings, treatments, tempBasals } = base;
+      let { loop, device } = row.data;
+      const fresh: WindowLists = { readings: [], treatments: [], tempBasals: [] };
+      if (c.collection === 'entries') {
+        fresh.readings = buildReadings([doc]);
+        // jak pełne okno: najwyżej FULL_ENTRIES_COUNT najnowszych odczytów (strumień „gęsty”, np. CGM co minutę)
+        readings = mergeReadings(readings, fresh.readings).slice(-FULL_ENTRIES_COUNT);
+      } else if (c.collection === 'treatments') {
+        fresh.treatments = buildTreatments([doc]);
+        fresh.tempBasals = row.read_therapy ? buildTempBasals([doc]) : [];
+        treatments = addMissing(treatments, fresh.treatments, treatmentKey);
+        tempBasals = addMissing(tempBasals, fresh.tempBasals, tempBasalKey);
+      } else {
+        const at = time(doc.created_at);
+        if (at === null || (loop && at < loop.at)) return { result: 'skipped' as const };
+        loop = buildLoop([doc], nowMs) ?? loop;
+        const d = buildDevice([doc], {}, device);
+        device = {
+          ...d,
+          uploaderBattery: d.uploaderBattery ?? device?.uploaderBattery ?? null,
+          pumpBattery: d.pumpBattery ?? device?.pumpBattery ?? null,
+          pumpReservoir: d.pumpReservoir ?? device?.pumpReservoir ?? null,
+        };
+      }
+      const lists = trimWindow({ readings, treatments, tempBasals }, since);
+      const data: GlucoseSnapshot = { ...row.data, readings: lists.readings, treatments: lists.treatments, loop: loop ?? null, device, tempBasals: lists.tempBasals };
+      const now = new Date(nowMs);
+      await tx.query('UPDATE glucose_snapshots SET data=$2, fetched_at=$3, updated_at=$3 WHERE instance_id=$1', [c.instanceId, JSON.stringify(data), now]);
+      // pętla widziana w devicestatus: blokuje zapis węglowodanów i insuliny jako wartości do Nightscouta (jak w pollOne)
+      if (c.collection === 'devicestatus' && data.loop) {
+        await tx.query('UPDATE glucose_snapshots SET loop_seen_at=GREATEST(COALESCE(loop_seen_at, $2), $2) WHERE instance_id=$1', [c.instanceId, new Date(data.loop.at)]);
+      }
+      return { result: 'applied' as const, fresh, since, nowMs, readTherapy: row.read_therapy, prevFetchedAt: row.fetched_at.getTime(), digest: windowDigest(lists) };
+    });
+    if (out.result !== 'applied') return out.result;
+    // archiwum po zatwierdzeniu migawki; błąd tu = zdarzenie nie jest potwierdzone, strumień poda je jeszcze raz (wszystko idempotentne)
+    await archiveReadings(ctx, c.instanceId, out.fresh.readings.filter(([t]) => t >= out.since));
+    await archiveTreatments(ctx, c.instanceId, out.fresh.treatments.filter((x) => x.at >= out.since));
+    if (out.readTherapy) await archiveTempBasals(ctx, c.instanceId, out.fresh.tempBasals.filter((x) => x.at >= out.since));
+    // pamięć pobierania przyrostowego: migawka zmieniona przez strumień dalej jest „tą zapisaną” (bez tego kontrola wzięłaby pełne okno)
+    const mem = pollMemory.get(c.instanceId);
+    if (mem && mem.writtenAt === out.prevFetchedAt) pollMemory.set(c.instanceId, { ...mem, writtenAt: out.nowMs, digest: out.digest });
+    return 'applied';
+  });
 }
 
 async function archiveTempBasals(ctx: Ctx, instanceId: string, list: TempBasal[]): Promise<void> {
