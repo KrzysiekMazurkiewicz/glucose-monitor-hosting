@@ -1,0 +1,97 @@
+# Platform routers of the Traefik-only edge (backend/deploy/TRAEFIK-ONLY-QNAP.md). The runbook copies this file into traefik/dynamic/, next to the
+# orchestrator's ns-<sub>.yml files and cloudflare-ips.yml. Go template (Traefik file provider): the values come from the environment of the `edge`
+# container (docker-compose.traefik-only.yml). Without PLATFORM_DOMAIN the file defines NOTHING – which is what the NPM-era Traefik, reading the
+# same directory without that variable, gets.
+#
+#   <domain>, app.<domain> (+ PLATFORM_EXTRA_HOSTS)  → web:80   nginx: SPA files, fallback and security headers (nginx.conf / nginx.traefik-only.conf)
+#   the same hosts, paths /v1/…                      → api:3000 same origin as today (the front is built with an empty VITE_API_BASE_URL)
+#   api.<domain>                                     → api:3000 Stripe/Twilio webhooks (PUBLIC_API_URL), monitoring of /healthz and /readyz
+# Every router sits on the entrypoint `web` (:443), which adds cloudflare-only and edge-headers to each of them (traefik-only/traefik.yml).
+# PLATFORM_EXTRA_HOSTS (comma-separated): other panel addresses served like app.<domain>, with X-Robots-Tag noindex (e.g. the old panel host).
+#
+# TLS – one of the two (runbook, "Certificates"):
+#   EDGE_TLS_CERT_NAMES=glucarehub,xyz-365  files /certs/<name>.pem + /certs/<name>.key (Cloudflare origin certificates, EDGE_CERT_DIR); the first is
+#                                           also the default certificate (no SNI or an unknown name). Names: letters, digits, '.', '_' and '-'.
+#   EDGE_CERT_RESOLVER=cf                   Let's Encrypt wildcard <domain> + *.<domain> through the `cf` resolver (DNS-01; token: EDGE_CERT_DIR/cloudflare-dns-api-token).
+{{- $d := env "PLATFORM_DOMAIN" | trim | lower }}
+{{- if $d }}
+{{- $extra := list }}
+{{- range $h := splitList "," (env "PLATFORM_EXTRA_HOSTS") }}{{ $h = $h | trim | lower }}{{ if $h }}{{ $extra = append $extra $h }}{{ end }}{{ end }}
+{{- $certs := list }}
+{{- range $c := splitList "," (env "EDGE_TLS_CERT_NAMES") }}{{ $c = trim $c }}{{ if $c }}{{ $certs = append $certs $c }}{{ end }}{{ end }}
+{{- $resolver := env "EDGE_CERT_RESOLVER" | trim }}
+http:
+  routers:
+    platform-web:
+      rule: "Host(`{{ $d }}`) || Host(`app.{{ $d }}`)"
+      entryPoints: ["web"]
+      service: platform-web
+      priority: 10
+{{- if $resolver }}
+      tls:
+        certResolver: "{{ $resolver }}"
+        domains:
+          - main: "{{ $d }}"
+            sans: ["*.{{ $d }}"]
+{{- end }}
+    platform-v1:
+      rule: "(Host(`{{ $d }}`) || Host(`app.{{ $d }}`)) && PathPrefix(`/v1/`)"
+      entryPoints: ["web"]
+      service: platform-api
+      priority: 20
+    platform-api:
+      rule: "Host(`api.{{ $d }}`)"
+      entryPoints: ["web"]
+      service: platform-api
+      priority: 20
+{{- if $extra }}
+    platform-extra-web:
+      rule: "{{ range $i, $h := $extra }}{{ if $i }} || {{ end }}Host(`{{ $h }}`){{ end }}"
+      entryPoints: ["web"]
+      service: platform-web
+      middlewares: ["platform-noindex"]
+      priority: 10
+    platform-extra-v1:
+      rule: "({{ range $i, $h := $extra }}{{ if $i }} || {{ end }}Host(`{{ $h }}`){{ end }}) && PathPrefix(`/v1/`)"
+      entryPoints: ["web"]
+      service: platform-api
+      middlewares: ["platform-noindex"]
+      priority: 20
+{{- end }}
+  middlewares:
+    # Entrypoint-wide (with cloudflare-only): HSTS for one year WITHOUT includeSubDomains – other services live under the same zones (nginx.conf, note 3).
+    edge-headers:
+      headers:
+        stsSeconds: 31536000
+        stsIncludeSubdomains: false
+        stsPreload: false
+    platform-noindex:
+      headers:
+        customResponseHeaders:
+          X-Robots-Tag: "noindex, nofollow"
+  services:
+    platform-web:
+      loadBalancer:
+        servers:
+          - url: "http://web:80"
+    platform-api:
+      loadBalancer:
+        servers:
+          - url: "http://api:3000"
+tls:
+  options:
+    default:
+      minVersion: VersionTLS12
+{{- if $certs }}
+  certificates:
+{{- range $c := $certs }}
+    - certFile: "/certs/{{ $c }}.pem"
+      keyFile: "/certs/{{ $c }}.key"
+{{- end }}
+  stores:
+    default:
+      defaultCertificate:
+        certFile: "/certs/{{ first $certs }}.pem"
+        keyFile: "/certs/{{ first $certs }}.key"
+{{- end }}
+{{- end }}

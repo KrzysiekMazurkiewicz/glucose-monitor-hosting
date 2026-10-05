@@ -9,3 +9,6 @@ backups/
 .env.testmode
 !.env.testmode.example
 host-backup/
+# Traefik jako jedyne proxy (../TRAEFIK-ONLY-QNAP.md): certyfikaty i klucze origin oraz plik-znacznik przełączenia są tylko na serwerze
+traefik-only/certs/
+traefik-only.enabled

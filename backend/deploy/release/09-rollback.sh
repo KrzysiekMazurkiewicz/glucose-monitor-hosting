@@ -12,6 +12,8 @@ main() {
   export DOCKER_CONFIG=${DOCKER_CONFIG:-$SD/dockercfg}; mkdir -p "$DOCKER_CONFIG"
   # Ta sama lista czterech plików compose co działający stos (z etykiety kontenera), profil real-deps.
   DC="docker compose -f $ST/docker-compose.yml -f $ST/docker-compose.test-mode.yml -f $ST/docker-compose.stripe.yml -f /share/Container/glucohost-staging/docker-compose.aaps.yml --env-file $ST/.env.staging --profile real-deps"
+  # Traefik jako jedyne proxy (../TRAEFIK-ONLY-QNAP.md): po przełączeniu api stoi też w sieci edge, więc nakładka musi być w tej liście. Bez pliku-znacznika lista bez zmian.
+  if [ -f "$ST/traefik-only.enabled" ]; then DC="$DC -f $ST/docker-compose.traefik-only.yml"; echo "compose: + docker-compose.traefik-only.yml (traefik-only.enabled)"; fi
   cd "$ST" || exit 1
   T=$(cat "$SD/tag-rollback" 2>/dev/null)
   [ -n "$T" ] || { echo "STOP: brak tagu rollback w $SD/tag-rollback"; exit 1; }
