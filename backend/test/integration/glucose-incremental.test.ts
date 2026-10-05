@@ -208,13 +208,40 @@ describe('glucose: incremental Nightscout fetch (GL1)', () => {
       expect(await alerts(hh, a!.instanceId), `tick ${i}`).toEqual(await alerts(hh, b!.instanceId));
       expect(callsOf(ns, b!.subdomain, mark).map(kindOf).filter((k) => k === 'incremental')).toEqual([]);
     }
-    // the comparison is not vacuous: A really went incremental, and the alarms really fired
-    expect(incrementalTicks).toBeGreaterThan(65);
+    // the comparison is not vacuous: A really went incremental (except the hourly full and 30 min after the data gap closed), and the alarms fired
+    expect(incrementalTicks).toBeGreaterThan(40);
     const rules = (await alerts(hh, a!.instanceId)).log.map((r: { rule: string }) => r.rule);
     expect(rules).toEqual(expect.arrayContaining(['low', 'urgent_low', 'no_data']));
   });
 
-  it('readings sent back-dated (older than the newest known: Libre / xDrip backfill) and deleted older readings wait for the hourly full window – documented gap', async () => {
+  it('signal lost, current reading first, the missing ones back-dated a tick later: full window while the hole is fresh, so they are seen at once (alarms like the full fetch)', async () => {
+    const { hh, ns, people: [a, b] } = await setup(2);
+    const phone = new Phone(ns, [a!.subdomain, b!.subdomain], hh.clock.now().getTime());
+    await tick(hh, phone, [b!.instanceId], 0);
+    await tick(hh, phone, [b!.instanceId]);
+    const lostFrom = phone.next;
+    phone.paused = true;
+    for (let i = 0; i < 20; i++) await tick(hh, phone, [b!.instanceId]);
+    phone.paused = false;
+    const kinds = (from: number) => callsOf(ns, a!.subdomain, from).map(kindOf).filter((k) => k !== 'other');
+    let mark = ns.calls.length;
+    await tick(hh, phone, [b!.instanceId], 5); // the current reading closes the hole – incremental still sees it
+    expect(kinds(mark)).toEqual(['incremental', 'incremental', 'devicestatus']);
+    const closedBy = (await snapshot(hh, a!.instanceId)).readings.at(-1)[0] as number;
+    // the uploader sends the missing readings back-dated
+    for (let t = lostFrom; t < closedBy; t += 5 * MIN) for (const s of [a!.subdomain, b!.subdomain]) ns.addReadings(s, t, t, curve);
+    mark = ns.calls.length;
+    await tick(hh, phone, [b!.instanceId]);
+    expect(kinds(mark).slice(0, 1)).toEqual(['full']);
+    expect(await snapshot(hh, a!.instanceId)).toEqual(await snapshot(hh, b!.instanceId));
+    expect((await snapshot(hh, a!.instanceId)).readings.filter((r: number[]) => r[0] >= lostFrom && r[0] < closedBy)).toHaveLength((closedBy - lostFrom) / (5 * MIN));
+    // hole filled ⇒ incremental again
+    mark = ns.calls.length;
+    await tick(hh, phone, [b!.instanceId]);
+    expect(kinds(mark)).toEqual(['incremental', 'incremental', 'devicestatus']);
+  });
+
+  it('readings sent back-dated more than 30 min after a hole (or into an old hole) and deleted older readings wait for the hourly full window – documented gap', async () => {
     const { hh, ns, people: [a, b] } = await setup(2);
     const phone = new Phone(ns, [a!.subdomain, b!.subdomain], hh.clock.now().getTime());
     const both = [a!.subdomain, b!.subdomain];

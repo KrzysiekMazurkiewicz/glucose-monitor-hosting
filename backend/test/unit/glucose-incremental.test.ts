@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { HIGH_FOR_MS } from '../../src/services/alerts.js';
 import {
-  buildReadings, buildTempBasals, buildTreatments, incrementReadings, incrementTreatments, incrementalFrom, mergeReadings, mergeTreatments,
-  readWindowLists, trimWindow, windowDigest, type Reading, type WindowLists,
+  HOLE_MS, HOLE_WATCH_MS, buildReadings, buildTempBasals, buildTreatments, incrementReadings, incrementTreatments, incrementalFrom, mergeReadings,
+  mergeTreatments, readWindowLists, recentHole, trimWindow, windowDigest, type Reading, type WindowLists,
 } from '../../src/services/glucose.js';
 
 const MIN = 60_000;
@@ -67,6 +68,20 @@ describe('incremental glucose fetch: pure merge functions', () => {
     expect(incrementalFrom(T0 + 60 * MIN, T0 - MIN, since)).toBe(T0 - MIN);
     expect(incrementalFrom(null, T0 - MIN, since)).toBe(since);
     expect(incrementalFrom(since - DAY, T0 - MIN, since)).toBe(since);
+  });
+
+  it('recentHole: a gap of a missed 5-min reading closed within the alarm windows forces the full window; older gaps and 1-min jitter do not', () => {
+    const r = (mins: number[]): Reading[] => mins.map((m) => [T0 + m * MIN, 100, 'Flat']);
+    expect(recentHole(r([-30, -25, -20, -15, -10, -5, 0]), T0)).toBe(false);
+    expect(recentHole(r([-30, -25, -20, -10, -5, 0]), T0)).toBe(true); // one reading missing 20 min ago
+    expect(recentHole(r([-60, -50, -29, -24]), T0)).toBe(true); // closed 29 min ago
+    expect(recentHole(r([-60, -50, -31, -26, -21, -16, -11, -6, -1]), T0)).toBe(false); // closed 31 min ago: outside every rule window
+    expect(recentHole(r([-8, -4, 0]), T0)).toBe(false);
+    expect(recentHole([], T0)).toBe(false);
+    expect(HOLE_MS).toBeLessThan(10 * MIN);
+    // the watch covers the longest multi-reading rule window (high), so the alarm engine sees backfilled readings like with the full fetch
+    expect(HOLE_WATCH_MS).toBeGreaterThanOrEqual(HIGH_FOR_MS);
+    expect(HOLE_WATCH_MS).toBeGreaterThanOrEqual(15 * MIN); // fast_drop
   });
 
   it('incrementReadings: the boundary reading comes back with $gte and is not duplicated; new readings appended; window trimmed', () => {

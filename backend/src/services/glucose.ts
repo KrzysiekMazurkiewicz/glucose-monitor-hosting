@@ -308,7 +308,8 @@ export function buildStats(readings: Reading[], from: number, to: number, timeZo
  *
  * Czego pobranie przyrostowe NIE widzi – łapie to pełne okno raz na godzinę (FULL_EVERY_MS):
  * - odczytów wstecznych: Libre / xDrip / nightscout-connect dosyłają paczki z `date` starszym niż ostatni znany odczyt (uzupełnianie
- *   luk). Nightscout API v1 nie ma indeksowanego pola z czasem zapisu na serwerze: entries indeksuje date, type, sgv, mbg, sysTime,
+ *   luk). Dziurę zamkniętą w ostatnich 30 min (HOLE_WATCH_MS) obsługuje pełne okno co tick, więc ta luka dotyczy tylko
+ *   dosyłania później niż 30 min po dziurze albo odczytów, które nie wypełniają dziury (np. drugie źródło między odczytami). Nightscout API v1 nie ma indeksowanego pola z czasem zapisu na serwerze: entries indeksuje date, type, sgv, mbg, sysTime,
  *   dateString (wszystkie z czasu urządzenia; sysTime = dateString / date, upsert po sysTime + type), treatments – created_at
  *   (czas zdarzenia). `_id` (ObjectId z sekundą wstawienia) jest indeksowany, ale wartość z `find[_id][$gt]` zamienia na ObjectId
  *   Nightscout 15.0.8, a 15.0.3 jeszcze nie – tam zapytanie po cichu zwraca pustą listę (nowe odczyty byłyby niewidoczne =
@@ -324,6 +325,15 @@ export const INCREMENTAL_ENTRIES_COUNT = 60;
 export const INCREMENTAL_TREATMENTS_COUNT = 100;
 /** pełne okno co najmniej raz na godzinę per instancja (odczyty wsteczne, edycje i usunięcia) */
 export const FULL_EVERY_MS = 3_600_000;
+/** dziura w odczytach: przerwa co najmniej tyle (CGM co 5 min – jeden brakujący odczyt to ~10 min) */
+export const HOLE_MS = 9 * 60_000;
+/**
+ * Po dziurze zamkniętej odczytem nowszym niż tyle – pełne okno co tick. Aplikacje dosyłają brakujące odczyty z datą wsteczną
+ * (Dexcom / xDrip po odzyskaniu połączenia, Libre z historii sensora) zwykle w ciągu kilku minut, a pobranie przyrostowe ich
+ * nie widzi. 30 min = najdłuższe okno reguły alarmu liczonej z kilku odczytów (high: HIGH_FOR_MS w alerts.ts; fast_drop
+ * 15 min) – dzięki temu w oknach reguł silnik alarmów ma te same odczyty co przy pełnym pobraniu także po dziurze.
+ */
+export const HOLE_WATCH_MS = 30 * 60_000;
 
 /** czas dokumentu entries tak, jak liczy go buildReadings */
 export function entryTime(doc: unknown): number | null {
@@ -408,6 +418,14 @@ export function windowDigest(l: WindowLists): string {
  */
 export function incrementalFrom(newest: number | null, fetchedAt: number, since: number): number {
   return Math.max(since, Math.min(newest ?? since, fetchedAt));
+}
+
+/** czy w odczytach (rosnąco) jest dziura (>= HOLE_MS) zamknięta odczytem z ostatnich HOLE_WATCH_MS – mogą jeszcze dojść brakujące odczyty z datą wsteczną */
+export function recentHole(readings: Reading[], now: number): boolean {
+  for (let i = readings.length - 1; i > 0 && readings[i]![0] >= now - HOLE_WATCH_MS; i--) {
+    if (readings[i]![0] - readings[i - 1]![0] >= HOLE_MS) return true;
+  }
+  return false;
 }
 
 /**
@@ -571,7 +589,8 @@ function planFetch(row: PollRow, nowMs: number, since: number): { base: WindowLi
   const newestTreatment = Math.max(base.treatments.at(-1)?.at ?? -Infinity, base.tempBasals.at(-1)?.at ?? -Infinity);
   return {
     base,
-    entriesFrom: fresh(mem.entries) ? incrementalFrom(base.readings.at(-1)?.[0] ?? null, fetchedAt, since) : null,
+    // świeżo zamknięta dziura w odczytach: dosłane z datą wsteczną brakujące odczyty zobaczy tylko pełne okno
+    entriesFrom: fresh(mem.entries) && !recentHole(base.readings, nowMs) ? incrementalFrom(base.readings.at(-1)?.[0] ?? null, fetchedAt, since) : null,
     treatmentsFrom: fresh(mem.treatments) ? incrementalFrom(Number.isFinite(newestTreatment) ? newestTreatment : null, fetchedAt, since) : null,
   };
 }
