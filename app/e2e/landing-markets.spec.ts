@@ -56,14 +56,43 @@ test.describe('landing page per market', () => {
     await noHorizontalOverflow(page);
   });
 
-  test('sitemap.xml and robots.txt are served from the build', async ({ request }) => {
+  test('sitemap.xml and robots.txt are served from the build; a build without VITE_SITE_INDEXABLE (the e2e build) blocks the whole site', async ({ request }) => {
     const sitemap = await request.get('/sitemap.xml');
     expect(sitemap.ok()).toBe(true);
     const xml = await sitemap.text();
     expect(xml).toContain('<loc>http://localhost:4173/pl/migrate</loc>');
-    expect(xml).toContain('hreflang="x-default"');
+    expect(xml).toContain('hreflang="x-default" href="http://localhost:4173/en"');
+    expect(xml).not.toContain('<lastmod>');
     const robots = await request.get('/robots.txt');
     expect(robots.ok()).toBe(true);
-    expect(await robots.text()).toContain('Sitemap: http://localhost:4173/sitemap.xml');
+    expect((await robots.text()).trim()).toBe('User-agent: *\nDisallow: /');
+  });
+
+  test('a language page loads in its own language straight away (no English heading under /de, <html lang> ends right), and a stored choice is not overwritten', async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as { __h1: string[]; __lang: string[] };
+      w.__h1 = [];
+      w.__lang = [];
+      const note = () => {
+        const h = document.querySelector('h1')?.textContent?.trim();
+        if (h && w.__h1.at(-1) !== h) w.__h1.push(h);
+        const l = document.documentElement?.lang;
+        if (l && w.__lang.at(-1) !== l) w.__lang.push(l);
+      };
+      new MutationObserver(note).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+    });
+    await page.goto('/de');
+    await expect(page.locator('h1')).toContainText('Der Zucker Ihrer Liebsten');
+    const seen = await page.evaluate(() => {
+      const w = window as unknown as { __h1: string[]; __lang: string[] };
+      return { h1: w.__h1, lang: w.__lang };
+    });
+    expect(seen.h1.length).toBeGreaterThan(0);
+    for (const h of seen.h1) expect(h).toContain('Der Zucker Ihrer Liebsten'); // the first heading ever rendered is already German
+    expect(seen.lang.at(-1)).toBe('de');
+    expect(await page.evaluate(() => window.localStorage.getItem('gh-lang'))).toBe('de'); // nothing was stored: the address fills it
+    await page.goto('/pl');
+    await expect(page.locator('html')).toHaveAttribute('lang', 'pl');
+    expect(await page.evaluate(() => window.localStorage.getItem('gh-lang'))).toBe('de'); // a link in another language leaves the choice alone
   });
 });

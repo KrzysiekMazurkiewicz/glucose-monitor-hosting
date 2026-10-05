@@ -3,6 +3,7 @@ import { initReactI18next } from 'react-i18next';
 import { ACTIVE_LANGS, config, type LangCode } from '@/config';
 import { local } from '@/lib/storage';
 import { subdomainMax } from '@/lib/validation';
+import { splitLangPrefix } from '@/seo/publicRoutes';
 
 /**
  * Each language is its own chunk, fetched only when used (~45 kB each; bundling all three cost every visitor ~130 kB).
@@ -30,7 +31,16 @@ export function isLang(v: string | null | undefined): v is LangCode {
   return !!v && (ACTIVE_LANGS as readonly string[]).includes(v);
 }
 
+/** language of a language-prefixed address (`/pl`, `/de/migrate`); null for every other path */
+export function langFromPath(pathname: string): LangCode | null {
+  const { lang } = splitLangPrefix(pathname);
+  return isLang(lang) ? lang : null;
+}
+
 export function detectLang(): LangCode {
+  // a language address is the language of that page, decided before the first render: no flash of another language, <html lang> right from the start
+  const fromPath = langFromPath(window.location.pathname);
+  if (fromPath) return fromPath;
   const stored = local()?.getItem(LANG_KEY);
   if (isLang(stored)) return stored;
   const urlLang = new URLSearchParams(window.location.search).get('lang');
@@ -38,6 +48,23 @@ export function detectLang(): LangCode {
   // English is the default language; only switch automatically for a clearly matching browser language.
   const nav = (navigator.language || 'en').slice(0, 2).toLowerCase();
   return isLang(nav) ? nav : 'en';
+}
+
+function remember(lang: LangCode): void {
+  try {
+    local()?.setItem(LANG_KEY, lang);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** a language address only fills an EMPTY choice: a visitor who picked a language keeps it when somebody sends them a link in another one */
+function rememberIfNone(lang: LangCode): void {
+  try {
+    if (!isLang(local()?.getItem(LANG_KEY))) remember(lang);
+  } catch {
+    /* ignore */
+  }
 }
 
 /** resolves once the language's messages are loaded – render after it */
@@ -56,17 +83,19 @@ export async function initI18n(lang: LangCode = detectLang()) {
     react: { useSuspense: false },
   });
   document.documentElement.lang = lang;
+  if (langFromPath(window.location.pathname) === lang) rememberIfNone(lang);
   return i18n;
 }
 
-export function changeLang(lang: LangCode): void {
+/**
+ * Switches the UI language. A visitor's own choice (the language menu) is always remembered; a language that only comes from the
+ * address (`onlyIfNoneStored`) is remembered only when nothing is stored yet.
+ */
+export function changeLang(lang: LangCode, o: { onlyIfNoneStored?: boolean } = {}): void {
   // the html lang flips together with the text, after the language chunk has arrived
   void i18n.changeLanguage(lang).then(() => { document.documentElement.lang = lang; });
-  try {
-    local()?.setItem(LANG_KEY, lang);
-  } catch {
-    /* ignore */
-  }
+  if (o.onlyIfNoneStored) rememberIfNone(lang);
+  else remember(lang);
 }
 
 export default i18n;

@@ -154,7 +154,7 @@ describe('landing page per market (P1)', () => {
     expect(spy).toHaveBeenCalledTimes(1);
   });
 
-  it('head: localized title, description, canonical and hreflang en/pl/de/x-default; cleaned up when leaving the page', async () => {
+  it('head: localized title, description, canonical and hreflang en/pl/de/x-default (= the English version, a canonical URL); cleaned up when leaving the page', async () => {
     const r = renderApp('/');
     await screen.findByTestId('hero-value');
     await waitFor(() => expect(document.title).toBe('GlucareHub – managed Nightscout hosting for families'));
@@ -163,12 +163,26 @@ describe('landing page per market (P1)', () => {
       ['en', 'http://localhost:4173/en'],
       ['pl', 'http://localhost:4173/pl'],
       ['de', 'http://localhost:4173/de'],
-      ['x-default', 'http://localhost:4173/'],
+      ['x-default', 'http://localhost:4173/en'],
     ]);
     expect(document.head.querySelector('link[rel="canonical"]')).toHaveAttribute('href', 'http://localhost:4173/en');
     expect(document.head.querySelector('meta[name="description"]')).toHaveAttribute('content', expect.stringContaining('Your own Nightscout in minutes'));
+    // the test build is not indexable (no VITE_SITE_INDEXABLE): the page says so as well as robots.txt
+    expect(document.head.querySelector('meta[name="robots"]')).toHaveAttribute('content', 'noindex, nofollow');
     await act(() => r.router.navigate('/status'));
     await waitFor(() => expect(document.head.querySelectorAll('link[rel="alternate"][hreflang]')).toHaveLength(0));
+    expect(document.head.querySelector('meta[name="robots"]')).toBeNull();
+  });
+
+  it('internal links of a language page keep the prefix (the Polish page links to /pl/migrate, its footer and logo too); plain pages stay plain', async () => {
+    const r = renderApp('/pl');
+    await screen.findByTestId('migrate-teaser');
+    expect(within(screen.getByTestId('migrate-teaser')).getByRole('link')).toHaveAttribute('href', '/pl/migrate');
+    expect(screen.getByTestId('footer-migrate')).toHaveAttribute('href', '/pl/migrate');
+    expect(within(screen.getByTestId('site-header')).getAllByRole('link')[0]).toHaveAttribute('href', '/pl');
+    await act(() => r.router.navigate('/status'));
+    await waitFor(() => expect(screen.getByTestId('footer-migrate')).toHaveAttribute('href', '/migrate'));
+    expect(within(screen.getByTestId('site-header')).getAllByRole('link')[0]).toHaveAttribute('href', '/');
   });
 
   it('/de renders the German landing page with a German canonical; the language menu moves the address with the language', async () => {

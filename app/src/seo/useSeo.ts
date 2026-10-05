@@ -9,7 +9,8 @@ const MARK = 'data-seo';
 
 /**
  * <head> of an indexable page: title and meta description from the locale (per language = per market), canonical pointing at
- * the language-prefixed URL (`/pl`, `/de/migrate`), and the hreflang set (en, pl, de, x-default). Everything it adds is tagged and
+ * the language-prefixed URL (`/pl`, `/de/migrate`; on an unprefixed address the version in the page's language), and the hreflang set
+ * (en, pl, de, x-default = the English version), so every URL of the set is a canonical one. Everything it adds is tagged and
  * removed on unmount, so the next page starts clean. Client-side only (SPA) – the sitemap carries the same alternates for crawlers.
  */
 export function useSeo(page: LocalizedPage['path'], o: { titleKey: string; descriptionKey: string }) {
@@ -41,6 +42,8 @@ export function useSeo(page: LocalizedPage['path'], o: { titleKey: string; descr
     add('meta', { property: 'og:locale', content: localeTag(lang) });
     add('link', { rel: 'canonical', href: localizedUrl(config.siteUrl, inPath ?? lang, page) });
     for (const a of alternatesOf(config.siteUrl, page)) add('link', { rel: 'alternate', hreflang: a.hreflang, href: a.href });
+    // a build that is not indexable (staging, previews, e2e) says so on the page as well as in robots.txt
+    if (!config.indexable) add('meta', { name: 'robots', content: 'noindex, nofollow' });
     return () => {
       made.forEach((el) => el.remove());
       if (staticDesc && previous !== undefined) staticDesc.content = previous;

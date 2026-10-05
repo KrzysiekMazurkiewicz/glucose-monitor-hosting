@@ -7,6 +7,7 @@ import { FooterVersion } from '@/features/system/FooterVersion';
 import { contactMailboxes } from '@/features/contact/mailboxes';
 import { Disclaimer } from '@/features/landing/Disclaimer';
 import { useMarket } from '@/features/landing/useMarket';
+import { useLangPath } from '@/seo/useLangPath';
 import { EmailAddress } from '../EmailAddress';
 import { LogoMark, LogoText } from '../Logo';
 
@@ -14,6 +15,7 @@ export function Footer() {
   const { t } = useTranslation();
   const emails = useEmailTemplatesAccess();
   const { market } = useMarket();
+  const langPath = useLangPath();
   const linkCls = 'text-foreground';
   const mailCls = `${linkCls} inline-block max-w-full hyphens-none break-normal`;
   return (
@@ -21,7 +23,7 @@ export function Footer() {
       <div className="wrap">
         <div className="grid gap-8 md:grid-cols-[1.4fr_1fr_1fr]">
           <div>
-            <Link to="/" className="flex items-center gap-2.5 text-foreground no-underline hover:text-foreground">
+            <Link to={langPath('/')} className="flex items-center gap-2.5 text-foreground no-underline hover:text-foreground">
               <LogoMark />
               <LogoText />
             </Link>
@@ -33,7 +35,7 @@ export function Footer() {
               <li><Link className={linkCls} to="/how">{t('nav_how')}</Link></li>
               <li><Link className={linkCls} to="/pricing">{t('nav_pricing')}</Link></li>
               <li><Link className={linkCls} to="/faq">{t('nav_faq')}</Link></li>
-              <li><Link className={linkCls} to="/migrate" data-testid="footer-migrate">{t('nav_migrate')}</Link></li>
+              <li><Link className={linkCls} to={langPath('/migrate')} data-testid="footer-migrate">{t('nav_migrate')}</Link></li>
               <li><Link className={linkCls} to="/status">{t('nav_status')}</Link></li>
               <li><Link className={linkCls} to="/dashboard">{t('nav_dash')}</Link></li>
               {emails.allowed ? <li><Link className={linkCls} to="/emails">{t('emails_h')}</Link></li> : null}

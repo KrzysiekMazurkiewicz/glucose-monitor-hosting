@@ -20,3 +20,13 @@ export function resolveSiteUrl(env: { VITE_SITE_URL?: string | undefined; VITE_D
   if (raw) return raw.replace(/\/+$/, '');
   return env.MODE === 'production' ? `https://${resolveDomain(env)}` : 'http://localhost:4173';
 }
+
+/**
+ * Whether search engines may index this build. Only `VITE_SITE_INDEXABLE=true` (or 1) says yes; anything else – unset, false, 0 –
+ * keeps the build out of the index (`robots.txt` with `Disallow: /`, `noindex` on the public pages), so a forgotten variable can never
+ * put staging or a preview into search results. The build for the public domain (the cutover build) sets it.
+ */
+export function resolveIndexable(env: { VITE_SITE_INDEXABLE?: string | undefined }): boolean {
+  const v = env.VITE_SITE_INDEXABLE?.trim().toLowerCase();
+  return v === 'true' || v === '1';
+}

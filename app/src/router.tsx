@@ -75,14 +75,16 @@ function WizardScope() {
 }
 
 /**
- * Language-prefixed public pages (/en, /pl, /de, /pl/migrate … – P1 §8, hreflang targets). The prefix switches the UI language
- * (and stores it, like the menu does); an unknown two-letter prefix is a 404. The unprefixed paths stay the x-default.
+ * Language-prefixed public pages (/en, /pl, /de, /pl/migrate … – P1 §8, hreflang targets). The prefix is the language of the page:
+ * on a fresh page load `detectLang()` already read it before the first render (no flash of another language), and here a client-side
+ * move to such an address switches the UI language too. The address only fills an EMPTY stored choice; an unknown two-letter prefix
+ * is a 404. The unprefixed paths show the language the visitor chose or the browser has.
  */
 export function LangScope() {
   const { lang } = useParams();
   const known = isLang(lang);
   useEffect(() => {
-    if (known && i18n.language !== lang) changeLang(lang);
+    if (known && i18n.language !== lang) changeLang(lang, { onlyIfNoneStored: true });
   }, [known, lang]);
   if (!known) return <NotFound />;
   return <Outlet />;

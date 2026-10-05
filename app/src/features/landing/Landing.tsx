@@ -13,6 +13,7 @@ import { formatNumber } from '@/lib/format';
 import { tl } from '@/lib/i18nHelpers';
 import { loadWizard, prefetchWhenIdle } from '@/lib/prefetch';
 import { cn } from '@/lib/utils';
+import { useLangPath } from '@/seo/useLangPath';
 import { useSeo } from '@/seo/useSeo';
 import { MODULE_ICONS, PERSONAS, availableModules, planBadgeFor, soonModules } from './catalog';
 import { Disclaimer } from './Disclaimer';
@@ -253,6 +254,7 @@ export function Landing() {
   const catalog = useCachedPlans();
   const plans = catalog.result?.data.items as PlanDto[] | undefined;
   const { market, chosen, setCountry } = useMarket();
+  const langPath = useLangPath();
   useSeo('', { titleKey: 'seo_home_title', descriptionKey: 'seo_home_desc' });
   const ctaTo = full ? '/waitlist' : '/order/1';
   useEffect(() => prefetchWhenIdle(loadWizard), []);
@@ -481,7 +483,7 @@ export function Landing() {
           <h2 id="mig-h" tabIndex={-1} className="m-0 text-[clamp(1.5rem,3vw,2.1rem)] font-extrabold leading-[1.1] tracking-[-0.03em]">{t('mig_teaser_h')}</h2>
           <p className="m-0 text-base text-muted">{t('mig_teaser_p')}</p>
         </div>
-        <Link to="/migrate" className={cn(buttonVariants({ variant: 'secondary', size: 'lg' }), 'no-underline')}>
+        <Link to={langPath('/migrate')} className={cn(buttonVariants({ variant: 'secondary', size: 'lg' }), 'no-underline')}>
           {t('mig_teaser_cta')}
           <ArrowRight aria-hidden="true" className="h-5 w-5" />
         </Link>
@@ -510,7 +512,7 @@ export function Landing() {
               <FaqItem
                 key={i}
                 q={tl(t, `faq_q${i}`)}
-                a={i === 9 ? <>{tl(t, `faq_a${i}`)} <Link to="/migrate">{t('mig_teaser_cta')}</Link></> : tl(t, `faq_a${i}`, { brand: config.brand })}
+                a={i === 9 ? <>{tl(t, `faq_a${i}`)} <Link to={langPath('/migrate')}>{t('mig_teaser_cta')}</Link></> : tl(t, `faq_a${i}`, { brand: config.brand })}
               />
             ))}
           </div>

@@ -6,7 +6,7 @@
  * to the customer's name in the same DNS label: `abc` + `-gh` → `abc-gh.example.test` (backend: INSTANCE_HOST_SUFFIX + BASE_DOMAIN).
  * Public contact mailboxes use CONTACT_DOMAIN below, not VITE_DOMAIN. Change that one constant to move every inbox.
  */
-import { PRODUCTION_DOMAIN, resolveDomain, resolveSiteUrl } from '@/lib/domain';
+import { PRODUCTION_DOMAIN, resolveDomain, resolveIndexable, resolveSiteUrl } from '@/lib/domain';
 
 export type LangCode = 'en' | 'pl' | 'de';
 export type SoonLangCode = 'es' | 'fr' | 'nl';
@@ -20,7 +20,7 @@ export interface LangOption {
 
 /** API origin baked into `vite build` (mode production) when the variable is unset. The domain lives in lib/domain.ts (shared with the sitemap plugin). */
 export const PRODUCTION_API_ORIGIN = 'https://api.glucarehub.com';
-export { PRODUCTION_DOMAIN, resolveDomain, resolveSiteUrl };
+export { PRODUCTION_DOMAIN, resolveDomain, resolveIndexable, resolveSiteUrl };
 
 /**
  * LAUNCHED flag (P1): until launch the storefront says the prices are test prices. VITE_LAUNCHED=true removes that note.
@@ -129,6 +129,8 @@ export const config = {
   apiMode: (import.meta.env.VITE_API_MODE ?? 'mock') as 'mock' | 'http',
   /** public origin for canonical / hreflang / sitemap links (see resolveSiteUrl) */
   siteUrl: resolveSiteUrl(import.meta.env),
+  /** false unless VITE_SITE_INDEXABLE=true: the build stays out of search engines (robots.txt Disallow: /, noindex; see resolveIndexable) */
+  indexable: resolveIndexable(import.meta.env),
   /** false until launch: the storefront labels prices as test prices (see resolveLaunched) */
   launched: resolveLaunched(import.meta.env),
   /** origin of the backend ('' = same origin); every path in the http adapter starts with /v1 (see src/api/http.ts) */

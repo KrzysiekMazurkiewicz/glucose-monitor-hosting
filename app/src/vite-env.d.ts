@@ -9,6 +9,12 @@ interface ImportMetaEnv {
   /** `true`/`false` forces the e-mail template preview (/emails) open to everybody / admins only; unset = open only in the dev server and mock builds */
   readonly VITE_SHOW_EMAIL_TEMPLATES?: string;
   readonly VITE_DOMAIN?: string;
+  /** public origin for canonical / hreflang / sitemap links, no trailing slash; unset = https://<VITE_DOMAIN> on a production build */
+  readonly VITE_SITE_URL?: string;
+  /** `true` (or 1) lets search engines in (robots.txt allows the site, no noindex); unset = the build stays out of the index – set it for the public-domain build only */
+  readonly VITE_SITE_INDEXABLE?: string;
+  /** `true` (or 1) = launched: removes the "test prices" note on the storefront; unset = the note stays */
+  readonly VITE_LAUNCHED?: string;
   /** domain of the customer instances; unset = VITE_DOMAIN */
   readonly VITE_INSTANCE_BASE_DOMAIN?: string;
   /** glued to the name in the same DNS label, e.g. `-gh` → abc-gh.<domain>; unset/empty = no suffix */
