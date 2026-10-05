@@ -713,6 +713,7 @@
   "mc_decline": "Odrzuć (płatność odrzucona)",
   "mc_h": "Strona płatności (demo)",
   "mc_p": "Ta strona udaje {{provider}}. Nie odbywa się prawdziwa płatność.",
+  "med_notice": "To nie wyrób medyczny. Nie podejmuj decyzji terapeutycznych wyłącznie na podstawie tych danych. W razie wątpliwości skontaktuj się z lekarzem.",
   "menu": "Menu",
   "menu_close": "Zamknij",
   "method_mode_manual": "{{method}} płacisz jednorazowo za okres. Wyślemy Ci przypomnienia ({{days}} dni przed każdym odnowieniem) z linkiem do kolejnej płatności. Nic nie jest pobierane automatycznie.",
