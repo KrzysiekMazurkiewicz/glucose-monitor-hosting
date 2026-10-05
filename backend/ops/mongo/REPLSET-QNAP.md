@@ -240,6 +240,9 @@ docker stats --no-stream glucohost-staging-mongo-1 glucohost-staging-orchestrato
 - `glucose_stream_idle` (warn): 5 minutes without any reading from running instances; the orchestrator polls until readings come back
   (`glucose_stream_back`, info). At night with no uploader running this is expected; `idle_count` counts it.
 - `glucose_stream_reset` (warn): the saved position was too old (orchestrator stopped for a long time); full fetch, new stream. Rare.
+- Requests to the Nightscouts, before (polling) and after (stream): `docker logs --since 1h glucohost-staging-orchestrator-1 2>&1 | grep 'glucose poll: nightscout requests' | tail -5`.
+  With the stream most lines show `"source":"stream"`, `"requests":0` and every running instance under `"skipped"`; requests appear for the
+  30-minute statistics and the hourly full window. Lines with `"source":"poll"` mean the stream was not live in that minute (see above).
 - The panel shows current readings for both people; alarms arrive as before (`alert_log` has entries if a rule fired).
 - Memory of mongo and orchestrator as before (Mongo cache is unchanged at 0.25 GB; the oplog lives on disk, at most 1 GB).
 
