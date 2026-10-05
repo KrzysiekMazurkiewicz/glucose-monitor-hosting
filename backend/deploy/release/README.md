@@ -13,6 +13,8 @@ Wszystkie skrypty leżą w tym katalogu i biegną z komputera z klonem repo prze
 
 Czego nie robisz nigdy w tym wdrożeniu: nie czytasz i nie zmieniasz `.env.staging` ani `.env.testmode`, nie ruszasz kontenerów `ns-*` ani instancji rodziny, nie restartujesz postgres, mongo, redis, traefik, web ani docker-guard, nie zmieniasz żadnej zmiennej domeny. Jedyny wyjątek to łagodne `nginx -s reload` w kontenerze `web` (kontener nie jest restartowany), które skrypt 05 robi sam, gdy nginx po odtworzeniu `api` trzyma stary adres.
 
+Traefik jako jedyne proxy (`../TRAEFIK-ONLY-QNAP.md`, przełączenie osobnym oknem): gdy obok `docker-compose.yml` stosu leży plik `traefik-only.enabled`, skrypty 01, 05 i 09 same dokładają do polecenia compose nakładkę `docker-compose.traefik-only.yml` (`api` stoi wtedy też w sieci `glucohost-edge`) i wypisują `compose: + docker-compose.traefik-only.yml`. Bez tego pliku polecenia są dokładnie takie jak dotąd.
+
 ## Co się zmieni po wdrożeniu
 
 - Domyślna marka w kodzie to GlucareHub: maile, alarmy, Telegram, User-Agent, nazwy produktów w Stripe. Reply-To maili systemowych to `support@glucarehub.com`. Pole `type` w błędach problem+json wskazuje `https://glucarehub.com/problems/`. Nadawcą jest `MAIL_FROM` z env, a gdy go nie ma, `noreply@send.glucarehub.com`.

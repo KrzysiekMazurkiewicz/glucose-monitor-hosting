@@ -189,3 +189,24 @@ describe('nginx.traefik-only.conf: the front of nginx.conf without /v1', () => {
     expect(proxied).toEqual(['= /healthz', '= /readyz']);
   });
 });
+
+describe('runbook and docs', () => {
+  const rb = read('deploy/TRAEFIK-ONLY-QNAP.md');
+  it('the runbook: Polish summary, source-address check before the switch with STOP, rollback without file changes, marker, VPS values', () => {
+    expect(rb).toContain('## Streszczenie po polsku');
+    expect(rb).toMatch(/3\.1 Source address from the LAN[\s\S]*ClientAddr[\s\S]*\*\*STOP\*\*/);
+    expect(rb).toMatch(/Never allow the gateway address in `cloudflare-only` or `only-npm`/);
+    expect(rb).toMatch(/## 7\. Rollback[\s\S]*7\.1 Traffic back to NPM \(seconds, no file changes\)/);
+    expect(rb).toContain('touch "$ST/traefik-only.enabled"');
+    expect(rb).toContain('rm "$ST/traefik-only.enabled"');
+    expect(rb).toMatch(/## 11\. Same layout on a VPS[\s\S]*TRAEFIK_ROUTER_MIDDLEWARES=cloudflare-only@file/);
+    expect(rb).toMatch(/## 10\. Dashboard \(off by default\)[\s\S]*basicAuth[\s\S]*ipAllowList/);
+  });
+  it('docs point to it and say that production still goes through NPM until the switch', () => {
+    expect(read(`${STAGING}/README-STAGING.md`)).toMatch(/Produkcja na QNAP-ie \*\*nadal\*\* idzie przez Nginx Proxy Managera/);
+    expect(read('docs/DEPLOY.md')).toContain('`CLIENT_IP_HEADER` + `CLIENT_IP_HEADER_FROM`');
+    expect(read('deploy/release/README.md')).toContain('traefik-only.enabled');
+    expect(read('CONTRACT-DIFF.md')).toContain('### 6.45');
+    expect(readFileSync(new URL('../../../app/DEPLOY.md', import.meta.url), 'utf8')).toContain('backend/deploy/TRAEFIK-ONLY-QNAP.md');
+  });
+});
