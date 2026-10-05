@@ -1044,10 +1044,14 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
       return texts.get(key)!;
     };
     const panel = panelLink(ctx.config.appUrl);
+    // wiersz zapisany kodem sprzed kanałów (P15): ma wynik per odbiorca w `delivery.tg`, a nie ma `delivery.ch` (nowy wiersz ma `delivery` puste `{}`, a po pierwszej
+    // próbie oba klucze). Tylko w takim wierszu `tg` rozstrzyga, że odbiorca już dostał na Telegramie. W wierszu nowego kodu `tg` jest jedynie skrótem „któryś czat
+    // tej osoby przyjął” i NIE może pomijać jej drugiego czatu (QA Q1).
+    const beforeChannels = r.delivery?.tg !== undefined && r.delivery.ch === undefined;
     for (const t of targets) {
       const prev = d.ch[keyOf(t)];
       if (prev && FINAL_CH.has(prev)) continue;
-      if (t.channel.kind === 'telegram' && (d.tg[t.recipient.id] === 'ok' || d.tg[t.recipient.id] === 'blocked') && !prev) {
+      if (beforeChannels && t.channel.kind === 'telegram' && (d.tg[t.recipient.id] === 'ok' || d.tg[t.recipient.id] === 'blocked') && !prev) {
         // wysyłka sprzed kanałów (stare wiersze `delivery.tg`): ten odbiorca już dostał na Telegramie
         continue;
       }

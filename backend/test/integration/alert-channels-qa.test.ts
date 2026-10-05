@@ -1,0 +1,83 @@
+import { randomUUID } from 'node:crypto';
+import { afterEach, describe, expect, it } from 'vitest';
+import { evaluateAlerts, flushAlerts, pollTelegram } from '../../src/services/alerts.js';
+import { pollGlucose } from '../../src/services/glucose.js';
+import { CHANNELS_ENV, createHarness, type Harness } from '../helpers/harness.js';
+
+/*
+ * Kanały alarmów (P15), poprawki po niezależnym przeglądzie QA (qa-p15): ścieżki wielokanałowe, które zestaw integratora nie pokrywał. Każdy test opisuje
+ * zachowanie POPRAWNE; numery Q to ustalenia przeglądu. Wzorce testów pochodzą z przeglądu (scenariusze QA-n), przepisane na konwencje repozytorium.
+ */
+
+let h: Harness | undefined;
+afterEach(async () => { await h?.close(); h = undefined; });
+
+async function trial(hh: Harness) {
+  const u = await hh.signup();
+  const subdomain = `qa${Math.random().toString(36).slice(2, 8)}`;
+  const r = await hh.api('POST', '/v1/checkout', {
+    token: u.token, headers: { 'idempotency-key': randomUUID() },
+    body: { planId: 'trial-14d', subdomain, apiSecret: 'free-secret-1234567', method: 'card', settings: { units: 'mg/dl' } },
+  });
+  expect(r.status).toBe(202);
+  await hh.queue.drain();
+  await pollGlucose(hh.ctx);
+  const q = `?subscriptionId=${r.json.subscriptionId}`;
+  expect((await hh.api('PUT', `/v1/me/alerts${q}`, { token: u.token, body: { quiet: { enabled: false, start: '22:00', end: '07:00' } } })).status).toBe(200);
+  return { ...u, subscriptionId: r.json.subscriptionId as string, instanceId: r.json.instanceId as string, subdomain, q };
+}
+const setReadings = (hh: Harness, instanceId: string, values: number[]) => {
+  const now = hh.clock.now().getTime();
+  const readings = values.map((v, i) => [now - 60_000 - (values.length - 1 - i) * 300_000, v, 'FortyFiveDown']);
+  return hh.ctx.db.query(`UPDATE glucose_snapshots SET data = jsonb_set(data, '{readings}', $2::jsonb) WHERE instance_id=$1`, [instanceId, JSON.stringify(readings)]);
+};
+const logOf = async (hh: Harness, instanceId: string, rule: string) => (await hh.ctx.db.query('SELECT * FROM alert_log WHERE instance_id=$1 AND rule=$2 ORDER BY id', [instanceId, rule])).rows;
+const recipientsOf = async (hh: Harness, token: string) => (await hh.api('GET', '/v1/me/alerts', { token })).json.recipients as any[];
+async function joinTelegram(hh: Harness, token: string, chatId: string, name: string, recipientId?: string) {
+  const link = await hh.api('POST', '/v1/me/alerts/telegram/link', { token, ...(recipientId ? { body: { recipientId } } : {}) });
+  expect(link.status).toBe(200);
+  hh.telegram.push({ chatId, name, text: `/start ${new URL(link.json.url).searchParams.get('start')}` });
+  expect((await pollTelegram(hh.ctx)).linked).toBe(1);
+}
+/** wiadomości-alarmy do czatu (mają przyciski; powitanie po /start ich nie ma) */
+const alarmsTo = (hh: Harness, chat: string) => hh.telegram.sent.filter((m) => m.chatId === chat && m.buttons.length > 0);
+const rules = (hh: Harness, token: string, q: string, list: object[]) => hh.api('PUT', `/v1/me/alerts${q}`, { token, body: { rules: list } });
+/** tylko „bardzo niski” (52 mg/dL to też „niski”: bez wyłączenia „niski” w jednym alarmie byłyby dwa wiersze) */
+const onlyUrgentLow = (extra: Record<string, unknown> = {}) => [{ rule: 'urgent_low', enabled: true, telegram: true, email: false, ...extra }, { rule: 'low', enabled: false, telegram: true, email: false }];
+
+describe('Q1: osoba z dwoma czatami Telegrama', () => {
+  it('alarm dochodzi na OBA czaty tej samej osoby (drugi nie jest po cichu pomijany przez skrót delivery.tg)', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await joinTelegram(h, a.token, '111', 'Kamil');
+    const kamil = (await recipientsOf(h, a.token))[0].id as string;
+    await joinTelegram(h, a.token, '999', 'Kamil', kamil); // zmiana konta Telegram: drugi czat tej samej osoby
+    expect((await recipientsOf(h, a.token))[0].channels.filter((c: any) => c.kind === 'telegram')).toHaveLength(2);
+    expect((await rules(h, a.token, a.q, onlyUrgentLow())).status).toBe(200);
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    expect({ stary: alarmsTo(h, '111').length, nowy: alarmsTo(h, '999').length }).toEqual({ stary: 1, nowy: 1 });
+    const [row] = await logOf(h, a.instanceId, 'urgent_low');
+    expect(row).toMatchObject({ status: 'sent', delivered: 'Kamil · Telegram' });
+  });
+
+  it('wiersz sprzed kanałów (delivery tylko z `tg`) nadal pomija odbiorcę, który już dostał, a ponawia tylko tego, który nie dostał', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await joinTelegram(h, a.token, '111', 'Kamil');
+    await joinTelegram(h, a.token, '222', 'Ola');
+    const [kamil, ola] = await recipientsOf(h, a.token);
+    expect((await rules(h, a.token, a.q, onlyUrgentLow())).status).toBe(200);
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    // jak po restarcie orchestratora ze starego kodu: Kamil dostał w pierwszej próbie, Ola padła chwilowo (ten wiersz nie ma `ch`)
+    await h.ctx.db.query(
+      `UPDATE alert_log SET attempts=1, next_attempt_at=$2, delivery=$3::jsonb WHERE instance_id=$1 AND rule='urgent_low'`,
+      [a.instanceId, new Date(h.clock.now().getTime() - 1000), JSON.stringify({ tg: { [kamil.id]: 'ok', [ola.id]: 'failed' }, names: ['Kamil'], messages: { '1': 'x' }, chats: { '1': '111' } })],
+    );
+    await flushAlerts(h.ctx);
+    expect(alarmsTo(h, '111')).toHaveLength(0); // Kamil już dostał
+    expect(alarmsTo(h, '222')).toHaveLength(1);
+  });
+});
