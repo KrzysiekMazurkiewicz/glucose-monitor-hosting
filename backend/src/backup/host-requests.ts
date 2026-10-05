@@ -8,19 +8,23 @@ import { ProblemError } from '../services/errors.js';
 import {
   BACKUP_ID_RE,
   assessDisasterRecovery,
-  googleDriveNotConfigured,
   isHostBackupStale,
   keepsHostBackup,
+  legacyOffsite,
   mapBackup,
   mapComponents,
+  mapDrills,
   mapLastRequest,
   mapLastRun,
+  mapOffsite,
   mapRestore,
   mapStorage,
+  offsiteNotConfigured,
   readHostManifest,
   type DiskManifest,
   type PanelPending,
 } from './host-manifest.js';
+import { assessHostAlerts } from './host-attention.js';
 
 export const RUN_COOLDOWN_MS = 5 * 60 * 1000;
 const NAME_RE = /^(?:run-now|delete-[A-Za-z0-9_-]{1,64})\.json$/;
@@ -144,21 +148,26 @@ export async function listHostBackups(ctx: Ctx) {
   const m = await loadManifest(ctx);
   const dir = await ensureRequestsDir(ctx);
   const now = ctx.clock.now();
-  const driveExpectedMissing = googleDriveNotConfigured(m);
-  const backups = m.backups.map((b) => mapBackup(b, driveExpectedMissing)).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+  const offsiteExpectedMissing = offsiteNotConfigured(m);
+  const backups = m.backups.map((b) => mapBackup(b, offsiteExpectedMissing)).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
   const components = mapComponents(m.components);
+  // a manifest from an older container has no `offsite` object: the panel still names its store from the legacy `google_drive` key
+  const offsite = mapOffsite(m.offsite) ?? legacyOffsite(m);
+  const lastRestoreTest = mapRestore(m.last_restore_test, mapDrills(m.drills));
   return {
     configured: true as const,
     updated_at: m.generated_at ?? null,
     stale: isHostBackupStale(m, now),
-    last_restore_test: mapRestore(m.last_restore_test),
+    last_restore_test: lastRestoreTest,
     backups,
     pending_requests: await pendingFromDir(dir),
     last_run: mapLastRun(m.last_run),
     last_request: mapLastRequest(m.last_request),
     storage: mapStorage(m.storage),
     components,
-    disasterRecovery: assessDisasterRecovery(components, now),
+    disasterRecovery: assessDisasterRecovery(components, now, { restore: lastRestoreTest, offsite }),
+    offsite,
+    alerts: assessHostAlerts(m, now),
   };
 }
 
@@ -221,15 +230,15 @@ async function requestHostBackupDeleteLocked(ctx: Ctx, adminId: string, rawId: s
   const dir = await ensureRequestsDir(ctx);
   const dest = safeRequestPath(dir, `delete-${rawId}.json`);
   const manifest = await loadManifest(ctx);
-  const driveExpectedMissing = googleDriveNotConfigured(manifest);
-  const mapped = manifest.backups.filter((b) => b.id === rawId).map((b) => mapBackup(b, driveExpectedMissing));
+  const offsiteExpectedMissing = offsiteNotConfigured(manifest);
+  const mapped = manifest.backups.filter((b) => b.id === rawId).map((b) => mapBackup(b, offsiteExpectedMissing));
   if (mapped.length === 0) throw new ProblemError(404, 'backup_not_found', 'Backup not found');
   const existing = await regularFile(dest);
   if (existing) return { requested_at: new Date(existing.mtimeMs).toISOString() };
   // zlecenia usunięcia czekające w katalogu: manifest jeszcze ich nie odzwierciedla, a QNAP je wykona
   const pendingDelete = new Set((await pendingFromDir(dir)).flatMap((p) => (p.type === 'delete' && p.backup_id ? [p.backup_id] : [])));
   if (beforeDeleteWrite) await beforeDeleteWrite();
-  const kept = manifest.backups.map((b) => mapBackup(b, driveExpectedMissing)).filter((b) => keepsHostBackup(b) && !pendingDelete.has(b.id));
+  const kept = manifest.backups.map((b) => mapBackup(b, offsiteExpectedMissing)).filter((b) => keepsHostBackup(b) && !pendingDelete.has(b.id));
   if (mapped.some(keepsHostBackup) && kept.length <= 1) {
     throw new ProblemError(409, 'last_ok_backup', 'Refusing to delete the only successful backup');
   }

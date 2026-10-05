@@ -20,7 +20,7 @@ Skrypt robi kopię **całego stagingu**:
 - bazy Mongo Nightscoutów (`mongodump`, gdy działa kontener `mongo`),
 - konfigurację (`.env.staging` z `ENCRYPTION_KEY`, `traefik/`, `nginx.conf`).
 
-Całość szyfruje **resticiem** na **dysk zewnętrzny** i (opcjonalnie) **Google Drive** przez rclone. Pilnuje retencji (7 dziennych, 4 tygodniowe, 6 miesięcznych), raz w tygodniu robi test odtwarzania. Po każdej akcji zapisuje `state/manifest.json`, który pokazuje panel admina (**System › Kopie zapasowe**). Przyciski „Zrób kopię teraz” i „Usuń” w panelu zostawiają pliki w `requests/`, a skrypt wykonuje je co minutę.
+Całość szyfruje **resticiem** na **dysk zewnętrzny** i (opcjonalnie) **Google Drive** przez rclone. Pilnuje retencji (7 dziennych, 4 tygodniowe, 6 miesięcznych), raz w tygodniu robi test odtworzenia. Po każdej akcji zapisuje `state/manifest.json`, który pokazuje panel admina (**System › Kopie zapasowe**). Przyciski „Zrób kopię teraz” i „Usuń” w panelu zostawiają pliki w `requests/`, a skrypt wykonuje je co minutę.
 
 Kontener API nie ma dostępu do archiwów ani do Dockera – widzi tylko manifest (tylko odczyt) i katalog zleceń.
 
@@ -64,7 +64,7 @@ W `.env.staging`:
 BACKUP_HOST_DIR=/share/Container/glucohost-backup
 BACKUP_MANIFEST_PATH=/backup/state/manifest.json
 BACKUP_REQUESTS_DIR=/backup/requests
-BACKUP_ALERT_EMAIL=          # opcjonalnie: mail, gdy kopia nieaktualna (>26 h) albo test odtwarzania nieudany
+BACKUP_ALERT_EMAIL=          # opcjonalnie: mail, gdy kopia nieaktualna (>26 h) albo test odtworzenia nieudany
 ```
 
 `docker compose --env-file .env.staging up -d` montuje `state/` (tylko odczyt) i `requests/` do API (i `state/` do orchestratora w trybie testowym).

@@ -1,0 +1,5 @@
+# Dead-man's-switch ping after each good off-site copy (healthchecks.io style). Real file (outside git): $BACKUP_HOST_DIR/secrets/hc.copy.url
+# (chmod 600): ONE line, the ping URL of the check. Check settings: period 24 h, grace 2 h (so an alert comes after 26 h of silence).
+# The URL is a secret (it contains the check id). It is never printed, logged or sent anywhere but to that URL, with no body and no data.
+# No file, or an empty one, means no ping.
+# The older name healthchecks.daily.url (the one a first set-up may already use) is read when hc.copy.url is not there or holds no URL line; hc.copy.url wins when both exist.

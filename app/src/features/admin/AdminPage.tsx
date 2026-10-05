@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useApi, useMockControl } from '@/api/context';
 import { toProblem } from '@/api/problem';
-import type { AdminCustomerDto } from '@/api/types';
+import type { AdminCustomerDto, HostBackupPanelDto } from '@/api/types';
 import { config } from '@/config';
 import { Banner } from '@/components/Banner';
 import { useLive } from '@/components/Live';
@@ -42,6 +42,10 @@ const NAV: { group: 'business' | 'system' | 'config'; items: { s: Screen; icon: 
 const SCREEN_EL: Record<Screen, ComponentType> = { overview: Overview, clients: Clients, resources: Resources, grants: Grants, payments: Payments, builds: Builds, backups: Backups, logs: Logs, pricing: Pricing, settings: Settings };
 
 const notInBackendAsNull = <T,>(p: Promise<T>): Promise<T | null> => p.catch((e: unknown) => (toProblem(e).code === 'not_in_backend' ? null : Promise.reject(e)));
+/** a server without the backup panel answers 503 backup_not_configured: for the "needs attention" list that is "nothing to report", not an error */
+const backupsNotConfiguredAsNull = (p: Promise<HostBackupPanelDto>): Promise<HostBackupPanelDto | null> => p.catch((e: unknown) => (toProblem(e).code === 'backup_not_configured' ? null : Promise.reject(e)));
+/** the backup alerts are looked at again this often (the screen itself refreshes when the admin acts) */
+const BACKUPS_REFRESH_MS = 5 * 60_000;
 
 export function AdminPage() {
   const { t } = useTranslation();
@@ -93,6 +97,13 @@ function AdminConsole() {
   // grants and activity are "brak w backendzie" for now: null = the screens hide what depends on them
   const grants = useAsync((s) => notInBackendAsNull(api.listAdminGrants({ signal: s })), [api]);
   const activity = useAsync((s) => notInBackendAsNull(api.getAdminActivity({ signal: s })), [api]);
+  // the manifest of the backup container: its `alerts[]` join the "needs attention" list (a failed read just leaves the list without them)
+  const backups = useAsync((s) => backupsNotConfiguredAsNull(api.getHostBackups({ signal: s })), [api]);
+  const reloadBackups = backups.reload;
+  useEffect(() => {
+    const id = window.setInterval(reloadBackups, BACKUPS_REFRESH_MS);
+    return () => window.clearInterval(id);
+  }, [reloadBackups]);
 
   const client = params.get('client');
   const data: ConsoleData = {
@@ -103,11 +114,12 @@ function AdminConsole() {
     instances,
     grants,
     activity,
+    backups,
     q: debounced,
     openClient: (sub) => setParams((p) => { const n = new URLSearchParams(p); n.set('client', sub); return n; }),
     openGrant: (sub) => setGrantFor({ sub }),
     go: (s) => { setMenu(false); nav(s === 'overview' ? '/admin' : `/admin/${s}`); },
-    reloadAll: () => { customers.reload(); refunds.reload(); instances.reload(); grants.reload(); activity.reload(); },
+    reloadAll: () => { customers.reload(); refunds.reload(); instances.reload(); grants.reload(); activity.reload(); backups.reload(); },
   };
 
   if (!screen) return <Navigate to="/admin" replace />;
