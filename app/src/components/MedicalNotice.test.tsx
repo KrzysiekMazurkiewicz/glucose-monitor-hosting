@@ -16,6 +16,7 @@ describe('MedicalNotice', () => {
     render(<MedicalNotice />);
     const note = screen.getByRole('note');
     expect(note).toHaveAttribute('data-testid', 'medical-notice');
+    expect(note).toHaveAttribute('data-legal-review', 'med_notice');
     expect(note).toHaveTextContent(TEXT[lang].med_notice);
     expect(note.textContent?.startsWith(CLAIM[lang])).toBe(true);
   });

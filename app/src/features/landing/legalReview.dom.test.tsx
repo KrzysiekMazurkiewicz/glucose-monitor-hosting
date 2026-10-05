@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import en from '@/i18n/locales/en.json';
 import i18n from '@/i18n';
 import { clearCachedPlans } from '@/features/pricing/plansCache';
+import { seedCustomer } from '@/api/mock/seed';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
 import { LEGAL_REVIEW_KEYS, legalReview } from './legalReview';
 import { resetMarketStore } from './marketStore';
@@ -27,8 +28,18 @@ async function marksOn(path: string, country: string): Promise<{ key: string; te
   window.history.replaceState(null, '', `/?country=${country}`);
   renderApp(path, makeApi());
   await screen.findByRole('heading', { level: 1 });
-  return [...document.querySelectorAll('[data-legal-review]')].map((el) => ({ key: el.getAttribute('data-legal-review')!, text: el.textContent ?? '' }));
+  return marks();
 }
+
+/** a panel screen that shows glucose (Today), signed in: the "not a medical device" line under its heading */
+async function marksOnPanel(): Promise<{ key: string; text: string }[]> {
+  cleanup();
+  renderApp('/dashboard/today', makeApi((db) => seedCustomer(db)));
+  await screen.findByTestId('medical-notice');
+  return marks();
+}
+
+const marks = () => [...document.querySelectorAll('[data-legal-review]')].map((el) => ({ key: el.getAttribute('data-legal-review')!, text: el.textContent ?? '' }));
 
 describe('texts for legal review are marked in the DOM (P1 §7, "mark them in the code")', () => {
   it('legalReview() marks a listed key and nothing else', () => {
@@ -42,6 +53,7 @@ describe('texts for legal review are marked in the DOM (P1 §7, "mark them in th
     for (const [path, country] of [['/', 'PL'], ['/', 'GB'], ['/', 'US'], ['/', 'UA'], ['/migrate', 'DE']] as const) {
       for (const mark of await marksOn(path, country)) seen.set(mark.key, mark.text);
     }
+    for (const mark of await marksOnPanel()) seen.set(mark.key, mark.text);
     expect([...seen.keys()].sort()).toEqual([...LEGAL_REVIEW_KEYS].sort());
     const english = en as Record<string, string>;
     for (const [key, text] of seen) {

@@ -9,6 +9,7 @@
  *  - School sections that name official documents (DMMP, 504 plan, IHP).
  *  - The migration page: "our team does the import by hand" and how the data export is handed over (agreed by e-mail, never credentials
  *    or a connection string in a message) – the owner's decision of 5 Oct 2026; the lawyer still reads it.
+ *  - The "not a medical device" line under the heading of every panel screen that shows glucose or insulin (components/MedicalNotice).
  */
 export const LEGAL_REVIEW_KEYS = [
   'ld_eu_h', 'disc_body',
@@ -17,6 +18,7 @@ export const LEGAL_REVIEW_KEYS = [
   'lm_region_us_h', 'lm_region_us_p',
   'ls_us_h', 'ls_us_p', 'ls_uk_h', 'ls_uk_p',
   'mig_s2_h', 'mig_s2_p', 'mig_time_p', 'faq_a9',
+  'med_notice',
 ] as const;
 
 export type LegalReviewKey = (typeof LEGAL_REVIEW_KEYS)[number];
