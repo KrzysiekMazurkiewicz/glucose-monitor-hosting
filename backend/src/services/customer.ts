@@ -374,7 +374,7 @@ export async function upgrade(ctx: Ctx, accountId: string, planId: string, metho
 /** GET /v1/me/payments – wpłaty konta u dostawcy (bez wewnętrznych zapisów okresu próbnego), od najnowszej. */
 export async function listPayments(ctx: Ctx, accountId: string) {
   const rows = (await ctx.db.query(
-    `SELECT id, subscription_id, kind, method, amount_minor, currency, status, period_start, period_end, created_at
+    `SELECT id, subscription_id, kind, method, amount_minor, currency, status, period_start, period_end, created_at, invoice_url, invoice_pdf_url
        FROM payments WHERE account_id=$1 AND provider <> 'internal' ORDER BY created_at DESC, id DESC LIMIT 100`,
     [accountId],
   )).rows;
@@ -391,6 +391,9 @@ export async function listPayments(ctx: Ctx, accountId: string) {
       periodStart: r.period_start ?? null,
       periodEnd: r.period_end ?? null,
       createdAt: r.created_at,
+      // faktura Stripe (https) tej płatności; null = brak (płatności jednorazowe BLIK i Przelewy24, płatności sprzed migracji 035)
+      invoiceUrl: (r.invoice_url as string | null) ?? null,
+      invoicePdfUrl: (r.invoice_pdf_url as string | null) ?? null,
     })),
   };
 }

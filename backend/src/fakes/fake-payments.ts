@@ -111,8 +111,10 @@ export const StripeFixtures = {
       metadata: { gh_subscription_id: o.subscriptionId, gh_billing_mode: 'manual_renewal', gh_method: o.method ?? 'blik', gh_kind: o.kind ?? 'initial' },
     } satisfies Fixture<Stripe.Checkout.Session>;
   },
-  invoicePaid(o: { invoiceId: string; subscriptionId: string; providerSubId: string; amount: number; currency: string; periodStart: Date; periodEnd: Date; reason?: string; meta?: Meta }) {
+  invoicePaid(o: { invoiceId: string; subscriptionId: string; providerSubId: string; amount: number; currency: string; periodStart: Date; periodEnd: Date; reason?: string; meta?: Meta; hostedInvoiceUrl?: string; invoicePdf?: string }) {
     return {
+      ...(o.hostedInvoiceUrl ? { hosted_invoice_url: o.hostedInvoiceUrl } : {}),
+      ...(o.invoicePdf ? { invoice_pdf: o.invoicePdf } : {}),
       id: o.invoiceId, object: 'invoice', status: 'paid', livemode: false, customer: 'cus_fake', currency: o.currency.toLowerCase(),
       billing_reason: (o.reason ?? 'subscription_cycle') as Stripe.Invoice.BillingReason,
       amount_due: o.amount, amount_paid: o.amount, amount_remaining: 0, subtotal: o.amount, total: o.amount, total_excluding_tax: o.amount,

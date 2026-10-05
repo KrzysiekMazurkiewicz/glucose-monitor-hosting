@@ -493,7 +493,7 @@ paths:
     get:
       tags: [me]
       summary: Wpłaty konta u dostawcy płatności (od najnowszej, max 100; bez wewnętrznych zapisów okresu próbnego)
-      description: '`status`: `succeeded`, `failed`, `refunded` albo `pending` (wpłata w sprawdzeniu po stronie obsługi).'
+      description: '`status`: `succeeded`, `failed`, `refunded` albo `pending` (wpłata w sprawdzeniu po stronie obsługi). `invoiceUrl` i `invoicePdfUrl`: faktura Stripe tej płatności (https), null gdy jej nie ma.'
       security: [{ bearer: [] }, { cookieAuth: [] }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Payments' } } } }
@@ -2754,6 +2754,14 @@ components:
               periodStart: { type: [string, 'null'], format: date-time }
               periodEnd: { type: [string, 'null'], format: date-time }
               createdAt: { type: string, format: date-time }
+              invoiceUrl:
+                type: [string, 'null']
+                format: uri
+                description: 'Strona faktury tej płatności hostowana przez Stripe (https, host stripe.com), zapisana ze zdarzenia `invoice.paid`. null = brak faktury: płatności jednorazowe (BLIK, Przelewy24) i płatności sprzed migracji 035. To link z nieodgadywalnym tokenem: front otwiera go w nowej karcie z `noopener`.'
+              invoicePdfUrl:
+                type: [string, 'null']
+                format: uri
+                description: 'Bezpośredni PDF tej faktury (https, host stripe.com), jeśli Stripe go zwrócił; inaczej null.'
     GlucoseView:
       type: object
       required: [items]

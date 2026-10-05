@@ -25,6 +25,12 @@ const SCALAR_KEYS = [
   'id', 'object', 'mode', 'status', 'payment_status', 'currency', 'billing_reason', 'cancel_at_period_end', 'current_period_end',
   'amount', 'amount_paid', 'amount_received', 'amount_due', 'total_excluding_tax', 'amount_refunded', 'refunded', 'reason',
 ] as const;
+/**
+ * Linki do faktury (historia płatności klienta): wyłącznie dwa adresy tekstowe, przycięte do 2048 znaków. To linki z nieodgadywalnym tokenem,
+ * hostowane przez Stripe (każdy, kto ma adres, widzi fakturę), więc do payloadu trafiają tylko te dwa pola, a do bazy (payments) dopiero po
+ * walidacji hosta (`stripeUrl` w webhooks.ts). Reszta faktury (e-mail, adres, dane karty) nadal nie jest zapisywana.
+ */
+const URL_KEYS = ['hosted_invoice_url', 'invoice_pdf'] as const;
 const STRING_REF_KEYS = ['subscription', 'invoice', 'charge', 'payment_intent'] as const; // w zdarzeniach bywają rozwinięte do obiektu – wtedy zapisujemy samo `id`
 const ref = (v: unknown) => str(v) ?? (isObj(v) ? str(v.id) : undefined);
 
@@ -32,6 +38,7 @@ export function minimizeStripeObject(obj: unknown): Obj {
   if (!isObj(obj)) return {};
   const out: Obj = {};
   for (const k of SCALAR_KEYS) out[k] = scalar(obj[k]);
+  for (const k of URL_KEYS) out[k] = str(obj[k])?.slice(0, 2048);
   for (const k of STRING_REF_KEYS) out[k] = ref(obj[k]);
   out.metadata = pickMetadata(obj.metadata);
   const sd = obj.subscription_details;
