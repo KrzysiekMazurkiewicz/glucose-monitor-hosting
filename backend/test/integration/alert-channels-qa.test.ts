@@ -852,3 +852,80 @@ describe('R2: scenariusze uzupełniające z drugiego przeglądu QA (Q4, Q6, Q9, 
     expect(h.push.sent).toHaveLength(0);
   });
 });
+
+describe('Dyżury: eskalacja „do wszystkich” obejmuje też e-maile odbiorców (nie-właścicieli)', () => {
+  const mailsTo = (hh: Harness, address: string) => hh.mailer.sent.filter((m) => m.template === 'glucose_alert' && m.to.toLowerCase() === address.toLowerCase());
+  /** konto z dyżurnym Kamilem (Telegram) i Babcią tylko z e-mailem; reguła „niski” z Telegramem i e-mailem; alarm routowany do Kamila */
+  async function family(hh: Harness, o: { owner?: boolean; ruleEmail?: boolean } = {}) {
+    const a = await trial(hh);
+    await joinTelegram(hh, a.token, '111', 'Kamil');
+    const kamil = (await recipientsOf(hh, a.token))[0].id as string;
+    expect((await hh.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Babcia', channel: { kind: 'email', address: 'babcia@example.test' } } })).status).toBe(201);
+    if (o.owner) expect((await hh.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ja', channel: { kind: 'email', address: a.email } } })).status).toBe(201);
+    await onDuty(hh, a.token, kamil);
+    expect((await rules(hh, a.token, a.q, onlyLow({ email: o.ruleEmail ?? true }))).status).toBe(200);
+    return { a, kamil };
+  }
+  /** jeden tik orchestratora: odczyty „świeże” w bieżącej chwili zegara testu, ewaluacja, wysyłka, outbox */
+  async function tick(hh: Harness, instanceId: string, advanceMs = 0) {
+    hh.clock.advance(advanceMs);
+    await setReadings(hh, instanceId, [100, 80, 66, 64]);
+    await evaluateAlerts(hh.ctx);
+    await flushAlerts(hh.ctx);
+    await flushOutbox(hh.ctx);
+  }
+
+  it('początkowo tylko dyżurny (i e-mail konta); po escalateMin bez potwierdzenia e-mail Babci wychodzi dokładnie raz, z linkiem „Zajmuję się”, a e-mail właściciela się nie powtarza', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const { a, kamil } = await family(h);
+    await tick(h, a.instanceId);
+    expect((await logOf(h, a.instanceId, 'low')).map((r) => [r.only_recipient, r.escalated, r.email])).toEqual([[kamil, false, true]]);
+    expect({ kamil: alarmsTo(h, '111').length, babcia: mailsTo(h, 'babcia@example.test').length, wlasciciel: mailsTo(h, a.email).length }).toEqual({ kamil: 1, babcia: 0, wlasciciel: 1 });
+
+    await tick(h, a.instanceId, 11 * 60_000); // escalateMin = 10, nikt nie potwierdził
+    const rows = await logOf(h, a.instanceId, 'low');
+    expect(rows.map((r) => [r.only_recipient, r.escalated, r.email])).toEqual([[kamil, false, true], [null, true, true]]);
+    const babcia = mailsTo(h, 'babcia@example.test');
+    expect(babcia).toHaveLength(1);
+    expect(String(babcia[0]!.payload.ackUrl)).toMatch(/#\/alerts\/act\?token=/);
+    expect(mailsTo(h, a.email)).toHaveLength(1); // właściciel dostał e-mail konta z pierwszym alarmem i nie dostaje drugiego
+    expect(alarmsTo(h, '111')).toHaveLength(2); // dyżurny dostaje ponowiony alarm jak dotąd
+    expect(rows[1].delivered).toContain('Babcia');
+    expect((await h.ctx.db.query(`SELECT kind, status FROM alert_deliveries WHERE alert_id=$1 AND recipient_name='Babcia'`, [rows[1].id])).rows).toEqual([{ kind: 'email', status: 'sent' }]);
+
+    await tick(h, a.instanceId, 60_000); // powtórka tiku: ani drugiej eskalacji, ani drugiego e-maila
+    expect((await logOf(h, a.instanceId, 'low'))).toHaveLength(2);
+    expect({ babcia: mailsTo(h, 'babcia@example.test').length, wlasciciel: mailsTo(h, a.email).length }).toEqual({ babcia: 1, wlasciciel: 1 });
+  });
+
+  it('potwierdzenie dyżurnego przed eskalacją: nie ma eskalacji, więc Babcia nie dostaje nic', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const { a } = await family(h);
+    await tick(h, a.instanceId);
+    const logId = (await logOf(h, a.instanceId, 'low'))[0].id as string;
+    const messageId = h.telegram.sent.findIndex((m) => m.chatId === '111' && m.buttons.length > 0) + 1;
+    h.telegram.push({ chatId: '111', name: 'Kamil', callback: { id: 'cbe1', data: `a:${logId}`, messageId } });
+    await pollTelegram(h.ctx);
+    await tick(h, a.instanceId, 11 * 60_000);
+    expect(await logOf(h, a.instanceId, 'low')).toHaveLength(1);
+    expect(mailsTo(h, 'babcia@example.test')).toHaveLength(0);
+  });
+
+  it('właściciel dodany jako odbiorca z tym samym adresem (jak w Q9): jego skrzynka dostaje jeden list z pierwszym alarmem, eskalacja nie dubluje, Babcia dostaje swój', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const { a } = await family(h, { owner: true });
+    await tick(h, a.instanceId);
+    expect(mailsTo(h, a.email)).toHaveLength(1);
+    await tick(h, a.instanceId, 11 * 60_000);
+    expect({ babcia: mailsTo(h, 'babcia@example.test').length, wlasciciel: mailsTo(h, a.email).length }).toEqual({ babcia: 1, wlasciciel: 1 });
+  });
+
+  it('reguła bez e-maila: eskalacja nie wysyła żadnych listów (jak dotąd)', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const { a } = await family(h, { ruleEmail: false });
+    await tick(h, a.instanceId);
+    await tick(h, a.instanceId, 11 * 60_000);
+    expect((await logOf(h, a.instanceId, 'low')).map((r) => [r.escalated, r.email])).toEqual([[false, false], [true, false]]);
+    expect(h.mailer.sent.filter((m) => m.template === 'glucose_alert')).toHaveLength(0);
+  });
+});

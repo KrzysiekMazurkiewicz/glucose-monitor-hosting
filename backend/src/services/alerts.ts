@@ -757,8 +757,9 @@ export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number }> {
             );
             if (!upd.rowCount) return false;
             await tx.query(
-              `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, sms, push, status, escalated, mode_name, mode_until, mode_snooze_min) VALUES ($1,$2,$3,$4,$5,false,$6,$7,'queued',true,$8,$9,$10)`,
-              [r.instance_id, rule.rule, now, value, rule.telegram, rule.sms, rule.push, ...snap(rule.rule)],
+              // `email` jak w regule: eskalacja „do wszystkich” obejmuje też e-maile odbiorców (nie-właścicieli); e-mail właściciela konta wyszedł z pierwszym alarmem i nie powtarza się (deliverOne)
+              `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, sms, push, status, escalated, mode_name, mode_until, mode_snooze_min) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'queued',true,$9,$10,$11)`,
+              [r.instance_id, rule.rule, now, value, rule.telegram, rule.email, rule.sms, rule.push, ...snap(rule.rule)],
             );
             return true;
           });
@@ -1080,6 +1081,8 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
     for (const t of targets) {
       const prev = d.ch[keyOf(t)];
       if (prev && FINAL_CH.has(prev)) continue;
+      // eskalacja: skrzynka właściciela dostała e-mail z pierwszym alarmem (konta albo kanału odbiorcy), więc drugi list na ten adres nie wychodzi (jak QA Q9)
+      if (r.escalated && t.channel.kind === 'email' && sameMailbox(t.channel.address, x.account_email)) continue;
       if (beforeChannels && t.channel.kind === 'telegram' && (d.tg[t.recipient.id] === 'ok' || d.tg[t.recipient.id] === 'blocked') && !prev) {
         // wysyłka sprzed kanałów (stare wiersze `delivery.tg`): ten odbiorca już dostał na Telegramie
         continue;
@@ -1175,7 +1178,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
     }
     // ten sam adres co właściciela ma już list od odbiorcy (z linkiem „Zajmuję się”: właściciel dodaje siebie właśnie po to) – drugiego na ten adres nie wysyłamy (QA Q9)
     const ownerCovered = targets.some((t) => t.channel.kind === 'email' && sameMailbox(t.channel.address, x.account_email) && d.ch[keyOf(t)] === 'ok');
-    const wantEmail = r.email && r.rule !== 'resolved' && !d.email && !ownerCovered;
+    const wantEmail = r.email && r.rule !== 'resolved' && !d.email && !ownerCovered && !r.escalated; // eskalacja: e-mail konta już wyszedł z pierwszym alarmem
     if (wantEmail && !over && sends > 0 && (await endedNow())) over = true;
     if (wantEmail && !over) {
       const link = `${ctx.config.appUrl.replace(/\/$/, '')}/dashboard/alerts`;
