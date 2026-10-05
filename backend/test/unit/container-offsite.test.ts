@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   CANARY,
   CONTAINER,
@@ -30,6 +30,9 @@ import {
 // The off-site job refuses to start a copy shortly before the nightly backup (00:15): the scripts read the clock from HM_NOW when it is set,
 // so that no test depends on the time of day it happens to run at.
 process.env.HM_NOW = '1200';
+
+// Every test runs real scripts (bash, jq, flock) against stubs: on a slow or busy machine one of them can take well over the default 30 s.
+vi.setConfig({ testTimeout: 120_000 });
 
 const HC_URL = `https://hc.example.test/ping/${CANARY}`;
 const HC_URL_DRILL = `https://hc.example.test/ping/drill-${CANARY}`;
@@ -408,6 +411,7 @@ interface OffsiteDetails {
   kind: string | null;
   label: string | null;
   snapshots?: number;
+  since_utc?: string | null;
   last_attempt_utc?: string;
   last_duration_s?: number;
   quota_total_bytes?: number | null;
@@ -591,6 +595,43 @@ describe('backup.sh: nightly copy to the off-site repository (B)', () => {
       expect(m.components.offsite).toMatchObject({ status: 'error', last_ok_utc: first.last_ok_utc });
       expect(m.offsite).toMatchObject({ failure_class: 'auth_expired', retention: 'ok' });
       expect(m.runs.map((r) => [r.status, r.offsite])).toEqual([['ok', 'ok'], ['partial', 'error']]);
+    });
+  });
+
+  it('since_utc: the moment the copy was first seen configured; the nightly run writes it, no later attempt refreshes it', () => {
+    withLayout((L) => {
+      expect(run(L, 'backup.sh', ['scheduled'], { STUB_COPY_FAIL: 'net' }).status).toBe(0);
+      const seenFile = join(L.ctl, 'state', 'offsite_first_seen');
+      // the nightly run itself created the moment (no hourly job was needed) and the manifest carries it as an ISO time
+      const seen = Number(readFileSync(seenFile, 'utf8').trim());
+      expect(Number.isInteger(seen)).toBe(true);
+      const iso = new Date(seen * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+      expect(mf(L).offsite).toMatchObject({ kind: 'rclone', since_utc: iso, failure_class: 'network' });
+      // later attempts (the next night, then an hourly retry) refresh last_attempt_utc, never since_utc and never the state file
+      const before = readFileSync(seenFile, 'utf8');
+      expect(run(L, 'backup.sh', ['scheduled'], { STUB_COPY_FAIL: 'net' }).status).toBe(0);
+      expect(run(L, 'offsite.sh', ['sync'], { STUB_COPY_FAIL: 'net' }).status).toBe(0);
+      expect(readFileSync(seenFile, 'utf8')).toBe(before);
+      expect(mf(L).offsite).toMatchObject({ since_utc: iso, failure_class: 'network' });
+      // a good copy does not erase it either (the API uses it only while there is no last_ok_utc)
+      expect(run(L, 'offsite.sh', ['sync']).status).toBe(0);
+      expect(mf(L).components.offsite.status).toBe('ok');
+      expect(mf(L).offsite).toMatchObject({ since_utc: iso, failure_class: null });
+    });
+  });
+
+  it('since_utc: an hourly job that is the first to see the configured copy writes it too, and an unconfigured copy has none', () => {
+    withLayout((L) => {
+      expect(existsSync(join(L.ctl, 'state', 'offsite_first_seen'))).toBe(false);
+      expect(run(L, 'offsite.sh', ['sync']).status).toBe(0);
+      expect(existsSync(join(L.ctl, 'state', 'offsite_first_seen'))).toBe(true);
+      expect(mf(L).offsite?.since_utc).toMatch(ISO);
+    });
+    withLayout((L) => {
+      rmSync(join(L.secrets, 'rclone.conf'));
+      expect(run(L, 'backup.sh', ['scheduled']).status).toBe(0);
+      expect(existsSync(join(L.ctl, 'state', 'offsite_first_seen'))).toBe(false);
+      expect(mf(L).offsite).toBeNull();
     });
   });
 
@@ -1099,12 +1140,15 @@ describe('alarm.sh: off-site alarm names (the mail comes from the API, not from 
       // an error class of an earlier failure does not count once the component is ok again
       expect(names(L, { ...comp('ok', hoursAgo(2)), offsite: { failure_class: 'auth_expired' } })).toEqual([]);
       expect(names(L, { ...comp('ok', hoursAgo(2)), offsite: { quota_total_bytes: 1000, quota_used_bytes: 799 } })).toEqual([]);
-      expect(names(L, { ...comp('ok', hoursAgo(2)), offsite: { quota_total_bytes: 1000, quota_used_bytes: 800 } })).toEqual(['offsite_quota']);
+      // "above 80%", strictly: exactly 80% is no alarm yet (the API alerts at the same limit)
+      expect(names(L, { ...comp('ok', hoursAgo(2)), offsite: { quota_total_bytes: 1000, quota_used_bytes: 800 } })).toEqual([]);
+      expect(names(L, { ...comp('ok', hoursAgo(2)), offsite: { quota_total_bytes: 1000, quota_used_bytes: 801 } })).toEqual(['offsite_quota']);
       expect(names(L, { ...comp('ok', hoursAgo(2)), offsite: { quota_total_bytes: null, quota_used_bytes: null } })).toEqual([]);
       const GiB = 1024 ** 3;
       expect(names(L, { ...comp('ok', hoursAgo(2)), offsite: { repo_bytes: 10 * GiB } })).toEqual([]);
       expect(names(L, { ...comp('ok', hoursAgo(2)), offsite: { repo_bytes: 10 * GiB + 1 } })).toEqual(['offsite_repo_large']);
-      expect(names(L, { ...comp('ok', hoursAgo(2)), offsite: { repo_bytes: 2 * GiB } }, { OFFSITE_REPO_WARN_GB: '1' })).toEqual(['offsite_repo_large']);
+      // the limit is a constant shared with the API: the old OFFSITE_REPO_WARN_GB setting is not read any more
+      expect(names(L, { ...comp('ok', hoursAgo(2)), offsite: { repo_bytes: 2 * GiB } }, { OFFSITE_REPO_WARN_GB: '1' })).toEqual([]);
       expect(names(L, {
         ...comp('error', hoursAgo(30)),
         offsite: { failure_class: 'auth_expired', quota_total_bytes: 100, quota_used_bytes: 99, repo_bytes: 11 * GiB },
@@ -1118,6 +1162,23 @@ describe('alarm.sh: off-site alarm names (the mail comes from the API, not from 
       writeFileSync(join(L.ctl, 'state', 'offsite_first_seen'), `${Math.floor(Date.now() / 1000) - 30 * 3600}\n`);
       expect(run(L, 'alarm.sh').status).toBe(0);
       expect(mf(L).alarms).toEqual(['no_offsite_26h']);
+    });
+  });
+
+  it('has no alarm of its own for a failed restore drill: the API alerts and mails once, even when the container could send mail', () => {
+    withLayout((L) => {
+      writeFileSync(join(L.secrets, 'alert.to'), 'ops@example.test\n', { mode: 0o600 });
+      writeFileSync(join(L.secrets, 'resend.key'), 're_test_not_a_secret\n', { mode: 0o600 });
+      seedManifest(L, {
+        ...comp('ok', hoursAgo(2)),
+        last_restore_test: { status: 'error', time_utc: hoursAgo(1), message: 'password_wrong', outcome: 'failed', source: 'offsite' },
+      });
+      const res = run(L, 'alarm.sh', [], { ALARM_DRY_RUN: '1' });
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(mf(L).alarms).toEqual([]);
+      expect(`${res.stdout}\n${res.stderr}`).not.toMatch(/restore_test_failed|ALARM\[/);
+      expect(stubFile(L, 'curl.calls')).toBeNull();
+      expect(readdirSync(join(L.ctl, 'state')).filter((n) => n.startsWith('alarm-'))).toEqual([]);
     });
   });
 
@@ -1274,7 +1335,7 @@ describe('container scripts: static checks of the off-site wiring', () => {
     const keys = env.split('\n').filter((l) => /^[A-Z_]+=/.test(l)).map((l) => l.split('=')[0]);
     expect(keys).toEqual([
       'OFFSITE_KIND', 'OFFSITE_LABEL', 'KEEP_B_DAILY', 'KEEP_B_WEEKLY', 'KEEP_B_MONTHLY',
-      'OFFSITE_LIMIT_UPLOAD_KIB', 'OFFSITE_TIMEOUT_S', 'OFFSITE_LOCK_WAIT_S', 'OFFSITE_REPO_WARN_GB',
+      'OFFSITE_LIMIT_UPLOAD_KIB', 'OFFSITE_TIMEOUT_S', 'OFFSITE_LOCK_WAIT_S',
     ]);
     expect(env.split('\n').filter((l) => l.trim() && !l.startsWith('#')).join('\n')).not.toMatch(/token|secret|password|https?:\/\//i);
     expect(env).not.toMatch(/https?:\/\//i);

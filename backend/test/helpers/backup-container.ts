@@ -246,8 +246,14 @@ done
 case "$sub" in
   about)
     # STUB_ABOUT: ok (default, 5 TB account) | nototal (unlimited account: no total and no free) | auth (expired token, exit 1)
+    # STUB_ABOUT_USED_PCT=<n> turns "ok" into a 1 GB account that is n% full (free = total - used), for the quota thresholds
     case "\${STUB_ABOUT:-ok}" in
-      ok) echo '{"total":5497558138880,"used":300000000,"trashed":1000,"other":0,"free":5497258138880}'; exit 0 ;;
+      ok)
+        if [ -n "\${STUB_ABOUT_USED_PCT:-}" ]; then
+          jq -nc --argjson p "\${STUB_ABOUT_USED_PCT}" '{total:1000000000, used:(1000000000*$p/100|floor), trashed:0, other:0, free:(1000000000-(1000000000*$p/100|floor))}'
+          exit 0
+        fi
+        echo '{"total":5497558138880,"used":300000000,"trashed":1000,"other":0,"free":5497258138880}'; exit 0 ;;
       nototal) echo '{"used":300000000,"trashed":0,"other":0}'; exit 0 ;;
       auth) echo "Failed to about: couldn't fetch token: invalid_grant: Token has been expired or revoked." >&2; exit 1 ;;
     esac ;;

@@ -53,14 +53,30 @@ offsite_obj_merge() { # json_object
   manifest_set --argjson p "$1" '.offsite = ((.offsite // {}) + $p)'
 }
 
-# kind, label, last attempt and its duration: the part of manifest.offsite that every attempt refreshes.
+# The moment the off-site copy was first seen configured (state/offsite_first_seen, written once and never refreshed), as an ISO UTC time;
+# empty when the file is not there yet. It is the clock of the "no copy for 26 h" alert until the first good copy: the API measures from
+# last_ok_utc and, when there is none, from this time (last_attempt_utc is no use for that, every hourly retry refreshes it).
+offsite_since_utc() {
+  local t
+  t=$(cat "$STATE/offsite_first_seen" 2>/dev/null || true)
+  case "$t" in ''|*[!0-9]*) return 0 ;; esac
+  date -u -d "@$t" +%FT%TZ 2>/dev/null || true
+}
+
+# Creates state/offsite_first_seen when the off-site copy is configured and the file is not there yet (the nightly run, the hourly job and
+# alarm.sh all call this, whichever sees the configured copy first).
+offsite_mark_first_seen() {
+  [ -f "$STATE/offsite_first_seen" ] || date +%s >"$STATE/offsite_first_seen"
+}
+
+# kind, label, last attempt and its duration (refreshed by every attempt) and since_utc (always the same value): the common part of manifest.offsite.
 offsite_base_patch() {
   local now dur
   now=$(date +%s)
   dur=$((now - ${OFFSITE_T0:-$now}))
   [ "$dur" -ge 0 ] || dur=0
-  jq -nc --arg k "$(offsite_kind)" --arg l "$(offsite_label)" --arg at "${OFFSITE_ATTEMPT_UTC:-$(now_utc)}" --argjson d "$dur" \
-    '{kind: $k, label: (if $l == "" then null else $l end), last_attempt_utc: $at, last_duration_s: $d}'
+  jq -nc --arg k "$(offsite_kind)" --arg l "$(offsite_label)" --arg at "${OFFSITE_ATTEMPT_UTC:-$(now_utc)}" --argjson d "$dur" --arg s "$(offsite_since_utc)" \
+    '{kind: $k, label: (if $l == "" then null else $l end), since_utc: (if $s == "" then null else $s end), last_attempt_utc: $at, last_duration_s: $d}'
 }
 
 # The attempt failed: components.offsite goes to error (last_ok_utc stays), the class is recorded. Always returns 1.
@@ -170,6 +186,7 @@ offsite_sync() { # mode
     *) offsite_set_disabled "$(offsite_disabled_detail)"; return 0 ;;
   esac
   if ! b_enabled; then offsite_set_disabled "$(offsite_disabled_detail)"; return 0; fi
+  offsite_mark_first_seen   # whichever job sees the configured copy first starts the 26 h clock (see offsite_since_utc)
 
   : >"$PRIVATE/last.err"
   # First use: create B with A's chunker parameters (same parameters = deduplication across the copies, and `copy` needs them). Only when B
@@ -336,7 +353,7 @@ offsite_cli_sync() {
   if offsite_in_night_window; then log "offsite: night window (00:15-01:40); skipped"; return 0; fi
   offsite_cli_prepare || return 0
   # first sight of a configured off-site copy: the "no copy for 26 h" alarm counts from here until the first success
-  if b_enabled && [ ! -f "$STATE/offsite_first_seen" ]; then date +%s >"$STATE/offsite_first_seen"; fi
+  if b_enabled; then offsite_mark_first_seen; fi
   offsite_sync cli || true
   # the per-snapshot targets and the storage state follow what the sync did
   refresh_manifest || log "offsite: manifest refresh failed"

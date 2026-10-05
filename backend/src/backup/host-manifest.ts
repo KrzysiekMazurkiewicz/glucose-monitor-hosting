@@ -386,6 +386,14 @@ export function mapOffsite(raw: unknown): PanelOffsite | null {
   };
 }
 
+/**
+ * `offsite.since_utc`: when the container first saw the off-device copy configured (written once, never refreshed by later attempts).
+ * It is the clock of the "no copy for 26 h" alert until the first good copy exists. Internal: it is not part of the panel answer.
+ */
+export function offsiteSinceUtc(raw: unknown): string | null {
+  return isRecord(raw) ? isoOrNull(raw.since_utc) : null;
+}
+
 /** Percent of the quota in use (total minus free), or null when the container could not tell. */
 export function offsiteQuotaPct(o: Pick<PanelOffsite, 'quota_used_bytes' | 'quota_total_bytes'> | null | undefined): number | null {
   if (!o || o.quota_used_bytes == null || o.quota_total_bytes == null || o.quota_total_bytes <= 0) return null;

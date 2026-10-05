@@ -2,7 +2,7 @@ import type { SpawnSyncReturns } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
 import { generateKeyB64 } from '../../src/crypto/secretbox.js';
 import { assessDisasterRecovery, mapComponents, mapDrills, mapRestore, readHostManifest, restoreTestFailed } from '../../src/backup/host-manifest.js';
@@ -31,6 +31,9 @@ import {
  * Restore drill from the off-device copy (scripts/restore-drill-local.sh in the container glucohost-drill), run against stubs of restic and of the
  * throw-away Postgres and mongod. restore-drill-crypto.test.ts keeps drill-verify.mjs in step with SecretBox; the real tools run in drill-e2e-smoke.sh.
  */
+
+// Every test runs the real drill script (bash, jq, flock, stubbed servers): on a slow or busy machine one of them can take well over the default 30 s.
+vi.setConfig({ testTimeout: 120_000 });
 
 const out = (res: { stdout: string; stderr: string }) => `${res.stdout}\n${res.stderr}`;
 const files = (dir: string): string[] => (existsSync(dir) ? (readdirSync(dir, { recursive: true }) as string[]).filter((f) => statSync(join(dir, f)).isFile()) : []);

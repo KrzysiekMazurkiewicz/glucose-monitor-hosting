@@ -4822,7 +4822,8 @@ components:
                 restore_test: { $ref: '#/components/schemas/HostBackupDiskComponent' }
         offsite:
           description: |
-            Szczegóły kopii poza urządzeniem (obiekt): `kind` (`rclone`|`s3`), `label`, `snapshots`, `last_attempt_utc`, `last_duration_s`,
+            Szczegóły kopii poza urządzeniem (obiekt): `kind` (`rclone`|`s3`), `label`, `snapshots`, `since_utc` (chwila pierwszego wykrycia skonfigurowanej kopii: zapisywana raz,
+            nigdy nie odświeżana; zegar alertu `no_offsite_26h`, dopóki nie ma pierwszej udanej kopii; nie wchodzi do odpowiedzi panelu), `last_attempt_utc`, `last_duration_s`,
             `quota_used_bytes` (total - free), `quota_total_bytes`, `quota_trashed_bytes`, `repo_bytes`, `failure_class` (zamknięte słowo, np. `auth_expired`),
             `retention` (`ok`|`error`). Celowo bez typu: zły kształt albo wartość nie może odrzucić całego manifestu (502), API normalizuje pole i
             pomija to, czego nie rozumie. `google_drive` w `components`, `storage` i `targets` to stara nazwa `offsite`: API czyta `offsite`, a gdy go brak, `google_drive`.

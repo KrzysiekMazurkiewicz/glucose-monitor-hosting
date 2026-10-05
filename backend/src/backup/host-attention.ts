@@ -11,6 +11,7 @@ import {
   mapRestore,
   mapRuns,
   offsiteQuotaPct,
+  offsiteSinceUtc,
   restoreTestFailed,
   type DiskManifest,
 } from './host-manifest.js';
@@ -90,9 +91,11 @@ export function assessHostAlerts(m: DiskManifest, now: Date): HostAlert[] {
     add('backup_stale', 'critical', Number.isFinite(gen) ? { hours: hoursSince(gen) } : {}, Number.isFinite(gen) ? gen + STALE_AFTER_MS : runDone);
   }
 
-  // 2. no successful off-device copy for more than 26 h (only when the copy is configured and the manifest has a reference time)
+  // 2. no successful off-device copy for more than 26 h (only when the copy is configured and the manifest has a reference time).
+  //    The clock starts at the last good copy; before the first one, at the moment the container first saw the copy configured (`since_utc`,
+  //    written once); an older container that does not write it falls back to the latest attempt (which every retry refreshes).
   if (offsiteC && (offsiteC.status === 'ok' || offsiteC.status === 'error' || offsiteC.status === 'never_run')) {
-    const refMs = parseMs(offsiteC.last_ok_utc ?? offsite?.last_attempt_utc ?? null);
+    const refMs = parseMs(offsiteC.last_ok_utc ?? offsiteSinceUtc(m.offsite) ?? offsite?.last_attempt_utc ?? null);
     if (Number.isFinite(refMs) && nowMs - refMs > STALE_AFTER_MS) {
       add('no_offsite_26h', 'critical', { hours: hoursSince(refMs) }, refMs + STALE_AFTER_MS);
     }

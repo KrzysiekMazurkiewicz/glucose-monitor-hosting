@@ -75,6 +75,27 @@ describe('assessHostAlerts', () => {
     expect(codes(assessHostAlerts({ ...legacy, components: lc as never }, NOW))).toEqual(['no_offsite_26h']);
   });
 
+
+  it('no_offsite_26h: przed pierwszą udaną kopią zegar startuje od offsite.since_utc, nie od ostatniej (godzinnej) próby', () => {
+    // a copy that keeps failing: the container retries every hour, so last_attempt_utc is always recent and must not be the reference
+    const failing = (over: Record<string, unknown>) => base({ ...withComponents({ offsite: comp('error') }), offsite: { last_attempt_utc: iso(H / 2), ...over } });
+    const a = assessHostAlerts(failing({ since_utc: iso(30 * H) }), NOW);
+    expect(codes(a)).toEqual(['no_offsite_26h']);
+    expect(a[0]).toMatchObject({ severity: 'critical', params: { hours: 30 } });
+    expect(a[0]!.since_utc).toBe(new Date(NOW.getTime() - 30 * H + STALE_AFTER_MS).toISOString());
+    // inside 26 h: nothing yet (the boundary is the same as for last_ok_utc)
+    expect(assessHostAlerts(failing({ since_utc: iso(STALE_AFTER_MS) }), NOW)).toEqual([]);
+    expect(codes(assessHostAlerts(failing({ since_utc: iso(STALE_AFTER_MS + 1) }), NOW))).toEqual(['no_offsite_26h']);
+    // a good copy wins over since_utc: the clock restarts at every success
+    const ok = base({ ...withComponents({ offsite: comp('ok', iso(2 * H)) }), offsite: { last_attempt_utc: iso(H / 2), since_utc: iso(40 * H) } });
+    expect(assessHostAlerts(ok, NOW)).toEqual([]);
+    // an older container does not write since_utc: the latest attempt is the reference, as before
+    expect(assessHostAlerts(failing({}), NOW)).toEqual([]);
+    expect(codes(assessHostAlerts(failing({ last_attempt_utc: iso(30 * H) }), NOW))).toEqual(['no_offsite_26h']);
+    // garbage in since_utc is ignored, never an error
+    expect(assessHostAlerts(failing({ since_utc: 'yesterday' }), NOW)).toEqual([]);
+    expect(assessHostAlerts(failing({ since_utc: 12345 }), NOW)).toEqual([]);
+  });
   it('offsite_auth_expired: tylko error z klasą auth_expired', () => {
     const m = (cls: string | null, status = 'error') => base({ ...withComponents({ offsite: comp(status, iso(2 * H), 'Drive token expired or revoked') }), offsite: { last_attempt_utc: iso(3 * H), failure_class: cls } });
     const a = assessHostAlerts(m('auth_expired'), NOW);
