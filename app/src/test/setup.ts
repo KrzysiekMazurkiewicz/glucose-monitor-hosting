@@ -1,8 +1,13 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
 import { afterEach } from 'vitest';
+import { clearCachedPlans } from '@/features/pricing/plansCache';
 
-afterEach(() => cleanup());
+// the catalogue cache is module-level state (a visit within 5 minutes needs no request): every test starts from nothing, as every page load does
+afterEach(() => {
+  cleanup();
+  clearCachedPlans();
+});
 
 // jsdom gaps
 if (!window.matchMedia) {

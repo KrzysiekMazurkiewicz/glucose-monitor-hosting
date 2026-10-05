@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { isAbort, networkProblem, toProblem } from '@/api/problem';
+import { ApiError, isAbort, networkProblem, toProblem } from '@/api/problem';
 import { useApi } from '@/api/context';
 import type { GlucoApi } from '@/api/ports';
 import type { PlansCatalogDto, ProblemDetails } from '@/api/types';
@@ -8,27 +8,21 @@ import { local, readJson, writeJson } from '@/lib/storage';
 import { LAST_KNOWN_PLANS } from './lastKnownPlans';
 
 /**
- * Price block that never shows an error instead of prices (P1).
- * GET /v1/plans is cached for 5 minutes (memory + localStorage, same TTL as the backend's Cache-Control). A failed fetch
- * (network, 429, 5xx, no answer in time) falls back to the last successful answer, however old, and finally to the bundled snapshot.
- * `source` tells the UI whether to add "last known prices" – the catalogue itself is always there.
+ * The one place that reads GET /v1/plans (P1, N6): a 5-minute cache (memory + localStorage, same TTL as the backend's Cache-Control), one shared
+ * request for everybody who asks while it runs, a shape check of the answer and a time limit.
+ *  - `loadCatalogue` (the order, billing and panel screens, `usePlans`): the cache or the API; a failure is an error, never made-up prices.
+ *  - `loadPlans` (the price block of the public pages, `useCachedPlans`): the same, and a failed fetch (network, 429, 5xx, no answer in time)
+ *    falls back to the last successful answer, however old, and finally to the bundled snapshot – the block never shows an error instead of prices.
+ *    `source` tells the UI whether to add "last known prices" – the catalogue itself is always there.
  */
 export const PLANS_CACHE_KEY = 'gh-plans-cache';
 export const PLANS_TTL_MS = 5 * 60_000;
 /**
- * How long the price block waits for GET /v1/plans. An API that takes the connection and never answers must not leave "Loading plans…" on the page
- * for ever: after this the request is dropped (aborted) and the block shows the last known prices – the cache of any age, else the bundled snapshot –
- * with the "last known" note and a retry, like after any other failure.
+ * How long a screen waits for GET /v1/plans. An API that takes the connection and never answers must not leave "Loading plans…" on the page for
+ * ever: after this the request is dropped (aborted) and the answer is a network problem – for the price block the last known prices (the cache of
+ * any age, else the bundled snapshot) with the "last known" note and a retry, for the order and billing screens their error with a retry.
  */
 export const PLANS_TIMEOUT_MS = 5_000;
-
-/** the request ran out of time: a failure like any other for the price block, never taken for the caller giving up (an abort) */
-class PlansTimeoutError extends Error {
-  constructor() {
-    super('GET /v1/plans did not answer in time');
-    this.name = 'TimeoutError';
-  }
-}
 
 export type PlansSource = 'live' | 'cache' | 'stale' | 'bundled';
 
@@ -93,9 +87,9 @@ export function writeCachedPlans(data: PlansCatalogDto, now: number = Date.now()
 }
 
 /**
- * The request in flight, shared by everybody who asks while it runs: the landing page's price block and the parts of the page that name
- * the trial length mount together and must not send two requests. Tied to the api object, so a request of another api (another test,
- * another session) is never reused.
+ * The request in flight, shared by everybody who asks while it runs: the parts of one page that each read the catalogue (the price block, the
+ * trial length, the order steps, the billing screen, the entitlements) mount together and must not send a request each. Tied to the api object,
+ * so a request of another api (another test, another session) is never reused.
  */
 let inflight: { api: unknown; request: Promise<PlansCatalogDto> } | null = null;
 
@@ -104,7 +98,7 @@ function fetchCatalogue(api: Pick<GlucoApi, 'getPlans'>, force: boolean): Promis
   const ctl = new AbortController();
   const request: Promise<PlansCatalogDto> = new Promise<PlansCatalogDto>((resolve, reject) => {
     const timer = setTimeout(() => {
-      reject(new PlansTimeoutError());
+      reject(new ApiError(networkProblem())); // no answer in time: the server could not be reached, never taken for the caller giving up (an abort)
       ctl.abort(); // frees the connection of an answer nobody waits for any more
     }, PLANS_TIMEOUT_MS);
     let call: Promise<PlansCatalogDto>;
@@ -170,24 +164,40 @@ export function isFresh(c: CachedPlans | null, now: number = Date.now()): c is C
   return !!c && now - c.at >= 0 && now - c.at < PLANS_TTL_MS;
 }
 
+export interface LoadOptions {
+  signal?: AbortSignal;
+  /** skips the fresh-cache shortcut (a "retry") */
+  force?: boolean;
+  now?: () => number;
+}
+
 /**
- * The catalogue, from the freshest source that answers. `force` skips the fresh-cache shortcut (the "retry" button).
- * Never rejects: an abort is re-thrown so callers can ignore it, everything else degrades to a cached or bundled catalogue.
+ * The catalogue from the freshest source that answers: the cache while it is fresh, else the API (one request for everybody who asks, a time
+ * limit, a shape check – an answer that is no catalogue is a failure like any other: never cached, never rendered). A failure rejects with its
+ * error and an abort with an AbortError, so the caller decides what to show; `loadPlans` is the one that never rejects.
  */
-export async function loadPlans(api: Pick<GlucoApi, 'getPlans'>, o: { signal?: AbortSignal; force?: boolean; now?: () => number } = {}): Promise<PlansResult> {
+export async function loadCatalogue(api: Pick<GlucoApi, 'getPlans'>, o: LoadOptions = {}): Promise<{ data: PlansCatalogDto; source: 'live' | 'cache' }> {
   const now = o.now ?? Date.now;
   const cached = readCachedPlans();
   if (!o.force && isFresh(cached, now())) return { data: cached.data, source: 'cache' };
+  const data = await untilAborted(fetchCatalogue(api, !!o.force), o.signal);
+  if (!isPlansCatalog(data)) throw new Error('GET /v1/plans answered with something that is not a plan catalogue');
+  writeCachedPlans(data, now());
+  return { data, source: 'live' };
+}
+
+/**
+ * The catalogue for the price block, from the freshest source that answers. `force` skips the fresh-cache shortcut (the "retry" button).
+ * Never rejects: an abort is re-thrown so callers can ignore it, everything else degrades to a cached or bundled catalogue.
+ */
+export async function loadPlans(api: Pick<GlucoApi, 'getPlans'>, o: LoadOptions = {}): Promise<PlansResult> {
+  const lastGood = readCachedPlans(); // read first: a failed fetch falls back to what was known before it
   try {
-    const data = await untilAborted(fetchCatalogue(api, !!o.force), o.signal);
-    // an answer that is no catalogue is a failure like any other: never cached, never rendered
-    if (!isPlansCatalog(data)) throw new Error('GET /v1/plans answered with something that is not a plan catalogue');
-    writeCachedPlans(data, now());
-    return { data, source: 'live' };
+    return await loadCatalogue(api, o);
   } catch (e) {
     if (isAbort(e)) throw e;
-    const error = e instanceof PlansTimeoutError ? networkProblem() : toProblem(e);
-    if (cached) return { data: cached.data, source: 'stale', error };
+    const error = toProblem(e);
+    if (lastGood) return { data: lastGood.data, source: 'stale', error };
     return { data: LAST_KNOWN_PLANS, source: 'bundled', error };
   }
 }
