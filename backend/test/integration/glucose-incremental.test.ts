@@ -1,0 +1,406 @@
+import { randomUUID } from 'node:crypto';
+import { afterEach, describe, expect, it } from 'vitest';
+import { evaluateAlerts } from '../../src/services/alerts.js';
+import { FULL_EVERY_MS, forgetPollMemory, pollGlucose } from '../../src/services/glucose.js';
+import { createHarness, type Harness } from '../helpers/harness.js';
+import { ScriptedNightscout } from '../helpers/scripted-nightscout.js';
+
+/*
+ * Incremental Nightscout fetch (GL1) end to end: pollGlucose on a scripted Nightscout, the snapshot in glucose_snapshots, the archive
+ * and the alarm engine. The reference for "identical" is the full 24 h fetch of the same data: a twin instance whose process memory
+ * is forgotten before every tick (forgetPollMemory), so it always takes the full-window branch – the code path from before GL1.
+ */
+
+let h: Harness | undefined;
+afterEach(async () => { await h?.close(); h = undefined; forgetPollMemory(); });
+
+const MIN = 60_000;
+const DAY = 86_400_000;
+const iso = (t: number) => new Date(t).toISOString();
+const curve = (t: number) => 125 + 55 * Math.sin(t / 9_000_000) + 12 * Math.sin(t / 1_700_000);
+
+async function trial(hh: Harness) {
+  const u = await hh.signup();
+  const subdomain = `gi${Math.random().toString(36).slice(2, 8)}`;
+  const r = await hh.api('POST', '/v1/checkout', {
+    token: u.token, headers: { 'idempotency-key': randomUUID() },
+    body: { planId: 'trial-14d', subdomain, apiSecret: 'free-secret-1234567', method: 'card', settings: { units: 'mg/dl' } },
+  });
+  expect(r.status).toBe(202);
+  await hh.queue.drain();
+  return { ...u, subscriptionId: r.json.subscriptionId as string, instanceId: r.json.instanceId as string, subdomain };
+}
+
+const aapsStatus = (at: number, battery = 80) => ({
+  created_at: iso(at), device: 'openaps://AndroidAPS', uploader: { battery }, pump: { battery: { percent: 50 }, reservoir: 120 },
+  openaps: { iob: { iob: 1.1, timestamp: iso(at) }, suggested: { COB: 12, predBGs: { IOB: [140, 138, 136, 135, 134, 133, 132] } }, enacted: { rate: 0.6, duration: 30, timestamp: iso(at) } },
+});
+
+/**
+ * A CGM phone with AAPS behind every given subdomain (identical documents): a reading every 5 min (uploaded 30 s after its
+ * time) followed by a devicestatus; `paused` = no uploads (sensor gap). 24 h + 1 h of history at the start.
+ */
+class Phone {
+  next: number;
+  paused = false;
+  value: (t: number) => number = curve;
+  constructor(private ns: ScriptedNightscout, private subs: string[], now: number) {
+    const first = Math.floor((now - DAY - 60 * MIN) / (5 * MIN)) * 5 * MIN;
+    for (const s of subs) this.ns.addReadings(s, first, now - MIN, curve);
+    this.next = Math.floor((now - MIN) / (5 * MIN)) * 5 * MIN + 5 * MIN;
+    for (const s of subs) {
+      this.ns.addDeviceStatus(s, aapsStatus(now - 2 * MIN));
+      this.ns.addTreatment(s, { eventType: 'Sensor Start', created_at: iso(now - 2 * DAY) });
+      this.ns.addTreatment(s, { eventType: 'Meal Bolus', carbs: 50, insulin: 5, created_at: iso(now - 25 * 60 * MIN) }); // outside the window
+      this.ns.addTreatment(s, { eventType: 'Meal Bolus', carbs: 40, insulin: 4, created_at: iso(now - 9 * 60 * MIN) });
+      this.ns.addTreatment(s, { eventType: 'Temp Basal', absolute: 0.3, duration: 120, created_at: iso(now - DAY + 20 * MIN) }); // leaves the window
+      this.ns.addTreatment(s, { eventType: 'Exercise', duration: 40, created_at: iso(now - 5 * 60 * MIN) });
+      this.ns.addTreatment(s, { eventType: 'Temp Basal', absolute: 1.2, duration: 30, created_at: iso(now - 40 * MIN) });
+    }
+  }
+  upload(now: number) {
+    for (; this.next <= now - 30_000; this.next += 5 * MIN) {
+      if (this.paused) continue;
+      for (const s of this.subs) {
+        this.ns.addReadings(s, this.next, this.next, this.value);
+        this.ns.addDeviceStatus(s, aapsStatus(this.next + 20_000));
+      }
+    }
+  }
+  treatment(doc: Record<string, unknown>) { for (const s of this.subs) this.ns.addTreatment(s, doc); }
+}
+
+const snapshot = async (hh: Harness, instanceId: string) =>
+  (await hh.ctx.db.query('SELECT data FROM glucose_snapshots WHERE instance_id=$1', [instanceId])).rows[0]?.data;
+const archive = async (hh: Harness, instanceId: string) => ({
+  readings: (await hh.ctx.db.query('SELECT at, mgdl FROM glucose_readings WHERE instance_id=$1 ORDER BY at', [instanceId])).rows,
+  treatments: (await hh.ctx.db.query('SELECT at, kind, carbs, insulin, minutes, text FROM ns_treatments WHERE instance_id=$1 ORDER BY at, kind', [instanceId])).rows,
+  tempBasals: (await hh.ctx.db.query('SELECT at, rate, duration_min FROM ns_temp_basals WHERE instance_id=$1 ORDER BY at', [instanceId])).rows,
+});
+const alerts = async (hh: Harness, instanceId: string) => ({
+  log: (await hh.ctx.db.query('SELECT rule, at, value, status FROM alert_log WHERE instance_id=$1 ORDER BY id', [instanceId])).rows,
+  state: (await hh.ctx.db.query('SELECT rule, since, key FROM alert_state WHERE instance_id=$1 ORDER BY rule', [instanceId])).rows,
+});
+/** Nightscout requests of one subdomain since call index `from`, without the subdomain prefix */
+const callsOf = (ns: ScriptedNightscout, subdomain: string, from = 0) =>
+  ns.calls.slice(from).filter((c) => c.startsWith(`${subdomain} `)).map((c) => c.slice(subdomain.length + 1));
+const kindOf = (path: string) => (path.includes('count=60&') || path.includes('count=100&') ? 'incremental'
+  : path.includes('count=400&') || path.includes('count=300&') ? 'full' : path.startsWith('/api/v1/devicestatus') ? 'devicestatus' : 'other');
+
+/** pollGlucose for everyone; the reference twins forget their memory first (= full window, the pre-GL1 path) */
+async function tick(hh: Harness, phone: Phone | null, fullTwins: string[], minutes = 1) {
+  hh.clock.advance(minutes * MIN);
+  phone?.upload(hh.clock.now().getTime());
+  for (const id of fullTwins) forgetPollMemory(id);
+  const r = await pollGlucose(hh.ctx);
+  expect(r.failed).toBe(0);
+  return r;
+}
+
+async function setup(n = 1, env?: Record<string, string>) {
+  h = await createHarness(env ? { env } : {});
+  const ns = new ScriptedNightscout(h.clock);
+  h.ctx.nightscout = ns;
+  const people = [];
+  for (let i = 0; i < n; i++) people.push(await trial(h));
+  return { hh: h, ns, people };
+}
+
+describe('glucose: incremental Nightscout fetch (GL1)', () => {
+  it('first tick: full 24 h window; next tick: only from the newest known document ($gte, count 60 / 100) and devicestatus', async () => {
+    const { hh, ns, people: [a] } = await setup();
+    const phone = new Phone(ns, [a!.subdomain], hh.clock.now().getTime());
+    await tick(hh, phone, [], 0);
+    const now1 = hh.clock.now().getTime();
+    const first = callsOf(ns, a!.subdomain);
+    expect(first).toContain(`/api/v1/entries/sgv.json?count=400&find[date][$gte]=${now1 - DAY}`);
+    expect(first).toContain(`/api/v1/treatments.json?count=300&find[created_at][$gte]=${encodeURIComponent(iso(now1 - DAY))}`);
+    expect(first).toContain('/api/v1/devicestatus.json?count=5');
+    const s1 = await snapshot(hh, a!.instanceId);
+    const lastReading = s1.readings.at(-1)[0] as number;
+    const lastMarker = Math.max(s1.treatments.at(-1).at, s1.tempBasals.at(-1).at);
+
+    const mark = ns.calls.length;
+    await tick(hh, phone, []);
+    expect(callsOf(ns, a!.subdomain, mark)).toEqual([
+      `/api/v1/entries/sgv.json?count=60&find[date][$gte]=${lastReading}`,
+      `/api/v1/treatments.json?count=100&find[created_at][$gte]=${encodeURIComponent(iso(lastMarker))}`,
+      '/api/v1/devicestatus.json?count=5',
+    ]);
+    // the boundary reading came back and was not duplicated
+    const s2 = await snapshot(hh, a!.instanceId);
+    expect(new Set(s2.readings.map((r: number[]) => r[0])).size).toBe(s2.readings.length);
+  });
+
+  it('full window again: an hour after the last full one, after a failed fetch and after a restart (empty process memory)', async () => {
+    const { hh, ns, people: [a] } = await setup();
+    const phone = new Phone(ns, [a!.subdomain], hh.clock.now().getTime());
+    await tick(hh, phone, [], 0);
+    const kinds = (from: number) => callsOf(ns, a!.subdomain, from).map(kindOf);
+    let mark = ns.calls.length;
+    for (let i = 0; i < 58; i++) await tick(hh, phone, []);
+    expect(kinds(mark).filter((k) => k === 'full')).toEqual([]);
+    mark = ns.calls.length;
+    await tick(hh, phone, [], 2); // 60 min after the first tick
+    expect(kinds(mark).filter((k) => k === 'full')).toHaveLength(2);
+    expect(FULL_EVERY_MS).toBe(60 * MIN);
+
+    mark = ns.calls.length;
+    await tick(hh, phone, []);
+    expect(kinds(mark)).toEqual(['incremental', 'incremental', 'devicestatus']);
+    // Nightscout unreachable once ⇒ error stored, next tick full
+    ns.failing.add(a!.subdomain);
+    hh.clock.advance(MIN);
+    expect(await pollGlucose(hh.ctx)).toEqual({ polled: 0, failed: 1 });
+    ns.failing.delete(a!.subdomain);
+    mark = ns.calls.length;
+    await tick(hh, phone, []);
+    expect(kinds(mark)).toEqual(['full', 'full', 'devicestatus']);
+    // restart of the orchestrator = empty memory ⇒ full
+    mark = ns.calls.length;
+    await tick(hh, phone, []);
+    expect(kinds(mark)).toEqual(['incremental', 'incremental', 'devicestatus']);
+    forgetPollMemory();
+    mark = ns.calls.length;
+    await tick(hh, phone, []);
+    expect(kinds(mark)).toEqual(['full', 'full', 'devicestatus']);
+    // an error written by another process (error_at after fetched_at) ⇒ full as well
+    await hh.ctx.db.query('UPDATE glucose_snapshots SET error=$2, error_at=$3 WHERE instance_id=$1', [a!.instanceId, 'elsewhere', hh.clock.now()]);
+    mark = ns.calls.length;
+    await tick(hh, phone, []);
+    expect(kinds(mark)).toEqual(['full', 'full', 'devicestatus']);
+  });
+
+  it('snapshot, archive and alarms identical to the full fetch over 75 ticks: new readings, nothing new, readings leaving the window, duplicates, treatments, devicestatus, a low and a data gap', async () => {
+    const { hh, ns, people: [a, b] } = await setup(2);
+    const phone = new Phone(ns, [a!.subdomain, b!.subdomain], hh.clock.now().getTime());
+    const t0 = hh.clock.now().getTime();
+    // a low between minute 10 and 25 (urgent low at the bottom), then a 25 min sensor gap (no_data), then back to normal
+    phone.value = (t) => (t > t0 + 10 * MIN && t < t0 + 25 * MIN ? 48 + (t - t0 - 10 * MIN) / MIN : curve(t));
+    let incrementalTicks = 0;
+    for (let i = 0; i <= 75; i++) {
+      const mark = ns.calls.length;
+      if (i === 5) phone.treatment({ eventType: 'Meal Bolus', carbs: 30, insulin: 3, created_at: iso(hh.clock.now().getTime() + 30_000) });
+      if (i === 8) {
+        // a second document in the same millisecond as the newest known marker (another app, same instant)
+        const last = (await snapshot(hh, a!.instanceId)).treatments.at(-1).at as number;
+        phone.treatment({ eventType: 'Note', notes: 'juice', created_at: iso(last) });
+      }
+      if (i === 12) {
+        // the uploader re-sends the newest reading unchanged (Nightscout upserts it – nothing changes)
+        const [t, v] = (await snapshot(hh, a!.instanceId)).readings.at(-1);
+        for (const s of [a!.subdomain, b!.subdomain]) ns.addEntry(s, { sgv: v, date: t, dateString: iso(t), direction: 'Flat' });
+      }
+      if (i === 15) {
+        // a second source with the same date and another value replaces the newest reading
+        const [t] = (await snapshot(hh, a!.instanceId)).readings.at(-1);
+        for (const s of [a!.subdomain, b!.subdomain]) ns.addEntry(s, { sgv: 111, date: t, dateString: iso(t), direction: 'Flat' });
+      }
+      if (i === 30) phone.paused = true;
+      if (i === 55) phone.paused = false;
+      if (i === 50) phone.treatment({ eventType: 'Temp Basal', absolute: 0, duration: 60, created_at: iso(hh.clock.now().getTime()) });
+      await tick(hh, phone, [b!.instanceId], i === 0 ? 0 : 1);
+      if (callsOf(ns, a!.subdomain, mark).filter((k) => kindOf(k) === 'incremental').length === 2) incrementalTicks++;
+      await evaluateAlerts(hh.ctx);
+      const [sa, sb] = [await snapshot(hh, a!.instanceId), await snapshot(hh, b!.instanceId)];
+      expect(sa, `tick ${i}`).toEqual(sb);
+      expect(await archive(hh, a!.instanceId), `tick ${i}`).toEqual(await archive(hh, b!.instanceId));
+      expect(await alerts(hh, a!.instanceId), `tick ${i}`).toEqual(await alerts(hh, b!.instanceId));
+      expect(callsOf(ns, b!.subdomain, mark).map(kindOf).filter((k) => k === 'incremental')).toEqual([]);
+    }
+    // the comparison is not vacuous: A really went incremental, and the alarms really fired
+    expect(incrementalTicks).toBeGreaterThan(65);
+    const rules = (await alerts(hh, a!.instanceId)).log.map((r: { rule: string }) => r.rule);
+    expect(rules).toEqual(expect.arrayContaining(['low', 'urgent_low', 'no_data']));
+  });
+
+  it('readings sent back-dated (older than the newest known: Libre / xDrip backfill) and deleted older readings wait for the hourly full window – documented gap', async () => {
+    const { hh, ns, people: [a, b] } = await setup(2);
+    const phone = new Phone(ns, [a!.subdomain, b!.subdomain], hh.clock.now().getTime());
+    const both = [a!.subdomain, b!.subdomain];
+    // a hole 3 h ago, filled later by the uploader
+    const hole = Math.floor((hh.clock.now().getTime() - 3 * 60 * MIN) / (5 * MIN)) * 5 * MIN;
+    const gone = hole - 60 * MIN;
+    for (const s of both) ns.remove(s, 'entries', (d) => d.date === hole);
+    await tick(hh, phone, [b!.instanceId], 0);
+    for (let i = 0; i < 30; i++) await tick(hh, phone, [b!.instanceId]);
+    for (const s of both) {
+      ns.addEntry(s, { sgv: 77, date: hole, dateString: iso(hole), direction: 'Flat' });
+      ns.remove(s, 'entries', (d) => d.date === gone);
+    }
+    await tick(hh, phone, [b!.instanceId]);
+    const has = async (id: string, t: number) => (await snapshot(hh, id)).readings.some((r: number[]) => r[0] === t);
+    expect([await has(b!.instanceId, hole), await has(b!.instanceId, gone)]).toEqual([true, false]);
+    // incremental `date >= newest known` sees neither the back-dated reading nor the deletion of an older one
+    expect([await has(a!.instanceId, hole), await has(a!.instanceId, gone)]).toEqual([false, true]);
+    for (let i = 0; i < 28; i++) await tick(hh, phone, [b!.instanceId]);
+    expect(await has(a!.instanceId, hole)).toBe(false);
+    await tick(hh, phone, [b!.instanceId]); // 60 min after the first full window
+    expect([await has(a!.instanceId, hole), await has(a!.instanceId, gone)]).toEqual([true, false]);
+    expect(await snapshot(hh, a!.instanceId)).toEqual(await snapshot(hh, b!.instanceId));
+  });
+
+  it('readings delivered late but newer than the newest known (phone back in range) are caught at once', async () => {
+    const { hh, ns, people: [a, b] } = await setup(2);
+    const phone = new Phone(ns, [a!.subdomain, b!.subdomain], hh.clock.now().getTime());
+    await tick(hh, phone, [b!.instanceId], 0);
+    phone.paused = true;
+    for (let i = 0; i < 20; i++) await tick(hh, phone, [b!.instanceId]);
+    // the phone uploads the cached 20 minutes at once
+    const last = (await snapshot(hh, a!.instanceId)).readings.at(-1)[0] as number;
+    for (let t = last + 5 * MIN; t <= hh.clock.now().getTime() - MIN; t += 5 * MIN) {
+      for (const s of [a!.subdomain, b!.subdomain]) ns.addReadings(s, t, t, curve);
+    }
+    phone.paused = false;
+    const mark = ns.calls.length;
+    await tick(hh, phone, [b!.instanceId]);
+    expect(callsOf(ns, a!.subdomain, mark).map(kindOf)).toEqual(['incremental', 'incremental', 'devicestatus']);
+    expect(await snapshot(hh, a!.instanceId)).toEqual(await snapshot(hh, b!.instanceId));
+    expect((await snapshot(hh, a!.instanceId)).readings.at(-1)[0]).toBeGreaterThan(last + 15 * MIN);
+  });
+
+  it('every doubt ⇒ full window in the same tick: gap larger than count, Nightscout ignoring the filter, newest reading deleted, snapshot changed outside', async () => {
+    const { hh, ns, people: [a, b] } = await setup(2);
+    const phone = new Phone(ns, [a!.subdomain, b!.subdomain], hh.clock.now().getTime());
+    await tick(hh, phone, [b!.instanceId], 0);
+    await tick(hh, phone, [b!.instanceId]);
+    const same = async () => expect(await snapshot(hh, a!.instanceId)).toEqual(await snapshot(hh, b!.instanceId));
+    // without the 14-day statistics / profile requests (every 30 min, unchanged by GL1)
+    const kinds = (from: number) => callsOf(ns, a!.subdomain, from).map(kindOf).filter((k) => k !== 'other');
+
+    // 60+ new readings since the last tick (e.g. a second uploader every 30 s while the instance was skipped): count reached ⇒ full
+    const now = hh.clock.now().getTime();
+    for (const s of [a!.subdomain, b!.subdomain]) {
+      for (let t = now + 15_000; t <= now + 35 * MIN; t += 30_000) ns.addEntry(s, { sgv: Math.round(curve(t)), date: t, dateString: iso(t), direction: 'Flat' });
+    }
+    let mark = ns.calls.length;
+    await tick(hh, phone, [b!.instanceId], 36);
+    expect(kinds(mark)).toEqual(['incremental', 'incremental', 'devicestatus', 'full']);
+    await same();
+
+    // Nightscout returns the newest `count` documents without applying find[...]: both streams fall back to the full window
+    ns.ignoreFilters.add(a!.subdomain);
+    mark = ns.calls.length;
+    await tick(hh, phone, [b!.instanceId]);
+    expect(kinds(mark)).toEqual(['incremental', 'incremental', 'devicestatus', 'full', 'full']);
+    expect((await snapshot(hh, a!.instanceId)).readings).toEqual((await snapshot(hh, b!.instanceId)).readings);
+    // (a filter-less full window also lets in a temp basal created before the window – as before GL1; the next tick trims it)
+    ns.ignoreFilters.delete(a!.subdomain);
+    await tick(hh, phone, [b!.instanceId]);
+    await same();
+
+    // the newest reading deleted in Nightscout
+    await tick(hh, phone, [b!.instanceId], 5);
+    const newest = (await snapshot(hh, a!.instanceId)).readings.at(-1)[0] as number;
+    for (const s of [a!.subdomain, b!.subdomain]) ns.remove(s, 'entries', (d) => d.date === newest);
+    mark = ns.calls.length;
+    await tick(hh, phone, [b!.instanceId]);
+    expect(kinds(mark)).toEqual(['incremental', 'incremental', 'devicestatus', 'full']);
+    await same();
+    expect((await snapshot(hh, a!.instanceId)).readings.some((r: number[]) => r[0] === newest)).toBe(false);
+
+    // someone rewrote the snapshot (not what this process wrote) ⇒ full, the rewrite does not survive
+    await hh.ctx.db.query(`UPDATE glucose_snapshots SET data = jsonb_set(data, '{readings,0,1}', '42') WHERE instance_id=$1`, [a!.instanceId]);
+    mark = ns.calls.length;
+    await tick(hh, phone, [b!.instanceId]);
+    expect(kinds(mark)).toEqual(['full', 'full', 'devicestatus']);
+    await same();
+  });
+
+  it('dense stream (1-minute CGM, more than 400 readings a day): the full fetch is itself cut to 400, so it stays full every tick', async () => {
+    const { hh, ns, people: [a, b] } = await setup(2);
+    const now = hh.clock.now().getTime();
+    for (const s of [a!.subdomain, b!.subdomain]) {
+      ns.addReadings(s, now - DAY, now - MIN, curve, 1);
+      ns.addDeviceStatus(s, aapsStatus(now - MIN));
+    }
+    for (let i = 0; i < 5; i++) {
+      for (const s of [a!.subdomain, b!.subdomain]) ns.addReadings(s, hh.clock.now().getTime(), hh.clock.now().getTime(), curve);
+      const mark = ns.calls.length;
+      await tick(hh, null, [b!.instanceId], i === 0 ? 0 : 1);
+      expect(callsOf(ns, a!.subdomain, mark).map(kindOf).slice(0, 1)).toEqual(['full']);
+      expect(await snapshot(hh, a!.instanceId)).toEqual(await snapshot(hh, b!.instanceId));
+    }
+    expect((await snapshot(hh, a!.instanceId)).readings).toHaveLength(400);
+  });
+
+  it('a reading dated in the future (phone clock ahead) does not hide the next readings', async () => {
+    const { hh, ns, people: [a, b] } = await setup(2);
+    const phone = new Phone(ns, [a!.subdomain, b!.subdomain], hh.clock.now().getTime());
+    await tick(hh, phone, [b!.instanceId], 0);
+    const future = hh.clock.now().getTime() + 2 * 60 * MIN;
+    for (const s of [a!.subdomain, b!.subdomain]) ns.addReadings(s, future, future, () => 222);
+    for (let i = 0; i < 12; i++) {
+      await tick(hh, phone, [b!.instanceId]);
+      expect(await snapshot(hh, a!.instanceId)).toEqual(await snapshot(hh, b!.instanceId));
+    }
+    const readings = (await snapshot(hh, a!.instanceId)).readings as number[][];
+    expect(readings.at(-1)![0]).toBe(future);
+    expect(readings.filter((r) => r[0] > future - 2 * 60 * MIN && r[0] < future).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('reading therapy switched on ⇒ full window: temp basals of the last 24 h appear at once, as with the full fetch', async () => {
+    const { hh, ns, people: [a, b] } = await setup(2);
+    const phone = new Phone(ns, [a!.subdomain, b!.subdomain], hh.clock.now().getTime());
+    for (const p of [a!, b!]) await hh.ctx.db.query('INSERT INTO instance_prefs(instance_id, read_therapy) VALUES ($1, false) ON CONFLICT (instance_id) DO UPDATE SET read_therapy=false', [p.instanceId]);
+    await tick(hh, phone, [b!.instanceId], 0);
+    await tick(hh, phone, [b!.instanceId]);
+    expect((await snapshot(hh, a!.instanceId)).tempBasals).toEqual([]);
+    await hh.ctx.db.query('UPDATE instance_prefs SET read_therapy=true WHERE instance_id = ANY($1::uuid[])', [[a!.instanceId, b!.instanceId]]);
+    const mark = ns.calls.length;
+    await tick(hh, phone, [b!.instanceId]);
+    expect(callsOf(ns, a!.subdomain, mark).map(kindOf).slice(0, 2)).toEqual(['full', 'full']);
+    expect((await snapshot(hh, a!.instanceId)).tempBasals.length).toBeGreaterThan(0);
+    expect(await snapshot(hh, a!.instanceId)).toEqual(await snapshot(hh, b!.instanceId));
+    expect(await archive(hh, a!.instanceId)).toEqual(await archive(hh, b!.instanceId));
+  });
+
+  it('metric: one log line per tick with the Nightscout requests split into full / incremental / devicestatus / stats / backfill', async () => {
+    const { hh, ns, people: [a] } = await setup();
+    const lines: Record<string, any>[] = [];
+    hh.ctx.log = { ...hh.ctx.log, info: (obj: unknown, msg?: string) => { if (msg === 'glucose poll: nightscout requests') lines.push(obj as Record<string, any>); } };
+    const phone = new Phone(ns, [a!.subdomain], hh.clock.now().getTime());
+    await tick(hh, phone, [], 0);
+    await tick(hh, phone, []);
+    expect(lines).toHaveLength(2);
+    // first tick: 2 full + devicestatus + 14-day stats (1 entries + 4 device ages) + profile + 90-day archive (2)
+    expect(lines[0]).toMatchObject({ task: 'glucose', instances: 1, polled: 1, failed: 0, requests: 11, full: 2, incremental: 0, devicestatus: 1, stats: 6, backfill: 2, fallbacks: {} });
+    expect(lines[1]).toMatchObject({ requests: 3, full: 0, incremental: 2, devicestatus: 1, stats: 0, backfill: 0 });
+    expect(lines[1]!.docs).toBeLessThan(10);
+    expect(lines.reduce((s, l) => s + l.requests, 0)).toBe(ns.calls.length);
+  });
+
+  it('acceptance (10 instances × 60 ticks): requests and documents before / after', async () => {
+    const run = async (incremental: boolean) => {
+      const { hh, ns, people } = await setup(10, { NODE_MEMORY_MB: '6000' });
+      const sum: Record<string, number> = { requests: 0, full: 0, incremental: 0, devicestatus: 0, stats: 0, backfill: 0, docs: 0, fallbacks: 0 };
+      hh.ctx.log = {
+        ...hh.ctx.log,
+        info: (obj: any, msg?: string) => {
+          if (msg !== 'glucose poll: nightscout requests') return;
+          for (const k of Object.keys(sum)) sum[k]! += k === 'fallbacks' ? Object.values(obj.fallbacks as Record<string, number>).reduce((s, x) => s + x, 0) : obj[k];
+        },
+      };
+      const phone = new Phone(ns, people.map((p) => p.subdomain), hh.clock.now().getTime());
+      for (let i = 0; i < 60; i++) {
+        if (i === 20) phone.treatment({ eventType: 'Meal Bolus', carbs: 30, insulin: 3, created_at: iso(hh.clock.now().getTime()) });
+        if (!incremental) forgetPollMemory();
+        const r = await tick(hh, phone, [], i === 0 ? 0 : 1);
+        expect(r.polled).toBe(10);
+      }
+      expect(sum.requests).toBe(ns.calls.length);
+      await hh.close();
+      h = undefined;
+      return sum;
+    };
+    const before = await run(false);
+    const after = await run(true);
+    console.log('GL1 acceptance (10 instances × 60 ticks)', JSON.stringify({ before, after }));
+    // 3 requests per instance per tick stay (entries, treatments, devicestatus every tick – alarm latency unchanged) …
+    expect(before).toMatchObject({ full: 1200, incremental: 0, devicestatus: 600, stats: 120, backfill: 20 });
+    expect(after).toMatchObject({ full: 10 * 2, incremental: 1180, devicestatus: 600, stats: 120, backfill: 20, fallbacks: 0 });
+    expect(after.requests).toBe(before.requests);
+    // … but the full window (the expensive part) runs once instead of 60 times per instance, and Nightscout returns far fewer documents
+    expect(after.docs).toBeLessThan(before.docs / 5);
+  });
+});
