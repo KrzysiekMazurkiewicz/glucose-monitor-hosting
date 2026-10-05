@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -34,6 +34,7 @@ test.beforeAll(async () => {
 
 test.afterAll(() => {
   server?.kill();
+  if (outDir) rmSync(outDir, { recursive: true, force: true }); // the build went to a mkdtemp directory of the OS: nothing else removes it
 });
 
 const problem = (status: number, code: string) => ({ status, contentType: 'application/problem+json', body: JSON.stringify({ type: `https://glucohost.example/problems/${code}`, title: code, status, code }) });
