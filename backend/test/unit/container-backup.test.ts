@@ -4,11 +4,11 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
-  googleDriveNotConfigured,
   isHostBackupStale,
   mapBackup,
   mapLastRequest,
   mapLastRun,
+  offsiteNotConfigured,
   readHostManifest,
 } from '../../src/backup/host-manifest.js';
 import {
@@ -30,6 +30,10 @@ import {
   type Layout,
 } from '../helpers/backup-container.js';
 
+// The off-site job refuses to start a copy shortly before the nightly backup (00:15): the scripts read the clock from HM_NOW when it is set,
+// so that no test depends on the time of day it happens to run at.
+process.env.HM_NOW = '1200';
+
 describe('kontener backupu: backup.sh i manifest panelu', () => {
   it('sukces, błąd (nie „aktualna”), powrót, ostatniej kopii nie usuwa, bez sekretów w wyjściu', async () => {
     const L = layout();
@@ -45,17 +49,17 @@ describe('kontener backupu: backup.sh i manifest panelu', () => {
       expect(m.last_run?.kind).toBe(m.backups[0]?.kind);
       expect(['daily', 'weekly', 'monthly']).toContain(m.last_run?.kind);
       expect(m.last_run?.status).toBe('ok');
-      expect(m.storage).toMatchObject({ external_disk: 'ok', google_drive: 'ok' });
+      expect(m.storage).toMatchObject({ external_disk: 'ok', offsite: 'ok' });
       const raw = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
         components: Record<string, { status: string; last_ok_utc: string | null; detail: string | null }>;
       };
-      for (const code of ['postgres', 'mongo', 'config', 'local_disk', 'google_drive']) {
+      for (const code of ['postgres', 'mongo', 'config', 'local_disk', 'offsite']) {
         expect(raw.components[code]?.status, code).toBe('ok');
         expect(raw.components[code]?.last_ok_utc, code).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
       }
       expect(raw.components.restore_test).toEqual({ status: 'never_run', last_ok_utc: null, detail: null });
       expect(JSON.stringify(raw.components)).not.toContain(CANARY);
-      const panel = mapBackup(m.backups[0]!, googleDriveNotConfigured(m));
+      const panel = mapBackup(m.backups[0]!, offsiteNotConfigured(m));
       expect(panel.status).toBe('ok');
       expect(panel.targets.map((t) => t.status)).toEqual(['ok', 'ok']);
       expect(isHostBackupStale(m, new Date())).toBe(false);
@@ -112,8 +116,13 @@ describe('kontener backupu: backup.sh i manifest panelu', () => {
         { id: second, short_id: second.slice(0, 8), time: '2026-10-03T01:00:00.123456789+00:00', tags: ['daily'], summary: { total_bytes_processed: 11 } },
       ]));
       writeFileSync(join(L.ctl, 'requests', `delete-${second.slice(0, 8)}.json`), '{}\n');
+      const logBeforeDelete = readFileSync(join(L.stubState, 'log'), 'utf8').length;
       const removed = run(L, 'requests.sh');
       expect(removed.status, `${removed.stdout}\n${removed.stderr}`).toBe(0);
+      // „Usuń” w panelu dotyka tylko dysku: kopii poza urządzeniem nie kasuje, usuwa ją wyłącznie jej własna retencja
+      const deleteCalls = readFileSync(join(L.stubState, 'log'), 'utf8').slice(logBeforeDelete).split('\n').filter((l) => l.startsWith('-r '));
+      expect(deleteCalls.some((l) => l.startsWith(`-r ${join(L.disk, 'restic')} `) && l.includes(` forget ${second}`))).toBe(true);
+      expect(deleteCalls.filter((l) => l.startsWith('-r rclone:') && /\s(forget|prune)\s/.test(l))).toEqual([]);
       const afterDelete = await readHostManifest(manifestPath);
       expect(mapLastRequest(afterDelete.last_request)).toMatchObject({ type: 'delete', status: 'ok', id: second.slice(0, 8) });
       const left = JSON.parse(readFileSync(join(L.stubState, 'snap-a.json'), 'utf8')) as { id: string }[];
@@ -188,7 +197,7 @@ describe('kontener backupu: pliki Mongo dla mongosh i mongodump', () => {
 });
 
 describe('kontener backupu: status elementów', () => {
-  it('bez rclone.conf Google Drive jest disabled, a nieudany mongo nie udaje sukcesu', () => {
+  it('bez rclone.conf kopia poza urządzeniem jest disabled, a nieudany mongo nie udaje sukcesu', () => {
     const L = layout();
     try {
       rmSync(join(L.secrets, 'rclone.conf'));
@@ -197,10 +206,11 @@ describe('kontener backupu: status elementów', () => {
       const raw = JSON.parse(readFileSync(join(L.ctl, 'state', 'manifest.json'), 'utf8')) as {
         components: Record<string, { status: string; detail: string | null }>;
       };
-      expect(raw.components.google_drive).toMatchObject({ status: 'disabled', detail: 'brak rclone.conf' });
+      expect(raw.components.offsite).toMatchObject({ status: 'disabled', detail: 'rclone.conf missing' });
+      expect(raw.components).not.toHaveProperty('google_drive');
       expect(raw.components.postgres.status).toBe('ok');
       expect(raw.components.restore_test.status).toBe('never_run');
-      assertNoSecrets(`${offsite.stdout}\n${offsite.stderr}\n${JSON.stringify(raw.components)}`, 'disabled drive');
+      assertNoSecrets(`${offsite.stdout}\n${offsite.stderr}\n${JSON.stringify(raw.components)}`, 'disabled off-site copy');
     } finally {
       rmSync(L.root, { recursive: true, force: true });
     }
@@ -220,7 +230,7 @@ describe('kontener backupu: status elementów', () => {
       expect(raw.components.local_disk.status).toBe('never_run');
       expect(raw.components.config.status).toBe('never_run');
       expect(raw.components.restore_test.status).toBe('never_run');
-      expect(raw.components.google_drive.status).not.toBe('ok');
+      expect(raw.components.offsite.status).not.toBe('ok');
       assertNoSecrets(`${bad.stdout}\n${bad.stderr}\n${JSON.stringify(raw)}`, 'mongo error');
     } finally {
       rmSync(L.root, { recursive: true, force: true });

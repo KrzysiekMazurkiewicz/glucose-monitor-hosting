@@ -111,7 +111,7 @@ Przed zmianą skrypt sprawdza, że kontener jest zdrowy i nie robi właśnie kop
 
 Oczekiwane: `healthy`, kopia ze statusem `ok` i nowym `snapshot`, w manifeście elementy `postgres`, `mongo`, `config` i `local_disk`. Pierwsza kopia nowej wersji jest większa i dłuższa niż dotychczasowe (dochodzi cały katalog stosu), skrypt wypisuje rozmiar przed i po. Kody wyjścia: 0 dobrze, 1 STOP (nic nie zostało zmienione), 2 po wdrożeniu coś nie działa (rozważ cofnięcie), 3 kopia nie skończyła się w limicie czasu (sprawdź później: `MODE=verify`).
 
-Dwa stany są po tym kroku normalne i nie są błędem wdrożenia: `google_drive` jako `disabled` (brak `secrets/rclone.conf`) i `restore_test` jako `never_run` (test odtworzenia startuje w niedzielę o 5:30). Panel pokaże wtedy „niegotowe" z tych dwóch powodów. Natomiast `config` jako `error` z tekstem „w .env brakuje: ..." to prawdziwa luka: w `.env` brakuje klucza (np. `ENCRYPTION_KEY`), a kopia bez niego nie wystarczy do odtworzenia. Skrypt wypisuje wtedy tylko nazwy brakujących kluczy, nigdy wartości.
+Dwa stany są po tym kroku normalne i nie są błędem wdrożenia: `offsite` jako `disabled` (brak `secrets/rclone.conf`; kopia poza urządzeniem dawniej nazywała się `google_drive`, API czyta obie nazwy) i `restore_test` jako `never_run` (do pierwszego testu odtworzenia z kopii poza urządzeniem; niedzielne 5:30 to tylko kontrola integralności). Panel pokaże wtedy „niegotowe" z tych dwóch powodów. Kolejność dla kopii poza urządzeniem: najpierw ten krok (kontener), dopiero potem `rclone.conf`, bo tryb deploy zleca ręczną kopię, a z `rclone.conf` byłaby to pierwsza wysyłka na Drive (kod wyjścia 3 po 15 min znaczy tylko „jeszcze trwa"). Natomiast `config` jako `error` z tekstem „w .env brakuje: ..." to prawdziwa luka: w `.env` brakuje klucza (np. `ENCRYPTION_KEY`), a kopia bez niego nie wystarczy do odtworzenia. Skrypt wypisuje wtedy tylko nazwy brakujących kluczy, nigdy wartości.
 
 Sam odczyt stanu, bez zmian (z `RUN_NOW=1` zleca przy okazji kopię):
 
@@ -125,7 +125,7 @@ Wykonuje QA albo wykonawca po kroku 7, w przeglądarce na `http://192.168.68.140
 
 1. Strona główna i cennik: marka GlucareHub, plany z cenami i funkcjami takimi, jak w panelu admina (bez dodatkowych punktów, które pokazywał stary front po migracji 030).
 2. Konto testowe na planie darmowym: menu konta pokazuje tylko ekrany z planu, a niewykupione ekrany mają zachętę do zmiany planu.
-3. Panel admina, zakładka Kopie zapasowe: widoczna karta „Gotowość odtworzenia". Stan „niegotowe" jest oczekiwany do czasu kroku 8, a po nim nadal, dopóki nie ma kopii zewnętrznej (`rclone.conf`) i pierwszego testu odtworzenia.
+3. Panel admina, zakładka Kopie zapasowe: widoczna karta „Gotowość odtworzenia". Stan „niegotowe" jest oczekiwany do czasu kroku 8, a po nim nadal, dopóki nie ma kopii poza urządzeniem (`rclone.conf`) i pierwszego testu odtworzenia z niej.
 4. Nowa instancja (konto testowe, plan darmowy): powstaje, adres `nazwa-gh.xyz-365.com` odpowiada (200 albo 401 na `/api/v1/status`), mail „instancja gotowa" ma markę GlucareHub.
 5. Istniejące instancje (`ns-antekk`, `ns-m2lmajaloop`, `ns-patrycja`, `ns-test111`) nadal działają pod dotychczasowymi adresami.
 
@@ -165,5 +165,5 @@ ssh -o ServerAliveInterval=30 $Q "MODE=rollback sh -s" < $R/08-kopie-zapasowe.sh
 - Menu konta ukrywa ekrany niewykupione w planie tylko w interfejsie. API ich nie blokuje (decyzja do podjęcia osobno).
 - Limity globalne w panelu (`buildsPerDay`, `apkFiles`, `fileDays` i inne) działają wstecz na wszystkich, także na kupujących. To luka względem zasady „nie zabieramy do końca umowy", do zrobienia w kolejnym kroku.
 - Zachowane funkcje znikają na stałe po braku płatności, także po spóźnionej płatności.
-- Kopia na Google Drive nie jest skonfigurowana (brak `secrets/rclone.conf`), a pierwszy test odtworzenia ruszy w niedzielę o 5:30, więc karta „Gotowość odtworzenia" zostaje „niegotowe" z tych dwóch powodów.
+- Kopia poza urządzeniem (Google Drive) wymaga `secrets/rclone.conf`, a „Gotowe do odtworzenia" zapali się dopiero po pierwszym teście odtworzenia z tej kopii (drill), więc do tego czasu karta „Gotowość odtworzenia" zostaje „niegotowe".
 - `restore:instances` było testowane tylko na atrapach (nie z prawdziwym Mongo i docker-guardem). Pierwsze użycie zawsze od podglądu.

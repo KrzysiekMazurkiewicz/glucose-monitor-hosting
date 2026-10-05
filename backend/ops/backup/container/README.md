@@ -74,7 +74,9 @@ Hasła baz nie są w `pg.env` ani w `mongo.env`. Te dwa pliki to parametry poł�
 | `restic.pass` | — (wygeneruj lokalnie, nie trzymaj wzoru z hasłem) | hasło repozytoriów restic. Kontener czyta je jako `RESTIC_PASSWORD_FILE`. Nie ustawiaj `RESTIC_PASSWORD`. |
 | `pg.env` | `pg.env.example` | `PGHOST=postgres`, port, użytkownik, baza, ścieżka `PGPASSFILE`. Bez hasła. |
 | `mongo.env` | `mongo.env.example` | `MONGO_HOST=mongo` i reszta bez hasła. |
-| `rclone.conf` | `rclone.conf.example` | remote `gdrive`. Bez tego pliku Google Drive jest `not_configured` (kopia na dysk i tak powstaje). |
+| `rclone.conf` | `rclone.conf.example` | remote `gdrive` (Google Drive; instrukcja: [`../../../docs/OFFSITE-GOOGLE-DRIVE.md`](../../../docs/OFFSITE-GOOGLE-DRIVE.md)). Bez tego pliku kopia poza urządzeniem jest wyłączona (`offsite` = `disabled`, `storage.offsite` = `not_configured`); kopia na dysk i tak powstaje. |
+| `offsite.env` | `offsite.env.example` | opcjonalne ustawienia kopii poza urządzeniem BEZ sekretów (rodzaj, etykieta, retencja B, limit wysyłania, limit czasu). Czytany przez `sed`, nigdy nie `source`. Plik wygrywa ze zmienną środowiska o tej samej nazwie. |
+| `hc.copy.url`, `hc.drill.url` | `hc.copy.url.example`, `hc.drill.url.example` | opcjonalny adres pingu (healthchecks.io): po udanej kopii poza urządzeniem (okres 24 h + 2 h) i po udanym teście odtworzenia (7 dni + 1 dzień). Adres to sekret: trafia tylko do pliku konfiguracyjnego `curl -K` (0600, kasowanego od razu), nigdy do argv, logu ani manifestu. Brak pliku = brak pingu. |
 | `alert.to`, `resend.key` | — | opcjonalny mail z kontenera. Brak plików = alarm tylko w `alarms` manifestu i w panelu (`BACKUP_ALERT_EMAIL`). |
 
 `pg_dump` i `mongodump` łączą się po sieci compose (`postgres` / `mongo` na `glucohost-staging-back`). Hasło nie wchodzi do argumentów tych programów: Postgres przez `PGPASSFILE`, Mongo przez plik konfiguracyjny pisany z `mongo.pass`.
@@ -83,9 +85,11 @@ Hasła baz nie są w `pg.env` ani w `mongo.env`. Te dwa pliki to parametry poł�
 
 ## Harmonogram (Europe/Warsaw)
 
-- 01:00 codziennie: kopia. Tagi: `daily`, w niedzielę także `weekly`, 1. dnia miesiąca także `monthly`. Potem kopia repozytorium na Google Drive (`restic copy`) i retencja **7 dziennych / 4 tygodniowe / 6 miesięcznych**. `prune` w niedzielę.
+- 01:00 codziennie: kopia. Tagi: `daily`, w niedzielę także `weekly`, 1. dnia miesiąca także `monthly`. Potem, w tym samym przebiegu, kopia poza urządzeniem (`offsite.sh`: wybrane migawki `restic copy` A -> B, szczegóły niżej) i retencja dysku **7 dziennych / 4 tygodniowe / 6 miesięcznych** (`prune` dysku w niedzielę). Retencja kopii poza urządzeniem (**14 dziennych / 4 tygodniowe / 3 miesięczne**, `forget` bez `--prune`) biegnie tylko w tym nocnym przebiegu i tylko po udanym `copy`.
 - co minutę: zlecenia panelu. „Zrób kopię teraz” startuje w tej minucie.
-- co godzinę o :05: alarm, gdy brak udanej kopii dłużej niż 26 h, brak znacznika dysku albo ostatni test odtworzenia się nie udał.
+- co godzinę o :05: alarm (nazwy trafiają do `alarms` w manifeście; mail o braku udanej kopii dłużej niż 26 h, braku znacznika dysku i o nieudanej kontroli integralności wysyła kontener, a o kopii poza urządzeniem wyłącznie API).
+- co godzinę o :35, w godzinach 2-23: `offsite.sh sync`, dosyłanie. Gdy kopia poza urządzeniem czegoś nie dostała (nieudana noc, brak łącza, wygasły token), próbuje jeszcze raz; gdy niczego nie brakuje, sprawdza tylko konto (`rclone about`), więc wygasły token widać w ciągu godziny, nie dopiero następnej nocy. W oknie 00:15-01:40 nic nie robi, a wysyłanie poza nocnym przebiegiem kończy się przed 00:15 (nocna kopia o 01:00 musi zastać wolną blokadę).
+- niedziela 03:30: `offsite.sh prune` (limit 90 min): usuwa z kopii poza urządzeniem dane, do których nie odwołuje się żadna migawka, i zapisuje rozmiar repozytorium oraz kwotę konta.
 - niedziela 05:30: kontrola integralności lokalnej kopii (`restic check --read-data-subset=10%` na dysku, odtworzenie do tymczasowego Postgresa + `mongorestore --dryRun`); wynik trafia do `last_integrity_check` i nie zapisuje `components.restore_test` ani `last_restore_test` (te należą do testu odtworzenia z kopii poza urządzeniem).
 
 „Usuń” nie skasuje ostatniej kopii, która została na dysku.
@@ -94,11 +98,26 @@ Hasła baz nie są w `pg.env` ani w `mongo.env`. Te dwa pliki to parametry poł�
 
 Plik jest zgodny ze schematem `HostBackupManifest` (Ajv w API). Zapis jest atomowy (plik tymczasowy w `state/` + `mv`).
 
-Po kopii zakończonej błędem `last_run.status` = `error`, a `generated_at` = `null`. Parser panelu traktuje `generated_at: null` jako kopię nieaktualną, także gdy w `backups` została wcześniejsza kopia z celem `ok`. Pigułka nie pokazuje wtedy „Aktualna”. Udany następny przebieg ustawia `generated_at` i status `ok` albo `partial` (dysk udał się, Google Drive nie).
+Po kopii zakończonej błędem `last_run.status` = `error`, a `generated_at` = `null`. Parser panelu traktuje `generated_at: null` jako kopię nieaktualną, także gdy w `backups` została wcześniejsza kopia z celem `ok`. Pigułka nie pokazuje wtedy „Aktualna”. Udany następny przebieg ustawia `generated_at` i status `ok` albo `partial` (dysk udał się, kopia poza urządzeniem nie). Każdy przebieg (także nieudany i przerwany) dopisuje wpis do `runs[]` (`kind`, `started_utc`, `finished_utc`, `status`, `offsite`; najwyżej 14, najnowszy na końcu): z niego API liczy „kopia częściowa dwie noce z rzędu”. Późniejsze dosyłanie nie zmienia wpisów: wpis mówi, jak skończyła się tamta noc.
 
-`components` opisuje `postgres`, `mongo`, `config`, `local_disk`, `google_drive` i `restore_test` (`ok`, `error`, `disabled`, `never_run`). Bez `rclone.conf` Google Drive jest `disabled`, nie `ok`. `restore_test` zostaje `never_run`, dopóki nie skończy się `restore-test.sh`. Skrypt nie wpisuje `ready` — to liczy API. Procedura po utracie NAS-a: [`../RUNBOOK-ODTWARZANIE.md`](../RUNBOOK-ODTWARZANIE.md).
+`components` opisuje `postgres`, `mongo`, `config`, `local_disk`, `offsite` (dawniej `google_drive`; API czyta obie nazwy) i `restore_test` (`ok`, `error`, `disabled`, `never_run`). Bez `rclone.conf` kopia poza urządzeniem jest `disabled`, nie `ok`. `restore_test` zostaje `never_run`, dopóki nie skończy się test odtworzenia z kopii poza urządzeniem (drill); niedzielny `restore-test.sh` pisze tylko `last_integrity_check`. Skrypt nie wpisuje `ready` — to liczy API. Procedura po utracie NAS-a: [`../RUNBOOK-ODTWARZANIE.md`](../RUNBOOK-ODTWARZANIE.md).
 
 HEALTHCHECK jest czerwony, gdy `manifest.json` jest starszy niż 26 h albo stan awarii jest oznaczony (`last_run.status=error`, nieudany test odtworzenia, `storage.external_disk=error`).
+
+## Kopia poza urządzeniem (Google Drive)
+
+Skrypt `scripts/offsite.sh` (biblioteka dla `backup.sh` i polecenia `sync`, `prune`, `check`). Konfiguracja: `secrets/rclone.conf` (remote `gdrive`), opcjonalnie `secrets/offsite.env` (wzór: `offsite.env.example`), opcjonalnie `secrets/hc.copy.url`. Nic nie zmienia `Dockerfile` ani `docker-compose.yml`, więc krok 08 wymienia tylko skrypty. Repozytorium B (`REPO_B`, domyślnie `rclone:gdrive:glucohost-restic`) ma to samo hasło co dysk (`restic.pass`).
+
+- **Kopiowane są tylko migawki, które zachowałaby własna retencja B** (14/4/3, `KEEP_B_*`). restic liczy je sam na A (`forget --dry-run --json`). Powód: retencja B jest węższa niż dysku (3 miesięczne zamiast 6), a zwykły `copy` odtwarzałby co noc miesięczne 4-6 z A, które `forget` na B zaraz by skasował (wysyłka, kosz Drive, kwota). Migawka spoza retencji B nie ma w manifeście klucza `targets.offsite`, więc panel nie pokazuje jej jako braku.
+- **Sukces** to `copy`, po którym B ma najnowszą migawkę A. Dopiero wtedy `components.offsite` = `ok` i `last_ok_utc` = teraz, i dopiero wtedy ping `hc.copy.url`. Błąd samego `forget` albo `prune` na B nie cofa `last_ok_utc` (jest tylko `offsite.retention` = `error`).
+- **Błąd** nie psuje kopii lokalnej: przebieg kończy się `partial`, `components.offsite` = `error` (z poprzednim `last_ok_utc`), a `offsite.failure_class` mówi dlaczego: `auth_expired` (token wygasł albo cofnięto dostęp: instrukcja odnowienia w `backend/docs/OFFSITE-GOOGLE-DRIVE.md`), `quota_exceeded`, `rate_limited`, `network`, `timeout`, `repo_password`, `policy_eval_failed`, `unsupported_kind`, `unknown`. Klasa pochodzi z dopasowania wzorców w logu narzędzia; sam tekst błędu nigdy nie trafia do manifestu. Dosyłanie ponawia się co godzinę.
+- `OFFSITE_KIND`: `rclone` (domyślnie, z prefiksu `REPO_B`) albo `s3`. `s3` jest rozpoznawany, ale jeszcze nieobsługiwany: `components.offsite` = `error`, klasa `unsupported_kind`, żadne wywołanie restica na B.
+- **Kwota** z `rclone about --json`: `quota_total_bytes` = `total`, `quota_used_bytes` = `total - free` (z koszem i innymi usługami konta; brak `total` = `null`, bez alarmu). Rozmiar repozytorium (`repo_bytes`, bajty) po pierwszym udanym `copy` i co niedzielę.
+- **Wysyłanie** jest dławione (`OFFSITE_LIMIT_UPLOAD_KIB`, domyślnie 2048 KiB/s), bo NAS obsługuje też produkcję; ustawienia rclone pod limity API Drive (`RCLONE_TPSLIMIT=8`, `RCLONE_DRIVE_CHUNK_SIZE=32M`, `RCLONE_FAST_LIST=true`) i kosz Drive włączony (`RCLONE_DRIVE_USE_TRASH=true`). **Nigdy `rclone cleanup`** (kasuje kosz, jedyną siatkę bezpieczeństwa): test statyczny pilnuje, że żaden skrypt go nie woła. Odczyty z B bez blokady (`--no-lock`).
+- „Usuń” w panelu dotyka tylko dysku. Kopii poza urządzeniem kasuje wyłącznie jej retencja.
+- Alarmy: kontener zapisuje w `alarms` tylko nazwy (`no_offsite_26h`, `offsite_auth_expired`, `offsite_quota`, `offsite_repo_large`); mail i pozycja w „Wymaga uwagi” idą z API. Dead-man's switch (healthchecks.io) łapie to, czego alarm z NAS-a nie złapie (NAS albo łącze padły).
+- **Kolejność wdrożenia:** najpierw API i front (zapas na starą nazwę `google_drive`), potem ten kontener (krok 08, poza oknem 00:50-01:30), dopiero potem token (`rclone.conf`) i pierwsze `offsite.sh check` oraz `sync` w ciągu dnia. Tryb deploy kroku 08 zleca ręczną kopię: z gotowym `rclone.conf` byłaby to pierwsza wysyłka na Drive.
+- Ręcznie: `docker exec glucohost-backup /app/offsite.sh check` (rodzaj, etykieta, odpowiedź konta, repozytorium; bez sekretów).
 
 ## Przygotowanie katalogów
 

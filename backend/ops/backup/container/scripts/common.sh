@@ -43,8 +43,57 @@ log() { printf '%s [%s] %s\n' "$(date -u +%FT%TZ)" "${LOG_TAG:-backup}" "$*"; }
 now_utc() { date -u +%FT%TZ; }
 need() { command -v "$1" >/dev/null 2>&1 || { log "brak programu: $1"; exit 1; }; }
 
+# Optional off-site settings file, $SECRETS/offsite.env: kind, label, retention of B, limits. It holds NO secrets, so it is parsed with sed
+# and never sourced. Precedence: the file, then the environment variable of the same name, then the default. A surrounding pair of quotes and
+# an inline " # comment" are stripped; the value keeps its inner spaces (a label may be "Google Drive").
+offsite_cfg() { # KEY [default]
+  local key=$1 def=${2:-} f="$SECRETS/offsite.env" v=""
+  if [ -r "$f" ]; then
+    v=$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?'"$key"'=(.*)$/\2/p' "$f" 2>/dev/null | tail -n 1 | tr -d '\r')
+    v=$(printf '%s' "$v" | sed -E -e 's/[[:space:]]+#.*$//' -e 's/^[[:space:]]+//' -e 's/[[:space:]]+$//' -e 's/^"(.*)"$/\1/' -e "s/^'(.*)'\$/\\1/")
+  fi
+  [ -n "$v" ] || v=${!key:-}
+  [ -n "$v" ] || v=$def
+  printf '%s\n' "$v"
+}
+
+# Retention of the off-site repository B: its own and narrower than A's KEEP_* above. B only ever receives what this policy keeps (see
+# offsite_policy_ids), otherwise the next `forget` on B would delete it and the next copy would upload it again.
+KEEP_B_DAILY=$(offsite_cfg KEEP_B_DAILY 14)
+KEEP_B_WEEKLY=$(offsite_cfg KEEP_B_WEEKLY 4)
+KEEP_B_MONTHLY=$(offsite_cfg KEEP_B_MONTHLY 3)
+
 ra() { TZ=UTC restic -r "$REPO_A" --password-file "$RESTIC_PASSWORD_FILE" "$@"; }
-rb() { TZ=UTC restic -r "$REPO_B" --password-file "$RESTIC_PASSWORD_FILE" "$@"; }
+
+# restic on the off-site repository B; $1 = timeout in seconds (0 = none), wrapped in `timeout -s INT -k 5m` so restic can stop cleanly.
+# Reads (snapshots, cat, ls, stats) take no lock: nothing else writes to B while this container holds run.lock, and on a Drive remote every
+# lock is a file that is created and then deleted (into the trash). Everything else is throttled with --limit-upload (KiB/s, default 2048,
+# 0 = unlimited) because the NAS also serves production traffic. The RCLONE_* values keep rclone inside the Drive API limits and make
+# "delete" mean "move to the trash"; they reach rclone because restic starts it as a child process. Each can be tuned in offsite.env.
+rb_run() { # timeout_s restic-args...
+  local tmo=$1 sub limit
+  local -a extra=()
+  shift
+  sub=${1:-}
+  case "$sub" in
+    snapshots|cat|ls|stats) extra=(--no-lock) ;;
+    *)
+      limit=$(offsite_cfg OFFSITE_LIMIT_UPLOAD_KIB 2048)
+      case "$limit" in ''|*[!0-9]*) limit=2048 ;; esac
+      [ "$limit" -eq 0 ] || extra=(--limit-upload "$limit")
+      ;;
+  esac
+  local -a cmd=(env TZ=UTC
+    "RCLONE_TPSLIMIT=$(offsite_cfg RCLONE_TPSLIMIT 8)"
+    "RCLONE_DRIVE_CHUNK_SIZE=$(offsite_cfg RCLONE_DRIVE_CHUNK_SIZE 32M)"
+    "RCLONE_FAST_LIST=$(offsite_cfg RCLONE_FAST_LIST true)"
+    RCLONE_DRIVE_USE_TRASH=true
+    "RCLONE_DRIVE_STOP_ON_UPLOAD_LIMIT=$(offsite_cfg RCLONE_DRIVE_STOP_ON_UPLOAD_LIMIT true)"
+    restic -r "$REPO_B" --password-file "$RESTIC_PASSWORD_FILE" ${extra[@]+"${extra[@]}"} "$@")
+  if [ "$tmo" -gt 0 ]; then timeout -s INT -k 5m "$tmo" "${cmd[@]}"; else "${cmd[@]}"; fi
+}
+rb() { rb_run 0 "$@"; }
+rb_timed() { rb_run "$@"; } # seconds restic-args...
 
 # Rodzaj kopii zgodny z enum panelu (daily|weekly|monthly|manual|unknown). Czas: Europe/Warsaw.
 kind_for() {
@@ -74,7 +123,7 @@ load_env() {
 
 validate_keep() {
   local n name
-  for name in KEEP_DAILY KEEP_WEEKLY KEEP_MONTHLY; do
+  for name in KEEP_DAILY KEEP_WEEKLY KEEP_MONTHLY KEEP_B_DAILY KEEP_B_WEEKLY KEEP_B_MONTHLY; do
     n=${!name}
     case "$n" in
       ''|*[!0-9]*) log "zła retencja $name"; return 1 ;;
@@ -82,17 +131,17 @@ validate_keep() {
   done
 }
 
-# B włączone? rclone: wymaga niepustego secrets/rclone.conf. Kopia robocza tokenu jest w private/, nie w state/ (panel go nie widzi).
+# Is the off-site copy usable? Only an rclone remote is supported for now (phase 1: Google Drive). S3 is recognised by offsite_kind but is not
+# supported yet, so B stays off for it; so does anything else (empty REPO_B, a local path). rclone needs a non-empty secrets/rclone.conf. Its
+# working copy lives in private/ (rclone rewrites the access token in it), never in state/ (the panel can read that directory).
 b_enabled() {
   [ -n "$REPO_B" ] || return 1
-  case "$REPO_B" in
-    rclone:*)
-      [ -s "$SECRETS/rclone.conf" ] || return 1
-      if [ ! -f "$RCLONE_CONFIG" ] || [ "$SECRETS/rclone.conf" -nt "$RCLONE_CONFIG" ]; then
-        cp -f "$SECRETS/rclone.conf" "$RCLONE_CONFIG" && chmod 600 "$RCLONE_CONFIG"
-      fi
-      ;;
-  esac
+  [ "$(offsite_kind)" = rclone ] || return 1
+  case "$REPO_B" in rclone:*) ;; *) return 1 ;; esac
+  [ -s "$SECRETS/rclone.conf" ] || return 1
+  if [ ! -f "$RCLONE_CONFIG" ] || [ "$SECRETS/rclone.conf" -nt "$RCLONE_CONFIG" ]; then
+    cp -f "$SECRETS/rclone.conf" "$RCLONE_CONFIG" && chmod 600 "$RCLONE_CONFIG"
+  fi
   return 0
 }
 
@@ -119,11 +168,41 @@ env_has() { # plik klucz
   return 0
 }
 
-# Tekst do components.google_drive, gdy kopia zewnętrzna jest wyłączona. Bez sekretów.
-google_drive_disabled_detail() {
-  if [ -z "$REPO_B" ]; then printf '%s\n' "REPO_B puste"
-  else printf '%s\n' "brak rclone.conf"
+# Fixed text for components.offsite when the off-site copy is off. No secrets, no paths.
+offsite_disabled_detail() {
+  local k
+  k=$(offsite_kind)
+  if [ -z "$REPO_B" ]; then printf '%s\n' "REPO_B is empty"
+  elif [ "$k" = invalid ]; then printf '%s\n' "OFFSITE_KIND must be rclone or s3"
+  elif [ "$k" = rclone ]; then
+    case "$REPO_B" in
+      rclone:*) printf '%s\n' "rclone.conf missing" ;;
+      *) printf '%s\n' "REPO_B is not an rclone remote" ;;
+    esac
+  else printf '%s\n' "REPO_B is not an rclone remote"
   fi
+}
+
+# Label of the off-site target in the panel: OFFSITE_LABEL, else "Google Drive" for the usual remote, else a generic word.
+offsite_label() {
+  local l
+  l=$(offsite_cfg OFFSITE_LABEL "")
+  if [ -z "$l" ]; then
+    case "$REPO_B" in
+      rclone:gdrive:*) l="Google Drive" ;;
+      rclone:*) l="rclone" ;;
+      s3:*) l="S3" ;;
+    esac
+  fi
+  printf '%s\n' "$l"
+}
+
+# Name of the rclone remote behind REPO_B (rclone:<remote>:<path>); prints nothing for another kind.
+offsite_remote() {
+  local r
+  case "$REPO_B" in
+    rclone:*) r=${REPO_B#rclone:}; printf '%s\n' "${r%%:*}" ;;
+  esac
 }
 
 # Dysk kopii musi być prawdziwym dyskiem, nie warstwą zapisu kontenera. BACKUP_FS_CHECK=0 tylko dla testów z atrapami.
@@ -156,7 +235,7 @@ atomic_write() {
 
 manifest_init() {
   [ -s "$MANIFEST" ] && return 0
-  printf '%s\n' '{"version":1,"generated_at":null,"storage":null,"backups":[],"last_run":null,"last_restore_test":null,"last_request":null,"alarms":[],"errors":[],"components":{"postgres":{"status":"never_run","last_ok_utc":null,"detail":null},"mongo":{"status":"never_run","last_ok_utc":null,"detail":null},"config":{"status":"never_run","last_ok_utc":null,"detail":null},"local_disk":{"status":"never_run","last_ok_utc":null,"detail":null},"google_drive":{"status":"never_run","last_ok_utc":null,"detail":null},"restore_test":{"status":"never_run","last_ok_utc":null,"detail":null}}}' | atomic_write
+  printf '%s\n' '{"version":1,"generated_at":null,"storage":null,"backups":[],"last_run":null,"last_restore_test":null,"last_request":null,"alarms":[],"errors":[],"runs":[],"drills":[],"offsite":null,"components":{"postgres":{"status":"never_run","last_ok_utc":null,"detail":null},"mongo":{"status":"never_run","last_ok_utc":null,"detail":null},"config":{"status":"never_run","last_ok_utc":null,"detail":null},"local_disk":{"status":"never_run","last_ok_utc":null,"detail":null},"offsite":{"status":"never_run","last_ok_utc":null,"detail":null},"restore_test":{"status":"never_run","last_ok_utc":null,"detail":null}}}' | atomic_write
 }
 
 # Status elementu kopii. detail to krótki tekst bez haseł i URI (nie przekazuj tu errtail).
@@ -168,6 +247,7 @@ component_set() { # name status detail
     *) log "zły status komponentu"; return 1 ;;
   esac
   manifest_init
+  # the old name of the off-site component (google_drive) is dropped once the new one is written: the API prefers offsite anyway
   manifest_set --arg n "$name" --arg st "$status" --arg d "$detail" --arg now "$(now_utc)" '
     .components = (.components // {})
     | .components[$n] = (
@@ -181,7 +261,18 @@ component_set() { # name status detail
             ),
             detail: (if $d == "" then null else $d end)
           }
-      )'
+      )
+    | (if $n == "offsite" then del(.components.google_drive) else . end)'
+}
+
+# An error that is over (the check that failed now passes) goes back to ok WITHOUT touching last_ok_utc: that stays the time of the last
+# real success, so nothing claims a success that did not happen.
+component_clear_error() { # name
+  manifest_init
+  manifest_set --arg n "$1" '
+    if (.components[$n].status // "") == "error"
+    then .components[$n] |= (.status = "ok" | .detail = null)
+    else . end'
 }
 
 component_set_if_absent() { # name status detail
@@ -210,19 +301,39 @@ sanitize() {
     | cut -c1-300
 }
 
+# JSON array with the ids of the A snapshots that B's own retention (KEEP_B_*) would keep. restic computes it itself, on A, as a read-only dry
+# run, so the answer is exactly what a later `forget` on B would keep. $1 = the JSON list of A's snapshots (read from A when absent).
+# Prints nothing and returns 1 when restic or jq fails, or when A holds snapshots but the policy keeps none (that would mean "nothing to
+# copy" and hide a fault).
+offsite_policy_ids() { # [a_snapshots_json]
+  local a=${1:-} out ids n_a n_ids
+  if [ -z "$a" ]; then a=$(ra snapshots --host "$HOSTTAG" --json 2>>"$PRIVATE/last.err") || return 1; fi
+  out=$(ra forget --dry-run --no-lock --json --host "$HOSTTAG" --group-by host \
+    --keep-daily "$KEEP_B_DAILY" --keep-weekly "$KEEP_B_WEEKLY" --keep-monthly "$KEEP_B_MONTHLY" 2>>"$PRIVATE/last.err") || return 1
+  ids=$(jq -c '[.[]?.keep[]?.id | select(type == "string" and test("^[0-9a-fA-F]{64}$"))] | unique' <<<"$out" 2>/dev/null) || return 1
+  [ -n "$ids" ] || return 1
+  n_a=$(jq 'length' <<<"${a:-[]}" 2>/dev/null) || return 1
+  n_ids=$(jq 'length' <<<"$ids" 2>/dev/null) || return 1
+  if [ "$n_a" -gt 0 ] && [ "$n_ids" -eq 0 ]; then return 1; fi
+  printf '%s\n' "$ids"
+}
+
 # generated_at zostaje null, gdy ostatni przebieg jest błędem: parser panelu (isHostBackupStale)
 # traktuje null jako nieaktualne, więc świeża kopia z celem ok nie gasi pigułki „Aktualna”.
+# Off-site target of a snapshot: `ok` when B holds it, `missing` when it should and does not, `error` when B could not be listed, and NO key
+# at all for a snapshot outside B's retention (it is neither missing nor an error: it was never meant to go there).
 refresh_manifest() {
-  local A B bstate=disabled
+  local A B bstate=disabled POL=null p
   A=$(ra snapshots --host "$HOSTTAG" --json 2>>"$PRIVATE/last.err") || { log "refresh: snapshots A failed"; return 1; }
   [ -n "$A" ] || A='[]'
   if b_enabled; then
     if B=$(rb snapshots --host "$HOSTTAG" --json 2>>"$PRIVATE/last.err"); then bstate=ok; else B='[]'; bstate=error; fi
     [ -n "$B" ] || B='[]'
+    if p=$(offsite_policy_ids "$A" 2>>"$PRIVATE/last.err"); then POL=$p; fi
   else
     B='[]'
   fi
-  manifest_set --argjson a "$A" --argjson b "$B" --arg bstate "$bstate" --arg now "$(now_utc)" '
+  manifest_set --argjson a "$A" --argjson b "$B" --argjson pol "$POL" --arg bstate "$bstate" --arg now "$(now_utc)" '
     def kind: (.tags // []) as $t
       | if ($t|index("manual")) then "manual" elif ($t|index("monthly")) then "monthly"
         elif ($t|index("weekly")) then "weekly" elif ($t|index("daily")) then "daily" else "unknown" end;
@@ -231,7 +342,7 @@ refresh_manifest() {
     (($b // []) | map([.id, .original] | map(select(. != null))) | flatten) as $bids
     | .generated_at = (if (.last_run.status // "") == "error" then null else $now end)
     | .storage = {external_disk: "ok",
-                  google_drive: (if $bstate=="ok" then "ok" elif $bstate=="error" then "error" else "not_configured" end)}
+                  offsite: (if $bstate=="ok" then "ok" elif $bstate=="error" then "error" else "not_configured" end)}
     | .backups = ((($a // []) | map(select((.id | type) == "string" and (.id | test("^[0-9a-fA-F]{64}$")))) | sort_by(.time) | reverse | .[:60]) | map(
         . as $s | {
           id: (.short_id // .id[0:8]),
@@ -240,28 +351,52 @@ refresh_manifest() {
           kind: kind,
           tags: (.tags // []),
           size_bytes: bytes,
-          targets: {external_disk: "ok",
-                    google_drive: (if $bstate=="error" then "error"
-                                   elif ($bstate=="ok" and any($bids[]; . == $s.id)) then "ok"
-                                   else "missing" end)},
+          targets: ({external_disk: "ok"}
+                    + (if $pol != null and (($pol | any(. == $s.id)) | not) then {}
+                       else {offsite: (if $bstate=="error" then "error"
+                                       elif ($bstate=="ok" and any($bids[]; . == $s.id)) then "ok"
+                                       else "missing" end)}
+                       end)),
           error: null }))'
 }
+
+# One entry of runs[] (newest last, the latest 14 kept): what a backup run ended with. backup.sh writes it for every run, failed ones
+# included, and heal_stale_running for an interrupted one. The later off-site catch-up never edits it: an entry says what that night ended
+# with, which is what the "partial two nights in a row" alert counts.
+runs_append() { # kind started_utc finished_utc status offsite
+  local kind=$1
+  case "$kind" in daily|weekly|monthly|manual|unknown) ;; *) kind=unknown ;; esac
+  manifest_set --arg k "$kind" --arg s "${2:-}" --arg f "${3:-}" --arg st "$4" --arg o "$5" '
+    .runs = (((.runs // []) + [{
+      kind: $k,
+      started_utc: (if $s == "" then null else $s end),
+      finished_utc: (if $f == "" then null else $f end),
+      status: $st,
+      offsite: $o
+    }]) | .[-14:])'
+}
+
+# For a run that did not get as far as the copy: "disabled" when the off-site copy is off, otherwise "error" (nothing was delivered).
+offsite_runs_state() { if b_enabled; then echo error; else echo disabled; fi; }
 
 # Przerwany przebieg zostawia status running. Kolejny start: błąd, alarm i sprzątanie work/.
 heal_stale_running() {
   [ -s "$MANIFEST" ] || return 0
   [ "$(jq -r '.last_run.status // empty' "$MANIFEST" 2>/dev/null || true)" = running ] || return 0
-  local k
+  local k started t
   k=$(jq -r '.last_run.kind // "unknown"' "$MANIFEST" 2>/dev/null || echo unknown)
   case "$k" in daily|weekly|monthly|manual|unknown) ;; *) k=unknown ;; esac
+  started=$(jq -r '.last_run.started_utc // empty' "$MANIFEST" 2>/dev/null || true)
+  t=$(now_utc)
   log "last_run: przerwany przebieg oznaczony jako błąd"
-  manifest_set --arg t "$(now_utc)" --arg k "$k" '
+  manifest_set --arg t "$t" --arg k "$k" '
     .generated_at = null
     | .last_run.status = "error"
     | .last_run.finished_utc = $t
     | .last_run.kind = $k
     | .last_run.error = "przebieg przerwany (restart albo zabity proces)"
   ' || return 1
+  runs_append "$k" "$started" "$t" error "$(offsite_runs_state)" || log "runs: the interrupted run was not recorded"
   rm -rf "$WORK"
   send_alarm "backup_interrupted" "[$BRAND backup] przerwany przebieg" "Poprzednia kopia została przerwana. Katalog roboczy został usunięty. Panel pokaże awarię." || true
   return 1
@@ -400,7 +535,8 @@ hc_ping() { # name
   case "$name" in ''|*[!a-z0-9_-]*) log "hc_ping: bad check name"; return 0 ;; esac
   f="$SECRETS/hc.$name.url"
   [ -s "$f" ] || return 0
-  url=$(tr -d '[:space:]' <"$f" 2>/dev/null) || url=""
+  # the first line that is neither blank nor a "#" comment (the template in secrets.example is all comments: copy it, add the URL line)
+  url=$(sed -n -E '/^[[:space:]]*(#|$)/d; p' "$f" 2>/dev/null | head -n 1 | tr -d '[:space:]') || url=""
   [ -n "$url" ] || return 0
   case "$url" in
     http://*|https://*) ;;
