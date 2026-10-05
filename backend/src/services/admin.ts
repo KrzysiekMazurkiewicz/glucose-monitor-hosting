@@ -17,7 +17,7 @@ const unrefunded = (x: { sub_id: string | null; unrefunded_payments: Array<Omit<
 /** Admin widzi metadane operacyjne. Żadnych sekretów (API_SECRET, hasła Mongo) ani ustawień terapii. */
 export async function adminListAccounts(ctx: Ctx, q: { limit: number; offset: number; status?: string }) {
   const r = await ctx.db.query(
-    `SELECT a.id, a.email, a.created_at, a.deleted_at, s.id AS sub_id, s.status, s.billing_mode, s.current_period_end, s.delete_after, s.suspended_by_admin, s.plan_id, i.subdomain,
+    `SELECT a.id, a.email, a.country, a.created_at, a.deleted_at, s.id AS sub_id, s.status, s.billing_mode, s.current_period_end, s.delete_after, s.suspended_by_admin, s.plan_id, i.subdomain,
             (SELECT COALESCE(jsonb_agg(jsonb_build_object('id', pm.id, 'amountMinor', pm.amount_minor, 'currency', pm.currency, 'receivedAt', al.at) ORDER BY al.at, al.id), '[]'::jsonb)
                FROM payments pm
                JOIN audit_log al ON al.meta->>'paymentId' = pm.provider_payment_id AND al.action='payment.received_on_admin_suspended'
@@ -27,7 +27,7 @@ export async function adminListAccounts(ctx: Ctx, q: { limit: number; offset: nu
     [q.limit, q.offset, q.status ?? null],
   );
   return r.rows.map((x) => ({
-    id: x.id, email: x.email, createdAt: x.created_at, deleted: !!x.deleted_at,
+    id: x.id, email: x.email, country: (x.country as string | null) ?? null, createdAt: x.created_at, deleted: !!x.deleted_at,
     subscription: x.sub_id ? { id: x.sub_id, status: x.status, clientStatus: toClientStatus(x.status), billingMode: x.billing_mode, planId: x.plan_id, currentPeriodEnd: x.current_period_end, deleteAfter: x.delete_after, suspendedByAdmin: x.suspended_by_admin, paidWhileAdminSuspended: unrefunded(x).length > 0, unrefundedPayments: unrefunded(x) } : null,
     subdomain: x.subdomain ?? null,
   }));

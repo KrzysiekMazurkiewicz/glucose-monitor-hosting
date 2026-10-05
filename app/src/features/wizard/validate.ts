@@ -10,6 +10,7 @@ import { IS, fieldIdOf, issuesToErrors } from './instanceErrors';
 export type FieldErrors = Record<string, string>;
 
 export const F = {
+  country: 'f-country',
   email: 'f-email',
   password: 'f-pw',
   terms: 'c-terms',

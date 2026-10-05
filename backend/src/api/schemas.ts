@@ -1,5 +1,6 @@
 import { PAYMENT_METHODS } from '../ports.js';
 import { z } from 'zod';
+import { normalizeCountry } from '../domain/country.js';
 import { instanceSettingsSchema } from '../services/ns-settings.js';
 
 export const email = z.string().trim().toLowerCase().email().max(254);
@@ -14,8 +15,18 @@ const tz = z.string().max(64).default('UTC').refine((v) => {
   }
 }, 'invalid IANA timezone');
 
+/**
+ * Kraj zadeklarowany przez użytkownika (ISO 3166-1 alfa-2). `UK` jest czytane jako `GB`; wszystko, co nie jest krajem (`XX`, `T1`, `ZZ`, `EU`, ...),
+ * to 422 `validation_error` na polu. Wynik parsowania to znormalizowany kod wielkimi literami.
+ */
+export const countryCode = z.string().max(8)
+  .refine((v) => normalizeCountry(v) !== null, 'not an ISO 3166-1 alpha-2 country code')
+  .transform((v) => normalizeCountry(v) as string);
+/** PUT /v1/me/country i PUT /v1/admin/clients/{subscriptionId}/country */
+export const countryBody = z.object({ country: countryCode }).strict();
+
 export const signupBody = z.object({
-  email, password: password.optional(), locale, timezone: tz,
+  email, password: password.optional(), locale, timezone: tz, country: countryCode.optional(),
   consents: z.object({ terms: z.literal(true), privacy: z.literal(true), healthData: z.literal(true), termsVersion: z.string().max(32).default('beta-1') }),
 }).strict();
 
@@ -36,6 +47,8 @@ export const checkoutBody = z.object({
   instanceSettings: instanceSettingsSchema.optional(),
   /** kod promocyjny (rabat od pierwszej płatności); zły → 422 promo_invalid */
   promoCode: z.string().trim().min(1).max(40).optional(),
+  /** kraj konta bez kraju (stare konta, rejestracja bez kraju); konto, które już ma kraj, ten zapis ignoruje */
+  country: countryCode.optional(),
 }).strict(); // semantyka instanceSettings (zakresy per jednostka, kolejności) => assertValidInstanceSettings w serwisie: 422 invalid_instance_settings
 
 export const renewBody = z.object({ method: z.enum(PAYMENT_METHODS).default('blik'), promoCode: z.string().trim().min(1).max(40).optional() }).strict();
@@ -47,13 +60,13 @@ export const upgradeBody = z.object({
   method: z.enum(PAYMENT_METHODS).default('card'),
   promoCode: z.string().trim().min(1).max(40).optional(),
 }).strict();
-export const waitlistBody = z.object({ email, planId: z.string().max(64).optional(), locale, consent: z.literal(true) }).strict();
+export const waitlistBody = z.object({ email, planId: z.string().max(64).optional(), locale, consent: z.literal(true), country: countryCode.optional() }).strict();
 export const deleteMeBody = z.object({ confirm: z.literal('DELETE') }).strict();
 /** POST /v1/me/instance/remove – która jedna osoba (subskrypcja) schodzi ze stanu; brak albo nie-UUID => 422 */
 export const removeInstanceQuery = z.object({ subscriptionId: z.string().uuid() });
 /** ?currency=EUR – kod ISO 4217 wielkimi literami; inny zapis => 422 validation_error */
 export const paymentMethodsQuery = z.object({ currency: z.string().regex(/^[A-Z]{3}$/, 'ISO 4217 code, uppercase').optional() });
-/** ?currency= nadpisuje podpowiedź waluty (EUR, PLN, USD). Kraj z CF-IPCountry nie jest zapisywany. */
+/** ?currency= nadpisuje podpowiedź waluty (EUR, PLN, USD). Nagłówek CF-IPCountry nie jest zapisywany: kraj konta zapisuje się tylko z deklaracji użytkownika (`countryCode`). */
 export const plansQuery = z.object({ currency: z.enum(['EUR', 'PLN', 'USD']).optional() });
 export const subdomainParam = z.object({ name: z.string().min(1).max(100) });
 const pageBase = { limit: z.coerce.number().int().min(1).max(200).default(50), offset: z.coerce.number().int().min(0).default(0) };

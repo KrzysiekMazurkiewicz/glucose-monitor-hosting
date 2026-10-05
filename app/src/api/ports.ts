@@ -36,6 +36,8 @@ import type {
   ChangePlanResultDto,
   CheckoutRequest,
   CheckoutResponseDto,
+  CountryHintDto,
+  CountryResultDto,
   DeleteAccountResultDto,
   RemoveInstanceResultDto,
   ExportDto,
@@ -161,9 +163,14 @@ export interface GlucoApi {
    * pay dialog render exactly this list (nothing hard-coded). Without `currency` all enabled methods come back; with it only those accepting that currency.
    */
   getPaymentMethods(currency?: string, o?: CallOptions): Promise<PaymentMethodInfoDto[]>;
+  /**
+   * GET /v1/country/hint (public, never cached, nothing stored) → `{ country, source }`: where the visitor probably is (`CF-IPCountry`, then the region of
+   * `Accept-Language`); `country` null = no hint. Pre-fills the country of the order form; the front cannot read the CF-IPCountry header itself.
+   */
+  getCountryHint(o?: CallOptions): Promise<CountryHintDto>;
   /** GET /v1/subdomain/{name}/available */
   checkSubdomain(name: string, o?: CallOptions): Promise<SubdomainCheckDto>;
-  /** POST /v1/waitlist (202 {position}; no Idempotency-Key needed) */
+  /** POST /v1/waitlist (202 {position}; no Idempotency-Key needed). `country`: the demand per country before a region opens (US, CA). */
   joinWaitlist(req: JoinWaitlistRequest): Promise<WaitlistResultDto>;
 
   /* auth */
@@ -190,6 +197,12 @@ export interface GlucoApi {
   initSession(): Promise<void>;
   /** POST /v1/auth/logout – customer and admin; revokes ALL tokens of the account server-side (token_version); a 401 (token already dead) is not an error */
   logout(): Promise<void>;
+  /**
+   * PUT /v1/me/country `{ country }` → `{ country }` (normalized). Allowed while the account has no country or no person yet; afterwards 409 `country_locked`
+   * (support changes it). 409 `region_not_open` for a country whose region takes no people yet (US, CA), 422 `validation_error` on `country`.
+   * The wizard calls it when the customer corrects the country after the wizard created the account and before the first person exists.
+   */
+  setCountry(country: string): Promise<CountryResultDto>;
   /** GET /v1/me folded into the UI session view (`role` customer | admin is always present) */
   getSession(o?: CallOptions): Promise<SessionDto>;
 

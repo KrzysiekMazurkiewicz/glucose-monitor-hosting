@@ -4,6 +4,8 @@
  * readable errors before a write and keep both definitions side by side.
  */
 
+import { normalizeCountry } from './country.js';
+
 export type RegionStatus = 'active' | 'preparing';
 export type ServerStatus = 'pending' | 'active' | 'retired';
 
@@ -62,16 +64,17 @@ export interface RegionResolution {
 }
 
 /**
- * Country -> region. A missing, malformed or unlisted country resolves to the default region; the lookup ignores case and surrounding
- * spaces so that a country written as "us" is not silently sent to the default region. A registry without a default region, or a
- * country mapped to a region that is not in `regions`, is a broken registry: throws instead of guessing where health data would go.
+ * Country -> region. A missing, malformed or unlisted country resolves to the default region; the code is read with `normalizeCountry`
+ * (case and surrounding spaces do not matter, so a country written as "us" is not silently sent to the default region, while a look-alike
+ * such as "uſ" is no country at all). A registry without a default region, or a country mapped to a region that is not in `regions`,
+ * is a broken registry: throws instead of guessing where health data would go.
  */
 export function resolveRegion(
   regions: readonly RegionRow[],
   countries: readonly RegionCountryRow[],
   country: string | null | undefined,
 ): RegionResolution {
-  const code = typeof country === 'string' ? country.trim().toUpperCase() : '';
+  const code = normalizeCountry(country) ?? '';
   const mapped = code ? countries.find((c) => c.country === code)?.region_key : undefined;
   const home = mapped === undefined ? regions.find((r) => r.is_default) : regions.find((r) => r.key === mapped);
   if (!home) throw new Error(mapped === undefined ? 'no default region in the registry' : `country ${code} maps to unknown region ${mapped}`);

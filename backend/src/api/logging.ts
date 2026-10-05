@@ -88,10 +88,10 @@ export function registerAccessLog(app: FastifyInstance) {
   app.addHook('onResponse', async (req, reply) => {
     const status = reply.statusCode;
     const path = pathOnly(req.url);
-    // GET /v1/plans podpowiada walutę z kraju, ale access-log tej trasy nie zapisuje adresu IP ani kraju.
+    // GET /v1/plans (waluta) i GET /v1/country/hint (kraj) podpowiadają z kraju połączenia, ale access-log tych tras nie zapisuje adresu IP ani kraju.
     const entry = {
       method: req.method, path, route: req.routeOptions?.url, status,
-      responseTimeMs: Math.round(reply.elapsedTime * 10) / 10, ...(path === '/v1/plans' ? {} : { ip: req.ip }),
+      responseTimeMs: Math.round(reply.elapsedTime * 10) / 10, ...(path === '/v1/plans' || path === '/v1/country/hint' ? {} : { ip: req.ip }),
     };
     // sondy (liveness/readiness) co kilka sekund – tylko na debug; awarię /readyz zapisuje sama trasa (warn)
     if (req.url === '/healthz' || req.url === '/readyz') req.log.debug(entry, 'request completed');

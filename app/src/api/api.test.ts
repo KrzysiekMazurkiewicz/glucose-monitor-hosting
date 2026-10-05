@@ -300,7 +300,7 @@ describe('mock adapter mirrors the backend – admin, refunds, capabilities, ins
   });
 
   it('GET /me: every key is present (status, subscription, instance may be null) for a customer without a subscription and for an admin', async () => {
-    const keys = ['id', 'email', 'role', 'locale', 'timezone', 'createdAt', 'status', 'subscription', 'instance', 'instances', 'suspendedAt', 'dataDeletionAt'];
+    const keys = ['id', 'email', 'role', 'locale', 'timezone', 'country', 'createdAt', 'status', 'subscription', 'instance', 'instances', 'suspendedAt', 'dataDeletionAt'];
     const admin = new MockApi(emptyDb({ latencyMs: 0 }), () => undefined);
     seedAdmin(admin.getDb());
     const a = await admin.getMe();

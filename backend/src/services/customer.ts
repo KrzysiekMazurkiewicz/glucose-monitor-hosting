@@ -12,6 +12,7 @@ import { addInterval } from '../domain/time.js';
 import { validateSubdomain } from '../domain/subdomain.js';
 import { PaymentProviderError, type BillingMode, type PaymentMethod } from '../ports.js';
 import { capacitySnapshot } from '../orchestrator/capacity.js';
+import { countryForCheckout } from './account-country.js';
 import { audit } from './audit.js';
 import { ProblemError, problemType } from './errors.js';
 import { applyEvent, lockSub, type SubRow } from './subscriptions.js';
@@ -37,6 +38,8 @@ export interface CheckoutInput {
   instanceSettings?: InstanceSettings;
   idempotencyKey?: string;
   promoCode?: string;
+  /** kraj konta (ISO alfa-2, znormalizowany): zapisuje się tylko na koncie, które jeszcze go nie ma; inaczej ignorowany */
+  country?: string;
 }
 
 /** 409: konto zawieszone ręcznie przez admina – płatność go nie odblokuje (eksport danych i support pozostają dostępne). */
@@ -134,11 +137,13 @@ export async function publicStatus(ctx: Ctx) {
   };
 }
 
-export async function joinWaitlist(ctx: Ctx, i: { email: string; planId?: string; locale: string }) {
+/** `country`: skąd chętny (popyt per kraj przed otwarciem regionu); wpis, który kraju jeszcze nie ma, dostaje go z ponownego zapisu tego samego e-maila. */
+export async function joinWaitlist(ctx: Ctx, i: { email: string; planId?: string; locale: string; country?: string }) {
   const now = ctx.clock.now();
   await ctx.db.query(
-    `INSERT INTO waitlist(email, plan_id, locale, source, consent_at, created_at) VALUES ($1,$2,$3,'web',$4,$4) ON CONFLICT (lower(email)) DO NOTHING`,
-    [i.email, i.planId ?? null, i.locale, now],
+    `INSERT INTO waitlist(email, plan_id, locale, source, consent_at, created_at, country) VALUES ($1,$2,$3,'web',$4,$4,$5)
+     ON CONFLICT (lower(email)) DO UPDATE SET country = EXCLUDED.country WHERE waitlist.country IS NULL AND EXCLUDED.country IS NOT NULL`,
+    [i.email, i.planId ?? null, i.locale, now, i.country ?? null],
   );
   const r = (await ctx.db.query(
     `SELECT (SELECT count(*) FROM waitlist w2 WHERE w2.id <= w.id AND w2.invited_at IS NULL)::int AS position FROM waitlist w WHERE lower(email)=lower($1)`,
@@ -195,6 +200,8 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
     await tx.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
     const all = (await tx.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at FOR UPDATE`, [accountId])).rows as SubRow[];
     if (all.some((x) => suspensionReasonOf(x) === 'admin')) throw suspendedByAdminProblem(ctx.config.errorTypeBaseUrl);
+    // kraj konta: konto bez kraju dostaje ten z zamówienia; kraj z regionu, który jeszcze nie przyjmuje osób, to 409 `region_not_open` (przed jakimkolwiek zapisem)
+    await countryForCheckout(ctx, tx, accountId, input.country);
     // niezapłacona instancja (zaległość / zawieszenie / retencja) – najpierw ją uregulować, dopiero potem kolejna
     if (all.some((x) => ['past_due', 'suspended'].includes(x.status) || (x.status === 'scheduled_deletion' && x.deletion_reason === 'retention')))
       throw new ProblemError(409, 'outstanding_payment', 'Settle the unpaid Nightscout instance first');
@@ -432,7 +439,7 @@ export async function listPayments(ctx: Ctx, accountId: string) {
 
 // ------------------------------------------------------------------------------------------------ odczyt (WSZYSTKO zawężone do account_id)
 export async function getMe(ctx: Ctx, accountId: string) {
-  const a = (await ctx.db.query('SELECT id, email, locale, timezone, role, created_at FROM accounts WHERE id=$1', [accountId])).rows[0];
+  const a = (await ctx.db.query('SELECT id, email, locale, timezone, role, country, created_at FROM accounts WHERE id=$1', [accountId])).rows[0];
   const sub = await getSubscriptionView(ctx, accountId);
   const inst = await getInstanceView(ctx, accountId);
   const instances = await listInstances(ctx, accountId);
@@ -444,7 +451,7 @@ export async function getMe(ctx: Ctx, accountId: string) {
   const cap = await capacitySnapshot(ctx);
   const instancesLimit = Math.max(used, Math.min(ctx.config.maxInstancesPerAccount, used + cap.free));
   return {
-    id: a.id, email: a.email, role: a.role as 'customer' | 'admin', locale: a.locale, timezone: a.timezone, createdAt: a.created_at, status: sub?.status ?? null,
+    id: a.id, email: a.email, role: a.role as 'customer' | 'admin', locale: a.locale, timezone: a.timezone, country: (a.country as string | null) ?? null, createdAt: a.created_at, status: sub?.status ?? null,
     suspendedAt: suspended ? ((sub!.suspendedAt as Date | null) ?? null) : null, dataDeletionAt: suspended ? ((sub!.dataRetainedUntil as Date | null) ?? null) : null,
     subscription: sub, instance: inst,
     instancesUsed: used, instancesLimit,

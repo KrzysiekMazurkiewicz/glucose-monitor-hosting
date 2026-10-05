@@ -66,6 +66,10 @@ export type ProblemCode =
   | 'screen_not_entitled'
   | 'not_found'
   | 'capacity_full'
+  /** 409 POST /v1/signup, POST /v1/checkout, PUT /v1/me/country: the region of the country does not take people yet (US and CA); `country` and `region` on the problem. The answer is the waiting list (POST /v1/waitlist with `country`). */
+  | 'region_not_open'
+  /** 409 PUT /v1/me/country: the account has a country and a person; support changes it */
+  | 'country_locked'
   | 'subdomain_taken'
   | 'subdomain_invalid'
   | 'email_in_use'
@@ -244,6 +248,10 @@ export interface ProblemDetails {
   allowedCurrencies?: string[];
   /** `instance_limit_reached` (409 on /v1/checkout): how many Nightscout instances one account may hold; `aaps_limit_reached`: builds per day; `aaps_key_limit_reached`: keys per person */
   limit?: number;
+  /** only `region_not_open`: the country the server refused (ISO 3166-1 alpha-2, normalized) */
+  country?: string;
+  /** only `region_not_open`: the region of that country (e.g. `us-east`) */
+  region?: string;
 }
 
 /* ----------------------------------------------------------------- plans */
@@ -390,11 +398,24 @@ export interface JoinWaitlistRequest {
   planId?: string;
   locale: LangCode;
   consent: true;
+  /** where the person lives (ISO 3166-1 alpha-2): the demand per country before a region opens */
+  country?: string;
 }
 
 /** 202 `{position}`; the e-mail is echoed back by the UI, not by the API. */
 export interface WaitlistResultDto {
   position: number;
+}
+
+/** PUT /v1/me/country → 200 `{ country }`: the saved country, normalized (`UK` is `GB`) */
+export interface CountryResultDto {
+  country: string;
+}
+
+/** GET /v1/country/hint – where the visitor probably is (`CF-IPCountry`, then the region of `Accept-Language`); only a suggestion for the form, nothing is stored */
+export interface CountryHintDto {
+  country: string | null;
+  source: 'ip' | 'language' | null;
 }
 
 /* ------------------------------------------------------------ subdomains */
@@ -416,6 +437,8 @@ export interface SignupRequest {
   password?: string;
   locale: LangCode;
   timezone: string;
+  /** the country the user declared (ISO 3166-1 alpha-2). A country whose region does not take people yet (US, CA) → 409 `region_not_open`, no account. */
+  country?: string;
   consents: { terms: true; privacy: true; healthData: true; termsVersion: string };
 }
 
@@ -469,6 +492,8 @@ export interface CheckoutRequest {
   instanceSettings?: InstanceSettingsDto;
   /** promo code – a discount on the first payment (422 promo_invalid) */
   promoCode?: string;
+  /** the country of an account that has none yet (the server saves it); an account with a country ignores it. 409 `region_not_open` for US / CA. */
+  country?: string;
 }
 
 /**
@@ -618,6 +643,8 @@ export interface MeDto {
   role: Role;
   locale: string;
   timezone: string;
+  /** the country of the account (ISO 3166-1 alpha-2) or null while it has none (accounts from before the field); an admin: null. Older backends: missing */
+  country?: string | null;
   createdAt: Iso;
   status: AccountStatus | null;
   /** when the account was suspended (non-payment OR admin – one clock); null unless status = suspended */
@@ -666,6 +693,8 @@ export interface SessionDto {
   authenticated: boolean;
   email?: string;
   role?: Role;
+  /** the country of the account (GET /v1/me `country`): null = none yet. Undefined for a guest. */
+  country?: string | null;
 }
 
 /* ===================================================== MOCK-ONLY ("brak w backendzie") */
@@ -1207,8 +1236,9 @@ export interface AdminCustomerDto {
   unrefundedPayments: UnrefundedPaymentDto[];
   /** true ⇔ unrefundedPayments is not empty (openapi: a boolean, not an array) */
   paidWhileAdminSuspended: boolean;
-  /** MOCK-ONLY columns (not in AdminAccount) */
+  /** the country of the account (AdminAccount `country`: ISO 3166-1 alpha-2, null = none yet) */
   country: string | null;
+  /** MOCK-ONLY columns (not in AdminAccount) */
   mrrMinorEur: number | null;
   instanceState: InstanceState | 'suspended' | null;
 }
@@ -1685,6 +1715,8 @@ export interface AdminSettingsDto {
 export interface AdminClientDto {
   subscriptionId: string;
   createdAt: Iso;
+  /** the country of the account that owns the subscription (null = none yet) */
+  country: string | null;
   people: { instanceId: string; name: string; subdomain: string; node: string | null; state: string; metrics: AdminInstanceDto['metrics'] }[];
   payments: { at: Iso; amountMinor: number; currency: Currency; status: AdminPaymentDto['status'] }[];
   note: string;
