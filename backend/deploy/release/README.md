@@ -119,6 +119,19 @@ Sam odczyt stanu, bez zmian (z `RUN_NOW=1` zleca przy okazji kopię):
 ssh $Q "MODE=verify sh -s" < $R/08-kopie-zapasowe.sh
 ```
 
+**10. Kontener drilla (`glucohost-drill`).** Osobny kontener, który raz na kilka dni odtwarza ostatnią kopię Z DRIVE (nie z dysku) do pamięci tmpfs i sprawdza ją: Postgres, jedną losową instancję Nightscout (10 ostatnich wpisów) i odszyfrowanie próbek sekretów kluczem z odtworzonej konfiguracji. Wynik trafia do manifestu kopii, a panel pokazuje „Gotowe do odtworzenia" dopiero po udanym drillu z Drive. Rób to po kroku 8, gdy kopia już jest na Drive (`secrets/rclone.conf`), za zgodą Krzysztofa i poza godzinami 00:50-01:30. Krok nie rusza kontenera kopii, jego plików ani `secrets/`: kontener dostaje tylko do odczytu `restic.drill.pass` (albo `restic.pass`, gdy tamtego nie ma), `rclone.conf` i opcjonalnie `hc.drill.url`, a skrypt sprawdza jedynie, że pliki istnieją i nie są puste.
+
+```
+ssh -o ServerAliveInterval=30 $Q \
+  "SHA=$SHA COPY=/share/Container/glucohost-test/release-$SHA/backend sh -s" \
+  < $R/10-drill.sh
+ssh -o ServerAliveInterval=30 $Q "MODE=run sh -s" < $R/10-drill.sh
+ssh $Q "MODE=verify sh -s" < $R/10-drill.sh
+ssh $Q "MODE=rollback sh -s" < $R/10-drill.sh
+```
+
+Pierwsze polecenie buduje obraz (ok. 1,1 GB, wymaga ok. 3 GB wolnego miejsca dla dockera i 2,5 GB wolnej pamięci), uruchamia kontener i sprawdza piaskownicę (tmpfs, brak dysku kopii i `docker.sock`). `MODE=run` robi pierwszy drill od razu i czeka na wynik w manifeście (do ok. 60 minut). `MODE=verify` tylko czyta. `MODE=rollback` zatrzymuje i usuwa kontener drilla (kontener kopii zostaje). Wynik `inconclusive` (np. wygasły token Drive, tryb Testing wygasa po 7 dniach) nie oznacza złej kopii, tylko że nie dało się jej sprawdzić. Opis działania, wyników i ograniczeń: [`../../ops/backup/container/DRILL.md`](../../ops/backup/container/DRILL.md).
+
 ## Test dymny po wdrożeniu (ręcznie, ok. 10 minut)
 
 Wykonuje QA albo wykonawca po kroku 7, w przeglądarce na `http://192.168.68.140:8089/`.
