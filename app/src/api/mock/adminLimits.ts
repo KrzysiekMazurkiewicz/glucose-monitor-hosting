@@ -165,6 +165,16 @@ export interface PreviewInput {
   accounts?: number;
   activeAccounts: number;
   probe?: LimitsProbe;
+  /** Memory block: seats evaluated (request `seats`, else the current effective total), instances taken now, container limit and node budget (MB). */
+  memory?: { seats: number; instancesNow: number; perInstanceMb: number; budgetMb: number };
+}
+
+/** `seats` of the preview request: an integer 0..1000 (same messages as the backend `checkInt`). `null` when valid. */
+export function seatsFieldError(value: unknown): FieldProblem | null {
+  if (typeof value !== 'number' || !Number.isInteger(value)) return { field: 'seats', code: 'type', message: 'Must be an integer' };
+  if (value < 0) return { field: 'seats', code: 'min', message: 'Must be at least 0' };
+  if (value > 1000) return { field: 'seats', code: 'max', message: 'Must be at most 1000' };
+  return null;
 }
 
 /**
@@ -218,6 +228,19 @@ export function previewAdminLimits(input: PreviewInput): AdminLimitsPreviewDto {
       currentMb: DATA_CURRENT_MB,
       worstCaseMb: Math.round(Math.max(0, accounts) * (limits.dataAfterSuspendDays / 30) * DATA_MB_PER_ACCOUNT_30D),
     },
+    ...(input.memory
+      ? {
+          memory: {
+            seats: input.memory.seats,
+            instancesNow: input.memory.instancesNow,
+            perInstanceMb: input.memory.perInstanceMb,
+            usedMb: input.memory.instancesNow * input.memory.perInstanceMb,
+            worstCaseMb: input.memory.seats * input.memory.perInstanceMb,
+            budgetMb: input.memory.budgetMb,
+            status: input.memory.budgetMb > 0 ? statusOf((input.memory.seats * input.memory.perInstanceMb) / input.memory.budgetMb) : input.memory.seats > 0 ? ('over' as const) : ('ok' as const),
+          },
+        }
+      : {}),
     impacted: impacted(limits),
   };
 }

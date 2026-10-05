@@ -49,7 +49,10 @@ export async function registerAdminRoutes(app: FastifyInstance, ctx: Ctx) {
   app.get<{ Params: { id: string } }>('/v1/admin/aaps/builds/:id', async (req) => adminBuildDetail(ctx, idParam.parse(req.params).id));
   app.get('/v1/admin/logs', async (req) => adminLogs(ctx, adminLogsQuery.parse(req.query).who));
   app.get('/v1/admin/settings', async () => adminSettings(ctx));
-  app.put('/v1/admin/settings/seats', async (req) => adminUpdateSeats(ctx, principalOf(req).accountId, adminSeatsBody.parse(req.body).total));
+  app.put('/v1/admin/settings/seats', async (req) => {
+    const b = adminSeatsBody.parse(req.body);
+    return adminUpdateSeats(ctx, principalOf(req).accountId, b.total, b.version);
+  });
   app.put('/v1/admin/settings/limits', async (req) => updateAdminLimits(ctx, principalOf(req).accountId, req.body));
   app.post('/v1/admin/settings/limits/preview', async (req) => previewAdminLimits(ctx, principalOf(req).accountId, req.body));
   // cennik i kody promocyjne

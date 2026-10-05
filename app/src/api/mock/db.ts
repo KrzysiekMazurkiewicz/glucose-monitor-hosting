@@ -158,11 +158,17 @@ export interface Db {
   idem: Record<string, { fingerprint: string; result: unknown }>;
   capacity: { total: number; taken: number; waitlist: number };
   /**
-   * Memory budget for PUT /v1/admin/settings/seats.
-   * A number is returned as `seats.max` and enforced. `null` omits `max` (the backend does this today)
+   * Technical bound of the field for PUT /v1/admin/settings/seats (the backend sends 1000; it is a guard against typos, not a hardware limit).
+   * A number is returned as `seats.max` and enforced. `null` omits `max` (a server older than this contract)
    * and the write is still capped at MOCK_SEAT_HARDWARE.
    */
   seatMax: number | null;
+  /** `seats.memoryBudget`: how many instances fit the node memory (a hint the panel warns with). Missing → MOCK_SEAT_MEMORY_BUDGET. */
+  seatMemoryBudget?: number | null;
+  /** `seats.frozen`: the server config has MAX_INSTANCES=0, so the effective total is 0 whatever the panel says. */
+  seatsFrozen?: boolean;
+  /** `seats.version`: bumped by every PUT (optimistic concurrency). Missing → 0. */
+  seatsVersion?: number;
   waitlist: string[];
   adminCustomers: AdminCustomerDto[];
   /** admin console state: special access grants, notes, logs (src/api/mock/adminConsole.ts) */

@@ -378,8 +378,12 @@ export interface GlucoApi {
   /** POST /v1/admin/promo-codes – 409 promo_exists */
   createPromoCode(body: PromoCodeCreate): Promise<PromoCodeDto>;
   updatePromoCode(code: string, body: { active: boolean }): Promise<PromoCodeDto>;
-  /** PUT /v1/admin/settings/seats { total }. 422 `validation_failed` when total is below taken or above the memory budget (`errors[].field` = `total`, code `min` | `max`). */
-  updateAdminSeats(total: number): Promise<AdminSettingsDto>;
+  /**
+   * PUT /v1/admin/settings/seats { total, version? }. Owner only (support and finance get 403). total is 0..1000: it replaces the config start value and may exceed
+   * the node memory budget; below the taken seats it is a ceiling for NEW signups only. 422 `validation_failed` above 1000 (`max` on the problem, `errors[].field` = `total`,
+   * code `max`). `version` (the `seats.version` last read) is optional: a stale one is 409 `stale_version` with the current `version`.
+   */
+  updateAdminSeats(total: number, version?: number): Promise<AdminSettingsDto>;
   /**
    * PUT /v1/admin/settings/limits. Partial fields plus required `version`.
    * 200 `{ limits }` (new version). 409 `stale_version` (`version` is the current one).

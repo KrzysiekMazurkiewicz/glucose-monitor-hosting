@@ -475,14 +475,16 @@ describe('admin seats – 422 validation_failed', () => {
     expect(problemFromResponse(422, { type: 'about:blank', title: 'Seat limit is out of range', status: 422, code: 'validation_failed', errors: [{ field: 'total', code: 'max', message: 'Must be at most 10' }] }).code).toBe('validation_failed');
   });
 
-  it('the mock returns optional seats.max and 422 validation_failed with errors[]', async () => {
+  it('the mock returns optional seats.max (the technical bound), 422 validation_failed with errors[] above it, and allows a total below the taken seats', async () => {
     const api = new MockApi(emptyDb({ latencyMs: 0 }), () => undefined);
     seedAdmin(api.getDb());
     api.getDb().capacity = { total: 8, taken: 3, waitlist: 0 };
     api.getDb().seatMax = 10;
     expect((await api.getAdminSettings()).seats).toMatchObject({ total: 8, taken: 3, max: 10 });
     await expect(api.updateAdminSeats(20)).rejects.toMatchObject({ problem: { status: 422, code: 'validation_failed', errors: [{ field: 'total', code: 'max', message: 'Must be at most 10' }] } });
-    await expect(api.updateAdminSeats(1)).rejects.toMatchObject({ problem: { status: 422, code: 'validation_failed', errors: [{ field: 'total', code: 'min', message: 'Must be at least 3' }] } });
+    // CONTRACT CHANGE: a total below the taken seats (3) used to be 422 min; it is now allowed, as a ceiling for new sign-ups only
+    expect((await api.updateAdminSeats(1)).seats).toMatchObject({ total: 1, taken: 3 });
+    await expect(api.updateAdminSeats(-1)).rejects.toMatchObject({ problem: { status: 422, code: 'validation_failed', errors: [{ field: 'total', code: 'min', message: 'Must be at least 0' }] } });
     expect((await api.updateAdminSeats(10)).seats).toMatchObject({ total: 10, max: 10 });
 
     const hidden = new MockApi(emptyDb({ latencyMs: 0 }), () => undefined);
