@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { isAbort, toProblem } from '@/api/problem';
+import { isAbort, networkProblem, toProblem } from '@/api/problem';
 import { useApi } from '@/api/context';
 import type { GlucoApi } from '@/api/ports';
 import type { PlansCatalogDto, ProblemDetails } from '@/api/types';
@@ -10,11 +10,25 @@ import { LAST_KNOWN_PLANS } from './lastKnownPlans';
 /**
  * Price block that never shows an error instead of prices (P1).
  * GET /v1/plans is cached for 5 minutes (memory + localStorage, same TTL as the backend's Cache-Control). A failed fetch
- * (network, 429, 5xx) falls back to the last successful answer, however old, and finally to the bundled snapshot.
+ * (network, 429, 5xx, no answer in time) falls back to the last successful answer, however old, and finally to the bundled snapshot.
  * `source` tells the UI whether to add "last known prices" – the catalogue itself is always there.
  */
 export const PLANS_CACHE_KEY = 'gh-plans-cache';
 export const PLANS_TTL_MS = 5 * 60_000;
+/**
+ * How long the price block waits for GET /v1/plans. An API that takes the connection and never answers must not leave "Loading plans…" on the page
+ * for ever: after this the request is dropped (aborted) and the block shows the last known prices – the cache of any age, else the bundled snapshot –
+ * with the "last known" note and a retry, like after any other failure.
+ */
+export const PLANS_TIMEOUT_MS = 5_000;
+
+/** the request ran out of time: a failure like any other for the price block, never taken for the caller giving up (an abort) */
+class PlansTimeoutError extends Error {
+  constructor() {
+    super('GET /v1/plans did not answer in time');
+    this.name = 'TimeoutError';
+  }
+}
 
 export type PlansSource = 'live' | 'cache' | 'stale' | 'bundled';
 
@@ -87,7 +101,31 @@ let inflight: { api: unknown; request: Promise<PlansCatalogDto> } | null = null;
 
 function fetchCatalogue(api: Pick<GlucoApi, 'getPlans'>, force: boolean): Promise<PlansCatalogDto> {
   if (inflight && inflight.api === api && !force) return inflight.request;
-  const request: Promise<PlansCatalogDto> = api.getPlans({}).finally(() => {
+  const ctl = new AbortController();
+  const request: Promise<PlansCatalogDto> = new Promise<PlansCatalogDto>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new PlansTimeoutError());
+      ctl.abort(); // frees the connection of an answer nobody waits for any more
+    }, PLANS_TIMEOUT_MS);
+    let call: Promise<PlansCatalogDto>;
+    try {
+      call = api.getPlans({ signal: ctl.signal });
+    } catch (e) {
+      clearTimeout(timer);
+      reject(e);
+      return;
+    }
+    call.then(
+      (data) => {
+        clearTimeout(timer);
+        resolve(data);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  }).finally(() => {
     if (inflight?.request === request) inflight = null;
   });
   inflight = { api, request };
@@ -148,7 +186,7 @@ export async function loadPlans(api: Pick<GlucoApi, 'getPlans'>, o: { signal?: A
     return { data, source: 'live' };
   } catch (e) {
     if (isAbort(e)) throw e;
-    const error = toProblem(e);
+    const error = e instanceof PlansTimeoutError ? networkProblem() : toProblem(e);
     if (cached) return { data: cached.data, source: 'stale', error };
     return { data: LAST_KNOWN_PLANS, source: 'bundled', error };
   }

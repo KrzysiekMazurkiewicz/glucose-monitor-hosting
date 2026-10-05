@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, makeProblem } from '@/api/problem';
+import type { CallOptions } from '@/api/ports';
 import type { PlansCatalogDto } from '@/api/types';
 import { LAST_KNOWN_PLANS } from './lastKnownPlans';
-import { PLANS_CACHE_KEY, PLANS_TTL_MS, clearCachedPlans, isFresh, loadPlans, readCachedPlans, writeCachedPlans } from './plansCache';
+import { PLANS_CACHE_KEY, PLANS_TIMEOUT_MS, PLANS_TTL_MS, type PlansResult, clearCachedPlans, isFresh, loadPlans, readCachedPlans, writeCachedPlans } from './plansCache';
 
 const live: PlansCatalogDto = { suggestedCurrency: 'PLN', items: [{ ...LAST_KNOWN_PLANS.items[1]!, name: 'Standard (live)' }] };
 const problem = new ApiError(makeProblem('rate_limited', 429, 'Too many requests'));
@@ -10,6 +11,9 @@ const problem = new ApiError(makeProblem('rate_limited', 429, 'Too many requests
 beforeEach(() => {
   window.localStorage.clear();
   clearCachedPlans();
+});
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('price catalogue cache (P1: never an error instead of prices)', () => {
@@ -126,5 +130,86 @@ describe('price catalogue cache (P1: never an error instead of prices)', () => {
     release(live);
     expect((await second).source).toBe('live');
     expect(api.getPlans).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a time limit for GET /v1/plans: an API that never answers cannot hold the price block on "Loading plans…"', () => {
+  /** an API whose GET /v1/plans never answers; `signal()` is the abort signal the last request carried */
+  function hangingApi() {
+    let signal: AbortSignal | undefined;
+    const getPlans = vi.fn((o?: CallOptions) => {
+      signal = o?.signal;
+      return new Promise<PlansCatalogDto>(() => undefined);
+    });
+    return { api: { getPlans }, signal: () => signal };
+  }
+
+  it('first visit: after PLANS_TIMEOUT_MS the bundled snapshot comes back with a network problem attached, and the request is aborted', async () => {
+    vi.useFakeTimers();
+    const { api, signal } = hangingApi();
+    let result: PlansResult | undefined;
+    const pending = loadPlans(api).then((r) => (result = r));
+    await vi.advanceTimersByTimeAsync(PLANS_TIMEOUT_MS - 1);
+    expect(result).toBeUndefined(); // still waiting: the limit is not over
+    expect(signal()?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(result?.source).toBe('bundled');
+    expect(result?.data).toBe(LAST_KNOWN_PLANS);
+    expect(result?.error?.code).toBe('network_error');
+    expect(signal()?.aborted).toBe(true);
+  });
+
+  it('with a cache of any age the last good catalogue comes back as stale instead', async () => {
+    vi.useFakeTimers();
+    writeCachedPlans(live, 0);
+    const { api } = hangingApi();
+    const pending = loadPlans(api, { now: () => 10 * PLANS_TTL_MS });
+    await vi.advanceTimersByTimeAsync(PLANS_TIMEOUT_MS);
+    const result = await pending;
+    expect(result.source).toBe('stale');
+    expect(result.data).toEqual(live);
+  });
+
+  it('the hung request does not block the next load, and everybody who waited for it gets the same fallback', async () => {
+    vi.useFakeTimers();
+    const { api } = hangingApi();
+    const a = loadPlans(api);
+    const b = loadPlans(api);
+    expect(api.getPlans).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(PLANS_TIMEOUT_MS);
+    expect((await a).source).toBe('bundled');
+    expect((await b).source).toBe('bundled');
+    const next = loadPlans(api);
+    expect(api.getPlans).toHaveBeenCalledTimes(2); // asks again, the dead request is gone
+    await vi.advanceTimersByTimeAsync(PLANS_TIMEOUT_MS);
+    expect((await next).source).toBe('bundled');
+  });
+
+  it('an answer in time cancels the timer: nothing is aborted afterwards, and no timer is left behind', async () => {
+    vi.useFakeTimers();
+    let signal: AbortSignal | undefined;
+    const api = {
+      getPlans: vi.fn((o?: CallOptions) => {
+        signal = o?.signal;
+        return Promise.resolve(live);
+      }),
+    };
+    expect((await loadPlans(api)).source).toBe('live');
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(2 * PLANS_TIMEOUT_MS);
+    expect(signal?.aborted).toBe(false);
+  });
+
+  it('a client that throws before it returns a promise is a failure like any other, not a crash, and leaves no timer behind', async () => {
+    vi.useFakeTimers();
+    const api = {
+      getPlans: vi.fn((): Promise<PlansCatalogDto> => {
+        throw new Error('no network layer');
+      }),
+    };
+    const result = await loadPlans(api);
+    expect(result.source).toBe('bundled');
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

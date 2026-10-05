@@ -5,7 +5,7 @@ import { ApiError, makeProblem } from '@/api/problem';
 import type { Db } from '@/api/mock/db';
 import type { MockApi } from '@/api/mock/mockApi';
 import i18n from '@/i18n';
-import { clearCachedPlans } from '@/features/pricing/plansCache';
+import { PLANS_TIMEOUT_MS, clearCachedPlans } from '@/features/pricing/plansCache';
 import { makeApi as makeMockApi, renderApp as renderMockApp, setupI18n } from '@/test/render';
 import { COUNTRY_HINT_KEY } from './countryHint';
 import { resetMarketStore } from './marketStore';
@@ -592,5 +592,29 @@ describe('the alarm sample shows what the product really sends: Polish or Englis
     expect(english).toHaveAttribute('data-alarm-lang', 'en');
     expect(within(english).getByText('On it')).toBeInTheDocument();
     expect(screen.queryByTestId('alarm-lang-note')).toBeNull();
+  });
+});
+
+describe('the price block with an API that accepts the connection and never answers', () => {
+  it('shows "Loading plans…" only until the time limit; then the last known prices with the note and a retry – never for ever', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true }); // time runs, and the test can jump
+    try {
+      const api = makeApi();
+      vi.spyOn(api, 'getPlans').mockImplementation(() => new Promise(() => undefined));
+      renderApp('/', api);
+      await screen.findByTestId('hero-value');
+      expect(screen.getByText('Loading plans…')).toBeInTheDocument();
+      expect(screen.queryByTestId('plan-card-standard')).toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PLANS_TIMEOUT_MS);
+      });
+      expect(await screen.findByTestId('pricing-stale')).toHaveTextContent('last known prices');
+      expect(screen.getByTestId('plan-card-standard')).toBeInTheDocument();
+      expect(screen.queryByText('Loading plans…')).toBeNull();
+      expect(screen.getByTestId('pricing-retry')).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
