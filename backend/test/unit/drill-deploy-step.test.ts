@@ -1,0 +1,426 @@
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { CANARY, writeExec } from '../helpers/backup-container.js';
+
+/*
+ * backend/deploy/release/10-drill.sh (deployment of the drill container) run the way it runs in production (`sh -s` with the script on stdin),
+ * against a stub of docker and throw-away directories. The step must change nothing but the drill: not the backup container, not its files, not secrets/.
+ */
+
+const BACKEND = fileURLToPath(new URL('../..', import.meta.url));
+const STEP = join(BACKEND, 'deploy/release/10-drill.sh');
+const BCT = 'glucohost-backup';
+const CT = 'glucohost-drill';
+
+// docker stub: logs every call to STUB_LOG and answers `inspect`, `info`, `compose`, `run`, `exec` and `logs` from STUB_* variables.
+const DOCKER = `#!/bin/bash
+printf '%s\\n' "docker $*" >> "\${STUB_LOG:?}"
+cmd=$1; shift
+case "$cmd" in
+  info) echo "\${STUB_DOCKER_ROOT:?}"; exit 0 ;;
+  inspect)
+    name=$1; fmt=$3
+    if [ "$name" = ${BCT} ]; then
+      case "$fmt" in
+        *'"/ctl/state"'*) echo "$STUB_STATE_SRC" ;;
+        *'"/run/secrets"'*) echo "$STUB_SEC_SRC" ;;
+        *working_dir*) echo "$STUB_BC" ;;
+        *State.Status*) echo "\${STUB_BCT_STATE:-running}" ;;
+      esac
+      exit 0
+    fi
+    [ "\${STUB_CT_ABSENT:-}" != 1 ] || exit 1
+    case "$fmt" in
+      *State.Health*) echo "\${STUB_HEALTH:-healthy}" ;;
+      *State.Status*) echo "\${STUB_CT_STATE:-running}" ;;
+      *Mounts*) printf '%s\\n' "\${STUB_CT_MOUNTS:-/ctl/state /run/secrets/restic.drill.pass /run/secrets/rclone.conf /run/secrets/hc.drill.url}" | tr ' ' '\\n' ;;
+      *Config.User*) echo "\${STUB_CT_USER:-1000:100}" ;;
+      *ReadonlyRootfs*) echo "\${STUB_CT_RO:-true}" ;;
+      *Config.Image*) echo glucohost-drill:restic-0.19.1 ;;
+    esac
+    exit 0 ;;
+  compose)
+    shift 2
+    case "$1" in
+      build) echo "#1 building (stub)"; exit "\${STUB_BUILD_RC:-0}" ;;
+      up) echo "Container ${CT} Started"; exit "\${STUB_UP_RC:-0}" ;;
+      down) echo "Container ${CT} Removed"; exit "\${STUB_DOWN_RC:-0}" ;;
+    esac
+    exit 0 ;;
+  run)
+    echo "restic 0.19.1 compiled with go1.25"; echo "rclone v1.75.1"; echo "db version v7.0.43"
+    exit "\${STUB_RUN_RC:-0}" ;;
+  exec)
+    [ "$1" = -d ] && shift
+    shift
+    case "$1" in
+      stat) echo "\${STUB_FS:-tmpfs}" ;;
+      test) exit "\${STUB_BACKUP_PRESENT:-0}" ;;
+      jq) jq -r "$3" "$STUB_MANIFEST" ;;
+      sh) echo "restic 0.19.1"; echo "db version v7.0.43"; echo "v24.21.0" ;;
+      /app/restore-drill-local.sh)
+        if [ "\${STUB_DRILL_NOWRITE:-}" != 1 ]; then
+          t="$(date -u +%FT%TZ).$RANDOM"
+          jq --arg o "\${STUB_DRILL_OUTCOME:-ok}" --arg t "$t" \\
+            '.drills = ((.drills // []) + [{started_utc:$t, finished_utc:$t, outcome:$o, failure_class:(if $o == "ok" then null else "restore_error" end), duration_s:1, source:"offsite", password_source:"shared"}])' \\
+            "$STUB_MANIFEST" > "$STUB_MANIFEST.new" && mv "$STUB_MANIFEST.new" "$STUB_MANIFEST"
+        fi ;;
+    esac
+    exit 0 ;;
+  logs) exit 0 ;;
+esac
+exit 0
+`;
+
+interface StepLayout {
+  root: string;
+  bc: string;
+  dd: string;
+  state: string;
+  secrets: string;
+  sd: string;
+  stubs: string;
+  log: string;
+  manifest: string;
+}
+
+function stepLayout(opts: { pass?: 'separate' | 'shared' | 'both' | 'none'; hc?: boolean; rclone?: boolean } = {}): StepLayout {
+  const root = mkdtempSync(join(tmpdir(), 'gh-drill-step-'));
+  const L: StepLayout = {
+    root, bc: join(root, 'backup'), dd: join(root, 'drill-ctl'), state: join(root, 'backup-state'), secrets: join(root, 'secrets'),
+    sd: join(root, 'deploy-state'), stubs: join(root, 'stubs'), log: join(root, 'docker.log'), manifest: join(root, 'manifest.json'),
+  };
+  for (const d of [L.bc, L.state, L.secrets, L.sd, L.stubs, join(root, 'docker-root'), join(L.bc, 'scripts')]) mkdirSync(d, { recursive: true });
+  writeFileSync(join(L.bc, 'docker-compose.yml'), 'services: {}\n');
+  writeFileSync(join(L.bc, '.env'), `BACKUP_MARKER=${CANARY}\n`, { mode: 0o600 });
+  writeFileSync(join(L.bc, 'scripts', 'backup.sh'), '#!/bin/bash\n');
+  const pass = opts.pass ?? 'separate';
+  if (pass === 'separate' || pass === 'both') writeFileSync(join(L.secrets, 'restic.drill.pass'), `${CANARY}-drill\n`, { mode: 0o600 });
+  if (pass === 'shared' || pass === 'both') writeFileSync(join(L.secrets, 'restic.pass'), `${CANARY}-shared\n`, { mode: 0o600 });
+  if (opts.rclone !== false) writeFileSync(join(L.secrets, 'rclone.conf'), `[gdrive]\ntype = drive\ntoken = ${CANARY}-token\n`, { mode: 0o600 });
+  if (opts.hc) writeFileSync(join(L.secrets, 'hc.drill.url'), `https://hc.example.test/ping/${CANARY}\n`, { mode: 0o600 });
+  writeFileSync(L.manifest, `${JSON.stringify({ version: 1, drills: [], last_restore_test: null, components: { restore_test: { status: 'never_run', last_ok_utc: null, detail: null } } })}\n`);
+  writeExec(join(L.stubs, 'docker'), DOCKER);
+  return L;
+}
+
+function step(L: StepLayout, env: Record<string, string> = {}) {
+  return spawnSync('sh', ['-s'], {
+    input: readFileSync(STEP, 'utf8'),
+    encoding: 'utf8',
+    timeout: 60_000,
+    env: {
+      ...process.env,
+      PATH: `${L.stubs}:${process.env.PATH ?? ''}`,
+      MODE: 'deploy',                                      // vitest itself exports MODE=test: the step reads MODE from the environment
+      SD: L.sd,
+      HM_NOW: '1200',
+      MIN_FREE_DOCKER_MB: '1',
+      MIN_FREE_RAM_MB: '1',
+      HEALTH_TRIES: '2',
+      HEALTH_POLL_S: '0',
+      RUN_TRIES: '3',
+      POLL_S: '0',
+      STUB_LOG: L.log,
+      STUB_DOCKER_ROOT: join(L.root, 'docker-root'),
+      STUB_STATE_SRC: L.state,
+      STUB_SEC_SRC: L.secrets,
+      STUB_BC: L.bc,
+      STUB_MANIFEST: L.manifest,
+      ...env,
+    },
+  });
+}
+
+const deploy = (L: StepLayout, env: Record<string, string> = {}) => step(L, { SHA: 'abc1234', COPY: BACKEND, ...env });
+const out = (r: { stdout: string; stderr: string }) => `${r.stdout}\n${r.stderr}`;
+const dockerLog = (L: StepLayout) => (existsSync(L.log) ? readFileSync(L.log, 'utf8') : '');
+/** Docker calls that are neither `inspect` nor `info` (the only things a step that stops early may do). */
+const dockerChanges = (L: StepLayout) => dockerLog(L).split('\n').filter((l) => l && !/^docker (inspect|info) /.test(l));
+
+/** Path -> sha256 and mode of every file under `dir` (to prove that a directory was not touched). */
+function snapshot(dir: string): Record<string, string> {
+  const res: Record<string, string> = {};
+  const walk = (d: string) => {
+    for (const name of readdirSync(d)) {
+      const p = join(d, name);
+      const st = statSync(p);
+      if (st.isDirectory()) walk(p);
+      else res[p.slice(dir.length)] = `${createHash('sha256').update(readFileSync(p)).digest('hex')} ${(st.mode & 0o777).toString(8)}`;
+    }
+  };
+  walk(dir);
+  return res;
+}
+
+describe('krok 10 (drill): źródło skryptu i warunki wstępne', () => {
+  it('wczytanie z DRILL_SOURCE_ONLY nie uruchamia niczego (ani dockera)', () => {
+    const L = stepLayout();
+    const res = spawnSync('sh', ['-c', '. "$1" && type deploy >/dev/null && type check_sandbox >/dev/null && echo loaded', 'x', STEP], {
+      encoding: 'utf8', env: { ...process.env, PATH: `${L.stubs}:${process.env.PATH ?? ''}`, DRILL_SOURCE_ONLY: '1', STUB_LOG: L.log },
+    });
+    expect(res.status, out(res)).toBe(0);
+    expect(res.stdout.trim()).toBe('loaded');
+    expect(dockerLog(L)).toBe('');
+  });
+
+  it('nie czyta sekretów: żadne cat/odczyt plików z secrets/, tylko testy -s i ścieżki', () => {
+    const code = readFileSync(STEP, 'utf8').split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+    expect(code).not.toMatch(/\bcat\b[^\n]*\$(\{)?(sec_src|pass_file|hc_file)/);
+    expect(code).not.toMatch(/<\s*"?\$(\{)?(sec_src|pass_file|hc_file)/);
+    expect(code).not.toMatch(/\.\s+"?\$(\{)?(sec_src|pass_file)/);
+    expect(code).not.toMatch(/rm\s+-[a-z]*r[a-z]*f?\s+"?\$(\{)?(BC|sec_src|state_src)/);
+    expect(code).toContain('main </dev/null');
+  });
+
+  it.each(['0050', '0059', '0100', '0129', '0130'])('okno nocnej kopii (%s): deploy zatrzymuje się przed jakąkolwiek zmianą', (hm) => {
+    const L = stepLayout();
+    const res = deploy(L, { HM_NOW: hm });
+    expect(res.status, out(res)).toBe(1);
+    expect(res.stdout).toContain('STOP: jest');
+    expect(res.stdout).toContain('00:50-01:30');
+    expect(existsSync(L.dd)).toBe(false);
+    expect(dockerChanges(L)).toEqual([]);
+  });
+
+  it.each(['0049', '0131', '0600', '2359'])('poza oknem (%s) deploy idzie dalej (zatrzymuje go dopiero próg wolnego miejsca)', (hm) => {
+    const L = stepLayout();
+    const res = deploy(L, { HM_NOW: hm, MIN_FREE_DOCKER_MB: '999999999' });
+    expect(res.status, out(res)).toBe(1);
+    expect(res.stdout).toContain('STOP: za mało miejsca dla dockera');
+    expect(res.stdout).not.toContain('okno nocnej kopii');
+  });
+
+  it('MODE=run w oknie nocnej kopii: STOP bez uruchamiania drilla', () => {
+    const L = stepLayout();
+    const res = step(L, { MODE: 'run', HM_NOW: '0100' });
+    expect(res.status, out(res)).toBe(1);
+    expect(res.stdout).toContain('STOP: jest 0100');
+    expect(dockerLog(L)).not.toContain('exec -d');
+  });
+
+  it('wymaga SHA (7 znaków szesnastkowych) i COPY', () => {
+    const L = stepLayout();
+    const noSha = step(L, { COPY: BACKEND });
+    expect(noSha.status).not.toBe(0);
+    expect(out(noSha)).toMatch(/SHA/);
+    const noCopy = step(L, { SHA: 'abc1234' });
+    expect(noCopy.status).not.toBe(0);
+    expect(out(noCopy)).toMatch(/COPY/);
+    for (const sha of ['ZZZZZZZ', 'abc123', 'abc12345', 'ABC1234']) {
+      const r = deploy(L, { SHA: sha });
+      expect(r.status, sha).toBe(1);
+      expect(r.stdout, sha).toMatch(/STOP: SHA ma mieć 7 znaków/);
+    }
+    expect(dockerLog(L)).toBe('');
+  });
+
+  it.each([
+    ['COPY bez plików drilla', { COPY: '__EMPTY__' }, undefined, /STOP: brak .*Dockerfile\.drill/],
+    ['kontener kopii nie działa', { STUB_BCT_STATE: 'exited' }, undefined, /STOP: kontener glucohost-backup nie działa/],
+    ['brak rclone.conf', {}, { rclone: false }, /STOP: brak secrets\/rclone\.conf/],
+    ['brak jakiegokolwiek hasła restic', {}, { pass: 'none' as const }, /STOP: brak secrets\/restic\.drill\.pass i secrets\/restic\.pass/],
+    ['za mało miejsca dla dockera', { MIN_FREE_DOCKER_MB: '999999999' }, undefined, /STOP: za mało miejsca dla dockera/],
+    ['za mało wolnej pamięci', { MIN_FREE_RAM_MB: '999999999' }, undefined, /STOP: za mało wolnej pamięci/],
+  ] as Array<[string, Record<string, string>, Parameters<typeof stepLayout>[0], RegExp]>)('STOP bez żadnej zmiany: %s', (_name, env, opts, msg) => {
+    const L = stepLayout(opts);
+    const empty = mkdtempSync(join(tmpdir(), 'gh-drill-empty-'));
+    const before = { bc: snapshot(L.bc), sec: snapshot(L.secrets) };
+    const res = deploy(L, Object.fromEntries(Object.entries(env).map(([k, v]) => [k, v === '__EMPTY__' ? empty : v])));
+    expect(res.status, out(res)).toBe(1);
+    expect(res.stdout).toMatch(msg);
+    expect(dockerChanges(L)).toEqual([]);
+    expect(snapshot(L.bc)).toEqual(before.bc);
+    expect(snapshot(L.secrets)).toEqual(before.sec);
+    expect(out(res)).not.toContain(CANARY);
+  });
+});
+
+describe('krok 10 (drill): wdrożenie', () => {
+  const ENV_KEYS = ['DRILL_STATE_DIR', 'DRILL_PASS_FILE', 'DRILL_RCLONE_CONF', 'DRILL_HC_FILE', 'DRILL_PASSWORD_SOURCE', 'DRILL_MEM', 'DRILL_TMPFS_MB'];
+
+  it('osobne hasło drilla: kopiuje pliki, zapisuje .env (same ścieżki, tryb 600), buduje, sprawdza obraz, uruchamia i sprawdza piaskownicę', () => {
+    const L = stepLayout({ pass: 'both', hc: true });
+    const before = { bc: snapshot(L.bc), sec: snapshot(L.secrets), state: snapshot(L.state) };
+    const res = deploy(L);
+    expect(res.status, out(res)).toBe(0);
+    expect(res.stdout).toContain('hasło drilla: separate');
+    expect(res.stdout).toContain('jest secrets/hc.drill.url');
+    expect(res.stdout).toContain('=== KROK 10 ZAKOŃCZONY');
+    expect(res.stdout).toMatch(/piaskownica: tmpfs w \/drill i \/ctl\/private, brak \/backup i docker\.sock/);
+    expect(res.stdout).not.toContain('Uwaga: hasło wspólne');
+    // files of the drill, with the executable bit on the scripts
+    for (const f of ['Dockerfile.drill', 'docker-compose.drill.yml', '.dockerignore', 'scripts/restore-drill-local.sh', 'scripts/drill-verify.mjs', 'scripts/entrypoint.drill.sh']) {
+      expect(existsSync(join(L.dd, f)), f).toBe(true);
+    }
+    expect(statSync(join(L.dd, 'scripts/restore-drill-local.sh')).mode & 0o777).toBe(0o755);
+    expect(statSync(join(L.dd, 'scripts/drill-verify.mjs')).mode & 0o777).toBe(0o755);
+    // .env: paths and resources only
+    const env = readFileSync(join(L.dd, '.env'), 'utf8');
+    expect(statSync(join(L.dd, '.env')).mode & 0o777).toBe(0o600);
+    expect(env.split('\n').filter(Boolean).map((l) => l.split('=')[0])).toEqual(ENV_KEYS);
+    expect(env).toContain(`DRILL_STATE_DIR=${L.state}\n`);
+    expect(env).toContain(`DRILL_PASS_FILE=${join(L.secrets, 'restic.drill.pass')}\n`);
+    expect(env).toContain(`DRILL_RCLONE_CONF=${join(L.secrets, 'rclone.conf')}\n`);
+    expect(env).toContain(`DRILL_HC_FILE=${join(L.secrets, 'hc.drill.url')}\n`);
+    expect(env).toContain('DRILL_PASSWORD_SOURCE=separate\n');
+    expect(env).toContain('DRILL_MEM=1536m\n');
+    expect(env).toContain('DRILL_TMPFS_MB=1024\n');
+    // nothing but the drill changed: not the backup container's directory, not secrets/, not state/
+    expect(snapshot(L.bc)).toEqual(before.bc);
+    expect(snapshot(L.secrets)).toEqual(before.sec);
+    expect(snapshot(L.state)).toEqual(before.state);
+    // docker: only the drill's compose and image; the backup container is only inspected
+    const log = dockerLog(L).trim().split('\n');
+    expect(log).toContain(`docker compose -f ${L.dd}/docker-compose.drill.yml build drill`);
+    expect(log).toContain(`docker compose -f ${L.dd}/docker-compose.drill.yml up -d drill`);
+    expect(log.findIndex((l) => l.includes(' build drill'))).toBeLessThan(log.findIndex((l) => l.startsWith('docker run ')));
+    expect(log.findIndex((l) => l.startsWith('docker run '))).toBeLessThan(log.findIndex((l) => l.includes(' up -d drill')));
+    expect(log.some((l) => /^docker run .* glucohost-drill:restic-0\.19\.1 /.test(l) && l.includes('--network none'))).toBe(true);
+    expect(log.filter((l) => l.includes(BCT)).every((l) => l.startsWith(`docker inspect ${BCT} `))).toBe(true);
+    expect(log.filter((l) => /^docker (stop|rm|kill|restart|rmi|volume|network|system|prune|cp|commit|tag|push|pull)\b/.test(l))).toEqual([]);
+    expect(out(res)).not.toContain(CANARY);
+  });
+
+  it('bez restic.drill.pass: hasło wspólne (shared), z ostrzeżeniem; plik pingu zastępczy w katalogu drilla, nie w secrets/', () => {
+    const L = stepLayout({ pass: 'shared' });
+    const before = snapshot(L.secrets);
+    const res = deploy(L);
+    expect(res.status, out(res)).toBe(0);
+    expect(res.stdout).toContain('hasło drilla: shared');
+    expect(res.stdout).toContain('Uwaga: hasło wspólne z kopią (shared)');
+    expect(res.stdout).toContain('brak secrets/hc.drill.url: drill nie pinguje');
+    const env = readFileSync(join(L.dd, '.env'), 'utf8');
+    expect(env).toContain(`DRILL_PASS_FILE=${join(L.secrets, 'restic.pass')}\n`);
+    expect(env).toContain('DRILL_PASSWORD_SOURCE=shared\n');
+    expect(env).toContain(`DRILL_HC_FILE=${join(L.dd, 'hc.drill.url.empty')}\n`);
+    expect(statSync(join(L.dd, 'hc.drill.url.empty')).size).toBe(0);
+    expect(snapshot(L.secrets)).toEqual(before);
+    expect(out(res)).not.toContain(CANARY);
+  });
+
+  it('oba hasła: wygrywa restic.drill.pass; pusty restic.drill.pass nie liczy się (wtedy shared)', () => {
+    const both = stepLayout({ pass: 'both' });
+    expect(deploy(both).status).toBe(0);
+    expect(readFileSync(join(both.dd, '.env'), 'utf8')).toContain('DRILL_PASSWORD_SOURCE=separate\n');
+    const empty = stepLayout({ pass: 'both' });
+    writeFileSync(join(empty.secrets, 'restic.drill.pass'), '');
+    expect(deploy(empty).status).toBe(0);
+    const env = readFileSync(join(empty.dd, '.env'), 'utf8');
+    expect(env).toContain('DRILL_PASSWORD_SOURCE=shared\n');
+    expect(env).toContain(`DRILL_PASS_FILE=${join(empty.secrets, 'restic.pass')}\n`);
+  });
+
+  it('zasoby z DRILL_MEM i DRILL_TMPFS_MB trafiają do .env', () => {
+    const L = stepLayout();
+    expect(deploy(L, { DRILL_MEM: '2g', DRILL_TMPFS_MB: '2048' }).status).toBe(0);
+    const env = readFileSync(join(L.dd, '.env'), 'utf8');
+    expect(env).toContain('DRILL_MEM=2g\n');
+    expect(env).toContain('DRILL_TMPFS_MB=2048\n');
+  });
+
+  it('nieudana budowa albo kontrola obrazu: STOP (kod 1) i kontener nie jest uruchamiany', () => {
+    for (const [env, msg] of [[{ STUB_BUILD_RC: '1' }, /STOP: budowa nieudana/], [{ STUB_RUN_RC: '1' }, /STOP: kontrola obrazu nieudana/]] as Array<[Record<string, string>, RegExp]>) {
+      const L = stepLayout();
+      const res = deploy(L, env);
+      expect(res.status, out(res)).toBe(1);
+      expect(res.stdout).toMatch(msg);
+      expect(dockerLog(L)).not.toContain(' up -d drill');
+    }
+  });
+
+  it.each([
+    ['compose up kończy się błędem', { STUB_UP_RC: '1' }, /compose up zakończył się kodem 1.*MODE=rollback/s],
+    ['kontener nie jest healthy', { STUB_HEALTH: 'starting' }, /nie jest healthy.*MODE=rollback/s],
+    ['kontener widzi /backup', { STUB_CT_MOUNTS: '/ctl/state /backup' }, /widzi dysk kopii/],
+    ['kontener widzi docker.sock', { STUB_CT_MOUNTS: '/ctl/state /var/run/docker.sock' }, /widzi dysk kopii albo docker\.sock/],
+    ['zamontowany cały secrets/', { STUB_CT_MOUNTS: '/ctl/state /run/secrets' }, /cały katalog secrets\/ jest zamontowany/],
+    ['kontener nie jest 1000:100', { STUB_CT_USER: 'root' }, /nie działa jako 1000:100/],
+    ['system plików zapisywalny', { STUB_CT_RO: 'false' }, /nie jest tylko do odczytu/],
+    ['/drill nie jest tmpfs', { STUB_FS: 'overlay' }, /\/drill nie jest tmpfs/],
+    ['w kontenerze istnieje /backup', { STUB_BACKUP_PRESENT: '1' }, /w kontenerze istnieje \/backup/],
+  ] as Array<[string, Record<string, string>, RegExp]>)('po wdrożeniu coś nie działa (kod 2, podpowiedź cofnięcia): %s', (_name, env, msg) => {
+    const L = stepLayout();
+    const res = deploy(L, env);
+    expect(res.status, out(res)).toBe(2);
+    expect(res.stdout).toMatch(msg);
+    expect(res.stdout).toContain('MODE=rollback');
+  });
+});
+
+describe('krok 10 (drill): verify, run i rollback', () => {
+  it('MODE=verify tylko czyta: stan, piaskownica i wynik ostatniego drilla; nic nie buduje ani nie uruchamia', () => {
+    const L = stepLayout();
+    writeFileSync(L.manifest, `${JSON.stringify({
+      version: 1,
+      drills: [{ started_utc: '2026-10-05T06:00:00Z', finished_utc: '2026-10-05T06:04:00Z', outcome: 'ok', failure_class: null, duration_s: 240, source: 'offsite', password_source: 'separate' }],
+      last_restore_test: { status: 'ok', outcome: 'ok', source: 'offsite', snapshot_id: 'c0ffee00', instance_ref: 'deadbeef', duration_s: 240 },
+      components: { restore_test: { status: 'ok', last_ok_utc: '2026-10-05T06:04:00Z', detail: null } },
+    })}\n`);
+    const res = step(L, { MODE: 'verify' });
+    expect(res.status, out(res)).toBe(0);
+    expect(res.stdout).toContain('kontener: running / healthy');
+    expect(res.stdout).toContain('piaskownica: tmpfs w /drill i /ctl/private');
+    expect(res.stdout).toContain('liczba prób: 1; ostatnia: ok klasa=- czas=240 s hasło=separate koniec=2026-10-05T06:04:00Z');
+    expect(res.stdout).toContain('last_restore_test: ok źródło=offsite migawka=c0ffee00 instancja=deadbeef czas=240 s');
+    expect(res.stdout).toContain('komponent restore_test: ok (ostatni ok: 2026-10-05T06:04:00Z)');
+    expect(dockerLog(L)).not.toMatch(/compose|docker run|exec -d/);
+  });
+
+  it('MODE=verify bez kontenera drilla: STOP z podpowiedzią', () => {
+    const L = stepLayout();
+    const res = step(L, { MODE: 'verify', STUB_CT_ABSENT: '1' });
+    expect(res.status, out(res)).toBe(1);
+    expect(res.stdout).toContain('kontener glucohost-drill nie istnieje');
+  });
+
+  it.each([
+    ['ok', 0, /drill zakończony po \d+ s/],
+    ['failed', 2, /Wynik inny niż ok/],
+    ['inconclusive', 2, /Wynik inny niż ok/],
+  ])('MODE=run: jeden drill w kontenerze, czeka na nowy wpis w drills[] (%s)', (outcome, code, msg) => {
+    const L = stepLayout();
+    const res = step(L, { MODE: 'run', STUB_DRILL_OUTCOME: outcome });
+    expect(res.status, out(res)).toBe(code);
+    expect(res.stdout).toMatch(msg);
+    expect(dockerLog(L).match(/^docker exec -d glucohost-drill \/app\/restore-drill-local\.sh$/gm)).toHaveLength(1);
+    expect(dockerLog(L)).not.toMatch(/compose|docker run/);
+  });
+
+  it('MODE=run: drill nie zapisał wyniku w czasie oczekiwania (kod 3, wskazówka MODE=verify)', () => {
+    const L = stepLayout();
+    const res = step(L, { MODE: 'run', STUB_DRILL_NOWRITE: '1' });
+    expect(res.status, out(res)).toBe(3);
+    expect(res.stdout).toContain('MODE=verify');
+  });
+
+  it('MODE=rollback: zatrzymuje tylko kontener drilla (compose down w jego katalogu); kontener kopii, jego pliki i secrets/ nietknięte', () => {
+    const L = stepLayout();
+    expect(deploy(L).status).toBe(0);
+    const before = { bc: snapshot(L.bc), sec: snapshot(L.secrets) };
+    const res = step(L, { MODE: 'rollback' });
+    expect(res.status, out(res)).toBe(0);
+    expect(res.stdout).toContain('ROLLBACK ZAKOŃCZONY');
+    const log = dockerLog(L);
+    expect(log).toContain(`docker compose -f ${L.dd}/docker-compose.drill.yml down`);
+    expect(snapshot(L.bc)).toEqual(before.bc);
+    expect(snapshot(L.secrets)).toEqual(before.sec);
+    expect(log.split('\n').filter((l) => /^docker (stop|rm|kill|restart|rmi)\b/.test(l))).toEqual([]);
+    expect(existsSync(join(L.dd, '.env')), 'files of the drill stay (a new deploy overwrites them)').toBe(true);
+  });
+
+  it('MODE=rollback bez wdrożenia: STOP; nieznany MODE: STOP', () => {
+    const L = stepLayout();
+    const res = step(L, { MODE: 'rollback' });
+    expect(res.status, out(res)).toBe(1);
+    expect(res.stdout).toContain('nie ma czego cofać');
+    const bad = step(L, { MODE: 'cokolwiek' });
+    expect(bad.status).toBe(1);
+    expect(bad.stdout).toContain('MODE ma być jednym z');
+  });
+});
