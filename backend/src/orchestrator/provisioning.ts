@@ -174,6 +174,7 @@ async function runSaga(ctx: Ctx, instanceId: string, o: { finalAttempt?: boolean
       const now = ctx.clock.now();
       await tx.query(`UPDATE instances SET status='running', provision_step='done', provision_error=NULL, last_health_at=$2, health_ok=true, updated_at=$2 WHERE id=$1`, [inst.id, now]);
       await applyEvent(ctx, tx, after, sub, 'PROVISION_OK', { actor: { type: 'system' } });
+      after(() => ctx.glucoseFeed?.instancesChanged()); // change streams: nowa baza na mapie przed pierwszym odczytem
       const acc = (await tx.query('SELECT email, locale FROM accounts WHERE id=$1', [inst.account_id])).rows[0];
       await enqueueEmail(tx, now, { to: acc.email, template: 'instance_ready', payload: { url: publicInstanceUrl(ctx.config, inst), locale: acc.locale }, dedupeKey: `ready:${inst.id}` });
       return 'active' as const;
