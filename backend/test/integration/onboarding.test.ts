@@ -74,7 +74,7 @@ async function join(hh: Harness, token: string, chatId: string, name: string) {
 
 /** klucz publiczny VAPID (base64url, 65 bajtów P-256 = 87 znaków); wartość przykładowa, żaden klucz prywatny */
 const VAPID_PUBLIC = 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM';
-const pushSub = (endpoint: string) => ({ endpoint, keys: { p256dh: 'BPZ3k7mY1ZbQ6kYt0Gm5l4eIhQ6Hvx6yY1c0lH1nQ2gQ8bQ1', auth: 'k8JV6sjdbhAi1OTFoZ1qXg' }, expirationTime: null, device: 'Chrome na Androidzie' });
+const pushSub = (endpoint: string) => ({ endpoint, keys: { p256dh: VAPID_PUBLIC, auth: 'k8JV6sjdbhAi1OTFoZ1qXg' }, expirationTime: null, device: 'Chrome na Androidzie' });
 
 describe('GET /v1/me/onboarding: stan wyliczony z prawdziwych danych', () => {
   it('wymaga logowania; konto bez osoby: osoba do zrobienia, kroki per osoba bez osób, pięć kroków widocznych (dyżury dopiero z osobą mającą ten ekran)', async () => {
@@ -495,13 +495,13 @@ describe('dyżury (rodzina) i aplikacja (push)', () => {
     expect(stepOf(j, 'app')).toMatchObject({ state: 'todo', installed: false, pushDevices: 0 });
     await put(h, u.token, { appInstalled: true });
     expect(stepOf(await get(h, u.token), 'app')).toMatchObject({ state: 'todo', installed: true, pushDevices: 0 });
-    const sub = await h.api('PUT', '/v1/me/push-subscriptions', { token: u.token, body: pushSub('https://push.example/one') });
+    const sub = await h.api('PUT', '/v1/me/push-subscriptions', { token: u.token, body: pushSub('https://fcm.googleapis.com/fcm/send/one') });
     expect(sub.status).toBe(200);
     expect(sub.json).toEqual({ devices: 1 });
     j = await get(h, u.token);
     conforms(j);
     expect(stepOf(j, 'app')).toMatchObject({ state: 'done', pushDevices: 1 });
-    expect((await h.api('DELETE', '/v1/me/push-subscriptions', { token: u.token, body: { endpoint: 'https://push.example/one' } })).status).toBe(204);
+    expect((await h.api('DELETE', '/v1/me/push-subscriptions', { token: u.token, body: { endpoint: 'https://fcm.googleapis.com/fcm/send/one' } })).status).toBe(204);
     expect(stepOf(await get(h, u.token), 'app')).toMatchObject({ state: 'todo', pushDevices: 0 });
   });
 });
@@ -553,7 +553,7 @@ describe('izolacja kont, RODO i migracja', () => {
     expect((await h.ctx.db.query(`SELECT confdeltype FROM pg_constraint WHERE conrelid = 'push_subscriptions'::regclass AND contype = 'f'`)).rows).toEqual([{ confdeltype: 'c' }]);
     expect(readFileSync(new URL('../../docs/schema.sql', import.meta.url), 'utf8')).toContain('CREATE TABLE IF NOT EXISTS push_subscriptions');
     const u = await h.signup();
-    await h.api('PUT', '/v1/me/push-subscriptions', { token: u.token, body: pushSub('https://push.example/erase') });
+    await h.api('PUT', '/v1/me/push-subscriptions', { token: u.token, body: pushSub('https://fcm.googleapis.com/fcm/send/erase') });
     expect((await h.ctx.db.query('SELECT 1 FROM push_subscriptions WHERE account_id=$1', [u.accountId])).rowCount).toBe(1);
     await withTx(h.ctx.db, async (tx) => { await eraseAccount(tx, u.accountId, h!.clock.now()); });
     expect((await h.ctx.db.query('SELECT 1 FROM push_subscriptions WHERE account_id=$1', [u.accountId])).rowCount).toBe(0);

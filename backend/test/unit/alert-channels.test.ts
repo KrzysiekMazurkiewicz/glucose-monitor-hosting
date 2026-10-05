@@ -151,11 +151,11 @@ describe('Web Push: VAPID i aes128gcm bez zależności', () => {
     expect(() => encryptPayload({ p256dh: 'short', auth: sub.auth }, payload)).toThrow();
   });
 
-  it('wysyłka: POST z Authorization vapid, Content-Encoding aes128gcm, TTL, Urgency; 410 = gone, 500 = failed, http:// = gone', async () => {
+  it('wysyłka: POST z Authorization vapid, Content-Encoding aes128gcm, TTL, Urgency; 410 = gone, 500 = failed; adres spoza usług push = gone bez żądania; 3xx = failed (przekierowań nie wykonujemy)', async () => {
     const k = generateVapidKeys();
     const ua = createECDH('prime256v1');
     ua.generateKeys();
-    const sub = { endpoint: 'https://push.example/send/abc', p256dh: b64u(ua.getPublicKey()), auth: b64u(randomBytes(16)) };
+    const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', p256dh: b64u(ua.getPublicKey()), auth: b64u(randomBytes(16)) };
     const calls: { url: string; init: any }[] = [];
     let status = 201;
     const f = (async (url: string, init: any) => { calls.push({ url, init }); return new Response(null, { status }); }) as unknown as typeof fetch;
@@ -164,11 +164,18 @@ describe('Web Push: VAPID i aes128gcm bez zależności', () => {
     expect(calls[0]!.url).toBe(sub.endpoint);
     expect(calls[0]!.init.headers).toMatchObject({ 'content-encoding': 'aes128gcm', ttl: '60', urgency: 'high' });
     expect(calls[0]!.init.headers.authorization).toMatch(new RegExp(`^vapid t=[A-Za-z0-9_.-]+, k=${k.publicKey}$`));
+    expect(calls[0]!.init.redirect).toBe('manual'); // odpowiedź usługi push nie skieruje serwera na inny adres
     status = 410;
     expect(await push.send(sub, '{}')).toEqual({ ok: false, error: 'gone' });
     status = 500;
     expect(await push.send(sub, '{}')).toEqual({ ok: false, error: 'failed' });
-    expect(await push.send({ ...sub, endpoint: 'http://push.example/x' }, '{}')).toEqual({ ok: false, error: 'gone' });
+    for (status of [301, 307, 308]) expect(await push.send(sub, '{}')).toEqual({ ok: false, error: 'failed' });
+    // SSRF: wiersz sprzed sprawdzenia przy zapisie (albo zmieniona lista) nie wywoła żadnego żądania; urządzenie jest „gone”, więc znika z konta
+    const before = calls.length;
+    for (const endpoint of ['http://fcm.googleapis.com/x', 'https://127.0.0.1:8443/x', 'https://192.168.68.140:8080/x', 'https://localhost/x', 'https://user:pass@fcm.googleapis.com/x', 'https://fcm.googleapis.com:8443/x', 'https://evil.example/x', 'https://fcm.googleapis.com.evil.example/x', 'not a url']) {
+      expect(await push.send({ ...sub, endpoint }, '{}'), endpoint).toEqual({ ok: false, error: 'gone' });
+    }
+    expect(calls).toHaveLength(before);
     expect(JSON.stringify(push)).not.toContain(k.privateKey);
   });
 });

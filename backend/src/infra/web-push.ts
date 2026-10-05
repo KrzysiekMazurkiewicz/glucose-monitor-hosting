@@ -1,10 +1,14 @@
 import { createCipheriv, createECDH, createHmac, createPrivateKey, createSign, randomBytes, generateKeyPairSync } from 'node:crypto';
+import { pushEndpointProblem } from '../domain/push-endpoint.js';
 import type { PushSender, PushSendResult, PushSubscription } from '../ports.js';
 
 /*
  * Web Push bez zależności: VAPID (RFC 8292, JWT ES256) + szyfrowanie treści aes128gcm (RFC 8291 / RFC 8188).
  * Wysyłka = POST na endpoint subskrypcji z nagłówkami Authorization: vapid …, Content-Encoding: aes128gcm, TTL, Urgency.
  * 404 / 410 = subskrypcja wygasła (`gone`) – kanał odbiorcy jest wyłączany; reszta błędów = `failed` (ponowienie).
+ * Wołamy wyłącznie adresy usług push przeglądarek (domain/push-endpoint.ts): inny adres to `gone` bez żadnego żądania, a przekierowań nie
+ * wykonujemy (`redirect: 'manual'`, 3xx = `failed`), więc ani wiersz sprzed sprawdzenia przy zapisie, ani odpowiedź usługi nie skierują serwera
+ * na adres wewnętrzny (SSRF).
  * Klucz prywatny VAPID nie trafia do logów ani błędów.
  */
 type Fetch = typeof fetch;
@@ -64,9 +68,8 @@ export class WebPushSender implements PushSender {
   toJSON() { return { type: 'WebPushSender', publicKey: this.o.publicKey }; }
 
   async send(sub: PushSubscription, payload: string, opts: { ttlSec?: number; urgency?: 'very-low' | 'low' | 'normal' | 'high' } = {}): Promise<PushSendResult> {
-    let url: URL;
-    try { url = new URL(sub.endpoint); } catch { return { ok: false, error: 'gone' }; }
-    if (url.protocol !== 'https:') return { ok: false, error: 'gone' };
+    if (pushEndpointProblem(sub.endpoint)) return { ok: false, error: 'gone' };
+    const url = new URL(sub.endpoint);
     try {
       const body = encryptPayload(sub, Buffer.from(payload, 'utf8'));
       const jwt = vapidJwt(this.#privateKey, this.o.publicKey, url.origin, this.o.subject, Math.floor(this.now() / 1000));
@@ -81,6 +84,7 @@ export class WebPushSender implements PushSender {
         },
         body: new Uint8Array(body),
         signal: AbortSignal.timeout(this.timeoutMs),
+        redirect: 'manual',
       });
       if (res.status >= 200 && res.status < 300) return { ok: true };
       return { ok: false, error: res.status === 404 || res.status === 410 ? 'gone' : 'failed' };

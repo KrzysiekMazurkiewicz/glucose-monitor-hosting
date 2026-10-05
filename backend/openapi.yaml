@@ -2777,7 +2777,10 @@ paths:
         Przeglądarka subskrybuje push kluczem publicznym VAPID (`pushPublicKey` z `GET /v1/me/onboarding`) i oddaje endpoint oraz klucze szyfrowania
         (`PushSubscription.toJSON()`). Idempotentne po `endpoint` (jedna przeglądarka = jedna subskrypcja): powtórka odświeża `last_seen_at`, endpoint zapisany na inne
         konto przechodzi na to konto (stare traci urządzenie) tylko z tymi samymi kluczami `p256dh` i `auth` (ta sama przeglądarka po zalogowaniu na inne konto);
-        inaczej 409 `push_endpoint_conflict` i nic się nie zmienia (sam endpoint nie wystarcza, żeby przejąć cudze urządzenie). Krok „Zainstaluj aplikację” w Pierwszych krokach jest gotowy, gdy konto ma choć jedną subskrypcję.
+        inaczej 409 `push_endpoint_conflict` i nic się nie zmienia (sam endpoint nie wystarcza, żeby przejąć cudze urządzenie).
+        Walidacja (422 `validation_error`, nigdy 500): `endpoint` to adres usługi push przeglądarek, bo serwer będzie na niego POST-ował (https, tylko ASCII do 2048 znaków,
+        host `fcm.googleapis.com`, `*.push.services.mozilla.com`, `web.push.apple.com` albo `*.notify.windows.com`, bez portu i danych logowania; IP, localhost i obce hosty są odrzucane),
+        `keys.p256dh` ma 87 znaków, `keys.auth` 22 znaki (base64url). Konto ma najwyżej 10 urządzeń: przy zapisie ponad limit wypada najdawniej widziane (`last_seen_at`). Krok „Zainstaluj aplikację” w Pierwszych krokach jest gotowy, gdy konto ma choć jedną subskrypcję.
         To są jedyne urządzenia, na które idzie push z alarmami (P15): zapis zakłada odbiorcę-właściciela (`isOwner`) z jednym kanałem push w `GET /v1/me/alerts`
         (włączony, bez błędu trwałego). Alarm wychodzi push-em, gdy serwer ma też `PUSH_VAPID_PRIVATE_KEY` (orchestrator). 409 `push_not_configured`, gdy serwer nie ma
         `PUSH_VAPID_PUBLIC_KEY`. Audyt `push.subscribed` albo, przy przeniesieniu z innego konta, `push.moved` (stare i nowe konto; bez endpointu).
@@ -5369,14 +5372,14 @@ components:
       required: [endpoint, keys]
       description: To, co oddaje `PushSubscription.toJSON()` przeglądarki, plus opcjonalna etykieta urządzenia.
       properties:
-        endpoint: { type: string, format: uri, maxLength: 2048, description: adres u dostawcy push (https) }
+        endpoint: { type: string, format: uri, maxLength: 2048, description: 'adres u dostawcy push: https, tylko ASCII, host fcm.googleapis.com / *.push.services.mozilla.com / web.push.apple.com / *.notify.windows.com, bez portu i danych logowania' }
         keys:
           type: object
           additionalProperties: false
           required: [p256dh, auth]
           properties:
-            p256dh: { type: string, minLength: 1, maxLength: 512, description: klucz publiczny klienta (base64url) }
-            auth: { type: string, minLength: 1, maxLength: 512, description: sekret uwierzytelnienia (base64url) }
+            p256dh: { type: string, pattern: '^[A-Za-z0-9_-]{87}$', description: 'klucz publiczny klienta (base64url, 65 bajtów punktu P-256 = 87 znaków)' }
+            auth: { type: string, pattern: '^[A-Za-z0-9_-]{22}$', description: 'sekret uwierzytelnienia (base64url, 16 bajtów = 22 znaki)' }
         expirationTime: { type: [number, 'null'], description: 'z PushSubscription.toJSON(); przyjmowane, nie zapisywane' }
         device: { type: string, maxLength: 80, description: 'etykieta urządzenia (np. „Chrome na Androidzie”), bez pełnego User-Agenta' }
     PushSubscriptions:

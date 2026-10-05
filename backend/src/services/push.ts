@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Ctx } from '../ctx.js';
-import { withTx } from '../db.js';
+import { withTx, type Queryable } from '../db.js';
+import { PUSH_ENDPOINT_MAX_LENGTH, PUSH_ENDPOINT_MESSAGES, pushEndpointProblem } from '../domain/push-endpoint.js';
 import { ensurePushChannel, prunePushChannel } from './alert-channels.js';
 import { audit } from './audit.js';
 import { ProblemError } from './errors.js';
@@ -11,6 +12,9 @@ import { ProblemError } from './errors.js';
  *   oddaje nam endpoint i klucze szyfrowania (PUT /v1/me/push-subscriptions). Jedna przeglądarka = jedna subskrypcja (endpoint unikalny);
  *   powtórka tylko odświeża `last_seen_at`, a endpoint z innego konta przechodzi na nowe tylko z tymi samymi kluczami (ta sama przeglądarka,
  *   inne logowanie; audyt `push.moved`), inaczej 409 `push_endpoint_conflict`.
+ * - Walidacja (422, nigdy 500): endpoint to adres usługi push przeglądarki (domain/push-endpoint.ts: FCM, Mozilla, Apple, WNS; https, ASCII, bez portu
+ *   i danych logowania), bo serwer będzie na niego POST-ował; klucze to 87 i 22 znaki base64url. Konto ma najwyżej MAX_PUSH_DEVICES urządzeń
+ *   (przy zapisie ponad limit wypada najdawniej widziane).
  * - DELETE /v1/me/push-subscriptions z tym samym endpointem usuwa subskrypcję (wylogowanie, cofnięta zgoda). Cudzy endpoint = 204 bez zmian.
  * - Pierwsze kroki › „Zainstaluj aplikację” liczy subskrypcje konta (P3). Bez klucza publicznego trasy odpowiadają 409 `push_not_configured`.
  * - Alarmy (P15): to są jedyne urządzenia, na które idzie push. Zapis subskrypcji zakłada też kanał push właściciela konta w alert_channels
@@ -19,12 +23,21 @@ import { ProblemError } from './errors.js';
  * - Audyt bez endpointu (adres u dostawcy push jest nieodgadywalnym tokenem, nie ma czego logować).
  */
 
-const b64url = z.string().min(1).max(512).regex(/^[A-Za-z0-9_-]+=*$/);
+/** base64url bez dopełnienia: klucz publiczny P-256 klienta = 65 bajtów (87 znaków), sekret auth = 16 bajtów (22 znaki) */
+const p256dhKey = z.string().regex(/^[A-Za-z0-9_-]{87}$/, 'p256dh must be 87 base64url characters (a 65-byte P-256 point)');
+const authKey = z.string().regex(/^[A-Za-z0-9_-]{22}$/, 'auth must be 22 base64url characters (16 bytes)');
+
+/** ile urządzeń z push może mieć jedno konto; przy zapisie ponad limit wypada najdawniej widziane (last_seen_at) */
+export const MAX_PUSH_DEVICES = 10;
 
 export const pushSubscriptionBody = z
   .object({
-    endpoint: z.string().url().max(2048).refine((u) => u.startsWith('https://'), { message: 'endpoint must be https' }),
-    keys: z.object({ p256dh: b64url, auth: b64url }).strict(),
+    // adres u dostawcy push: tylko hosty usług push przeglądarek (domain/push-endpoint.ts), bo serwer będzie na niego POST-ował (SSRF)
+    endpoint: z.string().max(PUSH_ENDPOINT_MAX_LENGTH).superRefine((u, ctx) => {
+      const problem = pushEndpointProblem(u);
+      if (problem) ctx.addIssue({ code: 'custom', message: PUSH_ENDPOINT_MESSAGES[problem] });
+    }),
+    keys: z.object({ p256dh: p256dhKey, auth: authKey }).strict(),
     /** z PushSubscription.toJSON(); przyjmowany, ale nie zapisywany (odnowienie robi przeglądarka) */
     expirationTime: z.number().nullable().optional(),
     /** etykieta urządzenia w interfejsie (np. „Chrome na Androidzie”), bez pełnego User-Agenta */
@@ -44,6 +57,17 @@ export const pushAvailable = (ctx: Ctx): boolean => !!ctx.config.push.publicKey;
 
 function assertConfigured(ctx: Ctx): void {
   if (!pushAvailable(ctx)) throw new ProblemError(409, 'push_not_configured', 'Web Push is not configured on this server (PUSH_VAPID_PUBLIC_KEY)');
+}
+
+/** po zapisie: ponad MAX_PUSH_DEVICES zostają najświeższe (zapisywany endpoint zawsze), reszta wypada; zwraca liczbę usuniętych */
+async function trimDevices(tx: Queryable, accountId: string, keepEndpoint: string): Promise<number> {
+  const r = await tx.query(
+    `DELETE FROM push_subscriptions WHERE id IN (
+       SELECT id FROM push_subscriptions WHERE account_id = $1
+        ORDER BY (endpoint = $2) DESC, last_seen_at DESC, created_at DESC, id OFFSET $3)`,
+    [accountId, keepEndpoint, MAX_PUSH_DEVICES],
+  );
+  return r.rowCount ?? 0;
 }
 
 export async function countPushDevices(ctx: Ctx, accountId: string): Promise<number> {
@@ -76,10 +100,11 @@ export async function savePushSubscription(ctx: Ctx, accountId: string, b: PushS
     const movedFrom = before && before.account_id !== accountId ? before.account_id : null;
     if (movedFrom) await prunePushChannel(tx, movedFrom);
     await ensurePushChannel(tx, accountId, now);
-    return { inserted: !!r.rows[0]!.inserted, movedFrom };
+    return { inserted: !!r.rows[0]!.inserted, movedFrom, evicted: await trimDevices(tx, accountId, b.endpoint) };
   });
-  if (out.movedFrom) await audit(ctx.db, now, { actorType: 'customer', actorId: accountId, action: 'push.moved', entityType: 'account', entityId: accountId, meta: { fromAccountId: out.movedFrom, toAccountId: accountId, device: b.device ?? null } });
-  else if (out.inserted) await audit(ctx.db, now, { actorType: 'customer', actorId: accountId, action: 'push.subscribed', entityType: 'account', entityId: accountId, meta: { device: b.device ?? null } });
+  const evicted = out.evicted ? { evicted: out.evicted } : {};
+  if (out.movedFrom) await audit(ctx.db, now, { actorType: 'customer', actorId: accountId, action: 'push.moved', entityType: 'account', entityId: accountId, meta: { fromAccountId: out.movedFrom, toAccountId: accountId, device: b.device ?? null, ...evicted } });
+  else if (out.inserted) await audit(ctx.db, now, { actorType: 'customer', actorId: accountId, action: 'push.subscribed', entityType: 'account', entityId: accountId, meta: { device: b.device ?? null, ...evicted } });
   return { devices: await countPushDevices(ctx, accountId) };
 }
 

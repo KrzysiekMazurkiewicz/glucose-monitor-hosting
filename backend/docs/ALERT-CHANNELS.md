@@ -54,6 +54,14 @@ only that device. The push service answering 404 / 410 deletes that device from 
 so push belongs to the owner only; the rest of the family uses Telegram, SMS and e-mail. The service worker `public/sw.js` is registered lazily,
 when the owner turns notifications on (`src/lib/push.ts`), never at app start.
 
+**Endpoint policy (QA review of the push layer).** The server POSTs to every stored endpoint, so `PUT /v1/me/push-subscriptions` accepts only
+addresses of the browsers' push services (`src/domain/push-endpoint.ts`: `fcm.googleapis.com`, `*.push.services.mozilla.com`,
+`web.push.apple.com`, `*.notify.windows.com`; https, ASCII, no port, no user info) with keys of exactly 87 and 22 base64url characters, and keeps at
+most 10 devices per account (the least recently seen drops out). An endpoint registered on another account moves only with the same keys (the
+same browser after a login on another account; otherwise 409 `push_endpoint_conflict`, audit `push.moved`). The sender (`src/infra/web-push.ts`)
+checks the same policy before every send (a row that predates it is `gone`, no request is made) and never follows redirects, so neither a stored
+address nor a push service's answer can point the server at an internal host.
+
 ## Who sends what (API and orchestrator are two processes)
 
 Only the **orchestrator** has the Telegram bot, the Twilio client and the VAPID key (`runtime.ts`); the API has none of them (and on the QNAP
