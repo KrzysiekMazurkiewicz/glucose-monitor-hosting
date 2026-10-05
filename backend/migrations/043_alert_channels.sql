@@ -128,5 +128,5 @@ CREATE INDEX IF NOT EXISTS alert_followups_pending_idx ON alert_followups (id) W
 -- ALTER TABLE alert_recipients DROP CONSTRAINT IF EXISTS alert_recipients_units_chk;
 -- ALTER TABLE alert_recipients DROP COLUMN IF EXISTS is_owner;
 -- ALTER TABLE alert_recipients DROP COLUMN IF EXISTS units;
--- ALTER TABLE alert_recipients DROP COLUMN IF EXISTS locale;
+-- ALTER TABLE alert_recipients DROP COLUMN IF EXISTS locale;   -- skip this one while 041_locale_model is applied: it adds the same column and its code uses it
 -- (chat_id NOT NULL wraca dopiero po usunięciu odbiorców bez Telegrama: UPDATE/DELETE ręcznie, potem ALTER TABLE alert_recipients ALTER COLUMN chat_id SET NOT NULL)

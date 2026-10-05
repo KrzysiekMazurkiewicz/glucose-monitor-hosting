@@ -3,9 +3,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { twilioSignature } from '../../src/infra/twilio.js';
 import { generateVapidKeys, WebPushSender } from '../../src/infra/web-push.js';
 import { ensurePushChannel, prunePushChannel } from '../../src/services/alert-channels.js';
-import { evaluateAlerts, flushAlerts, handleSmsInbound, pollTelegram } from '../../src/services/alerts.js';
+import { withTx } from '../../src/db.js';
+import { actWithToken, evaluateAlerts, flushAlerts, handleSmsInbound, pollTelegram } from '../../src/services/alerts.js';
 import { pollGlucose } from '../../src/services/glucose.js';
 import { flushOutbox } from '../../src/services/outbox.js';
+import { eraseAccount } from '../../src/services/retention.js';
 import { CHANNELS_ENV, createHarness, TEST_TWILIO_TOKEN, TEST_VAPID, type Harness } from '../helpers/harness.js';
 
 /*
@@ -506,5 +508,76 @@ describe('Q14: kanał opcjonalny z błędną konfiguracją nie zatrzymuje serwer
     const ok = (await h.api('GET', '/v1/me/alerts', { token: b.token })).json.channels;
     expect(ok.sms).toMatchObject({ available: true, misconfigured: false });
     expect(ok.push).toMatchObject({ available: true, misconfigured: false });
+  });
+});
+
+describe('Dodatkowe scenariusze z przeglądu QA (od początku zielone, zostają jako ochrona przed regresją)', () => {
+  const smsPost = (hh: Harness, params: Record<string, string>) => hh.app.inject({
+    method: 'POST', url: '/v1/webhooks/twilio/sms', payload: new URLSearchParams(params).toString(),
+    headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-twilio-signature': twilioSignature(TEST_TWILIO_TOKEN, 'https://api.example.test/v1/webhooks/twilio/sms', params) },
+  });
+
+  it('QA-5: trzy równoległe przebiegi flushAlerts na alarmie wielokanałowym wysyłają każdy kanał dokładnie raz', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await joinTelegram(h, a.token, '111', 'Kamil');
+    expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48600100200' } } })).status).toBe(201);
+    expect((await rules(h, a.token, a.q, onlyUrgentLow({ sms: true, push: true }))).status).toBe(200);
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await Promise.all([flushAlerts(h.ctx), flushAlerts(h.ctx), flushAlerts(h.ctx)]);
+    expect(alarmsTo(h, '111')).toHaveLength(1);
+    expect(h.sms.sent).toHaveLength(1);
+  });
+
+  it('QA-6: chwilowy błąd SMS ponawia tylko SMS (Telegram bez dubla), a koszt SMS liczy się raz', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await joinTelegram(h, a.token, '111', 'Kamil');
+    expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48600100200' } } })).status).toBe(201);
+    expect((await rules(h, a.token, a.q, onlyUrgentLow({ sms: true }))).status).toBe(200);
+    h.sms.failing.add('+48600100200');
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    expect(await flushAlerts(h.ctx)).toMatchObject({ retrying: 1 });
+    h.sms.failing.clear();
+    h.clock.advance(31_000);
+    await flushAlerts(h.ctx);
+    expect(alarmsTo(h, '111')).toHaveLength(1);
+    expect(h.sms.sent).toHaveLength(1);
+    expect((await h.api('GET', '/v1/me/alerts', { token: a.token })).json.channels.sms.used).toBe(1);
+  });
+
+  it('QA-13: anonimizacja konta (eraseAccount) usuwa odbiorców, kanały i doręczenia', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await joinTelegram(h, a.token, '111', 'Kamil');
+    expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48600100200' } } })).status).toBe(201);
+    expect((await rules(h, a.token, a.q, onlyUrgentLow({ sms: true }))).status).toBe(200);
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    expect((await smsPost(h, { MessageSid: 'SMx1', From: '+48600100200', Body: '1' })).statusCode).toBe(200);
+    await withTx(h.ctx.db, (tx) => eraseAccount(tx, a.accountId, h!.clock.now()));
+    const count = async (table: string) => (await h!.ctx.db.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n as number;
+    expect({ recipients: await count('alert_recipients'), channels: await count('alert_channels'), deliveries: await count('alert_deliveries'), followups: await count('alert_followups') }).toEqual({ recipients: 0, channels: 0, deliveries: 0, followups: 0 });
+  });
+
+  it('QA-15: dwa potwierdzenia z różnych kanałów w tej samej chwili (token push i odpowiedź SMS) dają jedno „ack”', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48600100200' } } })).status).toBe(201);
+    await joinTelegram(h, a.token, '111', 'Kamil');
+    expect((await h.api('PUT', '/v1/me/push-subscriptions', { token: a.token, body: { endpoint: 'https://fcm.googleapis.com/fcm/send/qa-race-device', keys: { p256dh: generateVapidKeys().publicKey, auth: 'a'.repeat(22) }, device: 'iPhone' } })).status).toBe(200);
+    expect((await rules(h, a.token, a.q, onlyUrgentLow({ sms: true, push: true }))).status).toBe(200);
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    const token = h.push.sent.find((p) => p.payload.kind === 'alert')!.payload.token as string;
+    const [viaPush, viaSms] = await Promise.all([actWithToken(h.ctx, { token, action: 'ack' }), smsPost(h, { MessageSid: 'SMrace1', From: '+48600100200', Body: '1' })]);
+    expect(viaSms.statusCode).toBe(200);
+    expect(viaPush).toBeTruthy();
+    expect((await h.ctx.db.query(`SELECT via FROM alert_events WHERE action='ack'`)).rows).toHaveLength(1);
+    expect((await h.ctx.db.query(`SELECT acked_by FROM alert_state WHERE instance_id=$1 AND rule='urgent_low'`, [a.instanceId])).rows[0].acked_by).toBeTruthy();
   });
 });
