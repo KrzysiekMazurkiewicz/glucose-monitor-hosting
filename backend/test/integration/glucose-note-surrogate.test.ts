@@ -42,4 +42,37 @@ describe('a note with an emoji cut at 120 units does not stop the glucose snapsh
     expect(rules).toContain('urgent_low');
     expect(rules).not.toContain('no_data');
   });
+
+  it('a note with U+0000 (refused by Postgres in text and jsonb) does not stop the snapshot either', async () => {
+    h = await createHarness();
+    const a = await trial(h);
+    await pollGlucose(h.ctx);
+    const now = h.clock.now().getTime();
+    h.nightscout.written.set(a.subdomain, [{ _id: 'note2', eventType: 'Note', notes: 'pizza\u0000 i sok', created_at: new Date(now - 10 * 60_000).toISOString() }]);
+    h.nightscout.curves.set(a.subdomain, () => 50);
+    h.clock.advance(5 * 60_000);
+
+    expect(await pollGlucose(h.ctx)).toEqual({ polled: 1, failed: 0 });
+    const snap = (await h.ctx.db.query('SELECT data, error FROM glucose_snapshots WHERE instance_id=$1', [a.instanceId])).rows[0];
+    expect(snap.error).toBeNull();
+    expect(snap.data.readings.at(-1)[1]).toBe(50);
+    expect(snap.data.treatments.filter((t: { kind: string }) => t.kind === 'note')).toEqual([expect.objectContaining({ text: 'pizza\uFFFD i sok' })]);
+    const archived = (await h.ctx.db.query(`SELECT text FROM ns_treatments WHERE instance_id=$1 AND kind='note'`, [a.instanceId])).rows.map((x: { text: string }) => x.text);
+    expect(archived).toEqual(['pizza\uFFFD i sok']);
+  });
+
+  it('an error whose message carries U+0000 (e.g. a JSON parse error of a broken reply) is recorded, and the other instances are polled', async () => {
+    h = await createHarness();
+    const a = await trial(h);
+    const b = await trial(h);
+    const get = h.nightscout.get.bind(h.nightscout);
+    h.nightscout.get = async (i, path) => {
+      if (i.subdomain === a.subdomain) throw new SyntaxError('Unexpected token \u0000 in JSON at position 0');
+      return get(i, path);
+    };
+    expect(await pollGlucose(h.ctx)).toEqual({ polled: 1, failed: 1 });
+    const err = (await h.ctx.db.query('SELECT error FROM glucose_snapshots WHERE instance_id=$1', [a.instanceId])).rows[0].error as string;
+    expect(err).toBe('Unexpected token \uFFFD in JSON at position 0');
+    expect((await h.ctx.db.query('SELECT data FROM glucose_snapshots WHERE instance_id=$1', [b.instanceId])).rows[0].data.readings.length).toBeGreaterThan(0);
+  });
 });
