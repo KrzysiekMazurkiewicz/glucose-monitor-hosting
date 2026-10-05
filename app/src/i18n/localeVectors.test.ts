@@ -42,11 +42,20 @@ function clock(tag: string, hourCycle: HourCycle, timeZone: string, at: string):
   return hourCycle === 'h23' ? time : `${time} ${part('dayPeriod')}`;
 }
 
-/** Node 26 dropped the `weekInfo` property of Intl.Locale and keeps only getWeekInfo(); the TypeScript lib knows neither yet */
+/**
+ * Intl.Locale info has two shapes: Node 22 (V8 12.4) has only the `hourCycles` and `weekInfo` properties, Node 24 both the properties and
+ * getHourCycles() / getWeekInfo(), Node 26 only the methods. The TypeScript lib knows neither yet.
+ */
 interface LocaleInfo {
   getHourCycles?: () => string[];
+  hourCycles?: string[];
   getWeekInfo?: () => { firstDay: number };
   weekInfo?: { firstDay: number };
+}
+
+/** the locale's default hour cycle: the locale info in either shape, else what a formatter of the locale resolves (no runtime here lacks all three) */
+function defaultHourCycle(tag: string, locale: LocaleInfo): string | undefined {
+  return (locale.getHourCycles?.() ?? locale.hourCycles)?.[0] ?? new Intl.DateTimeFormat(tag, { hour: 'numeric' }).resolvedOptions().hourCycle;
 }
 
 describe('qa/contract/vectors/locale.json', () => {
@@ -69,7 +78,7 @@ describe('qa/contract/vectors/locale.json', () => {
   it('has defaults that are what Intl says about the locale', () => {
     for (const [tag, expected] of Object.entries(vectors.defaults)) {
       const locale = new Intl.Locale(tag) as unknown as LocaleInfo;
-      const actual = { hourCycle: locale.getHourCycles?.()[0], weekStart: (locale.getWeekInfo?.() ?? locale.weekInfo)?.firstDay };
+      const actual = { hourCycle: defaultHourCycle(tag, locale), weekStart: (locale.getWeekInfo?.() ?? locale.weekInfo)?.firstDay };
       expect(actual, tag).toEqual(expected);
     }
   });

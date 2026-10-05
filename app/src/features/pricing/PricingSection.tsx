@@ -6,7 +6,7 @@ import { Banner } from '@/components/Banner';
 import { buttonVariants } from '@/components/ui/button';
 import { config } from '@/config';
 import { legalReview } from '@/features/landing/legalReview';
-import { SELECTABLE_COUNTRIES, currencyForCountry, type Market } from '@/features/landing/market';
+import { SELECTABLE_COUNTRIES, currencyForCountry, isEuMember, type Market } from '@/features/landing/market';
 import { useCapacity } from '@/features/landing/useCapacity';
 import { PricingBoardView } from '@/features/plans/PlanCards';
 import { initialCurrency } from '@/features/plans/offer';
@@ -30,13 +30,16 @@ export function boardState(catalog: Catalog): AsyncState<PlansCatalogDto> & { re
 /**
  * Price block of the landing page (P1 §5): prices from the 5-minute cache, the last known prices when the API fails,
  * the tax line of the visitor's market, "test prices" only until LAUNCHED, and a country picker that also sets the currency.
+ * Until the visitor picks a currency the prices are in the currency of the market the page shows (`market.currency`), not in the
+ * API's guess from the IP (`suggestedCurrency`, which the order wizard keeps using): /pl read from a German IP is in PLN, like its VAT line.
  */
 export function PricingSection({ catalog, market, chosen, onCountry }: { catalog: Catalog; market: Market; chosen: boolean; onCountry: (cc: string | null) => void }) {
   const { t } = useTranslation();
   const { full } = useCapacity();
   const { draft, update } = useWizard();
   const stale = catalog.result && (catalog.result.source === 'stale' || catalog.result.source === 'bundled');
-  const selectValue = (SELECTABLE_COUNTRIES as readonly string[]).includes(market.country) ? market.country : 'OTHER';
+  // a country the list does not name: 'EU' for a member state of the EU (its currency is EUR), 'OTHER' for the rest (euro users outside the EU included)
+  const selectValue = (SELECTABLE_COUNTRIES as readonly string[]).includes(market.country) ? market.country : isEuMember(market.country) ? 'EU' : 'OTHER';
   return (
     <>
       <div className="mb-6 flex flex-wrap items-center justify-center gap-3">
@@ -71,7 +74,7 @@ export function PricingSection({ catalog, market, chosen, onCountry }: { catalog
           </p>
         </Banner>
       ) : null}
-      <PricingBoardView plans={boardState(catalog)} full={full} />
+      <PricingBoardView plans={boardState(catalog)} full={full} currency={market.currency} />
       <Banner tone="info" role="note" title={t('beta_title')} className="mx-auto mt-7 max-w-[820px]">
         <p>
           {t('beta_pricing')} <Link to="/status">{t('nav_status')}</Link>

@@ -117,6 +117,25 @@ describe('budżety limitu żądań (P4)', () => {
     expect(await attempt('203.0.113.24', 0, 'cookie')).toBe(401);
   });
 
+  it('przy DOMYŚLNYCH limitach: 11 logowań z jednego IP, każde z innym wymyślonym cookie gh_session, daje 429 na jedenastym; prawdziwa sesja z tego IP ma nadal swój budżet odczytów', async () => {
+    // żadnego RATE_LIMIT_* z harnessu (tam 100000): undefined = wartość domyślna configu (RATE_LIMIT_AUTH_MAX 10 w 15 min, RATE_LIMIT_READ_MAX 600 w 5 min, ...)
+    const defaults = Object.fromEntries(['RATE_LIMIT_MAX', 'RATE_LIMIT_AUTH_MAX', 'RATE_LIMIT_READ_MAX', 'RATE_LIMIT_WRITE_MAX', 'RATE_LIMIT_PUBLIC_IP_MAX', 'RATE_LIMIT_LOGIN_ACCOUNT_MAX', 'RATE_LIMIT_MAGIC_LINK_ACCOUNT_MAX'].map((k) => [k, undefined]));
+    h = await createHarness({ env: { ...env(), ...defaults } });
+    expect(h.config.rateLimit).toMatchObject({ authMax: 10, strictWindow: '15 minutes', readMax: 600 });
+    const ip = '203.0.113.61';
+    const codes: number[] = [];
+    // różne e-maile: limit per konto (też 10) nie wchodzi w grę, liczy się tylko ostry limit per IP
+    for (let i = 0; i < 11; i++) {
+      codes.push((await h.api('POST', '/v1/auth/login', { headers: { 'x-forwarded-for': ip, cookie: `gh_session=forged-${randomUUID()}` }, body: { email: `nobody${i}@example.test`, password: 'wrong-password-123' } })).status);
+    }
+    expect(codes).toEqual([...Array(10).fill(401), 429]);
+    // ten sam adres, prawdziwe cookie sesji: odczyt liczy się w budżecie tej sesji (600), nie w ostrym limicie logowania tego IP
+    const u = await h.signup();
+    const me = await h.api('GET', '/v1/me', { headers: { 'x-forwarded-for': ip, cookie: `gh_session=${u.token}` } });
+    expect(me.status).toBe(200);
+    expect(me.headers['x-ratelimit-limit']).toBe('600');
+  });
+
   it('te same zasady dla rejestracji, magic linku, jego potwierdzenia i logowania admina: wymyślone cookie nie daje własnego licznika', async () => {
     h = await createHarness({ env: env({ RATE_LIMIT_AUTH_MAX: '2', RATE_LIMIT_STRICT_WINDOW: '15 minutes', RATE_LIMIT_LOGIN_ACCOUNT_MAX: '100', RATE_LIMIT_MAGIC_LINK_ACCOUNT_MAX: '100', RATE_LIMIT_MAX: '1000', RATE_LIMIT_WRITE_MAX: '1000' }) });
     const routes: Array<{ url: string; body: (i: number) => unknown; ip: string }> = [

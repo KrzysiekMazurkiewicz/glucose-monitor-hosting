@@ -19,9 +19,29 @@ import { homeRegionOf } from './regions.js';
 export async function assertCountryOpen(q: Queryable, country: string | null | undefined): Promise<void> {
   if (!country) return;
   const home = await homeRegionOf(q, country);
-  if (!home.open) {
-    throw new ProblemError(409, 'region_not_open', 'GlucareHub does not serve this country yet: join the waiting list', { country, region: home.region });
+  if (!home.open) throw regionNotOpen(country, home.region);
+}
+
+/** 409 `region_not_open` naming the region and, when there is one, the country (an account without a country has none to name). */
+export function regionNotOpen(country: string | null, region: string): ProblemError {
+  return new ProblemError(409, 'region_not_open', 'GlucareHub does not serve this country yet: join the waiting list', { ...(country ? { country } : {}), region });
+}
+
+/**
+ * Data region of a person created now, checked against the host that will run it. The region is the home region of the order's country
+ * (`countryForCheckout`): where health data lives follows what the user declared, so it is written on the instance explicitly and never left
+ * to the column DEFAULT. The person runs on this process's own host (HOST_ID), and one host serves one region, so a region that is open but
+ * has no server here, or a host missing from the registry, is 409 `region_not_open` with nothing written instead of a foreign-key error (500).
+ * FOR KEY SHARE holds the server's region as read until the instance row is in: an edit of that region waits for the order.
+ */
+export async function regionForNewPerson(ctx: Pick<Ctx, 'config' | 'log'>, tx: Tx, country: string | null): Promise<string> {
+  const { region } = await homeRegionOf(tx, country);
+  const host = (await tx.query('SELECT data_region FROM servers WHERE id=$1 FOR KEY SHARE', [ctx.config.hostId])).rows[0] as { data_region: string } | undefined;
+  if (host?.data_region !== region) {
+    ctx.log.warn({ hostId: ctx.config.hostId, hostRegion: host?.data_region ?? null, region }, 'order refused: this host is not a server of the region the person belongs to');
+    throw regionNotOpen(country, region);
   }
+  return region;
 }
 
 /** A person exists from the moment of the order: any subscription that is not deleted or failed (an unpaid checkout counts, for at most CHECKOUT_TTL_HOURS). */
