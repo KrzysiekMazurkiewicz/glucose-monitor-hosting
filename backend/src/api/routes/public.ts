@@ -10,6 +10,7 @@ import { teacherView } from '../../services/school.js';
 import { sharedView } from '../../services/share.js';
 import { systemVersion } from '../../system-version.js';
 import { paymentMethodsQuery, plansQuery, subdomainParam, waitlistBody } from '../schemas.js';
+import { ipKey } from '../rate-budgets.js';
 
 /** jeden Referrer-Policy także na 429 z limitera (onRequest, zanim handler ustawi nagłówek); nie dokłada drugiego, gdy handler już go ma */
 const referrerNoReferrer: onSendHookHandler = (_req, reply, payload, done) => {
@@ -57,29 +58,29 @@ export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
     reply.header('cache-control', 'no-store');
     return systemVersion(ctx.config);
   });
-  app.get('/v1/subdomain/:name/available', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => {
+  app.get('/v1/subdomain/:name/available', { config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: ipKey } } }, async (req) => {
     const { name } = subdomainParam.parse(req.params);
     return subdomainAvailability(ctx, name);
   });
   // kod promocyjny: podgląd ceny w zamówieniu (przed rejestracją); „raz na konto” sprawdza checkout
-  app.post('/v1/promo/check', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => checkPromo(ctx, null, promoCheckBody.parse(req.body ?? {})));
+  app.post('/v1/promo/check', { config: { rateLimit: { max: 20, timeWindow: '1 minute', keyGenerator: ipKey } } }, async (req) => checkPromo(ctx, null, promoCheckBody.parse(req.body ?? {})));
   // Pakiet szkolny: widok nauczycielki po linku od rodzica (bez logowania, odświeżany co minutę)
-  app.get<{ Params: { token: string } }>('/v1/school/:token', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } }, onSend: referrerNoReferrer }, async (req, reply) => {
+  app.get<{ Params: { token: string } }>('/v1/school/:token', { config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: ipKey } }, onSend: referrerNoReferrer }, async (req, reply) => {
     reply.header('cache-control', 'no-store').header('x-robots-tag', 'noindex').header('referrer-policy', 'no-referrer');
     return teacherView(ctx, req.params.token);
   });
   // Karta ICE: widok awaryjny po linku od właściciela (bez logowania). Tylko pola oznaczone jako publiczne; 404 jednakowy dla nieznanego i wyłączonego linku.
-  app.get<{ Params: { token: string } }>('/v1/ice/:token', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } }, onSend: referrerNoReferrer }, async (req, reply) => {
+  app.get<{ Params: { token: string } }>('/v1/ice/:token', { config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: ipKey } }, onSend: referrerNoReferrer }, async (req, reply) => {
     reply.header('cache-control', 'no-store').header('x-robots-tag', 'noindex').header('referrer-policy', 'no-referrer');
     return icePublicView(ctx, req.params.token);
   });
   // Udostępnianie: widok linku tylko do odczytu (PIN w nagłówku X-Share-Pin, nigdy w URL-u)
-  app.get<{ Params: { token: string } }>('/v1/share/:token', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } }, onSend: referrerNoReferrer }, async (req, reply) => {
+  app.get<{ Params: { token: string } }>('/v1/share/:token', { config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: ipKey } }, onSend: referrerNoReferrer }, async (req, reply) => {
     reply.header('cache-control', 'no-store').header('x-robots-tag', 'noindex').header('referrer-policy', 'no-referrer');
     const pin = req.headers['x-share-pin'];
     return sharedView(ctx, req.params.token, typeof pin === 'string' ? pin : undefined);
   });
-  app.post('/v1/waitlist', { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (req, reply) => {
+  app.post('/v1/waitlist', { config: { rateLimit: { max: 5, timeWindow: '1 minute', keyGenerator: ipKey } } }, async (req, reply) => {
     const b = waitlistBody.parse(req.body);
     const locale = registrationLocale({ locale: b.locale, country: b.country, acceptLanguage: req.headers['accept-language'] });
     return reply.status(202).send(await joinWaitlist(ctx, { ...b, locale }));

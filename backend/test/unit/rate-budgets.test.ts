@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { budgetKey, budgetMax, budgetWindow, classify, RateLimitMetrics, windowMs, type RateBudgets } from '../../src/api/rate-budgets.js';
+import { budgetKey, budgetMax, budgetWindow, classify, ipKey, RateLimitMetrics, windowMs, type RateBudgets } from '../../src/api/rate-budgets.js';
 
 const b: RateBudgets = { anonMax: 120, anonWindow: '1 minute', readMax: 600, writeMax: 60, publicIpMax: 1200, budgetWindow: '5 minutes' };
 const req = (method: string, url: string, headers: Record<string, string> = {}, ip = '203.0.113.9') => ({ method, url, headers, ip });
@@ -79,5 +79,21 @@ describe('metryka 429 per trasa (ostatnia godzina)', () => {
     expect(await m.snapshot()).toEqual([{ method: 'GET', route: '/v1/me', count: 1 }]);
     redis.hgetall = async () => { throw new Error('down'); };
     expect(await m.snapshot()).toEqual([{ method: 'GET', route: '/v1/me', count: 1 }]);
+  });
+});
+
+describe('klucz per IP dla tras bez sesji (ipKey)', () => {
+  it('zależy tylko od adresu: cookie sesji i nagłówek Bearer go nie zmieniają, a klucz uczciwego klienta bez tokenu jest taki sam jak z budgetKey', () => {
+    const plain = req('POST', '/v1/auth/login', {}, '203.0.113.9');
+    expect(ipKey(plain)).toBe('anon:ip:203.0.113.9');
+    expect(ipKey(req('POST', '/v1/auth/login', { cookie: 'gh_session=forged-1' }, '203.0.113.9'))).toBe(ipKey(plain));
+    expect(ipKey(req('POST', '/v1/auth/login', { authorization: 'Bearer forged-2' }, '203.0.113.9'))).toBe(ipKey(plain));
+    expect(ipKey(req('POST', '/v1/auth/login', {}, '203.0.113.10'))).not.toBe(ipKey(plain));
+    expect(ipKey(plain)).toBe(budgetKey(plain));
+  });
+  it('powód: budgetKey daje każdemu wymyślonemu tokenowi własny klucz sesji (dlatego trasy bez sesji nie mogą go używać)', () => {
+    const k = (cookie: string) => budgetKey(req('POST', '/v1/auth/login', { cookie }, '203.0.113.9'));
+    expect(k('gh_session=forged-1')).not.toBe(k('gh_session=forged-2'));
+    expect(k('gh_session=forged-1')).toMatch(/^write:s:/);
   });
 });
