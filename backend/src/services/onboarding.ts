@@ -183,17 +183,15 @@ export async function onboardingView(ctx: Ctx, accountId: string): Promise<Onboa
 
   // 3. alarm „brak danych”: włączony i z kanałem, którym naprawdę dotrze; dla każdej osoby, niezależnie od planu
   const recipients = await recipientsOf(ctx, accountId);
-  {
-    const rules = await noDataRowsOf(ctx, persons.map((p) => p.instance_id));
-    const verdicts = persons.map((p) => ({ p, v: noDataReaches(rules.get(p.instance_id), recipients) }));
-    const missing = verdicts.filter((x) => !x.v.ok);
-    const step = base('no_data_alarm', false, !none && !missing.length ? 'done' : 'todo');
-    step.people = { done: verdicts.length - missing.length, total: verdicts.length };
-    step.channels = { email: verdicts.some((x) => x.v.email), telegram: verdicts.some((x) => x.v.telegram) };
-    step.thresholdMin = thresholdOf(rules.get((missing[0] ?? verdicts[0])?.p.instance_id ?? ''));
-    if (missing[0]) step.next = { subscriptionId: missing[0].p.sub_id, subdomain: missing[0].p.subdomain, source: null };
-    steps.push(step);
-  }
+  const rules = await noDataRowsOf(ctx, persons.map((p) => p.instance_id));
+  const verdicts = persons.map((p) => ({ p, v: noDataReaches(rules.get(p.instance_id), recipients) }));
+  const missing = verdicts.filter((x) => !x.v.ok);
+  const step = base('no_data_alarm', false, !none && !missing.length ? 'done' : 'todo');
+  step.people = { done: verdicts.length - missing.length, total: verdicts.length };
+  step.channels = { email: verdicts.some((x) => x.v.email), telegram: verdicts.some((x) => x.v.telegram) };
+  step.thresholdMin = thresholdOf(rules.get((missing[0] ?? verdicts[0])?.p.instance_id ?? ''));
+  if (missing[0]) step.next = { subscriptionId: missing[0].p.sub_id, subdomain: missing[0].p.subdomain, source: null };
+  steps.push(step);
 
   // 4. drugi opiekun (opcjonalny): co najmniej dwóch odbiorców na Telegramie
   if (telegramAvailable) {

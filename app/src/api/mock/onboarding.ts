@@ -71,16 +71,14 @@ export function computeOnboarding(st: MockOnboarding, f: Facts): { view: Onboard
     steps.push(step);
   }
 
-  {
-    const verdicts = f.persons.map((p) => ({ p, v: noDataReaches(p.noData, f.recipients) }));
-    const missing = verdicts.filter((x) => !x.v.ok);
-    const step = base('no_data_alarm', false, !none && !missing.length ? 'done' : 'todo');
-    step.people = { done: verdicts.length - missing.length, total: verdicts.length };
-    step.channels = { email: verdicts.some((x) => x.v.email), telegram: verdicts.some((x) => x.v.telegram) };
-    step.thresholdMin = clamp((missing[0] ?? verdicts[0])?.p.noData.threshold ?? RULE_DEFS.no_data.threshold);
-    if (missing[0]) step.next = { subscriptionId: missing[0].p.subscriptionId, subdomain: missing[0].p.subdomain, source: null };
-    steps.push(step);
-  }
+  const verdicts = f.persons.map((p) => ({ p, v: noDataReaches(p.noData, f.recipients) }));
+  const missing = verdicts.filter((x) => !x.v.ok);
+  const step = base('no_data_alarm', false, !none && !missing.length ? 'done' : 'todo');
+  step.people = { done: verdicts.length - missing.length, total: verdicts.length };
+  step.channels = { email: verdicts.some((x) => x.v.email), telegram: verdicts.some((x) => x.v.telegram) };
+  step.thresholdMin = clamp((missing[0] ?? verdicts[0])?.p.noData.threshold ?? RULE_DEFS.no_data.threshold);
+  if (missing[0]) step.next = { subscriptionId: missing[0].p.subscriptionId, subdomain: missing[0].p.subdomain, source: null };
+  steps.push(step);
 
   if (f.telegramAvailable) {
     const step = base('second_caregiver', true, f.recipients >= 2 ? 'done' : skipped.has('second_caregiver') ? 'skipped' : 'todo');
