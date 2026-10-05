@@ -116,7 +116,8 @@ describe('GET /v1/version', () => {
   });
 
   it('limit jest taki sam jak GET /v1/status (globalny), nie ostrzejszy limit auth', async () => {
-    const env = { RATE_LIMIT_MAX: '3', RATE_LIMIT_AUTH_MAX: '1' };
+    // since P4 /v1/version and /v1/status are public cached paths limited per IP by RATE_LIMIT_PUBLIC_IP_MAX, not by the anonymous RATE_LIMIT_MAX
+    const env = { RATE_LIMIT_MAX: '3', RATE_LIMIT_PUBLIC_IP_MAX: '3', RATE_LIMIT_AUTH_MAX: '1' };
     const hit = async (path: string) => {
       const hx = await createHarness({ env });
       try {

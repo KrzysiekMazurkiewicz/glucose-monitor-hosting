@@ -778,6 +778,7 @@
   "mc_decline": "Decline (payment rejected)",
   "mc_h": "Demo payment page",
   "mc_p": "This page stands in for {{provider}}. No real payment happens.",
+  "med_notice": "Not a medical device. Do not make treatment decisions based on this data alone. If in doubt, talk to your doctor.",
   "menu": "Menu",
   "menu_close": "Close",
   "method_mode_manual": "{{method}} is paid once per period. We e-mail you reminders ({{days}} days before each renewal) with a link to pay again. Nothing is charged automatically.",

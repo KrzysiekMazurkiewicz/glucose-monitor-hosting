@@ -1,3 +1,4 @@
+import { accessOf, deriveAccess } from '@/api/access';
 import type { Currency, InstanceDto, MeDto, PlanDto, PlanTier, PlansCatalogDto, SubscriptionDto } from '@/api/types';
 import { findPlan, tierOf, upgradeOffer, type PlanOffer } from '@/features/plans/usePlans';
 
@@ -15,7 +16,8 @@ export interface Row {
 export function personSub(sub: SubscriptionDto, instance: InstanceDto | null | undefined): SubscriptionDto {
   const ids = sub.grant?.instanceIds;
   if (!sub.grant || !ids || !instance || ids.includes(instance.id)) return sub;
-  return { ...sub, grant: null };
+  const without = { ...sub, grant: null };
+  return { ...without, access: deriveAccess(without) };
 }
 
 /** GET /me with one subscription replaced by a fresher copy (the answer of cancel / resume), in `subscription` and in `instances[]` */
@@ -34,16 +36,18 @@ export function rowsOf(me: MeDto | null | undefined): Row[] {
   return list.filter((x) => x.subscription.status !== 'deleted').map((x) => ({ sub: personSub(x.subscription, x.instance), instance: x.instance }));
 }
 
+/* Every screen reads the plan state from `access` (the server's single source of truth), never from `grant` / `plan.priceMinor` / `status` on its own. */
+
 /** access granted by GlucareHub (admin) and still running: no trial countdown, nothing to pay */
-export const isGranted = (sub: SubscriptionDto) => !!sub.grant;
+export const isGranted = (sub: SubscriptionDto) => accessOf(sub).source === 'grant';
 
 /** a free plan the customer has to replace with a paid one – not when GlucareHub granted the access */
 export const isTrial = (sub: SubscriptionDto) => sub.plan.priceMinor === 0 && !isGranted(sub);
 
 /** the tier shown to the customer: a grant shows the plan it gives (Hosting = standard), not the free trial it sits on */
 export function shownTier(sub: SubscriptionDto): PlanTier {
-  if (sub.grant) return sub.grant.plan === 'plus' ? 'plus' : 'standard';
-  return tierOf(sub.plan);
+  const a = accessOf(sub);
+  return a.source === 'grant' ? a.tier : tierOf(sub.plan);
 }
 
 /** what the customer can do about the payment of one instance; `renew` = pay ahead (manual renewal), opens the same dialog as `pay` */
@@ -104,9 +108,12 @@ export function monthlyPlan(sub: SubscriptionDto, catalog: PlansCatalogDto | und
   return upgradeOffer(items, catalog?.suggestedCurrency ?? 'EUR');
 }
 
-/** end of the earliest running free trial of the account */
+/** end of the earliest running free trial of the account (from `access.until`, so a granted person never shows a countdown) */
 export function trialEndOf(rows: Row[]): string | null {
-  const ends = rows.filter((r) => isTrial(r.sub) && r.sub.currentPeriodEnd && r.sub.status === 'active').map((r) => r.sub.currentPeriodEnd!);
+  const ends = rows
+    .filter((r) => isTrial(r.sub) && r.sub.status === 'active')
+    .map((r) => accessOf(r.sub).until ?? r.sub.currentPeriodEnd)
+    .filter((x): x is string => !!x);
   return ends.sort()[0] ?? null;
 }
 

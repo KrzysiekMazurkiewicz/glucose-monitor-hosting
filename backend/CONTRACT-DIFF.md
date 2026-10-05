@@ -25,7 +25,7 @@ Legenda: ✅ zgodne · ⚠️ różnica do decyzji · ❌ brak po stronie backen
 | brak prefiksu (`/plans`) | prefiks `/v1` | ⚠️ `baseUrl` frontu może zawierać `/v1` – wystarczy konfiguracja |
 | `GET /plans` | `GET /v1/plans` | ✅ poza kształtem (pkt 4) |
 | `GET /capacity` | ❌ brak osobnej trasy; pojemność w `GET /v1/status` (`capacity{total,taken,free}`) | ⚠️ dodać alias albo użyć `/status` |
-| `GET /billing/capabilities` | ✅ `GET /v1/billing/capabilities` (publiczne, `Cache-Control: public, max-age=60`) | `{methods, currencies:{<metoda>:[waluty]}, blikMode, reminderDays}` – patrz rozdział 6; pole nazywa się `reminderDays` (nie `reminderDaysBefore`) |
+| `GET /billing/capabilities` | ✅ `GET /v1/billing/capabilities` (publiczne, `Cache-Control: public, max-age=300`) | `{methods, currencies:{<metoda>:[waluty]}, blikMode, reminderDays}` – patrz rozdział 6; pole nazywa się `reminderDays` (nie `reminderDaysBefore`) |
 | `GET /subdomains/check?name=` | `GET /v1/subdomain/:name/available` | ⚠️ inna ścieżka i kształt (pkt 4) |
 | `POST /waitlist` | `POST /v1/waitlist` | ✅ (Idempotency-Key: front wysyła, backend nie wymaga) |
 | `GET /session` | ❌; `GET /v1/me` (klient lub admin z 2FA, zawsze `role`) | ⚠️ inna ścieżka |
@@ -82,7 +82,7 @@ Legenda: ✅ zgodne · ⚠️ różnica do decyzji · ❌ brak po stronie backen
 ### 6.1 Zrobione (✅)
 | Obszar | Stan faktyczny |
 |---|---|
-| `GET /v1/billing/capabilities` | Publiczne, `Cache-Control: public, max-age=60`. `{methods, currencies, blikMode, reminderDays}`. `methods`: `card`, `blik` (+ `paypal` tylko przy `PAYPAL_ENABLED=true`). **`currencies`**: mapa metoda → waluty, w których backend metodę przyjmie (waluty aktywnych planów z tabeli `plans`; BLIK tylko `PLN`), np. `{card:[EUR,PLN], blik:[PLN]}`; klucze = `methods`. |
+| `GET /v1/billing/capabilities` | Publiczne, `Cache-Control: public, max-age=300`. `{methods, currencies, blikMode, reminderDays}`. `methods`: `card`, `blik` (+ `paypal` tylko przy `PAYPAL_ENABLED=true`). **`currencies`**: mapa metoda → waluty, w których backend metodę przyjmie (waluty aktywnych planów z tabeli `plans`; BLIK tylko `PLN`), np. `{card:[EUR,PLN], blik:[PLN]}`; klucze = `methods`. |
 | BLIK a waluta | `POST /v1/checkout` i `POST /v1/me/renew`: BLIK dla planu w walucie ≠ PLN → **422 `currency_not_supported_for_method`** (`method`, `currency`, `allowedCurrencies`); metoda spoza `methods` → 422 `method_not_available`. Plan za 0 (trial) nie jest sprawdzany. Dotyczy też `BLIK_RECURRING_ENABLED=true`. Wcześniej: BLIK w EUR był przyjmowany jako `manual_renewal` (UI ograniczał sam). |
 | `POST /v1/me/renew` – enum | `method` ∈ `card`, `blik`, `paypal` (jak `CheckoutRequest.method`, domyślnie `blik`); dostępność = capabilities; 422 opisane w openapi. (Wcześniej openapi miało tylko `card`, `blik`, choć zod przyjmował też `paypal`.) |
 | PayPal | Tylko za flagą `PAYPAL_ENABLED` (domyślnie `false`); domyślnie `recurring` (patrz §6.6; tryb do nadpisania przez `paypal:manual_renewal`). Działanie na koncie Stripe – **niezweryfikowane**. |
@@ -396,4 +396,22 @@ Klucz per sesja, nie per konto: liczy się bez zapytania do bazy, a cel (osobne 
 - **Nowa trasa** `GET /v1/admin/rate-limits` → `{ windowMinutes: 60, items: [{ method, route, count }] }`: odpowiedzi 429 per wzorzec trasy z ostatniej godziny (koszyki minutowe w Redisie `gh-rl:429:<minuta>`, bez Redisa w pamięci procesu). Panel: ekran „Aktywność i logi”. Próg „> 50/h” do „Wymaga uwagi” podepnie P9 (mechanizmu jeszcze nie ma).
 - **Nowe zmienne:** `RATE_LIMIT_STRICT_WINDOW`, `RATE_LIMIT_READ_MAX`, `RATE_LIMIT_WRITE_MAX`, `RATE_LIMIT_PUBLIC_IP_MAX`, `RATE_LIMIT_BUDGET_WINDOW` (`.env.example`, `docs/DEPLOY.md`). Bez migracji bazy i bez nowych zależności.
 - **Testy:** `test/unit/rate-budgets.test.ts` (klasyfikacja, klucze, metryka), `test/integration/rate-limit-budgets.test.ts` (20 podstron × 3 bez 429, dwie sesje za jednym IP, publiczne GET poza budżetem, zapisy, 15 nieudanych logowań → 429 z `Retry-After`, metryka w adminie). openapi: **128 ścieżek, 152 operacji**.
+
+### 6.32 Współczynnik przeliczenia glikemii: 18,01559 (decyzja właściciela 2026-10-05)
+Testy czytające oba pliki: `test/unit/cutover-review.test.ts` (nagłówek liczy ścieżki i operacje z `openapi.yaml`), `test/integration/{schema,openapi-errors,contract-backend,pass4}.test.ts`. Poprawka samego tekstu: bez nowej trasy (te same ścieżki i operacje, nagłówek bez zmian), bez migracji i bez zmiany kodu.
+
+**Zmiana kontraktu (opis).** Opis schematu `InstanceSettings` w `openapi.yaml` (zakresy progów `bgLow`, `bgTargetBottom`, `bgTargetTop`, `bgHigh`) mówił, że zakresy mmol są spójne z mg/dl „po przeliczeniu ×18,0182”. Teraz mówi **×18,01559**: to stała Nightscouta (`lib/constants.json`) i walidacji progów w kodzie (`MMOL_TO_MGDL` w `src/services/ns-settings.ts`), więc opis zgadza się z tym, co robi backend. Liczby w opisie i tabela zakresów bez zmian, bo przy obu stałych wychodzą tak samo (16,6 → 299, 16,7 → 301, 33,3 → 600, 5,5 → 99, 5,6 → 101; progi 54/70/180/250 ↔ 3,0/3,9/10,0/13,9 też).
+
+**Odstępstwo od pakietu promptów.** `PROMPTY-CLAUDE-CODE-v3.md` (P13.1) mówił 18,0182. Właściciel zdecydował (2026-10-05), że obowiązuje **18,01559**: zgodność z Nightscoutem, który klient widzi obok panelu. Przy 18,0182 osiem z 361 wartości 40–400 mg/dL (17 z 581 w zakresie 20–600) wyświetlałoby się o 0,1 inaczej niż w Nightscoucie osoby, np. 100 mg/dL: 5,5 u nas, 5,6 w Nightscoucie.
+
+**Czego ten wpis nie zmienia.** Kod ma jeszcze inne stałe (18,016 w `src/services/{glucose,meds,ns-sync,journal}.ts` i na froncie w `model.ts` oraz `medsRules.ts`, goły 18 w tekstach alarmów w `src/services/alerts.ts`); ujednolicenie do jednej stałej 18,01559 to osobny krok planu jednostek. Do tego czasu opis `valueMgdl` w pomiarach (Leki i pomiary) nadal mówi „stała 18,016”, bo opisuje stan kodu (`src/services/meds.ts`), i zmieni się razem z nim.
+
+### 6.33 Jedno źródło prawdy o stanie planu: `access` (P2.1, 2026-10-05)
+
+**Zmiana kontraktu (addytywna).** `GET /v1/me/subscription` i każda subskrypcja w `GET /v1/me` dostają pole `access` (`src/services/plans.ts` → `accessOf`): `{ source: grant | trial | paid | retained | none, tier, until, features[{ key, enabled, reason }] }`. Powód: Start pokazywał „Plus w prezencie, bezterminowo”, a „Plan i faktury” tej samej osoby „Okres próbny · opłacone do …”, bo każdy ekran składał stan osobno z `grant`, `plan.priceMinor` i `status`. Front (`billingModel.ts`) czyta teraz `access`; przy starszym backendzie bez pola wylicza je lokalnie tą samą regułą (`app/src/api/access.ts`). `grant`, `entitlements` i `plan` zostają bez zmian (zgodność wstecz).
+
+- `features` to pełny katalog `features` z flagą: `reason` = źródło uprawnienia (`plan`, `grant`, `retained`) albo `not_included`. Blokady ekranów (`screen_not_entitled`) nie zmieniają zasady, dostają tylko wspólne źródło.
+- **Webhook (P2.5):** `checkout.session.completed` w trybie `payment` (BLIK, P24) zwraca `processed · payment_mode_bound_by_payment_intent` i przypina metodę płatności, zamiast `ignored · not_subscription_mode`. Okres i dostęp nadal daje `payment_intent.succeeded` (subskrypcja ręczna z datą końca, liczona do MRR jak dotąd).
+- Raporty: usunięty dopisek „Później będą częścią pakietu Plus” (`journalText.ts`, PL/EN/DE).
+- Testy: `test/integration/plan-access.test.ts`, `stripe-api-shape.test.ts` (zmieniona asercja statusu sesji), front `app/src/api/access.test.ts`. Bez migracji i bez nowych zależności.
 

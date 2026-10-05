@@ -75,7 +75,7 @@ paths:
       tags: [public]
       summary: Dostępne metody płatności, tryb BLIK i przypomnienia (publiczne, bez auth)
       description: |
-        Zależy wyłącznie od konfiguracji serwera. Nagłówek `Cache-Control: public, max-age=60`. Waluty i plany: `GET /v1/plans` (nie duplikujemy).
+        Zależy wyłącznie od konfiguracji serwera. Nagłówek `Cache-Control: public, max-age=300`. Waluty i plany: `GET /v1/plans` (nie duplikujemy).
         `paypal` pojawia się w `methods` tylko przy `PAYPAL_ENABLED=true` (domyślnie wyłączone); przy wyłączonym `POST /v1/checkout` i `/v1/me/renew` z `method=paypal` zwracają 422 `method_not_available`.
         `blikMode` = `recurring` przy `BLIK_RECURRING_ENABLED=true` (PLN), inaczej `manual_renewal`.
         `currencies`: dla każdej metody z `methods` lista walut (ISO 4217, alfabetycznie), w których backend ją przyjmie. Waluty = waluty aktywnych planów (`plans.active`, te same co w `GET /v1/plans`); ograniczenia wbudowane w kod: BLIK i P24 tylko PLN, `sepa_debit` tylko EUR. Klucze `currencies` = elementy `methods`.
@@ -89,7 +89,7 @@ paths:
       tags: [public]
       summary: Dostępne metody płatności z walutami i trybem rozliczania (publiczne, bez auth)
       description: |
-        Lista metod włączonych w configu (`PAYMENT_METHODS`, `PAYPAL_ENABLED`), w kolejności `card, blik, paypal, p24, sepa_debit`. `Cache-Control: public, max-age=60`.
+        Lista metod włączonych w configu (`PAYMENT_METHODS`, `PAYPAL_ENABLED`), w kolejności `card, blik, paypal, p24, sepa_debit`. `Cache-Control: public, max-age=300`.
         `currencies` = waluty aktywnych planów zawężone ograniczeniem metody (BLIK i P24: PLN, SEPA Direct Debit: EUR; karta i PayPal: każda). Ta sama lista co `GET /v1/billing/capabilities` → `currencies`.
         Tryb: `recurring` (odnawia dostawca) albo `manualRenewal` (płatność jednorazowa + przypomnienia, `POST /v1/me/renew`); dokładnie jedno z pól `recurring`/`manualRenewal` jest `true`.
         Domyślnie: karta (w tym Apple Pay / Google Pay – to ta sama metoda `card`) `recurring`; `paypal` `recurring` (do weryfikacji na koncie Stripe test); `blik` `manualRenewal` dopóki `BLIK_RECURRING_ENABLED=false` (po włączeniu `recurring`, tylko PLN); `p24` zawsze `manualRenewal`; `sepa_debit` `recurring`. Tryb `paypal` można nadpisać w configu (`PAYMENT_METHODS=…,paypal:manual_renewal`).
@@ -2983,6 +2983,24 @@ components:
       properties:
         key: { type: string }
         source: { enum: [plan, grant, retained] }
+    Access:
+      type: object
+      description: 'Jedno źródło prawdy o stanie planu osoby (P2.1). Start, „Plan i faktury”, Pierwsze kroki i blokady ekranów czytają to pole, nie składają stanu z `grant`, `plan.priceMinor` i `status`.'
+      required: [source, tier, until, features]
+      properties:
+        source: { enum: [grant, trial, paid, retained, none], description: 'grant wygrywa z resztą; trial = plan za 0 bez grantu; paid = opłacony plan (active/past_due); retained = tylko funkcje zachowane po zmianie planu; none = brak dostępu (pending, suspended bez zachowanych funkcji).' }
+        tier: { enum: [trial, standard, plus], description: 'Poziom, który klient faktycznie ma: grant plus → plus, grant hosting → standard, inaczej poziom planu.' }
+        until: { type: [string, 'null'], format: date-time, description: 'Koniec grantu (null = bezterminowo), koniec próby albo opłaconego okresu.' }
+        features:
+          type: array
+          description: 'Każda funkcja z katalogu `features` (ekrany `screen_*` i funkcje planu), posortowana po kluczu.'
+          items:
+            type: object
+            required: [key, enabled, reason]
+            properties:
+              key: { type: string }
+              enabled: { type: boolean }
+              reason: { enum: [plan, grant, retained, not_included] }
     Capacity:
       type: object
       properties: { total: { type: integer }, taken: { type: integer }, used: { type: integer }, free: { type: integer }, waitlist: { type: integer, description: 'Osoby na liście oczekujących (invited_at IS NULL). Pole dokładane przez GET /v1/admin/instances.' } }
@@ -3103,7 +3121,7 @@ components:
         | `bgTargetTop` | 100–300 | 5,6–16,6 |
         | `bgHigh` | 120–600 | 6,7–33,3 |
 
-        Zakresy mmol są spójne z mg/dl po przeliczeniu ×18,0182 z zaokrągleniem (np. 16,6 → 299 ≤ 300, natomiast 16,7 → 301 > 300 byłoby poza zakresem mg/dl – dlatego maks. `bgTargetTop` w mmol to 16,6, a nie 16,7; 33,3 → 600; 5,5 → 99; 5,6 → 101).
+        Zakresy mmol są spójne z mg/dl po przeliczeniu ×18,01559 z zaokrągleniem (np. 16,6 → 299 ≤ 300, natomiast 16,7 → 301 > 300 byłoby poza zakresem mg/dl – dlatego maks. `bgTargetTop` w mmol to 16,6, a nie 16,7; 33,3 → 600; 5,5 → 99; 5,6 → 101).
         **Luka w mmol:** wartości 33,4–49,99 (powyżej zakresu, ale poniżej progu podejrzenia pomylonej jednostki 50) zwracają `out_of_range`, nie `wrong_units`. Analogicznie w mg/dl: wartości 20–99 dla `bgTargetTop` (itd.) poniżej dolnej granicy pola to `out_of_range`; `wrong_units` tylko < 20 (mg/dl) albo >= 50 (mmol). Wartości mg/dl > 600 to `out_of_range`.
         Do kontenera trafia zawsze liczba całkowita mg/dL (ENV `BG_*`). Wymagana kolejność: bgLow < bgTargetBottom < bgTargetTop < bgHigh (brakujące = domyślne Nightscout 55/80/180/260 mg/dL).
 
@@ -3153,10 +3171,11 @@ components:
         instanceUrl: { type: string, format: uri, description: 'Adres kanoniczny nowej instancji (https + host z BASE_DOMAIN w chwili zamówienia, zapisany jako canonical_host).' }
     Subscription:
       type: object
-      required: [id, status, plan, entitlements, billingMode]
+      required: [id, status, plan, entitlements, access, billingMode]
       properties:
         id: { type: string, format: uuid }
         status: { enum: [pending, active, past_due, suspended, deleted] }
+        access: { $ref: '#/components/schemas/Access' }
         plan: { type: object, properties: { id: { type: string, description: 'Stare id ceny, jeśli zamówienie je miało (np. standard-month-eur), inaczej id katalogu' }, name: { type: string }, priceMinor: { type: integer }, currency: { type: string }, interval: { type: string }, intervalCount: { type: integer }, tier: { enum: [trial, standard, plus] } } }
         entitlements: { type: array, items: { $ref: '#/components/schemas/Entitlement' }, description: 'Uprawnienia z zapisu subskrypcji (nie z żywej tabeli planu). source retained zostaje przy zwykłym odnowieniu.' }
         billingMode: { enum: [recurring, manual_renewal] }

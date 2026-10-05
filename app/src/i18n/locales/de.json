@@ -778,6 +778,7 @@
   "mc_decline": "Ablehnen (Zahlung abgelehnt)",
   "mc_h": "Demo-Zahlungsseite",
   "mc_p": "Diese Seite ersetzt {{provider}}. Es findet keine echte Zahlung statt.",
+  "med_notice": "Kein Medizinprodukt. Treffen Sie Therapieentscheidungen nicht allein auf Grundlage dieser Daten. Wenden Sie sich im Zweifel an Ihre Ärztin oder Ihren Arzt.",
   "menu": "Menü",
   "menu_close": "Schließen",
   "method_mode_manual": "{{method}} zahlen Sie einmalig pro Zeitraum. Wir senden Ihnen Erinnerungen ({{days}} Tage vor jeder Verlängerung) mit einem Link zur nächsten Zahlung. Es wird nichts automatisch abgebucht.",

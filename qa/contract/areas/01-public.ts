@@ -48,7 +48,7 @@ export async function run() {
   const cap = await call('capabilities', 'GET', '/v1/billing/capabilities');
   const cb = cap.body;
   check('capabilities', 'GET /v1/billing/capabilities → 200, wszystkie pola required (methods, currencies, blikMode, reminderDays)', cap.status === 200 && specRequired('BillingCapabilities').every((k) => k in cb), show(Object.keys(cb ?? {})));
-  check('capabilities', 'nagłówek Cache-Control = "public, max-age=60"', (cap as any).headers['cache-control'] === 'public, max-age=60', String((cap as any).headers['cache-control']));
+  check('capabilities', 'nagłówek Cache-Control = "public, max-age=300"', (cap as any).headers['cache-control'] === 'public, max-age=300', String((cap as any).headers['cache-control']));
   check('capabilities', 'methods = [card, blik, p24, sepa_debit] (PAYMENT_METHODS, PAYPAL_ENABLED=false)', eq(cb?.methods, ['card', 'blik', 'p24', 'sepa_debit']), show(cb?.methods));
   check('capabilities', 'waluty aktywnych planów to EUR i PLN (Plus USD = 0 i nieaktywny): card [EUR,PLN], blik [PLN], p24 [PLN], sepa_debit [EUR]',
     eq(cb?.currencies, { card: ['EUR', 'PLN'], blik: ['PLN'], p24: ['PLN'], sepa_debit: ['EUR'] }), show(cb?.currencies));
