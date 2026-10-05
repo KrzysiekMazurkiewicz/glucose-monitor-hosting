@@ -19,6 +19,7 @@ import { withIdempotency } from '../../services/idempotency.js';
 import { ProblemError } from '../../services/errors.js';
 import { checkoutBody, deleteMeBody, removeInstanceQuery, renewBody, subscriptionQuery, upgradeBody } from '../schemas.js';
 import { principalOf } from '../app.js';
+import { enableNoDataAlarm, onboardingBody, onboardingView, updateOnboarding } from '../../services/onboarding.js';
 
 const idemHeader = (h: unknown) => (Array.isArray(h) ? h[0] : (h as string | undefined));
 const subOf = (q: unknown) => subscriptionQuery.parse(q ?? {}).subscriptionId;
@@ -231,4 +232,9 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
     await deleteQuestion(ctx, principalOf(req).accountId, req.params.id);
     return reply.status(204).send();
   });
+
+  // Pierwsze kroki (lista startowa): stan wyliczony z prawdziwych danych, ukrycie i pomijanie, alarm „brak danych” jednym kliknięciem
+  app.get('/v1/me/onboarding', async (req) => onboardingView(ctx, principalOf(req).accountId));
+  app.put('/v1/me/onboarding', async (req) => updateOnboarding(ctx, principalOf(req).accountId, onboardingBody.parse(req.body ?? {})));
+  app.post('/v1/me/onboarding/no-data-alarm', async (req) => enableNoDataAlarm(ctx, principalOf(req).accountId));
 }

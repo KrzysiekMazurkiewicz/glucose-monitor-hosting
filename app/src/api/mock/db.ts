@@ -20,6 +20,7 @@ import type {
 import type { MockAaps } from './aaps';
 import type { MockSupplies } from './gear';
 import type { MockAlerts } from './alerts';
+import type { MockOnboarding } from './onboarding';
 import type { HostBackupPanelDto } from '../types';
 import type { MockShareLink, MockShifts } from './care';
 import type { MockConsole } from './adminConsole';
@@ -212,6 +213,8 @@ export interface Db {
   seq: number;
   /** mock magic links: fingerprints (never the tokens themselves) of links that were already redeemed – they are one-time */
   usedLinks?: string[];
+  /** Pierwsze kroki: hidden list, skipped steps, reported standalone mode, the one-off "all done" confirmation (src/api/mock/onboarding.ts) */
+  onboarding?: MockOnboarding;
 }
 
 export const DEFAULT_FLAGS: MockFlags = {

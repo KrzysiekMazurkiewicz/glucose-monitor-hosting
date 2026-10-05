@@ -2167,6 +2167,65 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
         '502': { $ref: '#/components/responses/Problem' }
         '503': { $ref: '#/components/responses/Problem' }
+  # ---- Pierwsze kroki (lista startowa konta) ----
+  /v1/me/onboarding:
+    get:
+      tags: [me]
+      summary: Pierwsze kroki – stan listy startowej wyliczony z prawdziwych danych konta
+      description: |
+        Postęp wylicza serwer, nigdy ręczne odhaczanie: `person` (jest instancja), `source` (przyszedł choć jeden odczyt), `no_data_alarm` (reguła „brak danych”
+        włączona i z kanałem, którym dotrze: e-mail konta albo Telegram z co najmniej jednym odbiorcą), `second_caregiver` (co najmniej dwóch odbiorców na
+        Telegramie), `app` (przeglądarka zgłosiła tryb standalone). Kroki per osoba (`source`, `no_data_alarm`) są ukończone, gdy ma je KAŻDA osoba konta z danym
+        ekranem w planie (`people` = „x z y”, `next` = pierwsza osoba, której brakuje). Krok, którego ekranu (`screen_sources`, `screen_alerts`) nie ma w planie żadna
+        osoba konta, jest pominięty w odpowiedzi (nie „zablokowany”); `second_caregiver` znika także bez bota Telegrama (`telegramAvailable` false).
+        Kroki opcjonalne (`second_caregiver`, `app`) można pominąć (`state` = skipped). `allDone` = wymagane ukończone, opcjonalne ukończone albo pominięte.
+        `visible` mówi, czy pigułka z postępem ma być w menu: false po ukryciu listy (`dismissedAt`) albo 3 dni po pierwszym „wszystko gotowe” (`completedAt`),
+        i wtedy nie wraca. Pierwszy odczyt stanu „wszystko gotowe” zapisuje `completedAt` (jedyny zapis tej trasy GET). Bez wiersza stanu lista jest widoczna.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Onboarding' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    put:
+      tags: [me]
+      summary: Ukryj albo przywróć listę, pomiń albo przywróć krok opcjonalny, zgłoś instalację aplikacji
+      description: |
+        Pomijane są pola nieobecne; pusty obiekt = 422. `dismissed` true ukrywa listę (na koncie, nie na urządzeniu), false przywraca ją i czyści `completedAt`
+        (kolejne 3 dni widoczności liczą się od nowa). `skip.step` to `second_caregiver` albo `app`; `skipped` false przywraca krok. `appInstalled` true zgłasza przeglądarkę
+        w trybie standalone (jednorazowo, bez cofania). `doneSeen` true zapisuje, że komunikat „wszystko gotowe” został potwierdzony (`doneSeenAt`; jednorazowy, czyści go
+        tylko przywrócenie listy). Odpowiedź to pełny stan jak w GET. Audyt: `onboarding.updated` (bez danych zdrowotnych).
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/OnboardingInput' } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Onboarding' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/onboarding/no-data-alarm:
+    post:
+      tags: [me]
+      summary: Włącz alarm „brak danych” jednym kliknięciem
+      description: |
+        Dla każdej osoby konta z ekranem Powiadomienia, której alarm „brak danych” nie dotrze (reguła wyłączona albo bez żadnego kanału) włącza regułę z e-mailem
+        i Telegramem; próg zostaje bez zmian (nowa reguła ma domyślny). Idzie tą samą ścieżką co `PUT /v1/me/alerts` (walidacja, audyt `alerts.updated`, koniec trwającego
+        epizodu). Powtórne wywołanie niczego nie zmienia. 404 `instance_not_found` bez żadnej osoby, 403 `screen_not_entitled` (`feature` = `screen_alerts`), gdy żadna osoba
+        konta nie ma ekranu Powiadomienia w planie. Odpowiedź to pełny stan jak w `GET /v1/me/onboarding`.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Onboarding' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer, bearerFormat: JWT, description: 'Tylko przy SESSION_BEARER_ENABLED=true (domyślnie false; skrypty, testy). Żądania z Bearer nie wymagają CSRF.' }
@@ -4249,3 +4308,77 @@ components:
           description: Zawsze sześć elementów, w kolejności postgres, mongo, config, local_disk, google_drive, restore_test.
           items: { $ref: '#/components/schemas/HostBackupComponent' }
         disasterRecovery: { $ref: '#/components/schemas/HostBackupDisasterRecovery' }
+
+    # ---- Pierwsze kroki (lista startowa konta) ----
+    OnboardingStep:
+      type: object
+      additionalProperties: false
+      required: [key, optional, state, people, next, channels, thresholdMin, recipients, pendingInvite, installed]
+      description: Jeden krok listy. Pola, które nie dotyczą danego kroku, są null.
+      properties:
+        key: { type: string, enum: [person, source, no_data_alarm, second_caregiver, app] }
+        optional: { type: boolean, description: 'true dla second_caregiver i app: można je pominąć i nie blokują stanu „wszystko gotowe”' }
+        state: { type: string, enum: [done, todo, skipped] }
+        people:
+          description: 'source i no_data_alarm: ile osób konta (z ekranem w planie) ma ten krok; reszta null'
+          anyOf:
+            - { type: 'null' }
+            - { type: object, additionalProperties: false, required: [done, total], properties: { done: { type: integer, minimum: 0 }, total: { type: integer, minimum: 0 } } }
+        next:
+          description: 'Pierwsza osoba, której brakuje (deep link z kontekstem). source: dodatkowo stan źródła tej osoby'
+          anyOf:
+            - { type: 'null' }
+            - type: object
+              additionalProperties: false
+              required: [subscriptionId, subdomain, source]
+              properties:
+                subscriptionId: { type: string, format: uuid }
+                subdomain: { type: string }
+                source:
+                  anyOf:
+                    - { type: 'null' }
+                    - type: object
+                      additionalProperties: false
+                      required: [configured, health, errorCode]
+                      properties:
+                        configured: { type: boolean }
+                        health: { type: string, enum: [ok, stale, waiting, error] }
+                        errorCode: { type: [string, 'null'] }
+        channels:
+          description: 'no_data_alarm: kanały, którymi alarm naprawdę dotrze (e-mail konta; Telegram tylko z co najmniej jednym włączonym odbiorcą); reszta null'
+          anyOf:
+            - { type: 'null' }
+            - { type: object, additionalProperties: false, required: [email, telegram], properties: { email: { type: boolean }, telegram: { type: boolean } } }
+        thresholdMin: { type: [integer, 'null'], minimum: 1, description: 'no_data_alarm: próg w minutach bez odczytu (osoby, której brakuje, albo pierwszej osoby); reszta null' }
+        recipients: { type: [integer, 'null'], minimum: 0, description: 'second_caregiver: liczba włączonych odbiorców konta na Telegramie' }
+        pendingInvite: { type: [boolean, 'null'], description: 'second_caregiver: istnieje ważne, jeszcze nieużyte zaproszenie (kod łączenia Telegrama)' }
+        installed: { type: [boolean, 'null'], description: 'app: przeglądarka zgłosiła tryb standalone' }
+    Onboarding:
+      type: object
+      additionalProperties: false
+      required: [visible, dismissedAt, completedAt, doneSeenAt, allDone, done, total, telegramAvailable, steps]
+      properties:
+        visible: { type: boolean, description: 'czy pigułka z postępem ma być w menu (false po ukryciu listy albo 3 dni po pierwszym „wszystko gotowe”)' }
+        dismissedAt: { type: [string, 'null'], format: date-time }
+        completedAt: { type: [string, 'null'], format: date-time, description: pierwszy odczyt stanu „wszystko gotowe” }
+        doneSeenAt: { type: [string, 'null'], format: date-time, description: 'właściciel potwierdził jednorazowy komunikat „wszystko gotowe” (potem front go nie pokazuje; przywrócenie listy czyści)' }
+        allDone: { type: boolean }
+        done: { type: integer, minimum: 0, description: kroki ukończone }
+        total: { type: integer, minimum: 1, description: wszystkie widoczne kroki }
+        telegramAvailable: { type: boolean }
+        steps: { type: array, items: { $ref: '#/components/schemas/OnboardingStep' } }
+    OnboardingInput:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        dismissed: { type: boolean, description: 'true = ukryj listę, false = pokaż ją znowu (czyści completedAt)' }
+        skip:
+          type: object
+          additionalProperties: false
+          required: [step, skipped]
+          properties:
+            step: { type: string, enum: [second_caregiver, app] }
+            skipped: { type: boolean }
+        appInstalled: { type: boolean, const: true, description: przeglądarka otworzyła aplikację w trybie standalone }
+        doneSeen: { type: boolean, const: true, description: 'komunikat „wszystko gotowe” został pokazany i potwierdzony (jednorazowo)' }

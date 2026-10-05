@@ -163,6 +163,8 @@ export type ProblemCode =
   | 'internal_error'
   /* 502: Stripe rejected the request or was unreachable (checkout, renew, upgrade, cancel) */
   | 'payment_provider_error'
+  /** 403: this subscription's plan does not include the screen (`screen_<key>` feature); `feature` on the problem names it */
+  | 'screen_not_entitled'
   /* client-side codes (never sent by the backend) */
   | 'network_error'
   | 'server_error'
@@ -194,6 +196,8 @@ export interface ProblemDetails {
   /** 409 `stale_version`: the limits version currently stored. */
   version?: number;
   retryAfterSeconds?: number;
+  /** 403 `screen_not_entitled`: the missing plan feature, e.g. `screen_alerts` */
+  feature?: string;
   /** 401 `pin_invalid` (Udostępnianie): PIN attempts left before the link locks */
   triesLeft?: number;
   /** `instance_limit_reached`: how many instances the account holds now */
@@ -2058,4 +2062,53 @@ export interface HostBackupPanelDto {
   components: HostBackupComponentDto[];
   /** can the environment be rebuilt from this backup (computed by the API) */
   disasterRecovery: HostBackupDisasterRecoveryDto;
+}
+
+/* ------------------------------------------------------------------ Pierwsze kroki (GET/PUT /v1/me/onboarding, POST /v1/me/onboarding/no-data-alarm) */
+
+export type OnboardingStepKey = 'person' | 'source' | 'no_data_alarm' | 'second_caregiver' | 'app';
+/** steps the owner may skip (they never block "all done") */
+export type OnboardingSkippable = 'second_caregiver' | 'app';
+export type OnboardingStepState = 'done' | 'todo' | 'skipped';
+
+/** One step of the list. Fields that do not belong to a step are null. The server computes the state from real data. */
+export interface OnboardingStepDto {
+  key: OnboardingStepKey;
+  optional: boolean;
+  state: OnboardingStepState;
+  /** `source` and `no_data_alarm`: how many people of the account (with the screen in the plan) have this step */
+  people: { done: number; total: number } | null;
+  /** the first person who still lacks the step (deep link); for `source` also the state of that person's source */
+  next: { subscriptionId: string; subdomain: string; source: { configured: boolean; health: 'ok' | 'stale' | 'waiting' | 'error'; errorCode: string | null } | null } | null;
+  /** `no_data_alarm`: the channels the alarm will really reach (account e-mail; Telegram only with at least one recipient) */
+  channels: { email: boolean; telegram: boolean } | null;
+  /** `no_data_alarm`: minutes without a reading before the alarm fires */
+  thresholdMin: number | null;
+  /** `second_caregiver`: enabled Telegram recipients of the account, and whether an unused invite is open */
+  recipients: number | null;
+  pendingInvite: boolean | null;
+  /** `app`: the browser reported the standalone display mode */
+  installed: boolean | null;
+}
+
+export interface OnboardingDto {
+  /** whether the progress pill belongs in the menu (false after the owner hid the list, and 3 days after the first "all done") */
+  visible: boolean;
+  dismissedAt: string | null;
+  completedAt: string | null;
+  /** the one-off "all done" message was confirmed */
+  doneSeenAt: string | null;
+  allDone: boolean;
+  done: number;
+  total: number;
+  /** the server has a Telegram bot (without it there is no second-caregiver step) */
+  telegramAvailable: boolean;
+  steps: OnboardingStepDto[];
+}
+
+export interface OnboardingInput {
+  dismissed?: boolean;
+  skip?: { step: OnboardingSkippable; skipped: boolean };
+  appInstalled?: true;
+  doneSeen?: true;
 }

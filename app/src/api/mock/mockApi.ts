@@ -98,6 +98,8 @@ import type {
   AlertPersonDto,
   AlertRecipientDto,
   AlertsDto,
+  OnboardingDto,
+  OnboardingInput,
   PromoCodeCreate,
   PromoCodeDto,
   PromoQuoteDto,
@@ -121,6 +123,7 @@ import type {
   SupplyReminderUpdate,
 } from '../types';
 import { emptyAlerts, personAlerts, RULE_DEFS } from './alerts';
+import { applyOnboardingInput, computeOnboarding, emptyOnboarding, noDataReaches, type Facts, type PersonFacts } from './onboarding';
 import { DEFAULT_LIFE, gearView, SUPPLY_ITEMS, type MockSupplies } from './gear';
 import { mockGlucose } from './glucose';
 import { addDays, emptyShifts, sharedViewOf, shiftsView, todayLocal, type MockShareLink } from './care';
@@ -1532,6 +1535,14 @@ export class MockApi implements GlucoApi {
     return (this.db.alerts ??= emptyAlerts());
   }
 
+  /** the demo: the family member opened the link and pressed Start in Telegram */
+  private joinDemoRecipient(): void {
+    const a = this.alertsDb();
+    a.recipients.push({ id: crypto.randomUUID(), name: a.recipients.length ? 'Ola' : 'Kamil', enabled: true, createdAt: new Date().toISOString() });
+    a.pendingLink = false;
+    this.persist(this.db);
+  }
+
   private alertPerson(subscriptionId: string): AlertPersonDto {
     const slot = this.slots().find((s) => s.subscription.id === subscriptionId)!;
     const units = slot.instance!.settings?.units === 'mmol' ? 'mmol' : 'mg/dl';
@@ -1542,12 +1553,7 @@ export class MockApi implements GlucoApi {
     await this.gate(o);
     this.requireSession();
     const a = this.alertsDb();
-    if (a.pendingLink) {
-      // the demo: the family member opened the link and pressed Start in Telegram
-      a.recipients.push({ id: crypto.randomUUID(), name: a.recipients.length ? 'Ola' : 'Kamil', enabled: true, createdAt: new Date().toISOString() });
-      a.pendingLink = false;
-      this.persist(this.db);
-    }
+    if (a.pendingLink) this.joinDemoRecipient();
     const people = this.slots().filter((s) => s.instance);
     return {
       channels: { telegram: { available: a.telegram !== false, bot: a.telegram !== false ? 'GlucoHostBot' : null }, email: this.db.account?.email ?? null },
@@ -1607,6 +1613,7 @@ export class MockApi implements GlucoApi {
     const a = this.alertsDb();
     if (a.telegram === false) fail('telegram_unavailable', 503, 'Telegram notifications are not configured on this server');
     a.pendingLink = true;
+    a.pendingLinkAt = Date.now();
     this.persist(this.db);
     return { url: `https://t.me/GlucoHostBot?start=demo${Math.random().toString(36).slice(2, 10)}`, expiresAt: new Date(Date.now() + 3_600_000).toISOString() };
   }
@@ -1630,6 +1637,88 @@ export class MockApi implements GlucoApi {
     if (i < 0) fail('recipient_not_found', 404, 'No such recipient');
     a.recipients.splice(i, 1);
     this.persist(this.db);
+  }
+
+  /* ------------------------------------------------------- Pierwsze kroki */
+
+  private onboardingState() {
+    return (this.db.onboarding ??= emptyOnboarding());
+  }
+
+  /** the facts the list is computed from, read from the mock database (the screens in the plan, readings, alert rules, recipients) */
+  private onboardingFacts(): Facts {
+    const a = this.alertsDb();
+    const persons: PersonFacts[] = this.slots().filter((s) => s.instance).map((s) => {
+      const keys = (s.subscription.entitlements ?? []).map((e) => e.key);
+      // a catalogue that publishes no screen features gates nothing (like the menu); otherwise the subscription must have the feature
+      const screen = (key: string) => (keys.some((k) => k.startsWith('screen_')) ? keys.includes(key) : true);
+      const src = this.sourceView(s);
+      const rule = this.alertPerson(s.subscription.id).rules.find((r) => r.rule === 'no_data')!;
+      return {
+        subscriptionId: s.subscription.id,
+        subdomain: s.instance!.subdomain,
+        screenSources: screen('screen_sources'),
+        screenAlerts: screen('screen_alerts'),
+        hasReading: !!src.lastReadingAt,
+        source: { configured: src.configured, health: src.health, errorCode: src.errorCode ?? null },
+        noData: { enabled: rule.enabled, telegram: rule.telegram, email: rule.email, threshold: rule.threshold },
+      };
+    });
+    return {
+      persons,
+      recipients: a.recipients.filter((r) => r.enabled).length,
+      pendingInvite: !!a.pendingLink,
+      telegramAvailable: a.telegram !== false,
+      now: Date.now(),
+    };
+  }
+
+  private onboardingView(): OnboardingDto {
+    const a = this.alertsDb();
+    // the demo recipient "presses Start" a few seconds after the invite was created
+    if (a.pendingLink && Date.now() - (a.pendingLinkAt ?? 0) >= 6_000) this.joinDemoRecipient();
+    const st = this.onboardingState();
+    const { view, completedAt } = computeOnboarding(st, this.onboardingFacts());
+    if (completedAt !== st.completedAt) {
+      st.completedAt = completedAt;
+      this.persist(this.db);
+    }
+    return view;
+  }
+
+  async getOnboarding(o?: CallOptions): Promise<OnboardingDto> {
+    await this.gate(o);
+    this.requireSession();
+    return structuredClone(this.onboardingView());
+  }
+
+  async updateOnboarding(body: OnboardingInput): Promise<OnboardingDto> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const bad = applyOnboardingInput(this.onboardingState(), body, new Date().toISOString());
+    if (bad) fail('validation_error', 422, 'Request validation failed', { errors: [{ field: 'body', code: 'invalid', message: bad }] });
+    this.persist(this.db);
+    return structuredClone(this.onboardingView());
+  }
+
+  async enableNoDataAlarm(): Promise<OnboardingDto> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const facts = this.onboardingFacts();
+    if (!facts.persons.length) fail('instance_not_found', 404, 'No Nightscout instance on this account');
+    const entitled = facts.persons.filter((p) => p.screenAlerts);
+    if (!entitled.length) fail('screen_not_entitled', 403, 'This subscription does not include the alerts screen', { feature: 'screen_alerts' });
+    const a = this.alertsDb();
+    for (const p of entitled) {
+      if (noDataReaches(p.noData, facts.recipients).ok) continue;
+      const own = (a.rules[p.subscriptionId] ??= {});
+      own.no_data = { enabled: true, threshold: p.noData.threshold, telegram: true, email: true };
+      if (a.active?.[p.subscriptionId]) a.active[p.subscriptionId] = a.active[p.subscriptionId]!.filter((x) => x !== 'no_data');
+    }
+    this.persist(this.db);
+    return structuredClone(this.onboardingView());
   }
 
   /* ------------------------------------------------------- Sprzęt i zapasy */
