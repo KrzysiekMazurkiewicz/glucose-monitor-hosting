@@ -4,6 +4,7 @@ import { Link, useNavigate } from 'react-router';
 import type { MeDto } from '@/api/types';
 import { useLive } from '@/components/Live';
 import { config } from '@/config';
+import { personSub } from '@/features/account/live/billingModel';
 import { useAuth } from '@/features/auth/AuthContext';
 import { useEntitlements } from '@/features/entitlements/useEntitlements';
 import { tl } from '@/lib/i18nHelpers';
@@ -39,7 +40,8 @@ export function firstStepsDone(me: MeDto | null | undefined): number {
 
 /** days left of the free trial of the account's main instance, null when it is not a running trial */
 export function trialDaysLeft(me: MeDto | null | undefined, now = Date.now()): number | null {
-  const sub = me?.subscription;
+  // a grant limited to other people does not cover the main instance: for it the trial runs on (personSub drops the grant)
+  const sub = me?.subscription ? personSub(me.subscription, me.instance) : null;
   if (!sub || sub.plan.priceMinor !== 0 || !sub.currentPeriodEnd || sub.status !== 'active' || sub.grant) return null;
   return Math.max(0, Math.ceil((Date.parse(sub.currentPeriodEnd) - now) / 86_400_000));
 }

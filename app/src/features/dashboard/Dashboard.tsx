@@ -8,6 +8,7 @@ import { useApi, useApiMode } from '@/api/context';
 import { isSessionLost, toProblem } from '@/api/problem';
 import type { BackupsDto, InvoiceDto, MeDto, ProblemDetails, SubscriptionDto } from '@/api/types';
 import { Banner } from '@/components/Banner';
+import { CopyButton } from '@/components/CopyButton';
 import { LegacyHostNote } from '@/components/LegacyHostNote';
 import { useLive } from '@/components/Live';
 import { PageHeading } from '@/components/PageHeading';
@@ -23,11 +24,12 @@ import { paidOffered, tierOf, usePlans } from '@/features/plans/usePlans';
 import { config } from '@/config';
 import { useAsync } from '@/lib/async';
 import { agoParts, formatBytes, formatDate, formatDateTime, formatMoney, moneyCurrency } from '@/lib/format';
-import { methodLabel, planLabel } from '@/lib/i18nHelpers';
+import { methodLabel, planLabel, tl } from '@/lib/i18nHelpers';
 import { useIdempotencyKey } from '@/lib/idempotency';
 import { cn } from '@/lib/utils';
 import { ChangePlanDialog, ConfirmDialog, DeleteDialog, PayDialog, SecretDialog } from './dialogs';
 import { AccountShell } from './AccountNav';
+import { isGranted, personSub, shownTier } from '@/features/account/live/billingModel';
 import { NightscoutPrefs } from '@/features/account/live/NightscoutPrefs';
 import { ExportStatus } from './ExportStatus';
 import { useExport } from './useExport';
@@ -66,10 +68,14 @@ function DashboardSkeleton() {
 }
 
 function statusBadge(t: TFunction, sub: SubscriptionDto): { tone: BadgeTone; label: string } {
-  if (sub.status === 'suspended') return { tone: 'bad', label: sub.suspensionReason === 'admin' ? t('susp_badge_admin') : t('pay_unpaid') };
-  if (sub.status === 'past_due') return { tone: 'warn', label: t('pay_failed') };
+  // a free plan (not granted) that ran out: no payment was ever due, so the badge says the trial ended
+  const trialOver = sub.plan.priceMinor === 0 && !isGranted(sub);
+  if (sub.status === 'suspended') return { tone: 'bad', label: sub.suspensionReason === 'admin' ? t('susp_badge_admin') : trialOver ? t('trial_ended_badge') : t('pay_unpaid') };
+  if (sub.status === 'past_due') return { tone: 'warn', label: trialOver ? t('trial_ended_badge') : t('pay_failed') };
   if (sub.status === 'pending') return { tone: 'info', label: t('inst_provisioning') };
   if (sub.status === 'deleted') return { tone: 'neutral', label: t('acct_deleted_badge') };
+  // access given by GlucareHub: no trial, no payment; it outranks a cancelled renewal (the grant keeps the person running)
+  if (isGranted(sub)) return { tone: 'ok', label: t('grant_badge') };
   if (sub.cancelAtPeriodEnd) return { tone: 'neutral', label: t('canc_badge') };
   if (sub.plan.priceMinor === 0) return { tone: 'info', label: t('p_trial') };
   return { tone: 'ok', label: t('pay_active') };
@@ -124,10 +130,11 @@ export function Dashboard() {
   const data = acct.data;
   // an account may hold several Nightscout instances (each its own subscription); `?i=<subscriptionId>` picks one, default = the main one of GET /me
   const [params, setParams] = useSearchParams();
-  const list = useMemo(
-    () => (data?.instances?.length ? data.instances : data?.subscription ? [{ subscription: data.subscription, instance: data.instance }] : []),
-    [data],
-  );
+  // a grant limited to some people does not cover the others: `personSub` drops it for them, so each person shows their own billing state
+  const list = useMemo(() => {
+    const raw = data?.instances?.length ? data.instances : data?.subscription ? [{ subscription: data.subscription, instance: data.instance }] : [];
+    return raw.map((x) => ({ ...x, subscription: personSub(x.subscription, x.instance) }));
+  }, [data]);
   const selected =
     list.find((x) => x.subscription.id === params.get('i')) ?? list.find((x) => x.subscription.id === data?.subscription?.id) ?? list[list.length - 1] ?? null;
   const selId = selected?.subscription.id;
@@ -204,8 +211,12 @@ export function Dashboard() {
   const byAdmin = suspended && sub.suspensionReason === 'admin';
   const pastDue = sub.status === 'past_due';
   const deleted = sub.status === 'deleted';
-  const canceled = sub.cancelAtPeriodEnd && !suspended;
-  const trial = sub.plan.priceMinor === 0;
+  // access given by GlucareHub (admin console › Special access): no trial countdown, nothing to pay, nothing to cancel
+  const granted = isGranted(sub) && !suspended && !pastDue && !deleted;
+  const canceled = sub.cancelAtPeriodEnd && !suspended && !granted;
+  const trial = sub.plan.priceMinor === 0 && !isGranted(sub);
+  // a free trial that ran out (grace period or suspension): "choose a plan", never "your payment failed" or "renew"
+  const trialEnded = trial && (pastDue || (suspended && !byAdmin));
   const badge = statusBadge(t, sub);
   const curr = sub.plan.currency === 'PLN' || sub.plan.currency === 'USD' ? sub.plan.currency : 'EUR';
   const retainedUntil = sub.dataRetainedUntil;
@@ -321,11 +332,17 @@ export function Dashboard() {
         </Banner>
       ) : null}
       {suspended && !byAdmin ? (
-        <Banner tone="bad" role="alert" title={t('susp_h')} data-testid="suspended-banner" data-suspension-reason="payment">
-          <p data-testid="suspended-keep">{retainedUntil ? t('susp_p', { d: formatDate(retainedUntil, lang) }) : t('susp_p_nodate')}</p>
+        <Banner tone="bad" role="alert" title={trialEnded ? t('trial_susp_h') : t('susp_h')} data-testid="suspended-banner" data-suspension-reason="payment">
+          <p data-testid="suspended-keep">{trialEnded
+            ? (retainedUntil ? t('trial_susp_p', { d: formatDate(retainedUntil, lang) }) : t('trial_susp_p_nodate'))
+            : (retainedUntil ? t('susp_p', { d: formatDate(retainedUntil, lang) }) : t('susp_p_nodate'))}</p>
           <p>{t('susp_p2')}</p>
           <div className="mt-2 flex flex-wrap gap-3">
-            <Button size="sm" onClick={() => setPay('resume')} data-testid="pay-resume">{t('pay_and_resume')}</Button>
+            {trialEnded ? (
+              paidPlansOffered ? <Button size="sm" onClick={() => setPay('upgrade')} data-testid="trial-upgrade">{t('trial_cta')}</Button> : null
+            ) : (
+              <Button size="sm" onClick={() => setPay('resume')} data-testid="pay-resume">{t('pay_and_resume')}</Button>
+            )}
             {exportAvailable ? (
               <Button size="sm" variant="secondary" onClick={startExport} disabled={exporter.busy} data-testid="export-data">
                 <Download aria-hidden="true" className="h-4 w-4" />
@@ -355,7 +372,7 @@ export function Dashboard() {
       ) : null}
 
       {/* ---------------- past_due: dunning ---------------- */}
-      {pastDue ? (
+      {pastDue && !trialEnded ? (
         <Banner tone="warn" role="alert" title={t('dun_pd_h')} data-testid="pastdue-banner">
           <p>{sub.graceUntil ? t('dun_pd_p', { d: formatDate(sub.graceUntil, lang) }) : t('dun_pd_p_nodate')}</p>
           <div className="mt-2 flex flex-wrap gap-3">
@@ -379,7 +396,27 @@ export function Dashboard() {
         </Banner>
       ) : null}
 
-      {trial && !suspended && !deleted ? (
+      {granted && sub.grant ? (
+        <Banner tone="info" role="note" title={t('grant_h')} data-testid="grant-banner">
+          <p>{sub.grant.until ? t('grant_p_until', { d: formatDate(sub.grant.until, lang) }) : t('grant_p_forever')}</p>
+          {sub.grant.until ? (
+            <Link to="/dashboard/billing" className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'mt-2 no-underline')} data-testid="grant-see-plans">{t('grant_see_plans')}</Link>
+          ) : null}
+        </Banner>
+      ) : null}
+
+      {trialEnded && pastDue ? (
+        <Banner tone="warn" role="alert" title={t('trial_ended_h')} data-testid="trial-ended-banner">
+          <p>{sub.graceUntil ? t('trial_ended_p', { d: formatDate(sub.graceUntil, lang) }) : t('trial_ended_p_nodate')}</p>
+          {paidPlansOffered ? (
+            <Button size="sm" className="mt-2" onClick={() => setPay('upgrade')} data-testid="trial-upgrade">{t('trial_cta')}</Button>
+          ) : (
+            <p data-testid="trial-test-mode">{t('trial_p_test')}</p>
+          )}
+        </Banner>
+      ) : null}
+
+      {trial && !suspended && !deleted && !pastDue ? (
         <Banner tone="info" role="note" title={t('trial_h', { d: sub.currentPeriodEnd ? formatDate(sub.currentPeriodEnd, lang) : '—' })}>
           {paidPlansOffered ? (
             <>
@@ -401,7 +438,16 @@ export function Dashboard() {
           </CardTitle>
           <Kv
             rows={[
-              { k: t('address'), v: instance.url.replace(/^https:\/\//, ''), mono: true },
+              {
+                k: t('address'),
+                v: (
+                  <span className="inline-flex flex-wrap items-center gap-2 sm:justify-end">
+                    <span data-testid="instance-address">{instance.url.replace(/^https:\/\//, '')}</span>
+                    <CopyButton text={instance.url} label={t('addr_copy')} testId="copy-address" className="font-sans" />
+                  </span>
+                ),
+                mono: true,
+              },
               { k: t('health_h'), v: suspended || instance.healthy === null ? '—' : instance.healthy ? t('health_ok') : t('health_bad') },
               {
                 k: t('last_health'),
@@ -441,10 +487,17 @@ export function Dashboard() {
             <Badge tone={badge.tone} data-testid="sub-badge">{badge.label}</Badge>
           </CardTitle>
           <Kv
-            rows={[
+            rows={granted && sub.grant ? [
+              // access given by GlucareHub: the plan it gives, why, how long; there is no payment method and no renewal to show
+              { k: t('plan'), v: planLabel(t, shownTier(sub)) },
+              { k: t('grant_kind_k'), v: tl(t, `grant_reason_${sub.grant.reason ?? 'other'}`) },
+              { k: t('grant_valid_k'), v: sub.grant.until ? t('grant_until', { d: formatDate(sub.grant.until, lang) }) : t('grant_forever') },
+              { k: t('pay_method'), v: t('grant_na') },
+              { k: t('renewal_h'), v: t('grant_na') },
+            ] : [
               { k: t('plan'), v: `${planLabel(t, tier)}${trial ? '' : ` · ${formatMoney(sub.plan.priceMinor, curr, lang)} ${sub.plan.interval === 'year' ? t('per_year') : t('per_month')}`}` },
               trial
-                ? { k: t('trial_ends_on'), v: sub.currentPeriodEnd ? formatDate(sub.currentPeriodEnd, lang) : '—' }
+                ? { k: trialEnded ? t('trial_ended_on') : t('trial_ends_on'), v: sub.currentPeriodEnd ? formatDate(sub.currentPeriodEnd, lang) : '—' }
                 : canceled
                   ? { k: t('access_until'), v: sub.currentPeriodEnd ? formatDate(sub.currentPeriodEnd, lang) : '—' }
                   : { k: t('next_payment'), v: sub.nextBillingAt ? `${formatDate(sub.nextBillingAt, lang)} · ${formatMoney(sub.plan.priceMinor, curr, lang)}` : sub.renewalRequired && sub.currentPeriodEnd ? `${t('renew_by')} ${formatDate(sub.currentPeriodEnd, lang)}` : '—' },
@@ -453,12 +506,14 @@ export function Dashboard() {
             ]}
           />
           <div className="flex flex-wrap gap-3">
-            {trial && !suspended && !deleted && paidPlansOffered ? (
+            {granted ? (
+              sub.grant?.until ? <Link to="/dashboard/billing" className={cn(buttonVariants({ variant: 'secondary' }), 'no-underline')}>{t('grant_see_plans')}</Link> : null
+            ) : trial && !suspended && !deleted && paidPlansOffered ? (
               <Button onClick={() => setPay('upgrade')}>{t('trial_cta')}</Button>
             ) : extras && !trial ? (
               <Button variant="secondary" onClick={() => setPlanOpen(true)} disabled={suspended} data-testid="change-plan">{t('change_plan')}</Button>
             ) : null}
-            {!canceled && !trial && !suspended && !deleted ? (
+            {!canceled && !trial && !granted && !suspended && !deleted ? (
               <Button variant="outlineDanger" onClick={() => setCancelOpen(true)} data-testid="cancel-sub">{t('cancel_sub')}</Button>
             ) : null}
           </div>

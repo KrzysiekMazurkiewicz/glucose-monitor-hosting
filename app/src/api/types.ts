@@ -79,6 +79,7 @@ export type ProblemCode =
   | 'instance_limit_reached'
   | 'outstanding_payment'
   | 'not_manual_renewal'
+  | 'not_recurring'
   | 'renewal_not_allowed'
   | 'free_plan'
   | 'already_paid_plan'
@@ -524,10 +525,17 @@ export interface SubscriptionDto {
   grant?: SubscriptionGrantDto | null;
 }
 
+/** why GlucareHub gave the access (the same reasons as the admin console, shown to the customer with a friendly label) */
+export type SubscriptionGrantReason = 'tester' | 'foundation' | 'family' | 'compensation' | 'other';
+
 export interface SubscriptionGrantDto {
   plan: 'hosting' | 'plus';
   until: Iso | null;
   grantedAt: Iso;
+  /** missing on older backends */
+  reason?: SubscriptionGrantReason;
+  /** null / missing = the whole subscription; a list = only these instances (the other people of the subscription show their normal billing) */
+  instanceIds?: string[] | null;
 }
 
 export type InstanceState = 'online' | 'stopped' | 'waitlisted' | 'failed' | 'provisioning';
@@ -669,6 +677,10 @@ export interface PaymentDto {
   periodStart: Iso | null;
   periodEnd: Iso | null;
   createdAt: Iso;
+  /** Stripe-hosted invoice page (https). null / missing = no invoice for this payment (one-off BLIK / P24 payments, older payments). */
+  invoiceUrl?: string | null;
+  /** direct PDF of that invoice (https), when Stripe provides one */
+  invoicePdfUrl?: string | null;
 }
 
 /* ------------------------------------------------------------- glucose */

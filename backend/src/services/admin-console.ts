@@ -191,6 +191,13 @@ export async function adminRevokeGrant(ctx: Ctx, adminId: string, id: string) {
     const g = (await tx.query(`DELETE FROM admin_grants WHERE id=$1 RETURNING subscription_id`, [id])).rows[0];
     if (!g) throw new ProblemError(404, 'grant_not_found', 'No such grant');
     await revokeGrantFeatures(tx, g.subscription_id);
+    // „Wraca do zwykłego rozliczenia”: okres próby albo ręcznego odnowienia mógł skończyć się w trakcie grantu (instancja działała tylko dzięki niemu).
+    // Karencja ma wtedy biec od odebrania dostępu, nie od dawno minionego końca okresu (inaczej scheduler zawiesiłby instancję w ciągu minuty).
+    await tx.query(
+      `UPDATE subscriptions SET current_period_end=$2, updated_at=$2
+        WHERE id=$1 AND status='active' AND billing_mode='manual_renewal' AND current_period_end IS NOT NULL AND current_period_end < $2`,
+      [g.subscription_id, now],
+    );
     await audit(tx, now, { actorType: 'admin', actorId: adminId, action: 'admin.grant.revoked', entityType: 'subscription', entityId: g.subscription_id, meta: { grantId: id } });
     return 1;
   });

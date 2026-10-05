@@ -104,6 +104,17 @@ describe('HTTP adapter – paths and DTO shapes from openapi.yaml', () => {
     expect(hdr(calls[1])['Idempotency-Key']).toBe('k-restart');
   });
 
+  it('POST /v1/me/payment-method opens the payment portal of the chosen person and returns the portal address as checkoutUrl', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json({ subscriptionId: 'sub 2', payment: { method: 'card', checkoutUrl: 'https://billing.stripe.com/p/session/x', billingMode: 'recurring' } }, 200));
+    const api = createHttpApi('', { fetchImpl });
+    const r = await api.updatePaymentMethod('k-pm', 'sub 2');
+    expect(calls[0]?.init.method).toBe('POST');
+    expect(calls[0]?.url).toBe('/v1/me/payment-method?subscriptionId=sub%202');
+    expect(r.payment.checkoutUrl).toBe('https://billing.stripe.com/p/session/x');
+    await api.updatePaymentMethod('k-pm2');
+    expect(calls[1]?.url).toBe('/v1/me/payment-method');
+  });
+
   it('cancel / resume / waitlist / signup / magic link use the openapi paths', async () => {
     const { fetchImpl, calls } = fakeFetch(() => json({ session: { token: 't', tokenType: 'Bearer', expiresAt: 'x' }, accountId: 'a', position: 3 }));
     const api = createHttpApi('', { fetchImpl });

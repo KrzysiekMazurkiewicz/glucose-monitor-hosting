@@ -321,8 +321,11 @@ export interface GlucoApi {
   listInvoices(o?: CallOptions): Promise<InvoiceDto[]>;
   changePlan(req: ChangePlanRequest, key: string): Promise<ChangePlanResultDto>;
   changeApiSecret(secret: string, key: string): Promise<void>;
-  /** recurring subscriptions: pay / update card after a failed charge (Stripe customer portal or setup session) */
-  updatePaymentMethod(key: string): Promise<RenewResponseDto>;
+  /**
+   * recurring subscriptions: pay / update the card after a failed charge, or change it any time. http → POST /v1/me/payment-method, `payment.checkoutUrl`
+   * is a short-lived Stripe customer portal address (nothing is charged by this call). `subscriptionId` picks the person (default: the main one).
+   */
+  updatePaymentMethod(key: string, subscriptionId?: string): Promise<RenewResponseDto>;
   getAdminMetrics(o?: CallOptions): Promise<AdminMetricsDto>;
   listAdminEvents(o?: CallOptions): Promise<AdminEventDto[]>;
 

@@ -4,6 +4,7 @@ import { navKeyFromFeature } from '@/features/entitlements/screenCatalog';
 import { findPlan, labelForKey, plusYearCurrency, tierOf } from '@/features/plans/usePlans';
 import { formatDate } from '@/lib/format';
 import { planLabel, tl } from '@/lib/i18nHelpers';
+import { shownTier } from './billingModel';
 
 const UPGRADABLE = new Set<SubscriptionDto['status']>(['active', 'past_due', 'suspended']);
 
@@ -39,15 +40,19 @@ function YourPlan({ sub, name, plans, lang, onPlus }: { sub: SubscriptionDto; na
   const plusCurrency = plusYearCurrency(items, currency);
   const plus = plusCurrency ? findPlan(items, 'plus', 'year', plusCurrency) : undefined;
   // POST /v1/me/upgrade: 409 upgrade_not_allowed outside these states, 409 suspended_by_admin on an admin suspension
-  const canPlus = tier === 'standard' && !!plus && UPGRADABLE.has(sub.status) && sub.suspensionReason !== 'admin' && !sub.deletionRequestedByCustomer;
+  // access given by GlucareHub: the plan it gives is shown (not the free trial it sits on), with its validity instead of a renewal; nothing to upgrade
+  const grant = sub.grant ?? null;
+  const canPlus = tier === 'standard' && !grant && !!plus && UPGRADABLE.has(sub.status) && sub.suspensionReason !== 'admin' && !sub.deletionRequestedByCustomer;
   // end_of_period removal keeps source `plan` until the paid period ends; the live plan (when listed) no longer has the key
   const live = items?.find((p) => p.tier === tier);
   const ending = (key: string) => !!live && !live.features.some((f) => f.key === key);
   const when = sub.nextBillingAt ?? sub.currentPeriodEnd;
-  const interval = tier === 'trial'
-    ? t('yp_trial', { days: sub.plan.intervalCount || 14 })
-    : sub.plan.interval === 'year' ? t('yp_year') : t('yp_month');
-  const renewal = !when
+  const interval = grant
+    ? `${tl(t, `grant_reason_${grant.reason ?? 'other'}`)} · ${grant.until ? t('grant_until', { d: formatDate(grant.until, lang) }) : t('grant_forever')}`
+    : tier === 'trial'
+      ? t('yp_trial', { days: sub.plan.intervalCount || 14 })
+      : sub.plan.interval === 'year' ? t('yp_year') : t('yp_month');
+  const renewal = grant || !when
     ? null
     : sub.nextBillingAt
       ? t('yp_renew', { date: formatDate(sub.nextBillingAt, lang) })
@@ -55,7 +60,7 @@ function YourPlan({ sub, name, plans, lang, onPlus }: { sub: SubscriptionDto; na
   const ents = sub.entitlements ?? [];
   return (
     <article className="flex flex-col gap-3 rounded-xl border border-border bg-surface p-5" data-testid={`your-plan-${sub.id}`} aria-labelledby={`yp-${sub.id}`}>
-      <h3 id={`yp-${sub.id}`} className="m-0 text-[1.05rem] font-bold">{name} · {planLabel(t, tier)}</h3>
+      <h3 id={`yp-${sub.id}`} className="m-0 text-[1.05rem] font-bold">{name} · {planLabel(t, shownTier(sub))}</h3>
       <p className="m-0 text-[0.95rem]">{interval}{renewal ? ` · ${renewal}` : ''}</p>
       <h4 className="m-0 text-[0.8rem] font-bold uppercase tracking-wide text-muted">{t('yp_features')}</h4>
       {ents.length === 0 ? <p className="m-0 text-[0.9rem] text-muted">{t('yp_empty')}</p> : (

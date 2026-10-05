@@ -103,6 +103,7 @@ export async function runMaintenanceTick(ctx: Ctx): Promise<MaintenanceReport> {
   await safe('retentionWarning', async () => { rep.warned = await warnBeforeDeletion(ctx); });
   await safe('purge', async () => { rep.purged = await purgeDue(ctx); });
   await safe('reminders', async () => { rep.reminders = await sendRenewalReminders(ctx); });
+  await safe('grantReminders', async () => { rep.reminders += await sendGrantEndingReminders(ctx); });
   await safe('checkoutExpiry', async () => { rep.checkoutsExpired = await expireAbandonedCheckouts(ctx); });
   await safe('waitlist', async () => { rep.waitlistInvited = await retryWaitlisted(ctx); });
   await safe('legacyHosts', async () => {
@@ -257,6 +258,37 @@ export async function sendRenewalReminders(ctx: Ctx): Promise<number> {
       to: r.email, template: 'renewal_reminder',
       payload: { daysBefore: d, periodEnd: r.current_period_end, locale: r.locale, ...(r.price_minor === 0 ? { freePlan: true } : {}) },
       dedupeKey: `renewal:${r.id}:${r.current_period_end.toISOString()}:${d}`,
+    });
+    if (inserted) n++;
+  }
+  return n;
+}
+
+/** Ile dni przed końcem dostępu przyznanego przez admina (z datą) klient dostaje mail o wyborze planu. */
+export const GRANT_REMINDER_DAYS = 7;
+
+/**
+ * Dostęp przyznany z datą końca: na `GRANT_REMINDER_DAYS` dni przed nią mail „wybierz plan i zapłać”, żeby nikt nie został bez opieki
+ * (obietnica z panelu admina i z ekranów klienta). Raz na parę (grant, termin): przedłużenie grantu zmienia termin, więc dostaje nowe
+ * przypomnienie. Bez daty końca nie ma czego przypominać. Subskrypcja zawieszona przez admina nie dostaje maila (nic by to nie zmieniło).
+ */
+export async function sendGrantEndingReminders(ctx: Ctx): Promise<number> {
+  const now = ctx.clock.now();
+  const rows = (
+    await ctx.db.query(
+      `SELECT g.id, g.plan, g.until, a.email, a.locale
+         FROM admin_grants g JOIN subscriptions s ON s.id=g.subscription_id JOIN accounts a ON a.id=s.account_id
+        WHERE g.until IS NOT NULL AND g.until > $1 AND g.until <= $2 AND s.status IN ('active','past_due') AND NOT s.suspended_by_admin
+        ORDER BY g.id`,
+      [now, new Date(now.getTime() + GRANT_REMINDER_DAYS * DAY_MS)],
+    )
+  ).rows as { id: string; plan: string; until: Date; email: string; locale: string }[];
+  let n = 0;
+  for (const r of rows) {
+    const inserted = await enqueueEmail(ctx.db, now, {
+      to: r.email, template: 'admin_access_ending',
+      payload: { plan: r.plan, until: r.until.toISOString(), locale: r.locale, panelUrl: `${ctx.config.appUrl}/dashboard/billing` },
+      dedupeKey: `grant-ending:${r.id}:${r.until.toISOString()}`,
     });
     if (inserted) n++;
   }

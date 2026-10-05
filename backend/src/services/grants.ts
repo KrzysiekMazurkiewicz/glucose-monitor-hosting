@@ -11,11 +11,17 @@
 export const activeGrantSql = (alias: string, param: string) =>
   `EXISTS (SELECT 1 FROM admin_grants g WHERE g.subscription_id=${alias}.id AND (g.until IS NULL OR g.until > ${param}))`;
 
+export type GrantReason = 'tester' | 'foundation' | 'family' | 'compensation' | 'other';
+
 export interface GrantView {
   plan: 'hosting' | 'plus';
   /** null = bez daty końca */
   until: Date | null;
   grantedAt: Date;
+  /** powód przyznania (etykieta dla klienta: np. `family` = „Rodzina i znajomi”); notatka admina NIGDY nie trafia do klienta */
+  reason: GrantReason;
+  /** null = cała subskrypcja (wszystkie osoby); inaczej tylko wskazane instancje */
+  instanceIds: string[] | null;
 }
 
 type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
@@ -23,10 +29,10 @@ type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> 
 /** aktywny grant subskrypcji albo null */
 export async function activeGrantOf(db: Q, subscriptionId: string, now: Date): Promise<GrantView | null> {
   const g = (await db.query(
-    `SELECT plan, until, granted_at FROM admin_grants WHERE subscription_id=$1 AND (until IS NULL OR until > $2) LIMIT 1`,
+    `SELECT plan, until, granted_at, reason, instance_ids FROM admin_grants WHERE subscription_id=$1 AND (until IS NULL OR until > $2) LIMIT 1`,
     [subscriptionId, now],
   )).rows[0];
-  return g ? { plan: g.plan, until: g.until ?? null, grantedAt: g.granted_at } : null;
+  return g ? { plan: g.plan, until: g.until ?? null, grantedAt: g.granted_at, reason: g.reason, instanceIds: g.instance_ids ?? null } : null;
 }
 
 /** koniec ostatniego (już wygasłego) grantu – podstawa karencji po jego końcu */

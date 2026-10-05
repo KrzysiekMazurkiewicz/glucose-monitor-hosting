@@ -95,6 +95,12 @@ export class StripePaymentProvider implements PaymentProvider {
     await this.call(() => this.stripe.subscriptions.update(i.providerSubId, { cancel_at_period_end: false }));
   }
 
+  async createPortalSession(i: { customerId: string; returnUrl: string }): Promise<{ url: string }> {
+    const s = await this.call(() => this.stripe.billingPortal.sessions.create({ customer: i.customerId, return_url: i.returnUrl }));
+    if (!s.url) throw new Error('Stripe returned a portal session without url');
+    return { url: s.url };
+  }
+
   async invoiceIdForPaymentIntent(paymentIntentId: string): Promise<string | null> {
     const r = await this.call(() => this.stripe.invoicePayments.list({ payment: { type: 'payment_intent', payment_intent: paymentIntentId }, limit: 1 }));
     const inv = r.data[0]?.invoice;

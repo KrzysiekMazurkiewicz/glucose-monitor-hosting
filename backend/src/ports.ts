@@ -87,6 +87,12 @@ export interface PaymentProvider {
    * nawzajem, a zwrot (`charge.refunded`) i spór (`charge.dispute.created`) niosą tylko `payment_intent`. Brak powiązania = null.
    */
   invoiceIdForPaymentIntent?(paymentIntentId: string): Promise<string | null>;
+  /**
+   * Portal płatności dostawcy (Stripe Customer Portal): klient z automatycznym odnawianiem zmienia kartę, widzi faktury i dopłaca zaległą.
+   * Adres sesji jest krótkotrwały (kilka minut), więc nie wolno go zapisywać ani powtarzać z cache idempotencji. Wymaga skonfigurowanego portalu
+   * w Dashboardzie Stripe; bez niego dostawca odrzuca żądanie (`PaymentProviderError`, API: 502 `payment_provider_error`).
+   */
+  createPortalSession?(i: { customerId: string; returnUrl: string }): Promise<{ url: string }>;
 }
 
 // ------------------------------------------------------------------ odczyty z Nightscouta (orchestrator)

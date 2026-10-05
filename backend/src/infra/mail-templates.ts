@@ -108,6 +108,16 @@ const TEMPLATES: Record<string, Builder> = {
       : t(l, `Przyznano Ci plan ${str(p.plan) || 'hosting'} bez daty końca. Płatność nie jest wymagana.`, `You have been granted the ${str(p.plan) || 'hosting'} plan with no end date. No payment is required.`)],
     link: safeUrl(p.panelUrl) ? { url: safeUrl(p.panelUrl), label: t(l, 'Otwórz panel', 'Open the panel') } : undefined,
   }),
+  admin_access_ending: (p, l, brand) => ({
+    subject: t(l, `Dostęp w ${brand} kończy się ${fmtDate(p.until, l) || 'wkrótce'}`, `Your access on ${brand} ends on ${fmtDate(p.until, l) || 'soon'}`),
+    lines: [
+      t(l, `Dostęp do planu ${str(p.plan) || 'hosting'}, który przyznaliśmy Ci bez płatności, kończy się ${fmtDate(p.until, l) || 'wkrótce'}. Wybierz plan i zapłać przed tą datą, żeby instancja działała bez przerwy.`,
+        `The ${str(p.plan) || 'hosting'} access we granted you without payment ends on ${fmtDate(p.until, l) || 'soon'}. Choose a plan and pay before then so your instance keeps running without a break.`),
+      t(l, 'Jeśli tego nie zrobisz, po tej dacie zacznie się zwykła karencja, a potem instancja zostanie zawieszona (dane zostają).',
+        'If you do not, a normal grace period starts after that date and then the instance is suspended (your data is kept).'),
+    ],
+    link: safeUrl(p.panelUrl) ? { url: safeUrl(p.panelUrl), label: t(l, 'Wybierz plan', 'Choose a plan') } : undefined,
+  }),
   gdpr_deletion_scheduled: (p, l) => ({
     subject: t(l, 'Usunięcie konta zaplanowane', 'Account deletion scheduled'),
     lines: [t(l, `Zgodnie z Twoim żądaniem konto i dane zostaną usunięte ${fmtDate(p.deleteAfter, l) ? `po ${fmtDate(p.deleteAfter, l)}` : 'w ciągu 72 godzin'}.`, `As requested, your account and data will be deleted ${fmtDate(p.deleteAfter, l) ? `after ${fmtDate(p.deleteAfter, l)}` : 'within 72 hours'}.`)],

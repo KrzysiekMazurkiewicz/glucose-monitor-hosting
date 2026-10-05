@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { Ctx } from '../../ctx.js';
 import {
-  cancelSubscription, checkout, getSubscriptionView, listBackups, listInstances, listPayments, renew, requestAccountDeletion, requestInstanceRemoval, requestInstanceRestart, upgrade,
+  cancelSubscription, checkout, getSubscriptionView, listBackups, listInstances, listPayments, renew, requestAccountDeletion, requestInstanceRemoval, requestInstanceRestart, updatePaymentMethod, upgrade,
 } from '../../services/customer.js';
 import { getGlucoseView } from '../../services/glucose.js';
 import { listMealCards, mealCardsQuery,
@@ -56,6 +56,13 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
     // the selected instance is part of the request: the same key for another instance is a different request (422 reuse)
     const r = await withIdempotency(ctx, { scope: accountId, endpoint: 'POST /v1/me/renew', key, body: subscriptionId ? { ...body, subscriptionId } : body, required: true }, () => renew(ctx, accountId, body.method, key, subscriptionId, body.promoCode));
     if (r.replayed) reply.header('idempotent-replayed', 'true');
+    return reply.status(r.status).send(r.body);
+  });
+
+  // Zmiana metody płatności i dopłata zaległej przez portal dostawcy (odnawianie automatyczne). Bez klucza idempotencji: adres portalu jest krótkotrwały,
+  // więc każde wywołanie otwiera świeżą sesję (nie powtarzamy starej z cache). Limit niżej niż zwykle, bo to żądanie do dostawcy.
+  app.post('/v1/me/payment-method', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const r = await updatePaymentMethod(ctx, principalOf(req).accountId, subOf(req.query));
     return reply.status(r.status).send(r.body);
   });
 

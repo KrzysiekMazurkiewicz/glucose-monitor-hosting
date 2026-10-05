@@ -1049,13 +1049,23 @@ export class MockApi implements GlucoApi {
     await this.gate(o);
     this.requireSession();
     const subId = this.db.subscription?.id ?? null;
+    const yearly = this.db.subscription?.plan.interval === 'year';
     return this.db.invoices
       .filter((i) => i.status !== 'void')
-      .map((i) => ({
-        id: i.id, subscriptionId: subId, kind: 'renewal', method: i.method, amountMinor: i.amountMinor, currency: i.currency,
-        status: i.status === 'paid' ? 'succeeded' : i.status === 'failed' ? 'failed' : 'pending',
-        periodStart: null, periodEnd: null, createdAt: i.issuedAt,
-      }));
+      .map((i) => {
+        const start = new Date(i.issuedAt);
+        const end = new Date(start);
+        if (yearly) end.setFullYear(end.getFullYear() + 1); else end.setMonth(end.getMonth() + 1);
+        const paid = i.status === 'paid';
+        return {
+          id: i.id, subscriptionId: subId, kind: 'renewal', method: i.method, amountMinor: i.amountMinor, currency: i.currency,
+          status: paid ? 'succeeded' : i.status === 'failed' ? 'failed' : 'pending',
+          periodStart: paid ? start.toISOString() : null, periodEnd: paid ? end.toISOString() : null, createdAt: i.issuedAt,
+          // demo only: the real backend returns the Stripe-hosted invoice page here (https), null for one-off BLIK / P24 payments
+          invoiceUrl: paid ? `https://invoice.stripe.com/i/acct_demo/${i.number}` : null,
+          invoicePdfUrl: null,
+        };
+      });
   }
 
   async getGlucose(o?: CallOptions): Promise<GlucoseItemDto[]> {
@@ -2161,12 +2171,14 @@ export class MockApi implements GlucoApi {
   }
 
   /** recurring subscriptions: "pay / update card" → Stripe session (mock of a customer-portal / setup session) */
-  async updatePaymentMethod(key: string): Promise<RenewResponseDto> {
-    return this.idem(key, 'pm-update', {}, () => {
-      const sub = this.sub();
+  async updatePaymentMethod(key: string, subscriptionId?: string): Promise<RenewResponseDto> {
+    return this.idem(key, 'pm-update', { subscriptionId: subscriptionId ?? null }, () => {
+      const sub = this.sub(subscriptionId);
       if (sub.suspensionReason === 'admin') suspendedByAdmin();
+      if (sub.billingMode !== 'recurring') fail('not_recurring', 409, 'This subscription is paid by hand: use renew');
       const plan = this.lookup(sub.plan.id, sub.plan.interval, sub.plan.currency);
       if (!plan) fail('plan_not_found', 404, 'Unknown plan');
+      if (plan.priceMinor === 0) fail('free_plan', 409, 'A free plan has no payment method – choose a paid plan');
       this.db.counters.renewals += 1;
       return { subscriptionId: sub.id, payment: this.startCheckout('renewal', 'card', plan, 'recurring') };
     });
