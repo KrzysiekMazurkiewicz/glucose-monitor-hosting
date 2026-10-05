@@ -104,8 +104,9 @@ Every grant, revoke, seat change and note update writes an audit row (`who: admi
 | PUT | `/v1/admin/settings/seats` | `{ total }` (integer) | `AdminSettingsDto`. 422 `validation_failed`, `errors[].field=total`, `errors[].code` `min` (below taken) or `max` (above the memory budget), `message` `Must be at least N` / `Must be at most N` | Settings › beta seats |
 | PUT | `/v1/admin/settings/limits` | partial limit fields + required `version` | `{ value, version }`. `value` is the five numbers. 409 `stale_version` (`version` = current, nothing written). 422 `validation_failed`, `errors[{ field, code: min\|max\|type }]`, plus `bounds` for the limit fields that failed. 403 `forbidden` for Support / Finance. | Settings › limits |
 | POST | `/v1/admin/settings/limits/preview` | `{ limits?: partial, accounts?: number }` (accounts 0…1_000_000) | Capacity preview. No side effects. Omit `accounts` for today’s active accounts. Above 1_000_000: 422 `validation_failed`, `errors[{ field: accounts, code: max }]`. 403 `forbidden` for Support / Finance. `buildWindow.tz`. | Settings › “Will it fit?” |
-| GET | `/v1/admin/clients/{subscriptionId}` | – | `AdminClientDto` (createdAt, people + metrics, payments, admin note) | client drawer |
+| GET | `/v1/admin/clients/{subscriptionId}` | – | `AdminClientDto` (createdAt, `country` of the account, people + metrics, payments, admin note) | client drawer |
 | PUT | `/v1/admin/clients/{subscriptionId}/note` | `{ note }` (≤ 2000 chars) | 204 | client drawer › admin note |
+| PUT | `/v1/admin/clients/{subscriptionId}/country` | `{ country }` (ISO 3166-1 alpha-2; `UK` is read as `GB`) | 200 `{ country }`. Any time, any country, audited (`account.country_changed`); the owner's `country_locked` and the closed regions do not apply to support. 404 `subscription_not_found`, 422 `validation_error` on `country`. The API only: the console has no control for it yet (`AdminCustomerDto.country` from `GET /v1/admin/accounts` is shown nowhere either). | – |
 
 Every grant, revoke, seat change and webhook resolution should also write a log entry (`who: 'admin'`); the mock does.
 

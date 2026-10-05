@@ -54,6 +54,13 @@ export interface MockFlags {
   expireSession: boolean;
   /** the "webhook" never arrives: a paid checkout stays unconfirmed (drives ?mock=confirming and the timeout message) */
   confirmHold: boolean;
+  /** GET /v1/country/hint answers this country (`source: 'language'`); null = no hint. Undefined (a database saved by an older build) = PL. */
+  countryHint?: string | null;
+  /**
+   * countries whose region does not take people yet, as country → region key (backend: `region_countries` rows of a `preparing` region): sign-up, checkout and
+   * the correction of the country answer 409 `region_not_open` with that region. Undefined = DEFAULT_CLOSED_COUNTRIES.
+   */
+  closedCountries?: Record<string, string>;
   latencyMs: number;
   stepMs: number;
   /** delay between paying at the mock Stripe page and the "webhook" that confirms it */
@@ -94,6 +101,8 @@ export interface MockAccount {
   email: string;
   locale: string;
   timezone: string;
+  /** ISO 3166-1 alpha-2, null = none yet (undefined = a database saved by an older build) */
+  country?: string | null;
   createdAt: string;
 }
 
@@ -182,6 +191,8 @@ export interface Db {
   /** `seats.version`: bumped by every PUT (optimistic concurrency). Missing → 0. */
   seatsVersion?: number;
   waitlist: string[];
+  /** country given with a waiting-list entry (POST /v1/waitlist `country`), by e-mail; the entry keeps the first one */
+  waitlistCountry?: Record<string, string>;
   adminCustomers: AdminCustomerDto[];
   /** admin console state: special access grants, notes, logs (src/api/mock/adminConsole.ts) */
   adminConsole?: MockConsole;
@@ -231,6 +242,9 @@ export interface Db {
   /** demo / tests: the server has no VAPID keys (GET /me/onboarding pushPublicKey=null; the app step counts the standalone mode) */
   pushOff?: boolean;
 }
+
+/** US and CA are mapped to the `us-east` region, which is `preparing` (migration 037) */
+export const DEFAULT_CLOSED_COUNTRIES: Readonly<Record<string, string>> = { US: 'us-east', CA: 'us-east' };
 
 export const DEFAULT_FLAGS: MockFlags = {
   offline: false,

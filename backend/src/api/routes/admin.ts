@@ -4,8 +4,9 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Ctx } from '../../ctx.js';
 import { adminListAccounts, adminListInstances, adminListWebhooks, adminMarkPaymentRefunded, adminResolveWebhook, adminResume, adminRetryProvisioning, adminSuspend, adminUnsuspend } from '../../services/admin.js';
 import { adminActivity, adminBuildDetail, adminBuilds, adminCreateGrant, adminExtendGrant, adminGetClient, adminListGrants, adminListPayments, adminLogs, adminRevenue, adminRevokeGrant, adminServers, adminSetNote, adminSettings, adminUpdateSeats } from '../../services/admin-console.js';
+import { adminSetCountry } from '../../services/account-country.js';
 import { previewAdminLimits, updateAdminLimits } from '../../services/admin-limits.js';
-import { adminGrantBody, adminGrantExtendBody, adminLogsQuery, adminNoteBody, adminSeatsBody, pageQuery, resolveBody, webhookListQuery } from '../schemas.js';
+import { adminGrantBody, adminGrantExtendBody, adminLogsQuery, adminNoteBody, adminSeatsBody, countryBody, pageQuery, resolveBody, webhookListQuery } from '../schemas.js';
 import { principalOf } from '../app.js';
 import { z } from 'zod';
 
@@ -73,5 +74,10 @@ export async function registerAdminRoutes(app: FastifyInstance, ctx: Ctx) {
     const { subscriptionId } = z.object({ subscriptionId: z.string().uuid() }).parse(req.params);
     await adminSetNote(ctx, principalOf(req).accountId, subscriptionId, adminNoteBody.parse(req.body).note);
     return noContent(reply);
+  });
+  // kraj konta właściciela tej subskrypcji: w dowolnym momencie, z audytem (blokada `country_locked` dotyczy tylko właściciela)
+  app.put('/v1/admin/clients/:subscriptionId/country', async (req) => {
+    const { subscriptionId } = z.object({ subscriptionId: z.string().uuid() }).parse(req.params);
+    return adminSetCountry(ctx, principalOf(req).accountId, subscriptionId, countryBody.parse(req.body ?? {}).country);
   });
 }

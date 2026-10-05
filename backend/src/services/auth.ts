@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken';
 import type { Ctx } from '../ctx.js';
 import { hashPassword, randomToken, sha256Hex, verifyPassword } from '../crypto/password.js';
 import { verifyTotp } from '../crypto/totp.js';
+import { assertCountryOpen } from './account-country.js';
 import { audit } from './audit.js';
 import { ProblemError } from './errors.js';
 import { enqueueEmail } from './outbox.js';
@@ -106,16 +107,18 @@ export async function logout(ctx: Ctx, accountId: string): Promise<void> {
   await ctx.db.query('UPDATE accounts SET token_version=token_version+1 WHERE id=$1', [accountId]);
 }
 
+/** `country` (znormalizowane, ISO alfa-2): deklaracja przy rejestracji; kraj z regionu, który jeszcze nie przyjmuje osób, to 409 `region_not_open` i żadne konto nie powstaje. */
 export async function createAccount(
   ctx: Ctx,
-  i: { email: string; password?: string; locale: string; timezone: string; consents: Record<string, unknown>; role?: 'customer' | 'admin' },
+  i: { email: string; password?: string; locale: string; timezone: string; consents: Record<string, unknown>; role?: 'customer' | 'admin'; country?: string },
 ) {
+  await assertCountryOpen(ctx.db, i.country);
   const now = ctx.clock.now();
   const hash = i.password ? await hashPassword(i.password) : null;
   try {
     const r = await ctx.db.query(
-      `INSERT INTO accounts(email, password_hash, role, locale, timezone, consents, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
-      [i.email, hash, i.role ?? 'customer', i.locale, i.timezone, JSON.stringify({ ...i.consents, acceptedAt: now.toISOString() }), now],
+      `INSERT INTO accounts(email, password_hash, role, locale, timezone, consents, country, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+      [i.email, hash, i.role ?? 'customer', i.locale, i.timezone, JSON.stringify({ ...i.consents, acceptedAt: now.toISOString() }), i.country ?? null, now],
     );
     await audit(ctx.db, now, { actorType: 'customer', actorId: r.rows[0].id, action: 'account.created', entityType: 'account', entityId: r.rows[0].id });
     return r.rows[0];
