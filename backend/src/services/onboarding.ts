@@ -19,7 +19,8 @@ import { assertScreenEntitled } from './plans.js';
  * - Kroki opcjonalne (drugi opiekun, aplikacja) można pominąć. „Wszystko gotowe” = wymagane ukończone, a opcjonalne ukończone albo pominięte.
  * - Cykl życia listy (jak w profesjonalnych systemach): właściciel może ją ukryć (`dismissed_at`, na koncie, nie na urządzeniu) i przywrócić.
  *   Po pierwszym odczycie „wszystko gotowe” (`completed_at`) pigułka znika z menu po 3 dniach i NIE wraca (lista zostaje pod linkiem).
- *   Przywrócenie czyści `completed_at`, więc kolejne 3 dni liczą się od nowa.
+ *   Przywrócenie czyści `completed_at` i `done_seen_at`, więc kolejne 3 dni liczą się od nowa.
+ * - Komunikat „wszystko gotowe” jest jednorazowy: front pokazuje go, dopóki właściciel go nie potwierdzi (`doneSeen`, zapisane na koncie), potem już nie.
  * - Dostęp do tras: tylko właściciel konta (sesja plus CSRF). To ekran Start, więc bez `assertScreenEntitled`; jedyne wyjątki to krok
  *   „alarm”, który zmienia reguły tylko osobom z ekranem Powiadomienia (brak takiej osoby = 403 screen_not_entitled).
  */
@@ -41,6 +42,8 @@ export const onboardingBody = z
     skip: z.object({ step: z.enum(SKIPPABLE_STEPS), skipped: z.boolean() }).strict().optional(),
     /** przeglądarka otworzyła aplikację w trybie standalone (zgłaszane jednorazowo; nie da się tego cofnąć) */
     appInstalled: z.literal(true).optional(),
+    /** komunikat „wszystko gotowe” został pokazany i potwierdzony (jednorazowy) */
+    doneSeen: z.literal(true).optional(),
   })
   .strict()
   .refine((b) => Object.keys(b).length > 0, { message: 'Nothing to change' });
@@ -59,6 +62,8 @@ export interface OnboardingStep {
   next: { subscriptionId: string; subdomain: string; source: { configured: boolean; health: SourceHealth; errorCode: string | null } | null } | null;
   /** „alarm”: kanały, którymi alarm naprawdę dotrze (e-mail konta, Telegram z co najmniej jednym odbiorcą) */
   channels: { email: boolean; telegram: boolean } | null;
+  /** „alarm”: próg w minutach bez odczytu (osoby, której brakuje, albo pierwszej osoby); reszta null */
+  thresholdMin: number | null;
   /** „drugi opiekun”: ilu odbiorców (włączonych) ma konto na Telegramie i czy czeka ważne zaproszenie */
   recipients: number | null;
   pendingInvite: boolean | null;
@@ -71,6 +76,8 @@ export interface OnboardingView {
   visible: boolean;
   dismissedAt: Date | null;
   completedAt: Date | null;
+  /** właściciel potwierdził komunikat „wszystko gotowe” (jednorazowy; przywrócenie listy czyści) */
+  doneSeenAt: Date | null;
   allDone: boolean;
   /** kroki ukończone / wszystkie widoczne */
   done: number;
@@ -105,12 +112,18 @@ async function personsOf(ctx: Ctx, accountId: string, now: Date): Promise<Person
   )).rows as PersonRow[];
 }
 
-interface NoDataRow { instance_id: string; enabled: boolean; telegram: boolean; email: boolean }
+interface NoDataRow { instance_id: string; enabled: boolean; threshold: number | null; telegram: boolean; email: boolean }
 
 /** reguła „brak danych” osoby: wiersz z alert_rules albo ustawienia domyślne (to samo składa mergeRules w alerts.ts; test pilnuje zgodności) */
 function noDataOf(row: NoDataRow | undefined) {
   const d = RULE_DEFS.no_data;
   return { enabled: row?.enabled ?? d.enabled, telegram: row?.telegram ?? true, email: row?.email ?? d.email };
+}
+
+/** próg reguły w minutach: zapisany albo domyślny, w granicach reguły (tak samo jak mergeRules w alerts.ts) */
+function thresholdOf(row: NoDataRow | undefined): number {
+  const d = RULE_DEFS.no_data;
+  return Math.min(d.max, Math.max(d.min, row?.threshold ?? d.threshold));
 }
 
 /** alarm „brak danych” dotrze: reguła włączona i jest kanał (e-mail konta zawsze istnieje, Telegram wymaga odbiorcy) */
@@ -128,13 +141,13 @@ async function recipientsOf(ctx: Ctx, accountId: string): Promise<number> {
 async function noDataRowsOf(ctx: Ctx, instanceIds: string[]): Promise<Map<string, NoDataRow>> {
   if (!instanceIds.length) return new Map();
   const rows = (await ctx.db.query(
-    `SELECT instance_id, enabled, telegram, email FROM alert_rules WHERE rule = 'no_data' AND instance_id = ANY($1::uuid[])`,
+    `SELECT instance_id, enabled, threshold, telegram, email FROM alert_rules WHERE rule = 'no_data' AND instance_id = ANY($1::uuid[])`,
     [instanceIds],
   )).rows as NoDataRow[];
   return new Map(rows.map((r) => [r.instance_id, r]));
 }
 
-interface StateRow { dismissed_at: Date | null; completed_at: Date | null; skipped: unknown; app_installed_at: Date | null }
+interface StateRow { dismissed_at: Date | null; completed_at: Date | null; done_seen_at: Date | null; skipped: unknown; app_installed_at: Date | null }
 
 const skippedOf = (v: unknown): SkippableStep[] =>
   Array.isArray(v) ? v.filter((x): x is SkippableStep => (SKIPPABLE_STEPS as readonly unknown[]).includes(x)) : [];
@@ -143,12 +156,12 @@ const skippedOf = (v: unknown): SkippableStep[] =>
 export async function onboardingView(ctx: Ctx, accountId: string): Promise<OnboardingView> {
   const now = ctx.clock.now();
   const persons = await personsOf(ctx, accountId, now);
-  const state = (await ctx.db.query('SELECT dismissed_at, completed_at, skipped, app_installed_at FROM onboarding_state WHERE account_id=$1', [accountId])).rows[0] as StateRow | undefined;
+  const state = (await ctx.db.query('SELECT dismissed_at, completed_at, done_seen_at, skipped, app_installed_at FROM onboarding_state WHERE account_id=$1', [accountId])).rows[0] as StateRow | undefined;
   const skipped = new Set(skippedOf(state?.skipped));
   const telegramAvailable = !!ctx.config.telegram.bot;
   const none = persons.length === 0;
   const steps: OnboardingStep[] = [];
-  const base = (key: StepKey, optional: boolean, state: StepState): OnboardingStep => ({ key, optional, state, people: null, next: null, channels: null, recipients: null, pendingInvite: null, installed: null });
+  const base = (key: StepKey, optional: boolean, state: StepState): OnboardingStep => ({ key, optional, state, people: null, next: null, channels: null, thresholdMin: null, recipients: null, pendingInvite: null, installed: null });
 
   // 1. osoba: zawsze widoczna
   steps.push(base('person', false, none ? 'todo' : 'done'));
@@ -164,7 +177,7 @@ export async function onboardingView(ctx: Ctx, accountId: string): Promise<Onboa
       step.next = {
         subscriptionId: missing[0].sub_id,
         subdomain: missing[0].subdomain,
-        source: view ? { configured: view.configured, health: view.health, errorCode: view.errorCode ?? null } : null,
+        source: view ? { configured: view.configured, health: view.health as SourceHealth, errorCode: view.errorCode ?? null } : null,
       };
     }
     steps.push(step);
@@ -180,6 +193,7 @@ export async function onboardingView(ctx: Ctx, accountId: string): Promise<Onboa
     const step = base('no_data_alarm', false, !none && !missing.length ? 'done' : 'todo');
     step.people = { done: verdicts.length - missing.length, total: verdicts.length };
     step.channels = { email: verdicts.some((x) => x.v.email), telegram: verdicts.some((x) => x.v.telegram) };
+    step.thresholdMin = thresholdOf(rules.get((missing[0] ?? verdicts[0])?.p.instance_id ?? ''));
     if (missing[0]) step.next = { subscriptionId: missing[0].p.sub_id, subdomain: missing[0].p.subdomain, source: null };
     steps.push(step);
   }
@@ -214,7 +228,7 @@ export async function onboardingView(ctx: Ctx, accountId: string): Promise<Onboa
   }
   const dismissedAt = state?.dismissed_at ?? null;
   const expired = !!completedAt && now.getTime() >= completedAt.getTime() + PILL_DAYS_AFTER_DONE * DAY;
-  return { visible: !dismissedAt && !expired, dismissedAt, completedAt, allDone, done, total: steps.length, telegramAvailable, steps };
+  return { visible: !dismissedAt && !expired, dismissedAt, completedAt, doneSeenAt: state?.done_seen_at ?? null, allDone, done, total: steps.length, telegramAvailable, steps };
 }
 
 /** PUT /v1/me/onboarding – ukryj albo przywróć listę, pomiń albo przywróć krok opcjonalny, zgłoś instalację aplikacji */
@@ -229,16 +243,17 @@ export async function updateOnboarding(ctx: Ctx, accountId: string, b: Onboardin
       `UPDATE onboarding_state SET
          dismissed_at = CASE WHEN $2::boolean IS NULL THEN dismissed_at WHEN $2::boolean THEN COALESCE(dismissed_at, $4) ELSE NULL END,
          completed_at = CASE WHEN $2::boolean IS FALSE THEN NULL ELSE completed_at END,
+         done_seen_at = CASE WHEN $6::boolean IS TRUE THEN COALESCE(done_seen_at, $4) WHEN $2::boolean IS FALSE THEN NULL ELSE done_seen_at END,
          skipped = $3::jsonb,
          app_installed_at = CASE WHEN $5::boolean IS TRUE THEN COALESCE(app_installed_at, $4) ELSE app_installed_at END,
          updated_at = $4
        WHERE account_id = $1`,
-      [accountId, b.dismissed ?? null, JSON.stringify(skipped), now, b.appInstalled ?? null],
+      [accountId, b.dismissed ?? null, JSON.stringify(skipped), now, b.appInstalled ?? null, b.doneSeen ?? null],
     );
   });
   await audit(ctx.db, now, {
     actorType: 'customer', actorId: accountId, action: 'onboarding.updated', entityType: 'account', entityId: accountId,
-    meta: { ...(b.dismissed !== undefined ? { dismissed: b.dismissed } : {}), ...(b.skip ? { skip: b.skip } : {}), ...(b.appInstalled ? { appInstalled: true } : {}) },
+    meta: { ...(b.dismissed !== undefined ? { dismissed: b.dismissed } : {}), ...(b.skip ? { skip: b.skip } : {}), ...(b.appInstalled ? { appInstalled: true } : {}), ...(b.doneSeen ? { doneSeen: true } : {}) },
   });
   return onboardingView(ctx, accountId);
 }

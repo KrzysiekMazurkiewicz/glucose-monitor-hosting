@@ -2163,7 +2163,8 @@ paths:
       description: |
         Pomijane są pola nieobecne; pusty obiekt = 422. `dismissed` true ukrywa listę (na koncie, nie na urządzeniu), false przywraca ją i czyści `completedAt`
         (kolejne 3 dni widoczności liczą się od nowa). `skip.step` to `second_caregiver` albo `app`; `skipped` false przywraca krok. `appInstalled` true zgłasza przeglądarkę
-        w trybie standalone (jednorazowo, bez cofania). Odpowiedź to pełny stan jak w GET. Audyt: `onboarding.updated` (bez danych zdrowotnych).
+        w trybie standalone (jednorazowo, bez cofania). `doneSeen` true zapisuje, że komunikat „wszystko gotowe” został potwierdzony (`doneSeenAt`; jednorazowy, czyści go
+        tylko przywrócenie listy). Odpowiedź to pełny stan jak w GET. Audyt: `onboarding.updated` (bez danych zdrowotnych).
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
@@ -4248,7 +4249,7 @@ components:
     OnboardingStep:
       type: object
       additionalProperties: false
-      required: [key, optional, state, people, next, channels, recipients, pendingInvite, installed]
+      required: [key, optional, state, people, next, channels, thresholdMin, recipients, pendingInvite, installed]
       description: Jeden krok listy. Pola, które nie dotyczą danego kroku, są null.
       properties:
         key: { type: string, enum: [person, source, no_data_alarm, second_caregiver, app] }
@@ -4284,17 +4285,19 @@ components:
           anyOf:
             - { type: 'null' }
             - { type: object, additionalProperties: false, required: [email, telegram], properties: { email: { type: boolean }, telegram: { type: boolean } } }
+        thresholdMin: { type: [integer, 'null'], minimum: 1, description: 'no_data_alarm: próg w minutach bez odczytu (osoby, której brakuje, albo pierwszej osoby); reszta null' }
         recipients: { type: [integer, 'null'], minimum: 0, description: 'second_caregiver: liczba włączonych odbiorców konta na Telegramie' }
         pendingInvite: { type: [boolean, 'null'], description: 'second_caregiver: istnieje ważne, jeszcze nieużyte zaproszenie (kod łączenia Telegrama)' }
         installed: { type: [boolean, 'null'], description: 'app: przeglądarka zgłosiła tryb standalone' }
     Onboarding:
       type: object
       additionalProperties: false
-      required: [visible, dismissedAt, completedAt, allDone, done, total, telegramAvailable, steps]
+      required: [visible, dismissedAt, completedAt, doneSeenAt, allDone, done, total, telegramAvailable, steps]
       properties:
         visible: { type: boolean, description: 'czy pigułka z postępem ma być w menu (false po ukryciu listy albo 3 dni po pierwszym „wszystko gotowe”)' }
         dismissedAt: { type: [string, 'null'], format: date-time }
         completedAt: { type: [string, 'null'], format: date-time, description: pierwszy odczyt stanu „wszystko gotowe” }
+        doneSeenAt: { type: [string, 'null'], format: date-time, description: 'właściciel potwierdził jednorazowy komunikat „wszystko gotowe” (potem front go nie pokazuje; przywrócenie listy czyści)' }
         allDone: { type: boolean }
         done: { type: integer, minimum: 0, description: kroki ukończone }
         total: { type: integer, minimum: 1, description: wszystkie widoczne kroki }
@@ -4314,3 +4317,4 @@ components:
             step: { type: string, enum: [second_caregiver, app] }
             skipped: { type: boolean }
         appInstalled: { type: boolean, const: true, description: przeglądarka otworzyła aplikację w trybie standalone }
+        doneSeen: { type: boolean, const: true, description: 'komunikat „wszystko gotowe” został pokazany i potwierdzony (jednorazowo)' }

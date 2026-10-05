@@ -104,7 +104,7 @@ describe('GET /v1/me/onboarding: stan wyliczony z prawdziwych danych', () => {
     const u = await h.signup();
     await person(h, u.token, 'onb-def');
     const j = await get(h, u.token);
-    expect(stepOf(j, 'no_data_alarm')).toMatchObject({ state: 'done', people: { done: 1, total: 1 }, channels: { email: true, telegram: false }, next: null });
+    expect(stepOf(j, 'no_data_alarm')).toMatchObject({ state: 'done', people: { done: 1, total: 1 }, channels: { email: true, telegram: false }, next: null, thresholdMin: 20 });
   });
 
   it('bez bota Telegrama krok drugiego opiekuna znika, a telegramAvailable jest false', async () => {
@@ -125,7 +125,7 @@ describe('alarm „brak danych”: włączony i z kanałem, którym dotrze', () 
     // reguła włączona, ale tylko Telegram i nikt go nie połączył: alarm nie dotrze
     expect((await noData(h, u.token, p.subscriptionId, { enabled: true, telegram: true, email: false, threshold: 45 })).status).toBe(200);
     let j = await get(h, u.token);
-    expect(stepOf(j, 'no_data_alarm')).toMatchObject({ state: 'todo', people: { done: 0, total: 1 }, channels: { email: false, telegram: false }, next: { subscriptionId: p.subscriptionId, subdomain: 'onb-alarm' } });
+    expect(stepOf(j, 'no_data_alarm')).toMatchObject({ state: 'todo', people: { done: 0, total: 1 }, channels: { email: false, telegram: false }, thresholdMin: 45, next: { subscriptionId: p.subscriptionId, subdomain: 'onb-alarm' } });
 
     const before = await auditCount(h, 'alerts.updated');
     const on = await h.api('POST', '/v1/me/onboarding/no-data-alarm', { token: u.token });
@@ -349,6 +349,34 @@ describe('cykl życia: ukończenie, znikanie pigułki po 3 dniach, przywrócenie
     j = await get(h, u.token);
     expect(j).toMatchObject({ allDone: true, visible: true, completedAt: h.clock.now().toISOString() });
     h.clock.advance(3 * DAY);
+    expect((await get(h, u.token)).visible).toBe(false);
+  });
+
+  it('komunikat „wszystko gotowe” jest jednorazowy: potwierdzenie zapisane na koncie, powtórka nie przesuwa czasu, przywrócenie listy czyści', async () => {
+    h = await createHarness();
+    const u = await h.signup();
+    const p = await person(h, u.token, 'onb-seen');
+    await reading(h, p.instanceId);
+    await put(h, u.token, { skip: { step: 'second_caregiver', skipped: true } });
+    const done = await put(h, u.token, { skip: { step: 'app', skipped: true } });
+    expect(done.json).toMatchObject({ allDone: true, doneSeenAt: null });
+    h.clock.advance(60_000);
+    const seen = await put(h, u.token, { doneSeen: true });
+    expect(seen.status).toBe(200);
+    conforms(seen.json);
+    const at = seen.json.doneSeenAt as string;
+    expect(at).toBe(h.clock.now().toISOString());
+    h.clock.advance(60_000);
+    expect((await put(h, u.token, { doneSeen: true })).json.doneSeenAt).toBe(at); // powtórka nic nie przesuwa
+    expect((await get(h, await h.tokenFor(u.accountId))).doneSeenAt).toBe(at); // na koncie, nie na urządzeniu
+    // przywrócenie listy (link „Pokaż pierwsze kroki”): komunikat wróci, a 3 dni liczą się od nowa
+    h.clock.advance(3 * DAY);
+    expect((await get(h, u.token)).visible).toBe(false);
+    const back = await put(h, u.token, { dismissed: false });
+    expect(back.json).toMatchObject({ visible: true, allDone: true, doneSeenAt: null, completedAt: h.clock.now().toISOString() });
+    h.clock.advance(3 * DAY - 1000);
+    expect((await get(h, u.token)).visible).toBe(true);
+    h.clock.advance(1000);
     expect((await get(h, u.token)).visible).toBe(false);
   });
 
