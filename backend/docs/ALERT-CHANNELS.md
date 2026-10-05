@@ -166,3 +166,50 @@ kont próbnych idą na koszt firmy); po wyczerpaniu alarm idzie kanałami bezpł
 przebija na iPhonie „Nie przeszkadzać” – panel to pokazuje i kieruje do SMS / eskalacji (P6).
 Wysyła wyłącznie orchestrator (bot, Twilio, klucz VAPID); API zapisuje akcje z SMS, push i e-maila oraz test z panelu, a edycje kopii w Telegramie, notki
 „X zajmuje się” i sam test wysyła orchestrator z kolejki w najbliższym ticku (`alert_followups`, `flushFollowups`).
+
+---
+
+## Znane ograniczenia i warunki włączenia SMS
+
+Ustalenia przeglądu QA (qa-p15) świadomie niepoprawiane przed scaleniem. Część idzie do backlogu, część to warunki, które trzeba spełnić przed włączeniem SMS na produkcji. Procedury wdrożeniowe
+(cofnięcie obrazów, restart orchestratora w trakcie epizodu, `nginx -s reload`) są w `docs/DEPLOY.md` (punkt „P15: wdrożenie, restart i cofnięcie”).
+
+### Historia alarmów i ponowienia
+- **Opis „komu wysłano” po ponowieniu bywa pomylony (Q7).** `alert_log.delivered` („Kamil · Telegram; Ola · SMS”) składa `deliveredText` z tablicy `delivery.names` i kluczy `delivery.kinds`, a JSONB
+  w PostgreSQL nie zachowuje kolejności kluczy: po ponowieniu imię może dostać kanały innej osoby (w próbie QA 11 na 12 prób z sześcioma odbiorcami i dwoma rodzajami kanałów). Dotyczy tylko tego tekstu
+  w historii; `alert_deliveries` (osoba × kanał × status) jest poprawne i to z niego czytaj, kto co dostał. Dla samego Telegrama bez zmian. Poprawka w backlogu: trzymać `{ name, kinds }` per odbiorca.
+- **Wiersz w trakcie ponowienia z poprzedniego wydania pokazuje tylko nowych odbiorców (Q10).** Wiersz zapisany kodem sprzed kanałów (`delivery` tylko z `tg`, bez `ch`) po wdrożeniu nie dubluje
+  Telegrama (kto już dostał, jest pomijany), ale `delivered` wymienia tylko tych, którzy dostali po wdrożeniu. Jednorazowo przy wdrożeniu i tylko w tekście historii.
+- **Kolejka dostarcza „co najmniej raz”.** `delivery` zapisuje się dopiero na końcu wiersza, więc po padzie procesu albo po przekroczeniu dzierżawy (2 min) każdy kanał może pójść drugi raz (SMS = koszt).
+  Wysyłka jest sekwencyjna: wolny dostawca (Twilio, usługa push) wydłuża tik dla wszystkich kont (budżet 30 s liczy się tylko między wierszami). Restart orchestratora: `docs/DEPLOY.md`.
+- **Przyciski push na iPhonie i stare powiadomienia (Q16).** „Zajmuję się” / „Drzemka” w powiadomieniu push na iOS mogą nie działać (Web Push na iOS prawdopodobnie bez przycisków akcji, niezweryfikowane
+  na prawdziwym iPhonie; zostaje link w e-mailu i SMS). Stare powiadomienie push z przyciskami zostaje na ekranie po „koniec alarmu”. Podpowiedź `almost` w Pierwszych krokach nadal mówi
+  „dodaj odbiorcę (Telegram, SMS, push)”, a push dostaje tylko właściciel. Telegram: `delivery.messages` i `delivery.chats` są kluczowane samym `message_id` (unikalnym tylko w obrębie czatu; zachowanie
+  sprzed P15, atrapa w testach ma globalne id), do sprawdzenia na prawdziwym Telegramie.
+- **Przycisk Telegrama czeka na wysyłkę notek (Q13).** `answerCallbackQuery` idzie po `tellFamily`, które wysyła SMS i push (do 10 s każdy), a `pollTelegram` jest sekwencyjny, więc awaria Twilio spowalnia
+  przyciski Telegrama wszystkich kont. Backlog: notki „X zajmuje się” także dla Telegrama przez `alert_followups`.
+
+### SMS: treść i koszt (Q12)
+- Wszystkie szablony SMS idą w UCS-2 (półpauza „–” i polskie znaki), więc 112–131 znaków to 2 segmenty = dwukrotny koszt; tekst z samego ASCII mieści się w jednym segmencie.
+- Notki „X zajmuje się” wysyłane SMS-em nie mają `statusCallbackUrl`: ich koszt i status nigdy nie dopiszą się do `alert_deliveries`.
+- „Odpowiedz 1 = zajmuję się, 2 = drzemka” jest w treści także przy nadawcy alfanumerycznym, który nie odbiera odpowiedzi; odpowiedzi działają z numerem w `TWILIO_FROM` / `TWILIO_SENDERS`.
+
+### Push: urządzenia i klucze
+- **Limit 10 urządzeń (F3):** przy zapisie 11. wypada najdawniej ZAPISANE urządzenie. Front woła `PUT /v1/me/push-subscriptions` tylko przy ręcznym włączeniu, więc `last_seen_at` to czas zapisu,
+  a nie ostatniej aktywności; przy 11. urządzeniu może to być główny telefon, który trzeba włączyć od nowa.
+- **Brak `pushsubscriptionchange` w `sw.js` (F4):** gdy przeglądarka sama zmieni subskrypcję, stara dostaje 410 i znika, a push trzeba włączyć na urządzeniu ponownie ręcznie.
+- **Niepasująca para VAPID i rotacja kluczy (Q19):** `loadConfig` sprawdza tylko kształt kluczy. Para „prywatny A, publiczny B” przechodzi start (na Node 24 podpis JWT nie rzuca, na Node 26 rzuca „Invalid JWK EC key”),
+  a rozjazd wykrywa dopiero usługa push (401 / 403). Te odpowiedzi, także 403 po ZMIANIE pary, są `failed`, a nie `gone` (tylko 404 / 410), więc urządzenia wpadają w ponowienia (5 prób na alarm)
+  i nigdy nie są sprzątane. Po zmianie pary kluczy wyczyść subskrypcje i kanały push, a użytkownicy włączają push od nowa:
+  `DELETE FROM push_subscriptions; DELETE FROM alert_channels WHERE kind = 'push';`. W backlogu: samokontrola przy starcie orchestratora (próbny JWT zweryfikowany kluczem publicznym; przy rozjeździe
+  ostrzeżenie i wyłączenie push) albo mapowanie powtarzających się 401 / 403 urządzenia na `gone` po N dniach.
+
+### Warunki przed włączeniem SMS na produkcji (Q15; nie blokują scalenia)
+Dziś numer odbiorcy nie jest weryfikowany (żaden opt-in), przyjmuje się dowolny numer E.164 (także premium i zagraniczny), a jedynym ogranicznikiem jest limit miesięczny per konto bez limitu globalnego:
+to wektor kosztu (SMS pumping) i spamu (np. nękanie przyciskiem „Test”). Przed włączeniem Twilio na produkcji:
+1. weryfikacja numeru (kod weryfikacyjny albo SMS powitalny z opt-out), zanim numer dostanie alarmy;
+2. `SMS_MONTHLY_LIMITS` świadomie: trial 10–20 (np. `trial=15,standard=30,plus=100`), bo SMS-y kont próbnych idą na koszt firmy (DECYZJA właściciela: limit zostaje po stronie właściciela, kod bez zmian);
+3. Twilio Geo Permissions ograniczone do krajów obsługiwanych (PL / EU / US) i budżet dzienny (Usage Triggers);
+4. umowa powierzenia przetwarzania (DPA) z Twilio, jak z Resend;
+5. pamiętać, że test z panelu liczy się do limitu i może go wyczerpać;
+6. odbiorca tylko-SMS po wyczerpaniu limitu dostaje `skipped` / `sms_limit` bez powiadomienia właściciela (widać to tylko w panelu): rozważyć wyjątek limitu dla `no_data` i `urgent_low`.
