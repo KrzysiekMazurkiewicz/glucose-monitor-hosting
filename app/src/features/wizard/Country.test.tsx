@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, makeProblem } from '@/api/problem';
 import { DEMO_EMAIL, seedCustomer } from '@/api/mock/seed';
+import { COUNTRY_HINT_TIMEOUT_MS } from '@/features/landing/countryHint';
 import i18n from '@/i18n';
 import { redirect } from '@/lib/redirect';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
@@ -128,6 +129,27 @@ describe('step 1: the country field', () => {
     await next(user);
     await waitFor(() => expect(router.state.location.pathname).toBe('/order/2'));
     expect(screen.queryByText('Choose your country.')).not.toBeInTheDocument();
+  });
+
+  it('a click that beats a suggestion that never comes waits for the limit, not for ever: then the field asks for a country and the wizard stays on step 1', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const api = makeApi();
+      vi.spyOn(api, 'getCountryHint').mockImplementation(() => new Promise(() => undefined));
+      const { router } = renderApp('/order/1', api);
+      await waitFor(() => expect(screen.getByRole('button', { name: /continue/i })).toBeEnabled());
+      await next(user); // before the answer: it waits for it
+      expect(screen.queryByText('Choose your country.')).not.toBeInTheDocument();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(COUNTRY_HINT_TIMEOUT_MS);
+      });
+      expect(await screen.findByText('Choose your country.')).toBeInTheDocument();
+      expect(await countryField()).toHaveValue('');
+      expect(router.state.location.pathname).toBe('/order/1');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('a failed suggestion is no suggestion: the field stays empty and asks', async () => {
