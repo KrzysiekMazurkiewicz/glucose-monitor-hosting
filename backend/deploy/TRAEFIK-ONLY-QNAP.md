@@ -2,12 +2,13 @@
 
 ## Streszczenie po polsku
 
-- **Dziś (produkcja na QNAP-ie):** Cloudflare → router (443) → Nginx Proxy Manager (TLS) → `web` (nginx: front + proxy `/v1` → `api`) albo → wewnętrzny Traefik (:80) → `ns-<sub>:1337`. **Wdrożenie `main` niczego tu nie zmienia**: nowe pliki są obok, a skrypty `release/01`, `05`, `09` dokładają nakładkę dopiero, gdy na QNAP-ie istnieje plik `traefik-only.enabled` (tworzysz go w kroku 2 tego runbooka).
+- **Dziś (produkcja na QNAP-ie):** Cloudflare → router (443) → Nginx Proxy Manager (TLS) → `web` (nginx: front + proxy `/v1` → `api`) albo → wewnętrzny Traefik (:80) → `ns-<sub>:1337`. **Wdrożenie `main` niczego tu nie zmienia**: nowe pliki są obok, a skrypty `release/01`, `05`, `09` dokładają nakładkę dopiero, gdy na QNAP-ie istnieje plik `traefik-only.enabled` (tworzysz go w kroku 2 tego runbooka; ten krok odtwarza `api` i `orchestrator`, jak każde wdrożenie, bo oba czytają `.env.staging`).
 - **Cel:** Cloudflare → router → **jeden Traefik `edge`** (TLS, tylko adresy Cloudflare, HSTS) → `web` (pliki SPA), `api` (ścieżki `/v1/…` i host `api.<domena>`), `ns-<sub>`. Bez NPM w drodze do GlucareHub.
 - **Jak bezpiecznie:** nowy Traefik działa **obok** starego i czyta ten sam katalog `traefik/dynamic`; dzisiejsze pliki `ns-<sub>.yml` (entrypoint `web`, `only-npm@file`) działają w obu bez przepisywania. Przełączenie to ustawienie w Cloudflare (Origin Rule: port 8443 dla hostów GlucareHub) albo na routerze; **cofnięcie = wyłączenie reguły / port z powrotem na NPM**, bez zmian plików. Inne usługi w NPM (np. Nightscouty Zosi) zostają na NPM.
-- **Adres klienta:** API bierze go z `CF-Connecting-IP`, ale tylko od Traefika (sieć `edge`, `CLIENT_IP_HEADER_FROM`); spoza Cloudflare Traefik odpowiada 403, więc nagłówka nie da się podrobić. Bez tego limit żądań liczyłby się per adres krawędzi Cloudflare.
+- **Adres klienta:** API bierze go z `CF-Connecting-IP`, ale tylko od Traefika (stały adres w sieci `edge`, `CLIENT_IP_HEADER_FROM` = ten adres `/32`, więc nie od hosta ani kontenerów z siecią hosta); spoza Cloudflare Traefik odpowiada 403, więc nagłówka nie da się podrobić. Nagłówków `X-Real-Ip` i `X-Forwarded-Host` od odwiedzającego Traefik nie przekazuje dalej. Bez tego limit żądań liczyłby się per adres krawędzi Cloudflare.
 - **Pułapka:** jeśli publikowanie portu na QNAP-ie podmienia adres źródłowy na bramkę Dockera, allowlista odrzuci cały ruch Cloudflare. Krok 3 to sprawdza **przed** przełączeniem (żądanie z LAN-u i z zewnątrz, odczyt `ClientAddr` w logu). Bramki Dockera **nigdy** nie dopisuj do allowlisty.
 - **Czas:** przygotowanie ok. 30–45 min (bez ruchu klientów), samo przełączenie 15–30 min z testami. Kolejność: po wdrożeniu `main` i dniu obserwacji, osobnym oknem, z kopią przed.
+- **Tryb SSL w Cloudflare:** krawędź działa z Full i Full (strict). Trybu całej strefy `xyz-365.com` nie zmieniaj bez sprawdzenia hostów NPM (sekcja 2, punkty 2 i 5); reguła Origin Rules dla `*-gh.xyz-365.com` też dopiero po porównaniu z listą hostów NPM.
 - **VPS:** te same pliki, inne wartości w `.env.staging` (sekcja „Same layout on a VPS”).
 
 ## 1. What changes and what does not
@@ -34,7 +35,7 @@ New files (all opt-in, nothing running reads them until this runbook):
 
 | File | Role |
 |---|---|
-| `staging/docker-compose.traefik-only.yml` | overlay: service `edge`, network `glucohost-edge` (fixed subnet `EDGE_SUBNET`), `api` joins it (`TRUST_PROXY` + `CLIENT_IP_HEADER*`), optional nginx variant for `web` |
+| `staging/docker-compose.traefik-only.yml` | overlay: service `edge`, network `glucohost-edge` (`EDGE_NET`.0/24, Traefik `.2`, api `.3`), `api` joins it (`TRUST_PROXY` + `CLIENT_IP_HEADER*` = Traefik's `/32`), optional nginx variant for `web` |
 | `staging/traefik-only/traefik.yml` | static Traefik config: entrypoints `web` (:443, TLS, `cloudflare-only` + `edge-headers` for every router), `http` (:80 → https), `ping` (:8082, not published); file provider only; no dashboard; JSON access log without paths |
 | `staging/traefik-only/dynamic/10-platform.yml` | routers for panel and API (Go template, values from the `edge` environment; empty without `PLATFORM_DOMAIN`), HSTS, noindex for extra hosts, TLS certificates |
 | `staging/traefik-only/dynamic/cloudflare-ips.yml` | middleware `cloudflare-only` (generated) |
@@ -46,8 +47,9 @@ Design decisions that matter during the switch:
 
 - **Entrypoint `web` is :443.** The orchestrator writes `entryPoints: [TRAEFIK_ENTRYPOINT]` into every `ns-<sub>.yml`; the QNAP runs `TRAEFIK_ENTRYPOINT=web`, `TRAEFIK_TLS=false`. The orchestrator rewrites existing files only for instances with a stored `canonical_host` (after the domain cutover), so changing those variables would leave old files behind. With TLS on the entrypoint the existing files work on the edge unchanged, and the same files keep working for the NPM-era Traefik (its `web` is plain :80). Orchestrator variables do not change in this runbook.
 - **`only-npm` gets the Cloudflare ranges.** Every existing instance router references `only-npm@file`. Step 1.6 regenerates `00-only-npm.yml` as "NPM container + Cloudflare ranges". For the NPM-era Traefik nothing changes (it has no published port, only NPM reaches it); on the edge Cloudflare passes. The edge additionally applies `cloudflare-only` to every router on its own.
-- **Client address.** Traefik keeps Cloudflare's `X-Forwarded-For` (trusted ranges) and appends the Cloudflare edge; it cannot copy `CF-Connecting-IP` without a plugin. The API therefore reads `CF-Connecting-IP` itself (`CLIENT_IP_HEADER=cf-connecting-ip`), only when the TCP peer is in `CLIENT_IP_HEADER_FROM` = the edge subnet, where only Traefik and `api` live (nginx is not there: it reaches the API through `back` and passes client headers unchanged). Header missing or not one IP: the old rule (`TRUST_PROXY` + `X-Forwarded-For`), i.e. the Cloudflare edge, never a forged entry. The ipAllowList itself checks the TCP peer, never a header. Proven by `test/integration/client-ip-header.test.ts` and the smoke test.
+- **Client address.** Traefik keeps Cloudflare's `X-Forwarded-For` (trusted ranges) and appends the Cloudflare edge; it cannot copy `CF-Connecting-IP` without a plugin. The API therefore reads `CF-Connecting-IP` itself (`CLIENT_IP_HEADER=cf-connecting-ip`), only when the TCP peer is the edge Traefik (`CLIENT_IP_HEADER_FROM` = `<EDGE_NET>.2/32`, a fixed address; not the whole subnet, whose `.1` is the Docker gateway = the NAS itself and every container with `network_mode: host`). nginx is not in that network: it reaches the API through `back` and passes client headers unchanged. Header missing or not one IP: the old rule (`TRUST_PROXY` + `X-Forwarded-For`), i.e. the Cloudflare edge, never a forged entry. The ipAllowList itself checks the TCP peer, never a header. Proven by `test/integration/client-ip-header.test.ts` and the smoke test.
 - **Not on `back`.** The edge, facing the internet, is not in the network of Postgres/Redis/Mongo; it reaches `web` through `front` and the API through `edge`.
+- **Headers to upstreams.** From trusted (Cloudflare) addresses Traefik keeps `X-Forwarded-*` and `X-Real-Ip`, and Cloudflare passes such headers sent by a visitor. The entrypoint middleware `edge-headers` therefore removes `X-Real-Ip` and `X-Forwarded-Host` and sets `X-Forwarded-Proto: https` for every upstream (Nightscout, nginx, API). Today NPM sets `X-Real-IP` to the client for instances; after the switch instances get no `X-Real-Ip`, only `X-Forwarded-For` (Cloudflare's list + the Cloudflare edge) and `CF-Connecting-IP`. The API reads none of the removed headers.
 - **Timeouts.** Traefik v3 reads a whole request (body included) in at most 60 s by default; the edge uses 300 s (slow xDrip/AAPS uploads). Upgraded connections are not bound by it: the smoke test keeps an instance websocket idle for 75 s, and with `readTimeout: 10s` a 20 s idle websocket survived while a 20 s upload was cut (499).
 
 ## 2. Before the window (decisions and material)
@@ -55,7 +57,7 @@ Design decisions that matter during the switch:
 1. **Which path?** Nginx Proxy Manager on the QNAP also serves other things under `xyz-365.com` (e.g. Zosia's Nightscouts, other home services). Moving the router's port 443 to Traefik would cut them off.
    - **Path A (recommended while NPM serves anything else):** Cloudflare sends only GlucareHub hostnames to origin port **8443** (Cloudflare → Rules → Origin Rules → Destination Port; 8443 is one of Cloudflare's HTTPS origin ports), the router forwards external 8443 → `192.168.68.140:8443`. Port 443 stays on NPM for everything else. Rollback = disable the rule.
    - **Path B:** router port 443 → `192.168.68.140:8443`. Only when NPM serves nothing else, or the other services were added to the edge as extra routers (a file like `traefik/dynamic/20-home.yml` with their `Host()` rules and services; they then become Cloudflare-only too). Rollback = router back to NPM.
-2. **Certificates (default: Cloudflare origin certificates).** Cloudflare dashboard → zone → SSL/TLS → Origin Server → Create certificate: RSA, hostnames `glucarehub.com, *.glucarehub.com`, 15 years. Same for zone `xyz-365.com` (`xyz-365.com, *.xyz-365.com`), needed while the old panel host and `<sub>-gh.xyz-365.com` instances exist. Save as `glucarehub.pem` / `glucarehub.key` and `xyz-365.pem` / `xyz-365.key` (PEM; keys never in the repo, chat or mail). SSL/TLS mode of both zones: **Full (strict)** (Cloudflare checks the origin certificate; Flexible would talk plain HTTP to port 80 and never reach the routers). An origin certificate is trusted only by Cloudflare, so direct tests with `curl` need `-k`. Alternative without files: `EDGE_CERT_RESOLVER=cf` (section 8).
+2. **Certificates (default: Cloudflare origin certificates).** Cloudflare dashboard → zone → SSL/TLS → Origin Server → Create certificate: RSA, hostnames `glucarehub.com, *.glucarehub.com`, 15 years. Same for zone `xyz-365.com` (`xyz-365.com, *.xyz-365.com`), needed while the old panel host and `<sub>-gh.xyz-365.com` instances exist. Save as `glucarehub.pem` / `glucarehub.key` and `xyz-365.pem` / `xyz-365.key` (PEM; keys never in the repo, chat or mail). SSL/TLS mode: the edge works with **Full** and **Full (strict)** (an origin certificate passes both); **Flexible/Off would talk plain HTTP and never reach the routers**. The mode applies to the whole zone, and NPM serves other hosts of `xyz-365.com`: check the current mode (SSL/TLS → Overview) and **do not change the zone mode** if it already is Full or Full (strict). If it is Flexible, do not switch the whole zone without checking every NPM host (item 5): set Full (strict) only for the GlucareHub hostnames with a Configuration Rule (Rules → Configuration Rules → SSL), the same hostnames as the Origin Rules in step 4. An origin certificate is trusted only by Cloudflare, so direct tests with `curl` need `-k`. Alternative without files: `EDGE_CERT_RESOLVER=cf` (section 8).
 3. **Values for `.env.staging`** (step 2.1):
    ```
    PLATFORM_DOMAIN=glucarehub.com
@@ -63,12 +65,13 @@ Design decisions that matter during the switch:
    EDGE_TLS_CERT_NAMES=glucarehub,xyz-365
    EDGE_BIND=192.168.68.140
    EDGE_HTTPS_PORT=8443
-   EDGE_HTTP_PORT=8081
-   EDGE_SUBNET=10.213.66.0/24
+   EDGE_HTTP_PORT=18081
+   EDGE_NET=10.213.66
    ```
-   `EDGE_SUBNET` must not overlap any Docker network or route on the QNAP (`docker network inspect $(docker network ls -q) --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}'`; `ip route`). The two ports must be free on the NAS (QTS itself, NPM and other containers use some: `netstat -tln | grep -E ':(8443|8081) '` prints nothing; otherwise pick other NAS ports – the router's external port for path A must stay one of Cloudflare's HTTPS origin ports, 8443, 2053, 2083, 2087 or 2096, and the router maps it to the NAS port). The first certificate name is also the default certificate.
+   `EDGE_NET` (first three octets: network `EDGE_NET.0/24`, Traefik `.2`, api `.3`) must not overlap any Docker network or route on the QNAP (`docker network inspect $(docker network ls -q) --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}'`; `ip route`). The two ports must be free on the NAS (QTS itself, NPM and other containers use some: `netstat -tln | grep -E ':(8443|18081) '` prints nothing; otherwise pick other NAS ports – the router's external port for path A must stay one of Cloudflare's HTTPS origin ports, 8443, 2053, 2083, 2087 or 2096, and the router maps it to the NAS port). The first certificate name is also the default certificate.
 4. **Backups (5 min):** NPM: screenshot of the proxy host list and a copy of the manual entries (`/data/nginx/proxy_host/*.conf` inside the NPM container or its data volume), plus `traefik/dynamic` and `.env.staging` (step 1.2). A fresh database copy is not needed for this change (no schema or data change), but the release step 02 can make one.
-5. **Who to tell:** the two people using instances – a short break of the panel/API (≈30 s, step 2.3) and a possible reconnect of live charts at the switch.
+5. **Which hosts does NPM serve?** Needed for the SSL mode (item 2) and the Origin Rule expression (step 4): every host of `xyz-365.com` that is not GlucareHub must stay on NPM. List them: NPM panel → Hosts → Proxy Hosts (plus the manual entries: `docker exec <npm container> sh -c 'grep -h server_name /data/nginx/proxy_host/*.conf'`). Write down which ones match `*-gh.xyz-365.com` – only GlucareHub instances may (`RESERVED_SUBDOMAINS_EXTRA` keeps the others out of the instance names, TEST-MODE-QNAP.md); anything else that matches must get its own exact rule exclusion in step 4.
+6. **Who to tell:** the two people using instances – a short break of the panel/API and of alarms (≈30–60 s, step 2.3: `api` and `orchestrator` restart as in every release) and a possible reconnect of live charts at the switch.
 
 ## 3. Step 1 – prepare (no change for users)
 
@@ -130,26 +133,32 @@ The file is replaced atomically. Check the old path at once: an instance through
 
 ## 4. Step 2 – start the edge and move the API onto the edge network (API restarts ≈30 s)
 
-**2.1 Variables.** Append the values from section 2, item 3, to `.env.staging`. `.env.staging` is also the `env_file` of `api`, so from this moment the running `api` differs from its configuration: continue with 2.2–2.3 in the same session (a release run in between would stop at its drift check, which is safe but blocks it).
+**2.1 Variables.** Append the values from section 2, item 3, to `.env.staging`. `.env.staging` is also the `env_file` of `api` **and** `orchestrator` (`docker-compose.test-mode.yml`), so from this moment both running containers differ from their configuration: continue with 2.2–2.3 in the same session and recreate both (a release run in between, or after recreating only `api`, would stop at the drift check of `release/05`, which is safe but blocks the release).
 
 **2.2 Dry run.** Same list of files as the release scripts, plus the overlay:
 
 ```
 DC="docker compose -f $ST/docker-compose.yml -f $ST/docker-compose.test-mode.yml -f $ST/docker-compose.stripe.yml -f /share/Container/glucohost-staging/docker-compose.aaps.yml -f $ST/docker-compose.traefik-only.yml --env-file $ST/.env.staging --profile real-deps"
 $DC config --quiet && echo CONFIG_OK
-$DC --dry-run up -d --no-deps api edge 2>&1 | sed -E 's/time="[^"]*" //' | sort -u
+$DC config | grep -E 'TRUST_PROXY|CLIENT_IP_HEADER'
+$DC --dry-run up -d --no-deps api orchestrator edge 2>&1 | sed -E 's/time="[^"]*" //' | sort -u
 ```
 
-Expected: network `glucohost-edge` and volume `glucohost-edge-acme` created, `api` recreated, `edge` created; nothing else (no `web`, `traefik`, `postgres`, `mongo`, `ns-*`). Anything else: stop and compare with the drift check of `release/05-wdrozenie.sh`.
+**STOP** unless `TRUST_PROXY` is a comma-separated list of IP/CIDR entries only, e.g. `172.29.28.0/22,10.213.66.2/32` (the overlay appends the edge Traefik to the value from `.env.staging`; `false,…` or `true,…` makes the API refuse to start, which would take the panel down until 7.2). Fix `TRUST_PROXY` in `.env.staging` to the `back` subnet (README-STAGING.md, "TRUST_PROXY") and repeat. `CLIENT_IP_HEADER: cf-connecting-ip`, `CLIENT_IP_HEADER_FROM: 10.213.66.2/32` (with your `EDGE_NET`).
+
+Expected dry run: network `glucohost-edge` and volume `glucohost-edge-acme` created, `api` and `orchestrator` recreated, `edge` created; nothing else (no `web`, `traefik`, `postgres`, `mongo`, `docker-guard`, `ns-*`). Anything else: stop and compare with the drift check of `release/05-wdrozenie.sh`.
 
 **2.3 Marker and start.** The marker makes `release/01`, `05` and `09` use the overlay from now on (they print `compose: + docker-compose.traefik-only.yml`).
 
 ```
 touch "$ST/traefik-only.enabled"
-$DC up -d --no-deps api edge
-# nginx keeps the old api address after a recreate (known 502):
+$DC up -d --no-deps api orchestrator edge
+# nginx keeps the old api address after a recreate (known 502), as in release/05:
 docker exec glucohost-staging-web-1 wget -q -O - http://127.0.0.1/healthz || docker exec glucohost-staging-web-1 nginx -s reload
+$DC --dry-run up -d --no-deps api orchestrator 2>&1 | grep Recreate || echo "no drift: release/05 will pass its check"
 ```
+
+The orchestrator restarts as in every release: do it right after a care tick and not during an active `urgent_low`/`no_data` episode (docs/DEPLOY.md, P15 (ii)).
 
 **2.4 Checks.**
 
@@ -157,10 +166,11 @@ docker exec glucohost-staging-web-1 wget -q -O - http://127.0.0.1/healthz || doc
 docker inspect glucohost-staging-edge-1 --format '{{.State.Health.Status}}'          # healthy
 docker logs glucohost-staging-edge-1 2>&1 | grep -E 'ERR|error' || echo "edge: no errors"   # certificate or router errors show here
 docker inspect glucohost-staging-api-1 --format '{{.State.Health.Status}} {{range $n, $c := .NetworkSettings.Networks}}{{$n}}={{$c.IPAddress}} {{end}}'
+docker inspect glucohost-staging-orchestrator-1 --format '{{.State.Health.Status}}'   # healthy (up to ~60 s)
 docker exec glucohost-staging-api-1 node -e "console.log(process.env.TRUST_PROXY, process.env.CLIENT_IP_HEADER, process.env.CLIENT_IP_HEADER_FROM)"
 ```
 
-The API's address in `glucohost-edge` lies in `EDGE_SUBNET`; `TRUST_PROXY` = back subnet + edge subnet; the header settings are `cf-connecting-ip` and the edge subnet. The panel through NPM works as before (users see nothing but the ≈30 s restart).
+The API's address in `glucohost-edge` is `<EDGE_NET>.3`, the edge's `<EDGE_NET>.2`; `TRUST_PROXY` = back subnet + `<EDGE_NET>.2/32`; the header settings are `cf-connecting-ip` and `<EDGE_NET>.2/32`. The panel through NPM works as before (users see nothing but the ≈30 s restart).
 
 ## 5. Step 3 – checks before any traffic moves (STOP criteria)
 
@@ -210,7 +220,7 @@ Any failure: delete the Origin Rule, fix, repeat. Users are not affected by anyt
 
 **Path A.** Cloudflare → Origin Rules (Destination Port 8443):
 - zone **glucarehub.com**: rule "GlucareHub → edge", *All incoming requests*;
-- zone **xyz-365.com**: rule "GlucareHub (old addresses) → edge", custom expression `(http.host eq "glucohost.xyz-365.com") or (http.host wildcard "*-gh.xyz-365.com")` (if the editor does not offer `wildcard`: `ends_with(http.host, "-gh.xyz-365.com")`). Other hosts of the zone stay on 443/NPM.
+- zone **xyz-365.com**: rule "GlucareHub (old addresses) → edge", custom expression `(http.host eq "glucohost.xyz-365.com") or (http.host wildcard "*-gh.xyz-365.com")` (if the editor does not offer `wildcard`: `ends_with(http.host, "-gh.xyz-365.com")`). Other hosts of the zone stay on 443/NPM. **Before enabling it** compare the expression with the NPM host list from section 2, item 5: every NPM host it matches must be a GlucareHub instance; a foreign host that matches (it would get 404 from the edge) is excluded with `and not http.host in {"<host>"}`. Use Cloudflare's rule preview / trace for one foreign host and one instance host.
 Delete the canary rule from 3.3 (the zone rule covers it), `traefik/dynamic/15-canary.yml` and the `edge-test` DNS record.
 
 **Path B.** Router: external 443 → `192.168.68.140:8443` (instead of NPM). Only if NPM serves nothing else.
@@ -225,7 +235,7 @@ Delete the canary rule from 3.3 (the zone rule covers it), `traefik/dynamic/15-c
 
 ## 7. Rollback
 
-**7.1 Traffic back to NPM (seconds, no file changes).** Path A: disable both Origin Rules (and the canary rule). Path B: router 443 back to the NPM port. Cloudflare goes to NPM again; the edge may keep running (nothing reaches it). Do it when: the panel or instances return 403/5xx for normal users, API logs show Cloudflare or Docker addresses instead of clients, websockets drop, uploads fail, or anything unexplained in the first 30 minutes.
+**7.1 Traffic back to NPM (seconds, no file changes).** Path A: disable both Origin Rules (and the canary rule). Path B: router 443 back to the NPM port. Cloudflare goes to NPM again. Then close the router forward of the external port 8443 from 3.2 (the edge answers only Cloudflare, but scanners would still see its certificate); the edge itself may keep running. Do it when: the panel or instances return 403/5xx for normal users, API logs show Cloudflare or Docker addresses instead of clients, websockets drop, uploads fail, or anything unexplained in the first 30 minutes.
 
 **7.2 Remove the edge as well (only if the API on the edge network itself is the problem).** `ST` and `DC` as in 2.2.
 
@@ -233,11 +243,12 @@ Delete the canary rule from 3.3 (the zone rule covers it), `traefik/dynamic/15-c
 rm "$ST/traefik-only.enabled"
 $DC stop edge
 DC_OLD="docker compose -f $ST/docker-compose.yml -f $ST/docker-compose.test-mode.yml -f $ST/docker-compose.stripe.yml -f /share/Container/glucohost-staging/docker-compose.aaps.yml --env-file $ST/.env.staging --profile real-deps"
-$DC_OLD up -d --no-deps api           # api back to `back` only, without the header settings
+$DC_OLD up -d --no-deps api orchestrator   # api back to `back` only, without the header settings; orchestrator: same env_file
+$DC_OLD --dry-run up -d --no-deps api orchestrator 2>&1 | grep Recreate || echo "no drift: release/05 will pass its check"
 docker exec glucohost-staging-web-1 wget -q -O - http://127.0.0.1/healthz || docker exec glucohost-staging-web-1 nginx -s reload
 ```
 
-The added variables in `.env.staging` are harmless (restore `.env.staging.bak-$TS` only if you want the file as before, then `$DC_OLD up -d --no-deps api` again). `10-platform.yml`, `cloudflare-ips.yml` and the transition `00-only-npm.yml` can stay (the NPM-era Traefik ignores the first two; the third only adds ranges it never sees); to restore exactly: `cp traefik/dynamic.bak-$TS/00-only-npm.yml traefik/dynamic/` and delete the two files. Never delete `traefik/dynamic` itself.
+The added variables in `.env.staging` are harmless (restore `.env.staging.bak-$TS` only if you want the file as before, then `$DC_OLD up -d --no-deps api orchestrator` again). `10-platform.yml`, `cloudflare-ips.yml` and the transition `00-only-npm.yml` can stay (the NPM-era Traefik ignores the first two; the third only adds ranges it never sees); to restore exactly: `cp traefik/dynamic.bak-$TS/00-only-npm.yml traefik/dynamic/` and delete the two files. Never delete `traefik/dynamic` itself.
 
 ## 8. Certificates: the ACME alternative
 
@@ -257,7 +268,7 @@ Instead of origin certificates: `EDGE_CERT_RESOLVER=cf` (and no `EDGE_TLS_CERT_N
 
 ## 10. Dashboard (off by default)
 
-Preferred: reach it only through SSH. Add to `traefik-only/traefik.yml`: `api: { dashboard: true }` and an entrypoint `dashboard: { address: ":8080" }`; publish it only on the NAS loopback (`- "127.0.0.1:8080:8080"` in the overlay `ports`); add a router file:
+Preferred: reach it only through SSH. Add to `traefik-only/traefik.yml`: `api: { dashboard: true }` and an entrypoint `dashboard: { address: ":18082" }` (not 8080: QTS uses it); publish it only on the NAS loopback (`- "127.0.0.1:18082:18082"` in the overlay `ports`); add a router file:
 
 ```yaml
 http:
@@ -266,9 +277,10 @@ http:
       rule: "PathPrefix(`/api`) || PathPrefix(`/dashboard`)"
       entryPoints: ["dashboard"]
       service: api@internal
+      middlewares: ["dashboard-auth"]     # defined below: instance containers share a network with the edge and could reach :18082
 ```
 
-then `ssh -L 8080:127.0.0.1:8080 krzymaz@192.168.68.140` and open `http://127.0.0.1:8080/dashboard/`. Note: the `cloudflare-only` middleware is only on the `web` entrypoint, so this one is reachable from the Docker networks of the edge – keep the port unpublished except on 127.0.0.1.
+then `ssh -L 18082:127.0.0.1:18082 krzymaz@192.168.68.140` and open `http://127.0.0.1:18082/dashboard/`. The `cloudflare-only` middleware is only on the `web` entrypoint, so this one is reachable from the Docker networks of the edge (instances included) – hence basic auth, and the port published only on 127.0.0.1.
 
 Through Cloudflare instead (a host `traefik.<domain>` on the `web` entrypoint, still Cloudflare-only): basic auth plus an allowlist of your own address, read from Cloudflare's `X-Forwarded-For` (`depth: 1` = the last entry, written by Cloudflare; checked with traefik v3.7.13 behind a trusted Cloudflare range: `X-Forwarded-For: 9.9.9.9` passes, a forged `9.9.9.9, 8.8.8.8` gets 403):
 

@@ -11,9 +11,9 @@ networks:
   outside:   # TEST-NET-2: not Cloudflare
     name: ${SMOKE_PREFIX}-outside
     ipam: { config: [{ subnet: 198.51.100.0/24 }] }
-  edge:      # Traefik ⇄ api, fixed subnet = CLIENT_IP_HEADER_FROM of the API (as EDGE_SUBNET in the overlay)
+  edge:      # Traefik (.2) ⇄ api (.3), fixed addresses as EDGE_NET in the overlay; CLIENT_IP_HEADER_FROM = Traefik's /32 only
     name: ${SMOKE_PREFIX}-edge
-    ipam: { config: [{ subnet: "${SMOKE_EDGE_SUBNET:-10.213.67.0/24}" }] }
+    ipam: { config: [{ subnet: "${SMOKE_EDGE_NET:-10.213.67}.0/24" }] }
   back:      # nginx ⇄ api (like glucohost-staging-back): TRUST_PROXY, never CF-Connecting-IP
     name: ${SMOKE_PREFIX}-back
     ipam: { config: [{ subnet: "${SMOKE_BACK_SUBNET:-10.213.68.0/24}" }] }
@@ -43,7 +43,7 @@ services:
     networks:
       cf: { ipv4_address: 173.245.48.2 }
       outside: { ipv4_address: 198.51.100.2 }
-      edge: {}
+      edge: { ipv4_address: "${SMOKE_EDGE_NET:-10.213.67}.2" }
       front: {}
       ns: {}
     healthcheck:
@@ -73,11 +73,13 @@ services:
     image: node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
     command: ["node", "/backend/ops/traefik/smoke/fake-api.mjs"]
     environment:
-      TRUST_PROXY: "${SMOKE_BACK_SUBNET:-10.213.68.0/24},${SMOKE_EDGE_SUBNET:-10.213.67.0/24}"
+      TRUST_PROXY: "${SMOKE_BACK_SUBNET:-10.213.68.0/24},${SMOKE_EDGE_NET:-10.213.67}.2/32"
       CLIENT_IP_HEADER: cf-connecting-ip
-      CLIENT_IP_HEADER_FROM: "${SMOKE_EDGE_SUBNET:-10.213.67.0/24}"
+      CLIENT_IP_HEADER_FROM: "${SMOKE_EDGE_NET:-10.213.67}.2/32"
     volumes: ["../../..:/backend:ro"]
-    networks: [edge, back]
+    networks:
+      edge: { ipv4_address: "${SMOKE_EDGE_NET:-10.213.67}.3" }
+      back: {}
     read_only: true
     cap_drop: [ALL]
 

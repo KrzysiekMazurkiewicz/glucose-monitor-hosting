@@ -37,7 +37,7 @@ export function clientIpFromHeader(value: string | string[] | undefined, peer: s
 
 /**
  * CLIENT_IP_HEADER (e.g. `cf-connecting-ip`): Cloudflare → Traefik → API. Traefik appends the Cloudflare edge address to X-Forwarded-For and cannot
- * copy CF-Connecting-IP there without a plugin, so the API takes the header itself – only from CLIENT_IP_HEADER_FROM (the Traefik network); the edge
+ * copy CF-Connecting-IP there without a plugin, so the API takes the header itself – only from CLIENT_IP_HEADER_FROM (the fixed address of the edge Traefik); the edge
  * lets nothing but Cloudflare in (ipAllowList), and Cloudflare overwrites the header with the address of the connecting client.
  * Runs before the rate limiter (its hooks are route-level, registered later), so `req.ip` – rate-limit keys and the access log – is the client.
  * Not configured (default): no hook at all.

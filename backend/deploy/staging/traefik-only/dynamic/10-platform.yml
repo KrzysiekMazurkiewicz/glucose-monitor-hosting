@@ -60,11 +60,18 @@ http:
 {{- end }}
   middlewares:
     # Entrypoint-wide (with cloudflare-only): HSTS for one year WITHOUT includeSubDomains – other services live under the same zones (nginx.conf, note 3).
+    # Request headers: Traefik keeps X-Forwarded-* and X-Real-Ip from trusted Cloudflare addresses, and Cloudflare passes those a visitor sends.
+    # Upstreams (Nightscout, nginx, API) therefore get no X-Real-Ip and no X-Forwarded-Host (empty = removed; Host is the real host), and
+    # X-Forwarded-Proto is always https (this entrypoint is TLS only). The client address is CF-Connecting-IP (API) / X-Forwarded-For.
     edge-headers:
       headers:
         stsSeconds: 31536000
         stsIncludeSubdomains: false
         stsPreload: false
+        customRequestHeaders:
+          X-Real-Ip: ""
+          X-Forwarded-Host: ""
+          X-Forwarded-Proto: "https"
     platform-noindex:
       headers:
         customResponseHeaders:

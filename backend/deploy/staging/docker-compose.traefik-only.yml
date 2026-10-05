@@ -16,21 +16,23 @@
 #   EDGE_CERT_RESOLVER    `cf` for Let's Encrypt via Cloudflare DNS-01 (token limited to Zone:DNS:Edit of that zone, in EDGE_CERT_DIR/cloudflare-dns-api-token)
 #   EDGE_CERT_DIR         host directory with the certificate files (default ./traefik-only/certs, git-ignored; chmod 600 for keys and token)
 #   EDGE_BIND             host address of the published ports (default 127.0.0.1 = nothing reachable from outside; QNAP: its LAN address; VPS: 0.0.0.0)
-#   EDGE_HTTPS_PORT / EDGE_HTTP_PORT   host ports for :443 / :80 (default 8443 / 8081; a VPS uses 443 / 80)
-#   EDGE_SUBNET           subnet of the edge network (default 10.213.66.0/24); must not overlap any other network of the host
+#   EDGE_HTTPS_PORT / EDGE_HTTP_PORT   host ports for :443 / :80 (default 8443 / 18081 – 8080/8081 are often taken on a QNAP; a VPS uses 443 / 80)
+#   EDGE_NET              first three octets of the edge network (default 10.213.66 → 10.213.66.0/24, Traefik .2, api .3); must not overlap any
+#                         other network or route of the host
 #   WEB_NGINX_CONF        nginx config of `web` (default ./nginx.conf, unchanged; ./nginx.traefik-only.conf = without /v1, for a VPS)
 name: glucohost-staging
 
 networks:
-  # Traefik ⇄ api. Only these two containers are in it: the API takes CF-Connecting-IP from this subnet only (CLIENT_IP_HEADER_FROM), and the
-  # same EDGE_SUBNET goes to TRUST_PROXY below – one value, so they cannot drift apart. nginx `web` is NOT in it (Traefik reaches web through
-  # `front`), otherwise headers sent by any client through nginx would be trusted. Check the subnet after start:
-  #   docker network inspect glucohost-edge --format '{{(index .IPAM.Config 0).Subnet}}'
+  # Traefik ⇄ api, fixed addresses: Traefik <EDGE_NET>.2, api <EDGE_NET>.3. The API takes CF-Connecting-IP only from <EDGE_NET>.2/32
+  # (CLIENT_IP_HEADER_FROM) and trusts X-Forwarded-For from that one address (TRUST_PROXY below) – not the whole subnet, whose .1 is the
+  # Docker gateway, i.e. the host itself and every container with network_mode: host. All three values come from EDGE_NET, so they cannot
+  # drift apart. nginx `web` is NOT in this network (Traefik reaches web through `front`). Check after start:
+  #   docker network inspect glucohost-edge --format '{{(index .IPAM.Config 0).Subnet}} {{range .Containers}}{{.Name}}={{.IPv4Address}} {{end}}'
   edge:
     name: glucohost-edge
     ipam:
       config:
-        - subnet: ${EDGE_SUBNET:-10.213.66.0/24}
+        - subnet: ${EDGE_NET:-10.213.66}.0/24
 
 volumes:
   edge-acme: { name: glucohost-edge-acme }   # Let's Encrypt account and certificates (only with EDGE_CERT_RESOLVER=cf)
@@ -54,13 +56,16 @@ services:
       CF_DNS_API_TOKEN_FILE: /certs/cloudflare-dns-api-token
     ports:
       - "${EDGE_BIND:-127.0.0.1}:${EDGE_HTTPS_PORT:-8443}:443"
-      - "${EDGE_BIND:-127.0.0.1}:${EDGE_HTTP_PORT:-8081}:80"
+      - "${EDGE_BIND:-127.0.0.1}:${EDGE_HTTP_PORT:-18081}:80"
     volumes:
       - ./traefik-only/traefik.yml:/etc/traefik/traefik.yml:ro
       - ./traefik/dynamic:/etc/traefik/dynamic:ro          # written by the orchestrator (ns-<sub>.yml) + cloudflare-ips.yml and 10-platform.yml
       - ${EDGE_CERT_DIR:-./traefik-only/certs}:/certs:ro
       - edge-acme:/acme
-    networks: [edge, front, glucohost-ns]                  # edge: api; front: web (nginx); glucohost-ns: ns-<sub>:1337
+    networks:                                              # edge: api; front: web (nginx); glucohost-ns: ns-<sub>:1337
+      edge: { ipv4_address: "${EDGE_NET:-10.213.66}.2" }
+      front: {}
+      glucohost-ns: {}
     healthcheck:
       test: ["CMD", "traefik", "healthcheck", "--ping"]
       interval: 15s
@@ -74,14 +79,17 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }
 
-  # The API joins the edge network and takes the client address from CF-Connecting-IP, but only from that network (src/api/client-ip.ts).
-  # TRUST_PROXY keeps the `back` subnet of nginx (LAN access and NPM until it is retired) and adds the edge subnet.
+  # The API joins the edge network and takes the client address from CF-Connecting-IP, but only from the edge Traefik (src/api/client-ip.ts).
+  # TRUST_PROXY keeps the `back` subnet of nginx (LAN access and NPM until it is retired) and adds the edge Traefik. It must be an IP/CIDR
+  # list in .env.staging: `false`/`true` joined with an address stops the API at start (runbook, step 2.2 checks it before anything restarts).
   api:
-    networks: [back, edge]
+    networks:
+      back: {}
+      edge: { ipv4_address: "${EDGE_NET:-10.213.66}.3" }
     environment:
-      TRUST_PROXY: ${TRUST_PROXY:-172.29.28.0/22},${EDGE_SUBNET:-10.213.66.0/24}
+      TRUST_PROXY: ${TRUST_PROXY:-172.29.28.0/22},${EDGE_NET:-10.213.66}.2/32
       CLIENT_IP_HEADER: cf-connecting-ip
-      CLIENT_IP_HEADER_FROM: ${EDGE_SUBNET:-10.213.66.0/24}
+      CLIENT_IP_HEADER_FROM: ${EDGE_NET:-10.213.66}.2/32
 
   # Same volume target as docker-compose.yml, so the default changes nothing; a VPS sets WEB_NGINX_CONF=./nginx.traefik-only.conf.
   web:

@@ -2,6 +2,7 @@
 //   cf       source 173.245.48.10 – inside a real Cloudflare range (173.245.48.0/20), like a Cloudflare edge talking to the origin
 //   outside  source 198.51.100.10 – anyone else on the internet (TEST-NET-2)
 //   back     a container in the `back` network next to nginx, talking to the API directly (not through Traefik)
+//   edge-other  another address in the edge network (stands for the Docker gateway / host), talking to the API directly
 //   npm      the Nginx Proxy Manager address (.4 of the npm network) talking to the NPM-era Traefik; npm-other: any other address there
 // Prints one PASS/FAIL line per check; exit code 1 when anything failed. Hostnames resolve to the edge through --add-host (smoke.sh).
 import http from 'node:http';
@@ -75,7 +76,7 @@ if (mode === 'cf') {
   check('app.<domain>/v1/… → api (same origin as the front)', r.status === 200 && j.host === 'app.example.test', show(r));
   check('API sees the client from CF-Connecting-IP, not the Cloudflare edge or a spoofed X-Forwarded-For', j.ip === '203.0.113.50', show(r));
   check('Traefik keeps Cloudflare\'s X-Forwarded-For (trusted range) and appends the Cloudflare edge', typeof j.xff === 'string' && j.xff.endsWith(`, ${CF_SRC}`), j.xff);
-  check('API peer is Traefik in the edge network', typeof j.peer === 'string' && j.peer.startsWith(process.env.EDGE_PREFIX ?? '10.213.67.'), j.peer);
+  check('API peer is the edge Traefik at its fixed address (<EDGE_NET>.2)', j.peer === `${process.env.EDGE_NET ?? '10.213.67'}.2` || j.peer === `::ffff:${process.env.EDGE_NET ?? '10.213.67'}.2`, j.peer);
   check('X-Forwarded-Proto https', j.proto === 'https', j.proto);
 
   r = await request(`${API}/v1/echo`, { headers: { 'cf-connecting-ip': '2001:db8::50' } });
@@ -96,6 +97,8 @@ if (mode === 'cf') {
 
   r = await request(`${NS_LEGACY}/`, { headers: { 'cf-connecting-ip': '203.0.113.52' } });
   check('instance file as on the QNAP today (entrypoint web, only-npm@file) works on the edge', r.status === 200 && /X-Forwarded-For: .*173\.245\.48\.10/i.test(r.body), show(r));
+  r = await request(`${NS_LEGACY}/`, { headers: { 'x-real-ip': '6.6.6.6', 'x-forwarded-host': 'evil.test', 'x-forwarded-proto': 'http' } });
+  check('a visitor\'s X-Real-Ip and X-Forwarded-Host never reach an instance; X-Forwarded-Proto is https', r.status === 200 && !r.body.includes('6.6.6.6') && !r.body.includes('evil.test') && /X-Forwarded-Proto: https\r?\n/.test(r.body) && !/X-Forwarded-Proto: http\r?\n/.test(r.body), show(r));
   r = await request(`${NS_VPS}/api/v1/status`);
   check('instance file with cloudflare-only@file (VPS) works', r.status === 200 && json(r).method === 'GET', show(r));
   r = await request(`${NS_VPS}/api/v1/entries`, { method: 'POST', body: Buffer.alloc(8 * 1024 * 1024, 0x62) });
@@ -136,14 +139,18 @@ if (mode === 'cf') {
   } else {
     check('NPM-era Traefik: another address in its network is still refused (403)', r.status === 403, show(r));
   }
+} else if (mode === 'edge-other') {
+  const r = await request('http://api:3000/v1/echo', { headers: { 'cf-connecting-ip': '203.0.113.68' } });
+  const j = json(r);
+  check('direct to the API from another address of the edge network (gateway/host stand-in): CF-Connecting-IP is ignored', r.status === 200 && j.ip === j.peer && j.ip !== '203.0.113.68', show(r));
 } else if (mode === 'back') {
   let r = await request('http://api:3000/v1/echo', { headers: { 'cf-connecting-ip': '203.0.113.66' } });
   const self = json(r).peer;
-  check('direct to the API from the back network: CF-Connecting-IP is ignored (only the edge network may send it)', r.status === 200 && json(r).ip === self && self !== '203.0.113.66', show(r));
+  check('direct to the API from the back network: CF-Connecting-IP is ignored (only the edge Traefik may send it)', r.status === 200 && json(r).ip === self && self !== '203.0.113.66', show(r));
   r = await request('http://api:3000/v1/echo', { headers: { 'cf-connecting-ip': '203.0.113.67', 'x-forwarded-for': '198.51.100.77' } });
   check('nginx path (back network, TRUST_PROXY): X-Forwarded-For set by nginx decides, as today', json(r).ip === '198.51.100.77', show(r));
 } else {
-  console.error('mode: cf | outside | back | npm | npm-other');
+  console.error('mode: cf | outside | back | edge-other | npm | npm-other');
   process.exit(2);
 }
 process.exit(results.every(Boolean) ? 0 : 1);

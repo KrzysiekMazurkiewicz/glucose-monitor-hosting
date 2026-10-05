@@ -7,8 +7,9 @@ import { generateKeyB64 } from '../../src/crypto/secretbox.js';
 
 /*
  * CLIENT_IP_HEADER / CLIENT_IP_HEADER_FROM (Traefik-only edge, deploy/TRAEFIK-ONLY-QNAP.md): Cloudflare → Traefik → API.
- * Traefik (edge network 10.213.66.0/24 here) keeps Cloudflare's X-Forwarded-For and appends the Cloudflare edge address, so without the header
- * every client of one Cloudflare edge would share a rate-limit counter. The header is taken only from the edge network, never from anyone else.
+ * Traefik (fixed address 10.213.66.2 in the edge network, as in docker-compose.traefik-only.yml) keeps Cloudflare's X-Forwarded-For and appends
+ * the Cloudflare edge address, so without the header every client of one Cloudflare edge would share a rate-limit counter. The header is taken
+ * only from that one address (/32): not from nginx, the LAN, or the network's gateway .1 (the host and containers with network_mode: host).
  */
 
 let h: Harness | undefined;
@@ -16,9 +17,10 @@ afterEach(async () => { await h?.close(); h = undefined; });
 
 const baseEnv = { DATABASE_URL: 'postgres://x', JWT_SECRET: 'x'.repeat(48), ENCRYPTION_KEY: generateKeyB64() };
 const EDGE = '10.213.66.0/24';
-const TRAEFIK = '10.213.66.7';
+const TRAEFIK = '10.213.66.2';
+const GATEWAY = '10.213.66.1'; // Docker gateway of the edge network = the host itself
 const CF_EDGE = '162.158.10.20'; // a Cloudflare address as Traefik appends it to X-Forwarded-For
-const edgeEnv = { RATE_LIMIT_AUTH_MAX: '3', RATE_LIMIT_MAX: '1000', TRUST_PROXY: `172.29.28.0/22,${EDGE}`, CLIENT_IP_HEADER: 'cf-connecting-ip', CLIENT_IP_HEADER_FROM: EDGE };
+const edgeEnv = { RATE_LIMIT_AUTH_MAX: '3', RATE_LIMIT_MAX: '1000', TRUST_PROXY: `172.29.28.0/22,${TRAEFIK}/32`, CLIENT_IP_HEADER: 'cf-connecting-ip', CLIENT_IP_HEADER_FROM: `${TRAEFIK}/32` };
 
 const memStream = () => {
   const lines: string[] = [];
@@ -92,6 +94,13 @@ describe('CLIENT_IP_HEADER in the API: rate limit and access log', () => {
     expect(await login(h, TRAEFIK, { 'cf-connecting-ip': '198.51.100.8', 'x-forwarded-for': `198.51.100.8, ${CF_EDGE}` })).toBe(401);
     // IPv4 peer seen on a dual-stack socket
     expect(await login(h, `::ffff:${TRAEFIK}`, { 'cf-connecting-ip': '198.51.100.9' })).toBe(401);
+  });
+
+  it('from the gateway of the edge network (the host, containers with network_mode: host): the header is ignored', async () => {
+    h = await createHarness({ env: edgeEnv });
+    const codes: number[] = [];
+    for (let i = 0; i < 5; i++) codes.push(await login(h, GATEWAY, { 'cf-connecting-ip': `198.51.100.${i + 1}` }));
+    expect(codes).toEqual([401, 401, 401, 429, 429]);
   });
 
   it('from outside the edge network (nginx `web`, LAN): the header is ignored, a different value per request does not bypass the limit', async () => {

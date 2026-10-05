@@ -7,14 +7,16 @@
 # and the NPM-era Traefik (deploy/staging/traefik/traefik.yml) on the same dynamic directory, as during the switch on the QNAP.
 # Clients are containers: one inside a real Cloudflare range (173.245.48.0/24), one outside (198.51.100.0/24), one next to nginx.
 # Checks (smoke/checks.mjs + logs here): redirect 80 → 443; routing app/apex/api/extra host/instances; 403 for anyone not from Cloudflare (also
-# with a forged CF-Connecting-IP); the API sees the client from CF-Connecting-IP and never a forged X-Forwarded-For; nginx path unchanged;
+# with a forged CF-Connecting-IP); the API sees the client from CF-Connecting-IP and never a forged X-Forwarded-For, and takes the header only
+# from the edge Traefik (not from another address of its network); X-Real-Ip/X-Forwarded-Host of a visitor never reach upstreams; nginx path unchanged;
 # websocket idle > 60 s; slow and large uploads; HSTS, noindex; no dashboard; no token path in the access log; source address kept in Docker;
 # the NPM-era Traefik still serves instances to NPM (and only to NPM) next to the new files.
 #
 # Usage (needs docker with compose, openssl, a built backend: cd backend && npm ci && npm run build):
 #   backend/ops/traefik/smoke.sh                   # about 2 minutes; exit 0 = all green
 # Variables: SMOKE_PREFIX (names of containers/networks, default ghtraefik-smoke), WS_IDLE_SEC (75), SLOW_UPLOAD_SEC (70),
-#            SMOKE_EDGE_SUBNET / SMOKE_BACK_SUBNET / SMOKE_NPM_SUBNET (10.213.67-69.0/24; change them if they overlap a network of this host),
+#            SMOKE_EDGE_NET / SMOKE_BACK_SUBNET / SMOKE_NPM_SUBNET (10.213.67 / 10.213.68.0/24 / 10.213.69.0/24; change them if they overlap a
+#            network of this host),
 #            SMOKE_KEEP=1 (leave the stack running for a look; remove later: docker compose -p <prefix> down -v).
 set -euo pipefail
 
@@ -22,7 +24,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 BACKEND="$(cd "$HERE/../.." && pwd)"
 export SMOKE_PREFIX="${SMOKE_PREFIX:-ghtraefik-smoke}"
 case "$SMOKE_PREFIX" in *[!a-z0-9-]*|'') echo "SMOKE_PREFIX: only [a-z0-9-]" >&2; exit 2 ;; esac
-export SMOKE_EDGE_SUBNET="${SMOKE_EDGE_SUBNET:-10.213.67.0/24}" SMOKE_BACK_SUBNET="${SMOKE_BACK_SUBNET:-10.213.68.0/24}" SMOKE_NPM_SUBNET="${SMOKE_NPM_SUBNET:-10.213.69.0/24}"
+export SMOKE_EDGE_NET="${SMOKE_EDGE_NET:-10.213.67}" SMOKE_BACK_SUBNET="${SMOKE_BACK_SUBNET:-10.213.68.0/24}" SMOKE_NPM_SUBNET="${SMOKE_NPM_SUBNET:-10.213.69.0/24}"
 NPM_NET="${SMOKE_NPM_SUBNET%.*}"   # the "NPM container" is .4 of that network (glucohost-staging-front on the QNAP)
 WS_IDLE_SEC="${WS_IDLE_SEC:-75}"
 SLOW_UPLOAD_SEC="${SLOW_UPLOAD_SEC:-70}"
@@ -89,13 +91,14 @@ probe() { # probe <network> <ip-or-empty> <edge address for --add-host> <mode>
   [ -n "$ip" ] && args+=(--ip "$ip")
   docker run --rm --network "$SMOKE_PREFIX-$net" "${args[@]}" \
     -v "$HERE/smoke/checks.mjs:/checks.mjs:ro" -v "$TMP/certs/ca.pem:/ca.pem:ro" -e NODE_EXTRA_CA_CERTS=/ca.pem \
-    -e WS_IDLE_SEC="$WS_IDLE_SEC" -e SLOW_UPLOAD_SEC="$SLOW_UPLOAD_SEC" -e EDGE_PREFIX="${SMOKE_EDGE_SUBNET%.*}." -e EDGE_CF_IP=173.245.48.2 \
+    -e WS_IDLE_SEC="$WS_IDLE_SEC" -e SLOW_UPLOAD_SEC="$SLOW_UPLOAD_SEC" -e EDGE_NET="$SMOKE_EDGE_NET" -e EDGE_CF_IP=173.245.48.2 \
     "$NODE_IMAGE" node /checks.mjs "$mode"
 }
 rc=0
 probe cf 173.245.48.10 173.245.48.2 cf > "$TMP/cf.out" 2>&1 & cfpid=$!
 probe outside 198.51.100.10 198.51.100.2 outside || rc=1
 probe back "" 127.0.0.1 back || rc=1
+probe edge "$SMOKE_EDGE_NET.50" 127.0.0.1 edge-other || rc=1
 probe npm "$NPM_NET.4" 127.0.0.1 npm || rc=1
 probe npm "$NPM_NET.5" 127.0.0.1 npm-other || rc=1
 wait "$cfpid" || rc=1
