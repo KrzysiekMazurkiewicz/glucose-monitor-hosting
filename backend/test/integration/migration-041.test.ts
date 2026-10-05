@@ -41,12 +41,12 @@ function migrationsDir(withLocale: boolean): string {
   return dir;
 }
 
-/** Lines after the `-- down:` marker of a migration, as statements (the runner does not execute them). */
+/** Lines after the `-- down:` marker of a migration, as statements (the runner does not execute them). A one-line conditional `DO $$ … $$;` counts as a statement. */
 function downStatements(sql: string): string[] {
   const lines = sql.split('\n');
   const at = lines.findIndex((l) => l.trim() === '-- down:');
   if (at < 0) return [];
-  return lines.slice(at + 1).map((l) => (/^--\s*(ALTER|UPDATE|DROP)\b/.test(l.trim()) ? l.trim().replace(/^--\s*/, '') : '')).filter((l) => l.length > 0);
+  return lines.slice(at + 1).map((l) => (/^--\s*(ALTER|UPDATE|DROP|DO \$\$)/.test(l.trim()) ? l.trim().replace(/^--\s*/, '') : '')).filter((l) => l.length > 0);
 }
 
 /**
@@ -264,7 +264,7 @@ describe('migration 041: re-running and rolling back', () => {
   it('the down block removes everything it created and keeps the old data; applying 041 again restores the shape', async () => {
     const down = downStatements(SQL);
     expect(down.length).toBeGreaterThan(10);
-    for (const s of down) expect(s).toMatch(/^(ALTER|UPDATE|DROP) /);
+    for (const s of down) expect(s).toMatch(/^(ALTER|UPDATE|DROP|DO) /); // CONTRACT CHANGE (QA R2 / E): `alert_recipients.locale` is dropped by a conditional DO block (only while 043 is not applied)
 
     await seedBefore041();
     const before = { accounts: await accountsNow(), recipients: await recipientsNow() };

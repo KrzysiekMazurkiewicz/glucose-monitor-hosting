@@ -36,7 +36,7 @@ function downStatements(sql: string): string[] {
   const lines = sql.split('\n');
   const at = lines.findIndex((l) => l.trim() === '-- down:');
   if (at < 0) return [];
-  return lines.slice(at + 1).map((l) => (/^--\s*(ALTER|UPDATE|DROP)\b/.test(l.trim()) ? l.trim().replace(/^--\s*/, '') : '')).filter((l) => l.length > 0);
+  return lines.slice(at + 1).map((l) => (/^--\s*(ALTER|UPDATE|DROP|DO \$\$)/.test(l.trim()) ? l.trim().replace(/^--\s*/, '') : '')).filter((l) => l.length > 0);
 }
 
 beforeAll(async () => {
@@ -151,12 +151,11 @@ describe('migracja 043 z 042', () => {
     await up043();
     const stmts = downStatements(SQL);
     expect(stmts.length).toBeGreaterThan(10);
-    // `alert_recipients.locale` należy też do 041 (model locale: ta sama kolumna, jej kod z niej korzysta), więc przy wdrożonej 041 ten wiersz się pomija (komentarz w samej migracji)
-    const locale = stmts.filter((st) => /DROP COLUMN IF EXISTS locale\b/.test(st));
-    expect(locale).toHaveLength(1);
-    expect(locale[0]).toContain('skip this one while 041_locale_model is applied');
+    // `alert_recipients.locale` należy też do 041 (model locale: ta sama kolumna, jej kod z niej korzysta): jej zdjęcie to warunkowy blok DO, który przy wdrożonej 041 niczego nie robi,
+    // więc mechaniczne wykonanie WSZYSTKICH wierszy (jak tu albo w skrypcie) nie zdejmuje kolumny 041 (QA R2 / E; obie kolejności i oba `-- down:`: migration-041-043.test.ts)
+    expect(stmts.filter((st) => /DROP COLUMN IF EXISTS locale\b/.test(st))).toEqual([expect.stringMatching(/^DO \$\$ BEGIN IF NOT EXISTS .* locale_format/)]);
     // odbiorcy bez Telegrama wymagają ręcznego sprzątania przed SET NOT NULL – tu ich nie ma
-    for (const st of stmts) if (!locale.includes(st)) await db.query(st);
+    for (const st of stmts) await db.query(st);
     await db.query('ALTER TABLE alert_recipients ALTER COLUMN chat_id SET NOT NULL');
     // kolumny dodane przez 043 zniknęły; `locale` (041) zostaje na odbiorcach i w kodach linków
     const cols = (await db.query(`SELECT table_name, column_name FROM information_schema.columns WHERE (table_name, column_name) IN (('alert_recipients','units'),('alert_recipients','is_owner'),('alert_rules','sms'),('alert_rules','push'),('alert_log','sms'),('alert_log','push'),('alert_events','via'),('telegram_link_codes','recipient_id'))`)).rows;
