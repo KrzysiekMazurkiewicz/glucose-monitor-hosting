@@ -1,4 +1,5 @@
 import type { Ctx } from '../ctx.js';
+import { toDisplay } from '../domain/glucose-units.js';
 import { ENTERED_BY, type ProfileBlock, type TherapyProfile } from './glucose.js';
 
 /*
@@ -92,13 +93,12 @@ const idOf = (res: unknown): string | null => {
   return doc && typeof doc === 'object' && typeof (doc as { _id?: unknown })._id === 'string' ? (doc as { _id: string })._id : null;
 };
 
-const MGDL_PER_MMOL = 18.016;
 const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
 
 /** dokument profilu Nightscouta z profilu edytowanego w panelu (wartości w mg/dL → jednostki instancji) */
 export function profileDoc(p: TherapyProfile, at: Date): Record<string, unknown> {
   const mmol = p.units === 'mmol';
-  const g = (v: number) => (mmol ? Math.round((v / MGDL_PER_MMOL) * 10) / 10 : Math.round(v));
+  const g = (v: number) => toDisplay(v, p.units);
   const list = (b: ProfileBlock[], f: (v: number) => number = (v) => v) => b.map((x) => ({ time: hhmm(x.min), value: f(x.value), timeAsSeconds: x.min * 60 }));
   const store = {
     dia: p.dia ?? 5,

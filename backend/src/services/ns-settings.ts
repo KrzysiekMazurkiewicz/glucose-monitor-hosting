@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fromDisplay } from '../domain/glucose-units.js';
 import { ProblemError } from './errors.js';
 
 /**
@@ -7,7 +8,6 @@ import { ProblemError } from './errors.js';
  * trafiają ZAWSZE jako liczby całkowite mg/dL (Nightscout: BG_* „w mg/dl”; nowsze wersje przeliczają mmol tylko gdy BG_HIGH < 50).
  * `dataSource` to wyłącznie metadane (bez haseł/poświadczeń do usług glikemii) – nie zmienia ENV kontenera.
  */
-export const MMOL_TO_MGDL = 18.01559; // stała z Nightscout (lib/constants.json)
 export const NS_LANGUAGES = ['bg', 'cs', 'de', 'dk', 'el', 'en', 'es', 'fi', 'fr', 'he', 'hr', 'it', 'ko', 'nb', 'nl', 'pl', 'pt', 'ro', 'ru', 'sk', 'sv', 'tr', 'zh_cn', 'zh_tw'] as const;
 export const DATA_SOURCES = ['xdrip', 'dexcom_share', 'libre_link_up', 'other'] as const;
 export const NS_UNITS = ['mg/dl', 'mmol'] as const;
@@ -44,7 +44,7 @@ export const instanceSettingsSchema = z.object({
 export type InstanceSettings = z.infer<typeof instanceSettingsSchema>;
 
 const THRESHOLD_KEYS = ['bgLow', 'bgTargetBottom', 'bgTargetTop', 'bgHigh'] as const;
-export const toMgdl = (v: number, units: NsUnits) => (units === 'mmol' ? Math.round(v * MMOL_TO_MGDL) : Math.round(v));
+export const toMgdl = (v: number, units: NsUnits) => fromDisplay(v, units); // stała przeliczenia (Nightscout 18,01559) jest w domain/glucose-units.ts
 
 export interface SettingsIssue { field: string; code: 'out_of_range' | 'wrong_units' | 'threshold_order' | 'timeago_order'; message: string }
 
