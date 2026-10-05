@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { twilioSignature } from '../../src/infra/twilio.js';
+import { WebPushSender } from '../../src/infra/web-push.js';
 import { withTx } from '../../src/db.js';
 import { actWithToken, evaluateAlerts, flushAlerts, flushFollowups, handleSmsInbound, pollTelegram, sendTest } from '../../src/services/alerts.js';
 import { eraseAccount, runRetention } from '../../src/services/retention.js';
 import { flushOutbox } from '../../src/services/outbox.js';
 import { pollGlucose } from '../../src/services/glucose.js';
 import { runCareTick } from '../../src/orchestrator/scheduler.js';
-import { CHANNELS_ENV, createHarness, TEST_TWILIO_TOKEN, type Harness } from '../helpers/harness.js';
+import { CHANNELS_ENV, createHarness, TEST_TWILIO_TOKEN, TEST_VAPID, type Harness } from '../helpers/harness.js';
 
 /*
  * Kanały alarmów (P15): odbiorca = osoba z kanałami (Telegram, SMS, push, e-mail); alarm testowy i prawdziwy docierają na każdy kanał
@@ -415,6 +416,28 @@ describe('Kanały alarmów: odbiorca z listą kanałów', () => {
     h.push.gone.clear();
     expect((await h.api('PUT', '/v1/me/push-subscriptions', { token: a.token, body: PUSH })).json).toEqual({ devices: 1 });
     expect((await recipientsOf(h, a.token))[0]).toMatchObject({ enabled: true, channels: [{ kind: 'push', enabled: true, failed: false }] });
+  });
+
+  it('adres spoza usług push w bazie (wiersz sprzed reguły) nie dostaje żadnego żądania: prawdziwy nadawca VAPID z atrapą fetch, to urządzenie znika po pierwszej próbie, a poprawne dostaje alarm (QA F3)', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    const good = { endpoint: 'https://fcm.googleapis.com/fcm/send/kamil-good', keys: { p256dh: TEST_VAPID.publicKey, auth: 'k8JV6sjdbhAi1OTFoZ1qXg' }, device: 'Pixel' };
+    await ownerPush(h, a.token, 'Kamil', good);
+    // wiersz zapisany, zanim obowiązywała reguła adresów (dziś API by go odrzuciło), wprost do tabeli
+    const evil = 'https://169.254.169.254:8443/latest/meta-data';
+    await h.ctx.db.query(`INSERT INTO push_subscriptions(account_id, endpoint, p256dh, auth, user_agent, created_at, last_seen_at) VALUES ($1,$2,$3,$4,'stary',$5,$5)`, [a.accountId, evil, good.keys.p256dh, good.keys.auth, h.clock.now()]);
+    const called: { url: string; redirect: unknown }[] = [];
+    const fakeFetch = (async (url: string, init: { redirect?: unknown }) => { called.push({ url, redirect: init.redirect }); return new Response(null, { status: 201 }); }) as unknown as typeof fetch;
+    h.ctx.push = new WebPushSender({ publicKey: TEST_VAPID.publicKey, privateKey: TEST_VAPID.privateKey, subject: 'mailto:ops@example.test' }, fakeFetch);
+    await h.api('PUT', `/v1/me/alerts${a.q}`, { token: a.token, body: { rules: [{ rule: 'urgent_low', enabled: true, telegram: true, email: false, sms: false, push: true }, { rule: 'low', enabled: false, telegram: true, email: false }] } });
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    expect((await evaluateAlerts(h.ctx)).queued).toBe(1);
+    await flushAlerts(h.ctx);
+    expect(called).toEqual([{ url: good.endpoint, redirect: 'manual' }]); // żadne żądanie na 169.254.169.254
+    expect((await h.ctx.db.query('SELECT endpoint FROM push_subscriptions WHERE account_id=$1', [a.accountId])).rows).toEqual([{ endpoint: good.endpoint }]);
+    // „partial” jak przy zablokowanym czacie Telegrama: jedno urządzenie odpadło na stałe (bez ponowień), drugie dostało
+    expect((await logOf(h, a.instanceId, 'urgent_low'))[0]).toMatchObject({ status: 'partial', delivered: 'Kamil · push', attempts: 1 });
+    expect((await recipientsOf(h, a.token))[0]).toMatchObject({ enabled: true, channels: [{ kind: 'push', enabled: true, failed: false }] }); // kanał i właściciel zostają: poprawne urządzenie działa
   });
 
   it('wyrejestrowanie: DELETE /v1/me/push-subscriptions zdejmuje kanał z ostatnim urządzeniem; usunięcie kanału push albo właściciela w panelu wyrejestrowuje urządzenia; endpoint przechodzi na inne konto razem z kanałem', async () => {
