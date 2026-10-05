@@ -610,7 +610,7 @@
   "lim_inc": "Erhöhen: {{field}}",
   "lim_keep": "Eine Verkürzung gilt nur für neue Dateien und neue Sperren. Bestehende behalten ihre Frist. Nichts Vorhandenes wird gelöscht.",
   "lim_legacy": "Der Server hat noch keine Bereiche gesendet (limits.bounds und limits.version). Die Werte bleiben nur zum Lesen.",
-  "lim_loading": "Prüfe, ob es passt…",
+  "lim_loading": "Es wird geprüft, ob es passt…",
   "lim_m_few": "{{n}} Minuten",
   "lim_m_many": "{{n}} Minuten",
   "lim_m_one": "{{n}} Minute",

@@ -359,9 +359,9 @@ export function Settings() {
               <section className={cn(card, 'gap-3 px-[22px] py-5')} aria-labelledby="adm-seats-h" data-testid="admin-settings-seats">
                 <h2 id="adm-seats-h" className="m-0 text-[1rem] font-extrabold">{T.seatsH}</h2>
                 <div className="flex flex-wrap items-center gap-3" role="group" aria-labelledby="adm-seats-h">
-                  <button type="button" aria-label={T.seatsMinus} aria-describedby={describedBy} disabled={!canEdit || atFloor} aria-disabled={!canEdit || atFloor} onClick={() => setTotal(total - 1)} className={cn(btnGhost, 'h-10 w-10 px-0 text-[1.1rem]')}>−</button>
+                  <button type="button" aria-label={T.seatsMinus} aria-describedby={describedBy} disabled={!canEdit || atFloor} aria-disabled={!canEdit || atFloor} onClick={() => setTotal(total - 1)} className={cn(btnGhost, 'h-11 w-11 px-0 text-[1.1rem]')}>−</button>
                   <output aria-live="polite" aria-describedby={describedBy} className="min-w-[64px] text-center text-[2rem] font-extrabold tabular-nums" data-testid="admin-seats-total">{total}</output>
-                  <button type="button" aria-label={T.seatsPlus} aria-describedby={describedBy} disabled={!canEdit || atCap} aria-disabled={!canEdit || atCap} onClick={() => setTotal(total + 1)} className={cn(btnGhost, 'h-10 w-10 px-0 text-[1.1rem]')}>+</button>
+                  <button type="button" aria-label={T.seatsPlus} aria-describedby={describedBy} disabled={!canEdit || atCap} aria-disabled={!canEdit || atCap} onClick={() => setTotal(total + 1)} className={cn(btnGhost, 'h-11 w-11 px-0 text-[1.1rem]')}>+</button>
                   <span className="text-[0.8rem] text-muted">
                     {fill(T.seatsTaken, { taken: st.seats.taken, free: Math.max(0, total - st.seats.taken) })}
                     {typeof cap === 'number' ? <> · <span id="adm-seats-max" data-testid="admin-seats-max">{fill(T.seatsMax, { max: cap })}</span></> : null}
@@ -402,7 +402,7 @@ export function Settings() {
                 {belowTaken ? <p data-testid="admin-seats-below-taken" className="m-0 text-[0.75rem] leading-relaxed text-muted">{fill(T.seatsBelowTaken, { taken: st.seats.taken })}</p> : null}
                 <p id="adm-seats-note" className="m-0 text-[0.75rem] leading-relaxed text-muted">{T.seatsNote}</p>
                 {problem && !fieldMsg ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
-                <button type="button" disabled={!canSave} onClick={() => void save()} className={cn(btnPrimary, 'self-start')}>{T.seatsSave}</button>
+                <button type="button" disabled={!canSave} onClick={() => void save()} className={cn(btnPrimary, 'h-11 self-start')}>{T.seatsSave}</button>
                 <ConfirmDialog
                   open={confirm}
                   onOpenChange={setConfirm}

@@ -366,10 +366,10 @@ function LimitsEditor({ settings, onReload, seatsDraft }: { settings: AdminSetti
           {!readOnly && dirty > 0 ? (
             <div className="mt-4 flex flex-wrap items-center gap-2" data-testid="lim-unsaved">
               <p className="m-0 text-[0.85rem] font-semibold" role="status" aria-live="polite">{t('lim_unsaved', { n: dirty })}</p>
-              <button type="button" className={btnGhost} onClick={() => { setText(null); setServerErr({}); setStale(false); setSaveError(null); }}>{t('lim_discard')}</button>
+              <button type="button" className={cn(btnGhost, 'h-11')} onClick={() => { setText(null); setServerErr({}); setStale(false); setSaveError(null); }}>{t('lim_discard')}</button>
               <button
                 type="button"
-                className={btnPrimary}
+                className={cn(btnPrimary, 'h-11')}
                 disabled={!canSave}
                 aria-disabled={!canSave}
                 aria-describedby={blocked ? 'lim-over' : undefined}
@@ -392,7 +392,7 @@ function LimitsEditor({ settings, onReload, seatsDraft }: { settings: AdminSetti
                   <span>{t('lim_suggest', { field: labelOf(relief.field), n: relief.value })}</span>
                   <button
                     type="button"
-                    className={btnGhost}
+                    className={cn(btnGhost, 'h-11')}
                     data-testid="lim-apply"
                     onClick={() => edit(relief.field!, String(relief.value))}
                   >
@@ -485,7 +485,7 @@ function LimitField({
       >
         {(p) => (
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" aria-label={t('lim_dec', { field: meta.label })} disabled={readOnly || atMin} onClick={() => onEdit(field, String(Math.max(bound.min, (n ?? bound.min) - 1)))} className={cn(btnGhost, 'h-10 w-10 px-0 text-[1.1rem]')}>−</button>
+            <button type="button" aria-label={t('lim_dec', { field: meta.label })} disabled={readOnly || atMin} onClick={() => onEdit(field, String(Math.max(bound.min, (n ?? bound.min) - 1)))} className={cn(btnGhost, 'h-11 w-11 px-0 text-[1.1rem]')}>−</button>
             <Input
               {...p}
               aria-describedby={[p['aria-describedby'], errId].filter(Boolean).join(' ') || undefined}
@@ -499,11 +499,11 @@ function LimitField({
               className="w-28 text-center tabular-nums"
               data-testid={`lim-input-${field}`}
             />
-            <button type="button" aria-label={t('lim_inc', { field: meta.label })} disabled={readOnly || atMax} onClick={() => onEdit(field, String(Math.min(bound.max, (n ?? bound.min) + 1)))} className={cn(btnGhost, 'h-10 w-10 px-0 text-[1.1rem]')}>+</button>
+            <button type="button" aria-label={t('lim_inc', { field: meta.label })} disabled={readOnly || atMax} onClick={() => onEdit(field, String(Math.min(bound.max, (n ?? bound.min) + 1)))} className={cn(btnGhost, 'h-11 w-11 px-0 text-[1.1rem]')}>+</button>
             <span className="text-[0.8rem] text-muted">{meta.unit}</span>
             <button
               type="button"
-              className={cn(btnGhost, 'h-10')}
+              className={cn(btnGhost, 'h-11')}
               disabled={readOnly || n === defaults}
               aria-label={t('lim_reset_field', { field: meta.label })}
               onClick={() => onEdit(field, String(defaults))}
@@ -609,7 +609,7 @@ function PreviewPanel({
       {error ? (
         <div className="flex flex-col items-start gap-2" data-testid="lim-preview-error">
           <ProblemAlert problem={error} className="mb-0!" />
-          <button type="button" className={btnGhost} onClick={onRetry}>{t('lim_retry')}</button>
+          <button type="button" className={cn(btnGhost, 'h-11')} onClick={onRetry}>{t('lim_retry')}</button>
         </div>
       ) : null}
       {preview && status ? (
