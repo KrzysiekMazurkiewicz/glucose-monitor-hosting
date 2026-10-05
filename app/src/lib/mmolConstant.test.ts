@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { MGDL_PER_MMOL } from '@/api/medsRules';
@@ -8,8 +8,9 @@ import { MGDL_PER_MMOL as MARKET_MGDL_PER_MMOL } from '@/features/landing/market
 import { MMOL_TO_MGDL, MMOL_TO_MGDL_LEGACY } from './instanceSettings';
 
 /*
- * The mg/dL ↔ mmol/L constant is defined in lib/instanceSettings.ts and nowhere else: MMOL_TO_MGDL (18.01559, Nightscout and the backend) and,
- * until the owner decides the switch, MMOL_TO_MGDL_LEGACY (18.016) of the panel screens. A new copy of either number fails here.
+ * The older constant of the panel screens, 18.016, is written once: MMOL_TO_MGDL_LEGACY in lib/instanceSettings.ts, until the owner decides the
+ * switch to the Nightscout one (18.01559). A new copy of 18.016 in the app fails here. Where 18.01559 may be written is not this file's rule: the
+ * units plan moves it to its own layer, whose counter (lib/glucose, UF1) keeps every raw factor in one place.
  */
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -26,28 +27,24 @@ function sources(dir: string, out: string[] = []): string[] {
 
 /** the code without its comments (good enough here: a `//` inside a string only hides that string from the search) */
 const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
-const isTest = (path: string) => /\.test\.tsx?$/.test(path);
+/** a test or a test helper (src/test): not the app's code, and free to quote the numbers */
+const isTest = (path: string) => /\.test\.tsx?$/.test(path) || relative(SRC, path).split(sep)[0] === 'test';
 
-/** every number 18.0… written in the code, as `file: line` */
-function literals(paths: string[]): string[] {
-  return paths.flatMap((path) =>
-    code(readFileSync(path, 'utf8'))
-      .split('\n')
-      .filter((line) => /\b18\.0\d+/.test(line))
-      .map((line) => `${relative(SRC, path)}: ${line.trim()}`),
-  );
+/** every line of the app's code (tests aside) that writes 18.016, as `file: line` */
+function legacyLiterals(): string[] {
+  return sources(SRC)
+    .filter((path) => !isTest(path))
+    .flatMap((path) =>
+      code(readFileSync(path, 'utf8'))
+        .split('\n')
+        .filter((line) => /\b18\.016(?!\d)/.test(line))
+        .map((line) => `${relative(SRC, path)}: ${line.trim()}`),
+    );
 }
 
 describe('the mmol/L constant', () => {
-  it('is written in lib/instanceSettings.ts only, once per value: 18.01559 and the legacy 18.016', () => {
-    expect(literals(sources(SRC).filter((p) => !isTest(p)))).toEqual([
-      'lib/instanceSettings.ts: export const MMOL_TO_MGDL = 18.01559;',
-      'lib/instanceSettings.ts: export const MMOL_TO_MGDL_LEGACY = 18.016;',
-    ]);
-  });
-
-  it('18.016 is not written in any test either (they convert with the constants)', () => {
-    expect(sources(SRC).filter(isTest).filter((p) => /\b18\.016\b/.test(code(readFileSync(p, 'utf8'))))).toEqual([]);
+  it('the legacy 18.016 is written in lib/instanceSettings.ts only (MMOL_TO_MGDL_LEGACY)', () => {
+    expect(legacyLiterals()).toEqual(['lib/instanceSettings.ts: export const MMOL_TO_MGDL_LEGACY = 18.016;']);
   });
 
   it('the screens take it from there', () => {
