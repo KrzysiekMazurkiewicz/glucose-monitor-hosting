@@ -71,6 +71,10 @@ export class StripePaymentProvider implements PaymentProvider {
         line_items: [line],
         ...(coupon ? { discounts: [{ coupon: coupon.id }] } : {}),
         allowed_payment_method_types: [i.method] satisfies Allowed, // karta (w tym Apple Pay/Google Pay) = 'card'; BLIK cykliczny tylko przy BLIK_RECURRING_ENABLED
+        // Dane do faktury (firma, NIP, adres) zbiera Stripe: pole „kupuję jako firma” w Checkout, zapis w kliencie Stripe i na fakturze, bez kopii u nas.
+        // Klient jest już założony (ensureCustomer), więc Stripe wymaga customer_update.name = auto, żeby mieć gdzie zapisać nazwę firmy. Tylko karta:
+        // BLIK i P24 to płatności konsumenckie (jednorazowe, bez pola NIP).
+        ...(i.method === 'card' ? { tax_id_collection: { enabled: true }, customer_update: { name: 'auto', address: 'auto' } } : {}),
         subscription_data: { metadata: meta },
       } as Stripe.Checkout.SessionCreateParams;
     } else {

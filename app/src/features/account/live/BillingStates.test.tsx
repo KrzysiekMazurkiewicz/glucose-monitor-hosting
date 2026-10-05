@@ -118,6 +118,15 @@ describe('Plan & invoices: the person card in every state', () => {
       document.body.innerHTML = '';
     }
   });
+
+  it('says how to get an invoice for a company: the details are entered at the card payment (collected by the payment provider), changes go to support', async () => {
+    await open({});
+    const note = await screen.findByTestId('billing-vat-note');
+    expect(note).toHaveTextContent('I’m purchasing as a business');
+    expect(note).toHaveTextContent('does not change invoices already issued');
+    expect(note).not.toHaveTextContent('{email}');
+    expect(note).not.toHaveTextContent('not supported yet');
+  });
 });
 
 describe('Plan & invoices: changing the payment method (automatic renewal)', () => {

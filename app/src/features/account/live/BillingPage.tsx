@@ -248,7 +248,7 @@ export function BillingPage() {
               </table>
             </div>
           )}
-          <p className="m-0 text-[0.8rem] text-muted">{b.vatNote}</p>
+          <p className="m-0 text-[0.8rem] text-muted" data-testid="billing-vat-note">{fill(b.vatNote, { email: config.supportEmail })}</p>
         </section>
       </div>
       {pay.node}
