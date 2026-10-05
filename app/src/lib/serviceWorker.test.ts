@@ -107,6 +107,40 @@ describe('public/sw.js', () => {
     expect(open.opened).toEqual([]);
   });
 
+  it('a tap on a window that cannot be navigated or focused still ends in the app: it opens in a new window (QA F5)', async () => {
+    const calls: string[] = [];
+    const refusing = { url: 'https://app.example.test/dashboard', navigate: async () => { throw new Error('Cannot navigate'); }, focus: async () => { calls.push('focus-open'); } };
+    const failedNavigate = loadWorker({ windows: [refusing] });
+    await failedNavigate.fire('notificationclick', clickEvent(ALERT));
+    expect(failedNavigate.opened).toEqual(['https://app.example.test/dashboard/today']);
+
+    const focusFails = loadWorker({ windows: [{ url: 'https://app.example.test/dashboard', navigate: async () => ({ focus: async () => { throw new Error('closed meanwhile'); } }), focus: async () => undefined }] });
+    await focusFails.fire('notificationclick', clickEvent(ALERT));
+    expect(focusFails.opened).toEqual(['https://app.example.test/dashboard/today']);
+
+    // a client without navigate(): plain focus, no new window
+    const plain = loadWorker({ windows: [{ url: 'https://app.example.test/dashboard', focus: async () => { calls.push('focus-plain'); } }] });
+    await plain.fire('notificationclick', clickEvent(ALERT));
+    expect(plain.opened).toEqual([]);
+    expect(calls).toEqual(['focus-plain']);
+  });
+
+  it('a tap opens only pages of this app: a foreign, protocol-relative or unparsable url in the payload falls back to /dashboard (QA F5)', async () => {
+    for (const url of ['https://evil.example/phish', '//evil.example/phish', 'javascript:alert(1)', 'http://app.example.test.evil.example/', 'https://app.example.test:8443/dashboard']) {
+      const w = loadWorker();
+      await w.fire('notificationclick', clickEvent({ ...ALERT, url }));
+      expect(w.opened, url).toEqual(['https://app.example.test/dashboard']);
+    }
+    // the same applies to the notification that confirms a button ("Saved"): its own tap goes through the same check
+    const w = loadWorker();
+    await w.fire('notificationclick', clickEvent({ ...ALERT, url: 'https://evil.example/x' }, 'ack'));
+    expect((w.shown.at(-1)!.options.data as { url: string }).url).toBe('https://app.example.test/dashboard');
+    // own pages, relative or absolute, are kept
+    const own = loadWorker();
+    await own.fire('notificationclick', clickEvent({ ...ALERT, url: '/dashboard/alerts?i=1#x' }));
+    expect(own.opened).toEqual(['https://app.example.test/dashboard/alerts?i=1#x']);
+  });
+
   it('a button without a token in the payload falls back to opening the app', async () => {
     const w = loadWorker();
     await w.fire('notificationclick', clickEvent({ kind: 'note', url: '/dashboard' }, 'ack'));
