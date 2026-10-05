@@ -44,6 +44,8 @@ export interface MockAlerts {
   telegram?: boolean;
   /** the server has SMS (Twilio); missing = yes (Web Push: `db.pushOff`) */
   sms?: boolean;
+  /** demo / tests: the server's Twilio variables are incomplete or invalid (together with `sms: false`; Web Push: `db.pushMisconfigured`) */
+  smsMisconfigured?: boolean;
   /** SMS sent this month (the plan limit in the demo is 100) */
   smsUsed?: number;
 }

@@ -122,6 +122,19 @@ describe('Notifications – channels (/dashboard/alerts)', () => {
     expect(within(card).queryByTestId('alerts-push-enable')).not.toBeInTheDocument();
   });
 
+  it('push and SMS: a server whose variables are incomplete says "Channel X: incomplete server configuration" (not "not enabled yet"), the other channels stay usable (QA Q14)', async () => {
+    await setupI18n('pl');
+    fakePushBrowser();
+    renderApp('/dashboard/alerts', makeApi((db) => { seedCustomer(db); db.pushOff = true; db.pushMisconfigured = true; db.alerts = { ...(db.alerts ?? { rules: {}, quiet: {}, recipients: [], history: [] }), sms: false, smsMisconfigured: true }; }));
+    const push = await screen.findByTestId('alerts-push-misconfigured', {}, { timeout: 5000 });
+    expect(push).toHaveTextContent('Kanał push: niepełna konfiguracja serwera');
+    expect(screen.queryByTestId('alerts-push-off')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('alerts-push-enable')).not.toBeInTheDocument();
+    expect(screen.getByTestId('alerts-sms-misconfigured')).toHaveTextContent('Kanał SMS: niepełna konfiguracja serwera');
+    expect(screen.queryByTestId('alerts-sms-off')).not.toBeInTheDocument();
+    expect(screen.getByTestId('alerts-add-recipient-open')).toBeEnabled(); // reszta panelu działa
+  });
+
   it('push: denied permission is shown and nothing is saved', async () => {
     await setupI18n('pl');
     const user = userEvent.setup();

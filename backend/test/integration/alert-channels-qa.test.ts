@@ -464,3 +464,47 @@ describe('Q18: urządzenie push z kluczem, który nie jest punktem P-256', () =>
     expect((await h.ctx.db.query('SELECT count(*)::int AS n FROM push_subscriptions WHERE account_id=$1', [a.accountId])).rows[0].n).toBe(0);
   });
 });
+
+describe('Q14: kanał opcjonalny z błędną konfiguracją nie zatrzymuje serwera', () => {
+  const smsPost = (hh: Harness, params: Record<string, string>, sig: string) => hh.app.inject({ method: 'POST', url: '/v1/webhooks/twilio/sms', payload: new URLSearchParams(params).toString(), headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-twilio-signature': sig } });
+
+  it('niepełne PUSH_VAPID_* i literówka w TWILIO_ACCOUNT_SID: serwer startuje, panel mówi „niepełna konfiguracja”, push i SMS są niedostępne, a alarm idzie Telegramem', async () => {
+    h = await createHarness({ env: { ...CHANNELS_ENV, PUSH_VAPID_PRIVATE_KEY: '', TWILIO_ACCOUNT_SID: 'AC123' } });
+    expect(h.ctx.config.channelIssues).toEqual({
+      push: { problem: 'incomplete', variables: ['PUSH_VAPID_PRIVATE_KEY'] },
+      sms: { problem: 'invalid', variables: ['TWILIO_ACCOUNT_SID'] },
+    });
+    const a = await trial(h);
+    const channels = (await h.api('GET', '/v1/me/alerts', { token: a.token })).json.channels;
+    expect(channels.push).toEqual({ available: false, misconfigured: true, publicKey: null, devices: 0 });
+    expect(channels.sms).toMatchObject({ available: false, misconfigured: true });
+    expect((await h.api('GET', '/v1/me/onboarding', { token: a.token })).json.channels).toMatchObject({ push: false, sms: false });
+    // push: 409 (jak serwer bez kluczy), webhook Twilio: bez tokenu nie da się zweryfikować podpisu = 400
+    expect((await h.api('PUT', '/v1/me/push-subscriptions', { token: a.token, body: { endpoint: 'https://fcm.googleapis.com/fcm/send/x', keys: { p256dh: generateVapidKeys().publicKey, auth: 'a'.repeat(22) } } })).json.code).toBe('push_not_configured');
+    const reply = { MessageSid: 'SMx', From: '+48600100200', Body: '1' };
+    expect((await smsPost(h, reply, twilioSignature(TEST_TWILIO_TOKEN, 'https://api.example.test/v1/webhooks/twilio/sms', reply))).statusCode).toBe(400);
+    // reszta działa: Telegram dostaje alarm
+    await joinTelegram(h, a.token, '111', 'Kamil');
+    expect((await rules(h, a.token, a.q, onlyUrgentLow({ sms: true, push: true }))).status).toBe(200);
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    expect(alarmsTo(h, '111')).toHaveLength(1);
+    expect(h.sms.sent).toEqual([]);
+    expect(h.push.sent).toEqual([]);
+  });
+
+  it('błędny PUBLIC_API_URL wyłącza SMS (podpis webhooków liczy się z tego adresu), a push zostaje; poprawna konfiguracja nie ma „misconfigured”', async () => {
+    h = await createHarness({ env: { ...CHANNELS_ENV, PUBLIC_API_URL: 'api.example.test' } });
+    const a = await trial(h);
+    const channels = (await h.api('GET', '/v1/me/alerts', { token: a.token })).json.channels;
+    expect(channels.sms).toMatchObject({ available: false, misconfigured: true });
+    expect(channels.push).toMatchObject({ available: true, misconfigured: false });
+    await h.close();
+    h = await createHarness({ env: CHANNELS_ENV });
+    const b = await trial(h);
+    const ok = (await h.api('GET', '/v1/me/alerts', { token: b.token })).json.channels;
+    expect(ok.sms).toMatchObject({ available: true, misconfigured: false });
+    expect(ok.push).toMatchObject({ available: true, misconfigured: false });
+  });
+});

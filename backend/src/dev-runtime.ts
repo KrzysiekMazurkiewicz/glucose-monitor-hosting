@@ -44,7 +44,7 @@ export interface DevBuilt {
  * Bezpieczeństwo: odmowa startu przy NODE_ENV=production.
  */
 export function buildDevFromEnv(env: Record<string, string | undefined> = process.env): DevBuilt {
-  const config = loadConfig(env, log('warn'));
+  const config = loadConfig(env, log('warn'), log('error'));
   if (config.env === 'production') {
     // Wyjątek wyłącznie dla stagingu w zaufanej sieci: jawna zgoda + własny sekret webhooka (domyślny `whsec_fake_test_secret` jest publicznie znany).
     if (!config.allowFakesInProduction) throw new Error('DEV_FAKES / --fakes is refused when NODE_ENV=production (fake payments and runtime are for local development only; staging in a trusted network: ALLOW_FAKES_IN_PRODUCTION=true)');

@@ -2006,9 +2006,9 @@ export interface AlertsDto {
     telegram: { available: boolean; bot: string | null };
     email: string | null;
     /** SMS this month against the plan's limit; `exhausted` = SMS skipped until `resetsAt`, the alarm goes by the free channels */
-    sms: { available: boolean; used: number; limit: number; exhausted: boolean; resetsAt: string | null };
-    /** Web Push: `available` = the server has both VAPID keys (an alarm really goes out); `publicKey` = applicationServerKey for PushManager.subscribe; `devices` = devices of the account with a push subscription (PUT /v1/me/push-subscriptions) */
-    push: { available: boolean; publicKey: string | null; devices: number };
+    sms: { available: boolean; /** the server's SMS variables (TWILIO_*, PUBLIC_API_URL) are incomplete or invalid: the channel is off, the server runs ("Channel SMS: incomplete server configuration") */ misconfigured: boolean; used: number; limit: number; exhausted: boolean; resetsAt: string | null };
+    /** Web Push: `available` = the server has both VAPID keys (an alarm really goes out); `misconfigured` = PUSH_VAPID_* are incomplete or invalid (channel off, server runs); `publicKey` = applicationServerKey for PushManager.subscribe; `devices` = devices of the account with a push subscription (PUT /v1/me/push-subscriptions) */
+    push: { available: boolean; misconfigured: boolean; publicKey: string | null; devices: number };
   };
   recipients: AlertRecipientDto[];
   items: AlertPersonDto[];

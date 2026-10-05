@@ -90,8 +90,16 @@ because of that.
 | `TWILIO_FROM` | orchestrator | default sender (E.164 or alphanumeric) |
 | `TWILIO_SENDERS` | orchestrator | sender per data region, `eu-central=+48…,us-east=+1…`; until P14 the region comes from the number prefix (`+1` → us-east) |
 | `SMS_MONTHLY_LIMITS` | API, orchestrator | per plan id; default `trial=100,standard=30,plus=100`. **Reminder before turning Twilio on: set it** (recommendation for the trial plan: 10-20, e.g. `trial=15,standard=30,plus=100`), because the SMS of trial accounts are paid by the company; the real cost per delivery is stored (`alert_deliveries.cost_micros`, from the Twilio status webhook), so it can be counted after a week of staging |
-| `PUSH_VAPID_PUBLIC_KEY`, `PUSH_VAPID_PRIVATE_KEY`, `PUSH_VAPID_SUBJECT` | API (public key to the browser), orchestrator (signing) | all three or none (a partial set refuses to start: the public key alone would let browsers subscribe devices the server never uses); none = push unavailable (409 `push_not_configured`); **changing the pair invalidates every subscription** |
-| `PUBLIC_API_URL` | API, orchestrator | Twilio webhooks and the push action URL; default `APP_URL` |
+| `PUSH_VAPID_PUBLIC_KEY`, `PUSH_VAPID_PRIVATE_KEY`, `PUSH_VAPID_SUBJECT` | API (public key to the browser), orchestrator (signing) | all three, each in its format (the public key alone would let browsers subscribe devices the server never uses); an incomplete or malformed set switches push off but does **not** stop the start (see below); none = push unavailable (409 `push_not_configured`); **changing the pair invalidates every subscription** |
+| `PUBLIC_API_URL` | API, orchestrator | Twilio webhooks and the push action URL; default `APP_URL`; must start with `http://` or `https://`, otherwise it falls back to `APP_URL` and SMS is switched off (the webhook signature is computed from this address) |
+
+**An optional channel never stops the start (fail-safe).** An incomplete or malformed configuration of push (`PUSH_VAPID_*`) or SMS (`TWILIO_ACCOUNT_SID` = `AC` + 32 hex characters,
+`TWILIO_AUTH_TOKEN`, a sender in `TWILIO_FROM` / `TWILIO_SENDERS`, `PUBLIC_API_URL`) used to throw at start: API and orchestrator in a crash loop (`restart: unless-stopped`) meant no
+alarm on any channel, Telegram included. Now the channel is unavailable (push: 409 `push_not_configured`; SMS: nothing is sent, the webhooks answer 400 because there is no token),
+the process logs ONE error per channel with the variable NAMES only (`{ channel, problem: incomplete | invalid, variables: [...] }`, never a value; look for
+`optional channel … is disabled` in `docker logs` of the API and the orchestrator right after a restart), and the panel says "Channel push / SMS: incomplete server configuration"
+(`GET /v1/me/alerts` → `channels.push.misconfigured` / `channels.sms.misconfigured`). The alarm goes through the other channels. After fixing `.env`: restart the API and the orchestrator
+and check that the log line is gone.
 
 Generate VAPID keys once: `node -e "import('./dist/src/infra/web-push.js').then(m=>console.log(m.generateVapidKeys()))"` (after `npm run build`)
 or `npx web-push generate-vapid-keys`. The service worker's buttons call `<PUBLIC_API_URL>/v1/alerts/act` from the app origin: keep the API
@@ -154,7 +162,7 @@ fragmentu adresu (`#token=…`), więc nie trafia do access-logów ani do Refere
 (`alert_deliveries`) – widać je w historii i na kafelku Start. SMS nie niesie wartości glikemii, kosztuje i ma limit miesięczny z planu
 (`SMS_MONTHLY_LIMITS`, domyślnie trial 100 / standard 30 / plus 100; przed włączeniem Twilio ustaw go świadomie, rekomendacja dla trialu to 10–20, bo SMS-y
 kont próbnych idą na koszt firmy); po wyczerpaniu alarm idzie kanałami bezpłatnymi, a panel pokazuje komunikat. Konfiguracja: `TWILIO_*`,
-`PUSH_VAPID_*`, `PUBLIC_API_URL` (tabela wyżej); webhook Twilio dla numeru: `POST <PUBLIC_API_URL>/v1/webhooks/twilio/sms`. Push z PWA nie
+`PUSH_VAPID_*`, `PUBLIC_API_URL` (tabela wyżej; niepełny albo błędny zestaw nie zatrzymuje startu: kanał jest niedostępny, błąd w logu zawiera same nazwy zmiennych, a panel pokazuje „Kanał X: niepełna konfiguracja serwera”); webhook Twilio dla numeru: `POST <PUBLIC_API_URL>/v1/webhooks/twilio/sms`. Push z PWA nie
 przebija na iPhonie „Nie przeszkadzać” – panel to pokazuje i kieruje do SMS / eskalacji (P6).
 Wysyła wyłącznie orchestrator (bot, Twilio, klucz VAPID); API zapisuje akcje z SMS, push i e-maila oraz test z panelu, a edycje kopii w Telegramie, notki
 „X zajmuje się” i sam test wysyła orchestrator z kolejki w najbliższym ticku (`alert_followups`, `flushFollowups`).

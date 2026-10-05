@@ -463,8 +463,9 @@ export async function getAlerts(ctx: Ctx, accountId: string) {
     channels: {
       telegram: { available: !!ctx.config.telegram.bot, bot: ctx.config.telegram.bot },
       email: acc?.email ?? null,
-      sms: { available: !!sms, used: sms?.used ?? 0, limit: sms?.limit ?? 0, exhausted: !!sms && sms.used >= sms.limit, resetsAt: sms?.resetsAt ?? null },
-      push: { available: pushCanSend(ctx.config), publicKey: pushCanSend(ctx.config) ? ctx.config.push.publicKey : null, devices: await countPushDevices(ctx, accountId) },
+      // `misconfigured`: zmienne kanału w env są niepełne albo błędne (QA Q14): kanał jest wtedy niedostępny, a panel mówi dlaczego
+      sms: { available: !!sms, misconfigured: !!ctx.config.channelIssues.sms, used: sms?.used ?? 0, limit: sms?.limit ?? 0, exhausted: !!sms && sms.used >= sms.limit, resetsAt: sms?.resetsAt ?? null },
+      push: { available: pushCanSend(ctx.config), misconfigured: !!ctx.config.channelIssues.push, publicKey: pushCanSend(ctx.config) ? ctx.config.push.publicKey : null, devices: await countPushDevices(ctx, accountId) },
     },
     recipients,
     items: await Promise.all(list.map((p) => personView(ctx, p))),

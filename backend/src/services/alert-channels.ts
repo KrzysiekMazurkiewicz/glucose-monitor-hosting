@@ -67,7 +67,7 @@ export function smsSenderFor(config: Pick<AppConfig, 'sms'>, to: string): string
 }
 
 export const smsAvailable = (config: Pick<AppConfig, 'sms'>) => !!config.sms.accountSid && !!config.sms.authToken && Object.keys(config.sms.senders).length > 0;
-/** alarm może wyjść push-em: komplet VAPID (klucz publiczny, prywatny i nadawca; loadConfig nie przepuszcza zestawu częściowego) */
+/** alarm może wyjść push-em: komplet VAPID (klucz publiczny, prywatny i nadawca; loadConfig wyłącza kanał przy zestawie częściowym albo błędnym, `config.channelIssues.push`) */
 export const pushCanSend = (config: Pick<AppConfig, 'push'>) => !!config.push.publicKey && !!config.push.privateKey && !!config.push.subject;
 
 /**

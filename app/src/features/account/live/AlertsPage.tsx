@@ -431,7 +431,9 @@ function PushCard({ d, A, onChanged }: { d: AlertsDto; A: AlertsText; onChanged:
   return (
     <div className="flex flex-col gap-2 border-t border-border pt-3" data-testid="alerts-push">
       <span className="flex items-center gap-2 text-[0.9rem] font-bold"><Smartphone aria-hidden="true" className="h-4 w-4 text-primary" />{A.pushH}{push.devices ? <span className="font-normal text-muted">· {fill(A.pushDevices, { n: push.devices })}</span> : null}</span>
-      {!push.available ? <p className="m-0 text-[0.85rem] text-muted" data-testid="alerts-push-off">{A.pushOff}</p> : !support.ok ? <p className="m-0 text-[0.85rem] text-muted" data-testid="alerts-push-unsupported">{A.pushUnsupported}</p> : (
+      {!push.available ? (push.misconfigured
+        ? <p className="m-0 rounded-lg border border-warn bg-warn-bg px-3 py-2 text-[0.8rem]" role="status" data-testid="alerts-push-misconfigured">{A.pushMisconfigured}</p>
+        : <p className="m-0 text-[0.85rem] text-muted" data-testid="alerts-push-off">{A.pushOff}</p>) : !support.ok ? <p className="m-0 text-[0.85rem] text-muted" data-testid="alerts-push-unsupported">{A.pushUnsupported}</p> : (
         <>
           <p className="m-0 text-[0.85rem] text-muted">{A.pushP}</p>
           <div className="flex flex-wrap items-center gap-2">
@@ -543,7 +545,9 @@ function Channels({ d, A, lang, onChanged }: { d: AlertsDto; A: AlertsText; lang
       <PushCard d={d} A={A} onChanged={onChanged} />
       <div className="flex flex-col gap-1 border-t border-border pt-3" data-testid="alerts-sms">
         <span className="flex items-center gap-2 text-[0.9rem] font-bold"><MessageSquare aria-hidden="true" className="h-4 w-4 text-primary" />{A.smsH}</span>
-        {!sms?.available ? <span className="text-[0.8rem] text-muted" data-testid="alerts-sms-off">{A.smsOff}</span> : (
+        {!sms?.available ? (sms?.misconfigured
+          ? <span className="rounded-lg border border-warn bg-warn-bg px-3 py-2 text-[0.8rem]" role="status" data-testid="alerts-sms-misconfigured">{A.smsMisconfigured}</span>
+          : <span className="text-[0.8rem] text-muted" data-testid="alerts-sms-off">{A.smsOff}</span>) : (
           <>
             <span className={cn('text-[0.8rem]', sms.exhausted ? 'font-semibold text-warn' : 'text-muted')} data-testid="alerts-sms-usage">{sms.exhausted && sms.resetsAt ? fill(A.smsExhausted, { date: date.format(new Date(sms.resetsAt)) }) : fill(A.smsUsage, { used: sms.used, limit: sms.limit })}</span>
             <span className="text-[0.75rem] text-muted">{A.smsNoValue}</span>

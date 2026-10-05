@@ -241,6 +241,8 @@ export interface Db {
   push?: { endpoint: string; device: string | null; createdAt: string }[];
   /** demo / tests: the server has no VAPID keys (GET /me/onboarding pushPublicKey=null; the app step counts the standalone mode) */
   pushOff?: boolean;
+  /** demo / tests: PUSH_VAPID_* are incomplete or invalid (with `pushOff`): the panel says "Channel push: incomplete server configuration" */
+  pushMisconfigured?: boolean;
 }
 
 /** US and CA are mapped to the `us-east` region, which is `preparing` (migration 037) */
