@@ -243,6 +243,19 @@ describe('BackupReadiness – the off-device copy row', () => {
     expect(screen.getByTestId('backups-component-offsite-failure')).toHaveTextContent('kod: future_class_9');
   });
 
+  it.each([
+    ['pl', ['zniknął z magazynu', 'niczego nie zapisał', 'kosza Drive', 'zezwól na nowe repozytorium', 'backend/docs/OFFSITE-GOOGLE-DRIVE.md', 'sekcja 6', '§13']],
+    ['en', ['gone from the store', 'wrote nothing', 'Drive trash', 'allow a new repository on purpose', 'backend/docs/OFFSITE-GOOGLE-DRIVE.md', 'section 6', 'section 13']],
+    ['de', ['aus dem Speicher verschwunden', 'nichts geschrieben', 'Drive-Papierkorb', 'neues Repository bewusst erlauben', 'backend/docs/OFFSITE-GOOGLE-DRIVE.md', 'Abschnitt 6', 'Abschnitt 13']],
+  ])('%s: a lost repository (repo_missing) has a text of its own: the Drive trash, the guide and the runbook, not the bare code', (lang, parts) => {
+    expect(OFFSITE_FAILURE_CLASSES as readonly string[]).toContain('repo_missing');
+    render(<BackupReadiness d={failed('repo_missing')} lang={lang} />);
+    const row = screen.getByTestId('backups-component-offsite-failure');
+    for (const piece of parts) expect(row).toHaveTextContent(piece);
+    expect(row).not.toHaveTextContent('repo_missing');
+    expect(row).not.toHaveTextContent(/kod:|code:|Code:/);
+  });
+
   it('policy_eval_failed is gone from the classes (the container no longer writes it); an old one is tolerated and shown by its code', () => {
     expect(OFFSITE_FAILURE_CLASSES as readonly string[]).not.toContain('policy_eval_failed');
     for (const lang of ['pl', 'en', 'de']) expect(Object.keys(backupReadinessText(lang).failure)).not.toContain('policy_eval_failed');
