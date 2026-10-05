@@ -2,21 +2,33 @@ import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, makeProblem } from '@/api/problem';
+import type { Db } from '@/api/mock/db';
 import type { MockApi } from '@/api/mock/mockApi';
 import i18n from '@/i18n';
 import { clearCachedPlans } from '@/features/pricing/plansCache';
-import { makeApi, renderApp, setupI18n } from '@/test/render';
+import { makeApi as makeMockApi, renderApp as renderMockApp, setupI18n } from '@/test/render';
+import { COUNTRY_HINT_KEY } from './countryHint';
 import { resetMarketStore } from './marketStore';
+
+/**
+ * The mock visitor is in Poland unless told otherwise (`flags.countryHint`, RL2). These tests pick the market themselves (the browser
+ * language, `?country=`, an address, `hint()`), so by default the API here cannot place the visitor.
+ */
+const makeApi = (prepare?: (db: Db) => void) =>
+  makeMockApi((db) => {
+    db.flags.countryHint = null;
+    prepare?.(db);
+  });
+const renderApp = (route: string, api: MockApi = makeApi(), ...rest: [keepStorage?: boolean, mode?: 'mock' | 'http']) => renderMockApp(route, api, ...rest);
 
 /** the browser's language list (jsdom reports en-US, which is a real market: Dexcom first, DMMP) */
 function browser(...languages: string[]) {
   Object.defineProperty(window.navigator, 'languages', { value: languages, configurable: true });
   Object.defineProperty(window.navigator, 'language', { value: languages[0], configurable: true });
 }
-/** GET /v1/plans answers with this country hint (what CF-IPCountry gives the backend) */
+/** GET /v1/country/hint answers with this country (what CF-IPCountry gives the backend); returns the spy, to count the requests */
 function hint(api: MockApi, country: string | null) {
-  const real = api.getPlans.bind(api);
-  vi.spyOn(api, 'getPlans').mockImplementation(async (o) => ({ ...(await real(o)), suggestedCountry: country }));
+  return vi.spyOn(api, 'getCountryHint').mockResolvedValue({ country, source: country ? 'ip' : null });
 }
 const disclaimers = () => screen.getAllByTestId('disclaimer').map((d) => d.getAttribute('data-disclaimer'));
 
@@ -319,6 +331,32 @@ describe('one market for the whole shell: the landing page, the migration page a
     renderApp('/', api);
     await waitFor(() => expect(document.querySelector('section[data-market="US"]')).not.toBeNull());
     expect(disclaimers()).toEqual(['us', 'us']);
+  });
+
+  it('the shell asks the API for the country once and keeps the answer for five minutes: the next page does not ask again', async () => {
+    browser('en-US', 'en');
+    const api = makeApi();
+    const asked = hint(api, 'DE');
+    renderApp('/migrate', api);
+    await waitFor(() => expect(disclaimers()).toEqual(['eu', 'eu']));
+    cleanup();
+    renderApp('/terms', api, true); // the next page of the same tab: its sessionStorage stays
+    await waitFor(() => expect(disclaimers()).toEqual(['eu']));
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(window.sessionStorage.getItem(COUNTRY_HINT_KEY) ?? 'null')).toMatchObject({ country: 'DE' });
+  });
+
+  it('a country hint that cannot be had changes nothing and shows nothing: the page falls back to the language market, with no error', async () => {
+    browser('en-GB', 'en');
+    const api = makeApi();
+    const asked = vi.spyOn(api, 'getCountryHint').mockRejectedValue(new ApiError(makeProblem('rate_limited', 429, 'Too many requests')));
+    renderApp('/', api);
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    expect(await screen.findByTestId('hero-value')).toHaveTextContent('7.9'); // the en-GB browser: mmol/L
+    expect(disclaimers()).toEqual(['eu', 'eu']);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText('Something went wrong')).toBeNull();
+    expect(window.sessionStorage.getItem(COUNTRY_HINT_KEY)).toBeNull(); // no answer is not remembered
   });
 
   it('a language address with one region fixes the market: /pl is Poland, /de is Germany, whatever the IP says (a crawler from the US sees the same page)', async () => {

@@ -4,7 +4,7 @@ import type { PlansCatalogDto } from '@/api/types';
 import { LAST_KNOWN_PLANS } from './lastKnownPlans';
 import { PLANS_CACHE_KEY, PLANS_TTL_MS, clearCachedPlans, isFresh, loadPlans, readCachedPlans, writeCachedPlans } from './plansCache';
 
-const live: PlansCatalogDto = { suggestedCurrency: 'PLN', suggestedCountry: 'PL', items: [{ ...LAST_KNOWN_PLANS.items[1]!, name: 'Standard (live)' }] };
+const live: PlansCatalogDto = { suggestedCurrency: 'PLN', items: [{ ...LAST_KNOWN_PLANS.items[1]!, name: 'Standard (live)' }] };
 const problem = new ApiError(makeProblem('rate_limited', 429, 'Too many requests'));
 
 beforeEach(() => {

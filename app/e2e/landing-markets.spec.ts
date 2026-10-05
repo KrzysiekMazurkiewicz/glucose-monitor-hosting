@@ -32,6 +32,17 @@ test.describe('landing page per market', () => {
     await noHorizontalOverflow(page);
   });
 
+  test('the API\'s country hint (the mock visitor is in Poland) is the market of /en, kept five minutes in sessionStorage; a one-region language address and an explicit choice beat it', async ({ page }) => {
+    await page.goto('/en');
+    await expect(page.locator('section[data-market]').first()).toHaveAttribute('data-market', 'PL');
+    await expect(page.getByTestId('pricing-country')).toHaveValue('PL');
+    expect(JSON.parse(await page.evaluate(() => window.sessionStorage.getItem('gh-country-hint') ?? 'null'))).toMatchObject({ country: 'PL' });
+    await page.goto('/de');
+    await expect(page.locator('section[data-market]').first()).toHaveAttribute('data-market', 'DE');
+    await page.goto('/en?country=GB');
+    await expect(page.locator('section[data-market]').first()).toHaveAttribute('data-market', 'GB');
+  });
+
   test('the price block renders prices, never an error, when the API is unreachable (mock "offline" scenario, empty cache)', async ({ page }) => {
     await page.goto('/en');
     await expect(page.getByTestId('plan-card-standard')).toBeVisible();

@@ -154,19 +154,10 @@ describe('GET /v1/plans – podpowiedź waluty', () => {
     expect((await plans({ 'accept-language': 'pl-PL,pl;q=0.9' })).json.suggestedCurrency).toBe('PLN');
     expect((await plans({ 'cf-ipcountry': 'US' }, '?currency=EUR')).json.suggestedCurrency).toBe('EUR');
     expect((await plans({ 'cf-ipcountry': 'XX', 'accept-language': 'pl-PL' })).json.suggestedCurrency).toBe('PLN');
-    // suggestedCountry (P1): kraj do treści per rynek – z CF-IPCountry, inaczej region z Accept-Language, inaczej null
-    expect((await plans({ 'cf-ipcountry': 'PL' })).json.suggestedCountry).toBe('PL');
-    expect((await plans({ 'cf-ipcountry': 'gb' })).json.suggestedCountry).toBe('GB');
-    expect((await plans({ 'cf-ipcountry': 'XX', 'accept-language': 'en-US,en;q=0.9' })).json.suggestedCountry).toBe('US');
-    expect((await plans({ 'cf-ipcountry': 'T1', 'accept-language': 'cs-CZ' })).json.suggestedCountry).toBe('CZ');
-    expect((await plans({ 'accept-language': 'pl' })).json.suggestedCountry).toBeNull();
-    expect((await plans()).json.suggestedCountry).toBeNull();
     expect((await plans({ 'cf-ipcountry': 'T1', 'accept-language': 'pl-PL' })).json.suggestedCurrency).toBe('PLN');
     expect((await plans({ 'cf-ipcountry': 'XX' })).json.suggestedCurrency).toBe('EUR');
     const body = (await plans({ 'cf-ipcountry': 'PL' })).json;
-    // odpowiedź nie powtarza nagłówka ani adresu; jedyne pole o kraju to udokumentowane suggestedCountry
-    expect(JSON.stringify(body)).not.toMatch(/cf-ipcountry/i);
-    expect(JSON.stringify({ ...body, suggestedCountry: undefined })).not.toMatch(/country/i);
+    expect(JSON.stringify(body)).not.toMatch(/cf-ipcountry|country/i);
     const spec = parse(readFileSync(new URL('../../openapi.yaml', import.meta.url), 'utf8'));
     const item = body.items.find((p: { id: string }) => p.id === 'standard');
     expect(Object.keys(item).sort()).toEqual(Object.keys(spec.components.schemas.Plan.properties).sort());

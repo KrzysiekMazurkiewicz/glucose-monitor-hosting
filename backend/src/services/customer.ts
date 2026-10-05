@@ -1,7 +1,7 @@
 import { promoHoldMs, quotePromo, releasePromo, reservePromo, type PromoQuote } from './promo.js';
 import { accessOf,
   assertOrderable, limitRetainedToPeriod, listEntitlements, materializePlanFeatures, offerFromSubscription, pendingFromOffer, publicPlanItems,
-  replacePlanFeatures, resolveOffer, snapshotParams, suggestCountry, suggestCurrency, unlimitRetained, type Currency, type PlanOffer,
+  replacePlanFeatures, resolveOffer, snapshotParams, suggestCurrency, unlimitRetained, type Currency, type PlanOffer,
 } from './plans.js';
 import { randomUUID } from 'node:crypto';
 import type { Ctx } from '../ctx.js';
@@ -109,10 +109,8 @@ export async function billingCapabilities(ctx: Ctx) {
 
 export async function publicPlans(ctx: Ctx, hint: { currency?: Currency; country?: string; acceptLanguage?: string } = {}) {
   const suggestedCurrency = hint.currency ?? suggestCurrency(hint.country, hint.acceptLanguage);
-  // kraj dla treści per rynek na stronie głównej (P1); null, gdy nie da się go odczytać – front wtedy bierze język przeglądarki
-  const suggestedCountry = suggestCountry(hint.country, hint.acceptLanguage);
   const items = await publicPlanItems(ctx.db, ctx.config.freePlanOnlyTestMode, (id) => ctx.payments.purchasablePrice(id));
-  return { suggestedCurrency, suggestedCountry, items };
+  return { suggestedCurrency, items };
 }
 
 export async function subdomainAvailability(ctx: Ctx, raw: string) {

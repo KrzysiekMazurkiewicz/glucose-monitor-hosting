@@ -17,7 +17,6 @@ const standardScreens = everyScreen.filter((k) => !['reports', 'meals', 'shifts'
 
 export const LAST_KNOWN_PLANS: PlansCatalogDto = {
   suggestedCurrency: 'EUR',
-  suggestedCountry: null,
   items: [
     { id: 'trial', name: 'Trial', description: '', tier: 'trial', intervals: [], sortOrder: 0, recommended: false, trialDays: 14, maxInstances: 1, features: [...base, ...screens(standardScreens)], prices: {} },
     {

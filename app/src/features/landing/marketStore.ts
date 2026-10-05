@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import { readCachedPlans } from '@/features/pricing/plansCache';
 import { local } from '@/lib/storage';
+import { clearCountryHint, knownCountryHint } from './countryHint';
 import { normalizeCountry } from './market';
 
 /**
@@ -8,14 +8,14 @@ import { normalizeCountry } from './market';
  * and the footer disclaimer of the app shell agree for the same visitor without a provider:
  *  - the visitor's explicit country choice (the "Prices for" selector, or `?country=XX` in the URL for demos and tests), kept in
  *    localStorage (`gh-country`) like the language;
- *  - the API's country hint (`suggestedCountry` of GET /v1/plans, from CF-IPCountry), kept in memory only (it is re-read from the plans
- *    cache and refreshed by `<MarketHint />`).
+ *  - the API's country hint (`GET /v1/country/hint`, from CF-IPCountry or Accept-Language), kept in memory here; `<MarketHint />` loads it
+ *    and `countryHint.ts` keeps the answer for five minutes in sessionStorage, which is where a fresh page load starts from.
  * Nothing here is sent to the API.
  */
 export const COUNTRY_KEY = 'gh-country';
 
 let override: string | null | undefined;
-/** undefined = not read from the plans cache yet */
+/** undefined = not read from the hint cache yet */
 let suggested: string | null | undefined;
 const listeners = new Set<() => void>();
 
@@ -60,9 +60,9 @@ export function setCountryOverride(country: string | null): void {
   listeners.forEach((l) => l());
 }
 
-/** the API's hint; before the first answer, whatever the plans cache last knew (any age: it is only a hint) */
+/** the API's hint; before the first answer, what the five-minute hint cache still knows (nothing: no hint) */
 export function getSuggestedCountry(): string | null {
-  if (suggested === undefined) suggested = normalizeCountry(readCachedPlans()?.data.suggestedCountry);
+  if (suggested === undefined) suggested = normalizeCountry(knownCountryHint());
   return suggested;
 }
 
@@ -77,6 +77,7 @@ export function setSuggestedCountry(country: string | null | undefined): void {
 export function resetMarketStore(): void {
   override = undefined;
   suggested = undefined;
+  clearCountryHint();
   try {
     local()?.removeItem(COUNTRY_KEY);
   } catch {

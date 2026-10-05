@@ -79,9 +79,9 @@ export function writeCachedPlans(data: PlansCatalogDto, now: number = Date.now()
 }
 
 /**
- * The request in flight, shared by everybody who asks while it runs: the app shell's market hint and the landing page's price block
- * mount together and must not send two requests. Tied to the api object, so a request of another api (another test, another session)
- * is never reused.
+ * The request in flight, shared by everybody who asks while it runs: the landing page's price block and the parts of the page that name
+ * the trial length mount together and must not send two requests. Tied to the api object, so a request of another api (another test,
+ * another session) is never reused.
  */
 let inflight: { api: unknown; request: Promise<PlansCatalogDto> } | null = null;
 

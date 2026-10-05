@@ -122,8 +122,8 @@ export function addressMarket(lang: string | null | undefined): string | null {
  *  2. the language address, when its language has exactly one region in the registry (`/pl` → PL, `/de` → DE): the market of a
  *     language page never depends on who looks at it – a crawler from the US and a reader on holiday see the same page (the approved
  *     i18n plan: "the market never comes from the IP; on the public site it is the market of the language address");
- *  3. the API hint (`suggestedCountry` of GET /v1/plans, from CF-IPCountry) – for addresses without a language or with a multi-region
- *     one (`/`, `/en`);
+ *  3. the API hint (`GET /v1/country/hint`: CF-IPCountry, then the region of Accept-Language) – for addresses without a language or
+ *     with a multi-region one (`/`, `/en`);
  *  4. the UI language when it names a market (pl → PL, de → DE), then the browser languages. 'EU' when nobody knows.
  */
 export function resolveCountry(src: {

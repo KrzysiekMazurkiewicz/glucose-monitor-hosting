@@ -305,13 +305,9 @@ export interface PlanDto {
   prices: PlanPricesDto;
 }
 
-/**
- * GET /v1/plans. `suggestedCurrency` is a hint (country / Accept-Language), not a lock.
- * `suggestedCountry` (ISO 3166-1 alpha-2 or null) drives the market-specific copy of the landing page; older backends omit it.
- */
+/** GET /v1/plans. `suggestedCurrency` is a hint (country / Accept-Language), not a lock. */
 export interface PlansCatalogDto {
   suggestedCurrency: Currency;
-  suggestedCountry?: string | null;
   items: PlanDto[];
 }
 

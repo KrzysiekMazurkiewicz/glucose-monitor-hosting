@@ -294,9 +294,8 @@ export function publicItems(plans: CatalogPlan[], freeOnly = false): PlanDto[] {
   return items;
 }
 
-/** `suggestedCountry` stays null in the mock (no CF-IPCountry here): the landing then reads the browser language, or `?country=XX`. */
 export function plansResponse(plans: CatalogPlan[], suggestedCurrency: Currency = 'EUR', freeOnly = false): PlansCatalogDto {
-  return { suggestedCurrency, suggestedCountry: null, items: publicItems(plans, freeOnly) };
+  return { suggestedCurrency, items: publicItems(plans, freeOnly) };
 }
 
 /** currencies of active paid cells, alphabetical — what payment-methods reads from the catalogue */

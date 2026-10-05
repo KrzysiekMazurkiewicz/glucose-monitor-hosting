@@ -58,7 +58,6 @@ paths:
         Plus nieaktywny (domyślnie, ceny 0) nie występuje na liście, dopóki admin go nie włączy.
         `suggestedCurrency`: nagłówek `CF-IPCountry` (PL → PLN, strefa euro i reszta UE → EUR, reszta świata → USD); brak kraju → region z `Accept-Language`; brak obu → EUR.
         `?currency=EUR|PLN|USD` nadpisuje podpowiedź (klient może wybrać walutę ręcznie). Nagłówek `CF-IPCountry` i adres IP nie są zapisywane (kraj konta zapisuje się wyłącznie z deklaracji użytkownika: `GET /v1/country/hint`, `POST /v1/signup`, `PUT /v1/me/country`). `CF-IPCountry` `XX` (nieznany) i `T1` (Tor) są jak brak nagłówka.
-        `suggestedCountry` (P1, strona główna per rynek): kraj ISO 3166-1 alpha-2 z `CF-IPCountry`, inaczej region z `Accept-Language` (`pl-PL` → `PL`), inaczej `null`. Tylko podpowiedź do treści (jednostka w przykładach, urządzenia, sekcja szkolna); front może ją zmienić i nie wysyła jej z powrotem.
         Każda komórka `prices[interval][currency]` ma `purchasable`. Fałszywy dostawca: true. Stripe: recurring i płatność jednorazowa używają `price_data`, gdy brak `stripe_price_id`, więc true także bez id. false tylko gdy dostawca wymaga id, a komórka go nie ma.
         Tryb testowy (`FREE_PLAN_ONLY_TEST_MODE`): tylko plan trial.
       parameters:
@@ -66,7 +65,7 @@ paths:
       responses:
         '200':
           description: Lista planów
-          content: { application/json: { schema: { type: object, required: [suggestedCurrency, items], properties: { suggestedCurrency: { enum: [EUR, PLN, USD] }, suggestedCountry: { type: [string, 'null'], pattern: '^[A-Z]{2}$', description: 'kraj odwiedzającego (podpowiedź do treści per rynek) albo null' }, items: { type: array, items: { $ref: '#/components/schemas/Plan' } } } } } }
+          content: { application/json: { schema: { type: object, required: [suggestedCurrency, items], properties: { suggestedCurrency: { enum: [EUR, PLN, USD] }, items: { type: array, items: { $ref: '#/components/schemas/Plan' } } } } } }
         '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }

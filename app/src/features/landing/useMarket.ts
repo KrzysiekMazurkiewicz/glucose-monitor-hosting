@@ -6,8 +6,8 @@ import { setCountryOverride, useCountryOverride, useSuggestedCountry } from './m
 
 /**
  * Market of the visitor, the same everywhere in the app shell (landing page, migration page, footer disclaimer): an explicit choice first,
- * then the market of a one-region language address (`/pl` → PL, `/de` → DE), then the API hint (`suggestedCountry` of GET /v1/plans, kept
- * in the market store by `<MarketHint />`), then the UI language, then the browser languages (see `resolveCountry`).
+ * then the market of a one-region language address (`/pl` → PL, `/de` → DE), then the API hint (`GET /v1/country/hint`, kept in the
+ * market store by `<MarketHint />`), then the UI language, then the browser languages (see `resolveCountry`).
  */
 export function useMarket(): { market: Market; chosen: boolean; setCountry: (cc: string | null) => void } {
   const { i18n } = useTranslation();
