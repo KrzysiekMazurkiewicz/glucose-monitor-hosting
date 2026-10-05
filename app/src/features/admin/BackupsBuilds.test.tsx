@@ -2,6 +2,8 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { seedAdmin } from '@/api/mock/seed';
+import type { HostBackupPanelDto } from '@/api/types';
+import { iso, offsite, panel, part, restoreTest, CODES } from '@/test/hostBackupPanel';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
 
 /* System › Kopie zapasowe (the QNAP script's manifest) and the error details of an APK build */
@@ -17,7 +19,8 @@ describe('admin console – Kopie zapasowe', () => {
     const run = vi.spyOn(api, 'runHostBackup');
     renderApp('/admin/backups', api);
     expect(await screen.findByTestId('backups-fresh')).toHaveTextContent('Aktualna');
-    expect(screen.getByTestId('backups-restore')).toHaveTextContent('Udany');
+    expect(screen.getByTestId('backups-restore')).toHaveTextContent('OK');
+    expect(screen.getByTestId('backups-restore')).toHaveTextContent('14 min');
     expect(screen.getByTestId('backups-storage')).toHaveTextContent(/Dysk zewnętrzny.*działa.*Google Drive.*działa/);
     expect(screen.getAllByTestId('backups-row')).toHaveLength(9);
     await user.click(screen.getByTestId('backups-run'));
@@ -43,6 +46,203 @@ describe('admin console – Kopie zapasowe', () => {
   it('is in the side menu under System', async () => {
     renderApp('/admin', makeApi((db) => seedAdmin(db)));
     expect(await screen.findByRole('link', { name: /Kopie zapasowe/ })).toHaveAttribute('href', '/admin/backups');
+  });
+});
+
+/** the short day the tile writes ("5 paź"), formatted here the same way so the test does not depend on the date format of a language */
+const shortDay = (lang: string, at: string) => new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short' }).format(Date.parse(at));
+
+function renderBackups(p: HostBackupPanelDto) {
+  return renderApp('/admin/backups', makeApi((db) => {
+    seedAdmin(db);
+    db.hostBackups = p;
+  }));
+}
+
+/** the face of the restore-test tile: `data-state` says which one (ok | stale | failed | inconclusive | never | legacy_ok | legacy_failed) */
+async function tile() {
+  const t = await screen.findByTestId('backups-restore');
+  return { t, state: within(t).getByTestId('backups-restore-state') };
+}
+
+describe('admin console – Kopie zapasowe: the restore-test tile', () => {
+  it('ok: "OK · 5 paź · 14 min · z {store}", the store named by the manifest', async () => {
+    renderBackups(panel({ offsite: offsite({ label: 'Test Store' }), last_restore_test: restoreTest() }));
+    const { t, state } = await tile();
+    expect(state).toHaveAttribute('data-state', 'ok');
+    expect(within(t).getByTestId('backups-restore-pill')).toHaveTextContent('OK');
+    expect(within(t).getByTestId('backups-restore-facts')).toHaveTextContent(`${shortDay('pl', iso(40))} · 14 min · z Test Store`);
+    expect(t).toHaveTextContent('Test odtworzenia');
+    expect(within(t).queryByTestId('backups-restore-shared-pw')).not.toBeInTheDocument();
+    expect(within(t).queryByTestId('backups-restore-cause')).not.toBeInTheDocument();
+  });
+
+  it('ok without a store label says "z magazynu poza urządzeniem" and a very short run says "<1 min"', async () => {
+    renderBackups(panel({ offsite: null, last_restore_test: restoreTest({ duration_s: 20 }) }));
+    const { t } = await tile();
+    expect(within(t).getByTestId('backups-restore-facts')).toHaveTextContent('<1 min · z magazynu poza urządzeniem');
+  });
+
+  it.each([
+    [3900, '1 h 5 min'],
+    [3600, '1 h'],
+    [90, '2 min'],
+  ])('a drill of %i s reads "%s"', async (seconds, text) => {
+    renderBackups(panel({ last_restore_test: restoreTest({ duration_s: seconds }) }));
+    const { t } = await tile();
+    expect(within(t).getByTestId('backups-restore-facts')).toHaveTextContent(text);
+  });
+
+  it('English: "OK · {day} · 14 min · from {store}"', async () => {
+    await setupI18n('en');
+    renderBackups(panel({ offsite: offsite({ label: 'Test Store' }) }));
+    const { t } = await tile();
+    expect(t).toHaveTextContent('Restore test');
+    expect(within(t).getByTestId('backups-restore-pill')).toHaveTextContent('OK');
+    expect(within(t).getByTestId('backups-restore-facts')).toHaveTextContent(`${shortDay('en', iso(40))} · 14 min · from Test Store`);
+  });
+
+  it('failed: red "Nieudany" with the reason of the failure class', async () => {
+    renderBackups(panel({
+      components: CODES.map((c) => (c === 'restore_test' ? part('restore_test', 'error', 200) : part(c))),
+      last_restore_test: restoreTest({ ok: false, outcome: 'failed', failure_class: 'count_mismatch' }),
+      disasterRecovery: { ready: false, missing: [{ code: 'restore_test_failed', message: 'x' }] },
+    }));
+    const { t, state } = await tile();
+    expect(state).toHaveAttribute('data-state', 'failed');
+    expect(within(t).getByTestId('backups-restore-pill')).toHaveTextContent('Nieudany');
+    expect(within(t).getByTestId('backups-restore-cause')).toHaveTextContent('przyczyna: liczby wierszy po odtworzeniu się nie zgadzają');
+  });
+
+  it('an inconclusive attempt newer than the last conclusive result comes first (amber), with its reason and the last conclusive result below', async () => {
+    renderBackups(panel({
+      last_restore_test: restoreTest({ at: iso(100), finished_utc: iso(100), last_attempt: { finished_utc: iso(5), outcome: 'inconclusive', failure_class: 'auth_expired' } }),
+    }));
+    const { t, state } = await tile();
+    expect(state).toHaveAttribute('data-state', 'inconclusive');
+    expect(within(t).getByTestId('backups-restore-pill')).toHaveTextContent('Niejednoznaczny');
+    expect(within(t).getByTestId('backups-restore-facts')).toHaveTextContent(shortDay('pl', iso(5)));
+    expect(within(t).getByTestId('backups-restore-cause')).toHaveTextContent('przyczyna: dostęp do magazynu wygasł');
+    expect(within(t).getByTestId('backups-restore-last')).toHaveTextContent('Ostatni wynik rozstrzygający: OK');
+  });
+
+  it('an inconclusive attempt OLDER than the last conclusive result does not hide it', async () => {
+    renderBackups(panel({ last_restore_test: restoreTest({ last_attempt: { finished_utc: iso(60), outcome: 'inconclusive', failure_class: 'timeout' } }) }));
+    const { state } = await tile();
+    expect(state).toHaveAttribute('data-state', 'ok');
+  });
+
+  it('an inconclusive attempt with no conclusive result yet is amber too (no "last result" line)', async () => {
+    renderBackups(panel({
+      last_restore_test: restoreTest({ at: null, ok: null, outcome: null, duration_s: null, snapshot: null, instance_ref: null, source: null, password_source: null, started_utc: null, finished_utc: null,
+        last_attempt: { finished_utc: iso(2), outcome: 'inconclusive', failure_class: 'too_large' } }),
+    }));
+    const { t, state } = await tile();
+    expect(state).toHaveAttribute('data-state', 'inconclusive');
+    expect(within(t).getByTestId('backups-restore-cause')).toHaveTextContent('dane są za duże na pamięć testu');
+    expect(within(t).queryByTestId('backups-restore-last')).not.toBeInTheDocument();
+  });
+
+  it('a class the copy has no words for is shown by its code, and no class reads "nieznana przyczyna"', async () => {
+    const { unmount } = renderBackups(panel({ last_restore_test: restoreTest({ ok: false, outcome: 'failed', failure_class: 'future_class_9' }) }));
+    expect(within((await tile()).t).getByTestId('backups-restore-cause')).toHaveTextContent('kod: future_class_9');
+    unmount();
+    renderBackups(panel({ last_restore_test: restoreTest({ ok: false, outcome: 'failed', failure_class: null }) }));
+    expect(within((await tile()).t).getByTestId('backups-restore-cause')).toHaveTextContent('nieznana przyczyna');
+  });
+
+  it('out of date: the API says so (restore_test_stale) and the tile turns amber, the date still shown', async () => {
+    renderBackups(panel({
+      last_restore_test: restoreTest({ at: iso(24 * 9), finished_utc: iso(24 * 9), last_attempt: { finished_utc: iso(24 * 9), outcome: 'ok', failure_class: null } }),
+      disasterRecovery: { ready: false, missing: [{ code: 'restore_test_stale', message: 'x' }] },
+    }));
+    const { t, state } = await tile();
+    expect(state).toHaveAttribute('data-state', 'stale');
+    expect(within(t).getByTestId('backups-restore-pill')).toHaveTextContent('Nieaktualny');
+    expect(within(t).getByTestId('backups-restore-facts')).toHaveTextContent(shortDay('pl', iso(24 * 9)));
+  });
+
+  it('never: no pill, "Jeszcze nie było"', async () => {
+    renderBackups(panel({
+      last_restore_test: restoreTest({ at: null, ok: null, outcome: null, duration_s: null, snapshot: null, instance_ref: null, source: null, password_source: null, started_utc: null, finished_utc: null, last_attempt: null }),
+    }));
+    const { t, state } = await tile();
+    expect(state).toHaveAttribute('data-state', 'never');
+    expect(t).toHaveTextContent('Jeszcze nie było');
+    expect(within(t).queryByTestId('backups-restore-pill')).not.toBeInTheDocument();
+  });
+
+  it('an old entry without a verdict word keeps the old "Udany" / "Nieudany" and its own detail, with no store named', async () => {
+    const legacy = { at: iso(40), ok: true, detail: 'pg_restore --list i mongorestore --dryRun: OK', outcome: null, failure_class: null, duration_s: null, snapshot: null, instance_ref: null, source: null, password_source: null, started_utc: null, finished_utc: null, last_attempt: null };
+    const { unmount } = renderBackups(panel({ offsite: offsite({ label: 'Test Store' }), last_restore_test: legacy }));
+    const ok = await tile();
+    expect(ok.state).toHaveAttribute('data-state', 'legacy_ok');
+    expect(within(ok.t).getByTestId('backups-restore-pill')).toHaveTextContent('Udany');
+    expect(ok.t).toHaveTextContent('dryRun: OK');
+    expect(ok.t).not.toHaveTextContent('Test Store');
+    unmount();
+    renderBackups(panel({ last_restore_test: { ...legacy, ok: false } }));
+    const bad = await tile();
+    expect(bad.state).toHaveAttribute('data-state', 'legacy_failed');
+    expect(within(bad.t).getByTestId('backups-restore-pill')).toHaveTextContent('Nieudany');
+  });
+
+  it('a stored demo database from before the drill fields (only at/ok/detail) still renders the old faces', async () => {
+    const old = { at: iso(40), ok: true, detail: 'ok' } as unknown as HostBackupPanelDto['last_restore_test'];
+    renderBackups(panel({ last_restore_test: old }));
+    const { state } = await tile();
+    expect(state).toHaveAttribute('data-state', 'legacy_ok');
+  });
+
+  it('the drill used the backup’s own password: a note says it does not prove the password-manager copy works; a separate password shows no note', async () => {
+    const { unmount } = renderBackups(panel({ last_restore_test: restoreTest({ password_source: 'shared' }) }));
+    const shared = await tile();
+    expect(within(shared.t).getByTestId('backups-restore-shared-pw')).toHaveTextContent('nie dowodzi, że hasło z menedżera działa');
+    unmount();
+    renderBackups(panel({ last_restore_test: restoreTest({ password_source: 'separate' }) }));
+    expect(within((await tile()).t).queryByTestId('backups-restore-shared-pw')).not.toBeInTheDocument();
+  });
+
+  it('a drill that did not read from the off-device copy says it does not count, and names no store', async () => {
+    renderBackups(panel({
+      offsite: offsite({ label: 'Test Store' }),
+      last_restore_test: restoreTest({ source: 'local' }),
+      disasterRecovery: { ready: false, missing: [{ code: 'restore_test_not_offsite', message: 'x' }] },
+    }));
+    const { t } = await tile();
+    expect(within(t).getByTestId('backups-restore-not-offsite')).toHaveTextContent('nie liczy się do gotowości');
+    expect(within(t).getByTestId('backups-restore-facts')).not.toHaveTextContent('Test Store');
+  });
+});
+
+describe('admin console – Kopie zapasowe: the off-device store is named by the manifest', () => {
+  it('the destinations tile and the table column carry the label; the page copy names no store of its own', async () => {
+    renderBackups(panel({ offsite: offsite({ label: 'Test Store' }) }));
+    expect(await screen.findByTestId('backups-storage')).toHaveTextContent(/Dysk zewnętrzny.*działa.*Test Store.*działa/);
+    expect(screen.getByRole('columnheader', { name: 'Test Store' })).toBeInTheDocument();
+    expect(screen.getByTestId('admin-screen-backups')).not.toHaveTextContent('Google Drive');
+  });
+
+  it('without a label (older container) both read "Kopia poza urządzeniem"', async () => {
+    renderBackups(panel({ offsite: null }));
+    expect(await screen.findByTestId('backups-storage')).toHaveTextContent(/Kopia poza urządzeniem.*działa/);
+    expect(screen.getByRole('columnheader', { name: 'Kopia poza urządzeniem' })).toBeInTheDocument();
+  });
+
+  it('"Usuń" says the copy leaves the external disk only: the off-device copy expires on its own', async () => {
+    const user = userEvent.setup();
+    renderBackups(panel({
+      backups: [
+        { id: 'aaaa1111', created_at: iso(3), kind: 'daily', size_bytes: 1024, sha256: 'a'.repeat(64), status: 'ok', error: null, targets: [{ name: 'external_disk', status: 'ok', error: null }, { name: 'offsite', status: 'ok', error: null }] },
+        { id: 'bbbb2222', created_at: iso(27), kind: 'daily', size_bytes: 1024, sha256: 'b'.repeat(64), status: 'ok', error: null, targets: [{ name: 'external_disk', status: 'ok', error: null }, { name: 'offsite', status: 'ok', error: null }] },
+      ],
+    }));
+    const rows = await screen.findAllByTestId('backups-row');
+    await user.click(within(rows[1]!).getByTestId('backups-delete'));
+    const confirm = await screen.findByRole('alert');
+    expect(confirm).toHaveTextContent('Usunąć kopię bbbb2222?');
+    expect(confirm).toHaveTextContent('usunie ją z dysku zewnętrznego; kopia poza urządzeniem wygasa sama');
+    expect(confirm).not.toHaveTextContent('Google Drive');
   });
 });
 

@@ -1,46 +1,17 @@
 import { render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { seedAdmin } from '@/api/mock/seed';
-import type { HostBackupComponentCode, HostBackupComponentDto, HostBackupComponentStatus, HostBackupPanelDto } from '@/api/types';
+import type { HostBackupOffsiteDto, HostBackupPanelDto } from '@/api/types';
 import { config } from '@/config';
+import { CODES, iso, offsite, panel, part, restoreTest } from '@/test/hostBackupPanel';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
 import { BackupReadiness } from './BackupReadiness';
-import { backupReadinessText, GAP_CODES } from './backupReadinessText';
+import { backupReadinessText, DRILL_FAILURE_CLASSES, GAP_CODES, OFFSITE_FAILURE_CLASSES } from './backupReadinessText';
 
 /* System › Kopie zapasowe › "Gotowość odtworzenia": the card shows `components` and `disasterRecovery` of GET /v1/admin/backups (it decides nothing itself) */
 
-const HOUR = 3_600_000;
-const iso = (hoursAgo: number) => new Date(Date.UTC(2026, 9, 4, 12, 0, 0) - hoursAgo * HOUR).toISOString();
 /** the date the way the card writes it, formatted here in the same time zone, so the test does not depend on TZ; whitespace is collapsed as the DOM matchers do */
 const fmt = (lang: string, at: string) => new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(Date.parse(at)).replace(/\s+/g, ' ');
-
-const CODES: HostBackupComponentCode[] = ['postgres', 'mongo', 'config', 'local_disk', 'google_drive', 'restore_test'];
-
-function part(code: HostBackupComponentCode, status: HostBackupComponentStatus = 'ok', lastOkHoursAgo: number | null = 3, detail: string | null = null): HostBackupComponentDto {
-  return { code, status, last_ok_utc: lastOkHoursAgo === null ? null : iso(lastOkHoursAgo), detail };
-}
-
-/** a panel as the API sends it when everything is fine */
-function panel(over: Partial<HostBackupPanelDto> = {}): HostBackupPanelDto {
-  return {
-    configured: true,
-    updated_at: iso(3),
-    stale: false,
-    last_restore_test: { at: iso(40), ok: true, detail: null },
-    backups: [{
-      id: 'abcd1234', created_at: iso(3), kind: 'daily', size_bytes: 1024, sha256: 'a'.repeat(64), status: 'ok', error: null,
-      targets: [{ name: 'external_disk', status: 'ok', error: null }, { name: 'google_drive', status: 'ok', error: null }],
-    }],
-    pending_requests: [],
-    last_run: null,
-    last_request: null,
-    storage: { external_disk: 'ok', google_drive: 'ok' },
-    // what the backup script writes for config when all is well: it must not be echoed on screen
-    components: CODES.map((c) => part(c, 'ok', 3, c === 'config' ? 'config, vault i katalog stosu w snapshotcie' : null)),
-    disasterRecovery: { ready: true, missing: [] },
-    ...over,
-  };
-}
 
 /** the configuration lost a key, the off-device copy is 30 h old, the restore test never ran: the API's English messages are deliberately different from the card's copy */
 function notReady(): HostBackupPanelDto {
@@ -49,7 +20,7 @@ function notReady(): HostBackupPanelDto {
       part('postgres'), part('mongo'),
       part('config', 'error', 27, 'w .env brakuje: ENCRYPTION_KEY'),
       part('local_disk'),
-      part('google_drive', 'ok', 30),
+      part('offsite', 'ok', 30),
       part('restore_test', 'never_run', null),
     ],
     disasterRecovery: {
@@ -111,9 +82,9 @@ describe('BackupReadiness – not ready', () => {
     expect(within(cfgRow).getByTestId('backups-component-config-status')).toHaveTextContent('Błąd');
     expect(within(cfgRow).getByTestId('backups-component-config-detail')).toHaveTextContent('W .env brakuje: ENCRYPTION_KEY');
 
-    const drive = screen.getByTestId('backups-component-google_drive');
+    const drive = screen.getByTestId('backups-component-offsite');
     expect(drive).toHaveAttribute('data-status', 'stale');
-    expect(within(drive).getByTestId('backups-component-google_drive-status')).toHaveTextContent('Nieaktualne');
+    expect(within(drive).getByTestId('backups-component-offsite-status')).toHaveTextContent('Nieaktualne');
     expect(drive).toHaveTextContent(`ostatnio OK: ${fmt('pl', iso(30))}`);
 
     const restore = screen.getByTestId('backups-component-restore_test');
@@ -133,11 +104,11 @@ describe('BackupReadiness – not ready', () => {
     expect(screen.getByTestId('backups-readiness-verdict')).toHaveTextContent(verdict);
     expect(screen.getByTestId('backups-readiness-gaps')).toHaveTextContent(missingH);
     expect(card).toHaveTextContent(staleGap);
-    expect(screen.getByTestId('backups-component-google_drive-status')).toHaveTextContent(stale);
+    expect(screen.getByTestId('backups-component-offsite-status')).toHaveTextContent(stale);
     expect(screen.getByTestId('backups-component-restore_test-status')).toHaveTextContent(never);
     expect(card).not.toHaveTextContent(polish);
     expect(card).not.toHaveTextContent('English API message');
-    expect(screen.getByTestId('backups-component-google_drive')).toHaveTextContent(fmt(lang, iso(30)));
+    expect(screen.getByTestId('backups-component-offsite')).toHaveTextContent(fmt(lang, iso(30)));
   });
 
   it.each([
@@ -171,12 +142,13 @@ describe('BackupReadiness – not ready', () => {
 
   it('the off-device copy without rclone.conf reads as not configured, and an element the response omits reads as no data', () => {
     const d = panel({
-      components: [part('postgres'), part('config'), part('local_disk'), part('google_drive', 'disabled', null), part('restore_test')],
+      components: [part('postgres'), part('config'), part('local_disk'), part('offsite', 'disabled', null), part('restore_test')],
       disasterRecovery: { ready: false, missing: [{ code: 'offsite_not_configured', message: 'x' }] },
     });
     render(<BackupReadiness d={d} lang="pl" />);
-    expect(screen.getByTestId('backups-component-google_drive-status')).toHaveTextContent('Nieskonfigurowana');
-    expect(screen.getByTestId('backups-readiness-gap')).toHaveTextContent('brak rclone.conf');
+    expect(screen.getByTestId('backups-component-offsite-status')).toHaveTextContent('Nieskonfigurowana');
+    expect(screen.getByTestId('backups-readiness-gap')).toHaveTextContent('Kopia poza urządzeniem nie jest skonfigurowana');
+    expect(screen.getByTestId('backups-readiness-gap')).not.toHaveTextContent('rclone.conf');
     expect(screen.getByTestId('backups-component-mongo')).toHaveAttribute('data-status', 'unknown');
     expect(screen.getByTestId('backups-component-mongo-status')).toHaveTextContent('Brak danych');
   });
@@ -192,6 +164,132 @@ describe('BackupReadiness – a server older than the fields', () => {
     const { components: _c, disasterRecovery: _d, ...legacy } = panel();
     const { container } = render(<BackupReadiness d={legacy as unknown as HostBackupPanelDto} lang="pl" />);
     expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe('BackupReadiness – the off-device copy row', () => {
+  const withOffsite = (o: HostBackupOffsiteDto | null, over: Partial<HostBackupPanelDto> = {}) => panel({ offsite: o, ...over });
+  /** a panel whose off-device copy failed, with the failure class the script wrote */
+  const failed = (failureClass: string | null, detail: string | null = 'English detail written by the script') => withOffsite(
+    offsite({ failure_class: failureClass }),
+    {
+      components: CODES.map((c) => (c === 'offsite' ? part('offsite', 'error', 30, detail) : part(c))),
+      disasterRecovery: { ready: false, missing: [{ code: 'offsite_failed', message: 'x' }] },
+    },
+  );
+
+  it('names the store from the manifest next to the element, and only the element when the manifest has no label', () => {
+    const { unmount } = render(<BackupReadiness d={withOffsite(offsite({ label: 'Test Store' }))} lang="pl" />);
+    expect(screen.getByTestId('backups-component-offsite')).toHaveTextContent('Kopia poza urządzeniem (Test Store)');
+    unmount();
+    render(<BackupReadiness d={withOffsite(offsite({ label: null }))} lang="pl" />);
+    expect(screen.getByTestId('backups-component-offsite')).toHaveTextContent(/Kopia poza urządzeniem(?! \()/);
+  });
+
+  it('a server that sends no offsite object (older container) shows the plain element', () => {
+    render(<BackupReadiness d={panel()} lang="pl" />);
+    const row = screen.getByTestId('backups-component-offsite');
+    expect(row).toHaveTextContent('Kopia poza urządzeniem');
+    expect(row).not.toHaveTextContent('(');
+    expect(screen.queryByTestId('backups-component-offsite-meta')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['pl', 'Zajęte 4,1 GB z 15 GB (27%)'],
+    ['en', 'Used 4.1 GB of 15 GB (27%)'],
+    ['de', 'Belegt 4,1 GB von 15 GB (27%)'],
+  ])('%s: the quota line says how much of the store is used (total minus free) and the number of snapshots', (lang, expected) => {
+    render(<BackupReadiness d={withOffsite(offsite({ quota_used_bytes: 4_400_000_000, quota_total_bytes: 16_106_127_360, snapshots: 31 }))} lang={lang} />);
+    expect(screen.getByTestId('backups-component-offsite-quota')).toHaveTextContent(expected);
+    expect(screen.getByTestId('backups-component-offsite-quota')).toHaveAttribute('data-level', 'ok');
+    expect(screen.getByTestId('backups-component-offsite-meta')).toHaveTextContent('31');
+  });
+
+  it.each([
+    [50, 'ok'],
+    [79, 'ok'],
+    [80, 'warning'],
+    [94, 'warning'],
+    [95, 'critical'],
+    [100, 'critical'],
+  ])('the quota line at %i%% is %s (amber from 80%%, red from 95%%, the API’s thresholds)', (pctUsed, level) => {
+    render(<BackupReadiness d={withOffsite(offsite({ quota_used_bytes: pctUsed * 1_000_000, quota_total_bytes: 100_000_000 }))} lang="pl" />);
+    expect(screen.getByTestId('backups-component-offsite-quota')).toHaveAttribute('data-level', level);
+    expect(screen.getByTestId('backups-component-offsite-quota')).toHaveTextContent(`(${pctUsed}%)`);
+  });
+
+  it('no total (the script could not read the quota) means no quota line, and the snapshots still show', () => {
+    render(<BackupReadiness d={withOffsite(offsite({ quota_used_bytes: 1000, quota_total_bytes: null, snapshots: 9 }))} lang="pl" />);
+    expect(screen.queryByTestId('backups-component-offsite-quota')).not.toBeInTheDocument();
+    expect(screen.getByTestId('backups-component-offsite-meta')).toHaveTextContent('Migawek w magazynie: 9');
+  });
+
+  it.each([
+    ['pl', 'auth_expired', 'Dostęp do magazynu wygasł albo został cofnięty'],
+    ['en', 'auth_expired', 'The access to the store expired or was revoked'],
+    ['de', 'auth_expired', 'Der Zugang zum Speicher ist abgelaufen oder wurde widerrufen'],
+    ['pl', 'quota_exceeded', 'W magazynie nie ma już miejsca'],
+    ['pl', 'network', 'Brak połączenia z magazynem'],
+  ])('%s: a failed copy with the class %s is explained in the card’s language, not by the script’s English detail', (lang, cls, expected) => {
+    render(<BackupReadiness d={failed(cls)} lang={lang} />);
+    expect(screen.getByTestId('backups-component-offsite-failure')).toHaveTextContent(expected);
+    expect(screen.queryByTestId('backups-component-offsite-detail')).not.toBeInTheDocument();
+    expect(screen.getByTestId('backups-component-offsite')).not.toHaveTextContent('English detail written by the script');
+  });
+
+  it('a failure class the card has no words for yet is shown by its code (never blank)', () => {
+    render(<BackupReadiness d={failed('future_class_9')} lang="pl" />);
+    expect(screen.getByTestId('backups-component-offsite-failure')).toHaveTextContent('kod: future_class_9');
+  });
+
+  it('a failed copy with no class keeps the script’s detail; a copy that is ok shows no failure text even if a class is left in the manifest', () => {
+    const { unmount } = render(<BackupReadiness d={failed(null)} lang="pl" />);
+    expect(screen.queryByTestId('backups-component-offsite-failure')).not.toBeInTheDocument();
+    expect(screen.getByTestId('backups-component-offsite-detail')).toHaveTextContent('English detail written by the script');
+    unmount();
+    render(<BackupReadiness d={withOffsite(offsite({ failure_class: 'network' }))} lang="pl" />);
+    expect(screen.queryByTestId('backups-component-offsite-failure')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['pl', 'Inne źródło', 'nie czytał z kopii poza urządzeniem'],
+    ['en', 'Other source', 'did not read from the off-device copy'],
+    ['de', 'Andere Quelle', 'nicht von der Kopie außerhalb des Geräts gelesen'],
+  ])('%s: a restore test that is ok but did not read from the off-device copy is marked as another source, not as a pass', (lang, pill, gap) => {
+    const d = panel({
+      last_restore_test: restoreTest({ source: 'local' }),
+      disasterRecovery: { ready: false, missing: [{ code: 'restore_test_not_offsite', message: 'x' }] },
+    });
+    render(<BackupReadiness d={d} lang={lang} />);
+    const row = screen.getByTestId('backups-component-restore_test');
+    expect(row).toHaveAttribute('data-status', 'not_offsite');
+    expect(within(row).getByTestId('backups-component-restore_test-status')).toHaveTextContent(pill);
+    expect(screen.getByTestId('backups-readiness-gap')).toHaveTextContent(gap);
+  });
+
+  it('the new gap codes are worded in all three languages', () => {
+    for (const lang of ['pl', 'en', 'de']) {
+      const S = backupReadinessText(lang);
+      for (const code of ['offsite_auth_expired', 'offsite_quota', 'restore_test_not_offsite'] as const) expect(S.gaps[code].trim()).not.toBe('');
+    }
+  });
+});
+
+describe('backupReadinessText – no store and no device is written into the copy', () => {
+  it.each(['pl', 'en', 'de'])('%s: no NAS, no Google Drive, no rclone.conf (the store is named by the manifest’s label)', (lang) => {
+    expect(JSON.stringify(backupReadinessText(lang))).not.toMatch(/\bNAS\b|google drive|rclone\.conf/i);
+  });
+
+  it.each(['pl', 'en', 'de'])('%s: every failure class of the off-device copy and of a restore drill has a non-empty text, and nothing else is there', (lang) => {
+    const S = backupReadinessText(lang);
+    expect(Object.keys(S.failure).sort()).toEqual([...OFFSITE_FAILURE_CLASSES].sort());
+    expect(Object.keys(S.drillClass).sort()).toEqual([...DRILL_FAILURE_CLASSES].sort());
+    for (const t of [...Object.values(S.failure), ...Object.values(S.drillClass), S.failureOther, S.drillClassOther, S.quota, S.snapshots, S.offsiteOff]) expect(t.trim()).not.toBe('');
+    expect(S.failureOther).toContain('{code}');
+    expect(S.drillClassOther).toContain('{code}');
+    expect(S.quota).toContain('{used}');
+    expect(S.quota).toContain('{total}');
+    expect(S.quota).toContain('{pct}');
   });
 });
 
@@ -221,8 +319,8 @@ describe('backupReadinessText – the contract', () => {
     'postgres_failed', 'postgres_never_run', 'postgres_unknown', 'postgres_disabled',
     'mongo_failed', 'mongo_never_run', 'mongo_unknown', 'mongo_disabled',
     'config_failed', 'config_never_run', 'config_unknown', 'config_disabled',
-    'offsite_not_configured', 'offsite_never_run', 'offsite_failed', 'offsite_unknown', 'offsite_stale',
-    'restore_test_never_run', 'restore_test_failed', 'restore_test_unknown', 'restore_test_disabled', 'restore_test_stale',
+    'offsite_not_configured', 'offsite_never_run', 'offsite_failed', 'offsite_unknown', 'offsite_stale', 'offsite_auth_expired', 'offsite_quota',
+    'restore_test_never_run', 'restore_test_failed', 'restore_test_unknown', 'restore_test_disabled', 'restore_test_stale', 'restore_test_not_offsite',
   ];
 
   it('GAP_CODES is the contract’s list of gap codes, without duplicates', () => {

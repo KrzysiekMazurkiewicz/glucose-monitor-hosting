@@ -1,6 +1,6 @@
 import { Info } from 'lucide-react';
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import type { AdminActivityDto, AdminCustomerDto, AdminGrantDto, AdminInstancesDto, Currency, ProblemDetails } from '@/api/types';
+import type { AdminActivityDto, AdminCustomerDto, AdminGrantDto, AdminInstancesDto, Currency, HostBackupPanelDto, ProblemDetails } from '@/api/types';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Skeleton } from '@/components/ui/skeleton';
 import type { Async } from '@/lib/async';
@@ -26,6 +26,8 @@ export interface ConsoleData {
   instances: Async<AdminInstancesDto>;
   grants: Async<AdminGrantDto[] | null>;
   activity: Async<AdminActivityDto | null>;
+  /** GET /v1/admin/backups: the "needs attention" list takes its `alerts[]` from here; null = the server has no backup panel (503 backup_not_configured) */
+  backups: Async<HostBackupPanelDto | null>;
   q: string;
   openClient: (subscriptionId: string) => void;
   openGrant: (subscriptionId?: string) => void;
