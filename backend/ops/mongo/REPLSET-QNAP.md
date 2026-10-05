@@ -9,8 +9,10 @@ Nightscouta przez HTTP. Odpytywanie zostaje jako kontrola (pełne 24 h co godzin
 Kolejność: kopia Postgresa i wszystkich baz Mongo → klucz (`keyFile`) w osobnym wolumenie Dockera → odtworzenie samego kontenera `mongo`
 z nakładką `docker-compose.mongo-replset.yml` → od razu `init-replset.sh` (między tymi dwoma krokami Nightscouty nie zapisują, ok. 1 min) →
 sprawdzenie liczby dokumentów (przed = po), Nightscoutów i zapisu z xDripa → `GLUCOSE_SOURCE=changestream` w `.env.testmode` i odtworzenie
-samego orchestratora → obserwacja 24 h. Okno ok. 15 minut; dwie osoby korzystające z instancji uprzedzić dzień wcześniej i tuż przed.
-Cofnięcie w każdej chwili: `GLUCOSE_SOURCE` usunąć i odtworzyć orchestrator, a `mongo` odtworzyć bez nakładki (dane zostają, sprawdzone).
+razem `api` i `orchestrator` (oba czytają `.env.testmode`; samo `orchestrator` zatrzymałoby następne wdrożenie na kontroli dryfu w 05), ze
+sprawdzeniem nginx → api jak w 05 → obserwacja 24 h. Okno ok. 15 minut; dwie osoby korzystające z instancji uprzedzić dzień wcześniej
+i tuż przed. Cofnięcie w każdej chwili: `GLUCOSE_SOURCE` usunąć i odtworzyć razem `api` i `orchestrator`, a `mongo` odtworzyć bez nakładki
+(dane zostają, sprawdzone; na dłuższe cofnięcie patrz R2).
 Samo wdrożenie `main` niczego tu nie przełącza: bez tego runbooka Mongo zostaje bez replica set, a orchestrator odpytuje jak dotąd.
 
 ## What this does and why
@@ -40,7 +42,8 @@ after; the rollback (mongod without `--replSet` on the same volume) keeps every 
   prints `044_glucose_stream.sql`. If not: stop here, deploy first.
 - One person on the QNAP at a time; no deployment, backup restore or drill running. Not between 00:50 and 01:30 (nightly backup).
 - Tell the two people who use the instances a day before and again 15 minutes before: "For about one minute Nightscout will not accept
-  uploads; xDrip/AAPS keep the readings and send them again; please check the app afterwards." Alarms keep running on the last data.
+  uploads; xDrip/AAPS keep the readings and send them again. A few minutes later the GlucareHub panel is unavailable for about a minute
+  and alarms pause for that minute. Please check the app afterwards." Alarms keep running on the last data while Nightscout cannot write.
 - About 15 minutes. Free disk: the Mongo dump is small (megabytes), the oplog grows to at most 1 GB over weeks.
 
 Every command below runs in an ssh session on the QNAP (`ssh krzymaz@192.168.68.140`) unless it says "on your computer".
@@ -52,6 +55,23 @@ export DOCKER_CONFIG=/share/Container/glucohost-test/deploy-state/dockercfg; mkd
 ST=/share/Container/glucohost-staging/backend/deploy/staging
 DC="docker compose -f $ST/docker-compose.yml -f $ST/docker-compose.test-mode.yml -f $ST/docker-compose.stripe.yml -f /share/Container/glucohost-staging/docker-compose.aaps.yml --env-file $ST/.env.staging --profile real-deps"
 MIMG=mongo:7.0.43@sha256:9854f7139445d766a9523571d6f047530c45547460ffcf8259eb2bf4264632ca
+# wait until a container is healthy, at most $2 seconds (never an endless loop while Nightscout cannot write)
+wait_healthy() {
+  n=0
+  while [ "$(docker inspect "$1" --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' 2>/dev/null)" != healthy ]; do
+    n=$((n+3)); if [ "$n" -ge "$2" ]; then echo "STOP: $1 not healthy after $2 s - docker logs --tail 30 $1, then Troubleshooting or rollback"; return 1; fi
+    sleep 3
+  done
+  echo "$1 healthy"
+}
+# after api was recreated nginx (container web) may keep the old api address and answer 502: gentle reload, as 05-wdrozenie.sh does
+nginx_check() {
+  if docker exec glucohost-staging-web-1 wget -q -O /dev/null http://127.0.0.1/healthz 2>/dev/null; then echo "nginx -> api OK"; return 0; fi
+  echo "nginx keeps the old api address: nginx -s reload (the web container is not restarted)"
+  docker exec glucohost-staging-web-1 nginx -t && docker exec glucohost-staging-web-1 nginx -s reload
+  sleep 3
+  printf '/healthz through nginx: '; docker exec glucohost-staging-web-1 wget -q -O - http://127.0.0.1/healthz 2>&1 | head -c 120; echo
+}
 ```
 
 `MIMG` must be the image of the running `mongo` container: `docker inspect glucohost-staging-mongo-1 --format '{{.Config.Image}}'`.
@@ -91,16 +111,22 @@ Postgres (the existing script, writes `backups/glucohost-<time>.sql.gz` in `$ST`
 cd $ST && ./backup-db.sh
 ```
 
-All Mongo databases in one compressed archive, next to it. The password stays inside the mongo container (its own environment):
+All Mongo databases in one compressed archive, next to it. The password stays inside the mongo container: it comes from the container's own
+environment and reaches `mongodump` / `mongorestore` as a config file on a file descriptor (`--config=/dev/fd/3`), so it is in no command line
+(`ps` on the QNAP) and in no file on disk – like the backup container does it:
 
 ```
 cd $ST && umask 077 && T=$(date +%Y%m%d-%H%M%S)
-docker exec glucohost-staging-mongo-1 sh -c 'mongodump --quiet --archive --gzip -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin' > backups/mongo-all-$T.archive.gz
+MONGO_TOOL='"$@" --config=/dev/fd/3 -u "$MONGO_INITDB_ROOT_USERNAME" --authenticationDatabase admin 3<<EOF
+password: '"'"'$(printf %s "$MONGO_INITDB_ROOT_PASSWORD" | sed "s/'"'"'/'"''"'/g")'"'"'
+EOF'
+docker exec glucohost-staging-mongo-1 sh -c "$MONGO_TOOL" sh mongodump --quiet --archive --gzip > backups/mongo-all-$T.archive.gz; echo "dump exit $?"
 gzip -t backups/mongo-all-$T.archive.gz && ls -l backups/mongo-all-$T.archive.gz
-docker exec -i glucohost-staging-mongo-1 sh -c 'mongorestore --quiet --dryRun --archive --gzip -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin' < backups/mongo-all-$T.archive.gz; echo "dry run exit $?"
+docker exec -i glucohost-staging-mongo-1 sh -c "$MONGO_TOOL" sh mongorestore --quiet --dryRun --archive --gzip < backups/mongo-all-$T.archive.gz; echo "dry run exit $?"
 ```
 
-Expected: `gzip -t` silent, a file of some hundred kilobytes or more, `dry run exit 0`. The archive holds health data: it stays in
+Expected: `dump exit 0`, `gzip -t` silent, a file of some hundred kilobytes or more, `dry run exit 0`. Keep `MONGO_TOOL` in the session:
+the data restore at the end of section R uses it too. The archive holds health data: it stays in
 `$ST/backups` on the NAS (not in `web/`, not copied off the NAS unencrypted) and can be deleted after 30 days. The nightly backup container
 keeps its own encrypted copies independently of this.
 
@@ -145,13 +171,14 @@ Tell the two users "now". Note the time. Steps 6 and 7 directly one after the ot
 
 ```
 $DC -f $ST/docker-compose.mongo-replset.yml up -d --no-deps mongo
-until [ "$(docker inspect glucohost-staging-mongo-1 --format '{{.State.Health.Status}}')" = healthy ]; do sleep 2; done; echo healthy
+wait_healthy glucohost-staging-mongo-1 90
 docker inspect glucohost-staging-mongo-1 --format '{{json .Config.Cmd}}'
 ```
 
-Expected: `healthy` within about 30 s, the command now ends with `"--replSet","rs0","--keyFile","/etc/mongo-keyfile/keyfile","--oplogSize","1024"`.
-From now until step 7 Nightscout cannot write (HTTP 500 to uploads).
-If the container keeps restarting: `docker logs --tail 30 glucohost-staging-mongo-1`, see "Troubleshooting", or roll back (section R2).
+Expected: `glucohost-staging-mongo-1 healthy` within about 30 s, the command now ends with
+`"--replSet","rs0","--keyFile","/etc/mongo-keyfile/keyfile","--oplogSize","1024"`. From now until step 7 Nightscout cannot write (HTTP 500 to uploads).
+`STOP: … not healthy after 90 s` (the container keeps restarting): `docker logs --tail 30 glucohost-staging-mongo-1`, see "Troubleshooting",
+or roll back right away (section R2) – every Nightscout is without writes until mongo is back.
 
 ## 7. Initiate the replica set
 
@@ -209,17 +236,24 @@ Add one line to `$ST/.env.testmode` with an editor (the file holds secrets: do n
 GLUCOSE_SOURCE=changestream
 ```
 
-Then recreate only the orchestrator (the overlay is not needed for it; `.env.testmode` is part of the compose configuration, so the drift check
-of later deployments, `05-wdrozenie.sh`, stays clean):
+`.env.testmode` is the env file of **both** `api` and `orchestrator`, so editing it changes the compose configuration of both. Recreate them
+together: recreating only the orchestrator would leave `api` with the old configuration, and the next deployment would stop at its drift
+check (`05-wdrozenie.sh`: "STOP: compose widzi dryf konfiguracji"). The overlay is not needed here (it only concerns `mongo`). The panel and
+the API are unavailable for about a minute and the orchestrator (alarms) restarts: tell the two users before this step too.
 
 ```
-$DC up -d --no-deps orchestrator
-until [ "$(docker inspect glucohost-staging-orchestrator-1 --format '{{.State.Health.Status}}')" = healthy ]; do sleep 3; done; echo healthy
+$DC --dry-run up -d --no-deps api orchestrator 2>&1 | sed -E 's/time="[^"]*" //' | sort -u
+$DC up -d --no-deps api orchestrator
+wait_healthy glucohost-staging-api-1 360 && wait_healthy glucohost-staging-orchestrator-1 360
+nginx_check
+$DC --dry-run up -d --no-deps api orchestrator 2>&1 | sed -E 's/time="[^"]*" //' | sort -u
 docker logs --since 3m glucohost-staging-orchestrator-1 2>&1 | grep -E 'GLUCOSE_SOURCE|glucose_stream' | cut -c1-300
 docker exec glucohost-staging-postgres-1 psql -U glucohost -d glucohost -c "SELECT mode, mode_reason, mode_since, last_event_at, idle_count, lost_count FROM glucose_stream_state"
 ```
 
-Expected: no `glucose_stream_lost` line and no `GLUCOSE_SOURCE ignored`; the table shows `mode = stream`. After the next upload of a running
+Expected: the first dry run recreates both containers (`Recreate` for api and orchestrator, nothing else), both become healthy, `nginx -> api OK`
+(or the reload line followed by `{"ok":true…}`), and the second dry run shows both `Running` without `Recreate` – the next deployment will not
+stop on drift. Then no `glucose_stream_lost` line and no `GLUCOSE_SOURCE ignored`; the table shows `mode = stream`. After the next upload of a running
 instance `last_event_at` is a few seconds after it, and so is `updated_at` of that instance in `glucose_snapshots`: the panel shows the
 reading at its next refresh instead of after the next polling round (alarms are still evaluated once a minute, as before).
 
@@ -230,15 +264,19 @@ The window ends here. Tell the two users it is done.
 Once in the evening and the next morning:
 
 ```
-docker logs --since 12h glucohost-staging-orchestrator-1 2>&1 | grep -E 'glucose_stream_(lost|idle|reset|back)' | cut -c1-300
+docker logs --since 12h glucohost-staging-orchestrator-1 2>&1 | grep -E 'glucose_stream_(lost|quiet|idle|reset|back|skipped)' | cut -c1-300
 docker exec glucohost-staging-postgres-1 psql -U glucohost -d glucohost -c "SELECT mode, mode_reason, mode_since, last_event_at, idle_count, lost_count FROM glucose_stream_state"
 docker stats --no-stream glucohost-staging-mongo-1 glucohost-staging-orchestrator-1
 ```
 
 - `glucose_stream_lost` (warn): the stream stopped (Mongo restart, network) and polling took over with a full fetch; it reconnects by itself.
   Single lines around a restart are fine; a line every few minutes is not (Troubleshooting).
-- `glucose_stream_idle` (warn): 5 minutes without any reading from running instances; the orchestrator polls until readings come back
-  (`glucose_stream_back`, info). At night with no uploader running this is expected; `idle_count` counts it.
+- `glucose_stream_quiet` (warn): 5 minutes without any reading from running instances; nothing switches yet. With a single uploader
+  (one person's CGM every 5 minutes, sometimes a few seconds late) single lines now and then are normal.
+- `glucose_stream_idle` (warn): 10 minutes without any reading; the orchestrator polls until readings come back (`glucose_stream_back`,
+  info). At night with no uploader running this is expected; `idle_count` counts it, so it measures real silence, not a late upload.
+- `glucose_stream_skipped` (warn): one change could not be stored three times in a row (the line names the database and collection, never
+  the document); it was skipped and that instance is fetched in full by polling. Rare; report the line if it repeats.
 - `glucose_stream_reset` (warn): the saved position was too old (orchestrator stopped for a long time); full fetch, new stream. Rare.
 - Requests to the Nightscouts, before (polling) and after (stream): `docker logs --since 1h glucohost-staging-orchestrator-1 2>&1 | grep 'glucose poll: nightscout requests' | tail -5`.
   With the stream most lines show `"source":"stream"`, `"requests":0` and every running instance under `"skipped"`; requests appear for the
@@ -248,26 +286,39 @@ docker stats --no-stream glucohost-staging-mongo-1 glucohost-staging-orchestrato
 
 ## R. Rollback (any time, in this order)
 
-R1. Orchestrator back to polling: remove the line `GLUCOSE_SOURCE=changestream` from `$ST/.env.testmode` (or set `poll`), then
+R1. Orchestrator back to polling: remove the line `GLUCOSE_SOURCE=changestream` from `$ST/.env.testmode` (or set `poll`), then recreate
+`api` and `orchestrator` together, as in step 9 (both read the file; only the orchestrator would stop the next deployment on drift):
 
 ```
-$DC up -d --no-deps orchestrator
+$DC up -d --no-deps api orchestrator
+wait_healthy glucohost-staging-api-1 360 && wait_healthy glucohost-staging-orchestrator-1 360
+nginx_check
+$DC --dry-run up -d --no-deps api orchestrator 2>&1 | sed -E 's/time="[^"]*" //' | sort -u
 ```
 
-(Even without R1 the orchestrator falls back to polling by itself when Mongo is no longer a replica set; R1 keeps its log quiet.)
+Expected: both healthy, `nginx -> api OK`, the dry run shows both `Running`. (Even without R1 the orchestrator falls back to polling by itself
+when Mongo is no longer a replica set; R1 keeps its log quiet and its configuration honest.)
 
 R2. Mongo standalone again: the command from step 6 **without** the overlay file:
 
 ```
 $DC up -d --no-deps mongo
-until [ "$(docker inspect glucohost-staging-mongo-1 --format '{{.State.Health.Status}}')" = healthy ]; do sleep 2; done; echo healthy
+wait_healthy glucohost-staging-mongo-1 90
 docker inspect glucohost-staging-mongo-1 --format '{{json .Config.Cmd}}'
 ```
 
-The command is the original one again; the data is the same volume. Nightscout reconnects by itself. mongod logs a startup warning
-`Document(s) exist in 'system.replset', but started without --replSet ... The TTL collection monitor will not start`: expected after a
-rollback and harmless here (Nightscout uses no TTL indexes; only MongoDB's own session cleanup waits). Repeat step 8 (counts and
-Nightscout) against `counts-after.txt`.
+The command is the original one again; the data is the same volume. Nightscout reconnects by itself. Repeat step 8 (counts and Nightscout)
+against `counts-after.txt`.
+
+mongod logs a startup warning `Document(s) exist in 'system.replset', but started without --replSet ... The TTL collection monitor will not
+start`. Nightscout's data does not depend on it (Nightscout 15 creates no TTL indexes), but MongoDB's own expiry stops: its session list
+`config.system.sessions` is never cleaned and grows (thousands of entries a day from the healthcheck alone, hundreds of MB over a year), and the
+oplog (up to 1 GB) stays in `local`. Root cannot remove the replica set configuration. So R2 is fine for days or a few weeks; a rollback for
+longer than that ends in one of two ways, each in its own window with a fresh backup (step 2):
+- turn the replica set on again (steps 4–9; the set comes back as PRIMARY by itself), or
+- move the data to a fresh volume: dump everything (step 2), stop `mongo`, create a new data volume, point the `mongo` service at it (e.g.
+  a small overlay with `volumes: [<new volume>:/data/db]`), start `mongo` (the image creates the root user on the empty volume), restore
+  with `mongorestore` (end of this section, without `--dryRun`), check counts as in step 8. Keep the old volume until everything is verified.
 
 R3. Optional, only when the replica set will not be tried again: delete the overlay file from `$ST` and the key volume
 (`docker volume rm glucohost-staging-mongokey`). To try again later, do steps 4–9: the set configuration is still in the data, so mongod
@@ -276,8 +327,10 @@ comes back as PRIMARY by itself and `init-replset.sh` only reports `already init
 Data restore from the step 2 archive (only if documents are really missing, it overwrites what was uploaded since the dump):
 
 ```
-docker exec -i glucohost-staging-mongo-1 sh -c 'mongorestore --quiet --drop --archive --gzip -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin' < $ST/backups/mongo-all-<time>.archive.gz
+docker exec -i glucohost-staging-mongo-1 sh -c "$MONGO_TOOL" sh mongorestore --quiet --drop --archive --gzip < $ST/backups/mongo-all-<time>.archive.gz; echo "restore exit $?"
 ```
+
+(`MONGO_TOOL` from step 2; in a new ssh session set it again exactly as there.)
 
 ## Things to know afterwards
 
@@ -297,9 +350,9 @@ docker exec -i glucohost-staging-mongo-1 sh -c 'mongorestore --quiet --drop --ar
 - **`init-replset.sh` exit 5** (members are not `mongo:27017`): someone ran `rs.initiate()` without a host, so the member is the container's
   hostname, which Nightscout cannot resolve reliably. Fix the member address once:
   ```
-  docker exec -it glucohost-staging-mongo-1 sh -c 'mongosh --quiet -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --eval "cfg = rs.conf(); cfg.members[0].host = \"mongo:27017\"; rs.reconfig(cfg, { force: true }).ok"'
+  docker exec glucohost-staging-mongo-1 mongosh --quiet --nodb --norc --eval 'const e = encodeURIComponent; const db = new Mongo("mongodb://" + e(process.env.MONGO_INITDB_ROOT_USERNAME) + ":" + e(process.env.MONGO_INITDB_ROOT_PASSWORD) + "@127.0.0.1:27017/?authSource=admin&directConnection=true").getDB("admin"); const cfg = db.adminCommand({ replSetGetConfig: 1 }).config; cfg.members[0].host = "mongo:27017"; cfg.version += 1; print(db.adminCommand({ replSetReconfig: cfg, force: true }).ok)'
   ```
-  then run step 7 again (expect `already initiated` and exit 0).
+  It prints `1`; the password stays in the container's environment. Then run step 7 again (expect `already initiated` and exit 0).
 - **One Nightscout keeps answering HTTP 500** after step 7 (its log still shows `not primary` minutes later): restart only that container,
   `docker restart ns-<name>` (same container, same data; it reconnects on start).
 - **`glucose_stream_lost` every few minutes**: `docker logs --since 1h glucohost-staging-orchestrator-1 2>&1 | grep glucose_stream_lost | tail -3`

@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
@@ -21,7 +23,8 @@ describe('compose overlays: --replSet only on purpose', () => {
     expect(overlay.services.mongo.command).toEqual([...cmd, ...REPLSET_ARGS]);
     expect(overlay.services.mongo.volumes).toEqual(['mongokey:/etc/mongo-keyfile:ro']);
     expect(overlay.volumes.mongokey).toEqual({ name: 'glucohost-staging-mongokey', external: true });
-    expect(Object.keys(overlay.services)).toEqual(['mongo']); // nothing else changes, the orchestrator env included (GLUCOSE_SOURCE goes to .env.testmode)
+    // nothing else changes: GLUCOSE_SOURCE goes to .env.testmode (env file of api AND orchestrator), the runbook recreates both together
+    expect(Object.keys(overlay.services)).toEqual(['mongo']);
     // the test-mode overlay of the running stack does not know it
     expect(read('deploy/staging/docker-compose.test-mode.yml')).not.toMatch(/replSet|mongo-replset/);
   });
@@ -70,5 +73,58 @@ describe('ops/mongo scripts: POSIX sh for `ssh ... sh -s`, the connection string
     expect(s).toMatch(/hello\.setName !== name\) fail\(2,/);
     expect(s).toMatch(/!members\.includes\(host\)\) fail\(5,/);
     expect(s).toMatch(/directConnection=true/);
+  });
+});
+
+describe('runbook REPLSET-QNAP.md: the next deployment keeps working, no endless waits, no password in a command line', () => {
+  const runbook = read('ops/mongo/REPLSET-QNAP.md');
+  const blocks = [...runbook.matchAll(/```\n([\s\S]*?)```/g)].map((m) => m[1]!);
+  const commands = blocks.join('\n');
+
+  it('.env.testmode is read by api and orchestrator: every recreate after editing it takes both, then nginx -> api like 05, then a dry run without drift', () => {
+    const testMode = parse(read('deploy/staging/docker-compose.test-mode.yml'));
+    for (const svc of ['api', 'orchestrator']) expect(testMode.services[svc].env_file, svc).toContain('.env.testmode');
+    expect(commands).not.toMatch(/up -d --no-deps orchestrator\b/);
+    const recreates = blocks.filter((b) => /^\$DC up -d --no-deps api orchestrator$/m.test(b));
+    expect(recreates).toHaveLength(2); // step 9 and R1
+    for (const b of recreates) {
+      expect(b).toMatch(/wait_healthy glucohost-staging-api-1 \d+ && wait_healthy glucohost-staging-orchestrator-1 \d+/);
+      expect(b.indexOf('nginx_check')).toBeGreaterThan(b.indexOf('$DC up -d --no-deps api orchestrator'));
+      expect(b).toMatch(/\$DC --dry-run up -d --no-deps api orchestrator/);
+    }
+    expect(runbook).not.toMatch(/recreate only the orchestrator/i);
+    // nginx_check is the same reload as the release script
+    expect(read('deploy/release/05-wdrozenie.sh')).toMatch(/nginx -s reload/);
+    expect(commands).toMatch(/nginx_check\(\) \{[\s\S]*?nginx -s reload/);
+  });
+
+  it('every wait for a healthy container has a time limit; the shell helpers are POSIX sh (bash 3.2 --posix on the QNAP)', () => {
+    expect(commands).not.toMatch(/^\s*until /m);
+    expect(commands).not.toMatch(/while true/);
+    const calls = [...commands.matchAll(/wait_healthy (\S+)(?: (\S+))?/g)].filter((m) => m[1] !== '{' && !m[0].startsWith('wait_healthy()'));
+    expect(calls.length).toBeGreaterThanOrEqual(5);
+    for (const m of calls) expect(m[2], m[0]).toMatch(/^\d+$/);
+    const setup = blocks.find((b) => b.includes('wait_healthy() {'))!;
+    const dir = mkdtempSync(join(tmpdir(), 'runbook-'));
+    try {
+      writeFileSync(join(dir, 'setup.sh'), setup);
+      execFileSync('bash', ['--posix', '-n', join(dir, 'setup.sh')]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('the root password never appears in a command line: mongodump / mongorestore get it through --config=/dev/fd/3, mongosh through its environment', () => {
+    expect(commands).not.toMatch(/\bmongo(sh|dump|restore)\b[^\n]*\s-p\s/);
+    expect(commands).not.toMatch(/--password/);
+    for (const line of commands.split('\n').filter((l) => /\bmongo(dump|restore)\b/.test(l) && /docker exec/.test(l))) expect(line).toContain('"$MONGO_TOOL"');
+    expect(commands).toMatch(/--config=\/dev\/fd\/3/);
+    expect(commands).toMatch(/process\.env\.MONGO_INITDB_ROOT_PASSWORD/);
+  });
+
+  it('rollback says what happens to MongoDB\'s own expiry and how a long rollback ends', () => {
+    expect(runbook).toMatch(/config\.system\.sessions/);
+    expect(runbook).not.toMatch(/harmless here/);
+    expect(runbook).toMatch(/fresh volume/);
   });
 });
