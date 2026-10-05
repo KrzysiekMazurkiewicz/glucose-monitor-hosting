@@ -81,6 +81,7 @@ export async function purgeSubscription(ctx: Ctx, subscriptionId: string): Promi
     const othersForAaps = (await tx.query(`SELECT 1 FROM subscriptions WHERE account_id=$1 AND id<>$2 AND status <> 'deleted' LIMIT 1`, [sub.account_id, sub.id])).rowCount;
     await purgeAapsForSubscription(ctx, tx, after, sub.id, sub.account_id, !othersForAaps);
     await applyEvent(ctx, tx, after, sub, 'DELETION_DUE', { actor: { type: 'system' }, reason: sub.deletion_reason ?? 'retention' });
+    if (insts.length) after(() => ctx.glucoseFeed?.instancesChanged()); // change streams: skasowana baza znika z mapy
     // konto z kilkoma instancjami: anonimizuje dopiero purge OSTATNIEJ z nich (RODO obejmuje wszystkie; wygaśnięcie jednej nie rusza konta)
     const othersLive = (await tx.query(`SELECT 1 FROM subscriptions WHERE account_id=$1 AND id<>$2 AND status <> 'deleted' LIMIT 1`, [sub.account_id, sub.id])).rowCount;
     // anonimizacja tylko po DELETE /v1/me (erase_on_last_purge). Usunięcie jednej osoby zostawia login.

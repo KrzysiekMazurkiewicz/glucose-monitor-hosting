@@ -13,7 +13,7 @@
 # Zmienne: QNAP (wymagana), BASE (katalog roboczy na QNAP-ie, domyślnie /share/Container/glucohost-test), LOGDIR (lokalnie, domyślnie ./qnap-ci-logs),
 #          POLL (co ile s pytać o wynik, 45), TIMEOUT (ile s czekać na jeden ref, 2400), FILES (puste = cały zestaw, ALL=1 w qnap-integration.sh).
 # Na QNAP-ie tworzy tylko: $BASE/ci-<ref>-<sha>/ (kopia), $BASE/ci-<ref>-<sha>-logs/ (log), blokadę $BASE/.ci.lock; zasoby ghtest-* tworzy i sprząta
-# qnap-integration.sh. Obraz ghtest-node-tools:1 zostaje do ponownego użycia (docker rmi ghtest-node-tools:1, gdy niepotrzebny).
+# qnap-integration.sh. Obraz ghtest-node-tools:2 zostaje do ponownego użycia (docker rmi ghtest-node-tools:2, gdy niepotrzebny).
 # Kod wyjścia: 0 = wszystko zielone, 1 = któryś ref czerwony, 2 = błąd infrastruktury (SSH, timeout, niezgodna kopia).
 set -uo pipefail
 

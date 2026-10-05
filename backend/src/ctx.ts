@@ -3,12 +3,15 @@ import type { Db } from './db.js';
 import type { Clock } from './domain/time.js';
 import type { SecretBox } from './crypto/secretbox.js';
 import type { AapsDeps } from './services/aaps/deps.js';
+import type { GlucoseFeed } from './services/glucose-stream.js';
 import type { CgmCloud, TelegramBot, ContainerRuntime, JobQueue, Mailer, MongoAdmin, NightscoutReader, ObjectStorage, PaymentProvider, PushSender, RouteWriter, SmsSender } from './ports.js';
 
 export interface Logger {
   info(obj: unknown, msg?: string): void;
   warn(obj: unknown, msg?: string): void;
   error(obj: unknown, msg?: string): void;
+  /** szczegóły tylko do diagnostyki; logger produkcyjny ich nie wypisuje (brak metody = pominięte) */
+  debug?(obj: unknown, msg?: string): void;
 }
 export const silentLogger: Logger = { info() {}, warn() {}, error() {} };
 
@@ -28,6 +31,8 @@ export interface Ctx {
   storage: ObjectStorage;
   /** Odczyty glukozy z instancji (panel „Dziś”). Tylko orchestrator (i tryby fake); brak = zadanie pobierania pominięte. */
   nightscout?: NightscoutReader;
+  /** change streams Mongo (GLUCOSE_SOURCE=changestream, tylko orchestrator); brak = odpytywanie jak dotąd (services/glucose-stream.ts) */
+  glucoseFeed?: GlucoseFeed;
   /** Budowanie APK AAPS (vault, runner, źródło wersji); brak = funkcja niedostępna (503 builder_unavailable). */
   aaps?: AapsDeps;
   /** sprawdzanie logowania LibreLinkUp / Dexcom Share (Źródła danych); brak = zapis bez sprawdzenia, status „pending” */

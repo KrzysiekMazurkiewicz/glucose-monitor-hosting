@@ -35,9 +35,16 @@
     "@types/node": "^24.19.1",
     "@types/pg": "^8.23.1",
     "embedded-postgres": "^18.4.0-beta.17",
+    "mongodb-memory-server": "^11.3.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.0.3"
+  },
+  "config": {
+    "mongodbMemoryServer": {
+      "version": "7.0.43",
+      "disablePostinstall": "1"
+    }
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1146.0",
@@ -71,6 +78,7 @@
     "cpu-features": false,
     "ssh2": false,
     "msgpackr-extract": false,
-    "protobufjs": false
+    "protobufjs": false,
+    "mongodb-memory-server": false
   }
 }

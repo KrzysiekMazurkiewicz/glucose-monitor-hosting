@@ -334,6 +334,10 @@ const schema = z.object({
   DOCKER_HOST_URL: z.string().default('http://docker-socket-proxy:2375'),
   MONGO_ADMIN_URI: z.string().default('mongodb://mongo-saas:27017'),
   MONGO_INTERNAL_HOST: z.string().default('mongo-saas:27017'),
+  // Skąd orchestrator wie o nowych odczytach: poll (domyślnie) = odpytywanie Nightscoutów przez HTTP w pętli care; changestream = change streams Mongo
+  // na MONGO_ADMIN_URI (wymaga replica set: ops/mongo/REPLSET-QNAP.md) + kontrolne odpytywanie. FAIL-SAFE jak kanały opcjonalne (Q14): inna wartość = ostrzeżenie
+  // w logu i poll, Mongo bez replica set = ostrzeżenie i poll do czasu, aż strumień ruszy – nigdy błąd startu (resolveGlucoseSource, services/glucose-stream.ts).
+  GLUCOSE_SOURCE: z.string().optional(),
   TRAEFIK_CERT_RESOLVER: z.string().default('cf'),
   // Routing do instancji: labels = etykiety traefik.* na kontenerze (provider docker; Traefik czyta ENV kontenerów), file = orchestrator zapisuje pliki dynamicznej konfiguracji
   // Traefika (provider file; kontenery bez etykiet traefik.*, Traefik bez dostępu do Dockera). Tryb testowy/QNAP: file.
@@ -541,6 +545,8 @@ export type AppConfig = {
   dockerHostUrl: string;
   mongoAdminUri: string;
   mongoInternalHost: string;
+  /** GLUCOSE_SOURCE po walidacji (błędna wartość = poll) */
+  glucoseSource: GlucoseSource;
   traefikCertResolver: string;
   s3: { endpoint: string; region: string; bucket: string; accessKeyId: string; secretAccessKey: string };
   backupPassphrase: string;
@@ -676,6 +682,16 @@ export function resolveChannels(e: ChannelEnv, appBase: string): {
   return { push, sms, publicApiUrl, issues, apiUrlInvalid };
 }
 
+export type GlucoseSource = 'poll' | 'changestream';
+
+/** GLUCOSE_SOURCE: puste = poll; poll | changestream (bez względu na wielkość liter); inna wartość = poll z `rejected` (ostrzeżenie w logu, start trwa) */
+export function resolveGlucoseSource(raw: string | undefined): { source: GlucoseSource; rejected?: string } {
+  const v = (raw ?? '').trim().toLowerCase();
+  if (v === '' || v === 'poll') return { source: 'poll' };
+  if (v === 'changestream') return { source: 'changestream' };
+  return { source: 'poll', rejected: (raw ?? '').trim().slice(0, 40) };
+}
+
 export function loadConfig(
   env: Record<string, string | undefined> = process.env,
   warn?: (obj: unknown, msg?: string) => void,
@@ -695,6 +711,13 @@ export function loadConfig(
   // niepełna albo błędna konfiguracja kanału opcjonalnego: błąd w logu (SAME NAZWY zmiennych), start trwa, kanał jest niedostępny
   for (const [channel, issue] of Object.entries(channels.issues)) {
     (error ?? createConsoleLogger().error)({ channel, problem: issue.problem, variables: issue.variables }, `optional channel ${channel} is disabled: incomplete or invalid server configuration (the server keeps running)`);
+  }
+  const glucoseSource = resolveGlucoseSource(e.GLUCOSE_SOURCE);
+  if (glucoseSource.rejected !== undefined) {
+    (warn ?? createConsoleLogger().warn)(
+      { field: 'GLUCOSE_SOURCE', rejected: glucoseSource.rejected, fallback: 'poll', allowed: ['poll', 'changestream'] },
+      'GLUCOSE_SOURCE ignored: unknown value, the orchestrator polls Nightscout (poll)',
+    );
   }
   if (channels.apiUrlInvalid && !channels.issues.sms) {
     (error ?? createConsoleLogger().error)({ variables: ['PUBLIC_API_URL'], problem: 'invalid', fallback: 'APP_URL' }, 'PUBLIC_API_URL ignored: it must start with http:// or https:// (APP_URL is used)');
@@ -781,6 +804,7 @@ export function loadConfig(
     dockerHostUrl: e.DOCKER_HOST_URL,
     mongoAdminUri: e.MONGO_ADMIN_URI,
     mongoInternalHost: e.MONGO_INTERNAL_HOST,
+    glucoseSource: glucoseSource.source,
     traefikCertResolver: e.TRAEFIK_CERT_RESOLVER,
     s3: {
       endpoint: e.S3_ENDPOINT,
