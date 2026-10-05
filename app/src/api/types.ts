@@ -676,6 +676,10 @@ export interface PaymentDto {
   periodStart: Iso | null;
   periodEnd: Iso | null;
   createdAt: Iso;
+  /** Stripe-hosted invoice page (https). null / missing = no invoice for this payment (one-off BLIK / P24 payments, older payments). */
+  invoiceUrl?: string | null;
+  /** direct PDF of that invoice (https), when Stripe provides one */
+  invoicePdfUrl?: string | null;
 }
 
 /* ------------------------------------------------------------- glucose */

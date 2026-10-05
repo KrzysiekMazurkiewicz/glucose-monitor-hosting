@@ -18,6 +18,15 @@ export function personSub(sub: SubscriptionDto, instance: InstanceDto | null | u
   return { ...sub, grant: null };
 }
 
+/** GET /me with one subscription replaced by a fresher copy (the answer of cancel / resume), in `subscription` and in `instances[]` */
+export function withSubscription(me: MeDto, s: SubscriptionDto): MeDto {
+  return {
+    ...me,
+    subscription: !me.subscription || me.subscription.id === s.id ? s : me.subscription,
+    ...(me.instances ? { instances: me.instances.map((x) => (x.subscription.id === s.id ? { ...x, subscription: s } : x)) } : {}),
+  };
+}
+
 /** every instance of the account, oldest first (older backends: the single subscription of GET /me) */
 export function rowsOf(me: MeDto | null | undefined): Row[] {
   if (!me) return [];

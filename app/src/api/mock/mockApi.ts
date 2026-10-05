@@ -1049,13 +1049,23 @@ export class MockApi implements GlucoApi {
     await this.gate(o);
     this.requireSession();
     const subId = this.db.subscription?.id ?? null;
+    const yearly = this.db.subscription?.plan.interval === 'year';
     return this.db.invoices
       .filter((i) => i.status !== 'void')
-      .map((i) => ({
-        id: i.id, subscriptionId: subId, kind: 'renewal', method: i.method, amountMinor: i.amountMinor, currency: i.currency,
-        status: i.status === 'paid' ? 'succeeded' : i.status === 'failed' ? 'failed' : 'pending',
-        periodStart: null, periodEnd: null, createdAt: i.issuedAt,
-      }));
+      .map((i) => {
+        const start = new Date(i.issuedAt);
+        const end = new Date(start);
+        if (yearly) end.setFullYear(end.getFullYear() + 1); else end.setMonth(end.getMonth() + 1);
+        const paid = i.status === 'paid';
+        return {
+          id: i.id, subscriptionId: subId, kind: 'renewal', method: i.method, amountMinor: i.amountMinor, currency: i.currency,
+          status: paid ? 'succeeded' : i.status === 'failed' ? 'failed' : 'pending',
+          periodStart: paid ? start.toISOString() : null, periodEnd: paid ? end.toISOString() : null, createdAt: i.issuedAt,
+          // demo only: the real backend returns the Stripe-hosted invoice page here (https), null for one-off BLIK / P24 payments
+          invoiceUrl: paid ? `https://invoice.stripe.com/i/acct_demo/${i.number}` : null,
+          invoicePdfUrl: null,
+        };
+      });
   }
 
   async getGlucose(o?: CallOptions): Promise<GlucoseItemDto[]> {
