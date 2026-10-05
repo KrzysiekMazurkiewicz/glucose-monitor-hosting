@@ -1,0 +1,77 @@
+# Restore drill container (glucohost-drill). A SEPARATE project from the backup container on purpose: it has no backup disk, no stack
+# network, no docker.sock, and from secrets/ only the files it needs, read-only (the files are chosen by backend/deploy/release/10-drill.sh,
+# which writes the .env of this directory). Everything it restores lives in tmpfs, so nothing of the restored data touches the NAS disk.
+# Do not start it by hand before reading DRILL.md: the .env decides which password file is mounted (separate or shared).
+name: glucohost-drill
+services:
+  drill:
+    build:
+      context: .
+      dockerfile: Dockerfile.drill
+    image: glucohost-drill:restic-0.19.1
+    container_name: glucohost-drill
+    restart: unless-stopped
+    init: true
+    user: "1000:100"
+    mem_limit: ${DRILL_MEM:-1536m}
+    memswap_limit: ${DRILL_MEM:-1536m}
+    cpus: ${DRILL_CPUS:-1.5}
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      # the sandbox: restored files, PGDATA, mongod dbpath, restic cache, the working copy of rclone.conf, logs
+      - /drill:size=${DRILL_TMPFS_MB:-1024}m,mode=0700,uid=1000,gid=100
+      # scratch of the shared scripts (curl config of the ping, stderr of the tools): also tmpfs
+      - /ctl/private:size=16m,mode=0700,uid=1000,gid=100
+      # the Postgres base image declares VOLUME /var/lib/postgresql/data: mounting something here stops Docker from creating an (empty) anonymous
+      # volume on the NAS disk for every container. The drill never uses this path (its PGDATA is in /drill).
+      - /var/lib/postgresql/data:size=1m,mode=0700
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      TZ: Europe/Warsaw
+      BACKUP_CTL_DIR: /ctl
+      SECRETS_DIR: /run/secrets
+      REPO_B: ${REPO_B:-rclone:gdrive:glucohost-restic}
+      RESTIC_PASSWORD_FILE: /run/secrets/restic.drill.pass
+      DRILL_ROOT: /drill
+      DRILL_TMPFS_MB: ${DRILL_TMPFS_MB:-1024}
+      DRILL_PASSWORD_SOURCE: ${DRILL_PASSWORD_SOURCE:?DRILL_PASSWORD_SOURCE is set by 10-drill.sh (separate or shared)}
+      GOGC: "50"
+    volumes:
+      # the manifest and the small state files of the drill (rotation, last attempt): the only writable host path
+      - type: bind
+        source: ${DRILL_STATE_DIR:?DRILL_STATE_DIR is set by 10-drill.sh}
+        target: /ctl/state
+        bind: { create_host_path: false }
+      # one password file: secrets/restic.drill.pass when it exists (separate), else secrets/restic.pass (shared)
+      - type: bind
+        source: ${DRILL_PASS_FILE:?DRILL_PASS_FILE is set by 10-drill.sh}
+        target: /run/secrets/restic.drill.pass
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${DRILL_RCLONE_CONF:?DRILL_RCLONE_CONF is set by 10-drill.sh}
+        target: /run/secrets/rclone.conf
+        read_only: true
+        bind: { create_host_path: false }
+      # secrets/hc.drill.url, or an empty placeholder when the file does not exist (an empty file means: no ping)
+      - type: bind
+        source: ${DRILL_HC_FILE:?DRILL_HC_FILE is set by 10-drill.sh}
+        target: /run/secrets/hc.drill.url
+        read_only: true
+        bind: { create_host_path: false }
+    networks: [egress]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    healthcheck:
+      test: ["CMD", "/app/healthcheck.drill.sh"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+networks:
+  # Its own bridge with internet access (Drive API, healthchecks). It is NOT the network of the stack, so the drill cannot reach Postgres or Mongo of production.
+  egress:
+    name: ${DRILL_EGRESS_NETWORK:-glucohost-drill-egress}

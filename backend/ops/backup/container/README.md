@@ -145,3 +145,7 @@ restic -r <repo> restore <id>:/src/vault --target /out/vault          # vault
 ```
 
 Bazy wczytuje `scripts/restore.sh` z tego obrazu (`secrets`, `postgres`, `mongo`), a instancje Nightscout (użytkownicy Mongo, kontenery, trasy) `restore:instances` w orchestratorze. Pełna kolejność po utracie NAS-a, z listą rzeczy trzymanych poza urządzeniem: [`../RUNBOOK-ODTWARZANIE.md`](../RUNBOOK-ODTWARZANIE.md).
+
+## Drill odtworzenia z kopii poza urządzeniem
+
+Test odtworzenia z Drive robi osobny kontener `glucohost-drill` (własny obraz i compose, krok wdrożenia `backend/deploy/release/10-drill.sh`), a nie ten kontener. Opis działania, wyników, piaskownicy i ograniczeń: [`DRILL.md`](DRILL.md).
