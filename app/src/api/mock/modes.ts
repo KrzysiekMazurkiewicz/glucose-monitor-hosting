@@ -135,6 +135,8 @@ export function modesView(m: MockModes, base: ModesBase, now: number): ModesDto 
     } : null,
     history: all
       .filter((a): a is MockActivation & { endedAt: string; endedReason: NonNullable<MockActivation['endedReason']> } => a.endedAt !== null && a.endedReason !== null)
+      // newest first; two activations of the same millisecond (calls need not be a millisecond apart) keep the later one first: the array is in the order of starting
+      .reverse()
       .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))
       .slice(0, MODE_LIMITS.historyLimit)
       .map((a) => ({ ...clean(a), endedAt: a.endedAt, endedReason: a.endedReason })),

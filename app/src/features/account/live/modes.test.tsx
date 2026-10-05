@@ -532,6 +532,27 @@ describe('the mock API follows the backend (same bounds, rules and errors)', () 
     expect(Date.parse(swap.history[0]!.endedAt) - Date.parse(swap.history[0]!.startedAt)).toBe(5 * 60_000); // ended at its own end
   });
 
+  it('activations that start in the same millisecond are listed newest first (two calls need not be a millisecond apart)', async () => {
+    const { api, sub } = await setup('en');
+    const a = await api.createMode(mode('A', { lowThreshold: 80 }), sub);
+    const b = await api.createMode(mode('B', { lowThreshold: 90 }), sub);
+    const idA = idOf(a, 'A');
+    const idB = idOf(b, 'B');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now()); // the clock stands still: every step below starts at the same instant
+    try {
+      await api.activateMode(idA, { durationMin: 60 }, sub);
+      await api.activateMode(idB, { durationMin: 60 }, sub); // replaces A
+      await api.deactivateMode(sub); // B by hand
+      await api.activateMode(idA, { durationMin: 60 }, sub);
+      const afterDelete = await api.deleteMode(idA, sub); // running A deleted
+      expect(afterDelete.active).toBeNull();
+      expect(afterDelete.history.map((h) => [h.name, h.endedReason])).toEqual([['A', 'deleted'], ['B', 'manual'], ['A', 'replaced']]);
+      expect(new Set(afterDelete.history.map((h) => h.startedAt)).size).toBe(1); // they really did start at the same instant
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('the history keeps 20 entries', async () => {
     const { api, sub } = await setup('en');
     const made = await api.createMode(mode('A'), sub);
