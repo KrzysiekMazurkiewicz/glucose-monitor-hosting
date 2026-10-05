@@ -263,7 +263,7 @@ export function seedCustomer(db: Db, o: CustomerSeed = {}): void {
     provisioning: null,
   };
   db.session = { email, role: 'customer' };
-  db.account = { id: 'acc_demo', email, locale: 'en', timezone: 'Europe/Warsaw', createdAt: addDaysIso(-70, now) };
+  db.account = { id: 'acc_demo', email, locale: 'en', timezone: 'Europe/Warsaw', country: 'PL', createdAt: addDaysIso(-70, now) };
   db.subscription = subscription;
   db.instance = instance;
   db.invoices = makeInvoices(plan, method, pastDue);

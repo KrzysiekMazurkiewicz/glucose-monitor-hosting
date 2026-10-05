@@ -57,7 +57,7 @@ paths:
         Jeden element = jeden moduł (trial, standard, plus). Ceny są zagnieżdżone: `prices[interval][currency].priceMinor`.
         Plus nieaktywny (domyślnie, ceny 0) nie występuje na liście, dopóki admin go nie włączy.
         `suggestedCurrency`: nagłówek `CF-IPCountry` (PL → PLN, strefa euro i reszta UE → EUR, reszta świata → USD); brak kraju → region z `Accept-Language`; brak obu → EUR.
-        `?currency=EUR|PLN|USD` nadpisuje podpowiedź (klient może wybrać walutę ręcznie). Kraj i adres IP nie są zapisywane. `CF-IPCountry` `XX` (nieznany) i `T1` (Tor) są jak brak nagłówka.
+        `?currency=EUR|PLN|USD` nadpisuje podpowiedź (klient może wybrać walutę ręcznie). Nagłówek `CF-IPCountry` i adres IP nie są zapisywane (kraj konta zapisuje się wyłącznie z deklaracji użytkownika: `GET /v1/country/hint`, `POST /v1/signup`, `PUT /v1/me/country`). `CF-IPCountry` `XX` (nieznany) i `T1` (Tor) są jak brak nagłówka.
         Każda komórka `prices[interval][currency]` ma `purchasable`. Fałszywy dostawca: true. Stripe: recurring i płatność jednorazowa używają `price_data`, gdy brak `stripe_price_id`, więc true także bez id. false tylko gdy dostawca wymaga id, a komórka go nie ma.
         Tryb testowy (`FREE_PLAN_ONLY_TEST_MODE`): tylko plan trial.
       parameters:
@@ -67,6 +67,17 @@ paths:
           description: Lista planów
           content: { application/json: { schema: { type: object, required: [suggestedCurrency, items], properties: { suggestedCurrency: { enum: [EUR, PLN, USD] }, items: { type: array, items: { $ref: '#/components/schemas/Plan' } } } } } }
         '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/country/hint:
+    get:
+      tags: [public]
+      summary: Podpowiedź kraju do formularza zamówienia (bez zapisu)
+      description: |
+        Bez sesji. Kraj z nagłówka `CF-IPCountry` (`source: ip`); gdy go brak albo nie jest krajem (`XX` nieznany, `T1` Tor), pierwszy region z `Accept-Language`, który jest krajem (`pl-PL` → PL, `en-UK` → GB; `source: language`). Sam język (`pl`) kraju nie podpowiada. Brak podpowiedzi: `{ country: null, source: null }`.
+        Tylko do wstępnego wypełnienia pola „Kraj”: nic nie jest zapisywane, a access-log tej trasy nie zawiera adresu IP. Odpowiedź ma `Cache-Control: no-store`, bo zależy od pytającego. Kraj konta zapisuje się wyłącznie z deklaracji użytkownika (`POST /v1/signup`, `POST /v1/checkout`, `PUT /v1/me/country`).
+      responses:
+        '200': { description: Podpowiedź (może być pusta), headers: { Cache-Control: { schema: { type: string } } }, content: { application/json: { schema: { $ref: '#/components/schemas/CountryHint' } } } }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
   /v1/billing/capabilities:
@@ -146,6 +157,8 @@ paths:
     post:
       tags: [public]
       summary: Zapis na listę oczekujących
+      description: |
+        Jedna lista dla dwóch powodów: brak wolnych miejsc w becie i kraj, którego region jeszcze nie przyjmuje osób (dziś USA i Kanada: `POST /v1/signup` i `POST /v1/checkout` odpowiadają tam 409 `region_not_open`). Opcjonalne `country` zapisuje, skąd jest chętny (popyt per kraj); wpis bez kraju, zgłoszony ponownie z krajem, dostaje go. Zapis dalej nie zdradza, czy e-mail już był.
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: '#/components/schemas/WaitlistRequest' } } }
@@ -158,6 +171,9 @@ paths:
     post:
       tags: [auth]
       summary: Rejestracja konta (zgody RODO zapisane z czasem i wersją regulaminu)
+      description: |
+        Opcjonalne `country` (ISO 3166-1 alfa-2; `UK` jest czytane jako `GB`; kod, który nie jest krajem, → 422 `validation_error` na polu `country`) to deklaracja użytkownika zapisywana na koncie. Brak kraju = region domyślny, jak dotąd.
+        Kraj z regionu, który jeszcze nie przyjmuje osób (dziś USA i Kanada) → 409 `region_not_open` (pola `country` i `region` w problemie): konto nie powstaje. Klient pokazuje wtedy formularz listy oczekujących (`POST /v1/waitlist` z `country`).
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: '#/components/schemas/SignupRequest' } } }
@@ -267,6 +283,7 @@ paths:
         Komórka z `purchasable=false` (dostawca wymaga `stripe_price_id`, a komórka go nie ma) → 422 `price_not_purchasable`. Fałszywy dostawca i obecny Stripe (`price_data`, gdy brak id) mają `purchasable=true`.
         Semantyczny błąd `instanceSettings` (zakres per jednostka, złe jednostki, kolejność progów lub alarmów timeago) → 422 `invalid_instance_settings` z `errors[]` i czytelnym `detail`; nic nie jest zapisywane. `errors[].code` ∈ `out_of_range`, `wrong_units`, `threshold_order`, `timeago_order`; dokładne zakresy per jednostka (w tym lukę mmol 33,4–49 → `out_of_range`) opisuje schemat `InstanceSettings`.
         Konto zawieszone przez admina (`suspensionReason=admin`) → 409 problem+json (type `…/problems/suspended-by-admin`, code `suspended_by_admin`): płatność nie odblokuje konta.
+        Kraj konta: opcjonalne `country` zapisuje się tylko na koncie, które jeszcze go nie ma (konta sprzed pola i rejestracje bez kraju), z audytem `account.country_changed`; konto z krajem ignoruje to pole. Kraj konta z regionu, który jeszcze nie przyjmuje osób (dziś USA i Kanada) → 409 `region_not_open` przed jakimkolwiek zapisem: bez subskrypcji, instancji i sesji płatności, a kraj z tego zamówienia też nie jest zapisywany.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }, { $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
@@ -288,7 +305,7 @@ paths:
     get:
       tags: [me]
       summary: Profil + skrót subskrypcji i instancji (wyłącznie dane zalogowanego konta)
-      description: Dostępne dla klienta i dla admina z sesją 2FA (`role` = `customer` | `admin`, zawsze obecne; `suspendedAt`/`dataDeletionAt` = ISO albo null; admin ma `subscription` i `instance` = null). Sesja admina bez 2FA → 403 `admin_2fa_required`.
+      description: Dostępne dla klienta i dla admina z sesją 2FA (`role` = `customer` | `admin`, zawsze obecne; `suspendedAt`/`dataDeletionAt` = ISO albo null; admin ma `subscription` i `instance` = null). `country` = kraj konta (ISO 3166-1 alfa-2) albo null, gdy konto go jeszcze nie ma. Sesja admina bez 2FA → 403 `admin_2fa_required`.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Me' } } } }
@@ -325,6 +342,28 @@ paths:
         '200': { description: OK, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/MeInstance' } } } } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/country:
+    put:
+      tags: [me]
+      summary: 'Kraj konta (ustawia właściciel: gdy jest pusty albo zanim powstanie pierwsza osoba)'
+      description: |
+        Kod ISO 3166-1 alfa-2 (`UK` jest czytane jako `GB`; `XX`, `T1`, `ZZ`, `EU` i inne nie-kraje → 422 `validation_error` na polu `country`).
+        Dozwolone, gdy konto nie ma jeszcze kraju (także gdy ma już osoby: konta sprzed pola) albo nie ma żadnej osoby, czyli żadnej subskrypcji poza `deleted` i `failed` (niezapłacony checkout liczy się jako osoba, najwyżej `CHECKOUT_TTL_HOURS`). Potem 409 `country_locked`: zmianę robi wsparcie (`PUT /v1/admin/clients/{subscriptionId}/country`). Ta sama wartość jeszcze raz to 200 bez zmiany.
+        Kraj z regionu, który jeszcze nie przyjmuje osób (dziś USA i Kanada) → 409 `region_not_open`, jak przy rejestracji i zamówieniu: właściciel nie zablokuje sobie zamawiania krajem, którego potem sam nie cofnie.
+        Zmiana nie rusza istniejących osób: to, co wynika z kraju, powstaje przy tworzeniu osoby. Audyt `account.country_changed` (`{ from, to }`).
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/CountryRequest' } } }
+      responses:
+        '200': { description: Zapisany kraj (znormalizowany), content: { application/json: { schema: { $ref: '#/components/schemas/CountryResult' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
   /v1/me/subscription:
@@ -2614,6 +2653,25 @@ paths:
         '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/clients/{subscriptionId}/country:
+    put:
+      tags: [admin]
+      summary: Kraj konta właściciela subskrypcji (wsparcie, w dowolnym momencie)
+      description: |
+        Zmienia kraj konta, do którego należy subskrypcja. Bez blokady `country_locked` i bez sprawdzania regionu (te dotyczą właściciela): wsparcie poprawia kraj także po utworzeniu osób. Osoby, które istnieją, zostają, gdzie są. Każda rola panelu z 2FA, jak notatka. Ta sama wartość jeszcze raz to 200 bez zmiany; zmiana zapisuje audyt `account.country_changed` (`{ from, to }`).
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: subscriptionId, in: path, required: true, schema: { type: string, format: uuid } }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/CountryRequest' } } }
+      responses:
+        '200': { description: Zapisany kraj (znormalizowany), content: { application/json: { schema: { $ref: '#/components/schemas/CountryResult' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/admin/backups:
     get:
       tags: [admin]
@@ -2897,7 +2955,7 @@ components:
         status: { type: integer }
         code:
           type: string
-          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA, 403 `screen_not_entitled` = TA subskrypcja nie ma ekranu menu konta jako funkcji planu (`screen_<klucz>`, pole `feature` niesie klucz; sprawdzane przy każdym odczycie i zapisie danych ekranu). Leki i pomiary – 404 `medication_not_found`, `intake_not_found`, `measurement_not_found`; 409 `medication_archived`, `medication_in_use`, `too_many_medications`, `intake_duplicate`, `measurement_duplicate`; 422 `meds_at_out_of_range`, `meds_range_too_long`. 404 `mode_not_found` = nieznany albo cudzy tryb alarmów, 409 `mode_name_taken` (nazwa trybu zajęta), 409 `mode_limit_reached` (limit trybów osoby), 409 `mode_conflict` (równoległe włączenie innego trybu). 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). 502 `payment_provider_error` (dostawca płatności odrzucił żądanie albo był nieosiągalny, np. zły klucz Stripe; kod HTTP dostawcy nie jest przekazywany, szczegóły w logu serwera) – `POST /v1/checkout`, `/v1/me/renew`, `/v1/me/upgrade`, `/v1/me/cancel`. Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 422 `plus_yearly_only` / `price_not_purchasable`; 403 `aaps_build_not_entitled` (ta subskrypcja nie ma funkcji `aaps_build`; osoba z Plusem i Standardem buduje tylko dla Plusa) / `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu. Konsola admina – 404 `grant_not_found`; 422 `validation_failed` (PUT /v1/admin/settings/seats, gdy total < zajęte albo total > twardy sufit węzła `seats.max`; dotychczasowy kształt errors[0] (field=total, code=max albo min, message) zostaje; zmiana addytywna, przy przekroczeniu sufitu obok dochodzi pole `max`). Źródła danych – 422 `data_source_rejected` (producent odrzucił logowanie; powód w errors[].code – bad_credentials, terms, privacy_policy, verify_email, wrong_region, no_connection, locked), 429 `check_throttled` (Sprawdź ponownie częściej niż raz na minutę). Alarmy – 404 `recipient_not_found` / `channel_not_found` / `alert_not_found`, 409 `recipient_limit_reached` (20 odbiorców) / `channel_limit_reached` (6 kanałów osoby), 429 `test_throttled` (test częściej niż raz na minutę), 503 `telegram_unavailable` (bot Telegrama nieskonfigurowany), 401 `invalid_token` także dla tokenu akcji z push / e-maila (`POST /v1/alerts/act`), 400 `invalid_signature` także dla webhooków Twilio. Kody promocyjne – 422 `promo_invalid` (powód w errors[].code), 409 `promo_exists`, 404 `promo_not_found`. Pakiet szkolny – 404 `not_found` (nieznany / wyłączony link nauczycielki). Udostępnianie – 404 `not_found` (nieznany / odwołany / wygasły link), 404 `share_not_found`, 409 `share_limit_reached` (20 aktywnych linków), 401 `pin_required` / `pin_invalid` (z `triesLeft`), 429 `pin_locked` (5 złych PIN-ów, 15 min, `retryAfterSeconds`). Gotowość – 503 `not_ready` (GET /readyz, Postgres lub Redis nie odpowiada; stan w `checks`). Panel backupów hosta – 503 `backup_not_configured` (brak BACKUP_MANIFEST_PATH lub BACKUP_REQUESTS_DIR), 502 `backup_manifest_invalid` (manifest nieczytelny lub niezgodny ze schematem; treść pliku nie wraca w odpowiedzi ani w logu), 404 `backup_not_found`, 409 `last_ok_backup`, 429 `backup_run_too_soon` (nowe zlecenie uruchomienia częściej niż raz na 5 minut; może nieść `retryAfterSeconds`). 409 `stale_version` (PUT /v1/admin/settings/limits, niezgodna version; odpowiedź niesie aktualną version i nic nie zmienia). 409 `not_recurring` = zmiana metody płatności (`POST /v1/me/payment-method`) dla subskrypcji płaconej ręcznie. 409 `push_not_configured` = subskrypcja push (`PUT /v1/me/push-subscriptions`) na serwerze bez kluczy VAPID; 409 `push_endpoint_conflict` = ten endpoint jest zapisany na inne konto, a klucze `p256dh` / `auth` się nie zgadzają.
+          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA, 403 `screen_not_entitled` = TA subskrypcja nie ma ekranu menu konta jako funkcji planu (`screen_<klucz>`, pole `feature` niesie klucz; sprawdzane przy każdym odczycie i zapisie danych ekranu). Leki i pomiary – 404 `medication_not_found`, `intake_not_found`, `measurement_not_found`; 409 `medication_archived`, `medication_in_use`, `too_many_medications`, `intake_duplicate`, `measurement_duplicate`; 422 `meds_at_out_of_range`, `meds_range_too_long`. 404 `mode_not_found` = nieznany albo cudzy tryb alarmów, 409 `mode_name_taken` (nazwa trybu zajęta), 409 `mode_limit_reached` (limit trybów osoby), 409 `mode_conflict` (równoległe włączenie innego trybu). 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). 502 `payment_provider_error` (dostawca płatności odrzucił żądanie albo był nieosiągalny, np. zły klucz Stripe; kod HTTP dostawcy nie jest przekazywany, szczegóły w logu serwera) – `POST /v1/checkout`, `/v1/me/renew`, `/v1/me/upgrade`, `/v1/me/cancel`. Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 422 `plus_yearly_only` / `price_not_purchasable`; 403 `aaps_build_not_entitled` (ta subskrypcja nie ma funkcji `aaps_build`; osoba z Plusem i Standardem buduje tylko dla Plusa) / `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu. Konsola admina – 404 `grant_not_found`; 422 `validation_failed` (PUT /v1/admin/settings/seats, gdy total < zajęte albo total > twardy sufit węzła `seats.max`; dotychczasowy kształt errors[0] (field=total, code=max albo min, message) zostaje; zmiana addytywna, przy przekroczeniu sufitu obok dochodzi pole `max`). Źródła danych – 422 `data_source_rejected` (producent odrzucił logowanie; powód w errors[].code – bad_credentials, terms, privacy_policy, verify_email, wrong_region, no_connection, locked), 429 `check_throttled` (Sprawdź ponownie częściej niż raz na minutę). Alarmy – 404 `recipient_not_found` / `channel_not_found` / `alert_not_found`, 409 `recipient_limit_reached` (20 odbiorców) / `channel_limit_reached` (6 kanałów osoby), 429 `test_throttled` (test częściej niż raz na minutę), 503 `telegram_unavailable` (bot Telegrama nieskonfigurowany), 401 `invalid_token` także dla tokenu akcji z push / e-maila (`POST /v1/alerts/act`), 400 `invalid_signature` także dla webhooków Twilio. Kody promocyjne – 422 `promo_invalid` (powód w errors[].code), 409 `promo_exists`, 404 `promo_not_found`. Pakiet szkolny – 404 `not_found` (nieznany / wyłączony link nauczycielki). Udostępnianie – 404 `not_found` (nieznany / odwołany / wygasły link), 404 `share_not_found`, 409 `share_limit_reached` (20 aktywnych linków), 401 `pin_required` / `pin_invalid` (z `triesLeft`), 429 `pin_locked` (5 złych PIN-ów, 15 min, `retryAfterSeconds`). Gotowość – 503 `not_ready` (GET /readyz, Postgres lub Redis nie odpowiada; stan w `checks`). Panel backupów hosta – 503 `backup_not_configured` (brak BACKUP_MANIFEST_PATH lub BACKUP_REQUESTS_DIR), 502 `backup_manifest_invalid` (manifest nieczytelny lub niezgodny ze schematem; treść pliku nie wraca w odpowiedzi ani w logu), 404 `backup_not_found`, 409 `last_ok_backup`, 429 `backup_run_too_soon` (nowe zlecenie uruchomienia częściej niż raz na 5 minut; może nieść `retryAfterSeconds`). 409 `stale_version` (PUT /v1/admin/settings/limits, niezgodna version; odpowiedź niesie aktualną version i nic nie zmienia). 409 `not_recurring` = zmiana metody płatności (`POST /v1/me/payment-method`) dla subskrypcji płaconej ręcznie. 409 `push_not_configured` = subskrypcja push (`PUT /v1/me/push-subscriptions`) na serwerze bez kluczy VAPID; 409 `push_endpoint_conflict` = ten endpoint jest zapisany na inne konto, a klucze `p256dh` / `auth` się nie zgadzają. Kraj konta – 409 `region_not_open` (`POST /v1/signup`, `POST /v1/checkout`, `PUT /v1/me/country`; region kraju jeszcze nie przyjmuje osób, dziś USA i Kanada; pola `country` i `region`; nic nie jest tworzone ani zapisywane), 409 `country_locked` (`PUT /v1/me/country`; konto ma kraj i już osobę; zmienia wsparcie).
         detail: { type: string }
         instance: { type: string }
         errors:
@@ -2911,6 +2969,8 @@ components:
         resetsAt: { type: string, format: date-time, description: 'Tylko dla aaps_limit_reached: kiedy dzienny limit się zeruje (lokalna północ konta)' }
         cause: { enum: [not_keystore, bad_password, unsupported, no_key], description: 'Tylko dla 422 aaps_key_invalid' }
         suspensionReason: { enum: [admin], description: Tylko dla suspended_by_admin (409 na /v1/checkout i /v1/me/renew) }
+        country: { type: string, pattern: '^[A-Z]{2}$', description: 'Tylko dla 409 `region_not_open`: kraj (znormalizowany), którego region jeszcze nie przyjmuje osób' }
+        region: { type: string, description: 'Tylko dla 409 `region_not_open`: klucz regionu tego kraju (np. us-east)' }
         method: { enum: [card, blik, paypal, p24, sepa_debit], description: 'Tylko dla 422 `method_not_available` i `currency_not_supported_for_method` (POST /v1/checkout, POST /v1/me/renew): żądana metoda płatności' }
         currency: { type: string, pattern: '^[A-Z]{3}$', description: 'Tylko dla 422 `currency_not_supported_for_method`: waluta planu, której metoda nie obsługuje (np. EUR)' }
         allowedCurrencies: { type: array, items: { type: string, pattern: '^[A-Z]{3}$' }, description: 'Tylko dla 422 `currency_not_supported_for_method`: waluty obsługiwane przez metodę (dziś BLIK: [PLN]); ta sama lista co `GET /v1/billing/capabilities` → `currencies[method]` bez ograniczenia do aktywnych planów' }
@@ -3246,6 +3306,28 @@ components:
         planId: { type: string }
         locale: { enum: [en, pl, de], default: en }
         consent: { const: true }
+        country: { $ref: '#/components/schemas/CountryInput' }
+    CountryInput:
+      type: string
+      maxLength: 8
+      description: 'Kraj: kod ISO 3166-1 alfa-2 (dokładnie dwie litery ASCII po przycięciu spacji, wielkość liter bez znaczenia; `UK` jest czytane jako `GB`; litery spoza ASCII, np. `ß`, to nie kraj). Kod, który nie jest krajem (`XX`, `T1`, `ZZ`, `EU`, ...), to 422 `validation_error` na polu. W odpowiedziach zawsze wielkie litery (`CountryCode`).'
+    CountryRequest:
+      type: object
+      required: [country]
+      additionalProperties: false
+      properties:
+        country: { $ref: '#/components/schemas/CountryInput' }
+    CountryResult:
+      type: object
+      required: [country]
+      properties:
+        country: { type: string, pattern: '^[A-Z]{2}$', description: 'Zapisany kraj, znormalizowany (GB, nie UK)' }
+    CountryHint:
+      type: object
+      required: [country, source]
+      properties:
+        country: { type: [string, 'null'], pattern: '^[A-Z]{2}$', description: 'Kraj z podpowiedzi albo null' }
+        source: { enum: [ip, language, null], description: '`ip` = nagłówek CF-IPCountry, `language` = region z Accept-Language, null = brak podpowiedzi' }
     SignupRequest:
       type: object
       required: [email, consents]
@@ -3255,6 +3337,7 @@ components:
         password: { type: string, minLength: 10, maxLength: 200, description: Opcjonalne – bez hasła konto loguje się tylko magic-linkiem }
         locale: { enum: [en, pl, de], default: en }
         timezone: { type: string, description: IANA, default: UTC }
+        country: { $ref: '#/components/schemas/CountryInput' }
         consents:
           type: object
           required: [terms, privacy, healthData]
@@ -3284,6 +3367,7 @@ components:
         method: { enum: [card, blik, paypal, p24, sepa_debit], default: card, description: "metoda musi być na liście GET /v1/payment-methods (`paypal` wymaga PAYPAL_ENABLED=true lub wpisu w PAYMENT_METHODS), inaczej 422 `method_not_available`; waluta planu musi być obsługiwana (inaczej 422 `currency_not_supported_for_method`)" }
         instanceSettings: { $ref: '#/components/schemas/InstanceSettings' }
         promoCode: { type: string, maxLength: 40, description: 'Kod promocyjny – rabat od pierwszej płatności; zły → 422 promo_invalid (errors[0].code: not_found, expired, used_up, plan, currency, already_used, too_large)' }
+        country: { $ref: '#/components/schemas/CountryInput' }
     InstanceSettings:
       type: object
       additionalProperties: false
@@ -3407,7 +3491,7 @@ components:
           properties: { step: { type: [string, 'null'] }, failed: { type: boolean }, waitlisted: { type: boolean } }
     Me:
       type: object
-      required: [id, email, role, locale, timezone, createdAt, status, suspendedAt, dataDeletionAt, subscription, instance, instances, instancesUsed, instancesLimit]
+      required: [id, email, role, locale, timezone, country, createdAt, status, suspendedAt, dataDeletionAt, subscription, instance, instances, instancesUsed, instancesLimit]
       description: 'Wszystkie klucze są ZAWSZE obecne w odpowiedzi; `status`, `subscription` i `instance` mogą mieć wartość null (brak subskrypcji / konto admina).'
       properties:
         id: { type: string, format: uuid }
@@ -3415,6 +3499,7 @@ components:
         role: { enum: [customer, admin], description: Zawsze obecne }
         locale: { type: string }
         timezone: { type: string }
+        country: { type: [string, 'null'], pattern: '^[A-Z]{2}$', description: 'Kraj konta (ISO 3166-1 alfa-2, wielkie litery; GB, nie UK) albo null, gdy konto go jeszcze nie ma (konta sprzed pola, rejestracja bez kraju; admin: null). Z kraju wynika region danych nowych osób; zmiana kraju nie rusza osób, które istnieją. Zapis: `POST /v1/signup`, `POST /v1/checkout` (konto bez kraju), `PUT /v1/me/country`.' }
         createdAt: { type: string, format: date-time }
         status: { enum: [pending, active, past_due, suspended, deleted, null] }
         suspendedAt: { type: [string, 'null'], format: date-time, description: 'Kiedy konto zostało zawieszone (brak płatności ALBO admin – ten sam zegar). null, gdy status ≠ suspended. Równe subscription.suspendedAt.' }
@@ -4437,6 +4522,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         email: { type: string }
+        country: { type: [string, 'null'], pattern: '^[A-Z]{2}$', description: 'Kraj konta (ISO 3166-1 alfa-2) albo null' }
         createdAt: { type: string, format: date-time }
         deleted: { type: boolean }
         subdomain: { type: [string, 'null'] }
@@ -4916,10 +5002,11 @@ components:
                 dataAfterSuspendDays: { type: integer, minimum: 0, description: 'Tego limitu nie da się zmierzyć z plików konta. Liczba unikalnych kont zawieszonych w retencji (status suspended albo scheduled_deletion, deletion_reason=retention), których już zapisany termin ostrzeżenia jest dalszy niż nowy limit: warn_deletion_at − suspended_at > dataAfterSuspendDays. Brak takich kont → 0.' }
     AdminClient:
       type: object
-      required: [subscriptionId, createdAt, people, payments, note]
+      required: [subscriptionId, createdAt, country, people, payments, note]
       properties:
         subscriptionId: { type: string, format: uuid }
         createdAt: { type: string, format: date-time }
+        country: { type: [string, 'null'], pattern: '^[A-Z]{2}$', description: 'Kraj konta właściciela (ISO 3166-1 alfa-2) albo null; zmiana: PUT /v1/admin/clients/{subscriptionId}/country' }
         people:
           type: array
           items:

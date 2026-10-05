@@ -6,6 +6,7 @@
 import { z } from 'zod';
 import type { Ctx } from '../ctx.js';
 import type { Queryable } from '../db.js';
+import { countryHint } from '../domain/country.js';
 import { audit } from './audit.js';
 import { ProblemError } from './errors.js';
 
@@ -19,26 +20,19 @@ export type FeatureRemoval = 'retain' | 'end_of_period';
 const EUROZONE = new Set(['AT', 'BE', 'CY', 'DE', 'EE', 'ES', 'FI', 'FR', 'GR', 'HR', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PT', 'SI', 'SK', 'AD', 'MC', 'SM', 'VA', 'ME', 'XK']);
 const EU_NONEURO = new Set(['BG', 'CZ', 'DK', 'HU', 'RO', 'SE']);
 
-/** Kraj z CF-IPCountry (XX i T1 jak brak), inaczej region z Accept-Language, inaczej EUR. PL → PLN, strefa euro i reszta UE → EUR, reszta świata → USD. Nic nie zapisujemy. */
+/**
+ * Kraj z podpowiedzi (`countryHint`: CF-IPCountry, XX i T1 jak brak, inaczej region z Accept-Language), inaczej sam język pl → PLN, inaczej EUR.
+ * PL → PLN, strefa euro i reszta UE → EUR, reszta świata → USD. Nic nie zapisujemy.
+ */
 export function suggestCurrency(countryHeader: string | undefined, acceptLanguage: string | undefined): Currency {
-  const fromCountry = currencyForCountry(countryHeader);
-  if (fromCountry) return fromCountry;
-  const lang = acceptLanguage?.toLowerCase() ?? '';
-  for (const m of lang.matchAll(/[a-z]{2}-([a-z]{2})/g)) {
-    const hit = currencyForCountry(m[1]);
-    if (hit) return hit;
-  }
-  if (/(^|[,;\s])pl\b/.test(lang)) return 'PLN';
-  return 'EUR';
+  const { country } = countryHint({ cfIpCountry: countryHeader, acceptLanguage });
+  if (country) return currencyForCountry(country);
+  return /(^|[,;\s])pl\b/.test(acceptLanguage?.toLowerCase() ?? '') ? 'PLN' : 'EUR';
 }
 
-function currencyForCountry(raw: string | undefined): Currency | null {
-  const cc = raw?.trim().toUpperCase() ?? '';
-  // XX = nieznany kraj (Cloudflare), T1 = Tor. Jak brak nagłówka: Accept-Language, potem EUR.
-  if (cc === 'XX' || cc === 'T1' || !/^[A-Z]{2}$/.test(cc)) return null;
-  if (cc === 'PL') return 'PLN';
-  if (EUROZONE.has(cc) || EU_NONEURO.has(cc)) return 'EUR';
-  return 'USD';
+function currencyForCountry(country: string): Currency {
+  if (country === 'PL') return 'PLN';
+  return EUROZONE.has(country) || EU_NONEURO.has(country) ? 'EUR' : 'USD';
 }
 
 export interface PlanOffer {

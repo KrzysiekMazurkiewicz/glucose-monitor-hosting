@@ -18,7 +18,7 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: Ctx, require
   app.get('/v1/auth/csrf', async (req, reply) => issueCsrf(ctx, req, reply));
   app.post('/v1/signup', { config: strict }, async (req, reply) => {
     const b = signupBody.parse(req.body);
-    const acc = await createAccount(ctx, { email: b.email, password: b.password, locale: b.locale, timezone: b.timezone, consents: b.consents });
+    const acc = await createAccount(ctx, { email: b.email, password: b.password, locale: b.locale, timezone: b.timezone, consents: b.consents, country: b.country });
     return reply.status(201).send({ accountId: acc.id, session: startSession(ctx, reply, issueToken(ctx, acc, false)) });
   });
   app.post('/v1/auth/login', { config: strict, ...loginPerAccount }, async (req, reply) => {

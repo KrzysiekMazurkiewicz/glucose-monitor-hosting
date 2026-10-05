@@ -280,6 +280,7 @@ export function clientOf(c: AdminCustomerDto, all: AdminInstanceDto[], payments:
   return {
     subscriptionId: c.id,
     createdAt: iso(now - (20 + rnd(c.subdomain, 30) * 200) * DAY),
+    country: c.country,
     people: peopleOf(c).map((p) => {
       const ins = all.find((i) => i.id === p.instanceId);
       return { instanceId: p.instanceId, name: p.name, subdomain: p.subdomain, node: p.node, state: ins?.status ?? 'running', metrics: ins?.metrics ?? null };

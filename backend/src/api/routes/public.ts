@@ -1,5 +1,6 @@
 import type { FastifyInstance, onSendHookHandler } from 'fastify';
 import type { Ctx } from '../../ctx.js';
+import { countryHint } from '../../domain/country.js';
 import { billingCapabilities, joinWaitlist, publicPlans, publicStatus, subdomainAvailability } from '../../services/customer.js';
 import { listPaymentMethods } from '../../services/payment-methods.js';
 import { checkPromo, promoCheckBody } from '../../services/promo.js';
@@ -17,6 +18,9 @@ const referrerNoReferrer: onSendHookHandler = (_req, reply, payload, done) => {
   done(null, payload);
 };
 
+/** nagłówek może przyjść jako lista (powtórzony); liczy się pierwsza wartość */
+const headerOf = (h: string | string[] | undefined) => (Array.isArray(h) ? h[0] : h);
+
 export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
   // Publiczne GET z cache 5 min (P4): ten sam wynik dla każdego przy tych samych nagłówkach; liczone tylko do globalnego limitu per IP.
   app.get('/v1/plans', async (req, reply) => {
@@ -30,6 +34,11 @@ export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
       country: Array.isArray(country) ? country[0] : country,
       acceptLanguage: Array.isArray(lang) ? lang[0] : lang,
     });
+  });
+  // Podpowiedź kraju do formularza zamówienia: CF-IPCountry, potem region z Accept-Language. Nic nie jest zapisywane; no-store, bo odpowiedź zależy od pytającego.
+  app.get('/v1/country/hint', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    return countryHint({ cfIpCountry: headerOf(req.headers['cf-ipcountry']), acceptLanguage: headerOf(req.headers['accept-language']) });
   });
   app.get('/v1/billing/capabilities', async (_req, reply) => {
     reply.header('cache-control', 'public, max-age=300'); // zależy od configu, nie od użytkownika
