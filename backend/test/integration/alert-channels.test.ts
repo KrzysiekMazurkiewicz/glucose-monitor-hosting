@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { twilioSignature } from '../../src/infra/twilio.js';
 import { withTx } from '../../src/db.js';
-import { evaluateAlerts, flushAlerts, handleSmsInbound, pollTelegram, sendTest } from '../../src/services/alerts.js';
+import { actWithToken, evaluateAlerts, flushAlerts, flushFollowups, handleSmsInbound, pollTelegram, sendTest } from '../../src/services/alerts.js';
 import { eraseAccount, runRetention } from '../../src/services/retention.js';
 import { flushOutbox } from '../../src/services/outbox.js';
 import { pollGlucose } from '../../src/services/glucose.js';
@@ -455,7 +455,7 @@ describe('Kanały alarmów: odbiorca z listą kanałów', () => {
     expect(await sendTest(apiCtx, a.accountId, a.subscriptionId)).toMatchObject({ queued: true });
     const [queued] = await logOf(h, a.instanceId, 'test');
     expect(queued).toMatchObject({ status: 'queued', attempts: 0, delivered: null });
-    expect(h.telegram.sent).toHaveLength(0);
+    expect(h.telegram.sent.filter((m) => m.text.includes('Test – tak wygląda alarm'))).toHaveLength(0);
     expect(h.sms.sent).toHaveLength(0);
     expect(h.push.sent).toHaveLength(0);
     expect(h.mailer.sent.filter((m) => m.template === 'glucose_alert')).toHaveLength(0);
@@ -463,9 +463,70 @@ describe('Kanały alarmów: odbiorca z listą kanałów', () => {
     await flushAlerts(h.ctx);
     const [row] = await logOf(h, a.instanceId, 'test');
     expect(row).toMatchObject({ status: 'sent', delivered: 'Kamil · push, Telegram, SMS, e-mail; e-mail' });
-    expect(h.telegram.sent.filter((m) => m.chatId === '111')).toHaveLength(1);
+    expect(h.telegram.sent.filter((m) => m.chatId === '111' && m.text.includes('Test – tak wygląda alarm'))).toHaveLength(1);
     expect(h.sms.sent).toHaveLength(1);
     expect(h.push.sent).toHaveLength(1);
+  });
+
+  it('akcja przyjęta przez API (proces bez nadawców): zapis i koniec ponowień od razu, a edycje kopii w Telegramie i notki dla rodziny wychodzą z orchestratora; „Cofnij” przywraca kopie', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await kamilEverywhere(h, a);
+    const ola = await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48600100200' } } });
+    await joinTelegram(h, a.token, '222', 'Ola', ola.json.id);
+    await h.api('PUT', `/v1/me/alerts${a.q}`, { token: a.token, body: { rules: [{ rule: 'low', enabled: false, telegram: true, email: false }] } });
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    const [row] = await logOf(h, a.instanceId, 'urgent_low');
+    const token = h.push.sent.find((p) => p.payload.id === String(row.id))!.payload.token as string;
+    // API: webhook Twilio, przycisk push i link w e-mailu obsługuje proces bez bota, Twilio i klucza VAPID
+    const apiCtx = { ...h.ctx, telegram: undefined, sms: undefined, push: undefined };
+    const before = { edits: h.telegram.edits.length, sent: h.telegram.sent.length, sms: h.sms.sent.length, push: h.push.sent.length };
+    expect(await actWithToken(apiCtx, { token, action: 'ack' })).toEqual({ ok: true, reason: 'acked', message: 'Zapisano: zajmujesz się tym.' });
+    // zapis i zatrzymanie ponowień od razu; API niczego nie wysłało, następstwo czeka w kolejce
+    expect((await h.ctx.db.query('SELECT acked_by FROM alert_state WHERE instance_id=$1 AND rule=$2', [a.instanceId, 'urgent_low'])).rows[0].acked_by).toBe('Kamil');
+    expect(h.telegram.edits).toHaveLength(before.edits);
+    expect([h.telegram.sent.length, h.sms.sent.length, h.push.sent.length]).toEqual([before.sent, before.sms, before.push]);
+    expect((await h.ctx.db.query('SELECT action, actor_name, notify, done_at FROM alert_followups WHERE alert_id=$1', [row.id])).rows).toEqual([{ action: 'ack', actor_name: 'Kamil', notify: true, done_at: null }]);
+    expect(await flushFollowups(apiCtx)).toEqual({ done: 0 }); // API ich nie rusza
+    // tick orchestratora: kopie w Telegramie (Kamila i Oli) z linią „zajmuje się”, notka SMS-em do tych, którzy dostali alarm SMS-em (jak przy akcji z Telegrama),
+    // a push Kamila – kanał, z którego przyszło kliknięcie – jej nie dostaje
+    expect(await flushFollowups(h.ctx)).toEqual({ done: 1 });
+    expect(h.telegram.edits.slice(before.edits).filter((e) => e.text.includes('Kamil zajmuje się od'))).toHaveLength(2);
+    expect(h.sms.sent.slice(before.sms).map((m) => [m.to, m.text.includes('Kamil zajmuje się')]).sort()).toEqual([['+48500100200', true], ['+48600100200', true]]);
+    expect(h.push.sent).toHaveLength(before.push);
+    expect((await h.ctx.db.query('SELECT done_at FROM alert_followups WHERE alert_id=$1', [row.id])).rows[0].done_at).not.toBeNull();
+    expect(await flushFollowups(h.ctx)).toEqual({ done: 0 }); // raz
+
+    // „Cofnij” przez API
+    const edits = h.telegram.edits.length;
+    expect((await actWithToken(apiCtx, { token, action: 'undo' })).reason).toBe('undone');
+    expect(await flushFollowups(h.ctx)).toEqual({ done: 1 });
+    const restored = h.telegram.edits.slice(edits);
+    expect(restored.length).toBe(2);
+    expect(restored.every((e) => !e.text.includes('zajmuje się od') && e.buttons.some((b) => b.data?.startsWith('a:')))).toBe(true);
+    expect(h.sms.sent.at(-1)!.text).toContain('Kamil cofa');
+    expect((await h.ctx.db.query('SELECT count(*)::int AS n FROM alert_followups WHERE done_at IS NULL')).rows[0].n).toBe(0);
+
+    // „Zajmuję się” i od razu „Cofnij”, zanim orchestrator zdążył: kopie nie dostają nieaktualnej linii
+    expect((await actWithToken(apiCtx, { token, action: 'ack' })).reason).toBe('acked');
+    expect((await actWithToken(apiCtx, { token, action: 'undo' })).reason).toBe('undone');
+    const mark = h.telegram.edits.length;
+    expect(await flushFollowups(h.ctx)).toEqual({ done: 2 });
+    expect(h.telegram.edits.slice(mark).some((e) => e.text.includes('zajmuje się od'))).toBe(false);
+
+    // zwykły tick opieki orchestratora też opróżnia kolejkę (alarm testowy nie zależy od epizodu reguły, który ten tick kończy świeżymi odczytami)
+    h.clock.advance(61_000);
+    await h.api('POST', `/v1/me/alerts/test${a.q}`, { token: a.token });
+    const [test] = await logOf(h, a.instanceId, 'test');
+    const testToken = h.push.sent.find((p) => p.payload.id === String(test.id))!.payload.token as string;
+    expect((await actWithToken(apiCtx, { token: testToken, action: 'snooze' })).reason).toBe('snoozed');
+    expect((await h.ctx.db.query('SELECT count(*)::int AS n FROM alert_followups WHERE done_at IS NULL')).rows[0].n).toBe(1);
+    const tick = h.telegram.edits.length;
+    await runCareTick(h.ctx);
+    expect(h.telegram.edits.slice(tick).filter((e) => e.text.includes('Drzemka do'))).toHaveLength(2);
+    expect((await h.ctx.db.query('SELECT count(*)::int AS n FROM alert_followups WHERE done_at IS NULL')).rows[0].n).toBe(0);
   });
 
   it('kafelek Start: GET /v1/me/glucose liczy alarmy z 14 dni dostarczone i potwierdzone; pętla opieki wysyła raport z nocy kanałami bezpłatnymi', async () => {

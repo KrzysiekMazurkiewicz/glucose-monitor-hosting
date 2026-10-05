@@ -1649,8 +1649,69 @@ export async function actOnAlert(ctx: Ctx, o: { alertId: string; channelId: stri
   const out = await applyAction(ctx, log, o.action, who, now, ch.kind, telegramEdits(ctx, log, who, now, null));
   logPress(ctx, { user: who, chatId: null, alertId: String(log.id), action: o.action, result: out.result, reason: out.reason, via: ch.kind });
   if (out.result === 'ok' && out.reason === 'acked') await confirmDelivery(ctx.db, log.id, ch.id, ch.kind, now);
-  await afterAction(ctx, log, out, who, { channelId: ch.id, recipientId: ch.recipient_id }, now);
+  if (out.result === 'ok' && !canSendHere(ctx)) {
+    // API (webhook Twilio, przycisk push, link w e-mailu) nie ma nadawców: edycje kopii w Telegramie i notki do rodziny zostają orchestratorowi
+    await queueFollowup(ctx, log, o.action, who, ch.id, !!out.notify, now);
+  } else {
+    await afterAction(ctx, log, out, who, { channelId: ch.id, recipientId: ch.recipient_id }, now);
+  }
   return { result: out.result, reason: out.reason, toast: toastOf(out, pl, log.mode_snooze_min ?? DEFAULT_SNOOZE_MIN), by: who };
+}
+
+/** ten proces może wysyłać (bot, Twilio, Web Push): orchestrator i testy; API nie (runtime.ts) */
+const canSendHere = (ctx: Ctx) => !!(ctx.telegram || ctx.sms || ctx.push);
+
+async function queueFollowup(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | 'undo', who: string, channelId: string, notify: boolean, now: Date) {
+  await ctx.db.query(
+    `INSERT INTO alert_followups(alert_id, action, actor_name, actor_channel_id, notify, at) VALUES ($1,$2,$3,$4,$5,$6)`,
+    [log.id, action, who, channelId, notify, now],
+  );
+}
+
+interface FollowupRow { id: string; alert_id: string; action: 'ack' | 'snooze' | 'undo'; actor_name: string; actor_channel_id: string | null; notify: boolean; at: Date }
+
+/**
+ * Scheduler (tick opieki): następstwa akcji przyjętych przez API – edycje kopii alarmu w Telegramie i notki „X zajmuje się” / „X cofa” dla reszty
+ * rodziny (Telegram, push, SMS), czyli to, co przy akcji z Telegrama dzieje się od razu w procesie z botem. Liczone z AKTUALNEGO stanu alarmu
+ * (akcja, po której przyszła inna, nie zostawia nieaktualnej linii), w kolejności zapisu; błąd jednego następstwa nie rusza reszty ani samej akcji.
+ */
+export async function flushFollowups(ctx: Ctx, opts: { max?: number } = {}): Promise<{ done: number }> {
+  if (!canSendHere(ctx)) return { done: 0 };
+  let done = 0;
+  for (let n = 0; n < (opts.max ?? 50); n++) {
+    const now = ctx.clock.now();
+    const f = (await ctx.db.query(
+      `UPDATE alert_followups SET claimed_until = $2
+        WHERE id = (SELECT id FROM alert_followups WHERE done_at IS NULL AND (claimed_until IS NULL OR claimed_until <= $1) ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
+        RETURNING id, alert_id, action, actor_name, actor_channel_id, notify, at`,
+      [now, new Date(now.getTime() + CLAIM_MS)],
+    )).rows[0] as FollowupRow | undefined;
+    if (!f) break;
+    try {
+      await runFollowup(ctx, f, now);
+    } catch (e) {
+      ctx.log.error({ followup: f.id, err: (e as Error).message }, 'alert follow-up failed'); // informacja dla rodziny, nie stan alarmu: bez ponowień
+    }
+    await ctx.db.query('UPDATE alert_followups SET done_at=$2 WHERE id=$1', [f.id, now]);
+    done++;
+  }
+  return { done };
+}
+
+async function runFollowup(ctx: Ctx, f: FollowupRow, now: Date): Promise<void> {
+  const log = (await ctx.db.query(`${BUTTON_LOG_SQL} WHERE l.id=$1`, [f.alert_id])).rows[0] as ButtonLog | undefined;
+  if (!log) return;
+  const edits = telegramEdits(ctx, log, f.actor_name, new Date(f.at), null);
+  const until = (await ctx.db.query(
+    log.rule === 'test' ? 'SELECT snooze_until FROM alert_log WHERE id=$1' : 'SELECT snooze_until FROM alert_state WHERE instance_id=$1 AND rule=$2',
+    log.rule === 'test' ? [log.id] : [log.instance_id, log.rule],
+  )).rows[0]?.snooze_until as Date | null | undefined;
+  const snoozed = !!until && new Date(until).getTime() > now.getTime();
+  const acked = !!log.acked_at;
+  if (f.action === 'ack' && acked) await edits.claimAll();
+  else if (f.action === 'snooze' && snoozed) await edits.snooze(new Date(until!));
+  else if (f.action === 'undo' && !acked && !snoozed) await edits.restored();
+  if (f.action !== 'snooze') await afterAction(ctx, log, { result: 'ok', reason: f.action === 'ack' ? 'acked' : 'undone', notify: f.notify }, f.actor_name, { channelId: f.actor_channel_id }, now);
 }
 
 /** POST /v1/alerts/act – token z push / e-maila (bez logowania: odbiorca nie musi mieć konta) */

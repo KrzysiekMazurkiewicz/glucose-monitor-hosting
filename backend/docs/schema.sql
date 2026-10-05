@@ -1785,7 +1785,24 @@ CREATE TABLE IF NOT EXISTS sms_inbound (
   at            timestamptz NOT NULL
 );
 
+-- 8) następstwa „Zajmuję się” / „Drzemka” / „Cofnij” przyjętych przez API (odpowiedź SMS, przycisk push, link w e-mailu): API nie ma bota,
+--    Twilio ani klucza VAPID (tylko orchestrator), więc edycje kopii alarmu w Telegramie i notki „X zajmuje się” dla reszty rodziny
+--    wysyła orchestrator z tej kolejki (alerts.ts flushFollowups, w ticku opieki). Sam zapis akcji i zatrzymanie ponowień dzieją się w API od razu.
+CREATE TABLE IF NOT EXISTS alert_followups (
+  id                bigserial PRIMARY KEY,
+  alert_id          bigint NOT NULL REFERENCES alert_log(id) ON DELETE CASCADE,
+  action            text NOT NULL CHECK (action IN ('ack', 'snooze', 'undo')),
+  actor_name        text NOT NULL,
+  actor_channel_id  uuid REFERENCES alert_channels(id) ON DELETE SET NULL,
+  notify            boolean NOT NULL DEFAULT false,
+  at                timestamptz NOT NULL,
+  claimed_until     timestamptz,
+  done_at           timestamptz
+);
+CREATE INDEX IF NOT EXISTS alert_followups_pending_idx ON alert_followups (id) WHERE done_at IS NULL;
+
 -- down:
+-- DROP TABLE IF EXISTS alert_followups;
 -- DROP TABLE IF EXISTS sms_inbound;
 -- ALTER TABLE telegram_link_codes DROP COLUMN IF EXISTS recipient_id;
 -- DROP TABLE IF EXISTS alert_deliveries;

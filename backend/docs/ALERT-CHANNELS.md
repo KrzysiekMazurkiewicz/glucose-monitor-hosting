@@ -54,6 +54,18 @@ only that device. The push service answering 404 / 410 deletes that device from 
 so push belongs to the owner only; the rest of the family uses Telegram, SMS and e-mail. The service worker `public/sw.js` is registered lazily,
 when the owner turns notifications on (`src/lib/push.ts`), never at app start.
 
+## Who sends what (API and orchestrator are two processes)
+
+Only the **orchestrator** has the Telegram bot, the Twilio client and the VAPID key (`runtime.ts`); the API has none of them (and on the QNAP
+staging no internet). Two consequences:
+
+- The panel's *Send a test* (`POST /v1/me/alerts/test`) is processed by the API: it saves the test and leaves it queued, the orchestrator sends it
+  to every channel on its next tick (a process that does have the senders, e.g. the tests, sends it at once).
+- "On it" / "Snooze" / "Undo" from SMS (Twilio webhook), a push button and the e-mail link are accepted by the API: the action is saved and the repeats
+  stop at once, but the API cannot edit the Telegram copies or send "X is on it" to the rest of the family. It writes one row to `alert_followups`
+  and the orchestrator does that in the care tick (`flushFollowups`), from the **current** state of the alarm (an action overtaken by a later one
+  leaves no stale line). Telegram buttons are handled by the orchestrator itself and do it immediately.
+
 ## Permanent failures
 
 A Telegram chat that blocked the bot, the last push device the push service reports gone (404/410) and a number Twilio rejects for good
@@ -93,6 +105,7 @@ No new dependencies: Twilio is a `fetch` to the REST API (`src/infra/twilio.ts`)
 - `alert_events`: `channel` also `sms` / `push`, `+via`.
 - `alert_deliveries`, `sms_inbound` (dedupe of Twilio inbound webhooks by `MessageSid`).
 - `telegram_link_codes.+recipient_id` (a link that attaches Telegram to an existing person).
+- `alert_followups` (alert_id, action, actor_name, actor_channel_id, notify, at, done_at): the queue above.
 
 Down steps are in the comment at the end of the migration file.
 
@@ -125,3 +138,5 @@ wszystkich; reszta rodziny dostaje „X zajmuje się”. Dyżury układa się z 
 (`SMS_MONTHLY_LIMITS`); po wyczerpaniu alarm idzie kanałami bezpłatnymi, a panel pokazuje komunikat. Konfiguracja: `TWILIO_*`,
 `PUSH_VAPID_*`, `PUBLIC_API_URL` (tabela wyżej); webhook Twilio dla numeru: `POST <PUBLIC_API_URL>/v1/webhooks/twilio/sms`. Push z PWA nie
 przebija na iPhonie „Nie przeszkadzać” – panel to pokazuje i kieruje do SMS / eskalacji (P6).
+Wysyła wyłącznie orchestrator (bot, Twilio, klucz VAPID); API zapisuje akcje z SMS, push i e-maila oraz test z panelu, a edycje kopii w Telegramie, notki
+„X zajmuje się” i sam test wysyła orchestrator z kolejki w najbliższym ticku (`alert_followups`, `flushFollowups`).

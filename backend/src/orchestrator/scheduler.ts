@@ -6,7 +6,7 @@ import { DAY_MS } from '../domain/time.js';
 import { applyEvent, lockSub } from '../services/subscriptions.js';
 import { checkStaleSources } from '../services/data-sources.js';
 import { syncSupplies } from '../services/supplies.js';
-import { evaluateAlerts, flushAlerts, pollTelegram } from '../services/alerts.js';
+import { evaluateAlerts, flushAlerts, flushFollowups, pollTelegram } from '../services/alerts.js';
 import { sendNightReports } from '../services/shifts.js';
 import { activeGrantSql, endedGrantUntil } from '../services/grants.js';
 import { enqueueEmail, flushOutbox } from '../services/outbox.js';
@@ -154,6 +154,8 @@ export async function runCareTick(ctx: Ctx, opts: { telegram?: boolean } = {}): 
       rep.emails = { sent: rep.emails.sent + e.sent, failed: rep.emails.failed + e.failed };
     }
   });
+  // następstwa akcji przyjętych przez API (SMS, push, link w e-mailu): edycje kopii w Telegramie i notki dla rodziny; osobny krok, żeby błąd nie dotknął wysyłki alarmów
+  await safe('followups', async () => { await flushFollowups(ctx); });
   await safe('nightReports', async () => { rep.nightReports = (await sendNightReports(ctx)).reports; });
   await safe('journalSync', async () => { rep.journalSync = await syncJournal(ctx); });
   return rep;
