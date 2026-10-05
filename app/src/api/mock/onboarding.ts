@@ -120,7 +120,7 @@ export function computeOnboarding(st: MockOnboarding, f: Facts): { view: Onboard
   app.pushDevices = push ? f.pushDevices : null;
   steps.push(app);
 
-  if (f.telegramAvailable && f.persons.some((p) => p.screenShifts)) {
+  if (f.persons.some((p) => p.screenShifts)) { // no Telegram bot needed: an on-call schedule is made of recipients of any channel (P15)
     const step = base('shifts', true, optionalState('shifts', f.shiftsEnabled));
     step.recipients = f.recipients;
     steps.push(step);

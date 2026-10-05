@@ -2773,7 +2773,7 @@ paths:
         na którymś kanale: e-mail konta albo włączony odbiorca z Telegramem, SMS-em lub push-em; włączona bez odbiorcy = `almost` true, „prawie gotowe – dodaj odbiorcę”),
         `second_caregiver` (co najmniej dwóch włączonych odbiorców z dowolnym kanałem: Telegram, SMS, push, e-mail – P15), `app` (subskrypcja push na co najmniej jednym urządzeniu, `pushDevices`; gdy serwer nie ma kluczy
         VAPID, `pushPublicKey` null, liczy się tryb standalone zgłoszony przez przeglądarkę, `installed`), `shifts` (grafik Dyżurów włączony; krok widoczny tylko, gdy któraś
-        osoba ma ekran `screen_shifts` w planie i jest bot Telegrama). Kroki per osoba (`source`, `no_data_alarm`) są ukończone, gdy ma je KAŻDA osoba konta; `source` liczy
+        osoba ma ekran `screen_shifts` w planie; bot Telegrama nie jest warunkiem, bo dyżur układa się z odbiorców dowolnego kanału, P15). Kroki per osoba (`source`, `no_data_alarm`) są ukończone, gdy ma je KAŻDA osoba konta; `source` liczy
         tylko osoby z ekranem `screen_sources` w planie (`people` = „x z y”, `next` = pierwsza osoba, której brakuje). `source` jest pominięty w odpowiedzi (nie „zablokowany”),
         gdy żadna osoba konta nie ma tego ekranu w planie. `no_data_alarm` i `second_caregiver` NIE zależą od planu (zabezpieczenie przed cichą awarią ma każdy klient);
         `second_caregiver` jest zawsze widoczny (odbiorcę da się dodać SMS-em albo e-mailem także bez bota Telegrama); `pendingInvite` (zaproszenie do Telegrama) tylko z botem.

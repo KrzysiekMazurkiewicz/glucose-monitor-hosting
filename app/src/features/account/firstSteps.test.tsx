@@ -322,6 +322,20 @@ describe('Pierwsze kroki (/dashboard/steps)', () => {
     expect(screen.getByTestId('first-steps-done')).toHaveTextContent('3 z 5 gotowe');
   });
 
+  it('without a Telegram bot the on-call step of a family plan stays: a schedule is made of recipients of any channel (P15)', async () => {
+    await setupI18n('pl');
+    const api = makeApi((db) => {
+      family(db);
+      db.alerts = { ...db.alerts!, telegram: false };
+    });
+    renderApp('/dashboard/steps', api);
+    await screen.findByTestId('first-steps');
+    expect(['person', 'source', 'no_data_alarm', 'second_caregiver', 'app', 'shifts'].map(state)).toEqual(['done', 'done', 'done', 'done', 'todo', 'todo']);
+    expect(screen.getByTestId('first-step-shifts-cta')).toHaveAttribute('href', '/dashboard/shifts');
+    expect((await api.getOnboarding()).telegramAvailable).toBe(false);
+    expect(screen.getByTestId('first-steps-done')).toHaveTextContent('4 z 6 gotowe');
+  });
+
   it('a failed load shows the problem with a retry that brings the list back', async () => {
     await setupI18n('pl');
     const user = userEvent.setup();

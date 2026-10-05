@@ -2528,7 +2528,7 @@ export interface OnboardingDto {
   allDone: boolean;
   done: number;
   total: number;
-  /** the server has a Telegram bot (invite by link); without it a second caregiver is added by SMS or e-mail, but there is no on-call step */
+  /** the server has a Telegram bot (invite by link); without it a second caregiver is added by SMS or e-mail (the on-call step stays: it is made of recipients of any channel) */
   telegramAvailable: boolean;
   /** VAPID public key (base64url) for the browser push subscription; null = the server has no keys, the app step counts the standalone mode */
   pushPublicKey: string | null;

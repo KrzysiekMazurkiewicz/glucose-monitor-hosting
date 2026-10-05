@@ -18,7 +18,7 @@ import { liveChannelSql, pushCanSend, reachableRecipients, smsAvailable } from '
  *   4. drugi opiekun: co najmniej dwóch włączonych odbiorców z dowolnym kanałem (Telegram, SMS, push, e-mail – P15);
  *   5. aplikacja: subskrypcja push na co najmniej jednym urządzeniu (`pushDevices`); bez kluczy VAPID na serwerze (`pushAvailable` false)
  *      liczy się tryb standalone zgłoszony przez przeglądarkę (`installed`), jak dotąd;
- *   6. dyżury (rodzina): grafik Dyżurów włączony; krok widoczny, gdy któraś osoba ma ekran Dyżurów w planie i jest bot Telegrama.
+ *   6. dyżury (rodzina): grafik Dyżurów włączony; krok widoczny, gdy któraś osoba ma ekran Dyżurów w planie (także bez bota Telegrama: dyżur ma sens przy odbiorcach dowolnego kanału).
  * - Kroki per osoba (źródło, alarm) są ukończone, gdy ma je KAŻDA osoba konta mająca dany ekran w planie; `people` mówi „x z y”,
  *   a `next` wskazuje pierwszą osobę, której brakuje (deep link). Kroki konta: drugi opiekun, aplikacja, dyżury.
  * - Krok „źródło” wymaga ekranu `screen_sources`; gdy żadna osoba konta go nie ma w planie, krok jest ukryty, nie „zablokowany”.
@@ -95,7 +95,7 @@ export interface OnboardingView {
   /** kroki ukończone / wszystkie widoczne */
   done: number;
   total: number;
-  /** serwer ma bota Telegrama (zaproszenie linkiem; bez niego drugiego opiekuna dodaje się SMS-em albo e-mailem, ale nie ma kroku „dyżury”) */
+  /** serwer ma bota Telegrama (zaproszenie linkiem; bez niego drugiego opiekuna dodaje się SMS-em albo e-mailem, a krok „dyżury” zostaje) */
   telegramAvailable: boolean;
   /** serwer ma klucze VAPID: front może zasubskrybować push; null = krok „aplikacja” liczy tryb standalone */
   pushPublicKey: string | null;
@@ -250,8 +250,9 @@ export async function onboardingView(ctx: Ctx, accountId: string): Promise<Onboa
   app.pushDevices = devices;
   steps.push(app);
 
-  // 6. dyżury (opcjonalne, rodzina): grafik włączony; tylko gdy któraś osoba ma ekran Dyżurów w planie (dyżury idą po Telegramie)
-  if (telegramAvailable && persons.some((p) => p.ent_shifts)) {
+  // 6. dyżury (opcjonalne, rodzina): grafik włączony; tylko gdy któraś osoba ma ekran Dyżurów w planie. Bot Telegrama nie jest warunkiem: dyżur układa się
+  // z odbiorców dowolnego kanału (P15), tak jak drugi opiekun w kroku 4
+  if (persons.some((p) => p.ent_shifts)) {
     const enabled = !!(await ctx.db.query('SELECT 1 FROM shift_settings WHERE account_id=$1 AND enabled', [accountId])).rowCount;
     const step = base('shifts', true, optionalState('shifts', enabled));
     step.recipients = recipients;

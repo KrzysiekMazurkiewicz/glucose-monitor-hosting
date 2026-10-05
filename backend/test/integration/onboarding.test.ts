@@ -501,11 +501,20 @@ describe('dyżury (rodzina) i aplikacja (push)', () => {
     expect(j.total).toBe(5);
   });
 
-  it('bez bota Telegrama nie ma kroku dyżurów (zaproszenie do dyżurów idzie po Telegramie), a drugi opiekun zostaje (P15: odbiorcę da się dodać SMS-em albo e-mailem)', async () => {
-    h = await createHarness({ env: { TELEGRAM_BOT_USERNAME: undefined } });
+  it('bez bota Telegrama krok dyżurów zostaje, tak jak drugi opiekun: dyżur układa się z odbiorców dowolnego kanału (P15), liczą się SMS i e-mail, grafik da się włączyć', async () => {
+    h = await createHarness({ env: { ...CHANNELS_ENV, TELEGRAM_BOT_USERNAME: undefined } });
     const u = await h.signup();
     await person(h, u.token, 'onb-shifts-tg');
-    expect(keysOf(await get(h, u.token))).toEqual(['person', 'source', 'no_data_alarm', 'second_caregiver', 'app']);
+    const j = await get(h, u.token);
+    expect(j.telegramAvailable).toBe(false);
+    expect(keysOf(j)).toEqual(['person', 'source', 'no_data_alarm', 'second_caregiver', 'app', 'shifts']);
+    expect(stepOf(j, 'shifts')).toMatchObject({ state: 'todo', optional: true, recipients: 0 });
+    // odbiorcy bez Telegrama (SMS, e-mail) są odbiorcami dyżuru: krok niesie ich liczbę, a grafik włącza ta sama trasa co ekran Dyżury
+    expect((await h.api('POST', '/v1/me/alerts/recipients', { token: u.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48 600 100 200' } } })).status).toBe(201);
+    expect((await h.api('POST', '/v1/me/alerts/recipients', { token: u.token, body: { name: 'Babcia', channel: { kind: 'email', address: 'babcia@example.test' } } })).status).toBe(201);
+    expect(stepOf(await get(h, u.token), 'shifts')).toMatchObject({ state: 'todo', recipients: 2 });
+    expect((await h.api('PUT', '/v1/me/shifts', { token: u.token, body: { enabled: true } })).status).toBe(200);
+    expect(stepOf(await get(h, u.token), 'shifts').state).toBe('done');
   });
 
   it('z kluczem VAPID krok aplikacji liczy subskrypcje push: tryb standalone nie wystarcza, pierwsze urządzenie daje gotowe, usunięcie cofa', async () => {
