@@ -115,7 +115,7 @@ export function IcePage() {
 
 function PublicToggle({ k, name, f, setPf, S }: { k: IcePublicKey; name: string; f: Draft; setPf: (k: IcePublicKey, on: boolean) => void; S: IceText }) {
   return (
-    <label className="flex items-center gap-2 text-[0.8rem] font-normal text-muted">
+    <label className="flex min-h-11 items-center gap-2 text-[0.8rem] font-normal text-muted">
       <Checkbox checked={f.publicFields[k]} onCheckedChange={(c) => setPf(k, c === true)} aria-label={`${S.publicOn}: ${name}`} data-testid={`ice-public-${k}`} className="mt-0" />
       <span>{S.publicOn}</span>
     </label>
@@ -327,7 +327,7 @@ function LinkCard({ d, S, lang, onChanged, onRevoked }: { d: IceCardDto; S: IceT
         <>
           <p className="m-0 text-[0.9rem] text-muted">{S.linkOff}</p>
           {!ready ? <p className="m-0 text-[0.85rem] font-semibold" role="status" data-testid="ice-need-save">{S.needSave}</p> : null}
-          <label className="flex items-start gap-2 text-[0.85rem]">
+          <label className="flex min-h-11 items-start gap-2 text-[0.85rem]">
             <Checkbox checked={consent} onCheckedChange={(c) => setConsent(c === true)} disabled={!ready} data-testid="ice-consent" />
             <span>{S.consent}</span>
           </label>
