@@ -1296,7 +1296,7 @@ paths:
       summary: Powiadomienia – reguły alarmów każdej osoby, odbiorcy z kanałami (Telegram, SMS, push, e-mail), dostępność kanałów i historia z doręczeniami
       description: |
         Dodatkowy podgląd dla rodziny – nie zastępuje alarmów aplikacji CGM. Alarmy liczy orchestrator co minutę ze skrótu glukozy (epizody z histerezą, ponowienie, drzemka i „Zajmuję się”) i wysyła każdemu odbiorcy konta na każdym jego włączonym kanale: Telegram (bot), SMS (Twilio, bez wartości glikemii), push (Web Push z PWA, przyciski akcji), e-mail (szablon `glucose_alert`, link „Zajmuję się”); e-mail właściciela konta osobno (`channels.email`). Treść w języku (`locale`) i jednostce (`units`) ODBIORCY. Potwierdzenie z dowolnego kanału zatrzymuje ponowienia na wszystkich.
-        `channels.sms`: `used` / `limit` w tym miesiącu (limit z planu, SMS_MONTHLY_LIMITS), `exhausted` – SMS pominięty do `resetsAt`, alarm idzie kanałami bezpłatnymi. `channels.push.publicKey` – klucz VAPID do `PushManager.subscribe` (POST /v1/me/alerts/push). `history[].deliveries` – status per (odbiorca, kanał): sent, delivered, confirmed, failed, skipped.
+        `channels.sms`: `used` / `limit` w tym miesiącu (limit z planu, SMS_MONTHLY_LIMITS), `exhausted` – SMS pominięty do `resetsAt`, alarm idzie kanałami bezpłatnymi. `channels.push.publicKey` – klucz VAPID do `PushManager.subscribe` (zapis subskrypcji: `PUT /v1/me/push-subscriptions`), `channels.push.devices` – urządzenia konta z subskrypcją (jedyne miejsce, gdzie leżą: `push_subscriptions`); `channels.push.available` = serwer ma OBA klucze VAPID, więc alarm naprawdę wyjdzie. `history[].deliveries` – status per (odbiorca, kanał): sent, delivered, confirmed, failed, skipped.
         Progi zawsze w mg/dL (`unit`: `mgdl`, `min`, `h`, `pct`, `rate` = mg/dL/min × 10). `free` – za darmo; `breaksQuiet` – przebija godziny ciszy (`no_data` i `urgent_low` zawsze, `low` dopóki `quiet.muteLow` = false). `active` – epizod trwa. Historia: 40 ostatnich wpisów konta (`status`: queued, sent, partial, failed, skipped). Po „Cofnij” `ackedAt` i `ackedBy` wracają do null (brak „potwierdził(a)”); ślad jest w `undoneAt` i `undoneBy`. `events` to oś rosnąco (`ack`, `undo`, `snooze`); pola ack/undo zostają ostatnim stanem wiersza.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       responses:
@@ -1367,7 +1367,7 @@ paths:
     post:
       tags: [me]
       summary: Nowy odbiorca alarmów (osoba), opcjonalnie od razu z kanałem SMS albo e-mail
-      description: Telegram dołącza linkiem (`POST /v1/me/alerts/telegram/link` z `recipientId`), push z urządzenia właściciela (`POST /v1/me/alerts/push`). `locale` / `units` null = jak konto / jak osoba. Zły numer (`invalid_phone`, wymagany format międzynarodowy) albo e-mail (`invalid_email`) → 422 `validation_error` (`address`). Więcej niż 20 odbiorców → 409 `recipient_limit_reached`. Audyt `alerts.recipient_added`.
+      description: Telegram dołącza linkiem (`POST /v1/me/alerts/telegram/link` z `recipientId`), push to urządzenia właściciela konta (`PUT /v1/me/push-subscriptions` zakłada jego jeden kanał push). `locale` / `units` null = jak konto / jak osoba. Zły numer (`invalid_phone`, wymagany format międzynarodowy) albo e-mail (`invalid_email`) → 422 `validation_error` (`address`). Więcej niż 20 odbiorców → 409 `recipient_limit_reached`. Audyt `alerts.recipient_added`.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
@@ -1416,7 +1416,7 @@ paths:
     patch:
       tags: [me]
       summary: Włącz / wyłącz kanał odbiorcy, zmień priorytet
-      description: Włączenie czyści błąd trwały (`failed` – bot zablokowany, subskrypcja push wygasła, zły numer); kanał znów dostaje alarmy. Nie-UUID albo cudzy = 404 `channel_not_found`.
+      description: Włączenie czyści błąd trwały (`failed` – bot zablokowany, ostatnie urządzenie push wygasło, zły numer); kanał znów dostaje alarmy. Nie-UUID albo cudzy = 404 `channel_not_found`.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { name: channelId, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
@@ -1435,6 +1435,7 @@ paths:
     delete:
       tags: [me]
       summary: Usuń kanał odbiorcy
+      description: Kanał push właściciela to jego urządzenia (`push_subscriptions`), więc jego usunięcie wyrejestrowuje też wszystkie urządzenia konta.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { name: channelId, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
       responses:
@@ -1442,41 +1443,6 @@ paths:
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
-        '429': { $ref: '#/components/responses/RateLimited' }
-        '500': { $ref: '#/components/responses/InternalError' }
-  /v1/me/alerts/push:
-    post:
-      tags: [me]
-      summary: Subskrypcja Web Push tego urządzenia (PWA) jako kanał push właściciela konta
-      description: Właściciel staje się odbiorcą (`isOwner`), liczy się do „drugiego opiekuna” i dyżurów. Ten sam `endpoint` drugi raz = odświeżenie kluczy. Klucz publiczny VAPID w `GET /v1/me/alerts` (`channels.push.publicKey`). Push bez kluczy VAPID na serwerze → 503 `push_unavailable`. Audyt `alerts.push_subscribed`. Uwaga iPhone – push z PWA nie przebija „Nie przeszkadzać”.
-      security: [{ bearer: [] }, { cookieAuth: [] }]
-      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { type: object, additionalProperties: false, required: [endpoint, keys], properties: { endpoint: { type: string, format: uri, maxLength: 2048 }, keys: { type: object, additionalProperties: false, required: [p256dh, auth], properties: { p256dh: { type: string }, auth: { type: string } } }, label: { type: string, maxLength: 60 } } }
-      responses:
-        '201': { description: Zapisano, content: { application/json: { schema: { $ref: '#/components/schemas/AlertRecipient' } } } }
-        '401': { $ref: '#/components/responses/Problem' }
-        '403': { $ref: '#/components/responses/Problem' }
-        '422': { $ref: '#/components/responses/Problem' }
-        '429': { $ref: '#/components/responses/RateLimited' }
-        '500': { $ref: '#/components/responses/InternalError' }
-        '503': { $ref: '#/components/responses/Problem' }
-    delete:
-      tags: [me]
-      summary: Urządzenie wyłącza push (wylogowanie, cofnięcie zgody)
-      security: [{ bearer: [] }, { cookieAuth: [] }]
-      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
-      requestBody:
-        required: true
-        content: { application/json: { schema: { type: object, additionalProperties: false, required: [endpoint], properties: { endpoint: { type: string, format: uri, maxLength: 2048 } } } } }
-      responses:
-        '204': { description: Usunięto (także gdy nie było) }
-        '401': { $ref: '#/components/responses/Problem' }
-        '403': { $ref: '#/components/responses/Problem' }
-        '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
   /v1/alerts/act:
@@ -2746,13 +2712,13 @@ paths:
       description: |
         Postęp wylicza serwer, nigdy ręczne odhaczanie (P3, 5.10.2026): `person` (jest instancja; jednostki i strefa czasowa są obowiązkowe przy zamówieniu),
         `source` (odczyt w ostatnich 24 h; starszy = `next.source.lastReadingAt`, „ostatni odczyt X temu”), `no_data_alarm` (reguła „brak danych” włączona I ma odbiorcę
-        na którymś kanale: e-mail konta albo Telegram z co najmniej jednym włączonym odbiorcą; włączona bez odbiorcy = `almost` true, „prawie gotowe – dodaj odbiorcę”),
-        `second_caregiver` (co najmniej dwóch odbiorców na Telegramie), `app` (subskrypcja push na co najmniej jednym urządzeniu, `pushDevices`; gdy serwer nie ma kluczy
+        na którymś kanale: e-mail konta albo włączony odbiorca z Telegramem, SMS-em lub push-em; włączona bez odbiorcy = `almost` true, „prawie gotowe – dodaj odbiorcę”),
+        `second_caregiver` (co najmniej dwóch włączonych odbiorców z dowolnym kanałem: Telegram, SMS, push, e-mail – P15), `app` (subskrypcja push na co najmniej jednym urządzeniu, `pushDevices`; gdy serwer nie ma kluczy
         VAPID, `pushPublicKey` null, liczy się tryb standalone zgłoszony przez przeglądarkę, `installed`), `shifts` (grafik Dyżurów włączony; krok widoczny tylko, gdy któraś
         osoba ma ekran `screen_shifts` w planie i jest bot Telegrama). Kroki per osoba (`source`, `no_data_alarm`) są ukończone, gdy ma je KAŻDA osoba konta; `source` liczy
         tylko osoby z ekranem `screen_sources` w planie (`people` = „x z y”, `next` = pierwsza osoba, której brakuje). `source` jest pominięty w odpowiedzi (nie „zablokowany”),
         gdy żadna osoba konta nie ma tego ekranu w planie. `no_data_alarm` i `second_caregiver` NIE zależą od planu (zabezpieczenie przed cichą awarią ma każdy klient);
-        `second_caregiver` znika tylko bez bota Telegrama (`telegramAvailable` false).
+        `second_caregiver` jest zawsze widoczny (odbiorcę da się dodać SMS-em albo e-mailem także bez bota Telegrama); `pendingInvite` (zaproszenie do Telegrama) tylko z botem.
         Kroki opcjonalne (`second_caregiver`, `app`, `shifts`) można pominąć (`state` = skipped). `allDone` = wymagane ukończone, opcjonalne ukończone albo pominięte.
         `visible` mówi, czy pigułka z postępem ma być w menu: false po ukryciu listy (`dismissedAt`), po potwierdzeniu komunikatu „wszystko gotowe” (`doneSeenAt`)
         albo najpóźniej 3 dni po pierwszym „wszystko gotowe” (`completedAt`), i wtedy nie wraca sama (lista zostaje pod linkiem w sekcji Pomoc menu i na ekranie Start).
@@ -2810,8 +2776,10 @@ paths:
       description: |
         Przeglądarka subskrybuje push kluczem publicznym VAPID (`pushPublicKey` z `GET /v1/me/onboarding`) i oddaje endpoint oraz klucze szyfrowania
         (`PushSubscription.toJSON()`). Idempotentne po `endpoint` (jedna przeglądarka = jedna subskrypcja): powtórka odświeża `last_seen_at`, endpoint z innego
-        konta przechodzi na to konto. Krok „Zainstaluj aplikację” w Pierwszych krokach jest gotowy, gdy konto ma choć jedną subskrypcję. Wysyłka alarmów tym
-        kanałem to osobne zadanie. 409 `push_not_configured`, gdy serwer nie ma `PUSH_VAPID_PUBLIC_KEY`. Audyt `push.subscribed` (bez endpointu).
+        konta przechodzi na to konto (stare traci urządzenie). Krok „Zainstaluj aplikację” w Pierwszych krokach jest gotowy, gdy konto ma choć jedną subskrypcję.
+        To są jedyne urządzenia, na które idzie push z alarmami (P15): zapis zakłada odbiorcę-właściciela (`isOwner`) z jednym kanałem push w `GET /v1/me/alerts`
+        (włączony, bez błędu trwałego). Alarm wychodzi push-em, gdy serwer ma też `PUSH_VAPID_PRIVATE_KEY` (orchestrator). 409 `push_not_configured`, gdy serwer nie ma
+        `PUSH_VAPID_PUBLIC_KEY`. Audyt `push.subscribed` (bez endpointu).
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
@@ -2828,7 +2796,7 @@ paths:
     delete:
       tags: [me]
       summary: Usuń subskrypcję push tej przeglądarki
-      description: Usuwa subskrypcję o podanym `endpoint` z tego konta (wylogowanie, cofnięta zgoda). Nieznany albo cudzy endpoint = 204 bez zmian. Audyt `push.unsubscribed`.
+      description: Usuwa subskrypcję o podanym `endpoint` z tego konta (wylogowanie, cofnięta zgoda); z ostatnim urządzeniem znika kanał push właściciela. Nieznany albo cudzy endpoint = 204 bez zmian. Audyt `push.unsubscribed`.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
@@ -4196,11 +4164,11 @@ components:
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
-        enabled: { type: boolean, description: false = wyciszony albo żaden kanał nie działa (bot zablokowany, push wygasł) }
+        enabled: { type: boolean, description: false = wyciszony albo żaden kanał nie działa (bot zablokowany, ostatnie urządzenie push wygasło) }
         createdAt: { type: string, format: date-time }
         locale: { type: [string, 'null'], description: 'język alarmów tej osoby; null = jak konto' }
         units: { type: [string, 'null'], enum: [mg/dl, mmol, null], description: 'jednostka alarmów tej osoby; null = jak osoba (instancja)' }
-        isOwner: { type: boolean, description: 'właściciel konta (push z panelu)' }
+        isOwner: { type: boolean, description: 'właściciel konta (jego urządzenia push; powstaje przy pierwszej subskrypcji)' }
         channels:
           type: array
           items:
@@ -4210,7 +4178,7 @@ components:
               id: { type: string, format: uuid }
               kind: { enum: [telegram, sms, push, email] }
               address: { type: [string, 'null'], description: 'SMS i e-mail częściowo zamaskowane; Telegram i push null' }
-              label: { type: [string, 'null'], description: 'push: urządzenie' }
+              label: { type: [string, 'null'], description: 'etykieta kanału; push (jeden kanał = urządzenia właściciela) i reszta zwykle null' }
               priority: { type: integer, description: 'mniejsza liczba = wcześniej' }
               enabled: { type: boolean }
               verified: { type: boolean }
@@ -4257,7 +4225,7 @@ components:
             telegram: { type: object, required: [available, bot], properties: { available: { type: boolean }, bot: { type: [string, 'null'] } } }
             email: { type: [string, 'null'], format: email }
             sms: { type: object, required: [available, used, limit, exhausted, resetsAt], properties: { available: { type: boolean }, used: { type: integer }, limit: { type: integer }, exhausted: { type: boolean }, resetsAt: { type: [string, 'null'], format: date-time } } }
-            push: { type: object, required: [available, publicKey, devices], properties: { available: { type: boolean }, publicKey: { type: [string, 'null'], description: 'klucz publiczny VAPID (applicationServerKey)' }, devices: { type: integer, description: 'urządzenia właściciela z włączonym push' } } }
+            push: { type: object, required: [available, publicKey, devices], properties: { available: { type: boolean }, publicKey: { type: [string, 'null'], description: 'klucz publiczny VAPID (applicationServerKey)' }, devices: { type: integer, description: 'urządzenia konta z subskrypcją push (push_subscriptions)' } } }
         recipients: { type: array, items: { $ref: '#/components/schemas/AlertRecipient' } }
         items: { type: array, items: { $ref: '#/components/schemas/AlertPerson' } }
         history:

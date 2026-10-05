@@ -11,6 +11,9 @@ import { ProblemError } from './errors.js';
  * Dyżury układa się z odbiorców, „Zajmuję się” / „Drzemka” działa z każdego kanału (przyciski w Telegramie i push, odpowiedź
  * „1” / „2” na SMS, link w e-mailu), a potwierdzenie z jednego kanału zatrzymuje ponowienia na wszystkich (alerts.ts).
  * Doręczenia są liczone per (alarm, kanał) w alert_deliveries – historia, kafelek Start i koszt SMS-ów per konto.
+ * Push: urządzenia konta leżą TYLKO w push_subscriptions (services/push.ts, migracja 042). Kanał push w alert_channels to jeden wiersz
+ * odbiorcy-właściciela (`address` = PUSH_DEVICES_ADDRESS), który te urządzenia włącza / wyłącza i nosi ich błąd trwały; przy wysyłce
+ * `targetsOf` rozwija go na urządzenia (`Target.device`). Osoba bez konta nie ma urządzeń, więc push ma tylko właściciel.
  */
 
 export const CHANNEL_KINDS = ['telegram', 'sms', 'push', 'email'] as const;
@@ -19,14 +22,18 @@ export type Units = 'mg/dl' | 'mmol';
 export type DeliveryStatus = 'sent' | 'delivered' | 'confirmed' | 'failed' | 'skipped';
 
 export interface RecipientRow { id: string; account_id: string; name: string; enabled: boolean; created_at: Date; locale: string | null; units: Units | null; is_owner: boolean }
-export interface ChannelRow { id: string; recipient_id: string; kind: ChannelKind; address: string; keys: { p256dh?: string; auth?: string } | null; label: string | null; priority: number; enabled: boolean; verified_at: Date | null; failed_at: Date | null; created_at: Date }
+export interface ChannelRow { id: string; recipient_id: string; kind: ChannelKind; address: string; label: string | null; priority: number; enabled: boolean; verified_at: Date | null; failed_at: Date | null; created_at: Date }
+/** urządzenie push z push_subscriptions (endpoint i klucze szyfrowania zapisane przez PUT /v1/me/push-subscriptions) */
+export interface PushDevice { id: string; endpoint: string; p256dh: string; auth: string }
+/** `channel.address` kanału push (jeden na właściciela): znacznik „urządzenia konta z push_subscriptions”, nie adres */
+export const PUSH_DEVICES_ADDRESS = 'devices';
 /** odbiorca z kanałami, jak w GET /v1/me/alerts */
 export interface RecipientView {
   id: string; name: string; enabled: boolean; createdAt: Date; locale: string | null; units: Units | null; isOwner: boolean;
   channels: { id: string; kind: ChannelKind; address: string | null; label: string | null; priority: number; enabled: boolean; verified: boolean; failed: boolean; createdAt: Date }[];
 }
-/** cel wysyłki: kanał z odbiorcą (tylko włączone, bez kanałów po błędzie trwałym) */
-export interface Target { channel: ChannelRow; recipient: RecipientRow }
+/** cel wysyłki: kanał z odbiorcą (tylko włączone, bez kanałów po błędzie trwałym); push: jeden cel na urządzenie właściciela (`device`) */
+export interface Target { channel: ChannelRow; recipient: RecipientRow; device?: PushDevice }
 
 // ------------------------------------------------------------------------------------------------ adresy
 
@@ -63,8 +70,12 @@ export const smsAvailable = (config: Pick<AppConfig, 'sms'>) => !!config.sms.acc
 /** alarm może wyjść push-em: oba klucze VAPID (sam klucz publiczny pozwala tylko zapisać subskrypcję – services/push.ts `pushAvailable`) */
 export const pushCanSend = (config: Pick<AppConfig, 'push'>) => !!config.push.publicKey && !!config.push.privateKey;
 
-/** SQL: kanał, którym alarm może teraz dojść (włączony i bez błędu trwałego); `c` = alias alert_channels, `r` = alias alert_recipients */
-export const liveChannelSql = (c: string, _r: string) => `${c}.enabled AND ${c}.failed_at IS NULL`;
+/**
+ * SQL: kanał, którym alarm może teraz dojść: włączony, bez błędu trwałego, a push także z co najmniej jednym urządzeniem konta
+ * (push_subscriptions). `c` = alias alert_channels, `r` = alias alert_recipients.
+ */
+export const liveChannelSql = (c: string, r: string) =>
+  `${c}.enabled AND ${c}.failed_at IS NULL AND (${c}.kind <> 'push' OR EXISTS (SELECT 1 FROM push_subscriptions ps WHERE ps.account_id = ${r}.account_id))`;
 
 // ------------------------------------------------------------------------------------------------ dane
 
@@ -100,7 +111,26 @@ export async function targetsOf(q: Queryable, accountId: string, onlyRecipient: 
       ORDER BY r.created_at, r.id, c.priority, ${KIND_ORDER_SQL.replace(/\bkind\b/g, 'c.kind')}, c.created_at, c.id`,
     [accountId, onlyRecipient, kinds],
   )).rows as { channel: ChannelRow; recipient: RecipientRow }[];
-  return rows.map((x) => ({ channel: dates(x.channel, ['created_at', 'verified_at', 'failed_at']), recipient: dates(x.recipient, ['created_at']) }));
+  const out: Target[] = [];
+  let devices: PushDevice[] | null = null;
+  for (const x of rows) {
+    const channel = dates(x.channel, ['created_at', 'verified_at', 'failed_at']);
+    const recipient = dates(x.recipient, ['created_at']);
+    if (channel.kind !== 'push') {
+      out.push({ channel, recipient });
+      continue;
+    }
+    // kanał push właściciela = jego urządzenia; urządzenie należy do konta, więc push innego odbiorcy nie ma sensu (i nie powstaje)
+    if (!recipient.is_owner) continue;
+    devices ??= await pushDevicesOf(q, accountId);
+    for (const device of devices) out.push({ channel, recipient, device });
+  }
+  return out;
+}
+
+/** urządzenia konta z subskrypcją push, w kolejności dodania */
+export async function pushDevicesOf(q: Queryable, accountId: string): Promise<PushDevice[]> {
+  return (await q.query('SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE account_id=$1 ORDER BY created_at, id', [accountId])).rows as PushDevice[];
 }
 function dates<T extends Record<string, any>>(o: T, keys: string[]): T {
   const out: Record<string, any> = { ...o };
@@ -111,7 +141,7 @@ function dates<T extends Record<string, any>>(o: T, keys: string[]): T {
 /** liczba włączonych odbiorców z co najmniej jednym włączonym kanałem (Pierwsze kroki, Dyżury) */
 export async function reachableRecipients(q: Queryable, accountId: string): Promise<number> {
   return (await q.query(
-    `SELECT count(DISTINCT r.id)::int AS n FROM alert_recipients r JOIN alert_channels c ON c.recipient_id = r.id AND c.enabled AND c.failed_at IS NULL
+    `SELECT count(DISTINCT r.id)::int AS n FROM alert_recipients r JOIN alert_channels c ON c.recipient_id = r.id AND ${liveChannelSql('c', 'r')}
       WHERE r.account_id = $1 AND r.enabled`,
     [accountId],
   )).rows[0]!.n as number;
@@ -132,15 +162,51 @@ export function ownerNameFromEmail(email: string): string {
 export const NEXT_CREATED_AT_SQL = `GREATEST($NOW::timestamptz, COALESCE((SELECT max(created_at) FROM alert_recipients WHERE account_id = $ACC), $NOW::timestamptz - interval '1 millisecond') + interval '1 millisecond')`;
 export const nextCreatedAt = (nowParam: string, accountParam: string) => NEXT_CREATED_AT_SQL.replace(/\$NOW/g, nowParam).replace(/\$ACC/g, accountParam);
 
-/** odbiorca „właściciel konta” (push z panelu); tworzony przy pierwszej potrzebie */
+/** odbiorca „właściciel konta” (jego urządzenia push); tworzony przy pierwszej potrzebie */
 export async function ownerRecipient(q: Queryable, accountId: string, now: Date): Promise<RecipientRow> {
   const have = (await q.query('SELECT * FROM alert_recipients WHERE account_id=$1 AND is_owner ORDER BY created_at LIMIT 1', [accountId])).rows[0] as RecipientRow | undefined;
   if (have) return have;
   const acc = (await q.query('SELECT email, locale FROM accounts WHERE id=$1', [accountId])).rows[0] as { email: string; locale: string } | undefined;
-  return (await q.query(
-    `INSERT INTO alert_recipients(account_id, chat_id, name, enabled, created_at, is_owner) VALUES ($1, NULL, $2, true, ${nextCreatedAt('$3', '$1')}, true) RETURNING *`,
+  // jeden właściciel na konto (indeks częściowy): równoległy zapis dwóch urządzeń nie zrobi drugiego, przegrany czyta zwycięzcę
+  const made = (await q.query(
+    `INSERT INTO alert_recipients(account_id, chat_id, name, enabled, created_at, is_owner) VALUES ($1, NULL, $2, true, ${nextCreatedAt('$3', '$1')}, true)
+     ON CONFLICT (account_id) WHERE is_owner DO NOTHING RETURNING *`,
     [accountId, ownerNameFromEmail(acc?.email ?? ''), now],
-  )).rows[0] as RecipientRow;
+  )).rows[0] as RecipientRow | undefined;
+  return made ?? ((await q.query('SELECT * FROM alert_recipients WHERE account_id=$1 AND is_owner ORDER BY created_at LIMIT 1', [accountId])).rows[0] as RecipientRow);
+}
+
+/**
+ * Kanał push właściciela razem z jego urządzeniami: wołane po zapisaniu subskrypcji (PUT /v1/me/push-subscriptions). Tworzy właściciela-
+ * odbiorcę i jego kanał push (priorytet 5 – przed Telegramem), włącza go i czyści błąd trwały. Właściciel wyciszony tylko dlatego, że
+ * nie miał żadnego działającego kanału (ostatnie urządzenie wygasło), wraca do odbioru; wyciszony świadomie (ma inny działający kanał) zostaje.
+ */
+export async function ensurePushChannel(q: Queryable, accountId: string, now: Date): Promise<void> {
+  const owner = await ownerRecipient(q, accountId, now);
+  await q.query(
+    `INSERT INTO alert_channels(recipient_id, kind, address, priority, verified_at, created_at) VALUES ($1,'push',$2,5,$3,$3)
+     ON CONFLICT (recipient_id, kind, address) DO UPDATE SET enabled = true, failed_at = NULL`,
+    [owner.id, PUSH_DEVICES_ADDRESS, now],
+  );
+  await q.query(
+    `UPDATE alert_recipients SET enabled = true
+      WHERE id = $1 AND NOT enabled
+        AND NOT EXISTS (SELECT 1 FROM alert_channels c WHERE c.recipient_id = $1 AND c.kind <> 'push' AND c.enabled AND c.failed_at IS NULL)`,
+    [owner.id],
+  );
+}
+
+/** konto nie ma już urządzeń push (ktoś je wyrejestrował albo przeglądarka przeszła na inne konto): znika też kanał push właściciela */
+export async function prunePushChannel(q: Queryable, accountId: string): Promise<void> {
+  const left = (await q.query('SELECT count(*)::int AS n FROM push_subscriptions WHERE account_id=$1', [accountId])).rows[0]!.n as number;
+  if (left > 0) return;
+  await q.query(`DELETE FROM alert_channels c USING alert_recipients r WHERE c.recipient_id = r.id AND r.account_id=$1 AND c.kind='push'`, [accountId]);
+}
+
+/** usługa push zgłosiła 404 / 410: urządzenie wygasło na stałe i znika z push_subscriptions; zwraca, ile urządzeń konta zostało */
+export async function dropPushDevice(q: Queryable, accountId: string, deviceId: string): Promise<number> {
+  await q.query('DELETE FROM push_subscriptions WHERE id=$1 AND account_id=$2', [deviceId, accountId]);
+  return (await q.query('SELECT count(*)::int AS n FROM push_subscriptions WHERE account_id=$1', [accountId])).rows[0]!.n as number;
 }
 
 // ------------------------------------------------------------------------------------------------ limit SMS
@@ -249,12 +315,6 @@ export const channelPatch = z.object({
   enabled: z.boolean().optional(),
   priority: z.number().int().min(1).max(99).optional(),
 }).strict().refine((b) => Object.keys(b).length > 0, { message: 'Nothing to change' });
-export const pushSubscriptionBody = z.object({
-  endpoint: z.string().url().max(2048),
-  keys: z.object({ p256dh: z.string().min(80).max(100), auth: z.string().min(16).max(32) }).strict(),
-  label: z.string().trim().max(60).optional(),
-}).strict();
-export const pushUnsubscribeBody = z.object({ endpoint: z.string().url().max(2048) }).strict();
 export const actBody = z.object({
   token: z.string().min(20).max(200),
   action: z.enum(['ack', 'snooze', 'undo']),

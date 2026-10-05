@@ -1790,7 +1790,7 @@ export class MockApi implements GlucoApi {
   private shiftsNow(): ShiftsDto {
     const a = this.alertsDb();
     const view = shiftsView(this.db.shifts ?? emptyShifts(), a.recipients.map((r) => ({ id: r.id, name: r.name, enabled: r.enabled })), a.telegram !== false);
-    return { ...view, channelsAvailable: true, channels: { telegram: a.telegram !== false, sms: a.sms !== false, push: a.push !== false, email: true } };
+    return { ...view, channelsAvailable: true, channels: { telegram: a.telegram !== false, sms: a.sms !== false, push: !this.db.pushOff, email: true } };
   }
 
   async getShifts(o?: CallOptions): Promise<ShiftsDto> {
@@ -1966,7 +1966,6 @@ export class MockApi implements GlucoApi {
     const a = this.alertsDb();
     if (a.pendingLink) this.joinDemoRecipient();
     const people = this.slots().filter((s) => s.instance);
-    const owner = a.recipients.find((r) => r.isOwner);
     const used = a.smsUsed ?? 0;
     const now = new Date();
     return {
@@ -1974,7 +1973,7 @@ export class MockApi implements GlucoApi {
         telegram: { available: a.telegram !== false, bot: a.telegram !== false ? 'GlucoHostBot' : null },
         email: this.db.account?.email ?? null,
         sms: { available: a.sms !== false, used, limit: a.sms !== false ? 100 : 0, exhausted: a.sms !== false && used >= 100, resetsAt: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString() },
-        push: { available: a.push !== false, publicKey: a.push !== false ? 'BDemoVapidPublicKey000000000000000000000000000000000000000000000000000000000000000000000' : null, devices: owner ? normRecipient(owner).channels.filter((c) => c.kind === 'push' && c.enabled && !c.failed).length : 0 },
+        push: { available: !this.db.pushOff, publicKey: this.db.pushOff ? null : MOCK_VAPID_PUBLIC_KEY, devices: (this.db.push ?? []).length },
       },
       recipients: a.recipients.map(normRecipient),
       items: people.map((s) => this.alertPerson(s.subscription.id)),
@@ -2250,34 +2249,8 @@ export class MockApi implements GlucoApi {
     const r = this.recipientOf(recipientId);
     const i = r.channels.findIndex((x) => x.id === channelId);
     if (i < 0) fail('channel_not_found', 404, 'No such channel');
+    if (r.channels[i]!.kind === 'push') this.db.push = []; // the push channel stands for the account's devices
     r.channels.splice(i, 1);
-    this.persist(this.db);
-  }
-
-  async subscribePush(body: PushSubscriptionInput): Promise<AlertRecipientDto> {
-    await this.gate();
-    this.csrfCheck();
-    this.requireSession();
-    if (this.alertsDb().push === false) fail('push_unavailable', 503, 'Web Push is not configured on this server');
-    const o = this.ownerRecipient();
-    o.channels = normRecipient(o).channels;
-    const have = o.channels.find((c) => c.kind === 'push' && c.label === (body.label ?? 'push'));
-    if (have) {
-      have.enabled = true;
-      have.failed = false;
-    } else {
-      o.channels.push({ id: crypto.randomUUID(), kind: 'push', address: null, label: body.label ?? null, priority: 5, enabled: true, verified: true, failed: false, createdAt: new Date().toISOString() });
-    }
-    o.enabled = true;
-    this.persist(this.db);
-    return normRecipient(o);
-  }
-
-  async unsubscribePush(): Promise<void> {
-    await this.gate();
-    this.csrfCheck();
-    const o = this.alertsDb().recipients.find((r) => r.isOwner);
-    if (o) o.channels = normRecipient(o).channels.filter((c) => c.kind !== 'push');
     this.persist(this.db);
   }
 
@@ -2422,6 +2395,7 @@ export class MockApi implements GlucoApi {
     const row = { endpoint: body.endpoint, device: body.device ?? null, createdAt: i >= 0 ? list[i]!.createdAt : new Date().toISOString() };
     if (i >= 0) list[i] = row;
     else list.push(row);
+    this.syncOwnerPush();
     this.persist(this.db);
     return { devices: list.length };
   }
@@ -2431,7 +2405,27 @@ export class MockApi implements GlucoApi {
     this.csrfCheck();
     this.requireSession();
     this.db.push = (this.db.push ?? []).filter((x) => x.endpoint !== endpoint);
+    this.syncOwnerPush();
     this.persist(this.db);
+  }
+
+  /** the owner's push channel stands for the account's devices (db.push): created with the first one, gone with the last (the server's ensurePushChannel / prunePushChannel) */
+  private syncOwnerPush(): void {
+    const owner = this.alertsDb().recipients.find((r) => r.isOwner);
+    if (!(this.db.push ?? []).length) {
+      if (owner) owner.channels = normRecipient(owner).channels.filter((c) => c.kind !== 'push');
+      return;
+    }
+    const o = this.ownerRecipient();
+    o.channels = normRecipient(o).channels;
+    const have = o.channels.find((c) => c.kind === 'push');
+    if (have) {
+      have.enabled = true;
+      have.failed = false;
+    } else {
+      o.channels.push({ id: crypto.randomUUID(), kind: 'push', address: null, label: null, priority: 5, enabled: true, verified: true, failed: false, createdAt: new Date().toISOString() });
+    }
+    if (!o.enabled && !o.channels.some((c) => c.kind !== 'push' && c.enabled && !c.failed)) o.enabled = true;
   }
 
   /* ------------------------------------------------------- Sprzęt i zapasy */

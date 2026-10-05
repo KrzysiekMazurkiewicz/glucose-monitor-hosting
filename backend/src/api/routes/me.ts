@@ -15,8 +15,8 @@ import {
 } from '../../services/meds.js';
 import { checkDataSource, dataSourceBody, listDataSources, setDataSource, uploaderConfig } from '../../services/data-sources.js';
 import { addDelivery, deliveryBody, listGear, reminderBody, setSupplyItem, setSupplyReminder, supplyItemBody } from '../../services/supplies.js';
-import { addChannel, addRecipient, alertsBody, createTelegramLink, deleteChannel, deleteRecipient, getAlerts, recipientPatch, sendTest, subscribePush, unsubscribePush, updateAlerts, updateChannel, updateRecipient } from '../../services/alerts.js';
-import { channelBody, channelPatch, pushSubscriptionBody, pushUnsubscribeBody, recipientBody } from '../../services/alert-channels.js';
+import { addChannel, addRecipient, alertsBody, createTelegramLink, deleteChannel, deleteRecipient, getAlerts, recipientPatch, sendTest, updateAlerts, updateChannel, updateRecipient } from '../../services/alerts.js';
+import { channelBody, channelPatch, recipientBody } from '../../services/alert-channels.js';
 import { createSchoolLink, listSchool, revokeSchoolLink, saveSchool, schoolBody } from '../../services/school.js';
 import { createIceLink, iceBody, iceLinkBody, listIce, revokeIceLink, saveIce } from '../../services/ice.js';
 
@@ -29,7 +29,7 @@ import { ProblemError } from '../../services/errors.js';
 import { checkoutBody, deleteMeBody, removeInstanceQuery, renewBody, subscriptionQuery, upgradeBody } from '../schemas.js';
 import { principalOf } from '../app.js';
 import { enableNoDataAlarm, onboardingBody, onboardingView, updateOnboarding } from '../../services/onboarding.js';
-import { deletePushSubscription, pushSubscriptionBody as deviceSubscriptionBody, pushUnsubscribeBody as deviceUnsubscribeBody, savePushSubscription } from '../../services/push.js';
+import { deletePushSubscription, pushSubscriptionBody, pushUnsubscribeBody, savePushSubscription } from '../../services/push.js';
 
 /** no-store na KAŻDEJ odpowiedzi tras ICE (dane zdrowotne), także 401/403 z preHandlera i 429 z limitera (handler ich nie widzi) */
 const noStore: onSendHookHandler = (_req, reply, payload, done) => {
@@ -294,17 +294,12 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
   app.put('/v1/me/alerts', async (req) => updateAlerts(ctx, principalOf(req).accountId, subOf(req.query), alertsBody.parse(req.body ?? {})));
   app.post('/v1/me/alerts/test', async (req, reply) => reply.status(202).send(await sendTest(ctx, principalOf(req).accountId, subOf(req.query))));
   app.post('/v1/me/alerts/telegram/link', async (req) => createTelegramLink(ctx, principalOf(req).accountId, telegramLinkBody.parse(req.body ?? {}).recipientId));
-  // Kanały alarmów (P15): odbiorca = osoba z kanałami (Telegram linkiem, SMS i e-mail adresem, push z urządzenia właściciela)
+  // Kanały alarmów (P15): odbiorca = osoba z kanałami (Telegram linkiem, SMS i e-mail adresem; push to urządzenia właściciela z PUT /v1/me/push-subscriptions)
   app.post('/v1/me/alerts/recipients', async (req, reply) => reply.status(201).send(await addRecipient(ctx, principalOf(req).accountId, recipientBody.parse(req.body ?? {}))));
   app.post<{ Params: { id: string } }>('/v1/me/alerts/recipients/:id/channels', async (req, reply) => reply.status(201).send(await addChannel(ctx, principalOf(req).accountId, uuidParam(req.params.id), channelBody.parse(req.body ?? {}))));
   app.patch<{ Params: { id: string; channelId: string } }>('/v1/me/alerts/recipients/:id/channels/:channelId', async (req) => updateChannel(ctx, principalOf(req).accountId, uuidParam(req.params.id), channelIdParam(req.params.channelId), channelPatch.parse(req.body ?? {})));
   app.delete<{ Params: { id: string; channelId: string } }>('/v1/me/alerts/recipients/:id/channels/:channelId', async (req, reply) => {
     await deleteChannel(ctx, principalOf(req).accountId, uuidParam(req.params.id), channelIdParam(req.params.channelId));
-    return reply.status(204).send();
-  });
-  app.post('/v1/me/alerts/push', async (req, reply) => reply.status(201).send(await subscribePush(ctx, principalOf(req).accountId, pushSubscriptionBody.parse(req.body ?? {}))));
-  app.delete('/v1/me/alerts/push', async (req, reply) => {
-    await unsubscribePush(ctx, principalOf(req).accountId, pushUnsubscribeBody.parse(req.body ?? {}));
     return reply.status(204).send();
   });
   // Tryby (Opieka › Tryby): progi alarmów low i high osoby na czas sportu, choroby, nocy. Funkcja screen_modes sprawdzana w serwisie.
@@ -343,9 +338,9 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
   app.post('/v1/me/onboarding/no-data-alarm', async (req) => enableNoDataAlarm(ctx, principalOf(req).accountId));
 
   // Powiadomienia push w przeglądarce: subskrypcja tego urządzenia (klucz publiczny VAPID w GET /v1/me/onboarding → pushPublicKey)
-  app.put('/v1/me/push-subscriptions', async (req) => savePushSubscription(ctx, principalOf(req).accountId, deviceSubscriptionBody.parse(req.body ?? {})));
+  app.put('/v1/me/push-subscriptions', async (req) => savePushSubscription(ctx, principalOf(req).accountId, pushSubscriptionBody.parse(req.body ?? {})));
   app.delete('/v1/me/push-subscriptions', async (req, reply) => {
-    await deletePushSubscription(ctx, principalOf(req).accountId, deviceUnsubscribeBody.parse(req.body ?? {}).endpoint);
+    await deletePushSubscription(ctx, principalOf(req).accountId, pushUnsubscribeBody.parse(req.body ?? {}).endpoint);
     return reply.status(204).send();
   });
 }

@@ -1699,16 +1699,19 @@ ALTER TABLE alert_recipients ADD COLUMN IF NOT EXISTS units text;               
 ALTER TABLE alert_recipients ADD COLUMN IF NOT EXISTS is_owner boolean NOT NULL DEFAULT false; -- właściciel konta (push z panelu)
 ALTER TABLE alert_recipients DROP CONSTRAINT IF EXISTS alert_recipients_units_chk;
 ALTER TABLE alert_recipients ADD CONSTRAINT alert_recipients_units_chk CHECK (units IS NULL OR units IN ('mg/dl', 'mmol'));
+-- jeden właściciel na konto (dwa urządzenia zapisane w tej samej chwili nie zrobią dwóch odbiorców-właścicieli, a z nimi podwójnego push-a)
+CREATE UNIQUE INDEX IF NOT EXISTS alert_recipients_one_owner_idx ON alert_recipients (account_id) WHERE is_owner;
 
--- 2) kanał odbiorcy. address: chat_id (telegram), numer E.164 (sms), endpoint subskrypcji (push), adres (email).
---    keys (push): {"p256dh": ..., "auth": ...}. priority: mniejsza liczba = wcześniej (kolejność wysyłki i opisu w historii).
---    failed_at: push 404/410 (subskrypcja wygasła), SMS odrzucony przez operatora – kanał pomijany do czasu odnowienia.
+-- 2) kanał odbiorcy. address: chat_id (telegram), numer E.164 (sms), adres (email); push: stały znacznik 'devices' – kanał push
+--    właściciela konta to JEGO URZĄDZENIA, a te (endpoint i klucze szyfrowania) leżą wyłącznie w push_subscriptions (migracja 042);
+--    wiersz kanału tylko je włącza / wyłącza i niesie kolejność, błąd trwały i doręczenia (alert_deliveries.channel_id).
+--    priority: mniejsza liczba = wcześniej (kolejność wysyłki i opisu w historii).
+--    failed_at: ostatnie urządzenie push wygasło (404/410), SMS odrzucony przez operatora – kanał pomijany do czasu odnowienia.
 CREATE TABLE IF NOT EXISTS alert_channels (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   recipient_id  uuid NOT NULL REFERENCES alert_recipients(id) ON DELETE CASCADE,
   kind          text NOT NULL CHECK (kind IN ('telegram', 'sms', 'push', 'email')),
   address       text NOT NULL,
-  keys          jsonb,
   label         text,
   priority      smallint NOT NULL DEFAULT 10,
   enabled       boolean NOT NULL DEFAULT true,
@@ -1791,6 +1794,7 @@ CREATE TABLE IF NOT EXISTS sms_inbound (
 -- ALTER TABLE alert_rules DROP COLUMN IF EXISTS push;
 -- ALTER TABLE alert_rules DROP COLUMN IF EXISTS sms;
 -- DROP TABLE IF EXISTS alert_channels;
+-- DROP INDEX IF EXISTS alert_recipients_one_owner_idx;
 -- ALTER TABLE alert_recipients DROP CONSTRAINT IF EXISTS alert_recipients_units_chk;
 -- ALTER TABLE alert_recipients DROP COLUMN IF EXISTS is_owner;
 -- ALTER TABLE alert_recipients DROP COLUMN IF EXISTS units;

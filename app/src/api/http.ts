@@ -454,10 +454,6 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     deleteAlertChannel: async (recipientId, channelId) => {
       await request<void>('DELETE', `/me/alerts/recipients/${encodeURIComponent(recipientId)}/channels/${encodeURIComponent(channelId)}`);
     },
-    subscribePush: (body) => request<AlertRecipientDto>('POST', '/me/alerts/push', { body }),
-    unsubscribePush: async (endpoint) => {
-      await request<void>('DELETE', '/me/alerts/push', { body: { endpoint } });
-    },
     actOnAlert: (body) => request<AlertActResult>('POST', '/alerts/act', { body }),
     getModes: (subscriptionId, o) => get<ModesDto>(`/me/modes${subQ(subscriptionId)}`, o),
     createMode: (body, subscriptionId) => request<ModesDto>('POST', `/me/modes${subQ(subscriptionId)}`, { body }),

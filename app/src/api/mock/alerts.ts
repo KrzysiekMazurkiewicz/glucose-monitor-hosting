@@ -42,9 +42,8 @@ export interface MockAlerts {
   /** when the link was created (ms): the onboarding list "joins" the demo recipient a few seconds later, so the invite stays visible for a moment */
   pendingLinkAt?: number;
   telegram?: boolean;
-  /** the server has SMS (Twilio) / Web Push (VAPID); missing = yes */
+  /** the server has SMS (Twilio); missing = yes (Web Push: `db.pushOff`) */
   sms?: boolean;
-  push?: boolean;
   /** SMS sent this month (the plan limit in the demo is 100) */
   smsUsed?: number;
 }

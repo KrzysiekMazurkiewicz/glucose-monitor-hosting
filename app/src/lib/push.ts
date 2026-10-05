@@ -1,79 +1,93 @@
-import type { PushSubscriptionInput } from '@/api/types';
+import type { GlucoApi } from '@/api/ports';
 
 /*
- * Web Push of this browser (P15). The service worker (public/sw.js) shows the alarm with "On it" / "Snooze" buttons and answers
- * POST /v1/alerts/act with the token from the payload. Subscribing needs the VAPID public key from GET /v1/me/alerts; the
- * subscription goes to POST /v1/me/alerts/push as the owner's push channel. iPhone: works only from the home-screen app (iOS 16.4+)
- * and never breaks through "Do Not Disturb".
+ * Web Push of this browser: ONE module for Pierwsze kroki and Powiadomienia (P3 + P15). The service worker (public/sw.js: push only, no
+ * offline cache, it shows the alarm with "On it" / "Snooze" buttons) is registered lazily, the moment the owner turns notifications on,
+ * never at app start. The browser subscribes with the server's VAPID public key (GET /v1/me/onboarding → pushPublicKey, or GET
+ * /v1/me/alerts → channels.push.publicKey) and the subscription goes to PUT /v1/me/push-subscriptions; from then on the server sends the
+ * account's alarms to every such device. iPhone: works only from the home-screen app (iOS 16.4+) and never breaks through "Do Not Disturb".
  */
 
 export const SW_PATH = '/sw.js';
 
+export type PushOutcome = 'ok' | 'denied' | 'unsupported' | 'failed';
+
+/** the browser can subscribe to push at all (service worker + PushManager + Notification, secure context); `reason` says why not */
 export function pushSupport(): { ok: boolean; reason: 'unsupported' | 'insecure' | null } {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') return { ok: false, reason: 'unsupported' };
-  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return { ok: false, reason: 'unsupported' };
-  if (!window.isSecureContext) return { ok: false, reason: 'insecure' };
-  return { ok: true, reason: null };
-}
-
-/** registers the worker once (idempotent); the browser keeps it between visits */
-export async function registerServiceWorker(): Promise<ServiceWorkerRegistration | null> {
-  if (!pushSupport().ok) return null;
   try {
-    return await navigator.serviceWorker.register(SW_PATH, { scope: '/' });
+    if (typeof window === 'undefined' || typeof navigator === 'undefined') return { ok: false, reason: 'unsupported' };
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return { ok: false, reason: 'unsupported' };
+    if (window.isSecureContext === false) return { ok: false, reason: 'insecure' };
+    return { ok: true, reason: null };
   } catch {
-    return null;
+    return { ok: false, reason: 'unsupported' };
   }
 }
 
-const b64uToBytes = (s: string): Uint8Array => {
-  const pad = '='.repeat((4 - (s.length % 4)) % 4);
-  const raw = atob(`${s}${pad}`.replace(/-/g, '+').replace(/_/g, '/'));
-  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
-};
-const bytesToB64u = (b: ArrayBuffer | null): string => (b ? btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') : '');
+export const pushSupported = (): boolean => pushSupport().ok;
 
-export function toInput(sub: PushSubscription, label?: string): PushSubscriptionInput {
-  return { endpoint: sub.endpoint, keys: { p256dh: bytesToB64u(sub.getKey('p256dh')), auth: bytesToB64u(sub.getKey('auth')) }, ...(label ? { label } : {}) };
+/** the server key is base64url; PushManager wants the raw bytes */
+export function vapidKeyBytes(base64url: string): Uint8Array<ArrayBuffer> {
+  const padding = '='.repeat((4 - (base64url.length % 4)) % 4);
+  const b64 = (base64url + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(b64);
+  const out = new Uint8Array(new ArrayBuffer(raw.length));
+  for (let i = 0; i < raw.length; i += 1) out[i] = raw.charCodeAt(i);
+  return out;
 }
 
-/** short device label for the recipients list (no user agent string, which would be personal data of a kind) */
-export function deviceLabel(ua: string = typeof navigator === 'undefined' ? '' : navigator.userAgent): string {
-  if (/iPhone/.test(ua)) return 'iPhone';
-  if (/iPad/.test(ua)) return 'iPad';
-  if (/Android/.test(ua)) return 'Android';
-  if (/Macintosh/.test(ua)) return 'Mac';
-  if (/Windows/.test(ua)) return 'Windows';
-  return 'Browser';
+/** short device label for the list of devices ("Chrome · Android"), never the full User-Agent */
+export function deviceLabel(ua: string = navigator.userAgent): string {
+  const os = /iPhone|iPad/.test(ua) ? 'iPhone' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' : /Mac OS/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : '';
+  const browser = /Edg\//.test(ua) ? 'Edge' : /SamsungBrowser/.test(ua) ? 'Samsung Internet' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : '';
+  return [browser, os].filter(Boolean).join(' · ') || 'browser';
 }
 
-export async function currentPushSubscription(): Promise<PushSubscription | null> {
-  if (!pushSupport().ok) return null;
-  const reg = (await navigator.serviceWorker.getRegistration(SW_PATH)) ?? (await registerServiceWorker());
-  if (!reg) return null;
+/** asks for permission, registers the service worker, subscribes and saves the subscription on the account */
+export async function subscribePush(api: Pick<GlucoApi, 'savePushSubscription'>, publicKey: string): Promise<PushOutcome> {
+  if (!pushSupported()) return 'unsupported';
+  let permission: NotificationPermission;
   try {
-    return await reg.pushManager.getSubscription();
+    permission = await Notification.requestPermission();
   } catch {
-    return null;
+    return 'failed';
   }
-}
-
-/** asks for permission and subscribes; 'denied' when the browser blocks notifications */
-export async function subscribeToPush(publicKey: string): Promise<PushSubscriptionInput | 'denied'> {
-  const reg = (await navigator.serviceWorker.getRegistration(SW_PATH)) ?? (await registerServiceWorker());
-  if (!reg) throw new Error('service worker unavailable');
-  const permission = await Notification.requestPermission();
   if (permission !== 'granted') return 'denied';
-  const existing = await reg.pushManager.getSubscription();
-  const sub = existing ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(publicKey) as BufferSource }));
-  return toInput(sub, deviceLabel());
+  try {
+    const reg = await navigator.serviceWorker.register(SW_PATH, { scope: '/' });
+    const ready = await navigator.serviceWorker.ready.then(() => reg, () => reg);
+    const existing = await ready.pushManager.getSubscription();
+    const sub = existing ?? (await ready.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: vapidKeyBytes(publicKey) }));
+    const json = sub.toJSON();
+    if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) return 'failed';
+    await api.savePushSubscription({ endpoint: json.endpoint, keys: { p256dh: json.keys.p256dh, auth: json.keys.auth }, expirationTime: json.expirationTime ?? null, device: deviceLabel() });
+    return 'ok';
+  } catch {
+    return 'failed';
+  }
 }
 
-/** unsubscribes this browser; returns the endpoint to tell the backend (null when there was none) */
-export async function unsubscribeFromPush(): Promise<string | null> {
+/** the push subscription of THIS browser, if there is one (no service worker registered yet = never subscribed here) */
+export async function currentPushSubscription(): Promise<PushSubscription | null> {
+  if (!pushSupported()) return null;
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    return (await reg?.pushManager.getSubscription()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** turns push off on this browser: unsubscribes it and removes the device on the account; false when this browser was not subscribed */
+export async function unsubscribePush(api: Pick<GlucoApi, 'deletePushSubscription'>): Promise<boolean> {
   const sub = await currentPushSubscription();
-  if (!sub) return null;
+  if (!sub) return false;
   const endpoint = sub.endpoint;
-  try { await sub.unsubscribe(); } catch { /* the backend side is removed anyway */ }
-  return endpoint;
+  try {
+    await sub.unsubscribe();
+  } catch {
+    /* the account side is removed anyway */
+  }
+  await api.deletePushSubscription(endpoint);
+  return true;
 }

@@ -1,25 +1,26 @@
 import { describe, expect, it } from 'vitest';
-import { deviceLabel, pushSupport, toInput } from './push';
+import { deviceLabel, pushSupport, vapidKeyBytes } from './push';
 import { normalizeHashRoute } from './hashRoute';
 
-/* Web Push helper (P15): support detection, the subscription as the backend wants it, the e-mail link's hash route. */
+/* Web Push helper (P3 + P15, one module): support detection, the VAPID key as bytes, the device label, the e-mail link's hash route. */
 
 describe('push helper', () => {
   it('jsdom has no PushManager: unsupported, nothing throws', () => {
     expect(pushSupport()).toEqual({ ok: false, reason: 'unsupported' });
   });
 
-  it('turns a browser PushSubscription into the POST /v1/me/alerts/push body (base64url keys, device label)', () => {
-    const key = (n: number) => new Uint8Array(Array.from({ length: n }, (_, i) => (i * 7 + 3) % 256)).buffer;
-    const sub = { endpoint: 'https://push.example/send/abc', getKey: (name: string) => (name === 'p256dh' ? key(65) : key(16)) } as unknown as PushSubscription;
-    const out = toInput(sub, 'iPhone');
-    expect(out.endpoint).toBe('https://push.example/send/abc');
-    expect(out.keys.p256dh).toMatch(/^[A-Za-z0-9_-]{87}$/);
-    expect(out.keys.auth).toMatch(/^[A-Za-z0-9_-]{22}$/);
-    expect(out.label).toBe('iPhone');
+  it('turns the server VAPID key (base64url, 65 bytes of a P-256 point) into the bytes PushManager wants', () => {
+    const key = 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM';
+    const bytes = vapidKeyBytes(key);
+    expect(bytes).toHaveLength(65);
+    expect(bytes[0]).toBe(4); // uncompressed point
+  });
+
+  it('a device label is short (browser · system) and never the full User-Agent', () => {
     expect(deviceLabel('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)')).toBe('iPhone');
+    expect(deviceLabel('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36')).toBe('Chrome · Android');
     expect(deviceLabel('Mozilla/5.0 (Linux; Android 14; Pixel 8)')).toBe('Android');
-    expect(deviceLabel('something else')).toBe('Browser');
+    expect(deviceLabel('something else')).toBe('browser');
   });
 
   it('the alarm e-mail link /#/alerts/act?token=…&action=ack is rewritten to the path route like the magic link', () => {

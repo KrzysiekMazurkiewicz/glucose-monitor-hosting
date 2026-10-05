@@ -331,10 +331,6 @@ export interface GlucoApi {
   updateAlertChannel(recipientId: string, channelId: string, body: { enabled?: boolean; priority?: number }): Promise<AlertRecipientDto>;
   /** DELETE /v1/me/alerts/recipients/:id/channels/:channelId */
   deleteAlertChannel(recipientId: string, channelId: string): Promise<void>;
-  /** POST /v1/me/alerts/push – this device's Web Push subscription as the owner's push channel; 503 push_unavailable */
-  subscribePush(body: PushSubscriptionInput): Promise<AlertRecipientDto>;
-  /** DELETE /v1/me/alerts/push – this device stops getting push */
-  unsubscribePush(endpoint: string): Promise<void>;
   /** POST /v1/alerts/act – public: "On it" / "Snooze" / "Undo" with the token from a push button or an e-mail link; 401 invalid_token */
   actOnAlert(body: { token: string; action: 'ack' | 'snooze' | 'undo' }): Promise<AlertActResult>;
   /** GET /v1/me/modes – Opieka › Tryby of one person: bounds, base thresholds, presets, own modes, the mode in force (with the effective thresholds) and the history. 403 screen_not_entitled without the screen feature */

@@ -133,11 +133,10 @@ export type ProblemCode =
   | 'test_throttled'
   | 'telegram_unavailable'
   | 'recipient_not_found'
-  /** P15: 20 recipients per account / 6 channels per recipient / unknown channel / no VAPID keys on the server / the alarm of an action token is gone */
+  /** P15: 20 recipients per account / 6 channels per recipient / unknown channel / the alarm of an action token is gone */
   | 'recipient_limit_reached'
   | 'channel_limit_reached'
   | 'channel_not_found'
-  | 'push_unavailable'
   | 'alert_not_found'
   /** 403 on the account screens that need a plan feature (`screen_<key>`): this subscription does not include the screen */
   | 'screen_not_entitled'
@@ -1892,12 +1891,12 @@ export interface AlertChannelDto {
   kind: AlertChannelKind;
   /** SMS and e-mail partly masked; Telegram and push null */
   address: string | null;
-  /** push: the device */
+  /** a free label of the channel (null for the usual ones; the push channel stands for all the owner's devices) */
   label: string | null;
   priority: number;
   enabled: boolean;
   verified: boolean;
-  /** a permanent failure (bot blocked, push subscription expired, bad number): skipped until enabled again */
+  /** a permanent failure (bot blocked, the last push device expired, bad number): skipped until enabled again */
   failed: boolean;
   createdAt: string;
 }
@@ -1913,7 +1912,7 @@ export interface AlertRecipientDto {
   locale: string | null;
   /** the unit of this person's alarms; null = the person's (instance) */
   units: 'mg/dl' | 'mmol' | null;
-  /** the account owner (push from the panel) */
+  /** the account owner (their push devices; created with the first push subscription) */
   isOwner: boolean;
   channels: AlertChannelDto[];
 }
@@ -1976,7 +1975,7 @@ export interface AlertsDto {
     email: string | null;
     /** SMS this month against the plan's limit; `exhausted` = SMS skipped until `resetsAt`, the alarm goes by the free channels */
     sms: { available: boolean; used: number; limit: number; exhausted: boolean; resetsAt: string | null };
-    /** Web Push: `publicKey` = VAPID applicationServerKey for PushManager.subscribe; `devices` = the owner's devices with push on */
+    /** Web Push: `available` = the server has both VAPID keys (an alarm really goes out); `publicKey` = applicationServerKey for PushManager.subscribe; `devices` = devices of the account with a push subscription (PUT /v1/me/push-subscriptions) */
     push: { available: boolean; publicKey: string | null; devices: number };
   };
   recipients: AlertRecipientDto[];
@@ -1995,7 +1994,7 @@ export interface AlertRecipientInput {
   name: string;
   locale?: string | null;
   units?: 'mg/dl' | 'mmol' | null;
-  /** the first channel right away (SMS or e-mail); Telegram joins by link, push from the owner's device */
+  /** the first channel right away (SMS or e-mail); Telegram joins by link; push = the owner's devices (PUT /v1/me/push-subscriptions) */
   channel?: { kind: 'sms' | 'email'; address: string };
 }
 
@@ -2004,13 +2003,6 @@ export interface AlertChannelInput {
   kind: 'sms' | 'email';
   address: string;
   priority?: number;
-}
-
-/** POST /v1/me/alerts/push – this browser's Web Push subscription */
-export interface PushSubscriptionInput {
-  endpoint: string;
-  keys: { p256dh: string; auth: string };
-  label?: string;
 }
 
 /** POST /v1/alerts/act – the answer of "On it" / "Snooze" / "Undo" from a push button or an e-mail link */

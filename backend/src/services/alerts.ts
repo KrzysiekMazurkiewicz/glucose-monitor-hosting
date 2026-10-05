@@ -12,10 +12,11 @@ import { alertRouting } from './shifts.js';
 import { applyModeToRules, closeStaleActivations, DEFAULT_SNOOZE_MIN, loadActiveMode, MODE_TUNABLE_RULES } from './mode-rules.js';
 import type { TelegramButton } from '../ports.js';
 import {
-  actBody, actionToken, CHANNEL_KINDS, channelBody, channelPatch, confirmDelivery, loadRecipients, nextCreatedAt, normalizeAddress, ownerRecipient, parseActionToken, pushCanSend,
-  pushSubscriptionBody, pushUnsubscribeBody, recipientBody, recordDelivery, smsAvailable, smsSenderFor, smsUsage, targetsOf, updateDeliveryByProvider,
+  actBody, actionToken, CHANNEL_KINDS, channelBody, channelPatch, confirmDelivery, dropPushDevice, loadRecipients, nextCreatedAt, normalizeAddress, parseActionToken, pushCanSend,
+  recipientBody, recordDelivery, smsAvailable, smsSenderFor, smsUsage, targetsOf, updateDeliveryByProvider,
   type ChannelKind, type ChannelRow, type RecipientRow, type Target, type Units,
 } from './alert-channels.js';
+import { countPushDevices } from './push.js';
 
 /*
  * Powiadomienia (Opieka › Powiadomienia). Dodatkowy podgląd dla rodziny – NIE zastępuje alarmów aplikacji CGM
@@ -443,13 +444,12 @@ export async function getAlerts(ctx: Ctx, accountId: string) {
     byAlert.set(k, listEv);
   }
   const sms = smsAvailable(ctx.config) ? await smsUsage(ctx, accountId, now) : null;
-  const owner = recipients.find((r) => r.isOwner);
   return {
     channels: {
       telegram: { available: !!ctx.config.telegram.bot, bot: ctx.config.telegram.bot },
       email: acc?.email ?? null,
       sms: { available: !!sms, used: sms?.used ?? 0, limit: sms?.limit ?? 0, exhausted: !!sms && sms.used >= sms.limit, resetsAt: sms?.resetsAt ?? null },
-      push: { available: pushCanSend(ctx.config), publicKey: pushCanSend(ctx.config) ? ctx.config.push.publicKey : null, devices: owner?.channels.filter((c) => c.kind === 'push' && c.enabled && !c.failed).length ?? 0 },
+      push: { available: pushCanSend(ctx.config), publicKey: pushCanSend(ctx.config) ? ctx.config.push.publicKey : null, devices: await countPushDevices(ctx, accountId) },
     },
     recipients,
     items: await Promise.all(list.map((p) => personView(ctx, p))),
@@ -544,10 +544,16 @@ export async function updateRecipient(ctx: Ctx, accountId: string, id: string, b
   return recipientView(ctx, accountId, id);
 }
 
-/** DELETE /v1/me/alerts/recipients/:id (kanały znikają kaskadowo; dyżury tej osoby wracają do „wszyscy”) */
+/**
+ * DELETE /v1/me/alerts/recipients/:id (kanały znikają kaskadowo; dyżury tej osoby wracają do „wszyscy”). Odbiorca-właściciel to urządzenia
+ * push konta, więc jego usunięcie wyrejestrowuje też je (inaczej panel mówiłby „push włączony”, a alarm nie miałby dokąd pójść).
+ */
 export async function deleteRecipient(ctx: Ctx, accountId: string, id: string) {
-  const r = await ctx.db.query('DELETE FROM alert_recipients WHERE id=$1 AND account_id=$2', [id, accountId]);
-  if (!r.rowCount) throw new ProblemError(404, 'recipient_not_found', 'No such recipient');
+  await withTx(ctx.db, async (tx) => {
+    const r = await tx.query('DELETE FROM alert_recipients WHERE id=$1 AND account_id=$2 RETURNING is_owner', [id, accountId]);
+    if (!r.rowCount) throw new ProblemError(404, 'recipient_not_found', 'No such recipient');
+    if (r.rows[0]!.is_owner) await tx.query('DELETE FROM push_subscriptions WHERE account_id=$1', [accountId]);
+  });
 }
 
 const MAX_RECIPIENTS = 20;
@@ -571,12 +577,12 @@ export async function addRecipient(ctx: Ctx, accountId: string, b: z.infer<typeo
   return recipientView(ctx, accountId, id);
 }
 
-async function insertChannel(q: Queryable, recipientId: string, kind: ChannelKind, address: string, priority: number, now: Date, extra: { keys?: unknown; label?: string | null; verified?: boolean } = {}) {
+async function insertChannel(q: Queryable, recipientId: string, kind: ChannelKind, address: string, priority: number, now: Date, extra: { label?: string | null; verified?: boolean } = {}) {
   await q.query(
-    `INSERT INTO alert_channels(recipient_id, kind, address, keys, label, priority, enabled, verified_at, created_at)
-     VALUES ($1,$2,$3,$4::jsonb,$5,$6,true,$7,$8)
-     ON CONFLICT (recipient_id, kind, address) DO UPDATE SET enabled=true, failed_at=NULL, keys=COALESCE(EXCLUDED.keys, alert_channels.keys), label=COALESCE(EXCLUDED.label, alert_channels.label)`,
-    [recipientId, kind, address, extra.keys ? JSON.stringify(extra.keys) : null, extra.label ?? null, priority, extra.verified ? now : null, now],
+    `INSERT INTO alert_channels(recipient_id, kind, address, label, priority, enabled, verified_at, created_at)
+     VALUES ($1,$2,$3,$4,$5,true,$6,$7)
+     ON CONFLICT (recipient_id, kind, address) DO UPDATE SET enabled=true, failed_at=NULL, label=COALESCE(EXCLUDED.label, alert_channels.label)`,
+    [recipientId, kind, address, extra.label ?? null, priority, extra.verified ? now : null, now],
   );
 }
 
@@ -604,32 +610,17 @@ export async function updateChannel(ctx: Ctx, accountId: string, recipientId: st
   return recipientView(ctx, accountId, recipientId);
 }
 
-/** DELETE /v1/me/alerts/recipients/:id/channels/:channelId */
+/**
+ * DELETE /v1/me/alerts/recipients/:id/channels/:channelId. Kanał push właściciela to jego urządzenia (push_subscriptions), więc jego
+ * usunięcie wyrejestrowuje też wszystkie urządzenia konta (inaczej panel i przeglądarki twierdziłyby, że push działa, a alarm nie dojdzie).
+ */
 export async function deleteChannel(ctx: Ctx, accountId: string, recipientId: string, channelId: string) {
   await recipientOf(ctx, accountId, recipientId);
-  const r = await ctx.db.query('DELETE FROM alert_channels WHERE id=$1 AND recipient_id=$2', [channelId, recipientId]);
-  if (!r.rowCount) throw new ProblemError(404, 'channel_not_found', 'No such channel');
-}
-
-/**
- * POST /v1/me/alerts/push – subskrypcja Web Push tego urządzenia (PWA) jako kanał push właściciela konta; ten sam endpoint = odświeżenie kluczy.
- * Właściciel staje się odbiorcą (`isOwner`) – liczy się do „drugiego opiekuna” i do dyżurów.
- */
-export async function subscribePush(ctx: Ctx, accountId: string, b: z.infer<typeof pushSubscriptionBody>) {
-  if (!pushCanSend(ctx.config)) throw new ProblemError(503, 'push_unavailable', 'Web Push is not configured on this server');
-  const now = ctx.clock.now();
-  const owner = await ownerRecipient(ctx.db, accountId, now);
-  await insertChannel(ctx.db, owner.id, 'push', b.endpoint, 5, now, { keys: { p256dh: b.keys.p256dh, auth: b.keys.auth }, label: b.label ?? null, verified: true });
-  await audit(ctx.db, now, { actorType: 'customer', actorId: accountId, action: 'alerts.push_subscribed', entityType: 'account', entityId: accountId });
-  return recipientView(ctx, accountId, owner.id);
-}
-
-/** DELETE /v1/me/alerts/push – urządzenie wyłącza push (wylogowanie, cofnięcie zgody w przeglądarce) */
-export async function unsubscribePush(ctx: Ctx, accountId: string, b: z.infer<typeof pushUnsubscribeBody>) {
-  await ctx.db.query(
-    `DELETE FROM alert_channels c USING alert_recipients r WHERE c.recipient_id = r.id AND r.account_id=$1 AND c.kind='push' AND c.address=$2`,
-    [accountId, b.endpoint],
-  );
+  await withTx(ctx.db, async (tx) => {
+    const r = await tx.query('DELETE FROM alert_channels WHERE id=$1 AND recipient_id=$2 RETURNING kind', [channelId, recipientId]);
+    if (!r.rowCount) throw new ProblemError(404, 'channel_not_found', 'No such channel');
+    if (r.rows[0]!.kind === 'push') await tx.query('DELETE FROM push_subscriptions WHERE account_id=$1', [accountId]);
+  });
 }
 
 /** POST /v1/me/alerts/test – test do wszystkich kanałów osoby, wysłany od razu (nie czeka na tick); raz na minutę */
@@ -1016,8 +1007,10 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
   let lastError: string | null = null;
   let sends = 0;
   const order: string[] = [];
+  /** klucz wyniku w `delivery.ch`: kanał, a przy push także urządzenie (kanał push właściciela rozwija się na jego urządzenia) */
+  const keyOf = (t: Target) => (t.device ? `${t.channel.id}:${t.device.id}` : t.channel.id);
   const done = (t: Target, kind: ChannelKind, chOutcome: ChOutcome) => {
-    d.ch[t.channel.id] = chOutcome;
+    d.ch[keyOf(t)] = chOutcome;
     const first = !d.kinds[t.recipient.id];
     if (first) {
       d.kinds[t.recipient.id] = [];
@@ -1045,7 +1038,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
     };
     const panel = panelLink(ctx.config.appUrl);
     for (const t of targets) {
-      const prev = d.ch[t.channel.id];
+      const prev = d.ch[keyOf(t)];
       if (prev && FINAL_CH.has(prev)) continue;
       if (t.channel.kind === 'telegram' && (d.tg[t.recipient.id] === 'ok' || d.tg[t.recipient.id] === 'blocked') && !prev) {
         // wysyłka sprzed kanałów (stare wiersze `delivery.tg`): ten odbiorca już dostał na Telegramie
@@ -1071,12 +1064,12 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
           } else if (res.error === 'blocked') {
             // czat zablokował bota – przestajemy do niego pisać (klient widzi to na liście odbiorców); bez ponowień
             d.tg[t.recipient.id] = 'blocked';
-            d.ch[t.channel.id] = 'blocked';
+            d.ch[keyOf(t)] = 'blocked';
             await disableChannel(ctx.db, t.channel, now);
             fresh.push({ recipient: t.recipient, channel: t.channel, kind: 'telegram', name: t.recipient.name, status: 'failed', error: 'blocked' });
           } else {
             d.tg[t.recipient.id] = 'failed';
-            d.ch[t.channel.id] = 'failed';
+            d.ch[keyOf(t)] = 'failed';
             pending = true;
             lastError = 'telegram_send_failed';
           }
@@ -1085,7 +1078,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
         case 'sms': {
           const from = smsSenderFor(ctx.config, t.channel.address);
           if (!from || smsLeft <= 0) {
-            d.ch[t.channel.id] = 'skipped';
+            d.ch[keyOf(t)] = 'skipped';
             fresh.push({ recipient: t.recipient, channel: t.channel, kind: 'sms', name: t.recipient.name, status: 'skipped', error: from ? 'sms_limit' : 'no_sender' });
             break;
           }
@@ -1096,34 +1089,30 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
             smsLeft--;
             fresh.push({ recipient: t.recipient, channel: t.channel, kind: 'sms', name: t.recipient.name, status: 'sent', providerRef: res.providerRef });
           } else if (res.error === 'invalid_number') {
-            d.ch[t.channel.id] = 'invalid';
+            d.ch[keyOf(t)] = 'invalid';
             await disableChannel(ctx.db, t.channel, now);
             fresh.push({ recipient: t.recipient, channel: t.channel, kind: 'sms', name: t.recipient.name, status: 'failed', error: 'invalid_number' });
           } else {
-            d.ch[t.channel.id] = 'failed';
+            d.ch[keyOf(t)] = 'failed';
             pending = true;
             lastError = 'sms_send_failed';
           }
           break;
         }
         case 'push': {
-          const keys = t.channel.keys ?? {};
-          if (!keys.p256dh || !keys.auth) {
-            d.ch[t.channel.id] = 'gone';
-            await disableChannel(ctx.db, t.channel, now);
-            break;
-          }
+          const dev = t.device!; // targetsOf rozwija kanał push właściciela na jego urządzenia z push_subscriptions
           const payload = pushPayload(ctx, r, messageBase(xr, r.value), t.channel.id, now);
-          const res = await ctx.push!.send({ endpoint: t.channel.address, p256dh: keys.p256dh, auth: keys.auth }, JSON.stringify(payload), { ttlSec: PUSH_TTL_SEC, urgency: r.rule === 'resolved' ? 'normal' : 'high' });
+          const res = await ctx.push!.send({ endpoint: dev.endpoint, p256dh: dev.p256dh, auth: dev.auth }, JSON.stringify(payload), { ttlSec: PUSH_TTL_SEC, urgency: r.rule === 'resolved' ? 'normal' : 'high' });
           if (res.ok) {
             done(t, 'push', 'ok');
             fresh.push({ recipient: t.recipient, channel: t.channel, kind: 'push', name: t.recipient.name, status: 'sent' });
           } else if (res.error === 'gone') {
-            d.ch[t.channel.id] = 'gone';
-            await disableChannel(ctx.db, t.channel, now);
+            // usługa push: to urządzenie wygasło na stałe – znika z push_subscriptions; po ostatnim kanał jest wyłączany (odbiorca bez innego kanału – wyciszony)
+            d.ch[keyOf(t)] = 'gone';
+            if ((await dropPushDevice(ctx.db, x.account_id, dev.id)) === 0) await disableChannel(ctx.db, t.channel, now);
             fresh.push({ recipient: t.recipient, channel: t.channel, kind: 'push', name: t.recipient.name, status: 'failed', error: 'gone' });
           } else {
-            d.ch[t.channel.id] = 'failed';
+            d.ch[keyOf(t)] = 'failed';
             pending = true;
             lastError = 'push_send_failed';
           }
@@ -1386,9 +1375,9 @@ async function tellFamily(ctx: Ctx, log: ButtonLog, actor: { chatId?: string | n
         await ctx.telegram.send(t.channel.address, text, [], { html: true });
         break;
       case 'push': {
-        if (!ctx.push || !t.channel.keys?.p256dh || !t.channel.keys.auth) continue;
+        if (!ctx.push || !t.device) continue;
         const payload = { v: 1, kind: 'note', id: String(log.id), tag: `alert-${log.id}`, title: plain, body: '', locale: (t.recipient.locale ?? log.locale)?.startsWith('pl') ? 'pl' : 'en', url: `${ctx.config.appUrl.replace(/\/$/, '')}/dashboard/alerts`, actions: [], renotify: false };
-        await ctx.push.send({ endpoint: t.channel.address, p256dh: t.channel.keys.p256dh, auth: t.channel.keys.auth }, JSON.stringify(payload), { ttlSec: PUSH_TTL_SEC, urgency: 'normal' });
+        await ctx.push.send({ endpoint: t.device.endpoint, p256dh: t.device.p256dh, auth: t.device.auth }, JSON.stringify(payload), { ttlSec: PUSH_TTL_SEC, urgency: 'normal' });
         break;
       }
       case 'sms': {
@@ -1732,10 +1721,10 @@ export async function notifyRecipients(ctx: Ctx, accountId: string, ids: string[
     if (t.channel.kind === 'telegram' && ctx.telegram) {
       const res = await ctx.telegram.send(t.channel.address, msg.html, [], { html: true });
       if (res.ok) n++;
-    } else if (t.channel.kind === 'push' && ctx.push && t.channel.keys?.p256dh && t.channel.keys.auth) {
+    } else if (t.channel.kind === 'push' && ctx.push && t.device) {
       const plain = msg.html.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
       const payload = { v: 1, kind: 'note', id: `note-${Date.now()}`, tag: `note-${accountId}`, title: msg.title, body: plain, locale: (t.recipient.locale ?? 'pl').startsWith('pl') ? 'pl' : 'en', url: msg.url ?? `${ctx.config.appUrl.replace(/\/$/, '')}/dashboard`, actions: [], renotify: false };
-      const res = await ctx.push.send({ endpoint: t.channel.address, p256dh: t.channel.keys.p256dh, auth: t.channel.keys.auth }, JSON.stringify(payload), { ttlSec: 6 * 3600, urgency: 'normal' });
+      const res = await ctx.push.send({ endpoint: t.device.endpoint, p256dh: t.device.p256dh, auth: t.device.auth }, JSON.stringify(payload), { ttlSec: 6 * 3600, urgency: 'normal' });
       if (res.ok) n++;
     }
   }

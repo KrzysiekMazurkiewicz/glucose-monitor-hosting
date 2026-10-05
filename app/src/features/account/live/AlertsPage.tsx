@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
 import type { AlertChannelDto, AlertChannelKind, AlertDeliveryDto, AlertEventDto, AlertHistoryDto, AlertPersonDto, AlertRecipientDto, AlertRuleDto, AlertsDto, ProblemDetails } from '@/api/types';
-import { currentPushSubscription, pushSupport, subscribeToPush, unsubscribeFromPush } from '@/lib/push';
+import { currentPushSubscription, pushSupport, subscribePush, unsubscribePush } from '@/lib/push';
 import { Input } from '@/components/ui/input';
 import { useLive } from '@/components/Live';
 import { PageHeading } from '@/components/PageHeading';
@@ -25,7 +25,7 @@ import { fill } from './text';
 /*
  * Opieka › Powiadomienia – GET/PUT /v1/me/alerts, POST /v1/me/alerts/test, POST /v1/me/alerts/telegram/link, the recipients
  * (POST /v1/me/alerts/recipients, PATCH/DELETE …/:id) with their channels (POST/PATCH/DELETE …/:id/channels, P15: Telegram, SMS, push,
- * e-mail), push of this device (POST/DELETE /v1/me/alerts/push). Rules of the person (safety rules free and through quiet hours), each with
+ * e-mail), push of this device (PUT/DELETE /v1/me/push-subscriptions: the owner's devices are the one push channel). Rules of the person (safety rules free and through quiet hours), each with
  * its threshold and channels; quiet hours, a test and the history with deliveries per channel. The orchestrator evaluates and sends –
  * an extra to the CGM app alarms.
  */
@@ -389,30 +389,34 @@ function PushCard({ d, A, onChanged }: { d: AlertsDto; A: AlertsText; onChanged:
   const { busy, problem, run } = useRun();
   const [here, setHere] = useState<boolean | null>(null);
   const [denied, setDenied] = useState(false);
+  const [failed, setFailed] = useState(false);
   const support = pushSupport();
   const push = d.channels.push;
   useEffect(() => {
     if (!support.ok) return;
     void currentPushSubscription().then((s) => setHere(!!s));
   }, [support.ok]);
+  // this browser is "on" only while the account still has devices (the channel chip's trash can removes them all)
+  const on = here === true && push.devices > 0;
   async function enable() {
+    setFailed(false);
     await run(async () => {
-      const sub = await subscribeToPush(push.publicKey!);
-      if (sub === 'denied') {
-        setDenied(true);
+      const outcome = await subscribePush(api, push.publicKey!);
+      setDenied(outcome === 'denied');
+      if (outcome === 'failed' || outcome === 'unsupported') {
+        setFailed(true);
         return;
       }
-      setDenied(false);
-      await api.subscribePush(sub);
-      setHere(true);
-      toast(A.pushEnabled);
-      onChanged();
+      if (outcome === 'ok') {
+        setHere(true);
+        toast(A.pushEnabled);
+        onChanged();
+      }
     });
   }
   async function disable() {
     await run(async () => {
-      const endpoint = await unsubscribeFromPush();
-      if (endpoint) await api.unsubscribePush(endpoint);
+      await unsubscribePush(api);
       setHere(false);
       toast(A.pushDisabled);
       onChanged();
@@ -425,12 +429,13 @@ function PushCard({ d, A, onChanged }: { d: AlertsDto; A: AlertsText; onChanged:
         <>
           <p className="m-0 text-[0.85rem] text-muted">{A.pushP}</p>
           <div className="flex flex-wrap items-center gap-2">
-            {here ? <><span className="text-[0.85rem] font-semibold text-primary" data-testid="alerts-push-on">{A.pushOn}</span><Button size="sm" variant="ghost" disabled={busy} onClick={() => void disable()} data-testid="alerts-push-disable">{A.pushDisable}</Button></>
+            {on ? <><span className="text-[0.85rem] font-semibold text-primary" data-testid="alerts-push-on">{A.pushOn}</span><Button size="sm" variant="ghost" disabled={busy} onClick={() => void disable()} data-testid="alerts-push-disable">{A.pushDisable}</Button></>
               : <Button size="sm" variant="secondary" disabled={busy || here === null} onClick={() => void enable()} data-testid="alerts-push-enable">{A.pushEnable}</Button>}
           </div>
         </>
       )}
       {denied ? <p className="m-0 rounded-lg border border-warn bg-warn-bg px-3 py-2 text-[0.8rem]" role="alert" data-testid="alerts-push-denied">{A.pushDenied}</p> : null}
+      {failed ? <p className="m-0 rounded-lg border border-warn bg-warn-bg px-3 py-2 text-[0.8rem]" role="alert" data-testid="alerts-push-failed">{A.pushFailed}</p> : null}
       <p className="m-0 text-[0.75rem] text-muted" data-testid="alerts-push-iphone">{A.pushIphone}</p>
       {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
     </div>

@@ -3,7 +3,7 @@ import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
 import type { MeDto, OnboardingDto, OnboardingInput, ProblemDetails } from '@/api/types';
 import { useAsync } from '@/lib/async';
-import { subscribePush, type PushOutcome } from './push';
+import { subscribePush, type PushOutcome } from '@/lib/push';
 
 /*
  * State of "Pierwsze kroki" for the account screens. One fetch per account screen (GET /v1/me/onboarding), shared by the progress
