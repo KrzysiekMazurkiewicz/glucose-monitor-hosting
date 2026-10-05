@@ -25,7 +25,7 @@ Legenda: ✅ zgodne · ⚠️ różnica do decyzji · ❌ brak po stronie backen
 | brak prefiksu (`/plans`) | prefiks `/v1` | ⚠️ `baseUrl` frontu może zawierać `/v1` – wystarczy konfiguracja |
 | `GET /plans` | `GET /v1/plans` | ✅ poza kształtem (pkt 4) |
 | `GET /capacity` | ❌ brak osobnej trasy; pojemność w `GET /v1/status` (`capacity{total,taken,free}`) | ⚠️ dodać alias albo użyć `/status` |
-| `GET /billing/capabilities` | ✅ `GET /v1/billing/capabilities` (publiczne, `Cache-Control: public, max-age=60`) | `{methods, currencies:{<metoda>:[waluty]}, blikMode, reminderDays}` – patrz rozdział 6; pole nazywa się `reminderDays` (nie `reminderDaysBefore`) |
+| `GET /billing/capabilities` | ✅ `GET /v1/billing/capabilities` (publiczne, `Cache-Control: public, max-age=300`) | `{methods, currencies:{<metoda>:[waluty]}, blikMode, reminderDays}` – patrz rozdział 6; pole nazywa się `reminderDays` (nie `reminderDaysBefore`) |
 | `GET /subdomains/check?name=` | `GET /v1/subdomain/:name/available` | ⚠️ inna ścieżka i kształt (pkt 4) |
 | `POST /waitlist` | `POST /v1/waitlist` | ✅ (Idempotency-Key: front wysyła, backend nie wymaga) |
 | `GET /session` | ❌; `GET /v1/me` (klient lub admin z 2FA, zawsze `role`) | ⚠️ inna ścieżka |
@@ -82,7 +82,7 @@ Legenda: ✅ zgodne · ⚠️ różnica do decyzji · ❌ brak po stronie backen
 ### 6.1 Zrobione (✅)
 | Obszar | Stan faktyczny |
 |---|---|
-| `GET /v1/billing/capabilities` | Publiczne, `Cache-Control: public, max-age=60`. `{methods, currencies, blikMode, reminderDays}`. `methods`: `card`, `blik` (+ `paypal` tylko przy `PAYPAL_ENABLED=true`). **`currencies`**: mapa metoda → waluty, w których backend metodę przyjmie (waluty aktywnych planów z tabeli `plans`; BLIK tylko `PLN`), np. `{card:[EUR,PLN], blik:[PLN]}`; klucze = `methods`. |
+| `GET /v1/billing/capabilities` | Publiczne, `Cache-Control: public, max-age=300`. `{methods, currencies, blikMode, reminderDays}`. `methods`: `card`, `blik` (+ `paypal` tylko przy `PAYPAL_ENABLED=true`). **`currencies`**: mapa metoda → waluty, w których backend metodę przyjmie (waluty aktywnych planów z tabeli `plans`; BLIK tylko `PLN`), np. `{card:[EUR,PLN], blik:[PLN]}`; klucze = `methods`. |
 | BLIK a waluta | `POST /v1/checkout` i `POST /v1/me/renew`: BLIK dla planu w walucie ≠ PLN → **422 `currency_not_supported_for_method`** (`method`, `currency`, `allowedCurrencies`); metoda spoza `methods` → 422 `method_not_available`. Plan za 0 (trial) nie jest sprawdzany. Dotyczy też `BLIK_RECURRING_ENABLED=true`. Wcześniej: BLIK w EUR był przyjmowany jako `manual_renewal` (UI ograniczał sam). |
 | `POST /v1/me/renew` – enum | `method` ∈ `card`, `blik`, `paypal` (jak `CheckoutRequest.method`, domyślnie `blik`); dostępność = capabilities; 422 opisane w openapi. (Wcześniej openapi miało tylko `card`, `blik`, choć zod przyjmował też `paypal`.) |
 | PayPal | Tylko za flagą `PAYPAL_ENABLED` (domyślnie `false`); domyślnie `recurring` (patrz §6.6; tryb do nadpisania przez `paypal:manual_renewal`). Działanie na koncie Stripe – **niezweryfikowane**. |

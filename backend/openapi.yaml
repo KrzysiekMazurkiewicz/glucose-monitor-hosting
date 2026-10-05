@@ -74,7 +74,7 @@ paths:
       tags: [public]
       summary: Dostępne metody płatności, tryb BLIK i przypomnienia (publiczne, bez auth)
       description: |
-        Zależy wyłącznie od konfiguracji serwera. Nagłówek `Cache-Control: public, max-age=60`. Waluty i plany: `GET /v1/plans` (nie duplikujemy).
+        Zależy wyłącznie od konfiguracji serwera. Nagłówek `Cache-Control: public, max-age=300`. Waluty i plany: `GET /v1/plans` (nie duplikujemy).
         `paypal` pojawia się w `methods` tylko przy `PAYPAL_ENABLED=true` (domyślnie wyłączone); przy wyłączonym `POST /v1/checkout` i `/v1/me/renew` z `method=paypal` zwracają 422 `method_not_available`.
         `blikMode` = `recurring` przy `BLIK_RECURRING_ENABLED=true` (PLN), inaczej `manual_renewal`.
         `currencies`: dla każdej metody z `methods` lista walut (ISO 4217, alfabetycznie), w których backend ją przyjmie. Waluty = waluty aktywnych planów (`plans.active`, te same co w `GET /v1/plans`); ograniczenia wbudowane w kod: BLIK i P24 tylko PLN, `sepa_debit` tylko EUR. Klucze `currencies` = elementy `methods`.
@@ -88,7 +88,7 @@ paths:
       tags: [public]
       summary: Dostępne metody płatności z walutami i trybem rozliczania (publiczne, bez auth)
       description: |
-        Lista metod włączonych w configu (`PAYMENT_METHODS`, `PAYPAL_ENABLED`), w kolejności `card, blik, paypal, p24, sepa_debit`. `Cache-Control: public, max-age=60`.
+        Lista metod włączonych w configu (`PAYMENT_METHODS`, `PAYPAL_ENABLED`), w kolejności `card, blik, paypal, p24, sepa_debit`. `Cache-Control: public, max-age=300`.
         `currencies` = waluty aktywnych planów zawężone ograniczeniem metody (BLIK i P24: PLN, SEPA Direct Debit: EUR; karta i PayPal: każda). Ta sama lista co `GET /v1/billing/capabilities` → `currencies`.
         Tryb: `recurring` (odnawia dostawca) albo `manualRenewal` (płatność jednorazowa + przypomnienia, `POST /v1/me/renew`); dokładnie jedno z pól `recurring`/`manualRenewal` jest `true`.
         Domyślnie: karta (w tym Apple Pay / Google Pay – to ta sama metoda `card`) `recurring`; `paypal` `recurring` (do weryfikacji na koncie Stripe test); `blik` `manualRenewal` dopóki `BLIK_RECURRING_ENABLED=false` (po włączeniu `recurring`, tylko PLN); `p24` zawsze `manualRenewal`; `sepa_debit` `recurring`. Tryb `paypal` można nadpisać w configu (`PAYMENT_METHODS=…,paypal:manual_renewal`).
