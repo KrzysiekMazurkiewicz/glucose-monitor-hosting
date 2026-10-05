@@ -621,9 +621,13 @@ export async function updateChannel(ctx: Ctx, accountId: string, recipientId: st
 export async function deleteChannel(ctx: Ctx, accountId: string, recipientId: string, channelId: string) {
   await recipientOf(ctx, accountId, recipientId);
   await withTx(ctx.db, async (tx) => {
-    const r = await tx.query('DELETE FROM alert_channels WHERE id=$1 AND recipient_id=$2 RETURNING kind', [channelId, recipientId]);
+    const r = await tx.query('DELETE FROM alert_channels WHERE id=$1 AND recipient_id=$2 RETURNING kind, address', [channelId, recipientId]);
     if (!r.rowCount) throw new ProblemError(404, 'channel_not_found', 'No such channel');
-    if (r.rows[0]!.kind === 'push') await tx.query('DELETE FROM push_subscriptions WHERE account_id=$1', [accountId]);
+    const { kind, address } = r.rows[0] as { kind: ChannelKind; address: string };
+    if (kind === 'push') await tx.query('DELETE FROM push_subscriptions WHERE account_id=$1', [accountId]);
+    // `alert_recipients.chat_id` zostaje na odbiorcy dla zgodności ze starymi zapytaniami, a syncLegacyChats odtwarza z niego kanał Telegram przy następnej wysyłce:
+    // usunięty w panelu kanał wracałby, a były członek rodziny dostawałby alarmy dalej (QA Q2). Zerujemy go tak samo jak /stop.
+    if (kind === 'telegram') await tx.query('UPDATE alert_recipients SET chat_id=NULL WHERE id=$1 AND chat_id=$2', [recipientId, address]);
   });
 }
 

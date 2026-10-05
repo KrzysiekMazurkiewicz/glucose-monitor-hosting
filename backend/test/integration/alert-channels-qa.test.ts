@@ -81,3 +81,39 @@ describe('Q1: osoba z dwoma czatami Telegrama', () => {
     expect(alarmsTo(h, '222')).toHaveLength(1);
   });
 });
+
+describe('Q2: kanał Telegram usunięty w panelu nie wraca', () => {
+  it('po usunięciu kanału (DELETE …/channels/{id}) następny alarm nie odtwarza go z chat_id i nic nie idzie na stary czat', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await joinTelegram(h, a.token, '111', 'Kamil');
+    const rec = (await recipientsOf(h, a.token))[0];
+    const tg = rec.channels.find((c: any) => c.kind === 'telegram');
+    expect((await h.api('DELETE', `/v1/me/alerts/recipients/${rec.id}/channels/${tg.id}`, { token: a.token })).status).toBe(204);
+    expect((await recipientsOf(h, a.token))[0].channels).toHaveLength(0);
+    expect((await h.ctx.db.query('SELECT chat_id FROM alert_recipients WHERE id=$1', [rec.id])).rows[0].chat_id).toBeNull();
+    expect((await rules(h, a.token, a.q, onlyUrgentLow())).status).toBe(200);
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    expect({ odtworzoneKanaly: (await recipientsOf(h, a.token))[0].channels.filter((c: any) => c.kind === 'telegram').length, alarmyNaUsuniety: alarmsTo(h, '111').length }).toEqual({ odtworzoneKanaly: 0, alarmyNaUsuniety: 0 });
+  });
+
+  it('usunięcie jednego z dwóch czatów tej samej osoby zostawia drugi (chat_id zeruje się tylko dla usuniętego adresu)', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await joinTelegram(h, a.token, '111', 'Kamil');
+    const kamil = (await recipientsOf(h, a.token))[0].id as string;
+    await joinTelegram(h, a.token, '999', 'Kamil', kamil);
+    const chans = (await recipientsOf(h, a.token))[0].channels.filter((c: any) => c.kind === 'telegram') as { id: string }[];
+    const second = (await h.ctx.db.query(`SELECT id FROM alert_channels WHERE recipient_id=$1 AND address='999'`, [kamil])).rows[0].id as string;
+    expect(chans).toHaveLength(2);
+    expect((await h.api('DELETE', `/v1/me/alerts/recipients/${kamil}/channels/${second}`, { token: a.token })).status).toBe(204);
+    expect((await h.ctx.db.query('SELECT chat_id FROM alert_recipients WHERE id=$1', [kamil])).rows[0].chat_id).toBe('111'); // pierwszy czat zostaje
+    expect((await rules(h, a.token, a.q, onlyUrgentLow())).status).toBe(200);
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    expect({ stary: alarmsTo(h, '111').length, usuniety: alarmsTo(h, '999').length }).toEqual({ stary: 1, usuniety: 0 });
+  });
+});
