@@ -54,6 +54,7 @@ Stan realizacji względem tabeli z pakietu (5.10.2026): P11 w implementacji (war
 - Implementacja trwa na gałęziach `claude/p11-gd-*`. Hotfix H0 trzeba wdrożyć najpóźniej w sobotę 10.10.2026.
 
 ### 5. Wspólne
+- `p15-przeglad-qa-p15.md`: niezależny przegląd integracji P15 (`qa-p15`, 5.10): werdykt OK po poprawkach Q1–Q6, ustalenia Q1–Q16, F1–F8 z P3, potwierdzenia, ryzyka wdrożeniowe w kolejności kroków i warunki przed włączeniem SMS.
 - `p15-integracja-raport.md`: P15 (kanały alarmów: push, SMS, Telegram, e-mail), raport końcowy integracji z P3 i main (`p15-integrate`, 5.10): commity, rozwiązania duplikatów, zmienione asercje, wyniki testów, ryzyka dostarczania alarmów i luki pokrycia, otwarte decyzje.
 - `zbiorczy-dziennik-wiadomosci-team-leada.md`: wszystkie wiadomości lidera do agentów (decyzje koordynacyjne), chronologicznie.
 
