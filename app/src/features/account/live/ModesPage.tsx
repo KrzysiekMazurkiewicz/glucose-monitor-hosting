@@ -184,8 +184,8 @@ function MyModes({ d, M, lang, onEdit, onActivate, onDelete }: { d: ModesDto; M:
       {d.modes.length ? (
         <ul className="m-0 grid list-none p-0">
           {d.modes.map((m) => (
-            <li key={m.id} className="flex flex-wrap items-center gap-3 border-b border-border py-3.5 last:border-0 last:pb-0" data-testid={`mode-row-${m.name}`}>
-              <div className="min-w-0 flex-1">
+            <li key={m.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border py-3.5 last:border-0 last:pb-0" data-testid={`mode-row-${m.name}`}>
+              <div className="min-w-0 flex-[1_1_13rem]">
                 <div className="flex flex-wrap items-center gap-2">
                   <b className="break-words text-[1rem]">{m.name}</b>
                   <span className={chip}>{M.kinds[m.kind]}</span>
@@ -219,13 +219,13 @@ function AddCard({ d, M, onNew }: { d: ModesDto; M: ModesText; onNew: (init: Mod
           const text = M.presets[p.key]!;
           const used = d.modes.some((m) => sameName(m.name, text.name));
           return (
-            <li key={p.key} className="flex items-center gap-3 rounded-xl border border-border p-3">
-              <div className="min-w-0 flex-1">
+            <li key={p.key} className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-border p-3">
+              <div className="min-w-0 flex-[1_1_11rem]">
                 <b className="block text-[0.95rem]">{text.name}</b>
                 <span className="text-[0.8rem] text-muted">{text.desc}</span>
               </div>
               <Button size="sm" variant="secondary" disabled={used || full} onClick={() => onNew(presetValues(p, text.name))} data-testid={`mode-preset-${p.key}`}>
-                {used ? M.presetAdded : <><Plus aria-hidden="true" className="h-4 w-4" />{M.addH}</>}
+                {used ? M.presetAdded : <><Plus aria-hidden="true" className="h-4 w-4" />{M.presetAdd}</>}
                 <span className="sr-only">: {text.name}</span>
               </Button>
             </li>
