@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Ctx } from '../../ctx.js';
 import { consumeMagicLink, createAccount, issueToken, loginWithPassword, logout, requestMagicLink } from '../../services/auth.js';
+import { registrationLocale } from '../../i18n/locale-prefs.js';
 import { adminLoginBody, loginBody, magicLinkBody, magicVerifyBody, signupBody } from '../schemas.js';
 import { principalOf } from '../app.js';
 import { clearSessionCookies, issueCsrf, startSession } from '../session.js';
@@ -18,7 +19,9 @@ export async function registerAuthRoutes(app: FastifyInstance, ctx: Ctx, require
   app.get('/v1/auth/csrf', async (req, reply) => issueCsrf(ctx, req, reply));
   app.post('/v1/signup', { config: strict }, async (req, reply) => {
     const b = signupBody.parse(req.body);
-    const acc = await createAccount(ctx, { email: b.email, password: b.password, locale: b.locale, timezone: b.timezone, consents: b.consents, country: b.country });
+    // the language of the account: what the client sent, else Accept-Language, else the country, else English; the country completes a bare language here and never later
+    const locale = registrationLocale({ locale: b.locale, country: b.country, acceptLanguage: req.headers['accept-language'] });
+    const acc = await createAccount(ctx, { email: b.email, password: b.password, locale, timezone: b.timezone, consents: b.consents, country: b.country });
     return reply.status(201).send({ accountId: acc.id, session: startSession(ctx, reply, issueToken(ctx, acc, false)) });
   });
   app.post('/v1/auth/login', { config: strict, ...loginPerAccount }, async (req, reply) => {

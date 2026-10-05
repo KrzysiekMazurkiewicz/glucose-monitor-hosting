@@ -106,6 +106,17 @@ export function isSupportedLocaleTag(input: unknown): boolean {
   return parsed !== null && (parsed.region === null || LANGUAGE_REGIONS[parsed.lang]?.includes(parsed.region) === true);
 }
 
+/**
+ * The language and the region of a tag, for input that may be loose (an Accept-Language range, a browser tag): the language must be in the table,
+ * the region is kept only when the language is offered with it. `en-AU` is language `en`, region null: the language is a fact, the region is not
+ * one we have.
+ */
+export function localeParts(input: unknown): { lang: string; region: string | null } | null {
+  const parsed = parseTag(input);
+  if (!parsed) return null;
+  return { lang: parsed.lang, region: parsed.region && LANGUAGE_REGIONS[parsed.lang]?.includes(parsed.region) ? parsed.region : null };
+}
+
 // ------------------------------------------------------------------------------------------------------------ defaults
 
 /** `getHourCycles` and `getWeekInfo` are not in the TypeScript lib yet; Node 26 dropped the `weekInfo` and `hourCycles` properties, Node 24 has both forms */
