@@ -4,6 +4,18 @@ Google Drive jako kopia poza urzadzeniem, test odtworzenia w osobnym kontenerze 
 
 ---
 
+## Decyzje obowiązujące (5.10.2026, po wiadomościach właściciela w czacie głównym)
+
+- **Google Drive: 15 TB** (w wiadomości z ok. 11:35 pole „15 GB albo 15 TB” było nieuzupełnione; przyjęto 15 TB z wcześniejszej wypowiedzi „na drive mam 15TB”; jeśli to miało być 15 GB, wraca retencja 14/4/3 i kopiowanie selektywne).
+- **Retencja zdalnej kopii B: 30 dziennych + 12 miesięcznych**, zwykłe `restic copy` (bez kopiowania selektywnego).
+- **Alarmy kwoty Drive 80% (ostrzeżenie) i 95% (alarm, mail od 95%) zostają** niezależnie od ilości miejsca (zmiana względem wcześniejszej uwagi „progi kwoty opcjonalne”).
+- Plan S3/VPS jest w `archive/plan-offsite-s3-faza2.md` (faza 2, po przeprowadzce na hosting); agent `plan-restore` zatrzymany.
+- Zasady z handoffu: jedno wdrożenie naraz; nie więcej niż 2 forki wdrożeniowe równolegle; krok 08 i wszystko produkcyjne tylko za osobną zgodą właściciela, poza oknem 00:50–01:30; kolejność scalania zaczyna się od K1a; hotfix H0 trzeba wdrożyć najpóźniej w sobotę 10.10.
+- Otwarte po stronie właściciela: Audience w Google Cloud (Internal/External, Testing/In production) i ewentualnie „Publish app” z nowym tokenem, `restic.drill.pass` wpisane ręcznie z menedżera haseł, hasło restic w menedżerze i na papierze, healthchecks.io.
+- Fragmenty poniżej z retencją 14/4/3 i „progami kwoty opcjonalnymi” są historyczne i zastąpione tą sekcją.
+
+---
+
 ## P11-GD przedstawiony wlascicielowi (2026-10-05T07:13:21.213Z, wiadomosc team-leada do wlasciciela)
 
 `plan-offsite` przysłał nowy plan **P11-GD** (Google Drive, test odtworzenia bez VPS), w siedmiu częściach. Wygląda na odpowiedź na Twoje osobne polecenie, bo powołuje się na „kierunek właściciela” (bez płatnych kont, kod po angielsku). Jeśli to Twoja nowa wersja zadania, zastępuje ona mój plan S3/VPS, który zostaje fazą 2 (tylko dokumentacja). Niczego nie uruchomiłem.

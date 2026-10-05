@@ -2,7 +2,7 @@
 
 Pełne raporty planistów (agenci tylko do odczytu) i plany zbiorcze lidera dla czterech zadań: kopie zapasowe poza urządzeniem (P11-GD), model regionu, jednostka glikemii jako cecha osoby i internacjonalizacja (P16). Stan na 5.10.2026. Katalog trafił do repo po to, żeby plany przeżyły restart komputera, żeby kolejni agenci czytali je stąd, a nie z pamięci lidera, i żeby po wdrożeniu zostały jako historia decyzji.
 
-Plany nie są zatwierdzoną specyfikacją. Każdy zestaw wchodzi do realizacji dopiero po „ok” właściciela.
+Plany nie są zatwierdzoną specyfikacją, dopóki właściciel nie powie „ok” dla danego zestawu. **Zatwierdzone (5.10.2026): `zbiorczy-i18n.md`, w całości, z rekomendacjami na wszystkie 16 pytań.** Pozostałe zestawy czekają na „ok”.
 
 ## Pakiet promptów właściciela (punkt startu)
 
@@ -10,11 +10,11 @@ Plany nie są zatwierdzoną specyfikacją. Każdy zestaw wchodzi do realizacji d
 
 `HANDOFF-2026-10-05.md`: stan prac i decyzje właściciela z 5.10.2026 (fakty o produkcie, siedem obowiązujących decyzji, tabela stanu zadań, zasady pracy z liderem, kolejne kroki). Przy sprzeczności z planami agentów obowiązuje handoff, a po nim pakiet promptów. Uwaga z handoffu: raport, który wyglądał na wykonanie P1, dotyczył P11; P1 nie został rozpoczęty.
 
-Stan realizacji względem tabeli z pakietu (5.10.2026): P11 w implementacji (wariant P11-GD, patrz niżej), P14 ma plan zbiorczy i czeka na „ok”, P13 i P16 mają plany agentów. Pozostałe (P2, P15, P4, P1, P3, P9, P12, P5, P8, P6, P7, P10) nie zostały jeszcze rozpoczęte.
+Stan realizacji względem tabeli z pakietu (5.10.2026): P11 w implementacji (wariant P11-GD, patrz niżej); P16 ma zatwierdzony plan zbiorczy, pierwszy krok to spike IB0/IF0 (go/no-go); P13 ma plan zbiorczy do przeglądu; P14 ma plan zbiorczy w zakresie „lite” do przeglądu. Pozostałe (P2, P15, P4, P1, P3, P9, P12, P5, P8, P6, P7, P10) nie zostały jeszcze rozpoczęte.
 
 ## Jak to czytać
 
-- `plan-<agent>.md`: wszystkie wiadomości danego agenta w kolejności chronologicznej, bez skracania (części 1/N…N/N, korekty, aktualizacje, końcowe podsumowania agenta). Późniejsza korekta ma pierwszeństwo przed wcześniejszą częścią tego samego planu. Dwa pierwsze raporty kopii (`plan-offsite`, `plan-restore`) doszły obcięte; resztę agent dosłał kolejnymi częściami, a znacznik `[result truncated …]` w tekście jest tylko śladem po obcięciu.
+- `plan-<agent>.md`: wszystkie wiadomości danego agenta w kolejności chronologicznej, bez skracania (części 1/N…N/N, korekty, aktualizacje, końcowe podsumowania agenta). Późniejsza korekta ma pierwszeństwo przed wcześniejszą częścią tego samego planu. Dwa pierwsze raporty kopii (`plan-offsite`, `plan-restore`, dziś w `archive/plan-offsite-s3-faza2.md`) doszły obcięte; resztę agent dosłał kolejnymi częściami, a znacznik `[result truncated …]` w tekście jest tylko śladem po obcięciu.
 - `zbiorczy-*.md`: plany łączone przez lidera: tekst przedstawiony właścicielowi oraz rozstrzygnięcia wysłane planistom po prezentacji. `zbiorczy-i18n.md`, `zbiorczy-jednostki.md` i `zbiorczy-regiony.md` są pisane ręcznie i są punktem wejścia do każdego zestawu; `plan-*.md` to materiał źródłowy. Przy sprzeczności rozstrzygnięcia lidera (te pliki i `zbiorczy-dziennik-wiadomosci-team-leada.md`) mają pierwszeństwo przed planami agentów.
 - `STATUS.md`: migawka stanu prac, zasad i kolejności działań w chwili zapisu.
 - `archive/`: wersje nieaktualne, zachowane jako historia.
@@ -38,11 +38,11 @@ Stan realizacji względem tabeli z pakietu (5.10.2026): P11 w implementacji (war
 - `plan-region-model.md`: model danych, rejestr serwerów, wybór regionu i serwera, kraj konta.
 - `plan-region-dataplane.md`: transport do węzłów, domeny, DNS i certyfikaty, dane w regionie.
 - `plan-region-product.md`: reguły prawne i zgody, flagi funkcji (AAPS), ceny, panel admina, front.
-- `zbiorczy-regiony.md`: plan zbiorczy (osiem decyzji czeka na „ok” właściciela, do tego jedna nowa) i późniejsze rozstrzygnięcia; ostatnia sekcja („Aktualizacja po uzgodnieniach planistów”) zmienia wcześniejszy tekst i ma pierwszeństwo.
+- `zbiorczy-regiony.md`: **plan zbiorczy w zakresie „lite”** (handoff, decyzja 5: kraj konta, pole regionu, rejestr z jednym serwerem, flaga AAPS, kolumna w adminie, inwentarz danych zdrowotnych, USA/Kanada na liście oczekujących) z 4 decyzjami do właściciela; Załącznik A na końcu to pełny plan (wielowęzłowy orkiestrator, agent, domeny, dziennik zgód, USA), odroczony do przeprowadzki na hosting i otwarcia USA.
 
 ### 4. Kopie zapasowe (P11)
-- `plan-offsite.md`: plan kopii poza urządzeniem. Części 10–16 to obowiązujący wariant P11-GD (Google Drive, test odtworzenia w kontenerze na NAS-ie), część 18 to start implementacji.
-- `plan-restore.md`: plan testu odtworzenia w wariancie S3/VPS (nieaktualny po zmianie na P11-GD).
+- `plan-offsite.md`: obowiązujący wariant P11-GD (Google Drive, test odtworzenia w kontenerze na NAS-ie, bez VPS): części 10–16 to plan, 17–18 start implementacji. Decyzje właściciela: Drive 15 TB, retencja zdalnej kopii 30 dziennych + 12 miesięcznych, alarmy kwoty 80/95% zostają.
+- `archive/plan-offsite-s3-faza2.md`: plan S3/VPS jako faza 2 (raport `plan-restore` w całości + części 1–9 raportu `plan-offsite`); agent `plan-restore` zatrzymany.
 - `zbiorczy-kopie-p11-gd.md`: obowiązujący plan zbiorczy i odpowiedzi właściciela.
 - `archive/zbiorczy-kopie-s3-vps-nieaktualny.md`, `archive/zbiorczy-kopie-s3-vps-spec.md`: wariant S3/VPS, nieaktualny.
 - Implementacja trwa na gałęziach `claude/p11-gd-*`. Hotfix H0 trzeba wdrożyć najpóźniej w sobotę 10.10.2026.
@@ -53,6 +53,7 @@ Stan realizacji względem tabeli z pakietu (5.10.2026): P11 w implementacji (war
 ## Zasady dla kolejnych agentów
 
 - Czytaj plany z tego katalogu (gałąź `plans/2026-10`, po scaleniu `main`), nie z pamięci lidera.
-- Numery migracji: 037 regiony (z `accounts.country`), 038 dziennik zgód `consent_records`, 039 telemetria węzłów, 040 `person_glucose_units`, 041 model locale. Przed utworzeniem pliku sprawdź ostatni numer na `origin/main`.
+- Numery migracji (decyzja właściciela 5.10.2026): 037 regiony (lite, z `accounts.country`), **038 zarezerwowana** (dziennik zgód, wchodzi przy otwarciu USA), **039 zarezerwowana** (telemetria węzłów, wchodzi przy przeprowadzce na hosting), 040 `person_glucose_units`, 041 model locale. Luki są dopuszczalne (brakuje też 034). Przed utworzeniem pliku sprawdź ostatni numer na `origin/main`.
 - Gałęzie implementacyjne zakładaj od `origin/main`, w osobnym worktree, bez pusha przed poleceniem właściciela.
-- Kolejność scalania: P11 → region (037, 038, panel admina, 039) → jednostki K1 → i18n R3 → jednostki K2 → K4 → K5.
+- Kolejność scalania (handoff): K1a (P11) → faza A regionów (lite) → P16 → P13; wyjątek wewnątrz P16: moduł liczb jednostek UB1 wchodzi przed IB1 (formatery i18n wołają `toDisplay`). Jedno wdrożenie naraz, nie więcej niż 2 forki wdrożeniowe równolegle.
+- Wiadomości do właściciela zaczynają się od „DECYZJA:” albo „INFO:”, najwyżej jedna DECYZJA naraz, bez raportów agentów w kawałkach.
