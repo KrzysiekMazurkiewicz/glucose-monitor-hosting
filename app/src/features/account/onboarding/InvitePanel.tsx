@@ -5,7 +5,8 @@ import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
 import type { ProblemDetails } from '@/api/types';
 import { ProblemAlert } from '@/components/ProblemAlert';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import { Qr } from '../live/SourcesPage';
 import { firstStepsText } from '../firstStepsText';
 import { useOnboarding } from './useOnboarding';
@@ -70,7 +71,7 @@ export function InvitePanel({ before, onClose }: { before: number; onClose: () =
           <div className="mx-auto h-36 w-36 overflow-hidden rounded-lg"><Qr text={url} label={F.qrLabel} testId="first-steps-invite-qr" /></div>
           <p className="m-0 text-[0.8rem] text-muted">{F.inviteP}</p>
           <div className="flex flex-wrap gap-2">
-            <a href={url} target="_blank" rel="noreferrer" className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[10px] bg-[#229ED9] px-3 text-[0.8rem] font-bold text-white no-underline hover:text-white hover:opacity-90" data-testid="first-steps-invite-open">
+            <a href={url} target="_blank" rel="noreferrer" className={cn(buttonVariants({ size: 'sm' }), 'no-underline')} data-testid="first-steps-invite-open">
               <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
               {F.open}
             </a>

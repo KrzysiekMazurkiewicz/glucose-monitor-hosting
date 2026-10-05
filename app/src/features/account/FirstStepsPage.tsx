@@ -83,9 +83,9 @@ function StepRow({ step, n, F, title, body, actions, panel }: { step: Onboarding
   const quiet = step.state !== 'todo';
   return (
     <li data-testid={`first-step-${step.key}`} data-state={step.state} className="border-b border-border last:border-0">
-      <div className="flex flex-wrap items-center gap-4 px-[22px] py-[18px]">
+      <div className="grid grid-cols-[30px_minmax(0,1fr)] items-start gap-x-4 gap-y-3 px-[22px] py-[18px] sm:grid-cols-[30px_minmax(0,1fr)_auto]">
         <Mark state={step.state} n={n} F={F} />
-        <div className="flex min-w-0 flex-[1_1_240px] flex-col gap-0.5">
+        <div className="flex min-w-0 flex-col gap-0.5 pt-[3px]">
           <span className="flex flex-wrap items-center gap-2 text-[0.95rem] font-bold">
             <span className={cn(quiet && 'text-muted', step.state === 'done' && 'line-through')}>{title}</span>
             {step.optional && step.state === 'todo' ? <span className="rounded-full border border-border px-2 py-px text-[0.65rem] font-bold uppercase tracking-[0.04em] text-muted">{F.optional}</span> : null}
@@ -93,7 +93,7 @@ function StepRow({ step, n, F, title, body, actions, panel }: { step: Onboarding
           </span>
           <span className="text-[0.8rem] text-muted">{body}</span>
         </div>
-        {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
+        {actions ? <div className="col-start-2 flex flex-wrap items-center gap-2 sm:col-start-3 sm:row-start-1 sm:self-center">{actions}</div> : null}
       </div>
       {panel}
     </li>
@@ -201,9 +201,8 @@ function FirstStepsBody({ me }: { me: MeDto | null | undefined }) {
       const A = F.alarm;
       const n20 = step.thresholdMin ?? 20;
       const ch = step.channels;
-      const channels = ch?.email && ch.telegram ? A.channelBoth : ch?.telegram ? A.channelTelegram : A.channelEmail;
       const body = step.state === 'done'
-        ? [fill(A.done, { n: n20, channels }), ch && !ch.telegram ? A.emailOnly : ''].filter(Boolean).join(' ')
+        ? fill(ch?.email && ch.telegram ? A.doneBoth : ch?.telegram ? A.doneTelegram : A.doneEmail, { n: n20 })
         : many && next ? fill(A.many, { done: p!.done, total: p!.total, name: personName(next.subdomain), n: n20 }) : p && p.total ? fill(A.todo, { n: n20 }) : A.p;
       return (
         <StepRow key={step.key} step={step} n={n} F={F} title={title} body={body}
