@@ -389,6 +389,7 @@ function PushCard({ d, A, onChanged }: { d: AlertsDto; A: AlertsText; onChanged:
   const { busy, problem, run } = useRun();
   const [here, setHere] = useState<boolean | null>(null);
   const [denied, setDenied] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
   const [failed, setFailed] = useState(false);
   const support = pushSupport();
   const push = d.channels.push;
@@ -403,6 +404,7 @@ function PushCard({ d, A, onChanged }: { d: AlertsDto; A: AlertsText; onChanged:
     await run(async () => {
       const outcome = await subscribePush(api, push.publicKey!);
       setDenied(outcome === 'denied');
+      setDismissed(outcome === 'dismissed');
       if (outcome === 'failed' || outcome === 'unsupported') {
         setFailed(true);
         return;
@@ -416,10 +418,14 @@ function PushCard({ d, A, onChanged }: { d: AlertsDto; A: AlertsText; onChanged:
   }
   async function disable() {
     await run(async () => {
-      await unsubscribePush(api);
-      setHere(false);
-      toast(A.pushDisabled);
-      onChanged();
+      // the browser is unsubscribed even when the account side fails (unsubscribePush always tries both), so this card must show "off" either way
+      try {
+        await unsubscribePush(api);
+        toast(A.pushDisabled);
+      } finally {
+        setHere(false);
+        onChanged();
+      }
     });
   }
   return (
@@ -435,6 +441,7 @@ function PushCard({ d, A, onChanged }: { d: AlertsDto; A: AlertsText; onChanged:
         </>
       )}
       {denied ? <p className="m-0 rounded-lg border border-warn bg-warn-bg px-3 py-2 text-[0.8rem]" role="alert" data-testid="alerts-push-denied">{A.pushDenied}</p> : null}
+      {dismissed ? <p className="m-0 rounded-lg border border-warn bg-warn-bg px-3 py-2 text-[0.8rem]" role="alert" data-testid="alerts-push-dismissed">{A.pushDismissed}</p> : null}
       {failed ? <p className="m-0 rounded-lg border border-warn bg-warn-bg px-3 py-2 text-[0.8rem]" role="alert" data-testid="alerts-push-failed">{A.pushFailed}</p> : null}
       <p className="m-0 text-[0.75rem] text-muted" data-testid="alerts-push-iphone">{A.pushIphone}</p>
       {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}

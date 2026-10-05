@@ -1,12 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useApi } from '@/api/context';
 import type { SessionDto } from '@/api/types';
+import { releasePushOnSignOut } from '@/lib/push';
 import { onSessionExpired } from '@/lib/sessionEvents';
 
 interface AuthCtx {
   session: SessionDto | null; // null = still loading
   refresh: () => Promise<SessionDto>;
-  /** POST /v1/auth/logout (customer and admin) + local session cleanup. Resolves `true` when the server revoked the tokens, `false` when the request failed (the local session is gone anyway). Never rejects. */
+  /** POST /v1/auth/logout (customer and admin) + local session cleanup; first it takes this browser off the account's push devices (best effort). Resolves `true` when the server revoked the tokens, `false` when the request failed (the local session is gone anyway). Never rejects. */
   signOut: () => Promise<boolean>;
 }
 const Ctx = createContext<AuthCtx | null>(null);
@@ -46,6 +47,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     let revoked = true;
     try {
+      // push belongs to the signed-in account: take this browser off it while the session still exists (shared computers)
+      await releasePushOnSignOut(api);
       await api.logout();
     } catch {
       revoked = false;

@@ -130,14 +130,17 @@ export function computeOnboarding(st: MockOnboarding, f: Facts): { view: Onboard
   const allDone = steps.every((s) => s.state === 'done' || (s.optional && s.state === 'skipped'));
   const completedAt = st.completedAt ?? (allDone ? new Date(f.now).toISOString() : null);
   // after "all done" the list leaves the menu: once the message is confirmed, or 3 days later at the latest; it does not come back on its own
-  const expired = !!completedAt && (!!st.doneSeenAt || f.now >= Date.parse(completedAt) + PILL_DAYS_AFTER_DONE * DAY);
+  // the confirmation counts only when it came after the completion (the server ignores one sent earlier, QA F8)
+  const seenAfterDone = !!completedAt && !!st.doneSeenAt && Date.parse(st.doneSeenAt) >= Date.parse(completedAt);
+  const doneSeenAt = seenAfterDone ? st.doneSeenAt : null;
+  const expired = !!completedAt && (seenAfterDone || f.now >= Date.parse(completedAt) + PILL_DAYS_AFTER_DONE * DAY);
   return {
     completedAt,
     view: {
       visible: !st.dismissedAt && !expired,
       dismissedAt: st.dismissedAt,
       completedAt,
-      doneSeenAt: st.doneSeenAt,
+      doneSeenAt,
       allDone,
       done,
       total: steps.length,
@@ -164,7 +167,8 @@ export function applyOnboardingInput(st: MockOnboarding, b: OnboardingInput, now
     st.dismissedAt = null;
     st.completedAt = null; // the 3 days count from scratch
   }
-  if (b.doneSeen) st.doneSeenAt ??= nowIso;
+  // "all done" seen: recorded only once the list was completed (before that there is nothing to confirm)
+  if (b.doneSeen) { if (st.completedAt && (!st.doneSeenAt || Date.parse(st.doneSeenAt) < Date.parse(st.completedAt))) st.doneSeenAt = nowIso; }
   else if (b.dismissed === false) st.doneSeenAt = null;
   if (b.appInstalled) st.appInstalledAt ??= nowIso;
   return null;

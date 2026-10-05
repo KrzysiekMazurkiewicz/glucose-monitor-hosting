@@ -2,6 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { seedCustomer } from '@/api/mock/seed';
+import { installPushBrowser, PUSH_TEST_ENDPOINT } from '@/test/pushBrowser';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
 
 /* Opieka › Powiadomienia (P15): recipients with channels, adding a person by SMS / e-mail, channel chips, push and SMS cards, deliveries in the history, the e-mail link page */
@@ -135,6 +136,47 @@ describe('Notifications – channels (/dashboard/alerts)', () => {
     expect(await within(card).findByTestId('alerts-push-denied')).toBeInTheDocument();
     expect(save).not.toHaveBeenCalled();
     expect(registration.pushManager.subscribe).not.toHaveBeenCalled();
+  });
+
+  it('push: a closed permission prompt says "try again" (not "blocked"), saves nothing, and the next try works (QA F6)', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const browser = installPushBrowser({ permission: 'default' });
+    const api = makeApi((db) => seedCustomer(db));
+    const save = vi.spyOn(api, 'savePushSubscription');
+    renderApp('/dashboard/alerts', api);
+    const card = await screen.findByTestId('alerts-push', {}, { timeout: 5000 });
+    const enable = await within(card).findByTestId('alerts-push-enable');
+    await waitFor(() => expect(enable).toBeEnabled());
+    await user.click(enable);
+    expect(await within(card).findByTestId('alerts-push-dismissed')).toHaveTextContent('Nie wybrano odpowiedzi');
+    expect(within(card).queryByTestId('alerts-push-denied')).not.toBeInTheDocument();
+    expect(save).not.toHaveBeenCalled();
+    browser.requestPermission.mockResolvedValue('granted');
+    await user.click(within(card).getByTestId('alerts-push-enable'));
+    expect(await within(card).findByTestId('alerts-push-on')).toBeInTheDocument();
+    expect(within(card).queryByTestId('alerts-push-dismissed')).not.toBeInTheDocument();
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it('push off: the browser is unsubscribed even when the account side fails, and the card then shows "off" together with the error (QA F4)', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const browser = installPushBrowser({ permission: 'granted' });
+    const api = makeApi((db) => seedCustomer(db));
+    renderApp('/dashboard/alerts', api);
+    const card = await screen.findByTestId('alerts-push', {}, { timeout: 5000 });
+    const enable = await within(card).findByTestId('alerts-push-enable');
+    await waitFor(() => expect(enable).toBeEnabled());
+    await user.click(enable);
+    expect(await within(card).findByTestId('alerts-push-on')).toBeInTheDocument();
+    const del = vi.spyOn(api, 'deletePushSubscription').mockRejectedValueOnce(new Error('offline'));
+    await user.click(within(card).getByTestId('alerts-push-disable'));
+    await waitFor(() => expect(browser.subscription.unsubscribe).toHaveBeenCalledTimes(1));
+    expect(del).toHaveBeenCalledWith(PUSH_TEST_ENDPOINT);
+    expect(await within(card).findByTestId('alerts-push-enable')).toBeInTheDocument();
+    expect(within(card).queryByTestId('alerts-push-on')).not.toBeInTheDocument();
+    expect(within(card).getByRole('alert')).toBeInTheDocument(); // the failure is reported, not swallowed
   });
 
   it('a test alarm lists deliveries per channel in the history; the owner e-mail is one of them', async () => {

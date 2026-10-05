@@ -10,7 +10,11 @@ import type { GlucoApi } from '@/api/ports';
 
 export const SW_PATH = '/sw.js';
 
-export type PushOutcome = 'ok' | 'denied' | 'unsupported' | 'failed';
+/**
+ * ok = this browser is subscribed and saved on the account; denied = the browser blocks notifications for the site (settings, not another prompt);
+ * dismissed = the permission prompt was closed without an answer ("default": ask again); unsupported = no Push API here; failed = anything else.
+ */
+export type PushOutcome = 'ok' | 'denied' | 'dismissed' | 'unsupported' | 'failed';
 
 /** the browser can subscribe to push at all (service worker + PushManager + Notification, secure context); `reason` says why not */
 export function pushSupport(): { ok: boolean; reason: 'unsupported' | 'insecure' | null } {
@@ -52,7 +56,8 @@ export async function subscribePush(api: Pick<GlucoApi, 'savePushSubscription'>,
   } catch {
     return 'failed';
   }
-  if (permission !== 'granted') return 'denied';
+  if (permission === 'denied') return 'denied';
+  if (permission !== 'granted') return 'dismissed'; // "default": the prompt was closed without a choice, so asking again is possible
   try {
     const reg = await navigator.serviceWorker.register(SW_PATH, { scope: '/' });
     const ready = await navigator.serviceWorker.ready.then(() => reg, () => reg);
@@ -78,16 +83,39 @@ export async function currentPushSubscription(): Promise<PushSubscription | null
   }
 }
 
-/** turns push off on this browser: unsubscribes it and removes the device on the account; false when this browser was not subscribed */
+/**
+ * turns push off on this browser: removes the device on the account and unsubscribes the browser; false when this browser was not subscribed.
+ * Both are always attempted (a failed request must not leave the browser subscribed, a failed unsubscribe must not leave the device on the account);
+ * the account side's error, if any, is rethrown at the end so the caller can say so.
+ */
 export async function unsubscribePush(api: Pick<GlucoApi, 'deletePushSubscription'>): Promise<boolean> {
   const sub = await currentPushSubscription();
   if (!sub) return false;
-  const endpoint = sub.endpoint;
+  let failure: unknown = null;
+  try {
+    await api.deletePushSubscription(sub.endpoint);
+  } catch (e) {
+    failure = e;
+  }
   try {
     await sub.unsubscribe();
   } catch {
-    /* the account side is removed anyway */
+    /* the account side is the one that stops the alarms */
   }
-  await api.deletePushSubscription(endpoint);
+  if (failure) throw failure;
   return true;
+}
+
+/**
+ * sign-out: takes THIS browser off the account's push devices before the session goes, so the alarms of this account stop reaching a shared
+ * computer after "Sign out". Best effort and bounded: it never fails the sign-out and never holds it for longer than `timeoutMs`.
+ */
+export async function releasePushOnSignOut(api: Pick<GlucoApi, 'deletePushSubscription'>, timeoutMs = 3000): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); });
+  try {
+    await Promise.race([unsubscribePush(api).then(() => undefined, () => undefined), limit]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
