@@ -6,11 +6,13 @@ import { adminLoginBody, loginBody, magicLinkBody, magicVerifyBody, signupBody }
 import { principalOf } from '../app.js';
 import { clearSessionCookies, issueCsrf, startSession } from '../session.js';
 import { accountThrottle } from '../account-throttle.js';
+import { ipKey } from '../rate-budgets.js';
 
 export async function registerAuthRoutes(app: FastifyInstance, ctx: Ctx, requireValidSession: (r: FastifyRequest) => Promise<void>) {
   const rl = ctx.config.rateLimit;
-  // ostre trasy: RATE_LIMIT_AUTH_MAX w RATE_LIMIT_STRICT_WINDOW (klucz: IP bez sesji, sesja z sesją – patrz rate-budgets.ts)
-  const strict = { rateLimit: { max: rl.authMax, timeWindow: rl.strictWindow } };
+  // ostre trasy PRZED uwierzytelnieniem (rejestracja, logowanie, magic link): RATE_LIMIT_AUTH_MAX w RATE_LIMIT_STRICT_WINDOW, klucz ZAWSZE per IP (ipKey):
+  // domyślny klucz budżetów dawał każdemu żądaniu z wymyślonym cookie gh_session albo nagłówkiem Bearer własny licznik, więc limit prób nie działał
+  const strict = { rateLimit: { max: rl.authMax, timeWindow: rl.strictWindow, keyGenerator: ipKey } };
   // logowanie klienta i admina mają wspólny licznik per e-mail
   const loginPerAccount = accountThrottle(app, { scope: 'login', max: rl.loginAccountMax, timeWindow: rl.accountWindow, count: 'failures' });
   const magicLinkPerAccount = accountThrottle(app, { scope: 'magic-link', max: rl.magicLinkAccountMax, timeWindow: rl.accountWindow, count: 'attempts' });
