@@ -24,10 +24,10 @@ The console endpoints below are implemented. `not_in_backend` remains only for c
 
 | Method | Path | Used by |
 |---|---|---|
-| GET | `/v1/admin/accounts?limit=200[&q=&status=]` | Clients, Overview, client drawer, refunds (`status=refund`) |
+| GET | `/v1/admin/accounts?limit=200[&q=&status=]` | Clients (the Region column and filter use `items[].region`, the data region of the person; null = no person), Overview, client drawer, refunds (`status=refund`) |
 | POST | `/v1/admin/subscriptions/{id}/suspend` · `/resume` · `/unsuspend` | client drawer "Suspend / Resume" |
 | POST | `/v1/admin/payments/{id}/mark-refunded` | Payments › Payments to refund |
-| GET | `/v1/admin/instances?limit=200` → `{ capacity, items }` | Overview (seats, instances), Server resources, Clients (people) |
+| GET | `/v1/admin/instances?limit=200` → `{ capacity, items }` (`items[].region` and `serverId`; `hostId` stays the label) | Overview (seats, instances), Server resources (Region column), Clients (people) |
 | GET | `/v1/admin/webhooks?limit=50` → `{ items }` | Payments › billing events, Overview › needs attention |
 | POST | `/v1/admin/webhooks/{id}/resolve` `{ resolution: 'approve' \| 'reject', reason }` | Payments › "Approve / Reject" on `manual_review` |
 | GET / PUT | `/v1/admin/aaps/build-window` | APK builds › build window card |
@@ -90,7 +90,8 @@ Every grant, revoke, seat change and note update writes an audit row (`who: admi
 
 | Method | Path | Body / query | Response | Screen |
 |---|---|---|---|---|
-| GET | `/v1/admin/servers` | – | `AdminServersDto` (nodes with CPU/RAM/disk + 24 h CPU series, `cpu24h` average, `storage` split) | Overview › servers now, Server resources |
+| GET | `/v1/admin/servers` | – | `AdminServersDto` (nodes with CPU/RAM/disk + 24 h CPU series, `cpu24h` average, `storage` split; **regions (RL4):** every node has `id` (HOST_ID), `region`, `registryStatus`, `maxInstances`, and `registry[]` is the whole server registry, read-only, also servers with no instances) | Overview › servers now, Server resources (node cards with id and region, the registry table) |
+| GET | `/v1/admin/regions` | – | `AdminRegionsDto { items[] }`: one entry per region of the registry, the default first; counters only (`servers { active, total }`, `people { total, requested, waitlisted, provisioning, running, stopped, failed }`, `clients`, `seats { taken, total \| null }`; `total` null = a server without a limit of its own, the global beta-seat limit applies). Read-only: the console cannot create or edit servers and regions (they are changed in the database until the move to hosting). | Overview › Regions card (each region links to `/admin/clients?region=<key>`) |
 | GET | `/v1/admin/activity` | – | `AdminActivityDto` (active today, logins / link opens / alerts 7 d, 30-day daily series, `perSubscription { lastSeenAt, logins7d, logins14[14] }`) | Overview › activity, Clients › activity column, drawer › logins 14 d |
 | GET | `/v1/admin/grants` | – | `AdminGrantDto[]` | Special access, Clients (status "Access granted", MRR 0), Overview KPI |
 | POST | `/v1/admin/grants` | `AdminGrantRequest { subscriptionId, plan: hosting\|plus, instanceIds: string[] \| null (null = whole account), months: 1\|3\|12\|null (null = no end), reason, note?, notify }` | `AdminGrantDto` (one active grant per subscription: a new one replaces it) | "Grant access" dialog |
@@ -104,11 +105,20 @@ Every grant, revoke, seat change and note update writes an audit row (`who: admi
 | PUT | `/v1/admin/settings/seats` | `{ total }` (integer) | `AdminSettingsDto`. 422 `validation_failed`, `errors[].field=total`, `errors[].code` `min` (below taken) or `max` (above the memory budget), `message` `Must be at least N` / `Must be at most N` | Settings › beta seats |
 | PUT | `/v1/admin/settings/limits` | partial limit fields + required `version` | `{ value, version }`. `value` is the five numbers. 409 `stale_version` (`version` = current, nothing written). 422 `validation_failed`, `errors[{ field, code: min\|max\|type }]`, plus `bounds` for the limit fields that failed. 403 `forbidden` for Support / Finance. | Settings › limits |
 | POST | `/v1/admin/settings/limits/preview` | `{ limits?: partial, accounts?: number }` (accounts 0…1_000_000) | Capacity preview. No side effects. Omit `accounts` for today’s active accounts. Above 1_000_000: 422 `validation_failed`, `errors[{ field: accounts, code: max }]`. 403 `forbidden` for Support / Finance. `buildWindow.tz`. | Settings › “Will it fit?” |
-| GET | `/v1/admin/clients/{subscriptionId}` | – | `AdminClientDto` (createdAt, `country` of the account, people + metrics, payments, admin note) | client drawer |
+| GET | `/v1/admin/clients/{subscriptionId}` | – | `AdminClientDto` (createdAt, `country` of the account, people + `region` + metrics, payments, admin note) | client drawer (facts: Country and Region, read-only; each person line ends with its region) |
 | PUT | `/v1/admin/clients/{subscriptionId}/note` | `{ note }` (≤ 2000 chars) | 204 | client drawer › admin note |
-| PUT | `/v1/admin/clients/{subscriptionId}/country` | `{ country }` (ISO 3166-1 alpha-2; `UK` is read as `GB`) | 200 `{ country }`. Any time, any country, audited (`account.country_changed`); the owner's `country_locked` and the closed regions do not apply to support. 404 `subscription_not_found`, 422 `validation_error` on `country`. The API only: the console has no control for it yet (`AdminCustomerDto.country` from `GET /v1/admin/accounts` is shown nowhere either). | – |
+| PUT | `/v1/admin/clients/{subscriptionId}/country` | `{ country }` (ISO 3166-1 alpha-2; `UK` is read as `GB`) | 200 `{ country }`. Any time, any country, audited (`account.country_changed`); the owner's `country_locked` and the closed regions do not apply to support. 404 `subscription_not_found`, 422 `validation_error` on `country`. The API only: the drawer shows the country (name and code, read-only), the console has no control to change it. | client drawer › Country (display) |
 
 Every grant, revoke, seat change and webhook resolution should also write a log entry (`who: 'admin'`); the mock does.
+
+## Regions in the console (RL4, read-only)
+
+- **Clients.** The *Region* column shows `AdminCustomerDto.region` (the data region of the person of the subscription; a dash = no person). Under the status chips a second row of chips filters by region (`All regions` + one chip per region the clients are in); the choice lives in the address as `?region=<key>` (`/admin/clients?region=eu-central`), so the Overview can link to it, and it stays when the drawer opens. Counts are faceted: a status chip counts inside the chosen region, a region chip inside the chosen status. The filter works on the loaded list (the first 200 clients), like the status chips. *Export CSV* has a `region` column, last, and writes only what the filters show.
+- **Client drawer.** *Country* (name and code from `AdminClientDto.country`) and *Region* (the regions of the people), no editing here: the country is changed with `PUT /v1/admin/clients/{subscriptionId}/country`.
+- **Server resources.** Node cards show the node id (`nodes[].id`) and region; the instance table has a *Region* column; below the disk card the *Server registry* (`registry[]`: id, region, state, label, location, instance limit, instances) is a read-only table.
+- **Overview.** The *Regions* card (`GET /v1/admin/regions`): per region the state (Active / Being prepared), people (running of total), clients, servers (active of total) and seats (taken of total, or "(global limit)" when a server has no limit of its own).
+- **Older backends.** A server that does not send the new fields shows the same screens without them (no node ids, no registry table, a dash in the Region columns); the Regions card then shows the error of `GET /v1/admin/regions` and the rest of the Overview works.
+- **Mock.** The demo customers are all in `eu-central`; set `db.adminCustomers[i].region` (e.g. `'us-east'`) to move a client's people to another region. The mock registry is the two demo servers (`ns-1`, `ns-2`, active, no limit of their own); `us-east` is *Being prepared* with no server.
 
 ## Status shown for a client (front-end rule, `statusOf` in `console/shared.tsx`)
 

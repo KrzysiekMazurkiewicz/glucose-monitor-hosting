@@ -9,6 +9,7 @@ import { ProblemAlert } from '@/components/ProblemAlert';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { useAsync } from '@/lib/async';
+import { countryName } from '@/lib/countries';
 import { formatDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { fill } from '@/features/account/live/text';
@@ -62,6 +63,9 @@ export function ClientDrawer({ subscriptionId, onClose }: { subscriptionId: stri
           const refundSum = c.unrefundedPayments.reduce((s, p) => s + p.amountMinor, 0);
           const d = detail.data;
           const disk = d?.people.reduce((s, p) => s + (p.metrics?.diskMb ?? 0), 0) ?? 0;
+          // the country the owner declared (read-only here: support changes it with PUT /v1/admin/clients/{id}/country) and the data regions of the people
+          const country = d?.country ?? c.country;
+          const regions = [...new Set((d?.people ?? []).map((p) => p.region).filter((r): r is string => !!r))];
           const facts: [string, string][] = [
             [T.facts.plan, grant ? T.plans[grant.plan] : T.plans[c.plan === 'trial' ? 'trial' : 'standard']],
             [T.facts.mrr, grant ? money(0, 'PLN', lang) : c.mrrMinorEur === null ? '—' : money(c.mrrMinorEur, 'EUR', lang)],
@@ -69,6 +73,8 @@ export function ClientDrawer({ subscriptionId, onClose }: { subscriptionId: stri
             [T.facts.last, agoText(a?.lastSeenAt ?? null, now, T)],
             [T.facts.mode, c.billingMode ? T.mode[c.billingMode as keyof typeof T.mode] ?? c.billingMode : '—'],
             [T.facts.disk, d && disk ? mb(disk, lang) : '—'],
+            [T.factCountry, country ? `${countryName(country, lang)} (${country})` : '—'],
+            [T.factRegion, regions.length ? regions.join(', ') : (c.region ?? '—')],
           ];
           const logins = a?.logins14 ?? [];
           const maxL = Math.max(1, ...logins);
@@ -121,7 +127,7 @@ export function ClientDrawer({ subscriptionId, onClose }: { subscriptionId: stri
                         return (
                           <li key={p.instanceId} className="flex flex-wrap items-center gap-3 border-b border-border px-3.5 py-2.5 text-[0.8rem] last:border-b-0">
                             <span aria-hidden="true" className="h-2 w-2 rounded-full" style={{ background: STATE_DOT[live] }} />
-                            <span className="flex min-w-0 flex-1 flex-col"><b>{p.name}</b><span className={cn('truncate text-[0.69rem] text-muted', mono)}>{p.subdomain}{p.node ? ` · ${p.node}` : ''}</span></span>
+                            <span className="flex min-w-0 flex-1 flex-col"><b>{p.name}</b><span className={cn('truncate text-[0.69rem] text-muted', mono)}>{p.subdomain}{p.node ? ` · ${p.node}` : ''}{p.region ? ` · ${p.region}` : ''}</span></span>
                             {p.metrics ? <span className="text-[0.75rem] text-muted tabular-nums">CPU {p.metrics.cpuPct}% · {T.ram} {mb(p.metrics.ramMb, lang)} · {T.uptime} {p.metrics.uptimePct}%</span> : <span className="text-[0.75rem] text-muted">{T.state[live]}</span>}
                           </li>
                         );

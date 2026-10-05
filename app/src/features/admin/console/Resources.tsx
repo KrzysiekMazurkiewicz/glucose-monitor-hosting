@@ -4,7 +4,7 @@ import type { AdminInstanceDto, AdminServersDto } from '@/api/types';
 import { useAsync } from '@/lib/async';
 import { cn } from '@/lib/utils';
 import { fill } from '@/features/account/live/text';
-import { card, linePath, mb, mono, PageTitle, pct, Section, useConsole } from './shared';
+import { card, linePath, mb, mono, PageTitle, pct, Pill, REGION_PILL, REGISTRY_TONE, Section, useConsole } from './shared';
 
 /* Zasoby serwera – a card per node (CPU / RAM / disk, CPU 24 h), what the disks hold, and every instance sortable */
 
@@ -47,7 +47,16 @@ export function Resources() {
                 {s.nodes.map((n) => (
                   <section key={n.name} className={cn(card, 'flex-[1_1_360px] gap-3.5 p-5')} aria-label={n.name}>
                     <div className="flex items-start justify-between gap-3">
-                      <div className="flex flex-col gap-[3px]"><h2 className={cn('m-0 text-[0.94rem] font-semibold', mono)}>{n.name}</h2><span className="text-[0.75rem] text-muted">{n.spec} · {n.location}</span></div>
+                      <div className="flex min-w-0 flex-col gap-[3px]">
+                        <h2 className={cn('m-0 text-[0.94rem] font-semibold', mono)}>{n.name}</h2>
+                        <span className="text-[0.75rem] text-muted">{n.spec} · {n.location}</span>
+                        {n.id ? (
+                          <span className="flex flex-wrap items-center gap-1.5 text-[0.75rem] text-muted" data-testid={`node-id-${n.id}`}>
+                            {T.nodeId} <b className={cn('break-all text-foreground', mono)}>{n.id}</b>
+                            {n.region ? <Pill className={REGION_PILL} testId={`node-region-${n.id}`}>{n.region}</Pill> : null}
+                          </span>
+                        ) : null}
+                      </div>
                       <span className={cn('whitespace-nowrap rounded-full px-2.5 py-[3px] text-[0.75rem] font-bold', n.status === 'ok' ? 'bg-[#E4F4EC] text-[#0B7A52]' : n.status === 'warn' ? 'bg-[#FBF0DE] text-[#9A5B10]' : 'bg-[#FBE4E4] text-[#B42A2A]')}>{n.status === 'ok' ? T.nodeOk : n.status === 'warn' ? T.nodeWarn : T.nodeDown}</span>
                     </div>
                     {[
@@ -73,6 +82,38 @@ export function Resources() {
                 <div aria-hidden="true" className="flex h-3.5 gap-0.5 overflow-hidden rounded-[7px]">{s.storage.map((d) => <div key={d.key} style={{ width: `${Math.max(0.6, (d.gb / total) * 100)}%`, background: STORAGE_COLOR[d.key] }} />)}</div>
                 <ul className="m-0 flex list-none flex-wrap gap-[18px] p-0">{s.storage.map((d) => <li key={d.key} className="flex items-center gap-[7px] text-[0.8rem] text-muted"><span aria-hidden="true" className="h-2.5 w-2.5 rounded-[3px]" style={{ background: STORAGE_COLOR[d.key] }} />{T.storage[d.key]} <b className="text-foreground">{nf.format(d.gb)} GB</b></li>)}</ul>
               </section>
+              {s.registry?.length ? (
+                <section className={cn(card, 'overflow-hidden')} aria-labelledby="adm-reg-h" data-testid="admin-registry">
+                  <div className="flex flex-col gap-0.5 px-[18px] py-4">
+                    <h2 id="adm-reg-h" className="m-0 text-[1rem] font-extrabold">{T.registryH}</h2>
+                    <span className="text-[0.8rem] text-muted">{T.registryP}</span>
+                  </div>
+                  {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard access to the scrollport when the table is wider than the card */}
+                  <div className="overflow-x-auto" tabIndex={0} role="region" aria-labelledby="adm-reg-h">
+                    <table className="w-full min-w-[720px] border-collapse text-[0.8rem]" data-testid="admin-registry-table">
+                      <caption className="sr-only">{T.registryH}</caption>
+                      <thead>
+                        <tr className="bg-surface2/50 text-left text-[0.69rem] font-bold uppercase tracking-[0.07em] text-muted">
+                          {[T.registryCol.id, T.registryCol.region, T.registryCol.status, T.registryCol.label, T.registryCol.location, T.registryCol.limit, T.registryCol.instances].map((h) => <th key={h} scope="col" className="border-y border-border px-[18px] py-2.5">{h}</th>)}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {s.registry.map((r) => (
+                          <tr key={r.id} className="border-b border-border" data-testid={`registry-${r.id}`}>
+                            <td className={cn('px-[18px] py-[11px] text-[0.75rem]', mono)}>{r.id}</td>
+                            <td className="px-[18px] py-[11px]"><Pill className={REGION_PILL}>{r.region}</Pill></td>
+                            <td className="px-[18px] py-[11px]"><Pill className={REGISTRY_TONE[r.status]}>{T.registryState[r.status]}</Pill></td>
+                            <td className="px-[18px] py-[11px]">{r.label ?? '—'}</td>
+                            <td className="px-[18px] py-[11px]">{r.location ?? '—'}</td>
+                            <td className="px-[18px] py-[11px] tabular-nums">{r.maxInstances ?? <span className="text-muted">{T.registryNoLimit}</span>}</td>
+                            <td className="px-[18px] py-[11px] tabular-nums">{r.instances}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              ) : null}
             </>
           );
         }}
@@ -89,10 +130,10 @@ export function Resources() {
         </div>
         {!measured && instances.data ? <p className="m-0 border-t border-border px-[18px] py-3 text-[0.8rem] text-muted">{T.noMetrics}</p> : null}
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[960px] border-collapse text-[0.8rem]" data-testid="admin-instances">
+          <table className="w-full min-w-[1040px] border-collapse text-[0.8rem]" data-testid="admin-instances">
             <thead>
               <tr className="bg-surface2/50 text-left text-[0.69rem] font-bold uppercase tracking-[0.07em] text-muted">
-                {[T.icol.inst, T.icol.client, T.icol.node, T.icol.cpu, T.icol.ram, T.icol.disk, T.icol.req, T.icol.up].map((h) => <th key={h} scope="col" className="border-y border-border px-[18px] py-2.5 first:pl-[18px]">{h}</th>)}
+                {[T.icol.inst, T.icol.client, T.icol.node, T.icolRegion, T.icol.cpu, T.icol.ram, T.icol.disk, T.icol.req, T.icol.up].map((h) => <th key={h} scope="col" className="border-y border-border px-[18px] py-2.5 first:pl-[18px]">{h}</th>)}
               </tr>
             </thead>
             <tbody>
@@ -112,6 +153,7 @@ export function Resources() {
                     </td>
                     <td className="max-w-[220px] truncate px-[18px] py-[11px] text-muted">{emailOf(i)}</td>
                     <td className={cn('px-[18px] py-[11px] text-[0.75rem] text-muted', mono)}>{i.hostId ?? '—'}</td>
+                    <td className={cn('px-[18px] py-[11px] text-[0.75rem] text-muted', mono)} data-testid={`instance-region-${i.subdomain}`}>{i.region ?? '—'}</td>
                     <td className="px-[18px] py-[11px]">{m ? <div className="flex items-center gap-2"><div aria-hidden="true" className="h-1.5 flex-1 overflow-hidden rounded-[3px] bg-surface2"><div className="h-full bg-primary" style={{ width: `${Math.min(100, m.cpuPct * 10)}%` }} /></div><span className="w-[42px] text-right font-bold tabular-nums">{pct(m.cpuPct, lang)}</span></div> : '—'}</td>
                     <td className="px-[18px] py-[11px] tabular-nums">{m ? mb(m.ramMb, lang) : i.memLimitMb ? `≤ ${i.memLimitMb} MB` : '—'}</td>
                     <td className="px-[18px] py-[11px] tabular-nums">{m ? mb(m.diskMb, lang) : '—'}</td>

@@ -18,6 +18,7 @@ import type {
   AdminLogWho,
   AdminPaymentDto,
   AdminRevenueDto,
+  AdminRegionsDto,
   AdminServersDto,
   AdminSettingsDto,
   AdminLimitsPreviewDto,
@@ -157,7 +158,7 @@ import { MODE_LIMITS, emptyModes, endOpen, modesView, resolveEnd, validateModeIn
 import { DEFAULT_LIFE, gearView, SUPPLY_ITEMS, type MockSupplies } from './gear';
 import { mockGlucose } from './glucose';
 import { addDays, emptyShifts, sharedViewOf, shiftsView, todayLocal, type MockShareLink } from './care';
-import { activityOf, buildsOf, clientOf, grantFrom, instancesOf, MOCK_INSTANCE_MEM_MB, MOCK_SEAT_HARDWARE, MOCK_SEAT_MEMORY_BUDGET, paymentsOf, revenueOf, seedConsole, serversOf, settingsOf, webhooksOf, type MockConsole } from './adminConsole';
+import { activityOf, buildsOf, clientOf, grantFrom, instancesOf, MOCK_INSTANCE_MEM_MB, MOCK_SEAT_HARDWARE, MOCK_SEAT_MEMORY_BUDGET, paymentsOf, regionsOf, revenueOf, seedConsole, serversOf, settingsOf, webhooksOf, type MockConsole } from './adminConsole';
 import { accountFieldError, countActiveAccounts, limitValues, limitWriteErrors, limitsState, mergeLimits, previewAdminLimits, seatsFieldError, type LimitsProbe } from './adminLimits';
 import { AAPS_KEYS_MAX, AAPS_REFRESH_MIN_MS, adminWindowDto, mockNextWindowStart, mockWindowOpen, AAPS_CONSENT_VERSION, AAPS_VERSIONS, demoAaps, downloadDto, listBuilds, liveBuild, newBuild, newKey, seedAaps, stateOf, versionsDto, type MockAaps } from './aaps';
 import { buildCsv, buildJournal, buildMealCards, buildReport, buildTherapy, checkEntry, loopMealAt, normalizeTags, tzOf, unitsOf } from './journal';
@@ -3026,6 +3027,12 @@ export class MockApi implements GlucoApi {
     await this.gate(o);
     this.requireAdmin();
     return structuredClone(serversOf(instancesOf(this.db.adminCustomers, this.adminCapacity()).items, false));
+  }
+
+  async getAdminRegions(o?: CallOptions): Promise<AdminRegionsDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    return structuredClone(regionsOf(this.db.adminCustomers, instancesOf(this.db.adminCustomers, this.adminCapacity()).items));
   }
 
   async getAdminActivity(o?: CallOptions): Promise<AdminActivityDto> {

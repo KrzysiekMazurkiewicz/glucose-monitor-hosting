@@ -75,6 +75,12 @@ export const STATUS_TONE: Record<ClientStatus, string> = {
   suspended: 'bg-[#ECE8DF] text-[#4A5654]',
 };
 
+/** tones of the region state and of the state of a server in the registry (same palette as the client status) */
+export const REGION_TONE = { active: STATUS_TONE.active, preparing: STATUS_TONE.unpaid } as const;
+export const REGISTRY_TONE = { active: STATUS_TONE.active, pending: STATUS_TONE.unpaid, retired: STATUS_TONE.suspended } as const;
+/** the pill of a region key (the key is what the admin knows: `eu-central`) */
+export const REGION_PILL = 'bg-surface2 text-foreground';
+
 export function Pill({ className, children, testId }: { className: string; children: ReactNode; testId?: string }) {
   return <span className={cn('inline-block whitespace-nowrap rounded-full px-[9px] py-[3px] text-[0.75rem] font-bold', className)} data-testid={testId}>{children}</span>;
 }
