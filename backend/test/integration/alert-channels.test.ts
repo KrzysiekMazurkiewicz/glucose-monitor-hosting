@@ -184,6 +184,59 @@ describe('Kanały alarmów: odbiorca z listą kanałów', () => {
     expect({ ...cost, cost_micros: Number(cost.cost_micros) }).toEqual({ status: 'confirmed', cost_micros: 45000, cost_currency: 'USD' }); // potwierdzone zostaje potwierdzone, cena dopisana
   });
 
+  it('odpowiedzi SMS: „2” drzemka, „3” cofnij, „STOP” wyłącza numer; obcy numer, zwykły tekst i odpowiedź po 12 h nic nie zmieniają; zły albo brak podpisu statusu 400; token akcji wygasa po 48 h', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await kamilEverywhere(h, a);
+    await h.api('PUT', `/v1/me/alerts${a.q}`, { token: a.token, body: { rules: [{ rule: 'low', enabled: false, telegram: true, email: false }] } });
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    const [row] = await logOf(h, a.instanceId, 'urgent_low');
+    const KAMIL = '+48500100200';
+    expect(h.sms.sent.map((s) => s.to)).toEqual([KAMIL]);
+    const token = h.push.sent.find((p) => p.payload.id === String(row.id))!.payload.token as string;
+    const state = async () => (await h!.ctx.db.query('SELECT acked_by, snooze_until FROM alert_state WHERE instance_id=$1 AND rule=$2', [a.instanceId, 'urgent_low'])).rows[0] as { acked_by: string | null; snooze_until: Date | null };
+    const sms = async (sid: string, from: string, body: string) => {
+      const params = { MessageSid: sid, From: from, Body: body };
+      const res = await h!.app.inject({
+        method: 'POST', url: '/v1/webhooks/twilio/sms', payload: new URLSearchParams(params).toString(),
+        headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-twilio-signature': twilioSignature(TEST_TWILIO_TOKEN, 'https://api.example.test/v1/webhooks/twilio/sms', params) },
+      });
+      expect(res.statusCode).toBe(200);
+      return (await h!.ctx.db.query('SELECT handled FROM sms_inbound WHERE provider_ref=$1', [sid])).rows[0].handled as string;
+    };
+
+    expect(await sms('SM-two', KAMIL, ' 2 ')).toBe('snooze:ok:snoozed'); // spaces around the digit are fine
+    expect((await state()).snooze_until).not.toBeNull();
+    expect(await sms('SM-three', KAMIL, '3')).toBe('undo:ok:undone');
+    expect((await state()).snooze_until).toBeNull();
+    expect(await sms('SM-three-again', KAMIL, '3')).toBe('undo:rejected:already');
+    expect(await sms('SM-text', KAMIL, 'dziękuję')).toBe('ignored');
+    expect(await sms('SM-stranger', '+48999000111', '1')).toBe('unknown_number');
+    expect((await state()).acked_by).toBeNull(); // neither free text nor a number that is nobody's recipient acknowledged anything
+    expect((await h.ctx.db.query('SELECT action, via FROM alert_events WHERE alert_id=$1 AND action <> $2 ORDER BY id', [row.id, 'delivered'])).rows).toEqual([{ action: 'snooze', via: 'sms' }, { action: 'undo', via: 'sms' }]);
+
+    expect(await sms('SM-stop', KAMIL, 'STOP')).toBe('stopped');
+    expect((await h.ctx.db.query(`SELECT enabled FROM alert_channels WHERE kind='sms' AND address=$1`, [KAMIL])).rows).toEqual([{ enabled: false }]);
+    expect((await h.api('POST', `/v1/me/alerts/test${a.q}`, { token: a.token })).status).toBe(202);
+    expect(h.sms.sent).toHaveLength(1); // the test alarm skips the number that said STOP
+
+    h.clock.advance(13 * 3_600_000); // the reply window is 12 h from the last SMS alarm to that number (the login session is gone by now, the webhooks and tokens need none)
+    expect(await sms('SM-late', KAMIL, '1')).toBe('no_recent_alert');
+    expect((await state()).acked_by).toBeNull();
+
+    const status = (headers: Record<string, string>) => h!.app.inject({ method: 'POST', url: '/v1/webhooks/twilio/status', payload: 'MessageSid=SMx&MessageStatus=failed', headers: { 'content-type': 'application/x-www-form-urlencoded', ...headers } });
+    expect((await status({ 'x-twilio-signature': 'bad' })).statusCode).toBe(400);
+    expect((await status({})).statusCode).toBe(400);
+
+    // the action token carried by the push button and the e-mail link is valid 48 h from the alarm: 13 h in it still works, at 49 h it does not
+    expect((await h.api('POST', '/v1/alerts/act', { body: { token, action: 'snooze' } })).json).toMatchObject({ ok: true, reason: 'snoozed' });
+    h.clock.advance(36 * 3_600_000);
+    expect((await h.api('POST', '/v1/alerts/act', { body: { token, action: 'ack' } })).json).toMatchObject({ status: 401, code: 'invalid_token' });
+    expect((await state()).acked_by).toBeNull();
+  });
+
   it('przycisk push i link w e-mailu: POST /v1/alerts/act z tokenem – drzemka i „Zajmuję się” z via=push, „Cofnij” z via=email; zły token 401; drugi raz „already”', async () => {
     h = await createHarness({ env: CHANNELS_ENV });
     const a = await trial(h);
