@@ -9,7 +9,7 @@ import { useOnboarding } from './useOnboarding';
 /**
  * "Pokaż pierwsze kroki": the way back to the list after it was hidden (or after it left the menu 3 days after "all done").
  * Shown only while the list is hidden. It restores the list (PUT dismissed=false, so the 3 days count from scratch) and opens it.
- * `nav` sits where the progress pill was, `inline` is the quiet link at the bottom of the Start screen.
+ * `nav` sits in the Help section of the account menu, `inline` is the quiet link at the bottom of the Start screen.
  */
 export function ShowFirstStepsLink({ variant }: { variant: 'nav' | 'inline' }) {
   const { i18n } = useTranslation();
@@ -34,7 +34,7 @@ export function ShowFirstStepsLink({ variant }: { variant: 'nav' | 'inline' }) {
       className={cn(
         'inline-flex items-center gap-2 text-left disabled:opacity-60',
         variant === 'nav'
-          ? 'mb-2 min-h-[44px] w-full rounded-[9px] px-3 py-2 text-[0.875rem] font-medium text-muted hover:bg-surface2 hover:text-foreground'
+          ? 'min-h-[44px] w-full rounded-[9px] px-3 py-2 text-[0.875rem] font-medium text-muted hover:bg-surface2 hover:text-foreground'
           : 'min-h-[44px] self-start rounded-[9px] px-1 text-[0.875rem] font-semibold text-primary hover:underline',
       )}
     >

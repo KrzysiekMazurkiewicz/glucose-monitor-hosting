@@ -82,6 +82,7 @@ export type ProblemCode =
   | 'outstanding_payment'
   | 'not_manual_renewal'
   | 'not_recurring'
+  | 'push_not_configured'
   | 'renewal_not_allowed'
   | 'free_plan'
   | 'already_paid_plan'
@@ -2367,29 +2368,37 @@ export interface HostBackupPanelDto {
 
 /* ------------------------------------------------------------------ Pierwsze kroki (GET/PUT /v1/me/onboarding, POST /v1/me/onboarding/no-data-alarm) */
 
-export type OnboardingStepKey = 'person' | 'source' | 'no_data_alarm' | 'second_caregiver' | 'app';
+export type OnboardingStepKey = 'person' | 'source' | 'no_data_alarm' | 'second_caregiver' | 'app' | 'shifts';
 /** steps the owner may skip (they never block "all done") */
-export type OnboardingSkippable = 'second_caregiver' | 'app';
+export type OnboardingSkippable = 'second_caregiver' | 'app' | 'shifts';
 export type OnboardingStepState = 'done' | 'todo' | 'skipped';
 
-/** One step of the list. Fields that do not belong to a step are null. The server computes the state from real data. */
+/**
+ * One step of the list. Fields that do not belong to a step are null. The server computes the state from real data (P3):
+ * person exists; a reading in the last 24 h; the "no data" alarm is on AND reaches a recipient; two Telegram recipients;
+ * a push subscription on one device (or, without VAPID keys on the server, the standalone mode); the on-call schedule is on.
+ */
 export interface OnboardingStepDto {
   key: OnboardingStepKey;
   optional: boolean;
   state: OnboardingStepState;
+  /** `no_data_alarm`: the rule is on but nobody would receive it ("almost done – add a recipient"); false for the rest */
+  almost: boolean;
   /** `source` and `no_data_alarm`: how many people of the account (with the screen in the plan) have this step */
   people: { done: number; total: number } | null;
-  /** the first person who still lacks the step (deep link); for `source` also the state of that person's source */
-  next: { subscriptionId: string; subdomain: string; source: { configured: boolean; health: 'ok' | 'stale' | 'waiting' | 'error'; errorCode: string | null } | null } | null;
+  /** the first person who still lacks the step (deep link); for `source` also the state of that person's source and their last reading (older than 24 h, or null = never) */
+  next: { subscriptionId: string; subdomain: string; source: { configured: boolean; health: 'ok' | 'stale' | 'waiting' | 'error'; errorCode: string | null; lastReadingAt: Iso | null } | null } | null;
   /** `no_data_alarm`: the channels the alarm will really reach (account e-mail; Telegram only with at least one recipient) */
   channels: { email: boolean; telegram: boolean } | null;
   /** `no_data_alarm`: minutes without a reading before the alarm fires */
   thresholdMin: number | null;
-  /** `second_caregiver`: enabled Telegram recipients of the account, and whether an unused invite is open */
+  /** `second_caregiver` and `shifts`: enabled Telegram recipients of the account; `second_caregiver`: whether an unused invite is open */
   recipients: number | null;
   pendingInvite: boolean | null;
   /** `app`: the browser reported the standalone display mode */
   installed: boolean | null;
+  /** `app`: devices of the account with a push subscription; null when the server has no VAPID keys (then `installed` decides) */
+  pushDevices: number | null;
 }
 
 export interface OnboardingDto {
@@ -2402,9 +2411,23 @@ export interface OnboardingDto {
   allDone: boolean;
   done: number;
   total: number;
-  /** the server has a Telegram bot (without it there is no second-caregiver step) */
+  /** the server has a Telegram bot (without it there is no second-caregiver step and no on-call step) */
   telegramAvailable: boolean;
+  /** VAPID public key (base64url) for the browser push subscription; null = the server has no keys, the app step counts the standalone mode */
+  pushPublicKey: string | null;
   steps: OnboardingStepDto[];
+}
+
+/** PUT /v1/me/push-subscriptions: what `PushSubscription.toJSON()` gives, plus a device label */
+export interface PushSubscriptionInput {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+  expirationTime?: number | null;
+  device?: string;
+}
+export interface PushSubscriptionsDto {
+  /** devices of the account with a push subscription */
+  devices: number;
 }
 
 export interface OnboardingInput {

@@ -42,3 +42,29 @@ describe('nginx: manifest aplikacji', () => {
     expect(conf.match(/location = \/manifest\.webmanifest \{/g)).toHaveLength(1);
   });
 });
+
+describe('nginx: service worker powiadomień push (/sw.js)', () => {
+  const sw = block('= /sw.js');
+
+  it('nie wraca do index.html dla brakującego pliku, nie cache\'uje na stałe (przeglądarka sprawdza nową wersję przy rejestracji) i loguje jak reszta frontu', () => {
+    expect(sw).toContain('try_files $uri =404;');
+    expect(sw).toContain('add_header Cache-Control "no-cache";');
+    expect(sw).not.toContain('index.html');
+    expect(sw).not.toContain('immutable');
+    expect(sw).not.toMatch(/access_log\s+off/);
+    expect(conf.match(/location = \/sw\.js \{/g)).toHaveLength(1);
+  });
+
+  it('ma komplet nagłówków bezpieczeństwa identyczny jak location /', () => {
+    const fallback = block('/');
+    for (const h of HEADERS) expect(value(sw, h), h).toBe(value(fallback, h));
+  });
+
+  it('plik istnieje w app/public, obsługuje tylko push (bez fetch, czyli bez cache offline) i otwiera aplikację po kliknięciu', () => {
+    const file = readFileSync(new URL('../../../app/public/sw.js', import.meta.url), 'utf8');
+    expect(file).toMatch(/addEventListener\('push'/);
+    expect(file).toMatch(/addEventListener\('notificationclick'/);
+    expect(file).not.toMatch(/addEventListener\('fetch'/);
+    expect(file).not.toMatch(/caches\./);
+  });
+});
