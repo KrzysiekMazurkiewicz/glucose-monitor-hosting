@@ -1765,13 +1765,35 @@ const SMS_REPLY_WINDOW_MS = 12 * 3_600_000;
  * Webhook Twilio (wiadomość przychodząca): `1` = Zajmuję się, `2` = Drzemka, `0` / STOP = wyłącz kanał. Dotyczy ostatniego alarmu
  * wysłanego SMS-em na ten numer w ciągu 12 h. Raz na MessageSid (Twilio ponawia webhooki). Zwraca, co zrobiono (do logu i testów).
  */
+/** wiersz `pending` starszy niż to to obsługa przerwana awarią procesu: ponowienie webhooka może ją przejąć (świeży `pending` = ktoś właśnie ją obsługuje) */
+const SMS_PENDING_STALE_MS = 60_000;
+
 export async function handleSmsInbound(ctx: Ctx, m: { sid: string; from: string; body: string }): Promise<{ handled: string }> {
   const now = ctx.clock.now();
   const from = m.from.trim();
   const body = m.body.trim().toLowerCase();
   const sid = m.sid || `local-${now.getTime()}-${Math.random().toString(36).slice(2)}`;
-  const dup = await ctx.db.query(`INSERT INTO sms_inbound(provider_ref, from_number, body, handled, at) VALUES ($1,$2,$3,'pending',$4) ON CONFLICT (provider_ref) DO NOTHING RETURNING provider_ref`, [sid, from, body.slice(0, 160), now]);
-  if (!dup.rowCount) return { handled: 'duplicate' };
+  // MessageSid zajmuje jedna obsługa (Twilio ponawia webhooki); `pending` starszy niż SMS_PENDING_STALE_MS można przejąć (obsługa przerwana awarią procesu)
+  const claimed = await ctx.db.query(
+    `INSERT INTO sms_inbound(provider_ref, from_number, body, handled, at) VALUES ($1,$2,$3,'pending',$4)
+     ON CONFLICT (provider_ref) DO UPDATE SET at = EXCLUDED.at, from_number = EXCLUDED.from_number, body = EXCLUDED.body
+       WHERE sms_inbound.handled = 'pending' AND sms_inbound.at < $5
+     RETURNING provider_ref`,
+    [sid, from, body.slice(0, 160), now, new Date(now.getTime() - SMS_PENDING_STALE_MS)],
+  );
+  if (!claimed.rowCount) return { handled: 'duplicate' };
+  try {
+    return await processSmsReply(ctx, { sid, from, body, now });
+  } catch (e) {
+    // obsługa przerwana błędem (baza, sieć): zwalniamy MessageSid, żeby ponowienie webhooka przez Twilio po 5xx dostało prawdziwą obsługę, a nie „duplicate”;
+    // dawniej wiersz zostawał `pending`, więc „1” ginęło po chwilowym błędzie, a alarm dalej się powtarzał (QA Q6)
+    await ctx.db.query(`DELETE FROM sms_inbound WHERE provider_ref=$1 AND handled='pending'`, [sid]).catch(() => undefined);
+    throw e;
+  }
+}
+
+async function processSmsReply(ctx: Ctx, m: { sid: string; from: string; body: string; now: Date }): Promise<{ handled: string }> {
+  const { sid, from, body, now } = m;
   // dedupe starszy niż 30 dni nie jest już potrzebny (Twilio ponawia webhooki godzinami, nie tygodniami)
   await ctx.db.query(`DELETE FROM sms_inbound WHERE at < $1`, [new Date(now.getTime() - 30 * 86_400_000)]);
   const finish = async (handled: string) => {

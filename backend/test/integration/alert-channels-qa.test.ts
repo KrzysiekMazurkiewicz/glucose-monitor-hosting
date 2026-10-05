@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
-import { evaluateAlerts, flushAlerts, pollTelegram } from '../../src/services/alerts.js';
+import { twilioSignature } from '../../src/infra/twilio.js';
+import { evaluateAlerts, flushAlerts, handleSmsInbound, pollTelegram } from '../../src/services/alerts.js';
 import { pollGlucose } from '../../src/services/glucose.js';
-import { CHANNELS_ENV, createHarness, type Harness } from '../helpers/harness.js';
+import { CHANNELS_ENV, createHarness, TEST_TWILIO_TOKEN, type Harness } from '../helpers/harness.js';
 
 /*
  * Kanały alarmów (P15), poprawki po niezależnym przeglądzie QA (qa-p15): ścieżki wielokanałowe, które zestaw integratora nie pokrywał. Każdy test opisuje
@@ -180,5 +181,62 @@ describe('Q4: jednostka odbiorcy przy instancji z instanceSettings.units', () =>
     expect(alarmsTo(h, '222')[0]!.text).toContain('2.9 mmol/L');
     expect(alarmsTo(h, '222')[0]!.text).not.toContain('mg/dL');
     expect(alarmsTo(h, '111')[0]!.text).toContain('52 mg/dL'); // osoba i właściciel zostają przy jednostce instancji
+  });
+});
+
+describe('Q6: odpowiedź SMS „1” nie ginie po chwilowym błędzie obsługi', () => {
+  const postSms = (hh: Harness, params: Record<string, string>) => hh.app.inject({
+    method: 'POST', url: '/v1/webhooks/twilio/sms', payload: new URLSearchParams(params).toString(),
+    headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-twilio-signature': twilioSignature(TEST_TWILIO_TOKEN, 'https://api.example.test/v1/webhooks/twilio/sms', params) },
+  });
+  /** alarm „bardzo niski” wysłany SMS-em do Oli (odpowiedź „1” jest dozwolona przez 12 h od doręczenia) */
+  async function smsAlarm(hh: Harness) {
+    const a = await trial(hh);
+    expect((await hh.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48600100200' } } })).status).toBe(201);
+    expect((await rules(hh, a.token, a.q, onlyUrgentLow({ sms: true, push: false }))).status).toBe(200);
+    await setReadings(hh, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(hh.ctx);
+    await flushAlerts(hh.ctx);
+    return a;
+  }
+  const ackedBy = async (hh: Harness, instanceId: string) => (await hh.ctx.db.query(`SELECT acked_by FROM alert_state WHERE instance_id=$1 AND rule='urgent_low'`, [instanceId])).rows[0].acked_by;
+  const inbound = async (hh: Harness) => (await hh.ctx.db.query('SELECT provider_ref, handled FROM sms_inbound ORDER BY at')).rows as { provider_ref: string; handled: string }[];
+
+  it('błąd w trakcie obsługi zwalnia MessageSid: ponowienie webhooka przez Twilio (ten sam MessageSid) potwierdza alarm', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await smsAlarm(h);
+    let boom = true;
+    h.ctx.hooks = { afterAlertButtonLock: async () => { if (boom) { boom = false; throw new Error('transient db error'); } } };
+    const reply = { MessageSid: 'SMretry1', From: '+48600100200', Body: '1' };
+    expect((await postSms(h, reply)).statusCode).toBe(500); // Twilio dostaje błąd i może ponowić
+    expect(await inbound(h)).toEqual([]); // po błędzie nie zostaje „pending” zasłaniające MessageSid
+    expect(await ackedBy(h, a.instanceId)).toBeNull();
+    expect((await postSms(h, reply)).statusCode).toBe(200); // ponowienie
+    expect(await ackedBy(h, a.instanceId)).toBe('Ola');
+    const rows = await inbound(h);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.handled.startsWith('ack:')).toBe(true);
+  });
+
+  it('zwykłe ponowienie już obsłużonej odpowiedzi nadal jest „duplicate” (jedno potwierdzenie)', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await smsAlarm(h);
+    const reply = { MessageSid: 'SMonce', From: '+48600100200', Body: '1' };
+    expect((await handleSmsInbound(h.ctx, { sid: reply.MessageSid, from: reply.From, body: reply.Body })).handled.startsWith('ack:')).toBe(true);
+    expect(await handleSmsInbound(h.ctx, { sid: reply.MessageSid, from: reply.From, body: reply.Body })).toEqual({ handled: 'duplicate' });
+    expect(await ackedBy(h, a.instanceId)).toBe('Ola');
+  });
+
+  it('świeży „pending” (obsługa trwa w innym procesie) zostaje „duplicate”, a „pending” po awarii procesu (starszy niż minuta) jest przejmowany', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await smsAlarm(h);
+    const seed = (sid: string, at: Date) => h!.ctx.db.query(`INSERT INTO sms_inbound(provider_ref, from_number, body, handled, at) VALUES ($1,'+48600100200','1','pending',$2)`, [sid, at]);
+    await seed('SMfresh', new Date(h.clock.now().getTime() - 5_000));
+    expect(await handleSmsInbound(h.ctx, { sid: 'SMfresh', from: '+48600100200', body: '1' })).toEqual({ handled: 'duplicate' });
+    expect(await ackedBy(h, a.instanceId)).toBeNull();
+    await seed('SMstuck', new Date(h.clock.now().getTime() - 5 * 60_000)); // proces padł w trakcie obsługi
+    expect((await handleSmsInbound(h.ctx, { sid: 'SMstuck', from: '+48600100200', body: '1' })).handled.startsWith('ack:')).toBe(true);
+    expect(await ackedBy(h, a.instanceId)).toBe('Ola');
+    expect((await inbound(h)).find((r) => r.provider_ref === 'SMstuck')!.handled.startsWith('ack:')).toBe(true);
   });
 });
