@@ -90,14 +90,6 @@ const pl = {
     actions: ['Edytuj dane', 'Ustaw jako tapetę ekranu blokady', 'Drukuj kartę do portfela'],
     note: 'Link pokazuje tylko to, co jest na karcie. Możesz go odwołać w Udostępnianiu.',
   },
-  meds: {
-    title: 'Leki i pomiary',
-    add: '+ Dodaj pomiar',
-    medsH: 'Leki dziś',
-    meds: [['Metformina 1000 mg', 'Rano · przyjęte o 8:05', 'Przypomnienie 8:00', '1'], ['Metformina 1000 mg', 'Wieczorem', 'Przypomnienie 20:00', '0']],
-    mark: 'Oznacz jako przyjęte',
-    tiles: [['Waga', '72,4 kg', '−0,8 kg w miesiąc'], ['Ciśnienie', '132/84', 'Dziś rano'], ['HbA1c z laboratorium', '7,6%', '3 lip 2026 · GMI teraz 7,5%']],
-  },
   modes: {
     title: 'Tryby',
     list: [['Dzień choroby', 'Czulsze alarmy (niski poniżej 80, wysoki powyżej 200), przypomnienie o pomiarze ketonów co 2 godziny i notatki o temperaturze. Wyłącza się sam po 3 dniach.', '0'], ['Nastolatek', 'Nastolatek sam wybiera, co rodzic widzi w czasie wyjścia. Bez ocen i komentarzy do wyników.', '1'], ['Tryb seniora', 'Duża czcionka i jeden ekran z cukrem. Działa z Alexą: „Alexa, jaki cukier ma mama?”.', '0'], ['Cykl miesiączkowy', 'Fazy cyklu jako warstwa na wykresach Dziś i Raporty.', '0'], ['Tryb nocny', 'Czarny ekran i czerwony tekst w aplikacji między 22:00 a 7:00.', '1']],
@@ -197,14 +189,6 @@ const en: PreviewText = {
     actions: ['Edit details', 'Set as lock-screen wallpaper', 'Print a wallet card'],
     note: 'The link shows only what is on the card. You can revoke it in Sharing.',
   },
-  meds: {
-    title: 'Medication & readings',
-    add: '+ Add a reading',
-    medsH: 'Medication today',
-    meds: [['Metformin 1000 mg', 'Morning · taken at 8:05', 'Reminder 8:00', '1'], ['Metformin 1000 mg', 'Evening', 'Reminder 20:00', '0']],
-    mark: 'Mark as taken',
-    tiles: [['Weight', '72.4 kg', '−0.8 kg this month'], ['Blood pressure', '132/84', 'This morning'], ['Lab HbA1c', '7.6%', '3 Jul 2026 · GMI now 7.5%']],
-  },
   modes: {
     title: 'Modes',
     list: [['Sick day', 'More sensitive alarms (low below 80, high above 200), a ketone check reminder every 2 hours and temperature notes. Turns itself off after 3 days.', '0'], ['Teenager', 'The teenager chooses what the parent sees while they are out. No ratings or comments on results.', '1'], ['Senior mode', 'Large font and one screen with the glucose. Works with Alexa: “Alexa, what is Mum’s glucose?”.', '0'], ['Menstrual cycle', 'Cycle phases as a layer on the Today and Reports charts.', '0'], ['Night mode', 'Black screen and red text in the app between 22:00 and 7:00.', '1']],
@@ -301,14 +285,6 @@ const de: PreviewText = {
     rows: [['Medikamente', 'Metformin 1000 mg 2× täglich, schnelles Insulin zu den Mahlzeiten'], ['Allergien', 'Penicillin'], ['Kontakte', 'Kamil (Sohn) 600 100 200 · Ola (Schwiegertochter) 600 300 400'], ['Arzt', 'Dr. Nowak, Diabetesambulanz']],
     actions: ['Daten bearbeiten', 'Als Sperrbildschirm festlegen', 'Karte für die Brieftasche drucken'],
     note: 'Der Link zeigt nur, was auf der Karte steht. Sie können ihn unter Teilen widerrufen.',
-  },
-  meds: {
-    title: 'Medikamente & Werte',
-    add: '+ Wert hinzufügen',
-    medsH: 'Medikamente heute',
-    meds: [['Metformin 1000 mg', 'Morgens · genommen um 8:05', 'Erinnerung 8:00', '1'], ['Metformin 1000 mg', 'Abends', 'Erinnerung 20:00', '0']],
-    mark: 'Als genommen markieren',
-    tiles: [['Gewicht', '72,4 kg', '−0,8 kg im Monat'], ['Blutdruck', '132/84', 'Heute morgen'], ['HbA1c (Labor)', '7,6 %', '3. Juli 2026 · GMI jetzt 7,5 %']],
   },
   modes: {
     title: 'Modi',

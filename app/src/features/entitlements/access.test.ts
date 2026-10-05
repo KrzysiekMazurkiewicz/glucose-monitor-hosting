@@ -10,7 +10,7 @@ describe('screen entitlements', () => {
   it('lists the 19 menu rows, with start, people and billing locked', () => {
     expect(rows).toHaveLength(19);
     expect(rows.filter((r) => r.locked).map((r) => r.navKey)).toEqual(['start', 'people', 'billing']);
-    expect(rows.filter((r) => r.soon).map((r) => r.navKey)).toEqual(['ice', 'meds', 'modes', 'integrations']);
+    expect(rows.filter((r) => r.soon).map((r) => r.navKey)).toEqual(['ice', 'modes', 'integrations']); // meds is a real screen now
     expect(rows.filter((r) => !r.locked && r.featureKey.startsWith('screen_'))).toHaveLength(15);
     expect(featureKeyForNav('aaps')).toBe('aaps_build');
     expect(featureKeyForNav('reports')).toBe('screen_reports');

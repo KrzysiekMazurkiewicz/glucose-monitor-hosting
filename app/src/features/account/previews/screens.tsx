@@ -1,4 +1,4 @@
-import { Check, QrCode } from 'lucide-react';
+import { QrCode } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -74,31 +74,6 @@ function Ice({ t }: { t: PreviewText }) {
   );
 }
 
-function Meds({ t }: { t: PreviewText }) {
-  const s = t.meds;
-  return (
-    <div className="grid gap-5">
-      <div><Off variant="primary">{s.add}</Off></div>
-      <Box title={s.medsH}>
-        <ul className="m-0 grid list-none p-0">
-          {s.meds.map(([name, when, rem, done]) => (
-            <li key={when} className="flex flex-wrap items-center justify-between gap-3 border-b border-border py-3 last:border-0">
-              <span className="flex items-center gap-3">
-                <span className={cn('grid h-7 w-7 place-items-center rounded-full', done === '1' ? 'bg-ok text-white' : 'border-2 border-border')}>{done === '1' ? <Check aria-hidden="true" className="h-4 w-4" /> : null}</span>
-                <span><b>{name}</b><span className="block text-[0.85rem] text-muted">{when}</span></span>
-              </span>
-              <span className="flex items-center gap-3 text-[0.85rem] text-muted">{rem}{done === '1' ? null : <Off>{s.mark}</Off>}</span>
-            </li>
-          ))}
-        </ul>
-      </Box>
-      <ul className="m-0 grid list-none gap-3 p-0 sm:grid-cols-3">
-        {s.tiles.map(([k, v, note]) => <li key={k} className="rounded-xl border border-border bg-surface p-4"><span className="text-[0.85rem] text-muted">{k}</span><b className="block text-[1.6rem]">{v}</b><span className="text-[0.8rem] text-muted">{note}</span></li>)}
-      </ul>
-    </div>
-  );
-}
-
 function Modes({ t }: { t: PreviewText }) {
   return (
     <Box>
@@ -128,7 +103,6 @@ function Integrations({ t }: { t: PreviewText }) {
 
 export const PREVIEW_SCREENS = {
   ice: Ice,
-  meds: Meds,
   modes: Modes,
   integrations: Integrations,
 } as const;

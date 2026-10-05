@@ -8,6 +8,9 @@ import { MGDL_PER_MMOL, glucoseMgdl, hba1cToMmolMol } from '@/api/medsRules';
 
 const DAY = 86_400_000;
 
+/** the clock in one place: event handlers and lazy initializers read it, a render never does (the lint rule about impure renders) */
+export const nowMs = (): number => Date.now();
+
 // ---------------------------------------------------------------------------------------------------- time zones
 const parts = (utcMs: number, timeZone: string) => {
   const f = new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -115,26 +118,30 @@ export const fmtNum = (v: number, lang: string, digits = 2): string => nf(lang, 
 
 export const glucoseUnitLabel = (u: GlucoseUnit): string => (u === 'mmol' ? 'mmol/L' : 'mg/dL');
 
-/**
- * Glucose in the units of the instance. A value entered in the same unit is shown exactly as typed; a value from the other unit is converted once
- * (mmol/L → mg/dL with the server's `valueMgdl`, mg/dL → mmol/L to one decimal), never rounded twice.
- */
-export function fmtGlucose(r: Pick<MedsReadingItemDto, 'value' | 'unit' | 'valueMgdl'>, display: GlucoseUnit, lang: string): string {
-  const unit = r.unit === 'mmol' ? 'mmol' : 'mg/dl';
-  if (unit === display) return `${fmtNum(r.value, lang, display === 'mmol' ? 1 : 0)} ${glucoseUnitLabel(display)}`;
-  if (display === 'mmol') return `${fmtNum(Math.round((r.value / MGDL_PER_MMOL) * 10) / 10, lang, 1)} mmol/L`;
-  return `${fmtNum(r.valueMgdl ?? Math.round(glucoseMgdl(r.value, 'mmol')), lang, 0)} mg/dL`;
-}
+const glucoseUnitOf = (r: Pick<MedsReadingItemDto, 'unit'>): GlucoseUnit => (r.unit === 'mmol' ? 'mmol' : 'mg/dl');
 
-/** the value of a reading with its unit, e.g. "5,6 mmol/L", "120/80 mmHg", "72,4 kg" */
-export function fmtReading(r: MedsReadingItemDto, display: GlucoseUnit, lang: string): string {
+/**
+ * The value of a reading exactly as it was entered, with its unit: "5,6 mmol/L", "100 mg/dL", "120/80 mmHg", "72,4 kg".
+ * The stored value is never rounded or converted for display, so what the person typed is what they read back.
+ */
+export function fmtReading(r: MedsReadingItemDto, lang: string): string {
   switch (r.type) {
-    case 'glucose': return fmtGlucose(r, display, lang);
+    case 'glucose': return `${fmtNum(r.value, lang, glucoseUnitOf(r) === 'mmol' ? 1 : 0)} ${glucoseUnitLabel(glucoseUnitOf(r))}`;
     case 'weight': return `${fmtNum(r.value, lang, 1)} kg`;
     case 'blood_pressure': return `${fmtNum(r.value, lang, 0)}/${fmtNum(r.value2 ?? 0, lang, 0)} mmHg`;
     case 'ketones': return `${fmtNum(r.value, lang, 1)} mmol/L`;
     case 'temperature': return `${fmtNum(r.value, lang, 1)} °C`;
   }
+}
+
+/**
+ * Glucose in the units of the instance when it was entered in the other unit (null when the units already match): converted once,
+ * mg/dL → mmol/L to one decimal and mmol/L → mg/dL from the server's `valueMgdl` as a whole number. Shown beside the exact value, never instead of it.
+ */
+export function glucoseConverted(r: MedsReadingItemDto, display: GlucoseUnit, lang: string): string | null {
+  if (r.type !== 'glucose' || glucoseUnitOf(r) === display) return null;
+  if (display === 'mmol') return `${fmtNum(Math.round((r.value / MGDL_PER_MMOL) * 10) / 10, lang, 1)} mmol/L`;
+  return `${fmtNum(Math.round(r.valueMgdl ?? glucoseMgdl(r.value, 'mmol')), lang, 0)} mg/dL`;
 }
 
 export const fmtHba1c = (pct: number, lang: string): string => `${fmtNum(pct, lang, 1)} % (${hba1cToMmolMol(pct)} mmol/mol)`;
@@ -152,14 +159,19 @@ export function fmtDay(day: string, lang: string): string {
   return new Intl.DateTimeFormat(lang, { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long' }).format(new Date(Date.UTC(y, m - 1, d)));
 }
 
-/** how long ago, coarse: "3 min", "5 h", "2 d" (for the "last taken" line) */
-export function agoShort(fromMs: number, nowMs: number): { n: number; unit: 'min' | 'h' | 'd' } {
-  const min = Math.max(0, Math.round((nowMs - fromMs) / 60_000));
-  if (min < 60) return { n: min, unit: 'min' };
-  if (min < 48 * 60) return { n: Math.round(min / 60), unit: 'h' };
-  return { n: Math.round(min / 1440), unit: 'd' };
+/**
+ * The "last taken" text: relative for the last two days ("3 godz. temu (08:15)", the language of the UI), the day and the clock after that.
+ * Uses the person's clock for the time of day.
+ */
+export function fmtWhen(iso: string, nowMs: number, timeZone: string, lang: string): string {
+  const diffMin = Math.round((nowMs - Date.parse(iso)) / 60_000);
+  const clock = fmtClock(iso, timeZone, lang);
+  if (diffMin < 0) return clock; // a few minutes ahead of this browser's clock: just the time
+  const rtf = new Intl.RelativeTimeFormat(lang, { numeric: 'auto', style: 'short' });
+  if (diffMin < 60) return `${rtf.format(-diffMin, 'minute')} (${clock})`;
+  if (diffMin < 48 * 60) return `${rtf.format(-Math.round(diffMin / 60), 'hour')} (${clock})`;
+  return `${fmtDay(dayKey(iso, timeZone), lang)}, ${clock}`;
 }
 
-export type ItemKey = MedsItemDto['kind'] | MedsReadingItemDto['type'];
 /** the filter token of an item (`intake`, a reading type or `hba1c`) */
 export const filterKindOf = (it: MedsItemDto): string => (it.kind === 'reading' ? it.type : it.kind);

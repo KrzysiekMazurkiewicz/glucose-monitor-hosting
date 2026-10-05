@@ -1376,7 +1376,7 @@ export class MockApi implements GlucoApi {
     const slot = this.medsSlot(q.subscriptionId);
     const days = q.days ?? 90;
     if (!Number.isInteger(days) || days < 1 || days > 1095) invalid([{ field: 'days', code: 'custom', message: 'days must be 1 to 1095' }]);
-    return `﻿${buildMedsCsv(slot, this.medsOf(slot.subscription.id), this.ownEntries(slot.subscription.id), days, Date.now())}`;
+    return `\ufeff${buildMedsCsv(slot, this.medsOf(slot.subscription.id), this.ownEntries(slot.subscription.id), days, Date.now())}`;
   }
 
   async getReport(q: { subscriptionId?: string; days?: 14 | 30 | 90 }, o?: CallOptions): Promise<ReportDto> {
