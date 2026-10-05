@@ -13,7 +13,7 @@ Stan realizacji względem tabeli z pakietu (5.10.2026): P11 w implementacji (war
 ## Jak to czytać
 
 - `plan-<agent>.md`: wszystkie wiadomości danego agenta w kolejności chronologicznej, bez skracania (części 1/N…N/N, korekty, aktualizacje, końcowe podsumowania agenta). Późniejsza korekta ma pierwszeństwo przed wcześniejszą częścią tego samego planu. Dwa pierwsze raporty kopii (`plan-offsite`, `plan-restore`) doszły obcięte; resztę agent dosłał kolejnymi częściami, a znacznik `[result truncated …]` w tekście jest tylko śladem po obcięciu.
-- `zbiorczy-*.md`: plany łączone przez lidera: tekst przedstawiony właścicielowi oraz rozstrzygnięcia wysłane planistom po prezentacji. Przy sprzeczności rozstrzygnięcia lidera (te pliki i `zbiorczy-dziennik-wiadomosci-team-leada.md`) mają pierwszeństwo przed planami agentów.
+- `zbiorczy-*.md`: plany łączone przez lidera: tekst przedstawiony właścicielowi oraz rozstrzygnięcia wysłane planistom po prezentacji. `zbiorczy-i18n.md`, `zbiorczy-jednostki.md` i `zbiorczy-regiony.md` są pisane ręcznie i są punktem wejścia do każdego zestawu; `plan-*.md` to materiał źródłowy. Przy sprzeczności rozstrzygnięcia lidera (te pliki i `zbiorczy-dziennik-wiadomosci-team-leada.md`) mają pierwszeństwo przed planami agentów.
 - `STATUS.md`: migawka stanu prac, zasad i kolejności działań w chwili zapisu.
 - `archive/`: wersje nieaktualne, zachowane jako historia.
 - Ścieżki plików w raportach są względne do drzewa `origin/main` z commita 6dc6de3 (lokalne prefiksy katalogu roboczego usunięto z tekstu).
@@ -24,19 +24,19 @@ Stan realizacji względem tabeli z pakietu (5.10.2026): P11 w implementacji (war
 - `plan-i18n-recipients.md`: locale odbiorców alarmów, e-maile, Telegram, strefa, formaty. Kompletny, razem z korektą po kontraktach kraju konta i formatera glikemii.
 - `plan-i18n-mechanism.md`: mechanizm (klucze EN, ICU, lint, katalogi, admin po angielsku, wytyczne dla tłumacza). Kompletny.
 - `plan-i18n-site.md`: strona główna `/pl /en /de`, hreflang, kształt locale i formatery frontu, ekran ustawień, słownik terminów per rynek. Kompletny, razem z aktualizacją po kontrakcie kraju konta.
-- `zbiorczy-i18n.md`: plan zbiorczy. **W przygotowaniu (następny commit).**
+- `zbiorczy-i18n.md`: **plan zbiorczy do przeglądu (zacznij od niego):** połączenie trzech planów, rozstrzygnięcia lidera, kroki, kryteria i 16 decyzji do właściciela z rekomendacjami.
 - `zbiorczy-jednostki-i18n-uzgodnienia.md`: uzgodnienia wspólne z jednostkami (kraj konta, numery migracji 037–041, właściciel formaterów glikemii).
 
 ### 2. Jednostka glikemii
 - `plan-units-backend.md`: backend (moduł konwersji, kolumna jednostki osoby, synchronizacja z Nightscoutem, definicje, test regresji). Kompletny, razem z aktualizacjami 1 i 2.
 - `plan-units-front.md`: front (warstwa `lib/glucose`, generator list, wybór jednostki, test statyczny). Kompletny, razem z korektą po kontrakcie kraju konta.
-- `zbiorczy-jednostki.md`: plan zbiorczy. **W przygotowaniu (następny commit).**
+- `zbiorczy-jednostki.md`: **plan zbiorczy do przeglądu:** połączenie backendu i frontu, rozstrzygnięcia lidera, kroki, kryteria i 9 decyzji do właściciela (w tym błąd istniejący do hotfixu).
 
 ### 3. Model regionu
 - `plan-region-model.md`: model danych, rejestr serwerów, wybór regionu i serwera, kraj konta.
 - `plan-region-dataplane.md`: transport do węzłów, domeny, DNS i certyfikaty, dane w regionie.
 - `plan-region-product.md`: reguły prawne i zgody, flagi funkcji (AAPS), ceny, panel admina, front.
-- `zbiorczy-regiony.md`: plan zbiorczy (osiem decyzji czeka na „ok” właściciela) i późniejsze rozstrzygnięcia.
+- `zbiorczy-regiony.md`: plan zbiorczy (osiem decyzji czeka na „ok” właściciela, do tego jedna nowa) i późniejsze rozstrzygnięcia; ostatnia sekcja („Aktualizacja po uzgodnieniach planistów”) zmienia wcześniejszy tekst i ma pierwszeństwo.
 
 ### 4. Kopie zapasowe
 - `plan-offsite.md`: plan kopii poza urządzeniem. Części 10–16 to obowiązujący wariant P11-GD (Google Drive, test odtworzenia w kontenerze na NAS-ie), część 18 to start implementacji.

@@ -2,6 +2,8 @@
 
 Polaczenie trzech planow: `plan-region-model.md`, `plan-region-dataplane.md`, `plan-region-product.md`. Najpierw tekst przedstawiony wlascicielowi (8 decyzji), potem rozstrzygniecia, ktore wyslalem planistom po prezentacji (numeracja migracji, nazwy kolumn, dziennik zgod, kontrakt kraju konta). Rozstrzygniecia pozniejsze maja pierwszenstwo przed wczesniejszym tekstem.
 
+**Plik prowadzony ręcznie w repo. Ostatnia sekcja („Aktualizacja po uzgodnieniach planistów”) zmienia i uzupełnia tekst przedstawiony Ci wcześniej (decyzje 1–3, kontrakt zgód, egzekwowanie `allows_central_ingest`, schemat 037–039, kolejność kroków) i ma pierwszeństwo.**
+
 ---
 
 ## Start zadania region (faza 1) (2026-10-05T07:58:49.325Z, wiadomosc team-leada do wlasciciela)
@@ -131,3 +133,32 @@ Moje rozstrzygnięcia: (1) Kod błędu zgody: bez `region_consent_required`; uż
 
 ---
 
+## Aktualizacja po uzgodnieniach planistów (5.10.2026, ok. 10:45)
+
+Źródło: późniejsze wiadomości `plan-region-model.md`, `plan-region-product.md`, `plan-region-dataplane.md` oraz moje rozstrzygnięcia (`zbiorczy-dziennik-wiadomosci-team-leada.md`). **Osiem decyzji z prezentacji zostaje, z poniższymi zmianami.**
+
+### A. Zmiany w decyzjach do Twojego „ok”
+
+1. **Decyzja 1 (kraj konta), doprecyzowana:** źródłem jest wyłącznie deklaracja użytkownika (jawne pole „Kraj” w kroku 1 kreatora i przy rejestracji, z podpowiedzią z `CF-IPCountry`/`Accept-Language` przez `GET /v1/country/hint`, bez zapisu; adres rozliczeniowy ze Stripe nie jest źródłem). **Właściciel ustawia kraj, gdy jest pusty, i może go poprawić do czasu pierwszej osoby; potem 409 `country_locked` i zmiana przez wsparcie** (`PUT /v1/admin/clients/{subscriptionId}/country`, w dowolnym momencie, z audytem). Stare konta (NULL) ustawiają kraj przy pierwszym nowym zamówieniu (`POST /v1/checkout` przyjmuje `country`). Zmiana kraju nie rusza istniejących osób ani ich języka, strefy i jednostki. Wymaga zmiany `privacy_p2` i zdania w openapi „kraj nie jest zapisywany”. To zastępuje „zmiana tylko przez admina” z prezentacji.
+2. **Decyzja 2 (us-east „w przygotowaniu”)** zostaje; egzekwowanie `allows_central_ingest` ma właściciela (krok **I1** planu data plane, działa od następnego ticku bez restartu): (a) filtr SQL w trzech miejscach zasilających centralny Postgres z węzła (`glucose.ts:302` `pollGlucose`, `ns-sync.ts:140/177/224` `syncJournal`) po `instances.data_region` (nie `requested_region`, więc osoba z `requested_region = us-east` trzymana w eu-central za zgodą dalej jest obsługiwana); (b) druga linia: `NodeDirectory` dla regionu z `false` zwraca czytnik NS rzucający `CentralIngestDisabled` bez wywołania sieci (fail closed); (c) trasy admina rejestru odrzucają 409 ustawienie `regions.status = 'active'` albo `servers.accepts_new = true` przy `false`, a `pickServer` pomija takie regiony; wspólny helper `src/nodes/guards.ts`. Test: przy `false` zero wywołań czytnika i zero zapisów do `glucose_*` i `ns_*`.
+3. **Decyzja 3 (zgoda per osoba czy per konto)** jest teraz pytaniem planu produktu z rekomendacją: **per osoba w us-east** (eu-central bez zmian, per konto), ostatnie słowo prawnika.
+4. **Nowa decyzja 9 (z planu produktu):** czy region/rynek może startować z dokumentami prawnymi tylko po angielsku (CZ, SK, UA bez tłumaczenia)? Kod robi fallback do EN z adnotacją, ale to decyzja prawna. Rek.: nie bez zgody prawnika.
+5. Bez zmian: decyzje 4–8 (miejsca w becie globalne + sufit per serwer; panel edytuje istniejące regiony i serwery, nowy region przez SQL z `REGIONS.md`; bez Stripe Tax na starcie, ceny USD jako kwoty końcowe, waluty EUR/PLN/USD, CZK/GBP/UAH osobnym zadaniem; domeny od razu `*.ns.glucarehub.com`, hosty `ns.` bez proxy Cloudflare, QNAP jako węzeł „legacy” z `accepts_new = false`; drugi serwer testowy do fazy B, lokalizacja control plane po QNAP, sekret DNS-01 z pomocniczą domeną).
+
+### B. Schemat (numery i nazwy ostateczne)
+
+- **037 (model):** tabele `regions` (`key`, `name`, `status` active|preparing, `fallback_region`, `is_default`, `dns_zone` NULL, `backup_target` jsonb `{kind: gdrive|s3|disk, location, path}` bez sekretów, `allows_central_ingest` NOT NULL DEFAULT false; seed: eu-central true, us-east false), `region_countries` (`region_key`), `servers` (z `data_region`); kolumny `instances.data_region` i `instances.requested_region` (obie NOT NULL DEFAULT `'eu-central'`, backfill obu), `accounts.country` (ISO-2 wielkie litery, nullable); złożony klucz obcy `instances(host_id, data_region)` → `servers(id, data_region)`. `regions.features` i `regions.legal` wypadły (reguły, flagi i ceny w `region-rules.ts`).
+- **038 (produkt): dziennik zgód `consent_records`:** `instance_id uuid REFERENCES instances(id) ON DELETE SET NULL` (nullable; `expireAbandonedCheckouts` kasuje instancje twardo) plus `scope` (`account` | `person`), kolumny pary `data_region`, `requested_region` i `region` (zestaw reguł, który zdefiniował tekst), `account_id` bez kaskady; bez `subscription_id` i `meta`; UNIQUE (`account_id`, `region`, `kind`, `version`) dla `scope = account` oraz (`instance_id`, `kind`, `version`) dla `scope = person`.
+- **039 (data plane):** telemetria węzłów; jeśli 037 nie ma pól łączności i zdrowia serwera jako kolumn, dodaje je jako nullable (`transport`, `agent_url`, `agent_cert_sha256`, `public_hostname`, `dns_mode`, `profile`, `agent_version`, `protocol`, `last_seen_at`, `unreachable_since`, `last_status`) plus CHECK dla `transport = agent`.
+- 040 jednostki i 041 locale: patrz `zbiorczy-jednostki.md` i `zbiorczy-i18n.md`.
+
+### C. Kontrakt zgód (nowe pliki, EN)
+
+- `backend/src/domain/region-rules.ts` (czyste): `RegionPair { dataRegion, requestedRegion }`, `ConsentKind` (`terms`, `privacy`, `health_data`, `medical_disclaimer`, `interim_eu_processing`, `marketing`), `ConsentScope`, `ConsentRuleDto`; funkcje `legalRegionOf`, `consentsFor(pair)` (blok `consent` w `GET /v1/regions/resolve`), `consentFor(pair, kind)`, `featureEnabled(pair, key)`, `isRegionReady(code)`.
+- `backend/src/services/consents.ts`: `checkConsents(db, {accountId, pair, phase, accepted, legacy?})` (tylko odczyt, przed jakimkolwiek zapisem; 422 `consent_required` `{region, missing:[{kind, version}]}`, 409 `consent_version_stale` `{kind, expected}`), `recordConsent(tx, …)` (idempotentny, w transakcji tworzącej instancję), `listConsents(db, accountId)`. Zgodę poziomu konta spełnia każda wersja już zapisana dla tego regionu (podbicie wersji nie wymusza ponownej zgody), zgoda poziomu osoby musi przyjść w bieżącej wersji. Aktywacja regionu: `assertRegionReady(code)` → 409 `region_not_ready`.
+- **Usuwanie konta i dziennik zgód (do prawnika, kod nie rozstrzyga):** jedyne twarde `DELETE FROM instances` to `expireAbandonedCheckouts` (`scheduler.ts:304`) i test `ice.test.ts:510`, więc `SET NULL` wystarcza; `eraseAccount` anonimizuje konto, ale go nie kasuje, a wiersze dziennika zostają przy zanonimizowanym koncie (bez e-maila, IP i treści zdrowotnych). Zachować jako dowód (jak `payments`) czy skasować (jak dziś `consents`)? Przełączenie to jedna linia `DELETE FROM consent_records WHERE account_id = $1` plus test.
+
+### D. Kolejność kroków i punkty zapalne
+
+- Model (A1 = 037, A2 = kraj konta: `normalizeCountry`, `accounts.country`, `PUT /v1/me/country`, `GET /v1/country/hint`, signup; B = orchestrator wielowęzłowy; D = rejestr serwerów w panelu admina; C = region w checkout i zgoda): A1 → A2 → (B ‖ D po A1) → C po 038 i B. Produkt: P1 reguły → 038 (dziennik zgód, bez dotykania `signup()` i `checkout()`) → krok „region w checkout” z modelu → P3 (flagi, AAPS) → P4 (waluta, podatek) → P5/P6 (front kreatora, legal, admin) → P7 (dokumentacja). Data plane: I1 (ochrona zasilania centralnego), I5 (039, scalany po D, bo oba zmieniają `adminServers`, `admin-console.ts:559-628`).
+- Zależności z innymi zadaniami: `accounts.country` (A2) potrzebują jednostki (UB5, UF5) i i18n (IB2: podpowiedź przy rejestracji); jeden `countryForCheckout` w `checkout()` współdzielą region i jednostki; ten sam INSERT (`customer.ts:230`) i UPDATE (`:215`) dostają kolumny regionu i jednostki (kto scala drugi, robi rebase); helper e2e `fillWizardToPayment` zmieniają region-product i jednostki. Kolejność globalna: `zbiorczy-i18n.md`, sekcja 6.
