@@ -1137,6 +1137,56 @@ describe('offsite.sh: the calls on B that only read have a limit of their own', 
     });
   });
 
+  it('the first init of B has a limit of its own, OFFSITE_INIT_TIMEOUT_S (default 900 s, 0 = none, a bad value means 900), longer than the 300 s of the other small calls', () => {
+    withLayout((L) => {
+      const initLimit = (extra: Record<string, string> = {}) => sourceOffsite(L, 'offsite_init_timeout', extra).stdout.trim();
+      expect(initLimit()).toBe('900');
+      expect(initLimit({ OFFSITE_INIT_TIMEOUT_S: '1200' })).toBe('1200');
+      expect(initLimit({ OFFSITE_INIT_TIMEOUT_S: '0' })).toBe('0');
+      for (const bad of ['', 'long', '-1', '2.5']) expect(initLimit({ OFFSITE_INIT_TIMEOUT_S: bad }), JSON.stringify(bad)).toBe('900');
+
+      // what init really gets: the argument of `timeout` (a stub that records its command line, then runs the command)
+      writeExec(join(L.stubs, 'timeout'), `#!/bin/bash
+printf '%s\\n' "$*" >> "$STUB_STATE/timeout.args"
+while [ "$#" -gt 0 ]; do case "$1" in -s|-k) shift 2 ;; -*) shift ;; *) break ;; esac; done
+shift
+exec "$@"
+`);
+      setA(L, [snapOf(1, 5)]);
+      const missingB = failWhen(toB('cat', '! -f "$STUB_STATE/b-initialised"'), 10, 'Fatal: unable to open config file: file does not exist');
+      wrapRestic(L, `${missingB}\nif ${toB('init')}; then : > "$STUB_STATE/b-initialised"; fi`);
+      const lines = () => (stubFile(L, 'timeout.args') ?? '').split('\n').filter((l) => l.includes(' restic -r '));
+      const first = (sub: string) => lines().find((l) => new RegExp(` ${sub}( |$)`).test(l)) ?? '';
+      expect(sync(L).status).toBe(0);
+      expect(subsOnB(L)).toContain('init');
+      expect(first('init'), lines().join('\n')).toMatch(/^-s INT -k 5m 900 env /);
+      expect(first('cat')).toMatch(/^-s INT -k 5m 300 env /);
+      expect(first('snapshots')).toMatch(/^-s INT -k 5m 300 env /);
+      expect(first('copy')).toMatch(/^-s INT -k 5m \d+ env /);
+
+      // the setting reaches it, and 0 means no `timeout` around init at all (B is gone again and a new one is allowed on purpose: after a good copy
+      // a missing B is repo_missing, never an init)
+      const again = () => {
+        rmSync(join(L.stubState, 'b-initialised'));
+        expect(run(L, 'offsite.sh', ['allow-new-repo']).status).toBe(0);
+        rmSync(join(L.stubState, 'timeout.args'), { force: true });
+      };
+      again();
+      expect(sync(L, { OFFSITE_INIT_TIMEOUT_S: '1200' }).status).toBe(0);
+      expect(first('init'), lines().join('\n')).toMatch(/^-s INT -k 5m 1200 env /);
+      again();
+      expect(sync(L, { OFFSITE_INIT_TIMEOUT_S: '0' }).status).toBe(0);
+      expect(subsOnB(L).filter((x) => x === 'init')).toHaveLength(3);
+      expect(first('init'), 'no timeout wrapper for init').toBe('');
+      expect(first('cat')).toMatch(/^-s INT -k 5m 300 env /);
+
+      // documented where the owner looks: the README of the container and the (commented) example of offsite.env
+      const readme = readFileSync(join(CONTAINER, 'README.md'), 'utf8');
+      expect(readme).toContain('`OFFSITE_INIT_TIMEOUT_S` (domyślnie 900 s');
+      expect(readFileSync(join(CONTAINER, 'secrets.example/offsite.env.example'), 'utf8')).toMatch(/^# OFFSITE_INIT_TIMEOUT_S=900$/m);
+    });
+  });
+
   it('the limit is OFFSITE_CALL_TIMEOUT_S (default 300 s, 0 = none, a bad value means 300); copy and prune keep limits of their own', () => {
     withLayout((L) => {
       const limit = (extra: Record<string, string> = {}) => sourceCommon(L, 'rb_call_timeout', extra).stdout.trim();

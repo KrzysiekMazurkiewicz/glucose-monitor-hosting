@@ -183,6 +183,16 @@ offsite_missing_ids() {
     | .[] | .id | select(type == "string" and test("^[0-9a-fA-F]{64}$")) | select(. as $i | ($have | any(. == $i)) | not)' <<<"$1"
 }
 
+# The first `restic init` of B through rclone creates the 256 directories data/00..ff one by one (some 260 calls; at RCLONE_TPSLIMIT=8 on a Drive that
+# is minutes, not measured), which the 300 s of the other small calls (rb_call_timeout) may not cover. It has a limit of its own, OFFSITE_INIT_TIMEOUT_S
+# (default 900 s; 0 = none; a value that is not a number means 900). Running out of time is still the class `timeout`, and the next hourly run finishes.
+offsite_init_timeout() {
+  local t
+  t=$(offsite_cfg OFFSITE_INIT_TIMEOUT_S 900)
+  case "$t" in ''|*[!0-9]*) t=900 ;; esac
+  printf '%s\n' "$t"
+}
+
 # Removes the temp packs a killed copy or prune left in private/tmp (restic deletes its own when it ends normally). Only files older than two
 # hours: a run that is still writing never has one that old. The directory is created here too, in case the host directory was cleaned.
 offsite_clean_tmp() {
@@ -237,7 +247,7 @@ offsite_sync() { # mode
       return 1
     fi
     log "offsite: initialising the off-site repository"
-    rb init --from-repo "$REPO_A" --from-password-file "$RESTIC_PASSWORD_FILE" --copy-chunker-params >>"$PRIVATE/last.err" 2>&1
+    rb_timed "$(offsite_init_timeout)" init --from-repo "$REPO_A" --from-password-file "$RESTIC_PASSWORD_FILE" --copy-chunker-params >>"$PRIVATE/last.err" 2>&1
     rc=$?
     if [ "$rc" -ne 0 ]; then
       cls=$(offsite_classify "$rc")   # the exit code tells a timeout (124) and a wrong password (12) from the text in the log
