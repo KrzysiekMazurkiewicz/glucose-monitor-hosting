@@ -33,12 +33,12 @@ Połączenie trzech planów: `plan-region-model.md`, `plan-region-dataplane.md`,
 
 ## 3. Migracja 037 (lite)
 
-Addytywna, zgodna wstecz (stare API i orkiestrator działają na nowym schemacie), rollback w komentarzu `-- down:`, nic nie kasujemy ani nie przenosimy:
-- `regions` (`key`, `name`, `status` active|preparing, `fallback_region` NULL, `is_default`; seed: `eu-central` active i domyślny, `us-east` preparing), `region_countries` (seed US i CA → us-east; kraj spoza tabeli = region domyślny);
-- `servers` (`id` = dotychczasowy `host_id`, `data_region`, `status`, `label`, `location`, `kind`, `max_instances` NULL = tylko limit miejsc w becie jak dziś, `memory_mb`, `reserve_mb`, `meta` bez sekretów, `version`, audyt); jeden wiersz z `SELECT host_id … FROM instances`; etykieta i lokalizacja z `HOST_LABEL`/`HOST_LOCATION` przy starcie orkiestratora;
+Pełna treść SQL, lista plików kroku RL1 i testy: `regiony-lite-A1-pliki-i-migracja-037.md` (do zatwierdzenia przez właściciela przed startem A1). Skrót: addytywna, zgodna wstecz, rollback w komentarzu `-- down:`, nic nie kasujemy ani nie przenosimy:
+- `regions` (`key`, `name`, `status` active|preparing, `is_default`; seed: `eu-central` active i domyślny, `us-east` preparing), `region_countries` (seed US i CA → us-east; kraj spoza tabeli = region domyślny);
+- `servers` (`id` = dotychczasowy `host_id`, `data_region`, `status` pending|active|retired, `label`, `location`, `max_instances` NULL = tylko limit miejsc w becie jak dziś); jeden wiersz zasiany z istniejących instancji; etykieta i lokalizacja uzupełniają się przy starcie z `HOST_LABEL`/`HOST_LOCATION`;
 - `instances.data_region` (NOT NULL DEFAULT 'eu-central') i złożony klucz obcy `instances(host_id, data_region)` → `servers(id, data_region)`; `accounts.country` (text NULL z CHECK `^[A-Z]{2}$`); `waitlist.country` (NULL);
-- bez `requested_region`, `dns_zone`, `backup_target`, `allows_central_ingest` i bez tabeli zgód (odroczone, patrz sekcja 1).
-Przed wdrożeniem na stagingu: `SELECT host_id, count(*) FROM instances GROUP BY 1` (jeśli `HOST_ID` orkiestratora różni się od zapisanych, powstanie serwer „pending”: nic się nie psuje, ale widać w panelu).
+- bez `fallback_region`, `requested_region`, pól transportu i telemetrii serwera, `dns_zone`, `backup_target`, `allows_central_ingest`, kolumn CRUD rejestru i bez tabeli zgód (odroczone, patrz sekcja 1).
+Przed wdrożeniem na stagingu: `SELECT host_id, count(*) FROM instances GROUP BY 1` (jeśli `HOST_ID` orkiestratora różni się od zapisanych, powstanie serwer „pending”: nic się nie psuje, ale widać go w panelu).
 
 ## 4. Decyzje do właściciela (lite)
 
