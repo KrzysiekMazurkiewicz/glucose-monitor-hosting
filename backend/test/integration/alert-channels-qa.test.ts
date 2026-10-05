@@ -852,3 +852,180 @@ describe('R2: scenariusze uzupełniające z drugiego przeglądu QA (Q4, Q6, Q9, 
     expect(h.push.sent).toHaveLength(0);
   });
 });
+
+describe('Dyżury: eskalacja „do wszystkich” obejmuje też e-maile odbiorców (nie-właścicieli)', () => {
+  const mailsTo = (hh: Harness, address: string) => hh.mailer.sent.filter((m) => m.template === 'glucose_alert' && m.to.toLowerCase() === address.toLowerCase());
+  /** konto z dyżurnym Kamilem (Telegram) i Babcią tylko z e-mailem; reguła „niski” z Telegramem i e-mailem; alarm routowany do Kamila */
+  async function family(hh: Harness, o: { owner?: boolean; ruleEmail?: boolean; ola?: boolean } = {}) {
+    const a = await trial(hh);
+    await joinTelegram(hh, a.token, '111', 'Kamil');
+    const kamil = (await recipientsOf(hh, a.token))[0].id as string;
+    if (o.ola) await joinTelegram(hh, a.token, '222', 'Ola');
+    expect((await hh.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Babcia', channel: { kind: 'email', address: 'babcia@example.test' } } })).status).toBe(201);
+    if (o.owner) expect((await hh.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ja', channel: { kind: 'email', address: a.email } } })).status).toBe(201);
+    await onDuty(hh, a.token, kamil);
+    expect((await rules(hh, a.token, a.q, onlyLow({ email: o.ruleEmail ?? true }))).status).toBe(200);
+    return { a, kamil };
+  }
+  /** jeden tik orchestratora: odczyty „świeże” w bieżącej chwili zegara testu, ewaluacja, wysyłka, outbox */
+  async function tick(hh: Harness, instanceId: string, advanceMs = 0) {
+    hh.clock.advance(advanceMs);
+    await setReadings(hh, instanceId, [100, 80, 66, 64]);
+    await evaluateAlerts(hh.ctx);
+    await flushAlerts(hh.ctx);
+    await flushOutbox(hh.ctx);
+  }
+  const escRow = async (hh: Harness, instanceId: string) => (await logOf(hh, instanceId, 'low')).find((r) => r.escalated);
+
+  it('początkowo tylko dyżurny (i e-mail konta); po escalateMin bez potwierdzenia e-mail Babci wychodzi dokładnie raz, z linkiem „Zajmuję się”, a e-mail właściciela się nie powtarza', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const { a, kamil } = await family(h);
+    await tick(h, a.instanceId);
+    expect((await logOf(h, a.instanceId, 'low')).map((r) => [r.only_recipient, r.escalated, r.email])).toEqual([[kamil, false, true]]);
+    expect({ kamil: alarmsTo(h, '111').length, babcia: mailsTo(h, 'babcia@example.test').length, wlasciciel: mailsTo(h, a.email).length }).toEqual({ kamil: 1, babcia: 0, wlasciciel: 1 });
+
+    await tick(h, a.instanceId, 11 * 60_000); // escalateMin = 10, nikt nie potwierdził
+    const rows = await logOf(h, a.instanceId, 'low');
+    expect(rows.map((r) => [r.only_recipient, r.escalated, r.email])).toEqual([[kamil, false, true], [null, true, true]]);
+    const babcia = mailsTo(h, 'babcia@example.test');
+    expect(babcia).toHaveLength(1);
+    expect(String(babcia[0]!.payload.ackUrl)).toMatch(/#\/alerts\/act\?token=/);
+    expect(mailsTo(h, a.email)).toHaveLength(1); // właściciel dostał e-mail konta z pierwszym alarmem i nie dostaje drugiego
+    expect(alarmsTo(h, '111')).toHaveLength(2); // dyżurny dostaje ponowiony alarm jak dotąd
+    expect(rows[1].delivered).toContain('Babcia');
+    expect((await h.ctx.db.query(`SELECT kind, status FROM alert_deliveries WHERE alert_id=$1 AND recipient_name='Babcia'`, [rows[1].id])).rows).toEqual([{ kind: 'email', status: 'sent' }]);
+
+    await tick(h, a.instanceId, 60_000); // powtórka tiku: ani drugiej eskalacji, ani drugiego e-maila
+    expect((await logOf(h, a.instanceId, 'low'))).toHaveLength(2);
+    expect({ babcia: mailsTo(h, 'babcia@example.test').length, wlasciciel: mailsTo(h, a.email).length }).toEqual({ babcia: 1, wlasciciel: 1 });
+  });
+
+  it('potwierdzenie dyżurnego przed eskalacją: nie ma eskalacji, więc Babcia nie dostaje nic', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const { a } = await family(h);
+    await tick(h, a.instanceId);
+    const logId = (await logOf(h, a.instanceId, 'low'))[0].id as string;
+    const messageId = h.telegram.sent.findIndex((m) => m.chatId === '111' && m.buttons.length > 0) + 1;
+    h.telegram.push({ chatId: '111', name: 'Kamil', callback: { id: 'cbe1', data: `a:${logId}`, messageId } });
+    await pollTelegram(h.ctx);
+    await tick(h, a.instanceId, 11 * 60_000);
+    expect(await logOf(h, a.instanceId, 'low')).toHaveLength(1);
+    expect(mailsTo(h, 'babcia@example.test')).toHaveLength(0);
+  });
+
+  it('właściciel dodany jako odbiorca z tym samym adresem (jak w Q9): jego skrzynka dostaje jeden list z pierwszym alarmem, eskalacja nie dubluje, Babcia dostaje swój', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const { a } = await family(h, { owner: true });
+    await tick(h, a.instanceId);
+    expect(mailsTo(h, a.email)).toHaveLength(1);
+    await tick(h, a.instanceId, 11 * 60_000);
+    expect({ babcia: mailsTo(h, 'babcia@example.test').length, wlasciciel: mailsTo(h, a.email).length }).toEqual({ babcia: 1, wlasciciel: 1 });
+  });
+
+  it('reguła bez e-maila: eskalacja nie wysyła żadnych listów (jak dotąd)', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const { a } = await family(h, { ruleEmail: false });
+    await tick(h, a.instanceId);
+    await tick(h, a.instanceId, 11 * 60_000);
+    expect((await logOf(h, a.instanceId, 'low')).map((r) => [r.escalated, r.email])).toEqual([[false, false], [true, false]]);
+    expect(h.mailer.sent.filter((m) => m.template === 'glucose_alert')).toHaveLength(0);
+  });
+
+  it('ponowienia wiersza eskalacji (Telegram jednej osoby „failing”) nie dublują listów: po 5 próbach `partial`, Babcia i właściciel po jednym liście, Telegram dyżurnego dwa razy', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const { a } = await family(h, { ola: true });
+    await tick(h, a.instanceId);
+    h.telegram.failing.add('222'); // Telegram Oli nie przyjmuje alarmu
+    await tick(h, a.instanceId, 11 * 60_000);
+    expect(await escRow(h, a.instanceId)).toMatchObject({ status: 'queued', attempts: 1 });
+    expect(mailsTo(h, 'babcia@example.test')).toHaveLength(1); // list wyszedł w pierwszej próbie
+    for (let i = 0; i < 4; i++) {
+      h.clock.advance(5 * 60_000);
+      await flushAlerts(h.ctx);
+      await flushOutbox(h.ctx);
+    }
+    expect(await escRow(h, a.instanceId)).toMatchObject({ status: 'partial', attempts: 5 });
+    expect({ babcia: mailsTo(h, 'babcia@example.test').length, wlasciciel: mailsTo(h, a.email).length, kamilTg: alarmsTo(h, '111').length, olaTg: alarmsTo(h, '222').length })
+      .toEqual({ babcia: 1, wlasciciel: 1, kamilTg: 2, olaTg: 0 });
+  });
+
+  it('ten sam wiersz, gdy Telegram Oli wraca przed końcem prób: `sent` w 4. próbie, Ola dostaje alarm raz, a Babcia nadal ma jeden list', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const { a } = await family(h, { ola: true });
+    await tick(h, a.instanceId);
+    h.telegram.failing.add('222');
+    await tick(h, a.instanceId, 11 * 60_000);
+    for (let i = 0; i < 2; i++) {
+      h.clock.advance(5 * 60_000);
+      await flushAlerts(h.ctx);
+    }
+    h.telegram.failing.delete('222');
+    h.clock.advance(5 * 60_000);
+    await flushAlerts(h.ctx);
+    await flushOutbox(h.ctx);
+    expect(await escRow(h, a.instanceId)).toMatchObject({ status: 'sent', attempts: 4 });
+    expect({ babcia: mailsTo(h, 'babcia@example.test').length, kamilTg: alarmsTo(h, '111').length, olaTg: alarmsTo(h, '222').length }).toEqual({ babcia: 1, kamilTg: 2, olaTg: 1 });
+  });
+
+  it('jedynym celem wiersza eskalacji jest pominięty e-mail właściciela (dyżurny wyłączył Telegram): wiersz kończy się jako `skipped` (nie `queued`, nie `failed`), a kolejne tiki nie tworzą ani wierszy, ani listów', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await joinTelegram(h, a.token, '111', 'Kamil');
+    const kamil = (await recipientsOf(h, a.token))[0];
+    expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ja', channel: { kind: 'email', address: a.email } } })).status).toBe(201);
+    await onDuty(h, a.token, kamil.id);
+    expect((await rules(h, a.token, a.q, onlyLow({ email: true }))).status).toBe(200);
+    await tick(h, a.instanceId);
+    expect(alarmsTo(h, '111')).toHaveLength(1);
+    const telegram = kamil.channels.find((c: any) => c.kind === 'telegram');
+    expect((await h.api('PATCH', `/v1/me/alerts/recipients/${kamil.id}/channels/${telegram.id}`, { token: a.token, body: { enabled: false } })).status).toBe(200);
+    await tick(h, a.instanceId, 11 * 60_000);
+    expect(await escRow(h, a.instanceId)).toMatchObject({ status: 'skipped', escalated: true });
+    expect(mailsTo(h, a.email)).toHaveLength(1);
+    const rows = (await logOf(h, a.instanceId, 'low')).length;
+    for (let i = 0; i < 5; i++) await tick(h, a.instanceId, 60_000);
+    expect((await logOf(h, a.instanceId, 'low')).length).toBe(rows);
+    expect((await h.ctx.db.query(`SELECT count(*)::int AS n FROM alert_log WHERE status='queued'`)).rows[0].n).toBe(0);
+    expect(mailsTo(h, a.email)).toHaveLength(1);
+  });
+
+  it('właściciel (is_owner: urządzenie push i kanał e-mail z adresem konta) jako dyżurny: pierwszy alarm to push i jeden list przez kanał, eskalacja drugi push, list pominięty; do skrzynki łącznie jeden, Babcia jeden', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    expect((await h.api('PUT', '/v1/me/push-subscriptions', { token: a.token, body: { endpoint: 'https://fcm.googleapis.com/fcm/send/own1', keys: { p256dh: generateVapidKeys().publicKey, auth: 'a'.repeat(22) }, device: 'QA' } })).status).toBe(200);
+    const owner = (await h.ctx.db.query('SELECT id FROM alert_recipients WHERE account_id=$1 AND is_owner', [a.accountId])).rows[0].id as string;
+    expect((await h.api('POST', `/v1/me/alerts/recipients/${owner}/channels`, { token: a.token, body: { kind: 'email', address: a.email } })).status).toBe(201);
+    expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Babcia', channel: { kind: 'email', address: 'babcia@example.test' } } })).status).toBe(201);
+    await onDuty(h, a.token, owner);
+    expect((await rules(h, a.token, a.q, onlyLow({ telegram: false, push: true, email: true }))).status).toBe(200);
+    await tick(h, a.instanceId);
+    expect((await logOf(h, a.instanceId, 'low')).map((r) => r.only_recipient)).toEqual([owner]);
+    expect(h.push.sent).toHaveLength(1);
+    expect(mailsTo(h, a.email)).toHaveLength(1); // list przez kanał odbiorcy-właściciela (z linkiem), e-mail konta o tym samym adresie się nie dubluje
+    await tick(h, a.instanceId, 11 * 60_000);
+    expect({ wlasciciel: mailsTo(h, a.email).length, babcia: mailsTo(h, 'babcia@example.test').length, push: h.push.sent.length }).toEqual({ wlasciciel: 1, babcia: 1, push: 2 });
+  });
+
+  it('po eskalacji jest dokładnie jedna zwykła powtórka (low: co 30 min), po jednym liście na adres na wiersz, bez drugiej eskalacji i lawiny; potwierdzenie z linku w liście Babci zatrzymuje powtórki', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const { a } = await family(h);
+    await tick(h, a.instanceId);
+    await tick(h, a.instanceId, 11 * 60_000); // eskalacja
+    for (let i = 0; i < 35; i++) await tick(h, a.instanceId, 60_000); // powtórka 30 min po eskalacji
+    const rows = await logOf(h, a.instanceId, 'low');
+    expect(rows.map((r) => [!!r.only_recipient, r.escalated])).toEqual([[true, false], [false, true], [false, false]]);
+    const perAlert = new Map<string, number>();
+    for (const r of (await h.ctx.db.query(`SELECT to_email, dedupe_key FROM email_outbox WHERE template='glucose_alert'`)).rows) {
+      const key = `${r.to_email}|${String(r.dedupe_key).split(':')[1]}`; // adres | id alarmu (klucz: alert:<id> albo alert:<id>:<kanał>)
+      perAlert.set(key, (perAlert.get(key) ?? 0) + 1);
+    }
+    expect([...perAlert.values()].every((n) => n === 1)).toBe(true);
+    // Babcia klika „Zajmuję się” w liście z eskalacji: powtórki ustają
+    const mail = mailsTo(h, 'babcia@example.test')[0]!;
+    const token = new URLSearchParams(new URL(String(mail.payload.ackUrl)).hash.split('?')[1]).get('token')!;
+    expect((await h.api('POST', '/v1/alerts/act', { body: { token, action: 'ack' } })).status).toBe(200);
+    const before = (await logOf(h, a.instanceId, 'low')).length;
+    for (let i = 0; i < 40; i++) await tick(h, a.instanceId, 60_000);
+    expect((await logOf(h, a.instanceId, 'low')).length).toBe(before);
+  }, 120_000);
+});
