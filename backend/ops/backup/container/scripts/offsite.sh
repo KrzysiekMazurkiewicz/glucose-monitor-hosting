@@ -183,6 +183,13 @@ offsite_missing_ids() {
     | .[] | .id | select(type == "string" and test("^[0-9a-fA-F]{64}$")) | select(. as $i | ($have | any(. == $i)) | not)' <<<"$1"
 }
 
+# Removes the temp packs a killed copy or prune left in private/tmp (restic deletes its own when it ends normally). Only files older than two
+# hours: a run that is still writing never has one that old. The directory is created here too, in case the host directory was cleaned.
+offsite_clean_tmp() {
+  mkdir -p "$PRIVATE/tmp" 2>/dev/null || true
+  find "$PRIVATE/tmp" -maxdepth 1 -type f -name 'restic-temp-pack-*' -mmin +120 -delete 2>/dev/null || true
+}
+
 # Records the size of repository B in bytes (restic stats reads the index only).
 offsite_repo_size() {
   local st size
@@ -201,6 +208,7 @@ offsite_sync() { # mode
   OFFSITE_COPIED=0
   OFFSITE_T0=$(date +%s)
   OFFSITE_ATTEMPT_UTC=$(now_utc)
+  offsite_clean_tmp
 
   kind=$(offsite_kind)
   case "$kind" in
@@ -331,6 +339,7 @@ offsite_forget() {
 offsite_prune() {
   local rc cls patch
   if ! b_enabled; then log "offsite: nothing to prune (the off-site copy is off)"; return 0; fi
+  offsite_clean_tmp
   rb unlock >/dev/null 2>&1 || true
   : >"$PRIVATE/last.err"
   rb_timed 5400 prune >>"$PRIVATE/last.err" 2>&1

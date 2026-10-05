@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -994,6 +994,57 @@ describe('offsite.sh: first use of B and the failures that must not be "fixed" w
 });
 
 describe('offsite.sh: tuning of the transfer', () => {
+  it('restic builds its temp packs on the disk of the container (private/tmp), not in the 64 MB /tmp tmpfs, and uploads over two connections', () => {
+    withLayout((L) => {
+      wrapRestic(L, `if ${toB('copy')}; then printf '%s' "$TMPDIR" > "$STUB_STATE/tmpdir"; fi`);
+      const res = run(L, 'backup.sh', ['scheduled']);
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      const tmp = join(L.ctl, 'private', 'tmp');
+      expect(stubFile(L, 'tmpdir')).toBe(tmp);
+      expect(existsSync(tmp)).toBe(true);
+      for (const l of onB(L)) expect(l, l).toContain(' -o rclone.connections=2 ');
+      expect(onB(L).find((l) => subOf(l) === 'copy')).toContain(' -o rclone.connections=2 --limit-upload 2048 copy ');
+      // calls to A keep restic's own temp directory: only the off-site repository needs the disk
+      for (const l of resticCalls(L).filter((x) => x.startsWith(`-r ${join(L.disk, 'restic')} `))) expect(l, l).not.toContain('rclone.connections');
+
+      writeFileSync(join(L.secrets, 'offsite.env'), 'OFFSITE_CONNECTIONS=4\n');
+      rmSync(join(L.stubState, 'snap-b.json'));
+      resetLog(L);
+      expect(run(L, 'backup.sh', ['scheduled']).status).toBe(0);
+      expect(onB(L).find((l) => subOf(l) === 'copy')).toContain(' -o rclone.connections=4 ');
+
+      for (const bad of ['0', 'many', '']) {
+        writeFileSync(join(L.secrets, 'offsite.env'), `OFFSITE_CONNECTIONS=${bad}\n`);
+        rmSync(join(L.stubState, 'snap-b.json'));
+        resetLog(L);
+        expect(run(L, 'backup.sh', ['scheduled']).status, bad).toBe(0);
+        expect(onB(L).find((l) => subOf(l) === 'copy'), bad).toContain(' -o rclone.connections=2 ');
+      }
+    });
+  });
+
+  it('temp packs older than two hours (left by a killed copy or prune) are removed at the start of a sync and of a prune; younger files and other names stay', () => {
+    withLayout((L) => {
+      const tmp = join(L.ctl, 'private', 'tmp');
+      mkdirSync(tmp, { recursive: true });
+      const old = new Date(Date.now() - 3 * 3600 * 1000);
+      const plant = () => {
+        for (const [name, when] of [['restic-temp-pack-111', old], ['restic-temp-pack-222', new Date()], ['unrelated-333', old]] as const) {
+          writeFileSync(join(tmp, name), 'x');
+          utimesSync(join(tmp, name), when, when);
+        }
+      };
+      plant();
+      setA(L, [snapOf(1, 5)]);
+      expect(sync(L).status).toBe(0);
+      expect(readdirSync(tmp).sort()).toEqual(['restic-temp-pack-222', 'unrelated-333']);
+      plant();
+      const pruned = run(L, 'offsite.sh', ['prune']);
+      expect(pruned.status, `${pruned.stdout}\n${pruned.stderr}`).toBe(0);
+      expect(readdirSync(tmp).sort()).toEqual(['restic-temp-pack-222', 'unrelated-333']);
+    });
+  });
+
   it('every write to B is throttled and kept inside the Drive limits, and the trash stays on whatever offsite.env says', () => {
     withLayout((L) => {
       wrapRestic(L, `if ${toB('copy')}; then env | grep '^RCLONE_' | grep -v '^RCLONE_CONFIG=' | LC_ALL=C sort > "$STUB_STATE/rclone-env"; fi`);

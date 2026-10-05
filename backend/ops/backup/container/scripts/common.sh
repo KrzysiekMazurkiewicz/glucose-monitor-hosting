@@ -36,7 +36,7 @@ export RESTIC_CACHE_DIR=${RESTIC_CACHE_DIR:-$PRIVATE/restic-cache}
 export RCLONE_CONFIG=${RCLONE_CONFIG:-$PRIVATE/rclone.conf}
 export PGPASSFILE=${PGPASSFILE:-$SECRETS/pgpass}
 
-mkdir -p "$STATE" "$REQ" "$WORKROOT" "$PRIVATE" "$RESTIC_CACHE_DIR" 2>/dev/null || true
+mkdir -p "$STATE" "$REQ" "$WORKROOT" "$PRIVATE" "$RESTIC_CACHE_DIR" "$PRIVATE/tmp" 2>/dev/null || true
 umask 077
 
 log() { printf '%s [%s] %s\n' "$(date -u +%FT%TZ)" "${LOG_TAG:-backup}" "$*"; }
@@ -71,11 +71,18 @@ ra() { TZ=UTC restic -r "$REPO_A" --password-file "$RESTIC_PASSWORD_FILE" "$@"; 
 # lock is a file that is created and then deleted (into the trash). Everything else is throttled with --limit-upload (KiB/s, default 2048,
 # 0 = unlimited) because the NAS also serves production traffic. The RCLONE_* values keep rclone inside the Drive API limits and make
 # "delete" mean "move to the trash"; they reach rclone because restic starts it as a child process. Each can be tuned in offsite.env.
+# TMPDIR: restic builds every pack (16 MiB) in a temp file before it uploads it, and with --limit-upload and several connections a queue of them
+# builds up. The root file system of the container is read-only and /tmp is a 64 MB tmpfs, which the first copy of a few hundred MB overflows
+# ("no space left on device", every hour), so the temp files go to private/tmp on the disk (offsite_clean_tmp removes leftovers of a killed run).
+# OFFSITE_CONNECTIONS (default 2; restic's own default is 5) keeps the uploads, and so the temp packs and the memory of rclone (a Drive upload
+# buffers one chunk per connection), small next to the 768 MB of the container; the throttled upload gains nothing from more.
 rb_run() { # timeout_s restic-args...
-  local tmo=$1 sub limit
+  local tmo=$1 sub limit conn
   local -a extra=()
   shift
   sub=${1:-}
+  conn=$(offsite_cfg OFFSITE_CONNECTIONS 2)
+  case "$conn" in ''|*[!0-9]*|0) conn=2 ;; esac
   case "$sub" in
     snapshots|cat|ls|stats) extra=(--no-lock) ;;
     *)
@@ -84,13 +91,13 @@ rb_run() { # timeout_s restic-args...
       [ "$limit" -eq 0 ] || extra=(--limit-upload "$limit")
       ;;
   esac
-  local -a cmd=(env TZ=UTC
+  local -a cmd=(env TZ=UTC "TMPDIR=$PRIVATE/tmp"
     "RCLONE_TPSLIMIT=$(offsite_cfg RCLONE_TPSLIMIT 8)"
     "RCLONE_DRIVE_CHUNK_SIZE=$(offsite_cfg RCLONE_DRIVE_CHUNK_SIZE 32M)"
     "RCLONE_FAST_LIST=$(offsite_cfg RCLONE_FAST_LIST true)"
     RCLONE_DRIVE_USE_TRASH=true
     "RCLONE_DRIVE_STOP_ON_UPLOAD_LIMIT=$(offsite_cfg RCLONE_DRIVE_STOP_ON_UPLOAD_LIMIT true)"
-    restic -r "$REPO_B" --password-file "$RESTIC_PASSWORD_FILE" ${extra[@]+"${extra[@]}"} "$@")
+    restic -r "$REPO_B" --password-file "$RESTIC_PASSWORD_FILE" -o "rclone.connections=$conn" ${extra[@]+"${extra[@]}"} "$@")
   if [ "$tmo" -gt 0 ]; then timeout -s INT -k 5m "$tmo" "${cmd[@]}"; else "${cmd[@]}"; fi
 }
 rb() { rb_run 0 "$@"; }
