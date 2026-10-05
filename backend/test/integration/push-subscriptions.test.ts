@@ -143,7 +143,11 @@ describe('PUT /v1/me/push-subscriptions', () => {
     const point = Buffer.from(VAPID_PUBLIC, 'base64url');
     const bent = Buffer.from(point);
     bent[64] = bent[64]! ^ 0x01; // ten sam punkt z jednym zmienionym bitem: spoza krzywej
-    const notPoints = ['B'.repeat(87), bent.toString('base64url'), Buffer.concat([Buffer.from([4]), Buffer.alloc(64)]).toString('base64url'), Buffer.concat([Buffer.from([2]), point.subarray(1)]).toString('base64url')];
+    const notPoints = [
+      'B'.repeat(87), bent.toString('base64url'), Buffer.concat([Buffer.from([4]), Buffer.alloc(64)]).toString('base64url'), Buffer.concat([Buffer.from([2]), point.subarray(1)]).toString('base64url'),
+      Buffer.concat([Buffer.from([4]), point.subarray(33, 65), point.subarray(1, 33)]).toString('base64url'), // x i y zamienione: nie leży na krzywej
+      Buffer.concat([Buffer.from([2]), point.subarray(1, 33)]).toString('base64url'), // punkt skompresowany, 33 bajty
+    ];
     for (const p256dh of notPoints) {
       const r = await h.api('PUT', '/v1/me/push-subscriptions', { token: u.token, body: sub(`${FCM}/a`, { keys: { p256dh, auth: 'k8JV6sjdbhAi1OTFoZ1qXg' } }) });
       expect(r.status, p256dh.slice(0, 20)).toBe(422);

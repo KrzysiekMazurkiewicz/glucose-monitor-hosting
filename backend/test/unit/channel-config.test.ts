@@ -74,3 +74,15 @@ describe('TWILIO_*: SMS is on only with a complete valid set', () => {
     expect(logged).toEqual([{ variables: ['PUBLIC_API_URL'], problem: 'invalid', fallback: 'APP_URL' }]);
   });
 });
+
+describe('Prawdziwe błędy konfiguracji nadal zatrzymują start (kanały opcjonalne są wyjątkiem, nie regułą; QA R2 / Q14)', () => {
+  const throws = (env: Record<string, string>) => {
+    try { loadConfig({ ...base, ...env }, undefined, () => undefined); return false; } catch { return true; }
+  };
+  it('za krótki JWT_SECRET, zła liczba skoków TRUST_PROXY i zły TELEGRAM_BOT_TOKEN rzucają; Telegram jest kanałem głównym i zostaje surowy jak w main', () => {
+    expect(throws({ JWT_SECRET: 'short' })).toBe(true);
+    expect(throws({ TRUST_PROXY: '1' })).toBe(true);
+    expect(throws({ TELEGRAM_BOT_TOKEN: 'not-a-token' })).toBe(true);
+    expect(throws({})).toBe(false);
+  });
+});

@@ -737,3 +737,118 @@ describe('R2 (IB2 x P15): odbiorca-właściciel a „odbiorcy idą za językiem 
     expect(rows.map((r) => [r.is_owner, r.locale])).toEqual([[true, null], [false, before]]); // właściciel idzie za kontem, Kamil zostaje przy dawnym języku
   });
 });
+
+describe('R2: scenariusze uzupełniające z drugiego przeglądu QA (Q4, Q6, Q9, Q14, Q17)', () => {
+  const FCM = 'https://fcm.googleapis.com/fcm/send';
+  const keys = () => ({ p256dh: generateVapidKeys().publicKey, auth: Buffer.from(randomUUID().replace(/-/g, ''), 'hex').subarray(0, 16).toString('base64url') });
+  const put = (hh: Harness, token: string, endpoint: string) => hh.api('PUT', '/v1/me/push-subscriptions', { token, body: { endpoint, keys: keys(), device: 'QA' } });
+  const del = (hh: Harness, token: string, endpoint: string) => hh.api('DELETE', '/v1/me/push-subscriptions', { token, body: { endpoint } });
+  const pushChannels = async (hh: Harness, accountId: string) => (await hh.ctx.db.query(`SELECT c.enabled FROM alert_channels c JOIN alert_recipients r ON r.id=c.recipient_id WHERE r.account_id=$1 AND c.kind='push'`, [accountId])).rows;
+  const deviceCount = async (hh: Harness, accountId: string) => (await hh.ctx.db.query('SELECT count(*)::int AS n FROM push_subscriptions WHERE account_id=$1', [accountId])).rows[0].n as number;
+  const smsPost = (hh: Harness, params: Record<string, string>) => hh.app.inject({
+    method: 'POST', url: '/v1/webhooks/twilio/sms', payload: new URLSearchParams(params).toString(),
+    headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-twilio-signature': twilioSignature(TEST_TWILIO_TOKEN, 'https://api.example.test/v1/webhooks/twilio/sms', params) },
+  });
+
+  it('Q17: 30 równoległych zapisów i usunięć urządzeń na jednym koncie nie wiesza się i kończy z kanałem push zgodnym z urządzeniami', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await h.signup();
+    const t0 = Date.now();
+    const ops = Array.from({ length: 30 }, (_, i) => (i % 3 === 2 ? del(h!, a.token, `${FCM}/n-${i - 1}`) : put(h!, a.token, `${FCM}/n-${i}`)));
+    const res = await Promise.all(ops);
+    expect(res.every((r) => r.status === 200 || r.status === 204)).toBe(true);
+    expect(Date.now() - t0).toBeLessThan(10_000);
+    expect((await pushChannels(h, a.accountId)).length).toBe((await deviceCount(h, a.accountId)) > 0 ? 1 : 0);
+  });
+
+  it('Q6: to samo żądanie SMS dwa razy NARAZ (Twilio ponawia szybko): jedna obsługa, jedno ack, drugie „duplicate”', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48600100200' } } })).status).toBe(201);
+    expect((await rules(h, a.token, a.q, onlyUrgentLow({ sms: true }))).status).toBe(200);
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    const reply = { MessageSid: 'SMconc1', From: '+48600100200', Body: '1' };
+    const [r1, r2] = await Promise.all([smsPost(h, reply), smsPost(h, reply)]);
+    expect([r1.statusCode, r2.statusCode]).toEqual([200, 200]);
+    expect((await h.ctx.db.query(`SELECT via FROM alert_events WHERE action='ack'`)).rows).toHaveLength(1);
+    expect((await h.ctx.db.query(`SELECT handled FROM sms_inbound WHERE provider_ref='SMconc1'`)).rows).toHaveLength(1);
+    expect((await h.ctx.db.query(`SELECT acked_by FROM alert_state WHERE instance_id=$1 AND rule='urgent_low'`, [a.instanceId])).rows[0].acked_by).toBe('Ola');
+  });
+
+  it('Q9: właściciel dodany jako odbiorca z innym zapisem adresu (wielkie litery, spacje) dostaje jeden list z linkiem; adres z plusem to INNY adres (osobny list)', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    const [local, domain] = a.email.split('@');
+    expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ja', channel: { kind: 'email', address: `  ${a.email.toUpperCase()} ` } } })).status).toBe(201);
+    expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Plus', channel: { kind: 'email', address: `${local}+alarmy@${domain}` } } })).status).toBe(201);
+    expect((await h.api('POST', `/v1/me/alerts/test${a.q}`, { token: a.token })).status).toBe(202);
+    await flushOutbox(h.ctx);
+    const to = h.mailer.sent.filter((m) => m.template === 'glucose_alert').map((m) => m.to.toLowerCase());
+    expect(to.filter((x) => x === a.email.toLowerCase())).toHaveLength(1);
+    expect(to.filter((x) => x === `${local}+alarmy@${domain}`.toLowerCase())).toHaveLength(1);
+    expect(String(h.mailer.sent.find((m) => m.template === 'glucose_alert' && m.to.toLowerCase() === a.email.toLowerCase())!.payload.ackUrl ?? '')).toMatch(/#\/alerts\/act\?token=/);
+  });
+
+  it('Q4: odbiorca z mg/dL przy instancji w mmol dostaje mg/dL, a właściciel z units=mmol przy instancji mg/dL dostaje mmol/L także w tytule push', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const mmol = await h.signup();
+    const r = await h.api('POST', '/v1/checkout', {
+      token: mmol.token, headers: { 'idempotency-key': randomUUID() },
+      body: { planId: 'trial-14d', subdomain: `qa${Math.random().toString(36).slice(2, 8)}`, apiSecret: 'free-secret-1234567', method: 'card', settings: { units: 'mmol' }, instanceSettings: { units: 'mmol' } },
+    });
+    expect(r.status).toBe(202);
+    await h.queue.drain();
+    await pollGlucose(h.ctx);
+    const q = `?subscriptionId=${r.json.subscriptionId}`;
+    expect((await h.api('PUT', `/v1/me/alerts${q}`, { token: mmol.token, body: { quiet: { enabled: false, start: '22:00', end: '07:00' } } })).status).toBe(200);
+    const ola = (await h.api('POST', '/v1/me/alerts/recipients', { token: mmol.token, body: { name: 'Ola', units: 'mg/dl', channel: { kind: 'email', address: 'ola@example.test' } } })).json.id as string;
+    await joinTelegram(h, mmol.token, '222', 'Ola', ola);
+    expect((await rules(h, mmol.token, q, onlyUrgentLow())).status).toBe(200);
+    await setReadings(h, r.json.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    expect(alarmsTo(h, '222')[0]!.text).toContain('52 mg/dL');
+    const b = await trial(h); // instancja w mg/dL
+    expect((await put(h, b.token, `${FCM}/units`)).status).toBe(200);
+    const owner = (await recipientsOf(h, b.token))[0].id as string;
+    expect((await h.api('PATCH', `/v1/me/alerts/recipients/${owner}`, { token: b.token, body: { units: 'mmol' } })).status).toBe(200);
+    expect((await rules(h, b.token, b.q, onlyUrgentLow({ sms: false, push: true }))).status).toBe(200);
+    await setReadings(h, b.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    expect(String(h.push.sent.find((p) => p.payload.kind === 'alert')!.payload.title)).toMatch(/2[.,]9 mmol\/L/);
+  });
+
+  it('Q14: błędny PUBLIC_API_URL przy poprawnym VAPID: push działa, a adres przycisków w powiadomieniu wraca do APP_URL', async () => {
+    h = await createHarness({ env: { PUSH_VAPID_PUBLIC_KEY: TEST_VAPID.publicKey, PUSH_VAPID_PRIVATE_KEY: TEST_VAPID.privateKey, PUSH_VAPID_SUBJECT: 'mailto:ops@example.test', PUBLIC_API_URL: 'api.example.test' } });
+    expect(h.config.publicApiUrl).toBe(h.config.appUrl.replace(/\/+$/, ''));
+    const a = await trial(h);
+    expect((await put(h, a.token, `${FCM}/cfg`)).status).toBe(200);
+    expect((await rules(h, a.token, a.q, onlyUrgentLow({ push: true }))).status).toBe(200);
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    expect(h.push.sent.find((p) => p.payload.kind === 'alert')!.payload.act).toBe(`${h.config.appUrl.replace(/\/+$/, '')}/v1/alerts/act`);
+  });
+
+  it('Q14: kanał push wyłączony błędną konfiguracją PO zarejestrowaniu urządzeń: alarm idzie Telegramem, panel mówi misconfigured, a push nie wychodzi', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await joinTelegram(h, a.token, '111', 'Kamil');
+    expect((await put(h, a.token, `${FCM}/cfg2`)).status).toBe(200);
+    // „restart z błędnym env”: push niedostępny, w configu zapisany problem
+    h.ctx.config.push = { publicKey: null, privateKey: null, subject: null };
+    h.ctx.config.channelIssues = { push: { problem: 'incomplete', variables: ['PUSH_VAPID_SUBJECT'] } };
+    const channels = (await h.api('GET', '/v1/me/alerts', { token: a.token })).json.channels;
+    expect(channels.push).toMatchObject({ available: false, misconfigured: true, publicKey: null, devices: 1 });
+    expect((await h.api('GET', '/v1/me/onboarding', { token: a.token })).json).toMatchObject({ pushPublicKey: null, channels: { push: false } });
+    expect((await rules(h, a.token, a.q, onlyUrgentLow({ email: true, push: true }))).status).toBe(200);
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    expect(alarmsTo(h, '111')).toHaveLength(1);
+    expect(h.push.sent).toHaveLength(0);
+  });
+});
