@@ -284,6 +284,26 @@ describe('offsite_classify: class of the last off-site failure', () => {
       rmSync(L.root, { recursive: true, force: true });
     }
   });
+
+  it('137 (`timeout` had to KILL the command after the grace period of its -k) is a timeout too, with the same precedence as 124', () => {
+    const L = layout();
+    try {
+      setLastErr(L, '');
+      expect(classify(L, '137')).toBe('timeout\n');
+      expect(classify(L, '124')).toBe('timeout\n');
+      for (const rc of ['1', '2', '130', '136', '138']) expect(classify(L, rc), rc).toBe('unknown\n');
+      setLastErr(L, 'dial tcp: lookup www.googleapis.com: no such host\n');
+      expect(classify(L, '137')).toBe('timeout\n');
+      expect(classify(L, '1')).toBe('network\n');
+      setLastErr(L, 'couldn\'t fetch token: invalid_grant\n');
+      expect(classify(L, '137')).toBe('auth_expired\n');
+      setLastErr(L, 'storageQuotaExceeded\n');
+      expect(classify(L, '137')).toBe('quota_exceeded\n');
+      expect(classify(L, '12')).toBe('repo_password\n');
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('offsite_kind: which off-site backend is configured', () => {
@@ -1078,6 +1098,19 @@ describe('offsite.sh: the calls on B that only read have a limit of their own', 
       expect(subsOnB(L)).not.toContain('copy');
       expect(mf(L).offsite).toMatchObject({ failure_class: 'timeout' });
       expect(lockFree(L)).toBe(true);
+    });
+  });
+
+  it('a read that `timeout` had to KILL (exit 137 after the grace period) is the class timeout as well, and on the very first use it does not fall through to an init', () => {
+    withLayout((L) => {
+      setA(L, [snapOf(1, 5)]);
+      // every `timeout` of the scripts reports the KILL
+      writeExec(join(L.stubs, 'timeout'), '#!/bin/bash\nexit 137\n');
+      const res = sync(L);
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(mf(L).components.offsite).toMatchObject({ status: 'error' });
+      expect(mf(L).offsite).toMatchObject({ failure_class: 'timeout' });
+      expect(subsOnB(L)).toEqual([]);
     });
   });
 
