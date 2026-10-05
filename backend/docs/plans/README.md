@@ -8,6 +8,8 @@ Plany nie są zatwierdzoną specyfikacją. Każdy zestaw wchodzi do realizacji d
 
 `PROMPTY-CLAUDE-CODE-v3.md`: pakiet promptów właściciela (wersja 3, 5.10.2026, stan na commit 5edecda): blok wspólny z kierunkiem produktu (rynki Europa → USA, angielski jako baza, jednostka i region per osoba, hosting zewnętrzny) i zasadami pracy, szesnaście zadań P1–P16 z kryteriami akceptacji oraz tabela kolejności i zależności. **To jest zlecenie, z którego wynikają plany w tym katalogu.** Lider i każdy nowy agent czytają go przed planami: lepszy punkt startu niż skompaktowana pamięć sesji. Plany agentów uszczegóławiają prompty; przy sprzeczności pytanie idzie do właściciela, a do tego czasu obowiązuje prompt.
 
+`HANDOFF-2026-10-05.md`: stan prac i decyzje właściciela z 5.10.2026 (fakty o produkcie, siedem obowiązujących decyzji, tabela stanu zadań, zasady pracy z liderem, kolejne kroki). Przy sprzeczności z planami agentów obowiązuje handoff, a po nim pakiet promptów. Uwaga z handoffu: raport, który wyglądał na wykonanie P1, dotyczył P11; P1 nie został rozpoczęty.
+
 Stan realizacji względem tabeli z pakietu (5.10.2026): P11 w implementacji (wariant P11-GD, patrz niżej), P14 ma plan zbiorczy i czeka na „ok”, P13 i P16 mają plany agentów. Pozostałe (P2, P15, P4, P1, P3, P9, P12, P5, P8, P6, P7, P10) nie zostały jeszcze rozpoczęte.
 
 ## Jak to czytać
