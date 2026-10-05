@@ -73,3 +73,12 @@ Automated checks do not replace a manual screen-reader pass (not done).
 
 `src/i18n/locales/{en,pl,de}.json` (identical key sets, typed keys). English is the default; PL/DE by stored choice, `?lang=` or a matching browser language.
 ES/FR/NL are listed in the language menu as "soon" (disabled).
+Language-prefixed public pages: `/en`, `/pl`, `/de` (landing) and `/<lang>/migrate` switch the UI language and are the hreflang targets; the unprefixed paths are the `x-default`.
+
+## Landing page per market (P1)
+
+`src/features/landing/market.ts` derives the visitor's market from a country code: glucose unit of the examples (mmol/L for UK, IE, CZ, SK, NL, Nordics, CA), devices named first (Libre in the EU, Dexcom G7 in the US), the alarm channel in the example (Telegram for PL/DE/UA/CZ/SK, push + SMS elsewhere), the school section (PL school pack, US DMMP / 504, UK IHP), the tax line and the regional disclaimer (EU "not a medical device", US "general wellness").
+The country comes from, in order: `?country=XX` / the "Prices for" picker (stored as `gh-country`), `suggestedCountry` of `GET /v1/plans` (CF-IPCountry), the browser languages, the UI language. Texts a lawyer must approve are listed in `src/features/landing/legalReview.ts` and tagged `data-legal-review` in the DOM.
+Feature cards come from the same catalogue as the account menu and the plans (`src/features/landing/catalog.ts`); the only "coming soon" modules are ICE card, Medication & readings, Modes and Integrations.
+The price block uses a 5-minute cache (`src/features/pricing/plansCache.ts`, memory + `localStorage`); when the API fails it shows the last known prices (or the bundled snapshot `lastKnownPlans.ts` on a first visit) with a note and a retry, never an error. `VITE_LAUNCHED=true` removes the "test prices" note.
+SEO: `src/seo/useSeo.ts` sets title, description, canonical and hreflang per page; `vite build` emits `sitemap.xml` and `robots.txt` (`src/seo/sitemapPlugin.ts`, origin from `VITE_SITE_URL`, default `https://<VITE_DOMAIN>`). `/migrate` is the "move from Heroku / Railway / Fly.io / Render / 10BE" page (EN/PL/DE).

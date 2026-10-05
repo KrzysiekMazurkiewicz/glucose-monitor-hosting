@@ -32,6 +32,19 @@ export function suggestCurrency(countryHeader: string | undefined, acceptLanguag
   return 'EUR';
 }
 
+/**
+ * Kraj odwiedzającego dla strony głównej (P1): ISO 3166-1 alpha-2 z CF-IPCountry (XX i T1 jak brak), inaczej pierwszy region
+ * z Accept-Language (`pl-PL` → PL, `en-GB` → GB), inaczej null. Tylko podpowiedź do treści per rynek (jednostka w przykładach,
+ * urządzenia, sekcja szkolna, zastrzeżenie); front może ją zmienić. Nic nie zapisujemy.
+ */
+export function suggestCountry(countryHeader: string | undefined, acceptLanguage: string | undefined): string | null {
+  const cc = countryHeader?.trim().toUpperCase() ?? '';
+  if (/^[A-Z]{2}$/.test(cc) && cc !== 'XX' && cc !== 'T1') return cc;
+  const lang = acceptLanguage?.toLowerCase() ?? '';
+  const m = /[a-z]{2}-([a-z]{2})\b/.exec(lang);
+  return m ? m[1]!.toUpperCase() : null;
+}
+
 function currencyForCountry(raw: string | undefined): Currency | null {
   const cc = raw?.trim().toUpperCase() ?? '';
   // XX = nieznany kraj (Cloudflare), T1 = Tor. Jak brak nagłówka: Accept-Language, potem EUR.

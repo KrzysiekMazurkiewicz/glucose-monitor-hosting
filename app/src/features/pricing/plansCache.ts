@@ -1,0 +1,113 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { isAbort, toProblem } from '@/api/problem';
+import { useApi } from '@/api/context';
+import type { GlucoApi } from '@/api/ports';
+import type { PlansCatalogDto, ProblemDetails } from '@/api/types';
+import { local, readJson, writeJson } from '@/lib/storage';
+import { LAST_KNOWN_PLANS } from './lastKnownPlans';
+
+/**
+ * Price block that never shows an error instead of prices (P1).
+ * GET /v1/plans is cached for 5 minutes (memory + localStorage, same TTL as the backend's Cache-Control). A failed fetch
+ * (network, 429, 5xx) falls back to the last successful answer, however old, and finally to the bundled snapshot.
+ * `source` tells the UI whether to add "last known prices" – the catalogue itself is always there.
+ */
+export const PLANS_CACHE_KEY = 'gh-plans-cache';
+export const PLANS_TTL_MS = 5 * 60_000;
+
+export type PlansSource = 'live' | 'cache' | 'stale' | 'bundled';
+
+export interface CachedPlans {
+  at: number;
+  data: PlansCatalogDto;
+}
+
+export interface PlansResult {
+  data: PlansCatalogDto;
+  source: PlansSource;
+  /** the problem that made us fall back ('stale' / 'bundled'); undefined for 'live' and 'cache' */
+  error?: ProblemDetails;
+}
+
+let memory: CachedPlans | null = null;
+
+export function readCachedPlans(): CachedPlans | null {
+  if (memory) return memory;
+  const stored = readJson<CachedPlans>(local(), PLANS_CACHE_KEY);
+  if (stored && typeof stored.at === 'number' && stored.data && Array.isArray(stored.data.items)) {
+    memory = stored;
+    return stored;
+  }
+  return null;
+}
+
+export function writeCachedPlans(data: PlansCatalogDto, now: number = Date.now()): void {
+  memory = { at: now, data };
+  writeJson(local(), PLANS_CACHE_KEY, memory);
+}
+
+/** tests and the mock menu reset the catalogue between scenarios */
+export function clearCachedPlans(): void {
+  memory = null;
+  try {
+    local()?.removeItem(PLANS_CACHE_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function isFresh(c: CachedPlans | null, now: number = Date.now()): c is CachedPlans {
+  return !!c && now - c.at >= 0 && now - c.at < PLANS_TTL_MS;
+}
+
+/**
+ * The catalogue, from the freshest source that answers. `force` skips the fresh-cache shortcut (the "retry" button).
+ * Never rejects: an abort is re-thrown so callers can ignore it, everything else degrades to a cached or bundled catalogue.
+ */
+export async function loadPlans(api: Pick<GlucoApi, 'getPlans'>, o: { signal?: AbortSignal; force?: boolean; now?: () => number } = {}): Promise<PlansResult> {
+  const now = o.now ?? Date.now;
+  const cached = readCachedPlans();
+  if (!o.force && isFresh(cached, now())) return { data: cached.data, source: 'cache' };
+  try {
+    const data = await api.getPlans({ signal: o.signal });
+    writeCachedPlans(data, now());
+    return { data, source: 'live' };
+  } catch (e) {
+    if (isAbort(e)) throw e;
+    const error = toProblem(e);
+    if (cached) return { data: cached.data, source: 'stale', error };
+    return { data: LAST_KNOWN_PLANS, source: 'bundled', error };
+  }
+}
+
+export type PlansState =
+  | { status: 'loading'; result: PlansResult | undefined }
+  | { status: 'ready'; result: PlansResult };
+
+/** React hook over `loadPlans`: ready as soon as any source answers; `reload()` forces a network fetch. */
+export function useCachedPlans() {
+  const api = useApi();
+  const [state, setState] = useState<PlansState>({ status: 'loading', result: undefined });
+  const [tick, setTick] = useState(0);
+  const forced = useRef(false);
+  useEffect(() => {
+    const ctl = new AbortController();
+    const force = forced.current;
+    forced.current = false;
+    loadPlans(api, { signal: ctl.signal, force }).then(
+      (result) => {
+        if (!ctl.signal.aborted) setState({ status: 'ready', result });
+      },
+      () => {
+        /* aborted – a newer request owns the state */
+      },
+    );
+    return () => ctl.abort();
+  }, [api, tick]);
+  const reload = useCallback(() => {
+    forced.current = true;
+    setState((s) => ({ status: 'loading', result: s.result }));
+    setTick((t) => t + 1);
+  }, []);
+  return { ...state, reload };
+}
