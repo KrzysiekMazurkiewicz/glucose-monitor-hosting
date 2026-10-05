@@ -16,10 +16,26 @@ import { useMarket } from './useMarket';
 /** services people move from – names, not claims about them */
 export const MIGRATE_FROM = ['Heroku', 'Railway', 'Fly.io', 'Render', '10BE'] as const;
 
+/** a translated sentence with an `{{email}}` placeholder: the address is a component (wraps safely on narrow phones), so the sentence is split around it */
+function WithEmail({ text }: { text: string }) {
+  const [before = '', after = ''] = text.split('\u0000');
+  return (
+    <>
+      {before}
+      <a href={`mailto:${config.supportEmail}`}><EmailAddress email={config.supportEmail} /></a>
+      {after}
+    </>
+  );
+}
+
 /**
  * "Move from Heroku / Railway / Fly.io / Render / 10BE" (P1 §4): the SEO landing for people whose free tier is ending.
- * It describes the move as it works today – a fresh instance here, the history imported by our team during beta,
- * uploaders switched by the customer – nothing is promised as a button that does not exist.
+ * It describes the move as it works today – a fresh instance here, our help with the history import during beta,
+ * uploaders switched by the customer – nothing is promised as a button or a form that does not exist.
+ *
+ * TODO(owner): the final wording is waiting for the owner's decision on (1) how the export is handed over safely – step 2 only says
+ * "we will describe it after you get in touch", on purpose no MongoDB connection string is requested in a page text – and
+ * (2) the "we help with the import" promise (steps 2 and 3, the time block, FAQ 9). All of it is marked `data-legal-review`.
  */
 export function MigratePage() {
   const { t } = useTranslation();
@@ -31,8 +47,6 @@ export function MigratePage() {
   const steps = [1, 2, 3, 4] as const;
   const keep = [1, 2, 3, 4, 5, 6] as const;
   const lose = [1, 2, 3] as const;
-  // the e-mail address is a component (wraps safely on narrow phones), so the sentence is split around its placeholder
-  const [supportBefore = '', supportAfter = ''] = t('mig_support', { email: '\u0000' }).split('\u0000');
   return (
     <div className="pb-16 sm:pb-[72px]" data-testid="migrate-page">
       <section className="wrap flex flex-col gap-6 pb-12 pt-12 sm:pt-16">
@@ -64,7 +78,7 @@ export function MigratePage() {
             <li key={n} className="flex flex-col gap-3 bg-surface p-7">
               <span aria-hidden="true" className="font-mono text-[0.8rem] text-primary">0{n}</span>
               <h3 className="m-0 text-[1.15rem] font-bold tracking-[-0.02em]">{tl(t, `mig_s${n}_h`)}</h3>
-              <p className="m-0 text-[0.95rem] leading-[1.55] text-muted">{tl(t, `mig_s${n}_p`)}</p>
+              <p className="m-0 text-[0.95rem] leading-[1.55] text-muted">{n === 2 ? <WithEmail text={t('mig_s2_p', { email: '\u0000' })} /> : tl(t, `mig_s${n}_p`)}</p>
             </li>
           ))}
         </ol>
@@ -106,9 +120,7 @@ export function MigratePage() {
             <ArrowRight aria-hidden="true" className="h-5 w-5 transition-transform group-hover:translate-x-0.5" />
           </Link>
         </div>
-        <p className="m-0 text-[0.95rem] text-muted">
-          {supportBefore}<a href={`mailto:${config.supportEmail}`}><EmailAddress email={config.supportEmail} /></a>{supportAfter}
-        </p>
+        <p className="m-0 text-[0.95rem] text-muted"><WithEmail text={t('mig_support', { email: '\u0000' })} /></p>
         <Disclaimer market={market} />
       </section>
     </div>

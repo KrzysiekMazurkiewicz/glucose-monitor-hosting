@@ -15,11 +15,11 @@ test.describe('landing page per market', () => {
     }
   });
 
-  test('the only "coming soon" tiles are ICE, medication, modes, integrations; alarms, sharing, school and reports are feature cards', async ({ page }) => {
+  test('the only "coming soon" tile is Integrations (what the account menu marks soon); ICE card, medication, modes, alarms, sharing, school and reports are feature cards', async ({ page }) => {
     await page.goto('/en');
     const soon = page.getByTestId('coming-soon');
-    await expect(soon.locator('h4')).toHaveText(['ICE card', 'Medication & readings', 'Modes', 'Integrations']);
-    for (const k of ['alerts', 'share', 'school', 'reports', 'shifts', 'today']) await expect(page.getByTestId(`module-${k}`)).toBeVisible();
+    await expect(soon.locator('h4')).toHaveText(['Integrations']);
+    for (const k of ['alerts', 'share', 'school', 'reports', 'shifts', 'today', 'ice', 'meds', 'modes']) await expect(page.getByTestId(`module-${k}`)).toBeVisible();
   });
 
   test('?country=GB shows mmol/L examples and the IHP school section; ?country=US shows Dexcom first and the wellness disclaimer', async ({ page }) => {

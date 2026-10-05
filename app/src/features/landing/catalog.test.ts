@@ -1,13 +1,35 @@
+import type { RouteObject } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import type { PlanDto } from '@/api/types';
+import { NAV_GROUPS } from '@/features/dashboard/AccountNav';
 import { LAST_KNOWN_PLANS } from '@/features/pricing/lastKnownPlans';
 import { screenFeatureKey } from '@/features/entitlements/screenCatalog';
-import { FORMERLY_SOON_NOW_LIVE, MODULE_ICONS, PERSONAS, SOON, availableModules, landingModules, planBadgeFor, soonModules } from './catalog';
+import { routes } from '@/router';
+import { FORMERLY_SOON_NOW_LIVE, MODULE_ICONS, PERSONAS, availableModules, landingModules, planBadgeFor, soonModules } from './catalog';
 
-describe('landing feature catalogue (P1 §1: one source, "soon" only for what does not work)', () => {
-  it('"soon" is exactly ICE card, Medication & readings, Modes and Integrations', () => {
-    expect([...SOON].sort()).toEqual(['ice', 'integrations', 'meds', 'modes']);
-    expect(soonModules().map((m) => m.key).sort()).toEqual(['ice', 'integrations', 'meds', 'modes']);
+/** every full path the router declares, e.g. 'dashboard/ice' (a layout route without a path adds nothing) */
+function declaredPaths(list: readonly RouteObject[], parent = ''): string[] {
+  return list.flatMap((r) => {
+    const own = r.path ? [parent, r.path].filter(Boolean).join('/') : parent;
+    return [...(r.path ? [own] : []), ...declaredPaths(r.children ?? [], own)];
+  });
+}
+
+describe('landing feature catalogue (one source: the account menu; "soon" only for what has no page yet)', () => {
+  it('"soon" is whatever the account menu marks soon – today only Integrations; ICE card, Medication & readings and Modes work', () => {
+    const fromMenu = NAV_GROUPS.flatMap((g) => g.items).filter((i) => i.soon).map((i) => i.k);
+    expect(soonModules().map((m) => m.key)).toEqual(fromMenu);
+    expect(fromMenu).toEqual(['integrations']);
+    const available = availableModules().map((m) => m.key);
+    for (const k of ['ice', 'meds', 'modes']) expect(available, k).toContain(k);
+  });
+
+  it('a module is "soon" exactly when the router has no page of its own for it (only the preview route), so a working screen can never be "soon"', () => {
+    const paths = new Set(declaredPaths(routes));
+    for (const m of landingModules()) {
+      const hasOwnPage = paths.has(m.to.replace(/^\//, ''));
+      expect(hasOwnPage, `${m.key}: own page under ${m.to}`).toBe(!m.soon);
+    }
   });
 
   it('every module of the account menu is on the page, as available or as soon, never twice', () => {

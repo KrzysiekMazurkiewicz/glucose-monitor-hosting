@@ -11,9 +11,9 @@ describe('market model of the landing page (P1)', () => {
     for (const cc of ['GB', 'CZ', 'SK', 'NL', 'CA']) expect(marketFor(cc).units, cc).toBe('mmol/l');
     for (const cc of ['DE', 'US', 'PL', 'FR', 'ES', 'UA']) expect(marketFor(cc).units, cc).toBe('mg/dl');
   });
-  it('US and Canada: us-east region, USD, push + SMS, Dexcom first, net prices, wellness disclaimer; US gets the DMMP / 504 section', () => {
+  it('US and Canada: us-east region, USD, e-mail alarm example, Dexcom first, net prices, wellness disclaimer; US gets the DMMP / 504 section', () => {
     const us = marketFor('US');
-    expect(us).toMatchObject({ region: 'us-east', currency: 'USD', channel: 'push_sms', schoolDoc: 'us', taxRule: 'us', disclaimer: 'us' });
+    expect(us).toMatchObject({ region: 'us-east', currency: 'USD', channel: 'email', schoolDoc: 'us', taxRule: 'us', disclaimer: 'us' });
     expect(us.devices[0]).toMatch(/Dexcom G7/);
     expect(marketFor('CA')).toMatchObject({ region: 'us-east', schoolDoc: 'generic', disclaimer: 'us' });
   });
@@ -26,9 +26,9 @@ describe('market model of the landing page (P1)', () => {
     for (const cc of ['DE', 'CZ', 'NL', 'FR', 'NO', 'EU']) expect(currencyForCountry(cc), cc).toBe('EUR');
     for (const cc of ['US', 'CA', 'UA', 'OTHER']) expect(currencyForCountry(cc), cc).toBe('USD');
   });
-  it('Telegram is shown only where real users use it (PL, DE, UA, CZ, SK); everywhere else push + SMS', () => {
+  it('Telegram is shown only where real users use it (PL, DE, UA, CZ, SK); everywhere else the e-mail alarm – the only other channel the product has (no push, no SMS)', () => {
     for (const cc of ['PL', 'DE', 'UA', 'CZ', 'SK']) expect(marketFor(cc).channel, cc).toBe('telegram');
-    for (const cc of ['GB', 'FR', 'ES', 'NL', 'US', 'CA', 'EU', 'OTHER']) expect(marketFor(cc).channel, cc).toBe('push_sms');
+    for (const cc of ['GB', 'FR', 'ES', 'NL', 'US', 'CA', 'EU', 'OTHER']) expect(marketFor(cc).channel, cc).toBe('email');
   });
   it('unknown input falls back to the generic European market', () => {
     expect(marketFor(null).country).toBe('EU');

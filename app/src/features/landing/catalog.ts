@@ -5,13 +5,12 @@ import { lowestPlanForFeature, type FeaturePlan } from '@/features/entitlements/
 
 /**
  * What the landing page says the product does – from the same catalogue the account menu and the plans use
- * (screenCatalog + GET /v1/plans), so a feature can never be "coming soon" on the site while it works in the panel.
+ * (NAV_GROUPS + screenCatalog + GET /v1/plans), so a feature can never be "coming soon" on the site while it works in the panel.
  *
- * `SOON` is the only list of not-yet-working modules the site may show (P1 §1: ICE card, Medication & readings, Modes,
- * Integrations). Everything else that has a menu row is presented as available. When a module here starts working,
- * remove it from SOON – `catalog.test.ts` fails if a module is both "soon" and included in a sold plan's screens.
+ * "Coming soon" is whatever the account menu marks `soon` (today only Integrations): such a row opens a preview instead of a
+ * working screen. The site keeps no list of its own. `catalog.test.ts` ties the flag to the router: a module is "soon" exactly
+ * when the router has no page of its own for it, so a module that gets its page cannot stay "soon" on the site.
  */
-export const SOON: readonly string[] = ['ice', 'meds', 'modes', 'integrations'];
 
 /** menu rows that are not product features (always on, no feature key) */
 const NOT_A_FEATURE = new Set(['start', 'people', 'billing']);
@@ -40,6 +39,7 @@ export interface LandingModule {
   key: string;
   group: string;
   featureKey: string;
+  /** the account menu marks the row `soon`: it opens a preview, not a working screen */
   soon: boolean;
   /** AAPS is built only in the eu-central region (flag per region, P14) */
   euOnly: boolean;
@@ -50,7 +50,7 @@ export interface LandingModule {
 export function landingModules(): LandingModule[] {
   return screenRows(NAV_GROUPS)
     .filter((r) => !NOT_A_FEATURE.has(r.navKey))
-    .map((r) => ({ key: r.navKey, group: r.group, featureKey: featureKeyForNav(r.navKey) ?? '', soon: SOON.includes(r.navKey), euOnly: r.navKey === 'aaps', to: r.to }));
+    .map((r) => ({ key: r.navKey, group: r.group, featureKey: featureKeyForNav(r.navKey) ?? '', soon: r.soon, euOnly: r.navKey === 'aaps', to: r.to }));
 }
 
 export function availableModules(): LandingModule[] {

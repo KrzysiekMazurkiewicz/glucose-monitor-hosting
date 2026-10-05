@@ -1,4 +1,4 @@
-import { ArrowRight, Bell, Check, Clock, Database, MessageCircle, Moon, Smartphone, Users } from 'lucide-react';
+import { ArrowRight, Check, Clock, Database, Mail, MessageCircle, Moon, Users } from 'lucide-react';
 import { useEffect, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
@@ -58,7 +58,7 @@ function HeroVisual({ market }: { market: Market }) {
   const g = (mgdl: number) => exampleGlucose(mgdl, market.units, lang);
   const unit = unitLabel(market.units);
   const delta = (mgdl: number) => `+${g(mgdl)} ${unit}`;
-  const channel = market.channel === 'telegram' ? t('la_channel_telegram') : t('la_channel_push');
+  const channel = market.channel === 'telegram' ? t('la_channel_telegram') : t('la_channel_email');
   return (
     <div role="img" aria-label={t('l2_vis_label')} className="relative min-w-0 pb-[70px] lg:flex-[1_1_560px]">
       <div className="overflow-hidden rounded-xl border border-border bg-surface shadow-[0_40px_80px_-40px_rgba(20,32,30,0.45)] sm:mr-[110px]">
@@ -158,9 +158,9 @@ function HeroVisual({ market }: { market: Market }) {
         <span className="pb-4 text-center text-[0.65rem] font-bold uppercase tracking-[0.06em] text-[#0E6B5E]">{t('l2_vis_clock')}</span>
       </div>
 
-      {/* alarm notification, on the channel this market uses */}
+      {/* alarm notification, on the channel this market uses (Telegram or e-mail – the two the product has) */}
       <div aria-hidden="true" className="absolute bottom-4 left-0 flex w-[240px] flex-col gap-1.5 rounded-2xl border border-border bg-surface p-3.5 shadow-[0_20px_40px_-20px_rgba(20,32,30,0.4)] lg:-left-4">
-        <span className="inline-flex items-center gap-1.5 text-[0.7rem] font-bold text-info">{market.channel === 'telegram' ? <MessageCircle className="h-3.5 w-3.5" /> : <Bell className="h-3.5 w-3.5" />}{channel}</span>
+        <span className="inline-flex items-center gap-1.5 text-[0.7rem] font-bold text-info">{market.channel === 'telegram' ? <MessageCircle className="h-3.5 w-3.5" /> : <Mail className="h-3.5 w-3.5" />}{channel}</span>
         <span className="text-[0.95rem] font-extrabold" data-testid="hero-alarm">{t('l2_vis_alarm_p', { name: names[0], value: exampleGlucoseWithUnit(EX.low, market.units, lang) })}</span>
         <span className="text-[0.75rem] text-muted">{t('l2_vis_alarm_n')}</span>
       </div>
@@ -192,7 +192,10 @@ function ModuleChip({ k, label }: { k: string; label: string }) {
   );
 }
 
-/** "How an alarm looks": the same alarm as a Telegram message or as a push notification + SMS, in the market's unit */
+/**
+ * "How an alarm looks", in the market's unit and on a channel the product really has: a Telegram message with its buttons
+ * (on-call shifts and "I'm on it" live there), or an e-mail (the account's alarm e-mail). Push and SMS are not shown until they exist.
+ */
 function AlarmExample({ market }: { market: Market }) {
   const { t, i18n } = useTranslation();
   const lang = i18n.language;
@@ -203,37 +206,39 @@ function AlarmExample({ market }: { market: Market }) {
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]" data-testid="alarm-example" data-channel={market.channel}>
       <figure className="m-0 flex flex-col gap-3 rounded-[22px] border border-border bg-surface p-5 sm:p-6" aria-labelledby="alarm-ex-cap">
         <span className="inline-flex items-center gap-1.5 text-[0.8rem] font-bold text-muted">
-          {telegram ? <MessageCircle aria-hidden="true" className="h-4 w-4 text-info" /> : <Bell aria-hidden="true" className="h-4 w-4 text-info" />}
-          {telegram ? t('la_channel_telegram') : t('la_channel_push')}
+          {telegram ? <MessageCircle aria-hidden="true" className="h-4 w-4 text-info" /> : <Mail aria-hidden="true" className="h-4 w-4 text-info" />}
+          {telegram ? t('la_channel_telegram') : t('la_channel_email')}
           <span aria-hidden="true">·</span>
           <span className="font-mono text-[0.75rem]">02:14</span>
         </span>
         <div className={cn('flex flex-col gap-2 rounded-2xl p-4 text-[0.95rem] leading-snug', telegram ? 'rounded-tl-md bg-surface2' : 'border border-border bg-background')}>
           <span className="text-[0.75rem] font-bold uppercase tracking-[0.06em] text-bad">{config.brand}</span>
           <span className="font-semibold" data-testid="alarm-message">{msg}</span>
-          <div className="mt-1 flex flex-wrap gap-2" aria-hidden="true">
-            <span className={cn(buttonVariants({ size: 'sm' }), 'pointer-events-none min-h-[36px] px-3 text-[0.85rem]')}><Check className="h-4 w-4" />{t('la_onit')}</span>
-            <span className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'pointer-events-none min-h-[36px] px-3 text-[0.85rem]')}>{t('la_snooze')}</span>
-          </div>
+          {telegram ? (
+            <div className="mt-1 flex flex-wrap gap-2" aria-hidden="true">
+              <span className={cn(buttonVariants({ size: 'sm' }), 'pointer-events-none min-h-[36px] px-3 text-[0.85rem]')}><Check className="h-4 w-4" />{t('la_onit')}</span>
+              <span className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'pointer-events-none min-h-[36px] px-3 text-[0.85rem]')}>{t('la_snooze')}</span>
+            </div>
+          ) : (
+            <span className="text-[0.85rem] text-muted" data-testid="alarm-email-note">{t('la_email_note')}</span>
+          )}
         </div>
-        {telegram ? null : (
-          <div className="flex items-start gap-2 rounded-xl border border-dashed border-border px-3 py-2 text-[0.85rem] text-muted">
-            <Smartphone aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
-            <span><b className="text-foreground">{t('la_channel_sms')}:</b> {msg} {t('la_sms_reply')}</span>
+        {telegram ? (
+          <div className="flex items-center gap-2 rounded-xl bg-ok-bg px-3 py-2 text-[0.85rem] font-semibold text-ok">
+            <Check aria-hidden="true" className="h-4 w-4 shrink-0" />
+            {t('la_taken', { who: t('l2_vis_p2') })}
           </div>
-        )}
-        <div className="flex items-center gap-2 rounded-xl bg-ok-bg px-3 py-2 text-[0.85rem] font-semibold text-ok">
-          <Check aria-hidden="true" className="h-4 w-4 shrink-0" />
-          {t('la_taken', { who: t('l2_vis_p2') })}
-        </div>
+        ) : null}
         <figcaption id="alarm-ex-cap" className="text-[0.78rem] text-muted">{t('la_note')}</figcaption>
       </figure>
       <div className="flex flex-col justify-center gap-4">
-        <p className="m-0 text-[1.05rem] leading-[1.55] text-muted">{t('la_p')}</p>
-        <p className="m-0 flex items-start gap-2 text-[0.95rem] font-semibold"><Users aria-hidden="true" className="mt-1 h-4 w-4 shrink-0 text-primary" />{t('la_escalation')}</p>
+        <p className="m-0 text-[1.05rem] leading-[1.55] text-muted">{t(telegram ? 'la_p' : 'la_p_email')}</p>
+        {telegram ? (
+          <p className="m-0 flex items-start gap-2 text-[0.95rem] font-semibold"><Users aria-hidden="true" className="mt-1 h-4 w-4 shrink-0 text-primary" />{t('la_escalation')}</p>
+        ) : null}
         <div className="flex flex-wrap gap-2">
           <ModuleChip k="alerts" label={t('an_alerts')} />
-          <ModuleChip k="shifts" label={t('an_shifts')} />
+          {telegram ? <ModuleChip k="shifts" label={t('an_shifts')} /> : null}
         </div>
       </div>
     </div>
@@ -489,6 +494,8 @@ export function Landing() {
             <div key={k} className="flex flex-col gap-2">
               <h3 className="m-0 text-[1.05rem] font-bold">{tl(t, `${k}_h`)}</h3>
               <p className="m-0 text-[0.9rem] leading-[1.55] text-muted">{tl(t, `${k}_p`)}</p>
+              {/* the US / Canada region is not open: the waiting list is the way in (approved regions model) */}
+              {k === 'lm_region_us' ? <Link to="/waitlist" className="self-start text-[0.9rem] font-semibold" data-testid="trust-waitlist">{t('cta_waitlist')}</Link> : null}
             </div>
           ))}
         </div>

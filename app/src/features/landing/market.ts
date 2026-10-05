@@ -10,8 +10,11 @@ import { localeOf } from '@/config';
 
 export type Region = 'eu-central' | 'us-east';
 export type Units = 'mg/dl' | 'mmol/l';
-/** which channel the "how an alarm looks" example shows: Telegram where it is common, push + SMS elsewhere (Telegram is never the default) */
-export type AlarmChannel = 'telegram' | 'push_sms';
+/**
+ * which channel the "how an alarm looks" example shows: Telegram where it is common, e-mail elsewhere (Telegram is never the default).
+ * Only channels the product has: push and SMS join this list when the channel layer (P15) ships them.
+ */
+export type AlarmChannel = 'telegram' | 'email';
 export type SchoolDoc = 'pl' | 'us' | 'uk' | 'generic';
 export type TaxRule = 'eu' | 'uk' | 'us' | 'none';
 export type DisclaimerKind = 'eu' | 'us';
@@ -39,7 +42,7 @@ const EU_NONEURO = new Set(['BG', 'CZ', 'DK', 'HU', 'RO', 'SE']);
 const EEA_EXTRA = new Set(['NO', 'IS', 'LI']);
 /** markets that count glucose in mmol/L (P13 §5; DE is a question there, the landing shows mg/dL) */
 const MMOL = new Set(['GB', 'IE', 'CZ', 'SK', 'NL', 'DK', 'SE', 'NO', 'FI', 'CA', 'AU', 'NZ', 'CH']);
-/** Telegram is the alarm channel real beta users rely on in these countries; elsewhere the example shows push + SMS */
+/** Telegram is the alarm channel real beta users rely on in these countries; elsewhere the example shows the e-mail alarm */
 const TELEGRAM = new Set(['PL', 'DE', 'UA', 'CZ', 'SK']);
 const NORTH_AMERICA = new Set(['US', 'CA']);
 
@@ -66,7 +69,7 @@ export function marketFor(countryRaw: string | null | undefined): Market {
     region: northAmerica ? 'us-east' : 'eu-central',
     units: MMOL.has(cc) ? 'mmol/l' : 'mg/dl',
     currency: currencyForCountry(cc),
-    channel: TELEGRAM.has(cc) ? 'telegram' : 'push_sms',
+    channel: TELEGRAM.has(cc) ? 'telegram' : 'email',
     schoolDoc: cc === 'PL' ? 'pl' : cc === 'US' ? 'us' : cc === 'GB' || cc === 'IE' ? 'uk' : 'generic',
     taxRule: eu ? 'eu' : cc === 'GB' ? 'uk' : northAmerica ? 'us' : 'none',
     disclaimer: northAmerica ? 'us' : 'eu',
