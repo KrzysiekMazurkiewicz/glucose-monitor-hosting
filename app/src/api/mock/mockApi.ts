@@ -12,6 +12,7 @@ import type {
   AdminGrantRequest,
   AdminInstancesDto,
   AdminLogDto,
+  AdminRateLimitsDto,
   AdminLogWho,
   AdminPaymentDto,
   AdminRevenueDto,
@@ -3007,6 +3008,13 @@ export class MockApi implements GlucoApi {
         'BUILD FAILED in 17m 42s',
       ] : [],
     };
+  }
+
+  async getAdminRateLimits(o?: CallOptions): Promise<AdminRateLimitsDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    // demo: a handful of rejected reads from one busy session; the real API counts 429s per route over the last hour
+    return { windowMinutes: 60, items: [{ method: 'GET', route: '/v1/me/glucose', count: 7 }, { method: 'POST', route: '/v1/auth/login', count: 3 }] };
   }
 
   async listAdminLogs(who: AdminLogWho | 'all', o?: CallOptions): Promise<AdminLogDto[]> {

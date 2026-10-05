@@ -1,6 +1,6 @@
 import { useApi } from '@/api/context';
 import { toProblem, validationFailedText } from '@/api/problem';
-import type { AdminBuildDetailDto, AdminBuildsDto, AdminLogDto, AdminLogWho, AdminSettingsDto, ProblemDetails } from '@/api/types';
+import type { AdminBuildDetailDto, AdminBuildsDto, AdminLogDto, AdminLogWho, AdminRateLimitsDto, AdminSettingsDto, ProblemDetails } from '@/api/types';
 import { config } from '@/config';
 import { Fragment, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -212,11 +212,44 @@ export function Logs() {
   const api = useApi();
   const [who, setWho] = useState<AdminLogWho | 'all'>('all');
   const logs = useAsync<AdminLogDto[]>((signal) => api.listAdminLogs(who, { signal }), [api, who]);
+  const rl = useAsync<AdminRateLimitsDto>((signal) => api.getAdminRateLimits({ signal }), [api]);
   const dt = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   const needle = q.trim().toLowerCase();
   return (
     <>
       <PageTitle title={T.logsH} sub={T.logsP} />
+      <section className={cn(card, 'mb-4 overflow-hidden')} aria-labelledby="admin-rl-h" data-testid="admin-rate-limits">
+        <div className="border-b border-border px-4 py-3.5">
+          <h2 id="admin-rl-h" className="m-0 text-[0.95rem] font-semibold">{T.rl.h}</h2>
+          <p className="m-0 mt-0.5 text-[0.8rem] text-muted">{T.rl.p}</p>
+        </div>
+        <Section a={rl} T={T} h="h-16">
+          {(d) =>
+            !d.items.length ? (
+              <p className="m-0 px-4 py-5 text-[0.875rem] text-muted">{T.rl.none}</p>
+            ) : (
+              <table className="w-full border-collapse text-[0.8rem]">
+                <thead>
+                  <tr className="text-left text-[0.72rem] uppercase tracking-wide text-muted">
+                    <th scope="col" className="px-4 py-2 font-semibold">{T.rl.method}</th>
+                    <th scope="col" className="px-4 py-2 font-semibold">{T.rl.route}</th>
+                    <th scope="col" className="px-4 py-2 text-right font-semibold">{T.rl.count}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {d.items.map((r) => (
+                    <tr key={`${r.method} ${r.route}`} className={cn('border-t border-border', r.count > 50 ? 'text-[#B42A2A]' : '')}>
+                      <td className={cn('px-4 py-2', mono)}>{r.method}</td>
+                      <td className={cn('break-all px-4 py-2', mono)}>{r.route}</td>
+                      <td className="px-4 py-2 text-right tabular-nums">{r.count}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )
+          }
+        </Section>
+      </section>
       <section className={cn(card, 'overflow-hidden')}>
         <div role="group" aria-label={T.logsH} className="flex flex-wrap gap-1.5 border-b border-border px-4 py-3.5">
           {(['all', 'admin', 'customer', 'system', 'billing'] as const).map((k) => (

@@ -52,7 +52,8 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
     return s;
   });
 
-  app.post('/v1/checkout', async (req, reply) => {
+  // tworzenie instancji: ostry limit per sesja (RATE_LIMIT_AUTH_MAX w RATE_LIMIT_STRICT_WINDOW), niezależny od budżetu zapisów
+  app.post('/v1/checkout', { config: { rateLimit: { max: ctx.config.rateLimit.authMax, timeWindow: ctx.config.rateLimit.strictWindow } } }, async (req, reply) => {
     const accountId = principalOf(req).accountId;
     const body = checkoutBody.parse(req.body);
     const key = idemHeader(req.headers['idempotency-key']);

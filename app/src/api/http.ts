@@ -11,6 +11,7 @@ import type {
   AdminGrantRequest,
   AdminInstanceDto,
   AdminLogDto,
+  AdminRateLimitsDto,
   AdminLogWho,
   AdminPaymentDto,
   AdminRevenueDto,
@@ -91,6 +92,8 @@ import type {
 
 export interface HttpOptions {
   fetchImpl?: typeof fetch;
+  /** injectable for tests: the pause before the single retry of a GET answered with 429 */
+  sleep?: (ms: number) => Promise<void>;
   /** CSRF double-submit: name of the (JS-readable) cookie and of the request header. Defaults: `gh_csrf` / `X-CSRF-Token` (openapi). */
   csrf?: { cookie: string; header: string };
   /** injectable for tests */
@@ -108,6 +111,8 @@ interface RequestInitEx extends CallOptions {
   form?: FormData;
   /** extra request headers (e.g. X-Share-Pin) */
   headers?: Record<string, string>;
+  /** set on the one retry of a GET after 429 */
+  retried?: boolean;
 }
 
 /** sessionStorage key of the old Bearer-in-JS session – removed on start, never written again */
@@ -173,13 +178,17 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
   const csrf = opts.csrf ?? { cookie: config.csrfCookie, header: config.csrfHeader };
   const readCookie = opts.readCookie ?? defaultReadCookie;
   const storage = 'storage' in opts ? opts.storage : safeStorage();
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
   let csrfToken: string | null = null;
   let csrfInflight: Promise<string> | null = null;
   /** true once this page knows a session exists (signed in here, or an authenticated call succeeded): only then a 401 means "your session expired" (not "you were never signed in") */
   let signedIn = false;
 
-  /** one network call, no retry logic; resolves to the parsed body or throws ApiError (RFC 7807) / network_error */
+  /** longest pause before the single GET retry after 429 (the server's Retry-After is honoured up to this) */
+  const RETRY_AFTER_CAP_MS = 3000;
+
+  /** one network call; the only retry is a GET answered with 429, repeated once after Retry-After. Resolves to the parsed body or throws ApiError (RFC 7807) / network_error */
   async function send(method: string, path: string, headers: Record<string, string>, init: RequestInitEx): Promise<{ status: number; body: unknown }> {
     const req: RequestInit = { method, headers, credentials: 'include' };
     if (init.form) req.body = init.form;
@@ -193,6 +202,12 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
       throw new ApiError(networkProblem());
     }
     if (res.status === 204) return { status: 204, body: undefined };
+    if (res.status === 429 && method === 'GET' && !init.retried) {
+      // a read bumped into the request budget: wait what the server asks (capped) and try exactly once more; a second 429 is an error like any other
+      const secs = Number(res.headers?.get?.('retry-after') ?? '');
+      await sleep(Math.min(Number.isFinite(secs) && secs > 0 ? secs * 1000 : 1000, RETRY_AFTER_CAP_MS));
+      return send(method, path, headers, { ...init, retried: true });
+    }
     const text = await res.text();
     // a file download (CSV): the text as it is; errors are problem+json like everywhere else
     const body = init.raw && res.ok ? text : parseBody(text);
@@ -524,6 +539,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     getAdminBuilds: (o) => get<AdminBuildsDto>('/admin/aaps/builds', o),
     getAdminBuild: (id, o) => get<AdminBuildDetailDto>(`/admin/aaps/builds/${encodeURIComponent(id)}`, o),
     listAdminLogs: (who: AdminLogWho | 'all', o) => get<AdminLogDto[]>(`/admin/logs?who=${enc(who)}`, o),
+    getAdminRateLimits: (o) => get<AdminRateLimitsDto>('/admin/rate-limits', o),
     getAdminSettings: (o) => get<AdminSettingsDto>('/admin/settings', o),
     getAdminPlans: (o) => get<{ items: AdminPlanDto[] }>('/admin/plans', o),
     updateAdminPlan: (id, body) => request<AdminPlanDto>('PUT', `/admin/plans/${encodeURIComponent(id)}`, { body }),

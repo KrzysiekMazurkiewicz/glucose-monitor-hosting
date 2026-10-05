@@ -33,6 +33,15 @@ describe('admin console – shell', () => {
     }
   });
 
+  it('Activity & logs shows the rejected requests (429) per route from the last hour', async () => {
+    renderApp('/admin/logs', adminApi());
+    const card = await screen.findByTestId('admin-rate-limits');
+    expect(card).toHaveTextContent('Rejected requests (429)');
+    expect(await within(card).findByText('/v1/me/glucose')).toBeInTheDocument();
+    expect(within(card).getByText('7')).toBeInTheDocument();
+    expect(await screen.findByTestId('admin-logs')).toBeInTheDocument();
+  });
+
   it('an unknown screen goes back to the overview', async () => {
     const { router } = renderApp('/admin/nope', adminApi());
     await waitFor(() => expect(router.state.location.pathname).toBe('/admin'));

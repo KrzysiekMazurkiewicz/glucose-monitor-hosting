@@ -15,6 +15,7 @@ import type {
   AdminGrantRequest,
   AdminInstancesDto,
   AdminLogDto,
+  AdminRateLimitsDto,
   AdminLogWho,
   AdminPaymentDto,
   AdminRevenueDto,
@@ -430,6 +431,8 @@ export interface GlucoApi {
   getAdminBuild(id: string, o?: CallOptions): Promise<AdminBuildDetailDto>;
   /** GET /v1/admin/logs?who= */
   listAdminLogs(who: AdminLogWho | 'all', o?: CallOptions): Promise<AdminLogDto[]>;
+  /** GET /v1/admin/rate-limits – rejected (429) requests per route over the last hour */
+  getAdminRateLimits(o?: CallOptions): Promise<AdminRateLimitsDto>;
   /** GET /v1/admin/settings */
   getAdminSettings(o?: CallOptions): Promise<AdminSettingsDto>;
   /** GET /v1/admin/plans – the price list with subscribers per plan */

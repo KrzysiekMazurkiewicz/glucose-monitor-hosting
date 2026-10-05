@@ -186,6 +186,12 @@ const pl = {
   logF: { all: 'Wszystko', admin: 'Admin', customer: 'Klienci', system: 'System', billing: 'Płatności' },
   who: { admin: 'Admin', customer: 'Klient', system: 'System', billing: 'Płatności' },
   noLogs: 'Brak wpisów.',
+  rl: {
+    h: 'Odrzucone żądania (429)',
+    p: 'Ile razy w ostatniej godzinie API odmówiło z powodu limitu, według trasy. Powyżej 50 na godzinę to znak, że limit blokuje normalne użycie.',
+    none: 'Żadnych odrzuconych żądań w ostatniej godzinie.',
+    method: 'Metoda', route: 'Trasa', count: 'Odrzucone',
+  },
   // settings
   settingsH: 'Ustawienia',
   settingsP: 'Beta, limity i administratorzy.',
@@ -413,6 +419,12 @@ const en: ConsoleText = {
   logF: { all: 'All', admin: 'Admin', customer: 'Clients', system: 'System', billing: 'Payments' },
   who: { admin: 'Admin', customer: 'Client', system: 'System', billing: 'Payments' },
   noLogs: 'No entries.',
+  rl: {
+    h: 'Rejected requests (429)',
+    p: 'How often the API refused a request because of the rate limit in the last hour, per route. Above 50 an hour the limit is blocking normal use.',
+    none: 'No rejected requests in the last hour.',
+    method: 'Method', route: 'Route', count: 'Rejected',
+  },
   settingsH: 'Settings',
   settingsP: 'Beta, limits and administrators.',
   seatsMinus: 'Lower the limit',
@@ -515,6 +527,12 @@ const de: ConsoleText = {
   paymentsPageH: 'Zahlungen',
   buildsH: 'APK-Builds',
   logsH: 'Aktivität & Logs',
+  rl: {
+    h: 'Abgelehnte Anfragen (429)',
+    p: 'Wie oft die API in der letzten Stunde wegen des Limits abgelehnt hat, pro Route. Über 50 pro Stunde blockiert das Limit die normale Nutzung.',
+    none: 'Keine abgelehnten Anfragen in der letzten Stunde.',
+    method: 'Methode', route: 'Route', count: 'Abgelehnt',
+  },
   settingsH: 'Einstellungen',
   settingsP: 'Beta, Limits und Administratoren.',
   seatsMinus: 'Limit verringern',

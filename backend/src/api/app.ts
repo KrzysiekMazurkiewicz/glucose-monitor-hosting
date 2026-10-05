@@ -17,10 +17,13 @@ import { registerAdminRoutes } from './routes/admin.js';
 import { registerAdminBackupRoutes } from './routes/admin-backups.js';
 import { registerWebhookRoutes } from './routes/webhooks.js';
 import { getMe } from '../services/customer.js';
+import { budgetKey, budgetMax, budgetWindow, RateLimitMetrics, type RateBudgets } from './rate-budgets.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
     routeTable: Array<{ method: string; url: string }>;
+    /** odpowiedzi 429 per trasa z ostatniej godziny (GET /v1/admin/rate-limits) */
+    rateLimitMetrics: RateLimitMetrics;
   }
   interface FastifyRequest {
     principal?: Principal;
@@ -62,12 +65,27 @@ export async function buildApp(ctx: Ctx, opts: BuildAppOptions = {}): Promise<Fa
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['content-type', 'authorization', 'idempotency-key', 'x-csrf-token'],
   });
+  // Budżety limitu (src/api/rate-budgets.ts): klucz = klasa + sesja albo IP; max i okno zależą od klasy. Trasy z własnym config.rateLimit
+  // (ostre: logowanie, checkout, build AAPS; publiczne tokeny) dziedziczą klucz, a liczbę i okno podają same.
+  const rl = ctx.config.rateLimit;
+  const budgets: RateBudgets = {
+    anonMax: rl.max, anonWindow: rl.window, readMax: rl.readMax, writeMax: rl.writeMax, publicIpMax: rl.publicIpMax, budgetWindow: rl.budgetWindow,
+  };
   await app.register(rateLimit, {
-    global: true, max: ctx.config.rateLimit.max, timeWindow: ctx.config.rateLimit.window,
+    global: true,
+    keyGenerator: (req: FastifyRequest) => budgetKey(req),
+    max: (_req: FastifyRequest, key: string) => budgetMax(budgets, key),
+    timeWindow: (_req: FastifyRequest, key: string) => budgetWindow(budgets, key),
     // błąd Redisa nie zatrzymuje API: żądanie przechodzi bez limitu (fail-open)
     ...(opts.rateLimitRedis ? { redis: opts.rateLimitRedis, nameSpace: 'gh-rl:', skipOnError: true } : {}),
     allowList: (req: FastifyRequest) => req.url.startsWith('/v1/webhooks/'), // Stripe nie może dostać 429 (i tak weryfikujemy podpis)
     errorResponseBuilder: (_req, context) => Object.assign(new Error('rate limited'), { statusCode: 429, retryAfterMs: context.ttl }),
+  });
+  // metryka 429 per trasa (ostatnia godzina) dla panelu admina; `routeOptions.url` to wzorzec trasy, nie konkretny URL
+  const metrics = new RateLimitMetrics({ ...(opts.rateLimitRedis ? { redis: opts.rateLimitRedis } : {}) });
+  app.decorate('rateLimitMetrics', metrics);
+  app.addHook('onResponse', async (req, reply) => {
+    if (reply.statusCode === 429) metrics.record(req.method, req.routeOptions?.url ?? pathOnlyOf(req.url));
   });
 
   // surowe ciało dla webhooka (podpis liczony na bajtach), JSON dla reszty
@@ -154,4 +172,9 @@ export async function buildApp(ctx: Ctx, opts: BuildAppOptions = {}): Promise<Fa
 export function principalOf(req: FastifyRequest): Principal {
   if (!req.principal) throw new ProblemError(401, 'unauthorized', 'Not authenticated');
   return req.principal;
+}
+
+function pathOnlyOf(url: string): string {
+  const q = url.indexOf('?');
+  return q === -1 ? url : url.slice(0, q);
 }
