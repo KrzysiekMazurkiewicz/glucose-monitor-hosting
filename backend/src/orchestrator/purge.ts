@@ -51,6 +51,8 @@ export async function purgeSubscription(ctx: Ctx, subscriptionId: string): Promi
       await tx.query('DELETE FROM share_links WHERE instance_id=$1', [i.id]); // linki z Udostępniania
       await tx.query('DELETE FROM alert_state WHERE instance_id=$1', [i.id]);
       await tx.query('DELETE FROM alert_rules WHERE instance_id=$1', [i.id]);
+      await tx.query('DELETE FROM alert_mode_activations WHERE instance_id=$1', [i.id]); // historia trybów (np. „Choroba”) to dane zdrowotne
+      await tx.query('DELETE FROM alert_modes WHERE instance_id=$1', [i.id]);
       await tx.query('DELETE FROM alert_settings WHERE instance_id=$1', [i.id]);
       await tx.query('DELETE FROM instance_supplies WHERE instance_id=$1', [i.id]);
       await tx.query('DELETE FROM instance_supply_settings WHERE instance_id=$1', [i.id]);

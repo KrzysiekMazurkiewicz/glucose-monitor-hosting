@@ -23,32 +23,12 @@ function Off({ children, variant = 'secondary' }: { children: ReactNode; variant
   return <Button size="sm" variant={variant} disabled>{children}</Button>;
 }
 
-function Toggle({ on }: { on: boolean }) {
-  return (
-    <span aria-hidden="true" className={cn('inline-flex h-7 w-12 shrink-0 items-center rounded-full p-1 opacity-70', on ? 'justify-end bg-primary' : 'justify-start bg-border')}>
-      <span className="h-5 w-5 rounded-full bg-surface shadow-sm" />
-    </span>
   );
 }
 
 /* ------------------------------------------------------------------ screens */
 
     </div>
-  );
-}
-
-function Modes({ t }: { t: PreviewText }) {
-  return (
-    <Box>
-      <ul className="m-0 grid list-none p-0">
-        {t.modes.list.map(([name, desc, on]) => (
-          <li key={name} className="flex items-center justify-between gap-4 border-b border-border py-4 last:border-0">
-            <span className="min-w-0"><b>{name}</b><span className="block text-[0.9rem] text-muted">{desc}</span></span>
-            <Toggle on={on === '1'} />
-          </li>
-        ))}
-      </ul>
-    </Box>
   );
 }
 
@@ -65,7 +45,6 @@ function Integrations({ t }: { t: PreviewText }) {
 }
 
 export const PREVIEW_SCREENS = {
-  modes: Modes,
   integrations: Integrations,
 } as const;
 

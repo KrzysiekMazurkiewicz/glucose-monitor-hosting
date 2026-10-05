@@ -10,6 +10,7 @@ import { previewText } from '@/features/account/previews/text';
 import { AccountShell } from '@/features/dashboard/AccountNav';
 import { cn } from '@/lib/utils';
 import { EntryDialog } from './EntryDialog';
+import { ModeBanner } from './ModeBanner';
 import { dosesLabel, TodayChart, todayChartText, todayTotals } from './TodayChart';
 import { useAccountMe, useGlucose, useNow } from './hooks';
 import { ARROW, ago, chartModel, deltaPer5, fmtDelta, fmtValue, gearRows, personName, statusOf, type GlucoseStatus } from './model';
@@ -124,6 +125,8 @@ export function TodayPage() {
   const [range, setRange] = useState<(typeof RANGES)[number]>(6);
   const [view, setView] = useState<View>(0);
   const [adding, setAdding] = useState<{ kind: JournalKind; subscriptionId: string } | null>(null);
+  // the person the screen shows now: the banner of the mode in force is about them
+  const bannerSub = (glucose.data?.find((g) => g.subscriptionId === pick) ?? glucose.data?.[0])?.subscriptionId;
 
   const date = new Intl.DateTimeFormat(lang, { weekday: 'long', day: 'numeric', month: 'long' }).format(now);
   const header = (
@@ -177,6 +180,7 @@ export function TodayPage() {
     <AccountShell current="today" me={me.data}>
       <div className="flex flex-col gap-5" data-testid="today">
         {header}
+        {bannerSub ? <ModeBanner subscriptionId={bannerSub} /> : null}
         {body}
       </div>
       {adding ? <EntryDialog open onOpenChange={(o) => { if (!o) setAdding(null); }} subscriptionId={adding.subscriptionId} initialKind={adding.kind} onSaved={() => undefined} /> : null}

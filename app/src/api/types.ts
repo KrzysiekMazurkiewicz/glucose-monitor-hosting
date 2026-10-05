@@ -132,6 +132,13 @@ export type ProblemCode =
   | 'test_throttled'
   | 'telegram_unavailable'
   | 'recipient_not_found'
+  /** 403 on the account screens that need a plan feature (`screen_<key>`): this subscription does not include the screen */
+  | 'screen_not_entitled'
+  /** Opieka › Tryby: 404 unknown or foreign mode, 409 name taken (case-insensitive), 409 at most 12 modes per person, 409 another mode was activated at the same moment */
+  | 'mode_not_found'
+  | 'mode_name_taken'
+  | 'mode_limit_reached'
+  | 'mode_conflict'
   | 'share_not_found'
   | 'backup_not_configured'
   | 'backup_manifest_invalid'
@@ -1894,6 +1901,81 @@ export interface AlertsDto {
 export interface AlertsUpdate {
   rules?: { rule: AlertRule; enabled: boolean; threshold?: number; telegram: boolean; email: boolean }[];
   quiet?: { enabled: boolean; start: string; end: string; muteLow?: boolean };
+}
+
+/* ------------------------------------------------------------------ Opieka › Tryby */
+
+export type ModeKind = 'day' | 'illness' | 'activity';
+
+/** POST/PUT /v1/me/modes – a mode changes only the low threshold, the high threshold and the snooze of those two alarms (mg/dL, minutes); null = no change */
+export interface ModeInput {
+  name: string;
+  kind: ModeKind;
+  lowThreshold: number | null;
+  highThreshold: number | null;
+  snoozeMin: number | null;
+}
+
+export interface ModeDto extends ModeInput {
+  id: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** POST /v1/me/modes/:id/activate – `durationMin` (5–10080) or `endsAt`, not both; neither = the server gives 7 days (`openEnded`) */
+export interface ModeActivateInput {
+  durationMin?: number;
+  endsAt?: string;
+}
+
+/** the mode in force now: values and name are a snapshot from the moment of activation; `effective` is what the alarm engine applies */
+export interface ModeActivationDto extends ModeInput {
+  id: string;
+  modeId: string | null;
+  startedAt: string;
+  endsAt: string;
+  openEnded: boolean;
+  startedBy: string;
+  effective: { low: number; high: number; snoozeMin: number };
+}
+
+export interface ModeHistoryDto extends ModeInput {
+  id: string;
+  startedAt: string;
+  endsAt: string;
+  openEnded: boolean;
+  startedBy: string;
+  endedAt: string;
+  endedReason: 'manual' | 'expired' | 'replaced' | 'deleted' | 'entitlement';
+}
+
+export interface ModePresetDto extends Omit<ModeInput, 'name'> {
+  key: 'sport' | 'illness' | 'night';
+}
+
+/** GET /v1/me/modes (also the answer of every write): the whole screen of one person */
+export interface ModesDto {
+  subscriptionId: string;
+  instanceId: string;
+  subdomain: string;
+  timeZone: string;
+  units: 'mg/dl' | 'mmol';
+  bounds: {
+    low: { min: number; max: number };
+    high: { min: number; max: number };
+    snoozeMin: { min: number; max: number };
+    nameMax: number;
+    maxModes: number;
+    minDurationMin: number;
+    maxDurationMin: number;
+    defaultSnoozeMin: number;
+  };
+  /** the person's own thresholds from Notifications; a mode only lays its thresholds over them, a switched-off alarm stays off */
+  base: { low: { threshold: number; enabled: boolean }; high: { threshold: number; enabled: boolean } };
+  presets: ModePresetDto[];
+  modes: ModeDto[];
+  active: ModeActivationDto | null;
+  history: ModeHistoryDto[];
 }
 
 /* ------------------------------------------------------------------ price list and promo codes */
