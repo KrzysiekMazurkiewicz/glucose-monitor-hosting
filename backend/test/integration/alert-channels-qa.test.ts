@@ -402,6 +402,38 @@ describe('Q8: Dyżury a reguły bez kanału odbiorców i dyżurny bez kanału dl
     expect((await logOf(h, a.instanceId, 'low')).map((r) => r.only_recipient)).toEqual([null]);
   });
 
+  it('dyżurny tylko z e-mailem (reguła ma e-mail i Telegram): e-mail nie jest kanałem pilnym, więc alarm nie czeka na niego przez escalateMin, rodzina dostaje od razu (QA R2)', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await joinTelegram(h, a.token, '222', 'Ola');
+    const kamil = (await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Kamil', channel: { kind: 'email', address: 'kamil@example.test' } } })).json.id as string;
+    await onDuty(h, a.token, kamil);
+    expect((await rules(h, a.token, a.q, onlyLow({ email: true }))).status).toBe(200);
+    await setReadings(h, a.instanceId, [100, 80, 66, 64]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    expect(alarmsTo(h, '222')).toHaveLength(1); // w pierwszym ticku
+    expect((await logOf(h, a.instanceId, 'low')).map((r) => r.only_recipient)).toEqual([null]);
+    await flushOutbox(h.ctx);
+    expect(h.mailer.sent.filter((m) => m.template === 'glucose_alert' && m.to === 'kamil@example.test')).toHaveLength(1); // jego e-mail wychodzi jak każdemu odbiorcy
+  });
+
+  it('dyżurny z Telegramem i e-mailem nadal dostaje alarm sam (jego e-mail idzie razem z Telegramem), rodzina czeka na eskalację', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await joinTelegram(h, a.token, '111', 'Kamil');
+    await joinTelegram(h, a.token, '222', 'Ola');
+    const [kamil] = await recipientsOf(h, a.token);
+    expect((await h.api('POST', `/v1/me/alerts/recipients/${kamil.id}/channels`, { token: a.token, body: { kind: 'email', address: 'kamil@example.test' } })).status).toBe(201);
+    await onDuty(h, a.token, kamil.id);
+    expect((await rules(h, a.token, a.q, onlyLow({ email: true }))).status).toBe(200);
+    await setReadings(h, a.instanceId, [100, 80, 66, 64]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    expect({ kamil: alarmsTo(h, '111').length, ola: alarmsTo(h, '222').length }).toEqual({ kamil: 1, ola: 0 });
+    expect((await logOf(h, a.instanceId, 'low')).map((r) => r.only_recipient)).toEqual([kamil.id]);
+  });
+
   it('dyżurny, którego jedyny kanał (SMS) padł na stałe: kanał wyłączony, osoba wyciszona, rodzina dostaje przy następnym ticku (eskalacja)', async () => {
     h = await createHarness({ env: CHANNELS_ENV });
     const a = await trial(h);

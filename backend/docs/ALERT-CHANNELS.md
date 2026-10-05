@@ -23,7 +23,9 @@ One confirmation stops the repeats on **all** channels (it sets `alert_state.ack
 "X is on it" note on the channels that did not carry a copy to edit: Telegram chats without a copy, every push device, and SMS only to
 people who received that alarm by SMS (cost). Telegram copies are edited in place (as before), also when the click came from SMS or push.
 
-On-call (`shifts.ts`) is built from recipients of any channel; the night report goes by the free channels (Telegram, push).
+On-call (`shifts.ts`) is a roster of recipients, but an alarm goes to the person on duty alone only when that person has an URGENT channel for the rule (Telegram, SMS or push, switched on
+in the rule and available on the server). A person with only an e-mail address does not take the alarm over: it goes to everyone at once, because nobody has to read a mailbox in time to wait
+`escalateMin` for it. The night report goes by the free channels (Telegram, push).
 
 ## Deliveries, costs, limits
 
@@ -158,7 +160,7 @@ jedynym. Alarm idzie na każdy włączony kanał każdego odbiorcy, w jego języ
 kanału (przyciski w Telegramie i push, odpowiedź „1”/„2” na SMS, link w e-mailu) i jedno potwierdzenie zatrzymuje ponowienia na
 wszystkich; reszta rodziny dostaje „X zajmuje się”. Link w e-mailu otwiera stronę z jednym przyciskiem „Potwierdź: zajmuję się”: samo otwarcie
 niczego nie zapisuje (skaner linków wykonujący JS nie potwierdzi alarmu), zapis idzie dopiero po kliknięciu. Token z linku (ważny 48 h) front od razu przenosi z zapytania do
-fragmentu adresu (`#token=…`), więc nie trafia do access-logów ani do Referera, a nginx `location = /alerts/act` (bez access-loga, `no-referrer`) chroni wariant ścieżkowy. Dyżury układa się z odbiorców dowolnego kanału. Doręczenia są liczone per kanał
+fragmentu adresu (`#token=…`), więc nie trafia do access-logów ani do Referera, a nginx `location = /alerts/act` (bez access-loga, `no-referrer`) chroni wariant ścieżkowy. Dyżury układa się z odbiorców, ale alarm idzie najpierw tylko do osoby na dyżurze, gdy ma ona pilny kanał dla tej reguły (Telegram, SMS, push); osoba tylko z e-mailem nie przejmuje alarmu (idzie od razu do wszystkich), bo skrzynki nikt nie musi czytać na bieżąco. Doręczenia są liczone per kanał
 (`alert_deliveries`) – widać je w historii i na kafelku Start. SMS nie niesie wartości glikemii, kosztuje i ma limit miesięczny z planu
 (`SMS_MONTHLY_LIMITS`, domyślnie trial 100 / standard 30 / plus 100; przed włączeniem Twilio ustaw go świadomie, rekomendacja dla trialu to 10–20, bo SMS-y
 kont próbnych idą na koszt firmy); po wyczerpaniu alarm idzie kanałami bezpłatnymi, a panel pokazuje komunikat. Konfiguracja: `TWILIO_*`,

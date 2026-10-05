@@ -672,11 +672,12 @@ const URGENT = new Set<AlertRule>(['urgent_low', 'no_data']);
 
 /**
  * Osoba na dyżurze (shifts.ts), do której idzie alarm tej reguły, albo null = do wszystkich: dyżury wyłączone, nieobsadzone albo „pilne do wszystkich”, reguła bez
- * kanału odbiorców (sam e-mail) albo osoba nie ma żywego kanału dla tej reguły. W ostatnim przypadku czekanie na eskalację tylko opóźniłoby resztę rodziny (QA Q8).
+ * kanału odbiorców (sam e-mail) albo osoba nie ma pilnego kanału dla tej reguły: Telegram, SMS lub push włączony w regule i dostępny na serwerze. E-mail nie jest kanałem
+ * pilnym (skrzynki nikt nie musi czytać na bieżąco), więc dyżurny tylko z e-mailem nie przejmuje alarmu: czekanie na eskalację tylko opóźniłoby resztę rodziny (QA Q8 i R2).
  */
 async function dutyFor(ctx: Ctx, accountId: string, route: Awaited<ReturnType<typeof alertRouting>> | undefined, rule: { rule: AlertRule; telegram: boolean; email: boolean; sms: boolean; push: boolean }): Promise<string | null> {
   if (!route?.recipientId || (route.urgentAll && URGENT.has(rule.rule)) || !toRecipients(rule)) return null;
-  return (await targetsOf(ctx.db, accountId, route.recipientId, kindsFor(ctx, rule))).length ? route.recipientId : null;
+  return (await targetsOf(ctx.db, accountId, route.recipientId, kindsFor(ctx, { ...rule, email: false }))).length ? route.recipientId : null;
 }
 
 /** Scheduler: reguły każdej działającej instancji → epizody → wiersze `queued` w alert_log */
