@@ -378,8 +378,8 @@ Testy: `test/integration/onboarding.test.ts`, `test/integration/nginx-manifest.t
 - **Kasowanie konta.** `eraseAccount` usuwa `onboarding_state` (klucz obcy ma też `ON DELETE CASCADE`). Tabela nie niesie danych zdrowotnych ani osobowych poza `account_id`. Eksportu danych konta w backendzie nie ma (jest tylko CSV raportu), więc nic do dopisania.
 - **Instalowalność (front).** `manifest.webmanifest` (standalone, start `/dashboard`, ikony 192, 512 i maskable), `apple-touch-icon` 180 i znaczniki iOS w `index.html`; własny `location = /manifest.webmanifest` w `nginx.conf` (typ `application/manifest+json`, 404 zamiast `index.html`, komplet nagłówków). Bez service workera i bez Web Push (osobne zadanie: potrzebne klucze VAPID i zgoda na powiadomienia).
 
-### 6.32 Pierwsze kroki podpięte pod rzeczywisty stan (P3, 2026-10-05)
-Testy: `test/integration/onboarding.test.ts`, `test/integration/push-subscriptions.test.ts`, `app/src/features/account/firstSteps.test.tsx`, `app/e2e/first-steps.spec.ts`. Migracja `037_push_subscriptions.sql` (down: `DROP TABLE push_subscriptions`). Jedna nowa ścieżka i dwie operacje (`PUT`/`DELETE /v1/me/push-subscriptions`): **129 ścieżek, 154 operacji**.
+### 6.34 Pierwsze kroki podpięte pod rzeczywisty stan (P3, 2026-10-05)
+Testy: `test/integration/onboarding.test.ts`, `test/integration/push-subscriptions.test.ts`, `app/src/features/account/firstSteps.test.tsx`, `app/e2e/first-steps.spec.ts`. Migracja `042_push_subscriptions.sql` (down: `DROP TABLE push_subscriptions`). Jedna nowa ścieżka i dwie operacje (`PUT`/`DELETE /v1/me/push-subscriptions`): **129 ścieżek, 154 operacji**.
 
 **Zmiana kontraktu `GET /v1/me/onboarding`** (pola dochodzą, żadne nie znika). Warunki „gotowe” zgodne z zadaniem P3:
 1. `person` – jest instancja (jednostki i strefa czasowa są obowiązkowe w zamówieniu, więc osoba zawsze je ma).

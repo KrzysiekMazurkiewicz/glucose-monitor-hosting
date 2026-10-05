@@ -1581,7 +1581,7 @@ CREATE TABLE IF NOT EXISTS onboarding_state (
 -- DROP TABLE IF EXISTS onboarding_state;
 
 
--- ===== 037_push_subscriptions.sql =====
+-- ===== 042_push_subscriptions.sql =====
 -- Powiadomienia push w przeglądarce (Web Push): subskrypcje urządzeń konta. Pierwsze kroki › „Zainstaluj aplikację” jest gotowe,
 -- gdy konto ma choć jedną subskrypcję (P3). Wysyłka alarmów tym kanałem to osobne zadanie (klucze VAPID: PUSH_VAPID_PUBLIC_KEY,
 -- PUSH_VAPID_PRIVATE_KEY, PUSH_VAPID_SUBJECT); tu zapisujemy tylko to, co odda przeglądarka (endpoint i klucze szyfrowania).

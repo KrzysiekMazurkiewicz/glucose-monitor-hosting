@@ -539,9 +539,9 @@ describe('izolacja kont, RODO i migracja', () => {
     expect(readFileSync(new URL('../../docs/schema.sql', import.meta.url), 'utf8')).toContain('CREATE TABLE IF NOT EXISTS onboarding_state');
   });
 
-  it('anonimizacja konta (RODO) kasuje też subskrypcje push; migracja 037 jest idempotentna, ma `down` i kaskadę po koncie', async () => {
+  it('anonimizacja konta (RODO) kasuje też subskrypcje push; migracja 042 jest idempotentna, ma `down` i kaskadę po koncie', async () => {
     h = await createHarness({ env: { PUSH_VAPID_PUBLIC_KEY: VAPID_PUBLIC } });
-    const sql = readFileSync(new URL('../../migrations/037_push_subscriptions.sql', import.meta.url), 'utf8');
+    const sql = readFileSync(new URL('../../migrations/042_push_subscriptions.sql', import.meta.url), 'utf8');
     await h.ctx.db.query(sql);
     expect(sql).toMatch(/-- down:\n-- DROP TABLE IF EXISTS push_subscriptions;/);
     expect((await h.ctx.db.query(`SELECT confdeltype FROM pg_constraint WHERE conrelid = 'push_subscriptions'::regclass AND contype = 'f'`)).rows).toEqual([{ confdeltype: 'c' }]);
