@@ -936,7 +936,7 @@ export async function applyGlucoseChange(ctx: Ctx, c: GlucoseChange): Promise<'a
       const lists = trimWindow({ readings, treatments, tempBasals }, since);
       const data: GlucoseSnapshot = { ...row.data, readings: lists.readings, treatments: lists.treatments, loop: loop ?? null, device, tempBasals: lists.tempBasals };
       const now = new Date(nowMs);
-      await tx.query('UPDATE glucose_snapshots SET data=$2, fetched_at=$3, updated_at=$3 WHERE instance_id=$1', [c.instanceId, JSON.stringify(data), now]);
+      await tx.query('UPDATE glucose_snapshots SET data=$2, fetched_at=$3, updated_at=$3 WHERE instance_id=$1', [c.instanceId, jsonbText(data), now]);
       // pętla widziana w devicestatus: blokuje zapis węglowodanów i insuliny jako wartości do Nightscouta (jak w pollOne)
       if (c.collection === 'devicestatus' && data.loop) {
         await tx.query('UPDATE glucose_snapshots SET loop_seen_at=GREATEST(COALESCE(loop_seen_at, $2), $2) WHERE instance_id=$1', [c.instanceId, new Date(data.loop.at)]);

@@ -243,6 +243,20 @@ describe('applyGlucoseChange: guards', () => {
     expect(await applyGlucoseChange(hh.ctx, { instanceId: a.id, collection: 'entries', op: 'update', doc: null })).toBe('full');
   });
 
+  it('a note with an emoji cut at 120 characters (lone surrogate) is applied like polling applies it, the snapshot keeps being written', async () => {
+    const { hh } = await setup();
+    const a = await instance(hh);
+    const now = hh.clock.now().getTime();
+    await seedDay(a.db, now);
+    await pollGlucose(hh.ctx);
+    const doc = { eventType: 'Note', notes: `${'x'.repeat(119)}🍕 pizza`, created_at: iso(now - 60_000) };
+    expect(await applyGlucoseChange(hh.ctx, { instanceId: a.id, collection: 'treatments', op: 'insert', doc })).toBe('applied');
+    expect(await applyGlucoseChange(hh.ctx, { instanceId: a.id, collection: 'entries', op: 'insert', doc: sgv(now, 52) })).toBe('applied');
+    const d = await snapshot(hh, a.id);
+    expect(d.treatments.filter((x) => x.kind === 'note')).toEqual([{ at: now - 60_000, kind: 'note', text: 'x'.repeat(119) }]);
+    expect(d.readings.at(-1)).toEqual([now, 52, 'Flat']);
+  });
+
   it('dense CGM (more than the 400 readings of a full window): the stream keeps the newest 400, like a full fetch', async () => {
     const { hh } = await setup();
     const a = await instance(hh);
