@@ -2,11 +2,11 @@
 
 Zrodlo: zapis rozmowy sesji d0df3691 (JSONL), wiadomosci typu `teammate-message`. Kolejne wiadomosci tego samego agenta (czesc 1/N, 2/N, korekty, aktualizacje, idle) sa polaczone tutaj bez skracania; pozniejsze korekty maja pierwszenstwo przed wczesniejszymi czesciami planu.
 
-Liczba wiadomosci: 13
+Liczba wiadomosci: 20
 
 ---
 
-## [1/13] 2026-10-05T08:24:13.295Z | plan-units-backend 1/6: stan repo i audyt
+## [1/20] 2026-10-05T08:24:13.295Z | plan-units-backend 1/6: stan repo i audyt
 
 Część 1/6 (plan-units-backend): magazyn jest już kanoniczny w mg/dL; brakuje pola jednostki osoby, jednego modułu konwersji i trasy zmiany.
 Audyt tylko do odczytu na wt-deploy (6dc6de3), nic nie zapisałem; liczby z grepa i z obliczeń w pamięci.
@@ -27,7 +27,7 @@ Audyt tylko do odczytu na wt-deploy (6dc6de3), nic nie zapisałem; liczby z grep
 
 ---
 
-## [2/13] 2026-10-05T08:24:13.295Z | plan-units-backend 2/6: moduł, pole jednostki, synchronizacja
+## [2/20] 2026-10-05T08:24:13.295Z | plan-units-backend 2/6: moduł, pole jednostki, synchronizacja
 
 Część 2/6 (plan-units-backend): propozycja (1) – moduł konwersji, pole jednostki osoby, synchronizacja z Nightscoutem. Nowe zależności: brak (Intl z Node 24 wystarcza).
 D1. Jeden moduł `backend/src/domain/glucose-units.ts` (nowy, angielski, bez zależności): jedyna stała `MGDL_PER_MMOL = 18.0182`, `toDisplay`/`fromDisplay`, parsowanie, formatery (D7). Zaokrąglanie: mg/dL do całych, mmol/L do 0,1 (połówka od zera, arytmetyka całkowita; w 20–600 nie ma remisów), wejście mmol→mg: `round(m·f)`.
@@ -45,7 +45,7 @@ D3. Synchronizacja, panel = źródło prawdy: `PUT /v1/me/units?subscriptionId=`
 
 ---
 
-## [3/13] 2026-10-05T08:24:13.295Z | plan-units-backend 3/6: rozjazd, kontrakt API, definicje
+## [3/20] 2026-10-05T08:24:13.295Z | plan-units-backend 3/6: rozjazd, kontrakt API, definicje
 
 Część 3/6 (plan-units-backend): propozycja (2) – rozjazd w drugą stronę, kontrakt API bez cichego dryfu, definicje progów.
 D4. W drugą stronę: Nightscout nie ma ustawienia serwerowego (Settings zmienia tylko przeglądarkę), więc rozjazd może przyjść tylko z kontenera (ręczna zmiana ENV, nieudane odtworzenie, przywrócenie z kopii) albo z aplikacji źródłowej (AAPS/Loop zapisują profil z własnym `units`).
@@ -61,7 +61,7 @@ D6. Definicje: jedna tabela `backend/src/domain/glycemia-defs.ts` (klucz → wie
 
 ---
 
-## [4/13] 2026-10-05T08:24:19.287Z | plan-units-backend 4/6: formater, kraj, silnik, lista plików
+## [4/20] 2026-10-05T08:24:19.287Z | plan-units-backend 4/6: formater, kraj, silnik, lista plików
 
 Część 4/6 (plan-units-backend): propozycja (3) – formater komunikatów, kraj konta, silnik alarmów; lista plików. Nowe pliki i komentarze: po angielsku.
 D7. Formater (wysłałem go też do plan-i18n-recipients, czekam na uwagi): wejście zawsze kanoniczne mg/dL, jednostka = OSOBY, locale = ODBIORCY. `formatGlucose(mgdl, f)` → „3,9 mmol/L" / „70 mg/dL"; `formatDelta` (znak U+2212, „±0"); `formatRange(low, high, f)` → „3,9–10,0 mmol/L"; `formatRate`; `f = { units, locale, labels?, unit? }`.
@@ -76,7 +76,7 @@ Pliki ZMIENIANE (ok. 22 w `src`, 7 z nich to mechaniczna zamiana `unitsOf`): `al
 
 ---
 
-## [5/13] 2026-10-05T08:24:43.306Z | plan-units-backend 5/6: schemat i testy
+## [5/20] 2026-10-05T08:24:43.306Z | plan-units-backend 5/6: schemat i testy
 
 Część 5/6 (plan-units-backend): zmiany schematu i testy.
 SCHEMAT: ostatnia migracja na main to 036 (034 nie istnieje, runner sortuje po nazwie, luka nie szkodzi); żadna gałąź (lokalna ani origin) nie ma 037+. Proponuję `037_person_glucose_units.sql`, ale region i i18n też będą chciały migracje: niech team-lead przydzieli numery z góry (np. region 037, jednostki 038, i18n 039); `migrations-naming.test.ts` wymusza unikalność.
@@ -91,7 +91,7 @@ TESTY (backend: vitest + embedded Postgres, brak lintu w backendzie, jest `npm r
 
 ---
 
-## [6/13] 2026-10-05T08:25:16.346Z | plan-units-backend 6/7: ryzyka i kontrola ręczna
+## [6/20] 2026-10-05T08:25:16.346Z | plan-units-backend 6/7: ryzyka i kontrola ręczna
 
 Część 6/7 (plan-units-backend; wyszły 7 części, nie 6): ryzyka (dane zdrowotne), czego świadomie nie robię, kontrola ręczna po wdrożeniu.
 R1. Cichy dryf przy ponownym zapisie (D5): wartość kanoniczna zmienia się tylko po jawnej zmianie pola; testy: zapis niezmienionych wartości nic nie zmienia, bezpiecznik dla profilu terapii.
@@ -111,7 +111,7 @@ RĘCZNIE NA PRODUKCJI po wdrożeniu (kolejność):
 
 ---
 
-## [7/13] 2026-10-05T08:25:28.410Z | plan-units-backend 7/7: pytania do właściciela i kroki
+## [7/20] 2026-10-05T08:25:28.410Z | plan-units-backend 7/7: pytania do właściciela i kroki
 
 Część 7/7 (plan-units-backend): pytania do właściciela (5, z rekomendacją) i podział na kroki implementacji.
 PYTANIA:
@@ -132,13 +132,13 @@ Wysłałem też prośby: do plan-region-model (kraj konta, numer migracji, sygna
 
 ---
 
-## [8/13] 2026-10-05T08:25:58.016Z | plan-units-backend: korekta liczby w części 1
+## [8/20] 2026-10-05T08:25:58.016Z | plan-units-backend: korekta liczby w części 1
 
 Korekta do części 1/7 (plan-units-backend): w testach backendu „mg/dl|mgdl|mg_dl" występuje w 128 liniach w 30 plikach (nie „ok. 100 w 25"); „mmol" w testach: 18 plików. Pozostałe liczby bez zmian: `backend/src` 92 linie w 16 plikach, `openapi.yaml` 52 linie. Pełny raport to części 1–7; plan-region-model i plan-i18n-recipients dostały moje prośby (kraj konta, numer migracji, interfejs formatera) i odpowiedzą wprost do mnie, wtedy dopiszę ich uwagi.
 
 ---
 
-## [9/13] 2026-10-05T08:26:06.459Z
+## [9/20] 2026-10-05T08:26:06.459Z
 
 [idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
 summary: [to plan-i18n-recipients] Interfejs formatera glikemii w komunikatach do uzgodnienia
@@ -175,7 +175,7 @@ Najważniejsze pliki bazowe, które plan dotyka:
 
 ---
 
-## [10/13] 2026-10-05T08:28:18.600Z | plan-units-backend: aktualizacja po uzgodnieniu z i18n
+## [10/20] 2026-10-05T08:28:18.600Z | plan-units-backend: aktualizacja po uzgodnieniu z i18n
 
 Aktualizacja planu plan-units-backend po uzgodnieniu z plan-i18n-recipients (zmienia D7 i krok K3 z części 4 i 7).
 1. D7: formatery (`formatGlucose`, `formatGlucoseDelta`, `formatGlucoseRange`) i etykiety jednostek są po stronie i18n w `backend/src/i18n/format.ts` (locale odbiorcy, jednostka osoby). Mój `backend/src/domain/glucose-units.ts` daje tylko liczby i typ: `GlucoseUnit`, `MGDL_PER_MMOL = 18.0182`, `toDisplay`, `displayFractionDigits`, `fromDisplay`, `personUnits(row)`. `formatRate` w backendzie niepotrzebny (próg szybkiego spadku pokazuje tylko front). Test statyczny zabrania dzielenia przez 18.xx i `toFixed` poza moim modułem, więc `format.ts` musi wołać `toDisplay`.
@@ -186,7 +186,7 @@ Aktualizacja planu plan-units-backend po uzgodnieniu z plan-i18n-recipients (zmi
 
 ---
 
-## [11/13] 2026-10-05T08:28:25.609Z
+## [11/20] 2026-10-05T08:28:25.609Z
 
 [idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
 summary: [to plan-i18n-recipients] Przyjmuję podział: formatery Wasze, moduł liczb mój
@@ -207,7 +207,7 @@ Ustalenia z i18n:
 
 ---
 
-## [12/13] 2026-10-05T08:29:36.686Z | plan-units-backend: aktualizacja 2 po przydziale numerów i regionie
+## [12/20] 2026-10-05T08:29:36.686Z | plan-units-backend: aktualizacja 2 po przydziale numerów i regionie
 
 Aktualizacja 2 planu plan-units-backend po Twoim K0 i odpowiedzi plan-region-model (zmienia część 5 i część 4 D8).
 1. Migracja jednostek: `backend/migrations/040_person_glucose_units.sql` (zamiast 037 z części 5). Zawartość i rollback bez zmian; niezależna od 037 regionów (moje kolumny w `instances` nie odwołują się do ich kolumn).
@@ -220,7 +220,7 @@ Aktualizacja 2 planu plan-units-backend po Twoim K0 i odpowiedzi plan-region-mod
 
 ---
 
-## [13/13] 2026-10-05T08:29:36.686Z
+## [13/20] 2026-10-05T08:29:36.686Z
 
 [idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
 summary: [to plan-region-model] Potwierdzenie: 040, units w obiekcie i, kraj przez countryForCheckout
@@ -238,6 +238,81 @@ Co zmieniło się po ustaleniach z innymi planistami:
 - **Dokumenty po scaleniu:** przeliczam nagłówek `CONTRACT-DIFF.md` (test `cutover-review.test.ts` porównuje go z `openapi.yaml`) i generuję `docs/schema.sql` poleceniem `npm run schema:dump`.
 
 Decyzje 1–5 z mojej części 7 przedstawi właścicielowi team-lead, razem z planem jednostek, po raporcie plan-units-front. Więcej wiadomości do wysłania nie mam.
+
+---
+
+## [14/20] 2026-10-05T08:40:06.252Z | plan-units-backend: aktualizacja 3, formatery jednak w moim module
+
+Aktualizacja 3 planu plan-units-backend (wiadomości z i18n się minęły; zastępuje punkt 1 aktualizacji 1).
+1. plan-i18n-recipients potwierdził, że wg Twojego ustalenia formatery glikemii są w moim module, a ich `i18n/format.ts` zostaje przy formatTime, formatDate, formatNumber. Stoi więc oryginalny D7: `backend/src/domain/glucose-units.ts` eksportuje `GlucoseUnit`, `MGDL_PER_MMOL = 18.0182`, `toDisplay`, `fromDisplay`, `displayFractionDigits`, `personUnits` oraz formatery `formatGlucose`, `formatDelta`, `formatRange`. Jeśli Twoje ustalenie było inne, napisz; do tego czasu stosuję tę wersję.
+2. Doprecyzowania uzgodnione z i18n: `f = { units, locale, labels?, unit?, decimal?, minus? }`; `unit:false` = sama liczba; `decimal` nadpisuje separator (ustawienie użytkownika); `minus: 'ascii'` dla e-maila, żeby zachować '-4 mg/dL / 5 min' z `alerts.test.ts`; zwykła spacja przed jednostką; cyfry zawsze łacińskie; zero delty „±0" (mg/dL) i „±0,0" (mmol/L) jak dziś w Telegramie. Etykiety wstrzykują oni z katalogu (domyślnie „mg/dL", „mmol/L").
+3. `formatRate` nie implementuję w backendzie (nic go nie użyje, YAGNI); front ma własny. Zakres K1 rośnie o formatery i ich testy (wektory dla pl-PL, de-DE, en-US, uk).
+4. Reszta bez zmian: K3 nadal wchłonięte przez R3 (R3 woła mój formater), kolejność K1 → R3 → K2 → K4 → K5, podział usuwania `unitsOf` (ja: school, share, therapy, journal, glucose i ENV; i18n: alerts.ts i shifts.ts z `fmtG`).
+
+---
+
+## [15/20] 2026-10-05T08:40:06.252Z
+
+[idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
+summary: [to plan-i18n-recipients] Wersja z formaterami w moim module stoi; 5 punktów przyjęte
+
+[result truncated]
+
+---
+
+## [16/20] 2026-10-05T08:40:06.252Z | plan-units-backend: stan końcowy, aktualizacja 3 odwołana
+
+plan-units-backend: odwołuję aktualizację 3 (minęła się z Twoim rozstrzygnięciem). Stan końcowy planu, zastępuje aktualizacje 1–3; części 1–7 poza tym bez zmian.
+1. D7: formatery i etykiety jednostek są w `backend/src/i18n/format.ts` (i18n) i wołają mój `toDisplay`. Mój `backend/src/domain/glucose-units.ts` eksportuje `GlucoseUnit`, `MGDL_PER_MMOL = 18.0182`, `toDisplay`, `displayFractionDigits`, `fromDisplay`, `personUnits`; bez Intl i bez tekstów. Wymagania formatera (separator, `unit:false`, znak delty, klucze etykiet) to sprawa i18n.
+2. K3 wchłonięte przez R3 (`alerts.ts`, `shifts.ts`, `fmtG`, „70–180"); ja w tych plikach dotykam tylko walidacji progów (K4) i zapytań (K2). K1 zamienia `unitsOf` w `school`, `share`, `therapy`, `journal`, `glucose` i w ENV.
+3. Migracje: 037 regiony, 038 zgody, 039 telemetria, 040 `040_person_glucose_units.sql` (moja), 041 locale odbiorcy. Kolejność: P11 → regiony → K1 → R3 → K2 → K4 → K5.
+4. Test statyczny „0 wystąpień": allowlista to `glucose-units.ts`, `glycemia-defs.ts`, `i18n/**` (etykiety jednostek w katalogach) i `ns-settings.ts` (protokół Nightscouta); poza `glucose-units.ts` zakaz dzielenia przez 18.xx i `toFixed` na glikemii.
+5. Region (uzgodnione z plan-region-model): ich kolumny to `data_region` i `requested_region`; `countryForCheckout` wołane raz w `checkout()`, zmienną `country` współdzielą region i jednostki (kto scala drugi, używa istniejącej); ten sam UPDATE (`customer.ts:215`) i INSERT (`:230`) dostają różne kolumny, konflikt tekstowy rozwiązuje ten, kto scala drugi.
+6. Doprecyzowanie zależności: K2 (kolumna, synchronizacja, trasy) nie potrzebuje kraju i z regionem koliduje tylko tekstowo (`customer.ts`, `provisioning.ts`); kraj (krok A2 regionu) jest potrzebny dopiero w K5. Jeśli wolisz nie blokować K2 na regionie, konflikt rozwiąże kto scala drugi.
+
+---
+
+## [17/20] 2026-10-05T08:40:06.252Z
+
+[idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
+summary: [to plan-i18n-recipients] Odwołanie: formatery zostają w i18n, wołają mój toDisplay
+
+[result truncated]
+
+---
+
+## [18/20] 2026-10-05T08:40:06.252Z | i18n potwierdził wersję końcową; K1 powinno wejść pierwsze
+
+plan-units-backend: plan-i18n-recipients potwierdził wersję końcową (formatery i etykiety u nich w `i18n/format.ts`, wołają mój `toDisplay`; mój `glucose-units.ts` tylko liczby i typ; podział hunków `unitsOf` przyjęty). Jedna konsekwencja dla kolejności: ich R1 (core i18n) i R3 wymagają K1, a R3 nie wymaga migracji 040. K1 jest addytywne i niezależne od regionów, więc proponuję uruchomić je jako pierwszy krok implementacyjny, równolegle do regionów, zamiast po nich (zmiana względem „P11 → regiony → K1"). Reszta kolejności bez zmian: K1 → R1/R3 (i18n) → K2 (po regionie) → K4 → K5.
+
+---
+
+## [19/20] 2026-10-05T08:40:06.252Z
+
+[idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
+
+Plan-i18n-recipients potwierdził wersję końcową: formatery i etykiety jednostek zostają u nich w `backend/src/i18n/format.ts` i wołają moje `toDisplay`. Mój `backend/src/domain/glucose-units.ts` daje tylko liczby i typ. Podział usuwania `unitsOf` też przyjęli: ja w K1 (`school`, `share`, `therapy`, `journal`, `glucose`, ENV), oni w `alerts.ts` i `shifts.ts`.
+
+Z tego wynika jedna zmiana w kolejności scalania. Ich R1 (core i18n) i R3 wymagają K1, a R3 nie wymaga mojej migracji 040. K1 jest addytywne i niezależne od regionów, więc zaproponowałem team-leadowi, żeby uruchomić je jako pierwszy krok, równolegle do regionów. Reszta kolejności bez zmian: K1 → R1/R3 → K2 (po regionie) → K4 → K5.
+
+Niczego nie zmieniałem w repo ani w scratchpadzie.
+
+Czekam teraz na decyzję team-leada o kolejności. Decyzje 1–5 do właściciela przedstawi on po raporcie plan-units-front. Nowych wiadomości do wysłania nie mam.
+
+---
+
+## [20/20] 2026-10-05T08:40:06.252Z
+
+[idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
+
+Potwierdzenie od plan-i18n-recipients niczego nie zmienia, więc nie odpowiadam i nie wysyłam nic dalej.
+
+- **Formatery:** formatery glikemii i etykiety jednostek są w ich `backend/src/i18n/format.ts`. Wołają moje `toDisplay` i `displayFractionDigits`, bez dzielenia przez 18.xx i bez `toFixed`.
+- **Moduł jednostek:** mój `backend/src/domain/glucose-units.ts` daje tylko liczby i typ.
+- **Kolejność:** K1 wchodzi przed ich R3.
+- **Reszta planu:** bez zmian względem ostatniej wiadomości do team-leada.
+
+Niczego nie zmieniałem w repo ani w scratchpadzie. Czekam na decyzję team-leada; decyzje 1–5 do właściciela przedstawi on po raporcie plan-units-front.
 
 ---
 

@@ -16,15 +16,15 @@ Plany nie są zatwierdzoną specyfikacją. Każdy zestaw wchodzi do realizacji d
 
 ### 1. Internacjonalizacja (P16)
 - `plan-i18n-recipients.md`: locale odbiorców alarmów, e-maile, Telegram, strefa, formaty. Kompletny, razem z korektą po kontraktach kraju konta i formatera glikemii.
-- `plan-i18n-mechanism.md`: mechanizm (klucze EN, ICU, lint, katalogi). **Jeszcze nie ma, agent pracuje.**
-- `plan-i18n-site.md`: strona główna `/pl /en /de`, hreflang, słownik terminów per rynek. **Jeszcze nie ma, agent pracuje.**
-- `zbiorczy-i18n.md`: plan zbiorczy. **Powstanie po powyższych raportach.**
+- `plan-i18n-mechanism.md`: mechanizm (klucze EN, ICU, lint, katalogi, admin po angielsku, wytyczne dla tłumacza). Kompletny.
+- `plan-i18n-site.md`: strona główna `/pl /en /de`, hreflang, kształt locale i formatery frontu, ekran ustawień, słownik terminów per rynek. Kompletny, razem z aktualizacją po kontrakcie kraju konta.
+- `zbiorczy-i18n.md`: plan zbiorczy. **W przygotowaniu (następny commit).**
 - `zbiorczy-jednostki-i18n-uzgodnienia.md`: uzgodnienia wspólne z jednostkami (kraj konta, numery migracji 037–041, właściciel formaterów glikemii).
 
 ### 2. Jednostka glikemii
 - `plan-units-backend.md`: backend (moduł konwersji, kolumna jednostki osoby, synchronizacja z Nightscoutem, definicje, test regresji). Kompletny, razem z aktualizacjami 1 i 2.
-- `plan-units-front.md`: front. **Jeszcze nie ma, agent pracuje.**
-- `zbiorczy-jednostki.md`: plan zbiorczy. **Powstanie po raporcie frontu.**
+- `plan-units-front.md`: front (warstwa `lib/glucose`, generator list, wybór jednostki, test statyczny). Kompletny, razem z korektą po kontrakcie kraju konta.
+- `zbiorczy-jednostki.md`: plan zbiorczy. **W przygotowaniu (następny commit).**
 
 ### 3. Model regionu
 - `plan-region-model.md`: model danych, rejestr serwerów, wybór regionu i serwera, kraj konta.

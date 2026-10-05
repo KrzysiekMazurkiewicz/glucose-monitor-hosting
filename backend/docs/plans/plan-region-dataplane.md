@@ -2,11 +2,11 @@
 
 Zrodlo: zapis rozmowy sesji d0df3691 (JSONL), wiadomosci typu `teammate-message`. Kolejne wiadomosci tego samego agenta (czesc 1/N, 2/N, korekty, aktualizacje, idle) sa polaczone tutaj bez skracania; pozniejsze korekty maja pierwszenstwo przed wczesniejszymi czesciami planu.
 
-Liczba wiadomosci: 9
+Liczba wiadomosci: 11
 
 ---
 
-## [1/9] 2026-10-05T08:22:18.937Z | Plan region data plane 1/8: stan repo i założenia pod jeden serwer
+## [1/11] 2026-10-05T08:22:18.937Z | Plan region data plane 1/8: stan repo i założenia pod jeden serwer
 
 Plan region (data plane, domeny, transport) 1/8: co jest w repo i co jest zaszyte pod jeden serwer (tylko odczyt, nic nie zmieniałem)
 Zakres: czyste drzewo main 6dc6de3, bez ssh, Dockera i .env. Uwaga porządkowa: mój pierwszy grep objął przypadkiem 3 linie z szablonów .env*.example (HOST_ID, bez sekretów); nie cytuję ich.
@@ -30,7 +30,7 @@ ZASZYTE POD JEDEN SERWER (do uogólnienia):
 
 ---
 
-## [2/9] 2026-10-05T08:22:18.937Z | Plan region data plane 2/8: transport do węzłów, rekomendacja agent push
+## [2/11] 2026-10-05T08:22:18.937Z | Plan region data plane 2/8: transport do węzłów, rekomendacja agent push
 
 Plan region 2/8: transport do węzłów data plane (porównanie wariantów, rekomendacja, kształt interfejsu)
 Wariant A, control plane woła zdalny Docker: trzeba wystawić guard (własny kod, root i docker.sock) przez TLS albo SSH; dokumentacja Dockera: kto ma klucze, ma roota na hoście. Zdalnie potrzebne są też Mongo admin, zapis tras Traefika, sondy i odczyty NS (nie ma DNS Dockera) oraz kopie: cztery dalsze powierzchnie, czyli „agent” złożony z kawałków.
@@ -45,7 +45,7 @@ Profil węzła (nie-sekretny) nakłada się na config w buildContainerSpec: sie�
 
 ---
 
-## [3/9] 2026-10-05T08:22:18.937Z | Plan region data plane 3/8: wymagania wobec rejestru serwerów
+## [3/11] 2026-10-05T08:22:18.937Z | Plan region data plane 3/8: wymagania wobec rejestru serwerów
 
 Plan region 3/8: wymagania wobec rejestru serwerów (punkt styku z plan-region-model) i dodanie serwera bez zmian w kodzie
 Tabela servers: id (= dzisiejsze instances.host_id, niezmienne; backfill z DISTINCT host_id), label, location_text, provider, region (FK do regions, niezmienne, gdy są instancje), status (planned|active|draining|disabled), accepts_new, transport (local|agent).
@@ -56,7 +56,7 @@ Dodanie serwera bez zmian w kodzie (po krokach I1-I3 z części 8): (1) rekord D
 
 ---
 
-## [4/9] 2026-10-05T08:22:28.842Z | Plan region data plane 4/8: domeny, DNS, certyfikat wildcard, stare adresy
+## [4/11] 2026-10-05T08:22:28.842Z | Plan region data plane 4/8: domeny, DNS, certyfikat wildcard, stare adresy
 
 Plan region 4/8: domeny {slug}.ns.glucarehub.com, DNS, certyfikat wildcard, stare adresy P5
 Kto rozstrzyga serwer. (i) Warstwa wejściowa z tablicą z bazy (globalny proxy SNI albo Worker): wspólny punkt awarii wszystkich regionów, przeskok (dla USA ruch przez UE), nowy komponent w HA. (ii) Traefik regionu jako forwarder do węzłów: węzeł frontowy to SPOF regionu i dodatkowy przeskok. (iii) Proxy w control plane: najprościej, ale SPOF, opóźnienie, a dane zdrowotne USA szłyby przez UE. Odrzucam wszystkie trzy.
@@ -70,7 +70,7 @@ Stare adresy P5 i nowe w jednym schemacie: kolumny bez zmian. Nowe instancje: ca
 
 ---
 
-## [5/9] 2026-10-05T08:22:32.162Z | Plan region data plane 5/8: dane w regionie, kopie, metryki, logi, styk z P11
+## [5/11] 2026-10-05T08:22:32.162Z | Plan region data plane 5/8: dane w regionie, kopie, metryki, logi, styk z P11
 
 Plan region 5/8: dane nie opuszczają regionu (kopie, metryki, logi) i punkt styku z P11
 Trzy klasy danych. (1) Dane instancji (Mongo ns_*, logi kontenerów, kopie Mongo, metryki na instancję): tylko na węzłach regionu i w celu kopii regionu. Logi nie wychodzą z węzła: guard odrzuca zdalne sterowniki logów (docker-guard.ts:99) i endpoint logs (deny-by-default, :134), a agent nie wystawia logów kontenerów ns-*. (2) Metadane i agregaty do CP: host_id, status, liczniki, CPU/RAM/dysk, wersje, notAfter certu, streszczenie manifestu kopii (wiek, rozmiar, wynik testu), bez treści. (3) Pochodne dane zdrowotne w Postgresie CP (glucose_*, ns_treatments, alert_*, dziennik, ICE, leki; lista w purge.ts:40-79): dziś w UE i płyną z węzła przez RPC ns/get do bazy CP.
@@ -81,7 +81,7 @@ Metryki (P8): agent zbiera CPU/RAM/dysk/liczbę kontenerów, CP co 30-60 s zapis
 
 ---
 
-## [6/9] 2026-10-05T08:22:41.172Z | Plan region data plane 6/8: pliki, schemat, testy, REGIONS.md
+## [6/11] 2026-10-05T08:22:41.172Z | Plan region data plane 6/8: pliki, schemat, testy, REGIONS.md
 
 Plan region 6/8: pliki, schemat, testy, docs/REGIONS.md (część infra)
 NOWE (wszystkie [EN]: kod i komentarze po angielsku):
@@ -98,7 +98,7 @@ docs/REGIONS.md (część infra, [EN]): wymagania regionu (dostawca, DPA, lokali
 
 ---
 
-## [7/9] 2026-10-05T08:22:51.182Z | Plan region data plane 7/8: ryzyka, czego nie robię, 6 pytań do właściciela
+## [7/11] 2026-10-05T08:22:51.182Z | Plan region data plane 7/8: ryzyka, czego nie robię, 6 pytań do właściciela
 
 Plan region 7/8: ryzyka, czego nie robię, kontrola ręczna i pytania do właściciela
 NIE ROBIĘ: infrastruktury us-east, przenoszenia instancji, regionalnego Postgresa i ingestu zdrowotnego, transportu pull, wysyłki logów, własnego CA, proxy Cloudflare dla ns., listy legacy_hosts (zmiana schematu), zmian w plikach P11.
@@ -114,7 +114,7 @@ PYTANIA (z rekomendacją):
 
 ---
 
-## [8/9] 2026-10-05T08:22:59.188Z | Plan region data plane 8/8: kroki implementacji, zależności, styki
+## [8/11] 2026-10-05T08:22:59.188Z | Plan region data plane 8/8: kroki implementacji, zależności, styki
 
 Plan region 8/8: kroki implementacji (gałęzie od main, wielkość S/M/L), zależności, kolejność scalania i styki
 M1 (plan-region-model): migracja 037, pickServer, trasy admina rejestru. Warunek dla I1.
@@ -130,7 +130,7 @@ Koniec raportu (8 części). Czekam na decyzje z pytań 1-6; niczego nie zmienia
 
 ---
 
-## [9/9] 2026-10-05T08:24:13.295Z
+## [9/11] 2026-10-05T08:24:13.295Z
 
 [idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
 
@@ -154,6 +154,34 @@ Najważniejsze ustalenia:
 Zostało sześć pytań do właściciela, każde z rekomendacją (część 7/8). Najważniejsze: czy cutover P5 jest już wykonany, bo od tego zależy, czy `ns.glucarehub.com` ma być celem od razu, oraz jaki jest drugi serwer testowy (publiczny IP czy za NAT).
 
 Porządkowa uwaga: mój pierwszy grep objął przypadkiem 3 linie z szablonów `.env*.example` (`HOST_ID`, bez sekretów). Nie cytuję ich w raporcie.
+
+---
+
+## [10/11] 2026-10-05T08:40:06.252Z | Potwierdzenie nazw 037, numer 039, egzekwowanie allows_central_ingest
+
+Potwierdzam nazwy z 037; mam jedną poprawkę numeracji i jedno doprecyzowanie, reszta bez sprzeciwu.
+1. Poprawki u mnie: servers.region -> servers.data_region, regions.id -> regions.key (części 3/8 i 5/8), NodeInfo.dataRegion w kodzie, a w DTO region i requestedRegion. Złożony FK (host_id, data_region) zastępuje moje „region niezmienne, gdy są instancje”. Moja migracja to 039_node_telemetry.sql, nie 038 (części 5/8, 6/8, 8/8).
+2. Kolumny regions: dns_zone text NULL (nazwa strefy, np. ns.glucarehub.com; publisher odrzuca host spoza niej), backup_target jsonb NOT NULL DEFAULT '{}' (dozwolone klucze kind: gdrive|s3|disk, location: kod regionu składowania, path: prefiks; bez sekretów), allows_central_ingest boolean NOT NULL DEFAULT false (seed eu-central true, us-east false): bez korekt. Pola łączności i zdrowia serwera z części 3/8 (transport, agent_url, agent_cert_sha256, public_hostname, dns_mode, profile, agent_version, protocol, last_seen_at, unreachable_since, last_status): jeśli 037 ich nie ma jako kolumn (a nie w servers.meta), dodam je w 039 jako nullable ADD COLUMN plus CHECK dla transport=agent.
+3. Egzekwowanie allows_central_ingest (krok I1, mój zakres, działa od następnego ticku bez restartu): (a) filtr w SQL w trzech miejscach, które zasilają centralny Postgres z węzła (glucose.ts:302 pollGlucose, ns-sync.ts:140/177/224 syncJournal): JOIN regions r ON r.key = i.data_region AND r.allows_central_ingest; klucz to instances.data_region, nie requested_region, więc osoba z requestedRegion=us-east trzymana w eu-central za zgodą dalej jest obsługiwana; (b) druga linia: NodeDirectory dla regionu z false zwraca czytnik NS, który rzuca CentralIngestDisabled bez wywołania sieci (fail closed); (c) trasy admina rejestru (model, krok D) odrzucają 409 ustawienie regions.status='active' albo servers.accepts_new=true przy false, a pickServer pomija takie regiony; wspólny helper w src/nodes/guards.ts dostarczam w I1. Test: przy false zero wywołań czytnika i zero zapisów do glucose_* i ns_*.
+4. Punkt zapalny adminServers: przyjęte, I5 (039) scalam po kroku D i robię rebase na jego adminServers; do tego czasu nie dotykam admin-console.ts.
+
+---
+
+## [11/11] 2026-10-05T08:40:06.252Z
+
+[idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
+
+Odpowiedziałem `team-lead` w jednej wiadomości. Nic nie zmieniałem w repo.
+
+- **Nazwy z 037:** przyjmuję `servers.data_region`, `regions.key` i złożony FK. Moje odwołania do `servers.region` i `regions.id` (części 3/8 i 5/8) są poprawione.
+- **Numer migracji:** moja telemetria węzłów to 039, nie 038. Dotyczy to odwołań w częściach 5/8, 6/8 i 8/8.
+- **Kolumny `regions`:** nazwy i typy potwierdzone bez korekt. Doprecyzowałem tylko, że `dns_zone` to nazwa strefy, a `backup_target` ma klucze `kind`, `location` i `path`.
+- **Pola łączności i zdrowia serwera:** jeśli 037 nie ma ich jako kolumn, dodam je w 039 jako nullable `ADD COLUMN` plus `CHECK` dla `transport=agent`.
+- **`allows_central_ingest`:** egzekwuję w kroku I1 na trzy sposoby:
+  - filtr SQL w `glucose.ts:302` i `ns-sync.ts:140/177/224`, kluczowany po `instances.data_region` (nie `requested_region`);
+  - czytnik NS, który dla regionu z `false` rzuca błąd bez wywołania sieci;
+  - walidacja 409 w trasach admina rejestru (krok D modelu).
+- **Konflikt `adminServers`:** przyjęte, I5 (039) scalam po kroku D i do tego czasu nie dotykam `admin-console.ts`.
 
 ---
 

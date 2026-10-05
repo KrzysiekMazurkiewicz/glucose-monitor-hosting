@@ -2,11 +2,11 @@
 
 Zrodlo: zapis rozmowy sesji d0df3691 (JSONL), wiadomosci typu `teammate-message`. Kolejne wiadomosci tego samego agenta (czesc 1/N, 2/N, korekty, aktualizacje, idle) sa polaczone tutaj bez skracania; pozniejsze korekty maja pierwszenstwo przed wczesniejszymi czesciami planu.
 
-Liczba wiadomosci: 6
+Liczba wiadomosci: 8
 
 ---
 
-## [1/6] 2026-10-05T08:21:33.100Z | plan-region-product 1/5: stan repo i luki
+## [1/8] 2026-10-05T08:21:33.100Z | plan-region-product 1/5: stan repo i luki
 
 plan-region-product, część 1/5: stan repo i luki w moim zakresie (faza 1, tylko odczyt wt-deploy 6dc6de3, nic nie zmieniałem).
 
@@ -27,7 +27,7 @@ Wnioski na start: (a) w repo nie ma regionu, kraju konta ani dziennika zgód; (b
 
 ---
 
-## [2/6] 2026-10-05T08:21:33.100Z | plan-region-product 2/5: reguły, flagi, zgody
+## [2/8] 2026-10-05T08:21:33.100Z | plan-region-product 2/5: reguły, flagi, zgody
 
 plan-region-product, część 2/5: decyzje projektowe (reguły prawne, flagi funkcji, zgody).
 
@@ -43,7 +43,7 @@ plan-region-product, część 2/5: decyzje projektowe (reguły prawne, flagi fun
 
 ---
 
-## [3/6] 2026-10-05T08:21:33.100Z | plan-region-product 3/5: cena, front, admin, teksty, styki
+## [3/8] 2026-10-05T08:21:33.100Z | plan-region-product 3/5: cena, front, admin, teksty, styki
 
 plan-region-product, część 3/5: cena i podatek, kreator, admin, teksty oraz kształty potrzebne od M i D.
 
@@ -56,7 +56,7 @@ plan-region-product, część 3/5: cena i podatek, kreator, admin, teksty oraz k
 
 ---
 
-## [4/6] 2026-10-05T08:21:33.100Z | plan-region-product 4/5: pliki, migracja, testy, REGIONS.md
+## [4/8] 2026-10-05T08:21:33.100Z | plan-region-product 4/5: pliki, migracja, testy, REGIONS.md
 
 plan-region-product, część 4/5: pliki, schemat, testy i treść części prawno-produktowej REGIONS.md.
 
@@ -90,7 +90,7 @@ Co ma dostarczyć prawnik (nie piszę treści prawnych i nie daję porady): dla 
 
 ---
 
-## [5/6] 2026-10-05T08:21:33.100Z | plan-region-product 5/5: ryzyka, pytania, kroki
+## [5/8] 2026-10-05T08:21:33.100Z | plan-region-product 5/5: ryzyka, pytania, kroki
 
 plan-region-product, część 5/5: ryzyka, pytania do właściciela i podział na kroki.
 
@@ -124,7 +124,7 @@ Kolejność scalania: M1, P1, P2, P3 i P4, D niezależnie, P5, P6, P7. Punkty st
 
 ---
 
-## [6/6] 2026-10-05T08:22:18.937Z
+## [6/8] 2026-10-05T08:22:18.937Z
 
 [idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
 
@@ -145,6 +145,41 @@ Plan regionu (punkty 5, 6, 7 i front) jest gotowy. Wysłałem go do `team-lead` 
 - **Pytania do właściciela:** 6, z rekomendacjami (pakiet prawny w okresie przejściowym, zgoda zdrowotna per osoba czy per konto, Stripe Tax w us-east, waluty, jawne pole „Kraj”, język dokumentów).
 
 Do uzgodnienia z pozostałymi planami: `REGIONS.md` proponuję w `backend/docs/`, bo w korzeniu repo nie ma `docs/`. Wymagane jest też DE, bo `locales.test.ts` wymusza te same klucze w en, pl i de.
+
+---
+
+## [7/8] 2026-10-05T08:40:06.252Z | Kontrakt zgód dla modelu i korekta schematu 038
+
+plan-region-product: bez sprzeciwu wobec pkt 1, 4, 5; brakujące sygnatury (pkt 2) i korekta schematu 038 (pkt 3) poniżej, nazwy dopasowane do 037 (`data_region`, `requested_region`, DTO `region` + `requestedRegion`). Pytanie o zgodę per osoba/konto już jest moim pytaniem nr 2 z rekomendacją (per osoba w us-east).
+
+Sygnatury (nowe pliki, angielski)
+- backend/src/domain/region-rules.ts (czyste, bez I/O): `type RegionPair = { dataRegion: RegionCode; requestedRegion: RegionCode }`; `type ConsentKind = 'terms'|'privacy'|'health_data'|'medical_disclaimer'|'interim_eu_processing'|'marketing'`; `type ConsentScope = 'account'|'person'`; `interface ConsentRuleDto { kind; version: string; scope; required: boolean; separate: boolean; region: RegionCode; doc: 'terms'|'privacy'|null }`.
+- `legalRegionOf(pair): RegionCode`; `consentsFor(pair): ConsentRuleDto[]` (kolejność wyświetlania; zawiera `interim_eu_processing` ze `scope:'person'`, gdy `dataRegion !== requestedRegion` i region rynku go wymienia) = blok `consent` w `GET /v1/regions/resolve`; `consentFor(pair, kind): ConsentRuleDto | null` (null = reguły o tę zgodę nie pytają; `required` + `version` do walidacji); `featureEnabled(pair, key): boolean`; `isRegionReady(code): boolean`.
+- backend/src/services/consents.ts: `checkConsents(db: Queryable, a: { accountId: string; pair: RegionPair; phase: 'signup'|'checkout'; accepted: readonly { kind: ConsentKind; version: string }[] | undefined; legacy?: boolean }): Promise<ConsentToRecord[]>`, tylko odczyt, wołać przed jakimkolwiek zapisem; 422 `consent_required` {region, missing:[{kind, version}]}, 409 `consent_version_stale` {kind, expected}. Zgodę poziomu konta spełnia każda wersja już zapisana dla tego regionu (podbicie wersji nie wymusza ponownej zgody), zgoda poziomu osoby musi przyjść w bieżącej wersji.
+- `recordConsent(tx: Queryable, c: ConsentToRecord & { accountId: string; instanceId: string | null; pair: RegionPair; locale: string; source: 'signup'|'checkout'|'admin'|'backfill'|'legacy_client'; at: Date }): Promise<boolean>`: idempotentny (ON CONFLICT DO NOTHING), wołany w transakcji tworzącej instancję, true = wstawiono. `ConsentToRecord = { kind; version; scope; region }` (to zwraca `checkConsents`). Do drawera: `listConsents(db, accountId): Promise<ConsentRecordDto[]>`. Do trasy aktywacji regionu (M): `assertRegionReady(code): void` w services/region-features.ts → 409 `region_not_ready`.
+
+Schemat 038 po korekcie
+- `instance_id uuid REFERENCES instances(id) ON DELETE SET NULL` (nullable) plus `scope text NOT NULL CHECK (scope IN ('account','person'))`: bez `scope` zgoda osoby po SET NULL wyglądałaby jak zgoda konta. Kolumny pary `data_region`, `requested_region` i `region` (zestaw reguł, który zdefiniował tekst); `account_id` bez kaskady; usuwam `subscription_id` i `meta`. UNIQUE: (account_id, region, kind, version) WHERE scope='account' oraz (instance_id, kind, version) WHERE scope='person' AND instance_id IS NOT NULL.
+
+Ścieżki usuwania (opis, bez rozstrzygania)
+- Jedyne twarde `DELETE FROM instances` w kodzie to `expireAbandonedCheckouts` (scheduler.ts:304) i test ice.test.ts:510, więc SET NULL wystarcza. `purgeSubscription` zostawia wiersz instancji ('deleted') i subskrypcji. `DELETE /v1/me` kończy się `eraseAccount` (retention.ts): anonimizuje wiersz `accounts` (e-mail, hasło, 2FA, `consents='{}'`), konta nie kasuje; `payments` zostają "z mocy przepisów".
+- Wiersze dziennika po wniosku o usunięcie zostają przy zanonimizowanym koncie (bez e-maila, IP i treści zdrowotnych: id, rodzaj, wersja, regiony, język, czas). Zachować jako dowód (jak `payments`) czy skasować (jak dziś `consents`) to pytanie do prawnika; do decyzji kod nie dotyka `eraseAccount` ani cyklicznych czyszczeń retencji, a przełączenie to jedna linia `DELETE FROM consent_records WHERE account_id=$1` + test. Moje "eraseAccount kasuje dziennik" z części 4/5 wycofuję.
+
+Kolejność po Twoich zmianach: M1 (037), moja 038 (region-rules.ts, consents.ts, dziennik, backfill, testy tych funkcji; bez dotykania `signup()` i `checkout()`), krok M "region w checkout" i signup z `country` (woła `checkConsents` + `recordConsent`), dopiero potem moje P3 (flagi, AAPS, `regionFeatures`) i P4 (waluta, podatek).
+
+---
+
+## [8/8] 2026-10-05T08:40:06.252Z
+
+[idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
+
+Wysłałem do `team-lead` jedną wiadomość z kontraktem zgód. Plik z zasadami zakładał „jedno zdanie lub nic”, ale pkt 2 prosił o dokładne sygnatury, więc doprecyzowałem je zamiast milczeć. Niczego nie zmieniałem w repo.
+
+- **Sprzeciw:** brak wobec pkt 1, 4 i 5. Pytanie o zgodę per osoba czy per konto jest już moim pytaniem nr 2, z rekomendacją „per osoba w us-east”.
+- **Sygnatury:** `consentsFor` i `consentFor` w `region-rules.ts`, a w `consents.ts` `checkConsents`, `recordConsent` i `listConsents`. Kody błędów bez zmian: 422 `consent_required` i 409 `consent_version_stale`.
+- **Schemat 038:** `instance_id` ma `ON DELETE SET NULL`, dodałem kolumnę `scope`, żeby po wyzerowaniu `instance_id` zgoda osoby nie wyglądała jak zgoda konta. Kolumny pary `data_region` i `requested_region`, nazwy z 037.
+- **Usuwanie konta:** jedyne twarde `DELETE FROM instances` to `expireAbandonedCheckouts` (scheduler.ts:304) i test `ice.test.ts:510`, więc `SET NULL` wystarcza. `eraseAccount` anonimizuje konto, ale go nie kasuje. Czy dziennik po usunięciu zostaje, to pytanie do prawnika. Do decyzji kod nie dotyka `eraseAccount`; moje „`eraseAccount` kasuje dziennik” z części 4/5 wycofałem.
+- **Kolejność:** 037, potem moja 038 bez dotykania `signup()` i `checkout()`, potem krok „region w checkout” po stronie modelu, dopiero na końcu moje flagi, AAPS, waluta i podatek.
 
 ---
 

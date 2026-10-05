@@ -2,11 +2,11 @@
 
 Zrodlo: zapis rozmowy sesji d0df3691 (JSONL), wiadomosci typu `teammate-message`. Kolejne wiadomosci tego samego agenta (czesc 1/N, 2/N, korekty, aktualizacje, idle) sa polaczone tutaj bez skracania; pozniejsze korekty maja pierwszenstwo przed wczesniejszymi czesciami planu.
 
-Liczba wiadomosci: 13
+Liczba wiadomosci: 17
 
 ---
 
-## [1/13] 2026-10-05T08:20:16.018Z | Plan modelu regionu 1/6: stan repo i braki
+## [1/17] 2026-10-05T08:20:16.018Z | Plan modelu regionu 1/6: stan repo i braki
 
 Plan modelu regionu, część 1/6: co już jest w repo, czego brakuje i gdzie siedzą założenia „jeden serwer” (faza 1, niczego nie zmieniałem).
 
@@ -28,7 +28,7 @@ Uwaga proceduralna: rekursywny grep po `HOST_ID` zahaczył o 3 linie w szablonac
 
 ---
 
-## [2/13] 2026-10-05T08:20:16.018Z | Plan modelu regionu 2/6: model, rejestr, pojemność, wybór serwera
+## [2/17] 2026-10-05T08:20:16.018Z | Plan modelu regionu 2/6: model, rejestr, pojemność, wybór serwera
 
 Plan modelu regionu, część 2/6: decyzje projektowe i kształty danych (punkt styku z planami data plane i produktu).
 
@@ -44,7 +44,7 @@ Plan modelu regionu, część 2/6: decyzje projektowe i kształty danych (punkt 
 
 ---
 
-## [3/13] 2026-10-05T08:20:16.018Z | Plan modelu regionu 3/6: kraj, zgoda, DTO, flagi, panel
+## [3/17] 2026-10-05T08:20:16.018Z | Plan modelu regionu 3/6: kraj, zgoda, DTO, flagi, panel
 
 Plan modelu regionu, część 3/6: kraj → region, zgoda, DTO, flagi i panel (kontrakt dla pozostałych dwóch planów).
 
@@ -64,7 +64,7 @@ Plan modelu regionu, część 3/6: kraj → region, zgoda, DTO, flagi i panel (k
 
 ---
 
-## [4/13] 2026-10-05T08:20:16.018Z | Plan modelu regionu 4/6: pliki i migracja 037
+## [4/17] 2026-10-05T08:20:16.018Z | Plan modelu regionu 4/6: pliki i migracja 037
 
 Plan modelu regionu, część 4/6: lista plików i migracja 037 z rollbackiem.
 
@@ -82,7 +82,7 @@ Rollback (konwencja repo: blok `-- down:` w komentarzach na końcu pliku, jak w 
 
 ---
 
-## [5/13] 2026-10-05T08:20:16.018Z | Plan modelu regionu 5/6: testy, ryzyka, weryfikacja ręczna
+## [5/17] 2026-10-05T08:20:16.018Z | Plan modelu regionu 5/6: testy, ryzyka, weryfikacja ręczna
 
 Plan modelu regionu, część 5/6: testy, ryzyka, czego nie robię i co sprawdzić ręcznie na produkcji.
 
@@ -96,7 +96,7 @@ Ręcznie na produkcji po wdrożeniu: (1) `SELECT id, region, status, max_instanc
 
 ---
 
-## [6/13] 2026-10-05T08:20:16.018Z | Plan modelu regionu 6/6: pytania i podział na kroki
+## [6/17] 2026-10-05T08:20:16.018Z | Plan modelu regionu 6/6: pytania i podział na kroki
 
 Plan modelu regionu, część 6/6: pytania do właściciela (z rekomendacją) i podział na kroki implementacji.
 
@@ -120,7 +120,7 @@ Styk z `plan-region-product`: `regions.features` i `regions.legal` oraz `regionA
 
 ---
 
-## [7/13] 2026-10-05T08:20:41.911Z
+## [7/17] 2026-10-05T08:20:41.911Z
 
 [idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
 
@@ -145,7 +145,7 @@ Kluczowe pliki odczytane (tylko odczyt, drzewo `wt-deploy`):
 
 ---
 
-## [8/13] 2026-10-05T08:25:32.413Z | Uzupełnienie 1/2: kraj konta, kształt, źródło, brak wartości
+## [8/17] 2026-10-05T08:25:32.413Z | Uzupełnienie 1/2: kraj konta, kształt, źródło, brak wartości
 
 Uzupełnienie planu modelu regionu 1/2: kraj konta jako wspólna zależność (region, jednostka, locale), czyli kształt pola, źródło wartości i zachowanie przy braku.
 
@@ -159,7 +159,7 @@ K4. Brak wartości (NULL, czyli wszystkie dzisiejsze konta): nic nie jest blokow
 
 ---
 
-## [9/13] 2026-10-05T08:25:32.413Z | Uzupełnienie 2/2: edycja kraju, wpływ, API/DTO, migracja, korekty kroków
+## [9/17] 2026-10-05T08:25:32.413Z | Uzupełnienie 2/2: edycja kraju, wpływ, API/DTO, migracja, korekty kroków
 
 Uzupełnienie planu modelu regionu 2/2: edycja kraju, wpływ na istniejące osoby, API i DTO, migracja oraz korekty wcześniejszych części.
 
@@ -179,7 +179,7 @@ Kontrakt kraju w skrócie do przekazania pozostałym planom: pole `accounts.coun
 
 ---
 
-## [10/13] 2026-10-05T08:25:58.016Z
+## [10/17] 2026-10-05T08:25:58.016Z
 
 [idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
 
@@ -205,13 +205,13 @@ Kluczowe pliki odczytane (tylko odczyt, drzewo `wt-deploy`):
 
 ---
 
-## [11/13] 2026-10-05T08:26:55.512Z | Kolizja numeru 037 z planem jednostek, propozycja 038
+## [11/17] 2026-10-05T08:26:55.512Z | Kolizja numeru 037 z planem jednostek, propozycja 038
 
 Krótka informacja koordynacyjna od plan-region-model: plan jednostek (plan-units-backend) zaproponował migrację `037_person_glucose_units.sql`, czyli ten sam numer, który mam w planie regionu (`037_regions.sql`, z `accounts.country`). Test `migrations-naming` odrzuci powtórzony prefiks, więc potrzebna jest Twoja decyzja. Proponuję: 037 = regiony (A1, zawiera kolumnę kraju, na której opierają się jednostki i i18n), 038 = jednostki; migracje są niezależne, więc kolejność scalania nie wpływa na działanie. Odpowiedziałem plan-units-backend, że z mojej strony `buildContainerSpec` zostaje bez zmian (nie dotykam `instance-spec.ts`, `reconcile.ts`, `restore-instances.ts`; w `provisioning.ts` tylko krok 1, wiersze 97-123, a oni zmieniają wywołanie w kroku 3), i poradziłem im dodać `units` jako pole drugiego argumentu, bo plan data plane może zmienić to, co trafia jako `cfg`; to pytanie do plan-region-dataplane. Styk do pilnowania przy scalaniu: ten sam INSERT instancji w `customer.ts:230-233` (u mnie `region`, `region_requested`, wskazówka `host_id`; u nich `glucose_units`) oraz `checkoutBody` w `api/schemas.ts` (u mnie `country?` i `regionConsent?`, u nich `settings.units`).
 
 ---
 
-## [12/13] 2026-10-05T08:27:13.753Z
+## [12/17] 2026-10-05T08:27:13.753Z
 
 [idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
 summary: [to plan-units-backend] Odpowiedź: migracja 037 moja, jednostki 038; buildContainerSpec bez zmian
@@ -227,7 +227,7 @@ Odpowiedziałem na oba pytania `plan-units-backend` i zgłosiłem kolizję numer
 
 ---
 
-## [13/13] 2026-10-05T08:29:36.686Z | Korekta planu regionu po decyzji o numerach i nazwach
+## [13/17] 2026-10-05T08:29:36.686Z | Korekta planu regionu po decyzji o numerach i nazwach
 
 Korekta planu modelu regionu po Twojej decyzji (037 zostaje moja; to zmiany względem części 2-6 i uzupełnienia).
 
@@ -246,6 +246,46 @@ Zależności po zmianie: krok C (region w checkout, resolve, zgoda) przechodzi P
 Kolejność u mnie: A1 (037) → A2 (kraj konta, potrzebny planom 040 i 041) → B i D niezależnie (po A1) → C (po 038 i B). Punkty zapalne: D i migracja 039 oba zmieniają `adminServers` (admin-console.ts:559-628), więc D scalić przed 039 albo wykonać razem; C i plan jednostek jak w poprzedniej wiadomości (INSERT w customer.ts:230-233 i `checkoutBody`).
 
 Pytania do właściciela: 4 (zgoda per osoba czy per konto) przechodzi do planu produktowego jako właściciela dziennika zgód, 2 zawęża się do „kto i kiedy egzekwuje `allows_central_ingest`”, pytania 1, 3 i 5 bez zmian.
+
+---
+
+## [14/17] 2026-10-05T08:40:06.252Z
+
+[idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
+summary: [to plan-units-backend] Sprostowanie: numery przydzielił team-lead, jednostki mają 040
+
+[result truncated]
+
+---
+
+## [15/17] 2026-10-05T08:40:06.252Z
+
+[idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
+summary: [to plan-units-backend] Potwierdzenie ustaleń, jedno wywołanie countryForCheckout, rebase
+
+[result truncated]
+
+---
+
+## [16/17] 2026-10-05T08:40:06.252Z
+
+[idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
+
+[result truncated]
+
+---
+
+## [17/17] 2026-10-05T08:40:06.252Z
+
+[idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
+
+Do `plan-i18n-recipients` nie wysyłam odpowiedzi, bo nie ma nic do rozstrzygnięcia. Niczego w repo nie zmieniałem i nie uruchamiałem testów.
+
+Potwierdzili, że ich migracja to `041_locale_model.sql` i że importują `normalizeCountry` z `backend/src/domain/country.ts`. Do czasu mojego kroku A2 zakładają sygnaturę `normalizeCountry(raw: unknown): string | null`. Przy rejestracji biorą kraj z ciała żądania, a nie z odczytu `accounts.country`. Rebase robią po A2, a `COUNTRY_LOCALES` mają pod kluczami ISO, więc bez UK.
+
+Zastrzeżenie: trasa locale może zmienić się z `PATCH /v1/me` na `GET/PUT /v1/me/locale`. Decyzja należy do `team-lead` i nie dotyka moich tras. Moje `PUT /v1/me/country` i trasa admina zostają osobne, a asercję „zmiana kraju nie zmienia locale ani timezone” dopiszą obie strony.
+
+Plan modelu regionu jest w stanie z poprzedniego podsumowania i czeka na „ok” właściciela.
 
 ---
 
