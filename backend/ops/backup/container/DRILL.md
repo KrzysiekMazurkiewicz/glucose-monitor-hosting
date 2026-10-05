@@ -34,7 +34,14 @@ Wynik trafia do manifestu (`state/manifest.json`): wpis w `drills[]` (każda pr�
 `secrets/restic.drill.pass` jest **wymagany** (tryb 0600, obok `rclone.conf`). Wpisz w nim **ręcznie** hasło restic z menedżera haseł; nie kopiuj `restic.pass` z NAS-a. Kontener drilla dostaje tylko ten plik, nigdy `restic.pass` kopii, więc udany drill dowodzi, że hasło z menedżera naprawdę otwiera kopię na Drive, a nie tylko plik leżący obok niej na NAS-ie. W manifeście `password_source` jest zawsze `separate` (pole zostaje w kontrakcie API).
 
 - Brak pliku albo pusty plik: `10-drill.sh` (deploy) kończy się STOP i niczego nie zmienia. Gdy plik zniknie później, kontener nie startuje, a skrypt drilla kończy się `inconclusive/not_configured`: bez wywołania restic, bez odtwarzania (próba trafia do `drills[]` jak każda inna).
-- Hasło z pliku nie otwiera kopii: `failed/password_wrong`. To najcenniejszy wynik drilla: hasło w menedżerze jest inne niż to, którym zaszyfrowano kopię, albo plik wpisano z literówką. Popraw plik, zrestartuj kontener drilla (montowany jest pojedynczy plik) i uruchom `MODE=run`.
+- Hasło z pliku nie otwiera kopii: `failed/password_wrong`. To najcenniejszy wynik drilla: hasło w menedżerze jest inne niż to, którym zaszyfrowano kopię, albo plik wpisano z literówką. Popraw plik, zrestartuj kontener drilla (`docker restart glucohost-drill`: montowany jest pojedynczy plik, zob. „Zmiana plików z secrets/”) i uruchom `MODE=run`.
+
+## Zmiana plików z secrets/ (token `rclone.conf`, `restic.drill.pass`, adres pingu)
+
+Kontener drilla montuje trzy pliki z `secrets/` **pojedynczo** (montowanie pliku, nie katalogu), a Docker wiąże plik po inode. Zmiana, która podmienia plik (`sed -i`, `mv`, wiele edytorów), jest niewidoczna w działającym kontenerze do jego restartu. Bez restartu drill po odnowieniu tokena nadal widzi stary `rclone.conf` i kończy się `inconclusive/auth_expired`. Kontener kopii tego nie potrzebuje: widzi cały katalog `secrets/`.
+
+- Po każdej **zmianie zawartości** `rclone.conf` (odnowienie tokena, instrukcja Drive, sekcja 5), `restic.drill.pass` albo pliku z adresem pingu: `docker restart glucohost-drill`. Kopia robocza `rclone.conf` w tmpfs jest przy starcie odtwarzana ze źródła. Potem `MODE=run` pokazuje, czy drill widzi nową zawartość.
+- Po **założeniu** pliku z adresem pingu, którego nie było przy wdrożeniu (kontener ma wtedy pusty plik zastępczy z katalogu drilla), sam restart nie wystarczy: wykonaj ponownie `10-drill.sh` w trybie deploy (te same `SHA` i `COPY`); ten krok zmienia źródło montowania.
 
 ## Harmonogram
 

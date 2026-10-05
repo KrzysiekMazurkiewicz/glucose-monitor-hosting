@@ -85,6 +85,7 @@ If the host or its internet connection dies, nothing on the host can send an ale
 2. Create two checks. **copy**: period 1 day, grace time 2 hours (alert after 26 hours without a ping). **drill**: period 7 days, grace time 1 day (alert after 8 days).
 3. Copy each check's ping URL into a one-line file on the host: `$BACKUP_HOST_DIR/secrets/hc.copy.url` and `$BACKUP_HOST_DIR/secrets/hc.drill.url`, `chmod 600`, owner uid 1000, gid 100. The URL is a secret (anyone who knows it can send pings).
 4. To test a URL, open it once in a browser: the check turns green.
+5. The restore drill container mounts `hc.drill.url` as a single file too (the same inode rule as in section 5). After you **change** the file: `docker restart glucohost-drill`. After you **create** it when the drill was deployed without it (the container then holds an empty placeholder): restart is not enough, deploy again with `10-drill.sh` (the same `SHA` and `COPY`, see `backend/ops/backup/container/DRILL.md`).
 
 The scripts send a plain HTTP GET with **no body** after a fully successful off-device copy and after a successful restore drill. Nothing identifying is sent: no names, no e-mail addresses, no sub-domains, no glucose values. A missing file means no ping and nothing breaks; a failed ping never changes the result of the backup.
 
@@ -108,6 +109,7 @@ Assume the worst case: a new OAuth project starts in **Testing**, so its token d
 3. On the host edit `$BACKUP_HOST_DIR/secrets/rclone.conf` and **replace only the `token =` line**. Keep `chmod 600`.
 4. Delete the working copy `$BACKUP_HOST_DIR/private/rclone.conf` (the container re-creates it from `secrets/rclone.conf`, which makes sure the new token is used).
 5. Run the test from step 7. The next hourly retry or nightly copy resumes on its own; you can also start a copy by hand (step 8). Write the date in section 10.
+6. If the restore drill container (`glucohost-drill`) is deployed: **`docker restart glucohost-drill`**. It mounts `rclone.conf` as a single file, and Docker binds a file by its inode: an edit that replaces the file (`sed -i`, `mv`, many editors) stays invisible in the running container until it restarts, so without the restart the next drill still has the old token and ends as `inconclusive` with `auth_expired` (the backup container needs nothing: it sees the whole `secrets/` directory).
 
 Other reasons a token stops working: you revoked the app's access; 6 months without use (not a problem with a nightly copy); more than 100 tokens issued for one client (each `rclone authorize` creates a new one and the oldest is invalidated, so do not run it repeatedly); an admin policy in Workspace. A password change alone does not invalidate Drive tokens.
 
@@ -242,6 +244,7 @@ Gdy host albo jego łącze padnie, nic z hosta nie wyśle alarmu. Healthchecks.i
 2. Utwórz dwa checki. **copy**: okres 1 dzień, czas tolerancji 2 godziny (alarm po 26 godzinach bez pingu). **drill**: okres 7 dni, czas tolerancji 1 dzień (alarm po 8 dniach).
 3. Adres pingu każdego checka zapisz w jednoliniowym pliku na hoście: `$BACKUP_HOST_DIR/secrets/hc.copy.url` i `$BACKUP_HOST_DIR/secrets/hc.drill.url`, `chmod 600`, właściciel uid 1000, gid 100. Adres jest sekretem (każdy, kto go zna, może wysyłać pingi).
 4. Żeby sprawdzić adres, otwórz go raz w przeglądarce: check zmieni kolor na zielony.
+5. Kontener drilla montuje `hc.drill.url` także jako pojedynczy plik (ta sama zasada inode co w sekcji 5). Po **zmianie** pliku: `docker restart glucohost-drill`. Po **założeniu** pliku, gdy drill wdrożono bez niego (kontener ma wtedy pusty plik zastępczy): sam restart nie wystarczy, wdróż ponownie `10-drill.sh` (te same `SHA` i `COPY`, zob. `backend/ops/backup/container/DRILL.md`).
 
 Skrypty wysyłają zwykły HTTP GET **bez treści** po w pełni udanej kopii poza urządzeniem i po udanym teście odtworzenia. Nie wysyłają niczego, co identyfikuje: ani nazw, ani e-maili, ani subdomen, ani wartości glikemii. Brak pliku oznacza brak pingu i nic się nie psuje; nieudany ping nigdy nie zmienia wyniku kopii.
 
@@ -265,6 +268,7 @@ Przyjmij najgorszy przypadek: nowy projekt OAuth startuje w trybie **Testing**, 
 3. Na hoście edytuj `$BACKUP_HOST_DIR/secrets/rclone.conf` i **podmień tylko linię `token =`**. Zostaw `chmod 600`.
 4. Usuń kopię roboczą `$BACKUP_HOST_DIR/private/rclone.conf` (kontener odtworzy ją z `secrets/rclone.conf`, co gwarantuje użycie nowego tokena).
 5. Wykonaj test z kroku 7. Najbliższe godzinowe ponowienie albo nocna kopia ruszą same; możesz też uruchomić kopię ręczną (krok 8). Wpisz datę w sekcji 10.
+6. Jeśli wdrożono kontener drilla (`glucohost-drill`): **`docker restart glucohost-drill`**. Montuje on `rclone.conf` jako pojedynczy plik, a Docker wiąże plik po inode: zmiana, która podmienia plik (`sed -i`, `mv`, wiele edytorów), jest niewidoczna w działającym kontenerze do jego restartu, więc bez restartu najbliższy drill ma nadal stary token i kończy się `inconclusive` z `auth_expired` (kontener kopii niczego nie wymaga: widzi cały katalog `secrets/`).
 
 Inne powody, dla których token przestaje działać: cofnięcie dostępu aplikacji; 6 miesięcy bez użycia (przy kopii nocnej to nie grozi); więcej niż 100 tokenów wydanych jednemu klientowi (każde `rclone authorize` tworzy nowy, a najstarszy jest unieważniany, więc nie uruchamiaj go wielokrotnie); polityka administratora w Workspace. Sama zmiana hasła nie unieważnia tokenów Drive.
 

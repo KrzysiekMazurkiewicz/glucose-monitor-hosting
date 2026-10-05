@@ -194,6 +194,31 @@ describe('instrukcja Google Drive (faza 1)', () => {
     expect(pl).toMatch(/nie zakłada nowego, pustego repozytorium pod tą samą nazwą/);
   });
 
+  it('po odnowieniu tokena i zmianie adresu pingu drill trzeba zrestartować (pojedyncze pliki wiążą inode), a nowy hc.drill.url wymaga ponownego 10-drill.sh', () => {
+    const { en, pl } = sections(read(DOC));
+    for (const part of [en, pl]) {
+      expect(part).toContain('docker restart glucohost-drill');
+      expect(part).toContain('inconclusive');
+      expect(part).toContain('auth_expired');
+      expect(part).toContain('10-drill.sh');
+      expect(part).toContain('hc.drill.url');
+    }
+    // the restart is a step of the token renewal, after the test of step 5 and before section 10
+    const renewal = en.slice(en.indexOf('**Renewing the token**'), en.indexOf('Other reasons a token stops working'));
+    expect(renewal).toContain('6. If the restore drill container');
+    expect(renewal.indexOf('5. Run the test from step 7')).toBeLessThan(renewal.indexOf('docker restart glucohost-drill'));
+    const odnowienie = pl.slice(pl.indexOf('**Odnawianie tokena**'), pl.indexOf('Inne powody, dla których token'));
+    expect(odnowienie).toContain('6. Jeśli wdrożono kontener drilla');
+    expect(odnowienie.indexOf('5. Wykonaj test z kroku 7')).toBeLessThan(odnowienie.indexOf('docker restart glucohost-drill'));
+    const drill = readFileSync(join(CONTAINER, 'DRILL.md'), 'utf8');
+    const section = drill.slice(drill.search(/^## Zmiana plików z secrets\//m), drill.search(/^## Harmonogram$/m));
+    expect(section.length).toBeGreaterThan(300);
+    expect(section).toContain('docker restart glucohost-drill');
+    expect(section).toMatch(/inode/);
+    expect(section).toMatch(/pusty plik zastępczy/);
+    expect(section).toContain('`10-drill.sh`');
+  });
+
   it('opisuje ograniczenia fazy 1 (brak Object Lock, brak testu na obcej maszynie) i uwagę RODO o koncie konsumenckim i Workspace', () => {
     const { en, pl } = sections(read(DOC));
     expect(en).toMatch(/No Object Lock/);
