@@ -242,6 +242,7 @@ Testy: `test/integration/telegram-buttons.test.ts`, `test/integration/alert-undo
 - Front (`AlertHistoryDto`) ma `undoneAt` / `undoneBy`. UI dalej pokazuje „potwierdził(a)” wyłącznie z `ackedBy`, więc po cofnięciu linia znika.
 
 ### 6.19 Sufit miejsc w becie (`seats.max`)
+**Zastąpione przez 6.28:** sufit sprzętowy nie obowiązuje, `seats.max` to teraz techniczna granica pola (1000), a liczba z panelu zastępuje wartość startową z konfiguracji. Opis poniżej zostaje jako historia.
 Test: `test/integration/admin-console.test.ts`. Bez nowej trasy (nadal 107 ścieżek, 123 operacji).
 
 - `GET /v1/admin/settings` dokłada `seats.max` (integer ≥ 0): twardy sufit węzła `min(budżet pamięci, MAX_INSTANCES)`. Pole addytywne. `seats.total` zostaje efektywnym limitem – wiersz `admin_settings.beta_seats` może go tylko obniżyć, nie podnieść ponad `max`.
@@ -285,3 +286,20 @@ Migracja `029_instance_host_unique.sql` dodaje dwa częściowe unikalne indeksy 
 - **Błąd jednego wiersza.** Wyjątek przy zapisie jednej instancji nie przerywa pozostałych. Wynik ma `errors`. `exitCodeAfterCutover` daje kod różny od 0, gdy `errors` > 0. `CutoverRefused` (jedyny Host w domenie procesu) nadal przerywa przed jakimkolwiek zapisem.
 - **Migracja `029_instance_host_unique.sql`.** Częściowe unikalne indeksy `instances_canonical_host_uq` i `instances_legacy_host_uq` (`WHERE NOT NULL`). Dwa NULL zostają. `028_instance_hosts.sql` nie jest ruszane.
 
+
+### 6.28 Miejsca w becie edytowalne z panelu (decyzja właściciela 2026-10-05)
+Testy: `test/integration/admin-seats.test.ts` (nowy, 18 testów), `test/integration/admin-console.test.ts` (trzy testy z oczekiwaniami starego kontraktu przepisane, patrz niżej), `test/integration/admin-limits.test.ts`, `app/src/features/admin/console/SeatsCard.test.tsx`. Bez nowej trasy (te same ścieżki i operacje). Bez migracji: ustawienie leży w `admin_settings.beta_seats` (JSON).
+
+**Dlaczego.** W panelu liczba miejsc w becie była zablokowana na 10: to był sufit sprzętowy `min(budżet pamięci, MAX_INSTANCES)` (na stagingu `MAX_INSTANCES=10`), a zapis z panelu mógł go tylko obniżyć. Właściciel chce sam decydować, ile instancji może powstać na jego NAS-ie, także więcej niż dziś.
+
+**Zmiana kontraktu.**
+- `GET /v1/admin/settings` → `seats`: `max` oznacza teraz **techniczną** granicę pola (1000, ochrona przed literówką), a nie limit sprzętu. Wcześniej niósł sufit sprzętowy (np. 5 albo 10). Dodane (wymagane w odpowiedzi): `memoryBudget` (ile instancji mieści budżet pamięci węzła, `floor((NODE_MEMORY_MB − NODE_RESERVE_MB) / INSTANCE_MEM_LIMIT_MB)`; podpowiedź, nie sufit), `frozen` (true, gdy w konfiguracji `MAX_INSTANCES=0`) i `version` (wersja zapisu z panelu, 0 = nigdy nie zapisywano).
+- `PUT /v1/admin/settings/seats` `{ total, version? }`: **tylko właściciel** (support i finance → 403 `forbidden`; wcześniej każdy admin mógł zmienić limit). `total` 0..1000. Wartość z panelu **zastępuje** wartość startową z konfiguracji i może ją przekroczyć (też budżet pamięci). Powyżej 1000 → 422 `validation_failed` z `max` (kształt `errors[0] = { field: 'total', code: 'max', message }` bez zmian, dodany kod `type` dla nie-liczby całkowitej). `total` poniżej zajętych miejsc jest **dozwolone** (wcześniej 422 `min`): to sufit tylko dla nowych rejestracji i zakładania instancji, istniejące instancje nie są ruszane ani zatrzymywane. `version` opcjonalna: niezgodna z `seats.version` → 409 `stale_version` z aktualną `version` i bez zapisu; pominięta = ostatni zapis wygrywa. Zapis pod blokadą (`pg_advisory_xact_lock`), audyt `admin.seats.updated` z `from`, `to` i `version`.
+- `POST /v1/admin/settings/limits/preview`: opcjonalne `seats` (0..1000; ponad 1000 → 422 `errors[].field = seats`) oraz nowy blok `memory` w odpowiedzi (`seats`, `instancesNow`, `perInstanceMb`, `usedMb`, `worstCaseMb`, `budgetMb`, `status` ok/warn/over). Pamięć liczona z limitów kontenerów, nie z pomiaru zużycia. Blok **nie wchodzi** do statusu zapisu limitów APK (zmiana limitów nie zmienia pamięci).
+- `Problem.max` (422 na PUT seats) to ta sama granica techniczna co `seats.max`.
+
+**Zachowanie.** `effectiveMaxInstances` (checkout, provisioning, kolejka oczekujących, `/v1/status`, panel): zamrożenie z konfiguracji (`MAX_INSTANCES=0`, runbook cutoveru i tryb testowy) → liczba zapisana w panelu → wartość startowa `min(budżet pamięci, MAX_INSTANCES)`. Zamrożenie jest celowo nadrzędne: `MAX_INSTANCES=0` nadal wstrzymuje nowe instancje niezależnie od panelu (`seats.frozen`, `seats.total = 0`), a zapis z panelu zostaje i zadziała po zdjęciu zamrożenia. Błędna wartość w bazie (ułamek, ujemna, napis) nie psuje limitu, wartość ponad 1000 jest dociskana do 1000.
+
+**Zmienione asercje (celowo, nie osłabienie).** `admin-console.test.ts`: (1) `total` 9 ponad sufit 5 dawało 422, teraz 200; (2) `total` poniżej zajętych dawało 422 `min`, teraz 200; (3) `seats.max` równało się 5 (sufit sprzętowy), teraz 1000 plus `memoryBudget` 5. Do tego `total` ponad `MAX_INSTANCES` (3 przy `MAX_INSTANCES=2`) dawało 422, teraz 200. Każda ma komentarz „ZMIANA KONTRAKTU”.
+
+**Front.** `AdminSettingsDto.seats` ma `memoryBudget`, `frozen`, `version` (opcjonalne dla starszego serwera; brak `max` nadal nie jest zgadywany). Karta „Miejsca w becie”: stepper i pole liczbowe 0–1000, ostrzeżenie z potwierdzeniem powyżej budżetu pamięci (to ostrzeżenie, nie sufit), komunikat dla zapisu poniżej zajętych, informacja o zamrożeniu, tylko do odczytu dla support i finance, obsługa 409. Kalkulator „Czy się zmieści?” liczy pamięć dla niezapisanej liczby miejsc.

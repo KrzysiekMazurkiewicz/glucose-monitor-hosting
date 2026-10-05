@@ -6,7 +6,7 @@ Nic z tego dokumentu nie wolno wykonać na QNAP-ie bez zgody Krzysztofa. **Night
 ## 1. Co to jest
 - Plan darmowy (`trial-14d`, cena 0) zakłada **prawdziwą** instancję Nightscout (kontener + baza w Mongo + adres `https://<sub>-gh.xyz-365.com`, przy `INSTANCE_HOST_SUFFIX=-gh`; bez sufiksu: `https://<sub>.<BASE_DOMAIN>`), bez żadnej płatności.
 - Plany płatne są **wyłączone**: `GET /v1/plans` pokazuje tylko darmowe, `GET /v1/payment-methods` i `capabilities.methods` są puste, checkout płatnego planu → `404 plan_not_found`.
-- Liczba instancji jest ograniczona (`MAX_INSTANCES`, domyślnie **3**). Czwarty checkout → `409 capacity_full`.
+- Liczba instancji jest ograniczona (`MAX_INSTANCES`, domyślnie **3**). Czwarty checkout → `409 capacity_full`. To tylko wartość startowa: właściciel zmienia limit w panelu (Ustawienia → Miejsca w becie, 0–1000, także powyżej `MAX_INSTANCES` i budżetu pamięci, z ostrzeżeniem), a liczba z panelu ją zastępuje.
 - Maile (magic link, „instancja gotowa”) wysyła Resend z `noreply@xyz-365.com`. Bez klucza maile tylko trafiają do logu.
 - Routing przez **Traefik file provider**: orchestrator zapisuje pliki konfiguracji, Traefik **nie ma dostępu do Dockera** i nie widzi zmiennych środowiskowych kontenerów klientów (`API_SECRET`, `MONGODB_URI`).
 
@@ -43,7 +43,7 @@ Wzór pliku: `.env.testmode.example` (ładowany po `.env.staging`). Wszystkie ma
 |---|---|---|
 | `FREE_PLAN_ONLY_TEST_MODE` | `true` | Tylko plan darmowy; płatne = 404; limit domyślnie 3 |
 | `MAX_INSTANCES_PER_ACCOUNT` | `3` | Ile instancji Nightscout może założyć jedno konto (przycisk „Dodaj kolejnego Nightscouta” w panelu); każda zajmuje slot z `MAX_INSTANCES` |
-| `MAX_INSTANCES` | `3` | Twardy limit instancji węzła (suma `provisioning`+`running`+`stopped`); efektywnie `min(budżet pamięci, MAX_INSTANCES)` |
+| `MAX_INSTANCES` | `3` | Wartość STARTOWA limitu instancji węzła (suma `provisioning`+`running`+`stopped`): bez zapisu z panelu efektywnie `min(budżet pamięci, MAX_INSTANCES)`. Liczba zapisana w panelu (Ustawienia → Miejsca w becie) ją zastępuje i może ją przekroczyć. `MAX_INSTANCES=0` to zamrożenie: nowe instancje nie powstają, panel tego nie obchodzi |
 | `INSTANCE_RUNTIME` | `docker` | `docker` = prawdziwe kontenery i Mongo; `fake` = w pamięci procesu (orchestrator bez Dockera; nic nie powstaje) |
 | `RESERVED_SUBDOMAINS_EXTRA` | lista po przecinku | Dodatkowe zarezerwowane subdomeny (np. hosty Zosi) – klient dostanie `422 subdomain_invalid` |
 | `INSTANCE_CPUS` | `0.5` | Limit CPU kontenera instancji (rdzenie); puste = bez limitu |

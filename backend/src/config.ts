@@ -279,7 +279,8 @@ const schema = z.object({
   FREE_PLAN_ONLY_TEST_MODE: bool.default(false),
   // Co tworzy orchestrator: docker (prawdziwe kontenery przez docker-guard + prawdziwe Mongo) albo fake (w pamięci procesu; tylko do prób bez Dockera).
   INSTANCE_RUNTIME: z.enum(['docker', 'fake']).default('docker'),
-  // Twardy limit liczby instancji węzła (suma slotów provisioning|running|stopped). Efektywny limit = min(budżet pamięci, MAX_INSTANCES). Puste = tylko budżet pamięci (w trybie testowym: 3).
+  // Wartość STARTOWA limitu liczby instancji węzła (suma slotów provisioning|running|stopped): bez zapisu z panelu efektywny limit = min(budżet pamięci, MAX_INSTANCES). Puste = tylko budżet pamięci (w trybie testowym: 3).
+  // Liczba zapisana w panelu (Ustawienia → Miejsca w becie, admin_settings.beta_seats) ją zastępuje i może ją przekroczyć. 0 to zamrożenie (runbook cutoveru): nowe instancje nie powstają niezależnie od panelu.
   // Ile instancji Nightscout (subskrypcji) może mieć jedno konto. Domyślnie 5 (w trybie testowym 3 – tyle co węzeł).
   MAX_INSTANCES_PER_ACCOUNT: z.preprocess((v) => (v === '' || v === null ? undefined : v), z.coerce.number().int().min(1).max(100).optional()),
   MAX_INSTANCES: z.preprocess((v) => (v === '' || v === null ? undefined : v), z.coerce.number().int().min(0).max(10000).optional()),
