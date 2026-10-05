@@ -74,7 +74,7 @@ paths:
       tags: [public]
       summary: Dostępne metody płatności, tryb BLIK i przypomnienia (publiczne, bez auth)
       description: |
-        Zależy wyłącznie od konfiguracji serwera. Nagłówek `Cache-Control: public, max-age=60`. Waluty i plany: `GET /v1/plans` (nie duplikujemy).
+        Zależy wyłącznie od konfiguracji serwera. Nagłówek `Cache-Control: public, max-age=300`. Waluty i plany: `GET /v1/plans` (nie duplikujemy).
         `paypal` pojawia się w `methods` tylko przy `PAYPAL_ENABLED=true` (domyślnie wyłączone); przy wyłączonym `POST /v1/checkout` i `/v1/me/renew` z `method=paypal` zwracają 422 `method_not_available`.
         `blikMode` = `recurring` przy `BLIK_RECURRING_ENABLED=true` (PLN), inaczej `manual_renewal`.
         `currencies`: dla każdej metody z `methods` lista walut (ISO 4217, alfabetycznie), w których backend ją przyjmie. Waluty = waluty aktywnych planów (`plans.active`, te same co w `GET /v1/plans`); ograniczenia wbudowane w kod: BLIK i P24 tylko PLN, `sepa_debit` tylko EUR. Klucze `currencies` = elementy `methods`.
@@ -88,7 +88,7 @@ paths:
       tags: [public]
       summary: Dostępne metody płatności z walutami i trybem rozliczania (publiczne, bez auth)
       description: |
-        Lista metod włączonych w configu (`PAYMENT_METHODS`, `PAYPAL_ENABLED`), w kolejności `card, blik, paypal, p24, sepa_debit`. `Cache-Control: public, max-age=60`.
+        Lista metod włączonych w configu (`PAYMENT_METHODS`, `PAYPAL_ENABLED`), w kolejności `card, blik, paypal, p24, sepa_debit`. `Cache-Control: public, max-age=300`.
         `currencies` = waluty aktywnych planów zawężone ograniczeniem metody (BLIK i P24: PLN, SEPA Direct Debit: EUR; karta i PayPal: każda). Ta sama lista co `GET /v1/billing/capabilities` → `currencies`.
         Tryb: `recurring` (odnawia dostawca) albo `manualRenewal` (płatność jednorazowa + przypomnienia, `POST /v1/me/renew`); dokładnie jedno z pól `recurring`/`manualRenewal` jest `true`.
         Domyślnie: karta (w tym Apple Pay / Google Pay – to ta sama metoda `card`) `recurring`; `paypal` `recurring` (do weryfikacji na koncie Stripe test); `blik` `manualRenewal` dopóki `BLIK_RECURRING_ENABLED=false` (po włączeniu `recurring`, tylko PLN); `p24` zawsze `manualRenewal`; `sepa_debit` `recurring`. Tryb `paypal` można nadpisać w configu (`PAYMENT_METHODS=…,paypal:manual_renewal`).
@@ -2245,6 +2245,18 @@ paths:
         '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/rate-limits:
+    get:
+      tags: [admin]
+      summary: Odpowiedzi 429 per trasa z ostatniej godziny (metryka limitu żądań)
+      description: 'Liczniki w koszykach minutowych (Redis `gh-rl:429:<minuta>`, wspólne dla replik; bez Redisa w pamięci procesu). `route` to wzorzec trasy Fastify (np. `/v1/me/aaps/builds/:id`), nie konkretny URL. Posortowane malejąco po `count`. Próg alarmu („> 50/h” do „Wymaga uwagi”) nie jest tu liczony.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminRateLimits' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/admin/settings:
     get:
       tags: [admin]
@@ -2673,7 +2685,7 @@ components:
     SubId: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
   responses:
     RateLimited:
-      description: 'Przekroczony limit żądań (per IP, patrz `TRUST_PROXY`): globalnie `RATE_LIMIT_MAX`/min, ostrzej `/v1/auth/*` (`RATE_LIMIT_AUTH_MAX`), `/v1/waitlist`, `/v1/subdomain/{name}/available`. Poza limitem tylko `POST /v1/webhooks/stripe`. Nagłówek `Retry-After` (sekundy) i pole `retryAfterSeconds` niosą tę samą wartość.'
+      description: 'Przekroczony limit żądań. Budżety: bez sesji per IP (`RATE_LIMIT_MAX` w `RATE_LIMIT_WINDOW`, IP wg `TRUST_PROXY`); z sesją per sesja: odczyty `RATE_LIMIT_READ_MAX` i zapisy `RATE_LIMIT_WRITE_MAX` w `RATE_LIMIT_BUDGET_WINDOW`; publiczne GET z cache (`/v1/plans`, `/v1/billing/capabilities`, `/v1/payment-methods`, `/v1/status`, `/v1/version`) tylko per IP `RATE_LIMIT_PUBLIC_IP_MAX` w tym oknie; ostro (`RATE_LIMIT_AUTH_MAX` w `RATE_LIMIT_STRICT_WINDOW`) `/v1/auth/*`, `/v1/signup`, `/v1/admin/login`, `POST /v1/checkout`, `POST /v1/me/aaps/builds`; osobno `/v1/waitlist`, `/v1/subdomain/{name}/available`, linki z tokenem. Poza limitem tylko `POST /v1/webhooks/stripe`. Nagłówek `Retry-After` (sekundy) i pole `retryAfterSeconds` niosą tę samą wartość; klient ponawia GET raz po `Retry-After`.'
       headers:
         Retry-After: { $ref: '#/components/headers/RetryAfter' }
       content:
@@ -2971,6 +2983,24 @@ components:
       properties:
         key: { type: string }
         source: { enum: [plan, grant, retained] }
+    Access:
+      type: object
+      description: 'Jedno źródło prawdy o stanie planu osoby (P2.1). Start, „Plan i faktury”, Pierwsze kroki i blokady ekranów czytają to pole, nie składają stanu z `grant`, `plan.priceMinor` i `status`.'
+      required: [source, tier, until, features]
+      properties:
+        source: { enum: [grant, trial, paid, retained, none], description: 'grant wygrywa z resztą; trial = plan za 0 bez grantu; paid = opłacony plan (active/past_due); retained = tylko funkcje zachowane po zmianie planu; none = brak dostępu (pending, suspended bez zachowanych funkcji).' }
+        tier: { enum: [trial, standard, plus], description: 'Poziom, który klient faktycznie ma: grant plus → plus, grant hosting → standard, inaczej poziom planu.' }
+        until: { type: [string, 'null'], format: date-time, description: 'Koniec grantu (null = bezterminowo), koniec próby albo opłaconego okresu.' }
+        features:
+          type: array
+          description: 'Każda funkcja z katalogu `features` (ekrany `screen_*` i funkcje planu), posortowana po kluczu.'
+          items:
+            type: object
+            required: [key, enabled, reason]
+            properties:
+              key: { type: string }
+              enabled: { type: boolean }
+              reason: { enum: [plan, grant, retained, not_included] }
     Capacity:
       type: object
       properties: { total: { type: integer }, taken: { type: integer }, used: { type: integer }, free: { type: integer }, waitlist: { type: integer, description: 'Osoby na liście oczekujących (invited_at IS NULL). Pole dokładane przez GET /v1/admin/instances.' } }
@@ -3091,7 +3121,7 @@ components:
         | `bgTargetTop` | 100–300 | 5,6–16,6 |
         | `bgHigh` | 120–600 | 6,7–33,3 |
 
-        Zakresy mmol są spójne z mg/dl po przeliczeniu ×18,0182 z zaokrągleniem (np. 16,6 → 299 ≤ 300, natomiast 16,7 → 301 > 300 byłoby poza zakresem mg/dl – dlatego maks. `bgTargetTop` w mmol to 16,6, a nie 16,7; 33,3 → 600; 5,5 → 99; 5,6 → 101).
+        Zakresy mmol są spójne z mg/dl po przeliczeniu ×18,01559 z zaokrągleniem (np. 16,6 → 299 ≤ 300, natomiast 16,7 → 301 > 300 byłoby poza zakresem mg/dl – dlatego maks. `bgTargetTop` w mmol to 16,6, a nie 16,7; 33,3 → 600; 5,5 → 99; 5,6 → 101).
         **Luka w mmol:** wartości 33,4–49,99 (powyżej zakresu, ale poniżej progu podejrzenia pomylonej jednostki 50) zwracają `out_of_range`, nie `wrong_units`. Analogicznie w mg/dl: wartości 20–99 dla `bgTargetTop` (itd.) poniżej dolnej granicy pola to `out_of_range`; `wrong_units` tylko < 20 (mg/dl) albo >= 50 (mmol). Wartości mg/dl > 600 to `out_of_range`.
         Do kontenera trafia zawsze liczba całkowita mg/dL (ENV `BG_*`). Wymagana kolejność: bgLow < bgTargetBottom < bgTargetTop < bgHigh (brakujące = domyślne Nightscout 55/80/180/260 mg/dL).
 
@@ -3141,10 +3171,11 @@ components:
         instanceUrl: { type: string, format: uri, description: 'Adres kanoniczny nowej instancji (https + host z BASE_DOMAIN w chwili zamówienia, zapisany jako canonical_host).' }
     Subscription:
       type: object
-      required: [id, status, plan, entitlements, billingMode]
+      required: [id, status, plan, entitlements, access, billingMode]
       properties:
         id: { type: string, format: uuid }
         status: { enum: [pending, active, past_due, suspended, deleted] }
+        access: { $ref: '#/components/schemas/Access' }
         plan: { type: object, properties: { id: { type: string, description: 'Stare id ceny, jeśli zamówienie je miało (np. standard-month-eur), inaczej id katalogu' }, name: { type: string }, priceMinor: { type: integer }, currency: { type: string }, interval: { type: string }, intervalCount: { type: integer }, tier: { enum: [trial, standard, plus] } } }
         entitlements: { type: array, items: { $ref: '#/components/schemas/Entitlement' }, description: 'Uprawnienia z zapisu subskrypcji (nie z żywej tabeli planu). source retained zostaje przy zwykłym odnowieniu.' }
         billingMode: { enum: [recurring, manual_renewal] }
@@ -4442,6 +4473,20 @@ components:
         who: { enum: [admin, customer, system, billing] }
         text: { type: string }
         target: { type: string }
+    AdminRateLimits:
+      type: object
+      required: [windowMinutes, items]
+      properties:
+        windowMinutes: { type: integer, description: 'Długość okna liczników (60).' }
+        items:
+          type: array
+          items:
+            type: object
+            required: [method, route, count]
+            properties:
+              method: { type: string, example: GET }
+              route: { type: string, example: /v1/me/glucose }
+              count: { type: integer, minimum: 1 }
     AdminSettings:
       type: object
       required: [seats, prices, trialDays, limits, admins]

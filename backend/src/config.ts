@@ -349,9 +349,17 @@ const schema = z.object({
   // Ważność linku dla nauczycielki (Pakiet szkolny); po terminie 404 jak wyłączony, rodzic tworzy nowy.
   SCHOOL_LINK_TTL_DAYS: z.coerce.number().int().min(1).max(730).default(180),
 
-  RATE_LIMIT_MAX: z.coerce.number().int().default(120),
-  RATE_LIMIT_AUTH_MAX: z.coerce.number().int().default(10),
+  // Budżety (P4): żądania BEZ sesji per IP (RATE_LIMIT_MAX w RATE_LIMIT_WINDOW); z sesją per sesja: odczyty RATE_LIMIT_READ_MAX i zapisy
+  // RATE_LIMIT_WRITE_MAX w oknie RATE_LIMIT_BUDGET_WINDOW; publiczne GET z cache (cennik, status, wersja) tylko globalnie per IP
+  // RATE_LIMIT_PUBLIC_IP_MAX w tym oknie. Ostre trasy (logowanie, magic link, checkout, build AAPS): RATE_LIMIT_AUTH_MAX w RATE_LIMIT_STRICT_WINDOW.
+  RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(120),
+  RATE_LIMIT_AUTH_MAX: z.coerce.number().int().min(1).default(10),
   RATE_LIMIT_WINDOW: z.string().default('1 minute'),
+  RATE_LIMIT_STRICT_WINDOW: z.string().default('15 minutes'),
+  RATE_LIMIT_READ_MAX: z.coerce.number().int().min(1).default(600),
+  RATE_LIMIT_WRITE_MAX: z.coerce.number().int().min(1).default(60),
+  RATE_LIMIT_PUBLIC_IP_MAX: z.coerce.number().int().min(1).default(1200),
+  RATE_LIMIT_BUDGET_WINDOW: z.string().default('5 minutes'),
   // Limit per konto (znormalizowany e-mail z body), niezależny od IP: nieudane logowania (klient i admin, wspólny licznik) oraz prośby o magic link w oknie RATE_LIMIT_ACCOUNT_WINDOW.
   RATE_LIMIT_LOGIN_ACCOUNT_MAX: z.coerce.number().int().min(1).default(10),
   RATE_LIMIT_MAGIC_LINK_ACCOUNT_MAX: z.coerce.number().int().min(1).default(5),
@@ -512,7 +520,15 @@ export type AppConfig = {
   /** retencja w dniach (0 = bez kasowania): outbox sent/failed, przetworzone webhooki, historia alarmów, audyt */
   retention: { outboxDays: number; webhookEventsDays: number; alertLogDays: number; auditLogDays: number };
   schoolLinkTtlDays: number;
-  rateLimit: { max: number; authMax: number; window: string; loginAccountMax: number; magicLinkAccountMax: number; accountWindow: string };
+  rateLimit: {
+    /** żądania bez sesji per IP: max w window */
+    max: number; window: string;
+    /** ostre trasy per klucz budżetu: authMax w strictWindow */
+    authMax: number; strictWindow: string;
+    /** z sesją (klucz per sesja) w budgetWindow; publiczne GET z cache per IP w budgetWindow */
+    readMax: number; writeMax: number; publicIpMax: number; budgetWindow: string;
+    loginAccountMax: number; magicLinkAccountMax: number; accountWindow: string;
+  };
   /** Zaufane proxy (X-Forwarded-For); domyślnie false. */
   trustProxy: TrustProxy;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
@@ -663,7 +679,8 @@ export function loadConfig(
     },
     schoolLinkTtlDays: e.SCHOOL_LINK_TTL_DAYS,
     rateLimit: {
-      max: e.RATE_LIMIT_MAX, authMax: e.RATE_LIMIT_AUTH_MAX, window: e.RATE_LIMIT_WINDOW,
+      max: e.RATE_LIMIT_MAX, authMax: e.RATE_LIMIT_AUTH_MAX, window: e.RATE_LIMIT_WINDOW, strictWindow: e.RATE_LIMIT_STRICT_WINDOW,
+      readMax: e.RATE_LIMIT_READ_MAX, writeMax: e.RATE_LIMIT_WRITE_MAX, publicIpMax: e.RATE_LIMIT_PUBLIC_IP_MAX, budgetWindow: e.RATE_LIMIT_BUDGET_WINDOW,
       loginAccountMax: e.RATE_LIMIT_LOGIN_ACCOUNT_MAX, magicLinkAccountMax: e.RATE_LIMIT_MAGIC_LINK_ACCOUNT_MAX, accountWindow: e.RATE_LIMIT_ACCOUNT_WINDOW,
     },
     trustProxy: e.TRUST_PROXY,

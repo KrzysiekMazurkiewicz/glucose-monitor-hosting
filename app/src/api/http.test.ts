@@ -83,6 +83,36 @@ describe('HTTP adapter – paths and DTO shapes from openapi.yaml', () => {
     await expect(createHttpApi('', { fetchImpl }).getSystemVersion()).rejects.toMatchObject({ problem: { code: 'server_error', status: 502 } });
   });
 
+  it('a GET answered with 429 is retried exactly once after Retry-After (capped at 3 s); a second 429 is the error', async () => {
+    const waits: number[] = [];
+    const sleep = async (ms: number) => { waits.push(ms); };
+    let n = 0;
+    const { fetchImpl, calls } = fakeFetch(() => {
+      n++;
+      return n === 1
+        ? new Response(JSON.stringify({ code: 'rate_limited', status: 429, retryAfterSeconds: 2 }), { status: 429, headers: { 'content-type': 'application/problem+json', 'retry-after': '2' } })
+        : json({ suggestedCurrency: 'PLN', items: [] });
+    });
+    const api = createHttpApi('', { fetchImpl, sleep });
+    await expect(api.getPlans()).resolves.toEqual({ suggestedCurrency: 'PLN', items: [] });
+    expect(real(calls)).toHaveLength(2);
+    expect(waits).toEqual([2000]);
+
+    const always429 = fakeFetch(() => new Response(JSON.stringify({ code: 'rate_limited', status: 429 }), { status: 429, headers: { 'content-type': 'application/problem+json', 'retry-after': '30' } }));
+    const waits2: number[] = [];
+    await expect(createHttpApi('', { fetchImpl: always429.fetchImpl, sleep: async (ms) => { waits2.push(ms); } }).getPlans()).rejects.toMatchObject({ problem: { code: 'rate_limited', status: 429 } });
+    expect(real(always429.calls)).toHaveLength(2); // one retry, not more
+    expect(waits2).toEqual([3000]); // Retry-After 30 s capped at 3 s
+  });
+
+  it('a write answered with 429 is not retried', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => new Response(JSON.stringify({ code: 'rate_limited', status: 429 }), { status: 429, headers: { 'content-type': 'application/problem+json', 'retry-after': '1' } }));
+    const waits: number[] = [];
+    await expect(createHttpApi('', { fetchImpl, sleep: async (ms) => { waits.push(ms); } }).joinWaitlist({ email: 'a@example.test' } as never)).rejects.toMatchObject({ problem: { status: 429 } });
+    expect(real(calls)).toHaveLength(1);
+    expect(waits).toEqual([]);
+  });
+
   it('POST /v1/checkout sends the Idempotency-Key and the CheckoutRequest body untouched', async () => {
     const { fetchImpl, calls } = fakeFetch(() => json({ subscriptionId: 's', instanceId: 'i', status: 'pending', payment: {}, instanceUrl: 'u' }, 201));
     await createHttpApi('', { fetchImpl }).checkout(CHECKOUT, 'key-abc');

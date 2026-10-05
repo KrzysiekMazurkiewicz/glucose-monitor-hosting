@@ -1,3 +1,4 @@
+import { withAccess } from '../access';
 import { config, instanceUrl } from '@/config';
 import { addDaysIso, addMonthsIso } from '@/lib/format';
 import { sleep } from '@/lib/async';
@@ -12,6 +13,7 @@ import type {
   AdminGrantRequest,
   AdminInstancesDto,
   AdminLogDto,
+  AdminRateLimitsDto,
   AdminLogWho,
   AdminPaymentDto,
   AdminRevenueDto,
@@ -782,9 +784,10 @@ export class MockApi implements GlucoApi {
       timezone: a?.timezone ?? 'UTC',
       createdAt: a?.createdAt ?? new Date().toISOString(),
       status: sub?.status ?? null,
-      subscription: sub,
+      // `access` like the backend: derived from the current grant / plan / status at read time, never stored
+      subscription: sub ? withAccess(sub) : sub,
       instance: this.db.instance,
-      instances: this.slots(),
+      instances: this.slots().map((x) => ({ ...x, subscription: withAccess(x.subscription) })),
       // backend GET /me: only while suspended; dataDeletionAt = subscription.dataRetainedUntil (also in scheduled_deletion, where `deletionScheduled` is set)
       suspendedAt: sub?.status === 'suspended' ? sub.suspendedAt : null,
       dataDeletionAt: sub?.status === 'suspended' ? sub.dataRetainedUntil : null,
@@ -800,7 +803,7 @@ export class MockApi implements GlucoApi {
     await this.gate(o);
     const sub = structuredClone(this.sub(o?.subscriptionId));
     sub.entitlements ??= [];
-    return sub;
+    return withAccess(sub);
   }
 
   private startCheckout(kind: CheckoutKind, method: PaymentMethodType, plan: ResolvedOffer, billingMode: CheckoutRec['billingMode'], promoCode?: string): PaymentInfoDto {
@@ -3007,6 +3010,13 @@ export class MockApi implements GlucoApi {
         'BUILD FAILED in 17m 42s',
       ] : [],
     };
+  }
+
+  async getAdminRateLimits(o?: CallOptions): Promise<AdminRateLimitsDto> {
+    await this.gate(o);
+    this.requireAdmin();
+    // demo: a handful of rejected reads from one busy session; the real API counts 429s per route over the last hour
+    return { windowMinutes: 60, items: [{ method: 'GET', route: '/v1/me/glucose', count: 7 }, { method: 'POST', route: '/v1/auth/login', count: 3 }] };
   }
 
   async listAdminLogs(who: AdminLogWho | 'all', o?: CallOptions): Promise<AdminLogDto[]> {

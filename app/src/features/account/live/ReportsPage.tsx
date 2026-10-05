@@ -1,4 +1,4 @@
-import { CheckCircle2, Clock3, Download, Info, Printer, Trash2, TriangleAlert } from 'lucide-react';
+import { CheckCircle2, Clock3, Download, Printer, Trash2, TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
@@ -85,7 +85,6 @@ export function ReportsPage() {
     <AccountShell current="reports" me={me.data}>
       <div className="flex flex-col gap-5" data-testid="reports">
         {heading}
-        <p className="no-print m-0 flex items-start gap-2 text-[0.8rem] text-muted"><Info aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />{r.beta}</p>
         {body}
       </div>
     </AccountShell>

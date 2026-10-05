@@ -60,7 +60,8 @@ describe('openapi <-> backend conformance: 429/500, Problem.code, provisionStep,
   });
 
   it('the global limit really answers 429 on a route that used to be undocumented (GET /v1/plans), and the Stripe webhook never does', async () => {
-    h = await createHarness({ env: { RATE_LIMIT_MAX: '3', RATE_LIMIT_AUTH_MAX: '1000' } });
+    // since P4 GET /v1/plans is a public cached path: its "global" limit is RATE_LIMIT_PUBLIC_IP_MAX (the anonymous RATE_LIMIT_MAX no longer applies to it)
+    h = await createHarness({ env: { RATE_LIMIT_MAX: '3', RATE_LIMIT_PUBLIC_IP_MAX: '3', RATE_LIMIT_AUTH_MAX: '1000' } });
     const codes: number[] = [];
     for (let i = 0; i < 5; i++) codes.push((await h.api('GET', '/v1/plans')).status);
     expect(codes).toEqual([200, 200, 200, 429, 429]);

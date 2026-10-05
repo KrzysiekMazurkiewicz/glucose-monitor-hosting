@@ -48,6 +48,8 @@ export async function registerAdminRoutes(app: FastifyInstance, ctx: Ctx) {
   app.get('/v1/admin/aaps/builds', async () => adminBuilds(ctx));
   app.get<{ Params: { id: string } }>('/v1/admin/aaps/builds/:id', async (req) => adminBuildDetail(ctx, idParam.parse(req.params).id));
   app.get('/v1/admin/logs', async (req) => adminLogs(ctx, adminLogsQuery.parse(req.query).who));
+  // odpowiedzi 429 per trasa z ostatniej godziny (P4); próg „> 50/h” do „Wymaga uwagi” podepnie P9
+  app.get('/v1/admin/rate-limits', async () => ({ windowMinutes: app.rateLimitMetrics.windowMinutes, items: await app.rateLimitMetrics.snapshot() }));
   app.get('/v1/admin/settings', async () => adminSettings(ctx));
   app.put('/v1/admin/settings/seats', async (req) => {
     const b = adminSeatsBody.parse(req.body);

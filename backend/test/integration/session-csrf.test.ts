@@ -452,7 +452,8 @@ describe('staging na fake\'ach: symulacja płatności (src/dev-pay.ts, scripts/s
     // wszystkie zmienne z .env.staging.example, które config backendu zna, przechodzą walidację (z podstawionymi sekretami)
     const vals: Record<string, string> = { POSTGRES_PASSWORD: 'a'.repeat(48), JWT_SECRET: 'j'.repeat(48), ENCRYPTION_KEY: generateKeyB64(), STRIPE_WEBHOOK_SECRET: 'whsec_' + 'b'.repeat(64) };
     const parsed: Record<string, string> = {};
-    for (const line of env.split('\n')) { const m = /^([A-Z_]+)=(.*)$/.exec(line); if (m) parsed[m[1]!] = vals[m[1]!] ?? m[2]!; }
+    // dotenv semantics: an unquoted value ends at ` #` (inline comment); the RATE_LIMIT_* numbers would otherwise parse as NaN
+    for (const line of env.split('\n')) { const m = /^([A-Z_]+)=(.*)$/.exec(line); if (m) parsed[m[1]!] = vals[m[1]!] ?? m[2]!.replace(/\s+#.*$/, '').trim(); }
     const cfg = loadConfig({ ...parsed, DATABASE_URL: 'postgres://x' });
     expect(cfg).toMatchObject({ env: 'production', cookieSecure: false, sessionBearerEnabled: false, allowFakesInProduction: true, devFakes: true, retentionDays: 60, deletionWarningDays: 14 });
     expect(cfg.paymentMethods.map((x) => x.method)).toEqual(['card', 'blik', 'p24', 'sepa_debit']);

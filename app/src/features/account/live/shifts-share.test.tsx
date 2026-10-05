@@ -16,6 +16,7 @@ describe('On-call (/dashboard/shifts)', () => {
     await setupI18n('pl');
     renderApp('/dashboard/shifts', makeApi((db) => seedCustomer(db, { menu: 'all' })));
     const need = await screen.findByTestId('shifts-need-telegram');
+    expect(screen.getByTestId('medical-notice')).toHaveTextContent('To nie wyrób medyczny.');
     expect(need).toHaveTextContent('Najpierw dodaj osoby na Telegramie');
     expect(within(need).getByRole('link', { name: 'Przejdź do Powiadomień' })).toHaveAttribute('href', '/dashboard/alerts');
   });

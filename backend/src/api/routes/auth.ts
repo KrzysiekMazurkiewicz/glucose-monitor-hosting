@@ -8,7 +8,8 @@ import { accountThrottle } from '../account-throttle.js';
 
 export async function registerAuthRoutes(app: FastifyInstance, ctx: Ctx, requireValidSession: (r: FastifyRequest) => Promise<void>) {
   const rl = ctx.config.rateLimit;
-  const strict = { rateLimit: { max: rl.authMax, timeWindow: rl.window } };
+  // ostre trasy: RATE_LIMIT_AUTH_MAX w RATE_LIMIT_STRICT_WINDOW (klucz: IP bez sesji, sesja z sesją – patrz rate-budgets.ts)
+  const strict = { rateLimit: { max: rl.authMax, timeWindow: rl.strictWindow } };
   // logowanie klienta i admina mają wspólny licznik per e-mail
   const loginPerAccount = accountThrottle(app, { scope: 'login', max: rl.loginAccountMax, timeWindow: rl.accountWindow, count: 'failures' });
   const magicLinkPerAccount = accountThrottle(app, { scope: 'magic-link', max: rl.magicLinkAccountMax, timeWindow: rl.accountWindow, count: 'attempts' });
