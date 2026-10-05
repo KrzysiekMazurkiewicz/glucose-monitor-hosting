@@ -25,6 +25,13 @@ function twoPeople(db: Db) {
 
 const NOVO = { name: 'Novorapid', kind: 'insulin_rapid', unit: 'u', defaultDose: 4 } as const;
 
+/** the list is read again after every save, and the older entries stay on the screen meanwhile: wait for the entry itself, not for "some entry" */
+const entry = (match: (row: HTMLElement) => boolean) => waitFor(() => {
+  const row = screen.getAllByTestId('meds-entry').find(match);
+  expect(row).toBeDefined();
+  return row!;
+});
+
 describe('Medication and one-click intake (/dashboard/meds)', () => {
   it('adds a medication, saves an intake with one click, offers Undo; a double click is one entry', async () => {
     await setupI18n('pl');
@@ -157,7 +164,7 @@ describe('Readings next to glucose', () => {
     await user.type(value, '5,6');
     await user.click(within(dlg).getByTestId('meds-save'));
     await waitFor(() => expect(screen.queryByTestId('reading-dialog')).not.toBeInTheDocument());
-    let rows = await screen.findAllByTestId('meds-entry');
+    const rows = await screen.findAllByTestId('meds-entry');
     expect(within(rows[0]!).getByTestId('meds-entry-value')).toHaveTextContent(/^5,6 mmol\/L$/); // as typed, no second figure when the units match
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ type: 'glucose', value: 5.6, unit: 'mmol' }), expect.any(String), expect.any(String));
 
@@ -169,9 +176,7 @@ describe('Readings next to glucose', () => {
     await user.type(within(dlg).getByTestId('reading-value'), '100');
     await user.click(within(dlg).getByTestId('meds-save'));
     await waitFor(() => expect(screen.queryByTestId('reading-dialog')).not.toBeInTheDocument());
-    rows = await screen.findAllByTestId('meds-entry');
-    const mg = rows.find((r) => r.textContent?.includes('100 mg/dL'))!;
-    expect(mg).toBeDefined();
+    const mg = await entry((r) => !!r.textContent?.includes('100 mg/dL'));
     expect(within(mg).getByTestId('meds-entry-converted')).toHaveTextContent('≈ 5,6 mmol/L');
 
     // blood pressure: two values, the systolic one higher
@@ -190,8 +195,7 @@ describe('Readings next to glucose', () => {
     fireEvent.change(within(dlg).getByTestId('reading-when'), { target: { value: input(10) } });
     await user.click(within(dlg).getByTestId('meds-save'));
     await waitFor(() => expect(screen.queryByTestId('reading-dialog')).not.toBeInTheDocument());
-    rows = await screen.findAllByTestId('meds-entry');
-    const bp = rows.find((r) => r.getAttribute('data-kind') === 'blood_pressure')!;
+    const bp = await entry((r) => r.getAttribute('data-kind') === 'blood_pressure');
     expect(within(bp).getByTestId('meds-entry-value')).toHaveTextContent('120/80 mmHg');
   });
 
