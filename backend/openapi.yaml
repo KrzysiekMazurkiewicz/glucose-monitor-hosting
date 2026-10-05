@@ -1288,7 +1288,7 @@ paths:
       tags: [me]
       summary: Udostępnianie – linki tylko do odczytu i kto jeszcze ma dostęp
       description: |
-        Linki konta (najnowsze pierwsze) oraz `others` – odbiorcy na Telegramie (Powiadomienia) i aktywne linki szkolne (Pakiet szkolny).
+        Linki konta (najnowsze pierwsze) oraz `others` – odbiorcy alarmów (Powiadomienia; dowolny kanał: Telegram, SMS, push, e-mail, pod historycznym kluczem `telegram`), aktywne linki szkolne (Pakiet szkolny) i linki ICE.
         `Cache-Control: no-store` na każdej odpowiedzi tej trasy, także 401, 403, 429 i 5xx (hook `onSend`: 401/403 wychodzą z `preHandler`, zanim handler ustawi nagłówek). Odpowiedź niesie URL z tokenem. Czysty odczyt: wygasłe linki (30 dni po `expires_at`) kasuje zadanie retencji schedulera, nie ten GET.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       responses:
@@ -3940,7 +3940,7 @@ components:
           type: object
           required: [telegram, school, ice]
           properties:
-            telegram: { type: array, items: { type: object, properties: { name: { type: string }, enabled: { type: boolean } } } }
+            telegram: { type: array, description: 'odbiorcy alarmów konta dowolnego kanału (klucz historyczny, zostaje dla zgodności)', items: { type: object, properties: { name: { type: string }, enabled: { type: boolean } } } }
             school: { type: array, items: { type: object, properties: { subscriptionId: { type: string }, subdomain: { type: string }, expiresAt: { type: string, format: date-time }, viewedAt: { type: [string, 'null'], format: date-time } } } }
             ice: { type: array, description: 'aktywne linki awaryjne Karty ICE (tylko status, bez treści karty)', items: { type: object, properties: { subscriptionId: { type: string }, subdomain: { type: string }, createdAt: { type: [string, 'null'], format: date-time }, viewedAt: { type: [string, 'null'], format: date-time } } } }
         maxLinks: { type: integer }

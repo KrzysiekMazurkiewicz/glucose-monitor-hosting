@@ -247,7 +247,7 @@ function Others({ d, S, lang }: { d: ShareListDto; S: ShareText; lang: string })
     <section className={cn(card, 'gap-3 p-5 sm:p-6')} aria-labelledby="share-others-h" data-testid="share-others">
       <h2 id="share-others-h" className="m-0 text-[1.1rem] font-bold">{S.othersH}</h2>
       <div className="flex flex-col gap-1">
-        <p className="m-0 text-[0.9rem]">{names.length ? fill(S.othersTelegram, { names: names.join(', ') }) : S.othersTelegramNone}</p>
+        <p className="m-0 text-[0.9rem]">{names.length ? fill(S.othersRecipients, { names: names.join(', ') }) : S.othersRecipientsNone}</p>
         <Link to="/dashboard/alerts" className="text-[0.85rem] font-semibold text-primary">{S.manageAlerts}</Link>
       </div>
       <div className="flex flex-col gap-1 border-t border-border pt-3">
