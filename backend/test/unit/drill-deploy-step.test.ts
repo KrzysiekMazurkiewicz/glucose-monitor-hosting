@@ -172,13 +172,19 @@ describe('krok 10 (drill): źródło skryptu i warunki wstępne', () => {
     expect(dockerLog(L)).toBe('');
   });
 
-  it('nie czyta sekretów: żadne cat/odczyt plików z secrets/, tylko testy -s i ścieżki', () => {
+  it('nie czyta sekretów: żadne cat/odczyt plików z secrets/, tylko testy -s i ścieżki (jedyny wyjątek: has_url_line, cichy grep -q na pliku z adresem pingu)', () => {
     const code = readFileSync(STEP, 'utf8').split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
     expect(code).not.toMatch(/\bcat\b[^\n]*\$(\{)?(sec_src|pass_file|hc_file)/);
     expect(code).not.toMatch(/<\s*"?\$(\{)?(sec_src|pass_file|hc_file)/);
     expect(code).not.toMatch(/\.\s+"?\$(\{)?(sec_src|pass_file)/);
     expect(code).not.toMatch(/rm\s+-[a-z]*r[a-z]*f?\s+"?\$(\{)?(BC|sec_src|state_src)/);
     expect(code).toContain('main </dev/null');
+    // CONTRACT CHANGE (N8): the one look into a secret file: quiet (-q), no value kept, only for the ping address, and only through has_url_line
+    expect(code).toContain('has_url_line() { grep -qE \'^[[:space:]]*[^#[:space:]]\' "$1" 2>/dev/null; }');
+    expect(code.split('\n').filter((l) => /\bgrep\b/.test(l) && /\$\{?(sec_src|pass_file|hc_file)\b/.test(l))).toEqual([]);
+    const calls = code.split('\n').filter((l) => /\bhas_url_line "/.test(l));
+    expect(calls).toHaveLength(2);
+    for (const l of calls) expect(l).toMatch(/has_url_line "\$sec_src\/(hc\.drill\.url|healthchecks\.restore\.url)"/);
   });
 
   it.each(['0050', '0059', '0100', '0129', '0130'])('okno nocnej kopii (%s): deploy zatrzymuje się przed jakąkolwiek zmianą', (hm) => {
@@ -336,6 +342,47 @@ describe('krok 10 (drill): wdrożenie', () => {
     writeFileSync(join(E.secrets, 'healthchecks.restore.url'), `https://hc.example.test/ping/${CANARY}-legacy\n`, { mode: 0o600 });
     expect(deploy(E).status).toBe(0);
     expect(readFileSync(join(E.dd, '.env'), 'utf8')).toContain(`DRILL_HC_FILE=${join(E.secrets, 'healthchecks.restore.url')}\n`);
+  });
+
+  const TEMPLATE_ONLY = "# Dead-man's-switch ping after each good restore drill (healthchecks.io style).\n# (chmod 600): ONE line, the ping URL of the check.\n   # an indented comment\n\n";
+
+  it('hc.drill.url z samymi komentarzami (skopiowany szablon) nie przesłania starszej nazwy healthchecks.restore.url: drill pinguje; pliki nietknięte i nie wypisane', () => {
+    const L = stepLayout();
+    writeFileSync(join(L.secrets, 'hc.drill.url'), TEMPLATE_ONLY, { mode: 0o600 });
+    writeFileSync(join(L.secrets, 'healthchecks.restore.url'), `https://hc.example.test/ping/${CANARY}-legacy\n`, { mode: 0o600 });
+    const before = snapshot(L.secrets);
+    const res = deploy(L);
+    expect(res.status, out(res)).toBe(0);
+    expect(res.stdout).toContain('jest secrets/healthchecks.restore.url (starsza nazwa');
+    expect(readFileSync(join(L.dd, '.env'), 'utf8')).toContain(`DRILL_HC_FILE=${join(L.secrets, 'healthchecks.restore.url')}\n`);
+    expect(existsSync(join(L.dd, 'hc.drill.url.empty')), 'no placeholder next to a real address').toBe(false);
+    expect(snapshot(L.secrets)).toEqual(before);
+    expect(out(res)).not.toContain(CANARY);
+  });
+
+  it('hc.drill.url z samymi komentarzami i bez starszej nazwy: drill nie pinguje (pusty plik zastępczy), komunikat mówi, że w pliku nie ma adresu, a plik właściciela zostaje', () => {
+    const L = stepLayout();
+    writeFileSync(join(L.secrets, 'hc.drill.url'), TEMPLATE_ONLY, { mode: 0o600 });
+    const before = snapshot(L.secrets);
+    const res = deploy(L);
+    expect(res.status, out(res)).toBe(0);
+    expect(res.stdout).toContain('secrets/hc.drill.url nie ma linii z adresem');
+    expect(res.stdout).toContain('drill nie pinguje');
+    expect(readFileSync(join(L.dd, '.env'), 'utf8')).toContain(`DRILL_HC_FILE=${join(L.dd, 'hc.drill.url.empty')}\n`);
+    expect(statSync(join(L.dd, 'hc.drill.url.empty')).size).toBe(0);
+    expect(snapshot(L.secrets), 'the template of the owner is not truncated or replaced').toEqual(before);
+  });
+
+  it('hc.drill.url z adresem po komentarzach liczy się (pierwsza linia, która nie jest komentarzem), także gdy obok jest starsza nazwa', () => {
+    const L = stepLayout();
+    writeFileSync(join(L.secrets, 'hc.drill.url'), `${TEMPLATE_ONLY}https://hc.example.test/ping/${CANARY}-new\n`, { mode: 0o600 });
+    writeFileSync(join(L.secrets, 'healthchecks.restore.url'), `https://hc.example.test/ping/${CANARY}-legacy\n`, { mode: 0o600 });
+    const res = deploy(L);
+    expect(res.status, out(res)).toBe(0);
+    expect(res.stdout).toContain('jest secrets/hc.drill.url');
+    expect(res.stdout).not.toContain('starsza nazwa');
+    expect(readFileSync(join(L.dd, '.env'), 'utf8')).toContain(`DRILL_HC_FILE=${join(L.secrets, 'hc.drill.url')}\n`);
+    expect(out(res)).not.toContain(CANARY);
   });
 
   it('bez restic.drill.pass deploy się zatrzymuje (STOP), nawet gdy restic.pass kopii jest: nie ma już trybu wspólnego hasła, a nic nie zostaje zmienione', () => {
