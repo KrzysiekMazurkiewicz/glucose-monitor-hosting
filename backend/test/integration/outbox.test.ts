@@ -13,6 +13,17 @@ async function enqueue(n = 1): Promise<number[]> {
 }
 
 describe('outbox: zajęcie wiersza, wysyłka poza transakcją, backoff, odzyskanie porzuconych', () => {
+  it('dedupePrefix (test z panelu) wysyła tylko e-maile tego alarmu: `alert:12` i `alert:12:<kanał>`, nie `alert:123`', async () => {
+    h = await createHarness();
+    for (const [i, key] of ['alert:12', 'alert:12:7c0a1ce8-1111-4222-8333-444444444444', 'alert:123', 'alert:1234:7c0a1ce8-1111-4222-8333-444444444444', 'alert:9'].entries()) {
+      await enqueueEmail(h.ctx.db, h.clock.now(), { to: `p${i}@example.test`, template: 'renewal_reminder', payload: { i }, dedupeKey: key });
+    }
+    expect(await flushOutbox(h.ctx, 10, { dedupePrefix: 'alert:12' })).toEqual({ sent: 2, failed: 0 });
+    const sent = (await h.ctx.db.query(`SELECT dedupe_key FROM email_outbox WHERE status='sent' ORDER BY id`)).rows.map((r) => r.dedupe_key);
+    expect(sent).toEqual(['alert:12', 'alert:12:7c0a1ce8-1111-4222-8333-444444444444']);
+    expect((await h.ctx.db.query(`SELECT count(*)::int AS n FROM email_outbox WHERE status='pending'`)).rows[0].n).toBe(3);
+  });
+
   it('w trakcie send() wiersz jest `sending` i NIE jest zablokowany (żadna transakcja nie trzyma blokad na czas HTTP)', async () => {
     h = await createHarness();
     const ids = await enqueue(3);
