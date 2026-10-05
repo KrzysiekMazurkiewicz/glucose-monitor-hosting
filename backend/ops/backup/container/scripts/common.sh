@@ -342,3 +342,78 @@ send_alarm() {
   log "ALARM[$kind] błąd wysyłki (HTTP $code)"
   return 1
 }
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# Off-site helpers (phase 1: Google Drive over rclone; s3 is recognised but not supported yet). Nothing here ever prints a secret,
+# a token, a URL or any text taken from a log.
+# ---------------------------------------------------------------------------------------------------------------------------------
+
+# Kind of the off-site target, one word: rclone | s3 | none | invalid.
+# Precedence: OFFSITE_KIND in the optional $SECRETS/offsite.env (the file is parsed, never sourced; the last assignment wins),
+# then the OFFSITE_KIND environment variable, then the prefix of REPO_B (rclone:* -> rclone, s3:* -> s3). Anything else, including an
+# empty REPO_B or a local path, is "none". An explicit value other than rclone or s3 (any case) gives "invalid".
+offsite_kind() {
+  local f="$SECRETS/offsite.env" v=""
+  if [ -r "$f" ]; then
+    v=$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?OFFSITE_KIND=(.*)$/\2/p' "$f" 2>/dev/null | tail -n 1)
+    v=${v%%#*}
+    v=$(printf '%s' "$v" | tr -d "\"' \t\r")
+  fi
+  [ -n "$v" ] || v=$(printf '%s' "${OFFSITE_KIND:-}" | tr -d "\"' \t\r")
+  case "$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')" in
+    rclone) echo rclone; return 0 ;;
+    s3) echo s3; return 0 ;;
+    '') ;;
+    *) echo invalid; return 0 ;;
+  esac
+  case "${REPO_B:-}" in
+    rclone:*) echo rclone ;;
+    s3:*) echo s3 ;;
+    *) echo none ;;
+  esac
+}
+
+# Class of the last off-site failure, one word, from the tail of $PRIVATE/last.err: auth_expired | quota_exceeded | rate_limited |
+# timeout | network | repo_password | unknown. Optional $1 is the exit code of the failed command: 12 (restic: wrong password) gives
+# repo_password and 124 (`timeout` fired) gives timeout. Precedence: repo_password, auth_expired, quota_exceeded, rate_limited, timeout,
+# network, unknown: a definitive cause in the log wins over the bare "it took too long". Never prints any text from the log.
+offsite_classify() { # [exit_code]
+  local rc=${1:-} t=""
+  [ "$rc" = 12 ] && { echo repo_password; return 0; }
+  [ -r "$PRIVATE/last.err" ] && t=$(tail -c 6000 "$PRIVATE/last.err" 2>/dev/null | tr -d '\000')
+  # here-strings, not pipes: with pipefail an early `grep -q` exit would turn into SIGPIPE (141) of the writer
+  if grep -Eiq "invalid_grant|token has been expired or revoked|oauth2: cannot fetch token|couldn.t fetch token|invalid credentials|autherror|error 401([^0-9]|$)|401 unauthorized|status code 401" <<<"$t"; then echo auth_expired
+  elif grep -Eiq "storagequotaexceeded|storage quota" <<<"$t"; then echo quota_exceeded
+  elif grep -Eiq "ratelimitexceeded|rate limit exceeded|dailylimitexceeded|downloadquotaexceeded|download quota|too many requests|error 429([^0-9]|$)|status code 429" <<<"$t"; then echo rate_limited
+  elif [ "$rc" = 124 ]; then echo timeout
+  elif grep -Eiq "dial tcp|no such host|i/o timeout|connection reset|tls handshake timeout|context deadline exceeded|connection refused|network is unreachable|client\.timeout" <<<"$t"; then echo network
+  else echo unknown
+  fi
+}
+
+# Dead-man's-switch ping (healthchecks.io style): a plain GET on the URL kept in $SECRETS/hc.<name>.url (name = copy or drill).
+# The URL is a secret (it embeds the check id), so it goes only into a curl config file (0600, removed right after the call) that curl reads
+# with -K: never into argv, the environment, the log or the manifest. No request body. A missing or empty file is a no-op. A failure is only
+# logged (curl's exit code, never curl's own text) and never changes the caller's result: always returns 0.
+hc_ping() { # name
+  local name=${1:-} f url cfg rc=0
+  case "$name" in ''|*[!a-z0-9_-]*) log "hc_ping: bad check name"; return 0 ;; esac
+  f="$SECRETS/hc.$name.url"
+  [ -s "$f" ] || return 0
+  url=$(tr -d '[:space:]' <"$f" 2>/dev/null) || url=""
+  [ -n "$url" ] || return 0
+  case "$url" in
+    http://*|https://*) ;;
+    *) log "hc_ping[$name]: the URL file does not hold an http(s) URL"; return 0 ;;
+  esac
+  case "$url" in *\"*|*\\*) log "hc_ping[$name]: the URL holds a quote or a backslash"; return 0 ;; esac
+  command -v curl >/dev/null 2>&1 || { log "hc_ping[$name]: no curl"; return 0; }
+  cfg=$(mktemp "$PRIVATE/hc.XXXXXX") || { log "hc_ping[$name]: cannot create the curl config file"; return 0; }
+  chmod 600 "$cfg" 2>/dev/null || true
+  printf 'url = "%s"\n' "$url" >"$cfg"
+  url=""
+  curl -fsS -m 15 --retry 2 -o /dev/null -K "$cfg" >/dev/null 2>&1 || rc=$?
+  rm -f "$cfg"
+  [ "$rc" -eq 0 ] || log "hc_ping[$name]: failed (curl exit $rc)"
+  return 0
+}
