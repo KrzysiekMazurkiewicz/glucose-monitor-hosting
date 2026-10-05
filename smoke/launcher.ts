@@ -33,6 +33,7 @@ const { MemoryStorage } = await import(`${B}/fakes/memory-storage.ts`);
 const { InProcessQueue } = await import(`${B}/queue/in-process.ts`);
 const { createHandlers } = await import(`${B}/orchestrator/handlers.ts`);
 const { seedPlans } = await import(`${B}/seed.ts`);
+const { ensureLocalServer } = await import(`${B}/services/server-registry.ts`);
 const { migrate } = await import(`${B}/db.ts`);
 const { flushOutbox } = await import(`${B}/services/outbox.ts`);
 const { StripeFixtures, stripeEvent } = await import(`${B}/fakes/fake-payments.ts`);
@@ -74,6 +75,7 @@ const ctx = {
   log: { info() {}, warn() {}, error() {} }, sleep: async () => {},
 };
 queue.register(createHandlers(ctx));
+await ensureLocalServer(ctx); // instances reference the server registry (composite FK): the launcher host has to be in it, as in backend/test/helpers/harness.ts
 
 // admin account with TOTP (same SQL as backend/scripts/create-admin.ts)
 const ADMIN_EMAIL = 'admin@smoke.test';

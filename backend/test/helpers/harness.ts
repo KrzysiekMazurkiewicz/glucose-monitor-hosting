@@ -26,6 +26,7 @@ import { FakeBuildRunner } from '../../src/services/aaps/fake-host.js';
 import { FakeVersionSource } from '../../src/services/aaps/versions.js';
 import { Vault } from '../../src/services/aaps/vault.js';
 import { createAccount, issueToken } from '../../src/services/auth.js';
+import { ensureLocalServer } from '../../src/services/server-registry.js';
 
 export interface Harness {
   ctx: Ctx;
@@ -100,6 +101,7 @@ export async function createHarness(o: { env?: Record<string, string | undefined
   };
   queue.register(createHandlers(ctx));
   await seedPlans(db);
+  await ensureLocalServer(ctx); // instances reference the server registry (composite FK): the harness host has to be in it
   const app = await buildApp(ctx, { logStream: o.logStream });
   await app.ready();
 
