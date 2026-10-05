@@ -2,7 +2,8 @@
 # DEVELOPER TOOL (not in cron, not used in production): end-to-end smoke test of the off-site copy (offsite.sh) with REAL restic and rclone on
 # SYNTHETIC data. The "Drive" is a local directory behind an rclone remote of type local, so the whole chain (init of B with the chunker
 # parameters of A, `restic copy` of the snapshots B lacks, the `original` field that tells B holds a snapshot, `forget` with the retention of B,
-# `prune`, the account probe, the failure class of a wrong password, and a restore from B) runs without any account.
+# `prune`, the account probe, the failure class of a wrong password, a restore from B, and a B whose folder was deleted: repo_missing instead of a
+# quietly re-created empty repository) runs without any account.
 # It must run inside the drill image (it has restic, rclone, jq and flock) with tmpfs mounts; the exact command is in README.md.
 # Usage: offsite-e2e-smoke.sh
 set -euo pipefail
@@ -116,6 +117,19 @@ rbx restore "$newest" --target "$S/restore" >/dev/null 2>&1 || die "restore from
 f=$(find "$S/restore" -name 'file-2026-09-22.txt' | head -n 1)
 [ -n "$f" ] && grep -q "synthetic data 2026-09-22" "$f" || die "the restored file does not match"
 ok "restic check passes and the newest snapshot restores"
+
+echo "== 9. the folder of B is deleted after good copies: repo_missing, nothing is created behind the owner's back; allow-new-repo is the deliberate way out"
+rm -rf "$S/drive/glucohost-restic"
+sync_run
+jq -e '.components.offsite.status == "error" and .offsite.failure_class == "repo_missing" and (.components.offsite.last_ok_utc != null)' "$MF" >/dev/null \
+  || { jq '{components, offsite}' "$MF"; die "class repo_missing after the folder of B was deleted"; }
+[ ! -e "$S/drive/glucohost-restic" ] || die "the container created the folder of B again by itself"
+ok "a deleted B is repo_missing: no empty repository was created, last_ok_utc was kept"
+bash "$APP/offsite.sh" allow-new-repo 2>&1 | sed 's/^/   | /'
+sync_run
+jq -e '.components.offsite.status == "ok" and .offsite.failure_class == null' "$MF" >/dev/null || { jq '{components, offsite}' "$MF"; die "new repository after allow-new-repo"; }
+[ "$(rbx snapshots --json | jq length)" -eq "$(ra snapshots --json | jq length)" ] || die "the new B should hold what A holds"
+ok "after allow-new-repo a NEW repository holds what A holds ($(rbx snapshots --json | jq length) snapshots)"
 
 echo "== no secret in the manifest"
 ! grep -qF "$PASS" "$MF" || die "the restic password reached the manifest"
