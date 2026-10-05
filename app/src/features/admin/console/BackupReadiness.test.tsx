@@ -140,15 +140,15 @@ describe('BackupReadiness – not ready', () => {
     expect(screen.getByTestId('backups-readiness-gaps')).toHaveTextContent('Serwer nie podał powodu.');
   });
 
-  it('the off-device copy without rclone.conf reads as not configured, and an element the response omits reads as no data', () => {
+  it('the off-device copy that is not connected reads as not connected, and an element the response omits reads as no data', () => {
     const d = panel({
       components: [part('postgres'), part('config'), part('local_disk'), part('offsite', 'disabled', null), part('restore_test')],
       disasterRecovery: { ready: false, missing: [{ code: 'offsite_not_configured', message: 'x' }] },
     });
     render(<BackupReadiness d={d} lang="pl" />);
-    expect(screen.getByTestId('backups-component-offsite-status')).toHaveTextContent('Nieskonfigurowana');
-    expect(screen.getByTestId('backups-readiness-gap')).toHaveTextContent('Kopia poza urządzeniem nie jest skonfigurowana');
-    expect(screen.getByTestId('backups-readiness-gap')).not.toHaveTextContent('rclone.conf');
+    expect(screen.getByTestId('backups-component-offsite-status')).toHaveTextContent('Niepołączona');
+    expect(screen.getByTestId('backups-readiness-gap')).toHaveTextContent('Kopia poza urządzeniem nie jest jeszcze połączona. Instrukcja: backend/docs/OFFSITE-GOOGLE-DRIVE.md.');
+    expect(screen.getByTestId('backups-readiness-gap')).not.toHaveTextContent(/rclone\.conf|\bNAS\b/);
     expect(screen.getByTestId('backups-component-mongo')).toHaveAttribute('data-status', 'unknown');
     expect(screen.getByTestId('backups-component-mongo-status')).toHaveTextContent('Brak danych');
   });
@@ -209,6 +209,7 @@ describe('BackupReadiness – the off-device copy row', () => {
     [50, 'ok'],
     [79, 'ok'],
     [80, 'warning'],
+    [81, 'warning'],
     [94, 'warning'],
     [95, 'critical'],
     [100, 'critical'],
@@ -225,9 +226,9 @@ describe('BackupReadiness – the off-device copy row', () => {
   });
 
   it.each([
-    ['pl', 'auth_expired', 'Dostęp do magazynu wygasł albo został cofnięty'],
-    ['en', 'auth_expired', 'The access to the store expired or was revoked'],
-    ['de', 'auth_expired', 'Der Zugang zum Speicher ist abgelaufen oder wurde widerrufen'],
+    ['pl', 'auth_expired', 'Token dostępu do magazynu wygasł albo został cofnięty'],
+    ['en', 'auth_expired', 'The access token for the store expired or was revoked'],
+    ['de', 'auth_expired', 'Das Zugriffstoken für den Speicher ist abgelaufen oder wurde widerrufen'],
     ['pl', 'quota_exceeded', 'W magazynie nie ma już miejsca'],
     ['pl', 'network', 'Brak połączenia z magazynem'],
   ])('%s: a failed copy with the class %s is explained in the card’s language, not by the script’s English detail', (lang, cls, expected) => {
@@ -240,6 +241,62 @@ describe('BackupReadiness – the off-device copy row', () => {
   it('a failure class the card has no words for yet is shown by its code (never blank)', () => {
     render(<BackupReadiness d={failed('future_class_9')} lang="pl" />);
     expect(screen.getByTestId('backups-component-offsite-failure')).toHaveTextContent('kod: future_class_9');
+  });
+
+  it('policy_eval_failed is gone from the classes (the container no longer writes it); an old one is tolerated and shown by its code', () => {
+    expect(OFFSITE_FAILURE_CLASSES as readonly string[]).not.toContain('policy_eval_failed');
+    for (const lang of ['pl', 'en', 'de']) expect(Object.keys(backupReadinessText(lang).failure)).not.toContain('policy_eval_failed');
+    render(<BackupReadiness d={failed('policy_eval_failed')} lang="pl" />);
+    expect(screen.getByTestId('backups-component-offsite-failure')).toHaveTextContent('kod: policy_eval_failed');
+  });
+
+  /** the login of the off-device store expired: the failure class under the row and the gap in the list of what is missing */
+  const expired = () => withOffsite(
+    offsite({ failure_class: 'auth_expired' }),
+    {
+      components: CODES.map((c) => (c === 'offsite' ? part('offsite', 'error', 30, 'English detail written by the script') : part(c))),
+      disasterRecovery: { ready: false, missing: [{ code: 'offsite_auth_expired', message: 'x' }] },
+    },
+  );
+
+  it.each([
+    ['pl', ['wygasł albo został cofnięty', 'w trybie Testing', 'co 7 dni', '„Publish app”', 'rclone authorize', 'token =', 'backend/docs/OFFSITE-GOOGLE-DRIVE.md']],
+    ['en', ['expired or was revoked', 'is in Testing', 'every 7 days', '“Publish app”', 'rclone authorize', 'token =', 'backend/docs/OFFSITE-GOOGLE-DRIVE.md']],
+    ['de', ['abgelaufen oder wurde widerrufen', 'im Status „Testing“', 'alle 7 Tage', '„Publish app“', 'rclone authorize', 'token =', 'backend/docs/OFFSITE-GOOGLE-DRIVE.md']],
+  ])('%s: an expired login says the token dies every 7 days while the OAuth project is in Testing, and what to do (failure class and gap alike)', (lang, parts) => {
+    render(<BackupReadiness d={expired()} lang={lang} />);
+    for (const where of [screen.getByTestId('backups-component-offsite-failure'), screen.getByTestId('backups-readiness-gap')]) {
+      for (const piece of parts) expect(where).toHaveTextContent(piece);
+    }
+  });
+
+  /** the off-device copy is not connected: the container reports the element as disabled, with an English detail of its own */
+  const notConnected = (o: HostBackupOffsiteDto | null) => withOffsite(o, {
+    components: CODES.map((c) => (c === 'offsite' ? part('offsite', 'disabled', null, 'rclone.conf missing') : part(c))),
+    disasterRecovery: { ready: false, missing: [{ code: 'offsite_not_configured', message: 'Offsite copy is not configured.' }] },
+  });
+
+  it.each([
+    ['pl', 'Test Store nie jest jeszcze połączony. Instrukcja: backend/docs/OFFSITE-GOOGLE-DRIVE.md.', 'Kopia poza urządzeniem nie jest jeszcze połączona. Instrukcja: backend/docs/OFFSITE-GOOGLE-DRIVE.md.', 'Niepołączona'],
+    ['en', 'Test Store is not connected yet. Guide: backend/docs/OFFSITE-GOOGLE-DRIVE.md.', 'The off-device copy is not connected yet. Guide: backend/docs/OFFSITE-GOOGLE-DRIVE.md.', 'Not connected'],
+    ['de', 'Test Store ist noch nicht verbunden. Anleitung: backend/docs/OFFSITE-GOOGLE-DRIVE.md.', 'Die Kopie außerhalb des Geräts ist noch nicht verbunden. Anleitung: backend/docs/OFFSITE-GOOGLE-DRIVE.md.', 'Nicht verbunden'],
+  ])('%s: a copy that is not connected says "{store} is not connected yet" with the guide; with no label the sentence names the copy; no rclone.conf, no NAS', (lang, named, unnamed, pill) => {
+    const { unmount } = render(<BackupReadiness d={notConnected(offsite({ label: 'Test Store' }))} lang={lang} />);
+    expect(screen.getByTestId('backups-readiness-gap')).toHaveTextContent(named);
+    expect(within(screen.getByTestId('backups-component-offsite')).getByTestId('backups-component-offsite-status')).toHaveTextContent(pill);
+    // the script's own English detail is not echoed: the pill and the gap already say it
+    expect(screen.queryByTestId('backups-component-offsite-detail')).not.toBeInTheDocument();
+    expect(screen.getByTestId('backups-readiness')).not.toHaveTextContent(/rclone\.conf|\bNAS\b/);
+    unmount();
+    render(<BackupReadiness d={notConnected(null)} lang={lang} />);
+    expect(screen.getByTestId('backups-readiness-gap')).toHaveTextContent(unnamed);
+    expect(screen.getByTestId('backups-readiness')).not.toHaveTextContent(/rclone\.conf|\bNAS\b/);
+  });
+
+  it('the detail of an off-device copy that is not disabled (never run, unknown) is still shown', () => {
+    const d = withOffsite(offsite(), { components: CODES.map((c) => (c === 'offsite' ? part('offsite', 'never_run', null, 'English detail written by the script') : part(c))) });
+    render(<BackupReadiness d={d} lang="pl" />);
+    expect(screen.getByTestId('backups-component-offsite-detail')).toHaveTextContent('English detail written by the script');
   });
 
   it('a failed copy with no class keeps the script’s detail; a copy that is ok shows no failure text even if a class is left in the manifest', () => {
@@ -280,11 +337,19 @@ describe('backupReadinessText – no store and no device is written into the cop
     expect(JSON.stringify(backupReadinessText(lang))).not.toMatch(/\bNAS\b|google drive|rclone\.conf/i);
   });
 
+  it('PL: "odtworzenia" everywhere in the card’s copy (the runbook file name is the only "ODTWARZANIE")', () => {
+    expect(JSON.stringify(backupReadinessText('pl')).replace(/RUNBOOK-ODTWARZANIE\.md/g, '')).not.toMatch(/odtwarzani/i);
+    expect(backupReadinessText('pl').drillClass.restore_error).toBe('błąd odtworzenia plików');
+    expect(backupReadinessText('pl').drillClass.pg_restore_error).toBe('błąd odtworzenia bazy Postgres');
+    expect(backupReadinessText('pl').drillClass.mongo_restore_error).toBe('błąd odtworzenia bazy Mongo');
+  });
+
   it.each(['pl', 'en', 'de'])('%s: every failure class of the off-device copy and of a restore drill has a non-empty text, and nothing else is there', (lang) => {
     const S = backupReadinessText(lang);
     expect(Object.keys(S.failure).sort()).toEqual([...OFFSITE_FAILURE_CLASSES].sort());
     expect(Object.keys(S.drillClass).sort()).toEqual([...DRILL_FAILURE_CLASSES].sort());
-    for (const t of [...Object.values(S.failure), ...Object.values(S.drillClass), S.failureOther, S.drillClassOther, S.quota, S.snapshots, S.offsiteOff]) expect(t.trim()).not.toBe('');
+    for (const t of [...Object.values(S.failure), ...Object.values(S.drillClass), S.failureOther, S.drillClassOther, S.quota, S.snapshots, S.offsiteOff, S.offsiteNotConnected]) expect(t.trim()).not.toBe('');
+    expect(S.offsiteNotConnected).toContain('{label}');
     expect(S.failureOther).toContain('{code}');
     expect(S.drillClassOther).toContain('{code}');
     expect(S.quota).toContain('{used}');
