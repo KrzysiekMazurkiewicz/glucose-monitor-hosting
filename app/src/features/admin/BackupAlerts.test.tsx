@@ -80,8 +80,26 @@ describe('needs attention – the alerts of the backup manifest', () => {
     const firstWarning = ks.findIndex((k) => k === 'b:offsite_quota' || k === 'b:restore_drill_stale');
     const lastOther = ks.reduce((acc, k, i) => (k.startsWith('b:') ? acc : i), -1);
     if (firstWarning !== -1) expect(firstWarning).toBeGreaterThan(lastOther);
-    // the "(N more) rows beyond the first 8 are cut by the list, never the critical ones
-    expect(backupKeys().slice(0, 2)).toEqual(['b:no_offsite_26h', 'b:restore_drill_failed']);
+  });
+
+  it('the list keeps its first 8 rows: the cut falls on the last warnings, never on a critical alert, and the counter still counts every alert', async () => {
+    const baseline = await baselineCount();
+    const warnings = ['offsite_quota', 'offsite_partial_2n', 'offsite_repo_large', 'restore_drill_stale', 'restore_drill_inconclusive'];
+    expect(baseline + warnings.length + 2).toBeGreaterThan(8); // the premise: there is something to cut
+    renderOverview(panel({
+      alerts: [
+        ...warnings.map((code) => alert(code, 'warning')),
+        alert('no_offsite_26h', 'critical', { hours: 31 }),
+        alert('restore_drill_failed', 'critical', { failure_class: 'count_mismatch' }),
+      ],
+    }));
+    await waitFor(() => expect(topbarCount()).toBe(baseline + warnings.length + 2));
+    expect(keys()).toHaveLength(8);
+    const shown = backupKeys();
+    expect(shown.slice(0, 2)).toEqual(['b:no_offsite_26h', 'b:restore_drill_failed']);
+    const shownWarnings = shown.slice(2);
+    expect(shownWarnings.length).toBeLessThan(warnings.length);
+    expect(shownWarnings).toEqual(warnings.slice(0, shownWarnings.length).map((code) => `b:${code}`));
   });
 
   it('one cause is one row: an expired login hides the "no copy for 26 h" row, and the counter counts one', async () => {
