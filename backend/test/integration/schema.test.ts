@@ -3,9 +3,10 @@ import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { createHarness, type Harness } from '../helpers/harness.js';
 import { MIGRATIONS_DIR } from '../../src/db.js';
+import { registerHost } from '../helpers/servers.js';
 
 let h: Harness;
-beforeEach(async () => { h = await createHarness(); });
+beforeEach(async () => { h = await createHarness(); await registerHost(h.ctx.db, 'n'); }); // the raw instance INSERTs below use host 'n'
 afterEach(async () => { await h.close(); });
 
 describe('schema constraints (real Postgres)', () => {
