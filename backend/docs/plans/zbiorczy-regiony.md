@@ -38,7 +38,7 @@ Pełna treść SQL, lista plików kroku RL1 i testy: `regiony-lite-A1-pliki-i-mi
 - `servers` (`id` = dotychczasowy `host_id`, `data_region`, `status` pending|active|retired, `label`, `location`, `max_instances` NULL = tylko limit miejsc w becie jak dziś); jeden wiersz zasiany z istniejących instancji; etykieta i lokalizacja uzupełniają się przy starcie z `HOST_LABEL`/`HOST_LOCATION`;
 - `instances.data_region` (NOT NULL DEFAULT 'eu-central') i złożony klucz obcy `instances(host_id, data_region)` → `servers(id, data_region)`; `accounts.country` (text NULL z CHECK `^[A-Z]{2}$`); `waitlist.country` (NULL);
 - bez `fallback_region`, `requested_region`, pól transportu i telemetrii serwera, `dns_zone`, `backup_target`, `allows_central_ingest`, kolumn CRUD rejestru i bez tabeli zgód (odroczone, patrz sekcja 1).
-Przed wdrożeniem na stagingu: `SELECT host_id, count(*) FROM instances GROUP BY 1` (jeśli `HOST_ID` orkiestratora różni się od zapisanych, powstanie serwer „pending”: nic się nie psuje, ale widać go w panelu).
+Bramka przed wdrożeniem na stagingu (warunek właściciela): wynik `SELECT host_id, count(*) FROM instances GROUP BY 1` pokazać właścicielowi i porównać z `HOST_ID` orkiestratora; jeśli się różnią, wdrożenie się zatrzymuje i pytamy, zamiast tworzyć serwer „pending”. **RL1 (migracja 037 lite i lista plików) zatwierdzony 5.10.2026.**
 
 ## 4. Decyzje do właściciela (lite)
 
