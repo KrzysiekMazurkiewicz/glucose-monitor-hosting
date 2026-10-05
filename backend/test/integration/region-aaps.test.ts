@@ -30,6 +30,9 @@ async function moveToRegion(h: Harness, subscriptionId: string, region: string) 
 async function twoPeople() {
   const a = await setup();
   await refreshToken(a);
+  // the harness clock is frozen and `created_at` comes from it: without this step both subscriptions would have the same `created_at` and the default
+  // person (the newest, `ORDER BY created_at DESC, id DESC`) would be decided by a random id, so the second person must be strictly newer
+  a.h.clock.advance(60_000);
   const subB = await freeOrder(a.h, a.token);
   const keyB = await createKey(a.h, a.token, subB, 'Key of B');
   return { a, subA: a.subscriptionId, subB, keyB: keyB.id };
