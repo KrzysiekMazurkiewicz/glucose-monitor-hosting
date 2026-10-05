@@ -649,7 +649,7 @@ paths:
     get:
       tags: [me]
       summary: Eksport CSV leków, przyjęć i pomiarów osoby (UTF-8 z BOM, czas UTC i lokalny)
-      description: 'Kolumny: time_utc, time_local, kind (intake / glucose / weight / blood_pressure / ketones / temperature / hba1c), medication (nazwa leku przy intake), value (dawka albo wartość; ciśnienie: skurczowe), value2 (ciśnienie: rozkurczowe), unit, note. HbA1c pochodzi z Dziennika (unit %). Komórki zaczynające się od =, +, -, @ (poza liczbami) dostają apostrof, więc arkusz nie wykona treści wpisu. Wymaga `screen_meds`.'
+      description: 'Kolumny: time_utc, time_local, kind (intake / glucose / weight / blood_pressure / ketones / temperature / hba1c), medication (nazwa leku przy intake), value (dawka albo wartość; ciśnienie: skurczowe), value2 (ciśnienie: rozkurczowe), unit, note. HbA1c pochodzi z Dziennika (unit %). Komórki zaczynające się od =, +, -, @ (poza liczbami) dostają apostrof, więc arkusz nie wykona treści wpisu. Wymaga `screen_meds`. Własny limit 10 żądań na minutę (429 `rate_limited`, nagłówek `Retry-After`), bo jedno żądanie może zwrócić dane z 3 lat.'
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters:
         - { $ref: '#/components/parameters/SubscriptionId' }

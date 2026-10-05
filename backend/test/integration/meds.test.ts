@@ -437,6 +437,17 @@ describe('eksport CSV, czas lokalny przy zmianie czasu, kasowanie danych', () =>
     expect((await csv(a, '?days=1096')).statusCode).toBe(422);
   });
 
+  it('eksport ma własny, niski limit: jedenaste żądanie w minucie to 429 z Retry-After, a inne trasy ekranu nie są nim objęte', async () => {
+    h = await createHarness();
+    const a = await person(h);
+    for (let i = 0; i < 10; i++) expect((await csv(a, '?days=1')).statusCode, `żądanie ${i + 1}`).toBe(200);
+    const limited = await csv(a, '?days=1');
+    expect(limited.statusCode).toBe(429);
+    expect(limited.json()).toMatchObject({ code: 'rate_limited', status: 429 });
+    expect(Number(limited.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+    expect((await call(a, 'GET', '/v1/me/meds')).status).toBe(200); // widok ma tylko limit globalny
+  });
+
   it('czas lokalny w eksporcie przy zmianie czasu (Europe/Warsaw): wiosną przeskok 02:00→03:00, jesienią dwa razy 02:30 różne w UTC', async () => {
     h = await createHarness();
     const a0 = await person(h);

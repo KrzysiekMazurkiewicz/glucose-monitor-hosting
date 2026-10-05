@@ -139,7 +139,8 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
 
   // Zdrowie › Leki i pomiary (funkcja planu screen_meds, sprawdzana w serwisie przy każdej operacji). Nic stąd nie trafia do Nightscouta.
   app.get('/v1/me/meds', async (req) => getMedsView(ctx, principalOf(req).accountId, medsViewQuery.parse(req.query ?? {})));
-  app.get('/v1/me/meds/export.csv', async (req, reply) => {
+  // eksport do 3 lat danych w jednym żądaniu: osobny, niski limit (jak trasy publiczne i kosztowne), nie tylko globalny
+  app.get('/v1/me/meds/export.csv', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
     const f = await exportMedsCsv(ctx, principalOf(req).accountId, medsExportQuery.parse(req.query ?? {}));
     return reply
       .header('content-type', 'text/csv; charset=utf-8')
