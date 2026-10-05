@@ -510,19 +510,19 @@ describe('kontener backupu: status elementów', () => {
     }
   });
 
-  it('restore-test bez snapshotu zapisuje error, nie ok', () => {
+  it('restore-test bez snapshotu zapisuje last_integrity_check=error i nie rusza restore_test', () => {
     const L = layout();
     try {
       const probe = run(L, 'restore-test.sh');
       expect(probe.status, `${probe.stdout}\n${probe.stderr}`).not.toBe(0);
       const raw = JSON.parse(readFileSync(join(L.ctl, 'state', 'manifest.json'), 'utf8')) as {
-        last_restore_test: { status: string };
+        last_integrity_check: { status: string };
+        last_restore_test: unknown;
         components: { restore_test: { status: string; last_ok_utc: string | null; detail: string | null } };
       };
-      expect(raw.last_restore_test.status).toBe('error');
-      expect(raw.components.restore_test).toEqual({
-        status: 'error', last_ok_utc: null, detail: 'test odtworzenia nieudany',
-      });
+      expect(raw.last_integrity_check.status).toBe('error');
+      expect(raw.last_restore_test).toBeNull();
+      expect(raw.components.restore_test).toEqual({ status: 'never_run', last_ok_utc: null, detail: null });
       assertNoSecrets(`${probe.stdout}\n${probe.stderr}\n${JSON.stringify(raw.components)}`, 'restore-test');
     } finally {
       rmSync(L.root, { recursive: true, force: true });
@@ -936,12 +936,17 @@ describe('kontener backupu: restore.sh (odtwarzanie baz na nowym sprzęcie)', ()
   });
 });
 
-describe('kontener backupu: restore-test.sh (klucze w .env i katalog stosu w snapshocie)', () => {
+describe('kontener backupu: restore-test.sh (kontrola integralności: klucze w .env i katalog stosu w snapshocie)', () => {
   const restoreEnv = { STUB_RESTORE_FILES: '1', STUB_PSQL_COUNTS: 'public.instances\\t2\\n' };
-  const lastRestore = (L: Layout) => JSON.parse(readFileSync(join(L.ctl, 'state', 'manifest.json'), 'utf8')) as {
-    last_restore_test: { status: string; message: string; config_files: string; stack_tree: string };
-    components: { restore_test: { status: string } };
+  // restore-test.sh is an integrity check of the local copy: it writes only last_integrity_check and never touches the drill's keys.
+  const lastCheck = (L: Layout) => JSON.parse(readFileSync(join(L.ctl, 'state', 'manifest.json'), 'utf8')) as {
+    last_integrity_check: { status: string; message: string; config_files: string; stack_tree: string; source_repo: string; check_a: string; check_b: string };
+    last_restore_test: unknown;
+    components: { restore_test: { status: string; last_ok_utc: string | null; detail: string | null } };
   };
+  const NEVER_RUN = { status: 'never_run', last_ok_utc: null, detail: null };
+  // restic calls recorded by the stub (its arguments start with "-r <repo>")
+  const resticCalls = (L: Layout) => readFileSync(join(L.stubState, 'log'), 'utf8').split('\n').filter((l) => l.startsWith('-r '));
 
   it('ok, gdy odtworzony .env ma klucze, a snapshot zawiera katalog stosu', () => {
     const L = layout();
@@ -950,9 +955,10 @@ describe('kontener backupu: restore-test.sh (klucze w .env i katalog stosu w sna
       expect(b.status, `${b.stdout}\n${b.stderr}`).toBe(0);
       const res = run(L, 'restore-test.sh', [], { ...restoreEnv, STUB_LS_STACK: '1' });
       expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
-      const m = lastRestore(L);
-      expect(m.last_restore_test).toMatchObject({ status: 'ok', config_files: 'ok', stack_tree: 'ok' });
-      expect(m.components.restore_test.status).toBe('ok');
+      const m = lastCheck(L);
+      expect(m.last_integrity_check).toMatchObject({ status: 'ok', config_files: 'ok', stack_tree: 'ok', source_repo: 'A', check_b: 'skipped' });
+      expect(m.last_restore_test).toBeNull();
+      expect(m.components.restore_test).toEqual(NEVER_RUN);
       assertNoSecrets(`${res.stdout}\n${res.stderr}\n${JSON.stringify(m)}`, 'restore-test ok');
     } finally {
       rmSync(L.root, { recursive: true, force: true });
@@ -966,10 +972,11 @@ describe('kontener backupu: restore-test.sh (klucze w .env i katalog stosu w sna
       expect(run(L, 'backup.sh', ['scheduled']).status).toBe(0);
       const res = run(L, 'restore-test.sh', [], { ...restoreEnv, STUB_LS_STACK: '1' });
       expect(res.status, `${res.stdout}\n${res.stderr}`).not.toBe(0);
-      const m = lastRestore(L);
-      expect(m.last_restore_test.status).toBe('error');
-      expect(m.last_restore_test.message).toContain('ENCRYPTION_KEY');
-      expect(m.components.restore_test.status).toBe('error');
+      const m = lastCheck(L);
+      expect(m.last_integrity_check.status).toBe('error');
+      expect(m.last_integrity_check.message).toContain('ENCRYPTION_KEY');
+      expect(m.last_restore_test).toBeNull();
+      expect(m.components.restore_test).toEqual(NEVER_RUN);
       assertNoSecrets(`${res.stdout}\n${res.stderr}\n${JSON.stringify(m)}`, 'restore-test bez klucza');
     } finally {
       rmSync(L.root, { recursive: true, force: true });
@@ -982,11 +989,120 @@ describe('kontener backupu: restore-test.sh (klucze w .env i katalog stosu w sna
       expect(run(L, 'backup.sh', ['scheduled']).status).toBe(0);
       const missing = run(L, 'restore-test.sh', [], restoreEnv);
       expect(missing.status, `${missing.stdout}\n${missing.stderr}`).not.toBe(0);
-      expect(lastRestore(L).last_restore_test.message).toContain('katalog stosu nie jest w snapshocie');
+      expect(lastCheck(L).last_integrity_check.message).toContain('katalog stosu nie jest w snapshocie');
 
       const skipped = run(L, 'restore-test.sh', [], { ...restoreEnv, BACKUP_STACK_TREE: '0' });
       expect(skipped.status, `${skipped.stdout}\n${skipped.stderr}`).toBe(0);
-      expect(lastRestore(L).last_restore_test).toMatchObject({ status: 'ok', stack_tree: 'skipped' });
+      expect(lastCheck(L).last_integrity_check).toMatchObject({ status: 'ok', stack_tree: 'skipped' });
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('nie nadpisuje wyniku drilla: last_restore_test i components.restore_test zostają, także po błędzie kontroli', () => {
+    const L = layout();
+    try {
+      expect(run(L, 'backup.sh', ['scheduled']).status).toBe(0);
+      // a result written by the drill from the off-device copy (another script owns these two keys)
+      const drill = { status: 'ok', time_utc: '2026-10-05T04:00:00Z', source: 'offsite', outcome: 'ok' };
+      const component = { status: 'ok', last_ok_utc: '2026-10-05T04:00:00Z', detail: null };
+      const manifestPath = join(L.ctl, 'state', 'manifest.json');
+      const seeded = JSON.parse(readFileSync(manifestPath, 'utf8')) as { last_restore_test: unknown; components: Record<string, unknown> };
+      seeded.last_restore_test = drill;
+      seeded.components.restore_test = component;
+      writeFileSync(manifestPath, JSON.stringify(seeded));
+
+      const ok = run(L, 'restore-test.sh', [], { ...restoreEnv, STUB_LS_STACK: '1' });
+      expect(ok.status, `${ok.stdout}\n${ok.stderr}`).toBe(0);
+      const afterOk = lastCheck(L);
+      expect(afterOk.last_integrity_check.status).toBe('ok');
+      expect(afterOk.last_restore_test).toEqual(drill);
+      expect(afterOk.components.restore_test).toEqual(component);
+
+      // the restored .env now lacks ENCRYPTION_KEY: the integrity check fails, the drill result must stay as it was
+      writeFileSync(join(L.src, 'backend/deploy/staging/.env.staging'), ENV_STAGING_OK.replace('ENCRYPTION_KEY=local-test-marker\n', ''));
+      const bad = run(L, 'restore-test.sh', [], { ...restoreEnv, STUB_LS_STACK: '1' });
+      expect(bad.status, `${bad.stdout}\n${bad.stderr}`).not.toBe(0);
+      const afterBad = lastCheck(L);
+      expect(afterBad.last_integrity_check.status).toBe('error');
+      expect(afterBad.last_restore_test).toEqual(drill);
+      expect(afterBad.components.restore_test).toEqual(component);
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('czyta repo A: nie rusza kopii poza urządzeniem i nie robi na niej restic check', () => {
+    const L = layout();
+    try {
+      expect(run(L, 'backup.sh', ['scheduled']).status).toBe(0);
+      writeFileSync(join(L.stubState, 'log'), '');
+      const res = run(L, 'restore-test.sh', [], { ...restoreEnv, STUB_LS_STACK: '1' });
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      const calls = resticCalls(L);
+      expect(calls.some((l) => l.startsWith(`-r ${join(L.disk, 'restic')} `) && l.includes(' check --read-data-subset=10%'))).toBe(true);
+      expect(calls.filter((l) => l.startsWith('-r rclone:'))).toEqual([]);
+      expect(lastCheck(L).last_integrity_check).toMatchObject({ status: 'ok', source_repo: 'A', check_a: 'ok', check_b: 'skipped' });
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('RESTORE_FROM=B czyta z kopii poza urządzeniem, ale nigdy nie robi na niej restic check', () => {
+    const L = layout();
+    try {
+      expect(run(L, 'backup.sh', ['scheduled']).status).toBe(0);
+      writeFileSync(join(L.stubState, 'log'), '');
+      const res = run(L, 'restore-test.sh', [], { ...restoreEnv, STUB_LS_STACK: '1', RESTORE_FROM: 'B' });
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      const onB = resticCalls(L).filter((l) => l.startsWith('-r rclone:'));
+      expect(onB.some((l) => l.includes(' snapshots '))).toBe(true);
+      expect(onB.some((l) => l.includes(' restore '))).toBe(true);
+      expect(onB.filter((l) => /\scheck\s/.test(l))).toEqual([]);
+      expect(lastCheck(L).last_integrity_check).toMatchObject({ status: 'ok', source_repo: 'B', check_b: 'skipped' });
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('RESTORE_FROM=B bez skonfigurowanej kopii poza urządzeniem kończy się czytelnym błędem', () => {
+    const L = layout();
+    try {
+      expect(run(L, 'backup.sh', ['scheduled']).status).toBe(0);
+      rmSync(join(L.secrets, 'rclone.conf'));
+      const res = run(L, 'restore-test.sh', [], { ...restoreEnv, RESTORE_FROM: 'B' });
+      expect(res.status, `${res.stdout}\n${res.stderr}`).not.toBe(0);
+      const m = lastCheck(L);
+      expect(m.last_integrity_check).toMatchObject({ status: 'error', source_repo: 'B' });
+      expect(m.last_integrity_check.message).toContain('off-device copy is not configured');
+      expect(m.components.restore_test).toEqual(NEVER_RUN);
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('nieudana kontrola wysyła alarm integrity_check_failed (nie restore_test_failed) z tekstem o kontroli integralności', () => {
+    const L = layout();
+    try {
+      writeFileSync(join(L.secrets, 'alert.to'), 'ops@example.test\n', { mode: 0o600 });
+      writeFileSync(join(L.secrets, 'resend.key'), 're_test_not_a_secret\n', { mode: 0o600 });
+      // curl stub: records its arguments (NUL-separated) and answers HTTP 200
+      writeExec(join(L.stubs, 'curl'), `#!/bin/bash
+printf '%s\\0' "$@" > "\${STUB_STATE:?}/curl-args"
+printf 200
+`);
+      const res = run(L, 'restore-test.sh'); // no snapshot yet, so the check fails
+      expect(res.status, `${res.stdout}\n${res.stderr}`).not.toBe(0);
+      const out = `${res.stdout}\n${res.stderr}`;
+      expect(out).toMatch(/ALARM\[integrity_check_failed\] wysłany/);
+      expect(out).not.toContain('restore_test_failed');
+      const args = readFileSync(join(L.stubState, 'curl-args'), 'utf8').split('\0');
+      const payload = JSON.parse(args[args.indexOf('-d') + 1] ?? '{}') as { subject: string; text: string };
+      expect(payload.subject).toContain('kontrola integralności');
+      expect(payload.subject).toContain('integrity check failed');
+      expect(payload.text).toContain('To nie jest test odtworzenia');
+      expect(payload.text).not.toContain('Test odtworzenia zakończył się błędem');
+      assertNoSecrets(`${out}\n${payload.text}`, 'alarm kontroli integralności');
     } finally {
       rmSync(L.root, { recursive: true, force: true });
     }

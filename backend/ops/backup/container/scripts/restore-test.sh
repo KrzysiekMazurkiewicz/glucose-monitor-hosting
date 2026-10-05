@@ -1,6 +1,9 @@
 #!/bin/bash
-# Niedziela: restic check (10% danych) + restore ostatniego snapshotu + pg_restore do tymczasowego Postgresa
-# + mongorestore --dryRun. Wynik w manifeście: last_restore_test (status ok|error).
+# Sunday integrity check of the LOCAL backup (repo A on the external disk): restic check (10% of the data), restore of the
+# latest snapshot, pg_restore into a throw-away Postgres and mongorestore --dryRun.
+# It is NOT the restore test that "Ready to restore" depends on. The result goes to `last_integrity_check` (status ok|error);
+# this script never writes `components.restore_test` or `last_restore_test` (the weekly drill from the off-device copy owns them).
+# Source: repo A. RESTORE_FROM=B restores from the off-device copy instead; `restic check` is never run on B.
 APP_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export APP_DIR
 # shellcheck source=common.sh
@@ -30,15 +33,12 @@ finish() { # status [error]
     --arg ca "${CHECK_A:-skipped}" --arg cb "${CHECK_B:-skipped}" \
     --argjson pg "${PG_RES:-null}" --arg mg "${MONGO_RES:-skipped}" --arg cf "${CFG_RES:-skipped}" --arg sk "${STACK_RES:-skipped}" \
     '{status:$st,time_utc:$t,message:(if $e=="" then "ok" else $e end),started_utc:$s,finished_utc:$t,duration_s:$d,source_repo:$src,snapshot_id:$snap,check_a:$ca,check_b:$cb,postgres:$pg,mongo_dryrun:$mg,config_files:$cf,stack_tree:$sk,error:(if $e=="" then null else $e end)}')
-  if [ "$status" = ok ]; then
-    component_set restore_test ok "test odtworzenia" || log "nie zapisano komponentu restore_test"
-  else
-    component_set restore_test error "test odtworzenia nieudany" || log "nie zapisano komponentu restore_test"
-  fi
-  manifest_set --argjson r "$RES" '.last_restore_test=$r'
+  # Only `last_integrity_check`: components.restore_test and last_restore_test belong to the drill from the off-device copy.
+  manifest_set --argjson r "$RES" '.last_integrity_check=$r' || log "nie zapisano last_integrity_check"
   log "WYNIK status=$status"
   if [ "$status" != ok ]; then
-    send_alarm "restore_test_failed" "[$BRAND backup] test odtworzenia nieudany" "Test odtworzenia zakończył się błędem. Szczegóły są w manifeście (last_restore_test)." || true
+    send_alarm "integrity_check_failed" "[$BRAND backup] kontrola integralności kopii nieudana (integrity check failed)" \
+      "Kontrola integralności lokalnej kopii (restic check, próbne odtworzenie do tymczasowego Postgresa) zakończyła się błędem. To nie jest test odtworzenia z kopii poza urządzeniem. Szczegóły są w manifeście (last_integrity_check). / The integrity check of the local backup (restic check, trial restore into a throw-away Postgres) failed. It is not the restore test from the off-device copy. Details are in the manifest (last_integrity_check)." || true
     exit 1
   fi
   exit 0
@@ -50,13 +50,15 @@ manifest_init
 
 CHECK_A=ok
 ra check --read-data-subset=10% >>"$PRIVATE/last.err" 2>&1 || CHECK_A=error
-if b_enabled; then
-  CHECK_B=ok
-  rb check --read-data-subset=10% >>"$PRIVATE/last.err" 2>&1 || CHECK_B=error
-fi
+# The off-device copy is never checked here: reading 10% of the data over the network is slow and the drill restores from it.
+CHECK_B=skipped
 
+# Repo A by default. B (off-device) only on request; b_enabled also prepares the rclone working copy.
 SRC=A
-if [ "${RESTORE_FROM:-}" = B ] || { [ -z "${RESTORE_FROM:-}" ] && b_enabled && [[ "$REPO_B" == rclone:* ]]; }; then SRC=B; fi
+if [ "${RESTORE_FROM:-}" = B ]; then
+  SRC=B
+  b_enabled || finish error "RESTORE_FROM=B but the off-device copy is not configured"
+fi
 if [ "$SRC" = B ]; then rx() { rb "$@"; }; else rx() { ra "$@"; }; fi
 
 LIST=$(rx snapshots --host "$HOSTTAG" --json 2>>"$PRIVATE/last.err") || finish error "snapshots: $(tail -c 300 "$PRIVATE/last.err" | sanitize)"
@@ -136,7 +138,7 @@ done
 rm -f "$MCFG"
 if [ "$MONGO_RES" = ok ]; then MONGO_RES="ok($NA archiwow)"; else finish error "mongorestore --dryRun: $(tail -c 300 "$R/mongo.out" | sanitize)"; fi
 
-if [ "${CHECK_A:-ok}" != ok ] || [ "${CHECK_B:-ok}" != ok ]; then
-  finish error "restic check: A=$CHECK_A B=${CHECK_B:-skipped}"
+if [ "$CHECK_A" != ok ]; then
+  finish error "restic check: A=$CHECK_A B=$CHECK_B"
 fi
 finish ok
