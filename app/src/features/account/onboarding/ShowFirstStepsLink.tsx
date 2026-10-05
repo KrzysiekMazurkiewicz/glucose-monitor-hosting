@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
 import { useLive } from '@/components/Live';
 import { cn } from '@/lib/utils';
-import { firstStepsText } from '../firstStepsText';
+import { firstStepsNavText } from '../firstStepsNavText';
 import { useOnboarding } from './useOnboarding';
 
 /**
@@ -13,7 +13,7 @@ import { useOnboarding } from './useOnboarding';
  */
 export function ShowFirstStepsLink({ variant }: { variant: 'nav' | 'inline' }) {
   const { i18n } = useTranslation();
-  const F = firstStepsText(i18n.language);
+  const F = firstStepsNavText(i18n.language);
   const ob = useOnboarding();
   const nav = useNavigate();
   const { toast } = useLive();

@@ -5,7 +5,7 @@ import type { MeDto } from '@/api/types';
 import { useLive } from '@/components/Live';
 import { config } from '@/config';
 import { useAuth } from '@/features/auth/AuthContext';
-import { firstStepsText } from '@/features/account/firstStepsText';
+import { firstStepsNavText } from '@/features/account/firstStepsNavText';
 import { OnboardingProvider, useOnboarding } from '@/features/account/onboarding/useOnboarding';
 import { ShowFirstStepsLink } from '@/features/account/onboarding/ShowFirstStepsLink';
 import { useEntitlements } from '@/features/entitlements/useEntitlements';
@@ -49,7 +49,7 @@ function NavBody({ current, me, idPrefix }: { current: string; me?: MeDto | null
   const ent = useEntitlements(me);
   // the progress comes from the server (real data); hidden by the owner or 3 days after "all done" = no pill, a quiet link instead
   const { state: steps } = useOnboarding();
-  const F = firstStepsText(i18n.language);
+  const F = firstStepsNavText(i18n.language);
   const pill = !steps || steps.visible;
   const days = trialDaysLeft(me);
   async function doSignOut() {

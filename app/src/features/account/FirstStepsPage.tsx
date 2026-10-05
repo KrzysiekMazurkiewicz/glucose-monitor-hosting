@@ -14,6 +14,7 @@ import { AccountShell } from '@/features/dashboard/AccountNav';
 import { useAsync } from '@/lib/async';
 import { formatDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { firstStepsNavText } from './firstStepsNavText';
 import { firstStepsText, type FirstStepsText } from './firstStepsText';
 import { personName } from './live/model';
 import { fill } from './live/text';
@@ -153,7 +154,7 @@ function FirstStepsBody({ me }: { me: MeDto | null | undefined }) {
   }
   async function showAgain() {
     const next = await ob.update({ dismissed: false });
-    if (next) toast(F.shownToast);
+    if (next) toast(firstStepsNavText(lang).shownToast);
   }
   async function turnOnAlarm() {
     const next = await ob.enableAlarm();
