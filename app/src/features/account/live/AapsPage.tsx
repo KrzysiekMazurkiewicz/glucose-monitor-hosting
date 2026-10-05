@@ -15,6 +15,8 @@ import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { config } from '@/config';
 import { AccountShell } from '@/features/dashboard/AccountNav';
+import { regionOffers } from '@/features/entitlements/regionAccess';
+import { AAPS_FEATURE_KEY } from '@/features/entitlements/screenCatalog';
 import { useAsync } from '@/lib/async';
 import { formatDate, formatDateTime } from '@/lib/format';
 import { formatWait } from '@/lib/i18nHelpers';
@@ -1111,7 +1113,8 @@ export function AapsPage() {
   const api = useApi();
   const control = useMockControl();
   const me = useAccountMe();
-  const person = usePerson(me.data);
+  // a person whose region does not offer AAPS is not listed and never asked: GET /v1/me/aaps would answer 403 `feature_not_in_region` and take the whole screen down
+  const person = usePerson(me.data, (r) => regionOffers(r.instance, AAPS_FEATURE_KEY));
   const subId = person.picked?.sub.id;
   const ids = person.rows.map((r) => r.sub.id).join(',');
   const states = useAsync<Record<string, AapsStateDto>>(

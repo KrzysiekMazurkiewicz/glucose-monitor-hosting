@@ -87,6 +87,8 @@ function NavBody({ current, me, idPrefix }: { current: string; me?: MeDto | null
               const label = tl(t, `an_${it.k}`);
               const active = current === it.k;
               const access = ent.screen(it.k);
+              // the region of the person's data does not offer the feature: no row at all (not greyed, no plan badge)
+              if (access.hiddenByRegion) return null;
               const locked = !access.pending && !access.allowed;
               const planName = access.plan?.name;
               const descId = `${idPrefix}-plan-${it.k}`;

@@ -988,6 +988,7 @@ export class MockApi implements GlucoApi {
         memLimitMb: 256,
         settings: { ...req.settings, ...(req.instanceSettings?.units ? { units: req.instanceSettings.units } : {}), ...(req.instanceSettings ? { instanceSettings: req.instanceSettings } : {}) },
         provisioning: { step: null, failed: false, waitlisted: false },
+        regionFeatures: { aaps_build: true },
       };
       db.provisioning = null;
       let payment: PaymentInfoDto;
@@ -2457,6 +2458,20 @@ export class MockApi implements GlucoApi {
     return this.slots().filter((x) => x.instance).map((x) => this.aapsOf(x.subscription.id));
   }
 
+  /**
+   * The backend's region gate over every /v1/me/aaps* route: 403 `feature_not_in_region` when the region of the named person does not offer `aaps_build`
+   * (`instance.regionFeatures`; absent = offered). Without a person the account passes when one of its people is in a region that offers it; a
+   * subscription that is not on the account decides nothing (the method answers 404 as before). Without a customer session the method's own check answers.
+   */
+  private aapsRegionGate(subscriptionId?: string): void {
+    if (this.db.session?.role !== 'customer') return;
+    const people = this.slots().filter((x) => x.instance && x.subscription.status !== 'deleted');
+    const decides = subscriptionId ? people.filter((x) => x.subscription.id === subscriptionId) : people;
+    if (decides.length > 0 && decides.every((x) => x.instance!.regionFeatures?.aaps_build === false)) {
+      fail('feature_not_in_region', 403, 'This feature is not available in the region where the data of this person is stored', { feature: 'aaps_build' });
+    }
+  }
+
   /** like the backend: a resource of another person (subscription) of the same account is a 404 with the code of the resource, same as a missing one */
   private aapsBuild(id: string, subscriptionId: string): { a: MockAaps; index: number; subId: string } {
     const subId = this.slotOf(subscriptionId).subscription.id;
@@ -2475,6 +2490,7 @@ export class MockApi implements GlucoApi {
 
   async getAaps(subscriptionId: string, o?: CallOptions): Promise<AapsStateDto> {
     await this.gate(o);
+    this.aapsRegionGate(subscriptionId);
     const slot = this.slotOf(subscriptionId);
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const now = Date.now();
@@ -2490,6 +2506,7 @@ export class MockApi implements GlucoApi {
   async getAapsBuilder(o?: CallOptions): Promise<AapsBuilderDto> {
     await this.gate(o);
     this.requireSession();
+    this.aapsRegionGate();
     const w = this.windowOf();
     const now = Date.now();
     const off = this.db.aapsBuilderOff === true;
@@ -2513,6 +2530,7 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     this.requireSession();
+    this.aapsRegionGate();
     const now = Date.now();
     const wait = (this.db.aapsRefreshedAt ?? 0) + AAPS_REFRESH_MIN_MS - now;
     if (wait > 0) fail('refresh_throttled', 429, 'The version list was refreshed a moment ago', { retryAfterSeconds: Math.ceil(wait / 1000) });
@@ -2555,23 +2573,27 @@ export class MockApi implements GlucoApi {
 
   async getAapsVersions(o?: CallOptions): Promise<AapsVersionsDto> {
     await this.gate(o);
+    this.aapsRegionGate();
     return structuredClone(versionsDto(Date.now(), this.db.aapsRefreshedAt));
   }
 
   async listAapsBuilds(subscriptionId: string, o?: CallOptions): Promise<AapsBuildDto[]> {
     await this.gate(o);
+    this.aapsRegionGate(subscriptionId);
     const slot = this.slotOf(subscriptionId);
     return structuredClone(listBuilds(this.aapsOf(slot.subscription.id), Date.now()));
   }
 
   async getAapsBuild(id: string, subscriptionId: string, o?: CallOptions): Promise<AapsBuildDto> {
     await this.gate(o);
+    this.aapsRegionGate(subscriptionId);
     const { a, index } = this.aapsBuild(id, subscriptionId);
     return structuredClone(listBuilds({ ...a, builds: [a.builds[index]!] }, Date.now())[0]!);
   }
 
   /** POST /v1/me/aaps/builds (201): Idempotency-Key required – the same key + body replays the stored build, another body is a 422 */
   async createAapsBuild(body: AapsBuildRequest, key: string): Promise<AapsBuildDto> {
+    this.aapsRegionGate(body.subscriptionId); // before the idempotency record, like the backend's hook before the handler
     return this.idem(key, 'aaps-build', body, () => this.createAapsBuildNow(body));
   }
 
@@ -2606,6 +2628,7 @@ export class MockApi implements GlucoApi {
   async cancelAapsBuild(id: string, subscriptionId: string): Promise<void> {
     await this.gate();
     this.csrfCheck();
+    this.aapsRegionGate(subscriptionId);
     const { a, index } = this.aapsBuild(id, subscriptionId);
     const b = liveBuild(a.builds[index]!, Date.now());
     if (b.status !== 'queued' && b.status !== 'building') fail('transition_not_allowed', 409, 'Only a queued or running build can be canceled');
@@ -2616,6 +2639,7 @@ export class MockApi implements GlucoApi {
   async aapsDownload(id: string, subscriptionId: string): Promise<AapsDownloadDto> {
     await this.gate();
     this.csrfCheck();
+    this.aapsRegionGate(subscriptionId);
     const { a, index } = this.aapsBuild(id, subscriptionId);
     const b = liveBuild(a.builds[index]!, Date.now());
     if (b.status !== 'done' || !b.file || b.fileDeleted || Date.parse(b.file.expiresAt) < Date.now()) fail('aaps_build_not_found', 404, 'The file is not available any more');
@@ -2625,6 +2649,7 @@ export class MockApi implements GlucoApi {
   async createAapsKey(body: { subscriptionId: string; name: string; password: string }): Promise<AapsKeyDto> {
     await this.gate();
     this.csrfCheck();
+    this.aapsRegionGate(body.subscriptionId);
     const slot = this.slotOf(body.subscriptionId);
     this.requireBuilder();
     const errors: FieldProblem[] = [];
@@ -2641,6 +2666,7 @@ export class MockApi implements GlucoApi {
   async uploadAapsKey(body: { subscriptionId: string; name: string; password: string; file: File }): Promise<AapsKeyDto> {
     await this.gate();
     this.csrfCheck();
+    this.aapsRegionGate(body.subscriptionId);
     const slot = this.slotOf(body.subscriptionId);
     this.requireBuilder();
     if (body.file.size > 256 * 1024) fail('payload_too_large', 413, 'The file exceeds 256 KiB');
@@ -2676,6 +2702,7 @@ export class MockApi implements GlucoApi {
   async aapsKeyBackup(id: string, subscriptionId: string, password?: string): Promise<AapsDownloadDto> {
     await this.gate();
     this.csrfCheck();
+    this.aapsRegionGate(subscriptionId);
     this.aapsKey(id, subscriptionId);
     if (this.db.aapsBackupRequirePassword && !password) invalid([{ field: 'password', code: 'required', message: 'The key password is required for the backup' }]);
     return this.issueDownload('key', 'aaps-key-backup.p12');
@@ -2684,6 +2711,7 @@ export class MockApi implements GlucoApi {
   async deleteAapsKey(id: string, subscriptionId: string): Promise<void> {
     await this.gate();
     this.csrfCheck();
+    this.aapsRegionGate(subscriptionId);
     const { a, index } = this.aapsKey(id, subscriptionId);
     const k = a.keys[index]!;
     if (a.builds.some((b) => b.keyId === k.id && (b.status === 'queued' || b.status === 'building'))) fail('aaps_key_in_use', 409, 'The key is used by a queued or running build');
@@ -2694,6 +2722,7 @@ export class MockApi implements GlucoApi {
   async deleteAapsFile(buildId: string, subscriptionId: string): Promise<void> {
     await this.gate();
     this.csrfCheck();
+    this.aapsRegionGate(subscriptionId);
     const { a, index } = this.aapsBuild(buildId, subscriptionId);
     a.builds[index] = { ...a.builds[index]!, fileDeleted: true };
     this.persist(this.db);
@@ -2702,6 +2731,7 @@ export class MockApi implements GlucoApi {
   async deleteAllAapsFiles(subscriptionId: string): Promise<void> {
     await this.gate();
     this.csrfCheck();
+    this.aapsRegionGate(subscriptionId);
     const slot = this.slotOf(subscriptionId);
     const a = this.aapsOf(slot.subscription.id);
     a.builds = a.builds.map((b) => (b.status === 'done' ? { ...b, fileDeleted: true } : b));
