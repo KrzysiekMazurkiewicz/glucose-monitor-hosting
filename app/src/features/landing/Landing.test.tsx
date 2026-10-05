@@ -523,8 +523,9 @@ describe('the price block is in the currency of the market the page shows, not o
     expect(screen.getByTestId('plan-card-standard')).toHaveTextContent('€3.49');
   });
 
-  it('the picker names a country the list does not have as "Other EU country" when it is in the EU (EUR) and "Other" when it is not', async () => {
-    for (const [country, option, currency] of [['IT', 'EU', 'EUR'], ['NO', 'OTHER', 'EUR'], ['CH', 'OTHER', 'EUR']] as const) {
+  it('the picker names a country the list does not have as "Other EU country" when it is a member of the EU (EUR) and "Other" when it is not', async () => {
+    // ME, XK, AD, MC, SM and VA pay in euro but are not in the EU: "Other", still EUR
+    for (const [country, option, currency] of [['IT', 'EU', 'EUR'], ['NO', 'OTHER', 'EUR'], ['CH', 'OTHER', 'EUR'], ['ME', 'OTHER', 'EUR'], ['XK', 'OTHER', 'EUR']] as const) {
       cleanup();
       resetMarketStore();
       clearCachedPlans();
