@@ -119,6 +119,14 @@ Skrypt `scripts/offsite.sh` (biblioteka dla `backup.sh` i polecenia `sync`, `pru
 - Alarmy: kontener zapisuje w `alarms` tylko nazwy (`no_offsite_26h`, `offsite_auth_expired`, `offsite_quota`, `offsite_repo_large`); mail i pozycja w „Wymaga uwagi” idą z API. Dead-man's switch (healthchecks.io) łapie to, czego alarm z NAS-a nie złapie (NAS albo łącze padły).
 - **Kolejność wdrożenia:** najpierw API i front (zapas na starą nazwę `google_drive`), potem ten kontener (krok 08, poza oknem 00:50-01:30), dopiero potem token (`rclone.conf`) i pierwsze `offsite.sh check` oraz `sync` w ciągu dnia. Tryb deploy kroku 08 zleca ręczną kopię: z gotowym `rclone.conf` byłaby to pierwsza wysyłka na Drive.
 - Ręcznie: `docker exec glucohost-backup /app/offsite.sh check` (rodzaj, etykieta, odpowiedź konta, repozytorium; bez sekretów).
+- **Test e2e na prawdziwych narzędziach** (narzędzie deweloperskie, nie cron): `scripts/offsite-e2e-smoke.sh` robi na danych **syntetycznych** pełny obieg kopii poza urządzeniem z prawdziwym restic i rclone, a „Drive” jest zwykłym katalogiem za zdalnym typu `local`. Sprawdza: założenie B z parametrami chunkera A, kopiowanie tylko brakujących migawek (pole `original`), przebieg bez niczego do skopiowania (kwota konta), klasę `repo_password` i powrót po błędzie, `forget` z retencją B, `prune` i `repo_bytes`, polecenie `check`, `restic check` i odtworzenie z B oraz brak hasła w manifeście. Atrapy z testów jednostkowych tego nie dowodzą. Uruchomienie z obrazu drilla (po `docker build -f Dockerfile.drill -t glucohost-drill:test .`):
+
+  ```sh
+  docker run --rm --platform linux/amd64 --read-only --user 1000:100 --memory 2g \
+    --tmpfs /ctl:size=64m,uid=1000,gid=100,mode=0755 --tmpfs /backup:size=256m,uid=1000,gid=100,mode=0755 \
+    --tmpfs /run/secrets:size=1m,uid=1000,gid=100,mode=0700 --tmpfs /smoke:size=256m,uid=1000,gid=100,mode=0700 \
+    --tmpfs /tmp:size=64m,mode=1777 --entrypoint /app/offsite-e2e-smoke.sh glucohost-drill:test
+  ```
 
 ## Przygotowanie katalogów
 
