@@ -134,6 +134,10 @@ recipient may have no account); it has no `fetch` handler and no cache. `/alerts
 opens the page and runs its script cannot acknowledge an alarm nobody looked at); the one button, "Confirm: I'm on it" (`?action=snooze` /
 `?action=undo` get their own), posts once with the token, and a second tap while the request is on its way saves nothing twice. After the answer
 "Undo" is a button too. The token and `POST /v1/alerts/act` are unchanged; the sentence in the e-mail says to confirm on the page.
+The token (valid 48 h) never stays in the query of the address: `src/lib/hashRoute.ts` moves it into the URL fragment (`/alerts/act?action=ack#token=…`),
+which is neither sent to the server nor part of a Referer, so it reaches no access log (the nginx `combined` format writes the Referer of the lazy page chunk and of the API call).
+The path form with the token in the query (a pasted address) is covered by nginx `location = /alerts/act` (the SPA document without an access log, `Referrer-Policy: no-referrer`,
+the full header set): copy `deploy/staging/nginx.conf` to the server and `nginx -s reload`.
 Push is turned on per device in Notifications → *Push on this device* or in *First steps* (one module, `src/lib/push.ts`); iPhone needs the home-screen app (iOS 16.4+) and **push does not break through Do Not Disturb**
 (shown in the panel; the night-time answer is SMS now and the voice escalation of P6 later).
 
@@ -145,7 +149,8 @@ Odbiorca alarmów to teraz osoba z listą kanałów: Telegram, SMS (Twilio), pus
 jedynym. Alarm idzie na każdy włączony kanał każdego odbiorcy, w jego języku i jednostce. „Zajmuję się” / „Drzemka” działa z każdego
 kanału (przyciski w Telegramie i push, odpowiedź „1”/„2” na SMS, link w e-mailu) i jedno potwierdzenie zatrzymuje ponowienia na
 wszystkich; reszta rodziny dostaje „X zajmuje się”. Link w e-mailu otwiera stronę z jednym przyciskiem „Potwierdź: zajmuję się”: samo otwarcie
-niczego nie zapisuje (skaner linków wykonujący JS nie potwierdzi alarmu), zapis idzie dopiero po kliknięciu. Dyżury układa się z odbiorców dowolnego kanału. Doręczenia są liczone per kanał
+niczego nie zapisuje (skaner linków wykonujący JS nie potwierdzi alarmu), zapis idzie dopiero po kliknięciu. Token z linku (ważny 48 h) front od razu przenosi z zapytania do
+fragmentu adresu (`#token=…`), więc nie trafia do access-logów ani do Referera, a nginx `location = /alerts/act` (bez access-loga, `no-referrer`) chroni wariant ścieżkowy. Dyżury układa się z odbiorców dowolnego kanału. Doręczenia są liczone per kanał
 (`alert_deliveries`) – widać je w historii i na kafelku Start. SMS nie niesie wartości glikemii, kosztuje i ma limit miesięczny z planu
 (`SMS_MONTHLY_LIMITS`, domyślnie trial 100 / standard 30 / plus 100; przed włączeniem Twilio ustaw go świadomie, rekomendacja dla trialu to 10–20, bo SMS-y
 kont próbnych idą na koszt firmy); po wyczerpaniu alarm idzie kanałami bezpłatnymi, a panel pokazuje komunikat. Konfiguracja: `TWILIO_*`,

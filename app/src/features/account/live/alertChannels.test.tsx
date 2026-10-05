@@ -235,6 +235,22 @@ describe('Notifications – channels (/dashboard/alerts)', () => {
     expect((await api.getAlerts()).history[0]!.ackedAt).toBeNull();
   });
 
+  it('/alerts/act: the token travels in the URL fragment (kept out of the query, so out of Referer and access logs) and the page works from it (QA Q11)', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const api = makeApi(withAlarm);
+    const act = vi.spyOn(api, 'actOnAlert');
+    const view = renderApp('/alerts/act?action=snooze#token=demo.h1', api);
+    await user.click(await screen.findByTestId('alert-act-confirm'));
+    expect(await screen.findByTestId('alert-act-result')).toHaveAttribute('data-ok', 'true');
+    expect(act).toHaveBeenCalledWith({ token: 'demo.h1', action: 'snooze' });
+    view.unmount();
+
+    renderApp('/alerts/act#token=nope', makeApi((db) => seedCustomer(db)));
+    await user.click(await screen.findByTestId('alert-act-confirm'));
+    expect(await screen.findByTestId('alert-act-dead')).toBeInTheDocument();
+  });
+
   it('/alerts/act: a double click posts once, and the same link opened again after the alarm was taken answers "already"', async () => {
     await setupI18n('pl');
     const user = userEvent.setup();

@@ -49,7 +49,7 @@ describe('deploy/staging/nginx.conf: nagłówki bezpieczeństwa', () => {
     const inline = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
     expect(inline, 'dokładnie jeden inline <script>; więcej wymaga kolejnych hashy w CSP').toHaveLength(1);
     const hash = `sha256-${createHash('sha256').update(inline[0]!, 'utf8').digest('base64')}`;
-    for (const sel of [...FRONT_LOCATIONS, '/s/', '/v/', '/i/']) expect(block(sel), sel).toContain(`'${hash}'`);
+    for (const sel of [...FRONT_LOCATIONS, '/s/', '/v/', '/i/', '= /alerts/act']) expect(block(sel), sel).toContain(`'${hash}'`);
   });
   it('HSTS nie jest ustawiane w nginx stagingu (robi to NPM, bez includeSubDomains); brak sekretów w pliku', () => {
     expect(conf).not.toMatch(/^\s*add_header\s+Strict-Transport-Security/mi);
@@ -65,7 +65,7 @@ describe('deploy/staging/nginx.conf: nagłówki bezpieczeństwa', () => {
 });
 
 /** Sonda zdrowia nie niesie sekretu; ma access_log off od początku i nie jest trasą z tokenem. */
-const ACCESS_LOG_OFF_OK = new Set(['/s/', '/v1/school/', '/v/', '/v1/share/', '/i/', '/v1/ice/', '= /nginx-health']);
+const ACCESS_LOG_OFF_OK = new Set(['/s/', '/v1/school/', '/v/', '/v1/share/', '/i/', '/v1/ice/', '= /alerts/act', '= /nginx-health']);
 
 describe('deploy/staging/nginx.conf: access-log linku szkolnego', () => {
   const locations = [...conf.matchAll(/^\s*location\s+([^{]+?)\s*\{/gm)].map((m) => m[1]!.trim());
@@ -120,6 +120,18 @@ describe('deploy/staging/nginx.conf: access-log linku szkolnego', () => {
     const body = (sel: string) => block(sel).split('\n').slice(1).join('\n');
     expect(body('/v/')).toBe(body('/s/'));
     expect(body('/v1/share/')).toBe(body('/v1/school/'));
+  });
+
+  it('strona potwierdzenia z e-maila alarmu: = /alerts/act jest kopią /s/ (token alarmu nie trafia do access-loga ani do Referera; QA Q11)', () => {
+    expect(locations).toContain('= /alerts/act');
+    const body = (sel: string) => block(sel).split('\n').slice(1).join('\n');
+    expect(body('= /alerts/act')).toBe(body('/s/'));
+    const b = block('= /alerts/act');
+    expect(b).toMatch(/\n\s*access_log off;/);
+    expect(b).toContain('try_files $uri /index.html =404;');
+    expect(b).toContain('add_header Cache-Control "no-store" always;');
+    expect(b).toContain('add_header Referrer-Policy "no-referrer" always;');
+    for (const h of HEADERS) expect(b, h).toMatch(new RegExp(`add_header ${h} "[^"]+" always;`)); // pełny zestaw: add_header w location kasuje te z server
   });
 
   it('Karta ICE: /i/ i /v1/ice/ są kopiami /s/ i /v1/school/ (access_log off, no-store, noindex, no-referrer, te same nagłówki)', () => {

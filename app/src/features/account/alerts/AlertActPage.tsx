@@ -1,7 +1,7 @@
 import { CircleCheck, CircleX } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useSearchParams } from 'react-router';
+import { Link, useLocation, useSearchParams } from 'react-router';
 import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
 import type { AlertActResult, ProblemDetails } from '@/api/types';
@@ -11,7 +11,8 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
 /*
- * /alerts/act?token=…&action=ack – the link from the alarm e-mail (also /#/alerts/act, normalised in lib/hashRoute). Opening the page changes
+ * /alerts/act?action=ack#token=… – the link from the alarm e-mail (also /#/alerts/act?token=…, normalised in lib/hashRoute, which moves the token into the
+ * URL fragment: a query token would travel in the Referer of later requests and into the access log). Opening the page changes
  * NOTHING: it shows what the link would do and one button. Only the click posts the action with the channel token (no sign-in: the recipient
  * may have no account), so a link scanner that opens the page and runs its script cannot acknowledge an alarm nobody looked at. After the answer
  * "Undo" (and "On it" again) are explicit buttons too.
@@ -59,7 +60,9 @@ export function AlertActPage() {
   const L = i18n.language.startsWith('pl') ? T.pl : T.en;
   const api = useApi();
   const [params] = useSearchParams();
-  const token = params.get('token') ?? '';
+  const { hash } = useLocation();
+  // the fragment first (where lib/hashRoute keeps it); a token still in the query (a link opened before it was moved) works too
+  const token = new URLSearchParams(hash.replace(/^#/, '')).get('token') ?? params.get('token') ?? '';
   const asked = params.get('action');
   const first: Act = ACTS.includes(asked as Act) ? (asked as Act) : 'ack';
   const [result, setResult] = useState<AlertActResult | null>(null);
