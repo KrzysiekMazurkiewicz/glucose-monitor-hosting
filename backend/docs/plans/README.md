@@ -35,6 +35,7 @@ Stan realizacji względem tabeli z pakietu (5.10.2026): P11 w implementacji (war
 - `plan-units-backend.md`: backend (moduł konwersji, kolumna jednostki osoby, synchronizacja z Nightscoutem, definicje, test regresji). Kompletny, razem z aktualizacjami 1 i 2.
 - `plan-units-front.md`: front (warstwa `lib/glucose`, generator list, wybór jednostki, test statyczny). Kompletny, razem z korektą po kontrakcie kraju konta.
 - `zbiorczy-jednostki.md`: **plan zbiorczy do przeglądu:** połączenie backendu i frontu, rozstrzygnięcia lidera, kroki, kryteria i 9 decyzji do właściciela (w tym błąd istniejący do hotfixu).
+- `p1-i18n-uzgodnienie.md`: porządek P1 ↔ i18n (`qa-p1`, 5.10): co strona główna per rynek dubluje z IF2/IF4/IF6 i rejestrem języków, stan docelowy i kolejność (agent `i18n-p1-reconcile` po scaleniu P1).
 - `plan-zw1.md`: ZW1 (zastrzeżenie „to nie wyrób medyczny” na Dziś, Leki, Tryby, Dyżury): lista plików, brzmienie PL/EN/DE do przeglądu prawnika, testy; **plan do zatwierdzenia, bez implementacji**.
 
 ### 3. Model regionu (P14)
@@ -48,9 +49,12 @@ Stan realizacji względem tabeli z pakietu (5.10.2026): P11 w implementacji (war
 - `archive/plan-offsite-s3-faza2.md`: plan S3/VPS jako faza 2 (raport `plan-restore` w całości + części 1–9 raportu `plan-offsite`); agent `plan-restore` zatrzymany.
 - `zbiorczy-kopie-p11-gd.md`: obowiązujący plan zbiorczy i odpowiedzi właściciela.
 - `archive/zbiorczy-kopie-s3-vps-nieaktualny.md`, `archive/zbiorczy-kopie-s3-vps-spec.md`: wariant S3/VPS, nieaktualny.
+- `h0-analiza.md`: niezależna analiza hotfixu H0 (`qa-h0`, 5.10): czy potrzebny, trzy równoważne zabezpieczenia przed fałszywym „Gotowe” w niedzielę 11.10 05:30, zerowanie błędu w manifeście, kroki wdrożenia.
+- `p11-gd-przeglad-qa-h0.md`: niezależny przegląd integracji P11-GD (`qa-h0`, 5.10): werdykt OK po poprawkach F1–F4, ustalenia F1–F12, zmienione asercje, ryzyka wdrożeniowe w kolejności kroków 05/07/08/10.
 - Implementacja trwa na gałęziach `claude/p11-gd-*`. Hotfix H0 trzeba wdrożyć najpóźniej w sobotę 10.10.2026.
 
 ### 5. Wspólne
+- `p15-integracja-raport.md`: P15 (kanały alarmów: push, SMS, Telegram, e-mail), raport końcowy integracji z P3 i main (`p15-integrate`, 5.10): commity, rozwiązania duplikatów, zmienione asercje, wyniki testów, ryzyka dostarczania alarmów i luki pokrycia, otwarte decyzje.
 - `zbiorczy-dziennik-wiadomosci-team-leada.md`: wszystkie wiadomości lidera do agentów (decyzje koordynacyjne), chronologicznie.
 
 ## Zasady dla kolejnych agentów
