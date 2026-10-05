@@ -45,6 +45,13 @@ const alarmsTo = (hh: Harness, chat: string) => hh.telegram.sent.filter((m) => m
 const rules = (hh: Harness, token: string, q: string, list: object[]) => hh.api('PUT', `/v1/me/alerts${q}`, { token, body: { rules: list } });
 /** tylko „bardzo niski” (52 mg/dL to też „niski”: bez wyłączenia „niski” w jednym alarmie byłyby dwa wiersze) */
 const onlyUrgentLow = (extra: Record<string, unknown> = {}) => [{ rule: 'urgent_low', enabled: true, telegram: true, email: false, ...extra }, { rule: 'low', enabled: false, telegram: true, email: false }];
+/** tylko „niski” (64 mg/dL); „bardzo niski” wyłączony, żeby w jednym alarmie nie powstały dwa wiersze */
+const onlyLow = (extra: Record<string, unknown> = {}) => [{ rule: 'low', enabled: true, telegram: true, email: false, sms: false, push: false, ...extra }, { rule: 'urgent_low', enabled: false, telegram: true, email: false }];
+/** Dyżury: osoba `recipientId` ma dyżur przez cały tydzień (eskalacja po 10 min) */
+const onDuty = async (hh: Harness, token: string, recipientId: string) => {
+  const week = Array.from({ length: 7 }, () => ({ day: recipientId, night: recipientId }));
+  expect((await hh.api('PUT', '/v1/me/shifts', { token, body: { enabled: true, urgentAll: false, escalateMin: 10, week } })).status).toBe(200);
+};
 
 describe('Q1: osoba z dwoma czatami Telegrama', () => {
   it('alarm dochodzi na OBA czaty tej samej osoby (drugi nie jest po cichu pomijany przez skrót delivery.tg)', async () => {
@@ -238,5 +245,86 @@ describe('Q6: odpowiedź SMS „1” nie ginie po chwilowym błędzie obsługi',
     expect((await handleSmsInbound(h.ctx, { sid: 'SMstuck', from: '+48600100200', body: '1' })).handled.startsWith('ack:')).toBe(true);
     expect(await ackedBy(h, a.instanceId)).toBe('Ola');
     expect((await inbound(h)).find((r) => r.provider_ref === 'SMstuck')!.handled.startsWith('ack:')).toBe(true);
+  });
+});
+
+describe('Q8: Dyżury a reguły bez kanału odbiorców i dyżurny bez kanału dla reguły', () => {
+  it('reguła z samym e-mailem: „koniec alarmu” nie zostawia pustego wiersza „skipped” w historii (jak dotąd)', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await joinTelegram(h, a.token, '111', 'Kamil');
+    expect((await rules(h, a.token, a.q, onlyLow({ telegram: false, email: true }))).status).toBe(200);
+    await setReadings(h, a.instanceId, [100, 80, 66, 64]);
+    expect((await evaluateAlerts(h.ctx)).queued).toBe(1);
+    await flushAlerts(h.ctx);
+    expect(alarmsTo(h, '111')).toHaveLength(0);
+    await setReadings(h, a.instanceId, [80, 90, 100, 110]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    expect(await logOf(h, a.instanceId, 'resolved')).toEqual([]);
+  });
+
+  it('reguła z samym e-mailem przy włączonych Dyżurach: alarm NIE jest kierowany do osoby, która i tak go nie dostanie', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await joinTelegram(h, a.token, '111', 'Kamil');
+    await onDuty(h, a.token, (await recipientsOf(h, a.token))[0].id);
+    expect((await rules(h, a.token, a.q, onlyLow({ telegram: false, email: true }))).status).toBe(200);
+    await setReadings(h, a.instanceId, [100, 80, 66, 64]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    expect((await logOf(h, a.instanceId, 'low')).map((r) => r.only_recipient)).toEqual([null]);
+    expect((await h.ctx.db.query(`SELECT routed_to FROM alert_state WHERE instance_id=$1 AND rule='low'`, [a.instanceId])).rows[0].routed_to).toBeNull();
+  });
+
+  it('dyżurny z żywym kanałem dla reguły nadal dostaje alarm sam (rodzina czeka na eskalację)', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await joinTelegram(h, a.token, '111', 'Kamil');
+    await joinTelegram(h, a.token, '222', 'Ola');
+    const [kamil] = await recipientsOf(h, a.token);
+    await onDuty(h, a.token, kamil.id);
+    expect((await rules(h, a.token, a.q, onlyLow())).status).toBe(200);
+    await setReadings(h, a.instanceId, [100, 80, 66, 64]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    expect({ dyzurny: alarmsTo(h, '111').length, rodzina: alarmsTo(h, '222').length }).toEqual({ dyzurny: 1, rodzina: 0 });
+    expect((await logOf(h, a.instanceId, 'low')).map((r) => r.only_recipient)).toEqual([kamil.id]);
+  });
+
+  it('dyżurny bez kanału dla reguły (ma tylko SMS, reguła jest tylko na Telegram) nie opóźnia rodziny: alarm idzie do wszystkich od razu', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await joinTelegram(h, a.token, '222', 'Ola');
+    const kamil = (await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Kamil', channel: { kind: 'sms', address: '+48500100200' } } })).json.id as string;
+    await onDuty(h, a.token, kamil);
+    expect((await rules(h, a.token, a.q, onlyLow())).status).toBe(200); // Kamil ma tylko SMS, a „niski” jest tylko na Telegram
+    await setReadings(h, a.instanceId, [100, 80, 66, 64]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    expect(alarmsTo(h, '222')).toHaveLength(1); // w pierwszym ticku, bez czekania na eskalację
+    expect((await logOf(h, a.instanceId, 'low')).map((r) => r.only_recipient)).toEqual([null]);
+  });
+
+  it('dyżurny, którego jedyny kanał (SMS) padł na stałe: kanał wyłączony, osoba wyciszona, rodzina dostaje przy następnym ticku (eskalacja)', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await joinTelegram(h, a.token, '222', 'Ola');
+    const kamil = (await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Kamil', channel: { kind: 'sms', address: '+48500100200' } } })).json.id as string;
+    await onDuty(h, a.token, kamil);
+    expect((await rules(h, a.token, a.q, onlyLow({ sms: true }))).status).toBe(200);
+    h.sms.invalid.add('+48500100200');
+    let ticks = 0;
+    while (alarmsTo(h, '222').length === 0 && ticks < 15) {
+      if (ticks > 0) h.clock.advance(60_000);
+      await setReadings(h, a.instanceId, [100, 80, 66, 64]);
+      await evaluateAlerts(h.ctx);
+      await flushAlerts(h.ctx);
+      ticks++;
+    }
+    expect(ticks).toBe(2); // pierwszy tick: SMS do dyżurnego odpada (zły numer), drugi: eskalacja do wszystkich
+    const rec = (await recipientsOf(h, a.token)).find((r) => r.id === kamil);
+    expect(rec.enabled).toBe(false);
+    expect(rec.channels[0].failed).toBeTruthy();
   });
 });

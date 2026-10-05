@@ -55,8 +55,22 @@ export const RULE_DEFS: Record<AlertRule, RuleDef> = {
   sensor_ending: { enabled: true, threshold: 24, min: 2, max: 72, unit: 'h', email: true, sms: false, push: true, repeatMin: null, buttons: false },
   phone_battery: { enabled: true, threshold: 20, min: 5, max: 50, unit: 'pct', email: false, sms: false, push: true, repeatMin: null, buttons: false },
 };
-/** kanały odbiorców (bez e-maila właściciela), które reguła ma włączone */
+/** reguła ma jakikolwiek kanał (odbiorców albo e-mail): inaczej nie ma czego kolejkować */
 export const toFamily = (r: { telegram: boolean; email: boolean; sms?: boolean; push?: boolean }) => r.telegram || !!r.sms || !!r.push || r.email;
+/**
+ * reguła ma kanał odbiorców (Telegram, SMS, push). Tylko wtedy ma sens kierować alarm do osoby na dyżurze: sam e-mail (właściciela i adresy odbiorców)
+ * idzie do wszystkich jak dotąd. Dawniej `toFamily` liczyło też e-mail, więc reguła z samym e-mailem przy włączonych dyżurach dostawała `only_recipient` (QA Q8).
+ */
+export const toRecipients = (r: { telegram: boolean; sms?: boolean; push?: boolean }) => r.telegram || !!r.sms || !!r.push;
+/** kanały, którymi reguła wychodzi teraz: włączone w regule i dostępne na serwerze (bot, Twilio z numerem, Web Push z kompletem kluczy); „koniec alarmu” nie idzie e-mailem */
+function kindsFor(ctx: Ctx, r: { rule: string; telegram: boolean; email: boolean; sms: boolean; push: boolean }): ChannelKind[] {
+  return [
+    ...(r.telegram && ctx.telegram ? ['telegram' as const] : []),
+    ...(r.sms && ctx.sms && smsAvailable(ctx.config) ? ['sms' as const] : []),
+    ...(r.push && ctx.push && pushCanSend(ctx.config) ? ['push' as const] : []),
+    ...(r.email && r.rule !== 'resolved' ? ['email' as const] : []),
+  ];
+}
 const MIN = 60_000;
 const DAY = 86_400_000;
 const FRESH_MS = 15 * MIN;
@@ -655,6 +669,15 @@ interface StateRow { rule: AlertRule; since: Date; last_sent_at: Date | null; la
 /** reguły, które przy dyżurach (domyślnie) od razu idą do wszystkich */
 const URGENT = new Set<AlertRule>(['urgent_low', 'no_data']);
 
+/**
+ * Osoba na dyżurze (shifts.ts), do której idzie alarm tej reguły, albo null = do wszystkich: dyżury wyłączone, nieobsadzone albo „pilne do wszystkich”, reguła bez
+ * kanału odbiorców (sam e-mail) albo osoba nie ma żywego kanału dla tej reguły. W ostatnim przypadku czekanie na eskalację tylko opóźniłoby resztę rodziny (QA Q8).
+ */
+async function dutyFor(ctx: Ctx, accountId: string, route: Awaited<ReturnType<typeof alertRouting>> | undefined, rule: { rule: AlertRule; telegram: boolean; email: boolean; sms: boolean; push: boolean }): Promise<string | null> {
+  if (!route?.recipientId || (route.urgentAll && URGENT.has(rule.rule)) || !toRecipients(rule)) return null;
+  return (await targetsOf(ctx.db, accountId, route.recipientId, kindsFor(ctx, rule))).length ? route.recipientId : null;
+}
+
 /** Scheduler: reguły każdej działającej instancji → epizody → wiersze `queued` w alert_log */
 export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number }> {
   const now = ctx.clock.now();
@@ -693,7 +716,7 @@ export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number }> {
         if (st) {
           await ctx.db.query('DELETE FROM alert_state WHERE instance_id=$1 AND rule=$2', [r.instance_id, rule.rule]);
           // alarm dotarł do rodziny → dostaje też „koniec alarmu” (inaczej nie wie, czy dalej trzeba działać)
-          if (st.last_sent_at && toFamily(rule) && RESOLVES.has(rule.rule)) {
+          if (st.last_sent_at && RESOLVES.has(rule.rule) && kindsFor(ctx, { rule: 'resolved', telegram: rule.telegram, email: false, sms: false, push: rule.push }).length) {
             // „koniec alarmu” tam, gdzie szedł alarm: do osoby na dyżurze, a po eskalacji do wszystkich; kanałami bezpłatnymi (Telegram, push), bez SMS i e-maila
             await ctx.db.query(
               `INSERT INTO alert_log(instance_id, rule, of_rule, at, value, telegram, email, sms, push, status, only_recipient) VALUES ($1,'resolved',$2,$3,$4,$5,false,false,$6,'queued',$7)`,
@@ -744,8 +767,9 @@ export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number }> {
       if (v.state === 'hold') continue;
       const d = RULE_DEFS[rule.rule];
       const fresh = !st || (v.key !== undefined && st.key !== v.key);
+      let routedTo: string | null = null;
       if (fresh) {
-        const routedTo = route?.recipientId && !(route.urgentAll && URGENT.has(rule.rule)) && toFamily(rule) ? route.recipientId : null;
+        routedTo = await dutyFor(ctx, r.account_id, route, rule);
         await ctx.db.query(
           `INSERT INTO alert_state(instance_id, rule, since, key, routed_to) VALUES ($1,$2,$3,$4,$5)
            ON CONFLICT (instance_id, rule) DO UPDATE SET since=EXCLUDED.since, key=EXCLUDED.key, last_sent_at=NULL, last_queued_at=NULL, snooze_until=NULL, acked_by=NULL,
@@ -762,9 +786,7 @@ export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number }> {
       // poprzedni alarm tego epizodu jeszcze się ponawia – drugi tylko by go zdublował
       if (!fresh && (await ctx.db.query(`SELECT 1 FROM alert_log WHERE instance_id=$1 AND rule=$2 AND status='queued' AND at >= $3 LIMIT 1`, [r.instance_id, rule.rule, st!.since])).rowCount) continue;
       // epizod zostaje przy osobie z dyżuru, w którym się zaczął (do eskalacji); nowy epizod – nowy routing
-      const only = fresh
-        ? (route?.recipientId && !(route.urgentAll && URGENT.has(rule.rule)) && toFamily(rule) ? route.recipientId : null)
-        : (st!.escalated_at ? null : st!.routed_to);
+      const only = fresh ? routedTo : (st!.escalated_at ? null : st!.routed_to);
       await ctx.db.query(
         `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, sms, push, status, only_recipient, mode_name, mode_until, mode_snooze_min) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'queued',$9,$10,$11,$12)`,
         [r.instance_id, rule.rule, now, v.value, rule.telegram, rule.email, rule.sms, rule.push, only, ...snap(rule.rule)],
@@ -1036,12 +1058,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
     if (!d.kinds[t.recipient.id]!.includes(kind)) d.kinds[t.recipient.id]!.push(kind);
   };
   if (x && !over) {
-    const kinds: ChannelKind[] = [
-      ...(r.telegram && ctx.telegram ? ['telegram' as const] : []),
-      ...(r.sms && ctx.sms && smsAvailable(ctx.config) ? ['sms' as const] : []),
-      ...(r.push && ctx.push && pushCanSend(ctx.config) ? ['push' as const] : []),
-      ...(r.email && r.rule !== 'resolved' ? ['email' as const] : []),
-    ];
+    const kinds = kindsFor(ctx, r);
     await syncLegacyChats(ctx.db, x.account_id);
     const targets = kinds.length ? await targetsOf(ctx.db, x.account_id, r.only_recipient, kinds) : [];
     for (const t of targets) if (!order.includes(t.recipient.id)) order.push(t.recipient.id);
