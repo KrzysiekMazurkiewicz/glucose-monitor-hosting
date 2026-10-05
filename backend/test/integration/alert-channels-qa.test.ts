@@ -672,3 +672,36 @@ describe('Dodatkowe scenariusze z przeglądu QA (od początku zielone, zostają 
     expect((await h.ctx.db.query(`SELECT acked_by FROM alert_state WHERE instance_id=$1 AND rule='urgent_low'`, [a.instanceId])).rows[0].acked_by).toBeTruthy();
   });
 });
+
+describe('R2 (IB2 x P15): odbiorca-właściciel a „odbiorcy idą za językiem konta”', () => {
+  const FCM = 'https://fcm.googleapis.com/fcm/send';
+  const otherLanguage = async (hh: Harness, accountId: string) => ((await hh.ctx.db.query('SELECT locale FROM accounts WHERE id=$1', [accountId])).rows[0].locale as string).startsWith('pl') ? 'de' : 'pl';
+  const putLocale = (hh: Harness, token: string, body: Record<string, unknown>) => hh.api('PUT', '/v1/me/locale', { token, body });
+  const addDevice = (hh: Harness, token: string) => hh.api('PUT', '/v1/me/push-subscriptions', { token, body: { endpoint: `${FCM}/ib2-${randomUUID()}`, keys: { p256dh: generateVapidKeys().publicKey, auth: 'a'.repeat(22) }, device: 'QA' } });
+
+  it('konto z samym urządzeniem push (jedyny odbiorca = właściciel): zmiana języka konta nie pyta o „odbiorców, którzy idą za kontem”', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await h.signup();
+    expect((await addDevice(h, a.token)).status).toBe(200);
+    expect((await recipientsOf(h, a.token)).map((r) => r.isOwner)).toEqual([true]);
+    const language = await otherLanguage(h, a.accountId);
+    const r = await putLocale(h, a.token, { localePrefs: { language } });
+    expect(r.status).toBe(200);
+    expect((await h.ctx.db.query('SELECT locale FROM accounts WHERE id=$1', [a.accountId])).rows[0].locale).toBe(language);
+  });
+
+  it('liczy się tylko ktoś inny: z właścicielem i jedną osobą pytanie dotyczy 1 osoby, a „keep” przypina język tej osoby, nie właściciela', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await h.signup();
+    expect((await addDevice(h, a.token)).status).toBe(200);
+    await joinTelegram(h, a.token, '111', 'Kamil');
+    const before = (await h.ctx.db.query('SELECT locale FROM accounts WHERE id=$1', [a.accountId])).rows[0].locale as string;
+    const language = await otherLanguage(h, a.accountId);
+    const asked = await putLocale(h, a.token, { localePrefs: { language } });
+    expect(asked.status).toBe(409);
+    expect(asked.json).toMatchObject({ code: 'recipients_follow_account', recipientsFollowing: 1 });
+    expect((await putLocale(h, a.token, { localePrefs: { language }, followers: 'keep' })).status).toBe(200);
+    const rows = (await h.ctx.db.query('SELECT name, is_owner, locale FROM alert_recipients WHERE account_id=$1 ORDER BY is_owner DESC', [a.accountId])).rows as { name: string; is_owner: boolean; locale: string | null }[];
+    expect(rows.map((r) => [r.is_owner, r.locale])).toEqual([[true, null], [false, before]]); // właściciel idzie za kontem, Kamil zostaje przy dawnym języku
+  });
+});
