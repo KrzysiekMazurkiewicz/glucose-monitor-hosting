@@ -226,6 +226,10 @@ export interface Db {
   usedLinks?: string[];
   /** Pierwsze kroki: hidden list, skipped steps, reported standalone mode, the one-off "all done" confirmation (src/api/mock/onboarding.ts) */
   onboarding?: MockOnboarding;
+  /** Web Push: subscriptions of the account's devices (endpoint and label only; keys are not kept in the mock) */
+  push?: { endpoint: string; device: string | null; createdAt: string }[];
+  /** demo / tests: the server has no VAPID keys (GET /me/onboarding pushPublicKey=null; the app step counts the standalone mode) */
+  pushOff?: boolean;
 }
 
 export const DEFAULT_FLAGS: MockFlags = {

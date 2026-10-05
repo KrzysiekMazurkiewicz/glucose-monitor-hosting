@@ -21,7 +21,7 @@ export function appAddress(): string {
  * and, where the browser offers it (Chrome), a button that installs right away. The step ticks itself when the app is opened from
  * the home screen (the standalone mode is reported to the server), so nothing here has to be confirmed.
  */
-export function InstallDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+export function InstallDialog({ open, onOpenChange, push = false }: { open: boolean; onOpenChange: (open: boolean) => void; /** the server offers push: the step is done by turning notifications on, not by the standalone mode */ push?: boolean }) {
   const { i18n } = useTranslation();
   const F = firstStepsText(i18n.language).install;
   const [os, setOs] = useState<Os>(() => (isIos() ? 'ios' : 'android'));
@@ -105,7 +105,7 @@ export function InstallDialog({ open, onOpenChange }: { open: boolean; onOpenCha
             </div>
           ) : null}
         </div>
-        <p className="m-0 text-[0.85rem] text-muted">{F.auto}</p>
+        <p className="m-0 text-[0.85rem] text-muted">{push ? F.autoPush : F.auto}</p>
         <div className="flex justify-end">
           <Button variant="secondary" onClick={() => onOpenChange(false)}>{F.close}</Button>
         </div>

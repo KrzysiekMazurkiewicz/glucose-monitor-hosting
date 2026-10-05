@@ -254,6 +254,11 @@ const schema = z.object({
   // Powiadomienia przez Telegram: token bota z @BotFather (tylko orchestrator wysyła) i jego nazwa (API buduje link t.me/<bot>)
   TELEGRAM_BOT_TOKEN: z.string().trim().regex(/^(|\d+:[A-Za-z0-9_-]{30,})$/).optional(),
   TELEGRAM_BOT_USERNAME: z.string().trim().regex(/^(|@?[A-Za-z0-9_]{5,32})$/).optional(),
+  // Powiadomienia push w przeglądarce (Web Push, VAPID). Klucz publiczny idzie do frontu (subskrypcja urządzenia), prywatny tylko do wysyłki.
+  // Puste = kanał push niedostępny: krok „Zainstaluj aplikację” liczy wtedy tryb standalone. Para kluczy: `npx web-push generate-vapid-keys` (base64url, P-256).
+  PUSH_VAPID_PUBLIC_KEY: z.string().trim().regex(/^(|[A-Za-z0-9_-]{80,100})$/).optional(),
+  PUSH_VAPID_PRIVATE_KEY: z.string().trim().regex(/^(|[A-Za-z0-9_-]{40,50})$/).optional(),
+  PUSH_VAPID_SUBJECT: z.string().trim().regex(/^(|mailto:[^\s@]+@[^\s@]+|https:\/\/\S+)$/).optional(),
   JWT_SECRET: z.string().min(32),
   ENCRYPTION_KEY: z.string().min(1), // base64, 32 bajty
   SESSION_TTL_HOURS: z.coerce.number().default(12),
@@ -469,6 +474,8 @@ export type AppConfig = {
   hostLocation: string | null;
   /** Telegram: token (tylko orchestrator) i nazwa bota (link do połączenia); brak = kanał Telegram niedostępny */
   telegram: { token: string | null; bot: string | null };
+  /** Web Push (VAPID): klucz publiczny dla frontu, prywatny i nadawca tylko do wysyłki; brak klucza publicznego = kanał push niedostępny */
+  push: { publicKey: string | null; privateKey: string | null; subject: string | null };
   jwtSecret: string;
   encryptionKey: string;
   sessionTtlHours: number;
@@ -612,6 +619,7 @@ export function loadConfig(
     cgmCheckFromApi: e.CGM_CHECK_FROM_API,
     hostLocation: e.HOST_LOCATION || null,
     telegram: { token: e.TELEGRAM_BOT_TOKEN || null, bot: e.TELEGRAM_BOT_USERNAME?.replace(/^@/, '') || null },
+    push: { publicKey: e.PUSH_VAPID_PUBLIC_KEY || null, privateKey: e.PUSH_VAPID_PRIVATE_KEY || null, subject: e.PUSH_VAPID_SUBJECT || null },
     jwtSecret: e.JWT_SECRET,
     encryptionKey: e.ENCRYPTION_KEY,
     sessionTtlHours: e.SESSION_TTL_HOURS,

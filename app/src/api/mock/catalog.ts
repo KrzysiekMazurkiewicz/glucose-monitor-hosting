@@ -318,10 +318,19 @@ export function activePaidCurrencies(plans: CatalogPlan[]): string[] {
 /** default catalogue currencies (EUR, PLN). Admin edits do not rewrite this list — same as the previous constant. */
 export const PLAN_CURRENCIES: string[] = activePaidCurrencies(DEFAULT_CATALOG);
 
-/** legacy helper used by the seed: resolve a price id against the default catalogue */
+/**
+ * legacy helper used by the seed: resolve a price id against the default catalogue. A bare catalogue id (`plus`, `standard`) resolves
+ * to that plan's first interval in EUR, so `seedCustomer(db, { planId: 'plus' })` really seeds Plus (with Dyżury in the plan) and a
+ * Plus grant really adds its screens, instead of silently falling back to the standard plan.
+ */
 export function planById(id: string): ResolvedOffer | undefined {
   const r = resolveOffer(DEFAULT_CATALOG, { planId: id });
-  return r.kind === 'ok' ? r.offer : undefined;
+  if (r.kind === 'ok') return r.offer;
+  const plan = DEFAULT_CATALOG.find((p) => p.id === id);
+  const interval = plan?.intervals[0];
+  if (!plan || !interval) return undefined;
+  const byInterval = resolveOffer(DEFAULT_CATALOG, { planId: id, interval, currency: 'EUR' });
+  return byInterval.kind === 'ok' ? byInterval.offer : undefined;
 }
 
 /** built-in currency restrictions of the backend (METHOD_CURRENCY_RESTRICTIONS): BLIK and P24 only PLN, SEPA Direct Debit only EUR */
