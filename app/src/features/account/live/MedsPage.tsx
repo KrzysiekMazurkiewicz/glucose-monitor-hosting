@@ -45,7 +45,7 @@ function Seg<T extends string>({ label, items, value, onChange, format, testId }
           type="button"
           aria-pressed={v === value}
           onClick={() => onChange(v)}
-          className={cn('min-h-9 whitespace-nowrap rounded-lg px-3 py-1.5 text-[0.8rem] font-semibold', v === value ? 'bg-surface text-foreground shadow-[0_1px_2px_rgba(20,32,30,0.08)]' : 'text-muted hover:text-foreground')}
+          className={cn('min-h-11 whitespace-nowrap rounded-lg px-3 py-1.5 text-[0.8rem] font-semibold', v === value ? 'bg-surface text-foreground shadow-[0_1px_2px_rgba(20,32,30,0.08)]' : 'text-muted hover:text-foreground')}
         >
           {format(v)}
         </button>
@@ -310,7 +310,7 @@ export function MedsPage() {
                 aria-pressed={kind === k}
                 onClick={() => setKind(k)}
                 data-testid={`meds-filter-${k}`}
-                className={cn('flex min-h-9 items-center gap-2 rounded-full border px-3.5 text-[0.8rem] font-semibold', kind === k ? 'border-foreground bg-foreground text-background' : 'border-border bg-surface text-muted hover:text-foreground')}
+                className={cn('flex min-h-11 items-center gap-2 rounded-full border px-3.5 text-[0.8rem] font-semibold', kind === k ? 'border-foreground bg-foreground text-background' : 'border-border bg-surface text-muted hover:text-foreground')}
               >
                 {k !== 'all' ? <span aria-hidden="true" className="h-2 w-2 rounded-full" style={{ background: DOT[k] }} /> : null}
                 {k === 'all' ? M.all : M.filters[k]}
