@@ -1,10 +1,11 @@
+import { Link } from 'react-router';
 import { useApi } from '@/api/context';
-import type { AdminRevenueDto, AdminServersDto, AdminWebhookDto } from '@/api/types';
+import type { AdminRegionsDto, AdminRevenueDto, AdminServersDto, AdminWebhookDto } from '@/api/types';
 import { useAsync } from '@/lib/async';
 import { cn } from '@/lib/utils';
 import { fill } from '@/features/account/live/text';
 import { backupAttention, type BackupAttentionItem } from './backupAlerts';
-import { card, linePath, mono, money, PageTitle, pct, Kpi, Section, statusOf, useConsole } from './shared';
+import { card, linePath, mono, money, PageTitle, pct, Pill, REGION_TONE, Kpi, Section, statusOf, useConsole } from './shared';
 
 /* Przegląd – KPIs, servers now, what needs attention, client activity, most CPU, beta seats */
 
@@ -45,6 +46,7 @@ export function Overview() {
   const { T, lang, customers, instances, grants, activity, openClient, go } = useConsole();
   const api = useApi();
   const servers = useAsync<AdminServersDto>((signal) => api.getAdminServers({ signal }), [api]);
+  const regions = useAsync<AdminRegionsDto>((signal) => api.getAdminRegions({ signal }), [api]);
   const revenue = useAsync<AdminRevenueDto>((signal) => api.getAdminRevenue({ signal }), [api]);
   const webhooks = useAsync<AdminWebhookDto[]>((signal) => api.listAdminWebhooks({ signal }), [api]);
   const att = useAttention(servers.data, webhooks.data);
@@ -140,6 +142,37 @@ export function Overview() {
           </ul>
         </section>
       </div>
+
+      <section className={cn(card, 'gap-4 p-[22px]')} aria-labelledby="adm-reg-card-h" data-testid="admin-regions">
+        <div className="flex flex-col gap-0.5">
+          <h2 id="adm-reg-card-h" className="m-0 text-[1rem] font-extrabold">{T.regionsH}</h2>
+          <span className="text-[0.8rem] text-muted">{T.regionsP}</span>
+        </div>
+        <Section a={regions} T={T} h="h-24">
+          {(r) => (!r.items.length ? <p className="m-0 text-[0.875rem] text-muted">{T.regionsNone}</p> : (
+            <ul className="m-0 grid list-none grid-cols-[repeat(auto-fit,minmax(min(100%,260px),1fr))] gap-3 p-0">
+              {r.items.map((x) => (
+                <li key={x.key} className="flex min-w-0 flex-col gap-3 rounded-xl border border-border p-4" data-testid={`admin-region-${x.key}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex min-w-0 flex-col"><b className="text-[0.94rem]">{x.name}</b><span className={cn('text-[0.75rem] text-muted', mono)}>{x.key}</span></span>
+                    <Pill className={REGION_TONE[x.status]}>{T.regionState[x.status]}</Pill>
+                  </div>
+                  <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-2.5">
+                    {[
+                      [T.regionPeople, fill(T.regionPeopleV, { running: x.people.running, total: x.people.total })],
+                      [T.regionClients, String(x.clients)],
+                      [T.regionServers, fill(T.regionServersV, { active: x.servers.active, total: x.servers.total })],
+                      [T.regionSeats, x.seats.total === null ? fill(T.regionSeatsGlobal, { taken: x.seats.taken }) : fill(T.regionSeatsV, { taken: x.seats.taken, total: x.seats.total })],
+                    ].map(([k, v]) => <div key={k} className="flex min-w-0 flex-col gap-0.5"><dt className="text-[0.69rem] font-semibold text-muted">{k}</dt><dd className="m-0 text-[0.8rem] font-bold tabular-nums">{v}</dd></div>)}
+                  </dl>
+                  {x.status === 'preparing' ? <p className="m-0 text-[0.75rem] text-muted">{T.regionPreparing}</p> : null}
+                  <Link to={`/admin/clients?region=${encodeURIComponent(x.key)}`} className="self-start text-[0.8rem] font-semibold text-primary hover:underline" data-testid={`admin-region-link-${x.key}`}>{T.regionClientsLink}</Link>
+                </li>
+              ))}
+            </ul>
+          ))}
+        </Section>
+      </section>
 
       <div className="flex flex-wrap items-stretch gap-4">
         <section className={cn(card, 'flex-[2_1_520px] gap-4 p-[22px]')} aria-labelledby="adm-act-h">

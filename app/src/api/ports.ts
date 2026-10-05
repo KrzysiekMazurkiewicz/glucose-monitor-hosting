@@ -19,6 +19,7 @@ import type {
   AdminLogWho,
   AdminPaymentDto,
   AdminRevenueDto,
+  AdminRegionsDto,
   AdminServersDto,
   AdminSettingsDto,
   AdminLimitsPreviewDto,
@@ -438,8 +439,10 @@ export interface GlucoApi {
   listAdminWebhooks(o?: CallOptions): Promise<AdminWebhookDto[]>;
   /** POST /v1/admin/webhooks/{id}/resolve (real) – manual review: approve = apply, reject = record without effect */
   resolveAdminWebhook(id: number, resolution: 'approve' | 'reject', reason: string): Promise<void>;
-  /** GET /v1/admin/servers */
+  /** GET /v1/admin/servers (nodes with their region and the server registry, read-only) */
   getAdminServers(o?: CallOptions): Promise<AdminServersDto>;
+  /** GET /v1/admin/regions – counters per data region (people, clients, servers, seats), read-only */
+  getAdminRegions(o?: CallOptions): Promise<AdminRegionsDto>;
   /** GET /v1/admin/activity */
   getAdminActivity(o?: CallOptions): Promise<AdminActivityDto>;
   /** GET /v1/admin/grants */

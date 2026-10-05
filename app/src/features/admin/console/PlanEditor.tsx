@@ -9,6 +9,7 @@ import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { isScreenFeatureKey } from '@/features/entitlements/screenCatalog';
 import { featureLabel, MIN_CHARGE, yearlyHintMinor } from '@/features/plans/offer';
+import { clearCachedPlans } from '@/features/pricing/plansCache';
 import { useAsync } from '@/lib/async';
 import { formatMoney } from '@/lib/format';
 import { local } from '@/lib/storage';
@@ -448,6 +449,7 @@ function Editor({ plan, plans, lang, P, builderOff, onSaved }: { plan: AdminPlan
         ...(withFeatures ? { features, featureRemoval: removal } : {}),
       };
       await api.updateAdminPlan(plan.id, body);
+      clearCachedPlans(); // the storefront's catalogue (cached 5 minutes in this browser) is out of date now: the next read asks the API
       toast(P.saved);
       setConfirm(false);
       onSaved();

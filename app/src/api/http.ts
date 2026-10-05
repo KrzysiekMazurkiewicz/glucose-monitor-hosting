@@ -15,6 +15,7 @@ import type {
   AdminLogWho,
   AdminPaymentDto,
   AdminRevenueDto,
+  AdminRegionsDto,
   AdminServersDto,
   AdminSettingsDto,
   AdminLimitsPreviewDto,
@@ -301,6 +302,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     id: string;
     email: string;
     country?: string | null;
+    region?: string | null;
     subdomain: string | null;
     subscription: null | {
       id: string;
@@ -535,10 +537,10 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     // ---- admin (needs an admin session from POST /v1/admin/login: 2 h, claim otp=true)
     getAapsBuildWindow: (o) => get<AapsBuildWindowAdminDto>('/admin/aaps/build-window', o),
     listAdminInstances: async (o) => {
-      const r = await get<{ capacity: { total: number; taken?: number; used?: number; waitlist?: number }; items: Array<Omit<AdminInstanceDto, 'metrics' | 'subscriptionId'> & { subscriptionId?: string | null; metrics?: AdminInstanceDto['metrics'] }> }>('/admin/instances?limit=200', o);
+      const r = await get<{ capacity: { total: number; taken?: number; used?: number; waitlist?: number }; items: Array<Omit<AdminInstanceDto, 'metrics' | 'subscriptionId' | 'serverId' | 'region'> & { subscriptionId?: string | null; serverId?: string | null; region?: string | null; metrics?: AdminInstanceDto['metrics'] }> }>('/admin/instances?limit=200', o);
       return {
         capacity: { total: r.capacity.total, taken: r.capacity.taken ?? r.capacity.used ?? 0, waitlist: r.capacity.waitlist ?? 0 },
-        items: r.items.map((i) => ({ ...i, subscriptionId: i.subscriptionId ?? null, metrics: i.metrics ?? null })),
+        items: r.items.map((i) => ({ ...i, subscriptionId: i.subscriptionId ?? null, serverId: i.serverId ?? null, region: i.region ?? null, metrics: i.metrics ?? null })),
       };
     },
     listAdminWebhooks: async (o) => (await get<{ items: AdminWebhookDto[] }>('/admin/webhooks?limit=50', o)).items,
@@ -546,6 +548,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
       await post(`/admin/webhooks/${id}/resolve`, { resolution, reason });
     },
     getAdminServers: (o) => get<AdminServersDto>('/admin/servers', o),
+    getAdminRegions: (o) => get<AdminRegionsDto>('/admin/regions', o),
     getAdminActivity: (o) => get<AdminActivityDto>('/admin/activity', o),
     listAdminGrants: (o) => get<AdminGrantDto[]>('/admin/grants', o),
     createAdminGrant: (body: AdminGrantRequest) => post<AdminGrantDto>('/admin/grants', body),
@@ -591,6 +594,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
           unrefundedPayments: s.unrefundedPayments ?? [],
           paidWhileAdminSuspended: s.paidWhileAdminSuspended ?? (s.unrefundedPayments?.length ?? 0) > 0,
           country: a.country ?? null,
+          region: a.region ?? null,
           mrrMinorEur: null,
           instanceState: null,
         });

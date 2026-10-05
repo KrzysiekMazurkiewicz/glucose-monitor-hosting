@@ -10,7 +10,7 @@ import { SESSION_COOKIE, parseCookies } from './session.js';
  *  - `read`: GET/HEAD z sesją – klucz per sesja (hash tokenu, bez zapytania do bazy), RATE_LIMIT_READ_MAX w oknie RATE_LIMIT_BUDGET_WINDOW;
  *  - `write`: POST/PUT/PATCH/DELETE z sesją – klucz per sesja, RATE_LIMIT_WRITE_MAX w tym samym oknie;
  *  - `anon`: reszta bez sesji – per IP, jak dotąd (RATE_LIMIT_MAX w RATE_LIMIT_WINDOW).
- * Ostre limity tras (logowanie, magic link, checkout, build AAPS) są osobno w `config.rateLimit` tras i korzystają z tego samego klucza.
+ * Ostre limity tras (logowanie, magic link, checkout, build AAPS) są osobno w `config.rateLimit` tras: trasy bez sesji liczą per IP (`ipKey`), trasy z sesją per sesja (`budgetKey`).
  * Klucz per sesja, nie per konto: liczy się bez bazy; dwie przeglądarki jednego konta mają dwa budżety, a dwie osoby za jednym IP – osobne.
  */
 export type BudgetClass = 'public' | 'read' | 'write' | 'anon';
@@ -58,6 +58,17 @@ export function budgetKey(req: Pick<FastifyRequest, 'method' | 'url' | 'headers'
     return `${cls}:s:${h}`;
   }
   return `${cls}:ip:${req.ip}`;
+}
+
+/**
+ * Klucz licznika dla tras BEZ uwierzytelnienia z własnym limitem (rejestracja, logowanie klienta i admina, magic link, publiczne linki, lista oczekujących,
+ * kod promocyjny): ZAWSZE per IP, nigdy per sesja. `budgetKey` daje klucz sesji (`write:s:<hash>`) każdemu żądaniu z DOWOLNYM cookie `gh_session` albo
+ * nagłówkiem Bearer, a tu token nie jest sprawdzany (budżety liczą się bez bazy): atakujący z wymyślonym cookie dostawałby własny licznik na KAŻDE żądanie i
+ * ostry limit (np. 10 prób logowania na kwadrans) nie działałby. Klasa `anon`, więc klucz uczciwego klienta bez cookie jest taki sam jak dotąd.
+ * Trasy z sesją (checkout, build AAPS) zostają per sesja: tam token należy do konkretnego, zalogowanego użytkownika.
+ */
+export function ipKey(req: Pick<FastifyRequest, 'ip'>): string {
+  return `anon:ip:${req.ip}`;
 }
 
 export function classOfKey(key: string): BudgetClass {

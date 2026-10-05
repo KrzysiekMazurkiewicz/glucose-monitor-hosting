@@ -10,7 +10,10 @@ import type {
   AdminLimitsState,
   AdminLogDto,
   AdminNodeDto,
+  AdminRegistryServerDto,
   AdminPaymentDto,
+  AdminRegionDto,
+  AdminRegionsDto,
   AdminRevenueDto,
   AdminServersDto,
   AdminSettingsDto,
@@ -85,6 +88,8 @@ export function instancesOf(rows: AdminCustomerDto[], capacity: { total: number;
         subdomain: p.subdomain,
         status: c.accountStatus === 'suspended' ? 'stopped' : c.instanceState === 'online' ? 'running' : c.instanceState ?? 'running',
         hostId: p.node,
+        serverId: p.node,
+        region: c.region,
         memLimitMb: 256,
         lastHealthAt: running ? iso(Date.now() - 2 * MIN) : null,
         healthy: running ? true : null,
@@ -94,6 +99,32 @@ export function instancesOf(rows: AdminCustomerDto[], capacity: { total: number;
     }
   }
   return { capacity, items };
+}
+
+/** the regions of the demo registry, as migration 037 seeds them (the default one first) */
+const DEMO_REGIONS: Pick<AdminRegionDto, 'key' | 'name' | 'status' | 'isDefault'>[] = [
+  { key: 'eu-central', name: 'EU Central', status: 'active', isDefault: true },
+  { key: 'us-east', name: 'US East', status: 'preparing', isDefault: false },
+];
+
+/** GET /v1/admin/regions of the mock: counters per region from the customers and their instances (a region a customer is in but the registry lacks is listed as active) */
+export function regionsOf(rows: AdminCustomerDto[], items: AdminInstanceDto[]): AdminRegionsDto {
+  const known = DEMO_REGIONS.map((r) => ({ ...r }));
+  for (const r of rows) if (r.region && !known.some((k) => k.key === r.region)) known.push({ key: r.region, name: r.region, status: 'active', isDefault: false });
+  return {
+    items: known.map((r): AdminRegionDto => {
+      const own = items.filter((i) => i.region === r.key && i.status !== 'deleted');
+      const n = (status: string) => own.filter((i) => i.status === status).length;
+      const nodes = r.key === 'eu-central' ? NODES.length : 0;
+      return {
+        ...r,
+        servers: { active: nodes, total: nodes },
+        people: { total: own.length, requested: n('requested') + n('pending'), waitlisted: n('waitlisted'), provisioning: n('provisioning'), running: n('running'), stopped: n('stopped'), failed: n('failed') },
+        clients: new Set(own.map((i) => i.accountId)).size,
+        seats: { taken: n('provisioning') + n('running') + n('stopped'), total: r.key === 'eu-central' ? null : 0 },
+      };
+    }),
+  };
 }
 
 function series(seed: string, base: number, spread: number, n = 48): number[] {
@@ -108,6 +139,10 @@ export function serversOf(items: AdminInstanceDto[], high: boolean): AdminServer
     const own = items.filter((i) => i.hostId === name);
     const cpu = Math.round(Math.min(96, (high ? 58 : 18) + own.reduce((a, i) => a + (i.metrics?.cpuPct ?? 0), 0)));
     return {
+      id: name,
+      region: 'eu-central',
+      registryStatus: 'active',
+      maxInstances: null,
       name,
       spec: idx === 0 ? '8 vCPU · 16 GB' : '4 vCPU · 8 GB',
       location: idx === 0 ? 'Frankfurt' : 'Helsinki',
@@ -123,7 +158,8 @@ export function serversOf(items: AdminInstanceDto[], high: boolean): AdminServer
     };
   });
   const cpu24h = nodes[0]!.cpu24h.map((v, i) => Math.round((v + nodes[1]!.cpu24h[i]!) / 2));
-  return { nodes, cpu24h, storage: [{ key: 'mongo', gb: 142 }, { key: 'backups', gb: 96 }, { key: 'apk', gb: 18 }, { key: 'system', gb: 80 }, { key: 'free', gb: 144 }] };
+  const registry: AdminRegistryServerDto[] = nodes.map((n) => ({ id: n.id!, region: n.region!, status: 'active', label: n.name, location: n.location, maxInstances: null, instances: n.instances }));
+  return { nodes, registry, cpu24h, storage: [{ key: 'mongo', gb: 142 }, { key: 'backups', gb: 96 }, { key: 'apk', gb: 18 }, { key: 'system', gb: 80 }, { key: 'free', gb: 144 }] };
 }
 
 export function activityOf(rows: AdminCustomerDto[], now: number): AdminActivityDto {
@@ -283,7 +319,7 @@ export function clientOf(c: AdminCustomerDto, all: AdminInstanceDto[], payments:
     country: c.country,
     people: peopleOf(c).map((p) => {
       const ins = all.find((i) => i.id === p.instanceId);
-      return { instanceId: p.instanceId, name: p.name, subdomain: p.subdomain, node: p.node, state: ins?.status ?? 'running', metrics: ins?.metrics ?? null };
+      return { instanceId: p.instanceId, name: p.name, subdomain: p.subdomain, node: p.node, region: c.region ?? 'eu-central', state: ins?.status ?? 'running', metrics: ins?.metrics ?? null };
     }),
     payments: payments.filter((p) => p.subscriptionId === c.id).map((p) => ({ at: p.at, amountMinor: p.amountMinor, currency: p.currency, status: p.status })),
     note,

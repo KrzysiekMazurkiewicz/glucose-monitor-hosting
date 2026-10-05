@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useApi } from '@/api/context';
 import type { BillingPeriod, Currency, DataSourceType, GlucoseUnits, NsLanguage, PaymentMethodType, PlanTier, WireUnits } from '@/api/types';
 import type { LangCode } from '@/config';
+import { loadCountryHint } from '@/features/landing/countryHint';
 import { isLang } from '@/i18n';
 import { NS_DEFAULT_THRESHOLDS_MGDL, THRESHOLD_KEYS, convertDisplay, mgdlToDisplay, type SettingsIssue, type ThresholdKey } from '@/lib/instanceSettings';
 import { emitSessionExpired } from '@/lib/sessionEvents';
@@ -223,10 +224,9 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   const requestCountryHint = useCallback((): Promise<string | null> => {
     if (!hintRequest.current) {
       hintState.current = 'pending';
-      hintRequest.current = api.getCountryHint().then(
-        (hint) => hint.country,
-        () => null,
-      ).then((country) => {
+      // the same shared, cached request the app shell makes for the market (features/landing/countryHint): one request for both, and it never
+      // rejects – no answer is no suggestion
+      hintRequest.current = loadCountryHint(api).then((country) => {
         hintState.current = 'done';
         setSuggestedCountry(country);
         // only an empty field is pre-filled (what the customer picked meanwhile stays); once the account exists its country is not up to the suggestion

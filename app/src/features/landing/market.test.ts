@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { COUNTRY_CODES, normalizeCountry as isoCountry } from '@/lib/countries';
 import { MMOL_TO_MGDL } from '@/lib/instanceSettings';
-import { MGDL_PER_MMOL, addressMarket, currencyForCountry, exampleGlucose, exampleGlucoseWithUnit, marketFor, normalizeCountry, resolveCountry } from './market';
+import { MGDL_PER_MMOL, addressMarket, currencyForCountry, exampleGlucose, exampleGlucoseWithUnit, marketFor, normalizeMarketKey, resolveCountry } from './market';
 
 describe('market model of the landing page (P1)', () => {
   it('Poland: mg/dL, PLN, Telegram example, school pack, VAT included, EU disclaimer, Libre first', () => {
@@ -13,8 +14,8 @@ describe('market model of the landing page (P1)', () => {
     for (const cc of ['DE', 'US', 'PL', 'FR', 'ES']) expect(marketFor(cc).units, cc).toBe('mg/dl');
   });
   it('"UK" is not an ISO country: it means the United Kingdom (GB), in a ?country= value', () => {
-    expect(normalizeCountry('uk')).toBe('GB');
-    expect(normalizeCountry('en-UK')).toBe('GB');
+    expect(normalizeMarketKey('uk')).toBe('GB');
+    expect(normalizeMarketKey('en-UK')).toBe('GB');
     expect(marketFor('uk')).toMatchObject({ country: 'GB', units: 'mmol/l', schoolDoc: 'uk' });
   });
   it('US and Canada: us-east region, USD, e-mail alarm example, Dexcom first, net prices, wellness disclaimer; US gets the DMMP / 504 section', () => {
@@ -39,10 +40,26 @@ describe('market model of the landing page (P1)', () => {
   it('unknown input falls back to the generic European market', () => {
     expect(marketFor(null).country).toBe('EU');
     expect(marketFor('xyz').country).toBe('EU');
-    expect(normalizeCountry('pl-PL')).toBe('PL');
-    expect(normalizeCountry(' de ')).toBe('DE');
-    expect(normalizeCountry('other')).toBe('OTHER');
-    expect(normalizeCountry('POL')).toBeNull();
+    expect(normalizeMarketKey('pl-PL')).toBe('PL');
+    expect(normalizeMarketKey(' de ')).toBe('DE');
+    expect(normalizeMarketKey('other')).toBe('OTHER');
+    expect(normalizeMarketKey('POL')).toBeNull();
+  });
+  it('a market key is a country by the one shared rule (lib/countries, the backend\'s): the two catch-alls pass, a tag is read by its region, two letters that are no country are no key', () => {
+    expect(normalizeMarketKey(' eu ')).toBe('EU');
+    expect(normalizeMarketKey('Other')).toBe('OTHER');
+    expect(normalizeMarketKey('de-ZZ')).toBeNull();
+    // what the old rule of this file let through and the shared rule does not: two letters that are no country
+    for (const raw of ['zz', 'XX', 'T1', 'AA', 'USA', 'p', '', null, undefined]) expect(normalizeMarketKey(raw), String(raw)).toBeNull();
+    // the shape is checked before the case: toUpperCase would turn these into SS, FI, IT and SK, which are countries
+    for (const raw of ['ß', 'ﬁ', 'ıt', 'ſk']) expect(normalizeMarketKey(raw), raw).toBeNull();
+    // every country the shared list knows is a key, in any case, and means what lib/countries says (Kosovo included)
+    expect(normalizeMarketKey('xk')).toBe('XK');
+    for (const code of COUNTRY_CODES) {
+      expect(normalizeMarketKey(code.toLowerCase()), code).toBe(code);
+      expect(normalizeMarketKey(`en-${code}`), code).toBe(isoCountry(code));
+    }
+    expect(normalizeMarketKey('uk')).toBe(isoCountry('uk'));
   });
   it('a language address stands for one market only when the registry offers the language with one region: /pl → PL, /de → DE; /en and /fr say nothing', () => {
     expect(addressMarket('pl')).toBe('PL');

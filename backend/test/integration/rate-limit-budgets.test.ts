@@ -99,6 +99,48 @@ describe('budżety limitu żądań (P4)', () => {
     expect((await h.api('GET', '/v1/me', { token: u.token, headers: { 'x-forwarded-for': '198.51.100.9' } })).status).toBe(200);
   });
 
+  it('ostry limit logowania liczy per IP także z wymyślonym cookie sesji i wymyślonym Bearerem: każde żądanie z innym tokenem nie dostaje własnego licznika', async () => {
+    h = await createHarness({ env: env({ RATE_LIMIT_AUTH_MAX: '3', RATE_LIMIT_STRICT_WINDOW: '15 minutes', RATE_LIMIT_LOGIN_ACCOUNT_MAX: '100', RATE_LIMIT_MAX: '1000', RATE_LIMIT_WRITE_MAX: '1000' }) });
+    // budgetKey daje każdemu takiemu żądaniu klucz sesji (write:s:<hash>); tokenu nikt tu nie sprawdza, więc przed poprawką KAŻDE próba miała własny licznik i limit nie działał
+    const attempt = async (ip: string, i: number, how: 'cookie' | 'bearer') => (await h!.api('POST', '/v1/auth/login', {
+      headers: { 'x-forwarded-for': ip, ...(how === 'cookie' ? { cookie: `gh_session=forged-${i}` } : { authorization: `Bearer forged-${i}` }) },
+      body: { email: `nobody${i}@example.test`, password: 'wrong-password-123' },
+    })).status;
+    const byCookie: number[] = []; const byBearer: number[] = []; const plain: number[] = [];
+    for (let i = 0; i < 6; i++) byCookie.push(await attempt('203.0.113.21', i, 'cookie'));
+    for (let i = 0; i < 6; i++) byBearer.push(await attempt('203.0.113.22', i, 'bearer'));
+    for (let i = 0; i < 6; i++) plain.push((await h.api('POST', '/v1/auth/login', { headers: { 'x-forwarded-for': '203.0.113.23' }, body: { email: `nobody${i}@example.test`, password: 'wrong-password-123' } })).status);
+    expect(byCookie).toEqual([401, 401, 401, 429, 429, 429]);
+    expect(byBearer).toEqual([401, 401, 401, 429, 429, 429]);
+    expect(plain).toEqual(byCookie); // bez tokenu jak dotąd
+    // inny adres ma własny licznik, także gdy niesie wymyślony cookie
+    expect(await attempt('203.0.113.24', 0, 'cookie')).toBe(401);
+  });
+
+  it('te same zasady dla rejestracji, magic linku, jego potwierdzenia i logowania admina: wymyślone cookie nie daje własnego licznika', async () => {
+    h = await createHarness({ env: env({ RATE_LIMIT_AUTH_MAX: '2', RATE_LIMIT_STRICT_WINDOW: '15 minutes', RATE_LIMIT_LOGIN_ACCOUNT_MAX: '100', RATE_LIMIT_MAGIC_LINK_ACCOUNT_MAX: '100', RATE_LIMIT_MAX: '1000', RATE_LIMIT_WRITE_MAX: '1000' }) });
+    const routes: Array<{ url: string; body: (i: number) => unknown; ip: string }> = [
+      { url: '/v1/signup', body: () => ({}), ip: '203.0.113.31' },
+      { url: '/v1/auth/magic-link', body: (i) => ({ email: `nobody${i}@example.test` }), ip: '203.0.113.32' },
+      { url: '/v1/auth/magic-link/verify', body: (i) => ({ token: `forged-link-token-${i}-0123456789abcdef` }), ip: '203.0.113.33' },
+      { url: '/v1/admin/login', body: (i) => ({ email: `nobody${i}@example.test`, password: 'wrong-password-123', totp: '000000' }), ip: '203.0.113.34' },
+    ];
+    for (const r of routes) {
+      const codes: number[] = [];
+      for (let i = 0; i < 4; i++) codes.push((await h.api('POST', r.url, { headers: { 'x-forwarded-for': r.ip, cookie: `gh_session=forged-${i}` }, body: r.body(i) })).status);
+      expect(codes.slice(0, 2).every((c) => c !== 429), `${r.url} ${codes}`).toBe(true);
+      expect(codes.slice(2), `${r.url} ${codes}`).toEqual([429, 429]);
+    }
+  });
+
+  it('publiczne trasy z własnym limitem bez sesji (lista oczekujących) też liczą per IP przy wymyślonym cookie', async () => {
+    h = await createHarness({ env: env({ RATE_LIMIT_MAX: '1000', RATE_LIMIT_WRITE_MAX: '1000' }) });
+    const codes: number[] = [];
+    for (let i = 0; i < 7; i++) codes.push((await h.api('POST', '/v1/waitlist', { headers: { 'x-forwarded-for': '203.0.113.41', cookie: `gh_session=forged-${i}` }, body: { email: `wait${i}@example.test`, country: 'US' } })).status);
+    expect(codes.slice(0, 5).every((c) => c !== 429), `${codes}`).toBe(true); // /v1/waitlist: 5 na minutę
+    expect(codes.slice(5)).toEqual([429, 429]);
+  });
+
   it('checkout i build AAPS mają ostry limit per sesja, niezależny od budżetu zapisów', async () => {
     h = await createHarness({ env: env({ RATE_LIMIT_AUTH_MAX: '2', RATE_LIMIT_STRICT_WINDOW: '15 minutes', RATE_LIMIT_WRITE_MAX: '100' }) });
     const u = await h.signup();

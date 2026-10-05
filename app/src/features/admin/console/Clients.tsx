@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'react-router';
 import type { AdminCustomerDto } from '@/api/types';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { fill } from '@/features/account/live/text';
-import { agoText, btnGhost, card, money, mb, PageTitle, pct, Pill, STATUS_TONE, statusOf, useConsole, type ClientStatus } from './shared';
+import { agoText, btnGhost, card, money, mb, PageTitle, pct, Pill, REGION_PILL, STATUS_TONE, statusOf, useConsole, type ClientStatus } from './shared';
 
 /* Klienci – filters with counts, the client table (email, people, plan, status, resources, activity, MRR); a row opens the drawer */
 
@@ -18,19 +19,26 @@ export function initialsOf(email: string): string {
   return ((parts[0]?.[0] ?? '') + (parts[1]?.[0] ?? parts[0]?.[1] ?? '')).toUpperCase();
 }
 
-function csv(rows: AdminCustomerDto[], status: (c: AdminCustomerDto) => string): string {
+export function csv(rows: AdminCustomerDto[], status: (c: AdminCustomerDto) => string): string {
   const esc = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
-  return ['email,subdomain,plan,status,billing', ...rows.map((c) => [c.email, c.subdomain, c.plan, status(c), c.billingMode ?? ''].map(esc).join(','))].join('\n');
+  return ['email,subdomain,plan,status,billing,region', ...rows.map((c) => [c.email, c.subdomain, c.plan, status(c), c.billingMode ?? '', c.region ?? ''].map(esc).join(','))].join('\n');
 }
 
 export function Clients() {
   const { t } = useTranslation();
   const { T, lang, customers, instances, grants, activity, openClient } = useConsole();
   const [filter, setFilter] = useState<Filter>('all');
+  // the region filter lives in the address (?region=eu-central), so the overview can link to it and a reload keeps it
+  const [params, setParams] = useSearchParams();
+  const region = params.get('region');
+  const setRegion = (r: string | null) => setParams((p) => { const n = new URLSearchParams(p); if (r) n.set('region', r); else n.delete('region'); return n; }, { replace: true });
   const [now] = useState(() => Date.now());
   const all = customers.data ?? [];
   const match = (c: AdminCustomerDto, f: Filter) => (f === 'all' ? true : f === 'refund' ? c.paidWhileAdminSuspended : statusOf(c, grants.data) === f);
-  const rows = all.filter((c) => match(c, filter));
+  const inRegion = (c: AdminCustomerDto, r: string | null) => !r || c.region === r;
+  // counts are faceted: a status chip counts inside the chosen region, a region chip inside the chosen status
+  const rows = all.filter((c) => match(c, filter) && inRegion(c, region));
+  const regionKeys = [...new Set([...all.map((c) => c.region).filter((r): r is string => !!r), ...(region ? [region] : [])])].sort();
   const items = instances.data?.items ?? [];
   const usage = (c: AdminCustomerDto) => {
     const own = items.filter((i) => i.subscriptionId === c.id || i.subdomain === c.subdomain);
@@ -61,20 +69,34 @@ export function Clients() {
             return (
               <button key={f} type="button" aria-pressed={on} onClick={() => setFilter(f)} className={cn('flex h-8 items-center gap-[7px] rounded-full border px-3 text-[0.8rem] font-semibold', on ? 'border-foreground bg-foreground text-surface' : 'border-border bg-surface text-muted hover:text-foreground')}>
                 {label}
-                <span aria-hidden="true" className="text-[0.69rem] font-bold tabular-nums opacity-70">{all.filter((c) => match(c, f)).length}</span>
+                <span aria-hidden="true" className="text-[0.69rem] font-bold tabular-nums opacity-70">{all.filter((c) => match(c, f) && inRegion(c, region)).length}</span>
               </button>
             );
           })}
         </div>
+        {all.length || region ? (
+          <div role="group" aria-label={T.regionFilterLabel} className="flex flex-wrap gap-1.5 border-b border-border px-4 py-3" data-testid="client-region-filter">
+            {[null, ...regionKeys].map((r) => {
+              const on = r === region;
+              return (
+                <button key={r ?? 'all'} type="button" aria-pressed={on} onClick={() => setRegion(r)} data-testid={`client-region-chip-${r ?? 'all'}`} className={cn('flex h-8 items-center gap-[7px] rounded-full border px-3 text-[0.8rem] font-semibold', on ? 'border-foreground bg-foreground text-surface' : 'border-border bg-surface text-muted hover:text-foreground')}>
+                  {r ?? T.regionAll}
+                  <span aria-hidden="true" className="text-[0.69rem] font-bold tabular-nums opacity-70">{all.filter((c) => match(c, filter) && inRegion(c, r)).length}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
         <p className="sr-only" role="status" aria-live="polite" data-testid="admin-count">{customers.data ? t('a_results', { n: rows.length }) : ''}</p>
         {customers.status === 'error' ? <div className="p-4"><ProblemAlert problem={customers.error} onRetry={customers.reload} className="mb-0!" /></div> : null}
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1000px] border-collapse text-[0.875rem]" data-testid="customers">
+          <table className="w-full min-w-[1100px] border-collapse text-[0.875rem]" data-testid="customers">
             <caption className="sr-only">{T.clientsH}</caption>
             <thead>
               <tr className="bg-surface2/50 text-left text-[0.69rem] font-bold uppercase tracking-[0.07em] text-muted">
                 <th scope="col" className="border-b border-border px-[18px] py-2.5">{T.col.client}</th>
                 <th scope="col" className="border-b border-border px-2 py-2.5">{T.col.people}</th>
+                <th scope="col" className="border-b border-border px-2 py-2.5">{T.colRegion}</th>
                 <th scope="col" className="border-b border-border px-2 py-2.5">{T.col.plan}</th>
                 <th scope="col" className="border-b border-border px-2 py-2.5">{T.col.status}</th>
                 <th scope="col" className="border-b border-border px-2 py-2.5">{T.col.res}</th>
@@ -84,7 +106,7 @@ export function Clients() {
             </thead>
             <tbody>
               {!customers.data && customers.status === 'loading' ? (
-                <tr><td colSpan={7} className="p-4"><Skeleton className="h-40 w-full" /></td></tr>
+                <tr><td colSpan={8} className="p-4"><Skeleton className="h-40 w-full" /></td></tr>
               ) : null}
               {rows.map((c) => {
                 const st = statusOf(c, grants.data);
@@ -105,6 +127,7 @@ export function Clients() {
                       </div>
                     </td>
                     <td className="px-2 py-[13px] font-bold tabular-nums">{u.n}</td>
+                    <td className="px-2 py-[13px]" data-testid={`client-region-${c.subdomain}`}>{c.region ? <Pill className={REGION_PILL}>{c.region}</Pill> : <span className="text-muted">—</span>}</td>
                     <td className="px-2 py-[13px] text-[0.8rem] font-semibold">{grant ? T.plans[grant.plan] : T.plans[c.plan === 'trial' ? 'trial' : 'standard']}</td>
                     <td className="px-2 py-[13px]">
                       <div className="flex flex-col items-start gap-1">
@@ -137,7 +160,7 @@ export function Clients() {
                   </tr>
                 );
               })}
-              {customers.data && !rows.length ? <tr><td colSpan={7} className="px-4 py-10 text-center text-muted">{T.noClients}</td></tr> : null}
+              {customers.data && !rows.length ? <tr><td colSpan={8} className="px-4 py-10 text-center text-muted">{T.noClients}</td></tr> : null}
             </tbody>
           </table>
         </div>

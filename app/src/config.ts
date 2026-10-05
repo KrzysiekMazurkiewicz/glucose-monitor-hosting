@@ -6,17 +6,11 @@
  * to the customer's name in the same DNS label: `abc` + `-gh` → `abc-gh.example.test` (backend: INSTANCE_HOST_SUFFIX + BASE_DOMAIN).
  * Public contact mailboxes use CONTACT_DOMAIN below, not VITE_DOMAIN. Change that one constant to move every inbox.
  */
+import { SHIPPED_LANGUAGES, isLanguageCode, localeTagOf, type LangCode } from '@/i18n/languages';
 import { PRODUCTION_DOMAIN, resolveDomain, resolveIndexable, resolveSiteUrl } from '@/lib/domain';
 
-export type LangCode = 'en' | 'pl' | 'de';
-export type SoonLangCode = 'es' | 'fr' | 'nl';
-
-export interface LangOption {
-  code: LangCode | SoonLangCode;
-  label: string;
-  locale: string;
-  soon?: boolean;
-}
+/** the languages the app ships a catalog for: defined by the language registry (src/i18n/languages.ts), kept under this name for its importers */
+export type { LangCode };
 
 /** API origin baked into `vite build` (mode production) when the variable is unset. The domain lives in lib/domain.ts (shared with the sitemap plugin). */
 export const PRODUCTION_API_ORIGIN = 'https://api.glucarehub.com';
@@ -144,20 +138,14 @@ export const config = {
   pollMs: intEnv(import.meta.env.VITE_POLL_MS, 1200),
   /** after the Stripe success URL: exponential backoff starting at pollMs (x2, capped at 8 x pollMs) until this timeout */
   confirmTimeoutMs: intEnv(import.meta.env.VITE_CONFIRM_TIMEOUT_MS, 60_000),
-  langs: [
-    { code: 'en', label: 'English', locale: 'en-GB' },
-    { code: 'pl', label: 'Polski', locale: 'pl-PL' },
-    { code: 'de', label: 'Deutsch', locale: 'de-DE' },
-    { code: 'es', label: 'Español', locale: 'es-ES', soon: true },
-    { code: 'fr', label: 'Français', locale: 'fr-FR', soon: true },
-    { code: 'nl', label: 'Nederlands', locale: 'nl-NL', soon: true },
-  ] satisfies LangOption[],
 } as const;
 
-export const ACTIVE_LANGS: readonly LangCode[] = ['en', 'pl', 'de'];
+/** the languages the app ships a catalog for, in registry order: the registry's, not a list of its own (kept under this name for its importers) */
+export const ACTIVE_LANGS: readonly LangCode[] = SHIPPED_LANGUAGES;
 
+/** the default locale tag of a language (`pl-PL`): the registry's `${code}-${regions[0]}`; English (GB) for anything the registry does not know */
 export function localeOf(lang: string): string {
-  return config.langs.find((l) => l.code === lang)?.locale ?? 'en-GB';
+  return isLanguageCode(lang) ? localeTagOf(lang) : 'en-GB';
 }
 
 /**

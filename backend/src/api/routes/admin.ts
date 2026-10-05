@@ -3,6 +3,7 @@ import { adminPreviewFeatures } from '../../services/plans.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Ctx } from '../../ctx.js';
 import { adminListAccounts, adminListInstances, adminListWebhooks, adminMarkPaymentRefunded, adminResolveWebhook, adminResume, adminRetryProvisioning, adminSuspend, adminUnsuspend } from '../../services/admin.js';
+import { adminRegions } from '../../services/admin-regions.js';
 import { adminActivity, adminBuildDetail, adminBuilds, adminCreateGrant, adminExtendGrant, adminGetClient, adminListGrants, adminListPayments, adminLogs, adminRevenue, adminRevokeGrant, adminServers, adminSetNote, adminSettings, adminUpdateSeats } from '../../services/admin-console.js';
 import { adminSetCountry } from '../../services/account-country.js';
 import { previewAdminLimits, updateAdminLimits } from '../../services/admin-limits.js';
@@ -33,6 +34,8 @@ export async function registerAdminRoutes(app: FastifyInstance, ctx: Ctx) {
 
   const noContent = (reply: FastifyReply) => reply.status(204).send();
   app.get('/v1/admin/servers', async () => adminServers(ctx));
+  // regiony (tylko liczniki, odczyt): osoby, klienci, serwery i miejsca per region
+  app.get('/v1/admin/regions', async () => adminRegions(ctx.db));
   app.get('/v1/admin/activity', async () => adminActivity(ctx));
   app.get('/v1/admin/grants', async () => adminListGrants(ctx));
   app.post('/v1/admin/grants', async (req) => adminCreateGrant(ctx, principalOf(req).accountId, adminGrantBody.parse(req.body)));

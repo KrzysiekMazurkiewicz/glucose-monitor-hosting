@@ -253,7 +253,10 @@ export function StepPayment() {
       ) : null}
       {notice ? <Banner tone="info" role="status" className="mb-0!" data-testid="currency-switched">{notice}</Banner> : null}
 
-      {free ? (
+      {plans.status === 'error' && !plans.data ? (
+        // no catalogue, no price, no plan to order: the step says so with a retry (and shows no fake "€0" price or renewal text) instead of a blocked button
+        <ProblemAlert problem={plans.error} onRetry={plans.reload} />
+      ) : free ? (
         <>
           <Banner tone="info" role="note" title={t('free_h')} className="mb-0!">
             <p>{t('free_p', { days: plan?.intervalCount ?? 14, d: formatDate(nextIso, lang) })}</p>
@@ -322,7 +325,7 @@ export function StepPayment() {
         <Link to="/order/3" aria-disabled={busy} className={cn(buttonVariants({ variant: 'secondary' }), 'no-underline')}>{t('back')}</Link>
         <Button type="submit" size="lg" disabled={busy || !plan || (!free && !method)} data-testid="pay-submit">
           {busy ? <Loader2 aria-hidden="true" className="h-5 w-5 animate-spin" /> : null}
-          {free ? t('create_free') : t('go_to_payment', { p: formatMoney(price ?? 0, draft.currency, lang) })}
+          {free ? t('create_free') : price === null ? t('next') : t('go_to_payment', { p: formatMoney(price, draft.currency, lang) })}
           {!busy ? <ArrowRight aria-hidden="true" className="h-5 w-5" /> : null}
         </Button>
       </div>

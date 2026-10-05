@@ -2310,10 +2310,22 @@ paths:
     get:
       tags: [admin]
       summary: Węzły (CPU/RAM/dysk) i podział miejsca
-      description: 'CPU z /proc/stat (próbki co odczyt, seria 24 h co 30 min; brak próbki = 0). RAM tego hosta z /proc/meminfo, dysk ze statfs /. Inne host_id mają tylko rezerwację pamięci instancji. Metryki per instancja nie są mierzone (null na GET /instances). reqPerMin = 0.'
+      description: 'CPU z /proc/stat (próbki co odczyt, seria 24 h co 30 min; brak próbki = 0). RAM tego hosta z /proc/meminfo, dysk ze statfs /. Inne host_id mają tylko rezerwację pamięci instancji. Metryki per instancja nie są mierzone (null na GET /instances). reqPerMin = 0. Każdy węzeł niesie `id` (HOST_ID), region danych i stan w rejestrze serwerów; `registry` to cały rejestr, tylko do odczytu (także serwery bez instancji).'
       security: [{ bearer: [] }, { cookieAuth: [] }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminServers' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/regions:
+    get:
+      tags: [admin]
+      summary: Regiony danych, same liczniki (osoby, klienci, serwery, miejsca)
+      description: 'Tylko odczyt, jeden wpis na region rejestru, domyślny pierwszy. Liczniki, bez tworzenia i edycji regionów (rejestr zmienia się w bazie do przeprowadzki na hosting). Osoba to instancja, która nie jest usunięta; `seats.taken` liczy instancje w statusach zajmujących miejsce (zakładana, działająca, zatrzymana).'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AdminRegions' } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
@@ -4621,6 +4633,7 @@ components:
         id: { type: string, format: uuid }
         email: { type: string }
         country: { type: [string, 'null'], pattern: '^[A-Z]{2}$', description: 'Kraj konta (ISO 3166-1 alfa-2) albo null' }
+        region: { type: [string, 'null'], description: 'Region danych osoby (instancji tej subskrypcji, np. eu-central); null, gdy konto nie ma osoby. To nie jest region kraju konta: kraj nie rusza osób, które istnieją.' }
         createdAt: { type: string, format: date-time }
         deleted: { type: boolean }
         subdomain: { type: [string, 'null'] }
@@ -4657,7 +4670,9 @@ components:
             reqPerMin: { type: number }
             uptimePct: { type: number }
         status: { enum: [requested, waitlisted, provisioning, running, stopped, failed, deleted] }
-        hostId: { type: string }
+        hostId: { type: string, description: 'Etykieta węzła (HOST_LABEL), a bez niej id węzła.' }
+        serverId: { type: string, description: 'Id węzła z rejestru serwerów (HOST_ID), niezależnie od etykiety.' }
+        region: { type: string, description: 'Region danych tej osoby (np. eu-central).' }
         memLimitMb: { type: integer }
         lastHealthAt: { type: [string, 'null'], format: date-time }
         healthy: { type: [boolean, 'null'] }
@@ -4689,15 +4704,19 @@ components:
       properties: { id: { type: string, format: uuid }, status: { enum: [pending, active, past_due, suspended, deleted] } }
     AdminServers:
       type: object
-      required: [nodes, cpu24h, storage]
+      required: [nodes, registry, cpu24h, storage]
       properties:
         nodes:
           type: array
           items:
             type: object
-            required: [name, spec, location, status, cpuPct, ramUsedGb, ramTotalGb, diskUsedGb, diskTotalGb, instances, reqPerMin, cpu24h]
+            required: [id, name, region, registryStatus, maxInstances, spec, location, status, cpuPct, ramUsedGb, ramTotalGb, diskUsedGb, diskTotalGb, instances, reqPerMin, cpu24h]
             properties:
+              id: { type: string, description: 'HOST_ID węzła (to, co noszą instancje w `serverId`).' }
               name: { type: string }
+              region: { type: string, description: 'Region danych węzła z rejestru serwerów (węzeł spoza rejestru: region domyślny).' }
+              registryStatus: { enum: [pending, active, retired, null], description: 'Stan węzła w rejestrze serwerów; null, gdy węzła nie ma w rejestrze.' }
+              maxInstances: { type: [integer, 'null'], description: 'Własny limit instancji węzła; null = bez własnego limitu (obowiązuje globalny limit miejsc w becie).' }
               spec: { type: string }
               location: { type: string }
               status: { enum: [ok, warn, down] }
@@ -4709,6 +4728,20 @@ components:
               instances: { type: integer }
               reqPerMin: { type: number }
               cpu24h: { type: array, items: { type: number }, minItems: 48, maxItems: 48 }
+        registry:
+          type: array
+          description: 'Rejestr serwerów, tylko do odczytu: żywe serwery najpierw, potem wycofane, po regionie i id.'
+          items:
+            type: object
+            required: [id, region, status, label, location, maxInstances, instances]
+            properties:
+              id: { type: string, description: HOST_ID }
+              region: { type: string }
+              status: { enum: [pending, active, retired] }
+              label: { type: [string, 'null'] }
+              location: { type: [string, 'null'] }
+              maxInstances: { type: [integer, 'null'], description: 'null = bez własnego limitu' }
+              instances: { type: integer, description: 'Instancje tego serwera, które nie są usunięte.' }
         cpu24h: { type: array, items: { type: number }, minItems: 48, maxItems: 48 }
         storage:
           type: array
@@ -4718,6 +4751,46 @@ components:
             properties:
               key: { enum: [mongo, backups, apk, system, free] }
               gb: { type: number }
+    AdminRegions:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          description: 'Region po regionie, domyślny pierwszy. Same liczniki.'
+          items:
+            type: object
+            required: [key, name, status, isDefault, servers, people, clients, seats]
+            properties:
+              key: { type: string, description: 'Klucz regionu (np. eu-central)' }
+              name: { type: string }
+              status: { enum: [active, preparing], description: 'preparing = region jeszcze nie przyjmuje osób (lista oczekujących)' }
+              isDefault: { type: boolean }
+              servers:
+                type: object
+                required: [active, total]
+                properties:
+                  active: { type: integer }
+                  total: { type: integer, description: 'Wszystkie wiersze rejestru regionu (także oczekujące i wycofane).' }
+              people:
+                type: object
+                description: 'Instancje, które nie są usunięte, według statusu.'
+                required: [total, requested, waitlisted, provisioning, running, stopped, failed]
+                properties:
+                  total: { type: integer }
+                  requested: { type: integer }
+                  waitlisted: { type: integer }
+                  provisioning: { type: integer }
+                  running: { type: integer }
+                  stopped: { type: integer }
+                  failed: { type: integer }
+              clients: { type: integer, description: 'Konta, które mają w regionie co najmniej jedną osobę.' }
+              seats:
+                type: object
+                required: [taken, total]
+                properties:
+                  taken: { type: integer, description: 'Instancje w statusach zajmujących miejsce (zakładana, działająca, zatrzymana).' }
+                  total: { type: [integer, 'null'], description: 'Suma własnych limitów aktywnych serwerów regionu; 0 bez aktywnego serwera; null, gdy któryś aktywny serwer nie ma własnego limitu (obowiązuje globalny limit miejsc).' }
     AdminActivity:
       type: object
       required: [activeToday, accounts, logins7d, linkOpens7d, alertsSent7d, daily, perSubscription]
@@ -5109,12 +5182,13 @@ components:
           type: array
           items:
             type: object
-            required: [instanceId, name, subdomain, node, state, metrics]
+            required: [instanceId, name, subdomain, node, region, state, metrics]
             properties:
               instanceId: { type: string }
               name: { type: string }
               subdomain: { type: string }
               node: { type: [string, 'null'] }
+              region: { type: string, description: 'Region danych tej osoby (np. eu-central).' }
               state: { type: string }
               metrics: { type: ['object', 'null'] }
         payments:

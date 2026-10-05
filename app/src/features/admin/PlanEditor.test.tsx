@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, makeProblem } from '@/api/problem';
 import { seedAdmin } from '@/api/mock/seed';
 import { PLAN_VIEW_KEY } from '@/features/admin/console/PlanEditor';
+import { loadCatalogue, readCachedPlans } from '@/features/pricing/plansCache';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
 
 const matchMedia = window.matchMedia;
@@ -148,6 +149,32 @@ describe('admin plan feature matrix', () => {
     const after = await api.getAdminPlans();
     expect(after.items.find((p) => p.id === 'standard')!.features.some((f) => f.key === 'screen_today')).toBe(false);
     expect(after.items.find((p) => p.id === 'plus')!.features.some((f) => f.key === 'screen_journal')).toBe(true);
+  });
+
+  it('every plan that is stored drops the cached storefront catalogue, also when another plan of the same save fails; a save that stores nothing keeps it', async () => {
+    await showTable();
+    const user = userEvent.setup();
+    const api = makeApi((db) => seedAdmin(db));
+    const orig = api.updateAdminPlan.bind(api);
+    let refuseAll = true;
+    vi.spyOn(api, 'updateAdminPlan').mockImplementation(async (id, body) => {
+      if (refuseAll || id === 'plus') throw new ApiError(makeProblem('internal_error', 500, 'fail'));
+      return orig(id, body);
+    });
+    await loadCatalogue(api);
+    renderApp('/admin/pricing', api);
+    await user.click(await screen.findByRole('switch', { name: 'Dziś w planie Standard' }));
+    await user.click(screen.getByTestId('admin-plan-matrix-save'));
+    await user.click(await screen.findByTestId('admin-features-matrix-confirm-go'));
+    expect(await screen.findByTestId('admin-features-save-result')).toHaveTextContent('Nie zapisano: Standard.');
+    expect(readCachedPlans()).not.toBeNull(); // nothing was stored: the storefront did not change
+    refuseAll = false;
+    await user.click(screen.getByRole('switch', { name: 'Dziennik w planie Plus' }));
+    await user.click(screen.getByTestId('admin-plan-matrix-save'));
+    await user.click(await screen.findByTestId('admin-features-matrix-confirm-go'));
+    expect(await screen.findByTestId('admin-features-save-result')).toHaveTextContent('Zapisano: Standard.');
+    expect(screen.getByTestId('admin-features-save-result')).toHaveTextContent('Nie zapisano: Plus.');
+    expect(readCachedPlans()).toBeNull(); // Standard was stored, so the cached catalogue is out of date although Plus failed
   });
 
   it('refuses to save AAPS builds onto a plan that is on sale while the builder is off', async () => {

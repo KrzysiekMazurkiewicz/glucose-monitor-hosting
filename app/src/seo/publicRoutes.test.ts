@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ACTIVE_LANGS } from '@/config';
-import { LANGUAGES } from '@/i18n/languages';
+import { LANGUAGES, SITE_LANGUAGES } from '@/i18n/languages';
 import { alternatesOf, robotsTxt, sitemapXml, splitLangPrefix, withLang, SEO_LANGS } from './publicRoutes';
 
 const SITE = 'https://glucarehub.com';
@@ -17,9 +17,10 @@ describe('public routes, hreflang and sitemap (P1 §8)', () => {
     expect(withLang('/migrate', 'pl')).toBe('/migrate');
   });
 
-  it('the site languages are the languages the app ships (no second list that can drift) and all of them are in the language registry', () => {
-    expect([...SEO_LANGS]).toEqual([...ACTIVE_LANGS]);
-    for (const lang of SEO_LANGS) expect(LANGUAGES.map((l) => l.code), lang).toContain(lang);
+  it('the site languages are the registry\'s (no second list that can drift): the ones it publishes on the site, each of them shipped by the app', () => {
+    expect([...SEO_LANGS]).toEqual(LANGUAGES.filter((l) => l.site).map((l) => l.code));
+    expect([...SEO_LANGS]).toEqual([...SITE_LANGUAGES]);
+    for (const lang of SEO_LANGS) expect(ACTIVE_LANGS, lang).toContain(lang);
   });
 
   it('hreflang set: en, pl, de and x-default = the English version, so every URL of the set is a canonical one', () => {

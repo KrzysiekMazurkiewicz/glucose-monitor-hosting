@@ -127,7 +127,8 @@ describe('Karta ICE (/dashboard/ice): the card form', () => {
     expect(within(prev).getByTestId('ice-allergies')).toHaveTextContent('penicylina');
     for (const hidden of ['ice-birth', 'ice-notes', 'ice-doctor']) expect(within(prev).queryByTestId(hidden)).not.toBeInTheDocument();
     for (const text of [SECRET, 'Nowak', '2012', '221234567']) expect(prev.textContent).not.toContain(text);
-    expect(screen.queryByTestId('ice-unsaved')).not.toBeInTheDocument();
+    // the saved card is shown first, the "unsaved" note leaves with the next render (the page is told about the form afterwards)
+    await waitFor(() => expect(screen.queryByTestId('ice-unsaved')).not.toBeInTheDocument());
 
     // a switch alone is an unsaved change: the preview keeps showing the saved card until the owner saves
     await user.click(within(form).getByTestId('ice-public-notes'));
@@ -143,7 +144,7 @@ describe('Karta ICE (/dashboard/ice): the card form', () => {
     expect(within(after).getByTestId('ice-birth')).toHaveTextContent('1 maja 2012');
     expect(within(after).queryByTestId('ice-name')).not.toBeInTheDocument(); // the name switched off disappears too
     expect(within(after).queryAllByRole('link')).toHaveLength(0); // the panel preview never dials
-    expect(screen.queryByTestId('ice-unsaved')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByTestId('ice-unsaved')).not.toBeInTheDocument());
     expect(api.getDb().ice![api.getDb().subscription!.id]!.card.publicFields).toMatchObject({ name: false, birthDate: true, doctor: true, notes: true });
   });
 

@@ -1249,6 +1249,8 @@ export interface AdminCustomerDto {
   paidWhileAdminSuspended: boolean;
   /** the country of the account (AdminAccount `country`: ISO 3166-1 alpha-2, null = none yet) */
   country: string | null;
+  /** the data region of the person of this subscription (AdminAccount `region`, e.g. `eu-central`; null = no person yet). Not the region of the country: a country never moves a person that exists */
+  region: string | null;
   /** MOCK-ONLY columns (not in AdminAccount) */
   mrrMinorEur: number | null;
   instanceState: InstanceState | 'suspended' | null;
@@ -1426,7 +1428,12 @@ export interface AdminInstanceDto {
   subscriptionId: string | null;
   subdomain: string;
   status: string;
+  /** the label of the server (HOST_LABEL), else its id */
   hostId: string | null;
+  /** the id of the server in the registry (HOST_ID); null on a backend without the field */
+  serverId: string | null;
+  /** the data region of this person; null on a backend without the field */
+  region: string | null;
   memLimitMb: number | null;
   lastHealthAt: Iso | null;
   healthy: boolean | null;
@@ -1439,8 +1446,32 @@ export interface AdminInstancesDto {
   items: AdminInstanceDto[];
 }
 
+/** state of a server in the registry (`servers.status`) */
+export type AdminRegistryStatus = 'pending' | 'active' | 'retired';
+
+/** GET /v1/admin/servers → registry[]: the server registry, read-only (also servers with no instances) */
+export interface AdminRegistryServerDto {
+  /** the HOST_ID the instances of the server carry */
+  id: string;
+  region: string;
+  status: AdminRegistryStatus;
+  label: string | null;
+  location: string | null;
+  /** own limit of instances; null = none (only the global beta-seat limit applies) */
+  maxInstances: number | null;
+  /** instances that are not deleted */
+  instances: number;
+}
+
 /** GET /v1/admin/servers */
 export interface AdminNodeDto {
+  /** HOST_ID of the server (what an instance carries in `serverId`); the fields from `id` to `maxInstances` are missing on a backend older than the regions */
+  id?: string;
+  /** the data region of the server in the registry */
+  region?: string;
+  /** null = the server is not in the registry */
+  registryStatus?: AdminRegistryStatus | null;
+  maxInstances?: number | null;
   name: string;
   spec: string;
   location: string;
@@ -1458,10 +1489,32 @@ export interface AdminNodeDto {
 
 export interface AdminServersDto {
   nodes: AdminNodeDto[];
+  /** the server registry, read-only; missing on a backend older than the regions */
+  registry?: AdminRegistryServerDto[];
   /** average CPU of all nodes, every 30 min over 24 h */
   cpu24h: number[];
   /** what the disks hold (GB) */
   storage: { key: 'mongo' | 'backups' | 'apk' | 'system' | 'free'; gb: number }[];
+}
+
+/** GET /v1/admin/regions → items[]: counters of one data region (read-only) */
+export interface AdminRegionDto {
+  key: string;
+  name: string;
+  /** `preparing` = the region does not take people yet (waiting list) */
+  status: 'active' | 'preparing';
+  isDefault: boolean;
+  servers: { active: number; total: number };
+  /** instances that are not deleted, by status */
+  people: { total: number; requested: number; waitlisted: number; provisioning: number; running: number; stopped: number; failed: number };
+  /** accounts that have at least one person in the region */
+  clients: number;
+  /** `total` = the own limits of the active servers added up; 0 = no active server; null = a server without a limit of its own (the global beta-seat limit applies) */
+  seats: { taken: number; total: number | null };
+}
+
+export interface AdminRegionsDto {
+  items: AdminRegionDto[];
 }
 
 /** GET /v1/admin/activity */
@@ -1728,7 +1781,7 @@ export interface AdminClientDto {
   createdAt: Iso;
   /** the country of the account that owns the subscription (null = none yet) */
   country: string | null;
-  people: { instanceId: string; name: string; subdomain: string; node: string | null; state: string; metrics: AdminInstanceDto['metrics'] }[];
+  people: { instanceId: string; name: string; subdomain: string; node: string | null; /** the data region of this person (missing on a backend older than the regions) */ region?: string; state: string; metrics: AdminInstanceDto['metrics'] }[];
   payments: { at: Iso; amountMinor: number; currency: Currency; status: AdminPaymentDto['status'] }[];
   note: string;
 }
