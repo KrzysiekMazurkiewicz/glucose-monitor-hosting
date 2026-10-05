@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { evaluateAlerts } from '../../src/services/alerts.js';
-import { ENTRIES_LOOKBACK_MS, FULL_EVERY_MS, forgetPollMemory, pollGlucose } from '../../src/services/glucose.js';
+import { ENTRIES_LOOKBACK_MS, FULL_EVERY_MS, TREATMENTS_LOOKBACK_MS, forgetPollMemory, pollGlucose } from '../../src/services/glucose.js';
 import { createHarness, type Harness } from '../helpers/harness.js';
 import { ScriptedNightscout } from '../helpers/scripted-nightscout.js';
 
@@ -84,7 +84,7 @@ const alerts = async (hh: Harness, instanceId: string) => ({
 /** Nightscout requests of one subdomain since call index `from`, without the subdomain prefix */
 const callsOf = (ns: ScriptedNightscout, subdomain: string, from = 0) =>
   ns.calls.slice(from).filter((c) => c.startsWith(`${subdomain} `)).map((c) => c.slice(subdomain.length + 1));
-const kindOf = (path: string) => (path.includes('count=60&') || path.includes('count=100&') ? 'incremental'
+const kindOf = (path: string) => (path.includes('count=60&') || path.includes('count=200&') ? 'incremental'
   : path.includes('count=400&') || path.includes('count=300&') ? 'full' : path.startsWith('/api/v1/devicestatus') ? 'devicestatus' : 'other');
 
 /** pollGlucose for everyone; the reference twins forget their memory first (= full window, the pre-GL1 path) */
@@ -107,7 +107,7 @@ async function setup(n = 1, env?: Record<string, string>) {
 }
 
 describe('glucose: incremental Nightscout fetch (GL1)', () => {
-  it('first tick: full 24 h window; next tick: readings from 30 min before the newest known one, treatments from the newest known ($gte, count 60 / 100), devicestatus', async () => {
+  it('first tick: full 24 h window; next tick: readings from 30 min and treatments from 3 h before the newest known ones ($gte, count 60 / 200), devicestatus', async () => {
     const { hh, ns, people: [a] } = await setup();
     const phone = new Phone(ns, [a!.subdomain], hh.clock.now().getTime());
     await tick(hh, phone, [], 0);
@@ -124,7 +124,7 @@ describe('glucose: incremental Nightscout fetch (GL1)', () => {
     await tick(hh, phone, []);
     expect(callsOf(ns, a!.subdomain, mark)).toEqual([
       `/api/v1/entries/sgv.json?count=60&find[date][$gte]=${lastReading - ENTRIES_LOOKBACK_MS}`,
-      `/api/v1/treatments.json?count=100&find[created_at][$gte]=${encodeURIComponent(iso(lastMarker))}`,
+      `/api/v1/treatments.json?count=200&find[created_at][$gte]=${encodeURIComponent(iso(lastMarker - TREATMENTS_LOOKBACK_MS))}`,
       '/api/v1/devicestatus.json?count=5',
     ]);
     // the boundary reading came back and was not duplicated
@@ -284,6 +284,33 @@ describe('glucose: incremental Nightscout fetch (GL1)', () => {
     expect(callsOf(ns, a!.subdomain, mark).map(kindOf)).toEqual(['incremental', 'incremental', 'devicestatus']);
     expect(await snapshot(hh, a!.instanceId)).toEqual(await snapshot(hh, b!.instanceId));
     expect((await snapshot(hh, a!.instanceId)).readings.at(-1)[0]).toBeGreaterThan(last + 15 * MIN);
+  });
+
+  it('loop with temp basals every 5 min: carbs entered with a time 20 min back appear in the snapshot and the archive (Diary) in the same minute as with the full fetch', async () => {
+    const { hh, ns, people: [a, b] } = await setup(2);
+    const both = [a!.subdomain, b!.subdomain];
+    const t0 = hh.clock.now().getTime();
+    for (let t = t0 - DAY + MIN; t <= t0 - MIN; t += 5 * MIN) for (const s of both) ns.addEntry(s, { sgv: 140, date: t, dateString: iso(t), direction: 'Flat' });
+    for (let t = t0 - DAY + 90_000; t <= t0 - MIN; t += 5 * MIN) for (const s of both) ns.addTreatment(s, { eventType: 'Temp Basal', absolute: 0.8, duration: 30, created_at: iso(t) });
+    await tick(hh, null, [b!.instanceId], 0);
+    const seen: Record<string, number> = {};
+    const meal = async (id: string) => ((await snapshot(hh, id)).treatments as { kind: string; carbs?: number }[]).some((x) => x.kind === 'meal' && x.carbs === 30);
+    for (let m = 1; m <= 15; m++) {
+      const now = hh.clock.now().getTime() + MIN;
+      if (m % 5 === 0) {
+        for (const s of both) {
+          ns.addTreatment(s, { eventType: 'Temp Basal', absolute: 0.9, duration: 30, created_at: iso(now - 20_000) });
+          ns.addEntry(s, { sgv: 141, date: now - 30_000, dateString: iso(now - 30_000), direction: 'Flat' });
+        }
+      }
+      // the parent logs "ate 20 min ago, 30 g" – older than the newest temp basal already in the snapshot
+      if (m === 7) for (const s of both) ns.addTreatment(s, { eventType: 'Carb Correction', carbs: 30, created_at: iso(now - 20 * MIN), enteredBy: 'loop://iPhone' });
+      await tick(hh, null, [b!.instanceId]);
+      expect(await snapshot(hh, a!.instanceId), `minute ${m}`).toEqual(await snapshot(hh, b!.instanceId));
+      expect(await archive(hh, a!.instanceId), `minute ${m}`).toEqual(await archive(hh, b!.instanceId));
+      for (const [k, id] of [['A', a!.instanceId], ['B', b!.instanceId]] as const) if (seen[k] === undefined && (await meal(id))) seen[k] = m;
+    }
+    expect(seen).toEqual({ A: 7, B: 7 });
   });
 
   it('a reading sent back-dated between known ones (LibreLinkUp historic point, no hole) inside the high window: high alarm in the same minute as the full fetch', async () => {
@@ -450,7 +477,7 @@ describe('glucose: incremental Nightscout fetch (GL1)', () => {
     // first tick: 2 full + devicestatus + 14-day stats (1 entries + 4 device ages) + profile + 90-day archive (2)
     expect(lines[0]).toMatchObject({ task: 'glucose', instances: 1, polled: 1, failed: 0, requests: 11, full: 2, incremental: 0, devicestatus: 1, stats: 6, backfill: 2, fallbacks: {} });
     expect(lines[1]).toMatchObject({ requests: 3, full: 0, incremental: 2, devicestatus: 1, stats: 0, backfill: 0 });
-    // readings of the last 30 min (lookback, ~7 at a 5-min CGM) + the newest treatment + devicestatus – instead of ~300
+    // readings of the last 30 min (lookback, ~7 at a 5-min CGM) + treatments of 3 h before the newest one + devicestatus – instead of ~300
     expect(lines[1]!.docs).toBeLessThan(15);
     expect(lines.reduce((s, l) => s + l.requests, 0)).toBe(ns.calls.length);
   });

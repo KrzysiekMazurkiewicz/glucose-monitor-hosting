@@ -318,7 +318,10 @@ export function buildStats(readings: Reading[], from: number, to: number, timeZo
  *   (czas zdarzenia). `_id` (ObjectId z sekundą wstawienia) jest indeksowany, ale wartość z `find[_id][$gt]` zamienia na ObjectId
  *   Nightscout 15.0.8, a 15.0.3 jeszcze nie – tam zapytanie po cichu zwraca pustą listę (nowe odczyty byłyby niewidoczne =
  *   przegapiony alarm); do tego upsert istniejącego odczytu i `_id` nadane przez klienta nie zmieniają się. Dlatego go nie używamy;
- * - zmian i usunięć starszych wpisów (Careportal, edycja w aplikacji) i odczytów.
+ * - wpisów dosłanych z czasem starszym niż ostatni znany wpis minus 3 h (TREATMENTS_LOOKBACK_MS); wpis z czasem wstecz do 3 h
+ *   („zjadł 20 min temu”, dwa dokumenty poza kolejnością) jest w migawce i w archiwum (Dziennik) od razu;
+ * - zmian i usunięć odczytów starszych niż ostatni znany minus 30 min i wpisów starszych niż ostatni znany minus 3 h (nowsze:
+ *   element nie wrócił albo wrócił inny ⇒ `changed` ⇒ pełne okno w tym samym ticku).
  */
 
 /** pełne okno 24 h: te same limity co przed pobieraniem przyrostowym */
@@ -326,7 +329,8 @@ const FULL_ENTRIES_COUNT = 400;
 const FULL_TREATMENTS_COUNT = 300;
 /** pobranie przyrostowe: tyle dokumentów albo więcej ⇒ mogło ich być więcej (luka) ⇒ pełne okno */
 export const INCREMENTAL_ENTRIES_COUNT = 60;
-export const INCREMENTAL_TREATMENTS_COUNT = 100;
+/** wpisy: 3 h wstecz od granicy (Loop z bolusami automatycznymi ~70 dokumentów na 3 h); więcej ⇒ pełne okno */
+export const INCREMENTAL_TREATMENTS_COUNT = 200;
 /** pełne okno co najmniej raz na godzinę per instancja (odczyty wsteczne, edycje i usunięcia) */
 export const FULL_EVERY_MS = 3_600_000;
 /**
@@ -335,6 +339,12 @@ export const FULL_EVERY_MS = 3_600_000;
  * reguł pochodzi ze świeżej odpowiedzi, także dosłany między znane odczyty. Koszt: przy CGM co 5 min ok. 6 dokumentów więcej.
  */
 export const ENTRIES_LOOKBACK_MS = 30 * 60_000;
+/**
+ * Wpisy pobierane przyrostowo od ostatniego znanego MINUS tyle: wpis z czasem wstecz („zjadł 20 min temu, 30 g” w Loop / AAPS /
+ * xDrip / Careportalu, dwa dokumenty poza kolejnością) przychodzi po nowszych bazach tymczasowych pętli i bez tego czekałby na
+ * pełne okno (wykres „Dziś”, Dziennik, dawki dzienne). Starsze dosłania i edycje łapie pełne okno co godzinę.
+ */
+export const TREATMENTS_LOOKBACK_MS = 3 * 3_600_000;
 /** dziura w odczytach: przerwa co najmniej tyle (CGM co 5 min – jeden brakujący odczyt to ~10 min) */
 export const HOLE_MS = 9 * 60_000;
 /**
@@ -600,7 +610,7 @@ function planFetch(row: PollRow, nowMs: number, since: number): { base: WindowLi
     base,
     // świeżo zamknięta dziura w odczytach: brakujące odczyty sprzed okna patrzenia wstecz zobaczy tylko pełne okno
     entriesFrom: fresh(mem.entries) && !recentHole(base.readings, nowMs) ? incrementalFrom(base.readings.at(-1)?.[0] ?? null, fetchedAt, since, ENTRIES_LOOKBACK_MS) : null,
-    treatmentsFrom: fresh(mem.treatments) ? incrementalFrom(Number.isFinite(newestTreatment) ? newestTreatment : null, fetchedAt, since) : null,
+    treatmentsFrom: fresh(mem.treatments) ? incrementalFrom(Number.isFinite(newestTreatment) ? newestTreatment : null, fetchedAt, since, TREATMENTS_LOOKBACK_MS) : null,
   };
 }
 
