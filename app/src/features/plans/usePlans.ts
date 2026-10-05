@@ -1,6 +1,7 @@
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import { useApi } from '@/api/context';
 import type { BillingMode, PaymentCapabilitiesDto, PaymentMethodInfoDto, PaymentMethodType, ProblemDetails } from '@/api/types';
+import { loadCatalogue } from '@/features/pricing/plansCache';
 import { useAsync } from '@/lib/async';
 
 export {
@@ -30,10 +31,29 @@ export {
 } from './offer';
 export type { PlanOffer } from './offer';
 
-/** GET /v1/plans → `{ suggestedCurrency, items }`. */
+/**
+ * GET /v1/plans → `{ suggestedCurrency, items }`, read through the shared catalogue cache (features/pricing/plansCache, the one place that reads
+ * the endpoint): the parts of a page that each ask share one request, an answer of the wrong shape is an error, an API that never answers is a
+ * network error after 5 s instead of "loading" for ever, and a visit within 5 minutes needs no request. A failure is an error here – the order,
+ * billing and panel screens never fall back to the last known prices the public price block shows. `reload` (a retry) asks the API again.
+ */
 export function usePlans() {
   const api = useApi();
-  return useAsync((signal) => api.getPlans({ signal }), [api]);
+  const forced = useRef(false);
+  const state = useAsync(
+    async (signal) => {
+      const force = forced.current;
+      forced.current = false;
+      return (await loadCatalogue(api, { signal, force })).data;
+    },
+    [api],
+  );
+  const reload = state.reload;
+  const retry = useCallback(() => {
+    forced.current = true;
+    reload();
+  }, [reload]);
+  return { ...state, reload: retry };
 }
 
 export function usePaymentCapabilities() {

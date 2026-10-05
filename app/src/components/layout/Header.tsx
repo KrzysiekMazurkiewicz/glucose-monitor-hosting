@@ -107,7 +107,7 @@ export function Header() {
         </nav>
 
         <div className="ml-auto flex shrink-0 flex-nowrap items-center gap-1.5 max-[379px]:gap-1 sm:gap-2 lg:ml-0">
-          <LanguageMenu />
+          <LanguageMenu scope="site" />
           <button
             type="button"
             onClick={toggle}

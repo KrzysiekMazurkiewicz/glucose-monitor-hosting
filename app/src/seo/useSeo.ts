@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router';
 import { config } from '@/config';
+import { localeTagOf } from '@/i18n/languages';
 import { tl } from '@/lib/i18nHelpers';
 import { alternatesOf, isSeoLang, localizedUrl, splitLangPrefix, type LocalizedPage } from './publicRoutes';
 
@@ -39,7 +40,8 @@ export function useSeo(page: LocalizedPage['path'], o: { titleKey: string; descr
     add('meta', { property: 'og:title', content: title });
     add('meta', { property: 'og:description', content: description });
     add('meta', { property: 'og:type', content: 'website' });
-    add('meta', { property: 'og:locale', content: localeTag(lang) });
+    // Open Graph writes the locale with an underscore (en_GB): the registry's default locale tag of the page's language
+    add('meta', { property: 'og:locale', content: localeTagOf(lang).replace('-', '_') });
     add('link', { rel: 'canonical', href: localizedUrl(config.siteUrl, inPath ?? lang, page) });
     for (const a of alternatesOf(config.siteUrl, page)) add('link', { rel: 'alternate', hreflang: a.hreflang, href: a.href });
     // a build that is not indexable (staging, previews, e2e) says so on the page as well as in robots.txt
@@ -49,8 +51,4 @@ export function useSeo(page: LocalizedPage['path'], o: { titleKey: string; descr
       if (staticDesc && previous !== undefined) staticDesc.content = previous;
     };
   }, [title, description, lang, inPath, page]);
-}
-
-function localeTag(lang: string): string {
-  return lang === 'pl' ? 'pl_PL' : lang === 'de' ? 'de_DE' : 'en_GB';
 }
