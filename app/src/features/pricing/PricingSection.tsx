@@ -5,6 +5,7 @@ import type { PlansCatalogDto } from '@/api/types';
 import { Banner } from '@/components/Banner';
 import { buttonVariants } from '@/components/ui/button';
 import { config } from '@/config';
+import { legalReview } from '@/features/landing/legalReview';
 import { SELECTABLE_COUNTRIES, currencyForCountry, type Market } from '@/features/landing/market';
 import { useCapacity } from '@/features/landing/useCapacity';
 import { PricingBoardView } from '@/features/plans/PlanCards';
@@ -77,7 +78,7 @@ export function PricingSection({ catalog, market, chosen, onCountry }: { catalog
         </p>
       </Banner>
       <p className="mt-6 text-center text-[0.9rem] text-muted" data-testid="pricing-foot">
-        <span data-legal-review={`lx_${market.taxRule}`}>{tl(t, `lx_${market.taxRule}`)}</span>
+        <span {...legalReview(`lx_${market.taxRule}`)}>{tl(t, `lx_${market.taxRule}`)}</span>
         {config.launched ? null : <> <span data-testid="pricing-test-prices">{t('pr_test_prices')}</span></>}
       </p>
     </>

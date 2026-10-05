@@ -10,6 +10,7 @@ import { tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
 import { useSeo } from '@/seo/useSeo';
 import { Disclaimer } from './Disclaimer';
+import { legalReview } from './legalReview';
 import { useCapacity } from './useCapacity';
 import { useMarket } from './useMarket';
 
@@ -77,8 +78,8 @@ export function MigratePage() {
           {steps.map((n) => (
             <li key={n} className="flex flex-col gap-3 bg-surface p-7">
               <span aria-hidden="true" className="font-mono text-[0.8rem] text-primary">0{n}</span>
-              <h3 className="m-0 text-[1.15rem] font-bold tracking-[-0.02em]">{tl(t, `mig_s${n}_h`)}</h3>
-              <p className="m-0 text-[0.95rem] leading-[1.55] text-muted">{n === 2 ? <WithEmail text={t('mig_s2_p', { email: '\u0000' })} /> : tl(t, `mig_s${n}_p`)}</p>
+              <h3 className="m-0 text-[1.15rem] font-bold tracking-[-0.02em]" {...legalReview(`mig_s${n}_h`)}>{tl(t, `mig_s${n}_h`)}</h3>
+              <p className="m-0 text-[0.95rem] leading-[1.55] text-muted" {...legalReview(`mig_s${n}_p`)}>{n === 2 ? <WithEmail text={t('mig_s2_p', { email: '\u0000' })} /> : tl(t, `mig_s${n}_p`)}</p>
             </li>
           ))}
         </ol>
@@ -103,7 +104,7 @@ export function MigratePage() {
             </ul>
             <div className="mt-2 flex flex-col gap-1.5 rounded-[18px] bg-surface2 p-5">
               <h3 className="m-0 inline-flex items-center gap-2 text-[1.05rem] font-bold"><Clock aria-hidden="true" className="h-4 w-4 text-primary" />{t('mig_time_h')}</h3>
-              <p className="m-0 text-[0.95rem] leading-[1.55] text-muted">{t('mig_time_p')}</p>
+              <p className="m-0 text-[0.95rem] leading-[1.55] text-muted" {...legalReview('mig_time_p')}>{t('mig_time_p')}</p>
             </div>
           </div>
         </div>

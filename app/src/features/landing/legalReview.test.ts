@@ -11,9 +11,17 @@ describe('texts for legal review (P1 §7)', () => {
     for (const lang of ['en', 'pl', 'de'] as const) for (const k of LEGAL_REVIEW_KEYS) expect(L[lang][k], `${lang}.${k}`).toBeTruthy();
   });
 
-  it('the US wellness disclaimer never says prevents, treats, detects, diagnoses or cures (FDA general-wellness language)', () => {
+  it('the US wording (disclaimer, region note, school section) never says prevents, treats, detects, diagnoses or cures (FDA general-wellness language)', () => {
     for (const lang of ['en', 'pl', 'de'] as const) {
-      for (const k of ['ld_us_h', 'ld_us_p'] as const) expect(L[lang][k], `${lang}.${k}`).not.toMatch(US_FORBIDDEN_CLAIMS[lang]);
+      for (const k of ['ld_us_h', 'ld_us_p', 'lm_region_us_h', 'lm_region_us_p', 'ls_us_h', 'ls_us_p'] as const) expect(L[lang][k], `${lang}.${k}`).not.toMatch(US_FORBIDDEN_CLAIMS[lang]);
+    }
+  });
+
+  it('the migration page never asks for a database connection string, a support form that does not exist, or promises a duration', () => {
+    for (const lang of ['en', 'pl', 'de'] as const) {
+      for (const k of ['mig_s2_p', 'mig_time_p', 'faq_a9', 'mig_p', 'seo_mig_desc'] as const) {
+        expect(L[lang][k], `${lang}.${k}`).not.toMatch(/connection string|Connection-String|formularz|Formular|support form|Support-Formular|under an hour|poniżej godziny|unter einer Stunde/i);
+      }
     }
   });
 

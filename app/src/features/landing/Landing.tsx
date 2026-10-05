@@ -17,6 +17,7 @@ import { useLangPath } from '@/seo/useLangPath';
 import { useSeo } from '@/seo/useSeo';
 import { MODULE_ICONS, PERSONAS, availableModules, planBadgeFor, soonModules } from './catalog';
 import { Disclaimer } from './Disclaimer';
+import { legalReview } from './legalReview';
 import { exampleGlucose, exampleGlucoseWithUnit, unitLabel, type Market } from './market';
 import { useCapacity } from './useCapacity';
 import { useMarket } from './useMarket';
@@ -446,8 +447,8 @@ export function Landing() {
       <section aria-labelledby="school-h" className={cn(section, 'grid gap-8 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] lg:items-center')} data-testid="school-section" data-doc={market.schoolDoc}>
         <div className="flex flex-col gap-4">
           <span className="self-start text-[0.8rem] font-bold uppercase tracking-[0.08em] text-muted">{t('ls_h')}</span>
-          <h2 id="school-h" tabIndex={-1} className={cn(h2, 'max-w-[600px]')}>{tl(t, `ls_${market.schoolDoc}_h`)}</h2>
-          <p className="m-0 max-w-[560px] text-[1.05rem] leading-[1.55] text-muted">{tl(t, `ls_${market.schoolDoc}_p`)}</p>
+          <h2 id="school-h" tabIndex={-1} className={cn(h2, 'max-w-[600px]')} {...legalReview(`ls_${market.schoolDoc}_h`)}>{tl(t, `ls_${market.schoolDoc}_h`)}</h2>
+          <p className="m-0 max-w-[560px] text-[1.05rem] leading-[1.55] text-muted" {...legalReview(`ls_${market.schoolDoc}_p`)}>{tl(t, `ls_${market.schoolDoc}_p`)}</p>
           <a href="#feat-school" className={cn(buttonVariants({ variant: 'secondary' }), 'self-start no-underline')}>{t('ls_cta')}</a>
         </div>
         <div aria-hidden="true" className="mx-auto w-full max-w-[380px] rounded-[22px] border border-border bg-surface p-6 shadow-card">
@@ -494,8 +495,8 @@ export function Landing() {
         <div className="wrap grid gap-7 py-[72px] md:grid-cols-3" data-testid="trust" data-region={market.region}>
           {trust.map((k) => (
             <div key={k} className="flex flex-col gap-2">
-              <h3 className="m-0 text-[1.05rem] font-bold">{tl(t, `${k}_h`)}</h3>
-              <p className="m-0 text-[0.9rem] leading-[1.55] text-muted">{tl(t, `${k}_p`)}</p>
+              <h3 className="m-0 text-[1.05rem] font-bold" {...legalReview(`${k}_h`)}>{tl(t, `${k}_h`)}</h3>
+              <p className="m-0 text-[0.9rem] leading-[1.55] text-muted" {...legalReview(`${k}_p`)}>{tl(t, `${k}_p`)}</p>
               {/* the US / Canada region is not open: the waiting list is the way in (approved regions model) */}
               {k === 'lm_region_us' ? <Link to="/waitlist" className="self-start text-[0.9rem] font-semibold" data-testid="trust-waitlist">{t('cta_waitlist')}</Link> : null}
             </div>
@@ -512,7 +513,7 @@ export function Landing() {
               <FaqItem
                 key={i}
                 q={tl(t, `faq_q${i}`)}
-                a={i === 9 ? <>{tl(t, `faq_a${i}`)} <Link to={langPath('/migrate')}>{t('mig_teaser_cta')}</Link></> : tl(t, `faq_a${i}`, { brand: config.brand })}
+                a={i === 9 ? <><span {...legalReview('faq_a9')}>{t('faq_a9')}</span> <Link to={langPath('/migrate')}>{t('mig_teaser_cta')}</Link></> : tl(t, `faq_a${i}`, { brand: config.brand })}
               />
             ))}
           </div>

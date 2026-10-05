@@ -1,6 +1,7 @@
 import { AlertTriangle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
+import { legalReview } from './legalReview';
 import type { Market } from './market';
 
 /**
@@ -16,7 +17,7 @@ export function Disclaimer({ market, className }: { market: Market; className?: 
     <div role="note" className={cn('flex items-start gap-3 rounded-[10px] border border-warn bg-warn-bg p-4', className)} data-testid="disclaimer" data-disclaimer={market.disclaimer}>
       <AlertTriangle aria-hidden="true" className="mt-1 h-5 w-5 shrink-0 text-warn" />
       <p className="m-0">
-        <b data-legal-review={h}>{t(h)}</b> <span data-legal-review={p}>{t(p)}</span>
+        <b {...legalReview(h)}>{t(h)}</b> <span {...legalReview(p)}>{t(p)}</span>
       </p>
     </div>
   );
