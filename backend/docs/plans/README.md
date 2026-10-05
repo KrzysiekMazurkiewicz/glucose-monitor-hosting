@@ -15,6 +15,7 @@ Stan realizacji względem tabeli z pakietu (5.10.2026): P11 w implementacji (war
 ## Jak to czytać
 
 - `plan-<agent>.md`: wszystkie wiadomości danego agenta w kolejności chronologicznej, bez skracania (części 1/N…N/N, korekty, aktualizacje, końcowe podsumowania agenta). Późniejsza korekta ma pierwszeństwo przed wcześniejszą częścią tego samego planu. Dwa pierwsze raporty kopii (`plan-offsite`, `plan-restore`, dziś w `archive/plan-offsite-s3-faza2.md`) doszły obcięte; resztę agent dosłał kolejnymi częściami, a znacznik `[result truncated …]` w tekście jest tylko śladem po obcięciu.
+- `archive/plan-offsite-s3-faza2-pelny-raport.md`: dosłowny, pełny tekst pierwszego raportu `plan-offsite` (S3/VPS, OVH, B2, Hetzner; 21 440 znaków) bez ucięć, zapisany na polecenie właściciela; uzupełnia kopię powyżej.
 - `zbiorczy-*.md`: plany łączone przez lidera: tekst przedstawiony właścicielowi oraz rozstrzygnięcia wysłane planistom po prezentacji. `zbiorczy-i18n.md`, `zbiorczy-jednostki.md` i `zbiorczy-regiony.md` są pisane ręcznie i są punktem wejścia do każdego zestawu; `plan-*.md` to materiał źródłowy. Przy sprzeczności rozstrzygnięcia lidera (te pliki i `zbiorczy-dziennik-wiadomosci-team-leada.md`) mają pierwszeństwo przed planami agentów.
 - `STATUS.md`: migawka stanu prac, zasad i kolejności działań w chwili zapisu.
 - `archive/`: wersje nieaktualne, zachowane jako historia.
