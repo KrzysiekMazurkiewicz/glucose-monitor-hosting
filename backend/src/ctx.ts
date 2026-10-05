@@ -3,7 +3,7 @@ import type { Db } from './db.js';
 import type { Clock } from './domain/time.js';
 import type { SecretBox } from './crypto/secretbox.js';
 import type { AapsDeps } from './services/aaps/deps.js';
-import type { CgmCloud, TelegramBot, ContainerRuntime, JobQueue, Mailer, MongoAdmin, NightscoutReader, ObjectStorage, PaymentProvider, RouteWriter } from './ports.js';
+import type { CgmCloud, TelegramBot, ContainerRuntime, JobQueue, Mailer, MongoAdmin, NightscoutReader, ObjectStorage, PaymentProvider, PushSender, RouteWriter, SmsSender } from './ports.js';
 
 export interface Logger {
   info(obj: unknown, msg?: string): void;
@@ -34,6 +34,10 @@ export interface Ctx {
   cgmCloud?: CgmCloud;
   /** bot Telegrama (powiadomienia); tylko orchestrator z TELEGRAM_BOT_TOKEN; brak = kanał pominięty */
   telegram?: TelegramBot;
+  /** SMS (Twilio); tylko orchestrator z TWILIO_ACCOUNT_SID; brak = kanał pominięty (webhooki odpowiedzi SMS obsługuje API bez tego portu) */
+  sms?: SmsSender;
+  /** Web Push (VAPID); tylko orchestrator z kluczami VAPID; brak = kanał pominięty */
+  push?: PushSender;
   log: Logger;
   sleep: (ms: number) => Promise<void>;
   /** Test seam: wołany po każdym kroku sagi; wyjątek = symulowany crash procesu (bez rollbacku). */

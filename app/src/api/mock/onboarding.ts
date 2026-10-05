@@ -30,23 +30,32 @@ export interface PersonFacts {
   /** at least one reading arrived */
   hasReading: boolean;
   source: { configured: boolean; health: 'ok' | 'stale' | 'waiting' | 'error'; errorCode: string | null };
-  noData: { enabled: boolean; telegram: boolean; email: boolean; threshold: number };
+  noData: { enabled: boolean; telegram: boolean; email: boolean; sms: boolean; push: boolean; threshold: number };
 }
+
+/** how many enabled recipients have a working channel of each kind */
+export interface Reach { any: number; telegram: number; sms: number; push: number }
 
 export interface Facts {
   persons: PersonFacts[];
-  /** enabled Telegram recipients of the account */
+  /** enabled recipients of the account with at least one channel (Telegram, SMS, push, e-mail) */
   recipients: number;
+  reach: Reach;
+  /** the owner's devices with push on */
+  pushDevices: number;
   pendingInvite: boolean;
   telegramAvailable: boolean;
+  channels: { telegram: boolean; sms: boolean; push: boolean; email: true };
   now: number;
 }
 
-/** alarm „brak danych” dotrze: reguła włączona i jest kanał (e-mail konta zawsze istnieje, Telegram wymaga odbiorcy) */
-export function noDataReaches(n: PersonFacts['noData'], recipients: number): { ok: boolean; email: boolean; telegram: boolean } {
+/** alarm „brak danych” dotrze: reguła włączona i jest kanał (e-mail konta zawsze istnieje; Telegram / SMS / push wymagają odbiorcy z tym kanałem) */
+export function noDataReaches(n: PersonFacts['noData'], reach: Reach): { ok: boolean; email: boolean; telegram: boolean; sms: boolean; push: boolean } {
   const email = n.enabled && n.email;
-  const telegram = n.enabled && n.telegram && recipients > 0;
-  return { ok: email || telegram, email, telegram };
+  const telegram = n.enabled && n.telegram && reach.telegram > 0;
+  const sms = n.enabled && n.sms && reach.sms > 0;
+  const push = n.enabled && n.push && reach.push > 0;
+  return { ok: email || telegram || sms || push, email, telegram, sms, push };
 }
 
 const clamp = (v: number) => Math.min(RULE_DEFS.no_data.max, Math.max(RULE_DEFS.no_data.min, v));
@@ -57,7 +66,7 @@ export function computeOnboarding(st: MockOnboarding, f: Facts): { view: Onboard
   const skipped = new Set(st.skipped);
   const steps: OnboardingStepDto[] = [];
   const base = (key: OnboardingStepKey, optional: boolean, state: OnboardingStepDto['state']): OnboardingStepDto => ({
-    key, optional, state, people: null, next: null, channels: null, thresholdMin: null, recipients: null, pendingInvite: null, installed: null,
+    key, optional, state, people: null, next: null, channels: null, thresholdMin: null, recipients: null, pendingInvite: null, installed: null, pushDevices: null,
   });
 
   steps.push(base('person', false, none ? 'todo' : 'done'));
@@ -71,25 +80,27 @@ export function computeOnboarding(st: MockOnboarding, f: Facts): { view: Onboard
     steps.push(step);
   }
 
-  const verdicts = f.persons.map((p) => ({ p, v: noDataReaches(p.noData, f.recipients) }));
+  const verdicts = f.persons.map((p) => ({ p, v: noDataReaches(p.noData, f.reach) }));
   const missing = verdicts.filter((x) => !x.v.ok);
   const step = base('no_data_alarm', false, !none && !missing.length ? 'done' : 'todo');
   step.people = { done: verdicts.length - missing.length, total: verdicts.length };
-  step.channels = { email: verdicts.some((x) => x.v.email), telegram: verdicts.some((x) => x.v.telegram) };
+  step.channels = { email: verdicts.some((x) => x.v.email), telegram: verdicts.some((x) => x.v.telegram), sms: verdicts.some((x) => x.v.sms), push: verdicts.some((x) => x.v.push) };
   step.thresholdMin = clamp((missing[0] ?? verdicts[0])?.p.noData.threshold ?? RULE_DEFS.no_data.threshold);
   if (missing[0]) step.next = { subscriptionId: missing[0].p.subscriptionId, subdomain: missing[0].p.subdomain, source: null };
   steps.push(step);
 
-  if (f.telegramAvailable) {
+  {
+    // always: a second caregiver can be added by SMS or e-mail also without a Telegram bot (P15)
     const step = base('second_caregiver', true, f.recipients >= 2 ? 'done' : skipped.has('second_caregiver') ? 'skipped' : 'todo');
     step.recipients = f.recipients;
-    step.pendingInvite = f.pendingInvite;
+    step.pendingInvite = f.telegramAvailable && f.pendingInvite;
     steps.push(step);
   }
 
-  const installed = !!st.appInstalledAt;
+  const installed = !!st.appInstalledAt || f.pushDevices > 0;
   const app = base('app', true, installed ? 'done' : skipped.has('app') ? 'skipped' : 'todo');
   app.installed = installed;
+  app.pushDevices = f.pushDevices;
   steps.push(app);
 
   const done = steps.filter((s) => s.state === 'done').length;
@@ -107,6 +118,7 @@ export function computeOnboarding(st: MockOnboarding, f: Facts): { view: Onboard
       done,
       total: steps.length,
       telegramAvailable: f.telegramAvailable,
+      channels: f.channels,
       steps,
     },
   };

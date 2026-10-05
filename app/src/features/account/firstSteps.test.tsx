@@ -106,7 +106,7 @@ describe('Pierwsze kroki (/dashboard/steps)', () => {
     await waitFor(() => expect(screen.getByTestId('first-step-no_data_alarm')).toHaveAttribute('data-state', 'done'));
     expect(enable).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('first-step-no_data_alarm')).toHaveTextContent('przyjdzie e-mailem');
-    expect(screen.getByTestId('first-step-no_data_alarm')).toHaveTextContent('Telegram połączysz w Powiadomieniach');
+    expect(screen.getByTestId('first-step-no_data_alarm')).toHaveTextContent('Push, SMS albo Telegram dodasz w Powiadomieniach');
     expect(await screen.findByTestId('toast')).toHaveTextContent('Alarm „brak danych” włączony');
     // really changed in the (mock) backend, not only on the screen
     const rule = (await api.getAlerts()).items[0]!.rules.find((x) => x.rule === 'no_data')!;
@@ -208,7 +208,7 @@ describe('Pierwsze kroki (/dashboard/steps)', () => {
     await waitFor(() => expect(pill().length).toBeGreaterThan(0));
   });
 
-  it('a step whose screen is not in the plan is hidden, not locked; the no-data alarm and the second caregiver do not depend on the plan; without a Telegram bot there is no second-caregiver step', async () => {
+  it('a step whose screen is not in the plan is hidden, not locked; the no-data alarm and the second caregiver do not depend on the plan; without a Telegram bot the second-caregiver step stays (SMS / e-mail recipients, P15)', async () => {
     await setupI18n('pl');
     const api = makeApi((db) => { seedCustomer(db); db.subscription!.entitlements = [{ key: 'screen_today', source: 'plan' }]; });
     const view = renderApp('/dashboard/steps', api);
@@ -221,8 +221,11 @@ describe('Pierwsze kroki (/dashboard/steps)', () => {
 
     renderApp('/dashboard/steps', makeApi((db) => { seedCustomer(db); db.alerts = { ...emptyAlerts(), telegram: false }; }));
     await screen.findByTestId('first-steps');
-    expect(screen.queryByTestId('first-step-second_caregiver')).not.toBeInTheDocument();
-    expect(screen.getByTestId('first-steps-done')).toHaveTextContent('3 z 4 gotowe');
+    // no bot: no Telegram invite, but the step is there – a recipient is added by SMS or e-mail in Notifications
+    const caregiver = screen.getByTestId('first-step-second_caregiver');
+    expect(within(caregiver).queryByTestId('first-step-invite')).not.toBeInTheDocument();
+    expect(within(caregiver).getByTestId('first-step-add-recipient')).toHaveAttribute('href', '/dashboard/alerts');
+    expect(screen.getByTestId('first-steps-done')).toHaveTextContent('3 z 5 gotowe');
   });
 
   it('a failed load shows the problem with a retry that brings the list back', async () => {
@@ -261,11 +264,11 @@ describe('drugi opiekun: zaproszenie na istniejącym mechanizmie odbiorców', ()
     expect(await screen.findByTestId('first-steps-invite-qr')).toBeInTheDocument();
     expect(create).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('first-steps-invite-open')).toHaveAttribute('href', expect.stringMatching(/^https:\/\/t\.me\//));
-    expect(screen.getByTestId('first-step-second_caregiver')).toHaveTextContent('Odbiorcy alarmów na Telegramie: 0 z 2');
+    expect(screen.getByTestId('first-step-second_caregiver')).toHaveTextContent('Odbiorcy alarmów: 0 z 2');
     // the demo recipient presses Start 6 s after the invite; the list asks every 4 s
     await vi.advanceTimersByTimeAsync(11_000);
     expect(await screen.findByTestId('first-steps-invite-joined')).toBeInTheDocument();
-    expect(screen.getByTestId('first-step-second_caregiver')).toHaveTextContent('Odbiorcy alarmów na Telegramie: 1 z 2');
+    expect(screen.getByTestId('first-step-second_caregiver')).toHaveTextContent('Odbiorcy alarmów: 1 z 2');
     expect(state('second_caregiver')).toBe('todo'); // one recipient is not two
     await user.click(screen.getByTestId('first-steps-invite-close'));
     expect(screen.queryByTestId('first-steps-invite')).not.toBeInTheDocument();

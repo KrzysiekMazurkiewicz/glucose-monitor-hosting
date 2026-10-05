@@ -107,13 +107,19 @@ describe('GET /v1/me/onboarding: stan wyliczony z prawdziwych danych', () => {
     expect(stepOf(j, 'no_data_alarm')).toMatchObject({ state: 'done', people: { done: 1, total: 1 }, channels: { email: true, telegram: false }, next: null, thresholdMin: 20 });
   });
 
-  it('bez bota Telegrama krok drugiego opiekuna znika, a telegramAvailable jest false', async () => {
+  it('bez bota Telegrama krok drugiego opiekuna zostaje (odbiorcę dodaje się SMS-em albo e-mailem), a telegramAvailable jest false', async () => {
     h = await createHarness({ env: { TELEGRAM_BOT_USERNAME: undefined } });
     const u = await h.signup();
     const j = await get(h, u.token);
     expect(j.telegramAvailable).toBe(false);
-    expect(keysOf(j)).toEqual(['person', 'source', 'no_data_alarm', 'app']);
-    expect(j.total).toBe(4);
+    expect(j.channels).toEqual({ telegram: false, sms: true, push: true, email: true });
+    expect(keysOf(j)).toEqual(['person', 'source', 'no_data_alarm', 'second_caregiver', 'app']);
+    expect(j.total).toBe(5);
+    expect(stepOf(j, 'second_caregiver')).toMatchObject({ state: 'todo', recipients: 0, pendingInvite: false });
+    // odbiorca z e-mailem liczy się jak odbiorca z Telegrama
+    const add = await h.api('POST', '/v1/me/alerts/recipients', { token: u.token, body: { name: 'Babcia', channel: { kind: 'email', address: 'babcia@example.test' } } });
+    expect(add.status).toBe(201);
+    expect(stepOf(await get(h, u.token), 'second_caregiver')).toMatchObject({ state: 'todo', recipients: 1 });
   });
 });
 

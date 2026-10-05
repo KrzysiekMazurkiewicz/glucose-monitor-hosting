@@ -12,11 +12,12 @@ const recipients = [
 ];
 
 describe('On-call (/dashboard/shifts)', () => {
-  it('without Telegram recipients it sends you to Notifications first', async () => {
+  it('without recipients it sends you to Notifications first (any channel, not only Telegram)', async () => {
     await setupI18n('pl');
     renderApp('/dashboard/shifts', makeApi((db) => seedCustomer(db, { menu: 'all' })));
     const need = await screen.findByTestId('shifts-need-telegram');
-    expect(need).toHaveTextContent('Najpierw dodaj osoby na Telegramie');
+    expect(need).toHaveTextContent('Najpierw dodaj odbiorców alarmów');
+    expect(need).toHaveTextContent('push, SMS, Telegram albo e-mail');
     expect(within(need).getByRole('link', { name: 'Przejdź do Powiadomień' })).toHaveAttribute('href', '/dashboard/alerts');
   });
 

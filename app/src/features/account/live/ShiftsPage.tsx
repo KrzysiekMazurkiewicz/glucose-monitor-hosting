@@ -47,7 +47,8 @@ export function ShiftsPage() {
   const data = useAsync<ShiftsDto>((signal) => api.getShifts({ signal }), [api]);
   const [override, setOverride] = useState<ShiftsDto | null>(null);
   const d = override ?? data.data;
-  const ready = !!d && d.telegramAvailable && d.recipients.length > 0;
+  // on-call is made of recipients of any channel (Telegram, SMS, push, e-mail – P15): Telegram is not required
+  const ready = !!d && d.recipients.length > 0;
 
   return (
     <AccountShell current="shifts" me={me.data}>
@@ -62,8 +63,8 @@ export function ShiftsPage() {
         {d && !ready ? (
           <section className={cn(card, 'items-start gap-2 p-6')} data-testid="shifts-need-telegram">
             <h2 className="m-0 text-[1.05rem] font-bold">{S.needTelegramH}</h2>
-            <p className="m-0 text-muted">{d.telegramAvailable ? S.needTelegramP : S.needTelegramOff}</p>
-            {d.telegramAvailable ? <Link to="/dashboard/alerts" className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'mt-2 no-underline')}>{S.goAlerts}</Link> : null}
+            <p className="m-0 text-muted">{S.needTelegramP}</p>
+            <Link to="/dashboard/alerts" className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'mt-2 no-underline')}>{S.goAlerts}</Link>
           </section>
         ) : null}
         {d && ready ? <Board d={d} S={S} lang={lang} onSaved={setOverride} /> : null}

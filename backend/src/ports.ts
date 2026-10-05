@@ -151,6 +151,23 @@ export interface TelegramBot {
   answer(callbackId: string, text: string): Promise<void>;
 }
 
+// ------------------------------------------------------------------ SMS (powiadomienia)
+/** `invalid_number` = numer odrzucony na stałe (Twilio 21211/21614 – kanał wyłączany), `failed` = błąd chwilowy (ponowienie) */
+export type SmsSendResult = { ok: true; providerRef: string } | { ok: false; error: 'invalid_number' | 'failed' };
+export interface SmsSender {
+  /** `from` = nadawca (E.164 albo nazwa alfanumeryczna); `statusCallbackUrl` = webhook statusu doręczenia (opcjonalny) */
+  send(to: string, text: string, opts: { from: string; statusCallbackUrl?: string }): Promise<SmsSendResult>;
+}
+
+// ------------------------------------------------------------------ Web Push (PWA)
+export interface PushSubscription { endpoint: string; p256dh: string; auth: string }
+/** `gone` = 404/410 z usługi push (subskrypcja wygasła – kanał wyłączany), `failed` = błąd chwilowy */
+export type PushSendResult = { ok: true } | { ok: false; error: 'gone' | 'failed' };
+export interface PushSender {
+  /** `payload` = JSON (szyfrowany aes128gcm po stronie implementacji); `ttlSec` = jak długo usługa trzyma wiadomość dla offline */
+  send(sub: PushSubscription, payload: string, opts?: { ttlSec?: number; urgency?: 'very-low' | 'low' | 'normal' | 'high' }): Promise<PushSendResult>;
+}
+
 // ------------------------------------------------------------------ kontenery
 export interface ContainerSpec {
   name: string; // ns-<subdomain>

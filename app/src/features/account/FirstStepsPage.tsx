@@ -202,8 +202,11 @@ function FirstStepsBody({ me }: { me: MeDto | null | undefined }) {
       const A = F.alarm;
       const n20 = step.thresholdMin ?? 20;
       const ch = step.channels;
+      const kinds = (['push', 'telegram', 'sms', 'email'] as const).filter((k) => ch?.[k]);
       const body = step.state === 'done'
-        ? fill(ch?.email && ch.telegram ? A.doneBoth : ch?.telegram ? A.doneTelegram : A.doneEmail, { n: n20 })
+        ? kinds.some((k) => k === 'sms' || k === 'push')
+          ? fill(A.doneChannels, { n: n20, channels: kinds.map((k) => A.channelNames[k] ?? k).join(', ') })
+          : fill(ch?.email && ch.telegram ? A.doneBoth : ch?.telegram ? A.doneTelegram : A.doneEmail, { n: n20 })
         : many && next ? fill(A.many, { done: p!.done, total: p!.total, name: personName(next.subdomain), n: n20 }) : p && p.total ? fill(A.todo, { n: n20 }) : A.p;
       return (
         <StepRow key={step.key} step={step} n={n} F={F} title={title} body={body}
@@ -225,7 +228,8 @@ function FirstStepsBody({ me }: { me: MeDto | null | undefined }) {
         <StepRow key={step.key} step={step} n={n} F={F} title={title} body={body}
           actions={
             <>
-              {step.state === 'todo' ? <Button size="sm" disabled={ob.busy || invite !== null} onClick={() => setInvite(count)} data-testid="first-step-invite">{C.cta}</Button> : null}
+              {step.state === 'todo' && st.telegramAvailable ? <Button size="sm" disabled={ob.busy || invite !== null} onClick={() => setInvite(count)} data-testid="first-step-invite">{C.cta}</Button> : null}
+              {step.state === 'todo' ? <Link to="/dashboard/alerts" className={cn(buttonVariants({ size: 'sm', variant: st.telegramAvailable ? 'ghost' : 'primary' }), 'no-underline')} data-testid="first-step-add-recipient">{C.add}</Link> : null}
               {step.state === 'done' ? <Link to="/dashboard/shifts" className={cn(buttonVariants({ size: 'sm', variant: 'ghost' }), 'no-underline')}>{C.shifts}</Link> : null}
               {skipButton(step)}
             </>
@@ -235,10 +239,11 @@ function FirstStepsBody({ me }: { me: MeDto | null | undefined }) {
     }
 
     return (
-      <StepRow key={step.key} step={step} n={n} F={F} title={title} body={step.state === 'done' ? F.app.done : F.app.p}
+      <StepRow key={step.key} step={step} n={n} F={F} title={title} body={step.state === 'done' ? (step.pushDevices ? fill(F.app.donePush, { n: step.pushDevices }) : F.app.done) : F.app.p}
         actions={
           <>
             {step.state === 'todo' ? <Button size="sm" onClick={() => setInstallOpen(true)} data-testid="first-step-install">{F.app.cta}</Button> : null}
+            {step.state === 'todo' && st.channels?.push !== false ? <Link to="/dashboard/alerts" className={cn(buttonVariants({ size: 'sm', variant: 'ghost' }), 'no-underline')} data-testid="first-step-push">{F.app.push}</Link> : null}
             {skipButton(step)}
           </>
         } />

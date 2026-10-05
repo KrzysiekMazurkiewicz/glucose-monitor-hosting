@@ -254,6 +254,21 @@ const schema = z.object({
   // Powiadomienia przez Telegram: token bota z @BotFather (tylko orchestrator wysyła) i jego nazwa (API buduje link t.me/<bot>)
   TELEGRAM_BOT_TOKEN: z.string().trim().regex(/^(|\d+:[A-Za-z0-9_-]{30,})$/).optional(),
   TELEGRAM_BOT_USERNAME: z.string().trim().regex(/^(|@?[A-Za-z0-9_]{5,32})$/).optional(),
+  // Kanał SMS (Twilio). Token tylko do podpisu webhooków (API) i wysyłki (orchestrator). Puste SID = kanał SMS niedostępny.
+  // TWILIO_SENDERS: nadawca per region danych, np. `eu-central=+48500100200,us-east=+14155550100` (numer E.164 albo nazwa alfanumeryczna);
+  // TWILIO_FROM = nadawca domyślny (regiony bez wpisu). Region odbiorcy do czasu P14: z prefiksu numeru (+1 → us-east, reszta → eu-central).
+  TWILIO_ACCOUNT_SID: z.string().trim().regex(/^(|AC[0-9a-fA-F]{32})$/).default(''),
+  TWILIO_AUTH_TOKEN: z.string().trim().default(''),
+  TWILIO_FROM: z.string().trim().regex(/^(|\+[1-9]\d{6,14}|[A-Za-z][A-Za-z0-9 ]{1,10})$/).default(''),
+  TWILIO_SENDERS: z.string().trim().default(''),
+  // Limit SMS na miesiąc per konto wg planu (klucz = id planu; po P2: solo=30, family=100). Po wyczerpaniu alarm idzie kanałami bezpłatnymi.
+  SMS_MONTHLY_LIMITS: z.string().trim().default('trial=100,standard=30,plus=100'),
+  // Web Push (PWA): para kluczy VAPID (P-256, base64url, jak `npx web-push generate-vapid-keys`) i kontakt operatora. Puste = kanał push niedostępny.
+  VAPID_PUBLIC_KEY: z.string().trim().regex(/^(|[A-Za-z0-9_-]{87})$/).default(''),
+  VAPID_PRIVATE_KEY: z.string().trim().regex(/^(|[A-Za-z0-9_-]{43})$/).default(''),
+  VAPID_SUBJECT: z.string().trim().default('').refine((v) => v === '' || /^(mailto:[^\s@]+@[^\s@]+|https:\/\/\S+)$/.test(v), 'VAPID_SUBJECT must be mailto:… or https://…'),
+  // Publiczny adres API (webhooki Twilio, przyciski push wołające /v1/alerts/act). Puste = APP_URL (front i /v1 pod jedną domeną).
+  PUBLIC_API_URL: z.string().trim().default('').refine((v) => v === '' || /^https?:\/\//i.test(v), 'PUBLIC_API_URL must start with http:// or https://'),
   JWT_SECRET: z.string().min(32),
   ENCRYPTION_KEY: z.string().min(1), // base64, 32 bajty
   SESSION_TTL_HOURS: z.coerce.number().default(12),
@@ -469,6 +484,12 @@ export type AppConfig = {
   hostLocation: string | null;
   /** Telegram: token (tylko orchestrator) i nazwa bota (link do połączenia); brak = kanał Telegram niedostępny */
   telegram: { token: string | null; bot: string | null };
+  /** SMS przez Twilio: accountSid pusty = kanał niedostępny; senders = nadawca per region (`default` dla reszty); monthlyLimits per id planu */
+  sms: { accountSid: string; authToken: string; senders: Record<string, string>; monthlyLimits: Record<string, number> };
+  /** Web Push: klucze VAPID (publicKey pusty = kanał niedostępny) */
+  push: { publicKey: string; privateKey: string; subject: string };
+  /** publiczny adres API (webhooki, akcje z push); domyślnie appUrl */
+  publicApiUrl: string;
   jwtSecret: string;
   encryptionKey: string;
   sessionTtlHours: number;
@@ -569,6 +590,19 @@ export interface AapsConfig {
   keyRateMax: number;
 }
 
+/** `a=1,b=2` → { a: '1', b: '2' } (puste wpisy pomijane; spacje wokół obcinane) */
+export function parseKeyValues(raw: string, base: Record<string, string> = {}): Record<string, string> {
+  const out: Record<string, string> = { ...base };
+  for (const part of raw.split(',')) {
+    const i = part.indexOf('=');
+    if (i <= 0) continue;
+    const k = part.slice(0, i).trim();
+    const v = part.slice(i + 1).trim();
+    if (k && v) out[k] = v;
+  }
+  return out;
+}
+
 export function loadConfig(
   env: Record<string, string | undefined> = process.env,
   warn?: (obj: unknown, msg?: string) => void,
@@ -612,6 +646,13 @@ export function loadConfig(
     cgmCheckFromApi: e.CGM_CHECK_FROM_API,
     hostLocation: e.HOST_LOCATION || null,
     telegram: { token: e.TELEGRAM_BOT_TOKEN || null, bot: e.TELEGRAM_BOT_USERNAME?.replace(/^@/, '') || null },
+    sms: {
+      accountSid: e.TWILIO_ACCOUNT_SID, authToken: e.TWILIO_AUTH_TOKEN,
+      senders: parseKeyValues(e.TWILIO_SENDERS, e.TWILIO_FROM ? { default: e.TWILIO_FROM } : {}),
+      monthlyLimits: Object.fromEntries(Object.entries(parseKeyValues(e.SMS_MONTHLY_LIMITS)).map(([k, v]) => [k, Math.max(0, Number(v) || 0)])),
+    },
+    push: { publicKey: e.VAPID_PUBLIC_KEY, privateKey: e.VAPID_PRIVATE_KEY, subject: e.VAPID_SUBJECT || `mailto:${contacts.support}` },
+    publicApiUrl: (e.PUBLIC_API_URL || appBase).replace(/\/+$/, ''),
     jwtSecret: e.JWT_SECRET,
     encryptionKey: e.ENCRYPTION_KEY,
     sessionTtlHours: e.SESSION_TTL_HOURS,

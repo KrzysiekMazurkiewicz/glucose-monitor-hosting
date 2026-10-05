@@ -25,7 +25,7 @@ describe('Notifications (/dashboard/alerts)', () => {
     // low: threshold 70 → 80
     const low = screen.getByTestId('alert-rule-low');
     await user.selectOptions(within(low).getByTestId('alert-threshold'), '80');
-    await waitFor(() => expect(save).toHaveBeenLastCalledWith({ rules: [{ rule: 'low', enabled: true, threshold: 80, telegram: true, email: false }] }, expect.any(String)));
+    await waitFor(() => expect(save).toHaveBeenLastCalledWith({ rules: [{ rule: 'low', enabled: true, threshold: 80, telegram: true, email: false, sms: true, push: true }] }, expect.any(String)));
     await waitFor(() => expect(screen.getByTestId('alert-rule-low')).toHaveTextContent('Poniżej 80 mg/dL'));
 
     // e-mail for "Missing data" off, then "High" off
@@ -87,7 +87,7 @@ describe('Notifications (/dashboard/alerts)', () => {
     const api = makeApi((db) => seedCustomer(db));
     renderApp('/dashboard/alerts', api);
     const ch = await screen.findByTestId('alerts-channels');
-    expect(ch).toHaveTextContent('Nikt jeszcze nie dołączył na Telegramie.');
+    expect(ch).toHaveTextContent('Nikt jeszcze nie odbiera alarmów');
     await user.click(within(ch).getByTestId('alerts-add-telegram'));
     const link = await within(ch).findByTestId('alerts-link');
     expect(within(link).getByRole('link', { name: /Otwórz Telegram/ })).toHaveAttribute('href', expect.stringContaining('https://t.me/GlucoHostBot?start='));

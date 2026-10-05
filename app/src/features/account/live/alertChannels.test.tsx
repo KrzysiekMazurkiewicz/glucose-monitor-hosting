@@ -1,0 +1,105 @@
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import { seedCustomer } from '@/api/mock/seed';
+import { makeApi, renderApp, setupI18n } from '@/test/render';
+
+/* Opieka › Powiadomienia (P15): recipients with channels, adding a person by SMS / e-mail, channel chips, push and SMS cards, deliveries in the history, the e-mail link page */
+
+describe('Notifications – channels (/dashboard/alerts)', () => {
+  it('adds a person with an SMS number, then an e-mail channel; a bad number is a 422 shown in the form; a chip toggles the channel', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const api = makeApi((db) => seedCustomer(db));
+    const add = vi.spyOn(api, 'addAlertRecipient');
+    renderApp('/dashboard/alerts', api);
+    const ch = await screen.findByTestId('alerts-channels');
+    expect(ch).toHaveTextContent('Nikt jeszcze nie odbiera alarmów');
+    await user.click(within(ch).getByTestId('alerts-add-recipient-open'));
+    const form = within(ch).getByTestId('alerts-add-recipient');
+    await user.type(within(form).getByTestId('alerts-add-name'), 'Babcia Ela');
+    await user.type(within(form).getByTestId('alerts-add-address'), '500 100 200');
+    await user.click(within(form).getByTestId('alerts-add-submit'));
+    await waitFor(() => expect(within(ch).getByTestId('alerts-add-recipient')).toHaveTextContent(/format międzynarodowy|invalid_phone|validation/i));
+    await user.clear(within(form).getByTestId('alerts-add-address'));
+    await user.type(within(form).getByTestId('alerts-add-address'), '+48 500 100 200');
+    await user.selectOptions(within(form).getByTestId('alerts-add-units'), 'mmol');
+    await user.click(within(form).getByTestId('alerts-add-submit'));
+    await waitFor(() => expect(add).toHaveBeenLastCalledWith({ name: 'Babcia Ela', locale: null, units: 'mmol', channel: { kind: 'sms', address: '+48 500 100 200' } }));
+    const list = await within(ch).findByTestId('alerts-recipients');
+    await waitFor(() => expect(list).toHaveTextContent('Babcia Ela'));
+    expect(list).toHaveTextContent('mmol/L');
+    const sms = within(list).getByTestId('alerts-channel-sms');
+    expect(sms).toHaveTextContent('+48•••200');
+    expect(sms).toHaveAttribute('data-on', 'true');
+
+    // e-mail as a second channel of the same person
+    await user.click(within(list).getByTestId('alerts-add-channel-open'));
+    const addCh = within(list).getByTestId('alerts-add-channel');
+    await user.selectOptions(within(addCh).getByTestId('alerts-channel-kind'), 'email');
+    await user.type(within(addCh).getByTestId('alerts-channel-address'), 'Babcia@Example.test');
+    await user.click(within(addCh).getByTestId('alerts-channel-submit'));
+    await waitFor(() => expect(within(list).getByTestId('alerts-channel-email')).toHaveTextContent('ba•••@example.test'));
+
+    // the chip turns the channel off and on again
+    await user.click(within(within(list).getByTestId('alerts-channel-sms')).getByRole('button', { pressed: true }));
+    await waitFor(() => expect(within(list).getByTestId('alerts-channel-sms')).toHaveAttribute('data-on', 'false'));
+    expect((await api.getAlerts()).recipients[0]!.channels.find((c) => c.kind === 'sms')!.enabled).toBe(false);
+  });
+
+  it('shows push for this device (unsupported in jsdom), the SMS budget and the iPhone caveat; a rule has four channel chips', async () => {
+    await setupI18n('pl');
+    renderApp('/dashboard/alerts', makeApi((db) => { seedCustomer(db); db.alerts = { rules: {}, quiet: {}, history: [], recipients: [], smsUsed: 100 }; }));
+    const ch = await screen.findByTestId('alerts-channels');
+    expect(within(ch).getByTestId('alerts-push-unsupported')).toHaveTextContent('nie obsługuje push');
+    expect(within(ch).getByTestId('alerts-push-iphone')).toHaveTextContent('Nie przeszkadzać');
+    expect(within(ch).getByTestId('alerts-sms-usage')).toHaveTextContent('Limit SMS-ów na ten miesiąc wyczerpany');
+    const low = screen.getByTestId('alert-rule-low');
+    for (const name of [/Push dla „Niski cukier”/, /Telegram dla „Niski cukier”/, /SMS dla „Niski cukier”/, /E-mail dla „Niski cukier”/]) expect(within(low).getByRole('button', { name })).toBeInTheDocument();
+    expect(within(low).getByRole('button', { name: /SMS dla „Niski cukier”/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(screen.getByTestId('alert-rule-high')).getByRole('button', { name: /SMS dla „Wysoki cukier”/ })).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('a test alarm lists deliveries per channel in the history; the owner e-mail is one of them', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const api = makeApi((db) => {
+      seedCustomer(db);
+      db.alerts = { rules: {}, quiet: {}, history: [], recipients: [{ id: 'r-k', name: 'Kamil', enabled: true, createdAt: '2026-09-01T10:00:00.000Z', channels: [
+        { id: 'c1', kind: 'telegram', address: null, label: null, priority: 10, enabled: true, verified: true, failed: false, createdAt: '2026-09-01T10:00:00.000Z' },
+        { id: 'c2', kind: 'sms', address: '+48•••200', label: null, priority: 10, enabled: true, verified: false, failed: false, createdAt: '2026-09-01T10:00:00.000Z' },
+      ] }] };
+    });
+    renderApp('/dashboard/alerts', api);
+    await user.click(await screen.findByTestId('alerts-test'));
+    const hist = screen.getByTestId('alerts-history');
+    await waitFor(() => expect(hist).toHaveTextContent('Kamil · Telegram, SMS; e-mail'));
+    await user.click(within(hist).getByTestId('alert-events-toggle'));
+    const del = within(hist).getByTestId('alert-deliveries');
+    expect(del).toHaveTextContent('Kamil · Telegram · doręczone');
+    expect(del).toHaveTextContent('Kamil · SMS · wysłane');
+  });
+
+  it('/alerts/act: the e-mail link saves "On it" with the token and offers Undo; a dead token says so', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const api = makeApi((db) => {
+      seedCustomer(db);
+      const sub = db.subscription!.id;
+      db.alerts = { rules: {}, quiet: {}, recipients: [], history: [{ id: 'h1', subscriptionId: sub, subdomain: db.instance!.subdomain, rule: 'low', at: new Date().toISOString(), value: 66, status: 'sent', delivered: 'Kamil · SMS', ackedAt: null, ackedBy: null, undoneAt: null, undoneBy: null, events: [], telegram: true, email: true }] };
+    });
+    renderApp('/alerts/act?token=demo.h1&action=ack', api);
+    const res = await screen.findByTestId('alert-act-result');
+    expect(res).toHaveTextContent(/Zapisano: zajmujesz się tym\.|Saved: you are on it\./); // the message comes in the ACCOUNT's language (the mock account is en)
+    expect((await api.getAlerts()).history[0]!.ackedAt).not.toBeNull();
+    await user.click(screen.getByTestId('alert-act-undo'));
+    await waitFor(() => expect(screen.getByTestId('alert-act-result')).toHaveTextContent(/Cofnięto\.|Undone\./));
+    expect((await api.getAlerts()).history[0]!.ackedAt).toBeNull();
+  });
+
+  it('/alerts/act with an invalid token shows the dead-link note', async () => {
+    await setupI18n('en');
+    renderApp('/alerts/act?token=nope', makeApi((db) => seedCustomer(db)));
+    expect(await screen.findByTestId('alert-act-dead')).toHaveTextContent('This link has expired or is invalid');
+  });
+});
