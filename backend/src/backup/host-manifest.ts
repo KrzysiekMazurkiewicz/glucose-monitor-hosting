@@ -587,7 +587,8 @@ function dataGap(c: PanelComponent, failed: string, neverRun: string, unknown: s
 
 /** What `assessDisasterRecovery` needs besides the components: the drill source and the off-device details. */
 export interface DisasterContext {
-  restore?: Pick<PanelRestore, 'source'> | null;
+  /** `ok === false` is a conclusive failed result: it blocks readiness even when `components.restore_test` still says ok. */
+  restore?: (Pick<PanelRestore, 'source'> & Partial<Pick<PanelRestore, 'ok'>>) | null;
   offsite?: Pick<PanelOffsite, 'failure_class' | 'quota_used_bytes' | 'quota_total_bytes'> | null;
 }
 
@@ -639,6 +640,8 @@ export function assessDisasterRecovery(components: PanelComponent[], now: Date, 
     else if (restore.status === 'error') push(gap('restore_test_failed', 'The latest restore test failed.'));
     else if (restore.status === 'disabled') push(gap('restore_test_disabled', 'Restore test is disabled.'));
     else if (restore.status !== 'ok') push(gap('restore_test_unknown', 'Restore test status is missing from the manifest.'));
+    // the component can say ok while the last conclusive result is a failure (a drill killed between its two writes): never "ready" then
+    else if (ctx.restore?.ok === false) push(gap('restore_test_failed', 'The latest restore test failed.'));
     else if (olderThan(restore.last_ok_utc, now, RESTORE_TEST_MAX_AGE_MS)) push(gap('restore_test_stale', 'The restore test is older than 8 days.'));
     else if (ctx.restore?.source !== 'offsite') push(gap('restore_test_not_offsite', 'The latest restore test did not read from the offsite copy.'));
   }

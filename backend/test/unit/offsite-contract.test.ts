@@ -469,6 +469,25 @@ describe('ready to restore: the container writes the night, the drill container 
     }
   });
 
+  it('a failed result next to a component that still says ok (a drill killed between its two writes) is not ready: restore_test_failed next to the critical restore_drill_failed', async () => {
+    const { D, B } = await nightThenDrill();
+    try {
+      expect((await panelOf(D)).disasterRecovery).toEqual({ ready: true, missing: [] });
+      // the drill wrote its result as failed, and died before it could change the component entry
+      patchManifest(D, (m) => {
+        Object.assign(m.last_restore_test as object, { status: 'error', outcome: 'failed', failure_class: 'restore_error' });
+      });
+      const p = await panelOf(D);
+      expect(comp(p, 'restore_test')).toMatchObject({ status: 'ok' });
+      expect(p.last_restore_test).toMatchObject({ ok: false, outcome: 'failed', source: 'offsite' });
+      expect(p.disasterRecovery.ready).toBe(false);
+      expect(gaps(p)).toEqual(['restore_test_failed']);
+      expect(alertOf(p, 'restore_drill_failed')).toMatchObject({ severity: 'critical', params: { failure_class: 'restore_error' } });
+    } finally {
+      cleanup(D, B);
+    }
+  });
+
   it('after a rollback of the container the older code writes google_drive next to the stale offsite entry: the live one counts, so no false offsite_stale and no no_offsite_26h', async () => {
     const { D, B } = await nightThenDrill();
     try {

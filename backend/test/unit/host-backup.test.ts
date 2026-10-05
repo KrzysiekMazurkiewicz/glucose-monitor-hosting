@@ -349,6 +349,21 @@ describe('disasterRecovery z manifestu', () => {
     expect(assessDisasterRecovery(mapComponents({ ...okAll(), restore_test: piece('ok', stale) }), now).missing.map((m) => m.code)).toEqual(['restore_test_stale']);
   });
 
+  it('wynik rozstrzygający „failed” przy komponencie restore_test, który nadal mówi ok (drill zabity między dwoma zapisami), nie daje gotowości', () => {
+    const failed = mapRestore({ status: 'error', time_utc: fresh, outcome: 'failed', failure_class: 'restore_error', source: 'offsite', finished_utc: fresh }, []);
+    expect(failed).toMatchObject({ ok: false, outcome: 'failed', source: 'offsite' });
+    const dr = assessDisasterRecovery(mapComponents(okAll()), now, { restore: failed });
+    expect(dr.ready).toBe(false);
+    expect(dr.missing).toEqual([{ code: 'restore_test_failed', message: 'The latest restore test failed.' }]);
+    // the failure comes before the age gap: one reason at a time, the more important one
+    const stale = new Date(now.getTime() - RESTORE_TEST_MAX_AGE_MS - 1).toISOString();
+    expect(assessDisasterRecovery(mapComponents({ ...okAll(), restore_test: piece('ok', stale) }), now, { restore: failed }).missing.map((m) => m.code)).toEqual(['restore_test_failed']);
+    // an ok result, an inconclusive attempt (ok is null) or no result at all do not block anything
+    for (const ok of [true, null, undefined]) expect(assessDisasterRecovery(mapComponents(okAll()), now, { restore: { source: 'offsite', ok } }).ready, String(ok)).toBe(true);
+    // the same failure agrees with the alert: restoreTestFailed says so for the manifest the panel is built from
+    expect(restoreTestFailed(manifest({ last_restore_test: { status: 'error', outcome: 'failed', source: 'offsite' } }))).toBe(true);
+  });
+
   it('po cofnięciu kontenera obok starego wpisu offsite jest świeże google_drive i to ono żyje (nowszy last_ok_utc); remis i brak czasu zostają przy offsite', () => {
     const old = new Date(now.getTime() - 30 * 60 * 60 * 1000).toISOString();
     const offsiteOf = (components: Record<string, unknown>) => mapComponents(components).find((c) => c.code === 'offsite')!;
