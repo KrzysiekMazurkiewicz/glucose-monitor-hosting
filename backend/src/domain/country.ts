@@ -37,10 +37,18 @@ export function isCountryCode(value: unknown): value is string {
   return typeof value === 'string' && COUNTRY_CODES.has(value);
 }
 
-/** Trims, upper-cases, maps `UK` to `GB`, and returns the code only when it is a country (see COUNTRY_CODES); anything else is null. */
+/**
+ * Two ASCII letters and nothing else. The shape is checked BEFORE the case is changed: `toUpperCase` turns `ß` into SS, `ﬁ` into FI, `ıt` into IT and
+ * `ſk` into SK, which are countries, so a single letter or a look-alike would otherwise pass for one.
+ */
+const TWO_LETTERS = /^[A-Za-z]{2}$/;
+
+/** Trims, checks the shape, upper-cases, maps `UK` to `GB`, and returns the code only when it is a country (see COUNTRY_CODES); anything else is null. */
 export function normalizeCountry(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  const code = raw.trim().toUpperCase();
+  const trimmed = raw.trim();
+  if (!TWO_LETTERS.test(trimmed)) return null;
+  const code = trimmed.toUpperCase();
   const iso = ALIASES[code] ?? code;
   return COUNTRY_CODES.has(iso) ? iso : null;
 }
@@ -55,7 +63,7 @@ export interface CountryHint {
 function regionOfTag(tag: string): string | null {
   for (const part of tag.split(/[-_]/).slice(1)) {
     if (part.length === 1) return null; // singleton: an extension or private use starts, no region follows
-    if (/^[A-Za-z]{2}$/.test(part)) return part;
+    if (TWO_LETTERS.test(part)) return part;
   }
   return null;
 }

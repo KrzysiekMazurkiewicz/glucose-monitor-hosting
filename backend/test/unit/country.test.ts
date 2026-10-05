@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { countryHint, isCountryCode, normalizeCountry } from '../../src/domain/country.js';
 import { suggestCurrency } from '../../src/services/plans.js';
@@ -32,6 +33,12 @@ describe('normalizeCountry', () => {
 
   it('rejects what is not a country: XX (unknown), T1 (Tor), ZZ, EU, UN and the legacy proxy codes', () => {
     for (const code of ['XX', 'T1', 'ZZ', 'EU', 'UN', 'A1', 'A2', 'O1', 'QQ', 'AN', 'YU', 'EL']) expect(normalizeCountry(code), code).toBeNull();
+  });
+
+  it('rejects letters outside ASCII whose upper case is a country: ß (SS), ﬁ (FI), ıt (IT), ſk (SK), and look-alikes', () => {
+    // toUpperCase alone would let each of them through as South Sudan, Finland, Italy and Slovakia
+    for (const value of ['ß', 'ﬁ', 'ıt', 'ſk', 'ſs', 'ＰＬ', 'pł', 'ük', 'p\u0307l']) expect(normalizeCountry(value), value).toBeNull();
+    expect(normalizeCountry('\u00A0pl\u00A0')).toBe('PL'); // surrounding white space, also the non-breaking one, is trimmed
   });
 
   it('rejects anything that is not exactly two letters, and values that are not text', () => {
@@ -86,10 +93,37 @@ describe('countryHint', () => {
     for (const acceptLanguage of ['pl', 'pl,en;q=0.5', 'de', '*', 'en-x-private', '']) expect(countryHint({ acceptLanguage }), acceptLanguage).toEqual({ country: null, source: null });
   });
 
+  it('a header with letters outside ASCII is no country (the region subtag is read as ASCII too)', () => {
+    expect(countryHint({ cfIpCountry: 'ß' })).toEqual({ country: null, source: null });
+    expect(countryHint({ cfIpCountry: 'ﬁ', acceptLanguage: 'en-ſk' })).toEqual({ country: null, source: null });
+  });
+
   it('no headers, or only junk, is no hint', () => {
     expect(countryHint({})).toEqual({ country: null, source: null });
     expect(countryHint({ cfIpCountry: 'XX', acceptLanguage: 'en' })).toEqual({ country: null, source: null });
     expect(countryHint({ cfIpCountry: 'ZZ', acceptLanguage: ';;,,--' })).toEqual({ country: null, source: null });
+  });
+});
+
+/** the string literals of `const COUNTRY_CODES = ( 'AD AE …' + '…' ).split(' ')` in a source file, as the list they spell */
+const codesIn = (file: URL): string[] => {
+  const text = readFileSync(file, 'utf8');
+  const start = text.indexOf('const COUNTRY_CODES');
+  const block = text.slice(start, text.indexOf(".split(' ')", start));
+  return [...block.matchAll(/'([A-Z ]+)'/g)].map((m) => m[1]!).join('').split(' ').filter(Boolean);
+};
+
+describe('the list of countries in the backend and in the front', () => {
+  const backend = codesIn(new URL('../../src/domain/country.ts', import.meta.url));
+  const front = codesIn(new URL('../../../app/src/lib/countries.ts', import.meta.url));
+
+  it('is read from the source as the 250 codes the module accepts (so the comparison below compares the real lists)', () => {
+    expect(backend).toHaveLength(250);
+    expect([...backend].sort()).toEqual(accepted().sort());
+  });
+
+  it('is the same in app/src/lib/countries.ts, code by code and in the same order: the form offers exactly what the server accepts', () => {
+    expect(front).toEqual(backend);
   });
 });
 

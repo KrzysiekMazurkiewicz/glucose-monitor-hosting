@@ -110,7 +110,7 @@ describe('POST /v1/signup with a country', () => {
 
   it('a value that is not a country is 422 validation_error on the field `country`, and no account is created', async () => {
     const before = await n('SELECT count(*) AS n FROM accounts');
-    for (const country of ['ZZ', 'XX', 'T1', 'EU', 'UN', 'Poland', 'P', '', 12, null, ['PL']]) {
+    for (const country of ['ZZ', 'XX', 'T1', 'EU', 'UN', 'Poland', 'P', '', 'ß', 'ﬁ', 'uſ', 12, null, ['PL']]) {
       const r = await signupWith({ country });
       expect(r.status, String(country)).toBe(422);
       expect(r.json.code).toBe('validation_error');
@@ -205,7 +205,7 @@ describe('PUT /v1/me/country: who may set the country, and when', () => {
   it('reads UK as GB; anything that is not a country, a missing body and an unknown field are 422', async () => {
     const u = await h.signup();
     expect((await put(u.token, 'uk')).json).toEqual({ country: 'GB' });
-    for (const country of ['ZZ', 'XX', 'T1', 'EU', 'Poland', '', 5, null]) {
+    for (const country of ['ZZ', 'XX', 'T1', 'EU', 'Poland', '', 'ß', 'uſ', 5, null]) {
       const r = await put(u.token, country);
       expect(r.status, String(country)).toBe(422);
       expect(r.json.errors[0]).toMatchObject({ field: 'country' });

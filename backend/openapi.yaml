@@ -3171,7 +3171,7 @@ components:
     CountryInput:
       type: string
       maxLength: 8
-      description: 'Kraj: kod ISO 3166-1 alfa-2 (wielkość liter bez znaczenia; `UK` jest czytane jako `GB`). Kod, który nie jest krajem (`XX`, `T1`, `ZZ`, `EU`, ...), to 422 `validation_error` na polu. W odpowiedziach zawsze wielkie litery (`CountryCode`).'
+      description: 'Kraj: kod ISO 3166-1 alfa-2 (dokładnie dwie litery ASCII po przycięciu spacji, wielkość liter bez znaczenia; `UK` jest czytane jako `GB`; litery spoza ASCII, np. `ß`, to nie kraj). Kod, który nie jest krajem (`XX`, `T1`, `ZZ`, `EU`, ...), to 422 `validation_error` na polu. W odpowiedziach zawsze wielkie litery (`CountryCode`).'
     CountryRequest:
       type: object
       required: [country]
