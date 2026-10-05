@@ -7,7 +7,8 @@ import { readJson, session, writeJson } from '@/lib/storage';
  * read that header itself). The app shell asks once per page load for the market of the footer disclaimer and the landing page and reuses
  * the answer for five minutes, in memory and in sessionStorage (`gh-country-hint`, gone with the tab), so a reload or the next page within
  * that time asks nobody. Nothing is stored on the server and nothing outlives the tab; it is only a suggestion, the visitor's own choice
- * (`gh-country`) always wins. The wizard keeps its own request for the order form (WizardContext).
+ * (`gh-country`) always wins. The order wizard pre-fills its country field through the same function (WizardContext), so the shell and the
+ * wizard share one request and one answer.
  */
 export const COUNTRY_HINT_KEY = 'gh-country-hint';
 export const COUNTRY_HINT_TTL_MS = 5 * 60_000;

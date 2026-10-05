@@ -1,12 +1,14 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
 import { afterEach } from 'vitest';
+import { clearCountryHint } from '@/features/landing/countryHint';
 import { clearCachedPlans } from '@/features/pricing/plansCache';
 
-// the catalogue cache is module-level state (a visit within 5 minutes needs no request): every test starts from nothing, as every page load does
+// the catalogue and the country hint are cached in module state (a visit within 5 minutes needs no request): every test starts from nothing, as every page load does
 afterEach(() => {
   cleanup();
   clearCachedPlans();
+  clearCountryHint();
 });
 
 // jsdom gaps

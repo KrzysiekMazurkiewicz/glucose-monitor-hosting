@@ -400,6 +400,19 @@ describe('one market for the whole shell: the landing page, the migration page a
     expect(JSON.parse(window.sessionStorage.getItem(COUNTRY_HINT_KEY) ?? 'null')).toMatchObject({ country: 'DE' });
   });
 
+  it('the order wizard and the app shell share the one country-hint request: /order/1 asks once, and a page opened within five minutes asks nobody', async () => {
+    const api = makeApi();
+    const asked = hint(api, 'DE');
+    renderApp('/order/1', api);
+    const select = (await screen.findByLabelText('Country')) as HTMLSelectElement;
+    await waitFor(() => expect(select).toHaveValue('DE')); // the wizard pre-fills its field from the hint
+    expect(asked).toHaveBeenCalledTimes(1); // and the shell made no request of its own
+    cleanup();
+    renderApp('/', api);
+    await waitFor(() => expect(document.querySelector('section[data-market="DE"]')).not.toBeNull()); // the shell's market from the same answer
+    expect(asked).toHaveBeenCalledTimes(1);
+  });
+
   it('a country hint that cannot be had changes nothing and shows nothing: the page stays the generic EU market, with no error', async () => {
     browser('en-GB', 'en');
     const api = makeApi();
