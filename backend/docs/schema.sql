@@ -1729,6 +1729,9 @@ INSERT INTO alert_channels (recipient_id, kind, address, priority, verified_at, 
 -- 3) reguła: które kanały dostają ten alarm. NULL = domyślne z definicji reguły (services/alerts.ts RULE_DEFS), jak dotąd telegram.
 ALTER TABLE alert_rules ADD COLUMN IF NOT EXISTS sms boolean;
 ALTER TABLE alert_rules ADD COLUMN IF NOT EXISTS push boolean;
+-- reguły, które klient zostawił bez żadnego kanału (Telegram i e-mail wyłączone), zostają bez kanału: domyślne push / SMS nowych kolumn nie ożywiają ich
+-- (inaczej każdy taki epizod zapisywałby w historii alarm „skipped”). Idempotentne: po pierwszym uruchomieniu sms / push nie są już NULL.
+UPDATE alert_rules SET sms = false, push = false WHERE sms IS NULL AND push IS NULL AND NOT telegram AND NOT email;
 ALTER TABLE alert_log ADD COLUMN IF NOT EXISTS sms boolean NOT NULL DEFAULT false;
 ALTER TABLE alert_log ADD COLUMN IF NOT EXISTS push boolean NOT NULL DEFAULT false;
 

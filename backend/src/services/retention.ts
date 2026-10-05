@@ -32,7 +32,8 @@ export async function eraseAccount(tx: Queryable, accountId: string, now: Date):
     [accountId, `deleted+${accountId}@invalid.local`, now],
   );
   await tx.query('DELETE FROM magic_links WHERE account_id=$1', [accountId]);
-  await tx.query('DELETE FROM alert_recipients WHERE account_id=$1', [accountId]); // czaty Telegrama rodziny
+  await tx.query('DELETE FROM alert_recipients WHERE account_id=$1', [accountId]); // odbiorcy rodziny z kanałami (Telegram, SMS, push, e-mail – kaskadowo alert_channels)
+  await tx.query('DELETE FROM alert_deliveries WHERE account_id=$1', [accountId]); // doręczenia alarmów: imiona odbiorców i koszt SMS (P15)
   await tx.query('DELETE FROM telegram_link_codes WHERE account_id=$1', [accountId]);
   await tx.query('DELETE FROM onboarding_state WHERE account_id=$1', [accountId]); // lista pierwszych kroków (stan interfejsu konta)
   await tx.query('DELETE FROM push_subscriptions WHERE account_id=$1', [accountId]); // subskrypcje push urządzeń
@@ -62,6 +63,8 @@ const BATCH = 1000;
 const MAX_BATCHES = 20;
 /** wygasłe linki logowania zostają tyle dni (statystyki panelu admina liczą 7 dni wstecz) */
 const LINK_KEEP_DAYS = 30;
+/** odpowiedzi SMS od odbiorców alarmów (numer + treść) zostają tyle dni; potem znikają (alerts.ts handleSmsInbound czyści je też przy kolejnym SMS-ie) */
+const SMS_INBOUND_KEEP_DAYS = 30;
 /** wygasłe linki Udostępniania zostają tyle dni po expires_at; dawniej kasował je GET /v1/me/share */
 const SHARE_LINK_KEEP_DAYS = 30;
 
@@ -87,6 +90,7 @@ const before = (now: Date, days: number) => new Date(now.getTime() - days * DAY_
  *    i zakończone aktywacje trybów (alert_mode_activations) starsze niż ALERT_LOG_RETENTION_DAYS,
  *  - audit_log starszy niż AUDIT_LOG_RETENTION_DAYS (payments nie są ruszane),
  *  - zużyte / wygasłe linki logowania i kody Telegrama,
+ *  - odpowiedzi SMS (numer nadawcy i treść „1” / „2”) starsze niż 30 dni (dedupe webhooków Twilio potrzebuje godzin; P15),
  *  - wygasłe linki Udostępniania (30 dni po expires_at; GET /v1/me/share ich nie kasuje),
  *  - jawne tokeny linków szkolnych sprzed migracji 021 (szyfruje je, nie kasuje).
  */
@@ -115,6 +119,8 @@ export async function runRetention(ctx: Ctx): Promise<RetentionReport> {
     `SELECT token_hash FROM magic_links WHERE expires_at < $1 LIMIT $2`, before(now, LINK_KEEP_DAYS));
   rep.telegramCodes = await deleteBatched(ctx, 'telegram_link_codes', 'code',
     `SELECT code FROM telegram_link_codes WHERE expires_at < $1 LIMIT $2`, before(now, 1));
+  // numery telefonów odbiorców alarmów: sms_inbound nie ma konta, więc nie znika razem z nim – tylko z wiekiem (bez raportu: to nie jest dana księgowa)
+  await ctx.db.query('DELETE FROM sms_inbound WHERE at < $1', [before(now, SMS_INBOUND_KEEP_DAYS)]);
   rep.shareLinks = await deleteBatched(ctx, 'share_links', 'id',
     `SELECT id FROM share_links WHERE expires_at IS NOT NULL AND expires_at < $1 LIMIT $2`, before(now, SHARE_LINK_KEEP_DAYS));
   rep.schoolTokens = await sealLegacySchoolTokens(ctx);

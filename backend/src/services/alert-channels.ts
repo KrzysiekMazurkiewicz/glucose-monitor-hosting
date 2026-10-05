@@ -275,6 +275,8 @@ export async function confirmDelivery(q: Queryable, alertId: string | number, ch
 
 const TOKEN_TTL_MS = 48 * 3_600_000;
 const b64u = (b: Buffer) => b.toString('base64url');
+/** klucz HMAC tokenów akcji: wyprowadzony z JWT_SECRET z etykietą przeznaczenia, żeby ten sam klucz nie podpisywał dwóch różnych rzeczy (sesje i tokeny akcji) */
+const tokenKey = (secret: string) => createHmac('sha256', secret).update('glucarehub:alert-action:v1').digest();
 
 /**
  * Token „Zajmuję się” / „Drzemka” spoza Telegrama: `v1.<alertId>.<channelId>.<exp>.<hmac>` – HMAC-SHA256 z JWT_SECRET. Niesie tylko id
@@ -284,13 +286,13 @@ const b64u = (b: Buffer) => b.toString('base64url');
 export function actionToken(secret: string, alertId: string | number, channelId: string, now: Date): string {
   const exp = Math.floor((now.getTime() + TOKEN_TTL_MS) / 1000);
   const body = `v1.${alertId}.${channelId}.${exp}`;
-  return `${body}.${b64u(createHmac('sha256', secret).update(body).digest()).slice(0, 32)}`;
+  return `${body}.${b64u(createHmac('sha256', tokenKey(secret)).update(body).digest()).slice(0, 32)}`;
 }
 export function parseActionToken(secret: string, token: string, now: Date): { alertId: string; channelId: string } | null {
   const m = /^v1\.(\d{1,18})\.([0-9a-f-]{36})\.(\d{1,12})\.([A-Za-z0-9_-]{32})$/.exec(token);
   if (!m) return null;
   const body = `v1.${m[1]}.${m[2]}.${m[3]}`;
-  const want = Buffer.from(b64u(createHmac('sha256', secret).update(body).digest()).slice(0, 32));
+  const want = Buffer.from(b64u(createHmac('sha256', tokenKey(secret)).update(body).digest()).slice(0, 32));
   const got = Buffer.from(m[4]!);
   if (want.length !== got.length || !timingSafeEqual(want, got)) return null;
   if (Number(m[3]) * 1000 < now.getTime()) return null;

@@ -541,6 +541,9 @@ export async function updateRecipient(ctx: Ctx, accountId: string, id: string, b
     [id, accountId, b.enabled ?? null, b.name ?? null, b.locale !== undefined, b.locale ?? null, b.units !== undefined, b.units ?? null],
   );
   if (!r.rowCount) throw new ProblemError(404, 'recipient_not_found', 'No such recipient');
+  // „Odcisz” daje kanałom po błędzie trwałym (bot zablokowany, zły numer, wygasły push) kolejną szansę – jak dotąd, gdy odciszony odbiorca
+  // dostawał znów próby wysyłki; bez tego odbiorca wyglądałby na włączonego, a jego jedyny kanał dalej by milczał
+  if (b.enabled === true) await ctx.db.query('UPDATE alert_channels SET enabled=true, failed_at=NULL WHERE recipient_id=$1 AND failed_at IS NOT NULL', [id]);
   return recipientView(ctx, accountId, id);
 }
 
