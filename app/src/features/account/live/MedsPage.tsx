@@ -1,5 +1,5 @@
 import { Download, Info, Pencil, Pill, Plus, Undo2, X } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import { useApi } from '@/api/context';
@@ -81,6 +81,7 @@ export function MedsPage() {
   const [undo, setUndo] = useState<{ id: string; text: string } | null>(null);
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
   const quickKey = useIdempotencyKey();
+  const inFlight = useRef(false);
 
   const range = rangeFor(preset, anchor, tz, custom);
   const rangeOk = typeof range === 'object';
@@ -120,7 +121,9 @@ export function MedsPage() {
   const lastIntakes = data?.lastIntakes ?? {};
 
   async function quickSave(m: MedicationDto) {
-    if (busyMed) return;
+    // a ref, not the state: two clicks in a row can arrive before the button is re-rendered as disabled
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusyMed(m.id);
     setProblem(null);
     try {
@@ -131,6 +134,7 @@ export function MedsPage() {
     } catch (e) {
       setProblem(toProblem(e));
     }
+    inFlight.current = false;
     setBusyMed(null);
   }
 

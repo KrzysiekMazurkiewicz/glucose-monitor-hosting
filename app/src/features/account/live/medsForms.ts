@@ -26,7 +26,9 @@ function ruleText(i: RuleIssue, err: Err, lang: string): string {
 }
 
 function doseText(i: RuleIssue, unit: MedUnit, err: Err, lang: string, units: UnitLabels): string {
-  return i.code === 'decimals' ? err.doseDecimals : fill(err.dose, { max: fmtNum(DOSE_MAX[unit], lang, 0), unit: units[unit] });
+  if (i.code === 'decimals') return err.doseDecimals;
+  // the unit labels "j." and "tabl." end with a dot of their own: do not print the sentence's dot twice
+  return fill(err.dose, { max: fmtNum(DOSE_MAX[unit], lang, 0), unit: units[unit] }).replace(/\.\.$/, '.');
 }
 
 /** "YYYY-MM-DDTHH:mm" on the wall clock of the person → the UTC instant, or the message for the field */
