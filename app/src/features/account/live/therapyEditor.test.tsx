@@ -71,6 +71,11 @@ async function openEditor(profile: TherapyProfileDto) {
 const inputs = (ed: HTMLElement, testId: string) => within(within(ed).getByTestId(testId)).getAllByRole('textbox');
 
 describe('Therapy profile editor: values that were not touched are saved as they came', () => {
+  it('the screen says it is not a medical device, also with the editor open', async () => {
+    await openEditor(MMOL_PROFILE);
+    expect(screen.getByTestId('medical-notice')).toHaveTextContent('Not a medical device.');
+  }, TEST_TIMEOUT);
+
   it('mmol/L: Save without editing sends the profile exactly as the API gave it (100 stays 100, ISF 50 stays 50)', async () => {
     const { ed, save } = await openEditor(MMOL_PROFILE);
     // what the person sees is rounded

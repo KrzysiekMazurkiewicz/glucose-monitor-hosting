@@ -6,6 +6,7 @@ import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
 import type { ProblemDetails, ShiftCellDto, ShiftsDto, ShiftsInput, ShiftSlot } from '@/api/types';
 import { useLive } from '@/components/Live';
+import { MedicalNotice } from '@/components/MedicalNotice';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -57,6 +58,7 @@ export function ShiftsPage() {
           <PageHeading title={S.title} className="m-0! text-[2rem] font-extrabold tracking-[-0.035em]" />
           <p className="m-0 max-w-[720px] text-[0.9rem] leading-relaxed text-muted">{S.lead}</p>
         </div>
+        <MedicalNotice />
         {data.status === 'error' && !d ? <ProblemAlert problem={data.error} onRetry={data.reload} /> : null}
         {!d && data.status === 'loading' ? <Skeleton className="h-96 w-full rounded-xl" /> : null}
         {d && !ready ? (

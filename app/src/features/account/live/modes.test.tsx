@@ -36,6 +36,7 @@ describe('Modes screen (/dashboard/modes)', () => {
     renderApp('/dashboard/modes', makeApi((db) => seedCustomer(db)));
     expect(await screen.findByTestId('modes')).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Tryby');
+    expect(screen.getByTestId('medical-notice')).toHaveTextContent('To nie wyrób medyczny.');
     const safety = screen.getByTestId('modes-safety');
     expect(safety).toHaveTextContent('Zmienia tylko próg „Niski cukier”, próg „Wysoki cukier” i drzemkę tych dwóch alarmów.');
     expect(safety).toHaveTextContent('Nigdy go nie obniży.');
