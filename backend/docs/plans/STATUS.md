@@ -1,4 +1,4 @@
-# STATUS (5.10.2026, ok. 11:00) — wznowienie pracy po kompaktowaniu
+# STATUS (5.10.2026, ok. 11:30) — wznowienie pracy po kompaktowaniu
 
 Ten plik opisuje, gdzie jesteśmy i co robić dalej. Odpowiedzi do właściciela zawsze po polsku.
 
@@ -41,6 +41,7 @@ Po „ok”: faza A (A1 037 → A2 kraj konta → B i D po A1 → C po 038), oso
 ## 6. Zadania 3 i 4: i18n (P16) i jednostka glikemii (plany zbiorcze GOTOWE, czekają na „ok” właściciela)
 - Plany zbiorcze w repo: `zbiorczy-i18n.md` (16 decyzji z rekomendacjami) i `zbiorczy-jednostki.md` (9 decyzji). Zawierają rozstrzygnięcia lidera (pierwszeństwo przed planami agentów): jeden backendowy moduł i18n; formatery glikemii w warstwie i18n (backend `i18n/format.ts`, front `lib/locale/formats.ts`) wołające moduły liczb jednostek; trasa `GET/PUT /v1/me/locale` (nie PATCH); jeden rejestr języków `languages.ts`; jedna wtyczka ESLint; bez `dateOrder`; wspólne wektory w `qa/contract/vectors/{locale,units}.json`; API jednostki `GET/PUT /v1/me/units` (kontrakt backendu); checkout zostaje z progami w wybranej jednostce przez adapter; `fast_drop` krok 0,05; UB1 (moduł liczb) startuje pierwszy, równolegle do regionów.
 - Najważniejsze do powiedzenia właścicielowi: (1) współczynnik 18,01559 (Nightscout, rek. lidera) vs 18,0182 ze zlecenia (100 mg/dL: 5,5 vs 5,6); (2) błąd istniejący na stagingu: edytor profilu terapii w mmol/L cicho zmienia cele i ISF (100→101, 50→50,4), zweryfikowany w kodzie, proponowany hotfix UF0 po jego „tak”; (3) domyślne progi nowych osób 54/70/180/250 zamiast 55/80/180/260 (zmiana zachowania alarmów, jego decyzja); (4) ekrany Dziś, Leki, Tryby, Dyżury bez własnego zastrzeżenia „nie wyrób medyczny”; (5) od niego potrzebny obraz OG 1200×630 i koszt tłumacza dla komunikatów `safety`; (6) DE: strona publiczna kompletna, panel ma 426 zdań po angielsku, backend wysyła DE po angielsku.
+- `zbiorczy-i18n.md` uwzględnia korekty planistów z 10:50–10:55 (plany i18n uzgodnione między sobą): układ backendu `catalog/<język>.json` + `msg()` zamiast mojego wcześniejszego `tr()`, globy `legacyAreas.js` zamiast bulk suppressions, statusy języków `source|reviewed|draft|skeleton|planned`, podział kroku silnika na IF1a/IF1b, konwersja `*Text` w dwóch etapach (moduły z mg/dL i konsumenci po krokach frontowych jednostek).
 - Pozostałe numery: migracja 040 jednostki, 041 locale. Nowe zależności tylko w i18n (`i18next-icu`, `intl-messageformat`; backend `intl-messageformat`), po spike’u go/no-go.
 
 ## 7. Uzgodnienia między planami (kontrakty)

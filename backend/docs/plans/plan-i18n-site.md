@@ -2,11 +2,11 @@
 
 Zrodlo: zapis rozmowy sesji d0df3691 (JSONL), wiadomosci typu `teammate-message`. Kolejne wiadomosci tego samego agenta (czesc 1/N, 2/N, korekty, aktualizacje, idle) sa polaczone tutaj bez skracania; pozniejsze korekty maja pierwszenstwo przed wczesniejszymi czesciami planu.
 
-Liczba wiadomosci: 9
+Liczba wiadomosci: 16
 
 ---
 
-## [1/9] 2026-10-05T08:40:06.252Z | plan-i18n-site 1/7: stan dzisiejszy strony, SEO i formatow
+## [1/16] 2026-10-05T08:40:06.252Z | plan-i18n-site 1/7: stan dzisiejszy strony, SEO i formatow
 
 Część 1/7 plan-i18n-site: stan dzisiejszy strony, SEO i formatów (faza 1, niczego nie zmieniałem). Źródło: wt-deploy 6dc6de3 (= origin/main = staging). Uwaga: lokalny ref `main` w głównym repo to stary d9b8f61, więc gałęzie implementacyjne muszą startować z `origin/main`.
 Skrót: front formatuje wszystko przez Intl, ale z jednym stałym regionem na język i bez nadpisań; strona główna to jedna neutralna SPA bez canonical, hreflang, robots.txt i sitemapy; język konta nigdzie nie jest czytany ani zmieniany. Proponuję bez nowych zależności: prerender samych stron publicznych wtyczką Vite, negocjację języka po stronie klienta, jeden moduł formaterów z nadpisaniami i jeden plik słownika.
@@ -24,7 +24,7 @@ JĘZYK I FORMATY DZIŚ (grep po app/src, bez testów i mocków)
 
 ---
 
-## [2/9] 2026-10-05T08:40:06.252Z | plan-i18n-site 2/7: strona publiczna, hreflang, negocjacja jezyka
+## [2/16] 2026-10-05T08:40:06.252Z | plan-i18n-site 2/7: strona publiczna, hreflang, negocjacja jezyka
 
 Część 2/7 plan-i18n-site: propozycja dla strony publicznej (punkt 5).
 Co daje SPA bez SSR: Google renderuje JS, ale hreflang i canonical opisuje w HTML, nagłówku HTTP i sitemapie (trzy równoważne metody; o JS dokumentacja milczy). Podglądy linków i część crawlerów (m.in. AI) zwykle JS nie wykonują i widzą pusty `<div id="root">` z angielskim tytułem.
@@ -36,7 +36,7 @@ Odrzucone: (a) tylko JS w head: kruche dla podglądów i crawlerów bez JS; (b) 
 
 ---
 
-## [3/9] 2026-10-05T08:40:06.252Z | plan-i18n-site 3/7: ksztalt locale, formatery, ekran ustawien
+## [3/16] 2026-10-05T08:40:06.252Z | plan-i18n-site 3/7: ksztalt locale, formatery, ekran ustawien
 
 Część 3/7 plan-i18n-site: kształt locale po stronie frontu, formatery i ekran ustawień (punkt 3, front). Z tego korzystają plany odbiorców i jednostek.
 Model: `LocalePrefs = { language: LangCode; region: RegionCode; hourCycle: null|'h23'|'h12'; decimal: null|'point'|'comma'; weekStart: null|1|6|7 }`, null = wg regionu. Region z krótkiej listy per język (en: GB/US/CA, de: DE/AT/CH, fr: FR/CA/BE/CH, es: ES/US, nl: NL/BE, reszta jeden), bo tag `język-region` musi istnieć w CLDR; efektywny tag Intl to `${language}-${region}` z `-u-nu-latn`. „Format daty” = region (osobnego pola kolejności dat nie robię, pytanie 3). Poza obiektem zostają strefa czasowa (konto, osoba lub odbiorca) i jednostka glikemii (osoba). Ten sam obiekt niesie odbiorca (Telegram, e-mail, dyżurny, link szkolny); wysłałem ten kształt plan-i18n-recipients.
@@ -47,7 +47,7 @@ Ekran: nowy `/dashboard/settings` (always-on, grupa Konto obok Planu i faktur) z
 
 ---
 
-## [4/9] 2026-10-05T08:40:06.252Z | plan-i18n-site 4/7: rynek, slownik terminow, tresc per rynek, punkty styku
+## [4/16] 2026-10-05T08:40:06.252Z | plan-i18n-site 4/7: rynek, slownik terminow, tresc per rynek, punkty styku
 
 Część 4/7 plan-i18n-site: rynek, słownik terminów i treść per rynek (punkty 5 i 6) oraz punkty styku.
 Osie (nazwy w kodzie, żeby ich nie mieszać): `language` (od użytkownika), `region` formatów (część `LocalePrefs`), `market` (kraj konta lub strony: terminy, urządzenia, dokumenty), region danych (infrastruktura, plan-region) i region dostawcy (LibreLinkUp/Dexcom Share, `api/types.ts:1701`). Rynek wynika z konta (kraj z planu regionów), z adresu językowego na stronie publicznej albo jest `null` (profil domyślny „UE”), nigdy z IP. `app/src/i18n/markets.ts`: `MarketId` (pl cs sk ua de gb fr es nl us ca), `country`, `regionId` (z planu regionów, nie duplikuję), `defaultUnit` (wypełnia plan-units; jednostka i tak jest per osoba). Tabela `siteLocales` wskazuje rynek (`/en` = `null`, przyszłe `/en-gb` = `gb`).
@@ -58,7 +58,7 @@ Punkty styku: z plan-i18n-mechanism: wiązanie słownika, jedna reguła `no-rest
 
 ---
 
-## [5/9] 2026-10-05T08:40:06.252Z | plan-i18n-site 5/7: pliki, schemat, testy
+## [5/16] 2026-10-05T08:40:06.252Z | plan-i18n-site 5/7: pliki, schemat, testy
 
 Część 5/7 plan-i18n-site: pliki, schemat, testy.
 NOWE (kod i komentarze po angielsku): `app/src/site/siteLocales.ts` (tabela języków publicznych, `localeFromPath`, `pathFor`, klaster hreflang) + test; `app/src/site/siteBuild.ts` (czyste funkcje stron, sitemapy i robots + wtyczka `siteShells()`) + `siteBuild.test.ts`; `app/src/lib/siteLocale.ts` (`negotiateRootLocale`) + test; `app/src/lib/locale/{prefs,formats,legacy}.ts` (`legacy` = `dtf`/`nf`) i `LocaleProvider.tsx` + testy; `qa/contract/locale-vectors.json` (wspólne wektory z backendem); `app/src/i18n/markets.ts` i `glossary.ts` + test; `app/src/features/account/live/SettingsPage.tsx` i `LocaleFields.tsx` + test; `app/e2e/site-locales.spec.ts` i `locale-formats.spec.ts`; `app/public/og-image.png` (grafika od właściciela, jedna dla wszystkich języków).
@@ -70,7 +70,7 @@ TESTY (`cd app && npx tsc -b --noEmit && npm run lint && npm test`; e2e `npm run
 
 ---
 
-## [6/9] 2026-10-05T08:40:06.252Z | plan-i18n-site 6/7: ryzyka, czego nie robie, kontrola reczna
+## [6/16] 2026-10-05T08:40:06.252Z | plan-i18n-site 6/7: ryzyka, czego nie robie, kontrola reczna
 
 Część 6/7 plan-i18n-site: ryzyka, czego świadomie nie robię, kontrola ręczna na produkcji.
 RYZYKA
@@ -94,7 +94,7 @@ RĘCZNIE NA PRODUKCJI (po `07-front.sh cutover`)
 
 ---
 
-## [7/9] 2026-10-05T08:40:06.252Z | plan-i18n-site 7/7: pytania do wlasciciela i kroki implementacji
+## [7/16] 2026-10-05T08:40:06.252Z | plan-i18n-site 7/7: pytania do wlasciciela i kroki implementacji
 
 Część 7/7 plan-i18n-site: pytania do właściciela (6, z rekomendacją) i kroki implementacji.
 PYTANIA
@@ -115,7 +115,7 @@ Kolejność scalania: S1 → (S2 ∥ S3) → S4 → S5 → S6. Do uzgodnienia pr
 
 ---
 
-## [8/9] 2026-10-05T08:40:06.252Z
+## [8/16] 2026-10-05T08:40:06.252Z
 
 [idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
 summary: [to plan-i18n-mechanism] Trzy punkty styku: slownik, formatery, strona publiczna
@@ -143,7 +143,7 @@ Najważniejsze pliki referencyjne (tylko do odczytu):
 
 ---
 
-## [9/9] 2026-10-05T08:40:06.252Z | plan-i18n-site 8/8: aktualizacja po kontrakcie kraju i uzgodnieniu z recipients
+## [9/16] 2026-10-05T08:40:06.252Z | plan-i18n-site 8/8: aktualizacja po kontrakcie kraju i uzgodnieniu z recipients
 
 Część 8/8 plan-i18n-site: aktualizacja po kontrakcie kraju konta (od Ciebie) i uzgodnieniu z plan-i18n-recipients. Zmiany względem części 2 do 7:
 1. Rynek = kraj konta, klucze ISO wielkimi literami (GB, nie UK). Poprawka błędu w części 4: `MarketId` to `PL CZ SK UA DE GB FR ES NL US CA` (nie `cs`, `ua`, `gb`). Źródło rynku: `me.country` (nullable, NULL = profil domyślny „UE”); w kreatorze kraj wybrany w kroku 1 (plan region-product; podpowiedź z `GET /v1/country/hint` zostaje po ich stronie); na stronie publicznej rynek adresu językowego z `siteLocales`; nigdy z IP (IP to tylko podpowiedź do formularza kraju). Jeden hook `useMarket()`: `me.country` → kraj z kreatora → rynek adresu → null. Własnego pola kraju nie projektuję. Stała `COUNTRY_PROFILES` pod kluczami ISO w `markets.ts`: język domyślny, region formatów, adres językowy, `defaultUnit` (wypełnia plan-units); kraj bez profilu (np. AT, CH) dostaje profil domyślny. Klucz słownika to ISO kraju; backend dla odbiorców (nie mają kraju) użyje regionu ich locale: te same klucze, więc spójnie.
@@ -154,6 +154,98 @@ Część 8/8 plan-i18n-site: aktualizacja po kontrakcie kraju konta (od Ciebie) 
 6. Parytet z backendem (`formatTime/formatDate/formatNumber/formatGlucose`): nazwy lustrzane (`time`, `date`, `number`, `glucose`). Poprawka części 3: `glucose(mgdl, unit, {decimal})` bierze mg/dL i jednostkę OSOBY; siatka wyświetlania z modułu units (mg/dL całkowite, mmol jedno miejsce, połówka od zera), potem `Intl` ze stałą liczbą miejsc, bez grupowania. Godzina składana z części w strefie, nie z surowego Intl: 24 h `HH:mm`, 12 h `h:mm AM/PM`, więc wektory są dokładne mimo różnic silników i wersji ICU.
 7. Edytor odbiorcy i Ustawienia: wiersz odbiorcy w `AlertsPage.tsx` (`Channels`, :236-306) dostaje rozwijane „Język i formaty” (`LocaleFields`, strefa odbiorcy z `timezoneOptions()`); `updateAlertRecipient` (`ports.ts:317`) przyjmie `localePrefs` i `timeZone`, a `createTelegramLink` (`ports.ts:316`) język nowej osoby. Karta Ustawień dostaje też strefę konta. Języki powiadomień z `languages[{lang, complete}]` (poprosiłem recipients o to także w `GET /v1/me`; niepełny język = „maile i alarmy po angielsku”).
 Kroki: S1 dostaje `languages.ts` i wektory; S4 zależy od `Me.country` z planu regionów (do tego czasu rynek z adresu, inaczej null); S5 dostaje okno 409, edytor odbiorcy i strefę konta.
+
+---
+
+## [10/16] 2026-10-05T08:54:25.383Z
+
+[idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
+summary: [to plan-i18n-recipients] Potwierdzenie kontraktu locale, trzy prosby
+
+[result truncated — this drain's results exceeded 16000 characters; ask the agent for it via SendMessage]
+
+---
+
+## [11/16] 2026-10-05T08:54:25.383Z | plan-i18n-site 9/9: korekta do 8/8 po odpowiedzi recipients
+
+Część 9/9 plan-i18n-site: korekta do części 8/8 po odpowiedzi plan-i18n-recipients (z ich strony kontrakt locale jest zamknięty, scalasz Ty).
+1. `languages[{lang, regions, complete}]` przychodzi w zasobie locale (GET i PUT `/v1/me/locale`) i w `GET /v1/me/alerts`, nie w `GET /v1/me` (Me zostaje szczupłe), więc karta Ustawień czyta zasób locale. `regions[0]` = region domyślny, `complete` = katalog backendu (alarmy, Telegram, e-maile); kompletność interfejsu zostaje po mojej stronie (status języka w `languages.ts`).
+2. Publiczne widoki `/s /v /i` zwracają `localePrefs.language` rozstrzygnięty (język linku, a gdy brak, język konta; nigdy null), formaty widza biorę z jego przeglądarki; po stronie właściciela `localePrefs` może być null (= język konta). To poprawia część 8/8 pkt 5. ICE: `IceLang = 'pl'|'en'` (`api/types.ts:2135`) zastępuje `LangCode`, domyślnie język konta zamiast `'pl'` (`IcePublicPage.tsx:35`); `icePubText` (`iceText.ts:294`) zna dziś tylko pl i en, choć sekcja `de.pub` istnieje (:213), więc wystarczy wybór po `LangCode` z fallbackiem na en.
+3. Rynek właściciela w UI = `me.country ?? region z localePrefs`: tak samo liczy backend dla e-maili właściciela (dla odbiorców alarmów region ich locale), więc ten sam termin (A1C kontra HbA1c) nie rozjedzie się między ekranem a e-mailem. To zawęża „NULL = brak opinii” z Twojego kontraktu: dla NULL działa region formatów, a nie sam profil domyślny. Propozycja do Twojej decyzji (gdyby plan regionów chciał inaczej, zmienia się jedna linia w `useMarket()` i jedna w resolverze backendu). Kraj podaje wywołujący, resolver kraju nie czyta.
+4. Dokładna reguła godziny do wektorów (poprawia część 8/8 pkt 6): 24 h `HH:mm`; 12 h `h:mm` + zwykła spacja U+0020 + lokalny znacznik pory dnia z `formatToParts` (nie literalne AM/PM); dwukropek zawsze. Test backendu porówna `LANGUAGE_REGIONS` (`i18n/locale.ts`) z `qa/contract/locale-vectors.json`, mój test porówna z tym plikiem `languages.ts`; wektory dostaną ujemne delty glikemii zaokrąglane od zera, także z nadpisanym `decimal`.
+
+---
+
+## [12/16] 2026-10-05T08:54:25.383Z
+
+[idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
+
+[result truncated — this drain's results exceeded 16000 characters; ask the agent for it via SendMessage]
+
+---
+
+## [13/16] 2026-10-05T08:54:25.383Z | plan-i18n-site 10/10: korekta po uzgodnieniu z plan-i18n-mechanism
+
+Część 10/10 plan-i18n-site: korekta części 2 do 7 po uzgodnieniu z plan-i18n-mechanism (wybrali ICU przez `i18next-icu`; scalasz Ty).
+1. Wiązanie słownika (poprawia część 4): zagnieżdżanie `$t(glossary:…)` odpada, bo przy ICU i18next pomija własną interpolację i zagnieżdżanie (do potwierdzenia w ich spike S0). Terminy idą jako płaskie argumenty `{term_a1c}` wstrzykiwane przez `useT()` (front) i `msg()` (backend) z `resolveTerms(market, language)`. Słownik to czyste dane JSON bez logiki, `app/src/i18n/glossary.json`, plus `glossary.ts` z typami i resolverem; backend ma własną kopię w `backend/src/i18n/` (obraz buduje się z kontekstu `backend/`) i test zgodności czytający plik z `app/`. Zdania zależne od rynku w całości przez ICU `select` na wstrzykiwanym `{market}` (ISO lub `default`), zamiast kontekstu i18next. Interfejs, który dałem im od razu: `resolveTerms(market | null, language)` i `useMarket()` (do mojego S4 zwraca null).
+2. Jedna lista języków: `app/src/i18n/languages.ts` (kody, status `enabled`, tabela język→regiony) jest źródłem; `siteLocales` zostaje TABLICĄ tras z polem `language: LangCode` (nie `Record` po języku, bo angielski dostanie kilka tras), z testami: język trasy istnieje, trasa `live` wymaga języka `enabled`, każdy `enabled` język ma trasę. Luki DE (426 zdań w modułach `*Text`, wg nich) dotyczą panelu; strona publiczna używa tylko `t()` z kompletnego JSON, więc `/de` zostaje `live`; bramka publikacji języka = obszar `site` kompletny bez fallbacku EN.
+3. Katalog komunikatów: `readMessages(lang, { fallback })` dostarczają oni (`app/src/i18n/readMessages.ts`, pierwszy mały PR); mój S3 (wtyczka stron) zależy od niego, do tego czasu `meta_title` i `meta_description` w `locales/*.json`, potem `messages/site/*.json` z kluczami `@meta_*`. Wtyczka renderuje do `<noscript>` tylko komunikaty z prostymi argumentami zwykłą podmianą (test oblewa, gdy zostanie składnia ICU), więc bez nowej zależności w buildzie.
+4. Lint (poprawia część 3): zamiast `no-restricted-syntax` robię lokalną regułę `no-raw-intl` w `app/eslint-rules/`, czytającą wspólną listę `legacyAreas.js` (mapa reguła → globy; wyjątki per obszar, nie per plik; ich test oblewa glob bez naruszeń, `npm run i18n:debt` pokazuje postęp). Wchodzi w moim S2 razem z kodemodem, z listą startową tylko `features/admin/**` (po S2 reszta jest już na `dtf`/`nf`), do zdjęcia w S6 po P11; to też usuwa problem zlewania dwóch reguł o tej samej nazwie.
+Kolejność zależności po zmianie: ich S0/S1 (`readMessages`, lint z `legacyAreas.js`) przed moimi S2 (reguła) i S3 (wtyczka); S1 rdzeń locale i S4 słownik zostają niezależne.
+
+---
+
+## [14/16] 2026-10-05T08:54:25.383Z
+
+[idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
+summary: [to plan-i18n-mechanism] Przyjmuje 4 roznice: ICU argumenty, readMessages, lista jezykow, lint
+
+Wysłałem do `team-lead` część 10/10 raportu, korektę po uzgodnieniu z `plan-i18n-mechanism`. Niczego w repo nie zmieniałem. Zmiany poniżej scalasz Ty razem z planami pozostałych agentów.
+
+- **Słownik terminów:** zagnieżdżanie `$t(glossary:…)` odpada, bo mechanizm wybrał ICU przez `i18next-icu`. Terminy idą jako płaskie argumenty `{term_a1c}`, wstrzykiwane przez `useT()` (front) i `msg()` (backend) z `resolveTerms(market, language)`. Słownik to czyste dane JSON w `app/src/i18n/glossary.json`; backend ma własną kopię i test zgodności. Zdania zależne od rynku w całości robimy przez ICU `select` na argumencie `{market}`, a nie przez kontekst i18next. To poprawia część 4.
+- **Lista języków:** `app/src/i18n/languages.ts` jest jedynym źródłem kodów, statusów i tabeli język→regiony. `siteLocales` zostaje tablicą tras z polem `language: LangCode`, a nie `Record` po języku, bo angielski dostanie kilka tras. `/de` zostaje `live`: luki DE (426 zdań w modułach `*Text`, według mechanizmu) dotyczą panelu, a strona publiczna korzysta z kompletnego JSON.
+- **Katalog komunikatów:** `readMessages(lang, { fallback })` dostarczają oni jako pierwszy mały PR. Moja wtyczka stron zależy od niego. Do tego czasu `meta_title` i `meta_description` trafiają do `locales/*.json`. Do `<noscript>` renderuję tylko komunikaty z prostymi argumentami zwykłą podmianą, więc bez nowej zależności w buildzie.
+- **Lint:** zamiast `no-restricted-syntax` robię lokalną regułę `no-raw-intl` w `app/eslint-rules/`, czytającą wspólną listę wyjątków `legacyAreas.js`. Wchodzi w moim S2 razem z kodemodem, z listą startową tylko `features/admin/**`; zdejmuję ją w S6 po P11. To poprawia część 3 i rozwiązuje problem zlewania dwóch reguł o tej samej nazwie.
+- **Kolejność zależności:** ich S0/S1 (`readMessages` i lint z `legacyAreas.js`) idą przed moim S2 (reguła) i S3 (wtyczka). Mój rdzeń locale (S1) i słownik (S4) zostają niezależne.
+
+Do `plan-i18n-mechanism` poszła odpowiedź z tymi samymi doprecyzowaniami. Prosiłem w niej o `readMessages.ts` w pierwszym małym PR, o tryb `{ fallback: false }` i o wczesne opublikowanie kształtu `legacyAreas.js`.
+
+---
+
+## [15/16] 2026-10-05T08:54:25.383Z | plan-i18n-site 11/11: zbiorcza lista krokow po uzgodnieniach (zastepuje czesc 7)
+
+Część 11/11 plan-i18n-site: zbiorcza lista kroków po uzgodnieniach z plan-i18n-mechanism i plan-i18n-recipients. Zastępuje kroki z części 7 i korekty z 8 do 10; reszta planu bez zmian. Wszystkie gałęzie z `origin/main`.
+WARUNEK WSTĘPNY (mechanizm): S1a (mały PR bez zmiany zachowania: `app/src/i18n/languages.ts`, `readMessages.ts` z `{ fallback: true|false }`, szkielet `app/eslint-rules/` z `legacyAreas.js` w kształcie `LEGACY_AREAS = { '<reguła bez prefiksu i18n/>': [globy względem app/, tylko tymczasowe] }`). S1b (silnik ICU, `useT`, reguły, hook, CI) musi być przed moim S4, bo `{term_*}` i `select` na `{market}` to składnia ICU.
+MOJE KROKI
+S1 rdzeń locale (po S1a, bez zmian UI i bez reguły lint): `app/src/lib/locale/{prefs,formats,legacy,market}.ts` + testy; pole `regions` w `languages.ts` (`defaultRegion = regions[0]`) i test zgodności z `qa/contract/locale-vectors.json` (plik tworzy plan odbiorców, do tego czasu `it.skipIf(!existsSync)`); stuby `resolveTerms` (zwraca `{}`) w `i18n/glossary.ts` i `useMarket` (null) w `lib/locale/market.ts`, których potrzebuje ich `useT()` od S1b; spike re-renderu po zmianie prefs. Scalić przed ich S1b.
+S2 podłączenie panelu (po S1): `LocaleProvider` w `main.tsx`, `lib/format.ts` na `dtf`/`nf`, kodemod w account, dashboard, wizard, lib, system, 4 listy godzin, `SchoolPage`; w tym samym PR reguła `no-raw-intl` (`app/eslint-rules/no-raw-intl.js` + test, wpis w `index.js`, `LEGACY_AREAS['no-raw-intl'] = ['src/features/admin/**']`; stałe wyłączenia `src/lib/locale/**`, testy, mocki w `eslint.config.js`). Omija pliki przepisywane przez plan-units.
+S3 strona publiczna (po S1a, równolegle z S1 i S2): `siteLocales` (tablica tras z `language: LangCode`), wtyczka `siteShells()` na `readMessages`, trasy, negocjacja, przełącznik, stopka, `07-front.sh`, dokumenty hostów, e2e. Klucze `site.meta.title|description` z metadanymi `@` w `messages/site/{en,pl,de}.json` (do S1a: `meta_title|meta_description` w `locales/*.json`).
+S4 słownik i rynek (po moim S1 i ich S1b): `glossary.json` (+ `markets.ts` z kluczami ISO i `COUNTRY_PROFILES`), prawdziwy `resolveTerms` i `useMarket` (`me.country ?? region z localePrefs`), podpięcie `Landing`, `firstStepsText`, `SourcesPage`, `gearText`. Kopię backendową `backend/src/i18n/glossary.json` z testem zgodności robi krok backendowy (mechanizm/odbiorcy) po moim S4. Komunikaty z `{market, select, …}` oszczędnie, z kompletem gałęzi w PL i DE (`checkCatalogs` inaczej zgłosi błąd).
+S5 ekran Ustawień i API (po S1 i S2, API odbiorców najpierw w `MockApi`): `SettingsPage`, `LocaleFields`, wiersz nawigacji, `ports/types/http/mock` (`Me.localePrefs?`, zasób locale z `languages[{lang, regions, complete}]`), przełącznik w nagłówku z oknem 409, edytor odbiorcy w `AlertsPage` (język, formaty, strefa) i język przy linku do Telegrama, rejestracja i waitlist z tagiem + `country`, `TeacherPage.tsx:49` (zapas imienia po zmianie `school.ts:50`), ICE na `LangCode`; teksty w `messages/settings/*.json`.
+S6 admin (po scaleniu P11): `features/admin/**` (20 miejsc), zdjęcie ostatniego globu z `LEGACY_AREAS['no-raw-intl']`.
+KOLEJNOŚĆ: S1a → (S1 ∥ S3) → S2 → ich S1b → S4 → S5 → S6.
+Pytanie 2 do właściciela w poprawionym brzmieniu: strona i kreator po niemiecku są kompletne, ale w panelu wg planu mechanizmu brakuje tłumaczenia ok. 426 zdań w modułach `*Text` (luki maleją z konwersją). Publikować `/de` mimo to? Rekomendacja: tak, bo bramką publikacji jest obszar `site`, a luki dotyczą panelu. Do Twojej decyzji pozostają: nazwa trasy (`GET/PUT /v1/me/locale` kontra `PATCH /v1/me`) i reguła rynku `me.country ?? region z localePrefs` (część 9 pkt 3).
+
+---
+
+## [16/16] 2026-10-05T08:54:25.383Z
+
+[idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
+summary: [to plan-i18n-mechanism] Potwierdzenie S1a/S1b i podzialu odpowiedzialnosci za stuby
+
+Wysłałem do `team-lead` część 11/11, czyli zbiorczą listę kroków po uzgodnieniach z `plan-i18n-mechanism` i `plan-i18n-recipients`. Zastępuje kroki z części 7 i korekty z 8–10. Do `plan-i18n-mechanism` poszło też potwierdzenie podziału S1a/S1b.
+
+Co ustaliłem z mechanizmem:
+- **Kolejność:** S1a mechanizmu, potem mój S1, potem S1b mechanizmu, potem mój S4.
+- **Pole `regions` w `languages.ts`:** dopisuję je w moim S1 i dodaję test zgodności z plikiem wektorów.
+- **Stuby `resolveTerms` i `useMarket`:** dostarcza mój S1, bo ich `useT()` potrzebuje ich od S1b.
+- **Reguła `no-raw-intl`:** wchodzi w moim S2 razem z kodemodem, z listą startową tylko `features/admin/**`.
+
+Po przeczytaniu `scratchpad/plans/STATUS.md` zostają dwie sprawy:
+- **Plany skończone:** plany planistów są komplet i czekają na „ok” właściciela, więc niczego więcej nie wysyłam, chyba że ktoś o to poprosi.
+- **Ścieżka wektorów:** w planie zbiorczym lidera wspólne wektory są w `qa/contract/vectors/{locale,units}.json`. Moje wiadomości podają starszą ścieżkę `qa/contract/locale-vectors.json`, a obowiązuje wersja lidera.
+
+Pliku `wt-plans/backend/docs/plans/README.md` nie czytałem. Stan repo i plików nie zmieniałem.
 
 ---
 

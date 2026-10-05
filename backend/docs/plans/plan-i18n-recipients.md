@@ -2,11 +2,11 @@
 
 Zrodlo: zapis rozmowy sesji d0df3691 (JSONL), wiadomosci typu `teammate-message`. Kolejne wiadomosci tego samego agenta (czesc 1/N, 2/N, korekty, aktualizacje, idle) sa polaczone tutaj bez skracania; pozniejsze korekty maja pierwszenstwo przed wczesniejszymi czesciami planu.
 
-Liczba wiadomosci: 15
+Liczba wiadomosci: 24
 
 ---
 
-## [1/15] 2026-10-05T08:26:30.495Z | Raport plan-i18n-recipients, część 1/8: stan odbiorców
+## [1/24] 2026-10-05T08:26:30.495Z | Raport plan-i18n-recipients, część 1/8: stan odbiorców
 
 Część 1/8 (plan-i18n-recipients): stan w repo – kto jest odbiorcą, skąd język i format, dlaczego „babcia PL, tata DE” dziś się nie da.
 Baza: main 6dc6de3, tylko odczyt; liczby z grepa po backend/src. Raport w 8 porcjach, bo zakres jest szeroki.
@@ -24,7 +24,7 @@ Kryterium „przełączenie konta na EN zmienia e-maile i alarmy” jest dziś n
 
 ---
 
-## [2/15] 2026-10-05T08:26:30.495Z | Raport plan-i18n-recipients, część 2/8: założenia w kodzie
+## [2/24] 2026-10-05T08:26:30.495Z | Raport plan-i18n-recipients, część 2/8: założenia w kodzie
 
 Część 2/8: gdzie siedzą założenia „jeden język / format / strefa / jednostka” (numery linii z main 6dc6de3).
 - Język tylko pl|en: startsWith('pl') ? pl : en (alerts.ts 9×, mail-templates.ts:186), więc konto 'de' (rejestracja je przyjmuje, front ma DE) dostaje angielski. ~150 par PL/EN: alerts.ts 38 T(loc,pl,en) + 12 ternarek + 8 etykiet; shifts.ts 9; mail-templates.ts 68 t(l,pl,en) + 10 par w 21 szablonach; ns-sync.ts WORDS[locale] (dopasowanie dokładne klucza).
@@ -37,7 +37,7 @@ Część 2/8: gdzie siedzą założenia „jeden język / format / strefa / jedn
 
 ---
 
-## [3/15] 2026-10-05T08:26:30.495Z | Raport plan-i18n-recipients, część 3/8: model locale
+## [3/24] 2026-10-05T08:26:30.495Z | Raport plan-i18n-recipients, część 3/8: model locale
 
 Część 3/8: propozycja A – kształt modelu locale (kontrakt dla planów mechanizmu, strony i units).
 Zapis: locale = znacznik BCP 47 (pl-PL, de-DE, en-GB, en-US, uk-UA…) + localeFormat = nadpisania, wszystkie pola opcjonalne: hourCycle 'h12'|'h23', decimal ','|'.', firstDay 1..7 (ISO, 1 = pon.), dateOrder 'dmy'|'mdy'|'ymd'. Brak pola = domyślne CLDR dla locale. Stare 'en'|'pl'|'de' zostają ważne (region domyślny en→GB, pl→PL, de→DE, cs→CZ, sk→SK, uk→UA, es/fr/nl; ta sama tabela co config.langs[].locale we froncie, rozszerzona o cs/sk/uk, z testem zgodności). Samo rozszerzenie -u- w tagu nie wystarcza: separator dziesiętny i kolejność daty nie mają odpowiednika w BCP 47. Odrzucone: osobne kolumny dla każdego pola (niespójne kombinacje, więcej kolumn na każdym poziomie).
@@ -49,7 +49,7 @@ Uwaga: konta z locale 'de' dziś dostają angielski, po zmianie dostaną niemiec
 
 ---
 
-## [4/15] 2026-10-05T08:26:30.495Z | Raport plan-i18n-recipients, część 4/8: Telegram, osie, strefa
+## [4/24] 2026-10-05T08:26:30.495Z | Raport plan-i18n-recipients, część 4/8: Telegram, osie, strefa
 
 Część 4/8: propozycja A cd. – domyślne wartości, rozdzielenie osi, strefa, kraj.
 Podpowiedź z Telegrama (from.language_code; Bot API: opcjonalny „IETF language tag”) NIE zapisuje się sama: to język aplikacji, nie język rodziny, a zła zgadywanka w alarmie to ryzyko bezpieczeństwa. Powitanie idzie w języku konta; gdy język Telegrama jest obsługiwany i inny, bot dodaje drugi wiersz z przyciskiem (jedno dotknięcie); komenda /lang działa zawsze. Właściciel może też wskazać język już w linku zaproszenia (telegram_link_codes.locale). To pytanie 1 do Ciebie.
@@ -60,7 +60,7 @@ Z plan-region-model potrzebuję tylko: accounts.country (ISO 3166-1 alfa-2, null
 
 ---
 
-## [5/15] 2026-10-05T08:26:30.495Z | Raport plan-i18n-recipients, część 5/8: funkcje, ICU, kanały, API
+## [5/24] 2026-10-05T08:26:30.495Z | Raport plan-i18n-recipients, część 5/8: funkcje, ICU, kanały, API
 
 Część 5/8: propozycja B – funkcje formatujące, ICU, kanały, API (nowy kod i komentarze po angielsku).
 backend/src/i18n/: locale.ts (normalizeTag, parseAcceptLanguage, resolveLocale; ResolvedLocale {tag, lang, region, hourCycle, decimal, firstDay, dateOrder}); format.ts, czyste, z cache Intl: formatTime(ms, loc, tz) – 24 h jako „HH:mm” jak dziś („05:10” w testach), 12 h „h:mm AM/PM”; formatDate(ms, loc, tz, 'long'|'short'|'dayMonth'); formatNumber(n, loc, {digits}); formatGlucose(mgdl, unit, loc); formatGlucoseDelta; formatGlucoseRange. Separator przez formatToParts, 12/24 h przez hourCycle, dateOrder przez składanie części. zone.ts: personTimeZone(), displayZone(person, recipientTz) zastępują 8 kopii tzOf. messages.ts: msg(loc, key, params, {channel}). Przeliczenie mg/dL→mmol/L tylko przez moduł units (jedna stała).
@@ -72,7 +72,7 @@ API (addytywne): PATCH /v1/me {locale, localeFormat, timezone} (język z listy o
 
 ---
 
-## [6/15] 2026-10-05T08:26:30.495Z | Raport plan-i18n-recipients, część 6/8: pliki i migracja
+## [6/24] 2026-10-05T08:26:30.495Z | Raport plan-i18n-recipients, część 6/8: pliki i migracja
 
 Część 6/8: pliki i migracja.
 NOWE (kod i komentarze po angielsku): backend/src/i18n/{locale,format,zone,messages}.ts; backend/src/i18n/catalog/{en,pl,de,cs,uk}.json (+ metadane kontekstu); backend/src/services/alert-messages.ts (czysty render alarmów wyjęty z alerts.ts; alertMessage i telegramAlert zostają jako cienkie opakowania, testy bez zmian); backend/src/services/recipient-locale.ts (loadery z bazy + zod localeBody); backend/migrations/037_locale_model.sql; testy w części 7.
@@ -84,7 +84,7 @@ Rollback: komentarz „-- down:” jak w 026/028 (DROP COLUMN/CONSTRAINT w odwro
 
 ---
 
-## [7/15] 2026-10-05T08:26:30.495Z | Raport plan-i18n-recipients, część 7/8: testy, ryzyka, ręczna kontrola
+## [7/24] 2026-10-05T08:26:30.495Z | Raport plan-i18n-recipients, część 7/8: testy, ryzyka, ręczna kontrola
 
 Część 7/8: testy, ryzyka, czego nie robię, kontrola ręczna.
 Testy (vitest, backend): unit i18n-locale (kolejność, stare tagi, zły tag, nadpisania nie wyciekają, region z country), i18n-format (glukoza mg/dL i mmol/L × pl/de/en-GB/en-US/uk/cs, separator, 12/24 h, strefy, zmiana czasu, północ), i18n-messages (plural 1/2/5/12/22/25/1,5 dla pl/cs/uk/de/en, spójność placeholderów, fallback EN per klucz, escapowanie HTML, limity Telegrama i SMS), no-locale-literals (strażnik grepem; lista wyjątków startowa maleje do 0). Integracyjne: alert-locale = KRYTERIUM AKCEPTACJI (jedno konto, osoba z mmol, trzy czaty: babcia dziedziczy pl-PL, tata de-DE z zaproszenia, wujek en-US + America/New_York + 12 h; asercje na pełne teksty, przyciski, toasty i edycje po „Zajmuję się” w języku każdego oraz e-mail alarmu właściciela; PATCH /v1/me na en zmienia dziedziczących, nie tatę), telegram-locale (/start z language_code, /lang, obcy czat), me-locale-api, mail-locale (każdy szablon × pl/en/de, regresja payment_received), night-report-locale, migracja 037 na bazie z danymi. Złote, BEZ zmian oczekiwań: alerts.test.ts, shifts.test.ts, mail-templates-brand.test.ts, alert-delivery.test.ts (payload outboxu: tylko alertId, link, locale). Uruchomienie: cd backend && npm run typecheck && npm run build && npx vitest run test/unit/i18n-*.test.ts test/integration/alert-locale.test.ts, na koniec npm test.
@@ -94,7 +94,7 @@ Ręcznie po wdrożeniu: (1) istniejące konto: „Wyślij test” – treść id
 
 ---
 
-## [8/15] 2026-10-05T08:26:30.495Z | Raport plan-i18n-recipients, część 8/8: pytania i kroki
+## [8/24] 2026-10-05T08:26:30.495Z | Raport plan-i18n-recipients, część 8/8: pytania i kroki
 
 Część 8/8: pytania do właściciela (z rekomendacją) i kroki implementacji.
 1. Nowy odbiorca bez wskazanego języka: dziedziczy język konta (zmiana konta zmienia jego alarmy, panel ostrzega), dostaje stałą kopię z chwili dodania, czy język bierze się automatycznie z Telegrama? Rek.: dziedziczy + język w zaproszeniu + przycisk w powitaniu; auto z Telegrama odpada (język aplikacji ≠ język rodziny).
@@ -113,7 +113,7 @@ Czekam na „ok” właściciela; niczego nie zmieniałem ani nie zapisywałem. 
 
 ---
 
-## [9/15] 2026-10-05T08:27:13.753Z
+## [9/24] 2026-10-05T08:27:13.753Z
 
 [idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
 summary: [to plan-units-backend] FYI: kontrakt formatowania glikemii i kolizje w alerts.ts
@@ -136,7 +136,7 @@ Wysłałem też krótkie FYI z kontraktem do `plan-i18n-mechanism`, `plan-i18n-s
 
 ---
 
-## [10/15] 2026-10-05T08:29:17.668Z | Korekta planu locale po kontraktach kraju i formatera glikemii
+## [10/24] 2026-10-05T08:29:17.668Z | Korekta planu locale po kontraktach kraju i formatera glikemii
 
 Korekta planu plan-i18n-recipients po kontraktach (kraj konta, formater glikemii). Zastępuje to, co pisałem w częściach 3-8 o country i PATCH /v1/me.
 1. Kraj: usuwam country z resolvera i z zapasu strefy. resolveLocale(levels) jest czystą funkcją zapisanych tagów, bez country; region domyślny bierze tylko ze stałej tabeli język→region (en→GB, pl→PL, de→DE, cs→CZ, sk→SK, uk→UA, es/fr/nl). Kraj służy WYŁĄCZNIE jako podpowiedź przy rejestracji: stała COUNTRY_LOCALES pod kluczami ISO (PL pl-PL, CZ cs-CZ, SK sk-SK, UA uk-UA, DE de-DE, GB en-GB, FR fr-FR, ES es-ES, NL nl-NL, US en-US, CA en-CA i fr-CA). Reguła w createAccount: locale z body (pełny navigator.language) → jeśli bez regionu, a kandydat kraju ma ten sam język, doprecyzuj (en + US → en-US) → brak locale w body: Accept-Language → pierwszy kandydat kraju → en; country NULL = język przeglądarki bez zmian. Nigdy po fakcie: PUT /v1/me/country nie rusza locale (dodaję test regresji), odbiorcy nie dziedziczą kraju, tylko locale konta.
@@ -147,7 +147,7 @@ Korekta planu plan-i18n-recipients po kontraktach (kraj konta, formater glikemii
 
 ---
 
-## [11/15] 2026-10-05T08:29:36.686Z
+## [11/24] 2026-10-05T08:29:36.686Z
 
 [idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
 summary: [to plan-region-model] Heads-up: użycie kraju konta i punkty styku z planem locale
@@ -165,7 +165,7 @@ Reszta planu bez zmian. Kolejność: formater units przed moim krokiem R3 (alert
 
 ---
 
-## [12/15] 2026-10-05T08:40:06.252Z | Aktualizacja planu locale: 041, formatery, LocalePrefs, trasa, nowe ryzyko
+## [12/24] 2026-10-05T08:40:06.252Z | Aktualizacja planu locale: 041, formatery, LocalePrefs, trasa, nowe ryzyko
 
 Aktualizacja planu plan-i18n-recipients po Twoim przydziale numerów i wiadomościach od plan-i18n-site i plan-units-backend.
 1. Migracja: 041_locale_model.sql (zamiast 037). Kolejność: K1 units (moduł liczb) → R1 core i18n (po K1, bo format.ts woła toDisplay) → scalenie 037 i 040 → R2 (041 + API) → R3 ‖ R4 → R5.
@@ -177,7 +177,7 @@ Aktualizacja planu plan-i18n-recipients po Twoim przydziale numerów i wiadomoś
 
 ---
 
-## [13/15] 2026-10-05T08:40:06.252Z
+## [13/24] 2026-10-05T08:40:06.252Z
 
 [idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
 summary: [to plan-i18n-site] LocalePrefs przyjęty; różnice: trasa, source, strażnik zmiany języka
@@ -186,7 +186,7 @@ summary: [to plan-i18n-site] LocalePrefs przyjęty; różnice: trasa, source, st
 
 ---
 
-## [14/15] 2026-10-05T08:40:06.252Z | Potwierdzenie rozstrzygnięcia i skumulowane zmiany planu locale
+## [14/24] 2026-10-05T08:40:06.252Z | Potwierdzenie rozstrzygnięcia i skumulowane zmiany planu locale
 
 Potwierdzam rozstrzygnięcie: formatGlucose, formatGlucoseDelta, formatGlucoseRange i etykiety jednostek zostają w moim backend/src/i18n/format.ts i wołają toDisplay z modułu units. Cofam zdanie z mojej poprawki, że przyjmuję formatter z ich modułu. Wymagania, które stają się moją implementacją: opcjonalne nadpisanie separatora (decimal), wariant bez jednostki (zmiana w Telegramie), znaki delty U+2212 i „±0” (na siatce mmol/L „±0,0”), opcja minus 'ascii' dla e-maila alarmu (alerts.test.ts:70-73 oczekuje '-4 mg/dL / 5 min'), zwykła spacja przed jednostką, domyślne etykiety „mg/dL” i „mmol/L”, zakaz dzielenia przez 18.xx i toFixed (pilnuje tego test statyczny units).
 Skumulowane zmiany względem części 1-8 (żebyś nie scalał z wielu wiadomości):
@@ -197,7 +197,7 @@ Skumulowane zmiany względem części 1-8 (żebyś nie scalał z wielu wiadomoś
 
 ---
 
-## [15/15] 2026-10-05T08:40:06.252Z
+## [15/24] 2026-10-05T08:40:06.252Z
 
 [idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
 summary: [to plan-units-backend] Potwierdzenie wersji końcowej: formatery u mnie, K1 przed R3
@@ -221,6 +221,120 @@ Plan locale odbiorcy i alarmów jest gotowy. Do `plan-region-model` i `plan-unit
 - **Ryzyko do pytania 1 dla właściciela.** Przełącznik języka w nagłówku zmieni też alarmy odbiorców bez własnego języka. Proponuję strażnika po stronie serwera: 409 `recipients_follow_account`, a przy zmianie języka wybór „zostaw im dotychczasowy” albo „zmień razem z kontem”.
 
 Wszystko jest w moich wiadomościach do `team-lead`, ostatnia (skumulowana lista zmian) jest tą, na której warto się oprzeć.
+
+---
+
+## [16/24] 2026-10-05T08:54:25.383Z | plan-i18n-site potwierdził kontrakt locale; trasa czeka na Twoją decyzję
+
+Krótko: plan-i18n-site potwierdził kontrakt locale (LocalePrefs bez dateOrder, Me.locale jako tag + Me.localePrefs z source, localePrefs na odbiorcy i w DTO linków, migracja 041). Trasa GET/PUT /v1/me/locale jest dla nich OK (nazwa to detal adaptera), więc czeka tylko Twoja decyzja PATCH vs PUT; plan-region-model zakłada PATCH /v1/me. Strażnik 409 recipients_follow_account: front wdraża okno pytające raz (zostaw ich język / zmień też / anuluj).
+Trzy ich prośby przyjęte: languages[{lang, regions, complete}] w zasobie locale i w GET /v1/me/alerts; w publicznych DTO linków /s /v /i localePrefs.language rozstrzygnięty (język linku, inaczej konta); klucz słownika terminów = ISO (region locale odbiorcy; dla właściciela accounts.country, a gdy NULL region locale). Godzinę składamy z części bez zależności od ICU (24 h „HH:mm”, 12 h „h:mm” + zwykła spacja + lokalny znacznik pory dnia), wektory z dokładnymi znakami w qa/contract/locale-vectors.json; parytet tabeli język→regiony sprawdzają oba testy (front: app/src/i18n/languages.ts, backend: i18n/locale.ts). Rejestracja: backend waliduje region względem listy języka (422), goły język + country dopełnia tylko przy rejestracji.
+
+---
+
+## [17/24] 2026-10-05T08:54:25.383Z
+
+[idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
+summary: [to plan-i18n-site] Trzy prośby przyjęte; wektory z dokładnymi znakami czasu
+
+[result truncated — this drain's results exceeded 16000 characters; ask the agent for it via SendMessage]
+
+---
+
+## [18/24] 2026-10-05T08:54:25.383Z | Mechanizm przyjął układ backendu; decyzje formatu katalogu dla R1
+
+Krótko: plan-i18n-mechanism przyjął mój układ backendu (backend/src/i18n/{locale,format,zone,messages}.ts, catalog/{en,pl,de,cs,uk}.json, przestrzenie alert.*, telegram.*, night.*, mail.<szablon>.*, common.* + nsNote.* zamiast WORDS) i wycofał własne pliki backendowe oraz testy; jedynym strażnikiem backendu jest mój no-locale-literals.test.ts, a backend to moje R1/R3/R4. Decyzje formatu dla R1: płaski JSON klucz → ICU, klucze lowerCamel z kropkami, w EN wpisy @klucz (description, placement, maxLength, variables, tags safety), PL/DE/CS/UK bez wpisów @; intl-messageformat 12.x w backendzie (front zostaje na 11.x, bo i18next-icu ma peer <12); wspólny checkCatalogs z tools/i18n (składnia ICU, parytet argumentów i tagów, kategorie plural wg Intl.PluralRules, maxLength, w telegram.* tylko b i i) wołany z mojego vitest i z CLI w CI; import JSON z atrybutem, próba build w pierwszym kroku R1, plan B COPY w obu Dockerfile.
+Wysłałem im cztery doprecyzowania: import checkCatalogs z backendu dynamicznie (rootDir backendu), dodatkowe placementy telegram-toast i ns-note, manifest statusu języka (source | reviewed | draft | skeleton) z regułą complete = reviewed + 100% kluczy safety (to operacyjnie realizuje pytanie 3 do właściciela), msg() nie rzuca w ścieżce alarmów. Parytet tabeli język→regiony przez jeden plik qa/contract/locale-vectors.json.
+
+---
+
+## [19/24] 2026-10-05T08:54:25.383Z
+
+[idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
+summary: [to plan-i18n-mechanism] Przyjęte 1-7; cztery doprecyzowania do R1 (checkCatalogs, placement, complete, msg)
+
+[result truncated — this drain's results exceeded 16000 characters; ask the agent for it via SendMessage]
+
+---
+
+## [20/24] 2026-10-05T08:54:25.383Z | Rynek w msg(): odbiorca = region locale, właściciel = accounts.country
+
+Krótko, kontrakt między planami (mechanizm × strona × moje R1/R3): msg() w backendzie wstrzykuje brand, market i term_* ze słownika terminów. Reguła rynku: dla odbiorców alarmów ResolvedLocale.region (brak ⇒ default), dla e-maili właściciela accounts.country po normalizeCountry, a gdy NULL region jego locale; kraj podaje wywołujący, resolver go nie czyta (kontrakt regionów zachowany: odbiorcy nie dziedziczą kraju). Plan mechanizmu proponował sam region, więc to jedyna różnica. brand idzie opcją (domyślnie DEFAULT_BRAND), słownik jako backend/src/i18n/glossary.json z testem zgodności z app/src/i18n/glossary.json; R1 tworzy szkielet, R3 uzupełnia dane. Do rozstrzygnięcia przez Ciebie: kto tworzy kopię słownika (rekomendacja mechanizmu i moja: R1 szkielet, R3 dane).
+
+---
+
+## [21/24] 2026-10-05T08:54:25.383Z
+
+[idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
+summary: [to plan-i18n-mechanism] Argumenty domyślne msg(): zgoda; rynek właściciela, brand, szkielet słownika
+
+Plan locale odbiorcy i alarmów jest uzgodniony z mechanizmem, stroną, jednostkami i regionami. Z mojej strony nic nie jest otwarte. Niczego nie zmieniałem w repo ani nie zapisywałem plików. Zmianę `README.md` w `wt-plans/backend/docs/plans/` przyjąłem do wiadomości, bez czytania.
+
+`plan-i18n-mechanism` zapowiedział, że `msg()` w backendzie wstrzykuje do każdego komunikatu `brand`, `market` i `term_*` ze słownika terminów. Przyjąłem to z trzema doprecyzowaniami:
+- **Rynek:** dla odbiorców alarmów to `ResolvedLocale.region`, brak oznacza `default`. Dla e-maili właściciela to `accounts.country` po `normalizeCountry`, a gdy `NULL`, region jego locale. Kraj podaje wywołujący, resolver go nie czyta, więc odbiorcy dalej nie dziedziczą kraju. Jedyna różnica względem ich propozycji (sam region) jest zgłoszona `team-lead`.
+- **`brand`:** przekazywany opcją, domyślnie `DEFAULT_BRAND`. Dzięki temu `renderMail(m, brand)` nadal działa z `'ZzMarka'` w `mail-templates-brand.test.ts`.
+- **Słownik:** R1 ładuje `backend/src/i18n/glossary.json` i tworzy minimalny szkielet (klucz `default`), jeśli pliku od `plan-i18n-site` jeszcze nie ma; R3 uzupełnia dane. Test zgodności z `app/src/i18n/glossary.json` dochodzi, gdy obie kopie istnieją.
+
+Do wytycznych dla tłumacza poprosiłem o dopisanie: wokół `term_*` bez rodzajników i form rodzajowych, a zdania zależne od rodzaju robić całym zdaniem przez `{market, select, …}`.
+
+**Do Twojej decyzji:**
+- **Trasa locale:** `PATCH /v1/me` (zakłada `plan-region-model`) czy `GET/PUT /v1/me/locale` (prosi `plan-i18n-site`, rekomenduję tę). `plan-i18n-site` ma to za detal adaptera.
+- **Kopia słownika:** kto ją tworzy. Moja i mechanizmu rekomendacja to R1 szkielet, R3 dane.
+
+Kolejność kroków bez zmian: K1 jednostek → R1 core i18n → 037 i 040 → R2 → R3 równolegle z R4 → R5.
+
+---
+
+## [22/24] 2026-10-05T08:54:25.383Z | Skutki dla R1 po odpowiedzi mechanizmu: CLI, i18n.config.json, statusy, wpisy @
+
+Krótko: plan-i18n-mechanism przyjął moje cztery doprecyzowania i tabelę języków. Skutki dla R1/R3/R4:
+1. Backendowy vitest woła CLI tools/i18n/check.mjs przez execFileSync (bez importu, więc tsc nie widzi pliku spoza rootDir); kod wyjścia ≠ 0 przy błędach.
+2. Backend dostaje i18n.config.json: dozwolone placementy i limity (telegram 4096, telegram-toast 200, sms 160 gdy wszystko w GSM-7, inaczej 70 UCS-2) oraz domyślny tag safety dla alert.*, telegram.*, night.*.
+3. Statusy języka ujednolicone w obu rejestrach: source | reviewed | draft | skeleton | planned; complete = source lub reviewed ORAZ 100% kluczy safety (to operacyjnie realizuje pytanie 3 dla właściciela: DE zostaje draft do weryfikacji native speakera).
+4. Koszt do uwzględnienia: „render smoke” w checkCatalogs wymaga w każdym wpisie @ pól description, placement i variables z przykładami, więc konwersja ~150 par PL/EN to także ~150 wpisów @ (praca ręczna w R3/R4; mój skrypt wyciągający pary podpowie placement i zmienne z nazw argumentów). msg() nie rzuca: język odbiorcy → EN → tekst awaryjny + log.
+5. Do rozstrzygnięcia: kto tworzy qa/contract/locale-vectors.json (mój R1 albo ich S1a). Rekomenduję krok, który wejdzie pierwszy, a drugi dokłada: ja dołożę wektory glikemii po K1.
+
+---
+
+## [23/24] 2026-10-05T08:54:25.383Z
+
+[idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
+
+Plan locale odbiorcy i alarmów jest uzgodniony ze wszystkimi czterema pozostałymi planami. Z mojej strony nic nie jest otwarte; czekam na „ok” właściciela i na dwie Twoje decyzje. Niczego nie zmieniałem w repo ani nie zapisywałem plików.
+
+**Co wynika dla R1, R3 i R4 po odpowiedzi `plan-i18n-mechanism`:**
+- Backendowy vitest woła CLI `tools/i18n/check.mjs` przez `execFileSync`, bez importu, więc `tsc` nie widzi pliku spoza `rootDir`.
+- Backend dostaje `i18n.config.json` z dozwolonymi placementami i limitami: telegram 4096, `telegram-toast` 200, sms 160 znaków (GSM-7) albo 70 (UCS-2). Domyślny tag `safety` obejmuje `alert.*`, `telegram.*` i `night.*`.
+- Statusy języka są takie same w obu rejestrach: `source | reviewed | draft | skeleton | planned`. `complete` oznacza status `source` lub `reviewed` oraz 100% kluczy `safety`. To realizuje pytanie 3 dla właściciela, bo DE zostaje `draft` do weryfikacji przez native speakera.
+- Koszt do uwzględnienia: „render smoke” w `checkCatalogs` wymaga w każdym wpisie `@klucz` pól `description`, `placement` i `variables` z przykładami. Konwersja około 150 par PL/EN to więc także około 150 wpisów `@` (ręcznie w R3/R4; skrypt wyciągający pary podpowie placement i zmienne).
+- `msg()` nie rzuca w ścieżce alarmów: język odbiorcy → EN → tekst awaryjny i log.
+
+**Do Twojej decyzji:**
+- **Trasa locale:** `PATCH /v1/me` (zakłada `plan-region-model`) czy `GET/PUT /v1/me/locale` (prosi `plan-i18n-site`, rekomenduję tę).
+- **Pliki współdzielone:** kto tworzy `qa/contract/locale-vectors.json` (mój R1 albo S1a strony) i kto tworzy kopię słownika terminów. Rekomenduję: pierwszy krok, który wejdzie, tworzy plik, a drugi dokłada swoje; kopia słownika to R1 szkielet, R3 dane.
+
+Kolejność kroków bez zmian: K1 jednostek → R1 core i18n → scalenie 037 i 040 → R2 → R3 równolegle z R4 → R5.
+
+---
+
+## [24/24] 2026-10-05T08:54:25.383Z
+
+[idle_notification od agenta; pole `result` = jego ostatnie podsumowanie]
+
+`plan-i18n-mechanism` przyjął trzy doprecyzowania bez uwag i dopisał wytyczne dla tłumacza. Z mojej strony nic nie jest otwarte; czekam na „ok” właściciela i Twoje decyzje. Niczego nie zmieniałem w repo ani nie zapisywałem plików.
+
+**Zmiana po rozstrzygnięciu `team-lead`:** wspólne wektory są w `qa/contract/vectors/locale.json`, a nie w `qa/contract/locale-vectors.json`. Wszystkie moje wcześniejsze odwołania do starej ścieżki czytaj jako tę nową, bo w moim planie nic innego od niej nie zależy. Backendowy test parytetu `LANGUAGE_REGIONS` porównuje się z tym plikiem. Nie dostałem rozstrzygnięcia, kto go tworzy (mój R1 czy S1a strony); rekomenduję pierwszy krok, który wejdzie, a ja dołożę wektory glikemii po K1.
+
+**Potwierdzone z mechanizmem:**
+- **Rynek w `msg()`:** z opcji wywołania, a gdy jej brak, z `loc.region`.
+- **`brand`:** jako opcja z domyślnym `DEFAULT_BRAND`.
+- **Słownik terminów:** R1 ładuje `backend/src/i18n/glossary.json` i tworzy minimalny szkielet z kluczem `default`, jeśli pliku od strony jeszcze nie ma.
+- **Wytyczne dla tłumacza:** wokół `term_*` bez rodzajników i form rodzajowych; zdanie, w którym rodzaj terminu zmienia się z rynkiem, jest robione w całości przez `{market, select, …}`.
+
+**Nadal do Twojej decyzji:**
+- **Trasa locale:** `PATCH /v1/me` (zakłada `plan-region-model`) czy `GET/PUT /v1/me/locale` (prosi `plan-i18n-site`, rekomenduję tę).
+- **Twórca kopii słownika:** moja i mechanizmu rekomendacja to R1 szkielet, R3 dane.
+
+Kolejność kroków bez zmian: K1 jednostek → R1 core i18n → scalenie 037 i 040 → R2 → R3 równolegle z R4 → R5.
 
 ---
 
