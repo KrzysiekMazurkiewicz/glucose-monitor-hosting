@@ -145,7 +145,7 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
       .header('content-type', 'text/csv; charset=utf-8')
       .header('content-disposition', `attachment; filename="${f.filename.replace(/[^\w.-]/g, '_')}"`)
       .header('cache-control', 'no-store')
-      .send(`﻿${f.body}`);
+      .send(`\ufeff${f.body}`);
   });
   app.post('/v1/me/meds/medications', async (req, reply) => {
     const accountId = principalOf(req).accountId;
