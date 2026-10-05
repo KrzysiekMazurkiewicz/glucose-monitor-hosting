@@ -6,6 +6,8 @@
  * to the customer's name in the same DNS label: `abc` + `-gh` → `abc-gh.example.test` (backend: INSTANCE_HOST_SUFFIX + BASE_DOMAIN).
  * Public contact mailboxes use CONTACT_DOMAIN below, not VITE_DOMAIN. Change that one constant to move every inbox.
  */
+import { PRODUCTION_DOMAIN, resolveDomain, resolveIndexable, resolveSiteUrl } from '@/lib/domain';
+
 export type LangCode = 'en' | 'pl' | 'de';
 export type SoonLangCode = 'es' | 'fr' | 'nl';
 
@@ -16,13 +18,17 @@ export interface LangOption {
   soon?: boolean;
 }
 
-/** Instance preview domain and API origin baked into `vite build` (mode production) when the variables are unset. */
-export const PRODUCTION_DOMAIN = 'glucarehub.com';
+/** API origin baked into `vite build` (mode production) when the variable is unset. The domain lives in lib/domain.ts (shared with the sitemap plugin). */
 export const PRODUCTION_API_ORIGIN = 'https://api.glucarehub.com';
+export { PRODUCTION_DOMAIN, resolveDomain, resolveIndexable, resolveSiteUrl };
 
-/** Dev, Vitest and `vite build --mode e2e` keep the placeholder so tests do not depend on the public domain. */
-export function resolveDomain(env: { VITE_DOMAIN?: string | undefined; MODE?: string | undefined }): string {
-  return env.VITE_DOMAIN ?? (env.MODE === 'production' ? PRODUCTION_DOMAIN : 'example.test');
+/**
+ * LAUNCHED flag (P1): until launch the storefront says the prices are test prices. VITE_LAUNCHED=true removes that note.
+ * Anything else (unset, false, 0) keeps it – a forgotten variable can only make the page more cautious, never less.
+ */
+export function resolveLaunched(env: { VITE_LAUNCHED?: string | undefined; MODE?: string | undefined }): boolean {
+  const v = env.VITE_LAUNCHED?.trim().toLowerCase();
+  return v === 'true' || v === '1';
 }
 
 /** Empty string stays empty (same origin). Only an unset variable on a production build points at the public API. */
@@ -121,6 +127,12 @@ export const config = {
   termsVersion: '2026-09-draft-1',
   trialDays: 14,
   apiMode: (import.meta.env.VITE_API_MODE ?? 'mock') as 'mock' | 'http',
+  /** public origin for canonical / hreflang / sitemap links (see resolveSiteUrl) */
+  siteUrl: resolveSiteUrl(import.meta.env),
+  /** false unless VITE_SITE_INDEXABLE=true: the build stays out of search engines (robots.txt Disallow: /, noindex; see resolveIndexable) */
+  indexable: resolveIndexable(import.meta.env),
+  /** false until launch: the storefront labels prices as test prices (see resolveLaunched) */
+  launched: resolveLaunched(import.meta.env),
   /** origin of the backend ('' = same origin); every path in the http adapter starts with /v1 (see src/api/http.ts) */
   apiBaseUrl: resolveApiBaseUrl(import.meta.env),
   /**
@@ -158,4 +170,14 @@ export function instanceHost(subdomain: string, o: { suffix?: string; baseDomain
 
 export function instanceUrl(subdomain: string): string {
   return `https://${instanceHost(subdomain)}`;
+}
+
+/**
+ * Address shown in the landing-page illustration only: the target instance scheme `<name>.ns.<domain>` of the regions model (P14 / P5),
+ * never a real customer address. Real instances keep `instanceHost()` until that migration lands.
+ */
+export const DEMO_INSTANCE_LABEL = 'ns';
+
+export function demoInstanceHost(name: string): string {
+  return `${name.toLowerCase()}.${DEMO_INSTANCE_LABEL}.${config.domain}`;
 }
