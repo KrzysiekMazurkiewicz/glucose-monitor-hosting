@@ -23,11 +23,12 @@ describe('push helper', () => {
     expect(deviceLabel('something else')).toBe('browser');
   });
 
-  it('the alarm e-mail link /#/alerts/act?token=…&action=ack is rewritten to the path route like the magic link', () => {
+  it('the alarm e-mail link /#/alerts/act?token=…&action=ack is rewritten to the path route like the magic link, with the token in the fragment', () => {
     const calls: string[] = [];
     const w = { location: { hash: '#/alerts/act?token=v1.42.abc.9.sig&action=snooze', search: '' }, history: { replaceState: (_s: unknown, _t: string, url: string) => calls.push(url) } } as unknown as Window;
     expect(normalizeHashRoute(w)).toBe(true);
-    expect(calls).toEqual(['/alerts/act?token=v1.42.abc.9.sig&action=snooze']);
+    // CONTRACT CHANGE (QA Q11): the token moves into the URL fragment (`#token=…`) instead of staying in the query, so it is not in the Referer of later requests nor in an access log
+    expect(calls).toEqual(['/alerts/act?action=snooze#token=v1.42.abc.9.sig']);
     const other = { location: { hash: '#faq', search: '' }, history: { replaceState: () => undefined } } as unknown as Window;
     expect(normalizeHashRoute(other)).toBe(false);
   });
