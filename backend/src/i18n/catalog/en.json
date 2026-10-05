@@ -1,0 +1,10 @@
+{
+  "common.days": "{count, plural, one {# day} other {# days}}",
+  "@common.days": {
+    "description": "A number of days inside a longer sentence, as in \"in 3 days\" or \"1 day left\". Do not add the words around it.",
+    "placement": "label",
+    "variables": {
+      "count": { "description": "Whole number of days, 0 or more", "example": 3 }
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "$comment": "Backend mirror of the language registry app/src/i18n/languages.ts: the same codes, statuses and regions (test/unit/i18n-languages.test.ts keeps both equal, and equal to qa/contract/vectors/locale.json). The first region of a language is its default. `complete` is never stored: it is derived (status source or reviewed, and every safety message translated), see languages.ts.",
+  "languages": [
+    { "code": "en", "status": "source", "regions": ["GB", "US", "CA"] },
+    { "code": "pl", "status": "reviewed", "regions": ["PL"] },
+    { "code": "de", "status": "draft", "regions": ["DE"] },
+    { "code": "cs", "status": "skeleton", "regions": ["CZ"] },
+    { "code": "sk", "status": "skeleton", "regions": ["SK"] },
+    { "code": "uk", "status": "skeleton", "regions": ["UA"] },
+    { "code": "es", "status": "planned", "regions": ["ES"] },
+    { "code": "fr", "status": "planned", "regions": ["FR", "CA"] },
+    { "code": "nl", "status": "planned", "regions": ["NL"] }
+  ]
+}
