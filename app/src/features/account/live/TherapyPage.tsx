@@ -3,9 +3,9 @@ import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
-import type { ProblemDetails, ProfileBlockDto, ProfileInput, TherapyDto } from '@/api/types';
-import { config } from '@/config';
+import type { ProblemDetails, ProfileBlockDto, TherapyDto } from '@/api/types';
 import { useLive } from '@/components/Live';
+import { MedicalNotice } from '@/components/MedicalNotice';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Button } from '@/components/ui/button';
@@ -19,10 +19,11 @@ import { tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
 import { KIND_COLOR } from './EntryDialog';
 import { useAccountMe } from './hooks';
-import { fmtValue, MMOL } from './model';
+import { fmtValue } from './model';
 import { nsText } from './nsText';
 import { PersonPicker, usePerson } from './PersonPicker';
 import { fill } from './text';
+import { draftOf, parse, validate, type Draft, type Errors, type Row, type TRow } from './therapyDraft';
 import { therapyText } from './therapyText';
 
 /*
@@ -114,68 +115,6 @@ function InsulinDays({ t, lang }: { t: TherapyDto; lang: string }) {
 }
 
 /* ---------------------------------------------------------------- editor */
-
-type Row = { min: number; v: string };
-type TRow = { min: number; lo: string; hi: string };
-interface Draft { name: string; dia: string; basal: Row[]; ratio: Row[]; sens: Row[]; targets: TRow[] }
-
-const parse = (s: string): number | null => {
-  const v = s.trim().replace(',', '.');
-  return /^\d+(\.\d+)?$/.test(v) ? Number(v) : null;
-};
-
-function draftOf(t: TherapyDto, lang: string): Draft {
-  const p = t.profile;
-  const mmol = t.units === 'mmol';
-  const nf = (n: number, d: number) => new Intl.NumberFormat(lang, { maximumFractionDigits: d, useGrouping: false }).format(n);
-  const g = (v: number) => (mmol ? nf(v / MMOL, 1) : nf(Math.round(v), 0));
-  const rows = (b: ProfileBlockDto[] | undefined, def: string, f: (v: number) => string) => (b?.length ? b.map((x) => ({ min: x.min, v: f(x.value) })) : [{ min: 0, v: def }]);
-  const highAt = (min: number) => [...(p?.targetHigh ?? [])].reverse().find((h) => h.min <= min) ?? p?.targetHigh[0];
-  return {
-    name: p?.name ?? config.brand,
-    dia: nf(p?.dia ?? 5, 1),
-    basal: rows(p?.basal, nf(0.5, 2), (v) => nf(v, 3)),
-    ratio: rows(p?.carbRatio, '10', (v) => nf(v, 1)),
-    sens: rows(p?.sens, mmol ? nf(2.8, 1) : '50', g),
-    targets: p?.targetLow.length
-      ? p.targetLow.map((l) => ({ min: l.min, lo: g(l.value), hi: g(highAt(l.min)?.value ?? l.value) }))
-      : [{ min: 0, lo: mmol ? nf(5.5, 1) : '100', hi: mmol ? nf(6.7, 1) : '120' }],
-  };
-}
-
-type Errors = Record<string, string>;
-
-function validate(d: Draft, mmol: boolean, S: ReturnType<typeof therapyText>, lang: string): { errors: Errors; body: ProfileInput | null } {
-  const errors: Errors = {};
-  const nf = new Intl.NumberFormat(lang, { maximumFractionDigits: 1 });
-  const k = mmol ? MMOL : 1;
-  const range = (key: string, s: string, lo: number, hi: number): number | null => {
-    const v = parse(s);
-    if (v === null) errors[key] = S.errNumber;
-    else if (v < lo || v > hi) errors[key] = fill(S.errRange, { min: nf.format(lo), max: nf.format(hi) });
-    else return v;
-    return null;
-  };
-  const order = (key: string, list: { min: number }[]) => list.forEach((r, i) => { if (i && r.min <= list[i - 1]!.min) errors[`${key}.${i}.min`] = S.errOrder; });
-  const dia = range('dia', d.dia, 2, 10);
-  const blocks = (key: string, list: Row[], lo: number, hi: number, f = 1) => {
-    order(key, list);
-    return list.map((r, i) => ({ min: r.min, value: (range(`${key}.${i}`, r.v, lo, hi) ?? 0) * f }));
-  };
-  const basal = blocks('basal', d.basal, 0, 15);
-  const carbRatio = blocks('ratio', d.ratio, 1, 150);
-  const sens = blocks('sens', d.sens, 5 / k, 600 / k, k);
-  order('targets', d.targets);
-  const targets = d.targets.map((r, i) => {
-    const low = range(`targets.${i}.lo`, r.lo, 60 / k, 270 / k);
-    const high = range(`targets.${i}.hi`, r.hi, 60 / k, 270 / k);
-    if (low !== null && high !== null && high < low) errors[`targets.${i}.hi`] = S.errTarget;
-    return { min: r.min, low: Math.round((low ?? 0) * k), high: Math.round((high ?? 0) * k) };
-  });
-  if (Object.keys(errors).length) return { errors, body: null };
-  const r1 = (v: number) => Math.round(v * 10) / 10;
-  return { errors, body: { name: d.name.trim() || config.brand, dia: dia!, basal, carbRatio, sens: sens.map((b) => ({ ...b, value: r1(b.value) })), targets } };
-}
 
 function TimeSelect({ value, onChange, disabled, label }: { value: number; onChange: (v: number) => void; disabled?: boolean; label: string }) {
   return (
@@ -276,6 +215,7 @@ function ProfileEditor({ t, subscriptionId, confirmLoop, onDone, onCancel }: { t
     }
   }
 
+  // "Add a time" copies the row with its origin: the same values, not a re-parse of the text
   const copy = <R extends Row>(last: R, min: number) => ({ ...last, min });
   return (
     <form
@@ -518,6 +458,7 @@ export function TherapyPage() {
     <AccountShell current="therapy" me={me.data}>
       <div className="flex flex-col gap-5">
         {heading}
+        <MedicalNotice />
         {body}
       </div>
     </AccountShell>

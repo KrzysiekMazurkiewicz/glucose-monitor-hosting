@@ -33,6 +33,7 @@ describe('Medication and one-click intake (/dashboard/meds)', () => {
     const create = vi.spyOn(api, 'createIntake');
     renderApp('/dashboard/meds', api);
     expect(await screen.findByTestId('meds-empty')).toHaveTextContent('Nie masz jeszcze żadnych leków');
+    expect(screen.getByTestId('medical-notice')).toHaveTextContent('To nie wyrób medyczny.');
     expect(screen.getByTestId('meds-privacy')).toHaveTextContent('Nie trafiają do Nightscouta');
 
     await user.click(screen.getByTestId('meds-add-med'));

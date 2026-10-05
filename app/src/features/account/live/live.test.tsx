@@ -83,6 +83,7 @@ describe('Today (/dashboard/today) on real data', () => {
     const user = userEvent.setup();
     renderApp('/dashboard/today', makeApi((db) => seedCustomer(db)));
     expect(await screen.findByTestId('today-value')).toHaveTextContent(/^\d{2,3}$/);
+    expect(screen.getByTestId('medical-notice')).toHaveTextContent('Not a medical device.');
     expect(screen.getByTestId('today-loop')).toHaveTextContent('AAPS');
     expect(screen.getByTestId('today-loop')).toHaveTextContent('1.2 U');
     expect(screen.getByTestId('today-gear')).toHaveTextContent('Uploading phone');

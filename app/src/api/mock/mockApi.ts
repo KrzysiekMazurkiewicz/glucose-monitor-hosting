@@ -1,3 +1,4 @@
+import { withAccess } from '../access';
 import { config, instanceUrl } from '@/config';
 import { addDaysIso, addMonthsIso } from '@/lib/format';
 import { sleep } from '@/lib/async';
@@ -788,9 +789,10 @@ export class MockApi implements GlucoApi {
       timezone: a?.timezone ?? 'UTC',
       createdAt: a?.createdAt ?? new Date().toISOString(),
       status: sub?.status ?? null,
-      subscription: sub,
+      // `access` like the backend: derived from the current grant / plan / status at read time, never stored
+      subscription: sub ? withAccess(sub) : sub,
       instance: this.db.instance,
-      instances: this.slots(),
+      instances: this.slots().map((x) => ({ ...x, subscription: withAccess(x.subscription) })),
       // backend GET /me: only while suspended; dataDeletionAt = subscription.dataRetainedUntil (also in scheduled_deletion, where `deletionScheduled` is set)
       suspendedAt: sub?.status === 'suspended' ? sub.suspendedAt : null,
       dataDeletionAt: sub?.status === 'suspended' ? sub.dataRetainedUntil : null,
@@ -806,7 +808,7 @@ export class MockApi implements GlucoApi {
     await this.gate(o);
     const sub = structuredClone(this.sub(o?.subscriptionId));
     sub.entitlements ??= [];
-    return sub;
+    return withAccess(sub);
   }
 
   private startCheckout(kind: CheckoutKind, method: PaymentMethodType, plan: ResolvedOffer, billingMode: CheckoutRec['billingMode'], promoCode?: string): PaymentInfoDto {
