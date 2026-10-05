@@ -118,6 +118,8 @@ import type {
   PaymentMethodInfoDto,
   OnboardingDto,
   OnboardingInput,
+  PushSubscriptionInput,
+  PushSubscriptionsDto,
   PaymentDto,
   PlansCatalogDto,
   RenewRequest,
@@ -492,6 +494,10 @@ export interface GlucoApi {
   updateOnboarding(body: OnboardingInput): Promise<OnboardingDto>;
   /** POST /v1/me/onboarding/no-data-alarm – turns the "no data" alarm on for every person whose alarm would not arrive (idempotent); 403 screen_not_entitled, 404 instance_not_found */
   enableNoDataAlarm(): Promise<OnboardingDto>;
+  /** PUT /v1/me/push-subscriptions – saves this browser's push subscription (idempotent per endpoint); 409 push_not_configured without VAPID keys on the server */
+  savePushSubscription(body: PushSubscriptionInput): Promise<PushSubscriptionsDto>;
+  /** DELETE /v1/me/push-subscriptions – removes this browser's push subscription (unknown endpoint = no-op) */
+  deletePushSubscription(endpoint: string): Promise<void>;
 }
 
 /** Only exists in mock mode; drives demo scenarios (see features/mock). */

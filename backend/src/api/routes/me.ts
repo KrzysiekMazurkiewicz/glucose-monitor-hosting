@@ -28,6 +28,7 @@ import { ProblemError } from '../../services/errors.js';
 import { checkoutBody, countryBody, deleteMeBody, removeInstanceQuery, renewBody, subscriptionQuery, upgradeBody } from '../schemas.js';
 import { principalOf } from '../app.js';
 import { enableNoDataAlarm, onboardingBody, onboardingView, updateOnboarding } from '../../services/onboarding.js';
+import { deletePushSubscription, pushSubscriptionBody, pushUnsubscribeBody, savePushSubscription } from '../../services/push.js';
 
 /** no-store na KAŻDEJ odpowiedzi tras ICE (dane zdrowotne), także 401/403 z preHandlera i 429 z limitera (handler ich nie widzi) */
 const noStore: onSendHookHandler = (_req, reply, payload, done) => {
@@ -323,4 +324,11 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
   app.get('/v1/me/onboarding', async (req) => onboardingView(ctx, principalOf(req).accountId));
   app.put('/v1/me/onboarding', async (req) => updateOnboarding(ctx, principalOf(req).accountId, onboardingBody.parse(req.body ?? {})));
   app.post('/v1/me/onboarding/no-data-alarm', async (req) => enableNoDataAlarm(ctx, principalOf(req).accountId));
+
+  // Powiadomienia push w przeglądarce: subskrypcja tego urządzenia (klucz publiczny VAPID w GET /v1/me/onboarding → pushPublicKey)
+  app.put('/v1/me/push-subscriptions', async (req) => savePushSubscription(ctx, principalOf(req).accountId, pushSubscriptionBody.parse(req.body ?? {})));
+  app.delete('/v1/me/push-subscriptions', async (req, reply) => {
+    await deletePushSubscription(ctx, principalOf(req).accountId, pushUnsubscribeBody.parse(req.body ?? {}).endpoint);
+    return reply.status(204).send();
+  });
 }

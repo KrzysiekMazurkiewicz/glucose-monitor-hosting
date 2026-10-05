@@ -35,6 +35,7 @@ export async function eraseAccount(tx: Queryable, accountId: string, now: Date):
   await tx.query('DELETE FROM alert_recipients WHERE account_id=$1', [accountId]); // czaty Telegrama rodziny
   await tx.query('DELETE FROM telegram_link_codes WHERE account_id=$1', [accountId]);
   await tx.query('DELETE FROM onboarding_state WHERE account_id=$1', [accountId]); // lista pierwszych kroków (stan interfejsu konta)
+  await tx.query('DELETE FROM push_subscriptions WHERE account_id=$1', [accountId]); // subskrypcje push urządzeń
   await tx.query('DELETE FROM idempotency_keys WHERE account_id=$1', [accountId]);
   if (email) {
     await tx.query('DELETE FROM email_outbox WHERE lower(to_email) = lower($1)', [email]);

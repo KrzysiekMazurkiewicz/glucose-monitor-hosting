@@ -5,33 +5,41 @@ import { RULE_DEFS, updateAlerts } from './alerts.js';
 import { audit } from './audit.js';
 import { listDataSources } from './data-sources.js';
 import { ProblemError } from './errors.js';
+import { countPushDevices, pushAvailable } from './push.js';
 
 /*
- * Pierwsze kroki (ekran Start › Pierwsze kroki i pigułka z postępem w menu konta).
- * - Postęp wylicza SERWER z prawdziwych danych, nigdy z ręcznego odhaczania: osoba (instancja), źródło danych (przyszedł choć jeden
- *   odczyt), alarm „brak danych” (reguła włączona i ma kanał, którym dotrze), drugi opiekun (co najmniej dwóch odbiorców na
- *   Telegramie), aplikacja (przeglądarka zgłosiła tryb standalone). Dzięki temu lista jest taka sama na każdym urządzeniu.
+ * Pierwsze kroki (ekran Start › Pierwsze kroki i pigułka z postępem w menu konta). Warunki „gotowe” (P3, 5.10.2026):
+ * - Postęp wylicza SERWER z prawdziwych danych, nigdy z ręcznego odhaczania, więc lista jest taka sama na każdym urządzeniu:
+ *   1. osoba: jest instancja (jednostki i strefa czasowa są obowiązkowe przy zamówieniu, więc osoba zawsze je ma);
+ *   2. źródło danych: odczyt w ostatnich 24 h (starszy = „ostatni odczyt X temu”, `next.source.lastReadingAt`; sam zapis źródła niczego nie dowodzi);
+ *   3. alarm „brak danych”: reguła włączona I ma odbiorcę na którymś kanale (e-mail konta albo Telegram z włączonym odbiorcą);
+ *      reguła włączona bez żadnego odbiorcy = `almost` („prawie gotowe – dodaj odbiorcę”), nie „gotowe”;
+ *   4. drugi opiekun: co najmniej dwóch włączonych odbiorców na Telegramie;
+ *   5. aplikacja: subskrypcja push na co najmniej jednym urządzeniu (`pushDevices`); bez kluczy VAPID na serwerze (`pushAvailable` false)
+ *      liczy się tryb standalone zgłoszony przez przeglądarkę (`installed`), jak dotąd;
+ *   6. dyżury (rodzina): grafik Dyżurów włączony; krok widoczny, gdy któraś osoba ma ekran Dyżurów w planie i jest bot Telegrama.
  * - Kroki per osoba (źródło, alarm) są ukończone, gdy ma je KAŻDA osoba konta mająca dany ekran w planie; `people` mówi „x z y”,
- *   a `next` wskazuje pierwszą osobę, której brakuje (deep link). Kroki konta: drugi opiekun i aplikacja.
+ *   a `next` wskazuje pierwszą osobę, której brakuje (deep link). Kroki konta: drugi opiekun, aplikacja, dyżury.
  * - Krok „źródło” wymaga ekranu `screen_sources`; gdy żadna osoba konta go nie ma w planie, krok jest ukryty, nie „zablokowany”.
  *   Alarm „brak danych” i drugi opiekun NIE zależą od planu (decyzja właściciela 5.10.2026): to zabezpieczenie przed cichą awarią, które ma
  *   mieć każdy klient, a pełne ustawienia powiadomień (progi, eskalacje) zostają funkcją planu. Drugi opiekun jest ukryty tylko wtedy,
  *   gdy serwer nie ma bota Telegrama (zaproszenie idzie linkiem do bota).
- * - Kroki opcjonalne (drugi opiekun, aplikacja) można pominąć. „Wszystko gotowe” = wymagane ukończone, a opcjonalne ukończone albo pominięte.
- * - Cykl życia listy (jak w profesjonalnych systemach): właściciel może ją ukryć (`dismissed_at`, na koncie, nie na urządzeniu) i przywrócić.
- *   Po pierwszym odczycie „wszystko gotowe” (`completed_at`) pigułka znika z menu po 3 dniach i NIE wraca (lista zostaje pod linkiem).
- *   Przywrócenie czyści `completed_at` i `done_seen_at`, więc kolejne 3 dni liczą się od nowa.
- * - Komunikat „wszystko gotowe” jest jednorazowy: front pokazuje go, dopóki właściciel go nie potwierdzi (`doneSeen`, zapisane na koncie), potem już nie.
+ * - Kroki opcjonalne (drugi opiekun, aplikacja, dyżury) można pominąć. „Wszystko gotowe” = wymagane ukończone, a opcjonalne ukończone albo pominięte.
+ * - Cykl życia listy: właściciel może ją ukryć (`dismissed_at`, na koncie, nie na urządzeniu) i przywrócić. Po ukończeniu lista znika z menu:
+ *   gdy właściciel potwierdzi komunikat „wszystko gotowe” (`done_seen_at`) albo najpóźniej 3 dni po pierwszym „wszystko gotowe” (`completed_at`),
+ *   i NIE wraca sama (zostaje pod linkiem w sekcji Pomoc menu i na ekranie Start). Przywrócenie czyści `completed_at` i `done_seen_at`.
  * - Dostęp do tras: tylko właściciel konta (sesja plus CSRF). To ekran Start, więc bez `assertScreenEntitled`, także dla kroku „alarm”.
  */
 
-export const STEP_KEYS = ['person', 'source', 'no_data_alarm', 'second_caregiver', 'app'] as const;
+export const STEP_KEYS = ['person', 'source', 'no_data_alarm', 'second_caregiver', 'app', 'shifts'] as const;
 export type StepKey = (typeof STEP_KEYS)[number];
 /** kroki opcjonalne: można je pominąć i nie blokują stanu „gotowe” */
-export const SKIPPABLE_STEPS = ['second_caregiver', 'app'] as const;
+export const SKIPPABLE_STEPS = ['second_caregiver', 'app', 'shifts'] as const;
 export type SkippableStep = (typeof SKIPPABLE_STEPS)[number];
-/** tyle dni po ukończeniu pigułka znika z menu (lista zostaje dostępna linkiem) */
+/** tyle dni po ukończeniu pigułka znika z menu najpóźniej (wcześniej: po potwierdzeniu komunikatu „wszystko gotowe”) */
 export const PILL_DAYS_AFTER_DONE = 3;
+/** odczyt nie starszy niż tyle = „odczyty płyną” (krok „źródło”) */
+export const FRESH_READING_HOURS = 24;
 const DAY = 86_400_000;
 
 export const onboardingBody = z
@@ -56,19 +64,23 @@ export interface OnboardingStep {
   key: StepKey;
   optional: boolean;
   state: StepState;
+  /** „prawie gotowe”: alarm włączony, ale bez żadnego odbiorcy (dodaj odbiorcę); false dla reszty */
+  almost: boolean;
   /** kroki per osoba: ile osób (z ekranem w planie) ma ten krok; null dla pozostałych */
   people: { done: number; total: number } | null;
-  /** pierwsza osoba, której brakuje; przy kroku „źródło” z podglądem, w jakim jest stanie */
-  next: { subscriptionId: string; subdomain: string; source: { configured: boolean; health: SourceHealth; errorCode: string | null } | null } | null;
+  /** pierwsza osoba, której brakuje; przy kroku „źródło” z podglądem, w jakim jest stanie i kiedy był ostatni odczyt */
+  next: { subscriptionId: string; subdomain: string; source: { configured: boolean; health: SourceHealth; errorCode: string | null; lastReadingAt: Date | null } | null } | null;
   /** „alarm”: kanały, którymi alarm naprawdę dotrze (e-mail konta, Telegram z co najmniej jednym odbiorcą) */
   channels: { email: boolean; telegram: boolean } | null;
   /** „alarm”: próg w minutach bez odczytu (osoby, której brakuje, albo pierwszej osoby); reszta null */
   thresholdMin: number | null;
-  /** „drugi opiekun”: ilu odbiorców (włączonych) ma konto na Telegramie i czy czeka ważne zaproszenie */
+  /** „drugi opiekun” i „dyżury”: ilu odbiorców (włączonych) ma konto na Telegramie; „drugi opiekun”: czy czeka ważne zaproszenie */
   recipients: number | null;
   pendingInvite: boolean | null;
   /** „aplikacja”: przeglądarka zgłosiła tryb standalone */
   installed: boolean | null;
+  /** „aplikacja”: ile urządzeń konta ma subskrypcję push (null, gdy serwer nie ma kluczy VAPID) */
+  pushDevices: number | null;
 }
 
 export interface OnboardingView {
@@ -82,8 +94,10 @@ export interface OnboardingView {
   /** kroki ukończone / wszystkie widoczne */
   done: number;
   total: number;
-  /** serwer ma bota Telegrama (bez niego nie ma zaproszeń drugiego opiekuna) */
+  /** serwer ma bota Telegrama (bez niego nie ma zaproszeń drugiego opiekuna ani kroku „dyżury”) */
   telegramAvailable: boolean;
+  /** serwer ma klucze VAPID: front może zasubskrybować push; null = krok „aplikacja” liczy tryb standalone */
+  pushPublicKey: string | null;
   steps: OnboardingStep[];
 }
 
@@ -92,23 +106,28 @@ interface PersonRow {
   instance_id: string;
   subdomain: string;
   ent_sources: boolean;
-  has_reading: boolean;
+  ent_shifts: boolean;
+  last_reading_at: Date | null;
 }
 
-/** osoby konta jak w Powiadomieniach i Źródłach danych (bez usuniętych i bez RODO w toku), z ekranem źródeł z planu i informacją, czy przyszedł choć jeden odczyt */
+/** osoby konta jak w Powiadomieniach i Źródłach danych (bez usuniętych i bez RODO w toku), z ekranami źródeł i dyżurów z planu oraz chwilą ostatniego odczytu */
 async function personsOf(ctx: Ctx, accountId: string, now: Date): Promise<PersonRow[]> {
   const ent = (key: string) =>
     `EXISTS (SELECT 1 FROM subscription_entitlements e WHERE e.subscription_id = s.id AND e.feature_key = '${key}' AND (e.valid_until IS NULL OR e.valid_until > $2))`;
   return (await ctx.db.query(
     `SELECT s.id AS sub_id, i.id AS instance_id, i.subdomain,
             ${ent('screen_sources')} AS ent_sources,
-            EXISTS (SELECT 1 FROM glucose_readings r WHERE r.instance_id = i.id) AS has_reading
+            ${ent('screen_shifts')} AS ent_shifts,
+            (SELECT max(r.at) FROM glucose_readings r WHERE r.instance_id = i.id) AS last_reading_at
        FROM subscriptions s JOIN instances i ON i.subscription_id = s.id AND i.status <> 'deleted'
       WHERE s.account_id = $1 AND s.status <> 'deleted' AND NOT (s.status = 'scheduled_deletion' AND s.deletion_reason = 'gdpr')
       ORDER BY s.created_at, s.id`,
     [accountId, now],
   )).rows as PersonRow[];
 }
+
+/** „odczyty płyną”: ostatni odczyt nie starszy niż FRESH_READING_HOURS */
+const freshReading = (p: PersonRow, now: Date): boolean => !!p.last_reading_at && now.getTime() - p.last_reading_at.getTime() <= FRESH_READING_HOURS * 3_600_000;
 
 interface NoDataRow { instance_id: string; enabled: boolean; threshold: number | null; telegram: boolean; email: boolean }
 
@@ -124,12 +143,12 @@ function thresholdOf(row: NoDataRow | undefined): number {
   return Math.min(d.max, Math.max(d.min, row?.threshold ?? d.threshold));
 }
 
-/** alarm „brak danych” dotrze: reguła włączona i jest kanał (e-mail konta zawsze istnieje, Telegram wymaga odbiorcy) */
-function noDataReaches(row: NoDataRow | undefined, recipients: number): { ok: boolean; email: boolean; telegram: boolean } {
+/** alarm „brak danych” dotrze: reguła włączona i jest odbiorca na którymś kanale (e-mail konta zawsze istnieje, Telegram wymaga odbiorcy); `enabled` bez odbiorcy = „prawie gotowe” */
+function noDataReaches(row: NoDataRow | undefined, recipients: number): { ok: boolean; enabled: boolean; email: boolean; telegram: boolean } {
   const r = noDataOf(row);
   const email = r.enabled && r.email;
   const telegram = r.enabled && r.telegram && recipients > 0;
-  return { ok: email || telegram, email, telegram };
+  return { ok: email || telegram, enabled: r.enabled, email, telegram };
 }
 
 async function recipientsOf(ctx: Ctx, accountId: string): Promise<number> {
@@ -157,17 +176,19 @@ export async function onboardingView(ctx: Ctx, accountId: string): Promise<Onboa
   const state = (await ctx.db.query('SELECT dismissed_at, completed_at, done_seen_at, skipped, app_installed_at FROM onboarding_state WHERE account_id=$1', [accountId])).rows[0] as StateRow | undefined;
   const skipped = new Set(skippedOf(state?.skipped));
   const telegramAvailable = !!ctx.config.telegram.bot;
+  const push = pushAvailable(ctx);
   const none = persons.length === 0;
   const steps: OnboardingStep[] = [];
-  const base = (key: StepKey, optional: boolean, state: StepState): OnboardingStep => ({ key, optional, state, people: null, next: null, channels: null, thresholdMin: null, recipients: null, pendingInvite: null, installed: null });
+  const base = (key: StepKey, optional: boolean, state: StepState): OnboardingStep => ({ key, optional, state, almost: false, people: null, next: null, channels: null, thresholdMin: null, recipients: null, pendingInvite: null, installed: null, pushDevices: null });
+  const optionalState = (key: SkippableStep, done: boolean): StepState => (done ? 'done' : skipped.has(key) ? 'skipped' : 'todo');
 
-  // 1. osoba: zawsze widoczna
+  // 1. osoba: zawsze widoczna (jednostki i strefa czasowa są obowiązkowe przy zamówieniu)
   steps.push(base('person', false, none ? 'todo' : 'done'));
 
-  // 2. źródło danych: przyszedł choć jeden odczyt (sam zapis źródła niczego nie dowodzi)
+  // 2. źródło danych: odczyt w ostatnich 24 h (sam zapis źródła niczego nie dowodzi; stary odczyt = „ostatni odczyt X temu”)
   const forSources = persons.filter((p) => p.ent_sources);
   if (none || forSources.length) {
-    const missing = forSources.filter((p) => !p.has_reading);
+    const missing = forSources.filter((p) => !freshReading(p, now));
     const step = base('source', false, !none && !missing.length ? 'done' : 'todo');
     step.people = { done: forSources.length - missing.length, total: forSources.length };
     if (missing[0]) {
@@ -175,13 +196,13 @@ export async function onboardingView(ctx: Ctx, accountId: string): Promise<Onboa
       step.next = {
         subscriptionId: missing[0].sub_id,
         subdomain: missing[0].subdomain,
-        source: view ? { configured: view.configured, health: view.health as SourceHealth, errorCode: view.errorCode ?? null } : null,
+        source: view ? { configured: view.configured, health: view.health as SourceHealth, errorCode: view.errorCode ?? null, lastReadingAt: missing[0].last_reading_at } : null,
       };
     }
     steps.push(step);
   }
 
-  // 3. alarm „brak danych”: włączony i z kanałem, którym naprawdę dotrze; dla każdej osoby, niezależnie od planu
+  // 3. alarm „brak danych”: włączony i z odbiorcą na którymś kanale; dla każdej osoby, niezależnie od planu
   const recipients = await recipientsOf(ctx, accountId);
   const rules = await noDataRowsOf(ctx, persons.map((p) => p.instance_id));
   const verdicts = persons.map((p) => ({ p, v: noDataReaches(rules.get(p.instance_id), recipients) }));
@@ -190,24 +211,35 @@ export async function onboardingView(ctx: Ctx, accountId: string): Promise<Onboa
   step.people = { done: verdicts.length - missing.length, total: verdicts.length };
   step.channels = { email: verdicts.some((x) => x.v.email), telegram: verdicts.some((x) => x.v.telegram) };
   step.thresholdMin = thresholdOf(rules.get((missing[0] ?? verdicts[0])?.p.instance_id ?? ''));
+  // reguła włączona u każdej osoby, której brakuje, tylko nie ma komu wysłać: „prawie gotowe – dodaj odbiorcę”
+  step.almost = missing.length > 0 && missing.every((x) => x.v.enabled);
   if (missing[0]) step.next = { subscriptionId: missing[0].p.sub_id, subdomain: missing[0].p.subdomain, source: null };
   steps.push(step);
 
   // 4. drugi opiekun (opcjonalny): co najmniej dwóch odbiorców na Telegramie
   if (telegramAvailable) {
     const pending = !!(await ctx.db.query('SELECT 1 FROM telegram_link_codes WHERE account_id=$1 AND used_at IS NULL AND expires_at > $2 LIMIT 1', [accountId, now])).rowCount;
-    const done = recipients >= 2;
-    const step = base('second_caregiver', true, done ? 'done' : skipped.has('second_caregiver') ? 'skipped' : 'todo');
+    const step = base('second_caregiver', true, optionalState('second_caregiver', recipients >= 2));
     step.recipients = recipients;
     step.pendingInvite = pending;
     steps.push(step);
   }
 
-  // 5. aplikacja (opcjonalna): przeglądarka zgłosiła tryb standalone
+  // 5. aplikacja (opcjonalna): subskrypcja push na choć jednym urządzeniu; bez kluczy VAPID liczy się tryb standalone
   const installed = !!state?.app_installed_at;
-  const app = base('app', true, installed ? 'done' : skipped.has('app') ? 'skipped' : 'todo');
+  const devices = push ? await countPushDevices(ctx, accountId) : null;
+  const app = base('app', true, optionalState('app', push ? devices! > 0 : installed));
   app.installed = installed;
+  app.pushDevices = devices;
   steps.push(app);
+
+  // 6. dyżury (opcjonalne, rodzina): grafik włączony; tylko gdy któraś osoba ma ekran Dyżurów w planie (dyżury idą po Telegramie)
+  if (telegramAvailable && persons.some((p) => p.ent_shifts)) {
+    const enabled = !!(await ctx.db.query('SELECT 1 FROM shift_settings WHERE account_id=$1 AND enabled', [accountId])).rowCount;
+    const step = base('shifts', true, optionalState('shifts', enabled));
+    step.recipients = recipients;
+    steps.push(step);
+  }
 
   const done = steps.filter((s) => s.state === 'done').length;
   const allDone = steps.every((s) => s.state === 'done' || (s.optional && s.state === 'skipped'));
@@ -222,8 +254,10 @@ export async function onboardingView(ctx: Ctx, accountId: string): Promise<Onboa
     )).rows[0]!.completed_at as Date;
   }
   const dismissedAt = state?.dismissed_at ?? null;
-  const expired = !!completedAt && now.getTime() >= completedAt.getTime() + PILL_DAYS_AFTER_DONE * DAY;
-  return { visible: !dismissedAt && !expired, dismissedAt, completedAt, doneSeenAt: state?.done_seen_at ?? null, allDone, done, total: steps.length, telegramAvailable, steps };
+  const doneSeenAt = state?.done_seen_at ?? null;
+  // po ukończeniu lista znika z menu: po potwierdzeniu komunikatu „wszystko gotowe” albo najpóźniej 3 dni po ukończeniu; nie wraca sama
+  const expired = !!completedAt && (!!doneSeenAt || now.getTime() >= completedAt.getTime() + PILL_DAYS_AFTER_DONE * DAY);
+  return { visible: !dismissedAt && !expired, dismissedAt, completedAt, doneSeenAt, allDone, done, total: steps.length, telegramAvailable, pushPublicKey: ctx.config.push.publicKey, steps };
 }
 
 /** PUT /v1/me/onboarding – ukryj albo przywróć listę, pomiń albo przywróć krok opcjonalny, zgłoś instalację aplikacji */

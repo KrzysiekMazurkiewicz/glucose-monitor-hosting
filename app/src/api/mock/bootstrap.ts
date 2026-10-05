@@ -53,6 +53,8 @@ export const SCENARIOS = [
   'aaps-backup-password',
   'aaps-client-off',
   'second-person',
+  'family',
+  'push-off',
   'domain-move',
   'limits-unknown',
   'limits-assumed',
@@ -123,6 +125,23 @@ export function applyScenario(db: Db, names: string[]): Db {
       case 'aaps-builder-off':
         db.aapsBuilderOff = true;
         break;
+      case 'push-off':
+        // the server has no VAPID keys: the "install the app" step counts the standalone mode instead of a push subscription
+        db.pushOff = true;
+        break;
+      case 'family': {
+        // the P3 test account after steps 1–4: Plus plan (Dyżury in the menu), readings flowing, the no-data alarm on, Kamil and Ola on Telegram → "4 z 6 gotowe"
+        seedCustomer(db, { planId: 'plus' });
+        const ago = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+        db.alerts = {
+          rules: {}, quiet: {}, history: [],
+          recipients: [
+            { id: 'r-kamil', name: 'Kamil', enabled: true, createdAt: ago(60 * 24 * 12) },
+            { id: 'r-ola', name: 'Ola', enabled: true, createdAt: ago(60 * 24 * 11) },
+          ],
+        };
+        break;
+      }
       case 'aaps-backup-password':
         db.aapsBackupRequirePassword = true;
         break;

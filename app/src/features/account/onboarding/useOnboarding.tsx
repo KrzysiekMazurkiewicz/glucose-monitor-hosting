@@ -3,6 +3,7 @@ import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
 import type { MeDto, OnboardingDto, OnboardingInput, ProblemDetails } from '@/api/types';
 import { useAsync } from '@/lib/async';
+import { subscribePush, type PushOutcome } from './push';
 
 /*
  * State of "Pierwsze kroki" for the account screens. One fetch per account screen (GET /v1/me/onboarding), shared by the progress
@@ -22,6 +23,8 @@ export interface OnboardingCtx {
   reload: () => void;
   update: (body: OnboardingInput) => Promise<OnboardingDto | null>;
   enableAlarm: () => Promise<OnboardingDto | null>;
+  /** turns browser push on for this device (permission, service worker, subscription saved on the account) and refreshes the list */
+  enablePush: () => Promise<PushOutcome>;
   clearError: () => void;
 }
 
@@ -30,7 +33,7 @@ const Ctx = createContext<OnboardingCtx | null>(null);
 /** what a component sees outside a provider (tests of single components): nothing to show, nothing to change */
 const INERT: OnboardingCtx = {
   state: null, loading: false, loadError: null, actionError: null, busy: false,
-  reload: () => undefined, update: async () => null, enableAlarm: async () => null, clearError: () => undefined,
+  reload: () => undefined, update: async () => null, enableAlarm: async () => null, enablePush: async () => 'unsupported', clearError: () => undefined,
 };
 
 /** the app runs from the home screen (Android and desktop: display-mode, iPhone: navigator.standalone) */
@@ -71,6 +74,22 @@ export function OnboardingProvider({ me, children }: { me: MeDto | null | undefi
   );
   const update = useCallback((body: OnboardingInput) => run(() => api.updateOnboarding(body)), [api, run]);
   const enableAlarm = useCallback(() => run(() => api.enableNoDataAlarm()), [api, run]);
+  const enablePush = useCallback(async (): Promise<PushOutcome> => {
+    const key = state?.pushPublicKey;
+    if (!key) return 'unsupported';
+    setBusy(true);
+    setActionError(null);
+    try {
+      const outcome = await subscribePush(api, key);
+      if (outcome === 'ok') setData(await api.getOnboarding());
+      return outcome;
+    } catch (e) {
+      setActionError(toProblem(e));
+      return 'failed';
+    } finally {
+      setBusy(false);
+    }
+  }, [api, state?.pushPublicKey, setData]);
   const clearError = useCallback(() => setActionError(null), []);
 
   // the app was opened from the home screen: tell the server once (the "install the app" step ticks itself on every device)
@@ -92,9 +111,10 @@ export function OnboardingProvider({ me, children }: { me: MeDto | null | undefi
       reload,
       update,
       enableAlarm,
+      enablePush,
       clearError,
     }),
-    [state, data.status, data.error, actionError, busy, reload, update, enableAlarm, clearError],
+    [state, data.status, data.error, actionError, busy, reload, update, enableAlarm, enablePush, clearError],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -68,6 +68,8 @@ import type {
   ShiftsDto,
   TeacherViewDto,
   OnboardingDto,
+  PushSubscriptionInput,
+  PushSubscriptionsDto,
 
   IceCardDto,
   IcePublicCardDto,
@@ -461,6 +463,8 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     getOnboarding: (o) => get<OnboardingDto>('/me/onboarding', o),
     updateOnboarding: (body) => request<OnboardingDto>('PUT', '/me/onboarding', { body }),
     enableNoDataAlarm: () => request<OnboardingDto>('POST', '/me/onboarding/no-data-alarm', {}),
+    savePushSubscription: (body: PushSubscriptionInput) => request<PushSubscriptionsDto>('PUT', '/me/push-subscriptions', { body }),
+    deletePushSubscription: async (endpoint: string) => { await request<void>('DELETE', '/me/push-subscriptions', { body: { endpoint } }); },
     listGear: (o) => get<GearListDto>('/me/gear', o),
     setSupplyItem: (body, subscriptionId) => request<GearDto>('PUT', `/me/gear/item${subQ(subscriptionId)}`, { body }),
     addSupplyDelivery: (body, key, subscriptionId) => post<GearDto>(`/me/gear/delivery${subQ(subscriptionId)}`, body, key),
