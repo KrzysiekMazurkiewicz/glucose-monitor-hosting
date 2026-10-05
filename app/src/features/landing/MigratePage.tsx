@@ -10,10 +10,8 @@ import { useWizard } from '@/features/wizard/WizardContext';
 import { tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
 import { useSeo } from '@/seo/useSeo';
-import { Disclaimer } from './Disclaimer';
 import { legalReview } from './legalReview';
 import { useCapacity } from './useCapacity';
-import { useMarket } from './useMarket';
 
 /** services people move from – names, not claims about them */
 export const MIGRATE_FROM = ['Heroku', 'Railway', 'Fly.io', 'Render', '10BE'] as const;
@@ -42,7 +40,6 @@ export function MigratePage() {
   const { t } = useTranslation();
   const { update } = useWizard();
   const { full } = useCapacity();
-  const { market } = useMarket();
   const catalog = useCachedPlans();
   // the length of the trial comes from the catalogue ("14 days" is data), the text only names it
   const trial = t('days_count', { count: trialDaysOf(catalog.result?.data) });
@@ -125,7 +122,6 @@ export function MigratePage() {
           </Link>
         </div>
         <p className="m-0 text-[0.95rem] text-muted"><WithEmail text={t('mig_support', { email: '\u0000' })} /></p>
-        <Disclaimer market={market} />
       </section>
     </div>
   );

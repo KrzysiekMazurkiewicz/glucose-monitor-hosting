@@ -16,7 +16,6 @@ import { cn } from '@/lib/utils';
 import { useLangPath } from '@/seo/useLangPath';
 import { useSeo } from '@/seo/useSeo';
 import { MODULE_ICONS, PERSONAS, availableModules, planBadgeFor, soonModules } from './catalog';
-import { Disclaimer } from './Disclaimer';
 import { legalReview } from './legalReview';
 import { exampleGlucose, exampleGlucoseWithUnit, unitLabel, type Market } from './market';
 import { useCapacity } from './useCapacity';
@@ -520,11 +519,6 @@ export function Landing() {
             ))}
           </div>
         </div>
-      </section>
-
-      {/* ---------------- disclaimer per region (wording for legal review, see legalReview.ts) ---------------- */}
-      <section aria-label={t(market.disclaimer === 'us' ? 'ld_us_h' : 'ld_eu_h')} className="wrap py-8">
-        <Disclaimer market={market} />
       </section>
 
       {/* ---------------- closing band ---------------- */}

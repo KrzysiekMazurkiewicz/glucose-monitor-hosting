@@ -335,13 +335,13 @@ describe('migration page (P1 §4)', () => {
 });
 
 describe('one market for the whole shell: the landing page, the migration page and the footer agree for the same visitor', () => {
-  it('EU visitor with an en-US browser (API hint DE): the EU disclaimer on the landing page AND in the footer, never the US wording next to it', async () => {
+  it('EU visitor with an en-US browser (API hint DE): the EU disclaimer, once, in the footer, never the US wording', async () => {
     browser('en-US', 'en');
     const api = makeApi();
     hint(api, 'DE');
     renderApp('/', api);
     await waitFor(() => expect(document.querySelector('section[data-market="DE"]')).not.toBeNull());
-    expect(disclaimers()).toEqual(['eu', 'eu']); // the page's own, then the footer's
+    expect(disclaimers()).toEqual(['eu']); // the footer's: the only one on a page
   });
 
   it('the same visitor on the migration page and on a page without the landing (terms): the EU disclaimer once the hint is known', async () => {
@@ -350,19 +350,31 @@ describe('one market for the whole shell: the landing page, the migration page a
     hint(api, 'DE');
     renderApp('/migrate', api);
     await screen.findByTestId('migrate-page');
-    await waitFor(() => expect(disclaimers()).toEqual(['eu', 'eu']));
+    await waitFor(() => expect(disclaimers()).toEqual(['eu']));
     cleanup();
     renderApp('/terms', api);
     await waitFor(() => expect(disclaimers()).toEqual(['eu']));
   });
 
-  it('US visitor (API hint US): the US wording on the page and in the footer, consistently', async () => {
+  it('US visitor (API hint US): the US wording in the footer, and the page agrees with it', async () => {
     browser('en-US', 'en');
     const api = makeApi();
     hint(api, 'US');
     renderApp('/', api);
     await waitFor(() => expect(document.querySelector('section[data-market="US"]')).not.toBeNull());
-    expect(disclaimers()).toEqual(['us', 'us']);
+    expect(disclaimers()).toEqual(['us']);
+  });
+
+  it('the regional disclaimer is shown once on a page, in the footer: the landing and the migration page do not repeat it in their bodies', async () => {
+    renderApp('/');
+    await screen.findByTestId('hero-value');
+    expect(screen.getAllByTestId('disclaimer')).toHaveLength(1);
+    expect(within(screen.getByRole('contentinfo')).getByTestId('disclaimer')).toBeInTheDocument();
+    cleanup();
+    renderApp('/migrate');
+    await screen.findByTestId('migrate-page');
+    expect(screen.getAllByTestId('disclaimer')).toHaveLength(1);
+    expect(within(screen.getByRole('contentinfo')).getByTestId('disclaimer')).toBeInTheDocument();
   });
 
   it('the shell asks the API for the country once and keeps the answer for five minutes: the next page does not ask again', async () => {
@@ -370,7 +382,7 @@ describe('one market for the whole shell: the landing page, the migration page a
     const api = makeApi();
     const asked = hint(api, 'DE');
     renderApp('/migrate', api);
-    await waitFor(() => expect(disclaimers()).toEqual(['eu', 'eu']));
+    await waitFor(() => expect(disclaimers()).toEqual(['eu']));
     cleanup();
     renderApp('/terms', api, true); // the next page of the same tab: its sessionStorage stays
     await waitFor(() => expect(disclaimers()).toEqual(['eu']));
@@ -401,12 +413,12 @@ describe('one market for the whole shell: the landing page, the migration page a
     expect(screen.getByTestId('school-section')).toHaveAttribute('data-doc', 'pl');
     expect(screen.getByTestId('works-with').firstElementChild).toHaveTextContent(/Libre/);
     expect(screen.getByTestId('alarm-example')).toHaveAttribute('data-channel', 'telegram');
-    expect(disclaimers()).toEqual(['eu', 'eu']);
+    expect(disclaimers()).toEqual(['eu']);
     cleanup();
     renderApp('/de', api);
     await screen.findByTestId('plan-card-standard');
     expect(document.querySelector('section[data-market]')).toHaveAttribute('data-market', 'DE');
-    expect(disclaimers()).toEqual(['eu', 'eu']);
+    expect(disclaimers()).toEqual(['eu']);
   });
 
   it('/en has three regions, so it says nothing about the market: the API hint decides there; an explicit choice beats any address', async () => {

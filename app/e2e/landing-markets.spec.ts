@@ -29,6 +29,7 @@ test.describe('landing page per market', () => {
     await page.goto('/en?country=US');
     await expect(page.getByTestId('works-with').locator('li').first()).toContainText('Dexcom G7');
     await expect(page.getByTestId('disclaimer').first()).toHaveAttribute('data-disclaimer', 'us');
+    await expect(page.getByTestId('disclaimer')).toHaveCount(1); // the footer's, once: the page body does not repeat it
     await noHorizontalOverflow(page);
   });
 
