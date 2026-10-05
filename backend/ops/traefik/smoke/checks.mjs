@@ -1,0 +1,149 @@
+// Requests of the Traefik smoke test (../smoke.sh), run in a node:24 container attached to one of the test networks:
+//   cf       source 173.245.48.10 – inside a real Cloudflare range (173.245.48.0/20), like a Cloudflare edge talking to the origin
+//   outside  source 198.51.100.10 – anyone else on the internet (TEST-NET-2)
+//   back     a container in the `back` network next to nginx, talking to the API directly (not through Traefik)
+//   npm      the Nginx Proxy Manager address (.4 of the npm network) talking to the NPM-era Traefik; npm-other: any other address there
+// Prints one PASS/FAIL line per check; exit code 1 when anything failed. Hostnames resolve to the edge through --add-host (smoke.sh).
+import http from 'node:http';
+import https from 'node:https';
+
+const mode = process.argv[2];
+const results = [];
+const check = (name, ok, detail) => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'} [${mode}] ${name}${ok ? '' : `: ${detail}`}`); };
+
+function request(url, { method = 'GET', headers = {}, chunks = 0, chunkBytes = 1024, chunkDelayMs = 0, body } = {}) {
+  return new Promise((resolve) => {
+    const u = new URL(url);
+    const lib = u.protocol === 'https:' ? https : http;
+    const len = body !== undefined ? Buffer.byteLength(body) : chunks * chunkBytes;
+    const req = lib.request({ host: u.hostname, port: u.port, path: u.pathname + u.search, method, servername: u.hostname,
+      headers: { ...headers, ...(method === 'POST' ? { 'content-length': String(len), 'content-type': 'application/octet-stream' } : {}) } }, (res) => {
+      let b = '';
+      res.on('data', (d) => { b += d; });
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: b }));
+    });
+    req.on('error', (e) => resolve({ status: 0, headers: {}, body: '', error: e.code ?? e.message }));
+    if (body !== undefined) { req.end(body); return; }
+    if (!chunks) { req.end(); return; }
+    let sent = 0;
+    const tick = () => { req.write(Buffer.alloc(chunkBytes, 0x61)); sent++; if (sent < chunks) setTimeout(tick, chunkDelayMs); else req.end(); };
+    tick();
+  });
+}
+const json = (r) => { try { return JSON.parse(r.body); } catch { return {}; } };
+const show = (r) => JSON.stringify({ status: r.status, error: r.error, body: r.body.slice(0, 300) });
+
+function websocketIdle(url, idleSec) {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    const ws = new WebSocket(url);
+    const done = (v) => { try { ws.close(); } catch {} resolve({ ...v, afterSec: Math.round((Date.now() - t0) / 1000) }); };
+    ws.onopen = () => setTimeout(() => ws.send('after-idle'), idleSec * 1000);
+    ws.onmessage = (m) => { if (m.data === 'after-idle') done({ ok: true }); };
+    ws.onclose = (e) => done({ ok: false, why: `closed ${e.code}` });
+    ws.onerror = () => done({ ok: false, why: 'error' });
+  });
+}
+
+const APP = 'https://app.example.test', APEX = 'https://example.test', API = 'https://api.example.test';
+const LEGACY_PANEL = 'https://panel.legacy.test', NS_LEGACY = 'https://legacy-gh.legacy.test', NS_VPS = 'https://vps.example.test';
+const CF_SRC = '173.245.48.10';
+
+if (mode === 'cf') {
+  const IDLE = Number(process.env.WS_IDLE_SEC ?? 75);
+  const SLOW = Number(process.env.SLOW_UPLOAD_SEC ?? 70);
+  // long checks first, in parallel with the rest
+  const ws = websocketIdle(`${NS_LEGACY.replace('https', 'wss')}/echo`, IDLE);
+  const slow = request(`${NS_VPS}/api/v1/entries`, { method: 'POST', chunks: SLOW, chunkDelayMs: 1000 });
+
+  let r = await request('http://app.example.test/dashboard?x=1');
+  check('http :80 → permanent redirect to https (same path and query)', [301, 308].includes(r.status) && r.headers.location === 'https://app.example.test/dashboard?x=1', show(r) + r.headers.location);
+
+  r = await request(`${APP}/`);
+  check('app.<domain> → web (nginx): SPA index', r.status === 200 && r.body.includes('SMOKE-INDEX'), show(r));
+  check('security headers of nginx pass through (CSP, X-Frame-Options)', /script-src 'self' 'sha256-/.test(r.headers['content-security-policy'] ?? '') && r.headers['x-frame-options'] === 'DENY', JSON.stringify(r.headers));
+  check('HSTS from Traefik: one year, without includeSubDomains', r.headers['strict-transport-security'] === 'max-age=31536000', r.headers['strict-transport-security']);
+  check('no X-Robots-Tag on the main domain', r.headers['x-robots-tag'] === undefined, r.headers['x-robots-tag']);
+
+  r = await request(`${APEX}/dashboard/settings`);
+  check('<domain> (apex) → web, SPA fallback for a deep path', r.status === 200 && r.body.includes('SMOKE-INDEX'), show(r));
+  r = await request(`${APP}/assets/missing-0000.js`);
+  check('missing hashed asset → 404 (not index.html)', r.status === 404, show(r));
+
+  r = await request(`${APP}/v1/echo`, { headers: { 'cf-connecting-ip': '203.0.113.50', 'x-forwarded-for': '198.18.0.1' } });
+  let j = json(r);
+  check('app.<domain>/v1/… → api (same origin as the front)', r.status === 200 && j.host === 'app.example.test', show(r));
+  check('API sees the client from CF-Connecting-IP, not the Cloudflare edge or a spoofed X-Forwarded-For', j.ip === '203.0.113.50', show(r));
+  check('Traefik keeps Cloudflare\'s X-Forwarded-For (trusted range) and appends the Cloudflare edge', typeof j.xff === 'string' && j.xff.endsWith(`, ${CF_SRC}`), j.xff);
+  check('API peer is Traefik in the edge network', typeof j.peer === 'string' && j.peer.startsWith(process.env.EDGE_PREFIX ?? '10.213.67.'), j.peer);
+  check('X-Forwarded-Proto https', j.proto === 'https', j.proto);
+
+  r = await request(`${API}/v1/echo`, { headers: { 'cf-connecting-ip': '2001:db8::50' } });
+  j = json(r);
+  check('api.<domain> → api; IPv6 client address from CF-Connecting-IP', r.status === 200 && j.ip === '2001:db8::50' && j.host === 'api.example.test', show(r));
+  r = await request(`${API}/v1/echo`, { headers: { 'x-forwarded-for': '198.18.0.2' } });
+  j = json(r);
+  check('without CF-Connecting-IP the API falls back to the Cloudflare edge (never to a spoofed X-Forwarded-For entry)', j.ip === CF_SRC, show(r));
+  r = await request(`${API}/healthz`);
+  check('api.<domain>/healthz → api (monitoring)', r.status === 200 && json(r).ok === true, show(r));
+  r = await request(`${APP}/v1/share/SMOKETOKEN0123456789abcdef`);
+  check('token path reaches the API (the edge access log must not contain it – checked by smoke.sh)', r.status === 200, show(r));
+
+  r = await request(`${LEGACY_PANEL}/`);
+  check('PLATFORM_EXTRA_HOSTS → web with X-Robots-Tag noindex', r.status === 200 && r.body.includes('SMOKE-INDEX') && r.headers['x-robots-tag'] === 'noindex, nofollow', show(r) + r.headers['x-robots-tag']);
+  r = await request(`${LEGACY_PANEL}/v1/echo`, { headers: { 'cf-connecting-ip': '203.0.113.51' } });
+  check('PLATFORM_EXTRA_HOSTS /v1/… → api', r.status === 200 && json(r).ip === '203.0.113.51', show(r));
+
+  r = await request(`${NS_LEGACY}/`, { headers: { 'cf-connecting-ip': '203.0.113.52' } });
+  check('instance file as on the QNAP today (entrypoint web, only-npm@file) works on the edge', r.status === 200 && /X-Forwarded-For: .*173\.245\.48\.10/i.test(r.body), show(r));
+  r = await request(`${NS_VPS}/api/v1/status`);
+  check('instance file with cloudflare-only@file (VPS) works', r.status === 200 && json(r).method === 'GET', show(r));
+  r = await request(`${NS_VPS}/api/v1/entries`, { method: 'POST', body: Buffer.alloc(8 * 1024 * 1024, 0x62) });
+  check('8 MB upload to an instance passes (no body limit on the edge)', r.status === 200 && json(r).bytes === 8 * 1024 * 1024, show(r));
+  r = await request('https://unknown.example.test/');
+  check('unknown host → 404', r.status === 404, show(r));
+  r = await request(`${APP}/api/rawdata`);
+  check('no Traefik API/dashboard on the public hosts (/api/rawdata is the SPA)', r.status === 200 && r.body.includes('SMOKE-INDEX'), show(r));
+  r = await request(`http://${process.env.EDGE_CF_IP ?? '173.245.48.2'}:8080/api/rawdata`);
+  check('no dashboard port (8080) on the edge', r.status === 0, show(r));
+
+  const w = await ws;
+  check(`websocket to an instance survives ${IDLE} s without traffic (> Traefik's 60 s default readTimeout)`, w.ok === true, JSON.stringify(w));
+  r = await slow;
+  check(`slow upload (${SLOW} KB over ${SLOW} s) to an instance completes (readTimeout 300 s)`, r.status === 200 && json(r).bytes === SLOW * 1024, show(r));
+} else if (mode === 'outside') {
+  for (const [name, url, headers] of [
+    ['app.<domain>', `${APP}/`, {}],
+    ['api.<domain> with a forged CF-Connecting-IP', `${API}/v1/echo`, { 'cf-connecting-ip': '203.0.113.99' }],
+    ['/v1 on app.<domain>', `${APP}/v1/echo`, {}],
+    ['extra panel host', `${LEGACY_PANEL}/`, {}],
+    ['instance (only-npm@file)', `${NS_LEGACY}/`, {}],
+    ['instance (cloudflare-only@file)', `${NS_VPS}/`, {}],
+  ]) {
+    const r = await request(url, { headers });
+    check(`not from Cloudflare → 403: ${name}`, r.status === 403, show(r));
+  }
+  const r = await request('http://app.example.test/');
+  check('plain :80 only redirects (no content) for anyone', [301, 308].includes(r.status), show(r));
+} else if (mode === 'npm' || mode === 'npm-other') {
+  // NPM-era Traefik (plain :80 behind Nginx Proxy Manager) with the same dynamic directory as the edge
+  const asHost = (host, path = '/') => request(`http://npm-traefik${path}`, { headers: { host } });
+  let r = await asHost('legacy-gh.legacy.test');
+  if (mode === 'npm') {
+    check('NPM-era Traefik: instance still served to NPM after only-npm got the Cloudflare ranges', r.status === 200 && r.body.includes('Host: legacy-gh.legacy.test'), show(r));
+    r = await asHost('app.example.test', '/v1/echo');
+    check('NPM-era Traefik: 10-platform.yml defines nothing there (no PLATFORM_DOMAIN) → 404', r.status === 404, show(r));
+  } else {
+    check('NPM-era Traefik: another address in its network is still refused (403)', r.status === 403, show(r));
+  }
+} else if (mode === 'back') {
+  let r = await request('http://api:3000/v1/echo', { headers: { 'cf-connecting-ip': '203.0.113.66' } });
+  const self = json(r).peer;
+  check('direct to the API from the back network: CF-Connecting-IP is ignored (only the edge network may send it)', r.status === 200 && json(r).ip === self && self !== '203.0.113.66', show(r));
+  r = await request('http://api:3000/v1/echo', { headers: { 'cf-connecting-ip': '203.0.113.67', 'x-forwarded-for': '198.51.100.77' } });
+  check('nginx path (back network, TRUST_PROXY): X-Forwarded-For set by nginx decides, as today', json(r).ip === '198.51.100.77', show(r));
+} else {
+  console.error('mode: cf | outside | back | npm | npm-other');
+  process.exit(2);
+}
+process.exit(results.every(Boolean) ? 0 : 1);
