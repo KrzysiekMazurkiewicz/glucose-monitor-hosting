@@ -3,7 +3,7 @@
 Backend SaaS do hostowania instancji Nightscout: API klienta i admina, webhooki Stripe, maszyna stanów subskrypcji, orchestrator (provisioning, reconcile, purge, backup).
 TypeScript (Node ≥ 20, ESM), Fastify, PostgreSQL, BullMQ/Redis, Docker (przez własny proxy polityk), MongoDB (współdzielony, baza na tenanta).
 
-Dokumentacja: `docs/STATE-MACHINE.md`, `docs/WEBHOOKS.md`, `docs/ORCHESTRATOR.md`, `docs/schema.sql` (wygenerowany ze schematu), `openapi.yaml`, `docs/DEPLOY.md` (sesja/CORS, wdrożenie), `docs/PAYMENT-METHODS.md`, `ops/backup/README.md`, **`CONTRACT-DIFF.md`** (rozbieżności z warstwą API frontu).
+Dokumentacja: `docs/STATE-MACHINE.md`, `docs/WEBHOOKS.md`, `docs/ORCHESTRATOR.md`, `docs/schema.sql` (wygenerowany ze schematu), `openapi.yaml`, `docs/DEPLOY.md` (sesja/CORS, wdrożenie), `docs/PAYMENT-METHODS.md`, `docs/ALERT-CHANNELS.md` (kanały alarmów: push, SMS, Telegram, e-mail – P15), `ops/backup/README.md`, **`CONTRACT-DIFF.md`** (rozbieżności z warstwą API frontu).
 
 ## Uzgodnienia z UI (zaimplementowane)
 1. Stany konta w API klienta: `pending | active | past_due | suspended | deleted` (mapowanie z wewnętrznych; żadna akcja klienta nie prowadzi wprost do `deleted`).

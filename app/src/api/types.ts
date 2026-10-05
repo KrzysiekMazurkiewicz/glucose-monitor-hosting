@@ -139,6 +139,11 @@ export type ProblemCode =
   | 'test_throttled'
   | 'telegram_unavailable'
   | 'recipient_not_found'
+  /** P15: 20 recipients per account / 6 channels per recipient / unknown channel / the alarm of an action token is gone */
+  | 'recipient_limit_reached'
+  | 'channel_limit_reached'
+  | 'channel_not_found'
+  | 'alert_not_found'
   /** 403 on the account screens that need a plan feature (`screen_<key>`): this subscription does not include the screen */
   | 'screen_not_entitled'
   /** Opieka › Tryby: 404 unknown or foreign mode, 409 name taken (case-insensitive), 409 at most 12 modes per person, 409 another mode was activated at the same moment */
@@ -824,6 +829,8 @@ export interface GlucoseItemDto {
   loop: GlucoseLoopDto | null;
   device: GlucoseDeviceDto | null;
   stats14: GlucoseStatsDto | null;
+  /** the Start tile: alarms of 14 days delivered (sent / partial) and acknowledged ("On it"); older backends: missing */
+  alerts14?: { delivered: number; acknowledged: number };
   /** basal for the chart: the profile's plan (minutes of the day in `timeZone`) and the loop's temp basals from 24 h; null without either. Older backends: missing */
   basal?: { timeZone: string; schedule: ProfileBlockDto[]; temps: { at: number; rate: number; minutes: number }[] } | null;
 }
@@ -1942,7 +1949,11 @@ export interface AlertRuleDto {
   enabled: boolean;
   threshold: number;
   telegram: boolean;
+  /** the account owner's e-mail and recipients with an e-mail channel */
   email: boolean;
+  /** SMS costs: on by default only for the safety rules and low glucose */
+  sms: boolean;
+  push: boolean;
   free: boolean;
   /** comes through quiet hours: no_data and urgent_low always, low while `quiet.muteLow` is false */
   breaksQuiet: boolean;
@@ -1965,12 +1976,51 @@ export interface AlertPersonDto {
   rules: AlertRuleDto[];
 }
 
+export type AlertChannelKind = 'telegram' | 'sms' | 'push' | 'email';
+
+/** one channel of a recipient (P15) */
+export interface AlertChannelDto {
+  id: string;
+  kind: AlertChannelKind;
+  /** SMS and e-mail partly masked; Telegram and push null */
+  address: string | null;
+  /** a free label of the channel (null for the usual ones; the push channel stands for all the owner's devices) */
+  label: string | null;
+  priority: number;
+  enabled: boolean;
+  verified: boolean;
+  /** a permanent failure (bot blocked, the last push device expired, bad number): skipped until enabled again */
+  failed: boolean;
+  createdAt: string;
+}
+
+/** a recipient = a person with a list of channels; every enabled channel gets every alarm whose rule has that kind of channel on */
 export interface AlertRecipientDto {
   id: string;
   name: string;
-  /** false = muted, or the chat blocked the bot */
+  /** false = muted, or no channel works any more */
   enabled: boolean;
   createdAt: string;
+  /** the language of this person's alarms; null = the account's */
+  locale: string | null;
+  /** the unit of this person's alarms; null = the person's (instance) */
+  units: 'mg/dl' | 'mmol' | null;
+  /** the account owner (their push devices; created with the first push subscription) */
+  isOwner: boolean;
+  channels: AlertChannelDto[];
+}
+
+export type AlertDeliveryStatus = 'sent' | 'delivered' | 'confirmed' | 'failed' | 'skipped';
+
+/** one delivery of an alarm: (recipient, channel) with its status */
+export interface AlertDeliveryDto {
+  recipientId: string | null;
+  recipient: string;
+  channel: AlertChannelKind;
+  status: AlertDeliveryStatus;
+  error: string | null;
+  at: string;
+  updatedAt: string;
 }
 
 /** One step on an alarm’s timeline (`GET /v1/me/alerts` history[].events), oldest first. */
@@ -1979,7 +2029,9 @@ export interface AlertEventDto {
   /** recipient (delivered) or the clicker’s name, same text as `ackedBy` */
   by: string;
   /** set only when `action` is `delivered` */
-  channel?: 'telegram' | 'email';
+  channel?: AlertChannelKind;
+  /** ack / snooze / undo: the channel the click came from (missing = Telegram, rows from before P15) */
+  via?: AlertChannelKind | 'panel';
   at: string;
 }
 
@@ -2001,22 +2053,56 @@ export interface AlertHistoryDto {
   undoneBy: string | null;
   /** oldest first. Deliveries (`delivered`) and clicks. Rows from before the events table are filled from the ack/undo columns and, when it parses, the `delivered` text. */
   events: AlertEventDto[];
+  /** per (recipient, channel): sent, delivered, confirmed, failed, skipped (SMS limit). Older backends: missing */
+  deliveries?: AlertDeliveryDto[];
   telegram: boolean;
   email: boolean;
+  sms?: boolean;
+  push?: boolean;
 }
 
 /** GET /v1/me/alerts */
 export interface AlertsDto {
-  channels: { telegram: { available: boolean; bot: string | null }; email: string | null };
+  channels: {
+    telegram: { available: boolean; bot: string | null };
+    email: string | null;
+    /** SMS this month against the plan's limit; `exhausted` = SMS skipped until `resetsAt`, the alarm goes by the free channels */
+    sms: { available: boolean; /** the server's SMS variables (TWILIO_*, PUBLIC_API_URL) are incomplete or invalid: the channel is off, the server runs ("Channel SMS: incomplete server configuration") */ misconfigured: boolean; used: number; limit: number; exhausted: boolean; resetsAt: string | null };
+    /** Web Push: `available` = the server has both VAPID keys (an alarm really goes out); `misconfigured` = PUSH_VAPID_* are incomplete or invalid (channel off, server runs); `publicKey` = applicationServerKey for PushManager.subscribe; `devices` = devices of the account with a push subscription (PUT /v1/me/push-subscriptions) */
+    push: { available: boolean; misconfigured: boolean; publicKey: string | null; devices: number };
+  };
   recipients: AlertRecipientDto[];
   items: AlertPersonDto[];
   history: AlertHistoryDto[];
 }
 
-/** PUT /v1/me/alerts – rules left out stay as they are; `quiet.muteLow` left out stays as it is */
+/** PUT /v1/me/alerts – rules left out stay as they are; `quiet.muteLow` left out stays as it is; `sms` / `push` left out stay as they are */
 export interface AlertsUpdate {
-  rules?: { rule: AlertRule; enabled: boolean; threshold?: number; telegram: boolean; email: boolean }[];
+  rules?: { rule: AlertRule; enabled: boolean; threshold?: number; telegram: boolean; email: boolean; sms?: boolean; push?: boolean }[];
   quiet?: { enabled: boolean; start: string; end: string; muteLow?: boolean };
+}
+
+/** POST /v1/me/alerts/recipients */
+export interface AlertRecipientInput {
+  name: string;
+  locale?: string | null;
+  units?: 'mg/dl' | 'mmol' | null;
+  /** the first channel right away (SMS or e-mail); Telegram joins by link; push = the owner's devices (PUT /v1/me/push-subscriptions) */
+  channel?: { kind: 'sms' | 'email'; address: string };
+}
+
+/** POST /v1/me/alerts/recipients/:id/channels */
+export interface AlertChannelInput {
+  kind: 'sms' | 'email';
+  address: string;
+  priority?: number;
+}
+
+/** POST /v1/alerts/act – the answer of "On it" / "Snooze" / "Undo" from a push button or an e-mail link */
+export interface AlertActResult {
+  ok: boolean;
+  reason: 'acked' | 'snoozed' | 'undone' | 'already' | 'cannot';
+  message: string;
 }
 
 /* ------------------------------------------------------------------ Opieka › Tryby */
@@ -2323,6 +2409,9 @@ export interface ShiftsDto {
   nightReport: boolean;
   timeZone: string;
   telegramAvailable: boolean;
+  /** recipients can be added (any channel; e-mail always) – on-call does not need Telegram. Older backends: missing */
+  channelsAvailable?: boolean;
+  channels?: { telegram: boolean; sms: boolean; push: boolean; email: boolean };
   recipients: { id: string; name: string; enabled: boolean }[];
   /** [0] = Monday */
   week: { day: string | null; night: string | null }[];
@@ -2522,7 +2611,7 @@ export type OnboardingStepState = 'done' | 'todo' | 'skipped';
 
 /**
  * One step of the list. Fields that do not belong to a step are null. The server computes the state from real data (P3):
- * person exists; a reading in the last 24 h; the "no data" alarm is on AND reaches a recipient; two Telegram recipients;
+ * person exists; a reading in the last 24 h; the "no data" alarm is on AND reaches a recipient; two recipients with any channel (P15);
  * a push subscription on one device (or, without VAPID keys on the server, the standalone mode); the on-call schedule is on.
  */
 export interface OnboardingStepDto {
@@ -2535,14 +2624,14 @@ export interface OnboardingStepDto {
   people: { done: number; total: number } | null;
   /** the first person who still lacks the step (deep link); for `source` also the state of that person's source and their last reading (older than 24 h, or null = never) */
   next: { subscriptionId: string; subdomain: string; source: { configured: boolean; health: 'ok' | 'stale' | 'waiting' | 'error'; errorCode: string | null; lastReadingAt: Iso | null } | null } | null;
-  /** `no_data_alarm`: the channels the alarm will really reach (account e-mail; Telegram only with at least one recipient) */
-  channels: { email: boolean; telegram: boolean } | null;
+  /** `no_data_alarm`: the channels the alarm will really reach (account e-mail; Telegram / SMS / push only with a recipient on that channel) */
+  channels: { email: boolean; telegram: boolean; sms?: boolean; push?: boolean } | null;
   /** `no_data_alarm`: minutes without a reading before the alarm fires */
   thresholdMin: number | null;
-  /** `second_caregiver` and `shifts`: enabled Telegram recipients of the account; `second_caregiver`: whether an unused invite is open */
+  /** `second_caregiver` and `shifts`: enabled recipients of the account with any channel (Telegram, SMS, push, e-mail); `second_caregiver`: whether an unused Telegram invite is open */
   recipients: number | null;
   pendingInvite: boolean | null;
-  /** `app`: the browser reported the standalone display mode */
+  /** `app`: the browser reported the standalone display mode (it decides the step only when the server has no VAPID keys) */
   installed: boolean | null;
   /** `app`: devices of the account with a push subscription; null when the server has no VAPID keys (then `installed` decides) */
   pushDevices: number | null;
@@ -2558,10 +2647,12 @@ export interface OnboardingDto {
   allDone: boolean;
   done: number;
   total: number;
-  /** the server has a Telegram bot (without it there is no second-caregiver step and no on-call step) */
+  /** the server has a Telegram bot (invite by link); without it a second caregiver is added by SMS or e-mail (the on-call step stays: it is made of recipients of any channel) */
   telegramAvailable: boolean;
   /** VAPID public key (base64url) for the browser push subscription; null = the server has no keys, the app step counts the standalone mode */
   pushPublicKey: string | null;
+  /** the channels this server offers (push: both VAPID keys, so an alarm really goes out); older backends: missing */
+  channels?: { telegram: boolean; sms: boolean; push: boolean; email: boolean };
   steps: OnboardingStepDto[];
 }
 

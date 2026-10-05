@@ -1,5 +1,8 @@
 import { FakeCgmCloud } from '../../src/fakes/fake-cgm-cloud.js';
 import { FakeTelegramBot } from '../../src/fakes/fake-telegram.js';
+import { FakeSmsSender } from '../../src/fakes/fake-sms.js';
+import { FakePushSender } from '../../src/fakes/fake-push.js';
+import { generateVapidKeys } from '../../src/infra/web-push.js';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -38,6 +41,8 @@ export interface Harness {
   nightscout: FakeNightscoutReader;
   cgmCloud: FakeCgmCloud;
   telegram: FakeTelegramBot;
+  sms: FakeSmsSender;
+  push: FakePushSender;
   mailer: FakeMailer;
   routes: FakeRouteWriter;
   queue: InProcessQueue;
@@ -55,6 +60,20 @@ export interface Harness {
 }
 
 export const T0 = '2026-01-15T10:00:00.000Z';
+export const TEST_TWILIO_SID = 'AC0123456789abcdef0123456789abcdef';
+export const TEST_TWILIO_TOKEN = 'test-twilio-auth-token';
+/** jedna para kluczy VAPID na proces testów (generowanie trwa ~1 ms, ale konfiguracja ma być stabilna między harnessami) */
+export const TEST_VAPID = generateVapidKeys();
+/** komplet VAPID (klucz publiczny, prywatny i nadawca): loadConfig przyjmuje wszystkie trzy albo żadnego */
+export const PUSH_ENV = { PUSH_VAPID_PUBLIC_KEY: TEST_VAPID.publicKey, PUSH_VAPID_PRIVATE_KEY: TEST_VAPID.privateKey, PUSH_VAPID_SUBJECT: 'mailto:ops@example.test' };
+/**
+ * SMS (Twilio) i push (VAPID) dostępne na serwerze testowym: `createHarness({ env: CHANNELS_ENV })` (P15); samo push: `{ env: PUSH_ENV }`. Domyślny harness NIE ma ani
+ * jednego, ani drugiego – jak serwer bez tych kluczy (testy Pierwszych kroków i subskrypcji push opierają się na tym); atrapy nadawców są w ctx zawsze, ale bez konfiguracji kanał nie startuje.
+ */
+export const CHANNELS_ENV = {
+  TWILIO_ACCOUNT_SID: TEST_TWILIO_SID, TWILIO_AUTH_TOKEN: TEST_TWILIO_TOKEN, TWILIO_FROM: '+48500100200', TWILIO_SENDERS: 'us-east=+14155550100',
+  ...PUSH_ENV, PUBLIC_API_URL: 'https://api.example.test',
+};
 
 export async function createHarness(o: { env?: Record<string, string | undefined>; start?: string; maxAttempts?: number; logStream?: NodeJS.WritableStream } = {}): Promise<Harness> {
   const adminUrl = inject('pgAdminUrl');
@@ -86,6 +105,8 @@ export async function createHarness(o: { env?: Record<string, string | undefined
   const nightscout = new FakeNightscoutReader(clock);
   const cgmCloud = new FakeCgmCloud();
   const telegram = new FakeTelegramBot();
+  const sms = new FakeSmsSender();
+  const push = new FakePushSender();
   const mailer = new FakeMailer();
   const routes = new FakeRouteWriter();
   const storage = new MemoryStorage(() => clock.now());
@@ -95,7 +116,7 @@ export async function createHarness(o: { env?: Record<string, string | undefined
   const aapsVersions = new FakeVersionSource();
   const ctx: Ctx = {
     aaps: { vault: aapsVault, runner: aapsRunner, versions: aapsVersions },
-    db, config, clock, secretBox: new SecretBox(config.encryptionKey), payments, runtime, mongo, queue, mailer, storage, nightscout, cgmCloud, telegram,
+    db, config, clock, secretBox: new SecretBox(config.encryptionKey), payments, runtime, mongo, queue, mailer, storage, nightscout, cgmCloud, telegram, sms, push,
     ...(config.traefik.mode === 'file' ? { routes } : {}),
     log: { info() {}, warn() {}, error() {} }, sleep: async () => {},
   };
@@ -117,7 +138,7 @@ export async function createHarness(o: { env?: Record<string, string | undefined
 
   let n = 0;
   return {
-    ctx, app, clock, payments, runtime, mongo, nightscout, cgmCloud, telegram, mailer, routes, queue, storage, config, api,
+    ctx, app, clock, payments, runtime, mongo, nightscout, cgmCloud, telegram, sms, push, mailer, routes, queue, storage, config, api,
     aaps: { dir: aapsDir, vault: aapsVault, runner: aapsRunner, versions: aapsVersions },
     async close() {
       closing = true;

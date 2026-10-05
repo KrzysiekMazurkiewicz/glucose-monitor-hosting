@@ -141,6 +141,14 @@ describe('budżety limitu żądań (P4)', () => {
     expect(codes.slice(5)).toEqual([429, 429]);
   });
 
+  it('akcja z alarmu po tokenie (POST /v1/alerts/act, bez sesji) też liczy per IP przy wymyślonym cookie: 30 na minutę nie do obejścia zmianą cookie', async () => {
+    h = await createHarness({ env: env({ RATE_LIMIT_MAX: '1000', RATE_LIMIT_WRITE_MAX: '1000' }) });
+    const codes: number[] = [];
+    for (let i = 0; i < 32; i++) codes.push((await h.api('POST', '/v1/alerts/act', { headers: { 'x-forwarded-for': '203.0.113.51', cookie: `gh_session=forged-${i}` }, body: { token: `forged-token-${i}`, action: 'ack' } })).status);
+    expect(codes.slice(0, 30).every((c) => c !== 429), `${codes}`).toBe(true);
+    expect(codes.slice(30)).toEqual([429, 429]);
+  });
+
   it('checkout i build AAPS mają ostry limit per sesja, niezależny od budżetu zapisów', async () => {
     h = await createHarness({ env: env({ RATE_LIMIT_AUTH_MAX: '2', RATE_LIMIT_STRICT_WINDOW: '15 minutes', RATE_LIMIT_WRITE_MAX: '100' }) });
     const u = await h.signup();

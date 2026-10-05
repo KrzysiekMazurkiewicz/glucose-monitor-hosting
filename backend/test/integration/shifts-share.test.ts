@@ -6,7 +6,7 @@ import { evaluateAlerts, flushAlerts, pollTelegram } from '../../src/services/al
 import { pollGlucose } from '../../src/services/glucose.js';
 import { eraseAccount, runRetention } from '../../src/services/retention.js';
 import { sendNightReports } from '../../src/services/shifts.js';
-import { createHarness, type Harness } from '../helpers/harness.js';
+import { CHANNELS_ENV, createHarness, type Harness } from '../helpers/harness.js';
 
 let h: Harness | undefined;
 afterEach(async () => { await h?.close(); h = undefined; });
@@ -174,6 +174,17 @@ describe('Dyżury (Opieka › Dyżury)', () => {
 });
 
 describe('Udostępnianie (Opieka › Udostępnianie)', () => {
+  it('„kto jeszcze widzi dane”: others.telegram to odbiorcy alarmów DOWOLNEGO kanału (SMS, e-mail, push, Telegram), nie tylko Telegrama (P15; klucz historyczny)', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48 600 100 200' } } })).status).toBe(201);
+    expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Babcia', channel: { kind: 'email', address: 'babcia@example.test' } } })).status).toBe(201);
+    const shared = (await h.api('GET', '/v1/me/share', { token: a.token })).json;
+    expect(shared.others.telegram).toEqual([{ name: 'Ola', enabled: true }, { name: 'Babcia', enabled: true }]); // żadna z tych osób nie ma Telegrama
+    expect(JSON.stringify(shared)).not.toContain('600 100 200'); // numer ani adres nie wychodzą w tym widoku
+    expect(JSON.stringify(shared)).not.toContain('babcia@example.test');
+  });
+
   it('link „aktualny cukier” bez PIN-u, link z PIN-em (blokada po 5 błędach), raport 14 dni, odwołanie, cudze konto', async () => {
     h = await createHarness();
     const a = await trial(h);

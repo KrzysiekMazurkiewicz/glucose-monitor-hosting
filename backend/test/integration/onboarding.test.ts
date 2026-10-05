@@ -6,7 +6,7 @@ import { parse } from 'yaml';
 import { withTx } from '../../src/db.js';
 import { pollTelegram } from '../../src/services/alerts.js';
 import { eraseAccount } from '../../src/services/retention.js';
-import { createHarness, type Harness } from '../helpers/harness.js';
+import { CHANNELS_ENV, createHarness, PUSH_ENV, TEST_VAPID, type Harness } from '../helpers/harness.js';
 
 /*
  * Pierwsze kroki (GET/PUT /v1/me/onboarding, POST /v1/me/onboarding/no-data-alarm): postęp wylicza serwer z prawdziwych danych (P3: odczyt z ostatnich 24 h,
@@ -72,9 +72,9 @@ async function join(hh: Harness, token: string, chatId: string, name: string) {
   expect((await pollTelegram(hh.ctx)).linked).toBe(1);
 }
 
-/** klucz publiczny VAPID (base64url, 65 bajtów P-256 = 87 znaków); wartość przykładowa, żaden klucz prywatny */
-const VAPID_PUBLIC = 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM';
-const pushSub = (endpoint: string) => ({ endpoint, keys: { p256dh: 'BPZ3k7mY1ZbQ6kYt0Gm5l4eIhQ6Hvx6yY1c0lH1nQ2gQ8bQ1', auth: 'k8JV6sjdbhAi1OTFoZ1qXg' }, expirationTime: null, device: 'Chrome na Androidzie' });
+/** klucz publiczny VAPID serwera testowego z PUSH_ENV (base64url, 65 bajtów P-256 = 87 znaków); służy też za klucz przeglądarki w subskrypcjach testu */
+const VAPID_PUBLIC = TEST_VAPID.publicKey;
+const pushSub = (endpoint: string) => ({ endpoint, keys: { p256dh: VAPID_PUBLIC, auth: 'k8JV6sjdbhAi1OTFoZ1qXg' }, expirationTime: null, device: 'Chrome na Androidzie' });
 
 describe('GET /v1/me/onboarding: stan wyliczony z prawdziwych danych', () => {
   it('wymaga logowania; konto bez osoby: osoba do zrobienia, kroki per osoba bez osób, pięć kroków widocznych (dyżury dopiero z osobą mającą ten ekran)', async () => {
@@ -150,13 +150,19 @@ describe('GET /v1/me/onboarding: stan wyliczony z prawdziwych danych', () => {
     expect(stepOf(j, 'no_data_alarm')).toMatchObject({ state: 'done', people: { done: 1, total: 1 }, channels: { email: true, telegram: false }, next: null, thresholdMin: 20, almost: false });
   });
 
-  it('bez bota Telegrama krok drugiego opiekuna znika, a telegramAvailable jest false', async () => {
-    h = await createHarness({ env: { TELEGRAM_BOT_USERNAME: undefined } });
+  it('bez bota Telegrama krok drugiego opiekuna zostaje (odbiorcę dodaje się SMS-em albo e-mailem), a telegramAvailable jest false', async () => {
+    h = await createHarness({ env: { ...CHANNELS_ENV, TELEGRAM_BOT_USERNAME: undefined } });
     const u = await h.signup();
     const j = await get(h, u.token);
     expect(j.telegramAvailable).toBe(false);
-    expect(keysOf(j)).toEqual(['person', 'source', 'no_data_alarm', 'app']);
-    expect(j.total).toBe(4);
+    expect(j.channels).toEqual({ telegram: false, sms: true, push: true, email: true });
+    expect(keysOf(j)).toEqual(['person', 'source', 'no_data_alarm', 'second_caregiver', 'app']);
+    expect(j.total).toBe(5);
+    expect(stepOf(j, 'second_caregiver')).toMatchObject({ state: 'todo', recipients: 0, pendingInvite: false });
+    // odbiorca z e-mailem liczy się jak odbiorca z Telegrama
+    const add = await h.api('POST', '/v1/me/alerts/recipients', { token: u.token, body: { name: 'Babcia', channel: { kind: 'email', address: 'babcia@example.test' } } });
+    expect(add.status).toBe(201);
+    expect(stepOf(await get(h, u.token), 'second_caregiver')).toMatchObject({ state: 'todo', recipients: 1 });
   });
 });
 
@@ -437,6 +443,27 @@ describe('cykl życia: ukończenie, znikanie pigułki po 3 dniach, przywrócenie
     expect((await get(h, tok)).visible).toBe(false);
   });
 
+  it('„doneSeen” przed pierwszym ukończeniem listy jest ignorowane (QA F8): lista nie znika przy ukończeniu bez komunikatu „wszystko gotowe”, także z wierszem sprzed reguły', async () => {
+    h = await createHarness();
+    const u = await h.signup();
+    const p = await person(h, u.token, 'onb-early');
+    const early = await put(h, u.token, { doneSeen: true }); // lista jeszcze nieukończona: nie ma czego potwierdzać
+    expect(early.status).toBe(200);
+    expect(early.json).toMatchObject({ allDone: false, completedAt: null, doneSeenAt: null });
+    const seenAt = async () => (await h!.ctx.db.query('SELECT done_seen_at FROM onboarding_state WHERE account_id=$1', [u.accountId])).rows[0].done_seen_at;
+    expect(await seenAt()).toBeNull();
+    // wiersz zapisany przez wcześniejszą wersję (potwierdzenie bez ukończenia) też nie chowa listy przy pierwszym ukończeniu
+    await h.ctx.db.query('UPDATE onboarding_state SET done_seen_at=$2 WHERE account_id=$1', [u.accountId, h.clock.now()]);
+    h.clock.advance(60_000);
+    await reading(h, p.instanceId);
+    const done = await skipOptional(h, u.token);
+    expect(done.json).toMatchObject({ allDone: true, visible: true, doneSeenAt: null, completedAt: h.clock.now().toISOString() });
+    expect((await get(h, u.token))).toMatchObject({ visible: true, doneSeenAt: null }); // komunikat nadal czeka na potwierdzenie
+    h.clock.advance(60_000);
+    const seen = await put(h, u.token, { doneSeen: true });
+    expect(seen.json).toMatchObject({ visible: false, doneSeenAt: h.clock.now().toISOString() });
+  });
+
   it('pominięcie obu kroków opcjonalnych wystarcza do „gotowe”, a ukończenie opcjonalnego nie wymaga pominięcia', async () => {
     h = await createHarness();
     const u = await h.signup();
@@ -474,28 +501,38 @@ describe('dyżury (rodzina) i aplikacja (push)', () => {
     expect(j.total).toBe(5);
   });
 
-  it('bez bota Telegrama nie ma kroku dyżurów (dyżury idą po Telegramie)', async () => {
-    h = await createHarness({ env: { TELEGRAM_BOT_USERNAME: undefined } });
+  it('bez bota Telegrama krok dyżurów zostaje, tak jak drugi opiekun: dyżur układa się z odbiorców dowolnego kanału (P15), liczą się SMS i e-mail, grafik da się włączyć', async () => {
+    h = await createHarness({ env: { ...CHANNELS_ENV, TELEGRAM_BOT_USERNAME: undefined } });
     const u = await h.signup();
     await person(h, u.token, 'onb-shifts-tg');
-    expect(keysOf(await get(h, u.token))).toEqual(['person', 'source', 'no_data_alarm', 'app']);
+    const j = await get(h, u.token);
+    expect(j.telegramAvailable).toBe(false);
+    expect(keysOf(j)).toEqual(['person', 'source', 'no_data_alarm', 'second_caregiver', 'app', 'shifts']);
+    expect(stepOf(j, 'shifts')).toMatchObject({ state: 'todo', optional: true, recipients: 0 });
+    // odbiorcy bez Telegrama (SMS, e-mail) są odbiorcami dyżuru: krok niesie ich liczbę, a grafik włącza ta sama trasa co ekran Dyżury
+    expect((await h.api('POST', '/v1/me/alerts/recipients', { token: u.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48 600 100 200' } } })).status).toBe(201);
+    expect((await h.api('POST', '/v1/me/alerts/recipients', { token: u.token, body: { name: 'Babcia', channel: { kind: 'email', address: 'babcia@example.test' } } })).status).toBe(201);
+    expect(stepOf(await get(h, u.token), 'shifts')).toMatchObject({ state: 'todo', recipients: 2 });
+    expect((await h.api('PUT', '/v1/me/shifts', { token: u.token, body: { enabled: true } })).status).toBe(200);
+    expect(stepOf(await get(h, u.token), 'shifts').state).toBe('done');
   });
 
   it('z kluczem VAPID krok aplikacji liczy subskrypcje push: tryb standalone nie wystarcza, pierwsze urządzenie daje gotowe, usunięcie cofa', async () => {
-    h = await createHarness({ env: { PUSH_VAPID_PUBLIC_KEY: VAPID_PUBLIC } });
+    h = await createHarness({ env: PUSH_ENV });
     const u = await h.signup();
     let j = await get(h, u.token);
     expect(j.pushPublicKey).toBe(VAPID_PUBLIC);
+    expect(j.channels.push).toBe(true); // klucz dla przeglądarek i wysyłka alarmów idą w parze (komplet VAPID w configu)
     expect(stepOf(j, 'app')).toMatchObject({ state: 'todo', installed: false, pushDevices: 0 });
     await put(h, u.token, { appInstalled: true });
     expect(stepOf(await get(h, u.token), 'app')).toMatchObject({ state: 'todo', installed: true, pushDevices: 0 });
-    const sub = await h.api('PUT', '/v1/me/push-subscriptions', { token: u.token, body: pushSub('https://push.example/one') });
+    const sub = await h.api('PUT', '/v1/me/push-subscriptions', { token: u.token, body: pushSub('https://fcm.googleapis.com/fcm/send/one') });
     expect(sub.status).toBe(200);
     expect(sub.json).toEqual({ devices: 1 });
     j = await get(h, u.token);
     conforms(j);
     expect(stepOf(j, 'app')).toMatchObject({ state: 'done', pushDevices: 1 });
-    expect((await h.api('DELETE', '/v1/me/push-subscriptions', { token: u.token, body: { endpoint: 'https://push.example/one' } })).status).toBe(204);
+    expect((await h.api('DELETE', '/v1/me/push-subscriptions', { token: u.token, body: { endpoint: 'https://fcm.googleapis.com/fcm/send/one' } })).status).toBe(204);
     expect(stepOf(await get(h, u.token), 'app')).toMatchObject({ state: 'todo', pushDevices: 0 });
   });
 });
@@ -540,14 +577,14 @@ describe('izolacja kont, RODO i migracja', () => {
   });
 
   it('anonimizacja konta (RODO) kasuje też subskrypcje push; migracja 042 jest idempotentna, ma `down` i kaskadę po koncie', async () => {
-    h = await createHarness({ env: { PUSH_VAPID_PUBLIC_KEY: VAPID_PUBLIC } });
+    h = await createHarness({ env: PUSH_ENV });
     const sql = readFileSync(new URL('../../migrations/042_push_subscriptions.sql', import.meta.url), 'utf8');
     await h.ctx.db.query(sql);
     expect(sql).toMatch(/-- down:\n-- DROP TABLE IF EXISTS push_subscriptions;/);
     expect((await h.ctx.db.query(`SELECT confdeltype FROM pg_constraint WHERE conrelid = 'push_subscriptions'::regclass AND contype = 'f'`)).rows).toEqual([{ confdeltype: 'c' }]);
     expect(readFileSync(new URL('../../docs/schema.sql', import.meta.url), 'utf8')).toContain('CREATE TABLE IF NOT EXISTS push_subscriptions');
     const u = await h.signup();
-    await h.api('PUT', '/v1/me/push-subscriptions', { token: u.token, body: pushSub('https://push.example/erase') });
+    await h.api('PUT', '/v1/me/push-subscriptions', { token: u.token, body: pushSub('https://fcm.googleapis.com/fcm/send/erase') });
     expect((await h.ctx.db.query('SELECT 1 FROM push_subscriptions WHERE account_id=$1', [u.accountId])).rowCount).toBe(1);
     await withTx(h.ctx.db, async (tx) => { await eraseAccount(tx, u.accountId, h!.clock.now()); });
     expect((await h.ctx.db.query('SELECT 1 FROM push_subscriptions WHERE account_id=$1', [u.accountId])).rowCount).toBe(0);

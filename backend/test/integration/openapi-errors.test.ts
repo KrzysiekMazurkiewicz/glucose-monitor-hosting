@@ -45,7 +45,7 @@ describe('openapi <-> backend conformance: 429/500, Problem.code, provisionStep,
     expect(res.json).toMatchObject({ status: 500, code: 'internal_error' });
     expect(res.headers['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
   });
-  it('every 429 in the spec is components.responses.RateLimited with a Retry-After header; every operation except the Stripe webhook declares it', () => {
+  it('every 429 in the spec is components.responses.RateLimited with a Retry-After header; every operation except the webhooks (Stripe, Twilio) declares it', () => {
     const rl = spec.components.responses.RateLimited;
     expect(rl.headers['Retry-After'].$ref).toBe('#/components/headers/RetryAfter');
     expect(spec.components.headers.RetryAfter.schema).toMatchObject({ type: 'integer', minimum: 1 });
@@ -53,7 +53,7 @@ describe('openapi <-> backend conformance: 429/500, Problem.code, provisionStep,
     const missing: string[] = [];
     for (const { p, m, op } of ops()) {
       const r429 = op.responses['429'];
-      if (p === '/v1/webhooks/stripe' && m === 'post') { expect(r429, 'webhook is not rate limited').toBeUndefined(); continue; }
+      if (p.startsWith('/v1/webhooks/') && m === 'post') { expect(r429, 'webhook is not rate limited').toBeUndefined(); continue; }
       if (r429?.$ref !== '#/components/responses/RateLimited') missing.push(`${m} ${p}`);
     }
     expect(missing).toEqual([]);

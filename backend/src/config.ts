@@ -254,11 +254,28 @@ const schema = z.object({
   // Powiadomienia przez Telegram: token bota z @BotFather (tylko orchestrator wysyła) i jego nazwa (API buduje link t.me/<bot>)
   TELEGRAM_BOT_TOKEN: z.string().trim().regex(/^(|\d+:[A-Za-z0-9_-]{30,})$/).optional(),
   TELEGRAM_BOT_USERNAME: z.string().trim().regex(/^(|@?[A-Za-z0-9_]{5,32})$/).optional(),
+  // KANAŁY OPCJONALNE (push, SMS): zmienne są tu zwykłymi tekstami, a komplet i format sprawdza `resolveChannels` w loadConfig. Niepełny albo błędny zestaw NIE zatrzymuje
+  // startu (dawniej zod albo wyjątek = API i orchestrator w pętli restartów = zero alarmów na WSZYSTKICH kanałach, także na Telegramie; QA Q14): kanał jest wtedy
+  // niedostępny, błąd idzie do logu (same nazwy zmiennych, bez wartości), a panel pokazuje „Kanał X: niepełna konfiguracja serwera” (`AppConfig.channelIssues`).
   // Powiadomienia push w przeglądarce (Web Push, VAPID). Klucz publiczny idzie do frontu (subskrypcja urządzenia), prywatny tylko do wysyłki.
   // Puste = kanał push niedostępny: krok „Zainstaluj aplikację” liczy wtedy tryb standalone. Para kluczy: `npx web-push generate-vapid-keys` (base64url, P-256).
-  PUSH_VAPID_PUBLIC_KEY: z.string().trim().regex(/^(|[A-Za-z0-9_-]{80,100})$/).optional(),
-  PUSH_VAPID_PRIVATE_KEY: z.string().trim().regex(/^(|[A-Za-z0-9_-]{40,50})$/).optional(),
-  PUSH_VAPID_SUBJECT: z.string().trim().regex(/^(|mailto:[^\s@]+@[^\s@]+|https:\/\/\S+)$/).optional(),
+  // KOMPLET (klucz publiczny, prywatny i nadawca): sam klucz publiczny pozwalałby przeglądarkom zapisać subskrypcję, której serwer nigdy nie użyje (alarmy wychodzą
+  // z orchestratora, który potrzebuje klucza prywatnego i `sub` w podpisie VAPID). Zmiana pary unieważnia subskrypcje.
+  PUSH_VAPID_PUBLIC_KEY: z.string().trim().optional(),
+  PUSH_VAPID_PRIVATE_KEY: z.string().trim().optional(),
+  PUSH_VAPID_SUBJECT: z.string().trim().optional(),
+  // Kanał SMS (Twilio). Token tylko do podpisu webhooków (API) i wysyłki (orchestrator). Puste SID = kanał SMS niedostępny.
+  // TWILIO_SENDERS: nadawca per region danych, np. `eu-central=+48500100200,us-east=+14155550100` (numer E.164 albo nazwa alfanumeryczna);
+  // TWILIO_FROM = nadawca domyślny (regiony bez wpisu). Region odbiorcy do czasu P14: z prefiksu numeru (+1 → us-east, reszta → eu-central).
+  TWILIO_ACCOUNT_SID: z.string().trim().default(''),
+  TWILIO_AUTH_TOKEN: z.string().trim().default(''),
+  TWILIO_FROM: z.string().trim().default(''),
+  TWILIO_SENDERS: z.string().trim().default(''),
+  // Limit SMS na miesiąc per konto wg planu (klucz = id planu; po P2: solo=30, family=100). Po wyczerpaniu alarm idzie kanałami bezpłatnymi.
+  SMS_MONTHLY_LIMITS: z.string().trim().default('trial=100,standard=30,plus=100'),
+  // Publiczny adres API (webhooki Twilio, przyciski push wołające /v1/alerts/act). Puste = APP_URL (front i /v1 pod jedną domeną). Błędny adres (nie http:// ani https://):
+  // wraca APP_URL, a SMS (podpis webhooków liczy się z tego adresu) jest niedostępny.
+  PUBLIC_API_URL: z.string().trim().default(''),
   JWT_SECRET: z.string().min(32),
   ENCRYPTION_KEY: z.string().min(1), // base64, 32 bajty
   SESSION_TTL_HOURS: z.coerce.number().default(12),
@@ -474,8 +491,14 @@ export type AppConfig = {
   hostLocation: string | null;
   /** Telegram: token (tylko orchestrator) i nazwa bota (link do połączenia); brak = kanał Telegram niedostępny */
   telegram: { token: string | null; bot: string | null };
-  /** Web Push (VAPID): klucz publiczny dla frontu, prywatny i nadawca tylko do wysyłki; brak klucza publicznego = kanał push niedostępny */
+  /** SMS przez Twilio: accountSid pusty = kanał niedostępny; senders = nadawca per region (`default` dla reszty); monthlyLimits per id planu */
+  sms: { accountSid: string; authToken: string; senders: Record<string, string>; monthlyLimits: Record<string, number> };
+  /** Web Push (VAPID): klucz publiczny dla frontu, prywatny i nadawca tylko do wysyłki; komplet albo nic, brak (także po błędzie konfiguracji) = kanał push niedostępny */
   push: { publicKey: string | null; privateKey: string | null; subject: string | null };
+  /** publiczny adres API (webhooki, akcje z push); domyślnie appUrl */
+  publicApiUrl: string;
+  /** kanały opcjonalne z niepełną albo błędną konfiguracją w env: niedostępne, ale serwer startuje (nazwy zmiennych, nigdy wartości); panel: „Kanał X: niepełna konfiguracja serwera” */
+  channelIssues: ChannelIssues;
   jwtSecret: string;
   encryptionKey: string;
   sessionTtlHours: number;
@@ -576,9 +599,87 @@ export interface AapsConfig {
   keyRateMax: number;
 }
 
+/** `a=1,b=2` → { a: '1', b: '2' } (puste wpisy pomijane; spacje wokół obcinane) */
+export function parseKeyValues(raw: string, base: Record<string, string> = {}): Record<string, string> {
+  const out: Record<string, string> = { ...base };
+  for (const part of raw.split(',')) {
+    const i = part.indexOf('=');
+    if (i <= 0) continue;
+    const k = part.slice(0, i).trim();
+    const v = part.slice(i + 1).trim();
+    if (k && v) out[k] = v;
+  }
+  return out;
+}
+
+/** kanał opcjonalny, którego konfiguracja w env bywa niepełna albo błędna (QA Q14) */
+export type OptionalChannel = 'push' | 'sms';
+/** `incomplete` = brakuje zmiennej z kompletu, `invalid` = wartość ma zły format; `variables` to NAZWY zmiennych (wartość mogłaby być sekretem) */
+export interface ChannelIssue { problem: 'incomplete' | 'invalid'; variables: string[] }
+export type ChannelIssues = Partial<Record<OptionalChannel, ChannelIssue>>;
+
+/** zmienne env kanałów opcjonalnych po zod (puste = niepodane) */
+export interface ChannelEnv {
+  PUSH_VAPID_PUBLIC_KEY?: string | undefined; PUSH_VAPID_PRIVATE_KEY?: string | undefined; PUSH_VAPID_SUBJECT?: string | undefined;
+  TWILIO_ACCOUNT_SID: string; TWILIO_AUTH_TOKEN: string; TWILIO_FROM: string; TWILIO_SENDERS: string; PUBLIC_API_URL: string;
+}
+const VAPID_FORMAT: Record<string, RegExp> = {
+  PUSH_VAPID_PUBLIC_KEY: /^[A-Za-z0-9_-]{80,100}$/,
+  PUSH_VAPID_PRIVATE_KEY: /^[A-Za-z0-9_-]{40,50}$/,
+  PUSH_VAPID_SUBJECT: /^(mailto:[^\s@]+@[^\s@]+|https:\/\/\S+)$/,
+};
+const TWILIO_SID_FORMAT = /^AC[0-9a-fA-F]{32}$/;
+const TWILIO_SENDER_FORMAT = /^(\+[1-9]\d{6,14}|[A-Za-z][A-Za-z0-9 ]{1,10})$/;
+
+/**
+ * Konfiguracja kanałów opcjonalnych (push, SMS) z env, FAIL-SAFE: niepełny albo błędny zestaw nie rzuca (wyjątek przy starcie zatrzymywałby API i orchestrator,
+ * a z nimi alarmy na wszystkich kanałach), tylko wyłącza ten kanał i zwraca `issues` (nazwy zmiennych). Kanał bez żadnej zmiennej to zwykły „nieskonfigurowany”, bez błędu.
+ *  - push: PUSH_VAPID_PUBLIC_KEY, PUSH_VAPID_PRIVATE_KEY i PUSH_VAPID_SUBJECT razem, każdy w swoim formacie;
+ *  - SMS: TWILIO_ACCOUNT_SID (AC + 32 znaki hex), TWILIO_AUTH_TOKEN i co najmniej jeden nadawca (TWILIO_FROM / TWILIO_SENDERS; TWILIO_FROM w formacie E.164 albo nazwy
+ *    alfanumerycznej); SMS zależy też od PUBLIC_API_URL (podpis webhooków Twilio liczy się z tego adresu), więc błędny adres go wyłącza.
+ * `PUBLIC_API_URL` w złym formacie wraca do APP_URL (jak puste); dla push zostaje to bez skutku poza adresem przycisków w powiadomieniu.
+ */
+export function resolveChannels(e: ChannelEnv, appBase: string): {
+  push: AppConfig['push']; sms: { accountSid: string; authToken: string; senders: Record<string, string> }; publicApiUrl: string; issues: ChannelIssues; apiUrlInvalid: boolean;
+} {
+  const issues: ChannelIssues = {};
+  // push: komplet albo nic
+  let push: AppConfig['push'] = { publicKey: null, privateKey: null, subject: null };
+  const vapid = Object.fromEntries(Object.keys(VAPID_FORMAT).map((name) => [name, e[name as keyof ChannelEnv] ?? ''])) as Record<string, string>;
+  if (Object.values(vapid).some(Boolean)) {
+    const missing = Object.keys(vapid).filter((name) => !vapid[name]);
+    const malformed = Object.keys(vapid).filter((name) => vapid[name] && !VAPID_FORMAT[name]!.test(vapid[name]!));
+    if (missing.length || malformed.length) issues.push = { problem: missing.length ? 'incomplete' : 'invalid', variables: Object.keys(vapid).filter((name) => missing.includes(name) || malformed.includes(name)) };
+    else push = { publicKey: vapid.PUSH_VAPID_PUBLIC_KEY!, privateKey: vapid.PUSH_VAPID_PRIVATE_KEY!, subject: vapid.PUSH_VAPID_SUBJECT! };
+  }
+  // PUBLIC_API_URL: tylko http(s); błędny wraca do APP_URL
+  const rawApiUrl = e.PUBLIC_API_URL;
+  const apiUrlInvalid = rawApiUrl !== '' && !/^https?:\/\/\S+$/i.test(rawApiUrl);
+  const publicApiUrl = (apiUrlInvalid || !rawApiUrl ? appBase : rawApiUrl).replace(/\/+$/, '');
+  // SMS: komplet Twilio
+  let sms = { accountSid: '', authToken: '', senders: {} as Record<string, string> };
+  const senders = parseKeyValues(e.TWILIO_SENDERS, e.TWILIO_FROM ? { default: e.TWILIO_FROM } : {});
+  const twilioSet = !!(e.TWILIO_ACCOUNT_SID || e.TWILIO_AUTH_TOKEN || e.TWILIO_FROM || e.TWILIO_SENDERS);
+  if (twilioSet) {
+    const missing = [
+      ...(e.TWILIO_ACCOUNT_SID ? [] : ['TWILIO_ACCOUNT_SID']), ...(e.TWILIO_AUTH_TOKEN ? [] : ['TWILIO_AUTH_TOKEN']),
+      ...(Object.keys(senders).length ? [] : ['TWILIO_FROM']), // brak nadawcy: ani TWILIO_FROM, ani wpisu w TWILIO_SENDERS
+    ];
+    const malformed = [
+      ...(e.TWILIO_ACCOUNT_SID && !TWILIO_SID_FORMAT.test(e.TWILIO_ACCOUNT_SID) ? ['TWILIO_ACCOUNT_SID'] : []),
+      ...(e.TWILIO_FROM && !TWILIO_SENDER_FORMAT.test(e.TWILIO_FROM) ? ['TWILIO_FROM'] : []),
+      ...(apiUrlInvalid ? ['PUBLIC_API_URL'] : []),
+    ];
+    if (missing.length || malformed.length) issues.sms = { problem: missing.length ? 'incomplete' : 'invalid', variables: [...new Set([...missing, ...malformed])] };
+    else sms = { accountSid: e.TWILIO_ACCOUNT_SID, authToken: e.TWILIO_AUTH_TOKEN, senders };
+  }
+  return { push, sms, publicApiUrl, issues, apiUrlInvalid };
+}
+
 export function loadConfig(
   env: Record<string, string | undefined> = process.env,
   warn?: (obj: unknown, msg?: string) => void,
+  error?: (obj: unknown, msg?: string) => void,
 ): AppConfig {
   const retention = readRetentionDays(env.RETENTION_DAYS);
   const normalized = retention.warning ? { ...env, RETENTION_DAYS: String(retention.days) } : env;
@@ -590,6 +691,14 @@ export function loadConfig(
   }
   const e = schema.parse(normalized);
   const appBase = e.APP_URL.replace(/\/+$/, '');
+  const channels = resolveChannels(e, appBase);
+  // niepełna albo błędna konfiguracja kanału opcjonalnego: błąd w logu (SAME NAZWY zmiennych), start trwa, kanał jest niedostępny
+  for (const [channel, issue] of Object.entries(channels.issues)) {
+    (error ?? createConsoleLogger().error)({ channel, problem: issue.problem, variables: issue.variables }, `optional channel ${channel} is disabled: incomplete or invalid server configuration (the server keeps running)`);
+  }
+  if (channels.apiUrlInvalid && !channels.issues.sms) {
+    (error ?? createConsoleLogger().error)({ variables: ['PUBLIC_API_URL'], problem: 'invalid', fallback: 'APP_URL' }, 'PUBLIC_API_URL ignored: it must start with http:// or https:// (APP_URL is used)');
+  }
   const contacts = contactAddresses(e.CONTACT_EMAIL_DOMAIN);
   const maxInstancesPerAccount = e.MAX_INSTANCES_PER_ACCOUNT ?? (e.FREE_PLAN_ONLY_TEST_MODE ? 3 : 5);
   const maxInstances = e.MAX_INSTANCES ?? (e.FREE_PLAN_ONLY_TEST_MODE ? 3 : undefined);
@@ -619,7 +728,13 @@ export function loadConfig(
     cgmCheckFromApi: e.CGM_CHECK_FROM_API,
     hostLocation: e.HOST_LOCATION || null,
     telegram: { token: e.TELEGRAM_BOT_TOKEN || null, bot: e.TELEGRAM_BOT_USERNAME?.replace(/^@/, '') || null },
-    push: { publicKey: e.PUSH_VAPID_PUBLIC_KEY || null, privateKey: e.PUSH_VAPID_PRIVATE_KEY || null, subject: e.PUSH_VAPID_SUBJECT || null },
+    sms: {
+      ...channels.sms,
+      monthlyLimits: Object.fromEntries(Object.entries(parseKeyValues(e.SMS_MONTHLY_LIMITS)).map(([k, v]) => [k, Math.max(0, Number(v) || 0)])),
+    },
+    push: channels.push,
+    publicApiUrl: channels.publicApiUrl,
+    channelIssues: channels.issues,
     jwtSecret: e.JWT_SECRET,
     encryptionKey: e.ENCRYPTION_KEY,
     sessionTtlHours: e.SESSION_TTL_HOURS,

@@ -5,6 +5,7 @@ import { emptyAlerts } from '@/api/mock/alerts';
 import type { Db } from '@/api/mock/db';
 import { emptyOnboarding } from '@/api/mock/onboarding';
 import { seedCustomer } from '@/api/mock/seed';
+import { installPushBrowser, PUSH_TEST_ENDPOINT } from '@/test/pushBrowser';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
 
 /*
@@ -52,6 +53,11 @@ describe('Pierwsze kroki (/dashboard/steps)', () => {
     const list = await screen.findByTestId('first-steps');
     for (const key of ['person', 'source', 'no_data_alarm', 'second_caregiver', 'app']) expect(within(list).getByTestId(`first-step-${key}`)).toBeInTheDocument();
     expect(['person', 'source', 'no_data_alarm', 'second_caregiver', 'app'].map(state)).toEqual(['done', 'done', 'done', 'todo', 'todo']);
+    // the second caregiver is a recipient: SMS, Telegram or e-mail; push goes only to the account owner's devices (QA F1b), so it is not promised to the caregiver
+    const caregiver = screen.getByTestId('first-step-second_caregiver');
+    expect(caregiver).toHaveTextContent('drugi opiekun nadal dostaje alarm – SMS-em, na Telegramie albo e-mailem');
+    expect(caregiver).toHaveTextContent('push dostaje tylko właściciel konta');
+    expect(caregiver).not.toHaveTextContent('push, SMS-em');
     expect(screen.getByTestId('first-steps-done')).toHaveTextContent('3 z 5 gotowe');
     const bar = screen.getByRole('progressbar', { name: 'Postęp pierwszych kroków' });
     expect(bar).toHaveAttribute('aria-valuenow', '3');
@@ -191,7 +197,7 @@ describe('Pierwsze kroki (/dashboard/steps)', () => {
     await waitFor(() => expect(screen.getByTestId('first-step-no_data_alarm')).toHaveAttribute('data-state', 'done'));
     expect(enable).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('first-step-no_data_alarm')).toHaveTextContent('przyjdzie e-mailem');
-    expect(screen.getByTestId('first-step-no_data_alarm')).toHaveTextContent('Telegram połączysz w Powiadomieniach');
+    expect(screen.getByTestId('first-step-no_data_alarm')).toHaveTextContent('Push, SMS albo Telegram dodasz w Powiadomieniach');
     expect(await screen.findByTestId('toast')).toHaveTextContent('Alarm „brak danych” włączony');
     // really changed in the (mock) backend, not only on the screen
     const rule = (await api.getAlerts()).items[0]!.rules.find((x) => x.rule === 'no_data')!;
@@ -301,7 +307,7 @@ describe('Pierwsze kroki (/dashboard/steps)', () => {
     await waitFor(() => expect(pill().length).toBeGreaterThan(0));
   });
 
-  it('a step whose screen is not in the plan is hidden, not locked; the no-data alarm and the second caregiver do not depend on the plan; without a Telegram bot there is no second-caregiver step', async () => {
+  it('a step whose screen is not in the plan is hidden, not locked; the no-data alarm and the second caregiver do not depend on the plan; without a Telegram bot the second-caregiver step stays (SMS / e-mail recipients, P15)', async () => {
     await setupI18n('pl');
     const api = makeApi((db) => { seedCustomer(db); db.subscription!.entitlements = [{ key: 'screen_today', source: 'plan' }]; });
     const view = renderApp('/dashboard/steps', api);
@@ -314,8 +320,25 @@ describe('Pierwsze kroki (/dashboard/steps)', () => {
 
     renderApp('/dashboard/steps', makeApi((db) => { seedCustomer(db); db.alerts = { ...emptyAlerts(), telegram: false }; }));
     await screen.findByTestId('first-steps');
-    expect(screen.queryByTestId('first-step-second_caregiver')).not.toBeInTheDocument();
-    expect(screen.getByTestId('first-steps-done')).toHaveTextContent('3 z 4 gotowe');
+    // no bot: no Telegram invite, but the step is there – a recipient is added by SMS or e-mail in Notifications
+    const caregiver = screen.getByTestId('first-step-second_caregiver');
+    expect(within(caregiver).queryByTestId('first-step-invite')).not.toBeInTheDocument();
+    expect(within(caregiver).getByTestId('first-step-add-recipient')).toHaveAttribute('href', '/dashboard/alerts');
+    expect(screen.getByTestId('first-steps-done')).toHaveTextContent('3 z 5 gotowe');
+  });
+
+  it('without a Telegram bot the on-call step of a family plan stays: a schedule is made of recipients of any channel (P15)', async () => {
+    await setupI18n('pl');
+    const api = makeApi((db) => {
+      family(db);
+      db.alerts = { ...db.alerts!, telegram: false };
+    });
+    renderApp('/dashboard/steps', api);
+    await screen.findByTestId('first-steps');
+    expect(['person', 'source', 'no_data_alarm', 'second_caregiver', 'app', 'shifts'].map(state)).toEqual(['done', 'done', 'done', 'done', 'todo', 'todo']);
+    expect(screen.getByTestId('first-step-shifts-cta')).toHaveAttribute('href', '/dashboard/shifts');
+    expect((await api.getOnboarding()).telegramAvailable).toBe(false);
+    expect(screen.getByTestId('first-steps-done')).toHaveTextContent('4 z 6 gotowe');
   });
 
   it('a failed load shows the problem with a retry that brings the list back', async () => {
@@ -354,11 +377,11 @@ describe('drugi opiekun: zaproszenie na istniejącym mechanizmie odbiorców', ()
     expect(await screen.findByTestId('first-steps-invite-qr')).toBeInTheDocument();
     expect(create).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('first-steps-invite-open')).toHaveAttribute('href', expect.stringMatching(/^https:\/\/t\.me\//));
-    expect(screen.getByTestId('first-step-second_caregiver')).toHaveTextContent('Odbiorcy alarmów na Telegramie: 0 z 2');
+    expect(screen.getByTestId('first-step-second_caregiver')).toHaveTextContent('Odbiorcy alarmów: 0 z 2');
     // the demo recipient presses Start 6 s after the invite; the list asks every 4 s
     await vi.advanceTimersByTimeAsync(11_000);
     expect(await screen.findByTestId('first-steps-invite-joined')).toBeInTheDocument();
-    expect(screen.getByTestId('first-step-second_caregiver')).toHaveTextContent('Odbiorcy alarmów na Telegramie: 1 z 2');
+    expect(screen.getByTestId('first-step-second_caregiver')).toHaveTextContent('Odbiorcy alarmów: 1 z 2');
     expect(state('second_caregiver')).toBe('todo'); // one recipient is not two
     await user.click(screen.getByTestId('first-steps-invite-close'));
     expect(screen.queryByTestId('first-steps-invite')).not.toBeInTheDocument();
@@ -474,5 +497,128 @@ describe('aplikacja: powiadomienia push na tym urządzeniu', () => {
     expect(await screen.findByTestId('first-step-push-note')).toHaveTextContent('nie obsługuje powiadomień push');
     expect(screen.getByTestId('first-step-push-note')).toHaveTextContent('iPhonie');
     expect(state('app')).toBe('todo');
+  });
+});
+
+describe('aplikacja: uczciwe teksty o push, wyłączanie i okno zgody (QA F1, F4, F6)', () => {
+  /** an older backend (P3 only) has a public key but does not send alarms and does not say which channels it offers */
+  const withoutSending = (api: ReturnType<typeof makeApi>) => {
+    const real = api.getOnboarding.bind(api);
+    vi.spyOn(api, 'getOnboarding').mockImplementation(async (...args) => {
+      const { channels: _channels, ...rest } = await real(...args);
+      return rest;
+    });
+  };
+
+  it('a server without push keys never mentions push alarms in the step, and offers no push button (F1)', async () => {
+    await setupI18n('pl');
+    renderApp('/dashboard/steps', makeApi((db) => { seedCustomer(db); db.pushOff = true; }));
+    const app = await screen.findByTestId('first-step-app');
+    expect(app).toHaveTextContent('Dodaj GlucareHub do ekranu początkowego');
+    expect(app).not.toHaveTextContent(/push|powiadomień|alarm/i);
+    expect(within(app).queryByTestId('first-step-push')).not.toBeInTheDocument();
+  });
+
+  it('a server that sends push alarms promises them before the device is on, and afterwards says "turned on", not "works", and points at the test alarm (F1)', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    installPushBrowser({ permission: 'granted' });
+    renderApp('/dashboard/steps', makeApi((db) => seedCustomer(db)));
+    const app = await screen.findByTestId('first-step-app');
+    expect(app).toHaveTextContent('alarmy przyjdą na telefon także przy zamkniętej aplikacji');
+    expect(within(app).queryByTestId('first-step-push-check')).not.toBeInTheDocument();
+    await user.click(within(app).getByTestId('first-step-push'));
+    await waitFor(() => expect(state('app')).toBe('done'));
+    expect(app).toHaveTextContent('Powiadomienia push są włączone na jednym urządzeniu');
+    expect(app).toHaveTextContent('sprawdzisz alarmem testowym w Powiadomieniach');
+    expect(app).not.toHaveTextContent(/działają/);
+    expect(within(app).getByTestId('first-step-push-check')).toHaveAttribute('href', '/dashboard/alerts');
+  });
+
+  it('a backend that holds the device but does not send says so, before and after, and offers no test (F1: "saved device" is not "push alarms on")', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    installPushBrowser({ permission: 'granted' });
+    const api = makeApi((db) => seedCustomer(db));
+    withoutSending(api);
+    renderApp('/dashboard/steps', api);
+    const app = await screen.findByTestId('first-step-app');
+    expect(app).toHaveTextContent('ten serwer nie wysyła jeszcze alarmów push');
+    expect(app).not.toHaveTextContent('alarmy przyjdą na telefon');
+    await user.click(within(app).getByTestId('first-step-push'));
+    await waitFor(() => expect(state('app')).toBe('done'));
+    expect(app).toHaveTextContent('Zapisane urządzenia: 1');
+    expect(app).toHaveTextContent('nie wysyła jeszcze alarmów push');
+    expect(app).not.toHaveTextContent(/są włączone|działają/);
+    expect(within(app).queryByTestId('first-step-push-check')).not.toBeInTheDocument();
+  });
+
+  it('a closed permission prompt says "try again" (not "blocked"), nothing is saved, and the next try goes through (F6)', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const browser = installPushBrowser({ permission: 'default' });
+    const api = makeApi((db) => seedCustomer(db));
+    const save = vi.spyOn(api, 'savePushSubscription');
+    renderApp('/dashboard/steps', api);
+    await user.click(await screen.findByTestId('first-step-push'));
+    const note = await screen.findByTestId('first-step-push-note');
+    expect(note).toHaveTextContent('Nie wybrano odpowiedzi w oknie przeglądarki');
+    expect(note).not.toHaveTextContent('zablokowała');
+    expect(save).not.toHaveBeenCalled();
+    expect(browser.registration.pushManager.subscribe).not.toHaveBeenCalled();
+    expect(state('app')).toBe('todo');
+    browser.requestPermission.mockResolvedValue('granted');
+    await user.click(screen.getByTestId('first-step-push'));
+    await waitFor(() => expect(state('app')).toBe('done'));
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('first-step-push-note')).not.toBeInTheDocument();
+  });
+
+  it('"Wyłącz na tym urządzeniu" in the step removes the device from the account and unsubscribes the browser; the step goes back to "to do" (F4)', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const browser = installPushBrowser({ permission: 'granted' });
+    const api = makeApi((db) => seedCustomer(db));
+    const del = vi.spyOn(api, 'deletePushSubscription');
+    renderApp('/dashboard/steps', api);
+    await user.click(await screen.findByTestId('first-step-push'));
+    await waitFor(() => expect(state('app')).toBe('done'));
+    // this browser is on: the step offers "turn off" here instead of "turn on" again
+    const off = await screen.findByTestId('first-step-push-off');
+    expect(off).toHaveTextContent('Wyłącz na tym urządzeniu');
+    expect(screen.queryByTestId('first-step-push')).not.toBeInTheDocument();
+    await user.click(off);
+    await waitFor(() => expect(state('app')).toBe('todo'));
+    expect(del).toHaveBeenCalledWith(PUSH_TEST_ENDPOINT);
+    expect(browser.subscription.unsubscribe).toHaveBeenCalledTimes(1);
+    expect((await api.getOnboarding()).steps.find((x) => x.key === 'app')).toMatchObject({ state: 'todo', pushDevices: 0 });
+    expect(await screen.findByTestId('toast')).toHaveTextContent('wyłączone');
+    expect(await screen.findByTestId('first-step-push')).toHaveTextContent('Włącz powiadomienia');
+  });
+
+  it('a browser that is not subscribed here does not get the "turn off" button even when the account has a device elsewhere (F4)', async () => {
+    await setupI18n('pl');
+    installPushBrowser({ permission: 'granted', subscribed: false });
+    const api = makeApi((db) => seedCustomer(db));
+    await api.savePushSubscription({ endpoint: 'https://fcm.googleapis.com/fcm/send/other-phone', keys: { p256dh: 'p'.repeat(87), auth: 'a'.repeat(22) }, device: 'Chrome na Androidzie' });
+    renderApp('/dashboard/steps', api);
+    const app = await screen.findByTestId('first-step-app');
+    expect(state('app')).toBe('done');
+    expect(within(app).queryByTestId('first-step-push-off')).not.toBeInTheDocument();
+    expect(within(app).getByTestId('first-step-push')).toHaveTextContent('Włącz na tym urządzeniu');
+  });
+});
+
+describe('„wszystko gotowe” (QA F8, atrapa jak serwer)', () => {
+  it('potwierdzenie przed ukończeniem listy jest ignorowane, więc komunikat czeka na pierwsze ukończenie', async () => {
+    await setupI18n('pl');
+    const api = makeApi((db) => { seedCustomer(db); db.alerts = { ...emptyAlerts(), rules: { [db.subscription!.id]: { no_data: { enabled: false, threshold: 20, telegram: true, email: true } } } }; });
+    expect((await api.updateOnboarding({ doneSeen: true })).doneSeenAt).toBeNull(); // nic jeszcze nie ukończone
+    await api.updateOnboarding({ skip: { step: 'second_caregiver', skipped: true } });
+    await api.updateOnboarding({ skip: { step: 'app', skipped: true } });
+    await api.enableNoDataAlarm();
+    const done = await api.getOnboarding();
+    expect(done).toMatchObject({ allDone: true, visible: true, doneSeenAt: null });
+    expect((await api.updateOnboarding({ doneSeen: true })).visible).toBe(false);
   });
 });

@@ -12,12 +12,13 @@ const recipients = [
 ];
 
 describe('On-call (/dashboard/shifts)', () => {
-  it('without Telegram recipients it sends you to Notifications first', async () => {
+  it('without recipients it sends you to Notifications first (any channel, not only Telegram)', async () => {
     await setupI18n('pl');
     renderApp('/dashboard/shifts', makeApi((db) => seedCustomer(db, { menu: 'all' })));
     const need = await screen.findByTestId('shifts-need-telegram');
     expect(screen.getByTestId('medical-notice')).toHaveTextContent('To nie wyrób medyczny.');
-    expect(need).toHaveTextContent('Najpierw dodaj osoby na Telegramie');
+    expect(need).toHaveTextContent('Najpierw dodaj odbiorców alarmów');
+    expect(need).toHaveTextContent('push, SMS, Telegram albo e-mail');
     expect(within(need).getByRole('link', { name: 'Przejdź do Powiadomień' })).toHaveAttribute('href', '/dashboard/alerts');
   });
 
@@ -82,6 +83,22 @@ describe('On-call (/dashboard/shifts)', () => {
 });
 
 describe('Sharing (/dashboard/share) and the read-only view (/v/:token)', () => {
+  it('"who else sees the data" names the alarm recipients of any channel neutrally, lists only the enabled ones, and says so when nobody gets alarms (P15)', async () => {
+    await setupI18n('pl');
+    const some = renderApp('/dashboard/share', makeApi((db) => {
+      seedCustomer(db, { menu: 'all' });
+      db.alerts = { rules: {}, quiet: {}, history: [], recipients: [{ id: 'r-ola', name: 'Ola', enabled: true, createdAt: '2026-09-02T10:00:00.000Z' }, { id: 'r-babcia', name: 'Babcia', enabled: false, createdAt: '2026-09-03T10:00:00.000Z' }] };
+    }));
+    const others = await screen.findByTestId('share-others');
+    expect(others).toHaveTextContent('Odbiorcy alarmów (Powiadomienia): Ola');
+    expect(others).not.toHaveTextContent('Babcia');
+    expect(others).not.toHaveTextContent(/Telegram/);
+    some.unmount();
+
+    renderApp('/dashboard/share', makeApi((db) => { seedCustomer(db, { menu: 'all' }); db.alerts = { rules: {}, quiet: {}, history: [], recipients: [] }; }));
+    expect(await screen.findByTestId('share-others')).toHaveTextContent('Nikt nie dostaje alarmów (Powiadomienia).');
+  });
+
   it('creates a link with a PIN (shown once), lists it, opens the view with the PIN and revokes it', async () => {
     await setupI18n('pl');
     const user = userEvent.setup();
@@ -93,7 +110,7 @@ describe('Sharing (/dashboard/share) and the read-only view (/v/:token)', () => 
     renderApp('/dashboard/share', api);
 
     const form = await screen.findByTestId('share-new');
-    expect(screen.getByTestId('share-others')).toHaveTextContent('Telegram (Powiadomienia): Kamil, Ola');
+    expect(screen.getByTestId('share-others')).toHaveTextContent('Odbiorcy alarmów (Powiadomienia): Kamil, Ola'); // any channel, not only Telegram (P15)
     await user.type(within(form).getByTestId('share-label'), 'dr Nowak');
     await user.click(within(form).getByTestId('share-scope-report'));
     await user.click(within(form).getByTestId('share-pin'));

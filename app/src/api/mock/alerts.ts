@@ -1,32 +1,53 @@
-import type { AlertHistoryDto, AlertPersonDto, AlertRecipientDto, AlertRule, AlertRuleDto } from '../types';
+import type { AlertChannelDto, AlertHistoryDto, AlertPersonDto, AlertRecipientDto, AlertRule, AlertRuleDto } from '../types';
 
 /* The backend's alert rules (backend/src/services/alerts.ts RULE_DEFS) for the mock. */
 
-type Def = Pick<AlertRuleDto, 'enabled' | 'threshold' | 'min' | 'max' | 'unit' | 'email' | 'free' | 'breaksQuiet'>;
+type Def = Pick<AlertRuleDto, 'enabled' | 'threshold' | 'min' | 'max' | 'unit' | 'email' | 'sms' | 'push' | 'free' | 'breaksQuiet'>;
 export const RULE_DEFS: Record<AlertRule, Def> = {
-  no_data: { free: true, breaksQuiet: true, enabled: true, threshold: 20, min: 10, max: 120, unit: 'min', email: true },
-  urgent_low: { free: true, breaksQuiet: true, enabled: true, threshold: 54, min: 40, max: 65, unit: 'mgdl', email: false },
-  low: { free: false, breaksQuiet: false, enabled: true, threshold: 70, min: 55, max: 100, unit: 'mgdl', email: false },
-  high: { free: false, breaksQuiet: false, enabled: true, threshold: 250, min: 140, max: 400, unit: 'mgdl', email: false },
-  fast_drop: { free: false, breaksQuiet: false, enabled: false, threshold: 30, min: 15, max: 60, unit: 'rate', email: false },
-  loop_stale: { free: false, breaksQuiet: false, enabled: true, threshold: 30, min: 15, max: 180, unit: 'min', email: false },
-  sensor_ending: { free: false, breaksQuiet: false, enabled: true, threshold: 24, min: 2, max: 72, unit: 'h', email: true },
-  phone_battery: { free: false, breaksQuiet: false, enabled: true, threshold: 20, min: 5, max: 50, unit: 'pct', email: false },
+  no_data: { free: true, breaksQuiet: true, enabled: true, threshold: 20, min: 10, max: 120, unit: 'min', email: true, sms: true, push: true },
+  urgent_low: { free: true, breaksQuiet: true, enabled: true, threshold: 54, min: 40, max: 65, unit: 'mgdl', email: false, sms: true, push: true },
+  low: { free: false, breaksQuiet: false, enabled: true, threshold: 70, min: 55, max: 100, unit: 'mgdl', email: false, sms: true, push: true },
+  high: { free: false, breaksQuiet: false, enabled: true, threshold: 250, min: 140, max: 400, unit: 'mgdl', email: false, sms: false, push: true },
+  fast_drop: { free: false, breaksQuiet: false, enabled: false, threshold: 30, min: 15, max: 60, unit: 'rate', email: false, sms: false, push: true },
+  loop_stale: { free: false, breaksQuiet: false, enabled: true, threshold: 30, min: 15, max: 180, unit: 'min', email: false, sms: false, push: true },
+  sensor_ending: { free: false, breaksQuiet: false, enabled: true, threshold: 24, min: 2, max: 72, unit: 'h', email: true, sms: false, push: true },
+  phone_battery: { free: false, breaksQuiet: false, enabled: true, threshold: 20, min: 5, max: 50, unit: 'pct', email: false, sms: false, push: true },
 };
+
+/** a recipient as the demo seeds write it: the channel fields (P15) may be missing – a Telegram recipient of the old kind */
+export type MockRecipient = Pick<AlertRecipientDto, 'id' | 'name' | 'enabled' | 'createdAt'> & Partial<Pick<AlertRecipientDto, 'locale' | 'units' | 'isOwner' | 'channels'>>;
+
+export const telegramChannel = (r: Pick<MockRecipient, 'id' | 'enabled' | 'createdAt'>): AlertChannelDto =>
+  ({ id: `${r.id}-tg`, kind: 'telegram', address: null, label: null, priority: 10, enabled: r.enabled, verified: true, failed: false, createdAt: r.createdAt });
+
+/** full DTO: a seed without channels is a person who joined on Telegram */
+export function normRecipient(r: MockRecipient): AlertRecipientDto {
+  return { locale: null, units: null, isOwner: false, ...r, channels: r.channels ?? [telegramChannel(r)] } as AlertRecipientDto;
+}
+/** enabled recipients with at least one working channel */
+export const reachable = (rs: MockRecipient[]) => rs.map(normRecipient).filter((r) => r.enabled && r.channels.some((c) => c.enabled && !c.failed));
 export const ALERT_RULES = Object.keys(RULE_DEFS) as AlertRule[];
 
 export interface MockAlerts {
-  rules: Record<string, Partial<Record<AlertRule, { enabled: boolean; threshold: number; telegram: boolean; email: boolean }>>>;
+  rules: Record<string, Partial<Record<AlertRule, { enabled: boolean; threshold: number; telegram: boolean; email: boolean; sms?: boolean; push?: boolean }>>>;
   quiet: Record<string, Omit<AlertPersonDto['quiet'], 'muteLow'> & { muteLow?: boolean }>;
-  recipients: AlertRecipientDto[];
+  recipients: MockRecipient[];
   history: AlertHistoryDto[];
   /** rules with an episode on, per subscription (demo) */
   active?: Record<string, AlertRule[]>;
   /** a Telegram link was opened: the next read shows the new recipient (the demo "pressed Start") */
   pendingLink?: boolean;
+  /** the link was made for an existing person (Telegram joins their channels) */
+  pendingLinkFor?: string;
   /** when the link was created (ms): the onboarding list "joins" the demo recipient a few seconds later, so the invite stays visible for a moment */
   pendingLinkAt?: number;
   telegram?: boolean;
+  /** the server has SMS (Twilio); missing = yes (Web Push: `db.pushOff`) */
+  sms?: boolean;
+  /** demo / tests: the server's Twilio variables are incomplete or invalid (together with `sms: false`; Web Push: `db.pushMisconfigured`) */
+  smsMisconfigured?: boolean;
+  /** SMS sent this month (the plan limit in the demo is 100) */
+  smsUsed?: number;
 }
 
 export const emptyAlerts = (): MockAlerts => ({ rules: {}, quiet: {}, recipients: [], history: [] });
@@ -45,7 +66,7 @@ export function personAlerts(a: MockAlerts, base: Pick<AlertPersonDto, 'subscrip
       const r = own[rule];
       return {
         rule, ...d, breaksQuiet: d.breaksQuiet || (rule === 'low' && !quiet.muteLow),
-        enabled: r?.enabled ?? d.enabled, threshold: r?.threshold ?? d.threshold, telegram: r?.telegram ?? true, email: r?.email ?? d.email, active: active.has(rule),
+        enabled: r?.enabled ?? d.enabled, threshold: r?.threshold ?? d.threshold, telegram: r?.telegram ?? true, email: r?.email ?? d.email, sms: r?.sms ?? d.sms, push: r?.push ?? d.push, active: active.has(rule),
       };
     }),
   };

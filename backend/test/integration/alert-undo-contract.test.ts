@@ -33,7 +33,7 @@ describe('kontrakt cofnięcia potwierdzenia', () => {
     expect(historyItem.properties.undoneBy).toMatchObject({ type: ['string', 'null'] });
     expect(historyItem.required).toEqual(expect.arrayContaining(['ackedAt', 'ackedBy', 'undoneAt', 'undoneBy', 'events']));
     expect(historyItem.properties.events.items.properties.action.enum).toEqual(['ack', 'undo', 'snooze', 'delivered']);
-    expect(historyItem.properties.events.items.properties.channel.enum).toEqual(['telegram', 'email']);
+    expect(historyItem.properties.events.items.properties.channel.enum).toEqual(['telegram', 'email', 'sms', 'push']);
     expect(historyItem.properties.events.items.required).toEqual(['action', 'by', 'at']);
     expect(historyItem.properties.events.items.additionalProperties).toBe(false);
     expect(historyItem.additionalProperties).toBe(false);

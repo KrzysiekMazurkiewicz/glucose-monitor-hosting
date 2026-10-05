@@ -75,7 +75,7 @@ ALTER TABLE ice_cards ADD CONSTRAINT ice_cards_lang_check CHECK (lang ~ '^[a-z]{
 -- ALTER TABLE alert_recipients DROP CONSTRAINT IF EXISTS alert_recipients_locale_fmt;
 -- ALTER TABLE alert_recipients DROP COLUMN IF EXISTS time_zone;
 -- ALTER TABLE alert_recipients DROP COLUMN IF EXISTS locale_format;
--- ALTER TABLE alert_recipients DROP COLUMN IF EXISTS locale;   -- skip this one while 043_alert_channels is applied: it adds the same column and its code uses it
+-- DO $$ BEGIN IF to_regclass('alert_channels') IS NULL THEN ALTER TABLE alert_recipients DROP COLUMN IF EXISTS locale; END IF; END $$;   -- conditional: 043_alert_channels adds the same column and its code uses it, so it stays while 043 is applied
 -- ALTER TABLE accounts DROP CONSTRAINT IF EXISTS accounts_locale_source_chk;
 -- ALTER TABLE accounts DROP CONSTRAINT IF EXISTS accounts_locale_format_chk;
 -- ALTER TABLE accounts DROP CONSTRAINT IF EXISTS accounts_locale_fmt;

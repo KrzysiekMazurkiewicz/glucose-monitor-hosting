@@ -19,7 +19,7 @@ function fmtDate(v: unknown, loc: 'pl' | 'en'): string {
   return d.toLocaleDateString(loc === 'pl' ? 'pl-PL' : 'en-GB', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
 }
 
-interface Body { subject: string; lines: string[]; link?: { url: string; label: string } }
+interface Body { subject: string; lines: string[]; link?: { url: string; label: string }; /** drugi link (np. „Zajmuję się” w alarmie) */ link2?: { url: string; label: string } }
 type Builder = (p: Record<string, unknown>, loc: 'pl' | 'en', brand: string) => Body;
 const t = (loc: 'pl' | 'en', pl: string, en: string) => (loc === 'pl' ? pl : en);
 
@@ -143,8 +143,11 @@ const TEMPLATES: Record<string, Builder> = {
   },
   glucose_alert: (p, l, brand) => ({
     subject: str(p.title) || t(l, `Powiadomienie ${brand}`, `${brand} notification`),
-    lines: [str(p.title) || t(l, `Nowe powiadomienie – szczegóły w panelu ${brand}.`, `New notification – details in the ${brand} panel.`), str(p.detail), t(l, 'To dodatkowe powiadomienie – alarmy aplikacji CGM zostaw włączone.', 'This is an extra notification – keep your CGM app alarms on.')].filter(Boolean),
-    link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Ustawienia powiadomień', 'Notification settings') } : undefined,
+    lines: [str(p.title) || t(l, `Nowe powiadomienie – szczegóły w panelu ${brand}.`, `New notification – details in the ${brand} panel.`), str(p.detail),
+      ...(safeUrl(p.ackUrl) ? [t(l, 'Zajmujesz się tym? Kliknij „Zajmuję się” i potwierdź na stronie, która się otworzy – reszta rodziny się dowie, a alarm przestanie się powtarzać.', 'Taking care of it? Click “On it” and confirm on the page that opens – the rest of the family will know and the alarm stops repeating.')] : []),
+      t(l, 'To dodatkowe powiadomienie – alarmy aplikacji CGM zostaw włączone.', 'This is an extra notification – keep your CGM app alarms on.')].filter(Boolean),
+    link: safeUrl(p.ackUrl) ? { url: safeUrl(p.ackUrl), label: t(l, '✋ Zajmuję się', '✋ On it') } : safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Ustawienia powiadomień', 'Notification settings') } : undefined,
+    link2: safeUrl(p.ackUrl) && safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Ustawienia powiadomień', 'Notification settings') } : undefined,
   }),
   supplies_low: (p, l, brand) => {
     const who = str(p.person) || 'Nightscout';
@@ -194,8 +197,8 @@ export const KNOWN_TEMPLATES = Object.keys(TEMPLATES);
 export function renderMail(m: Pick<OutgoingEmail, 'template' | 'payload'>, brand: string = DEFAULT_BRAND): RenderedMail {
   const loc: 'pl' | 'en' = String(m.payload?.locale ?? '').toLowerCase().startsWith('pl') ? 'pl' : 'en';
   const b = (TEMPLATES[m.template] ?? ((): Body => ({ subject: brand, lines: [] })))(m.payload ?? {}, loc, brand);
-  const text = [...b.lines, ...(b.link ? [b.link.url] : []), '', `— ${brand}`].join('\n\n').replace(/\n\n\n\n/g, '\n\n');
+  const text = [...b.lines, ...(b.link ? [b.link.url] : []), ...(b.link2 ? [`${b.link2.label}: ${b.link2.url}`] : []), '', `— ${brand}`].join('\n\n').replace(/\n\n\n\n/g, '\n\n');
   const html = `<!doctype html><html><body style="font-family:system-ui,sans-serif;line-height:1.5;color:#1a1a1a">${b.lines.map((x) => `<p>${esc(x)}</p>`).join('')}${
-    b.link ? `<p><a href="${esc(b.link.url)}">${esc(b.link.label)}</a></p>` : ''}<p style="color:#666">— ${esc(brand)}</p></body></html>`;
+    b.link ? `<p><a href="${esc(b.link.url)}">${esc(b.link.label)}</a></p>` : ''}${b.link2 ? `<p><a href="${esc(b.link2.url)}">${esc(b.link2.label)}</a></p>` : ''}<p style="color:#666">— ${esc(brand)}</p></body></html>`;
   return { subject: b.subject, text, html };
 }

@@ -53,6 +53,7 @@ const StatusPage = page(() => import('@/features/status/StatusPage'), 'StatusPag
 const EmailsRoute = page(() => import('@/features/emails/EmailsRoute'), 'EmailsRoute');
 const LoginPage = page(() => import('@/features/auth/LoginPage'), 'LoginPage');
 const VerifyPage = page(() => import('@/features/auth/VerifyPage'), 'VerifyPage');
+const AlertActPage = page(() => import('@/features/account/alerts/AlertActPage'), 'AlertActPage');
 const NotFound = page(() => import('@/features/NotFound'), 'NotFound');
 const ContactPage = page(() => import('@/features/contact/ContactPage'), 'ContactPage');
 const LegalPage = lazy(async () => ({ default: (await import('@/features/legal/LegalPage')).LegalPage }));
@@ -160,6 +161,8 @@ export const routes: RouteObject[] = [
       { path: 'login', element: <LoginPage /> },
       // magic link from the e-mail; the hash form /#/auth/verify?token= is rewritten to this path in main.tsx (lib/hashRoute)
       { path: 'auth/verify', element: <VerifyPage /> },
+      // "On it" / "Snooze" from the alarm e-mail (P15); the hash form /#/alerts/act?token= is rewritten the same way
+      { path: 'alerts/act', element: <AlertActPage /> },
       { path: '*', element: <NotFound /> },
     ],
   },

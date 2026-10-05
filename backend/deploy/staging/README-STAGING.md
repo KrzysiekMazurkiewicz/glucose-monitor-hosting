@@ -9,7 +9,7 @@
 |---|---|
 | `Dockerfile` | multi-stage (`deps` → `build` → `runtime`): `npm ci`, `npm run build`, bez dev deps, użytkownik `node` (nie-root), obraz bazowy przypięty tagiem **i digestem** |
 | `docker-compose.yml` | `postgres`, `api`, `web` (nginx) + opcjonalnie `redis`, `mongo` (profil `real-deps`, patrz „Blokady”); osobne sieci i wolumeny, healthchecki, przypięte obrazy (brak `latest`) |
-| `nginx.conf` | front statyczny (fallback SPA) + proxy `/v1` → `api:3000`, nagłówki `X-Forwarded-*`, cookie przechodzą bez zmian; z `/v1/webhooks*` przechodzi tylko `POST /v1/webhooks/stripe` (podpis sprawdza API), reszta 404; `set_real_ip_from` ufa tylko adresowi NPM; nagłówki bezpieczeństwa (patrz „Nagłówki bezpieczeństwa” niżej) |
+| `nginx.conf` | front statyczny (fallback SPA) + proxy `/v1` → `api:3000`, nagłówki `X-Forwarded-*`, cookie przechodzą bez zmian; z `/v1/webhooks*` przechodzi tylko `POST /v1/webhooks/stripe` i (P15, SMS) `POST /v1/webhooks/twilio/sms` oraz `/status` (podpis sprawdza API), reszta 404; `location = /alerts/act` (P15, strona potwierdzenia z e-maila alarmu: bez access-loga i z `no-referrer`, bo token alarmu nie może trafić do logów ani Referera); `set_real_ip_from` ufa tylko adresowi NPM; nagłówki bezpieczeństwa (patrz „Nagłówki bezpieczeństwa” niżej) |
 | `docker-compose.stripe.yml` | nakładka tylko dla planów płatnych: `api` dostaje sieć `egress` (ruch wychodzący do api.stripe.com). Patrz „Plany płatne (Stripe, tryb testowy)” |
 | `npm-glucohost.conf` | wpis Nginx Proxy Manager (HTTPS, zakresy Cloudflare) skopiowany z QNAP-a; **bez sekretów**, certyfikat tylko jako ścieżka. Patrz „HTTPS za Nginx Proxy Manager” |
 | `.env.staging.example` | wszystkie zmienne; sekrety jako `CHANGE_ME` |
@@ -123,7 +123,7 @@ C="-f docker-compose.yml -f docker-compose.test-mode.yml -f docker-compose.strip
 Bez nakładki checkout kończy się `502 payment_provider_error` (`StripeConnectionError` w logu `api`).
 
 ### 3. Webhook: jak Stripe dociera do stagingu
-`nginx.conf` przepuszcza wyłącznie `POST /v1/webhooks/stripe` (inne metody 403, inne ścieżki pod `/v1/webhooks` 404). API sprawdza podpis przed zapisem. Dwie drogi, wybierz jedną:
+`nginx.conf` przepuszcza wyłącznie `POST /v1/webhooks/stripe` oraz (P15, kanał SMS) `POST /v1/webhooks/twilio/sms` i `/v1/webhooks/twilio/status` (inne metody 403, inne ścieżki pod `/v1/webhooks` 404; Twilio: podpis `X-Twilio-Signature` sprawdza API, `PUBLIC_API_URL` musi być adresem, który woła Twilio). API sprawdza podpis przed zapisem. Dwie drogi, wybierz jedną:
 
 **A. Endpoint w Dashboardzie Stripe (zalecane, działa bez Maca).** `glucohost.xyz-365.com` nie jest za Cloudflare Access (stan 2026-10-03), więc Stripe dochodzi przez Cloudflare → NPM → `web` bez dodatkowych reguł.
 - Developers → Webhooks → Add endpoint: URL `https://glucohost.xyz-365.com/v1/webhooks/stripe`, wersja API `2026-09-30.endive` (handlery obsługują też starsze), zdarzenia: `checkout.session.completed`, `invoice.paid`, `invoice.payment_failed`, `customer.subscription.updated`, `customer.subscription.deleted`, `payment_intent.succeeded`, `payment_intent.payment_failed`, `charge.refunded`, `refund.updated`, `refund.failed`, `charge.dispute.created`, `charge.dispute.closed`.

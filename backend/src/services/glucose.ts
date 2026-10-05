@@ -457,6 +457,17 @@ function basalView(readTherapy: boolean, profile: TherapyProfile | null, temps: 
   return { timeZone: tz, schedule: profile?.basal ?? [], temps };
 }
 
+/** kafelek Start: alarmy z 14 dni per instancja – dostarczone (sent / partial) i potwierdzone („Zajmuję się”) */
+async function alerts14Of(ctx: Ctx, instanceIds: string[], now: Date): Promise<Map<string, { delivered: number; acknowledged: number }>> {
+  if (!instanceIds.length) return new Map();
+  const rows = (await ctx.db.query(
+    `SELECT instance_id, count(*) FILTER (WHERE status IN ('sent','partial'))::int AS delivered, count(*) FILTER (WHERE acked_at IS NOT NULL)::int AS acknowledged
+       FROM alert_log WHERE instance_id = ANY($1::uuid[]) AND rule NOT IN ('test','resolved') AND at >= $2 GROUP BY instance_id`,
+    [instanceIds, new Date(now.getTime() - 14 * 86_400_000)],
+  )).rows as { instance_id: string; delivered: number; acknowledged: number }[];
+  return new Map(rows.map((r) => [r.instance_id, { delivered: r.delivered, acknowledged: r.acknowledged }]));
+}
+
 export async function getGlucoseView(ctx: Ctx, accountId: string) {
   const rows = (await ctx.db.query(
     `SELECT s.id AS subscription_id, i.id AS instance_id, i.subdomain, i.status AS instance_status, i.settings,
@@ -469,6 +480,7 @@ export async function getGlucoseView(ctx: Ctx, accountId: string) {
       ORDER BY s.created_at, s.id`,
     [accountId],
   )).rows;
+  const alerts14 = await alerts14Of(ctx, rows.map((r) => r.instance_id as string), ctx.clock.now());
   return {
     items: rows.map((r) => {
       const data = (r.data ?? null) as Partial<GlucoseSnapshot> | null;
@@ -486,6 +498,7 @@ export async function getGlucoseView(ctx: Ctx, accountId: string) {
         loop: data?.loop ?? null,
         device: data?.device ?? null,
         stats14: data?.stats14 ?? null,
+        alerts14: alerts14.get(r.instance_id as string) ?? { delivered: 0, acknowledged: 0 },
         basal: basalView(r.read_therapy, r.profile as TherapyProfile | null, data?.tempBasals ?? [], r.settings?.timezone),
       };
     }),

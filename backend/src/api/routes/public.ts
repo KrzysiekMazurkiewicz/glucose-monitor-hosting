@@ -9,6 +9,8 @@ import { icePublicView } from '../../services/ice.js';
 import { teacherView } from '../../services/school.js';
 import { sharedView } from '../../services/share.js';
 import { systemVersion } from '../../system-version.js';
+import { actWithToken } from '../../services/alerts.js';
+import { actBody } from '../../services/alert-channels.js';
 import { paymentMethodsQuery, plansQuery, subdomainParam, waitlistBody } from '../schemas.js';
 import { ipKey } from '../rate-budgets.js';
 
@@ -64,6 +66,11 @@ export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
   });
   // kod promocyjny: podgląd ceny w zamówieniu (przed rejestracją); „raz na konto” sprawdza checkout
   app.post('/v1/promo/check', { config: { rateLimit: { max: 20, timeWindow: '1 minute', keyGenerator: ipKey } } }, async (req) => checkPromo(ctx, null, promoCheckBody.parse(req.body ?? {})));
+  // Alarmy: „Zajmuję się” / „Drzemka” / „Cofnij” z przycisku push albo linku w e-mailu (token kanału odbiorcy – bez logowania, odbiorca nie musi mieć konta)
+  app.post('/v1/alerts/act', { config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: ipKey } } }, async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    return actWithToken(ctx, actBody.parse(req.body ?? {}));
+  });
   // Pakiet szkolny: widok nauczycielki po linku od rodzica (bez logowania, odświeżany co minutę)
   app.get<{ Params: { token: string } }>('/v1/school/:token', { config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: ipKey } }, onSend: referrerNoReferrer }, async (req, reply) => {
     reply.header('cache-control', 'no-store').header('x-robots-tag', 'noindex').header('referrer-policy', 'no-referrer');

@@ -47,16 +47,17 @@ export async function getOwnLocale(ctx: Pick<Ctx, 'db'>, accountId: string): Pro
 }
 
 /**
- * Enabled recipients that have no locale of their own, so follow the account.
- * (With the alert channels of P15 the owner's own recipient is one of them and is not "somebody else": leave it out here when that lands.)
+ * Enabled recipients that have no locale of their own, so follow the account. The owner's own recipient (alert channels, P15: the account owner with the push channel)
+ * is not "somebody else": it is the person who changes the language, so it always follows the account and is neither counted nor pinned (QA R2: an account with a single
+ * push device got 409 `recipients_follow_account` about itself).
  */
 async function followersOf(q: Queryable, accountId: string): Promise<number> {
-  return Number((await q.query('SELECT count(*)::int AS n FROM alert_recipients WHERE account_id=$1 AND enabled AND locale IS NULL', [accountId])).rows[0].n);
+  return Number((await q.query('SELECT count(*)::int AS n FROM alert_recipients WHERE account_id=$1 AND enabled AND locale IS NULL AND NOT is_owner', [accountId])).rows[0].n);
 }
 
-/** Pins every recipient that follows the account (enabled or not: one that is switched on later must not change language) to the locale the account has now. */
+/** Pins every recipient that follows the account (enabled or not: one that is switched on later must not change language) to the locale the account has now; not the owner's own recipient. */
 async function pinFollowers(q: Queryable, accountId: string, locale: string, format: LocaleFormat): Promise<number> {
-  const r = await q.query('UPDATE alert_recipients SET locale=$2, locale_format=$3::jsonb WHERE account_id=$1 AND locale IS NULL', [accountId, locale, Object.keys(format).length ? JSON.stringify(format) : null]);
+  const r = await q.query('UPDATE alert_recipients SET locale=$2, locale_format=$3::jsonb WHERE account_id=$1 AND locale IS NULL AND NOT is_owner', [accountId, locale, Object.keys(format).length ? JSON.stringify(format) : null]);
   return r.rowCount ?? 0;
 }
 

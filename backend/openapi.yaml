@@ -1277,7 +1277,7 @@ paths:
   /v1/me/shifts:
     get:
       tags: [me]
-      summary: Dyżury – grafik odbiorców Telegrama, kto ma dyżur teraz i potem, ostatni raport z nocy
+      summary: Dyżury – grafik odbiorców alarmów (dowolny kanał), kto ma dyżur teraz i potem, ostatni raport z nocy
       description: Dyżur dzienny od `dayStart` do `nightStart`, nocny od `nightStart` do `dayStart` następnego dnia (należy do dnia, w którym się zaczyna). Godziny w strefie konta (`timeZone`; konto z UTC → Europe/Warsaw). `week[0]` = poniedziałek. `recipientId` null = dyżur nieobsadzony (alarm do wszystkich). `overrides` – zamiany od wczoraj w przód.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       responses:
@@ -1324,7 +1324,7 @@ paths:
       tags: [me]
       summary: Udostępnianie – linki tylko do odczytu i kto jeszcze ma dostęp
       description: |
-        Linki konta (najnowsze pierwsze) oraz `others` – odbiorcy na Telegramie (Powiadomienia) i aktywne linki szkolne (Pakiet szkolny).
+        Linki konta (najnowsze pierwsze) oraz `others` – odbiorcy alarmów (Powiadomienia; dowolny kanał: Telegram, SMS, push, e-mail, pod historycznym kluczem `telegram`), aktywne linki szkolne (Pakiet szkolny) i linki ICE.
         `Cache-Control: no-store` na każdej odpowiedzi tej trasy, także 401, 403, 429 i 5xx (hook `onSend`: 401/403 wychodzą z `preHandler`, zanim handler ustawi nagłówek). Odpowiedź niesie URL z tokenem. Czysty odczyt: wygasłe linki (30 dni po `expires_at`) kasuje zadanie retencji schedulera, nie ten GET.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       responses:
@@ -1368,9 +1368,10 @@ paths:
   /v1/me/alerts:
     get:
       tags: [me]
-      summary: Powiadomienia – reguły alarmów każdej osoby, odbiorcy na Telegramie, kanały i historia
+      summary: Powiadomienia – reguły alarmów każdej osoby, odbiorcy z kanałami (Telegram, SMS, push, e-mail), dostępność kanałów i historia z doręczeniami
       description: |
-        Dodatkowy podgląd dla rodziny – nie zastępuje alarmów aplikacji CGM. Alarmy liczy orchestrator co minutę ze skrótu glukozy (epizody z histerezą, ponowienie, drzemka i „Zajmuję się” z przycisków w Telegramie) i wysyła przez Telegram (bot, TELEGRAM_BOT_TOKEN / TELEGRAM_BOT_USERNAME) oraz e-mail (szablon `glucose_alert`).
+        Dodatkowy podgląd dla rodziny – nie zastępuje alarmów aplikacji CGM. Alarmy liczy orchestrator co minutę ze skrótu glukozy (epizody z histerezą, ponowienie, drzemka i „Zajmuję się”) i wysyła każdemu odbiorcy konta na każdym jego włączonym kanale: Telegram (bot), SMS (Twilio, bez wartości glikemii), push (Web Push z PWA, przyciski akcji), e-mail (szablon `glucose_alert`, link „Zajmuję się”); e-mail właściciela konta osobno (`channels.email`). Treść w języku (`locale`) i jednostce (`units`) ODBIORCY. Potwierdzenie z dowolnego kanału zatrzymuje ponowienia na wszystkich.
+        `channels.sms`: `used` / `limit` w tym miesiącu (limit z planu, SMS_MONTHLY_LIMITS), `exhausted` – SMS pominięty do `resetsAt`, alarm idzie kanałami bezpłatnymi. `channels.push.publicKey` – klucz VAPID do `PushManager.subscribe` (zapis subskrypcji: `PUT /v1/me/push-subscriptions`), `channels.push.devices` – urządzenia konta z subskrypcją (jedyne miejsce, gdzie leżą: `push_subscriptions`); `channels.push.available` = serwer ma OBA klucze VAPID, więc alarm naprawdę wyjdzie. `history[].deliveries` – status per (odbiorca, kanał): sent, delivered, confirmed, failed, skipped.
         Progi zawsze w mg/dL (`unit`: `mgdl`, `min`, `h`, `pct`, `rate` = mg/dL/min × 10). `free` – za darmo; `breaksQuiet` – przebija godziny ciszy (`no_data` i `urgent_low` zawsze, `low` dopóki `quiet.muteLow` = false). `active` – epizod trwa. Historia: 40 ostatnich wpisów konta (`status`: queued, sent, partial, failed, skipped). Po „Cofnij” `ackedAt` i `ackedBy` wracają do null (brak „potwierdził(a)”); ślad jest w `undoneAt` i `undoneBy`. `events` to oś rosnąco (`ack`, `undo`, `snooze`); pola ack/undo zostają ostatnim stanem wiersza.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       responses:
@@ -1393,7 +1394,7 @@ paths:
               type: object
               additionalProperties: false
               properties:
-                rules: { type: array, items: { type: object, additionalProperties: false, required: [rule, enabled, telegram, email], properties: { rule: { enum: [no_data, urgent_low, low, high, fast_drop, loop_stale, sensor_ending, phone_battery] }, enabled: { type: boolean }, threshold: { type: integer }, telegram: { type: boolean }, email: { type: boolean } } } }
+                rules: { type: array, items: { type: object, additionalProperties: false, required: [rule, enabled, telegram, email], properties: { rule: { enum: [no_data, urgent_low, low, high, fast_drop, loop_stale, sensor_ending, phone_battery] }, enabled: { type: boolean }, threshold: { type: integer }, telegram: { type: boolean }, email: { type: boolean }, sms: { type: boolean, description: 'pominięte = bez zmian' }, push: { type: boolean, description: 'pominięte = bez zmian' } } } }
                 quiet: { type: object, additionalProperties: false, required: [enabled, start, end], properties: { enabled: { type: boolean }, start: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }, end: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }, muteLow: { type: boolean } } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AlertPerson' } } } }
@@ -1408,7 +1409,7 @@ paths:
       tags: [me]
       summary: Test do wszystkich kanałów osoby
       description: |
-        Zapisuje wiadomość testową i wysyła ją od razu (ta sama dzierżawa wiersza `queued` co pętla orchestratora – druga wysyłka nie powstaje). Prawdziwe alarmy dalej czekają na tick. Raz na minutę na osobę – 429 `test_throttled`.
+        Zapisuje wiadomość testową. Proces z nadawcami (bot, Twilio, klucz VAPID) wysyła ją od razu (ta sama dzierżawa wiersza `queued` co pętla orchestratora – druga wysyłka nie powstaje); API ich nie ma (tylko orchestrator), więc zostawia test w kolejce, a orchestrator wysyła go na wszystkie kanały w najbliższym ticku opieki (do ok. minuty). Prawdziwe alarmy dalej czekają na tick. Raz na minutę na osobę – 429 `test_throttled`.
         Przyciski działają jak przy prawdziwym alarmie („Zajmuję się”, „Cofnij”, „Drzemka 15 min”, „Otwórz wykres”), ale test nie tworzy wiersza `alert_state` i nie zmienia eskalacji ani ponowień prawdziwych reguł. Drzemka testu jest tylko na tym wierszu historii.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
@@ -1424,9 +1425,12 @@ paths:
     post:
       tags: [me]
       summary: Jednorazowy link do bota Telegrama (ważny 1 h)
-      description: Otwarcie linku i „Start” w bocie dodaje czat do odbiorców konta (dostaje alarmy wszystkich osób). Bot nieskonfigurowany → 503 `telegram_unavailable`.
+      description: Otwarcie linku i „Start” w bocie dodaje czat jako kanał Telegram nowego odbiorcy (dostaje alarmy wszystkich osób) albo istniejącego (`recipientId` – osoba, która ma już SMS / e-mail). Bot nieskonfigurowany → 503 `telegram_unavailable`; nieznany `recipientId` → 404 `recipient_not_found`.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: false
+        content: { application/json: { schema: { type: object, additionalProperties: false, properties: { recipientId: { type: string, format: uuid } } } } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { type: object, required: [url, expiresAt], properties: { url: { type: string, format: uri }, expiresAt: { type: string, format: date-time } } } } } }
         '401': { $ref: '#/components/responses/Problem' }
@@ -1434,17 +1438,67 @@ paths:
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
         '503': { $ref: '#/components/responses/Problem' }
-  /v1/me/alerts/recipients/{id}:
-    patch:
+  /v1/me/alerts/recipients:
+    post:
       tags: [me]
-      summary: Wycisz lub nazwij odbiorcę
+      summary: Nowy odbiorca alarmów (osoba), opcjonalnie od razu z kanałem SMS albo e-mail
+      description: Telegram dołącza linkiem (`POST /v1/me/alerts/telegram/link` z `recipientId`), push to urządzenia właściciela konta (`PUT /v1/me/push-subscriptions` zakłada jego jeden kanał push). `locale` / `units` null = jak konto / jak osoba. Zły numer (`invalid_phone`, wymagany format międzynarodowy) albo e-mail (`invalid_email`) → 422 `validation_error` (`address`). Więcej niż 20 odbiorców → 409 `recipient_limit_reached`. Audyt `alerts.recipient_added`.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 60 }
+                locale: { type: [string, 'null'], enum: [pl, en, de, cs, uk, null] }
+                units: { type: [string, 'null'], enum: [mg/dl, mmol, null] }
+                channel: { type: object, additionalProperties: false, required: [kind, address], properties: { kind: { enum: [sms, email] }, address: { type: string, minLength: 3, maxLength: 254 } } }
+      responses:
+        '201': { description: Utworzono, content: { application/json: { schema: { $ref: '#/components/schemas/AlertRecipient' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/alerts/recipients/{id}/channels:
+    post:
+      tags: [me]
+      summary: Dodaj odbiorcy kanał SMS albo e-mail
+      description: Ten sam adres drugi raz = włączenie istniejącego kanału (bez duplikatu). Więcej niż 6 kanałów → 409 `channel_limit_reached`. 422 jak przy tworzeniu odbiorcy. Audyt `alerts.channel_added`.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
         required: true
         content:
           application/json:
-            schema: { type: object, additionalProperties: false, properties: { enabled: { type: boolean }, name: { type: string, minLength: 1, maxLength: 60 } } }
+            schema: { type: object, additionalProperties: false, required: [kind, address], properties: { kind: { enum: [sms, email] }, address: { type: string, minLength: 3, maxLength: 254 }, priority: { type: integer, minimum: 1, maximum: 99 } } }
+      responses:
+        '201': { description: Dodano, content: { application/json: { schema: { $ref: '#/components/schemas/AlertRecipient' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/alerts/recipients/{id}/channels/{channelId}:
+    patch:
+      tags: [me]
+      summary: Włącz / wyłącz kanał odbiorcy, zmień priorytet
+      description: Włączenie czyści błąd trwały (`failed` – bot zablokowany, ostatnie urządzenie push wygasło, zły numer); kanał znów dostaje alarmy. Nie-UUID albo cudzy = 404 `channel_not_found`.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { name: channelId, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, minProperties: 1, properties: { enabled: { type: boolean }, priority: { type: integer, minimum: 1, maximum: 99 } } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AlertRecipient' } } } }
         '401': { $ref: '#/components/responses/Problem' }
@@ -1455,7 +1509,57 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
     delete:
       tags: [me]
-      summary: Usuń odbiorcę (czat przestaje dostawać alarmy)
+      summary: Usuń kanał odbiorcy
+      description: Kanał push właściciela to jego urządzenia (`push_subscriptions`), więc jego usunięcie wyrejestrowuje też wszystkie urządzenia konta.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { name: channelId, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: Usunięto }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/alerts/act:
+    post:
+      tags: [public]
+      summary: „Zajmuję się” / „Drzemka” / „Cofnij” z przycisku push albo linku w e-mailu (token kanału, bez logowania)
+      description: |
+        Token (`v1.<alertId>.<channelId>.<exp>.<hmac>`, 48 h) niesie tylko id alarmu i kanału odbiorcy – odbiorca nie musi mieć konta. Ten sam rdzeń co przyciski w Telegramie: zapis pod blokadą, zdarzenie `ack` / `snooze` / `undo` z `via` kanału, edycje kopii w Telegramie, notka „X zajmuje się” do reszty rodziny.
+        `ok` false z `reason` `already` (już zapisane) albo `cannot` (po eskalacji nie da się cofnąć). Zły / wygasły token → 401 `invalid_token`; alarm usunięty → 404 `alert_not_found`. Limit 30 / min per IP. Link w e-mailu otwiera stronę frontu z jednym przyciskiem (`/#/alerts/act?token=…`): to żądanie idzie dopiero po kliknięciu, samo otwarcie linku niczego nie zapisuje (skaner linków wykonujący JS nie potwierdzi alarmu).
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, additionalProperties: false, required: [token, action], properties: { token: { type: string, minLength: 20, maxLength: 200 }, action: { enum: [ack, snooze, undo] } } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [ok, reason, message], properties: { ok: { type: boolean }, reason: { type: string, enum: [acked, snoozed, undone, already, cannot] }, message: { type: string, description: 'krótki komunikat w języku konta' } } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/alerts/recipients/{id}:
+    patch:
+      tags: [me]
+      summary: Wycisz lub nazwij odbiorcę; ustaw jego język i jednostkę
+      description: '`locale` / `units` null = jak konto / jak osoba. Alarmy do tego odbiorcy są w jego języku i jednostce na każdym kanale.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, properties: { enabled: { type: boolean }, name: { type: string, minLength: 1, maxLength: 60 }, locale: { type: [string, 'null'], enum: [pl, en, de, cs, uk, null] }, units: { type: [string, 'null'], enum: [mg/dl, mmol, null] } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AlertRecipient' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [me]
+      summary: Usuń odbiorcę (wszystkie jego kanały przestają dostawać alarmy; dyżury tej osoby wracają do „wszyscy”)
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
       responses:
@@ -1739,6 +1843,35 @@ paths:
         content: { application/json: { schema: { type: object, description: Obiekt Event Stripe } } }
       responses:
         '200': { description: Przyjęto, content: { application/json: { schema: { type: object, properties: { received: { const: true }, duplicate: { type: boolean } } } } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/webhooks/twilio/sms:
+    post:
+      tags: [webhooks]
+      summary: Webhook Twilio – odpowiedź SMS odbiorcy („1” = Zajmuję się, „2” = Drzemka, „3” = Cofnij, „0” / STOP = wyłącz SMS)
+      description: |
+        Ciało `application/x-www-form-urlencoded` (jak wysyła Twilio), podpis `X-Twilio-Signature` liczony z `PUBLIC_API_URL` + ścieżka i parametrów (TWILIO_AUTH_TOKEN) – zły podpis → 400 `invalid_signature`, nic nie zapisujemy. Dotyczy ostatniego alarmu wysłanego SMS-em na ten numer w ciągu 12 h; raz na `MessageSid`. Odpowiedź: pusty TwiML (bez SMS-a zwrotnego – potwierdzenie idzie pozostałymi kanałami rodziny). Bez rate-limitu (webhook).
+      parameters:
+        - { name: X-Twilio-Signature, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content: { application/x-www-form-urlencoded: { schema: { type: object, properties: { MessageSid: { type: string }, From: { type: string }, Body: { type: string } } } } }
+      responses:
+        '200': { description: Przyjęto (TwiML), content: { text/xml: { schema: { type: string } } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/webhooks/twilio/status:
+    post:
+      tags: [webhooks]
+      summary: Webhook Twilio – status doręczenia SMS-a (delivered / undelivered / failed) i cena
+      description: Jak `/v1/webhooks/twilio/sms` (podpis, formularz). Aktualizuje `alert_deliveries` po `MessageSid` – historia pokazuje „doręczone”, a koszt SMS-ów konta jest sumowany z `Price` / `PriceUnit`. Bez rate-limitu (webhook).
+      parameters:
+        - { name: X-Twilio-Signature, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content: { application/x-www-form-urlencoded: { schema: { type: object, properties: { MessageSid: { type: string }, MessageStatus: { type: string }, ErrorCode: { type: string }, Price: { type: string }, PriceUnit: { type: string } } } } }
+      responses:
+        '204': { description: Przyjęto }
         '400': { $ref: '#/components/responses/Problem' }
         '500': { $ref: '#/components/responses/InternalError' }
   /v1/me/aaps:
@@ -2686,13 +2819,13 @@ paths:
       description: |
         Postęp wylicza serwer, nigdy ręczne odhaczanie (P3, 5.10.2026): `person` (jest instancja; jednostki i strefa czasowa są obowiązkowe przy zamówieniu),
         `source` (odczyt w ostatnich 24 h; starszy = `next.source.lastReadingAt`, „ostatni odczyt X temu”), `no_data_alarm` (reguła „brak danych” włączona I ma odbiorcę
-        na którymś kanale: e-mail konta albo Telegram z co najmniej jednym włączonym odbiorcą; włączona bez odbiorcy = `almost` true, „prawie gotowe – dodaj odbiorcę”),
-        `second_caregiver` (co najmniej dwóch odbiorców na Telegramie), `app` (subskrypcja push na co najmniej jednym urządzeniu, `pushDevices`; gdy serwer nie ma kluczy
+        na którymś kanale: e-mail konta albo włączony odbiorca z Telegramem, SMS-em lub push-em; włączona bez odbiorcy = `almost` true, „prawie gotowe – dodaj odbiorcę”),
+        `second_caregiver` (co najmniej dwóch włączonych odbiorców z dowolnym kanałem: Telegram, SMS, push, e-mail – P15), `app` (subskrypcja push na co najmniej jednym urządzeniu, `pushDevices`; gdy serwer nie ma kluczy
         VAPID, `pushPublicKey` null, liczy się tryb standalone zgłoszony przez przeglądarkę, `installed`), `shifts` (grafik Dyżurów włączony; krok widoczny tylko, gdy któraś
-        osoba ma ekran `screen_shifts` w planie i jest bot Telegrama). Kroki per osoba (`source`, `no_data_alarm`) są ukończone, gdy ma je KAŻDA osoba konta; `source` liczy
+        osoba ma ekran `screen_shifts` w planie; bot Telegrama nie jest warunkiem, bo dyżur układa się z odbiorców dowolnego kanału, P15). Kroki per osoba (`source`, `no_data_alarm`) są ukończone, gdy ma je KAŻDA osoba konta; `source` liczy
         tylko osoby z ekranem `screen_sources` w planie (`people` = „x z y”, `next` = pierwsza osoba, której brakuje). `source` jest pominięty w odpowiedzi (nie „zablokowany”),
         gdy żadna osoba konta nie ma tego ekranu w planie. `no_data_alarm` i `second_caregiver` NIE zależą od planu (zabezpieczenie przed cichą awarią ma każdy klient);
-        `second_caregiver` znika tylko bez bota Telegrama (`telegramAvailable` false).
+        `second_caregiver` jest zawsze widoczny (odbiorcę da się dodać SMS-em albo e-mailem także bez bota Telegrama); `pendingInvite` (zaproszenie do Telegrama) tylko z botem.
         Kroki opcjonalne (`second_caregiver`, `app`, `shifts`) można pominąć (`state` = skipped). `allDone` = wymagane ukończone, opcjonalne ukończone albo pominięte.
         `visible` mówi, czy pigułka z postępem ma być w menu: false po ukryciu listy (`dismissedAt`), po potwierdzeniu komunikatu „wszystko gotowe” (`doneSeenAt`)
         albo najpóźniej 3 dni po pierwszym „wszystko gotowe” (`completedAt`), i wtedy nie wraca sama (lista zostaje pod linkiem w sekcji Pomoc menu i na ekranie Start).
@@ -2749,9 +2882,15 @@ paths:
       summary: Zapisz subskrypcję push tej przeglądarki (urządzenia)
       description: |
         Przeglądarka subskrybuje push kluczem publicznym VAPID (`pushPublicKey` z `GET /v1/me/onboarding`) i oddaje endpoint oraz klucze szyfrowania
-        (`PushSubscription.toJSON()`). Idempotentne po `endpoint` (jedna przeglądarka = jedna subskrypcja): powtórka odświeża `last_seen_at`, endpoint z innego
-        konta przechodzi na to konto. Krok „Zainstaluj aplikację” w Pierwszych krokach jest gotowy, gdy konto ma choć jedną subskrypcję. Wysyłka alarmów tym
-        kanałem to osobne zadanie. 409 `push_not_configured`, gdy serwer nie ma `PUSH_VAPID_PUBLIC_KEY`. Audyt `push.subscribed` (bez endpointu).
+        (`PushSubscription.toJSON()`). Idempotentne po `endpoint` (jedna przeglądarka = jedna subskrypcja): powtórka odświeża `last_seen_at`, endpoint zapisany na inne
+        konto przechodzi na to konto (stare traci urządzenie) tylko z tymi samymi kluczami `p256dh` i `auth` (ta sama przeglądarka po zalogowaniu na inne konto);
+        inaczej 409 `push_endpoint_conflict` i nic się nie zmienia (sam endpoint nie wystarcza, żeby przejąć cudze urządzenie).
+        Walidacja (422 `validation_error`, nigdy 500): `endpoint` to adres usługi push przeglądarek, bo serwer będzie na niego POST-ował (https, tylko ASCII do 2048 znaków,
+        host `fcm.googleapis.com`, `*.push.services.mozilla.com`, `web.push.apple.com` albo `*.notify.windows.com`, bez portu i danych logowania; IP, localhost i obce hosty są odrzucane),
+        `keys.p256dh` ma 87 znaków i jest prawdziwym punktem krzywej P-256 (inaczej 422: z takim kluczem żadna wysyłka by nie zadziałała), `keys.auth` 22 znaki (base64url). Konto ma najwyżej 10 urządzeń: przy zapisie ponad limit wypada najdawniej widziane (`last_seen_at`). Krok „Zainstaluj aplikację” w Pierwszych krokach jest gotowy, gdy konto ma choć jedną subskrypcję.
+        To są jedyne urządzenia, na które idzie push z alarmami (P15): zapis zakłada odbiorcę-właściciela (`isOwner`) z jednym kanałem push w `GET /v1/me/alerts`
+        (włączony, bez błędu trwałego). Alarm wychodzi push-em, gdy serwer ma też `PUSH_VAPID_PRIVATE_KEY` (orchestrator). 409 `push_not_configured`, gdy serwer nie ma
+        `PUSH_VAPID_PUBLIC_KEY`. Audyt `push.subscribed` albo, przy przeniesieniu z innego konta, `push.moved` (stare i nowe konto; bez endpointu).
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
@@ -2768,7 +2907,7 @@ paths:
     delete:
       tags: [me]
       summary: Usuń subskrypcję push tej przeglądarki
-      description: Usuwa subskrypcję o podanym `endpoint` z tego konta (wylogowanie, cofnięta zgoda). Nieznany albo cudzy endpoint = 204 bez zmian. Audyt `push.unsubscribed`.
+      description: Usuwa subskrypcję o podanym `endpoint` z tego konta (wylogowanie, cofnięta zgoda); z ostatnim urządzeniem znika kanał push właściciela. Nieznany albo cudzy endpoint = 204 bez zmian. Audyt `push.unsubscribed`.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
@@ -2865,7 +3004,7 @@ components:
         status: { type: integer }
         code:
           type: string
-          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA, 403 `screen_not_entitled` = TA subskrypcja nie ma ekranu menu konta jako funkcji planu (`screen_<klucz>`, pole `feature` niesie klucz; sprawdzane przy każdym odczycie i zapisie danych ekranu). Leki i pomiary – 404 `medication_not_found`, `intake_not_found`, `measurement_not_found`; 409 `medication_archived`, `medication_in_use`, `too_many_medications`, `intake_duplicate`, `measurement_duplicate`; 422 `meds_at_out_of_range`, `meds_range_too_long`. 404 `mode_not_found` = nieznany albo cudzy tryb alarmów, 409 `mode_name_taken` (nazwa trybu zajęta), 409 `mode_limit_reached` (limit trybów osoby), 409 `mode_conflict` (równoległe włączenie innego trybu). 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). 502 `payment_provider_error` (dostawca płatności odrzucił żądanie albo był nieosiągalny, np. zły klucz Stripe; kod HTTP dostawcy nie jest przekazywany, szczegóły w logu serwera) – `POST /v1/checkout`, `/v1/me/renew`, `/v1/me/upgrade`, `/v1/me/cancel`. Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 422 `plus_yearly_only` / `price_not_purchasable`; 403 `aaps_build_not_entitled` (ta subskrypcja nie ma funkcji `aaps_build`; osoba z Plusem i Standardem buduje tylko dla Plusa) / `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu. Konsola admina – 404 `grant_not_found`; 422 `validation_failed` (PUT /v1/admin/settings/seats, gdy total < zajęte albo total > twardy sufit węzła `seats.max`; dotychczasowy kształt errors[0] (field=total, code=max albo min, message) zostaje; zmiana addytywna, przy przekroczeniu sufitu obok dochodzi pole `max`). Źródła danych – 422 `data_source_rejected` (producent odrzucił logowanie; powód w errors[].code – bad_credentials, terms, privacy_policy, verify_email, wrong_region, no_connection, locked), 429 `check_throttled` (Sprawdź ponownie częściej niż raz na minutę). Alarmy – 404 `recipient_not_found`, 429 `test_throttled` (test częściej niż raz na minutę), 503 `telegram_unavailable` (bot Telegrama nieskonfigurowany). Kody promocyjne – 422 `promo_invalid` (powód w errors[].code), 409 `promo_exists`, 404 `promo_not_found`. Pakiet szkolny – 404 `not_found` (nieznany / wyłączony link nauczycielki). Udostępnianie – 404 `not_found` (nieznany / odwołany / wygasły link), 404 `share_not_found`, 409 `share_limit_reached` (20 aktywnych linków), 401 `pin_required` / `pin_invalid` (z `triesLeft`), 429 `pin_locked` (5 złych PIN-ów, 15 min, `retryAfterSeconds`). Gotowość – 503 `not_ready` (GET /readyz, Postgres lub Redis nie odpowiada; stan w `checks`). Panel backupów hosta – 503 `backup_not_configured` (brak BACKUP_MANIFEST_PATH lub BACKUP_REQUESTS_DIR), 502 `backup_manifest_invalid` (manifest nieczytelny lub niezgodny ze schematem; treść pliku nie wraca w odpowiedzi ani w logu), 404 `backup_not_found`, 409 `last_ok_backup`, 429 `backup_run_too_soon` (nowe zlecenie uruchomienia częściej niż raz na 5 minut; może nieść `retryAfterSeconds`). 409 `stale_version` (PUT /v1/admin/settings/limits, niezgodna version; odpowiedź niesie aktualną version i nic nie zmienia). 409 `not_recurring` = zmiana metody płatności (`POST /v1/me/payment-method`) dla subskrypcji płaconej ręcznie. 409 `push_not_configured` = subskrypcja push (`PUT /v1/me/push-subscriptions`) na serwerze bez kluczy VAPID. Kraj konta – 409 `region_not_open` (`POST /v1/signup`, `POST /v1/checkout`, `PUT /v1/me/country`; region kraju jeszcze nie przyjmuje osób, dziś USA i Kanada; pola `country` i `region`; nic nie jest tworzone ani zapisywane), 409 `country_locked` (`PUT /v1/me/country`; konto ma kraj i już osobę; zmienia wsparcie). Język konta – 409 `recipients_follow_account` (`PUT /v1/me/locale`; zmiana języka konta zmieniłaby też język odbiorców alarmów bez własnego; pole `recipientsFollowing`; nic nie jest zapisane, odpowiedź na pytanie to `followers` w ponowionym żądaniu). Region danych osoby – 403 `feature_not_in_region` (każda trasa `/v1/me/aaps*`; region danych osoby nie oferuje funkcji `aaps_build`; pola `feature` i `region`; niczego nie zmienia, a odpowiedź nie dotyczy planu).
+          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA, 403 `screen_not_entitled` = TA subskrypcja nie ma ekranu menu konta jako funkcji planu (`screen_<klucz>`, pole `feature` niesie klucz; sprawdzane przy każdym odczycie i zapisie danych ekranu). Leki i pomiary – 404 `medication_not_found`, `intake_not_found`, `measurement_not_found`; 409 `medication_archived`, `medication_in_use`, `too_many_medications`, `intake_duplicate`, `measurement_duplicate`; 422 `meds_at_out_of_range`, `meds_range_too_long`. 404 `mode_not_found` = nieznany albo cudzy tryb alarmów, 409 `mode_name_taken` (nazwa trybu zajęta), 409 `mode_limit_reached` (limit trybów osoby), 409 `mode_conflict` (równoległe włączenie innego trybu). 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). 502 `payment_provider_error` (dostawca płatności odrzucił żądanie albo był nieosiągalny, np. zły klucz Stripe; kod HTTP dostawcy nie jest przekazywany, szczegóły w logu serwera) – `POST /v1/checkout`, `/v1/me/renew`, `/v1/me/upgrade`, `/v1/me/cancel`. Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 422 `plus_yearly_only` / `price_not_purchasable`; 403 `aaps_build_not_entitled` (ta subskrypcja nie ma funkcji `aaps_build`; osoba z Plusem i Standardem buduje tylko dla Plusa) / `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu. Konsola admina – 404 `grant_not_found`; 422 `validation_failed` (PUT /v1/admin/settings/seats, gdy total < zajęte albo total > twardy sufit węzła `seats.max`; dotychczasowy kształt errors[0] (field=total, code=max albo min, message) zostaje; zmiana addytywna, przy przekroczeniu sufitu obok dochodzi pole `max`). Źródła danych – 422 `data_source_rejected` (producent odrzucił logowanie; powód w errors[].code – bad_credentials, terms, privacy_policy, verify_email, wrong_region, no_connection, locked), 429 `check_throttled` (Sprawdź ponownie częściej niż raz na minutę). Alarmy – 404 `recipient_not_found` / `channel_not_found` / `alert_not_found`, 409 `recipient_limit_reached` (20 odbiorców) / `channel_limit_reached` (6 kanałów osoby), 429 `test_throttled` (test częściej niż raz na minutę), 503 `telegram_unavailable` (bot Telegrama nieskonfigurowany), 401 `invalid_token` także dla tokenu akcji z push / e-maila (`POST /v1/alerts/act`), 400 `invalid_signature` także dla webhooków Twilio. Kody promocyjne – 422 `promo_invalid` (powód w errors[].code), 409 `promo_exists`, 404 `promo_not_found`. Pakiet szkolny – 404 `not_found` (nieznany / wyłączony link nauczycielki). Udostępnianie – 404 `not_found` (nieznany / odwołany / wygasły link), 404 `share_not_found`, 409 `share_limit_reached` (20 aktywnych linków), 401 `pin_required` / `pin_invalid` (z `triesLeft`), 429 `pin_locked` (5 złych PIN-ów, 15 min, `retryAfterSeconds`). Gotowość – 503 `not_ready` (GET /readyz, Postgres lub Redis nie odpowiada; stan w `checks`). Panel backupów hosta – 503 `backup_not_configured` (brak BACKUP_MANIFEST_PATH lub BACKUP_REQUESTS_DIR), 502 `backup_manifest_invalid` (manifest nieczytelny lub niezgodny ze schematem; treść pliku nie wraca w odpowiedzi ani w logu), 404 `backup_not_found`, 409 `last_ok_backup`, 429 `backup_run_too_soon` (nowe zlecenie uruchomienia częściej niż raz na 5 minut; może nieść `retryAfterSeconds`). 409 `stale_version` (PUT /v1/admin/settings/limits, niezgodna version; odpowiedź niesie aktualną version i nic nie zmienia). 409 `not_recurring` = zmiana metody płatności (`POST /v1/me/payment-method`) dla subskrypcji płaconej ręcznie. 409 `push_not_configured` = subskrypcja push (`PUT /v1/me/push-subscriptions`) na serwerze bez kluczy VAPID; 409 `push_endpoint_conflict` = ten endpoint jest zapisany na inne konto, a klucze `p256dh` / `auth` się nie zgadzają. Kraj konta – 409 `region_not_open` (`POST /v1/signup`, `POST /v1/checkout`, `PUT /v1/me/country`; region kraju jeszcze nie przyjmuje osób, dziś USA i Kanada; pola `country` i `region`; nic nie jest tworzone ani zapisywane), 409 `country_locked` (`PUT /v1/me/country`; konto ma kraj i już osobę; zmienia wsparcie). Język konta – 409 `recipients_follow_account` (`PUT /v1/me/locale`; zmiana języka konta zmieniłaby też język odbiorców alarmów bez własnego; pole `recipientsFollowing`; nic nie jest zapisane, odpowiedź na pytanie to `followers` w ponowionym żądaniu). Region danych osoby – 403 `feature_not_in_region` (każda trasa `/v1/me/aaps*`; region danych osoby nie oferuje funkcji `aaps_build`; pola `feature` i `region`; niczego nie zmienia, a odpowiedź nie dotyczy planu).
         detail: { type: string }
         instance: { type: string }
         errors:
@@ -3547,6 +3686,11 @@ components:
                 type: [object, 'null']
                 description: 'bands = % odczytów <54, 54–69, 70–180, 181–250, >250 mg/dL; gmi = 3.31 + 0.02392 × średnia; nights = noce (00–06 w strefie instancji) i noce bez odczytu < 70'
                 properties: { from: { type: integer }, to: { type: integer }, readings: { type: integer }, expected: { type: integer }, bands: { type: array, items: { type: number } }, mean: { type: [integer, 'null'] }, gmi: { type: [number, 'null'] }, cv: { type: [number, 'null'] }, nights: { type: object, properties: { total: { type: integer }, calm: { type: integer } } } }
+              alerts14:
+                type: object
+                description: 'kafelek Start: alarmy (bez testów i „koniec alarmu”) z 14 dni – dostarczone (status sent / partial) i potwierdzone („Zajmuję się”)'
+                required: [delivered, acknowledged]
+                properties: { delivered: { type: integer }, acknowledged: { type: integer } }
               basal:
                 type: [object, 'null']
                 description: 'baza na wykres: plan z profilu (minuty doby w strefie `timeZone`) i bazy tymczasowe pętli z 24 h; null bez profilu i baz tymczasowych albo przy wyłączonym pobieraniu terapii'
@@ -3862,7 +4006,7 @@ components:
         week: { type: array, minItems: 7, maxItems: 7, items: { type: object, additionalProperties: false, required: [day, night], properties: { day: { type: [string, 'null'], format: uuid }, night: { type: [string, 'null'], format: uuid } } } }
     Shifts:
       type: object
-      required: [enabled, dayStart, nightStart, escalateMin, urgentAll, nightReport, timeZone, telegramAvailable, recipients, week, overrides, now, next, lastReport]
+      required: [enabled, dayStart, nightStart, escalateMin, urgentAll, nightReport, timeZone, telegramAvailable, channelsAvailable, channels, recipients, week, overrides, now, next, lastReport]
       properties:
         enabled: { type: boolean }
         dayStart: { type: string }
@@ -3872,6 +4016,8 @@ components:
         nightReport: { type: boolean }
         timeZone: { type: string }
         telegramAvailable: { type: boolean }
+        channelsAvailable: { type: boolean, description: 'odbiorców da się dodać (dowolny kanał; e-mail jest zawsze) – dyżury nie wymagają Telegrama' }
+        channels: { type: object, required: [telegram, sms, push, email], properties: { telegram: { type: boolean }, sms: { type: boolean }, push: { type: boolean }, email: { type: boolean } } }
         recipients: { type: array, items: { type: object, required: [id, name, enabled], properties: { id: { type: string, format: uuid }, name: { type: string }, enabled: { type: boolean } } } }
         week: { type: array, items: { type: object, required: [day, night], properties: { day: { type: [string, 'null'] }, night: { type: [string, 'null'] } } } }
         overrides: { type: array, items: { type: object, required: [day, slot, recipientId], properties: { day: { type: string, format: date }, slot: { enum: [day, night] }, recipientId: { type: string, format: uuid } } } }
@@ -3904,7 +4050,7 @@ components:
           type: object
           required: [telegram, school, ice]
           properties:
-            telegram: { type: array, items: { type: object, properties: { name: { type: string }, enabled: { type: boolean } } } }
+            telegram: { type: array, description: 'odbiorcy alarmów konta dowolnego kanału (klucz historyczny, zostaje dla zgodności)', items: { type: object, properties: { name: { type: string }, enabled: { type: boolean } } } }
             school: { type: array, items: { type: object, properties: { subscriptionId: { type: string }, subdomain: { type: string }, expiresAt: { type: string, format: date-time }, viewedAt: { type: [string, 'null'], format: date-time } } } }
             ice: { type: array, description: 'aktywne linki awaryjne Karty ICE (tylko status, bez treści karty)', items: { type: object, properties: { subscriptionId: { type: string }, subdomain: { type: string }, createdAt: { type: [string, 'null'], format: date-time }, viewedAt: { type: [string, 'null'], format: date-time } } } }
         maxLinks: { type: integer }
@@ -4212,12 +4358,31 @@ components:
         history: { type: array, items: { $ref: '#/components/schemas/ModeHistoryItem' } }
     AlertRecipient:
       type: object
-      required: [id, name, enabled, createdAt]
+      required: [id, name, enabled, createdAt, locale, units, isOwner, channels]
+      description: Odbiorca alarmów = osoba z listą kanałów (P15). Każdy włączony kanał dostaje każdy alarm reguły, która ma ten rodzaj kanału włączony.
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
-        enabled: { type: boolean, description: false = wyciszony albo zablokował bota }
+        enabled: { type: boolean, description: false = wyciszony albo żaden kanał nie działa (bot zablokowany, ostatnie urządzenie push wygasło) }
         createdAt: { type: string, format: date-time }
+        locale: { type: [string, 'null'], description: 'język alarmów tej osoby; null = jak konto' }
+        units: { type: [string, 'null'], enum: [mg/dl, mmol, null], description: 'jednostka alarmów tej osoby; null = jak osoba (instancja)' }
+        isOwner: { type: boolean, description: 'właściciel konta (jego urządzenia push; powstaje przy pierwszej subskrypcji)' }
+        channels:
+          type: array
+          items:
+            type: object
+            required: [id, kind, address, label, priority, enabled, verified, failed, createdAt]
+            properties:
+              id: { type: string, format: uuid }
+              kind: { enum: [telegram, sms, push, email] }
+              address: { type: [string, 'null'], description: 'SMS i e-mail częściowo zamaskowane; Telegram i push null' }
+              label: { type: [string, 'null'], description: 'etykieta kanału; push (jeden kanał = urządzenia właściciela) i reszta zwykle null' }
+              priority: { type: integer, description: 'mniejsza liczba = wcześniej' }
+              enabled: { type: boolean }
+              verified: { type: boolean }
+              failed: { type: boolean, description: 'błąd trwały (bot zablokowany, subskrypcja wygasła, zły numer) – kanał pomijany do włączenia' }
+              createdAt: { type: string, format: date-time }
     AlertPerson:
       type: object
       required: [subscriptionId, instanceId, subdomain, running, timeZone, units, quiet, rules]
@@ -4233,13 +4398,15 @@ components:
           type: array
           items:
             type: object
-            required: [rule, enabled, threshold, telegram, email, free, breaksQuiet, unit, min, max, active]
+            required: [rule, enabled, threshold, telegram, email, sms, push, free, breaksQuiet, unit, min, max, active]
             properties:
               rule: { enum: [no_data, urgent_low, low, high, fast_drop, loop_stale, sensor_ending, phone_battery] }
               enabled: { type: boolean }
               threshold: { type: integer }
               telegram: { type: boolean }
-              email: { type: boolean }
+              email: { type: boolean, description: 'e-mail właściciela konta i odbiorców z kanałem e-mail' }
+              sms: { type: boolean, description: 'domyślnie tylko alarmy bezpieczeństwa i niski cukier (SMS kosztuje)' }
+              push: { type: boolean }
               free: { type: boolean }
               breaksQuiet: { type: boolean }
               unit: { enum: [min, mgdl, rate, h, pct] }
@@ -4252,10 +4419,12 @@ components:
       properties:
         channels:
           type: object
-          required: [telegram, email]
+          required: [telegram, email, sms, push]
           properties:
             telegram: { type: object, required: [available, bot], properties: { available: { type: boolean }, bot: { type: [string, 'null'] } } }
             email: { type: [string, 'null'], format: email }
+            sms: { type: object, required: [available, misconfigured, used, limit, exhausted, resetsAt], properties: { available: { type: boolean }, misconfigured: { type: boolean, description: 'zmienne SMS (TWILIO_*, PUBLIC_API_URL) w env serwera są niepełne albo błędne: kanał jest niedostępny, serwer działa (panel: „Kanał SMS: niepełna konfiguracja serwera”)' }, used: { type: integer }, limit: { type: integer }, exhausted: { type: boolean }, resetsAt: { type: [string, 'null'], format: date-time } } }
+            push: { type: object, required: [available, misconfigured, publicKey, devices], properties: { available: { type: boolean }, misconfigured: { type: boolean, description: 'PUSH_VAPID_* w env serwera są niepełne albo błędne: kanał jest niedostępny, serwer działa (panel: „Kanał push: niepełna konfiguracja serwera”)' }, publicKey: { type: [string, 'null'], description: 'klucz publiczny VAPID (applicationServerKey)' }, devices: { type: integer, description: 'urządzenia konta z subskrypcją push (push_subscriptions)' } } }
         recipients: { type: array, items: { $ref: '#/components/schemas/AlertRecipient' } }
         items: { type: array, items: { $ref: '#/components/schemas/AlertPerson' } }
         history:
@@ -4263,7 +4432,7 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [id, subscriptionId, subdomain, rule, at, status, ackedAt, ackedBy, undoneAt, undoneBy, events]
+            required: [id, subscriptionId, subdomain, rule, at, status, ackedAt, ackedBy, undoneAt, undoneBy, events, deliveries]
             properties:
               id: { type: string }
               subscriptionId: { type: string, format: uuid }
@@ -4288,10 +4457,28 @@ components:
                   properties:
                     action: { enum: [ack, undo, snooze, delivered] }
                     by: { type: string, description: 'odbiorca (delivered) albo imię aktora kliknięcia, jak ackedBy' }
-                    channel: { enum: [telegram, email], description: 'tylko przy action=delivered' }
+                    channel: { enum: [telegram, email, sms, push], description: 'tylko przy action=delivered' }
+                    via: { enum: [telegram, sms, push, email, panel], description: 'ack / snooze / undo: kanał, z którego przyszło kliknięcie (brak = Telegram, wiersze sprzed P15)' }
                     at: { type: string, format: date-time }
+              deliveries:
+                type: array
+                description: 'doręczenia per (odbiorca, kanał): sent = przekazane dostawcy, delivered = potwierdzone przez dostawcę, confirmed = odbiorca odpowiedział tym kanałem, failed, skipped (limit SMS)'
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [recipientId, recipient, channel, status, error, at, updatedAt]
+                  properties:
+                    recipientId: { type: [string, 'null'], format: uuid }
+                    recipient: { type: string }
+                    channel: { enum: [telegram, sms, push, email] }
+                    status: { enum: [sent, delivered, confirmed, failed, skipped] }
+                    error: { type: [string, 'null'] }
+                    at: { type: string, format: date-time }
+                    updatedAt: { type: string, format: date-time }
               telegram: { type: boolean }
               email: { type: boolean }
+              sms: { type: boolean }
+              push: { type: boolean }
     Gear:
       type: object
       required: [subscriptionId, instanceId, subdomain, running, device, items, reminder, log]
@@ -5557,16 +5744,16 @@ components:
           description: 'no_data_alarm: kanały, którymi alarm naprawdę dotrze (e-mail konta; Telegram tylko z co najmniej jednym włączonym odbiorcą); reszta null'
           anyOf:
             - { type: 'null' }
-            - { type: object, additionalProperties: false, required: [email, telegram], properties: { email: { type: boolean }, telegram: { type: boolean } } }
+            - { type: object, additionalProperties: false, required: [email, telegram, sms, push], properties: { email: { type: boolean }, telegram: { type: boolean }, sms: { type: boolean }, push: { type: boolean } } }
         thresholdMin: { type: [integer, 'null'], minimum: 1, description: 'no_data_alarm: próg w minutach bez odczytu (osoby, której brakuje, albo pierwszej osoby); reszta null' }
-        recipients: { type: [integer, 'null'], minimum: 0, description: 'second_caregiver i shifts: liczba włączonych odbiorców konta na Telegramie' }
+        recipients: { type: [integer, 'null'], minimum: 0, description: 'second_caregiver i shifts: liczba włączonych odbiorców konta z co najmniej jednym kanałem (Telegram, SMS, push, e-mail)' }
         pendingInvite: { type: [boolean, 'null'], description: 'second_caregiver: istnieje ważne, jeszcze nieużyte zaproszenie (kod łączenia Telegrama)' }
         installed: { type: [boolean, 'null'], description: 'app: przeglądarka zgłosiła tryb standalone' }
         pushDevices: { type: [integer, 'null'], minimum: 0, description: 'app: ile urządzeń konta ma subskrypcję push; null, gdy serwer nie ma kluczy VAPID (wtedy liczy się installed)' }
     Onboarding:
       type: object
       additionalProperties: false
-      required: [visible, dismissedAt, completedAt, doneSeenAt, allDone, done, total, telegramAvailable, pushPublicKey, steps]
+      required: [visible, dismissedAt, completedAt, doneSeenAt, allDone, done, total, telegramAvailable, pushPublicKey, channels, steps]
       properties:
         visible: { type: boolean, description: 'czy pigułka z postępem ma być w menu (false po ukryciu listy, po potwierdzeniu „wszystko gotowe” albo 3 dni po pierwszym „wszystko gotowe”)' }
         dismissedAt: { type: [string, 'null'], format: date-time }
@@ -5577,6 +5764,7 @@ components:
         total: { type: integer, minimum: 1, description: wszystkie widoczne kroki }
         telegramAvailable: { type: boolean }
         pushPublicKey: { type: [string, 'null'], description: 'klucz publiczny VAPID (base64url) do subskrypcji push w przeglądarce; null = serwer nie ma kluczy, krok app liczy tryb standalone' }
+        channels: { type: object, additionalProperties: false, required: [telegram, sms, push, email], description: 'kanały alarmów dostępne na serwerze (push: są oba klucze VAPID, więc alarm naprawdę wyjdzie)', properties: { telegram: { type: boolean }, sms: { type: boolean }, push: { type: boolean }, email: { type: boolean } } }
         steps: { type: array, items: { $ref: '#/components/schemas/OnboardingStep' } }
     OnboardingInput:
       type: object
@@ -5592,7 +5780,7 @@ components:
             step: { type: string, enum: [second_caregiver, app, shifts] }
             skipped: { type: boolean }
         appInstalled: { type: boolean, const: true, description: przeglądarka otworzyła aplikację w trybie standalone }
-        doneSeen: { type: boolean, const: true, description: 'komunikat „wszystko gotowe” został pokazany i potwierdzony (jednorazowo); od tej chwili pigułka znika z menu' }
+        doneSeen: { type: boolean, const: true, description: 'komunikat „wszystko gotowe” został pokazany i potwierdzony (jednorazowo); od tej chwili pigułka znika z menu. Zapisywane dopiero po pierwszym ukończeniu listy (przed nim ignorowane), żeby lista nie znikała bez komunikatu' }
     # ---- Powiadomienia push w przeglądarce ----
     PushSubscriptionInput:
       type: object
@@ -5600,14 +5788,14 @@ components:
       required: [endpoint, keys]
       description: To, co oddaje `PushSubscription.toJSON()` przeglądarki, plus opcjonalna etykieta urządzenia.
       properties:
-        endpoint: { type: string, format: uri, maxLength: 2048, description: adres u dostawcy push (https) }
+        endpoint: { type: string, format: uri, maxLength: 2048, description: 'adres u dostawcy push: https, tylko ASCII, host fcm.googleapis.com / *.push.services.mozilla.com / web.push.apple.com / *.notify.windows.com, bez portu i danych logowania' }
         keys:
           type: object
           additionalProperties: false
           required: [p256dh, auth]
           properties:
-            p256dh: { type: string, minLength: 1, maxLength: 512, description: klucz publiczny klienta (base64url) }
-            auth: { type: string, minLength: 1, maxLength: 512, description: sekret uwierzytelnienia (base64url) }
+            p256dh: { type: string, pattern: '^[A-Za-z0-9_-]{87}$', description: 'klucz publiczny klienta (base64url, 65 bajtów punktu P-256 = 87 znaków; musi leżeć na krzywej P-256, inaczej 422)' }
+            auth: { type: string, pattern: '^[A-Za-z0-9_-]{22}$', description: 'sekret uwierzytelnienia (base64url, 16 bajtów = 22 znaki)' }
         expirationTime: { type: [number, 'null'], description: 'z PushSubscription.toJSON(); przyjmowane, nie zapisywane' }
         device: { type: string, maxLength: 80, description: 'etykieta urządzenia (np. „Chrome na Androidzie”), bez pełnego User-Agenta' }
     PushSubscriptions:

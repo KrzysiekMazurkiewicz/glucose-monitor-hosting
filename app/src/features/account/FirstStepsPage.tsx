@@ -13,6 +13,7 @@ import { useAuth } from '@/features/auth/AuthContext';
 import { AccountShell } from '@/features/dashboard/AccountNav';
 import { useAsync } from '@/lib/async';
 import { formatDate } from '@/lib/format';
+import { currentPushSubscription } from '@/lib/push';
 import { cn } from '@/lib/utils';
 import { firstStepsNavText } from './firstStepsNavText';
 import { firstStepsText, type FirstStepsText } from './firstStepsText';
@@ -35,8 +36,10 @@ function agoText(iso: string, now: number, F: FirstStepsText): string {
 /*
  * `/dashboard/steps` – "Pierwsze kroki". Every step is computed by the server from real data (GET /v1/me/onboarding, P3): a person exists,
  * a reading arrived in the last 24 h, the "no data" alarm is on AND reaches a recipient ("almost done" when it is on but reaches nobody),
- * at least two people receive alarms on Telegram, push notifications work on a device (or the app was opened from the home screen when the
- * server has no push keys), the on-call schedule is on (family plans). Every step has a button to the place where it is done; nothing is
+ * at least two people receive alarms (any channel), push notifications are turned on for a device (or the app was opened from the home screen
+ * when the server has no push keys), the on-call schedule is on (family plans). The push texts say only what is true: "turned on for a device" is
+ * what the account holds, "alarms will arrive" is promised only when the server really sends them (`channels.push`), and a server without keys
+ * never mentions push alarms. Every step has a button to the place where it is done; nothing is
  * "coming soon". Optional steps can be skipped; the whole list can be collapsed and hidden from the menu (the way back sits under Help).
  */
 
@@ -127,6 +130,14 @@ function FirstStepsBody({ me }: { me: MeDto | null | undefined }) {
   const [invite, setInvite] = useState<number | null>(null);
   const [installOpen, setInstallOpen] = useState(false);
   const [pushNote, setPushNote] = useState<string | null>(null);
+  /** this browser holds a push subscription (decides whether "turn off on this device" is offered); the account's count says when to look again */
+  const [here, setHere] = useState(false);
+  const accountDevices = ob.state?.steps.find((x) => x.key === 'app')?.pushDevices ?? 0;
+  useEffect(() => {
+    let alive = true;
+    void currentPushSubscription().then((sub) => { if (alive) setHere(!!sub); });
+    return () => { alive = false; };
+  }, [accountDevices]);
   /** "last reading X ago" ticks every half minute, like Źródła danych */
   const now = useNow(30_000);
   const st = ob.state;
@@ -180,8 +191,19 @@ function FirstStepsBody({ me }: { me: MeDto | null | undefined }) {
   async function turnOnPush() {
     setPushNote(null);
     const outcome = await ob.enablePush();
-    if (outcome === 'ok') toast(F.app.pushToast);
-    else setPushNote(outcome === 'denied' ? F.app.pushDenied : outcome === 'unsupported' ? F.app.pushUnsupported : F.app.pushFailed);
+    if (outcome === 'ok') {
+      setHere(true);
+      toast(F.app.pushToast);
+    } else {
+      setPushNote(outcome === 'denied' ? F.app.pushDenied : outcome === 'dismissed' ? F.app.pushDismissed : outcome === 'unsupported' ? F.app.pushUnsupported : F.app.pushFailed);
+    }
+  }
+  /** push off on this device: the device leaves the account and the browser unsubscribes (a shared computer must not keep receiving the alarms) */
+  async function turnOffPush() {
+    setPushNote(null);
+    const had = await ob.disablePush();
+    setHere(false);
+    if (had) toast(F.app.pushOffToast);
   }
 
   const skipButton = (step: OnboardingStepDto) =>
@@ -227,15 +249,18 @@ function FirstStepsBody({ me }: { me: MeDto | null | undefined }) {
       const A = F.alarm;
       const n20 = step.thresholdMin ?? 20;
       const ch = step.channels;
+      const kinds = (['push', 'telegram', 'sms', 'email'] as const).filter((k) => ch?.[k]);
       const body = step.state === 'done'
-        ? fill(ch?.email && ch.telegram ? A.doneBoth : ch?.telegram ? A.doneTelegram : A.doneEmail, { n: n20 })
+        ? kinds.some((k) => k === 'sms' || k === 'push')
+          ? fill(A.doneChannels, { n: n20, channels: kinds.map((k) => A.channelNames[k] ?? k).join(', ') })
+          : fill(ch?.email && ch.telegram ? A.doneBoth : ch?.telegram ? A.doneTelegram : A.doneEmail, { n: n20 })
         : step.almost ? [A.almost, many && next ? fill(A.many, { done: p!.done, total: p!.total, name: personName(next.subdomain), n: n20 }) : ''].filter(Boolean).join(' ')
           : many && next ? fill(A.many, { done: p!.done, total: p!.total, name: personName(next.subdomain), n: n20 }) : p && p.total ? fill(A.todo, { n: n20 }) : A.p;
       return (
         <StepRow key={step.key} step={step} n={n} F={F} title={title} body={body}
           actions={step.state === 'todo' ? (
             step.almost ? (
-              // the rule is on, nobody would get it: the fix is a recipient (e-mail or Telegram), set in Notifications
+              // the rule is on, nobody would get it: the fix is a recipient (e-mail, SMS, push or Telegram), set in Notifications
               <Link to="/dashboard/alerts" className={cn(buttonVariants({ size: 'sm' }), 'no-underline')} data-testid="first-step-alarm-recipient">{A.ctaAlmost}</Link>
             ) : p && p.total > 0 ? <Button size="sm" disabled={ob.busy} onClick={() => void turnOnAlarm()} aria-label={A.ctaFor} data-testid="first-step-alarm-on">{ob.busy ? A.busy : A.cta}</Button> : null
           ) : (
@@ -254,7 +279,8 @@ function FirstStepsBody({ me }: { me: MeDto | null | undefined }) {
         <StepRow key={step.key} step={step} n={n} F={F} title={title} body={body}
           actions={
             <>
-              {step.state === 'todo' ? <Button size="sm" disabled={ob.busy || invite !== null} onClick={() => setInvite(count)} data-testid="first-step-invite">{C.cta}</Button> : null}
+              {step.state === 'todo' && st.telegramAvailable ? <Button size="sm" disabled={ob.busy || invite !== null} onClick={() => setInvite(count)} data-testid="first-step-invite">{C.cta}</Button> : null}
+              {step.state === 'todo' ? <Link to="/dashboard/alerts" className={cn(buttonVariants({ size: 'sm', variant: st.telegramAvailable ? 'ghost' : 'primary' }), 'no-underline')} data-testid="first-step-add-recipient">{C.add}</Link> : null}
               {step.state === 'done' ? <Link to="/dashboard/shifts" className={cn(buttonVariants({ size: 'sm', variant: 'ghost' }), 'no-underline')}>{C.shifts}</Link> : null}
               {skipButton(step)}
             </>
@@ -278,22 +304,29 @@ function FirstStepsBody({ me }: { me: MeDto | null | undefined }) {
       );
     }
 
-    // app: push notifications on a device (the server has VAPID keys), otherwise the home-screen app reported by the browser
+    // app: push notifications on a device (the server has VAPID keys), otherwise the home-screen app reported by the browser.
+    // `sends`: the server really sends the alarms (complete VAPID set); a backend that does not say (older) is treated as not sending
     const push = st.pushPublicKey !== null;
+    const sends = push && st.channels?.push === true;
     const devices = step.pushDevices ?? 0;
     const appBody = step.state === 'done'
-      ? push ? (devices === 1 ? F.app.pushDoneOne : fill(F.app.pushDoneMany, { n: devices })) : F.app.done
-      : push ? F.app.push : F.app.p;
+      ? push ? (sends ? (devices === 1 ? F.app.pushDoneOne : fill(F.app.pushDoneMany, { n: devices })) : fill(F.app.pushDoneNoSend, { n: devices })) : F.app.done
+      : push ? (sends ? F.app.push : F.app.pushNoSend) : F.app.p;
     return (
       <StepRow key={step.key} step={step} n={n} F={F} title={title}
         body={<>{appBody}{pushNote ? <span role="alert" className="mt-1 block text-foreground" data-testid="first-step-push-note">{pushNote}</span> : null}</>}
         actions={
           <>
             {push && step.state !== 'skipped' ? (
-              <Button size="sm" variant={step.state === 'done' ? 'ghost' : 'primary'} disabled={ob.busy} onClick={() => void turnOnPush()} data-testid="first-step-push">
-                {ob.busy ? F.app.pushBusy : step.state === 'done' ? F.app.pushMore : F.app.pushCta}
-              </Button>
+              here && devices > 0 ? (
+                <Button size="sm" variant="ghost" disabled={ob.busy} onClick={() => void turnOffPush()} data-testid="first-step-push-off">{F.app.pushOff}</Button>
+              ) : (
+                <Button size="sm" variant={step.state === 'done' ? 'ghost' : 'primary'} disabled={ob.busy} onClick={() => void turnOnPush()} data-testid="first-step-push">
+                  {ob.busy ? F.app.pushBusy : step.state === 'done' ? F.app.pushMore : F.app.pushCta}
+                </Button>
+              )
             ) : null}
+            {sends && step.state === 'done' ? <Link to="/dashboard/alerts" className={cn(buttonVariants({ size: 'sm', variant: 'ghost' }), 'no-underline')} data-testid="first-step-push-check">{F.app.pushCheck}</Link> : null}
             {step.state === 'todo' ? <Button size="sm" variant={push ? 'secondary' : 'primary'} onClick={() => setInstallOpen(true)} data-testid="first-step-install">{F.app.cta}</Button> : null}
             {skipButton(step)}
           </>
