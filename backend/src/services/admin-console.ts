@@ -62,9 +62,9 @@ function priceOf(plans: PlanRow[], plan: GrantPlan): { amountMinor: number; curr
 
 async function liveSub(ctx: Ctx, id: string) {
   const s = (await ctx.db.query(
-    `SELECT s.*, a.email, a.locale FROM subscriptions s JOIN accounts a ON a.id = s.account_id WHERE s.id=$1 AND s.status <> 'deleted'`,
+    `SELECT s.*, a.email, a.locale, a.country FROM subscriptions s JOIN accounts a ON a.id = s.account_id WHERE s.id=$1 AND s.status <> 'deleted'`,
     [id],
-  )).rows[0] as { id: string; account_id: string; email: string; locale: string; plan_id: string; created_at: Date; admin_note: string } | undefined;
+  )).rows[0] as { id: string; account_id: string; email: string; locale: string; country: string | null; plan_id: string; created_at: Date; admin_note: string } | undefined;
   return s;
 }
 
@@ -232,6 +232,7 @@ export async function adminGetClient(ctx: Ctx, subscriptionId: string) {
   return {
     subscriptionId: sub.id,
     createdAt: new Date(sub.created_at).toISOString(),
+    country: sub.country ?? null,
     people: people.map((i) => ({
       instanceId: i.id as string,
       name: i.subdomain as string,
@@ -409,6 +410,7 @@ const LOG_TEXT: Record<string, string> = {
   'admin.grant.revoked': 'Revoked access',
   'admin.seats.updated': 'Changed the beta seat limit',
   'admin.note.updated': 'Updated an admin note',
+  'account.country_changed': 'Changed the account country',
   'webhook.review_approved': 'Approved a webhook',
   'webhook.review_rejected': 'Rejected a webhook',
   'payment.refund_marked': 'Marked a payment refunded',

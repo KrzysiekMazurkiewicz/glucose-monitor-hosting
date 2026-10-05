@@ -20,14 +20,14 @@ export async function eraseShiftAndShare(tx: Queryable, accountId: string): Prom
 }
 
 /**
- * Anonimizacja konta po RODO (DELETE /v1/me): e-mail, hasło, 2FA, zgody, sesje oraz wszystko, co adresowano do tego
+ * Anonimizacja konta po RODO (DELETE /v1/me): e-mail, hasło, 2FA, zgody, kraj, sesje oraz wszystko, co adresowano do tego
  * e-maila (outbox, lista oczekujących) i co trzymało odpowiedzi API (klucze idempotencji). Wywołujący trzyma transakcję.
  */
 export async function eraseAccount(tx: Queryable, accountId: string, now: Date): Promise<void> {
   await eraseShiftAndShare(tx, accountId);
   const email = (await tx.query('SELECT email FROM accounts WHERE id=$1', [accountId])).rows[0]?.email as string | undefined;
   await tx.query(
-    `UPDATE accounts SET email=$2, password_hash=NULL, totp_secret_enc=NULL, totp_enabled=false, consents='{}'::jsonb,
+    `UPDATE accounts SET email=$2, password_hash=NULL, totp_secret_enc=NULL, totp_enabled=false, consents='{}'::jsonb, country=NULL,
        token_version=token_version+1, deleted_at=$3 WHERE id=$1`,
     [accountId, `deleted+${accountId}@invalid.local`, now],
   );
