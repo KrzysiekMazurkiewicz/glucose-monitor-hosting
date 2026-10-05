@@ -42,7 +42,7 @@ export function IcePublicPage() {
   const gone = !v && data.status === 'error' && data.error?.status === 404;
   const failed = !v && data.status === 'error' && !gone;
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-[560px] flex-col gap-4 bg-background px-4 py-6 text-foreground" data-testid="ice-page" lang={lang}>
+    <main className="mx-auto flex min-h-screen w-full max-w-[560px] flex-col gap-4 bg-background px-4 py-6 text-foreground print:bg-white print:text-black" data-testid="ice-page" lang={lang}>
       {gone ? (
         <section className="rounded-[22px] bg-surface2 p-8 text-center" data-testid="ice-gone"><h1 className="m-0 text-[1.3rem] font-bold">{P.gone}</h1><p className="m-0 mt-2 text-muted">{P.goneP}</p></section>
       ) : failed ? (
