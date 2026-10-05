@@ -197,7 +197,7 @@ else mark config error "w .env brakuje:$MISSING_KEYS"; fi
 mark local_disk ok "snapshot restic na dysku"
 SHORT=${SNAP:0:8}
 
-# 6. off-site copy A -> B (offsite.sh): selective, only the snapshots that B's own retention would keep. It sets OFFSITE_STATE
+# 6. off-site copy A -> B (offsite.sh): `restic copy` of every snapshot B does not hold yet. It sets OFFSITE_STATE
 #    (disabled | ok | error), the components.offsite entry and the manifest.offsite object. A failure here never fails the local backup:
 #    it makes the run "partial", and offsite.sh sync retries every hour.
 offsite_sync "$MODE"
@@ -205,8 +205,9 @@ BSTATUS=$OFFSITE_STATE
 [ "$BSTATUS" != error ] || warn "off-site copy failed (${OFFSITE_CLASS:-unknown})"
 
 # 7. retencja A: 7 dziennych / 4 tygodniowe / 6 miesięcznych. Prune w niedzielę (scheduled) albo FORCE_PRUNE=1.
-#    B has its own, narrower retention (KEEP_B_*): `forget` only in the nightly run and only after a good copy; a failure of it is a warning
-#    (manifest.offsite.retention) and does not change the copy's result. Its `prune` is a separate weekly job (offsite.sh prune).
+#    B has its own, wider retention (KEEP_B_*, 30 daily / 12 monthly): `forget` only in the nightly run and only after a good copy; a
+#    failure of it is a warning (manifest.offsite.retention) and does not change the copy's result. Its `prune` is a separate weekly job
+#    (offsite.sh prune).
 log "retencja"
 PRUNE=0
 if [ "$MODE" = scheduled ] && { [ "$(date +%u)" = 7 ] || [ -n "${FORCE_PRUNE:-}" ]; }; then PRUNE=1; fi

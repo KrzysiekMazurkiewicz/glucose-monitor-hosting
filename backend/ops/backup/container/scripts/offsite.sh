@@ -5,10 +5,11 @@
 #   - sourced by backup.sh, which calls offsite_sync inline right after the snapshot reached repository A (nightly and manual runs);
 #   - run by cron: `offsite.sh sync` (hourly catch-up and token check), `offsite.sh prune` (weekly), and `offsite.sh check` by hand.
 #
-# B only ever receives snapshots through `restic copy` from A. B keeps its own, narrower retention (KEEP_B_*), so only the snapshots that
-# B's policy would keep are copied: anything else would be deleted by the next `forget` on B and uploaded again (churn on the Drive, trash
-# included). What the copy did is written to the manifest as fixed words and numbers: no secret, token, URL or text from a tool's log ever
-# reaches the output, the log or the manifest.
+# B only ever receives snapshots through `restic copy` from A: every snapshot of A that B does not hold yet. B keeps its own retention
+# (KEEP_B_*, 30 daily / 12 monthly by default), WIDER than A's (7 / 4 / 6), so B's `forget` never removes a snapshot that A still holds and
+# nothing is copied twice. A narrower KEEP_B_* is allowed but logged as a WARNING at the start of every copy (offsite_warn_narrow_policy).
+# What the copy did is written to the manifest as fixed words and numbers: no secret, token, URL or text from a tool's log ever reaches the
+# output, the log or the manifest.
 #
 # Result of offsite_sync, for the caller:
 #   OFFSITE_STATE  disabled | ok | error   (error includes "S3 is not supported yet")
@@ -43,7 +44,6 @@ offsite_class_detail() { # class
     timeout) printf '%s' 'Off-site copy timed out; it resumes at the next hourly run' ;;
     repo_password) printf '%s' 'The off-site repository rejected the restic password' ;;
     unsupported_kind) printf '%s' 'S3 offsite is not supported yet (phase 2)' ;;
-    policy_eval_failed) printf '%s' 'Could not work out which snapshots to copy' ;;
     *) printf '%s' 'Off-site copy failed; see the container log' ;;
   esac
 }
@@ -90,12 +90,24 @@ offsite_fail() { # class
   return 1
 }
 
-# The off-site copy is off (not configured): nothing to report except that it is off.
+# The off-site copy is off (not configured, e.g. rclone.conf is not there yet): components.offsite says `disabled`, and manifest.offsite
+# keeps only what the target is (kind and label; the rest null) so the panel can say "Google Drive is not connected yet". Whatever an earlier
+# run measured is dropped. A kind that is neither rclone nor s3 stays null.
 offsite_set_disabled() { # detail
+  local k l
   OFFSITE_STATE=disabled
   OFFSITE_CLASS=""
   component_set offsite disabled "$1" || log "offsite: component not written"
-  manifest_set '.offsite = null' || true
+  k=$(offsite_kind)
+  l=$(offsite_label)
+  manifest_set --arg k "$k" --arg l "$l" '
+    .offsite = {
+      kind: (if $k == "rclone" or $k == "s3" then $k else null end),
+      label: (if $l == "" then null else $l end),
+      snapshots: null, last_attempt_utc: null, last_duration_s: null,
+      quota_used_bytes: null, quota_total_bytes: null, quota_trashed_bytes: null,
+      repo_bytes: null, failure_class: null, retention: null, since_utc: null
+    }' || true
 }
 
 # Local wall clock as HHMM (HM_NOW overrides it in tests).
@@ -153,11 +165,12 @@ offsite_quota_probe() {
   return 0
 }
 
-# The A snapshots (ids, one per line) that B's policy keeps and B does not hold yet. $1 = JSON ids kept by the policy, $2 = B's snapshots.
+# The A snapshots (ids, one per line) that B does not hold yet. $1 = A's snapshots, $2 = B's snapshots (restic snapshots --json). B holds a
+# snapshot of A under the same id or as the `original` of a copy.
 offsite_missing_ids() {
   jq -r --argjson b "$2" '
     ($b | map([.id, .original] | map(select(. != null))) | flatten) as $have
-    | .[] | select(. as $i | ($have | any(. == $i)) | not)' <<<"$1"
+    | .[] | .id | select(type == "string" and test("^[0-9a-fA-F]{64}$")) | select(. as $i | ($have | any(. == $i)) | not)' <<<"$1"
 }
 
 # Records the size of repository B in bytes (restic stats reads the index only).
@@ -171,7 +184,7 @@ offsite_repo_size() {
 
 # Brings B up to date with A. $1 = scheduled | manual | cli. Returns 0 unless the copy failed; see the header for the result variables.
 offsite_sync() { # mode
-  local mode=${1:-cli} kind cls rc limit a_json b_json pol miss id newest snaps patch st
+  local mode=${1:-cli} kind cls rc limit a_json b_json miss id newest snaps patch st
   local -a missing=()
   OFFSITE_STATE=disabled
   OFFSITE_CLASS=""
@@ -187,6 +200,7 @@ offsite_sync() { # mode
   esac
   if ! b_enabled; then offsite_set_disabled "$(offsite_disabled_detail)"; return 0; fi
   offsite_mark_first_seen   # whichever job sees the configured copy first starts the 26 h clock (see offsite_since_utc)
+  offsite_warn_narrow_policy
 
   : >"$PRIVATE/last.err"
   # First use: create B with A's chunker parameters (same parameters = deduplication across the copies, and `copy` needs them). Only when B
@@ -204,12 +218,11 @@ offsite_sync() { # mode
     fi
   fi
 
-  a_json=$(ra snapshots --host "$HOSTTAG" --json 2>>"$PRIVATE/last.err") || { offsite_fail policy_eval_failed; return 1; }
+  a_json=$(ra snapshots --host "$HOSTTAG" --json 2>>"$PRIVATE/last.err") || { offsite_fail unknown; return 1; }
   [ -n "$a_json" ] || a_json='[]'
-  pol=$(offsite_policy_ids "$a_json" 2>>"$PRIVATE/last.err") || { offsite_fail policy_eval_failed; return 1; }
   b_json=$(rb snapshots --host "$HOSTTAG" --json 2>>"$PRIVATE/last.err") || { rc=$?; cls=$(offsite_classify "$rc"); offsite_fail "$cls"; return 1; }
   [ -n "$b_json" ] || b_json='[]'
-  miss=$(offsite_missing_ids "$pol" "$b_json") || { offsite_fail policy_eval_failed; return 1; }
+  miss=$(offsite_missing_ids "$a_json" "$b_json") || { offsite_fail unknown; return 1; }
   while IFS= read -r id; do
     [ -n "$id" ] && missing+=("$id")
   done <<<"$miss"
@@ -258,7 +271,7 @@ offsite_sync() { # mode
   # only a copy that left B holding the newest snapshot of A counts as a success
   b_json=$(rb snapshots --host "$HOSTTAG" --json 2>>"$PRIVATE/last.err") || { rc=$?; cls=$(offsite_classify "$rc"); offsite_fail "$cls"; return 1; }
   [ -n "$b_json" ] || b_json='[]'
-  newest=$(jq -r --argjson pol "$pol" '[.[] | select(.id as $i | $pol | any(. == $i))] | sort_by(.time) | last | .id // empty' <<<"$a_json" 2>/dev/null || true)
+  newest=$(jq -r 'sort_by(.time) | last | .id // empty' <<<"$a_json" 2>/dev/null || true)
   if [ -n "$newest" ] && ! jq -e --arg n "$newest" 'any(.[]; .original == $n or .id == $n)' <<<"$b_json" >/dev/null 2>&1; then
     offsite_fail unknown
     return 1
@@ -280,8 +293,9 @@ offsite_sync() { # mode
   return 0
 }
 
-# Retention of B (its own KEEP_B_* policy, without --prune; the data is removed by `prune`). Only after a good copy. A failure is a warning
-# in manifest.offsite.retention and never touches components.offsite or its last_ok_utc: the copy itself succeeded. Returns 1 on failure.
+# Retention of B (its own KEEP_B_* policy, 30 daily / 12 monthly by default, without --prune; the data is removed by `prune`). Only after a
+# good copy. A failure is a warning in manifest.offsite.retention and never touches components.offsite or its last_ok_utc: the copy itself
+# succeeded. Returns 1 on failure.
 offsite_forget() {
   [ "$OFFSITE_STATE" = ok ] || return 0
   if rb forget --host "$HOSTTAG" --group-by host \

@@ -57,11 +57,12 @@ offsite_cfg() { # KEY [default]
   printf '%s\n' "$v"
 }
 
-# Retention of the off-site repository B: its own and narrower than A's KEEP_* above. B only ever receives what this policy keeps (see
-# offsite_policy_ids), otherwise the next `forget` on B would delete it and the next copy would upload it again.
-KEEP_B_DAILY=$(offsite_cfg KEEP_B_DAILY 14)
-KEEP_B_WEEKLY=$(offsite_cfg KEEP_B_WEEKLY 4)
-KEEP_B_MONTHLY=$(offsite_cfg KEEP_B_MONTHLY 3)
+# Retention of the off-site repository B: its own and WIDER than A's KEEP_* above (A 7 daily / 4 weekly / 6 monthly, B 30 daily / 12 monthly).
+# B therefore never forgets a snapshot that A still holds, so the plain `restic copy` (it copies every snapshot B lacks) does not upload
+# again what B's `forget` just removed. A narrower policy of B breaks that; offsite_warn_narrow_policy says so in the log.
+KEEP_B_DAILY=$(offsite_cfg KEEP_B_DAILY 30)
+KEEP_B_WEEKLY=$(offsite_cfg KEEP_B_WEEKLY 0)
+KEEP_B_MONTHLY=$(offsite_cfg KEEP_B_MONTHLY 12)
 
 ra() { TZ=UTC restic -r "$REPO_A" --password-file "$RESTIC_PASSWORD_FILE" "$@"; }
 
@@ -129,6 +130,20 @@ validate_keep() {
       ''|*[!0-9]*) log "zła retencja $name"; return 1 ;;
     esac
   done
+}
+
+# One WARNING line (never an error) when B's retention is narrower than A's: the next `copy` would then upload again the snapshots that B's
+# `forget` removed (a copy and a trash entry on the Drive each time). B is narrower when it keeps fewer dailies than A, fewer monthlies than
+# A, or neither dailies nor weeklies reach as far back as A's weeklies (KEEP_WEEKLY weeks = 28 days with the defaults). Always returns 0.
+offsite_warn_narrow_policy() {
+  local weeks_days
+  validate_keep >/dev/null 2>&1 || return 0   # not numbers: the jobs refuse to run anyway
+  weeks_days=$((KEEP_WEEKLY * 7))
+  if [ "$KEEP_B_DAILY" -lt "$KEEP_DAILY" ] || [ "$KEEP_B_MONTHLY" -lt "$KEEP_MONTHLY" ] \
+    || { [ "$KEEP_B_DAILY" -lt "$weeks_days" ] && [ "$KEEP_B_WEEKLY" -lt "$KEEP_WEEKLY" ]; }; then
+    log "WARNING offsite: the off-site retention (KEEP_B_*) is narrower than the local one (KEEP_*); snapshots that B's forget removes will be copied again"
+  fi
+  return 0
 }
 
 # Is the off-site copy usable? Only an rclone remote is supported for now (phase 1: Google Drive). S3 is recognised by offsite_kind but is not
@@ -301,39 +316,20 @@ sanitize() {
     | cut -c1-300
 }
 
-# JSON array with the ids of the A snapshots that B's own retention (KEEP_B_*) would keep. restic computes it itself, on A, as a read-only dry
-# run, so the answer is exactly what a later `forget` on B would keep. $1 = the JSON list of A's snapshots (read from A when absent).
-# Prints nothing and returns 1 when restic or jq fails, or when A holds snapshots but the policy keeps none (that would mean "nothing to
-# copy" and hide a fault).
-offsite_policy_ids() { # [a_snapshots_json]
-  local a=${1:-} out ids n_a n_ids
-  if [ -z "$a" ]; then a=$(ra snapshots --host "$HOSTTAG" --json 2>>"$PRIVATE/last.err") || return 1; fi
-  out=$(ra forget --dry-run --no-lock --json --host "$HOSTTAG" --group-by host \
-    --keep-daily "$KEEP_B_DAILY" --keep-weekly "$KEEP_B_WEEKLY" --keep-monthly "$KEEP_B_MONTHLY" 2>>"$PRIVATE/last.err") || return 1
-  ids=$(jq -c '[.[]?.keep[]?.id | select(type == "string" and test("^[0-9a-fA-F]{64}$"))] | unique' <<<"$out" 2>/dev/null) || return 1
-  [ -n "$ids" ] || return 1
-  n_a=$(jq 'length' <<<"${a:-[]}" 2>/dev/null) || return 1
-  n_ids=$(jq 'length' <<<"$ids" 2>/dev/null) || return 1
-  if [ "$n_a" -gt 0 ] && [ "$n_ids" -eq 0 ]; then return 1; fi
-  printf '%s\n' "$ids"
-}
-
 # generated_at zostaje null, gdy ostatni przebieg jest błędem: parser panelu (isHostBackupStale)
 # traktuje null jako nieaktualne, więc świeża kopia z celem ok nie gasi pigułki „Aktualna”.
-# Off-site target of a snapshot: `ok` when B holds it, `missing` when it should and does not, `error` when B could not be listed, and NO key
-# at all for a snapshot outside B's retention (it is neither missing nor an error: it was never meant to go there).
+# Off-site target of a snapshot: `ok` when B holds it, `missing` when it does not, `error` when B could not be listed.
 refresh_manifest() {
-  local A B bstate=disabled POL=null p
+  local A B bstate=disabled
   A=$(ra snapshots --host "$HOSTTAG" --json 2>>"$PRIVATE/last.err") || { log "refresh: snapshots A failed"; return 1; }
   [ -n "$A" ] || A='[]'
   if b_enabled; then
     if B=$(rb snapshots --host "$HOSTTAG" --json 2>>"$PRIVATE/last.err"); then bstate=ok; else B='[]'; bstate=error; fi
     [ -n "$B" ] || B='[]'
-    if p=$(offsite_policy_ids "$A" 2>>"$PRIVATE/last.err"); then POL=$p; fi
   else
     B='[]'
   fi
-  manifest_set --argjson a "$A" --argjson b "$B" --argjson pol "$POL" --arg bstate "$bstate" --arg now "$(now_utc)" '
+  manifest_set --argjson a "$A" --argjson b "$B" --arg bstate "$bstate" --arg now "$(now_utc)" '
     def kind: (.tags // []) as $t
       | if ($t|index("manual")) then "manual" elif ($t|index("monthly")) then "monthly"
         elif ($t|index("weekly")) then "weekly" elif ($t|index("daily")) then "daily" else "unknown" end;
@@ -351,12 +347,10 @@ refresh_manifest() {
           kind: kind,
           tags: (.tags // []),
           size_bytes: bytes,
-          targets: ({external_disk: "ok"}
-                    + (if $pol != null and (($pol | any(. == $s.id)) | not) then {}
-                       else {offsite: (if $bstate=="error" then "error"
-                                       elif ($bstate=="ok" and any($bids[]; . == $s.id)) then "ok"
-                                       else "missing" end)}
-                       end)),
+          targets: {external_disk: "ok",
+                    offsite: (if $bstate=="error" then "error"
+                              elif ($bstate=="ok" and any($bids[]; . == $s.id)) then "ok"
+                              else "missing" end)},
           error: null }))'
 }
 

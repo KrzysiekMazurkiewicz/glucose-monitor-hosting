@@ -1,8 +1,9 @@
 #!/bin/bash
 # Restore drill from the OFF-DEVICE copy (phase 1: Google Drive over rclone). Runs in its own container (glucohost-drill), about once a week.
-#   - Reads ONLY the off-device repository (restic --no-lock), never the local disk, with the password from restic.drill.pass. When that file
-#     is absent the container gets restic.pass instead (password_source=shared): the drill still works, but it proves nothing about the
-#     password kept in the password manager.
+#   - Reads ONLY the off-device repository (restic --no-lock), never the local disk, with the password from restic.drill.pass: a file of its
+#     own, typed by hand from the password manager. The container never gets the restic.pass of the backup container (the drill refuses to run
+#     when it is visible), so a good drill proves that the password of the manager opens the copy (password_source is always "separate").
+#     Without that file the drill is inconclusive/not_configured: it calls no restic and restores nothing.
 #   - Restores into a tmpfs (fail closed when the directory is not a tmpfs): Postgres into a throw-away instance, ONE random running Nightscout
 #     database into a throw-away mongod (rotation: not one of the last picks), the configuration and the vault without APK files.
 #   - Checks: row counts against pg_row_counts.tsv; reads the 10 newest entries of the restored instance (counts only, never values);
@@ -126,6 +127,7 @@ drill_require_tmpfs "$DRILL_ROOT" || finish inconclusive tmpfs_required
 drill_require_tmpfs "$PRIVATE" || finish inconclusive tmpfs_required
 [ "$(offsite_kind)" = rclone ] || finish inconclusive not_configured
 case "${REPO_B:-}" in rclone:*) ;; *) finish inconclusive not_configured ;; esac
+drill_password_isolated || finish inconclusive not_configured                  # only restic.drill.pass; the backup container's restic.pass is never here
 file_secret_present "$DRILL_PASS_FILE" || finish inconclusive not_configured
 [ -s "$SECRETS/rclone.conf" ] || finish inconclusive not_configured
 for t in restic rclone pg_restore initdb pg_ctl psql mongod mongorestore mongosh node shuf sha256sum; do

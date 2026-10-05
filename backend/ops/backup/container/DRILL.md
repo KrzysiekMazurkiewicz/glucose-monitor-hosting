@@ -19,20 +19,22 @@ Wynik trafia do manifestu (`state/manifest.json`): wpis w `drills[]` (każda pr�
 - `failed`: dowód, że kopia jest zła albo nie da się z niej odtworzyć: `password_wrong`, `no_snapshot`, `restore_error`, `pg_restore_error`, `count_mismatch`, `config_incomplete`, `decrypt_failed`, `mongo_restore_error`, `mongo_read_failed`.
 - `inconclusive`: nie dało się sprawdzić (to NIE jest porażka kopii): `auth_expired` (token Drive wygasł), `drive_unreachable`, `tmpfs_required`, `too_large`, `resource`, `timeout`, `not_configured`, `no_running_instance`, `mongo_empty`, `tool_error`, `interrupted`. Wątpliwość zawsze oznacza `inconclusive`. Taka próba trafia tylko do `drills[]`, więc nie kasuje ostatniego dobrego wyniku; dwie z rzędu zapalają pozycję bursztynową w „Wymaga uwagi”.
 
-`last_restore_test` ma `status` `ok|error` (stary enum, który czyta API i healthcheck), `source: "offsite"`, `outcome`, `failure_class`, `duration_s`, `snapshot_id` (8 znaków), `instance_ref` (8 znaków z hasha), `password_source` i `checks` (liczniki). Nazwy baz, subdomeny i identyfikatory instancji nie trafiają do logu ani manifestu.
+`last_restore_test` ma `status` `ok|error` (stary enum, który czyta API i healthcheck), `source: "offsite"`, `outcome`, `failure_class`, `duration_s`, `snapshot_id` (8 znaków), `instance_ref` (8 znaków z hasha), `password_source` (zawsze `separate`, zob. „Hasło drilla”) i `checks` (liczniki). Nazwy baz, subdomeny i identyfikatory instancji nie trafiają do logu ani manifestu.
 
 ## Piaskownica (dlaczego to jest bezpieczne dla NAS-a i danych)
 
 - Brak dysku kopii (`/backup`), brak `docker.sock`, brak sieci stosu (własna sieć z wyjściem na internet). Skrypt odmawia startu (`not_configured`), gdy `/backup` istnieje.
-- Z `secrets/` tylko trzy pliki, tylko do odczytu: hasło restic, `rclone.conf`, adres pingu. `state/` jest jedynym zapisywalnym katalogiem hosta (manifest i dwa drobne pliki stanu).
+- Z `secrets/` tylko trzy pliki, tylko do odczytu: `restic.drill.pass`, `rclone.conf`, adres pingu (`hc.drill.url`). `restic.pass` kontenera kopii nigdy tu nie trafia: skrypt drilla, entrypoint i healthcheck odmawiają, gdy go widzą, a `10-drill.sh` sprawdza po wdrożeniu, że go nie ma (ani jako montowania, ani jako źródła pod inną nazwą). `state/` jest jedynym zapisywalnym katalogiem hosta (manifest i dwa drobne pliki stanu).
 - Wszystko, co odtworzone (pliki, PGDATA, `mongod`, cache restica, kopia robocza `rclone.conf`, logi narzędzi), leży w tmpfs `/drill` i `/ctl/private`. Skrypt sprawdza `stat -f` i odmawia (`tmpfs_required`), gdy któryś katalog nie jest tmpfs. Maska `/var/lib/postgresql/data` w compose zapobiega powstawaniu pustego anonimowego wolumenu na dysku NAS-a.
 - Limity: pamięć `DRILL_MEM` (1536m), tmpfs `DRILL_TMPFS_MB` (1024), 1,5 CPU, `nice`, czas 60 min (`DRILL_TIMEOUT_S`, po nim `inconclusive/timeout`), bramka `MemAvailable` (`DRILL_MIN_MEM_MB`, 1200). Szacunek rozmiaru robi się PRZED pobraniem: gdy dane się nie zmieszczą, wynik to `inconclusive/too_large` (podnieś `DRILL_TMPFS_MB` i `DRILL_MEM` w `.env` drilla i wykonaj deploy).
 - Sprzątanie: `trap` po błędzie i po SIGTERM, a po twardym zabiciu (timeout) dodatkowo etap zewnętrzny; w tmpfs nic nie zostaje.
 
 ## Hasło drilla
 
-- `secrets/restic.drill.pass` jest. Kontener dostaje je i zapisuje `password_source: separate`. Wpisz je **ręcznie** z menedżera haseł (nie kopiuj `restic.pass`): wtedy udany drill dowodzi, że hasło z menedżera otwiera kopię.
-- Pliku nie ma. `10-drill.sh` montuje `secrets/restic.pass` (jedyny plik, tylko do odczytu) i zapisuje `password_source: shared`. Drill działa tak samo, ale niczego nie mówi o haśle z menedżera: panel pokazuje wtedy dopisek, a dowód daje ręczna kwartalna próba z `RUNBOOK-ODTWARZANIE.md` (§15). Zmiana źródła wymaga ponownego `deploy` (plik `.env` drilla).
+`secrets/restic.drill.pass` jest **wymagany** (tryb 0600, obok `rclone.conf`). Wpisz w nim **ręcznie** hasło restic z menedżera haseł; nie kopiuj `restic.pass` z NAS-a. Kontener drilla dostaje tylko ten plik, nigdy `restic.pass` kopii, więc udany drill dowodzi, że hasło z menedżera naprawdę otwiera kopię na Drive, a nie tylko plik leżący obok niej na NAS-ie. W manifeście `password_source` jest zawsze `separate` (pole zostaje w kontrakcie API).
+
+- Brak pliku albo pusty plik: `10-drill.sh` (deploy) kończy się STOP i niczego nie zmienia. Gdy plik zniknie później, kontener nie startuje, a skrypt drilla kończy się `inconclusive/not_configured`: bez wywołania restic, bez odtwarzania (próba trafia do `drills[]` jak każda inna).
+- Hasło z pliku nie otwiera kopii: `failed/password_wrong`. To najcenniejszy wynik drilla: hasło w menedżerze jest inne niż to, którym zaszyfrowano kopię, albo plik wpisano z literówką. Popraw plik, zrestartuj kontener drilla (montowany jest pojedynczy plik) i uruchom `MODE=run`.
 
 ## Harmonogram
 
@@ -40,7 +42,7 @@ Wynik trafia do manifestu (`state/manifest.json`): wpis w `drills[]` (każda pr�
 
 ## Wdrożenie i pierwszy drill
 
-Krok `backend/deploy/release/10-drill.sh` (wzór: 08, tryby `deploy` / `verify` / `run` / `rollback`), tylko za zgodą właściciela i poza oknem 00:50-01:30. Nie rusza kontenera kopii ani jego plików, nie czyta wartości sekretów. Po `deploy` uruchom pierwszy drill ręcznie: `MODE=run` (czeka na wynik w manifeście). Kolejność całości: najpierw kontener kopii (token i pierwsza kopia na Drive), potem drill.
+Krok `backend/deploy/release/10-drill.sh` (wzór: 08, tryby `deploy` / `verify` / `run` / `rollback`), tylko za zgodą właściciela i poza oknem 00:50-01:30. Nie rusza kontenera kopii ani jego plików, nie czyta wartości sekretów. Wymaga `secrets/restic.drill.pass` (bez niego STOP). Po `deploy` uruchom pierwszy drill ręcznie: `MODE=run` (czeka na wynik w manifeście). Kolejność całości: najpierw kontener kopii (token i pierwsza kopia na Drive), potem drill.
 
 ## Test e2e na prawdziwych narzędziach (narzędzie deweloperskie)
 

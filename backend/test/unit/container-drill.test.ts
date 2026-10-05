@@ -37,7 +37,7 @@ vi.setConfig({ testTimeout: 120_000 });
 
 const out = (res: { stdout: string; stderr: string }) => `${res.stdout}\n${res.stderr}`;
 const files = (dir: string): string[] => (existsSync(dir) ? (readdirSync(dir, { recursive: true }) as string[]).filter((f) => statSync(join(dir, f)).isFile()) : []);
-/** Everything the drill leaves where a person or the panel could read it (state, scratch of the shared scripts, the tmpfs stand-in). */
+/** Everything the drill leaves where a person or the panel could read it (state, scratch of the scripts common with the backup container, the tmpfs stand-in). */
 const leftovers = (L: DrillLayout) => `${treeText(join(L.ctl, 'state'))}\n${treeText(join(L.ctl, 'private'))}\n${treeText(L.drill)}`;
 const iso = (daysAgo: number) => new Date(Date.now() - daysAgo * 86_400_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 const put = (L: DrillLayout, name: string, body: string) => writeFileSync(join(L.stubState, name), body);
@@ -322,6 +322,33 @@ exec /usr/bin/stat "$@"
     const L = drillLayout();
     setup(L);
     const res = runDrill(L, [], extra);
+    expectDrill(L, res, 'inconclusive', 'not_configured');
+    expect(resticCalls(L)).toEqual([]);
+  });
+
+  it.each([
+    ['restic.pass kontenera kopii leży w secrets/ obok restic.drill.pass', (L: DrillLayout) => writeFileSync(join(L.secrets, 'restic.pass'), `${CANARY}-backup\n`, { mode: 0o600 })],
+    [
+      'restic.pass jest, a restic.drill.pass nie (hasło kopii nie zastępuje hasła drilla)',
+      (L: DrillLayout) => {
+        rmSync(join(L.secrets, 'restic.drill.pass'));
+        writeFileSync(join(L.secrets, 'restic.pass'), `${CANARY}-backup\n`, { mode: 0o600 });
+      },
+    ],
+  ] as Array<[string, (L: DrillLayout) => unknown]>)('%s: not_configured, hasło kopii nie jest używane, nic nie jest odtwarzane', (_name, setup) => {
+    const L = drillLayout();
+    setup(L);
+    const res = runDrill(L);
+    expectDrill(L, res, 'inconclusive', 'not_configured');
+    expect(resticCalls(L)).toEqual([]);
+    expect(stubLog(L)).not.toMatch(/initdb|mongod|pg_ctl|restic\.pass/);
+    expect(readdirSync(L.drill)).toEqual([]);
+  });
+
+  it('plik z hasłem o innej nazwie niż restic.drill.pass nie jest przyjmowany, nawet niepusty: not_configured', () => {
+    const L = drillLayout();
+    writeFileSync(join(L.secrets, 'other.pass'), `${CANARY}\n`, { mode: 0o600 });
+    const res = runDrill(L, [], { RESTIC_PASSWORD_FILE: join(L.secrets, 'other.pass') });
     expectDrill(L, res, 'inconclusive', 'not_configured');
     expect(resticCalls(L)).toEqual([]);
   });
@@ -612,30 +639,31 @@ describe('drill: ping healthchecks (martwy przełącznik) tylko po OK i poza arg
   });
 });
 
-describe('drill: źródło hasła (password_source)', () => {
-  it.each([
-    ['separate', 'separate'],
-    ['shared', 'shared'],
-    ['', 'shared'],
-    ['cokolwiek', 'shared'],
-  ])('DRILL_PASSWORD_SOURCE=%j zapisuje %s w wyniku, próbie i checks (nieznana wartość = wspólne, bez dowodu dla hasła z menedżera)', async (given, saved) => {
+describe('drill: źródło hasła (password_source) jest zawsze separate', () => {
+  it.each(['shared', '', 'cokolwiek'])('DRILL_PASSWORD_SOURCE=%j w środowisku nic nie zmienia (dawnego przełącznika już nie ma): wynik, próba i checks niosą "separate"', async (given) => {
     const L = drillLayout();
     const res = runDrill(L, [], { DRILL_PASSWORD_SOURCE: given });
     const m = expectDrill(L, res, 'ok', null);
-    expect(m.last_restore_test).toMatchObject({ password_source: saved });
-    expect(m.last_restore_test?.checks).toMatchObject({ password_source: saved });
-    expect(m.drills.at(-1)).toMatchObject({ password_source: saved });
+    expect(m.last_restore_test).toMatchObject({ password_source: 'separate' });
+    expect(m.last_restore_test?.checks).toMatchObject({ password_source: 'separate' });
+    expect(m.drills.at(-1)).toMatchObject({ password_source: 'separate' });
     const hm = await readHostManifest(join(L.ctl, 'state', 'manifest.json'));
-    expect(mapRestore(hm.last_restore_test, mapDrills(hm.drills)).password_source).toBe(saved);
+    expect(mapRestore(hm.last_restore_test, mapDrills(hm.drills)).password_source).toBe('separate');
   });
 
-  it('wynik rozstrzygający i próba bez wyniku też niosą źródło hasła', () => {
+  it('wynik rozstrzygający (failed) i próba bez wyniku (inconclusive, także not_configured) też niosą "separate"', () => {
     const L = drillLayout();
-    const bad = runDrill(L, [], { DRILL_PASSWORD_SOURCE: 'shared', STUB_FAIL: 'pw' });
+    const bad = runDrill(L, [], { STUB_FAIL: 'pw' });
     const m = expectDrill(L, bad, 'failed', 'password_wrong');
-    expect(m.last_restore_test).toMatchObject({ password_source: 'shared' });
-    const inc = runDrill(L, [], { DRILL_PASSWORD_SOURCE: 'shared', STUB_FAIL: 'auth' });
-    expect(expectDrill(L, inc, 'inconclusive', 'auth_expired').drills.at(-1)).toMatchObject({ password_source: 'shared' });
+    expect(m.last_restore_test).toMatchObject({ password_source: 'separate' });
+    expect(m.last_restore_test?.checks).toMatchObject({ password_source: 'separate' });
+    const inc = runDrill(L, [], { STUB_FAIL: 'auth' });
+    expectDrill(L, inc, 'inconclusive', 'auth_expired');
+    rmSync(join(L.secrets, 'restic.drill.pass'));
+    const none = runDrill(L);
+    const all = expectDrill(L, none, 'inconclusive', 'not_configured').drills;
+    expect(all.map((d) => d.outcome)).toEqual(['failed', 'inconclusive', 'inconclusive']);
+    for (const d of all) expect(d, `${d.outcome}/${d.failure_class}`).toMatchObject({ password_source: 'separate' });
   });
 });
 
@@ -657,6 +685,12 @@ describe('kontener drilla: entrypoint i healthcheck', () => {
   it.each([
     ['brak pliku z hasłem', (L: DrillLayout) => rmSync(join(L.secrets, 'restic.drill.pass')), {}, /FATAL: the restic password file is missing or empty/],
     ['widoczny dysk kopii', () => undefined, { DRILL_FORBID_DIR: '__DISK__' }, /FATAL: the backup disk is mounted/],
+    [
+      'widoczny restic.pass kontenera kopii',
+      (L: DrillLayout) => writeFileSync(join(L.secrets, 'restic.pass'), `${CANARY}-backup\n`, { mode: 0o600 }),
+      {},
+      /FATAL: the drill container must have its own restic\.drill\.pass and never the restic\.pass of the backup container/,
+    ],
     ['katalog roboczy nie jest tmpfs', (L: DrillLayout) => overlay(L), { DRILL_FS_CHECK: '1' }, /FATAL: .* is not a tmpfs/],
   ] as Array<[string, (L: DrillLayout) => unknown, Record<string, string>, RegExp]>)('odmawia startu: %s', (_name, setup, extra, msg) => {
     const L = drillLayout();
@@ -679,6 +713,10 @@ describe('kontener drilla: entrypoint i healthcheck', () => {
     writeExec(join(L.stubs, 'pgrep'), '#!/bin/bash\nexit 0\n');
     overlay(L);
     expect(health({ DRILL_FS_CHECK: '1' })).toBe(1);
+    // restic.pass of the backup container must not be visible in the drill container either
+    expect(health()).toBe(0);
+    writeFileSync(join(L.secrets, 'restic.pass'), `${CANARY}-backup\n`, { mode: 0o600 });
+    expect(health()).toBe(1);
   });
 
   it('nieudany drill NIE robi niezdrowym kontenera kopii (to wynik w manifeście), awaria ostatniego przebiegu kopii nadal tak', () => {
@@ -722,6 +760,27 @@ describe('kontener drilla: pliki wdrożeniowe (compose, obraz, harmonogram)', ()
     expect(Object.keys(doc.networks)).toEqual(['egress']);
     expect(d.networks).toEqual(['egress']);
     expect(d.environment.RESTIC_PASSWORD_FILE).toBe('/run/secrets/restic.drill.pass');
+    // the one password file is the drill's own, whose host path 10-drill.sh puts into .env (DRILL_PASS_FILE); there is no source switch any more
+    expect(d.volumes.find((v) => v.target === '/run/secrets/restic.drill.pass')).toMatchObject({ source: expect.stringContaining('DRILL_PASS_FILE') as string, read_only: true });
+    expect(Object.keys(d.environment)).not.toContain('DRILL_PASSWORD_SOURCE');
+    expect(text).not.toContain('DRILL_PASSWORD_SOURCE');
+  });
+
+  it('żaden plik drilla nie zna trybu wspólnego hasła: hasło to zawsze restic.drill.pass, a password_source jest stałą "separate"', () => {
+    const stepPath = join(CONTAINER, '..', '..', '..', 'deploy', 'release', '10-drill.sh');
+    const code = (path: string) => noComments(readFileSync(path, 'utf8')).split('\n').map((l) => l.replace(/\s#.*$/, '')).join('\n');
+    const files: Array<[string, string]> = ['docker-compose.drill.yml', 'scripts/drill-lib.sh', 'scripts/restore-drill-local.sh', 'scripts/entrypoint.drill.sh', 'scripts/healthcheck.drill.sh', 'scripts/drill-e2e-smoke.sh']
+      .map((name): [string, string] => [name, join(CONTAINER, name)]);
+    files.push(['10-drill.sh', stepPath]);
+    for (const [name, path] of files) expect(code(path), name).not.toMatch(/\bshared\b|\$\{?DRILL_PASSWORD_SOURCE:?[-=?]|pass_source/);
+    // 10-drill.sh and the compose file do not know the old switch at all; the library sets the constant and never reads it from the environment
+    for (const name of ['docker-compose.drill.yml']) expect(read(name)).not.toContain('DRILL_PASSWORD_SOURCE');
+    expect(readFileSync(stepPath, 'utf8')).not.toContain('DRILL_PASSWORD_SOURCE');
+    expect(readFileSync(join(SCRIPTS, 'drill-lib.sh'), 'utf8')).toMatch(/^DRILL_PASSWORD_SOURCE=separate$/m);
+    const doc = read('DRILL.md');
+    expect(doc).toContain('secrets/restic.drill.pass');
+    expect(doc).toMatch(/wymagany/);
+    expect(doc).not.toMatch(/shared|wspólne hasło|hasło wspólne/i);
   });
 
   it('obraz: wszystko przypięte skrótami, użytkownik 1000:100, healthcheck i entrypoint drilla, skrypty z katalogu scripts/', () => {

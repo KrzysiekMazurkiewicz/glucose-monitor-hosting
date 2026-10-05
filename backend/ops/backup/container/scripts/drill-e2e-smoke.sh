@@ -4,7 +4,7 @@
 # chain (restic over rclone, restore, throw-away Postgres and mongod, row counts, entries, decryption) runs without any account.
 # It must run inside the drill image with tmpfs mounts; the exact command is in DRILL.md.
 # Usage: drill-e2e-smoke.sh [ok|wrong_password|wrong_key|hardkill]
-#   ok:             the drill must finish OK (exit 0) and record last_restore_test (source offsite) and a drills[] entry
+#   ok:             the drill must finish OK (exit 0) and record last_restore_test (source offsite, password_source separate) and a drills[] entry
 #   wrong_password: the drill gets another password: it must finish FAILED password_wrong (exit 1)
 #   wrong_key:      the restored .env holds another ENCRYPTION_KEY: the drill must finish FAILED decrypt_failed (exit 1)
 #   hardkill:       the inner stage is killed with SIGKILL while the throw-away Postgres and mongod run: the outer stage must stop both servers,
@@ -101,7 +101,7 @@ if [ "$SCENARIO" = wrong_password ]; then printf '%s\n' "not-the-restic-password
 
 echo "== running the drill"
 export REPO_B=$REPO RESTIC_PASSWORD_FILE=/run/secrets/restic.drill.pass BACKUP_CTL_DIR=/ctl SECRETS_DIR=/run/secrets DRILL_ROOT=/drill
-export DRILL_PASSWORD_SOURCE=shared DRILL_TMPFS_MB=${DRILL_TMPFS_MB:-1024} DRILL_MIN_MEM_MB=${DRILL_MIN_MEM_MB:-300}
+export DRILL_TMPFS_MB=${DRILL_TMPFS_MB:-1024} DRILL_MIN_MEM_MB=${DRILL_MIN_MEM_MB:-300}
 set +e
 if [ "$SCENARIO" = hardkill ]; then
   /app/restore-drill-local.sh >"$S/drill.out" 2>&1 &
@@ -125,7 +125,10 @@ echo "== leftovers in the drill tmpfs (must be empty):"
 ls -A /drill | head -5
 [ -z "$(ls -A /drill)" ]
 case "$SCENARIO" in
-  ok) [ "$RC" -eq 0 ] ;;
+  ok)
+    [ "$RC" -eq 0 ]
+    jq -e '.last_restore_test.password_source == "separate" and .last_restore_test.checks.password_source == "separate" and .drills[-1].password_source == "separate"' \
+      /ctl/state/manifest.json >/dev/null ;;            # the drill has its own password file: always "separate"
   hardkill)
     [ "$RC" -eq 2 ]
     ! pgrep -x mongod >/dev/null && ! pgrep -x postgres >/dev/null     # no server of the killed run is left

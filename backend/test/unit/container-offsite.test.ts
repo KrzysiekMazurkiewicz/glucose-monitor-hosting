@@ -24,7 +24,7 @@ import {
 /*
  * Off-site part of the backup container. First the helpers of scripts/common.sh (hc_ping, offsite_classify, offsite_kind) and the contract of
  * the failure-injecting stubs (restic, rclone, curl); then scripts/offsite.sh and its callers (backup.sh, requests.sh, alarm.sh) run for real
- * against those stubs: selective copy A -> B, B's own retention, failure classes, token check, runs[], alarm names, the crontab.
+ * against those stubs: the copy A -> B, B's own (wider) retention, failure classes, token check, runs[], alarm names, the crontab.
  */
 
 // The off-site job refuses to start a copy shortly before the nightly backup (00:15): the scripts read the clock from HM_NOW when it is set,
@@ -58,6 +58,11 @@ const setLastErr = (L: Layout, text: string) => writeFileSync(join(L.ctl, 'priva
 const classify = (L: Layout, rc = '') => sourceCommon(L, 'offsite_classify "$2"', {}, [rc]).stdout;
 const kind = (L: Layout, extra: Record<string, string> = {}) => sourceCommon(L, 'offsite_kind', extra).stdout.trim();
 const leftovers = (L: Layout) => readdirSync(join(L.ctl, 'private')).filter((n) => n.startsWith('hc.'));
+/** manifest.offsite while the copy is off: only what the target is (kind and label), everything else null, so the panel can say what is missing. */
+const offsiteOff = (kind: string | null, label: string | null) => ({
+  kind, label, snapshots: null, last_attempt_utc: null, last_duration_s: null, quota_used_bytes: null, quota_total_bytes: null,
+  quota_trashed_bytes: null, repo_bytes: null, failure_class: null, retention: null, since_utc: null,
+});
 
 describe('hc_ping: dead-man\'s-switch ping', () => {
   it('goes through a curl -K config file: the URL never reaches argv, env, log, manifest or leftovers', () => {
@@ -356,7 +361,7 @@ describe('stubs: failure injection (the contract the off-site and drill tests bu
     }
   });
 
-  it('restic: s3: and rclone: repos are the off-site one; selective copy; forget --dry-run --json; stats; unlock; listing failure', () => {
+  it('restic: s3: and rclone: repos are the off-site one; copy of given snapshot ids; forget; stats; unlock; listing failure', () => {
     const L = layout();
     try {
       const aList = [
@@ -377,13 +382,6 @@ describe('stubs: failure injection (the contract the off-site and drill tests bu
       expect(originals(GD)).toEqual([SNAP_A, SNAP_B]);
       expect((JSON.parse(restic(['-r', A, 'snapshots', '--json']).stdout) as unknown[]).length).toBe(2);
 
-      const dry = (repo: string) => JSON.parse(restic([
-        '-r', repo, 'forget', '--dry-run', '--no-lock', '--json', '--host', 'glucohost-backup', '--group-by', 'host',
-        '--keep-daily', '14', '--keep-weekly', '4', '--keep-monthly', '3',
-      ]).stdout) as { keep: { id: string }[] }[];
-      expect(dry(A)[0]!.keep.map((s) => s.id)).toEqual([SNAP_A, SNAP_B]);
-      writeFileSync(join(L.stubState, 'forget-keep.json'), JSON.stringify([aList[0]]));
-      expect(dry(A)[0]!.keep.map((s) => s.id)).toEqual([SNAP_A]);
       expect(restic(['-r', A, 'forget', '--host', 'glucohost-backup', '--group-by', 'host', '--keep-daily', '7']).stdout).toBe('');
 
       expect(JSON.parse(restic(['-r', S3, 'stats', '--mode', 'raw-data', '--json'], { STUB_STATS_BYTES: '123456' }).stdout)).toMatchObject({ total_size: 123456 });
@@ -459,11 +457,8 @@ const snapOf = (n: number, day: number) => ({
   tags: ['daily'],
   summary: { total_bytes_processed: 10 },
 });
-/** What repository A holds (and, when given, what the retention dry run on A says to keep). */
-const setA = (L: Layout, snaps: unknown[], keep?: unknown[]) => {
-  writeFileSync(join(L.stubState, 'snap-a.json'), JSON.stringify(snaps));
-  if (keep) writeFileSync(join(L.stubState, 'forget-keep.json'), JSON.stringify(keep));
-};
+/** What repository A holds. */
+const setA = (L: Layout, snaps: unknown[]) => writeFileSync(join(L.stubState, 'snap-a.json'), JSON.stringify(snaps));
 
 /** The skeleton of the container with the given top-level keys replaced (`components` entries are merged one by one). */
 const seedManifest = (L: Layout, patch: Record<string, unknown> = {}) => {
@@ -532,15 +527,11 @@ describe('backup.sh: nightly copy to the off-site repository (B)', () => {
       for (const l of calls.filter((x) => ['snapshots', 'cat', 'stats', 'ls'].includes(subOf(x)))) expect(l, l).toContain(' --no-lock ');
       for (const l of calls.filter((x) => ['copy', 'forget', 'unlock', 'prune', 'init'].includes(subOf(x)))) expect(l, l).not.toContain('--no-lock');
       const forget = calls.find((l) => subOf(l) === 'forget')!;
-      expect(forget).toContain(' forget --host glucohost-backup --group-by host --keep-daily 14 --keep-weekly 4 --keep-monthly 3');
+      // B keeps 30 daily and 12 monthly (no weekly): wider than the 7 / 4 / 6 of A, so it never forgets what A still holds
+      expect(forget).toContain(' forget --host glucohost-backup --group-by host --keep-daily 30 --keep-weekly 0 --keep-monthly 12');
       expect(forget).not.toContain('--prune');
-      // which snapshots to copy is worked out on A with restic itself (a dry run with B's retention), never on B
-      const dry = resticCalls(L).filter((l) => l.includes(' --dry-run '));
-      expect(dry.length).toBeGreaterThan(0);
-      for (const l of dry) {
-        expect(l.startsWith(`-r ${join(L.disk, 'restic')} `), l).toBe(true);
-        expect(l).toContain('--no-lock --json --host glucohost-backup --group-by host --keep-daily 14 --keep-weekly 4 --keep-monthly 3');
-      }
+      // which snapshots to copy follows from the two listings (A, B): nothing is asked of restic's retention logic, no dry run anywhere
+      expect(resticCalls(L).filter((l) => l.includes('--dry-run'))).toEqual([]);
       expect(stubLog(L)).toContain('about gdrive: --json');
       expect(existsSync(join(L.stubState, 'rclone-cleanup-called'))).toBe(false);
       expect(stubFile(L, 'curl.calls')).toBe('called\n');
@@ -631,7 +622,7 @@ describe('backup.sh: nightly copy to the off-site repository (B)', () => {
       rmSync(join(L.secrets, 'rclone.conf'));
       expect(run(L, 'backup.sh', ['scheduled']).status).toBe(0);
       expect(existsSync(join(L.ctl, 'state', 'offsite_first_seen'))).toBe(false);
-      expect(mf(L).offsite).toBeNull();
+      expect(mf(L).offsite).toEqual(offsiteOff('rclone', 'Google Drive'));
     });
   });
 
@@ -664,6 +655,7 @@ describe('backup.sh: nightly copy to the off-site repository (B)', () => {
       expect(night.status, `${night.stdout}\n${night.stderr}`).toBe(0);
       const forget = onB(L).find((l) => subOf(l) === 'forget')!;
       expect(forget).toContain(' forget --host glucohost-backup --group-by host --keep-daily 20 --keep-weekly 5 --keep-monthly 2');
+      expect(night.stdout, '2 monthly are fewer than the 6 of A: a warning in the log, not an error').toContain('WARNING offsite: the off-site retention');
       const m = mf(L);
       expect(m.offsite).toMatchObject({ retention: 'error', failure_class: null });
       expect(m.components.offsite).toMatchObject({ status: 'ok', last_ok_utc: copied });
@@ -708,14 +700,15 @@ describe('backup.sh: nightly copy to the off-site repository (B)', () => {
     });
   });
 
-  it('a policy that keeps nothing of a non-empty A is a fault, not "nothing to copy"', () => {
+  it('a listing of A that fails is an error of class unknown: nothing is copied', () => {
     withLayout((L) => {
-      setA(L, [snapOf(1, 5)], []);
+      setA(L, [snapOf(1, 5)]);
+      wrapRestic(L, failWhen('[[ "$2" != rclone:* && " $* " == *" snapshots "* ]]', 1, 'Fatal: unable to open repository'));
       const res = sync(L);
       expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
       const m = mf(L);
       expect(m.components.offsite.status).toBe('error');
-      expect(m.offsite).toMatchObject({ failure_class: 'policy_eval_failed' });
+      expect(m.offsite).toMatchObject({ failure_class: 'unknown' });
       expect(subsOnB(L)).not.toContain('copy');
     });
   });
@@ -747,28 +740,24 @@ describe('offsite.sh sync: hourly catch-up and token check', () => {
     });
   });
 
-  it('copies only the snapshots B\'s policy keeps; the others get no off-site target; a second run copies nothing', () => {
+  it('copies every snapshot B lacks and nothing else: each snapshot of A has an off-site target, and a second run copies nothing', () => {
     withLayout((L) => {
       writeFileSync(join(L.secrets, 'hc.copy.url'), `${HC_URL}\n`, { mode: 0o600 });
       const all = [1, 2, 3, 4, 5].map((n) => snapOf(n, 6 - n));
-      setA(L, all, all.slice(0, 3));
+      setA(L, all);
       const first = sync(L);
       expect(first.status, `${first.stdout}\n${first.stderr}`).toBe(0);
       const copies = onB(L).filter((l) => subOf(l) === 'copy');
       expect(copies).toHaveLength(1);
-      expect(copies[0]!.split(' ').slice(-3)).toEqual([snapId(1), snapId(2), snapId(3)]);
+      expect(copies[0]!.split(' ').slice(-5)).toEqual([1, 2, 3, 4, 5].map(snapId));
       const m = mf(L);
-      expect(m.backups.map((b) => b.targets)).toEqual([
-        { external_disk: 'ok', offsite: 'ok' },
-        { external_disk: 'ok', offsite: 'ok' },
-        { external_disk: 'ok', offsite: 'ok' },
-        { external_disk: 'ok' },
-        { external_disk: 'ok' },
-      ]);
-      expect(m.offsite).toMatchObject({ snapshots: 3 });
+      expect(m.backups.map((b) => b.targets)).toEqual(Array.from({ length: 5 }, () => ({ external_disk: 'ok', offsite: 'ok' })));
+      expect(m.offsite).toMatchObject({ snapshots: 5 });
       expect(m.components.offsite.status).toBe('ok');
       expect(m.runs).toEqual([]);
       expect(stubFile(L, 'curl.calls')).toBe('called\n');
+      // no dry run on A, no retention logic of restic involved in the choice
+      expect(resticCalls(L).filter((l) => l.includes('--dry-run'))).toEqual([]);
 
       resetLog(L);
       const second = sync(L);
@@ -776,6 +765,16 @@ describe('offsite.sh sync: hourly catch-up and token check', () => {
       expect(subsOnB(L)).toEqual(['cat', 'snapshots', 'snapshots']);
       expect(stubLog(L)).toContain('about gdrive: --json');
       expect(stubFile(L, 'curl.calls')).toBe('called\n');
+
+      // a new snapshot in A: only that one is copied (the others are in B, found by their original id)
+      resetLog(L);
+      setA(L, [...all, snapOf(6, 6)]);
+      const third = sync(L);
+      expect(third.status, `${third.stdout}\n${third.stderr}`).toBe(0);
+      const next = onB(L).filter((l) => subOf(l) === 'copy');
+      expect(next).toHaveLength(1);
+      expect(next[0]!.endsWith(` ${join(L.secrets, 'restic.pass')} ${snapId(6)}`)).toBe(true);
+      expect(mf(L).offsite).toMatchObject({ snapshots: 6 });
     });
   });
 
@@ -965,13 +964,82 @@ describe('offsite.sh: tuning of the transfer', () => {
   });
 });
 
+describe('offsite.sh: B keeps more than A, and says so in the log when it does not', () => {
+  const WARN = 'WARNING offsite: the off-site retention (KEEP_B_*) is narrower than the local one';
+  const keeps = (L: Layout, extra: Record<string, string> = {}) =>
+    sourceCommon(L, 'echo "$KEEP_DAILY/$KEEP_WEEKLY/$KEEP_MONTHLY $KEEP_B_DAILY/$KEEP_B_WEEKLY/$KEEP_B_MONTHLY"', extra).stdout.trim();
+
+  it('defaults: A keeps 7/4/6, B keeps 30 daily and 12 monthly and no weekly; offsite.env wins over the environment', () => {
+    withLayout((L) => {
+      expect(keeps(L)).toBe('7/4/6 30/0/12');
+      expect(keeps(L, { KEEP_B_DAILY: '40' })).toBe('7/4/6 40/0/12');
+      writeFileSync(join(L.secrets, 'offsite.env'), 'KEEP_B_DAILY=35\nKEEP_B_WEEKLY=2\nKEEP_B_MONTHLY=24\n');
+      expect(keeps(L, { KEEP_B_DAILY: '40' })).toBe('7/4/6 35/2/24');
+    });
+  });
+
+  it.each([
+    ['the defaults (30 daily, 12 monthly)', '', false],
+    ['B equal to A (7/4/6)', 'KEEP_B_DAILY=7\nKEEP_B_WEEKLY=4\nKEEP_B_MONTHLY=6\n', false],
+    ['28 daily reach as far back as the weeklies of A', 'KEEP_B_DAILY=28\n', false],
+    ['monthly equal to A', 'KEEP_B_MONTHLY=6\n', false],
+    ['27 daily and no weekly stop short of the weeklies of A', 'KEEP_B_DAILY=27\n', true],
+    ['fewer dailies than A', 'KEEP_B_DAILY=5\nKEEP_B_WEEKLY=4\n', true],
+    ['the old narrow policy 14/4/3', 'KEEP_B_DAILY=14\nKEEP_B_WEEKLY=4\nKEEP_B_MONTHLY=3\n', true],
+    ['fewer monthlies than A', 'KEEP_B_MONTHLY=5\n', true],
+  ])('%s: the warning is %s', (_name, env, warns) => {
+    withLayout((L) => {
+      writeFileSync(join(L.secrets, 'offsite.env'), env);
+      const hourly = sync(L);
+      expect(hourly.status, `${hourly.stdout}\n${hourly.stderr}`).toBe(0);
+      expect(hourly.stdout.includes(WARN)).toBe(warns);
+      const night = run(L, 'backup.sh', ['scheduled']);
+      expect(night.status, `${night.stdout}\n${night.stderr}`).toBe(0);
+      expect(night.stdout.includes(WARN)).toBe(warns);
+      // only a line in the log: the copy, the run and the manifest are as good as without it (the run is ok, its error text does not mention it)
+      const m = mf(L);
+      expect(m.components.offsite.status).toBe('ok');
+      expect(m.last_run).toMatchObject({ status: 'ok' });
+      expect(m.last_run!.error ?? '').not.toMatch(/retention|narrower|WARNING/i);
+      expect(m.offsite).toMatchObject({ failure_class: null });
+      expect(JSON.stringify(m)).not.toContain('narrower');
+    });
+  });
+
+  it('says nothing while the copy is off, and prune (it copies nothing) does not repeat it', () => {
+    withLayout((L) => {
+      writeFileSync(join(L.secrets, 'offsite.env'), 'KEEP_B_DAILY=3\nKEEP_B_MONTHLY=1\n');
+      const prune = run(L, 'offsite.sh', ['prune']);
+      expect(prune.status, `${prune.stdout}\n${prune.stderr}`).toBe(0);
+      expect(prune.stdout).not.toContain(WARN);
+      rmSync(join(L.secrets, 'rclone.conf'));
+      const off = sync(L);
+      expect(off.status, `${off.stdout}\n${off.stderr}`).toBe(0);
+      expect(off.stdout).not.toContain(WARN);
+    });
+  });
+
+  it('is described in the container README, and no selective copy (policy ids, a dry run on A, policy_eval_failed) is left anywhere', () => {
+    const readme = readFileSync(join(CONTAINER, 'README.md'), 'utf8');
+    for (const word of ['30 dziennych', '12 miesięcznych', 'WARNING offsite', 'SZERSZA']) expect(readme, word).toContain(word);
+    for (const rel of ['scripts/common.sh', 'scripts/offsite.sh', 'scripts/backup.sh', 'README.md', 'secrets.example/offsite.env.example']) {
+      expect(readFileSync(join(CONTAINER, rel), 'utf8'), rel).not.toMatch(/policy_eval_failed|offsite_policy_ids|--dry-run|selective/i);
+    }
+    expect(readFileSync(join(CONTAINER, 'secrets.example/offsite.env.example'), 'utf8')).toMatch(/^KEEP_B_DAILY=30\nKEEP_B_WEEKLY=0\nKEEP_B_MONTHLY=12$/m);
+  });
+});
+
 describe('offsite.sh: kinds and the off switch', () => {
   it('without rclone.conf, with an empty or foreign REPO_B or an invalid kind the copy is disabled: no call on B, the local run is ok', () => {
-    const cases: { name: string; prep?: (L: Layout) => void; extra?: Record<string, string>; detail: string }[] = [
-      { name: 'no rclone.conf', prep: (L) => rmSync(join(L.secrets, 'rclone.conf')), detail: 'rclone.conf missing' },
-      { name: 'empty REPO_B', extra: { REPO_B: '' }, detail: 'REPO_B is empty' },
-      { name: 'local path', extra: { REPO_B: '/mnt/other/restic' }, detail: 'REPO_B is not an rclone remote' },
-      { name: 'invalid kind', prep: (L) => writeFileSync(join(L.secrets, 'offsite.env'), 'OFFSITE_KIND=ftp\n'), detail: 'OFFSITE_KIND must be rclone or s3' },
+    // `kind` and `label` are what manifest.offsite keeps while the copy is off (so the panel can say "Google Drive is not connected yet")
+    const cases: { name: string; prep?: (L: Layout) => void; extra?: Record<string, string>; detail: string; kind: string | null; label: string | null }[] = [
+      { name: 'no rclone.conf', prep: (L) => rmSync(join(L.secrets, 'rclone.conf')), detail: 'rclone.conf missing', kind: 'rclone', label: 'Google Drive' },
+      { name: 'empty REPO_B', extra: { REPO_B: '' }, detail: 'REPO_B is empty', kind: null, label: null },
+      { name: 'local path', extra: { REPO_B: '/mnt/other/restic' }, detail: 'REPO_B is not an rclone remote', kind: null, label: null },
+      {
+        name: 'invalid kind', prep: (L) => writeFileSync(join(L.secrets, 'offsite.env'), 'OFFSITE_KIND=ftp\n'),
+        detail: 'OFFSITE_KIND must be rclone or s3', kind: null, label: 'Google Drive',
+      },
     ];
     for (const c of cases) {
       withLayout((L) => {
@@ -982,7 +1050,7 @@ describe('offsite.sh: kinds and the off switch', () => {
         const m = mf(L);
         expect(m.last_run, c.name).toMatchObject({ status: 'ok', repo_b: 'disabled' });
         expect(m.components.offsite, c.name).toEqual({ status: 'disabled', last_ok_utc: null, detail: c.detail });
-        expect(m.offsite, c.name).toBeNull();
+        expect(m.offsite, c.name).toEqual(offsiteOff(c.kind, c.label));
         expect(m.storage, c.name).toEqual({ external_disk: 'ok', offsite: 'not_configured' });
         expect(m.runs, c.name).toEqual([expect.objectContaining({ status: 'ok', offsite: 'disabled' })]);
         for (const l of resticCalls(L)) expect(l.startsWith(`-r ${join(L.disk, 'restic')} `), `${c.name}: ${l}`).toBe(true);
@@ -998,7 +1066,7 @@ describe('offsite.sh: kinds and the off switch', () => {
       const res = sync(L);
       expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
       expect(mf(L).components.offsite).toEqual({ status: 'disabled', last_ok_utc: null, detail: 'rclone.conf missing' });
-      expect(mf(L).offsite).toBeNull();
+      expect(mf(L).offsite).toEqual(offsiteOff('rclone', 'Google Drive'));
       expect(resticCalls(L).filter((l) => !l.startsWith(`-r ${join(L.disk, 'restic')} `))).toEqual([]);
       expect(existsSync(join(L.ctl, 'state', 'offsite_first_seen'))).toBe(false);
     });
@@ -1345,7 +1413,8 @@ describe('container scripts: static checks of the off-site wiring', () => {
       const res = run(L, 'backup.sh', ['scheduled']);
       expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
       expect(mf(L).offsite).toMatchObject({ kind: 'rclone', label: 'Google Drive', failure_class: null, retention: 'ok' });
-      expect(onB(L).find((l) => subOf(l) === 'forget')).toContain(' --keep-daily 14 --keep-weekly 4 --keep-monthly 3');
+      expect(onB(L).find((l) => subOf(l) === 'forget')).toContain(' --keep-daily 30 --keep-weekly 0 --keep-monthly 12');
+      expect(`${res.stdout}\n${res.stderr}`, 'the template is wider than A: no warning').not.toContain('WARNING');
       expect(onB(L).find((l) => subOf(l) === 'copy')).toContain(' --limit-upload 2048 ');
     });
   });
