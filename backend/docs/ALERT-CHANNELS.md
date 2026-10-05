@@ -17,7 +17,7 @@ the same alarm). The account owner's e-mail stays a separate, implicit channel (
 | Telegram | inline buttons (unchanged)                                  | `telegram`         |
 | push     | notification action buttons → `POST /v1/alerts/act` (token) | `push`             |
 | SMS      | reply `1` (on it), `2` (snooze), `3` (undo), `0`/`STOP`      | `sms`              |
-| e-mail   | link `/#/alerts/act?token=…` → `POST /v1/alerts/act`         | `email`            |
+| e-mail   | link `/#/alerts/act?token=…` → page with ONE confirm button → `POST /v1/alerts/act` | `email` |
 
 One confirmation stops the repeats on **all** channels (it sets `alert_state.acked_by`, as before). The other recipients get a short
 "X is on it" note on the channels that did not carry a copy to edit: Telegram chats without a copy, every push device, and SMS only to
@@ -89,7 +89,7 @@ because of that.
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | orchestrator (send), API (webhook signature) | empty SID = SMS unavailable |
 | `TWILIO_FROM` | orchestrator | default sender (E.164 or alphanumeric) |
 | `TWILIO_SENDERS` | orchestrator | sender per data region, `eu-central=+48…,us-east=+1…`; until P14 the region comes from the number prefix (`+1` → us-east) |
-| `SMS_MONTHLY_LIMITS` | API, orchestrator | per plan id |
+| `SMS_MONTHLY_LIMITS` | API, orchestrator | per plan id; default `trial=100,standard=30,plus=100`. **Reminder before turning Twilio on: set it** (recommendation for the trial plan: 10-20, e.g. `trial=15,standard=30,plus=100`), because the SMS of trial accounts are paid by the company; the real cost per delivery is stored (`alert_deliveries.cost_micros`, from the Twilio status webhook), so it can be counted after a week of staging |
 | `PUSH_VAPID_PUBLIC_KEY`, `PUSH_VAPID_PRIVATE_KEY`, `PUSH_VAPID_SUBJECT` | API (public key to the browser), orchestrator (signing) | all three or none (a partial set refuses to start: the public key alone would let browsers subscribe devices the server never uses); none = push unavailable (409 `push_not_configured`); **changing the pair invalidates every subscription** |
 | `PUBLIC_API_URL` | API, orchestrator | Twilio webhooks and the push action URL; default `APP_URL` |
 
@@ -130,7 +130,10 @@ disappears without a Telegram bot), `GET /v1/me/glucose` (`alerts14`). Details: 
 ## Front-end
 
 `public/sw.js` shows the push alarm with action buttons and posts the action with the token from the payload (no session needed – the
-recipient may have no account); it has no `fetch` handler and no cache. `/alerts/act` (also `/#/alerts/act`) is the e-mail link's landing page.
+recipient may have no account); it has no `fetch` handler and no cache. `/alerts/act` (also `/#/alerts/act`) is the e-mail link's landing page: it only ASKS. Opening it saves nothing (a link scanner that
+opens the page and runs its script cannot acknowledge an alarm nobody looked at); the one button, "Confirm: I'm on it" (`?action=snooze` /
+`?action=undo` get their own), posts once with the token, and a second tap while the request is on its way saves nothing twice. After the answer
+"Undo" is a button too. The token and `POST /v1/alerts/act` are unchanged; the sentence in the e-mail says to confirm on the page.
 Push is turned on per device in Notifications → *Push on this device* or in *First steps* (one module, `src/lib/push.ts`); iPhone needs the home-screen app (iOS 16.4+) and **push does not break through Do Not Disturb**
 (shown in the panel; the night-time answer is SMS now and the voice escalation of P6 later).
 

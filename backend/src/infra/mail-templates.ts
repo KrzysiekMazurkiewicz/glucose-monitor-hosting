@@ -144,7 +144,7 @@ const TEMPLATES: Record<string, Builder> = {
   glucose_alert: (p, l, brand) => ({
     subject: str(p.title) || t(l, `Powiadomienie ${brand}`, `${brand} notification`),
     lines: [str(p.title) || t(l, `Nowe powiadomienie – szczegóły w panelu ${brand}.`, `New notification – details in the ${brand} panel.`), str(p.detail),
-      ...(safeUrl(p.ackUrl) ? [t(l, 'Zajmujesz się tym? Kliknij „Zajmuję się” – reszta rodziny się dowie, a alarm przestanie się powtarzać.', 'Taking care of it? Click “On it” – the rest of the family will know and the alarm stops repeating.')] : []),
+      ...(safeUrl(p.ackUrl) ? [t(l, 'Zajmujesz się tym? Kliknij „Zajmuję się” i potwierdź na stronie, która się otworzy – reszta rodziny się dowie, a alarm przestanie się powtarzać.', 'Taking care of it? Click “On it” and confirm on the page that opens – the rest of the family will know and the alarm stops repeating.')] : []),
       t(l, 'To dodatkowe powiadomienie – alarmy aplikacji CGM zostaw włączone.', 'This is an extra notification – keep your CGM app alarms on.')].filter(Boolean),
     link: safeUrl(p.ackUrl) ? { url: safeUrl(p.ackUrl), label: t(l, '✋ Zajmuję się', '✋ On it') } : safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Ustawienia powiadomień', 'Notification settings') } : undefined,
     link2: safeUrl(p.ackUrl) && safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Ustawienia powiadomień', 'Notification settings') } : undefined,

@@ -1490,7 +1490,7 @@ paths:
       summary: „Zajmuję się” / „Drzemka” / „Cofnij” z przycisku push albo linku w e-mailu (token kanału, bez logowania)
       description: |
         Token (`v1.<alertId>.<channelId>.<exp>.<hmac>`, 48 h) niesie tylko id alarmu i kanału odbiorcy – odbiorca nie musi mieć konta. Ten sam rdzeń co przyciski w Telegramie: zapis pod blokadą, zdarzenie `ack` / `snooze` / `undo` z `via` kanału, edycje kopii w Telegramie, notka „X zajmuje się” do reszty rodziny.
-        `ok` false z `reason` `already` (już zapisane) albo `cannot` (po eskalacji nie da się cofnąć). Zły / wygasły token → 401 `invalid_token`; alarm usunięty → 404 `alert_not_found`. Limit 30 / min per IP.
+        `ok` false z `reason` `already` (już zapisane) albo `cannot` (po eskalacji nie da się cofnąć). Zły / wygasły token → 401 `invalid_token`; alarm usunięty → 404 `alert_not_found`. Limit 30 / min per IP. Link w e-mailu otwiera stronę frontu z jednym przyciskiem (`/#/alerts/act?token=…`): to żądanie idzie dopiero po kliknięciu, samo otwarcie linku niczego nie zapisuje (skaner linków wykonujący JS nie potwierdzi alarmu).
       requestBody:
         required: true
         content: { application/json: { schema: { type: object, additionalProperties: false, required: [token, action], properties: { token: { type: string, minLength: 20, maxLength: 200 }, action: { enum: [ack, snooze, undo] } } } } }

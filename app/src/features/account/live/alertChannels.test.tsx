@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Db } from '@/api/mock/db';
 import { seedCustomer } from '@/api/mock/seed';
 import { installPushBrowser, PUSH_TEST_ENDPOINT } from '@/test/pushBrowser';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
@@ -199,26 +200,108 @@ describe('Notifications – channels (/dashboard/alerts)', () => {
     expect(del).toHaveTextContent('Kamil · SMS · wysłane');
   });
 
-  it('/alerts/act: the e-mail link saves "On it" with the token and offers Undo; a dead token says so', async () => {
+  /** the account has one alarm (low, 66) nobody has taken care of; the demo token of the mock is `demo.<alarm id>` */
+  const withAlarm = (db: Db) => {
+    seedCustomer(db);
+    const sub = db.subscription!.id;
+    db.alerts = { rules: {}, quiet: {}, recipients: [], history: [{ id: 'h1', subscriptionId: sub, subdomain: db.instance!.subdomain, rule: 'low', at: new Date().toISOString(), value: 66, status: 'sent', delivered: 'Kamil · SMS', ackedAt: null, ackedBy: null, undoneAt: null, undoneBy: null, events: [], telegram: true, email: true }] };
+  };
+
+  it('/alerts/act: the e-mail link only ASKS (opening saves nothing); the confirm button saves "On it" once with the token and offers Undo', async () => {
     await setupI18n('pl');
     const user = userEvent.setup();
-    const api = makeApi((db) => {
-      seedCustomer(db);
-      const sub = db.subscription!.id;
-      db.alerts = { rules: {}, quiet: {}, recipients: [], history: [{ id: 'h1', subscriptionId: sub, subdomain: db.instance!.subdomain, rule: 'low', at: new Date().toISOString(), value: 66, status: 'sent', delivered: 'Kamil · SMS', ackedAt: null, ackedBy: null, undoneAt: null, undoneBy: null, events: [], telegram: true, email: true }] };
-    });
+    const api = makeApi(withAlarm);
+    const act = vi.spyOn(api, 'actOnAlert');
     renderApp('/alerts/act?token=demo.h1&action=ack', api);
+    const confirm = await screen.findByTestId('alert-act-confirm');
+    expect(confirm).toHaveTextContent('Potwierdź: zajmuję się');
+    expect(screen.getByTestId('alert-act-ask')).toHaveTextContent('Reszta rodziny zobaczy, że działasz');
+    expect(screen.getByTestId('alert-act-nosave')).toHaveTextContent('Samo otwarcie tej strony niczego nie zapisuje');
+    // a link scanner that opens the page and runs its script gets here and no further: nothing was posted, the alarm is untouched
+    await new Promise((r) => setTimeout(r, 50));
+    expect(act).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('alert-act-result')).not.toBeInTheDocument();
+    expect((await api.getAlerts()).history[0]!.ackedAt).toBeNull();
+
+    await user.click(confirm);
     const res = await screen.findByTestId('alert-act-result');
     expect(res).toHaveTextContent(/Zapisano: zajmujesz się tym\.|Saved: you are on it\./); // the message comes in the ACCOUNT's language (the mock account is en)
+    expect(act).toHaveBeenCalledTimes(1);
+    expect(act).toHaveBeenCalledWith({ token: 'demo.h1', action: 'ack' });
     expect((await api.getAlerts()).history[0]!.ackedAt).not.toBeNull();
+    expect(screen.queryByTestId('alert-act-confirm')).not.toBeInTheDocument(); // answered: the question is gone
     await user.click(screen.getByTestId('alert-act-undo'));
     await waitFor(() => expect(screen.getByTestId('alert-act-result')).toHaveTextContent(/Cofnięto\.|Undone\./));
     expect((await api.getAlerts()).history[0]!.ackedAt).toBeNull();
   });
 
-  it('/alerts/act with an invalid token shows the dead-link note', async () => {
+  it('/alerts/act: a double click posts once, and the same link opened again after the alarm was taken answers "already"', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const api = makeApi(withAlarm);
+    const act = vi.spyOn(api, 'actOnAlert');
+    const first = renderApp('/alerts/act?token=demo.h1', api); // no `action` in the link = "On it"
+    await user.dblClick(await screen.findByTestId('alert-act-confirm'));
+    await screen.findByTestId('alert-act-result');
+    expect(act).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    // someone opens the same link again (a second family member, the same e-mail twice): asked again, the click is answered "already", nothing changes
+    renderApp('/alerts/act?token=demo.h1', api);
+    await user.click(await screen.findByTestId('alert-act-confirm'));
+    const again = await screen.findByTestId('alert-act-result');
+    expect(again).toHaveTextContent(/To już zapisane|Already saved/);
+    expect(again).toHaveAttribute('data-ok', 'false');
+    expect(act).toHaveBeenCalledTimes(2);
+    expect((await api.getAlerts()).history[0]!.events.filter((e) => e.action === 'ack')).toHaveLength(1);
+    expect(screen.queryByTestId('alert-act-confirm')).not.toBeInTheDocument();
+  });
+
+  it('/alerts/act?action=snooze and ?action=undo ask with their own button too: no state change until the click', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    for (const [action, label, reason] of [['snooze', 'Potwierdź: drzemka', /Drzemka|Snoozed/], ['undo', 'Potwierdź: cofnij', /To już zapisane|Already saved/]] as const) {
+      const api = makeApi(withAlarm);
+      const act = vi.spyOn(api, 'actOnAlert');
+      const view = renderApp(`/alerts/act?token=demo.h1&action=${action}`, api);
+      const confirm = await screen.findByTestId('alert-act-confirm');
+      expect(confirm).toHaveTextContent(label);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(act, action).not.toHaveBeenCalled();
+      await user.click(confirm);
+      expect(await screen.findByTestId('alert-act-result')).toHaveTextContent(reason);
+      expect(act, action).toHaveBeenCalledWith({ token: 'demo.h1', action });
+      expect(act, action).toHaveBeenCalledTimes(1);
+      view.unmount();
+    }
+  });
+
+  it('/alerts/act: a failed request keeps the question (retry is one more click) and shows the error', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const api = makeApi(withAlarm);
+    const act = vi.spyOn(api, 'actOnAlert').mockRejectedValueOnce(new Error('offline'));
+    renderApp('/alerts/act?token=demo.h1', api);
+    await user.click(await screen.findByTestId('alert-act-confirm'));
+    await waitFor(() => expect(act).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.getByTestId('alert-act-confirm')).toBeEnabled(); // still there: tap again
+    await user.click(screen.getByTestId('alert-act-confirm'));
+    expect(await screen.findByTestId('alert-act-result')).toHaveAttribute('data-ok', 'true');
+    expect(act).toHaveBeenCalledTimes(2);
+  });
+
+  it('/alerts/act with an invalid token: the click finds out and shows the dead-link note instead of the question; no token at all is dead at once, without a button', async () => {
     await setupI18n('en');
-    renderApp('/alerts/act?token=nope', makeApi((db) => seedCustomer(db)));
+    const user = userEvent.setup();
+    const view = renderApp('/alerts/act?token=nope', makeApi((db) => seedCustomer(db)));
+    await user.click(await screen.findByTestId('alert-act-confirm'));
     expect(await screen.findByTestId('alert-act-dead')).toHaveTextContent('This link has expired or is invalid');
+    expect(screen.queryByTestId('alert-act-confirm')).not.toBeInTheDocument();
+    view.unmount();
+
+    renderApp('/alerts/act', makeApi((db) => seedCustomer(db)));
+    expect(await screen.findByTestId('alert-act-dead')).toBeInTheDocument();
+    expect(screen.queryByTestId('alert-act-confirm')).not.toBeInTheDocument();
   });
 });

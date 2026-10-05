@@ -1,5 +1,5 @@
 import { CircleCheck, CircleX } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router';
 import { useApi } from '@/api/context';
@@ -11,12 +11,47 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
 /*
- * /alerts/act?token=…&action=ack – the link from the alarm e-mail (also /#/alerts/act, normalised in lib/hashRoute). Posts the action
- * with the channel token (no sign-in: the recipient may have no account) and shows the backend's answer; "Undo" is one click away.
+ * /alerts/act?token=…&action=ack – the link from the alarm e-mail (also /#/alerts/act, normalised in lib/hashRoute). Opening the page changes
+ * NOTHING: it shows what the link would do and one button. Only the click posts the action with the channel token (no sign-in: the recipient
+ * may have no account), so a link scanner that opens the page and runs its script cannot acknowledge an alarm nobody looked at. After the answer
+ * "Undo" (and "On it" again) are explicit buttons too.
  */
+type Act = 'ack' | 'snooze' | 'undo';
+const ACTS: readonly Act[] = ['ack', 'snooze', 'undo'];
+
 const T = {
-  pl: { h: 'Alarm GlucareHub', working: 'Zapisuję…', undo: 'Cofnij', ack: 'Zajmuję się', snooze: 'Drzemka', panel: 'Otwórz panel', dead: 'Ten link wygasł albo jest nieprawidłowy. Otwórz panel, żeby zobaczyć alarm.', note: 'To dodatkowe powiadomienie – alarmy aplikacji CGM zostaw włączone.' },
-  en: { h: 'GlucareHub alarm', working: 'Saving…', undo: 'Undo', ack: 'On it', snooze: 'Snooze', panel: 'Open the panel', dead: 'This link has expired or is invalid. Open the panel to see the alarm.', note: 'This is an extra notification – keep your CGM app alarms on.' },
+  pl: {
+    h: 'Alarm GlucareHub',
+    working: 'Zapisuję…',
+    ask: {
+      ack: 'Potwierdź, że zajmujesz się tym alarmem. Reszta rodziny zobaczy, że działasz, a alarm przestanie się powtarzać.',
+      snooze: 'Potwierdź drzemkę: ponowienia tego alarmu ucichną na chwilę.',
+      undo: 'Potwierdź cofnięcie: alarm znów będzie się powtarzał, jakby nikt się nim nie zajął.',
+    } satisfies Record<Act, string>,
+    confirm: { ack: 'Potwierdź: zajmuję się', snooze: 'Potwierdź: drzemka', undo: 'Potwierdź: cofnij' } satisfies Record<Act, string>,
+    noSave: 'Samo otwarcie tej strony niczego nie zapisuje.',
+    undo: 'Cofnij',
+    ack: 'Zajmuję się',
+    panel: 'Otwórz panel',
+    dead: 'Ten link wygasł albo jest nieprawidłowy. Otwórz panel, żeby zobaczyć alarm.',
+    note: 'To dodatkowe powiadomienie – alarmy aplikacji CGM zostaw włączone.',
+  },
+  en: {
+    h: 'GlucareHub alarm',
+    working: 'Saving…',
+    ask: {
+      ack: 'Confirm that you are taking care of this alarm. The rest of the family will see you are on it and the alarm stops repeating.',
+      snooze: 'Confirm the snooze: the repeats of this alarm go quiet for a while.',
+      undo: 'Confirm the undo: the alarm will repeat again, as if nobody had taken care of it.',
+    } satisfies Record<Act, string>,
+    confirm: { ack: 'Confirm: I’m on it', snooze: 'Confirm: snooze', undo: 'Confirm: undo' } satisfies Record<Act, string>,
+    noSave: 'Just opening this page saves nothing.',
+    undo: 'Undo',
+    ack: 'On it',
+    panel: 'Open the panel',
+    dead: 'This link has expired or is invalid. Open the panel to see the alarm.',
+    note: 'This is an extra notification – keep your CGM app alarms on.',
+  },
 };
 
 export function AlertActPage() {
@@ -25,13 +60,17 @@ export function AlertActPage() {
   const api = useApi();
   const [params] = useSearchParams();
   const token = params.get('token') ?? '';
-  const first = (params.get('action') ?? 'ack') as 'ack' | 'snooze' | 'undo';
+  const asked = params.get('action');
+  const first: Act = ACTS.includes(asked as Act) ? (asked as Act) : 'ack';
   const [result, setResult] = useState<AlertActResult | null>(null);
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
   const [busy, setBusy] = useState(false);
-  const started = useRef(false);
+  /** a second tap while the first request is on its way (a double click) saves nothing twice */
+  const inFlight = useRef(false);
 
-  async function act(action: 'ack' | 'snooze' | 'undo') {
+  async function act(action: Act) {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     setProblem(null);
     try {
@@ -39,22 +78,24 @@ export function AlertActPage() {
     } catch (e) {
       setProblem(toProblem(e));
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   }
-  useEffect(() => {
-    if (started.current || !token) return;
-    started.current = true;
-    void act(['ack', 'snooze', 'undo'].includes(first) ? first : 'ack');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token]);
 
   const dead = !token || problem?.code === 'invalid_token' || problem?.code === 'alert_not_found';
   return (
     <Page narrow>
       <section className="mx-auto flex max-w-[520px] flex-col gap-4 rounded-2xl border border-border bg-surface p-6" data-testid="alert-act">
         <h1 className="m-0 text-[1.4rem] font-extrabold tracking-[-0.02em]">{L.h}</h1>
-        {busy && !result ? <p className="m-0 text-muted" role="status">{L.working}</p> : null}
+        {!result && !dead ? (
+          <div className="flex flex-col gap-3" data-testid="alert-act-ask" data-action={first}>
+            <p className="m-0 text-[0.95rem]">{L.ask[first]}</p>
+            <Button className="self-start" disabled={busy} onClick={() => void act(first)} data-testid="alert-act-confirm">{L.confirm[first]}</Button>
+            <p className="m-0 text-[0.8rem] text-muted" data-testid="alert-act-nosave">{L.noSave}</p>
+          </div>
+        ) : null}
+        {busy ? <p className="m-0 text-muted" role="status">{L.working}</p> : null}
         {dead ? <p className="m-0 flex items-start gap-2 text-[0.95rem]" data-testid="alert-act-dead"><CircleX aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-warn" />{L.dead}</p> : problem ? <ProblemAlert problem={problem} /> : null}
         {result ? (
           <p className="m-0 flex items-start gap-2 text-[1.05rem] font-semibold" role="status" data-testid="alert-act-result" data-ok={result.ok}>
