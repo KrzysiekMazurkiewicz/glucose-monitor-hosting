@@ -54,6 +54,7 @@ import type {
   AlertPersonDto,
   AlertRecipientDto,
   AlertsDto,
+  ModesDto,
   GearDto,
   PromoCodeDto,
   SchoolCardDto,
@@ -386,6 +387,12 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     updateAlerts: (body, subscriptionId) => request<AlertPersonDto>('PUT', `/me/alerts${subQ(subscriptionId)}`, { body }),
     sendAlertTest: (subscriptionId) => request<{ id: string; queued: boolean }>('POST', `/me/alerts/test${subQ(subscriptionId)}`, {}),
     createTelegramLink: () => request<{ url: string; expiresAt: string }>('POST', '/me/alerts/telegram/link', {}),
+    getModes: (subscriptionId, o) => get<ModesDto>(`/me/modes${subQ(subscriptionId)}`, o),
+    createMode: (body, subscriptionId) => request<ModesDto>('POST', `/me/modes${subQ(subscriptionId)}`, { body }),
+    updateMode: (id, body, subscriptionId) => request<ModesDto>('PUT', `/me/modes/${encodeURIComponent(id)}${subQ(subscriptionId)}`, { body }),
+    deleteMode: (id, subscriptionId) => request<ModesDto>('DELETE', `/me/modes/${encodeURIComponent(id)}${subQ(subscriptionId)}`),
+    activateMode: (id, body, subscriptionId) => request<ModesDto>('POST', `/me/modes/${encodeURIComponent(id)}/activate${subQ(subscriptionId)}`, { body }),
+    deactivateMode: (subscriptionId) => request<ModesDto>('POST', `/me/modes/deactivate${subQ(subscriptionId)}`, {}),
     updateAlertRecipient: (id, body) => request<AlertRecipientDto>('PATCH', `/me/alerts/recipients/${encodeURIComponent(id)}`, { body }),
     deleteAlertRecipient: async (id) => {
       await request<void>('DELETE', `/me/alerts/recipients/${encodeURIComponent(id)}`);

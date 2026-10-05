@@ -20,6 +20,7 @@ import type {
 import type { MockAaps } from './aaps';
 import type { MockSupplies } from './gear';
 import type { MockAlerts } from './alerts';
+import type { MockModes } from './modes';
 import type { HostBackupPanelDto } from '../types';
 import type { MockShareLink, MockShifts } from './care';
 import type { MockConsole } from './adminConsole';
@@ -135,6 +136,8 @@ export interface Db {
   supplies?: Record<string, MockSupplies>;
   /** Powiadomienia: rules per subscription, Telegram recipients of the account, history */
   alerts?: MockAlerts;
+  /** Opieka › Tryby: modes and activations per subscription */
+  modes?: MockModes;
   /** price list edits from the admin console (over the catalogue) — legacy shape, unused by the module editor */
   planEdits?: Record<string, { name?: string; priceMinor?: number; active?: boolean; intervalCount?: number; editedAt: string }>;
   /** live catalogue (GET /v1/plans and GET /v1/admin/plans). Missing = DEFAULT_CATALOG. */

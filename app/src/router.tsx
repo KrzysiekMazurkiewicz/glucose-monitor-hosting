@@ -34,6 +34,7 @@ const SourcesPage = page(() => import('@/features/account/live/SourcesPage'), 'S
 const MealsPage = page(() => import('@/features/account/live/MealsPage'), 'MealsPage');
 const GearPage = page(() => import('@/features/account/live/GearPage'), 'GearPage');
 const AlertsPage = page(() => import('@/features/account/live/AlertsPage'), 'AlertsPage');
+const ModesPage = page(() => import('@/features/account/live/ModesPage'), 'ModesPage');
 const SchoolPage = page(() => import('@/features/account/live/SchoolPage'), 'SchoolPage');
 const TeacherPage = page(() => import('@/features/account/live/TeacherPage'), 'TeacherPage');
 const ShiftsPage = page(() => import('@/features/account/live/ShiftsPage'), 'ShiftsPage');
@@ -104,6 +105,7 @@ export const routes: RouteObject[] = [
       { path: 'dashboard/meals', element: <ScreenGate screen="meals"><MealsPage /></ScreenGate> },
       { path: 'dashboard/gear', element: <ScreenGate screen="gear"><GearPage /></ScreenGate> },
       { path: 'dashboard/alerts', element: <ScreenGate screen="alerts"><AlertsPage /></ScreenGate> },
+      { path: 'dashboard/modes', element: <ScreenGate screen="modes"><ModesPage /></ScreenGate> },
       { path: 'dashboard/school', element: <ScreenGate screen="school"><SchoolPage /></ScreenGate> },
       { path: 'dashboard/shifts', element: <ScreenGate screen="shifts"><ShiftsPage /></ScreenGate> },
       { path: 'dashboard/share', element: <ScreenGate screen="share"><SharePage /></ScreenGate> },

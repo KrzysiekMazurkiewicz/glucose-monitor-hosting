@@ -114,6 +114,9 @@ import type {
   SchoolCardInput,
   TeacherViewDto,
   AlertsUpdate,
+  ModeActivateInput,
+  ModeInput,
+  ModesDto,
   GearDto,
   GearListDto,
   SupplyDelivery,
@@ -121,6 +124,7 @@ import type {
   SupplyReminderUpdate,
 } from '../types';
 import { emptyAlerts, personAlerts, RULE_DEFS } from './alerts';
+import { MODE_LIMITS, emptyModes, endOpen, modesView, resolveEnd, validateModeInput } from './modes';
 import { DEFAULT_LIFE, gearView, SUPPLY_ITEMS, type MockSupplies } from './gear';
 import { mockGlucose } from './glucose';
 import { addDays, emptyShifts, sharedViewOf, shiftsView, todayLocal, type MockShareLink } from './care';
@@ -1588,6 +1592,114 @@ export class MockApi implements GlucoApi {
     a.history.unshift(row);
     this.persist(this.db);
     return { id: row.id, queued: true };
+  }
+
+  /* ------------------------------------------------------- Tryby */
+
+  private modesDb() {
+    return (this.db.modes ??= emptyModes());
+  }
+
+  /** the person of a Tryby call; the screen feature is checked on every read and write, like the backend (403 screen_not_entitled) */
+  private modesPerson(subscriptionId?: string) {
+    const slot = this.slotOf(subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    if (!(slot.subscription.entitlements ?? []).some((e) => e.key === 'screen_modes')) {
+      fail('screen_not_entitled', 403, 'This subscription does not include the modes screen', { feature: 'screen_modes' } as Partial<ProblemDetails>);
+    }
+    return { id: slot.subscription.id, instance: slot.instance };
+  }
+
+  private modesViewOf(id: string, instance: InstanceDto): ModesDto {
+    const person = personAlerts(this.alertsDb(), { subscriptionId: id, instanceId: instance.id, subdomain: instance.subdomain, running: instance.state === 'online', units: instance.settings?.units === 'mmol' ? 'mmol' : 'mg/dl' });
+    const rule = (r: 'low' | 'high') => {
+      const x = person.rules.find((y) => y.rule === r)!;
+      return { threshold: x.threshold, enabled: x.enabled };
+    };
+    const view = modesView(this.modesDb(), { subscriptionId: id, instanceId: instance.id, subdomain: instance.subdomain, units: person.units, timeZone: person.timeZone, low: rule('low'), high: rule('high') }, Date.now());
+    return structuredClone(view);
+  }
+
+  async getModes(subscriptionId?: string, o?: CallOptions): Promise<ModesDto> {
+    await this.gate(o);
+    const { id, instance } = this.modesPerson(subscriptionId);
+    const view = this.modesViewOf(id, instance);
+    this.persist(this.db);
+    return view;
+  }
+
+  async createMode(body: ModeInput, subscriptionId?: string): Promise<ModesDto> {
+    await this.gate();
+    this.csrfCheck();
+    const { id, instance } = this.modesPerson(subscriptionId);
+    const errors = validateModeInput(body);
+    if (errors.length) fail('validation_error', 422, 'Request validation failed', { errors });
+    const list = (this.modesDb().modes[id] ??= []);
+    if (list.length >= MODE_LIMITS.maxModes) fail('mode_limit_reached', 409, `At most ${MODE_LIMITS.maxModes} modes per person`);
+    const name = body.name.trim();
+    if (list.some((m) => m.name.toLocaleLowerCase() === name.toLocaleLowerCase())) fail('mode_name_taken', 409, 'A mode with this name already exists');
+    const at = new Date().toISOString();
+    list.push({ id: crypto.randomUUID(), name, kind: body.kind, lowThreshold: body.lowThreshold ?? null, highThreshold: body.highThreshold ?? null, snoozeMin: body.snoozeMin ?? null, createdAt: at, updatedAt: at });
+    this.persist(this.db);
+    return this.modesViewOf(id, instance);
+  }
+
+  async updateMode(modeId: string, body: ModeInput, subscriptionId?: string): Promise<ModesDto> {
+    await this.gate();
+    this.csrfCheck();
+    const { id, instance } = this.modesPerson(subscriptionId);
+    const errors = validateModeInput(body);
+    if (errors.length) fail('validation_error', 422, 'Request validation failed', { errors });
+    const list = (this.modesDb().modes[id] ??= []);
+    const mode = list.find((m) => m.id === modeId);
+    if (!mode) fail('mode_not_found', 404, 'No such mode');
+    const name = body.name.trim();
+    if (list.some((m) => m.id !== modeId && m.name.toLocaleLowerCase() === name.toLocaleLowerCase())) fail('mode_name_taken', 409, 'A mode with this name already exists');
+    // a mode in force keeps its own snapshot: only the saved mode changes
+    Object.assign(mode, { name, kind: body.kind, lowThreshold: body.lowThreshold ?? null, highThreshold: body.highThreshold ?? null, snoozeMin: body.snoozeMin ?? null, updatedAt: new Date().toISOString() });
+    this.persist(this.db);
+    return this.modesViewOf(id, instance);
+  }
+
+  async deleteMode(modeId: string, subscriptionId?: string): Promise<ModesDto> {
+    await this.gate();
+    this.csrfCheck();
+    const { id, instance } = this.modesPerson(subscriptionId);
+    const m = this.modesDb();
+    const list = (m.modes[id] ??= []);
+    if (!list.some((x) => x.id === modeId)) fail('mode_not_found', 404, 'No such mode');
+    endOpen(m, id, Date.now(), 'deleted', modeId);
+    m.modes[id] = list.filter((x) => x.id !== modeId);
+    this.persist(this.db);
+    return this.modesViewOf(id, instance);
+  }
+
+  async activateMode(modeId: string, body: ModeActivateInput, subscriptionId?: string): Promise<ModesDto> {
+    await this.gate();
+    this.csrfCheck();
+    const { id, instance } = this.modesPerson(subscriptionId);
+    const now = Date.now();
+    const end = resolveEnd(body ?? {}, now);
+    if (Array.isArray(end)) fail('validation_error', 422, 'Request validation failed', { errors: end });
+    const m = this.modesDb();
+    const mode = (m.modes[id] ??= []).find((x) => x.id === modeId);
+    if (!mode) fail('mode_not_found', 404, 'No such mode');
+    endOpen(m, id, now, 'replaced');
+    (m.activations[id] ??= []).push({
+      id: crypto.randomUUID(), modeId: mode.id, name: mode.name, kind: mode.kind, lowThreshold: mode.lowThreshold, highThreshold: mode.highThreshold, snoozeMin: mode.snoozeMin,
+      startedAt: new Date(now).toISOString(), endsAt: new Date(end.endsAt).toISOString(), openEnded: end.openEnded, startedBy: 'panel', endedAt: null, endedReason: null,
+    });
+    this.persist(this.db);
+    return this.modesViewOf(id, instance);
+  }
+
+  async deactivateMode(subscriptionId?: string): Promise<ModesDto> {
+    await this.gate();
+    this.csrfCheck();
+    const { id, instance } = this.modesPerson(subscriptionId);
+    endOpen(this.modesDb(), id, Date.now(), 'manual');
+    this.persist(this.db);
+    return this.modesViewOf(id, instance);
   }
 
   async createTelegramLink(): Promise<{ url: string; expiresAt: string }> {

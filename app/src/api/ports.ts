@@ -67,6 +67,9 @@ import type {
   AlertRecipientDto,
   AlertsDto,
   AlertsUpdate,
+  ModeActivateInput,
+  ModeInput,
+  ModesDto,
   GearDto,
   PromoCodeCreate,
   SchoolCardDto,
@@ -261,6 +264,18 @@ export interface GlucoApi {
   createTelegramLink(): Promise<{ url: string; expiresAt: string }>;
   updateAlertRecipient(id: string, body: { enabled?: boolean; name?: string }): Promise<AlertRecipientDto>;
   deleteAlertRecipient(id: string): Promise<void>;
+  /** GET /v1/me/modes – Opieka › Tryby of one person: bounds, base thresholds, presets, own modes, the mode in force (with the effective thresholds) and the history. 403 screen_not_entitled without the screen feature */
+  getModes(subscriptionId?: string, o?: CallOptions): Promise<ModesDto>;
+  /** POST /v1/me/modes – a new mode (422 validation_error with the field and range, 409 mode_name_taken, 409 mode_limit_reached); answers with the whole screen */
+  createMode(body: ModeInput, subscriptionId?: string): Promise<ModesDto>;
+  /** PUT /v1/me/modes/:id – same rules as creating; a mode already in force keeps its own snapshot */
+  updateMode(id: string, body: ModeInput, subscriptionId?: string): Promise<ModesDto>;
+  /** DELETE /v1/me/modes/:id – a mode in force ends at once (the base thresholds apply again) */
+  deleteMode(id: string, subscriptionId?: string): Promise<ModesDto>;
+  /** POST /v1/me/modes/:id/activate – one mode in force per person; `durationMin` or `endsAt`, neither = 7 days */
+  activateMode(id: string, body: ModeActivateInput, subscriptionId?: string): Promise<ModesDto>;
+  /** POST /v1/me/modes/deactivate – ends the mode in force */
+  deactivateMode(subscriptionId?: string): Promise<ModesDto>;
   /** GET /v1/me/gear – devices from Nightscout and the supplies at home of every person (Konfiguracja › Sprzęt i zapasy) */
   listGear(o?: CallOptions): Promise<GearListDto>;
   /** PUT /v1/me/gear/item – stock now (a correction) and the life of one piece */
