@@ -417,6 +417,18 @@ describe('HTTP adapter – cookie session + CSRF (openapi: gh_session httpOnly, 
       await expect(api.login({ email: 'a@b.co', password: 'x' })).rejects.toMatchObject({ problem: { status: 401 } });
       expect(seen).toBe(0);
     });
+
+    it('a dead alarm link (401 invalid_token on POST /alerts/act) does NOT sign a signed-in owner out of the UI', async () => {
+      let n = 0;
+      const { fetchImpl } = fakeFetch((c) => (c.url === '/v1/auth/csrf' ? csrfBody('x') : ++n === 1 ? json({}) : unauth401()));
+      const api = createHttpApi('', { fetchImpl });
+      await api.getMe(); // a session exists
+      await expect(api.actOnAlert({ token: 'v1.dead', action: 'ack' })).rejects.toMatchObject({ problem: { status: 401, code: 'invalid_token' } });
+      expect(seen).toBe(0);
+      // the session itself is untouched: a real 401 on an authenticated call afterwards still ends it (once)
+      await expect(api.getMe()).rejects.toMatchObject({ problem: { status: 401 } });
+      expect(seen).toBe(1);
+    });
   });
 
   it('sign-in WITH a transitional Bearer token (SESSION_BEARER_ENABLED=true): the token is neither stored, nor returned, nor sent', async () => {

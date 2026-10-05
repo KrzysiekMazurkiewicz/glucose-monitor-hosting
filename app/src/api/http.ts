@@ -126,8 +126,8 @@ export const LEGACY_TOKEN_KEY = 'gh-session-token';
 const PREFIX = '/v1';
 /** endpoints that work without a session: no CSRF token is needed (and none is fetched just for them) */
 const PUBLIC_POST = ['/signup', '/auth/login', '/auth/magic-link', '/auth/magic-link/verify', '/admin/login', '/waitlist', '/alerts/act'];
-/** a failed sign-in attempt (wrong password / TOTP, dead magic link) or a logout is not "your session expired" */
-const NOT_A_SESSION_LOSS = ['/auth/login', '/auth/magic-link/verify', '/admin/login', '/auth/logout'];
+/** a failed sign-in attempt (wrong password / TOTP, dead magic link), a logout or a dead alarm link (401 invalid_token of a signed-in owner) is not "your session expired" */
+const NOT_A_SESSION_LOSS = ['/auth/login', '/auth/magic-link/verify', '/admin/login', '/auth/logout', '/alerts/act'];
 const AUTHENTICATED_PATH = /^\/(me|admin)(\/|$|\?)/;
 
 function defaultReadCookie(name: string): string | undefined {
