@@ -1,7 +1,8 @@
 # Restore drill container (glucohost-drill). A SEPARATE project from the backup container on purpose: it has no backup disk, no stack
 # network, no docker.sock, and from secrets/ only the files it needs, read-only (the files are chosen by backend/deploy/release/10-drill.sh,
 # which writes the .env of this directory). Everything it restores lives in tmpfs, so nothing of the restored data touches the NAS disk.
-# Do not start it by hand before reading DRILL.md: the .env decides which password file is mounted (separate or shared).
+# The password is the drill's own file, secrets/restic.drill.pass (typed by hand from the password manager); the restic.pass of the backup
+# container is never mounted here. Do not start it by hand before reading DRILL.md: the .env holds the host paths of the mounted files.
 name: glucohost-drill
 services:
   drill:
@@ -21,7 +22,7 @@ services:
       - /tmp:size=64m,mode=1777
       # the sandbox: restored files, PGDATA, mongod dbpath, restic cache, the working copy of rclone.conf, logs
       - /drill:size=${DRILL_TMPFS_MB:-1024}m,mode=0700,uid=1000,gid=100
-      # scratch of the shared scripts (curl config of the ping, stderr of the tools): also tmpfs
+      # scratch of the scripts common with the backup container (curl config of the ping, stderr of the tools): also tmpfs
       - /ctl/private:size=16m,mode=0700,uid=1000,gid=100
       # the Postgres base image declares VOLUME /var/lib/postgresql/data: mounting something here stops Docker from creating an (empty) anonymous
       # volume on the NAS disk for every container. The drill never uses this path (its PGDATA is in /drill).
@@ -36,7 +37,6 @@ services:
       RESTIC_PASSWORD_FILE: /run/secrets/restic.drill.pass
       DRILL_ROOT: /drill
       DRILL_TMPFS_MB: ${DRILL_TMPFS_MB:-1024}
-      DRILL_PASSWORD_SOURCE: ${DRILL_PASSWORD_SOURCE:?DRILL_PASSWORD_SOURCE is set by 10-drill.sh (separate or shared)}
       GOGC: "50"
     volumes:
       # the manifest and the small state files of the drill (rotation, last attempt): the only writable host path
@@ -44,7 +44,7 @@ services:
         source: ${DRILL_STATE_DIR:?DRILL_STATE_DIR is set by 10-drill.sh}
         target: /ctl/state
         bind: { create_host_path: false }
-      # one password file: secrets/restic.drill.pass when it exists (separate), else secrets/restic.pass (shared)
+      # the ONE password file: secrets/restic.drill.pass (10-drill.sh refuses to deploy without it); never secrets/restic.pass
       - type: bind
         source: ${DRILL_PASS_FILE:?DRILL_PASS_FILE is set by 10-drill.sh}
         target: /run/secrets/restic.drill.pass

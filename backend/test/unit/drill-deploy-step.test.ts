@@ -38,6 +38,7 @@ case "$cmd" in
     case "$fmt" in
       *State.Health*) echo "\${STUB_HEALTH:-healthy}" ;;
       *State.Status*) echo "\${STUB_CT_STATE:-running}" ;;
+      *Source*) printf '%s\\n' "\${STUB_CT_SOURCES:-/nas/state /nas/secrets/restic.drill.pass /nas/secrets/rclone.conf /nas/secrets/hc.drill.url}" | tr ' ' '\\n' ;;
       *Mounts*) printf '%s\\n' "\${STUB_CT_MOUNTS:-/ctl/state /run/secrets/restic.drill.pass /run/secrets/rclone.conf /run/secrets/hc.drill.url}" | tr ' ' '\\n' ;;
       *Config.User*) echo "\${STUB_CT_USER:-1000:100}" ;;
       *ReadonlyRootfs*) echo "\${STUB_CT_RO:-true}" ;;
@@ -60,14 +61,14 @@ case "$cmd" in
     shift
     case "$1" in
       stat) echo "\${STUB_FS:-tmpfs}" ;;
-      test) exit "\${STUB_BACKUP_PRESENT:-0}" ;;
+      test) case "$4" in /run/secrets/restic.pass) exit "\${STUB_RESTIC_PASS_PRESENT:-0}" ;; *) exit "\${STUB_BACKUP_PRESENT:-0}" ;; esac ;;
       jq) jq -r "$3" "$STUB_MANIFEST" ;;
       sh) echo "restic 0.19.1"; echo "db version v7.0.43"; echo "v24.21.0" ;;
       /app/restore-drill-local.sh)
         if [ "\${STUB_DRILL_NOWRITE:-}" != 1 ]; then
           t="$(date -u +%FT%TZ).$RANDOM"
           jq --arg o "\${STUB_DRILL_OUTCOME:-ok}" --arg t "$t" \\
-            '.drills = ((.drills // []) + [{started_utc:$t, finished_utc:$t, outcome:$o, failure_class:(if $o == "ok" then null else "restore_error" end), duration_s:1, source:"offsite", password_source:"shared"}])' \\
+            '.drills = ((.drills // []) + [{started_utc:$t, finished_utc:$t, outcome:$o, failure_class:(if $o == "ok" then null else "restore_error" end), duration_s:1, source:"offsite", password_source:"separate"}])' \\
             "$STUB_MANIFEST" > "$STUB_MANIFEST.new" && mv "$STUB_MANIFEST.new" "$STUB_MANIFEST"
         fi ;;
     esac
@@ -89,7 +90,8 @@ interface StepLayout {
   manifest: string;
 }
 
-function stepLayout(opts: { pass?: 'separate' | 'shared' | 'both' | 'none'; hc?: boolean; rclone?: boolean } = {}): StepLayout {
+/** `drillPass`: restic.drill.pass is there (default), empty or missing. The restic.pass of the backup container is always there, as on the NAS. */
+function stepLayout(opts: { drillPass?: 'file' | 'empty' | 'none'; hc?: boolean; rclone?: boolean } = {}): StepLayout {
   const root = mkdtempSync(join(tmpdir(), 'gh-drill-step-'));
   const L: StepLayout = {
     root, bc: join(root, 'backup'), dd: join(root, 'drill-ctl'), state: join(root, 'backup-state'), secrets: join(root, 'secrets'),
@@ -99,9 +101,10 @@ function stepLayout(opts: { pass?: 'separate' | 'shared' | 'both' | 'none'; hc?:
   writeFileSync(join(L.bc, 'docker-compose.yml'), 'services: {}\n');
   writeFileSync(join(L.bc, '.env'), `BACKUP_MARKER=${CANARY}\n`, { mode: 0o600 });
   writeFileSync(join(L.bc, 'scripts', 'backup.sh'), '#!/bin/bash\n');
-  const pass = opts.pass ?? 'separate';
-  if (pass === 'separate' || pass === 'both') writeFileSync(join(L.secrets, 'restic.drill.pass'), `${CANARY}-drill\n`, { mode: 0o600 });
-  if (pass === 'shared' || pass === 'both') writeFileSync(join(L.secrets, 'restic.pass'), `${CANARY}-shared\n`, { mode: 0o600 });
+  const drillPass = opts.drillPass ?? 'file';
+  if (drillPass === 'file') writeFileSync(join(L.secrets, 'restic.drill.pass'), `${CANARY}-drill\n`, { mode: 0o600 });
+  if (drillPass === 'empty') writeFileSync(join(L.secrets, 'restic.drill.pass'), '', { mode: 0o600 });
+  writeFileSync(join(L.secrets, 'restic.pass'), `${CANARY}-backup\n`, { mode: 0o600 });
   if (opts.rclone !== false) writeFileSync(join(L.secrets, 'rclone.conf'), `[gdrive]\ntype = drive\ntoken = ${CANARY}-token\n`, { mode: 0o600 });
   if (opts.hc) writeFileSync(join(L.secrets, 'hc.drill.url'), `https://hc.example.test/ping/${CANARY}\n`, { mode: 0o600 });
   writeFileSync(L.manifest, `${JSON.stringify({ version: 1, drills: [], last_restore_test: null, components: { restore_test: { status: 'never_run', last_ok_utc: null, detail: null } } })}\n`);
@@ -224,7 +227,8 @@ describe('krok 10 (drill): źródło skryptu i warunki wstępne', () => {
     ['COPY bez plików drilla', { COPY: '__EMPTY__' }, undefined, /STOP: brak .*Dockerfile\.drill/],
     ['kontener kopii nie działa', { STUB_BCT_STATE: 'exited' }, undefined, /STOP: kontener glucohost-backup nie działa/],
     ['brak rclone.conf', {}, { rclone: false }, /STOP: brak secrets\/rclone\.conf/],
-    ['brak jakiegokolwiek hasła restic', {}, { pass: 'none' as const }, /STOP: brak secrets\/restic\.drill\.pass i secrets\/restic\.pass/],
+    ['brak restic.drill.pass (restic.pass kopii jest, ale drill go nie dostaje)', {}, { drillPass: 'none' as const }, /STOP: brak secrets\/restic\.drill\.pass \(albo pusty\).*nie kopiuj restic\.pass/],
+    ['pusty restic.drill.pass', {}, { drillPass: 'empty' as const }, /STOP: brak secrets\/restic\.drill\.pass \(albo pusty\)/],
     ['za mało miejsca dla dockera', { MIN_FREE_DOCKER_MB: '999999999' }, undefined, /STOP: za mało miejsca dla dockera/],
     ['za mało wolnej pamięci', { MIN_FREE_RAM_MB: '999999999' }, undefined, /STOP: za mało wolnej pamięci/],
   ] as Array<[string, Record<string, string>, Parameters<typeof stepLayout>[0], RegExp]>)('STOP bez żadnej zmiany: %s', (_name, env, opts, msg) => {
@@ -238,22 +242,24 @@ describe('krok 10 (drill): źródło skryptu i warunki wstępne', () => {
     expect(snapshot(L.bc)).toEqual(before.bc);
     expect(snapshot(L.secrets)).toEqual(before.sec);
     expect(out(res)).not.toContain(CANARY);
+    expect(existsSync(L.dd), 'not even an empty directory of the drill is left behind').toBe(false);
   });
 });
 
 describe('krok 10 (drill): wdrożenie', () => {
-  const ENV_KEYS = ['DRILL_STATE_DIR', 'DRILL_PASS_FILE', 'DRILL_RCLONE_CONF', 'DRILL_HC_FILE', 'DRILL_PASSWORD_SOURCE', 'DRILL_MEM', 'DRILL_TMPFS_MB'];
+  const ENV_KEYS = ['DRILL_STATE_DIR', 'DRILL_PASS_FILE', 'DRILL_RCLONE_CONF', 'DRILL_HC_FILE', 'DRILL_MEM', 'DRILL_TMPFS_MB'];
 
-  it('osobne hasło drilla: kopiuje pliki, zapisuje .env (same ścieżki, tryb 600), buduje, sprawdza obraz, uruchamia i sprawdza piaskownicę', () => {
-    const L = stepLayout({ pass: 'both', hc: true });
+  it('kopiuje pliki, zapisuje .env (same ścieżki, tryb 600), buduje, sprawdza obraz, uruchamia i sprawdza piaskownicę; hasło to restic.drill.pass, mimo że obok leży restic.pass kopii', () => {
+    const L = stepLayout({ hc: true });
+    expect(existsSync(join(L.secrets, 'restic.pass')), 'as on the NAS: the backup container has its own restic.pass next to it').toBe(true);
     const before = { bc: snapshot(L.bc), sec: snapshot(L.secrets), state: snapshot(L.state) };
     const res = deploy(L);
     expect(res.status, out(res)).toBe(0);
-    expect(res.stdout).toContain('hasło drilla: separate');
+    expect(res.stdout).toContain('hasło drilla: secrets/restic.drill.pass');
     expect(res.stdout).toContain('jest secrets/hc.drill.url');
     expect(res.stdout).toContain('=== KROK 10 ZAKOŃCZONY');
-    expect(res.stdout).toMatch(/piaskownica: tmpfs w \/drill i \/ctl\/private, brak \/backup i docker\.sock/);
-    expect(res.stdout).not.toContain('Uwaga: hasło wspólne');
+    expect(res.stdout).toMatch(/piaskownica: tmpfs w \/drill i \/ctl\/private, brak \/backup, docker\.sock i restic\.pass/);
+    expect(res.stdout).not.toMatch(/shared|wspóln/i);
     // files of the drill, with the executable bit on the scripts
     for (const f of ['Dockerfile.drill', 'docker-compose.drill.yml', '.dockerignore', 'scripts/restore-drill-local.sh', 'scripts/drill-verify.mjs', 'scripts/entrypoint.drill.sh']) {
       expect(existsSync(join(L.dd, f)), f).toBe(true);
@@ -268,7 +274,9 @@ describe('krok 10 (drill): wdrożenie', () => {
     expect(env).toContain(`DRILL_PASS_FILE=${join(L.secrets, 'restic.drill.pass')}\n`);
     expect(env).toContain(`DRILL_RCLONE_CONF=${join(L.secrets, 'rclone.conf')}\n`);
     expect(env).toContain(`DRILL_HC_FILE=${join(L.secrets, 'hc.drill.url')}\n`);
-    expect(env).toContain('DRILL_PASSWORD_SOURCE=separate\n');
+    expect(env, 'the backup container\'s password file is nowhere in what the drill is given').not.toMatch(/restic\.pass/);
+    expect(env).not.toContain('PASSWORD_SOURCE');
+    expect(readFileSync(join(L.dd, 'docker-compose.drill.yml'), 'utf8').split('\n').filter((l) => !/^\s*#/.test(l)).join('\n')).not.toMatch(/restic\.pass/);
     expect(env).toContain('DRILL_MEM=1536m\n');
     expect(env).toContain('DRILL_TMPFS_MB=1024\n');
     // nothing but the drill changed: not the backup container's directory, not secrets/, not state/
@@ -287,33 +295,30 @@ describe('krok 10 (drill): wdrożenie', () => {
     expect(out(res)).not.toContain(CANARY);
   });
 
-  it('bez restic.drill.pass: hasło wspólne (shared), z ostrzeżeniem; plik pingu zastępczy w katalogu drilla, nie w secrets/', () => {
-    const L = stepLayout({ pass: 'shared' });
+  it('bez hc.drill.url: plik pingu zastępczy leży w katalogu drilla, nie w secrets/, a secrets/ zostaje nietknięty', () => {
+    const L = stepLayout();
     const before = snapshot(L.secrets);
     const res = deploy(L);
     expect(res.status, out(res)).toBe(0);
-    expect(res.stdout).toContain('hasło drilla: shared');
-    expect(res.stdout).toContain('Uwaga: hasło wspólne z kopią (shared)');
     expect(res.stdout).toContain('brak secrets/hc.drill.url: drill nie pinguje');
     const env = readFileSync(join(L.dd, '.env'), 'utf8');
-    expect(env).toContain(`DRILL_PASS_FILE=${join(L.secrets, 'restic.pass')}\n`);
-    expect(env).toContain('DRILL_PASSWORD_SOURCE=shared\n');
+    expect(env).toContain(`DRILL_PASS_FILE=${join(L.secrets, 'restic.drill.pass')}\n`);
     expect(env).toContain(`DRILL_HC_FILE=${join(L.dd, 'hc.drill.url.empty')}\n`);
     expect(statSync(join(L.dd, 'hc.drill.url.empty')).size).toBe(0);
     expect(snapshot(L.secrets)).toEqual(before);
     expect(out(res)).not.toContain(CANARY);
   });
 
-  it('oba hasła: wygrywa restic.drill.pass; pusty restic.drill.pass nie liczy się (wtedy shared)', () => {
-    const both = stepLayout({ pass: 'both' });
-    expect(deploy(both).status).toBe(0);
-    expect(readFileSync(join(both.dd, '.env'), 'utf8')).toContain('DRILL_PASSWORD_SOURCE=separate\n');
-    const empty = stepLayout({ pass: 'both' });
-    writeFileSync(join(empty.secrets, 'restic.drill.pass'), '');
-    expect(deploy(empty).status).toBe(0);
-    const env = readFileSync(join(empty.dd, '.env'), 'utf8');
-    expect(env).toContain('DRILL_PASSWORD_SOURCE=shared\n');
-    expect(env).toContain(`DRILL_PASS_FILE=${join(empty.secrets, 'restic.pass')}\n`);
+  it('bez restic.drill.pass deploy się zatrzymuje (STOP), nawet gdy restic.pass kopii jest: nie ma już trybu wspólnego hasła, a nic nie zostaje zmienione', () => {
+    const L = stepLayout({ drillPass: 'none' });
+    const res = deploy(L);
+    expect(res.status, out(res)).toBe(1);
+    expect(res.stdout).toContain('STOP: brak secrets/restic.drill.pass');
+    expect(res.stdout).not.toContain('=== 10/2');
+    expect(res.stdout).not.toMatch(/shared|wspóln/i);
+    expect(existsSync(L.dd)).toBe(false);
+    expect(dockerChanges(L)).toEqual([]);
+    expect(out(res)).not.toContain(CANARY);
   });
 
   it('zasoby z DRILL_MEM i DRILL_TMPFS_MB trafiają do .env', () => {
@@ -344,6 +349,9 @@ describe('krok 10 (drill): wdrożenie', () => {
     ['system plików zapisywalny', { STUB_CT_RO: 'false' }, /nie jest tylko do odczytu/],
     ['/drill nie jest tmpfs', { STUB_FS: 'overlay' }, /\/drill nie jest tmpfs/],
     ['w kontenerze istnieje /backup', { STUB_BACKUP_PRESENT: '1' }, /w kontenerze istnieje \/backup/],
+    ['restic.pass kopii zamontowany w kontenerze', { STUB_CT_MOUNTS: '/ctl/state /run/secrets/restic.pass' }, /jest zamontowany restic\.pass \(ma być tylko restic\.drill\.pass\)/],
+    ['restic.pass kopii jako źródło montowania pod nazwą restic.drill.pass', { STUB_CT_SOURCES: '/nas/state /nas/secrets/restic.pass' }, /jest zamontowany restic\.pass \(ma być tylko restic\.drill\.pass\)/],
+    ['w kontenerze istnieje /run/secrets/restic.pass', { STUB_RESTIC_PASS_PRESENT: '1' }, /w kontenerze istnieje \/run\/secrets\/restic\.pass/],
   ] as Array<[string, Record<string, string>, RegExp]>)('po wdrożeniu coś nie działa (kod 2, podpowiedź cofnięcia): %s', (_name, env, msg) => {
     const L = stepLayout();
     const res = deploy(L, env);
@@ -369,6 +377,15 @@ describe('krok 10 (drill): verify, run i rollback', () => {
     expect(res.stdout).toContain('liczba prób: 1; ostatnia: ok klasa=- czas=240 s hasło=separate koniec=2026-10-05T06:04:00Z');
     expect(res.stdout).toContain('last_restore_test: ok źródło=offsite migawka=c0ffee00 instancja=deadbeef czas=240 s');
     expect(res.stdout).toContain('komponent restore_test: ok (ostatni ok: 2026-10-05T06:04:00Z)');
+    expect(dockerLog(L)).not.toMatch(/compose|docker run|exec -d/);
+  });
+
+  it('MODE=verify zgłasza restic.pass w kontenerze drilla jako błąd piaskownicy (tylko odczyt, nic nie zmienia)', () => {
+    const L = stepLayout();
+    const res = step(L, { MODE: 'verify', STUB_CT_MOUNTS: '/ctl/state /run/secrets/restic.pass' });
+    expect(res.status, out(res)).toBe(0);
+    expect(res.stdout).toContain('BŁĄD: w kontenerze drilla jest zamontowany restic.pass');
+    expect(res.stdout).toContain('UWAGA: piaskownica niezgodna z założeniami');
     expect(dockerLog(L)).not.toMatch(/compose|docker run|exec -d/);
   });
 

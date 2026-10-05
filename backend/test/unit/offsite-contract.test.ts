@@ -7,7 +7,7 @@ import { HOST_ALERT_CODES } from '../../src/backup/host-attention.js';
 import { hostBackupPanelAccepts } from '../../src/backup/host-manifest.js';
 import { listHostBackups } from '../../src/backup/host-requests.js';
 import { CANARY, SNAP_A, assertNoSecrets, layout, readManifest, run, stubLog, treeText, writeExec, type Layout } from '../helpers/backup-container.js';
-import { drillLayout, runDrill } from '../helpers/drill-container.js';
+import { drillLayout, resticCalls, runDrill } from '../helpers/drill-container.js';
 
 /*
  * Contract between the backup container and the API. The scripts (backup.sh, offsite.sh and restore-drill-local.sh) were written separately from
@@ -76,11 +76,11 @@ const snapOf = (n: number, day: number) => ({
   tags: ['daily'],
   summary: { total_bytes_processed: 10 },
 });
-/** What repository A holds, and what the retention dry run on A says B's policy keeps. */
-const setA = (L: Layout, snaps: unknown[], keep: unknown[]) => {
-  writeFileSync(join(L.stubState, 'snap-a.json'), JSON.stringify(snaps));
-  writeFileSync(join(L.stubState, 'forget-keep.json'), JSON.stringify(keep));
-};
+/** What repository A holds. */
+const setA = (L: Layout, snaps: unknown[]) => writeFileSync(join(L.stubState, 'snap-a.json'), JSON.stringify(snaps));
+/** What repository B holds: snapshots copied from A (the `original` is the id they have in A). */
+const setB = (L: Layout, originals: { snap: ReturnType<typeof snapOf>; id: string }[]) =>
+  writeFileSync(join(L.stubState, 'snap-b.json'), JSON.stringify(originals.map(({ snap, id }) => ({ ...snap, id, short_id: id.slice(0, 8), original: snap.id }))));
 
 const writeHc = (L: Layout) => writeFileSync(join(L.secrets, 'hc.copy.url'), `${HC_URL}\n`, { mode: 0o600 });
 const pings = (L: Layout) => {
@@ -335,21 +335,45 @@ describe('time and size thresholds', () => {
 });
 
 describe('the copy is off, or not supported yet', () => {
-  it('no rclone.conf: the component is disabled, the panel says "not configured", the local night stays ok', async () => {
+  it('no rclone.conf: the component is disabled, the panel says "not configured" and still knows the target (kind, label), the local night stays ok', async () => {
     await withLayout(async (L) => {
       rmSync(join(L.secrets, 'rclone.conf'));
       writeHc(L);
       const res = nightly(L);
+      // the container writes the target and nothing measured: the panel can say "Google Drive is not connected yet"
+      expect(readManifest<{ offsite: Record<string, unknown> }>(L).offsite).toEqual({
+        kind: 'rclone', label: 'Google Drive', snapshots: null, last_attempt_utc: null, last_duration_s: null, quota_used_bytes: null,
+        quota_total_bytes: null, quota_trashed_bytes: null, repo_bytes: null, failure_class: null, retention: null, since_utc: null,
+      });
       const p = await panelOf(L);
       expect(p.last_run).toMatchObject({ status: 'ok' });
       expect(comp(p, 'offsite')).toMatchObject({ status: 'disabled', last_ok_utc: null });
-      expect(p.offsite).toBeNull();
+      expect(p.offsite).toMatchObject({
+        kind: 'rclone', label: 'Google Drive', snapshots: null, last_attempt_utc: null, last_duration_s: null, quota_used_bytes: null,
+        quota_total_bytes: null, quota_trashed_bytes: null, repo_bytes: null, failure_class: null, retention: null,
+      });
       expect(p.storage).toEqual({ external_disk: 'ok', offsite: 'not_configured' });
       expect(offsiteTarget(p)).toBe('unverified');
       expect(gaps(p)).toEqual(['offsite_not_configured', 'restore_test_never_run']);
       expect(p.alerts).toEqual([]);
       expect(pings(L)).toBe(0);
       noSecretsIn(L, res, 'copy off');
+    });
+  });
+
+  it('a copy that worked and is then switched off (rclone.conf removed): kind and label stay, every number measured before is gone', async () => {
+    await withLayout(async (L) => {
+      nightly(L);
+      expect((await panelOf(L)).offsite).toMatchObject({ kind: 'rclone', label: 'Google Drive', snapshots: 1, retention: 'ok' });
+      rmSync(join(L.secrets, 'rclone.conf'));
+      sync(L);
+      const p = await panelOf(L);
+      expect(comp(p, 'offsite')).toMatchObject({ status: 'disabled', last_ok_utc: null });
+      expect(p.offsite).toMatchObject({
+        kind: 'rclone', label: 'Google Drive', snapshots: null, last_attempt_utc: null, quota_used_bytes: null, quota_total_bytes: null, repo_bytes: null, retention: null,
+      });
+      expect(gaps(p)).toEqual(['offsite_not_configured', 'restore_test_never_run']);
+      expect(p.alerts).toEqual([]);
     });
   });
 
@@ -457,13 +481,33 @@ describe('ready to restore: the container writes the night, the drill container 
     }
   });
 
-  it('without restic.drill.pass the drill says so (shared) and it stays ready; an entry without a source never counts', async () => {
-    const { D, B } = await nightThenDrill({ DRILL_PASSWORD_SOURCE: 'shared' });
+  it('the drill has a password file of its own (password_source is always "separate"); without it the drill reads nothing, claims nothing and readiness stays as it was', async () => {
+    const { D, B } = await nightThenDrill();
     try {
       const p = await panelOf(D);
-      expect(p.last_restore_test).toMatchObject({ outcome: 'ok', source: 'offsite', password_source: 'shared' });
+      expect(p.last_restore_test).toMatchObject({ outcome: 'ok', source: 'offsite', password_source: 'separate' });
       expect(p.disasterRecovery.ready).toBe(true);
 
+      // the file is gone (deleted, or never typed in): not_configured, not a single call on the copy, and no result of its own
+      rmSync(join(D.secrets, 'restic.drill.pass'));
+      const calls = resticCalls(D).length;
+      const res = runDrill(D);
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(2);
+      expect(resticCalls(D)).toHaveLength(calls);
+      const after = await panelOf(D);
+      expect(after.disasterRecovery.ready).toBe(true);
+      expect(after.last_restore_test).toMatchObject({
+        outcome: 'ok', password_source: 'separate', last_attempt: { outcome: 'inconclusive', failure_class: 'not_configured' },
+      });
+    } finally {
+      cleanup(D, B);
+    }
+  });
+
+  it('a restore result without a source never counts as ready', async () => {
+    const { D, B } = await nightThenDrill();
+    try {
+      expect((await panelOf(D)).disasterRecovery.ready).toBe(true);
       patchManifest(D, (m) => {
         const r = m.last_restore_test as Record<string, unknown>;
         delete r.source;
@@ -544,23 +588,35 @@ describe('ready to restore: the container writes the night, the drill container 
   });
 });
 
-describe('what the panel shows for the snapshots B does not keep', () => {
-  it('only the snapshots B\'s policy keeps have an off-device target; the others are not "partial" because of it', async () => {
+describe('what the panel shows for the snapshots B lacks', () => {
+  it('after a copy every snapshot of A has an off-device target (B keeps more than A, so none is left out)', async () => {
     await withLayout(async (L) => {
       const all = [1, 2, 3, 4, 5].map((n) => snapOf(n, 6 - n));
-      setA(L, all, all.slice(0, 3));
+      setA(L, all);
       sync(L);
       const p = await panelOf(L);
       expect(p.backups.map((b) => b.id)).toEqual(all.map((s) => s.short_id));
+      expect(p.backups.map((b) => b.targets.map((t) => `${t.name}:${t.status}`))).toEqual(all.map(() => ['external_disk:ok', 'offsite:ok']));
+      expect(p.backups.map((b) => b.status)).toEqual(all.map(() => 'ok'));
+      expect(p.offsite).toMatchObject({ snapshots: 5 });
+    });
+  });
+
+  it('a snapshot B lacks is shown as missing (the backup is partial), never hidden: the Drive refuses and only the older ones are in B', async () => {
+    await withLayout(async (L) => {
+      const all = [1, 2, 3].map((n) => snapOf(n, 4 - n));
+      setA(L, all);
+      setB(L, [{ snap: all[1]!, id: 'a'.repeat(64) }, { snap: all[2]!, id: 'b'.repeat(64) }]);
+      sync(L, { STUB_COPY_FAIL: 'net' });
+      const p = await panelOf(L);
       expect(p.backups.map((b) => b.targets.map((t) => `${t.name}:${t.status}`))).toEqual([
+        ['external_disk:ok', 'offsite:missing'],
         ['external_disk:ok', 'offsite:ok'],
         ['external_disk:ok', 'offsite:ok'],
-        ['external_disk:ok', 'offsite:ok'],
-        ['external_disk:ok'],
-        ['external_disk:ok'],
       ]);
-      expect(p.backups.map((b) => b.status)).toEqual(['ok', 'ok', 'ok', 'ok', 'ok']);
-      expect(p.offsite).toMatchObject({ snapshots: 3 });
+      expect(p.backups.map((b) => b.status)).toEqual(['partial', 'ok', 'ok']);
+      expect(comp(p, 'offsite')).toMatchObject({ status: 'error' });
+      expect(p.offsite).toMatchObject({ failure_class: 'network' });
     });
   });
 });

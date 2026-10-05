@@ -7,6 +7,10 @@ export APP_DIR
 # shellcheck source=drill-lib.sh
 . "$APP_DIR/drill-lib.sh"
 export LOG_TAG=drill-entrypoint
+if ! drill_password_isolated; then
+  log "FATAL: the drill container must have its own restic.drill.pass and never the restic.pass of the backup container - refusing to start"
+  exit 1
+fi
 if ! file_secret_present "$DRILL_PASS_FILE"; then
   log "FATAL: the restic password file is missing or empty - the drill does not start"
   exit 1

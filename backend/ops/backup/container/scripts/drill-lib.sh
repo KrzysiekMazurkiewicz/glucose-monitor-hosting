@@ -14,16 +14,22 @@ DRILL_MIN_MEM_MB=${DRILL_MIN_MEM_MB:-1200}             # MemAvailable below this
 DRILL_PICK_KEEP=${DRILL_PICK_KEEP:-8}                  # how many recent picks are skipped when choosing the instance
 DRILL_MONGO_PORT=${DRILL_MONGO_PORT:-27018}
 DRILL_FORBID_DIR=${DRILL_FORBID_DIR:-/backup}          # the backup disk must never be visible in this container
-DRILL_PASS_FILE=$RESTIC_PASSWORD_FILE                  # common.sh always sets it; the compose file points it at the one password file mounted (separate or shared)
+DRILL_PASS_FILE=$RESTIC_PASSWORD_FILE                  # common.sh always sets it; the compose file points it at secrets/restic.drill.pass, the only password file here
 DRILL_RUN=$DRILL_ROOT/run                              # everything of one run lives here, so a single rm -rf cleans it
 DRILL_CACHE=$DRILL_RUN/cache
 DRILL_RCLONE_CONF=$DRILL_RUN/rclone.conf
 DRILL_PG_DIR=""
 DRILL_MONGOD_PID=""
-case "${DRILL_PASSWORD_SOURCE:-shared}" in
-  separate) DRILL_PASSWORD_SOURCE=separate ;;
-  *) DRILL_PASSWORD_SOURCE=shared ;;                   # unknown or unset: assume the shared password (no proof that the manager's works)
-esac
+# Where the password comes from, as the API knows it: always the drill's own file (typed by hand from the password manager, never a copy of
+# the backup container's restic.pass), so a good drill proves that the password of the manager opens the copy. Set here, never read from the
+# environment: nothing outside can claim another source.
+DRILL_PASSWORD_SOURCE=separate
+
+# Fail closed, like the backup disk: the password file in use must be the drill's own restic.drill.pass, and the restic.pass of the backup
+# container must not be visible in the secrets directory at all.
+drill_password_isolated() {
+  [ "${DRILL_PASS_FILE##*/}" = restic.drill.pass ] && [ ! -e "$SECRETS/restic.pass" ]
+}
 
 # Same quirks as restore-test.sh: a plain `grep -q` on the right side of a pipe would turn into SIGPIPE under pipefail.
 drill_fs_type() { stat -f -c %T "$1" 2>/dev/null || echo unknown; }

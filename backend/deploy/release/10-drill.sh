@@ -2,11 +2,12 @@
 # i sprawdza, że da się z niej postawić dane (Postgres, jedna instancja Nightscout, odszyfrowanie sekretów). Wynik trafia do manifestu kopii.
 # Krok NIE rusza kontenera kopii `glucohost-backup` (jego obrazu, compose, .env, secrets/ ani danych), ani żadnego innego kontenera. Drill dostaje
 # własny katalog compose obok katalogu kontenera kopii (DD, domyślnie `drill-ctl`), własną sieć z wyjściem na internet i z secrets/ tylko pliki
-# potrzebne do odczytu (hasło restic, rclone.conf, adres pingu), wszystkie tylko do odczytu. Nie czyta ani nie wypisuje wartości sekretów:
+# potrzebne do odczytu (restic.drill.pass, rclone.conf, adres pingu), wszystkie tylko do odczytu. Nie czyta ani nie wypisuje wartości sekretów:
 # sprawdza wyłącznie, czy pliki istnieją i nie są puste.
 #
-# Hasło drilla: gdy istnieje secrets/restic.drill.pass, kontener dostaje je (password_source=separate: dowód, że hasło z menedżera haseł działa);
-# gdy go nie ma, dostaje secrets/restic.pass (password_source=shared: drill działa, ale niczego nie dowodzi o haśle z menedżera).
+# Hasło drilla: WYMAGANY jest secrets/restic.drill.pass, wpisany ręcznie z menedżera haseł (0600). Kontener dostaje tylko ten plik, nigdy
+# secrets/restic.pass, więc udany drill dowodzi, że hasło z menedżera otwiera kopię (password_source=separate). Bez tego pliku (albo gdy jest
+# pusty) krok kończy się STOP i niczego nie zmienia.
 #
 # Tryby (MODE):
 #   deploy    (domyślny) sprawdzenia, kopia plików drilla do DD, budowa obrazu, kontrola obrazu, uruchomienie, kontrola piaskownicy.
@@ -68,13 +69,17 @@ check_sandbox() {
   mounts=$(ct_fmt '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}')
   if printf '%s\n' "$mounts" | grep -qE '^/backup$|docker\.sock'; then say "BŁĄD: kontener drilla widzi dysk kopii albo docker.sock"; bad=1; fi
   if printf '%s\n' "$mounts" | grep -qE '^/run/secrets$'; then say "BŁĄD: cały katalog secrets/ jest zamontowany (mają być tylko trzy pliki)"; bad=1; fi
+  # restic.pass (hasło kopii) nie może być w kontenerze drilla: ani jako cel montowania, ani jako źródło pod inną nazwą
+  srcs=$(ct_fmt '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}')
+  if printf '%s\n%s\n' "$mounts" "$srcs" | grep -qE '(^|/)restic\.pass$'; then say "BŁĄD: w kontenerze drilla jest zamontowany restic.pass (ma być tylko restic.drill.pass)"; bad=1; fi
   [ "$(ct_fmt '{{.Config.User}}')" = "1000:100" ] || { say "BŁĄD: kontener nie działa jako 1000:100"; bad=1; }
   [ "$(ct_fmt '{{.HostConfig.ReadonlyRootfs}}')" = true ] || { say "BŁĄD: system plików kontenera nie jest tylko do odczytu"; bad=1; }
   for d in /drill /ctl/private; do
     [ "$(docker exec "$CT" stat -f -c %T "$d" 2>/dev/null)" = tmpfs ] || { say "BŁĄD: $d nie jest tmpfs"; bad=1; }
   done
   docker exec "$CT" test ! -e /backup || { say "BŁĄD: w kontenerze istnieje /backup"; bad=1; }
-  [ "$bad" -eq 0 ] && say "piaskownica: tmpfs w /drill i /ctl/private, brak /backup i docker.sock, użytkownik 1000:100, system plików tylko do odczytu"
+  docker exec "$CT" test ! -e /run/secrets/restic.pass || { say "BŁĄD: w kontenerze istnieje /run/secrets/restic.pass"; bad=1; }
+  [ "$bad" -eq 0 ] && say "piaskownica: tmpfs w /drill i /ctl/private, brak /backup, docker.sock i restic.pass, użytkownik 1000:100, system plików tylko do odczytu"
   return "$bad"
 }
 
@@ -85,16 +90,15 @@ show_last() {
   mf '(.components.restore_test // {}) | "komponent restore_test: \(.status // "-") (ostatni ok: \(.last_ok_utc // "-"))"'
 }
 
-# Ścieżki hosta ustalone z działającego kontenera kopii (bez czytania .env i bez zgadywania) oraz wybór pliku hasła. Ustawia zmienne globalne.
+# Ścieżki hosta ustalone z działającego kontenera kopii (bez czytania .env i bez zgadywania) oraz plik hasła drilla. Ustawia zmienne globalne.
 discover() {
   state_src=$(bct_fmt '{{range .Mounts}}{{if eq .Destination "/ctl/state"}}{{.Source}}{{end}}{{end}}')
   sec_src=$(bct_fmt '{{range .Mounts}}{{if eq .Destination "/run/secrets"}}{{.Source}}{{end}}{{end}}')
   [ -n "$state_src" ] && [ -d "$state_src" ] || stop "nie ustalono katalogu state/ kontenera kopii (z montowań $BCT)"
   [ -n "$sec_src" ] && [ -d "$sec_src" ] || stop "nie ustalono katalogu secrets/ kontenera kopii (z montowań $BCT)"
   [ -s "$sec_src/rclone.conf" ] || stop "brak secrets/rclone.conf (albo pusty): bez niego nie ma kopii poza urządzeniem, więc nie ma czego sprawdzać"
-  if [ -s "$sec_src/restic.drill.pass" ]; then pass_file="$sec_src/restic.drill.pass"; pass_source=separate
-  elif [ -s "$sec_src/restic.pass" ]; then pass_file="$sec_src/restic.pass"; pass_source=shared
-  else stop "brak secrets/restic.drill.pass i secrets/restic.pass (albo puste)"; fi
+  [ -s "$sec_src/restic.drill.pass" ] || stop "brak secrets/restic.drill.pass (albo pusty): utwórz go (tryb 0600) i wpisz ręcznie hasło restic z menedżera haseł; nie kopiuj restic.pass, drill nie dostaje restic.pass"
+  pass_file="$sec_src/restic.drill.pass"
   if [ -s "$sec_src/hc.drill.url" ]; then hc_file="$sec_src/hc.drill.url"; else hc_file="$DD/hc.drill.url.empty"; fi
 }
 
@@ -106,7 +110,6 @@ write_env() {
     printf 'DRILL_PASS_FILE=%s\n' "$pass_file"
     printf 'DRILL_RCLONE_CONF=%s\n' "$sec_src/rclone.conf"
     printf 'DRILL_HC_FILE=%s\n' "$hc_file"
-    printf 'DRILL_PASSWORD_SOURCE=%s\n' "$pass_source"
     printf 'DRILL_MEM=%s\n' "${DRILL_MEM:-1536m}"
     printf 'DRILL_TMPFS_MB=%s\n' "${DRILL_TMPFS_MB:-1024}"
   } > "$DD/.env.tmp" && mv -f "$DD/.env.tmp" "$DD/.env"
@@ -139,9 +142,9 @@ deploy() {
   say "wolne miejsce dla dockera: ${fd_mb} MB (minimum ${MIN_FREE_DOCKER_MB:-3000}); wolna pamięć: ${fr_mb} MB (minimum ${MIN_FREE_RAM_MB:-2560})"
   [ "${fd_mb:-0}" -ge "${MIN_FREE_DOCKER_MB:-3000}" ] || stop "za mało miejsca dla dockera ($drd): budowa obrazu drilla potrzebuje ok. 2 GB."
   [ "${fr_mb:-0}" -ge "${MIN_FREE_RAM_MB:-2560}" ] || stop "za mało wolnej pamięci: drill dostaje ${DRILL_MEM:-1536m}, a reszta ma dalej obsługiwać produkcję."
+  discover   # przed mkdir: STOP z powodu sekretów (rclone.conf, restic.drill.pass) nie zostawia po sobie nawet pustego katalogu drilla
   mkdir -p "$DD" || stop "nie można utworzyć $DD"
-  discover
-  say "hasło drilla: $pass_source ($([ "$pass_source" = separate ] && echo 'restic.drill.pass: dowód, że hasło z menedżera działa' || echo 'restic.pass: drill działa, ale niczego nie dowodzi o haśle z menedżera'))"
+  say "hasło drilla: secrets/restic.drill.pass (osobny plik wpisany z menedżera haseł; kontener nie dostaje restic.pass, więc udany drill dowodzi, że hasło z menedżera działa)"
   say "ping healthchecks: $([ "$hc_file" = "$sec_src/hc.drill.url" ] && echo 'jest secrets/hc.drill.url' || echo 'brak secrets/hc.drill.url: drill nie pinguje (pusty plik zastępczy)')"
   if [ "$hc_file" != "$sec_src/hc.drill.url" ]; then : > "$hc_file" || stop "nie można utworzyć pliku zastępczego $hc_file"; fi
 
@@ -176,7 +179,6 @@ deploy() {
   say "kontener: $(ct_state) / $(ct_health), obraz $(ct_fmt '{{.Config.Image}}')"
   say "=== KROK 10 ZAKOŃCZONY"
   say "Pierwszy drill ręcznie (po kilku minutach, poza oknem 00:50-01:30): MODE=run. Potem co noc o 06:00 drill biegnie sam, gdy jest należny (--if-due)."
-  [ "$pass_source" = shared ] && say "Uwaga: hasło wspólne z kopią (shared). Żeby drill dowodził, że hasło z menedżera działa, dodaj secrets/restic.drill.pass i wykonaj deploy ponownie."
   say "cofnięcie: ssh krzymaz@ADRES \"MODE=rollback sh -s\" < backend/deploy/release/10-drill.sh"
   exit 0
 }

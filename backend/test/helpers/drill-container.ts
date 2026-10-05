@@ -311,7 +311,6 @@ export function drillExtra(L: DrillLayout, extra: Record<string, string> = {}): 
     DRILL_FORBID_DIR: join(L.root, 'no-backup-disk'),
     DRILL_FS_CHECK: '0',
     DRILL_MEM_AVAILABLE_MB: '4000',
-    DRILL_PASSWORD_SOURCE: 'separate',
     // paths INSIDE the snapshot (the drill container has neither directory)
     SRC_GH: '/src/gh',
     SRC_VAULT: '/src/vault',

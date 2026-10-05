@@ -96,7 +96,7 @@ case "$cmd" in
     if [ \${#ids[@]} -eq 0 ]; then
       jq --arg nid "${SNAP_B}" 'map(.original = .id | .id = $nid | .short_id = ($nid[0:8]))' "$STUB_STATE/snap-a.json" > "$STUB_STATE/snap-b.json"
     else
-      # selective copy (explicit snapshot ids): only those are added to B, the already copied ones stay (restic skips them)
+      # explicit snapshot ids (what B lacks): only those are added to B, the already copied ones stay (restic skips them)
       sel=$(printf '%s\\n' "\${ids[@]}" | jq -R . | jq -s .)
       old='[]'; [ -f "$STUB_STATE/snap-b.json" ] && old=$(cat "$STUB_STATE/snap-b.json")
       jq --argjson sel "$sel" --argjson old "$old" --arg nid "${SNAP_B}" \\
@@ -118,14 +118,6 @@ case "$cmd" in
     jq -n --argjson size "\${STUB_STATS_BYTES:-4096}" '{total_size:$size, total_uncompressed_size:($size*2), compression_ratio:2, total_blob_count:10, snapshots_count:1}'
     exit 0 ;;
   forget)
-    # dry run with --json: the groups restic would print; "keep" defaults to every snapshot of the repository, forget-keep.json overrides it
-    if [[ "$*" == *--dry-run* && "$*" == *--json* ]]; then
-      if [[ "$repo" == rclone:* || "$repo" == s3:* ]]; then src="$STUB_STATE/snap-b.json"; else src="$STUB_STATE/snap-a.json"; fi
-      if [ -f "$STUB_STATE/forget-keep.json" ]; then keep=$(cat "$STUB_STATE/forget-keep.json")
-      elif [ -f "$src" ]; then keep=$(cat "$src"); else keep='[]'; fi
-      jq -n --argjson keep "$keep" '[{host:"glucohost-backup", paths:null, tags:null, keep:$keep, remove:[], reasons:[]}]'
-      exit 0
-    fi
     if [[ "$*" == *--keep-daily* ]]; then exit 0; fi
     if [ -n "$forget_id" ]; then
       for f in snap-a.json snap-b.json; do
