@@ -457,6 +457,51 @@ describe('glucose: incremental Nightscout fetch (GL1)', () => {
     expect(fallbacks.some((f) => f.over_limit === 1)).toBe(true);
   });
 
+  it('loop with reading therapy switched off (temp basals give no markers), last meal 20 h ago: 3 requests per tick, no full-window fallbacks, snapshot = full fetch', async () => {
+    const { hh, ns, people: [a, b] } = await setup(2);
+    const both = [a!.subdomain, b!.subdomain];
+    for (const p of [a!, b!]) await hh.ctx.db.query('INSERT INTO instance_prefs(instance_id, read_therapy) VALUES ($1, false) ON CONFLICT (instance_id) DO UPDATE SET read_therapy=false', [p.instanceId]);
+    const lines: Record<string, any>[] = [];
+    hh.ctx.log = { ...hh.ctx.log, info: (obj: any, msg?: string) => { if (msg === 'glucose poll: nightscout requests') lines.push(obj); } };
+    const t0 = hh.clock.now().getTime();
+    for (let t = t0 - DAY + MIN; t <= t0 - MIN; t += 5 * MIN) for (const s of both) ns.addEntry(s, { sgv: 140, date: t, dateString: iso(t), direction: 'Flat' });
+    for (const s of both) ns.addTreatment(s, { eventType: 'Meal Bolus', carbs: 40, insulin: 4, created_at: iso(t0 - 20 * 60 * MIN) });
+    for (let t = t0 - DAY + 90_000; t <= t0 - MIN; t += 5 * MIN) for (const s of both) ns.addTreatment(s, { eventType: 'Temp Basal', absolute: 0.8, duration: 30, created_at: iso(t) });
+    await tick(hh, null, [b!.instanceId], 0);
+    const mark = ns.calls.length;
+    for (let m = 1; m <= 10; m++) {
+      const now = hh.clock.now().getTime() + MIN;
+      if (m % 5 === 0) for (const s of both) ns.addTreatment(s, { eventType: 'Temp Basal', absolute: 0.9, duration: 30, created_at: iso(now - 20_000) });
+      await tick(hh, null, [b!.instanceId]);
+      expect(await snapshot(hh, a!.instanceId), `minute ${m}`).toEqual(await snapshot(hh, b!.instanceId));
+    }
+    // 10 ticks × (readings + treatments + devicestatus); before: the boundary stayed at the meal and every tick saturated (+1 full)
+    expect(callsOf(ns, a!.subdomain, mark).map(kindOf)).toEqual(Array.from({ length: 10 }, () => ['incremental', 'incremental', 'devicestatus']).flat());
+    expect(lines.slice(1).map((l) => l.fallbacks)).toEqual(Array.from({ length: 10 }, () => ({})));
+  });
+
+  it('notes with an emoji cut at 120 units and a lone surrogate arrive incrementally: snapshot written, = full fetch, the next tick stays incremental (hotfix P1)', async () => {
+    const { hh, ns, people: [a, b] } = await setup(2);
+    const phone = new Phone(ns, [a!.subdomain, b!.subdomain], hh.clock.now().getTime());
+    await tick(hh, phone, [b!.instanceId], 0);
+    await tick(hh, phone, [b!.instanceId]);
+    const now = hh.clock.now().getTime();
+    phone.treatment({ eventType: 'Note', notes: `${'x'.repeat(119)}🍕 pizza`, created_at: iso(now - 30_000) });
+    phone.treatment({ eventType: 'Note', notes: `broken uploader ${String.fromCharCode(0xd83c)} here`, created_at: iso(now - 10_000) }); // a lone high surrogate
+    const kinds = (from: number) => callsOf(ns, a!.subdomain, from).map(kindOf).filter((k) => k !== 'other');
+    let mark = ns.calls.length;
+    expect((await tick(hh, phone, [b!.instanceId])).polled).toBe(2);
+    expect(kinds(mark)).toEqual(['incremental', 'incremental', 'devicestatus']);
+    const notes = ((await snapshot(hh, a!.instanceId)).treatments as { kind: string; text?: string }[]).filter((x) => x.kind === 'note').map((x) => x.text);
+    expect(notes).toEqual(['x'.repeat(119), `broken uploader ${String.fromCharCode(0xfffd)} here`]);
+    expect(await snapshot(hh, a!.instanceId)).toEqual(await snapshot(hh, b!.instanceId));
+    expect(await archive(hh, a!.instanceId)).toEqual(await archive(hh, b!.instanceId));
+    // the stored snapshot is exactly what this process wrote (digest over the clipped text) ⇒ no full-window fallback next tick
+    mark = ns.calls.length;
+    await tick(hh, phone, [b!.instanceId]);
+    expect(kinds(mark)).toEqual(['incremental', 'incremental', 'devicestatus']);
+  });
+
   it('a reading dated in the future (phone clock ahead) does not hide the next readings', async () => {
     const { hh, ns, people: [a, b] } = await setup(2);
     const phone = new Phone(ns, [a!.subdomain, b!.subdomain], hh.clock.now().getTime());
@@ -536,5 +581,42 @@ describe('glucose: incremental Nightscout fetch (GL1)', () => {
     expect(after.requests).toBe(before.requests);
     // … but the full window (the expensive part) runs once instead of 60 times per instance, and Nightscout returns far fewer documents
     expect(after.docs).toBeLessThan(before.docs / 5);
+  });
+
+  it('documents before / after for clients older than 14 days (the 14-day statistics every 30 min stay as they are): steady state, 2 instances × 60 ticks', async () => {
+    const run = async (incremental: boolean) => {
+      const { hh, ns, people } = await setup(2);
+      const both = people.map((p) => p.subdomain);
+      const t0 = hh.clock.now().getTime();
+      await hh.ctx.db.query('UPDATE instances SET created_at=$2 WHERE id = ANY($1::uuid[])', [people.map((p) => p.instanceId), new Date(t0 - 30 * DAY)]);
+      for (let t = t0 - 15 * DAY; t <= t0 - MIN; t += 5 * MIN) for (const s of both) ns.addEntry(s, { sgv: 140, date: t, dateString: iso(t), direction: 'Flat' });
+      for (let t = t0 - 2 * DAY; t <= t0 - MIN; t += 10 * MIN) for (const s of both) ns.addTreatment(s, { eventType: 'Temp Basal', absolute: 0.8, duration: 30, created_at: iso(t) });
+      const sum: Record<string, number> = { requests: 0, full: 0, incremental: 0, stats: 0, docs: 0 };
+      let steady = false;
+      hh.ctx.log = { ...hh.ctx.log, info: (obj: any, msg?: string) => { if (steady && msg === 'glucose poll: nightscout requests') for (const k of Object.keys(sum)) sum[k]! += obj[k]; } };
+      let next = Math.floor((t0 - MIN) / (5 * MIN)) * 5 * MIN + 5 * MIN;
+      for (let m = 0; m <= 60; m++) {
+        steady = m >= 1; // without the first tick (90-day archive backfill); ticks 1..60 hold one hourly full window and two 14-day statistics
+        hh.clock.advance(m === 0 ? 0 : MIN);
+        const now = hh.clock.now().getTime();
+        for (; next <= now - 20_000; next += 5 * MIN) {
+          for (const s of both) {
+            ns.addEntry(s, { sgv: 141, date: next, dateString: iso(next), direction: 'Flat' });
+            ns.addDeviceStatus(s, { created_at: iso(next), uploader: { battery: 70 } });
+          }
+        }
+        if (m % 10 === 0) for (const s of both) ns.addTreatment(s, { eventType: 'Temp Basal', absolute: 0.9, duration: 30, created_at: iso(now - 5_000) });
+        if (!incremental) forgetPollMemory();
+        expect((await pollGlucose(hh.ctx)).polled).toBe(2);
+      }
+      await hh.close();
+      h = undefined;
+      return sum;
+    };
+    const before = await run(false);
+    const after = await run(true);
+    console.log('GL1 documents, clients older than 14 days (2 instances × 60 ticks)', JSON.stringify({ before, after, change: `${Math.round((after.docs / before.docs - 1) * 100)}%` }));
+    expect(after.requests).toBe(before.requests);
+    expect(after.docs).toBeLessThan(before.docs / 2);
   });
 });

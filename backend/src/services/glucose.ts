@@ -46,6 +46,28 @@ const time = (v: unknown): number | null => {
 };
 const round1 = (n: number) => Math.round(n * 10) / 10;
 
+/**
+ * Samotny surogat UTF-16 (emoji przecięte na pół albo zepsuty uploader): JSON.stringify zapisuje go jako `\udXXX`, a Postgres odrzuca taki tekst
+ * w jsonb („invalid input syntax for type json”). W migawce to oznacza błąd zapisu w każdym ticku: zamrożona migawka, fałszywy „brak danych”
+ * i nieoceniane niskie cukry, dopóki wpis jest w oknie 24 h.
+ */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/** tekst z Nightscouta: najwyżej `max` jednostek UTF-16 bez przecinania znaku na pół, samotne surogaty zamienione na U+FFFD */
+export function clipText(s: string, max: number): string {
+  let t = s.replace(LONE_SURROGATE, '\uFFFD');
+  if (t.length > max) {
+    t = t.slice(0, max);
+    if (/[\uD800-\uDBFF]$/.test(t)) t = t.slice(0, -1);
+  }
+  return t;
+}
+
+/** JSON do kolumn jsonb z danymi z Nightscouta: każdy tekst poprawny (bez samotnych surogatów), poza tym bajt w bajt jak JSON.stringify */
+export function jsonbText(v: unknown): string {
+  return JSON.stringify(v, (_k, x: unknown) => (typeof x === 'string' ? x.replace(LONE_SURROGATE, '\uFFFD') : x));
+}
+
 /** entries (sgv) → odczyty rosnąco, bez duplikatów czasu i wartości spoza 20–600 mg/dL */
 export function buildReadings(entries: unknown): Reading[] {
   if (!Array.isArray(entries)) return [];
@@ -84,7 +106,7 @@ export function buildTreatments(raw: unknown): Treatment[] {
     if (carbs && carbs > 0) out.push({ at, kind: 'meal', carbs: Math.round(carbs) });
     if (insulin && insulin > 0) out.push({ at, kind: 'insulin', insulin: round1(insulin) });
     if (/exercise|activity/i.test(type)) out.push({ at, kind: 'activity', ...(num(r.duration) ? { minutes: Math.round(num(r.duration)!) } : {}) });
-    else if (/^(note|announcement)$/i.test(type) && typeof r.notes === 'string' && r.notes.trim()) out.push({ at, kind: 'note', text: r.notes.trim().slice(0, 120) });
+    else if (/^(note|announcement)$/i.test(type) && typeof r.notes === 'string' && r.notes.trim()) out.push({ at, kind: 'note', text: clipText(r.notes.trim(), 120) });
   }
   return out.sort((a, b) => a.at - b.at);
 }
@@ -157,7 +179,7 @@ export function buildProfile(raw: unknown): TherapyProfile | null {
   const basal = blocks(p.basal);
   if (!basal.length) return null;
   return {
-    name: String(name).slice(0, 60),
+    name: clipText(String(name), 60),
     units: mmol ? 'mmol' : 'mg/dl',
     timezone: typeof p.timezone === 'string' ? p.timezone : null,
     dia: num(p.dia),
@@ -510,6 +532,17 @@ function rawProblem(raw: unknown, count: number, from: number, timeOf: (d: unkno
   return null;
 }
 
+/** najnowszy czas dokumentu w odpowiedzi Nightscouta (null: brak dokumentów z czasem albo odpowiedź nie jest listą) */
+export function newestDocTime(raw: unknown, timeOf: (d: unknown) => number | null): number | null {
+  if (!Array.isArray(raw)) return null;
+  let max: number | null = null;
+  for (const d of raw) {
+    const t = timeOf(d);
+    if (t !== null && (max === null || t > max)) max = t;
+  }
+  return max;
+}
+
 /** czy każdy element `need` (z krotnością) jest w `have` – po kluczu */
 function containsAll<T>(have: T[], need: T[], key: (x: T) => string): boolean {
   const left = new Map<string, number>();
@@ -530,6 +563,8 @@ const tempBasalKey = (x: TempBasal) => JSON.stringify([x.at, x.rate, x.minutes])
  * okna od `since` – albo powód pełnego okna (IncrementResult). `limit` = limit pełnego pobrania: więcej odczytów ⇒ over_limit.
  * Nie przycinamy do najnowszych `limit`: pełne pobranie bierze najnowsze `limit` DOKUMENTÓW, a nie każdy dokument daje odczyt
  * (wartość spoza 20–600, ta sama milisekunda), więc tylko ono daje pewnie tę samą listę; potem strumień i tak jest „gęsty”.
+ * Zostaje luka: strumień z dokumentami bez odczytu, który między pełnymi oknami przekroczy 400 dokumentów na dobę, mając
+ * najwyżej 400 odczytów – do pełnego okna co godzinę może mieć na lewym brzegu wykresu odczyty, których pełne już nie odda.
  */
 export function incrementReadings(prev: Reading[], raw: unknown, o: { from: number; since: number; count: number; limit?: number }): IncrementResult<Reading[]> {
   const problem = rawProblem(raw, o.count, o.from, entryTime);
@@ -579,9 +614,14 @@ interface PollRow {
  * a pełne okno danego strumienia było mniej niż godzinę temu i nie było „gęste”. Restart procesu = pusta pamięć = pełne okno
  * przy pierwszym ticku. `dense`: pełne okno przyszło z pełnym limitem (400 odczytów / 300 wpisów na dobę – np. CGM co minutę,
  * AAPS z SMB) – wtedy pełne pobranie samo jest ucięte do najnowszych N, a scalanie dałoby więcej niż ono; taki strumień zostaje
- * przy pełnym oknie co tick (jak przed zmianą).
+ * przy pełnym oknie co tick (jak przed zmianą). `rawNewest` (tylko wpisy): czas najnowszego surowego dokumentu z ostatniej
+ * odpowiedzi, która była pełną prawdą o swoim przedziale – także bez znacznika (baza tymczasowa przy wyłączonym pobieraniu terapii,
+ * BG Check, wpis z dziennika GlucareHub). Granica wpisów bierze późniejszy z niego i najnowszego znacznika; bez tego u osoby
+ * z pętlą i wyłączonym pobieraniem terapii granica stała na ostatnim posiłku, a każde przyrostowe przynosiło setki baz (`count`
+ * ⇒ dodatkowe pełne okno w każdym ticku, 4 żądania zamiast 3). Dokumenty między znacznikiem a `rawNewest` nie dają znaczników,
+ * więc nic nie ginie; ich późniejsze edycje są w 3 h patrzenia wstecz albo czekają na pełne okno jak każda starsza edycja.
  */
-interface StreamMemory { fullAt: number; dense: boolean }
+interface StreamMemory { fullAt: number; dense: boolean; rawNewest?: number | null }
 interface PollMemory { writtenAt: number; digest: string; readTherapy: boolean; entries: StreamMemory; treatments: StreamMemory }
 const pollMemory = new Map<string, PollMemory>();
 
@@ -612,10 +652,8 @@ function planFetch(row: PollRow, nowMs: number, since: number): { base: WindowLi
   const base = readWindowLists(row.data);
   if (!base || windowDigest(base) !== mem.digest) return full;
   const fresh = (s: StreamMemory) => !s.dense && nowMs >= s.fullAt && nowMs - s.fullAt < FULL_EVERY_MS;
-  // granica wpisów = najnowszy ZNACZNIK z migawki; dokumenty bez znacznika po nim (bazy tymczasowe przy wyłączonym pobieraniu
-  // terapii, BG Check, wpisy z dziennika GlucareHub) wracają co tick – nieszkodliwe (scalanie przedziałami), a gdy jest ich
-  // `count` lub więcej, tick bierze pełne okno
-  const newestTreatment = Math.max(base.treatments.at(-1)?.at ?? -Infinity, base.tempBasals.at(-1)?.at ?? -Infinity);
+  // granica wpisów = najnowszy znacznik z migawki albo najnowszy surowy dokument z ostatniej odpowiedzi (rawNewest), co późniejsze
+  const newestTreatment = Math.max(base.treatments.at(-1)?.at ?? -Infinity, base.tempBasals.at(-1)?.at ?? -Infinity, mem.treatments.rawNewest ?? -Infinity);
   return {
     base,
     // świeżo zamknięta dziura w odczytach: brakujące odczyty sprzed okna patrzenia wstecz zobaczy tylko pełne okno
@@ -725,8 +763,10 @@ async function pollOne(ctx: Ctx, row: PollRow, m: PollMetrics): Promise<void> {
   let treatmentsMem: StreamMemory = mem?.treatments ?? { fullAt: nowMs, dense: false };
   if (plan.base && plan.treatmentsFrom !== null) {
     const inc = incrementTreatments(plan.base, treatments, { from: plan.treatmentsFrom, since: since24, count: INCREMENTAL_TREATMENTS_COUNT, readTherapy: row.read_therapy });
-    if (inc.ok) lists = inc.value;
-    else fallback(inc.reason);
+    if (inc.ok) {
+      lists = inc.value;
+      treatmentsMem = { ...treatmentsMem, rawNewest: newestDocTime(treatments, treatmentTime) };
+    } else fallback(inc.reason);
   }
   if (!lists) {
     const raw = plan.treatmentsFrom === null ? treatments : await fullTreatments();
@@ -734,7 +774,7 @@ async function pollOne(ctx: Ctx, row: PollRow, m: PollMetrics): Promise<void> {
       treatments: buildTreatments(raw).filter((x) => x.at >= since24),
       tempBasals: row.read_therapy ? buildTempBasals(raw).filter((x) => x.at + x.minutes * 60_000 >= since24) : [],
     };
-    treatmentsMem = { fullAt: nowMs, dense: Array.isArray(raw) && raw.length >= FULL_TREATMENTS_COUNT };
+    treatmentsMem = { fullAt: nowMs, dense: Array.isArray(raw) && raw.length >= FULL_TREATMENTS_COUNT, rawNewest: newestDocTime(raw, treatmentTime) };
   }
 
   const statsDue = !row.stats_at || nowMs - row.stats_at.getTime() >= STATS_EVERY_MS;
@@ -793,10 +833,10 @@ async function pollOne(ctx: Ctx, row: PollRow, m: PollMetrics): Promise<void> {
     `INSERT INTO glucose_snapshots(instance_id, data, fetched_at, stats_at, error, error_at, updated_at) VALUES ($1,$2,$3,$4,NULL,NULL,$3)
      ON CONFLICT (instance_id) DO UPDATE SET data=EXCLUDED.data, fetched_at=EXCLUDED.fetched_at,
        stats_at=COALESCE(EXCLUDED.stats_at, glucose_snapshots.stats_at), error=NULL, error_at=NULL, updated_at=EXCLUDED.updated_at`,
-    [row.id, JSON.stringify(data), now, statsDue ? now : null],
+    [row.id, jsonbText(data), now, statsDue ? now : null],
   );
   if (backfilled) await ctx.db.query('UPDATE glucose_snapshots SET backfilled_at=$2 WHERE instance_id=$1', [row.id, now]);
-  if (profile !== undefined) await ctx.db.query('UPDATE glucose_snapshots SET profile=$2, profile_at=$3 WHERE instance_id=$1', [row.id, profile ? JSON.stringify(profile) : null, now]);
+  if (profile !== undefined) await ctx.db.query('UPDATE glucose_snapshots SET profile=$2, profile_at=$3 WHERE instance_id=$1', [row.id, profile ? jsonbText(profile) : null, now]);
   // pętla widziana w ostatnim devicestatus: blokuje zapis węglowodanów i insuliny jako wartości do Nightscouta
   if (data.loop) await ctx.db.query('UPDATE glucose_snapshots SET loop_seen_at=GREATEST(COALESCE(loop_seen_at, $2), $2) WHERE instance_id=$1', [row.id, new Date(data.loop.at)]);
   pollMemory.set(row.id, { writtenAt: nowMs, digest: windowDigest({ readings, ...lists }), readTherapy: row.read_therapy, entries: entriesMem, treatments: treatmentsMem });

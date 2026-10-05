@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { HIGH_FOR_MS } from '../../src/services/alerts.js';
 import {
-  ENTRIES_LOOKBACK_MS, HOLE_MS, HOLE_WATCH_MS, TREATMENTS_LOOKBACK_MS, buildReadings, buildTempBasals, buildTreatments, incrementReadings, incrementTreatments, incrementalFrom, mergeReadings,
-  mergeTreatments, readWindowLists, recentHole, trimWindow, windowDigest, type Reading, type WindowLists,
+  ENTRIES_LOOKBACK_MS, HOLE_MS, HOLE_WATCH_MS, TREATMENTS_LOOKBACK_MS, buildReadings, buildTempBasals, buildTreatments, incrementReadings, incrementTreatments,
+  incrementalFrom, mergeReadings, mergeTreatments, newestDocTime, readWindowLists, recentHole, treatmentTime, trimWindow, windowDigest, type Reading, type WindowLists,
 } from '../../src/services/glucose.js';
 
 const MIN = 60_000;
@@ -133,6 +133,12 @@ describe('incremental glucose fetch: pure merge functions', () => {
     expect(off).toEqual({ ok: true, value: { treatments: [], tempBasals: [] } });
     const on = incrementTreatments({ treatments: [], tempBasals: [] }, [tb], { from: T0 - MIN, since, count: 100, readTherapy: true });
     expect(on).toEqual({ ok: true, value: { treatments: [], tempBasals: [{ at: T0, rate: 0.4, minutes: 30 }] } });
+  });
+
+  it('newestDocTime: the newest document of an answer, markers or not (the treatments boundary in process memory)', () => {
+    expect(newestDocTime([{ eventType: 'Temp Basal', created_at: iso(T0) }, { eventType: 'BG Check', created_at: iso(T0 + MIN) }, { notes: 'no time' }], treatmentTime)).toBe(T0 + MIN);
+    expect(newestDocTime([], treatmentTime)).toBeNull();
+    expect(newestDocTime({ status: 500 }, treatmentTime)).toBeNull();
   });
 
   it('readWindowLists accepts what pollOne writes after a jsonb round trip (keys reordered); digest ignores key order', () => {
