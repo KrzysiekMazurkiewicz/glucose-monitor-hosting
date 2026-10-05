@@ -11,6 +11,7 @@ import { PricingBoardView } from '@/features/plans/PlanCards';
 import { initialCurrency } from '@/features/plans/offer';
 import { useWizard } from '@/features/wizard/WizardContext';
 import type { AsyncState } from '@/lib/async';
+import { countryName } from '@/lib/countries';
 import { tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
 import type { useCachedPlans } from './plansCache';
@@ -34,7 +35,7 @@ export function boardState(catalog: Catalog): AsyncState<PlansCatalogDto> & { re
  * `full`: the beta seats are taken (the landing page's own `useCapacity`, so the page asks GET /v1/status once for both).
  */
 export function PricingSection({ catalog, market, chosen, onCountry, full }: { catalog: Catalog; market: Market; chosen: boolean; onCountry: (cc: string | null) => void; full: boolean }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { draft, update } = useWizard();
   const stale = catalog.result && (catalog.result.source === 'stale' || catalog.result.source === 'bundled');
   // a country the list does not name: 'EU' for a member state of the EU (its currency is EUR), 'OTHER' for the rest (euro users outside the EU included)
@@ -59,7 +60,8 @@ export function PricingSection({ catalog, market, chosen, onCountry, full }: { c
           }}
           className="min-h-[44px] rounded-[10px] border border-input-border bg-surface px-3 text-[0.95rem] font-semibold text-foreground"
         >
-          {SELECTABLE_COUNTRIES.map((cc) => <option key={cc} value={cc}>{tl(t, `cty_${cc}`)}</option>)}
+          {/* a country by the browser's own name for it, in the language of the page (as in the order form); the two catch-alls are our words */}
+          {SELECTABLE_COUNTRIES.map((cc) => <option key={cc} value={cc}>{cc === 'EU' || cc === 'OTHER' ? tl(t, `cty_${cc}`) : countryName(cc, i18n.language)}</option>)}
         </select>
       </div>
       {stale ? (
