@@ -120,6 +120,7 @@ jobs:
           path: |
             ${{ runner.temp }}/staging-bundle/${{ steps.bundle.outputs.file }}
             ${{ runner.temp }}/staging-bundle/${{ steps.bundle.outputs.file }}.sha256
+            ${{ runner.temp }}/staging-bundle/${{ steps.bundle.outputs.file }}.built-at
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
@@ -185,7 +186,7 @@ jobs:
           cd glucohost-staging-${SHORT} && sha256sum -c ${FILE}.sha256
           ```
 
-          Na NAS-ie, w nowym pustym katalogu: `tar xzf ${FILE} && sha256sum -c --quiet SHA256SUMS`. Wartości do `.env.staging`: `APP_COMMIT=${SHA}`, `APP_BUILT_AT=${BUILT_AT}` (też w `BUILD_INFO.json` → `appEnv`).
+          Na NAS-ie, w nowym pustym katalogu: `tar xzf ${FILE} && sha256sum -c --quiet SHA256SUMS`. Wartości do `.env.staging`: `APP_COMMIT=${SHA}`, `APP_BUILT_AT` z pliku `${FILE}.built-at` (poza archiwum, więc SHA-256 paczki nie zależy od czasu ściany). W `BUILD_INFO.json` pole `appEnv.APP_BUILT_AT` jest `null`, a `builtAtFile` nazywa ten plik.
           EOF
 
   # Artefakt pobrany tak jak przez konsumenta: dokładnie dwa pliki, sumy, układ i BUILD_INFO.json zgodne z commitem
@@ -208,14 +209,16 @@ jobs:
           set -euo pipefail
           entries() { find . -mindepth 1 -maxdepth 1 -printf '%P\n' | LC_ALL=C sort | tr '\n' ' '; }
           cd artifact
-          [ "$(entries)" = "$FILE $FILE.sha256 " ] || { ls -la; echo "::error::Artefakt ma mieć tylko $FILE i $FILE.sha256"; exit 1; }
+          [ "$(entries)" = "$FILE $FILE.built-at $FILE.sha256 " ] || { ls -la; echo "::error::Artefakt ma mieć tylko $FILE, $FILE.built-at i $FILE.sha256"; exit 1; }
           sha256sum --strict -c "$FILE.sha256"
+          grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' "$FILE.built-at"
+          stamp="$(head -1 "$FILE.built-at")"
           mkdir x && tar -xzf "$FILE" -C x && cd x
           [ "$(entries)" = "BUILD_INFO.json SHA256SUMS backend " ] || { ls -la; echo "::error::Nieoczekiwany układ paczki"; exit 1; }
           sha256sum --quiet --strict -c SHA256SUMS
+          if grep -R -F -a -q "$stamp" .; then echo "::error::builtAt jest w archiwum objętym SHA256SUMS"; exit 1; fi
           test -f backend/deploy/staging/web/index.html -a -f backend/deploy/staging/Dockerfile -a -f backend/Dockerfile.orchestrator
-          jq -e --arg sha "$SHA" '.commit == $sha and .commitShort == ($sha | .[0:12]) and .appEnv.APP_COMMIT == $sha and .appEnv.APP_BUILT_AT == .builtAt
-            and (.builtAt | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) and .front.VITE_API_MODE == "http"' BUILD_INFO.json
+          jq -e --arg sha "$SHA" --arg stampfile "${FILE}.built-at" '.schemaVersion == 2 and .commit == $sha and .commitShort == ($sha | .[0:12]) and .appEnv.APP_COMMIT == $sha and .appEnv.APP_BUILT_AT == null and .builtAtFile == $stampfile and (has("builtAt") | not) and .front.VITE_API_MODE == "http"' BUILD_INFO.json
           if [ "$EVENT" = pull_request ]; then
             jq -e '.ci == null' BUILD_INFO.json
           else

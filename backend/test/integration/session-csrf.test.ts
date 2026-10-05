@@ -443,7 +443,10 @@ describe('staging na fake\'ach: symulacja płatności (src/dev-pay.ts, scripts/s
     expect(env).not.toMatch(/sk_(test|live)_[A-Za-z0-9]|whsec_[A-Za-z0-9]{8,}/);
     expect(env).toMatch(/^COOKIE_SECURE=false$/m);
     expect(env).toMatch(/^NODE_ENV=production$/m);
-    expect(env).toMatch(/^CORS_ORIGIN=http:\/\/192\.168\.68\.140:\d+$/m);
+    expect(env).toMatch(/^CORS_ORIGIN=http:\/\/127\.0\.0\.1:\d+$/m);
+    expect(env).not.toContain('192.168.68.140');
+    expect(env).not.toContain('172.29.28.0/22');
+    expect(env).not.toContain('172.29.32.4');
     for (const k of ['SESSION_BEARER_ENABLED', 'RETENTION_DAYS', 'DELETION_WARNING_DAYS', 'PAYMENT_METHODS']) expect(env).toMatch(new RegExp(`^${k}=`, 'm'));
     expect(compose.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n')).not.toMatch(/docker\.sock/); // żadnego montowania socketu Dockera (komentarze pomijamy)
     expect(compose).toMatch(/internal: true/);
