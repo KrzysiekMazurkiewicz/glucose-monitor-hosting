@@ -42,6 +42,28 @@ const time = (v: unknown): number | null => {
 };
 const round1 = (n: number) => Math.round(n * 10) / 10;
 
+/**
+ * Samotny surogat UTF-16 (emoji przecięte na pół albo zepsuty uploader): JSON.stringify zapisuje go jako `\udXXX`, a Postgres odrzuca taki tekst
+ * w jsonb („invalid input syntax for type json”). W migawce to oznacza błąd zapisu w każdym ticku: zamrożona migawka, fałszywy „brak danych”
+ * i nieoceniane niskie cukry, dopóki wpis jest w oknie 24 h.
+ */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/** tekst z Nightscouta: najwyżej `max` jednostek UTF-16 bez przecinania znaku na pół, samotne surogaty zamienione na U+FFFD */
+export function clipText(s: string, max: number): string {
+  let t = s.replace(LONE_SURROGATE, '\uFFFD');
+  if (t.length > max) {
+    t = t.slice(0, max);
+    if (/[\uD800-\uDBFF]$/.test(t)) t = t.slice(0, -1);
+  }
+  return t;
+}
+
+/** JSON do kolumn jsonb z danymi z Nightscouta: każdy tekst poprawny (bez samotnych surogatów), poza tym bajt w bajt jak JSON.stringify */
+export function jsonbText(v: unknown): string {
+  return JSON.stringify(v, (_k, x: unknown) => (typeof x === 'string' ? x.replace(LONE_SURROGATE, '\uFFFD') : x));
+}
+
 /** entries (sgv) → odczyty rosnąco, bez duplikatów czasu i wartości spoza 20–600 mg/dL */
 export function buildReadings(entries: unknown): Reading[] {
   if (!Array.isArray(entries)) return [];
@@ -80,7 +102,7 @@ export function buildTreatments(raw: unknown): Treatment[] {
     if (carbs && carbs > 0) out.push({ at, kind: 'meal', carbs: Math.round(carbs) });
     if (insulin && insulin > 0) out.push({ at, kind: 'insulin', insulin: round1(insulin) });
     if (/exercise|activity/i.test(type)) out.push({ at, kind: 'activity', ...(num(r.duration) ? { minutes: Math.round(num(r.duration)!) } : {}) });
-    else if (/^(note|announcement)$/i.test(type) && typeof r.notes === 'string' && r.notes.trim()) out.push({ at, kind: 'note', text: r.notes.trim().slice(0, 120) });
+    else if (/^(note|announcement)$/i.test(type) && typeof r.notes === 'string' && r.notes.trim()) out.push({ at, kind: 'note', text: clipText(r.notes.trim(), 120) });
   }
   return out.sort((a, b) => a.at - b.at);
 }
@@ -153,7 +175,7 @@ export function buildProfile(raw: unknown): TherapyProfile | null {
   const basal = blocks(p.basal);
   if (!basal.length) return null;
   return {
-    name: String(name).slice(0, 60),
+    name: clipText(String(name), 60),
     units: mmol ? 'mmol' : 'mg/dl',
     timezone: typeof p.timezone === 'string' ? p.timezone : null,
     dia: num(p.dia),
@@ -796,10 +818,10 @@ async function pollOne(ctx: Ctx, row: PollRow, m: PollMetrics): Promise<void> {
     `INSERT INTO glucose_snapshots(instance_id, data, fetched_at, stats_at, error, error_at, updated_at) VALUES ($1,$2,$3,$4,NULL,NULL,$3)
      ON CONFLICT (instance_id) DO UPDATE SET data=EXCLUDED.data, fetched_at=EXCLUDED.fetched_at,
        stats_at=COALESCE(EXCLUDED.stats_at, glucose_snapshots.stats_at), error=NULL, error_at=NULL, updated_at=EXCLUDED.updated_at`,
-    [row.id, JSON.stringify(data), now, statsDue ? now : null],
+    [row.id, jsonbText(data), now, statsDue ? now : null],
   );
   if (backfilled) await ctx.db.query('UPDATE glucose_snapshots SET backfilled_at=$2 WHERE instance_id=$1', [row.id, now]);
-  if (profile !== undefined) await ctx.db.query('UPDATE glucose_snapshots SET profile=$2, profile_at=$3 WHERE instance_id=$1', [row.id, profile ? JSON.stringify(profile) : null, now]);
+  if (profile !== undefined) await ctx.db.query('UPDATE glucose_snapshots SET profile=$2, profile_at=$3 WHERE instance_id=$1', [row.id, profile ? jsonbText(profile) : null, now]);
   // pętla widziana w ostatnim devicestatus: blokuje zapis węglowodanów i insuliny jako wartości do Nightscouta
   if (data.loop) await ctx.db.query('UPDATE glucose_snapshots SET loop_seen_at=GREATEST(COALESCE(loop_seen_at, $2), $2) WHERE instance_id=$1', [row.id, new Date(data.loop.at)]);
   pollMemory.set(row.id, { writtenAt: nowMs, digest: windowDigest({ readings, ...lists }), readTherapy: row.read_therapy, entries: entriesMem, treatments: treatmentsMem });
