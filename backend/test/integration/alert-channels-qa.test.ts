@@ -117,3 +117,42 @@ describe('Q2: kanał Telegram usunięty w panelu nie wraca', () => {
     expect({ stary: alarmsTo(h, '111').length, usuniety: alarmsTo(h, '999').length }).toEqual({ stary: 1, usuniety: 0 });
   });
 });
+
+describe('Q5: link „do istniejącej osoby” otwarty z czatu, który ma już inna osoba konta', () => {
+  it('pollTelegram nie rzuca: odmawia z wyjaśnieniem, nie zużywa kodu, reszta paczki idzie raz, a z innego czatu ten sam link działa', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await joinTelegram(h, a.token, '111', 'Kamil'); // osoba X, czat 111
+    const y = await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ola', channel: { kind: 'sms', address: '+48600100200' } } });
+    expect(y.status).toBe(201);
+    const link = await h.api('POST', '/v1/me/alerts/telegram/link', { token: a.token, body: { recipientId: y.json.id } });
+    const code = new URL(link.json.url).searchParams.get('start')!;
+    h.telegram.push({ chatId: '111', name: 'Kamil', text: `/start ${code}` }); // link Oli otwarty z czatu Kamila
+    h.telegram.push({ chatId: '555', name: 'Obcy', text: '/start' }); // reszta paczki
+    const before = h.telegram.sent.length;
+    expect(await pollTelegram(h.ctx)).toEqual({ updates: 2, linked: 0 });
+    const answers = h.telegram.sent.slice(before);
+    expect(answers.filter((m) => m.chatId === '111')).toHaveLength(1);
+    expect(answers.find((m) => m.chatId === '111')!.text).toContain('Kamil'); // wskazuje, kto ma ten czat
+    expect(answers.filter((m) => m.chatId === '555')).toHaveLength(1); // reszta paczki odpowiedziana RAZ
+    expect((await pollTelegram(h.ctx)).updates).toBe(0); // offset się przesunął: nic nie idzie drugi raz
+    expect((await h.ctx.db.query('SELECT 1 FROM alert_channels WHERE kind=$1 AND address=$2', ['telegram', '111'])).rowCount).toBe(1); // czat Kamila bez zmian
+
+    h.telegram.push({ chatId: '333', name: 'Ola', text: `/start ${code}` }); // kod nie został zużyty
+    expect((await pollTelegram(h.ctx)).linked).toBe(1);
+    const ola = (await recipientsOf(h, a.token)).find((r) => r.name === 'Ola');
+    expect(ola.channels.map((c: any) => c.kind).sort()).toEqual(['sms', 'telegram']);
+  });
+
+  it('wiadomość, której obsługa rzuca, nie zatrzymuje reszty paczki ani przesunięcia offsetu', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    const realSend = h.telegram.send.bind(h.telegram);
+    h.telegram.send = (async (chatId: string, ...rest: any[]) => { if (chatId === 'boom') throw new Error('network down'); return (realSend as any)(chatId, ...rest); }) as typeof h.telegram.send;
+    const link = await h.api('POST', '/v1/me/alerts/telegram/link', { token: a.token });
+    h.telegram.push({ chatId: 'boom', name: 'Wadliwy', text: '/start' }); // obsługa rzuca przy odpowiedzi
+    h.telegram.push({ chatId: '222', name: 'Ola', text: `/start ${new URL(link.json.url).searchParams.get('start')}` });
+    expect(await pollTelegram(h.ctx)).toEqual({ updates: 2, linked: 1 });
+    expect((await pollTelegram(h.ctx)).updates).toBe(0);
+  });
+});

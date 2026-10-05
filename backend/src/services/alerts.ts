@@ -11,7 +11,7 @@ import type { DeviceState, GlucoseSnapshot, LoopState, Reading } from './glucose
 import { enqueueEmail, flushOutbox } from './outbox.js';
 import { alertRouting } from './shifts.js';
 import { applyModeToRules, closeStaleActivations, DEFAULT_SNOOZE_MIN, loadActiveMode, MODE_TUNABLE_RULES } from './mode-rules.js';
-import type { TelegramButton } from '../ports.js';
+import type { TelegramButton, TelegramUpdate } from '../ports.js';
 import {
   actBody, actionToken, CHANNEL_KINDS, channelBody, channelPatch, confirmDelivery, dropPushDevice, loadRecipients, nextCreatedAt, normalizeAddress, parseActionToken, pushCanSend,
   recipientBody, recordDelivery, smsAvailable, smsSenderFor, smsUsage, targetsOf, updateDeliveryByProvider,
@@ -1261,41 +1261,11 @@ export async function pollTelegram(ctx: Ctx, opts: { timeoutSec?: number; signal
   const now = ctx.clock.now();
   let linked = 0;
   for (const u of updates) {
-    if (u.callback) {
-      await handleButton(ctx, u.chatId, u.name, u.callback, now);
-      continue;
-    }
-    const text = (u.text ?? '').trim();
-    const start = /^\/start(?:@\w+)?\s+([A-Za-z0-9_-]{8,64})$/.exec(text);
-    if (start) {
-      const code = (await ctx.db.query(
-        `UPDATE telegram_link_codes SET used_at=$2 WHERE code=$1 AND used_at IS NULL AND expires_at > $2 RETURNING account_id, recipient_id`,
-        [start[1], now],
-      )).rows[0] as { account_id: string; recipient_id: string | null } | undefined;
-      if (!code) {
-        await ctx.telegram.send(u.chatId, `Ten link wygasł albo był już użyty. Wygeneruj nowy w panelu ${ctx.config.brand} (Powiadomienia › Kanały).\nThis link has expired or was already used – create a new one in the ${ctx.config.brand} panel.`);
-        continue;
-      }
-      await linkTelegramChat(ctx, code.account_id, code.recipient_id, u.chatId, u.name.slice(0, 60), now);
-      await audit(ctx.db, now, { actorType: 'system', action: 'alerts.telegram_linked', entityType: 'account', entityId: code.account_id });
-      const loc = ((await ctx.db.query('SELECT locale FROM accounts WHERE id=$1', [code.account_id])).rows[0]?.locale ?? 'pl') as string;
-      const who = ((await ctx.db.query(`SELECT subdomain FROM instances WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at`, [code.account_id])).rows as { subdomain: string }[]).map((x) => esc(personOf(x.subdomain))).join(', ');
-      const first = esc(u.name.split(' ')[0] ?? '');
-      await ctx.telegram.send(u.chatId, loc.startsWith('pl')
-        ? [`👋 <b>Cześć${first ? ` ${first}` : ''}! Połączono z ${ctx.config.brand}.</b>`, who ? `Będziesz dostawać powiadomienia o: <b>${who}</b>.` : '', '', 'Pod alarmem są przyciski:', '✋ <b>Zajmuję się</b> – reszta rodziny zobaczy, że działasz, i alarm przestanie się powtarzać,', '😴 <b>Drzemka 15 min</b> – cisza na kwadrans.', 'Gdy wszystko wróci do normy, przyjdzie ✅ „koniec alarmu”.', '', '<i>To dodatek – alarmy aplikacji CGM zostaw włączone.</i> /stop – wyłącz powiadomienia.'].filter((x, i) => x !== '' || i > 1).join('\n')
-        : [`👋 <b>Hi${first ? ` ${first}` : ''}! Connected to ${ctx.config.brand}.</b>`, who ? `You will get notifications about: <b>${who}</b>.` : '', '', 'Under an alarm there are buttons:', '✋ <b>On it</b> – the rest of the family sees you are on it and the alarm stops repeating,', '😴 <b>Snooze 15 min</b> – quiet for a quarter of an hour.', 'When everything is back to normal, ✅ “alarm over” arrives.', '', '<i>This is an extra – keep your CGM app alarms on.</i> /stop – turn notifications off.'].filter((x, i) => x !== '' || i > 1).join('\n'), [], { html: true });
-      linked++;
-    } else if (/^\/stop(?:@\w+)?$/.test(text)) {
-      // kanał Telegram tego czatu znika; odbiorca bez innych kanałów (i nie właściciel) znika razem z nim – jak dotąd
-      await ctx.db.query(`DELETE FROM alert_channels WHERE kind='telegram' AND address=$1`, [u.chatId]);
-      await ctx.db.query(
-        `DELETE FROM alert_recipients r WHERE r.chat_id=$1 AND NOT r.is_owner AND NOT EXISTS (SELECT 1 FROM alert_channels c WHERE c.recipient_id = r.id)`,
-        [u.chatId],
-      );
-      await ctx.db.query('UPDATE alert_recipients SET chat_id=NULL WHERE chat_id=$1', [u.chatId]);
-      await ctx.telegram.send(u.chatId, `Nie będziesz już dostawać powiadomień ${ctx.config.brand}. / You will no longer get ${ctx.config.brand} notifications.`);
-    } else if (/^\/start/.test(text)) {
-      await ctx.telegram.send(u.chatId, `Otwórz link z panelu ${ctx.config.brand} (Powiadomienia › Kanały), żeby się połączyć. / Open the link from the ${ctx.config.brand} panel to connect.`);
+    // jedna wadliwa wiadomość nie zatrzymuje reszty paczki ani przesunięcia offsetu (inaczej cała paczka szłaby od nowa przy każdym odpytaniu, z duplikatami powitań; QA Q5)
+    try {
+      linked += await handleTelegramUpdate(ctx, u, now);
+    } catch (e) {
+      ctx.log.error({ updateId: u.updateId, error: (e as Error).message }, 'telegram update failed');
     }
   }
   const next = Math.max(...updates.map((u) => u.updateId)) + 1;
@@ -1306,6 +1276,64 @@ export async function pollTelegram(ctx: Ctx, opts: { timeoutSec?: number; signal
   return { updates: updates.length, linked };
 }
 
+/** jedna wiadomość do bota: przycisk, /start <kod> (dołączenie odbiorcy), /stop; zwraca 1, gdy dołączył odbiorca */
+async function handleTelegramUpdate(ctx: Ctx, u: TelegramUpdate, now: Date): Promise<number> {
+  if (u.callback) {
+    await handleButton(ctx, u.chatId, u.name, u.callback, now);
+    return 0;
+  }
+  const text = (u.text ?? '').trim();
+  const start = /^\/start(?:@\w+)?\s+([A-Za-z0-9_-]{8,64})$/.exec(text);
+  if (start) {
+    // link „do istniejącej osoby”, otwarty z czatu, który ma już INNA osoba tego konta: odmowa z wyjaśnieniem, bez zużycia kodu i bez zmian u odbiorców
+    // (UNIQUE(account_id, chat_id) i tak by tego nie przepuścił; dawniej pollTelegram rzucał 23505 po zużyciu kodu; QA Q5)
+    const pending = (await ctx.db.query('SELECT account_id, recipient_id FROM telegram_link_codes WHERE code=$1 AND used_at IS NULL AND expires_at > $2', [start[1], now])).rows[0] as { account_id: string; recipient_id: string | null } | undefined;
+    const holder = pending?.recipient_id ? await recipientWithChat(ctx.db, pending.account_id, u.chatId) : null;
+    if (holder && holder.id !== pending!.recipient_id) {
+      await ctx.telegram!.send(u.chatId, `Ten czat jest już połączony z osobą „${holder.name}” w ${ctx.config.brand}. Żeby połączyć go z inną osobą, usuń najpierw jego kanał Telegram w panelu (Powiadomienia › Kanały) albo otwórz ten link z innego konta Telegrama. Link nadal działa.\nThis chat is already connected to “${holder.name}” in ${ctx.config.brand}. To connect it to another person, remove its Telegram channel in the panel first or open this link from another Telegram account. The link still works.`);
+      return 0;
+    }
+    const code = (await ctx.db.query(
+      `UPDATE telegram_link_codes SET used_at=$2 WHERE code=$1 AND used_at IS NULL AND expires_at > $2 RETURNING account_id, recipient_id`,
+      [start[1], now],
+    )).rows[0] as { account_id: string; recipient_id: string | null } | undefined;
+    if (!code) {
+      await ctx.telegram!.send(u.chatId, `Ten link wygasł albo był już użyty. Wygeneruj nowy w panelu ${ctx.config.brand} (Powiadomienia › Kanały).\nThis link has expired or was already used – create a new one in the ${ctx.config.brand} panel.`);
+      return 0;
+    }
+    await linkTelegramChat(ctx, code.account_id, code.recipient_id, u.chatId, u.name.slice(0, 60), now);
+    await audit(ctx.db, now, { actorType: 'system', action: 'alerts.telegram_linked', entityType: 'account', entityId: code.account_id });
+    const loc = ((await ctx.db.query('SELECT locale FROM accounts WHERE id=$1', [code.account_id])).rows[0]?.locale ?? 'pl') as string;
+    const who = ((await ctx.db.query(`SELECT subdomain FROM instances WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at`, [code.account_id])).rows as { subdomain: string }[]).map((x) => esc(personOf(x.subdomain))).join(', ');
+    const first = esc(u.name.split(' ')[0] ?? '');
+    await ctx.telegram!.send(u.chatId, loc.startsWith('pl')
+      ? [`👋 <b>Cześć${first ? ` ${first}` : ''}! Połączono z ${ctx.config.brand}.</b>`, who ? `Będziesz dostawać powiadomienia o: <b>${who}</b>.` : '', '', 'Pod alarmem są przyciski:', '✋ <b>Zajmuję się</b> – reszta rodziny zobaczy, że działasz, i alarm przestanie się powtarzać,', '😴 <b>Drzemka 15 min</b> – cisza na kwadrans.', 'Gdy wszystko wróci do normy, przyjdzie ✅ „koniec alarmu”.', '', '<i>To dodatek – alarmy aplikacji CGM zostaw włączone.</i> /stop – wyłącz powiadomienia.'].filter((x, i) => x !== '' || i > 1).join('\n')
+      : [`👋 <b>Hi${first ? ` ${first}` : ''}! Connected to ${ctx.config.brand}.</b>`, who ? `You will get notifications about: <b>${who}</b>.` : '', '', 'Under an alarm there are buttons:', '✋ <b>On it</b> – the rest of the family sees you are on it and the alarm stops repeating,', '😴 <b>Snooze 15 min</b> – quiet for a quarter of an hour.', 'When everything is back to normal, ✅ “alarm over” arrives.', '', '<i>This is an extra – keep your CGM app alarms on.</i> /stop – turn notifications off.'].filter((x, i) => x !== '' || i > 1).join('\n'), [], { html: true });
+    return 1;
+  } else if (/^\/stop(?:@\w+)?$/.test(text)) {
+    // kanał Telegram tego czatu znika; odbiorca bez innych kanałów (i nie właściciel) znika razem z nim – jak dotąd
+    await ctx.db.query(`DELETE FROM alert_channels WHERE kind='telegram' AND address=$1`, [u.chatId]);
+    await ctx.db.query(
+      `DELETE FROM alert_recipients r WHERE r.chat_id=$1 AND NOT r.is_owner AND NOT EXISTS (SELECT 1 FROM alert_channels c WHERE c.recipient_id = r.id)`,
+      [u.chatId],
+    );
+    await ctx.db.query('UPDATE alert_recipients SET chat_id=NULL WHERE chat_id=$1', [u.chatId]);
+    await ctx.telegram!.send(u.chatId, `Nie będziesz już dostawać powiadomień ${ctx.config.brand}. / You will no longer get ${ctx.config.brand} notifications.`);
+  } else if (/^\/start/.test(text)) {
+    await ctx.telegram!.send(u.chatId, `Otwórz link z panelu ${ctx.config.brand} (Powiadomienia › Kanały), żeby się połączyć. / Open the link from the ${ctx.config.brand} panel to connect.`);
+  }
+  return 0;
+}
+
+/** odbiorca konta, który ma już ten czat Telegrama (kanał albo stary `chat_id`); pierwszy wg dołączenia */
+async function recipientWithChat(q: Queryable, accountId: string, chatId: string): Promise<{ id: string; name: string } | null> {
+  return ((await q.query(
+    `SELECT r.id, r.name FROM alert_recipients r LEFT JOIN alert_channels c ON c.recipient_id = r.id AND c.kind='telegram' AND c.address=$2
+      WHERE r.account_id=$1 AND (c.id IS NOT NULL OR r.chat_id=$2) ORDER BY r.created_at LIMIT 1`,
+    [accountId, chatId],
+  )).rows[0] as { id: string; name: string } | undefined) ?? null;
+}
+
 /**
  * Czat Telegrama jako kanał: wskazanego odbiorcy (link z `recipientId`), odbiorcy, który już ma ten czat (ponowne /start = włączenie),
  * inaczej nowego odbiorcy o imieniu z Telegrama. `chat_id` na odbiorcy zostaje dla zgodności ze starymi zapytaniami.
@@ -1313,14 +1341,7 @@ export async function pollTelegram(ctx: Ctx, opts: { timeoutSec?: number; signal
 async function linkTelegramChat(ctx: Ctx, accountId: string, recipientId: string | null, chatId: string, name: string, now: Date): Promise<void> {
   let rid = recipientId;
   if (rid && !(await ctx.db.query('SELECT 1 FROM alert_recipients WHERE id=$1 AND account_id=$2', [rid, accountId])).rowCount) rid = null;
-  if (!rid) {
-    const have = (await ctx.db.query(
-      `SELECT r.id FROM alert_recipients r LEFT JOIN alert_channels c ON c.recipient_id = r.id AND c.kind='telegram' AND c.address=$2
-        WHERE r.account_id=$1 AND (c.id IS NOT NULL OR r.chat_id=$2) ORDER BY r.created_at LIMIT 1`,
-      [accountId, chatId],
-    )).rows[0] as { id: string } | undefined;
-    rid = have?.id ?? null;
-  }
+  if (!rid) rid = (await recipientWithChat(ctx.db, accountId, chatId))?.id ?? null;
   if (!rid) {
     rid = ((await ctx.db.query(
       `INSERT INTO alert_recipients(account_id, chat_id, name, enabled, created_at) VALUES ($1,$2,$3,true,${nextCreatedAt('$4', '$1')}) RETURNING id`,
