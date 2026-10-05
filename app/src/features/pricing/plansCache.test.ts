@@ -3,7 +3,7 @@ import { ApiError, makeProblem } from '@/api/problem';
 import type { CallOptions } from '@/api/ports';
 import type { PlansCatalogDto } from '@/api/types';
 import { LAST_KNOWN_PLANS } from './lastKnownPlans';
-import { PLANS_CACHE_KEY, PLANS_TIMEOUT_MS, PLANS_TTL_MS, type PlansResult, clearCachedPlans, isFresh, loadPlans, readCachedPlans, writeCachedPlans } from './plansCache';
+import { PLANS_CACHE_KEY, PLANS_TIMEOUT_MS, PLANS_TTL_MS, type PlansResult, clearCachedPlans, isFresh, isPlansCatalog, loadPlans, readCachedPlans, writeCachedPlans } from './plansCache';
 
 const live: PlansCatalogDto = { suggestedCurrency: 'PLN', items: [{ ...LAST_KNOWN_PLANS.items[1]!, name: 'Standard (live)' }] };
 const problem = new ApiError(makeProblem('rate_limited', 429, 'Too many requests'));
@@ -80,7 +80,7 @@ describe('price catalogue cache (P1: never an error instead of prices)', () => {
     window.localStorage.setItem(PLANS_CACHE_KEY, JSON.stringify(poisoned));
     expect(readCachedPlans()).toBeNull();
     expect(window.localStorage.getItem(PLANS_CACHE_KEY)).toBeNull(); // not parsed again on every read
-    window.localStorage.setItem(PLANS_CACHE_KEY, JSON.stringify({ at: 0, data: { suggestedCurrency: 'EUR', items: [{ ...LAST_KNOWN_PLANS.items[1]!, tier: 'gold' }] } }));
+    window.localStorage.setItem(PLANS_CACHE_KEY, JSON.stringify({ at: 0, data: { suggestedCurrency: 'EUR', items: [{ ...LAST_KNOWN_PLANS.items[1]!, tier: 5 }] } })); // a tier that is no string
     expect(readCachedPlans()).toBeNull();
     window.localStorage.setItem(PLANS_CACHE_KEY, JSON.stringify({ at: 0, data: { items: [] } })); // no suggestedCurrency
     expect(readCachedPlans()).toBeNull();
@@ -91,6 +91,19 @@ describe('price catalogue cache (P1: never an error instead of prices)', () => {
     const r = await loadPlans({ getPlans: vi.fn().mockRejectedValue(problem) }); // API down too: the bundled snapshot, not a crash
     expect(r.source).toBe('bundled');
     expect(r.data).toBe(LAST_KNOWN_PLANS);
+  });
+
+  it('a tier the front does not know is still a catalogue: a tier the backend adds later never quietly switches the page to the bundled prices', async () => {
+    const gold = { suggestedCurrency: 'EUR', items: [{ ...LAST_KNOWN_PLANS.items[1]!, id: 'gold', tier: 'gold' }] };
+    expect(isPlansCatalog(gold)).toBe(true);
+    const r = await loadPlans({ getPlans: vi.fn().mockResolvedValue(gold) });
+    expect(r.source).toBe('live');
+    expect(r.data.items[0]!.id).toBe('gold');
+    expect(readCachedPlans()?.data.items[0]!.id).toBe('gold'); // cached like any other answer
+    // what is still no plan: a tier that is missing or no string (the cards read nothing else than a string from it)
+    for (const tier of [undefined, null, 5, {}, ['standard']]) {
+      expect(isPlansCatalog({ ...gold, items: [{ ...gold.items[0], tier }] }), JSON.stringify(tier)).toBe(false);
+    }
   });
 
   it('an answer of the API that is no catalogue is a failure: not cached, not rendered; the last good catalogue comes back as stale', async () => {

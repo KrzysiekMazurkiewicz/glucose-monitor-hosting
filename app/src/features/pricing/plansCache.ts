@@ -49,12 +49,12 @@ let memory: CachedPlans | null = null;
 function isPlan(p: unknown): boolean {
   if (!p || typeof p !== 'object') return false;
   const o = p as Record<string, unknown>;
-  return typeof o.id === 'string' && (o.tier === 'trial' || o.tier === 'standard' || o.tier === 'plus') && Array.isArray(o.intervals) && Array.isArray(o.features) && !!o.prices && typeof o.prices === 'object' && !Array.isArray(o.prices);
+  return typeof o.id === 'string' && typeof o.tier === 'string' && Array.isArray(o.intervals) && Array.isArray(o.features) && !!o.prices && typeof o.prices === 'object' && !Array.isArray(o.prices);
 }
 
 /**
- * Whether an answer has the shape the price cards read: a list of plans, each with an id, a known tier and the three collections the
- * cards use (intervals, features, prices). A cache entry of another release, a hand-edited storage entry or an odd API answer that fails
+ * Whether an answer has the shape the price cards read: a list of plans, each with an id, a tier (any string: a tier the backend adds later must
+ * not quietly switch the page to the bundled prices) and the three collections the cards use (intervals, features, prices). A cache entry of another release, a hand-edited storage entry or an odd API answer that fails
  * this is not a catalogue: the price block then falls back to the last good one or the bundled one instead of crashing the page.
  */
 export function isPlansCatalog(x: unknown): x is PlansCatalogDto {

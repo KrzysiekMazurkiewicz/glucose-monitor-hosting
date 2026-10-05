@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, makeProblem } from '@/api/problem';
 import type { Db } from '@/api/mock/db';
 import type { MockApi } from '@/api/mock/mockApi';
+import type { PlanDto } from '@/api/types';
 import i18n from '@/i18n';
 import { PLANS_TIMEOUT_MS, clearCachedPlans } from '@/features/pricing/plansCache';
 import { makeApi as makeMockApi, renderApp as renderMockApp, setupI18n } from '@/test/render';
@@ -592,6 +593,23 @@ describe('the alarm sample shows what the product really sends: Polish or Englis
     expect(english).toHaveAttribute('data-alarm-lang', 'en');
     expect(within(english).getByText('On it')).toBeInTheDocument();
     expect(screen.queryByTestId('alarm-lang-note')).toBeNull();
+  });
+});
+
+describe('a plan of a tier the front does not know', () => {
+  it('does not switch the page to the bundled prices: the price block shows the live catalogue, the new plan included, with no "last known" note', async () => {
+    const api = makeApi();
+    const real = api.getPlans.bind(api);
+    vi.spyOn(api, 'getPlans').mockImplementation(async (o) => {
+      const catalog = await real(o);
+      const standard = catalog.items.find((p) => p.tier === 'standard')!;
+      return { ...catalog, items: [...catalog.items, { ...standard, id: 'gold', name: 'Gold', tier: 'gold' as PlanDto['tier'] }] };
+    });
+    renderApp('/', api);
+    expect(await screen.findByTestId('plan-card-gold')).toBeInTheDocument();
+    expect(screen.getByTestId('plan-card-standard')).toBeInTheDocument();
+    expect(screen.queryByTestId('pricing-stale')).toBeNull();
+    expect(screen.queryByText('Something went wrong')).toBeNull();
   });
 });
 
