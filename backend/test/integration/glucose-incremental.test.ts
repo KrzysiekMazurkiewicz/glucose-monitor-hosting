@@ -480,6 +480,28 @@ describe('glucose: incremental Nightscout fetch (GL1)', () => {
     expect(lines.slice(1).map((l) => l.fallbacks)).toEqual(Array.from({ length: 10 }, () => ({})));
   });
 
+  it('notes with an emoji cut at 120 units and a lone surrogate arrive incrementally: snapshot written, = full fetch, the next tick stays incremental (hotfix P1)', async () => {
+    const { hh, ns, people: [a, b] } = await setup(2);
+    const phone = new Phone(ns, [a!.subdomain, b!.subdomain], hh.clock.now().getTime());
+    await tick(hh, phone, [b!.instanceId], 0);
+    await tick(hh, phone, [b!.instanceId]);
+    const now = hh.clock.now().getTime();
+    phone.treatment({ eventType: 'Note', notes: `${'x'.repeat(119)}🍕 pizza`, created_at: iso(now - 30_000) });
+    phone.treatment({ eventType: 'Note', notes: `broken uploader ${String.fromCharCode(0xd83c)} here`, created_at: iso(now - 10_000) }); // a lone high surrogate
+    const kinds = (from: number) => callsOf(ns, a!.subdomain, from).map(kindOf).filter((k) => k !== 'other');
+    let mark = ns.calls.length;
+    expect((await tick(hh, phone, [b!.instanceId])).polled).toBe(2);
+    expect(kinds(mark)).toEqual(['incremental', 'incremental', 'devicestatus']);
+    const notes = ((await snapshot(hh, a!.instanceId)).treatments as { kind: string; text?: string }[]).filter((x) => x.kind === 'note').map((x) => x.text);
+    expect(notes).toEqual(['x'.repeat(119), `broken uploader ${String.fromCharCode(0xfffd)} here`]);
+    expect(await snapshot(hh, a!.instanceId)).toEqual(await snapshot(hh, b!.instanceId));
+    expect(await archive(hh, a!.instanceId)).toEqual(await archive(hh, b!.instanceId));
+    // the stored snapshot is exactly what this process wrote (digest over the clipped text) ⇒ no full-window fallback next tick
+    mark = ns.calls.length;
+    await tick(hh, phone, [b!.instanceId]);
+    expect(kinds(mark)).toEqual(['incremental', 'incremental', 'devicestatus']);
+  });
+
   it('a reading dated in the future (phone clock ahead) does not hide the next readings', async () => {
     const { hh, ns, people: [a, b] } = await setup(2);
     const phone = new Phone(ns, [a!.subdomain, b!.subdomain], hh.clock.now().getTime());
