@@ -1,0 +1,50 @@
+# Plany z października 2026: historia decyzji
+
+Pełne raporty planistów (agenci tylko do odczytu) i plany zbiorcze lidera dla czterech zadań: kopie zapasowe poza urządzeniem (P11-GD), model regionu, jednostka glikemii jako cecha osoby i internacjonalizacja (P16). Stan na 5.10.2026. Katalog trafił do repo po to, żeby plany przeżyły restart komputera, żeby kolejni agenci czytali je stąd, a nie z pamięci lidera, i żeby po wdrożeniu zostały jako historia decyzji.
+
+Plany nie są zatwierdzoną specyfikacją. Każdy zestaw wchodzi do realizacji dopiero po „ok” właściciela.
+
+## Jak to czytać
+
+- `plan-<agent>.md`: wszystkie wiadomości danego agenta w kolejności chronologicznej, bez skracania (części 1/N…N/N, korekty, aktualizacje, końcowe podsumowania agenta). Późniejsza korekta ma pierwszeństwo przed wcześniejszą częścią tego samego planu. Dwa pierwsze raporty kopii (`plan-offsite`, `plan-restore`) doszły obcięte; resztę agent dosłał kolejnymi częściami, a znacznik `[result truncated …]` w tekście jest tylko śladem po obcięciu.
+- `zbiorczy-*.md`: plany łączone przez lidera: tekst przedstawiony właścicielowi oraz rozstrzygnięcia wysłane planistom po prezentacji. Przy sprzeczności rozstrzygnięcia lidera (te pliki i `zbiorczy-dziennik-wiadomosci-team-leada.md`) mają pierwszeństwo przed planami agentów.
+- `STATUS.md`: migawka stanu prac, zasad i kolejności działań w chwili zapisu.
+- `archive/`: wersje nieaktualne, zachowane jako historia.
+- Ścieżki plików w raportach są względne do drzewa `origin/main` z commita 6dc6de3 (lokalne prefiksy katalogu roboczego usunięto z tekstu).
+
+## Kolejność przeglądu: i18n, jednostki, regiony (potem kopie)
+
+### 1. Internacjonalizacja (P16)
+- `plan-i18n-recipients.md`: locale odbiorców alarmów, e-maile, Telegram, strefa, formaty. Kompletny, razem z korektą po kontraktach kraju konta i formatera glikemii.
+- `plan-i18n-mechanism.md`: mechanizm (klucze EN, ICU, lint, katalogi). **Jeszcze nie ma, agent pracuje.**
+- `plan-i18n-site.md`: strona główna `/pl /en /de`, hreflang, słownik terminów per rynek. **Jeszcze nie ma, agent pracuje.**
+- `zbiorczy-i18n.md`: plan zbiorczy. **Powstanie po powyższych raportach.**
+- `zbiorczy-jednostki-i18n-uzgodnienia.md`: uzgodnienia wspólne z jednostkami (kraj konta, numery migracji 037–041, właściciel formaterów glikemii).
+
+### 2. Jednostka glikemii
+- `plan-units-backend.md`: backend (moduł konwersji, kolumna jednostki osoby, synchronizacja z Nightscoutem, definicje, test regresji). Kompletny, razem z aktualizacjami 1 i 2.
+- `plan-units-front.md`: front. **Jeszcze nie ma, agent pracuje.**
+- `zbiorczy-jednostki.md`: plan zbiorczy. **Powstanie po raporcie frontu.**
+
+### 3. Model regionu
+- `plan-region-model.md`: model danych, rejestr serwerów, wybór regionu i serwera, kraj konta.
+- `plan-region-dataplane.md`: transport do węzłów, domeny, DNS i certyfikaty, dane w regionie.
+- `plan-region-product.md`: reguły prawne i zgody, flagi funkcji (AAPS), ceny, panel admina, front.
+- `zbiorczy-regiony.md`: plan zbiorczy (osiem decyzji czeka na „ok” właściciela) i późniejsze rozstrzygnięcia.
+
+### 4. Kopie zapasowe
+- `plan-offsite.md`: plan kopii poza urządzeniem. Części 10–16 to obowiązujący wariant P11-GD (Google Drive, test odtworzenia w kontenerze na NAS-ie), część 18 to start implementacji.
+- `plan-restore.md`: plan testu odtworzenia w wariancie S3/VPS (nieaktualny po zmianie na P11-GD).
+- `zbiorczy-kopie-p11-gd.md`: obowiązujący plan zbiorczy i odpowiedzi właściciela.
+- `archive/zbiorczy-kopie-s3-vps-nieaktualny.md`, `archive/zbiorczy-kopie-s3-vps-spec.md`: wariant S3/VPS, nieaktualny.
+- Implementacja trwa na gałęziach `claude/p11-gd-*`. Hotfix H0 trzeba wdrożyć najpóźniej w sobotę 10.10.2026.
+
+### 5. Wspólne
+- `zbiorczy-dziennik-wiadomosci-team-leada.md`: wszystkie wiadomości lidera do agentów (decyzje koordynacyjne), chronologicznie.
+
+## Zasady dla kolejnych agentów
+
+- Czytaj plany z tego katalogu (gałąź `plans/2026-10`, po scaleniu `main`), nie z pamięci lidera.
+- Numery migracji: 037 regiony (z `accounts.country`), 038 dziennik zgód `consent_records`, 039 telemetria węzłów, 040 `person_glucose_units`, 041 model locale. Przed utworzeniem pliku sprawdź ostatni numer na `origin/main`.
+- Gałęzie implementacyjne zakładaj od `origin/main`, w osobnym worktree, bez pusha przed poleceniem właściciela.
+- Kolejność scalania: P11 → region (037, 038, panel admina, 039) → jednostki K1 → i18n R3 → jednostki K2 → K4 → K5.

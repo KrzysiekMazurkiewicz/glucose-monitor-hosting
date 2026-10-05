@@ -1,0 +1,133 @@
+# Plan zbiorczy modelu regionu (czeka na 'ok' wlasciciela)
+
+Polaczenie trzech planow: `plan-region-model.md`, `plan-region-dataplane.md`, `plan-region-product.md`. Najpierw tekst przedstawiony wlascicielowi (8 decyzji), potem rozstrzygniecia, ktore wyslalem planistom po prezentacji (numeracja migracji, nazwy kolumn, dziennik zgod, kontrakt kraju konta). Rozstrzygniecia pozniejsze maja pierwszenstwo przed wczesniejszym tekstem.
+
+---
+
+## Start zadania region (faza 1) (2026-10-05T07:58:49.325Z, wiadomosc team-leada do wlasciciela)
+
+Zadanie „model regionu” ruszyło w osobnych agentach. Na razie w fazie 1: trzech agentów tylko czyta repo i planuje. Nic nie zmieniają, nie łączą się z NAS-em ani z produkcją.
+
+Pracują równolegle, każdy nad swoim zakresem:
+- **`plan-region-model`:** model danych (region na instancji i osobie, rejestr serwerów data plane z hostem, pojemnością i statusem), wybór regionu z kraju konta (w tym „region w przygotowaniu, dane trafią do UE” ze zgodą), wybór serwera z wolną pojemnością, migracja z rollbackiem.
+- **`plan-region-dataplane`:**
+  - jak control plane tworzy instancję na drugim, zdalnym serwerze „bez zmian w kodzie”: wołanie zdalnego Dockera czy agent na każdym serwerze (porówna oba i zarekomenduje);
+  - domeny `{slug}.ns.glucarehub.com` z routingiem po rekordzie w bazie;
+  - certyfikat wildcard per region i stare adresy;
+  - zasada „dane nie opuszczają regionu” dla kopii, metryk i logów (z kopiami (P11) łączy się tylko punktem styku, bo nad nimi pracują inni agenci);
+  - infrastrukturalna część `docs/REGIONS.md`.
+- **`plan-region-product`:** reguły prawne per region (zgoda na dane o zdrowiu w us-east, osobne polityki, ceny z VAT i bez), flaga funkcji per region (AAPS tylko eu-central, po stronie UI i serwera), kolumna „region” z filtrem w Klientach i Zasobach, liczniki w Przeglądzie, front tworzenia osoby, teksty EN i PL oraz prawna część `docs/REGIONS.md`.
+
+Zgodnie z Twoją regułą nr 1 po ich raportach zbiorę jeden plan z pytaniami i listą plików, a Ty odpowiesz „ok”. Implementacja pójdzie na osobnej gałęzi od `main` (`claude/region-*`, osobne worktree, bez pusha), z pełnymi testami. Gotowy produkt dostaniesz do „scal i wdróż”, tak jak przy kopiach zapasowych. Przy planowaniu mają trzymać się Twojego kierunku produktu: rynki od PL/CZ/SK/UA, angielski jako baza tekstów i komentarzy, nic nie wiązać z „qnap-test-1”.
+
+Kopie zapasowe idą równolegle bez zmian: czterech agentów `plan-offsite` na gałęziach `claude/p11-gd-*`, najpierw hotfix H0. Hotfix trzeba wdrożyć najpóźniej w sobotę 10.10.
+
+---
+
+## Plan zbiorczy regionow przedstawiony wlascicielowi (2026-10-05T08:24:13.248Z, wiadomosc team-leada do wlasciciela)
+
+Mam komplet trzech planów regionów (model, data plane, produkt i prawo) i połączyłem je w jeden. Niczego nie zmieniałem w repo.
+
+**Co już jest w repo**
+- Osoba to para subskrypcja + instancja, a `host_id` jest już na instancji. Pojemność i pętle orkiestratora są liczone per host.
+- Brakuje regionu, rejestru serwerów, kraju konta, zapisu zgód, wyboru serwera i transportu do zdalnych serwerów.
+- Wiele kodu zakłada jeden serwer. Najgroźniejsze: usuwanie osoby (`purge`) nie filtruje po hoście, więc przy drugim serwerze nie skasowałoby jej danych (ryzyko RODO). Zadanie z kolejki mógłby też wykonać orkiestrator nie tego serwera, co trzeba.
+
+**Moje rozstrzygnięcia przy łączeniu planów**
+- **Baza (migracja 037):** tabele `regions`, `region_countries` i `servers` (host, region, pojemność, status, transport), kolumny `instances.data_region` i `requested_region` oraz `accounts.country`. Istniejące 10 instancji dostaje `eu-central` i serwer qnap-test-1, bez przenoszenia i bez zmiany adresów.
+- **Reguły w kodzie, nie w bazie:** prawo, flagi funkcji i ceny leżą w `region-rules.ts`. Wersje tekstów prawnych muszą jechać razem z frontem i przechodzić przegląd. Nowy region to wiersze w bazie plus wpis w kodzie, bez migracji schematu.
+- **Jeden dziennik zgód:** `consent_records` (migracja 038) zamiast dwóch tabel z planów. Serwer sam egzekwuje zgody (dziś ufa klientowi).
+- **Wybór serwera:** serwer wybierany atomowo w sadze z pojemnością per serwer. „10 miejsc w becie” zostaje globalne.
+- **AAPS:** dostępne, gdy plan ∧ region danych ∧ region rynku na to pozwalają. Na wszystkich 15 trasach `/v1/me/aaps*` daje to 403 `feature_not_in_region`, a menu w ogóle nie pokazuje wiersza AAPS.
+- **Zdalny serwer:** lekki agent węzła w trybie push (mTLS, bez roota i `docker.sock`, bez bazy i klucza szyfrującego na węźle). QNAP działa jak dziś dzięki lokalnemu fallbackowi.
+- **Domeny:** nowy krok sagi tworzy rekord DNS `{slug}.ns.glucarehub.com` wskazujący serwer osoby (wildcard zostaje siatką bezpieczeństwa). TLS na węźle (Traefik, DNS-01), bez proxy Cloudflare dla hostów `ns.`, stare adresy zostają.
+- **Dane w regionie:** logi nie opuszczają węzła, a kopie, metryki i cele kopii są per region. Kopii zapasowych (P11) dotyka tylko punkt styku, ich plików nie ruszam.
+- **Migracje:** 037, 038, 039 (telemetria). i18n i jednostki dostaną numery od 040.
+
+**Najważniejsze ostrzeżenie**
+Pochodne dane zdrowotne osoby (glukoza, leczenie, alerty, dziennik, leki, ICE) leżą też w centralnym Postgresie w UE. Dlatego us-east nie może wystartować, dopóki nie powstanie regionalny magazyn danych (osobny projekt). Do tego czasu osoba z USA lub Kanady dostaje „region w przygotowaniu, dane trafią do UE” z wymaganą zgodą. Region ma też bramki `legalApproved` i `allows_central_ingest`.
+
+**Kroki** (osobne gałęzie od `main`, każdy z testami, scalanie po kolei)
+- **Faza A** (osoba dostaje region i serwer z rejestru, admin widzi region, AAPS niewidoczne w us-east):
+  1. fundament (baza, reguły, rozstrzyganie kraj → region);
+  2. orkiestrator wielowęzłowy (umieszczanie, filtry po hoście, naprawa `purge`);
+  3. kraj, zgody i checkout;
+  4. flagi AAPS oraz ceny i podatek per region;
+  5. panel admina i front (kolumna, filtr, liczniki, formularz serwera, kreator, dokumenty per region, teksty EN/PL/DE).
+- **Faza B** (provisioning na drugim serwerze testowym w eu-central bez zmian w kodzie):
+  6. agent węzła;
+  7. DNS i domeny;
+  8. paczka węzła, telemetria i kopie per region;
+  9. dokumentacja (`REGIONS.md`, `NODE-AGENT.md`; dokumentacja trafi do `backend/docs/`, bo katalogu `docs/` w korzeniu repo nie ma).
+
+Nie robimy: infrastruktury us-east, przenoszenia istniejących instancji, regionalnego Postgresa ani treści prawnych.
+
+**Ryzyka**
+- Zmiany dotykają orkiestratora (kolejka, `purge`, sonda), więc regresję na jednym węźle łapią testy z dwoma węzłami.
+- Migracja 037 ma złożony klucz obcy i trzeba sprawdzić `host_id` przed wdrożeniem.
+- Agent to nowa powierzchnia bezpieczeństwa i wymaga przeglądu.
+- Certyfikat wildcard z file providerem Traefika trzeba potwierdzić próbą.
+- Cloudflare Free ma limit 200 rekordów DNS.
+
+**Decyzje, moje rekomendacje do jednego „ok”**
+1. Kraj konta wybierany przy rejestracji (z podpowiedzią z kraju połączenia), zmiana tylko przez admina. Brak kraju = eu-central bez zgody.
+2. US i Kanada: us-east zostaje „w przygotowaniu”. Osoba dostaje pakiet prawny UE i zgodę „dane trafią do UE”, bez AAPS. Region nie wystartuje bez tekstów od prawnika i magazynu regionalnego.
+3. Zgoda per osoba (przejściowa i zdrowotna us-east), a eu-central bez zmian (per konto).
+4. Miejsca w becie globalne plus sufit per serwer.
+5. Panel edytuje istniejące regiony i serwery, a nowy region dodaje SQL z `REGIONS.md` (rzadka operacja).
+6. Podatek w us-east: bez Stripe Tax na starcie, ceny USD jako kwoty końcowe do decyzji księgowego. Waluty zostają EUR/PLN/USD (CZK/GBP/UAH to osobne zadanie).
+7. Domeny: cutover P5 wygląda na niewykonany (w kopii bazy 0 instancji ma `canonical_host`). Przejść od razu na `*.ns.glucarehub.com`, hosty `ns.` bez proxy Cloudflare (widoczny IP węzła, brak płatnego ACM), a QNAP zostaje węzłem „legacy” z 10 instancjami. Nowe osoby trafiają tylko na serwery zewnętrzne.
+8. Do fazy B potrzebny jest drugi serwer testowy: dostawca, lokalizacja i publiczny IP. Dalej: gdzie stanie control plane po wyprowadzce z QNAP-a (rekomendacja: VM w UE) i jak zapewnić certyfikat wildcard (rekomendacja: mała pomocnicza domena z tokenem DNS tylko do wyzwań, kilka euro rocznie).
+
+Napisz „ok” albo zmień wybrane punkty, to uruchomię fazę A. Fazę B zaczynam dopiero, gdy będzie drugi serwer testowy. Plany i18n oraz jednostek przyjdą osobno, kiedy agenci skończą.
+
+---
+
+## Rozstrzygniecie team-leada do plan-region-model (2026-10-05T08:02:55.164Z)
+
+Informacja koordynacyjna do Twojego planu: ruszyły dwa kolejne zadania właściciela, które korzystają z tego samego pola, więc proszę, żebyś w planie zaprojektował je jako wspólną zależność. Chodzi o KRAJ KONTA. Z niego wyprowadzane są: region danych (Twoje zadanie), DOMYŚLNA JEDNOSTKA glikemii osoby (zadanie jednostek: UK, IE, CZ, SK, NL, DK, SE, NO, FI, CA, AU → mmol/L; DE → pytanie; reszta → mg/dL) oraz domyślny locale (zadanie i18n). Opisz więc w planie wprost: (1) kształt pola (kod ISO 3166-1 alfa-2, nullable, na koncie czy na osobie; wartość z rejestracji, z adresu rozliczeniowego, z Accept-Language/IP jako podpowiedź? rekomendacja z uzasadnieniem), (2) co się dzieje przy braku wartości (domyślne zachowanie), (3) edycję (właściciel, admin) i wpływ zmiany na istniejące osoby (nie przenosimy istniejących instancji), (4) miejsce w API i DTO oraz migrację. Agenci `plan-units-backend`, `plan-units-front`, `plan-i18n-recipients` mają zakaz projektowania własnego pola kraju i opiszą tylko, czego potrzebują; ja uzgodnię kształty na etapie łączenia planów. Nic poza tym nie zmienia się w Twoim zakresie.
+
+---
+
+## Rozstrzygniecie team-leada do plan-region-model (2026-10-05T08:27:05.171Z)
+
+Decyzja koordynacyjna: numery migracji przydzielam tak: 037 = regiony (Twoja, z `accounts.country`, `regions`, `region_countries`, `servers`, `instances.data_region`/`requested_region`), 038 = dziennik zgód (`consent_records`, plan region-product), 039 = telemetria węzłów (plan region-dataplane), 040 = jednostki osoby (`instances.glucose_units`, plan units), 041 = locale odbiorcy (plan i18n-recipients). Migracje są niezależne od siebie poza zależnością od kolumny kraju z 037; kolejność scalania: 037, 038, 039, potem 040 i 041. Nazwę kolumny miejsca danych ustalam jako `instances.data_region` (plan data plane: „region” w kodzie to już region chmury CGM i S3_REGION), a wskazówkę rynku jako `instances.requested_region`; w API/DTO pole zostaje `region` (= miejsce danych) i `requestedRegion`. Dziennik zgód jest JEDEN (`consent_records`, 038): Twoja tabela `region_consents` odpada, a zgoda „dane trafią do UE” to `kind = interim_eu_processing` w tym dzienniku. Reguły prawne, flagi funkcji i ceny trzymamy w kodzie (`region-rules.ts`), więc `regions.features` i `regions.legal` odpadają z Twojej migracji; w `regions` zostaje stan operacyjny (status, fallback, domyślny, strefa DNS, cel kopii bez sekretów, `allows_central_ingest`).
+
+---
+
+## Rozstrzygniecie team-leada do plan-region-product (2026-10-05T08:31:58.699Z)
+
+Wymagania planu modelu regionu wobec dziennika zgód (038) i `region-rules.ts`: odpowiedz tylko, jeśli masz sprzeciw lub brakuje Ci danych (jedno zdanie), niczego więcej nie pisz.
+
+Rozstrzygnięcia (moje, jako team-lead):
+1. `region_consents` wypada z planu modelu. Zgoda „dane trafią do UE” to wpis w Twoim `consent_records` (038) z `kind = interim_eu_processing`. Kod błędu bez osobnego: zostaje 422 `consent_required` (z `kind` w szczegółach) i 409 `consent_version_stale`; model NIE wprowadza `region_consent_required`.
+2. Plan modelu potrzebuje od Ciebie kontraktu: (a) funkcja zapisu zgody wywoływana w transakcji checkoutu (kind, para regionów, wersja tekstu, konto, instancja); (b) funkcja z `region-rules.ts`, która dla pary (dataRegion, requestedRegion) mówi, czy zgoda jest wymagana i w jakiej wersji; z niej model buduje blok `consent` w `GET /v1/regions/resolve` i walidację w checkout. Podaj dokładne sygnatury i nazwy w swoim planie.
+3. Wymóg schematu 038: klucz obcy `consent_records.instance_id` → `instances` nie może blokować twardego kasowania instancji `requested`/`waitlisted` w `expireAbandonedCheckouts` (scheduler.ts:304). Wymagam `ON DELETE SET NULL` (kolumna nullable; dowód zgody zostaje przy koncie), nie CASCADE. Sprawdź też ścieżkę usuwania konta i opisz, co dzieje się z dziennikiem (retencja dowodu a wniosek o usunięcie to pytanie do prawnika: opisz, nie rozstrzygaj).
+4. Pytanie do właściciela „zgoda per osoba czy per konto” jest teraz Twoje (właściciel dziennika zgód): musi być na Twojej liście pytań z rekomendacją.
+5. Flagi i reguły zostają u Ciebie: `regions.features` i `regions.legal` wypadły z modelu, `PATCH /v1/admin/regions/{key}` przyjmuje tylko `status`, `fallbackRegion`, `countries`.
+
+Informacyjnie, nazwy z migracji 037 (model): `instances.data_region` i `instances.requested_region` (obie NOT NULL DEFAULT 'eu-central'), DTO `region` (= miejsce danych) i `requestedRegion`, licznik `interim` (osoby z requested_region <> data_region), `accounts.country` (ISO-2 wielkie litery, nullable). Krok „region w checkout” wchodzi PO Twojej 038.
+
+---
+
+## Rozstrzygniecie team-leada do plan-region-dataplane (2026-10-05T08:32:03.336Z)
+
+Nazwy z migracji 037 (plan modelu) i trzy zarezerwowane kolumny `regions`, które muszą się zgadzać z Twoim planem: odpowiedz tylko, jeśli masz sprzeciw lub inny kształt (jedno zdanie), niczego więcej nie pisz.
+
+1. Nazwy: `servers.data_region` (NIE `servers.region`), `regions.key`, `region_countries.region_key`, `instances.data_region`, `instances.requested_region`; złożony FK `instances(host_id, data_region)` → `servers(id, data_region)`. W DTO: `region` (= miejsce danych) i `requestedRegion`. Popraw odwołania do `servers.region` w swoim planie.
+2. 037 rezerwuje w `regions` trzy kolumny operacyjne, których kształt ustala Twój plan: `dns_zone text NULL`, `backup_target jsonb NOT NULL DEFAULT '{}'` (bez sekretów, walidacja jak `servers.meta`), `allows_central_ingest boolean NOT NULL DEFAULT false` (seed: eu-central true, us-east false). Potwierdź nazwy i typy albo podaj korektę. Model tylko je przechowuje; egzekwowanie `allows_central_ingest` (pętla glukozy, services/glucose.ts:302, przestaje zasilać centralny Postgres dla osób w regionie z false) opisz w swoim planie: kto, gdzie, kiedy (to zawężone pytanie 2 do właściciela).
+3. Punkt zapalny: krok „admin: rejestr serwerów” (model, D) i Twoja migracja 039 (telemetria węzłów) oba zmieniają `adminServers` (admin-console.ts:559-628). Ustalenie: D scalany przed 039 albo oba razem, nie równolegle bez uzgodnienia.
+4. Numery migracji (bez zmian): 037 regiony, 038 dziennik zgód (produkt), 039 telemetria węzłów (Ty), 040 jednostki, 041 locale.
+
+---
+
+## Rozstrzygniecie team-leada do plan-region-model (2026-10-05T08:32:09.357Z)
+
+Korekta planu modelu regionu przyjęta; odpowiadać nie trzeba, chyba że masz sprzeciw (jedno zdanie).
+
+Przyjęte: zakres 037 (regions, region_countries, servers, instances.data_region/requested_region, accounts.country, złożony FK), nazwy `data_region`/`requested_region`/`servers.data_region`/`region_countries.region_key`, `requested_region` zawsze ustawiane (NOT NULL DEFAULT 'eu-central'), DTO `region`/`requestedRegion`/`interim`, `regions.features` i `regions.legal` wypadają, PATCH admina tylko `status`/`fallbackRegion`/`countries`, zarezerwowane `dns_zone`/`backup_target`/`allows_central_ingest`.
+
+Moje rozstrzygnięcia: (1) Kod błędu zgody: bez `region_consent_required`; używamy kodów dziennika zgód: 422 `consent_required` (kind `interim_eu_processing` w szczegółach) i 409 `consent_version_stale`. (2) Do planu produktu poszły Twoje trzy wymagania: funkcja zapisu zgody w transakcji checkoutu, funkcja reguły „czy zgoda wymagana i w jakiej wersji” z `region-rules.ts`, oraz FK `consent_records` → `instances` z `ON DELETE SET NULL` (nie CASCADE), bo `expireAbandonedCheckouts` kasuje instancje. (3) Planowi data plane przekazałem nazwy (`servers.data_region`) i zarezerwowane kolumny `regions` do potwierdzenia, plus punkt zapalny: D (admin) przed 039 albo razem, bo oba zmieniają `adminServers`. (4) Kolejność u Ciebie: A1 (037) → A2 (kraj konta; potrzebują go 040 i 041) → B i D niezależnie po A1 → C po 038 i B. (5) Pytanie 4 (zgoda per osoba/konto) przechodzi do produktu; pytanie 2 zawężone do „kto i kiedy egzekwuje `allows_central_ingest`”; 1, 3, 5 bez zmian. Plan jednostek (040) dopisuje `glucose_units` w INSERT instancji (customer.ts:230) po Twoim kroku C, `countryForCheckout` bierze z Twojego `account-country.ts`.
+
+---
+
