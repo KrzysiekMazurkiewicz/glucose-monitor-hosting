@@ -14,8 +14,8 @@
 #   SRC=/share/Container/glucohost-test/backend ./qnap-integration.sh                 # domyślnie: testy cutoveru + trasy + schemat
 #   SRC=... ./qnap-integration.sh test/integration/domain-cutover.test.ts             # własny filtr plików
 #   SRC=... ALL=1 ./qnap-integration.sh                                               # cały zestaw backendu (wolniej)
-# Obraz testowy `ghtest-node-tools` powstaje raz (node + openssl, jq, git: wymagają ich testy kopii zapasowych) i zostaje do ponownego użycia;
-# usuń go, gdy niepotrzebny: docker rmi ghtest-node-tools:1. Całe repo (rodzic katalogu SRC) jest montowane jako /repo i dostaje `git init`,
+# Obraz testowy `ghtest-node-tools` powstaje raz (node + openssl, jq, git: wymagają ich testy kopii zapasowych; libcurl4: mongod z mongodb-memory-server
+# w testach change streams) i zostaje do ponownego użycia; usuń go, gdy niepotrzebny: docker rmi ghtest-node-tools:2 (dawny :1 bez libcurl4 też można usunąć). Całe repo (rodzic katalogu SRC) jest montowane jako /repo i dostaje `git init`,
 # bo test .gitignore woła `git check-ignore` względem katalogu głównego repo (kopia z `git archive` nie ma .git).
 # Na QNAP-ie nie ma nohup: w tle uruchamiaj tak: ( trap '' HUP; ALL=1 SRC=... bash ...qnap-integration.sh > log 2>&1 ) &
 # Zmienne: PG_IMAGE (domyślnie postgres:18-alpine), NODE_IMAGE (node:24-bookworm-slim), PG_MEM (512m), NODE_MEM (2g), GHTEST_PREFIX (ghtest: prefiks nazw sieci i kontenerów).
@@ -27,7 +27,7 @@ PG_IMAGE="${PG_IMAGE:-postgres:18-alpine}"
 NODE_IMAGE="${NODE_IMAGE:-node:24-bookworm-slim}"
 PG_MEM="${PG_MEM:-512m}"
 NODE_MEM="${NODE_MEM:-2g}"
-TOOLS_IMAGE="ghtest-node-tools:1"
+TOOLS_IMAGE="ghtest-node-tools:2"   # :2 = :1 + libcurl4 (mongod); nowy tag, żeby stary obraz bez biblioteki nie został użyty
 P="${GHTEST_PREFIX:-ghtest}"   # prefiks nazw zasobów; lokalnie kilka przebiegów naraz: GHTEST_PREFIX=ghlocal-<nazwa>
 NET="$P-net"
 PG="$P-pg"
@@ -53,8 +53,8 @@ cleanup() {
 trap cleanup EXIT
 
 if ! docker image inspect "$TOOLS_IMAGE" >/dev/null 2>&1; then
-  echo "Buduję obraz $TOOLS_IMAGE (node + openssl, jq, git), jednorazowo..."
-  TOOLS_DOCKERFILE="$(printf 'FROM %s\nRUN apt-get update && apt-get install -y --no-install-recommends openssl jq git ca-certificates && rm -rf /var/lib/apt/lists/*' "$NODE_IMAGE")"
+  echo "Buduję obraz $TOOLS_IMAGE (node + openssl, jq, git, libcurl4), jednorazowo..."
+  TOOLS_DOCKERFILE="$(printf 'FROM %s\nRUN apt-get update && apt-get install -y --no-install-recommends openssl jq git ca-certificates libcurl4 && rm -rf /var/lib/apt/lists/*' "$NODE_IMAGE")"
   if ! printf '%s\n' "$TOOLS_DOCKERFILE" | docker build -q -t "$TOOLS_IMAGE" - >/dev/null 2>&1; then
     # Container Station (QNAP) kieruje konfigurację dockera zwykłego użytkownika do .qpkg/container-station/homes/<user>, którego to konto nie utworzy
     # (docker build/buildx: "mkdir ...: permission denied"). Druga próba z własnym, tymczasowym DOCKER_CONFIG obok kopii repo, sprzątanym w trapie.
