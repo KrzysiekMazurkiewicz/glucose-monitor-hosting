@@ -144,9 +144,11 @@ Push is turned on per device in Notifications → *Push on this device* or in *F
 Odbiorca alarmów to teraz osoba z listą kanałów: Telegram, SMS (Twilio), push (PWA) i e-mail – Telegram jest jednym z kanałów, nie
 jedynym. Alarm idzie na każdy włączony kanał każdego odbiorcy, w jego języku i jednostce. „Zajmuję się” / „Drzemka” działa z każdego
 kanału (przyciski w Telegramie i push, odpowiedź „1”/„2” na SMS, link w e-mailu) i jedno potwierdzenie zatrzymuje ponowienia na
-wszystkich; reszta rodziny dostaje „X zajmuje się”. Dyżury układa się z odbiorców dowolnego kanału. Doręczenia są liczone per kanał
+wszystkich; reszta rodziny dostaje „X zajmuje się”. Link w e-mailu otwiera stronę z jednym przyciskiem „Potwierdź: zajmuję się”: samo otwarcie
+niczego nie zapisuje (skaner linków wykonujący JS nie potwierdzi alarmu), zapis idzie dopiero po kliknięciu. Dyżury układa się z odbiorców dowolnego kanału. Doręczenia są liczone per kanał
 (`alert_deliveries`) – widać je w historii i na kafelku Start. SMS nie niesie wartości glikemii, kosztuje i ma limit miesięczny z planu
-(`SMS_MONTHLY_LIMITS`); po wyczerpaniu alarm idzie kanałami bezpłatnymi, a panel pokazuje komunikat. Konfiguracja: `TWILIO_*`,
+(`SMS_MONTHLY_LIMITS`, domyślnie trial 100 / standard 30 / plus 100; przed włączeniem Twilio ustaw go świadomie, rekomendacja dla trialu to 10–20, bo SMS-y
+kont próbnych idą na koszt firmy); po wyczerpaniu alarm idzie kanałami bezpłatnymi, a panel pokazuje komunikat. Konfiguracja: `TWILIO_*`,
 `PUSH_VAPID_*`, `PUBLIC_API_URL` (tabela wyżej); webhook Twilio dla numeru: `POST <PUBLIC_API_URL>/v1/webhooks/twilio/sms`. Push z PWA nie
 przebija na iPhonie „Nie przeszkadzać” – panel to pokazuje i kieruje do SMS / eskalacji (P6).
 Wysyła wyłącznie orchestrator (bot, Twilio, klucz VAPID); API zapisuje akcje z SMS, push i e-maila oraz test z panelu, a edycje kopii w Telegramie, notki
