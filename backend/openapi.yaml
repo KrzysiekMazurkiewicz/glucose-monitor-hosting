@@ -1334,7 +1334,7 @@ paths:
       tags: [me]
       summary: Test do wszystkich kanałów osoby
       description: |
-        Zapisuje wiadomość testową i wysyła ją od razu (ta sama dzierżawa wiersza `queued` co pętla orchestratora – druga wysyłka nie powstaje). Prawdziwe alarmy dalej czekają na tick. Raz na minutę na osobę – 429 `test_throttled`.
+        Zapisuje wiadomość testową. Proces z nadawcami (bot, Twilio, klucz VAPID) wysyła ją od razu (ta sama dzierżawa wiersza `queued` co pętla orchestratora – druga wysyłka nie powstaje); API ich nie ma (tylko orchestrator), więc zostawia test w kolejce, a orchestrator wysyła go na wszystkie kanały w najbliższym ticku opieki (do ok. minuty). Prawdziwe alarmy dalej czekają na tick. Raz na minutę na osobę – 429 `test_throttled`.
         Przyciski działają jak przy prawdziwym alarmie („Zajmuję się”, „Cofnij”, „Drzemka 15 min”, „Otwórz wykres”), ale test nie tworzy wiersza `alert_state` i nie zmienia eskalacji ani ponowień prawdziwych reguł. Drzemka testu jest tylko na tym wierszu historii.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
