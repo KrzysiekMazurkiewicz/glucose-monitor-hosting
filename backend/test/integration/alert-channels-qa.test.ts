@@ -156,3 +156,29 @@ describe('Q5: link „do istniejącej osoby” otwarty z czatu, który ma już i
     expect((await pollTelegram(h.ctx)).updates).toBe(0);
   });
 });
+
+describe('Q4: jednostka odbiorcy przy instancji z instanceSettings.units', () => {
+  it('odbiorca z units=mmol dostaje „2.9 mmol/L”, także gdy instancja ma instanceSettings.units=mg/dl (zamówienie z sekcją „dostosuj”), a właściciel nadal mg/dL', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const u = await h.signup();
+    const r = await h.api('POST', '/v1/checkout', {
+      token: u.token, headers: { 'idempotency-key': randomUUID() },
+      body: { planId: 'trial-14d', subdomain: `qa${Math.random().toString(36).slice(2, 8)}`, apiSecret: 'free-secret-1234567', method: 'card', settings: { units: 'mg/dl' }, instanceSettings: { units: 'mg/dl' } },
+    });
+    expect(r.status).toBe(202);
+    await h.queue.drain();
+    await pollGlucose(h.ctx);
+    const q = `?subscriptionId=${r.json.subscriptionId}`;
+    expect((await h.api('PUT', `/v1/me/alerts${q}`, { token: u.token, body: { quiet: { enabled: false, start: '22:00', end: '07:00' } } })).status).toBe(200);
+    await joinTelegram(h, u.token, '111', 'Mama');
+    const tata = (await h.api('POST', '/v1/me/alerts/recipients', { token: u.token, body: { name: 'Tata', locale: 'en', units: 'mmol', channel: { kind: 'email', address: 'tata@example.test' } } })).json.id as string;
+    await joinTelegram(h, u.token, '222', 'Tata', tata);
+    expect((await rules(h, u.token, q, onlyUrgentLow())).status).toBe(200);
+    await setReadings(h, r.json.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    expect(alarmsTo(h, '222')[0]!.text).toContain('2.9 mmol/L');
+    expect(alarmsTo(h, '222')[0]!.text).not.toContain('mg/dL');
+    expect(alarmsTo(h, '111')[0]!.text).toContain('52 mg/dL'); // osoba i właściciel zostają przy jednostce instancji
+  });
+});

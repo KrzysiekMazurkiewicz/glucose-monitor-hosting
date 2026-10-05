@@ -803,8 +803,14 @@ const CLAIM_COLUMNS = 'id, instance_id, rule, of_rule, at, value, telegram, emai
 
 /** locale i jednostka ODBIORCY (babcia po polsku w mg/dL, tata w Niemczech po niemiecku w mmol/L); brak ustawienia = konto / osoba */
 function forRecipient<T extends { locale: string; settings: Record<string, any> | null }>(x: T, rec: Pick<RecipientRow, 'locale' | 'units'> | null): T & { units: Units } {
-  const units = rec?.units ?? unitsOf(x.settings);
-  return { ...x, locale: rec?.locale ?? x.locale, settings: units === unitsOf(x.settings) ? x.settings : { ...(x.settings ?? {}), units }, units };
+  const own = unitsOf(x.settings);
+  const units = rec?.units ?? own;
+  // `unitsOf` czyta najpierw `instanceSettings.units` (zamówienie z sekcją „dostosuj”), a dopiero `settings.units`: jednostkę odbiorcy trzeba więc nadpisać w obu miejscach,
+  // inaczej odbiorca z `units: 'mmol'` dostawał „52 mg/dL” przy instancji z ustawieniami w mg/dL (QA Q4)
+  const settings = units === own
+    ? x.settings
+    : { ...(x.settings ?? {}), units, ...(x.settings?.instanceSettings ? { instanceSettings: { ...x.settings.instanceSettings, units } } : {}) };
+  return { ...x, locale: rec?.locale ?? x.locale, settings, units };
 }
 
 /** Treść alarmu w Telegramie (HTML), łącznie z dopiskiem dyżuru – ta sama, którą wysyłamy i którą cofnięcie przywraca. */
