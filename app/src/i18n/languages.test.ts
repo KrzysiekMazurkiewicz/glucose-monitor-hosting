@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { ACTIVE_LANGS, config } from '@/config';
-import { isLanguageCode, LANGUAGES, languageOf, SOURCE_LANG } from './languages';
+import { ACTIVE_LANGS } from '@/config';
+import { isLanguageCode, isShippedLanguage, isSiteLanguage, LANGUAGES, languageOf, menuLanguages, SHIPPED_LANGUAGES, SITE_LANGUAGES, SOURCE_LANG, type LangCode } from './languages';
+import { readMessages } from './readMessages';
 
 describe('language registry', () => {
   it('has unique codes and labels, and for every language a non-empty, duplicate-free list of upper-case ISO regions', () => {
@@ -33,20 +34,48 @@ describe('language registry', () => {
   });
 });
 
-// Interim guard: config.langs still drives the language menu until the menu reads the registry. Delete this block together with config.langs.
-describe('registry vs config.langs', () => {
-  it('agrees with every language the app lists today on its name, its default locale and whether it is only announced', () => {
-    for (const l of config.langs) {
-      const registered = languageOf(l.code);
-      expect(registered.label, l.code).toBe(l.label);
-      expect(`${registered.code}-${registered.regions[0]}`, l.code).toBe(l.locale);
-      expect(registered.status === 'planned', l.code).toBe('soon' in l && l.soon === true);
+describe('where a language is offered: one registry, three questions', () => {
+  it('the app ships a catalog for a language exactly when it is source, reviewed or draft; the config keeps the old name for that list, not a list of its own', () => {
+    expect([...SHIPPED_LANGUAGES]).toEqual(LANGUAGES.filter((l) => l.status === 'source' || l.status === 'reviewed' || l.status === 'draft').map((l) => l.code));
+    expect([...SHIPPED_LANGUAGES]).toEqual(['en', 'pl', 'de']);
+    expect([...ACTIVE_LANGS]).toEqual([...SHIPPED_LANGUAGES]);
+    for (const code of SHIPPED_LANGUAGES) expect(Object.keys(readMessages(code, { fallback: false })).length, code).toBeGreaterThan(0);
+    for (const l of LANGUAGES) expect(isShippedLanguage(l.code), l.code).toBe((SHIPPED_LANGUAGES as readonly string[]).includes(l.code));
+    for (const value of ['EN', 'cs', 'xx', '', null, undefined]) expect(isShippedLanguage(value), String(value)).toBe(false);
+  });
+
+  it('the public site publishes a language only when it ships a catalog and its messages are complete: every key English has, no English fallback (the publication gate, until the site area is split off)', () => {
+    const english = Object.keys(readMessages(SOURCE_LANG, { fallback: false })).sort();
+    const published = LANGUAGES.filter((l) => l.site);
+    expect(published.map((l) => l.code)).toEqual(['en', 'pl', 'de']);
+    expect([...SITE_LANGUAGES]).toEqual(published.map((l) => l.code));
+    for (const l of published) {
+      expect(isShippedLanguage(l.code), `${l.code} ships a catalog`).toBe(true);
+      expect(Object.keys(readMessages(l.code, { fallback: false })).sort(), l.code).toEqual(english);
+    }
+    for (const value of ['EN', 'cs', 'es', 'xx', '', null, undefined]) expect(isSiteLanguage(value), String(value)).toBe(false);
+  });
+
+  it('German is on the public site but not in the panel menu: the site gate and the panel gate differ (owner decision of 5 Oct 2026)', () => {
+    const offered = (scope: 'site' | 'panel') => menuLanguages(scope).filter((l) => l.status !== 'planned').map((l) => l.code);
+    expect(offered('site')).toEqual(['en', 'pl', 'de']);
+    expect(offered('panel')).toEqual(['en', 'pl']);
+  });
+
+  it('both menus list the announced languages as "soon" (they cannot be picked) and neither lists a skeleton language', () => {
+    for (const scope of ['site', 'panel'] as const) {
+      const codes = menuLanguages(scope).map((l) => l.code);
+      for (const planned of ['es', 'fr', 'nl'] as const) {
+        expect(codes, `${scope} lists ${planned}`).toContain(planned);
+        expect(languageOf(planned).status).toBe('planned');
+      }
+      for (const skeleton of ['cs', 'sk', 'uk'] as const) expect(codes, `${scope} hides ${skeleton}`).not.toContain(skeleton);
     }
   });
 
-  it('offers only languages the app ships today; German is the one it ships but, as a draft, will no longer offer once the menu reads the registry', () => {
-    const offered = LANGUAGES.filter((l) => l.enabled).map((l) => l.code);
-    for (const code of offered) expect(ACTIVE_LANGS, code).toContain(code);
-    expect(ACTIVE_LANGS.filter((code) => !offered.includes(code))).toEqual(['de']);
+  it('a language of the site is always one the app ships (the type says so too: LangCode covers every site language)', () => {
+    const site: readonly LangCode[] = SITE_LANGUAGES;
+    expect(site.length).toBeGreaterThan(0);
+    for (const code of SITE_LANGUAGES) expect(isShippedLanguage(code), code).toBe(true);
   });
 });

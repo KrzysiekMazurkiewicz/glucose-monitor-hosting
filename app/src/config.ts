@@ -6,9 +6,11 @@
  * to the customer's name in the same DNS label: `abc` + `-gh` → `abc-gh.example.test` (backend: INSTANCE_HOST_SUFFIX + BASE_DOMAIN).
  * Public contact mailboxes use CONTACT_DOMAIN below, not VITE_DOMAIN. Change that one constant to move every inbox.
  */
+import { SHIPPED_LANGUAGES, type LangCode } from '@/i18n/languages';
 import { PRODUCTION_DOMAIN, resolveDomain, resolveIndexable, resolveSiteUrl } from '@/lib/domain';
 
-export type LangCode = 'en' | 'pl' | 'de';
+/** the languages the app ships a catalog for: defined by the language registry (src/i18n/languages.ts), kept under this name for its importers */
+export type { LangCode };
 export type SoonLangCode = 'es' | 'fr' | 'nl';
 
 export interface LangOption {
@@ -154,7 +156,8 @@ export const config = {
   ] satisfies LangOption[],
 } as const;
 
-export const ACTIVE_LANGS: readonly LangCode[] = ['en', 'pl', 'de'];
+/** the languages the app ships a catalog for, in registry order: the registry's, not a list of its own (kept under this name for its importers) */
+export const ACTIVE_LANGS: readonly LangCode[] = SHIPPED_LANGUAGES;
 
 export function localeOf(lang: string): string {
   return config.langs.find((l) => l.code === lang)?.locale ?? 'en-GB';

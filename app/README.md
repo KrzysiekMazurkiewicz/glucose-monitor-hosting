@@ -72,7 +72,7 @@ Automated checks do not replace a manual screen-reader pass (not done).
 ## i18n
 
 `src/i18n/locales/{en,pl,de}.json` (identical key sets, typed keys). English is the default; PL/DE by stored choice, `?lang=` or a matching browser language.
-ES/FR/NL are listed in the language menu as "soon" (disabled).
+The one list of languages is the registry `src/i18n/languages.ts`: it says which languages the app ships a catalog for (`isLang`, i18next), which are published on the public site (the `/xx` routes, hreflang, the site's language switcher: `site`) and which are offered in the panel's menu (`enabled`: only complete languages, so German is on the site but not in the panel menu yet). ES/FR/NL are listed in both menus as "soon" (disabled).
 Language-prefixed public pages: `/en`, `/pl`, `/de` (landing) and `/<lang>/migrate` are the language of the page (read from the address before the first render, so there is no flash of another language and `<html lang>` is right from the start; the address only fills an EMPTY stored choice, a link in another language never overwrites it) and the hreflang targets; the `x-default` is the English version (`/en`). The unprefixed paths show the visitor's language and canonicalise to that language version; links on a language page keep the prefix.
 
 ## Landing page per market (P1)
