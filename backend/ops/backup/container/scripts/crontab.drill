@@ -1,0 +1,4 @@
+# Local time of the drill container (TZ=Europe/Warsaw). Daily, but the script runs only when a drill is due (--if-due: the last conclusive OK
+# is older than 6 days, or the last conclusive result was a failure), so it is about weekly and an inconclusive attempt is retried the next day.
+# 06:00 is outside the nightly backup window (00:50-01:30) and after the weekly prune of the off-device copy (Sunday 03:30, at most 90 min).
+0 6 * * * /app/restore-drill-local.sh --if-due

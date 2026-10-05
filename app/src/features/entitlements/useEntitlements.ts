@@ -3,6 +3,7 @@ import type { MeDto } from '@/api/types';
 import { usePlans } from '@/features/plans/usePlans';
 import { useAsync } from '@/lib/async';
 import { hasFeature as hasKey, lowestPlanForFeature, plansPublishScreens, screenAllowed } from './access';
+import { featureHiddenByRegion } from './regionAccess';
 import { featureKeyForNav } from './screenCatalog';
 
 /**
@@ -10,6 +11,8 @@ import { featureKeyForNav } from './screenCatalog';
  * not the live plan table). The catalogue is used only to name the cheapest plan that
  * currently includes a missing feature. Until the backend lists `screen_*` in `features`,
  * the mock fills that array.
+ * `screen(...).hiddenByRegion` is a different question: the region of the account's people does not offer the feature at all
+ * (`InstanceDto.regionFeatures`, see regionAccess.ts). The menu then leaves the row out and the screen shows RegionUnavailable, never an upgrade.
  */
 export function useEntitlements(me: MeDto | null | undefined) {
   const api = useApi();
@@ -35,7 +38,7 @@ export function useEntitlements(me: MeDto | null | undefined) {
       const featureKey = featureKeyForNav(navKey);
       const plan = featureKey ? lowestPlanForFeature(items, featureKey) ?? null : null;
       const allowed = pending || screenAllowed({ navKey, entitlementKeys: keys, plansPublishScreens: published });
-      return { allowed, pending, featureKey: featureKey ?? '', plan };
+      return { allowed, pending, featureKey: featureKey ?? '', plan, hiddenByRegion: !!featureKey && featureHiddenByRegion(me, featureKey) };
     },
   };
 }

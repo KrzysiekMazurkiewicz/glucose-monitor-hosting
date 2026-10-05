@@ -30,5 +30,8 @@ export default defineConfig({
     // fast polling / short confirmation timeout so polling tests need no sleeps
     env: { VITE_POLL_MS: '15', VITE_CONFIRM_TIMEOUT_MS: '700' },
     restoreMocks: true,
+    // vitest's 5 s default is shorter than the 5 s async-util wait set in src/test/setup.ts, so a slow machine would time out the test before the wait
+    testTimeout: 20_000,
+    hookTimeout: 20_000,
   },
 });

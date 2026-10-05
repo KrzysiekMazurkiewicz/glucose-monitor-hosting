@@ -168,7 +168,16 @@ const TEMPLATES: Record<string, Builder> = {
   host_backup_alert: (p, l, brand) => {
     const lines: string[] = [];
     if (p.stale === true) lines.push(t(l, 'Kopia zapasowa hosta jest nieaktualna: od ponad 26 godzin nie ma świeżego zapisu potwierdzonego na celu albo manifest nie był odświeżany.', 'The host backup is stale: there has been no fresh copy confirmed on a target for over 26 hours, or the manifest has not been refreshed.'));
-    if (p.restoreFailed === true) lines.push(t(l, 'Ostatni test odtwarzania nie powiódł się.', 'The latest restore test did not succeed.'));
+    if (p.restoreFailed === true) lines.push(t(l, 'Ostatni test odtworzenia nie powiódł się.', 'The latest restore test did not succeed.'));
+    // Critical alert codes of the off-device copy (closed vocabulary: any other value, and anything but a code, is ignored).
+    // `backup_stale` and `restore_drill_failed` are already covered by the two flags above.
+    const offsiteLines: Record<string, [string, string]> = {
+      no_offsite_26h: ['Od ponad 26 godzin nie ma udanej kopii poza urządzeniem.', 'There has been no successful off-device copy for over 26 hours.'],
+      offsite_auth_expired: ['Logowanie do magazynu kopii poza urządzeniem wygasło albo zostało cofnięte. Jeśli projekt OAuth jest w trybie Testing, token wygasa co 7 dni: opublikuj aplikację („Publish app”), wykonaj nowe rclone authorize i podmień wiersz token =. Kroki są w panelu, w Kopiach zapasowych.', 'The login to the off-device storage has expired or was revoked. If the OAuth project is in Testing, the token expires every 7 days: publish the app (“Publish app”), run rclone authorize again and replace the token = line. The steps are in the panel, under Backups.'],
+      offsite_quota: ['Magazyn kopii poza urządzeniem jest prawie pełny albo pełny.', 'The off-device storage is almost full or full.'],
+    };
+    const codes = Array.isArray(p.codes) ? new Set(p.codes.filter((c): c is string => typeof c === 'string')) : new Set<string>();
+    for (const [code, [pl, en]] of Object.entries(offsiteLines)) if (codes.has(code)) lines.push(t(l, pl, en));
     if (!lines.length) lines.push(t(l, 'Kopia zapasowa hosta wymaga uwagi.', 'The host backup needs attention.'));
     lines.push(t(l, 'Szczegóły są w panelu administratora. Ta wiadomość nie zawiera treści błędów ani ścieżek plików.', 'Details are in the admin panel. This message does not include error text or file paths.'));
     return {

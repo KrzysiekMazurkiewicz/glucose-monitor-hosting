@@ -111,7 +111,7 @@ Przed zmianą skrypt sprawdza, że kontener jest zdrowy i nie robi właśnie kop
 
 Oczekiwane: `healthy`, kopia ze statusem `ok` i nowym `snapshot`, w manifeście elementy `postgres`, `mongo`, `config` i `local_disk`. Pierwsza kopia nowej wersji jest większa i dłuższa niż dotychczasowe (dochodzi cały katalog stosu), skrypt wypisuje rozmiar przed i po. Kody wyjścia: 0 dobrze, 1 STOP (nic nie zostało zmienione), 2 po wdrożeniu coś nie działa (rozważ cofnięcie), 3 kopia nie skończyła się w limicie czasu (sprawdź później: `MODE=verify`).
 
-Dwa stany są po tym kroku normalne i nie są błędem wdrożenia: `google_drive` jako `disabled` (brak `secrets/rclone.conf`) i `restore_test` jako `never_run` (test odtworzenia startuje w niedzielę o 5:30). Panel pokaże wtedy „niegotowe" z tych dwóch powodów. Natomiast `config` jako `error` z tekstem „w .env brakuje: ..." to prawdziwa luka: w `.env` brakuje klucza (np. `ENCRYPTION_KEY`), a kopia bez niego nie wystarczy do odtworzenia. Skrypt wypisuje wtedy tylko nazwy brakujących kluczy, nigdy wartości.
+Dwa stany są po tym kroku normalne i nie są błędem wdrożenia: `offsite` jako `disabled` (brak `secrets/rclone.conf`; kopia poza urządzeniem dawniej nazywała się `google_drive`, API czyta obie nazwy) i `restore_test` jako `never_run` (do pierwszego testu odtworzenia z kopii poza urządzeniem; niedzielne 5:30 to tylko kontrola integralności). Panel pokaże wtedy „niegotowe" z tych dwóch powodów. Kolejność dla kopii poza urządzeniem: najpierw ten krok (kontener), dopiero potem `rclone.conf`, bo tryb deploy zleca ręczną kopię, a z `rclone.conf` byłaby to pierwsza wysyłka na Drive (kod wyjścia 3 po 15 min znaczy tylko „jeszcze trwa"). Natomiast `config` jako `error` z tekstem „w .env brakuje: ..." to prawdziwa luka: w `.env` brakuje klucza (np. `ENCRYPTION_KEY`), a kopia bez niego nie wystarczy do odtworzenia. Skrypt wypisuje wtedy tylko nazwy brakujących kluczy, nigdy wartości.
 
 Sam odczyt stanu, bez zmian (z `RUN_NOW=1` zleca przy okazji kopię):
 
@@ -119,13 +119,26 @@ Sam odczyt stanu, bez zmian (z `RUN_NOW=1` zleca przy okazji kopię):
 ssh $Q "MODE=verify sh -s" < $R/08-kopie-zapasowe.sh
 ```
 
+**10. Kontener drilla (`glucohost-drill`).** Osobny kontener, który raz na kilka dni odtwarza ostatnią kopię Z DRIVE (nie z dysku) do pamięci tmpfs i sprawdza ją: Postgres, jedną losową instancję Nightscout (10 ostatnich wpisów) i odszyfrowanie próbek sekretów kluczem z odtworzonej konfiguracji. Wynik trafia do manifestu kopii, a panel pokazuje „Gotowe do odtworzenia" dopiero po udanym drillu z Drive. Rób to po kroku 8, gdy kopia już jest na Drive (`secrets/rclone.conf`), za zgodą Krzysztofa i poza godzinami 00:50-01:30. Krok nie rusza kontenera kopii, jego plików ani `secrets/`: kontener dostaje tylko do odczytu `restic.drill.pass` (wymagany, wpisany ręcznie z menedżera haseł; kontener nigdy nie dostaje `restic.pass`, a bez `restic.drill.pass` krok kończy się STOP), `rclone.conf` i opcjonalnie adres pingu (`hc.drill.url`, a gdy go brak, starsza nazwa `healthchecks.restore.url`), a skrypt sprawdza jedynie, że pliki istnieją i nie są puste.
+
+```
+ssh -o ServerAliveInterval=30 $Q \
+  "SHA=$SHA COPY=/share/Container/glucohost-test/release-$SHA/backend sh -s" \
+  < $R/10-drill.sh
+ssh -o ServerAliveInterval=30 $Q "MODE=run sh -s" < $R/10-drill.sh
+ssh $Q "MODE=verify sh -s" < $R/10-drill.sh
+ssh $Q "MODE=rollback sh -s" < $R/10-drill.sh
+```
+
+Pierwsze polecenie buduje obraz (ok. 1,1 GB, wymaga ok. 3 GB wolnego miejsca dla dockera i 2,5 GB wolnej pamięci), uruchamia kontener i sprawdza piaskownicę (tmpfs, brak dysku kopii i `docker.sock`). `MODE=run` robi pierwszy drill od razu i czeka na wynik w manifeście (do ok. 60 minut). `MODE=verify` tylko czyta. `MODE=rollback` zatrzymuje i usuwa kontener drilla (kontener kopii zostaje). Wynik `inconclusive` (np. wygasły token Drive, tryb Testing wygasa po 7 dniach) nie oznacza złej kopii, tylko że nie dało się jej sprawdzić. Opis działania, wyników i ograniczeń: [`../../ops/backup/container/DRILL.md`](../../ops/backup/container/DRILL.md).
+
 ## Test dymny po wdrożeniu (ręcznie, ok. 10 minut)
 
 Wykonuje QA albo wykonawca po kroku 7, w przeglądarce na `http://192.168.68.140:8089/`.
 
 1. Strona główna i cennik: marka GlucareHub, plany z cenami i funkcjami takimi, jak w panelu admina (bez dodatkowych punktów, które pokazywał stary front po migracji 030).
 2. Konto testowe na planie darmowym: menu konta pokazuje tylko ekrany z planu, a niewykupione ekrany mają zachętę do zmiany planu.
-3. Panel admina, zakładka Kopie zapasowe: widoczna karta „Gotowość odtworzenia". Stan „niegotowe" jest oczekiwany do czasu kroku 8, a po nim nadal, dopóki nie ma kopii zewnętrznej (`rclone.conf`) i pierwszego testu odtworzenia.
+3. Panel admina, zakładka Kopie zapasowe: widoczna karta „Gotowość odtworzenia". Stan „niegotowe" jest oczekiwany do czasu kroku 8, a po nim nadal, dopóki nie ma kopii poza urządzeniem (`rclone.conf`) i pierwszego testu odtworzenia z niej.
 4. Nowa instancja (konto testowe, plan darmowy): powstaje, adres `nazwa-gh.xyz-365.com` odpowiada (200 albo 401 na `/api/v1/status`), mail „instancja gotowa" ma markę GlucareHub.
 5. Istniejące instancje (`ns-antekk`, `ns-m2lmajaloop`, `ns-patrycja`, `ns-test111`) nadal działają pod dotychczasowymi adresami.
 
@@ -150,6 +163,14 @@ Kontener kopii zapasowych (krok 8) cofasz osobno. Wraca poprzedni obraz i poprze
 ssh -o ServerAliveInterval=30 $Q "MODE=rollback sh -s" < $R/08-kopie-zapasowe.sh
 ```
 
+**Po cofnięciu kontenera kopii przy nowym API albo działającym drillu: wyzeruj nowe klucze manifestu.** Stary kontener nie zna nowych kluczy: pisze dawne `components.google_drive`, a `components.offsite`, obiekt `offsite` (szczegóły, np. klasa błędu i kwota) oraz `last_restore_test` z drilla zostają w pliku bez zmian. Nowe API wybiera z `google_drive` i `offsite` wpis z nowszym `last_ok_utc`, więc fałszywe `offsite_stale`, `no_offsite_26h` i mail nie powstają, ale stare szczegóły nadal wprowadzają w błąd. Jako część cofnięcia wykonaj w cofniętym kontenerze:
+
+```
+docker exec glucohost-backup bash -c '. /app/common.sh; manifest_set "del(.components.offsite) | del(.offsite) | del(.last_restore_test)"'
+```
+
+Drugi powód: healthcheck starego kontenera uznaje `last_restore_test` ze statusem `error` (np. nieudany drill) za chorobę, więc `MODE=rollback` kończy się wtedy w `wait_healthy` kodem 2 mimo poprawnego cofnięcia. Wyzerowanie `last_restore_test` to usuwa; stary kontener nie zna drilla, więc cofnij też drill (`MODE=rollback` kroku 10), żeby nie zapisał wyniku od nowa. Najprościej cofać kontener kopii razem z API (`09-rollback.sh`): stare API w ogóle nie czyta nowych kluczy.
+
 ## Pułapki z wdrożenia 4.10.2026 (naprawione w skryptach)
 
 - Port 8088 to `glucohost-preview`, front stosu staging jest na 8089. Sprawdzaj `docker port glucohost-staging-web-1`.
@@ -165,5 +186,5 @@ ssh -o ServerAliveInterval=30 $Q "MODE=rollback sh -s" < $R/08-kopie-zapasowe.sh
 - Menu konta ukrywa ekrany niewykupione w planie tylko w interfejsie. API ich nie blokuje (decyzja do podjęcia osobno).
 - Limity globalne w panelu (`buildsPerDay`, `apkFiles`, `fileDays` i inne) działają wstecz na wszystkich, także na kupujących. To luka względem zasady „nie zabieramy do końca umowy", do zrobienia w kolejnym kroku.
 - Zachowane funkcje znikają na stałe po braku płatności, także po spóźnionej płatności.
-- Kopia na Google Drive nie jest skonfigurowana (brak `secrets/rclone.conf`), a pierwszy test odtworzenia ruszy w niedzielę o 5:30, więc karta „Gotowość odtworzenia" zostaje „niegotowe" z tych dwóch powodów.
+- Kopia poza urządzeniem (Google Drive) wymaga `secrets/rclone.conf`, a „Gotowe do odtworzenia" zapali się dopiero po pierwszym teście odtworzenia z tej kopii (drill), więc do tego czasu karta „Gotowość odtworzenia" zostaje „niegotowe".
 - `restore:instances` było testowane tylko na atrapach (nie z prawdziwym Mongo i docker-guardem). Pierwsze użycie zawsze od podglądu.

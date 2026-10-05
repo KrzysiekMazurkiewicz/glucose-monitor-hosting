@@ -1,8 +1,12 @@
 import '@testing-library/jest-dom/vitest';
-import { cleanup } from '@testing-library/react';
+import { cleanup, configure } from '@testing-library/react';
 import { afterEach } from 'vitest';
 
 afterEach(() => cleanup());
+
+// findBy/waitFor wait up to 5 s instead of the 1 s default: on a loaded machine (CI runner, a laptop with several test runs) a correct test failed with
+// "Unable to find ..." after ~1.5 s. A test that passes is not slower; only a failing one takes longer to fail. Explicit `timeout` options are unchanged.
+configure({ asyncUtilTimeout: 5000 });
 
 // jsdom gaps
 if (!window.matchMedia) {

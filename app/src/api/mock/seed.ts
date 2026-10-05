@@ -261,6 +261,7 @@ export function seedCustomer(db: Db, o: CustomerSeed = {}): void {
     memLimitMb: 256,
     settings: { units: 'mg/dl', timezone: 'Europe/Warsaw', language: 'en' },
     provisioning: null,
+    regionFeatures: { aaps_build: true },
   };
   db.session = { email, role: 'customer' };
   db.account = { id: 'acc_demo', email, locale: 'en', timezone: 'Europe/Warsaw', country: 'PL', createdAt: addDaysIso(-70, now) };

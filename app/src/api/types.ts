@@ -70,6 +70,8 @@ export type ProblemCode =
   | 'region_not_open'
   /** 409 PUT /v1/me/country: the account has a country and a person; support changes it */
   | 'country_locked'
+  /** 403 on every /v1/me/aaps* route: the region that holds this person's data does not offer the feature (`feature`, `region` on the problem). Not a plan matter: there is nothing to upgrade to. */
+  | 'feature_not_in_region'
   | 'subdomain_taken'
   | 'subdomain_invalid'
   | 'email_in_use'
@@ -228,7 +230,7 @@ export interface ProblemDetails {
   /** 409 `stale_version`: the limits version currently stored. */
   version?: number;
   retryAfterSeconds?: number;
-  /** 403 `screen_not_entitled`: the missing plan feature, e.g. `screen_alerts` */
+  /** 403 `screen_not_entitled`: the missing plan feature, e.g. `screen_alerts`; 403 `feature_not_in_region`: the feature the region does not offer, e.g. `aaps_build` */
   feature?: string;
   /** 401 `pin_invalid` (Udostępnianie): PIN attempts left before the link locks */
   triesLeft?: number;
@@ -255,7 +257,7 @@ export interface ProblemDetails {
   limit?: number;
   /** only `region_not_open`: the country the server refused (ISO 3166-1 alpha-2, normalized) */
   country?: string;
-  /** only `region_not_open`: the region of that country (e.g. `us-east`) */
+  /** `region_not_open`: the region of that country (e.g. `us-east`); `feature_not_in_region`: the region that holds the person's data */
   region?: string;
 }
 
@@ -632,6 +634,12 @@ export interface InstanceDto {
   settings: Record<string, unknown>;
   /** present while the subscription is pending/provisioning/failed; there is no provisioning endpoint. openapi types `step` as a plain string – the UI tolerates values it does not know */
   provisioning: { step: ProvisionStep | null; failed: boolean; waitlisted: boolean } | null;
+  /**
+   * What the region that holds THIS person's data offers (openapi `Instance.regionFeatures`; a flag per feature, today only `aaps_build`). Nothing to do with the plan:
+   * a feature that is `false` here is not shown at all (no menu row, no screen, no "upgrade"), and its routes answer 403 `feature_not_in_region`.
+   * Optional because an older backend does not send it and gates nothing: a missing field, or a missing flag, means "offered".
+   */
+  regionFeatures?: Partial<Record<string, boolean>>;
 }
 
 /**
@@ -2441,10 +2449,10 @@ export interface HostBackupDto {
   sha256: string;
   status: 'ok' | 'partial' | 'error';
   error: string | null;
-  targets: { name: 'external_disk' | 'google_drive'; status: HostBackupTargetStatus; error: string | null }[];
+  targets: { name: 'external_disk' | 'offsite'; status: HostBackupTargetStatus; error: string | null }[];
 }
 /** The six elements of the last backup, always in this order (openapi HostBackupPanel.components). `config` also covers the stack directory and the vault. */
-export type HostBackupComponentCode = 'postgres' | 'mongo' | 'config' | 'local_disk' | 'google_drive' | 'restore_test';
+export type HostBackupComponentCode = 'postgres' | 'mongo' | 'config' | 'local_disk' | 'offsite' | 'restore_test';
 export type HostBackupComponentStatus = 'ok' | 'error' | 'disabled' | 'never_run' | 'unknown';
 export interface HostBackupComponentDto {
   code: HostBackupComponentCode;
@@ -2455,7 +2463,7 @@ export interface HostBackupComponentDto {
   detail: string | null;
 }
 /**
- * One thing that stops a restore after losing the NAS (openapi HostBackupDisasterGap). `code` is one of a closed list (see backupReadinessText) but stays a
+ * One thing that stops a restore after losing the server (openapi HostBackupDisasterGap). `code` is one of a closed list (see backupReadinessText) but stays a
  * string so a code added by a newer server still shows; `message` is English and has no secrets – the panel translates by `code` and falls back to it.
  */
 export interface HostBackupGapDto { code: string; message: string }
@@ -2464,6 +2472,60 @@ export interface HostBackupDisasterRecoveryDto {
   ready: boolean;
   missing: HostBackupGapDto[];
 }
+/** The result of a restore drill: the last CONCLUSIVE one (ok | failed); an inconclusive attempt shows only in `last_attempt`. */
+export type HostBackupDrillOutcome = 'ok' | 'failed' | 'inconclusive';
+/** `shared`: the drill used the backup's own password (no separate drill password file), so it does not prove the password-manager copy works. */
+export type HostBackupPasswordSource = 'separate' | 'shared';
+/** openapi HostBackupRestoreTest: the old at/ok/detail triple plus the drill fields (all null when the manifest has none). */
+export interface HostBackupRestoreTestDto {
+  at: string | null;
+  /** null for an old entry without a verdict */
+  ok: boolean | null;
+  detail: string | null;
+  outcome: HostBackupDrillOutcome | null;
+  /** a closed word (^[a-z0-9_]{1,40}$); the panel translates the known ones and tolerates the rest */
+  failure_class: string | null;
+  duration_s: number | null;
+  /** short snapshot id (8 hex) */
+  snapshot: string | null;
+  /** first 8 hex of a hash of the instance id: never a name or a subdomain */
+  instance_ref: string | null;
+  /** where the test read the backup from; only `offsite` counts for readiness */
+  source: string | null;
+  password_source: HostBackupPasswordSource | null;
+  started_utc: string | null;
+  finished_utc: string | null;
+  /** the latest drill attempt of any outcome (may be inconclusive) */
+  last_attempt: { finished_utc: string | null; outcome: HostBackupDrillOutcome; failure_class: string | null } | null;
+}
+/** openapi HostBackupPanelOffsite: details of the off-device copy; every field is null when the script did not report it. */
+export interface HostBackupOffsiteDto {
+  kind: 'rclone' | 's3' | null;
+  /** short name of the store for the screen (the script's OFFSITE_LABEL), never an address or a bucket */
+  label: string | null;
+  snapshots: number | null;
+  last_attempt_utc: string | null;
+  last_duration_s: number | null;
+  /** total minus free: what really fills the quota (trash and other services of the account count) */
+  quota_used_bytes: number | null;
+  quota_total_bytes: number | null;
+  quota_trashed_bytes: number | null;
+  repo_bytes: number | null;
+  /** a closed word (^[a-z0-9_]{1,40}$) naming why the last copy failed */
+  failure_class: string | null;
+  retention: 'ok' | 'error' | null;
+}
+/** openapi HostBackupAlert: one "needs attention" item computed from the manifest; `params` hold numbers and closed words only. `code` stays a string so a code a newer server adds still shows. */
+export interface HostBackupAlertDto {
+  code: string;
+  severity: 'critical' | 'warning';
+  /** `host_backup.alert.<code>` */
+  title_key: string;
+  params: Record<string, number | string>;
+  /** the admin screen to open, e.g. `/admin/backups` */
+  href: string;
+  since_utc: string;
+}
 /** The QNAP backup script's manifest as the panel sees it (snake_case, as in openapi HostBackupPanel). */
 export interface HostBackupPanelDto {
   configured: true;
@@ -2471,16 +2533,20 @@ export interface HostBackupPanelDto {
   updated_at: string | null;
   /** no successful copy within 26 h (or no manifest yet) */
   stale: boolean;
-  last_restore_test: { at: string | null; ok: boolean | null; detail: string | null };
+  last_restore_test: HostBackupRestoreTestDto;
   backups: HostBackupDto[];
   pending_requests: { type: 'run_now' | 'delete'; backup_id: string | null; requested_at: string }[];
   last_run: { kind: HostBackupDto['kind'] | null; started_utc: string | null; finished_utc: string | null; status: 'ok' | 'partial' | 'error' | 'running' | null; error: string | null } | null;
   last_request: { type: string | null; id: string | null; status: 'ok' | 'rejected' | 'error' | null; time_utc: string | null; message: string | null } | null;
-  storage: { external_disk?: 'ok' | 'error'; google_drive?: 'ok' | 'error' | 'not_configured' } | null;
+  storage: { external_disk?: 'ok' | 'error'; offsite?: 'ok' | 'error' | 'not_configured' } | null;
   /** status of each element of the last backup (always six); a server older than this field omits it, so the panel treats it as optional at runtime */
   components: HostBackupComponentDto[];
   /** can the environment be rebuilt from this backup (computed by the API) */
   disasterRecovery: HostBackupDisasterRecoveryDto;
+  /** details of the off-device copy; null when the script reports none. A server older than this field omits it, so the panel treats it as optional at runtime */
+  offsite?: HostBackupOffsiteDto | null;
+  /** items of the "needs attention" list that come from the manifest, critical first; a server older than this field omits it */
+  alerts?: HostBackupAlertDto[];
 }
 
 /* ------------------------------------------------------------------ Pierwsze kroki (GET/PUT /v1/me/onboarding, POST /v1/me/onboarding/no-data-alarm) */

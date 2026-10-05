@@ -993,6 +993,7 @@ export class MockApi implements GlucoApi {
         memLimitMb: 256,
         settings: { ...req.settings, ...(req.instanceSettings?.units ? { units: req.instanceSettings.units } : {}), ...(req.instanceSettings ? { instanceSettings: req.instanceSettings } : {}) },
         provisioning: { step: null, failed: false, waitlisted: false },
+        regionFeatures: { aaps_build: true },
       };
       db.provisioning = null;
       let payment: PaymentInfoDto;
@@ -2654,6 +2655,20 @@ export class MockApi implements GlucoApi {
     return this.slots().filter((x) => x.instance).map((x) => this.aapsOf(x.subscription.id));
   }
 
+  /**
+   * The backend's region gate over every /v1/me/aaps* route: 403 `feature_not_in_region` when the region of the named person does not offer `aaps_build`
+   * (`instance.regionFeatures`; absent = offered). Without a person the account passes when one of its people is in a region that offers it; a
+   * subscription that is not on the account decides nothing (the method answers 404 as before). Without a customer session the method's own check answers.
+   */
+  private aapsRegionGate(subscriptionId?: string): void {
+    if (this.db.session?.role !== 'customer') return;
+    const people = this.slots().filter((x) => x.instance && x.subscription.status !== 'deleted');
+    const decides = subscriptionId ? people.filter((x) => x.subscription.id === subscriptionId) : people;
+    if (decides.length > 0 && decides.every((x) => x.instance!.regionFeatures?.aaps_build === false)) {
+      fail('feature_not_in_region', 403, 'This feature is not available in the region where the data of this person is stored', { feature: 'aaps_build' });
+    }
+  }
+
   /** like the backend: a resource of another person (subscription) of the same account is a 404 with the code of the resource, same as a missing one */
   private aapsBuild(id: string, subscriptionId: string): { a: MockAaps; index: number; subId: string } {
     const subId = this.slotOf(subscriptionId).subscription.id;
@@ -2672,6 +2687,7 @@ export class MockApi implements GlucoApi {
 
   async getAaps(subscriptionId: string, o?: CallOptions): Promise<AapsStateDto> {
     await this.gate(o);
+    this.aapsRegionGate(subscriptionId);
     const slot = this.slotOf(subscriptionId);
     if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
     const now = Date.now();
@@ -2687,6 +2703,7 @@ export class MockApi implements GlucoApi {
   async getAapsBuilder(o?: CallOptions): Promise<AapsBuilderDto> {
     await this.gate(o);
     this.requireSession();
+    this.aapsRegionGate();
     const w = this.windowOf();
     const now = Date.now();
     const off = this.db.aapsBuilderOff === true;
@@ -2710,6 +2727,7 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     this.requireSession();
+    this.aapsRegionGate();
     const now = Date.now();
     const wait = (this.db.aapsRefreshedAt ?? 0) + AAPS_REFRESH_MIN_MS - now;
     if (wait > 0) fail('refresh_throttled', 429, 'The version list was refreshed a moment ago', { retryAfterSeconds: Math.ceil(wait / 1000) });
@@ -2752,23 +2770,27 @@ export class MockApi implements GlucoApi {
 
   async getAapsVersions(o?: CallOptions): Promise<AapsVersionsDto> {
     await this.gate(o);
+    this.aapsRegionGate();
     return structuredClone(versionsDto(Date.now(), this.db.aapsRefreshedAt));
   }
 
   async listAapsBuilds(subscriptionId: string, o?: CallOptions): Promise<AapsBuildDto[]> {
     await this.gate(o);
+    this.aapsRegionGate(subscriptionId);
     const slot = this.slotOf(subscriptionId);
     return structuredClone(listBuilds(this.aapsOf(slot.subscription.id), Date.now()));
   }
 
   async getAapsBuild(id: string, subscriptionId: string, o?: CallOptions): Promise<AapsBuildDto> {
     await this.gate(o);
+    this.aapsRegionGate(subscriptionId);
     const { a, index } = this.aapsBuild(id, subscriptionId);
     return structuredClone(listBuilds({ ...a, builds: [a.builds[index]!] }, Date.now())[0]!);
   }
 
   /** POST /v1/me/aaps/builds (201): Idempotency-Key required – the same key + body replays the stored build, another body is a 422 */
   async createAapsBuild(body: AapsBuildRequest, key: string): Promise<AapsBuildDto> {
+    this.aapsRegionGate(body.subscriptionId); // before the idempotency record, like the backend's hook before the handler
     return this.idem(key, 'aaps-build', body, () => this.createAapsBuildNow(body));
   }
 
@@ -2803,6 +2825,7 @@ export class MockApi implements GlucoApi {
   async cancelAapsBuild(id: string, subscriptionId: string): Promise<void> {
     await this.gate();
     this.csrfCheck();
+    this.aapsRegionGate(subscriptionId);
     const { a, index } = this.aapsBuild(id, subscriptionId);
     const b = liveBuild(a.builds[index]!, Date.now());
     if (b.status !== 'queued' && b.status !== 'building') fail('transition_not_allowed', 409, 'Only a queued or running build can be canceled');
@@ -2813,6 +2836,7 @@ export class MockApi implements GlucoApi {
   async aapsDownload(id: string, subscriptionId: string): Promise<AapsDownloadDto> {
     await this.gate();
     this.csrfCheck();
+    this.aapsRegionGate(subscriptionId);
     const { a, index } = this.aapsBuild(id, subscriptionId);
     const b = liveBuild(a.builds[index]!, Date.now());
     if (b.status !== 'done' || !b.file || b.fileDeleted || Date.parse(b.file.expiresAt) < Date.now()) fail('aaps_build_not_found', 404, 'The file is not available any more');
@@ -2822,6 +2846,7 @@ export class MockApi implements GlucoApi {
   async createAapsKey(body: { subscriptionId: string; name: string; password: string }): Promise<AapsKeyDto> {
     await this.gate();
     this.csrfCheck();
+    this.aapsRegionGate(body.subscriptionId);
     const slot = this.slotOf(body.subscriptionId);
     this.requireBuilder();
     const errors: FieldProblem[] = [];
@@ -2838,6 +2863,7 @@ export class MockApi implements GlucoApi {
   async uploadAapsKey(body: { subscriptionId: string; name: string; password: string; file: File }): Promise<AapsKeyDto> {
     await this.gate();
     this.csrfCheck();
+    this.aapsRegionGate(body.subscriptionId);
     const slot = this.slotOf(body.subscriptionId);
     this.requireBuilder();
     if (body.file.size > 256 * 1024) fail('payload_too_large', 413, 'The file exceeds 256 KiB');
@@ -2873,6 +2899,7 @@ export class MockApi implements GlucoApi {
   async aapsKeyBackup(id: string, subscriptionId: string, password?: string): Promise<AapsDownloadDto> {
     await this.gate();
     this.csrfCheck();
+    this.aapsRegionGate(subscriptionId);
     this.aapsKey(id, subscriptionId);
     if (this.db.aapsBackupRequirePassword && !password) invalid([{ field: 'password', code: 'required', message: 'The key password is required for the backup' }]);
     return this.issueDownload('key', 'aaps-key-backup.p12');
@@ -2881,6 +2908,7 @@ export class MockApi implements GlucoApi {
   async deleteAapsKey(id: string, subscriptionId: string): Promise<void> {
     await this.gate();
     this.csrfCheck();
+    this.aapsRegionGate(subscriptionId);
     const { a, index } = this.aapsKey(id, subscriptionId);
     const k = a.keys[index]!;
     if (a.builds.some((b) => b.keyId === k.id && (b.status === 'queued' || b.status === 'building'))) fail('aaps_key_in_use', 409, 'The key is used by a queued or running build');
@@ -2891,6 +2919,7 @@ export class MockApi implements GlucoApi {
   async deleteAapsFile(buildId: string, subscriptionId: string): Promise<void> {
     await this.gate();
     this.csrfCheck();
+    this.aapsRegionGate(subscriptionId);
     const { a, index } = this.aapsBuild(buildId, subscriptionId);
     a.builds[index] = { ...a.builds[index]!, fileDeleted: true };
     this.persist(this.db);
@@ -2899,6 +2928,7 @@ export class MockApi implements GlucoApi {
   async deleteAllAapsFiles(subscriptionId: string): Promise<void> {
     await this.gate();
     this.csrfCheck();
+    this.aapsRegionGate(subscriptionId);
     const slot = this.slotOf(subscriptionId);
     const a = this.aapsOf(slot.subscription.id);
     a.builds = a.builds.map((b) => (b.status === 'done' ? { ...b, fileDeleted: true } : b));
@@ -3566,25 +3596,35 @@ export class MockApi implements GlucoApi {
       const day = 86_400_000;
       const at = (d: number) => { const t = new Date(Date.now() - d * day); t.setUTCHours(1, 30, 0, 0); return t.toISOString(); };
       const hex = (n: number) => Array.from({ length: 64 }, (_, i) => '0123456789abcdef'[(n * 7 + i * 13) % 16]).join('');
-      const both = [{ name: 'external_disk' as const, status: 'ok' as const, error: null }, { name: 'google_drive' as const, status: 'ok' as const, error: null }];
+      const both = [{ name: 'external_disk' as const, status: 'ok' as const, error: null }, { name: 'offsite' as const, status: 'ok' as const, error: null }];
       const backups = [0, 1, 2, 3, 4, 5, 6, 13, 20].map((d, i) => ({
         id: hex(i + 1).slice(0, 8), created_at: at(d), kind: (d >= 13 ? 'weekly' : 'daily') as 'weekly' | 'daily', size_bytes: 180_000_000 + i * 3_100_000, sha256: hex(i + 1),
-        status: (i === 4 ? 'partial' : 'ok') as 'partial' | 'ok', error: i === 4 ? 'google_drive: upload timed out' : null,
-        targets: i === 4 ? [both[0]!, { name: 'google_drive' as const, status: 'error' as const, error: 'upload timed out' }] : both,
+        status: (i === 4 ? 'partial' : 'ok') as 'partial' | 'ok', error: i === 4 ? 'offsite: upload timed out' : null,
+        targets: i === 4 ? [both[0]!, { name: 'offsite' as const, status: 'error' as const, error: 'upload timed out' }] : both,
       }));
       // the six elements in the order of the contract (HostBackupPanel.components); `detail` of config is what the backup script writes when all is well
       const part = (code: HostBackupPanelDto['components'][number]['code'], last: string, detail: string | null = null) => ({ code, status: 'ok' as const, last_ok_utc: last, detail });
       this.db.hostBackups = {
         configured: true, updated_at: backups[0]!.created_at, stale: false,
-        last_restore_test: { at: at(2), ok: true, detail: 'pg_restore --list i mongorestore --dryRun: OK' },
+        // the last conclusive restore drill: it read from the off-device copy and took 14 min (the new fields of HostBackupRestoreTest)
+        last_restore_test: {
+          at: at(2), ok: true, detail: 'ok', outcome: 'ok', failure_class: null, duration_s: 840, snapshot: hex(1).slice(0, 8), instance_ref: '1f2e3d4c',
+          source: 'offsite', password_source: 'separate', started_utc: new Date(Date.parse(at(2)) - 840_000).toISOString(), finished_utc: at(2),
+          last_attempt: { finished_utc: at(2), outcome: 'ok', failure_class: null },
+        },
         backups, pending_requests: [],
         last_run: { kind: 'daily', started_utc: at(0), finished_utc: new Date(Date.parse(at(0)) + 6 * 60_000).toISOString(), status: 'ok', error: null },
-        last_request: null, storage: { external_disk: 'ok', google_drive: 'ok' },
+        last_request: null, storage: { external_disk: 'ok', offsite: 'ok' },
         components: [
           part('postgres', at(0)), part('mongo', at(0)), part('config', at(0), 'config, vault i katalog stosu w snapshotcie'),
-          part('local_disk', at(0)), part('google_drive', at(0)), part('restore_test', at(2)),
+          part('local_disk', at(0)), part('offsite', at(0)), part('restore_test', at(2)),
         ],
         disasterRecovery: { ready: true, missing: [] },
+        offsite: {
+          kind: 'rclone', label: 'Google Drive', snapshots: backups.length, last_attempt_utc: at(0), last_duration_s: 190,
+          quota_used_bytes: 4_400_000_000, quota_total_bytes: 16_106_127_360, quota_trashed_bytes: 120_000_000, repo_bytes: 310_000_000, failure_class: null, retention: 'ok',
+        },
+        alerts: [],
       };
     }
     return this.db.hostBackups;

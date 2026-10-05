@@ -90,7 +90,7 @@ show_manifest() {
   say "--- ostatni przebieg"
   mf '(.last_run // {}) | "status: \(.status // "-"), rodzaj: \(.kind // "-"), start: \(.started_utc // "-"), koniec: \(.finished_utc // "-"), czas: \(.duration_s // "-") s, snapshot: \(.snapshot_id // "-"), uwagi: \(.error // "-")"' | mask | cut -c1-300
   say "--- nośniki"
-  mf '(.storage // {}) | "dysk zewnętrzny: \(.external_disk // "-"), Google Drive: \(.google_drive // "-")"'
+  mf '(.storage // {}) | "dysk zewnętrzny: \(.external_disk // "-"), kopia poza urządzeniem: \(.offsite // .google_drive // "-")"'
   say "--- elementy kopii (components)"
   mf '(.components // {}) | if length == 0 then "(brak pola components: ostatnia kopia biegła na starych skryptach)" else (to_entries[] | "  \(.key): \(.value.status // "-") (ostatni ok: \(.value.last_ok_utc // "-"))\(if .value.detail then " - " + .value.detail else "" end)") end' | mask | cut -c1-260
   say "--- alarmy i błędy"
@@ -207,8 +207,8 @@ deploy() {
   SRC=$COPY/ops/backup/container
 
   say "=== 08/1: sprawdzenia przed zmianą (nic nie jest jeszcze zmieniane)"
-  for f in Dockerfile docker-compose.yml scripts/backup.sh scripts/common.sh scripts/requests.sh scripts/healthcheck.sh scripts/entrypoint.sh scripts/crontab scripts/restore.sh; do
-    [ -f "$SRC/$f" ] || stop "brak $SRC/$f (COPY ma wskazywać katalog backend/ z 00-wgraj-kopie.sh; scripts/restore.sh to znacznik wersji z kandydata)"
+  for f in Dockerfile docker-compose.yml scripts/backup.sh scripts/common.sh scripts/requests.sh scripts/healthcheck.sh scripts/entrypoint.sh scripts/crontab scripts/restore.sh scripts/offsite.sh; do
+    [ -f "$SRC/$f" ] || stop "brak $SRC/$f (COPY ma wskazywać katalog backend/ z 00-wgraj-kopie.sh; scripts/restore.sh i scripts/offsite.sh to znaczniki wersji z kandydata)"
   done
   [ "$(ct_state)" = running ] || stop "kontener $CT nie działa (stan: $(ct_state))"
   [ "$(ct_health)" = healthy ] || stop "kontener $CT nie jest healthy (stan: $(ct_health)): najpierw ustal przyczynę, nie wymieniam chorego kontenera"
@@ -363,12 +363,13 @@ deploy() {
   say "--- logi startu (tylko error/fatal/warn/fail)"; show_logs 60
   run_and_wait
 
-  gd=$(mf '.components.google_drive.status // "-"'); rt=$(mf '.components.restore_test.status // "-"')
+  gd=$(mf '.components.offsite.status // .components.google_drive.status // "-"'); rt=$(mf '.components.restore_test.status // "-"')
   say "=== KROK 08 ZAKOŃCZONY"
   say "poprzedni obraz: $PREV_TAG, kopia konfiguracji: $BAK, punkt powrotu: $STATE_FILE"
   say "cofnięcie: ssh -o ServerAliveInterval=30 krzymaz@ADRES \"MODE=rollback sh -s\" < backend/deploy/release/08-kopie-zapasowe.sh"
-  [ "$gd" != disabled ] || say "informacja: google_drive jest disabled (brak secrets/rclone.conf): panel pokaże brak kopii zewnętrznej, to nie błąd wdrożenia"
-  [ "$rt" != never_run ] || say "informacja: restore_test ma never_run (test odtworzenia startuje w niedzielę o 5:30): panel pokaże brak testu, to nie błąd wdrożenia"
+  [ "$gd" != disabled ] || say "informacja: offsite jest disabled (brak secrets/rclone.conf): panel pokaże brak kopii poza urządzeniem, to nie błąd wdrożenia"
+  [ "$gd" != error ] || say "UWAGA: offsite ma error: klasa błędu jest w manifeście (offsite.failure_class); kopia lokalna jest nietknięta, dosyłanie ponawia się co godzinę"
+  [ "$rt" != never_run ] || say "informacja: restore_test ma never_run (do pierwszego testu odtworzenia z kopii poza urządzeniem; niedzielne 5:30 to tylko kontrola integralności): panel pokaże brak testu, to nie błąd wdrożenia"
   exit 0
 }
 

@@ -17,6 +17,7 @@ tags:
   - name: admin
   - name: webhooks
   - name: aaps
+    description: 'Trasy `/v1/me/aaps*` są za bramką regionu: gdy region danych osoby nie oferuje funkcji (`Instance.regionFeatures.aaps_build` = false), każda z nich odpowiada 403 `feature_not_in_region` (pola `feature` i `region`). Z `subscriptionId` decyduje ta osoba; bez niego wystarcza, że jedna osoba konta jest w regionie z funkcją. Dziś wszystkie osoby są w eu-central, więc bramka jest bierna.'
 security: []
 paths:
   /healthz:
@@ -2712,12 +2713,13 @@ paths:
       tags: [admin]
       summary: Panel backupów hosta (manifest skryptu na QNAP)
       description: |
-        Czyta wyłącznie `manifest.json` (env `BACKUP_MANIFEST_PATH`, tylko odczyt). API nie ma roota, docker.sock ani dostępu do samych archiwów i nie udostępnia pobierania ani odtwarzania (odtwarza tylko skrypt na hoście).
+        Czyta wyłącznie `manifest.json` (env `BACKUP_MANIFEST_PATH`, tylko odczyt). API nie ma roota, docker.sock ani dostępu do samych archiwów i nie udostępnia pobierania ani odtworzenia (odtwarza tylko skrypt na hoście).
         Gdy brak `BACKUP_MANIFEST_PATH` albo `BACKUP_REQUESTS_DIR` – 503 `backup_not_configured`. Zły lub pusty manifest – 502 `backup_manifest_invalid` bez treści pliku.
-        Plik na dysku jest taki, jak zapisuje skrypt QNAP (`generated_at`, `time_utc`, `targets` jako obiekt, `kind` z `manual`/`unknown`). API mapuje go na kształt poniżej. `updated_at` = `generated_at` (null = brak danych, wtedy `stale` = true i pusta lista, bez błędu). `created_at` = `time_utc`. `status` wpisu liczy API: wszystkie cele `ok` → `ok`, co najmniej jeden `ok` → `partial`, żaden `ok` → `error`. `google_drive: missing` przy `storage.google_drive=not_configured` jest w odpowiedzi `unverified` (nie błąd i nie `ok`).
+        Plik na dysku jest taki, jak zapisuje skrypt QNAP (`generated_at`, `time_utc`, `targets` jako obiekt, `kind` z `manual`/`unknown`). API mapuje go na kształt poniżej. `updated_at` = `generated_at` (null = brak danych, wtedy `stale` = true i pusta lista, bez błędu). `created_at` = `time_utc`. `status` wpisu liczy API: wszystkie cele `ok` → `ok`, co najmniej jeden `ok` → `partial`, żaden `ok` → `error`; cel `unverified` jest pomijany w tym liczeniu, więc kopia tylko na dysku (kopia poza urządzeniem niepołączona) ma status `ok`, a `partial` znaczy skonfigurowaną kopię poza urządzeniem, której brakuje albo która zawiodła. `offsite: missing` przy `storage.offsite=not_configured` jest w odpowiedzi `unverified` (nie błąd i nie `ok`). Migawka spoza retencji kopii poza urządzeniem nie ma klucza `offsite` w `targets` (nie jest `missing`). Stary kontener i stary skrypt hosta piszą `google_drive` zamiast `offsite`: API czyta `offsite`, a gdy go brak, `google_drive`, więc oba działają.
         `stale` = true, gdy `generated_at` jest null albo starsze niż 26 h, albo żadna kopia z ostatnich 26 h (równo 26 h jeszcze nie) nie ma celu `ok`. `pending_requests` pochodzą z plików `run-now.json` i `delete-<id>.json` (plik jest = oczekuje), nie z manifestu. `message`/`error` w `last_run` i `last_request` są obcięte do 200 znaków i bez ścieżek.
-        `components` to status każdego elementu z pliku (brak klucza → `unknown`, bez 500). `disasterRecovery` liczy API: `ready` tylko gdy Postgres, Mongo i config są `ok`, kopia zewnętrzna (`google_drive`) jest `ok` i nie starsza niż 26 h, a `restore_test` jest `ok` i nie starszy niż 8 dni. `local_disk` jest w `components`, ale nie wchodzi do `ready` (dysk ginie z NAS-em). `missing[].message` jest po angielsku i bez sekretów.
-        Orchestrator (ta sama pętla, co 30 min) przy `stale` albo nieudanym teście odtwarzania wysyła mail na `BACKUP_ALERT_EMAIL` najwyżej raz na 24 h. Pusty adres = alarm wyłączony (warn w logu, bez błędu startu).
+        `components` to status każdego elementu z pliku (brak klucza → `unknown`, bez 500). `disasterRecovery` liczy API: `ready` tylko gdy Postgres, Mongo i config są `ok`, kopia poza urządzeniem (`offsite`) jest `ok` i nie starsza niż 26 h, a `restore_test` jest `ok`, nie starszy niż 8 dni i czytał z kopii poza urządzeniem (`last_restore_test.source` = `offsite`; wpis bez `source`, także z dawnego testu na dysku, nie liczy się). `local_disk` jest w `components`, ale nie wchodzi do `ready` (dysk ginie z NAS-em). `missing[].message` jest po angielsku i bez sekretów.
+        `offsite` (obiekt, nullable) to szczegóły kopii poza urządzeniem z manifestu: rodzaj, etykieta, liczba migawek, ostatnia próba, kwota (`quota_used_bytes` = total - free, razem z koszem i innymi usługami konta) i klasa ostatniego błędu (`failure_class`). Manifest starego kontenera nie ma tego obiektu, ale ma stary klucz `google_drive` w `storage` albo `components`: wtedy odpowiedź niesie `kind` = `rclone`, `label` = `Google Drive` i resztę pól null (panel nazywa magazyn, zanim kontener zostanie zaktualizowany); bez obiektu i bez starego klucza `offsite` jest null. `last_restore_test` niesie ostatni ROZSTRZYGAJĄCY wynik testu odtworzenia (`outcome` ok|failed) i `last_attempt` (ostatnia próba z `drills[]`, także `inconclusive`: test nie mógł nic sprawdzić). `alerts[]` to pozycje listy „Wymaga uwagi" z manifestu (kody, nasilenie `critical`/`warning`, `title_key`, `params` tylko z liczb i zamkniętych słów, `href`, `since_utc`), najpierw `critical`. `runs[]` i `drills[]` z pliku są tylko wejściem do liczenia alertów i nie są wystawiane.
+        Orchestrator (ta sama pętla, co 30 min) przy `stale`, nieudanym teście odtworzenia albo innym alercie `critical` z `alerts[]` wysyła mail na `BACKUP_ALERT_EMAIL` najwyżej raz na 24 h; nowy kod `critical` omija ten odstęp (`admin_settings.host_backup_alert.lastCodes`). Alerty `warning` nie wysyłają maila. Pusty adres = alarm wyłączony (warn w logu, bez błędu startu).
       security: [{ bearer: [] }, { cookieAuth: [] }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/HostBackupPanel' } } } }
@@ -2990,7 +2992,7 @@ components:
         status: { type: integer }
         code:
           type: string
-          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA, 403 `screen_not_entitled` = TA subskrypcja nie ma ekranu menu konta jako funkcji planu (`screen_<klucz>`, pole `feature` niesie klucz; sprawdzane przy każdym odczycie i zapisie danych ekranu). Leki i pomiary – 404 `medication_not_found`, `intake_not_found`, `measurement_not_found`; 409 `medication_archived`, `medication_in_use`, `too_many_medications`, `intake_duplicate`, `measurement_duplicate`; 422 `meds_at_out_of_range`, `meds_range_too_long`. 404 `mode_not_found` = nieznany albo cudzy tryb alarmów, 409 `mode_name_taken` (nazwa trybu zajęta), 409 `mode_limit_reached` (limit trybów osoby), 409 `mode_conflict` (równoległe włączenie innego trybu). 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). 502 `payment_provider_error` (dostawca płatności odrzucił żądanie albo był nieosiągalny, np. zły klucz Stripe; kod HTTP dostawcy nie jest przekazywany, szczegóły w logu serwera) – `POST /v1/checkout`, `/v1/me/renew`, `/v1/me/upgrade`, `/v1/me/cancel`. Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 422 `plus_yearly_only` / `price_not_purchasable`; 403 `aaps_build_not_entitled` (ta subskrypcja nie ma funkcji `aaps_build`; osoba z Plusem i Standardem buduje tylko dla Plusa) / `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu. Konsola admina – 404 `grant_not_found`; 422 `validation_failed` (PUT /v1/admin/settings/seats, gdy total < zajęte albo total > twardy sufit węzła `seats.max`; dotychczasowy kształt errors[0] (field=total, code=max albo min, message) zostaje; zmiana addytywna, przy przekroczeniu sufitu obok dochodzi pole `max`). Źródła danych – 422 `data_source_rejected` (producent odrzucił logowanie; powód w errors[].code – bad_credentials, terms, privacy_policy, verify_email, wrong_region, no_connection, locked), 429 `check_throttled` (Sprawdź ponownie częściej niż raz na minutę). Alarmy – 404 `recipient_not_found` / `channel_not_found` / `alert_not_found`, 409 `recipient_limit_reached` (20 odbiorców) / `channel_limit_reached` (6 kanałów osoby), 429 `test_throttled` (test częściej niż raz na minutę), 503 `telegram_unavailable` (bot Telegrama nieskonfigurowany), 401 `invalid_token` także dla tokenu akcji z push / e-maila (`POST /v1/alerts/act`), 400 `invalid_signature` także dla webhooków Twilio. Kody promocyjne – 422 `promo_invalid` (powód w errors[].code), 409 `promo_exists`, 404 `promo_not_found`. Pakiet szkolny – 404 `not_found` (nieznany / wyłączony link nauczycielki). Udostępnianie – 404 `not_found` (nieznany / odwołany / wygasły link), 404 `share_not_found`, 409 `share_limit_reached` (20 aktywnych linków), 401 `pin_required` / `pin_invalid` (z `triesLeft`), 429 `pin_locked` (5 złych PIN-ów, 15 min, `retryAfterSeconds`). Gotowość – 503 `not_ready` (GET /readyz, Postgres lub Redis nie odpowiada; stan w `checks`). Panel backupów hosta – 503 `backup_not_configured` (brak BACKUP_MANIFEST_PATH lub BACKUP_REQUESTS_DIR), 502 `backup_manifest_invalid` (manifest nieczytelny lub niezgodny ze schematem; treść pliku nie wraca w odpowiedzi ani w logu), 404 `backup_not_found`, 409 `last_ok_backup`, 429 `backup_run_too_soon` (nowe zlecenie uruchomienia częściej niż raz na 5 minut; może nieść `retryAfterSeconds`). 409 `stale_version` (PUT /v1/admin/settings/limits, niezgodna version; odpowiedź niesie aktualną version i nic nie zmienia). 409 `not_recurring` = zmiana metody płatności (`POST /v1/me/payment-method`) dla subskrypcji płaconej ręcznie. 409 `push_not_configured` = subskrypcja push (`PUT /v1/me/push-subscriptions`) na serwerze bez kluczy VAPID; 409 `push_endpoint_conflict` = ten endpoint jest zapisany na inne konto, a klucze `p256dh` / `auth` się nie zgadzają. Kraj konta – 409 `region_not_open` (`POST /v1/signup`, `POST /v1/checkout`, `PUT /v1/me/country`; region kraju jeszcze nie przyjmuje osób, dziś USA i Kanada; pola `country` i `region`; nic nie jest tworzone ani zapisywane), 409 `country_locked` (`PUT /v1/me/country`; konto ma kraj i już osobę; zmienia wsparcie). Język konta – 409 `recipients_follow_account` (`PUT /v1/me/locale`; zmiana języka konta zmieniłaby też język odbiorców alarmów bez własnego; pole `recipientsFollowing`; nic nie jest zapisane, odpowiedź na pytanie to `followers` w ponowionym żądaniu).
+          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA, 403 `screen_not_entitled` = TA subskrypcja nie ma ekranu menu konta jako funkcji planu (`screen_<klucz>`, pole `feature` niesie klucz; sprawdzane przy każdym odczycie i zapisie danych ekranu). Leki i pomiary – 404 `medication_not_found`, `intake_not_found`, `measurement_not_found`; 409 `medication_archived`, `medication_in_use`, `too_many_medications`, `intake_duplicate`, `measurement_duplicate`; 422 `meds_at_out_of_range`, `meds_range_too_long`. 404 `mode_not_found` = nieznany albo cudzy tryb alarmów, 409 `mode_name_taken` (nazwa trybu zajęta), 409 `mode_limit_reached` (limit trybów osoby), 409 `mode_conflict` (równoległe włączenie innego trybu). 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). 502 `payment_provider_error` (dostawca płatności odrzucił żądanie albo był nieosiągalny, np. zły klucz Stripe; kod HTTP dostawcy nie jest przekazywany, szczegóły w logu serwera) – `POST /v1/checkout`, `/v1/me/renew`, `/v1/me/upgrade`, `/v1/me/cancel`. Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 422 `plus_yearly_only` / `price_not_purchasable`; 403 `aaps_build_not_entitled` (ta subskrypcja nie ma funkcji `aaps_build`; osoba z Plusem i Standardem buduje tylko dla Plusa) / `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu. Konsola admina – 404 `grant_not_found`; 422 `validation_failed` (PUT /v1/admin/settings/seats, gdy total < zajęte albo total > twardy sufit węzła `seats.max`; dotychczasowy kształt errors[0] (field=total, code=max albo min, message) zostaje; zmiana addytywna, przy przekroczeniu sufitu obok dochodzi pole `max`). Źródła danych – 422 `data_source_rejected` (producent odrzucił logowanie; powód w errors[].code – bad_credentials, terms, privacy_policy, verify_email, wrong_region, no_connection, locked), 429 `check_throttled` (Sprawdź ponownie częściej niż raz na minutę). Alarmy – 404 `recipient_not_found` / `channel_not_found` / `alert_not_found`, 409 `recipient_limit_reached` (20 odbiorców) / `channel_limit_reached` (6 kanałów osoby), 429 `test_throttled` (test częściej niż raz na minutę), 503 `telegram_unavailable` (bot Telegrama nieskonfigurowany), 401 `invalid_token` także dla tokenu akcji z push / e-maila (`POST /v1/alerts/act`), 400 `invalid_signature` także dla webhooków Twilio. Kody promocyjne – 422 `promo_invalid` (powód w errors[].code), 409 `promo_exists`, 404 `promo_not_found`. Pakiet szkolny – 404 `not_found` (nieznany / wyłączony link nauczycielki). Udostępnianie – 404 `not_found` (nieznany / odwołany / wygasły link), 404 `share_not_found`, 409 `share_limit_reached` (20 aktywnych linków), 401 `pin_required` / `pin_invalid` (z `triesLeft`), 429 `pin_locked` (5 złych PIN-ów, 15 min, `retryAfterSeconds`). Gotowość – 503 `not_ready` (GET /readyz, Postgres lub Redis nie odpowiada; stan w `checks`). Panel backupów hosta – 503 `backup_not_configured` (brak BACKUP_MANIFEST_PATH lub BACKUP_REQUESTS_DIR), 502 `backup_manifest_invalid` (manifest nieczytelny lub niezgodny ze schematem; treść pliku nie wraca w odpowiedzi ani w logu), 404 `backup_not_found`, 409 `last_ok_backup`, 429 `backup_run_too_soon` (nowe zlecenie uruchomienia częściej niż raz na 5 minut; może nieść `retryAfterSeconds`). 409 `stale_version` (PUT /v1/admin/settings/limits, niezgodna version; odpowiedź niesie aktualną version i nic nie zmienia). 409 `not_recurring` = zmiana metody płatności (`POST /v1/me/payment-method`) dla subskrypcji płaconej ręcznie. 409 `push_not_configured` = subskrypcja push (`PUT /v1/me/push-subscriptions`) na serwerze bez kluczy VAPID; 409 `push_endpoint_conflict` = ten endpoint jest zapisany na inne konto, a klucze `p256dh` / `auth` się nie zgadzają. Kraj konta – 409 `region_not_open` (`POST /v1/signup`, `POST /v1/checkout`, `PUT /v1/me/country`; region kraju jeszcze nie przyjmuje osób, dziś USA i Kanada; pola `country` i `region`; nic nie jest tworzone ani zapisywane), 409 `country_locked` (`PUT /v1/me/country`; konto ma kraj i już osobę; zmienia wsparcie). Język konta – 409 `recipients_follow_account` (`PUT /v1/me/locale`; zmiana języka konta zmieniłaby też język odbiorców alarmów bez własnego; pole `recipientsFollowing`; nic nie jest zapisane, odpowiedź na pytanie to `followers` w ponowionym żądaniu). Region danych osoby – 403 `feature_not_in_region` (każda trasa `/v1/me/aaps*`; region danych osoby nie oferuje funkcji `aaps_build`; pola `feature` i `region`; niczego nie zmienia, a odpowiedź nie dotyczy planu).
         detail: { type: string }
         instance: { type: string }
         errors:
@@ -3006,7 +3008,8 @@ components:
         suspensionReason: { enum: [admin], description: Tylko dla suspended_by_admin (409 na /v1/checkout i /v1/me/renew) }
         recipientsFollowing: { type: integer, minimum: 1, description: 'Tylko dla 409 `recipients_follow_account` (`PUT /v1/me/locale`): ilu włączonych odbiorców alarmów bez własnego języka idzie za językiem konta' }
         country: { type: string, pattern: '^[A-Z]{2}$', description: 'Tylko dla 409 `region_not_open`: kraj (znormalizowany), którego region jeszcze nie przyjmuje osób' }
-        region: { type: string, description: 'Tylko dla 409 `region_not_open`: klucz regionu tego kraju (np. us-east)' }
+        region: { type: string, description: 'Tylko dla 409 `region_not_open` (klucz regionu tego kraju, np. us-east) i 403 `feature_not_in_region` (klucz regionu danych osoby, np. us-east)' }
+        feature: { type: string, description: 'Tylko dla 403 `screen_not_entitled` (klucz brakującej funkcji ekranu, np. screen_alerts) i 403 `feature_not_in_region` (funkcja, której region danych nie oferuje, np. aaps_build)' }
         method: { enum: [card, blik, paypal, p24, sepa_debit], description: 'Tylko dla 422 `method_not_available` i `currency_not_supported_for_method` (POST /v1/checkout, POST /v1/me/renew): żądana metoda płatności' }
         currency: { type: string, pattern: '^[A-Z]{3}$', description: 'Tylko dla 422 `currency_not_supported_for_method`: waluta planu, której metoda nie obsługuje (np. EUR)' }
         allowedCurrencies: { type: array, items: { type: string, pattern: '^[A-Z]{3}$' }, description: 'Tylko dla 422 `currency_not_supported_for_method`: waluty obsługiwane przez metodę (dziś BLIK: [PLN]); ta sama lista co `GET /v1/billing/capabilities` → `currencies[method]` bez ograniczenia do aktywnych planów' }
@@ -3561,7 +3564,7 @@ components:
               description: 'null = grant obejmuje całą subskrypcję (wszystkie osoby). Lista = tylko wskazane instancje; pozostałe osoby tej subskrypcji pokazują zwykły stan rozliczeń.'
     Instance:
       type: object
-      required: [id, subdomain, url, state, legacyHost, legacyUntil]
+      required: [id, subdomain, url, state, legacyHost, legacyUntil, regionFeatures]
       properties:
         id: { type: string, format: uuid }
         subdomain: { type: string }
@@ -3576,6 +3579,13 @@ components:
         provisioning:
           type: [object, 'null']
           properties: { step: { type: [string, 'null'] }, failed: { type: boolean }, waitlisted: { type: boolean } }
+        regionFeatures:
+          type: object
+          required: [aaps_build]
+          properties:
+            aaps_build: { type: boolean, description: 'Czy region danych tej osoby oferuje budowanie AAPS (trasy `/v1/me/aaps*`).' }
+          additionalProperties: { type: boolean }
+          description: 'Funkcje zależne od REGIONU DANYCH tej osoby (`instances.data_region`), niezależne od planu (`entitlements`): klucz to funkcja, wartość mówi, czy region ją oferuje. Reguły leżą w kodzie (`src/domain/region-rules.ts`); region bez wpisu ma wszystko wyłączone. Przy `false` UI nie pokazuje wiersza menu ani ekranu tej funkcji (bez „ulepsz plan”), a trasy funkcji odpowiadają 403 `feature_not_in_region`. Dziś wszystkie osoby są w eu-central, więc `aaps_build` jest wszędzie `true`.'
     Me:
       type: object
       required: [id, email, role, locale, localePrefs, timezone, country, createdAt, status, suspendedAt, dataDeletionAt, subscription, instance, instances, instancesUsed, instancesLimit]
@@ -5154,6 +5164,7 @@ components:
           additionalProperties: true
           properties:
             external_disk: { enum: [ok, missing, error] }
+            offsite: { enum: [ok, missing, error] }
             google_drive: { enum: [ok, missing, error] }
         error:
           anyOf:
@@ -5191,7 +5202,11 @@ components:
     HostBackupDiskRestore:
       type: object
       additionalProperties: true
-      description: 'Obiekt z restore-test.sh. API używa status, time_utc i opcjonalnego message. Reszta pól jest ignorowana.'
+      description: |
+        Ostatni ROZSTRZYGAJĄCY wynik testu odtworzenia (ok albo failed; próba, która nic nie sprawdziła, trafia tylko do `drills[]`).
+        API używa `status` (ok|error), `time_utc`, `message` oraz opcjonalnych pól testu odtworzenia: `outcome` (ok|failed|inconclusive), `failure_class`,
+        `duration_s`, `snapshot_id`, `instance_ref` (8 znaków hex), `source` (`offsite` = czytał z kopii poza urządzeniem), `password_source` (`separate`|`shared`; kontener drilla zapisuje zawsze `separate`, `shared` zostaje dla wpisów starszego drilla;
+        także w `checks`), `started_utc`, `finished_utc`. Pola dodatkowe nie mają typu: nieprawidłowa wartość staje się null w odpowiedzi, a nie błędem 502.
       properties:
         status: { enum: [ok, error] }
         time_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
@@ -5217,6 +5232,7 @@ components:
               additionalProperties: true
               properties:
                 external_disk: { enum: [ok, error] }
+                offsite: { enum: [ok, error, not_configured] }
                 google_drive: { enum: [ok, error, not_configured] }
         backups:
           type: array
@@ -5260,8 +5276,25 @@ components:
                 mongo: { $ref: '#/components/schemas/HostBackupDiskComponent' }
                 config: { $ref: '#/components/schemas/HostBackupDiskComponent' }
                 local_disk: { $ref: '#/components/schemas/HostBackupDiskComponent' }
+                offsite: { $ref: '#/components/schemas/HostBackupDiskComponent' }
                 google_drive: { $ref: '#/components/schemas/HostBackupDiskComponent' }
                 restore_test: { $ref: '#/components/schemas/HostBackupDiskComponent' }
+        offsite:
+          description: |
+            Szczegóły kopii poza urządzeniem (obiekt): `kind` (`rclone`|`s3`), `label`, `snapshots`, `since_utc` (chwila pierwszego wykrycia skonfigurowanej kopii: zapisywana raz,
+            nigdy nie odświeżana; zegar alertu `no_offsite_26h`, dopóki nie ma pierwszej udanej kopii; nie wchodzi do odpowiedzi panelu), `last_attempt_utc`, `last_duration_s`,
+            `quota_used_bytes` (total - free), `quota_total_bytes`, `quota_trashed_bytes`, `repo_bytes`, `failure_class` (zamknięte słowo, np. `auth_expired`),
+            `retention` (`ok`|`error`). Celowo bez typu: zły kształt albo wartość nie może odrzucić całego manifestu (502), API normalizuje pole i
+            pomija to, czego nie rozumie. `google_drive` w `components`, `storage` i `targets` to stara nazwa `offsite`: API czyta `offsite`, a gdy go brak, `google_drive`.
+            Obiekt może mieć tylko `kind` i `label` (kopia poza urządzeniem wyłączona, czyli niepołączona: panel nazywa wtedy magazyn z `label`); stary kontener nie zapisuje obiektu wcale, a API nazywa magazyn wtedy `Google Drive`, o ile manifest ma stary klucz `google_drive` w `storage` albo `components`.
+        runs:
+          description: |
+            Tablica przebiegów kopii (najnowszy na końcu, do 14): `{ kind, started_utc, finished_utc, status ok|partial|error, offsite ok|error|disabled }`.
+            Wpis opisuje noc i nie jest zmieniany przez późniejsze dosłanie. Wejście do alertu `offsite_partial_2n`. Celowo bez typu (jak `offsite`).
+        drills:
+          description: |
+            Tablica prób testu odtworzenia (najnowsza na końcu, do 14): `{ started_utc, finished_utc, outcome ok|failed|inconclusive, failure_class, duration_s, source, password_source }`.
+            Wejście do alertu `restore_drill_inconclusive` i do `last_restore_test.last_attempt` w panelu. Celowo bez typu (jak `offsite`).
     HostBackupDiskComponent:
       type: object
       additionalProperties: true
@@ -5279,10 +5312,10 @@ components:
       required: [name, status, error]
       description: Cel w odpowiedzi panelu (z obiektu targets w pliku).
       properties:
-        name: { enum: [external_disk, google_drive] }
+        name: { enum: [external_disk, offsite] }
         status:
           enum: [ok, error, missing, unverified]
-          description: '`unverified` = `google_drive: missing` przy `storage.google_drive=not_configured`. Nie jest błędem i nie jest `ok`. `stale` liczy wyłącznie cel `ok` w pliku.'
+          description: '`unverified` = `offsite: missing` przy `storage.offsite=not_configured` (kopia poza urządzeniem niepołączona). Nie jest błędem, nie jest `ok` i nie wpływa na `status` wpisu. `stale` liczy wyłącznie cel `ok` w pliku.'
         error: { $ref: '#/components/schemas/HostBackupError' }
     HostBackup:
       type: object
@@ -5298,7 +5331,7 @@ components:
             - { type: 'null' }
             - { type: integer, minimum: 0 }
         sha256: { type: string, pattern: '^[0-9a-fA-F]{64}$' }
-        status: { enum: [ok, partial, error], description: 'Wszystkie cele ok → ok; co najmniej jeden ok → partial; żaden ok → error.' }
+        status: { enum: [ok, partial, error], description: 'Wszystkie cele ok → ok; co najmniej jeden ok → partial; żaden ok → error. Cel `unverified` nie liczy się: kopia tylko na dysku (kopia poza urządzeniem niepołączona) jest `ok`, `partial` tylko przy skonfigurowanej kopii poza urządzeniem, której brakuje albo która zawiodła.' }
         error: { $ref: '#/components/schemas/HostBackupError' }
         targets:
           type: array
@@ -5315,11 +5348,28 @@ components:
             - { type: 'null' }
             - { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
         requested_at: { $ref: '#/components/schemas/HostBackupTime' }
+    HostBackupRestoreAttempt:
+      type: object
+      additionalProperties: false
+      required: [finished_utc, outcome, failure_class]
+      description: Ostatnia próba testu odtworzenia z `drills[]` (także `inconclusive`).
+      properties:
+        finished_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        outcome: { enum: [ok, failed, inconclusive] }
+        failure_class: { $ref: '#/components/schemas/HostBackupFailureClass' }
+    HostBackupFailureClass:
+      description: 'Zamknięte słowo klasy błędu (małe litery, cyfry, podkreślenie; np. `auth_expired`, `quota_exceeded`, `count_mismatch`) albo null. UI tłumaczy znane klasy, nieznane pokazuje ogólnie.'
+      anyOf:
+        - { type: 'null' }
+        - { type: string, pattern: '^[a-z0-9_]{1,40}$' }
     HostBackupRestoreTest:
       type: object
       additionalProperties: false
-      required: [at, ok, detail]
-      description: 'Z pliku: null → wszystko null. Obiekt → at=time_utc, ok=(status==ok), detail=message (obcięte, bez ścieżek).'
+      required: [at, ok, detail, outcome, failure_class, duration_s, snapshot, instance_ref, source, password_source, started_utc, finished_utc, last_attempt]
+      description: |
+        Z pliku: null → wszystko null. Obiekt → at=time_utc, ok=(status==ok), detail=message (obcięte, bez ścieżek), a pola testu odtworzenia, gdy plik je ma.
+        To ostatni rozstrzygający wynik; `last_attempt` to ostatnia próba z `drills[]` (może być `inconclusive`). `ok` jest null, gdy `outcome` to `inconclusive`.
+        `source` = `offsite`, gdy test czytał z kopii poza urządzeniem (tylko wtedy liczy się do gotowości). `password_source` = `separate`, gdy test użył osobnego pliku z hasłem (dziś zawsze: kontener drilla nie dostaje hasła kopii); `shared` oznacza wpis starszego drilla, który użył hasła kopii.
       properties:
         at: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
         ok:
@@ -5327,6 +5377,37 @@ components:
             - { type: 'null' }
             - { type: boolean }
         detail: { $ref: '#/components/schemas/HostBackupError' }
+        outcome:
+          anyOf:
+            - { type: 'null' }
+            - { enum: [ok, failed, inconclusive] }
+        failure_class: { $ref: '#/components/schemas/HostBackupFailureClass' }
+        duration_s:
+          anyOf:
+            - { type: 'null' }
+            - { type: integer, minimum: 0 }
+        snapshot:
+          anyOf:
+            - { type: 'null' }
+            - { type: string, pattern: '^[0-9a-f]{8}$' }
+        instance_ref:
+          anyOf:
+            - { type: 'null' }
+            - { type: string, pattern: '^[0-9a-f]{8}$' }
+        source:
+          anyOf:
+            - { type: 'null' }
+            - { type: string, pattern: '^[a-z0-9_]{1,40}$' }
+        password_source:
+          anyOf:
+            - { type: 'null' }
+            - { enum: [separate, shared] }
+        started_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        finished_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        last_attempt:
+          anyOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/HostBackupRestoreAttempt' }
     HostBackupPanelLastRun:
       type: object
       additionalProperties: false
@@ -5367,14 +5448,14 @@ components:
       additionalProperties: false
       properties:
         external_disk: { enum: [ok, error] }
-        google_drive: { enum: [ok, error, not_configured] }
+        offsite: { enum: [ok, error, not_configured] }
     HostBackupComponent:
       type: object
       additionalProperties: false
       required: [code, status, last_ok_utc, detail]
       description: Element kopii w odpowiedzi panelu. `unknown` = stary manifest bez tego klucza albo nieznany status.
       properties:
-        code: { enum: [postgres, mongo, config, local_disk, google_drive, restore_test] }
+        code: { enum: [postgres, mongo, config, local_disk, offsite, restore_test] }
         status: { enum: [ok, error, disabled, never_run, unknown] }
         last_ok_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
         detail: { $ref: '#/components/schemas/HostBackupError' }
@@ -5403,11 +5484,14 @@ components:
             - offsite_failed
             - offsite_unknown
             - offsite_stale
+            - offsite_auth_expired
+            - offsite_quota
             - restore_test_never_run
             - restore_test_failed
             - restore_test_unknown
             - restore_test_disabled
             - restore_test_stale
+            - restore_test_not_offsite
         message: { type: string, minLength: 1 }
     HostBackupDisasterRecovery:
       type: object
@@ -5415,8 +5499,8 @@ components:
       required: [ready, missing]
       description: |
         Liczone po stronie serwera. `ready` jest true tylko gdy Postgres, Mongo i config mają status `ok`,
-        `google_drive` jest `ok` i `last_ok_utc` nie jest starsze niż 26 h, a `restore_test` jest `ok` i nie starsze niż 8 dni.
-        Równe 26 h i równe 8 dni jeszcze są świeże. `local_disk` nie blokuje `ready`.
+        `offsite` jest `ok` i `last_ok_utc` nie jest starsze niż 26 h (i kwota poniżej 95%), a `restore_test` jest `ok`, nie starsze niż 8 dni i `last_restore_test.source` to `offsite`.
+        Równe 26 h i równe 8 dni jeszcze są świeże. `local_disk` nie blokuje `ready`. Wpis testu bez `source` nie liczy się (kod `restore_test_not_offsite`).
       properties:
         ready: { type: boolean }
         missing:
@@ -5425,7 +5509,7 @@ components:
     HostBackupPanel:
       type: object
       additionalProperties: false
-      required: [configured, updated_at, stale, last_restore_test, backups, pending_requests, last_run, last_request, storage, components, disasterRecovery]
+      required: [configured, updated_at, stale, last_restore_test, backups, pending_requests, last_run, last_request, storage, components, disasterRecovery, offsite, alerts]
       properties:
         configured: { type: boolean, enum: [true] }
         updated_at: { $ref: '#/components/schemas/HostBackupTimeOrNull', description: '`generated_at` z pliku. null = szkielet przed pierwszym przebiegiem.' }
@@ -5458,9 +5542,92 @@ components:
           type: array
           minItems: 6
           maxItems: 6
-          description: Zawsze sześć elementów, w kolejności postgres, mongo, config, local_disk, google_drive, restore_test.
+          description: Zawsze sześć elementów, w kolejności postgres, mongo, config, local_disk, offsite, restore_test.
           items: { $ref: '#/components/schemas/HostBackupComponent' }
         disasterRecovery: { $ref: '#/components/schemas/HostBackupDisasterRecovery' }
+        offsite:
+          anyOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/HostBackupPanelOffsite' }
+        alerts:
+          type: array
+          description: Pozycje „Wymaga uwagi" z manifestu, najpierw `critical` (potem w stałej kolejności kodów). Puste, gdy nic nie wymaga uwagi.
+          items: { $ref: '#/components/schemas/HostBackupAlert' }
+    HostBackupPanelOffsite:
+      type: object
+      additionalProperties: false
+      required: [kind, label, snapshots, last_attempt_utc, last_duration_s, quota_used_bytes, quota_total_bytes, quota_trashed_bytes, repo_bytes, failure_class, retention]
+      description: Szczegóły kopii poza urządzeniem (obiekt `offsite` z manifestu po normalizacji). Każde pole null, gdy kontener go nie podał. Manifest starego kontenera bez tego obiektu, ale ze starym kluczem `google_drive` w `storage` albo `components`, daje `kind` = `rclone`, `label` = `Google Drive` i resztę null; bez obiektu i bez starego klucza całość jest null.
+      properties:
+        kind:
+          anyOf:
+            - { type: 'null' }
+            - { enum: [rclone, s3] }
+        label:
+          anyOf:
+            - { type: 'null' }
+            - { type: string, minLength: 1, maxLength: 60 }
+        snapshots:
+          anyOf:
+            - { type: 'null' }
+            - { type: integer, minimum: 0 }
+        last_attempt_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        last_duration_s:
+          anyOf:
+            - { type: 'null' }
+            - { type: integer, minimum: 0 }
+        quota_used_bytes:
+          anyOf:
+            - { type: 'null' }
+            - { type: integer, minimum: 0 }
+          description: 'total - free z `rclone about`: tyle naprawdę zajmuje limit (kosz i inne usługi konta też się liczą).'
+        quota_total_bytes:
+          anyOf:
+            - { type: 'null' }
+            - { type: integer, minimum: 0 }
+        quota_trashed_bytes:
+          anyOf:
+            - { type: 'null' }
+            - { type: integer, minimum: 0 }
+        repo_bytes:
+          anyOf:
+            - { type: 'null' }
+            - { type: integer, minimum: 0 }
+        failure_class: { $ref: '#/components/schemas/HostBackupFailureClass' }
+        retention:
+          anyOf:
+            - { type: 'null' }
+            - { enum: [ok, error] }
+    HostBackupAlert:
+      type: object
+      additionalProperties: false
+      required: [code, severity, title_key, params, href, since_utc]
+      description: |
+        Pozycja listy „Wymaga uwagi" wyliczona z manifestu. `params` ma tylko liczby i zamknięte słowa (nigdy tekstu błędu, ścieżki, nazwy ani adresu); UI je formatuje.
+        Kody: `backup_stale`, `no_offsite_26h`, `offsite_auth_expired`, `restore_drill_failed` (zawsze `critical`), `offsite_quota` (`warning` powyżej 80%, `critical` od 95% albo gdy wysyłanie trafiło w limit),
+        `offsite_partial_2n`, `offsite_repo_large`, `restore_drill_stale`, `restore_drill_inconclusive` (`warning`). `offsite_partial_2n` liczy tylko przebiegi nocne ze skonfigurowaną kopią poza urządzeniem: przebieg z `offsite: disabled` nie jest nieudany i przerywa serię; manifest bez `runs[]` nie daje tego alertu.
+      properties:
+        code:
+          enum:
+            - backup_stale
+            - no_offsite_26h
+            - offsite_auth_expired
+            - restore_drill_failed
+            - offsite_quota
+            - offsite_partial_2n
+            - offsite_repo_large
+            - restore_drill_stale
+            - restore_drill_inconclusive
+        severity: { enum: [critical, warning] }
+        title_key: { type: string, pattern: '^host_backup\.alert\.[a-z0-9_]+$', description: 'Klucz tłumaczenia `host_backup.alert.<code>`.' }
+        params:
+          type: object
+          additionalProperties:
+            anyOf:
+              - { type: number }
+              - { type: string }
+        href: { type: string, enum: ['/admin/backups'] }
+        since_utc: { $ref: '#/components/schemas/HostBackupTime', description: 'Od kiedy trwa stan, o ile manifest to mówi; w przeciwnym razie czas wyliczenia.' }
 
     # ---- Pierwsze kroki (lista startowa konta) ----
     OnboardingStep:

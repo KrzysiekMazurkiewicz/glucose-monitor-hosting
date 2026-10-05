@@ -3,15 +3,19 @@ import type { AdminRevenueDto, AdminServersDto, AdminWebhookDto } from '@/api/ty
 import { useAsync } from '@/lib/async';
 import { cn } from '@/lib/utils';
 import { fill } from '@/features/account/live/text';
+import { backupAttention, type BackupAttentionItem } from './backupAlerts';
 import { card, linePath, mono, money, PageTitle, pct, Kpi, Section, statusOf, useConsole } from './shared';
 
 /* Przegląd – KPIs, servers now, what needs attention, client activity, most CPU, beta seats */
 
 export interface AttentionItem { key: string; dot: string; t: string; d: string; act: string; go: () => void }
 
-/** the "needs attention" list: failed / unpaid payments, refunds, unhealthy instances, webhooks to review, hot nodes */
+/**
+ * the "needs attention" list: failed / unpaid payments, refunds, unhealthy instances, webhooks to review, hot nodes, and the alerts of the backup manifest
+ * (critical ones first of all, warnings last; a server without the backup panel, or one older than `alerts[]`, adds none)
+ */
 export function useAttention(servers: AdminServersDto | null | undefined, webhooks: AdminWebhookDto[] | null | undefined): AttentionItem[] {
-  const { T, lang, customers, refunds, instances, grants, openClient, go } = useConsole();
+  const { T, lang, customers, refunds, instances, grants, backups, openClient, go } = useConsole();
   const out: AttentionItem[] = [];
   for (const c of customers.data ?? []) {
     const st = statusOf(c, grants.data);
@@ -30,7 +34,11 @@ export function useAttention(servers: AdminServersDto | null | undefined, webhoo
   for (const n of servers?.nodes ?? []) {
     if (n.status !== 'ok') out.push({ key: `n${n.name}`, dot: '#C77A12', t: fill(T.att.node, { node: n.name, pct: n.cpuPct }), d: T.att.nodeD, act: T.nav.resources, go: () => go('resources') });
   }
-  return out;
+  const backupRows = backupAttention(backups.data?.alerts, T, lang);
+  const toItem = (b: BackupAttentionItem): AttentionItem => ({
+    key: b.key, dot: b.severity === 'critical' ? '#B42A2A' : '#C77A12', t: b.t, d: b.d, act: T.open, go: () => go(b.screen),
+  });
+  return [...backupRows.filter((b) => b.severity === 'critical').map(toItem), ...out, ...backupRows.filter((b) => b.severity !== 'critical').map(toItem)];
 }
 
 export function Overview() {
@@ -123,7 +131,7 @@ export function Overview() {
           {!att.length ? <p className="m-0 border-t border-border px-5 py-4 text-[0.875rem] text-muted">{T.attentionNone}</p> : null}
           <ul className="m-0 list-none p-0">
             {att.slice(0, 8).map((a) => (
-              <li key={a.key} className="flex items-center gap-3 border-t border-border px-5 py-3">
+              <li key={a.key} className="flex items-center gap-3 border-t border-border px-5 py-3" data-testid="admin-attention-item" data-key={a.key}>
                 <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full" style={{ background: a.dot }} />
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5"><span className="text-[0.875rem] font-bold">{a.t}</span><span className="truncate text-[0.75rem] text-muted">{a.d}</span></div>
                 <button type="button" onClick={a.go} className="h-[30px] shrink-0 rounded-lg border border-border bg-surface px-2.5 text-[0.75rem] font-semibold hover:bg-surface2">{a.act}</button>

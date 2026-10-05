@@ -1,5 +1,9 @@
-# Czas lokalny kontenera (TZ=Europe/Warsaw).
+# Local time of the container (TZ=Europe/Warsaw).
 0 1 * * * /app/backup.sh scheduled
 * * * * * /app/requests.sh
 5 * * * * /app/alarm.sh
+# Off-site catch-up and token check, hourly except 00:00-01:59 (offsite.sh itself also stays out of 00:15-01:40: the nightly backup owns run.lock).
+35 2-23 * * * /app/offsite.sh sync
+# Weekly prune of the off-site repository (Sunday), before the integrity check below.
+30 3 * * 0 /app/offsite.sh prune
 30 5 * * 0 /app/restore-test.sh
