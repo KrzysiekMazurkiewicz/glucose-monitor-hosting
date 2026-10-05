@@ -12,6 +12,7 @@ import { formatDate, formatMoney } from '@/lib/format';
 import { methodLabel } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
 import { actionOf, isGranted, isTrial, monthlyPlan, rowsOf, trialEndOf, type Row } from './billingModel';
+import { ShowFirstStepsLink } from '../onboarding/ShowFirstStepsLink';
 import { useAccountMe, useGlucose, useNow } from './hooks';
 import { personName, statusOf } from './model';
 import { fill, liveText, type LiveText } from './text';
@@ -156,6 +157,8 @@ export function StartPage() {
             </div>
           </>
         )}
+        {/* "Pokaż pierwsze kroki": only while the list is hidden (the way back to it) */}
+        <ShowFirstStepsLink variant="inline" />
       </div>
       {pay.node}
     </AccountShell>

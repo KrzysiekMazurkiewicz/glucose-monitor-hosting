@@ -1,12 +1,12 @@
 import { Copy } from 'lucide-react';
-import { useId, useRef, useState, type KeyboardEvent } from 'react';
+import { useId, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 import { Qr } from '../live/SourcesPage';
 import { firstStepsText } from '../firstStepsText';
-import { clearInstallOffer, installOffer, isIos } from './installPrompt';
+import { clearInstallOffer, installOffer, isIos, subscribeInstallOffer } from './installPrompt';
 
 type Os = 'ios' | 'android';
 const TABS: readonly Os[] = ['ios', 'android'];
@@ -26,7 +26,7 @@ export function InstallDialog({ open, onOpenChange }: { open: boolean; onOpenCha
   const F = firstStepsText(i18n.language).install;
   const [os, setOs] = useState<Os>(() => (isIos() ? 'ios' : 'android'));
   const [copied, setCopied] = useState(false);
-  const [offer, setOffer] = useState(() => installOffer());
+  const offer = useSyncExternalStore(subscribeInstallOffer, installOffer, () => null);
   const baseId = useId();
   const refs = useRef<Record<Os, HTMLButtonElement | null>>({ ios: null, android: null });
   const url = appAddress();
@@ -44,7 +44,6 @@ export function InstallDialog({ open, onOpenChange }: { open: boolean; onOpenCha
     await e.prompt();
     await e.userChoice.catch(() => undefined);
     clearInstallOffer();
-    setOffer(null);
   }
   function onKey(e: KeyboardEvent<HTMLButtonElement>) {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;

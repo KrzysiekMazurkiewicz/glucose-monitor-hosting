@@ -11,14 +11,18 @@ export interface BeforeInstallPromptEvent extends Event {
 }
 
 let deferred: BeforeInstallPromptEvent | null = null;
+const listeners = new Set<() => void>();
+const emit = () => listeners.forEach((l) => l());
 
 if (typeof window !== 'undefined') {
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault(); // keep our own button, no mini-infobar
     deferred = e as BeforeInstallPromptEvent;
+    emit();
   });
   window.addEventListener('appinstalled', () => {
     deferred = null;
+    emit();
   });
 }
 
@@ -29,6 +33,15 @@ export function installOffer(): BeforeInstallPromptEvent | null {
 
 export function clearInstallOffer(): void {
   deferred = null;
+  emit();
+}
+
+/** for useSyncExternalStore: the dialog follows the offer, also when the event arrives after it was opened */
+export function subscribeInstallOffer(cb: () => void): () => void {
+  listeners.add(cb);
+  return () => {
+    listeners.delete(cb);
+  };
 }
 
 /** the visitor uses an iPhone or iPad (Safari, where installation goes through the Share menu) */

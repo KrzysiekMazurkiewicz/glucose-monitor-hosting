@@ -298,7 +298,7 @@ function FirstStepsBody({ me }: { me: MeDto | null | undefined }) {
         </section>
       ) : null}
 
-      <ol id={listId} hidden={collapsed} aria-label={F.listLabel} className="m-0 flex list-none flex-col rounded-xl border border-border bg-surface p-0">
+      <ol id={listId} hidden={collapsed} aria-label={F.listLabel} data-testid="first-steps-list" className="m-0 flex list-none flex-col rounded-xl border border-border bg-surface p-0">
         {rows}
       </ol>
       <InstallDialog open={installOpen} onOpenChange={setInstallOpen} />
