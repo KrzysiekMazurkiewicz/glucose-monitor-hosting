@@ -11,7 +11,7 @@ import { ProblemAlert } from '@/components/ProblemAlert';
 import { Input } from '@/components/ui/input';
 import { useAuth } from '@/features/auth/AuthContext';
 import { ConfirmDialog } from '@/features/dashboard/dialogs';
-import { parseWhole } from '@/features/admin/limits/model';
+import { isNegativeWhole, parseWhole } from '@/features/admin/limits/model';
 import { useAsync } from '@/lib/async';
 import { cn } from '@/lib/utils';
 import { fill } from '@/features/account/live/text';
@@ -287,7 +287,7 @@ export function Settings() {
     if (n !== null && (typeof hi !== 'number' || n <= hi)) setDraft({ base: s.seats.total, v: n });
   };
   const typedN = typed === null ? null : parseWhole(typed);
-  const typedIssue: 'type' | 'max' | null = typed === null ? null : typedN === null ? 'type' : typeof hi === 'number' && typedN > hi ? 'max' : null;
+  const typedIssue: 'type' | 'min' | 'max' | null = typed === null ? null : typedN === null ? (isNegativeWhole(typed) ? 'min' : 'type') : typeof hi === 'number' && typedN > hi ? 'max' : null;
 
   const staff = s?.admins.find((a) => a.email === session?.email)?.role;
   const readOnly = forcedReadOnly || staff === 'support' || staff === 'finance';
@@ -302,7 +302,7 @@ export function Settings() {
     : mapped?.key === 'problem_validation_failed_total_min'
       ? t('problem_validation_failed_total_min', { taken: mapped.values.taken })
       : null;
-  const typedMsg = typedIssue === 'type' ? t('lim_err_type') : typedIssue === 'max' ? t('problem_validation_failed_total_max', { max: hi }) : null;
+  const typedMsg = typedIssue === 'type' ? t('lim_err_type') : typedIssue === 'min' ? t('lim_err_min', { min: 0 }) : typedIssue === 'max' ? t('problem_validation_failed_total_max', { max: hi }) : null;
   const fieldMsg = typedMsg ?? serverMsg;
 
   async function save(overConfirmed = false) {

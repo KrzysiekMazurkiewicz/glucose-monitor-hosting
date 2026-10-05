@@ -69,6 +69,13 @@ describe('settings › beta seats: unlocked', () => {
     await user.type(input, 'abc');
     expect(await screen.findByTestId('admin-seats-error')).toHaveTextContent(/whole number/i);
     expect(saveButton()).toBeDisabled();
+
+    // a negative whole number is “too low”, not “not a whole number”
+    await user.clear(input);
+    await user.type(input, '-3');
+    expect(await screen.findByTestId('admin-seats-error')).toHaveTextContent('At least 0.');
+    expect(screen.getByTestId('admin-seats-error')).not.toHaveTextContent(/whole number/i);
+    expect(saveButton()).toBeDisabled();
     expect(put).not.toHaveBeenCalled();
 
     await user.clear(input);

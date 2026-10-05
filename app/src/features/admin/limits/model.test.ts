@@ -3,7 +3,7 @@ import type { AdminLimitsPreviewDto } from '@/api/types';
 import i18n from '@/i18n';
 import { setupI18n } from '@/test/render';
 import type { AdminLimitValues } from '@/api/types';
-import { durationPhrase, fitSentence, impactSentence, limitsSummary, minutesSpan, worsensCapacity } from './model';
+import { accountsIssue, durationPhrase, fitSentence, impactSentence, limitIssue, limitsSummary, minutesSpan, parseWhole, worsensCapacity } from './model';
 
 function preview(partial: {
   accounts: number;
@@ -105,5 +105,22 @@ describe('worsensCapacity – when a limit change can make the calculator result
     expect(worsensCapacity(saved, { ...saved, fileDays: 90, dataAfterSuspendDays: 90 })).toBe(false);
     expect(worsensCapacity(saved, { ...saved, fileDays: 1, dataAfterSuspendDays: 30 })).toBe(false);
     expect(worsensCapacity(saved, { ...saved, buildsPerDay: 1, apkFiles: 6 })).toBe(true); // one field up is enough
+  });
+});
+
+describe('local validation – a negative whole number is “too low”, not “not a whole number”', () => {
+  const bound = { min: 1, max: 20 };
+  it('limitIssue and accountsIssue name the real problem for -1 and padded input; junk and decimals stay `type`', () => {
+    expect(limitIssue('-1', bound)).toBe('min');
+    expect(limitIssue(' -5 ', bound)).toBe('min');
+    expect(limitIssue('0', bound)).toBe('min');
+    expect(limitIssue('21', bound)).toBe('max');
+    expect(limitIssue('20', bound)).toBeNull();
+    for (const junk of ['', '  ', 'abc', '1.5', '1,5', '--1', '- 1', '1e3', '+3']) expect(limitIssue(junk, bound), JSON.stringify(junk)).toBe('type');
+    expect(accountsIssue('-5')).toBe('min');
+    expect(accountsIssue('0')).toBeNull();
+    expect(accountsIssue('1000000')).toBeNull();
+    for (const junk of ['', 'abc', '2.5', '1e3']) expect(accountsIssue(junk), JSON.stringify(junk)).toBe('type');
+    expect(parseWhole('-1')).toBeNull(); // the parsed value itself is still only for non-negative whole numbers
   });
 });

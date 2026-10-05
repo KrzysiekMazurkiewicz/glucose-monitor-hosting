@@ -56,12 +56,19 @@ export function parseWhole(raw: string): number | null {
 
 export type LimitIssue = 'type' | 'min' | 'max';
 
+/** A negative whole number (“-1”, “ -5 ”): a perfectly good integer, but below every minimum of the panel. Not the same as “not a whole number”. */
+export function isNegativeWhole(raw: string): boolean {
+  const s = raw.trim();
+  return /^-\d+$/.test(s) && Number(s) < 0;
+}
+
 /**
  * Local check for the calculator's account count. There is no local ceiling:
  * 1_000_000 is valid, and anything above it is sent so the server can answer 422.
  */
 export function accountsIssue(raw: string): LimitIssue | null {
-  return parseWhole(raw) === null ? 'type' : null;
+  if (parseWhole(raw) !== null) return null;
+  return isNegativeWhole(raw) ? 'min' : 'type';
 }
 
 /** 422 `validation_failed` whose `errors[]` name the `accounts` field. `max` comes from the English message, else the contract ceiling. */
@@ -77,7 +84,7 @@ export function accountsServerIssue(p: ProblemDetails): { issue: LimitIssue; max
 
 export function limitIssue(raw: string, bound: AdminLimitBound): LimitIssue | null {
   const n = parseWhole(raw);
-  if (n === null) return 'type';
+  if (n === null) return isNegativeWhole(raw) ? 'min' : 'type';
   if (n < bound.min) return 'min';
   if (n > bound.max) return 'max';
   return null;
