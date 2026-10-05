@@ -35,6 +35,10 @@ describe('resolveRegion', () => {
     expect(resolveRegion(REGIONS, COUNTRIES, ' Ca ')).toEqual(US_WAITING);
   });
 
+  it('a look-alike is no country: "uſ" (upper-cases to US) and "ß" resolve to the default region, not to us-east', () => {
+    for (const country of ['uſ', 'ſs', 'ß', 'ﬁ', 'çà']) expect(resolveRegion(REGIONS, COUNTRIES, country), country).toEqual(EU);
+  });
+
   it('US and CA resolve to us-east, which is not open while it is preparing', () => {
     expect(resolveRegion(REGIONS, COUNTRIES, 'US')).toEqual(US_WAITING);
     expect(resolveRegion(REGIONS, COUNTRIES, 'CA')).toEqual(US_WAITING);

@@ -24,6 +24,7 @@ import { redirect } from '@/lib/redirect';
 import { cn } from '@/lib/utils';
 import { buildCheckout, buildSignup, checkoutFingerprint } from '../buildCheckout';
 import { ErrorSummary, StepHeading, focusFirstError } from '../common';
+import { useCountryNeed } from '../country';
 import { knownIssues } from '../instanceErrors';
 import { F, validatePayment, type FieldErrors } from '../validate';
 import { rememberPendingPayment } from '@/features/payments/pendingPayment';
@@ -41,7 +42,8 @@ export function StepPayment() {
   const api = useApi();
   const nav = useNavigate();
   const { announce } = useLive();
-  const { draft, secrets, update, signedUp, setSignedUp, dropSession, setServerIssues, setServerSubdomainReason } = useWizard();
+  const { draft, secrets, update, signedUp, setSignedUp, dropSession, setServerIssues, setServerSubdomainReason, refuseCountry, setCountryError } = useWizard();
+  const countryNeed = useCountryNeed();
   const plans = usePlans();
   const existing = useExistingAccount();
   const caps = usePaymentCapabilities();
@@ -84,6 +86,13 @@ export function StepPayment() {
       return;
     }
     if (!plan) return;
+    // the country is asked in step 1; a deep link can skip that step, and the sign-up must not go out without it
+    if (countryNeed === 'ask' && !draft.country) {
+      setCountryError(true);
+      announce(t('e_country'));
+      nav('/order/1');
+      return;
+    }
     setBusy(true);
     try {
       const email = draft.email.trim().toLowerCase();
@@ -109,6 +118,17 @@ export function StepPayment() {
       const p = toProblem(err);
       if (p.code === 'plus_yearly_only') update({ period: 'year' });
       if (p.code === 'capacity_full') {
+        nav('/waitlist');
+        return;
+      }
+      if (p.code === 'region_not_open') {
+        // the server does not serve this country yet (the sign-up or the checkout was refused, nothing was created): the waiting list takes it, with the country
+        const refused = p.country ?? draft.country;
+        if (refused) {
+          refuseCountry(refused);
+          update({ country: refused });
+        }
+        key.settle();
         nav('/waitlist');
         return;
       }

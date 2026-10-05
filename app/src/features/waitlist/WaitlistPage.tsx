@@ -1,5 +1,5 @@
 import { Check } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import { useApi } from '@/api/context';
@@ -16,8 +16,10 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input, Select } from '@/components/ui/input';
 import { useLive } from '@/components/Live';
 import { useCapacity } from '@/features/landing/useCapacity';
+import { isClosedCountry } from '@/features/wizard/country';
 import { useWizard } from '@/features/wizard/WizardContext';
 import { findPlan, usePlans } from '@/features/plans/usePlans';
+import { countryName, countryOptions } from '@/lib/countries';
 import { emailOk } from '@/lib/validation';
 import { cn } from '@/lib/utils';
 import { isLang } from '@/i18n';
@@ -26,15 +28,19 @@ export function WaitlistPage() {
   const { t, i18n } = useTranslation();
   const api = useApi();
   const { announce } = useLive();
-  const { draft, update } = useWizard();
+  const { draft, update, refusedCountries } = useWizard();
   const cap = useCapacity();
   const plans = usePlans();
   const [plan, setPlan] = useState<PlanTier>(draft.plan);
+  // the country the order form already knows (or the server refused); optional here, it tells us where people are waiting
+  const [country, setCountry] = useState(draft.country);
+  const countries = useMemo(() => countryOptions(i18n.language), [i18n.language]);
+  const closed = isClosedCountry(country, refusedCountries);
   const [consent, setConsent] = useState(false);
   const [errors, setErrors] = useState<{ email?: string; consent?: string }>({});
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
   const [busy, setBusy] = useState(false);
-  const [entry, setEntry] = useState<{ email: string; position: number } | null>(null);
+  const [entry, setEntry] = useState<{ email: string; position: number; country: string } | null>(null);
   const emailRef = useRef<HTMLInputElement>(null);
   const consentRef = useRef<HTMLButtonElement>(null);
   const okRef = useRef<HTMLDivElement>(null);
@@ -59,8 +65,8 @@ export function WaitlistPage() {
       const email = draft.email.trim();
       // the backend knows planIds, not tiers; POST /v1/waitlist has no Idempotency-Key (a repeat returns the same position)
       const planId = findPlan(plans.data?.items, plan, 'month', draft.currency)?.id;
-      const r = await api.joinWaitlist({ email, ...(planId ? { planId } : {}), consent: true, locale: lang });
-      setEntry({ email, position: r.position });
+      const r = await api.joinWaitlist({ email, ...(planId ? { planId } : {}), ...(country ? { country } : {}), consent: true, locale: lang });
+      setEntry({ email, position: r.position, country });
       announce(t('wl_ok_h'));
       window.requestAnimationFrame(() => okRef.current?.focus());
     } catch (err) {
@@ -73,7 +79,11 @@ export function WaitlistPage() {
   return (
     <Page narrow>
       <PageHeading title={t('wl_h')} />
-      {cap.full ? (
+      {closed ? (
+        <Banner tone="warn" role="status" title={t('country_closed_h', { country: countryName(country, i18n.language) })} data-testid="wl-country-closed">
+          <p>{t('country_closed_p')}</p>
+        </Banner>
+      ) : cap.full ? (
         <Banner tone="warn" role="status" title={t('wl_full_h')}>
           <p>{t('wl_full_p', { n: cap.data?.total ?? 0 })}</p>
         </Banner>
@@ -83,7 +93,11 @@ export function WaitlistPage() {
       {entry ? (
         <div ref={okRef} tabIndex={-1} className="rounded-lg border-2 border-ok bg-ok-bg p-[22px] outline-hidden" role="status" data-testid="wl-ok">
           <h2 className="mb-1.5 flex items-center gap-2 text-[1.5rem]"><Check aria-hidden="true" className="h-6 w-6" />{t('wl_ok_h')}</h2>
-          <p className="m-0">{t('wl_ok_p', { email: entry.email, pos: entry.position })}</p>
+          <p className="m-0">
+            {isClosedCountry(entry.country, refusedCountries)
+              ? t('wl_ok_region_p', { email: entry.email, country: countryName(entry.country, i18n.language) })
+              : t('wl_ok_p', { email: entry.email, pos: entry.position })}
+          </p>
           <div className="mt-3.5 flex flex-wrap gap-3">
             <Link to="/" className={cn(buttonVariants({ variant: 'secondary' }), 'no-underline')}>{t('nav_home')}</Link>
             <Link to="/status" className={cn(buttonVariants({ variant: 'ghost' }), 'no-underline')}>{t('nav_status')}</Link>
@@ -105,6 +119,16 @@ export function WaitlistPage() {
               {(p) => <Input {...p} ref={emailRef} type="email" inputMode="email" autoComplete="email" value={draft.email} onChange={(e) => update({ email: e.target.value })} />}
             </Field>
             <div className="grid gap-4">
+              <Field label={t('country_label')} id="w-country" hint={t('wl_country_hint')}>
+                {(p) => (
+                  <Select {...p} value={country} autoComplete="country" onChange={(e) => setCountry(e.target.value)}>
+                    <option value="">{t('country_placeholder')}</option>
+                    {countries.map((o) => (
+                      <option key={o.code} value={o.code}>{o.name}</option>
+                    ))}
+                  </Select>
+                )}
+              </Field>
               <Field label={t('wl_plan')} id="w-plan">
                 {(p) => (
                   <Select {...p} value={plan} onChange={(e) => setPlan(e.target.value as PlanTier)}>
