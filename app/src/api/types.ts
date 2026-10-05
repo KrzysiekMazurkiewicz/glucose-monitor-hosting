@@ -62,6 +62,8 @@ export type ProblemCode =
   | 'stale_version'
   | 'unauthorized'
   | 'forbidden'
+  /** 403: THIS subscription does not include the account-menu screen as a plan feature (`feature` = `screen_<key>`); checked by the server on every read and write of the screen's data */
+  | 'screen_not_entitled'
   | 'not_found'
   | 'capacity_full'
   | 'subdomain_taken'
@@ -1918,6 +1920,65 @@ export interface TeacherViewDto {
   highThreshold: number;
 }
 
+/* ------------------------------------------------------------------ Opieka › Karta ICE */
+
+export type IceDiabetesType = 'type1' | 'type2' | 'other' | 'unspecified';
+export type IceLang = 'pl' | 'en';
+/** a switch "show on the public card" per group of fields; `doctor` = the doctor's name and phone together */
+export interface IcePublicFields {
+  name: boolean; birthDate: boolean; diabetesType: boolean; helps: boolean; equipment: boolean;
+  allergies: boolean; medications: boolean; doctor: boolean; contacts: boolean; notes: boolean;
+}
+export interface IceContact { name: string; relation: string; phone: string }
+
+/** PUT /v1/me/ice – the whole card (phones are normalised by the server: digits and a leading +, 6 to 15 digits) */
+export interface IceCardInput {
+  fullName: string;
+  /** YYYY-MM-DD, optional */
+  birthDate: string | null;
+  diabetesType: IceDiabetesType;
+  /** what helps (low-sugar steps, where the glucagon is) – the owner's words, GlucareHub gives no medical advice */
+  helps: string;
+  equipment: string;
+  allergies: string;
+  medications: string;
+  doctorName: string;
+  doctorPhone: string;
+  contacts: IceContact[];
+  notes: string;
+  lang: IceLang;
+  /** left out = unchanged (a new card: name, diabetes type, helps, equipment, allergies, medications and contacts are public) */
+  publicFields?: IcePublicFields;
+}
+
+/** what a stranger sees: ONLY the groups switched on; hidden or empty = null (`contacts`: []) */
+export interface IcePublicCardDto {
+  lang: IceLang;
+  name: string | null;
+  birthDate: string | null;
+  diabetesType: Exclude<IceDiabetesType, 'unspecified'> | null;
+  helps: string | null;
+  equipment: string | null;
+  allergies: string | null;
+  medications: string | null;
+  doctor: { name: string; phone: string } | null;
+  contacts: IceContact[];
+  notes: string | null;
+  updatedAt: string;
+}
+
+/** GET /v1/me/ice – one person (`preview` is the very projection the public link serves; null before the first save) */
+export interface IceCardDto {
+  subscriptionId: string;
+  instanceId: string;
+  subdomain: string;
+  card: IceCardInput & { publicFields: IcePublicFields };
+  saved: boolean;
+  /** the emergency link (no login, /i/:token); null = off. It does not expire by itself */
+  link: { url: string; createdAt: string | null; lastViewedAt: string | null; viewCount: number } | null;
+  preview: IcePublicCardDto | null;
+}
+
 /* ------------------------------------------------------------------ Opieka › Dyżury */
 
 export type ShiftSlot = 'day' | 'night';
@@ -1983,7 +2044,12 @@ export interface ShareListDto {
   people: { subscriptionId: string; instanceId: string; subdomain: string }[];
   links: ShareLinkDto[];
   /** who else can see the data: Telegram recipients (Powiadomienia) and live school links (Pakiet szkolny) */
-  others: { telegram: { name: string; enabled: boolean }[]; school: { subscriptionId: string; subdomain: string; expiresAt: string; viewedAt: string | null }[] };
+  others: {
+    telegram: { name: string; enabled: boolean }[];
+    school: { subscriptionId: string; subdomain: string; expiresAt: string; viewedAt: string | null }[];
+    /** live emergency links of the ICE card – status only, never the content of the card */
+    ice: { subscriptionId: string; subdomain: string; createdAt: string | null; viewedAt: string | null }[];
+  };
   maxLinks: number;
 }
 

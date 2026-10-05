@@ -22,7 +22,7 @@ import { cn } from '@/lib/utils';
 type Item = { k: string; to: string; soon?: boolean; beta?: boolean };
 export const NAV_GROUPS: { g: string; items: Item[] }[] = [
   { g: 'monitoring', items: [{ k: 'start', to: '/dashboard' }, { k: 'today', to: '/dashboard/today' }, { k: 'journal', to: '/dashboard/journal' }, { k: 'reports', to: '/dashboard/reports' }, { k: 'meals', to: '/dashboard/meals' }] },
-  { g: 'care', items: [{ k: 'alerts', to: '/dashboard/alerts' }, { k: 'shifts', to: '/dashboard/shifts' }, { k: 'share', to: '/dashboard/share' }, { k: 'school', to: '/dashboard/school' }, { k: 'ice', to: '/dashboard/ice', soon: true }] },
+  { g: 'care', items: [{ k: 'alerts', to: '/dashboard/alerts' }, { k: 'shifts', to: '/dashboard/shifts' }, { k: 'share', to: '/dashboard/share' }, { k: 'school', to: '/dashboard/school' }, { k: 'ice', to: '/dashboard/ice' }] },
   { g: 'health', items: [{ k: 'therapy', to: '/dashboard/therapy' }, { k: 'meds', to: '/dashboard/meds', soon: true }, { k: 'modes', to: '/dashboard/modes', soon: true }] },
   { g: 'config', items: [{ k: 'people', to: '/dashboard/people' }, { k: 'sources', to: '/dashboard/sources' }, { k: 'aaps', to: '/dashboard/aaps', beta: true }, { k: 'gear', to: '/dashboard/gear' }, { k: 'integrations', to: '/dashboard/integrations', soon: true }] },
   { g: 'account', items: [{ k: 'billing', to: '/dashboard/billing' }] },

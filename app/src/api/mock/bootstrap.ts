@@ -1,4 +1,5 @@
 import { instanceUrl } from '@/config';
+import { ICE_DEFAULT_PUBLIC } from '@/lib/ice';
 import { readJson, session, writeJson } from '@/lib/storage';
 import type { MockControl } from '../ports';
 import type { AlertHistoryDto } from '../types';
@@ -20,6 +21,7 @@ export const SCENARIOS = [
   'gear',
   'alerts',
   'school',
+  'ice',
   'shifts',
   'share',
   'granted-until',
@@ -180,6 +182,25 @@ export function applyScenario(db: Db, names: string[]): Db {
             },
             token: 'demoSchoolLinkZosia3bQp7Zr2Kx9mWc', tokenAt: new Date(Date.now() - 20 * 86_400_000).toISOString(), viewedAt: new Date(Date.now() - 3 * 3_600_000).toISOString(),
             expiresAt: new Date(Date.now() + 160 * 86_400_000).toISOString(),
+          },
+        };
+        break;
+      }
+      case 'ice': {
+        // Karta ICE: a filled-in card, the emergency link on (opened twice); birth date, doctor and notes stay private
+        seedCustomer(db);
+        const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+        db.ice = {
+          [db.subscription!.id]: {
+            card: {
+              fullName: 'Zosia Kowalska', birthDate: '2012-05-01', diabetesType: 'type1',
+              helps: 'Przy niskim cukrze podaj 3 tabletki glukozy i sprawdź cukier po 15 minutach. Glukagon jest w czerwonej torbie w plecaku.',
+              equipment: 'pompa insulinowa, sensor CGM na ramieniu', allergies: 'penicylina', medications: 'insulina szybka i długodziałająca (w pompie)',
+              doctorName: 'dr Nowak, Poradnia Diabetologiczna', doctorPhone: '+48221234567',
+              contacts: [{ name: 'Kamil', relation: 'tata', phone: '+48600100200' }, { name: 'Ola', relation: 'mama', phone: '+48600300400' }],
+              notes: 'Po podaniu glukozy nie zostawiaj jej samej.', lang: 'pl', publicFields: { ...ICE_DEFAULT_PUBLIC },
+            },
+            token: 'demoIceCardZosiaKowalska7Qp2xR9vL4', linkCreatedAt: ago(20 * 86_400_000), lastViewedAt: ago(3 * 3_600_000), viewCount: 2, updatedAt: ago(5 * 86_400_000),
           },
         };
         break;

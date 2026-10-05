@@ -81,6 +81,9 @@ import type {
   ShiftSlot,
   SchoolCardInput,
   TeacherViewDto,
+  IceCardDto,
+  IceCardInput,
+  IcePublicCardDto,
   PromoCodeDto,
   PromoQuoteDto,
   GearListDto,
@@ -237,6 +240,16 @@ export interface GlucoApi {
   revokeSchoolLink(subscriptionId?: string): Promise<SchoolCardDto>;
   /** GET /v1/school/:token – the teacher view, no login (404 for an unknown / turned-off link); `showValue` false → no `value` / `delta5` in the response */
   getTeacherView(token: string, o?: CallOptions): Promise<TeacherViewDto>;
+  /** GET /v1/me/ice – the ICE card of the people whose subscription has the screen (403 `screen_not_entitled` when none does; Opieka › Karta ICE) */
+  listIce(subscriptionId?: string, o?: CallOptions): Promise<{ items: IceCardDto[] }>;
+  /** PUT /v1/me/ice – the whole card; 422 for a bad phone (6 to 15 digits), birth date or too long text */
+  saveIce(body: IceCardInput, subscriptionId?: string): Promise<IceCardDto>;
+  /** POST /v1/me/ice/link – a new emergency link (the old one stops working); the owner's consent is sent with it, the card must be saved with a name first */
+  createIceLink(subscriptionId?: string): Promise<IceCardDto>;
+  /** DELETE /v1/me/ice/link – always allowed, even when the plan lost the screen; 204 */
+  revokeIceLink(subscriptionId?: string): Promise<void>;
+  /** GET /v1/ice/:token – what a stranger sees (public, no login); 404 for an unknown, turned-off or blocked link */
+  getIcePublicCard(token: string, o?: CallOptions): Promise<IcePublicCardDto>;
   /** GET /v1/me/shifts – the on-call schedule of the account's Telegram recipients (Opieka › Dyżury) */
   getShifts(o?: CallOptions): Promise<ShiftsDto>;
   /** PUT /v1/me/shifts – 422 when the night does not start after the day or a recipient is not the account's */

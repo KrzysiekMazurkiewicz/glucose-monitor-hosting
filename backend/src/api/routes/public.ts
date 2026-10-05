@@ -3,6 +3,7 @@ import type { Ctx } from '../../ctx.js';
 import { billingCapabilities, joinWaitlist, publicPlans, publicStatus, subdomainAvailability } from '../../services/customer.js';
 import { listPaymentMethods } from '../../services/payment-methods.js';
 import { checkPromo, promoCheckBody } from '../../services/promo.js';
+import { icePublicView } from '../../services/ice.js';
 import { teacherView } from '../../services/school.js';
 import { sharedView } from '../../services/share.js';
 import { systemVersion } from '../../system-version.js';
@@ -53,6 +54,11 @@ export async function registerPublicRoutes(app: FastifyInstance, ctx: Ctx) {
   app.get<{ Params: { token: string } }>('/v1/school/:token', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } }, onSend: referrerNoReferrer }, async (req, reply) => {
     reply.header('cache-control', 'no-store').header('x-robots-tag', 'noindex').header('referrer-policy', 'no-referrer');
     return teacherView(ctx, req.params.token);
+  });
+  // Karta ICE: widok awaryjny po linku od właściciela (bez logowania). Tylko pola oznaczone jako publiczne; 404 jednakowy dla nieznanego i wyłączonego linku.
+  app.get<{ Params: { token: string } }>('/v1/ice/:token', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } }, onSend: referrerNoReferrer }, async (req, reply) => {
+    reply.header('cache-control', 'no-store').header('x-robots-tag', 'noindex').header('referrer-policy', 'no-referrer');
+    return icePublicView(ctx, req.params.token);
   });
   // Udostępnianie: widok linku tylko do odczytu (PIN w nagłówku X-Share-Pin, nigdy w URL-u)
   app.get<{ Params: { token: string } }>('/v1/share/:token', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } }, onSend: referrerNoReferrer }, async (req, reply) => {

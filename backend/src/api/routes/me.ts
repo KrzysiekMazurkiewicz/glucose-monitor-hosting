@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, onSendHookHandler } from 'fastify';
 import type { Ctx } from '../../ctx.js';
 import {
   cancelSubscription, checkout, getSubscriptionView, listBackups, listInstances, listPayments, renew, requestAccountDeletion, requestInstanceRemoval, requestInstanceRestart, updatePaymentMethod, upgrade,
@@ -12,6 +12,7 @@ import { checkDataSource, dataSourceBody, listDataSources, setDataSource, upload
 import { addDelivery, deliveryBody, listGear, reminderBody, setSupplyItem, setSupplyReminder, supplyItemBody } from '../../services/supplies.js';
 import { alertsBody, createTelegramLink, deleteRecipient, getAlerts, recipientPatch, sendTest, updateAlerts, updateRecipient } from '../../services/alerts.js';
 import { createSchoolLink, listSchool, revokeSchoolLink, saveSchool, schoolBody } from '../../services/school.js';
+import { createIceLink, iceBody, iceLinkBody, listIce, revokeIceLink, saveIce } from '../../services/ice.js';
 import { createShare, listShare, revokeShare, shareBody } from '../../services/share.js';
 import { getShifts, overrideBody, setOverride, shiftsBody, updateShifts } from '../../services/shifts.js';
 import { getPrefs, getTherapy, prefsBody, profileBody, therapyQuery, updatePrefs, updateProfile } from '../../services/therapy.js';
@@ -21,6 +22,11 @@ import { checkoutBody, deleteMeBody, removeInstanceQuery, renewBody, subscriptio
 import { principalOf } from '../app.js';
 import { enableNoDataAlarm, onboardingBody, onboardingView, updateOnboarding } from '../../services/onboarding.js';
 
+/** no-store na KAŻDEJ odpowiedzi tras ICE (dane zdrowotne), także 401/403 z preHandlera i 429 z limitera (handler ich nie widzi) */
+const noStore: onSendHookHandler = (_req, reply, payload, done) => {
+  reply.header('cache-control', 'no-store');
+  done(null, payload);
+};
 const idemHeader = (h: unknown) => (Array.isArray(h) ? h[0] : (h as string | undefined));
 const subOf = (q: unknown) => subscriptionQuery.parse(q ?? {}).subscriptionId;
 /** id odbiorcy z URL: nie-UUID = 404 (jak nieznany), bez błędu bazy */
@@ -181,6 +187,15 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
   app.put('/v1/me/school', async (req) => saveSchool(ctx, principalOf(req).accountId, subOf(req.query), schoolBody.parse(req.body ?? {})));
   app.post('/v1/me/school/link', async (req) => createSchoolLink(ctx, principalOf(req).accountId, subOf(req.query)));
   app.delete('/v1/me/school/link', async (req) => revokeSchoolLink(ctx, principalOf(req).accountId, subOf(req.query)));
+
+  // Karta ICE: karta awaryjna osoby i link tylko do odczytu (bez logowania). Ekran `screen_ice` sprawdza serwis (poza wyłączeniem linku).
+  app.get('/v1/me/ice', { onSend: noStore }, async (req) => listIce(ctx, principalOf(req).accountId, subOf(req.query)));
+  app.put('/v1/me/ice', { onSend: noStore }, async (req) => saveIce(ctx, principalOf(req).accountId, subOf(req.query), iceBody.parse(req.body ?? {})));
+  app.post('/v1/me/ice/link', { onSend: noStore }, async (req) => createIceLink(ctx, principalOf(req).accountId, subOf(req.query), iceLinkBody.parse(req.body ?? {})));
+  app.delete('/v1/me/ice/link', { onSend: noStore }, async (req, reply) => {
+    await revokeIceLink(ctx, principalOf(req).accountId, subOf(req.query));
+    return reply.status(204).send();
+  });
 
   // Dyżury: grafik odbiorców Telegrama (dzień / noc), zamiany, eskalacja alarmu, raport z nocy
   app.get('/v1/me/shifts', async (req) => getShifts(ctx, principalOf(req).accountId));

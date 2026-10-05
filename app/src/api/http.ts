@@ -65,6 +65,9 @@ import type {
   ShiftsDto,
   TeacherViewDto,
   OnboardingDto,
+
+  IceCardDto,
+  IcePublicCardDto,
   PromoQuoteDto,
   GearListDto,
   InstancePrefsDto,
@@ -374,6 +377,12 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     createSchoolLink: (subscriptionId) => request<SchoolCardDto>('POST', `/me/school/link${subQ(subscriptionId)}`, {}),
     revokeSchoolLink: (subscriptionId) => request<SchoolCardDto>('DELETE', `/me/school/link${subQ(subscriptionId)}`),
     getTeacherView: (token, o) => get<TeacherViewDto>(`/school/${encodeURIComponent(token)}`, o),
+    listIce: (subscriptionId, o) => get<{ items: IceCardDto[] }>(`/me/ice${subQ(subscriptionId)}`, o),
+    saveIce: (body, subscriptionId) => request<IceCardDto>('PUT', `/me/ice${subQ(subscriptionId)}`, { body }),
+    // the UI collects the owner's consent before it calls this; the server insists on it (`consent: true`)
+    createIceLink: (subscriptionId) => request<IceCardDto>('POST', `/me/ice/link${subQ(subscriptionId)}`, { body: { consent: true } }),
+    revokeIceLink: (subscriptionId) => request<void>('DELETE', `/me/ice/link${subQ(subscriptionId)}`),
+    getIcePublicCard: (token, o) => get<IcePublicCardDto>(`/ice/${encodeURIComponent(token)}`, o),
     getShifts: (o) => get<ShiftsDto>('/me/shifts', o),
     updateShifts: (body) => request<ShiftsDto>('PUT', '/me/shifts', { body }),
     setShiftOverride: (body) => request<ShiftsDto>('PUT', '/me/shifts/override', { body }),

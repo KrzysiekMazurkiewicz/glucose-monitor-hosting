@@ -76,7 +76,7 @@ function linkView(ctx: Ctx, l: LinkRow, list: PersonRow[], now: number) {
   };
 }
 
-/** GET /v1/me/share – linki konta i kto jeszcze ma dostęp (Telegram, link szkolny). Czysty odczyt: wygasłe linki kasuje zadanie retention, nie ten GET. */
+/** GET /v1/me/share – linki konta i kto jeszcze ma dostęp (Telegram, link szkolny, link awaryjny ICE). Czysty odczyt: wygasłe linki kasuje zadanie retention, nie ten GET. */
 export async function listShare(ctx: Ctx, accountId: string) {
   const now = ctx.clock.now();
   const list = await people(ctx, accountId);
@@ -86,12 +86,18 @@ export async function listShare(ctx: Ctx, accountId: string) {
     `SELECT instance_id, token_expires_at, viewed_at FROM school_cards WHERE instance_id = ANY($1::uuid[]) AND token_hash IS NOT NULL AND token_expires_at > $2`,
     [list.map((p) => p.instance_id), now],
   )).rows as { instance_id: string; token_expires_at: Date; viewed_at: Date | null }[] : [];
+  // link awaryjny Karty ICE: tylko status (kiedy utworzony i otwierany), nigdy treść karty ani adres
+  const ice = list.length ? (await ctx.db.query(
+    `SELECT instance_id, link_created_at, last_viewed_at FROM ice_cards WHERE instance_id = ANY($1::uuid[]) AND token_hash IS NOT NULL`,
+    [list.map((p) => p.instance_id)],
+  )).rows as { instance_id: string; link_created_at: Date | null; last_viewed_at: Date | null }[] : [];
   return {
     people: list.map((p) => ({ subscriptionId: p.sub_id, instanceId: p.instance_id, subdomain: p.subdomain })),
     links: links.filter((l) => list.some((p) => p.instance_id === l.instance_id)).map((l) => linkView(ctx, l, list, now.getTime())),
     others: {
       telegram,
       school: school.map((s) => ({ subscriptionId: list.find((p) => p.instance_id === s.instance_id)!.sub_id, subdomain: list.find((p) => p.instance_id === s.instance_id)!.subdomain, expiresAt: s.token_expires_at, viewedAt: s.viewed_at })),
+      ice: ice.map((c) => ({ subscriptionId: list.find((p) => p.instance_id === c.instance_id)!.sub_id, subdomain: list.find((p) => p.instance_id === c.instance_id)!.subdomain, createdAt: c.link_created_at, viewedAt: c.last_viewed_at })),
     },
     maxLinks: MAX_LINKS,
   };

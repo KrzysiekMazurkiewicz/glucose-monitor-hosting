@@ -829,6 +829,25 @@ paths:
         '404': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/ice/{token}:
+    get:
+      tags: [public]
+      summary: Karta ICE dla ratownika (link awaryjny) – bez logowania
+      description: |
+        Widok awaryjny tylko do odczytu po linku od właściciela (`APP_URL/i/<token>`). Zwraca WYŁĄCZNIE grupy pól oznaczone przez właściciela jako publiczne (`card.publicFields`); pole ukryte albo puste wychodzi jako `null` (`contacts` jako `[]`), więc serwer nie zdradza, czy ukryte pole ma treść. Bez adresu Nightscouta, identyfikatorów i e-maila. Ten sam kształt co `preview` w `GET /v1/me/ice`.
+        404 jednakowy dla nieznanego, źle sformatowanego i wyłączonego tokenu oraz dla usuniętego konta, usuniętej instancji, subskrypcji `deleted` i `scheduled_deletion` z powodu RODO. Zawieszona subskrypcja i usuwanie z retencji NIE blokują karty (karta bezpieczeństwa). Nie wymaga funkcji `screen_ice` (działa po zmianie planu). Każde udane otwarcie zwiększa licznik i ustawia czas ostatniego otwarcia (bez adresu IP i user-agenta). Limit 30 żądań na minutę; token jest redagowany w logach API i nginx.
+      security: []
+      parameters: [{ name: token, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200':
+          description: Pola publiczne karty
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+            X-Robots-Tag: { schema: { type: string, const: noindex } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/IcePublicCard' } } }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/share/{token}:
     get:
       tags: [public]
@@ -913,6 +932,71 @@ paths:
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/ice:
+    get:
+      tags: [me]
+      summary: Karta ICE – karty osób konta, które mają ekran Karta ICE
+      description: |
+        Bez `subscriptionId`: osoby, których subskrypcja ma funkcję `screen_ice` (plan, grant albo zachowana do końca opłaconego okresu); gdy konto ma osoby, a żadna nie ma ekranu: 403 `screen_not_entitled`. Z `subscriptionId`: jedna osoba (brak ekranu 403, cudza albo nieznana 404). `preview` to dokładnie to, co zobaczy obca osoba po linku (ta sama projekcja co `GET /v1/ice/{token}`), `null` przed pierwszym zapisem. `Cache-Control: no-store` na każdej odpowiedzi.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubscriptionId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/IceCard' } } } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    put:
+      tags: [me]
+      summary: Zapis Karty ICE osoby
+      description: |
+        Zastępuje całą kartę (wszystkie pola tekstowe wymagane; puste dozwolone poza `fullName`). Teksty są przycinane z brzegów i renderowane jako zwykły tekst. Telefony: cyfry, opcjonalny `+` na początku, spacje i myślniki przy wpisie; zapis znormalizowany bez spacji i myślników (6 do 15 cyfr), inaczej 422. Data urodzenia opcjonalna, od 1900-01-01 do jutra (UTC). `publicFields` pominięte = bez zmian (nowa karta: domyślnie publiczne imię, typ cukrzycy, co pomaga, sprzęt, alergie, leki i kontakty; ukryte data urodzenia, lekarz i uwagi). Zapis nie zmienia linku ani licznika otwarć. Błędy walidacji nie zwracają wpisanych wartości. Wymaga `screen_ice` (403 `screen_not_entitled`). GlucareHub nie udziela porad medycznych: treść pisze właściciel.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/IceCardInput' } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/IceCard' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/ice/link:
+    post:
+      tags: [me]
+      summary: Nowy link awaryjny Karty ICE (stary przestaje działać)
+      description: |
+        Wymaga jawnej zgody właściciela (`consent: true`; „Każdy, kto ma link, zobaczy pola oznaczone jako publiczne”) i zapisanej karty z imieniem (inaczej 422). Link `APP_URL/i/<token>` nie wygasa sam (karta ma działać także z wydruku po latach): wyłącza go właściciel albo usunięcie danych osoby. Token ma 192 bity losowości; w bazie tylko skrót SHA-256 i szyfrogram. Nowy link zeruje licznik otwarć. Audyt `ice.link_created` (bez treści karty). Wymaga `screen_ice`.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, additionalProperties: false, required: [consent], properties: { consent: { const: true, description: 'zgoda właściciela na publiczny link do pól oznaczonych jako publiczne' } } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/IceCard' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [me]
+      summary: Wyłącz link awaryjny Karty ICE
+      description: 'Zawsze dozwolone, także po utracie ekranu `screen_ice` przez plan (prywatność: właściciel musi móc wyłączyć publiczny link). Odpowiedź bez treści karty. Powtórne wyłączenie też daje 204. Audyt `ice.link_revoked`.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      responses:
+        '204': { description: Link wyłączony }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
   /v1/me/shifts:
@@ -3115,10 +3199,11 @@ components:
         links: { type: array, items: { $ref: '#/components/schemas/ShareLink' } }
         others:
           type: object
-          required: [telegram, school]
+          required: [telegram, school, ice]
           properties:
             telegram: { type: array, items: { type: object, properties: { name: { type: string }, enabled: { type: boolean } } } }
             school: { type: array, items: { type: object, properties: { subscriptionId: { type: string }, subdomain: { type: string }, expiresAt: { type: string, format: date-time }, viewedAt: { type: [string, 'null'], format: date-time } } } }
+            ice: { type: array, description: 'aktywne linki awaryjne Karty ICE (tylko status, bez treści karty)', items: { type: object, properties: { subscriptionId: { type: string }, subdomain: { type: string }, createdAt: { type: [string, 'null'], format: date-time }, viewedAt: { type: [string, 'null'], format: date-time } } } }
         maxLinks: { type: integer }
     SharedView:
       type: object
@@ -3175,6 +3260,79 @@ components:
             createdAt: { type: [string, 'null'], format: date-time }
             viewedAt: { type: [string, 'null'], format: date-time, description: ostatnie otwarcie przez nauczycielkę }
             expiresAt: { type: string, format: date-time, description: 'od tej chwili link daje 404 (SCHOOL_LINK_TTL_DAYS); zostaje w odpowiedzi, by rodzic widział, że trzeba utworzyć nowy' }
+    IcePublicFields:
+      type: object
+      additionalProperties: false
+      required: [name, birthDate, diabetesType, helps, equipment, allergies, medications, doctor, contacts, notes]
+      description: 'Przełącznik „pokazuj na publicznej karcie” dla każdej grupy pól. `doctor` = imię i telefon lekarza razem.'
+      properties:
+        name: { type: boolean }
+        birthDate: { type: boolean }
+        diabetesType: { type: boolean }
+        helps: { type: boolean }
+        equipment: { type: boolean }
+        allergies: { type: boolean }
+        medications: { type: boolean }
+        doctor: { type: boolean }
+        contacts: { type: boolean }
+        notes: { type: boolean }
+    IceCardInput:
+      type: object
+      additionalProperties: false
+      required: [fullName, birthDate, diabetesType, helps, equipment, allergies, medications, doctorName, doctorPhone, contacts, notes, lang]
+      properties:
+        fullName: { type: string, minLength: 1, maxLength: 80, description: 'Imię i nazwisko na karcie (po przycięciu białych znaków niepuste). Domyślnie z profilu osoby, edytowalne.' }
+        birthDate: { type: [string, 'null'], format: date, description: 'Opcjonalna; od 1900-01-01 do jutra (UTC).' }
+        diabetesType: { enum: [type1, type2, other, unspecified] }
+        helps: { type: string, maxLength: 1000, description: 'Co pomaga (np. postępowanie przy niskim cukrze, gdzie jest glukagon). Zwykły tekst.' }
+        equipment: { type: string, maxLength: 300, description: 'Pompa, CGM.' }
+        allergies: { type: string, maxLength: 300 }
+        medications: { type: string, maxLength: 500, description: 'Ważne leki, zwykły tekst.' }
+        doctorName: { type: string, maxLength: 80 }
+        doctorPhone: { type: string, maxLength: 30, description: 'Pusty albo telefon (cyfry, opcjonalny + na początku, spacje i myślniki przy wpisie); w odpowiedzi znormalizowany (6 do 15 cyfr).' }
+        contacts: { type: array, maxItems: 5, items: { type: object, additionalProperties: false, required: [name, relation, phone], properties: { name: { type: string, minLength: 1, maxLength: 60 }, relation: { type: string, maxLength: 40 }, phone: { type: string, maxLength: 30, description: 'Cyfry, opcjonalny + na początku, spacje i myślniki przy wpisie; w odpowiedzi znormalizowany (6 do 15 cyfr).' } } } }
+        notes: { type: string, maxLength: 500 }
+        lang: { enum: [pl, en], description: 'Język karty w widoku publicznym.' }
+        publicFields: { $ref: '#/components/schemas/IcePublicFields' }
+    IcePublicCard:
+      type: object
+      required: [lang, name, birthDate, diabetesType, helps, equipment, allergies, medications, doctor, contacts, notes, updatedAt]
+      properties:
+        lang: { enum: [pl, en] }
+        name: { type: [string, 'null'] }
+        birthDate: { type: [string, 'null'], format: date }
+        diabetesType: { type: [string, 'null'], enum: [type1, type2, other, null], description: 'null także dla „nie podano”' }
+        helps: { type: [string, 'null'] }
+        equipment: { type: [string, 'null'] }
+        allergies: { type: [string, 'null'] }
+        medications: { type: [string, 'null'] }
+        doctor: { type: [object, 'null'], required: [name, phone], properties: { name: { type: string }, phone: { type: string } } }
+        contacts: { type: array, items: { type: object, required: [name, relation, phone], properties: { name: { type: string }, relation: { type: string }, phone: { type: string, description: znormalizowany } } } }
+        notes: { type: [string, 'null'] }
+        updatedAt: { type: string, format: date-time }
+    IceCard:
+      type: object
+      required: [subscriptionId, instanceId, subdomain, card, saved, link, preview]
+      properties:
+        subscriptionId: { type: string, format: uuid }
+        instanceId: { type: string, format: uuid }
+        subdomain: { type: string }
+        card:
+          allOf:
+            - { $ref: '#/components/schemas/IceCardInput' }
+            - { type: object, required: [publicFields] }
+        saved: { type: boolean }
+        link:
+          type: [object, 'null']
+          required: [url, createdAt, lastViewedAt, viewCount]
+          properties:
+            url: { type: string, format: uri }
+            createdAt: { type: [string, 'null'], format: date-time }
+            lastViewedAt: { type: [string, 'null'], format: date-time, description: ostatnie otwarcie linku }
+            viewCount: { type: integer, minimum: 0, description: 'liczba otwarć od utworzenia linku (bez IP i user-agenta)' }
+        preview:
+          description: 'to, co zobaczy obca osoba po linku (ta sama projekcja co widok publiczny); null przed pierwszym zapisem'
+          oneOf: [{ $ref: '#/components/schemas/IcePublicCard' }, { type: 'null' }]
     AdminPlanPatch:
       type: object
       additionalProperties: false

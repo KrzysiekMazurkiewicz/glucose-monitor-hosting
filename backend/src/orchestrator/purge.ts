@@ -47,6 +47,7 @@ export async function purgeSubscription(ctx: Ctx, subscriptionId: string): Promi
       await tx.query('DELETE FROM supply_log WHERE instance_id=$1', [i.id]);
       await tx.query('DELETE FROM alert_log WHERE instance_id=$1', [i.id]);
       await tx.query('DELETE FROM school_cards WHERE instance_id=$1', [i.id]); // karta szkolna (imię, telefony) i link nauczycielki
+      await tx.query('DELETE FROM ice_cards WHERE instance_id=$1', [i.id]); // karta ICE (dane zdrowotne, telefony) i link awaryjny
       await tx.query('DELETE FROM share_links WHERE instance_id=$1', [i.id]); // linki z Udostępniania
       await tx.query('DELETE FROM alert_state WHERE instance_id=$1', [i.id]);
       await tx.query('DELETE FROM alert_rules WHERE instance_id=$1', [i.id]);
