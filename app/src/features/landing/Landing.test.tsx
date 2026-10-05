@@ -694,6 +694,26 @@ describe('the alarm sample shows what the product really sends: Polish or Englis
   });
 });
 
+describe('the price block and the beta seats', () => {
+  const hrefs = (el: HTMLElement) => within(el).getAllByRole('link').map((a) => a.getAttribute('href'));
+
+  it('a full beta sends the cards of the price block to the waiting list, free seats to the order form – from the one status request of the page', async () => {
+    const full = makeApi((db) => void (db.capacity = { ...db.capacity, taken: db.capacity.total }));
+    const status = vi.spyOn(full, 'getStatus');
+    renderApp('/', full);
+    const card = await screen.findByTestId('plan-card-standard');
+    await waitFor(() => expect(hrefs(card)).toContain('/waitlist'));
+    expect(hrefs(card)).not.toContain('/order/1');
+    expect(status).toHaveBeenCalledTimes(2); // the header and the page; the price block asks nobody
+    cleanup();
+    clearCachedPlans();
+    renderApp('/', makeApi());
+    const open = await screen.findByTestId('plan-card-standard');
+    expect(hrefs(open)).toContain('/order/1');
+    expect(hrefs(open)).not.toContain('/waitlist');
+  });
+});
+
 describe('a plan of a tier the front does not know', () => {
   it('does not switch the page to the bundled prices: the price block shows the live catalogue, the new plan included, with no "last known" note', async () => {
     const api = makeApi();

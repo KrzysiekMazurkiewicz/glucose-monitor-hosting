@@ -481,7 +481,7 @@ export function Landing() {
             <h2 id="pr-h" tabIndex={-1} className={cn(h2, 'max-w-[640px]')}>{t('pr_h')}</h2>
             <p className="m-0 max-w-[360px] text-[0.95rem] text-muted">{t('pr_p')}</p>
           </div>
-          <PricingSection catalog={catalog} market={market} chosen={chosen} onCountry={setCountry} />
+          <PricingSection catalog={catalog} market={market} chosen={chosen} onCountry={setCountry} full={full} />
         </div>
       </section>
 
