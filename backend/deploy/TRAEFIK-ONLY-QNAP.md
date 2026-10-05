@@ -66,7 +66,7 @@ Design decisions that matter during the switch:
    EDGE_HTTP_PORT=8081
    EDGE_SUBNET=10.213.66.0/24
    ```
-   `EDGE_SUBNET` must not overlap any Docker network or route on the QNAP (`docker network inspect $(docker network ls -q) --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}'`; `ip route`). The first certificate name is also the default certificate.
+   `EDGE_SUBNET` must not overlap any Docker network or route on the QNAP (`docker network inspect $(docker network ls -q) --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}'`; `ip route`). The two ports must be free on the NAS (QTS itself, NPM and other containers use some: `netstat -tln | grep -E ':(8443|8081) '` prints nothing; otherwise pick other NAS ports – the router's external port for path A must stay one of Cloudflare's HTTPS origin ports, 8443, 2053, 2083, 2087 or 2096, and the router maps it to the NAS port). The first certificate name is also the default certificate.
 4. **Backups (5 min):** NPM: screenshot of the proxy host list and a copy of the manual entries (`/data/nginx/proxy_host/*.conf` inside the NPM container or its data volume), plus `traefik/dynamic` and `.env.staging` (step 1.2). A fresh database copy is not needed for this change (no schema or data change), but the release step 02 can make one.
 5. **Who to tell:** the two people using instances – a short break of the panel/API (≈30 s, step 2.3) and a possible reconnect of live charts at the switch.
 
