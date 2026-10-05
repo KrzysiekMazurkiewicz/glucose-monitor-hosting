@@ -1,7 +1,7 @@
 import type { Currency } from '@/api/types';
 import { localeOf } from '@/config';
 import { LANGUAGES } from '@/i18n/languages';
-import { normalizeCountry as isoCountry } from '@/lib/countries';
+import { REGION_COUNTRIES, normalizeCountry as isoCountry } from '@/lib/countries';
 import { MMOL_TO_MGDL } from '@/lib/instanceSettings';
 
 /**
@@ -66,12 +66,11 @@ const MMOL = new Set(['GB', 'IE', 'CZ', 'SK', 'NL', 'DK', 'SE', 'NO', 'FI', 'CA'
 /** Telegram is the alarm channel real beta users rely on in these countries; elsewhere the example shows the e-mail alarm */
 const TELEGRAM = new Set(['PL', 'DE', 'UA', 'CZ', 'SK']);
 /**
- * The countries of the `us-east` data region, which this market model calls North America (US wording, Dexcom first): a front copy of the backend's
- * `region_countries` rows of that region (migration 037). The model reads it from the region profile once that reaches the front (IF6, see the plan).
+ * The countries of the `us-east` data region (lib/countries REGION_COUNTRIES), which this market model calls North America (US wording, Dexcom first).
  * It is not `WAITLIST_COUNTRIES` of lib/countries: that is the countries the order form closes today (the same two), and a region that opens leaves
  * that list while it stays North America here.
  */
-const NORTH_AMERICA = new Set(['US', 'CA']);
+const NORTH_AMERICA = new Set(REGION_COUNTRIES['us-east']);
 
 const DEVICES_EU = ['FreeStyle Libre 2 / 3', 'Dexcom G6 / G7 / ONE+', 'AAPS', 'Loop', 'xDrip+', 'Nightscout'] as const;
 const DEVICES_US = ['Dexcom G7 / G6', 'FreeStyle Libre 2 / 3', 'Loop', 'xDrip+', 'AAPS', 'Nightscout'] as const;
