@@ -105,6 +105,18 @@ describe('HTTP adapter – paths and DTO shapes from openapi.yaml', () => {
     expect(waits2).toEqual([3000]); // Retry-After 30 s capped at 3 s
   });
 
+  it('a GET aborted during the Retry-After pause ends at once with an AbortError, without the retry', async () => {
+    const ctl = new AbortController();
+    const { fetchImpl, calls } = fakeFetch(() => {
+      setTimeout(() => ctl.abort(), 20); // while the adapter waits the 3 s the server asked for
+      return new Response(JSON.stringify({ code: 'rate_limited', status: 429 }), { status: 429, headers: { 'content-type': 'application/problem+json', 'retry-after': '3' } });
+    });
+    const started = Date.now();
+    await expect(createHttpApi('', { fetchImpl }).getPlans({ signal: ctl.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(real(calls)).toHaveLength(1);
+  });
+
   it('a write answered with 429 is not retried', async () => {
     const { fetchImpl, calls } = fakeFetch(() => new Response(JSON.stringify({ code: 'rate_limited', status: 429 }), { status: 429, headers: { 'content-type': 'application/problem+json', 'retry-after': '1' } }));
     const waits: number[] = [];
