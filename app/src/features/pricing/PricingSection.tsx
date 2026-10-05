@@ -5,9 +5,10 @@ import type { PlansCatalogDto } from '@/api/types';
 import { Banner } from '@/components/Banner';
 import { buttonVariants } from '@/components/ui/button';
 import { config } from '@/config';
-import { SELECTABLE_COUNTRIES, type Market } from '@/features/landing/market';
+import { SELECTABLE_COUNTRIES, currencyForCountry, type Market } from '@/features/landing/market';
 import { useCapacity } from '@/features/landing/useCapacity';
 import { PricingBoardView } from '@/features/plans/PlanCards';
+import { initialCurrency } from '@/features/plans/offer';
 import { useWizard } from '@/features/wizard/WizardContext';
 import type { AsyncState } from '@/lib/async';
 import { tl } from '@/lib/i18nHelpers';
@@ -32,7 +33,7 @@ export function boardState(catalog: Catalog): AsyncState<PlansCatalogDto> & { re
 export function PricingSection({ catalog, market, chosen, onCountry }: { catalog: Catalog; market: Market; chosen: boolean; onCountry: (cc: string | null) => void }) {
   const { t } = useTranslation();
   const { full } = useCapacity();
-  const { update } = useWizard();
+  const { draft, update } = useWizard();
   const stale = catalog.result && (catalog.result.source === 'stale' || catalog.result.source === 'bundled');
   const selectValue = (SELECTABLE_COUNTRIES as readonly string[]).includes(market.country) ? market.country : 'OTHER';
   return (
@@ -47,8 +48,11 @@ export function PricingSection({ catalog, market, chosen, onCountry }: { catalog
           onChange={(e) => {
             const cc = e.target.value;
             onCountry(cc);
-            // the picked market decides the currency of the whole order (the switcher below still lets the visitor change it)
-            update({ currency: marketCurrency(cc), currencyTouched: true });
+            // the picked market decides the currency of the whole order, by the one currency rule of the storefront; a currency the
+            // catalogue has no price for (USD today) falls back to EUR, exactly like the API's own hint (the switcher below still
+            // lets the visitor change it)
+            const period = draft.plan === 'plus' ? 'year' : draft.period;
+            update({ currency: initialCurrency(currencyForCountry(cc), catalog.result?.data.items, period, false, draft.currency, draft.plan), currencyTouched: true });
           }}
           className="min-h-[44px] rounded-[10px] border border-input-border bg-surface px-3 text-[0.95rem] font-semibold text-foreground"
         >
@@ -78,9 +82,4 @@ export function PricingSection({ catalog, market, chosen, onCountry }: { catalog
       </p>
     </>
   );
-}
-
-function marketCurrency(cc: string) {
-  // kept local to avoid a hook: same rule as market.ts / backend suggestCurrency
-  return cc === 'PL' ? 'PLN' : cc === 'US' || cc === 'CA' || cc === 'OTHER' || cc === 'UA' ? 'USD' : 'EUR';
 }

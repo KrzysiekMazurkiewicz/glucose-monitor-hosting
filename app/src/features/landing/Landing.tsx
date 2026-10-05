@@ -252,7 +252,7 @@ export function Landing() {
   const { full, data: capacity, free } = useCapacity();
   const catalog = useCachedPlans();
   const plans = catalog.result?.data.items as PlanDto[] | undefined;
-  const { market, chosen, setCountry } = useMarket(catalog.result?.data.suggestedCountry);
+  const { market, chosen, setCountry } = useMarket();
   useSeo('', { titleKey: 'seo_home_title', descriptionKey: 'seo_home_desc' });
   const ctaTo = full ? '/waitlist' : '/order/1';
   useEffect(() => prefetchWhenIdle(loadWizard), []);

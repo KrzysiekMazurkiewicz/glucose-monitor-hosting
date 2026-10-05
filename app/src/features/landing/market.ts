@@ -1,5 +1,6 @@
 import type { Currency } from '@/api/types';
 import { localeOf } from '@/config';
+import { LANGUAGES } from '@/i18n/languages';
 
 /**
  * Market model of the public site (P1). One visitor → one market, derived from a country code (ISO 3166-1 alpha-2).
@@ -40,8 +41,11 @@ export type SelectableCountry = (typeof SELECTABLE_COUNTRIES)[number];
 const EUROZONE = new Set(['AT', 'BE', 'CY', 'DE', 'EE', 'ES', 'FI', 'FR', 'GR', 'HR', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PT', 'SI', 'SK', 'AD', 'MC', 'SM', 'VA', 'ME', 'XK']);
 const EU_NONEURO = new Set(['BG', 'CZ', 'DK', 'HU', 'RO', 'SE']);
 const EEA_EXTRA = new Set(['NO', 'IS', 'LI']);
-/** markets that count glucose in mmol/L (P13 §5; DE is a question there, the landing shows mg/dL) */
-const MMOL = new Set(['GB', 'IE', 'CZ', 'SK', 'NL', 'DK', 'SE', 'NO', 'FI', 'CA', 'AU', 'NZ', 'CH']);
+/**
+ * markets that count glucose in mmol/L: the approved country → unit table of the units plan (GB, IE, CZ, SK, NL, DK, SE, NO, FI, CA, AU and
+ * UA – a launch market), plus NZ and CH. DE is a question there, the landing shows mg/dL.
+ */
+const MMOL = new Set(['GB', 'IE', 'CZ', 'SK', 'NL', 'DK', 'SE', 'NO', 'FI', 'CA', 'AU', 'UA', 'NZ', 'CH']);
 /** Telegram is the alarm channel real beta users rely on in these countries; elsewhere the example shows the e-mail alarm */
 const TELEGRAM = new Set(['PL', 'DE', 'UA', 'CZ', 'SK']);
 const NORTH_AMERICA = new Set(['US', 'CA']);
@@ -53,10 +57,13 @@ export function isEuropeanUnion(cc: string): boolean {
   return cc === 'PL' || EUROZONE.has(cc) || EU_NONEURO.has(cc);
 }
 
-/** Same rule as the backend's `suggestCurrency` (services/plans.ts): PL → PLN, EU → EUR, everything else → USD. GBP arrives with P2. */
+/**
+ * The one currency rule of the storefront, the same as the backend's `suggestCurrency` (services/plans.ts): PL → PLN, the EU ('EU' = "somewhere
+ * in the EU") → EUR, everything else (UK, the rest of the EEA, the US, Ukraine, "other") → USD. GBP arrives with P2. The "Prices for" picker uses it too.
+ */
 export function currencyForCountry(cc: string): Currency {
   if (cc === 'PL') return 'PLN';
-  if (cc === 'EU' || isEuropeanUnion(cc) || EEA_EXTRA.has(cc)) return 'EUR';
+  if (cc === 'EU' || isEuropeanUnion(cc)) return 'EUR';
   return 'USD';
 }
 
@@ -77,12 +84,13 @@ export function marketFor(countryRaw: string | null | undefined): Market {
   };
 }
 
-/** 'pl-PL' → 'PL'; 'EU' and 'OTHER' pass through; anything that is not two letters → null */
+/** 'pl-PL' → 'PL'; 'UK' → 'GB' (ISO has no UK); 'EU' and 'OTHER' pass through; anything that is not two letters → null */
 export function normalizeCountry(raw: string | null | undefined): string | null {
   const v = raw?.trim().toUpperCase() ?? '';
   if (v === 'EU' || v === 'OTHER') return v;
   const m = /^(?:[A-Z]{2,3}-)?([A-Z]{2})$/.exec(v);
-  return m ? m[1]! : null;
+  if (!m) return null;
+  return m[1] === 'UK' ? 'GB' : m[1]!;
 }
 
 /**
@@ -92,25 +100,43 @@ export function normalizeCountry(raw: string | null | undefined): string | null 
 export function countryFromLanguage(tag: string | null | undefined): string | null {
   const v = (tag ?? '').trim();
   const m = /^[a-zA-Z]{2,3}-([a-zA-Z]{2})\b/.exec(v);
-  if (m) return m[1]!.toUpperCase();
+  if (m) return normalizeCountry(m[1]);
   const lang = v.slice(0, 2).toLowerCase();
   const byLanguage: Record<string, string> = { pl: 'PL', cs: 'CZ', sk: 'SK', uk: 'UA', de: 'DE', fr: 'FR', es: 'ES', nl: 'NL' };
   return byLanguage[lang] ?? null;
 }
 
 /**
- * Country of the visitor, first source that knows: an explicit choice (`?country=` / stored), the API hint
- * (`suggestedCountry` of GET /v1/plans, from CF-IPCountry), the UI language when it names a market (pl → PL, de → DE;
- * a reader of /pl with an en-US system is still in Polish realities), then the browser languages. 'EU' when nobody knows.
+ * The market a language ADDRESS (`/pl`, `/de/migrate`) stands for: the one region the language registry (i18n/languages.ts) offers it with.
+ * A language with several regions (English: GB, US, CA) says nothing about the market → null.
+ */
+export function addressMarket(lang: string | null | undefined): string | null {
+  const language = LANGUAGES.find((l) => l.code === lang);
+  return language && language.regions.length === 1 ? language.regions[0] : null;
+}
+
+/**
+ * Country of the visitor, first source that knows:
+ *  1. an explicit choice (`?country=` / the "Prices for" picker, stored);
+ *  2. the language address, when its language has exactly one region in the registry (`/pl` → PL, `/de` → DE): the market of a
+ *     language page never depends on who looks at it – a crawler from the US and a reader on holiday see the same page (the approved
+ *     i18n plan: "the market never comes from the IP; on the public site it is the market of the language address");
+ *  3. the API hint (`suggestedCountry` of GET /v1/plans, from CF-IPCountry) – for addresses without a language or with a multi-region
+ *     one (`/`, `/en`);
+ *  4. the UI language when it names a market (pl → PL, de → DE), then the browser languages. 'EU' when nobody knows.
  */
 export function resolveCountry(src: {
   override?: string | null | undefined;
+  /** language of the address (`/pl` → 'pl'), null when the path carries none */
+  addressLang?: string | null | undefined;
   suggested?: string | null | undefined;
   browserLanguages?: readonly string[] | undefined;
   uiLang?: string | undefined;
 }): string {
   const chosen = normalizeCountry(src.override);
   if (chosen) return chosen;
+  const fromAddress = addressMarket(src.addressLang);
+  if (fromAddress) return fromAddress;
   const hinted = normalizeCountry(src.suggested);
   if (hinted) return hinted;
   const fromUi = countryFromLanguage(src.uiLang);

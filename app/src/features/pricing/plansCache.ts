@@ -46,9 +46,49 @@ export function writeCachedPlans(data: PlansCatalogDto, now: number = Date.now()
   writeJson(local(), PLANS_CACHE_KEY, memory);
 }
 
+/**
+ * The request in flight, shared by everybody who asks while it runs: the app shell's market hint and the landing page's price block
+ * mount together and must not send two requests. Tied to the api object, so a request of another api (another test, another session)
+ * is never reused.
+ */
+let inflight: { api: unknown; request: Promise<PlansCatalogDto> } | null = null;
+
+function fetchCatalogue(api: Pick<GlucoApi, 'getPlans'>, force: boolean): Promise<PlansCatalogDto> {
+  if (inflight && inflight.api === api && !force) return inflight.request;
+  const request: Promise<PlansCatalogDto> = api.getPlans({}).finally(() => {
+    if (inflight?.request === request) inflight = null;
+  });
+  inflight = { api, request };
+  return request;
+}
+
+/** a caller that gives up (its component unmounted) rejects with an AbortError and leaves the shared request running for the others */
+function untilAborted<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(new DOMException('Aborted', 'AbortError'));
+    if (signal.aborted) {
+      abort();
+      return;
+    }
+    signal.addEventListener('abort', abort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', abort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', abort);
+        reject(error);
+      },
+    );
+  });
+}
+
 /** tests and the mock menu reset the catalogue between scenarios */
 export function clearCachedPlans(): void {
   memory = null;
+  inflight = null;
   try {
     local()?.removeItem(PLANS_CACHE_KEY);
   } catch {
@@ -69,7 +109,7 @@ export async function loadPlans(api: Pick<GlucoApi, 'getPlans'>, o: { signal?: A
   const cached = readCachedPlans();
   if (!o.force && isFresh(cached, now())) return { data: cached.data, source: 'cache' };
   try {
-    const data = await api.getPlans({ signal: o.signal });
+    const data = await untilAborted(fetchCatalogue(api, !!o.force), o.signal);
     writeCachedPlans(data, now());
     return { data, source: 'live' };
   } catch (e) {

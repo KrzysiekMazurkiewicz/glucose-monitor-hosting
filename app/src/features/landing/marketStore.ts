@@ -1,15 +1,22 @@
 import { useSyncExternalStore } from 'react';
+import { readCachedPlans } from '@/features/pricing/plansCache';
 import { local } from '@/lib/storage';
 import { normalizeCountry } from './market';
 
 /**
- * The visitor's explicit country choice (the "Prices for" selector, or `?country=XX` in the URL for demos and tests).
- * One tiny external store so the landing sections, the price block and the footer disclaimer agree without a provider.
- * Stored in localStorage (`gh-country`), like the language. Nothing is sent to the API.
+ * What the market of the page is made of, in two tiny external stores, so the landing sections, the price block, the migration page
+ * and the footer disclaimer of the app shell agree for the same visitor without a provider:
+ *  - the visitor's explicit country choice (the "Prices for" selector, or `?country=XX` in the URL for demos and tests), kept in
+ *    localStorage (`gh-country`) like the language;
+ *  - the API's country hint (`suggestedCountry` of GET /v1/plans, from CF-IPCountry), kept in memory only (it is re-read from the plans
+ *    cache and refreshed by `<MarketHint />`).
+ * Nothing here is sent to the API.
  */
 export const COUNTRY_KEY = 'gh-country';
 
 let override: string | null | undefined;
+/** undefined = not read from the plans cache yet */
+let suggested: string | null | undefined;
 const listeners = new Set<() => void>();
 
 function read(): string | null {
@@ -48,9 +55,23 @@ export function setCountryOverride(country: string | null): void {
   listeners.forEach((l) => l());
 }
 
-/** tests reset the store between cases */
-export function resetCountryOverride(): void {
+/** the API's hint; before the first answer, whatever the plans cache last knew (any age: it is only a hint) */
+export function getSuggestedCountry(): string | null {
+  if (suggested === undefined) suggested = normalizeCountry(readCachedPlans()?.data.suggestedCountry);
+  return suggested;
+}
+
+export function setSuggestedCountry(country: string | null | undefined): void {
+  const next = normalizeCountry(country);
+  if (next === getSuggestedCountry()) return;
+  suggested = next;
+  listeners.forEach((l) => l());
+}
+
+/** tests reset the stores between cases */
+export function resetMarketStore(): void {
   override = undefined;
+  suggested = undefined;
   try {
     local()?.removeItem(COUNTRY_KEY);
   } catch {
@@ -68,4 +89,8 @@ function subscribe(l: () => void) {
 
 export function useCountryOverride(): string | null {
   return useSyncExternalStore(subscribe, read, () => null);
+}
+
+export function useSuggestedCountry(): string | null {
+  return useSyncExternalStore(subscribe, getSuggestedCountry, () => null);
 }

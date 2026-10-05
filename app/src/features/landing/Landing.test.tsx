@@ -1,23 +1,36 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, makeProblem } from '@/api/problem';
+import type { MockApi } from '@/api/mock/mockApi';
 import i18n from '@/i18n';
 import { clearCachedPlans } from '@/features/pricing/plansCache';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
-import { resetCountryOverride } from './marketStore';
+import { resetMarketStore } from './marketStore';
+
+/** the browser's language list (jsdom reports en-US, which is a real market: Dexcom first, DMMP) */
+function browser(...languages: string[]) {
+  Object.defineProperty(window.navigator, 'languages', { value: languages, configurable: true });
+  Object.defineProperty(window.navigator, 'language', { value: languages[0], configurable: true });
+}
+/** GET /v1/plans answers with this country hint (what CF-IPCountry gives the backend) */
+function hint(api: MockApi, country: string | null) {
+  const real = api.getPlans.bind(api);
+  vi.spyOn(api, 'getPlans').mockImplementation(async (o) => ({ ...(await real(o)), suggestedCountry: country }));
+}
+const disclaimers = () => screen.getAllByTestId('disclaimer').map((d) => d.getAttribute('data-disclaimer'));
 
 beforeEach(async () => {
   window.localStorage.clear();
   clearCachedPlans();
-  resetCountryOverride();
+  resetMarketStore();
   window.history.replaceState(null, '', '/');
-  // jsdom reports en-US, which is a real market (Dexcom first, DMMP): tests pin the browser to a plain "en" and pick markets explicitly
-  Object.defineProperty(window.navigator, 'languages', { value: ['en'], configurable: true });
-  Object.defineProperty(window.navigator, 'language', { value: 'en', configurable: true });
+  // tests pin the browser to a plain "en" and pick markets explicitly
+  browser('en');
   await setupI18n('en');
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await act(() => i18n.changeLanguage('en'));
 });
 
@@ -199,5 +212,100 @@ describe('migration page (P1 §4)', () => {
     renderApp('/pl/migrate');
     expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('Przenieś swój Nightscout z Heroku, Railway, Fly.io, Render lub 10BE');
     await waitFor(() => expect(document.title).toBe('Przenieś Nightscout z Heroku, Railway, Fly.io, Render lub 10BE – GlucareHub'));
+  });
+});
+
+describe('one market for the whole shell: the landing page, the migration page and the footer agree for the same visitor', () => {
+  it('EU visitor with an en-US browser (API hint DE): the EU disclaimer on the landing page AND in the footer, never the US wording next to it', async () => {
+    browser('en-US', 'en');
+    const api = makeApi();
+    hint(api, 'DE');
+    renderApp('/', api);
+    await waitFor(() => expect(document.querySelector('section[data-market="DE"]')).not.toBeNull());
+    expect(disclaimers()).toEqual(['eu', 'eu']); // the page's own, then the footer's
+  });
+
+  it('the same visitor on the migration page and on a page without the landing (terms): the EU disclaimer once the hint is known', async () => {
+    browser('en-US', 'en');
+    const api = makeApi();
+    hint(api, 'DE');
+    renderApp('/migrate', api);
+    await screen.findByTestId('migrate-page');
+    await waitFor(() => expect(disclaimers()).toEqual(['eu', 'eu']));
+    cleanup();
+    renderApp('/terms', api);
+    await waitFor(() => expect(disclaimers()).toEqual(['eu']));
+  });
+
+  it('US visitor (API hint US): the US wording on the page and in the footer, consistently', async () => {
+    browser('en-US', 'en');
+    const api = makeApi();
+    hint(api, 'US');
+    renderApp('/', api);
+    await waitFor(() => expect(document.querySelector('section[data-market="US"]')).not.toBeNull());
+    expect(disclaimers()).toEqual(['us', 'us']);
+  });
+
+  it('a language address with one region fixes the market: /pl is Poland, /de is Germany, whatever the IP says (a crawler from the US sees the same page)', async () => {
+    browser('en-US', 'en');
+    const api = makeApi();
+    hint(api, 'US');
+    renderApp('/pl', api);
+    await screen.findByTestId('plan-card-standard'); // the hint has arrived by now
+    expect(document.querySelector('section[data-market]')).toHaveAttribute('data-market', 'PL');
+    expect(screen.getByTestId('school-section')).toHaveAttribute('data-doc', 'pl');
+    expect(screen.getByTestId('works-with').firstElementChild).toHaveTextContent(/Libre/);
+    expect(screen.getByTestId('alarm-example')).toHaveAttribute('data-channel', 'telegram');
+    expect(disclaimers()).toEqual(['eu', 'eu']);
+    cleanup();
+    renderApp('/de', api);
+    await screen.findByTestId('plan-card-standard');
+    expect(document.querySelector('section[data-market]')).toHaveAttribute('data-market', 'DE');
+    expect(disclaimers()).toEqual(['eu', 'eu']);
+  });
+
+  it('/en has three regions, so it says nothing about the market: the API hint decides there; an explicit choice beats any address', async () => {
+    browser('en-GB', 'en');
+    const api = makeApi();
+    hint(api, 'US');
+    renderApp('/en', api);
+    await waitFor(() => expect(document.querySelector('section[data-market="US"]')).not.toBeNull());
+    cleanup();
+    resetMarketStore(); // a fresh page load with ?country= in the URL
+    window.history.replaceState(null, '', '/pl?country=CZ');
+    renderApp('/pl', api);
+    await screen.findByTestId('plan-card-standard');
+    expect(document.querySelector('section[data-market]')).toHaveAttribute('data-market', 'CZ');
+  });
+
+  it('the "Prices for" picker uses the one currency rule and falls back to EUR where the catalogue has no price in the currency (USD today)', async () => {
+    const user = userEvent.setup();
+    renderApp('/');
+    const select = await screen.findByTestId('pricing-country');
+    await screen.findByTestId('plan-card-standard');
+    const pressed = () => screen.getByRole('group', { name: 'Currency' }).querySelector('[aria-pressed="true"]')?.textContent;
+    await user.selectOptions(select, 'US'); // USD by the rule, no USD prices in the mock catalogue → EUR, and the prices stay visible
+    await waitFor(() => expect(pressed()).toBe('EUR'));
+    expect(screen.getByTestId('plan-card-standard')).toHaveTextContent('€3.49');
+    await user.selectOptions(select, 'PL');
+    await waitFor(() => expect(pressed()).toBe('PLN'));
+  });
+
+  it('…and it picks USD for the UK and the US when the catalogue has USD prices', async () => {
+    const user = userEvent.setup();
+    const api = makeApi();
+    const real = api.getPlans.bind(api);
+    vi.spyOn(api, 'getPlans').mockImplementation(async (o) => {
+      const catalog = await real(o);
+      return { ...catalog, items: catalog.items.map((p) => (p.tier === 'standard' ? { ...p, prices: { month: { ...p.prices.month, USD: { priceMinor: 399, purchasable: true } }, year: { ...p.prices.year, USD: { priceMinor: 3990, purchasable: true } } } } : p)) };
+    });
+    renderApp('/', api);
+    const select = await screen.findByTestId('pricing-country');
+    await screen.findByTestId('plan-card-standard');
+    const pressed = () => screen.getByRole('group', { name: 'Currency' }).querySelector('[aria-pressed="true"]')?.textContent;
+    await user.selectOptions(select, 'GB');
+    await waitFor(() => expect(pressed()).toBe('USD'));
+    await user.selectOptions(select, 'US');
+    await waitFor(() => expect(pressed()).toBe('USD'));
   });
 });
