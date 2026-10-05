@@ -308,6 +308,20 @@ export interface EntitlementDto {
   source: 'plan' | 'grant' | 'retained';
 }
 
+/** where the access of one person comes from: a grant wins; `trial` = free plan without a grant; `paid` = a paid plan; `retained` = only kept features; `none` = nothing */
+export type AccessSource = 'grant' | 'trial' | 'paid' | 'retained' | 'none';
+
+/**
+ * openapi Access – the single source of truth about the plan state of one person (Start, Plan & invoices, First steps and screen locks all read it).
+ * `tier` is what the person really has (a Plus grant → plus, a Hosting grant → standard), `until` the end of the grant / trial / paid period.
+ */
+export interface AccessDto {
+  source: AccessSource;
+  tier: PlanTier;
+  until: Iso | null;
+  features: { key: string; enabled: boolean; reason: 'plan' | 'grant' | 'retained' | 'not_included' }[];
+}
+
 /**
  * GET /v1/status (capacity comes from here – there is no /capacity). Public, the same for everyone (cached 30 s).
  * `status` / `components` come from instance probes and orchestrator heartbeats; `alerts` and `background` are listed only
@@ -526,6 +540,8 @@ export interface SubscriptionDto {
   plan: SubscriptionPlanDto;
   /** entitlements stored on the subscription (not the live plan table). `retained` stays across a normal renewal. */
   entitlements: EntitlementDto[];
+  /** the plan state as the server sees it; missing only on older backends (then `deriveAccess` in api/access.ts fills it from the other fields) */
+  access?: AccessDto;
   billingMode: BillingMode;
   paymentMethod: PaymentMethodType | 'none' | null;
   blikMode: BillingMode | null;

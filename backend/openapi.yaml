@@ -2982,6 +2982,24 @@ components:
       properties:
         key: { type: string }
         source: { enum: [plan, grant, retained] }
+    Access:
+      type: object
+      description: 'Jedno źródło prawdy o stanie planu osoby (P2.1). Start, „Plan i faktury”, Pierwsze kroki i blokady ekranów czytają to pole, nie składają stanu z `grant`, `plan.priceMinor` i `status`.'
+      required: [source, tier, until, features]
+      properties:
+        source: { enum: [grant, trial, paid, retained, none], description: 'grant wygrywa z resztą; trial = plan za 0 bez grantu; paid = opłacony plan (active/past_due); retained = tylko funkcje zachowane po zmianie planu; none = brak dostępu (pending, suspended bez zachowanych funkcji).' }
+        tier: { enum: [trial, standard, plus], description: 'Poziom, który klient faktycznie ma: grant plus → plus, grant hosting → standard, inaczej poziom planu.' }
+        until: { type: [string, 'null'], format: date-time, description: 'Koniec grantu (null = bezterminowo), koniec próby albo opłaconego okresu.' }
+        features:
+          type: array
+          description: 'Każda funkcja z katalogu `features` (ekrany `screen_*` i funkcje planu), posortowana po kluczu.'
+          items:
+            type: object
+            required: [key, enabled, reason]
+            properties:
+              key: { type: string }
+              enabled: { type: boolean }
+              reason: { enum: [plan, grant, retained, not_included] }
     Capacity:
       type: object
       properties: { total: { type: integer }, taken: { type: integer }, used: { type: integer }, free: { type: integer }, waitlist: { type: integer, description: 'Osoby na liście oczekujących (invited_at IS NULL). Pole dokładane przez GET /v1/admin/instances.' } }
@@ -3152,10 +3170,11 @@ components:
         instanceUrl: { type: string, format: uri, description: 'Adres kanoniczny nowej instancji (https + host z BASE_DOMAIN w chwili zamówienia, zapisany jako canonical_host).' }
     Subscription:
       type: object
-      required: [id, status, plan, entitlements, billingMode]
+      required: [id, status, plan, entitlements, access, billingMode]
       properties:
         id: { type: string, format: uuid }
         status: { enum: [pending, active, past_due, suspended, deleted] }
+        access: { $ref: '#/components/schemas/Access' }
         plan: { type: object, properties: { id: { type: string, description: 'Stare id ceny, jeśli zamówienie je miało (np. standard-month-eur), inaczej id katalogu' }, name: { type: string }, priceMinor: { type: integer }, currency: { type: string }, interval: { type: string }, intervalCount: { type: integer }, tier: { enum: [trial, standard, plus] } } }
         entitlements: { type: array, items: { $ref: '#/components/schemas/Entitlement' }, description: 'Uprawnienia z zapisu subskrypcji (nie z żywej tabeli planu). source retained zostaje przy zwykłym odnowieniu.' }
         billingMode: { enum: [recurring, manual_renewal] }

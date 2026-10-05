@@ -397,3 +397,12 @@ Klucz per sesja, nie per konto: liczy się bez zapytania do bazy, a cel (osobne 
 - **Nowe zmienne:** `RATE_LIMIT_STRICT_WINDOW`, `RATE_LIMIT_READ_MAX`, `RATE_LIMIT_WRITE_MAX`, `RATE_LIMIT_PUBLIC_IP_MAX`, `RATE_LIMIT_BUDGET_WINDOW` (`.env.example`, `docs/DEPLOY.md`). Bez migracji bazy i bez nowych zależności.
 - **Testy:** `test/unit/rate-budgets.test.ts` (klasyfikacja, klucze, metryka), `test/integration/rate-limit-budgets.test.ts` (20 podstron × 3 bez 429, dwie sesje za jednym IP, publiczne GET poza budżetem, zapisy, 15 nieudanych logowań → 429 z `Retry-After`, metryka w adminie). openapi: **128 ścieżek, 152 operacji**.
 
+### 6.32 Jedno źródło prawdy o stanie planu: `access` (P2.1, 2026-10-05)
+
+**Zmiana kontraktu (addytywna).** `GET /v1/me/subscription` i każda subskrypcja w `GET /v1/me` dostają pole `access` (`src/services/plans.ts` → `accessOf`): `{ source: grant | trial | paid | retained | none, tier, until, features[{ key, enabled, reason }] }`. Powód: Start pokazywał „Plus w prezencie, bezterminowo”, a „Plan i faktury” tej samej osoby „Okres próbny · opłacone do …”, bo każdy ekran składał stan osobno z `grant`, `plan.priceMinor` i `status`. Front (`billingModel.ts`) czyta teraz `access`; przy starszym backendzie bez pola wylicza je lokalnie tą samą regułą (`app/src/api/access.ts`). `grant`, `entitlements` i `plan` zostają bez zmian (zgodność wstecz).
+
+- `features` to pełny katalog `features` z flagą: `reason` = źródło uprawnienia (`plan`, `grant`, `retained`) albo `not_included`. Blokady ekranów (`screen_not_entitled`) nie zmieniają zasady, dostają tylko wspólne źródło.
+- **Webhook (P2.5):** `checkout.session.completed` w trybie `payment` (BLIK, P24) zwraca `processed · payment_mode_bound_by_payment_intent` i przypina metodę płatności, zamiast `ignored · not_subscription_mode`. Okres i dostęp nadal daje `payment_intent.succeeded` (subskrypcja ręczna z datą końca, liczona do MRR jak dotąd).
+- Raporty: usunięty dopisek „Później będą częścią pakietu Plus” (`journalText.ts`, PL/EN/DE).
+- Testy: `test/integration/plan-access.test.ts`, `stripe-api-shape.test.ts` (zmieniona asercja statusu sesji), front `app/src/api/access.test.ts`. Bez migracji i bez nowych zależności.
+

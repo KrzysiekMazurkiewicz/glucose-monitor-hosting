@@ -246,6 +246,43 @@ export async function listEntitlements(db: Queryable, subscriptionId: string, no
   return rows.map((r) => ({ key: r.feature_key, source: r.source }));
 }
 
+/** Skąd osoba ma dostęp. `grant` wygrywa z resztą; `trial` = plan za 0 bez grantu; `paid` = opłacony plan; `retained` = tylko funkcje zachowane po zmianie planu; `none` = nic. */
+export type AccessSource = 'grant' | 'trial' | 'paid' | 'retained' | 'none';
+
+export interface AccessView {
+  source: AccessSource;
+  /** poziom, który klient faktycznie ma: grant plus → plus, grant hosting → standard, inaczej poziom planu */
+  tier: PlanTier;
+  /** do kiedy: koniec grantu (null = bezterminowo), koniec próby albo opłaconego okresu; null, gdy nie ma daty */
+  until: Date | null;
+  /** każda funkcja z katalogu `features` z flagą i powodem; `not_included` = plan jej nie daje */
+  features: { key: string; enabled: boolean; reason: FeatureSource | 'not_included' }[];
+}
+
+/**
+ * Jedno źródło prawdy o stanie planu osoby (P2.1). Start, „Plan i faktury”, Pierwsze kroki i blokady ekranów czytają to pole,
+ * zamiast każdy osobno składać odpowiedź z `grant`, `plan.priceMinor` i `status` (stąd brało się „Plus w prezencie” obok „Okres próbny do …”).
+ */
+export async function accessOf(db: Queryable, o: {
+  status: string; currentPeriodEnd: Date | null; offer: Pick<PlanOffer, 'tier' | 'priceMinor'>;
+  grant: { plan: 'hosting' | 'plus'; until: Date | null } | null; entitlements: { key: string; source: FeatureSource }[];
+}): Promise<AccessView> {
+  const catalog = (await db.query('SELECT key FROM features ORDER BY key')).rows as { key: string }[];
+  const have = new Map(o.entitlements.map((e) => [e.key, e.source] as const));
+  const features = catalog.map(({ key }) => {
+    const src = have.get(key);
+    return { key, enabled: !!src, reason: src ?? ('not_included' as const) };
+  });
+  const live = o.status === 'active' || o.status === 'past_due' || o.status === 'provisioning';
+  if (o.grant) return { source: 'grant', tier: o.grant.plan === 'plus' ? 'plus' : 'standard', until: o.grant.until, features };
+  if (live && (o.offer.tier === 'trial' || o.offer.priceMinor === 0)) return { source: 'trial', tier: 'trial', until: o.currentPeriodEnd, features };
+  if (live && o.offer.priceMinor > 0) return { source: 'paid', tier: o.offer.tier, until: o.currentPeriodEnd, features };
+  if (o.entitlements.some((e) => e.source === 'retained') && !o.entitlements.some((e) => e.source === 'plan')) {
+    return { source: 'retained', tier: o.offer.tier, until: o.currentPeriodEnd, features };
+  }
+  return { source: 'none', tier: o.offer.tier, until: null, features };
+}
+
 export async function hasEntitlement(db: Queryable, subscriptionId: string, featureKey: string, now: Date): Promise<boolean> {
   const n = (await db.query(
     `SELECT 1 FROM subscription_entitlements WHERE subscription_id=$1 AND feature_key=$2 AND (valid_until IS NULL OR valid_until > $3)`,
