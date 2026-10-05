@@ -1,5 +1,6 @@
 import { withAccess } from '../access';
 import { config, instanceUrl } from '@/config';
+import { currencyForCountry } from '@/features/landing/market';
 import { normalizeCountry } from '@/lib/countries';
 import { addDaysIso, addMonthsIso } from '@/lib/format';
 import { sleep } from '@/lib/async';
@@ -517,9 +518,15 @@ export class MockApi implements GlucoApi {
     return r.kind === 'ok' ? r.offer : undefined;
   }
 
+  /**
+   * GET /v1/plans: `suggestedCurrency` by the backend's rule (`suggestCurrency`: PL → PLN, the EU → EUR, the rest → USD) from the country a scenario
+   * places the visitor in (`flags.countryHint`, what CF-IPCountry is to the backend); no hint (null) is EUR. Unset keeps the demo's EUR, so the demo
+   * and the scenarios written before the hint stay as they were.
+   */
   async getPlans(o?: CallOptions): Promise<PlansCatalogDto> {
     await this.gate(o);
-    return plansResponse(this.catalog(), 'EUR');
+    const hint = this.db.flags.countryHint;
+    return plansResponse(this.catalog(), hint ? currencyForCountry(hint) : 'EUR');
   }
 
   /** the backend's quotePromo (backend/src/services/promo.ts). A code may name the catalog id or a legacy price id. */

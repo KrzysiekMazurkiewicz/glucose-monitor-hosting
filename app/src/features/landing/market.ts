@@ -79,6 +79,16 @@ export function isEuropeanUnion(cc: string): boolean {
 }
 
 /**
+ * The 27 member states of the EU. `isEuropeanUnion` above is the currency rule and also counts the countries that pay in euro without being
+ * members (AD, MC, SM, VA, ME, XK); a label that says "EU" must not. (N5 merges the two rules.)
+ */
+const EU_MEMBERS = new Set(['AT', 'BE', 'BG', 'CY', 'CZ', 'DE', 'DK', 'EE', 'ES', 'FI', 'FR', 'GR', 'HR', 'HU', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PL', 'PT', 'RO', 'SE', 'SI', 'SK']);
+
+export function isEuMember(cc: string): boolean {
+  return EU_MEMBERS.has(cc);
+}
+
+/**
  * The one currency rule of the storefront, the same as the backend's `suggestCurrency` (services/plans.ts): PL → PLN, the EU ('EU' = "somewhere
  * in the EU") → EUR, everything else (UK, the rest of the EEA, the US, Ukraine, "other") → USD. GBP arrives with P2. The "Prices for" picker uses it too.
  */

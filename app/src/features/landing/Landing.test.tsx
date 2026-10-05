@@ -490,6 +490,82 @@ describe('one market for the whole shell: the landing page, the migration page a
   });
 });
 
+describe('the price block is in the currency of the market the page shows, not of the IP (the order wizard keeps the API hint)', () => {
+  /** the visitor's IP is in `country`: GET /v1/country/hint and the `suggestedCurrency` of GET /v1/plans say so, as CF-IPCountry makes the backend say */
+  const fromIp = (country: string) => makeApi((db) => { db.flags.countryHint = country; });
+  const pressed = (name: string) => screen.getByRole('group', { name }).querySelector('[aria-pressed="true"]')?.textContent;
+
+  it('/pl read from a German IP: PLN before the picker or the switcher is touched, like the Polish VAT line; a currency the visitor picks stays', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const api = fromIp('DE');
+    expect((await api.getPlans()).suggestedCurrency).toBe('EUR'); // what the API suggests for this visitor
+    renderApp('/pl', api);
+    await screen.findByTestId('plan-card-standard');
+    await waitFor(() => expect(pressed('Waluta')).toBe('PLN'));
+    expect(screen.getByTestId('plan-card-standard')).toHaveTextContent('14,99');
+    expect(screen.getByTestId('currency-hint')).toHaveTextContent('PLN');
+    expect(screen.getByTestId('pricing-country')).toHaveAttribute('data-chosen', 'false');
+    await user.click(within(screen.getByRole('group', { name: 'Waluta' })).getByRole('button', { name: 'EUR' }));
+    await waitFor(() => expect(pressed('Waluta')).toBe('EUR'));
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    expect(pressed('Waluta')).toBe('EUR');
+  });
+
+  it('/en?country=GB read from a Polish IP: the market of the UK, whose currency (USD) the catalogue has no price in, so EUR, not the PLN of the IP', async () => {
+    const api = fromIp('PL');
+    expect((await api.getPlans()).suggestedCurrency).toBe('PLN');
+    window.history.replaceState(null, '', '/en?country=GB');
+    renderApp('/en', api);
+    await screen.findByTestId('plan-card-standard');
+    expect(document.querySelector('section[data-market]')).toHaveAttribute('data-market', 'GB');
+    await waitFor(() => expect(pressed('Currency')).toBe('EUR'));
+    expect(screen.getByTestId('plan-card-standard')).toHaveTextContent('€3.49');
+  });
+
+  it('the picker names a country the list does not have as "Other EU country" when it is a member of the EU (EUR) and "Other" when it is not', async () => {
+    // ME, XK, AD, MC, SM and VA pay in euro but are not in the EU: "Other", still EUR
+    for (const [country, option, currency] of [['IT', 'EU', 'EUR'], ['NO', 'OTHER', 'EUR'], ['CH', 'OTHER', 'EUR'], ['ME', 'OTHER', 'EUR'], ['XK', 'OTHER', 'EUR']] as const) {
+      cleanup();
+      resetMarketStore();
+      clearCachedPlans();
+      renderApp('/', fromIp(country));
+      await waitFor(() => expect(document.querySelector('section[data-market]'), country).toHaveAttribute('data-market', country));
+      expect((screen.getByTestId('pricing-country') as HTMLSelectElement).value, country).toBe(option);
+      await screen.findByTestId('plan-card-standard');
+      await waitFor(() => expect(pressed('Currency'), country).toBe(currency));
+    }
+  });
+
+  it('a card of the price block opens the wizard in the currency the card showed: /pl from a German IP stays PLN, /en?country=GB from a Polish IP stays EUR', async () => {
+    const order = async (route: string, group: string) => {
+      const card = await screen.findByTestId('plan-card-standard');
+      await waitFor(() => expect(pressed(group), route).toBe(route === '/pl' ? 'PLN' : 'EUR'));
+      const user = userEvent.setup();
+      await user.click(within(card).getAllByRole('link').find((a) => a.getAttribute('href') === '/order/1')!);
+      await screen.findByTestId('step-heading');
+      await act(() => new Promise((r) => setTimeout(r, 20))); // the wizard's own currency effect has had its turn
+      return pressed(group);
+    };
+    await setupI18n('pl');
+    renderApp('/pl', fromIp('DE'));
+    expect(await order('/pl', 'Waluta')).toBe('PLN');
+    cleanup();
+    resetMarketStore();
+    clearCachedPlans();
+    await act(() => i18n.changeLanguage('en'));
+    window.history.replaceState(null, '', '/en?country=GB');
+    renderApp('/en', fromIp('PL'));
+    expect(await order('/en?country=GB', 'Currency')).toBe('EUR');
+  });
+
+  it('the order wizard still takes the currency the API suggests from the IP', async () => {
+    renderApp('/order/1', fromIp('PL'));
+    await screen.findByTestId('step-heading');
+    await waitFor(() => expect(pressed('Currency')).toBe('PLN'));
+  });
+});
+
 describe('the language of the UI and of the browser never picks the market: an EU reader with an en-US, en-CA or en-GB browser is an EU reader', () => {
   it.each(['en-US', 'en-CA', 'en-GB'])('%s browser, no hint yet and then none: the generic EU market on / and /en from the first render to the last – never the US or UK variant, no change of layout or unit', async (tag) => {
     for (const route of ['/', '/en']) {

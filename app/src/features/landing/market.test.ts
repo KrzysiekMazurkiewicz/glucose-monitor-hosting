@@ -1,9 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { COUNTRY_CODES, normalizeCountry as isoCountry } from '@/lib/countries';
 import { MMOL_TO_MGDL } from '@/lib/instanceSettings';
-import { MGDL_PER_MMOL, addressMarket, currencyForCountry, exampleGlucose, exampleGlucoseWithUnit, marketFor, normalizeMarketKey, resolveCountry } from './market';
+import { MGDL_PER_MMOL, addressMarket, currencyForCountry, exampleGlucose, exampleGlucoseWithUnit, isEuMember, isEuropeanUnion, marketFor, normalizeMarketKey, resolveCountry } from './market';
 
 describe('market model of the landing page (P1)', () => {
+  it('EU members are the 27 member states: every one is an EU market of the currency rule, and the euro users outside the EU are not members', () => {
+    const members = COUNTRY_CODES.filter((cc) => isEuMember(cc));
+    expect(members).toHaveLength(27);
+    for (const cc of members) expect(isEuropeanUnion(cc), cc).toBe(true);
+    for (const cc of ['AD', 'MC', 'SM', 'VA', 'ME', 'XK']) {
+      expect(isEuMember(cc), cc).toBe(false);
+      expect(currencyForCountry(cc), cc).toBe('EUR'); // the currency stays as it was
+    }
+    for (const cc of ['NO', 'IS', 'LI', 'CH', 'GB', 'UA', 'EU', 'OTHER']) expect(isEuMember(cc), cc).toBe(false);
+  });
   it('Poland: mg/dL, PLN, Telegram example, school pack, VAT included, EU disclaimer, Libre first', () => {
     const m = marketFor('PL');
     expect(m).toMatchObject({ country: 'PL', region: 'eu-central', units: 'mg/dl', currency: 'PLN', channel: 'telegram', schoolDoc: 'pl', taxRule: 'eu', disclaimer: 'eu' });

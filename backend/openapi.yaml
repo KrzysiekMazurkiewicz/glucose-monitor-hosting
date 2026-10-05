@@ -285,6 +285,7 @@ paths:
         Semantyczny błąd `instanceSettings` (zakres per jednostka, złe jednostki, kolejność progów lub alarmów timeago) → 422 `invalid_instance_settings` z `errors[]` i czytelnym `detail`; nic nie jest zapisywane. `errors[].code` ∈ `out_of_range`, `wrong_units`, `threshold_order`, `timeago_order`; dokładne zakresy per jednostka (w tym lukę mmol 33,4–49 → `out_of_range`) opisuje schemat `InstanceSettings`.
         Konto zawieszone przez admina (`suspensionReason=admin`) → 409 problem+json (type `…/problems/suspended-by-admin`, code `suspended_by_admin`): płatność nie odblokuje konta.
         Kraj konta: opcjonalne `country` zapisuje się tylko na koncie, które jeszcze go nie ma (konta sprzed pola i rejestracje bez kraju), z audytem `account.country_changed`; konto z krajem ignoruje to pole. Kraj konta z regionu, który jeszcze nie przyjmuje osób (dziś USA i Kanada) → 409 `region_not_open` przed jakimkolwiek zapisem: bez subskrypcji, instancji i sesji płatności, a kraj z tego zamówienia też nie jest zapisywany.
+        Region danych nowej osoby to region kraju konta (konto bez kraju: region domyślny), zapisany na instancji. Instancja powstaje na hoście tego wdrożenia (`HOST_ID`), więc region otwarty, którego serwerem ten host nie jest (albo hosta nie ma w rejestrze serwerów), to także 409 `region_not_open` przed jakimkolwiek zapisem; pole `country` jest wtedy tylko, gdy konto ma kraj.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }, { $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
@@ -3019,7 +3020,7 @@ components:
         cause: { enum: [not_keystore, bad_password, unsupported, no_key], description: 'Tylko dla 422 aaps_key_invalid' }
         suspensionReason: { enum: [admin], description: Tylko dla suspended_by_admin (409 na /v1/checkout i /v1/me/renew) }
         recipientsFollowing: { type: integer, minimum: 1, description: 'Tylko dla 409 `recipients_follow_account` (`PUT /v1/me/locale`): ilu włączonych odbiorców alarmów bez własnego języka idzie za językiem konta' }
-        country: { type: string, pattern: '^[A-Z]{2}$', description: 'Tylko dla 409 `region_not_open`: kraj (znormalizowany), którego region jeszcze nie przyjmuje osób' }
+        country: { type: string, pattern: '^[A-Z]{2}$', description: 'Tylko dla 409 `region_not_open`: kraj (znormalizowany), którego region jeszcze nie przyjmuje osób albo nie ma serwera na tym wdrożeniu; brak, gdy konto nie ma kraju' }
         region: { type: string, description: 'Tylko dla 409 `region_not_open` (klucz regionu tego kraju, np. us-east) i 403 `feature_not_in_region` (klucz regionu danych osoby, np. us-east)' }
         feature: { type: string, description: 'Tylko dla 403 `screen_not_entitled` (klucz brakującej funkcji ekranu, np. screen_alerts) i 403 `feature_not_in_region` (funkcja, której region danych nie oferuje, np. aaps_build)' }
         method: { enum: [card, blik, paypal, p24, sepa_debit], description: 'Tylko dla 422 `method_not_available` i `currency_not_supported_for_method` (POST /v1/checkout, POST /v1/me/renew): żądana metoda płatności' }

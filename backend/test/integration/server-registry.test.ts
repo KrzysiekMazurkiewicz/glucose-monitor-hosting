@@ -138,7 +138,7 @@ describe('ensureLocalServer', () => {
     expect(await servers()).toEqual([]);
   });
 
-  it('the registered host takes instances: a real checkout lands on it, in the default region (the INSERT in customer.ts is unchanged)', async () => {
+  it('the registered host takes instances: a real checkout lands on it, in the default region (written by checkout, not left to the column default)', async () => {
     const o = await placeOrder(h);
     expect(await instRow(h, o.instanceId)).toMatchObject({ host_id: h.config.hostId, data_region: 'eu-central' });
   });
