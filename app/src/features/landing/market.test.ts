@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MMOL_TO_MGDL } from '@/lib/instanceSettings';
-import { MGDL_PER_MMOL, addressMarket, countryFromLanguage, currencyForCountry, exampleGlucose, exampleGlucoseWithUnit, marketFor, normalizeCountry, resolveCountry } from './market';
+import { MGDL_PER_MMOL, addressMarket, currencyForCountry, exampleGlucose, exampleGlucoseWithUnit, marketFor, normalizeCountry, resolveCountry } from './market';
 
 describe('market model of the landing page (P1)', () => {
   it('Poland: mg/dL, PLN, Telegram example, school pack, VAT included, EU disclaimer, Libre first', () => {
@@ -12,12 +12,10 @@ describe('market model of the landing page (P1)', () => {
     for (const cc of ['GB', 'IE', 'CZ', 'SK', 'NL', 'DK', 'SE', 'NO', 'FI', 'CA', 'AU', 'UA']) expect(marketFor(cc).units, cc).toBe('mmol/l');
     for (const cc of ['DE', 'US', 'PL', 'FR', 'ES']) expect(marketFor(cc).units, cc).toBe('mg/dl');
   });
-  it('"UK" is not an ISO country: it means the United Kingdom (GB), in a ?country= value and in a language tag', () => {
+  it('"UK" is not an ISO country: it means the United Kingdom (GB), in a ?country= value', () => {
     expect(normalizeCountry('uk')).toBe('GB');
     expect(normalizeCountry('en-UK')).toBe('GB');
     expect(marketFor('uk')).toMatchObject({ country: 'GB', units: 'mmol/l', schoolDoc: 'uk' });
-    expect(countryFromLanguage('en-UK')).toBe('GB');
-    expect(countryFromLanguage('uk')).toBe('UA'); // the Ukrainian language, not the country code
   });
   it('US and Canada: us-east region, USD, e-mail alarm example, Dexcom first, net prices, wellness disclaimer; US gets the DMMP / 504 section', () => {
     const us = marketFor('US');
@@ -56,24 +54,18 @@ describe('market model of the landing page (P1)', () => {
     expect(addressMarket(null)).toBeNull();
   });
   it('resolveCountry: the market of a one-region language address beats the IP hint (but not an explicit choice); /en and plain addresses use the hint', () => {
-    expect(resolveCountry({ addressLang: 'pl', suggested: 'US', browserLanguages: ['en-US'], uiLang: 'pl' })).toBe('PL');
-    expect(resolveCountry({ addressLang: 'de', suggested: 'US', uiLang: 'de' })).toBe('DE');
+    expect(resolveCountry({ addressLang: 'pl', suggested: 'US' })).toBe('PL');
+    expect(resolveCountry({ addressLang: 'de', suggested: 'US' })).toBe('DE');
     expect(resolveCountry({ addressLang: 'pl', override: 'cz', suggested: 'US' })).toBe('CZ');
-    expect(resolveCountry({ addressLang: 'en', suggested: 'US', browserLanguages: ['en-GB'], uiLang: 'en' })).toBe('US');
-    expect(resolveCountry({ addressLang: null, suggested: 'DE', browserLanguages: ['en-US'], uiLang: 'en' })).toBe('DE');
+    expect(resolveCountry({ addressLang: 'en', suggested: 'US' })).toBe('US');
+    expect(resolveCountry({ addressLang: null, suggested: 'DE' })).toBe('DE');
   });
-  it('resolveCountry: explicit choice > language address > API hint > UI language (pl/de) > browser languages > EU', () => {
-    expect(resolveCountry({ override: 'us', suggested: 'PL', browserLanguages: ['de-DE'], uiLang: 'pl' })).toBe('US');
-    expect(resolveCountry({ suggested: 'PL', browserLanguages: ['de-DE'], uiLang: 'en' })).toBe('PL');
-    expect(resolveCountry({ suggested: null, browserLanguages: ['en', 'en-GB'], uiLang: 'en' })).toBe('GB');
-    expect(resolveCountry({ browserLanguages: ['cs'], uiLang: 'en' })).toBe('CZ');
-    expect(resolveCountry({ browserLanguages: ['en'], uiLang: 'pl' })).toBe('PL');
-    expect(resolveCountry({ browserLanguages: ['en-US'], uiLang: 'pl' })).toBe('PL'); // reading /pl on an en-US system
-    expect(resolveCountry({ browserLanguages: ['en-US'], uiLang: 'en' })).toBe('US');
-    expect(resolveCountry({ browserLanguages: [], uiLang: 'en' })).toBe('EU');
-    expect(countryFromLanguage('uk-UA')).toBe('UA');
-    expect(countryFromLanguage('uk')).toBe('UA');
-    expect(countryFromLanguage('en')).toBeNull();
+  it('resolveCountry: explicit choice > language address > API hint > the generic EU market – and nothing else is a source (the language of the UI or the browser never picks US, CA or GB)', () => {
+    expect(resolveCountry({ override: 'us', suggested: 'PL' })).toBe('US');
+    expect(resolveCountry({ suggested: 'PL' })).toBe('PL');
+    expect(resolveCountry({ suggested: null })).toBe('EU');
+    expect(resolveCountry({ addressLang: 'en' })).toBe('EU'); // /en has three regions and says nothing
+    expect(resolveCountry({})).toBe('EU');
   });
   it('the conversion constant is the approved 18.01559, the one the wizard uses – no constant of its own', () => {
     expect(MGDL_PER_MMOL).toBe(18.01559);

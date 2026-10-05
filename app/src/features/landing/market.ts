@@ -95,19 +95,6 @@ export function normalizeCountry(raw: string | null | undefined): string | null 
 }
 
 /**
- * Country from a BCP 47 language tag: the region when there is one (`en-GB` → GB), else the country where the language is spoken
- * by most of our visitors (`pl` → PL, `cs` → CZ, `uk` → UA, `de` → DE); plain `en` says nothing about the country → null.
- */
-export function countryFromLanguage(tag: string | null | undefined): string | null {
-  const v = (tag ?? '').trim();
-  const m = /^[a-zA-Z]{2,3}-([a-zA-Z]{2})\b/.exec(v);
-  if (m) return normalizeCountry(m[1]);
-  const lang = v.slice(0, 2).toLowerCase();
-  const byLanguage: Record<string, string> = { pl: 'PL', cs: 'CZ', sk: 'SK', uk: 'UA', de: 'DE', fr: 'FR', es: 'ES', nl: 'NL' };
-  return byLanguage[lang] ?? null;
-}
-
-/**
  * The market a language ADDRESS (`/pl`, `/de/migrate`) stands for: the one region the language registry (i18n/languages.ts) offers it with.
  * A language with several regions (English: GB, US, CA) says nothing about the market → null.
  */
@@ -117,36 +104,26 @@ export function addressMarket(lang: string | null | undefined): string | null {
 }
 
 /**
- * Country of the visitor, first source that knows:
+ * Country of the visitor, first source that knows – and these are the only sources:
  *  1. an explicit choice (`?country=` / the "Prices for" picker, stored);
  *  2. the language address, when its language has exactly one region in the registry (`/pl` → PL, `/de` → DE): the market of a
  *     language page never depends on who looks at it – a crawler from the US and a reader on holiday see the same page (the approved
  *     i18n plan: "the market never comes from the IP; on the public site it is the market of the language address");
  *  3. the API hint (`GET /v1/country/hint`: CF-IPCountry, then the region of Accept-Language) – for addresses without a language or
  *     with a multi-region one (`/`, `/en`);
- *  4. the UI language when it names a market (pl → PL, de → DE), then the browser languages. 'EU' when nobody knows.
+ *  4. 'EU', the generic European market, when nobody knows.
+ * The language of the UI and of the browser is NOT a source. It says in which language to write, not where the reader lives: an en-US browser
+ * in Berlin is an EU reader, and the US wording (FDA "general wellness" instead of "not a medical device" and the GDPR sentences, a US region
+ * "in preparation", mmol/L for an en-GB tag) must never reach an EU reader through a language tag – neither before the hint arrives nor for the
+ * whole visit when the API is down. A language can at most give the language of the text.
  */
 export function resolveCountry(src: {
   override?: string | null | undefined;
   /** language of the address (`/pl` → 'pl'), null when the path carries none */
   addressLang?: string | null | undefined;
   suggested?: string | null | undefined;
-  browserLanguages?: readonly string[] | undefined;
-  uiLang?: string | undefined;
 }): string {
-  const chosen = normalizeCountry(src.override);
-  if (chosen) return chosen;
-  const fromAddress = addressMarket(src.addressLang);
-  if (fromAddress) return fromAddress;
-  const hinted = normalizeCountry(src.suggested);
-  if (hinted) return hinted;
-  const fromUi = countryFromLanguage(src.uiLang);
-  if (fromUi) return fromUi;
-  for (const tag of src.browserLanguages ?? []) {
-    const cc = countryFromLanguage(tag);
-    if (cc) return cc;
-  }
-  return 'EU';
+  return normalizeCountry(src.override) ?? addressMarket(src.addressLang) ?? normalizeCountry(src.suggested) ?? 'EU';
 }
 
 /**

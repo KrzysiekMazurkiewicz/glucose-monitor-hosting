@@ -31,6 +31,38 @@ function hint(api: MockApi, country: string | null) {
   return vi.spyOn(api, 'getCountryHint').mockResolvedValue({ country, source: country ? 'ip' : null });
 }
 const disclaimers = () => screen.getAllByTestId('disclaimer').map((d) => d.getAttribute('data-disclaimer'));
+/** which kinds of disclaimer the page shows now, once each */
+const disclaimerKinds = () => [...new Set(disclaimers())];
+/** GET /v1/country/hint that answers when the test says so: the window in which the page has no hint yet */
+function lateHint(api: MockApi) {
+  let resolve!: (answer: { country: string | null; source: 'ip' | null }) => void;
+  const asked = vi.spyOn(api, 'getCountryHint').mockImplementation(() => new Promise((r) => (resolve = r)));
+  return { asked, answer: (country: string | null) => resolve({ country, source: country ? 'ip' : null }) };
+}
+/** every market and disclaimer kind the page shows at ANY moment (the DOM is read after every change): a flicker leaves two entries */
+function watchMarkets() {
+  const markets: string[] = [];
+  const kinds: string[] = [];
+  const note = () => {
+    for (const el of document.querySelectorAll('[data-market]')) {
+      const v = el.getAttribute('data-market');
+      if (v && !markets.includes(v)) markets.push(v);
+    }
+    for (const el of document.querySelectorAll('[data-disclaimer]')) {
+      const v = el.getAttribute('data-disclaimer');
+      if (v && !kinds.includes(v)) kinds.push(v);
+    }
+  };
+  const observer = new MutationObserver(note);
+  observer.observe(document.body, { subtree: true, childList: true, attributes: true });
+  return {
+    seen: () => {
+      note();
+      return { markets, kinds };
+    },
+    stop: () => observer.disconnect(),
+  };
+}
 
 beforeEach(async () => {
   window.localStorage.clear();
@@ -114,10 +146,10 @@ describe('landing page per market (P1)', () => {
     expect(screen.getByTestId('school-section').textContent).not.toMatch(/PIN/);
   });
 
-  it('Polish UI → Polish market: Telegram example, school pack, PLN; the country picker switches market and currency', async () => {
+  it('Polish page (/pl) → Polish market: Telegram example, school pack, PLN; the country picker switches market and currency', async () => {
     await setupI18n('pl');
     const user = userEvent.setup();
-    renderApp('/');
+    renderApp('/pl');
     expect(await screen.findByTestId('alarm-example')).toHaveAttribute('data-channel', 'telegram');
     // the Telegram example shows what the bot really does: "I'm on it" and the default 15-minute snooze, on-call escalation
     expect(within(screen.getByTestId('alarm-example')).getByText('Drzemka 15 min')).toBeInTheDocument();
@@ -346,14 +378,14 @@ describe('one market for the whole shell: the landing page, the migration page a
     expect(JSON.parse(window.sessionStorage.getItem(COUNTRY_HINT_KEY) ?? 'null')).toMatchObject({ country: 'DE' });
   });
 
-  it('a country hint that cannot be had changes nothing and shows nothing: the page falls back to the language market, with no error', async () => {
+  it('a country hint that cannot be had changes nothing and shows nothing: the page stays the generic EU market, with no error', async () => {
     browser('en-GB', 'en');
     const api = makeApi();
     const asked = vi.spyOn(api, 'getCountryHint').mockRejectedValue(new ApiError(makeProblem('rate_limited', 429, 'Too many requests')));
     renderApp('/', api);
     await waitFor(() => expect(asked).toHaveBeenCalled());
-    expect(await screen.findByTestId('hero-value')).toHaveTextContent('7.9'); // the en-GB browser: mmol/L
-    expect(disclaimers()).toEqual(['eu', 'eu']);
+    expect(await screen.findByTestId('hero-value')).toHaveTextContent('142'); // an en-GB browser is no market: mg/dL, not mmol/L
+    expect(disclaimerKinds()).toEqual(['eu']);
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByText('Something went wrong')).toBeNull();
     expect(window.sessionStorage.getItem(COUNTRY_HINT_KEY)).toBeNull(); // no answer is not remembered
@@ -420,5 +452,91 @@ describe('one market for the whole shell: the landing page, the migration page a
     await waitFor(() => expect(pressed()).toBe('USD'));
     await user.selectOptions(select, 'US');
     await waitFor(() => expect(pressed()).toBe('USD'));
+  });
+});
+
+describe('the language of the UI and of the browser never picks the market: an EU reader with an en-US, en-CA or en-GB browser is an EU reader', () => {
+  it.each(['en-US', 'en-CA', 'en-GB'])('%s browser, no hint yet and then none: the generic EU market on / and /en from the first render to the last – never the US or UK variant, no change of layout or unit', async (tag) => {
+    for (const route of ['/', '/en']) {
+      cleanup();
+      resetMarketStore();
+      browser(tag, 'en');
+      const api = makeApi();
+      const hint = lateHint(api);
+      const watch = watchMarkets();
+      renderApp(route, api);
+      expect(await screen.findByTestId('hero-value')).toHaveTextContent('142'); // mg/dL, also for en-GB
+      expect(document.querySelector('section[data-market]')).toHaveAttribute('data-market', 'EU');
+      expect(disclaimerKinds()).toEqual(['eu']);
+      expect(screen.getByTestId('works-with').firstElementChild).toHaveTextContent(/Libre/);
+      expect(screen.getByTestId('alarm-example')).toHaveAttribute('data-channel', 'email');
+      await waitFor(() => expect(hint.asked).toHaveBeenCalled());
+      hint.answer(null); // the API has no hint for this visitor
+      await screen.findByTestId('plan-card-standard');
+      await act(async () => {});
+      expect(document.querySelector('section[data-market]')).toHaveAttribute('data-market', 'EU');
+      expect(watch.seen(), route).toEqual({ markets: ['EU'], kinds: ['eu'] });
+      watch.stop();
+    }
+  });
+
+  it('an API that is down leaves the generic EU market for the whole visit, the footer of /terms and /privacy included', async () => {
+    browser('en-US', 'en');
+    const api = makeApi();
+    vi.spyOn(api, 'getCountryHint').mockRejectedValue(new ApiError(makeProblem('rate_limited', 429, 'Too many requests')));
+    const watch = watchMarkets();
+    renderApp('/', api);
+    expect(await screen.findByTestId('hero-value')).toHaveTextContent('142');
+    cleanup();
+    for (const path of ['/terms', '/privacy']) {
+      renderApp(path, api);
+      await screen.findByRole('heading', { level: 1 });
+      expect(disclaimerKinds(), path).toEqual(['eu']);
+      cleanup();
+    }
+    expect(watch.seen()).toEqual({ markets: ['EU'], kinds: ['eu'] });
+    watch.stop();
+  });
+
+  it('the market changes only when the API places the visitor: a hint for the US turns the EU page into the US one (and a hint for Germany keeps it EU wording)', async () => {
+    browser('en-GB', 'en');
+    const api = makeApi();
+    const hint = lateHint(api);
+    const watch = watchMarkets();
+    renderApp('/en', api);
+    expect(await screen.findByTestId('hero-value')).toHaveTextContent('142');
+    await waitFor(() => expect(hint.asked).toHaveBeenCalled());
+    hint.answer('US');
+    await waitFor(() => expect(document.querySelector('section[data-market="US"]')).not.toBeNull());
+    expect(disclaimerKinds()).toEqual(['us']);
+    expect(watch.seen()).toEqual({ markets: ['EU', 'US'], kinds: ['eu', 'us'] });
+    watch.stop();
+    cleanup();
+    resetMarketStore();
+    const german = makeApi();
+    const late = lateHint(german);
+    renderApp('/en', german);
+    await screen.findByTestId('hero-value');
+    await waitFor(() => expect(late.asked).toHaveBeenCalled());
+    late.answer('DE');
+    await waitFor(() => expect(document.querySelector('section[data-market="DE"]')).not.toBeNull());
+    expect(disclaimerKinds()).toEqual(['eu']);
+  });
+
+  it('a Polish UI on an address without a language is the generic EU market in Polish text until the API places the visitor in Poland; /pl is Poland at once', async () => {
+    await setupI18n('pl');
+    const api = makeApi();
+    const hint = lateHint(api);
+    renderApp('/', api);
+    expect(await screen.findByTestId('alarm-example')).toHaveAttribute('data-channel', 'email');
+    expect(document.querySelector('section[data-market]')).toHaveAttribute('data-market', 'EU');
+    await waitFor(() => expect(hint.asked).toHaveBeenCalled());
+    hint.answer('PL');
+    await waitFor(() => expect(screen.getByTestId('alarm-example')).toHaveAttribute('data-channel', 'telegram'));
+    cleanup();
+    resetMarketStore();
+    renderApp('/pl', makeApi());
+    expect(await screen.findByTestId('alarm-example')).toHaveAttribute('data-channel', 'telegram');
+    expect(document.querySelector('section[data-market]')).toHaveAttribute('data-market', 'PL');
   });
 });

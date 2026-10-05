@@ -43,6 +43,41 @@ test.describe('landing page per market', () => {
     await expect(page.locator('section[data-market]').first()).toHaveAttribute('data-market', 'GB');
   });
 
+  // an EU reader with an en-US, en-CA or en-GB browser is an EU reader: a language tag never picks the market (no hint at all here – the API is unreachable)
+  for (const locale of ['en-US', 'en-CA', 'en-GB']) {
+    test.describe(`${locale} browser`, () => {
+      test.use({ locale });
+      test('does not pick the market: with no country hint the page is the generic EU market from the first paint to the last (mg/dL, EU disclaimer, no US or UK variant)', async ({ page }) => {
+        await page.addInitScript(() => {
+          const w = window as unknown as { __markets: string[]; __kinds: string[] };
+          w.__markets = [];
+          w.__kinds = [];
+          const note = () => {
+            for (const el of document.querySelectorAll('[data-market]')) {
+              const v = el.getAttribute('data-market');
+              if (v && !w.__markets.includes(v)) w.__markets.push(v);
+            }
+            for (const el of document.querySelectorAll('[data-disclaimer]')) {
+              const v = el.getAttribute('data-disclaimer');
+              if (v && !w.__kinds.includes(v)) w.__kinds.push(v);
+            }
+          };
+          new MutationObserver(note).observe(document, { subtree: true, childList: true, attributes: true });
+        });
+        await page.goto('/en?mock=offline');
+        await expect(page.locator('section[data-market]').first()).toHaveAttribute('data-market', 'EU');
+        await expect(page.getByTestId('hero-value')).toHaveText('142');
+        await expect(page.getByTestId('disclaimer').first()).toHaveAttribute('data-disclaimer', 'eu');
+        await expect(page.getByTestId('pricing-stale')).toBeVisible(); // the API really is down
+        const seen = await page.evaluate(() => {
+          const w = window as unknown as { __markets: string[]; __kinds: string[] };
+          return { markets: w.__markets, kinds: w.__kinds };
+        });
+        expect(seen).toEqual({ markets: ['EU'], kinds: ['eu'] });
+      });
+    });
+  }
+
   test('the price block renders prices, never an error, when the API is unreachable (mock "offline" scenario, empty cache)', async ({ page }) => {
     await page.goto('/en');
     await expect(page.getByTestId('plan-card-standard')).toBeVisible();
