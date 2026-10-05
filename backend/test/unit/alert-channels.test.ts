@@ -2,7 +2,7 @@ import { createECDH, createDecipheriv, createHmac, createPublicKey, createVerify
 import { describe, expect, it } from 'vitest';
 import { parseKeyValues } from '../../src/config.js';
 import { HttpTwilioSms, parseForm, twilioSignature, twilioSignatureValid } from '../../src/infra/twilio.js';
-import { encryptPayload, generateVapidKeys, vapidJwt, WebPushSender } from '../../src/infra/web-push.js';
+import { encryptPayload, generateVapidKeys, isP256Point, vapidJwt, WebPushSender } from '../../src/infra/web-push.js';
 import { actionToken, maskAddress, normalizePhone, parseActionToken, regionOfPhone, smsSenderFor } from '../../src/services/alert-channels.js';
 import { smsText } from '../../src/services/alerts.js';
 
@@ -149,6 +149,32 @@ describe('Web Push: VAPID i aes128gcm bez zależności', () => {
     expect(plain.subarray(plain.length - 1)[0]).toBe(2);
     expect(plain.subarray(0, plain.length - 1).toString()).toBe(payload.toString());
     expect(() => encryptPayload({ p256dh: 'short', auth: sub.auth }, payload)).toThrow();
+  });
+
+  it('isP256Point: prawdziwy klucz tak; 87 × „B”, punkt spoza krzywej, zły prefiks i zła długość nie (QA Q18)', () => {
+    const real = createECDH('prime256v1');
+    real.generateKeys();
+    const point = real.getPublicKey();
+    expect(isP256Point(b64u(point))).toBe(true);
+    expect(isP256Point(generateVapidKeys().publicKey)).toBe(true);
+    const bent = Buffer.from(point);
+    bent[64] = bent[64]! ^ 0x01;
+    expect(isP256Point(b64u(bent))).toBe(false);
+    expect(isP256Point('B'.repeat(87))).toBe(false);
+    expect(isP256Point(b64u(Buffer.concat([Buffer.from([2]), point.subarray(1)])))).toBe(false); // prefiks inny niż 0x04
+    expect(isP256Point(b64u(real.getPublicKey(undefined, 'compressed')))).toBe(false); // 33 bajty
+    expect(isP256Point('')).toBe(false);
+  });
+
+  it('wysyłka z kluczami, z którymi nie da się szyfrować (zły rozmiar, punkt spoza krzywej): „gone” bez żądania, nie „failed” (QA Q18)', async () => {
+    const k = generateVapidKeys();
+    const calls: string[] = [];
+    const f = (async (url: string) => { calls.push(url); return new Response(null, { status: 201 }); }) as unknown as typeof fetch;
+    const push = new WebPushSender({ publicKey: k.publicKey, privateKey: k.privateKey, subject: 'mailto:ops@example.test' }, f, () => 1_700_000_000_000, 50);
+    const endpoint = 'https://fcm.googleapis.com/fcm/send/abc';
+    const auth = b64u(randomBytes(16));
+    for (const p256dh of ['B'.repeat(87), 'short', '']) expect(await push.send({ endpoint, p256dh, auth }, '{}'), p256dh.slice(0, 10)).toEqual({ ok: false, error: 'gone' });
+    expect(calls).toEqual([]);
   });
 
   it('wysyłka: POST z Authorization vapid, Content-Encoding aes128gcm, TTL, Urgency; 410 = gone, 500 = failed; adres spoza usług push = gone bez żądania; 3xx = failed (przekierowań nie wykonujemy)', async () => {

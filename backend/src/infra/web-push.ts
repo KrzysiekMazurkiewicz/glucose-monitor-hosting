@@ -5,7 +5,7 @@ import type { PushSender, PushSendResult, PushSubscription } from '../ports.js';
 /*
  * Web Push bez zależności: VAPID (RFC 8292, JWT ES256) + szyfrowanie treści aes128gcm (RFC 8291 / RFC 8188).
  * Wysyłka = POST na endpoint subskrypcji z nagłówkami Authorization: vapid …, Content-Encoding: aes128gcm, TTL, Urgency.
- * 404 / 410 = subskrypcja wygasła (`gone`) – kanał odbiorcy jest wyłączany; reszta błędów = `failed` (ponowienie).
+ * 404 / 410 albo klucze, z którymi nie da się szyfrować = subskrypcja nie zadziała nigdy (`gone`) – urządzenie znika; reszta błędów = `failed` (ponowienie).
  * Wołamy wyłącznie adresy usług push przeglądarek (domain/push-endpoint.ts): inny adres to `gone` bez żadnego żądania, a przekierowań nie
  * wykonujemy (`redirect: 'manual'`, 3xx = `failed`), więc ani wiersz sprzed sprawdzenia przy zapisie, ani odpowiedź usługi nie skierują serwera
  * na adres wewnętrzny (SSRF).
@@ -20,6 +20,23 @@ function hkdf(salt: Buffer, ikm: Buffer, info: Buffer, len: number): Buffer {
   const prk = createHmac('sha256', salt).update(ikm).digest();
   const okm = createHmac('sha256', prk).update(Buffer.concat([info, Buffer.from([1])])).digest();
   return okm.subarray(0, len);
+}
+
+/**
+ * Czy `p256dh` (base64url) to nieskompresowany punkt krzywej P-256 (65 bajtów, 0x04): tylko taki klucz da się użyć do ECDH z kluczem serwera. Sama długość i znaki
+ * nie wystarczą: 65 przypadkowych bajtów zapisywało się jako urządzenie, a każda wysyłka rzucała (QA Q18). Node odrzuca punkt spoza krzywej przy computeSecret.
+ */
+export function isP256Point(p256dh: string): boolean {
+  try {
+    const point = fromB64u(p256dh);
+    if (point.length !== 65 || point[0] !== 4) return false;
+    const ecdh = createECDH('prime256v1');
+    ecdh.generateKeys();
+    ecdh.computeSecret(point);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Szyfrowanie treści dla jednej subskrypcji (RFC 8291): ECDH P-256 z kluczem subskrypcji, IKM z auth, rekord aes128gcm z nagłówkiem. */
@@ -70,8 +87,14 @@ export class WebPushSender implements PushSender {
   async send(sub: PushSubscription, payload: string, opts: { ttlSec?: number; urgency?: 'very-low' | 'low' | 'normal' | 'high' } = {}): Promise<PushSendResult> {
     if (pushEndpointProblem(sub.endpoint)) return { ok: false, error: 'gone' };
     const url = new URL(sub.endpoint);
+    // klucze subskrypcji, z którymi nie da się zaszyfrować (zły rozmiar, punkt spoza krzywej): nigdy nie zadziałają, więc `gone` (urządzenie znika), nie `failed` (pięć ponowień)
+    let body: Buffer;
     try {
-      const body = encryptPayload(sub, Buffer.from(payload, 'utf8'));
+      body = encryptPayload(sub, Buffer.from(payload, 'utf8'));
+    } catch {
+      return { ok: false, error: 'gone' };
+    }
+    try {
       const jwt = vapidJwt(this.#privateKey, this.o.publicKey, url.origin, this.o.subject, Math.floor(this.now() / 1000));
       const res = await this.f(sub.endpoint, {
         method: 'POST',

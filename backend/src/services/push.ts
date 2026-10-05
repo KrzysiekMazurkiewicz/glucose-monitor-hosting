@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { Ctx } from '../ctx.js';
 import { withTx, type Queryable } from '../db.js';
 import { PUSH_ENDPOINT_MAX_LENGTH, PUSH_ENDPOINT_MESSAGES, pushEndpointProblem } from '../domain/push-endpoint.js';
+import { isP256Point } from '../infra/web-push.js';
 import { ensurePushChannel, prunePushChannel, pushCanSend } from './alert-channels.js';
 import { audit } from './audit.js';
 import { ProblemError } from './errors.js';
@@ -13,7 +14,7 @@ import { ProblemError } from './errors.js';
  *   powtórka tylko odświeża `last_seen_at`, a endpoint z innego konta przechodzi na nowe tylko z tymi samymi kluczami (ta sama przeglądarka,
  *   inne logowanie; audyt `push.moved`), inaczej 409 `push_endpoint_conflict`.
  * - Walidacja (422, nigdy 500): endpoint to adres usługi push przeglądarki (domain/push-endpoint.ts: FCM, Mozilla, Apple, WNS; https, ASCII, bez portu
- *   i danych logowania), bo serwer będzie na niego POST-ował; klucze to 87 i 22 znaki base64url. Konto ma najwyżej MAX_PUSH_DEVICES urządzeń
+ *   i danych logowania), bo serwer będzie na niego POST-ował; klucze to 87 i 22 znaki base64url, a `p256dh` musi być punktem krzywej P-256. Konto ma najwyżej MAX_PUSH_DEVICES urządzeń
  *   (przy zapisie ponad limit wypada najdawniej widziane).
  * - DELETE /v1/me/push-subscriptions z tym samym endpointem usuwa subskrypcję (wylogowanie, cofnięta zgoda). Cudzy endpoint = 204 bez zmian.
  * - Pierwsze kroki › „Zainstaluj aplikację” liczy subskrypcje konta (P3). Bez kompletu kluczy VAPID (config) trasy odpowiadają 409 `push_not_configured`.
@@ -23,8 +24,8 @@ import { ProblemError } from './errors.js';
  * - Audyt bez endpointu (adres u dostawcy push jest nieodgadywalnym tokenem, nie ma czego logować).
  */
 
-/** base64url bez dopełnienia: klucz publiczny P-256 klienta = 65 bajtów (87 znaków), sekret auth = 16 bajtów (22 znaki) */
-const p256dhKey = z.string().regex(/^[A-Za-z0-9_-]{87}$/, 'p256dh must be 87 base64url characters (a 65-byte P-256 point)');
+/** base64url bez dopełnienia: klucz publiczny P-256 klienta = 65 bajtów (87 znaków) i naprawdę punkt tej krzywej (inaczej wysyłka by nigdy nie zadziałała), sekret auth = 16 bajtów (22 znaki) */
+const p256dhKey = z.string().regex(/^[A-Za-z0-9_-]{87}$/, 'p256dh must be 87 base64url characters (a 65-byte P-256 point)').refine(isP256Point, 'p256dh is not a valid P-256 point');
 const authKey = z.string().regex(/^[A-Za-z0-9_-]{22}$/, 'auth must be 22 base64url characters (16 bytes)');
 
 /** ile urządzeń z push może mieć jedno konto; przy zapisie ponad limit wypada najdawniej widziane (last_seen_at) */

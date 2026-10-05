@@ -2873,7 +2873,7 @@ paths:
         inaczej 409 `push_endpoint_conflict` i nic się nie zmienia (sam endpoint nie wystarcza, żeby przejąć cudze urządzenie).
         Walidacja (422 `validation_error`, nigdy 500): `endpoint` to adres usługi push przeglądarek, bo serwer będzie na niego POST-ował (https, tylko ASCII do 2048 znaków,
         host `fcm.googleapis.com`, `*.push.services.mozilla.com`, `web.push.apple.com` albo `*.notify.windows.com`, bez portu i danych logowania; IP, localhost i obce hosty są odrzucane),
-        `keys.p256dh` ma 87 znaków, `keys.auth` 22 znaki (base64url). Konto ma najwyżej 10 urządzeń: przy zapisie ponad limit wypada najdawniej widziane (`last_seen_at`). Krok „Zainstaluj aplikację” w Pierwszych krokach jest gotowy, gdy konto ma choć jedną subskrypcję.
+        `keys.p256dh` ma 87 znaków i jest prawdziwym punktem krzywej P-256 (inaczej 422: z takim kluczem żadna wysyłka by nie zadziałała), `keys.auth` 22 znaki (base64url). Konto ma najwyżej 10 urządzeń: przy zapisie ponad limit wypada najdawniej widziane (`last_seen_at`). Krok „Zainstaluj aplikację” w Pierwszych krokach jest gotowy, gdy konto ma choć jedną subskrypcję.
         To są jedyne urządzenia, na które idzie push z alarmami (P15): zapis zakłada odbiorcę-właściciela (`isOwner`) z jednym kanałem push w `GET /v1/me/alerts`
         (włączony, bez błędu trwałego). Alarm wychodzi push-em, gdy serwer ma też `PUSH_VAPID_PRIVATE_KEY` (orchestrator). 409 `push_not_configured`, gdy serwer nie ma
         `PUSH_VAPID_PUBLIC_KEY`. Audyt `push.subscribed` albo, przy przeniesieniu z innego konta, `push.moved` (stare i nowe konto; bez endpointu).
@@ -5553,7 +5553,7 @@ components:
           additionalProperties: false
           required: [p256dh, auth]
           properties:
-            p256dh: { type: string, pattern: '^[A-Za-z0-9_-]{87}$', description: 'klucz publiczny klienta (base64url, 65 bajtów punktu P-256 = 87 znaków)' }
+            p256dh: { type: string, pattern: '^[A-Za-z0-9_-]{87}$', description: 'klucz publiczny klienta (base64url, 65 bajtów punktu P-256 = 87 znaków; musi leżeć na krzywej P-256, inaczej 422)' }
             auth: { type: string, pattern: '^[A-Za-z0-9_-]{22}$', description: 'sekret uwierzytelnienia (base64url, 16 bajtów = 22 znaki)' }
         expirationTime: { type: [number, 'null'], description: 'z PushSubscription.toJSON(); przyjmowane, nie zapisywane' }
         device: { type: string, maxLength: 80, description: 'etykieta urządzenia (np. „Chrome na Androidzie”), bez pełnego User-Agenta' }

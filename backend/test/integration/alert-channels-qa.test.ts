@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { twilioSignature } from '../../src/infra/twilio.js';
+import { generateVapidKeys, WebPushSender } from '../../src/infra/web-push.js';
 import { ensurePushChannel, prunePushChannel } from '../../src/services/alert-channels.js';
 import { evaluateAlerts, flushAlerts, handleSmsInbound, pollTelegram } from '../../src/services/alerts.js';
 import { pollGlucose } from '../../src/services/glucose.js';
 import { flushOutbox } from '../../src/services/outbox.js';
-import { CHANNELS_ENV, createHarness, TEST_TWILIO_TOKEN, type Harness } from '../helpers/harness.js';
+import { CHANNELS_ENV, createHarness, TEST_TWILIO_TOKEN, TEST_VAPID, type Harness } from '../helpers/harness.js';
 
 /*
  * Kanały alarmów (P15), poprawki po niezależnym przeglądzie QA (qa-p15): ścieżki wielokanałowe, które zestaw integratora nie pokrywał. Każdy test opisuje
@@ -372,7 +373,7 @@ describe('Q9: ten sam adres e-mail u właściciela i u odbiorcy', () => {
 });
 
 describe('Q17: wyścig zapisu nowego urządzenia push z wyrejestrowaniem ostatniego (to samo konto)', () => {
-  const KEYS = { p256dh: 'B'.repeat(87), auth: 'a'.repeat(22) };
+  const KEYS = { p256dh: generateVapidKeys().publicKey, auth: 'a'.repeat(22) }; // prawdziwy punkt P-256 (zapis sprawdza krzywą; QA Q18)
   const FCM = 'https://fcm.googleapis.com/fcm/send';
   const pushChannels = async (hh: Harness, accountId: string) => (await hh.ctx.db.query(`SELECT c.enabled, c.failed_at FROM alert_channels c JOIN alert_recipients r ON r.id=c.recipient_id WHERE r.account_id=$1 AND c.kind='push'`, [accountId])).rows as { enabled: boolean; failed_at: Date | null }[];
   const endpointsOf = async (hh: Harness, accountId: string) => (await hh.ctx.db.query('SELECT endpoint FROM push_subscriptions WHERE account_id=$1', [accountId])).rows.map((r) => r.endpoint as string);
@@ -440,5 +441,26 @@ describe('Q17: wyścig zapisu nowego urządzenia push z wyrejestrowaniem ostatni
     expect(await pushChannels(h, a.accountId)).toHaveLength(1);
     expect((await h.api('DELETE', '/v1/me/push-subscriptions', { token: a.token, body: { endpoint: `${FCM}/solo` } })).status).toBe(204);
     expect(await pushChannels(h, a.accountId)).toEqual([]);
+  });
+});
+
+describe('Q18: urządzenie push z kluczem, który nie jest punktem P-256', () => {
+  it('wiersz sprzed sprawdzenia przy zapisie: wysyłka kończy się „gone” bez żadnego żądania HTTP, urządzenie znika, alarm nie czeka pięciu ponowień w kolejce', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    const calls: string[] = [];
+    h.ctx.push = new WebPushSender({ publicKey: TEST_VAPID.publicKey, privateKey: TEST_VAPID.privateKey, subject: 'mailto:ops@example.test' }, (async (url: string) => { calls.push(url); return new Response(null, { status: 201 }); }) as unknown as typeof fetch);
+    // zapis przez API odrzuca taki klucz (422), więc wiersz powstaje „starym kodem”: wprost w bazie
+    await h.ctx.db.query(`INSERT INTO push_subscriptions(account_id, endpoint, p256dh, auth, user_agent, created_at, last_seen_at) VALUES ($1,$2,$3,$4,'stary',now(),now())`, [a.accountId, 'https://fcm.googleapis.com/fcm/send/bogus-key', 'B'.repeat(87), 'a'.repeat(22)]);
+    await ensurePushChannel(h.ctx.db, a.accountId, h.clock.now());
+    expect((await rules(h, a.token, a.q, onlyUrgentLow({ push: true }))).status).toBe(200);
+    await setReadings(h, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    const [row] = await logOf(h, a.instanceId, 'urgent_low');
+    expect(row.status).not.toBe('queued'); // bez ponowień: błąd klucza to wyrok trwały
+    expect(row.attempts).toBe(1);
+    expect(calls).toEqual([]);
+    expect((await h.ctx.db.query('SELECT count(*)::int AS n FROM push_subscriptions WHERE account_id=$1', [a.accountId])).rows[0].n).toBe(0);
   });
 });

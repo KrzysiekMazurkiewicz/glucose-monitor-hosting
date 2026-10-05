@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { generateVapidKeys } from '../../src/infra/web-push.js';
 import { createHarness, PUSH_ENV, TEST_VAPID, type Harness } from '../helpers/harness.js';
 
 /*
@@ -68,8 +69,9 @@ describe('PUT /v1/me/push-subscriptions', () => {
     h = await createHarness({ env: PUSH_ENV });
     const a = await h.signup();
     const b = await h.signup();
-    const keysA = { p256dh: 'A'.repeat(87), auth: 'a'.repeat(22) };
-    const keysB = { p256dh: 'B'.repeat(87), auth: 'b'.repeat(22) };
+    // CONTRACT CHANGE (QA Q18): klucze klienta to prawdziwe punkty P-256 (zapis sprawdza krzywą), a nie 'A'.repeat(87) / 'B'.repeat(87)
+    const keysA = { p256dh: generateVapidKeys().publicKey, auth: 'a'.repeat(22) };
+    const keysB = { p256dh: generateVapidKeys().publicKey, auth: 'b'.repeat(22) };
     const keysOf = async (endpoint: string) => (await h!.ctx.db.query('SELECT account_id, p256dh, auth FROM push_subscriptions WHERE endpoint=$1', [endpoint])).rows[0];
     expect((await h.api('PUT', '/v1/me/push-subscriptions', { token: a.token, body: sub(`${FCM}/mine`, { keys: keysA }) })).status).toBe(200);
     for (const keys of [keysB, { p256dh: keysA.p256dh, auth: keysB.auth }, { p256dh: keysB.p256dh, auth: keysA.auth }]) {
@@ -133,6 +135,22 @@ describe('PUT /v1/me/push-subscriptions', () => {
     }
     // dozwolona długość przechodzi
     expect((await h.api('PUT', '/v1/me/push-subscriptions', { token: u.token, body: sub(`${FCM}/${'a'.repeat(2048 - FCM.length - 1)}`) })).status).toBe(200);
+  });
+
+  it('p256dh o dobrej długości i znakach, ale nie punkt krzywej P-256, to 422 (QA Q18): ani 87 × „B”, ani punkt z poprawionym bajtem, ani niekompresowany prefiks 0x04 z zerami', async () => {
+    h = await createHarness({ env: PUSH_ENV });
+    const u = await h.signup();
+    const point = Buffer.from(VAPID_PUBLIC, 'base64url');
+    const bent = Buffer.from(point);
+    bent[64] = bent[64]! ^ 0x01; // ten sam punkt z jednym zmienionym bitem: spoza krzywej
+    const notPoints = ['B'.repeat(87), bent.toString('base64url'), Buffer.concat([Buffer.from([4]), Buffer.alloc(64)]).toString('base64url'), Buffer.concat([Buffer.from([2]), point.subarray(1)]).toString('base64url')];
+    for (const p256dh of notPoints) {
+      const r = await h.api('PUT', '/v1/me/push-subscriptions', { token: u.token, body: sub(`${FCM}/a`, { keys: { p256dh, auth: 'k8JV6sjdbhAi1OTFoZ1qXg' } }) });
+      expect(r.status, p256dh.slice(0, 20)).toBe(422);
+      expect(r.json.code).toBe('validation_error');
+    }
+    expect((await rows(h, u.accountId)).length).toBe(0);
+    expect((await h.api('PUT', '/v1/me/push-subscriptions', { token: u.token, body: sub(`${FCM}/a`) })).status).toBe(200); // prawdziwy punkt przechodzi
   });
 
   it('klucze dokładnie 87 i 22 znaki base64url (QA F3d): krótsze, dłuższe i ze znakami spoza alfabetu to 422', async () => {

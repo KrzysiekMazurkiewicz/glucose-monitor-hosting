@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { twilioSignature } from '../../src/infra/twilio.js';
-import { WebPushSender } from '../../src/infra/web-push.js';
+import { generateVapidKeys, WebPushSender } from '../../src/infra/web-push.js';
 import { withTx } from '../../src/db.js';
 import { actWithToken, evaluateAlerts, flushAlerts, flushFollowups, handleSmsInbound, pollTelegram, sendTest } from '../../src/services/alerts.js';
 import { eraseAccount, runRetention } from '../../src/services/retention.js';
@@ -43,8 +43,9 @@ const setReadings = (hh: Harness, instanceId: string, values: number[]) => {
 };
 const logOf = async (hh: Harness, instanceId: string, rule: string) => (await hh.ctx.db.query('SELECT * FROM alert_log WHERE instance_id=$1 AND rule=$2 ORDER BY id', [instanceId, rule])).rows;
 const deliveriesOf = async (hh: Harness, alertId: string) => (await hh.ctx.db.query('SELECT kind, status, recipient_name, error FROM alert_deliveries WHERE alert_id=$1 ORDER BY id', [alertId])).rows as { kind: string; status: string; recipient_name: string; error: string | null }[];
-const PUSH = { endpoint: 'https://fcm.googleapis.com/fcm/send/kamil-phone', keys: { p256dh: 'B'.repeat(87), auth: 'a'.repeat(22) }, device: 'iPhone' };
-const PUSH2 = { endpoint: 'https://fcm.googleapis.com/fcm/send/kamil-laptop', keys: { p256dh: 'C'.repeat(87), auth: 'b'.repeat(22) }, device: 'Mac' };
+// CONTRACT CHANGE (QA Q18): klucz klienta push to prawdziwy punkt P-256 (zapis sprawdza krzywą), a nie 'B'.repeat(87) / 'C'.repeat(87)
+const PUSH = { endpoint: 'https://fcm.googleapis.com/fcm/send/kamil-phone', keys: { p256dh: generateVapidKeys().publicKey, auth: 'a'.repeat(22) }, device: 'iPhone' };
+const PUSH2 = { endpoint: 'https://fcm.googleapis.com/fcm/send/kamil-laptop', keys: { p256dh: generateVapidKeys().publicKey, auth: 'b'.repeat(22) }, device: 'Mac' };
 const recipientsOf = async (hh: Harness, token: string) => (await hh.api('GET', '/v1/me/alerts', { token })).json.recipients as any[];
 /** push to urządzenie właściciela: zapis przez PUT zakłada odbiorcę-właściciela z jednym kanałem push; test robi z niego osobę o danym imieniu */
 async function ownerPush(hh: Harness, token: string, name: string, device: typeof PUSH = PUSH) {
