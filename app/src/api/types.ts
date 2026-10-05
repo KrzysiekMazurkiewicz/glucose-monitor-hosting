@@ -162,6 +162,8 @@ export type ProblemCode =
   | 'internal_error'
   /* 502: Stripe rejected the request or was unreachable (checkout, renew, upgrade, cancel) */
   | 'payment_provider_error'
+  /** 403: this subscription's plan does not include the screen (`screen_<key>` feature); `feature` on the problem names it */
+  | 'screen_not_entitled'
   /* client-side codes (never sent by the backend) */
   | 'network_error'
   | 'server_error'
@@ -193,6 +195,8 @@ export interface ProblemDetails {
   /** 409 `stale_version`: the limits version currently stored. */
   version?: number;
   retryAfterSeconds?: number;
+  /** 403 `screen_not_entitled`: the missing plan feature, e.g. `screen_alerts` */
+  feature?: string;
   /** 401 `pin_invalid` (Udostępnianie): PIN attempts left before the link locks */
   triesLeft?: number;
   /** `instance_limit_reached`: how many instances the account holds now */

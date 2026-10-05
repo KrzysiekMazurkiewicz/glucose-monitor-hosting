@@ -10,6 +10,7 @@ import { AuthProvider } from '@/features/auth/AuthContext';
 import { LiveProvider } from '@/components/Live';
 import i18n, { initI18n } from '@/i18n';
 import { normalizeHashRoute } from '@/lib/hashRoute';
+import '@/features/account/onboarding/installPrompt';
 import { ThemeProvider } from '@/lib/theme';
 import { routes } from '@/router';
 // self-hosted (no third-party font CDN: health-data service, GDPR); only the latin + latin-ext subsets are downloaded (unicode-range)

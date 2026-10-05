@@ -5,6 +5,9 @@ import type { MeDto } from '@/api/types';
 import { useLive } from '@/components/Live';
 import { config } from '@/config';
 import { useAuth } from '@/features/auth/AuthContext';
+import { firstStepsText } from '@/features/account/firstStepsText';
+import { OnboardingProvider, useOnboarding } from '@/features/account/onboarding/useOnboarding';
+import { ShowFirstStepsLink } from '@/features/account/onboarding/ShowFirstStepsLink';
 import { useEntitlements } from '@/features/entitlements/useEntitlements';
 import { tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
@@ -29,14 +32,6 @@ export function groupOf(k: string): string | undefined {
   return NAV_GROUPS.find((g) => g.items.some((i) => i.k === k))?.g;
 }
 
-export const FIRST_STEPS_TOTAL = 5;
-
-/** first steps the account has really done – today only "add a person" can be checked */
-export function firstStepsDone(me: MeDto | null | undefined): number {
-  const people = me?.instances?.length ?? (me?.instance ? 1 : 0);
-  return people > 0 ? 1 : 0;
-}
-
 /** days left of the free trial of the account's main instance, null when it is not a running trial */
 export function trialDaysLeft(me: MeDto | null | undefined, now = Date.now()): number | null {
   const sub = me?.subscription;
@@ -47,12 +42,15 @@ export function trialDaysLeft(me: MeDto | null | undefined, now = Date.now()): n
 const row = 'flex items-center justify-between gap-2 rounded-[9px] px-3 py-2 text-[0.875rem] no-underline';
 
 function NavBody({ current, me, idPrefix }: { current: string; me?: MeDto | null; idPrefix: string }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { signOut } = useAuth();
   const { toast } = useLive();
   const nav = useNavigate();
   const ent = useEntitlements(me);
-  const done = firstStepsDone(me);
+  // the progress comes from the server (real data); hidden by the owner or 3 days after "all done" = no pill, a quiet link instead
+  const { state: steps } = useOnboarding();
+  const F = firstStepsText(i18n.language);
+  const pill = !steps || steps.visible;
   const days = trialDaysLeft(me);
   async function doSignOut() {
     const revoked = await signOut();
@@ -62,20 +60,24 @@ function NavBody({ current, me, idPrefix }: { current: string; me?: MeDto | null
   }
   return (
     <div className="flex flex-col">
-      <Link
-        to="/dashboard/steps"
-        aria-current={current === 'steps' ? 'page' : undefined}
-        data-testid="first-steps-card"
-        className="mb-2 flex flex-col gap-2 rounded-xl border border-transparent bg-[#14201E] p-3 text-[#F6F4EF] no-underline hover:bg-[#1E2D2A] hover:text-[#F6F4EF] dark:border-white/10"
-      >
-        <span className="flex justify-between gap-2 text-[0.8rem]">
-          <span className="font-bold">{t('an_steps')}</span>
-          {me ? <span className="text-[#A9B3B1]">{t('an_steps_n', { done, total: FIRST_STEPS_TOTAL })}</span> : null}
-        </span>
-        <span aria-hidden="true" className="h-1 overflow-hidden rounded-[3px] bg-white/15">
-          <span className="block h-full bg-[#7FDCB5]" style={{ width: `${(done / FIRST_STEPS_TOTAL) * 100}%` }} />
-        </span>
-      </Link>
+      {pill ? (
+        <Link
+          to="/dashboard/steps"
+          aria-current={current === 'steps' ? 'page' : undefined}
+          data-testid="first-steps-card"
+          className="mb-2 flex flex-col gap-2 rounded-xl border border-transparent bg-[#14201E] p-3 text-[#F6F4EF] no-underline hover:bg-[#1E2D2A] hover:text-[#F6F4EF] dark:border-white/10"
+        >
+          <span className="flex justify-between gap-2 text-[0.8rem]">
+            <span className="font-bold">{t('an_steps')}</span>
+            {steps ? <span className="text-[#A9B3B1]">{steps.allDone ? F.navDone : t('an_steps_n', { done: steps.done, total: steps.total })}</span> : null}
+          </span>
+          <span aria-hidden="true" className="h-1 overflow-hidden rounded-[3px] bg-white/15">
+            <span className="block h-full bg-[#7FDCB5]" style={{ width: `${steps ? (steps.done / Math.max(1, steps.total)) * 100 : 0}%` }} />
+          </span>
+        </Link>
+      ) : (
+        <ShowFirstStepsLink variant="nav" />
+      )}
       {NAV_GROUPS.map(({ g, items }) => (
         <div key={g} className="flex flex-col">
           {/* a group label, not a heading: the page keeps its own <h1> first */}
@@ -173,11 +175,13 @@ export function AccountNav({ current = 'start', me }: { current?: string; me?: M
 /** Layout of every account screen (mock-up: 1320 px, 220 px menu, 28 px gutter). */
 export function AccountShell({ current, me, children }: { current?: string; me?: MeDto | null; children: React.ReactNode }) {
   return (
-    <div className="mx-auto flex w-full max-w-[1320px] flex-col px-4 sm:px-7 lg:flex-row lg:items-start lg:gap-7">
-      <aside className="no-print min-w-0 pt-6 lg:w-[220px] lg:flex-none lg:pb-6">
-        <AccountNav current={current} me={me} />
-      </aside>
-      <div className="min-w-0 flex-1 pb-[72px] pt-2 lg:pt-8">{children}</div>
-    </div>
+    <OnboardingProvider me={me}>
+      <div className="mx-auto flex w-full max-w-[1320px] flex-col px-4 sm:px-7 lg:flex-row lg:items-start lg:gap-7">
+        <aside className="no-print min-w-0 pt-6 lg:w-[220px] lg:flex-none lg:pb-6">
+          <AccountNav current={current} me={me} />
+        </aside>
+        <div className="min-w-0 flex-1 pb-[72px] pt-2 lg:pt-8">{children}</div>
+      </div>
+    </OnboardingProvider>
   );
 }

@@ -24,6 +24,8 @@ export interface MockAlerts {
   active?: Record<string, AlertRule[]>;
   /** a Telegram link was opened: the next read shows the new recipient (the demo "pressed Start") */
   pendingLink?: boolean;
+  /** when the link was created (ms): the onboarding list "joins" the demo recipient a few seconds later, so the invite stays visible for a moment */
+  pendingLinkAt?: number;
   telegram?: boolean;
 }
 
