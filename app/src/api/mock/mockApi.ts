@@ -2291,6 +2291,7 @@ export class MockApi implements GlucoApi {
     const a = this.alertsDb();
     const i = a.recipients.findIndex((x) => x.id === id);
     if (i < 0) fail('recipient_not_found', 404, 'No such recipient');
+    if (a.recipients[i]!.isOwner) this.db.push = []; // the owner is the account's push devices: removing them unregisters the devices (as the server does)
     a.recipients.splice(i, 1);
     this.persist(this.db);
   }
