@@ -89,7 +89,12 @@ export function MedsPage() {
     (signal) => (subId && rangeOk ? api.getMeds({ subscriptionId: subId, from: range.from, to: range.to, ...(kind !== 'all' ? { kinds: [kind] } : {}) }, { signal }) : Promise.resolve(null)),
     [api, subId, rangeOk ? range.from : '', rangeOk ? range.to : '', kind],
   );
-  const data = view.data;
+  // The last good answer of THIS person stays on screen while the range is impossible (the request is not made then, `view.data` is null) and while
+  // a new one loads: the controls the person is typing in are never replaced by a skeleton. Another person's answer is never shown.
+  const fresh = view.data && view.data.subscriptionId === subId ? view.data : null;
+  const [kept, setKept] = useState<MedsViewDto | null>(null);
+  if (fresh && fresh !== kept) setKept(fresh);
+  const data = kept && kept.subscriptionId === subId ? kept : null;
 
   // the person's time zone comes with the first answer; a day boundary computed with the browser's zone is redone once with theirs
   // ("adjust state while rendering", guarded by a condition: it settles on the next render)
