@@ -1,0 +1,276 @@
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+const BACKEND = fileURLToPath(new URL('../..', import.meta.url));
+const DOC = join(BACKEND, 'docs/OFFSITE-GOOGLE-DRIVE.md');
+const RUNBOOK = join(BACKEND, 'ops/backup/RUNBOOK-ODTWARZANIE.md');
+const CONTAINER = join(BACKEND, 'ops/backup/container');
+const TEMPLATE = join(CONTAINER, 'secrets.example/rclone.conf.example');
+
+const read = (p: string) => readFileSync(p, 'utf8');
+
+/** Wzorce, których w dokumentacji i szablonie nie może być: prawdziwe tokeny, sekrety klienta OAuth, identyfikatory klienta i adresy e-mail. */
+const SECRET_PATTERNS: Array<[string, RegExp]> = [
+  ['access token Google', /ya29\./],
+  ['sekret klienta Google', /GOCSPX-/],
+  ['refresh token Google', /\b1\/\/[0-9A-Za-z_-]{20,}/],
+  ['refresh_token z wartością', /"refresh_token"\s*:\s*"[^"<]/],
+  ['access_token z wartością', /"access_token"\s*:\s*"[^"<]/],
+  ['identyfikator klienta OAuth', /\d{6,}-[a-z0-9]{10,}\.apps\.googleusercontent\.com/],
+  ['adres e-mail', /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}/],
+];
+
+function walk(dir: string, out: string[] = []): string[] {
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) walk(p, out);
+    else out.push(p);
+  }
+  return out;
+}
+
+/** Bez linii, które są wyłącznie komentarzem (ostrzeżenie „nigdy nie uruchamiaj rclone cleanup” w skrypcie nie jest jego wywołaniem). */
+const withoutCommentLines = (text: string) => text.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+
+function sections(doc: string): { en: string; pl: string } {
+  const at = doc.search(/^## Polski$/m);
+  expect(at, 'brak sekcji „## Polski”').toBeGreaterThan(0);
+  return { en: doc.slice(0, at), pl: doc.slice(at) };
+}
+
+describe('instrukcja Google Drive (faza 1)', () => {
+  it('ma sekcje EN (baza) i PL i ostrzega przed rclone cleanup w obu językach', () => {
+    const doc = read(DOC);
+    expect(doc).toMatch(/^## English$/m);
+    const { en, pl } = sections(doc);
+    expect(en).toContain('Never run `rclone cleanup`');
+    expect(pl).toContain('Nigdy nie uruchamiaj `rclone cleanup`');
+    expect(doc.search(/^## English$/m)).toBeLessThan(doc.search(/^## Polski$/m));
+  });
+
+  it('wymaga publikacji do Production, opisuje limit 7 dni w Testing i odnawianie tokena (także Internal)', () => {
+    const { en, pl } = sections(read(DOC));
+    expect(en).toMatch(/published \("In production"\), not left in "Testing"/);
+    expect(en).toMatch(/expires 7 days after authorization/);
+    expect(en).toContain('Renewing the token');
+    expect(en).toMatch(/\*\*Internal\*\*/);
+    expect(en).toContain('every 6 days');
+    expect(pl).toMatch(/opublikowana \(„In production”\), a nie w trybie „Testing”/);
+    expect(pl).toMatch(/wygasa 7 dni po autoryzacji/);
+    expect(pl).toContain('Odnawianie tokena');
+    expect(pl).toMatch(/\*\*Internal\*\*/);
+    expect(pl).toContain('co 6 dni');
+  });
+
+  it('opisuje kroki konta, projektu, Drive API, klienta Desktop, rclone authorize, pliku 0600 i testu rclone about', () => {
+    const { en, pl } = sections(read(DOC));
+    for (const part of [en, pl]) {
+      expect(part).toContain('Google Drive API');
+      expect(part).toContain('**Desktop app**');
+      expect(part).toContain('rclone authorize "drive" "<client_id>" "<client_secret>"');
+      expect(part).toContain('chmod 600');
+      expect(part).toContain('rclone about gdrive: --json');
+      expect(part).toMatch(/Publish app/);
+    }
+    expect(en).toMatch(/2-step verification/);
+    expect(pl).toMatch(/weryfikacj[ąęa] dwuetapow/);
+  });
+
+  it('wybiera zakres drive i opisuje drive.file z zastrzeżeniem o zmianie klienta', () => {
+    const { en, pl } = sections(read(DOC));
+    expect(en).toContain('### Scope: `drive` (recommended) or `drive.file`');
+    expect(en).toMatch(/can no longer see the existing repository/);
+    expect(pl).toContain('### Zakres: `drive` (zalecany) albo `drive.file`');
+    expect(pl).toMatch(/przestaje widzieć istniejące repozytorium/);
+  });
+
+  it('opisuje kosz Drive: przywracanie z UI i rclone backend untrash z --dry-run, w obu językach', () => {
+    const { en, pl } = sections(read(DOC));
+    for (const part of [en, pl]) {
+      expect(part).toContain('rclone backend untrash gdrive:glucohost-restic --dry-run');
+      expect(part).toMatch(/30/);
+    }
+    expect(en).toMatch(/Trash/);
+    expect(pl).toMatch(/Kosz/);
+  });
+
+  it('opisuje healthchecks.io: dwa checki (26 h i 8 dni), pliki hc.copy.url i hc.drill.url z 0600 i ping bez treści', () => {
+    const { en, pl } = sections(read(DOC));
+    for (const part of [en, pl]) {
+      expect(part).toContain('secrets/hc.copy.url');
+      expect(part).toContain('secrets/hc.drill.url');
+      expect(part).toContain('chmod 600');
+    }
+    expect(en).toMatch(/grace time 2 hours \(alert after 26 hours/);
+    expect(en).toMatch(/grace time 1 day \(alert after 8 days\)/);
+    expect(en).toMatch(/\*\*no body\*\*/);
+    expect(pl).toMatch(/czas tolerancji 2 godziny \(alarm po 26 godzinach/);
+    expect(pl).toMatch(/czas tolerancji 1 dzień \(alarm po 8 dniach\)/);
+    expect(pl).toMatch(/\*\*bez treści\*\*/);
+  });
+
+  it('opisuje restic.drill.pass jako opcjonalny: bez niego drill używa restic.pass i zapisuje password_source: shared', () => {
+    const { en, pl } = sections(read(DOC));
+    for (const part of [en, pl]) {
+      expect(part).toContain('restic.drill.pass');
+      expect(part).toContain('password_source: shared');
+      expect(part).toContain('restic.pass');
+    }
+    expect(en).toMatch(/Optional: `restic\.drill\.pass`/);
+    expect(pl).toMatch(/Opcjonalnie: `restic\.drill\.pass`/);
+  });
+
+  it('opisuje ograniczenia fazy 1 (brak Object Lock, brak testu na obcej maszynie) i uwagę RODO o koncie konsumenckim i Workspace', () => {
+    const { en, pl } = sections(read(DOC));
+    expect(en).toMatch(/No Object Lock/);
+    expect(en).toMatch(/No restore test on a foreign machine/);
+    expect(en).toMatch(/consumer Google account/);
+    expect(en).toMatch(/Workspace/);
+    expect(pl).toMatch(/Brak Object Lock/);
+    expect(pl).toMatch(/Brak testu odtworzenia na obcej maszynie/);
+    expect(pl).toMatch(/Konto konsumenckie Google/);
+    expect(pl).toMatch(/Workspace/);
+  });
+
+  it('nie zawiera tokenów, sekretów klienta, identyfikatorów klienta OAuth ani adresów e-mail', () => {
+    const doc = read(DOC);
+    for (const [name, re] of SECRET_PATTERNS) expect(doc, name).not.toMatch(re);
+  });
+
+  it('linki między instrukcją a runbookiem prowadzą do istniejących plików', () => {
+    const fromDoc = /\]\((\.\.\/ops\/backup\/RUNBOOK-ODTWARZANIE\.md)\)/.exec(read(DOC));
+    expect(fromDoc?.[1]).toBeTruthy();
+    expect(existsSync(resolve(dirname(DOC), fromDoc?.[1] ?? 'brak'))).toBe(true);
+    const fromRunbook = /\]\((\.\.\/\.\.\/docs\/OFFSITE-GOOGLE-DRIVE\.md)\)/.exec(read(RUNBOOK));
+    expect(fromRunbook?.[1]).toBeTruthy();
+    expect(existsSync(resolve(dirname(RUNBOOK), fromRunbook?.[1] ?? 'brak'))).toBe(true);
+  });
+});
+
+describe('szablon rclone.conf.example', () => {
+  const cfg = () => {
+    const out: Record<string, string> = {};
+    for (const line of read(TEMPLATE).split('\n')) {
+      const m = /^([a-z_]+) =(.*)$/.exec(line);
+      if (m && m[1] !== undefined) out[m[1]] = (m[2] ?? '').trim();
+    }
+    return out;
+  };
+
+  it('ma remote gdrive typu drive, scope drive, use_trash true oraz puste client_id, client_secret i token', () => {
+    const text = read(TEMPLATE);
+    expect(text).toMatch(/^\[gdrive\]$/m);
+    const c = cfg();
+    expect(c.type).toBe('drive');
+    expect(c.scope).toBe('drive');
+    expect(c.use_trash).toBe('true');
+    expect(c.client_id).toBe('');
+    expect(c.client_secret).toBe('');
+    expect(c.token).toBe('');
+  });
+
+  it('trzyma komentarze w osobnych liniach (komentarz po „=” stałby się wartością) i ostrzega przed rclone cleanup', () => {
+    const text = read(TEMPLATE);
+    for (const line of text.split('\n')) {
+      if (/^\s*#/.test(line) || line.trim() === '' || /^\[.*\]$/.test(line)) continue;
+      expect(line, 'komentarz po wartości').not.toMatch(/=.*\s[#;]/);
+    }
+    expect(text).toContain('Never run "rclone cleanup"');
+    expect(text).toContain('backend/docs/OFFSITE-GOOGLE-DRIVE.md');
+  });
+
+  it('nie zawiera tokenów, sekretów klienta ani identyfikatorów klienta OAuth', () => {
+    const text = read(TEMPLATE);
+    for (const [name, re] of SECRET_PATTERNS) expect(text, name).not.toMatch(re);
+  });
+});
+
+describe('kontener kopii nie niszczy kosza Drive', () => {
+  const FORBIDDEN: Array<[string, RegExp]> = [
+    ['rclone cleanup', /\brclone\s+cleanup\b/],
+    ['use-trash=false', /use[-_]trash(\s*=\s*|\s+)false/i],
+    ['RCLONE_DRIVE_USE_TRASH=false', /RCLONE_DRIVE_USE_TRASH\s*=\s*(false|0)/i],
+  ];
+
+  it('żaden plik w scripts/ ani plik compose, Dockerfile i szablon env nie wywołuje rclone cleanup ani nie wyłącza kosza', () => {
+    const files = [
+      ...walk(join(CONTAINER, 'scripts')),
+      ...['docker-compose.yml', 'docker-compose.extra.yml', 'Dockerfile', 'backup.env.example'].map((n) => join(CONTAINER, n)).filter(existsSync),
+    ];
+    expect(files.length).toBeGreaterThan(5);
+    for (const file of files) {
+      const text = withoutCommentLines(read(file));
+      for (const [name, re] of FORBIDDEN) expect(text, `${file}: ${name}`).not.toMatch(re);
+    }
+  });
+
+  it('starszy skrypt hosta (glucohost-backup.sh) też nie woła rclone cleanup', () => {
+    const text = withoutCommentLines(read(join(BACKEND, 'ops/backup/glucohost-backup.sh')));
+    expect(text).not.toMatch(/\brclone\s+cleanup\b/);
+  });
+});
+
+describe('runbook odtwarzania (Google Drive, faza 1)', () => {
+  it('ma kartę awaryjną na jedną stronę oraz sekcje: kosz Drive, ograniczenia fazy 1, próba kwartalna, faza 2', () => {
+    const text = read(RUNBOOK);
+    expect(text).toMatch(/^## Karta awaryjna \(jedna strona\)$/m);
+    expect(text).toMatch(/^## 13\. Skasowanie w magazynie poza urządzeniem \(kosz Drive\)$/m);
+    expect(text).toMatch(/^## 14\. Ograniczenia fazy 1 \(Google Drive\)$/m);
+    expect(text).toMatch(/^## 15\. Kwartalna próba generalna \(ręcznie, z pomiarem czasu\)$/m);
+    expect(text).toMatch(/^## 16\. Faza 2: przejście na S3 i VPS$/m);
+    const start = text.search(/^## Karta awaryjna/m);
+    const end = text.search(/^## 0\. /m);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const lines = text.slice(start, end).trimEnd().split('\n').length;
+    expect(lines, 'karta awaryjna ma się mieścić na jednej stronie').toBeLessThanOrEqual(45);
+  });
+
+  it('opisuje skasowanie w magazynie: kosz (30 dni), przywracanie przez UI i rclone backend untrash z --dry-run, zakaz rclone cleanup', () => {
+    const text = read(RUNBOOK);
+    const s13 = text.slice(text.search(/^## 13\. /m), text.search(/^## 14\. /m));
+    expect(s13).toMatch(/30 dni/);
+    expect(s13).toMatch(/„Przywróć”/);
+    expect(s13).toContain('backend untrash gdrive:glucohost-restic --dry-run');
+    expect(s13).toContain('Nigdy: `rclone cleanup`');
+    expect(text).toMatch(/nigdy nie uruchamiaj `rclone cleanup`/);
+  });
+
+  it('mówi wprost o ograniczeniach fazy 1: brak Object Lock, obca maszyna, hasło z menedżera, token w Testing, RODO', () => {
+    const text = read(RUNBOOK);
+    const s14 = text.slice(text.search(/^## 14\. /m), text.search(/^## 15\. /m));
+    expect(s14).toMatch(/Brak Object Lock/);
+    expect(s14).toMatch(/Brak testu odtworzenia na obcej maszynie/);
+    expect(s14).toMatch(/password_source: shared/);
+    expect(s14).toMatch(/Testing/);
+    expect(s14).toMatch(/umowy powierzenia/);
+    expect(s14).toMatch(/healthchecks\.io/);
+  });
+
+  it('próba kwartalna wymaga hasła z menedżera, nowej autoryzacji i pomiaru czasu, a Faza 2 streszcza odłożone plany', () => {
+    const text = read(RUNBOOK);
+    const s15 = text.slice(text.search(/^## 15\. /m), text.search(/^## 16\. /m));
+    expect(s15).toMatch(/z menedżera haseł/);
+    expect(s15).toMatch(/autoryzację Drive/);
+    expect(s15).toMatch(/czas całkowity/);
+    expect(s15).toContain('pg_row_counts.tsv');
+    const s16 = text.slice(text.search(/^## 16\. /m));
+    for (const word of ['S3', 'Object Lock', 'COMPLIANCE', 'OVHcloud', 'Backblaze B2', 'Hetzner', 'restic-rw', 'reports-w', 'OFFSITE_KIND=s3', 'VPS', 'art. 28 RODO']) {
+      expect(s16, word).toContain(word);
+    }
+  });
+
+  it('odczyty z Drive w krokach odtwarzania idą z --no-lock, a autoryzacja Drive na nowej maszynie jest opisana', () => {
+    const text = read(RUNBOOK);
+    expect(text.match(/\$RX -r \$REPO --no-lock restore /g)?.length ?? 0).toBeGreaterThanOrEqual(4);
+    expect(text).toContain('rclone authorize "drive" "<client_id>" "<client_secret>"');
+    expect(text).toContain('secrets.example/rclone.conf.example');
+  });
+
+  it('nie zawiera tokenów, sekretów klienta ani adresów e-mail', () => {
+    const text = read(RUNBOOK);
+    for (const [name, re] of SECRET_PATTERNS) expect(text, name).not.toMatch(re);
+  });
+});

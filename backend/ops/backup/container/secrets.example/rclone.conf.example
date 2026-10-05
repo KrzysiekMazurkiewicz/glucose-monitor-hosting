@@ -1,8 +1,16 @@
-# Szablon BEZ sekretów. Prawdziwy plik (poza gitem): $BACKUP_HOST_DIR/secrets/rclone.conf (chmod 600).
-# Token powstaje lokalnie: rclone authorize "drive" (scope drive.file). Nie wklejaj go do repozytorium ani do czatu.
+# TEMPLATE WITHOUT SECRETS. The real file lives outside git: $BACKUP_HOST_DIR/secrets/rclone.conf (chmod 600, owner uid 1000, gid 100).
+# Step-by-step instructions: backend/docs/OFFSITE-GOOGLE-DRIVE.md
+# Keep every comment on its own line: a comment placed after "=" would become part of the value.
 [gdrive]
 type = drive
+# OAuth client of YOUR OWN Google Cloud project (type "Desktop app"). The client secret is shown in full only when the client is created.
 client_id =
 client_secret =
-scope = drive.file
+# Full Drive access for a DEDICATED, backup-only Google account (recommended).
+# Alternative: drive.file. It only sees files created by this very client, so the client id and secret must then never change.
+scope = drive
+# Keep deleted files in the Drive trash for 30 days (the safety net). Never run "rclone cleanup": it empties the trash for good.
+use_trash = true
+# One line of JSON printed by: rclone authorize "drive" "<client_id>" "<client_secret>"
+# It is a SECRET. Never paste it into the repository, chats or tickets. While the OAuth app is in "Testing" it expires after 7 days.
 token =
