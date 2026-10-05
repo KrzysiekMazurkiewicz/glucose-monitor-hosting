@@ -1,4 +1,5 @@
 import type { GlucoseDirection, GlucoseItemDto } from '@/api/types';
+import { MMOL_TO_MGDL_LEGACY } from '@/lib/instanceSettings';
 import { fill, type LiveText } from './text';
 
 /*
@@ -26,7 +27,8 @@ export const ARROW: Record<NonNullable<GlucoseDirection>, string> = {
   DoubleDown: '⇊',
 };
 
-export const MMOL = 18.016;
+/** mg/dL per mmol/L of these screens (lib/instanceSettings says why it is not MMOL_TO_MGDL yet) */
+export const MMOL = MMOL_TO_MGDL_LEGACY;
 
 /** mg/dL → y in the 600×200 viewBox */
 export const yOf = (v: number) => 200 - ((Math.max(40, Math.min(300, v)) - 40) / 260) * 200;

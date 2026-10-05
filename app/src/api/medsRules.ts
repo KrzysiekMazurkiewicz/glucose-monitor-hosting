@@ -1,3 +1,4 @@
+import { MMOL_TO_MGDL_LEGACY } from '@/lib/instanceSettings';
 import type { GlucoseUnit, MedUnit, ReadingType, ReadingUnit } from './types';
 
 /*
@@ -5,7 +6,8 @@ import type { GlucoseUnit, MedUnit, ReadingType, ReadingUnit } from './types';
  * request, and the mock adapter answers like the backend. Pure functions, no I/O, no mock code (so it is safe in the production bundle).
  */
 
-export const MGDL_PER_MMOL = 18.016;
+/** lib/instanceSettings says why it is not MMOL_TO_MGDL (the backend's meds.ts) yet */
+export const MGDL_PER_MMOL = MMOL_TO_MGDL_LEGACY;
 export const MED_KINDS = ['insulin_rapid', 'insulin_long', 'oral', 'other'] as const;
 export const MED_UNITS = ['u', 'mg', 'ml', 'tab'] as const;
 export const READING_TYPES = ['glucose', 'weight', 'blood_pressure', 'ketones', 'temperature'] as const;
