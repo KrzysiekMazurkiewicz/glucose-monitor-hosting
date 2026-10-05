@@ -2577,15 +2577,19 @@ paths:
       tags: [me]
       summary: Pierwsze kroki – stan listy startowej wyliczony z prawdziwych danych konta
       description: |
-        Postęp wylicza serwer, nigdy ręczne odhaczanie: `person` (jest instancja), `source` (przyszedł choć jeden odczyt), `no_data_alarm` (reguła „brak danych”
-        włączona i z kanałem, którym dotrze: e-mail konta albo Telegram z co najmniej jednym odbiorcą), `second_caregiver` (co najmniej dwóch odbiorców na
-        Telegramie), `app` (przeglądarka zgłosiła tryb standalone). Kroki per osoba (`source`, `no_data_alarm`) są ukończone, gdy ma je KAŻDA osoba konta; `source` liczy
+        Postęp wylicza serwer, nigdy ręczne odhaczanie (P3, 5.10.2026): `person` (jest instancja; jednostki i strefa czasowa są obowiązkowe przy zamówieniu),
+        `source` (odczyt w ostatnich 24 h; starszy = `next.source.lastReadingAt`, „ostatni odczyt X temu”), `no_data_alarm` (reguła „brak danych” włączona I ma odbiorcę
+        na którymś kanale: e-mail konta albo Telegram z co najmniej jednym włączonym odbiorcą; włączona bez odbiorcy = `almost` true, „prawie gotowe – dodaj odbiorcę”),
+        `second_caregiver` (co najmniej dwóch odbiorców na Telegramie), `app` (subskrypcja push na co najmniej jednym urządzeniu, `pushDevices`; gdy serwer nie ma kluczy
+        VAPID, `pushPublicKey` null, liczy się tryb standalone zgłoszony przez przeglądarkę, `installed`), `shifts` (grafik Dyżurów włączony; krok widoczny tylko, gdy któraś
+        osoba ma ekran `screen_shifts` w planie i jest bot Telegrama). Kroki per osoba (`source`, `no_data_alarm`) są ukończone, gdy ma je KAŻDA osoba konta; `source` liczy
         tylko osoby z ekranem `screen_sources` w planie (`people` = „x z y”, `next` = pierwsza osoba, której brakuje). `source` jest pominięty w odpowiedzi (nie „zablokowany”),
         gdy żadna osoba konta nie ma tego ekranu w planie. `no_data_alarm` i `second_caregiver` NIE zależą od planu (zabezpieczenie przed cichą awarią ma każdy klient);
         `second_caregiver` znika tylko bez bota Telegrama (`telegramAvailable` false).
-        Kroki opcjonalne (`second_caregiver`, `app`) można pominąć (`state` = skipped). `allDone` = wymagane ukończone, opcjonalne ukończone albo pominięte.
-        `visible` mówi, czy pigułka z postępem ma być w menu: false po ukryciu listy (`dismissedAt`) albo 3 dni po pierwszym „wszystko gotowe” (`completedAt`),
-        i wtedy nie wraca. Pierwszy odczyt stanu „wszystko gotowe” zapisuje `completedAt` (jedyny zapis tej trasy GET). Bez wiersza stanu lista jest widoczna.
+        Kroki opcjonalne (`second_caregiver`, `app`, `shifts`) można pominąć (`state` = skipped). `allDone` = wymagane ukończone, opcjonalne ukończone albo pominięte.
+        `visible` mówi, czy pigułka z postępem ma być w menu: false po ukryciu listy (`dismissedAt`), po potwierdzeniu komunikatu „wszystko gotowe” (`doneSeenAt`)
+        albo najpóźniej 3 dni po pierwszym „wszystko gotowe” (`completedAt`), i wtedy nie wraca sama (lista zostaje pod linkiem w sekcji Pomoc menu i na ekranie Start).
+        Pierwszy odczyt stanu „wszystko gotowe” zapisuje `completedAt` (jedyny zapis tej trasy GET). Bez wiersza stanu lista jest widoczna.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Onboarding' } } } }
@@ -2598,9 +2602,9 @@ paths:
       summary: Ukryj albo przywróć listę, pomiń albo przywróć krok opcjonalny, zgłoś instalację aplikacji
       description: |
         Pomijane są pola nieobecne; pusty obiekt = 422. `dismissed` true ukrywa listę (na koncie, nie na urządzeniu), false przywraca ją i czyści `completedAt`
-        (kolejne 3 dni widoczności liczą się od nowa). `skip.step` to `second_caregiver` albo `app`; `skipped` false przywraca krok. `appInstalled` true zgłasza przeglądarkę
-        w trybie standalone (jednorazowo, bez cofania). `doneSeen` true zapisuje, że komunikat „wszystko gotowe” został potwierdzony (`doneSeenAt`; jednorazowy, czyści go
-        tylko przywrócenie listy). Odpowiedź to pełny stan jak w GET. Audyt: `onboarding.updated` (bez danych zdrowotnych).
+        (kolejne 3 dni widoczności liczą się od nowa). `skip.step` to `second_caregiver`, `app` albo `shifts`; `skipped` false przywraca krok. `appInstalled` true zgłasza
+        przeglądarkę w trybie standalone (jednorazowo, bez cofania). `doneSeen` true zapisuje, że komunikat „wszystko gotowe” został potwierdzony (`doneSeenAt`; jednorazowy,
+        czyści go tylko przywrócenie listy) i od tej chwili pigułka znika z menu. Odpowiedź to pełny stan jak w GET. Audyt: `onboarding.updated` (bez danych zdrowotnych).
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
@@ -2629,6 +2633,45 @@ paths:
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  # ---- Powiadomienia push w przeglądarce (Web Push) ----
+  /v1/me/push-subscriptions:
+    put:
+      tags: [me]
+      summary: Zapisz subskrypcję push tej przeglądarki (urządzenia)
+      description: |
+        Przeglądarka subskrybuje push kluczem publicznym VAPID (`pushPublicKey` z `GET /v1/me/onboarding`) i oddaje endpoint oraz klucze szyfrowania
+        (`PushSubscription.toJSON()`). Idempotentne po `endpoint` (jedna przeglądarka = jedna subskrypcja): powtórka odświeża `last_seen_at`, endpoint z innego
+        konta przechodzi na to konto. Krok „Zainstaluj aplikację” w Pierwszych krokach jest gotowy, gdy konto ma choć jedną subskrypcję. Wysyłka alarmów tym
+        kanałem to osobne zadanie. 409 `push_not_configured`, gdy serwer nie ma `PUSH_VAPID_PUBLIC_KEY`. Audyt `push.subscribed` (bez endpointu).
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/PushSubscriptionInput' } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PushSubscriptions' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [me]
+      summary: Usuń subskrypcję push tej przeglądarki
+      description: Usuwa subskrypcję o podanym `endpoint` z tego konta (wylogowanie, cofnięta zgoda). Nieznany albo cudzy endpoint = 204 bez zmian. Audyt `push.unsubscribed`.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, additionalProperties: false, required: [endpoint], properties: { endpoint: { type: string, format: uri, maxLength: 2048 } } } } }
+      responses:
+        '204': { description: Usunięto albo nie było czego usuwać }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
 components:
@@ -2715,7 +2758,7 @@ components:
         status: { type: integer }
         code:
           type: string
-          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA, 403 `screen_not_entitled` = TA subskrypcja nie ma ekranu menu konta jako funkcji planu (`screen_<klucz>`, pole `feature` niesie klucz; sprawdzane przy każdym odczycie i zapisie danych ekranu). Leki i pomiary – 404 `medication_not_found`, `intake_not_found`, `measurement_not_found`; 409 `medication_archived`, `medication_in_use`, `too_many_medications`, `intake_duplicate`, `measurement_duplicate`; 422 `meds_at_out_of_range`, `meds_range_too_long`. 404 `mode_not_found` = nieznany albo cudzy tryb alarmów, 409 `mode_name_taken` (nazwa trybu zajęta), 409 `mode_limit_reached` (limit trybów osoby), 409 `mode_conflict` (równoległe włączenie innego trybu). 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). 502 `payment_provider_error` (dostawca płatności odrzucił żądanie albo był nieosiągalny, np. zły klucz Stripe; kod HTTP dostawcy nie jest przekazywany, szczegóły w logu serwera) – `POST /v1/checkout`, `/v1/me/renew`, `/v1/me/upgrade`, `/v1/me/cancel`. Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 422 `plus_yearly_only` / `price_not_purchasable`; 403 `aaps_build_not_entitled` (ta subskrypcja nie ma funkcji `aaps_build`; osoba z Plusem i Standardem buduje tylko dla Plusa) / `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu. Konsola admina – 404 `grant_not_found`; 422 `validation_failed` (PUT /v1/admin/settings/seats, gdy total < zajęte albo total > twardy sufit węzła `seats.max`; dotychczasowy kształt errors[0] (field=total, code=max albo min, message) zostaje; zmiana addytywna, przy przekroczeniu sufitu obok dochodzi pole `max`). Źródła danych – 422 `data_source_rejected` (producent odrzucił logowanie; powód w errors[].code – bad_credentials, terms, privacy_policy, verify_email, wrong_region, no_connection, locked), 429 `check_throttled` (Sprawdź ponownie częściej niż raz na minutę). Alarmy – 404 `recipient_not_found`, 429 `test_throttled` (test częściej niż raz na minutę), 503 `telegram_unavailable` (bot Telegrama nieskonfigurowany). Kody promocyjne – 422 `promo_invalid` (powód w errors[].code), 409 `promo_exists`, 404 `promo_not_found`. Pakiet szkolny – 404 `not_found` (nieznany / wyłączony link nauczycielki). Udostępnianie – 404 `not_found` (nieznany / odwołany / wygasły link), 404 `share_not_found`, 409 `share_limit_reached` (20 aktywnych linków), 401 `pin_required` / `pin_invalid` (z `triesLeft`), 429 `pin_locked` (5 złych PIN-ów, 15 min, `retryAfterSeconds`). Gotowość – 503 `not_ready` (GET /readyz, Postgres lub Redis nie odpowiada; stan w `checks`). Panel backupów hosta – 503 `backup_not_configured` (brak BACKUP_MANIFEST_PATH lub BACKUP_REQUESTS_DIR), 502 `backup_manifest_invalid` (manifest nieczytelny lub niezgodny ze schematem; treść pliku nie wraca w odpowiedzi ani w logu), 404 `backup_not_found`, 409 `last_ok_backup`, 429 `backup_run_too_soon` (nowe zlecenie uruchomienia częściej niż raz na 5 minut; może nieść `retryAfterSeconds`). 409 `stale_version` (PUT /v1/admin/settings/limits, niezgodna version; odpowiedź niesie aktualną version i nic nie zmienia). 409 `not_recurring` = zmiana metody płatności (`POST /v1/me/payment-method`) dla subskrypcji płaconej ręcznie.
+          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA, 403 `screen_not_entitled` = TA subskrypcja nie ma ekranu menu konta jako funkcji planu (`screen_<klucz>`, pole `feature` niesie klucz; sprawdzane przy każdym odczycie i zapisie danych ekranu). Leki i pomiary – 404 `medication_not_found`, `intake_not_found`, `measurement_not_found`; 409 `medication_archived`, `medication_in_use`, `too_many_medications`, `intake_duplicate`, `measurement_duplicate`; 422 `meds_at_out_of_range`, `meds_range_too_long`. 404 `mode_not_found` = nieznany albo cudzy tryb alarmów, 409 `mode_name_taken` (nazwa trybu zajęta), 409 `mode_limit_reached` (limit trybów osoby), 409 `mode_conflict` (równoległe włączenie innego trybu). 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). 502 `payment_provider_error` (dostawca płatności odrzucił żądanie albo był nieosiągalny, np. zły klucz Stripe; kod HTTP dostawcy nie jest przekazywany, szczegóły w logu serwera) – `POST /v1/checkout`, `/v1/me/renew`, `/v1/me/upgrade`, `/v1/me/cancel`. Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 422 `plus_yearly_only` / `price_not_purchasable`; 403 `aaps_build_not_entitled` (ta subskrypcja nie ma funkcji `aaps_build`; osoba z Plusem i Standardem buduje tylko dla Plusa) / `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu. Konsola admina – 404 `grant_not_found`; 422 `validation_failed` (PUT /v1/admin/settings/seats, gdy total < zajęte albo total > twardy sufit węzła `seats.max`; dotychczasowy kształt errors[0] (field=total, code=max albo min, message) zostaje; zmiana addytywna, przy przekroczeniu sufitu obok dochodzi pole `max`). Źródła danych – 422 `data_source_rejected` (producent odrzucił logowanie; powód w errors[].code – bad_credentials, terms, privacy_policy, verify_email, wrong_region, no_connection, locked), 429 `check_throttled` (Sprawdź ponownie częściej niż raz na minutę). Alarmy – 404 `recipient_not_found`, 429 `test_throttled` (test częściej niż raz na minutę), 503 `telegram_unavailable` (bot Telegrama nieskonfigurowany). Kody promocyjne – 422 `promo_invalid` (powód w errors[].code), 409 `promo_exists`, 404 `promo_not_found`. Pakiet szkolny – 404 `not_found` (nieznany / wyłączony link nauczycielki). Udostępnianie – 404 `not_found` (nieznany / odwołany / wygasły link), 404 `share_not_found`, 409 `share_limit_reached` (20 aktywnych linków), 401 `pin_required` / `pin_invalid` (z `triesLeft`), 429 `pin_locked` (5 złych PIN-ów, 15 min, `retryAfterSeconds`). Gotowość – 503 `not_ready` (GET /readyz, Postgres lub Redis nie odpowiada; stan w `checks`). Panel backupów hosta – 503 `backup_not_configured` (brak BACKUP_MANIFEST_PATH lub BACKUP_REQUESTS_DIR), 502 `backup_manifest_invalid` (manifest nieczytelny lub niezgodny ze schematem; treść pliku nie wraca w odpowiedzi ani w logu), 404 `backup_not_found`, 409 `last_ok_backup`, 429 `backup_run_too_soon` (nowe zlecenie uruchomienia częściej niż raz na 5 minut; może nieść `retryAfterSeconds`). 409 `stale_version` (PUT /v1/admin/settings/limits, niezgodna version; odpowiedź niesie aktualną version i nic nie zmienia). 409 `not_recurring` = zmiana metody płatności (`POST /v1/me/payment-method`) dla subskrypcji płaconej ręcznie. 409 `push_not_configured` = subskrypcja push (`PUT /v1/me/push-subscriptions`) na serwerze bez kluczy VAPID.
         detail: { type: string }
         instance: { type: string }
         errors:
@@ -5042,12 +5085,13 @@ components:
     OnboardingStep:
       type: object
       additionalProperties: false
-      required: [key, optional, state, people, next, channels, thresholdMin, recipients, pendingInvite, installed]
+      required: [key, optional, state, almost, people, next, channels, thresholdMin, recipients, pendingInvite, installed, pushDevices]
       description: Jeden krok listy. Pola, które nie dotyczą danego kroku, są null.
       properties:
-        key: { type: string, enum: [person, source, no_data_alarm, second_caregiver, app] }
-        optional: { type: boolean, description: 'true dla second_caregiver i app: można je pominąć i nie blokują stanu „wszystko gotowe”' }
+        key: { type: string, enum: [person, source, no_data_alarm, second_caregiver, app, shifts] }
+        optional: { type: boolean, description: 'true dla second_caregiver, app i shifts: można je pominąć i nie blokują stanu „wszystko gotowe”' }
         state: { type: string, enum: [done, todo, skipped] }
+        almost: { type: boolean, description: 'no_data_alarm: reguła włączona, ale bez żadnego odbiorcy („prawie gotowe – dodaj odbiorcę”); false dla reszty' }
         people:
           description: 'source i no_data_alarm: ile osób konta (z ekranem w planie) ma ten krok; reszta null'
           anyOf:
@@ -5068,26 +5112,28 @@ components:
                     - { type: 'null' }
                     - type: object
                       additionalProperties: false
-                      required: [configured, health, errorCode]
+                      required: [configured, health, errorCode, lastReadingAt]
                       properties:
                         configured: { type: boolean }
                         health: { type: string, enum: [ok, stale, waiting, error] }
                         errorCode: { type: [string, 'null'] }
+                        lastReadingAt: { type: [string, 'null'], format: date-time, description: 'ostatni odczyt tej osoby (starszy niż 24 h, inaczej krok byłby gotowy); null = nigdy' }
         channels:
           description: 'no_data_alarm: kanały, którymi alarm naprawdę dotrze (e-mail konta; Telegram tylko z co najmniej jednym włączonym odbiorcą); reszta null'
           anyOf:
             - { type: 'null' }
             - { type: object, additionalProperties: false, required: [email, telegram], properties: { email: { type: boolean }, telegram: { type: boolean } } }
         thresholdMin: { type: [integer, 'null'], minimum: 1, description: 'no_data_alarm: próg w minutach bez odczytu (osoby, której brakuje, albo pierwszej osoby); reszta null' }
-        recipients: { type: [integer, 'null'], minimum: 0, description: 'second_caregiver: liczba włączonych odbiorców konta na Telegramie' }
+        recipients: { type: [integer, 'null'], minimum: 0, description: 'second_caregiver i shifts: liczba włączonych odbiorców konta na Telegramie' }
         pendingInvite: { type: [boolean, 'null'], description: 'second_caregiver: istnieje ważne, jeszcze nieużyte zaproszenie (kod łączenia Telegrama)' }
         installed: { type: [boolean, 'null'], description: 'app: przeglądarka zgłosiła tryb standalone' }
+        pushDevices: { type: [integer, 'null'], minimum: 0, description: 'app: ile urządzeń konta ma subskrypcję push; null, gdy serwer nie ma kluczy VAPID (wtedy liczy się installed)' }
     Onboarding:
       type: object
       additionalProperties: false
-      required: [visible, dismissedAt, completedAt, doneSeenAt, allDone, done, total, telegramAvailable, steps]
+      required: [visible, dismissedAt, completedAt, doneSeenAt, allDone, done, total, telegramAvailable, pushPublicKey, steps]
       properties:
-        visible: { type: boolean, description: 'czy pigułka z postępem ma być w menu (false po ukryciu listy albo 3 dni po pierwszym „wszystko gotowe”)' }
+        visible: { type: boolean, description: 'czy pigułka z postępem ma być w menu (false po ukryciu listy, po potwierdzeniu „wszystko gotowe” albo 3 dni po pierwszym „wszystko gotowe”)' }
         dismissedAt: { type: [string, 'null'], format: date-time }
         completedAt: { type: [string, 'null'], format: date-time, description: pierwszy odczyt stanu „wszystko gotowe” }
         doneSeenAt: { type: [string, 'null'], format: date-time, description: 'właściciel potwierdził jednorazowy komunikat „wszystko gotowe” (potem front go nie pokazuje; przywrócenie listy czyści)' }
@@ -5095,6 +5141,7 @@ components:
         done: { type: integer, minimum: 0, description: kroki ukończone }
         total: { type: integer, minimum: 1, description: wszystkie widoczne kroki }
         telegramAvailable: { type: boolean }
+        pushPublicKey: { type: [string, 'null'], description: 'klucz publiczny VAPID (base64url) do subskrypcji push w przeglądarce; null = serwer nie ma kluczy, krok app liczy tryb standalone' }
         steps: { type: array, items: { $ref: '#/components/schemas/OnboardingStep' } }
     OnboardingInput:
       type: object
@@ -5107,7 +5154,30 @@ components:
           additionalProperties: false
           required: [step, skipped]
           properties:
-            step: { type: string, enum: [second_caregiver, app] }
+            step: { type: string, enum: [second_caregiver, app, shifts] }
             skipped: { type: boolean }
         appInstalled: { type: boolean, const: true, description: przeglądarka otworzyła aplikację w trybie standalone }
-        doneSeen: { type: boolean, const: true, description: 'komunikat „wszystko gotowe” został pokazany i potwierdzony (jednorazowo)' }
+        doneSeen: { type: boolean, const: true, description: 'komunikat „wszystko gotowe” został pokazany i potwierdzony (jednorazowo); od tej chwili pigułka znika z menu' }
+    # ---- Powiadomienia push w przeglądarce ----
+    PushSubscriptionInput:
+      type: object
+      additionalProperties: false
+      required: [endpoint, keys]
+      description: To, co oddaje `PushSubscription.toJSON()` przeglądarki, plus opcjonalna etykieta urządzenia.
+      properties:
+        endpoint: { type: string, format: uri, maxLength: 2048, description: adres u dostawcy push (https) }
+        keys:
+          type: object
+          additionalProperties: false
+          required: [p256dh, auth]
+          properties:
+            p256dh: { type: string, minLength: 1, maxLength: 512, description: klucz publiczny klienta (base64url) }
+            auth: { type: string, minLength: 1, maxLength: 512, description: sekret uwierzytelnienia (base64url) }
+        expirationTime: { type: [number, 'null'], description: 'z PushSubscription.toJSON(); przyjmowane, nie zapisywane' }
+        device: { type: string, maxLength: 80, description: 'etykieta urządzenia (np. „Chrome na Androidzie”), bez pełnego User-Agenta' }
+    PushSubscriptions:
+      type: object
+      additionalProperties: false
+      required: [devices]
+      properties:
+        devices: { type: integer, minimum: 0, description: ile urządzeń konta ma subskrypcję push }

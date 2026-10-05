@@ -14,8 +14,8 @@ import { tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
 
 /**
- * Side menu of the customer account – 1:1 the "Moje konto v4" mock-up: the "First steps" card on top, five groups,
- * Help and Sign out at the bottom. Screens that do not work yet open a preview (/dashboard/:screen) and are greyed
+ * Side menu of the customer account – 1:1 the "Moje konto v4" mock-up: the "First steps" card on top (until the list is finished or
+ * hidden; then a "Show first steps" link under Help brings it back), five groups, Help and Sign out at the bottom. Screens that do not work yet open a preview (/dashboard/:screen) and are greyed
  * with a clock icon ("soon"). A screen missing from the subscription snapshot stays in the menu, greyed, with the
  * name of the lowest plan that includes it. Nothing here decides which plan that is.
  */
@@ -77,9 +77,7 @@ function NavBody({ current, me, idPrefix }: { current: string; me?: MeDto | null
             <span className="block h-full bg-[#7FDCB5]" style={{ width: `${steps ? (steps.done / Math.max(1, steps.total)) * 100 : 0}%` }} />
           </span>
         </Link>
-      ) : (
-        <ShowFirstStepsLink variant="nav" />
-      )}
+      ) : null}
       {NAV_GROUPS.map(({ g, items }) => (
         <div key={g} className="flex flex-col">
           {/* a group label, not a heading: the page keeps its own <h1> first */}
@@ -142,6 +140,8 @@ function NavBody({ current, me, idPrefix }: { current: string; me?: MeDto | null
       ))}
       <div className="mt-4 flex flex-col gap-0.5 border-t border-border pt-3">
         <a href={`mailto:${config.supportEmail}`} className={cn(row, 'text-muted hover:bg-surface2 hover:text-foreground')}>{t('an_help')}</a>
+        {/* the way back to a hidden or finished list lives under Help, where the owner looks for it later */}
+        {!pill ? <ShowFirstStepsLink variant="nav" /> : null}
         <button type="button" onClick={() => void doSignOut()} title={t('signout_hint')} data-testid="account-signout" className={cn(row, 'w-full text-left text-muted hover:bg-surface2 hover:text-accent')}>
           {t('signout')}
         </button>

@@ -1475,6 +1475,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS measurements_dedupe_uq ON measurements (subscr
 -- DROP TABLE IF EXISTS med_intakes;
 -- DROP TABLE IF EXISTS medications;
 
+
 -- ===== 033_modes.sql =====
 -- Tryby (Opieka › Tryby): zestawy progów alarmów cukru osoby na czas sportu, choroby albo nocy.
 -- Tryb zmienia WYŁĄCZNIE: próg „niski cukier” (low), próg „wysoki cukier” (high) i długość drzemki tych dwóch alarmów.
@@ -1532,6 +1533,7 @@ ALTER TABLE alert_log ADD COLUMN IF NOT EXISTS mode_snooze_min smallint;
 -- DROP TABLE IF EXISTS alert_mode_activations;
 -- DROP TABLE IF EXISTS alert_modes;
 
+
 -- ===== 035_payment_invoice_links.sql =====
 -- Linki do faktury Stripe przy płatności (historia płatności klienta, kolumna „Faktura”).
 -- invoice_url: strona faktury hostowana przez Stripe (hosted_invoice_url ze zdarzenia invoice.paid). invoice_pdf_url: bezpośredni PDF tej faktury.
@@ -1552,6 +1554,7 @@ ALTER TABLE payments ADD CONSTRAINT payments_invoice_pdf_url_https
 -- ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_invoice_url_https;
 -- ALTER TABLE payments DROP COLUMN IF EXISTS invoice_pdf_url;
 -- ALTER TABLE payments DROP COLUMN IF EXISTS invoice_url;
+
 
 -- ===== 036_onboarding.sql =====
 -- Pierwsze kroki (lista startowa konta): ukrycie listy, chwila ukończenia, pominięte kroki opcjonalne i zgłoszenie
@@ -1576,4 +1579,26 @@ CREATE TABLE IF NOT EXISTS onboarding_state (
 
 -- down:
 -- DROP TABLE IF EXISTS onboarding_state;
+
+
+-- ===== 037_push_subscriptions.sql =====
+-- Powiadomienia push w przeglądarce (Web Push): subskrypcje urządzeń konta. Pierwsze kroki › „Zainstaluj aplikację” jest gotowe,
+-- gdy konto ma choć jedną subskrypcję (P3). Wysyłka alarmów tym kanałem to osobne zadanie (klucze VAPID: PUSH_VAPID_PUBLIC_KEY,
+-- PUSH_VAPID_PRIVATE_KEY, PUSH_VAPID_SUBJECT); tu zapisujemy tylko to, co odda przeglądarka (endpoint i klucze szyfrowania).
+-- endpoint jest unikalny globalnie (jedna przeglądarka = jedna subskrypcja); ponowna rejestracja z innego konta przepisuje właściciela.
+-- Bez danych zdrowotnych ani osobowych poza account_id i skrótem User-Agent (do etykiety urządzenia). Znika razem z kontem.
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id    uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  endpoint      text NOT NULL UNIQUE,
+  p256dh        text NOT NULL,
+  auth          text NOT NULL,
+  user_agent    text,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  last_seen_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS push_subscriptions_account_idx ON push_subscriptions (account_id);
+
+-- down:
+-- DROP TABLE IF EXISTS push_subscriptions;
 

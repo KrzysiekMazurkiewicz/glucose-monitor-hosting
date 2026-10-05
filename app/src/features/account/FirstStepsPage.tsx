@@ -18,14 +18,26 @@ import { firstStepsNavText } from './firstStepsNavText';
 import { firstStepsText, type FirstStepsText } from './firstStepsText';
 import { personName } from './live/model';
 import { fill } from './live/text';
+import { useNow } from './live/hooks';
 import { InstallDialog } from './onboarding/InstallDialog';
 import { InvitePanel } from './onboarding/InvitePanel';
 import { useOnboarding } from './onboarding/useOnboarding';
 
+/** "X ago" for the last reading of a person whose readings stopped (same wording as Źródła danych) */
+function agoText(iso: string, now: number, F: FirstStepsText): string {
+  const m = Math.max(0, Math.round((now - Date.parse(iso)) / 60_000));
+  if (m < 1) return F.source.ago.now;
+  if (m < 60) return fill(F.source.ago.min, { n: m });
+  if (m < 48 * 60) return fill(F.source.ago.h, { n: Math.round(m / 60) });
+  return fill(F.source.ago.d, { n: Math.round(m / 1440) });
+}
+
 /*
- * `/dashboard/steps` – "Pierwsze kroki". Every step is computed by the server from real data (GET /v1/me/onboarding): a person exists,
- * readings arrive, the "no data" alarm will reach someone, at least two people receive alarms on Telegram, the app was opened from
- * the home screen. Optional steps can be skipped; the whole list can be collapsed and hidden from the menu (and brought back).
+ * `/dashboard/steps` – "Pierwsze kroki". Every step is computed by the server from real data (GET /v1/me/onboarding, P3): a person exists,
+ * a reading arrived in the last 24 h, the "no data" alarm is on AND reaches a recipient ("almost done" when it is on but reaches nobody),
+ * at least two people receive alarms on Telegram, push notifications work on a device (or the app was opened from the home screen when the
+ * server has no push keys), the on-call schedule is on (family plans). Every step has a button to the place where it is done; nothing is
+ * "coming soon". Optional steps can be skipped; the whole list can be collapsed and hidden from the menu (the way back sits under Help).
  */
 
 const DAY = 86_400_000;
@@ -83,12 +95,13 @@ function Mark({ state, n, F }: { state: OnboardingStepDto['state']; n: number; F
 function StepRow({ step, n, F, title, body, actions, panel }: { step: OnboardingStepDto; n: number; F: FirstStepsText; title: string; body: ReactNode; actions?: ReactNode; panel?: ReactNode }) {
   const quiet = step.state !== 'todo';
   return (
-    <li data-testid={`first-step-${step.key}`} data-state={step.state} className="border-b border-border last:border-0">
+    <li data-testid={`first-step-${step.key}`} data-state={step.state} data-almost={step.almost ? 'true' : undefined} className="border-b border-border last:border-0">
       <div className="grid grid-cols-[30px_minmax(0,1fr)] items-start gap-x-4 gap-y-3 px-[22px] py-[18px] sm:grid-cols-[30px_minmax(0,1fr)_auto]">
         <Mark state={step.state} n={n} F={F} />
         <div className="flex min-w-0 flex-col gap-0.5 pt-[3px]">
           <span className="flex flex-wrap items-center gap-2 text-[0.95rem] font-bold">
             <span className={cn(quiet && 'text-muted', step.state === 'done' && 'line-through')}>{title}</span>
+            {step.almost && step.state === 'todo' ? <span className="rounded-full bg-warn-bg px-2 py-px text-[0.65rem] font-bold uppercase tracking-[0.04em] text-foreground" data-testid="first-step-almost">{F.alarm.almostBadge}</span> : null}
             {step.optional && step.state === 'todo' ? <span className="rounded-full border border-border px-2 py-px text-[0.65rem] font-bold uppercase tracking-[0.04em] text-muted">{F.optional}</span> : null}
             {step.state === 'skipped' ? <span className="rounded-full border border-border px-2 py-px text-[0.65rem] font-bold uppercase tracking-[0.04em] text-muted">{F.skipped}</span> : null}
           </span>
@@ -113,6 +126,9 @@ function FirstStepsBody({ me }: { me: MeDto | null | undefined }) {
   /** recipients the account had when the invite panel opened; null = closed */
   const [invite, setInvite] = useState<number | null>(null);
   const [installOpen, setInstallOpen] = useState(false);
+  const [pushNote, setPushNote] = useState<string | null>(null);
+  /** "last reading X ago" ticks every half minute, like Źródła danych */
+  const now = useNow(30_000);
   const st = ob.state;
 
   const heading = (
@@ -137,13 +153,13 @@ function FirstStepsBody({ me }: { me: MeDto | null | undefined }) {
     );
   }
 
-  const stepName = (key: OnboardingStepKey): string => ({ person: F.person.h, source: F.source.h, no_data_alarm: F.alarm.h, second_caregiver: F.caregiver.h, app: F.app.h })[key];
+  const stepName = (key: OnboardingStepKey): string => ({ person: F.person.h, source: F.source.h, no_data_alarm: F.alarm.h, second_caregiver: F.caregiver.h, app: F.app.h, shifts: F.shifts.h })[key];
   const names = (me?.instances ?? (me?.instance ? [{ instance: me.instance }] : [])).map((x) => x.instance?.subdomain).filter((x): x is string => !!x).map(personName);
   const people = names.length ? new Intl.ListFormat(lang, { type: 'conjunction' }).format(names) : '';
   const pillLeaves = st.completedAt ? formatDate(new Date(Date.parse(st.completedAt) + 3 * DAY), lang) : '';
 
   async function skip(step: OnboardingStepDto, skipped: boolean) {
-    if (step.key !== 'second_caregiver' && step.key !== 'app') return;
+    if (step.key !== 'second_caregiver' && step.key !== 'app' && step.key !== 'shifts') return;
     const next = await ob.update({ skip: { step: step.key, skipped } });
     if (next) toast(fill(skipped ? F.skippedToast : F.restoredToast, { step: stepName(step.key) }));
     if (skipped && step.key === 'second_caregiver') setInvite(null);
@@ -159,6 +175,13 @@ function FirstStepsBody({ me }: { me: MeDto | null | undefined }) {
   async function turnOnAlarm() {
     const next = await ob.enableAlarm();
     if (next) toast(F.alarm.enabledToast);
+  }
+  /** push on this device: the server state refreshes on success; the other outcomes are explained under the step */
+  async function turnOnPush() {
+    setPushNote(null);
+    const outcome = await ob.enablePush();
+    if (outcome === 'ok') toast(F.app.pushToast);
+    else setPushNote(outcome === 'denied' ? F.app.pushDenied : outcome === 'unsupported' ? F.app.pushUnsupported : F.app.pushFailed);
   }
 
   const skipButton = (step: OnboardingStepDto) =>
@@ -185,11 +208,13 @@ function FirstStepsBody({ me }: { me: MeDto | null | undefined }) {
     if (step.key === 'source') {
       const S = F.source;
       const health = next?.source?.health;
-      const base = health === 'error' ? S.error : next?.source?.configured ? S.waiting : S.p;
+      const last = next?.source?.lastReadingAt ?? null;
+      // the last reading is older than 24 h: say when it was, instead of "waiting for the first reading"
+      const base = health === 'error' ? S.error : last ? fill(S.stale, { ago: agoText(last, now, F) }) : next?.source?.configured ? S.waiting : S.p;
       const body = step.state === 'done'
         ? many ? fill(S.doneMany, { total: p!.total }) : S.done
         : [base, many && next ? fill(S.many, { done: p!.done, total: p!.total, name: personName(next.subdomain) }) : ''].filter(Boolean).join(' ');
-      const cta = health === 'error' ? S.ctaError : next?.source?.configured ? S.ctaWaiting : S.cta;
+      const cta = health === 'error' ? S.ctaError : last || next?.source?.configured ? S.ctaWaiting : S.cta;
       return (
         <StepRow key={step.key} step={step} n={n} F={F} title={title} body={body}
           actions={step.state === 'todo' && next ? (
@@ -204,11 +229,15 @@ function FirstStepsBody({ me }: { me: MeDto | null | undefined }) {
       const ch = step.channels;
       const body = step.state === 'done'
         ? fill(ch?.email && ch.telegram ? A.doneBoth : ch?.telegram ? A.doneTelegram : A.doneEmail, { n: n20 })
-        : many && next ? fill(A.many, { done: p!.done, total: p!.total, name: personName(next.subdomain), n: n20 }) : p && p.total ? fill(A.todo, { n: n20 }) : A.p;
+        : step.almost ? [A.almost, many && next ? fill(A.many, { done: p!.done, total: p!.total, name: personName(next.subdomain), n: n20 }) : ''].filter(Boolean).join(' ')
+          : many && next ? fill(A.many, { done: p!.done, total: p!.total, name: personName(next.subdomain), n: n20 }) : p && p.total ? fill(A.todo, { n: n20 }) : A.p;
       return (
         <StepRow key={step.key} step={step} n={n} F={F} title={title} body={body}
           actions={step.state === 'todo' ? (
-            p && p.total > 0 ? <Button size="sm" disabled={ob.busy} onClick={() => void turnOnAlarm()} aria-label={A.ctaFor} data-testid="first-step-alarm-on">{ob.busy ? A.busy : A.cta}</Button> : null
+            step.almost ? (
+              // the rule is on, nobody would get it: the fix is a recipient (e-mail or Telegram), set in Notifications
+              <Link to="/dashboard/alerts" className={cn(buttonVariants({ size: 'sm' }), 'no-underline')} data-testid="first-step-alarm-recipient">{A.ctaAlmost}</Link>
+            ) : p && p.total > 0 ? <Button size="sm" disabled={ob.busy} onClick={() => void turnOnAlarm()} aria-label={A.ctaFor} data-testid="first-step-alarm-on">{ob.busy ? A.busy : A.cta}</Button> : null
           ) : (
             <Link to="/dashboard/alerts" className={cn(buttonVariants({ size: 'sm', variant: 'ghost' }), 'no-underline')}>{A.change}</Link>
           )} />
@@ -234,11 +263,38 @@ function FirstStepsBody({ me }: { me: MeDto | null | undefined }) {
       );
     }
 
+    if (step.key === 'shifts') {
+      const H = F.shifts;
+      const count = step.recipients ?? 0;
+      const body = step.state === 'done' ? H.done : [H.p, count < 2 ? fill(H.needTwo, { n: count }) : ''].filter(Boolean).join(' ');
+      return (
+        <StepRow key={step.key} step={step} n={n} F={F} title={title} body={body}
+          actions={
+            <>
+              <Link to="/dashboard/shifts" className={cn(buttonVariants({ size: 'sm', variant: step.state === 'todo' ? 'primary' : 'ghost' }), 'no-underline')} data-testid="first-step-shifts-cta">{step.state === 'done' ? H.change : H.cta}</Link>
+              {skipButton(step)}
+            </>
+          } />
+      );
+    }
+
+    // app: push notifications on a device (the server has VAPID keys), otherwise the home-screen app reported by the browser
+    const push = st.pushPublicKey !== null;
+    const devices = step.pushDevices ?? 0;
+    const appBody = step.state === 'done'
+      ? push ? (devices === 1 ? F.app.pushDoneOne : fill(F.app.pushDoneMany, { n: devices })) : F.app.done
+      : push ? F.app.push : F.app.p;
     return (
-      <StepRow key={step.key} step={step} n={n} F={F} title={title} body={step.state === 'done' ? F.app.done : F.app.p}
+      <StepRow key={step.key} step={step} n={n} F={F} title={title}
+        body={<>{appBody}{pushNote ? <span role="alert" className="mt-1 block text-foreground" data-testid="first-step-push-note">{pushNote}</span> : null}</>}
         actions={
           <>
-            {step.state === 'todo' ? <Button size="sm" onClick={() => setInstallOpen(true)} data-testid="first-step-install">{F.app.cta}</Button> : null}
+            {push && step.state !== 'skipped' ? (
+              <Button size="sm" variant={step.state === 'done' ? 'ghost' : 'primary'} disabled={ob.busy} onClick={() => void turnOnPush()} data-testid="first-step-push">
+                {ob.busy ? F.app.pushBusy : step.state === 'done' ? F.app.pushMore : F.app.pushCta}
+              </Button>
+            ) : null}
+            {step.state === 'todo' ? <Button size="sm" variant={push ? 'secondary' : 'primary'} onClick={() => setInstallOpen(true)} data-testid="first-step-install">{F.app.cta}</Button> : null}
             {skipButton(step)}
           </>
         } />
@@ -301,7 +357,7 @@ function FirstStepsBody({ me }: { me: MeDto | null | undefined }) {
       <ol id={listId} hidden={collapsed} aria-label={F.listLabel} data-testid="first-steps-list" className="m-0 flex list-none flex-col rounded-xl border border-border bg-surface p-0">
         {rows}
       </ol>
-      <InstallDialog open={installOpen} onOpenChange={setInstallOpen} />
+      <InstallDialog open={installOpen} onOpenChange={setInstallOpen} push={st.pushPublicKey !== null} />
     </div>
   );
 }

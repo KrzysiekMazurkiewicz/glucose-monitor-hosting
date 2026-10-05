@@ -2,15 +2,19 @@ import type { OnboardingDto, OnboardingInput, OnboardingSkippable, OnboardingSte
 import { RULE_DEFS } from './alerts';
 
 /*
- * Pierwsze kroki w atrapie: te same reguły co backend/src/services/onboarding.ts (stan wyliczany z prawdziwych danych atrapy,
- * ekran źródeł spoza planu ukrywa krok, a alarm „brak danych” i drugi opiekun nie zależą od planu, „wszystko gotowe” zapisuje chwilę ukończenia,
- * pigułka znika 3 dni później).
+ * Pierwsze kroki w atrapie: te same reguły co backend/src/services/onboarding.ts (P3): stan wyliczany z prawdziwych danych atrapy,
+ * źródło = odczyt z ostatnich 24 h, alarm = włączony i z odbiorcą (włączony bez odbiorcy = „prawie gotowe”), aplikacja = subskrypcja push
+ * (bez klucza VAPID: tryb standalone), dyżury = grafik włączony (krok tylko z ekranem Dyżurów w planie i botem Telegrama); ekran źródeł spoza
+ * planu ukrywa krok, alarm „brak danych” i drugi opiekun nie zależą od planu; „wszystko gotowe” zapisuje chwilę ukończenia, pigułka znika z menu
+ * po potwierdzeniu komunikatu albo najpóźniej 3 dni później.
  */
 
 const DAY = 86_400_000;
-/** tyle dni po ukończeniu pigułka znika z menu (lista zostaje dostępna linkiem) */
+/** tyle dni po ukończeniu pigułka znika z menu najpóźniej (lista zostaje dostępna linkiem) */
 export const PILL_DAYS_AFTER_DONE = 3;
-const SKIPPABLE: readonly OnboardingSkippable[] = ['second_caregiver', 'app'];
+/** odczyt nie starszy niż tyle = „odczyty płyną” */
+export const FRESH_READING_HOURS = 24;
+const SKIPPABLE: readonly OnboardingSkippable[] = ['second_caregiver', 'app', 'shifts'];
 
 export interface MockOnboarding {
   dismissedAt: string | null;
@@ -27,8 +31,10 @@ export interface PersonFacts {
   subdomain: string;
   /** the plan has the Źródła danych screen (the no-data alarm and the second caregiver do not depend on the plan) */
   screenSources: boolean;
-  /** at least one reading arrived */
-  hasReading: boolean;
+  /** the plan has the Dyżury screen (the on-call step is shown for such a person) */
+  screenShifts: boolean;
+  /** the last reading of this person (ISO), null = none yet */
+  lastReadingAt: string | null;
   source: { configured: boolean; health: 'ok' | 'stale' | 'waiting' | 'error'; errorCode: string | null };
   noData: { enabled: boolean; telegram: boolean; email: boolean; threshold: number };
 }
@@ -39,15 +45,23 @@ export interface Facts {
   recipients: number;
   pendingInvite: boolean;
   telegramAvailable: boolean;
+  /** the on-call schedule of the account is on */
+  shiftsEnabled: boolean;
+  /** VAPID public key of the server (null = push unavailable, the app step counts the standalone mode) and the account's push devices */
+  pushPublicKey: string | null;
+  pushDevices: number;
   now: number;
 }
 
-/** alarm „brak danych” dotrze: reguła włączona i jest kanał (e-mail konta zawsze istnieje, Telegram wymaga odbiorcy) */
-export function noDataReaches(n: PersonFacts['noData'], recipients: number): { ok: boolean; email: boolean; telegram: boolean } {
+/** alarm „brak danych” dotrze: reguła włączona i jest odbiorca na którymś kanale (e-mail konta zawsze istnieje, Telegram wymaga odbiorcy) */
+export function noDataReaches(n: PersonFacts['noData'], recipients: number): { ok: boolean; enabled: boolean; email: boolean; telegram: boolean } {
   const email = n.enabled && n.email;
   const telegram = n.enabled && n.telegram && recipients > 0;
-  return { ok: email || telegram, email, telegram };
+  return { ok: email || telegram, enabled: n.enabled, email, telegram };
 }
+
+/** „odczyty płyną”: ostatni odczyt nie starszy niż FRESH_READING_HOURS */
+export const freshReading = (p: PersonFacts, now: number): boolean => !!p.lastReadingAt && now - Date.parse(p.lastReadingAt) <= FRESH_READING_HOURS * 3_600_000;
 
 const clamp = (v: number) => Math.min(RULE_DEFS.no_data.max, Math.max(RULE_DEFS.no_data.min, v));
 
@@ -57,17 +71,18 @@ export function computeOnboarding(st: MockOnboarding, f: Facts): { view: Onboard
   const skipped = new Set(st.skipped);
   const steps: OnboardingStepDto[] = [];
   const base = (key: OnboardingStepKey, optional: boolean, state: OnboardingStepDto['state']): OnboardingStepDto => ({
-    key, optional, state, people: null, next: null, channels: null, thresholdMin: null, recipients: null, pendingInvite: null, installed: null,
+    key, optional, state, almost: false, people: null, next: null, channels: null, thresholdMin: null, recipients: null, pendingInvite: null, installed: null, pushDevices: null,
   });
+  const optionalState = (key: OnboardingSkippable, done: boolean): OnboardingStepDto['state'] => (done ? 'done' : skipped.has(key) ? 'skipped' : 'todo');
 
   steps.push(base('person', false, none ? 'todo' : 'done'));
 
   const forSources = f.persons.filter((p) => p.screenSources);
   if (none || forSources.length) {
-    const missing = forSources.filter((p) => !p.hasReading);
+    const missing = forSources.filter((p) => !freshReading(p, f.now));
     const step = base('source', false, !none && !missing.length ? 'done' : 'todo');
     step.people = { done: forSources.length - missing.length, total: forSources.length };
-    if (missing[0]) step.next = { subscriptionId: missing[0].subscriptionId, subdomain: missing[0].subdomain, source: missing[0].source };
+    if (missing[0]) step.next = { subscriptionId: missing[0].subscriptionId, subdomain: missing[0].subdomain, source: { ...missing[0].source, lastReadingAt: missing[0].lastReadingAt } };
     steps.push(step);
   }
 
@@ -77,25 +92,35 @@ export function computeOnboarding(st: MockOnboarding, f: Facts): { view: Onboard
   step.people = { done: verdicts.length - missing.length, total: verdicts.length };
   step.channels = { email: verdicts.some((x) => x.v.email), telegram: verdicts.some((x) => x.v.telegram) };
   step.thresholdMin = clamp((missing[0] ?? verdicts[0])?.p.noData.threshold ?? RULE_DEFS.no_data.threshold);
+  step.almost = missing.length > 0 && missing.every((x) => x.v.enabled);
   if (missing[0]) step.next = { subscriptionId: missing[0].p.subscriptionId, subdomain: missing[0].p.subdomain, source: null };
   steps.push(step);
 
   if (f.telegramAvailable) {
-    const step = base('second_caregiver', true, f.recipients >= 2 ? 'done' : skipped.has('second_caregiver') ? 'skipped' : 'todo');
+    const step = base('second_caregiver', true, optionalState('second_caregiver', f.recipients >= 2));
     step.recipients = f.recipients;
     step.pendingInvite = f.pendingInvite;
     steps.push(step);
   }
 
   const installed = !!st.appInstalledAt;
-  const app = base('app', true, installed ? 'done' : skipped.has('app') ? 'skipped' : 'todo');
+  const push = f.pushPublicKey !== null;
+  const app = base('app', true, optionalState('app', push ? f.pushDevices > 0 : installed));
   app.installed = installed;
+  app.pushDevices = push ? f.pushDevices : null;
   steps.push(app);
+
+  if (f.telegramAvailable && f.persons.some((p) => p.screenShifts)) {
+    const step = base('shifts', true, optionalState('shifts', f.shiftsEnabled));
+    step.recipients = f.recipients;
+    steps.push(step);
+  }
 
   const done = steps.filter((s) => s.state === 'done').length;
   const allDone = steps.every((s) => s.state === 'done' || (s.optional && s.state === 'skipped'));
   const completedAt = st.completedAt ?? (allDone ? new Date(f.now).toISOString() : null);
-  const expired = !!completedAt && f.now >= Date.parse(completedAt) + PILL_DAYS_AFTER_DONE * DAY;
+  // after "all done" the list leaves the menu: once the message is confirmed, or 3 days later at the latest; it does not come back on its own
+  const expired = !!completedAt && (!!st.doneSeenAt || f.now >= Date.parse(completedAt) + PILL_DAYS_AFTER_DONE * DAY);
   return {
     completedAt,
     view: {
@@ -107,6 +132,7 @@ export function computeOnboarding(st: MockOnboarding, f: Facts): { view: Onboard
       done,
       total: steps.length,
       telegramAvailable: f.telegramAvailable,
+      pushPublicKey: f.pushPublicKey,
       steps,
     },
   };

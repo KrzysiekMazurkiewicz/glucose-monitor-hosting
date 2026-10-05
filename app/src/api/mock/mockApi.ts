@@ -113,6 +113,8 @@ import type {
   AlertsDto,
   OnboardingDto,
   OnboardingInput,
+  PushSubscriptionInput,
+  PushSubscriptionsDto,
   PromoCodeCreate,
   PromoCodeDto,
   PromoQuoteDto,
@@ -143,6 +145,9 @@ import type {
 } from '../types';
 import { emptyAlerts, personAlerts, RULE_DEFS } from './alerts';
 import { applyOnboardingInput, computeOnboarding, emptyOnboarding, noDataReaches, type Facts, type PersonFacts } from './onboarding';
+
+/** the demo server's VAPID public key (a sample value, no private key anywhere): the browser can subscribe to push against the mock */
+export const MOCK_VAPID_PUBLIC_KEY = 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM';
 
 import { MODE_LIMITS, emptyModes, endOpen, modesView, resolveEnd, validateModeInput } from './modes';
 import { DEFAULT_LIFE, gearView, SUPPLY_ITEMS, type MockSupplies } from './gear';
@@ -2136,7 +2141,8 @@ export class MockApi implements GlucoApi {
         subscriptionId: s.subscription.id,
         subdomain: s.instance!.subdomain,
         screenSources: screen('screen_sources'),
-        hasReading: !!src.lastReadingAt,
+        screenShifts: screen('screen_shifts'),
+        lastReadingAt: src.lastReadingAt,
         source: { configured: src.configured, health: src.health, errorCode: src.errorCode ?? null },
         noData: { enabled: rule.enabled, telegram: rule.telegram, email: rule.email, threshold: rule.threshold },
       };
@@ -2146,6 +2152,9 @@ export class MockApi implements GlucoApi {
       recipients: a.recipients.filter((r) => r.enabled).length,
       pendingInvite: !!a.pendingLink,
       telegramAvailable: a.telegram !== false,
+      shiftsEnabled: !!this.db.shifts?.enabled,
+      pushPublicKey: this.db.pushOff ? null : MOCK_VAPID_PUBLIC_KEY,
+      pushDevices: (this.db.push ?? []).length,
       now: Date.now(),
     };
   }
@@ -2194,6 +2203,31 @@ export class MockApi implements GlucoApi {
     }
     this.persist(this.db);
     return structuredClone(this.onboardingView());
+  }
+
+  /* ------------------------------------------------------- Powiadomienia push */
+
+  async savePushSubscription(body: PushSubscriptionInput): Promise<PushSubscriptionsDto> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    if (this.db.pushOff) fail('push_not_configured', 409, 'Web Push is not configured on this server');
+    if (!/^https:\/\//.test(body.endpoint) || !body.keys?.p256dh || !body.keys?.auth) fail('validation_error', 422, 'Request validation failed', { errors: [{ field: 'endpoint', code: 'invalid', message: 'endpoint must be https and keys present' }] });
+    const list = (this.db.push ??= []);
+    const i = list.findIndex((x) => x.endpoint === body.endpoint);
+    const row = { endpoint: body.endpoint, device: body.device ?? null, createdAt: i >= 0 ? list[i]!.createdAt : new Date().toISOString() };
+    if (i >= 0) list[i] = row;
+    else list.push(row);
+    this.persist(this.db);
+    return { devices: list.length };
+  }
+
+  async deletePushSubscription(endpoint: string): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    this.db.push = (this.db.push ?? []).filter((x) => x.endpoint !== endpoint);
+    this.persist(this.db);
   }
 
   /* ------------------------------------------------------- Sprzęt i zapasy */

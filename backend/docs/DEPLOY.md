@@ -24,6 +24,7 @@ Pakiet `deploy/staging/` (nginx + backend na fake'ach, HTTP, `NODE_ENV=productio
   `SESSION_BEARER_ENABLED=true` w production daje tylko ostrzeżenie w logu. Staging na fake'ach (`ALLOW_FAKES_IN_PRODUCTION`) podlega regułom cookie i backupu.
 - `APP_URL` = origin frontu (linki w mailach i powroty ze Stripe); front wymaga fallbacku SPA (`/payment/return`, `/auth/verify`) – patrz `app/DEPLOY.md`.
 - Stripe/Redis/Mongo/Docker/S3: zmienne w `.env.example`; nic z tego nie było uruchamiane na prawdziwych usługach (README → „Czego nie zweryfikowano”).
+- **Powiadomienia push w przeglądarce (P3, Pierwsze kroki › „Zainstaluj aplikację”)**: `PUSH_VAPID_PUBLIC_KEY`, `PUSH_VAPID_PRIVATE_KEY`, `PUSH_VAPID_SUBJECT` (`npx web-push generate-vapid-keys`; nadawca `mailto:` albo `https://`). Klucz publiczny idzie do frontu (`GET /v1/me/onboarding` → `pushPublicKey`), subskrypcje urządzeń zapisuje `PUT /v1/me/push-subscriptions`. Puste = kanał niedostępny, krok liczy tryb standalone. Wysyłka alarmów tym kanałem to osobne zadanie. Front: `app/public/sw.js` (tylko push, bez cache offline), nginx `location = /sw.js` (no-cache).
 
 
 ## Proxy, limit żądań i logi (po raporcie QA v3)
