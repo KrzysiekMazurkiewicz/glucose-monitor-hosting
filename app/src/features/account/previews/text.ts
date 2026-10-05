@@ -79,11 +79,6 @@ const pl = {
     questions: ['Czy zmienić przelicznik na śniadanie?', 'Jak postępować przy WF dwa razy w tygodniu?'],
     addQuestion: '+ Dodaj pytanie',
   },
-  },
-  modes: {
-    title: 'Tryby',
-    list: [['Dzień choroby', 'Czulsze alarmy (niski poniżej 80, wysoki powyżej 200), przypomnienie o pomiarze ketonów co 2 godziny i notatki o temperaturze. Wyłącza się sam po 3 dniach.', '0'], ['Nastolatek', 'Nastolatek sam wybiera, co rodzic widzi w czasie wyjścia. Bez ocen i komentarzy do wyników.', '1'], ['Tryb seniora', 'Duża czcionka i jeden ekran z cukrem. Działa z Alexą: „Alexa, jaki cukier ma mama?”.', '0'], ['Cykl miesiączkowy', 'Fazy cyklu jako warstwa na wykresach Dziś i Raporty.', '0'], ['Tryb nocny', 'Czarny ekran i czerwony tekst w aplikacji między 22:00 a 7:00.', '1']],
-  },
   integrations: {
     title: 'Integracje',
     list: [['Philips Hue', 'Lampa w sypialni zmienia kolor przy niskim cukrze.', 'Połącz'], ['Home Assistant', 'Cukier jako czujnik w automatyzacjach domu.', 'Połącz'], ['Amazon Alexa', '„Alexa, jaki cukier ma mama?”', 'Połącz'], ['Tidepool', 'Wysyłka danych do konta Tidepool poradni.', 'Połącz'], ['Glooko', 'Wysyłka danych do konta Glooko poradni.', 'Połącz'], ['Garmin', 'Tarcza zegarka z aktualnym cukrem.', 'Instrukcja'], ['Telefon z komunikatem', 'Automatyczne połączenie przy bardzo niskim cukrze.', 'Włącz']],
@@ -168,11 +163,6 @@ const en: PreviewText = {
     questions: ['Should the breakfast ratio change?', 'What to do with PE twice a week?'],
     addQuestion: '+ Add a question',
   },
-  },
-  modes: {
-    title: 'Modes',
-    list: [['Sick day', 'More sensitive alarms (low below 80, high above 200), a ketone check reminder every 2 hours and temperature notes. Turns itself off after 3 days.', '0'], ['Teenager', 'The teenager chooses what the parent sees while they are out. No ratings or comments on results.', '1'], ['Senior mode', 'Large font and one screen with the glucose. Works with Alexa: “Alexa, what is Mum’s glucose?”.', '0'], ['Menstrual cycle', 'Cycle phases as a layer on the Today and Reports charts.', '0'], ['Night mode', 'Black screen and red text in the app between 22:00 and 7:00.', '1']],
-  },
   integrations: {
     title: 'Integrations',
     list: [['Philips Hue', 'The bedroom lamp changes colour on low glucose.', 'Connect'], ['Home Assistant', 'Glucose as a sensor in home automations.', 'Connect'], ['Amazon Alexa', '“Alexa, what is Mum’s glucose?”', 'Connect'], ['Tidepool', 'Send data to the clinic’s Tidepool account.', 'Connect'], ['Glooko', 'Send data to the clinic’s Glooko account.', 'Connect'], ['Garmin', 'A watch face with the current glucose.', 'Guide'], ['Phone call', 'An automatic call on very low glucose.', 'Turn on']],
@@ -254,11 +244,6 @@ const de: PreviewText = {
     questionsH: 'Fragen an den Arzt',
     questions: ['Soll der Faktor zum Frühstück geändert werden?', 'Was tun bei Sport zweimal pro Woche?'],
     addQuestion: '+ Frage hinzufügen',
-  },
-  },
-  modes: {
-    title: 'Modi',
-    list: [['Krankheitstag', 'Empfindlichere Alarme (niedrig unter 80, hoch über 200), Erinnerung an die Ketonmessung alle 2 Stunden und Notizen zur Temperatur. Schaltet sich nach 3 Tagen selbst ab.', '0'], ['Teenager', 'Der Teenager wählt, was die Eltern unterwegs sehen. Ohne Bewertungen und Kommentare zu den Werten.', '1'], ['Seniorenmodus', 'Große Schrift und ein Bildschirm mit dem Zucker. Funktioniert mit Alexa: „Alexa, wie ist Mamas Zucker?“.', '0'], ['Menstruationszyklus', 'Zyklusphasen als Ebene in den Diagrammen Heute und Berichte.', '0'], ['Nachtmodus', 'Schwarzer Bildschirm und rote Schrift in der App zwischen 22:00 und 7:00.', '1']],
   },
   integrations: {
     title: 'Integrationen',
