@@ -7,7 +7,7 @@ import { buttonVariants } from '@/components/ui/button';
 import { PageHeading } from '@/components/PageHeading';
 import { config, demoInstanceHost } from '@/config';
 import { PricingSection } from '@/features/pricing/PricingSection';
-import { useCachedPlans } from '@/features/pricing/plansCache';
+import { trialDaysOf, useCachedPlans } from '@/features/pricing/plansCache';
 import { useWizard } from '@/features/wizard/WizardContext';
 import { formatNumber } from '@/lib/format';
 import { tl } from '@/lib/i18nHelpers';
@@ -256,7 +256,9 @@ export function Landing() {
   const plans = catalog.result?.data.items as PlanDto[] | undefined;
   const { market, chosen, setCountry } = useMarket();
   const langPath = useLangPath();
-  useSeo('', { titleKey: 'seo_home_title', descriptionKey: 'seo_home_desc' });
+  // the length of the trial comes from the catalogue ("14 days" is data), the text only names it
+  const trial = t('days_count', { count: trialDaysOf(catalog.result?.data) });
+  useSeo('', { titleKey: 'seo_home_title', descriptionKey: 'seo_home_desc', vars: { trial } });
   const ctaTo = full ? '/waitlist' : '/order/1';
   useEffect(() => prefetchWhenIdle(loadWizard), []);
   const names = [t('l2_vis_p1'), t('l2_vis_p2'), t('l2_vis_p3')];
@@ -331,7 +333,7 @@ export function Landing() {
               <span className={cn('text-[0.75rem] font-bold uppercase tracking-[0.08em]', p.tone)}>{tl(t, `lp_${p.key}_tag`)}</span>
               <h3 className="m-0 text-[1.35rem] font-extrabold tracking-[-0.02em]">{tl(t, `lp_${p.key}_h`)}</h3>
               <p className="m-0 text-[0.95rem] leading-[1.55] text-muted">{tl(t, `lp_${p.key}_p`)}</p>
-              <div className="mt-auto flex flex-wrap gap-2 pt-2" aria-label={t('lp_modules')}>
+              <div className="mt-auto flex flex-wrap gap-2 pt-2" role="group" aria-label={t('lp_modules')}>
                 {p.modules.map((k) => <ModuleChip key={k} k={k} label={tl(t, `an_${k}`)} />)}
                 {p.key === 'parents' ? <ModuleChip k="alerts" label={t('lp_chip_onit')} /> : null}
               </div>

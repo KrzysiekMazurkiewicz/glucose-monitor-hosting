@@ -1,6 +1,7 @@
 import type { Currency } from '@/api/types';
 import { localeOf } from '@/config';
 import { LANGUAGES } from '@/i18n/languages';
+import { MMOL_TO_MGDL } from '@/lib/instanceSettings';
 
 /**
  * Market model of the public site (P1). One visitor → one market, derived from a country code (ISO 3166-1 alpha-2).
@@ -148,7 +149,12 @@ export function resolveCountry(src: {
   return 'EU';
 }
 
-export const MGDL_PER_MMOL = 18.0182;
+/**
+ * mg/dL per mmol/L: the approved constant of the units plan (18.01559, the one Nightscout uses, not the 18.0182 of the prompt pack) –
+ * the same value the wizard already uses (`MMOL_TO_MGDL`), so this file keeps no constant of its own.
+ * TODO: to be replaced by the shared conversion of the `lib/glucose` module (UF1) when it lands.
+ */
+export const MGDL_PER_MMOL = MMOL_TO_MGDL;
 
 export function unitLabel(units: Units): string {
   return units === 'mmol/l' ? 'mmol/L' : 'mg/dL';

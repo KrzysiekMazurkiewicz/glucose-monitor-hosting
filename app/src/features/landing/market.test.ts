@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { addressMarket, countryFromLanguage, currencyForCountry, exampleGlucose, exampleGlucoseWithUnit, marketFor, normalizeCountry, resolveCountry } from './market';
+import { MMOL_TO_MGDL } from '@/lib/instanceSettings';
+import { MGDL_PER_MMOL, addressMarket, countryFromLanguage, currencyForCountry, exampleGlucose, exampleGlucoseWithUnit, marketFor, normalizeCountry, resolveCountry } from './market';
 
 describe('market model of the landing page (P1)', () => {
   it('Poland: mg/dL, PLN, Telegram example, school pack, VAT included, EU disclaimer, Libre first', () => {
@@ -73,6 +74,10 @@ describe('market model of the landing page (P1)', () => {
     expect(countryFromLanguage('uk-UA')).toBe('UA');
     expect(countryFromLanguage('uk')).toBe('UA');
     expect(countryFromLanguage('en')).toBeNull();
+  });
+  it('the conversion constant is the approved 18.01559, the one the wizard uses – no constant of its own', () => {
+    expect(MGDL_PER_MMOL).toBe(18.01559);
+    expect(MGDL_PER_MMOL).toBe(MMOL_TO_MGDL);
   });
   it('example readings: canonical mg/dL, one decimal in mmol/L with the locale separator', () => {
     expect(exampleGlucose(142, 'mg/dl', 'en')).toBe('142');

@@ -13,12 +13,12 @@ const MARK = 'data-seo';
  * (en, pl, de, x-default = the English version), so every URL of the set is a canonical one. Everything it adds is tagged and
  * removed on unmount, so the next page starts clean. Client-side only (SPA) – the sitemap carries the same alternates for crawlers.
  */
-export function useSeo(page: LocalizedPage['path'], o: { titleKey: string; descriptionKey: string }) {
+export function useSeo(page: LocalizedPage['path'], o: { titleKey: string; descriptionKey: string; /** values for the placeholders of the title and the description */ vars?: Record<string, unknown> }) {
   const { t, i18n } = useTranslation();
   const loc = useLocation();
   const lang = isSeoLang(i18n.language) ? i18n.language : 'en';
-  const title = tl(t, o.titleKey);
-  const description = tl(t, o.descriptionKey);
+  const title = tl(t, o.titleKey, o.vars);
+  const description = tl(t, o.descriptionKey, o.vars);
   const { lang: inPath } = splitLangPrefix(loc.pathname);
   useEffect(() => {
     document.title = title;

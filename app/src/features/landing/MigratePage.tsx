@@ -5,6 +5,7 @@ import { EmailAddress } from '@/components/EmailAddress';
 import { PageHeading } from '@/components/PageHeading';
 import { buttonVariants } from '@/components/ui/button';
 import { config } from '@/config';
+import { trialDaysOf, useCachedPlans } from '@/features/pricing/plansCache';
 import { useWizard } from '@/features/wizard/WizardContext';
 import { tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
@@ -43,6 +44,9 @@ export function MigratePage() {
   const { update } = useWizard();
   const { full } = useCapacity();
   const { market } = useMarket();
+  const catalog = useCachedPlans();
+  // the length of the trial comes from the catalogue ("14 days" is data), the text only names it
+  const trial = t('days_count', { count: trialDaysOf(catalog.result?.data) });
   useSeo('/migrate', { titleKey: 'seo_mig_title', descriptionKey: 'seo_mig_desc' });
   const ctaTo = full ? '/waitlist' : '/order/1';
   const steps = [1, 2, 3, 4] as const;
@@ -61,7 +65,7 @@ export function MigratePage() {
             {full ? t('cta_waitlist') : t('mig_cta')}
             <ArrowRight aria-hidden="true" className="h-5 w-5 transition-transform group-hover:translate-x-0.5" />
           </Link>
-          <span className="text-[0.85rem] text-muted">{t('mig_cta_sub')}</span>
+          <span className="text-[0.85rem] text-muted">{t('mig_cta_sub', { trial })}</span>
         </div>
       </section>
 
@@ -79,7 +83,7 @@ export function MigratePage() {
             <li key={n} className="flex flex-col gap-3 bg-surface p-7">
               <span aria-hidden="true" className="font-mono text-[0.8rem] text-primary">0{n}</span>
               <h3 className="m-0 text-[1.15rem] font-bold tracking-[-0.02em]" {...legalReview(`mig_s${n}_h`)}>{tl(t, `mig_s${n}_h`)}</h3>
-              <p className="m-0 text-[0.95rem] leading-[1.55] text-muted" {...legalReview(`mig_s${n}_p`)}>{n === 2 ? <WithEmail text={t('mig_s2_p', { email: '\u0000' })} /> : tl(t, `mig_s${n}_p`)}</p>
+              <p className="m-0 text-[0.95rem] leading-[1.55] text-muted" {...legalReview(`mig_s${n}_p`)}>{n === 2 ? <WithEmail text={t('mig_s2_p', { email: '\u0000' })} /> : tl(t, `mig_s${n}_p`, { trial })}</p>
             </li>
           ))}
         </ol>
@@ -87,7 +91,7 @@ export function MigratePage() {
 
       <section className="border-y border-border bg-surface">
         <div className="wrap grid gap-8 py-14 md:grid-cols-2">
-          <div className="flex flex-col gap-4" aria-labelledby="mig-keep-h">
+          <div className="flex flex-col gap-4" role="group" aria-labelledby="mig-keep-h">
             <h2 id="mig-keep-h" className="m-0 text-[1.35rem] font-extrabold tracking-[-0.02em]">{t('mig_keep_h')}</h2>
             <ul className="m-0 grid list-none gap-2.5 p-0" data-testid="migrate-keep">
               {keep.map((n) => (
@@ -95,7 +99,7 @@ export function MigratePage() {
               ))}
             </ul>
           </div>
-          <div className="flex flex-col gap-4" aria-labelledby="mig-lose-h">
+          <div className="flex flex-col gap-4" role="group" aria-labelledby="mig-lose-h">
             <h2 id="mig-lose-h" className="m-0 text-[1.35rem] font-extrabold tracking-[-0.02em]">{t('mig_lose_h')}</h2>
             <ul className="m-0 grid list-none gap-2.5 p-0" data-testid="migrate-lose">
               {lose.map((n) => (
@@ -114,7 +118,7 @@ export function MigratePage() {
         <div className="flex flex-wrap items-center justify-between gap-6 rounded-[22px] bg-(--cta-bg) p-8 text-white">
           <div className="flex flex-col gap-2">
             <h2 className="m-0 text-[clamp(1.5rem,3vw,2.1rem)] font-extrabold leading-[1.1] tracking-[-0.03em] text-white">{t('mig_cta')}</h2>
-            <p className="m-0 text-[0.95rem] text-white/85">{t('mig_cta_sub')}</p>
+            <p className="m-0 text-[0.95rem] text-white/85">{t('mig_cta_sub', { trial })}</p>
           </div>
           <Link to={ctaTo} onClick={() => update({ plan: 'trial' })} className="group inline-flex h-14 items-center gap-2 whitespace-nowrap rounded-lg bg-white px-7 text-base font-extrabold text-[#0a5a4f] no-underline hover:bg-[#F6F4EF] hover:text-[#0a5a4f]">
             {full ? t('cta_waitlist') : t('mig_cta')}

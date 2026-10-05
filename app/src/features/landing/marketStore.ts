@@ -36,7 +36,12 @@ function read(): string | null {
     }
     return fromUrl;
   }
-  override = normalizeCountry(local()?.getItem(COUNTRY_KEY));
+  try {
+    override = normalizeCountry(local()?.getItem(COUNTRY_KEY));
+  } catch {
+    // storage that answers with an error is no choice: the footer of every page reads this, so it must never take the page down
+    override = null;
+  }
   return override;
 }
 

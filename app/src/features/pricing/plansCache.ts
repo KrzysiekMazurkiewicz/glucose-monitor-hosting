@@ -3,6 +3,7 @@ import { isAbort, toProblem } from '@/api/problem';
 import { useApi } from '@/api/context';
 import type { GlucoApi } from '@/api/ports';
 import type { PlansCatalogDto, ProblemDetails } from '@/api/types';
+import { config } from '@/config';
 import { local, readJson, writeJson } from '@/lib/storage';
 import { LAST_KNOWN_PLANS } from './lastKnownPlans';
 
@@ -46,6 +47,12 @@ export function isPlansCatalog(x: unknown): x is PlansCatalogDto {
   if (!x || typeof x !== 'object') return false;
   const o = x as Record<string, unknown>;
   return typeof o.suggestedCurrency === 'string' && Array.isArray(o.items) && o.items.every(isPlan);
+}
+
+/** length of the free trial in days: the trial plan of the catalogue (an admin setting, not a constant of the page), the front's default when the catalogue does not say */
+export function trialDaysOf(catalog: PlansCatalogDto | undefined): number {
+  const days = catalog?.items.find((p) => p.tier === 'trial')?.trialDays;
+  return typeof days === 'number' && days > 0 ? days : config.trialDays;
 }
 
 export function readCachedPlans(): CachedPlans | null {

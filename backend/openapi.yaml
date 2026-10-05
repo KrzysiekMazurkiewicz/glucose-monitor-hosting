@@ -66,7 +66,7 @@ paths:
       responses:
         '200':
           description: Lista planów
-          content: { application/json: { schema: { type: object, required: [suggestedCurrency, items], properties: { suggestedCurrency: { enum: [EUR, PLN, USD] }, suggestedCountry: { type: string, nullable: true, pattern: '^[A-Z]{2}$', description: 'kraj odwiedzającego (podpowiedź do treści per rynek) albo null' }, items: { type: array, items: { $ref: '#/components/schemas/Plan' } } } } } }
+          content: { application/json: { schema: { type: object, required: [suggestedCurrency, items], properties: { suggestedCurrency: { enum: [EUR, PLN, USD] }, suggestedCountry: { type: [string, 'null'], pattern: '^[A-Z]{2}$', description: 'kraj odwiedzającego (podpowiedź do treści per rynek) albo null' }, items: { type: array, items: { $ref: '#/components/schemas/Plan' } } } } } }
         '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }

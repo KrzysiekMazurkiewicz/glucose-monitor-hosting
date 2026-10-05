@@ -171,6 +171,47 @@ describe('landing page per market (P1)', () => {
     expect(spy).toHaveBeenCalledTimes(1);
   });
 
+  it('storage that throws on read never takes a page down: the market store sits in the footer of every page', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('denied', 'SecurityError');
+    });
+    renderApp('/', makeApi());
+    expect(await screen.findByTestId('hero-value')).toBeInTheDocument();
+    expect(screen.queryByText('Something went wrong')).toBeNull();
+    cleanup();
+    renderApp('/terms', makeApi());
+    expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent(/terms/i);
+    expect(screen.queryByText('Something went wrong')).toBeNull();
+  });
+
+  it('the length of the trial is data, not text: the description of the page and the migration page name what the catalogue says', async () => {
+    const api = makeApi();
+    const real = api.getPlans.bind(api);
+    vi.spyOn(api, 'getPlans').mockImplementation(async (o) => {
+      const catalog = await real(o);
+      return { ...catalog, items: catalog.items.map((p) => (p.tier === 'trial' ? { ...p, trialDays: 30 } : p)) };
+    });
+    renderApp('/', api);
+    await screen.findByTestId('plan-card-standard');
+    await waitFor(() => expect(document.head.querySelector('meta[name="description"]')).toHaveAttribute('content', expect.stringContaining('30 days free')));
+    cleanup();
+    renderApp('/migrate', api);
+    expect(await screen.findAllByText(/Free for 30 days/)).toHaveLength(2); // under the first button and in the closing band
+    expect(screen.getByTestId('migrate-page').textContent).toMatch(/30 days free, no card/);
+    expect(screen.getByTestId('migrate-page').textContent).not.toMatch(/14 days/);
+  });
+
+  it('labelled blocks have a role (an aria-label / aria-labelledby on a plain div is not announced): the persona chips and the two columns of the migration page are groups', async () => {
+    renderApp('/');
+    await screen.findByTestId('personas');
+    expect(screen.getAllByRole('group', { name: 'Modules for this' })).toHaveLength(3);
+    cleanup();
+    renderApp('/migrate');
+    await screen.findByTestId('migrate-page');
+    expect(screen.getByRole('group', { name: 'What carries over' })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'What does not carry over' })).toBeInTheDocument();
+  });
+
   it('head: localized title, description, canonical and hreflang en/pl/de/x-default (= the English version, a canonical URL); cleaned up when leaving the page', async () => {
     const r = renderApp('/');
     await screen.findByTestId('hero-value');
