@@ -9,6 +9,7 @@ import { withTx, type Queryable, type Tx } from '../../db.js';
 import { audit } from '../audit.js';
 import { findLiveSub } from '../customer.js';
 import { assertEntitled } from '../plans.js';
+import { assertFeatureInRegion } from '../region-features.js';
 import { ProblemError } from '../errors.js';
 import { effectiveAdminLimits } from '../admin-limits.js';
 import { buildPkcs12, generateKeystore, KeystoreError, parseKeystore } from './keystore.js';
@@ -54,11 +55,13 @@ async function person(ctx: Ctx, accountId: string, subscriptionId?: string, q: Q
   const sub = await findLiveSub(q as Ctx['db'], accountId, subscriptionId);
   if (!sub) throw new ProblemError(404, 'subscription_not_found', 'No such subscription');
   const r = (await q.query(
-    `SELECT i.id, i.settings, g.data->'loop'->>'app' AS loop_app FROM instances i LEFT JOIN glucose_snapshots g ON g.instance_id = i.id
+    `SELECT i.id, i.data_region, i.settings, g.data->'loop'->>'app' AS loop_app FROM instances i LEFT JOIN glucose_snapshots g ON g.instance_id = i.id
       WHERE i.subscription_id=$1 AND i.account_id=$2 AND i.status <> 'deleted' LIMIT 1`,
     [sub.id, accountId],
-  )).rows[0] as { id: string; settings: Record<string, unknown> | null; loop_app: string | null } | undefined;
+  )).rows[0] as { id: string; data_region: string; settings: Record<string, unknown> | null; loop_app: string | null } | undefined;
   if (!r) throw new ProblemError(404, 'instance_not_found', 'No Nightscout instance for this subscription');
+  // druga linia bramki regionu (pierwsza to hook tras): osoba wybrana domyślnie albo w polach multipart też musi być w regionie z funkcją
+  assertFeatureInRegion(r.data_region, 'aaps_build');
   return { sub, instanceId: r.id, settings: r.settings ?? {}, loopApp: r.loop_app };
 }
 
