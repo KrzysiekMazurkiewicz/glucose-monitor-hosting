@@ -70,7 +70,7 @@ const pl = {
   },
   caregiver: {
     h: 'Zaproś drugiego opiekuna',
-    p: 'Gdy jeden telefon jest wyciszony albo wyłączony, drugi opiekun nadal dostaje alarm – push, SMS-em, na Telegramie albo e-mailem. W Dyżurach ustawisz, kto reaguje pierwszy; bez reakcji alarm trafia do wszystkich.',
+    p: 'Gdy jeden telefon jest wyciszony albo wyłączony, drugi opiekun nadal dostaje alarm – SMS-em, na Telegramie albo e-mailem (push dostaje tylko właściciel konta, na swoich urządzeniach). W Dyżurach ustawisz, kto reaguje pierwszy; bez reakcji alarm trafia do wszystkich.',
     status: 'Odbiorcy alarmów: {n} z 2. Krok jest gotowy, gdy alarmy odbierają co najmniej dwie osoby (także Ty).',
     pending: 'Zaproszenie do Telegrama czeka na otwarcie. Jest ważne godzinę.',
     done: 'Alarmy odbierają co najmniej dwie osoby ({n}).',
@@ -218,7 +218,7 @@ const en: FirstStepsText = {
   },
   caregiver: {
     h: 'Invite a second caregiver',
-    p: 'When one phone is muted or off, the second caregiver still gets the alarm – by push, SMS, Telegram or e-mail. In On-call you choose who reacts first; without a reaction the alarm goes to everyone.',
+    p: 'When one phone is muted or off, the second caregiver still gets the alarm – by SMS, Telegram or e-mail (push goes only to the account owner, on their own devices). In On-call you choose who reacts first; without a reaction the alarm goes to everyone.',
     status: 'Alarm recipients: {n} of 2. The step is done when at least two people receive alarms (you included).',
     pending: 'The invite is waiting to be opened. It is valid for an hour.',
     done: 'At least two people receive alarms ({n}).',
