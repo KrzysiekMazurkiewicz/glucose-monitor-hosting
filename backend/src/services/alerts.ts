@@ -1171,7 +1171,9 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
         }
       }
     }
-    const wantEmail = r.email && r.rule !== 'resolved' && !d.email;
+    // ten sam adres co właściciela ma już list od odbiorcy (z linkiem „Zajmuję się”: właściciel dodaje siebie właśnie po to) – drugiego na ten adres nie wysyłamy (QA Q9)
+    const ownerCovered = targets.some((t) => t.channel.kind === 'email' && sameMailbox(t.channel.address, x.account_email) && d.ch[keyOf(t)] === 'ok');
+    const wantEmail = r.email && r.rule !== 'resolved' && !d.email && !ownerCovered;
     if (wantEmail && !over && sends > 0 && (await endedNow())) over = true;
     if (wantEmail && !over) {
       const link = `${ctx.config.appUrl.replace(/\/$/, '')}/dashboard/alerts`;
@@ -1225,6 +1227,8 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
   });
   return { outcome: status, email: emailQueued };
 }
+
+const sameMailbox = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /** osoba, wartość alarmu i bieżący odczyt ze skrótu glukozy (strzałka, zmiana w 5 min) */
 function messageBase(x: { subdomain: string; settings: Record<string, any> | null; locale: string; data: GlucoseSnapshot | null }, value: number | null) {

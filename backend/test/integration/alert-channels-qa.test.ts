@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { twilioSignature } from '../../src/infra/twilio.js';
 import { evaluateAlerts, flushAlerts, handleSmsInbound, pollTelegram } from '../../src/services/alerts.js';
 import { pollGlucose } from '../../src/services/glucose.js';
+import { flushOutbox } from '../../src/services/outbox.js';
 import { CHANNELS_ENV, createHarness, TEST_TWILIO_TOKEN, type Harness } from '../helpers/harness.js';
 
 /*
@@ -326,5 +327,45 @@ describe('Q8: Dyżury a reguły bez kanału odbiorców i dyżurny bez kanału dl
     const rec = (await recipientsOf(h, a.token)).find((r) => r.id === kamil);
     expect(rec.enabled).toBe(false);
     expect(rec.channels[0].failed).toBeTruthy();
+  });
+});
+
+describe('Q9: ten sam adres e-mail u właściciela i u odbiorcy', () => {
+  const mailsTo = (hh: Harness, address: string) => hh.mailer.sent.filter((m) => m.template === 'glucose_alert' && m.to.toLowerCase() === address.toLowerCase());
+
+  it('alarm idzie na ten adres jednym listem: od odbiorcy, z linkiem „Zajmuję się” (wielkość liter w adresie nie ma znaczenia)', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ja', channel: { kind: 'email', address: a.email.toUpperCase() } } })).status).toBe(201);
+    expect((await rules(h, a.token, a.q, onlyLow({ telegram: false, email: true }))).status).toBe(200);
+    await setReadings(h, a.instanceId, [100, 80, 66, 64]);
+    await evaluateAlerts(h.ctx);
+    await flushAlerts(h.ctx);
+    await flushOutbox(h.ctx);
+    const mails = mailsTo(h, a.email);
+    expect(mails).toHaveLength(1);
+    expect(String(mails[0]!.payload.ackUrl)).toContain('/alerts/act?token=');
+    expect((await logOf(h, a.instanceId, 'low'))[0]).toMatchObject({ status: 'sent', delivered: 'Ja · e-mail' });
+  });
+
+  it('test z panelu: też jeden list na ten adres', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ja', channel: { kind: 'email', address: a.email } } })).status).toBe(201);
+    expect((await h.api('POST', `/v1/me/alerts/test${a.q}`, { token: a.token })).status).toBe(202);
+    await flushOutbox(h.ctx);
+    expect(mailsTo(h, a.email)).toHaveLength(1);
+  });
+
+  it('kanał e-mail odbiorcy wyłączony: list właściciela nadal wychodzi (jeden), a odbiorca z innym adresem dostaje swój', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    const me = (await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Ja', channel: { kind: 'email', address: a.email } } })).json;
+    expect((await h.api('PATCH', `/v1/me/alerts/recipients/${me.id}/channels/${me.channels[0].id}`, { token: a.token, body: { enabled: false } })).status).toBe(200);
+    expect((await h.api('POST', '/v1/me/alerts/recipients', { token: a.token, body: { name: 'Tata', channel: { kind: 'email', address: 'tata@example.test' } } })).status).toBe(201);
+    expect((await h.api('POST', `/v1/me/alerts/test${a.q}`, { token: a.token })).status).toBe(202);
+    await flushOutbox(h.ctx);
+    expect({ wlasciciel: mailsTo(h, a.email).length, tata: mailsTo(h, 'tata@example.test').length }).toEqual({ wlasciciel: 1, tata: 1 });
+    expect(mailsTo(h, a.email)[0]!.payload.ackUrl).toBeUndefined(); // list właściciela jest bez linku, bo nie ma kanału odbiorcy
   });
 });
