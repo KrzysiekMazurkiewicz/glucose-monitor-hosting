@@ -25,7 +25,9 @@ people who received that alarm by SMS (cost). Telegram copies are edited in plac
 
 On-call (`shifts.ts`) is a roster of recipients, but an alarm goes to the person on duty alone only when that person has an URGENT channel for the rule (Telegram, SMS or push, switched on
 in the rule and available on the server). A person with only an e-mail address does not take the alarm over: it goes to everyone at once, because nobody has to read a mailbox in time to wait
-`escalateMin` for it. The night report goes by the free channels (Telegram, push).
+`escalateMin` for it. Without "On it" after `escalateMin` the escalation goes to everyone on their channels, e-mail recipients (not the owner) included: an e-mail is slower than the other
+channels, but better than silence for a person who has nothing else. The owner's mailbox is mailed once, with the first alarm, and not again (the account e-mail or the owner's own e-mail channel
+with the same address: `sameMailbox`). The night report goes by the free channels (Telegram, push).
 
 ## Deliveries, costs, limits
 
