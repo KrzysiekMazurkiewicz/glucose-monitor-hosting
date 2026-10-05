@@ -1,0 +1,3 @@
+{
+  "common.days": "{count, plural, one {# den} few {# dny} many {# dne} other {# dní}}"
+}
