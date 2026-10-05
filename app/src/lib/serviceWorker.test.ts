@@ -27,7 +27,8 @@ function loadWorker(opts: { windows?: { url: string; navigate?: (u: string) => P
   };
   const fetchFn = async (url: string, init: { method?: string; headers?: Record<string, string>; body: string }) => {
     fetched.push({ url, init });
-    return opts.fetchResult ? opts.fetchResult() : { json: async () => ({ ok: true, reason: 'acked', message: 'Zapisano: zajmujesz się tym.' }) };
+    // CONTRACT CHANGE (QA Q3): the default answer is a real 200 (`ok: true`); sw.js now treats a response without `ok` as an HTTP error
+    return opts.fetchResult ? opts.fetchResult() : { ok: true, status: 200, json: async () => ({ ok: true, reason: 'acked', message: 'Zapisano: zajmujesz się tym.' }) };
   };
   runInNewContext(code, { self, fetch: fetchFn, URL, JSON, Promise, Array });
   /** fires a handler and waits for everything the worker handed to event.waitUntil */
@@ -92,6 +93,29 @@ describe('public/sw.js', () => {
     const en = loadWorker({ fetchResult: () => Promise.reject(new Error('offline')) });
     await en.fire('notificationclick', clickEvent({ ...ALERT, locale: 'en' }, 'ack'));
     expect(en.shown.at(-1)!.options.body).toBe('Could not save – open the app.');
+  });
+
+  it('an HTTP error answer (expired link, rate limit, API restarting behind nginx) is reported as a failure, never as "Saved" (QA Q3)', async () => {
+    const answers: [string, () => Promise<unknown>][] = [
+      ['401 problem+json (expired token)', async () => ({ ok: false, status: 401, json: async () => ({ status: 401, code: 'invalid_token', detail: 'The link has expired or is invalid' }) })],
+      ['429 problem+json (rate limit)', async () => ({ ok: false, status: 429, json: async () => ({ status: 429, code: 'rate_limited' }) })],
+      ['502 HTML from nginx (API restarting)', async () => ({ ok: false, status: 502, json: async () => { throw new SyntaxError('Unexpected token <'); } })],
+    ];
+    for (const [label, fetchResult] of answers) {
+      const w = loadWorker({ fetchResult });
+      await w.fire('notificationclick', clickEvent(ALERT, 'ack'));
+      expect(w.shown.at(-1)!.options.body, label).toBe('Nie udało się zapisać – otwórz aplikację.');
+      const en = loadWorker({ fetchResult });
+      await en.fire('notificationclick', clickEvent({ ...ALERT, locale: 'en' }, 'snooze'));
+      expect(en.shown.at(-1)!.options.body, label).toBe('Could not save – open the app.');
+    }
+    // a 200 that says "already saved" is the server's own answer and is shown as is; a 200 without a message falls back to "Saved."
+    const already = loadWorker({ fetchResult: async () => ({ ok: true, status: 200, json: async () => ({ ok: false, reason: 'already', message: 'To już zapisane' }) }) });
+    await already.fire('notificationclick', clickEvent(ALERT, 'ack'));
+    expect(already.shown.at(-1)!.options.body).toBe('To już zapisane');
+    const bare = loadWorker({ fetchResult: async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('empty'); } }) });
+    await bare.fire('notificationclick', clickEvent(ALERT, 'ack'));
+    expect(bare.shown.at(-1)!.options.body).toBe('Zapisano.');
   });
 
   it('a tap on the notification opens the app at its URL, or focuses and navigates a window that is already open', async () => {

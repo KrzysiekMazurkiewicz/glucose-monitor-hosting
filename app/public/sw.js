@@ -47,7 +47,8 @@ self.addEventListener('notificationclick', (event) => {
     const done = (body) => self.registration.showNotification('GlucareHub', { body, tag: `${data.tag || 'glucarehub'}-done`, icon: '/icon-192.png', data: { url: ownUrl(data.url) } });
     event.waitUntil(
       fetch(data.act, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: data.token, action }) })
-        .then((r) => r.json().catch(() => ({})))
+        // an HTTP error (expired link 401, rate limit 429, API restarting: nginx 502 HTML) is a failure, never "Saved": the alarm keeps repeating and nobody is told
+        .then((r) => (r.ok ? r.json().catch(() => ({})) : Promise.reject(new Error(`HTTP ${r.status}`))))
         .then((j) => done(j.message || (pl ? 'Zapisano.' : 'Saved.')))
         .catch(() => done(pl ? 'Nie udało się zapisać – otwórz aplikację.' : 'Could not save – open the app.')),
     );
