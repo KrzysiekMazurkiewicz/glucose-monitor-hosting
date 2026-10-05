@@ -64,6 +64,25 @@ describe('instrukcja Google Drive (faza 1)', () => {
     expect(pl).toContain('co 6 dni');
   });
 
+  it('naprawa wygasłego tokena to trzy ruchy w tej kolejności: Publish app, nowe rclone authorize, podmiana linii token =', () => {
+    const { en, pl } = sections(read(DOC));
+    const steps: Array<[string, string, string[]]> = [
+      ['EN', en.slice(en.indexOf('**Renewing the token**'), en.indexOf('Other reasons a token stops working')), ['**"Publish app"**', '**new `rclone authorize`**', '**replace only the `token =` line**']],
+      ['PL', pl.slice(pl.indexOf('**Odnawianie tokena**'), pl.indexOf('Inne powody, dla których token')), ['**„Publish app”**', '**nowe `rclone authorize`**', '**podmień tylko linię `token =`**']],
+    ];
+    for (const [lang, text, parts] of steps) {
+      expect(text.length, `${lang}: brak sekcji odnawiania`).toBeGreaterThan(200);
+      const at = parts.map((p) => text.indexOf(p));
+      expect(at.every((i) => i >= 0), `${lang}: ${at.join(',')}`).toBe(true);
+      expect([...at].sort((a, b) => a - b), `${lang}: kolejność`).toEqual(at);
+    }
+    expect(en).toMatch(/Assume the worst case/);
+    expect(pl).toMatch(/Przyjmij najgorszy przypadek/);
+    for (const part of [en, pl]) expect(part).toContain('offsite_auth_expired');
+    expect(en).toContain('"Audience"');
+    expect(pl).toContain('„Audience”');
+  });
+
   it('opisuje kroki konta, projektu, Drive API, klienta Desktop, rclone authorize, pliku 0600 i testu rclone about', () => {
     const { en, pl } = sections(read(DOC));
     for (const part of [en, pl]) {
@@ -111,15 +130,55 @@ describe('instrukcja Google Drive (faza 1)', () => {
     expect(pl).toMatch(/\*\*bez treści\*\*/);
   });
 
-  it('opisuje restic.drill.pass jako opcjonalny: bez niego drill używa restic.pass i zapisuje password_source: shared', () => {
+  it('opisuje restic.drill.pass jako wymagany: kontener drilla nie montuje restic.pass, 10-drill.sh bez pliku się zatrzymuje, hasło wpisane ręcznie, password_wrong', () => {
     const { en, pl } = sections(read(DOC));
     for (const part of [en, pl]) {
       expect(part).toContain('restic.drill.pass');
-      expect(part).toContain('password_source: shared');
       expect(part).toContain('restic.pass');
+      expect(part).toContain('10-drill.sh');
+      expect(part).toContain('password_wrong');
+      expect(part).toContain('`password_source`');
+      expect(part).not.toContain('password_source: shared');
     }
-    expect(en).toMatch(/Optional: `restic\.drill\.pass`/);
-    expect(pl).toMatch(/Opcjonalnie: `restic\.drill\.pass`/);
+    expect(en).toMatch(/### 4\. `restic\.drill\.pass` \(required for the restore drill\)/);
+    expect(en).toMatch(/never mounts `restic\.pass`/);
+    expect(en).toMatch(/\*\*Type the password by hand from the password manager\.\*\*/);
+    expect(en).not.toMatch(/Optional: `restic\.drill\.pass`/);
+    expect(en).not.toMatch(/falls back to `restic\.pass`/);
+    expect(en).toMatch(/Date `secrets\/restic\.drill\.pass` was typed by hand from the manager \(required\)/);
+    expect(pl).toMatch(/### 4\. `restic\.drill\.pass` \(wymagany do drilla\)/);
+    expect(pl).toMatch(/nigdy nie montuje `restic\.pass`/);
+    expect(pl).toMatch(/\*\*Wpisz hasło ręcznie z menedżera haseł\.\*\*/);
+    expect(pl).not.toMatch(/Opcjonalnie: `restic\.drill\.pass`/);
+    expect(pl).not.toMatch(/wraca do `restic\.pass`/);
+    expect(pl).toMatch(/Data wpisania `secrets\/restic\.drill\.pass` ręcznie z menedżera \(wymagane\)/);
+  });
+
+  it('opisuje retencję na Drive (30 dziennych i 12 miesięcznych, zwykły restic copy) oraz alarmy miejsca: ostrzeżenie od 80%, alarm od 95% (mail)', () => {
+    const { en, pl } = sections(read(DOC));
+    for (const part of [en, pl]) {
+      expect(part).toContain('restic copy');
+      expect(part).toContain('KEEP_B_DAILY');
+      expect(part).toContain('KEEP_B_MONTHLY');
+      expect(part).toContain('prune');
+    }
+    expect(en).toMatch(/\*\*30 daily and 12 monthly\*\* snapshots/);
+    expect(en).toMatch(/\*\*warning above 80%\*\* used and an \*\*alarm from 95%\*\*/);
+    expect(en).toMatch(/Only the alarm is also e-mailed/);
+    expect(en).toMatch(/about 13 months/);
+    expect(pl).toMatch(/\*\*30 dziennych i 12 miesięcznych\*\* snapshotów/);
+    expect(pl).toMatch(/\*\*ostrzeżenie powyżej 80%\*\* zajętości i \*\*alarm od 95%\*\*/);
+    expect(pl).toMatch(/Tylko alarm idzie też mailem/);
+    expect(pl).toMatch(/ok\. 13 miesięcy/);
+  });
+
+  it('nie zmyśla pojemności Drive: pojemność zależy od planu Google, a 15 GB to tylko darmowe konto', () => {
+    const doc = read(DOC);
+    expect(doc).not.toMatch(/15\s*TB/i);
+    expect(doc).toMatch(/depends on the Google plan/);
+    expect(doc).toMatch(/Pojemność zależy od planu Google/);
+    expect(doc).toMatch(/free consumer account has 15 GB/);
+    expect(doc).toMatch(/darmowe konto konsumenckie ma 15 GB/);
   });
 
   it('opisuje ograniczenia fazy 1 (brak Object Lock, brak testu na obcej maszynie) i uwagę RODO o koncie konsumenckim i Workspace', () => {
@@ -243,10 +302,26 @@ describe('runbook odtwarzania (Google Drive, faza 1)', () => {
     const s14 = text.slice(text.search(/^## 14\. /m), text.search(/^## 15\. /m));
     expect(s14).toMatch(/Brak Object Lock/);
     expect(s14).toMatch(/Brak testu odtworzenia na obcej maszynie/);
-    expect(s14).toMatch(/password_source: shared/);
+    expect(s14).toMatch(/restic\.drill\.pass/);
+    expect(s14).toMatch(/password_wrong/);
+    expect(s14).not.toMatch(/password_source: shared/);
     expect(s14).toMatch(/Testing/);
     expect(s14).toMatch(/umowy powierzenia/);
     expect(s14).toMatch(/healthchecks\.io/);
+  });
+
+  it('runbook: retencja Drive 30+12, alarmy miejsca 80% i 95%, restic.drill.pass wymagany (bez powrotu do restic.pass)', () => {
+    const text = read(RUNBOOK);
+    const s14 = text.slice(text.search(/^## 14\. /m), text.search(/^## 15\. /m));
+    expect(s14).toMatch(/30 dziennych i 12 miesięcznych/);
+    expect(s14).toMatch(/ok\. 13 miesięcy/);
+    expect(s14).toMatch(/80%/);
+    expect(s14).toMatch(/95%/);
+    expect(text).toMatch(/wymagany do drilla `secrets\/restic\.drill\.pass`/);
+    expect(text).not.toMatch(/opcjonalne `secrets\/restic\.drill\.pass`/);
+    expect(text).not.toContain('password_source: shared');
+    expect(text).not.toMatch(/drill używa `restic\.pass`/);
+    expect(text).not.toMatch(/Darmowe konto ma 15 GB; wolne miejsce/);
   });
 
   it('próba kwartalna wymaga hasła z menedżera, nowej autoryzacji i pomiaru czasu, a Faza 2 streszcza odłożone plany', () => {

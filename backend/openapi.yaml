@@ -4746,7 +4746,7 @@ components:
       description: |
         Ostatni ROZSTRZYGAJĄCY wynik testu odtworzenia (ok albo failed; próba, która nic nie sprawdziła, trafia tylko do `drills[]`).
         API używa `status` (ok|error), `time_utc`, `message` oraz opcjonalnych pól testu odtworzenia: `outcome` (ok|failed|inconclusive), `failure_class`,
-        `duration_s`, `snapshot_id`, `instance_ref` (8 znaków hex), `source` (`offsite` = czytał z kopii poza urządzeniem), `password_source` (`separate`|`shared`;
+        `duration_s`, `snapshot_id`, `instance_ref` (8 znaków hex), `source` (`offsite` = czytał z kopii poza urządzeniem), `password_source` (`separate`|`shared`; kontener drilla zapisuje zawsze `separate`, `shared` zostaje dla wpisów starszego drilla;
         także w `checks`), `started_utc`, `finished_utc`. Pola dodatkowe nie mają typu: nieprawidłowa wartość staje się null w odpowiedzi, a nie błędem 502.
       properties:
         status: { enum: [ok, error] }
@@ -4910,7 +4910,7 @@ components:
       description: |
         Z pliku: null → wszystko null. Obiekt → at=time_utc, ok=(status==ok), detail=message (obcięte, bez ścieżek), a pola testu odtworzenia, gdy plik je ma.
         To ostatni rozstrzygający wynik; `last_attempt` to ostatnia próba z `drills[]` (może być `inconclusive`). `ok` jest null, gdy `outcome` to `inconclusive`.
-        `source` = `offsite`, gdy test czytał z kopii poza urządzeniem (tylko wtedy liczy się do gotowości). `password_source` = `shared`, gdy test użył hasła kopii zamiast osobnego pliku.
+        `source` = `offsite`, gdy test czytał z kopii poza urządzeniem (tylko wtedy liczy się do gotowości). `password_source` = `separate`, gdy test użył osobnego pliku z hasłem (dziś zawsze: kontener drilla nie dostaje hasła kopii); `shared` oznacza wpis starszego drilla, który użył hasła kopii.
       properties:
         at: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
         ok:

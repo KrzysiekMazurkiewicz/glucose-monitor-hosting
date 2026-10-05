@@ -69,7 +69,7 @@ export interface DiskBackup {
   kind: BackupKind;
   tags?: unknown[];
   size_bytes?: number | null;
-  /** A snapshot outside the off-device retention has no `offsite` key at all (it is neither `missing` nor `error`). */
+  /** The container writes `offsite` for every snapshot (`ok|missing|error`); a manifest of an older container may omit the key, and that target is skipped. */
   targets: { external_disk?: DiskTargetStatus; offsite?: DiskTargetStatus; google_drive?: DiskTargetStatus };
   error?: string | null;
 }

@@ -197,7 +197,7 @@ docker exec glucohost-backup /app/backup.sh manual
 
 Nowe hasło restic **nie** zastępuje starego. Własne hasło ustawiasz dopiero przy świadomie założonym nowym repozytorium.
 
-Adresy healthchecks (`secrets/hc.copy.url`, `secrets/hc.drill.url`) i opcjonalne `secrets/restic.drill.pass` ustaw jak w [instrukcji Drive](../../docs/OFFSITE-GOOGLE-DRIVE.md) (sekcje 3 i 4). Kontener `glucohost-drill` (cotygodniowy test odtworzenia z Drive) jest na nowej maszynie opcjonalny; do czasu jego pierwszego udanego przebiegu panel pokazuje „niegotowe”.
+Adresy healthchecks (`secrets/hc.copy.url`, `secrets/hc.drill.url`) i wymagany do drilla `secrets/restic.drill.pass` (wpisany ręcznie z menedżera haseł, nie skopiowany z `restic.pass`) ustaw jak w [instrukcji Drive](../../docs/OFFSITE-GOOGLE-DRIVE.md) (sekcje 3 i 4). Kontener `glucohost-drill` (cotygodniowy test odtworzenia z Drive) jest na nowej maszynie opcjonalny, ale bez `restic.drill.pass` krok `10-drill.sh` się zatrzyma; do czasu pierwszego udanego przebiegu panel pokazuje „niegotowe”.
 
 ## 11. Weryfikacja
 
@@ -243,16 +243,17 @@ Dziś, do czasu przejścia na hosting produkcyjny i magazyn obiektowy (§16), ob
 
 - **Brak Object Lock.** Kto ma token z `secrets/rclone.conf`, może skasować lub nadpisać repozytorium i opróżnić kosz. Siatką jest tylko 30-dniowy kosz Drive, dlatego konto jest dedykowane, z weryfikacją dwuetapową, i nigdy nie służy do niczego innego.
 - **Brak testu odtworzenia na obcej maszynie.** Drill (osobny kontener, czyta tylko z Drive, pracuje w pamięci) działa na tym samym urządzeniu. Nie wykryje problemów specyficznych dla nowej maszyny. Zastępuje to kwartalna próba ręczna (§15).
-- **Drill bez osobnego hasła.** Bez `secrets/restic.drill.pass` drill używa `restic.pass` i zapisuje `password_source: shared`: to nie dowodzi, że hasło z menedżera działa. Dowodzi tego plik `restic.drill.pass` wpisany ręcznie z menedżera albo próba z §15.
+- **Hasło drilla.** Drill czyta wyłącznie z osobnego pliku `secrets/restic.drill.pass` (wymagany: kontener drilla nie dostaje `restic.pass`, a `10-drill.sh` bez niego się zatrzymuje). Udany drill dowodzi więc, że hasło z menedżera otwiera kopię na Drive, a błędne hasło daje `failed/password_wrong`. Dowodu nie ma, gdy plik skopiowano z `restic.pass` zamiast wpisać ręcznie z menedżera (nic tego nie wykryje): wtedy dowodzi tego dopiero próba z §15.
+- **Retencja na Drive.** Drive trzyma 30 dziennych i 12 miesięcznych snapshotów (dysk: 7 dziennych, 4 tygodniowe, 6 miesięcznych), więc dane usunięte z produktu mogą zostać w starszym snapshocie do ok. 13 miesięcy (oświadczenie o retencji: decyzja prawnika, instrukcja Drive, sekcja 9). Wartości zmienia `KEEP_B_DAILY` i `KEEP_B_MONTHLY` w `secrets/offsite.env`.
 - **Token OAuth.** W trybie Testing wygasa po 7 dniach (odnawianie ręczne, [instrukcja Drive](../../docs/OFFSITE-GOOGLE-DRIVE.md), sekcja 5); po publikacji do Production nie wygasa.
 - **Konto Google.** Konto konsumenckie nie ma umowy powierzenia przetwarzania ani wyboru regionu danych (instrukcja Drive, sekcja 9): faza przejściowa, decyzja prawnika.
 - **Szybkość Drive** to ok. 2 pliki na sekundę: pierwsze wysyłanie, `prune`, `check` i drill trwają dłużej niż w magazynie obiektowym (limit drilla to 60 minut).
-- **Limit miejsca.** Darmowe konto ma 15 GB; wolne miejsce pokazuje `rclone about` i wiersz „Kopia poza urządzeniem” w panelu.
+- **Limit miejsca.** Zależy od planu Google (darmowe konto ma 15 GB); wolne miejsce pokazuje `rclone about`. Wiersz „Kopia poza urządzeniem” w panelu ostrzega powyżej 80% zajętości, a od 95% daje alarm (alarm idzie też mailem). Do limitu liczy się kosz Drive.
 - **Alarm spoza urządzenia** daje tylko healthchecks.io (brak pingu przez 26 h po kopii i 8 dni po drillu). Gdy urządzenie i jego łącze nie działają, to jedyny sygnał.
 
 ## 15. Kwartalna próba generalna (ręcznie, z pomiarem czasu)
 
-Po co: automatyczny drill działa na tym samym urządzeniu co kopia i, bez `secrets/restic.drill.pass`, na tym samym haśle. Nie dowodzi więc, że hasło z menedżera, klient OAuth i procedura działają na obcej maszynie. Tę lukę zamyka próba ręczna raz na kwartał, na komputerze właściciela albo zapasowej maszynie (nie na urządzeniu z kopią).
+Po co: automatyczny drill działa na tym samym urządzeniu co kopia, a jego plik `secrets/restic.drill.pass` mógł zostać skopiowany z `restic.pass` zamiast wpisany z menedżera (nic tego nie wykryje). Nie dowodzi więc, że hasło z menedżera, klient OAuth i procedura działają na obcej maszynie. Tę lukę zamyka próba ręczna raz na kwartał, na komputerze właściciela albo zapasowej maszynie (nie na urządzeniu z kopią).
 
 1. Zapisz godzinę startu. Pracuj w osobnym katalogu `W`; jeśli uruchamiasz cokolwiek przez compose, użyj innego `COMPOSE_PROJECT_NAME`.
 2. Hasło restic wpisz **z menedżera haseł**, nie z urządzenia: `vi "$W/secrets/restic.pass"` (§2). To jest właśnie sprawdzenie.

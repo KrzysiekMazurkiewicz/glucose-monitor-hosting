@@ -15,7 +15,7 @@ Jump to: [English](#english) | [Polski](#polski)
 - Use a **dedicated Google account that is used only for these backups**, protected with 2-step verification. Never use a personal or shared account.
 - **Never run `rclone cleanup`** (on this remote or any other). It permanently empties the Drive trash, and the trash is the only safety net of this setup.
 - **Never revoke the app's access, never delete the OAuth client and never change the client id or secret** while the backup repository exists. With the `drive.file` scope this orphans the repository: rclone can no longer see its own files.
-- The OAuth app must be **published ("In production"), not left in "Testing"**. In Testing the refresh token expires after 7 days and the off-device copy stops working. If you cannot publish yet, follow section 5 and renew the token every 6 days.
+- The OAuth app must be **published ("In production"), not left in "Testing"**. In Testing the refresh token expires 7 days after each authorization and the off-device copy then stops working (the panel raises the "expired token" alert, code `offsite_auth_expired`). Assume this worst case until the app is published. The repair is always the same three moves, written out in section 5: **"Publish app"**, a **new `rclone authorize`**, and replacing the **`token =`** line. If you cannot publish yet, renew the token every 6 days.
 - Do not paste `rclone.conf`, the token, the client secret, the restic password or the healthchecks URLs into chats, tickets, logs or screenshots.
 - Do not rename, move, edit or delete files in the Drive folder `glucohost-restic` by hand. The only manual action allowed there is restoring from the trash (section 6).
 
@@ -25,7 +25,9 @@ Every night the backup container copies the encrypted restic repository from the
 
 You need: a new Google account, a computer with a web browser and `rclone` 1.75.x (the version in the backup image; check with `rclone version`), and write access to the host directory that holds the backup container's `secrets/` (`$BACKUP_HOST_DIR/secrets`). Plan about 30-45 minutes, once.
 
-Also part of the setup (all optional but recommended): two checks on healthchecks.io (section 3) and a separate password file for the restore drill (section 4). The restore drill is a weekly test that restores the latest off-device copy into memory and checks it; it runs in its own container and reads only from Drive.
+Also part of the setup: two checks on healthchecks.io (section 3, recommended) and a separate password file for the restore drill (section 4, **required** for the drill). The restore drill is a weekly test that restores the latest off-device copy into memory and checks it; it runs in its own container and reads only from Drive. Until the first successful drill the panel shows the restore test as not done and disaster recovery as not ready.
+
+**What stays on Drive, and the space alarm.** The nightly run copies every snapshot that Drive does not hold yet (a plain `restic copy`). Drive keeps its own, wider retention than the local disk (7 daily, 4 weekly, 6 monthly): **30 daily and 12 monthly** snapshots, so Drive never forgets a snapshot that the disk still holds. The values can be changed in `$BACKUP_HOST_DIR/secrets/offsite.env` (`KEEP_B_DAILY`, `KEEP_B_MONTHLY`); keep them at least as wide as the disk's. Old snapshots are forgotten after a good nightly copy, and the weekly `prune` (Sunday 03:30, never in the nightly window) frees the space. Twelve monthly snapshots reach back about 13 months: take that into account in the retention statement (section 9). The panel watches the quota (the trash counts): a **warning above 80%** used and an **alarm from 95%**. Only the alarm is also e-mailed (to the admin alert address, when one is set). Section 7 says what to do.
 
 ### 2. Step by step
 
@@ -86,23 +88,26 @@ If the host or its internet connection dies, nothing on the host can send an ale
 
 The scripts send a plain HTTP GET with **no body** after a fully successful off-device copy and after a successful restore drill. Nothing identifying is sent: no names, no e-mail addresses, no sub-domains, no glucose values. A missing file means no ping and nothing breaks; a failed ping never changes the result of the backup.
 
-### 4. Optional: `restic.drill.pass`
+### 4. `restic.drill.pass` (required for the restore drill)
 
-The restore drill needs the restic password. With a file `$BACKUP_HOST_DIR/secrets/restic.drill.pass` it uses that file; without it the drill falls back to `restic.pass` and records `password_source: shared` in its result (the panel adds a note to the drill tile).
+The restore drill needs its own password file: `$BACKUP_HOST_DIR/secrets/restic.drill.pass` (one line, `chmod 600`, owner uid 1000, gid 100). The drill container never mounts `restic.pass`, and `10-drill.sh` stops with a message while the file is missing or empty, so there is no fallback to the shared password.
 
-Recommended: create `restic.drill.pass` by **typing the password by hand from the password manager** (`chmod 600`, one line). Then a successful drill also proves that the password in the manager is correct. Do not copy `restic.pass` into it: the content would be the same and the proof would be worthless (nothing can detect this). Without the file, the quarterly manual rehearsal (section 15 of the runbook) is the only proof that the manager copy works.
+**Type the password by hand from the password manager.** Then a successful drill proves that the password in the manager really opens the copy on Drive, and a wrong or mistyped password shows up as a failed drill (`password_wrong`: the panel shows the restore test as failed, not as inconclusive). Do not copy `restic.pass` into the file: the content would be the same and the proof worthless (nothing can detect this, see section 8). The result field `password_source` is always `separate`.
 
 ### 5. Token lifetime: Testing, Production, Internal
 
-- **Testing** (External app, not published): the refresh token **expires 7 days after authorization**. The off-device copy then fails with `invalid_grant` and the panel shows the "expired token" alert (code `offsite_auth_expired`) once the checks run. Until you publish, set a reminder every 6 days and renew the token (below).
+Assume the worst case: a new OAuth project starts in **Testing**, so its token dies 7 days after each authorization.
+
+- **Testing** (External app, not published): the refresh token **expires 7 days after authorization**. The off-device copy then fails with `invalid_grant` and the panel shows the "expired token" alert (code `offsite_auth_expired`, the text points to this guide) once the checks run. Until you publish, set a reminder every 6 days and renew the token (below).
 - **In production** (External app, published): no 7-day limit. Recommended. See step 3 about a possible brand verification request.
 - **Internal** (Google Workspace organisation only): no 7-day limit and no verification.
 
-**Renewing the token** (about 5 minutes):
-1. Repeat step 5 on the computer with the browser to get a new token line.
-2. On the host edit `$BACKUP_HOST_DIR/secrets/rclone.conf` and replace only the `token =` line. Keep `chmod 600`.
-3. Delete the working copy `$BACKUP_HOST_DIR/private/rclone.conf` (the container re-creates it from `secrets/rclone.conf`, which makes sure the new token is used).
-4. Run the test from step 7. The next hourly retry or nightly copy resumes on its own; you can also start a copy by hand (step 8).
+**Renewing the token** (about 5 minutes; about 10 with step 1). The repair is always the same three moves: Publish app, a new `rclone authorize`, replace `token =`.
+1. Only while the status is still "Testing": in the Google Cloud console open "Google Auth Platform", "Audience", click **"Publish app"** and confirm. The status must read "In production" (step 3). Do not rely on the old token: a token issued while the app was in Testing may still expire after 7 days, so always get a new one after publishing.
+2. Run a **new `rclone authorize`** (step 5) on the computer with the browser to get a new token line.
+3. On the host edit `$BACKUP_HOST_DIR/secrets/rclone.conf` and **replace only the `token =` line**. Keep `chmod 600`.
+4. Delete the working copy `$BACKUP_HOST_DIR/private/rclone.conf` (the container re-creates it from `secrets/rclone.conf`, which makes sure the new token is used).
+5. Run the test from step 7. The next hourly retry or nightly copy resumes on its own; you can also start a copy by hand (step 8). Write the date in section 10.
 
 Other reasons a token stops working: you revoked the app's access; 6 months without use (not a problem with a nightly copy); more than 100 tokens issued for one client (each `rclone authorize` creates a new one and the oldest is invalidated, so do not run it repeatedly); an admin policy in Workspace. A password change alone does not invalidate Drive tokens.
 
@@ -122,7 +127,8 @@ On a new machine (no container yet) run the same `rclone backend untrash gdrive:
 ### 7. Troubleshooting
 
 - `invalid_grant`, "Token has been expired or revoked", "couldn't fetch token", HTTP 401: the token is expired or revoked. Section 5.
-- `storageQuotaExceeded`: the account is full. Check `rclone about` (`free`, `trashed`). Free space in a deliberate way; never run `rclone cleanup`. Deleted files stay in the trash for 30 days and still count.
+- `storageQuotaExceeded`: the account is full. Check `rclone about` (`free`, `trashed`). Free space in a deliberate way; never run `rclone cleanup`. Deleted files stay in the trash for 30 days and still count, so the quick remedy is a larger Google plan, not deleting.
+- The panel warns before that: a warning above 80% of the quota used and an alarm from 95% (only the alarm is e-mailed). The quota counts the trash and everything else on the account, not only the repository. Act on the warning: look at `rclone about`, decide about a larger plan, and write the value in section 10.
 - `rateLimitExceeded`, `userRateLimitExceeded`: Drive is throttling. It is temporary; the next hourly retry continues.
 - "didn't find section in config file": rclone looks at the wrong config file. Use `RCLONE_CONFIG=<path>` as in step 7.
 - Slow runs: Drive handles about 2 files per second, so the first upload, `prune`, `check` and the drill take longer than on object storage.
@@ -131,15 +137,15 @@ On a new machine (no container yet) run the same `rclone backend untrash gdrive:
 
 - No Object Lock. Whoever holds the token in `secrets/rclone.conf` can delete or overwrite the repository and empty the trash. The 30-day trash is the only net; the account must therefore be dedicated and protected with 2-step verification.
 - No restore test on a foreign machine. The drill runs on the same host (in a separate container that reads only from Drive and works in memory). It cannot detect problems that are specific to a new machine; the manual rehearsal does (runbook, section 15).
-- Without `restic.drill.pass` the drill does not prove that the password in the manager works (section 4).
+- The drill proves that the password in the manager opens the copy only as long as `restic.drill.pass` was typed by hand from the manager (section 4). Nothing can tell a typed file from a copied one.
 - The token needs manual renewal while the app is in Testing (section 5).
-- Free consumer accounts have 15 GB of space. Check `rclone about`.
+- The space depends on the Google plan, not on this setup (a free consumer account has 15 GB, too little for a growing repository). Check `rclone about` and watch the 80% and 95% alerts (section 1).
 - No data processing agreement and no data-region choice on a consumer account (section 9).
 - The only alert that works when the host itself is down is the healthchecks.io one.
 
 ### 9. Privacy (GDPR) note
 
-restic encrypts on the host before anything is uploaded, so Google stores ciphertext and file metadata only (number, size and times of files). The key stays with us, so the data are still personal data (health data) of the controller.
+restic encrypts on the host before anything is uploaded, so Google stores ciphertext and file metadata only (number, size and times of files). The key stays with us, so the data are still personal data (health data) of the controller. Drive keeps 30 daily and 12 monthly snapshots (section 1), so data deleted from the product can stay in an older snapshot for up to about 13 months; the lawyer should confirm that this fits the retention statement.
 
 A consumer Google account has no data processing agreement with us (Art. 28 GDPR) and no data-region choice; this is not confirmed in detail. For Google Workspace the Cloud Data Processing Addendum applies to customers with a Workspace agreement, and data-region options depend on the edition (not confirmed here). Phase 1 is therefore a transitional solution only; the decision is for the lawyer. Phase 2 replaces it with EU object storage and a processing agreement.
 
@@ -147,11 +153,12 @@ A consumer Google account has no data processing agreement with us (Art. 28 GDPR
 
 - Google account type: consumer / Workspace (keep one).
 - OAuth user type and status: External, Testing / External, In production / Internal (keep one).
+- Date of "Publish app" (External only; empty while the app is in Testing):
 - Scope in `rclone.conf`: `drive` / `drive.file` (keep one).
-- Date of the last authorization:
+- Date of the last authorization (the token line):
 - Free space reported by `rclone about` (date and value):
 - healthchecks.io checks created: copy / drill (keep those that exist).
-- `secrets/restic.drill.pass` typed by hand from the manager: yes / no.
+- Date `secrets/restic.drill.pass` was typed by hand from the manager (required):
 
 ---
 
@@ -162,7 +169,7 @@ A consumer Google account has no data processing agreement with us (Art. 28 GDPR
 - Użyj **osobnego konta Google, wyłącznie na te kopie**, z weryfikacją dwuetapową. Nigdy konta prywatnego ani wspólnego.
 - **Nigdy nie uruchamiaj `rclone cleanup`** (na tym remote ani na żadnym innym). Trwale opróżnia kosz Drive, a kosz to jedyna siatka bezpieczeństwa tego rozwiązania.
 - **Nigdy nie cofaj dostępu aplikacji, nie kasuj klienta OAuth i nie zmieniaj client id ani sekretu**, dopóki istnieje repozytorium kopii. Przy zakresie `drive.file` osierociłoby to repozytorium: rclone przestaje widzieć własne pliki.
-- Aplikacja OAuth ma być **opublikowana („In production”), a nie w trybie „Testing”**. W Testing refresh token wygasa po 7 dniach i kopia poza urządzeniem przestaje działać. Jeśli nie możesz jeszcze opublikować, zrób sekcję 5 i odnawiaj token co 6 dni.
+- Aplikacja OAuth ma być **opublikowana („In production”), a nie w trybie „Testing”**. W Testing refresh token wygasa 7 dni po każdej autoryzacji i kopia poza urządzeniem przestaje wtedy działać (panel pokazuje alarm „token wygasł”, kod `offsite_auth_expired`). Przyjmij ten najgorszy przypadek, dopóki aplikacja nie jest opublikowana. Naprawa to zawsze te same trzy ruchy, rozpisane w sekcji 5: **„Publish app”**, **nowe `rclone authorize`** i podmiana wiersza **`token =`**. Jeśli nie możesz jeszcze opublikować, odnawiaj token co 6 dni.
 - Nie wklejaj `rclone.conf`, tokena, sekretu klienta, hasła restic ani adresów healthchecks do czatu, zgłoszeń, logów ani zrzutów ekranu.
 - Nie zmieniaj nazw, nie przenoś, nie edytuj i nie kasuj ręcznie plików w folderze Drive `glucohost-restic`. Jedyna dozwolona ręczna czynność to przywracanie z kosza (sekcja 6).
 
@@ -172,7 +179,9 @@ Co noc kontener kopii kopiuje zaszyfrowane repozytorium restic z dysku lokalnego
 
 Potrzebujesz: nowego konta Google, komputera z przeglądarką i `rclone` 1.75.x (wersja z obrazu kopii; sprawdź `rclone version`) oraz zapisu w katalogu hosta z `secrets/` kontenera kopii (`$BACKUP_HOST_DIR/secrets`). Zaplanuj 30-45 minut, jednorazowo.
 
-W konfiguracji są też (opcjonalne, ale zalecane): dwa checki w healthchecks.io (sekcja 3) i osobny plik z hasłem dla drilla (sekcja 4). Drill to cotygodniowy test, który odtwarza ostatnią kopię poza urządzeniem do pamięci i ją sprawdza; działa we własnym kontenerze i czyta wyłącznie z Drive.
+W konfiguracji są też: dwa checki w healthchecks.io (sekcja 3, zalecane) i osobny plik z hasłem dla drilla (sekcja 4, **wymagany** do drilla). Drill to cotygodniowy test, który odtwarza ostatnią kopię poza urządzeniem do pamięci i ją sprawdza; działa we własnym kontenerze i czyta wyłącznie z Drive. Do pierwszego udanego drilla panel pokazuje test odtworzenia jako niewykonany, a gotowość do odtworzenia po awarii jako „niegotowe”.
+
+**Co zostaje na Drive i alarm miejsca.** Nocny przebieg przesyła każdy snapshot, którego Drive jeszcze nie ma (zwykły `restic copy`). Drive ma własną, szerszą retencję niż dysk lokalny (7 dziennych, 4 tygodniowe, 6 miesięcznych): **30 dziennych i 12 miesięcznych** snapshotów, więc Drive nigdy nie zapomina snapshotu, który dysk jeszcze trzyma. Wartości zmienisz w `$BACKUP_HOST_DIR/secrets/offsite.env` (`KEEP_B_DAILY`, `KEEP_B_MONTHLY`); trzymaj je co najmniej tak szerokie jak na dysku. Stare snapshoty są zapominane po udanej nocnej kopii, a miejsce zwalnia cotygodniowy `prune` (niedziela 03:30, nigdy w oknie nocnej kopii). Dwanaście snapshotów miesięcznych sięga ok. 13 miesięcy wstecz: uwzględnij to w oświadczeniu o retencji (sekcja 9). Panel pilnuje limitu miejsca (kosz się liczy): **ostrzeżenie powyżej 80%** zajętości i **alarm od 95%**. Tylko alarm idzie też mailem (na adres alertów administratora, jeśli jest ustawiony). Co robić: sekcja 7.
 
 ### 2. Krok po kroku
 
@@ -233,23 +242,26 @@ Gdy host albo jego łącze padnie, nic z hosta nie wyśle alarmu. Healthchecks.i
 
 Skrypty wysyłają zwykły HTTP GET **bez treści** po w pełni udanej kopii poza urządzeniem i po udanym teście odtworzenia. Nie wysyłają niczego, co identyfikuje: ani nazw, ani e-maili, ani subdomen, ani wartości glikemii. Brak pliku oznacza brak pingu i nic się nie psuje; nieudany ping nigdy nie zmienia wyniku kopii.
 
-### 4. Opcjonalnie: `restic.drill.pass`
+### 4. `restic.drill.pass` (wymagany do drilla)
 
-Drill potrzebuje hasła restic. Z plikiem `$BACKUP_HOST_DIR/secrets/restic.drill.pass` używa go; bez niego wraca do `restic.pass` i zapisuje w wyniku `password_source: shared` (panel dopisuje uwagę do kafelka drilla).
+Drill ma własny plik z hasłem: `$BACKUP_HOST_DIR/secrets/restic.drill.pass` (jedna linia, `chmod 600`, właściciel uid 1000, gid 100). Kontener drilla nigdy nie montuje `restic.pass`, a `10-drill.sh` zatrzymuje się z komunikatem, gdy pliku brak albo jest pusty, więc nie ma powrotu do wspólnego hasła.
 
-Zalecane: utwórz `restic.drill.pass`, **wpisując hasło ręcznie z menedżera haseł** (`chmod 600`, jedna linia). Wtedy udany drill dowodzi też, że hasło w menedżerze jest poprawne. Nie kopiuj do niego `restic.pass`: zawartość byłaby ta sama, a dowód bezwartościowy (nic tego nie wykryje). Bez tego pliku jedynym dowodem, że kopia hasła z menedżera działa, jest kwartalna próba ręczna (runbook, sekcja 15).
+**Wpisz hasło ręcznie z menedżera haseł.** Wtedy udany drill dowodzi, że hasło z menedżera naprawdę otwiera kopię na Drive, a błędne albo z literówką wychodzi jako nieudany drill (`password_wrong`: panel pokazuje test odtworzenia jako nieudany, nie jako niejednoznaczny). Nie kopiuj do pliku `restic.pass`: zawartość byłaby ta sama, a dowód bezwartościowy (nic tego nie wykryje, zob. sekcja 8). Pole wyniku `password_source` ma zawsze wartość `separate`.
 
 ### 5. Ważność tokena: Testing, Production, Internal
 
-- **Testing** (aplikacja External, nieopublikowana): refresh token **wygasa 7 dni po autoryzacji**. Kopia poza urządzeniem kończy się wtedy błędem `invalid_grant`, a panel pokazuje alarm „token wygasł” (kod `offsite_auth_expired`), gdy tylko przejdą kontrole. Do czasu publikacji ustaw przypomnienie co 6 dni i odnawiaj token (niżej).
+Przyjmij najgorszy przypadek: nowy projekt OAuth startuje w trybie **Testing**, więc token umiera 7 dni po każdej autoryzacji.
+
+- **Testing** (aplikacja External, nieopublikowana): refresh token **wygasa 7 dni po autoryzacji**. Kopia poza urządzeniem kończy się wtedy błędem `invalid_grant`, a panel pokazuje alarm „token wygasł” (kod `offsite_auth_expired`, tekst odsyła do tej instrukcji), gdy tylko przejdą kontrole. Do czasu publikacji ustaw przypomnienie co 6 dni i odnawiaj token (niżej).
 - **In production** (aplikacja External, opublikowana): bez limitu 7 dni. Zalecane. O możliwej prośbie o weryfikację marki zob. krok 3.
 - **Internal** (tylko organizacja Google Workspace): bez limitu 7 dni i bez weryfikacji.
 
-**Odnawianie tokena** (ok. 5 minut):
-1. Powtórz krok 5 na komputerze z przeglądarką, żeby dostać nową linię z tokenem.
-2. Na hoście edytuj `$BACKUP_HOST_DIR/secrets/rclone.conf` i podmień tylko linię `token =`. Zostaw `chmod 600`.
-3. Usuń kopię roboczą `$BACKUP_HOST_DIR/private/rclone.conf` (kontener odtworzy ją z `secrets/rclone.conf`, co gwarantuje użycie nowego tokena).
-4. Wykonaj test z kroku 7. Najbliższe godzinowe ponowienie albo nocna kopia ruszą same; możesz też uruchomić kopię ręcznie (krok 8).
+**Odnawianie tokena** (ok. 5 minut; z krokiem 1 ok. 10). Naprawa to zawsze te same trzy ruchy: Publish app, nowe `rclone authorize`, podmiana `token =`.
+1. Tylko gdy status to nadal „Testing”: w konsoli Google Cloud wejdź w „Google Auth Platform”, „Audience” (Odbiorcy), kliknij **„Publish app”** i potwierdź. Status ma brzmieć „In production” (krok 3). Nie polegaj na starym tokenie: token wydany, gdy aplikacja była w Testing, może nadal wygasnąć po 7 dniach, więc po publikacji zawsze weź nowy.
+2. Wykonaj **nowe `rclone authorize`** (krok 5) na komputerze z przeglądarką, żeby dostać nową linię z tokenem.
+3. Na hoście edytuj `$BACKUP_HOST_DIR/secrets/rclone.conf` i **podmień tylko linię `token =`**. Zostaw `chmod 600`.
+4. Usuń kopię roboczą `$BACKUP_HOST_DIR/private/rclone.conf` (kontener odtworzy ją z `secrets/rclone.conf`, co gwarantuje użycie nowego tokena).
+5. Wykonaj test z kroku 7. Najbliższe godzinowe ponowienie albo nocna kopia ruszą same; możesz też uruchomić kopię ręczną (krok 8). Wpisz datę w sekcji 10.
 
 Inne powody, dla których token przestaje działać: cofnięcie dostępu aplikacji; 6 miesięcy bez użycia (przy kopii nocnej to nie grozi); więcej niż 100 tokenów wydanych jednemu klientowi (każde `rclone authorize` tworzy nowy, a najstarszy jest unieważniany, więc nie uruchamiaj go wielokrotnie); polityka administratora w Workspace. Sama zmiana hasła nie unieważnia tokenów Drive.
 
@@ -269,7 +281,8 @@ Na nowej maszynie (bez kontenera) uruchom to samo `rclone backend untrash gdrive
 ### 7. Rozwiązywanie problemów
 
 - `invalid_grant`, „Token has been expired or revoked”, „couldn't fetch token”, HTTP 401: token wygasł albo został unieważniony. Sekcja 5.
-- `storageQuotaExceeded`: konto jest pełne. Sprawdź `rclone about` (`free`, `trashed`). Zwalniaj miejsce świadomie; nigdy `rclone cleanup`. Skasowane pliki zostają w koszu 30 dni i nadal się liczą.
+- `storageQuotaExceeded`: konto jest pełne. Sprawdź `rclone about` (`free`, `trashed`). Zwalniaj miejsce świadomie; nigdy `rclone cleanup`. Skasowane pliki zostają w koszu 30 dni i nadal się liczą, więc szybkim lekarstwem jest większy plan Google, nie kasowanie.
+- Panel ostrzega wcześniej: ostrzeżenie powyżej 80% zajętego limitu i alarm od 95% (mailem idzie tylko alarm). Limit liczy kosz i wszystko inne na koncie, nie tylko repozytorium. Reaguj już na ostrzeżenie: zobacz `rclone about`, zdecyduj o większym planie i wpisz wartość w sekcji 10.
 - `rateLimitExceeded`, `userRateLimitExceeded`: Drive ogranicza tempo. To chwilowe; najbliższe godzinowe ponowienie kontynuuje.
 - „didn't find section in config file”: rclone patrzy na zły plik konfiguracji. Użyj `RCLONE_CONFIG=<ścieżka>` jak w kroku 7.
 - Wolne przebiegi: Drive obsługuje ok. 2 pliki na sekundę, więc pierwsze wysyłanie, `prune`, `check` i drill trwają dłużej niż w magazynie obiektowym.
@@ -278,15 +291,15 @@ Na nowej maszynie (bez kontenera) uruchom to samo `rclone backend untrash gdrive
 
 - Brak Object Lock. Kto ma token z `secrets/rclone.conf`, może skasować lub nadpisać repozytorium i opróżnić kosz. Siatką jest tylko 30-dniowy kosz, dlatego konto ma być dedykowane i z weryfikacją dwuetapową.
 - Brak testu odtworzenia na obcej maszynie. Drill działa na tym samym hoście (w osobnym kontenerze, który czyta tylko z Drive i pracuje w pamięci). Nie wykryje problemów specyficznych dla nowej maszyny; wykrywa je próba ręczna (runbook, sekcja 15).
-- Bez `restic.drill.pass` drill nie dowodzi, że hasło z menedżera działa (sekcja 4).
+- Drill dowodzi, że hasło z menedżera otwiera kopię, tylko dopóki `restic.drill.pass` był wpisany ręcznie z menedżera (sekcja 4). Nic nie odróżni pliku wpisanego od skopiowanego.
 - Token wymaga ręcznego odnawiania, dopóki aplikacja jest w Testing (sekcja 5).
-- Darmowe konta konsumenckie mają 15 GB. Sprawdź `rclone about`.
+- Pojemność zależy od planu Google, nie od tej konfiguracji (darmowe konto konsumenckie ma 15 GB, za mało dla rosnącego repozytorium). Sprawdź `rclone about` i pilnuj alertów 80% i 95% (sekcja 1).
 - Brak umowy powierzenia i wyboru regionu danych na koncie konsumenckim (sekcja 9).
 - Jedyny alarm, który działa, gdy sam host nie działa, to ten z healthchecks.io.
 
 ### 9. Uwaga o prywatności (RODO)
 
-restic szyfruje na hoście, zanim cokolwiek zostanie wysłane, więc Google przechowuje tylko szyfrogram i metadane plików (liczba, rozmiar i czasy plików). Klucz zostaje u nas, więc dane nadal są danymi osobowymi (zdrowotnymi) administratora.
+restic szyfruje na hoście, zanim cokolwiek zostanie wysłane, więc Google przechowuje tylko szyfrogram i metadane plików (liczba, rozmiar i czasy plików). Klucz zostaje u nas, więc dane nadal są danymi osobowymi (zdrowotnymi) administratora. Drive trzyma 30 dziennych i 12 miesięcznych snapshotów (sekcja 1), więc dane usunięte z produktu mogą zostać w starszym snapshocie nawet do ok. 13 miesięcy; prawnik powinien potwierdzić, że to pasuje do oświadczenia o retencji.
 
 Konto konsumenckie Google nie ma z nami umowy powierzenia przetwarzania (art. 28 RODO) ani wyboru regionu danych; nie jest to potwierdzone w szczegółach. W Google Workspace Cloud Data Processing Addendum obowiązuje klientów z umową Workspace, a opcje regionu zależą od edycji (tu niepotwierdzone). Faza 1 jest więc tylko rozwiązaniem przejściowym; decyzja należy do prawnika. Faza 2 zastępuje ją magazynem obiektowym w UE z umową powierzenia.
 
@@ -294,8 +307,9 @@ Konto konsumenckie Google nie ma z nami umowy powierzenia przetwarzania (art. 28
 
 - Typ konta Google: konsumenckie / Workspace (zostaw jedno).
 - Typ i status OAuth: External, Testing / External, In production / Internal (zostaw jedno).
+- Data „Publish app” (tylko External; puste, dopóki aplikacja jest w Testing):
 - Zakres w `rclone.conf`: `drive` / `drive.file` (zostaw jedno).
-- Data ostatniej autoryzacji:
+- Data ostatniej autoryzacji (wiersz `token =`):
 - Wolne miejsce z `rclone about` (data i wartość):
 - Checki healthchecks.io: copy / drill (zostaw te, które istnieją).
-- `secrets/restic.drill.pass` wpisane ręcznie z menedżera: tak / nie.
+- Data wpisania `secrets/restic.drill.pass` ręcznie z menedżera (wymagane):
