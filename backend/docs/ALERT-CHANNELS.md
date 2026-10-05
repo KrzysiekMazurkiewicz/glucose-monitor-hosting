@@ -62,7 +62,9 @@ addresses of the browsers' push services (`src/domain/push-endpoint.ts`: `fcm.go
 most 10 devices per account (the least recently seen drops out). An endpoint registered on another account moves only with the same keys (the
 same browser after a login on another account; otherwise 409 `push_endpoint_conflict`, audit `push.moved`). The sender (`src/infra/web-push.ts`)
 checks the same policy before every send (a row that predates it is `gone`, no request is made) and never follows redirects, so neither a stored
-address nor a push service's answer can point the server at an internal host.
+address nor a push service's answer can point the server at an internal host. `keys.p256dh` must be a real P-256 point (422 otherwise); a stored key that is not one, or an
+`auth` of the wrong size, is `gone`. An encryption exception with valid keys (the host's crypto broke, e.g. after a Node or OpenSSL update) is `failed`, never `gone`: a fault of
+the system must not delete the subscriptions of every account.
 
 ## Who sends what (API and orchestrator are two processes)
 
