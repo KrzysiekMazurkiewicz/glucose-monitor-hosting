@@ -259,7 +259,8 @@ export function PayDialog({
   open: boolean;
   onOpenChange: (o: boolean) => void;
   sub: SubscriptionDto;
-  mode: 'pay' | 'resume' | 'upgrade';
+  /** `method` = change the card of an automatic renewal (opens the provider's payment portal; nothing is charged by it) */
+  mode: 'pay' | 'resume' | 'upgrade' | 'method';
   /** `plus` = Standard → Plus yearly. The monthly toggle is not a way to buy Plus. */
   target?: 'standard' | 'plus';
 }) {
@@ -329,7 +330,7 @@ export function PayDialog({
       } else if (manual) {
         url = (await api.renew({ method: m, ...(promo ? { promoCode: promo.code } : {}) }, k, sub.id)).payment.checkoutUrl;
       } else {
-        url = (await api.updatePaymentMethod(k)).payment.checkoutUrl;
+        url = (await api.updatePaymentMethod(k, sub.id)).payment.checkoutUrl;
       }
       key.settle();
       if (url) {
@@ -360,10 +361,11 @@ export function PayDialog({
     setBusy(false);
   }
 
-  const title = mode === 'resume' ? t('pay_and_resume') : mode === 'upgrade' ? t('paydlg_upgrade') : t('dun_pay');
+  const title = mode === 'method' ? t('pay_method_change_h') : mode === 'resume' ? t('pay_and_resume') : mode === 'upgrade' ? t('paydlg_upgrade') : t('dun_pay');
+  const description = mode === 'method' ? t('pay_method_change_p') : mode === 'resume' ? t('paydlg_p') : t('paydlg_p_plain');
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!busy) onOpenChange(o); }}>
-      <DialogContent title={title} description={mode === 'resume' ? t('paydlg_p') : t('paydlg_p_plain')} data-testid="pay-dialog">
+      <DialogContent title={title} description={description} data-testid="pay-dialog">
         {problem?.code === 'currency_not_supported_for_method' ? (
           <CurrencyMethodAlert
             problem={problem}
@@ -445,12 +447,12 @@ export function PayDialog({
         ))}
         {choose && info ? <MethodModeNote info={info} reminderDays={reminderDays} variant="plain" /> : null}
         {promoPlanId ? <PromoField planId={promoPlanId} interval={upgradePlan?.interval === 'year' || upgradePlan?.interval === 'month' ? upgradePlan.interval : sub.plan.interval === 'year' ? 'year' : 'month'} currency={currency} value={promo} onChange={(q) => { setPromo(q); setPromoErr(null); }} error={promoErr} /> : null}
-        <p className="m-0 text-[0.92rem] text-muted">{t('pay_redirect_note')}</p>
+        {mode === 'method' ? null : <p className="m-0 text-[0.92rem] text-muted">{t('pay_redirect_note')}</p>}
         <div className="flex flex-wrap justify-end gap-3">
           <DialogClose asChild><Button variant="secondary" disabled={busy}>{t('cancel')}</Button></DialogClose>
           <Button disabled={busy || (mode === 'upgrade' && !upgradePlan) || (choose && !info)} onClick={() => void go()} data-testid="pay-dialog-go">
             {busy ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> : null}
-            {t('go_to_payment', { p: formatMoney(amount, currency, lang) })}
+            {mode === 'method' ? t('pay_method_change_go') : t('go_to_payment', { p: formatMoney(amount, currency, lang) })}
           </Button>
         </div>
       </DialogContent>

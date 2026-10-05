@@ -1,15 +1,15 @@
 import { hostLabelOf } from './host-label.js';
 import type { Ctx } from '../ctx.js';
 import { withTx } from '../db.js';
-import { computeMaxInstances } from '../domain/capacity.js';
-import { capacitySnapshot } from '../orchestrator/capacity.js';
+import { SEATS_TECHNICAL_MAX, memoryBudgetInstances } from '../domain/capacity.js';
+import { BETA_SEATS_KEY, capacitySnapshot, readSeatsSetting, seatsFrozen } from '../orchestrator/capacity.js';
 import { audit } from './audit.js';
 import { revokeGrantFeatures, syncGrantFeatures, trialDaysOf } from './plans.js';
 import { ProblemError } from './errors.js';
 import { enqueueEmail } from './outbox.js';
 import { readHostMetrics } from './host-metrics.js';
 import { loadQueueModel, medianBuildMs } from './aaps/queue-model.js';
-import { LIMIT_BOUNDS, effectiveAdminLimits, panelRoles, readAdminLimits } from './admin-limits.js';
+import { LIMIT_BOUNDS, assertLimitsWriter, effectiveAdminLimits, panelRoles, readAdminLimits } from './admin-limits.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const MONTH = 30 * DAY;
@@ -191,6 +191,13 @@ export async function adminRevokeGrant(ctx: Ctx, adminId: string, id: string) {
     const g = (await tx.query(`DELETE FROM admin_grants WHERE id=$1 RETURNING subscription_id`, [id])).rows[0];
     if (!g) throw new ProblemError(404, 'grant_not_found', 'No such grant');
     await revokeGrantFeatures(tx, g.subscription_id);
+    // „Wraca do zwykłego rozliczenia”: okres próby albo ręcznego odnowienia mógł skończyć się w trakcie grantu (instancja działała tylko dzięki niemu).
+    // Karencja ma wtedy biec od odebrania dostępu, nie od dawno minionego końca okresu (inaczej scheduler zawiesiłby instancję w ciągu minuty).
+    await tx.query(
+      `UPDATE subscriptions SET current_period_end=$2, updated_at=$2
+        WHERE id=$1 AND status='active' AND billing_mode='manual_renewal' AND current_period_end IS NOT NULL AND current_period_end < $2`,
+      [g.subscription_id, now],
+    );
     await audit(tx, now, { actorType: 'admin', actorId: adminId, action: 'admin.grant.revoked', entityType: 'subscription', entityId: g.subscription_id, meta: { grantId: id } });
     return 1;
   });
@@ -459,12 +466,21 @@ export async function adminSettings(ctx: Ctx) {
   const effective = await effectiveAdminLimits(ctx);
   const roles = await panelRoles(ctx);
   const cap = await capacitySnapshot(ctx);
+  const seatSetting = await readSeatsSetting(ctx.db);
   const plans = await plansOf(ctx);
   const trialDays = await trialDaysOf(ctx.db);
   const admins = (await ctx.db.query(`SELECT email FROM accounts WHERE role='admin' AND deleted_at IS NULL ORDER BY created_at, id`)).rows as { email: string }[];
   const a = ctx.config.aaps;
   return {
-    seats: { total: cap.total, taken: cap.taken, waitlist: cap.waitlist, max: computeMaxInstances(ctx.config.capacity) },
+    // max to techniczna górna granica pola (nie limit sprzętu); memoryBudget to podpowiedź, ile instancji mieści budżet pamięci węzła;
+    // frozen = MAX_INSTANCES=0 w konfiguracji (zamrożenie nowych instancji, panel go nie obchodzi); version do kontroli współbieżnej edycji.
+    seats: {
+      total: cap.total, taken: cap.taken, waitlist: cap.waitlist,
+      max: SEATS_TECHNICAL_MAX,
+      memoryBudget: memoryBudgetInstances(ctx.config.capacity),
+      frozen: seatsFrozen(ctx),
+      version: seatSetting.version,
+    },
     prices: tierPrices(plans),
     trialDays,
     limits: {
@@ -487,23 +503,39 @@ export async function adminSettings(ctx: Ctx) {
   };
 }
 
-export async function adminUpdateSeats(ctx: Ctx, adminId: string, total: number) {
-  const hardware = computeMaxInstances(ctx.config.capacity);
-  const cap = await capacitySnapshot(ctx);
-  if (!Number.isInteger(total) || total < cap.taken || total > hardware) {
-    const belowTaken = total < cap.taken;
+/**
+ * Limit miejsc w becie z panelu (`admin_settings.beta_seats`). Tylko właściciel. Wartość 0..SEATS_TECHNICAL_MAX; może przekroczyć wartość startową
+ * z konfiguracji (MAX_INSTANCES, budżet pamięci) i może być niższa niż liczba zajętych miejsc: wtedy to sufit tylko dla NOWYCH rejestracji,
+ * istniejące instancje nie są ruszane. `version` (opcjonalna) chroni przed nadpisaniem cudzej zmiany: niezgodna = 409 stale_version.
+ */
+export async function adminUpdateSeats(ctx: Ctx, adminId: string, total: number, version?: number) {
+  await assertLimitsWriter(ctx, adminId);
+  if (!Number.isInteger(total) || total < 0 || total > SEATS_TECHNICAL_MAX) {
+    const code = !Number.isInteger(total) ? 'type' : total < 0 ? 'min' : 'max';
     throw new ProblemError(422, 'validation_failed', 'Seat limit is out of range', {
-      ...(total > hardware ? { max: hardware } : {}),
-      errors: [{ field: 'total', code: belowTaken ? 'min' : 'max', message: belowTaken ? `Must be at least ${cap.taken}` : `Must be at most ${hardware}` }],
+      ...(code === 'max' ? { max: SEATS_TECHNICAL_MAX } : {}),
+      errors: [{ field: 'total', code, message: code === 'type' ? 'Must be an integer' : code === 'min' ? 'Must be at least 0' : `Must be at most ${SEATS_TECHNICAL_MAX}` }],
     });
   }
   const now = ctx.clock.now();
-  await ctx.db.query(
-    `INSERT INTO admin_settings(key, value, updated_at, updated_by) VALUES ('beta_seats', $1::jsonb, $2, $3)
-     ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=EXCLUDED.updated_at, updated_by=EXCLUDED.updated_by`,
-    [JSON.stringify({ total }), now, adminId],
-  );
-  await audit(ctx.db, now, { actorType: 'admin', actorId: adminId, action: 'admin.seats.updated', entityType: 'admin_settings', entityId: 'beta_seats', meta: { total } });
+  const before = (await capacitySnapshot(ctx)).total;
+  await withTx(ctx.db, async (tx) => {
+    await tx.query(`SELECT pg_advisory_xact_lock(hashtext('admin_settings:beta_seats')::bigint)`);
+    const stored = await readSeatsSetting(tx);
+    if (version !== undefined && version !== stored.version) {
+      throw new ProblemError(409, 'stale_version', 'The seat limit was updated in another session', { version: stored.version });
+    }
+    const next = stored.version + 1;
+    await tx.query(
+      `INSERT INTO admin_settings(key, value, updated_at, updated_by) VALUES ($1, $2::jsonb, $3, $4)
+       ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=EXCLUDED.updated_at, updated_by=EXCLUDED.updated_by`,
+      [BETA_SEATS_KEY, JSON.stringify({ total, version: next }), now, adminId],
+    );
+    await audit(tx, now, {
+      actorType: 'admin', actorId: adminId, action: 'admin.seats.updated', entityType: 'admin_settings', entityId: BETA_SEATS_KEY,
+      meta: { from: before, to: total, total, version: next },
+    });
+  });
   return adminSettings(ctx);
 }
 

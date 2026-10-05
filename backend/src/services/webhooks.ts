@@ -299,6 +299,8 @@ async function recordPaymentAndApply(
   ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubRow,
   p: {
     paymentId: string; amount: number; currency: string; method: string | null; kind: 'initial' | 'renewal' | 'manual_renewal'; periodEnd: Date | null; paidAt: Date; eventRowId: number; providerSubId?: string | null;
+    /** link do faktury (już zwalidowany przez stripeUrl) i do jej PDF; null = brak (płatność jednorazowa) */
+    invoiceUrl?: string | null; invoicePdfUrl?: string | null;
     /** przypięta subskrypcja u dostawcy, którą ta wpłata zastępuje (anulowana dopiero po zaksięgowaniu wpłaty) */
     replaces?: { providerSubId: string; reason: string };
   },
@@ -312,9 +314,9 @@ async function recordPaymentAndApply(
   const mismatch = !accepted.includes(p.amount) || p.currency.toUpperCase() !== plan.currency;
   const insertPayment = (status: string, periodStart: Date | null, periodEnd: Date | null) =>
     tx.query(
-      `INSERT INTO payments(account_id, subscription_id, provider, provider_payment_id, kind, method, amount_minor, currency, status, period_start, period_end, webhook_event_id, created_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT (provider, provider_payment_id) DO NOTHING RETURNING id`,
-      [sub.account_id, sub.id, ctx.payments.name, p.paymentId, p.kind, p.method, p.amount, p.currency.toUpperCase(), status, periodStart, periodEnd, p.eventRowId, now],
+      `INSERT INTO payments(account_id, subscription_id, provider, provider_payment_id, kind, method, amount_minor, currency, status, period_start, period_end, webhook_event_id, created_at, invoice_url, invoice_pdf_url)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT (provider, provider_payment_id) DO NOTHING RETURNING id`,
+      [sub.account_id, sub.id, ctx.payments.name, p.paymentId, p.kind, p.method, p.amount, p.currency.toUpperCase(), status, periodStart, periodEnd, p.eventRowId, now, p.invoiceUrl ?? null, p.invoicePdfUrl ?? null],
     );
 
   if (mismatch && !force) {
@@ -423,6 +425,22 @@ async function emailOf(tx: Tx, accountId: string): Promise<string> {
 
 const epoch = (n: unknown) => (typeof n === 'number' ? new Date(n * 1000) : null);
 
+/**
+ * Link do faktury ze zdarzenia dostawcy, do zapisu w payments i pokazania klientowi: tylko https i tylko host stripe.com (albo jego subdomena),
+ * bez danych logowania w adresie i do 2048 znaków. Cokolwiek innego (schemat `javascript:`, obcy host) → null, nic nie jest zapisywane.
+ */
+export function stripeUrl(v: unknown): string | null {
+  if (typeof v !== 'string' || v.length > 2048) return null;
+  try {
+    const u = new URL(v);
+    const host = u.hostname.toLowerCase();
+    if (u.protocol !== 'https:' || u.username || u.password) return null;
+    return host === 'stripe.com' || host.endsWith('.stripe.com') ? u.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 async function onInvoicePaid(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Obj, created: Date, force: boolean, eventRowId: number): Promise<HandlerResult> {
   const found = await findSub(tx, ctx, obj);
   if (!found) return { status: 'ignored', reason: 'subscription_not_found' };
@@ -454,7 +472,7 @@ async function onInvoicePaid(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Obj, cre
   const kind = sub.status === 'pending_payment' || obj.billing_reason === 'subscription_create' ? 'initial' : 'renewal';
   return recordPaymentAndApply(ctx, tx, after, sub, {
     paymentId: String(obj.id), amount, currency, method: typeof meta.gh_method === 'string' ? meta.gh_method : null, kind, periodEnd, paidAt: created, eventRowId,
-    providerSubId: providerSub, ...(replaces ? { replaces } : {}),
+    providerSubId: providerSub, invoiceUrl: stripeUrl(obj.hosted_invoice_url), invoicePdfUrl: stripeUrl(obj.invoice_pdf), ...(replaces ? { replaces } : {}),
   }, created, force);
 }
 

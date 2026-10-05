@@ -132,6 +132,23 @@
   --g-stale-bg: #f1ede5;
   /* account menu: planned (not yet working) screens – greyed but still ≥ 4.5:1 */
   --g-soon: #5f6d70;
+  /* person avatars (account screens): a stable hue per person, tint background + letter colour; every pair ≥ 5:1 (checked by personPalette.test.ts) */
+  --avatar-0-bg: #ddf0ec;
+  --avatar-0-fg: #0a5a4f;
+  --avatar-1-bg: #dfe9f8;
+  --avatar-1-fg: #1f4a8a;
+  --avatar-2-bg: #e9e3f7;
+  --avatar-2-fg: #4b2f8f;
+  --avatar-3-bg: #f9e1e8;
+  --avatar-3-fg: #9b1f46;
+  --avatar-4-bg: #fbebcb;
+  --avatar-4-fg: #7a4300;
+  --avatar-5-bg: #e1f2d9;
+  --avatar-5-fg: #2f6a12;
+  --avatar-6-bg: #fce5db;
+  --avatar-6-fg: #a63d1b;
+  --avatar-7-bg: #e4e9ec;
+  --avatar-7-fg: #34484f;
 }
 
 [data-theme='dark'] {
@@ -176,6 +193,22 @@
   --g-stale: #a9bfc1;
   --g-stale-bg: #1c3237;
   --g-soon: #879c9e;
+  --avatar-0-bg: #14403d;
+  --avatar-0-fg: #8fe3d8;
+  --avatar-1-bg: #1c3358;
+  --avatar-1-fg: #a9c8ff;
+  --avatar-2-bg: #2e2552;
+  --avatar-2-fg: #cbb9ff;
+  --avatar-3-bg: #4a1d2b;
+  --avatar-3-fg: #ffb3c8;
+  --avatar-4-bg: #4a3510;
+  --avatar-4-fg: #ffd58a;
+  --avatar-5-bg: #23401a;
+  --avatar-5-fg: #b5e89f;
+  --avatar-6-bg: #4a2417;
+  --avatar-6-fg: #ffb59a;
+  --avatar-7-bg: #2a3a40;
+  --avatar-7-fg: #bfd2d8;
 }
 
 /*

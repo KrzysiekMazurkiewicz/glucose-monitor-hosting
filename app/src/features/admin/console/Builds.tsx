@@ -8,6 +8,10 @@ import { Link } from 'react-router';
 import { FieldError } from '@/components/Field';
 import { useLive } from '@/components/Live';
 import { ProblemAlert } from '@/components/ProblemAlert';
+import { Input } from '@/components/ui/input';
+import { useAuth } from '@/features/auth/AuthContext';
+import { ConfirmDialog } from '@/features/dashboard/dialogs';
+import { isNegativeWhole, parseWhole } from '@/features/admin/limits/model';
 import { useAsync } from '@/lib/async';
 import { cn } from '@/lib/utils';
 import { fill } from '@/features/account/live/text';
@@ -250,42 +254,87 @@ export function Settings() {
   const { T, reloadAll } = useConsole();
   const { t } = useTranslation();
   const api = useApi();
+  const { session } = useAuth();
   const { toast } = useLive();
   const settings = useAsync<AdminSettingsDto>((signal) => api.getAdminSettings({ signal }), [api]);
   const [draft, setDraft] = useState<{ base: number; v: number } | null>(null);
+  const [typed, setTyped] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
+  const [stale, setStale] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [forcedReadOnly, setForcedReadOnly] = useState(false);
   const s = settings.data;
   // the draft belongs to the loaded total: a reload with another total drops it
   const raw = draft && s && draft.base === s.seats.total ? draft.v : (s?.seats.total ?? 0);
-  // only a server-sent max clamps the control; a missing max is not guessed
-  const total = s && typeof s.seats.max === 'number' ? Math.min(s.seats.max, raw) : raw;
+  // `max` is only the technical bound of the field (1000), not a hardware limit; a missing max (older server) is not guessed
+  const hi = s?.seats.max;
+  const total = typeof hi === 'number' ? Math.min(hi, raw) : raw;
   const setTotal = (v: number) => {
     if (!s) return;
-    const hi = s.seats.max;
-    const next = typeof hi === 'number' ? Math.min(hi, Math.max(s.seats.taken, v)) : Math.max(s.seats.taken, v);
+    const next = typeof hi === 'number' ? Math.min(hi, Math.max(0, v)) : Math.max(0, v);
     setDraft({ base: s.seats.total, v: next });
+    setTyped(null);
     setProblem(null);
+    setStale(false);
   };
+  const onType = (txt: string) => {
+    if (!s) return;
+    setTyped(txt);
+    setProblem(null);
+    setStale(false);
+    const n = parseWhole(txt);
+    if (n !== null && (typeof hi !== 'number' || n <= hi)) setDraft({ base: s.seats.total, v: n });
+  };
+  const typedN = typed === null ? null : parseWhole(typed);
+  const typedIssue: 'type' | 'min' | 'max' | null = typed === null ? null : typedN === null ? (isNegativeWhole(typed) ? 'min' : 'type') : typeof hi === 'number' && typedN > hi ? 'max' : null;
+
+  const staff = s?.admins.find((a) => a.email === session?.email)?.role;
+  const readOnly = forcedReadOnly || staff === 'support' || staff === 'finance';
+  const frozen = s?.seats.frozen === true;
+  const canEdit = !readOnly && !frozen;
+  const budget = s?.seats.memoryBudget;
+  const overBudget = typeof budget === 'number' && total > budget;
 
   const mapped = problem ? validationFailedText(problem) : null;
-  const fieldMsg = mapped?.key === 'problem_validation_failed_total_max'
+  const serverMsg = mapped?.key === 'problem_validation_failed_total_max'
     ? t('problem_validation_failed_total_max', { max: mapped.values.max })
     : mapped?.key === 'problem_validation_failed_total_min'
       ? t('problem_validation_failed_total_min', { taken: mapped.values.taken })
       : null;
+  const typedMsg = typedIssue === 'type' ? t('lim_err_type') : typedIssue === 'min' ? t('lim_err_min', { min: 0 }) : typedIssue === 'max' ? t('problem_validation_failed_total_max', { max: hi }) : null;
+  const fieldMsg = typedMsg ?? serverMsg;
 
-  async function save() {
+  async function save(overConfirmed = false) {
+    if (!s) return;
+    if (overBudget && !overConfirmed) {
+      setConfirm(true);
+      return;
+    }
+    setConfirm(false);
     setBusy(true);
     setProblem(null);
     try {
-      await api.updateAdminSeats(total);
+      await api.updateAdminSeats(total, s.seats.version);
       toast(T.seatsSaved);
       setDraft(null);
+      setTyped(null);
+      setStale(false);
       settings.reload();
       reloadAll();
     } catch (e) {
-      setProblem(toProblem(e));
+      const p = toProblem(e);
+      if (p.status === 409 && p.code === 'stale_version') {
+        // somebody saved another number meanwhile: drop the draft and show what is saved now
+        setStale(true);
+        setDraft(null);
+        setTyped(null);
+        settings.reload();
+      } else if (p.status === 403 && p.code === 'forbidden') {
+        setForcedReadOnly(true);
+      } else {
+        setProblem(p);
+      }
     } finally {
       setBusy(false);
     }
@@ -298,8 +347,11 @@ export function Settings() {
       <Section a={settings} T={T} h="h-64">
         {(st) => {
           const cap = st.seats.max;
-          const atFloor = total <= st.seats.taken;
+          const atFloor = total <= 0;
           const atCap = typeof cap === 'number' && total >= cap;
+          const belowTaken = total < st.seats.taken;
+          const dirty = total !== st.seats.total;
+          const canSave = canEdit && !busy && dirty && typedIssue === null;
           const errId = fieldMsg ? 'adm-seats-err' : undefined;
           const describedBy = ['adm-seats-note', typeof cap === 'number' ? 'adm-seats-max' : null, errId].filter(Boolean).join(' ');
           return (
@@ -307,22 +359,60 @@ export function Settings() {
               <section className={cn(card, 'gap-3 px-[22px] py-5')} aria-labelledby="adm-seats-h" data-testid="admin-settings-seats">
                 <h2 id="adm-seats-h" className="m-0 text-[1rem] font-extrabold">{T.seatsH}</h2>
                 <div className="flex flex-wrap items-center gap-3" role="group" aria-labelledby="adm-seats-h">
-                  <button type="button" aria-label={T.seatsMinus} aria-describedby={describedBy} disabled={atFloor} aria-disabled={atFloor} onClick={() => setTotal(total - 1)} className={cn(btnGhost, 'h-10 w-10 px-0 text-[1.1rem]')}>−</button>
+                  <button type="button" aria-label={T.seatsMinus} aria-describedby={describedBy} disabled={!canEdit || atFloor} aria-disabled={!canEdit || atFloor} onClick={() => setTotal(total - 1)} className={cn(btnGhost, 'h-11 w-11 px-0 text-[1.1rem]')}>−</button>
                   <output aria-live="polite" aria-describedby={describedBy} className="min-w-[64px] text-center text-[2rem] font-extrabold tabular-nums" data-testid="admin-seats-total">{total}</output>
-                  <button type="button" aria-label={T.seatsPlus} aria-describedby={describedBy} disabled={atCap} aria-disabled={atCap} onClick={() => setTotal(total + 1)} className={cn(btnGhost, 'h-10 w-10 px-0 text-[1.1rem]')}>+</button>
+                  <button type="button" aria-label={T.seatsPlus} aria-describedby={describedBy} disabled={!canEdit || atCap} aria-disabled={!canEdit || atCap} onClick={() => setTotal(total + 1)} className={cn(btnGhost, 'h-11 w-11 px-0 text-[1.1rem]')}>+</button>
                   <span className="text-[0.8rem] text-muted">
                     {fill(T.seatsTaken, { taken: st.seats.taken, free: Math.max(0, total - st.seats.taken) })}
                     {typeof cap === 'number' ? <> · <span id="adm-seats-max" data-testid="admin-seats-max">{fill(T.seatsMax, { max: cap })}</span></> : null}
                   </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label htmlFor="adm-seats-input" className="text-[0.8rem] font-semibold">{T.seatsInput}</label>
+                  <Input
+                    id="adm-seats-input"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    disabled={!canEdit}
+                    value={typed ?? String(total)}
+                    onChange={(e) => onType(e.target.value)}
+                    onBlur={() => setTyped(null)}
+                    aria-invalid={fieldMsg ? true : undefined}
+                    aria-describedby={describedBy}
+                    className="w-28 text-center tabular-nums"
+                    data-testid="admin-seats-input"
+                  />
                 </div>
                 {fieldMsg ? (
                   <div id="adm-seats-err" role="alert" data-testid="admin-seats-error" className="rounded-lg border border-bad bg-bad-bg px-3 py-2">
                     <FieldError>{fieldMsg}</FieldError>
                   </div>
                 ) : null}
+                {frozen ? <p role="status" data-testid="admin-seats-frozen" className="m-0 rounded-lg border border-warn bg-warn-bg px-3 py-2 text-[0.8rem] leading-relaxed text-warn">{T.seatsFrozen}</p> : null}
+                {readOnly ? <p role="status" data-testid="admin-seats-readonly" className="m-0 text-[0.8rem] leading-relaxed text-muted">{T.seatsReadOnly}</p> : null}
+                {stale ? <p role="alert" data-testid="admin-seats-stale" className="m-0 rounded-lg border border-warn bg-warn-bg px-3 py-2 text-[0.8rem] leading-relaxed text-warn">{fill(T.seatsStale, { saved: st.seats.total })}</p> : null}
+                {typeof budget === 'number' ? (
+                  overBudget ? (
+                    <p role="status" data-testid="admin-seats-over-budget" className="m-0 rounded-lg border border-warn bg-warn-bg px-3 py-2 text-[0.8rem] leading-relaxed text-warn">{fill(T.seatsOverBudget, { total, n: budget })}</p>
+                  ) : (
+                    <p data-testid="admin-seats-budget" className="m-0 text-[0.75rem] leading-relaxed text-muted">{fill(T.seatsBudget, { n: budget })}</p>
+                  )
+                ) : null}
+                {belowTaken ? <p data-testid="admin-seats-below-taken" className="m-0 text-[0.75rem] leading-relaxed text-muted">{fill(T.seatsBelowTaken, { taken: st.seats.taken })}</p> : null}
                 <p id="adm-seats-note" className="m-0 text-[0.75rem] leading-relaxed text-muted">{T.seatsNote}</p>
                 {problem && !fieldMsg ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
-                <button type="button" disabled={busy || total === st.seats.total} onClick={() => void save()} className={cn(btnPrimary, 'self-start')}>{T.seatsSave}</button>
+                <button type="button" disabled={!canSave} onClick={() => void save()} className={cn(btnPrimary, 'h-11 self-start')}>{T.seatsSave}</button>
+                <ConfirmDialog
+                  open={confirm}
+                  onOpenChange={setConfirm}
+                  title={T.seatsConfirmH}
+                  body={<p className="m-0 text-[0.9rem] leading-relaxed">{fill(T.seatsConfirmP, { total, n: typeof budget === 'number' ? budget : 0 })}</p>}
+                  confirmLabel={T.seatsConfirm}
+                  busy={busy}
+                  onConfirm={() => void save(true)}
+                  testId="admin-seats-confirm"
+                />
               </section>
               <section className={cn(card, 'gap-2 px-[22px] py-5')} aria-labelledby="adm-prices-h" data-testid="admin-settings-plans">
                 <h2 id="adm-prices-h" className="m-0 text-[1rem] font-extrabold">{T.pricesH}</h2>
@@ -333,7 +423,7 @@ export function Settings() {
                 </p>
                 <p className="m-0 text-[0.875rem] leading-relaxed">{fill(T.trialNote, { n: st.trialDays })}</p>
               </section>
-              <LimitsCard settings={st} onReload={() => { settings.reload(); reloadAll(); }} />
+              <LimitsCard settings={st} onReload={() => { settings.reload(); reloadAll(); }} seatsDraft={total} />
               <section className={cn(card, 'gap-1 px-[22px] py-5')} aria-labelledby="adm-admins-h">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <h2 id="adm-admins-h" className="m-0 text-[1rem] font-extrabold">{T.adminsH}</h2>

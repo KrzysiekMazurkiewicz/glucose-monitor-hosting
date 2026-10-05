@@ -54,6 +54,7 @@ import type {
   AlertPersonDto,
   AlertRecipientDto,
   AlertsDto,
+  ModesDto,
   GearDto,
   PromoCodeDto,
   SchoolCardDto,
@@ -64,6 +65,10 @@ import type {
   ShareListDto,
   ShiftsDto,
   TeacherViewDto,
+  OnboardingDto,
+
+  IceCardDto,
+  IcePublicCardDto,
   PromoQuoteDto,
   GearListDto,
   InstancePrefsDto,
@@ -74,6 +79,10 @@ import type {
   TherapyDto,
   JournalDto,
   JournalEntryDto,
+  MedicationDto,
+  MedsIntakeItemDto,
+  MedsReadingItemDto,
+  MedsViewDto,
   PaymentDto,
   ReportDto,
   UpgradeResponseDto,
@@ -352,6 +361,35 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     deleteJournalEntry: async (id) => {
       await request('DELETE', `/me/journal/${encodeURIComponent(id)}`);
     },
+    getMeds: (q, o) => {
+      const p = new URLSearchParams();
+      if (q.subscriptionId) p.set('subscriptionId', q.subscriptionId);
+      if (q.from) p.set('from', q.from);
+      if (q.to) p.set('to', q.to);
+      if (q.days) p.set('days', String(q.days));
+      if (q.kinds?.length) p.set('kinds', q.kinds.join(','));
+      const qs = p.toString();
+      return get<MedsViewDto>(`/me/meds${qs ? `?${qs}` : ''}`, o);
+    },
+    createMedication: (input, key, subscriptionId) => post<MedicationDto>(`/me/meds/medications${subQ(subscriptionId)}`, input, key),
+    updateMedication: (id, patch) => request<MedicationDto>('PATCH', `/me/meds/medications/${encodeURIComponent(id)}`, { body: patch }),
+    deleteMedication: async (id) => {
+      await request('DELETE', `/me/meds/medications/${encodeURIComponent(id)}`);
+    },
+    createIntake: (input, key) => post<MedsIntakeItemDto>('/me/meds/intakes', input, key),
+    updateIntake: (id, patch) => request<MedsIntakeItemDto>('PATCH', `/me/meds/intakes/${encodeURIComponent(id)}`, { body: patch }),
+    deleteIntake: async (id) => {
+      await request('DELETE', `/me/meds/intakes/${encodeURIComponent(id)}`);
+    },
+    createReading: (input, key, subscriptionId) => post<MedsReadingItemDto>(`/me/meds/readings${subQ(subscriptionId)}`, input, key),
+    updateReading: (id, patch) => request<MedsReadingItemDto>('PATCH', `/me/meds/readings/${encodeURIComponent(id)}`, { body: patch }),
+    deleteReading: async (id) => {
+      await request('DELETE', `/me/meds/readings/${encodeURIComponent(id)}`);
+    },
+    exportMedsCsv: async (q) => {
+      const body = await request<unknown>('GET', `/me/meds/export.csv${query(q)}`, { raw: true });
+      return typeof body === 'string' ? body : '';
+    },
     getReport: (q, o) => get<ReportDto>(`/me/reports${query(q)}`, o),
     exportReportCsv: async (q) => {
       const body = await request<unknown>('GET', `/me/reports/export.csv${query(q)}`, { raw: true });
@@ -373,6 +411,12 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     createSchoolLink: (subscriptionId) => request<SchoolCardDto>('POST', `/me/school/link${subQ(subscriptionId)}`, {}),
     revokeSchoolLink: (subscriptionId) => request<SchoolCardDto>('DELETE', `/me/school/link${subQ(subscriptionId)}`),
     getTeacherView: (token, o) => get<TeacherViewDto>(`/school/${encodeURIComponent(token)}`, o),
+    listIce: (subscriptionId, o) => get<{ items: IceCardDto[] }>(`/me/ice${subQ(subscriptionId)}`, o),
+    saveIce: (body, subscriptionId) => request<IceCardDto>('PUT', `/me/ice${subQ(subscriptionId)}`, { body }),
+    // the UI collects the owner's consent before it calls this; the server insists on it (`consent: true`)
+    createIceLink: (subscriptionId) => request<IceCardDto>('POST', `/me/ice/link${subQ(subscriptionId)}`, { body: { consent: true } }),
+    revokeIceLink: (subscriptionId) => request<void>('DELETE', `/me/ice/link${subQ(subscriptionId)}`),
+    getIcePublicCard: (token, o) => get<IcePublicCardDto>(`/ice/${encodeURIComponent(token)}`, o),
     getShifts: (o) => get<ShiftsDto>('/me/shifts', o),
     updateShifts: (body) => request<ShiftsDto>('PUT', '/me/shifts', { body }),
     setShiftOverride: (body) => request<ShiftsDto>('PUT', '/me/shifts/override', { body }),
@@ -386,10 +430,19 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     updateAlerts: (body, subscriptionId) => request<AlertPersonDto>('PUT', `/me/alerts${subQ(subscriptionId)}`, { body }),
     sendAlertTest: (subscriptionId) => request<{ id: string; queued: boolean }>('POST', `/me/alerts/test${subQ(subscriptionId)}`, {}),
     createTelegramLink: () => request<{ url: string; expiresAt: string }>('POST', '/me/alerts/telegram/link', {}),
+    getModes: (subscriptionId, o) => get<ModesDto>(`/me/modes${subQ(subscriptionId)}`, o),
+    createMode: (body, subscriptionId) => request<ModesDto>('POST', `/me/modes${subQ(subscriptionId)}`, { body }),
+    updateMode: (id, body, subscriptionId) => request<ModesDto>('PUT', `/me/modes/${encodeURIComponent(id)}${subQ(subscriptionId)}`, { body }),
+    deleteMode: (id, subscriptionId) => request<ModesDto>('DELETE', `/me/modes/${encodeURIComponent(id)}${subQ(subscriptionId)}`),
+    activateMode: (id, body, subscriptionId) => request<ModesDto>('POST', `/me/modes/${encodeURIComponent(id)}/activate${subQ(subscriptionId)}`, { body }),
+    deactivateMode: (subscriptionId) => request<ModesDto>('POST', `/me/modes/deactivate${subQ(subscriptionId)}`, {}),
     updateAlertRecipient: (id, body) => request<AlertRecipientDto>('PATCH', `/me/alerts/recipients/${encodeURIComponent(id)}`, { body }),
     deleteAlertRecipient: async (id) => {
       await request<void>('DELETE', `/me/alerts/recipients/${encodeURIComponent(id)}`);
     },
+    getOnboarding: (o) => get<OnboardingDto>('/me/onboarding', o),
+    updateOnboarding: (body) => request<OnboardingDto>('PUT', '/me/onboarding', { body }),
+    enableNoDataAlarm: () => request<OnboardingDto>('POST', '/me/onboarding/no-data-alarm', {}),
     listGear: (o) => get<GearListDto>('/me/gear', o),
     setSupplyItem: (body, subscriptionId) => request<GearDto>('PUT', `/me/gear/item${subQ(subscriptionId)}`, { body }),
     addSupplyDelivery: (body, key, subscriptionId) => post<GearDto>(`/me/gear/delivery${subQ(subscriptionId)}`, body, key),
@@ -443,7 +496,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     listInvoices: () => Promise.reject(notInBackend('invoices')),
     changePlan: () => Promise.reject(notInBackend('plan change')),
     changeApiSecret: () => Promise.reject(notInBackend('API_SECRET change')),
-    updatePaymentMethod: () => Promise.reject(notInBackend('payment method update for recurring billing')),
+    updatePaymentMethod: (key, subscriptionId) => post<RenewResponseDto>(`/me/payment-method${subQ(subscriptionId)}`, {}, key),
     getAdminMetrics: () => Promise.reject(notInBackend('admin metrics')),
     listAdminEvents: () => Promise.reject(notInBackend('admin events')),
 
@@ -481,7 +534,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     deleteHostBackup: (id) => request<{ requested_at: string }>('DELETE', `/admin/backups/${encodeURIComponent(id)}`, { body: { confirm: true } }),
     createPromoCode: (body) => request<PromoCodeDto>('POST', '/admin/promo-codes', { body }),
     updatePromoCode: (code, body) => request<PromoCodeDto>('PATCH', `/admin/promo-codes/${encodeURIComponent(code)}`, { body }),
-    updateAdminSeats: (total) => request<AdminSettingsDto>('PUT', '/admin/settings/seats', { body: { total } }),
+    updateAdminSeats: (total, version) => request<AdminSettingsDto>('PUT', '/admin/settings/seats', { body: version === undefined ? { total } : { total, version } }),
     updateAdminLimits: (body: AdminLimitsUpdate) => request<AdminLimitsUpdateResult>('PUT', '/admin/settings/limits', { body }),
     previewAdminLimits: (body: AdminLimitsPreviewRequest, o) => request<AdminLimitsPreviewDto>('POST', '/admin/settings/limits/preview', { body, signal: o?.signal }),
     getAdminClient: (subscriptionId, o) => get<AdminClientDto>(`/admin/clients/${enc(subscriptionId)}`, o),

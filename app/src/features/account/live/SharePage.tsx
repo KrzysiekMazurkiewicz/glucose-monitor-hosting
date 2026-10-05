@@ -242,6 +242,7 @@ function LinkRow({ l, S, lang, onChanged }: { l: ShareLinkDto; S: ShareText; lan
 function Others({ d, S, lang }: { d: ShareListDto; S: ShareText; lang: string }) {
   const day = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', year: 'numeric' });
   const names = d.others.telegram.filter((r) => r.enabled).map((r) => r.name);
+  const ice = d.others.ice ?? []; // an older server does not send it
   return (
     <section className={cn(card, 'gap-3 p-5 sm:p-6')} aria-labelledby="share-others-h" data-testid="share-others">
       <h2 id="share-others-h" className="m-0 text-[1.1rem] font-bold">{S.othersH}</h2>
@@ -254,6 +255,12 @@ function Others({ d, S, lang }: { d: ShareListDto; S: ShareText; lang: string })
           ? d.others.school.map((x) => <p key={x.subscriptionId} className="m-0 text-[0.9rem]">{fill(S.othersSchool, { person: personName(x.subdomain), date: day.format(Date.parse(x.expiresAt)) })}</p>)
           : <p className="m-0 text-[0.9rem]">{S.othersSchoolNone}</p>}
         <Link to="/dashboard/school" className="text-[0.85rem] font-semibold text-primary">{S.manageSchool}</Link>
+      </div>
+      <div className="flex flex-col gap-1 border-t border-border pt-3" data-testid="share-others-ice">
+        {ice.length
+          ? ice.map((x) => <p key={x.subscriptionId} className="m-0 text-[0.9rem]">{fill(S.othersIce, { person: personName(x.subdomain), date: x.createdAt ? day.format(Date.parse(x.createdAt)) : '–' })}</p>)
+          : <p className="m-0 text-[0.9rem]">{S.othersIceNone}</p>}
+        <Link to="/dashboard/ice" className="text-[0.85rem] font-semibold text-primary">{S.manageIce}</Link>
       </div>
     </section>
   );

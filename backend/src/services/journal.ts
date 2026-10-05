@@ -64,7 +64,7 @@ export const reportQuery = z.object({
 export const questionBody = z.object({ text: z.string().trim().min(1).max(200) }).strict();
 export const questionPatch = z.object({ done: z.boolean() }).strict();
 
-interface Target {
+export interface Target {
   subscriptionId: string;
   instanceId: string | null;
   subdomain: string | null;
@@ -74,8 +74,8 @@ interface Target {
   journalToNs: boolean;
 }
 
-/** wybrana instancja konta (brak = najnowsza); obca / nieistniejąca → 404 */
-async function target(ctx: Ctx, accountId: string, subscriptionId?: string): Promise<Target> {
+/** wybrana instancja konta (brak = najnowsza); obca / nieistniejąca → 404. Używa też services/meds.ts (Leki i pomiary). */
+export async function target(ctx: Ctx, accountId: string, subscriptionId?: string): Promise<Target> {
   const sub = await findLiveSub(ctx.db, accountId, subscriptionId);
   if (!sub) throw new ProblemError(404, 'subscription_not_found', 'No subscription');
   const i = (await ctx.db.query(
@@ -392,7 +392,7 @@ export async function getReport(ctx: Ctx, accountId: string, q: z.infer<typeof r
   };
 }
 
-const csvCell = (v: unknown) => {
+export const csvCell = (v: unknown) => {
   if (v === null || v === undefined) return '';
   const s = String(v);
   // formuły arkusza (=, +, -, @) zaczynamy apostrofem – CSV otwierany w Excelu nie wykona treści wpisu

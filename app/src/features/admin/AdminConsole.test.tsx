@@ -144,7 +144,7 @@ describe('admin console – settings and webhooks', () => {
     await waitFor(() => expect(within(box).queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument());
   });
 
-  it('saving 20 when the server allows at most 10 names the memory limit at the field', async () => {
+  it('saving 20 when the server allows at most 10 names the bound of the field at the field', async () => {
     await act(() => i18n.changeLanguage('pl'));
     const user = userEvent.setup();
     const api = adminApi();
@@ -157,7 +157,8 @@ describe('admin console – settings and webhooks', () => {
     expect(screen.getByTestId('admin-seats-total')).toHaveTextContent('20');
     await user.click(screen.getByRole('button', { name: 'Zapisz limit' }));
     const err = await screen.findByTestId('admin-seats-error');
-    expect(err).toHaveTextContent('Maksymalnie 10 miejsc (limit pamięci serwera)');
+    // the text no longer says “memory limit”: the bound is only the technical one (the node memory budget is a warning, not a cap)
+    expect(err).toHaveTextContent('Maksymalnie 10 miejsc (górna granica pola).');
     expect(err).not.toHaveTextContent('Must be at most');
     expect(screen.queryByText(/Nieoczekiwany błąd/)).not.toBeInTheDocument();
     expect(screen.queryByTestId('problem-alert')).not.toBeInTheDocument();

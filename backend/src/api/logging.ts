@@ -22,6 +22,7 @@ const TEXT_PATTERNS: Array<[RegExp, string]> = [
   [/(\/v1\/aaps\/downloads\/)[A-Za-z0-9_%.~-]+/g, `$1${REDACTED}`], // jednorazowy token pobrania w ścieżce
   [/(\/v1\/school\/)[A-Za-z0-9_%.~-]+/g, `$1${REDACTED}`], // token linku szkolnego w ścieżce
   [/(\/v1\/share\/)[A-Za-z0-9_%.~-]+/g, `$1${REDACTED}`], // token linku z Udostępniania
+  [/(\/v1\/ice\/)[A-Za-z0-9_%.~-]+/g, `$1${REDACTED}`], // token linku awaryjnego (Karta ICE)
 ];
 
 /** Numer karty (PAN): 13–19 cyfr (ew. rozdzielonych pojedynczą spacją/myślnikiem), NIE wewnątrz dłuższego tokenu (UUID, hex, id) i tylko gdy suma kontrolna Luhna się zgadza. */
@@ -56,8 +57,8 @@ export function redactDeep(v: unknown, depth = 0, seen = new WeakSet<object>()):
   return out;
 }
 
-/** Ścieżka bez query i fragmentu; jeden segment sekretu (token pobrania AAPS, link `/v1/school/<token>` albo `/v1/share/<token>`) jest redagowany, więc nie trafia do access-loga ani do `instance`. */
-export const pathOnly = (url: string): string => url.split('?')[0]!.split('#')[0]!.replace(/^(\/v1\/(?:aaps\/downloads|school|share)\/)[^/]+/, `$1${REDACTED}`);
+/** Ścieżka bez query i fragmentu; jeden segment sekretu (token pobrania AAPS, link `/v1/school/<token>`, `/v1/share/<token>` albo `/v1/ice/<token>`) jest redagowany, więc nie trafia do access-loga ani do `instance`. */
+export const pathOnly = (url: string): string => url.split('?')[0]!.split('#')[0]!.replace(/^(\/v1\/(?:aaps\/downloads|school|share|ice)\/)[^/]+/, `$1${REDACTED}`);
 
 export interface LogOptions { level?: string; stream?: NodeJS.WritableStream }
 

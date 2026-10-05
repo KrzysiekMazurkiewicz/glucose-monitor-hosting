@@ -9,6 +9,7 @@ import { ProblemError } from './errors.js';
 import type { DeviceState, GlucoseSnapshot, LoopState, Reading } from './glucose.js';
 import { enqueueEmail, flushOutbox } from './outbox.js';
 import { alertRouting } from './shifts.js';
+import { applyModeToRules, closeStaleActivations, DEFAULT_SNOOZE_MIN, loadActiveMode, MODE_TUNABLE_RULES } from './mode-rules.js';
 import type { TelegramButton } from '../ports.js';
 
 /*
@@ -46,7 +47,6 @@ const MIN = 60_000;
 const DAY = 86_400_000;
 const FRESH_MS = 15 * MIN;
 const HIGH_FOR_MS = 30 * MIN;
-const SNOOZE_MS = 15 * MIN;
 const LINK_TTL_MS = 60 * MIN;
 const TEST_GAP_MS = 60_000;
 const HISTORY_LIMIT = 40;
@@ -173,12 +173,30 @@ const esc = (x: string) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 export const ruleLabel = (rule: AlertRule, locale: string) => LABELS[rule][locale?.startsWith('pl') ? 0 : 1];
 
 /**
+ * „Tryb: Sport do 18:00” (czysty tekst): dopisek do alarmu cukru, gdy w chwili zakolejkowania działał tryb. Koniec z datą (dd.mm),
+ * gdy nie wypada dziś w strefie osoby. Nazwa trybu to tekst klienta: w HTML trzeba ją zescapować (robi to wołający).
+ */
+export function modeNote(loc: 'pl' | 'en', name: string, until: Date | null, timeZone: string, nowMs: number): string {
+  const head = T(loc, `Tryb: ${name}`, `Mode: ${name}`);
+  if (!until) return head;
+  const ymd = (d: Date, zone: string) => new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+  let zone = timeZone;
+  try { ymd(until, zone); } catch { zone = 'UTC'; }
+  const day = ymd(until, zone);
+  const hm = formatHm(until, zone);
+  const when = day === ymd(new Date(nowMs), zone) ? hm : `${day.slice(8, 10)}.${day.slice(5, 7)} ${hm}`;
+  return `${head} ${T(loc, 'do', 'until')} ${when}`;
+}
+/** alarmy cukru, przy których pokazujemy aktywny tryb (reszta reguł nie ma z nim związku) */
+const MODE_NOTE_RULES = new Set<string>(['urgent_low', 'low', 'high', 'fast_drop']);
+
+/**
  * Treść w Telegramie (HTML): kto i co (pogrubione), wartość ze strzałką i zmianą, kiedy był odczyt, ewentualnie co sprawdzić.
  * `test` = przykładowy alarm „niski cukier” z panelu; `resolved` = koniec alarmu `ofRule`.
  */
 export function telegramAlert(rule: AlertRule | 'test' | 'resolved', o: {
   person: string; value: number | null; units: 'mg/dl' | 'mmol'; locale: string; last?: Reading | null; delta5?: number | null;
-  now: number; timeZone: string; ofRule?: AlertRule | null; threshold?: number | null;
+  now: number; timeZone: string; ofRule?: AlertRule | null; threshold?: number | null; mode?: { name: string; until: Date | null } | null;
 }): string {
   const loc: 'pl' | 'en' = o.locale?.startsWith('pl') ? 'pl' : 'en';
   const g = (x: number) => fmtG(x, o.units, loc);
@@ -210,14 +228,15 @@ export function telegramAlert(rule: AlertRule | 'test' | 'resolved', o: {
   }
   const v = o.value ?? 0;
   const label = LABELS[rule][loc === 'pl' ? 0 : 1];
+  const modeLine = o.mode && MODE_NOTE_RULES.has(rule) ? [`🏷 ${esc(modeNote(loc, o.mode.name, o.mode.until, o.timeZone, o.now))}`] : [];
   switch (rule) {
     case 'urgent_low':
     case 'low':
-      return [head(EMOJI[rule], label), `<b>${g(v)}${arrow(o.last)}</b>${change(o.delta5)}`, ...(o.last ? [when(o.last)] : [])].join('\n');
+      return [head(EMOJI[rule], label), `<b>${g(v)}${arrow(o.last)}</b>${change(o.delta5)}`, ...(o.last ? [when(o.last)] : []), ...modeLine].join('\n');
     case 'high':
-      return [head(EMOJI.high, label), `<b>${g(v)}${arrow(o.last)}</b>${change(o.delta5)}`, T(loc, 'Powyżej progu od co najmniej 30 min.', 'Above the threshold for at least 30 min.'), ...(o.last ? [when(o.last)] : [])].join('\n');
+      return [head(EMOJI.high, label), `<b>${g(v)}${arrow(o.last)}</b>${change(o.delta5)}`, T(loc, 'Powyżej progu od co najmniej 30 min.', 'Above the threshold for at least 30 min.'), ...(o.last ? [when(o.last)] : []), ...modeLine].join('\n');
     case 'fast_drop':
-      return [head(EMOJI.fast_drop, label), o.last ? `<b>${g(o.last[1])}${arrow(o.last)}</b>${change(v)}` : '', ...(o.last ? [when(o.last)] : [])].filter(Boolean).join('\n');
+      return [head(EMOJI.fast_drop, label), o.last ? `<b>${g(o.last[1])}${arrow(o.last)}</b>${change(v)}` : '', ...(o.last ? [when(o.last)] : []), ...modeLine].filter(Boolean).join('\n');
     case 'no_data':
       return [head(EMOJI.no_data, T(loc, `brak odczytów od ${v} min`, `no readings for ${v} min`)), ...(o.last ? [T(loc, `Ostatni: ${g(o.last[1])} o ${time.format(o.last[0])}`, `Last: ${g(o.last[1])} at ${time.format(o.last[0])}`)] : []), T(loc, 'Sprawdź telefon i sensor (zasięg, bateria, aplikacja).', 'Check the phone and the sensor (signal, battery, app).')].join('\n');
     case 'loop_stale':
@@ -248,7 +267,7 @@ export const recipientPatch = z.object({ enabled: z.boolean().optional(), name: 
 const toHHMM = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 const fromHHMM = (s: string) => Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5));
 const personOf = (subdomain: string) => subdomain.charAt(0).toUpperCase() + subdomain.slice(1);
-const tzOf = (settings: Record<string, any> | null, accountTz: string | null) =>
+export const tzOf = (settings: Record<string, any> | null, accountTz: string | null) =>
   [settings?.timezone, accountTz].find((x) => typeof x === 'string' && x && x !== 'UTC') ?? 'Europe/Warsaw';
 /** HH:MM w strefie klienta (jak reszta alarmów), nie w UTC. Godzina 24 z części formattera → 00. */
 function formatHm(at: Date, timeZone: string): string {
@@ -264,12 +283,12 @@ function formatHm(at: Date, timeZone: string): string {
   if (h === '24') h = '00';
   return `${h.padStart(2, '0')}:${m.padStart(2, '0')}`;
 }
-const unitsOf = (settings: Record<string, any> | null): 'mg/dl' | 'mmol' => ((settings?.instanceSettings?.units ?? settings?.units) === 'mmol' ? 'mmol' : 'mg/dl');
+export const unitsOf = (settings: Record<string, any> | null): 'mg/dl' | 'mmol' => ((settings?.instanceSettings?.units ?? settings?.units) === 'mmol' ? 'mmol' : 'mg/dl');
 
 interface RuleRow { instance_id: string; rule: AlertRule; enabled: boolean; threshold: number | null; telegram: boolean; email: boolean }
 interface SettingsRow { instance_id: string; quiet_on: boolean; quiet_start: number; quiet_end: number; quiet_mute_low: boolean }
 
-function mergeRules(rows: RuleRow[]) {
+export function mergeRules(rows: RuleRow[]) {
   return ALERT_RULES.map((rule) => {
     const d = RULE_DEFS[rule];
     const r = rows.find((x) => x.rule === rule);
@@ -279,7 +298,7 @@ function mergeRules(rows: RuleRow[]) {
 }
 const quietOf = (s: SettingsRow | undefined): Quiet => (s ? { enabled: s.quiet_on, start: s.quiet_start, end: s.quiet_end, muteLow: s.quiet_mute_low } : DEFAULT_QUIET);
 
-interface PersonRow { sub_id: string; instance_id: string; subdomain: string; settings: Record<string, any> | null; account_tz: string | null; istatus: string }
+export interface PersonRow { sub_id: string; instance_id: string; subdomain: string; settings: Record<string, any> | null; account_tz: string | null; istatus: string }
 
 async function people(ctx: Ctx, accountId: string, subscriptionId?: string): Promise<PersonRow[]> {
   return (await ctx.db.query(
@@ -410,7 +429,7 @@ export async function getAlerts(ctx: Ctx, accountId: string) {
   };
 }
 
-async function onePerson(ctx: Ctx, accountId: string, subscriptionId?: string): Promise<PersonRow> {
+export async function onePerson(ctx: Ctx, accountId: string, subscriptionId?: string): Promise<PersonRow> {
   const sub = await findLiveSub(ctx.db, accountId, subscriptionId);
   if (!sub) throw new ProblemError(404, 'subscription_not_found', 'No subscription');
   const p = (await people(ctx, accountId, sub.id))[0];
@@ -505,6 +524,8 @@ const URGENT = new Set<AlertRule>(['urgent_low', 'no_data']);
 export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number }> {
   const now = ctx.clock.now();
   const nowMs = now.getTime();
+  // tryby, które przestały obowiązywać (koniec czasu, utrata funkcji): porządek w historii; silnik i tak ich nie stosuje (loadActiveMode)
+  await closeStaleActivations(ctx.db, now);
   const rows = (await ctx.db.query(
     `SELECT i.account_id, i.id AS instance_id, i.subdomain, i.settings, a.timezone AS account_tz, g.data,
             (SELECT life_days FROM instance_supplies s WHERE s.instance_id = i.id AND s.item = 'sensor') AS sensor_life
@@ -516,7 +537,11 @@ export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number }> {
   for (const r of rows) {
     if (!routes.has(r.account_id)) routes.set(r.account_id, await alertRouting(ctx, r.account_id, nowMs));
     const route = routes.get(r.account_id)!;
-    const rules = mergeRules((await ctx.db.query('SELECT * FROM alert_rules WHERE instance_id=$1', [r.instance_id])).rows as RuleRow[]);
+    // JEDNO miejsce, w którym ustawienia osoby łączą się z trybem: tylko progi low i high (services/mode-rules.ts), reszta bez zmian
+    const mode = await loadActiveMode(ctx.db, r.instance_id, now);
+    const rules = applyModeToRules(mergeRules((await ctx.db.query('SELECT * FROM alert_rules WHERE instance_id=$1', [r.instance_id])).rows as RuleRow[]), mode);
+    /** migawka trybu do wiersza alarmu: nazwa i koniec do treści, drzemka (tylko low i high) do przycisku */
+    const snap = (rule: AlertRule) => [mode?.name ?? null, mode?.endsAt ?? null, mode && MODE_TUNABLE_RULES.includes(rule) ? mode.snoozeMin : null] as const;
     const quiet = quietOf((await ctx.db.query('SELECT * FROM alert_settings WHERE instance_id=$1', [r.instance_id])).rows[0] as SettingsRow | undefined);
     const states = (await ctx.db.query('SELECT * FROM alert_state WHERE instance_id=$1', [r.instance_id])).rows as StateRow[];
     const lc = localClock(tzOf(r.settings, r.account_tz))(nowMs);
@@ -572,8 +597,8 @@ export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number }> {
             );
             if (!upd.rowCount) return false;
             await tx.query(
-              `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, status, escalated) VALUES ($1,$2,$3,$4,true,false,'queued',true)`,
-              [r.instance_id, rule.rule, now, value],
+              `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, status, escalated, mode_name, mode_until, mode_snooze_min) VALUES ($1,$2,$3,$4,true,false,'queued',true,$5,$6,$7)`,
+              [r.instance_id, rule.rule, now, value, ...snap(rule.rule)],
             );
             return true;
           });
@@ -606,8 +631,8 @@ export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number }> {
         ? (route?.recipientId && !(route.urgentAll && URGENT.has(rule.rule)) && rule.telegram ? route.recipientId : null)
         : (st!.escalated_at ? null : st!.routed_to);
       await ctx.db.query(
-        `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, status, only_recipient) VALUES ($1,$2,$3,$4,$5,$6,'queued',$7)`,
-        [r.instance_id, rule.rule, now, v.value, rule.telegram, rule.email, only],
+        `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, status, only_recipient, mode_name, mode_until, mode_snooze_min) VALUES ($1,$2,$3,$4,$5,$6,'queued',$7,$8,$9,$10)`,
+        [r.instance_id, rule.rule, now, v.value, rule.telegram, rule.email, only, ...snap(rule.rule)],
       );
       await ctx.db.query('UPDATE alert_state SET last_queued_at=$3 WHERE instance_id=$1 AND rule=$2', [r.instance_id, rule.rule, now]);
       queued++;
@@ -627,15 +652,15 @@ const FLUSH_MAX = 100;
 type TgOutcome = 'ok' | 'blocked' | 'failed';
 /** `messages` = oryginalna treść per message_id, `chats` = czat tej wiadomości (cofnięcie przywraca każdą kopię). Wartość glukozy i tak jest w alert_log.value. */
 interface Delivery { tg?: Record<string, TgOutcome>; names?: string[]; email?: 'ok'; messages?: Record<string, string>; chats?: Record<string, string> }
-interface ClaimedRow { id: string; instance_id: string; rule: AlertRule | 'test' | 'resolved'; of_rule: AlertRule | null; at: Date; value: number | null; telegram: boolean; email: boolean; attempts: number; delivery: Delivery | null; acked_at: Date | null; only_recipient: string | null; escalated: boolean }
+interface ClaimedRow { id: string; instance_id: string; rule: AlertRule | 'test' | 'resolved'; of_rule: AlertRule | null; at: Date; value: number | null; telegram: boolean; email: boolean; attempts: number; delivery: Delivery | null; acked_at: Date | null; only_recipient: string | null; escalated: boolean; mode_name: string | null; mode_until: Date | null; mode_snooze_min: number | null }
 interface TargetRow { subdomain: string; settings: Record<string, any> | null; account_id: string; account_email: string; locale: string; account_tz: string | null; data: GlucoseSnapshot | null; since: Date | null }
 type FlushOutcome = 'sent' | 'partial' | 'failed' | 'skipped' | 'retry';
 
 /** Treść alarmu w Telegramie (HTML), łącznie z dopiskiem dyżuru – ta sama, którą wysyłamy i którą cofnięcie przywraca. */
-async function telegramBody(ctx: Ctx, r: { rule: ClaimedRow['rule']; of_rule: AlertRule | null; value: number | null; only_recipient: string | null; escalated: boolean; instance_id: string }, x: { subdomain: string; settings: Record<string, any> | null; account_id: string; locale: string; account_tz: string | null; data: GlucoseSnapshot | null }, now: Date): Promise<string> {
+async function telegramBody(ctx: Ctx, r: { rule: ClaimedRow['rule']; of_rule: AlertRule | null; value: number | null; only_recipient: string | null; escalated: boolean; instance_id: string; mode_name?: string | null; mode_until?: Date | null }, x: { subdomain: string; settings: Record<string, any> | null; account_id: string; locale: string; account_tz: string | null; data: GlucoseSnapshot | null }, now: Date): Promise<string> {
   const loc: 'pl' | 'en' = x.locale?.startsWith('pl') ? 'pl' : 'en';
   const base = messageBase(x, r.value);
-  let tgText = telegramAlert(r.rule, { ...base, now: now.getTime(), timeZone: tzOf(x.settings, x.account_tz), ofRule: r.of_rule });
+  let tgText = telegramAlert(r.rule, { ...base, now: now.getTime(), timeZone: tzOf(x.settings, x.account_tz), ofRule: r.of_rule, mode: r.mode_name ? { name: r.mode_name, until: r.mode_until ? new Date(r.mode_until) : null } : null });
   const isAlarm = r.rule !== 'test' && r.rule !== 'resolved';
   if (isAlarm && (r.only_recipient || r.escalated)) {
     const sh = (await ctx.db.query(
@@ -649,12 +674,13 @@ async function telegramBody(ctx: Ctx, r: { rule: ClaimedRow['rule']; of_rule: Al
   return tgText;
 }
 
-function alarmButtons(ctx: Ctx, r: { id: string | number; rule: ClaimedRow['rule'] }, loc: 'pl' | 'en'): TelegramButton[] {
+function alarmButtons(ctx: Ctx, r: { id: string | number; rule: ClaimedRow['rule']; mode_snooze_min?: number | null }, loc: 'pl' | 'en'): TelegramButton[] {
+  const snz = r.mode_snooze_min ?? DEFAULT_SNOOZE_MIN;
   const panel = panelLink(ctx.config.appUrl);
   const hasButtons = r.rule === 'test' || (r.rule !== 'resolved' && RULE_DEFS[r.rule].buttons);
   return [
     ...(hasButtons
-      ? [{ text: T(loc, '✋ Zajmuję się', '✋ On it'), data: `a:${r.id}` }, { text: T(loc, '😴 Drzemka 15 min', '😴 Snooze 15 min'), data: `s:${r.id}` }]
+      ? [{ text: T(loc, '✋ Zajmuję się', '✋ On it'), data: `a:${r.id}` }, { text: T(loc, `😴 Drzemka ${snz} min`, `😴 Snooze ${snz} min`), data: `s:${r.id}` }]
       : []),
     ...(panel && r.rule !== 'resolved' ? [{ text: T(loc, '📈 Otwórz wykres', '📈 Open the chart'), url: `${panel}/dashboard/today` }] : []),
   ];
@@ -669,7 +695,7 @@ async function claimNext(ctx: Ctx, now: Date): Promise<ClaimedRow | undefined> {
     `UPDATE alert_log SET claimed_until = $2
       WHERE id = (SELECT id FROM alert_log WHERE status = 'queued' AND (next_attempt_at IS NULL OR next_attempt_at <= $1)
                     AND (claimed_until IS NULL OR claimed_until <= $1) ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
-      RETURNING id, instance_id, rule, of_rule, at, value, telegram, email, attempts, delivery, acked_at, only_recipient, escalated`,
+      RETURNING id, instance_id, rule, of_rule, at, value, telegram, email, attempts, delivery, acked_at, only_recipient, escalated, mode_name, mode_until, mode_snooze_min`,
     [now, new Date(now.getTime() + CLAIM_MS)],
   )).rows[0] as ClaimedRow | undefined;
 }
@@ -686,7 +712,7 @@ async function deliverTestNow(ctx: Ctx, id: string): Promise<void> {
       WHERE id = $1 AND rule = 'test' AND status = 'queued'
         AND (next_attempt_at IS NULL OR next_attempt_at <= $3)
         AND (claimed_until IS NULL OR claimed_until <= $3)
-      RETURNING id, instance_id, rule, of_rule, at, value, telegram, email, attempts, delivery, acked_at, only_recipient, escalated`,
+      RETURNING id, instance_id, rule, of_rule, at, value, telegram, email, attempts, delivery, acked_at, only_recipient, escalated, mode_name, mode_until, mode_snooze_min`,
     [id, new Date(now.getTime() + CLAIM_MS), now],
   )).rows[0] as ClaimedRow | undefined;
   if (!r) return;
@@ -860,16 +886,18 @@ function messageBase(x: { subdomain: string; settings: Record<string, any> | nul
 export async function alertMailPayload(ctx: Ctx, p: Record<string, unknown>): Promise<Record<string, unknown>> {
   const id = typeof p.alertId === 'string' && /^\d{1,18}$/.test(p.alertId) ? p.alertId : null;
   const x = id ? (await ctx.db.query(
-    `SELECT l.rule, l.value, i.subdomain, i.settings, a.locale, g.data
+    `SELECT l.rule, l.value, l.mode_name, l.mode_until, i.subdomain, i.settings, a.locale, a.timezone AS account_tz, g.data
        FROM alert_log l JOIN instances i ON i.id = l.instance_id JOIN accounts a ON a.id = i.account_id
        LEFT JOIN glucose_snapshots g ON g.instance_id = i.id
       WHERE l.id = $1`,
     [id],
-  )).rows[0] as { rule: AlertRule | 'test' | 'resolved'; value: number | null; subdomain: string; settings: Record<string, any> | null; locale: string; data: GlucoseSnapshot | null } | undefined : undefined;
+  )).rows[0] as { rule: AlertRule | 'test' | 'resolved'; value: number | null; mode_name: string | null; mode_until: Date | null; subdomain: string; settings: Record<string, any> | null; locale: string; account_tz: string | null; data: GlucoseSnapshot | null } | undefined : undefined;
   const { title: _t, detail: _d, alertId: _a, ...rest } = p;
   if (!x || x.rule === 'resolved') return rest;
   const msg = alertMessage(x.rule, messageBase(x, x.value));
-  return { ...rest, locale: x.locale, title: msg.title, detail: msg.detail };
+  const noteLoc: 'pl' | 'en' = x.locale?.startsWith('pl') ? 'pl' : 'en';
+  const note = x.mode_name && MODE_NOTE_RULES.has(x.rule) ? modeNote(noteLoc, x.mode_name, x.mode_until ? new Date(x.mode_until) : null, tzOf(x.settings, x.account_tz), ctx.clock.now().getTime()) : null;
+  return { ...rest, locale: x.locale, title: msg.title, detail: [msg.detail, note].filter(Boolean).join('\n') };
 }
 
 /** przycisk „Otwórz wykres” tylko dla publicznego https (Telegram odrzuca localhost i adresy prywatne) */
@@ -942,6 +970,7 @@ interface ButtonLog {
   id: string; instance_id: string; rule: AlertRule | 'test' | 'resolved'; of_rule: AlertRule | null; at: Date; value: number | null;
   only_recipient: string | null; escalated: boolean; delivery: Delivery | null; acked_at: Date | null; account_id: string; subdomain: string;
   settings: Record<string, any> | null; locale: string; account_tz: string | null; data: GlucoseSnapshot | null;
+  mode_name: string | null; mode_until: Date | null; mode_snooze_min: number | null;
 }
 
 /** Edycja nie cofa zapisu stanu. Błąd (niezmieniona, usunięta, starsza niż 48 h, sieć) tylko do logu – bez tokenu i bez treści alarmu. */
@@ -1001,7 +1030,7 @@ async function handleButton(ctx: Ctx, chatId: string, name: string, cb: { id: st
   }
   const action = m[1] === 'a' ? 'ack' : m[1] === 's' ? 'snooze' : 'undo';
   const log = (await ctx.db.query(
-    `SELECT l.id, l.instance_id, l.rule, l.of_rule, l.at, l.value, l.only_recipient, l.escalated, l.delivery, l.acked_at,
+    `SELECT l.id, l.instance_id, l.rule, l.of_rule, l.at, l.value, l.only_recipient, l.escalated, l.delivery, l.acked_at, l.mode_name, l.mode_until, l.mode_snooze_min,
             i.account_id, i.subdomain, i.settings, a.locale, a.timezone AS account_tz, g.data
        FROM alert_log l JOIN instances i ON i.id = l.instance_id JOIN accounts a ON a.id = i.account_id
        LEFT JOIN glucose_snapshots g ON g.instance_id = i.id
@@ -1020,6 +1049,8 @@ async function handleButton(ctx: Ctx, chatId: string, name: string, cb: { id: st
   const already = pl ? 'To już zapisane' : 'Already saved';
   const cannot = pl ? 'Nie da się już cofnąć.' : 'This can no longer be undone.';
   const zone = tzOf(log.settings, log.account_tz);
+  /** długość drzemki z migawki alarmu: bez trybu (i dla alarmów pilnych) zawsze 15 min, jak dotąd */
+  const snoozeMin = log.mode_snooze_min ?? DEFAULT_SNOOZE_MIN;
   const undoButton = (): TelegramButton[] => [{ text: pl ? 'Cofnij' : 'Undo', data: `u:${log.id}` }];
   const storedText = (messageId: number | undefined) => (messageId != null ? log.delivery?.messages?.[String(messageId)] : undefined);
   const originalText = async (messageId: number | undefined) => storedText(messageId) ?? telegramBody(ctx, log, log, new Date(log.at));
@@ -1107,7 +1138,7 @@ async function handleButton(ctx: Ctx, chatId: string, name: string, cb: { id: st
         return { result: 'ok', reason: 'acked', notify: !row.only_recipient } satisfies PressOut;
       }
       if (snoozeOn) return { result: 'rejected', reason: 'already' } satisfies PressOut;
-      const until = new Date(now.getTime() + SNOOZE_MS);
+      const until = new Date(now.getTime() + snoozeMin * 60_000);
       const won = await tx.query(
         `UPDATE alert_log SET snooze_until=$2 WHERE id=$1 AND (snooze_until IS NULL OR snooze_until <= $3) RETURNING snooze_until`,
         [log.id, until, now],
@@ -1121,7 +1152,7 @@ async function handleButton(ctx: Ctx, chatId: string, name: string, cb: { id: st
       ? (out.reason === 'cannot' ? cannot : already)
       : out.reason === 'acked' ? (pl ? 'Zapisano: zajmujesz się tym.' : 'Saved: you are on it.')
         : out.reason === 'undone' ? (pl ? 'Cofnięto.' : 'Undone.')
-          : (pl ? 'Drzemka 15 min.' : 'Snoozed for 15 min.');
+          : (pl ? `Drzemka ${snoozeMin} min.` : `Snoozed for ${snoozeMin} min.`);
     await finish(out, toast);
     return;
   }
@@ -1175,7 +1206,7 @@ async function handleButton(ctx: Ctx, chatId: string, name: string, cb: { id: st
     }
     if (st?.snooze_until && new Date(st.snooze_until).getTime() > now.getTime()) return { result: 'rejected', reason: 'already' } satisfies PressOut;
     if (!st) return { result: 'rejected', reason: 'cannot' } satisfies PressOut;
-    const until = new Date(now.getTime() + SNOOZE_MS);
+    const until = new Date(now.getTime() + snoozeMin * 60_000);
     const won = await tx.query(
       `UPDATE alert_state SET snooze_until=$3 WHERE instance_id=$1 AND rule=$2 AND (snooze_until IS NULL OR snooze_until <= $4) RETURNING snooze_until`,
       [log.instance_id, log.rule, until, now],
@@ -1189,6 +1220,6 @@ async function handleButton(ctx: Ctx, chatId: string, name: string, cb: { id: st
     ? (out.reason === 'cannot' ? cannot : already)
     : out.reason === 'acked' ? (pl ? 'Zapisano: zajmujesz się tym.' : 'Saved: you are on it.')
       : out.reason === 'undone' ? (pl ? 'Cofnięto.' : 'Undone.')
-        : (pl ? 'Drzemka 15 min.' : 'Snoozed for 15 min.');
+        : (pl ? `Drzemka ${snoozeMin} min.` : `Snoozed for ${snoozeMin} min.`);
   await finish(out, toast);
 }

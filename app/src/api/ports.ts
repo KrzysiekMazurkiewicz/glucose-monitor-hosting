@@ -67,6 +67,9 @@ import type {
   AlertRecipientDto,
   AlertsDto,
   AlertsUpdate,
+  ModeActivateInput,
+  ModeInput,
+  ModesDto,
   GearDto,
   PromoCodeCreate,
   SchoolCardDto,
@@ -81,6 +84,9 @@ import type {
   ShiftSlot,
   SchoolCardInput,
   TeacherViewDto,
+  IceCardDto,
+  IceCardInput,
+  IcePublicCardDto,
   PromoCodeDto,
   PromoQuoteDto,
   GearListDto,
@@ -89,6 +95,17 @@ import type {
   JournalEntryInput,
   JournalEntryPatch,
   JournalKind,
+  IntakeInput,
+  IntakePatch,
+  MedicationDto,
+  MedicationInput,
+  MedicationPatch,
+  MedsFilterKind,
+  MedsIntakeItemDto,
+  MedsReadingItemDto,
+  MedsViewDto,
+  ReadingInput,
+  ReadingPatch,
   ReportDto,
   VisitQuestionDto,
   InvoiceDto,
@@ -97,6 +114,8 @@ import type {
   MeDto,
   PaymentCapabilitiesDto,
   PaymentMethodInfoDto,
+  OnboardingDto,
+  OnboardingInput,
   PaymentDto,
   PlansCatalogDto,
   RenewRequest,
@@ -210,6 +229,32 @@ export interface GlucoApi {
   updateJournalEntry(id: string, patch: JournalEntryPatch): Promise<JournalEntryDto>;
   /** DELETE /v1/me/journal/{id} */
   deleteJournalEntry(id: string): Promise<void>;
+  /**
+   * Health › Leki i pomiary (plan feature screen_meds, 403 screen_not_entitled without it).
+   * GET /v1/me/meds – the person's medications, the entries in a range (intakes, readings, HbA1c from the Journal) and the last intake of each medication.
+   * Range: `from`/`to` (ISO, at most 366 days) or the last `days`; `kinds` filters. Nothing here is sent to Nightscout.
+   */
+  getMeds(q: { subscriptionId?: string; from?: string; to?: string; days?: number; kinds?: MedsFilterKind[] }, o?: CallOptions): Promise<MedsViewDto>;
+  /** POST /v1/me/meds/medications (Idempotency-Key optional; 409 too_many_medications) */
+  createMedication(input: MedicationInput, key?: string, subscriptionId?: string): Promise<MedicationDto>;
+  /** PATCH /v1/me/meds/medications/{id} – also archive and restore (`archived`) */
+  updateMedication(id: string, patch: MedicationPatch): Promise<MedicationDto>;
+  /** DELETE /v1/me/meds/medications/{id} (409 medication_in_use when it has intakes: archive instead) */
+  deleteMedication(id: string): Promise<void>;
+  /** POST /v1/me/meds/intakes – only `medicationId` = now with the default dose (a double click with the same key is one entry) */
+  createIntake(input: IntakeInput, key?: string): Promise<MedsIntakeItemDto>;
+  /** PATCH /v1/me/meds/intakes/{id} */
+  updateIntake(id: string, patch: IntakePatch): Promise<MedsIntakeItemDto>;
+  /** DELETE /v1/me/meds/intakes/{id} (also "undo" after a quick save) */
+  deleteIntake(id: string): Promise<void>;
+  /** POST /v1/me/meds/readings – glucose (finger stick), weight, blood pressure, ketones, temperature (HbA1c goes through the Journal) */
+  createReading(input: ReadingInput, key?: string, subscriptionId?: string): Promise<MedsReadingItemDto>;
+  /** PATCH /v1/me/meds/readings/{id} */
+  updateReading(id: string, patch: ReadingPatch): Promise<MedsReadingItemDto>;
+  /** DELETE /v1/me/meds/readings/{id} */
+  deleteReading(id: string): Promise<void>;
+  /** GET /v1/me/meds/export.csv – the CSV text (medications, intakes, readings, HbA1c) */
+  exportMedsCsv(q: { subscriptionId?: string; days?: number }): Promise<string>;
   /** GET /v1/me/reports – 14 / 30 / 90 days */
   getReport(q: { subscriptionId?: string; days?: 14 | 30 | 90 }, o?: CallOptions): Promise<ReportDto>;
   /** GET /v1/me/reports/export.csv – the CSV text (readings + journal) */
@@ -235,6 +280,16 @@ export interface GlucoApi {
   revokeSchoolLink(subscriptionId?: string): Promise<SchoolCardDto>;
   /** GET /v1/school/:token – the teacher view, no login (404 for an unknown / turned-off link); `showValue` false → no `value` / `delta5` in the response */
   getTeacherView(token: string, o?: CallOptions): Promise<TeacherViewDto>;
+  /** GET /v1/me/ice – the ICE card of the people whose subscription has the screen (403 `screen_not_entitled` when none does; Opieka › Karta ICE) */
+  listIce(subscriptionId?: string, o?: CallOptions): Promise<{ items: IceCardDto[] }>;
+  /** PUT /v1/me/ice – the whole card; 422 for a bad phone (6 to 15 digits), birth date or too long text */
+  saveIce(body: IceCardInput, subscriptionId?: string): Promise<IceCardDto>;
+  /** POST /v1/me/ice/link – a new emergency link (the old one stops working); the owner's consent is sent with it, the card must be saved with a name first */
+  createIceLink(subscriptionId?: string): Promise<IceCardDto>;
+  /** DELETE /v1/me/ice/link – always allowed, even when the plan lost the screen; 204 */
+  revokeIceLink(subscriptionId?: string): Promise<void>;
+  /** GET /v1/ice/:token – what a stranger sees (public, no login); 404 for an unknown, turned-off or blocked link */
+  getIcePublicCard(token: string, o?: CallOptions): Promise<IcePublicCardDto>;
   /** GET /v1/me/shifts – the on-call schedule of the account's Telegram recipients (Opieka › Dyżury) */
   getShifts(o?: CallOptions): Promise<ShiftsDto>;
   /** PUT /v1/me/shifts – 422 when the night does not start after the day or a recipient is not the account's */
@@ -261,6 +316,18 @@ export interface GlucoApi {
   createTelegramLink(): Promise<{ url: string; expiresAt: string }>;
   updateAlertRecipient(id: string, body: { enabled?: boolean; name?: string }): Promise<AlertRecipientDto>;
   deleteAlertRecipient(id: string): Promise<void>;
+  /** GET /v1/me/modes – Opieka › Tryby of one person: bounds, base thresholds, presets, own modes, the mode in force (with the effective thresholds) and the history. 403 screen_not_entitled without the screen feature */
+  getModes(subscriptionId?: string, o?: CallOptions): Promise<ModesDto>;
+  /** POST /v1/me/modes – a new mode (422 validation_error with the field and range, 409 mode_name_taken, 409 mode_limit_reached); answers with the whole screen */
+  createMode(body: ModeInput, subscriptionId?: string): Promise<ModesDto>;
+  /** PUT /v1/me/modes/:id – same rules as creating; a mode already in force keeps its own snapshot */
+  updateMode(id: string, body: ModeInput, subscriptionId?: string): Promise<ModesDto>;
+  /** DELETE /v1/me/modes/:id – a mode in force ends at once (the base thresholds apply again) */
+  deleteMode(id: string, subscriptionId?: string): Promise<ModesDto>;
+  /** POST /v1/me/modes/:id/activate – one mode in force per person; `durationMin` or `endsAt`, neither = 7 days */
+  activateMode(id: string, body: ModeActivateInput, subscriptionId?: string): Promise<ModesDto>;
+  /** POST /v1/me/modes/deactivate – ends the mode in force */
+  deactivateMode(subscriptionId?: string): Promise<ModesDto>;
   /** GET /v1/me/gear – devices from Nightscout and the supplies at home of every person (Konfiguracja › Sprzęt i zapasy) */
   listGear(o?: CallOptions): Promise<GearListDto>;
   /** PUT /v1/me/gear/item – stock now (a correction) and the life of one piece */
@@ -321,8 +388,11 @@ export interface GlucoApi {
   listInvoices(o?: CallOptions): Promise<InvoiceDto[]>;
   changePlan(req: ChangePlanRequest, key: string): Promise<ChangePlanResultDto>;
   changeApiSecret(secret: string, key: string): Promise<void>;
-  /** recurring subscriptions: pay / update card after a failed charge (Stripe customer portal or setup session) */
-  updatePaymentMethod(key: string): Promise<RenewResponseDto>;
+  /**
+   * recurring subscriptions: pay / update the card after a failed charge, or change it any time. http → POST /v1/me/payment-method, `payment.checkoutUrl`
+   * is a short-lived Stripe customer portal address (nothing is charged by this call). `subscriptionId` picks the person (default: the main one).
+   */
+  updatePaymentMethod(key: string, subscriptionId?: string): Promise<RenewResponseDto>;
   getAdminMetrics(o?: CallOptions): Promise<AdminMetricsDto>;
   listAdminEvents(o?: CallOptions): Promise<AdminEventDto[]>;
 
@@ -378,8 +448,12 @@ export interface GlucoApi {
   /** POST /v1/admin/promo-codes – 409 promo_exists */
   createPromoCode(body: PromoCodeCreate): Promise<PromoCodeDto>;
   updatePromoCode(code: string, body: { active: boolean }): Promise<PromoCodeDto>;
-  /** PUT /v1/admin/settings/seats { total }. 422 `validation_failed` when total is below taken or above the memory budget (`errors[].field` = `total`, code `min` | `max`). */
-  updateAdminSeats(total: number): Promise<AdminSettingsDto>;
+  /**
+   * PUT /v1/admin/settings/seats { total, version? }. Owner only (support and finance get 403). total is 0..1000: it replaces the config start value and may exceed
+   * the node memory budget; below the taken seats it is a ceiling for NEW signups only. 422 `validation_failed` above 1000 (`max` on the problem, `errors[].field` = `total`,
+   * code `max`). `version` (the `seats.version` last read) is optional: a stale one is 409 `stale_version` with the current `version`.
+   */
+  updateAdminSeats(total: number, version?: number): Promise<AdminSettingsDto>;
   /**
    * PUT /v1/admin/settings/limits. Partial fields plus required `version`.
    * 200 `{ limits }` (new version). 409 `stale_version` (`version` is the current one).
@@ -401,6 +475,14 @@ export interface GlucoApi {
   resumeCustomer(subscriptionId: string, byAdmin: boolean): Promise<void>;
   /** POST /v1/admin/payments/{id}/mark-refunded (id = unrefundedPayments[].id). Idempotent (alreadyMarked). 404 payment_not_found, 409 payment_not_received_on_admin_suspended, 403 without a 2FA session */
   markPaymentRefunded(paymentId: string): Promise<MarkRefundedResultDto>;
+
+  // ---- Pierwsze kroki (lista startowa konta)
+  /** GET /v1/me/onboarding – the state of the list, computed by the server from real data (people, readings, alert rules, Telegram recipients) */
+  getOnboarding(o?: CallOptions): Promise<OnboardingDto>;
+  /** PUT /v1/me/onboarding – hide or restore the list, skip or restore an optional step, report the standalone display mode, confirm the "all done" message; returns the new state */
+  updateOnboarding(body: OnboardingInput): Promise<OnboardingDto>;
+  /** POST /v1/me/onboarding/no-data-alarm – turns the "no data" alarm on for every person whose alarm would not arrive (idempotent); 403 screen_not_entitled, 404 instance_not_found */
+  enableNoDataAlarm(): Promise<OnboardingDto>;
 }
 
 /** Only exists in mock mode; drives demo scenarios (see features/mock). */

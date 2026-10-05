@@ -10,9 +10,11 @@ import { previewText } from '@/features/account/previews/text';
 import { AccountShell } from '@/features/dashboard/AccountNav';
 import { cn } from '@/lib/utils';
 import { EntryDialog } from './EntryDialog';
+import { ModeBanner } from './ModeBanner';
 import { dosesLabel, TodayChart, todayChartText, todayTotals } from './TodayChart';
 import { useAccountMe, useGlucose, useNow } from './hooks';
 import { ARROW, ago, chartModel, deltaPer5, fmtDelta, fmtValue, gearRows, personName, statusOf, type GlucoseStatus } from './model';
+import { freshnessOf, PersonCard, personTone, type Freshness } from './PersonCard';
 import { fill, liveText, type LiveText } from './text';
 
 /*
@@ -73,6 +75,12 @@ interface Person {
   ago: string;
   unit: string;
   staleMin: number;
+  /** avatar hue (stable per person) and how fresh the data is (dot + the text read out for it) */
+  tone: number;
+  fresh: Freshness;
+  freshLabel: string;
+  /** read out after the value: unit and range */
+  valueSr: string;
 }
 
 function toPerson(g: GlucoseItemDto, now: number, lang: string, L: LiveText): Person {
@@ -82,11 +90,13 @@ function toPerson(g: GlucoseItemDto, now: number, lang: string, L: LiveText): Pe
   const staleMin = last ? Math.round((now - last[0]) / 60_000) : 0;
   const d = status === 'stale' ? null : deltaPer5(g);
   const dir = last?.[2] ?? null;
+  const fresh = freshnessOf(!!last, staleMin);
+  const statusLabel = fill(L.today.status[status], { m: staleMin });
   return {
     g,
     name: personName(g.subdomain),
     status,
-    statusLabel: fill(L.today.status[status], { m: staleMin }),
+    statusLabel,
     value: last ? fmtValue(last[1], g.units, lang) : null,
     arrow: status === 'stale' || !dir ? '·' : ARROW[dir],
     delta: d === null ? L.today.noReadings : fill(L.today.deltaPer5, { d: fmtDelta(d, g.units, lang), u: unit }),
@@ -95,6 +105,10 @@ function toPerson(g: GlucoseItemDto, now: number, lang: string, L: LiveText): Pe
     ago: last ? ago(last[0], now, lang) : L.today.status.none,
     unit,
     staleMin,
+    tone: personTone(g.subdomain),
+    fresh,
+    freshLabel: L.today.fresh[fresh],
+    valueSr: status === 'none' ? '' : `${unit}, ${statusLabel}`,
   };
 }
 
@@ -111,6 +125,8 @@ export function TodayPage() {
   const [range, setRange] = useState<(typeof RANGES)[number]>(6);
   const [view, setView] = useState<View>(0);
   const [adding, setAdding] = useState<{ kind: JournalKind; subscriptionId: string } | null>(null);
+  // the person the screen shows now: the banner of the mode in force is about them
+  const bannerSub = (glucose.data?.find((g) => g.subscriptionId === pick) ?? glucose.data?.[0])?.subscriptionId;
 
   const date = new Intl.DateTimeFormat(lang, { weekday: 'long', day: 'numeric', month: 'long' }).format(now);
   const header = (
@@ -164,11 +180,30 @@ export function TodayPage() {
     <AccountShell current="today" me={me.data}>
       <div className="flex flex-col gap-5" data-testid="today">
         {header}
+        {bannerSub ? <ModeBanner subscriptionId={bannerSub} /> : null}
         {body}
       </div>
       {adding ? <EntryDialog open onOpenChange={(o) => { if (!o) setAdding(null); }} subscriptionId={adding.subscriptionId} initialKind={adding.kind} onSaved={() => undefined} /> : null}
     </AccountShell>
   );
+}
+
+/** what the person card shows, from the already formatted person */
+function cardProps(q: Person, L: LiveText) {
+  return {
+    name: q.name,
+    tone: q.tone,
+    freshness: q.fresh,
+    freshnessLabel: q.freshLabel,
+    ago: q.ago,
+    value: q.value,
+    arrow: q.arrow,
+    delta: q.deltaShort,
+    dash: L.dash,
+    valueClass: TONE[q.status].fg,
+    valueSr: q.valueSr,
+    testId: `today-person-${q.g.subdomain}`,
+  };
 }
 
 function Desktop({ people, p, setPick, range, setRange, now, lang, L, me, onAdd }: { people: Person[]; p: Person; setPick: (id: string) => void; range: number; setRange: (r: (typeof RANGES)[number]) => void; now: number; lang: string; L: LiveText; me: MeDto | null; onAdd: (k: JournalKind) => void }) {
@@ -190,32 +225,22 @@ function Desktop({ people, p, setPick, range, setRange, now, lang, L, me, onAdd 
 
   return (
     <>
-      <div role="group" aria-label={s.peopleLabel} className="flex flex-wrap gap-3">
-        {people.map((q) => {
-          const qt = TONE[q.status];
-          const on = q.g.subscriptionId === g.subscriptionId;
-          return (
-            <button
+      {people.length > 1 ? (
+        <div role="group" aria-label={s.peopleLabel} className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,240px),1fr))] gap-3" data-testid="today-people">
+          {people.map((q) => (
+            <PersonCard
               key={q.g.subscriptionId}
-              type="button"
-              aria-pressed={on}
-              onClick={() => setPick(q.g.subscriptionId)}
-              data-testid={`today-person-${q.g.subdomain}`}
-              className={cn('flex min-w-0 flex-[1_1_220px] items-center gap-3 rounded-2xl border-2 bg-surface px-4 py-3.5 text-left text-foreground', on ? 'border-foreground' : 'border-border')}
-            >
-              <span aria-hidden="true" className={cn('grid h-[38px] w-[38px] shrink-0 place-items-center rounded-full font-bold', qt.soft, qt.fg)}>{q.name.charAt(0)}</span>
-              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="truncate text-[0.95rem] font-bold">{q.name}</span>
-                <span className="text-[0.75rem] text-muted">{q.ago}</span>
-              </span>
-              <span className="flex shrink-0 flex-col items-end gap-0.5">
-                <span className={cn('whitespace-nowrap text-[1.5rem] font-extrabold tracking-[-0.03em]', qt.fg)}>{q.value ?? L.dash} {q.value ? q.arrow : ''}</span>
-                <span className="whitespace-nowrap text-[0.7rem] text-muted">{q.deltaShort}</span>
-              </span>
-            </button>
-          );
-        })}
-      </div>
+              {...cardProps(q, L)}
+              selected={q.g.subscriptionId === g.subscriptionId}
+              onSelect={() => setPick(q.g.subscriptionId)}
+            />
+          ))}
+        </div>
+      ) : (
+        <div data-testid="today-people">
+          <PersonCard {...cardProps(p, L)} />
+        </div>
+      )}
 
       <div className="flex flex-wrap gap-5">
         <section className="flex min-w-0 flex-[1_1_100%] flex-col gap-[18px] rounded-xl border border-border bg-surface p-5 sm:p-6" aria-label={p.name}>

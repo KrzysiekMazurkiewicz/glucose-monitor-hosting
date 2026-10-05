@@ -1,17 +1,24 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, onSendHookHandler } from 'fastify';
 import type { Ctx } from '../../ctx.js';
 import {
-  cancelSubscription, checkout, getSubscriptionView, listBackups, listInstances, listPayments, renew, requestAccountDeletion, requestInstanceRemoval, requestInstanceRestart, upgrade,
+  cancelSubscription, checkout, getSubscriptionView, listBackups, listInstances, listPayments, renew, requestAccountDeletion, requestInstanceRemoval, requestInstanceRestart, updatePaymentMethod, upgrade,
 } from '../../services/customer.js';
 import { getGlucoseView } from '../../services/glucose.js';
 import { listMealCards, mealCardsQuery,
   addQuestion, createEntry, deleteEntry, deleteQuestion, exportCsv, getReport, journalBody, journalPatch, journalQuery, listJournal, questionBody, questionPatch,
   reportQuery, setQuestionDone, updateEntry,
 } from '../../services/journal.js';
+import {
+  createIntake, createMedication, createReading, deleteIntake, deleteMedication, deleteReading, exportMedsCsv, getMedsView, intakeBody, intakePatch, medicationBody, medicationPatch,
+  medsExportQuery, medsViewQuery, readingBody, readingPatch, updateIntake, updateMedication, updateReading,
+} from '../../services/meds.js';
 import { checkDataSource, dataSourceBody, listDataSources, setDataSource, uploaderConfig } from '../../services/data-sources.js';
 import { addDelivery, deliveryBody, listGear, reminderBody, setSupplyItem, setSupplyReminder, supplyItemBody } from '../../services/supplies.js';
 import { alertsBody, createTelegramLink, deleteRecipient, getAlerts, recipientPatch, sendTest, updateAlerts, updateRecipient } from '../../services/alerts.js';
 import { createSchoolLink, listSchool, revokeSchoolLink, saveSchool, schoolBody } from '../../services/school.js';
+import { createIceLink, iceBody, iceLinkBody, listIce, revokeIceLink, saveIce } from '../../services/ice.js';
+
+import { activateBody, activateMode, createMode, deactivateMode, deleteMode, getModes, modeBody, updateMode } from '../../services/modes.js';
 import { createShare, listShare, revokeShare, shareBody } from '../../services/share.js';
 import { getShifts, overrideBody, setOverride, shiftsBody, updateShifts } from '../../services/shifts.js';
 import { getPrefs, getTherapy, prefsBody, profileBody, therapyQuery, updatePrefs, updateProfile } from '../../services/therapy.js';
@@ -19,7 +26,13 @@ import { withIdempotency } from '../../services/idempotency.js';
 import { ProblemError } from '../../services/errors.js';
 import { checkoutBody, deleteMeBody, removeInstanceQuery, renewBody, subscriptionQuery, upgradeBody } from '../schemas.js';
 import { principalOf } from '../app.js';
+import { enableNoDataAlarm, onboardingBody, onboardingView, updateOnboarding } from '../../services/onboarding.js';
 
+/** no-store na KAŻDEJ odpowiedzi tras ICE (dane zdrowotne), także 401/403 z preHandlera i 429 z limitera (handler ich nie widzi) */
+const noStore: onSendHookHandler = (_req, reply, payload, done) => {
+  reply.header('cache-control', 'no-store');
+  done(null, payload);
+};
 const idemHeader = (h: unknown) => (Array.isArray(h) ? h[0] : (h as string | undefined));
 const subOf = (q: unknown) => subscriptionQuery.parse(q ?? {}).subscriptionId;
 /** id odbiorcy z URL: nie-UUID = 404 (jak nieznany), bez błędu bazy */
@@ -56,6 +69,13 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
     // the selected instance is part of the request: the same key for another instance is a different request (422 reuse)
     const r = await withIdempotency(ctx, { scope: accountId, endpoint: 'POST /v1/me/renew', key, body: subscriptionId ? { ...body, subscriptionId } : body, required: true }, () => renew(ctx, accountId, body.method, key, subscriptionId, body.promoCode));
     if (r.replayed) reply.header('idempotent-replayed', 'true');
+    return reply.status(r.status).send(r.body);
+  });
+
+  // Zmiana metody płatności i dopłata zaległej przez portal dostawcy (odnawianie automatyczne). Bez klucza idempotencji: adres portalu jest krótkotrwały,
+  // więc każde wywołanie otwiera świeżą sesję (nie powtarzamy starej z cache). Limit niżej niż zwykle, bo to żądanie do dostawcy.
+  app.post('/v1/me/payment-method', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const r = await updatePaymentMethod(ctx, principalOf(req).accountId, subOf(req.query));
     return reply.status(r.status).send(r.body);
   });
 
@@ -133,6 +153,59 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
     return reply.status(204).send();
   });
 
+  // Zdrowie › Leki i pomiary (funkcja planu screen_meds, sprawdzana w serwisie przy każdej operacji). Nic stąd nie trafia do Nightscouta.
+  app.get('/v1/me/meds', async (req) => getMedsView(ctx, principalOf(req).accountId, medsViewQuery.parse(req.query ?? {})));
+  // eksport do 3 lat danych w jednym żądaniu: osobny, niski limit (jak trasy publiczne i kosztowne), nie tylko globalny
+  app.get('/v1/me/meds/export.csv', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const f = await exportMedsCsv(ctx, principalOf(req).accountId, medsExportQuery.parse(req.query ?? {}));
+    return reply
+      .header('content-type', 'text/csv; charset=utf-8')
+      .header('content-disposition', `attachment; filename="${f.filename.replace(/[^\w.-]/g, '_')}"`)
+      .header('cache-control', 'no-store')
+      .send(`\ufeff${f.body}`);
+  });
+  app.post('/v1/me/meds/medications', async (req, reply) => {
+    const accountId = principalOf(req).accountId;
+    const body = medicationBody.parse(req.body ?? {});
+    const subscriptionId = subOf(req.query);
+    const key = idemHeader(req.headers['idempotency-key']);
+    const r = await withIdempotency(ctx, { scope: accountId, endpoint: 'POST /v1/me/meds/medications', key, body: subscriptionId ? { ...body, subscriptionId } : body }, () => createMedication(ctx, accountId, subscriptionId, body));
+    if (r.replayed) reply.header('idempotent-replayed', 'true');
+    return reply.status(r.status).send(r.body);
+  });
+  app.patch<{ Params: { id: string } }>('/v1/me/meds/medications/:id', async (req) => updateMedication(ctx, principalOf(req).accountId, req.params.id, medicationPatch.parse(req.body ?? {})));
+  app.delete<{ Params: { id: string } }>('/v1/me/meds/medications/:id', async (req, reply) => {
+    await deleteMedication(ctx, principalOf(req).accountId, req.params.id);
+    return reply.status(204).send();
+  });
+  app.post('/v1/me/meds/intakes', async (req, reply) => {
+    const accountId = principalOf(req).accountId;
+    const body = intakeBody.parse(req.body ?? {});
+    const key = idemHeader(req.headers['idempotency-key']);
+    const r = await withIdempotency(ctx, { scope: accountId, endpoint: 'POST /v1/me/meds/intakes', key, body }, () => createIntake(ctx, accountId, body));
+    if (r.replayed) reply.header('idempotent-replayed', 'true');
+    return reply.status(r.status).send(r.body);
+  });
+  app.patch<{ Params: { id: string } }>('/v1/me/meds/intakes/:id', async (req) => updateIntake(ctx, principalOf(req).accountId, req.params.id, intakePatch.parse(req.body ?? {})));
+  app.delete<{ Params: { id: string } }>('/v1/me/meds/intakes/:id', async (req, reply) => {
+    await deleteIntake(ctx, principalOf(req).accountId, req.params.id);
+    return reply.status(204).send();
+  });
+  app.post('/v1/me/meds/readings', async (req, reply) => {
+    const accountId = principalOf(req).accountId;
+    const body = readingBody.parse(req.body ?? {});
+    const subscriptionId = subOf(req.query);
+    const key = idemHeader(req.headers['idempotency-key']);
+    const r = await withIdempotency(ctx, { scope: accountId, endpoint: 'POST /v1/me/meds/readings', key, body: subscriptionId ? { ...body, subscriptionId } : body }, () => createReading(ctx, accountId, subscriptionId, body));
+    if (r.replayed) reply.header('idempotent-replayed', 'true');
+    return reply.status(r.status).send(r.body);
+  });
+  app.patch<{ Params: { id: string } }>('/v1/me/meds/readings/:id', async (req) => updateReading(ctx, principalOf(req).accountId, req.params.id, readingPatch.parse(req.body ?? {})));
+  app.delete<{ Params: { id: string } }>('/v1/me/meds/readings/:id', async (req, reply) => {
+    await deleteReading(ctx, principalOf(req).accountId, req.params.id);
+    return reply.status(204).send();
+  });
+
   // raporty okresu (14 / 30 / 90 dni) i eksport CSV
   app.get('/v1/me/reports', async (req) => getReport(ctx, principalOf(req).accountId, reportQuery.parse(req.query ?? {})));
   app.get('/v1/me/reports/export.csv', async (req, reply) => {
@@ -174,6 +247,15 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
   app.post('/v1/me/school/link', async (req) => createSchoolLink(ctx, principalOf(req).accountId, subOf(req.query)));
   app.delete('/v1/me/school/link', async (req) => revokeSchoolLink(ctx, principalOf(req).accountId, subOf(req.query)));
 
+  // Karta ICE: karta awaryjna osoby i link tylko do odczytu (bez logowania). Ekran `screen_ice` sprawdza serwis (poza wyłączeniem linku).
+  app.get('/v1/me/ice', { onSend: noStore }, async (req) => listIce(ctx, principalOf(req).accountId, subOf(req.query)));
+  app.put('/v1/me/ice', { onSend: noStore }, async (req) => saveIce(ctx, principalOf(req).accountId, subOf(req.query), iceBody.parse(req.body ?? {})));
+  app.post('/v1/me/ice/link', { onSend: noStore }, async (req) => createIceLink(ctx, principalOf(req).accountId, subOf(req.query), iceLinkBody.parse(req.body ?? {})));
+  app.delete('/v1/me/ice/link', { onSend: noStore }, async (req, reply) => {
+    await revokeIceLink(ctx, principalOf(req).accountId, subOf(req.query));
+    return reply.status(204).send();
+  });
+
   // Dyżury: grafik odbiorców Telegrama (dzień / noc), zamiany, eskalacja alarmu, raport z nocy
   app.get('/v1/me/shifts', async (req) => getShifts(ctx, principalOf(req).accountId));
   app.put('/v1/me/shifts', async (req) => updateShifts(ctx, principalOf(req).accountId, shiftsBody.parse(req.body ?? {})));
@@ -202,6 +284,13 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
   app.put('/v1/me/alerts', async (req) => updateAlerts(ctx, principalOf(req).accountId, subOf(req.query), alertsBody.parse(req.body ?? {})));
   app.post('/v1/me/alerts/test', async (req, reply) => reply.status(202).send(await sendTest(ctx, principalOf(req).accountId, subOf(req.query))));
   app.post('/v1/me/alerts/telegram/link', async (req) => createTelegramLink(ctx, principalOf(req).accountId));
+  // Tryby (Opieka › Tryby): progi alarmów low i high osoby na czas sportu, choroby, nocy. Funkcja screen_modes sprawdzana w serwisie.
+  app.get('/v1/me/modes', async (req) => getModes(ctx, principalOf(req).accountId, subOf(req.query)));
+  app.post('/v1/me/modes', async (req, reply) => reply.status(201).send(await createMode(ctx, principalOf(req).accountId, subOf(req.query), modeBody.parse(req.body ?? {}))));
+  app.post('/v1/me/modes/deactivate', async (req) => deactivateMode(ctx, principalOf(req).accountId, subOf(req.query)));
+  app.put<{ Params: { id: string } }>('/v1/me/modes/:id', async (req) => updateMode(ctx, principalOf(req).accountId, subOf(req.query), req.params.id, modeBody.parse(req.body ?? {})));
+  app.delete<{ Params: { id: string } }>('/v1/me/modes/:id', async (req) => deleteMode(ctx, principalOf(req).accountId, subOf(req.query), req.params.id));
+  app.post<{ Params: { id: string } }>('/v1/me/modes/:id/activate', async (req) => activateMode(ctx, principalOf(req).accountId, subOf(req.query), req.params.id, activateBody.parse(req.body ?? {})));
   app.patch<{ Params: { id: string } }>('/v1/me/alerts/recipients/:id', async (req) => updateRecipient(ctx, principalOf(req).accountId, uuidParam(req.params.id), recipientPatch.parse(req.body ?? {})));
   app.delete<{ Params: { id: string } }>('/v1/me/alerts/recipients/:id', async (req, reply) => {
     await deleteRecipient(ctx, principalOf(req).accountId, uuidParam(req.params.id));
@@ -224,4 +313,9 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
     await deleteQuestion(ctx, principalOf(req).accountId, req.params.id);
     return reply.status(204).send();
   });
+
+  // Pierwsze kroki (lista startowa): stan wyliczony z prawdziwych danych, ukrycie i pomijanie, alarm „brak danych” jednym kliknięciem
+  app.get('/v1/me/onboarding', async (req) => onboardingView(ctx, principalOf(req).accountId));
+  app.put('/v1/me/onboarding', async (req) => updateOnboarding(ctx, principalOf(req).accountId, onboardingBody.parse(req.body ?? {})));
+  app.post('/v1/me/onboarding/no-data-alarm', async (req) => enableNoDataAlarm(ctx, principalOf(req).accountId));
 }

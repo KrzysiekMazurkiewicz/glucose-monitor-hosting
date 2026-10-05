@@ -10,6 +10,8 @@ import type {
   InvoiceDto,
   PromoCodeDto,
   SchoolCardInput,
+  IceCardInput,
+  IcePublicFields,
   PaymentMethodType,
   Role,
   SubscriptionDto,
@@ -18,8 +20,12 @@ import type {
   VisitQuestionDto,
 } from '../types';
 import type { MockAaps } from './aaps';
+import type { MockMeds } from './meds';
 import type { MockSupplies } from './gear';
 import type { MockAlerts } from './alerts';
+import type { MockOnboarding } from './onboarding';
+
+import type { MockModes } from './modes';
 import type { HostBackupPanelDto } from '../types';
 import type { MockShareLink, MockShifts } from './care';
 import type { MockConsole } from './adminConsole';
@@ -112,6 +118,8 @@ export interface Db {
   invoices: InvoiceDto[];
   /** journal entries per subscription (own entries only; Nightscout ones are synthetic) */
   journal?: Record<string, JournalEntryDto[]>;
+  /** Leki i pomiary per subscription: medications, intakes and extra readings (src/api/mock/meds.ts); HbA1c stays in the journal */
+  meds?: Record<string, MockMeds>;
   /** questions for the doctor per subscription */
   questions?: Record<string, VisitQuestionDto[]>;
   /** AAPS builds, keys and files per subscription (src/api/mock/aaps.ts) */
@@ -135,6 +143,8 @@ export interface Db {
   supplies?: Record<string, MockSupplies>;
   /** Powiadomienia: rules per subscription, Telegram recipients of the account, history */
   alerts?: MockAlerts;
+  /** Opieka › Tryby: modes and activations per subscription */
+  modes?: MockModes;
   /** price list edits from the admin console (over the catalogue) — legacy shape, unused by the module editor */
   planEdits?: Record<string, { name?: string; priceMinor?: number; active?: boolean; intervalCount?: number; editedAt: string }>;
   /** live catalogue (GET /v1/plans and GET /v1/admin/plans). Missing = DEFAULT_CATALOG. */
@@ -142,6 +152,8 @@ export interface Db {
   promoCodes?: PromoCodeDto[];
   /** Pakiet szkolny per subscription: the card and the teacher link token */
   school?: Record<string, { card: SchoolCardInput; token: string | null; tokenAt: string | null; viewedAt: string | null; expiresAt?: string | null }>;
+  /** Karta ICE per subscription: the card, the emergency link token and its counters (no expiry: the card has to work from a printout years later) */
+  ice?: Record<string, { card: IceCardInput & { publicFields: IcePublicFields }; token: string | null; linkCreatedAt: string | null; lastViewedAt: string | null; viewCount: number; updatedAt: string }>;
   /** admin: the QNAP backup manifest the mock serves (missing = a demo history); null = panel not configured */
   hostBackups?: HostBackupPanelDto | null;
   /** Dyżury of the account */
@@ -158,11 +170,17 @@ export interface Db {
   idem: Record<string, { fingerprint: string; result: unknown }>;
   capacity: { total: number; taken: number; waitlist: number };
   /**
-   * Memory budget for PUT /v1/admin/settings/seats.
-   * A number is returned as `seats.max` and enforced. `null` omits `max` (the backend does this today)
+   * Technical bound of the field for PUT /v1/admin/settings/seats (the backend sends 1000; it is a guard against typos, not a hardware limit).
+   * A number is returned as `seats.max` and enforced. `null` omits `max` (a server older than this contract)
    * and the write is still capped at MOCK_SEAT_HARDWARE.
    */
   seatMax: number | null;
+  /** `seats.memoryBudget`: how many instances fit the node memory (a hint the panel warns with). Missing → MOCK_SEAT_MEMORY_BUDGET. */
+  seatMemoryBudget?: number | null;
+  /** `seats.frozen`: the server config has MAX_INSTANCES=0, so the effective total is 0 whatever the panel says. */
+  seatsFrozen?: boolean;
+  /** `seats.version`: bumped by every PUT (optimistic concurrency). Missing → 0. */
+  seatsVersion?: number;
   waitlist: string[];
   adminCustomers: AdminCustomerDto[];
   /** admin console state: special access grants, notes, logs (src/api/mock/adminConsole.ts) */
@@ -206,6 +224,8 @@ export interface Db {
   seq: number;
   /** mock magic links: fingerprints (never the tokens themselves) of links that were already redeemed – they are one-time */
   usedLinks?: string[];
+  /** Pierwsze kroki: hidden list, skipped steps, reported standalone mode, the one-off "all done" confirmation (src/api/mock/onboarding.ts) */
+  onboarding?: MockOnboarding;
 }
 
 export const DEFAULT_FLAGS: MockFlags = {

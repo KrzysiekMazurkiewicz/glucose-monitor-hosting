@@ -20,7 +20,9 @@
 import { statfs } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { Ctx } from '../ctx.js';
+import { SEATS_TECHNICAL_MAX, memoryBudgetMb } from '../domain/capacity.js';
 import { RETENTION_DAYS_DEFAULT } from '../domain/retention-days.js';
+import { capacitySnapshot } from '../orchestrator/capacity.js';
 import { withTx } from '../db.js';
 import { audit } from './audit.js';
 import { ProblemError } from './errors.js';
@@ -168,10 +170,11 @@ export async function panelRoles(ctx: Ctx): Promise<Map<string, PanelRole>> {
   return m;
 }
 
-async function assertLimitsWriter(ctx: Ctx, accountId: string): Promise<void> {
+/** Zapis ustawień panelu (limity, miejsca w becie): tylko właściciel. Role support i finance dostają 403. */
+export async function assertLimitsWriter(ctx: Ctx, accountId: string): Promise<void> {
   const row = (await ctx.db.query(`SELECT panel_role FROM accounts WHERE id=$1 AND role='admin' AND deleted_at IS NULL`, [accountId])).rows[0] as { panel_role: string | null } | undefined;
   if (!row || row.panel_role === 'support' || row.panel_role === 'finance') {
-    throw new ProblemError(403, 'forbidden', 'Only an administrator can change these limits');
+    throw new ProblemError(403, 'forbidden', 'Only an administrator can change these settings');
   }
 }
 
@@ -403,7 +406,13 @@ export async function previewAdminLimits(ctx: Ctx, adminId: string, body: unknow
   await assertLimitsWriter(ctx, adminId);
   const rec = asRecord(body);
   const errors: FieldError[] = [];
-  for (const k of Object.keys(rec)) if (k !== 'limits' && k !== 'accounts') errors.push({ field: k, code: 'type', message: 'Unknown field' });
+  for (const k of Object.keys(rec)) if (k !== 'limits' && k !== 'accounts' && k !== 'seats') errors.push({ field: k, code: 'type', message: 'Unknown field' });
+  let seatsGiven: number | undefined;
+  if ('seats' in rec) {
+    const err = checkInt('seats', rec.seats, { min: 0, max: SEATS_TECHNICAL_MAX });
+    if (err) errors.push(err);
+    else seatsGiven = rec.seats as number;
+  }
   let accountsGiven: number | undefined;
   if ('accounts' in rec) {
     const err = checkInt('accounts', rec.accounts, { min: 0, max: PREVIEW_ACCOUNTS_MAX });
@@ -441,6 +450,14 @@ export async function previewAdminLimits(ctx: Ctx, adminId: string, body: unknow
   const worstCaseBuildsPerDay = accounts * limits.buildsPerDay;
   const worstCaseMinutes = round1(worstCaseBuildsPerDay * avgBuildMinutes.value / BUILDER_CONCURRENCY);
   const impacted = await impactedOf(ctx, limits, now);
+  // Pamięć: miejsca w becie to instancje Nightscouta, każda z limitem pamięci kontenera, a budżet węzła to pamięć minus rezerwa.
+  // Liczymy z limitów kontenerów (nie z pomiaru zużycia), więc to najgorszy przypadek przy pełnych miejscach. Nie wchodzi do overallStatus
+  // limitów: zmiana limitów APK nie zmienia pamięci, więc nie może blokować ich zapisu.
+  const cap = await capacitySnapshot(ctx);
+  const seats = seatsGiven ?? cap.total;
+  const perInstanceMb = ctx.config.capacity.instanceMemLimitMb;
+  const budgetMb = memoryBudgetMb(ctx.config.capacity);
+  const worstCaseMemoryMb = seats * perInstanceMb;
   return {
     assumptions: {
       accounts,
@@ -464,6 +481,15 @@ export async function previewAdminLimits(ctx: Ctx, adminId: string, body: unknow
       status: capacityStatus(worstCaseMinutes, PREVIEW_BUILD_WINDOW.minutes),
     },
     dataAfterSuspend,
+    memory: {
+      seats,
+      instancesNow: cap.taken,
+      perInstanceMb,
+      usedMb: cap.taken * perInstanceMb,
+      worstCaseMb: worstCaseMemoryMb,
+      budgetMb,
+      status: capacityStatus(worstCaseMemoryMb, budgetMb),
+    },
     impacted,
   };
 }

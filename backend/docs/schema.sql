@@ -1306,3 +1306,274 @@ CREATE UNIQUE INDEX IF NOT EXISTS instances_legacy_host_uq
 -- DROP INDEX IF EXISTS instances_legacy_host_uq;
 -- DROP INDEX IF EXISTS instances_canonical_host_uq;
 
+
+-- ===== 030_screen_features.sql =====
+-- Ekrany menu konta jako funkcje planu (`screen_<ekran>`): panel admina ustawia, które ekrany wchodzą do którego planu,
+-- a menu aplikacji i cennik czytają to z katalogu (GET /v1/plans, uprawnienia subskrypcji). AAPS zostaje pod `aaps_build`;
+-- Start, Osoby i Plan i faktury są zawsze (bez klucza).
+--
+-- Wprowadzenie jest NEUTRALNE dla klientów: każdy plan dostaje wszystkie ekrany, a każda istniejąca subskrypcja wszystkie te
+-- uprawnienia (source 'plan'), więc nikomu nic nie znika. Dopiero późniejsza edycja w panelu coś odbiera, z ochroną kupionych
+-- planów (retained albo koniec opłaconego okresu).
+-- Idempotentne: blok wykonuje się tylko przy pierwszym wprowadzeniu. Drugie uruchomienie nie przywraca tego, co panel usunął.
+
+DO $$
+DECLARE
+  first_time boolean := NOT EXISTS (SELECT 1 FROM features WHERE key = 'screen_today');
+BEGIN
+  INSERT INTO features (key, label_pl, label_en) VALUES
+    ('screen_today', 'Dziś', 'Today'),
+    ('screen_journal', 'Dziennik', 'Logbook'),
+    ('screen_reports', 'Raporty', 'Reports'),
+    ('screen_meals', 'Karty posiłków', 'Meal cards'),
+    ('screen_alerts', 'Powiadomienia', 'Notifications'),
+    ('screen_shifts', 'Dyżury', 'On-call'),
+    ('screen_share', 'Udostępnianie', 'Sharing'),
+    ('screen_school', 'Pakiet szkolny', 'School pack'),
+    ('screen_ice', 'Karta ICE', 'ICE card'),
+    ('screen_therapy', 'Terapia', 'Therapy'),
+    ('screen_meds', 'Leki i pomiary', 'Medication & readings'),
+    ('screen_modes', 'Tryby', 'Modes'),
+    ('screen_sources', 'Źródła danych', 'Data sources'),
+    ('screen_gear', 'Sprzęt i zapasy', 'Devices & supplies'),
+    ('screen_integrations', 'Integracje', 'Integrations')
+  ON CONFLICT (key) DO NOTHING;
+
+  IF first_time THEN
+    INSERT INTO plan_features (plan_id, feature_key)
+    SELECT p.id, f.key FROM plans p CROSS JOIN features f
+     WHERE f.key LIKE 'screen\_%' ESCAPE '\'
+    ON CONFLICT DO NOTHING;
+
+    INSERT INTO subscription_entitlements (subscription_id, feature_key, source, created_at)
+    SELECT s.id, pf.feature_key, 'plan', now()
+      FROM subscriptions s
+      JOIN plan_features pf ON pf.plan_id = s.plan_id
+     WHERE pf.feature_key LIKE 'screen\_%' ESCAPE '\'
+       AND s.status <> 'deleted'
+    ON CONFLICT (subscription_id, feature_key) DO NOTHING;
+
+    -- Snapshot zestawu funkcji z chwili zakupu: ekrany były wtedy dostępne dla wszystkich, więc dochodzą do snapshotu.
+    UPDATE subscriptions s SET locked_feature_keys = (
+      SELECT array_agg(DISTINCT k ORDER BY k)
+        FROM unnest(s.locked_feature_keys || ARRAY(SELECT key FROM features WHERE key LIKE 'screen\_%' ESCAPE '\')) AS k
+    )
+    WHERE s.locked_feature_keys IS NOT NULL AND s.status <> 'deleted';
+  END IF;
+END $$;
+
+
+-- ===== 031_ice_card.sql =====
+-- Karta ICE (Opieka › Karta ICE): karta na wypadek, gdy osoba nie może sama powiedzieć, co jej pomaga, plus link awaryjny tylko do odczytu.
+-- Jedna karta na osobę (instancję), kasowana razem z instancją. Pola zdrowotne to dane z art. 9 RODO: kasuje je purge osoby (orchestrator/purge.ts).
+-- Link: token 24 losowe bajty (base64url), w bazie SHA-256 (wyszukiwanie) i szyfrogram SecretBox (właściciel może go znów pokazać i wydrukować kod QR),
+-- nigdy jawny token. Nowy link unieważnia stary, wyłączenie zeruje kolumny tokenu. Link NIE wygasa sam: karta ma działać także po latach na wydruku;
+-- wyłącza go właściciel albo usunięcie danych osoby. Bez adresów IP i user-agentów: tylko licznik i czas ostatniego otwarcia.
+-- Widok publiczny pokazuje wyłącznie grupy pól oznaczone w `public_fields` (domyślnie: imię, typ cukrzycy, co pomaga, sprzęt, alergie, leki, kontakty;
+-- domyślnie ukryte: data urodzenia, lekarz, uwagi).
+-- Idempotentne: IF NOT EXISTS, nic nie zmienia w istniejących wierszach.
+CREATE TABLE IF NOT EXISTS ice_cards (
+  instance_id      uuid PRIMARY KEY REFERENCES instances(id) ON DELETE CASCADE,
+  full_name        text NOT NULL DEFAULT '' CHECK (char_length(full_name) <= 80),
+  birth_date       date,
+  diabetes_type    text NOT NULL DEFAULT 'unspecified' CHECK (diabetes_type IN ('type1', 'type2', 'other', 'unspecified')),
+  helps_text       text NOT NULL DEFAULT '' CHECK (char_length(helps_text) <= 1000),   -- co pomaga (np. przy niskim cukrze, gdzie jest glukagon)
+  equipment        text NOT NULL DEFAULT '' CHECK (char_length(equipment) <= 300),     -- pompa, CGM
+  allergies        text NOT NULL DEFAULT '' CHECK (char_length(allergies) <= 300),
+  medications      text NOT NULL DEFAULT '' CHECK (char_length(medications) <= 500),   -- ważne leki, zwykły tekst
+  doctor_name      text NOT NULL DEFAULT '' CHECK (char_length(doctor_name) <= 80),
+  doctor_phone     text NOT NULL DEFAULT '' CHECK (char_length(doctor_phone) <= 20),   -- znormalizowany (cyfry, opcjonalny +)
+  contacts         jsonb NOT NULL DEFAULT '[]'::jsonb
+                   CHECK (jsonb_typeof(contacts) = 'array' AND jsonb_array_length(contacts) <= 5), -- [{ name, relation, phone }]
+  notes            text NOT NULL DEFAULT '' CHECK (char_length(notes) <= 500),
+  lang             text NOT NULL DEFAULT 'pl' CHECK (lang IN ('pl', 'en')),            -- język karty w widoku publicznym
+  public_fields    jsonb NOT NULL DEFAULT '{"name": true, "birthDate": false, "diabetesType": true, "helps": true, "equipment": true, "allergies": true, "medications": true, "doctor": false, "contacts": true, "notes": false}'::jsonb
+                   CHECK (jsonb_typeof(public_fields) = 'object'),
+  token_hash       text UNIQUE,
+  token_enc        text,
+  link_created_at  timestamptz,
+  last_viewed_at   timestamptz,
+  view_count       integer NOT NULL DEFAULT 0 CHECK (view_count >= 0),
+  updated_at       timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT ice_cards_token_pair CHECK ((token_hash IS NULL) = (token_enc IS NULL))
+);
+
+-- down:
+-- DROP TABLE IF EXISTS ice_cards;
+
+
+-- ===== 032_meds_readings.sql =====
+-- Zdrowie › Leki i pomiary (funkcja planu screen_meds, migracja 030). Dane per osoba (subskrypcja), jak journal_entries.
+--
+-- 1) medications: lista leków osoby (nazwa, rodzaj, jednostka, domyślna dawka; archiwizacja zamiast kasowania, gdy lek ma historię).
+-- 2) med_intakes: dziennik przyjęć leków (czas, dawka, notatka).
+-- 3) measurements: pomiary dodatkowe obok cukru: glukoza z palca, masa ciała, ciśnienie, ketony, temperatura.
+--    HbA1c zostaje w dzienniku (journal_entries.kind='hba1c'), bo korzystają z niego Raporty: jedno źródło prawdy.
+--
+-- Nic z tych tabel nie trafia do Nightscouta ani do pętli. Kasowanie: purge subskrypcji (orchestrator/purge.ts) usuwa wiersze po
+-- subscription_id (wiersz subskrypcji zostaje ze statusem deleted, więc samo ON DELETE CASCADE by nie zadziałało).
+-- Zakresy wartości per typ egzekwuje serwis (services/meds.ts); CHECK-i poniżej to ostatnia linia obrony przed śmieciami.
+-- Idempotentna: powtórne odpalenie niczego nie zmienia.
+
+CREATE TABLE IF NOT EXISTS medications (
+  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id       uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  subscription_id  uuid NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+  name             text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 80),
+  kind             text NOT NULL CHECK (kind IN ('insulin_rapid', 'insulin_long', 'oral', 'other')),
+  unit             text NOT NULL CHECK (unit IN ('u', 'mg', 'ml', 'tab')),
+  default_dose     numeric(8,2) CHECK (default_dose > 0 AND default_dose <= 10000),
+  archived_at      timestamptz,
+  created_at       timestamptz NOT NULL,
+  updated_at       timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS medications_sub_idx ON medications (subscription_id, archived_at);
+
+CREATE TABLE IF NOT EXISTS med_intakes (
+  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id       uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  subscription_id  uuid NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+  medication_id    uuid NOT NULL REFERENCES medications(id) ON DELETE CASCADE,
+  at               timestamptz NOT NULL,
+  dose             numeric(8,2) NOT NULL CHECK (dose > 0 AND dose <= 10000),
+  note             text CHECK (char_length(note) <= 200),
+  created_at       timestamptz NOT NULL,
+  updated_at       timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS med_intakes_sub_at_idx ON med_intakes (subscription_id, at DESC);
+CREATE INDEX IF NOT EXISTS med_intakes_med_idx ON med_intakes (medication_id, at DESC);
+-- ten sam lek, ta sama chwila i ta sama dawka dwa razy to podwójne kliknięcie, nie dwa przyjęcia (409 intake_duplicate)
+CREATE UNIQUE INDEX IF NOT EXISTS med_intakes_dedupe_uq ON med_intakes (medication_id, at, dose);
+
+CREATE TABLE IF NOT EXISTS measurements (
+  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id       uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  subscription_id  uuid NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+  at               timestamptz NOT NULL,
+  type             text NOT NULL CHECK (type IN ('glucose', 'weight', 'blood_pressure', 'ketones', 'temperature')),
+  value            numeric(7,2) NOT NULL CHECK (value >= 0 AND value <= 1000),   -- ciśnienie: skurczowe
+  value2           numeric(7,2) CHECK (value2 > 0 AND value2 <= 1000),            -- ciśnienie: rozkurczowe (tylko dla blood_pressure)
+  unit             text NOT NULL CHECK (unit IN ('mg/dl', 'mmol', 'kg', 'mmhg', 'mmol/l', 'c')),
+  note             text CHECK (char_length(note) <= 200),
+  created_at       timestamptz NOT NULL,
+  updated_at       timestamptz NOT NULL,
+  CHECK ((type = 'blood_pressure') = (value2 IS NOT NULL)),
+  CHECK (
+    (type = 'glucose' AND unit IN ('mg/dl', 'mmol'))
+    OR (type = 'weight' AND unit = 'kg')
+    OR (type = 'blood_pressure' AND unit = 'mmhg')
+    OR (type = 'ketones' AND unit = 'mmol/l')
+    OR (type = 'temperature' AND unit = 'c')
+  )
+);
+CREATE INDEX IF NOT EXISTS measurements_sub_at_idx ON measurements (subscription_id, at DESC);
+-- ten sam typ, ta sama chwila i ta sama wartość dwa razy to podwójne kliknięcie (409 measurement_duplicate)
+CREATE UNIQUE INDEX IF NOT EXISTS measurements_dedupe_uq ON measurements (subscription_id, type, at, value, COALESCE(value2, 0));
+
+-- down:
+-- DROP TABLE IF EXISTS measurements;
+-- DROP TABLE IF EXISTS med_intakes;
+-- DROP TABLE IF EXISTS medications;
+
+-- ===== 033_modes.sql =====
+-- Tryby (Opieka › Tryby): zestawy progów alarmów cukru osoby na czas sportu, choroby albo nocy.
+-- Tryb zmienia WYŁĄCZNIE: próg „niski cukier” (low), próg „wysoki cukier” (high) i długość drzemki tych dwóch alarmów.
+-- NIGDY nie dotyka „bardzo niski cukier” (urgent_low), „brak danych” ani pozostałych reguł i niczego nie wyłącza.
+-- Granice (low 60–120 mg/dL, high 140–350 mg/dL, drzemka 5–30 min) są w services/mode-rules.ts (jedno miejsce) i powtórzone
+-- tu w CHECK jako druga warstwa; silnik alarmów dodatkowo przycina wartości trzecim razem. Efektywny próg niski to
+-- max(ustawienie osoby, tryb): tryb może go tylko podnieść. Silnik czyta wyłącznie aktywacje (alert_mode_activations):
+-- niezakończoną, w oknie czasu i dla subskrypcji z funkcją screen_modes. Migracja jest addytywna: nic nie zmienia w istniejących wierszach.
+
+-- zdefiniowane tryby osoby (szablony: Sport, Choroba, Noc są w kodzie, tu są tylko tryby zapisane przez klienta)
+CREATE TABLE IF NOT EXISTS alert_modes (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  instance_id     uuid NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
+  name            text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 40),
+  kind            text NOT NULL CHECK (kind IN ('day', 'illness', 'activity')),
+  low_threshold   smallint CHECK (low_threshold BETWEEN 60 AND 120),     -- mg/dL; NULL = bez zmiany
+  high_threshold  smallint CHECK (high_threshold BETWEEN 140 AND 350),   -- mg/dL; NULL = bez zmiany
+  snooze_min      smallint CHECK (snooze_min BETWEEN 5 AND 30),          -- minuty drzemki low i high; NULL = bez zmiany (15)
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  updated_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS alert_modes_name_uq ON alert_modes (instance_id, lower(name));
+
+-- aktywacje: wartości i nazwa są MIGAWKĄ z chwili włączenia (edycja albo usunięcie trybu nie zmienia trwającej aktywacji
+-- ani historii). `ends_at` jest zawsze ustawione: bez jawnego końca serwer daje maksymalnie 7 dni (`open_ended`).
+CREATE TABLE IF NOT EXISTS alert_mode_activations (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  instance_id     uuid NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
+  mode_id         uuid REFERENCES alert_modes(id) ON DELETE SET NULL,
+  name            text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 40),
+  kind            text NOT NULL CHECK (kind IN ('day', 'illness', 'activity')),
+  low_threshold   smallint CHECK (low_threshold BETWEEN 60 AND 120),
+  high_threshold  smallint CHECK (high_threshold BETWEEN 140 AND 350),
+  snooze_min      smallint CHECK (snooze_min BETWEEN 5 AND 30),
+  started_at      timestamptz NOT NULL,
+  ends_at         timestamptz NOT NULL,
+  open_ended      boolean NOT NULL DEFAULT false,
+  started_by      text NOT NULL DEFAULT 'panel',
+  ended_at        timestamptz,
+  ended_reason    text CHECK (ended_reason IN ('manual', 'expired', 'replaced', 'deleted', 'entitlement')),
+  CHECK (ends_at > started_at),
+  CHECK ((ended_at IS NULL) = (ended_reason IS NULL))
+);
+-- jeden trwający tryb na osobę (druga warstwa za blokadą wiersza instancji przy aktywacji)
+CREATE UNIQUE INDEX IF NOT EXISTS alert_mode_activations_one_open_uq ON alert_mode_activations (instance_id) WHERE ended_at IS NULL;
+CREATE INDEX IF NOT EXISTS alert_mode_activations_history_idx ON alert_mode_activations (instance_id, started_at DESC);
+
+-- migawka trybu w chwili zakolejkowania alarmu: nazwa i koniec do treści Telegrama i e-maila, długość drzemki do przycisku
+ALTER TABLE alert_log ADD COLUMN IF NOT EXISTS mode_name text;
+ALTER TABLE alert_log ADD COLUMN IF NOT EXISTS mode_until timestamptz;
+ALTER TABLE alert_log ADD COLUMN IF NOT EXISTS mode_snooze_min smallint;
+
+-- down:
+-- ALTER TABLE alert_log DROP COLUMN IF EXISTS mode_snooze_min, DROP COLUMN IF EXISTS mode_until, DROP COLUMN IF EXISTS mode_name;
+-- DROP TABLE IF EXISTS alert_mode_activations;
+-- DROP TABLE IF EXISTS alert_modes;
+
+-- ===== 035_payment_invoice_links.sql =====
+-- Linki do faktury Stripe przy płatności (historia płatności klienta, kolumna „Faktura”).
+-- invoice_url: strona faktury hostowana przez Stripe (hosted_invoice_url ze zdarzenia invoice.paid). invoice_pdf_url: bezpośredni PDF tej faktury.
+-- Tylko https i rozsądna długość. NULL = brak faktury (płatności jednorazowe BLIK i Przelewy24, płatności sprzed tej migracji).
+-- Migracja addytywna: nie zmienia istniejących wierszy.
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS invoice_url text;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS invoice_pdf_url text;
+
+ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_invoice_url_https;
+ALTER TABLE payments ADD CONSTRAINT payments_invoice_url_https
+  CHECK (invoice_url IS NULL OR (invoice_url ~ '^https://' AND char_length(invoice_url) <= 2048));
+ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_invoice_pdf_url_https;
+ALTER TABLE payments ADD CONSTRAINT payments_invoice_pdf_url_https
+  CHECK (invoice_pdf_url IS NULL OR (invoice_pdf_url ~ '^https://' AND char_length(invoice_pdf_url) <= 2048));
+
+-- down:
+-- ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_invoice_pdf_url_https;
+-- ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_invoice_url_https;
+-- ALTER TABLE payments DROP COLUMN IF EXISTS invoice_pdf_url;
+-- ALTER TABLE payments DROP COLUMN IF EXISTS invoice_url;
+
+-- ===== 036_onboarding.sql =====
+-- Pierwsze kroki (lista startowa konta): ukrycie listy, chwila ukończenia, pominięte kroki opcjonalne i zgłoszenie
+-- instalacji aplikacji (przeglądarka otworzyła GlucareHub w trybie standalone).
+-- Sam postęp kroków NIE jest tu zapisywany: serwer wylicza go z prawdziwych danych (osoby, odczyty, reguły alarmów,
+-- odbiorcy Telegrama), więc jest taki sam na każdym urządzeniu i nie da się go „odhaczyć” ręcznie.
+-- Jeden wiersz na konto, tworzony dopiero przy pierwszej zmianie. Brak wiersza = lista widoczna, nic nie pominięto.
+-- dismissed_at: właściciel ukrył listę (NULL = widoczna). Przywrócenie czyści też completed_at, żeby licznik 3 dni ruszył od nowa.
+-- completed_at: pierwszy odczyt stanu „wszystko gotowe”; 3 dni później pigułka znika z menu i nie wraca.
+-- done_seen_at: właściciel potwierdził jednorazowy komunikat „wszystko gotowe” (potem się już nie pokazuje; przywrócenie listy czyści).
+-- skipped: klucze pominiętych kroków opcjonalnych (second_caregiver, app), tablica JSON.
+CREATE TABLE IF NOT EXISTS onboarding_state (
+  account_id        uuid PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+  dismissed_at      timestamptz,
+  completed_at      timestamptz,
+  done_seen_at      timestamptz,
+  skipped           jsonb NOT NULL DEFAULT '[]'::jsonb,
+  app_installed_at  timestamptz,
+  updated_at        timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT onboarding_skipped_is_array CHECK (jsonb_typeof(skipped) = 'array')
+);
+
+-- down:
+-- DROP TABLE IF EXISTS onboarding_state;
+

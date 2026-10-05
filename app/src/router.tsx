@@ -30,12 +30,16 @@ const BillingPage = page(() => import('@/features/account/live/BillingPage'), 'B
 const JournalPage = page(() => import('@/features/account/live/JournalPage'), 'JournalPage');
 const ReportsPage = page(() => import('@/features/account/live/ReportsPage'), 'ReportsPage');
 const TherapyPage = page(() => import('@/features/account/live/TherapyPage'), 'TherapyPage');
+const MedsPage = page(() => import('@/features/account/live/MedsPage'), 'MedsPage');
 const SourcesPage = page(() => import('@/features/account/live/SourcesPage'), 'SourcesPage');
 const MealsPage = page(() => import('@/features/account/live/MealsPage'), 'MealsPage');
 const GearPage = page(() => import('@/features/account/live/GearPage'), 'GearPage');
 const AlertsPage = page(() => import('@/features/account/live/AlertsPage'), 'AlertsPage');
+const ModesPage = page(() => import('@/features/account/live/ModesPage'), 'ModesPage');
 const SchoolPage = page(() => import('@/features/account/live/SchoolPage'), 'SchoolPage');
 const TeacherPage = page(() => import('@/features/account/live/TeacherPage'), 'TeacherPage');
+const IcePage = page(() => import('@/features/account/live/IcePage'), 'IcePage');
+const IcePublicPage = page(() => import('@/features/account/live/IcePublicPage'), 'IcePublicPage');
 const ShiftsPage = page(() => import('@/features/account/live/ShiftsPage'), 'ShiftsPage');
 const SharePage = page(() => import('@/features/account/live/SharePage'), 'SharePage');
 const SharedViewPage = page(() => import('@/features/account/live/SharedViewPage'), 'SharedViewPage');
@@ -100,11 +104,14 @@ export const routes: RouteObject[] = [
       { path: 'dashboard/journal', element: <ScreenGate screen="journal"><JournalPage /></ScreenGate> },
       { path: 'dashboard/reports', element: <ScreenGate screen="reports"><ReportsPage /></ScreenGate> },
       { path: 'dashboard/therapy', element: <ScreenGate screen="therapy"><TherapyPage /></ScreenGate> },
+      { path: 'dashboard/meds', element: <ScreenGate screen="meds"><MedsPage /></ScreenGate> },
       { path: 'dashboard/sources', element: <ScreenGate screen="sources"><SourcesPage /></ScreenGate> },
       { path: 'dashboard/meals', element: <ScreenGate screen="meals"><MealsPage /></ScreenGate> },
       { path: 'dashboard/gear', element: <ScreenGate screen="gear"><GearPage /></ScreenGate> },
       { path: 'dashboard/alerts', element: <ScreenGate screen="alerts"><AlertsPage /></ScreenGate> },
+      { path: 'dashboard/modes', element: <ScreenGate screen="modes"><ModesPage /></ScreenGate> },
       { path: 'dashboard/school', element: <ScreenGate screen="school"><SchoolPage /></ScreenGate> },
+      { path: 'dashboard/ice', element: <ScreenGate screen="ice"><IcePage /></ScreenGate> },
       { path: 'dashboard/shifts', element: <ScreenGate screen="shifts"><ShiftsPage /></ScreenGate> },
       { path: 'dashboard/share', element: <ScreenGate screen="share"><SharePage /></ScreenGate> },
       { path: 'aaps', element: <AapsShortLink /> },
@@ -130,4 +137,6 @@ export const routes: RouteObject[] = [
   { path: 's/:token', element: <Suspense fallback={null}><TeacherPage /></Suspense>, errorElement: <RouteError /> },
   // a read-only link from Udostępnianie (current glucose or the 14-day report): no site chrome, no login
   { path: 'v/:token', element: <Suspense fallback={null}><SharedViewPage /></Suspense>, errorElement: <RouteError /> },
+  // the emergency (ICE) card for a paramedic or bystander: no site chrome, no login, never indexed
+  { path: 'i/:token', element: <Suspense fallback={null}><IcePublicPage /></Suspense>, errorElement: <RouteError /> },
 ];

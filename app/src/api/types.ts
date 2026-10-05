@@ -56,12 +56,14 @@ export type SuspensionReason = 'payment' | 'admin';
 
 export type ProblemCode =
   | 'validation_error'
-  /** 422 when a value is outside a server limit. PUT /v1/admin/settings/seats: `errors[].field` is `total`, `code` is `min` or `max`. PUT /v1/admin/settings/limits and POST …/limits/preview: `errors[].field` is a limit name, `code` is `min`, `max` or `type`. Preview `accounts` above 1_000_000: `errors[{ field: 'accounts', code: 'max' }]`. */
+  /** 422 when a value is outside a server limit. PUT /v1/admin/settings/seats: `errors[].field` is `total`, `code` is `min`, `max` or `type` (`max` = above the technical bound 1000; a total below the taken seats is allowed). PUT /v1/admin/settings/limits and POST …/limits/preview: `errors[].field` is a limit name, `code` is `min`, `max` or `type`. Preview `accounts` above 1_000_000: `errors[{ field: 'accounts', code: 'max' }]`. */
   | 'validation_failed'
-  /** 409 PUT /v1/admin/settings/limits: the `version` in the body is not the current one. `version` on the problem is the current one. */
+  /** 409 PUT /v1/admin/settings/limits and PUT /v1/admin/settings/seats: the `version` in the body is not the current one. `version` on the problem is the current one. */
   | 'stale_version'
   | 'unauthorized'
   | 'forbidden'
+  /** 403: THIS subscription does not include the account-menu screen as a plan feature (`feature` = `screen_<key>`); checked by the server on every read and write of the screen's data */
+  | 'screen_not_entitled'
   | 'not_found'
   | 'capacity_full'
   | 'subdomain_taken'
@@ -79,6 +81,7 @@ export type ProblemCode =
   | 'instance_limit_reached'
   | 'outstanding_payment'
   | 'not_manual_renewal'
+  | 'not_recurring'
   | 'renewal_not_allowed'
   | 'free_plan'
   | 'already_paid_plan'
@@ -92,6 +95,19 @@ export type ProblemCode =
   | 'loop_detected'
   | 'attach_target_not_found'
   | 'meal_already_described'
+  /** 403: this subscription (person) does not have the account-menu screen as a plan feature (`feature: screen_<key>`) */
+  | 'screen_not_entitled'
+  /** Leki i pomiary */
+  | 'medication_not_found'
+  | 'intake_not_found'
+  | 'measurement_not_found'
+  | 'medication_archived'
+  | 'medication_in_use'
+  | 'too_many_medications'
+  | 'intake_duplicate'
+  | 'measurement_duplicate'
+  | 'meds_at_out_of_range'
+  | 'meds_range_too_long'
   | 'cancel_not_allowed'
   | 'plan_not_found'
   | 'subscription_not_found'
@@ -116,6 +132,13 @@ export type ProblemCode =
   | 'test_throttled'
   | 'telegram_unavailable'
   | 'recipient_not_found'
+  /** 403 on the account screens that need a plan feature (`screen_<key>`): this subscription does not include the screen */
+  | 'screen_not_entitled'
+  /** Opieka › Tryby: 404 unknown or foreign mode, 409 name taken (case-insensitive), 409 at most 12 modes per person, 409 another mode was activated at the same moment */
+  | 'mode_not_found'
+  | 'mode_name_taken'
+  | 'mode_limit_reached'
+  | 'mode_conflict'
   | 'share_not_found'
   | 'backup_not_configured'
   | 'backup_manifest_invalid'
@@ -162,6 +185,8 @@ export type ProblemCode =
   | 'internal_error'
   /* 502: Stripe rejected the request or was unreachable (checkout, renew, upgrade, cancel) */
   | 'payment_provider_error'
+  /** 403: this subscription's plan does not include the screen (`screen_<key>` feature); `feature` on the problem names it */
+  | 'screen_not_entitled'
   /* client-side codes (never sent by the backend) */
   | 'network_error'
   | 'server_error'
@@ -193,6 +218,8 @@ export interface ProblemDetails {
   /** 409 `stale_version`: the limits version currently stored. */
   version?: number;
   retryAfterSeconds?: number;
+  /** 403 `screen_not_entitled`: the missing plan feature, e.g. `screen_alerts` */
+  feature?: string;
   /** 401 `pin_invalid` (Udostępnianie): PIN attempts left before the link locks */
   triesLeft?: number;
   /** `instance_limit_reached`: how many instances the account holds now */
@@ -524,10 +551,17 @@ export interface SubscriptionDto {
   grant?: SubscriptionGrantDto | null;
 }
 
+/** why GlucareHub gave the access (the same reasons as the admin console, shown to the customer with a friendly label) */
+export type SubscriptionGrantReason = 'tester' | 'foundation' | 'family' | 'compensation' | 'other';
+
 export interface SubscriptionGrantDto {
   plan: 'hosting' | 'plus';
   until: Iso | null;
   grantedAt: Iso;
+  /** missing on older backends */
+  reason?: SubscriptionGrantReason;
+  /** null / missing = the whole subscription; a list = only these instances (the other people of the subscription show their normal billing) */
+  instanceIds?: string[] | null;
 }
 
 export type InstanceState = 'online' | 'stopped' | 'waitlisted' | 'failed' | 'provisioning';
@@ -669,6 +703,10 @@ export interface PaymentDto {
   periodStart: Iso | null;
   periodEnd: Iso | null;
   createdAt: Iso;
+  /** Stripe-hosted invoice page (https). null / missing = no invoice for this payment (one-off BLIK / P24 payments, older payments). */
+  invoiceUrl?: string | null;
+  /** direct PDF of that invoice (https), when Stripe provides one */
+  invoicePdfUrl?: string | null;
 }
 
 /* ------------------------------------------------------------- glucose */
@@ -828,6 +866,120 @@ export interface JournalDto {
   summary: JournalSummaryDto;
   /** tags used on this instance (suggestions) */
   tags: string[];
+}
+
+/* ------------------------------------------------------------- meds and readings (Leki i pomiary) */
+
+export type MedKind = 'insulin_rapid' | 'insulin_long' | 'oral' | 'other';
+/** u = insulin units, mg, ml, tab = tablets */
+export type MedUnit = 'u' | 'mg' | 'ml' | 'tab';
+export type ReadingType = 'glucose' | 'weight' | 'blood_pressure' | 'ketones' | 'temperature';
+export type GlucoseUnit = 'mg/dl' | 'mmol';
+/** the unit a reading was entered in: glucose mg/dl | mmol, the other types have one fixed unit */
+export type ReadingUnit = GlucoseUnit | 'kg' | 'mmhg' | 'mmol/l' | 'c';
+/** the `kinds` filter of GET /v1/me/meds; HbA1c comes from the Journal (read-only here) */
+export type MedsFilterKind = 'intake' | ReadingType | 'hba1c';
+
+export interface MedicationDto {
+  id: string;
+  name: string;
+  kind: MedKind;
+  unit: MedUnit;
+  defaultDose: number | null;
+  archived: boolean;
+  createdAt: Iso;
+}
+export interface MedicationInput {
+  name: string;
+  kind: MedKind;
+  unit: MedUnit;
+  defaultDose?: number | null;
+}
+export type MedicationPatch = Partial<MedicationInput> & { archived?: boolean };
+
+/** POST /v1/me/meds/intakes – only `medicationId` = a quick save: now, with the default dose */
+export interface IntakeInput {
+  medicationId: string;
+  at?: Iso;
+  dose?: number;
+  note?: string | null;
+}
+export interface IntakePatch {
+  at?: Iso;
+  dose?: number;
+  note?: string | null;
+}
+export interface ReadingInput {
+  type: ReadingType;
+  at?: Iso;
+  value: number;
+  /** blood pressure only: the diastolic value */
+  value2?: number | null;
+  /** glucose only (default: the instance units) */
+  unit?: GlucoseUnit;
+  note?: string | null;
+}
+export interface ReadingPatch {
+  at?: Iso;
+  value?: number;
+  value2?: number | null;
+  unit?: ReadingUnit;
+  note?: string | null;
+}
+
+export interface MedsIntakeItemDto {
+  id: string;
+  source: 'meds';
+  kind: 'intake';
+  at: Iso;
+  medicationId: string;
+  medication: { name: string; kind: MedKind; unit: MedUnit };
+  dose: number;
+  unit: MedUnit;
+  note: string | null;
+}
+export interface MedsReadingItemDto {
+  id: string;
+  source: 'meds';
+  kind: 'reading';
+  type: ReadingType;
+  at: Iso;
+  /** blood pressure: systolic */
+  value: number;
+  value2: number | null;
+  unit: ReadingUnit;
+  /** glucose only: the value in mg/dL (converted once from mmol/L); the stored value is never rounded */
+  valueMgdl: number | null;
+  note: string | null;
+}
+/** HbA1c from the Journal (`source: 'journal'`): edit and delete go through /v1/me/journal */
+export interface MedsHba1cItemDto {
+  id: string;
+  source: 'journal';
+  kind: 'hba1c';
+  at: Iso;
+  /** HbA1c in % */
+  value: number;
+  note: string | null;
+}
+export type MedsItemDto = MedsIntakeItemDto | MedsReadingItemDto | MedsHba1cItemDto;
+
+/** GET /v1/me/meds */
+export interface MedsViewDto {
+  subscriptionId: string;
+  subdomain: string | null;
+  units: GlucoseUnit;
+  /** the person's time zone (IANA); every time in the API is UTC */
+  timeZone: string;
+  from: Iso;
+  to: Iso;
+  /** active first, archived last */
+  medications: MedicationDto[];
+  /** medication id → time of the last intake (the whole history) */
+  lastIntakes: Record<string, Iso>;
+  /** newest first, at most 1000 */
+  items: MedsItemDto[];
+  truncated: boolean;
 }
 
 /* ------------------------------------------------------------- reports */
@@ -1428,10 +1580,14 @@ export interface SourcedNumber {
   source: AssumptionSource;
 }
 
-/** POST /v1/admin/settings/limits/preview – no side effects. Omit `accounts` for “today”. */
+/**
+ * POST /v1/admin/settings/limits/preview – no side effects. Omit `accounts` for “today”.
+ * `seats` (0..1000) is the number of beta seats the memory block is evaluated for; omitted = the current effective seat limit.
+ */
 export interface AdminLimitsPreviewRequest {
   limits?: Partial<AdminLimitValues>;
   accounts?: number;
+  seats?: number;
 }
 
 /**
@@ -1464,6 +1620,19 @@ export interface AdminLimitsPreviewDto {
     status: Exclude<CapacityStatus, 'unknown'>;
   };
   dataAfterSuspend: { currentMb: number; worstCaseMb: number };
+  /**
+   * Node memory with every beta seat filled (container memory limits, not measured use). It never feeds the status that blocks saving APK limits.
+   * Optional: a server older than this field does not send it and the panel simply hides the block.
+   */
+  memory?: {
+    seats: number;
+    instancesNow: number;
+    perInstanceMb: number;
+    usedMb: number;
+    worstCaseMb: number;
+    budgetMb: number;
+    status: Exclude<CapacityStatus, 'unknown'>;
+  };
   impacted: {
     accountsOverNewLimits: number;
     byLimit: Record<AdminLimitField, number>;
@@ -1472,11 +1641,13 @@ export interface AdminLimitsPreviewDto {
 
 /**
  * GET /v1/admin/settings.
- * `seats.max` is the memory budget (`computeMaxInstances`). The backend does not send it yet;
- * when it is missing the UI does not invent a cap and shows the 422 `validation_failed` instead.
+ * `seats.max` is only the TECHNICAL bound of the field (1000, a guard against typos), not a hardware limit: the owner may set any number
+ * up to it, even above the node's memory budget. `memoryBudget` (instances that fit the node memory) is a hint the panel warns with.
+ * `frozen`: the server config has MAX_INSTANCES=0, so no new instance is created whatever the panel says. `version`: optimistic concurrency.
+ * All of them are optional for a server older than this contract; a missing `max` is not guessed (the 422 is shown instead).
  */
 export interface AdminSettingsDto {
-  seats: { total: number; taken: number; waitlist: number; max?: number };
+  seats: { total: number; taken: number; waitlist: number; max?: number; memoryBudget?: number; frozen?: boolean; version?: number };
   prices: { plan: AdminGrantPlan; amountMinor: number; currency: Currency }[];
   trialDays: number;
   limits: AdminLimitsDto;
@@ -1732,6 +1903,81 @@ export interface AlertsUpdate {
   quiet?: { enabled: boolean; start: string; end: string; muteLow?: boolean };
 }
 
+/* ------------------------------------------------------------------ Opieka › Tryby */
+
+export type ModeKind = 'day' | 'illness' | 'activity';
+
+/** POST/PUT /v1/me/modes – a mode changes only the low threshold, the high threshold and the snooze of those two alarms (mg/dL, minutes); null = no change */
+export interface ModeInput {
+  name: string;
+  kind: ModeKind;
+  lowThreshold: number | null;
+  highThreshold: number | null;
+  snoozeMin: number | null;
+}
+
+export interface ModeDto extends ModeInput {
+  id: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** POST /v1/me/modes/:id/activate – `durationMin` (5–10080) or `endsAt`, not both; neither = the server gives 7 days (`openEnded`) */
+export interface ModeActivateInput {
+  durationMin?: number;
+  endsAt?: string;
+}
+
+/** the mode in force now: values and name are a snapshot from the moment of activation; `effective` is what the alarm engine applies */
+export interface ModeActivationDto extends ModeInput {
+  id: string;
+  modeId: string | null;
+  startedAt: string;
+  endsAt: string;
+  openEnded: boolean;
+  startedBy: string;
+  effective: { low: number; high: number; snoozeMin: number };
+}
+
+export interface ModeHistoryDto extends ModeInput {
+  id: string;
+  startedAt: string;
+  endsAt: string;
+  openEnded: boolean;
+  startedBy: string;
+  endedAt: string;
+  endedReason: 'manual' | 'expired' | 'replaced' | 'deleted' | 'entitlement';
+}
+
+export interface ModePresetDto extends Omit<ModeInput, 'name'> {
+  key: 'sport' | 'illness' | 'night';
+}
+
+/** GET /v1/me/modes (also the answer of every write): the whole screen of one person */
+export interface ModesDto {
+  subscriptionId: string;
+  instanceId: string;
+  subdomain: string;
+  timeZone: string;
+  units: 'mg/dl' | 'mmol';
+  bounds: {
+    low: { min: number; max: number };
+    high: { min: number; max: number };
+    snoozeMin: { min: number; max: number };
+    nameMax: number;
+    maxModes: number;
+    minDurationMin: number;
+    maxDurationMin: number;
+    defaultSnoozeMin: number;
+  };
+  /** the person's own thresholds from Notifications; a mode only lays its thresholds over them, a switched-off alarm stays off */
+  base: { low: { threshold: number; enabled: boolean }; high: { threshold: number; enabled: boolean } };
+  presets: ModePresetDto[];
+  modes: ModeDto[];
+  active: ModeActivationDto | null;
+  history: ModeHistoryDto[];
+}
+
 /* ------------------------------------------------------------------ price list and promo codes */
 
 /** POST /v1/promo/check – the price with a code (once per account is checked at checkout) */
@@ -1883,6 +2129,65 @@ export interface TeacherViewDto {
   highThreshold: number;
 }
 
+/* ------------------------------------------------------------------ Opieka › Karta ICE */
+
+export type IceDiabetesType = 'type1' | 'type2' | 'other' | 'unspecified';
+export type IceLang = 'pl' | 'en';
+/** a switch "show on the public card" per group of fields; `doctor` = the doctor's name and phone together */
+export interface IcePublicFields {
+  name: boolean; birthDate: boolean; diabetesType: boolean; helps: boolean; equipment: boolean;
+  allergies: boolean; medications: boolean; doctor: boolean; contacts: boolean; notes: boolean;
+}
+export interface IceContact { name: string; relation: string; phone: string }
+
+/** PUT /v1/me/ice – the whole card (phones are normalised by the server: digits and a leading +, 6 to 15 digits) */
+export interface IceCardInput {
+  fullName: string;
+  /** YYYY-MM-DD, optional */
+  birthDate: string | null;
+  diabetesType: IceDiabetesType;
+  /** what helps (low-sugar steps, where the glucagon is) – the owner's words, GlucareHub gives no medical advice */
+  helps: string;
+  equipment: string;
+  allergies: string;
+  medications: string;
+  doctorName: string;
+  doctorPhone: string;
+  contacts: IceContact[];
+  notes: string;
+  lang: IceLang;
+  /** left out = unchanged (a new card: name, diabetes type, helps, equipment, allergies, medications and contacts are public) */
+  publicFields?: IcePublicFields;
+}
+
+/** what a stranger sees: ONLY the groups switched on; hidden or empty = null (`contacts`: []) */
+export interface IcePublicCardDto {
+  lang: IceLang;
+  name: string | null;
+  birthDate: string | null;
+  diabetesType: Exclude<IceDiabetesType, 'unspecified'> | null;
+  helps: string | null;
+  equipment: string | null;
+  allergies: string | null;
+  medications: string | null;
+  doctor: { name: string; phone: string } | null;
+  contacts: IceContact[];
+  notes: string | null;
+  updatedAt: string;
+}
+
+/** GET /v1/me/ice – one person (`preview` is the very projection the public link serves; null before the first save) */
+export interface IceCardDto {
+  subscriptionId: string;
+  instanceId: string;
+  subdomain: string;
+  card: IceCardInput & { publicFields: IcePublicFields };
+  saved: boolean;
+  /** the emergency link (no login, /i/:token); null = off. It does not expire by itself. `active` false = the account waits for deletion, so the address shows nothing to a stranger (the owner can still turn it off) */
+  link: { url: string; createdAt: string | null; lastViewedAt: string | null; viewCount: number; active: boolean } | null;
+  preview: IcePublicCardDto | null;
+}
+
 /* ------------------------------------------------------------------ Opieka › Dyżury */
 
 export type ShiftSlot = 'day' | 'night';
@@ -1948,7 +2253,12 @@ export interface ShareListDto {
   people: { subscriptionId: string; instanceId: string; subdomain: string }[];
   links: ShareLinkDto[];
   /** who else can see the data: Telegram recipients (Powiadomienia) and live school links (Pakiet szkolny) */
-  others: { telegram: { name: string; enabled: boolean }[]; school: { subscriptionId: string; subdomain: string; expiresAt: string; viewedAt: string | null }[] };
+  others: {
+    telegram: { name: string; enabled: boolean }[];
+    school: { subscriptionId: string; subdomain: string; expiresAt: string; viewedAt: string | null }[];
+    /** live emergency links of the ICE card – status only, never the content of the card */
+    ice: { subscriptionId: string; subdomain: string; createdAt: string | null; viewedAt: string | null }[];
+  };
   maxLinks: number;
 }
 
@@ -2027,4 +2337,53 @@ export interface HostBackupPanelDto {
   components: HostBackupComponentDto[];
   /** can the environment be rebuilt from this backup (computed by the API) */
   disasterRecovery: HostBackupDisasterRecoveryDto;
+}
+
+/* ------------------------------------------------------------------ Pierwsze kroki (GET/PUT /v1/me/onboarding, POST /v1/me/onboarding/no-data-alarm) */
+
+export type OnboardingStepKey = 'person' | 'source' | 'no_data_alarm' | 'second_caregiver' | 'app';
+/** steps the owner may skip (they never block "all done") */
+export type OnboardingSkippable = 'second_caregiver' | 'app';
+export type OnboardingStepState = 'done' | 'todo' | 'skipped';
+
+/** One step of the list. Fields that do not belong to a step are null. The server computes the state from real data. */
+export interface OnboardingStepDto {
+  key: OnboardingStepKey;
+  optional: boolean;
+  state: OnboardingStepState;
+  /** `source` and `no_data_alarm`: how many people of the account (with the screen in the plan) have this step */
+  people: { done: number; total: number } | null;
+  /** the first person who still lacks the step (deep link); for `source` also the state of that person's source */
+  next: { subscriptionId: string; subdomain: string; source: { configured: boolean; health: 'ok' | 'stale' | 'waiting' | 'error'; errorCode: string | null } | null } | null;
+  /** `no_data_alarm`: the channels the alarm will really reach (account e-mail; Telegram only with at least one recipient) */
+  channels: { email: boolean; telegram: boolean } | null;
+  /** `no_data_alarm`: minutes without a reading before the alarm fires */
+  thresholdMin: number | null;
+  /** `second_caregiver`: enabled Telegram recipients of the account, and whether an unused invite is open */
+  recipients: number | null;
+  pendingInvite: boolean | null;
+  /** `app`: the browser reported the standalone display mode */
+  installed: boolean | null;
+}
+
+export interface OnboardingDto {
+  /** whether the progress pill belongs in the menu (false after the owner hid the list, and 3 days after the first "all done") */
+  visible: boolean;
+  dismissedAt: string | null;
+  completedAt: string | null;
+  /** the one-off "all done" message was confirmed */
+  doneSeenAt: string | null;
+  allDone: boolean;
+  done: number;
+  total: number;
+  /** the server has a Telegram bot (without it there is no second-caregiver step) */
+  telegramAvailable: boolean;
+  steps: OnboardingStepDto[];
+}
+
+export interface OnboardingInput {
+  dismissed?: boolean;
+  skip?: { step: OnboardingSkippable; skipped: boolean };
+  appInstalled?: true;
+  doneSeen?: true;
 }

@@ -47,9 +47,12 @@ export async function purgeSubscription(ctx: Ctx, subscriptionId: string): Promi
       await tx.query('DELETE FROM supply_log WHERE instance_id=$1', [i.id]);
       await tx.query('DELETE FROM alert_log WHERE instance_id=$1', [i.id]);
       await tx.query('DELETE FROM school_cards WHERE instance_id=$1', [i.id]); // karta szkolna (imię, telefony) i link nauczycielki
+      await tx.query('DELETE FROM ice_cards WHERE instance_id=$1', [i.id]); // karta ICE (dane zdrowotne, telefony) i link awaryjny
       await tx.query('DELETE FROM share_links WHERE instance_id=$1', [i.id]); // linki z Udostępniania
       await tx.query('DELETE FROM alert_state WHERE instance_id=$1', [i.id]);
       await tx.query('DELETE FROM alert_rules WHERE instance_id=$1', [i.id]);
+      await tx.query('DELETE FROM alert_mode_activations WHERE instance_id=$1', [i.id]); // historia trybów (np. „Choroba”) to dane zdrowotne
+      await tx.query('DELETE FROM alert_modes WHERE instance_id=$1', [i.id]);
       await tx.query('DELETE FROM alert_settings WHERE instance_id=$1', [i.id]);
       await tx.query('DELETE FROM instance_supplies WHERE instance_id=$1', [i.id]);
       await tx.query('DELETE FROM instance_supply_settings WHERE instance_id=$1', [i.id]);
@@ -70,6 +73,10 @@ export async function purgeSubscription(ctx: Ctx, subscriptionId: string): Promi
     // dziennik i pytania do lekarza tej instancji (dane zdrowotne wpisane przez klienta)
     await tx.query('DELETE FROM journal_entries WHERE subscription_id=$1', [sub.id]);
     await tx.query('DELETE FROM visit_questions WHERE subscription_id=$1', [sub.id]);
+    // Leki i pomiary osoby: przyjęcia, lista leków i pomiary dodatkowe (dane zdrowotne wpisane przez klienta)
+    await tx.query('DELETE FROM med_intakes WHERE subscription_id=$1', [sub.id]);
+    await tx.query('DELETE FROM medications WHERE subscription_id=$1', [sub.id]);
+    await tx.query('DELETE FROM measurements WHERE subscription_id=$1', [sub.id]);
     // klucze podpisu AAPS, zlecenia i pliki APK osoby (pliki: po commicie albo ponowieniem schedulera – tabela aaps_file_cleanup)
     const othersForAaps = (await tx.query(`SELECT 1 FROM subscriptions WHERE account_id=$1 AND id<>$2 AND status <> 'deleted' LIMIT 1`, [sub.account_id, sub.id])).rowCount;
     await purgeAapsForSubscription(ctx, tx, after, sub.id, sub.account_id, !othersForAaps);

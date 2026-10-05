@@ -108,7 +108,7 @@ Dotyczy trybu testowego QNAP (`docker-compose.test-mode.yml`, `DEV_FAKES=false`)
 | `BLIK_RECURRING_ENABLED` | `.env.staging` | `false` (BLIK = płatność jednorazowa + przypomnienia; BLIK cykliczny wymaga wersji preview API i zgody Stripe) |
 | `PAYPAL_ENABLED` | `.env.staging` | `false` (PayPal w Stripe wymaga osobnej aktywacji na koncie) |
 | `MAX_INSTANCES_PER_ACCOUNT` | `.env.testmode` | np. `5`. Bez wpisu: 5, gdy plany płatne są włączone (3 tylko w trybie „tylko darmowy”) |
-| `MAX_INSTANCES` | `.env.testmode` | `3` jak dziś (limit węzła). Bez wpisu przy planach płatnych liczy się tylko budżet pamięci |
+| `MAX_INSTANCES` | `.env.testmode` | `3` jak dziś: wartość startowa limitu węzła, którą zastępuje liczba zapisana w panelu (Ustawienia → Miejsca w becie). Bez wpisu przy planach płatnych liczy się tylko budżet pamięci. `0` to zamrożenie niezależne od panelu |
 | `CHECKOUT_SUCCESS_URL_TEMPLATE`, `CHECKOUT_CANCEL_URL_TEMPLATE` | – | zostaw puste: domyślnie `${APP_URL}/payment/return?ctx={ctx}&session_id={CHECKOUT_SESSION_ID}` i `…&canceled=1` |
 | `APP_URL`, `CORS_ORIGIN`, `COOKIE_SECURE` | bez zmian | `https://glucohost.xyz-365.com`, `true` |
 | `NS_IMAGE`, `DEV_FAKES=false`, `ALLOW_FAKES_IN_PRODUCTION=false` | bez zmian | przypięty tag; strażnik produkcji wymaga niepustych `STRIPE_SECRET_KEY` i `STRIPE_WEBHOOK_SECRET` przy planach płatnych |

@@ -39,9 +39,10 @@ describe('ProblemAlert – validation_failed field errors', () => {
   });
 
   it.each([
-    ['en', 'max', 'Must be at most 10', /At most 10 seats \(server memory limit\)/],
-    ['pl', 'max', 'Must be at most 10', /Maksymalnie 10 miejsc \(limit pamięci serwera\)/],
-    ['de', 'max', 'Must be at most 10', /Höchstens 10 Plätze \(Speicherlimit des Servers\)/],
+    // CONTRACT CHANGE (seats unlocked): `max` is the technical bound of the field, no longer the server memory limit, so the text says so
+    ['en', 'max', 'Must be at most 10', /At most 10 seats \(upper bound of the field\)/],
+    ['pl', 'max', 'Must be at most 10', /Maksymalnie 10 miejsc \(górna granica pola\)/],
+    ['de', 'max', 'Must be at most 10', /Höchstens 10 Plätze \(obere Grenze des Feldes\)/],
     ['en', 'min', 'Must be at least 8', /At least 8 \(that many are taken\)/],
     ['pl', 'min', 'Must be at least 8', /Co najmniej 8 \(tyle jest zajętych\)/],
     ['de', 'min', 'Must be at least 8', /Mindestens 8 \(so viele sind belegt\)/],

@@ -5,7 +5,7 @@ import { parse } from 'yaml';
 import { createHarness, payRecurring, placeOrder, type Harness } from '../helpers/harness.js';
 import { hashPassword } from '../../src/crypto/password.js';
 import { generateTotpSecret, totpCode } from '../../src/crypto/totp.js';
-import { computeMaxInstances } from '../../src/domain/capacity.js';
+import { SEATS_TECHNICAL_MAX, computeMaxInstances } from '../../src/domain/capacity.js';
 
 let h: Harness;
 beforeEach(async () => { h = await createHarness(); });
@@ -88,7 +88,8 @@ describe('admin console routes', () => {
     expect(builds.json.queue).toEqual([]);
     expect(builds.json.stats.queued).toBe(0);
     const settings = await h.api('GET', '/v1/admin/settings', { token: a.token });
-    expect(settings.json.seats).toMatchObject({ total: 5, taken: 1, max: 5 });
+    // ZMIANA KONTRAKTU: max to techniczna granica pola (1000), a sufit sprzętowy 5 pokazuje memoryBudget (podpowiedź); total 5 to wartość startowa
+    expect(settings.json.seats).toMatchObject({ total: 5, taken: 1, max: SEATS_TECHNICAL_MAX, memoryBudget: 5, frozen: false, version: 0 });
     expect(settings.json.prices).toEqual([
       { plan: 'hosting', amountMinor: 1499, currency: 'PLN' },
       { plan: 'plus', amountMinor: 1499, currency: 'PLN' },
@@ -104,18 +105,18 @@ describe('admin console routes', () => {
     expect(typeof inst.json.capacity.waitlist).toBe('number');
   });
 
-  it('seat cap cannot exceed hardware or drop below taken, and checkout obeys it', async () => {
+  it('seat cap can exceed the node default and drop below taken (a ceiling for new signups only), and checkout obeys it', async () => {
     const a = await makeAdmin();
+    // ZMIANA KONTRAKTU (właściciel: sufit 10 miał być odblokowany): wartość z panelu zastępuje wartość startową z konfiguracji (tu 5)
+    // i może ją przekroczyć; wcześniej total 9 > 5 kończyło się 422 max=5.
     const high = await h.api('PUT', '/v1/admin/settings/seats', { token: a.token, body: { total: 9 } });
-    expect(high.status).toBe(422);
-    expect(high.headers['content-type']).toContain('application/problem+json');
-    expect(high.json.code).toBe('validation_failed');
-    expect(high.json.max).toBe(5);
-    expect(high.json.errors[0]).toMatchObject({ field: 'total', code: 'max', message: 'Must be at most 5' });
+    expect(high.status).toBe(200);
+    expect(high.json.seats.total).toBe(9);
+    expect(high.json.seats.max).toBe(SEATS_TECHNICAL_MAX); // techniczna granica pola, nie limit sprzętu
     const set = await h.api('PUT', '/v1/admin/settings/seats', { token: a.token, body: { total: 1 } });
     expect(set.status).toBe(200);
     expect(set.json.seats.total).toBe(1);
-    expect(set.json.seats.max).toBe(5);
+    expect(set.json.seats.max).toBe(SEATS_TECHNICAL_MAX);
     expect((await h.api('GET', '/v1/status')).json.capacity.total).toBe(1);
     const o = await placeOrder(h);
     await payRecurring(h, o);
@@ -128,19 +129,19 @@ describe('admin console routes', () => {
     });
     expect(checkout.status).toBe(409);
     expect(checkout.json.code).toBe('capacity_full');
+    // ZMIANA KONTRAKTU: poniżej zajętych (tu 1) jest dozwolone, to sufit tylko dla nowych rejestracji (wcześniej 422 min)
     const low = await h.api('PUT', '/v1/admin/settings/seats', { token: a.token, body: { total: 0 } });
-    expect(low.json.code).toBe('validation_failed');
-    expect(low.json.errors[0].code).toBe('min');
-    expect(low.json.max).toBeUndefined();
+    expect(low.status).toBe(200);
+    expect(low.json.seats).toMatchObject({ total: 0, taken: 1 });
     const audited = (await h.ctx.db.query(`SELECT meta FROM audit_log WHERE action='admin.seats.updated'`)).rows;
     expect(audited.length).toBeGreaterThan(0);
     expect(JSON.stringify(audited)).not.toContain('my-very-secret');
   });
 
-  it('seats.max matches node capacity; saving max works and max+1 is 422 with max (openapi)', async () => {
+  it('seats.max is the technical bound (1000); saving it works and max+1 is 422 with max (openapi); the node default is only a starting value', async () => {
     const spec = parse(readFileSync(new URL('../../openapi.yaml', import.meta.url), 'utf8'));
     const seats = spec.components.schemas.AdminSettings.properties.seats;
-    expect(seats.required).toEqual(expect.arrayContaining(['total', 'taken', 'waitlist', 'max']));
+    expect(seats.required).toEqual(expect.arrayContaining(['total', 'taken', 'waitlist', 'max', 'memoryBudget', 'frozen', 'version']));
     expect(seats.properties.max).toMatchObject({ type: 'integer', minimum: 0 });
     expect(spec.components.schemas.Problem.properties.max).toMatchObject({ type: 'integer', minimum: 0 });
     const putDesc = spec.paths['/v1/admin/settings/seats'].put.description as string;
@@ -150,21 +151,21 @@ describe('admin console routes', () => {
     const diff = readFileSync(new URL('../../CONTRACT-DIFF.md', import.meta.url), 'utf8');
     expect(diff).toContain('seats.max');
 
-    const cap = computeMaxInstances(h.config.capacity);
-    expect(cap).toBe(5);
+    const start = computeMaxInstances(h.config.capacity);
+    expect(start).toBe(5);
     const a = await makeAdmin();
     const got = await h.api('GET', '/v1/admin/settings', { token: a.token });
     expect(got.status).toBe(200);
-    expect(got.json.seats.max).toBe(cap);
-    expect(Number.isInteger(got.json.seats.max) && got.json.seats.max >= 0).toBe(true);
-    const ok = await h.api('PUT', '/v1/admin/settings/seats', { token: a.token, body: { total: cap } });
+    expect(got.json.seats.max).toBe(SEATS_TECHNICAL_MAX);
+    expect(got.json.seats.total).toBe(start); // bez zapisu z panelu: wartość startowa
+    const ok = await h.api('PUT', '/v1/admin/settings/seats', { token: a.token, body: { total: SEATS_TECHNICAL_MAX } });
     expect(ok.status).toBe(200);
-    expect(ok.json.seats).toMatchObject({ total: cap, max: cap });
-    const over = await h.api('PUT', '/v1/admin/settings/seats', { token: a.token, body: { total: cap + 1 } });
+    expect(ok.json.seats).toMatchObject({ total: SEATS_TECHNICAL_MAX, max: SEATS_TECHNICAL_MAX });
+    const over = await h.api('PUT', '/v1/admin/settings/seats', { token: a.token, body: { total: SEATS_TECHNICAL_MAX + 1 } });
     expect(over.status).toBe(422);
     expect(over.headers['content-type']).toContain('application/problem+json');
-    expect(over.json).toMatchObject({ code: 'validation_failed', max: cap, detail: 'Seat limit is out of range' });
-    expect(over.json.errors[0]).toMatchObject({ field: 'total', code: 'max', message: `Must be at most ${cap}` });
+    expect(over.json).toMatchObject({ code: 'validation_failed', max: SEATS_TECHNICAL_MAX, detail: 'Seat limit is out of range' });
+    expect(over.json.errors[0]).toMatchObject({ field: 'total', code: 'max', message: `Must be at most ${SEATS_TECHNICAL_MAX}` });
     expect(JSON.stringify(over.json)).toMatch(/^[\x00-\x7F]*$/); // treść problemu po angielsku
 
     const h2 = await createHarness({ env: { MAX_INSTANCES: '2' } });
@@ -173,30 +174,27 @@ describe('admin console routes', () => {
       expect(capped).toBe(2);
       const a2 = await makeAdmin(h2);
       const g2 = await h2.api('GET', '/v1/admin/settings', { token: a2.token });
-      expect(g2.json.seats.max).toBe(2);
-      expect(g2.json.seats.total).toBe(2);
+      expect(g2.json.seats.max).toBe(SEATS_TECHNICAL_MAX);
+      expect(g2.json.seats.total).toBe(2); // MAX_INSTANCES to tylko wartość startowa
       const fit = await h2.api('PUT', '/v1/admin/settings/seats', { token: a2.token, body: { total: 2 } });
       expect(fit.status).toBe(200);
       expect(fit.json.seats.total).toBe(2);
-      const too = await h2.api('PUT', '/v1/admin/settings/seats', { token: a2.token, body: { total: 3 } });
-      expect(too.status).toBe(422);
-      expect(too.json).toMatchObject({
-        max: 2,
-        errors: [{ field: 'total', code: 'max', message: 'Must be at most 2' }],
-      });
+      // ZMIANA KONTRAKTU: total 3 > MAX_INSTANCES 2 dawało 422 max=2; teraz panel może przekroczyć wartość startową
+      const more = await h2.api('PUT', '/v1/admin/settings/seats', { token: a2.token, body: { total: 3 } });
+      expect(more.status).toBe(200);
+      expect(more.json.seats.total).toBe(3);
     } finally {
       await h2.close();
     }
   });
 
-  it('422 over the seat ceiling keeps errors[0] and adds max beside it', async () => {
-    const cap = computeMaxInstances(h.config.capacity);
+  it('422 over the technical seat bound keeps errors[0] and adds max beside it', async () => {
     const a = await makeAdmin();
-    const over = await h.api('PUT', '/v1/admin/settings/seats', { token: a.token, body: { total: cap + 1 } });
+    const over = await h.api('PUT', '/v1/admin/settings/seats', { token: a.token, body: { total: SEATS_TECHNICAL_MAX + 1 } });
     expect(over.status).toBe(422);
     expect(over.headers['content-type']).toContain('application/problem+json');
-    expect(over.json.errors).toEqual([{ field: 'total', code: 'max', message: `Must be at most ${cap}` }]);
-    expect(over.json.max).toBe(cap);
+    expect(over.json.errors).toEqual([{ field: 'total', code: 'max', message: `Must be at most ${SEATS_TECHNICAL_MAX}` }]);
+    expect(over.json.max).toBe(SEATS_TECHNICAL_MAX);
     expect(Object.keys(over.json.errors[0]).sort()).toEqual(['code', 'field', 'message']);
   });
 

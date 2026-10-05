@@ -11,6 +11,7 @@ import type {
 } from '@/api/types';
 import { ADMIN_LIMIT_FIELDS, PREVIEW_ACCOUNTS_MAX } from '@/api/types';
 import { mb } from '@/features/admin/console/shared';
+import { formatNumber } from '@/lib/format';
 import { tl } from '@/lib/i18nHelpers';
 
 export type PluralCat = 'one' | 'few' | 'many' | 'other';
@@ -55,12 +56,19 @@ export function parseWhole(raw: string): number | null {
 
 export type LimitIssue = 'type' | 'min' | 'max';
 
+/** A negative whole number (“-1”, “ -5 ”): a perfectly good integer, but below every minimum of the panel. Not the same as “not a whole number”. */
+export function isNegativeWhole(raw: string): boolean {
+  const s = raw.trim();
+  return /^-\d+$/.test(s) && Number(s) < 0;
+}
+
 /**
  * Local check for the calculator's account count. There is no local ceiling:
  * 1_000_000 is valid, and anything above it is sent so the server can answer 422.
  */
 export function accountsIssue(raw: string): LimitIssue | null {
-  return parseWhole(raw) === null ? 'type' : null;
+  if (parseWhole(raw) !== null) return null;
+  return isNegativeWhole(raw) ? 'min' : 'type';
 }
 
 /** 422 `validation_failed` whose `errors[]` name the `accounts` field. `max` comes from the English message, else the contract ceiling. */
@@ -76,7 +84,7 @@ export function accountsServerIssue(p: ProblemDetails): { issue: LimitIssue; max
 
 export function limitIssue(raw: string, bound: AdminLimitBound): LimitIssue | null {
   const n = parseWhole(raw);
-  if (n === null) return 'type';
+  if (n === null) return isNegativeWhole(raw) ? 'min' : 'type';
   if (n < bound.min) return 'min';
   if (n > bound.max) return 'max';
   return null;
@@ -126,13 +134,16 @@ function phrase(t: TFunction, lang: string, table: Record<PluralCat, string>, n:
 /** “95 z 180 minut” — the unit follows the window (the number after “z”). */
 export function minutesSpan(t: TFunction, lang: string, used: number, window: number): string {
   if (!Number.isFinite(used) || !Number.isFinite(window)) return '—';
-  return tl(t, MIN[pluralCat(lang, window)], { used, window });
+  // liczby przez formatNumber (przecinek dziesiętny w PL), jak reszta panelu; surowe 1507.8 wyglądało inaczej niż „1507,8” kilka linii niżej
+  return tl(t, MIN[pluralCat(lang, window)], { used: formatNumber(used, lang, 1), window: formatNumber(window, lang, 0) });
 }
 
 export function durationPhrase(t: TFunction, lang: string, totalMinutes: number): string {
   if (!Number.isFinite(totalMinutes) || totalMinutes < 0) return '—';
-  const h = Math.floor(totalMinutes / 60);
-  const m = totalMinutes % 60;
+  // pełne minuty: ułamek (1507,8) i szum zmiennoprzecinkowy (27.799999999999955) nie trafiają do zdania
+  const whole = Math.round(totalMinutes);
+  const h = Math.floor(whole / 60);
+  const m = whole % 60;
   const parts = [h ? phrase(t, lang, HOUR, h) : '', m || !h ? phrase(t, lang, MINUTE, m) : ''].filter(Boolean);
   return parts.join(' ');
 }
@@ -156,6 +167,15 @@ export function limitsSummary(t: TFunction, lang: string, p: AdminLimitsPreviewD
     return tl(t, 'lim_sum', { accounts, used: mb(p.disk.worstCaseMb, lang), free: mb(freeMb, lang), minutes });
   }
   return tl(t, 'lim_sum_builders', { accounts, minutes });
+}
+
+/**
+ * Czy zapis pogorszyłby pojemność względem zapisanych limitów. Najgorszy przypadek (dysk i czas budowania) rośnie wyłącznie z buildsPerDay, apkFiles
+ * i apkStorageMb: fileDays i dataAfterSuspendDays nie wchodzą do tych liczb. Zmiana, która żadnego z tych trzech nie podnosi, nie może więc pogorszyć
+ * wyniku kalkulatora: zapis nie powinien być blokowany tylko dlatego, że już teraz się nie mieści (inaczej nie da się nawet obniżyć limitu).
+ */
+export function worsensCapacity(saved: AdminLimitValues, draft: AdminLimitValues): boolean {
+  return draft.buildsPerDay > saved.buildsPerDay || draft.apkFiles > saved.apkFiles || draft.apkStorageMb > saved.apkStorageMb;
 }
 
 export interface Relief {

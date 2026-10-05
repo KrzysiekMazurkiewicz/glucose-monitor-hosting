@@ -88,6 +88,18 @@ import type {
   JournalEntryInput,
   JournalEntryPatch,
   JournalKind,
+  IntakeInput,
+  IntakePatch,
+  MedicationDto,
+  MedicationInput,
+  MedicationPatch,
+  MedUnit,
+  MedsFilterKind,
+  MedsIntakeItemDto,
+  MedsReadingItemDto,
+  MedsViewDto,
+  ReadingInput,
+  ReadingPatch,
   PaymentDto,
   ReportDto,
   UpgradeRequest,
@@ -98,6 +110,8 @@ import type {
   AlertPersonDto,
   AlertRecipientDto,
   AlertsDto,
+  OnboardingDto,
+  OnboardingInput,
   PromoCodeCreate,
   PromoCodeDto,
   PromoQuoteDto,
@@ -113,7 +127,13 @@ import type {
   ShiftSlot,
   SchoolCardInput,
   TeacherViewDto,
+  IceCardDto,
+  IceCardInput,
+  IcePublicCardDto,
   AlertsUpdate,
+  ModeActivateInput,
+  ModeInput,
+  ModesDto,
   GearDto,
   GearListDto,
   SupplyDelivery,
@@ -121,13 +141,18 @@ import type {
   SupplyReminderUpdate,
 } from '../types';
 import { emptyAlerts, personAlerts, RULE_DEFS } from './alerts';
+import { applyOnboardingInput, computeOnboarding, emptyOnboarding, noDataReaches, type Facts, type PersonFacts } from './onboarding';
+
+import { MODE_LIMITS, emptyModes, endOpen, modesView, resolveEnd, validateModeInput } from './modes';
 import { DEFAULT_LIFE, gearView, SUPPLY_ITEMS, type MockSupplies } from './gear';
 import { mockGlucose } from './glucose';
 import { addDays, emptyShifts, sharedViewOf, shiftsView, todayLocal, type MockShareLink } from './care';
-import { activityOf, buildsOf, clientOf, grantFrom, instancesOf, MOCK_SEAT_HARDWARE, paymentsOf, revenueOf, seedConsole, serversOf, settingsOf, webhooksOf, type MockConsole } from './adminConsole';
-import { accountFieldError, countActiveAccounts, limitValues, limitWriteErrors, limitsState, mergeLimits, previewAdminLimits, type LimitsProbe } from './adminLimits';
+import { activityOf, buildsOf, clientOf, grantFrom, instancesOf, MOCK_INSTANCE_MEM_MB, MOCK_SEAT_HARDWARE, MOCK_SEAT_MEMORY_BUDGET, paymentsOf, revenueOf, seedConsole, serversOf, settingsOf, webhooksOf, type MockConsole } from './adminConsole';
+import { accountFieldError, countActiveAccounts, limitValues, limitWriteErrors, limitsState, mergeLimits, previewAdminLimits, seatsFieldError, type LimitsProbe } from './adminLimits';
 import { AAPS_KEYS_MAX, AAPS_REFRESH_MIN_MS, adminWindowDto, mockNextWindowStart, mockWindowOpen, AAPS_CONSENT_VERSION, AAPS_VERSIONS, demoAaps, downloadDto, listBuilds, liveBuild, newBuild, newKey, seedAaps, stateOf, versionsDto, type MockAaps } from './aaps';
 import { buildCsv, buildJournal, buildMealCards, buildReport, buildTherapy, checkEntry, loopMealAt, normalizeTags, tzOf, unitsOf } from './journal';
+import { atOutOfRange, buildMedsCsv, buildMedsView, emptyMeds, parseKinds, toFieldProblems, type MockMeds } from './meds';
+import { FIXED_UNIT, MAX_MEDICATIONS, MAX_NAME, MAX_NOTE, MED_KINDS, MED_UNITS, doseIssues, glucoseMgdl, readingIssues, type RuleIssue } from '../medsRules';
 import { PAYMENT_METHOD_TYPES, canTransition } from '../types';
 import { emitSessionExpired } from '@/lib/sessionEvents';
 import { FEATURE_CATALOG, INCIDENTS, METHOD_CURRENCY_RESTRICTIONS, MIN_CHARGE, RESERVED_SUBDOMAINS, capabilities, cloneCatalog, enabledMethods, methodMode, paymentMethods, plansResponse, resolveOffer, yearlyHintMinor, type CatalogPlan, type ResolvedOffer } from './catalog';
@@ -135,6 +160,7 @@ import type { CheckoutKind, CheckoutRec, Db } from './db';
 import { nextId } from './db';
 import { DEMO_EMAIL, RETENTION_DAYS, entitlementsOf, invoicePdfUrl, makeBackups, seedCustomer, subscriptionPlan } from './seed';
 import { emailOk, subdomainProblem } from '@/lib/validation';
+import { ICE_DEFAULT_PUBLIC, ICE_LIMITS, icePublicOf, normalizeIcePhone } from '@/lib/ice';
 import { DEFAULT_BUILD_WINDOW, validateWindow } from '@/lib/buildWindow';
 import { NS_LANGUAGES, type DataSourceType } from '../types';
 import { TIMEAGO_MINUTES, disablesLowAlarm, validateInstanceSettings } from '@/lib/instanceSettings';
@@ -1049,13 +1075,23 @@ export class MockApi implements GlucoApi {
     await this.gate(o);
     this.requireSession();
     const subId = this.db.subscription?.id ?? null;
+    const yearly = this.db.subscription?.plan.interval === 'year';
     return this.db.invoices
       .filter((i) => i.status !== 'void')
-      .map((i) => ({
-        id: i.id, subscriptionId: subId, kind: 'renewal', method: i.method, amountMinor: i.amountMinor, currency: i.currency,
-        status: i.status === 'paid' ? 'succeeded' : i.status === 'failed' ? 'failed' : 'pending',
-        periodStart: null, periodEnd: null, createdAt: i.issuedAt,
-      }));
+      .map((i) => {
+        const start = new Date(i.issuedAt);
+        const end = new Date(start);
+        if (yearly) end.setFullYear(end.getFullYear() + 1); else end.setMonth(end.getMonth() + 1);
+        const paid = i.status === 'paid';
+        return {
+          id: i.id, subscriptionId: subId, kind: 'renewal', method: i.method, amountMinor: i.amountMinor, currency: i.currency,
+          status: paid ? 'succeeded' : i.status === 'failed' ? 'failed' : 'pending',
+          periodStart: paid ? start.toISOString() : null, periodEnd: paid ? end.toISOString() : null, createdAt: i.issuedAt,
+          // demo only: the real backend returns the Stripe-hosted invoice page here (https), null for one-off BLIK / P24 payments
+          invoiceUrl: paid ? `https://invoice.stripe.com/i/acct_demo/${i.number}` : null,
+          invoicePdfUrl: null,
+        };
+      });
   }
 
   async getGlucose(o?: CallOptions): Promise<GlucoseItemDto[]> {
@@ -1149,6 +1185,220 @@ export class MockApi implements GlucoApi {
     const { list, index } = this.findEntry(id);
     list.splice(index, 1);
     this.persist(this.db);
+  }
+
+  /* ------------------------------------------------------- Leki i pomiary */
+
+  private medsOf(subId: string): MockMeds {
+    this.db.meds ??= {};
+    return (this.db.meds[subId] ??= emptyMeds());
+  }
+
+  /** the person, with the backend's check on EVERY read and write: 403 `screen_not_entitled` without the `screen_meds` entitlement */
+  private medsSlot(subscriptionId?: string): { subscription: SubscriptionDto; instance: InstanceDto | null } {
+    const slot = this.slotOf(subscriptionId);
+    if (!(slot.subscription.entitlements ?? []).some((e) => e.key === 'screen_meds')) fail('screen_not_entitled', 403, 'This subscription does not include the meds screen');
+    return slot;
+  }
+
+  /** a record of the account by id (any person of the account); unknown ids → 404 with the code of its kind */
+  private medsFind(kind: 'medications' | 'intakes' | 'readings', id: string): { subId: string; state: MockMeds; index: number } {
+    for (const [subId, state] of Object.entries(this.db.meds ?? {})) {
+      const index = (state[kind] as { id: string }[]).findIndex((x) => x.id === id);
+      if (index >= 0) {
+        this.medsSlot(subId);
+        return { subId, state, index };
+      }
+    }
+    return fail(kind === 'medications' ? 'medication_not_found' : kind === 'intakes' ? 'intake_not_found' : 'measurement_not_found', 404, 'Not found');
+  }
+
+  private medicationProblems(m: { name: string; kind: string; unit: string; defaultDose: number | null }): FieldProblem[] {
+    const out: FieldProblem[] = [];
+    const name = m.name.trim();
+    if (!name || name.length > MAX_NAME) out.push({ field: 'name', code: 'custom', message: `name must be 1 to ${MAX_NAME} characters` });
+    if (!(MED_KINDS as readonly string[]).includes(m.kind)) out.push({ field: 'kind', code: 'invalid_enum_value' });
+    if (!(MED_UNITS as readonly string[]).includes(m.unit)) out.push({ field: 'unit', code: 'invalid_enum_value' });
+    else if (m.defaultDose != null) out.push(...toFieldProblems(doseIssues(m.defaultDose, m.unit as MedUnit, 'defaultDose')));
+    return out;
+  }
+
+  private noteProblems(note: string | null | undefined): FieldProblem[] {
+    return note && note.trim().length > MAX_NOTE ? [{ field: 'note', code: 'too_big', message: `note can have at most ${MAX_NOTE} characters` }] : [];
+  }
+
+  private assertMedsAt(atMs: number): void {
+    if (atOutOfRange(atMs, Date.now())) fail('meds_at_out_of_range', 422, 'The time must not be more than 5 minutes ahead nor older than 3 years');
+  }
+
+  async getMeds(q: { subscriptionId?: string; from?: string; to?: string; days?: number; kinds?: MedsFilterKind[] }, o?: CallOptions): Promise<MedsViewDto> {
+    await this.gate(o);
+    const slot = this.medsSlot(q.subscriptionId);
+    if (q.days !== undefined && (!Number.isInteger(q.days) || q.days < 1 || q.days > 366)) invalid([{ field: 'days', code: 'custom', message: 'days must be 1 to 366' }]);
+    const kinds = parseKinds(q.kinds);
+    if (kinds.bad.length) invalid([{ field: 'kinds', code: 'custom', message: `unknown kind(s): ${kinds.bad.join(', ')}` }]);
+    if (q.from || q.to) {
+      const to = q.to ? Date.parse(q.to) : Date.now() + 5 * 60_000;
+      const from = q.from ? Date.parse(q.from) : to - (q.days ?? 7) * 86_400_000;
+      if (!(from < to)) invalid([{ field: 'from', code: 'custom', message: 'from must be earlier than to' }]);
+      if (to - from > 366 * 86_400_000) fail('meds_range_too_long', 422, 'The range can be at most 366 days');
+    }
+    return structuredClone(buildMedsView(slot, this.medsOf(slot.subscription.id), this.ownEntries(slot.subscription.id), q, Date.now()));
+  }
+
+  async createMedication(input: MedicationInput, key?: string, subscriptionId?: string): Promise<MedicationDto> {
+    return this.idem(key, 'meds-medication', { ...input, subscriptionId: subscriptionId ?? null }, () => {
+      const slot = this.medsSlot(subscriptionId);
+      const next = { name: input.name, kind: input.kind, unit: input.unit, defaultDose: input.defaultDose ?? null };
+      const problems = this.medicationProblems(next);
+      if (problems.length) invalid(problems);
+      const state = this.medsOf(slot.subscription.id);
+      if (state.medications.length >= MAX_MEDICATIONS) fail('too_many_medications', 409, `At most ${MAX_MEDICATIONS} medications per person`);
+      const med: MedicationDto = { id: crypto.randomUUID(), name: next.name.trim(), kind: next.kind, unit: next.unit, defaultDose: next.defaultDose, archived: false, createdAt: new Date().toISOString() };
+      state.medications.push(med);
+      this.persist(this.db);
+      return structuredClone(med);
+    }, false);
+  }
+
+  async updateMedication(id: string, patch: MedicationPatch): Promise<MedicationDto> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const { state, index } = this.medsFind('medications', id);
+    const cur = state.medications[index]!;
+    const next = {
+      name: patch.name ?? cur.name, kind: patch.kind ?? cur.kind, unit: patch.unit ?? cur.unit,
+      defaultDose: patch.defaultDose !== undefined ? patch.defaultDose : cur.defaultDose,
+    };
+    const problems = this.medicationProblems(next);
+    if (problems.length) invalid(problems);
+    state.medications[index] = { ...cur, name: next.name.trim(), kind: next.kind, unit: next.unit, defaultDose: next.defaultDose ?? null, archived: patch.archived ?? cur.archived };
+    this.persist(this.db);
+    return structuredClone(state.medications[index]!);
+  }
+
+  async deleteMedication(id: string): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const { state, index } = this.medsFind('medications', id);
+    if (state.intakes.some((i) => i.medicationId === id)) fail('medication_in_use', 409, 'This medication has recorded intakes: archive it instead of deleting');
+    state.medications.splice(index, 1);
+    this.persist(this.db);
+  }
+
+  async createIntake(input: IntakeInput, key?: string): Promise<MedsIntakeItemDto> {
+    return this.idem(key, 'meds-intake', input, () => {
+      const { subId, state, index } = this.medsFind('medications', input.medicationId);
+      const med = state.medications[index]!;
+      if (med.archived) fail('medication_archived', 409, 'This medication is archived: restore it to record an intake');
+      const dose = input.dose ?? med.defaultDose;
+      if (dose == null) invalid([{ field: 'dose', code: 'custom', message: 'a dose is required (this medication has no default dose)' }]);
+      const problems = [...toFieldProblems(doseIssues(dose, med.unit)), ...this.noteProblems(input.note)];
+      if (problems.length) invalid(problems);
+      const atMs = input.at ? Date.parse(input.at) : Date.now();
+      this.assertMedsAt(atMs);
+      const at = new Date(atMs).toISOString();
+      const mine = this.medsOf(subId);
+      if (mine.intakes.some((i) => i.medicationId === med.id && i.at === at && i.dose === dose)) fail('intake_duplicate', 409, 'The same intake is already recorded');
+      const item: MedsIntakeItemDto = { id: crypto.randomUUID(), source: 'meds', kind: 'intake', at, medicationId: med.id, medication: { name: med.name, kind: med.kind, unit: med.unit }, dose, unit: med.unit, note: input.note?.trim() || null };
+      mine.intakes.push(item);
+      this.persist(this.db);
+      return structuredClone(item);
+    }, false);
+  }
+
+  async updateIntake(id: string, patch: IntakePatch): Promise<MedsIntakeItemDto> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const { state, index } = this.medsFind('intakes', id);
+    const cur = state.intakes[index]!;
+    const dose = patch.dose ?? cur.dose;
+    const problems = [...toFieldProblems(doseIssues(dose, cur.unit)), ...this.noteProblems(patch.note)];
+    if (problems.length) invalid(problems);
+    const atMs = patch.at ? Date.parse(patch.at) : Date.parse(cur.at);
+    if (patch.at) this.assertMedsAt(atMs);
+    const at = new Date(atMs).toISOString();
+    if (state.intakes.some((i) => i.id !== id && i.medicationId === cur.medicationId && i.at === at && i.dose === dose)) fail('intake_duplicate', 409, 'The same intake is already recorded');
+    state.intakes[index] = { ...cur, at, dose, note: patch.note !== undefined ? patch.note?.trim() || null : cur.note };
+    this.persist(this.db);
+    return structuredClone(state.intakes[index]!);
+  }
+
+  async deleteIntake(id: string): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const { state, index } = this.medsFind('intakes', id);
+    state.intakes.splice(index, 1);
+    this.persist(this.db);
+  }
+
+  private readingProblems(r: { type: ReadingInput['type']; value: number; value2: number | null; unit: string }): RuleIssue[] {
+    return readingIssues(r);
+  }
+
+  async createReading(input: ReadingInput, key?: string, subscriptionId?: string): Promise<MedsReadingItemDto> {
+    return this.idem(key, 'meds-reading', { ...input, subscriptionId: subscriptionId ?? null }, () => {
+      const slot = this.medsSlot(subscriptionId);
+      const unit = input.type === 'glucose' ? input.unit ?? unitsOf(slot) : input.unit ?? FIXED_UNIT[input.type];
+      const problems = [...toFieldProblems(this.readingProblems({ type: input.type, value: input.value, value2: input.value2 ?? null, unit })), ...this.noteProblems(input.note)];
+      if (problems.length) invalid(problems);
+      const atMs = input.at ? Date.parse(input.at) : Date.now();
+      this.assertMedsAt(atMs);
+      const at = new Date(atMs).toISOString();
+      const state = this.medsOf(slot.subscription.id);
+      const value2 = input.value2 ?? null;
+      if (state.readings.some((r) => r.type === input.type && r.at === at && r.value === input.value && (r.value2 ?? 0) === (value2 ?? 0))) fail('measurement_duplicate', 409, 'The same measurement is already recorded');
+      const item: MedsReadingItemDto = {
+        id: crypto.randomUUID(), source: 'meds', kind: 'reading', type: input.type, at, value: input.value, value2, unit: unit as MedsReadingItemDto['unit'],
+        valueMgdl: input.type === 'glucose' ? glucoseMgdl(input.value, unit as 'mg/dl' | 'mmol') : null, note: input.note?.trim() || null,
+      };
+      state.readings.push(item);
+      this.persist(this.db);
+      return structuredClone(item);
+    }, false);
+  }
+
+  async updateReading(id: string, patch: ReadingPatch): Promise<MedsReadingItemDto> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const { state, index } = this.medsFind('readings', id);
+    const cur = state.readings[index]!;
+    const next = { type: cur.type, value: patch.value ?? cur.value, value2: patch.value2 !== undefined ? patch.value2 : cur.value2, unit: patch.unit ?? cur.unit };
+    const problems = [...toFieldProblems(this.readingProblems(next)), ...this.noteProblems(patch.note)];
+    if (problems.length) invalid(problems);
+    const atMs = patch.at ? Date.parse(patch.at) : Date.parse(cur.at);
+    if (patch.at) this.assertMedsAt(atMs);
+    const at = new Date(atMs).toISOString();
+    if (state.readings.some((r) => r.id !== id && r.type === cur.type && r.at === at && r.value === next.value && (r.value2 ?? 0) === (next.value2 ?? 0))) fail('measurement_duplicate', 409, 'The same measurement is already recorded');
+    state.readings[index] = {
+      ...cur, at, value: next.value, value2: next.value2 ?? null, unit: next.unit,
+      valueMgdl: cur.type === 'glucose' ? glucoseMgdl(next.value, next.unit as 'mg/dl' | 'mmol') : null,
+      note: patch.note !== undefined ? patch.note?.trim() || null : cur.note,
+    };
+    this.persist(this.db);
+    return structuredClone(state.readings[index]!);
+  }
+
+  async deleteReading(id: string): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const { state, index } = this.medsFind('readings', id);
+    state.readings.splice(index, 1);
+    this.persist(this.db);
+  }
+
+  async exportMedsCsv(q: { subscriptionId?: string; days?: number }): Promise<string> {
+    await this.gate();
+    const slot = this.medsSlot(q.subscriptionId);
+    const days = q.days ?? 90;
+    if (!Number.isInteger(days) || days < 1 || days > 1095) invalid([{ field: 'days', code: 'custom', message: 'days must be 1 to 1095' }]);
+    return `\ufeff${buildMedsCsv(slot, this.medsOf(slot.subscription.id), this.ownEntries(slot.subscription.id), days, Date.now())}`;
   }
 
   async getReport(q: { subscriptionId?: string; days?: 14 | 30 | 90 }, o?: CallOptions): Promise<ReportDto> {
@@ -1393,6 +1643,135 @@ export class MockApi implements GlucoApi {
     };
   }
 
+  /* ------------------------------------------------------- Karta ICE */
+
+  /** like the server: the screen is a plan feature (`screen_ice`), checked on every read and write of the card (not when the link is turned off) */
+  private iceEntitled(subscriptionId: string): boolean {
+    return !!this.slots().find((s) => s.subscription.id === subscriptionId)?.subscription.entitlements?.some((e) => e.key === 'screen_ice');
+  }
+
+  private iceView(subscriptionId: string): IceCardDto {
+    const slot = this.slots().find((s) => s.subscription.id === subscriptionId)!;
+    const ins = slot.instance!;
+    const row = this.db.ice?.[subscriptionId];
+    // empty until the owner types a name: never the Nightscout subdomain
+    const card = row?.card ?? {
+      fullName: '', birthDate: null, diabetesType: 'unspecified' as const, helps: '', equipment: '', allergies: '', medications: '', doctorName: '', doctorPhone: '',
+      contacts: [], notes: '', lang: 'pl' as const, publicFields: { ...ICE_DEFAULT_PUBLIC },
+    };
+    return {
+      subscriptionId, instanceId: ins.id, subdomain: ins.subdomain, card, saved: !!row,
+      link: row?.token ? { url: `${window.location.origin}/i/${row.token}`, createdAt: row.linkCreatedAt, lastViewedAt: row.lastViewedAt, viewCount: row.viewCount, active: true } : null,
+      preview: row ? icePublicOf(row.card, row.updatedAt) : null,
+    };
+  }
+
+  async listIce(subscriptionId?: string, o?: CallOptions): Promise<{ items: IceCardDto[] }> {
+    await this.gate(o);
+    this.requireSession();
+    if (subscriptionId) {
+      const slot = this.slotOf(subscriptionId);
+      if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+      if (!this.iceEntitled(slot.subscription.id)) fail('screen_not_entitled', 403, 'This subscription does not include the ice screen');
+      return { items: [this.iceView(slot.subscription.id)] };
+    }
+    const people = this.slots().filter((s) => s.instance);
+    const entitled = people.filter((s) => this.iceEntitled(s.subscription.id));
+    if (people.length && !entitled.length) fail('screen_not_entitled', 403, 'This subscription does not include the ice screen');
+    return { items: entitled.map((s) => this.iceView(s.subscription.id)) };
+  }
+
+  async saveIce(body: IceCardInput, subscriptionId?: string): Promise<IceCardDto> {
+    await this.gate();
+    this.csrfCheck();
+    const slot = this.slotOf(subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    if (!this.iceEntitled(slot.subscription.id)) fail('screen_not_entitled', 403, 'This subscription does not include the ice screen');
+    const L = ICE_LIMITS;
+    const errors: FieldProblem[] = [];
+    const tooLong = (field: string, v: string, max: number) => { if (v.trim().length > max) errors.push({ field, code: 'too_big', message: `max ${max}` }); };
+    if (!body.fullName.trim()) errors.push({ field: 'fullName', code: 'too_small', message: 'required' });
+    tooLong('fullName', body.fullName, L.fullName);
+    tooLong('helps', body.helps, L.helps);
+    tooLong('equipment', body.equipment, L.equipment);
+    tooLong('allergies', body.allergies, L.allergies);
+    tooLong('medications', body.medications, L.medications);
+    tooLong('doctorName', body.doctorName, L.doctorName);
+    tooLong('notes', body.notes, L.notes);
+    const doctorPhone = body.doctorPhone.trim() ? normalizeIcePhone(body.doctorPhone) : '';
+    if (doctorPhone === null) errors.push({ field: 'doctorPhone', code: 'custom', message: 'invalid_phone' });
+    if (body.contacts.length > L.contacts) errors.push({ field: 'contacts', code: 'too_big', message: `max ${L.contacts}` });
+    const contacts = body.contacts.map((c, i) => {
+      const phone = normalizeIcePhone(c.phone);
+      if (!c.name.trim()) errors.push({ field: `contacts.${i}.name`, code: 'too_small', message: 'required' });
+      if (phone === null) errors.push({ field: `contacts.${i}.phone`, code: 'custom', message: 'invalid_phone' });
+      tooLong(`contacts.${i}.name`, c.name, L.contactName);
+      tooLong(`contacts.${i}.relation`, c.relation, L.relation);
+      return { name: c.name.trim(), relation: c.relation.trim(), phone: phone ?? '' };
+    });
+    if (body.birthDate !== null) {
+      const [y, m, d] = body.birthDate.split('-').map(Number);
+      const dt = new Date(Date.UTC(y!, (m ?? 1) - 1, d ?? 1));
+      const valid = /^\d{4}-\d{2}-\d{2}$/.test(body.birthDate) && dt.getUTCFullYear() === y && dt.getUTCMonth() === (m ?? 1) - 1 && dt.getUTCDate() === d;
+      const maxDay = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+      if (!valid || body.birthDate < '1900-01-01' || body.birthDate > maxDay) errors.push({ field: 'birthDate', code: 'custom', message: 'invalid_date' });
+    }
+    if (errors.length) fail('validation_error', 422, 'Request validation failed', { errors });
+    const id = slot.subscription.id;
+    const map = (this.db.ice ??= {});
+    const cur = map[id];
+    map[id] = {
+      token: null, linkCreatedAt: null, lastViewedAt: null, viewCount: 0, ...cur,
+      card: {
+        fullName: body.fullName.trim(), birthDate: body.birthDate, diabetesType: body.diabetesType, helps: body.helps.trim(), equipment: body.equipment.trim(),
+        allergies: body.allergies.trim(), medications: body.medications.trim(), doctorName: body.doctorName.trim(), doctorPhone: doctorPhone ?? '', contacts,
+        notes: body.notes.trim(), lang: body.lang, publicFields: body.publicFields ?? cur?.card.publicFields ?? { ...ICE_DEFAULT_PUBLIC },
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    this.persist(this.db);
+    return this.iceView(id);
+  }
+
+  async createIceLink(subscriptionId?: string): Promise<IceCardDto> {
+    await this.gate();
+    this.csrfCheck();
+    const slot = this.slotOf(subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    const id = slot.subscription.id;
+    if (!this.iceEntitled(id)) fail('screen_not_entitled', 403, 'This subscription does not include the ice screen');
+    const row = this.db.ice?.[id];
+    if (!row || !row.card.fullName.trim()) fail('validation_error', 422, 'Request validation failed', { errors: [{ field: 'card', code: 'required', message: 'Save the card with a name before creating the link' }] });
+    // 192 bits like the server (24 random bytes, base64url: 32 characters)
+    row.token = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'[b % 64]).join('');
+    row.linkCreatedAt = new Date().toISOString();
+    row.lastViewedAt = null;
+    row.viewCount = 0;
+    this.persist(this.db);
+    return this.iceView(id);
+  }
+
+  /** always allowed (also without the screen): the owner must be able to turn a public link off */
+  async revokeIceLink(subscriptionId?: string): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    const slot = this.slotOf(subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    const row = this.db.ice?.[slot.subscription.id];
+    if (row) Object.assign(row, { token: null, linkCreatedAt: null, lastViewedAt: null, viewCount: 0 });
+    this.persist(this.db);
+  }
+
+  async getIcePublicCard(token: string, o?: CallOptions): Promise<IcePublicCardDto> {
+    await this.gate(o);
+    const row = Object.values(this.db.ice ?? {}).find((r) => r.token !== null && r.token === token);
+    if (!row) return fail('not_found', 404, 'This link does not work');
+    row.viewCount += 1;
+    row.lastViewedAt = new Date().toISOString();
+    this.persist(this.db);
+    return icePublicOf(row.card, row.updatedAt);
+  }
+
   /* ------------------------------------------------------- Dyżury */
 
   private shiftsNow(): ShiftsDto {
@@ -1451,10 +1830,13 @@ export class MockApi implements GlucoApi {
     const school = Object.entries(this.db.school ?? {}).filter(([, r]) => r.token && Date.parse(schoolExpiry(r)) > Date.now()).map(([sub, r]) => ({
       subscriptionId: sub, subdomain: people.find((p) => p.subscriptionId === sub)?.subdomain ?? '', expiresAt: schoolExpiry(r), viewedAt: r.viewedAt,
     }));
+    const ice = Object.entries(this.db.ice ?? {}).filter(([sub, r]) => r.token && people.some((p) => p.subscriptionId === sub)).map(([sub, r]) => ({
+      subscriptionId: sub, subdomain: people.find((p) => p.subscriptionId === sub)?.subdomain ?? '', createdAt: r.linkCreatedAt, viewedAt: r.lastViewedAt,
+    }));
     return {
       people,
       links: (this.db.share ?? []).filter((l) => people.some((p) => p.instanceId === l.instanceId)).map((l) => this.shareRow(l)),
-      others: { telegram: this.alertsDb().recipients.map((r) => ({ name: r.name, enabled: r.enabled })), school },
+      others: { telegram: this.alertsDb().recipients.map((r) => ({ name: r.name, enabled: r.enabled })), school, ice },
       maxLinks: 20,
     };
   }
@@ -1522,6 +1904,14 @@ export class MockApi implements GlucoApi {
     return (this.db.alerts ??= emptyAlerts());
   }
 
+  /** the demo: the family member opened the link and pressed Start in Telegram */
+  private joinDemoRecipient(): void {
+    const a = this.alertsDb();
+    a.recipients.push({ id: crypto.randomUUID(), name: a.recipients.length ? 'Ola' : 'Kamil', enabled: true, createdAt: new Date().toISOString() });
+    a.pendingLink = false;
+    this.persist(this.db);
+  }
+
   private alertPerson(subscriptionId: string): AlertPersonDto {
     const slot = this.slots().find((s) => s.subscription.id === subscriptionId)!;
     const units = slot.instance!.settings?.units === 'mmol' ? 'mmol' : 'mg/dl';
@@ -1532,12 +1922,7 @@ export class MockApi implements GlucoApi {
     await this.gate(o);
     this.requireSession();
     const a = this.alertsDb();
-    if (a.pendingLink) {
-      // the demo: the family member opened the link and pressed Start in Telegram
-      a.recipients.push({ id: crypto.randomUUID(), name: a.recipients.length ? 'Ola' : 'Kamil', enabled: true, createdAt: new Date().toISOString() });
-      a.pendingLink = false;
-      this.persist(this.db);
-    }
+    if (a.pendingLink) this.joinDemoRecipient();
     const people = this.slots().filter((s) => s.instance);
     return {
       channels: { telegram: { available: a.telegram !== false, bot: a.telegram !== false ? 'GlucoHostBot' : null }, email: this.db.account?.email ?? null },
@@ -1590,6 +1975,114 @@ export class MockApi implements GlucoApi {
     return { id: row.id, queued: true };
   }
 
+  /* ------------------------------------------------------- Tryby */
+
+  private modesDb() {
+    return (this.db.modes ??= emptyModes());
+  }
+
+  /** the person of a Tryby call; the screen feature is checked on every read and write, like the backend (403 screen_not_entitled) */
+  private modesPerson(subscriptionId?: string) {
+    const slot = this.slotOf(subscriptionId);
+    if (!slot.instance) fail('instance_not_found', 404, 'No Nightscout instance for this subscription');
+    if (!(slot.subscription.entitlements ?? []).some((e) => e.key === 'screen_modes')) {
+      fail('screen_not_entitled', 403, 'This subscription does not include the modes screen', { feature: 'screen_modes' } as Partial<ProblemDetails>);
+    }
+    return { id: slot.subscription.id, instance: slot.instance };
+  }
+
+  private modesViewOf(id: string, instance: InstanceDto): ModesDto {
+    const person = personAlerts(this.alertsDb(), { subscriptionId: id, instanceId: instance.id, subdomain: instance.subdomain, running: instance.state === 'online', units: instance.settings?.units === 'mmol' ? 'mmol' : 'mg/dl' });
+    const rule = (r: 'low' | 'high') => {
+      const x = person.rules.find((y) => y.rule === r)!;
+      return { threshold: x.threshold, enabled: x.enabled };
+    };
+    const view = modesView(this.modesDb(), { subscriptionId: id, instanceId: instance.id, subdomain: instance.subdomain, units: person.units, timeZone: person.timeZone, low: rule('low'), high: rule('high') }, Date.now());
+    return structuredClone(view);
+  }
+
+  async getModes(subscriptionId?: string, o?: CallOptions): Promise<ModesDto> {
+    await this.gate(o);
+    const { id, instance } = this.modesPerson(subscriptionId);
+    const view = this.modesViewOf(id, instance);
+    this.persist(this.db);
+    return view;
+  }
+
+  async createMode(body: ModeInput, subscriptionId?: string): Promise<ModesDto> {
+    await this.gate();
+    this.csrfCheck();
+    const { id, instance } = this.modesPerson(subscriptionId);
+    const errors = validateModeInput(body);
+    if (errors.length) fail('validation_error', 422, 'Request validation failed', { errors });
+    const list = (this.modesDb().modes[id] ??= []);
+    if (list.length >= MODE_LIMITS.maxModes) fail('mode_limit_reached', 409, `At most ${MODE_LIMITS.maxModes} modes per person`);
+    const name = body.name.trim();
+    if (list.some((m) => m.name.toLocaleLowerCase() === name.toLocaleLowerCase())) fail('mode_name_taken', 409, 'A mode with this name already exists');
+    const at = new Date().toISOString();
+    list.push({ id: crypto.randomUUID(), name, kind: body.kind, lowThreshold: body.lowThreshold ?? null, highThreshold: body.highThreshold ?? null, snoozeMin: body.snoozeMin ?? null, createdAt: at, updatedAt: at });
+    this.persist(this.db);
+    return this.modesViewOf(id, instance);
+  }
+
+  async updateMode(modeId: string, body: ModeInput, subscriptionId?: string): Promise<ModesDto> {
+    await this.gate();
+    this.csrfCheck();
+    const { id, instance } = this.modesPerson(subscriptionId);
+    const errors = validateModeInput(body);
+    if (errors.length) fail('validation_error', 422, 'Request validation failed', { errors });
+    const list = (this.modesDb().modes[id] ??= []);
+    const mode = list.find((m) => m.id === modeId);
+    if (!mode) fail('mode_not_found', 404, 'No such mode');
+    const name = body.name.trim();
+    if (list.some((m) => m.id !== modeId && m.name.toLocaleLowerCase() === name.toLocaleLowerCase())) fail('mode_name_taken', 409, 'A mode with this name already exists');
+    // a mode in force keeps its own snapshot: only the saved mode changes
+    Object.assign(mode, { name, kind: body.kind, lowThreshold: body.lowThreshold ?? null, highThreshold: body.highThreshold ?? null, snoozeMin: body.snoozeMin ?? null, updatedAt: new Date().toISOString() });
+    this.persist(this.db);
+    return this.modesViewOf(id, instance);
+  }
+
+  async deleteMode(modeId: string, subscriptionId?: string): Promise<ModesDto> {
+    await this.gate();
+    this.csrfCheck();
+    const { id, instance } = this.modesPerson(subscriptionId);
+    const m = this.modesDb();
+    const list = (m.modes[id] ??= []);
+    if (!list.some((x) => x.id === modeId)) fail('mode_not_found', 404, 'No such mode');
+    endOpen(m, id, Date.now(), 'deleted', modeId);
+    m.modes[id] = list.filter((x) => x.id !== modeId);
+    this.persist(this.db);
+    return this.modesViewOf(id, instance);
+  }
+
+  async activateMode(modeId: string, body: ModeActivateInput, subscriptionId?: string): Promise<ModesDto> {
+    await this.gate();
+    this.csrfCheck();
+    const { id, instance } = this.modesPerson(subscriptionId);
+    const now = Date.now();
+    const end = resolveEnd(body ?? {}, now);
+    if (Array.isArray(end)) fail('validation_error', 422, 'Request validation failed', { errors: end });
+    const m = this.modesDb();
+    const mode = (m.modes[id] ??= []).find((x) => x.id === modeId);
+    if (!mode) fail('mode_not_found', 404, 'No such mode');
+    endOpen(m, id, now, 'replaced');
+    (m.activations[id] ??= []).push({
+      id: crypto.randomUUID(), modeId: mode.id, name: mode.name, kind: mode.kind, lowThreshold: mode.lowThreshold, highThreshold: mode.highThreshold, snoozeMin: mode.snoozeMin,
+      startedAt: new Date(now).toISOString(), endsAt: new Date(end.endsAt).toISOString(), openEnded: end.openEnded, startedBy: 'panel', endedAt: null, endedReason: null,
+    });
+    this.persist(this.db);
+    return this.modesViewOf(id, instance);
+  }
+
+  async deactivateMode(subscriptionId?: string): Promise<ModesDto> {
+    await this.gate();
+    this.csrfCheck();
+    const { id, instance } = this.modesPerson(subscriptionId);
+    endOpen(this.modesDb(), id, Date.now(), 'manual');
+    this.persist(this.db);
+    return this.modesViewOf(id, instance);
+  }
+
   async createTelegramLink(): Promise<{ url: string; expiresAt: string }> {
     await this.gate();
     this.csrfCheck();
@@ -1597,6 +2090,7 @@ export class MockApi implements GlucoApi {
     const a = this.alertsDb();
     if (a.telegram === false) fail('telegram_unavailable', 503, 'Telegram notifications are not configured on this server');
     a.pendingLink = true;
+    a.pendingLinkAt = Date.now();
     this.persist(this.db);
     return { url: `https://t.me/GlucoHostBot?start=demo${Math.random().toString(36).slice(2, 10)}`, expiresAt: new Date(Date.now() + 3_600_000).toISOString() };
   }
@@ -1620,6 +2114,85 @@ export class MockApi implements GlucoApi {
     if (i < 0) fail('recipient_not_found', 404, 'No such recipient');
     a.recipients.splice(i, 1);
     this.persist(this.db);
+  }
+
+  /* ------------------------------------------------------- Pierwsze kroki */
+
+  private onboardingState() {
+    return (this.db.onboarding ??= emptyOnboarding());
+  }
+
+  /** the facts the list is computed from, read from the mock database (the screens in the plan, readings, alert rules, recipients) */
+  private onboardingFacts(): Facts {
+    const a = this.alertsDb();
+    const persons: PersonFacts[] = this.slots().filter((s) => s.instance).map((s) => {
+      const keys = (s.subscription.entitlements ?? []).map((e) => e.key);
+      // a catalogue that publishes no screen features gates nothing (like the menu); otherwise the subscription must have the feature
+      const screen = (key: string) => (keys.some((k) => k.startsWith('screen_')) ? keys.includes(key) : true);
+      const src = this.sourceView(s);
+      const rule = this.alertPerson(s.subscription.id).rules.find((r) => r.rule === 'no_data')!;
+      return {
+        subscriptionId: s.subscription.id,
+        subdomain: s.instance!.subdomain,
+        screenSources: screen('screen_sources'),
+        hasReading: !!src.lastReadingAt,
+        source: { configured: src.configured, health: src.health, errorCode: src.errorCode ?? null },
+        noData: { enabled: rule.enabled, telegram: rule.telegram, email: rule.email, threshold: rule.threshold },
+      };
+    });
+    return {
+      persons,
+      recipients: a.recipients.filter((r) => r.enabled).length,
+      pendingInvite: !!a.pendingLink,
+      telegramAvailable: a.telegram !== false,
+      now: Date.now(),
+    };
+  }
+
+  private onboardingView(): OnboardingDto {
+    const a = this.alertsDb();
+    // the demo recipient "presses Start" a few seconds after the invite was created
+    if (a.pendingLink && Date.now() - (a.pendingLinkAt ?? 0) >= 6_000) this.joinDemoRecipient();
+    const st = this.onboardingState();
+    const { view, completedAt } = computeOnboarding(st, this.onboardingFacts());
+    if (completedAt !== st.completedAt) {
+      st.completedAt = completedAt;
+      this.persist(this.db);
+    }
+    return view;
+  }
+
+  async getOnboarding(o?: CallOptions): Promise<OnboardingDto> {
+    await this.gate(o);
+    this.requireSession();
+    return structuredClone(this.onboardingView());
+  }
+
+  async updateOnboarding(body: OnboardingInput): Promise<OnboardingDto> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const bad = applyOnboardingInput(this.onboardingState(), body, new Date().toISOString());
+    if (bad) fail('validation_error', 422, 'Request validation failed', { errors: [{ field: 'body', code: 'invalid', message: bad }] });
+    this.persist(this.db);
+    return structuredClone(this.onboardingView());
+  }
+
+  async enableNoDataAlarm(): Promise<OnboardingDto> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const facts = this.onboardingFacts();
+    if (!facts.persons.length) fail('instance_not_found', 404, 'No Nightscout instance on this account');
+    const a = this.alertsDb();
+    for (const p of facts.persons) {
+      if (noDataReaches(p.noData, facts.recipients).ok) continue;
+      const own = (a.rules[p.subscriptionId] ??= {});
+      own.no_data = { enabled: true, threshold: p.noData.threshold, telegram: true, email: true };
+      if (a.active?.[p.subscriptionId]) a.active[p.subscriptionId] = a.active[p.subscriptionId]!.filter((x) => x !== 'no_data');
+    }
+    this.persist(this.db);
+    return structuredClone(this.onboardingView());
   }
 
   /* ------------------------------------------------------- Sprzęt i zapasy */
@@ -2161,12 +2734,14 @@ export class MockApi implements GlucoApi {
   }
 
   /** recurring subscriptions: "pay / update card" → Stripe session (mock of a customer-portal / setup session) */
-  async updatePaymentMethod(key: string): Promise<RenewResponseDto> {
-    return this.idem(key, 'pm-update', {}, () => {
-      const sub = this.sub();
+  async updatePaymentMethod(key: string, subscriptionId?: string): Promise<RenewResponseDto> {
+    return this.idem(key, 'pm-update', { subscriptionId: subscriptionId ?? null }, () => {
+      const sub = this.sub(subscriptionId);
       if (sub.suspensionReason === 'admin') suspendedByAdmin();
+      if (sub.billingMode !== 'recurring') fail('not_recurring', 409, 'This subscription is paid by hand: use renew');
       const plan = this.lookup(sub.plan.id, sub.plan.interval, sub.plan.currency);
       if (!plan) fail('plan_not_found', 404, 'Unknown plan');
+      if (plan.priceMinor === 0) fail('free_plan', 409, 'A free plan has no payment method – choose a paid plan');
       this.db.counters.renewals += 1;
       return { subscriptionId: sub.id, payment: this.startCheckout('renewal', 'card', plan, 'recurring') };
     });
@@ -2446,8 +3021,12 @@ export class MockApi implements GlucoApi {
     return limitsState(stored?.values, stored?.version ?? 1);
   }
 
+  private seatsExtra() {
+    return { memoryBudget: this.db.seatMemoryBudget === undefined ? MOCK_SEAT_MEMORY_BUDGET : this.db.seatMemoryBudget, frozen: this.db.seatsFrozen ?? false, version: this.db.seatsVersion ?? 0 };
+  }
+
   private settingsNow(): AdminSettingsDto {
-    return settingsOf(this.adminCapacity(), this.db.seatMax, this.currentLimits(), this.db.adminStaffRole ?? 'owner');
+    return settingsOf(this.adminCapacity(), this.db.seatMax, this.currentLimits(), this.db.adminStaffRole ?? 'owner', this.seatsExtra());
   }
 
   async getAdminSettings(o?: CallOptions): Promise<AdminSettingsDto> {
@@ -2456,20 +3035,24 @@ export class MockApi implements GlucoApi {
     return structuredClone(this.settingsNow());
   }
 
-  async updateAdminSeats(total: number): Promise<AdminSettingsDto> {
+  async updateAdminSeats(total: number, version?: number): Promise<AdminSettingsDto> {
     await this.gate();
     this.requireAdmin();
     this.csrfCheck();
-    const taken = this.db.capacity.taken;
-    const hardware = this.db.seatMax ?? MOCK_SEAT_HARDWARE;
-    // same shape as backend adminUpdateSeats: 422 validation_failed, errors[{ field: 'total', code: 'min' | 'max' }]
-    if (!Number.isInteger(total) || total < taken || total > hardware) {
-      const below = total < taken;
+    // same as the backend adminUpdateSeats: owner only; 0..bound (it may exceed the node memory budget and be below the taken seats);
+    // 422 validation_failed errors[{ field: 'total', code: 'min' | 'max' | 'type' }]; a stale `version` is 409 stale_version
+    if ((this.db.adminStaffRole ?? 'owner') !== 'owner') fail('forbidden', 403, 'Only an administrator can change these settings');
+    const bound = this.db.seatMax ?? MOCK_SEAT_HARDWARE;
+    if (!Number.isInteger(total) || total < 0 || total > bound) {
+      const code = !Number.isInteger(total) ? 'type' : total < 0 ? 'min' : 'max';
       fail('validation_failed', 422, 'Seat limit is out of range', {
-        errors: [{ field: 'total', code: below ? 'min' : 'max', message: below ? `Must be at least ${taken}` : `Must be at most ${hardware}` }],
+        errors: [{ field: 'total', code, message: code === 'type' ? 'Must be an integer' : code === 'min' ? 'Must be at least 0' : `Must be at most ${bound}` }],
       });
     }
+    const current = this.db.seatsVersion ?? 0;
+    if (version !== undefined && version !== current) fail('stale_version', 409, 'The seat limit was updated in another session', { version: current });
     this.db.capacity.total = total;
+    this.db.seatsVersion = current + 1;
     this.adminLog(`Limit miejsc w becie: ${total}`, '');
     this.persist(this.db);
     return structuredClone(this.settingsNow());
@@ -2505,6 +3088,10 @@ export class MockApi implements GlucoApi {
       const err = accountFieldError(body.accounts);
       if (err) errors.push(err);
     }
+    if (body.seats !== undefined) {
+      const err = seatsFieldError(body.seats);
+      if (err) errors.push(err);
+    }
     const invalid = body.limits ? limitWriteErrors(body.limits) : null;
     if (invalid) errors.push(...invalid.errors);
     if (errors.length) {
@@ -2515,12 +3102,19 @@ export class MockApi implements GlucoApi {
     }
     const saved = this.currentLimits();
     const probe: LimitsProbe = this.db.limitsProbe ?? 'measured';
+    const budgetInstances = this.db.seatMemoryBudget === undefined ? MOCK_SEAT_MEMORY_BUDGET : this.db.seatMemoryBudget;
     return previewAdminLimits({
       saved,
       requested: body.limits,
       accounts: body.accounts,
       activeAccounts: countActiveAccounts(this.db.adminCustomers),
       probe,
+      memory: {
+        seats: body.seats ?? (this.db.seatsFrozen ? 0 : this.db.capacity.total),
+        instancesNow: this.db.capacity.taken,
+        perInstanceMb: MOCK_INSTANCE_MEM_MB,
+        budgetMb: (budgetInstances ?? 0) * MOCK_INSTANCE_MEM_MB,
+      },
     });
   }
 

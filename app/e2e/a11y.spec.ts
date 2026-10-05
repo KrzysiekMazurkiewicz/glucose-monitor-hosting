@@ -220,7 +220,8 @@ test.describe('axe – instance settings (step 3) incl. the low-alarm warning', 
 });
 
 test.describe('axe – account preview screens (planned features, example data)', () => {
-  for (const screen of ['shifts', 'share', 'ice', 'meds', 'modes', 'integrations']) {
+  // ice, meds i modes są już prawdziwymi ekranami (niżej i w modes.spec.ts), więc nie mają banera podglądu
+  for (const screen of ['shifts', 'share', 'integrations']) {
     for (const theme of ['light', 'dark'] as const) {
       test(`${screen} (${theme}) has no serious/critical violations and no sideways scroll at 390 px`, async ({ page }) => {
         await page.addInitScript((th) => {
@@ -260,6 +261,10 @@ test.describe('axe – account screens on real data (Start, Today, Plan & invoic
     ['alerts', '/dashboard/alerts?mock=alerts', 'alerts-history'],
     ['school', '/dashboard/school?mock=school', 'school-link'],
     ['teacher view', '/s/demoSchoolLinkZosia3bQp7Zr2Kx9mWc?mock=school', 'teacher-card'],
+    ['ice (new card)', '/dashboard/ice?mock=active', 'ice-form'],
+    ['ice (card and link)', '/dashboard/ice?mock=ice', 'ice-link'],
+    ['ice (public card)', '/i/demoIceCardZosiaKowalska7Qp2xR9vL4?mock=ice', 'ice-card'],
+    ['meds', '/dashboard/meds?mock=active', 'meds-empty'],
   ] as const) {
     for (const theme of ['light', 'dark'] as const) {
       test(`${name} (${theme}) has no serious/critical violations and no sideways scroll at 390 px`, async ({ page }) => {

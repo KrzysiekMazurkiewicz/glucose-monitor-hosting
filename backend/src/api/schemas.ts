@@ -73,7 +73,8 @@ export const adminGrantBody = z.object({
   notify: z.boolean(),
 }).strict();
 export const adminGrantExtendBody = z.object({ months: z.number().int().min(1).max(36) }).strict();
-export const adminSeatsBody = z.object({ total: z.number().int().min(0).max(10000) }).strict();
+/** total: miejsca w becie (zakres techniczny sprawdza serwis: 0..1000, tu tylko ochrona przed absurdem); version: opcjonalna kontrola współbieżnej edycji. */
+export const adminSeatsBody = z.object({ total: z.number().int().min(0).max(10000), version: z.number().int().min(0).optional() }).strict();
 export const adminNoteBody = z.object({ note: z.string().max(2000) }).strict();
 export const adminLogsQuery = z.object({ who: z.enum(['all', 'admin', 'customer', 'system', 'billing']).default('all') });
 

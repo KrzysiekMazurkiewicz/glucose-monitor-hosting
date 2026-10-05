@@ -104,6 +104,17 @@ describe('HTTP adapter – paths and DTO shapes from openapi.yaml', () => {
     expect(hdr(calls[1])['Idempotency-Key']).toBe('k-restart');
   });
 
+  it('POST /v1/me/payment-method opens the payment portal of the chosen person and returns the portal address as checkoutUrl', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json({ subscriptionId: 'sub 2', payment: { method: 'card', checkoutUrl: 'https://billing.stripe.com/p/session/x', billingMode: 'recurring' } }, 200));
+    const api = createHttpApi('', { fetchImpl });
+    const r = await api.updatePaymentMethod('k-pm', 'sub 2');
+    expect(calls[0]?.init.method).toBe('POST');
+    expect(calls[0]?.url).toBe('/v1/me/payment-method?subscriptionId=sub%202');
+    expect(r.payment.checkoutUrl).toBe('https://billing.stripe.com/p/session/x');
+    await api.updatePaymentMethod('k-pm2');
+    expect(calls[1]?.url).toBe('/v1/me/payment-method');
+  });
+
   it('cancel / resume / waitlist / signup / magic link use the openapi paths', async () => {
     const { fetchImpl, calls } = fakeFetch(() => json({ session: { token: 't', tokenType: 'Bearer', expiresAt: 'x' }, accountId: 'a', position: 3 }));
     const api = createHttpApi('', { fetchImpl });
@@ -158,6 +169,44 @@ describe('HTTP adapter – paths and DTO shapes from openapi.yaml', () => {
     await api.resumeCustomer('sub 1', true);
     await api.resumeCustomer('sub 1', false);
     expect(calls.map((c) => c.url)).toEqual(['/v1/admin/subscriptions/sub%201/suspend', '/v1/admin/subscriptions/sub%201/unsuspend', '/v1/admin/subscriptions/sub%201/resume']);
+  });
+});
+
+describe('HTTP adapter – Karta ICE (openapi: /me/ice, /me/ice/link, /ice/{token})', () => {
+  const CARD = {
+    fullName: 'Zosia', birthDate: null, diabetesType: 'type1' as const, helps: '', equipment: '', allergies: '', medications: '', doctorName: '', doctorPhone: '',
+    contacts: [{ name: 'Kamil', relation: 'tata', phone: '600100200' }], notes: '', lang: 'pl' as const,
+  };
+
+  it('the owner calls take ?subscriptionId=, the card goes out untouched with the CSRF header, the public call has none and encodes the token', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json({ items: [] }));
+    const api = createHttpApi('', { fetchImpl });
+    await api.listIce();
+    await api.listIce('sub 1');
+    await api.saveIce(CARD, 'sub-1');
+    await api.getIcePublicCard('a/b c');
+    expect(calls.map((c) => c.url)).toEqual(['/v1/me/ice', '/v1/me/ice?subscriptionId=sub%201', '/v1/me/ice?subscriptionId=sub-1', '/v1/ice/a%2Fb%20c']);
+    expect(calls[2]?.init.method).toBe('PUT');
+    expect(JSON.parse(String(calls[2]?.init.body))).toEqual(CARD);
+    expect(hdr(calls[2])['X-CSRF-Token']).toBe('csrf-test');
+    expect(hdr(calls[3])['X-CSRF-Token']).toBeUndefined();
+  });
+
+  it('POST /me/ice/link always carries the consent; DELETE /me/ice/link is a 204 without a body', async () => {
+    const { fetchImpl, calls } = fakeFetch((c) => (c.init.method === 'DELETE' ? new Response(null, { status: 204 }) : json({ subscriptionId: 's' })));
+    const api = createHttpApi('', { fetchImpl });
+    await api.createIceLink('sub-1');
+    await expect(api.revokeIceLink('sub-1')).resolves.toBeUndefined();
+    expect(calls.map((c) => [c.init.method, c.url])).toEqual([['POST', '/v1/me/ice/link?subscriptionId=sub-1'], ['DELETE', '/v1/me/ice/link?subscriptionId=sub-1']]);
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual({ consent: true });
+    expect(calls[1]?.init.body).toBeUndefined();
+  });
+
+  it('403 screen_not_entitled keeps its code; an unknown public link is a 404 not_found', async () => {
+    const problem = (status: number, code: string, extra: object = {}) => json({ type: `https://glucarehub.com/problems/${code.replace(/_/g, '-')}`, title: 'x', status, code, ...extra }, status, 'application/problem+json');
+    const api = createHttpApi('', { fetchImpl: fakeFetch((c) => (c.url.startsWith('/v1/ice/') ? problem(404, 'not_found') : problem(403, 'screen_not_entitled', { feature: 'screen_ice' }))).fetchImpl });
+    await expect(api.listIce()).rejects.toMatchObject({ problem: { status: 403, code: 'screen_not_entitled' } });
+    await expect(api.getIcePublicCard('nope')).rejects.toMatchObject({ problem: { status: 404, code: 'not_found' } });
   });
 });
 

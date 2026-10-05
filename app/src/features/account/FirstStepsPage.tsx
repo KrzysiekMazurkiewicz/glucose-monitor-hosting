@@ -1,21 +1,51 @@
-import { Check, Clock3 } from 'lucide-react';
-import { useEffect } from 'react';
+import { Check, ChevronDown, ChevronUp, CircleCheck, Minus } from 'lucide-react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router';
 import { useApi } from '@/api/context';
+import type { MeDto, OnboardingStepDto, OnboardingStepKey } from '@/api/types';
+import { useLive } from '@/components/Live';
 import { PageHeading } from '@/components/PageHeading';
+import { ProblemAlert } from '@/components/ProblemAlert';
 import { Button, buttonVariants } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useAuth } from '@/features/auth/AuthContext';
-import { AccountShell, FIRST_STEPS_TOTAL, firstStepsDone } from '@/features/dashboard/AccountNav';
+import { AccountShell } from '@/features/dashboard/AccountNav';
 import { useAsync } from '@/lib/async';
+import { formatDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { firstStepsNavText } from './firstStepsNavText';
+import { firstStepsText, type FirstStepsText } from './firstStepsText';
+import { personName } from './live/model';
+import { fill } from './live/text';
+import { InstallDialog } from './onboarding/InstallDialog';
+import { InvitePanel } from './onboarding/InvitePanel';
+import { useOnboarding } from './onboarding/useOnboarding';
 
-/**
- * `/dashboard/steps` – "First steps" of the mock-up. Step 1 (add a person) is real; the others belong to features
- * that do not exist yet and are shown greyed with a "soon" badge.
+/*
+ * `/dashboard/steps` – "Pierwsze kroki". Every step is computed by the server from real data (GET /v1/me/onboarding): a person exists,
+ * readings arrive, the "no data" alarm will reach someone, at least two people receive alarms on Telegram, the app was opened from
+ * the home screen. Optional steps can be skipped; the whole list can be collapsed and hidden from the menu (and brought back).
  */
+
+const DAY = 86_400_000;
+const COLLAPSE_KEY = 'gh-first-steps-collapsed';
+
+/** per-device convenience only: whether the list is folded (storage may be blocked, then the list stays open) */
+function useCollapsed(): [boolean, (v: boolean) => void] {
+  const [collapsed, setCollapsed] = useState(() => {
+    try { return window.localStorage.getItem(COLLAPSE_KEY) === '1'; } catch { return false; }
+  });
+  return [
+    collapsed,
+    (v) => {
+      setCollapsed(v);
+      try { window.localStorage.setItem(COLLAPSE_KEY, v ? '1' : '0'); } catch { /* storage unavailable */ }
+    },
+  ];
+}
+
 export function FirstStepsPage() {
-  const { t, i18n } = useTranslation();
   const api = useApi();
   const { session } = useAuth();
   const nav = useNavigate();
@@ -23,57 +53,255 @@ export function FirstStepsPage() {
     if (session && !session.authenticated) nav('/login', { replace: true });
   }, [session, nav]);
   const me = useAsync((signal) => (session?.authenticated && session.role === 'customer' ? api.getMe({ signal }) : Promise.resolve(null)), [api, session?.authenticated, session?.role]);
-  const done = firstStepsDone(me.data);
-  // every instance of the account (an older backend sends only the main one)
-  const names = (me.data?.instances ?? (me.data?.instance ? [{ instance: me.data.instance }] : [])).map((x) => x.instance?.subdomain).filter((x): x is string => !!x);
-  const people = names.length ? new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(names) : '';
-  const soon = [2, 3, 4, 5] as const;
-  const soonCta: Record<number, string | undefined> = { 4: t('fs_s4_cta'), 5: t('fs_s5_cta') };
-  const row = 'flex flex-wrap items-center gap-4 border-b border-border px-[22px] py-[18px] last:border-0';
-
   return (
     <AccountShell current="steps" me={me.data}>
-      <div className="flex flex-col gap-5">
-        <div className="flex flex-col gap-1">
-          <span className="text-[0.8rem] text-muted">{t('an_start')}</span>
-          <PageHeading title={t('an_steps')} className="m-0! text-[2rem] font-extrabold tracking-[-0.035em]" />
-        </div>
-        <div className="flex max-w-[520px] items-center gap-3.5">
-          <div aria-hidden="true" className="h-2 flex-1 overflow-hidden rounded-[5px] bg-surface2"><div className="h-full bg-primary" style={{ width: `${(done / FIRST_STEPS_TOTAL) * 100}%` }} /></div>
-          <span className="whitespace-nowrap text-[0.875rem] font-bold" data-testid="first-steps-done">{t('fs_done', { done, total: FIRST_STEPS_TOTAL })}</span>
-        </div>
-        <p role="note" className="m-0 flex items-start gap-2.5 self-start rounded-xl border border-info/30 bg-info-bg px-3.5 py-2.5 text-[0.85rem]">
-          <Clock3 aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-info" />
-          <span>{t('fs_note')}</span>
-        </p>
-        <ol className="m-0 flex list-none flex-col rounded-xl border border-border bg-surface p-0">
-          <li className={row} data-testid="first-step-1">
-            {done ? (
-              <span className="grid h-[30px] w-[30px] shrink-0 place-items-center rounded-full bg-primary text-primary-foreground"><Check aria-hidden="true" className="h-4 w-4" strokeWidth={3} /><span className="sr-only">✓</span></span>
-            ) : (
-              <span aria-hidden="true" className="grid h-[30px] w-[30px] shrink-0 place-items-center rounded-full border-2 border-primary text-[0.8rem] font-bold text-primary">1</span>
-            )}
-            <div className="flex min-w-0 flex-[1_1_240px] flex-col gap-0.5">
-              <span className={cn('text-[0.95rem] font-bold', done && 'text-muted line-through')}>{t('fs_s1_h')}</span>
-              <span className="text-[0.8rem] text-muted">{done ? people : t('fs_s1_p')}</span>
-            </div>
-            {done ? null : <Link to="/order/1?new=1" className={cn(buttonVariants({ size: 'sm' }), 'no-underline')}>{t('fs_s1_cta')}</Link>}
-          </li>
-          {soon.map((n) => (
-            <li key={n} className={row} data-testid={`first-step-${n}`} data-soon="true">
-              <span aria-hidden="true" className="grid h-[30px] w-[30px] shrink-0 place-items-center rounded-full border-2 border-border text-[0.8rem] font-bold text-muted">{n}</span>
-              <div className="flex min-w-0 flex-[1_1_240px] flex-col gap-0.5">
-                <span className="flex flex-wrap items-center gap-2 text-[0.95rem] font-bold">
-                  {t(`fs_s${n}_h`)}
-                  <span className="rounded-full border border-border px-2 py-px text-[0.65rem] font-bold uppercase tracking-[0.04em] text-muted">{t('l2_soon_badge')}</span>
-                </span>
-                <span className="text-[0.8rem] text-muted">{t(`fs_s${n}_p`)}</span>
-              </div>
-              {soonCta[n] ? <Button size="sm" variant={n === 4 ? 'primary' : 'secondary'} disabled>{soonCta[n]}</Button> : null}
-            </li>
-          ))}
-        </ol>
-      </div>
+      <FirstStepsBody me={me.data} />
     </AccountShell>
+  );
+}
+
+function Mark({ state, n, F }: { state: OnboardingStepDto['state']; n: number; F: FirstStepsText }) {
+  if (state === 'done') {
+    return (
+      <span className="grid h-[30px] w-[30px] shrink-0 place-items-center rounded-full bg-primary text-primary-foreground">
+        <Check aria-hidden="true" className="h-4 w-4" strokeWidth={3} />
+        <span className="sr-only">{F.stateDone}</span>
+      </span>
+    );
+  }
+  if (state === 'skipped') {
+    return (
+      <span className="grid h-[30px] w-[30px] shrink-0 place-items-center rounded-full border-2 border-border text-muted">
+        <Minus aria-hidden="true" className="h-4 w-4" strokeWidth={3} />
+        <span className="sr-only">{F.skipped}</span>
+      </span>
+    );
+  }
+  return <span aria-hidden="true" className="grid h-[30px] w-[30px] shrink-0 place-items-center rounded-full border-2 border-primary text-[0.8rem] font-bold text-primary">{n}</span>;
+}
+
+function StepRow({ step, n, F, title, body, actions, panel }: { step: OnboardingStepDto; n: number; F: FirstStepsText; title: string; body: ReactNode; actions?: ReactNode; panel?: ReactNode }) {
+  const quiet = step.state !== 'todo';
+  return (
+    <li data-testid={`first-step-${step.key}`} data-state={step.state} className="border-b border-border last:border-0">
+      <div className="grid grid-cols-[30px_minmax(0,1fr)] items-start gap-x-4 gap-y-3 px-[22px] py-[18px] sm:grid-cols-[30px_minmax(0,1fr)_auto]">
+        <Mark state={step.state} n={n} F={F} />
+        <div className="flex min-w-0 flex-col gap-0.5 pt-[3px]">
+          <span className="flex flex-wrap items-center gap-2 text-[0.95rem] font-bold">
+            <span className={cn(quiet && 'text-muted', step.state === 'done' && 'line-through')}>{title}</span>
+            {step.optional && step.state === 'todo' ? <span className="rounded-full border border-border px-2 py-px text-[0.65rem] font-bold uppercase tracking-[0.04em] text-muted">{F.optional}</span> : null}
+            {step.state === 'skipped' ? <span className="rounded-full border border-border px-2 py-px text-[0.65rem] font-bold uppercase tracking-[0.04em] text-muted">{F.skipped}</span> : null}
+          </span>
+          <span className="text-[0.8rem] text-muted">{body}</span>
+        </div>
+        {actions ? <div className="col-start-2 flex flex-wrap items-center gap-2 sm:col-start-3 sm:row-start-1 sm:self-center">{actions}</div> : null}
+      </div>
+      {panel}
+    </li>
+  );
+}
+
+function FirstStepsBody({ me }: { me: MeDto | null | undefined }) {
+  const { i18n } = useTranslation();
+  const lang = i18n.language;
+  const F = firstStepsText(lang);
+  const ob = useOnboarding();
+  const { toast } = useLive();
+  const listId = useId();
+  const hintId = useId();
+  const [collapsed, setCollapsed] = useCollapsed();
+  /** recipients the account had when the invite panel opened; null = closed */
+  const [invite, setInvite] = useState<number | null>(null);
+  const [installOpen, setInstallOpen] = useState(false);
+  const st = ob.state;
+
+  const heading = (
+    <div className="flex flex-col gap-1">
+      <span className="text-[0.8rem] text-muted">{F.kicker}</span>
+      <PageHeading title={F.title} className="m-0! text-[2rem] font-extrabold tracking-[-0.035em]" />
+    </div>
+  );
+  if (!st) {
+    return (
+      <div className="flex flex-col gap-5" aria-busy={ob.loading} data-testid="first-steps-loading">
+        {heading}
+        {ob.loadError ? (
+          <ProblemAlert problem={ob.loadError} onRetry={ob.reload} />
+        ) : (
+          <>
+            <p role="status" className="m-0 text-muted">{F.loading}</p>
+            <Skeleton className="h-48 w-full rounded-xl" />
+          </>
+        )}
+      </div>
+    );
+  }
+
+  const stepName = (key: OnboardingStepKey): string => ({ person: F.person.h, source: F.source.h, no_data_alarm: F.alarm.h, second_caregiver: F.caregiver.h, app: F.app.h })[key];
+  const names = (me?.instances ?? (me?.instance ? [{ instance: me.instance }] : [])).map((x) => x.instance?.subdomain).filter((x): x is string => !!x).map(personName);
+  const people = names.length ? new Intl.ListFormat(lang, { type: 'conjunction' }).format(names) : '';
+  const pillLeaves = st.completedAt ? formatDate(new Date(Date.parse(st.completedAt) + 3 * DAY), lang) : '';
+
+  async function skip(step: OnboardingStepDto, skipped: boolean) {
+    if (step.key !== 'second_caregiver' && step.key !== 'app') return;
+    const next = await ob.update({ skip: { step: step.key, skipped } });
+    if (next) toast(fill(skipped ? F.skippedToast : F.restoredToast, { step: stepName(step.key) }));
+    if (skipped && step.key === 'second_caregiver') setInvite(null);
+  }
+  async function hide() {
+    const next = await ob.update({ dismissed: true });
+    if (next) toast(F.hiddenToast);
+  }
+  async function showAgain() {
+    const next = await ob.update({ dismissed: false });
+    if (next) toast(firstStepsNavText(lang).shownToast);
+  }
+  async function turnOnAlarm() {
+    const next = await ob.enableAlarm();
+    if (next) toast(F.alarm.enabledToast);
+  }
+
+  const skipButton = (step: OnboardingStepDto) =>
+    step.state === 'skipped' ? (
+      <Button size="sm" variant="ghost" disabled={ob.busy} onClick={() => void skip(step, false)} data-testid={`first-step-restore-${step.key}`}>{F.restore}</Button>
+    ) : step.state === 'todo' ? (
+      <Button size="sm" variant="ghost" disabled={ob.busy} onClick={() => void skip(step, true)} data-testid={`first-step-skip-${step.key}`}>{F.skip}</Button>
+    ) : null;
+
+  const rows = st.steps.map((step, i) => {
+    const n = i + 1;
+    const title = stepName(step.key);
+    const p = step.people;
+    const many = !!p && p.total > 1;
+    const next = step.next;
+
+    if (step.key === 'person') {
+      return (
+        <StepRow key={step.key} step={step} n={n} F={F} title={title} body={step.state === 'done' ? people : F.person.p}
+          actions={step.state === 'done' ? null : <Link to="/order/1?new=1" className={cn(buttonVariants({ size: 'sm' }), 'no-underline')}>{F.person.cta}</Link>} />
+      );
+    }
+
+    if (step.key === 'source') {
+      const S = F.source;
+      const health = next?.source?.health;
+      const base = health === 'error' ? S.error : next?.source?.configured ? S.waiting : S.p;
+      const body = step.state === 'done'
+        ? many ? fill(S.doneMany, { total: p!.total }) : S.done
+        : [base, many && next ? fill(S.many, { done: p!.done, total: p!.total, name: personName(next.subdomain) }) : ''].filter(Boolean).join(' ');
+      const cta = health === 'error' ? S.ctaError : next?.source?.configured ? S.ctaWaiting : S.cta;
+      return (
+        <StepRow key={step.key} step={step} n={n} F={F} title={title} body={body}
+          actions={step.state === 'todo' && next ? (
+            <Link to={`/dashboard/sources?i=${encodeURIComponent(next.subscriptionId)}`} aria-label={many ? fill(S.ctaFor, { cta, name: personName(next.subdomain) }) : undefined} className={cn(buttonVariants({ size: 'sm' }), 'no-underline')} data-testid="first-step-source-cta">{cta}</Link>
+          ) : null} />
+      );
+    }
+
+    if (step.key === 'no_data_alarm') {
+      const A = F.alarm;
+      const n20 = step.thresholdMin ?? 20;
+      const ch = step.channels;
+      const body = step.state === 'done'
+        ? fill(ch?.email && ch.telegram ? A.doneBoth : ch?.telegram ? A.doneTelegram : A.doneEmail, { n: n20 })
+        : many && next ? fill(A.many, { done: p!.done, total: p!.total, name: personName(next.subdomain), n: n20 }) : p && p.total ? fill(A.todo, { n: n20 }) : A.p;
+      return (
+        <StepRow key={step.key} step={step} n={n} F={F} title={title} body={body}
+          actions={step.state === 'todo' ? (
+            p && p.total > 0 ? <Button size="sm" disabled={ob.busy} onClick={() => void turnOnAlarm()} aria-label={A.ctaFor} data-testid="first-step-alarm-on">{ob.busy ? A.busy : A.cta}</Button> : null
+          ) : (
+            <Link to="/dashboard/alerts" className={cn(buttonVariants({ size: 'sm', variant: 'ghost' }), 'no-underline')}>{A.change}</Link>
+          )} />
+      );
+    }
+
+    if (step.key === 'second_caregiver') {
+      const C = F.caregiver;
+      const count = step.recipients ?? 0;
+      const body = step.state === 'done'
+        ? fill(C.done, { n: count })
+        : [C.p, fill(C.status, { n: count }), step.pendingInvite ? C.pending : ''].filter(Boolean).join(' ');
+      return (
+        <StepRow key={step.key} step={step} n={n} F={F} title={title} body={body}
+          actions={
+            <>
+              {step.state === 'todo' ? <Button size="sm" disabled={ob.busy || invite !== null} onClick={() => setInvite(count)} data-testid="first-step-invite">{C.cta}</Button> : null}
+              {step.state === 'done' ? <Link to="/dashboard/shifts" className={cn(buttonVariants({ size: 'sm', variant: 'ghost' }), 'no-underline')}>{C.shifts}</Link> : null}
+              {skipButton(step)}
+            </>
+          }
+          panel={invite !== null && step.state !== 'skipped' ? <InvitePanel before={invite} onClose={() => setInvite(null)} /> : null} />
+      );
+    }
+
+    return (
+      <StepRow key={step.key} step={step} n={n} F={F} title={title} body={step.state === 'done' ? F.app.done : F.app.p}
+        actions={
+          <>
+            {step.state === 'todo' ? <Button size="sm" onClick={() => setInstallOpen(true)} data-testid="first-step-install">{F.app.cta}</Button> : null}
+            {skipButton(step)}
+          </>
+        } />
+    );
+  });
+
+  return (
+    <div className="flex flex-col gap-5" data-testid="first-steps">
+      {heading}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div
+          role="progressbar"
+          aria-label={F.progressLabel}
+          aria-valuemin={0}
+          aria-valuemax={st.total}
+          aria-valuenow={st.done}
+          aria-valuetext={fill(F.progress, { done: st.done, total: st.total })}
+          className="h-2 min-w-[140px] max-w-[520px] flex-1 overflow-hidden rounded-[5px] bg-surface2"
+        >
+          <div className="h-full bg-primary" style={{ width: `${(st.done / Math.max(1, st.total)) * 100}%` }} />
+        </div>
+        <span className="whitespace-nowrap text-[0.875rem] font-bold" data-testid="first-steps-done">{fill(F.progress, { done: st.done, total: st.total })}</span>
+        <span className="ml-auto flex flex-wrap items-center gap-1">
+          <Button size="sm" variant="ghost" aria-expanded={!collapsed} aria-controls={listId} onClick={() => setCollapsed(!collapsed)} data-testid="first-steps-collapse">
+            {collapsed ? <ChevronDown aria-hidden="true" className="h-4 w-4" /> : <ChevronUp aria-hidden="true" className="h-4 w-4" />}
+            {collapsed ? F.expand : F.collapse}
+          </Button>
+          {st.visible ? (
+            <>
+              <Button size="sm" variant="ghost" disabled={ob.busy} aria-describedby={hintId} onClick={() => void hide()} data-testid="first-steps-hide">{F.hide}</Button>
+              <span id={hintId} className="sr-only">{F.hideHint}</span>
+            </>
+          ) : null}
+        </span>
+      </div>
+
+      {ob.actionError ? <ProblemAlert problem={ob.actionError} /> : null}
+
+      {!st.visible ? (
+        <section role="note" className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-surface2 px-4 py-3" data-testid="first-steps-hidden">
+          <span className="min-w-0 flex-[1_1_240px]">
+            <b className="block text-[0.9rem]">{F.hiddenH}</b>
+            <span className="text-[0.85rem] text-muted">{F.hiddenP}</span>
+          </span>
+          <Button size="sm" variant="secondary" disabled={ob.busy} onClick={() => void showAgain()} data-testid="first-steps-restore">{F.showInMenu}</Button>
+        </section>
+      ) : null}
+
+      {st.allDone && !st.doneSeenAt ? (
+        <section role="status" className="flex flex-wrap items-center gap-3 rounded-xl border border-primary/30 bg-primary-soft px-4 py-3" data-testid="first-steps-allset">
+          <CircleCheck aria-hidden="true" className="h-6 w-6 shrink-0 text-primary" />
+          <span className="min-w-0 flex-[1_1_240px]">
+            <b className="block text-[0.95rem]">{F.doneH}</b>
+            <span className="text-[0.85rem] text-muted">{fill(F.doneP, { date: pillLeaves })}</span>
+          </span>
+          <Button size="sm" variant="secondary" disabled={ob.busy} onClick={() => void ob.update({ doneSeen: true })} data-testid="first-steps-allset-ok">{F.doneOk}</Button>
+        </section>
+      ) : null}
+
+      <ol id={listId} hidden={collapsed} aria-label={F.listLabel} data-testid="first-steps-list" className="m-0 flex list-none flex-col rounded-xl border border-border bg-surface p-0">
+        {rows}
+      </ol>
+      <InstallDialog open={installOpen} onOpenChange={setInstallOpen} />
+    </div>
   );
 }

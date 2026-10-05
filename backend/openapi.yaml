@@ -364,6 +364,28 @@ paths:
         '429': { $ref: '#/components/responses/RateLimited' }
         '502': { $ref: '#/components/responses/Problem' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/payment-method:
+    post:
+      tags: [me]
+      summary: Zmiana metody płatności i dopłata zaległej przez portal płatności dostawcy (tylko billing_mode=recurring)
+      description: |
+        Dla subskrypcji z automatycznym odnawianiem (karta, BLIK cykliczny): otwiera portal klienta u dostawcy (Stripe Customer Portal), w którym klient zmienia kartę, widzi faktury
+        i dopłaca zaległą fakturę. Odpowiedź ma ten sam kształt co `POST /v1/me/renew`, a `payment.checkoutUrl` to adres portalu (ważny kilka minut, nie zapisywany po naszej stronie).
+        Bez `Idempotency-Key`: każde wywołanie otwiera świeżą sesję portalu. Stan subskrypcji po powrocie zmieniają zwykłe webhooki płatności, nie ta trasa.
+        Subskrypcja płacona ręcznie (BLIK, Przelewy24 jednorazowo) → 409 `not_recurring`; takie odnowienie ma `POST /v1/me/renew`.
+        Plan darmowy → 409 `free_plan`. Konto zawieszone przez admina → 409 `suspended_by_admin`. Stan, w którym nie wolno zmieniać płatności → 409 `renewal_not_allowed`.
+        Portal musi być skonfigurowany w Dashboardzie Stripe (Settings › Billing › Customer portal: zmiana metody płatności i historia faktur); bez konfiguracji dostawca odrzuca żądanie → 502 `payment_provider_error`.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      responses:
+        '200': { description: Adres portalu płatności, content: { application/json: { schema: { type: object, properties: { subscriptionId: { type: string, format: uuid }, payment: { $ref: '#/components/schemas/PaymentInfo' } } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '502': { $ref: '#/components/responses/Problem' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/me/cancel:
     post:
       tags: [me]
@@ -493,7 +515,7 @@ paths:
     get:
       tags: [me]
       summary: Wpłaty konta u dostawcy płatności (od najnowszej, max 100; bez wewnętrznych zapisów okresu próbnego)
-      description: '`status`: `succeeded`, `failed`, `refunded` albo `pending` (wpłata w sprawdzeniu po stronie obsługi).'
+      description: '`status`: `succeeded`, `failed`, `refunded` albo `pending` (wpłata w sprawdzeniu po stronie obsługi). `invoiceUrl` i `invoicePdfUrl`: faktura Stripe tej płatności (https), null gdy jej nie ma.'
       security: [{ bearer: [] }, { cookieAuth: [] }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Payments' } } } }
@@ -611,6 +633,206 @@ paths:
     delete:
       tags: [me]
       summary: Usunięcie własnego wpisu (wpisów z Nightscouta nie da się usunąć – 404 `journal_entry_not_found`)
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: Usunięty }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/meds:
+    get:
+      tags: [me]
+      summary: Leki i pomiary wybranej osoby – lista leków, wpisy w zakresie (przyjęcia, pomiary, HbA1c z Dziennika) i ostatnie przyjęcie każdego leku
+      description: |
+        Wymaga funkcji `screen_meds` TEJ subskrypcji (403 `screen_not_entitled`; funkcja z planu, z grantu albo zachowana do końca opłaconego okresu).
+        Zakres: `from` i `to` (date-time z przesunięciem) albo ostatnie `days` dni (1–366, domyślnie 7, do teraz + 5 minut); najwyżej 366 dni (422 `meds_range_too_long`), `from` przed `to` (422 `validation_error`).
+        `kinds` – lista po przecinku: `intake`, `glucose`, `weight`, `blood_pressure`, `ketones`, `temperature`, `hba1c` (brak = wszystko; nieznany rodzaj 422).
+        `items` od najnowszego, najwyżej 1000 (`truncated=true`, gdy jest więcej). `source=meds` – wpisy z tego ekranu; `source=journal` (HbA1c) pochodzi z Dziennika i jest w tym API tylko do odczytu: zapis i zmiana idą przez `/v1/me/journal` (kind `hba1c`, wartość w %), żeby była jedna wartość, którą widzą też Raporty.
+        `medications` zawiera także zarchiwizowane (`archived=true`), aktywne pierwsze. `lastIntakes`: id leku → czas ostatniego przyjęcia (z całej historii, nie tylko z zakresu). Nic z tych danych nie trafia do Nightscouta ani do pętli.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/SubscriptionId' }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: days, in: query, schema: { type: integer, minimum: 1, maximum: 366 } }
+        - { name: kinds, in: query, schema: { type: string, maxLength: 200 }, description: 'Lista po przecinku: intake, glucose, weight, blood_pressure, ketones, temperature, hba1c.' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/MedsView' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/meds/export.csv:
+    get:
+      tags: [me]
+      summary: Eksport CSV leków, przyjęć i pomiarów osoby (UTF-8 z BOM, czas UTC i lokalny)
+      description: 'Kolumny: time_utc, time_local, kind (intake / glucose / weight / blood_pressure / ketones / temperature / hba1c), medication (nazwa leku przy intake), value (dawka albo wartość; ciśnienie: skurczowe), value2 (ciśnienie: rozkurczowe), unit, note. HbA1c pochodzi z Dziennika (unit %). Komórki zaczynające się od =, +, -, @ (poza liczbami) dostają apostrof, więc arkusz nie wykona treści wpisu. Wymaga `screen_meds`. Własny limit 10 żądań na minutę (429 `rate_limited`, nagłówek `Retry-After`), bo jedno żądanie może zwrócić dane z 3 lat.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/SubscriptionId' }
+        - { name: days, in: query, schema: { type: integer, minimum: 1, maximum: 1095, default: 90 } }
+      responses:
+        '200': { description: Plik CSV, headers: { Content-Disposition: { schema: { type: string } } }, content: { text/csv: { schema: { type: string } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/meds/medications:
+    post:
+      tags: [me]
+      summary: Nowy lek na liście osoby (max 60 na osobę – 409 `too_many_medications`)
+      description: 'Dawka domyślna ma jednostkę leku: dodatnia, najwyżej 2 miejsca po przecinku i nie więcej niż sufit jednostki (j. 300, mg 10000, ml 500, tabl. 100). Wymaga `screen_meds`. Lek nie trafia do Nightscouta.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKeyOptional' }, { $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/MedicationInput' } } }
+      responses:
+        '201': { description: Zapisany lek, content: { application/json: { schema: { $ref: '#/components/schemas/Medication' } } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/meds/medications/{id}:
+    patch:
+      tags: [me]
+      summary: Zmiana leku (nazwa, rodzaj, jednostka, dawka domyślna) albo archiwizacja i przywrócenie (`archived`)
+      description: 'Zmiana jednostki wymaga dawki domyślnej zgodnej z nową jednostką. Zarchiwizowany lek znika z szybkiego zapisu, historia przyjęć zostaje; nowe przyjęcie zarchiwizowanego leku to 409 `medication_archived`. Wymaga `screen_meds`.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/MedicationPatch' } } }
+      responses:
+        '200': { description: Zmieniony lek, content: { application/json: { schema: { $ref: '#/components/schemas/Medication' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [me]
+      summary: Usunięcie leku bez historii przyjęć (z historią – 409 `medication_in_use`, wtedy archiwizacja)
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: Usunięty }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/meds/intakes:
+    post:
+      tags: [me]
+      summary: 'Zapis przyjęcia leku (szybki zapis: sam `medicationId` = teraz i dawka domyślna)'
+      description: |
+        Osobę wyznacza lek (jego subskrypcja), więc `subscriptionId` nie jest potrzebny. `at` brak = teraz; nie dalej niż 5 minut w przód i nie starszy niż 3 lata (422 `meds_at_out_of_range`).
+        `dose` brak = dawka domyślna leku; bez niej i bez domyślnej 422 `validation_error` (pole `dose`). Ten sam lek, ta sama chwila i ta sama dawka to podwójne kliknięcie: 409 `intake_duplicate`
+        (z `Idempotency-Key` powtórka zwraca ten sam wpis z nagłówkiem `idempotent-replayed`). Nic stąd nie trafia do Nightscouta; dawki do pętli zapisuje się w Dzienniku. Wymaga `screen_meds`.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKeyOptional' }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/IntakeInput' } } }
+      responses:
+        '201': { description: Zapisane przyjęcie, content: { application/json: { schema: { $ref: '#/components/schemas/MedsIntakeItem' } } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/meds/intakes/{id}:
+    patch:
+      tags: [me]
+      summary: Zmiana czasu, dawki albo notatki przyjęcia (lek się nie zmienia)
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/IntakePatch' } } }
+      responses:
+        '200': { description: Zmienione przyjęcie, content: { application/json: { schema: { $ref: '#/components/schemas/MedsIntakeItem' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [me]
+      summary: Usunięcie przyjęcia (także „cofnij” po szybkim zapisie)
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: Usunięte }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/meds/readings:
+    post:
+      tags: [me]
+      summary: Zapis pomiaru dodatkowego obok cukru (glukoza z palca, masa ciała, ciśnienie, ketony, temperatura)
+      description: |
+        Zakresy i jednostki per typ (422 `validation_error` z polem): `glucose` – mg/dL 20–800 (liczba całkowita) albo mmol/L 1,1–44,4 (1 miejsce po przecinku), `unit` brak = jednostki instancji;
+        `weight` – kg 1–500 (0,1); `blood_pressure` – mmHg, `value` skurczowe 50–300, `value2` rozkurczowe 30–200 (całkowite), skurczowe wyższe od rozkurczowego; `ketones` – mmol/L 0–20 (0,1); `temperature` – °C 30–45 (0,1).
+        Wartości nie są zaokrąglane po cichu: za dużo miejsc po przecinku to błąd. Glukoza zapisuje się w jednostce, w której ją podano (`unit`), a odpowiedź niesie też `valueMgdl`. HbA1c zapisuje się w Dzienniku (`/v1/me/journal`, kind `hba1c`).
+        `at` brak = teraz, nie dalej niż 5 minut w przód i nie starszy niż 3 lata (422 `meds_at_out_of_range`). Ten sam typ, ta sama chwila i ta sama wartość to 409 `measurement_duplicate`. Wymaga `screen_meds`. Nic stąd nie trafia do Nightscouta.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKeyOptional' }, { $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ReadingInput' } } }
+      responses:
+        '201': { description: Zapisany pomiar, content: { application/json: { schema: { $ref: '#/components/schemas/MedsReadingItem' } } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/meds/readings/{id}:
+    patch:
+      tags: [me]
+      summary: Zmiana pomiaru (czas, wartość, jednostka glukozy, notatka); typ się nie zmienia, zakresy jak przy zapisie
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ReadingPatch' } } }
+      responses:
+        '200': { description: Zmieniony pomiar, content: { application/json: { schema: { $ref: '#/components/schemas/MedsReadingItem' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [me]
+      summary: Usunięcie pomiaru
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
       responses:
@@ -807,6 +1029,25 @@ paths:
         '404': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/ice/{token}:
+    get:
+      tags: [public]
+      summary: Karta ICE dla ratownika (link awaryjny) – bez logowania
+      description: |
+        Widok awaryjny tylko do odczytu po linku od właściciela (`APP_URL/i/<token>`). Zwraca WYŁĄCZNIE grupy pól oznaczone przez właściciela jako publiczne (`card.publicFields`); pole ukryte albo puste wychodzi jako `null` (`contacts` jako `[]`), więc serwer nie zdradza, czy ukryte pole ma treść. Bez adresu Nightscouta, identyfikatorów i e-maila. Ten sam kształt co `preview` w `GET /v1/me/ice`.
+        404 jednakowy dla nieznanego, źle sformatowanego i wyłączonego tokenu oraz dla usuniętego konta, usuniętej instancji, subskrypcji `deleted` i każdego `scheduled_deletion` (po okresie przechowywania albo z powodu RODO). Zawieszona subskrypcja NIE blokuje karty (karta bezpieczeństwa; do końca okresu przechowywania danych, domyślnie 60 dni od zawieszenia). Nie wymaga funkcji `screen_ice` (działa po zmianie planu). Każde udane otwarcie zwiększa licznik i ustawia czas ostatniego otwarcia (bez adresu IP i user-agenta). Limit 30 żądań na minutę; token jest redagowany w logach API i nginx.
+      security: []
+      parameters: [{ name: token, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200':
+          description: Pola publiczne karty
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+            X-Robots-Tag: { schema: { type: string, const: noindex } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/IcePublicCard' } } }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/share/{token}:
     get:
       tags: [public]
@@ -891,6 +1132,71 @@ paths:
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/ice:
+    get:
+      tags: [me]
+      summary: Karta ICE – karty osób konta, które mają ekran Karta ICE
+      description: |
+        Bez `subscriptionId`: osoby, których subskrypcja ma funkcję `screen_ice` (plan, grant albo zachowana do końca opłaconego okresu); gdy konto ma osoby, a żadna nie ma ekranu: 403 `screen_not_entitled`. Z `subscriptionId`: jedna osoba (brak ekranu 403, cudza albo nieznana 404). `preview` to dokładnie to, co zobaczy obca osoba po linku (ta sama projekcja co `GET /v1/ice/{token}`), `null` przed pierwszym zapisem. `Cache-Control: no-store` na każdej odpowiedzi.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubscriptionId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/IceCard' } } } } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    put:
+      tags: [me]
+      summary: Zapis Karty ICE osoby
+      description: |
+        Zastępuje całą kartę (wszystkie pola tekstowe wymagane; puste dozwolone poza `fullName`). Teksty są przycinane z brzegów i renderowane jako zwykły tekst. Telefony: cyfry, opcjonalny `+` na początku, spacje i myślniki przy wpisie; zapis znormalizowany bez spacji i myślników (6 do 15 cyfr), inaczej 422. Data urodzenia opcjonalna, od 1900-01-01 do jutra (UTC). `publicFields` pominięte = bez zmian (nowa karta: domyślnie publiczne imię, typ cukrzycy, co pomaga, sprzęt, alergie, leki i kontakty; ukryte data urodzenia, lekarz i uwagi). Zapis nie zmienia linku ani licznika otwarć. Błędy walidacji nie zwracają wpisanych wartości. Wymaga `screen_ice` (403 `screen_not_entitled`). GlucareHub nie udziela porad medycznych: treść pisze właściciel.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/IceCardInput' } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/IceCard' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/ice/link:
+    post:
+      tags: [me]
+      summary: Nowy link awaryjny Karty ICE (stary przestaje działać)
+      description: |
+        Wymaga jawnej zgody właściciela (`consent: true`; „Każdy, kto ma link, zobaczy pola oznaczone jako publiczne”) i zapisanej karty z imieniem (inaczej 422). Link `APP_URL/i/<token>` nie wygasa sam (karta ma działać także z wydruku po latach): wyłącza go właściciel albo usunięcie danych osoby. Token ma 192 bity losowości; w bazie tylko skrót SHA-256 i szyfrogram. Nowy link zeruje licznik otwarć. Audyt `ice.link_created` (bez treści karty). Wymaga `screen_ice`.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, additionalProperties: false, required: [consent], properties: { consent: { const: true, description: 'zgoda właściciela na publiczny link do pól oznaczonych jako publiczne' } } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/IceCard' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [me]
+      summary: Wyłącz link awaryjny Karty ICE
+      description: 'Zawsze dozwolone, także po utracie ekranu `screen_ice` przez plan (prywatność: właściciel musi móc wyłączyć publiczny link). Odpowiedź bez treści karty. Powtórne wyłączenie też daje 204. Audyt `ice.link_revoked`.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      responses:
+        '204': { description: Link wyłączony }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
   /v1/me/shifts:
@@ -1082,6 +1388,114 @@ paths:
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/modes:
+    get:
+      tags: [me]
+      summary: Tryby osoby – granice, ustawienia bazowe, szablony, własne tryby, trwający tryb z efektywnymi progami i historia
+      description: |
+        Opieka › Tryby (`screen_modes`). Tryb to zestaw progów alarmów cukru osoby na czas sportu, choroby albo nocy. Zmienia WYŁĄCZNIE: próg „niski cukier” (`lowThreshold`, mg/dL, efektywnie max(ustawienie osoby z Powiadomień, tryb), więc tryb może go tylko PODNIEŚĆ), próg „wysoki cukier” (`highThreshold`, mg/dL) i drzemkę alarmów `low` i `high` (`snoozeMin`). NIGDY nie dotyka „bardzo niski cukier” (`urgent_low`), „brak danych” ani pozostałych reguł (ich drzemka zawsze 15 min) i niczego nie wyłącza ani nie włącza: alarm wyłączony w Powiadomieniach zostaje wyłączony.
+        `bounds` podaje wszystkie granice (to samo, co CHECK w migracji 033 i walidacja). `base` to progi osoby z Powiadomień. `presets` to szablony (Sport, Choroba, Noc: klient tworzy z nich zwykły, edytowalny tryb; nazwy są po stronie interfejsu). `active` to tryb obowiązujący teraz (null, gdy żaden): aktywacja niezakończona, `startedAt` <= teraz < `endsAt` i subskrypcja z funkcją `screen_modes`; `effective` to progi, które silnik alarmów stosuje. Aktywacja trzyma MIGAWKĘ wartości i nazwy z chwili włączenia (edycja trybu jej nie zmienia). `history`: 20 ostatnich zakończonych aktywacji (`endedReason`: manual, expired, replaced, deleted, entitlement; aktywacja po terminie, której silnik jeszcze nie zamknął, jest tu jako `expired` z końcem = `endsAt`).
+        Wygaśnięcie trybu sprawdza serwer z zegara (orchestrator co tick), nigdy interfejs. Utrata funkcji `screen_modes` przez subskrypcję kończy tryb (powód `entitlement`) i wracają progi bazowe. Funkcja sprawdzana po stronie serwera przy każdym odczycie i zapisie: bez niej 403 `screen_not_entitled`.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/SubscriptionId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Modes' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [me]
+      summary: Nowy tryb osoby
+      description: |
+        Do 12 trybów na osobę (409 `mode_limit_reached`), nazwa unikalna bez względu na wielkość liter (409 `mode_name_taken`). Nazwa: litery, cyfry, spacja i znaki `_ . , + / ( ) -`, bez HTML. Wartości poza granicami z `bounds` → 422 `validation_error` (`lowThreshold`, `highThreshold`, `snoozeMin`); pominięte albo null = bez zmiany tego progu. Odpowiedź to pełny stan ekranu (jak GET). Audyt `modes.created`.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ModeInput' }
+      responses:
+        '201': { description: Utworzono, content: { application/json: { schema: { $ref: '#/components/schemas/Modes' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/modes/deactivate:
+    post:
+      tags: [me]
+      summary: Wyłącz trwający tryb osoby
+      description: Kończy trwający tryb (powód `manual`); progi wracają do bazowych od następnego ticku alarmów. Bez trwającego trybu nic nie robi i zwraca stan ekranu (200). Audyt `modes.deactivated`, gdy coś zakończono.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Modes' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/modes/{id}:
+    put:
+      tags: [me]
+      summary: Edytuj tryb
+      description: Te same reguły i błędy co przy tworzeniu (422, 409 `mode_name_taken`); cudzy albo nieistniejący tryb → 404 `mode_not_found`. Trwająca aktywacja tego trybu ma własną migawkę i się nie zmienia (nowe wartości od następnego włączenia). Audyt `modes.updated`.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ModeInput' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Modes' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [me]
+      summary: Usuń tryb
+      description: Usuwa tryb osoby. Jeśli właśnie działał, aktywacja kończy się od razu (powód `deleted`) i wracają progi bazowe. Historia zostaje (nazwa i wartości są migawką). Cudzy albo nieistniejący tryb → 404 `mode_not_found`. Odpowiedź to pełny stan ekranu. Audyt `modes.deleted`.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Modes' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/modes/{id}/activate:
+    post:
+      tags: [me]
+      summary: Włącz tryb (jeden trwający na osobę)
+      description: |
+        Koniec trybu: `durationMin` (5 do 10080 minut od teraz) albo `endsAt` (od +5 min do +7 dni od teraz), oba naraz → 422. Bez żadnego z nich serwer daje maksimum 7 dni (`openEnded` = true): każda aktywacja ma `endsAt`, więc tryb zawsze wygasa. Trwający inny tryb kończy się z powodem `replaced` (blokada wiersza instancji szereguje równoległe włączenia; częściowy indeks unikalny jest drugą warstwą, przegrany wyścig → 409 `mode_conflict`). Cudzy albo nieistniejący tryb → 404 `mode_not_found`. Audyt `modes.activated`.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ModeActivate' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Modes' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
@@ -1845,17 +2259,25 @@ paths:
   /v1/admin/settings/seats:
     put:
       tags: [admin]
-      summary: Ustaw limit miejsc w becie (nie poniżej zajętych, nie powyżej twardego sufitu seats.max)
-      description: 'Zapis w admin_settings.beta_seats. Obniża effectiveMaxInstances (checkout i provisioning), nie podnosi ponad seats.max (min budżetu pamięci i MAX_INSTANCES). total równy max → 200. total powyżej max → 422 validation_failed. Dotychczasowy kształt błędu zostaje: errors[{ field: total, code: max, message }] (message po angielsku, np. Must be at most N). Zmiana addytywna: obok errors, na poziomie problem+json, dochodzi pole max (ta sama liczba co seats.max). total poniżej zajętych → 422 validation_failed, errors[{ field: total, code: min, message }], bez pola max.'
+      summary: Ustaw limit miejsc w becie (0..1000, tylko właściciel; wartość z panelu zastępuje wartość startową z konfiguracji)
+      description: >
+        Zapis w admin_settings.beta_seats (`{ total, version }`), audyt `admin.seats.updated` z `from` i `to`. Tylko właściciel panelu: support i finance → 403 `forbidden`.
+        Wartość z panelu ZASTĘPUJE wartość startową z konfiguracji (min(budżet pamięci, MAX_INSTANCES)) i może ją przekroczyć: budżet pamięci węzła nie jest sufitem,
+        `seats.memoryBudget` i kalkulator pojemności pokazują skutek, a decyzja należy do właściciela. Jedyny sufit to techniczna granica pola `seats.max` (1000, ochrona przed literówką).
+        total w 0..max → 200 z pełnymi ustawieniami. total powyżej max → 422 validation_failed z `max`; błąd ma kształt addytywny: errors[{ field: total, code: max, message }] (message po angielsku). total ujemny albo nie-liczba całkowita → 422.
+        total niższy niż liczba zajętych miejsc jest dozwolony: to sufit tylko dla NOWYCH rejestracji i zakładania instancji (wolne = 0, kolejka oczekujących), istniejące instancje nie są ruszane ani zatrzymywane.
+        `version` jest opcjonalna: jeśli podana i różna od `seats.version`, 409 `stale_version` z aktualną `version` i bez zapisu (ktoś zmienił limit w międzyczasie). Pominięta = ostatni zapis wygrywa.
+        Wyjątek: MAX_INSTANCES=0 w konfiguracji serwera to zamrożenie (runbook cutoveru i tryb testowy): nowe instancje nie powstają niezależnie od panelu (`seats.frozen` = true, `seats.total` = 0), wartość z panelu zostaje zapisana i zacznie działać po zdjęciu zamrożenia.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       requestBody:
         required: true
-        content: { application/json: { schema: { type: object, required: [total], additionalProperties: false, properties: { total: { type: integer, minimum: 0 } } } } }
+        content: { application/json: { schema: { type: object, required: [total], additionalProperties: false, properties: { total: { type: integer, minimum: 0, description: 'Liczba miejsc w becie. 0..seats.max (1000).' }, version: { type: integer, minimum: 0, description: 'Opcjonalna kontrola współbieżnej edycji: wartość seats.version z ostatniego odczytu.' } } } } }
       responses:
         '200': { description: Ustawienia, content: { application/json: { schema: { $ref: '#/components/schemas/AdminSettings' } } } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
@@ -1898,6 +2320,7 @@ paths:
       description: >
         Zero zapisów i zero audytu. `limits` to częściowa symulacja (te same granice i 422 `validation_failed` co PUT, z `errors` i `bounds`).
         `accounts` to liczba całkowita od 0 do 1000000 włącznie; powyżej → 422 `validation_failed`, `errors[{field: accounts, code: max, message}]`. Pominięte = aktualna liczba kont klientów. Tylko rola admin; support i finance → 403 `forbidden`.
+        `seats` (0..1000, opcjonalne) to liczba miejsc do oceny pamięci w bloku `memory` (addytywnie); pominięte = aktualny efektywny limit miejsc. `memory` nie wpływa na status zapisu limitów APK.
         Ten sam globalny limit żądań co pozostałe trasy /v1/admin.
         `avgApkMb` i `avgBuildMinutes` z ostatnich plików i buildów (do 20). Brak danych → stała i `source: assumed`, nigdy `measured`.
         Wolne miejsce z systemu plików katalogu artefaktów. Gdy odczyt się nie uda: `diskTotalMb` i `diskFreeMb` są null, `disk.status` = `unknown` (bez zgadywania).
@@ -2136,6 +2559,66 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
         '502': { $ref: '#/components/responses/Problem' }
         '503': { $ref: '#/components/responses/Problem' }
+  # ---- Pierwsze kroki (lista startowa konta) ----
+  /v1/me/onboarding:
+    get:
+      tags: [me]
+      summary: Pierwsze kroki – stan listy startowej wyliczony z prawdziwych danych konta
+      description: |
+        Postęp wylicza serwer, nigdy ręczne odhaczanie: `person` (jest instancja), `source` (przyszedł choć jeden odczyt), `no_data_alarm` (reguła „brak danych”
+        włączona i z kanałem, którym dotrze: e-mail konta albo Telegram z co najmniej jednym odbiorcą), `second_caregiver` (co najmniej dwóch odbiorców na
+        Telegramie), `app` (przeglądarka zgłosiła tryb standalone). Kroki per osoba (`source`, `no_data_alarm`) są ukończone, gdy ma je KAŻDA osoba konta; `source` liczy
+        tylko osoby z ekranem `screen_sources` w planie (`people` = „x z y”, `next` = pierwsza osoba, której brakuje). `source` jest pominięty w odpowiedzi (nie „zablokowany”),
+        gdy żadna osoba konta nie ma tego ekranu w planie. `no_data_alarm` i `second_caregiver` NIE zależą od planu (zabezpieczenie przed cichą awarią ma każdy klient);
+        `second_caregiver` znika tylko bez bota Telegrama (`telegramAvailable` false).
+        Kroki opcjonalne (`second_caregiver`, `app`) można pominąć (`state` = skipped). `allDone` = wymagane ukończone, opcjonalne ukończone albo pominięte.
+        `visible` mówi, czy pigułka z postępem ma być w menu: false po ukryciu listy (`dismissedAt`) albo 3 dni po pierwszym „wszystko gotowe” (`completedAt`),
+        i wtedy nie wraca. Pierwszy odczyt stanu „wszystko gotowe” zapisuje `completedAt` (jedyny zapis tej trasy GET). Bez wiersza stanu lista jest widoczna.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Onboarding' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    put:
+      tags: [me]
+      summary: Ukryj albo przywróć listę, pomiń albo przywróć krok opcjonalny, zgłoś instalację aplikacji
+      description: |
+        Pomijane są pola nieobecne; pusty obiekt = 422. `dismissed` true ukrywa listę (na koncie, nie na urządzeniu), false przywraca ją i czyści `completedAt`
+        (kolejne 3 dni widoczności liczą się od nowa). `skip.step` to `second_caregiver` albo `app`; `skipped` false przywraca krok. `appInstalled` true zgłasza przeglądarkę
+        w trybie standalone (jednorazowo, bez cofania). `doneSeen` true zapisuje, że komunikat „wszystko gotowe” został potwierdzony (`doneSeenAt`; jednorazowy, czyści go
+        tylko przywrócenie listy). Odpowiedź to pełny stan jak w GET. Audyt: `onboarding.updated` (bez danych zdrowotnych).
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/OnboardingInput' } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Onboarding' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/onboarding/no-data-alarm:
+    post:
+      tags: [me]
+      summary: Włącz alarm „brak danych” jednym kliknięciem
+      description: |
+        Dla każdej osoby konta (niezależnie od planu), której alarm „brak danych” nie dotrze (reguła wyłączona albo bez żadnego kanału) włącza regułę z e-mailem
+        i Telegramem; próg zostaje bez zmian (nowa reguła ma domyślny). Idzie tą samą ścieżką co `PUT /v1/me/alerts` (walidacja, audyt `alerts.updated`, koniec trwającego
+        epizodu). Powtórne wywołanie niczego nie zmienia. 404 `instance_not_found` bez żadnej osoby. Nie wymaga ekranu Powiadomienia w planie (decyzja właściciela 5.10.2026:
+        alarm „brak danych” jest dla każdego klienta; pełne ustawienia powiadomień zostają funkcją planu). Odpowiedź to pełny stan jak w `GET /v1/me/onboarding`.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Onboarding' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer, bearerFormat: JWT, description: 'Tylko przy SESSION_BEARER_ENABLED=true (domyślnie false; skrypty, testy). Żądania z Bearer nie wymagają CSRF.' }
@@ -2220,7 +2703,7 @@ components:
         status: { type: integer }
         code:
           type: string
-          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA, 403 `screen_not_entitled` = TA subskrypcja nie ma ekranu menu konta jako funkcji planu (`screen_<klucz>`, pole `feature` niesie klucz; sprawdzane przy każdym odczycie i zapisie danych ekranu). 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). 502 `payment_provider_error` (dostawca płatności odrzucił żądanie albo był nieosiągalny, np. zły klucz Stripe; kod HTTP dostawcy nie jest przekazywany, szczegóły w logu serwera) – `POST /v1/checkout`, `/v1/me/renew`, `/v1/me/upgrade`, `/v1/me/cancel`. Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 422 `plus_yearly_only` / `price_not_purchasable`; 403 `aaps_build_not_entitled` (ta subskrypcja nie ma funkcji `aaps_build`; osoba z Plusem i Standardem buduje tylko dla Plusa) / `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu. Konsola admina – 404 `grant_not_found`; 422 `validation_failed` (PUT /v1/admin/settings/seats, gdy total < zajęte albo total > twardy sufit węzła `seats.max`; dotychczasowy kształt errors[0] (field=total, code=max albo min, message) zostaje; zmiana addytywna, przy przekroczeniu sufitu obok dochodzi pole `max`). Źródła danych – 422 `data_source_rejected` (producent odrzucił logowanie; powód w errors[].code – bad_credentials, terms, privacy_policy, verify_email, wrong_region, no_connection, locked), 429 `check_throttled` (Sprawdź ponownie częściej niż raz na minutę). Alarmy – 404 `recipient_not_found`, 429 `test_throttled` (test częściej niż raz na minutę), 503 `telegram_unavailable` (bot Telegrama nieskonfigurowany). Kody promocyjne – 422 `promo_invalid` (powód w errors[].code), 409 `promo_exists`, 404 `promo_not_found`. Pakiet szkolny – 404 `not_found` (nieznany / wyłączony link nauczycielki). Udostępnianie – 404 `not_found` (nieznany / odwołany / wygasły link), 404 `share_not_found`, 409 `share_limit_reached` (20 aktywnych linków), 401 `pin_required` / `pin_invalid` (z `triesLeft`), 429 `pin_locked` (5 złych PIN-ów, 15 min, `retryAfterSeconds`). Gotowość – 503 `not_ready` (GET /readyz, Postgres lub Redis nie odpowiada; stan w `checks`). Panel backupów hosta – 503 `backup_not_configured` (brak BACKUP_MANIFEST_PATH lub BACKUP_REQUESTS_DIR), 502 `backup_manifest_invalid` (manifest nieczytelny lub niezgodny ze schematem; treść pliku nie wraca w odpowiedzi ani w logu), 404 `backup_not_found`, 409 `last_ok_backup`, 429 `backup_run_too_soon` (nowe zlecenie uruchomienia częściej niż raz na 5 minut; może nieść `retryAfterSeconds`). 409 `stale_version` (PUT /v1/admin/settings/limits, niezgodna version; odpowiedź niesie aktualną version i nic nie zmienia).
+          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA, 403 `screen_not_entitled` = TA subskrypcja nie ma ekranu menu konta jako funkcji planu (`screen_<klucz>`, pole `feature` niesie klucz; sprawdzane przy każdym odczycie i zapisie danych ekranu). Leki i pomiary – 404 `medication_not_found`, `intake_not_found`, `measurement_not_found`; 409 `medication_archived`, `medication_in_use`, `too_many_medications`, `intake_duplicate`, `measurement_duplicate`; 422 `meds_at_out_of_range`, `meds_range_too_long`. 404 `mode_not_found` = nieznany albo cudzy tryb alarmów, 409 `mode_name_taken` (nazwa trybu zajęta), 409 `mode_limit_reached` (limit trybów osoby), 409 `mode_conflict` (równoległe włączenie innego trybu). 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). 502 `payment_provider_error` (dostawca płatności odrzucił żądanie albo był nieosiągalny, np. zły klucz Stripe; kod HTTP dostawcy nie jest przekazywany, szczegóły w logu serwera) – `POST /v1/checkout`, `/v1/me/renew`, `/v1/me/upgrade`, `/v1/me/cancel`. Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 422 `plus_yearly_only` / `price_not_purchasable`; 403 `aaps_build_not_entitled` (ta subskrypcja nie ma funkcji `aaps_build`; osoba z Plusem i Standardem buduje tylko dla Plusa) / `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu. Konsola admina – 404 `grant_not_found`; 422 `validation_failed` (PUT /v1/admin/settings/seats, gdy total < zajęte albo total > twardy sufit węzła `seats.max`; dotychczasowy kształt errors[0] (field=total, code=max albo min, message) zostaje; zmiana addytywna, przy przekroczeniu sufitu obok dochodzi pole `max`). Źródła danych – 422 `data_source_rejected` (producent odrzucił logowanie; powód w errors[].code – bad_credentials, terms, privacy_policy, verify_email, wrong_region, no_connection, locked), 429 `check_throttled` (Sprawdź ponownie częściej niż raz na minutę). Alarmy – 404 `recipient_not_found`, 429 `test_throttled` (test częściej niż raz na minutę), 503 `telegram_unavailable` (bot Telegrama nieskonfigurowany). Kody promocyjne – 422 `promo_invalid` (powód w errors[].code), 409 `promo_exists`, 404 `promo_not_found`. Pakiet szkolny – 404 `not_found` (nieznany / wyłączony link nauczycielki). Udostępnianie – 404 `not_found` (nieznany / odwołany / wygasły link), 404 `share_not_found`, 409 `share_limit_reached` (20 aktywnych linków), 401 `pin_required` / `pin_invalid` (z `triesLeft`), 429 `pin_locked` (5 złych PIN-ów, 15 min, `retryAfterSeconds`). Gotowość – 503 `not_ready` (GET /readyz, Postgres lub Redis nie odpowiada; stan w `checks`). Panel backupów hosta – 503 `backup_not_configured` (brak BACKUP_MANIFEST_PATH lub BACKUP_REQUESTS_DIR), 502 `backup_manifest_invalid` (manifest nieczytelny lub niezgodny ze schematem; treść pliku nie wraca w odpowiedzi ani w logu), 404 `backup_not_found`, 409 `last_ok_backup`, 429 `backup_run_too_soon` (nowe zlecenie uruchomienia częściej niż raz na 5 minut; może nieść `retryAfterSeconds`). 409 `stale_version` (PUT /v1/admin/settings/limits, niezgodna version; odpowiedź niesie aktualną version i nic nie zmienia). 409 `not_recurring` = zmiana metody płatności (`POST /v1/me/payment-method`) dla subskrypcji płaconej ręcznie.
         detail: { type: string }
         instance: { type: string }
         errors:
@@ -2229,7 +2712,7 @@ components:
           items: { type: object, properties: { field: { type: string }, code: { type: string }, message: { type: string } } }
         retryAfterSeconds: { type: integer, description: 'Dla rate_limited, refresh_throttled i backup_run_too_soon' }
         limit: { type: integer, description: 'Dla instance_limit_reached, aaps_limit_reached, aaps_key_limit_reached: obowiązujący limit' }
-        max: { type: integer, minimum: 0, description: 'Zmiana addytywna. Tylko dla 422 validation_failed na PUT /v1/admin/settings/seats, gdy total przekracza twardy sufit węzła. Pole stoi na poziomie problem+json, obok errors[{ field: total, code: max, message }]; tablica errors zostaje w dotychczasowym kształcie. Ta sama liczba co AdminSettings.seats.max.' }
+        max: { type: integer, minimum: 0, description: 'Zmiana addytywna. Tylko dla 422 validation_failed na PUT /v1/admin/settings/seats, gdy total przekracza techniczną granicę pola (1000, nie limit sprzętu). Pole stoi na poziomie problem+json, obok errors[{ field: total, code: max, message }]; tablica errors zostaje w dotychczasowym kształcie. Ta sama liczba co AdminSettings.seats.max.' }
         current: { type: integer, description: 'Tylko dla instance_limit_reached: ile instancji konto ma teraz' }
         resetsAt: { type: string, format: date-time, description: 'Tylko dla aaps_limit_reached: kiedy dzienny limit się zeruje (lokalna północ konta)' }
         cause: { enum: [not_keystore, bad_password, unsupported, no_key], description: 'Tylko dla 422 aaps_key_invalid' }
@@ -2682,11 +3165,16 @@ components:
         grant:
           type: [object, 'null']
           description: 'Dostęp przyznany przez GlucareHub (admin) – plan bez płatności. Póki trwa, koniec okresu nie przestawia subskrypcji w past_due, nie ma przypomnień o płatności, a renewalRequired=false. null = brak aktywnego dostępu.'
-          required: [plan, until, grantedAt]
+          required: [plan, until, grantedAt, reason, instanceIds]
           properties:
             plan: { enum: [hosting, plus] }
             until: { type: [string, 'null'], format: date-time, description: 'null = bez daty końca' }
             grantedAt: { type: string, format: date-time }
+            reason: { enum: [tester, foundation, family, compensation, other], description: 'Powód przyznania (ten sam co w panelu admina: Tester bety, Fundacja, Rodzina i znajomi, Rekompensata, Inne). Notatka admina nie jest zwracana klientowi.' }
+            instanceIds:
+              type: [array, 'null']
+              items: { type: string, format: uuid }
+              description: 'null = grant obejmuje całą subskrypcję (wszystkie osoby). Lista = tylko wskazane instancje; pozostałe osoby tej subskrypcji pokazują zwykły stan rozliczeń.'
     Instance:
       type: object
       required: [id, subdomain, url, state, legacyHost, legacyUntil]
@@ -2749,6 +3237,14 @@ components:
               periodStart: { type: [string, 'null'], format: date-time }
               periodEnd: { type: [string, 'null'], format: date-time }
               createdAt: { type: string, format: date-time }
+              invoiceUrl:
+                type: [string, 'null']
+                format: uri
+                description: 'Strona faktury tej płatności hostowana przez Stripe (https, host stripe.com), zapisana ze zdarzenia `invoice.paid`. null = brak faktury: płatności jednorazowe (BLIK, Przelewy24) i płatności sprzed migracji 035. To link z nieodgadywalnym tokenem: front otwiera go w nowej karcie z `noopener`.'
+              invoicePdfUrl:
+                type: [string, 'null']
+                format: uri
+                description: 'Bezpośredni PDF tej faktury (https, host stripe.com), jeśli Stripe go zwrócił; inaczej null.'
     GlucoseView:
       type: object
       required: [items]
@@ -2862,6 +3358,131 @@ components:
         items: { type: array, items: { $ref: '#/components/schemas/JournalEntry' } }
         summary: { type: object, description: 'counts, carbsPerDay, insulinPerDay, activityMinutesPerDay, meals {analysed, avgRise, avgPeakAfterMin, highPeakPct, byPart[]}, activity {analysed, avgDrop, wentLow}, tags[{tag, count, avgRise}], topRises[]' }
         tags: { type: array, items: { type: string }, description: Tagi używane na tej instancji (do podpowiedzi) }
+    Medication:
+      type: object
+      required: [id, name, kind, unit, defaultDose, archived, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, maxLength: 80 }
+        kind: { enum: [insulin_rapid, insulin_long, oral, other], description: 'insulina szybka, insulina długodziałająca, doustny, inny' }
+        unit: { enum: [u, mg, ml, tab], description: 'j. (jednostki insuliny), mg, ml, tabletki' }
+        defaultDose: { type: [number, 'null'] }
+        archived: { type: boolean }
+        createdAt: { type: string, format: date-time }
+    MedicationInput:
+      type: object
+      additionalProperties: false
+      required: [name, kind, unit]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 80 }
+        kind: { enum: [insulin_rapid, insulin_long, oral, other] }
+        unit: { enum: [u, mg, ml, tab] }
+        defaultDose: { type: [number, 'null'], description: 'Dodatnia, najwyżej 2 miejsca po przecinku, nie więcej niż sufit jednostki (j. 300, mg 10000, ml 500, tabl. 100).' }
+    MedicationPatch:
+      type: object
+      additionalProperties: false
+      description: Pola jak w MedicationInput, wszystkie opcjonalne, plus `archived` (true = archiwizacja, false = przywrócenie).
+      properties:
+        name: { type: string, minLength: 1, maxLength: 80 }
+        kind: { enum: [insulin_rapid, insulin_long, oral, other] }
+        unit: { enum: [u, mg, ml, tab] }
+        defaultDose: { type: [number, 'null'] }
+        archived: { type: boolean }
+    IntakeInput:
+      type: object
+      additionalProperties: false
+      required: [medicationId]
+      properties:
+        medicationId: { type: string, format: uuid }
+        at: { type: string, format: date-time, description: 'Brak = teraz. Nie dalej niż 5 minut w przód, nie starszy niż 3 lata.' }
+        dose: { type: number, description: 'Brak = dawka domyślna leku (bez niej 422).' }
+        note: { type: [string, 'null'], maxLength: 200 }
+    IntakePatch:
+      type: object
+      additionalProperties: false
+      properties:
+        at: { type: string, format: date-time }
+        dose: { type: number }
+        note: { type: [string, 'null'], maxLength: 200 }
+    ReadingInput:
+      type: object
+      additionalProperties: false
+      required: [type, value]
+      properties:
+        type: { enum: [glucose, weight, blood_pressure, ketones, temperature] }
+        at: { type: string, format: date-time, description: 'Brak = teraz. Nie dalej niż 5 minut w przód, nie starszy niż 3 lata.' }
+        value: { type: number, description: 'Glukoza (mg/dL albo mmol/L wg `unit`), masa (kg), ciśnienie skurczowe (mmHg), ketony (mmol/L), temperatura (°C).' }
+        value2: { type: [number, 'null'], description: 'Tylko ciśnienie: rozkurczowe (mmHg), wymagane dla blood_pressure.' }
+        unit: { type: string, description: 'Tylko glukoza: `mg/dl` albo `mmol` (brak = jednostki instancji). Pozostałe typy mają stałą jednostkę (kg, mmhg, mmol/l, c).' }
+        note: { type: [string, 'null'], maxLength: 200 }
+    ReadingPatch:
+      type: object
+      additionalProperties: false
+      description: Typ pomiaru się nie zmienia; zakresy jak przy zapisie.
+      properties:
+        at: { type: string, format: date-time }
+        value: { type: number }
+        value2: { type: [number, 'null'] }
+        unit: { type: string }
+        note: { type: [string, 'null'], maxLength: 200 }
+    MedsIntakeItem:
+      type: object
+      required: [id, source, kind, at, medicationId, medication, dose, unit]
+      properties:
+        id: { type: string, format: uuid }
+        source: { enum: [meds] }
+        kind: { enum: [intake] }
+        at: { type: string, format: date-time }
+        medicationId: { type: string, format: uuid }
+        medication: { type: object, required: [name, kind, unit], properties: { name: { type: string }, kind: { enum: [insulin_rapid, insulin_long, oral, other] }, unit: { enum: [u, mg, ml, tab] } } }
+        dose: { type: number }
+        unit: { enum: [u, mg, ml, tab] }
+        note: { type: [string, 'null'] }
+    MedsReadingItem:
+      type: object
+      required: [id, source, kind, type, at, value, unit, valueMgdl]
+      properties:
+        id: { type: string, format: uuid }
+        source: { enum: [meds] }
+        kind: { enum: [reading] }
+        type: { enum: [glucose, weight, blood_pressure, ketones, temperature] }
+        at: { type: string, format: date-time }
+        value: { type: number }
+        value2: { type: [number, 'null'] }
+        unit: { enum: [mg/dl, mmol, kg, mmhg, mmol/l, c] }
+        valueMgdl: { type: [number, 'null'], description: 'Tylko glukoza: wartość w mg/dL (dla mmol/L przeliczona raz, 1 miejsce po przecinku, stała 18,016); zapisana wartość nie jest zaokrąglana.' }
+        note: { type: [string, 'null'] }
+    MedsHba1cItem:
+      type: object
+      required: [id, source, kind, at, value]
+      description: 'HbA1c z Dziennika (`journal_entries.kind=hba1c`), w tym API tylko do odczytu; `id` to id wpisu dziennika (zmiana i usunięcie przez /v1/me/journal).'
+      properties:
+        id: { type: string, format: uuid }
+        source: { enum: [journal] }
+        kind: { enum: [hba1c] }
+        at: { type: string, format: date-time }
+        value: { type: number, description: 'HbA1c w %' }
+        note: { type: [string, 'null'] }
+    MedsView:
+      type: object
+      required: [subscriptionId, units, timeZone, from, to, medications, lastIntakes, items, truncated]
+      properties:
+        subscriptionId: { type: string, format: uuid }
+        subdomain: { type: [string, 'null'] }
+        units: { enum: [mg/dl, mmol], description: 'Jednostki glukozy instancji (domyślne dla nowych pomiarów glukozy i do wyświetlania).' }
+        timeZone: { type: string, description: 'Strefa osoby (IANA); czasy w API są w UTC.' }
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        medications: { type: array, items: { $ref: '#/components/schemas/Medication' } }
+        lastIntakes: { type: object, additionalProperties: { type: string, format: date-time }, description: 'Id leku → czas ostatniego przyjęcia (cała historia).' }
+        items:
+          type: array
+          items:
+            oneOf:
+              - { $ref: '#/components/schemas/MedsIntakeItem' }
+              - { $ref: '#/components/schemas/MedsReadingItem' }
+              - { $ref: '#/components/schemas/MedsHba1cItem' }
+        truncated: { type: boolean, description: 'true, gdy w zakresie jest więcej niż 1000 wpisów (zawężenie zakresu albo filtra).' }
     PeriodStats:
       type: object
       properties:
@@ -3012,10 +3633,11 @@ components:
         links: { type: array, items: { $ref: '#/components/schemas/ShareLink' } }
         others:
           type: object
-          required: [telegram, school]
+          required: [telegram, school, ice]
           properties:
             telegram: { type: array, items: { type: object, properties: { name: { type: string }, enabled: { type: boolean } } } }
             school: { type: array, items: { type: object, properties: { subscriptionId: { type: string }, subdomain: { type: string }, expiresAt: { type: string, format: date-time }, viewedAt: { type: [string, 'null'], format: date-time } } } }
+            ice: { type: array, description: 'aktywne linki awaryjne Karty ICE (tylko status, bez treści karty)', items: { type: object, properties: { subscriptionId: { type: string }, subdomain: { type: string }, createdAt: { type: [string, 'null'], format: date-time }, viewedAt: { type: [string, 'null'], format: date-time } } } }
         maxLinks: { type: integer }
     SharedView:
       type: object
@@ -3072,6 +3694,80 @@ components:
             createdAt: { type: [string, 'null'], format: date-time }
             viewedAt: { type: [string, 'null'], format: date-time, description: ostatnie otwarcie przez nauczycielkę }
             expiresAt: { type: string, format: date-time, description: 'od tej chwili link daje 404 (SCHOOL_LINK_TTL_DAYS); zostaje w odpowiedzi, by rodzic widział, że trzeba utworzyć nowy' }
+    IcePublicFields:
+      type: object
+      additionalProperties: false
+      required: [name, birthDate, diabetesType, helps, equipment, allergies, medications, doctor, contacts, notes]
+      description: 'Przełącznik „pokazuj na publicznej karcie” dla każdej grupy pól. `doctor` = imię i telefon lekarza razem.'
+      properties:
+        name: { type: boolean }
+        birthDate: { type: boolean }
+        diabetesType: { type: boolean }
+        helps: { type: boolean }
+        equipment: { type: boolean }
+        allergies: { type: boolean }
+        medications: { type: boolean }
+        doctor: { type: boolean }
+        contacts: { type: boolean }
+        notes: { type: boolean }
+    IceCardInput:
+      type: object
+      additionalProperties: false
+      required: [fullName, birthDate, diabetesType, helps, equipment, allergies, medications, doctorName, doctorPhone, contacts, notes, lang]
+      properties:
+        fullName: { type: string, minLength: 1, maxLength: 80, description: 'Imię i nazwisko na karcie (po przycięciu białych znaków niepuste). Domyślnie z profilu osoby, edytowalne.' }
+        birthDate: { type: [string, 'null'], format: date, description: 'Opcjonalna; od 1900-01-01 do jutra (UTC).' }
+        diabetesType: { enum: [type1, type2, other, unspecified] }
+        helps: { type: string, maxLength: 1000, description: 'Co pomaga (np. postępowanie przy niskim cukrze, gdzie jest glukagon). Zwykły tekst.' }
+        equipment: { type: string, maxLength: 300, description: 'Pompa, CGM.' }
+        allergies: { type: string, maxLength: 300 }
+        medications: { type: string, maxLength: 500, description: 'Ważne leki, zwykły tekst.' }
+        doctorName: { type: string, maxLength: 80 }
+        doctorPhone: { type: string, maxLength: 30, description: 'Pusty albo telefon (cyfry, opcjonalny + na początku, spacje i myślniki przy wpisie); w odpowiedzi znormalizowany (6 do 15 cyfr).' }
+        contacts: { type: array, maxItems: 5, items: { type: object, additionalProperties: false, required: [name, relation, phone], properties: { name: { type: string, minLength: 1, maxLength: 60 }, relation: { type: string, maxLength: 40 }, phone: { type: string, maxLength: 30, description: 'Cyfry, opcjonalny + na początku, spacje i myślniki przy wpisie; w odpowiedzi znormalizowany (6 do 15 cyfr).' } } } }
+        notes: { type: string, maxLength: 500 }
+        lang: { enum: [pl, en], description: 'Język karty w widoku publicznym.' }
+        publicFields: { $ref: '#/components/schemas/IcePublicFields' }
+    IcePublicCard:
+      type: object
+      required: [lang, name, birthDate, diabetesType, helps, equipment, allergies, medications, doctor, contacts, notes, updatedAt]
+      properties:
+        lang: { enum: [pl, en] }
+        name: { type: [string, 'null'] }
+        birthDate: { type: [string, 'null'], format: date }
+        diabetesType: { type: [string, 'null'], enum: [type1, type2, other, null], description: 'null także dla „nie podano”' }
+        helps: { type: [string, 'null'] }
+        equipment: { type: [string, 'null'] }
+        allergies: { type: [string, 'null'] }
+        medications: { type: [string, 'null'] }
+        doctor: { type: [object, 'null'], required: [name, phone], properties: { name: { type: string }, phone: { type: string } } }
+        contacts: { type: array, items: { type: object, required: [name, relation, phone], properties: { name: { type: string }, relation: { type: string }, phone: { type: string, description: znormalizowany } } } }
+        notes: { type: [string, 'null'] }
+        updatedAt: { type: string, format: date-time }
+    IceCard:
+      type: object
+      required: [subscriptionId, instanceId, subdomain, card, saved, link, preview]
+      properties:
+        subscriptionId: { type: string, format: uuid }
+        instanceId: { type: string, format: uuid }
+        subdomain: { type: string }
+        card:
+          allOf:
+            - { $ref: '#/components/schemas/IceCardInput' }
+            - { type: object, required: [publicFields] }
+        saved: { type: boolean }
+        link:
+          type: [object, 'null']
+          required: [url, createdAt, lastViewedAt, viewCount, active]
+          properties:
+            url: { type: string, format: uri }
+            createdAt: { type: [string, 'null'], format: date-time }
+            lastViewedAt: { type: [string, 'null'], format: date-time, description: ostatnie otwarcie linku }
+            viewCount: { type: integer, minimum: 0, description: 'liczba otwarć od utworzenia linku (bez IP i user-agenta)' }
+            active: { type: boolean, description: 'czy adres odpowiada obcej osobie; false, gdy konto czeka na usunięcie (po okresie przechowywania): link można wtedy tylko wyłączyć, a po odnowieniu planu w oknie ostrzeżenia działa znowu' }
+        preview:
+          description: 'to, co zobaczy obca osoba po linku (ta sama projekcja co widok publiczny); null przed pierwszym zapisem'
+          oneOf: [{ $ref: '#/components/schemas/IcePublicCard' }, { type: 'null' }]
     AdminPlanPatch:
       type: object
       additionalProperties: false
@@ -3135,6 +3831,116 @@ components:
         active: { type: boolean }
         note: { type: [string, 'null'] }
         createdAt: { type: string, format: date-time }
+    ModeInput:
+      type: object
+      additionalProperties: false
+      required: [name, kind]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 40, description: 'litery, cyfry, spacja i znaki _ . , + / ( ) - (bez HTML); unikalna na osobę bez względu na wielkość liter' }
+        kind: { enum: [day, illness, activity] }
+        lowThreshold: { type: [integer, 'null'], minimum: 60, maximum: 120, description: 'próg „niski cukier”, mg/dL; efektywnie max(ustawienie osoby, tryb); null = bez zmiany' }
+        highThreshold: { type: [integer, 'null'], minimum: 140, maximum: 350, description: 'próg „wysoki cukier”, mg/dL; null = bez zmiany' }
+        snoozeMin: { type: [integer, 'null'], minimum: 5, maximum: 30, description: 'drzemka alarmów low i high w minutach; null = bez zmiany (15)' }
+    Mode:
+      type: object
+      additionalProperties: false
+      required: [id, name, kind, lowThreshold, highThreshold, snoozeMin, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        kind: { enum: [day, illness, activity] }
+        lowThreshold: { type: [integer, 'null'] }
+        highThreshold: { type: [integer, 'null'] }
+        snoozeMin: { type: [integer, 'null'] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    ModeActivate:
+      type: object
+      additionalProperties: false
+      properties:
+        durationMin: { type: integer, minimum: 5, maximum: 10080, description: 'minuty od teraz' }
+        endsAt: { type: string, format: date-time, description: 'koniec trybu: od +5 min do +7 dni od teraz' }
+    ModeActivation:
+      type: object
+      additionalProperties: false
+      required: [id, modeId, name, kind, lowThreshold, highThreshold, snoozeMin, startedAt, endsAt, openEnded, startedBy, effective]
+      description: Trwająca aktywacja. Wartości i nazwa to migawka z chwili włączenia; `effective` to progi, które silnik alarmów stosuje teraz (po nałożeniu na ustawienia osoby).
+      properties:
+        id: { type: string, format: uuid }
+        modeId: { type: [string, 'null'], format: uuid, description: 'null po usunięciu trybu (aktywacja kończy się wtedy od razu, więc tu zwykle jest id)' }
+        name: { type: string }
+        kind: { enum: [day, illness, activity] }
+        lowThreshold: { type: [integer, 'null'] }
+        highThreshold: { type: [integer, 'null'] }
+        snoozeMin: { type: [integer, 'null'] }
+        startedAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+        openEnded: { type: boolean, description: 'bez jawnego końca: serwer dał maksimum 7 dni' }
+        startedBy: { type: string, description: 'źródło włączenia (panel)' }
+        effective: { type: object, additionalProperties: false, required: [low, high, snoozeMin], properties: { low: { type: integer }, high: { type: integer }, snoozeMin: { type: integer } } }
+    ModeHistoryItem:
+      type: object
+      additionalProperties: false
+      required: [id, name, kind, lowThreshold, highThreshold, snoozeMin, startedAt, endsAt, openEnded, startedBy, endedAt, endedReason]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        kind: { enum: [day, illness, activity] }
+        lowThreshold: { type: [integer, 'null'] }
+        highThreshold: { type: [integer, 'null'] }
+        snoozeMin: { type: [integer, 'null'] }
+        startedAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+        openEnded: { type: boolean }
+        startedBy: { type: string }
+        endedAt: { type: string, format: date-time }
+        endedReason: { enum: [manual, expired, replaced, deleted, entitlement] }
+    Modes:
+      type: object
+      additionalProperties: false
+      required: [subscriptionId, instanceId, subdomain, timeZone, units, bounds, base, presets, modes, active, history]
+      properties:
+        subscriptionId: { type: string, format: uuid }
+        instanceId: { type: string, format: uuid }
+        subdomain: { type: string }
+        timeZone: { type: string }
+        units: { enum: [mg/dl, mmol] }
+        bounds:
+          type: object
+          additionalProperties: false
+          required: [low, high, snoozeMin, nameMax, maxModes, minDurationMin, maxDurationMin, defaultSnoozeMin]
+          properties:
+            low: { type: object, additionalProperties: false, required: [min, max], properties: { min: { type: integer }, max: { type: integer } } }
+            high: { type: object, additionalProperties: false, required: [min, max], properties: { min: { type: integer }, max: { type: integer } } }
+            snoozeMin: { type: object, additionalProperties: false, required: [min, max], properties: { min: { type: integer }, max: { type: integer } } }
+            nameMax: { type: integer }
+            maxModes: { type: integer }
+            minDurationMin: { type: integer }
+            maxDurationMin: { type: integer }
+            defaultSnoozeMin: { type: integer }
+        base:
+          type: object
+          additionalProperties: false
+          required: [low, high]
+          description: ustawienia osoby z Powiadomień (tryb nakłada na nie progi; wyłączony alarm zostaje wyłączony)
+          properties:
+            low: { type: object, additionalProperties: false, required: [threshold, enabled], properties: { threshold: { type: integer }, enabled: { type: boolean } } }
+            high: { type: object, additionalProperties: false, required: [threshold, enabled], properties: { threshold: { type: integer }, enabled: { type: boolean } } }
+        presets:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [key, kind, lowThreshold, highThreshold, snoozeMin]
+            properties:
+              key: { enum: [sport, illness, night] }
+              kind: { enum: [day, illness, activity] }
+              lowThreshold: { type: [integer, 'null'] }
+              highThreshold: { type: [integer, 'null'] }
+              snoozeMin: { type: [integer, 'null'] }
+        modes: { type: array, items: { $ref: '#/components/schemas/Mode' } }
+        active: { oneOf: [{ $ref: '#/components/schemas/ModeActivation' }, { type: 'null' }] }
+        history: { type: array, items: { $ref: '#/components/schemas/ModeHistoryItem' } }
     AlertRecipient:
       type: object
       required: [id, name, enabled, createdAt]
@@ -3641,8 +4447,15 @@ components:
       properties:
         seats:
           type: object
-          required: [total, taken, waitlist, max]
-          properties: { total: { type: integer }, taken: { type: integer }, waitlist: { type: integer }, max: { type: integer, minimum: 0, description: 'Twardy sufit węzła: min(budżet pamięci, MAX_INSTANCES). Liczba całkowita >= 0. Wiersz beta_seats może obniżyć seats.total, nie może go podnieść ponad max.' } }
+          required: [total, taken, waitlist, max, memoryBudget, frozen, version]
+          properties:
+            total: { type: integer, minimum: 0, description: 'Efektywny limit miejsc: ustawienie z panelu, a bez niego wartość startowa z konfiguracji min(budżet pamięci, MAX_INSTANCES). 0 przy zamrożeniu (frozen).' }
+            taken: { type: integer, minimum: 0, description: 'Zajęte miejsca: instancje tego węzła w stanie provisioning, running albo stopped (to INSTANCJE, nie konta: jedno konto może mieć kilka).' }
+            waitlist: { type: integer, minimum: 0 }
+            max: { type: integer, minimum: 0, description: 'Techniczna górna granica pola total w PUT (1000, ochrona przed literówką). To NIE jest limit sprzętu: wcześniej pole niosło sufit sprzętowy min(budżet pamięci, MAX_INSTANCES), teraz ten sufit zastępuje ustawienie z panelu (dodane addytywnie memoryBudget).' }
+            memoryBudget: { type: integer, minimum: 0, description: 'Ile instancji mieści budżet pamięci węzła: floor((NODE_MEMORY_MB − NODE_RESERVE_MB) / INSTANCE_MEM_LIMIT_MB). Podpowiedź, nie sufit: total może być wyższe, ale panel ostrzega.' }
+            frozen: { type: boolean, description: 'true, gdy w konfiguracji serwera MAX_INSTANCES=0 (zamrożenie nowych instancji). Wtedy total=0, a zapis z panelu nie ma skutku do czasu zdjęcia zamrożenia.' }
+            version: { type: integer, minimum: 0, description: 'Wersja zapisu z panelu (0 = nigdy nie zapisywano). Do przekazania w PUT dla kontroli współbieżnej edycji.' }
         prices:
           type: array
           items:
@@ -3740,9 +4553,10 @@ components:
             fileDays: { type: integer, minimum: 1, maximum: 90 }
             dataAfterSuspendDays: { type: integer, minimum: 30, maximum: 90 }
         accounts: { type: integer, minimum: 0, maximum: 1000000, description: 'Powyżej 1000000 → 422 validation_failed, errors[].field=accounts, code=max.' }
+        seats: { type: integer, minimum: 0, maximum: 1000, description: 'Liczba miejsc w becie do oceny pamięci (blok memory). Pominięte = aktualny efektywny limit miejsc. Powyżej 1000 → 422 validation_failed, errors[].field=seats, code=max.' }
     AdminLimitsPreview:
       type: object
-      required: [assumptions, disk, builders, dataAfterSuspend, impacted]
+      required: [assumptions, disk, builders, dataAfterSuspend, memory, impacted]
       properties:
         assumptions:
           type: object
@@ -3794,6 +4608,18 @@ components:
           properties:
             currentMb: { type: number }
             worstCaseMb: { type: number }
+        memory:
+          type: object
+          description: 'Pamięć węzła przy pełnych miejscach w becie. Liczone z limitów pamięci kontenerów (nie z pomiaru zużycia). Nie wchodzi do statusu zapisu limitów APK: zmiana limitów nie zmienia pamięci.'
+          required: [seats, instancesNow, perInstanceMb, usedMb, worstCaseMb, budgetMb, status]
+          properties:
+            seats: { type: integer, minimum: 0, description: 'Miejsca użyte w obliczeniu: pole seats z żądania albo aktualny efektywny limit.' }
+            instancesNow: { type: integer, minimum: 0, description: 'Zajęte teraz miejsca (instancje).' }
+            perInstanceMb: { type: integer, minimum: 1, description: 'INSTANCE_MEM_LIMIT_MB: limit pamięci jednego kontenera instancji.' }
+            usedMb: { type: number, description: 'instancesNow × perInstanceMb.' }
+            worstCaseMb: { type: number, description: 'seats × perInstanceMb: pamięć przy pełnych miejscach.' }
+            budgetMb: { type: number, minimum: 0, description: 'NODE_MEMORY_MB − NODE_RESERVE_MB (nigdy ujemny).' }
+            status: { enum: [ok, warn, over], description: 'ok poniżej 70% budżetu, warn od 70% do 100% włącznie, over powyżej 100%.' }
         impacted:
           type: object
           required: [accountsOverNewLimits, byLimit]
@@ -4185,3 +5011,77 @@ components:
           description: Zawsze sześć elementów, w kolejności postgres, mongo, config, local_disk, google_drive, restore_test.
           items: { $ref: '#/components/schemas/HostBackupComponent' }
         disasterRecovery: { $ref: '#/components/schemas/HostBackupDisasterRecovery' }
+
+    # ---- Pierwsze kroki (lista startowa konta) ----
+    OnboardingStep:
+      type: object
+      additionalProperties: false
+      required: [key, optional, state, people, next, channels, thresholdMin, recipients, pendingInvite, installed]
+      description: Jeden krok listy. Pola, które nie dotyczą danego kroku, są null.
+      properties:
+        key: { type: string, enum: [person, source, no_data_alarm, second_caregiver, app] }
+        optional: { type: boolean, description: 'true dla second_caregiver i app: można je pominąć i nie blokują stanu „wszystko gotowe”' }
+        state: { type: string, enum: [done, todo, skipped] }
+        people:
+          description: 'source i no_data_alarm: ile osób konta (z ekranem w planie) ma ten krok; reszta null'
+          anyOf:
+            - { type: 'null' }
+            - { type: object, additionalProperties: false, required: [done, total], properties: { done: { type: integer, minimum: 0 }, total: { type: integer, minimum: 0 } } }
+        next:
+          description: 'Pierwsza osoba, której brakuje (deep link z kontekstem). source: dodatkowo stan źródła tej osoby'
+          anyOf:
+            - { type: 'null' }
+            - type: object
+              additionalProperties: false
+              required: [subscriptionId, subdomain, source]
+              properties:
+                subscriptionId: { type: string, format: uuid }
+                subdomain: { type: string }
+                source:
+                  anyOf:
+                    - { type: 'null' }
+                    - type: object
+                      additionalProperties: false
+                      required: [configured, health, errorCode]
+                      properties:
+                        configured: { type: boolean }
+                        health: { type: string, enum: [ok, stale, waiting, error] }
+                        errorCode: { type: [string, 'null'] }
+        channels:
+          description: 'no_data_alarm: kanały, którymi alarm naprawdę dotrze (e-mail konta; Telegram tylko z co najmniej jednym włączonym odbiorcą); reszta null'
+          anyOf:
+            - { type: 'null' }
+            - { type: object, additionalProperties: false, required: [email, telegram], properties: { email: { type: boolean }, telegram: { type: boolean } } }
+        thresholdMin: { type: [integer, 'null'], minimum: 1, description: 'no_data_alarm: próg w minutach bez odczytu (osoby, której brakuje, albo pierwszej osoby); reszta null' }
+        recipients: { type: [integer, 'null'], minimum: 0, description: 'second_caregiver: liczba włączonych odbiorców konta na Telegramie' }
+        pendingInvite: { type: [boolean, 'null'], description: 'second_caregiver: istnieje ważne, jeszcze nieużyte zaproszenie (kod łączenia Telegrama)' }
+        installed: { type: [boolean, 'null'], description: 'app: przeglądarka zgłosiła tryb standalone' }
+    Onboarding:
+      type: object
+      additionalProperties: false
+      required: [visible, dismissedAt, completedAt, doneSeenAt, allDone, done, total, telegramAvailable, steps]
+      properties:
+        visible: { type: boolean, description: 'czy pigułka z postępem ma być w menu (false po ukryciu listy albo 3 dni po pierwszym „wszystko gotowe”)' }
+        dismissedAt: { type: [string, 'null'], format: date-time }
+        completedAt: { type: [string, 'null'], format: date-time, description: pierwszy odczyt stanu „wszystko gotowe” }
+        doneSeenAt: { type: [string, 'null'], format: date-time, description: 'właściciel potwierdził jednorazowy komunikat „wszystko gotowe” (potem front go nie pokazuje; przywrócenie listy czyści)' }
+        allDone: { type: boolean }
+        done: { type: integer, minimum: 0, description: kroki ukończone }
+        total: { type: integer, minimum: 1, description: wszystkie widoczne kroki }
+        telegramAvailable: { type: boolean }
+        steps: { type: array, items: { $ref: '#/components/schemas/OnboardingStep' } }
+    OnboardingInput:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        dismissed: { type: boolean, description: 'true = ukryj listę, false = pokaż ją znowu (czyści completedAt)' }
+        skip:
+          type: object
+          additionalProperties: false
+          required: [step, skipped]
+          properties:
+            step: { type: string, enum: [second_caregiver, app] }
+            skipped: { type: boolean }
+        appInstalled: { type: boolean, const: true, description: przeglądarka otworzyła aplikację w trybie standalone }
+        doneSeen: { type: boolean, const: true, description: 'komunikat „wszystko gotowe” został pokazany i potwierdzony (jednorazowo)' }
