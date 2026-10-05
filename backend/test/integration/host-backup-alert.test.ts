@@ -92,7 +92,7 @@ describe('alarm backupów hosta w schedulerze', () => {
     expect(bad.errors.join('')).not.toContain(manifestPath);
   });
 
-  it('stale albo nieudany test odtwarzania: jeden mail na 24 h, stan w bazie, bez treści błędów i ścieżek', async () => {
+  it('stale albo nieudany test odtworzenia: jeden mail na 24 h, stan w bazie, bez treści błędów i ścieżek', async () => {
     const { manifestPath } = await boot(true);
     await addAccount('admin', 'ops@example.test');
     await addAccount('admin', 'deleted@example.test', true);
@@ -107,7 +107,7 @@ describe('alarm backupów hosta w schedulerze', () => {
     expect(mails()[0]!.to).toBe('ops@example.test');
     const rendered = renderMail(mails()[0]!);
     expect(rendered.text).toMatch(/nieaktualna/);
-    expect(rendered.text).toMatch(/odtwarzania/);
+    expect(rendered.text).toMatch(/odtworzenia/);
     const blob = JSON.stringify(mails()) + rendered.text + rendered.html;
     expect(blob).not.toContain(marker);
     expect(blob).not.toContain(manifestPath);
@@ -158,7 +158,7 @@ describe('alarm backupów hosta w schedulerze', () => {
     expect(warns).toHaveLength(1);
   });
 
-  it('sam unverified nie alarmuje; sam nieudany test odtwarzania alarmuje raz', async () => {
+  it('sam unverified nie alarmuje; sam nieudany test odtworzenia alarmuje raz', async () => {
     const { manifestPath } = await boot(true);
     await addAccount('admin', 'ops@example.test');
     const quiet = await runSchedulerTick(h!.ctx);
@@ -172,7 +172,7 @@ describe('alarm backupów hosta w schedulerze', () => {
     const failed = await runSchedulerTick(h!.ctx);
     expect(failed.hostBackup).toMatchObject({ reason: 'sent', sent: 1 });
     const text = renderMail(mails()[0]!).text;
-    expect(text).toMatch(/odtwarzania/);
+    expect(text).toMatch(/odtworzenia/);
     expect(text).not.toMatch(/nieaktualna/);
     expect(text).not.toContain(marker);
     expect(text).not.toContain('unverified');
@@ -227,7 +227,7 @@ describe('alarm backupów hosta w schedulerze', () => {
     h!.clock.advance(HOST_BACKUP_CHECK_MS);
     expect((await runSchedulerTick(h!.ctx)).hostBackup).toMatchObject({ reason: 'sent', sent: 1 });
     expect(mails()).toHaveLength(2);
-    expect(renderMail(mails()[1]!).text).toMatch(/odtwarzania/);
+    expect(renderMail(mails()[1]!).text).toMatch(/odtworzenia/);
     expect((await lastState()).lastCodes).toEqual(['offsite_auth_expired', 'restore_drill_failed']);
 
     // 5) everything recovered: the list is cleared, so the same code is "new" when it comes back
@@ -240,6 +240,36 @@ describe('alarm backupów hosta w schedulerze', () => {
     expect((await runSchedulerTick(h!.ctx)).hostBackup).toMatchObject({ reason: 'sent', sent: 1 });
     expect(mails()).toHaveLength(3);
     expect(JSON.stringify(mails())).not.toContain(marker);
+  });
+
+  it('quota: up to 94% is a warning without a mail; from 95% it is critical and mails once (the same code again waits out the 24 h gap)', async () => {
+    const { manifestPath } = await boot(true);
+    const quota = (used: number) => manifest({
+      components: healthy(),
+      offsite: { kind: 'rclone', last_attempt_utc: T0, quota_used_bytes: used, quota_total_bytes: 100 },
+    });
+    const tick = async (used: number) => {
+      writeFileSync(manifestPath, JSON.stringify(quota(used)));
+      h!.clock.advance(HOST_BACKUP_CHECK_MS);
+      return (await runSchedulerTick(h!.ctx)).hostBackup;
+    };
+    for (const used of [80, 81, 94]) {
+      expect(await tick(used), `${used}%`).toMatchObject({ reason: 'fresh', sent: 0 });
+    }
+    expect(mails()).toEqual([]);
+    expect(await tick(95)).toMatchObject({ reason: 'sent', sent: 1 });
+    expect(mails()).toHaveLength(1);
+    expect(mails()[0]!.payload).toMatchObject({ stale: false, restoreFailed: false, codes: ['offsite_quota'] });
+    const text = renderMail(mails()[0]!).text;
+    expect(text).toMatch(/prawie pełny albo pełny/);
+    expect(text).not.toMatch(/nieaktualna/);
+    expect((await lastState()).lastCodes).toEqual(['offsite_quota']);
+    // still critical (100%): the same code, so no second mail inside the 24 h gap
+    expect(await tick(100)).toMatchObject({ reason: 'cooldown', sent: 0 });
+    expect(mails()).toHaveLength(1);
+    // back under 95%: the list is cleared, so the code is new when it returns
+    expect(await tick(90)).toMatchObject({ reason: 'fresh', sent: 0 });
+    expect((await lastState()).lastCodes).toEqual([]);
   });
 
   it('stan sprzed zmiany (bez lastCodes): nowy kod nie omija odstępu, ale lista zapisuje się przy sprawdzeniu', async () => {

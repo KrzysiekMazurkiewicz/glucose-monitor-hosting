@@ -19,6 +19,8 @@ import {
   isHostBackupStale,
   isIsoUtc,
   googleDriveNotConfigured,
+  backupStatus,
+  legacyOffsite,
   mapBackup,
   mapComponents,
   mapDrills,
@@ -137,7 +139,8 @@ describe('manifest QNAP (Ajv ← openapi)', () => {
     expect(driveOk).toMatchObject({ created_at: T0, status: 'ok', kind: 'daily' });
     expect(driveOk.targets.map((t) => t.status)).toEqual(['ok', 'ok']);
     const missing = mapBackup(entry({ size_bytes: null, targets: { external_disk: 'ok', offsite: 'missing' } }) as never, true);
-    expect(missing.status).toBe('partial');
+    // the off-device copy is not connected (`unverified`): the copy is on the disk, so it is ok, not partial
+    expect(missing.status).toBe('ok');
     expect(missing.size_bytes).toBeNull();
     expect(missing.targets.find((t) => t.name === 'offsite')).toEqual({ name: 'offsite', status: 'unverified', error: null });
     const broken = mapBackup(entry({ targets: { external_disk: 'error', offsite: 'error' }, error: 'x /share/secret.gpg' }) as never, false);
@@ -288,6 +291,44 @@ describe('disasterRecovery z manifestu', () => {
     const outside = mapBackup(entry({ targets: { external_disk: 'ok' } }) as never, false);
     expect(outside.targets.map((t) => t.name)).toEqual(['external_disk']);
     expect(outside.status).toBe('ok');
+  });
+
+  it('status of a copy: an unverified target is neutral; partial only when a configured off-device copy is missing or failed', () => {
+    const t = (name: 'external_disk' | 'offsite', status: 'ok' | 'missing' | 'error' | 'unverified') => ({ name, status, error: null });
+    // disk only, nothing connected off the device
+    expect(backupStatus([t('external_disk', 'ok'), t('offsite', 'unverified')])).toBe('ok');
+    expect(backupStatus([t('external_disk', 'ok')])).toBe('ok');
+    // a configured off-device copy
+    expect(backupStatus([t('external_disk', 'ok'), t('offsite', 'ok')])).toBe('ok');
+    expect(backupStatus([t('external_disk', 'ok'), t('offsite', 'missing')])).toBe('partial');
+    expect(backupStatus([t('external_disk', 'ok'), t('offsite', 'error')])).toBe('partial');
+    expect(backupStatus([t('external_disk', 'error'), t('offsite', 'ok')])).toBe('partial');
+    // nothing good: an unverified target does not rescue it
+    expect(backupStatus([t('external_disk', 'error'), t('offsite', 'unverified')])).toBe('error');
+    expect(backupStatus([t('external_disk', 'missing'), t('offsite', 'unverified')])).toBe('error');
+    expect(backupStatus([t('external_disk', 'error'), t('offsite', 'error')])).toBe('error');
+    expect(backupStatus([t('offsite', 'unverified')])).toBe('error');
+    expect(backupStatus([])).toBe('error');
+    // through the mapper: `missing` becomes `unverified` only while the off-device copy is not configured
+    const diskOnly = entry({ targets: { external_disk: 'ok', offsite: 'missing' } }) as never;
+    expect(mapBackup(diskOnly, true)).toMatchObject({ status: 'ok' });
+    expect(mapBackup(diskOnly, false)).toMatchObject({ status: 'partial' });
+    expect(mapBackup(entry({ targets: { external_disk: 'ok', google_drive: 'missing' } }) as never, true)).toMatchObject({ status: 'ok' });
+  });
+
+  it('an older container has no offsite object: the store is named from the legacy google_drive key, every other field null', () => {
+    const named = { kind: 'rclone', label: 'Google Drive', snapshots: null, last_attempt_utc: null, last_duration_s: null, quota_used_bytes: null, quota_total_bytes: null, quota_trashed_bytes: null, repo_bytes: null, failure_class: null, retention: null };
+    expect(legacyOffsite({ storage: { external_disk: 'ok', google_drive: 'not_configured' } })).toEqual(named);
+    expect(legacyOffsite({ storage: { google_drive: 'ok' } })).toEqual(named);
+    expect(legacyOffsite({ components: { google_drive: { status: 'disabled', last_ok_utc: null, detail: null } } })).toEqual(named);
+    expect(legacyOffsite({ storage: { google_drive: 'error' }, components: { postgres: {} } })).toEqual(named);
+    // no legacy key (a new container, a skeleton, garbage): nothing to name
+    for (const m of [
+      {}, { storage: null }, { storage: { external_disk: 'ok', offsite: 'not_configured' } }, { components: { offsite: { status: 'ok' } } },
+      { storage: { google_drive: 'nonsense' } }, { storage: 'x', components: 5 }, { components: { google_drive: 'x' } }, { components: [{ google_drive: {} }] },
+    ]) expect(legacyOffsite(m as never), JSON.stringify(m)).toBeNull();
+    // the stand-in is a valid panel answer
+    expect(hostBackupPanelAccepts(panelOf({ offsite: legacyOffsite({ storage: { google_drive: 'ok' } }) }))).toBe(true);
   });
 
   it('gotowość wymaga testu odtworzenia z kopii poza urządzeniem (fail closed)', () => {
@@ -489,13 +530,14 @@ describe('mail alarmu nie niesie błędów ani ścieżek', () => {
     });
     expect(r.subject).toMatch(/kopii zapasowej|kopia zapasowa/i);
     expect(r.text).toMatch(/nieaktualna/);
-    expect(r.text).toMatch(/odtwarzania/);
+    expect(r.text).toMatch(/odtworzenia/);
     expect(r.text).not.toContain(marker);
     expect(r.text).not.toContain('/etc/passwd');
     expect(r.text).not.toContain('/share');
     const onlyRestore = renderMail({ template: 'host_backup_alert', payload: { locale: 'pl', stale: false, restoreFailed: true } });
     expect(onlyRestore.text).not.toMatch(/nieaktualna/);
-    expect(onlyRestore.text).toMatch(/odtwarzania/);
+    expect(onlyRestore.text).toMatch(/odtworzenia/);
+    expect(onlyRestore.text).not.toMatch(/odtwarzani/);
   });
   it('kody alertów krytycznych: zdania ze stałego słownika PL/EN, obce wartości są ignorowane', () => {
     const marker = 'CODE_SECRET /share/x';
@@ -503,10 +545,14 @@ describe('mail alarmu nie niesie błędów ani ścieżek', () => {
     const pl = renderMail({ template: 'host_backup_alert', payload: payload('pl') });
     expect(pl.text).toMatch(/26 godzin/);
     expect(pl.text).toMatch(/wygasło/);
+    expect(pl.text).toMatch(/tryb\w* Testing, token wygasa co 7 dni/);
+    expect(pl.text).toMatch(/Publish app/);
+    expect(pl.text).toMatch(/rclone authorize/);
     expect(pl.text).toMatch(/pełny/);
     const en = renderMail({ template: 'host_backup_alert', payload: payload('en') });
     expect(en.text).toMatch(/26 hours/);
     expect(en.text).toMatch(/expired or was revoked/);
+    expect(en.text).toMatch(/every 7 days/);
     expect(en.text).toMatch(/full/);
     for (const body of [pl.text, pl.html, en.text, en.html]) {
       expect(body).not.toContain(marker);

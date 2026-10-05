@@ -66,6 +66,11 @@ export function BackupReadiness({ d, lang }: { d: HostBackupPanelDto; lang: stri
     if (c.code !== 'offsite' || c.status !== 'error' || !off?.failure_class) return null;
     return isKnownFailure(off.failure_class) ? S.failure[off.failure_class] : fill(S.failureOther, { code: off.failure_class });
   };
+  /** the words of one gap: the translation by code (`offsite_not_configured` names the store when the manifest gives its label), else the server's English message */
+  const gapText = (g: { code: string; message: string }): string => {
+    if (g.code === 'offsite_not_configured' && off?.label) return fill(S.offsiteNotConnected, { label: off.label });
+    return (S.gaps as Record<string, string>)[g.code] ?? g.message;
+  };
   const pct = quotaPct(off);
   /** the quota line of the off-device row; null when the script could not tell (no total) */
   const quota = off !== null && pct !== null
@@ -92,7 +97,7 @@ export function BackupReadiness({ d, lang }: { d: HostBackupPanelDto; lang: stri
         <div className="flex flex-col gap-1.5 rounded-xl bg-[#FBE4E4] px-4 py-3 text-[0.85rem] text-[#7A2020] dark:bg-[#3A1717] dark:text-[#F2B5B5]" data-testid="backups-readiness-gaps">
           <h3 className="m-0 text-[0.85rem] font-bold">{S.missingH}</h3>
           <ul className="m-0 grid gap-1 pl-5">
-            {missing.map((g) => <li key={g.code} data-testid="backups-readiness-gap">{(S.gaps as Record<string, string>)[g.code] ?? g.message}</li>)}
+            {missing.map((g) => <li key={g.code} className="break-words" data-testid="backups-readiness-gap">{gapText(g)}</li>)}
           </ul>
         </div>
       ) : ready ? (
@@ -106,12 +111,14 @@ export function BackupReadiness({ d, lang }: { d: HostBackupPanelDto; lang: stri
           {rows.map(({ c, status }) => {
             const text = S.components[c.code];
             const failure = offsiteFailure(c);
+            // an off-device copy that is not connected is explained by its pill and the gap above; the script's English detail ("... missing") is not echoed
+            const showDetail = !!c.detail && c.status !== 'ok' && !(c.code === 'offsite' && c.status === 'disabled');
             return (
               <li key={c.code} className="grid gap-x-4 gap-y-1 rounded-[10px] border border-border px-3 py-2.5 sm:grid-cols-[minmax(0,1fr)_auto]" data-testid={`backups-component-${c.code}`} data-status={status}>
                 <div className="flex min-w-0 flex-col gap-0.5">
                   <b className="text-[0.9rem]">{c.code === 'offsite' && off?.label ? `${text.name} (${off.label})` : text.name}</b>
                   <span className="text-[0.8rem] text-muted">{text.covers}</span>
-                  {failure ? <span className="text-[0.75rem] text-muted" data-testid="backups-component-offsite-failure">{failure}</span> : c.detail && c.status !== 'ok' ? <span className="text-[0.75rem] text-muted" data-testid={`backups-component-${c.code}-detail`}>{detailText(c.detail)}</span> : null}
+                  {failure ? <span className="break-words text-[0.75rem] text-muted" data-testid="backups-component-offsite-failure">{failure}</span> : showDetail ? <span className="break-words text-[0.75rem] text-muted" data-testid={`backups-component-${c.code}-detail`}>{detailText(c.detail!)}</span> : null}
                   {c.code === 'offsite' && off && (quota || off.snapshots !== null) ? (
                     <span className="text-[0.75rem] text-muted" data-testid="backups-component-offsite-meta">
                       {quota ? (

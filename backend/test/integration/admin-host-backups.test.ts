@@ -124,7 +124,8 @@ describe('GET/POST/DELETE /v1/admin/backups', () => {
     expect(ok.json.updated_at).toBe(T0);
     expect(ok.json.backups.map((b: { id: string }) => b.id)).toEqual(['newer', 'older']);
     expect(ok.json.backups[0].created_at).toBe('2026-01-15T09:00:00.000Z');
-    expect(ok.json.backups[0].status).toBe('partial');
+    // the off-device copy is not connected (`unverified`): a copy that is on the disk is `ok`, not `partial`
+    expect(ok.json.backups[0].status).toBe('ok');
     expect(ok.json.backups[0].error).toBe('E'.repeat(200));
     expect(ok.json.backups[0].error).not.toContain(tail);
     expect(ok.json.backups[0].targets.find((t: { name: string }) => t.name === 'offsite')).toEqual({ name: 'offsite', status: 'unverified', error: null });
@@ -379,12 +380,13 @@ describe('GET/POST/DELETE /v1/admin/backups', () => {
     expect(r.json.stale).toBe(false);
     // the file still has the legacy `google_drive` keys (an older container): the response speaks `offsite`
     expect(r.json.storage).toEqual({ offsite: 'not_configured', external_disk: 'ok' });
+    expect(r.json.offsite).toMatchObject({ kind: 'rclone', label: 'Google Drive', snapshots: null });
     const byId = Object.fromEntries(r.json.backups.map((b: { id: string }) => [b.id, b]));
     expect(byId.abcd1234.kind).toBe('manual');
     expect(byId.abcd1234.status).toBe('ok');
     expect(byId.abcd1234.size_bytes).toBeNull();
     expect(byId.abcd5678.kind).toBe('unknown');
-    expect(byId.abcd5678.status).toBe('partial');
+    expect(byId.abcd5678.status).toBe('ok');
     expect(byId.abcd5678.targets.find((t: { name: string }) => t.name === 'offsite').status).toBe('unverified');
     expect(byId.abcd5678.targets.some((t: { name: string }) => t.name === 'google_drive')).toBe(false);
     expect(byId.abcd9999.status).toBe('error');
@@ -399,6 +401,98 @@ describe('GET/POST/DELETE /v1/admin/backups', () => {
     expect(JSON.stringify(r.json)).not.toContain(marker);
     expect(hostBackupPanelAccepts(r.json)).toBe(true);
     expect((await h!.api('DELETE', '/v1/admin/backups/abcd1234', { token: a.token, body: { confirm: true } })).status).toBe(202);
+  });
+
+  it('disk-only copies are ok; "partial" is only a configured off-device copy that is missing or failed', async () => {
+    const { manifestPath } = await boot();
+    const a = await admin();
+    const at = (h: number) => new Date(Date.parse(T0) - h * 60 * 60 * 1000).toISOString();
+    const statuses = async (storageOffsite: string, offsiteTarget: string) => {
+      writeFileSync(manifestPath, JSON.stringify(manifest({
+        storage: { external_disk: 'ok', offsite: storageOffsite },
+        backups: [entry({ id: 'abcd0001', time_utc: T0, targets: { external_disk: 'ok', offsite: offsiteTarget } })],
+      })));
+      const r = await h!.api('GET', '/v1/admin/backups', { token: a.token });
+      expect(r.status).toBe(200);
+      expect(hostBackupPanelAccepts(r.json)).toBe(true);
+      return { status: r.json.backups[0].status as string, offsite: r.json.backups[0].targets.find((t: { name: string }) => t.name === 'offsite').status as string };
+    };
+    expect(await statuses('not_configured', 'missing')).toEqual({ status: 'ok', offsite: 'unverified' });
+    expect(await statuses('ok', 'ok')).toEqual({ status: 'ok', offsite: 'ok' });
+    expect(await statuses('ok', 'missing')).toEqual({ status: 'partial', offsite: 'missing' });
+    expect(await statuses('error', 'error')).toEqual({ status: 'partial', offsite: 'error' });
+    // the disk itself failed and there is nowhere else: still an error
+    writeFileSync(manifestPath, JSON.stringify(manifest({
+      storage: { external_disk: 'error', offsite: 'not_configured' },
+      backups: [entry({ id: 'abcd0002', time_utc: at(1), targets: { external_disk: 'error', offsite: 'missing' } })],
+    })));
+    const bad = await h!.api('GET', '/v1/admin/backups', { token: a.token });
+    expect(bad.json.backups[0].status).toBe('error');
+    // a disk-only copy can still be the last good one: it is never deleted when it is the only one
+    writeFileSync(manifestPath, JSON.stringify(manifest({
+      storage: { external_disk: 'ok', offsite: 'not_configured' },
+      backups: [entry({ id: 'abcd0003', time_utc: T0, targets: { external_disk: 'ok', offsite: 'missing' } })],
+    })));
+    const del = await h!.api('DELETE', '/v1/admin/backups/abcd0003', { token: a.token, body: { confirm: true } });
+    expect(del.status).toBe(409);
+    expect(del.json.code).toBe('last_ok_backup');
+  });
+
+  it('an older container (legacy google_drive keys, no offsite object, no runs[]): the store is named, disk-only copies are ok, no partial-nights alert', async () => {
+    const { manifestPath } = await boot();
+    const a = await admin();
+    const slot = (status: string, at: string | null) => ({ status, last_ok_utc: at, detail: null });
+    const diskOnly = (id: string, time_utc: string) => entry({ id, time_utc, targets: { external_disk: 'ok', google_drive: 'missing' } });
+    const NULLS = {
+      snapshots: null, last_attempt_utc: null, last_duration_s: null, quota_used_bytes: null, quota_total_bytes: null,
+      quota_trashed_bytes: null, repo_bytes: null, failure_class: null, retention: null,
+    };
+    const oldContainer = (over: Record<string, unknown> = {}) => manifest({
+      storage: { external_disk: 'ok', google_drive: 'not_configured' },
+      backups: [diskOnly('abcd0002', T0), diskOnly('abcd0001', '2026-01-14T10:00:00.000Z')],
+      last_run: { kind: 'daily', started_utc: T0, finished_utc: T0, duration_s: 4, status: 'partial', stage: 'copy', error: null },
+      ...over,
+    });
+    // storage.google_drive
+    writeFileSync(manifestPath, JSON.stringify(oldContainer()));
+    const viaStorage = await h!.api('GET', '/v1/admin/backups', { token: a.token });
+    expect(viaStorage.status).toBe(200);
+    expect(hostBackupPanelAccepts(viaStorage.json)).toBe(true);
+    expect(viaStorage.json.offsite).toEqual({ kind: 'rclone', label: 'Google Drive', ...NULLS });
+    expect(viaStorage.json.backups.map((b: { status: string }) => b.status)).toEqual(['ok', 'ok']);
+    expect(viaStorage.json.alerts).toEqual([]);
+    // components.google_drive alone names it too
+    writeFileSync(manifestPath, JSON.stringify(oldContainer({ storage: { external_disk: 'ok' }, components: { google_drive: slot('disabled', null) } })));
+    const viaComponents = await h!.api('GET', '/v1/admin/backups', { token: a.token });
+    expect(viaComponents.json.offsite).toEqual({ kind: 'rclone', label: 'Google Drive', ...NULLS });
+    expect(viaComponents.json.alerts.map((x: { code: string }) => x.code)).not.toContain('offsite_partial_2n');
+    // a real offsite object wins over the legacy key
+    writeFileSync(manifestPath, JSON.stringify(oldContainer({ offsite: { kind: 's3', label: 'Test Store' } })));
+    const real = await h!.api('GET', '/v1/admin/backups', { token: a.token });
+    expect(real.json.offsite).toMatchObject({ kind: 's3', label: 'Test Store' });
+    // neither the object nor a legacy key: no store to name
+    writeFileSync(manifestPath, JSON.stringify(manifest({ storage: { external_disk: 'ok', offsite: 'not_configured' } })));
+    const none = await h!.api('GET', '/v1/admin/backups', { token: a.token });
+    expect(none.json.offsite).toBeNull();
+  });
+
+  it('nights with the off-device copy switched off are not "partial" nights: no offsite_partial_2n alert', async () => {
+    const { manifestPath } = await boot();
+    const a = await admin();
+    const ago = (h: number) => new Date(Date.parse(T0) - h * 60 * 60 * 1000).toISOString();
+    const night = (h: number, status: string, offsite: string) => ({ kind: 'daily', started_utc: ago(h), finished_utc: ago(h), status, offsite });
+    const codes = async (runs: unknown) => {
+      writeFileSync(manifestPath, JSON.stringify(manifest({ storage: { external_disk: 'ok', offsite: 'not_configured' }, runs })));
+      const r = await h!.api('GET', '/v1/admin/backups', { token: a.token });
+      expect(r.status).toBe(200);
+      return r.json.alerts.map((x: { code: string }) => x.code) as string[];
+    };
+    expect(await codes([night(48, 'ok', 'disabled'), night(24, 'ok', 'disabled')])).toEqual([]);
+    // even when an older container wrote them as partial
+    expect(await codes([night(48, 'partial', 'disabled'), night(24, 'partial', 'disabled')])).toEqual([]);
+    expect(await codes(undefined)).toEqual([]);
+    // two failed nights with the copy connected still alert
+    expect(await codes([night(48, 'partial', 'error'), night(24, 'partial', 'error')])).toEqual(['offsite_partial_2n']);
   });
 
   it('offsite, last_restore_test z drilla i alerts[] w odpowiedzi; śmieci w nowych polach nie dają 502 ani wycieku', async () => {

@@ -124,8 +124,10 @@ export function assessHostAlerts(m: DiskManifest, now: Date): HostAlert[] {
     add('offsite_quota', quotaHit || (pct !== null && pct >= OFFSITE_QUOTA_CRIT_PCT) ? 'critical' : 'warning', params, parseMs(offsite?.last_attempt_utc));
   }
 
-  // 6. two or more nights in a row ended without the off-device copy (manual runs do not count as nights)
-  const nights = trailing(runs.filter((r) => r.kind !== 'manual'), (r) => r.status === 'partial');
+  // 6. two or more nights in a row ended without the off-device copy (manual runs do not count as nights).
+  //    A night with the off-device copy switched off (`offsite: 'disabled'`) did not fail to copy anything: it is never "partial" here, even if an
+  //    older container wrote it so, and it ends the series. A manifest without `runs[]` (older container) has no nights, so there is no alert.
+  const nights = trailing(runs.filter((r) => r.kind !== 'manual'), (r) => r.status === 'partial' && r.offsite !== 'disabled');
   if (nights.length >= 2) {
     const last = nights[nights.length - 1]!;
     add('offsite_partial_2n', 'warning', { nights: nights.length }, parseMs(last.finished_utc ?? last.started_utc));

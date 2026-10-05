@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { seedAdmin } from '@/api/mock/seed';
-import type { HostBackupPanelDto } from '@/api/types';
+import type { HostBackupDto, HostBackupPanelDto, HostBackupTargetStatus } from '@/api/types';
 import { iso, offsite, panel, part, restoreTest, CODES } from '@/test/hostBackupPanel';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
 
@@ -73,7 +73,6 @@ describe('admin console – Kopie zapasowe: the restore-test tile', () => {
     expect(within(t).getByTestId('backups-restore-pill')).toHaveTextContent('OK');
     expect(within(t).getByTestId('backups-restore-facts')).toHaveTextContent(`${shortDay('pl', iso(40))} · 14 min · z Test Store`);
     expect(t).toHaveTextContent('Test odtworzenia');
-    expect(within(t).queryByTestId('backups-restore-shared-pw')).not.toBeInTheDocument();
     expect(within(t).queryByTestId('backups-restore-cause')).not.toBeInTheDocument();
   });
 
@@ -162,6 +161,45 @@ describe('admin console – Kopie zapasowe: the restore-test tile', () => {
     expect(within(t).getByTestId('backups-restore-facts')).toHaveTextContent(shortDay('pl', iso(24 * 9)));
   });
 
+  const NEVER = { at: null, ok: null, outcome: null, duration_s: null, snapshot: null, instance_ref: null, source: null, password_source: null, started_utc: null, finished_utc: null, last_attempt: null };
+  const notConnected = { ready: false, missing: [{ code: 'offsite_not_configured', message: 'x' }] };
+
+  it('never, off-device copy not connected: "Jeszcze nie było" and the hint "pierwszy test po połączeniu {store}" (named by the manifest)', async () => {
+    renderBackups(panel({ offsite: offsite({ label: 'Test Store' }), last_restore_test: restoreTest(NEVER), disasterRecovery: notConnected }));
+    const { t, state } = await tile();
+    expect(state).toHaveAttribute('data-state', 'never');
+    expect(t).toHaveTextContent('Jeszcze nie było');
+    expect(within(t).getByTestId('backups-restore-hint')).toHaveTextContent('pierwszy test po połączeniu Test Store');
+  });
+
+  it('never, no store label: the hint says "po połączeniu kopii poza urządzeniem"', async () => {
+    renderBackups(panel({ offsite: null, last_restore_test: restoreTest(NEVER), disasterRecovery: notConnected }));
+    const { t } = await tile();
+    expect(within(t).getByTestId('backups-restore-hint')).toHaveTextContent('pierwszy test po połączeniu kopii poza urządzeniem');
+    expect(t).not.toHaveTextContent('Google Drive');
+  });
+
+  it('never, in English', async () => {
+    await setupI18n('en');
+    const { unmount } = renderBackups(panel({ offsite: offsite({ label: 'Test Store' }), last_restore_test: restoreTest(NEVER), disasterRecovery: notConnected }));
+    expect(within((await tile()).t).getByTestId('backups-restore-hint')).toHaveTextContent('first test once Test Store is connected');
+    unmount();
+    renderBackups(panel({ offsite: null, last_restore_test: restoreTest(NEVER), disasterRecovery: notConnected }));
+    expect(within((await tile()).t).getByTestId('backups-restore-hint')).toHaveTextContent('first test once the off-device copy is connected');
+  });
+
+  it('the hint is only for a copy that is not connected: a connected store that simply has no test yet, or a test that ran, shows none', async () => {
+    const { unmount } = renderBackups(panel({ offsite: offsite({ label: 'Test Store' }), last_restore_test: restoreTest(NEVER) }));
+    const never = await tile();
+    expect(never.state).toHaveAttribute('data-state', 'never');
+    expect(within(never.t).queryByTestId('backups-restore-hint')).not.toBeInTheDocument();
+    unmount();
+    renderBackups(panel({ offsite: offsite({ label: 'Test Store' }), last_restore_test: restoreTest(), disasterRecovery: notConnected }));
+    const ran = await tile();
+    expect(ran.state).toHaveAttribute('data-state', 'ok');
+    expect(within(ran.t).queryByTestId('backups-restore-hint')).not.toBeInTheDocument();
+  });
+
   it('never: no pill, "Jeszcze nie było"', async () => {
     renderBackups(panel({
       last_restore_test: restoreTest({ at: null, ok: null, outcome: null, duration_s: null, snapshot: null, instance_ref: null, source: null, password_source: null, started_utc: null, finished_utc: null, last_attempt: null }),
@@ -194,13 +232,11 @@ describe('admin console – Kopie zapasowe: the restore-test tile', () => {
     expect(state).toHaveAttribute('data-state', 'legacy_ok');
   });
 
-  it('the drill used the backup’s own password: a note says it does not prove the password-manager copy works; a separate password shows no note', async () => {
-    const { unmount } = renderBackups(panel({ last_restore_test: restoreTest({ password_source: 'shared' }) }));
-    const shared = await tile();
-    expect(within(shared.t).getByTestId('backups-restore-shared-pw')).toHaveTextContent('nie dowodzi, że hasło z menedżera działa');
-    unmount();
-    renderBackups(panel({ last_restore_test: restoreTest({ password_source: 'separate' }) }));
-    expect(within((await tile()).t).queryByTestId('backups-restore-shared-pw')).not.toBeInTheDocument();
+  it.each(['shared', 'separate', null] as const)('the drill password source (%s) adds no note to the tile: the shared-password caveat is gone (the API still sends the field)', async (source) => {
+    renderBackups(panel({ last_restore_test: restoreTest({ password_source: source }) }));
+    const { t } = await tile();
+    expect(within(t).queryByTestId('backups-restore-shared-pw')).not.toBeInTheDocument();
+    expect(t).not.toHaveTextContent(/hasł|menedżer|password/i);
   });
 
   it('a drill that did not read from the off-device copy says it does not count, and names no store', async () => {
@@ -243,6 +279,120 @@ describe('admin console – Kopie zapasowe: the off-device store is named by the
     expect(confirm).toHaveTextContent('Usunąć kopię bbbb2222?');
     expect(confirm).toHaveTextContent('usunie ją z dysku zewnętrznego; kopia poza urządzeniem wygasa sama');
     expect(confirm).not.toHaveTextContent('Google Drive');
+  });
+});
+
+const target = (name: 'external_disk' | 'offsite', status: HostBackupTargetStatus) => ({ name, status, error: null });
+/** one copy of the list: its own status as the API computed it and the status of its off-device target (null = the copy has no such target) */
+function copy(id: string, hoursAgo: number, status: HostBackupDto['status'], offsiteTarget: HostBackupTargetStatus | null): HostBackupDto {
+  return {
+    id, created_at: iso(hoursAgo), kind: 'daily', size_bytes: 1024, sha256: id.slice(0, 1).repeat(64), status, error: null,
+    targets: [target('external_disk', status === 'error' ? 'error' : 'ok'), ...(offsiteTarget ? [target('offsite', offsiteTarget)] : [])],
+  };
+}
+const NEUTRAL = /ECE8DF/;
+
+describe('admin console – Kopie zapasowe: "częściowa" is only a configured off-device copy that failed', () => {
+  it('a copy that is on the disk only (no off-device copy connected) is a neutral "tylko dysk" in the tile and in the table, the off-device cell says "niepołączony"', async () => {
+    renderBackups(panel({
+      storage: { external_disk: 'ok', offsite: 'not_configured' },
+      backups: [copy('aaaa1111', 3, 'ok', 'unverified'), copy('bbbb2222', 27, 'ok', 'unverified')],
+    }));
+    const last = await screen.findByTestId('backups-last-status');
+    expect(last).toHaveTextContent('tylko dysk');
+    expect(last.className).toMatch(NEUTRAL);
+    expect(screen.getByTestId('backups-last')).not.toHaveTextContent(/częściowa|OK/);
+    const rows = screen.getAllByTestId('backups-row');
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(within(row).getByTestId('backups-status')).toHaveTextContent('tylko dysk');
+      expect(within(row).getByTestId('backups-status').className).toMatch(NEUTRAL);
+      expect(within(row).getByTestId('backups-target-external_disk')).toHaveTextContent('jest');
+      expect(within(row).getByTestId('backups-target-offsite')).toHaveTextContent('niepołączony');
+    }
+    expect(screen.getByTestId('backups-storage')).toHaveTextContent(/Kopia poza urządzeniem.*niepołączony/);
+    expect(screen.getByTestId('admin-screen-backups')).not.toHaveTextContent(/częściowa|nie sprawdzono|nieskonfigurowany/);
+  });
+
+  it('a copy that reached both places is a green "OK"; a configured off-device copy that failed or is missing is "częściowa"', async () => {
+    renderBackups(panel({
+      storage: { external_disk: 'ok', offsite: 'ok' },
+      backups: [copy('aaaa1111', 3, 'ok', 'ok'), copy('bbbb2222', 27, 'partial', 'error'), copy('cccc3333', 51, 'partial', 'missing')],
+    }));
+    expect(await screen.findByTestId('backups-last-status')).toHaveTextContent('OK');
+    expect(screen.getByTestId('backups-last-status').className).toMatch(/0B7A52/);
+    const [ok, failed, missing] = screen.getAllByTestId('backups-row');
+    expect(within(ok!).getByTestId('backups-status')).toHaveTextContent('OK');
+    expect(within(failed!).getByTestId('backups-status')).toHaveTextContent('częściowa');
+    expect(within(failed!).getByTestId('backups-target-offsite')).toHaveTextContent('błąd');
+    expect(within(missing!).getByTestId('backups-status')).toHaveTextContent('częściowa');
+    expect(within(missing!).getByTestId('backups-target-offsite')).toHaveTextContent('brak');
+    expect(within(missing!).getByTestId('backups-status').className).toMatch(/9A5B10/);
+  });
+
+  it('an older API still says "partial" for a disk-only copy: the screen reads it as "tylko dysk", not as a failure', async () => {
+    renderBackups(panel({ storage: { external_disk: 'ok', offsite: 'not_configured' }, backups: [copy('aaaa1111', 3, 'partial', 'unverified')] }));
+    expect(await screen.findByTestId('backups-last-status')).toHaveTextContent('tylko dysk');
+    expect(within(screen.getByTestId('backups-row')).getByTestId('backups-status')).toHaveTextContent('tylko dysk');
+    expect(screen.getByTestId('admin-screen-backups')).not.toHaveTextContent('częściowa');
+  });
+
+  it('a copy that failed on the disk is an error even when the off-device copy is not connected (it is not "tylko dysk")', async () => {
+    renderBackups(panel({ storage: { external_disk: 'error', offsite: 'not_configured' }, backups: [copy('aaaa1111', 3, 'error', 'unverified')] }));
+    expect(await screen.findByTestId('backups-last-status')).toHaveTextContent('błąd');
+    expect(within(screen.getByTestId('backups-row')).getByTestId('backups-status')).toHaveTextContent('błąd');
+  });
+
+  it('an old copy outside the off-device retention (no off-device target) is "OK", with a dash in that cell', async () => {
+    renderBackups(panel({ backups: [copy('aaaa1111', 3, 'ok', null)] }));
+    const row = await screen.findByTestId('backups-row');
+    expect(within(row).getByTestId('backups-status')).toHaveTextContent('OK');
+    expect(within(row).queryByTestId('backups-target-offsite')).not.toBeInTheDocument();
+  });
+
+  it('in English: "disk only" and "not connected"', async () => {
+    await setupI18n('en');
+    renderBackups(panel({
+      storage: { external_disk: 'ok', offsite: 'not_configured' },
+      backups: [copy('aaaa1111', 3, 'ok', 'unverified')],
+    }));
+    expect(await screen.findByTestId('backups-last-status')).toHaveTextContent('disk only');
+    const row = screen.getByTestId('backups-row');
+    expect(within(row).getByTestId('backups-status')).toHaveTextContent('disk only');
+    expect(within(row).getByTestId('backups-target-offsite')).toHaveTextContent('not connected');
+    expect(screen.getByTestId('backups-storage')).toHaveTextContent(/Off-device copy.*not connected/);
+  });
+
+  it('the name of the store in the cell and the tile comes from the manifest ("Google Drive" for an older container that sends only the legacy label)', async () => {
+    renderBackups(panel({
+      storage: { external_disk: 'ok', offsite: 'not_configured' },
+      offsite: offsite({ label: 'Google Drive', snapshots: null, last_attempt_utc: null, last_duration_s: null }),
+      backups: [copy('aaaa1111', 3, 'ok', 'unverified')],
+    }));
+    expect(await screen.findByTestId('backups-storage')).toHaveTextContent(/Google Drive.*niepołączony/);
+    expect(screen.getByRole('columnheader', { name: 'Google Drive' })).toBeInTheDocument();
+  });
+});
+
+describe('admin console – Kopie zapasowe: the Polish word is "odtworzenia"', () => {
+  it('the page, the failure reasons and the set-up steps never say "odtwarzania" (the runbook file name is the only "ODTWARZANIE")', async () => {
+    renderBackups(panel({
+      last_restore_test: restoreTest({ ok: false, outcome: 'failed', failure_class: 'restore_error' }),
+      disasterRecovery: { ready: false, missing: [{ code: 'restore_test_failed', message: 'x' }] },
+    }));
+    const cause = await screen.findByTestId('backups-restore-cause');
+    expect(cause).toHaveTextContent('przyczyna: błąd odtworzenia plików');
+    expect(screen.getByTestId('admin-screen-backups').textContent!.replace('RUNBOOK-ODTWARZANIE.md', '')).not.toMatch(/odtwarzani/i);
+  });
+
+  it('the set-up steps of a panel that is not connected say "test odtworzenia"', async () => {
+    renderApp('/admin/backups', makeApi((db) => {
+      seedAdmin(db);
+      db.hostBackups = null;
+    }));
+    const off = await screen.findByTestId('backups-off');
+    expect(off).toHaveTextContent('test odtworzenia się nie udał');
+    expect(off.textContent).not.toMatch(/odtwarzani/i);
   });
 });
 

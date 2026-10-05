@@ -20,7 +20,7 @@ export type GapCode = (typeof GAP_CODES)[number];
 
 /** Why the last off-device copy failed (`offsite.failure_class`): the classes the backup script writes. Any other closed word is shown with its code. */
 export const OFFSITE_FAILURE_CLASSES = [
-  'auth_expired', 'quota_exceeded', 'rate_limited', 'network', 'timeout', 'unsupported_kind', 'policy_eval_failed', 'repo_password', 'unknown',
+  'auth_expired', 'quota_exceeded', 'rate_limited', 'network', 'timeout', 'unsupported_kind', 'repo_password', 'unknown',
 ] as const;
 export type OffsiteFailureClass = (typeof OFFSITE_FAILURE_CLASSES)[number];
 
@@ -56,8 +56,13 @@ export interface BackupReadinessText {
   runbook: string;
   /** label of an element's status pill */
   status: Record<RowStatus, string>;
-  /** the off-device copy is not set up: that reads better as "not configured" than as "off" */
+  /** the off-device copy is not set up: that reads better as "not connected" than as "off" */
   offsiteOff: string;
+  /**
+   * the gap `offsite_not_configured` with the store named by the manifest (`{label}`); `gaps.offsite_not_configured` is the same sentence for a
+   * manifest that gives no label. Both point at the guide and never name a file of the backup container.
+   */
+  offsiteNotConnected: string;
   /** the quota line of the off-device row: used, total, percent */
   quota: string;
   /** the number of snapshots in the off-device store */
@@ -90,17 +95,17 @@ const pl: BackupReadinessText = {
   missingKeys: 'W .env brakuje: {keys}',
   runbook: 'Odtworzenie od zera: backend/ops/backup/RUNBOOK-ODTWARZANIE.md. Hasło restic i dostęp do magazynu poza urządzeniem trzymaj poza serwerem.',
   status: { ok: 'OK', error: 'Błąd', disabled: 'Wyłączone', never_run: 'Jeszcze nie było', unknown: 'Brak danych', stale: 'Nieaktualne', not_offsite: 'Inne źródło' },
-  offsiteOff: 'Nieskonfigurowana',
+  offsiteOff: 'Niepołączona',
+  offsiteNotConnected: '{label} nie jest jeszcze połączony. Instrukcja: backend/docs/OFFSITE-GOOGLE-DRIVE.md.',
   quota: 'Zajęte {used} z {total} ({pct}%)',
   snapshots: 'Migawek w magazynie: {n}',
   failure: {
-    auth_expired: 'Dostęp do magazynu wygasł albo został cofnięty. Odnów go według instrukcji (backend/docs/OFFSITE-GOOGLE-DRIVE.md).',
+    auth_expired: 'Token dostępu do magazynu wygasł albo został cofnięty. Jeśli projekt OAuth jest w trybie Testing, token wygasa co 7 dni: kliknij „Publish app”, potem wykonaj nowe rclone authorize i podmień wiersz token =. Instrukcja: backend/docs/OFFSITE-GOOGLE-DRIVE.md.',
     quota_exceeded: 'W magazynie nie ma już miejsca. Zwolnij miejsce albo zwiększ limit, potem zrób kopię teraz.',
     rate_limited: 'Magazyn chwilowo ogranicza liczbę żądań. Kopia ponowi próbę sama w ciągu godziny.',
     network: 'Brak połączenia z magazynem. Kopia ponowi próbę sama w ciągu godziny.',
     timeout: 'Wysyłanie trwało za długo i zostało przerwane. Kopia ponowi próbę sama w ciągu godziny.',
     unsupported_kind: 'Ustawiony rodzaj magazynu nie jest jeszcze obsługiwany.',
-    policy_eval_failed: 'Nie udało się wybrać migawek do wysłania. Sprawdź log kontenera kopii.',
     repo_password: 'Hasło z pliku nie otwiera repozytorium w magazynie. Nie twórz nowego: sprawdź, czy plik hasła jest właściwy.',
     unknown: 'Kopia poza urządzeniem nie powiodła się z nieznanego powodu. Sprawdź log kontenera kopii.',
   },
@@ -108,12 +113,12 @@ const pl: BackupReadinessText = {
   drillClass: {
     password_wrong: 'hasło nie otwiera repozytorium',
     no_snapshot: 'w magazynie nie ma żadnej migawki',
-    restore_error: 'błąd odtwarzania plików',
-    pg_restore_error: 'błąd odtwarzania bazy Postgres',
+    restore_error: 'błąd odtworzenia plików',
+    pg_restore_error: 'błąd odtworzenia bazy Postgres',
     count_mismatch: 'liczby wierszy po odtworzeniu się nie zgadzają',
     config_incomplete: 'w odtworzonej konfiguracji brakuje kluczy',
     decrypt_failed: 'klucz szyfrowania nie odszyfrowuje sekretów',
-    mongo_restore_error: 'błąd odtwarzania bazy Mongo',
+    mongo_restore_error: 'błąd odtworzenia bazy Mongo',
     mongo_read_failed: 'nie udało się odczytać wpisów z odtworzonej bazy',
     auth_expired: 'dostęp do magazynu wygasł',
     drive_unreachable: 'magazyn jest niedostępny',
@@ -150,12 +155,12 @@ const pl: BackupReadinessText = {
     config_never_run: 'Konfiguracja nie była jeszcze kopiowana.',
     config_unknown: 'Manifest nie mówi, czy konfiguracja została skopiowana.',
     config_disabled: 'Kopia konfiguracji jest wyłączona.',
-    offsite_not_configured: 'Kopia poza urządzeniem nie jest skonfigurowana. Po awarii serwera dysk lokalny przepada razem z nim.',
+    offsite_not_configured: 'Kopia poza urządzeniem nie jest jeszcze połączona. Instrukcja: backend/docs/OFFSITE-GOOGLE-DRIVE.md.',
     offsite_never_run: 'Kopia poza urządzeniem jeszcze się nie odbyła.',
     offsite_failed: 'Ostatnia kopia poza urządzeniem nie powiodła się.',
     offsite_unknown: 'Manifest nie mówi, w jakim stanie jest kopia poza urządzeniem.',
     offsite_stale: 'Kopia poza urządzeniem jest starsza niż 26 h.',
-    offsite_auth_expired: 'Dostęp do magazynu poza urządzeniem wygasł albo został cofnięty. Odnów go według instrukcji.',
+    offsite_auth_expired: 'Token dostępu do magazynu poza urządzeniem wygasł albo został cofnięty. Jeśli projekt OAuth jest w trybie Testing, token wygasa co 7 dni: kliknij „Publish app”, potem wykonaj nowe rclone authorize i podmień wiersz token =. Instrukcja: backend/docs/OFFSITE-GOOGLE-DRIVE.md.',
     offsite_quota: 'W magazynie poza urządzeniem kończy się miejsce. Zwolnij miejsce albo zwiększ limit.',
     restore_test_never_run: 'Test odtworzenia jeszcze się nie odbył.',
     restore_test_failed: 'Ostatni test odtworzenia nie powiódł się.',
@@ -182,17 +187,17 @@ const en: BackupReadinessText = {
   missingKeys: 'Missing in .env: {keys}',
   runbook: 'Restoring from scratch: backend/ops/backup/RUNBOOK-ODTWARZANIE.md. Keep the restic password and the access to the off-device store away from the server.',
   status: { ok: 'OK', error: 'Error', disabled: 'Off', never_run: 'Not run yet', unknown: 'No data', stale: 'Stale', not_offsite: 'Other source' },
-  offsiteOff: 'Not configured',
+  offsiteOff: 'Not connected',
+  offsiteNotConnected: '{label} is not connected yet. Guide: backend/docs/OFFSITE-GOOGLE-DRIVE.md.',
   quota: 'Used {used} of {total} ({pct}%)',
   snapshots: 'Snapshots in the store: {n}',
   failure: {
-    auth_expired: 'The access to the store expired or was revoked. Renew it as the guide says (backend/docs/OFFSITE-GOOGLE-DRIVE.md).',
+    auth_expired: 'The access token for the store expired or was revoked. If the OAuth project is in Testing, the token expires every 7 days: click “Publish app”, then run rclone authorize again and replace the token = line. Guide: backend/docs/OFFSITE-GOOGLE-DRIVE.md.',
     quota_exceeded: 'The store has no room left. Free some space or raise the limit, then back up now.',
     rate_limited: 'The store is limiting requests for a moment. The copy retries by itself within the hour.',
     network: 'No connection to the store. The copy retries by itself within the hour.',
     timeout: 'The upload took too long and was stopped. The copy retries by itself within the hour.',
     unsupported_kind: 'The configured kind of store is not supported yet.',
-    policy_eval_failed: 'Could not pick the snapshots to send. Check the log of the backup container.',
     repo_password: 'The password from the file does not open the repository in the store. Do not create a new one: check that the password file is the right one.',
     unknown: 'The off-device copy failed for an unknown reason. Check the log of the backup container.',
   },
@@ -242,12 +247,12 @@ const en: BackupReadinessText = {
     config_never_run: 'The configuration has not been backed up yet.',
     config_unknown: 'The manifest does not say whether the configuration was backed up.',
     config_disabled: 'The configuration backup is turned off.',
-    offsite_not_configured: 'The off-device copy is not set up. After losing the server the local disk is lost with it.',
+    offsite_not_configured: 'The off-device copy is not connected yet. Guide: backend/docs/OFFSITE-GOOGLE-DRIVE.md.',
     offsite_never_run: 'The off-device copy has not run yet.',
     offsite_failed: 'The latest off-device copy failed.',
     offsite_unknown: 'The manifest does not say what state the off-device copy is in.',
     offsite_stale: 'The off-device copy is older than 26 hours.',
-    offsite_auth_expired: 'The access to the off-device store expired or was revoked. Renew it as the guide says.',
+    offsite_auth_expired: 'The access token for the off-device store expired or was revoked. If the OAuth project is in Testing, the token expires every 7 days: click “Publish app”, then run rclone authorize again and replace the token = line. Guide: backend/docs/OFFSITE-GOOGLE-DRIVE.md.',
     offsite_quota: 'The off-device store is running out of room. Free some space or raise the limit.',
     restore_test_never_run: 'The restore test has not run yet.',
     restore_test_failed: 'The latest restore test failed.',
@@ -274,17 +279,17 @@ const de: BackupReadinessText = {
   missingKeys: 'In der .env fehlt: {keys}',
   runbook: 'Wiederherstellung von Grund auf: backend/ops/backup/RUNBOOK-ODTWARZANIE.md. Das restic-Passwort und den Zugang zum Speicher außerhalb des Geräts getrennt vom Server aufbewahren.',
   status: { ok: 'OK', error: 'Fehler', disabled: 'Aus', never_run: 'Noch nie gelaufen', unknown: 'Keine Daten', stale: 'Veraltet', not_offsite: 'Andere Quelle' },
-  offsiteOff: 'Nicht eingerichtet',
+  offsiteOff: 'Nicht verbunden',
+  offsiteNotConnected: '{label} ist noch nicht verbunden. Anleitung: backend/docs/OFFSITE-GOOGLE-DRIVE.md.',
   quota: 'Belegt {used} von {total} ({pct}%)',
   snapshots: 'Snapshots im Speicher: {n}',
   failure: {
-    auth_expired: 'Der Zugang zum Speicher ist abgelaufen oder wurde widerrufen. Erneuere ihn gemäß der Anleitung (backend/docs/OFFSITE-GOOGLE-DRIVE.md).',
+    auth_expired: 'Das Zugriffstoken für den Speicher ist abgelaufen oder wurde widerrufen. Befindet sich das OAuth-Projekt im Status „Testing“, läuft das Token alle 7 Tage ab: „Publish app“ wählen, danach rclone authorize erneut ausführen und die Zeile token = ersetzen. Anleitung: backend/docs/OFFSITE-GOOGLE-DRIVE.md.',
     quota_exceeded: 'Im Speicher ist kein Platz mehr. Platz schaffen oder das Limit erhöhen, dann eine Sicherung jetzt auslösen.',
     rate_limited: 'Der Speicher begrenzt vorübergehend die Anfragen. Die Kopie versucht es innerhalb einer Stunde von selbst erneut.',
     network: 'Keine Verbindung zum Speicher. Die Kopie versucht es innerhalb einer Stunde von selbst erneut.',
     timeout: 'Das Hochladen dauerte zu lange und wurde abgebrochen. Die Kopie versucht es innerhalb einer Stunde von selbst erneut.',
     unsupported_kind: 'Die eingestellte Art des Speichers wird noch nicht unterstützt.',
-    policy_eval_failed: 'Die zu sendenden Snapshots konnten nicht bestimmt werden. Das Log des Sicherungs-Containers prüfen.',
     repo_password: 'Das Passwort aus der Datei öffnet das Repository im Speicher nicht. Kein neues erzeugen: prüfen, ob die Passwortdatei die richtige ist.',
     unknown: 'Die Kopie außerhalb des Geräts ist aus unbekanntem Grund fehlgeschlagen. Das Log des Sicherungs-Containers prüfen.',
   },
@@ -334,12 +339,12 @@ const de: BackupReadinessText = {
     config_never_run: 'Die Konfiguration wurde noch nicht gesichert.',
     config_unknown: 'Das Manifest sagt nicht, ob die Konfiguration gesichert wurde.',
     config_disabled: 'Die Konfigurationssicherung ist ausgeschaltet.',
-    offsite_not_configured: 'Die Kopie außerhalb des Geräts ist nicht eingerichtet. Nach einem Serverausfall geht die lokale Festplatte mit verloren.',
+    offsite_not_configured: 'Die Kopie außerhalb des Geräts ist noch nicht verbunden. Anleitung: backend/docs/OFFSITE-GOOGLE-DRIVE.md.',
     offsite_never_run: 'Die Kopie außerhalb des Geräts ist noch nicht gelaufen.',
     offsite_failed: 'Die letzte Kopie außerhalb des Geräts ist fehlgeschlagen.',
     offsite_unknown: 'Das Manifest sagt nicht, in welchem Zustand die Kopie außerhalb des Geräts ist.',
     offsite_stale: 'Die Kopie außerhalb des Geräts ist älter als 26 Stunden.',
-    offsite_auth_expired: 'Der Zugang zum Speicher außerhalb des Geräts ist abgelaufen oder wurde widerrufen. Erneuere ihn gemäß der Anleitung.',
+    offsite_auth_expired: 'Das Zugriffstoken für den Speicher außerhalb des Geräts ist abgelaufen oder wurde widerrufen. Befindet sich das OAuth-Projekt im Status „Testing“, läuft das Token alle 7 Tage ab: „Publish app“ wählen, danach rclone authorize erneut ausführen und die Zeile token = ersetzen. Anleitung: backend/docs/OFFSITE-GOOGLE-DRIVE.md.',
     offsite_quota: 'Im Speicher außerhalb des Geräts wird der Platz knapp. Platz schaffen oder das Limit erhöhen.',
     restore_test_never_run: 'Der Wiederherstellungstest ist noch nicht gelaufen.',
     restore_test_failed: 'Der letzte Wiederherstellungstest ist fehlgeschlagen.',

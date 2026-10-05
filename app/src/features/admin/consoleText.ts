@@ -49,7 +49,7 @@ const pl = {
     backup: {
       backup_stale: { t: 'Kopia zapasowa jest nieaktualna', d: 'Brak udanej kopii od {hours} godz.', dNone: 'Nie ma jeszcze żadnej udanej kopii.' },
       no_offsite_26h: { t: 'Brak kopii poza urządzeniem', d: 'Ostatnia udana kopia poza urządzeniem sprzed {hours} godz.', dNone: 'Nie ma jeszcze udanej kopii poza urządzeniem.' },
-      offsite_auth_expired: { t: 'Magazyn kopii: dostęp wygasł', d: 'Dostęp do magazynu wygasł albo został cofnięty. Odnów go według instrukcji.', dNone: '' },
+      offsite_auth_expired: { t: 'Magazyn kopii: dostęp wygasł', d: 'Token dostępu do magazynu wygasł albo został cofnięty. Jeśli projekt OAuth jest w trybie Testing, token wygasa co 7 dni: kliknij „Publish app”, potem wykonaj nowe rclone authorize i podmień wiersz token =. Instrukcja: backend/docs/OFFSITE-GOOGLE-DRIVE.md.', dNone: '' },
       restore_drill_failed: { t: 'Test odtworzenia nie powiódł się', d: 'Przyczyna: {cause}.', dNone: '' },
       offsite_quota: { t: 'Magazyn kopii się zapełnia', d: 'Zajęte {used} z {total} ({pct}%).', dNone: 'Wysyłanie trafiło w limit miejsca w magazynie.' },
       offsite_partial_2n: { t: 'Kopia poza urządzeniem nie powstaje', d: 'Nocy z rzędu bez wysłania kopii: {nights}.', dNone: '' },
@@ -296,7 +296,7 @@ const en: ConsoleText = {
     backup: {
       backup_stale: { t: 'Backup is stale', d: 'No successful backup for {hours} h.', dNone: 'There is no successful backup yet.' },
       no_offsite_26h: { t: 'No off-device copy', d: 'The last successful off-device copy is {hours} h old.', dNone: 'There is no successful off-device copy yet.' },
-      offsite_auth_expired: { t: 'Backup store: access expired', d: 'The access to the store expired or was revoked. Renew it as the guide says.', dNone: '' },
+      offsite_auth_expired: { t: 'Backup store: access expired', d: 'The access token for the store expired or was revoked. If the OAuth project is in Testing, the token expires every 7 days: click “Publish app”, then run rclone authorize again and replace the token = line. Guide: backend/docs/OFFSITE-GOOGLE-DRIVE.md.', dNone: '' },
       restore_drill_failed: { t: 'Restore test failed', d: 'Reason: {cause}.', dNone: '' },
       offsite_quota: { t: 'Backup store is filling up', d: 'Used {used} of {total} ({pct}%).', dNone: 'The upload hit the storage limit.' },
       offsite_partial_2n: { t: 'Off-device copy keeps failing', d: 'Nights in a row without the copy: {nights}.', dNone: '' },
@@ -510,7 +510,7 @@ const de: ConsoleText = {
     backup: {
       backup_stale: { t: 'Sicherung ist veraltet', d: 'Seit {hours} Std. keine erfolgreiche Sicherung.', dNone: 'Es gibt noch keine erfolgreiche Sicherung.' },
       no_offsite_26h: { t: 'Keine Kopie außerhalb des Geräts', d: 'Die letzte erfolgreiche Kopie außerhalb des Geräts ist {hours} Std. alt.', dNone: 'Es gibt noch keine erfolgreiche Kopie außerhalb des Geräts.' },
-      offsite_auth_expired: { t: 'Sicherungsspeicher: Zugang abgelaufen', d: 'Der Zugang zum Speicher ist abgelaufen oder wurde widerrufen. Erneuere ihn gemäß der Anleitung.', dNone: '' },
+      offsite_auth_expired: { t: 'Sicherungsspeicher: Zugang abgelaufen', d: 'Das Zugriffstoken für den Speicher ist abgelaufen oder wurde widerrufen. Befindet sich das OAuth-Projekt im Status „Testing“, läuft das Token alle 7 Tage ab: „Publish app“ wählen, danach rclone authorize erneut ausführen und die Zeile token = ersetzen. Anleitung: backend/docs/OFFSITE-GOOGLE-DRIVE.md.', dNone: '' },
       restore_drill_failed: { t: 'Wiederherstellungstest fehlgeschlagen', d: 'Grund: {cause}.', dNone: '' },
       offsite_quota: { t: 'Sicherungsspeicher füllt sich', d: 'Belegt {used} von {total} ({pct}%).', dNone: 'Das Hochladen hat das Speicherlimit erreicht.' },
       offsite_partial_2n: { t: 'Kopie außerhalb des Geräts schlägt wiederholt fehl', d: 'Nächte in Folge ohne die Kopie: {nights}.', dNone: '' },

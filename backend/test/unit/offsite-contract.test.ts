@@ -423,7 +423,11 @@ describe('a manifest written before the rename', () => {
       expect(comp(p, 'offsite')).toMatchObject({ status: 'ok', last_ok_utc: at });
       expect(p.storage).toEqual({ external_disk: 'ok', offsite: 'ok' });
       expect(offsiteTarget(p)).toBe('ok');
-      expect(p.offsite).toBeNull();
+      // no `offsite` object, but the legacy key still names the store (K8: the panel shows "Google Drive" until the container is updated)
+      expect(p.offsite).toEqual({
+        kind: 'rclone', label: 'Google Drive', snapshots: null, last_attempt_utc: null, last_duration_s: null, quota_used_bytes: null,
+        quota_total_bytes: null, quota_trashed_bytes: null, repo_bytes: null, failure_class: null, retention: null,
+      });
       expect(gaps(p)).toEqual(['restore_test_never_run']);
       expect(p.alerts).toEqual([]);
     });

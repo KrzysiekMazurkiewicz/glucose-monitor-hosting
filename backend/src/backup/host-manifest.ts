@@ -386,6 +386,24 @@ export function mapOffsite(raw: unknown): PanelOffsite | null {
   };
 }
 
+/** What an older container's store is called: before the `offsite` object existed the only store it knew was this one. */
+const LEGACY_OFFSITE_LABEL = 'Google Drive';
+
+/**
+ * Stand-in for the `offsite` object of a manifest from an older container: no such object, but the store is still reported under the legacy
+ * `google_drive` key of `storage` or `components`. The panel then names it (`rclone`, "Google Drive") instead of showing no label until the
+ * container is updated; every other field stays null. `null` when the manifest has neither legacy key. Callers prefer `mapOffsite` when it has a result.
+ */
+export function legacyOffsite(m: { storage?: unknown; components?: unknown }): PanelOffsite | null {
+  const storage = isRecord(m.storage) ? m.storage : null;
+  const components = isRecord(m.components) ? m.components : null;
+  if (offsiteStorageState(storage?.google_drive) === null && !isRecord(components?.google_drive)) return null;
+  return {
+    kind: 'rclone', label: LEGACY_OFFSITE_LABEL, snapshots: null, last_attempt_utc: null, last_duration_s: null,
+    quota_used_bytes: null, quota_total_bytes: null, quota_trashed_bytes: null, repo_bytes: null, failure_class: null, retention: null,
+  };
+}
+
 /**
  * `offsite.since_utc`: when the container first saw the off-device copy configured (written once, never refreshed by later attempts).
  * It is the clock of the "no copy for 26 h" alert until the first good copy exists. Internal: it is not part of the panel answer.
@@ -465,10 +483,15 @@ export function mapTargets(b: DiskBackup, offsiteExpectedMissing: boolean): Pane
   return out;
 }
 
-/** Wszystkie cele `ok` → ok; co najmniej jeden `ok` → partial; żaden `ok` → error. `unverified` nie jest ok ani błędem. */
+/**
+ * All targets `ok` → ok; at least one `ok` → partial; none `ok` → error.
+ * An `unverified` target (the off-device copy is not connected) is left out of the count: a copy that is on the disk and has nowhere else
+ * to go is `ok`, not `partial`. `partial` stays for a copy that is expected off the device and is missing there or failed.
+ */
 export function backupStatus(targets: PanelTarget[]): 'ok' | 'partial' | 'error' {
-  if (targets.length > 0 && targets.every((t) => t.status === 'ok')) return 'ok';
-  if (targets.some((t) => t.status === 'ok')) return 'partial';
+  const counted = targets.filter((t) => t.status !== 'unverified');
+  if (counted.length > 0 && counted.every((t) => t.status === 'ok')) return 'ok';
+  if (counted.some((t) => t.status === 'ok')) return 'partial';
   return 'error';
 }
 

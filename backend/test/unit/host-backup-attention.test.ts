@@ -144,6 +144,53 @@ describe('assessHostAlerts', () => {
     expect(assessHostAlerts(base({ runs: 'x' }), NOW)).toEqual([]);
   });
 
+  it('offsite_partial_2n: a night with the off-device copy switched off is never "partial" and ends the series', () => {
+    const night = (status: 'ok' | 'partial' | 'error', offsite: string | null, ago: number, kind = 'daily') => ({ kind, started_utc: iso(ago), finished_utc: iso(ago), status, offsite });
+    // the copy is not connected: every night is `ok` with offsite=disabled, nothing to alert about
+    expect(assessHostAlerts(base({ runs: [night('ok', 'disabled', 3 * D), night('ok', 'disabled', 2 * D), night('ok', 'disabled', D)] }), NOW)).toEqual([]);
+    // an older container may have written such nights as `partial`: still not counted
+    expect(assessHostAlerts(base({ runs: [night('partial', 'disabled', 2 * D), night('partial', 'disabled', D)] }), NOW)).toEqual([]);
+    expect(assessHostAlerts(base({ runs: [night('partial', 'disabled', 3 * D), night('partial', 'disabled', 2 * D), night('partial', 'error', D)] }), NOW)).toEqual([]);
+    // a disabled night in between breaks the series: the nights are not "in a row"
+    expect(assessHostAlerts(base({ runs: [night('partial', 'error', 3 * D), night('partial', 'disabled', 2 * D), night('partial', 'error', D)] }), NOW)).toEqual([]);
+    // the copy was connected after the disabled nights and failed twice: that is two nights
+    const connected = assessHostAlerts(base({ runs: [night('ok', 'disabled', 3 * D), night('partial', 'error', 2 * D), night('partial', 'error', D)] }), NOW);
+    expect(connected[0]).toMatchObject({ code: 'offsite_partial_2n', params: { nights: 2 } });
+    // a night without the offsite field (older entry) still counts when it is partial
+    expect(codes(assessHostAlerts(base({ runs: [night('partial', null, 2 * D), night('partial', null, D)] }), NOW))).toEqual(['offsite_partial_2n']);
+    // an older container has no runs[] at all, even when its last run and its copies say "partial": there is nothing to count
+    const old = base({
+      runs: undefined, drills: undefined, offsite: undefined,
+      last_run: { kind: 'daily', started_utc: iso(H), finished_utc: iso(H), status: 'partial', error: null },
+      storage: { external_disk: 'ok', google_drive: 'not_configured' },
+      backups: [{ id: 'abcd1234', sha256: 'ab'.repeat(32), time_utc: iso(H), kind: 'daily', tags: [], size_bytes: 1, targets: { external_disk: 'ok', google_drive: 'missing' }, error: null }],
+    });
+    expect(codes(assessHostAlerts(old, NOW))).not.toContain('offsite_partial_2n');
+    expect(assessHostAlerts({ ...old, runs: [] } as DiskManifest, NOW)).toEqual([]);
+  });
+
+  it('offsite_quota: boundaries on whole and fractional percents (80, 80.1, 81, 94, 94.9, 95, 100); no alert at 80 or below, a warning above it, critical from 95', () => {
+    const at = (used: number, total = 1000) => assessHostAlerts(base({ offsite: { last_attempt_utc: iso(H), quota_used_bytes: used, quota_total_bytes: total } }), NOW);
+    const verdict = (used: number, total = 1000) => at(used, total).map((a) => `${a.code}:${a.severity}:${String(a.params.pct)}`);
+    expect(verdict(790)).toEqual([]);
+    expect(verdict(800)).toEqual([]);
+    expect(verdict(801)).toEqual(['offsite_quota:warning:80']);
+    expect(verdict(810)).toEqual(['offsite_quota:warning:81']);
+    expect(verdict(940)).toEqual(['offsite_quota:warning:94']);
+    expect(verdict(949)).toEqual(['offsite_quota:warning:94']);
+    expect(verdict(950)).toEqual(['offsite_quota:critical:95']);
+    expect(verdict(1000)).toEqual(['offsite_quota:critical:100']);
+    // over the quota (the trash and other services count): still critical, the percent is not capped
+    expect(verdict(1100)).toEqual(['offsite_quota:critical:110']);
+    // a real-size store (5 TiB) behaves the same at the edges (5% of it is a whole number of bytes, so 80% and 95% are exact)
+    const T = 5 * 1024 ** 4;
+    const five = T / 20;
+    expect(at(five * 16, T)).toEqual([]);
+    expect(at(five * 16 + 1, T)[0]).toMatchObject({ severity: 'warning' });
+    expect(at(five * 19 - 1, T)[0]).toMatchObject({ severity: 'warning' });
+    expect(at(five * 19, T)[0]).toMatchObject({ severity: 'critical' });
+  });
+
   it('offsite_repo_large: powyżej 10 GiB', () => {
     const r = (n: number) => base({ offsite: { last_attempt_utc: iso(H), repo_bytes: n } });
     expect(assessHostAlerts(r(OFFSITE_REPO_LARGE_BYTES), NOW)).toEqual([]);

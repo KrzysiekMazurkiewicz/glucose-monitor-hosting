@@ -6,6 +6,7 @@ import type { HostBackupAlertDto, HostBackupPanelDto } from '@/api/types';
 import { alert, panel } from '@/test/hostBackupPanel';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
 import { backupAttention } from './console/backupAlerts';
+import { backupReadinessText } from './console/backupReadinessText';
 import { consoleText } from './consoleText';
 
 /* The "needs attention" list (Przegląd) and the counter in the top bar take the alerts of the backup manifest (alerts[] of GET /v1/admin/backups) */
@@ -57,7 +58,7 @@ describe('needs attention – the alerts of the backup manifest', () => {
     const items = list().getAllByTestId('admin-attention-item');
     const first = items.find((li) => li.getAttribute('data-key') === 'b:offsite_auth_expired')!;
     expect(first).toHaveTextContent('Backup store: access expired');
-    expect(first).toHaveTextContent('The access to the store expired or was revoked. Renew it as the guide says.');
+    expect(first).toHaveTextContent('The access token for the store expired or was revoked. If the OAuth project is in Testing, the token expires every 7 days: click “Publish app”, then run rclone authorize again and replace the token = line. Guide: backend/docs/OFFSITE-GOOGLE-DRIVE.md.');
     const second = items.find((li) => li.getAttribute('data-key') === 'b:restore_drill_stale')!;
     expect(second).toHaveTextContent('Restore test is out of date');
     expect(second).toHaveTextContent('The last successful test is 9 days old.');
@@ -197,6 +198,12 @@ describe('backupAttention – the texts of every alert, in the console’s langu
     expect(row?.t).toBe(title);
     expect(row?.d).toBe(text);
     expect(row?.severity).toBe(a.severity);
+  });
+
+  it.each(['pl', 'en', 'de'])('%s: an expired login says the same thing in the list as under the off-device row of the readiness card (7 days in Testing, Publish app, rclone authorize, token =, the guide)', (lang) => {
+    const [row] = rows([alert('offsite_auth_expired', 'critical')], lang);
+    expect(row?.d).toBe(backupReadinessText(lang).failure.auth_expired);
+    for (const piece of ['7', 'Publish app', 'rclone authorize', 'token =', 'backend/docs/OFFSITE-GOOGLE-DRIVE.md']) expect(row?.d).toContain(piece);
   });
 
   it('every code of the contract has a title in all three languages, and nothing shows a bare {placeholder}', () => {

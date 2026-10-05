@@ -10,6 +10,7 @@ import {
   assessDisasterRecovery,
   isHostBackupStale,
   keepsHostBackup,
+  legacyOffsite,
   mapBackup,
   mapComponents,
   mapDrills,
@@ -150,7 +151,8 @@ export async function listHostBackups(ctx: Ctx) {
   const offsiteExpectedMissing = offsiteNotConfigured(m);
   const backups = m.backups.map((b) => mapBackup(b, offsiteExpectedMissing)).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
   const components = mapComponents(m.components);
-  const offsite = mapOffsite(m.offsite);
+  // a manifest from an older container has no `offsite` object: the panel still names its store from the legacy `google_drive` key
+  const offsite = mapOffsite(m.offsite) ?? legacyOffsite(m);
   const lastRestoreTest = mapRestore(m.last_restore_test, mapDrills(m.drills));
   return {
     configured: true as const,
