@@ -161,11 +161,102 @@ describe('Q5: link „do istniejącej osoby” otwarty z czatu, który ma już i
     h = await createHarness({ env: CHANNELS_ENV });
     const a = await trial(h);
     const realSend = h.telegram.send.bind(h.telegram);
-    h.telegram.send = (async (chatId: string, ...rest: any[]) => { if (chatId === 'boom') throw new Error('network down'); return (realSend as any)(chatId, ...rest); }) as typeof h.telegram.send;
+    // CONTRACT CHANGE (QA R2 / Q5): wiadomość, która rzuca BŁĘDEM TRWAŁYM (naruszenie ograniczenia, 23505), nie blokuje paczki; dawniej rzucał zwykły Error('network down'), który po
+    // poprawce R2 jest rodzaju „nieznany” i wraca (zachowanie nieznanych i przejściowych błędów: osobne testy niżej)
+    h.telegram.send = (async (chatId: string, ...rest: any[]) => { if (chatId === 'boom') throw Object.assign(new Error('duplicate key value violates unique constraint'), { code: '23505' }); return (realSend as any)(chatId, ...rest); }) as typeof h.telegram.send;
     const link = await h.api('POST', '/v1/me/alerts/telegram/link', { token: a.token });
     h.telegram.push({ chatId: 'boom', name: 'Wadliwy', text: '/start' }); // obsługa rzuca przy odpowiedzi
     h.telegram.push({ chatId: '222', name: 'Ola', text: `/start ${new URL(link.json.url).searchParams.get('start')}` });
     expect(await pollTelegram(h.ctx)).toEqual({ updates: 2, linked: 1 });
+    expect((await pollTelegram(h.ctx)).updates).toBe(0);
+  });
+});
+
+describe('R2 / Q5: błąd przejściowy przy obsłudze aktualizacji bota nie gubi potwierdzenia', () => {
+  /** alarm „bardzo niski” z przyciskami w czacie 111; zwraca id alarmu i numer wiadomości z przyciskami */
+  async function alarmWithButtons(hh: Harness) {
+    const a = await trial(hh);
+    await joinTelegram(hh, a.token, '111', 'Kamil');
+    expect((await rules(hh, a.token, a.q, onlyUrgentLow())).status).toBe(200);
+    await setReadings(hh, a.instanceId, [90, 75, 62, 52]);
+    await evaluateAlerts(hh.ctx);
+    await flushAlerts(hh.ctx);
+    const logId = (await logOf(hh, a.instanceId, 'urgent_low'))[0].id as string;
+    const messageId = hh.telegram.sent.findIndex((m) => m.chatId === '111' && m.buttons.length > 0) + 1;
+    return { a, logId, messageId };
+  }
+  const press = (hh: Harness, logId: string, messageId: number, id = 'cb1') => hh.telegram.push({ chatId: '111', name: 'Kamil', callback: { id, data: `a:${logId}`, messageId } });
+  const ackedBy = async (hh: Harness, instanceId: string) => (await hh.ctx.db.query(`SELECT acked_by FROM alert_state WHERE instance_id=$1 AND rule='urgent_low'`, [instanceId])).rows[0].acked_by;
+  const offsetOf = async (hh: Harness) => Number((await hh.ctx.db.query(`SELECT value FROM admin_settings WHERE key='telegram_offset'`)).rows[0]?.value?.offset ?? 0);
+
+  it('chwilowy błąd dokładnie przy „Zajmuję się” (zwykły wyjątek raz): pierwsze odpytanie rzuca, aktualizacja zostaje, następne potwierdza alarm', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const { a, logId, messageId } = await alarmWithButtons(h);
+    let boom = true;
+    h.ctx.hooks = { afterAlertButtonLock: async () => { if (boom) { boom = false; throw new Error('transient db error'); } } };
+    press(h, logId, messageId);
+    const before = await offsetOf(h);
+    await expect(pollTelegram(h.ctx)).rejects.toThrow('transient db error');
+    expect(await ackedBy(h, a.instanceId)).toBeNull();
+    expect(await offsetOf(h)).toBe(before); // aktualizacja nie jest potwierdzona u Telegrama
+    expect(await pollTelegram(h.ctx)).toMatchObject({ updates: 1 }); // kolejne odpytanie bota
+    expect(await ackedBy(h, a.instanceId)).toBe('Kamil');
+    expect((await pollTelegram(h.ctx)).updates).toBe(0);
+  });
+
+  it('błąd przejściowy (deadlock 40P01) wraca przy każdym odpytaniu, a wcześniejsze aktualizacje paczki nie są powtarzane; po ustaniu błędu potwierdzenie wchodzi', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const { a, logId, messageId } = await alarmWithButtons(h);
+    let failures = 5;
+    h.ctx.hooks = { afterAlertButtonLock: async () => { if (failures-- > 0) throw Object.assign(new Error('deadlock detected'), { code: '40P01' }); } };
+    h.telegram.push({ chatId: '555', name: 'Obcy', text: '/start' }); // pierwsza w paczce: odpowiedź wychodzi raz
+    press(h, logId, messageId);
+    const welcomes = () => h!.telegram.sent.filter((m) => m.chatId === '555').length;
+    for (let i = 0; i < 5; i++) await expect(pollTelegram(h.ctx)).rejects.toThrow('deadlock detected'); // więcej niż porzuca błąd nieznany (2)
+    expect(await ackedBy(h, a.instanceId)).toBeNull();
+    expect(welcomes()).toBe(1); // offset przesunięty do aktualizacji z przyciskiem: pierwsza nie wraca
+    expect(await pollTelegram(h.ctx)).toMatchObject({ updates: 1 });
+    expect(await ackedBy(h, a.instanceId)).toBe('Kamil');
+    expect(welcomes()).toBe(1);
+  });
+
+  it('błąd przejściowy nie blokuje bota na zawsze: po 30 nieudanych odpytaniach aktualizacja jest porzucana z błędem w logu i reszta paczki idzie dalej', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const { a, logId, messageId } = await alarmWithButtons(h);
+    const errors: any[] = [];
+    h.ctx.log.error = ((o: unknown) => { errors.push(o); }) as typeof h.ctx.log.error;
+    h.ctx.hooks = { afterAlertButtonLock: async () => { throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }); } };
+    press(h, logId, messageId);
+    h.telegram.push({ chatId: '555', name: 'Obcy', text: '/start' }); // następna w paczce
+    for (let i = 0; i < 30; i++) await expect(pollTelegram(h.ctx)).rejects.toThrow('statement timeout');
+    expect(await pollTelegram(h.ctx)).toMatchObject({ updates: 2 });
+    expect(await ackedBy(h, a.instanceId)).toBeNull();
+    expect(h.telegram.sent.filter((m) => m.chatId === '555')).toHaveLength(1);
+    expect(errors).toEqual([expect.objectContaining({ kind: 'transient', attempt: 31 })]);
+    expect((await pollTelegram(h.ctx)).updates).toBe(0);
+  });
+
+  it('błąd trwały (naruszenie ograniczenia 23505) nie wraca: aktualizacja jest porzucana od razu, reszta paczki i offset idą dalej', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const { a, logId, messageId } = await alarmWithButtons(h);
+    h.ctx.hooks = { afterAlertButtonLock: async () => { throw Object.assign(new Error('duplicate key value violates unique constraint'), { code: '23505' }); } };
+    press(h, logId, messageId);
+    h.telegram.push({ chatId: '555', name: 'Obcy', text: '/start' });
+    expect(await pollTelegram(h.ctx)).toMatchObject({ updates: 2 });
+    expect(h.telegram.sent.filter((m) => m.chatId === '555')).toHaveLength(1);
+    expect(await ackedBy(h, a.instanceId)).toBeNull();
+    expect((await pollTelegram(h.ctx)).updates).toBe(0);
+  });
+
+  it('błąd nieznanego rodzaju wraca dwa razy, za trzecim razem aktualizacja jest porzucana (zatruta wiadomość nie zatrzymuje bota)', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const { a, logId, messageId } = await alarmWithButtons(h);
+    h.ctx.hooks = { afterAlertButtonLock: async () => { throw new Error('something unexpected'); } };
+    press(h, logId, messageId);
+    await expect(pollTelegram(h.ctx)).rejects.toThrow('something unexpected');
+    await expect(pollTelegram(h.ctx)).rejects.toThrow('something unexpected');
+    expect(await pollTelegram(h.ctx)).toMatchObject({ updates: 1 }); // trzecia próba: porzucona
+    expect(await ackedBy(h, a.instanceId)).toBeNull();
     expect((await pollTelegram(h.ctx)).updates).toBe(0);
   });
 });

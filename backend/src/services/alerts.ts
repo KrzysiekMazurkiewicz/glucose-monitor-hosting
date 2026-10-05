@@ -1279,6 +1279,39 @@ function panelLink(appUrl: string): string | null {
 
 const OFFSET_KEY = 'telegram_offset';
 
+/** kody systemowe Node dla błędów sieci i limitu czasu */
+const NETWORK_ERROR_CODES = new Set(['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNABORTED', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT']);
+const TRANSIENT_SQLSTATE = /^(08|40|53|57|58)/; // połączenie, wycofanie transakcji (40001 serializacja, 40P01 deadlock), zasoby, przerwanie przez operatora, błąd systemu
+const PERMANENT_SQLSTATE = /^(22|23|42)/; // zła dana, naruszenie ograniczenia, błąd zapytania
+/**
+ * ile razy wraca aktualizacja bota po błędzie danego rodzaju, zanim ją porzucimy: przejściowy długo (pętla odpytuje co 5 s po błędzie, więc ok. 2,5 min chwilowej awarii; stała granica chroni
+ * przed aktualizacją, która „przejściowo” psuje się za każdym razem i zatrzymałaby bota wszystkich kont), nieznany krótko, trwały wcale
+ */
+const TELEGRAM_UPDATE_RETRIES = { transient: 30, unknown: 2, permanent: 0 } as const;
+
+/**
+ * Rodzaj błędu obsługi jednej aktualizacji bota (QA R2 / Q5): `transient` (SQLSTATE 08, 40001, 40P01, 53, 57, 58; błąd sieci lub limit czasu) – aktualizacja ma wrócić przy następnym odpytaniu;
+ * `permanent` (SQLSTATE 22, 23, 42; błąd logiki: TypeError, RangeError, ReferenceError, SyntaxError) – ta sama aktualizacja da ten sam błąd, więc nie może blokować paczki; `unknown` – reszta.
+ */
+export function telegramUpdateErrorKind(e: unknown): 'transient' | 'permanent' | 'unknown' {
+  const err = (e ?? {}) as { code?: unknown; name?: unknown; message?: unknown };
+  const code = typeof err.code === 'string' ? err.code : '';
+  if (NETWORK_ERROR_CODES.has(code)) return 'transient';
+  if (/^[0-9A-Z]{5}$/.test(code)) return TRANSIENT_SQLSTATE.test(code) ? 'transient' : PERMANENT_SQLSTATE.test(code) ? 'permanent' : 'unknown';
+  if (err.name === 'AbortError' || err.name === 'TimeoutError' || /timeout|timed out|connection terminated|socket hang up|fetch failed|not queryable/i.test(String(err.message ?? ''))) return 'transient';
+  if (e instanceof TypeError || e instanceof RangeError || e instanceof ReferenceError || e instanceof SyntaxError) return 'permanent';
+  return 'unknown';
+}
+/** porażki aktualizacji bota w tym procesie (update_id → ile razy), osobno dla każdego kontekstu */
+const updateFailures = new WeakMap<object, Map<number, number>>();
+
+async function saveTelegramOffset(ctx: Ctx, next: number, now: Date): Promise<void> {
+  await ctx.db.query(
+    `INSERT INTO admin_settings(key, value, updated_at) VALUES ($1, $2::jsonb, $3) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=EXCLUDED.updated_at`,
+    [OFFSET_KEY, JSON.stringify({ offset: next }), now],
+  );
+}
+
 /** Scheduler: wiadomości do bota – /start <kod> (dołączenie odbiorcy), /stop, przyciski „Zajmuję się” / „Drzemka 15 min” */
 export async function pollTelegram(ctx: Ctx, opts: { timeoutSec?: number; signal?: AbortSignal } = {}): Promise<{ updates: number; linked: number }> {
   if (!ctx.telegram) return { updates: 0, linked: 0 };
@@ -1287,20 +1320,30 @@ export async function pollTelegram(ctx: Ctx, opts: { timeoutSec?: number; signal
   const updates = await ctx.telegram.updates(offset, opts);
   if (!updates.length) return { updates: 0, linked: 0 };
   const now = ctx.clock.now();
+  const failures = updateFailures.get(ctx) ?? updateFailures.set(ctx, new Map()).get(ctx)!;
   let linked = 0;
   for (const u of updates) {
-    // jedna wadliwa wiadomość nie zatrzymuje reszty paczki ani przesunięcia offsetu (inaczej cała paczka szłaby od nowa przy każdym odpytaniu, z duplikatami powitań; QA Q5)
     try {
       linked += await handleTelegramUpdate(ctx, u, now);
+      failures.delete(u.updateId);
     } catch (e) {
-      ctx.log.error({ updateId: u.updateId, error: (e as Error).message }, 'telegram update failed');
+      const kind = telegramUpdateErrorKind(e);
+      const attempt = (failures.get(u.updateId) ?? 0) + 1;
+      // błąd przejściowy (nieznany krótko): aktualizacja wraca przy następnym odpytaniu, jak dawniej w main; inaczej chwilowy błąd dokładnie przy „Zajmuję się” gubiłby potwierdzenie alarmu
+      // (QA R2 / Q5). Poprzednie aktualizacje paczki są obsłużone: offset przesuwamy do tej, więc wraca ona (i następne), a nie cała paczka z duplikatami powitań.
+      if (attempt <= TELEGRAM_UPDATE_RETRIES[kind]) {
+        failures.set(u.updateId, attempt);
+        ctx.log.warn({ updateId: u.updateId, attempt, kind, error: (e as Error).message }, 'telegram update failed, it comes back with the next poll');
+        if (u.updateId > offset) await saveTelegramOffset(ctx, u.updateId, now).catch(() => undefined);
+        throw e;
+      }
+      // błąd trwały (naruszenie ograniczenia, zła dana, błąd logiki) albo ponowienia wyczerpane: jedna wadliwa wiadomość nie zatrzymuje reszty paczki ani przesunięcia offsetu
+      // (inaczej cała paczka szłaby od nowa przy każdym odpytaniu, z duplikatami powitań; QA Q5)
+      failures.delete(u.updateId);
+      ctx.log.error({ updateId: u.updateId, kind, attempt, error: (e as Error).message }, 'telegram update failed and is dropped');
     }
   }
-  const next = Math.max(...updates.map((u) => u.updateId)) + 1;
-  await ctx.db.query(
-    `INSERT INTO admin_settings(key, value, updated_at) VALUES ($1, $2::jsonb, $3) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=EXCLUDED.updated_at`,
-    [OFFSET_KEY, JSON.stringify({ offset: next }), now],
-  );
+  await saveTelegramOffset(ctx, Math.max(...updates.map((u) => u.updateId)) + 1, now);
   return { updates: updates.length, linked };
 }
 

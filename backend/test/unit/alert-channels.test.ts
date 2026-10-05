@@ -4,7 +4,7 @@ import { parseKeyValues } from '../../src/config.js';
 import { HttpTwilioSms, parseForm, twilioSignature, twilioSignatureValid } from '../../src/infra/twilio.js';
 import { encryptPayload, generateVapidKeys, isP256Point, vapidJwt, WebPushSender } from '../../src/infra/web-push.js';
 import { actionToken, maskAddress, normalizePhone, parseActionToken, regionOfPhone, smsSenderFor } from '../../src/services/alert-channels.js';
-import { smsText } from '../../src/services/alerts.js';
+import { smsText, telegramUpdateErrorKind } from '../../src/services/alerts.js';
 
 /* Kanały alarmów (P15): czyste funkcje – numery, nadawcy per region, tokeny akcji, podpis Twilio, szyfrowanie Web Push, treść SMS-a bez glikemii. */
 
@@ -203,5 +203,27 @@ describe('Web Push: VAPID i aes128gcm bez zależności', () => {
     }
     expect(calls).toHaveLength(before);
     expect(JSON.stringify(push)).not.toContain(k.privateKey);
+  });
+});
+
+describe('telegramUpdateErrorKind: co z aktualizacją bota, której obsługa rzuciła (QA R2 / Q5)', () => {
+  const pg = (code: string) => Object.assign(new Error(`pg ${code}`), { code });
+  it('przejściowe: połączenie, wycofanie transakcji (serializacja, deadlock), zasoby, przerwanie, błąd systemu, sieć i limit czasu', () => {
+    for (const code of ['08000', '08006', '40001', '40P01', '53300', '57014', '57P01', '58030']) expect(telegramUpdateErrorKind(pg(code)), code).toBe('transient');
+    for (const code of ['ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'ECONNREFUSED', 'EAI_AGAIN', 'UND_ERR_SOCKET']) expect(telegramUpdateErrorKind(pg(code)), code).toBe('transient');
+    expect(telegramUpdateErrorKind(new Error('Connection terminated unexpectedly'))).toBe('transient');
+    expect(telegramUpdateErrorKind(new Error('Client has encountered a connection error and is not queryable'))).toBe('transient');
+    expect(telegramUpdateErrorKind(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' }))).toBe('transient');
+    expect(telegramUpdateErrorKind(new TypeError('fetch failed'))).toBe('transient'); // undici: TypeError, ale to sieć
+  });
+  it('trwałe: zła dana (22), naruszenie ograniczenia (23), błąd zapytania (42), błąd logiki', () => {
+    for (const code of ['22P02', '22001', '23505', '23503', '23514', '42601', '42P01', '42703']) expect(telegramUpdateErrorKind(pg(code)), code).toBe('permanent');
+    for (const e of [new TypeError('x is not a function'), new RangeError('bad'), new ReferenceError('y'), new SyntaxError('z')]) expect(telegramUpdateErrorKind(e), e.name).toBe('permanent');
+  });
+  it('nieznane: zwykły wyjątek, inne SQLSTATE, wartość niebędąca błędem', () => {
+    expect(telegramUpdateErrorKind(new Error('something unexpected'))).toBe('unknown');
+    expect(telegramUpdateErrorKind(pg('25P02'))).toBe('unknown');
+    expect(telegramUpdateErrorKind('boom')).toBe('unknown');
+    expect(telegramUpdateErrorKind(undefined)).toBe('unknown');
   });
 });
