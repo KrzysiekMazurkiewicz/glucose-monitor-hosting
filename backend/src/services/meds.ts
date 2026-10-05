@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { DEFAULT_BRAND, brandToken } from '../config.js';
 import type { Ctx } from '../ctx.js';
+import { MGDL_PER_MMOL } from '../domain/glucose-units.js';
 import { ProblemError } from './errors.js';
 import { csvCell, target } from './journal.js';
 import { assertScreenEntitled } from './plans.js';
@@ -21,7 +22,6 @@ import { assertScreenEntitled } from './plans.js';
  */
 
 const DAY = 86_400_000;
-const MGDL_PER_MMOL = 18.016;
 const FUTURE_SLACK_MS = 5 * 60_000;
 const PAST_LIMIT_DAYS = 1095;
 const MAX_MEDICATIONS = 60;

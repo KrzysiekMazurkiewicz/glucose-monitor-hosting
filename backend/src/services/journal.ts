@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { DEFAULT_BRAND, brandToken } from '../config.js';
 import type { Ctx } from '../ctx.js';
+import { toDisplay } from '../domain/glucose-units.js';
 import { activityResponse, agp, dailyProfiles, dayPart, insights, localClock, mealCards, mealCurve, mealResponse, periodStats, CURVE_STEPS, type ActivityResponse, type DayPart, type MealResponse, type Pt } from './analysis.js';
 import { findLiveSub } from './customer.js';
 import { ProblemError } from './errors.js';
@@ -409,7 +410,7 @@ export async function exportCsv(ctx: Ctx, accountId: string, q: z.infer<typeof r
   const items = await itemsFor(ctx, t, accountId, from, now);
   const local = new Intl.DateTimeFormat('sv-SE', { timeZone: t.timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   const rows: (string | number | null)[][] = [
-    ...pts.map(([at, v]) => [new Date(at).toISOString(), local.format(at), 'glucose', v, Math.round((v / 18.016) * 10) / 10, null, null, null, null, null, null, null]),
+    ...pts.map(([at, v]) => [new Date(at).toISOString(), local.format(at), 'glucose', v, toDisplay(v, 'mmol'), null, null, null, null, null, null, null]),
     ...items.map((i) => [i.at, local.format(Date.parse(i.at)), i.kind, null, null, i.carbs, i.insulin, i.minutes, i.value, i.title, i.tags.join(' '), i.source === 'nightscout' ? `[Nightscout] ${i.note ?? ''}`.trim() : i.note]),
   ].sort((a, b) => String(a[0]).localeCompare(String(b[0])));
   const head = ['time_utc', `time_local (${t.timeZone})`, 'type', 'glucose_mgdl', 'glucose_mmol', 'carbs_g', 'insulin_u', 'minutes', 'hba1c_pct', 'title', 'tags', 'note'];

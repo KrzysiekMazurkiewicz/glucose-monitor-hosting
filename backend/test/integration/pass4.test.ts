@@ -276,7 +276,7 @@ describe('6) bgTargetTop / mmol ranges in openapi = code', () => {
     expect(JSON.stringify(spec)).not.toMatch(/mmol[^"]{0,40}5,6–16,7/);
     expect(spec.paths['/v1/checkout'].post.description).toContain('out_of_range');
   });
-  it('mmol ranges are consistent with mg/dl ranges after ×18,0182 rounding (mmol max never exceeds the mg/dl max; +0,1 mmol would)', async () => {
+  it('mmol ranges are consistent with mg/dl ranges after ×18,01559 rounding (mmol max never exceeds the mg/dl max; +0,1 mmol would)', async () => {
     const { THRESHOLD_RANGES, toMgdl } = await import('../../src/services/ns-settings.js');
     for (const k of ['bgLow', 'bgTargetBottom', 'bgTargetTop', 'bgHigh'] as const) {
       const [mgLo, mgHi] = THRESHOLD_RANGES['mg/dl'][k];
