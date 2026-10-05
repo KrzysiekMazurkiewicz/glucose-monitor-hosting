@@ -32,7 +32,7 @@ export function outboxBackoffMs(attempts: number): number {
  *  3. wysyłka poza transakcją, potem `sent` albo ponowienie z backoffem (send_after) / `failed`.
  * Klucz idempotencji u dostawcy to zawsze `outbox-<id>`, więc ponowienie maila, który jednak wyszedł, nie dubluje go.
  */
-export async function flushOutbox(ctx: Ctx, limit = 50, opts: { dedupeKey?: string } = {}): Promise<{ sent: number; failed: number }> {
+export async function flushOutbox(ctx: Ctx, limit = 50, opts: { dedupeKey?: string; dedupePrefix?: string } = {}): Promise<{ sent: number; failed: number }> {
   const claimedAt = ctx.clock.now();
   await ctx.db.query(
     `UPDATE email_outbox SET status = CASE WHEN attempts >= $2 THEN 'failed' ELSE 'pending' END, claimed_at=NULL,
@@ -41,7 +41,7 @@ export async function flushOutbox(ctx: Ctx, limit = 50, opts: { dedupeKey?: stri
     [new Date(claimedAt.getTime() - OUTBOX_SENDING_TIMEOUT_MS), OUTBOX_MAX_ATTEMPTS],
   );
   const params: unknown[] = [claimedAt, limit];
-  const only = opts.dedupeKey ? (params.push(opts.dedupeKey), ' AND dedupe_key = $3') : '';
+  const only = opts.dedupeKey ? (params.push(opts.dedupeKey), ' AND dedupe_key = $3') : opts.dedupePrefix ? (params.push(`${opts.dedupePrefix}%`), ' AND dedupe_key LIKE $3') : '';
   const rows = (
     await ctx.db.query(
       `UPDATE email_outbox SET status='sending', claimed_at=$1, attempts=attempts+1

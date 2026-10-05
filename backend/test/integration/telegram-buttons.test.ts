@@ -576,15 +576,15 @@ describe('Cofnięcie potwierdzenia i alarm testowy', () => {
 
     const presses = logs.filter((l) => l.msg === 'telegram button');
     expect(presses.map((l) => l.obj)).toEqual([
-      { user: 'Obcy', chatId: '999', alertId: logId, action: 'ack', result: 'rejected', reason: 'not_recipient' },
-      { user: 'Kamil', chatId: '111', alertId: null, action: 'invalid', result: 'rejected', reason: 'too_long' },
-      { user: 'Kamil', chatId: '111', alertId: null, action: 'invalid', result: 'rejected', reason: 'unknown' },
-      { user: 'Kamil', chatId: '111', alertId: logId, action: 'ack', result: 'ok', reason: 'acked' },
-      { user: 'Kamil', chatId: '111', alertId: logId, action: 'ack', result: 'rejected', reason: 'already' },
-      { user: 'Kamil', chatId: '111', alertId: logId, action: 'undo', result: 'ok', reason: 'undone' },
-      { user: 'Kamil', chatId: '111', alertId: logId, action: 'undo', result: 'rejected', reason: 'already' },
-      { user: 'Kamil', chatId: '111', alertId: logId, action: 'snooze', result: 'ok', reason: 'snoozed' },
-      { user: 'Kamil', chatId: '111', alertId: logId, action: 'snooze', result: 'rejected', reason: 'already' },
+      { user: 'Obcy', chatId: '999', alertId: logId, action: 'ack', result: 'rejected', reason: 'not_recipient', via: 'telegram' },
+      { user: 'Kamil', chatId: '111', alertId: null, action: 'invalid', result: 'rejected', reason: 'too_long', via: 'telegram' },
+      { user: 'Kamil', chatId: '111', alertId: null, action: 'invalid', result: 'rejected', reason: 'unknown', via: 'telegram' },
+      { user: 'Kamil', chatId: '111', alertId: logId, action: 'ack', result: 'ok', reason: 'acked', via: 'telegram' },
+      { user: 'Kamil', chatId: '111', alertId: logId, action: 'ack', result: 'rejected', reason: 'already', via: 'telegram' },
+      { user: 'Kamil', chatId: '111', alertId: logId, action: 'undo', result: 'ok', reason: 'undone', via: 'telegram' },
+      { user: 'Kamil', chatId: '111', alertId: logId, action: 'undo', result: 'rejected', reason: 'already', via: 'telegram' },
+      { user: 'Kamil', chatId: '111', alertId: logId, action: 'snooze', result: 'ok', reason: 'snoozed', via: 'telegram' },
+      { user: 'Kamil', chatId: '111', alertId: logId, action: 'snooze', result: 'rejected', reason: 'already', via: 'telegram' },
     ]);
     const dump = JSON.stringify(presses);
     expect(dump).not.toContain(token);

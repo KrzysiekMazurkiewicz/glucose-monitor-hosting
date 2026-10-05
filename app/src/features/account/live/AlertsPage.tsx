@@ -1,9 +1,11 @@
-import { BellRing, Copy, Mail, MessageCircle, Send, Trash2 } from 'lucide-react';
+import { BellRing, Copy, Mail, MessageCircle, MessageSquare, Plus, Send, Smartphone, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
-import type { AlertEventDto, AlertHistoryDto, AlertPersonDto, AlertRecipientDto, AlertRuleDto, AlertsDto, ProblemDetails } from '@/api/types';
+import type { AlertChannelDto, AlertChannelKind, AlertDeliveryDto, AlertEventDto, AlertHistoryDto, AlertPersonDto, AlertRecipientDto, AlertRuleDto, AlertsDto, ProblemDetails } from '@/api/types';
+import { currentPushSubscription, pushSupport, subscribeToPush, unsubscribeFromPush } from '@/lib/push';
+import { Input } from '@/components/ui/input';
 import { useLive } from '@/components/Live';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
@@ -21,10 +23,11 @@ import { Qr } from './SourcesPage';
 import { fill } from './text';
 
 /*
- * Opieka › Powiadomienia – GET/PUT /v1/me/alerts, POST /v1/me/alerts/test, POST /v1/me/alerts/telegram/link,
- * PATCH/DELETE /v1/me/alerts/recipients/:id. Rules of the person (safety rules free and through quiet hours), each with
- * its threshold and channels; the Telegram recipients of the account (joined by a one-off link to the bot), the e-mail,
- * quiet hours, a test and the history. The orchestrator evaluates and sends – an extra to the CGM app alarms.
+ * Opieka › Powiadomienia – GET/PUT /v1/me/alerts, POST /v1/me/alerts/test, POST /v1/me/alerts/telegram/link, the recipients
+ * (POST /v1/me/alerts/recipients, PATCH/DELETE …/:id) with their channels (POST/PATCH/DELETE …/:id/channels, P15: Telegram, SMS, push,
+ * e-mail), push of this device (POST/DELETE /v1/me/alerts/push). Rules of the person (safety rules free and through quiet hours), each with
+ * its threshold and channels; quiet hours, a test and the history with deliveries per channel. The orchestrator evaluates and sends –
+ * an extra to the CGM app alarms.
  */
 
 const GROUPS: { key: keyof AlertsText['groups']; rules: AlertRuleDto['rule'][] }[] = [
@@ -102,7 +105,7 @@ export function AlertsPage() {
                   <ul className="m-0 grid list-none p-0">
                     {g.rules.map((k) => {
                       const r = p.rules.find((x) => x.rule === k);
-                      return r ? <RuleRow key={k} p={p} r={r} lang={lang} A={A} telegramOn={d.channels.telegram.available} onSaved={saved} /> : null;
+                      return r ? <RuleRow key={k} p={p} r={r} lang={lang} A={A} channels={d.channels} onSaved={saved} /> : null;
                     })}
                   </ul>
                 </section>
@@ -111,7 +114,7 @@ export function AlertsPage() {
               <History items={d.history} lang={lang} A={A} />
             </div>
             <div className="flex min-w-0 flex-col gap-5">
-              <Channels d={d} A={A} onChanged={data.reload} />
+              <Channels d={d} A={A} lang={lang} onChanged={data.reload} />
               <Preview p={p} A={A} onSent={data.reload} />
             </div>
           </div>
@@ -152,17 +155,25 @@ export function Switch({ on, label, disabled, onChange, testId }: { on: boolean;
   );
 }
 
-function RuleRow({ p, r, lang, A, telegramOn, onSaved }: { p: AlertPersonDto; r: AlertRuleDto; lang: string; A: AlertsText; telegramOn: boolean; onSaved: (x: AlertPersonDto) => void }) {
+const CHANNEL_ICON: Record<AlertChannelKind, typeof Mail> = { push: Smartphone, telegram: MessageCircle, sms: MessageSquare, email: Mail };
+const CHANNEL_ORDER: AlertChannelKind[] = ['push', 'telegram', 'sms', 'email'];
+
+function RuleRow({ p, r, lang, A, channels, onSaved }: { p: AlertPersonDto; r: AlertRuleDto; lang: string; A: AlertsText; channels: AlertsDto['channels']; onSaved: (x: AlertPersonDto) => void }) {
   const { busy, problem, save } = useSave(onSaved, p.subscriptionId, A);
   const name = A.names[r.rule]!;
-  const put = (x: Partial<Pick<AlertRuleDto, 'enabled' | 'threshold' | 'telegram' | 'email'>>) =>
-    void save({ rules: [{ rule: r.rule, enabled: r.enabled, threshold: r.threshold, telegram: r.telegram, email: r.email, ...x }] });
-  const chip = (ch: 'telegram' | 'email', Icon: typeof Mail) => (
-    <button type="button" aria-pressed={r[ch]} aria-label={fill(A.chLabel, { ch: A.ch[ch], rule: name })} disabled={busy || !r.enabled || (ch === 'telegram' && !telegramOn)} onClick={() => put({ [ch]: !r[ch] })}
-      className={cn('inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[0.75rem] font-semibold disabled:opacity-50', r[ch] && r.enabled ? 'border-primary bg-primary-soft text-primary' : 'border-border bg-surface text-muted hover:bg-surface2')}>
-      <Icon aria-hidden="true" className="h-3.5 w-3.5" />{A.ch[ch]}
-    </button>
-  );
+  const put = (x: Partial<Pick<AlertRuleDto, 'enabled' | 'threshold' | 'telegram' | 'email' | 'sms' | 'push'>>) =>
+    void save({ rules: [{ rule: r.rule, enabled: r.enabled, threshold: r.threshold, telegram: r.telegram, email: r.email, sms: r.sms ?? true, push: r.push ?? true, ...x }] });
+  const available: Record<AlertChannelKind, boolean> = { telegram: channels.telegram.available, email: true, sms: channels.sms?.available ?? false, push: channels.push?.available ?? false };
+  const chip = (ch: AlertChannelKind) => {
+    const Icon = CHANNEL_ICON[ch];
+    const on = ch === 'sms' ? r.sms ?? true : ch === 'push' ? r.push ?? true : r[ch];
+    return (
+      <button key={ch} type="button" aria-pressed={on} aria-label={fill(A.chLabel, { ch: A.ch[ch]!, rule: name })} title={ch === 'sms' ? A.smsCostHint : undefined} disabled={busy || !r.enabled || !available[ch]} onClick={() => put({ [ch]: !on })}
+        className={cn('inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[0.75rem] font-semibold disabled:opacity-50', on && r.enabled ? 'border-primary bg-primary-soft text-primary' : 'border-border bg-surface text-muted hover:bg-surface2')}>
+        <Icon aria-hidden="true" className="h-3.5 w-3.5" />{A.ch[ch]}
+      </button>
+    );
+  };
   return (
     <li className="flex flex-col gap-2.5 border-b border-border py-4 first:pt-2 last:border-0 last:pb-0" data-testid={`alert-rule-${r.rule}`}>
       <div className="flex items-start gap-4">
@@ -184,7 +195,7 @@ function RuleRow({ p, r, lang, A, telegramOn, onSaved }: { p: AlertPersonDto; r:
               {options(r).map((n) => <option key={n} value={n}>{fmtThreshold(r, n, p.units, lang, A)}</option>)}
             </Select>
           </label>
-          <span className="ml-auto flex flex-wrap gap-1.5">{chip('telegram', MessageCircle)}{chip('email', Mail)}</span>
+          <span className="ml-auto flex flex-wrap gap-1.5">{CHANNEL_ORDER.map(chip)}</span>
         </div>
       ) : null}
       {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
@@ -232,84 +243,298 @@ function Quiet({ p, A, onSaved }: { p: AlertPersonDto; A: AlertsText; onSaved: (
   );
 }
 
-/* ------------------------------------------------------------------ channels: Telegram recipients + e-mail */
+/* ------------------------------------------------------------------ channels: recipients with Telegram, SMS, push and e-mail */
 
-function Channels({ d, A, onChanged }: { d: AlertsDto; A: AlertsText; onChanged: () => void }) {
-  const api = useApi();
-  const { toast } = useLive();
-  const [link, setLink] = useState<{ url: string; before: number } | null>(null);
+type Locale = 'pl' | 'en' | 'de' | 'cs' | 'uk';
+const LOCALES: Locale[] = ['pl', 'en', 'de', 'cs', 'uk'];
+const LOCALE_NAMES: Record<Locale, string> = { pl: 'polski', en: 'English', de: 'Deutsch', cs: 'čeština', uk: 'українська' };
+
+function useRun() {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<ProblemDetails | null>(null);
+  async function run(fn: () => Promise<unknown>): Promise<boolean> {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await fn();
+      return true;
+    } catch (e) {
+      setProblem(toProblem(e));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { busy, problem, run, setProblem };
+}
+
+/** the one form that adds a new person (name, optional first channel, language, unit) */
+function AddRecipient({ A, channels, onDone, onCancel }: { A: AlertsText; channels: AlertsDto['channels']; onDone: (r: AlertRecipientDto) => void; onCancel: () => void }) {
+  const api = useApi();
+  const { busy, problem, run } = useRun();
+  const [name, setName] = useState('');
+  const [kind, setKind] = useState<'none' | 'sms' | 'email'>(channels.sms?.available ? 'sms' : 'email');
+  const [address, setAddress] = useState('');
+  const [locale, setLocale] = useState<'' | Locale>('');
+  const [units, setUnits] = useState<'' | 'mg/dl' | 'mmol'>('');
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    await run(async () => {
+      const r = await api.addAlertRecipient({
+        name: name.trim(), locale: locale || null, units: units || null,
+        ...(kind !== 'none' ? { channel: { kind, address: address.trim() } } : {}),
+      });
+      onDone(r);
+    });
+  }
+  return (
+    <form onSubmit={(e) => void submit(e)} className="flex flex-col gap-3 rounded-2xl bg-surface2 p-4" data-testid="alerts-add-recipient">
+      <b className="text-[0.9rem]">{A.addPersonH}</b>
+      <label className="flex flex-col gap-1 text-[0.8rem] font-semibold">{A.nameLabel}
+        <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={A.namePh} maxLength={60} required data-testid="alerts-add-name" />
+      </label>
+      <label className="flex flex-col gap-1 text-[0.8rem] font-semibold">{A.firstChannel}
+        <Select value={kind} onChange={(e) => setKind(e.target.value as 'none' | 'sms' | 'email')} data-testid="alerts-add-kind">
+          {channels.sms?.available ? <option value="sms">{A.addSms}</option> : null}
+          <option value="email">{A.addEmail}</option>
+          <option value="none">{A.chNone}</option>
+        </Select>
+      </label>
+      {kind !== 'none' ? (
+        <label className="flex flex-col gap-1 text-[0.8rem] font-semibold">{kind === 'sms' ? A.addressSms : A.addressEmail}
+          <Input value={address} onChange={(e) => setAddress(e.target.value)} type={kind === 'sms' ? 'tel' : 'email'} inputMode={kind === 'sms' ? 'tel' : 'email'} placeholder={kind === 'sms' ? A.addressSmsPh : 'name@example.com'} required data-testid="alerts-add-address" />
+          {kind === 'sms' ? <span className="text-[0.75rem] font-normal text-muted">{A.addressSmsHint}</span> : null}
+        </label>
+      ) : null}
+      <div className="grid grid-cols-2 gap-2">
+        <label className="flex flex-col gap-1 text-[0.8rem] font-semibold">{A.localeLabel}
+          <Select value={locale} onChange={(e) => setLocale(e.target.value as '' | Locale)} data-testid="alerts-add-locale">
+            <option value="">{A.localeAccount}</option>
+            {LOCALES.map((l) => <option key={l} value={l}>{LOCALE_NAMES[l]}</option>)}
+          </Select>
+        </label>
+        <label className="flex flex-col gap-1 text-[0.8rem] font-semibold">{A.unitsLabel}
+          <Select value={units} onChange={(e) => setUnits(e.target.value as '' | 'mg/dl' | 'mmol')} data-testid="alerts-add-units">
+            <option value="">{A.unitsPerson}</option>
+            <option value="mg/dl">mg/dL</option>
+            <option value="mmol">mmol/L</option>
+          </Select>
+        </label>
+      </div>
+      {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" size="sm" disabled={busy || !name.trim()} data-testid="alerts-add-submit">{A.create}</Button>
+        <Button type="button" size="sm" variant="ghost" onClick={onCancel}>{A.cancel}</Button>
+      </div>
+    </form>
+  );
+}
+
+/** adds SMS or e-mail to an existing person (Telegram is a link, push comes from the person’s own device) */
+function AddChannel({ A, r, channels, onDone, onCancel, onTelegram }: { A: AlertsText; r: AlertRecipientDto; channels: AlertsDto['channels']; onDone: () => void; onCancel: () => void; onTelegram: () => void }) {
+  const api = useApi();
+  const { busy, problem, run } = useRun();
+  const [kind, setKind] = useState<'sms' | 'email'>(channels.sms?.available ? 'sms' : 'email');
+  const [address, setAddress] = useState('');
+  const hasTelegram = r.channels.some((c) => c.kind === 'telegram');
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (await run(() => api.addAlertChannel(r.id, { kind, address: address.trim() }))) onDone();
+  }
+  return (
+    <form onSubmit={(e) => void submit(e)} className="flex flex-col gap-2 rounded-xl bg-surface2 p-3" data-testid="alerts-add-channel">
+      <b className="text-[0.85rem]">{fill(A.addChannelFor, { name: r.name })}</b>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="flex flex-col gap-1 text-[0.75rem] font-semibold">{A.firstChannel}
+          <Select value={kind} onChange={(e) => setKind(e.target.value as 'sms' | 'email')} className="h-9 w-auto" data-testid="alerts-channel-kind">
+            {channels.sms?.available ? <option value="sms">{A.addSms}</option> : null}
+            <option value="email">{A.addEmail}</option>
+          </Select>
+        </label>
+        <label className="flex min-w-[180px] flex-1 flex-col gap-1 text-[0.75rem] font-semibold">{kind === 'sms' ? A.addressSms : A.addressEmail}
+          <Input value={address} onChange={(e) => setAddress(e.target.value)} type={kind === 'sms' ? 'tel' : 'email'} inputMode={kind === 'sms' ? 'tel' : 'email'} placeholder={kind === 'sms' ? A.addressSmsPh : 'name@example.com'} className="h-9" required data-testid="alerts-channel-address" />
+        </label>
+        <Button type="submit" size="sm" disabled={busy || !address.trim()} data-testid="alerts-channel-submit">{A.create}</Button>
+      </div>
+      {!hasTelegram && channels.telegram.available ? <button type="button" onClick={onTelegram} className="self-start text-[0.8rem] font-semibold text-primary underline-offset-2 hover:underline" data-testid="alerts-channel-telegram">{A.addTelegram}</button> : null}
+      <span className="text-[0.75rem] text-muted">{A.addPushHint}</span>
+      {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
+      <Button type="button" size="sm" variant="ghost" className="self-start" onClick={onCancel}>{A.cancel}</Button>
+    </form>
+  );
+}
+
+function ChannelChip({ A, r, c, busy, onToggle, onRemove }: { A: AlertsText; r: AlertRecipientDto; c: AlertChannelDto; busy: boolean; onToggle: () => void; onRemove: () => void }) {
+  const Icon = CHANNEL_ICON[c.kind];
+  const on = c.enabled && !c.failed;
+  const address = c.address ?? c.label ?? A.ch[c.kind]!;
+  return (
+    <span className="inline-flex items-center gap-0.5" data-testid={`alerts-channel-${c.kind}`} data-on={on}>
+      <button type="button" aria-pressed={on} disabled={busy} onClick={onToggle} title={c.failed ? A.chFailed : address}
+        aria-label={fill(A.chToggle, { ch: A.ch[c.kind]!, address, state: c.failed ? A.chFailed : on ? A.chOn : A.chOff })}
+        className={cn('inline-flex h-7 items-center gap-1 rounded-l-full border px-2.5 text-[0.72rem] font-semibold disabled:opacity-50', on ? 'border-primary bg-primary-soft text-primary' : c.failed ? 'border-warn bg-warn-bg text-foreground' : 'border-border bg-surface text-muted')}>
+        <Icon aria-hidden="true" className="h-3 w-3" />{c.address ?? A.ch[c.kind]}
+      </button>
+      {c.kind !== 'push' || r.isOwner ? (
+        <button type="button" disabled={busy} onClick={onRemove} aria-label={`${fill(A.chRemove, { ch: A.ch[c.kind]! })}: ${r.name}`} className="grid h-7 w-7 place-items-center rounded-r-full border border-l-0 border-border text-muted hover:bg-surface2 disabled:opacity-50"><Trash2 aria-hidden="true" className="h-3 w-3" /></button>
+      ) : null}
+    </span>
+  );
+}
+
+/** push of this browser (the owner’s device): on / off, with the iPhone caveat */
+function PushCard({ d, A, onChanged }: { d: AlertsDto; A: AlertsText; onChanged: () => void }) {
+  const api = useApi();
+  const { toast } = useLive();
+  const { busy, problem, run } = useRun();
+  const [here, setHere] = useState<boolean | null>(null);
+  const [denied, setDenied] = useState(false);
+  const support = pushSupport();
+  const push = d.channels.push;
+  useEffect(() => {
+    if (!support.ok) return;
+    void currentPushSubscription().then((s) => setHere(!!s));
+  }, [support.ok]);
+  async function enable() {
+    await run(async () => {
+      const sub = await subscribeToPush(push.publicKey!);
+      if (sub === 'denied') {
+        setDenied(true);
+        return;
+      }
+      setDenied(false);
+      await api.subscribePush(sub);
+      setHere(true);
+      toast(A.pushEnabled);
+      onChanged();
+    });
+  }
+  async function disable() {
+    await run(async () => {
+      const endpoint = await unsubscribeFromPush();
+      if (endpoint) await api.unsubscribePush(endpoint);
+      setHere(false);
+      toast(A.pushDisabled);
+      onChanged();
+    });
+  }
+  return (
+    <div className="flex flex-col gap-2 border-t border-border pt-3" data-testid="alerts-push">
+      <span className="flex items-center gap-2 text-[0.9rem] font-bold"><Smartphone aria-hidden="true" className="h-4 w-4 text-primary" />{A.pushH}{push.devices ? <span className="font-normal text-muted">· {fill(A.pushDevices, { n: push.devices })}</span> : null}</span>
+      {!push.available ? <p className="m-0 text-[0.85rem] text-muted" data-testid="alerts-push-off">{A.pushOff}</p> : !support.ok ? <p className="m-0 text-[0.85rem] text-muted" data-testid="alerts-push-unsupported">{A.pushUnsupported}</p> : (
+        <>
+          <p className="m-0 text-[0.85rem] text-muted">{A.pushP}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            {here ? <><span className="text-[0.85rem] font-semibold text-primary" data-testid="alerts-push-on">{A.pushOn}</span><Button size="sm" variant="ghost" disabled={busy} onClick={() => void disable()} data-testid="alerts-push-disable">{A.pushDisable}</Button></>
+              : <Button size="sm" variant="secondary" disabled={busy || here === null} onClick={() => void enable()} data-testid="alerts-push-enable">{A.pushEnable}</Button>}
+          </div>
+        </>
+      )}
+      {denied ? <p className="m-0 rounded-lg border border-warn bg-warn-bg px-3 py-2 text-[0.8rem]" role="alert" data-testid="alerts-push-denied">{A.pushDenied}</p> : null}
+      <p className="m-0 text-[0.75rem] text-muted" data-testid="alerts-push-iphone">{A.pushIphone}</p>
+      {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
+    </div>
+  );
+}
+
+function Channels({ d, A, lang, onChanged }: { d: AlertsDto; A: AlertsText; lang: string; onChanged: () => void }) {
+  const api = useApi();
+  const { toast } = useLive();
+  const { busy, problem, run } = useRun();
+  const [link, setLink] = useState<{ url: string; before: number; recipientId: string | null; name: string | null } | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [addingChannelFor, setAddingChannelFor] = useState<string | null>(null);
   const tg = d.channels.telegram;
-  const joined = link && d.recipients.length > link.before;
+  const sms = d.channels.sms;
+  const recipientCount = d.recipients.length;
+  const joined = !!link && (link.recipientId ? d.recipients.find((r) => r.id === link.recipientId)?.channels.some((c) => c.kind === 'telegram') : recipientCount > link.before);
   // while the link is open: refresh until someone pressed Start in the bot
   useEffect(() => {
     if (!link || joined) return;
     const id = window.setInterval(onChanged, 5000);
     return () => window.clearInterval(id);
   }, [link, joined, onChanged]);
-  const newest = d.recipients.at(-1)?.name;
+  const newest = link?.name ?? d.recipients.at(-1)?.name;
   useEffect(() => {
     if (joined && newest) toast(fill(A.joined, { name: newest }));
   }, [joined, newest, A.joined, toast]);
 
-  async function run(fn: () => Promise<unknown>) {
-    setBusy(true);
-    setProblem(null);
-    try {
-      await fn();
-    } catch (e) {
-      setProblem(toProblem(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  const newLink = () => run(async () => {
-    const r = await api.createTelegramLink();
-    setLink({ url: r.url, before: d.recipients.length });
+  const newLink = (r?: AlertRecipientDto) => run(async () => {
+    const res = await api.createTelegramLink(r?.id);
+    setLink({ url: res.url, before: recipientCount, recipientId: r?.id ?? null, name: r?.name ?? null });
+    setAddingChannelFor(null);
   });
   const toggle = (r: AlertRecipientDto) => run(async () => { await api.updateAlertRecipient(r.id, { enabled: !r.enabled }); onChanged(); });
   const remove = (r: AlertRecipientDto) => run(async () => { await api.deleteAlertRecipient(r.id); toast(fill(A.removed, { name: r.name })); onChanged(); });
+  const toggleChannel = (r: AlertRecipientDto, c: AlertChannelDto) => run(async () => { await api.updateAlertChannel(r.id, c.id, { enabled: !(c.enabled && !c.failed) }); onChanged(); });
+  const removeChannel = (r: AlertRecipientDto, c: AlertChannelDto) => run(async () => { await api.deleteAlertChannel(r.id, c.id); toast(A.channelRemoved); onChanged(); });
   async function copy(url: string) {
     try {
       await navigator.clipboard.writeText(url);
       toast(A.copied);
     } catch { /* no clipboard: the link is on screen */ }
   }
+  const date = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'long' });
 
   return (
     <section className={cn(card, 'gap-4 p-5 sm:p-6')} aria-labelledby="al-ch" data-testid="alerts-channels">
-      <h2 id="al-ch" className="m-0 text-[1.1rem] font-bold">{A.channelsH}</h2>
-      <div className="flex flex-col gap-2.5">
-        <span className="flex items-center gap-2 text-[0.9rem] font-bold"><MessageCircle aria-hidden="true" className="h-4 w-4 text-[#229ED9]" />Telegram{tg.bot ? <span className="font-normal text-muted">@{tg.bot}</span> : null}</span>
-        {!tg.available ? <p className="m-0 text-[0.85rem] text-muted" data-testid="alerts-telegram-off">{A.telegramOff}</p> : (
-          <>
-            {d.recipients.length ? (
-              <ul className="m-0 grid list-none gap-0 p-0" data-testid="alerts-recipients">
-                {d.recipients.map((r) => (
-                  <li key={r.id} className="flex items-center gap-2 border-b border-border py-2 last:border-0">
-                    <span aria-hidden="true" className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#E3ECF8] text-[0.8rem] font-bold text-[#2A5DA8]">{r.name.charAt(0)}</span>
-                    <span className="min-w-0 flex-1 truncate text-[0.9rem] font-semibold">{r.name}{!r.enabled ? <span className="font-normal text-muted" title={A.blockedHint}> · {A.muted}</span> : null}</span>
-                    <button type="button" onClick={() => void toggle(r)} disabled={busy} className="h-8 rounded-[9px] border border-border px-2.5 text-[0.75rem] font-semibold hover:bg-surface2">{r.enabled ? A.mute : A.unmute}<span className="sr-only">: {r.name}</span></button>
-                    <button type="button" onClick={() => void remove(r)} disabled={busy} aria-label={`${A.remove}: ${r.name}`} className="grid h-8 w-8 place-items-center rounded-[9px] border border-border text-muted hover:bg-surface2"><Trash2 aria-hidden="true" className="h-3.5 w-3.5" /></button>
-                  </li>
-                ))}
-              </ul>
-            ) : <p className="m-0 text-[0.85rem] text-muted">{A.recipientsEmpty}</p>}
-            {link && !joined ? (
-              <div className="flex flex-col gap-3 rounded-2xl bg-surface2 p-4" data-testid="alerts-link">
-                <b className="text-[0.9rem]">{A.linkH}</b>
-                <div className="mx-auto h-36 w-36 overflow-hidden rounded-lg"><Qr text={link.url} label={A.linkH} testId="alerts-qr" /></div>
-                <p className="m-0 text-[0.8rem] text-muted">{A.linkHint}</p>
-                <div className="flex flex-wrap gap-2">
-                  <a href={link.url} target="_blank" rel="noreferrer" className="inline-flex h-9 items-center gap-1.5 rounded-[10px] bg-[#229ED9] px-3 text-[0.8rem] font-bold text-white hover:opacity-90"><Send aria-hidden="true" className="h-4 w-4" />{A.openTelegram}</a>
-                  <button type="button" onClick={() => void copy(link.url)} className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-border bg-surface px-3 text-[0.8rem] font-semibold"><Copy aria-hidden="true" className="h-4 w-4" />{A.copy}</button>
-                </div>
-                <span className="text-[0.75rem] text-muted" role="status">{A.waiting}</span>
+      <div>
+        <h2 id="al-ch" className="m-0 text-[1.1rem] font-bold">{A.channelsH}</h2>
+        <p className="m-0 mt-0.5 text-[0.85rem] text-muted">{A.channelsLead}</p>
+      </div>
+      {!tg.available ? <p className="m-0 text-[0.8rem] text-muted" data-testid="alerts-telegram-off">{A.telegramOff}</p> : null}
+      {d.recipients.length ? (
+        <ul className="m-0 grid list-none gap-0 p-0" data-testid="alerts-recipients">
+          {d.recipients.map((r) => (
+            <li key={r.id} className="flex flex-col gap-2 border-b border-border py-3 last:border-0" data-testid="alerts-recipient" data-recipient-id={r.id}>
+              <div className="flex items-center gap-2">
+                <span aria-hidden="true" className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#E3ECF8] text-[0.8rem] font-bold text-[#2A5DA8]">{r.name.charAt(0)}</span>
+                <span className="min-w-0 flex-1 truncate text-[0.9rem] font-semibold">
+                  {r.name}{r.isOwner ? <span className="font-normal text-muted"> · {A.owner}</span> : null}
+                  {!r.enabled ? <span className="font-normal text-muted" title={A.blockedHint}> · {A.muted}</span> : null}
+                  {r.locale || r.units ? <span className="font-normal text-muted"> · {[r.locale ? LOCALE_NAMES[r.locale as Locale] ?? r.locale : null, r.units === 'mmol' ? 'mmol/L' : r.units === 'mg/dl' ? 'mg/dL' : null].filter(Boolean).join(', ')}</span> : null}
+                </span>
+                <button type="button" onClick={() => void toggle(r)} disabled={busy} className="h-8 rounded-[9px] border border-border px-2.5 text-[0.75rem] font-semibold hover:bg-surface2">{r.enabled ? A.mute : A.unmute}<span className="sr-only">: {r.name}</span></button>
+                <button type="button" onClick={() => void remove(r)} disabled={busy} aria-label={`${A.remove}: ${r.name}`} className="grid h-8 w-8 place-items-center rounded-[9px] border border-border text-muted hover:bg-surface2"><Trash2 aria-hidden="true" className="h-3.5 w-3.5" /></button>
               </div>
-            ) : (
-              <Button variant="secondary" size="sm" onClick={() => void newLink()} disabled={busy} data-testid="alerts-add-telegram">{A.addPerson}</Button>
-            )}
+              <div className="flex flex-wrap items-center gap-1.5 pl-10">
+                {r.channels.length ? r.channels.map((c) => <ChannelChip key={c.id} A={A} r={r} c={c} busy={busy} onToggle={() => void toggleChannel(r, c)} onRemove={() => void removeChannel(r, c)} />) : <span className="text-[0.75rem] text-muted" data-testid="alerts-no-channels">{A.noChannels}</span>}
+                {addingChannelFor === r.id ? null : (
+                  <button type="button" disabled={busy} onClick={() => { setAddingChannelFor(r.id); setAdding(false); }} aria-label={fill(A.addChannelFor, { name: r.name })} className="inline-flex h-7 items-center gap-1 rounded-full border border-dashed border-border px-2.5 text-[0.72rem] font-semibold text-muted hover:bg-surface2" data-testid="alerts-add-channel-open"><Plus aria-hidden="true" className="h-3 w-3" />{A.addChannel}</button>
+                )}
+              </div>
+              {addingChannelFor === r.id ? <div className="pl-10"><AddChannel A={A} r={r} channels={d.channels} onDone={() => { setAddingChannelFor(null); toast(A.channelAdded); onChanged(); }} onCancel={() => setAddingChannelFor(null)} onTelegram={() => void newLink(r)} /></div> : null}
+            </li>
+          ))}
+        </ul>
+      ) : <p className="m-0 text-[0.85rem] text-muted">{A.recipientsEmpty}</p>}
+      {link && !joined ? (
+        <div className="flex flex-col gap-3 rounded-2xl bg-surface2 p-4" data-testid="alerts-link">
+          <b className="text-[0.9rem]">{link.name ? fill(A.linkFor, { name: link.name }) : A.linkH}</b>
+          <div className="mx-auto h-36 w-36 overflow-hidden rounded-lg"><Qr text={link.url} label={A.linkH} testId="alerts-qr" /></div>
+          <p className="m-0 text-[0.8rem] text-muted">{A.linkHint}</p>
+          <div className="flex flex-wrap gap-2">
+            <a href={link.url} target="_blank" rel="noreferrer" className="inline-flex h-9 items-center gap-1.5 rounded-[10px] bg-[#229ED9] px-3 text-[0.8rem] font-bold text-white hover:opacity-90"><Send aria-hidden="true" className="h-4 w-4" />{A.openTelegram}</a>
+            <button type="button" onClick={() => void copy(link.url)} className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-border bg-surface px-3 text-[0.8rem] font-semibold"><Copy aria-hidden="true" className="h-4 w-4" />{A.copy}</button>
+            <Button size="sm" variant="ghost" onClick={() => setLink(null)}>{A.cancel}</Button>
+          </div>
+          <span className="text-[0.75rem] text-muted" role="status">{A.waiting}</span>
+        </div>
+      ) : adding ? (
+        <AddRecipient A={A} channels={d.channels} onDone={(r) => { setAdding(false); toast(fill(A.added, { name: r.name })); onChanged(); }} onCancel={() => setAdding(false)} />
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" size="sm" onClick={() => { setAdding(true); setAddingChannelFor(null); }} disabled={busy} data-testid="alerts-add-recipient-open"><Plus aria-hidden="true" className="h-4 w-4" />{A.addPerson}</Button>
+          {tg.available ? <Button variant="ghost" size="sm" onClick={() => void newLink()} disabled={busy} data-testid="alerts-add-telegram"><MessageCircle aria-hidden="true" className="h-4 w-4 text-[#229ED9]" />{A.addTelegram}</Button> : null}
+        </div>
+      )}
+      <PushCard d={d} A={A} onChanged={onChanged} />
+      <div className="flex flex-col gap-1 border-t border-border pt-3" data-testid="alerts-sms">
+        <span className="flex items-center gap-2 text-[0.9rem] font-bold"><MessageSquare aria-hidden="true" className="h-4 w-4 text-primary" />{A.smsH}</span>
+        {!sms?.available ? <span className="text-[0.8rem] text-muted" data-testid="alerts-sms-off">{A.smsOff}</span> : (
+          <>
+            <span className={cn('text-[0.8rem]', sms.exhausted ? 'font-semibold text-warn' : 'text-muted')} data-testid="alerts-sms-usage">{sms.exhausted && sms.resetsAt ? fill(A.smsExhausted, { date: date.format(new Date(sms.resetsAt)) }) : fill(A.smsUsage, { used: sms.used, limit: sms.limit })}</span>
+            <span className="text-[0.75rem] text-muted">{A.smsNoValue}</span>
           </>
         )}
       </div>
@@ -379,12 +604,21 @@ function confirmedName(h: AlertHistoryDto): string | null {
 
 function eventLine(e: AlertEventDto, A: AlertsText, time: string): string {
   const tpl = e.action === 'ack' ? A.eventAck : e.action === 'undo' ? A.eventUndo : A.eventSnooze;
-  return fill(tpl, { name: e.by, time });
+  const line = fill(tpl, { name: e.by, time });
+  return e.via && e.via !== 'telegram' ? `${line} (${fill(A.via, { channel: channelName(e.via, A) })})` : line;
+}
+
+function channelName(ch: AlertChannelKind | 'panel' | undefined, A: AlertsText): string {
+  return ch === 'email' ? A.channelEmail : ch === 'telegram' ? A.channelTelegram : ch === 'sms' ? A.channelSms : ch === 'push' ? A.channelPush : '—';
 }
 
 function deliveredLine(e: AlertEventDto, A: AlertsText, time: string): string {
-  const channel = e.channel === 'email' ? A.channelEmail : e.channel === 'telegram' ? A.channelTelegram : '—';
-  return fill(A.deliveredLine, { name: e.by, channel, time });
+  return fill(A.deliveredLine, { name: e.by, channel: channelName(e.channel, A), time });
+}
+
+function deliveryLine(d: AlertDeliveryDto, A: AlertsText): string {
+  const status = `${A.deliveryStatus[d.status] ?? d.status}${d.error ? ` (${A.deliveryError[d.error] ?? d.error})` : ''}`;
+  return fill(A.deliveryLine, { name: d.recipient, channel: channelName(d.channel, A), status });
 }
 
 /** Godzina lokalna zawsze z dwukropkiem (`14:08`), niezależnie od separatora locale. */
@@ -432,7 +666,7 @@ function History({ items, lang, A }: { items: AlertHistoryDto[]; lang: string; A
                   <span className="min-w-0"><span className="text-muted">{when(h.at)}</span> · <b>{personName(h.subdomain)} · {what(h)}</b></span>
                   <span className="text-[0.8rem] text-muted">{[h.delivered, A.status[h.status], who ? fill(A.ackedBy, { name: who }) : null].filter(Boolean).join(' · ')}</span>
                 </div>
-                {events.length ? (
+                {events.length || h.deliveries?.length ? (
                   <div className="min-w-0">
                     <button
                       type="button"
@@ -446,6 +680,14 @@ function History({ items, lang, A }: { items: AlertHistoryDto[]; lang: string; A
                     </button>
                     {expanded ? (
                       <div id={listId} className="mt-1 space-y-2" data-testid="alert-events">
+                        {h.deliveries?.length ? (
+                          <div>
+                            <h3 className="m-0 text-[0.8rem] font-semibold text-muted">{A.deliveriesH}</h3>
+                            <ul className="m-0 mt-1 list-disc space-y-1 rounded-lg border border-border bg-surface2 py-2 pl-8 pr-3 text-[0.85rem] text-foreground" data-testid="alert-deliveries">
+                              {h.deliveries.map((x, i) => <li key={`${x.recipient}-${x.channel}-${i}`} data-status={x.status}>{deliveryLine(x, A)}</li>)}
+                            </ul>
+                          </div>
+                        ) : null}
                         {got.length ? (
                           <div>
                             <h3 className="m-0 text-[0.8rem] font-semibold text-muted">{A.gotH}</h3>

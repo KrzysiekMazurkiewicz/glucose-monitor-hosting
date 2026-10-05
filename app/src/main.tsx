@@ -10,6 +10,7 @@ import { AuthProvider } from '@/features/auth/AuthContext';
 import { LiveProvider } from '@/components/Live';
 import i18n, { initI18n } from '@/i18n';
 import { normalizeHashRoute } from '@/lib/hashRoute';
+import { registerServiceWorker } from '@/lib/push';
 import '@/features/account/onboarding/installPrompt';
 import { ThemeProvider } from '@/lib/theme';
 import { routes } from '@/router';
@@ -34,6 +35,8 @@ async function bootstrap() {
     }
   }
   await messages;
+  // Web Push (P15): the worker only shows alarms and answers their buttons; registered early so a push subscription made later finds it
+  void registerServiceWorker();
   const router = createBrowserRouter(routes);
   const rootEl = document.getElementById('root');
   if (!rootEl) throw new Error('#root not found');

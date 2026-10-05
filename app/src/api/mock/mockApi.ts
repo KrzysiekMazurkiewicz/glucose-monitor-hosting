@@ -111,6 +111,11 @@ import type {
   AdminPlanUpdate,
   AlertPersonDto,
   AlertRecipientDto,
+  AlertHistoryDto,
+  AlertRecipientInput,
+  AlertChannelInput,
+  AlertActResult,
+
   AlertsDto,
   OnboardingDto,
   OnboardingInput,
@@ -144,7 +149,7 @@ import type {
   SupplyItemUpdate,
   SupplyReminderUpdate,
 } from '../types';
-import { emptyAlerts, personAlerts, RULE_DEFS } from './alerts';
+import { emptyAlerts, normRecipient, personAlerts, reachable, RULE_DEFS, telegramChannel, type MockRecipient } from './alerts';
 import { applyOnboardingInput, computeOnboarding, emptyOnboarding, noDataReaches, type Facts, type PersonFacts } from './onboarding';
 
 /** the demo server's VAPID public key (a sample value, no private key anywhere): the browser can subscribe to push against the mock */
@@ -1784,7 +1789,8 @@ export class MockApi implements GlucoApi {
 
   private shiftsNow(): ShiftsDto {
     const a = this.alertsDb();
-    return shiftsView(this.db.shifts ?? emptyShifts(), a.recipients.map((r) => ({ id: r.id, name: r.name, enabled: r.enabled })), a.telegram !== false);
+    const view = shiftsView(this.db.shifts ?? emptyShifts(), a.recipients.map((r) => ({ id: r.id, name: r.name, enabled: r.enabled })), a.telegram !== false);
+    return { ...view, channelsAvailable: true, channels: { telegram: a.telegram !== false, sms: a.sms !== false, push: a.push !== false, email: true } };
   }
 
   async getShifts(o?: CallOptions): Promise<ShiftsDto> {
@@ -1912,12 +1918,40 @@ export class MockApi implements GlucoApi {
     return (this.db.alerts ??= emptyAlerts());
   }
 
-  /** the demo: the family member opened the link and pressed Start in Telegram */
+  /** the demo: the family member opened the link and pressed Start in Telegram (for an existing person: Telegram joins their channels) */
   private joinDemoRecipient(): void {
     const a = this.alertsDb();
-    a.recipients.push({ id: crypto.randomUUID(), name: a.recipients.length ? 'Ola' : 'Kamil', enabled: true, createdAt: new Date().toISOString() });
+    const target = a.pendingLinkFor ? a.recipients.find((r) => r.id === a.pendingLinkFor) : undefined;
+    if (target) {
+      const full = normRecipient(target);
+      if (!full.channels.some((c) => c.kind === 'telegram')) target.channels = [...full.channels, telegramChannel({ id: target.id, enabled: true, createdAt: new Date().toISOString() })];
+    } else {
+      const id = crypto.randomUUID();
+      const createdAt = new Date().toISOString();
+      a.recipients.push({ id, name: a.recipients.length ? 'Ola' : 'Kamil', enabled: true, createdAt, locale: null, units: null, isOwner: false, channels: [telegramChannel({ id, enabled: true, createdAt })] });
+    }
     a.pendingLink = false;
+    a.pendingLinkFor = undefined;
     this.persist(this.db);
+  }
+
+  private ownerRecipient() {
+    const a = this.alertsDb();
+    let o = a.recipients.find((r) => r.isOwner);
+    if (!o) {
+      const email = this.db.account?.email ?? 'owner@example.test';
+      const first = (email.split('@')[0] ?? '').split(/[._+-]/).find(Boolean) ?? 'Owner';
+      o = { id: crypto.randomUUID(), name: first.charAt(0).toUpperCase() + first.slice(1), enabled: true, createdAt: new Date().toISOString(), locale: null, units: null, isOwner: true, channels: [] };
+      a.recipients.push(o);
+    }
+    return o;
+  }
+
+  private recipientOf(id: string) {
+    const r = this.alertsDb().recipients.find((x) => x.id === id);
+    if (!r) return fail('recipient_not_found', 404, 'No such recipient');
+    r.channels = normRecipient(r).channels;
+    return r as typeof r & { channels: AlertRecipientDto['channels'] };
   }
 
   private alertPerson(subscriptionId: string): AlertPersonDto {
@@ -1932,9 +1966,17 @@ export class MockApi implements GlucoApi {
     const a = this.alertsDb();
     if (a.pendingLink) this.joinDemoRecipient();
     const people = this.slots().filter((s) => s.instance);
+    const owner = a.recipients.find((r) => r.isOwner);
+    const used = a.smsUsed ?? 0;
+    const now = new Date();
     return {
-      channels: { telegram: { available: a.telegram !== false, bot: a.telegram !== false ? 'GlucoHostBot' : null }, email: this.db.account?.email ?? null },
-      recipients: a.recipients,
+      channels: {
+        telegram: { available: a.telegram !== false, bot: a.telegram !== false ? 'GlucoHostBot' : null },
+        email: this.db.account?.email ?? null,
+        sms: { available: a.sms !== false, used, limit: a.sms !== false ? 100 : 0, exhausted: a.sms !== false && used >= 100, resetsAt: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString() },
+        push: { available: a.push !== false, publicKey: a.push !== false ? 'BDemoVapidPublicKey000000000000000000000000000000000000000000000000000000000000000000000' : null, devices: owner ? normRecipient(owner).channels.filter((c) => c.kind === 'push' && c.enabled && !c.failed).length : 0 },
+      },
+      recipients: a.recipients.map(normRecipient),
       items: people.map((s) => this.alertPerson(s.subscription.id)),
       history: a.history.filter((h) => people.some((p) => p.subscription.id === h.subscriptionId)).slice(0, 40),
     };
@@ -1957,7 +1999,7 @@ export class MockApi implements GlucoApi {
     if (errors.length) fail('validation_error', 422, 'Request validation failed', { errors });
     const own = (a.rules[id] ??= {});
     for (const r of body.rules ?? []) {
-      own[r.rule] = { enabled: r.enabled, threshold: r.threshold ?? own[r.rule]?.threshold ?? RULE_DEFS[r.rule].threshold, telegram: r.telegram, email: r.email };
+      own[r.rule] = { enabled: r.enabled, threshold: r.threshold ?? own[r.rule]?.threshold ?? RULE_DEFS[r.rule].threshold, telegram: r.telegram, email: r.email, sms: r.sms ?? own[r.rule]?.sms ?? RULE_DEFS[r.rule].sms, push: r.push ?? own[r.rule]?.push ?? RULE_DEFS[r.rule].push };
       if (a.active?.[id]) a.active[id] = a.active[id]!.filter((x) => x !== r.rule);
     }
     if (body.quiet) a.quiet[id] = { ...body.quiet, muteLow: body.quiet.muteLow ?? a.quiet[id]?.muteLow ?? false };
@@ -1975,9 +2017,25 @@ export class MockApi implements GlucoApi {
     if (a.history.some((h) => h.subscriptionId === id && h.rule === 'test' && Date.now() - Date.parse(h.at) < 60_000)) {
       fail('test_throttled', 429, 'A test was sent a moment ago – try again in a minute', { retryAfterSeconds: 60 } as Partial<ProblemDetails>);
     }
-    const names = a.recipients.filter((r) => r.enabled).map((r) => r.name);
-    const delivered = [names.length ? `${names.join(', ')} · Telegram` : null, 'e-mail'].filter(Boolean).join('; ');
-    const row = { id: String(Date.now()), subscriptionId: id, subdomain: slot.instance.subdomain, rule: 'test' as const, at: new Date().toISOString(), value: null, status: 'sent' as const, delivered, ackedAt: null, ackedBy: null, undoneAt: null, undoneBy: null, events: [], telegram: true, email: true };
+    // every enabled recipient on every working channel (the demo has no limit on SMS until 100 this month)
+    const at = new Date().toISOString();
+    const label: Record<string, string> = { telegram: 'Telegram', sms: 'SMS', push: 'push', email: 'e-mail' };
+    const deliveries: AlertHistoryDto['deliveries'] = [];
+    const parts: string[] = [];
+    for (const r of reachable(a.recipients)) {
+      const kinds = r.channels.filter((c) => c.enabled && !c.failed).map((c) => c.kind);
+      for (const k of kinds) {
+        const skipped = k === 'sms' && (a.smsUsed ?? 0) >= 100;
+        if (k === 'sms' && !skipped) a.smsUsed = (a.smsUsed ?? 0) + 1;
+        deliveries.push({ recipientId: r.id, recipient: r.name, channel: k, status: skipped ? 'skipped' : k === 'telegram' ? 'delivered' : 'sent', error: skipped ? 'sms_limit' : null, at, updatedAt: at });
+      }
+      const got = kinds.filter((k) => !(k === 'sms' && deliveries.some((d) => d.recipientId === r.id && d.channel === 'sms' && d.status === 'skipped')));
+      if (got.length) parts.push(`${r.name} · ${got.map((k) => label[k]).join(', ')}`);
+    }
+    parts.push('e-mail');
+    deliveries.push({ recipientId: null, recipient: this.db.account?.email ?? 'owner', channel: 'email', status: 'sent', error: null, at, updatedAt: at });
+    const events: AlertHistoryDto['events'] = deliveries.filter((d) => d.status !== 'skipped').map((d) => ({ action: 'delivered' as const, by: d.recipient, channel: d.channel, at }));
+    const row: AlertHistoryDto = { id: String(Date.now()), subscriptionId: id, subdomain: slot.instance.subdomain, rule: 'test', at, value: null, status: 'sent', delivered: parts.join('; '), ackedAt: null, ackedBy: null, undoneAt: null, undoneBy: null, events, deliveries, telegram: true, email: true, sms: true, push: true };
     a.history.unshift(row);
     this.persist(this.db);
     return { id: row.id, queued: true };
@@ -2091,27 +2149,167 @@ export class MockApi implements GlucoApi {
     return this.modesViewOf(id, instance);
   }
 
-  async createTelegramLink(): Promise<{ url: string; expiresAt: string }> {
+  async createTelegramLink(recipientId?: string): Promise<{ url: string; expiresAt: string }> {
     await this.gate();
     this.csrfCheck();
     this.requireSession();
     const a = this.alertsDb();
     if (a.telegram === false) fail('telegram_unavailable', 503, 'Telegram notifications are not configured on this server');
+    if (recipientId) this.recipientOf(recipientId);
     a.pendingLink = true;
+    a.pendingLinkFor = recipientId;
     a.pendingLinkAt = Date.now();
     this.persist(this.db);
     return { url: `https://t.me/GlucoHostBot?start=demo${Math.random().toString(36).slice(2, 10)}`, expiresAt: new Date(Date.now() + 3_600_000).toISOString() };
   }
 
-  async updateAlertRecipient(id: string, body: { enabled?: boolean; name?: string }): Promise<AlertRecipientDto> {
+  async updateAlertRecipient(id: string, body: { enabled?: boolean; name?: string; locale?: string | null; units?: 'mg/dl' | 'mmol' | null }): Promise<AlertRecipientDto> {
     await this.gate();
     this.csrfCheck();
-    const r = this.alertsDb().recipients.find((x) => x.id === id);
-    if (!r) return fail('recipient_not_found', 404, 'No such recipient');
+    const r = this.recipientOf(id);
     if (body.enabled !== undefined) r.enabled = body.enabled;
     if (body.name?.trim()) r.name = body.name.trim().slice(0, 60);
+    if (body.locale !== undefined) r.locale = body.locale;
+    if (body.units !== undefined) r.units = body.units;
     this.persist(this.db);
-    return r;
+    return normRecipient(r);
+  }
+
+  private static normalizeAddress(kind: 'sms' | 'email', raw: string): string {
+    if (kind === 'sms') {
+      let s = raw.replace(/[\s().-]/g, '');
+      if (s.startsWith('00')) s = `+${s.slice(2)}`;
+      if (!/^\+[1-9]\d{6,14}$/.test(s)) fail('validation_error', 422, 'Request validation failed', { errors: [{ field: 'address', code: 'invalid_phone', message: 'Use the international format, e.g. +48 500 100 200' }] });
+      return s;
+    }
+    const e = raw.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) fail('validation_error', 422, 'Request validation failed', { errors: [{ field: 'address', code: 'invalid_email', message: 'Not an e-mail address' }] });
+    return e;
+  }
+
+  private static mask(kind: 'sms' | 'email', address: string): string {
+    if (kind === 'sms') return address.length > 6 ? `${address.slice(0, 3)}•••${address.slice(-3)}` : address;
+    const [u = '', d = ''] = address.split('@');
+    return `${u.slice(0, 2)}•••@${d}`;
+  }
+
+  async addAlertRecipient(body: AlertRecipientInput): Promise<AlertRecipientDto> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const a = this.alertsDb();
+    if (!body.name?.trim()) fail('validation_error', 422, 'Request validation failed', { errors: [{ field: 'name', code: 'too_small', message: 'Name required' }] });
+    if (a.recipients.length >= 20) fail('recipient_limit_reached', 409, 'At most 20 recipients per account');
+    const address = body.channel ? MockApi.normalizeAddress(body.channel.kind, body.channel.address) : null;
+    const createdAt = new Date().toISOString();
+    const r: MockRecipient = {
+      id: crypto.randomUUID(), name: body.name.trim().slice(0, 60), enabled: true, createdAt, locale: body.locale ?? null, units: body.units ?? null, isOwner: false,
+      channels: body.channel && address ? [{ id: crypto.randomUUID(), kind: body.channel.kind, address: MockApi.mask(body.channel.kind, address), label: null, priority: 10, enabled: true, verified: false, failed: false, createdAt }] : [],
+    };
+    a.recipients.push(r);
+    this.persist(this.db);
+    return normRecipient(r);
+  }
+
+  async addAlertChannel(recipientId: string, body: AlertChannelInput): Promise<AlertRecipientDto> {
+    await this.gate();
+    this.csrfCheck();
+    const r = this.recipientOf(recipientId);
+    const address = MockApi.normalizeAddress(body.kind, body.address);
+    const masked = MockApi.mask(body.kind, address);
+    const have = r.channels.find((c) => c.kind === body.kind && c.address === masked);
+    if (have) {
+      have.enabled = true;
+      have.failed = false;
+    } else {
+      if (r.channels.length >= 6) fail('channel_limit_reached', 409, 'At most 6 channels per recipient');
+      r.channels.push({ id: crypto.randomUUID(), kind: body.kind, address: masked, label: null, priority: body.priority ?? 10, enabled: true, verified: false, failed: false, createdAt: new Date().toISOString() });
+    }
+    this.persist(this.db);
+    return normRecipient(r);
+  }
+
+  async updateAlertChannel(recipientId: string, channelId: string, body: { enabled?: boolean; priority?: number }): Promise<AlertRecipientDto> {
+    await this.gate();
+    this.csrfCheck();
+    const r = this.recipientOf(recipientId);
+    const c = r.channels.find((x) => x.id === channelId);
+    if (!c) return fail('channel_not_found', 404, 'No such channel');
+    if (body.enabled !== undefined) {
+      c.enabled = body.enabled;
+      if (body.enabled) c.failed = false;
+    }
+    if (body.priority !== undefined) c.priority = body.priority;
+    this.persist(this.db);
+    return normRecipient(r);
+  }
+
+  async deleteAlertChannel(recipientId: string, channelId: string): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    const r = this.recipientOf(recipientId);
+    const i = r.channels.findIndex((x) => x.id === channelId);
+    if (i < 0) fail('channel_not_found', 404, 'No such channel');
+    r.channels.splice(i, 1);
+    this.persist(this.db);
+  }
+
+  async subscribePush(body: PushSubscriptionInput): Promise<AlertRecipientDto> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    if (this.alertsDb().push === false) fail('push_unavailable', 503, 'Web Push is not configured on this server');
+    const o = this.ownerRecipient();
+    o.channels = normRecipient(o).channels;
+    const have = o.channels.find((c) => c.kind === 'push' && c.label === (body.label ?? 'push'));
+    if (have) {
+      have.enabled = true;
+      have.failed = false;
+    } else {
+      o.channels.push({ id: crypto.randomUUID(), kind: 'push', address: null, label: body.label ?? null, priority: 5, enabled: true, verified: true, failed: false, createdAt: new Date().toISOString() });
+    }
+    o.enabled = true;
+    this.persist(this.db);
+    return normRecipient(o);
+  }
+
+  async unsubscribePush(): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    const o = this.alertsDb().recipients.find((r) => r.isOwner);
+    if (o) o.channels = normRecipient(o).channels.filter((c) => c.kind !== 'push');
+    this.persist(this.db);
+  }
+
+  async actOnAlert(body: { token: string; action: 'ack' | 'snooze' | 'undo' }): Promise<AlertActResult> {
+    await this.gate();
+    // the demo token is `demo.<historyId>` (the mock never sends push); anything else is a dead link
+    const m = /^demo\.(.+)$/.exec(body.token);
+    const h = m ? this.alertsDb().history.find((x) => x.id === m[1]) : undefined;
+    if (!h) fail('invalid_token', 401, 'The link has expired or is invalid');
+    const at = new Date().toISOString();
+    const pl = (this.db.account?.locale ?? 'pl').startsWith('pl');
+    if (body.action === 'ack') {
+      if (h.ackedAt) return { ok: false, reason: 'already', message: pl ? 'To już zapisane' : 'Already saved' };
+      h.ackedAt = at;
+      h.ackedBy = this.ownerRecipient().name;
+      h.events.push({ action: 'ack', by: h.ackedBy, at, via: 'email' });
+      this.persist(this.db);
+      return { ok: true, reason: 'acked', message: pl ? 'Zapisano: zajmujesz się tym.' : 'Saved: you are on it.' };
+    }
+    if (body.action === 'undo') {
+      if (!h.ackedAt) return { ok: false, reason: 'already', message: pl ? 'To już zapisane' : 'Already saved' };
+      h.undoneAt = at;
+      h.undoneBy = h.ackedBy;
+      h.ackedAt = null;
+      h.ackedBy = null;
+      h.events.push({ action: 'undo', by: h.undoneBy ?? '', at, via: 'email' });
+      this.persist(this.db);
+      return { ok: true, reason: 'undone', message: pl ? 'Cofnięto.' : 'Undone.' };
+    }
+    h.events.push({ action: 'snooze', by: this.ownerRecipient().name, at, via: 'email' });
+    this.persist(this.db);
+    return { ok: true, reason: 'snoozed', message: pl ? 'Drzemka 15 min.' : 'Snoozed for 15 min.' };
   }
 
   async deleteAlertRecipient(id: string): Promise<void> {
@@ -2146,17 +2344,21 @@ export class MockApi implements GlucoApi {
         screenShifts: screen('screen_shifts'),
         lastReadingAt: src.lastReadingAt,
         source: { configured: src.configured, health: src.health, errorCode: src.errorCode ?? null },
-        noData: { enabled: rule.enabled, telegram: rule.telegram, email: rule.email, threshold: rule.threshold },
+        noData: { enabled: rule.enabled, telegram: rule.telegram, email: rule.email, sms: rule.sms, push: rule.push, threshold: rule.threshold },
       };
     });
+    const live = reachable(a.recipients);
+    const by = (k: string) => live.filter((r) => r.channels.some((c) => c.kind === k && c.enabled && !c.failed)).length;
     return {
       persons,
-      recipients: a.recipients.filter((r) => r.enabled).length,
+      recipients: live.length,
+      reach: { any: live.length, telegram: by('telegram'), sms: by('sms'), push: by('push') },
       pendingInvite: !!a.pendingLink,
       telegramAvailable: a.telegram !== false,
       shiftsEnabled: !!this.db.shifts?.enabled,
       pushPublicKey: this.db.pushOff ? null : MOCK_VAPID_PUBLIC_KEY,
       pushDevices: (this.db.push ?? []).length,
+      channels: { telegram: a.telegram !== false, sms: a.sms !== false, push: !this.db.pushOff, email: true },
       now: Date.now(),
     };
   }
@@ -2198,9 +2400,9 @@ export class MockApi implements GlucoApi {
     if (!facts.persons.length) fail('instance_not_found', 404, 'No Nightscout instance on this account');
     const a = this.alertsDb();
     for (const p of facts.persons) {
-      if (noDataReaches(p.noData, facts.recipients).ok) continue;
+      if (noDataReaches(p.noData, facts.reach).ok) continue;
       const own = (a.rules[p.subscriptionId] ??= {});
-      own.no_data = { enabled: true, threshold: p.noData.threshold, telegram: true, email: true };
+      own.no_data = { enabled: true, threshold: p.noData.threshold, telegram: true, email: true, sms: true, push: true };
       if (a.active?.[p.subscriptionId]) a.active[p.subscriptionId] = a.active[p.subscriptionId]!.filter((x) => x !== 'no_data');
     }
     this.persist(this.db);

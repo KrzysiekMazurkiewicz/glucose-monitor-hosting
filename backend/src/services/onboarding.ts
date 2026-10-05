@@ -6,15 +6,16 @@ import { audit } from './audit.js';
 import { listDataSources } from './data-sources.js';
 import { ProblemError } from './errors.js';
 import { countPushDevices, pushAvailable } from './push.js';
+import { liveChannelSql, pushCanSend, reachableRecipients, smsAvailable } from './alert-channels.js';
 
 /*
- * Pierwsze kroki (ekran Start › Pierwsze kroki i pigułka z postępem w menu konta). Warunki „gotowe” (P3, 5.10.2026):
+ * Pierwsze kroki (ekran Start › Pierwsze kroki i pigułka z postępem w menu konta). Warunki „gotowe” (P3, 5.10.2026; kanały P15):
  * - Postęp wylicza SERWER z prawdziwych danych, nigdy z ręcznego odhaczania, więc lista jest taka sama na każdym urządzeniu:
  *   1. osoba: jest instancja (jednostki i strefa czasowa są obowiązkowe przy zamówieniu, więc osoba zawsze je ma);
  *   2. źródło danych: odczyt w ostatnich 24 h (starszy = „ostatni odczyt X temu”, `next.source.lastReadingAt`; sam zapis źródła niczego nie dowodzi);
- *   3. alarm „brak danych”: reguła włączona I ma odbiorcę na którymś kanale (e-mail konta albo Telegram z włączonym odbiorcą);
- *      reguła włączona bez żadnego odbiorcy = `almost` („prawie gotowe – dodaj odbiorcę”), nie „gotowe”;
- *   4. drugi opiekun: co najmniej dwóch włączonych odbiorców na Telegramie;
+ *   3. alarm „brak danych”: reguła włączona I ma odbiorcę na którymś kanale (e-mail konta albo odbiorca z włączonym Telegramem, SMS-em
+ *      lub push-em); reguła włączona bez żadnego odbiorcy = `almost` („prawie gotowe – dodaj odbiorcę”), nie „gotowe”;
+ *   4. drugi opiekun: co najmniej dwóch włączonych odbiorców z dowolnym kanałem (Telegram, SMS, push, e-mail – P15);
  *   5. aplikacja: subskrypcja push na co najmniej jednym urządzeniu (`pushDevices`); bez kluczy VAPID na serwerze (`pushAvailable` false)
  *      liczy się tryb standalone zgłoszony przez przeglądarkę (`installed`), jak dotąd;
  *   6. dyżury (rodzina): grafik Dyżurów włączony; krok widoczny, gdy któraś osoba ma ekran Dyżurów w planie i jest bot Telegrama.
@@ -22,8 +23,8 @@ import { countPushDevices, pushAvailable } from './push.js';
  *   a `next` wskazuje pierwszą osobę, której brakuje (deep link). Kroki konta: drugi opiekun, aplikacja, dyżury.
  * - Krok „źródło” wymaga ekranu `screen_sources`; gdy żadna osoba konta go nie ma w planie, krok jest ukryty, nie „zablokowany”.
  *   Alarm „brak danych” i drugi opiekun NIE zależą od planu (decyzja właściciela 5.10.2026): to zabezpieczenie przed cichą awarią, które ma
- *   mieć każdy klient, a pełne ustawienia powiadomień (progi, eskalacje) zostają funkcją planu. Drugi opiekun jest ukryty tylko wtedy,
- *   gdy serwer nie ma bota Telegrama (zaproszenie idzie linkiem do bota).
+ *   mieć każdy klient, a pełne ustawienia powiadomień (progi, eskalacje) zostają funkcją planu. Drugi opiekun jest zawsze widoczny:
+ *   odbiorcę da się dodać SMS-em albo e-mailem także bez bota Telegrama (P15); zaproszenie do Telegrama (`pendingInvite`) tylko z botem.
  * - Kroki opcjonalne (drugi opiekun, aplikacja, dyżury) można pominąć. „Wszystko gotowe” = wymagane ukończone, a opcjonalne ukończone albo pominięte.
  * - Cykl życia listy: właściciel może ją ukryć (`dismissed_at`, na koncie, nie na urządzeniu) i przywrócić. Po ukończeniu lista znika z menu:
  *   gdy właściciel potwierdzi komunikat „wszystko gotowe” (`done_seen_at`) albo najpóźniej 3 dni po pierwszym „wszystko gotowe” (`completed_at`),
@@ -70,14 +71,14 @@ export interface OnboardingStep {
   people: { done: number; total: number } | null;
   /** pierwsza osoba, której brakuje; przy kroku „źródło” z podglądem, w jakim jest stanie i kiedy był ostatni odczyt */
   next: { subscriptionId: string; subdomain: string; source: { configured: boolean; health: SourceHealth; errorCode: string | null; lastReadingAt: Date | null } | null } | null;
-  /** „alarm”: kanały, którymi alarm naprawdę dotrze (e-mail konta, Telegram z co najmniej jednym odbiorcą) */
-  channels: { email: boolean; telegram: boolean } | null;
+  /** „alarm”: kanały, którymi alarm naprawdę dotrze (e-mail konta; Telegram / SMS / push – odbiorcy z takim kanałem) */
+  channels: { email: boolean; telegram: boolean; sms: boolean; push: boolean } | null;
   /** „alarm”: próg w minutach bez odczytu (osoby, której brakuje, albo pierwszej osoby); reszta null */
   thresholdMin: number | null;
-  /** „drugi opiekun” i „dyżury”: ilu odbiorców (włączonych) ma konto na Telegramie; „drugi opiekun”: czy czeka ważne zaproszenie */
+  /** „drugi opiekun” i „dyżury”: ilu odbiorców (włączonych, z kanałem) ma konto; „drugi opiekun”: czy czeka ważne zaproszenie do Telegrama */
   recipients: number | null;
   pendingInvite: boolean | null;
-  /** „aplikacja”: przeglądarka zgłosiła tryb standalone */
+  /** „aplikacja”: przeglądarka zgłosiła tryb standalone (liczy się do kroku tylko bez kluczy VAPID na serwerze) */
   installed: boolean | null;
   /** „aplikacja”: ile urządzeń konta ma subskrypcję push (null, gdy serwer nie ma kluczy VAPID) */
   pushDevices: number | null;
@@ -94,10 +95,12 @@ export interface OnboardingView {
   /** kroki ukończone / wszystkie widoczne */
   done: number;
   total: number;
-  /** serwer ma bota Telegrama (bez niego nie ma zaproszeń drugiego opiekuna ani kroku „dyżury”) */
+  /** serwer ma bota Telegrama (zaproszenie linkiem; bez niego drugiego opiekuna dodaje się SMS-em albo e-mailem, ale nie ma kroku „dyżury”) */
   telegramAvailable: boolean;
   /** serwer ma klucze VAPID: front może zasubskrybować push; null = krok „aplikacja” liczy tryb standalone */
   pushPublicKey: string | null;
+  /** kanały dostępne na tym serwerze (push: są oba klucze VAPID, więc alarm naprawdę wyjdzie) */
+  channels: { telegram: boolean; sms: boolean; push: boolean; email: true };
   steps: OnboardingStep[];
 }
 
@@ -129,12 +132,14 @@ async function personsOf(ctx: Ctx, accountId: string, now: Date): Promise<Person
 /** „odczyty płyną”: ostatni odczyt nie starszy niż FRESH_READING_HOURS */
 const freshReading = (p: PersonRow, now: Date): boolean => !!p.last_reading_at && now.getTime() - p.last_reading_at.getTime() <= FRESH_READING_HOURS * 3_600_000;
 
-interface NoDataRow { instance_id: string; enabled: boolean; threshold: number | null; telegram: boolean; email: boolean }
+interface NoDataRow { instance_id: string; enabled: boolean; threshold: number | null; telegram: boolean; email: boolean; sms: boolean | null; push: boolean | null }
+/** ilu odbiorców konta ma włączony kanał danego rodzaju */
+interface Reach { any: number; telegram: number; sms: number; push: number }
 
 /** reguła „brak danych” osoby: wiersz z alert_rules albo ustawienia domyślne (to samo składa mergeRules w alerts.ts; test pilnuje zgodności) */
 function noDataOf(row: NoDataRow | undefined) {
   const d = RULE_DEFS.no_data;
-  return { enabled: row?.enabled ?? d.enabled, telegram: row?.telegram ?? true, email: row?.email ?? d.email };
+  return { enabled: row?.enabled ?? d.enabled, telegram: row?.telegram ?? true, email: row?.email ?? d.email, sms: row?.sms ?? d.sms, push: row?.push ?? d.push };
 }
 
 /** próg reguły w minutach: zapisany albo domyślny, w granicach reguły (tak samo jak mergeRules w alerts.ts) */
@@ -143,22 +148,33 @@ function thresholdOf(row: NoDataRow | undefined): number {
   return Math.min(d.max, Math.max(d.min, row?.threshold ?? d.threshold));
 }
 
-/** alarm „brak danych” dotrze: reguła włączona i jest odbiorca na którymś kanale (e-mail konta zawsze istnieje, Telegram wymaga odbiorcy); `enabled` bez odbiorcy = „prawie gotowe” */
-function noDataReaches(row: NoDataRow | undefined, recipients: number): { ok: boolean; enabled: boolean; email: boolean; telegram: boolean } {
+/**
+ * alarm „brak danych” dotrze: reguła włączona i jest odbiorca na którymś kanale (e-mail konta zawsze istnieje; Telegram / SMS / push wymagają
+ * odbiorcy z tym kanałem); `enabled` bez odbiorcy = „prawie gotowe”
+ */
+function noDataReaches(row: NoDataRow | undefined, reach: Reach): { ok: boolean; enabled: boolean; email: boolean; telegram: boolean; sms: boolean; push: boolean } {
   const r = noDataOf(row);
   const email = r.enabled && r.email;
-  const telegram = r.enabled && r.telegram && recipients > 0;
-  return { ok: email || telegram, enabled: r.enabled, email, telegram };
+  const telegram = r.enabled && r.telegram && reach.telegram > 0;
+  const sms = r.enabled && r.sms && reach.sms > 0;
+  const push = r.enabled && r.push && reach.push > 0;
+  return { ok: email || telegram || sms || push, enabled: r.enabled, email, telegram, sms, push };
 }
 
-async function recipientsOf(ctx: Ctx, accountId: string): Promise<number> {
-  return (await ctx.db.query('SELECT count(*)::int AS n FROM alert_recipients WHERE account_id=$1 AND enabled', [accountId])).rows[0]!.n as number;
+async function reachOf(ctx: Ctx, accountId: string): Promise<Reach> {
+  const rows = (await ctx.db.query(
+    `SELECT c.kind, count(DISTINCT r.id)::int AS n FROM alert_recipients r JOIN alert_channels c ON c.recipient_id = r.id AND ${liveChannelSql('c', 'r')}
+      WHERE r.account_id=$1 AND r.enabled GROUP BY c.kind`,
+    [accountId],
+  )).rows as { kind: string; n: number }[];
+  const by = (k: string) => rows.find((x) => x.kind === k)?.n ?? 0;
+  return { any: await reachableRecipients(ctx.db, accountId), telegram: by('telegram'), sms: by('sms'), push: by('push') };
 }
 
 async function noDataRowsOf(ctx: Ctx, instanceIds: string[]): Promise<Map<string, NoDataRow>> {
   if (!instanceIds.length) return new Map();
   const rows = (await ctx.db.query(
-    `SELECT instance_id, enabled, threshold, telegram, email FROM alert_rules WHERE rule = 'no_data' AND instance_id = ANY($1::uuid[])`,
+    `SELECT instance_id, enabled, threshold, telegram, email, sms, push FROM alert_rules WHERE rule = 'no_data' AND instance_id = ANY($1::uuid[])`,
     [instanceIds],
   )).rows as NoDataRow[];
   return new Map(rows.map((r) => [r.instance_id, r]));
@@ -203,22 +219,23 @@ export async function onboardingView(ctx: Ctx, accountId: string): Promise<Onboa
   }
 
   // 3. alarm „brak danych”: włączony i z odbiorcą na którymś kanale; dla każdej osoby, niezależnie od planu
-  const recipients = await recipientsOf(ctx, accountId);
+  const reach = await reachOf(ctx, accountId);
+  const recipients = reach.any;
   const rules = await noDataRowsOf(ctx, persons.map((p) => p.instance_id));
-  const verdicts = persons.map((p) => ({ p, v: noDataReaches(rules.get(p.instance_id), recipients) }));
+  const verdicts = persons.map((p) => ({ p, v: noDataReaches(rules.get(p.instance_id), reach) }));
   const missing = verdicts.filter((x) => !x.v.ok);
   const step = base('no_data_alarm', false, !none && !missing.length ? 'done' : 'todo');
   step.people = { done: verdicts.length - missing.length, total: verdicts.length };
-  step.channels = { email: verdicts.some((x) => x.v.email), telegram: verdicts.some((x) => x.v.telegram) };
+  step.channels = { email: verdicts.some((x) => x.v.email), telegram: verdicts.some((x) => x.v.telegram), sms: verdicts.some((x) => x.v.sms), push: verdicts.some((x) => x.v.push) };
   step.thresholdMin = thresholdOf(rules.get((missing[0] ?? verdicts[0])?.p.instance_id ?? ''));
   // reguła włączona u każdej osoby, której brakuje, tylko nie ma komu wysłać: „prawie gotowe – dodaj odbiorcę”
   step.almost = missing.length > 0 && missing.every((x) => x.v.enabled);
   if (missing[0]) step.next = { subscriptionId: missing[0].p.sub_id, subdomain: missing[0].p.subdomain, source: null };
   steps.push(step);
 
-  // 4. drugi opiekun (opcjonalny): co najmniej dwóch odbiorców na Telegramie
-  if (telegramAvailable) {
-    const pending = !!(await ctx.db.query('SELECT 1 FROM telegram_link_codes WHERE account_id=$1 AND used_at IS NULL AND expires_at > $2 LIMIT 1', [accountId, now])).rowCount;
+  // 4. drugi opiekun (opcjonalny): co najmniej dwóch odbiorców z dowolnym kanałem (Telegram, SMS, push, e-mail); widoczny także bez bota Telegrama
+  {
+    const pending = telegramAvailable && !!(await ctx.db.query('SELECT 1 FROM telegram_link_codes WHERE account_id=$1 AND used_at IS NULL AND expires_at > $2 LIMIT 1', [accountId, now])).rowCount;
     const step = base('second_caregiver', true, optionalState('second_caregiver', recipients >= 2));
     step.recipients = recipients;
     step.pendingInvite = pending;
@@ -257,7 +274,11 @@ export async function onboardingView(ctx: Ctx, accountId: string): Promise<Onboa
   const doneSeenAt = state?.done_seen_at ?? null;
   // po ukończeniu lista znika z menu: po potwierdzeniu komunikatu „wszystko gotowe” albo najpóźniej 3 dni po ukończeniu; nie wraca sama
   const expired = !!completedAt && (!!doneSeenAt || now.getTime() >= completedAt.getTime() + PILL_DAYS_AFTER_DONE * DAY);
-  return { visible: !dismissedAt && !expired, dismissedAt, completedAt, doneSeenAt, allDone, done, total: steps.length, telegramAvailable, pushPublicKey: ctx.config.push.publicKey, steps };
+  return {
+    visible: !dismissedAt && !expired, dismissedAt, completedAt, doneSeenAt, allDone, done, total: steps.length, telegramAvailable, pushPublicKey: ctx.config.push.publicKey,
+    channels: { telegram: telegramAvailable, sms: smsAvailable(ctx.config), push: pushCanSend(ctx.config), email: true },
+    steps,
+  };
 }
 
 /** PUT /v1/me/onboarding – ukryj albo przywróć listę, pomiń albo przywróć krok opcjonalny, zgłoś instalację aplikacji */
@@ -289,19 +310,19 @@ export async function updateOnboarding(ctx: Ctx, accountId: string, b: Onboardin
 
 /**
  * POST /v1/me/onboarding/no-data-alarm – włącza alarm „brak danych” każdej osobie konta (niezależnie od planu), której alarm nie dotrze
- * (wyłączony albo bez żadnego kanału): e-mail i Telegram włączone, próg bez zmian (nowa reguła ma domyślny, 20 min). Przez `updateAlerts`,
+ * (wyłączony albo bez żadnego kanału): e-mail, Telegram, SMS i push włączone, próg bez zmian (nowa reguła ma domyślny, 20 min). Przez `updateAlerts`,
  * czyli tą samą ścieżką co ekran Powiadomienia (walidacja, audyt, koniec trwającego epizodu). Powtórne wywołanie nic nie zmienia.
  */
 export async function enableNoDataAlarm(ctx: Ctx, accountId: string): Promise<OnboardingView> {
   const now = ctx.clock.now();
   const persons = await personsOf(ctx, accountId, now);
   if (!persons.length) throw new ProblemError(404, 'instance_not_found', 'No Nightscout instance on this account');
-  const recipients = await recipientsOf(ctx, accountId);
+  const reach = await reachOf(ctx, accountId);
   const rules = await noDataRowsOf(ctx, persons.map((p) => p.instance_id));
   let changed = 0;
   for (const p of persons) {
-    if (noDataReaches(rules.get(p.instance_id), recipients).ok) continue;
-    await updateAlerts(ctx, accountId, p.sub_id, { rules: [{ rule: 'no_data', enabled: true, telegram: true, email: true }] });
+    if (noDataReaches(rules.get(p.instance_id), reach).ok) continue;
+    await updateAlerts(ctx, accountId, p.sub_id, { rules: [{ rule: 'no_data', enabled: true, telegram: true, email: true, sms: true, push: true }] });
     changed += 1;
   }
   await audit(ctx.db, now, { actorType: 'customer', actorId: accountId, action: 'onboarding.no_data_alarm', entityType: 'account', entityId: accountId, meta: { persons: changed } });

@@ -3,9 +3,12 @@ import type { Ctx } from '../ctx.js';
 import { localClock } from './analysis.js';
 import { audit } from './audit.js';
 import { ProblemError } from './errors.js';
+import { notifyRecipients } from './alerts.js';
+import { pushCanSend, smsAvailable } from './alert-channels.js';
 
 /*
- * Dyżury (Opieka › Dyżury). Tygodniowy grafik odbiorców Telegrama konta: dyżur dzienny i nocny na każdy dzień
+ * Dyżury (Opieka › Dyżury). Tygodniowy grafik odbiorców alarmów konta (osoby z dowolnym kanałem: Telegram, SMS, push, e-mail –
+ * alert-channels.ts): dyżur dzienny i nocny na każdy dzień
  * tygodnia, zamiana na konkretny dzień („Zamień się dziś”). Gdy dyżury są włączone, alarm idzie najpierw tylko
  * do osoby na dyżurze; bez „Zajmuję się” po `escalateMin` minutach (albo gdy nie dało się jej dostarczyć) – do
  * wszystkich (alerts.ts). Bardzo niski cukier i brak danych domyślnie od razu do wszystkich. Pusty dyżur = wszyscy.
@@ -166,6 +169,9 @@ export async function getShifts(ctx: Ctx, accountId: string) {
     nightReport: s.night_report,
     timeZone: tz,
     telegramAvailable: !!ctx.config.telegram.bot,
+    /** odbiorców da się dodać (dowolny kanał: Telegram, SMS, push albo e-mail – e-mail jest zawsze) */
+    channelsAvailable: true,
+    channels: { telegram: !!ctx.config.telegram.bot, sms: smsAvailable(ctx.config), push: pushCanSend(ctx.config), email: true },
     recipients,
     week: roster.week,
     overrides: roster.overrides,
@@ -179,7 +185,7 @@ async function checkRecipients(ctx: Ctx, accountId: string, ids: { field: string
   const want = [...new Set(ids.map((x) => x.id).filter((x): x is string => !!x))];
   if (!want.length) return;
   const have = new Set(((await ctx.db.query('SELECT id FROM alert_recipients WHERE account_id=$1 AND id = ANY($2::uuid[])', [accountId, want])).rows as { id: string }[]).map((r) => r.id));
-  const errors = ids.filter((x) => x.id && !have.has(x.id)).map((x) => ({ field: x.field, code: 'unknown_recipient', message: 'Not a Telegram recipient of this account' }));
+  const errors = ids.filter((x) => x.id && !have.has(x.id)).map((x) => ({ field: x.field, code: 'unknown_recipient', message: 'Not an alarm recipient of this account' }));
   if (errors.length) throw new ProblemError(422, 'validation_error', 'Request validation failed', { errors });
 }
 
@@ -333,21 +339,17 @@ export async function sendNightReports(ctx: Ctx): Promise<{ reports: number }> {
     if (!items.length) continue;
     await ctx.db.query('UPDATE shift_settings SET last_report=$2::jsonb WHERE account_id=$1', [s.account_id, JSON.stringify({ at: now.toISOString(), items })]);
     reports++;
-    if (!ctx.telegram) continue;
-    // adresaci: dyżur tej nocy i dzisiejszy dzienny; bez dyżurów (albo nieobsadzone) – wszyscy
+    // adresaci: dyżur tej nocy i dzisiejszy dzienny; bez dyżurów (albo nieobsadzone) – wszyscy. Kanałami bezpłatnymi (Telegram, push).
     let ids: string[] | null = null;
     if (s.enabled) {
       const roster = await rosterOf(ctx, s.account_id, addDays(night, -1));
       const on = [whoOn(roster, night, 'night').recipientId, whoOn(roster, lc.day, 'day').recipientId].filter((x): x is string => !!x);
       if (on.length) ids = [...new Set(on)];
     }
-    const rec = (await ctx.db.query(
-      `SELECT chat_id FROM alert_recipients WHERE account_id=$1 AND enabled AND ($2::uuid[] IS NULL OR id = ANY($2::uuid[])) ORDER BY created_at`,
-      [s.account_id, ids],
-    )).rows as { chat_id: string }[];
     const pl = (s.locale ?? 'pl').startsWith('pl');
-    const text = [`<b>🌙 ${pl ? 'Raport z nocy' : 'Night report'}</b>`, ...items.flatMap((x) => ['', `<b>${escHtml(x.person)}</b>`, ...x.lines.map(escHtml)])].join('\n');
-    for (const r of rec) await ctx.telegram.send(r.chat_id, text, [], { html: true });
+    const title = `🌙 ${pl ? 'Raport z nocy' : 'Night report'}`;
+    const text = [`<b>${title}</b>`, ...items.flatMap((x) => ['', `<b>${escHtml(x.person)}</b>`, ...x.lines.map(escHtml)])].join('\n');
+    await notifyRecipients(ctx, s.account_id, ids, { html: text, title, url: `${ctx.config.appUrl.replace(/\/$/, '')}/dashboard/shifts` });
   }
   return { reports };
 }

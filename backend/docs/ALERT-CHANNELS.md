@@ -1,0 +1,109 @@
+# Alert channels (P15): push, SMS, Telegram, e-mail
+
+**Streszczenie po polsku na końcu.**
+
+## What changed
+
+Until P15 an alarm recipient *was* a Telegram chat. Now a recipient (`alert_recipients`) is a **person** with a name, an optional
+language (`locale`) and glucose unit (`units`), and a list of **channels** (`alert_channels`): `telegram` (chat id), `sms` (E.164 number),
+`push` (a Web Push subscription of the GlucareHub PWA) and `email`. Every alarm goes to every enabled channel of every enabled recipient
+of the account, rendered in the **recipient's** language and unit (grandma in Polish and mg/dL, dad in Germany in English and mmol/L, from
+the same alarm). The account owner's e-mail stays a separate, implicit channel (the `email` flag of a rule), exactly as before.
+
+"On it" / "Snooze" / "Undo" work from every channel through one core (`applyAction` in `services/alerts.ts`):
+
+| channel  | how the recipient answers                                   | `alert_events.via` |
+|----------|-------------------------------------------------------------|--------------------|
+| Telegram | inline buttons (unchanged)                                  | `telegram`         |
+| push     | notification action buttons → `POST /v1/alerts/act` (token) | `push`             |
+| SMS      | reply `1` (on it), `2` (snooze), `3` (undo), `0`/`STOP`      | `sms`              |
+| e-mail   | link `/#/alerts/act?token=…` → `POST /v1/alerts/act`         | `email`            |
+
+One confirmation stops the repeats on **all** channels (it sets `alert_state.acked_by`, as before). The other recipients get a short
+"X is on it" note on the channels that did not carry a copy to edit: Telegram chats without a copy, every push device, and SMS only to
+people who received that alarm by SMS (cost). Telegram copies are edited in place (as before), also when the click came from SMS or push.
+
+On-call (`shifts.ts`) is built from recipients of any channel; the night report goes by the free channels (Telegram, push).
+
+## Deliveries, costs, limits
+
+`alert_deliveries` holds one row per (alarm, recipient channel): `sent` (handed to the provider), `delivered` (provider confirmed:
+Telegram at once, SMS after Twilio's status callback), `confirmed` (the recipient answered on that channel), `failed`, `skipped`
+(SMS limit, no sender). `GET /v1/me/alerts` returns them per history row (`deliveries`) and the Start tile counts delivered and
+acknowledged alarms of 14 days (`GET /v1/me/glucose` → `alerts14`).
+
+SMS cost (`cost_micros`, `cost_currency`) comes from Twilio's status callback. The monthly limit per account (calendar month, UTC) is the
+highest limit of the account's live plans, `SMS_MONTHLY_LIMITS` (default `trial=100,standard=30,plus=100`; after P2: `solo=30,family=100`).
+When it is used up, SMS is skipped (`skipped` / `sms_limit`), the alarm still goes by the free channels and the panel shows the limit and
+the reset date (`channels.sms` in `GET /v1/me/alerts`).
+
+**An SMS never carries the glucose value** (unencrypted transport, visible on the lock screen): only the person, the kind of alarm and how
+to reply.
+
+## Permanent failures
+
+A Telegram chat that blocked the bot, a push subscription the push service reports gone (404/410) and a number Twilio rejects for good
+(21211, 21614, …) set `alert_channels.failed_at` and disable the channel; a recipient with no working channel is muted (`enabled=false`),
+so the family sees it in the panel. Turning the channel on again clears the failure.
+
+## Configuration
+
+| variable | who reads it | meaning |
+|---|---|---|
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | orchestrator (send), API (webhook signature) | empty SID = SMS unavailable |
+| `TWILIO_FROM` | orchestrator | default sender (E.164 or alphanumeric) |
+| `TWILIO_SENDERS` | orchestrator | sender per data region, `eu-central=+48…,us-east=+1…`; until P14 the region comes from the number prefix (`+1` → us-east) |
+| `SMS_MONTHLY_LIMITS` | API, orchestrator | per plan id |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | API (public key to the browser), orchestrator (signing) | empty = push unavailable; **changing the pair invalidates every subscription** |
+| `PUBLIC_API_URL` | API, orchestrator | Twilio webhooks and the push action URL; default `APP_URL` |
+
+Generate VAPID keys once: `node -e "import('./dist/src/infra/web-push.js').then(m=>console.log(m.generateVapidKeys()))"` (after `npm run build`)
+or `npx web-push generate-vapid-keys`. Twilio console → the number → *A message comes in*: `POST <PUBLIC_API_URL>/v1/webhooks/twilio/sms`.
+The status callback is passed by the backend on every send. Both webhooks verify `X-Twilio-Signature` against
+`<PUBLIC_API_URL> + path` – `PUBLIC_API_URL` must be exactly the public origin Twilio calls (no trailing slash, same scheme and host).
+
+No new dependencies: Twilio is a `fetch` to the REST API (`src/infra/twilio.ts`); Web Push (VAPID ES256 + RFC 8291 aes128gcm) is
+`node:crypto` (`src/infra/web-push.ts`, decryption round-trip in `test/unit/alert-channels.test.ts`).
+
+## Data model (migration 043)
+
+- `alert_recipients`: `chat_id` nullable, `+locale`, `+units`, `+is_owner`.
+- `alert_channels` (recipient_id, kind, address, keys, label, priority, enabled, verified_at, failed_at); existing chats back-filled.
+  Recipients inserted by older code with only `chat_id` get their Telegram channel on the first send (`syncLegacyChats`).
+- `alert_rules`: `+sms`, `+push` (NULL = default of the rule: SMS only for `no_data`, `urgent_low`, `low`; push for all).
+- `alert_log`: `+sms`, `+push`; `delivery` JSON gains `ch` (outcome per channel id) and `kinds` (channels per recipient).
+- `alert_events`: `channel` also `sms` / `push`, `+via`.
+- `alert_deliveries`, `sms_inbound` (dedupe of Twilio inbound webhooks by `MessageSid`).
+- `telegram_link_codes.+recipient_id` (a link that attaches Telegram to an existing person).
+
+Down steps are in the comment at the end of the migration file.
+
+## API
+
+New: `POST /v1/me/alerts/recipients`, `POST /v1/me/alerts/recipients/{id}/channels`, `PATCH`/`DELETE …/channels/{channelId}`,
+`POST`/`DELETE /v1/me/alerts/push`, `POST /v1/alerts/act` (public, token), `POST /v1/webhooks/twilio/sms`, `POST /v1/webhooks/twilio/status`.
+Changed: `GET /v1/me/alerts` (`channels.sms`, `channels.push`, recipients with `channels`, history `deliveries`, rules `sms`/`push`),
+`PUT /v1/me/alerts` (optional `sms`/`push` per rule), `PATCH /v1/me/alerts/recipients/{id}` (`locale`, `units`),
+`POST /v1/me/alerts/telegram/link` (optional `recipientId`), `GET /v1/me/shifts` (`channelsAvailable`, `channels`),
+`GET /v1/me/onboarding` (`channels`, step `channels.sms/push`, `pushDevices`; the second-caregiver step no longer disappears without a
+Telegram bot), `GET /v1/me/glucose` (`alerts14`). Details: `openapi.yaml`.
+
+## Front-end
+
+`public/sw.js` shows the push alarm with action buttons and posts the action with the token from the payload (no session needed – the
+recipient may have no account). `/alerts/act` (also `/#/alerts/act`) is the e-mail link's landing page. Push is turned on per device in
+Notifications → *Push on this device*; iPhone needs the home-screen app (iOS 16.4+) and **push does not break through Do Not Disturb**
+(shown in the panel; the night-time answer is SMS now and the voice escalation of P6 later).
+
+---
+
+## Streszczenie (PL)
+
+Odbiorca alarmów to teraz osoba z listą kanałów: Telegram, SMS (Twilio), push (PWA) i e-mail – Telegram jest jednym z kanałów, nie
+jedynym. Alarm idzie na każdy włączony kanał każdego odbiorcy, w jego języku i jednostce. „Zajmuję się” / „Drzemka” działa z każdego
+kanału (przyciski w Telegramie i push, odpowiedź „1”/„2” na SMS, link w e-mailu) i jedno potwierdzenie zatrzymuje ponowienia na
+wszystkich; reszta rodziny dostaje „X zajmuje się”. Dyżury układa się z odbiorców dowolnego kanału. Doręczenia są liczone per kanał
+(`alert_deliveries`) – widać je w historii i na kafelku Start. SMS nie niesie wartości glikemii, kosztuje i ma limit miesięczny z planu
+(`SMS_MONTHLY_LIMITS`); po wyczerpaniu alarm idzie kanałami bezpłatnymi, a panel pokazuje komunikat. Konfiguracja: `TWILIO_*`,
+`VAPID_*`, `PUBLIC_API_URL` (tabela wyżej); webhook Twilio dla numeru: `POST <PUBLIC_API_URL>/v1/webhooks/twilio/sms`. Push z PWA nie
+przebija na iPhonie „Nie przeszkadzać” – panel to pokazuje i kieruje do SMS / eskalacji (P6).

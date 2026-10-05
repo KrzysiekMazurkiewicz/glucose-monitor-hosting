@@ -3,9 +3,10 @@ import { RULE_DEFS } from './alerts';
 
 /*
  * Pierwsze kroki w atrapie: te same reguły co backend/src/services/onboarding.ts (P3): stan wyliczany z prawdziwych danych atrapy,
- * źródło = odczyt z ostatnich 24 h, alarm = włączony i z odbiorcą (włączony bez odbiorcy = „prawie gotowe”), aplikacja = subskrypcja push
- * (bez klucza VAPID: tryb standalone), dyżury = grafik włączony (krok tylko z ekranem Dyżurów w planie i botem Telegrama); ekran źródeł spoza
- * planu ukrywa krok, alarm „brak danych” i drugi opiekun nie zależą od planu; „wszystko gotowe” zapisuje chwilę ukończenia, pigułka znika z menu
+ * źródło = odczyt z ostatnich 24 h, alarm = włączony i z odbiorcą na którymś kanale (włączony bez odbiorcy = „prawie gotowe”), drugi opiekun =
+ * dwóch odbiorców z dowolnym kanałem (widoczny także bez bota Telegrama, P15), aplikacja = subskrypcja push (bez klucza VAPID: tryb standalone),
+ * dyżury = grafik włączony (krok tylko z ekranem Dyżurów w planie i botem Telegrama); ekran źródeł spoza planu ukrywa krok, alarm „brak danych”
+ * i drugi opiekun nie zależą od planu; „wszystko gotowe” zapisuje chwilę ukończenia, pigułka znika z menu
  * po potwierdzeniu komunikatu albo najpóźniej 3 dni później.
  */
 
@@ -36,13 +37,17 @@ export interface PersonFacts {
   /** the last reading of this person (ISO), null = none yet */
   lastReadingAt: string | null;
   source: { configured: boolean; health: 'ok' | 'stale' | 'waiting' | 'error'; errorCode: string | null };
-  noData: { enabled: boolean; telegram: boolean; email: boolean; threshold: number };
+  noData: { enabled: boolean; telegram: boolean; email: boolean; sms: boolean; push: boolean; threshold: number };
 }
+
+/** how many enabled recipients have a working channel of each kind */
+export interface Reach { any: number; telegram: number; sms: number; push: number }
 
 export interface Facts {
   persons: PersonFacts[];
-  /** enabled Telegram recipients of the account */
+  /** enabled recipients of the account with at least one channel (Telegram, SMS, push, e-mail) */
   recipients: number;
+  reach: Reach;
   pendingInvite: boolean;
   telegramAvailable: boolean;
   /** the on-call schedule of the account is on */
@@ -50,14 +55,18 @@ export interface Facts {
   /** VAPID public key of the server (null = push unavailable, the app step counts the standalone mode) and the account's push devices */
   pushPublicKey: string | null;
   pushDevices: number;
+  /** the channels the server offers (push: both VAPID keys) */
+  channels: { telegram: boolean; sms: boolean; push: boolean; email: true };
   now: number;
 }
 
-/** alarm „brak danych” dotrze: reguła włączona i jest odbiorca na którymś kanale (e-mail konta zawsze istnieje, Telegram wymaga odbiorcy) */
-export function noDataReaches(n: PersonFacts['noData'], recipients: number): { ok: boolean; enabled: boolean; email: boolean; telegram: boolean } {
+/** alarm „brak danych” dotrze: reguła włączona i jest odbiorca na którymś kanale (e-mail konta zawsze istnieje; Telegram / SMS / push wymagają odbiorcy z tym kanałem) */
+export function noDataReaches(n: PersonFacts['noData'], reach: Reach): { ok: boolean; enabled: boolean; email: boolean; telegram: boolean; sms: boolean; push: boolean } {
   const email = n.enabled && n.email;
-  const telegram = n.enabled && n.telegram && recipients > 0;
-  return { ok: email || telegram, enabled: n.enabled, email, telegram };
+  const telegram = n.enabled && n.telegram && reach.telegram > 0;
+  const sms = n.enabled && n.sms && reach.sms > 0;
+  const push = n.enabled && n.push && reach.push > 0;
+  return { ok: email || telegram || sms || push, enabled: n.enabled, email, telegram, sms, push };
 }
 
 /** „odczyty płyną”: ostatni odczyt nie starszy niż FRESH_READING_HOURS */
@@ -86,20 +95,21 @@ export function computeOnboarding(st: MockOnboarding, f: Facts): { view: Onboard
     steps.push(step);
   }
 
-  const verdicts = f.persons.map((p) => ({ p, v: noDataReaches(p.noData, f.recipients) }));
+  const verdicts = f.persons.map((p) => ({ p, v: noDataReaches(p.noData, f.reach) }));
   const missing = verdicts.filter((x) => !x.v.ok);
   const step = base('no_data_alarm', false, !none && !missing.length ? 'done' : 'todo');
   step.people = { done: verdicts.length - missing.length, total: verdicts.length };
-  step.channels = { email: verdicts.some((x) => x.v.email), telegram: verdicts.some((x) => x.v.telegram) };
+  step.channels = { email: verdicts.some((x) => x.v.email), telegram: verdicts.some((x) => x.v.telegram), sms: verdicts.some((x) => x.v.sms), push: verdicts.some((x) => x.v.push) };
   step.thresholdMin = clamp((missing[0] ?? verdicts[0])?.p.noData.threshold ?? RULE_DEFS.no_data.threshold);
   step.almost = missing.length > 0 && missing.every((x) => x.v.enabled);
   if (missing[0]) step.next = { subscriptionId: missing[0].p.subscriptionId, subdomain: missing[0].p.subdomain, source: null };
   steps.push(step);
 
-  if (f.telegramAvailable) {
+  {
+    // always: a second caregiver can be added by SMS or e-mail also without a Telegram bot (P15)
     const step = base('second_caregiver', true, optionalState('second_caregiver', f.recipients >= 2));
     step.recipients = f.recipients;
-    step.pendingInvite = f.pendingInvite;
+    step.pendingInvite = f.telegramAvailable && f.pendingInvite;
     steps.push(step);
   }
 
@@ -133,6 +143,7 @@ export function computeOnboarding(st: MockOnboarding, f: Facts): { view: Onboard
       total: steps.length,
       telegramAvailable: f.telegramAvailable,
       pushPublicKey: f.pushPublicKey,
+      channels: f.channels,
       steps,
     },
   };

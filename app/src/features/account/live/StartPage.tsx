@@ -280,6 +280,8 @@ function Tiles({ rows, glucose, lang, L }: { rows: Row[]; glucose: GlucoseItemDt
   const readings = glucose.reduce((a, g) => a + (g.stats14?.readings ?? 0), 0);
   const nights = glucose.reduce((a, g) => a + (g.stats14?.nights.total ?? 0), 0);
   const calm = glucose.reduce((a, g) => a + (g.stats14?.nights.calm ?? 0), 0);
+  const alarms = glucose.reduce((a, g) => a + (g.alerts14?.delivered ?? 0), 0);
+  const acked = glucose.reduce((a, g) => a + (g.alerts14?.acknowledged ?? 0), 0);
   const names = rows.map((r) => personName(r.instance?.subdomain ?? '')).filter(Boolean);
   const who = names.length <= 3 ? names.join(', ') : `${names.slice(0, 3).join(', ')}…`;
   const trial = rows.some((r) => isTrial(r.sub));
@@ -290,7 +292,8 @@ function Tiles({ rows, glucose, lang, L }: { rows: Row[]; glucose: GlucoseItemDt
       <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,150px),1fr))] gap-3">
         <div className={tile} data-testid="start-tile-readings"><span className="text-[1.75rem] font-extrabold tracking-[-0.03em]">{n.format(readings)}</span><span className="text-[0.8rem] text-muted">{fill(h.tileReadings, { who })}</span></div>
         <div className={tile} data-testid="start-tile-nights"><span className="text-[1.75rem] font-extrabold tracking-[-0.03em]">{n.format(nights)}</span><span className="text-[0.8rem] text-muted">{fill(h.tileNights, { calm: n.format(calm) })}</span></div>
-        {[h.tileAlarms, h.tileAccess].map((label) => (
+        <div className={tile} data-testid="start-tile-alarms"><span className="text-[1.75rem] font-extrabold tracking-[-0.03em]">{n.format(alarms)}</span><span className="text-[0.8rem] text-muted">{fill(h.tileAlarms, { acked: n.format(acked) })}</span></div>
+        {[h.tileAccess].map((label) => (
           <div key={label} className={cn(tile, 'bg-surface2/60')} title={L.soonHint} data-soon="tile">
             <span className="flex items-center gap-1.5 text-[1.75rem] font-extrabold tracking-[-0.03em] text-g-soon">{L.dash}<Clock3 aria-hidden="true" className="h-4 w-4" /></span>
             <span className="text-[0.8rem] text-g-soon">{label} · {L.soon}</span>

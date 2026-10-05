@@ -1,5 +1,8 @@
 import { FakeCgmCloud } from '../../src/fakes/fake-cgm-cloud.js';
 import { FakeTelegramBot } from '../../src/fakes/fake-telegram.js';
+import { FakeSmsSender } from '../../src/fakes/fake-sms.js';
+import { FakePushSender } from '../../src/fakes/fake-push.js';
+import { generateVapidKeys } from '../../src/infra/web-push.js';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -38,6 +41,8 @@ export interface Harness {
   nightscout: FakeNightscoutReader;
   cgmCloud: FakeCgmCloud;
   telegram: FakeTelegramBot;
+  sms: FakeSmsSender;
+  push: FakePushSender;
   mailer: FakeMailer;
   routes: FakeRouteWriter;
   queue: InProcessQueue;
@@ -55,6 +60,10 @@ export interface Harness {
 }
 
 export const T0 = '2026-01-15T10:00:00.000Z';
+export const TEST_TWILIO_SID = 'AC0123456789abcdef0123456789abcdef';
+export const TEST_TWILIO_TOKEN = 'test-twilio-auth-token';
+/** jedna para kluczy VAPID na proces testów (generowanie trwa ~1 ms, ale konfiguracja ma być stabilna między harnessami) */
+export const TEST_VAPID = generateVapidKeys();
 
 export async function createHarness(o: { env?: Record<string, string | undefined>; start?: string; maxAttempts?: number; logStream?: NodeJS.WritableStream } = {}): Promise<Harness> {
   const adminUrl = inject('pgAdminUrl');
@@ -73,6 +82,9 @@ export async function createHarness(o: { env?: Record<string, string | undefined
     RATE_LIMIT_LOGIN_ACCOUNT_MAX: '100000', RATE_LIMIT_MAGIC_LINK_ACCOUNT_MAX: '100000', LOG_LEVEL: 'silent', TELEGRAM_BOT_USERNAME: 'GlucoHostTestBot',
     // testy wołają API przez Authorization: Bearer (h.api, signup().token); tryb domyślny (tylko cookie): env { SESSION_BEARER_ENABLED: undefined }
     SESSION_BEARER_ENABLED: 'true',
+    // kanały SMS i push dostępne (atrapy); token Twilio do podpisu webhooków w testach
+    TWILIO_ACCOUNT_SID: TEST_TWILIO_SID, TWILIO_AUTH_TOKEN: TEST_TWILIO_TOKEN, TWILIO_FROM: '+48500100200', TWILIO_SENDERS: 'us-east=+14155550100',
+    VAPID_PUBLIC_KEY: TEST_VAPID.publicKey, VAPID_PRIVATE_KEY: TEST_VAPID.privateKey, PUBLIC_API_URL: 'https://api.example.test',
     ...o.env,
   });
   const db = new pg.Pool({ connectionString: url, max: 20 });
@@ -86,6 +98,8 @@ export async function createHarness(o: { env?: Record<string, string | undefined
   const nightscout = new FakeNightscoutReader(clock);
   const cgmCloud = new FakeCgmCloud();
   const telegram = new FakeTelegramBot();
+  const sms = new FakeSmsSender();
+  const push = new FakePushSender();
   const mailer = new FakeMailer();
   const routes = new FakeRouteWriter();
   const storage = new MemoryStorage(() => clock.now());
@@ -95,7 +109,7 @@ export async function createHarness(o: { env?: Record<string, string | undefined
   const aapsVersions = new FakeVersionSource();
   const ctx: Ctx = {
     aaps: { vault: aapsVault, runner: aapsRunner, versions: aapsVersions },
-    db, config, clock, secretBox: new SecretBox(config.encryptionKey), payments, runtime, mongo, queue, mailer, storage, nightscout, cgmCloud, telegram,
+    db, config, clock, secretBox: new SecretBox(config.encryptionKey), payments, runtime, mongo, queue, mailer, storage, nightscout, cgmCloud, telegram, sms, push,
     ...(config.traefik.mode === 'file' ? { routes } : {}),
     log: { info() {}, warn() {}, error() {} }, sleep: async () => {},
   };
@@ -117,7 +131,7 @@ export async function createHarness(o: { env?: Record<string, string | undefined
 
   let n = 0;
   return {
-    ctx, app, clock, payments, runtime, mongo, nightscout, cgmCloud, telegram, mailer, routes, queue, storage, config, api,
+    ctx, app, clock, payments, runtime, mongo, nightscout, cgmCloud, telegram, sms, push, mailer, routes, queue, storage, config, api,
     aaps: { dir: aapsDir, vault: aapsVault, runner: aapsRunner, versions: aapsVersions },
     async close() {
       closing = true;

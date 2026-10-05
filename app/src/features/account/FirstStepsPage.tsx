@@ -227,15 +227,18 @@ function FirstStepsBody({ me }: { me: MeDto | null | undefined }) {
       const A = F.alarm;
       const n20 = step.thresholdMin ?? 20;
       const ch = step.channels;
+      const kinds = (['push', 'telegram', 'sms', 'email'] as const).filter((k) => ch?.[k]);
       const body = step.state === 'done'
-        ? fill(ch?.email && ch.telegram ? A.doneBoth : ch?.telegram ? A.doneTelegram : A.doneEmail, { n: n20 })
+        ? kinds.some((k) => k === 'sms' || k === 'push')
+          ? fill(A.doneChannels, { n: n20, channels: kinds.map((k) => A.channelNames[k] ?? k).join(', ') })
+          : fill(ch?.email && ch.telegram ? A.doneBoth : ch?.telegram ? A.doneTelegram : A.doneEmail, { n: n20 })
         : step.almost ? [A.almost, many && next ? fill(A.many, { done: p!.done, total: p!.total, name: personName(next.subdomain), n: n20 }) : ''].filter(Boolean).join(' ')
           : many && next ? fill(A.many, { done: p!.done, total: p!.total, name: personName(next.subdomain), n: n20 }) : p && p.total ? fill(A.todo, { n: n20 }) : A.p;
       return (
         <StepRow key={step.key} step={step} n={n} F={F} title={title} body={body}
           actions={step.state === 'todo' ? (
             step.almost ? (
-              // the rule is on, nobody would get it: the fix is a recipient (e-mail or Telegram), set in Notifications
+              // the rule is on, nobody would get it: the fix is a recipient (e-mail, SMS, push or Telegram), set in Notifications
               <Link to="/dashboard/alerts" className={cn(buttonVariants({ size: 'sm' }), 'no-underline')} data-testid="first-step-alarm-recipient">{A.ctaAlmost}</Link>
             ) : p && p.total > 0 ? <Button size="sm" disabled={ob.busy} onClick={() => void turnOnAlarm()} aria-label={A.ctaFor} data-testid="first-step-alarm-on">{ob.busy ? A.busy : A.cta}</Button> : null
           ) : (
@@ -254,7 +257,8 @@ function FirstStepsBody({ me }: { me: MeDto | null | undefined }) {
         <StepRow key={step.key} step={step} n={n} F={F} title={title} body={body}
           actions={
             <>
-              {step.state === 'todo' ? <Button size="sm" disabled={ob.busy || invite !== null} onClick={() => setInvite(count)} data-testid="first-step-invite">{C.cta}</Button> : null}
+              {step.state === 'todo' && st.telegramAvailable ? <Button size="sm" disabled={ob.busy || invite !== null} onClick={() => setInvite(count)} data-testid="first-step-invite">{C.cta}</Button> : null}
+              {step.state === 'todo' ? <Link to="/dashboard/alerts" className={cn(buttonVariants({ size: 'sm', variant: st.telegramAvailable ? 'ghost' : 'primary' }), 'no-underline')} data-testid="first-step-add-recipient">{C.add}</Link> : null}
               {step.state === 'done' ? <Link to="/dashboard/shifts" className={cn(buttonVariants({ size: 'sm', variant: 'ghost' }), 'no-underline')}>{C.shifts}</Link> : null}
               {skipButton(step)}
             </>

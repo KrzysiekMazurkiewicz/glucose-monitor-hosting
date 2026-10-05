@@ -256,9 +256,21 @@ const schema = z.object({
   TELEGRAM_BOT_USERNAME: z.string().trim().regex(/^(|@?[A-Za-z0-9_]{5,32})$/).optional(),
   // Powiadomienia push w przeglądarce (Web Push, VAPID). Klucz publiczny idzie do frontu (subskrypcja urządzenia), prywatny tylko do wysyłki.
   // Puste = kanał push niedostępny: krok „Zainstaluj aplikację” liczy wtedy tryb standalone. Para kluczy: `npx web-push generate-vapid-keys` (base64url, P-256).
+  // Alarmy wychodzą push-em tylko przy OBU kluczach (orchestrator); sam klucz publiczny pozwala tylko zapisać subskrypcję. Zmiana pary unieważnia subskrypcje.
   PUSH_VAPID_PUBLIC_KEY: z.string().trim().regex(/^(|[A-Za-z0-9_-]{80,100})$/).optional(),
   PUSH_VAPID_PRIVATE_KEY: z.string().trim().regex(/^(|[A-Za-z0-9_-]{40,50})$/).optional(),
   PUSH_VAPID_SUBJECT: z.string().trim().regex(/^(|mailto:[^\s@]+@[^\s@]+|https:\/\/\S+)$/).optional(),
+  // Kanał SMS (Twilio). Token tylko do podpisu webhooków (API) i wysyłki (orchestrator). Puste SID = kanał SMS niedostępny.
+  // TWILIO_SENDERS: nadawca per region danych, np. `eu-central=+48500100200,us-east=+14155550100` (numer E.164 albo nazwa alfanumeryczna);
+  // TWILIO_FROM = nadawca domyślny (regiony bez wpisu). Region odbiorcy do czasu P14: z prefiksu numeru (+1 → us-east, reszta → eu-central).
+  TWILIO_ACCOUNT_SID: z.string().trim().regex(/^(|AC[0-9a-fA-F]{32})$/).default(''),
+  TWILIO_AUTH_TOKEN: z.string().trim().default(''),
+  TWILIO_FROM: z.string().trim().regex(/^(|\+[1-9]\d{6,14}|[A-Za-z][A-Za-z0-9 ]{1,10})$/).default(''),
+  TWILIO_SENDERS: z.string().trim().default(''),
+  // Limit SMS na miesiąc per konto wg planu (klucz = id planu; po P2: solo=30, family=100). Po wyczerpaniu alarm idzie kanałami bezpłatnymi.
+  SMS_MONTHLY_LIMITS: z.string().trim().default('trial=100,standard=30,plus=100'),
+  // Publiczny adres API (webhooki Twilio, przyciski push wołające /v1/alerts/act). Puste = APP_URL (front i /v1 pod jedną domeną).
+  PUBLIC_API_URL: z.string().trim().default('').refine((v) => v === '' || /^https?:\/\//i.test(v), 'PUBLIC_API_URL must start with http:// or https://'),
   JWT_SECRET: z.string().min(32),
   ENCRYPTION_KEY: z.string().min(1), // base64, 32 bajty
   SESSION_TTL_HOURS: z.coerce.number().default(12),
@@ -474,8 +486,12 @@ export type AppConfig = {
   hostLocation: string | null;
   /** Telegram: token (tylko orchestrator) i nazwa bota (link do połączenia); brak = kanał Telegram niedostępny */
   telegram: { token: string | null; bot: string | null };
-  /** Web Push (VAPID): klucz publiczny dla frontu, prywatny i nadawca tylko do wysyłki; brak klucza publicznego = kanał push niedostępny */
+  /** SMS przez Twilio: accountSid pusty = kanał niedostępny; senders = nadawca per region (`default` dla reszty); monthlyLimits per id planu */
+  sms: { accountSid: string; authToken: string; senders: Record<string, string>; monthlyLimits: Record<string, number> };
+  /** Web Push (VAPID): klucz publiczny dla frontu, prywatny i nadawca tylko do wysyłki; brak klucza publicznego = kanał push niedostępny, brak prywatnego = bez wysyłki alarmów */
   push: { publicKey: string | null; privateKey: string | null; subject: string | null };
+  /** publiczny adres API (webhooki, akcje z push); domyślnie appUrl */
+  publicApiUrl: string;
   jwtSecret: string;
   encryptionKey: string;
   sessionTtlHours: number;
@@ -576,6 +592,19 @@ export interface AapsConfig {
   keyRateMax: number;
 }
 
+/** `a=1,b=2` → { a: '1', b: '2' } (puste wpisy pomijane; spacje wokół obcinane) */
+export function parseKeyValues(raw: string, base: Record<string, string> = {}): Record<string, string> {
+  const out: Record<string, string> = { ...base };
+  for (const part of raw.split(',')) {
+    const i = part.indexOf('=');
+    if (i <= 0) continue;
+    const k = part.slice(0, i).trim();
+    const v = part.slice(i + 1).trim();
+    if (k && v) out[k] = v;
+  }
+  return out;
+}
+
 export function loadConfig(
   env: Record<string, string | undefined> = process.env,
   warn?: (obj: unknown, msg?: string) => void,
@@ -619,7 +648,13 @@ export function loadConfig(
     cgmCheckFromApi: e.CGM_CHECK_FROM_API,
     hostLocation: e.HOST_LOCATION || null,
     telegram: { token: e.TELEGRAM_BOT_TOKEN || null, bot: e.TELEGRAM_BOT_USERNAME?.replace(/^@/, '') || null },
+    sms: {
+      accountSid: e.TWILIO_ACCOUNT_SID, authToken: e.TWILIO_AUTH_TOKEN,
+      senders: parseKeyValues(e.TWILIO_SENDERS, e.TWILIO_FROM ? { default: e.TWILIO_FROM } : {}),
+      monthlyLimits: Object.fromEntries(Object.entries(parseKeyValues(e.SMS_MONTHLY_LIMITS)).map(([k, v]) => [k, Math.max(0, Number(v) || 0)])),
+    },
     push: { publicKey: e.PUSH_VAPID_PUBLIC_KEY || null, privateKey: e.PUSH_VAPID_PRIVATE_KEY || null, subject: e.PUSH_VAPID_SUBJECT || null },
+    publicApiUrl: (e.PUBLIC_API_URL || appBase).replace(/\/+$/, ''),
     jwtSecret: e.JWT_SECRET,
     encryptionKey: e.ENCRYPTION_KEY,
     sessionTtlHours: e.SESSION_TTL_HOURS,

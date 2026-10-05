@@ -66,6 +66,9 @@ import type {
   AdminPlanUpdate,
   AlertPersonDto,
   AlertRecipientDto,
+  AlertRecipientInput,
+  AlertChannelInput,
+  AlertActResult,
   AlertsDto,
   AlertsUpdate,
   ModeActivateInput,
@@ -315,10 +318,25 @@ export interface GlucoApi {
   updateAlerts(body: AlertsUpdate, subscriptionId?: string): Promise<AlertPersonDto>;
   /** POST /v1/me/alerts/test – a test to every channel (once a minute, 429 test_throttled) */
   sendAlertTest(subscriptionId?: string): Promise<{ id: string; queued: boolean }>;
-  /** POST /v1/me/alerts/telegram/link – one-off t.me link (1 h); 503 telegram_unavailable */
-  createTelegramLink(): Promise<{ url: string; expiresAt: string }>;
-  updateAlertRecipient(id: string, body: { enabled?: boolean; name?: string }): Promise<AlertRecipientDto>;
+  /** POST /v1/me/alerts/telegram/link – one-off t.me link (1 h); with `recipientId` the chat joins that person; 503 telegram_unavailable */
+  createTelegramLink(recipientId?: string): Promise<{ url: string; expiresAt: string }>;
+  /** PATCH /v1/me/alerts/recipients/:id – mute, rename, the person's language and unit (null = like the account / the person) */
+  updateAlertRecipient(id: string, body: { enabled?: boolean; name?: string; locale?: string | null; units?: 'mg/dl' | 'mmol' | null }): Promise<AlertRecipientDto>;
   deleteAlertRecipient(id: string): Promise<void>;
+  /** POST /v1/me/alerts/recipients – a new person, optionally with an SMS or e-mail channel; 422 invalid_phone / invalid_email, 409 recipient_limit_reached */
+  addAlertRecipient(body: AlertRecipientInput): Promise<AlertRecipientDto>;
+  /** POST /v1/me/alerts/recipients/:id/channels – SMS or e-mail for an existing person; 409 channel_limit_reached */
+  addAlertChannel(recipientId: string, body: AlertChannelInput): Promise<AlertRecipientDto>;
+  /** PATCH /v1/me/alerts/recipients/:id/channels/:channelId – on / off (on clears a permanent failure), priority */
+  updateAlertChannel(recipientId: string, channelId: string, body: { enabled?: boolean; priority?: number }): Promise<AlertRecipientDto>;
+  /** DELETE /v1/me/alerts/recipients/:id/channels/:channelId */
+  deleteAlertChannel(recipientId: string, channelId: string): Promise<void>;
+  /** POST /v1/me/alerts/push – this device's Web Push subscription as the owner's push channel; 503 push_unavailable */
+  subscribePush(body: PushSubscriptionInput): Promise<AlertRecipientDto>;
+  /** DELETE /v1/me/alerts/push – this device stops getting push */
+  unsubscribePush(endpoint: string): Promise<void>;
+  /** POST /v1/alerts/act – public: "On it" / "Snooze" / "Undo" with the token from a push button or an e-mail link; 401 invalid_token */
+  actOnAlert(body: { token: string; action: 'ack' | 'snooze' | 'undo' }): Promise<AlertActResult>;
   /** GET /v1/me/modes – Opieka › Tryby of one person: bounds, base thresholds, presets, own modes, the mode in force (with the effective thresholds) and the history. 403 screen_not_entitled without the screen feature */
   getModes(subscriptionId?: string, o?: CallOptions): Promise<ModesDto>;
   /** POST /v1/me/modes – a new mode (422 validation_error with the field and range, 409 mode_name_taken, 409 mode_limit_reached); answers with the whole screen */

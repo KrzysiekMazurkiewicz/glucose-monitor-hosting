@@ -1,5 +1,7 @@
 import { HttpCgmCloud } from './infra/cgm-cloud.js';
 import { HttpTelegramBot } from './infra/telegram.js';
+import { HttpTwilioSms } from './infra/twilio.js';
+import { WebPushSender } from './infra/web-push.js';
 import { Redis } from 'ioredis';
 import { loadConfig, type AppConfig } from './config.js';
 import type { Ctx } from './ctx.js';
@@ -67,6 +69,11 @@ export function buildFromEnv(role: 'api' | 'orchestrator'): Built {
   if (orchestrator || config.cgmCheckFromApi) ctx.cgmCloud = new HttpCgmCloud();
   // powiadomienia Telegram wysyła tylko orchestrator (wyjście na internet); API zapisuje kolejkę w bazie
   if (orchestrator && config.telegram.token) ctx.telegram = new HttpTelegramBot(config.telegram.token);
+  // SMS (Twilio) i Web Push wysyła tylko orchestrator; API zna klucz publiczny VAPID (subskrypcja w panelu) i token Twilio (podpis webhooków)
+  if (orchestrator && config.sms.accountSid && config.sms.authToken) ctx.sms = new HttpTwilioSms(config.sms.accountSid, config.sms.authToken);
+  if (orchestrator && config.push.publicKey && config.push.privateKey) {
+    ctx.push = new WebPushSender({ publicKey: config.push.publicKey, privateKey: config.push.privateKey, subject: config.push.subject ?? `mailto:${config.contacts.support}` });
+  }
   ctx.aaps = buildAapsDeps(config); // API: availability + pobieranie plików; orchestrator: dyspozytor budowania
   // odczyty glukozy pobiera tylko orchestrator (jedyny proces w sieci instancji); INSTANCE_RUNTIME=fake => dane udawane
   if (orchestrator) ctx.nightscout = useFakeRuntime ? new FakeNightscoutReader(ctx.clock) : new HttpNightscoutReader();
