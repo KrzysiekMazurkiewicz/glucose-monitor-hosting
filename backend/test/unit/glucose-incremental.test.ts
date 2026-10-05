@@ -110,6 +110,9 @@ describe('incremental glucose fetch: pure merge functions', () => {
     // the newest known reading was deleted or corrected in Nightscout
     expect(incrementReadings(prev, [sgv(T0, 104)], o)).toEqual({ ok: false, reason: 'changed' });
     expect(incrementReadings(prev, [sgv(T0, 104), sgv(T0 - 5 * MIN, 103)], o)).toEqual({ ok: false, reason: 'changed' });
+    // more readings in the window than the full fetch would return (it takes the newest N documents): the full fetch decides
+    expect(incrementReadings(prev, [sgv(T0, 104), sgv(T0 - 5 * MIN, 102)], { ...o, limit: 2 })).toEqual({ ok: false, reason: 'over_limit' });
+    expect(incrementReadings(prev, [sgv(T0, 104), sgv(T0 - 5 * MIN, 102)], { ...o, limit: 3 })).toMatchObject({ ok: true });
   });
 
   it('incrementTreatments: a second document of the same millisecond arriving later is caught ($gte), not duplicated', () => {

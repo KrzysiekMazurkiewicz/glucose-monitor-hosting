@@ -435,6 +435,28 @@ describe('glucose: incremental Nightscout fetch (GL1)', () => {
     expect((await snapshot(hh, a!.instanceId)).readings).toHaveLength(400);
   });
 
+  it('stream just under the 400-a-day limit, then a second uploader every minute: the snapshot stays identical to the full fetch (400, not more)', async () => {
+    const { hh, ns, people: [a, b] } = await setup(2);
+    const both = [a!.subdomain, b!.subdomain];
+    const fallbacks: Record<string, number>[] = [];
+    hh.ctx.log = { ...hh.ctx.log, info: (obj: any, msg?: string) => { if (msg === 'glucose poll: nightscout requests') fallbacks.push(obj.fallbacks); } };
+    const t0 = hh.clock.now().getTime();
+    // 399 readings in the last 24 h (every ~3.6 min)
+    for (let k = 0; k < 399; k++) {
+      const t = t0 - DAY + MIN + Math.floor((k * (DAY - 2 * MIN)) / 399);
+      for (const s of both) ns.addEntry(s, { sgv: 140, date: t, dateString: iso(t), direction: 'Flat' });
+    }
+    await tick(hh, null, [b!.instanceId], 0);
+    for (let m = 1; m <= 20; m++) {
+      const now = hh.clock.now().getTime() + MIN;
+      for (const s of both) ns.addEntry(s, { sgv: 141, date: now - 20_000, dateString: iso(now - 20_000), direction: 'Flat' });
+      await tick(hh, null, [b!.instanceId]);
+      expect(await snapshot(hh, a!.instanceId), `minute ${m}`).toEqual(await snapshot(hh, b!.instanceId));
+    }
+    expect((await snapshot(hh, a!.instanceId)).readings).toHaveLength(400);
+    expect(fallbacks.some((f) => f.over_limit === 1)).toBe(true);
+  });
+
   it('a reading dated in the future (phone clock ahead) does not hide the next readings', async () => {
     const { hh, ns, people: [a, b] } = await setup(2);
     const phone = new Phone(ns, [a!.subdomain, b!.subdomain], hh.clock.now().getTime());

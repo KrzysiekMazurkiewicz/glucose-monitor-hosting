@@ -492,9 +492,11 @@ export function trimWindow(l: WindowLists, since: number): WindowLists {
  * - saturated – przyszło `count` dokumentów lub więcej: mogło być ich więcej (luka między nimi a poprzednią migawką),
  * - out_of_range – dokument sprzed `from`: Nightscout nie zastosował filtra,
  * - changed – element poprzedniej migawki z [from, ∞) nie wrócił albo wrócił inny (usunięty / poprawiony w Nightscoucie);
- *   pełne okno złapie przy okazji starsze zmiany.
+ *   pełne okno złapie przy okazji starsze zmiany,
+ * - over_limit – po scaleniu więcej odczytów w oknie niż limit pełnego pobrania (400): pełne pobranie oddałoby tylko najnowsze
+ *   dokumenty do limitu, więc o liście decyduje ono (i strumień staje się „gęsty”).
  */
-export type IncrementResult<T> = { ok: true; value: T } | { ok: false; reason: 'not_array' | 'saturated' | 'out_of_range' | 'changed' };
+export type IncrementResult<T> = { ok: true; value: T } | { ok: false; reason: 'not_array' | 'saturated' | 'out_of_range' | 'changed' | 'over_limit' };
 export type IncrementFailure = Extract<IncrementResult<unknown>, { ok: false }>['reason'];
 
 function rawProblem(raw: unknown, count: number, from: number, timeOf: (d: unknown) => number | null): IncrementFailure | null {
@@ -521,14 +523,18 @@ const tempBasalKey = (x: TempBasal) => JSON.stringify([x.at, x.rate, x.minutes])
 
 /**
  * Odczyty po pobraniu przyrostowym entries (`find[date][$gte]=from&count=count`): poprzednie sprzed `from` + świeże, przycięte do
- * okna od `since` – albo powód pełnego okna (IncrementResult).
+ * okna od `since` – albo powód pełnego okna (IncrementResult). `limit` = limit pełnego pobrania: więcej odczytów ⇒ over_limit.
+ * Nie przycinamy do najnowszych `limit`: pełne pobranie bierze najnowsze `limit` DOKUMENTÓW, a nie każdy dokument daje odczyt
+ * (wartość spoza 20–600, ta sama milisekunda), więc tylko ono daje pewnie tę samą listę; potem strumień i tak jest „gęsty”.
  */
-export function incrementReadings(prev: Reading[], raw: unknown, o: { from: number; since: number; count: number }): IncrementResult<Reading[]> {
+export function incrementReadings(prev: Reading[], raw: unknown, o: { from: number; since: number; count: number; limit?: number }): IncrementResult<Reading[]> {
   const problem = rawProblem(raw, o.count, o.from, entryTime);
   if (problem) return { ok: false, reason: problem };
   const fresh = buildReadings(raw);
   if (!containsAll(fresh, prev.filter(([t]) => t >= o.from), readingKey)) return { ok: false, reason: 'changed' };
-  return { ok: true, value: mergeReadings(prev, fresh, { from: o.from }).filter(([t]) => t >= o.since) };
+  const value = mergeReadings(prev, fresh, { from: o.from }).filter(([t]) => t >= o.since);
+  if (o.limit !== undefined && value.length > o.limit) return { ok: false, reason: 'over_limit' };
+  return { ok: true, value };
 }
 
 /**
@@ -689,7 +695,7 @@ async function pollOne(ctx: Ctx, row: PollRow, m: PollMetrics): Promise<void> {
   let readings: Reading[] | null = null;
   let entriesMem: StreamMemory = mem?.entries ?? { fullAt: nowMs, dense: false };
   if (plan.base && plan.entriesFrom !== null) {
-    const inc = incrementReadings(plan.base.readings, entries, { from: plan.entriesFrom, since: since24, count: INCREMENTAL_ENTRIES_COUNT });
+    const inc = incrementReadings(plan.base.readings, entries, { from: plan.entriesFrom, since: since24, count: INCREMENTAL_ENTRIES_COUNT, limit: FULL_ENTRIES_COUNT });
     if (inc.ok) readings = inc.value;
     else fallback(inc.reason);
   }
