@@ -2,7 +2,7 @@ import { Copy, ExternalLink, Printer, RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '@/api/context';
-import { toProblem } from '@/api/problem';
+import { makeProblem, toProblem } from '@/api/problem';
 import type { IceCardDto, IceCardInput, IceDiabetesType, IcePublicFields, ProblemDetails } from '@/api/types';
 import { useLive } from '@/components/Live';
 import { PageHeading } from '@/components/PageHeading';
@@ -77,7 +77,8 @@ export function IcePage() {
   const [override, setOverride] = useState<IceCardDto | null>(null);
   const [dirty, setDirty] = useState(false);
   const items = list.data?.items ?? [];
-  const fromList = items.find((x) => x.subscriptionId === picked?.sub.id) ?? items[0] ?? null;
+  // the list holds only the people whose plan has the screen: a picked person who is not in it must not show somebody else's card
+  const fromList = items.find((x) => x.subscriptionId === picked?.sub.id) ?? (picked ? null : items[0] ?? null);
   const d = override && override.subscriptionId === fromList?.subscriptionId ? override : fromList;
 
   return (
@@ -93,7 +94,8 @@ export function IcePage() {
         </div>
         {list.status === 'error' && !list.data ? <ProblemAlert problem={list.error} onRetry={list.reload} /> : null}
         {!list.data && list.status === 'loading' ? <Skeleton className="h-96 w-full rounded-xl" /> : null}
-        {list.data && !d ? <section className={cn(card, 'gap-2 p-6')} data-testid="ice-empty-people"><h2 className="m-0 text-[1.05rem] font-bold">{S.emptyH}</h2><p className="m-0 text-muted">{S.emptyP}</p></section> : null}
+        {list.data && !d && !picked ? <section className={cn(card, 'gap-2 p-6')} data-testid="ice-empty-people"><h2 className="m-0 text-[1.05rem] font-bold">{S.emptyH}</h2><p className="m-0 text-muted">{S.emptyP}</p></section> : null}
+        {list.data && !d && picked ? <ProblemAlert problem={makeProblem('screen_not_entitled', 403, 'This subscription does not include the ice screen')} /> : null}
         {d ? (
           <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_400px]">
             <CardForm key={d.subscriptionId} d={d} S={S} onSaved={setOverride} onDirty={setDirty} />
@@ -223,7 +225,7 @@ function CardForm({ d, S, onSaved, onDirty }: { d: IceCardDto; S: IceText; onSav
                 <Input aria-label={`${S.contactName} ${i + 1}`} placeholder={S.contactName} value={c.name} maxLength={ICE_LIMITS.contactName} aria-invalid={!!errs?.contacts[i]?.name} data-testid={`ice-contact-name-${i}`} onChange={(e) => setContact(i, 'name', e.target.value)} />
                 <Input aria-label={`${S.contactRelation} ${i + 1}`} placeholder={S.contactRelation} value={c.relation} maxLength={ICE_LIMITS.relation} data-testid={`ice-contact-relation-${i}`} onChange={(e) => setContact(i, 'relation', e.target.value)} />
                 <Input aria-label={`${S.contactPhone} ${i + 1}`} placeholder={S.contactPhone} value={c.phone} maxLength={30} inputMode="tel" autoComplete="off" aria-invalid={!!errs?.contacts[i]?.phone} data-testid={`ice-contact-phone-${i}`} onChange={(e) => setContact(i, 'phone', e.target.value)} />
-                <button type="button" aria-label={`${S.removeContact} ${i + 1}`} onClick={() => setF((x) => ({ ...x, contacts: x.contacts.filter((_, j) => j !== i) }))} className="grid h-12 min-w-12 place-items-center rounded-[10px] border-2 border-input-border text-[1.2rem] text-muted hover:bg-surface2" data-testid={`ice-contact-remove-${i}`}>×</button>
+                <button type="button" aria-label={`${S.removeContact} ${i + 1}`} onClick={() => setF((x) => ({ ...x, contacts: x.contacts.filter((_, j) => j !== i) }))} className="grid h-12 min-w-12 justify-self-end place-items-center rounded-[10px] border-2 border-input-border text-[1.2rem] text-muted hover:bg-surface2" data-testid={`ice-contact-remove-${i}`}>×</button>
               </div>
               {errs?.contacts[i]?.name ? <span className={err} role="alert">{errs.contacts[i]!.name}</span> : null}
               {errs?.contacts[i]?.phone ? <span className={err} role="alert">{errs.contacts[i]!.phone}</span> : null}
