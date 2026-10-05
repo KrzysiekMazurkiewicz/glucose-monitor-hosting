@@ -44,10 +44,16 @@ export type ModeKind = (typeof MODE_KINDS)[number];
 
 export interface ModeValues { lowThreshold: number | null; highThreshold: number | null; snoozeMin: number | null }
 
-/** Gotowe szablony: klient tworzy z nich zwykły, edytowalny tryb (nazwy są po stronie interfejsu). Wartości konserwatywne. */
+/**
+ * Gotowe szablony: klient tworzy z nich zwykły, edytowalny tryb (nazwy są po stronie interfejsu). Wartości konserwatywne:
+ * żaden szablon nie zmniejsza czułości alarmów względem ustawień fabrycznych (niski 70, wysoki 250), a test tego pilnuje.
+ * Sport: ostrzeżenie o niskim cukrze wcześniej (opóźnione niedocukrzenia po wysiłku). Choroba: czulsze alarmy jak w makiecie
+ * „Dzień choroby” (niski poniżej 80, wysoki powyżej 200). Noc: ostrzeżenie o niskim cukrze wcześniej. Czas trwania (np. 3 dni
+ * dla choroby) wybiera klient przy włączeniu.
+ */
 export const MODE_PRESETS: readonly ({ key: 'sport' | 'illness' | 'night'; kind: ModeKind } & ModeValues)[] = [
   { key: 'sport', kind: 'activity', lowThreshold: 90, highThreshold: null, snoozeMin: null },
-  { key: 'illness', kind: 'illness', lowThreshold: 80, highThreshold: 300, snoozeMin: null },
+  { key: 'illness', kind: 'illness', lowThreshold: 80, highThreshold: 200, snoozeMin: null },
   { key: 'night', kind: 'day', lowThreshold: 80, highThreshold: null, snoozeMin: null },
 ];
 

@@ -34,6 +34,16 @@ describe('granice trybów (jedno miejsce, do zatwierdzenia przez właściciela)'
     expect(MODE_PRESETS.map((p) => p.key)).toEqual(['sport', 'illness', 'night']);
     for (const p of MODE_PRESETS) expect(validateModeValues(p), p.key).toEqual([]);
   });
+
+  it('żaden szablon nie zmniejsza czułości alarmów względem ustawień fabrycznych: próg niski nie niższy niż 70, wysoki nie wyższy niż 250, drzemka nie dłuższa niż 15 min', () => {
+    for (const p of MODE_PRESETS) {
+      expect(p.lowThreshold === null || p.lowThreshold >= RULE_DEFS.low.threshold, `${p.key} niski`).toBe(true);
+      expect(p.highThreshold === null || p.highThreshold <= RULE_DEFS.high.threshold, `${p.key} wysoki`).toBe(true);
+      expect(p.snoozeMin === null || p.snoozeMin <= DEFAULT_SNOOZE_MIN, `${p.key} drzemka`).toBe(true);
+    }
+    // wartości z makiety „Dzień choroby”: niski poniżej 80, wysoki powyżej 200
+    expect(MODE_PRESETS.find((p) => p.key === 'illness')).toMatchObject({ lowThreshold: 80, highThreshold: 200 });
+  });
 });
 
 describe('efektywny próg niski: tryb może go tylko podnieść', () => {
