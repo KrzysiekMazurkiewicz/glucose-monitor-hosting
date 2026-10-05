@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { twilioSignature } from '../../src/infra/twilio.js';
 import { withTx } from '../../src/db.js';
-import { evaluateAlerts, flushAlerts, handleSmsInbound, pollTelegram } from '../../src/services/alerts.js';
+import { evaluateAlerts, flushAlerts, handleSmsInbound, pollTelegram, sendTest } from '../../src/services/alerts.js';
 import { eraseAccount, runRetention } from '../../src/services/retention.js';
 import { flushOutbox } from '../../src/services/outbox.js';
 import { pollGlucose } from '../../src/services/glucose.js';
@@ -444,6 +444,28 @@ describe('Kanały alarmów: odbiorca z listą kanałów', () => {
     await evaluateAlerts(h.ctx); // „niski” (domyślnie z Telegramem) może się zakolejkować; „bardzo niski” bez kanału – nie
     await flushAlerts(h.ctx);
     expect(await logOf(h, a.instanceId, 'urgent_low')).toHaveLength(0);
+  });
+
+  it('test z panelu w procesie bez nadawców (API) zostaje w kolejce i wychodzi z orchestratora na wszystkie kanały, nie samym e-mailem właściciela', async () => {
+    h = await createHarness({ env: CHANNELS_ENV });
+    const a = await trial(h);
+    await kamilEverywhere(h, a);
+    // API nie ma bota, Twilio ani klucza VAPID (runtime.ts: tylko orchestrator): ten sam kontekst bez atrap nadawców
+    const apiCtx = { ...h.ctx, telegram: undefined, sms: undefined, push: undefined };
+    expect(await sendTest(apiCtx, a.accountId, a.subscriptionId)).toMatchObject({ queued: true });
+    const [queued] = await logOf(h, a.instanceId, 'test');
+    expect(queued).toMatchObject({ status: 'queued', attempts: 0, delivered: null });
+    expect(h.telegram.sent).toHaveLength(0);
+    expect(h.sms.sent).toHaveLength(0);
+    expect(h.push.sent).toHaveLength(0);
+    expect(h.mailer.sent.filter((m) => m.template === 'glucose_alert')).toHaveLength(0);
+    // najbliższy tick orchestratora (z nadawcami) dostarcza go wszędzie
+    await flushAlerts(h.ctx);
+    const [row] = await logOf(h, a.instanceId, 'test');
+    expect(row).toMatchObject({ status: 'sent', delivered: 'Kamil · push, Telegram, SMS, e-mail; e-mail' });
+    expect(h.telegram.sent.filter((m) => m.chatId === '111')).toHaveLength(1);
+    expect(h.sms.sent).toHaveLength(1);
+    expect(h.push.sent).toHaveLength(1);
   });
 
   it('kafelek Start: GET /v1/me/glucose liczy alarmy z 14 dni dostarczone i potwierdzone; pętla opieki wysyła raport z nocy kanałami bezpłatnymi', async () => {

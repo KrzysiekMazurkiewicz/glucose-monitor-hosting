@@ -58,8 +58,9 @@ when the owner turns notifications on (`src/lib/push.ts`), never at app start.
 
 A Telegram chat that blocked the bot, the last push device the push service reports gone (404/410) and a number Twilio rejects for good
 (21211, 21614, …) set `alert_channels.failed_at` and disable the channel; a recipient with no working channel is muted (`enabled=false`),
-so the family sees it in the panel. Turning the channel on again clears the failure (a new push subscription also unmutes an owner who was
-muted only because of that).
+so the family sees it in the panel. Turning the channel on again clears the failure; so does unmuting the recipient (it gives its failed
+channels another chance, as it always did for a blocked Telegram bot), and a new push subscription also unmutes an owner who was muted only
+because of that.
 
 ## Configuration
 

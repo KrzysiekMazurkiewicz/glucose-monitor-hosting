@@ -636,7 +636,10 @@ export async function sendTest(ctx: Ctx, accountId: string, subscriptionId: stri
     `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, sms, push, status) VALUES ($1,'test',$2,NULL,true,true,true,true,'queued') RETURNING id`,
     [p.instance_id, now],
   )).rows[0];
-  await deliverTestNow(ctx, String(r.id));
+  // Wysyła orchestrator: tylko on ma bota, Twilio i klucz VAPID (runtime.ts). Proces bez żadnego nadawcy (API) zostawia test w kolejce do najbliższego
+  // ticku – inaczej zamknąłby wiersz samym e-mailem właściciela, a test z panelu nigdy nie sprawdziłby Telegrama, SMS-a ani push-a. Proces z nadawcami
+  // (testy, tryb jednoprocesowy) wysyła od razu.
+  if (ctx.telegram || ctx.sms || ctx.push) await deliverTestNow(ctx, String(r.id));
   return { id: String(r.id), queued: true };
 }
 
@@ -883,7 +886,7 @@ async function claimNext(ctx: Ctx, now: Date): Promise<ClaimedRow | undefined> {
 }
 
 /**
- * Test z POST: ta sama dzierżawa co `claimNext`, tylko ten wiersz i tylko `rule=test`.
+ * Test z POST (proces z nadawcami): ta sama dzierżawa co `claimNext`, tylko ten wiersz i tylko `rule=test`.
  * Pętla nie weźmie go drugi raz (status przestaje być `queued`, a w trakcie wysyłki `claimed_until` jest w przyszłości).
  * Prawdziwy alarm zostaje w kolejce do ticku.
  */
