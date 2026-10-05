@@ -74,7 +74,7 @@ test('hiding the list works with the keyboard, survives a reload, and the menu l
   await expect(page.getByTestId('first-steps-hidden')).toHaveCount(0);
 });
 
-test('the installed app (standalone display mode) is reported once and the step ticks itself on every screen', async ({ page }) => {
+test('the installed app (standalone display mode) is reported once and, on a server without push keys, the step ticks itself on every screen', async ({ page }) => {
   // DevTools cannot emulate display-mode, so the page is told it runs from the home screen the way the browser would: matchMedia answers yes
   await page.addInitScript(() => {
     const original = window.matchMedia.bind(window);
@@ -83,11 +83,42 @@ test('the installed app (standalone display mode) is reported once and the step 
         ? ({ matches: true, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false } as MediaQueryList)
         : original(query);
   });
-  await page.goto('/dashboard?mock=active');
+  await page.goto('/dashboard?mock=active,push-off');
   await expect(page.getByTestId('start')).toBeVisible();
   await page.goto('/dashboard/steps');
   await expect(page.getByTestId('first-step-app')).toHaveAttribute('data-state', 'done');
   await expect(page.getByTestId('first-steps-done')).toHaveText('4 of 5 done');
+});
+
+test('the test account after steps 1–4 (family: Plus plan, two caregivers) shows 4 of 6, every step has a button to its place and nothing is "soon"', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/dashboard/steps?mock=family');
+  await expect(page.getByTestId('first-steps-done')).toHaveText('4 of 6 done');
+  for (const key of ['person', 'source', 'no_data_alarm', 'second_caregiver']) await expect(page.getByTestId(`first-step-${key}`)).toHaveAttribute('data-state', 'done');
+  for (const key of ['app', 'shifts']) await expect(page.getByTestId(`first-step-${key}`)).toHaveAttribute('data-state', 'todo');
+  await expect(page.getByTestId('first-steps-list')).not.toContainText(/soon/i);
+  await expect(page.getByTestId('first-step-shifts-cta')).toHaveAttribute('href', '/dashboard/shifts');
+  await expect(page.getByTestId('first-step-push')).toBeVisible();
+  expect(await seriousViolations(page)).toEqual([]);
+});
+
+test('turning push notifications on registers the push-only service worker and finishes the app step', async ({ page, context }) => {
+  await context.grantPermissions(['notifications']);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/dashboard/steps?mock=active');
+  await expect(page.getByTestId('first-step-app')).toHaveAttribute('data-state', 'todo');
+  // headless Chromium has no push service: the subscription itself is faked, the service worker registration is real
+  await page.evaluate(() => {
+    const fake = { endpoint: 'https://push.example/e2e', expirationTime: null, keys: { p256dh: 'BPZ3k7mY1ZbQ6kYt0Gm5l4eIhQ6Hvx6yY1c0lH1nQ2gQ8bQ1', auth: 'k8JV6sjdbhAi1OTFoZ1qXg' } };
+    const proto = (window as unknown as { PushManager: { prototype: { subscribe: unknown; getSubscription: unknown } } }).PushManager.prototype;
+    proto.getSubscription = async () => null;
+    proto.subscribe = async () => ({ toJSON: () => fake });
+  });
+  await page.getByTestId('first-step-push').click();
+  await expect(page.getByTestId('first-step-app')).toHaveAttribute('data-state', 'done');
+  await expect(page.getByTestId('first-steps-done')).toHaveText('4 of 5 done');
+  const sw = await page.evaluate(async () => (await navigator.serviceWorker.getRegistration('/'))?.active?.scriptURL ?? (await navigator.serviceWorker.getRegistration('/'))?.installing?.scriptURL ?? null);
+  expect(sw).toMatch(/\/sw\.js$/);
 });
 
 test('the browser parses the manifest without errors and the icons it lists are served as images', async ({ page, request }) => {
@@ -108,6 +139,6 @@ test('the browser parses the manifest without errors and the icons it lists are 
   expect(parsed.errors.map((e) => e.message)).toEqual([]);
   expect(parsed.url).toMatch(/\/manifest\.webmanifest$/);
   const install = (await cdp.send('Page.getInstallabilityErrors')) as { installabilityErrors: { errorId: string }[] };
-  // older Chrome versions also asked for a service worker (the app deliberately has none: nothing is cached offline); newer ones do not
+  // older Chrome versions also asked for a service worker (the push-only worker is registered lazily, so at this point there is none; nothing is cached offline); newer ones do not
   expect(install.installabilityErrors.map((e) => e.errorId).filter((id) => id !== 'no-matching-service-worker')).toEqual([]);
 });

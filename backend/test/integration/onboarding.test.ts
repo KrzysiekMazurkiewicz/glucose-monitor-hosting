@@ -9,8 +9,9 @@ import { eraseAccount } from '../../src/services/retention.js';
 import { createHarness, type Harness } from '../helpers/harness.js';
 
 /*
- * Pierwsze kroki (GET/PUT /v1/me/onboarding, POST /v1/me/onboarding/no-data-alarm): postęp wylicza serwer z prawdziwych danych,
- * kroki per osoba liczą się „x z y”, ekran źródeł spoza planu ukrywa krok (alarm i drugi opiekun nie zależą od planu), a lista ma cykl życia (ukryj, pomiń, ukończ, wróć).
+ * Pierwsze kroki (GET/PUT /v1/me/onboarding, POST /v1/me/onboarding/no-data-alarm): postęp wylicza serwer z prawdziwych danych (P3: odczyt z ostatnich 24 h,
+ * alarm z odbiorcą albo „prawie gotowe”, subskrypcja push, dyżury rodziny), kroki per osoba liczą się „x z y”, ekran źródeł spoza planu ukrywa krok
+ * (alarm i drugi opiekun nie zależą od planu), a lista ma cykl życia (ukryj, pomiń, ukończ, wróć).
  */
 
 let h: Harness | undefined;
@@ -18,6 +19,14 @@ afterEach(async () => { await h?.close(); h = undefined; });
 
 const spec = parse(readFileSync(new URL('../../openapi.yaml', import.meta.url), 'utf8'));
 const DAY = 86_400_000;
+const HOUR = 3_600_000;
+const ALL_STEPS = ['person', 'source', 'no_data_alarm', 'second_caregiver', 'app', 'shifts'];
+/** kroki opcjonalne pominięte: lista jest „gotowa”, gdy wymagane są ukończone */
+const skipOptional = async (hh: Harness, token: string) => {
+  await put(hh, token, { skip: { step: 'second_caregiver', skipped: true } });
+  await put(hh, token, { skip: { step: 'shifts', skipped: true } });
+  return put(hh, token, { skip: { step: 'app', skipped: true } });
+};
 
 /** odpowiedź zgodna ze schematem Onboarding z openapi.yaml (z wstawionym OnboardingStep) */
 function conforms(json: unknown): void {
@@ -46,8 +55,8 @@ const get = async (hh: Harness, token: string) => {
 const put = async (hh: Harness, token: string, body: unknown) => hh.api('PUT', '/v1/me/onboarding', { token, body });
 const stepOf = (json: any, key: string) => json.steps.find((s: any) => s.key === key);
 const keysOf = (json: any) => json.steps.map((s: any) => s.key);
-const reading = (hh: Harness, instanceId: string) =>
-  hh.ctx.db.query('INSERT INTO glucose_readings(instance_id, at, mgdl) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING', [instanceId, hh.clock.now(), 110]);
+const reading = (hh: Harness, instanceId: string, agoMs = 0) =>
+  hh.ctx.db.query('INSERT INTO glucose_readings(instance_id, at, mgdl) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING', [instanceId, new Date(hh.clock.now().getTime() - agoMs), 110]);
 const noData = (hh: Harness, token: string, subscriptionId: string, rule: { enabled: boolean; telegram: boolean; email: boolean; threshold?: number }) =>
   hh.api('PUT', `/v1/me/alerts?subscriptionId=${subscriptionId}`, { token, body: { rules: [{ rule: 'no_data', ...rule }] } });
 const auditCount = async (hh: Harness, action: string) => (await hh.ctx.db.query('SELECT count(*)::int AS n FROM audit_log WHERE action=$1', [action])).rows[0].n as number;
@@ -63,22 +72,38 @@ async function join(hh: Harness, token: string, chatId: string, name: string) {
   expect((await pollTelegram(hh.ctx)).linked).toBe(1);
 }
 
+/** klucz publiczny VAPID (base64url, 65 bajtów P-256 = 87 znaków); wartość przykładowa, żaden klucz prywatny */
+const VAPID_PUBLIC = 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM';
+const pushSub = (endpoint: string) => ({ endpoint, keys: { p256dh: 'BPZ3k7mY1ZbQ6kYt0Gm5l4eIhQ6Hvx6yY1c0lH1nQ2gQ8bQ1', auth: 'k8JV6sjdbhAi1OTFoZ1qXg' }, expirationTime: null, device: 'Chrome na Androidzie' });
+
 describe('GET /v1/me/onboarding: stan wyliczony z prawdziwych danych', () => {
-  it('wymaga logowania; konto bez osoby: osoba do zrobienia, kroki per osoba bez osób, wszystkie pięć kroków widoczne', async () => {
+  it('wymaga logowania; konto bez osoby: osoba do zrobienia, kroki per osoba bez osób, pięć kroków widocznych (dyżury dopiero z osobą mającą ten ekran)', async () => {
     h = await createHarness();
     expect((await h.api('GET', '/v1/me/onboarding')).status).toBe(401);
     const u = await h.signup();
     const j = await get(h, u.token);
     expect(keysOf(j)).toEqual(['person', 'source', 'no_data_alarm', 'second_caregiver', 'app']);
-    expect(j).toMatchObject({ visible: true, dismissedAt: null, completedAt: null, allDone: false, done: 0, total: 5, telegramAvailable: true });
-    expect(stepOf(j, 'person')).toMatchObject({ state: 'todo', optional: false });
+    expect(j).toMatchObject({ visible: true, dismissedAt: null, completedAt: null, allDone: false, done: 0, total: 5, telegramAvailable: true, pushPublicKey: null });
+    expect(stepOf(j, 'person')).toMatchObject({ state: 'todo', optional: false, almost: false });
     expect(stepOf(j, 'source')).toMatchObject({ state: 'todo', people: { done: 0, total: 0 }, next: null });
-    expect(stepOf(j, 'no_data_alarm')).toMatchObject({ state: 'todo', people: { done: 0, total: 0 } });
+    expect(stepOf(j, 'no_data_alarm')).toMatchObject({ state: 'todo', people: { done: 0, total: 0 }, almost: false });
     expect(stepOf(j, 'second_caregiver')).toMatchObject({ state: 'todo', optional: true, recipients: 0, pendingInvite: false });
-    expect(stepOf(j, 'app')).toMatchObject({ state: 'todo', optional: true, installed: false });
+    expect(stepOf(j, 'app')).toMatchObject({ state: 'todo', optional: true, installed: false, pushDevices: null });
+    // żaden krok nie jest „wkrótce”: każdy ma stan do zrobienia, gotowe albo pominięty
+    for (const st of j.steps) expect(['todo', 'done', 'skipped']).toContain(st.state);
   });
 
-  it('z osobą: krok osoba gotowy, źródło czeka na pierwszy odczyt (sam zapis źródła niczego nie dowodzi), a po odczycie jest gotowe', async () => {
+  it('z osobą widać wszystkie sześć kroków (dyżury: osoba ma ekran Dyżurów w planie), w ustalonej kolejności', async () => {
+    h = await createHarness();
+    const u = await h.signup();
+    await person(h, u.token, 'onb-six');
+    const j = await get(h, u.token);
+    expect(keysOf(j)).toEqual(ALL_STEPS);
+    expect(j.total).toBe(6);
+    expect(stepOf(j, 'shifts')).toMatchObject({ state: 'todo', optional: true, recipients: 0 });
+  });
+
+  it('z osobą: krok osoba gotowy, źródło czeka na pierwszy odczyt (sam zapis źródła niczego nie dowodzi), a po świeżym odczycie jest gotowe', async () => {
     h = await createHarness();
     const u = await h.signup();
     const p = await person(h, u.token, 'onb-one');
@@ -86,7 +111,7 @@ describe('GET /v1/me/onboarding: stan wyliczony z prawdziwych danych', () => {
     expect(stepOf(j, 'person').state).toBe('done');
     expect(stepOf(j, 'source')).toMatchObject({
       state: 'todo', people: { done: 0, total: 1 },
-      next: { subscriptionId: p.subscriptionId, subdomain: 'onb-one', source: { configured: false, health: 'waiting', errorCode: null } },
+      next: { subscriptionId: p.subscriptionId, subdomain: 'onb-one', source: { configured: false, health: 'waiting', errorCode: null, lastReadingAt: null } },
     });
     // zapis źródła (uploader) bez odczytu: dalej czekamy
     const set = await h.api('PUT', `/v1/me/data-source?subscriptionId=${p.subscriptionId}`, { token: u.token, body: { kind: 'uploader' } });
@@ -99,12 +124,30 @@ describe('GET /v1/me/onboarding: stan wyliczony z prawdziwych danych', () => {
     expect(j.done).toBe(3); // osoba, źródło, alarm (domyślnie włączony)
   });
 
+  it('źródło liczy się tylko z odczytem z ostatnich 24 h: starszy odczyt to krok do zrobienia z chwilą ostatniego odczytu („ostatni odczyt X temu”)', async () => {
+    h = await createHarness();
+    const u = await h.signup();
+    const p = await person(h, u.token, 'onb-stale');
+    const at = new Date(h.clock.now().getTime() - 25 * HOUR);
+    await reading(h, p.instanceId, 25 * HOUR);
+    let j = await get(h, u.token);
+    expect(stepOf(j, 'source')).toMatchObject({ state: 'todo', people: { done: 0, total: 1 }, next: { subdomain: 'onb-stale', source: { lastReadingAt: at.toISOString() } } });
+    // dokładnie 24 h: jeszcze świeży; sekunda później już nie
+    await reading(h, p.instanceId, 24 * HOUR);
+    expect(stepOf(await get(h, u.token), 'source').state).toBe('done');
+    h.clock.advance(1000);
+    j = await get(h, u.token);
+    expect(stepOf(j, 'source')).toMatchObject({ state: 'todo', next: { source: { lastReadingAt: new Date(h.clock.now().getTime() - 24 * HOUR - 1000).toISOString() } } });
+    await reading(h, p.instanceId);
+    expect(stepOf(await get(h, u.token), 'source')).toMatchObject({ state: 'done', next: null });
+  });
+
   it('alarm „brak danych” jest domyślnie włączony z e-mailem konta, więc krok jest gotowy bez klikania, ale zna kanały', async () => {
     h = await createHarness();
     const u = await h.signup();
     await person(h, u.token, 'onb-def');
     const j = await get(h, u.token);
-    expect(stepOf(j, 'no_data_alarm')).toMatchObject({ state: 'done', people: { done: 1, total: 1 }, channels: { email: true, telegram: false }, next: null, thresholdMin: 20 });
+    expect(stepOf(j, 'no_data_alarm')).toMatchObject({ state: 'done', people: { done: 1, total: 1 }, channels: { email: true, telegram: false }, next: null, thresholdMin: 20, almost: false });
   });
 
   it('bez bota Telegrama krok drugiego opiekuna znika, a telegramAvailable jest false', async () => {
@@ -125,13 +168,14 @@ describe('alarm „brak danych”: włączony i z kanałem, którym dotrze', () 
     // reguła włączona, ale tylko Telegram i nikt go nie połączył: alarm nie dotrze
     expect((await noData(h, u.token, p.subscriptionId, { enabled: true, telegram: true, email: false, threshold: 45 })).status).toBe(200);
     let j = await get(h, u.token);
-    expect(stepOf(j, 'no_data_alarm')).toMatchObject({ state: 'todo', people: { done: 0, total: 1 }, channels: { email: false, telegram: false }, thresholdMin: 45, next: { subscriptionId: p.subscriptionId, subdomain: 'onb-alarm' } });
+    // reguła włączona, ale nie ma komu wysłać: „prawie gotowe – dodaj odbiorcę”
+    expect(stepOf(j, 'no_data_alarm')).toMatchObject({ state: 'todo', almost: true, people: { done: 0, total: 1 }, channels: { email: false, telegram: false }, thresholdMin: 45, next: { subscriptionId: p.subscriptionId, subdomain: 'onb-alarm' } });
 
     const before = await auditCount(h, 'alerts.updated');
     const on = await h.api('POST', '/v1/me/onboarding/no-data-alarm', { token: u.token });
     expect(on.status).toBe(200);
     conforms(on.json);
-    expect(stepOf(on.json, 'no_data_alarm')).toMatchObject({ state: 'done', channels: { email: true, telegram: false } });
+    expect(stepOf(on.json, 'no_data_alarm')).toMatchObject({ state: 'done', almost: false, channels: { email: true, telegram: false } });
     const row = (await h.ctx.db.query(`SELECT enabled, telegram, email, threshold FROM alert_rules WHERE instance_id=$1 AND rule='no_data'`, [p.instanceId])).rows[0];
     expect(row).toEqual({ enabled: true, telegram: true, email: true, threshold: 45 }); // próg użytkownika zostaje
     expect(await auditCount(h, 'alerts.updated')).toBe(before + 1);
@@ -146,7 +190,7 @@ describe('alarm „brak danych”: włączony i z kanałem, którym dotrze', () 
     // wyłączona całkiem: znów do zrobienia, POST włącza
     await noData(h, u.token, p.subscriptionId, { enabled: false, telegram: true, email: true });
     j = await get(h, u.token);
-    expect(stepOf(j, 'no_data_alarm').state).toBe('todo');
+    expect(stepOf(j, 'no_data_alarm')).toMatchObject({ state: 'todo', almost: false }); // wyłączona reguła to nie „prawie gotowe”
     await h.api('POST', '/v1/me/onboarding/no-data-alarm', { token: u.token });
     expect(stepOf(await get(h, u.token), 'no_data_alarm').state).toBe('done');
   });
@@ -164,7 +208,7 @@ describe('alarm „brak danych”: włączony i z kanałem, którym dotrze', () 
       return rule.enabled && (rule.email || (rule.telegram && recipients > 0));
     };
     expect(await effective(0)).toBe(false);
-    expect(stepOf(await get(h, u.token), 'no_data_alarm').state).toBe('todo');
+    expect(stepOf(await get(h, u.token), 'no_data_alarm')).toMatchObject({ state: 'todo', almost: true });
     await join(h, u.token, '1001', 'Kamil');
     expect(await effective(1)).toBe(true);
     const j = await get(h, u.token);
@@ -173,7 +217,7 @@ describe('alarm „brak danych”: włączony i z kanałem, którym dotrze', () 
     const rec = (await h.api('GET', '/v1/me/alerts', { token: u.token })).json.recipients[0].id;
     await h.api('PATCH', `/v1/me/alerts/recipients/${rec}`, { token: u.token, body: { enabled: false } });
     expect(await effective(0)).toBe(false);
-    expect(stepOf(await get(h, u.token), 'no_data_alarm').state).toBe('todo');
+    expect(stepOf(await get(h, u.token), 'no_data_alarm')).toMatchObject({ state: 'todo', almost: true });
   });
 });
 
@@ -213,18 +257,18 @@ describe('ekrany z planu i wiele osób', () => {
     h = await createHarness();
     const u = await h.signup();
     const p = await person(h, u.token, 'onb-plan');
-    expect(keysOf(await get(h, u.token))).toEqual(['person', 'source', 'no_data_alarm', 'second_caregiver', 'app']);
+    expect(keysOf(await get(h, u.token))).toEqual(ALL_STEPS);
 
     await h.ctx.db.query(`DELETE FROM subscription_entitlements WHERE subscription_id=$1 AND feature_key='screen_sources'`, [p.subscriptionId]);
-    expect(keysOf(await get(h, u.token))).toEqual(['person', 'no_data_alarm', 'second_caregiver', 'app']);
+    expect(keysOf(await get(h, u.token))).toEqual(['person', 'no_data_alarm', 'second_caregiver', 'app', 'shifts']);
 
     // CONTRACT CHANGE (decyzja właściciela 5.10.2026): wygasła funkcja alarmów (valid_until w przeszłości) kiedyś ukrywała alarm i drugiego opiekuna,
     // a POST alarmu dawał 403 screen_not_entitled. Alarm „brak danych” jest teraz zabezpieczeniem dla każdego klienta, niezależnie od planu.
     await h.ctx.db.query(`UPDATE subscription_entitlements SET valid_until=$2 WHERE subscription_id=$1 AND feature_key='screen_alerts'`, [p.subscriptionId, new Date(h.clock.now().getTime() - 1000)]);
     await noData(h, u.token, p.subscriptionId, { enabled: false, telegram: true, email: true });
     const j = await get(h, u.token);
-    expect(keysOf(j)).toEqual(['person', 'no_data_alarm', 'second_caregiver', 'app']);
-    expect(j.total).toBe(4);
+    expect(keysOf(j)).toEqual(['person', 'no_data_alarm', 'second_caregiver', 'app', 'shifts']);
+    expect(j.total).toBe(5);
     expect(stepOf(j, 'no_data_alarm')).toMatchObject({ state: 'todo', people: { done: 0, total: 1 } });
     const on = await h.api('POST', '/v1/me/onboarding/no-data-alarm', { token: u.token });
     expect(on.status).toBe(200);
@@ -277,7 +321,7 @@ describe('PUT /v1/me/onboarding: pominięcie, ukrycie, instalacja aplikacji', ()
     await put(h, u.token, { skip: { step: 'second_caregiver', skipped: false } });
     expect(stepOf(await get(h, u.token), 'second_caregiver').state).toBe('todo');
 
-    for (const body of [{ skip: { step: 'person', skipped: true } }, { skip: { step: 'source', skipped: true } }, {}, { dismissed: true, extra: 1 }, { appInstalled: false }, { skip: { step: 'app' } }]) {
+    for (const body of [{ skip: { step: 'person', skipped: true } }, { skip: { step: 'source', skipped: true } }, { skip: { step: 'no_data_alarm', skipped: true } }, {}, { dismissed: true, extra: 1 }, { appInstalled: false }, { skip: { step: 'app' } }]) {
       const r = await put(h, u.token, body);
       expect(r.status, JSON.stringify(body)).toBe(422);
       expect(r.json.code).toBe('validation_error');
@@ -327,14 +371,14 @@ describe('cykl życia: ukończenie, znikanie pigułki po 3 dniach, przywrócenie
     const u = await h.signup();
     const p = await person(h, u.token, 'onb-life');
     await reading(h, p.instanceId);
-    await put(h, u.token, { skip: { step: 'second_caregiver', skipped: true } });
-    const done = await put(h, u.token, { skip: { step: 'app', skipped: true } });
+    const done = await skipOptional(h, u.token);
     expect(done.json).toMatchObject({ allDone: true, visible: true });
     const stamped = h.clock.now().toISOString();
     expect(done.json.completedAt).toBe(stamped);
 
-    // sesja żyje 12 godzin, więc po przesunięciu zegara o dni bierzemy świeży token
+    // sesja żyje 12 godzin, więc po przesunięciu zegara o dni bierzemy świeży token; odczyty nadal płyną (świeży odczyt po przesunięciu zegara)
     h.clock.advance(3 * DAY - 60_000);
+    await reading(h, p.instanceId);
     let tok = await h.tokenFor(u.accountId);
     let j = await get(h, tok);
     expect(j).toMatchObject({ allDone: true, visible: true, completedAt: stamped }); // chwila ukończenia się nie przesuwa
@@ -360,25 +404,27 @@ describe('cykl życia: ukończenie, znikanie pigułki po 3 dniach, przywrócenie
     expect((await get(h, tok)).visible).toBe(false);
   });
 
-  it('komunikat „wszystko gotowe” jest jednorazowy: potwierdzenie zapisane na koncie, powtórka nie przesuwa czasu, przywrócenie listy czyści', async () => {
+  it('komunikat „wszystko gotowe” jest jednorazowy: po potwierdzeniu lista od razu znika z menu (zapisane na koncie), powtórka nie przesuwa czasu, przywrócenie listy czyści', async () => {
     h = await createHarness();
     const u = await h.signup();
     const p = await person(h, u.token, 'onb-seen');
     await reading(h, p.instanceId);
-    await put(h, u.token, { skip: { step: 'second_caregiver', skipped: true } });
-    const done = await put(h, u.token, { skip: { step: 'app', skipped: true } });
-    expect(done.json).toMatchObject({ allDone: true, doneSeenAt: null });
+    const done = await skipOptional(h, u.token);
+    expect(done.json).toMatchObject({ allDone: true, doneSeenAt: null, visible: true });
     h.clock.advance(60_000);
     const seen = await put(h, u.token, { doneSeen: true });
     expect(seen.status).toBe(200);
     conforms(seen.json);
     const at = seen.json.doneSeenAt as string;
     expect(at).toBe(h.clock.now().toISOString());
+    expect(seen.json.visible).toBe(false); // po ukończeniu i potwierdzeniu lista znika z menu (zostaje pod linkiem w Pomocy)
     h.clock.advance(60_000);
     expect((await put(h, u.token, { doneSeen: true })).json.doneSeenAt).toBe(at); // powtórka nic nie przesuwa
-    expect((await get(h, await h.tokenFor(u.accountId))).doneSeenAt).toBe(at); // na koncie, nie na urządzeniu
+    const other = await get(h, await h.tokenFor(u.accountId));
+    expect(other).toMatchObject({ doneSeenAt: at, visible: false }); // na koncie, nie na urządzeniu
     // przywrócenie listy (link „Pokaż pierwsze kroki”): komunikat wróci, a 3 dni liczą się od nowa
     h.clock.advance(3 * DAY);
+    await reading(h, p.instanceId); // odczyty nadal płyną
     let tok = await h.tokenFor(u.accountId);
     expect((await get(h, tok)).visible).toBe(false);
     const back = await put(h, tok, { dismissed: false });
@@ -397,9 +443,60 @@ describe('cykl życia: ukończenie, znikanie pigułki po 3 dniach, przywrócenie
     const p = await person(h, u.token, 'onb-opt');
     await reading(h, p.instanceId);
     await put(h, u.token, { appInstalled: true });
-    expect((await get(h, u.token)).allDone).toBe(false); // drugi opiekun jeszcze nie ukończony ani pominięty
-    const r = await put(h, u.token, { skip: { step: 'second_caregiver', skipped: true } });
-    expect(r.json).toMatchObject({ allDone: true, done: 4, total: 5 });
+    expect((await get(h, u.token)).allDone).toBe(false); // drugi opiekun i dyżury jeszcze nie ukończone ani pominięte
+    await put(h, u.token, { skip: { step: 'second_caregiver', skipped: true } });
+    expect((await get(h, u.token)).allDone).toBe(false);
+    const r = await put(h, u.token, { skip: { step: 'shifts', skipped: true } });
+    expect(r.json).toMatchObject({ allDone: true, done: 4, total: 6 });
+  });
+});
+
+describe('dyżury (rodzina) i aplikacja (push)', () => {
+  it('dyżury: krok widoczny tylko z ekranem Dyżurów w planie, gotowy po włączeniu grafiku, niesie liczbę odbiorców, można go pominąć', async () => {
+    h = await createHarness();
+    const u = await h.signup();
+    const p = await person(h, u.token, 'onb-shifts');
+    expect(stepOf(await get(h, u.token), 'shifts')).toMatchObject({ state: 'todo', optional: true, recipients: 0 });
+    await join(h, u.token, '3001', 'Kamil');
+    expect(stepOf(await get(h, u.token), 'shifts').recipients).toBe(1);
+    // grafik włączony tą samą trasą co ekran Dyżury
+    const on = await h.api('PUT', '/v1/me/shifts', { token: u.token, body: { enabled: true } });
+    expect(on.status).toBe(200);
+    expect(stepOf(await get(h, u.token), 'shifts').state).toBe('done');
+    await h.api('PUT', '/v1/me/shifts', { token: u.token, body: { enabled: false } });
+    expect(stepOf(await get(h, u.token), 'shifts').state).toBe('todo');
+    await put(h, u.token, { skip: { step: 'shifts', skipped: true } });
+    expect(stepOf(await get(h, u.token), 'shifts').state).toBe('skipped');
+    // ekran Dyżurów poza planem: krok znika (nie „zablokowany”)
+    await h.ctx.db.query(`DELETE FROM subscription_entitlements WHERE subscription_id=$1 AND feature_key='screen_shifts'`, [p.subscriptionId]);
+    const j = await get(h, u.token);
+    expect(keysOf(j)).toEqual(['person', 'source', 'no_data_alarm', 'second_caregiver', 'app']);
+    expect(j.total).toBe(5);
+  });
+
+  it('bez bota Telegrama nie ma kroku dyżurów (dyżury idą po Telegramie)', async () => {
+    h = await createHarness({ env: { TELEGRAM_BOT_USERNAME: undefined } });
+    const u = await h.signup();
+    await person(h, u.token, 'onb-shifts-tg');
+    expect(keysOf(await get(h, u.token))).toEqual(['person', 'source', 'no_data_alarm', 'app']);
+  });
+
+  it('z kluczem VAPID krok aplikacji liczy subskrypcje push: tryb standalone nie wystarcza, pierwsze urządzenie daje gotowe, usunięcie cofa', async () => {
+    h = await createHarness({ env: { PUSH_VAPID_PUBLIC_KEY: VAPID_PUBLIC } });
+    const u = await h.signup();
+    let j = await get(h, u.token);
+    expect(j.pushPublicKey).toBe(VAPID_PUBLIC);
+    expect(stepOf(j, 'app')).toMatchObject({ state: 'todo', installed: false, pushDevices: 0 });
+    await put(h, u.token, { appInstalled: true });
+    expect(stepOf(await get(h, u.token), 'app')).toMatchObject({ state: 'todo', installed: true, pushDevices: 0 });
+    const sub = await h.api('PUT', '/v1/me/push-subscriptions', { token: u.token, body: pushSub('https://push.example/one') });
+    expect(sub.status).toBe(200);
+    expect(sub.json).toEqual({ devices: 1 });
+    j = await get(h, u.token);
+    conforms(j);
+    expect(stepOf(j, 'app')).toMatchObject({ state: 'done', pushDevices: 1 });
+    expect((await h.api('DELETE', '/v1/me/push-subscriptions', { token: u.token, body: { endpoint: 'https://push.example/one' } })).status).toBe(204);
+    expect(stepOf(await get(h, u.token), 'app')).toMatchObject({ state: 'todo', pushDevices: 0 });
   });
 });
 
@@ -440,5 +537,19 @@ describe('izolacja kont, RODO i migracja', () => {
     expect((await h.ctx.db.query(`SELECT confdeltype FROM pg_constraint WHERE conrelid = 'onboarding_state'::regclass AND contype = 'f'`)).rows).toEqual([{ confdeltype: 'c' }]);
     // docs/schema.sql dokumentuje tabelę (generowany z migracji)
     expect(readFileSync(new URL('../../docs/schema.sql', import.meta.url), 'utf8')).toContain('CREATE TABLE IF NOT EXISTS onboarding_state');
+  });
+
+  it('anonimizacja konta (RODO) kasuje też subskrypcje push; migracja 042 jest idempotentna, ma `down` i kaskadę po koncie', async () => {
+    h = await createHarness({ env: { PUSH_VAPID_PUBLIC_KEY: VAPID_PUBLIC } });
+    const sql = readFileSync(new URL('../../migrations/042_push_subscriptions.sql', import.meta.url), 'utf8');
+    await h.ctx.db.query(sql);
+    expect(sql).toMatch(/-- down:\n-- DROP TABLE IF EXISTS push_subscriptions;/);
+    expect((await h.ctx.db.query(`SELECT confdeltype FROM pg_constraint WHERE conrelid = 'push_subscriptions'::regclass AND contype = 'f'`)).rows).toEqual([{ confdeltype: 'c' }]);
+    expect(readFileSync(new URL('../../docs/schema.sql', import.meta.url), 'utf8')).toContain('CREATE TABLE IF NOT EXISTS push_subscriptions');
+    const u = await h.signup();
+    await h.api('PUT', '/v1/me/push-subscriptions', { token: u.token, body: pushSub('https://push.example/erase') });
+    expect((await h.ctx.db.query('SELECT 1 FROM push_subscriptions WHERE account_id=$1', [u.accountId])).rowCount).toBe(1);
+    await withTx(h.ctx.db, async (tx) => { await eraseAccount(tx, u.accountId, h!.clock.now()); });
+    expect((await h.ctx.db.query('SELECT 1 FROM push_subscriptions WHERE account_id=$1', [u.accountId])).rowCount).toBe(0);
   });
 });
