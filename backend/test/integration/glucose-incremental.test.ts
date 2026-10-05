@@ -457,6 +457,29 @@ describe('glucose: incremental Nightscout fetch (GL1)', () => {
     expect(fallbacks.some((f) => f.over_limit === 1)).toBe(true);
   });
 
+  it('loop with reading therapy switched off (temp basals give no markers), last meal 20 h ago: 3 requests per tick, no full-window fallbacks, snapshot = full fetch', async () => {
+    const { hh, ns, people: [a, b] } = await setup(2);
+    const both = [a!.subdomain, b!.subdomain];
+    for (const p of [a!, b!]) await hh.ctx.db.query('INSERT INTO instance_prefs(instance_id, read_therapy) VALUES ($1, false) ON CONFLICT (instance_id) DO UPDATE SET read_therapy=false', [p.instanceId]);
+    const lines: Record<string, any>[] = [];
+    hh.ctx.log = { ...hh.ctx.log, info: (obj: any, msg?: string) => { if (msg === 'glucose poll: nightscout requests') lines.push(obj); } };
+    const t0 = hh.clock.now().getTime();
+    for (let t = t0 - DAY + MIN; t <= t0 - MIN; t += 5 * MIN) for (const s of both) ns.addEntry(s, { sgv: 140, date: t, dateString: iso(t), direction: 'Flat' });
+    for (const s of both) ns.addTreatment(s, { eventType: 'Meal Bolus', carbs: 40, insulin: 4, created_at: iso(t0 - 20 * 60 * MIN) });
+    for (let t = t0 - DAY + 90_000; t <= t0 - MIN; t += 5 * MIN) for (const s of both) ns.addTreatment(s, { eventType: 'Temp Basal', absolute: 0.8, duration: 30, created_at: iso(t) });
+    await tick(hh, null, [b!.instanceId], 0);
+    const mark = ns.calls.length;
+    for (let m = 1; m <= 10; m++) {
+      const now = hh.clock.now().getTime() + MIN;
+      if (m % 5 === 0) for (const s of both) ns.addTreatment(s, { eventType: 'Temp Basal', absolute: 0.9, duration: 30, created_at: iso(now - 20_000) });
+      await tick(hh, null, [b!.instanceId]);
+      expect(await snapshot(hh, a!.instanceId), `minute ${m}`).toEqual(await snapshot(hh, b!.instanceId));
+    }
+    // 10 ticks × (readings + treatments + devicestatus); before: the boundary stayed at the meal and every tick saturated (+1 full)
+    expect(callsOf(ns, a!.subdomain, mark).map(kindOf)).toEqual(Array.from({ length: 10 }, () => ['incremental', 'incremental', 'devicestatus']).flat());
+    expect(lines.slice(1).map((l) => l.fallbacks)).toEqual(Array.from({ length: 10 }, () => ({})));
+  });
+
   it('a reading dated in the future (phone clock ahead) does not hide the next readings', async () => {
     const { hh, ns, people: [a, b] } = await setup(2);
     const phone = new Phone(ns, [a!.subdomain, b!.subdomain], hh.clock.now().getTime());

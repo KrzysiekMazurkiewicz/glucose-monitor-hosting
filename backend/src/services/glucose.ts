@@ -506,6 +506,17 @@ function rawProblem(raw: unknown, count: number, from: number, timeOf: (d: unkno
   return null;
 }
 
+/** najnowszy czas dokumentu w odpowiedzi Nightscouta (null: brak dokumentów z czasem albo odpowiedź nie jest listą) */
+export function newestDocTime(raw: unknown, timeOf: (d: unknown) => number | null): number | null {
+  if (!Array.isArray(raw)) return null;
+  let max: number | null = null;
+  for (const d of raw) {
+    const t = timeOf(d);
+    if (t !== null && (max === null || t > max)) max = t;
+  }
+  return max;
+}
+
 /** czy każdy element `need` (z krotnością) jest w `have` – po kluczu */
 function containsAll<T>(have: T[], need: T[], key: (x: T) => string): boolean {
   const left = new Map<string, number>();
@@ -526,6 +537,8 @@ const tempBasalKey = (x: TempBasal) => JSON.stringify([x.at, x.rate, x.minutes])
  * okna od `since` – albo powód pełnego okna (IncrementResult). `limit` = limit pełnego pobrania: więcej odczytów ⇒ over_limit.
  * Nie przycinamy do najnowszych `limit`: pełne pobranie bierze najnowsze `limit` DOKUMENTÓW, a nie każdy dokument daje odczyt
  * (wartość spoza 20–600, ta sama milisekunda), więc tylko ono daje pewnie tę samą listę; potem strumień i tak jest „gęsty”.
+ * Zostaje luka: strumień z dokumentami bez odczytu, który między pełnymi oknami przekroczy 400 dokumentów na dobę, mając
+ * najwyżej 400 odczytów – do pełnego okna co godzinę może mieć na lewym brzegu wykresu odczyty, których pełne już nie odda.
  */
 export function incrementReadings(prev: Reading[], raw: unknown, o: { from: number; since: number; count: number; limit?: number }): IncrementResult<Reading[]> {
   const problem = rawProblem(raw, o.count, o.from, entryTime);
@@ -575,9 +588,14 @@ interface PollRow {
  * a pełne okno danego strumienia było mniej niż godzinę temu i nie było „gęste”. Restart procesu = pusta pamięć = pełne okno
  * przy pierwszym ticku. `dense`: pełne okno przyszło z pełnym limitem (400 odczytów / 300 wpisów na dobę – np. CGM co minutę,
  * AAPS z SMB) – wtedy pełne pobranie samo jest ucięte do najnowszych N, a scalanie dałoby więcej niż ono; taki strumień zostaje
- * przy pełnym oknie co tick (jak przed zmianą).
+ * przy pełnym oknie co tick (jak przed zmianą). `rawNewest` (tylko wpisy): czas najnowszego surowego dokumentu z ostatniej
+ * odpowiedzi, która była pełną prawdą o swoim przedziale – także bez znacznika (baza tymczasowa przy wyłączonym pobieraniu terapii,
+ * BG Check, wpis z dziennika GlucareHub). Granica wpisów bierze późniejszy z niego i najnowszego znacznika; bez tego u osoby
+ * z pętlą i wyłączonym pobieraniem terapii granica stała na ostatnim posiłku, a każde przyrostowe przynosiło setki baz (`count`
+ * ⇒ dodatkowe pełne okno w każdym ticku, 4 żądania zamiast 3). Dokumenty między znacznikiem a `rawNewest` nie dają znaczników,
+ * więc nic nie ginie; ich późniejsze edycje są w 3 h patrzenia wstecz albo czekają na pełne okno jak każda starsza edycja.
  */
-interface StreamMemory { fullAt: number; dense: boolean }
+interface StreamMemory { fullAt: number; dense: boolean; rawNewest?: number | null }
 interface PollMemory { writtenAt: number; digest: string; readTherapy: boolean; entries: StreamMemory; treatments: StreamMemory }
 const pollMemory = new Map<string, PollMemory>();
 
@@ -608,10 +626,8 @@ function planFetch(row: PollRow, nowMs: number, since: number): { base: WindowLi
   const base = readWindowLists(row.data);
   if (!base || windowDigest(base) !== mem.digest) return full;
   const fresh = (s: StreamMemory) => !s.dense && nowMs >= s.fullAt && nowMs - s.fullAt < FULL_EVERY_MS;
-  // granica wpisów = najnowszy ZNACZNIK z migawki; dokumenty bez znacznika po nim (bazy tymczasowe przy wyłączonym pobieraniu
-  // terapii, BG Check, wpisy z dziennika GlucareHub) wracają co tick – nieszkodliwe (scalanie przedziałami), a gdy jest ich
-  // `count` lub więcej, tick bierze pełne okno
-  const newestTreatment = Math.max(base.treatments.at(-1)?.at ?? -Infinity, base.tempBasals.at(-1)?.at ?? -Infinity);
+  // granica wpisów = najnowszy znacznik z migawki albo najnowszy surowy dokument z ostatniej odpowiedzi (rawNewest), co późniejsze
+  const newestTreatment = Math.max(base.treatments.at(-1)?.at ?? -Infinity, base.tempBasals.at(-1)?.at ?? -Infinity, mem.treatments.rawNewest ?? -Infinity);
   return {
     base,
     // świeżo zamknięta dziura w odczytach: brakujące odczyty sprzed okna patrzenia wstecz zobaczy tylko pełne okno
@@ -710,8 +726,10 @@ async function pollOne(ctx: Ctx, row: PollRow, m: PollMetrics): Promise<void> {
   let treatmentsMem: StreamMemory = mem?.treatments ?? { fullAt: nowMs, dense: false };
   if (plan.base && plan.treatmentsFrom !== null) {
     const inc = incrementTreatments(plan.base, treatments, { from: plan.treatmentsFrom, since: since24, count: INCREMENTAL_TREATMENTS_COUNT, readTherapy: row.read_therapy });
-    if (inc.ok) lists = inc.value;
-    else fallback(inc.reason);
+    if (inc.ok) {
+      lists = inc.value;
+      treatmentsMem = { ...treatmentsMem, rawNewest: newestDocTime(treatments, treatmentTime) };
+    } else fallback(inc.reason);
   }
   if (!lists) {
     const raw = plan.treatmentsFrom === null ? treatments : await fullTreatments();
@@ -719,7 +737,7 @@ async function pollOne(ctx: Ctx, row: PollRow, m: PollMetrics): Promise<void> {
       treatments: buildTreatments(raw).filter((x) => x.at >= since24),
       tempBasals: row.read_therapy ? buildTempBasals(raw).filter((x) => x.at + x.minutes * 60_000 >= since24) : [],
     };
-    treatmentsMem = { fullAt: nowMs, dense: Array.isArray(raw) && raw.length >= FULL_TREATMENTS_COUNT };
+    treatmentsMem = { fullAt: nowMs, dense: Array.isArray(raw) && raw.length >= FULL_TREATMENTS_COUNT, rawNewest: newestDocTime(raw, treatmentTime) };
   }
 
   const statsDue = !row.stats_at || nowMs - row.stats_at.getTime() >= STATS_EVERY_MS;
