@@ -527,17 +527,31 @@ offsite_classify() { # [exit_code]
   fi
 }
 
-# Dead-man's-switch ping (healthchecks.io style): a plain GET on the URL kept in $SECRETS/hc.<name>.url (name = copy or drill).
+# The URL files of a check, in the order they are tried: hc.<name>.url, then the name the owner's own set-up already uses (healthchecks.daily.url for
+# the copy check, healthchecks.restore.url for the drill check), so a deployment needs no change in secrets/. One name per line.
+hc_url_files() { # name
+  case "$1" in
+    copy) printf '%s\n' "$SECRETS/hc.copy.url" "$SECRETS/healthchecks.daily.url" ;;
+    drill) printf '%s\n' "$SECRETS/hc.drill.url" "$SECRETS/healthchecks.restore.url" ;;
+    *) printf '%s\n' "$SECRETS/hc.$1.url" ;;
+  esac
+}
+
+# Dead-man's-switch ping (healthchecks.io style): a plain GET on the URL kept in $SECRETS/hc.<name>.url (name = copy or drill), or in the older
+# name of hc_url_files when that file is not there or holds no URL line.
 # The URL is a secret (it embeds the check id), so it goes only into a curl config file (0600, removed right after the call) that curl reads
 # with -K: never into argv, the environment, the log or the manifest. No request body. A missing or empty file is a no-op. A failure is only
 # logged (curl's exit code, never curl's own text) and never changes the caller's result: always returns 0.
 hc_ping() { # name
-  local name=${1:-} f url cfg rc=0
+  local name=${1:-} f url="" cfg rc=0
   case "$name" in ''|*[!a-z0-9_-]*) log "hc_ping: bad check name"; return 0 ;; esac
-  f="$SECRETS/hc.$name.url"
-  [ -s "$f" ] || return 0
-  # the first line that is neither blank nor a "#" comment (the template in secrets.example is all comments: copy it, add the URL line)
-  url=$(sed -n -E '/^[[:space:]]*(#|$)/d; p' "$f" 2>/dev/null | head -n 1 | tr -d '[:space:]') || url=""
+  while IFS= read -r f; do
+    [ -s "$f" ] || continue
+    # the first line that is neither blank nor a "#" comment (the template in secrets.example is all comments: copy it, add the URL line);
+    # a file with comments only is skipped, so a copied template does not hide the older file
+    url=$(sed -n -E '/^[[:space:]]*(#|$)/d; p' "$f" 2>/dev/null | head -n 1 | tr -d '[:space:]') || url=""
+    [ -z "$url" ] || break
+  done < <(hc_url_files "$name")
   [ -n "$url" ] || return 0
   case "$url" in
     http://*|https://*) ;;

@@ -2,3 +2,4 @@
 # (chmod 600): ONE line, the ping URL of the check. Check settings: period 7 days, grace 1 day (an alert after 8 days of silence).
 # The URL is a secret (it contains the check id). It is never printed, logged or sent anywhere but to that URL, with no body and no data.
 # No file, or an empty one, means no ping.
+# The older name healthchecks.restore.url (the one a first set-up may already use) is read when hc.drill.url is not there or holds no URL line; hc.drill.url wins when both exist.

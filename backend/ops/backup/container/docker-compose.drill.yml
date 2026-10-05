@@ -55,7 +55,8 @@ services:
         target: /run/secrets/rclone.conf
         read_only: true
         bind: { create_host_path: false }
-      # secrets/hc.drill.url, or an empty placeholder when the file does not exist (an empty file means: no ping)
+      # secrets/hc.drill.url, or the older name secrets/healthchecks.restore.url (10-drill.sh picks the source; the target is always hc.drill.url), or an
+      # empty placeholder when neither exists (an empty file means: no ping)
       - type: bind
         source: ${DRILL_HC_FILE:?DRILL_HC_FILE is set by 10-drill.sh}
         target: /run/secrets/hc.drill.url

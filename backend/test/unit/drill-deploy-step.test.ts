@@ -309,6 +309,35 @@ describe('krok 10 (drill): wdrożenie', () => {
     expect(out(res)).not.toContain(CANARY);
   });
 
+  it('adres pingu pod starszą nazwą healthchecks.restore.url jest źródłem montowania (kontener widzi go jako hc.drill.url); plik zostaje nietknięty i nigdy nie jest wypisywany', () => {
+    const L = stepLayout();
+    writeFileSync(join(L.secrets, 'healthchecks.restore.url'), `https://hc.example.test/ping/${CANARY}-legacy\n`, { mode: 0o600 });
+    const before = snapshot(L.secrets);
+    const res = deploy(L);
+    expect(res.status, out(res)).toBe(0);
+    expect(res.stdout).toContain('jest secrets/healthchecks.restore.url (starsza nazwa');
+    const env = readFileSync(join(L.dd, '.env'), 'utf8');
+    expect(env).toContain(`DRILL_HC_FILE=${join(L.secrets, 'healthchecks.restore.url')}\n`);
+    expect(existsSync(join(L.dd, 'hc.drill.url.empty')), 'no placeholder next to a real file').toBe(false);
+    expect(snapshot(L.secrets), 'the file of the owner is not touched, truncated included').toEqual(before);
+    expect(readFileSync(join(L.secrets, 'healthchecks.restore.url'), 'utf8')).toContain(CANARY);
+    expect(out(res)).not.toContain(CANARY);
+    // restic.pass of the backup container is still nowhere in what the drill is given
+    expect(env).not.toMatch(/restic\.pass/);
+  });
+
+  it('hc.drill.url wygrywa ze starszą nazwą, gdy są oba pliki; pusty hc.drill.url nie liczy się i daje starszą nazwę', () => {
+    const L = stepLayout({ hc: true });
+    writeFileSync(join(L.secrets, 'healthchecks.restore.url'), `https://hc.example.test/ping/${CANARY}-legacy\n`, { mode: 0o600 });
+    expect(deploy(L).status).toBe(0);
+    expect(readFileSync(join(L.dd, '.env'), 'utf8')).toContain(`DRILL_HC_FILE=${join(L.secrets, 'hc.drill.url')}\n`);
+    const E = stepLayout();
+    writeFileSync(join(E.secrets, 'hc.drill.url'), '', { mode: 0o600 });
+    writeFileSync(join(E.secrets, 'healthchecks.restore.url'), `https://hc.example.test/ping/${CANARY}-legacy\n`, { mode: 0o600 });
+    expect(deploy(E).status).toBe(0);
+    expect(readFileSync(join(E.dd, '.env'), 'utf8')).toContain(`DRILL_HC_FILE=${join(E.secrets, 'healthchecks.restore.url')}\n`);
+  });
+
   it('bez restic.drill.pass deploy się zatrzymuje (STOP), nawet gdy restic.pass kopii jest: nie ma już trybu wspólnego hasła, a nic nie zostaje zmienione', () => {
     const L = stepLayout({ drillPass: 'none' });
     const res = deploy(L);

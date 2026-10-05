@@ -167,6 +167,56 @@ describe('hc_ping: dead-man\'s-switch ping', () => {
       rmSync(L.root, { recursive: true, force: true });
     }
   });
+
+  it('the older names of an existing set-up are the fallback (healthchecks.daily.url for copy, healthchecks.restore.url for drill); the new names win; the URL still never leaves the curl config file', () => {
+    const L = layout();
+    try {
+      const OLD_COPY = `https://hc.example.test/ping/old-copy-${CANARY}`;
+      const OLD_DRILL = `https://hc.example.test/ping/old-drill-${CANARY}`;
+      const urlShas = () => stubFile(L, 'curl.url-sha')?.trim().split('\n') ?? [];
+      const reset = () => { rmSync(join(L.stubState, 'curl.url-sha'), { force: true }); rmSync(join(L.stubState, 'curl.calls'), { force: true }); };
+      writeFileSync(join(L.secrets, 'healthchecks.daily.url'), `${OLD_COPY}\n`, { mode: 0o600 });
+      writeFileSync(join(L.secrets, 'healthchecks.restore.url'), `${OLD_DRILL}\n`, { mode: 0o600 });
+      const res = sourceCommon(L, 'hc_ping copy; hc_ping drill; echo "rc=$?"');
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(res.stdout).toContain('rc=0');
+      expect(urlShas()).toEqual([sha256(`${OLD_COPY}\n`), sha256(`${OLD_DRILL}\n`)]);
+      expect(stubFile(L, 'curl.cfg-mode')?.trim()).toBe('600');
+      expect(stubLog(L)).not.toContain('://');
+      assertNoSecrets(`${res.stdout}\n${res.stderr}\n${stubLog(L)}\n${treeText(join(L.ctl, 'state'))}\n${treeText(join(L.ctl, 'private'))}`, 'hc_ping, older names');
+      expect(leftovers(L)).toEqual([]);
+
+      // the new name wins when both exist
+      reset();
+      writeFileSync(join(L.secrets, 'hc.copy.url'), `${HC_URL}\n`, { mode: 0o600 });
+      expect(sourceCommon(L, 'hc_ping copy').status).toBe(0);
+      expect(urlShas()).toEqual([sha256(`${HC_URL}\n`)]);
+
+      // a template copied as it is (comments only) holds no URL line and does not hide the older file
+      reset();
+      writeFileSync(join(L.secrets, 'hc.copy.url'), '# Dead-man\'s-switch ping (template, no URL yet)\n# ONE line, the ping URL of the check.\n', { mode: 0o600 });
+      expect(sourceCommon(L, 'hc_ping copy').status).toBe(0);
+      expect(urlShas()).toEqual([sha256(`${OLD_COPY}\n`)]);
+
+      // a file that holds something else than an http(s) URL is reported, not skipped in favour of the older one
+      reset();
+      writeFileSync(join(L.secrets, 'hc.copy.url'), 'ftp://hc.example.test/x\n', { mode: 0o600 });
+      const bad = sourceCommon(L, 'hc_ping copy; echo "rc=$?"');
+      expect(bad.stdout).toMatch(/does not hold an http\(s\) URL/);
+      expect(bad.stdout).toContain('rc=0');
+      expect(stubFile(L, 'curl.calls')).toBeNull();
+
+      // the names do not cross: the copy file is no ping of the drill and the other way round
+      reset();
+      rmSync(join(L.secrets, 'hc.copy.url'));
+      rmSync(join(L.secrets, 'healthchecks.restore.url'));
+      expect(sourceCommon(L, 'hc_ping drill').status).toBe(0);
+      expect(stubFile(L, 'curl.calls')).toBeNull();
+      expect(res.stdout).not.toContain('example.test');
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('offsite_classify: class of the last off-site failure', () => {

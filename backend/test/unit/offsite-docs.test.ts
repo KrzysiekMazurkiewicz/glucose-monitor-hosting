@@ -219,6 +219,25 @@ describe('instrukcja Google Drive (faza 1)', () => {
     expect(section).toContain('`10-drill.sh`');
   });
 
+  it('adresy healthchecks: starsze nazwy healthchecks.daily.url i healthchecks.restore.url są opisane jako zapas, bez przemianowywania w secrets/', () => {
+    const { en, pl } = sections(read(DOC));
+    for (const part of [en, pl]) {
+      expect(part).toContain('healthchecks.daily.url');
+      expect(part).toContain('healthchecks.restore.url');
+    }
+    expect(en).toMatch(/nothing has to be renamed/);
+    expect(pl).toMatch(/nic nie trzeba przemianowywać/);
+    const readme = read(join(CONTAINER, 'README.md'));
+    expect(readme).toMatch(/`healthchecks\.daily\.url` \(kopia\) i `healthchecks\.restore\.url` \(drill\)/);
+    for (const [name, old] of [['hc.copy.url.example', 'healthchecks.daily.url'], ['hc.drill.url.example', 'healthchecks.restore.url']]) {
+      const body = read(join(CONTAINER, 'secrets.example', name));
+      expect(body, name).toContain(old);
+      expect(body.split('\n').filter((l) => l.trim() && !l.startsWith('#')), `${name}: only comments`).toEqual([]);
+    }
+    expect(read(join(CONTAINER, 'DRILL.md'))).toContain('healthchecks.restore.url');
+    expect(read(join(BACKEND, 'deploy/release/README.md'))).toContain('starsza nazwa `healthchecks.restore.url`');
+  });
+
   it('opisuje ograniczenia fazy 1 (brak Object Lock, brak testu na obcej maszynie) i uwagę RODO o koncie konsumenckim i Workspace', () => {
     const { en, pl } = sections(read(DOC));
     expect(en).toMatch(/No Object Lock/);

@@ -83,7 +83,7 @@ If the host or its internet connection dies, nothing on the host can send an ale
 
 1. Create a free account on healthchecks.io and add your notification channel (e-mail or another).
 2. Create two checks. **copy**: period 1 day, grace time 2 hours (alert after 26 hours without a ping). **drill**: period 7 days, grace time 1 day (alert after 8 days).
-3. Copy each check's ping URL into a one-line file on the host: `$BACKUP_HOST_DIR/secrets/hc.copy.url` and `$BACKUP_HOST_DIR/secrets/hc.drill.url`, `chmod 600`, owner uid 1000, gid 100. The URL is a secret (anyone who knows it can send pings).
+3. Copy each check's ping URL into a one-line file on the host: `$BACKUP_HOST_DIR/secrets/hc.copy.url` and `$BACKUP_HOST_DIR/secrets/hc.drill.url`, `chmod 600`, owner uid 1000, gid 100. The URL is a secret (anyone who knows it can send pings). If you already keep the addresses under the older names `healthchecks.daily.url` (copy) and `healthchecks.restore.url` (drill), nothing has to be renamed: they are used when the new name is not there or holds no URL line (the new name wins when both exist).
 4. To test a URL, open it once in a browser: the check turns green.
 5. The restore drill container mounts `hc.drill.url` as a single file too (the same inode rule as in section 5). After you **change** the file: `docker restart glucohost-drill`. After you **create** it when the drill was deployed without it (the container then holds an empty placeholder): restart is not enough, deploy again with `10-drill.sh` (the same `SHA` and `COPY`, see `backend/ops/backup/container/DRILL.md`).
 
@@ -242,7 +242,7 @@ Gdy host albo jego łącze padnie, nic z hosta nie wyśle alarmu. Healthchecks.i
 
 1. Załóż darmowe konto na healthchecks.io i dodaj kanał powiadomień (e-mail albo inny).
 2. Utwórz dwa checki. **copy**: okres 1 dzień, czas tolerancji 2 godziny (alarm po 26 godzinach bez pingu). **drill**: okres 7 dni, czas tolerancji 1 dzień (alarm po 8 dniach).
-3. Adres pingu każdego checka zapisz w jednoliniowym pliku na hoście: `$BACKUP_HOST_DIR/secrets/hc.copy.url` i `$BACKUP_HOST_DIR/secrets/hc.drill.url`, `chmod 600`, właściciel uid 1000, gid 100. Adres jest sekretem (każdy, kto go zna, może wysyłać pingi).
+3. Adres pingu każdego checka zapisz w jednoliniowym pliku na hoście: `$BACKUP_HOST_DIR/secrets/hc.copy.url` i `$BACKUP_HOST_DIR/secrets/hc.drill.url`, `chmod 600`, właściciel uid 1000, gid 100. Adres jest sekretem (każdy, kto go zna, może wysyłać pingi). Jeśli adresy leżą już pod starszymi nazwami `healthchecks.daily.url` (kopia) i `healthchecks.restore.url` (drill), nic nie trzeba przemianowywać: są czytane, gdy nowej nazwy nie ma albo plik nie ma linii z adresem (przy obu wygrywa nowa nazwa).
 4. Żeby sprawdzić adres, otwórz go raz w przeglądarce: check zmieni kolor na zielony.
 5. Kontener drilla montuje `hc.drill.url` także jako pojedynczy plik (ta sama zasada inode co w sekcji 5). Po **zmianie** pliku: `docker restart glucohost-drill`. Po **założeniu** pliku, gdy drill wdrożono bez niego (kontener ma wtedy pusty plik zastępczy): sam restart nie wystarczy, wdróż ponownie `10-drill.sh` (te same `SHA` i `COPY`, zob. `backend/ops/backup/container/DRILL.md`).
 

@@ -2,7 +2,7 @@
 # i sprawdza, że da się z niej postawić dane (Postgres, jedna instancja Nightscout, odszyfrowanie sekretów). Wynik trafia do manifestu kopii.
 # Krok NIE rusza kontenera kopii `glucohost-backup` (jego obrazu, compose, .env, secrets/ ani danych), ani żadnego innego kontenera. Drill dostaje
 # własny katalog compose obok katalogu kontenera kopii (DD, domyślnie `drill-ctl`), własną sieć z wyjściem na internet i z secrets/ tylko pliki
-# potrzebne do odczytu (restic.drill.pass, rclone.conf, adres pingu), wszystkie tylko do odczytu. Nie czyta ani nie wypisuje wartości sekretów:
+# potrzebne do odczytu (restic.drill.pass, rclone.conf, adres pingu: hc.drill.url albo starsza nazwa healthchecks.restore.url), wszystkie tylko do odczytu. Nie czyta ani nie wypisuje wartości sekretów:
 # sprawdza wyłącznie, czy pliki istnieją i nie są puste.
 #
 # Hasło drilla: WYMAGANY jest secrets/restic.drill.pass, wpisany ręcznie z menedżera haseł (0600). Kontener dostaje tylko ten plik, nigdy
@@ -99,7 +99,11 @@ discover() {
   [ -s "$sec_src/rclone.conf" ] || stop "brak secrets/rclone.conf (albo pusty): bez niego nie ma kopii poza urządzeniem, więc nie ma czego sprawdzać"
   [ -s "$sec_src/restic.drill.pass" ] || stop "brak secrets/restic.drill.pass (albo pusty): utwórz go (tryb 0600) i wpisz ręcznie hasło restic z menedżera haseł; nie kopiuj restic.pass, drill nie dostaje restic.pass"
   pass_file="$sec_src/restic.drill.pass"
-  if [ -s "$sec_src/hc.drill.url" ]; then hc_file="$sec_src/hc.drill.url"; else hc_file="$DD/hc.drill.url.empty"; fi
+  # the ping address: secrets/hc.drill.url, or the older name healthchecks.restore.url (the container mounts either as /run/secrets/hc.drill.url);
+  # with neither, an empty placeholder in the directory of the drill (hc_kind=none). Only the placeholder is ever created or truncated here.
+  if [ -s "$sec_src/hc.drill.url" ]; then hc_file="$sec_src/hc.drill.url"; hc_kind=real
+  elif [ -s "$sec_src/healthchecks.restore.url" ]; then hc_file="$sec_src/healthchecks.restore.url"; hc_kind=legacy
+  else hc_file="$DD/hc.drill.url.empty"; hc_kind=none; fi
 }
 
 # Plik .env katalogu drilla: same ścieżki i ustawienia zasobów, żadnych sekretów (tryb 600).
@@ -145,8 +149,12 @@ deploy() {
   discover   # przed mkdir: STOP z powodu sekretów (rclone.conf, restic.drill.pass) nie zostawia po sobie nawet pustego katalogu drilla
   mkdir -p "$DD" || stop "nie można utworzyć $DD"
   say "hasło drilla: secrets/restic.drill.pass (osobny plik wpisany z menedżera haseł; kontener nie dostaje restic.pass, więc udany drill dowodzi, że hasło z menedżera działa)"
-  say "ping healthchecks: $([ "$hc_file" = "$sec_src/hc.drill.url" ] && echo 'jest secrets/hc.drill.url' || echo 'brak secrets/hc.drill.url: drill nie pinguje (pusty plik zastępczy)')"
-  if [ "$hc_file" != "$sec_src/hc.drill.url" ]; then : > "$hc_file" || stop "nie można utworzyć pliku zastępczego $hc_file"; fi
+  case "$hc_kind" in
+    real) say "ping healthchecks: jest secrets/hc.drill.url" ;;
+    legacy) say "ping healthchecks: jest secrets/healthchecks.restore.url (starsza nazwa; kontener widzi go jako hc.drill.url)" ;;
+    *) say "ping healthchecks: brak secrets/hc.drill.url: drill nie pinguje (pusty plik zastępczy)" ;;
+  esac
+  if [ "$hc_kind" = none ]; then : > "$hc_file" || stop "nie można utworzyć pliku zastępczego $hc_file"; fi
 
   say "=== 10/2: pliki drilla do $DD (kontener kopii i jego pliki nietknięte)"
   for f in $DRILL_FILES; do cp -f "$SRC/$f" "$DD/$f" || stop "kopiowanie $f nieudane"; done
