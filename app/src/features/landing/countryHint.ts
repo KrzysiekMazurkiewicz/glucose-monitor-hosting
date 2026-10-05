@@ -12,6 +12,13 @@ import { readJson, session, writeJson } from '@/lib/storage';
  */
 export const COUNTRY_HINT_KEY = 'gh-country-hint';
 export const COUNTRY_HINT_TTL_MS = 5 * 60_000;
+/**
+ * How long anybody waits for the hint. It is only a suggestion, so an API that takes the connection and never answers must not hold anything:
+ * the wizard's "Continue" with an empty country waits for the hint (it may be about to fill the field), and with a hanging request that was seen to
+ * last 7.5 s. After this there is simply no hint: the market stays what the language says, "Continue" asks for the country, nothing is shown, the
+ * request is aborted and, being a failure, the missing answer is not remembered (the next ask goes to the API again).
+ */
+export const COUNTRY_HINT_TIMEOUT_MS = 3_000;
 
 interface Known {
   /** an ISO 3166-1 alpha-2 code; null = the API had no hint for this visitor (also an answer: it is not asked again for five minutes) */
@@ -63,22 +70,44 @@ function countryOf(answer: unknown): { country: string | null } | null {
 
 /**
  * The country hint for the shell: from the five-minute memory when it is fresh, else from the API (one request for everybody who asks while it
- * runs). Never rejects: no answer (network, 429, a body of the wrong shape) is no hint (null) and is not remembered, so the market falls back to
- * the language, as before, and the UI says nothing.
+ * runs). Never rejects: no answer (network, 429, a body of the wrong shape, nothing within COUNTRY_HINT_TIMEOUT_MS) is no hint (null) and is not
+ * remembered, so the market falls back to the language, as before, and the UI says nothing.
  */
 export function loadCountryHint(api: Pick<GlucoApi, 'getCountryHint'>, now: () => number = Date.now): Promise<string | null> {
   const known = knownCountryHint(now());
   if (known !== undefined) return Promise.resolve(known);
   if (inflight && inflight.api === api) return inflight.request;
-  const request: Promise<string | null> = new Promise<unknown>((resolve) => resolve(api.getCountryHint())).then(
-    (answer) => {
-      const parsed = countryOf(answer);
-      if (!parsed) return null;
-      remember(parsed.country, now());
-      return parsed.country;
-    },
-    () => null,
-  );
+  const ctl = new AbortController();
+  const request: Promise<string | null> = new Promise<unknown>((resolve) => {
+    // no answer in time is no answer (undefined: `countryOf` takes it for none), and the connection is freed
+    const timer = setTimeout(() => {
+      resolve(undefined);
+      ctl.abort();
+    }, COUNTRY_HINT_TIMEOUT_MS);
+    let call: Promise<unknown>;
+    try {
+      call = api.getCountryHint({ signal: ctl.signal });
+    } catch {
+      clearTimeout(timer);
+      resolve(undefined);
+      return;
+    }
+    call.then(
+      (answer) => {
+        clearTimeout(timer);
+        resolve(answer);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(undefined);
+      },
+    );
+  }).then((answer) => {
+    const parsed = countryOf(answer);
+    if (!parsed) return null;
+    remember(parsed.country, now());
+    return parsed.country;
+  });
   const done = () => {
     if (inflight?.request === request) inflight = null;
   };

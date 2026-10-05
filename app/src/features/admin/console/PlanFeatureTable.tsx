@@ -9,6 +9,7 @@ import { ProblemAlert } from '@/components/ProblemAlert';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { NAV_GROUPS } from '@/features/dashboard/AccountNav';
 import { screenRows, type ScreenRow } from '@/features/entitlements/screenCatalog';
+import { clearCachedPlans } from '@/features/pricing/plansCache';
 import { tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
 import {
@@ -193,6 +194,7 @@ export function PlanFeatureTable({
       for (const p of savable) {
         try {
           await api.updateAdminPlan(p.id, { features: orderedFeatures(draft[p.id] ?? []), featureRemoval: removal });
+          clearCachedPlans(); // each stored plan makes the cached storefront catalogue out of date, also when a later plan of this save fails
           saved.push(p.name);
         } catch (e) {
           failed.push({ id: p.id, name: p.name, problem: toProblem(e) });

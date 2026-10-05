@@ -2,6 +2,8 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { seedAdmin } from '@/api/mock/seed';
+import { ApiError, makeProblem } from '@/api/problem';
+import { loadCatalogue, readCachedPlans } from '@/features/pricing/plansCache';
 import { makeApi, renderApp, setupI18n } from '@/test/render';
 
 /* Konfiguracja › Cennik i promocje: plan prices (provider minimum), trial length, promo codes (create, disable) */
@@ -31,6 +33,39 @@ describe('admin console – Cennik i promocje', () => {
       const pub = await api.getPlans();
       expect(pub.items.find((p) => p.id === 'standard')?.prices.month?.EUR?.priceMinor).toBe(399);
     });
+  });
+
+  it('after a price is saved the storefront catalogue cached in this browser is dropped: the next read asks the API and sees the new price', async () => {
+    const user = userEvent.setup();
+    const api = makeApi((db) => seedAdmin(db));
+    await loadCatalogue(api); // the storefront was read a moment ago: cached for five minutes
+    expect(readCachedPlans()?.data.items.find((p) => p.id === 'standard')?.prices.month?.EUR?.priceMinor).toBe(349);
+    renderApp('/admin/pricing', api);
+    await screen.findByTestId('admin-plan-editor');
+    const price = screen.getByTestId('admin-price-standard-month-EUR');
+    await user.clear(price);
+    await user.type(price, '3.99');
+    await user.click(screen.getByTestId('admin-plan-save'));
+    await waitFor(() => expect(readCachedPlans()).toBeNull());
+    const fresh = await loadCatalogue(api);
+    expect(fresh.source).toBe('live');
+    expect(fresh.data.items.find((p) => p.id === 'standard')?.prices.month?.EUR?.priceMinor).toBe(399);
+  });
+
+  it('a save that the API refuses leaves the cached catalogue alone (nothing changed on the storefront)', async () => {
+    const user = userEvent.setup();
+    const api = makeApi((db) => seedAdmin(db));
+    vi.spyOn(api, 'updateAdminPlan').mockRejectedValue(new ApiError(makeProblem('internal_error', 500, 'fail')));
+    await loadCatalogue(api);
+    renderApp('/admin/pricing', api);
+    await screen.findByTestId('admin-plan-editor');
+    const price = screen.getByTestId('admin-price-standard-month-EUR');
+    await user.clear(price);
+    await user.type(price, '3.99');
+    await user.click(screen.getByTestId('admin-plan-save'));
+    await waitFor(() => expect(api.updateAdminPlan).toHaveBeenCalled());
+    await screen.findByTestId('problem-alert');
+    expect(readCachedPlans()).not.toBeNull();
   });
 
   it('previews who loses a feature before anything is saved', async () => {

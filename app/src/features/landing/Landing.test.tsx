@@ -6,7 +6,7 @@ import type { Db } from '@/api/mock/db';
 import type { MockApi } from '@/api/mock/mockApi';
 import type { PlanDto } from '@/api/types';
 import i18n from '@/i18n';
-import { PLANS_TIMEOUT_MS, clearCachedPlans } from '@/features/pricing/plansCache';
+import { PRICE_BLOCK_TIMEOUT_MS, clearCachedPlans } from '@/features/pricing/plansCache';
 import { makeApi as makeMockApi, renderApp as renderMockApp, setupI18n } from '@/test/render';
 import { COUNTRY_HINT_KEY } from './countryHint';
 import { resetMarketStore } from './marketStore';
@@ -646,7 +646,7 @@ describe('the price block with an API that accepts the connection and never answ
       expect(screen.getByText('Loading plans…')).toBeInTheDocument();
       expect(screen.queryByTestId('plan-card-standard')).toBeNull();
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(PLANS_TIMEOUT_MS);
+        await vi.advanceTimersByTimeAsync(PRICE_BLOCK_TIMEOUT_MS);
       });
       expect(await screen.findByTestId('pricing-stale')).toHaveTextContent('last known prices');
       expect(screen.getByTestId('plan-card-standard')).toBeInTheDocument();
