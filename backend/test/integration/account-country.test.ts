@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Writable } from 'node:stream';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
 import { hashPassword } from '../../src/crypto/password.js';
 import { generateTotpSecret, totpCode } from '../../src/crypto/totp.js';
 import { runSchedulerTick } from '../../src/orchestrator/scheduler.js';
+import { ensureLocalServer } from '../../src/services/server-registry.js';
 import { createHarness, payRecurring, placeOrder, type Harness } from '../helpers/harness.js';
 
 /**
@@ -31,6 +32,9 @@ const orderBody = (extra: Record<string, unknown> = {}) => ({
 const order = (token: string, extra: Record<string, unknown> = {}) => h.api('POST', '/v1/checkout', { token, headers: { 'idempotency-key': randomUUID() }, body: orderBody(extra) });
 const put = (token: string, country: unknown) => h.api('PUT', '/v1/me/country', { token, body: { country } });
 const openUs = () => h.ctx.db.query(`UPDATE regions SET status='active' WHERE key='us-east'`);
+/** the host of this deployment (HOST_ID, where checkout places people) becomes a server of `region`; only while no instance references it */
+const hostIn = (region: string) => h.ctx.db.query('UPDATE servers SET data_region=$2 WHERE id=$1', [h.config.hostId, region]);
+const placed = async (instanceId: string) => (await h.ctx.db.query('SELECT data_region, host_id FROM instances WHERE id=$1', [instanceId])).rows[0] as { data_region: string; host_id: string } | undefined;
 
 async function makeAdmin() {
   const secret = generateTotpSecret();
@@ -288,14 +292,22 @@ describe('POST /v1/checkout and the country of the account', () => {
     expect(await n('SELECT count(*) AS n FROM idempotency_keys WHERE account_id=$1', [u.accountId])).toBe(0);
     expect(await countryOf(u.accountId)).toBeNull();
     expect(await audits(u.accountId)).toEqual([]);
-    // the region opens: the same request goes through and the country is saved
+    // the region opens, but this deployment has no server in it (its host is in eu-central): still 409, still nothing written
     await openUs();
+    const noServer = await h.api('POST', '/v1/checkout', { token: u.token, headers: { 'idempotency-key': key }, body });
+    expect(noServer.status).toBe(409);
+    expect(noServer.json).toMatchObject({ code: 'region_not_open', country: 'US', region: 'us-east' });
+    expect(await n('SELECT count(*) AS n FROM instances WHERE account_id=$1', [u.accountId])).toBe(0);
+    expect(await countryOf(u.accountId)).toBeNull();
+    // with a server of the region here the same request goes through, the country is saved and the person is in us-east
+    await hostIn('us-east');
     const again = await h.api('POST', '/v1/checkout', { token: u.token, headers: { 'idempotency-key': key }, body });
     expect(again.status).toBe(201);
     expect(await countryOf(u.accountId)).toBe('US');
+    expect(await placed(again.json.instanceId)).toEqual({ data_region: 'us-east', host_id: h.config.hostId });
   });
 
-  it('an account whose country is a closed region (entered by support) cannot order, and can once the region opens', async () => {
+  it('an account whose country is a closed region (entered by support) cannot order, and can once the region opens with a server here', async () => {
     const u = await h.signup();
     await h.ctx.db.query(`UPDATE accounts SET country='CA' WHERE id=$1`, [u.accountId]);
     const r = await order(u.token);
@@ -303,7 +315,11 @@ describe('POST /v1/checkout and the country of the account', () => {
     expect(r.json).toMatchObject({ code: 'region_not_open', country: 'CA' });
     expect(await n('SELECT count(*) AS n FROM subscriptions WHERE account_id=$1', [u.accountId])).toBe(0);
     await openUs();
-    expect((await order(u.token)).status).toBe(201);
+    expect((await order(u.token)).json).toMatchObject({ code: 'region_not_open', country: 'CA', region: 'us-east' });
+    await hostIn('us-east');
+    const ok = await order(u.token);
+    expect(ok.status).toBe(201);
+    expect((await placed(ok.json.instanceId))?.data_region).toBe('us-east');
   });
 
   it('a refused order does not touch the people the account already has', async () => {
@@ -320,6 +336,82 @@ describe('POST /v1/checkout and the country of the account', () => {
     const r = await order(u.token, { planId: 'trial-14d', apiSecret: 'free-secret-1234567', country: 'SK' });
     expect(r.status).toBe(202);
     expect(await countryOf(u.accountId)).toBe('SK');
+  });
+});
+
+describe('POST /v1/checkout: the data region of the new person', () => {
+  it('is the home region of the country, written on the instance, on the host of this deployment', async () => {
+    for (const country of ['PL', 'UA', undefined]) {
+      const u = await signupWith(country ? { country } : {});
+      const r = await order(u.json.session.token as string);
+      expect(r.status, String(country)).toBe(201);
+      expect(await placed(r.json.instanceId), String(country)).toEqual({ data_region: 'eu-central', host_id: h.config.hostId });
+    }
+  });
+
+  it('a region without a server here is 409 region_not_open before anything is written (the country only when the account has one), with a warning in the log', async () => {
+    const warn = vi.spyOn(h.ctx.log, 'warn');
+    await openUs();
+    await hostIn('us-east'); // this deployment now serves us-east only: nobody from eu-central can be placed here
+    const us = await signupWith({ country: 'US' });
+    expect((await order(us.json.session.token as string)).status).toBe(201);
+    const pl = await signupWith({ country: 'PL' });
+    const refused = await order(pl.json.session.token as string);
+    expect(refused.status).toBe(409);
+    expect(refused.json).toMatchObject({ code: 'region_not_open', country: 'PL', region: 'eu-central' });
+    expect(warn).toHaveBeenCalledWith({ hostId: h.config.hostId, hostRegion: 'us-east', region: 'eu-central' }, expect.stringMatching(/not a server of the region/));
+    const none = await h.signup();
+    const noCountry = await order(none.token);
+    expect(noCountry.status).toBe(409);
+    expect(noCountry.json).toMatchObject({ code: 'region_not_open', region: 'eu-central' });
+    expect(noCountry.json).not.toHaveProperty('country');
+    for (const accountId of [pl.json.accountId, none.accountId]) {
+      expect(await n('SELECT count(*) AS n FROM subscriptions WHERE account_id=$1', [accountId])).toBe(0);
+      expect(await n('SELECT count(*) AS n FROM instances WHERE account_id=$1', [accountId])).toBe(0);
+    }
+    expect(await countryOf(none.accountId)).toBeNull();
+  });
+
+  it('a host missing from the registry (an API that could not register it) is 409, not 500; the same key goes through once the host is registered', async () => {
+    await h.ctx.db.query('DELETE FROM servers');
+    const u = await h.signup();
+    const key = randomUUID();
+    const body = orderBody();
+    const r = await h.api('POST', '/v1/checkout', { token: u.token, headers: { 'idempotency-key': key }, body });
+    expect(r.status).toBe(409);
+    expect(r.json).toMatchObject({ code: 'region_not_open', region: 'eu-central' });
+    expect(await n('SELECT count(*) AS n FROM subscriptions WHERE account_id=$1', [u.accountId])).toBe(0);
+    await ensureLocalServer(h.ctx);
+    const again = await h.api('POST', '/v1/checkout', { token: u.token, headers: { 'idempotency-key': key }, body });
+    expect(again.status).toBe(201);
+    expect(await placed(again.json.instanceId)).toEqual({ data_region: 'eu-central', host_id: h.config.hostId });
+  });
+
+  it('a change of the host region while an order is being written waits for the order: the order lands in eu-central, the change then fails on the foreign key', async () => {
+    // hold the order between the region check and the instance row, then try to move the host to another region
+    await h.ctx.db.query(`CREATE FUNCTION slow_instance_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1.5); RETURN NEW; END $$`);
+    await h.ctx.db.query('CREATE TRIGGER slow_instance_insert BEFORE INSERT ON instances FOR EACH ROW EXECUTE FUNCTION slow_instance_insert()');
+    const u = await h.signup();
+    const ordering = order(u.token);
+    const sleeping = async () => Number((await h.ctx.db.query(`SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event = 'PgSleep'`)).rows[0].n);
+    for (let i = 0; i < 500 && (await sleeping()) === 0; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(await sleeping()).toBe(1);
+    const move = hostIn('us-east').then(() => 'moved', (e: { code?: string }) => e.code);
+    const r = await ordering;
+    expect(r.status).toBe(201);
+    expect(await move).toBe('23503'); // the new instance holds the host in eu-central
+    expect(await placed(r.json.instanceId)).toEqual({ data_region: 'eu-central', host_id: h.config.hostId });
+  });
+
+  it('a foreign-key error on the region of the instance is 409 region_not_open, not 500, and nothing is written', async () => {
+    // the registry changing under the order in a way the lock cannot hold (here: the row points at a host that is not registered)
+    await h.ctx.db.query(`CREATE FUNCTION ghost_host() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.host_id := 'ghost-host'; RETURN NEW; END $$`);
+    await h.ctx.db.query('CREATE TRIGGER ghost_host BEFORE INSERT ON instances FOR EACH ROW EXECUTE FUNCTION ghost_host()');
+    const u = await signupWith({ country: 'CZ' });
+    const r = await order(u.json.session.token as string);
+    expect(r.status).toBe(409);
+    expect(r.json).toMatchObject({ code: 'region_not_open', country: 'CZ', region: 'eu-central' });
+    expect(await n('SELECT count(*) AS n FROM subscriptions WHERE account_id=$1', [u.json.accountId])).toBe(0);
   });
 });
 
