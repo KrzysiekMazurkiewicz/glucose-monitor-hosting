@@ -86,7 +86,7 @@ Hasła baz nie są w `pg.env` ani w `mongo.env`. Te dwa pliki to parametry poł�
 - 01:00 codziennie: kopia. Tagi: `daily`, w niedzielę także `weekly`, 1. dnia miesiąca także `monthly`. Potem kopia repozytorium na Google Drive (`restic copy`) i retencja **7 dziennych / 4 tygodniowe / 6 miesięcznych**. `prune` w niedzielę.
 - co minutę: zlecenia panelu. „Zrób kopię teraz” startuje w tej minucie.
 - co godzinę o :05: alarm, gdy brak udanej kopii dłużej niż 26 h, brak znacznika dysku albo ostatni test odtworzenia się nie udał.
-- niedziela 05:30: `restic check --read-data-subset=10%` i test odtworzenia (tymczasowy Postgres + `mongorestore --dryRun`).
+- niedziela 05:30: kontrola integralności lokalnej kopii (`restic check --read-data-subset=10%` na dysku, odtworzenie do tymczasowego Postgresa + `mongorestore --dryRun`); wynik trafia do `last_integrity_check` i nie zapisuje `components.restore_test` ani `last_restore_test` (te należą do testu odtworzenia z kopii poza urządzeniem).
 
 „Usuń” nie skasuje ostatniej kopii, która została na dysku.
 
