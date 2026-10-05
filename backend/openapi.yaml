@@ -2567,9 +2567,10 @@ paths:
       description: |
         Postęp wylicza serwer, nigdy ręczne odhaczanie: `person` (jest instancja), `source` (przyszedł choć jeden odczyt), `no_data_alarm` (reguła „brak danych”
         włączona i z kanałem, którym dotrze: e-mail konta albo Telegram z co najmniej jednym odbiorcą), `second_caregiver` (co najmniej dwóch odbiorców na
-        Telegramie), `app` (przeglądarka zgłosiła tryb standalone). Kroki per osoba (`source`, `no_data_alarm`) są ukończone, gdy ma je KAŻDA osoba konta z danym
-        ekranem w planie (`people` = „x z y”, `next` = pierwsza osoba, której brakuje). Krok, którego ekranu (`screen_sources`, `screen_alerts`) nie ma w planie żadna
-        osoba konta, jest pominięty w odpowiedzi (nie „zablokowany”); `second_caregiver` znika także bez bota Telegrama (`telegramAvailable` false).
+        Telegramie), `app` (przeglądarka zgłosiła tryb standalone). Kroki per osoba (`source`, `no_data_alarm`) są ukończone, gdy ma je KAŻDA osoba konta; `source` liczy
+        tylko osoby z ekranem `screen_sources` w planie (`people` = „x z y”, `next` = pierwsza osoba, której brakuje). `source` jest pominięty w odpowiedzi (nie „zablokowany”),
+        gdy żadna osoba konta nie ma tego ekranu w planie. `no_data_alarm` i `second_caregiver` NIE zależą od planu (zabezpieczenie przed cichą awarią ma każdy klient);
+        `second_caregiver` znika tylko bez bota Telegrama (`telegramAvailable` false).
         Kroki opcjonalne (`second_caregiver`, `app`) można pominąć (`state` = skipped). `allDone` = wymagane ukończone, opcjonalne ukończone albo pominięte.
         `visible` mówi, czy pigułka z postępem ma być w menu: false po ukryciu listy (`dismissedAt`) albo 3 dni po pierwszym „wszystko gotowe” (`completedAt`),
         i wtedy nie wraca. Pierwszy odczyt stanu „wszystko gotowe” zapisuje `completedAt` (jedyny zapis tej trasy GET). Bez wiersza stanu lista jest widoczna.
@@ -2605,10 +2606,10 @@ paths:
       tags: [me]
       summary: Włącz alarm „brak danych” jednym kliknięciem
       description: |
-        Dla każdej osoby konta z ekranem Powiadomienia, której alarm „brak danych” nie dotrze (reguła wyłączona albo bez żadnego kanału) włącza regułę z e-mailem
+        Dla każdej osoby konta (niezależnie od planu), której alarm „brak danych” nie dotrze (reguła wyłączona albo bez żadnego kanału) włącza regułę z e-mailem
         i Telegramem; próg zostaje bez zmian (nowa reguła ma domyślny). Idzie tą samą ścieżką co `PUT /v1/me/alerts` (walidacja, audyt `alerts.updated`, koniec trwającego
-        epizodu). Powtórne wywołanie niczego nie zmienia. 404 `instance_not_found` bez żadnej osoby, 403 `screen_not_entitled` (`feature` = `screen_alerts`), gdy żadna osoba
-        konta nie ma ekranu Powiadomienia w planie. Odpowiedź to pełny stan jak w `GET /v1/me/onboarding`.
+        epizodu). Powtórne wywołanie niczego nie zmienia. 404 `instance_not_found` bez żadnej osoby. Nie wymaga ekranu Powiadomienia w planie (decyzja właściciela 5.10.2026:
+        alarm „brak danych” jest dla każdego klienta; pełne ustawienia powiadomień zostają funkcją planu). Odpowiedź to pełny stan jak w `GET /v1/me/onboarding`.
       security: [{ bearer: [] }, { cookieAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/CsrfToken' }]
       responses:
@@ -3763,8 +3764,8 @@ components:
             createdAt: { type: [string, 'null'], format: date-time }
             lastViewedAt: { type: [string, 'null'], format: date-time, description: ostatnie otwarcie linku }
             viewCount: { type: integer, minimum: 0, description: 'liczba otwarć od utworzenia linku (bez IP i user-agenta)' }
-        preview:
             active: { type: boolean, description: 'czy adres odpowiada obcej osobie; false, gdy konto czeka na usunięcie (po okresie przechowywania): link można wtedy tylko wyłączyć, a po odnowieniu planu w oknie ostrzeżenia działa znowu' }
+        preview:
           description: 'to, co zobaczy obca osoba po linku (ta sama projekcja co widok publiczny); null przed pierwszym zapisem'
           oneOf: [{ $ref: '#/components/schemas/IcePublicCard' }, { type: 'null' }]
     AdminPlanPatch:

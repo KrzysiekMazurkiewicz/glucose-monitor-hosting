@@ -3,7 +3,8 @@ import { RULE_DEFS } from './alerts';
 
 /*
  * Pierwsze kroki w atrapie: te same reguły co backend/src/services/onboarding.ts (stan wyliczany z prawdziwych danych atrapy,
- * ekrany spoza planu ukrywają kroki, „wszystko gotowe” zapisuje chwilę ukończenia, pigułka znika 3 dni później).
+ * ekran źródeł spoza planu ukrywa krok, a alarm „brak danych” i drugi opiekun nie zależą od planu, „wszystko gotowe” zapisuje chwilę ukończenia,
+ * pigułka znika 3 dni później).
  */
 
 const DAY = 86_400_000;
@@ -24,9 +25,8 @@ export const emptyOnboarding = (): MockOnboarding => ({ dismissedAt: null, compl
 export interface PersonFacts {
   subscriptionId: string;
   subdomain: string;
-  /** the plan has the Źródła danych / Powiadomienia screens */
+  /** the plan has the Źródła danych screen (the no-data alarm and the second caregiver do not depend on the plan) */
   screenSources: boolean;
-  screenAlerts: boolean;
   /** at least one reading arrived */
   hasReading: boolean;
   source: { configured: boolean; health: 'ok' | 'stale' | 'waiting' | 'error'; errorCode: string | null };
@@ -71,9 +71,8 @@ export function computeOnboarding(st: MockOnboarding, f: Facts): { view: Onboard
     steps.push(step);
   }
 
-  const forAlerts = f.persons.filter((p) => p.screenAlerts);
-  if (none || forAlerts.length) {
-    const verdicts = forAlerts.map((p) => ({ p, v: noDataReaches(p.noData, f.recipients) }));
+  {
+    const verdicts = f.persons.map((p) => ({ p, v: noDataReaches(p.noData, f.recipients) }));
     const missing = verdicts.filter((x) => !x.v.ok);
     const step = base('no_data_alarm', false, !none && !missing.length ? 'done' : 'todo');
     step.people = { done: verdicts.length - missing.length, total: verdicts.length };
@@ -83,7 +82,7 @@ export function computeOnboarding(st: MockOnboarding, f: Facts): { view: Onboard
     steps.push(step);
   }
 
-  if (f.telegramAvailable && (none || forAlerts.length)) {
+  if (f.telegramAvailable) {
     const step = base('second_caregiver', true, f.recipients >= 2 ? 'done' : skipped.has('second_caregiver') ? 'skipped' : 'todo');
     step.recipients = f.recipients;
     step.pendingInvite = f.pendingInvite;

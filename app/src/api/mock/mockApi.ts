@@ -2135,7 +2135,6 @@ export class MockApi implements GlucoApi {
         subscriptionId: s.subscription.id,
         subdomain: s.instance!.subdomain,
         screenSources: screen('screen_sources'),
-        screenAlerts: screen('screen_alerts'),
         hasReading: !!src.lastReadingAt,
         source: { configured: src.configured, health: src.health, errorCode: src.errorCode ?? null },
         noData: { enabled: rule.enabled, telegram: rule.telegram, email: rule.email, threshold: rule.threshold },
@@ -2185,10 +2184,8 @@ export class MockApi implements GlucoApi {
     this.requireSession();
     const facts = this.onboardingFacts();
     if (!facts.persons.length) fail('instance_not_found', 404, 'No Nightscout instance on this account');
-    const entitled = facts.persons.filter((p) => p.screenAlerts);
-    if (!entitled.length) fail('screen_not_entitled', 403, 'This subscription does not include the alerts screen', { feature: 'screen_alerts' });
     const a = this.alertsDb();
-    for (const p of entitled) {
+    for (const p of facts.persons) {
       if (noDataReaches(p.noData, facts.recipients).ok) continue;
       const own = (a.rules[p.subscriptionId] ??= {});
       own.no_data = { enabled: true, threshold: p.noData.threshold, telegram: true, email: true };

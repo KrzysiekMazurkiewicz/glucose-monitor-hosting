@@ -10,7 +10,7 @@ import { createHarness, type Harness } from '../helpers/harness.js';
 
 /*
  * Pierwsze kroki (GET/PUT /v1/me/onboarding, POST /v1/me/onboarding/no-data-alarm): postęp wylicza serwer z prawdziwych danych,
- * kroki per osoba liczą się „x z y”, ekrany spoza planu ukrywają kroki, a lista ma cykl życia (ukryj, pomiń, ukończ, wróć).
+ * kroki per osoba liczą się „x z y”, ekran źródeł spoza planu ukrywa krok (alarm i drugi opiekun nie zależą od planu), a lista ma cykl życia (ukryj, pomiń, ukończ, wróć).
  */
 
 let h: Harness | undefined;
@@ -209,7 +209,7 @@ describe('drugi opiekun: co najmniej dwóch odbiorców na Telegramie', () => {
 });
 
 describe('ekrany z planu i wiele osób', () => {
-  it('bez screen_sources znika krok źródło, bez screen_alerts znikają alarm i drugi opiekun, a POST alarmu daje 403 screen_not_entitled (wygasła funkcja też nie liczy się)', async () => {
+  it('bez screen_sources znika krok źródło, a alarm „brak danych” i drugi opiekun nie zależą od planu: POST alarmu działa także bez screen_alerts (wygasła funkcja też)', async () => {
     h = await createHarness();
     const u = await h.signup();
     const p = await person(h, u.token, 'onb-plan');
@@ -218,14 +218,18 @@ describe('ekrany z planu i wiele osób', () => {
     await h.ctx.db.query(`DELETE FROM subscription_entitlements WHERE subscription_id=$1 AND feature_key='screen_sources'`, [p.subscriptionId]);
     expect(keysOf(await get(h, u.token))).toEqual(['person', 'no_data_alarm', 'second_caregiver', 'app']);
 
-    // wygasła funkcja alarmów (valid_until w przeszłości) = brak ekranu
+    // CONTRACT CHANGE (decyzja właściciela 5.10.2026): wygasła funkcja alarmów (valid_until w przeszłości) kiedyś ukrywała alarm i drugiego opiekuna,
+    // a POST alarmu dawał 403 screen_not_entitled. Alarm „brak danych” jest teraz zabezpieczeniem dla każdego klienta, niezależnie od planu.
     await h.ctx.db.query(`UPDATE subscription_entitlements SET valid_until=$2 WHERE subscription_id=$1 AND feature_key='screen_alerts'`, [p.subscriptionId, new Date(h.clock.now().getTime() - 1000)]);
+    await noData(h, u.token, p.subscriptionId, { enabled: false, telegram: true, email: true });
     const j = await get(h, u.token);
-    expect(keysOf(j)).toEqual(['person', 'app']);
-    expect(j.total).toBe(2);
-    const denied = await h.api('POST', '/v1/me/onboarding/no-data-alarm', { token: u.token });
-    expect(denied.status).toBe(403);
-    expect(denied.json).toMatchObject({ code: 'screen_not_entitled', feature: 'screen_alerts' });
+    expect(keysOf(j)).toEqual(['person', 'no_data_alarm', 'second_caregiver', 'app']);
+    expect(j.total).toBe(4);
+    expect(stepOf(j, 'no_data_alarm')).toMatchObject({ state: 'todo', people: { done: 0, total: 1 } });
+    const on = await h.api('POST', '/v1/me/onboarding/no-data-alarm', { token: u.token });
+    expect(on.status).toBe(200);
+    expect(stepOf(on.json, 'no_data_alarm')).toMatchObject({ state: 'done', people: { done: 1, total: 1 } });
+    expect((await h.ctx.db.query(`SELECT enabled FROM alert_rules WHERE instance_id=$1 AND rule='no_data'`, [p.instanceId])).rows[0]).toEqual({ enabled: true });
   });
 
   it('bez żadnej osoby POST alarmu daje 404 instance_not_found', async () => {

@@ -5,7 +5,6 @@ import { RULE_DEFS, updateAlerts } from './alerts.js';
 import { audit } from './audit.js';
 import { listDataSources } from './data-sources.js';
 import { ProblemError } from './errors.js';
-import { assertScreenEntitled } from './plans.js';
 
 /*
  * Pierwsze kroki (ekran Start › Pierwsze kroki i pigułka z postępem w menu konta).
@@ -14,15 +13,16 @@ import { assertScreenEntitled } from './plans.js';
  *   Telegramie), aplikacja (przeglądarka zgłosiła tryb standalone). Dzięki temu lista jest taka sama na każdym urządzeniu.
  * - Kroki per osoba (źródło, alarm) są ukończone, gdy ma je KAŻDA osoba konta mająca dany ekran w planie; `people` mówi „x z y”,
  *   a `next` wskazuje pierwszą osobę, której brakuje (deep link). Kroki konta: drugi opiekun i aplikacja.
- * - Krok wymagający ekranu, którego żadna osoba konta nie ma w planie (`screen_sources`, `screen_alerts`), jest ukryty, nie „zablokowany”.
- *   Drugi opiekun jest ukryty także wtedy, gdy serwer nie ma bota Telegrama (zaproszenie idzie linkiem do bota).
+ * - Krok „źródło” wymaga ekranu `screen_sources`; gdy żadna osoba konta go nie ma w planie, krok jest ukryty, nie „zablokowany”.
+ *   Alarm „brak danych” i drugi opiekun NIE zależą od planu (decyzja właściciela 5.10.2026): to zabezpieczenie przed cichą awarią, które ma
+ *   mieć każdy klient, a pełne ustawienia powiadomień (progi, eskalacje) zostają funkcją planu. Drugi opiekun jest ukryty tylko wtedy,
+ *   gdy serwer nie ma bota Telegrama (zaproszenie idzie linkiem do bota).
  * - Kroki opcjonalne (drugi opiekun, aplikacja) można pominąć. „Wszystko gotowe” = wymagane ukończone, a opcjonalne ukończone albo pominięte.
  * - Cykl życia listy (jak w profesjonalnych systemach): właściciel może ją ukryć (`dismissed_at`, na koncie, nie na urządzeniu) i przywrócić.
  *   Po pierwszym odczycie „wszystko gotowe” (`completed_at`) pigułka znika z menu po 3 dniach i NIE wraca (lista zostaje pod linkiem).
  *   Przywrócenie czyści `completed_at` i `done_seen_at`, więc kolejne 3 dni liczą się od nowa.
  * - Komunikat „wszystko gotowe” jest jednorazowy: front pokazuje go, dopóki właściciel go nie potwierdzi (`doneSeen`, zapisane na koncie), potem już nie.
- * - Dostęp do tras: tylko właściciel konta (sesja plus CSRF). To ekran Start, więc bez `assertScreenEntitled`; jedyne wyjątki to krok
- *   „alarm”, który zmienia reguły tylko osobom z ekranem Powiadomienia (brak takiej osoby = 403 screen_not_entitled).
+ * - Dostęp do tras: tylko właściciel konta (sesja plus CSRF). To ekran Start, więc bez `assertScreenEntitled`, także dla kroku „alarm”.
  */
 
 export const STEP_KEYS = ['person', 'source', 'no_data_alarm', 'second_caregiver', 'app'] as const;
@@ -92,18 +92,16 @@ interface PersonRow {
   instance_id: string;
   subdomain: string;
   ent_sources: boolean;
-  ent_alerts: boolean;
   has_reading: boolean;
 }
 
-/** osoby konta jak w Powiadomieniach i Źródłach danych (bez usuniętych i bez RODO w toku), z ekranami z planu i informacją, czy przyszedł choć jeden odczyt */
+/** osoby konta jak w Powiadomieniach i Źródłach danych (bez usuniętych i bez RODO w toku), z ekranem źródeł z planu i informacją, czy przyszedł choć jeden odczyt */
 async function personsOf(ctx: Ctx, accountId: string, now: Date): Promise<PersonRow[]> {
   const ent = (key: string) =>
     `EXISTS (SELECT 1 FROM subscription_entitlements e WHERE e.subscription_id = s.id AND e.feature_key = '${key}' AND (e.valid_until IS NULL OR e.valid_until > $2))`;
   return (await ctx.db.query(
     `SELECT s.id AS sub_id, i.id AS instance_id, i.subdomain,
             ${ent('screen_sources')} AS ent_sources,
-            ${ent('screen_alerts')} AS ent_alerts,
             EXISTS (SELECT 1 FROM glucose_readings r WHERE r.instance_id = i.id) AS has_reading
        FROM subscriptions s JOIN instances i ON i.subscription_id = s.id AND i.status <> 'deleted'
       WHERE s.account_id = $1 AND s.status <> 'deleted' AND NOT (s.status = 'scheduled_deletion' AND s.deletion_reason = 'gdpr')
@@ -183,12 +181,11 @@ export async function onboardingView(ctx: Ctx, accountId: string): Promise<Onboa
     steps.push(step);
   }
 
-  // 3. alarm „brak danych”: włączony i z kanałem, którym naprawdę dotrze
-  const forAlerts = persons.filter((p) => p.ent_alerts);
+  // 3. alarm „brak danych”: włączony i z kanałem, którym naprawdę dotrze; dla każdej osoby, niezależnie od planu
   const recipients = await recipientsOf(ctx, accountId);
-  if (none || forAlerts.length) {
-    const rules = await noDataRowsOf(ctx, forAlerts.map((p) => p.instance_id));
-    const verdicts = forAlerts.map((p) => ({ p, v: noDataReaches(rules.get(p.instance_id), recipients) }));
+  {
+    const rules = await noDataRowsOf(ctx, persons.map((p) => p.instance_id));
+    const verdicts = persons.map((p) => ({ p, v: noDataReaches(rules.get(p.instance_id), recipients) }));
     const missing = verdicts.filter((x) => !x.v.ok);
     const step = base('no_data_alarm', false, !none && !missing.length ? 'done' : 'todo');
     step.people = { done: verdicts.length - missing.length, total: verdicts.length };
@@ -199,7 +196,7 @@ export async function onboardingView(ctx: Ctx, accountId: string): Promise<Onboa
   }
 
   // 4. drugi opiekun (opcjonalny): co najmniej dwóch odbiorców na Telegramie
-  if (telegramAvailable && (none || forAlerts.length)) {
+  if (telegramAvailable) {
     const pending = !!(await ctx.db.query('SELECT 1 FROM telegram_link_codes WHERE account_id=$1 AND used_at IS NULL AND expires_at > $2 LIMIT 1', [accountId, now])).rowCount;
     const done = recipients >= 2;
     const step = base('second_caregiver', true, done ? 'done' : skipped.has('second_caregiver') ? 'skipped' : 'todo');
@@ -259,7 +256,7 @@ export async function updateOnboarding(ctx: Ctx, accountId: string, b: Onboardin
 }
 
 /**
- * POST /v1/me/onboarding/no-data-alarm – włącza alarm „brak danych” każdej osobie z ekranem Powiadomienia, której alarm nie dotrze
+ * POST /v1/me/onboarding/no-data-alarm – włącza alarm „brak danych” każdej osobie konta (niezależnie od planu), której alarm nie dotrze
  * (wyłączony albo bez żadnego kanału): e-mail i Telegram włączone, próg bez zmian (nowa reguła ma domyślny, 20 min). Przez `updateAlerts`,
  * czyli tą samą ścieżką co ekran Powiadomienia (walidacja, audyt, koniec trwającego epizodu). Powtórne wywołanie nic nie zmienia.
  */
@@ -267,12 +264,10 @@ export async function enableNoDataAlarm(ctx: Ctx, accountId: string): Promise<On
   const now = ctx.clock.now();
   const persons = await personsOf(ctx, accountId, now);
   if (!persons.length) throw new ProblemError(404, 'instance_not_found', 'No Nightscout instance on this account');
-  const entitled = persons.filter((p) => p.ent_alerts);
-  if (!entitled.length) await assertScreenEntitled(ctx.db, persons[0]!.sub_id, 'alerts', now);
   const recipients = await recipientsOf(ctx, accountId);
-  const rules = await noDataRowsOf(ctx, entitled.map((p) => p.instance_id));
+  const rules = await noDataRowsOf(ctx, persons.map((p) => p.instance_id));
   let changed = 0;
-  for (const p of entitled) {
+  for (const p of persons) {
     if (noDataReaches(rules.get(p.instance_id), recipients).ok) continue;
     await updateAlerts(ctx, accountId, p.sub_id, { rules: [{ rule: 'no_data', enabled: true, telegram: true, email: true }] });
     changed += 1;

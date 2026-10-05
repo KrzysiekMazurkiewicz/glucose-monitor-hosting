@@ -208,14 +208,15 @@ describe('Pierwsze kroki (/dashboard/steps)', () => {
     await waitFor(() => expect(pill().length).toBeGreaterThan(0));
   });
 
-  it('a step whose screen is not in the plan is hidden, not locked; without a Telegram bot there is no second-caregiver step', async () => {
+  it('a step whose screen is not in the plan is hidden, not locked; the no-data alarm and the second caregiver do not depend on the plan; without a Telegram bot there is no second-caregiver step', async () => {
     await setupI18n('pl');
     const api = makeApi((db) => { seedCustomer(db); db.subscription!.entitlements = [{ key: 'screen_today', source: 'plan' }]; });
     const view = renderApp('/dashboard/steps', api);
     await screen.findByTestId('first-steps');
-    expect(['person', 'app'].map(state)).toEqual(['done', 'todo']);
-    for (const key of ['source', 'no_data_alarm', 'second_caregiver']) expect(screen.queryByTestId(`first-step-${key}`)).not.toBeInTheDocument();
-    expect(screen.getByTestId('first-steps-done')).toHaveTextContent('1 z 2 gotowe');
+    // CONTRACT CHANGE (decyzja właściciela 5.10.2026): wcześniej bez ekranu Powiadomienia znikały też alarm i drugi opiekun; teraz znika tylko krok „źródło”
+    expect(['person', 'no_data_alarm', 'second_caregiver', 'app'].map(state)).toEqual(['done', 'done', 'todo', 'todo']);
+    expect(screen.queryByTestId('first-step-source')).not.toBeInTheDocument();
+    expect(screen.getByTestId('first-steps-done')).toHaveTextContent('2 z 4 gotowe');
     view.unmount();
 
     renderApp('/dashboard/steps', makeApi((db) => { seedCustomer(db); db.alerts = { ...emptyAlerts(), telegram: false }; }));
