@@ -1,5 +1,5 @@
 import type { PlanFeatureDto } from '@/api/types';
-import { NAV_GROUPS } from '@/features/dashboard/AccountNav';
+import { NAV_GROUPS } from '@/features/dashboard/navGroups';
 import { screenFeatureDto, screenRows } from '@/features/entitlements/screenCatalog';
 
 /**

@@ -7,7 +7,7 @@ import type { AdminPlanDto, ProblemDetails } from '@/api/types';
 import { useLive } from '@/components/Live';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
-import { NAV_GROUPS } from '@/features/dashboard/AccountNav';
+import { NAV_GROUPS } from '@/features/dashboard/navGroups';
 import { screenRows, type ScreenRow } from '@/features/entitlements/screenCatalog';
 import { clearCachedPlans } from '@/features/pricing/plansCache';
 import { tl } from '@/lib/i18nHelpers';

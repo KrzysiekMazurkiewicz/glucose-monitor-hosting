@@ -2,7 +2,7 @@
  * Menu screens as plan features.
  *
  * Contract (openapi `PlanFeature.key` / `Entitlement.key`, both plain strings).
- * Fifteen screens use `screen_<nav key>` from `NAV_GROUPS` in AccountNav.tsx.
+ * Fifteen screens use `screen_<nav key>` from `NAV_GROUPS` in navGroups.ts.
  * The AAPS menu row uses the existing key `aaps_build`, not `screen_aaps`.
  * Start, People and Plan & invoices have no feature key.
  *
