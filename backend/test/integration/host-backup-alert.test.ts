@@ -23,10 +23,10 @@ function manifest(over: Record<string, unknown> = {}) {
   return {
     version: 1,
     generated_at: T0,
-    storage: { external_disk: 'ok', google_drive: 'not_configured' },
+    storage: { external_disk: 'ok', offsite: 'not_configured' },
     backups: [{
       id: 'abcd1234', sha256: sha, time_utc: T0, kind: 'daily', tags: [], size_bytes: 4,
-      targets: { external_disk: 'ok', google_drive: 'missing' }, error: marker,
+      targets: { external_disk: 'ok', offsite: 'missing' }, error: marker,
     }],
     last_run: null,
     last_restore_test: { status: 'ok', time_utc: T0, message: marker },
@@ -177,4 +177,89 @@ describe('alarm backupów hosta w schedulerze', () => {
     expect(text).not.toContain(marker);
     expect(text).not.toContain('unverified');
   });
+
+  const ago = (hours: number) => new Date(Date.parse(T0) - hours * 60 * 60 * 1000).toISOString();
+  const slot = (status: string, at: string | null, detail: string | null = null) => ({ status, last_ok_utc: at, detail });
+  const healthy = () => ({
+    postgres: slot('ok', T0), mongo: slot('ok', T0), config: slot('ok', T0), local_disk: slot('ok', T0), offsite: slot('ok', T0), restore_test: slot('ok', T0),
+  });
+  const partialRun = (hours: number) => ({ kind: 'daily', started_utc: ago(hours), finished_utc: ago(hours), status: 'partial', offsite: 'error' });
+  const inconclusive = (hours: number) => ({ started_utc: ago(hours), finished_utc: ago(hours), outcome: 'inconclusive', failure_class: 'auth_expired', duration_s: 2, source: 'offsite' });
+  const lastState = async () => (await h!.ctx.db.query(`SELECT value FROM admin_settings WHERE key='host_backup_alert'`)).rows[0].value as { lastSentAt: string; lastCodes?: string[] };
+
+  it('alert krytyczny kopii poza urządzeniem wysyła mail, ostrzeżenia nie, a nowy kod omija odstęp 24 h', async () => {
+    const { manifestPath } = await boot(true);
+    const warnings = manifest({
+      components: healthy(),
+      offsite: { kind: 'rclone', last_attempt_utc: T0, quota_used_bytes: 85, quota_total_bytes: 100, repo_bytes: 11 * 1024 ** 3 },
+      runs: [partialRun(48), partialRun(24)],
+      drills: [inconclusive(48), inconclusive(24)],
+      last_restore_test: { status: 'error', time_utc: T0, outcome: 'inconclusive', message: marker },
+    });
+    // 1) warnings only (quota, two partial nights, a large repo, two inconclusive drills): the list says so, but no mail
+    writeFileSync(manifestPath, JSON.stringify(warnings));
+    expect((await runSchedulerTick(h!.ctx)).hostBackup).toMatchObject({ reason: 'fresh', sent: 0 });
+    expect(mails()).toEqual([]);
+
+    // 2) the off-device login expired: critical, one mail with its own sentence and no error text
+    const expired = manifest({
+      components: { ...healthy(), offsite: slot('error', ago(2), marker) },
+      offsite: { kind: 'rclone', last_attempt_utc: T0, failure_class: 'auth_expired' },
+    });
+    writeFileSync(manifestPath, JSON.stringify(expired));
+    h!.clock.advance(HOST_BACKUP_CHECK_MS);
+    expect((await runSchedulerTick(h!.ctx)).hostBackup).toMatchObject({ reason: 'sent', sent: 1 });
+    expect(mails()).toHaveLength(1);
+    expect(mails()[0]!.payload).toMatchObject({ stale: false, restoreFailed: false, codes: ['offsite_auth_expired'] });
+    const first = renderMail(mails()[0]!);
+    expect(first.text).toMatch(/wygasło/);
+    expect(first.text).not.toMatch(/nieaktualna/);
+    expect(first.text).not.toContain(marker);
+    expect((await lastState()).lastCodes).toEqual(['offsite_auth_expired']);
+
+    // 3) the same code again inside the 24 h gap: no second mail
+    h!.clock.advance(HOST_BACKUP_CHECK_MS);
+    expect((await runSchedulerTick(h!.ctx)).hostBackup).toMatchObject({ reason: 'cooldown', sent: 0 });
+    expect(mails()).toHaveLength(1);
+
+    // 4) a NEW critical code (the restore test failed) skips the gap
+    writeFileSync(manifestPath, JSON.stringify({ ...expired, last_restore_test: { status: 'error', time_utc: T0, outcome: 'failed', failure_class: 'count_mismatch', message: marker } }));
+    h!.clock.advance(HOST_BACKUP_CHECK_MS);
+    expect((await runSchedulerTick(h!.ctx)).hostBackup).toMatchObject({ reason: 'sent', sent: 1 });
+    expect(mails()).toHaveLength(2);
+    expect(renderMail(mails()[1]!).text).toMatch(/odtwarzania/);
+    expect((await lastState()).lastCodes).toEqual(['offsite_auth_expired', 'restore_drill_failed']);
+
+    // 5) everything recovered: the list is cleared, so the same code is "new" when it comes back
+    writeFileSync(manifestPath, JSON.stringify(manifest({ components: healthy() })));
+    h!.clock.advance(HOST_BACKUP_CHECK_MS);
+    expect((await runSchedulerTick(h!.ctx)).hostBackup).toMatchObject({ reason: 'fresh', sent: 0 });
+    expect((await lastState()).lastCodes).toEqual([]);
+    writeFileSync(manifestPath, JSON.stringify(expired));
+    h!.clock.advance(HOST_BACKUP_CHECK_MS);
+    expect((await runSchedulerTick(h!.ctx)).hostBackup).toMatchObject({ reason: 'sent', sent: 1 });
+    expect(mails()).toHaveLength(3);
+    expect(JSON.stringify(mails())).not.toContain(marker);
+  });
+
+  it('stan sprzed zmiany (bez lastCodes): nowy kod nie omija odstępu, ale lista zapisuje się przy sprawdzeniu', async () => {
+    const { manifestPath } = await boot(true);
+    const stale = manifest({ generated_at: new Date(Date.parse(T0) - 27 * 60 * 60 * 1000).toISOString(), components: healthy() });
+    writeFileSync(manifestPath, JSON.stringify(stale));
+    expect((await runSchedulerTick(h!.ctx)).hostBackup).toMatchObject({ reason: 'sent', sent: 1 });
+    // what an older deploy would have stored: the stamps, no `lastCodes`
+    await h!.ctx.db.query(`UPDATE admin_settings SET value = value - 'lastCodes' WHERE key='host_backup_alert'`);
+    expect((await lastState()).lastCodes).toBeUndefined();
+    writeFileSync(manifestPath, JSON.stringify({ ...stale, components: { ...healthy(), offsite: slot('error', ago(2)) }, offsite: { failure_class: 'auth_expired', last_attempt_utc: T0 } }));
+    h!.clock.advance(HOST_BACKUP_CHECK_MS);
+    expect((await runSchedulerTick(h!.ctx)).hostBackup).toMatchObject({ reason: 'cooldown', sent: 0 });
+    expect(mails()).toHaveLength(1);
+    expect((await lastState()).lastCodes).toEqual(['backup_stale', 'offsite_auth_expired']);
+    // from now on a new critical code skips the gap
+    writeFileSync(manifestPath, JSON.stringify({ ...stale, components: { ...healthy(), offsite: slot('error', ago(2)) }, offsite: { failure_class: 'auth_expired', last_attempt_utc: T0 }, last_restore_test: { status: 'error', time_utc: T0, outcome: 'failed' } }));
+    h!.clock.advance(HOST_BACKUP_CHECK_MS);
+    expect((await runSchedulerTick(h!.ctx)).hostBackup).toMatchObject({ reason: 'sent', sent: 1 });
+    expect(mails()).toHaveLength(2);
+  });
+
 });

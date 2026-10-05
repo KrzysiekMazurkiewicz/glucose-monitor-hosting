@@ -2476,10 +2476,11 @@ paths:
       description: |
         Czyta wyłącznie `manifest.json` (env `BACKUP_MANIFEST_PATH`, tylko odczyt). API nie ma roota, docker.sock ani dostępu do samych archiwów i nie udostępnia pobierania ani odtwarzania (odtwarza tylko skrypt na hoście).
         Gdy brak `BACKUP_MANIFEST_PATH` albo `BACKUP_REQUESTS_DIR` – 503 `backup_not_configured`. Zły lub pusty manifest – 502 `backup_manifest_invalid` bez treści pliku.
-        Plik na dysku jest taki, jak zapisuje skrypt QNAP (`generated_at`, `time_utc`, `targets` jako obiekt, `kind` z `manual`/`unknown`). API mapuje go na kształt poniżej. `updated_at` = `generated_at` (null = brak danych, wtedy `stale` = true i pusta lista, bez błędu). `created_at` = `time_utc`. `status` wpisu liczy API: wszystkie cele `ok` → `ok`, co najmniej jeden `ok` → `partial`, żaden `ok` → `error`. `google_drive: missing` przy `storage.google_drive=not_configured` jest w odpowiedzi `unverified` (nie błąd i nie `ok`).
+        Plik na dysku jest taki, jak zapisuje skrypt QNAP (`generated_at`, `time_utc`, `targets` jako obiekt, `kind` z `manual`/`unknown`). API mapuje go na kształt poniżej. `updated_at` = `generated_at` (null = brak danych, wtedy `stale` = true i pusta lista, bez błędu). `created_at` = `time_utc`. `status` wpisu liczy API: wszystkie cele `ok` → `ok`, co najmniej jeden `ok` → `partial`, żaden `ok` → `error`. `offsite: missing` przy `storage.offsite=not_configured` jest w odpowiedzi `unverified` (nie błąd i nie `ok`). Migawka spoza retencji kopii poza urządzeniem nie ma klucza `offsite` w `targets` (nie jest `missing`). Stary kontener i stary skrypt hosta piszą `google_drive` zamiast `offsite`: API czyta `offsite`, a gdy go brak, `google_drive`, więc oba działają.
         `stale` = true, gdy `generated_at` jest null albo starsze niż 26 h, albo żadna kopia z ostatnich 26 h (równo 26 h jeszcze nie) nie ma celu `ok`. `pending_requests` pochodzą z plików `run-now.json` i `delete-<id>.json` (plik jest = oczekuje), nie z manifestu. `message`/`error` w `last_run` i `last_request` są obcięte do 200 znaków i bez ścieżek.
-        `components` to status każdego elementu z pliku (brak klucza → `unknown`, bez 500). `disasterRecovery` liczy API: `ready` tylko gdy Postgres, Mongo i config są `ok`, kopia zewnętrzna (`google_drive`) jest `ok` i nie starsza niż 26 h, a `restore_test` jest `ok` i nie starszy niż 8 dni. `local_disk` jest w `components`, ale nie wchodzi do `ready` (dysk ginie z NAS-em). `missing[].message` jest po angielsku i bez sekretów.
-        Orchestrator (ta sama pętla, co 30 min) przy `stale` albo nieudanym teście odtwarzania wysyła mail na `BACKUP_ALERT_EMAIL` najwyżej raz na 24 h. Pusty adres = alarm wyłączony (warn w logu, bez błędu startu).
+        `components` to status każdego elementu z pliku (brak klucza → `unknown`, bez 500). `disasterRecovery` liczy API: `ready` tylko gdy Postgres, Mongo i config są `ok`, kopia poza urządzeniem (`offsite`) jest `ok` i nie starsza niż 26 h, a `restore_test` jest `ok`, nie starszy niż 8 dni i czytał z kopii poza urządzeniem (`last_restore_test.source` = `offsite`; wpis bez `source`, także z dawnego testu na dysku, nie liczy się). `local_disk` jest w `components`, ale nie wchodzi do `ready` (dysk ginie z NAS-em). `missing[].message` jest po angielsku i bez sekretów.
+        `offsite` (obiekt, nullable) to szczegóły kopii poza urządzeniem z manifestu: rodzaj, etykieta, liczba migawek, ostatnia próba, kwota (`quota_used_bytes` = total - free, razem z koszem i innymi usługami konta) i klasa ostatniego błędu (`failure_class`). `last_restore_test` niesie ostatni ROZSTRZYGAJĄCY wynik testu odtworzenia (`outcome` ok|failed) i `last_attempt` (ostatnia próba z `drills[]`, także `inconclusive`: test nie mógł nic sprawdzić). `alerts[]` to pozycje listy „Wymaga uwagi" z manifestu (kody, nasilenie `critical`/`warning`, `title_key`, `params` tylko z liczb i zamkniętych słów, `href`, `since_utc`), najpierw `critical`. `runs[]` i `drills[]` z pliku są tylko wejściem do liczenia alertów i nie są wystawiane.
+        Orchestrator (ta sama pętla, co 30 min) przy `stale`, nieudanym teście odtwarzania albo innym alercie `critical` z `alerts[]` wysyła mail na `BACKUP_ALERT_EMAIL` najwyżej raz na 24 h; nowy kod `critical` omija ten odstęp (`admin_settings.host_backup_alert.lastCodes`). Alerty `warning` nie wysyłają maila. Pusty adres = alarm wyłączony (warn w logu, bez błędu startu).
       security: [{ bearer: [] }, { cookieAuth: [] }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/HostBackupPanel' } } } }
@@ -4704,6 +4705,7 @@ components:
           additionalProperties: true
           properties:
             external_disk: { enum: [ok, missing, error] }
+            offsite: { enum: [ok, missing, error] }
             google_drive: { enum: [ok, missing, error] }
         error:
           anyOf:
@@ -4741,7 +4743,11 @@ components:
     HostBackupDiskRestore:
       type: object
       additionalProperties: true
-      description: 'Obiekt z restore-test.sh. API używa status, time_utc i opcjonalnego message. Reszta pól jest ignorowana.'
+      description: |
+        Ostatni ROZSTRZYGAJĄCY wynik testu odtworzenia (ok albo failed; próba, która nic nie sprawdziła, trafia tylko do `drills[]`).
+        API używa `status` (ok|error), `time_utc`, `message` oraz opcjonalnych pól testu odtworzenia: `outcome` (ok|failed|inconclusive), `failure_class`,
+        `duration_s`, `snapshot_id`, `instance_ref` (8 znaków hex), `source` (`offsite` = czytał z kopii poza urządzeniem), `password_source` (`separate`|`shared`;
+        także w `checks`), `started_utc`, `finished_utc`. Pola dodatkowe nie mają typu: nieprawidłowa wartość staje się null w odpowiedzi, a nie błędem 502.
       properties:
         status: { enum: [ok, error] }
         time_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
@@ -4767,6 +4773,7 @@ components:
               additionalProperties: true
               properties:
                 external_disk: { enum: [ok, error] }
+                offsite: { enum: [ok, error, not_configured] }
                 google_drive: { enum: [ok, error, not_configured] }
         backups:
           type: array
@@ -4810,8 +4817,23 @@ components:
                 mongo: { $ref: '#/components/schemas/HostBackupDiskComponent' }
                 config: { $ref: '#/components/schemas/HostBackupDiskComponent' }
                 local_disk: { $ref: '#/components/schemas/HostBackupDiskComponent' }
+                offsite: { $ref: '#/components/schemas/HostBackupDiskComponent' }
                 google_drive: { $ref: '#/components/schemas/HostBackupDiskComponent' }
                 restore_test: { $ref: '#/components/schemas/HostBackupDiskComponent' }
+        offsite:
+          description: |
+            Szczegóły kopii poza urządzeniem (obiekt): `kind` (`rclone`|`s3`), `label`, `snapshots`, `last_attempt_utc`, `last_duration_s`,
+            `quota_used_bytes` (total - free), `quota_total_bytes`, `quota_trashed_bytes`, `repo_bytes`, `failure_class` (zamknięte słowo, np. `auth_expired`),
+            `retention` (`ok`|`error`). Celowo bez typu: zły kształt albo wartość nie może odrzucić całego manifestu (502), API normalizuje pole i
+            pomija to, czego nie rozumie. `google_drive` w `components`, `storage` i `targets` to stara nazwa `offsite`: API czyta `offsite`, a gdy go brak, `google_drive`.
+        runs:
+          description: |
+            Tablica przebiegów kopii (najnowszy na końcu, do 14): `{ kind, started_utc, finished_utc, status ok|partial|error, offsite ok|error|disabled }`.
+            Wpis opisuje noc i nie jest zmieniany przez późniejsze dosłanie. Wejście do alertu `offsite_partial_2n`. Celowo bez typu (jak `offsite`).
+        drills:
+          description: |
+            Tablica prób testu odtworzenia (najnowsza na końcu, do 14): `{ started_utc, finished_utc, outcome ok|failed|inconclusive, failure_class, duration_s, source, password_source }`.
+            Wejście do alertu `restore_drill_inconclusive` i do `last_restore_test.last_attempt` w panelu. Celowo bez typu (jak `offsite`).
     HostBackupDiskComponent:
       type: object
       additionalProperties: true
@@ -4829,10 +4851,10 @@ components:
       required: [name, status, error]
       description: Cel w odpowiedzi panelu (z obiektu targets w pliku).
       properties:
-        name: { enum: [external_disk, google_drive] }
+        name: { enum: [external_disk, offsite] }
         status:
           enum: [ok, error, missing, unverified]
-          description: '`unverified` = `google_drive: missing` przy `storage.google_drive=not_configured`. Nie jest błędem i nie jest `ok`. `stale` liczy wyłącznie cel `ok` w pliku.'
+          description: '`unverified` = `offsite: missing` przy `storage.offsite=not_configured`. Nie jest błędem i nie jest `ok`. `stale` liczy wyłącznie cel `ok` w pliku.'
         error: { $ref: '#/components/schemas/HostBackupError' }
     HostBackup:
       type: object
@@ -4865,11 +4887,28 @@ components:
             - { type: 'null' }
             - { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
         requested_at: { $ref: '#/components/schemas/HostBackupTime' }
+    HostBackupRestoreAttempt:
+      type: object
+      additionalProperties: false
+      required: [finished_utc, outcome, failure_class]
+      description: Ostatnia próba testu odtworzenia z `drills[]` (także `inconclusive`).
+      properties:
+        finished_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        outcome: { enum: [ok, failed, inconclusive] }
+        failure_class: { $ref: '#/components/schemas/HostBackupFailureClass' }
+    HostBackupFailureClass:
+      description: 'Zamknięte słowo klasy błędu (małe litery, cyfry, podkreślenie; np. `auth_expired`, `quota_exceeded`, `count_mismatch`) albo null. UI tłumaczy znane klasy, nieznane pokazuje ogólnie.'
+      anyOf:
+        - { type: 'null' }
+        - { type: string, pattern: '^[a-z0-9_]{1,40}$' }
     HostBackupRestoreTest:
       type: object
       additionalProperties: false
-      required: [at, ok, detail]
-      description: 'Z pliku: null → wszystko null. Obiekt → at=time_utc, ok=(status==ok), detail=message (obcięte, bez ścieżek).'
+      required: [at, ok, detail, outcome, failure_class, duration_s, snapshot, instance_ref, source, password_source, started_utc, finished_utc, last_attempt]
+      description: |
+        Z pliku: null → wszystko null. Obiekt → at=time_utc, ok=(status==ok), detail=message (obcięte, bez ścieżek), a pola testu odtworzenia, gdy plik je ma.
+        To ostatni rozstrzygający wynik; `last_attempt` to ostatnia próba z `drills[]` (może być `inconclusive`). `ok` jest null, gdy `outcome` to `inconclusive`.
+        `source` = `offsite`, gdy test czytał z kopii poza urządzeniem (tylko wtedy liczy się do gotowości). `password_source` = `shared`, gdy test użył hasła kopii zamiast osobnego pliku.
       properties:
         at: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
         ok:
@@ -4877,6 +4916,37 @@ components:
             - { type: 'null' }
             - { type: boolean }
         detail: { $ref: '#/components/schemas/HostBackupError' }
+        outcome:
+          anyOf:
+            - { type: 'null' }
+            - { enum: [ok, failed, inconclusive] }
+        failure_class: { $ref: '#/components/schemas/HostBackupFailureClass' }
+        duration_s:
+          anyOf:
+            - { type: 'null' }
+            - { type: integer, minimum: 0 }
+        snapshot:
+          anyOf:
+            - { type: 'null' }
+            - { type: string, pattern: '^[0-9a-f]{8}$' }
+        instance_ref:
+          anyOf:
+            - { type: 'null' }
+            - { type: string, pattern: '^[0-9a-f]{8}$' }
+        source:
+          anyOf:
+            - { type: 'null' }
+            - { type: string, pattern: '^[a-z0-9_]{1,40}$' }
+        password_source:
+          anyOf:
+            - { type: 'null' }
+            - { enum: [separate, shared] }
+        started_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        finished_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        last_attempt:
+          anyOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/HostBackupRestoreAttempt' }
     HostBackupPanelLastRun:
       type: object
       additionalProperties: false
@@ -4917,14 +4987,14 @@ components:
       additionalProperties: false
       properties:
         external_disk: { enum: [ok, error] }
-        google_drive: { enum: [ok, error, not_configured] }
+        offsite: { enum: [ok, error, not_configured] }
     HostBackupComponent:
       type: object
       additionalProperties: false
       required: [code, status, last_ok_utc, detail]
       description: Element kopii w odpowiedzi panelu. `unknown` = stary manifest bez tego klucza albo nieznany status.
       properties:
-        code: { enum: [postgres, mongo, config, local_disk, google_drive, restore_test] }
+        code: { enum: [postgres, mongo, config, local_disk, offsite, restore_test] }
         status: { enum: [ok, error, disabled, never_run, unknown] }
         last_ok_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
         detail: { $ref: '#/components/schemas/HostBackupError' }
@@ -4953,11 +5023,14 @@ components:
             - offsite_failed
             - offsite_unknown
             - offsite_stale
+            - offsite_auth_expired
+            - offsite_quota
             - restore_test_never_run
             - restore_test_failed
             - restore_test_unknown
             - restore_test_disabled
             - restore_test_stale
+            - restore_test_not_offsite
         message: { type: string, minLength: 1 }
     HostBackupDisasterRecovery:
       type: object
@@ -4965,8 +5038,8 @@ components:
       required: [ready, missing]
       description: |
         Liczone po stronie serwera. `ready` jest true tylko gdy Postgres, Mongo i config mają status `ok`,
-        `google_drive` jest `ok` i `last_ok_utc` nie jest starsze niż 26 h, a `restore_test` jest `ok` i nie starsze niż 8 dni.
-        Równe 26 h i równe 8 dni jeszcze są świeże. `local_disk` nie blokuje `ready`.
+        `offsite` jest `ok` i `last_ok_utc` nie jest starsze niż 26 h (i kwota poniżej 95%), a `restore_test` jest `ok`, nie starsze niż 8 dni i `last_restore_test.source` to `offsite`.
+        Równe 26 h i równe 8 dni jeszcze są świeże. `local_disk` nie blokuje `ready`. Wpis testu bez `source` nie liczy się (kod `restore_test_not_offsite`).
       properties:
         ready: { type: boolean }
         missing:
@@ -4975,7 +5048,7 @@ components:
     HostBackupPanel:
       type: object
       additionalProperties: false
-      required: [configured, updated_at, stale, last_restore_test, backups, pending_requests, last_run, last_request, storage, components, disasterRecovery]
+      required: [configured, updated_at, stale, last_restore_test, backups, pending_requests, last_run, last_request, storage, components, disasterRecovery, offsite, alerts]
       properties:
         configured: { type: boolean, enum: [true] }
         updated_at: { $ref: '#/components/schemas/HostBackupTimeOrNull', description: '`generated_at` z pliku. null = szkielet przed pierwszym przebiegiem.' }
@@ -5008,9 +5081,92 @@ components:
           type: array
           minItems: 6
           maxItems: 6
-          description: Zawsze sześć elementów, w kolejności postgres, mongo, config, local_disk, google_drive, restore_test.
+          description: Zawsze sześć elementów, w kolejności postgres, mongo, config, local_disk, offsite, restore_test.
           items: { $ref: '#/components/schemas/HostBackupComponent' }
         disasterRecovery: { $ref: '#/components/schemas/HostBackupDisasterRecovery' }
+        offsite:
+          anyOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/HostBackupPanelOffsite' }
+        alerts:
+          type: array
+          description: Pozycje „Wymaga uwagi" z manifestu, najpierw `critical` (potem w stałej kolejności kodów). Puste, gdy nic nie wymaga uwagi.
+          items: { $ref: '#/components/schemas/HostBackupAlert' }
+    HostBackupPanelOffsite:
+      type: object
+      additionalProperties: false
+      required: [kind, label, snapshots, last_attempt_utc, last_duration_s, quota_used_bytes, quota_total_bytes, quota_trashed_bytes, repo_bytes, failure_class, retention]
+      description: Szczegóły kopii poza urządzeniem (obiekt `offsite` z manifestu po normalizacji; null, gdy pliku nie ma albo nie jest obiektem). Każde pole null, gdy kontener go nie podał.
+      properties:
+        kind:
+          anyOf:
+            - { type: 'null' }
+            - { enum: [rclone, s3] }
+        label:
+          anyOf:
+            - { type: 'null' }
+            - { type: string, minLength: 1, maxLength: 60 }
+        snapshots:
+          anyOf:
+            - { type: 'null' }
+            - { type: integer, minimum: 0 }
+        last_attempt_utc: { $ref: '#/components/schemas/HostBackupTimeOrNull' }
+        last_duration_s:
+          anyOf:
+            - { type: 'null' }
+            - { type: integer, minimum: 0 }
+        quota_used_bytes:
+          anyOf:
+            - { type: 'null' }
+            - { type: integer, minimum: 0 }
+          description: 'total - free z `rclone about`: tyle naprawdę zajmuje limit (kosz i inne usługi konta też się liczą).'
+        quota_total_bytes:
+          anyOf:
+            - { type: 'null' }
+            - { type: integer, minimum: 0 }
+        quota_trashed_bytes:
+          anyOf:
+            - { type: 'null' }
+            - { type: integer, minimum: 0 }
+        repo_bytes:
+          anyOf:
+            - { type: 'null' }
+            - { type: integer, minimum: 0 }
+        failure_class: { $ref: '#/components/schemas/HostBackupFailureClass' }
+        retention:
+          anyOf:
+            - { type: 'null' }
+            - { enum: [ok, error] }
+    HostBackupAlert:
+      type: object
+      additionalProperties: false
+      required: [code, severity, title_key, params, href, since_utc]
+      description: |
+        Pozycja listy „Wymaga uwagi" wyliczona z manifestu. `params` ma tylko liczby i zamknięte słowa (nigdy tekstu błędu, ścieżki, nazwy ani adresu); UI je formatuje.
+        Kody: `backup_stale`, `no_offsite_26h`, `offsite_auth_expired`, `restore_drill_failed` (zawsze `critical`), `offsite_quota` (`warning` powyżej 80%, `critical` od 95% albo gdy wysyłanie trafiło w limit),
+        `offsite_partial_2n`, `offsite_repo_large`, `restore_drill_stale`, `restore_drill_inconclusive` (`warning`).
+      properties:
+        code:
+          enum:
+            - backup_stale
+            - no_offsite_26h
+            - offsite_auth_expired
+            - restore_drill_failed
+            - offsite_quota
+            - offsite_partial_2n
+            - offsite_repo_large
+            - restore_drill_stale
+            - restore_drill_inconclusive
+        severity: { enum: [critical, warning] }
+        title_key: { type: string, pattern: '^host_backup\.alert\.[a-z0-9_]+$', description: 'Klucz tłumaczenia `host_backup.alert.<code>`.' }
+        params:
+          type: object
+          additionalProperties:
+            anyOf:
+              - { type: number }
+              - { type: string }
+        href: { type: string, enum: ['/admin/backups'] }
+        since_utc: { $ref: '#/components/schemas/HostBackupTime', description: 'Od kiedy trwa stan, o ile manifest to mówi; w przeciwnym razie czas wyliczenia.' }
 
     # ---- Pierwsze kroki (lista startowa konta) ----
     OnboardingStep:
