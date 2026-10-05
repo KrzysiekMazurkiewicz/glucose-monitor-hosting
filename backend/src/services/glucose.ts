@@ -1,12 +1,15 @@
+import { createHash } from 'node:crypto';
 import { DEFAULT_BRAND } from '../config.js';
 import type { Ctx } from '../ctx.js';
 import { MGDL_PER_MMOL } from '../domain/glucose-units.js';
 
 /*
- * Glukoza dla panelu klienta („Dziś”, „Start”). Orchestrator co tick pobiera z Nightscouta każdej działającej instancji
- * ostatnie 24 h odczytów, wpisy (posiłki, insulina, ruch, notatki) i najnowszy devicestatus (pętla, baterie);
- * co 30 min także 14 dni odczytów na statystyki i wiek sensora / wkłucia. Wynik (skrót) trafia do glucose_snapshots.
- * API tylko czyta skrót – nie ma trasy do instancji. Funkcje build* są czyste (testy jednostkowe).
+ * Glukoza dla panelu klienta („Dziś”, „Start”). Orchestrator co tick ma dla każdej działającej instancji skrót ostatnich 24 h
+ * odczytów i wpisów (posiłki, insulina, ruch, notatki) oraz najnowszy devicestatus (pętla, baterie); co 30 min także 14 dni
+ * odczytów na statystyki i wiek sensora / wkłucia. Odczyty i wpisy pobiera przyrostowo (tylko nowsze niż ostatni znany, scalone
+ * z poprzednim skrótem), a pełne okno 24 h raz na godzinę i zawsze, gdy coś budzi wątpliwość – patrz „Pobieranie przyrostowe”.
+ * Wynik (skrót) trafia do glucose_snapshots. API tylko czyta skrót – nie ma trasy do instancji. Funkcje build*, merge*,
+ * increment* i trimWindow są czyste (testy jednostkowe).
  */
 
 export type Direction = 'DoubleUp' | 'SingleUp' | 'FortyFiveUp' | 'Flat' | 'FortyFiveDown' | 'SingleDown' | 'DoubleDown' | null;
@@ -284,6 +287,233 @@ export function buildStats(readings: Reading[], from: number, to: number, timeZo
   };
 }
 
+// ------------------------------------------------------------------------------------------------ pobieranie przyrostowe (czyste)
+
+/*
+ * Pobieranie przyrostowe. Zamiast pełnego okna 24 h (do 400 odczytów i 300 wpisów co tick) orchestrator pyta Nightscouta tylko
+ * o dokumenty od granicy `from` (`find[date][$gte]=from` / `find[created_at][$gte]=from`) i scala je z listami poprzedniej migawki.
+ * Migawka po scaleniu jest taka sama jak po pełnym pobraniu tych samych danych (ten sam kształt i treść glucose_snapshots.data) –
+ * panel, API, archiwum i silnik alarmów (alerts.ts) niczego nie rozróżniają. Funkcje niżej są czyste: dostają poprzednie listy
+ * i surowe dokumenty, oddają listy albo powód, dla którego trzeba pełnego okna – to samo może zasilać inne źródło nowych
+ * dokumentów (np. change streams Mongo).
+ *
+ * Model: odpowiedź na `$gte from` jest pełną prawdą o przedziale [from, ∞) – wszystko z poprzedniej migawki od `from` w górę
+ * zastępują świeże dokumenty, starsze zostaje. `$gte`, nie `$gt`: dokument z tą samą milisekundą co ostatni znany (drugie źródło,
+ * drugi wpis tej samej chwili, poprawiona wartość) przychodzi razem z granicznym i nie ginie, a graniczny wraca jeszcze raz
+ * i zastępuje swoją starą kopię – bez duplikatów. Graniczny MUSI wrócić bez zmian; jeśli nie wrócił albo jest inny (usunięty,
+ * poprawiony), to sygnał zmian w Nightscoucie i tick bierze pełne okno.
+ *
+ * Granica = czas najnowszego znanego dokumentu z migawki (nie czas poprzedniego pobrania), więc dokumenty dosłane z opóźnieniem,
+ * ale nowsze niż ostatni znany (telefon bez zasięgu wysyła zaległe odczyty), są łapane od razu.
+ *
+ * Czego pobranie przyrostowe NIE widzi – łapie to pełne okno raz na godzinę (FULL_EVERY_MS):
+ * - odczytów wstecznych: Libre / xDrip / nightscout-connect dosyłają paczki z `date` starszym niż ostatni znany odczyt (uzupełnianie
+ *   luk). Nightscout API v1 nie ma indeksowanego pola z czasem zapisu na serwerze: entries indeksuje date, type, sgv, mbg, sysTime,
+ *   dateString (wszystkie z czasu urządzenia; sysTime = dateString / date, upsert po sysTime + type), treatments – created_at
+ *   (czas zdarzenia). `_id` (ObjectId z sekundą wstawienia) jest indeksowany, ale `find[_id][$gt]` zamienia na ObjectId dopiero
+ *   Nightscout 15.0.8 – starszy po cichu zwraca pustą listę (nowe odczyty byłyby niewidoczne = przegapiony alarm), a upsert
+ *   istniejącego odczytu i `_id` nadane przez klienta nie zmieniają się. Dlatego go nie używamy;
+ * - zmian i usunięć starszych wpisów (Careportal, edycja w aplikacji) i odczytów.
+ */
+
+/** pełne okno 24 h: te same limity co przed pobieraniem przyrostowym */
+const FULL_ENTRIES_COUNT = 400;
+const FULL_TREATMENTS_COUNT = 300;
+/** pobranie przyrostowe: tyle dokumentów albo więcej ⇒ mogło ich być więcej (luka) ⇒ pełne okno */
+export const INCREMENTAL_ENTRIES_COUNT = 60;
+export const INCREMENTAL_TREATMENTS_COUNT = 100;
+/** pełne okno co najmniej raz na godzinę per instancja (odczyty wsteczne, edycje i usunięcia) */
+export const FULL_EVERY_MS = 3_600_000;
+
+/** czas dokumentu entries tak, jak liczy go buildReadings */
+export function entryTime(doc: unknown): number | null {
+  if (!doc || typeof doc !== 'object') return null;
+  const e = doc as Record<string, unknown>;
+  return time(e.date) ?? time(e.dateString);
+}
+
+/** czas dokumentu treatments tak, jak liczą go buildTreatments i buildTempBasals */
+export function treatmentTime(doc: unknown): number | null {
+  if (!doc || typeof doc !== 'object') return null;
+  const r = doc as Record<string, unknown>;
+  return time(r.created_at) ?? time(r.date) ?? time(r.mills);
+}
+
+/** listy migawki zależne od okna 24 h (pętla, sprzęt i statystyki liczą się co tick od nowa albo osobno) */
+export interface WindowLists { readings: Reading[]; treatments: Treatment[]; tempBasals: TempBasal[] }
+
+const TREATMENT_KINDS = new Set(['meal', 'insulin', 'activity', 'note']);
+const TREATMENT_KEYS = new Set(['at', 'kind', 'carbs', 'insulin', 'minutes', 'text']);
+const TEMP_BASAL_KEYS = new Set(['at', 'rate', 'minutes']);
+const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+/**
+ * Listy okna z zapisanej migawki (jsonb) albo null, gdy nie da się ich bezpiecznie odczytać: brak listy, inny kształt, nieznane
+ * pole, wartość, której build* nie wytworzyłby, czasy nie rosną. null ⇒ pełne pobranie. Obiekty składane od nowa w kolejności
+ * pól z build* (jsonb przestawia klucze), więc dalej są nie do odróżnienia od świeżo zbudowanych.
+ */
+export function readWindowLists(data: unknown): WindowLists | null {
+  if (!data || typeof data !== 'object') return null;
+  const d = data as Record<string, unknown>;
+  if (!Array.isArray(d.readings) || !Array.isArray(d.treatments) || !Array.isArray(d.tempBasals)) return null;
+  const readings: Reading[] = [];
+  for (const r of d.readings) {
+    if (!Array.isArray(r) || r.length !== 3) return null;
+    const [t, v, dir] = r as unknown[];
+    if (!finite(t) || !Number.isInteger(v) || (v as number) < 20 || (v as number) > 600) return null;
+    if (dir !== null && !(typeof dir === 'string' && DIRECTIONS.has(dir))) return null;
+    if (readings.length && t <= readings.at(-1)![0]) return null;
+    readings.push([t, v as number, dir as Direction]);
+  }
+  const treatments: Treatment[] = [];
+  for (const x of d.treatments) {
+    if (!x || typeof x !== 'object' || Array.isArray(x)) return null;
+    const o = x as Record<string, unknown>;
+    if (Object.keys(o).some((k) => !TREATMENT_KEYS.has(k)) || !finite(o.at) || typeof o.kind !== 'string' || !TREATMENT_KINDS.has(o.kind)) return null;
+    if ((o.carbs !== undefined && !finite(o.carbs)) || (o.insulin !== undefined && !finite(o.insulin)) || (o.minutes !== undefined && !finite(o.minutes)) || (o.text !== undefined && typeof o.text !== 'string')) return null;
+    if (treatments.length && o.at < treatments.at(-1)!.at) return null;
+    treatments.push({
+      at: o.at, kind: o.kind as Treatment['kind'],
+      ...(o.carbs !== undefined ? { carbs: o.carbs as number } : {}),
+      ...(o.insulin !== undefined ? { insulin: o.insulin as number } : {}),
+      ...(o.minutes !== undefined ? { minutes: o.minutes as number } : {}),
+      ...(o.text !== undefined ? { text: o.text as string } : {}),
+    });
+  }
+  const tempBasals: TempBasal[] = [];
+  for (const x of d.tempBasals) {
+    if (!x || typeof x !== 'object' || Array.isArray(x)) return null;
+    const o = x as Record<string, unknown>;
+    if (Object.keys(o).some((k) => !TEMP_BASAL_KEYS.has(k)) || !finite(o.at) || !finite(o.rate) || !finite(o.minutes)) return null;
+    if (tempBasals.length && o.at < tempBasals.at(-1)!.at) return null;
+    tempBasals.push({ at: o.at, rate: o.rate, minutes: o.minutes });
+  }
+  return { readings, treatments, tempBasals };
+}
+
+/** odcisk list okna: pobieranie przyrostowe tylko na migawce identycznej z tą, którą ten proces zapisał (niezależny od kolejności kluczy jsonb) */
+export function windowDigest(l: WindowLists): string {
+  const canonical = [
+    l.readings,
+    l.treatments.map((x) => [x.at, x.kind, x.carbs ?? null, x.insulin ?? null, x.minutes ?? null, x.text ?? null]),
+    l.tempBasals.map((x) => [x.at, x.rate, x.minutes]),
+  ];
+  return createHash('sha1').update(JSON.stringify(canonical)).digest('hex');
+}
+
+/**
+ * Granica pobrania przyrostowego: czas najnowszego znanego dokumentu (`newest`, null = lista pusta), ale nie później niż poprzednie
+ * udane pobranie (`fetchedAt`) – dokument z datą w przyszłości (zły zegar telefonu, preBolus) nie może zasłonić nowych dokumentów
+ * z „teraz” – i nie wcześniej niż początek okna (`since`).
+ */
+export function incrementalFrom(newest: number | null, fetchedAt: number, since: number): number {
+  return Math.max(since, Math.min(newest ?? since, fetchedAt));
+}
+
+/**
+ * Odczyty poprzedniej migawki + świeże → jedna lista rosnąco, bez duplikatów czasu (świeży wygrywa). `from` = świeże są pełną
+ * prawdą o [from, ∞): poprzednie od `from` w górę odpadają (usunięte w Nightscoucie nie zostają). Bez `from` – dopisanie / podmiana
+ * pojedynczych odczytów (np. zdarzenie change streamu). Okna nie przycina – to robi trimWindow.
+ */
+export function mergeReadings(prev: Reading[], fresh: Reading[], o: { from?: number } = {}): Reading[] {
+  const byTime = new Map<number, Reading>();
+  for (const r of prev) if (o.from === undefined || r[0] < o.from) byTime.set(r[0], r);
+  for (const r of fresh) byTime.set(r[0], r);
+  return [...byTime.values()].sort((a, b) => a[0] - b[0]);
+}
+
+/**
+ * Znaczniki wpisów poprzedniej migawki sprzed `from` + świeże z [from, ∞), rosnąco (sortowanie stabilne: znaczniki tej samej chwili
+ * w kolejności z Nightscouta, jak w buildTreatments). Znaczniki nie mają identyfikatora (jeden dokument daje posiłek i insulinę,
+ * dwa dokumenty mogą mieć tę samą chwilę), więc scalanie działa tylko przedziałami – `from` jest wymagane.
+ */
+export function mergeTreatments(prev: Treatment[], fresh: Treatment[], o: { from: number }): Treatment[] {
+  return [...prev.filter((x) => x.at < o.from), ...fresh.filter((x) => x.at >= o.from)].sort((a, b) => a.at - b.at);
+}
+
+/** bazy tymczasowe – jak mergeTreatments (przedziałami od `from`) */
+export function mergeTempBasals(prev: TempBasal[], fresh: TempBasal[], o: { from: number }): TempBasal[] {
+  return [...prev.filter((x) => x.at < o.from), ...fresh.filter((x) => x.at >= o.from)].sort((a, b) => a.at - b.at);
+}
+
+/**
+ * Przycięcie list do okna od `since` dokładnie tak, jak wychodzi z pełnego pobrania: pełne pobiera dokumenty z `date` / `created_at`
+ * >= since, więc odczyty i wpisy od since, a bazy tymczasowe od since (dodatkowo pełne odrzuca bazę, która skończyła się przed since).
+ * Baza zaczęta przed oknem, choć jeszcze trwa, w pełnym pobraniu się nie pojawia – tu też odpada.
+ */
+export function trimWindow(l: WindowLists, since: number): WindowLists {
+  return {
+    readings: l.readings.filter(([t]) => t >= since),
+    treatments: l.treatments.filter((x) => x.at >= since),
+    tempBasals: l.tempBasals.filter((x) => x.at >= since && x.at + x.minutes * 60_000 >= since),
+  };
+}
+
+/**
+ * Wynik pobrania przyrostowego albo powód pełnego okna:
+ * - not_array – odpowiedź nie jest listą (błąd po stronie Nightscouta),
+ * - saturated – przyszło `count` dokumentów lub więcej: mogło być ich więcej (luka między nimi a poprzednią migawką),
+ * - out_of_range – dokument sprzed `from`: Nightscout nie zastosował filtra,
+ * - changed – element poprzedniej migawki z [from, ∞) nie wrócił albo wrócił inny (usunięty / poprawiony w Nightscoucie);
+ *   pełne okno złapie przy okazji starsze zmiany.
+ */
+export type IncrementResult<T> = { ok: true; value: T } | { ok: false; reason: 'not_array' | 'saturated' | 'out_of_range' | 'changed' };
+export type IncrementFailure = Extract<IncrementResult<unknown>, { ok: false }>['reason'];
+
+function rawProblem(raw: unknown, count: number, from: number, timeOf: (d: unknown) => number | null): IncrementFailure | null {
+  if (!Array.isArray(raw)) return 'not_array';
+  if (raw.length >= count) return 'saturated';
+  if (raw.some((d) => { const t = timeOf(d); return t !== null && t < from; })) return 'out_of_range';
+  return null;
+}
+
+/** czy każdy element `need` (z krotnością) jest w `have` – po kluczu */
+function containsAll<T>(have: T[], need: T[], key: (x: T) => string): boolean {
+  const left = new Map<string, number>();
+  for (const x of have) left.set(key(x), (left.get(key(x)) ?? 0) + 1);
+  for (const x of need) {
+    const n = left.get(key(x)) ?? 0;
+    if (n === 0) return false;
+    left.set(key(x), n - 1);
+  }
+  return true;
+}
+const readingKey = (r: Reading) => JSON.stringify(r);
+const treatmentKey = (x: Treatment) => JSON.stringify([x.at, x.kind, x.carbs ?? null, x.insulin ?? null, x.minutes ?? null, x.text ?? null]);
+const tempBasalKey = (x: TempBasal) => JSON.stringify([x.at, x.rate, x.minutes]);
+
+/**
+ * Odczyty po pobraniu przyrostowym entries (`find[date][$gte]=from&count=count`): poprzednie sprzed `from` + świeże, przycięte do
+ * okna od `since` – albo powód pełnego okna (IncrementResult).
+ */
+export function incrementReadings(prev: Reading[], raw: unknown, o: { from: number; since: number; count: number }): IncrementResult<Reading[]> {
+  const problem = rawProblem(raw, o.count, o.from, entryTime);
+  if (problem) return { ok: false, reason: problem };
+  const fresh = buildReadings(raw);
+  if (!containsAll(fresh, prev.filter(([t]) => t >= o.from), readingKey)) return { ok: false, reason: 'changed' };
+  return { ok: true, value: mergeReadings(prev, fresh, { from: o.from }).filter(([t]) => t >= o.since) };
+}
+
+/**
+ * Znaczniki wpisów i bazy tymczasowe po pobraniu przyrostowym treatments (`find[created_at][$gte]=from&count=count`) – jak
+ * incrementReadings. `readTherapy` false ⇒ bazy tymczasowe puste (jak w pełnym pobraniu).
+ */
+export function incrementTreatments(
+  prev: Pick<WindowLists, 'treatments' | 'tempBasals'>, raw: unknown, o: { from: number; since: number; count: number; readTherapy: boolean },
+): IncrementResult<Pick<WindowLists, 'treatments' | 'tempBasals'>> {
+  const problem = rawProblem(raw, o.count, o.from, treatmentTime);
+  if (problem) return { ok: false, reason: problem };
+  const fresh = buildTreatments(raw);
+  const freshTemps = o.readTherapy ? buildTempBasals(raw) : [];
+  const prevTemps = o.readTherapy ? prev.tempBasals : [];
+  if (!containsAll(fresh, prev.treatments.filter((x) => x.at >= o.from), treatmentKey)) return { ok: false, reason: 'changed' };
+  if (!containsAll(freshTemps, prevTemps.filter((x) => x.at >= o.from), tempBasalKey)) return { ok: false, reason: 'changed' };
+  const merged = trimWindow({ readings: [], treatments: mergeTreatments(prev.treatments, fresh, o), tempBasals: mergeTempBasals(prevTemps, freshTemps, o) }, o.since);
+  return { ok: true, value: { treatments: merged.treatments, tempBasals: merged.tempBasals } };
+}
+
+// ------------------------------------------------------------------------------------------------ zadanie orchestratora
+
 const enc = encodeURIComponent;
 const STATS_EVERY_MS = 30 * 60_000;
 /** ile dni archiwum odczytów trzyma (raporty 14 / 30 / 90 dni) */
@@ -291,14 +521,64 @@ export const ARCHIVE_DAYS = 90;
 const TICK_BUDGET_MS = 40_000;
 const CONCURRENCY = 4;
 
-interface PollRow { id: string; subdomain: string; api_secret_enc: string; settings: Record<string, any>; created_at: Date; data: GlucoseSnapshot | null; stats_at: Date | null; backfilled_at: Date | null; read_therapy: boolean }
+interface PollRow {
+  id: string; subdomain: string; api_secret_enc: string; settings: Record<string, any>; created_at: Date; data: GlucoseSnapshot | null;
+  fetched_at: Date | null; error_at: Date | null; stats_at: Date | null; backfilled_at: Date | null; read_therapy: boolean;
+}
+
+/**
+ * Pamięć procesu o tym, co ten orchestrator ostatnio zapisał w migawce instancji – bez nowej kolumny. Pobranie przyrostowe tylko,
+ * gdy migawka w bazie jest DOKŁADNIE tą zapisaną (fetched_at i odcisk list okna), bez błędu po niej, przy tym samym read_therapy,
+ * a pełne okno danego strumienia było mniej niż godzinę temu i nie było „gęste”. Restart procesu = pusta pamięć = pełne okno
+ * przy pierwszym ticku. `dense`: pełne okno przyszło z pełnym limitem (400 odczytów / 300 wpisów na dobę – np. CGM co minutę,
+ * AAPS z SMB) – wtedy pełne pobranie samo jest ucięte do najnowszych N, a scalanie dałoby więcej niż ono; taki strumień zostaje
+ * przy pełnym oknie co tick (jak przed zmianą).
+ */
+interface StreamMemory { fullAt: number; dense: boolean }
+interface PollMemory { writtenAt: number; digest: string; readTherapy: boolean; entries: StreamMemory; treatments: StreamMemory }
+const pollMemory = new Map<string, PollMemory>();
+
+/** zapomina stan pobierania (testy: „restart procesu”; bez argumentu – wszystkie instancje) */
+export function forgetPollMemory(instanceId?: string): void {
+  if (instanceId === undefined) pollMemory.clear();
+  else pollMemory.delete(instanceId);
+}
+
+/** licznik żądań do Nightscoutów w ticku (log `glucose poll: nightscout requests`) */
+interface PollMetrics {
+  full: number; incremental: number; devicestatus: number; stats: number; backfill: number;
+  /** pobrania przyrostowe zamienione w tym samym ticku na pełne okno (dodatkowe żądanie), wg powodu */
+  fallbacks: Partial<Record<IncrementFailure, number>>;
+  /** dokumentów w odpowiedziach (miara ruchu) */
+  docs: number;
+}
+type RequestKind = 'full' | 'incremental' | 'devicestatus' | 'stats' | 'backfill';
+
+/** granice pobrań przyrostowych tej instancji (null = pełne okno) i poprzednie listy, na których scalać */
+function planFetch(row: PollRow, nowMs: number, since: number): { base: WindowLists | null; entriesFrom: number | null; treatmentsFrom: number | null } {
+  const full = { base: null, entriesFrom: null, treatmentsFrom: null };
+  const mem = pollMemory.get(row.id);
+  const fetchedAt = row.fetched_at?.getTime() ?? null;
+  if (!mem || fetchedAt === null || mem.writtenAt !== fetchedAt || nowMs < fetchedAt || mem.readTherapy !== row.read_therapy) return full;
+  // poprzednie pobranie tej instancji skończyło się błędem (także w innym procesie) ⇒ pełne okno
+  if (row.error_at && row.error_at.getTime() >= fetchedAt) return full;
+  const base = readWindowLists(row.data);
+  if (!base || windowDigest(base) !== mem.digest) return full;
+  const fresh = (s: StreamMemory) => !s.dense && nowMs >= s.fullAt && nowMs - s.fullAt < FULL_EVERY_MS;
+  const newestTreatment = Math.max(base.treatments.at(-1)?.at ?? -Infinity, base.tempBasals.at(-1)?.at ?? -Infinity);
+  return {
+    base,
+    entriesFrom: fresh(mem.entries) ? incrementalFrom(base.readings.at(-1)?.[0] ?? null, fetchedAt, since) : null,
+    treatmentsFrom: fresh(mem.treatments) ? incrementalFrom(Number.isFinite(newestTreatment) ? newestTreatment : null, fetchedAt, since) : null,
+  };
+}
 
 /** Zadanie orchestratora: odśwież skróty instancji tego hosta (najdawniej odświeżane najpierw, w budżecie czasu ticku). */
 export async function pollGlucose(ctx: Ctx, opts: { budgetMs?: number } = {}): Promise<{ polled: number; failed: number }> {
   const reader = ctx.nightscout;
   if (!reader) return { polled: 0, failed: 0 };
   const rows = (await ctx.db.query(
-    `SELECT i.id, i.subdomain, i.api_secret_enc, i.settings, i.created_at, g.data, g.stats_at, g.backfilled_at, COALESCE(p.read_therapy, true) AS read_therapy
+    `SELECT i.id, i.subdomain, i.api_secret_enc, i.settings, i.created_at, g.data, g.fetched_at, g.error_at, g.stats_at, g.backfilled_at, COALESCE(p.read_therapy, true) AS read_therapy
        FROM instances i LEFT JOIN glucose_snapshots g ON g.instance_id = i.id LEFT JOIN instance_prefs p ON p.instance_id = i.id
       WHERE i.status = 'running' AND i.host_id = $1 AND i.api_secret_enc IS NOT NULL
       ORDER BY g.fetched_at NULLS FIRST, i.id LIMIT 200`,
@@ -307,6 +587,7 @@ export async function pollGlucose(ctx: Ctx, opts: { budgetMs?: number } = {}): P
   await pruneArchive(ctx);
   const started = Date.now();
   const budget = opts.budgetMs ?? TICK_BUDGET_MS;
+  const m: PollMetrics = { full: 0, incremental: 0, devicestatus: 0, stats: 0, backfill: 0, fallbacks: {}, docs: 0 };
   let polled = 0;
   let failed = 0;
   let next = 0;
@@ -314,10 +595,12 @@ export async function pollGlucose(ctx: Ctx, opts: { budgetMs?: number } = {}): P
     while (next < rows.length && Date.now() - started < budget) {
       const row = rows[next++]!;
       try {
-        await pollOne(ctx, row);
+        await pollOne(ctx, row, m);
         polled++;
       } catch (e) {
         failed++;
+        // następny tick tej instancji: pełne okno (pamięć o zapisanej migawce już nie obowiązuje)
+        pollMemory.delete(row.id);
         await ctx.db.query(
           `INSERT INTO glucose_snapshots(instance_id, error, error_at, updated_at) VALUES ($1,$2,$3,$3)
            ON CONFLICT (instance_id) DO UPDATE SET error=EXCLUDED.error, error_at=EXCLUDED.error_at, updated_at=EXCLUDED.updated_at`,
@@ -327,20 +610,71 @@ export async function pollGlucose(ctx: Ctx, opts: { budgetMs?: number } = {}): P
     }
   };
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, rows.length) }, worker));
+  // pamięć tylko dla instancji odpytywanych na bieżąco (starszy wpis i tak wymusiłby pełne okno)
+  const nowMs = ctx.clock.now().getTime();
+  for (const [id, s] of pollMemory) if (nowMs - s.writtenAt > 2 * FULL_EVERY_MS || s.writtenAt > nowMs) pollMemory.delete(id);
+  // metryka: jedna linia na tick (grep: "glucose poll: nightscout requests"); requests = full + incremental + devicestatus + stats + backfill
+  if (rows.length) {
+    const requests = m.full + m.incremental + m.devicestatus + m.stats + m.backfill;
+    ctx.log.info({ task: 'glucose', instances: rows.length, polled, failed, requests, ...m }, 'glucose poll: nightscout requests');
+  }
   return { polled, failed };
 }
 
-async function pollOne(ctx: Ctx, row: PollRow): Promise<void> {
+async function pollOne(ctx: Ctx, row: PollRow, m: PollMetrics): Promise<void> {
   const now = ctx.clock.now();
   const nowMs = now.getTime();
   const apiSecret = ctx.secretBox.decrypt(row.api_secret_enc, `instances.api_secret:${row.id}`);
-  const ns = (path: string) => ctx.nightscout!.get({ subdomain: row.subdomain, apiSecret }, path);
+  const ns = async (path: string, kind: RequestKind = 'stats') => {
+    m[kind]++;
+    const res = await ctx.nightscout!.get({ subdomain: row.subdomain, apiSecret }, path);
+    if (Array.isArray(res)) m.docs += res.length;
+    return res;
+  };
   const since24 = nowMs - DAY;
+  const plan = planFetch(row, nowMs, since24);
+  const mem = pollMemory.get(row.id);
+  const fullEntries = () => ns(`/api/v1/entries/sgv.json?count=${FULL_ENTRIES_COUNT}&find[date][$gte]=${since24}`, 'full');
+  const fullTreatments = () => ns(`/api/v1/treatments.json?count=${FULL_TREATMENTS_COUNT}&find[created_at][$gte]=${enc(new Date(since24).toISOString())}`, 'full');
   const [entries, treatments, devicestatus] = await Promise.all([
-    ns(`/api/v1/entries/sgv.json?count=400&find[date][$gte]=${since24}`),
-    ns(`/api/v1/treatments.json?count=300&find[created_at][$gte]=${enc(new Date(since24).toISOString())}`),
-    ns('/api/v1/devicestatus.json?count=5'),
+    plan.entriesFrom === null ? fullEntries() : ns(`/api/v1/entries/sgv.json?count=${INCREMENTAL_ENTRIES_COUNT}&find[date][$gte]=${plan.entriesFrom}`, 'incremental'),
+    plan.treatmentsFrom === null ? fullTreatments()
+      : ns(`/api/v1/treatments.json?count=${INCREMENTAL_TREATMENTS_COUNT}&find[created_at][$gte]=${enc(new Date(plan.treatmentsFrom).toISOString())}`, 'incremental'),
+    ns('/api/v1/devicestatus.json?count=5', 'devicestatus'),
   ]);
+  const fallback = (reason: IncrementFailure) => { m.fallbacks[reason] = (m.fallbacks[reason] ?? 0) + 1; };
+
+  // odczyty: scalenie z migawką albo (pierwszy raz, co godzinę, po wątpliwości) pełne okno jak dotąd
+  let readings: Reading[] | null = null;
+  let entriesMem: StreamMemory = mem?.entries ?? { fullAt: nowMs, dense: false };
+  if (plan.base && plan.entriesFrom !== null) {
+    const inc = incrementReadings(plan.base.readings, entries, { from: plan.entriesFrom, since: since24, count: INCREMENTAL_ENTRIES_COUNT });
+    if (inc.ok) readings = inc.value;
+    else fallback(inc.reason);
+  }
+  if (!readings) {
+    const raw = plan.entriesFrom === null ? entries : await fullEntries();
+    readings = buildReadings(raw).filter(([t]) => t >= since24);
+    entriesMem = { fullAt: nowMs, dense: Array.isArray(raw) && raw.length >= FULL_ENTRIES_COUNT };
+  }
+
+  // wpisy i bazy tymczasowe – tak samo
+  let lists: Pick<WindowLists, 'treatments' | 'tempBasals'> | null = null;
+  let treatmentsMem: StreamMemory = mem?.treatments ?? { fullAt: nowMs, dense: false };
+  if (plan.base && plan.treatmentsFrom !== null) {
+    const inc = incrementTreatments(plan.base, treatments, { from: plan.treatmentsFrom, since: since24, count: INCREMENTAL_TREATMENTS_COUNT, readTherapy: row.read_therapy });
+    if (inc.ok) lists = inc.value;
+    else fallback(inc.reason);
+  }
+  if (!lists) {
+    const raw = plan.treatmentsFrom === null ? treatments : await fullTreatments();
+    lists = {
+      treatments: buildTreatments(raw).filter((x) => x.at >= since24),
+      tempBasals: row.read_therapy ? buildTempBasals(raw).filter((x) => x.at + x.minutes * 60_000 >= since24) : [],
+    };
+    treatmentsMem = { fullAt: nowMs, dense: Array.isArray(raw) && raw.length >= FULL_TREATMENTS_COUNT };
+  }
+
   const statsDue = !row.stats_at || nowMs - row.stats_at.getTime() >= STATS_EVERY_MS;
   let stats14 = row.data?.stats14 ?? null;
   let ages: { sensor?: unknown; site?: unknown; insulin?: unknown } = {};
@@ -368,24 +702,25 @@ async function pollOne(ctx: Ctx, row: PollRow): Promise<void> {
     }
   }
   const data: GlucoseSnapshot = {
-    readings: buildReadings(entries).filter(([t]) => t >= since24),
-    treatments: buildTreatments(treatments).filter((x) => x.at >= since24),
+    readings,
+    treatments: lists.treatments,
     loop: buildLoop(devicestatus, nowMs),
     device: buildDevice(devicestatus, ages, row.data?.device ?? null),
     stats14,
-    tempBasals: row.read_therapy ? buildTempBasals(treatments).filter((x) => x.at + x.minutes * 60_000 >= since24) : [],
+    tempBasals: lists.tempBasals,
   };
   // archiwum (raporty, dziennik): odczyty nowsze niż ostatni zapisany, wpisy z 24 h; raz na dobę pełne 90 dni wstecz (luki)
   const lastAt = (await ctx.db.query('SELECT max(at) AS at FROM glucose_readings WHERE instance_id=$1', [row.id])).rows[0]?.at as Date | null;
   await archiveReadings(ctx, row.id, lastAt ? data.readings.filter(([t]) => t > lastAt.getTime()) : data.readings);
   await archiveTreatments(ctx, row.id, data.treatments);
-  if (row.read_therapy) await archiveTempBasals(ctx, row.id, buildTempBasals(treatments).filter((x) => x.at >= since24));
+  // bazy z okna migawki (przy pełnym pobraniu to dokładnie buildTempBasals(odpowiedź) od since24, jak dotąd; przy przyrostowym – te same)
+  if (row.read_therapy) await archiveTempBasals(ctx, row.id, lists.tempBasals.filter((x) => x.at >= since24));
   let backfilled = false;
   if (!row.backfilled_at || nowMs - row.backfilled_at.getTime() >= DAY) {
     const from = Math.max(nowMs - ARCHIVE_DAYS * DAY, row.created_at.getTime());
     const [e90, t90] = await Promise.all([
-      ns(`/api/v1/entries/sgv.json?count=27000&find[date][$gte]=${from}`),
-      ns(`/api/v1/treatments.json?count=5000&find[created_at][$gte]=${enc(new Date(from).toISOString())}`),
+      ns(`/api/v1/entries/sgv.json?count=27000&find[date][$gte]=${from}`, 'backfill'),
+      ns(`/api/v1/treatments.json?count=5000&find[created_at][$gte]=${enc(new Date(from).toISOString())}`, 'backfill'),
     ]);
     await archiveReadings(ctx, row.id, buildReadings(e90).filter(([t]) => t >= from));
     await archiveTreatments(ctx, row.id, buildTreatments(t90).filter((x) => x.at >= from));
@@ -402,6 +737,7 @@ async function pollOne(ctx: Ctx, row: PollRow): Promise<void> {
   if (profile !== undefined) await ctx.db.query('UPDATE glucose_snapshots SET profile=$2, profile_at=$3 WHERE instance_id=$1', [row.id, profile ? JSON.stringify(profile) : null, now]);
   // pętla widziana w ostatnim devicestatus: blokuje zapis węglowodanów i insuliny jako wartości do Nightscouta
   if (data.loop) await ctx.db.query('UPDATE glucose_snapshots SET loop_seen_at=GREATEST(COALESCE(loop_seen_at, $2), $2) WHERE instance_id=$1', [row.id, new Date(data.loop.at)]);
+  pollMemory.set(row.id, { writtenAt: nowMs, digest: windowDigest({ readings, ...lists }), readTherapy: row.read_therapy, entries: entriesMem, treatments: treatmentsMem });
 }
 
 async function archiveTempBasals(ctx: Ctx, instanceId: string, list: TempBasal[]): Promise<void> {
