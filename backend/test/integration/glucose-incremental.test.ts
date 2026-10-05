@@ -123,7 +123,7 @@ describe('glucose: incremental Nightscout fetch (GL1)', () => {
     const mark = ns.calls.length;
     await tick(hh, phone, []);
     expect(callsOf(ns, a!.subdomain, mark)).toEqual([
-      `/api/v1/entries/sgv.json?count=60&find[date][$gte]=${lastReading - ENTRIES_LOOKBACK_MS}`,
+      `/api/v1/entries/sgv.json?count=60&find[date][$gte]=${lastReading - ENTRIES_LOOKBACK_MS - 1}`, // − 1: fractions of a ms (entriesQueryFrom)
       `/api/v1/treatments.json?count=200&find[created_at][$gte]=${encodeURIComponent(iso(lastMarker - TREATMENTS_LOOKBACK_MS))}`,
       '/api/v1/devicestatus.json?count=5',
     ]);
@@ -500,6 +500,32 @@ describe('glucose: incremental Nightscout fetch (GL1)', () => {
     mark = ns.calls.length;
     await tick(hh, phone, [b!.instanceId]);
     expect(kinds(mark)).toEqual(['incremental', 'incremental', 'devicestatus']);
+  });
+
+  it('readings with a fraction of a millisecond in `date` (hotfix P2), exact 5-min cadence: incremental without fallbacks, snapshot and archive = full fetch', async () => {
+    const { hh, ns, people: [a, b] } = await setup(2);
+    const both = [a!.subdomain, b!.subdomain];
+    const lines: Record<string, any>[] = [];
+    hh.ctx.log = { ...hh.ctx.log, info: (obj: any, msg?: string) => { if (msg === 'glucose poll: nightscout requests') lines.push(obj); } };
+    // the uploader sends `date` with a fraction (.6 rounds up, .4 down): the reading 30 min before the newest one sits
+    // right at the incremental boundary, on either side of it after rounding
+    const frac = (t: number) => (Math.floor(t / (5 * MIN)) % 2 ? 0.6 : 0.4);
+    const add = (t: number, v: number) => { for (const s of both) ns.addEntry(s, { sgv: v, date: t + frac(t), direction: 'Flat' }); };
+    const t0 = hh.clock.now().getTime();
+    let t = Math.floor((t0 - DAY) / (5 * MIN)) * 5 * MIN + 5 * MIN;
+    for (; t <= t0 - MIN; t += 5 * MIN) add(t, Math.round(curve(t)));
+    await tick(hh, null, [b!.instanceId], 0);
+    const mark = ns.calls.length;
+    for (let m = 1; m <= 30; m++) {
+      const now = hh.clock.now().getTime() + MIN;
+      for (; t <= now - 20_000; t += 5 * MIN) add(t, Math.round(curve(t)));
+      expect((await tick(hh, null, [b!.instanceId])).failed).toBe(0);
+      expect(await snapshot(hh, a!.instanceId), `minute ${m}`).toEqual(await snapshot(hh, b!.instanceId));
+      expect(await archive(hh, a!.instanceId), `minute ${m}`).toEqual(await archive(hh, b!.instanceId));
+    }
+    const kinds = callsOf(ns, a!.subdomain, mark).map(kindOf).filter((k) => k !== 'other');
+    expect(kinds).toEqual(Array.from({ length: 30 }, () => ['incremental', 'incremental', 'devicestatus']).flat());
+    expect(lines.slice(1).map((l) => l.fallbacks)).toEqual(Array.from({ length: 30 }, () => ({})));
   });
 
   it('a reading dated in the future (phone clock ahead) does not hide the next readings', async () => {

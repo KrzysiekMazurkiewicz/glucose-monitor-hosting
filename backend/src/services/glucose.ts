@@ -36,8 +36,12 @@ export interface GlucoseSnapshot {
 const DAY = 86_400_000;
 const DIRECTIONS = new Set(['DoubleUp', 'SingleUp', 'FortyFiveUp', 'Flat', 'FortyFiveDown', 'SingleDown', 'DoubleDown']);
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+/**
+ * czas w ms jako liczba całkowita: Nightscout zapisuje `date` tak, jak przysłał uploader, także z ułamkiem milisekundy, a archiwa rzutują czas
+ * na bigint (ułamek = błąd zapisu w każdym ticku przez 24 h: zamrożona migawka, fałszywy „brak danych”, nieoceniane niskie cukry)
+ */
 const time = (v: unknown): number | null => {
-  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'number' && Number.isFinite(v)) return Math.round(v);
   if (typeof v === 'string') {
     const t = Date.parse(v);
     return Number.isFinite(t) ? t : null;
@@ -559,17 +563,27 @@ const treatmentKey = (x: Treatment) => JSON.stringify([x.at, x.kind, x.carbs ?? 
 const tempBasalKey = (x: TempBasal) => JSON.stringify([x.at, x.rate, x.minutes]);
 
 /**
- * Odczyty po pobraniu przyrostowym entries (`find[date][$gte]=from&count=count`): poprzednie sprzed `from` + świeże, przycięte do
- * okna od `since` – albo powód pełnego okna (IncrementResult). `limit` = limit pełnego pobrania: więcej odczytów ⇒ over_limit.
+ * Granica w zapytaniu o odczyty: `from − 1`. Nightscout trzyma `date` tak, jak przysłał uploader (także z ułamkiem ms), a time()
+ * zaokrągla do całej ms – odczyt z `date` = from − 0,4 ma w migawce czas `from`, ale `$gte from` by go nie zwrócił (kontrola
+ * `changed` ⇒ pełne okno w każdym ticku). Nightscout obcina wartość z zapytania do liczby całkowitej (parseInt), więc pół ms
+ * niżej się nie da; `from − 1` łapie wszystko, co po zaokrągleniu ma czas >= from, a dokumenty z czasem from − 1 incrementReadings
+ * pomija (należą do przedziału poprzedniej migawki).
+ */
+export const entriesQueryFrom = (from: number): number => from - 1;
+
+/**
+ * Odczyty po pobraniu przyrostowym entries (`find[date][$gte]=entriesQueryFrom(from)&count=count`): poprzednie sprzed `from` + świeże
+ * od `from`, przycięte do okna od `since` – albo powód pełnego okna (IncrementResult). `limit` = limit pełnego pobrania: więcej
+ * odczytów ⇒ over_limit.
  * Nie przycinamy do najnowszych `limit`: pełne pobranie bierze najnowsze `limit` DOKUMENTÓW, a nie każdy dokument daje odczyt
  * (wartość spoza 20–600, ta sama milisekunda), więc tylko ono daje pewnie tę samą listę; potem strumień i tak jest „gęsty”.
  * Zostaje luka: strumień z dokumentami bez odczytu, który między pełnymi oknami przekroczy 400 dokumentów na dobę, mając
  * najwyżej 400 odczytów – do pełnego okna co godzinę może mieć na lewym brzegu wykresu odczyty, których pełne już nie odda.
  */
 export function incrementReadings(prev: Reading[], raw: unknown, o: { from: number; since: number; count: number; limit?: number }): IncrementResult<Reading[]> {
-  const problem = rawProblem(raw, o.count, o.from, entryTime);
+  const problem = rawProblem(raw, o.count, entriesQueryFrom(o.from), entryTime);
   if (problem) return { ok: false, reason: problem };
-  const fresh = buildReadings(raw);
+  const fresh = buildReadings(raw).filter(([t]) => t >= o.from);
   if (!containsAll(fresh, prev.filter(([t]) => t >= o.from), readingKey)) return { ok: false, reason: 'changed' };
   const value = mergeReadings(prev, fresh, { from: o.from }).filter(([t]) => t >= o.since);
   if (o.limit !== undefined && value.length > o.limit) return { ok: false, reason: 'over_limit' };
@@ -737,7 +751,7 @@ async function pollOne(ctx: Ctx, row: PollRow, m: PollMetrics): Promise<void> {
   const fullEntries = () => ns(`/api/v1/entries/sgv.json?count=${FULL_ENTRIES_COUNT}&find[date][$gte]=${since24}`, 'full');
   const fullTreatments = () => ns(`/api/v1/treatments.json?count=${FULL_TREATMENTS_COUNT}&find[created_at][$gte]=${enc(new Date(since24).toISOString())}`, 'full');
   const [entries, treatments, devicestatus] = await Promise.all([
-    plan.entriesFrom === null ? fullEntries() : ns(`/api/v1/entries/sgv.json?count=${INCREMENTAL_ENTRIES_COUNT}&find[date][$gte]=${plan.entriesFrom}`, 'incremental'),
+    plan.entriesFrom === null ? fullEntries() : ns(`/api/v1/entries/sgv.json?count=${INCREMENTAL_ENTRIES_COUNT}&find[date][$gte]=${entriesQueryFrom(plan.entriesFrom)}`, 'incremental'),
     plan.treatmentsFrom === null ? fullTreatments()
       : ns(`/api/v1/treatments.json?count=${INCREMENTAL_TREATMENTS_COUNT}&find[created_at][$gte]=${enc(new Date(plan.treatmentsFrom).toISOString())}`, 'incremental'),
     ns('/api/v1/devicestatus.json?count=5', 'devicestatus'),

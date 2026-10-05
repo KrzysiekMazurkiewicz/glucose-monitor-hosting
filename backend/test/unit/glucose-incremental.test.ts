@@ -110,6 +110,11 @@ describe('incremental glucose fetch: pure merge functions', () => {
     // the newest known reading was deleted or corrected in Nightscout
     expect(incrementReadings(prev, [sgv(T0, 104)], o)).toEqual({ ok: false, reason: 'changed' });
     expect(incrementReadings(prev, [sgv(T0, 104), sgv(T0 - 5 * MIN, 103)], o)).toEqual({ ok: false, reason: 'changed' });
+    // a document 1 ms below the boundary (the query asks for `from − 1` because of fractions of a ms) is not out of range and is ignored
+    expect(incrementReadings(prev, [sgv(T0, 104), sgv(T0 - 5 * MIN, 102), sgv(T0 - 5 * MIN - 1, 99)], { ...o, count: 10 })).toEqual({ ok: true, value: [[T0 - 10 * MIN, 100, 'Flat'], [T0 - 5 * MIN, 102, 'Flat'], [T0, 104, 'Flat']] });
+    expect(incrementReadings(prev, [sgv(T0, 104), sgv(T0 - 5 * MIN, 102), sgv(T0 - 5 * MIN - 2, 99)], { ...o, count: 10 })).toEqual({ ok: false, reason: 'out_of_range' });
+    // a fraction of a ms: 0.4 below the boundary rounds onto it and must count as the known reading
+    expect(incrementReadings(prev, [sgv(T0, 104), { ...sgv(T0 - 5 * MIN, 102), date: T0 - 5 * MIN - 0.4 }], o)).toMatchObject({ ok: true });
     // more readings in the window than the full fetch would return (it takes the newest N documents): the full fetch decides
     expect(incrementReadings(prev, [sgv(T0, 104), sgv(T0 - 5 * MIN, 102)], { ...o, limit: 2 })).toEqual({ ok: false, reason: 'over_limit' });
     expect(incrementReadings(prev, [sgv(T0, 104), sgv(T0 - 5 * MIN, 102)], { ...o, limit: 3 })).toMatchObject({ ok: true });
