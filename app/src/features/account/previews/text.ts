@@ -79,13 +79,6 @@ const pl = {
     questions: ['Czy zmienić przelicznik na śniadanie?', 'Jak postępować przy WF dwa razy w tygodniu?'],
     addQuestion: '+ Dodaj pytanie',
   },
-  meds: {
-    title: 'Leki i pomiary',
-    add: '+ Dodaj pomiar',
-    medsH: 'Leki dziś',
-    meds: [['Metformina 1000 mg', 'Rano · przyjęte o 8:05', 'Przypomnienie 8:00', '1'], ['Metformina 1000 mg', 'Wieczorem', 'Przypomnienie 20:00', '0']],
-    mark: 'Oznacz jako przyjęte',
-    tiles: [['Waga', '72,4 kg', '−0,8 kg w miesiąc'], ['Ciśnienie', '132/84', 'Dziś rano'], ['HbA1c z laboratorium', '7,6%', '3 lip 2026 · GMI teraz 7,5%']],
   },
   modes: {
     title: 'Tryby',
@@ -175,13 +168,6 @@ const en: PreviewText = {
     questions: ['Should the breakfast ratio change?', 'What to do with PE twice a week?'],
     addQuestion: '+ Add a question',
   },
-  meds: {
-    title: 'Medication & readings',
-    add: '+ Add a reading',
-    medsH: 'Medication today',
-    meds: [['Metformin 1000 mg', 'Morning · taken at 8:05', 'Reminder 8:00', '1'], ['Metformin 1000 mg', 'Evening', 'Reminder 20:00', '0']],
-    mark: 'Mark as taken',
-    tiles: [['Weight', '72.4 kg', '−0.8 kg this month'], ['Blood pressure', '132/84', 'This morning'], ['Lab HbA1c', '7.6%', '3 Jul 2026 · GMI now 7.5%']],
   },
   modes: {
     title: 'Modes',
@@ -269,13 +255,6 @@ const de: PreviewText = {
     questions: ['Soll der Faktor zum Frühstück geändert werden?', 'Was tun bei Sport zweimal pro Woche?'],
     addQuestion: '+ Frage hinzufügen',
   },
-  meds: {
-    title: 'Medikamente & Werte',
-    add: '+ Wert hinzufügen',
-    medsH: 'Medikamente heute',
-    meds: [['Metformin 1000 mg', 'Morgens · genommen um 8:05', 'Erinnerung 8:00', '1'], ['Metformin 1000 mg', 'Abends', 'Erinnerung 20:00', '0']],
-    mark: 'Als genommen markieren',
-    tiles: [['Gewicht', '72,4 kg', '−0,8 kg im Monat'], ['Blutdruck', '132/84', 'Heute morgen'], ['HbA1c (Labor)', '7,6 %', '3. Juli 2026 · GMI jetzt 7,5 %']],
   },
   modes: {
     title: 'Modi',

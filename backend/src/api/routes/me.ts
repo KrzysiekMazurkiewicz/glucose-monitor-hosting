@@ -8,6 +8,10 @@ import { listMealCards, mealCardsQuery,
   addQuestion, createEntry, deleteEntry, deleteQuestion, exportCsv, getReport, journalBody, journalPatch, journalQuery, listJournal, questionBody, questionPatch,
   reportQuery, setQuestionDone, updateEntry,
 } from '../../services/journal.js';
+import {
+  createIntake, createMedication, createReading, deleteIntake, deleteMedication, deleteReading, exportMedsCsv, getMedsView, intakeBody, intakePatch, medicationBody, medicationPatch,
+  medsExportQuery, medsViewQuery, readingBody, readingPatch, updateIntake, updateMedication, updateReading,
+} from '../../services/meds.js';
 import { checkDataSource, dataSourceBody, listDataSources, setDataSource, uploaderConfig } from '../../services/data-sources.js';
 import { addDelivery, deliveryBody, listGear, reminderBody, setSupplyItem, setSupplyReminder, supplyItemBody } from '../../services/supplies.js';
 import { alertsBody, createTelegramLink, deleteRecipient, getAlerts, recipientPatch, sendTest, updateAlerts, updateRecipient } from '../../services/alerts.js';
@@ -144,6 +148,59 @@ export async function registerMeRoutes(app: FastifyInstance, ctx: Ctx) {
   app.patch<{ Params: { id: string } }>('/v1/me/journal/:id', async (req) => updateEntry(ctx, principalOf(req).accountId, req.params.id, journalPatch.parse(req.body ?? {})));
   app.delete<{ Params: { id: string } }>('/v1/me/journal/:id', async (req, reply) => {
     await deleteEntry(ctx, principalOf(req).accountId, req.params.id);
+    return reply.status(204).send();
+  });
+
+  // Zdrowie › Leki i pomiary (funkcja planu screen_meds, sprawdzana w serwisie przy każdej operacji). Nic stąd nie trafia do Nightscouta.
+  app.get('/v1/me/meds', async (req) => getMedsView(ctx, principalOf(req).accountId, medsViewQuery.parse(req.query ?? {})));
+  // eksport do 3 lat danych w jednym żądaniu: osobny, niski limit (jak trasy publiczne i kosztowne), nie tylko globalny
+  app.get('/v1/me/meds/export.csv', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const f = await exportMedsCsv(ctx, principalOf(req).accountId, medsExportQuery.parse(req.query ?? {}));
+    return reply
+      .header('content-type', 'text/csv; charset=utf-8')
+      .header('content-disposition', `attachment; filename="${f.filename.replace(/[^\w.-]/g, '_')}"`)
+      .header('cache-control', 'no-store')
+      .send(`\ufeff${f.body}`);
+  });
+  app.post('/v1/me/meds/medications', async (req, reply) => {
+    const accountId = principalOf(req).accountId;
+    const body = medicationBody.parse(req.body ?? {});
+    const subscriptionId = subOf(req.query);
+    const key = idemHeader(req.headers['idempotency-key']);
+    const r = await withIdempotency(ctx, { scope: accountId, endpoint: 'POST /v1/me/meds/medications', key, body: subscriptionId ? { ...body, subscriptionId } : body }, () => createMedication(ctx, accountId, subscriptionId, body));
+    if (r.replayed) reply.header('idempotent-replayed', 'true');
+    return reply.status(r.status).send(r.body);
+  });
+  app.patch<{ Params: { id: string } }>('/v1/me/meds/medications/:id', async (req) => updateMedication(ctx, principalOf(req).accountId, req.params.id, medicationPatch.parse(req.body ?? {})));
+  app.delete<{ Params: { id: string } }>('/v1/me/meds/medications/:id', async (req, reply) => {
+    await deleteMedication(ctx, principalOf(req).accountId, req.params.id);
+    return reply.status(204).send();
+  });
+  app.post('/v1/me/meds/intakes', async (req, reply) => {
+    const accountId = principalOf(req).accountId;
+    const body = intakeBody.parse(req.body ?? {});
+    const key = idemHeader(req.headers['idempotency-key']);
+    const r = await withIdempotency(ctx, { scope: accountId, endpoint: 'POST /v1/me/meds/intakes', key, body }, () => createIntake(ctx, accountId, body));
+    if (r.replayed) reply.header('idempotent-replayed', 'true');
+    return reply.status(r.status).send(r.body);
+  });
+  app.patch<{ Params: { id: string } }>('/v1/me/meds/intakes/:id', async (req) => updateIntake(ctx, principalOf(req).accountId, req.params.id, intakePatch.parse(req.body ?? {})));
+  app.delete<{ Params: { id: string } }>('/v1/me/meds/intakes/:id', async (req, reply) => {
+    await deleteIntake(ctx, principalOf(req).accountId, req.params.id);
+    return reply.status(204).send();
+  });
+  app.post('/v1/me/meds/readings', async (req, reply) => {
+    const accountId = principalOf(req).accountId;
+    const body = readingBody.parse(req.body ?? {});
+    const subscriptionId = subOf(req.query);
+    const key = idemHeader(req.headers['idempotency-key']);
+    const r = await withIdempotency(ctx, { scope: accountId, endpoint: 'POST /v1/me/meds/readings', key, body: subscriptionId ? { ...body, subscriptionId } : body }, () => createReading(ctx, accountId, subscriptionId, body));
+    if (r.replayed) reply.header('idempotent-replayed', 'true');
+    return reply.status(r.status).send(r.body);
+  });
+  app.patch<{ Params: { id: string } }>('/v1/me/meds/readings/:id', async (req) => updateReading(ctx, principalOf(req).accountId, req.params.id, readingPatch.parse(req.body ?? {})));
+  app.delete<{ Params: { id: string } }>('/v1/me/meds/readings/:id', async (req, reply) => {
+    await deleteReading(ctx, principalOf(req).accountId, req.params.id);
     return reply.status(204).send();
   });
 

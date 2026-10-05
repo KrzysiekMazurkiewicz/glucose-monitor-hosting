@@ -88,6 +88,18 @@ import type {
   JournalEntryInput,
   JournalEntryPatch,
   JournalKind,
+  IntakeInput,
+  IntakePatch,
+  MedicationDto,
+  MedicationInput,
+  MedicationPatch,
+  MedUnit,
+  MedsFilterKind,
+  MedsIntakeItemDto,
+  MedsReadingItemDto,
+  MedsViewDto,
+  ReadingInput,
+  ReadingPatch,
   PaymentDto,
   ReportDto,
   UpgradeRequest,
@@ -134,6 +146,8 @@ import { activityOf, buildsOf, clientOf, grantFrom, instancesOf, MOCK_INSTANCE_M
 import { accountFieldError, countActiveAccounts, limitValues, limitWriteErrors, limitsState, mergeLimits, previewAdminLimits, seatsFieldError, type LimitsProbe } from './adminLimits';
 import { AAPS_KEYS_MAX, AAPS_REFRESH_MIN_MS, adminWindowDto, mockNextWindowStart, mockWindowOpen, AAPS_CONSENT_VERSION, AAPS_VERSIONS, demoAaps, downloadDto, listBuilds, liveBuild, newBuild, newKey, seedAaps, stateOf, versionsDto, type MockAaps } from './aaps';
 import { buildCsv, buildJournal, buildMealCards, buildReport, buildTherapy, checkEntry, loopMealAt, normalizeTags, tzOf, unitsOf } from './journal';
+import { atOutOfRange, buildMedsCsv, buildMedsView, emptyMeds, parseKinds, toFieldProblems, type MockMeds } from './meds';
+import { FIXED_UNIT, MAX_MEDICATIONS, MAX_NAME, MAX_NOTE, MED_KINDS, MED_UNITS, doseIssues, glucoseMgdl, readingIssues, type RuleIssue } from '../medsRules';
 import { PAYMENT_METHOD_TYPES, canTransition } from '../types';
 import { emitSessionExpired } from '@/lib/sessionEvents';
 import { FEATURE_CATALOG, INCIDENTS, METHOD_CURRENCY_RESTRICTIONS, MIN_CHARGE, RESERVED_SUBDOMAINS, capabilities, cloneCatalog, enabledMethods, methodMode, paymentMethods, plansResponse, resolveOffer, yearlyHintMinor, type CatalogPlan, type ResolvedOffer } from './catalog';
@@ -1166,6 +1180,220 @@ export class MockApi implements GlucoApi {
     const { list, index } = this.findEntry(id);
     list.splice(index, 1);
     this.persist(this.db);
+  }
+
+  /* ------------------------------------------------------- Leki i pomiary */
+
+  private medsOf(subId: string): MockMeds {
+    this.db.meds ??= {};
+    return (this.db.meds[subId] ??= emptyMeds());
+  }
+
+  /** the person, with the backend's check on EVERY read and write: 403 `screen_not_entitled` without the `screen_meds` entitlement */
+  private medsSlot(subscriptionId?: string): { subscription: SubscriptionDto; instance: InstanceDto | null } {
+    const slot = this.slotOf(subscriptionId);
+    if (!(slot.subscription.entitlements ?? []).some((e) => e.key === 'screen_meds')) fail('screen_not_entitled', 403, 'This subscription does not include the meds screen');
+    return slot;
+  }
+
+  /** a record of the account by id (any person of the account); unknown ids → 404 with the code of its kind */
+  private medsFind(kind: 'medications' | 'intakes' | 'readings', id: string): { subId: string; state: MockMeds; index: number } {
+    for (const [subId, state] of Object.entries(this.db.meds ?? {})) {
+      const index = (state[kind] as { id: string }[]).findIndex((x) => x.id === id);
+      if (index >= 0) {
+        this.medsSlot(subId);
+        return { subId, state, index };
+      }
+    }
+    return fail(kind === 'medications' ? 'medication_not_found' : kind === 'intakes' ? 'intake_not_found' : 'measurement_not_found', 404, 'Not found');
+  }
+
+  private medicationProblems(m: { name: string; kind: string; unit: string; defaultDose: number | null }): FieldProblem[] {
+    const out: FieldProblem[] = [];
+    const name = m.name.trim();
+    if (!name || name.length > MAX_NAME) out.push({ field: 'name', code: 'custom', message: `name must be 1 to ${MAX_NAME} characters` });
+    if (!(MED_KINDS as readonly string[]).includes(m.kind)) out.push({ field: 'kind', code: 'invalid_enum_value' });
+    if (!(MED_UNITS as readonly string[]).includes(m.unit)) out.push({ field: 'unit', code: 'invalid_enum_value' });
+    else if (m.defaultDose != null) out.push(...toFieldProblems(doseIssues(m.defaultDose, m.unit as MedUnit, 'defaultDose')));
+    return out;
+  }
+
+  private noteProblems(note: string | null | undefined): FieldProblem[] {
+    return note && note.trim().length > MAX_NOTE ? [{ field: 'note', code: 'too_big', message: `note can have at most ${MAX_NOTE} characters` }] : [];
+  }
+
+  private assertMedsAt(atMs: number): void {
+    if (atOutOfRange(atMs, Date.now())) fail('meds_at_out_of_range', 422, 'The time must not be more than 5 minutes ahead nor older than 3 years');
+  }
+
+  async getMeds(q: { subscriptionId?: string; from?: string; to?: string; days?: number; kinds?: MedsFilterKind[] }, o?: CallOptions): Promise<MedsViewDto> {
+    await this.gate(o);
+    const slot = this.medsSlot(q.subscriptionId);
+    if (q.days !== undefined && (!Number.isInteger(q.days) || q.days < 1 || q.days > 366)) invalid([{ field: 'days', code: 'custom', message: 'days must be 1 to 366' }]);
+    const kinds = parseKinds(q.kinds);
+    if (kinds.bad.length) invalid([{ field: 'kinds', code: 'custom', message: `unknown kind(s): ${kinds.bad.join(', ')}` }]);
+    if (q.from || q.to) {
+      const to = q.to ? Date.parse(q.to) : Date.now() + 5 * 60_000;
+      const from = q.from ? Date.parse(q.from) : to - (q.days ?? 7) * 86_400_000;
+      if (!(from < to)) invalid([{ field: 'from', code: 'custom', message: 'from must be earlier than to' }]);
+      if (to - from > 366 * 86_400_000) fail('meds_range_too_long', 422, 'The range can be at most 366 days');
+    }
+    return structuredClone(buildMedsView(slot, this.medsOf(slot.subscription.id), this.ownEntries(slot.subscription.id), q, Date.now()));
+  }
+
+  async createMedication(input: MedicationInput, key?: string, subscriptionId?: string): Promise<MedicationDto> {
+    return this.idem(key, 'meds-medication', { ...input, subscriptionId: subscriptionId ?? null }, () => {
+      const slot = this.medsSlot(subscriptionId);
+      const next = { name: input.name, kind: input.kind, unit: input.unit, defaultDose: input.defaultDose ?? null };
+      const problems = this.medicationProblems(next);
+      if (problems.length) invalid(problems);
+      const state = this.medsOf(slot.subscription.id);
+      if (state.medications.length >= MAX_MEDICATIONS) fail('too_many_medications', 409, `At most ${MAX_MEDICATIONS} medications per person`);
+      const med: MedicationDto = { id: crypto.randomUUID(), name: next.name.trim(), kind: next.kind, unit: next.unit, defaultDose: next.defaultDose, archived: false, createdAt: new Date().toISOString() };
+      state.medications.push(med);
+      this.persist(this.db);
+      return structuredClone(med);
+    }, false);
+  }
+
+  async updateMedication(id: string, patch: MedicationPatch): Promise<MedicationDto> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const { state, index } = this.medsFind('medications', id);
+    const cur = state.medications[index]!;
+    const next = {
+      name: patch.name ?? cur.name, kind: patch.kind ?? cur.kind, unit: patch.unit ?? cur.unit,
+      defaultDose: patch.defaultDose !== undefined ? patch.defaultDose : cur.defaultDose,
+    };
+    const problems = this.medicationProblems(next);
+    if (problems.length) invalid(problems);
+    state.medications[index] = { ...cur, name: next.name.trim(), kind: next.kind, unit: next.unit, defaultDose: next.defaultDose ?? null, archived: patch.archived ?? cur.archived };
+    this.persist(this.db);
+    return structuredClone(state.medications[index]!);
+  }
+
+  async deleteMedication(id: string): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const { state, index } = this.medsFind('medications', id);
+    if (state.intakes.some((i) => i.medicationId === id)) fail('medication_in_use', 409, 'This medication has recorded intakes: archive it instead of deleting');
+    state.medications.splice(index, 1);
+    this.persist(this.db);
+  }
+
+  async createIntake(input: IntakeInput, key?: string): Promise<MedsIntakeItemDto> {
+    return this.idem(key, 'meds-intake', input, () => {
+      const { subId, state, index } = this.medsFind('medications', input.medicationId);
+      const med = state.medications[index]!;
+      if (med.archived) fail('medication_archived', 409, 'This medication is archived: restore it to record an intake');
+      const dose = input.dose ?? med.defaultDose;
+      if (dose == null) invalid([{ field: 'dose', code: 'custom', message: 'a dose is required (this medication has no default dose)' }]);
+      const problems = [...toFieldProblems(doseIssues(dose, med.unit)), ...this.noteProblems(input.note)];
+      if (problems.length) invalid(problems);
+      const atMs = input.at ? Date.parse(input.at) : Date.now();
+      this.assertMedsAt(atMs);
+      const at = new Date(atMs).toISOString();
+      const mine = this.medsOf(subId);
+      if (mine.intakes.some((i) => i.medicationId === med.id && i.at === at && i.dose === dose)) fail('intake_duplicate', 409, 'The same intake is already recorded');
+      const item: MedsIntakeItemDto = { id: crypto.randomUUID(), source: 'meds', kind: 'intake', at, medicationId: med.id, medication: { name: med.name, kind: med.kind, unit: med.unit }, dose, unit: med.unit, note: input.note?.trim() || null };
+      mine.intakes.push(item);
+      this.persist(this.db);
+      return structuredClone(item);
+    }, false);
+  }
+
+  async updateIntake(id: string, patch: IntakePatch): Promise<MedsIntakeItemDto> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const { state, index } = this.medsFind('intakes', id);
+    const cur = state.intakes[index]!;
+    const dose = patch.dose ?? cur.dose;
+    const problems = [...toFieldProblems(doseIssues(dose, cur.unit)), ...this.noteProblems(patch.note)];
+    if (problems.length) invalid(problems);
+    const atMs = patch.at ? Date.parse(patch.at) : Date.parse(cur.at);
+    if (patch.at) this.assertMedsAt(atMs);
+    const at = new Date(atMs).toISOString();
+    if (state.intakes.some((i) => i.id !== id && i.medicationId === cur.medicationId && i.at === at && i.dose === dose)) fail('intake_duplicate', 409, 'The same intake is already recorded');
+    state.intakes[index] = { ...cur, at, dose, note: patch.note !== undefined ? patch.note?.trim() || null : cur.note };
+    this.persist(this.db);
+    return structuredClone(state.intakes[index]!);
+  }
+
+  async deleteIntake(id: string): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const { state, index } = this.medsFind('intakes', id);
+    state.intakes.splice(index, 1);
+    this.persist(this.db);
+  }
+
+  private readingProblems(r: { type: ReadingInput['type']; value: number; value2: number | null; unit: string }): RuleIssue[] {
+    return readingIssues(r);
+  }
+
+  async createReading(input: ReadingInput, key?: string, subscriptionId?: string): Promise<MedsReadingItemDto> {
+    return this.idem(key, 'meds-reading', { ...input, subscriptionId: subscriptionId ?? null }, () => {
+      const slot = this.medsSlot(subscriptionId);
+      const unit = input.type === 'glucose' ? input.unit ?? unitsOf(slot) : input.unit ?? FIXED_UNIT[input.type];
+      const problems = [...toFieldProblems(this.readingProblems({ type: input.type, value: input.value, value2: input.value2 ?? null, unit })), ...this.noteProblems(input.note)];
+      if (problems.length) invalid(problems);
+      const atMs = input.at ? Date.parse(input.at) : Date.now();
+      this.assertMedsAt(atMs);
+      const at = new Date(atMs).toISOString();
+      const state = this.medsOf(slot.subscription.id);
+      const value2 = input.value2 ?? null;
+      if (state.readings.some((r) => r.type === input.type && r.at === at && r.value === input.value && (r.value2 ?? 0) === (value2 ?? 0))) fail('measurement_duplicate', 409, 'The same measurement is already recorded');
+      const item: MedsReadingItemDto = {
+        id: crypto.randomUUID(), source: 'meds', kind: 'reading', type: input.type, at, value: input.value, value2, unit: unit as MedsReadingItemDto['unit'],
+        valueMgdl: input.type === 'glucose' ? glucoseMgdl(input.value, unit as 'mg/dl' | 'mmol') : null, note: input.note?.trim() || null,
+      };
+      state.readings.push(item);
+      this.persist(this.db);
+      return structuredClone(item);
+    }, false);
+  }
+
+  async updateReading(id: string, patch: ReadingPatch): Promise<MedsReadingItemDto> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const { state, index } = this.medsFind('readings', id);
+    const cur = state.readings[index]!;
+    const next = { type: cur.type, value: patch.value ?? cur.value, value2: patch.value2 !== undefined ? patch.value2 : cur.value2, unit: patch.unit ?? cur.unit };
+    const problems = [...toFieldProblems(this.readingProblems(next)), ...this.noteProblems(patch.note)];
+    if (problems.length) invalid(problems);
+    const atMs = patch.at ? Date.parse(patch.at) : Date.parse(cur.at);
+    if (patch.at) this.assertMedsAt(atMs);
+    const at = new Date(atMs).toISOString();
+    if (state.readings.some((r) => r.id !== id && r.type === cur.type && r.at === at && r.value === next.value && (r.value2 ?? 0) === (next.value2 ?? 0))) fail('measurement_duplicate', 409, 'The same measurement is already recorded');
+    state.readings[index] = {
+      ...cur, at, value: next.value, value2: next.value2 ?? null, unit: next.unit,
+      valueMgdl: cur.type === 'glucose' ? glucoseMgdl(next.value, next.unit as 'mg/dl' | 'mmol') : null,
+      note: patch.note !== undefined ? patch.note?.trim() || null : cur.note,
+    };
+    this.persist(this.db);
+    return structuredClone(state.readings[index]!);
+  }
+
+  async deleteReading(id: string): Promise<void> {
+    await this.gate();
+    this.csrfCheck();
+    this.requireSession();
+    const { state, index } = this.medsFind('readings', id);
+    state.readings.splice(index, 1);
+    this.persist(this.db);
+  }
+
+  async exportMedsCsv(q: { subscriptionId?: string; days?: number }): Promise<string> {
+    await this.gate();
+    const slot = this.medsSlot(q.subscriptionId);
+    const days = q.days ?? 90;
+    if (!Number.isInteger(days) || days < 1 || days > 1095) invalid([{ field: 'days', code: 'custom', message: 'days must be 1 to 1095' }]);
+    return `\ufeff${buildMedsCsv(slot, this.medsOf(slot.subscription.id), this.ownEntries(slot.subscription.id), days, Date.now())}`;
   }
 
   async getReport(q: { subscriptionId?: string; days?: 14 | 30 | 90 }, o?: CallOptions): Promise<ReportDto> {

@@ -30,6 +30,7 @@ const BillingPage = page(() => import('@/features/account/live/BillingPage'), 'B
 const JournalPage = page(() => import('@/features/account/live/JournalPage'), 'JournalPage');
 const ReportsPage = page(() => import('@/features/account/live/ReportsPage'), 'ReportsPage');
 const TherapyPage = page(() => import('@/features/account/live/TherapyPage'), 'TherapyPage');
+const MedsPage = page(() => import('@/features/account/live/MedsPage'), 'MedsPage');
 const SourcesPage = page(() => import('@/features/account/live/SourcesPage'), 'SourcesPage');
 const MealsPage = page(() => import('@/features/account/live/MealsPage'), 'MealsPage');
 const GearPage = page(() => import('@/features/account/live/GearPage'), 'GearPage');
@@ -102,6 +103,7 @@ export const routes: RouteObject[] = [
       { path: 'dashboard/journal', element: <ScreenGate screen="journal"><JournalPage /></ScreenGate> },
       { path: 'dashboard/reports', element: <ScreenGate screen="reports"><ReportsPage /></ScreenGate> },
       { path: 'dashboard/therapy', element: <ScreenGate screen="therapy"><TherapyPage /></ScreenGate> },
+      { path: 'dashboard/meds', element: <ScreenGate screen="meds"><MedsPage /></ScreenGate> },
       { path: 'dashboard/sources', element: <ScreenGate screen="sources"><SourcesPage /></ScreenGate> },
       { path: 'dashboard/meals', element: <ScreenGate screen="meals"><MealsPage /></ScreenGate> },
       { path: 'dashboard/gear', element: <ScreenGate screen="gear"><GearPage /></ScreenGate> },

@@ -642,6 +642,206 @@ paths:
         '404': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/meds:
+    get:
+      tags: [me]
+      summary: Leki i pomiary wybranej osoby – lista leków, wpisy w zakresie (przyjęcia, pomiary, HbA1c z Dziennika) i ostatnie przyjęcie każdego leku
+      description: |
+        Wymaga funkcji `screen_meds` TEJ subskrypcji (403 `screen_not_entitled`; funkcja z planu, z grantu albo zachowana do końca opłaconego okresu).
+        Zakres: `from` i `to` (date-time z przesunięciem) albo ostatnie `days` dni (1–366, domyślnie 7, do teraz + 5 minut); najwyżej 366 dni (422 `meds_range_too_long`), `from` przed `to` (422 `validation_error`).
+        `kinds` – lista po przecinku: `intake`, `glucose`, `weight`, `blood_pressure`, `ketones`, `temperature`, `hba1c` (brak = wszystko; nieznany rodzaj 422).
+        `items` od najnowszego, najwyżej 1000 (`truncated=true`, gdy jest więcej). `source=meds` – wpisy z tego ekranu; `source=journal` (HbA1c) pochodzi z Dziennika i jest w tym API tylko do odczytu: zapis i zmiana idą przez `/v1/me/journal` (kind `hba1c`, wartość w %), żeby była jedna wartość, którą widzą też Raporty.
+        `medications` zawiera także zarchiwizowane (`archived=true`), aktywne pierwsze. `lastIntakes`: id leku → czas ostatniego przyjęcia (z całej historii, nie tylko z zakresu). Nic z tych danych nie trafia do Nightscouta ani do pętli.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/SubscriptionId' }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: days, in: query, schema: { type: integer, minimum: 1, maximum: 366 } }
+        - { name: kinds, in: query, schema: { type: string, maxLength: 200 }, description: 'Lista po przecinku: intake, glucose, weight, blood_pressure, ketones, temperature, hba1c.' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/MedsView' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/meds/export.csv:
+    get:
+      tags: [me]
+      summary: Eksport CSV leków, przyjęć i pomiarów osoby (UTF-8 z BOM, czas UTC i lokalny)
+      description: 'Kolumny: time_utc, time_local, kind (intake / glucose / weight / blood_pressure / ketones / temperature / hba1c), medication (nazwa leku przy intake), value (dawka albo wartość; ciśnienie: skurczowe), value2 (ciśnienie: rozkurczowe), unit, note. HbA1c pochodzi z Dziennika (unit %). Komórki zaczynające się od =, +, -, @ (poza liczbami) dostają apostrof, więc arkusz nie wykona treści wpisu. Wymaga `screen_meds`. Własny limit 10 żądań na minutę (429 `rate_limited`, nagłówek `Retry-After`), bo jedno żądanie może zwrócić dane z 3 lat.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/SubscriptionId' }
+        - { name: days, in: query, schema: { type: integer, minimum: 1, maximum: 1095, default: 90 } }
+      responses:
+        '200': { description: Plik CSV, headers: { Content-Disposition: { schema: { type: string } } }, content: { text/csv: { schema: { type: string } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/meds/medications:
+    post:
+      tags: [me]
+      summary: Nowy lek na liście osoby (max 60 na osobę – 409 `too_many_medications`)
+      description: 'Dawka domyślna ma jednostkę leku: dodatnia, najwyżej 2 miejsca po przecinku i nie więcej niż sufit jednostki (j. 300, mg 10000, ml 500, tabl. 100). Wymaga `screen_meds`. Lek nie trafia do Nightscouta.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKeyOptional' }, { $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/MedicationInput' } } }
+      responses:
+        '201': { description: Zapisany lek, content: { application/json: { schema: { $ref: '#/components/schemas/Medication' } } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/meds/medications/{id}:
+    patch:
+      tags: [me]
+      summary: Zmiana leku (nazwa, rodzaj, jednostka, dawka domyślna) albo archiwizacja i przywrócenie (`archived`)
+      description: 'Zmiana jednostki wymaga dawki domyślnej zgodnej z nową jednostką. Zarchiwizowany lek znika z szybkiego zapisu, historia przyjęć zostaje; nowe przyjęcie zarchiwizowanego leku to 409 `medication_archived`. Wymaga `screen_meds`.'
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/MedicationPatch' } } }
+      responses:
+        '200': { description: Zmieniony lek, content: { application/json: { schema: { $ref: '#/components/schemas/Medication' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [me]
+      summary: Usunięcie leku bez historii przyjęć (z historią – 409 `medication_in_use`, wtedy archiwizacja)
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: Usunięty }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/meds/intakes:
+    post:
+      tags: [me]
+      summary: 'Zapis przyjęcia leku (szybki zapis: sam `medicationId` = teraz i dawka domyślna)'
+      description: |
+        Osobę wyznacza lek (jego subskrypcja), więc `subscriptionId` nie jest potrzebny. `at` brak = teraz; nie dalej niż 5 minut w przód i nie starszy niż 3 lata (422 `meds_at_out_of_range`).
+        `dose` brak = dawka domyślna leku; bez niej i bez domyślnej 422 `validation_error` (pole `dose`). Ten sam lek, ta sama chwila i ta sama dawka to podwójne kliknięcie: 409 `intake_duplicate`
+        (z `Idempotency-Key` powtórka zwraca ten sam wpis z nagłówkiem `idempotent-replayed`). Nic stąd nie trafia do Nightscouta; dawki do pętli zapisuje się w Dzienniku. Wymaga `screen_meds`.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKeyOptional' }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/IntakeInput' } } }
+      responses:
+        '201': { description: Zapisane przyjęcie, content: { application/json: { schema: { $ref: '#/components/schemas/MedsIntakeItem' } } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/meds/intakes/{id}:
+    patch:
+      tags: [me]
+      summary: Zmiana czasu, dawki albo notatki przyjęcia (lek się nie zmienia)
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/IntakePatch' } } }
+      responses:
+        '200': { description: Zmienione przyjęcie, content: { application/json: { schema: { $ref: '#/components/schemas/MedsIntakeItem' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [me]
+      summary: Usunięcie przyjęcia (także „cofnij” po szybkim zapisie)
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: Usunięte }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/meds/readings:
+    post:
+      tags: [me]
+      summary: Zapis pomiaru dodatkowego obok cukru (glukoza z palca, masa ciała, ciśnienie, ketony, temperatura)
+      description: |
+        Zakresy i jednostki per typ (422 `validation_error` z polem): `glucose` – mg/dL 20–800 (liczba całkowita) albo mmol/L 1,1–44,4 (1 miejsce po przecinku), `unit` brak = jednostki instancji;
+        `weight` – kg 1–500 (0,1); `blood_pressure` – mmHg, `value` skurczowe 50–300, `value2` rozkurczowe 30–200 (całkowite), skurczowe wyższe od rozkurczowego; `ketones` – mmol/L 0–20 (0,1); `temperature` – °C 30–45 (0,1).
+        Wartości nie są zaokrąglane po cichu: za dużo miejsc po przecinku to błąd. Glukoza zapisuje się w jednostce, w której ją podano (`unit`), a odpowiedź niesie też `valueMgdl`. HbA1c zapisuje się w Dzienniku (`/v1/me/journal`, kind `hba1c`).
+        `at` brak = teraz, nie dalej niż 5 minut w przód i nie starszy niż 3 lata (422 `meds_at_out_of_range`). Ten sam typ, ta sama chwila i ta sama wartość to 409 `measurement_duplicate`. Wymaga `screen_meds`. Nic stąd nie trafia do Nightscouta.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKeyOptional' }, { $ref: '#/components/parameters/CsrfToken' }, { $ref: '#/components/parameters/SubscriptionId' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ReadingInput' } } }
+      responses:
+        '201': { description: Zapisany pomiar, content: { application/json: { schema: { $ref: '#/components/schemas/MedsReadingItem' } } } }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/me/meds/readings/{id}:
+    patch:
+      tags: [me]
+      summary: Zmiana pomiaru (czas, wartość, jednostka glukozy, notatka); typ się nie zmienia, zakresy jak przy zapisie
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ReadingPatch' } } }
+      responses:
+        '200': { description: Zmieniony pomiar, content: { application/json: { schema: { $ref: '#/components/schemas/MedsReadingItem' } } } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [me]
+      summary: Usunięcie pomiaru
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: '#/components/parameters/CsrfToken' }]
+      responses:
+        '204': { description: Usunięty }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/me/reports:
     get:
       tags: [me]
@@ -2394,7 +2594,7 @@ components:
         status: { type: integer }
         code:
           type: string
-          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA, 403 `screen_not_entitled` = TA subskrypcja nie ma ekranu menu konta jako funkcji planu (`screen_<klucz>`, pole `feature` niesie klucz; sprawdzane przy każdym odczycie i zapisie danych ekranu). 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). 502 `payment_provider_error` (dostawca płatności odrzucił żądanie albo był nieosiągalny, np. zły klucz Stripe; kod HTTP dostawcy nie jest przekazywany, szczegóły w logu serwera) – `POST /v1/checkout`, `/v1/me/renew`, `/v1/me/upgrade`, `/v1/me/cancel`. Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 422 `plus_yearly_only` / `price_not_purchasable`; 403 `aaps_build_not_entitled` (ta subskrypcja nie ma funkcji `aaps_build`; osoba z Plusem i Standardem buduje tylko dla Plusa) / `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu. Konsola admina – 404 `grant_not_found`; 422 `validation_failed` (PUT /v1/admin/settings/seats, gdy total < zajęte albo total > twardy sufit węzła `seats.max`; dotychczasowy kształt errors[0] (field=total, code=max albo min, message) zostaje; zmiana addytywna, przy przekroczeniu sufitu obok dochodzi pole `max`). Źródła danych – 422 `data_source_rejected` (producent odrzucił logowanie; powód w errors[].code – bad_credentials, terms, privacy_policy, verify_email, wrong_region, no_connection, locked), 429 `check_throttled` (Sprawdź ponownie częściej niż raz na minutę). Alarmy – 404 `recipient_not_found`, 429 `test_throttled` (test częściej niż raz na minutę), 503 `telegram_unavailable` (bot Telegrama nieskonfigurowany). Kody promocyjne – 422 `promo_invalid` (powód w errors[].code), 409 `promo_exists`, 404 `promo_not_found`. Pakiet szkolny – 404 `not_found` (nieznany / wyłączony link nauczycielki). Udostępnianie – 404 `not_found` (nieznany / odwołany / wygasły link), 404 `share_not_found`, 409 `share_limit_reached` (20 aktywnych linków), 401 `pin_required` / `pin_invalid` (z `triesLeft`), 429 `pin_locked` (5 złych PIN-ów, 15 min, `retryAfterSeconds`). Gotowość – 503 `not_ready` (GET /readyz, Postgres lub Redis nie odpowiada; stan w `checks`). Panel backupów hosta – 503 `backup_not_configured` (brak BACKUP_MANIFEST_PATH lub BACKUP_REQUESTS_DIR), 502 `backup_manifest_invalid` (manifest nieczytelny lub niezgodny ze schematem; treść pliku nie wraca w odpowiedzi ani w logu), 404 `backup_not_found`, 409 `last_ok_backup`, 429 `backup_run_too_soon` (nowe zlecenie uruchomienia częściej niż raz na 5 minut; może nieść `retryAfterSeconds`). 409 `stale_version` (PUT /v1/admin/settings/limits, niezgodna version; odpowiedź niesie aktualną version i nic nie zmienia). 409 `not_recurring` = zmiana metody płatności (`POST /v1/me/payment-method`) dla subskrypcji płaconej ręcznie.
+          description: Stabilny kod maszynowy. 403 `csrf_invalid` = żądanie POST/PUT/PATCH/DELETE z cookie sesji bez poprawnego `X-CSRF-Token` (== cookie `gh_csrf`), 401 `invalid_token` = brak/wygasła/unieważniona sesja w cookie (dla Bearer nadal `unauthorized`), 403 `forbidden` = sesja admina na trasie klienta (`/v1/me/*`, `POST /v1/checkout`; `GET /v1/me` wpuszcza admina z 2FA), 403 `admin_2fa_required` = trasa admina bez sesji admina z 2FA, 403 `screen_not_entitled` = TA subskrypcja nie ma ekranu menu konta jako funkcji planu (`screen_<klucz>`, pole `feature` niesie klucz; sprawdzane przy każdym odczycie i zapisie danych ekranu). Leki i pomiary – 404 `medication_not_found`, `intake_not_found`, `measurement_not_found`; 409 `medication_archived`, `medication_in_use`, `too_many_medications`, `intake_duplicate`, `measurement_duplicate`; 422 `meds_at_out_of_range`, `meds_range_too_long`. 422 `validation_error` także dla nie-UUID w `{id}` (trasy admina) i dla nieznanego `status` w GET /v1/admin/webhooks. Kody (np. validation_error, unauthorized, invalid_signature, capacity_full, subdomain_taken, email_in_use, idempotency_key_required, idempotency_key_reuse, idempotency_in_progress, rate_limited, admin_2fa_required, forbidden, csrf_invalid, subdomain_invalid, suspended_by_admin, not_suspended_by_admin, payment_not_found, payment_not_received_on_admin_suspended, method_not_available, currency_not_supported_for_method, invalid_instance_settings, token_expired, token_used, invalid_token, invalid_credentials, totp_required). Kody ogólne (generowane przez warstwę HTTP, bez trasy-specyficznej logiki) – 400 `bad_request` (zniekształcone żądanie, w tym niepoprawny JSON), 413 `payload_too_large` (ciało > 64 KiB), 415 `unsupported_media_type` (nieobsługiwany Content-Type, np. application/xml), 429 `rate_limited`, 500 `internal_error` (szczegóły tylko w logu serwera, pod `requestId` z nagłówka `X-Request-Id`). 502 `payment_provider_error` (dostawca płatności odrzucił żądanie albo był nieosiągalny, np. zły klucz Stripe; kod HTTP dostawcy nie jest przekazywany, szczegóły w logu serwera) – `POST /v1/checkout`, `/v1/me/renew`, `/v1/me/upgrade`, `/v1/me/cancel`. Kody domenowe pozostałe – 400 `empty_body`/`invalid_payload` (webhook Stripe), 404 `subscription_not_found`/`instance_not_found`/`plan_not_found`/`webhook_event_not_found`, 409 `instance_limit_reached`/`outstanding_payment`/`cancel_not_allowed`/`renewal_not_allowed`/`not_manual_renewal`/`instance_not_running`/`not_in_review`/`transition_not_allowed`/`free_plan`/`already_paid_plan`/`upgrade_pending`/`upgrade_not_allowed`/`too_many_questions`/`loop_detected`/`meal_already_described`, 404 `journal_entry_not_found`/`question_not_found`, 422 `journal_at_out_of_range`/`confirmation_required`/`attach_target_not_found`, 400 `idempotency_key_invalid`. AAPS (budowanie APK) – 400 `version_not_allowed`; 422 `plus_yearly_only` / `price_not_purchasable`; 403 `aaps_build_not_entitled` (ta subskrypcja nie ma funkcji `aaps_build`; osoba z Plusem i Standardem buduje tylko dla Plusa) / `aaps_window_forbidden` (klient na trasie okna budowania); 404 `aaps_build_not_found`/`aaps_key_not_found`/`download_expired`; 409 `aaps_not_eligible`/`aaps_build_active`/`aaps_limit_reached`/`aaps_storage_full`/`aaps_key_in_use`/`aaps_key_limit_reached`/`transition_not_allowed`; 422 `aaps_key_invalid`/`aaps_window_invalid`; 429 `refresh_throttled`; 503 `builder_unavailable` (builder wyłączony/niedostępny przy tworzeniu klucza lub zlecenia)/`versions_unavailable`. Dla invalid_instance_settings (422) konkretne powody (out_of_range, wrong_units, threshold_order, timeago_order) są w errors[].code, nie w code najwyższego poziomu. Konsola admina – 404 `grant_not_found`; 422 `validation_failed` (PUT /v1/admin/settings/seats, gdy total < zajęte albo total > twardy sufit węzła `seats.max`; dotychczasowy kształt errors[0] (field=total, code=max albo min, message) zostaje; zmiana addytywna, przy przekroczeniu sufitu obok dochodzi pole `max`). Źródła danych – 422 `data_source_rejected` (producent odrzucił logowanie; powód w errors[].code – bad_credentials, terms, privacy_policy, verify_email, wrong_region, no_connection, locked), 429 `check_throttled` (Sprawdź ponownie częściej niż raz na minutę). Alarmy – 404 `recipient_not_found`, 429 `test_throttled` (test częściej niż raz na minutę), 503 `telegram_unavailable` (bot Telegrama nieskonfigurowany). Kody promocyjne – 422 `promo_invalid` (powód w errors[].code), 409 `promo_exists`, 404 `promo_not_found`. Pakiet szkolny – 404 `not_found` (nieznany / wyłączony link nauczycielki). Udostępnianie – 404 `not_found` (nieznany / odwołany / wygasły link), 404 `share_not_found`, 409 `share_limit_reached` (20 aktywnych linków), 401 `pin_required` / `pin_invalid` (z `triesLeft`), 429 `pin_locked` (5 złych PIN-ów, 15 min, `retryAfterSeconds`). Gotowość – 503 `not_ready` (GET /readyz, Postgres lub Redis nie odpowiada; stan w `checks`). Panel backupów hosta – 503 `backup_not_configured` (brak BACKUP_MANIFEST_PATH lub BACKUP_REQUESTS_DIR), 502 `backup_manifest_invalid` (manifest nieczytelny lub niezgodny ze schematem; treść pliku nie wraca w odpowiedzi ani w logu), 404 `backup_not_found`, 409 `last_ok_backup`, 429 `backup_run_too_soon` (nowe zlecenie uruchomienia częściej niż raz na 5 minut; może nieść `retryAfterSeconds`). 409 `stale_version` (PUT /v1/admin/settings/limits, niezgodna version; odpowiedź niesie aktualną version i nic nie zmienia). 409 `not_recurring` = zmiana metody płatności (`POST /v1/me/payment-method`) dla subskrypcji płaconej ręcznie.
         detail: { type: string }
         instance: { type: string }
         errors:
@@ -3049,6 +3249,131 @@ components:
         items: { type: array, items: { $ref: '#/components/schemas/JournalEntry' } }
         summary: { type: object, description: 'counts, carbsPerDay, insulinPerDay, activityMinutesPerDay, meals {analysed, avgRise, avgPeakAfterMin, highPeakPct, byPart[]}, activity {analysed, avgDrop, wentLow}, tags[{tag, count, avgRise}], topRises[]' }
         tags: { type: array, items: { type: string }, description: Tagi używane na tej instancji (do podpowiedzi) }
+    Medication:
+      type: object
+      required: [id, name, kind, unit, defaultDose, archived, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, maxLength: 80 }
+        kind: { enum: [insulin_rapid, insulin_long, oral, other], description: 'insulina szybka, insulina długodziałająca, doustny, inny' }
+        unit: { enum: [u, mg, ml, tab], description: 'j. (jednostki insuliny), mg, ml, tabletki' }
+        defaultDose: { type: [number, 'null'] }
+        archived: { type: boolean }
+        createdAt: { type: string, format: date-time }
+    MedicationInput:
+      type: object
+      additionalProperties: false
+      required: [name, kind, unit]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 80 }
+        kind: { enum: [insulin_rapid, insulin_long, oral, other] }
+        unit: { enum: [u, mg, ml, tab] }
+        defaultDose: { type: [number, 'null'], description: 'Dodatnia, najwyżej 2 miejsca po przecinku, nie więcej niż sufit jednostki (j. 300, mg 10000, ml 500, tabl. 100).' }
+    MedicationPatch:
+      type: object
+      additionalProperties: false
+      description: Pola jak w MedicationInput, wszystkie opcjonalne, plus `archived` (true = archiwizacja, false = przywrócenie).
+      properties:
+        name: { type: string, minLength: 1, maxLength: 80 }
+        kind: { enum: [insulin_rapid, insulin_long, oral, other] }
+        unit: { enum: [u, mg, ml, tab] }
+        defaultDose: { type: [number, 'null'] }
+        archived: { type: boolean }
+    IntakeInput:
+      type: object
+      additionalProperties: false
+      required: [medicationId]
+      properties:
+        medicationId: { type: string, format: uuid }
+        at: { type: string, format: date-time, description: 'Brak = teraz. Nie dalej niż 5 minut w przód, nie starszy niż 3 lata.' }
+        dose: { type: number, description: 'Brak = dawka domyślna leku (bez niej 422).' }
+        note: { type: [string, 'null'], maxLength: 200 }
+    IntakePatch:
+      type: object
+      additionalProperties: false
+      properties:
+        at: { type: string, format: date-time }
+        dose: { type: number }
+        note: { type: [string, 'null'], maxLength: 200 }
+    ReadingInput:
+      type: object
+      additionalProperties: false
+      required: [type, value]
+      properties:
+        type: { enum: [glucose, weight, blood_pressure, ketones, temperature] }
+        at: { type: string, format: date-time, description: 'Brak = teraz. Nie dalej niż 5 minut w przód, nie starszy niż 3 lata.' }
+        value: { type: number, description: 'Glukoza (mg/dL albo mmol/L wg `unit`), masa (kg), ciśnienie skurczowe (mmHg), ketony (mmol/L), temperatura (°C).' }
+        value2: { type: [number, 'null'], description: 'Tylko ciśnienie: rozkurczowe (mmHg), wymagane dla blood_pressure.' }
+        unit: { type: string, description: 'Tylko glukoza: `mg/dl` albo `mmol` (brak = jednostki instancji). Pozostałe typy mają stałą jednostkę (kg, mmhg, mmol/l, c).' }
+        note: { type: [string, 'null'], maxLength: 200 }
+    ReadingPatch:
+      type: object
+      additionalProperties: false
+      description: Typ pomiaru się nie zmienia; zakresy jak przy zapisie.
+      properties:
+        at: { type: string, format: date-time }
+        value: { type: number }
+        value2: { type: [number, 'null'] }
+        unit: { type: string }
+        note: { type: [string, 'null'], maxLength: 200 }
+    MedsIntakeItem:
+      type: object
+      required: [id, source, kind, at, medicationId, medication, dose, unit]
+      properties:
+        id: { type: string, format: uuid }
+        source: { enum: [meds] }
+        kind: { enum: [intake] }
+        at: { type: string, format: date-time }
+        medicationId: { type: string, format: uuid }
+        medication: { type: object, required: [name, kind, unit], properties: { name: { type: string }, kind: { enum: [insulin_rapid, insulin_long, oral, other] }, unit: { enum: [u, mg, ml, tab] } } }
+        dose: { type: number }
+        unit: { enum: [u, mg, ml, tab] }
+        note: { type: [string, 'null'] }
+    MedsReadingItem:
+      type: object
+      required: [id, source, kind, type, at, value, unit, valueMgdl]
+      properties:
+        id: { type: string, format: uuid }
+        source: { enum: [meds] }
+        kind: { enum: [reading] }
+        type: { enum: [glucose, weight, blood_pressure, ketones, temperature] }
+        at: { type: string, format: date-time }
+        value: { type: number }
+        value2: { type: [number, 'null'] }
+        unit: { enum: [mg/dl, mmol, kg, mmhg, mmol/l, c] }
+        valueMgdl: { type: [number, 'null'], description: 'Tylko glukoza: wartość w mg/dL (dla mmol/L przeliczona raz, 1 miejsce po przecinku, stała 18,016); zapisana wartość nie jest zaokrąglana.' }
+        note: { type: [string, 'null'] }
+    MedsHba1cItem:
+      type: object
+      required: [id, source, kind, at, value]
+      description: 'HbA1c z Dziennika (`journal_entries.kind=hba1c`), w tym API tylko do odczytu; `id` to id wpisu dziennika (zmiana i usunięcie przez /v1/me/journal).'
+      properties:
+        id: { type: string, format: uuid }
+        source: { enum: [journal] }
+        kind: { enum: [hba1c] }
+        at: { type: string, format: date-time }
+        value: { type: number, description: 'HbA1c w %' }
+        note: { type: [string, 'null'] }
+    MedsView:
+      type: object
+      required: [subscriptionId, units, timeZone, from, to, medications, lastIntakes, items, truncated]
+      properties:
+        subscriptionId: { type: string, format: uuid }
+        subdomain: { type: [string, 'null'] }
+        units: { enum: [mg/dl, mmol], description: 'Jednostki glukozy instancji (domyślne dla nowych pomiarów glukozy i do wyświetlania).' }
+        timeZone: { type: string, description: 'Strefa osoby (IANA); czasy w API są w UTC.' }
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        medications: { type: array, items: { $ref: '#/components/schemas/Medication' } }
+        lastIntakes: { type: object, additionalProperties: { type: string, format: date-time }, description: 'Id leku → czas ostatniego przyjęcia (cała historia).' }
+        items:
+          type: array
+          items:
+            oneOf:
+              - { $ref: '#/components/schemas/MedsIntakeItem' }
+              - { $ref: '#/components/schemas/MedsReadingItem' }
+              - { $ref: '#/components/schemas/MedsHba1cItem' }
+        truncated: { type: boolean, description: 'true, gdy w zakresie jest więcej niż 1000 wpisów (zawężenie zakresu albo filtra).' }
     PeriodStats:
       type: object
       properties:

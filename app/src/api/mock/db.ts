@@ -20,6 +20,7 @@ import type {
   VisitQuestionDto,
 } from '../types';
 import type { MockAaps } from './aaps';
+import type { MockMeds } from './meds';
 import type { MockSupplies } from './gear';
 import type { MockAlerts } from './alerts';
 import type { MockOnboarding } from './onboarding';
@@ -115,6 +116,8 @@ export interface Db {
   invoices: InvoiceDto[];
   /** journal entries per subscription (own entries only; Nightscout ones are synthetic) */
   journal?: Record<string, JournalEntryDto[]>;
+  /** Leki i pomiary per subscription: medications, intakes and extra readings (src/api/mock/meds.ts); HbA1c stays in the journal */
+  meds?: Record<string, MockMeds>;
   /** questions for the doctor per subscription */
   questions?: Record<string, VisitQuestionDto[]>;
   /** AAPS builds, keys and files per subscription (src/api/mock/aaps.ts) */

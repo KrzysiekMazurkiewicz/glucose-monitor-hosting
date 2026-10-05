@@ -78,6 +78,10 @@ import type {
   TherapyDto,
   JournalDto,
   JournalEntryDto,
+  MedicationDto,
+  MedsIntakeItemDto,
+  MedsReadingItemDto,
+  MedsViewDto,
   PaymentDto,
   ReportDto,
   UpgradeResponseDto,
@@ -355,6 +359,35 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     updateJournalEntry: (id, patch) => request<JournalEntryDto>('PATCH', `/me/journal/${encodeURIComponent(id)}`, { body: patch }),
     deleteJournalEntry: async (id) => {
       await request('DELETE', `/me/journal/${encodeURIComponent(id)}`);
+    },
+    getMeds: (q, o) => {
+      const p = new URLSearchParams();
+      if (q.subscriptionId) p.set('subscriptionId', q.subscriptionId);
+      if (q.from) p.set('from', q.from);
+      if (q.to) p.set('to', q.to);
+      if (q.days) p.set('days', String(q.days));
+      if (q.kinds?.length) p.set('kinds', q.kinds.join(','));
+      const qs = p.toString();
+      return get<MedsViewDto>(`/me/meds${qs ? `?${qs}` : ''}`, o);
+    },
+    createMedication: (input, key, subscriptionId) => post<MedicationDto>(`/me/meds/medications${subQ(subscriptionId)}`, input, key),
+    updateMedication: (id, patch) => request<MedicationDto>('PATCH', `/me/meds/medications/${encodeURIComponent(id)}`, { body: patch }),
+    deleteMedication: async (id) => {
+      await request('DELETE', `/me/meds/medications/${encodeURIComponent(id)}`);
+    },
+    createIntake: (input, key) => post<MedsIntakeItemDto>('/me/meds/intakes', input, key),
+    updateIntake: (id, patch) => request<MedsIntakeItemDto>('PATCH', `/me/meds/intakes/${encodeURIComponent(id)}`, { body: patch }),
+    deleteIntake: async (id) => {
+      await request('DELETE', `/me/meds/intakes/${encodeURIComponent(id)}`);
+    },
+    createReading: (input, key, subscriptionId) => post<MedsReadingItemDto>(`/me/meds/readings${subQ(subscriptionId)}`, input, key),
+    updateReading: (id, patch) => request<MedsReadingItemDto>('PATCH', `/me/meds/readings/${encodeURIComponent(id)}`, { body: patch }),
+    deleteReading: async (id) => {
+      await request('DELETE', `/me/meds/readings/${encodeURIComponent(id)}`);
+    },
+    exportMedsCsv: async (q) => {
+      const body = await request<unknown>('GET', `/me/meds/export.csv${query(q)}`, { raw: true });
+      return typeof body === 'string' ? body : '';
     },
     getReport: (q, o) => get<ReportDto>(`/me/reports${query(q)}`, o),
     exportReportCsv: async (q) => {
