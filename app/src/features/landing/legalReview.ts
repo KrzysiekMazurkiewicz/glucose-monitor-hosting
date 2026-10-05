@@ -7,7 +7,8 @@
  *  - Tax lines: what the displayed price contains (careful "where applicable" until P2 wires Stripe Tax; the wording must match the invoice).
  *  - The US / Canada region note (waiting list until the region opens).
  *  - School sections that name official documents (DMMP, 504 plan, IHP).
- *  - The migration page: how the data export is handed over and the "we help with the import" promise (TODO(owner): final wording).
+ *  - The migration page: "our team does the import by hand" and how the data export is handed over (agreed by e-mail, never credentials
+ *    or a connection string in a message) – the owner's decision of 5 Oct 2026; the lawyer still reads it.
  */
 export const LEGAL_REVIEW_KEYS = [
   'ld_eu_h', 'disc_body',

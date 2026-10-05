@@ -269,12 +269,15 @@ describe('migration page (P1 §4)', () => {
     expect(within(screen.getByTestId('migrate-steps')).getAllByRole('listitem')).toHaveLength(4);
     expect(within(screen.getByTestId('migrate-keep')).getAllByRole('listitem')).toHaveLength(6);
     expect(within(screen.getByTestId('migrate-lose')).getAllByRole('listitem')).toHaveLength(3);
-    // honest about today: no self-service import button, no support form that does not exist, no connection string asked for in the page,
-    // no promise of a duration; the way in is an e-mail to support
+    // honest about today (owner's decision): no self-service import button, no support form that does not exist, no promise of a duration;
+    // the import is done by our team by hand, the way in is an e-mail to support, and no connection string or password is asked for – the page
+    // names a connection string once, in the warning against sending one
     expect(screen.getByText(/there is no self-service button yet/)).toBeInTheDocument();
     const page = screen.getByTestId('migrate-page');
-    expect(page.textContent).not.toMatch(/connection string|support form|under an hour|runs the import/i);
-    expect(page.textContent).toMatch(/we help with the import/);
+    expect(page.textContent).not.toMatch(/support form|under an hour|in minutes/i);
+    expect(page.textContent).toMatch(/Our team does the import by hand/);
+    expect(page.textContent?.match(/connection string/gi)).toHaveLength(1);
+    expect(page.textContent).toMatch(/never send passwords or a connection string by e-mail/);
     expect(within(screen.getByTestId('migrate-steps')).getByRole('link', { name: /@/ })).toHaveAttribute('href', expect.stringMatching(/^mailto:/));
     await waitFor(() => expect(document.head.querySelector('link[rel="canonical"]')).toHaveAttribute('href', 'http://localhost:4173/en/migrate'));
     expect(document.head.querySelector('link[rel="alternate"][hreflang="pl"]')).toHaveAttribute('href', 'http://localhost:4173/pl/migrate');

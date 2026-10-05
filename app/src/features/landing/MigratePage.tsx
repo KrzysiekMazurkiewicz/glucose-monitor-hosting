@@ -32,12 +32,11 @@ function WithEmail({ text }: { text: string }) {
 
 /**
  * "Move from Heroku / Railway / Fly.io / Render / 10BE" (P1 §4): the SEO landing for people whose free tier is ending.
- * It describes the move as it works today – a fresh instance here, our help with the history import during beta,
- * uploaders switched by the customer – nothing is promised as a button or a form that does not exist.
- *
- * TODO(owner): the final wording is waiting for the owner's decision on (1) how the export is handed over safely – step 2 only says
- * "we will describe it after you get in touch", on purpose no MongoDB connection string is requested in a page text – and
- * (2) the "we help with the import" promise (steps 2 and 3, the time block, FAQ 9). All of it is marked `data-legal-review`.
+ * It describes the move as it works today (owner's decision of 5 Oct 2026): a fresh instance here, the history import done by hand by our
+ * team once the customer writes to us, uploaders switched by the customer. The page asks for no credentials and no MongoDB connection
+ * string – step 2 warns against sending them by e-mail, the safe way to hand over the export is agreed after contact – and it promises no
+ * duration. Nothing is offered as a button or a form that does not exist. The sentences that carry this arrangement (steps 2 and 3,
+ * the time block, FAQ 9) are marked `data-legal-review`.
  */
 export function MigratePage() {
   const { t } = useTranslation();
