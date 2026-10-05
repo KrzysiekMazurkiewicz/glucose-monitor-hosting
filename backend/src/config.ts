@@ -256,7 +256,8 @@ const schema = z.object({
   TELEGRAM_BOT_USERNAME: z.string().trim().regex(/^(|@?[A-Za-z0-9_]{5,32})$/).optional(),
   // Powiadomienia push w przeglądarce (Web Push, VAPID). Klucz publiczny idzie do frontu (subskrypcja urządzenia), prywatny tylko do wysyłki.
   // Puste = kanał push niedostępny: krok „Zainstaluj aplikację” liczy wtedy tryb standalone. Para kluczy: `npx web-push generate-vapid-keys` (base64url, P-256).
-  // Alarmy wychodzą push-em tylko przy OBU kluczach (orchestrator); sam klucz publiczny pozwala tylko zapisać subskrypcję. Zmiana pary unieważnia subskrypcje.
+  // KOMPLET (klucz publiczny, prywatny i nadawca) albo nic, sprawdzane w loadConfig: sam klucz publiczny pozwalałby przeglądarkom zapisać subskrypcję, której
+  // serwer nigdy nie użyje (alarmy wychodzą z orchestratora, który potrzebuje klucza prywatnego i `sub` w podpisie VAPID). Zmiana pary unieważnia subskrypcje.
   PUSH_VAPID_PUBLIC_KEY: z.string().trim().regex(/^(|[A-Za-z0-9_-]{80,100})$/).optional(),
   PUSH_VAPID_PRIVATE_KEY: z.string().trim().regex(/^(|[A-Za-z0-9_-]{40,50})$/).optional(),
   PUSH_VAPID_SUBJECT: z.string().trim().regex(/^(|mailto:[^\s@]+@[^\s@]+|https:\/\/\S+)$/).optional(),
@@ -488,7 +489,7 @@ export type AppConfig = {
   telegram: { token: string | null; bot: string | null };
   /** SMS przez Twilio: accountSid pusty = kanał niedostępny; senders = nadawca per region (`default` dla reszty); monthlyLimits per id planu */
   sms: { accountSid: string; authToken: string; senders: Record<string, string>; monthlyLimits: Record<string, number> };
-  /** Web Push (VAPID): klucz publiczny dla frontu, prywatny i nadawca tylko do wysyłki; brak klucza publicznego = kanał push niedostępny, brak prywatnego = bez wysyłki alarmów */
+  /** Web Push (VAPID): klucz publiczny dla frontu, prywatny i nadawca tylko do wysyłki; komplet albo nic (loadConfig), brak = kanał push niedostępny */
   push: { publicKey: string | null; privateKey: string | null; subject: string | null };
   /** publiczny adres API (webhooki, akcje z push); domyślnie appUrl */
   publicApiUrl: string;
@@ -618,6 +619,11 @@ export function loadConfig(
     );
   }
   const e = schema.parse(normalized);
+  const vapid = [e.PUSH_VAPID_PUBLIC_KEY, e.PUSH_VAPID_PRIVATE_KEY, e.PUSH_VAPID_SUBJECT];
+  if (vapid.some(Boolean) && !vapid.every(Boolean)) {
+    const missing = ['PUSH_VAPID_PUBLIC_KEY', 'PUSH_VAPID_PRIVATE_KEY', 'PUSH_VAPID_SUBJECT'].filter((_, i) => !vapid[i]);
+    throw new Error(`PUSH_VAPID_PUBLIC_KEY, PUSH_VAPID_PRIVATE_KEY and PUSH_VAPID_SUBJECT must be set together (all three or none); missing: ${missing.join(', ')}`);
+  }
   const appBase = e.APP_URL.replace(/\/+$/, '');
   const contacts = contactAddresses(e.CONTACT_EMAIL_DOMAIN);
   const maxInstancesPerAccount = e.MAX_INSTANCES_PER_ACCOUNT ?? (e.FREE_PLAN_ONLY_TEST_MODE ? 3 : 5);

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { Ctx } from '../ctx.js';
 import { withTx, type Queryable } from '../db.js';
 import { PUSH_ENDPOINT_MAX_LENGTH, PUSH_ENDPOINT_MESSAGES, pushEndpointProblem } from '../domain/push-endpoint.js';
-import { ensurePushChannel, prunePushChannel } from './alert-channels.js';
+import { ensurePushChannel, prunePushChannel, pushCanSend } from './alert-channels.js';
 import { audit } from './audit.js';
 import { ProblemError } from './errors.js';
 
@@ -16,7 +16,7 @@ import { ProblemError } from './errors.js';
  *   i danych logowania), bo serwer będzie na niego POST-ował; klucze to 87 i 22 znaki base64url. Konto ma najwyżej MAX_PUSH_DEVICES urządzeń
  *   (przy zapisie ponad limit wypada najdawniej widziane).
  * - DELETE /v1/me/push-subscriptions z tym samym endpointem usuwa subskrypcję (wylogowanie, cofnięta zgoda). Cudzy endpoint = 204 bez zmian.
- * - Pierwsze kroki › „Zainstaluj aplikację” liczy subskrypcje konta (P3). Bez klucza publicznego trasy odpowiadają 409 `push_not_configured`.
+ * - Pierwsze kroki › „Zainstaluj aplikację” liczy subskrypcje konta (P3). Bez kompletu kluczy VAPID (config) trasy odpowiadają 409 `push_not_configured`.
  * - Alarmy (P15): to są jedyne urządzenia, na które idzie push. Zapis subskrypcji zakłada też kanał push właściciela konta w alert_channels
  *   (odbiorca-właściciel, `ensurePushChannel`), a usunięcie ostatniego urządzenia zdejmuje ten kanał (`prunePushChannel`). Sama wysyłka
  *   (VAPID + aes128gcm) to infra/web-push.ts, wołana z alerts.ts; 404 / 410 z usługi push usuwa urządzenie stąd.
@@ -53,10 +53,11 @@ export interface PushSubscriptionsView {
   devices: number;
 }
 
-export const pushAvailable = (ctx: Ctx): boolean => !!ctx.config.push.publicKey;
+/** subskrypcja jest możliwa tylko tam, gdzie alarmy naprawdę wyjdą push-em (komplet VAPID): przeglądarka nie zapisze urządzenia, którego serwer nie użyje */
+export const pushAvailable = (ctx: Ctx): boolean => pushCanSend(ctx.config);
 
 function assertConfigured(ctx: Ctx): void {
-  if (!pushAvailable(ctx)) throw new ProblemError(409, 'push_not_configured', 'Web Push is not configured on this server (PUSH_VAPID_PUBLIC_KEY)');
+  if (!pushAvailable(ctx)) throw new ProblemError(409, 'push_not_configured', 'Web Push is not configured on this server (PUSH_VAPID_PUBLIC_KEY, PUSH_VAPID_PRIVATE_KEY, PUSH_VAPID_SUBJECT)');
 }
 
 /** po zapisie: ponad MAX_PUSH_DEVICES zostają najświeższe (zapisywany endpoint zawsze), reszta wypada; zwraca liczbę usuniętych */

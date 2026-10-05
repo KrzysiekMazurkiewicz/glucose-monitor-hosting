@@ -64,13 +64,15 @@ export const TEST_TWILIO_SID = 'AC0123456789abcdef0123456789abcdef';
 export const TEST_TWILIO_TOKEN = 'test-twilio-auth-token';
 /** jedna para kluczy VAPID na proces testów (generowanie trwa ~1 ms, ale konfiguracja ma być stabilna między harnessami) */
 export const TEST_VAPID = generateVapidKeys();
+/** komplet VAPID (klucz publiczny, prywatny i nadawca): loadConfig przyjmuje wszystkie trzy albo żadnego */
+export const PUSH_ENV = { PUSH_VAPID_PUBLIC_KEY: TEST_VAPID.publicKey, PUSH_VAPID_PRIVATE_KEY: TEST_VAPID.privateKey, PUSH_VAPID_SUBJECT: 'mailto:ops@example.test' };
 /**
- * SMS (Twilio) i push (VAPID) dostępne na serwerze testowym: `createHarness({ env: CHANNELS_ENV })` (P15). Domyślny harness NIE ma ani jednego, ani drugiego –
- * jak serwer bez tych kluczy (testy Pierwszych kroków i subskrypcji push opierają się na tym); atrapy nadawców są w ctx zawsze, ale bez konfiguracji kanał nie startuje.
+ * SMS (Twilio) i push (VAPID) dostępne na serwerze testowym: `createHarness({ env: CHANNELS_ENV })` (P15); samo push: `{ env: PUSH_ENV }`. Domyślny harness NIE ma ani
+ * jednego, ani drugiego – jak serwer bez tych kluczy (testy Pierwszych kroków i subskrypcji push opierają się na tym); atrapy nadawców są w ctx zawsze, ale bez konfiguracji kanał nie startuje.
  */
 export const CHANNELS_ENV = {
   TWILIO_ACCOUNT_SID: TEST_TWILIO_SID, TWILIO_AUTH_TOKEN: TEST_TWILIO_TOKEN, TWILIO_FROM: '+48500100200', TWILIO_SENDERS: 'us-east=+14155550100',
-  PUSH_VAPID_PUBLIC_KEY: TEST_VAPID.publicKey, PUSH_VAPID_PRIVATE_KEY: TEST_VAPID.privateKey, PUBLIC_API_URL: 'https://api.example.test',
+  ...PUSH_ENV, PUBLIC_API_URL: 'https://api.example.test',
 };
 
 export async function createHarness(o: { env?: Record<string, string | undefined>; start?: string; maxAttempts?: number; logStream?: NodeJS.WritableStream } = {}): Promise<Harness> {

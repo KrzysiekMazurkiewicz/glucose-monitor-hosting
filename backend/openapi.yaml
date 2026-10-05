@@ -5364,7 +5364,7 @@ components:
             step: { type: string, enum: [second_caregiver, app, shifts] }
             skipped: { type: boolean }
         appInstalled: { type: boolean, const: true, description: przeglądarka otworzyła aplikację w trybie standalone }
-        doneSeen: { type: boolean, const: true, description: 'komunikat „wszystko gotowe” został pokazany i potwierdzony (jednorazowo); od tej chwili pigułka znika z menu' }
+        doneSeen: { type: boolean, const: true, description: 'komunikat „wszystko gotowe” został pokazany i potwierdzony (jednorazowo); od tej chwili pigułka znika z menu. Zapisywane dopiero po pierwszym ukończeniu listy (przed nim ignorowane), żeby lista nie znikała bez komunikatu' }
     # ---- Powiadomienia push w przeglądarce ----
     PushSubscriptionInput:
       type: object

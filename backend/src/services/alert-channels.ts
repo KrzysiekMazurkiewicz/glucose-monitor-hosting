@@ -67,8 +67,8 @@ export function smsSenderFor(config: Pick<AppConfig, 'sms'>, to: string): string
 }
 
 export const smsAvailable = (config: Pick<AppConfig, 'sms'>) => !!config.sms.accountSid && !!config.sms.authToken && Object.keys(config.sms.senders).length > 0;
-/** alarm może wyjść push-em: oba klucze VAPID (sam klucz publiczny pozwala tylko zapisać subskrypcję – services/push.ts `pushAvailable`) */
-export const pushCanSend = (config: Pick<AppConfig, 'push'>) => !!config.push.publicKey && !!config.push.privateKey;
+/** alarm może wyjść push-em: komplet VAPID (klucz publiczny, prywatny i nadawca; loadConfig nie przepuszcza zestawu częściowego) */
+export const pushCanSend = (config: Pick<AppConfig, 'push'>) => !!config.push.publicKey && !!config.push.privateKey && !!config.push.subject;
 
 /**
  * SQL: kanał, którym alarm może teraz dojść: włączony, bez błędu trwałego, a push także z co najmniej jednym urządzeniem konta

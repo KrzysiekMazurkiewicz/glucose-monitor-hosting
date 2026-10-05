@@ -90,7 +90,7 @@ because of that.
 | `TWILIO_FROM` | orchestrator | default sender (E.164 or alphanumeric) |
 | `TWILIO_SENDERS` | orchestrator | sender per data region, `eu-central=+48…,us-east=+1…`; until P14 the region comes from the number prefix (`+1` → us-east) |
 | `SMS_MONTHLY_LIMITS` | API, orchestrator | per plan id |
-| `PUSH_VAPID_PUBLIC_KEY`, `PUSH_VAPID_PRIVATE_KEY`, `PUSH_VAPID_SUBJECT` | API (public key to the browser), orchestrator (signing) | empty = push unavailable; the public key alone only lets a browser subscribe (nothing is sent without the private one); subject empty = `mailto:support@…`; **changing the pair invalidates every subscription** |
+| `PUSH_VAPID_PUBLIC_KEY`, `PUSH_VAPID_PRIVATE_KEY`, `PUSH_VAPID_SUBJECT` | API (public key to the browser), orchestrator (signing) | all three or none (a partial set refuses to start: the public key alone would let browsers subscribe devices the server never uses); none = push unavailable (409 `push_not_configured`); **changing the pair invalidates every subscription** |
 | `PUBLIC_API_URL` | API, orchestrator | Twilio webhooks and the push action URL; default `APP_URL` |
 
 Generate VAPID keys once: `node -e "import('./dist/src/infra/web-push.js').then(m=>console.log(m.generateVapidKeys()))"` (after `npm run build`)

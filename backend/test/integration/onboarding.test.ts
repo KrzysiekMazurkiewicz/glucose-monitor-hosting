@@ -6,7 +6,7 @@ import { parse } from 'yaml';
 import { withTx } from '../../src/db.js';
 import { pollTelegram } from '../../src/services/alerts.js';
 import { eraseAccount } from '../../src/services/retention.js';
-import { CHANNELS_ENV, createHarness, type Harness } from '../helpers/harness.js';
+import { CHANNELS_ENV, createHarness, PUSH_ENV, TEST_VAPID, type Harness } from '../helpers/harness.js';
 
 /*
  * Pierwsze kroki (GET/PUT /v1/me/onboarding, POST /v1/me/onboarding/no-data-alarm): postęp wylicza serwer z prawdziwych danych (P3: odczyt z ostatnich 24 h,
@@ -72,8 +72,8 @@ async function join(hh: Harness, token: string, chatId: string, name: string) {
   expect((await pollTelegram(hh.ctx)).linked).toBe(1);
 }
 
-/** klucz publiczny VAPID (base64url, 65 bajtów P-256 = 87 znaków); wartość przykładowa, żaden klucz prywatny */
-const VAPID_PUBLIC = 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM';
+/** klucz publiczny VAPID serwera testowego z PUSH_ENV (base64url, 65 bajtów P-256 = 87 znaków); służy też za klucz przeglądarki w subskrypcjach testu */
+const VAPID_PUBLIC = TEST_VAPID.publicKey;
 const pushSub = (endpoint: string) => ({ endpoint, keys: { p256dh: VAPID_PUBLIC, auth: 'k8JV6sjdbhAi1OTFoZ1qXg' }, expirationTime: null, device: 'Chrome na Androidzie' });
 
 describe('GET /v1/me/onboarding: stan wyliczony z prawdziwych danych', () => {
@@ -443,6 +443,27 @@ describe('cykl życia: ukończenie, znikanie pigułki po 3 dniach, przywrócenie
     expect((await get(h, tok)).visible).toBe(false);
   });
 
+  it('„doneSeen” przed pierwszym ukończeniem listy jest ignorowane (QA F8): lista nie znika przy ukończeniu bez komunikatu „wszystko gotowe”, także z wierszem sprzed reguły', async () => {
+    h = await createHarness();
+    const u = await h.signup();
+    const p = await person(h, u.token, 'onb-early');
+    const early = await put(h, u.token, { doneSeen: true }); // lista jeszcze nieukończona: nie ma czego potwierdzać
+    expect(early.status).toBe(200);
+    expect(early.json).toMatchObject({ allDone: false, completedAt: null, doneSeenAt: null });
+    const seenAt = async () => (await h!.ctx.db.query('SELECT done_seen_at FROM onboarding_state WHERE account_id=$1', [u.accountId])).rows[0].done_seen_at;
+    expect(await seenAt()).toBeNull();
+    // wiersz zapisany przez wcześniejszą wersję (potwierdzenie bez ukończenia) też nie chowa listy przy pierwszym ukończeniu
+    await h.ctx.db.query('UPDATE onboarding_state SET done_seen_at=$2 WHERE account_id=$1', [u.accountId, h.clock.now()]);
+    h.clock.advance(60_000);
+    await reading(h, p.instanceId);
+    const done = await skipOptional(h, u.token);
+    expect(done.json).toMatchObject({ allDone: true, visible: true, doneSeenAt: null, completedAt: h.clock.now().toISOString() });
+    expect((await get(h, u.token))).toMatchObject({ visible: true, doneSeenAt: null }); // komunikat nadal czeka na potwierdzenie
+    h.clock.advance(60_000);
+    const seen = await put(h, u.token, { doneSeen: true });
+    expect(seen.json).toMatchObject({ visible: false, doneSeenAt: h.clock.now().toISOString() });
+  });
+
   it('pominięcie obu kroków opcjonalnych wystarcza do „gotowe”, a ukończenie opcjonalnego nie wymaga pominięcia', async () => {
     h = await createHarness();
     const u = await h.signup();
@@ -488,10 +509,11 @@ describe('dyżury (rodzina) i aplikacja (push)', () => {
   });
 
   it('z kluczem VAPID krok aplikacji liczy subskrypcje push: tryb standalone nie wystarcza, pierwsze urządzenie daje gotowe, usunięcie cofa', async () => {
-    h = await createHarness({ env: { PUSH_VAPID_PUBLIC_KEY: VAPID_PUBLIC } });
+    h = await createHarness({ env: PUSH_ENV });
     const u = await h.signup();
     let j = await get(h, u.token);
     expect(j.pushPublicKey).toBe(VAPID_PUBLIC);
+    expect(j.channels.push).toBe(true); // klucz dla przeglądarek i wysyłka alarmów idą w parze (komplet VAPID w configu)
     expect(stepOf(j, 'app')).toMatchObject({ state: 'todo', installed: false, pushDevices: 0 });
     await put(h, u.token, { appInstalled: true });
     expect(stepOf(await get(h, u.token), 'app')).toMatchObject({ state: 'todo', installed: true, pushDevices: 0 });
@@ -546,7 +568,7 @@ describe('izolacja kont, RODO i migracja', () => {
   });
 
   it('anonimizacja konta (RODO) kasuje też subskrypcje push; migracja 042 jest idempotentna, ma `down` i kaskadę po koncie', async () => {
-    h = await createHarness({ env: { PUSH_VAPID_PUBLIC_KEY: VAPID_PUBLIC } });
+    h = await createHarness({ env: PUSH_ENV });
     const sql = readFileSync(new URL('../../migrations/042_push_subscriptions.sql', import.meta.url), 'utf8');
     await h.ctx.db.query(sql);
     expect(sql).toMatch(/-- down:\n-- DROP TABLE IF EXISTS push_subscriptions;/);

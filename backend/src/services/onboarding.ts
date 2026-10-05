@@ -27,7 +27,7 @@ import { liveChannelSql, pushCanSend, reachableRecipients, smsAvailable } from '
  *   odbiorcę da się dodać SMS-em albo e-mailem także bez bota Telegrama (P15); zaproszenie do Telegrama (`pendingInvite`) tylko z botem.
  * - Kroki opcjonalne (drugi opiekun, aplikacja, dyżury) można pominąć. „Wszystko gotowe” = wymagane ukończone, a opcjonalne ukończone albo pominięte.
  * - Cykl życia listy: właściciel może ją ukryć (`dismissed_at`, na koncie, nie na urządzeniu) i przywrócić. Po ukończeniu lista znika z menu:
- *   gdy właściciel potwierdzi komunikat „wszystko gotowe” (`done_seen_at`) albo najpóźniej 3 dni po pierwszym „wszystko gotowe” (`completed_at`),
+ *   gdy właściciel potwierdzi komunikat „wszystko gotowe” (`done_seen_at`, zapisywane dopiero po ukończeniu) albo najpóźniej 3 dni po pierwszym „wszystko gotowe” (`completed_at`),
  *   i NIE wraca sama (zostaje pod linkiem w sekcji Pomoc menu i na ekranie Start). Przywrócenie czyści `completed_at` i `done_seen_at`.
  * - Dostęp do tras: tylko właściciel konta (sesja plus CSRF). To ekran Start, więc bez `assertScreenEntitled`, także dla kroku „alarm”.
  */
@@ -271,7 +271,10 @@ export async function onboardingView(ctx: Ctx, accountId: string): Promise<Onboa
     )).rows[0]!.completed_at as Date;
   }
   const dismissedAt = state?.dismissed_at ?? null;
-  const doneSeenAt = state?.done_seen_at ?? null;
+  // potwierdzenie komunikatu „wszystko gotowe” liczy się dopiero po ukończeniu (updateOnboarding nie zapisuje go wcześniej; wiersz z potwierdzeniem
+  // sprzed ukończenia, np. sprzed tej reguły, jest ignorowany, żeby lista nie znikała przy pierwszym ukończeniu bez komunikatu)
+  const seenAfterDone = !!state?.completed_at && !!state.done_seen_at && state.done_seen_at.getTime() >= state.completed_at.getTime();
+  const doneSeenAt = seenAfterDone ? state!.done_seen_at : null;
   // po ukończeniu lista znika z menu: po potwierdzeniu komunikatu „wszystko gotowe” albo najpóźniej 3 dni po ukończeniu; nie wraca sama
   const expired = !!completedAt && (!!doneSeenAt || now.getTime() >= completedAt.getTime() + PILL_DAYS_AFTER_DONE * DAY);
   return {
@@ -293,7 +296,11 @@ export async function updateOnboarding(ctx: Ctx, accountId: string, b: Onboardin
       `UPDATE onboarding_state SET
          dismissed_at = CASE WHEN $2::boolean IS NULL THEN dismissed_at WHEN $2::boolean THEN COALESCE(dismissed_at, $4) ELSE NULL END,
          completed_at = CASE WHEN $2::boolean IS FALSE THEN NULL ELSE completed_at END,
-         done_seen_at = CASE WHEN $6::boolean IS TRUE THEN COALESCE(done_seen_at, $4) WHEN $2::boolean IS FALSE THEN NULL ELSE done_seen_at END,
+         done_seen_at = CASE WHEN $6::boolean IS TRUE
+                             THEN (CASE WHEN completed_at IS NULL THEN done_seen_at
+                                        WHEN done_seen_at IS NULL OR done_seen_at < completed_at THEN $4
+                                        ELSE done_seen_at END)
+                             WHEN $2::boolean IS FALSE THEN NULL ELSE done_seen_at END,
          skipped = $3::jsonb,
          app_installed_at = CASE WHEN $5::boolean IS TRUE THEN COALESCE(app_installed_at, $4) ELSE app_installed_at END,
          updated_at = $4

@@ -71,8 +71,8 @@ export function buildFromEnv(role: 'api' | 'orchestrator'): Built {
   if (orchestrator && config.telegram.token) ctx.telegram = new HttpTelegramBot(config.telegram.token);
   // SMS (Twilio) i Web Push wysyła tylko orchestrator; API zna klucz publiczny VAPID (subskrypcja w panelu) i token Twilio (podpis webhooków)
   if (orchestrator && config.sms.accountSid && config.sms.authToken) ctx.sms = new HttpTwilioSms(config.sms.accountSid, config.sms.authToken);
-  if (orchestrator && config.push.publicKey && config.push.privateKey) {
-    ctx.push = new WebPushSender({ publicKey: config.push.publicKey, privateKey: config.push.privateKey, subject: config.push.subject ?? `mailto:${config.contacts.support}` });
+  if (orchestrator && config.push.publicKey && config.push.privateKey && config.push.subject) {
+    ctx.push = new WebPushSender({ publicKey: config.push.publicKey, privateKey: config.push.privateKey, subject: config.push.subject });
   }
   ctx.aaps = buildAapsDeps(config); // API: availability + pobieranie plików; orchestrator: dyspozytor budowania
   // odczyty glukozy pobiera tylko orchestrator (jedyny proces w sieci instancji); INSTANCE_RUNTIME=fake => dane udawane

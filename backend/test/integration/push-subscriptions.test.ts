@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { createHarness, TEST_VAPID, type Harness } from '../helpers/harness.js';
+import { createHarness, PUSH_ENV, TEST_VAPID, type Harness } from '../helpers/harness.js';
 
 /*
  * Powiadomienia push w przeglądarce (PUT/DELETE /v1/me/push-subscriptions): subskrypcja urządzenia zapisana idempotentnie po endpoincie,
@@ -30,7 +30,7 @@ describe('PUT /v1/me/push-subscriptions', () => {
   });
 
   it('zapisuje subskrypcję raz na endpoint: powtórka odświeża last_seen_at i etykietę, nie dubluje i nie powtarza audytu', async () => {
-    h = await createHarness({ env: { PUSH_VAPID_PUBLIC_KEY: VAPID_PUBLIC } });
+    h = await createHarness({ env: PUSH_ENV });
     const u = await h.signup();
     const first = await h.api('PUT', '/v1/me/push-subscriptions', { token: u.token, body: sub(`${FCM}/a`, { expirationTime: null, device: 'Chrome na Androidzie' }) });
     expect(first.status).toBe(200);
@@ -50,7 +50,7 @@ describe('PUT /v1/me/push-subscriptions', () => {
   });
 
   it('ta sama przeglądarka zalogowana na inne konto (te same klucze): endpoint przechodzi na nowe konto, stare traci urządzenie; audyt push.moved ze starym i nowym kontem, bez endpointu', async () => {
-    h = await createHarness({ env: { PUSH_VAPID_PUBLIC_KEY: VAPID_PUBLIC } });
+    h = await createHarness({ env: PUSH_ENV });
     const a = await h.signup();
     const b = await h.signup();
     await h.api('PUT', '/v1/me/push-subscriptions', { token: a.token, body: sub(`${FCM}/shared`, { device: 'Chrome na Androidzie' }) });
@@ -65,7 +65,7 @@ describe('PUT /v1/me/push-subscriptions', () => {
   });
 
   it('cudzy endpoint z innymi kluczami (sonda QA F2): 409 push_endpoint_conflict, właściciel zostaje przy urządzeniu i kluczach, audyt bez przeniesienia; własny endpoint z nowymi kluczami wolno odświeżyć', async () => {
-    h = await createHarness({ env: { PUSH_VAPID_PUBLIC_KEY: VAPID_PUBLIC } });
+    h = await createHarness({ env: PUSH_ENV });
     const a = await h.signup();
     const b = await h.signup();
     const keysA = { p256dh: 'A'.repeat(87), auth: 'a'.repeat(22) };
@@ -86,7 +86,7 @@ describe('PUT /v1/me/push-subscriptions', () => {
   });
 
   it('odrzuca zły kształt: http, brak kluczy, nieznane pole, za długa etykieta, złe klucze (422 validation_error)', async () => {
-    h = await createHarness({ env: { PUSH_VAPID_PUBLIC_KEY: VAPID_PUBLIC } });
+    h = await createHarness({ env: PUSH_ENV });
     const u = await h.signup();
     for (const body of [
       sub('http://fcm.googleapis.com/fcm/send/a'),
@@ -105,7 +105,7 @@ describe('PUT /v1/me/push-subscriptions', () => {
   });
 
   it('adres tylko z usług push przeglądarek (QA F3b): IP, localhost, sieć prywatna, dane logowania, obcy port i obcy host to 422, nic nie trafia do bazy', async () => {
-    h = await createHarness({ env: { PUSH_VAPID_PUBLIC_KEY: VAPID_PUBLIC } });
+    h = await createHarness({ env: PUSH_ENV });
     const u = await h.signup();
     for (const endpoint of [
       'https://127.0.0.1:8443/push/x', 'https://192.168.68.140:8080/push/x', 'https://10.0.0.5/push/x', 'https://169.254.169.254/latest/meta-data', 'https://[::1]/push/x',
@@ -124,7 +124,7 @@ describe('PUT /v1/me/push-subscriptions', () => {
   });
 
   it('endpoint tylko ASCII i ograniczony (QA F3a): 2048 znaków spoza ASCII to 422, a nie 500 z limitu indeksu UNIQUE', async () => {
-    h = await createHarness({ env: { PUSH_VAPID_PUBLIC_KEY: VAPID_PUBLIC } });
+    h = await createHarness({ env: PUSH_ENV });
     const u = await h.signup();
     for (const endpoint of [`${FCM}/${'ą'.repeat(2000)}`, `https://fcm.googleapis.com/${'ą'.repeat(2048)}`, `${FCM}/${'a'.repeat(2100)}`, `${FCM}/a b`, `${FCM}/ż`]) {
       const r = await h.api('PUT', '/v1/me/push-subscriptions', { token: u.token, body: sub(endpoint) });
@@ -136,7 +136,7 @@ describe('PUT /v1/me/push-subscriptions', () => {
   });
 
   it('klucze dokładnie 87 i 22 znaki base64url (QA F3d): krótsze, dłuższe i ze znakami spoza alfabetu to 422', async () => {
-    h = await createHarness({ env: { PUSH_VAPID_PUBLIC_KEY: VAPID_PUBLIC } });
+    h = await createHarness({ env: PUSH_ENV });
     const u = await h.signup();
     const good = { p256dh: VAPID_PUBLIC, auth: 'k8JV6sjdbhAi1OTFoZ1qXg' };
     for (const keys of [
@@ -151,7 +151,7 @@ describe('PUT /v1/me/push-subscriptions', () => {
   });
 
   it('limit 10 urządzeń na konto (QA F3c): przy 11. wypada najdawniej widziane, odświeżone zostaje; liczba w odpowiedzi i kanał push właściciela zgodne', async () => {
-    h = await createHarness({ env: { PUSH_VAPID_PUBLIC_KEY: VAPID_PUBLIC } });
+    h = await createHarness({ env: PUSH_ENV });
     const u = await h.signup();
     const other = await h.signup();
     for (let i = 0; i < 10; i++) {
@@ -177,7 +177,7 @@ describe('PUT /v1/me/push-subscriptions', () => {
 
 describe('DELETE /v1/me/push-subscriptions', () => {
   it('usuwa własną subskrypcję (204, audyt), cudzy albo nieznany endpoint to 204 bez zmian, zły kształt 422', async () => {
-    h = await createHarness({ env: { PUSH_VAPID_PUBLIC_KEY: VAPID_PUBLIC } });
+    h = await createHarness({ env: PUSH_ENV });
     const a = await h.signup();
     const b = await h.signup();
     await h.api('PUT', '/v1/me/push-subscriptions', { token: a.token, body: sub(`${FCM}/a`) });
