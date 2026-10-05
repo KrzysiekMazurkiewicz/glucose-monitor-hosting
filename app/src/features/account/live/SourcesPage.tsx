@@ -17,7 +17,7 @@ import { AccountShell } from '@/features/dashboard/AccountNav';
 import { useAsync } from '@/lib/async';
 import { cn } from '@/lib/utils';
 import { useAccountMe, useNow } from './hooks';
-import { personName } from './model';
+import { agoText, personName } from './model';
 import { sourcesText, type SourcesText } from './sourcesText';
 import { fill } from './text';
 
@@ -38,15 +38,6 @@ const PILL = {
   error: 'bg-[#FBE4E4] text-[#B42A2A] dark:bg-[#3A1414] dark:text-[#FF8A7A]',
 } as const;
 const DOT = { ok: 'bg-[#16A36E]', stale: 'bg-[#E39A2E]', waiting: 'bg-[#A9B3B1]', error: 'bg-[#D64545]' } as const;
-
-function agoText(iso: string | null, now: number, S: SourcesText): string {
-  if (!iso) return '';
-  const m = Math.max(0, Math.round((now - Date.parse(iso)) / 60_000));
-  if (m < 1) return S.ago.now;
-  if (m < 60) return fill(S.ago.min, { n: m });
-  if (m < 48 * 60) return fill(S.ago.h, { n: Math.round(m / 60) });
-  return fill(S.ago.d, { n: Math.round(m / 1440) });
-}
 
 const nameOf = (s: DataSourceDto) => personName(s.subdomain || s.subscriptionId.slice(0, 6));
 
@@ -113,7 +104,7 @@ export function SourcesPage() {
                   ) : (
                     <span className={cn('inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[0.75rem] font-semibold', PILL[s.health])} data-testid="source-health">
                       <span aria-hidden="true" className={cn('h-2 w-2 rounded-full', DOT[s.health])} />
-                      {s.health === 'error' ? fill(S.health.error, { err: S.errShort[s.errorCode ?? 'bad_credentials'] }) : fill(S.health[s.health], { ago: agoText(s.lastReadingAt, now, S) })}
+                      {s.health === 'error' ? fill(S.health.error, { err: S.errShort[s.errorCode ?? 'bad_credentials'] }) : fill(S.health[s.health], { ago: agoText(s.lastReadingAt, now, S.ago) })}
                     </span>
                   )}
                   <button type="button" onClick={() => setEdit(s)} disabled={!s.running} title={s.running ? undefined : S.notRunning} className="h-10 rounded-[11px] border border-border bg-surface px-4 text-[0.85rem] font-semibold hover:bg-surface2 disabled:opacity-50" data-testid="source-change">
@@ -163,7 +154,7 @@ function SourceAlert({ s, now, S, onChanged, onEdit }: { s: DataSourceDto; now: 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 id={`src-alert-${s.subscriptionId}`} className="m-0 flex items-center gap-2 text-[1rem] font-bold text-[#8E1F1F] dark:text-[#FF8A7A]">
           <AlertTriangle aria-hidden="true" className="h-[18px] w-[18px] shrink-0" />
-          {s.lastReadingAt ? fill(S.alertTitle, { name, src, ago: agoText(s.lastReadingAt, now, S) }) : fill(S.alertTitleNever, { name, src })}
+          {s.lastReadingAt ? fill(S.alertTitle, { name, src, ago: agoText(s.lastReadingAt, now, S.ago) }) : fill(S.alertTitleNever, { name, src })}
         </h2>
         <div className="flex flex-wrap gap-2">
           {editFirst ? <button type="button" onClick={onEdit} className="h-[38px] rounded-[10px] border border-border bg-surface px-3.5 text-[0.8rem] font-bold hover:bg-surface2">{S.change}</button> : null}
