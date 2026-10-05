@@ -469,6 +469,32 @@ describe('ready to restore: the container writes the night, the drill container 
     }
   });
 
+  it('after a rollback of the container the older code writes google_drive next to the stale offsite entry: the live one counts, so no false offsite_stale and no no_offsite_26h', async () => {
+    const { D, B } = await nightThenDrill();
+    try {
+      // the entry of the newer container stopped changing 30 h ago; the older container keeps writing google_drive
+      patchManifest(D, (m) => {
+        const c = m.components as Record<string, Record<string, unknown>>;
+        c.offsite = { ...c.offsite, status: 'ok', last_ok_utc: agoIso(30) };
+        c.google_drive = { status: 'ok', last_ok_utc: agoIso(1), detail: 'snapshot restic na Drive' };
+      });
+      const p = await panelOf(D);
+      expect(comp(p, 'offsite')).toMatchObject({ status: 'ok', detail: 'snapshot restic na Drive' });
+      expect(gaps(p)).toEqual([]);
+      expect(alertCodes(p)).not.toContain('no_offsite_26h');
+      expect(p.disasterRecovery.ready).toBe(true);
+      // the other way round: the newer container is alive and the older key is a leftover
+      patchManifest(D, (m) => {
+        const c = m.components as Record<string, Record<string, unknown>>;
+        c.offsite = { ...c.offsite, status: 'ok', last_ok_utc: agoIso(1), detail: 'snapshots copied to the off-site repository' };
+        c.google_drive = { status: 'ok', last_ok_utc: agoIso(30), detail: 'leftover' };
+      });
+      expect(comp(await panelOf(D), 'offsite')).toMatchObject({ detail: 'snapshots copied to the off-site repository' });
+    } finally {
+      cleanup(D, B);
+    }
+  });
+
   it('the readiness expires: a drill older than 8 days no longer counts, a week-old one still does', async () => {
     const { D, B } = await nightThenDrill();
     try {

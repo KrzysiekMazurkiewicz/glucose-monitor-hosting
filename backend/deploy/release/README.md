@@ -163,6 +163,14 @@ Kontener kopii zapasowych (krok 8) cofasz osobno. Wraca poprzedni obraz i poprze
 ssh -o ServerAliveInterval=30 $Q "MODE=rollback sh -s" < $R/08-kopie-zapasowe.sh
 ```
 
+**Po cofnięciu kontenera kopii przy nowym API albo działającym drillu: wyzeruj nowe klucze manifestu.** Stary kontener nie zna nowych kluczy: pisze dawne `components.google_drive`, a `components.offsite`, obiekt `offsite` (szczegóły, np. klasa błędu i kwota) oraz `last_restore_test` z drilla zostają w pliku bez zmian. Nowe API wybiera z `google_drive` i `offsite` wpis z nowszym `last_ok_utc`, więc fałszywe `offsite_stale`, `no_offsite_26h` i mail nie powstają, ale stare szczegóły nadal wprowadzają w błąd. Jako część cofnięcia wykonaj w cofniętym kontenerze:
+
+```
+docker exec glucohost-backup bash -c '. /app/common.sh; manifest_set "del(.components.offsite) | del(.offsite) | del(.last_restore_test)"'
+```
+
+Drugi powód: healthcheck starego kontenera uznaje `last_restore_test` ze statusem `error` (np. nieudany drill) za chorobę, więc `MODE=rollback` kończy się wtedy w `wait_healthy` kodem 2 mimo poprawnego cofnięcia. Wyzerowanie `last_restore_test` to usuwa; stary kontener nie zna drilla, więc cofnij też drill (`MODE=rollback` kroku 10), żeby nie zapisał wyniku od nowa. Najprościej cofać kontener kopii razem z API (`09-rollback.sh`): stare API w ogóle nie czyta nowych kluczy.
+
 ## Pułapki z wdrożenia 4.10.2026 (naprawione w skryptach)
 
 - Port 8088 to `glucohost-preview`, front stosu staging jest na 8089. Sprawdzaj `docker port glucohost-staging-web-1`.

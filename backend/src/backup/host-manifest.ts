@@ -529,13 +529,30 @@ function componentStatus(s: unknown): ComponentStatus {
 }
 
 /**
+ * The off-device component: `offsite` (this container) or the legacy `google_drive` (an older container). They are normally not both there,
+ * because the new container drops `google_drive` when it writes `offsite`. After a ROLLBACK of the container they are: the old code keeps
+ * writing a fresh `google_drive` next to the `offsite` entry of the newer code, which no longer changes. The one with the newer `last_ok_utc`
+ * is the one that is alive; without a usable time on either side, or on a tie, `offsite` wins as before.
+ */
+function offsiteComponentOf(obj: Record<string, unknown>): unknown {
+  const current = isRecord(obj.offsite) ? obj.offsite : null;
+  const legacy = isRecord(obj.google_drive) ? obj.google_drive : null;
+  if (current && legacy) {
+    const tCurrent = Date.parse(typeof current.last_ok_utc === 'string' ? current.last_ok_utc : '');
+    const tLegacy = Date.parse(typeof legacy.last_ok_utc === 'string' ? legacy.last_ok_utc : '');
+    return Number.isFinite(tLegacy) && (!Number.isFinite(tCurrent) || tLegacy > tCurrent) ? legacy : current;
+  }
+  return current ?? obj.google_drive;
+}
+
+/**
  * Brak `components` albo brak klucza → `unknown`. Nie zgadujemy `never_run`, gdy stary plik po prostu milczy.
- * `offsite` is read first, then the legacy `google_drive` key of older containers.
+ * `offsite` is read first, then the legacy `google_drive` key of older containers (when both are there, the one with the newer `last_ok_utc`).
  */
 export function mapComponents(raw: unknown): PanelComponent[] {
   const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
   return COMPONENT_CODES.map((code) => {
-    const item = code === 'offsite' ? (isRecord(obj.offsite) ? obj.offsite : obj.google_drive) : obj[code];
+    const item = code === 'offsite' ? offsiteComponentOf(obj) : obj[code];
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
       return { code, status: 'unknown', last_ok_utc: null, detail: null };
     }

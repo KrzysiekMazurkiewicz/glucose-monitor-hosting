@@ -370,6 +370,19 @@ describe('runbook odtwarzania (Google Drive, faza 1)', () => {
     expect(s13).toMatch(/historia z Drive \(30 dziennych i 12 miesięcznych\) przepada/);
   });
 
+  it('README wdrożenia: po cofnięciu kontenera kopii zerowanie nowych kluczy manifestu, uwaga o healthchecku starego kontenera i cofnięciu drilla', () => {
+    const readme = read(join(BACKEND, 'deploy/release/README.md'));
+    const at = readme.indexOf('**Po cofnięciu kontenera kopii');
+    expect(at).toBeGreaterThan(0);
+    const part = readme.slice(at, readme.indexOf('## Pułapki z wdrożenia'));
+    expect(part).toContain('manifest_set "del(.components.offsite) | del(.offsite) | del(.last_restore_test)"');
+    expect(part).toContain('docker exec glucohost-backup bash -c');
+    expect(part).toMatch(/`wait_healthy` kodem 2/);
+    expect(part).toMatch(/last_restore_test` ze statusem `error`/);
+    expect(part).toMatch(/cofnij też drill/);
+    expect(part).toMatch(/09-rollback\.sh/);
+  });
+
   it('próba kwartalna wymaga hasła z menedżera, nowej autoryzacji i pomiaru czasu, a Faza 2 streszcza odłożone plany', () => {
     const text = read(RUNBOOK);
     const s15 = text.slice(text.search(/^## 15\. /m), text.search(/^## 16\. /m));

@@ -270,12 +270,15 @@ describe('disasterRecovery z manifestu', () => {
     expect(failed.missing.map((m) => m.code)).toEqual(['offsite_failed']);
   });
 
-  it('stare google_drive jest czytane, gdy nie ma offsite; offsite ma pierwszeństwo', () => {
+  it('stare google_drive jest czytane, gdy nie ma offsite; gdy są oba, żyje ten z nowszym last_ok_utc, a remis zostaje przy offsite', () => {
     const legacy = mapComponents({ ...okAll(), offsite: undefined, google_drive: piece('ok', fresh) });
     expect(legacy.find((c) => c.code === 'offsite')).toMatchObject({ status: 'ok', last_ok_utc: fresh });
     expect(assessDisasterRecovery(legacy, now, fromOffsite)).toEqual({ ready: true, missing: [] });
+    // CONTRACT CHANGE (QA F4): offsite no longer wins whatever the times; a google_drive with a newer last_ok_utc is the live one (it was 'error')
     const both = mapComponents({ ...okAll(), offsite: piece('error', null), google_drive: piece('ok', fresh) });
-    expect(both.find((c) => c.code === 'offsite')?.status).toBe('error');
+    expect(both.find((c) => c.code === 'offsite')?.status).toBe('ok');
+    const tied = mapComponents({ ...okAll(), offsite: piece('error', fresh), google_drive: piece('ok', fresh) });
+    expect(tied.find((c) => c.code === 'offsite')?.status).toBe('error');
     const garbage = mapComponents({ ...okAll(), offsite: 'nonsense', google_drive: piece('ok', fresh) });
     expect(garbage.find((c) => c.code === 'offsite')?.status).toBe('ok');
     expect(mapStorage({ external_disk: 'ok', google_drive: 'not_configured' })).toEqual({ external_disk: 'ok', offsite: 'not_configured' });
@@ -344,6 +347,29 @@ describe('disasterRecovery z manifestu', () => {
     // the source gap comes after the age gap: one reason at a time
     const stale = new Date(now.getTime() - RESTORE_TEST_MAX_AGE_MS - 1).toISOString();
     expect(assessDisasterRecovery(mapComponents({ ...okAll(), restore_test: piece('ok', stale) }), now).missing.map((m) => m.code)).toEqual(['restore_test_stale']);
+  });
+
+  it('po cofnięciu kontenera obok starego wpisu offsite jest świeże google_drive i to ono żyje (nowszy last_ok_utc); remis i brak czasu zostają przy offsite', () => {
+    const old = new Date(now.getTime() - 30 * 60 * 60 * 1000).toISOString();
+    const offsiteOf = (components: Record<string, unknown>) => mapComponents(components).find((c) => c.code === 'offsite')!;
+    // the entry of the newer code went stale, the older container keeps writing google_drive
+    expect(offsiteOf({ ...okAll(), offsite: piece('ok', old, 'snapshots copied'), google_drive: piece('ok', fresh, 'older container') }))
+      .toEqual({ code: 'offsite', status: 'ok', last_ok_utc: fresh, detail: 'older container' });
+    expect(assessDisasterRecovery(mapComponents({ ...okAll(), offsite: piece('ok', old), google_drive: piece('ok', fresh) }), now, fromOffsite)).toEqual({ ready: true, missing: [] });
+    // without the rule the stale entry would give offsite_stale
+    expect(assessDisasterRecovery(mapComponents({ ...okAll(), offsite: piece('ok', old) }), now, fromOffsite).missing.map((m) => m.code)).toEqual(['offsite_stale']);
+    // the other way round: this container is alive, the key of the older one is a leftover
+    expect(offsiteOf({ ...okAll(), offsite: piece('ok', fresh, 'current'), google_drive: piece('ok', old, 'leftover') })).toMatchObject({ detail: 'current' });
+    // a tie, no time on either side, or an unreadable one: offsite, as before
+    expect(offsiteOf({ ...okAll(), offsite: piece('ok', fresh, 'current'), google_drive: piece('ok', fresh, 'legacy') })).toMatchObject({ detail: 'current' });
+    expect(offsiteOf({ ...okAll(), offsite: piece('error', null, 'current'), google_drive: piece('disabled', null, 'legacy') })).toMatchObject({ status: 'error', detail: 'current' });
+    expect(offsiteOf({ ...okAll(), offsite: piece('ok', fresh, 'current'), google_drive: piece('ok', 'not a time', 'legacy') })).toMatchObject({ detail: 'current' });
+    // a legacy entry with a time against a current one that never had a success (an error or never run): the legacy one is the one that worked
+    expect(offsiteOf({ ...okAll(), offsite: piece('never_run', null, 'current'), google_drive: piece('ok', fresh, 'legacy') })).toMatchObject({ status: 'ok', detail: 'legacy' });
+    // only one of them, or something that is not an object: unchanged
+    expect(offsiteOf({ ...okAll(), offsite: undefined, google_drive: piece('ok', fresh, 'legacy') })).toMatchObject({ detail: 'legacy' });
+    expect(offsiteOf({ ...okAll(), offsite: 'x', google_drive: piece('ok', fresh, 'legacy') })).toMatchObject({ detail: 'legacy' });
+    expect(offsiteOf({ ...okAll(), offsite: piece('ok', fresh, 'current'), google_drive: 'x' })).toMatchObject({ detail: 'current' });
   });
 
   it('wygasłe logowanie i pełna kwota to osobne luki', () => {
