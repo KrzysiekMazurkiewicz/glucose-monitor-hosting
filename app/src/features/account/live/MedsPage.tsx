@@ -6,6 +6,7 @@ import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
 import type { GlucoseUnit, MedicationDto, MedsFilterKind, MedsIntakeItemDto, MedsItemDto, MedsReadingItemDto, MedsViewDto, ProblemDetails } from '@/api/types';
 import { useLive } from '@/components/Live';
+import { MedicalNotice } from '@/components/MedicalNotice';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Button } from '@/components/ui/button';
@@ -345,6 +346,7 @@ export function MedsPage() {
     <AccountShell current="meds" me={me.data}>
       <div className="flex flex-col gap-5" data-testid="meds">
         {heading}
+        <MedicalNotice />
         {problem ? <ProblemAlert problem={problem} className="mb-0!" /> : null}
         {undo ? (
           <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-primary/40 bg-primary-soft px-4 py-3" data-testid="meds-undo">

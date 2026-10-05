@@ -5,6 +5,7 @@ import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
 import type { ProblemDetails, ProfileBlockDto, TherapyDto } from '@/api/types';
 import { useLive } from '@/components/Live';
+import { MedicalNotice } from '@/components/MedicalNotice';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Button } from '@/components/ui/button';
@@ -457,6 +458,7 @@ export function TherapyPage() {
     <AccountShell current="therapy" me={me.data}>
       <div className="flex flex-col gap-5">
         {heading}
+        <MedicalNotice />
         {body}
       </div>
     </AccountShell>

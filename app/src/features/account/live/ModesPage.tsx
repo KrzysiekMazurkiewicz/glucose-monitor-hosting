@@ -5,6 +5,7 @@ import { useApi } from '@/api/context';
 import { toProblem } from '@/api/problem';
 import type { ModeDto, ModeInput, ModeKind, ModesDto, ProblemDetails } from '@/api/types';
 import { useLive } from '@/components/Live';
+import { MedicalNotice } from '@/components/MedicalNotice';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Button } from '@/components/ui/button';
@@ -82,6 +83,7 @@ export function ModesPage() {
           </div>
           <PersonPicker label={M.person} rows={rows} picked={picked} pick={pick} />
         </div>
+        <MedicalNotice />
 
         <section className={cn(card, 'gap-2 p-5')} aria-labelledby="md-safe" data-testid="modes-safety">
           <h2 id="md-safe" className="m-0 flex items-center gap-2 text-[1rem] font-bold"><ShieldCheck aria-hidden="true" className="h-4 w-4 text-primary" />{M.safetyH}</h2>

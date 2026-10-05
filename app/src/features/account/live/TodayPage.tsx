@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import type { GlucoseItemDto, JournalKind, MeDto } from '@/api/types';
+import { MedicalNotice } from '@/components/MedicalNotice';
 import { PageHeading } from '@/components/PageHeading';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -180,6 +181,7 @@ export function TodayPage() {
     <AccountShell current="today" me={me.data}>
       <div className="flex flex-col gap-5" data-testid="today">
         {header}
+        <MedicalNotice />
         {bannerSub ? <ModeBanner subscriptionId={bannerSub} /> : null}
         {body}
       </div>
