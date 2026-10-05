@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 import { generateKeyB64 } from '../../src/crypto/secretbox.js';
 import { loadConfig } from '../../src/config.js';
 import { routeFileOpts } from '../../src/orchestrator/routing.js';
@@ -106,10 +107,15 @@ describe('dokumenty cutoveru', () => {
   const runbook = readFileSync(join(root, 'deploy/DOMENA-GLUCAREHUB.md'), 'utf8');
   const contract = readFileSync(join(root, 'CONTRACT-DIFF.md'), 'utf8');
 
-  it('CONTRACT-DIFF liczy 109 ścieżek i 125 operacji', () => {
+  it('CONTRACT-DIFF: nagłówek liczy tyle ścieżek i operacji, ile ma openapi.yaml, a sekcja 6.22 zachowuje liczby z chwili swojej zmiany (109 i 125)', () => {
     const header = contract.split('## 1.')[0] ?? '';
     const section = contract.split('### 6.22')[1]?.split('### 6.23')[0] ?? '';
-    expect(header).toMatch(/109 ścieżek, 125 operacji/);
+    // liczby z samej specyfikacji (a nie zapisane na sztywno): każda zmiana tras przestawia je razem z nagłówkiem
+    const spec = parse(readFileSync(join(root, 'openapi.yaml'), 'utf8')) as { paths: Record<string, Record<string, unknown>> };
+    const methods = new Set(['get', 'put', 'post', 'patch', 'delete', 'head', 'options']);
+    const paths = Object.keys(spec.paths).length;
+    const operations = Object.values(spec.paths).reduce((n, item) => n + Object.keys(item).filter((k) => methods.has(k)).length, 0);
+    expect(header).toContain(`**${paths} ścieżek, ${operations} operacji**`);
     expect(header).not.toMatch(/107 ścieżek, 123 operacji/);
     expect(section).toMatch(/109 ścieżek, 125 operacji/);
     expect(section).not.toMatch(/107 ścieżek, 123 operacji/);
