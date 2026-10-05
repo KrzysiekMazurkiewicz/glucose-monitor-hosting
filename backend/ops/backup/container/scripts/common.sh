@@ -521,8 +521,9 @@ offsite_kind() {
 
 # Class of the last off-site failure, one word, from the tail of $PRIVATE/last.err: auth_expired | quota_exceeded | rate_limited |
 # timeout | network | repo_password | unknown. Optional $1 is the exit code of the failed command: 12 (restic: wrong password) gives
-# repo_password and 124 (`timeout` fired) gives timeout. Precedence: repo_password, auth_expired, quota_exceeded, rate_limited, timeout,
-# network, unknown: a definitive cause in the log wins over the bare "it took too long". Never prints any text from the log.
+# repo_password; 124 (`timeout` fired) and 137 (`timeout` had to KILL the command once the grace period of its -k ran out) give timeout.
+# Precedence: repo_password, auth_expired, quota_exceeded, rate_limited, timeout, network, unknown: a definitive cause in the log wins over
+# the bare "it took too long". Never prints any text from the log.
 offsite_classify() { # [exit_code]
   local rc=${1:-} t=""
   [ "$rc" = 12 ] && { echo repo_password; return 0; }
@@ -531,7 +532,7 @@ offsite_classify() { # [exit_code]
   if grep -Eiq "invalid_grant|token has been expired or revoked|oauth2: cannot fetch token|couldn.t fetch token|invalid credentials|autherror|error 401([^0-9]|$)|401 unauthorized|status code 401" <<<"$t"; then echo auth_expired
   elif grep -Eiq "storagequotaexceeded|storage quota" <<<"$t"; then echo quota_exceeded
   elif grep -Eiq "ratelimitexceeded|rate limit exceeded|dailylimitexceeded|downloadquotaexceeded|download quota|too many requests|error 429([^0-9]|$)|status code 429" <<<"$t"; then echo rate_limited
-  elif [ "$rc" = 124 ]; then echo timeout
+  elif [ "$rc" = 124 ] || [ "$rc" = 137 ]; then echo timeout
   elif grep -Eiq "dial tcp|no such host|i/o timeout|connection reset|tls handshake timeout|context deadline exceeded|connection refused|network is unreachable|client\.timeout" <<<"$t"; then echo network
   else echo unknown
   fi

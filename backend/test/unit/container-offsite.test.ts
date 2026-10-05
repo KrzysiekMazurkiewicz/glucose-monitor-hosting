@@ -284,6 +284,26 @@ describe('offsite_classify: class of the last off-site failure', () => {
       rmSync(L.root, { recursive: true, force: true });
     }
   });
+
+  it('137 (`timeout` had to KILL the command after the grace period of its -k) is a timeout too, with the same precedence as 124', () => {
+    const L = layout();
+    try {
+      setLastErr(L, '');
+      expect(classify(L, '137')).toBe('timeout\n');
+      expect(classify(L, '124')).toBe('timeout\n');
+      for (const rc of ['1', '2', '130', '136', '138']) expect(classify(L, rc), rc).toBe('unknown\n');
+      setLastErr(L, 'dial tcp: lookup www.googleapis.com: no such host\n');
+      expect(classify(L, '137')).toBe('timeout\n');
+      expect(classify(L, '1')).toBe('network\n');
+      setLastErr(L, 'couldn\'t fetch token: invalid_grant\n');
+      expect(classify(L, '137')).toBe('auth_expired\n');
+      setLastErr(L, 'storageQuotaExceeded\n');
+      expect(classify(L, '137')).toBe('quota_exceeded\n');
+      expect(classify(L, '12')).toBe('repo_password\n');
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('offsite_kind: which off-site backend is configured', () => {
@@ -1041,6 +1061,29 @@ describe('offsite.sh: first use of B and the failures that must not be "fixed" w
       expect(mf(L).components.offsite).toMatchObject({ status: 'ok', last_ok_utc: LAST_OK });
     });
   });
+
+  it('allow-new-repo restarts the 26 h clock at once: manifest.offsite.since_utc becomes the new first-seen moment, not the old one', () => {
+    withLayout((L) => {
+      const oldSince = '2026-10-01T10:00:00Z';
+      seedManifest(L, {
+        components: { offsite: { status: 'error', last_ok_utc: LAST_OK, detail: 'x' } },
+        offsite: { kind: 'rclone', label: 'Google Drive', since_utc: oldSince, failure_class: 'repo_missing', last_attempt_utc: '2026-10-04T12:00:00Z' },
+      });
+      writeFileSync(join(L.ctl, 'state', 'offsite_first_seen'), String(Date.parse(oldSince) / 1000));
+      const t0 = Date.now();
+      const res = run(L, 'offsite.sh', ['allow-new-repo']);
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      const since = mf(L).offsite!.since_utc!;
+      expect(since).toMatch(ISO);
+      expect(Date.parse(since)).toBeGreaterThanOrEqual(t0 - 2000);
+      expect(Date.parse(since)).toBeLessThanOrEqual(Date.now() + 2000);
+      expect(mf(L).offsite).toMatchObject({ kind: 'rclone', label: 'Google Drive', failure_class: null });
+      expect(mf(L).components.offsite).toMatchObject({ status: 'never_run', last_ok_utc: null });
+      // the file the next sync reads agrees with the manifest
+      expect(Number(readFileSync(join(L.ctl, 'state', 'offsite_first_seen'), 'utf8').trim()) * 1000).toBeGreaterThanOrEqual(t0 - 2000);
+      assertNoSecrets(`${res.stdout}\n${res.stderr}`, 'allow-new-repo');
+    });
+  });
 });
 
 describe('offsite.sh: the calls on B that only read have a limit of their own', () => {
@@ -1078,6 +1121,69 @@ describe('offsite.sh: the calls on B that only read have a limit of their own', 
       expect(subsOnB(L)).not.toContain('copy');
       expect(mf(L).offsite).toMatchObject({ failure_class: 'timeout' });
       expect(lockFree(L)).toBe(true);
+    });
+  });
+
+  it('a read that `timeout` had to KILL (exit 137 after the grace period) is the class timeout as well, and on the very first use it does not fall through to an init', () => {
+    withLayout((L) => {
+      setA(L, [snapOf(1, 5)]);
+      // every `timeout` of the scripts reports the KILL
+      writeExec(join(L.stubs, 'timeout'), '#!/bin/bash\nexit 137\n');
+      const res = sync(L);
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(mf(L).components.offsite).toMatchObject({ status: 'error' });
+      expect(mf(L).offsite).toMatchObject({ failure_class: 'timeout' });
+      expect(subsOnB(L)).toEqual([]);
+    });
+  });
+
+  it('the first init of B has a limit of its own, OFFSITE_INIT_TIMEOUT_S (default 900 s, 0 = none, a bad value means 900), longer than the 300 s of the other small calls', () => {
+    withLayout((L) => {
+      const initLimit = (extra: Record<string, string> = {}) => sourceOffsite(L, 'offsite_init_timeout', extra).stdout.trim();
+      expect(initLimit()).toBe('900');
+      expect(initLimit({ OFFSITE_INIT_TIMEOUT_S: '1200' })).toBe('1200');
+      expect(initLimit({ OFFSITE_INIT_TIMEOUT_S: '0' })).toBe('0');
+      for (const bad of ['', 'long', '-1', '2.5']) expect(initLimit({ OFFSITE_INIT_TIMEOUT_S: bad }), JSON.stringify(bad)).toBe('900');
+
+      // what init really gets: the argument of `timeout` (a stub that records its command line, then runs the command)
+      writeExec(join(L.stubs, 'timeout'), `#!/bin/bash
+printf '%s\\n' "$*" >> "$STUB_STATE/timeout.args"
+while [ "$#" -gt 0 ]; do case "$1" in -s|-k) shift 2 ;; -*) shift ;; *) break ;; esac; done
+shift
+exec "$@"
+`);
+      setA(L, [snapOf(1, 5)]);
+      const missingB = failWhen(toB('cat', '! -f "$STUB_STATE/b-initialised"'), 10, 'Fatal: unable to open config file: file does not exist');
+      wrapRestic(L, `${missingB}\nif ${toB('init')}; then : > "$STUB_STATE/b-initialised"; fi`);
+      const lines = () => (stubFile(L, 'timeout.args') ?? '').split('\n').filter((l) => l.includes(' restic -r '));
+      const first = (sub: string) => lines().find((l) => new RegExp(` ${sub}( |$)`).test(l)) ?? '';
+      expect(sync(L).status).toBe(0);
+      expect(subsOnB(L)).toContain('init');
+      expect(first('init'), lines().join('\n')).toMatch(/^-s INT -k 5m 900 env /);
+      expect(first('cat')).toMatch(/^-s INT -k 5m 300 env /);
+      expect(first('snapshots')).toMatch(/^-s INT -k 5m 300 env /);
+      expect(first('copy')).toMatch(/^-s INT -k 5m \d+ env /);
+
+      // the setting reaches it, and 0 means no `timeout` around init at all (B is gone again and a new one is allowed on purpose: after a good copy
+      // a missing B is repo_missing, never an init)
+      const again = () => {
+        rmSync(join(L.stubState, 'b-initialised'));
+        expect(run(L, 'offsite.sh', ['allow-new-repo']).status).toBe(0);
+        rmSync(join(L.stubState, 'timeout.args'), { force: true });
+      };
+      again();
+      expect(sync(L, { OFFSITE_INIT_TIMEOUT_S: '1200' }).status).toBe(0);
+      expect(first('init'), lines().join('\n')).toMatch(/^-s INT -k 5m 1200 env /);
+      again();
+      expect(sync(L, { OFFSITE_INIT_TIMEOUT_S: '0' }).status).toBe(0);
+      expect(subsOnB(L).filter((x) => x === 'init')).toHaveLength(3);
+      expect(first('init'), 'no timeout wrapper for init').toBe('');
+      expect(first('cat')).toMatch(/^-s INT -k 5m 300 env /);
+
+      // documented where the owner looks: the README of the container and the (commented) example of offsite.env
+      const readme = readFileSync(join(CONTAINER, 'README.md'), 'utf8');
+      expect(readme).toContain('`OFFSITE_INIT_TIMEOUT_S` (domyślnie 900 s');
+      expect(readFileSync(join(CONTAINER, 'secrets.example/offsite.env.example'), 'utf8')).toMatch(/^# OFFSITE_INIT_TIMEOUT_S=900$/m);
     });
   });
 

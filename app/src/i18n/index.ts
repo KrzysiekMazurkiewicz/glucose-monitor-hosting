@@ -1,9 +1,10 @@
 import i18n, { type BackendModule, type ResourceKey } from 'i18next';
 import { initReactI18next } from 'react-i18next';
-import { ACTIVE_LANGS, config, type LangCode } from '@/config';
+import { config } from '@/config';
 import { local } from '@/lib/storage';
 import { subdomainMax } from '@/lib/validation';
 import { splitLangPrefix } from '@/seo/publicRoutes';
+import { SHIPPED_LANGUAGES, isShippedLanguage, type LangCode } from './languages';
 
 /**
  * Each language is its own chunk, fetched only when used (~45 kB each; bundling all three cost every visitor ~130 kB).
@@ -27,8 +28,9 @@ const lazyLocales: BackendModule = {
 
 export const LANG_KEY = 'gh-lang';
 
+/** a language the app ships a catalog for (the registry's list, src/i18n/languages.ts) */
 export function isLang(v: string | null | undefined): v is LangCode {
-  return !!v && (ACTIVE_LANGS as readonly string[]).includes(v);
+  return isShippedLanguage(v);
 }
 
 /** language of a language-prefixed address (`/pl`, `/de/migrate`); null for every other path */
@@ -73,7 +75,7 @@ export async function initI18n(lang: LangCode = detectLang()) {
     lng: lang,
     // every language has every key (src/i18n/locales.test.ts), so no fallback language has to be downloaded as well
     fallbackLng: false,
-    supportedLngs: [...ACTIVE_LANGS],
+    supportedLngs: [...SHIPPED_LANGUAGES],
     interpolation: {
       escapeValue: false, // React escapes
       // subMax: longest customer name (40, less when VITE_INSTANCE_HOST_SUFFIX is long: name + suffix ≤ 63 DNS characters)

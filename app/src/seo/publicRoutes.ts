@@ -1,16 +1,20 @@
+import { SITE_LANGUAGES, SOURCE_LANG, isSiteLanguage, type SiteLangCode } from '../i18n/languages.ts';
+
 /**
  * Public, indexable pages of the site and their language versions (P1 §8: hreflang, sitemap per language, titles per market).
  * Pure data + string builders: used by the `useSeo` hook at runtime and by the sitemap plugin at build time (no React, no env here).
+ * The languages are the registry's (src/i18n/languages.ts: the ones published on the site), never a list of this file's own; the import is
+ * relative and carries its extension because the Vite config loads this file too.
  *
  * Language versions live under a prefix: `/en`, `/pl`, `/de` (+ `/en/migrate`, …). The prefixed URLs are the canonical ones and the only
  * landing and migration URLs in the sitemap. The `x-default` is the English version (`/en`): it is also what a crawler without a stored
  * language gets on an unprefixed address, so every URL of the hreflang set is a canonical one. The unprefixed paths and the section
  * anchors of the landing page (/pricing, /faq, …, the same page again) canonicalise to a language version and stay out of the sitemap.
  */
-export const SEO_LANGS = ['en', 'pl', 'de'] as const;
-export type SeoLang = (typeof SEO_LANGS)[number];
-/** the language whose version is the `x-default` of every hreflang set */
-export const X_DEFAULT_LANG: SeoLang = 'en';
+export const SEO_LANGS: readonly SeoLang[] = SITE_LANGUAGES;
+export type SeoLang = SiteLangCode;
+/** the language whose version is the `x-default` of every hreflang set: the source language (English) */
+export const X_DEFAULT_LANG: SeoLang = SOURCE_LANG;
 
 export interface LocalizedPage {
   /** path without the language prefix: '' for the landing page, '/migrate' for the migration page */
@@ -31,7 +35,7 @@ export const PLAIN_PAGES: readonly string[] = ['/status', '/terms', '/privacy', 
 export const DISALLOWED_PREFIXES: readonly string[] = ['/dashboard', '/admin', '/order', '/payment', '/auth', '/login', '/provision', '/mock', '/emails', '/waitlist', '/s/', '/v/', '/i/', '/aaps'];
 
 export function isSeoLang(v: string | null | undefined): v is SeoLang {
-  return !!v && (SEO_LANGS as readonly string[]).includes(v);
+  return isSiteLanguage(v);
 }
 
 /** `/pl/migrate` → { lang: 'pl', rest: '/migrate' }; `/migrate` → { lang: null, rest: '/migrate' } */

@@ -2,8 +2,9 @@
 # i sprawdza, że da się z niej postawić dane (Postgres, jedna instancja Nightscout, odszyfrowanie sekretów). Wynik trafia do manifestu kopii.
 # Krok NIE rusza kontenera kopii `glucohost-backup` (jego obrazu, compose, .env, secrets/ ani danych), ani żadnego innego kontenera. Drill dostaje
 # własny katalog compose obok katalogu kontenera kopii (DD, domyślnie `drill-ctl`), własną sieć z wyjściem na internet i z secrets/ tylko pliki
-# potrzebne do odczytu (restic.drill.pass, rclone.conf, adres pingu: hc.drill.url albo starsza nazwa healthchecks.restore.url), wszystkie tylko do odczytu. Nie czyta ani nie wypisuje wartości sekretów:
-# sprawdza wyłącznie, czy pliki istnieją i nie są puste.
+# potrzebne do odczytu (restic.drill.pass, rclone.conf, adres pingu: hc.drill.url albo starsza nazwa healthchecks.restore.url), wszystkie tylko do
+# odczytu. Nie wypisuje wartości sekretów i żadnej nie zapamiętuje: sprawdza, czy pliki istnieją i nie są puste, a przy adresie pingu (`grep -q`, bez
+# wyjścia) tylko to, czy plik ma linię, która nie jest komentarzem ani pustą (jak czyta go hc_ping: skopiowany szablon ma same komentarze).
 #
 # Hasło drilla: WYMAGANY jest secrets/restic.drill.pass, wpisany ręcznie z menedżera haseł (0600). Kontener dostaje tylko ten plik, nigdy
 # secrets/restic.pass, więc udany drill dowodzi, że hasło z menedżera otwiera kopię (password_source=separate). Bez tego pliku (albo gdy jest
@@ -90,6 +91,10 @@ show_last() {
   mf '(.components.restore_test // {}) | "komponent restore_test: \(.status // "-") (ostatni ok: \(.last_ok_utc // "-"))"'
 }
 
+# Czy plik ma linię z adresem, tak jak czyta go hc_ping: linię, która nie jest pusta ani komentarzem (#)? Skopiowany szablon hc.drill.url ma same
+# komentarze, więc nie jest adresem i nie może przesłaniać starszej nazwy. grep -q nic nie wypisuje, a skrypt nie zachowuje żadnej wartości.
+has_url_line() { grep -qE '^[[:space:]]*[^#[:space:]]' "$1" 2>/dev/null; }
+
 # Ścieżki hosta ustalone z działającego kontenera kopii (bez czytania .env i bez zgadywania) oraz plik hasła drilla. Ustawia zmienne globalne.
 discover() {
   state_src=$(bct_fmt '{{range .Mounts}}{{if eq .Destination "/ctl/state"}}{{.Source}}{{end}}{{end}}')
@@ -101,8 +106,8 @@ discover() {
   pass_file="$sec_src/restic.drill.pass"
   # the ping address: secrets/hc.drill.url, or the older name healthchecks.restore.url (the container mounts either as /run/secrets/hc.drill.url);
   # with neither, an empty placeholder in the directory of the drill (hc_kind=none). Only the placeholder is ever created or truncated here.
-  if [ -s "$sec_src/hc.drill.url" ]; then hc_file="$sec_src/hc.drill.url"; hc_kind=real
-  elif [ -s "$sec_src/healthchecks.restore.url" ]; then hc_file="$sec_src/healthchecks.restore.url"; hc_kind=legacy
+  if has_url_line "$sec_src/hc.drill.url"; then hc_file="$sec_src/hc.drill.url"; hc_kind=real
+  elif has_url_line "$sec_src/healthchecks.restore.url"; then hc_file="$sec_src/healthchecks.restore.url"; hc_kind=legacy
   else hc_file="$DD/hc.drill.url.empty"; hc_kind=none; fi
 }
 
@@ -152,7 +157,9 @@ deploy() {
   case "$hc_kind" in
     real) say "ping healthchecks: jest secrets/hc.drill.url" ;;
     legacy) say "ping healthchecks: jest secrets/healthchecks.restore.url (starsza nazwa; kontener widzi go jako hc.drill.url)" ;;
-    *) say "ping healthchecks: brak secrets/hc.drill.url: drill nie pinguje (pusty plik zastępczy)" ;;
+    *)
+      if [ -s "$sec_src/hc.drill.url" ]; then say "ping healthchecks: secrets/hc.drill.url nie ma linii z adresem (same komentarze?): drill nie pinguje (pusty plik zastępczy)"
+      else say "ping healthchecks: brak secrets/hc.drill.url: drill nie pinguje (pusty plik zastępczy)"; fi ;;
   esac
   if [ "$hc_kind" = none ]; then : > "$hc_file" || stop "nie można utworzyć pliku zastępczego $hc_file"; fi
 

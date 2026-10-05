@@ -277,6 +277,15 @@ describe('landing page per market (P1)', () => {
     expect(document.head.querySelector('meta[name="robots"]')).toBeNull();
   });
 
+  it('og:locale is the default locale tag of the page\'s language with an underscore (en_GB, pl_PL, de_DE), read from the language registry', async () => {
+    for (const [route, expected] of [['/en', 'en_GB'], ['/pl', 'pl_PL'], ['/de', 'de_DE']] as const) {
+      cleanup();
+      renderApp(route);
+      await screen.findByTestId('hero-value');
+      await waitFor(() => expect(document.head.querySelector('meta[property="og:locale"]')).toHaveAttribute('content', expected));
+    }
+  });
+
   it('internal links of a language page keep the prefix (the Polish page links to /pl/migrate, its footer and logo too); plain pages stay plain', async () => {
     const r = renderApp('/pl');
     await screen.findByTestId('migrate-teaser');
@@ -389,6 +398,19 @@ describe('one market for the whole shell: the landing page, the migration page a
     await waitFor(() => expect(disclaimers()).toEqual(['eu']));
     expect(asked).toHaveBeenCalledTimes(1);
     expect(JSON.parse(window.sessionStorage.getItem(COUNTRY_HINT_KEY) ?? 'null')).toMatchObject({ country: 'DE' });
+  });
+
+  it('the order wizard and the app shell share the one country-hint request: /order/1 asks once, and a page opened within five minutes asks nobody', async () => {
+    const api = makeApi();
+    const asked = hint(api, 'DE');
+    renderApp('/order/1', api);
+    const select = (await screen.findByLabelText('Country')) as HTMLSelectElement;
+    await waitFor(() => expect(select).toHaveValue('DE')); // the wizard pre-fills its field from the hint
+    expect(asked).toHaveBeenCalledTimes(1); // and the shell made no request of its own
+    cleanup();
+    renderApp('/', api);
+    await waitFor(() => expect(document.querySelector('section[data-market="DE"]')).not.toBeNull()); // the shell's market from the same answer
+    expect(asked).toHaveBeenCalledTimes(1);
   });
 
   it('a country hint that cannot be had changes nothing and shows nothing: the page stays the generic EU market, with no error', async () => {

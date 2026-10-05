@@ -2,21 +2,23 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { Check, ChevronDown, Globe } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router';
-import { config, type LangCode } from '@/config';
 import { changeLang, isLang } from '@/i18n';
+import { languageOf, menuLanguages, type LanguageMenuScope } from '@/i18n/languages';
 import { cn } from '@/lib/utils';
 import { splitLangPrefix, withLang } from '@/seo/publicRoutes';
 
 /**
  * Compact language switcher: the bar only shows a globe + the language code (fixed width, so nothing moves when the language changes);
  * the full names live in the list. Radix gives roving focus, type-ahead, Esc and focus return.
+ * What the list offers comes from the language registry and depends on where the switcher sits: the public site's bar lists the languages
+ * published on the site (German too), the panel's lists the complete ones (`enabled`, German not yet); announced languages show as "soon".
  */
-export function LanguageMenu({ className }: { className?: string }) {
+export function LanguageMenu({ scope, className }: { scope: LanguageMenuScope; className?: string }) {
   const { t, i18n } = useTranslation();
   const loc = useLocation();
   const navigate = useNavigate();
-  const lang = (isLang(i18n.language) ? i18n.language : 'en') as LangCode;
-  const current = config.langs.find((l) => l.code === lang);
+  const lang = isLang(i18n.language) ? i18n.language : 'en';
+  const current = languageOf(lang);
   const pick = (v: string) => {
     if (!isLang(v)) return;
     changeLang(v);
@@ -28,7 +30,7 @@ export function LanguageMenu({ className }: { className?: string }) {
       <DropdownMenu.Trigger
         id="langsel"
         data-testid="lang-switch"
-        aria-label={`${t('language')}: ${current?.label ?? lang}`}
+        aria-label={`${t('language')}: ${current.label}`}
         className={cn(
           'inline-flex h-11 w-[84px] shrink-0 max-[379px]:w-[60px] max-[379px]:px-1 items-center justify-center gap-1 whitespace-nowrap rounded-[10px] border border-input-border bg-surface px-2 text-[0.95rem] font-bold uppercase tabular-nums text-foreground hover:bg-surface2 data-[state=open]:bg-surface2',
           className,
@@ -47,8 +49,8 @@ export function LanguageMenu({ className }: { className?: string }) {
         >
           <DropdownMenu.Label className="px-3 py-1.5 text-[0.8rem] font-bold uppercase tracking-wide text-muted">{t('lang_menu_hint')}</DropdownMenu.Label>
           <DropdownMenu.RadioGroup value={lang} onValueChange={pick}>
-            {config.langs.map((l) => {
-              const soon = 'soon' in l && l.soon === true;
+            {menuLanguages(scope).map((l) => {
+              const soon = l.status === 'planned';
               return (
                 <DropdownMenu.RadioItem
                   key={l.code}

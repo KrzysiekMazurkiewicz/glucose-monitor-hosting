@@ -48,7 +48,7 @@ export function PanelHeader() {
           <ArrowLeft aria-hidden="true" className="h-4 w-4" />
           {t('nav_home')}
         </Link>
-        <LanguageMenu />
+        <LanguageMenu scope="panel" />
         <button
           type="button"
           onClick={toggle}

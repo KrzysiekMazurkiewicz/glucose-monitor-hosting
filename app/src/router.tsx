@@ -5,7 +5,8 @@ import { RouteError } from '@/components/ErrorBoundary';
 import { Layout } from '@/components/layout/Layout';
 import { ScreenGate } from '@/features/entitlements/ScreenGate';
 import { Landing } from '@/features/landing/Landing';
-import i18n, { changeLang, isLang } from '@/i18n';
+import i18n, { changeLang } from '@/i18n';
+import { isSeoLang } from '@/seo/publicRoutes';
 import { WizardProvider } from '@/features/wizard/WizardContext';
 import { loadWizard } from '@/lib/prefetch';
 
@@ -82,7 +83,7 @@ function WizardScope() {
  */
 export function LangScope() {
   const { lang } = useParams();
-  const known = isLang(lang);
+  const known = isSeoLang(lang);
   useEffect(() => {
     if (known && i18n.language !== lang) changeLang(lang, { onlyIfNoneStored: true });
   }, [known, lang]);

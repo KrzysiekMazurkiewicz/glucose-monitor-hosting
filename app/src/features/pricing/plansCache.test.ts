@@ -3,7 +3,7 @@ import { ApiError, makeProblem } from '@/api/problem';
 import type { CallOptions } from '@/api/ports';
 import type { PlansCatalogDto } from '@/api/types';
 import { LAST_KNOWN_PLANS } from './lastKnownPlans';
-import { PLANS_CACHE_KEY, PLANS_TIMEOUT_MS, PLANS_TTL_MS, type PlansResult, clearCachedPlans, isFresh, isPlansCatalog, loadPlans, readCachedPlans, writeCachedPlans } from './plansCache';
+import { PLANS_CACHE_KEY, PLANS_TIMEOUT_MS, PLANS_TTL_MS, type PlansResult, clearCachedPlans, isFresh, isPlansCatalog, loadCatalogue, loadPlans, readCachedPlans, writeCachedPlans } from './plansCache';
 
 const live: PlansCatalogDto = { suggestedCurrency: 'PLN', items: [{ ...LAST_KNOWN_PLANS.items[1]!, name: 'Standard (live)' }] };
 const problem = new ApiError(makeProblem('rate_limited', 429, 'Too many requests'));
@@ -224,5 +224,39 @@ describe('a time limit for GET /v1/plans: an API that never answers cannot hold 
     const result = await loadPlans(api);
     expect(result.source).toBe('bundled');
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('loadCatalogue: the cache or the API, and a failure stays a failure (the order, billing and panel screens, usePlans)', () => {
+  it('a fresh cache answers without a request; after the TTL (or forced) the API answers and the answer is cached', async () => {
+    const api = { getPlans: vi.fn().mockResolvedValue(live) };
+    writeCachedPlans(live, 1_000);
+    expect((await loadCatalogue(api, { now: () => 1_000 + PLANS_TTL_MS - 1 })).source).toBe('cache');
+    expect(api.getPlans).not.toHaveBeenCalled();
+    expect((await loadCatalogue(api, { now: () => 1_000 + PLANS_TTL_MS })).source).toBe('live');
+    expect(readCachedPlans()?.at).toBe(1_000 + PLANS_TTL_MS);
+    expect((await loadCatalogue(api, { now: () => 1_000 + PLANS_TTL_MS + 1, force: true })).source).toBe('live');
+    expect(api.getPlans).toHaveBeenCalledTimes(2);
+  });
+
+  it('a failure rejects with its own error – no stale catalogue and no bundled snapshot, whatever the cache holds: the caller decides what to show', async () => {
+    writeCachedPlans(live, 0);
+    await expect(loadCatalogue({ getPlans: vi.fn().mockRejectedValue(problem) }, { now: () => 10 * PLANS_TTL_MS })).rejects.toBe(problem);
+    clearCachedPlans();
+    await expect(loadCatalogue({ getPlans: vi.fn().mockRejectedValue(problem) })).rejects.toBe(problem);
+  });
+
+  it('an answer that is no catalogue rejects and is not cached; an abort is an AbortError', async () => {
+    await expect(loadCatalogue({ getPlans: vi.fn().mockResolvedValue({ suggestedCurrency: 'EUR', items: [{}] }) })).rejects.toThrow(/not a plan catalogue/);
+    expect(readCachedPlans()).toBeNull();
+    await expect(loadCatalogue({ getPlans: vi.fn().mockRejectedValue(new DOMException('Aborted', 'AbortError')) })).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('an API that never answers rejects with a network problem after PLANS_TIMEOUT_MS', async () => {
+    vi.useFakeTimers();
+    const pending = loadCatalogue({ getPlans: vi.fn(() => new Promise<PlansCatalogDto>(() => undefined)) });
+    const outcome = pending.then(() => 'answered', (e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(PLANS_TIMEOUT_MS);
+    expect(await outcome).toMatchObject({ problem: { code: 'network_error' } });
   });
 });
