@@ -28,6 +28,8 @@ const pl = {
   },
   today: {
     status: { ok: 'W zakresie', high: 'Wysoko', low: 'Nisko', stale: 'Brak danych {m} min', none: 'Brak odczytów' },
+    // karta osoby: stan świeżości danych (kropka na awatarze) i etykieta dla czytników ekranu
+    fresh: { fresh: 'Dane świeże', aging: 'Dane starsze niż 10 min', none: 'Brak odczytów' },
     staleBanner: 'Brak nowych danych od {m} min. Sprawdź telefon, który wysyła dane, i aplikację źródła (xDrip+, AAPS, LibreLinkUp).',
     unreachable: 'Nie możemy teraz połączyć się z instancją Nightscout. Pokazujemy ostatnie pobrane dane.',
     check: 'Osoby →',
@@ -205,6 +207,7 @@ const en: LiveText = {
   },
   today: {
     status: { ok: 'In range', high: 'High', low: 'Low', stale: 'No data for {m} min', none: 'No readings' },
+    fresh: { fresh: 'Data is fresh', aging: 'Data older than 10 min', none: 'No readings' },
     staleBanner: 'No new data for {m} min. Check the phone that uploads the data and the source app (xDrip+, AAPS, LibreLinkUp).',
     unreachable: 'We cannot reach the Nightscout instance right now. Showing the last data we fetched.',
     check: 'People →',
@@ -380,6 +383,7 @@ const de: LiveText = {
   },
   today: {
     status: { ok: 'Im Zielbereich', high: 'Hoch', low: 'Niedrig', stale: 'Keine Daten seit {m} Min.', none: 'Keine Werte' },
+    fresh: { fresh: 'Daten aktuell', aging: 'Daten älter als 10 Minuten', none: 'Keine Werte' },
     staleBanner: 'Seit {m} Min. keine neuen Daten. Prüfen Sie das Telefon, das die Daten sendet, und die Quell-App (xDrip+, AAPS, LibreLinkUp).',
     unreachable: 'Die Nightscout-Instanz ist gerade nicht erreichbar. Wir zeigen die zuletzt abgerufenen Daten.',
     check: 'Personen →',
