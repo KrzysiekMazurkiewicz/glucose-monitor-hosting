@@ -345,6 +345,130 @@ describe('npm-to-traefik: proxy hosts', () => {
   });
 });
 
+// Pattern of a real NPM host with an access list on "/" and a public exact location (auth_basic off), both without "Pass Auth to Host"
+// (`proxy_set_header Authorization ""`), plus a path redirect and the timeouts of an upload host. Names, addresses and hashes made up.
+const PROXY_DESK = `server {
+  set $forward_scheme https;
+  set $server         "192.168.1.40";
+  set $port           3001;
+  listen 80;
+  listen 443 ssl;
+  server_name desk.home.test;
+  include conf.d/include/force-ssl.conf;
+  ssl_certificate /etc/letsencrypt/live/npm-21/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/npm-21/privkey.pem;
+proxy_set_header Upgrade $http_upgrade;
+proxy_set_header Connection $http_connection;
+proxy_http_version 1.1;
+client_max_body_size 2g;
+proxy_read_timeout 3600s;
+send_timeout 3600s;
+  location = /manifest.json {
+    auth_basic off;
+    proxy_set_header Authorization "";
+    include conf.d/include/proxy.conf;
+  }
+  location /photos {
+    return 301 /gallery/all%20photos;
+  }
+  location / {
+    auth_basic "Desk";
+    auth_basic_user_file /data/access/desk;
+    proxy_set_header Authorization "";
+    include conf.d/include/proxy.conf;
+  }
+}
+`;
+const PROXY_FIXED_AUTH = `server {
+  set $forward_scheme http;
+  set $server         "192.168.1.41";
+  set $port           80;
+  listen 80;
+  server_name printer.home.test;
+  location / {
+    proxy_set_header Authorization "Basic c2VjcmV0OnNlY3JldA==";
+    include conf.d/include/proxy.conf;
+  }
+}
+`;
+const HAND_WRITTEN_REGEX_80 = `geo $realip_remote_addr $from_cf { default 0; 173.245.48.0/20 1; }
+server {
+  listen 80;
+  server_name panel.glucarehub.test ~^[a-z0-9-]+\\.glucarehub\\.test$;
+  location / { return 301 https://$host$request_uri; }
+}
+server {
+  listen 443 ssl;
+  server_name panel.glucarehub.test;
+  ssl_certificate /etc/letsencrypt/glucarehub/fullchain.pem;
+  add_header Strict-Transport-Security "max-age=31536000" always;
+  add_header X-Robots-Tag "noindex, nofollow" always;
+  if ($from_cf = 0) { return 444; }
+  set $gh_upstream http://glucohost-staging-web-1:80;
+  location ^~ /s/ { access_log off; proxy_pass $gh_upstream; }
+  location / { proxy_pass $gh_upstream; }
+}
+`;
+
+describe('npm-to-traefik: access lists without "Pass Auth to Host", path redirects, hand-written GlucareHub files', () => {
+  it('Authorization "" → removed (basicAuth removeHeader, or a header removal where auth is off); htpasswd as usersFile; the public exact location has no auth', () => {
+    const { json: j } = run(exportDir({ 'nginx/proxy_host/21.conf': PROXY_DESK }), ['--users-file-dir', '/certs/access']);
+    const r = j.config.http.routers, m = j.config.http.middlewares;
+    expect(r['npm-proxy-21'].middlewares).toEqual(['npm-proxy-21-auth']);
+    expect(m['npm-proxy-21-auth']).toEqual({ basicAuth: { usersFile: '/certs/access/desk', realm: 'Desk', removeHeader: true } });
+    expect(r['npm-proxy-21-http']).toMatchObject({ entryPoints: ['http'], middlewares: ['npm-redirect-https'], service: 'noop@internal' });
+    expect(r['npm-proxy-21-loc1']).toMatchObject({ rule: '(Host(`desk.home.test`)) && Path(`/manifest.json`)', entryPoints: ['web'], middlewares: ['npm-proxy-21-loc1-headers'], tls: {} });
+    expect(m['npm-proxy-21-loc1-headers']).toEqual({ headers: { customRequestHeaders: { Authorization: '' } } });
+    expect(j.config.http.services['npm-proxy-21']).toEqual({ loadBalancer: { servers: [{ url: 'https://192.168.1.40:3001' }], serversTransport: 'npm-upstream-no-verify' } });
+    // no hashes read or written: the human copies /data/access/desk on the NAS (report)
+    expect(JSON.stringify(j.config)).not.toMatch(/\$apr1\$|users"/);
+    expect(j.checks.find((c: any) => c.host === 'desk.home.test')).toMatchObject({ https: true, forceSsl: true, auth: true, websocket: true });
+    // timeouts and body size are notes (Traefik: readTimeout of the entrypoint), not TODO
+    expect(todosOf(j, 'desk.home.test')).toBe('');
+    expect(j.hosts[0].notes.join(' ')).toMatch(/up to 3600 s/);
+  });
+
+  it('location with `return 301 /path` → redirect router for that path (scheme and host kept), :80 still goes to https first', () => {
+    const { json: j } = run(exportDir({ 'nginx/proxy_host/21.conf': PROXY_DESK }), ['--users-file-dir', '/certs/access']);
+    const r = j.config.http.routers;
+    expect(r['npm-proxy-21-loc2']).toEqual({ rule: '(Host(`desk.home.test`)) && PathPrefix(`/photos`)', service: 'noop@internal', entryPoints: ['web'], middlewares: ['npm-proxy-21-auth', 'npm-proxy-21-loc2-redirect'], tls: {} });
+    expect(j.config.http.middlewares['npm-proxy-21-loc2-redirect']).toEqual({ redirectRegex: { regex: '^(https?)://([^/]+)(.*)$', replacement: '${1}://${2}/gallery/all%20photos', permanent: true } });
+    expect(r['npm-proxy-21-loc2-http'].middlewares).toEqual(['npm-redirect-https']);
+    // Go regexp semantics of the replacement, as Traefik applies it to the full request URL
+    const re = /^(https?):\/\/([^/]+)(.*)$/;
+    expect('https://desk.home.test/photos/x?y=1'.replace(re, '$1://$2/gallery/all%20photos')).toBe('https://desk.home.test/gallery/all%20photos');
+  });
+
+  it('Authorization with a fixed value → TODO without the value, nothing in the output', () => {
+    const { json: j, out } = run(exportDir({ 'nginx/proxy_host/22.conf': PROXY_FIXED_AUTH }));
+    expect(todosOf(j, 'printer.home.test')).toMatch(/proxy_set_header Authorization <value not shown>.*a fixed credential/);
+    expect(out).not.toContain('c2VjcmV0');
+    expect(j.config.http.routers['npm-proxy-22-http']).toEqual({ rule: 'Host(`printer.home.test`)', service: 'npm-proxy-22', entryPoints: ['http'] });
+  });
+
+  it('without --users-file-dir a missing htpasswd file still keeps the host out', () => {
+    const { json: j } = run(exportDir({ 'nginx/proxy_host/21.conf': PROXY_DESK }));
+    expect(todosOf(j, 'desk.home.test')).toMatch(/htpasswd file \/data\/access\/desk is not in the export/);
+    expect(Object.keys(j.config.http?.routers ?? {})).toEqual([]);
+  });
+
+  it('hand-written GlucareHub file: :80 block with a regex name = the catch-all redirect; geo/if/headers shown with the skipped host, no TODO', () => {
+    const root = exportDir({ 'nginx/proxy_host/glucarehub.conf': HAND_WRITTEN_REGEX_80 });
+    const { json: j } = run(root);
+    expect(j.todos).toEqual([]);
+    expect(JSON.stringify(j.config)).not.toMatch(/glucarehub|glucohost-staging/);
+    expect(j.hosts).toEqual([expect.objectContaining({ kind: 'http→https', names: ['panel.glucarehub.test', '~^[a-z0-9-]+\\.glucarehub\\.test$'] })]);
+    expect(j.skipped).toEqual([expect.objectContaining({
+      names: ['panel.glucarehub.test'], upstream: 'glucohost-staging-web-1:80', locations: ['^~ /s/'],
+      responseHeaders: { 'Strict-Transport-Security': 'max-age=31536000', 'X-Robots-Tag': 'noindex, nofollow' },
+    })]);
+    expect(j.skipped[0].npmOnly.join('\n')).toMatch(/if \(\$from_cf = 0\)[\s\S]*top-level `geo/);
+    const rep = join(root, 'r.md');
+    expect(spawnSync(process.execPath, [SCRIPT, '--in', root, '--out', join(root, 'o.yml'), '--report', rep], { encoding: 'utf8' }).status).toBe(0);
+    expect(readFileSync(rep, 'utf8')).toMatch(/NPM response headers: `Strict-Transport-Security: max-age=31536000`, `X-Robots-Tag: noindex, nofollow`/);
+  });
+});
+
 describe('npm-to-traefik: redirections, 404 hosts, streams', () => {
   it('redirection hosts: $scheme and $request_uri kept, 302 not permanent, 303 → TODO', () => {
     const { json: j } = run(exportDir(FULL));

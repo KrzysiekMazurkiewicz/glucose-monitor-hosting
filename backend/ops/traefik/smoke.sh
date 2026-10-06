@@ -65,8 +65,8 @@ cp "$BACKEND/deploy/staging/traefik-only/dynamic/cloudflare-ips.yml" "$BACKEND/d
 # the ranges of the committed cloudflare-ips.yml as the two published lists, so the step runs offline
 sed -n 's/^ *- "\(.*\)"$/\1/p' "$TMP/dynamic/cloudflare-ips.yml" | grep -v ':' > "$TMP/cf/ips-v4"
 sed -n 's/^ *- "\(.*\)"$/\1/p' "$TMP/dynamic/cloudflare-ips.yml" | grep ':' > "$TMP/cf/ips-v6"
-# state after the router switch (runbook 4.2): only-npm = Cloudflare + NPM, then HSTS and header hygiene for the instance routers
-"$HERE/update-cloudflare-ips.sh" --from "$TMP/cf" --name only-npm --extra "$NPM_NET.4/32" --chain gh-hsts,gh-headers --out "$TMP/dynamic/00-only-npm.yml"
+# state after the router switch (runbook 4.2): only-npm = Cloudflare + NPM, then noindex and header hygiene for the instance routers (as NPM: no HSTS)
+"$HERE/update-cloudflare-ips.sh" --from "$TMP/cf" --name only-npm --extra "$NPM_NET.4/32" --chain platform-noindex,gh-headers --out "$TMP/dynamic/00-only-npm.yml"
 docker run --rm --user "$(id -u):$(id -g)" -v "$BACKEND:/backend:ro" -v "$TMP/dynamic:/dynamic" "$NODE_IMAGE" node /backend/ops/traefik/smoke/render-routes.mjs /dynamic
 # hosts migrated from a (fictional) NPM export by the converter, with a throw-away password for its access list
 cp -R "$HERE/smoke/npm-export" "$TMP/npm-export"

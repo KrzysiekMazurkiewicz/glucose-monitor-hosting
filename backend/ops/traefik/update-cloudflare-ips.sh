@@ -12,7 +12,7 @@
 #     --name NAME    middleware name (default: cloudflare-only); e.g. only-npm for the switch period on the QNAP (runbook, step 2)
 #     --extra CIDR   one more allowed source range, not from Cloudflare (repeatable), e.g. the NPM container during the switch
 #     --chain MWS    NAME becomes a chain: the allowlist (as NAME-ips) followed by these middlewares (comma-separated, defined elsewhere),
-#                    e.g. --name only-npm --chain gh-hsts,gh-headers gives the instance routers HSTS and header hygiene (runbook, step 4.2)
+#                    e.g. --name only-npm --chain platform-noindex,gh-headers gives the instance routers noindex and header hygiene (runbook, step 4.2)
 #     --static FILE  also update trustedIPs in this static Traefik file (repeatable); Cloudflare ranges only, never --extra; restart Traefik afterwards
 #     --from DIR     read DIR/ips-v4 and DIR/ips-v6 instead of downloading (a host without internet access, tests)
 # Exit codes: 0 = written or unchanged, 1 = nothing changed because of an error, 2 = wrong usage.

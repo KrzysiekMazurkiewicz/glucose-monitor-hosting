@@ -10,7 +10,9 @@
 //
 // Usage: node npm-to-traefik.mjs --in <export dir> --out <20-npm-migrated.yml> [--report <report.md>] [--checks <checks.sh>]
 //          [--tls-default npm|le|cf|cf-wildcard|file:<name>|origin:<name>] [--tls <host-or-suffix>=<mode>]...
-//          [--skip-host <host>|~<regex>]... [--skip-upstream <regex>] [--cert-dir /certs] [--edge-ip <LAN IP of the NAS>] [--json]
+//          [--skip-host <host>|~<regex>]... [--skip-upstream <regex>] [--cert-dir /certs] [--users-file-dir <dir>] [--edge-ip <LAN IP of the NAS>] [--json]
+// --users-file-dir /certs/access: basic auth reads the htpasswd file NPM keeps (/data/access/<id>) from that directory of the edge container
+// (`usersFile`), so neither the export nor the output holds the hashes; the report lists the files to copy. Without it the hashes are inlined.
 // Exit codes: 0 = written (read the TODO count), 2 = wrong usage or unreadable input.
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -84,8 +86,8 @@ const NOTE_DIRECTIVES = {
   set_real_ip_from: 'real IP handling of nginx (set_real_ip_from/real_ip_header) is not copied: Traefik trusts X-Forwarded-For only from Cloudflare ranges',
   real_ip_header: null,
   client_max_body_size: 'client_max_body_size is not copied: Traefik has no request body limit (the upstream keeps its own)',
-  proxy_read_timeout: 'nginx proxy timeouts are not copied: Traefik reads requests for up to 300 s and waits for upstream answers without a limit',
-  proxy_send_timeout: null, proxy_connect_timeout: null,
+  proxy_read_timeout: 'nginx proxy timeouts are not copied: Traefik reads a request (with its body) for up to 3600 s and waits for upstream answers without a limit',
+  proxy_send_timeout: null, proxy_connect_timeout: null, send_timeout: null, client_body_timeout: null,
   proxy_buffering: 'proxy_buffering is not copied: Traefik streams responses',
   proxy_request_buffering: null, proxy_buffers: null, proxy_buffer_size: null,
   gzip: 'gzip is not copied (add a Traefik compress middleware if the upstream does not compress)',
@@ -127,7 +129,12 @@ function handle(d, s, target, where, file) {
     case 'proxy_set_header': {
       const h = (a[0] ?? '').toLowerCase(), v = a[1] ?? '';
       if (h === 'upgrade' || (h === 'connection' && /upgrade|\$http_connection/i.test(v))) { s.websocket = true; return; }
-      if (h === 'authorization' && v === '') { target.removeAuthHeader = true; return; }
+      if (h === 'authorization') {
+        if (v === '' && a.length === 2) { target.removeAuthHeader = true; return; } // NPM without "Pass Auth to Host"
+        // a fixed credential for the upstream: never copied into the output or the report (the value is not printed)
+        s.todos.push(`${where === 'location' ? 'location directive' : 'directive'} not translated: \`proxy_set_header Authorization <value not shown>\` (${file}:${d.line}) – a fixed credential for the upstream; add it by hand (headers.customRequestHeaders in a file kept off git) or drop it`);
+        return;
+      }
       if (TEMPLATE_REQUEST_HEADERS.has(h)) return;
       if (a.length === 2 && !v.includes('$')) { target.reqHeaders = target.reqHeaders ?? {}; target.reqHeaders[a[0]] = v; return; }
       break;
@@ -262,6 +269,7 @@ function parseArgs(argv) {
       case '--skip-host': o.skipHost.push(need()); break;
       case '--skip-upstream': o.skipUpstream = need(); break;
       case '--cert-dir': o.certDir = need(); break;
+      case '--users-file-dir': o.usersFileDir = need().replace(/\/+$/, ''); if (!/^\/[A-Za-z0-9._/-]*$/.test(o.usersFileDir)) throw new Error('--users-file-dir expects an absolute path'); break;
       case '--edge-ip': o.edgeIp = need(); break;
       case '--json': o.json = true; break;
       case '-h': case '--help': throw new Error('help');
@@ -295,7 +303,7 @@ export function convert(o) {
   const accessDir = join(root, 'access');
   const skipUp = new RegExp(o.skipUpstream);
   const out = { http: { routers: {}, middlewares: {}, services: {}, serversTransports: {} }, tcp: { routers: {}, services: {} }, udp: { routers: {}, services: {} }, tls: { certificates: [] } };
-  const R = { hosts: [], skipped: [], todos: [], notes: [], networks: new Map(), certs: new Map(), entrypoints: [], checks: [] };
+  const R = { hosts: [], skipped: [], todos: [], notes: [], networks: new Map(), certs: new Map(), entrypoints: [], checks: [], usersFiles: new Map() };
   const todo = (who, s) => R.todos.push({ who, s });
 
   const ensure = (name, def) => { if (!out.http.middlewares[name]) out.http.middlewares[name] = def; return name; };
@@ -324,11 +332,12 @@ export function convert(o) {
       // map $scheme $hsts_header { https "..."; } of the NPM template
       let hstsMap = null;
       for (const d of ast) if (d.name === 'map' && d.args[1] === '$hsts_header') for (const e of d.block ?? []) if (e.name === 'https') hstsMap = e.args[0];
-      const servers = [];
+      const servers = [], fileTodos = [];
       for (const d of ast) {
         if (d.name === 'server') servers.push(readServer(d.block ?? [], src));
-        else if (d.name !== 'map') todo(src, `top-level \`${text(d)}\` not translated`);
+        else if (d.name !== 'map') fileTodos.push(`top-level \`${text(d)}\` not translated`);
       }
+      const results = [];
       // the same server_name in several blocks (hand-written: one :80 block redirecting to https + one :443 block) = one host
       const groups = new Map();
       for (const s of servers) {
@@ -339,7 +348,15 @@ export function convert(o) {
       for (const list of groups.values()) {
         n++;
         const halves = list.filter(isForceSslHalf), rest = list.filter((x) => !isForceSslHalf(x));
-        if (!rest.length) { todo(list[0].names.join(', ') || src, `only redirects http to https on the same host and serves nothing on :443 (${src}): not migrated`); continue; }
+        if (!rest.length) {
+          // a hand-written ":80 → https" block whose names differ from its :443 block (e.g. it also lists a regex): the edge's catch-all router
+          // edge-http-to-https (10-platform.yml) does exactly this for every name without its own :80 router
+          const names = list.flatMap((x) => x.names);
+          R.hosts.push({ src, names, kind: 'http→https', upstream: '→ https://$host$request_uri (301)', entrypoints: ['http'], tls: '-', middlewares: ['edge-http-to-https (catch-all)'], notes: ['covered by the catch-all edge-http-to-https of 10-platform.yml'], todos: [] });
+          for (const n of names) if (/^[a-z0-9.-]+$/i.test(n)) R.checks.push({ host: n.toLowerCase(), https: false, http: true, forceSsl: true, kind: 'http→https', auth: false, websocket: false });
+          results.push('covered');
+          continue;
+        }
         const g = rest[0];
         for (const s of [...rest.slice(1), ...halves]) {
           g.listens.push(...s.listens); g.notes.push(...s.notes); g.todos.push(...s.todos);
@@ -349,8 +366,12 @@ export function convert(o) {
           Object.assign(g.vars, s.vars); Object.assign(g.reqHeaders, s.reqHeaders); Object.assign(g.respHeaders, s.respHeaders);
           g.locations.push(...s.locations); g.returns = [...(g.returns ?? []), ...(s.returns ?? [])];
         }
-        convertHttp(g, { kind, src, key: `npm-${kind.replace('_host', '')}-${id}${groups.size > 1 ? `-${n}` : ''}`, hstsMap });
+        results.push(convertHttp(g, { kind, src, key: `npm-${kind.replace('_host', '')}-${id}${groups.size > 1 ? `-${n}` : ''}`, hstsMap }));
       }
+      // rules outside `server` (geo, map, …) of a file whose hosts are all GlucareHub are shown with the skipped hosts, not as TODO
+      const own = R.skipped.filter((x) => x.src === src);
+      if (fileTodos.length && results.length && results.every((x) => x === 'skipped' || x === 'covered') && own.length) own[0].npmOnly.push(...fileTodos);
+      else for (const t of fileTodos) todo(src, t);
     }
   }
 
@@ -395,8 +416,10 @@ export function convert(o) {
     // skip GlucareHub: served by 10-platform.yml and ns-<sub>.yml
     const upHost = action?.up?.host ?? '';
     if ((upHost && skipUp.test(upHost)) || s.names.some((n) => o.skipHost.some((h) => (h.startsWith('~') ? new RegExp(h.slice(1)).test(n) : h.toLowerCase() === n.toLowerCase())))) {
-      R.skipped.push({ src: c.src, names: s.names, upstream: action?.up && !action.up.error ? `${action.up.host}:${action.up.port}` : '-' });
-      return;
+      const respH = { ...(s.hsts ? { 'Strict-Transport-Security': s.hsts === '$hsts_header' ? c.hstsMap ?? s.hsts : s.hsts } : {}), ...s.respHeaders, ...def?.respHeaders };
+      R.skipped.push({ src: c.src, names: s.names, upstream: action?.up && !action.up.error ? `${action.up.host}:${action.up.port}` : '-',
+        responseHeaders: respH, locations: custom.map((l) => `${l.mod ? `${l.mod} ` : ''}${l.path}`), npmOnly: [...s.todos] });
+      return 'skipped';
     }
 
     // middlewares common to every router of the host
@@ -411,6 +434,8 @@ export function convert(o) {
       if (h.error) hostTodo(h.error); else Object.assign(headers, h);
     }
     const reqH = { ...s.reqHeaders, ...def?.reqHeaders }, respH = { ...s.respHeaders, ...def?.respHeaders };
+    // `proxy_set_header Authorization ""` without a password on this host: removed for the upstream all the same (empty value = removed)
+    if ((def?.removeAuthHeader || s.removeAuthHeader) && !accessMws.some((m) => m.endsWith('-auth'))) reqH.Authorization = '';
     if (Object.keys(reqH).length) headers.customRequestHeaders = reqH;
     if (Object.keys(respH).length) headers.customResponseHeaders = respH;
     if (Object.keys(headers).length) mws.push(ensure(`${c.key}-headers`, { headers }));
@@ -469,14 +494,22 @@ export function convert(o) {
       for (const l of custom) {
         i++;
         const lk = `${c.key}-loc${i}`;
-        if (l.returns?.length) { hostTodo(`location ${l.path}: \`return\` not translated`); continue; }
+        if (l.returns?.length) {
+          // `location /x { return 301 /y; }`: a redirect router for that path (nginx makes /y absolute with the request's scheme and host)
+          const [code, url] = l.returns[0];
+          const red = url && !l.proxyPass && !l.hasProxy ? redirectMiddleware({ code, url }) : { error: `\`return ${l.returns[0].join(' ')}\` not translated` };
+          if (red.error) { hostTodo(`location ${l.path}: ${red.error}`); continue; }
+          const lAccess = l.access ? accessMiddlewares(l.access, lk, host, l.removeAuthHeader) : null;
+          if (l.access && lAccess === null) continue;
+          addRouters(lk, `(${rule.rule}) && ${locationRule(l)}`, 'noop@internal', [...(lAccess ?? mws), ensure(`${lk}-redirect`, { redirectRegex: red.def })]);
+          host.upstream += `; ${l.mod ? `${l.mod} ` : ''}${l.path} → ${url} (${code})`;
+          continue;
+        }
         const up = l.hasProxy ? resolveUpstream('$forward_scheme://$server:$port$request_uri', { ...s.vars, ...l.vars }) : l.proxyPass ? resolveUpstream(l.proxyPass, { ...s.vars, ...l.vars }) : null;
         if (!up) { hostTodo(`location ${l.path}: no proxy_pass`); continue; }
         if (up.error) { hostTodo(`location ${l.path}: ${up.error}`); continue; }
-        let pathRule, rewrite = null;
-        if (l.mod === '' || l.mod === '^~') pathRule = `PathPrefix(\`${q(l.path)}\`)`;
-        else if (l.mod === '=') pathRule = `Path(\`${q(l.path)}\`)`;
-        else pathRule = `PathRegexp(\`${q(l.mod === '~*' ? `(?i)${l.path}` : l.path)}\`)`;
+        const pathRule = locationRule(l);
+        let rewrite = null;
         if (up.path) {
           if (l.mod === '' || l.mod === '^~') rewrite = ensure(`${lk}-path`, { replacePathRegex: { regex: `^${escRe(l.path)}(.*)`, replacement: `${up.path}$1` } });
           else { hostTodo(`location ${l.mod} ${l.path}: upstream path \`${up.path}\` with a regex/exact location not translated`); continue; }
@@ -484,6 +517,7 @@ export function convert(o) {
         const lAccess = l.access ? accessMiddlewares(l.access, lk, host, l.removeAuthHeader) : null;
         if (l.access && lAccess === null) continue;
         const lHeaders = {};
+        if (l.removeAuthHeader && !(lAccess ?? []).some((m) => m.endsWith('-auth'))) l.reqHeaders = { ...l.reqHeaders, Authorization: '' };
         if (Object.keys(l.reqHeaders ?? {}).length) lHeaders.customRequestHeaders = l.reqHeaders;
         if (Object.keys(l.respHeaders ?? {}).length) lHeaders.customResponseHeaders = l.respHeaders;
         const lmws = [...(lAccess ?? mws.filter((m) => !m.endsWith('-headers'))), ...(Object.keys(headers).length ? [`${c.key}-headers`] : []),
@@ -515,7 +549,13 @@ export function convert(o) {
       for (const a of allow) if (!/^[0-9a-f.:]+(\/\d+)?$/i.test(a) || !isIP(a.split('/')[0])) { host.todos.push(`access rule \`allow ${a}\` not understood: host not migrated`); return null; }
       out.push(ensure(`${key}-allow`, { ipAllowList: { sourceRange: allow } }));
     }
-    if (access.userFile) {
+    if (access.userFile && o.usersFileDir) {
+      const id = basename(access.userFile);
+      if (!/^\/data\/access\/[A-Za-z0-9._-]+$/.test(access.userFile)) { host.todos.push(`htpasswd file ${access.userFile} is not an NPM access list: host not migrated`); return null; }
+      R.usersFiles.set(id, { from: access.userFile, to: `${o.usersFileDir}/${id}` });
+      out.push(ensure(`${key}-auth`, { basicAuth: { usersFile: `${o.usersFileDir}/${id}`, realm: access.realm ?? 'Authorization required', removeHeader: !!removeAuth } }));
+      if (!removeAuth) host.notes.push('basic auth: the Authorization header is passed to the upstream (NPM "pass auth to host")');
+    } else if (access.userFile) {
       const id = basename(access.userFile);
       const file = join(accessDir, id);
       if (!/^\/data\/access\/[^/]+$/.test(access.userFile) || !existsSync(file)) { host.todos.push(`htpasswd file ${access.userFile} is not in the export (access/${id}): host not migrated`); return null; }
@@ -600,9 +640,18 @@ export function convert(o) {
   return { out, R };
 }
 
+/** nginx location → Traefik path matcher (prefix, exact, regex). */
+function locationRule(l) {
+  if (l.mod === '' || l.mod === '^~') return `PathPrefix(\`${q(l.path)}\`)`;
+  if (l.mod === '=') return `Path(\`${q(l.path)}\`)`;
+  return `PathRegexp(\`${q(l.mod === '~*' ? `(?i)${l.path}` : l.path)}\`)`;
+}
+
 function redirectMiddleware({ code, url }) {
   const permanent = { 301: true, 308: true, 302: false, 307: false }[code];
   if (permanent === undefined) return { error: `redirect code ${code} has no Traefik equivalent (301/302/307/308)` };
+  // a path on the same host (`return 301 /photos/`): absolute with the scheme and host of the request, as nginx sends it
+  if (/^\/[^$\s]*$/.test(url)) return { def: { regex: '^(https?)://([^/]+)(.*)$', replacement: `\${1}://\${2}${url}`, permanent } };
   const m = /^(\$scheme|https?):\/\/([^/$]+)(\/[^$]*)?(\$request_uri)?$/.exec(url);
   if (!m) return { error: `redirect target \`${url}\` not translated (variables other than $scheme/$request_uri)` };
   const scheme = m[1] === '$scheme' ? '${1}' : m[1];
@@ -670,6 +719,10 @@ function reportMd({ R }, o, counts) {
     if (c.cert) L.push(`- \`${c.name}\` – ${c.kind}: \`docker cp -L <npm container>:${c.cert} certs/${c.name}.pem\` and \`docker cp -L <npm container>:${c.key} certs/${c.name}.key\` (chmod 600 the key). NPM no longer renews it once stopped: move the host to \`le\`/\`cf\` before it expires (runbook, section 8).`);
     else L.push(`- \`${c.name}\` – ${c.kind}: put \`${c.name}.pem\` and \`${c.name}.key\` into EDGE_CERT_DIR.`);
   }
+  if (R.usersFiles.size) {
+    L.push('', '### Access lists (htpasswd) to copy into the edge', '', 'Basic auth reads these files in the edge container (`usersFile`). On the NAS, with `EDGE_CERT_DIR` mounted at `/certs` (runbook, step 1.3); never into git:', '');
+    for (const [id, f] of R.usersFiles) L.push(`- \`${id}\`: \`mkdir -p <EDGE_CERT_DIR>/${f.to.replace(/^\/certs\//, '').replace(/\/[^/]+$/, '')} && docker cp <npm container>:${f.from} <EDGE_CERT_DIR>/${f.to.replace(/^\/certs\//, '')} && chmod 600 <EDGE_CERT_DIR>/${f.to.replace(/^\/certs\//, '')}\` (container path \`${f.to}\`)`);
+  }
   L.push('', '### Streams: entrypoints and ports (static configuration, by hand)', '');
   if (!R.entrypoints.length) L.push('None.');
   else {
@@ -683,7 +736,14 @@ function reportMd({ R }, o, counts) {
   for (const h of R.hosts) L.push(`| ${h.src} | ${h.names.join(' ')} | ${h.kind}${h.todos.length ? ' (TODO)' : ''} | ${h.upstream} | ${h.entrypoints.join(', ') || '-'} | ${h.tls} | ${h.middlewares.join(', ') || '-'} | ${h.notes.join('; ') || '-'} |`);
   L.push('', '## Skipped: GlucareHub (served by 10-platform.yml and the orchestrator\'s ns-<sub>.yml)', '');
   if (!R.skipped.length) L.push('None.');
-  for (const s of R.skipped) L.push(`- ${s.src}: ${s.names.join(' ')} → ${s.upstream}`);
+  for (const s of R.skipped) {
+    L.push(`- ${s.src}: ${s.names.join(' ')} → ${s.upstream}`);
+    const hs = Object.entries(s.responseHeaders ?? {});
+    if (hs.length) L.push(`  - NPM response headers: ${hs.map(([k, v]) => `\`${k}: ${v}\``).join(', ')}`);
+    if (s.locations?.length) L.push(`  - NPM locations: ${s.locations.map((x) => `\`${x}\``).join(', ')}`);
+    for (const x of s.npmOnly ?? []) L.push(`  - NPM rule: ${x}`);
+  }
+  if (R.skipped.length) L.push('', 'Compare these with what the edge does for GlucareHub (gh-protect, PLATFORM_NOINDEX, the instance middlewares): the converter does not.');
   if (R.notes.length) L.push('', '## Notes', '', ...R.notes.map((n) => `- ${n}`));
   L.push('', 'Not translated for any host: NPM "block exploits" and asset caching (no Traefik equivalent without plugins). Upstreams get the client in X-Forwarded-For and X-Real-Ip from Traefik as before; for hosts behind Cloudflare these carry the Cloudflare chain.', '');
   return L.join('\n');

@@ -100,9 +100,9 @@ if (mode === 'cf') {
   check('instance file as on the QNAP today (entrypoint web, only-npm@file) works on the edge', r.status === 200 && /X-Forwarded-For: .*173\.245\.48\.10/i.test(r.body), show(r));
   r = await request(`${NS_LEGACY}/`, { headers: { 'x-real-ip': '6.6.6.6', 'x-forwarded-host': 'evil.test', 'x-forwarded-proto': 'http' } });
   check('a visitor\'s X-Real-Ip and X-Forwarded-Host never reach an instance; X-Forwarded-Proto is https', r.status === 200 && !r.body.includes('6.6.6.6') && !r.body.includes('evil.test') && /X-Forwarded-Proto: https\r?\n/.test(r.body) && !/X-Forwarded-Proto: http\r?\n/.test(r.body), show(r));
-  check('instance routers (only-npm chain) get HSTS', r.headers['strict-transport-security'] === 'max-age=31536000', r.headers['strict-transport-security']);
+  check('instance routers (only-npm chain) as NPM served them: X-Robots-Tag noindex, no HSTS', r.headers['x-robots-tag'] === 'noindex, nofollow' && r.headers['strict-transport-security'] === undefined, `${r.headers['x-robots-tag']} / ${r.headers['strict-transport-security']}`);
   r = await request(`${NS_VPS}/api/v1/status`);
-  check('instance file with gh-protect@file (VPS) works, with HSTS', r.status === 200 && json(r).method === 'GET' && r.headers['strict-transport-security'] === 'max-age=31536000', show(r));
+  check('instance file with gh-instance@file (VPS) works: noindex, no HSTS', r.status === 200 && json(r).method === 'GET' && r.headers['x-robots-tag'] === 'noindex, nofollow' && r.headers['strict-transport-security'] === undefined, show(r));
   r = await request(`${NS_VPS}/api/v1/entries`, { method: 'POST', body: Buffer.alloc(8 * 1024 * 1024, 0x62) });
   check('8 MB upload to an instance passes (no body limit on the edge)', r.status === 200 && json(r).bytes === 8 * 1024 * 1024, show(r));
   r = await request('https://unknown.example.test/');
@@ -115,7 +115,7 @@ if (mode === 'cf') {
   const w = await ws;
   check(`websocket to an instance survives ${IDLE} s without traffic (> Traefik's 60 s default readTimeout)`, w.ok === true, JSON.stringify(w));
   r = await slow;
-  check(`slow upload (${SLOW} KB over ${SLOW} s) to an instance completes (readTimeout 300 s)`, r.status === 200 && json(r).bytes === SLOW * 1024, show(r));
+  check(`slow upload (${SLOW} KB over ${SLOW} s) to an instance completes (readTimeout 3600 s)`, r.status === 200 && json(r).bytes === SLOW * 1024, show(r));
 } else if (mode === 'outside') {
   for (const [name, url, headers] of [
     ['app.<domain>', `${APP}/`, {}],
@@ -123,7 +123,7 @@ if (mode === 'cf') {
     ['/v1 on app.<domain>', `${APP}/v1/echo`, {}],
     ['extra panel host', `${LEGACY_PANEL}/`, {}],
     ['instance (only-npm@file)', `${NS_LEGACY}/`, {}],
-    ['instance (gh-protect@file)', `${NS_VPS}/`, {}],
+    ['instance (gh-instance@file)', `${NS_VPS}/`, {}],
   ]) {
     const r = await request(url, { headers });
     check(`not from Cloudflare → 403: ${name}`, r.status === 403, show(r));

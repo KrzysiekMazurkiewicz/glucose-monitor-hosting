@@ -48,9 +48,12 @@ entryPoints:
       # END cloudflare-ips
     transport:
       respondingTimeouts:
-        # Traefik v3 default readTimeout is 60 s for the WHOLE request including the body: a slow xDrip/AAPS upload over a weak link would be cut.
+        # Traefik v3 default readTimeout is 60 s for the WHOLE request including the body (not between reads, as nginx's client_body_timeout):
+        # a slow xDrip/AAPS upload would be cut, and so would large direct uploads of hosts migrated from NPM (photo and video libraries, a 2 GB
+        # recording upload that NPM allowed for an hour: client_max_body_size 2g, proxy_read_timeout 3600s). One hour, like that NPM host.
         # Upgraded connections (Nightscout websockets) are not bound by it (checked with traefik v3.7.13: idle 30 s with readTimeout 20 s survives).
-        readTimeout: 300s
+        # Hosts behind Cloudflare are limited by Cloudflare anyway (100 MB per request on the free plan, 100 s for the answer).
+        readTimeout: 3600s
         idleTimeout: 300s                         # keep-alive between requests (Cloudflare reuses origin connections)
   # :80 – Let's Encrypt HTTP-01 (resolver `le`), hosts that NPM served over plain HTTP, and a catch-all permanent redirect to https for everything
   # else (router edge-http-to-https, priority 1, in 10-platform.yml). No entrypoint-wide redirect: it would break the plain-HTTP hosts.

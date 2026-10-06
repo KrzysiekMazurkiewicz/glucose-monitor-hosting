@@ -13,6 +13,7 @@
 # Variables (.env.staging; compose interpolation):
 #   PLATFORM_DOMAIN       required, e.g. glucarehub.com: routers for <domain>, app.<domain> (→ web, /v1 → api) and api.<domain> (→ api)
 #   PLATFORM_EXTRA_HOSTS  optional, comma-separated extra panel hosts served like app.<domain>, with noindex (e.g. glucohost.xyz-365.com)
+#   PLATFORM_NOINDEX      optional, any value: X-Robots-Tag noindex on <domain>, app. and api. too (a staging server, as NPM did on the QNAP)
 #   EDGE_TLS_CERT_NAMES   certificate files <name>.pem + <name>.key in EDGE_CERT_DIR (Cloudflare origin certificates), comma-separated – OR –
 #   EDGE_CERT_RESOLVER    `cf` for Let's Encrypt via Cloudflare DNS-01 (token limited to Zone:DNS:Edit of that zone, in EDGE_CERT_DIR/cloudflare-dns-api-token)
 #   EDGE_CERT_DIR         host directory with the certificate files (default ./traefik-only/certs, git-ignored; chmod 600 for keys and token)
@@ -36,6 +37,9 @@ networks:
     ipam:
       config:
         - subnet: ${EDGE_NET:-10.213.66}.0/24
+          # Docker hands out dynamic addresses (any other container joined to this network) only from .128–.255, so the fixed .2 / .3
+          # can never be taken first – not even if api or the edge is recreated while something else is attached.
+          ip_range: ${EDGE_NET:-10.213.66}.128/25
 
 volumes:
   edge-acme: { name: glucohost-edge-acme }   # Let's Encrypt account and certificates (only with EDGE_CERT_RESOLVER=cf)
@@ -52,6 +56,7 @@ services:
     environment:
       PLATFORM_DOMAIN: ${PLATFORM_DOMAIN:?set PLATFORM_DOMAIN (e.g. glucarehub.com) in .env.staging – see TRAEFIK-ONLY-QNAP.md}
       PLATFORM_EXTRA_HOSTS: ${PLATFORM_EXTRA_HOSTS:-}
+      PLATFORM_NOINDEX: ${PLATFORM_NOINDEX:-}
       EDGE_TLS_CERT_NAMES: ${EDGE_TLS_CERT_NAMES:-}
       EDGE_CERT_RESOLVER: ${EDGE_CERT_RESOLVER:-}
       # Read by the Cloudflare DNS provider only when EDGE_CERT_RESOLVER=cf asks for a certificate. A file, not a variable: .env.staging is also

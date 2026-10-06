@@ -6,6 +6,6 @@ const dir = process.argv[2];
 if (!dir) throw new Error('usage: render-routes.mjs <dir>');
 // The QNAP today (.env.testmode): TRAEFIK_ENTRYPOINT=web, TRAEFIK_TLS=false, TRAEFIK_ROUTER_MIDDLEWARES=only-npm@file, host <sub>-gh.<domain>.
 await new FileRouteWriter({ dir, baseDomain: 'legacy.test', hostSuffix: '-gh', entryPoint: 'web', tls: false, middlewares: ['only-npm@file'] }).writeRoute('legacy');
-// A fresh server (VPS) with the runbook values: TRAEFIK_ROUTER_MIDDLEWARES=gh-protect@file, no suffix.
-await new FileRouteWriter({ dir, baseDomain: 'example.test', hostSuffix: '', entryPoint: 'web', tls: false, middlewares: ['gh-protect@file'] }).writeRoute('vps');
+// A fresh server (VPS) with the runbook values: TRAEFIK_ROUTER_MIDDLEWARES=gh-instance@file, no suffix.
+await new FileRouteWriter({ dir, baseDomain: 'example.test', hostSuffix: '', entryPoint: 'web', tls: false, middlewares: ['gh-instance@file'] }).writeRoute('vps');
 console.log('routes written: ns-legacy.yml, ns-vps.yml');
