@@ -45,6 +45,23 @@ http:
       headers:
         customResponseHeaders:
           X-Robots-Tag: "noindex, nofollow"
+    # /v1/… goes straight to the API (client address from CF-Connecting-IP), so the edge adds what nginx `web` adds to /v1/… today (nginx.conf):
+    # the server-level headers, and for the token links /v1/school/, /v1/share/, /v1/ice/ the stricter set. Set, not added: exactly one value,
+    # as nginx's proxy_hide_header + add_header. test/unit/traefik-only-config.test.ts compares both with nginx.conf.
+    platform-api-headers:
+      headers:
+        customResponseHeaders:
+          X-Content-Type-Options: "nosniff"
+          Referrer-Policy: "strict-origin-when-cross-origin"
+          X-Frame-Options: "DENY"
+    platform-api-private:
+      headers:
+        customResponseHeaders:
+          Cache-Control: "no-store"
+          X-Robots-Tag: "noindex"
+          X-Content-Type-Options: "nosniff"
+          Referrer-Policy: "no-referrer"
+          X-Frame-Options: "DENY"
     edge-redirect-https:
       redirectScheme:
         scheme: https
@@ -57,6 +74,7 @@ http:
 {{- range $c := splitList "," (env "EDGE_TLS_CERT_NAMES") }}{{ $c = trim $c }}{{ if $c }}{{ $certs = append $certs $c }}{{ end }}{{ end }}
 {{- $resolver := env "EDGE_CERT_RESOLVER" | trim }}
 {{- $mw := "\"gh-protect\"" }}{{ if env "PLATFORM_NOINDEX" | trim }}{{ $mw = "\"gh-protect\", \"platform-noindex\"" }}{{ end }}
+{{- $private := "PathPrefix(`/v1/school/`) || PathPrefix(`/v1/share/`) || PathPrefix(`/v1/ice/`)" }}
   routers:
     platform-web:
       rule: "Host(`{{ $d }}`) || Host(`app.{{ $d }}`)"
@@ -75,14 +93,20 @@ http:
       rule: "(Host(`{{ $d }}`) || Host(`app.{{ $d }}`)) && PathPrefix(`/v1/`)"
       entryPoints: ["web"]
       service: platform-api
-      middlewares: [{{ $mw }}]
+      middlewares: [{{ $mw }}, "platform-api-headers"]
       priority: 20
     platform-api:
       rule: "Host(`api.{{ $d }}`)"
       entryPoints: ["web"]
       service: platform-api
-      middlewares: [{{ $mw }}]
+      middlewares: [{{ $mw }}, "platform-api-headers"]
       priority: 20
+    platform-v1-private:
+      rule: "(Host(`{{ $d }}`) || Host(`app.{{ $d }}`) || Host(`api.{{ $d }}`)) && ({{ $private }})"
+      entryPoints: ["web"]
+      service: platform-api
+      middlewares: [{{ $mw }}, "platform-api-private"]
+      priority: 30
 {{- if $extra }}
     platform-extra-web:
       rule: "{{ range $i, $h := $extra }}{{ if $i }} || {{ end }}Host(`{{ $h }}`){{ end }}"
@@ -94,8 +118,14 @@ http:
       rule: "({{ range $i, $h := $extra }}{{ if $i }} || {{ end }}Host(`{{ $h }}`){{ end }}) && PathPrefix(`/v1/`)"
       entryPoints: ["web"]
       service: platform-api
-      middlewares: ["gh-protect", "platform-noindex"]
+      middlewares: ["gh-protect", "platform-noindex", "platform-api-headers"]
       priority: 20
+    platform-extra-v1-private:
+      rule: "({{ range $i, $h := $extra }}{{ if $i }} || {{ end }}Host(`{{ $h }}`){{ end }}) && ({{ $private }})"
+      entryPoints: ["web"]
+      service: platform-api
+      middlewares: ["gh-protect", "platform-noindex", "platform-api-private"]
+      priority: 30
 {{- end }}
     # :80 – everything without its own router (GlucareHub, instances, unknown hosts) goes to https. Lowest priority, so plain-HTTP hosts migrated
     # from NPM win; Traefik's own Let's Encrypt HTTP-01 router has the highest one.
@@ -114,6 +144,13 @@ http:
       loadBalancer:
         servers:
           - url: "http://api:3000"
+        serversTransport: platform-api
+  # nginx gave the API 5 s to accept a connection and 30 s to answer (proxy_connect_timeout / proxy_read_timeout); the same, 504 after that.
+  serversTransports:
+    platform-api:
+      forwardingTimeouts:
+        dialTimeout: 5s
+        responseHeaderTimeout: 30s
 tls:
   options:
     default:

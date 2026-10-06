@@ -48,12 +48,14 @@ entryPoints:
       # END cloudflare-ips
     transport:
       respondingTimeouts:
-        # Traefik v3 default readTimeout is 60 s for the WHOLE request including the body (not between reads, as nginx's client_body_timeout):
-        # a slow xDrip/AAPS upload would be cut, and so would large direct uploads of hosts migrated from NPM (photo and video libraries, a 2 GB
-        # recording upload that NPM allowed for an hour: client_max_body_size 2g, proxy_read_timeout 3600s). One hour, like that NPM host.
-        # Upgraded connections (Nightscout websockets) are not bound by it (checked with traefik v3.7.13: idle 30 s with readTimeout 20 s survives).
-        # Hosts behind Cloudflare are limited by Cloudflare anyway (100 MB per request on the free plan, 100 s for the answer).
-        readTimeout: 3600s
+        # readTimeout limits the WHOLE request including the body (Traefik v3 default 60 s), not the pauses between reads as nginx does
+        # (client_header_timeout / client_body_timeout 60 s, no total limit). Any total limit cuts some upload that works through NPM today: slow
+        # xDrip/AAPS uploads, photo/video libraries, a recording host with client_max_body_size 2g. So none, as in nginx (0 = no limit).
+        # Price (slowloris): a client that sends its request very slowly, or nothing at all, keeps a connection until it closes or TCP keep-alive
+        # finds it dead; nginx would drop it after 60 s of silence. Traefik 3.7 has no per-read or header timeout, and a limit of hours would
+        # not stop such a client either. Bounded by mem_limit of the edge (restart); hosts behind Cloudflare are limited by Cloudflare as well.
+        # Upgraded connections (Nightscout websockets) are not bound by readTimeout anyway (checked with traefik v3.7.13).
+        readTimeout: 0s
         idleTimeout: 300s                         # keep-alive between requests (Cloudflare reuses origin connections)
   # :80 – Let's Encrypt HTTP-01 (resolver `le`), hosts that NPM served over plain HTTP, and a catch-all permanent redirect to https for everything
   # else (router edge-http-to-https, priority 1, in 10-platform.yml). No entrypoint-wide redirect: it would break the plain-HTTP hosts.

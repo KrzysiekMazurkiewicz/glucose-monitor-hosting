@@ -43,8 +43,9 @@ describe('Traefik-only edge: static configuration', () => {
     expect(overlay).toContain('- edge-acme:/acme');
     expect(overlay).toMatch(/edge-acme: \{ name: glucohost-edge-acme \}/);
   });
-  it('timeouts: one hour for reading a request (slow and large direct uploads, as the NPM upload host), 300 s idle keep-alive', () => {
-    expect(staticCfg).toMatch(/respondingTimeouts:\n(?: {8}#.*\n)* {8}readTimeout: 3600s\n {8}idleTimeout: 300s/);
+  it('timeouts: no total limit for reading a request (as nginx: slow and large uploads keep working), 300 s idle keep-alive', () => {
+    expect(staticCfg).toMatch(/respondingTimeouts:\n(?: {8}#.*\n)* {8}readTimeout: 0s\n {8}idleTimeout: 300s/);
+    expect(staticCfg).toMatch(/Price \(slowloris\)/);
   });
   it('access log without request paths (tokens) and without headers', () => {
     expect(staticCfg).toMatch(/accessLog:\n {2}format: json\n {2}fields:\n {4}defaultMode: keep\n {4}names:\n(?: {6}#.*\n)* {6}RequestPath: drop\n(?: {6}#.*\n)* {4}headers:\n {6}defaultMode: drop/);
@@ -77,7 +78,7 @@ describe('Traefik-only edge: platform routers (10-platform.yml)', () => {
     expect(guard).toBeGreaterThan(0);
     const before = platform.slice(0, guard);
     expect(before).not.toMatch(/routers:|services:|^tls:/m);
-    expect([...before.matchAll(/^ {4}([a-z-]+):$/gm)].map((m) => m[1])).toEqual(['gh-hsts', 'gh-headers', 'gh-protect', 'gh-instance', 'platform-noindex', 'edge-redirect-https']);
+    expect([...before.matchAll(/^ {4}([a-z-]+):$/gm)].map((m) => m[1])).toEqual(['gh-hsts', 'gh-headers', 'gh-protect', 'gh-instance', 'platform-noindex', 'platform-api-headers', 'platform-api-private', 'edge-redirect-https']);
     expect(platform.trimEnd().endsWith('{{- end }}')).toBe(true);
   });
   it('web:80 for the panel hosts, api:3000 for /v1/ on them and for api.<domain>; all on the entrypoint `web`; no hard-coded domain', () => {
@@ -92,11 +93,11 @@ describe('Traefik-only edge: platform routers (10-platform.yml)', () => {
     // every GlucareHub router is Cloudflare-only through gh-protect (no entrypoint-wide allowlist any more)
     const routers = platform.slice(platform.indexOf('  routers:'), platform.indexOf('  services:'));
     const names = [...routers.matchAll(/^ {4}([a-z0-9-]+):$/gm)].map((m) => m[1]);
-    expect(names).toEqual(['platform-web', 'platform-v1', 'platform-api', 'platform-extra-web', 'platform-extra-v1', 'edge-http-to-https']);
+    expect(names).toEqual(['platform-web', 'platform-v1', 'platform-api', 'platform-v1-private', 'platform-extra-web', 'platform-extra-v1', 'platform-extra-v1-private', 'edge-http-to-https']);
     for (const n of names.filter((x) => x !== 'edge-http-to-https')) expect(routers.slice(routers.indexOf(`    ${n}:`)).split(/\n {4}[a-z]/)[0], n).toMatch(/middlewares: \[("gh-protect"|\{\{ \$mw \}\})/);
     // $mw = gh-protect, plus platform-noindex with PLATFORM_NOINDEX (staging, as NPM sent it on the QNAP)
     expect(platform).toContain('{{- $mw := "\\"gh-protect\\"" }}{{ if env "PLATFORM_NOINDEX" | trim }}{{ $mw = "\\"gh-protect\\", \\"platform-noindex\\"" }}{{ end }}');
-    expect([...routers.matchAll(/middlewares: \[\{\{ \$mw \}\}\]/g)].length).toBe(3);
+    expect([...routers.matchAll(/middlewares: \[\{\{ \$mw \}\}[,\]]/g)].length).toBe(4);
     expect(platform).toMatch(/edge-http-to-https:\n {6}rule: "HostRegexp\(`\.\+`\)"\n {6}entryPoints: \["http"\]\n {6}middlewares: \["edge-redirect-https"\]\n {6}service: noop@internal\n {6}priority: 1\n/);
     const rules = [...platform.matchAll(/rule: "(.*)"/g)].map((m) => m[1]!);
     for (const r of rules) expect(r.replace(/\{\{[^}]*\}\}/g, ''), r).not.toMatch(/glucarehub|xyz-365|example/);
@@ -110,6 +111,28 @@ describe('Traefik-only edge: platform routers (10-platform.yml)', () => {
     // instances as NPM served them: Cloudflare only, noindex, header hygiene, no HSTS
     expect(platform).toMatch(/gh-instance:\n {6}chain:\n {8}middlewares: \["cloudflare-only", "platform-noindex", "gh-headers"\]\n/);
     expect(overlay).toContain('PLATFORM_NOINDEX: ${PLATFORM_NOINDEX:-}');
+  });
+  it('/v1/… straight to the API keeps what nginx `web` adds today: the same response headers (server level; strict set for token links), 5 s / 30 s', () => {
+    const nginx = read(`${STAGING}/nginx.conf`);
+    const hdrs = (block: string) => Object.fromEntries([...block.matchAll(/^\s*add_header (\S+) "([^"]*)" always;/gm)].map((m) => [m[1]!, m[2]!]));
+    const mw = (name: string) => {
+      const b = platform.slice(platform.indexOf(`    ${name}:\n`)).split(/\n {4}[a-z]/)[0]!;
+      return Object.fromEntries([...b.matchAll(/^ {10}([A-Za-z-]+): "([^"]*)"$/gm)].map((m) => [m[1]!, m[2]!]));
+    };
+    const serverLevel = hdrs(nginx.slice(nginx.indexOf('server {'), nginx.indexOf('  location ')));
+    expect(Object.keys(serverLevel).length).toBe(3);
+    expect(mw('platform-api-headers')).toEqual(serverLevel);
+    const loc = (p: string) => nginx.slice(nginx.indexOf(`  location ${p} {`)).split(/\n {2}\}/)[0]!;
+    const privatePrefixes = [...nginx.matchAll(/^ {2}location (\/v1\/[a-z]+\/) \{/gm)].map((m) => m[1]!).filter((p) => /Cache-Control "no-store"/.test(loc(p)));
+    expect(privatePrefixes).toEqual(['/v1/school/', '/v1/share/', '/v1/ice/']);
+    for (const p of privatePrefixes) expect(mw('platform-api-private'), p).toEqual(hdrs(loc(p)));
+    expect(platform).toContain('{{- $private := "' + privatePrefixes.map((p) => `PathPrefix(\`${p}\`)`).join(' || ') + '" }}');
+    expect(platform).toMatch(/platform-v1-private:\n {6}rule: "\(Host\(`\{\{ \$d \}\}`\) \|\| Host\(`app\.\{\{ \$d \}\}`\) \|\| Host\(`api\.\{\{ \$d \}\}`\)\) && \(\{\{ \$private \}\}\)"\n(?: {6}.*\n)*? {6}middlewares: \[\{\{ \$mw \}\}, "platform-api-private"\]\n {6}priority: 30\n/);
+    expect(platform).toMatch(/platform-v1:\n(?: {6}.*\n)*? {6}middlewares: \[\{\{ \$mw \}\}, "platform-api-headers"\]/);
+    expect(platform).toMatch(/platform-api:\n {6}rule: "Host\(`api\.\{\{ \$d \}\}`\)"\n(?: {6}.*\n)*? {6}middlewares: \[\{\{ \$mw \}\}, "platform-api-headers"\]/);
+    // nginx: proxy_connect_timeout 5s, proxy_read_timeout 30s on /v1/
+    expect(loc('/v1/')).toMatch(/proxy_connect_timeout 5s;\n {4}proxy_read_timeout 30s;/);
+    expect(platform).toMatch(/serversTransports:\n {4}platform-api:\n {6}forwardingTimeouts:\n {8}dialTimeout: 5s\n {8}responseHeaderTimeout: 30s\n/);
   });
   it('certificates only as paths under /certs (no key material in the repo)', () => {
     for (const f of [platform, staticCfg, cfIps, overlay, smoke]) expect(f).not.toMatch(/BEGIN [A-Z ]*PRIVATE KEY|BEGIN CERTIFICATE/);
@@ -285,6 +308,11 @@ describe('runbook and docs', () => {
     expect(rb).toMatch(/\*\*outside the DHCP range\*\*/);
     expect(rb).toMatch(/ipv4_address: <EDGE_LAN_IP>\n {8}gw_priority: 1/);
     expect(rb).toContain('docker exec glucohost-staging-edge-1 ip route show default');
+    // QA N4 r3 item 7: Docker ≤ 27 takes the default route from the alphabetically first network – STOP unless it is the LAN router; tested fix
+    expect(rb).toMatch(/\*\*Default route \(STOP criterion\)\.\*\*[\s\S]*`default via <LAN router>`[\s\S]*\*\*STOP\*\* if the route is not the LAN router, or if check 3\.4 through `<EDGE_LAN_IP>` from mobile data gets no answer: use B\./);
+    expect(rb).toContain('cap_add: [NET_ADMIN]\n    entrypoint: ["/bin/sh", "-c", "ip route replace default via \\"$$EDGE_LAN_GW\\" || exit 1; exec /entrypoint.sh \\"$$@\\"", "edge-route"]');
+    expect(rb).toContain('`docker exec glucohost-staging-edge-1 cat /proc/1/comm` → `traefik`');
+    expect(rb).toMatch(/NPM-era Traefik on the QNAP runs v3\.1\.7/);
     expect(rb).toContain('EDGE=<EDGE_LAN_IP> HTTPS_PORT=443 HTTP_PORT=80 sh npm-checks.sh');
     expect(rb).toMatch(/variant A: → `<EDGE_LAN_IP>:443`[\s\S]*no answer at all = STOP, use variant B/);
     const unifi = rb.slice(rb.indexOf('## 6. Step 4 – przełączenie na routerze UniFi'), rb.indexOf('## 7. Rollback'));

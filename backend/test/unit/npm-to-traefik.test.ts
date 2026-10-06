@@ -271,14 +271,16 @@ describe('npm-to-traefik: proxy hosts', () => {
   it('NPM template host: two names, force SSL, HSTS from the map, websocket, block exploits, custom location with a path, NPM Let\'s Encrypt certificate', () => {
     const { json: j } = run(exportDir(FULL));
     const r = j.config.http.routers;
-    expect(r['npm-proxy-1']).toEqual({ rule: 'Host(`app.home.test`) || Host(`www.home.test`)', service: 'npm-proxy-1', entryPoints: ['web'], middlewares: ['npm-proxy-1-headers'], tls: {} });
+    expect(r['npm-proxy-1']).toEqual({ rule: 'Host(`app.home.test`) || Host(`www.home.test`)', service: 'npm-proxy-1', entryPoints: ['web'], middlewares: ['npm-edge-headers', 'npm-proxy-1-headers'], tls: {} });
+    // visitor-sent X-Real-Ip / X-Forwarded-Host never reach a migrated upstream (Traefik keeps them from trusted Cloudflare addresses)
+    expect(j.config.http.middlewares['npm-edge-headers']).toEqual({ headers: { customRequestHeaders: { 'X-Real-Ip': '', 'X-Forwarded-Host': '' } } });
     expect(r['npm-proxy-1-http']).toEqual({ rule: 'Host(`app.home.test`) || Host(`www.home.test`)', service: 'noop@internal', entryPoints: ['http'], middlewares: ['npm-redirect-https'] });
     expect(j.config.http.middlewares['npm-proxy-1-headers']).toEqual({ headers: { stsSeconds: 63072000, stsIncludeSubdomains: true, stsPreload: true } });
     expect(j.config.http.middlewares['npm-redirect-https']).toEqual({ redirectScheme: { scheme: 'https', permanent: true } });
     expect(j.config.http.services['npm-proxy-1']).toEqual({ loadBalancer: { servers: [{ url: 'http://192.168.1.20:8080' }] } });
     // custom location /api/ → upstream /v2/: prefix replaced as nginx does
     expect(r['npm-proxy-1-loc1']).toMatchObject({ rule: '(Host(`app.home.test`) || Host(`www.home.test`)) && PathPrefix(`/api/`)', service: 'npm-proxy-1-loc1', entryPoints: ['web'] });
-    expect(r['npm-proxy-1-loc1'].middlewares).toEqual(['npm-proxy-1-headers', 'npm-proxy-1-loc1-path']);
+    expect(r['npm-proxy-1-loc1'].middlewares).toEqual(['npm-edge-headers', 'npm-proxy-1-headers', 'npm-proxy-1-loc1-path']);
     expect(j.config.http.middlewares['npm-proxy-1-loc1-path']).toEqual({ replacePathRegex: { regex: '^/api/(.*)', replacement: '/v2/$1' } });
     expect(j.config.http.services['npm-proxy-1-loc1']).toEqual({ loadBalancer: { servers: [{ url: 'http://192.168.1.21:9000' }] } });
     const h = j.hosts.find((x: any) => x.src === 'proxy_host/1.conf');
@@ -293,8 +295,8 @@ describe('npm-to-traefik: proxy hosts', () => {
   it('access list: htpasswd hashes → basicAuth (Authorization removed), allow → ipAllowList, "satisfy any" → TODO (stricter AND); https upstream container', () => {
     const { json: j } = run(exportDir(FULL));
     const r = j.config.http.routers;
-    expect(r['npm-proxy-2'].middlewares).toEqual(['npm-proxy-2-allow', 'npm-proxy-2-auth']);
-    expect(r['npm-proxy-2-http'].middlewares).toEqual(['npm-proxy-2-allow', 'npm-proxy-2-auth']); // plain :80 kept (no force SSL in NPM)
+    expect(r['npm-proxy-2'].middlewares).toEqual(['npm-edge-headers', 'npm-proxy-2-allow', 'npm-proxy-2-auth']);
+    expect(r['npm-proxy-2-http'].middlewares).toEqual(['npm-edge-headers', 'npm-proxy-2-allow', 'npm-proxy-2-auth']); // plain :80 kept (no force SSL in NPM)
     expect(j.config.http.middlewares['npm-proxy-2-allow']).toEqual({ ipAllowList: { sourceRange: ['192.168.1.0/24'] } });
     expect(j.config.http.middlewares['npm-proxy-2-auth']).toEqual({ basicAuth: { users: [FAKE_APR1, FAKE_BCRYPT], realm: 'Authorization required', removeHeader: true } });
     expect(todosOf(j, 'cloud.home.test')).toMatch(/satisfy any.*stricter/);
@@ -310,7 +312,7 @@ describe('npm-to-traefik: proxy hosts', () => {
     const { json: j } = run(exportDir(FULL));
     const r = j.config.http.routers;
     expect(r['npm-proxy-3']).toBeUndefined();
-    expect(r['npm-proxy-3-http']).toEqual({ rule: 'Host(`ha.home.test`)', service: 'npm-proxy-3', entryPoints: ['http'], middlewares: ['npm-proxy-3-headers'] });
+    expect(r['npm-proxy-3-http']).toEqual({ rule: 'Host(`ha.home.test`)', service: 'npm-proxy-3', entryPoints: ['http'], middlewares: ['npm-edge-headers', 'npm-proxy-3-headers'] });
     expect(j.config.http.middlewares['npm-proxy-3-headers']).toEqual({ headers: { customResponseHeaders: { 'X-Frame-Options': 'SAMEORIGIN' } } });
     const h = j.hosts.find((x: any) => x.src === 'proxy_host/3.conf');
     expect(h.notes.join(' ')).toMatch(/upstream is the NAS itself \(192\.168\.68\.140:8123\)/);
@@ -354,6 +356,7 @@ const PROXY_DESK = `server {
   listen 80;
   listen 443 ssl;
   server_name desk.home.test;
+http2 off;
   include conf.d/include/force-ssl.conf;
   ssl_certificate /etc/letsencrypt/live/npm-21/fullchain.pem;
   ssl_certificate_key /etc/letsencrypt/live/npm-21/privkey.pem;
@@ -414,18 +417,21 @@ describe('npm-to-traefik: access lists without "Pass Auth to Host", path redirec
   it('Authorization "" → removed (basicAuth removeHeader, or a header removal where auth is off); htpasswd as usersFile; the public exact location has no auth', () => {
     const { json: j } = run(exportDir({ 'nginx/proxy_host/21.conf': PROXY_DESK }), ['--users-file-dir', '/certs/access']);
     const r = j.config.http.routers, m = j.config.http.middlewares;
-    expect(r['npm-proxy-21'].middlewares).toEqual(['npm-proxy-21-auth']);
+    expect(r['npm-proxy-21'].middlewares).toEqual(['npm-edge-headers', 'npm-proxy-21-auth']);
     expect(m['npm-proxy-21-auth']).toEqual({ basicAuth: { usersFile: '/certs/access/desk', realm: 'Desk', removeHeader: true } });
     expect(r['npm-proxy-21-http']).toMatchObject({ entryPoints: ['http'], middlewares: ['npm-redirect-https'], service: 'noop@internal' });
-    expect(r['npm-proxy-21-loc1']).toMatchObject({ rule: '(Host(`desk.home.test`)) && Path(`/manifest.json`)', entryPoints: ['web'], middlewares: ['npm-proxy-21-loc1-headers'], tls: {} });
+    expect(r['npm-proxy-21-loc1']).toMatchObject({ rule: '(Host(`desk.home.test`)) && Path(`/manifest.json`)', entryPoints: ['web'], middlewares: ['npm-edge-headers', 'npm-proxy-21-loc1-headers'], tls: {} });
     expect(m['npm-proxy-21-loc1-headers']).toEqual({ headers: { customRequestHeaders: { Authorization: '' } } });
+    // `http2 off` in NPM → HTTP/1.1 only for every router of this host (TLS options are chosen per SNI)
+    for (const k of ['npm-proxy-21', 'npm-proxy-21-loc1', 'npm-proxy-21-loc2']) expect(r[k].tls, k).toEqual({ options: 'npm-http1' });
+    expect(j.config.tls.options).toEqual({ 'npm-http1': { minVersion: 'VersionTLS12', alpnProtocols: ['http/1.1'] } });
     expect(j.config.http.services['npm-proxy-21']).toEqual({ loadBalancer: { servers: [{ url: 'https://192.168.1.40:3001' }], serversTransport: 'npm-upstream-no-verify' } });
     // no hashes read or written: the human copies /data/access/desk on the NAS (report)
     expect(JSON.stringify(j.config)).not.toMatch(/\$apr1\$|users"/);
     expect(j.checks.find((c: any) => c.host === 'desk.home.test')).toMatchObject({ https: true, forceSsl: true, auth: true, websocket: true });
     // timeouts and body size are notes (Traefik: readTimeout of the entrypoint), not TODO
     expect(todosOf(j, 'desk.home.test')).toBe('');
-    expect(j.hosts[0].notes.join(' ')).toMatch(/up to 3600 s/);
+    expect(j.hosts[0].notes.join(' ')).toMatch(/without a time limit/);
     // the report tells the human what to copy on the NAS
     const root = exportDir({ 'nginx/proxy_host/21.conf': PROXY_DESK }), rep = join(root, 'r.md'), out = join(root, 'o.yml');
     expect(spawnSync(process.execPath, [SCRIPT, '--in', root, '--out', out, '--report', rep, '--users-file-dir', '/certs/access'], { encoding: 'utf8' }).status).toBe(0);
@@ -437,7 +443,7 @@ describe('npm-to-traefik: access lists without "Pass Auth to Host", path redirec
   it('location with `return 301 /path` → redirect router for that path (scheme and host kept), :80 still goes to https first', () => {
     const { json: j } = run(exportDir({ 'nginx/proxy_host/21.conf': PROXY_DESK }), ['--users-file-dir', '/certs/access']);
     const r = j.config.http.routers;
-    expect(r['npm-proxy-21-loc2']).toEqual({ rule: '(Host(`desk.home.test`)) && PathPrefix(`/photos`)', service: 'noop@internal', entryPoints: ['web'], middlewares: ['npm-proxy-21-auth', 'npm-proxy-21-loc2-redirect'], tls: {} });
+    expect(r['npm-proxy-21-loc2']).toEqual({ rule: '(Host(`desk.home.test`)) && PathPrefix(`/photos`)', service: 'noop@internal', entryPoints: ['web'], middlewares: ['npm-proxy-21-auth', 'npm-proxy-21-loc2-redirect'], tls: { options: 'npm-http1' } });
     expect(j.config.http.middlewares['npm-proxy-21-loc2-redirect']).toEqual({ redirectRegex: { regex: '^(https?)://([^/]+)(.*)$', replacement: '${1}://${2}/gallery/all%20photos', permanent: true } });
     expect(r['npm-proxy-21-loc2-http'].middlewares).toEqual(['npm-redirect-https']);
     // Go regexp semantics of the replacement, as Traefik applies it to the full request URL
@@ -449,7 +455,7 @@ describe('npm-to-traefik: access lists without "Pass Auth to Host", path redirec
     const { json: j, out } = run(exportDir({ 'nginx/proxy_host/22.conf': PROXY_FIXED_AUTH }));
     expect(todosOf(j, 'printer.home.test')).toMatch(/proxy_set_header Authorization <value not shown>.*a fixed credential/);
     expect(out).not.toContain('c2VjcmV0');
-    expect(j.config.http.routers['npm-proxy-22-http']).toEqual({ rule: 'Host(`printer.home.test`)', service: 'npm-proxy-22', entryPoints: ['http'] });
+    expect(j.config.http.routers['npm-proxy-22-http']).toEqual({ rule: 'Host(`printer.home.test`)', service: 'npm-proxy-22', entryPoints: ['http'], middlewares: ['npm-edge-headers'] });
   });
 
   it('without --users-file-dir a missing htpasswd file still keeps the host out', () => {
@@ -544,7 +550,7 @@ describe('npm-to-traefik: files for the runbook', () => {
     expect(y).toMatch(/^\{\{- if env "PLATFORM_DOMAIN" \}\}$/m);
     expect(y.trimEnd().endsWith('{{- end }}')).toBe(true);
     expect(y.replace(/\{\{- (if env "PLATFORM_DOMAIN"|end) \}\}/g, '')).not.toContain('{{');
-    expect(y).toContain('    npm-proxy-1:\n      rule: "Host(`app.home.test`) || Host(`www.home.test`)"\n      service: "npm-proxy-1"\n      entryPoints: ["web"]\n      middlewares: ["npm-proxy-1-headers"]\n      tls: {}\n');
+    expect(y).toContain('    npm-proxy-1:\n      rule: "Host(`app.home.test`) || Host(`www.home.test`)"\n      service: "npm-proxy-1"\n      entryPoints: ["web"]\n      middlewares: ["npm-edge-headers", "npm-proxy-1-headers"]\n      tls: {}\n');
     expect(y).toContain('        servers:\n          - url: "http://192.168.1.20:8080"\n');
     const again = join(root, 'again.yml');
     spawnSync(process.execPath, [SCRIPT, '--in', root, '--out', again], { encoding: 'utf8' });

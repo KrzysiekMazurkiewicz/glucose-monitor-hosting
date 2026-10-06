@@ -80,6 +80,10 @@ if (mode === 'cf') {
   check('Traefik keeps Cloudflare\'s X-Forwarded-For (trusted range) and appends the Cloudflare edge', typeof j.xff === 'string' && j.xff.endsWith(`, ${CF_SRC}`), j.xff);
   check('API peer is the edge Traefik at its fixed address (<EDGE_NET>.2)', j.peer === `${process.env.EDGE_NET ?? '10.213.67'}.2` || j.peer === `::ffff:${process.env.EDGE_NET ?? '10.213.67'}.2`, j.peer);
   check('X-Forwarded-Proto https', j.proto === 'https', j.proto);
+  r = await request('https://svc.home.test/hello', { headers: { 'x-real-ip': '6.6.6.6', 'x-forwarded-host': 'evil.test' } });
+  check('migrated host through Cloudflare: a visitor\'s X-Real-Ip / X-Forwarded-Host (kept by Traefik from trusted ranges) never reach the upstream', r.status === 200 && r.body.includes('Host: svc.home.test') && !r.body.includes('6.6.6.6') && !r.body.includes('evil.test'), show(r));
+  r = await request(`${APP}/v1/echo`);
+  check('/v1/… gets the response headers nginx adds today (nosniff, strict-origin-when-cross-origin, DENY)', r.headers['x-content-type-options'] === 'nosniff' && r.headers['referrer-policy'] === 'strict-origin-when-cross-origin' && r.headers['x-frame-options'] === 'DENY', JSON.stringify(r.headers));
 
   r = await request(`${API}/v1/echo`, { headers: { 'cf-connecting-ip': '2001:db8::50' } });
   j = json(r);
@@ -91,6 +95,7 @@ if (mode === 'cf') {
   check('api.<domain>/healthz → api (monitoring)', r.status === 200 && json(r).ok === true, show(r));
   r = await request(`${APP}/v1/share/SMOKETOKEN0123456789abcdef`);
   check('token path reaches the API (the edge access log must not contain it – checked by smoke.sh)', r.status === 200, show(r));
+  check('token path gets the strict headers of nginx (no-store, noindex, no-referrer, DENY, nosniff)', r.headers['cache-control'] === 'no-store' && r.headers['x-robots-tag'] === 'noindex' && r.headers['referrer-policy'] === 'no-referrer' && r.headers['x-frame-options'] === 'DENY' && r.headers['x-content-type-options'] === 'nosniff', JSON.stringify(r.headers));
 
   r = await request(`${LEGACY_PANEL}/`);
   check('PLATFORM_EXTRA_HOSTS → web with X-Robots-Tag noindex', r.status === 200 && r.body.includes('SMOKE-INDEX') && r.headers['x-robots-tag'] === 'noindex, nofollow', show(r) + r.headers['x-robots-tag']);
@@ -116,7 +121,7 @@ if (mode === 'cf') {
   const w = await ws;
   check(`websocket to an instance survives ${IDLE} s without traffic (> Traefik's 60 s default readTimeout)`, w.ok === true, JSON.stringify(w));
   r = await slow;
-  check(`slow upload (${SLOW} KB over ${SLOW} s) to an instance completes (readTimeout 3600 s)`, r.status === 200 && json(r).bytes === SLOW * 1024, show(r));
+  check(`slow upload (${SLOW} KB over ${SLOW} s) to an instance completes (no readTimeout)`, r.status === 200 && json(r).bytes === SLOW * 1024, show(r));
 } else if (mode === 'outside') {
   for (const [name, url, headers] of [
     ['app.<domain>', `${APP}/`, {}],
@@ -136,7 +141,7 @@ if (mode === 'cf') {
   const SVC = 'https://svc.home.test', SEC = 'https://secure.home.test';
   const ws = websocketIdle('wss://svc.home.test/echo', 5);
   let r = await request(`${SVC}/hello`, { headers: { 'x-real-ip': '6.6.6.6' } });
-  check('migrated proxy host answers anyone (no Cloudflare-only), upstream gets the client in X-Forwarded-For and X-Real-Ip from Traefik', r.status === 200 && r.body.includes('Host: svc.home.test') && new RegExp(`X-Forwarded-For: ${OUT_SRC_RE}\r?\n`).test(r.body) && new RegExp(`X-Real-Ip: ${OUT_SRC_RE}\r?\n`).test(r.body) && !r.body.includes('6.6.6.6'), show(r));
+  check('migrated proxy host answers anyone (no Cloudflare-only), upstream gets the client in X-Forwarded-For; no X-Real-Ip / X-Forwarded-Host (npm-edge-headers)', r.status === 200 && r.body.includes('Host: svc.home.test') && new RegExp(`X-Forwarded-For: ${OUT_SRC_RE}\r?\n`).test(r.body) && !/X-Real-Ip:/i.test(r.body) && !/X-Forwarded-Host:/i.test(r.body) && !r.body.includes('6.6.6.6'), show(r));
   check('migrated HSTS as in NPM (2 years, includeSubDomains, preload)', r.headers['strict-transport-security'] === 'max-age=63072000; includeSubDomains; preload', r.headers['strict-transport-security']);
   r = await request('http://svc.home.test/x?y=1');
   check('migrated force SSL: :80 → 301 https (same path and query)', r.status === 301 && r.headers.location === 'https://svc.home.test/x?y=1', show(r) + r.headers.location);

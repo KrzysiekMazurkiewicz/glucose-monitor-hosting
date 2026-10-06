@@ -54,9 +54,13 @@ Design decisions:
 - **Entrypoint `web` is :443.** The orchestrator writes `entryPoints: [TRAEFIK_ENTRYPOINT]` into every `ns-<sub>.yml` (QNAP: `web`, `TRAEFIK_TLS=false`) and rewrites existing files only after the domain cutover. With TLS on the entrypoint those files work on the edge unchanged and keep working for the NPM-era Traefik (its `web` is plain :80) until the router is switched.
 - **No entrypoint-wide middlewares.** Hosts migrated from NPM must keep NPM's behaviour: no Cloudflare requirement (unless their NPM access list said so), HSTS only where NPM had it. GlucareHub routers carry their protection themselves: platform routers `gh-protect` (+ `platform-noindex` with `PLATFORM_NOINDEX`, as NPM did on the staging server); instance routers `only-npm` (QNAP files; after the switch a chain of the Cloudflare allowlist + `platform-noindex` + `gh-headers`, step 4.2) or `gh-instance@file` (`TRAEFIK_ROUTER_MIDDLEWARES`, VPS and later the QNAP). Instances get no HSTS – NPM sent none for them.
 - **:80 is real now.** Plain-HTTP hosts from NPM and Let's Encrypt HTTP-01 need it; everything without its own :80 router gets a permanent redirect to https (router `edge-http-to-https`, priority 1).
-- **Client address.** For GlucareHub the API reads `CF-Connecting-IP` itself, only when the TCP peer is the edge Traefik (`<EDGE_NET>.2/32`, a fixed address – not the gateway `.1`, which is the NAS itself and every container with `network_mode: host`). Traefik keeps Cloudflare's `X-Forwarded-For` (trusted ranges) and appends the Cloudflare edge. Migrated upstreams get `X-Forwarded-For` and `X-Real-Ip` from Traefik like from NPM; for direct visitors both are the visitor (a value sent by the visitor is replaced), for hosts behind Cloudflare they carry Cloudflare's chain. GlucareHub upstreams get no `X-Real-Ip`/`X-Forwarded-Host` from visitors (`gh-headers`).
+- **Client address.** For GlucareHub the API reads `CF-Connecting-IP` itself, only when the TCP peer is the edge Traefik (`<EDGE_NET>.2/32`, a fixed address – not the gateway `.1`, which is the NAS itself and every container with `network_mode: host`). Traefik keeps Cloudflare's `X-Forwarded-For` (trusted ranges) and appends the Cloudflare edge. Migrated upstreams get `X-Forwarded-For` from Traefik (direct visitors: the visitor; hosts behind Cloudflare: Cloudflare's chain) and no `X-Real-Ip`/`X-Forwarded-Host` (`npm-edge-headers`; GlucareHub: `gh-headers`) – see "Visitor headers".
 - **Not on `back`.** The edge, facing the internet, is not in the network of Postgres/Redis/Mongo; it reaches `web` through `front`, the API through `edge`, instances through `glucohost-ns`, migrated containers through the networks you add in step 1.8.
-- **Timeouts.** Traefik reads a request (body included) for up to 3600 s – its limit is for the whole request, not between reads as in nginx, and migrated hosts take large direct uploads (one NPM host allowed 2 GB for an hour); websockets are not bound by it (measured). Upstream answers have no limit.
+- **Timeouts.** No total limit for reading a request (`readTimeout: 0s`): Traefik's limit covers the whole request with its body, nginx only limits pauses between reads, and any total limit would cut an upload that works through NPM today (slow xDrip/AAPS uploads, photo/video libraries, a host with a 2 GB body limit). Price: a client that sends very slowly or nothing keeps its connection until it closes (nginx: 60 s of silence) – no Traefik 3.7 setting limits only the pauses; bounded by the edge's `mem_limit`. Upstream answers have no limit, except GlucareHub's API: 5 s to connect, 30 s to answer, as nginx `web` gave it.
+- **`/v1/…` straight to the API with nginx's headers.** The API needs the client from `CF-Connecting-IP` from a fixed address, so `/v1/…` does not pass nginx `web`; the edge adds the response headers nginx adds there today (server level, and the strict set for `/v1/school/`, `/v1/share/`, `/v1/ice/`; a test compares them with `nginx.conf`) and the same 5 s / 30 s. Not repeated: nginx's `client_max_body_size 128k` (the API has 64 KB itself, 413 either way) and its `/v1/webhooks…` method/path filter (the API answers 404/405 itself).
+- **Visitor headers.** Every router that forwards to an upstream drops `X-Real-Ip` and `X-Forwarded-Host` sent by the visitor (`gh-headers` for GlucareHub, `npm-edge-headers` for migrated hosts): Traefik keeps them from trusted Cloudflare addresses, and Cloudflare passes them through. Migrated upstreams therefore get no `X-Real-Ip` (NPM sent the TCP peer, i.e. a Cloudflare address for proxied hosts); the client is in `X-Forwarded-For`.
+- **HTTP/2.** Hosts with `http2 off` in NPM get the TLS option `npm-http1` (ALPN `http/1.1` only). GlucareHub's own NPM entries also had it off for the old panel host and instances; through Cloudflare the origin gets HTTP/1.1 unless the zone enables "HTTP/2 to Origin", so nothing is set there.
+- **Old Traefik on the shared directory.** The NPM-era Traefik on the QNAP runs v3.1.7 (the overlay's edge: v3.7.13, pinned). Both read every file of `traefik/dynamic` (`10-platform.yml`, `cloudflare-ips.yml`, the `only-npm` chain, `20-npm-migrated.yml`, `ns-<sub>.yml`) without errors – checked with traefik v3.1.7 and v3.7.13.
 
 ## 2. Before the window (material and decisions)
 
@@ -69,7 +73,7 @@ docker version --format '{{.Server.Version}}'; docker compose version
 ```
 
 - **A – own LAN address (NPM runs like this: its own address in the QNAP's `qnet` network, no published ports).** The edge joins the same `qnet` network with a new static address `<EDGE_LAN_IP>` (step 1.8) and listens on 443/80 there itself. Same network as NPM = the same upstreams reachable (containers with their own LAN addresses, also in other macvlan networks, which the NAS itself usually cannot reach); clients' real addresses without NAT; parallel tests before the switch with `curl --resolve <host>:443:<EDGE_LAN_IP>`; in UniFi only the **Forward IP** changes (NPM's address → `<EDGE_LAN_IP>`, ports unchanged) and rollback is the old address. `<EDGE_LAN_IP>`: same subnet as NPM's `qnet` address, **outside the DHCP range** of that LAN in UniFi (Settings → Networks → <LAN> → DHCP range), not in UniFi's client list, no answer to `ping -c 3 <EDGE_LAN_IP>` from a LAN computer, and not used by a container (`docker network inspect <qnet network> --format '{{range .Containers}}{{.Name}} {{.IPv4Address}}{{"\n"}}{{end}}'`).
-  Default route: answers to internet clients leave through the container's default route. NPM's (second command) is the reference: if it is the LAN router (`default via <router>`), the edge needs the same – Docker 28 or newer: `gw_priority: 1` on the `qnet` network in step 1.8; older Docker picks the gateway by network name, and the edge's Docker networks would win. If NPM's default route is a Docker bridge (`172.x.x.1`), this NAS already answers through the bridge and the edge behaves exactly like NPM. Either way, check 3.4 proves the path from the internet **before** the switch; if it fails, use B.
+  **Default route (STOP criterion).** Answers to internet clients leave through the container's default route, and it must be the LAN router: `docker exec glucohost-staging-edge-1 ip route show default` → `default via <LAN router>` (the gateway of the `qnet` network). Docker up to 27 does not choose it that way: with several networks the default route comes from the network whose name sorts first (`glucohost-*` before `qnet-*`), `priority:` in compose does not change it, and neither does joining the other networks after start the way NPM was set up (measured on Docker 27.3: the default route moves to the first bridge at `docker network connect` and stays there after a restart) – so NPM itself very likely answers through a bridge today (second command). Fix, step 1.8: Docker 28+ with Compose 2.33+ – `gw_priority: 1`; older – the `edge-route` wrapper (`ip route replace default via <LAN router>` before Traefik starts, `cap_add: [NET_ADMIN]`; tested on Docker 27.3 with the overlay's `read_only` and `cap_drop: [ALL]`: Traefik stays PID 1, healthy, the route survives restarts). **STOP** if the route is not the LAN router, or if check 3.4 through `<EDGE_LAN_IP>` from mobile data gets no answer: use B.
 - **B – ports on the NAS** (`EDGE_BIND=<NAS LAN IP>`, 18443/18081, as described below): no new address, UniFi changes the **Forward Port** (443 → 18443, 80 → 18081). Upstreams with their own LAN address in a macvlan/`qnet` network may be unreachable from a bridge container through the NAS – step 3.2 shows them as 502/504; and the client address check 3.1 is a STOP criterion.
 
 Write down the variant; the commands below show B's values where they differ (`EDGE=<NAS>:18443`), A uses `EDGE=<EDGE_LAN_IP>`, ports 443/80.
@@ -205,7 +209,7 @@ services:
 
 and add the stream entrypoints from the report to `traefik-only/traefik.yml` (`entryPoints:`).
 
-**Variant A (2.0):** the same file also puts the edge into NPM's `qnet` network with its own address (network name and subnet from the first command of 2.0):
+**Variant A (2.0):** the same file also puts the edge into NPM's `qnet` network with its own address (network name and subnet from the first command of 2.0) and makes the LAN router its default route. Docker 28+ with Compose 2.33+:
 
 ```yaml
 name: glucohost-staging
@@ -218,12 +222,29 @@ services:
     networks:
       lan:
         ipv4_address: <EDGE_LAN_IP>
-        gw_priority: 1                 # only with Docker 28+ and only if NPM's default route is the LAN router (2.0); otherwise delete this line
+        gw_priority: 1                 # default route through this network
 ```
 
-An older Compose stops at `$DC config` with `Additional property gw_priority is not allowed` (needs Compose 2.33+, `docker compose version`): delete the line; the edge then answers internet clients through a Docker bridge of the NAS, and check 3.4 decides (no answer = variant B).
+Older Docker or Compose (Compose before 2.33 stops at `$DC config` with `Additional property gw_priority is not allowed`) – no `gw_priority`, the `edge-route` wrapper instead (NET_ADMIN only inside the edge's own network namespace: it can change the edge's routes, not the NAS's):
 
-After step 2.3: `docker exec glucohost-staging-edge-1 ip route show default` must match NPM's (2.0). From a LAN computer `curl -sk -o /dev/null -w '%{http_code}\n' https://<EDGE_LAN_IP>/` answers (404: no router for a bare address = the edge is listening). Services on the NAS itself: through the LAN address of the NAS (the service must listen on it) or `host.docker.internal` (the Docker bridge of the host; already in the overlay).
+```yaml
+name: glucohost-staging
+networks:
+  lan:
+    name: <qnet network of NPM>
+    external: true
+services:
+  edge:
+    cap_add: [NET_ADMIN]
+    entrypoint: ["/bin/sh", "-c", "ip route replace default via \"$$EDGE_LAN_GW\" || exit 1; exec /entrypoint.sh \"$$@\"", "edge-route"]
+    environment:
+      EDGE_LAN_GW: <LAN router>        # the gateway of the qnet network (2.0)
+    networks:
+      lan:
+        ipv4_address: <EDGE_LAN_IP>
+```
+
+After step 2.3 (**STOP** otherwise, 2.0): `docker exec glucohost-staging-edge-1 ip route show default` → `default via <LAN router>`; `docker exec glucohost-staging-edge-1 cat /proc/1/comm` → `traefik`. From a LAN computer `curl -sk -o /dev/null -w '%{http_code}\n' https://<EDGE_LAN_IP>/` answers (404: no router for a bare address = the edge is listening). Services on the NAS itself: through the LAN address of the NAS (the service must listen on it) or `host.docker.internal` (the Docker bridge of the host; already in the overlay).
 
 ## 4. Step 2 – start the edge and move the API onto the edge network (API and orchestrator restart, ≈30–60 s)
 
@@ -487,7 +508,8 @@ It starts the edge with these files, the nginx variant, a stand-in API with the 
 - NPM access lists with "satisfy any" (password OR address) become password AND address in Traefik (stricter; TODO in the report).
 - `proxy_set_header Authorization ""` (NPM without "Pass Auth to Host") = the header is removed for the upstream (`removeHeader` of basic auth, or a header removal on locations with `auth_basic off`); any other fixed `Authorization` value is a TODO and is never printed.
 - GlucareHub on the edge is Cloudflare-only on every host (`gh-protect`/`gh-instance`); NPM required Cloudflare only for `<sub>-gh` instances. Hosts of the zone that are DNS-only (grey cloud) would get 403 – check in Cloudflare DNS before step 4. `/v1/…` and `api.<domain>` go straight to the API (NPM sent them through nginx `web`).
-- Upstreams behind Cloudflare get Cloudflare's `X-Forwarded-For` chain and the `X-Real-Ip` Traefik keeps from trusted Cloudflare addresses (as before the client address of such hosts was a Cloudflare edge in NPM); GlucareHub removes `X-Real-Ip`/`X-Forwarded-Host` (`gh-headers`).
+- Upstreams behind Cloudflare get Cloudflare's `X-Forwarded-For` chain; no upstream gets `X-Real-Ip` or `X-Forwarded-Host` (NPM sent `X-Real-IP` = its TCP peer, for proxied hosts a Cloudflare address). An application that logs `X-Real-Ip` now logs its socket peer (the edge).
+- No limit for reading a request (`readTimeout: 0s`, design decisions): slow clients keep connections longer than with nginx (60 s of silence).
 - `cloudflare-only` trusts every Cloudflare customer's traffic (Workers share Cloudflare addresses; their `CF-Connecting-IP` is the Worker's, not forgeable). IPv6 clients of the API are limited per full address.
 - `cloudflare-ips.yml` must follow Cloudflare's list (section 9); an outdated list blocks only new Cloudflare addresses (403), it never opens anything.
 - The QNAP-specific checks (port publishing, router, Cloudflare) are manual (steps 3 and 6).

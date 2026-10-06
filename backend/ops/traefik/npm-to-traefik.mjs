@@ -86,7 +86,7 @@ const NOTE_DIRECTIVES = {
   set_real_ip_from: 'real IP handling of nginx (set_real_ip_from/real_ip_header) is not copied: Traefik trusts X-Forwarded-For only from Cloudflare ranges',
   real_ip_header: null,
   client_max_body_size: 'client_max_body_size is not copied: Traefik has no request body limit (the upstream keeps its own)',
-  proxy_read_timeout: 'nginx proxy timeouts are not copied: Traefik reads a request (with its body) for up to 3600 s and waits for upstream answers without a limit',
+  proxy_read_timeout: 'nginx proxy timeouts are not copied: Traefik reads a request (with its body) and waits for upstream answers without a time limit',
   proxy_send_timeout: null, proxy_connect_timeout: null, send_timeout: null, client_body_timeout: null,
   proxy_buffering: 'proxy_buffering is not copied: Traefik streams responses',
   proxy_request_buffering: null, proxy_buffers: null, proxy_buffer_size: null,
@@ -94,7 +94,7 @@ const NOTE_DIRECTIVES = {
   gzip_types: null, gzip_proxied: null, gzip_vary: null,
   resolver: null, ssl_protocols: 'TLS settings of nginx are not copied: Traefik uses TLS 1.2+ with its defaults', ssl_ciphers: null,
   ssl_prefer_server_ciphers: null, ssl_session_cache: null, ssl_session_timeout: null, ssl_stapling: null, ssl_stapling_verify: null,
-  http2: null, proxy_http_version: null, access_log: null, error_log: null, ssl_certificate_key: null, server_tokens: null, charset: null,
+  proxy_http_version: null, access_log: null, error_log: null, ssl_certificate_key: null, server_tokens: null, charset: null,
 };
 
 function addNote(arr, s) { if (s && !arr.includes(s)) arr.push(s); }
@@ -102,7 +102,7 @@ function addNote(arr, s) { if (s && !arr.includes(s)) arr.push(s); }
 /** One nginx `server` block of an http host → plain facts. Unknown things go to todos, nothing is dropped silently. */
 function readServer(dirs, file) {
   const s = { names: [], listens: [], vars: {}, certPath: null, includes: [], forceSsl: false, hsts: null, websocket: false, blockExploits: false,
-    assets: false, locations: [], returns: [], reqHeaders: {}, respHeaders: {}, removeAuthHeader: false, access: null, notes: [], todos: [], hasProxy: false };
+    assets: false, locations: [], returns: [], reqHeaders: {}, respHeaders: {}, removeAuthHeader: false, access: null, notes: [], todos: [], hasProxy: false, http2: null };
   for (const d of dirs) handle(d, s, s, 'server', file);
   return s;
 }
@@ -116,6 +116,7 @@ function handle(d, s, target, where, file) {
       if (a.length === 2 && a[0].startsWith('$')) { target.vars = target.vars ?? {}; target.vars[a[0].slice(1)] = a[1]; return; }
       break;
     case 'ssl_certificate': s.certPath = a[0]; return;
+    case 'http2': if (where === 'server' && ['on', 'off'].includes(a[0])) { s.http2 = a[0]; return; } break;
     case 'include': {
       const f = a[0] ?? '';
       if (IGNORED_INCLUDES.includes(f) || f.startsWith('/data/nginx/custom/')) return;
@@ -302,7 +303,7 @@ export function convert(o) {
   }
   const accessDir = join(root, 'access');
   const skipUp = new RegExp(o.skipUpstream);
-  const out = { http: { routers: {}, middlewares: {}, services: {}, serversTransports: {} }, tcp: { routers: {}, services: {} }, udp: { routers: {}, services: {} }, tls: { certificates: [] } };
+  const out = { http: { routers: {}, middlewares: {}, services: {}, serversTransports: {} }, tcp: { routers: {}, services: {} }, udp: { routers: {}, services: {} }, tls: { options: {}, certificates: [] } };
   const R = { hosts: [], skipped: [], todos: [], notes: [], networks: new Map(), certs: new Map(), entrypoints: [], checks: [], usersFiles: new Map() };
   const todo = (who, s) => R.todos.push({ who, s });
 
@@ -362,7 +363,7 @@ export function convert(o) {
           g.listens.push(...s.listens); g.notes.push(...s.notes); g.todos.push(...s.todos);
           if (halves.includes(s)) { g.forceSsl = true; continue; }
           g.certPath ??= s.certPath; g.forceSsl ||= s.forceSsl; g.hsts ??= s.hsts; g.websocket ||= s.websocket;
-          g.blockExploits ||= s.blockExploits; g.assets ||= s.assets; g.access ??= s.access; g.removeAuthHeader ||= s.removeAuthHeader; g.hasProxy ||= s.hasProxy;
+          g.http2 ??= s.http2; g.blockExploits ||= s.blockExploits; g.assets ||= s.assets; g.access ??= s.access; g.removeAuthHeader ||= s.removeAuthHeader; g.hasProxy ||= s.hasProxy;
           Object.assign(g.vars, s.vars); Object.assign(g.reqHeaders, s.reqHeaders); Object.assign(g.respHeaders, s.respHeaders);
           g.locations.push(...s.locations); g.returns = [...(g.returns ?? []), ...(s.returns ?? [])];
         }
@@ -464,10 +465,19 @@ export function convert(o) {
         tls = {}; host.tls = `file ${name} (${mode.startsWith('origin:') ? 'Cloudflare origin; only for proxied hosts' : 'certificate file'})`;
       }
     } else addNote(host.notes, 'HTTP only in NPM (no certificate): served on :80 only');
+    // `http2 off` in NPM: the same for this host's TLS (ALPN only http/1.1; Traefik picks TLS options per SNI, so every router of the host gets it)
+    if (tls && s.http2 === 'off') {
+      out.tls.options['npm-http1'] = { minVersion: 'VersionTLS12', alpnProtocols: ['http/1.1'] };
+      tls = { ...tls, options: 'npm-http1' };
+      addNote(host.notes, 'HTTP/2 off as in NPM (TLS option npm-http1)');
+    }
 
     const routers = [];
-    const addRouters = (name, ruleStr, service, extra, prio) => {
+    const addRouters = (name, ruleStr, service, extraIn, prio) => {
       const base = { rule: ruleStr, service, ...(prio ? { priority: prio } : {}) };
+      // every router that forwards to an upstream drops X-Real-Ip and X-Forwarded-Host sent by the visitor (Traefik keeps them from trusted
+      // Cloudflare addresses, and Cloudflare passes them through); NPM sent no X-Forwarded-Host and its own X-Real-IP
+      const extra = service === 'noop@internal' ? extraIn : [ensure('npm-edge-headers', { headers: { customRequestHeaders: { 'X-Real-Ip': '', 'X-Forwarded-Host': '' } } }), ...extraIn];
       if (secure && tls) routers.push([name, { ...base, entryPoints: ['web'], ...(extra.length ? { middlewares: extra } : {}), tls }]);
       if (plain || !secure) {
         if (secure && tls && s.forceSsl) routers.push([`${name}-http`, { ...base, entryPoints: ['http'], middlewares: [ensure('npm-redirect-https', { redirectScheme: { scheme: 'https', permanent: true } })], service: 'noop@internal' }]);
@@ -745,7 +755,7 @@ function reportMd({ R }, o, counts) {
   }
   if (R.skipped.length) L.push('', 'Compare these with what the edge does for GlucareHub (gh-protect, PLATFORM_NOINDEX, the instance middlewares): the converter does not.');
   if (R.notes.length) L.push('', '## Notes', '', ...R.notes.map((n) => `- ${n}`));
-  L.push('', 'Not translated for any host: NPM "block exploits" and asset caching (no Traefik equivalent without plugins). Upstreams get the client in X-Forwarded-For and X-Real-Ip from Traefik as before; for hosts behind Cloudflare these carry the Cloudflare chain.', '');
+  L.push('', 'Not translated for any host: NPM "block exploits" and asset caching (no Traefik equivalent without plugins). Upstreams get the client in X-Forwarded-For from Traefik (for hosts behind Cloudflare the Cloudflare chain) and no X-Real-Ip / X-Forwarded-Host (npm-edge-headers: a visitor could send them through Cloudflare).', '');
   return L.join('\n');
 }
 
