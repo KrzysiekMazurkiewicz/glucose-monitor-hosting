@@ -5,12 +5,12 @@ import { describe, expect, it } from 'vitest';
 import { MGDL_PER_MMOL } from '@/api/medsRules';
 import { MMOL } from '@/features/account/live/model';
 import { MGDL_PER_MMOL as MARKET_MGDL_PER_MMOL } from '@/features/landing/market';
-import { MMOL_TO_MGDL, MMOL_TO_MGDL_LEGACY } from './instanceSettings';
+import { MMOL_TO_MGDL } from './instanceSettings';
 
 /*
- * The older constant of the panel screens, 18.016, is written once: MMOL_TO_MGDL_LEGACY in lib/instanceSettings.ts, until the owner decides the
- * switch to the Nightscout one (18.01559). A new copy of 18.016 in the app fails here. Where 18.01559 may be written is not this file's rule: the
- * units plan moves it to its own layer, whose counter (lib/glucose, UF1) keeps every raw factor in one place.
+ * The older constant of the panel screens, 18.016, is written once: MGDL_PER_MMOL in api/medsRules.ts, until the owner decides the switch to the
+ * Nightscout one (18.01559, lib/instanceSettings MMOL_TO_MGDL). A new copy of 18.016 in the app fails here. Where 18.01559 may be written is not
+ * this file's rule: the units plan moves it to its own layer, whose counter (lib/glucose, UF1) keeps every raw factor in one place.
  */
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -43,14 +43,14 @@ function legacyLiterals(): string[] {
 }
 
 describe('the mmol/L constant', () => {
-  it('the legacy 18.016 is written in lib/instanceSettings.ts only (MMOL_TO_MGDL_LEGACY)', () => {
-    expect(legacyLiterals()).toEqual(['lib/instanceSettings.ts: export const MMOL_TO_MGDL_LEGACY = 18.016;']);
+  it('the legacy 18.016 is written in api/medsRules.ts only (MGDL_PER_MMOL)', () => {
+    expect(legacyLiterals()).toEqual(['api/medsRules.ts: export const MGDL_PER_MMOL = 18.016;']);
   });
 
   it('the screens take it from there', () => {
     expect(MARKET_MGDL_PER_MMOL).toBe(MMOL_TO_MGDL);
-    expect(MMOL).toBe(MMOL_TO_MGDL_LEGACY);
-    expect(MGDL_PER_MMOL).toBe(MMOL_TO_MGDL_LEGACY);
+    expect(MMOL).toBe(MGDL_PER_MMOL);
+    expect(MGDL_PER_MMOL).toBe(18.016);
   });
 
   it('dividing by a rounded 18 is left only where it was before the owner\'s decision (teacher view and shared view, alarms, modes)', () => {

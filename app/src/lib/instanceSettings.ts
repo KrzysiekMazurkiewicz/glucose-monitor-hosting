@@ -11,14 +11,6 @@ import type { InstanceSettingsDto, WireUnits } from '@/api/types';
 /** Nightscout constant (lib/constants.json) – the backend converts with this one; the wizard must use it for the field conversion too */
 export const MMOL_TO_MGDL = 18.01559;
 
-/**
- * The older constant the panel screens still convert with: live/model.ts `MMOL` (readings, chart, reports, the therapy editor), api/medsRules.ts
- * (Leki i pomiary) and the CSV of the mock journal. They are not on MMOL_TO_MGDL yet because the switch changes some values they show and send
- * (345 mg/dL shows 19.1 mmol/L here and 19.2 with MMOL_TO_MGDL; a therapy target of 6.3 mmol/L is sent as 114 mg/dL here and 113 there): the owner
- * decides. One definition, so the switch is one place; mmolConstant.test.ts keeps 18.016 written here only.
- */
-export const MMOL_TO_MGDL_LEGACY = 18.016;
-
 export const THRESHOLD_KEYS = ['bgLow', 'bgTargetBottom', 'bgTargetTop', 'bgHigh'] as const;
 export type ThresholdKey = (typeof THRESHOLD_KEYS)[number];
 
