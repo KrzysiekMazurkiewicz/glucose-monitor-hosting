@@ -289,7 +289,7 @@ function Desktop({ people, p, setPick, range, setRange, now, lang, L, me, onAdd 
                     <span className="text-[1.125rem] font-bold sm:whitespace-nowrap">{p.arrow} {p.delta}</span>
                     <span className="text-[0.8rem] text-muted sm:whitespace-nowrap">{p.unit} · {p.trend} · {p.ago}</span>
                     {profile ? (
-                      <span data-testid="today-profile-now" className="text-[0.85rem] sm:whitespace-nowrap">
+                      <span data-testid="today-profile-now" className="mt-0.5 self-start rounded-full bg-surface2 px-2.5 py-1 text-[0.85rem] sm:whitespace-nowrap">
                         <span className="text-muted">{L.today.therapy.profile}:</span> <span className="font-bold">{profile.value}</span>
                         {profile.note ? <span className="text-muted"> · {profile.note}</span> : null}
                       </span>
