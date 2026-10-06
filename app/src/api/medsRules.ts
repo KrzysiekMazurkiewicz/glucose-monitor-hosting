@@ -1,4 +1,3 @@
-import { MMOL_TO_MGDL_LEGACY } from '@/lib/instanceSettings';
 import type { GlucoseUnit, MedUnit, ReadingType, ReadingUnit } from './types';
 
 /*
@@ -6,8 +5,13 @@ import type { GlucoseUnit, MedUnit, ReadingType, ReadingUnit } from './types';
  * request, and the mock adapter answers like the backend. Pure functions, no I/O, no mock code (so it is safe in the production bundle).
  */
 
-/** lib/instanceSettings says why it is not MMOL_TO_MGDL (the backend's meds.ts) yet */
-export const MGDL_PER_MMOL = MMOL_TO_MGDL_LEGACY;
+/**
+ * The older mg/dL per mmol/L of the panel screens, defined once here: Leki i pomiary, live/model.ts `MMOL` (readings, chart, reports, the therapy
+ * editor) and the CSV of the mock journal take it from this line. Not yet the Nightscout and backend constant (lib/instanceSettings MMOL_TO_MGDL,
+ * 18.01559) because the switch changes some values they show and send (345 mg/dL shows 19.1 mmol/L here and 19.2 with 18.01559; a therapy target of
+ * 6.3 mmol/L is sent as 114 mg/dL here and 113 there): the owner decides. mmolConstant.test.ts keeps 18.016 written here only.
+ */
+export const MGDL_PER_MMOL = 18.016;
 export const MED_KINDS = ['insulin_rapid', 'insulin_long', 'oral', 'other'] as const;
 export const MED_UNITS = ['u', 'mg', 'ml', 'tab'] as const;
 export const READING_TYPES = ['glucose', 'weight', 'blood_pressure', 'ketones', 'temperature'] as const;

@@ -1,7 +1,6 @@
 import { config } from '@/config';
 import { emitSessionExpired } from '@/lib/sessionEvents';
-import { sleep as pause } from '@/lib/sleep';
-import { ApiError, isSessionLost, makeProblem, networkProblem, notInBackend, problemFromResponse } from './problem';
+import { ApiError, isSessionLost, makeProblem, networkProblem, notInBackend, problemFromResponse, sleep as pause } from './problem';
 import { parseSystemVersion } from './systemVersion';
 import type { CallOptions, GlucoApi } from './ports';
 import type {

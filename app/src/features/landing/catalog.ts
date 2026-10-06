@@ -1,5 +1,5 @@
 import { Activity, Bell, BookOpen, Cpu, FileText, GraduationCap, HeartPulse, type LucideIcon, Package, Pill, Plug, Share2, Siren, SlidersHorizontal, Smartphone, Utensils } from 'lucide-react';
-import { NAV_GROUPS } from '@/features/dashboard/navGroups';
+import { NAV_GROUPS } from '@/features/dashboard/AccountNav';
 import { featureKeyForNav, screenRows } from '@/features/entitlements/screenCatalog';
 import { lowestPlanForFeature, type FeaturePlan } from '@/features/entitlements/access';
 

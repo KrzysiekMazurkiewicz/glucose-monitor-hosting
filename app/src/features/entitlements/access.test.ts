@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_CATALOG } from '@/api/mock/catalog';
 import { hasFeature, lowestPlanForFeature, plansPublishScreens, screenAllowed } from './access';
 import { featureKeyForNav, screenFeatureKey, screenRows } from './screenCatalog';
-import { NAV_GROUPS } from '@/features/dashboard/navGroups';
+import { NAV_GROUPS } from '@/features/dashboard/AccountNav';
 
 describe('screen entitlements', () => {
   const rows = screenRows(NAV_GROUPS);

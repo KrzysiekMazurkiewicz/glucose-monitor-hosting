@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { sleep } from './sleep';
+import { sleep } from './problem';
 
 describe('sleep', () => {
   it('resolves after the pause and takes its abort listener away', async () => {

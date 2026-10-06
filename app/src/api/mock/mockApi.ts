@@ -3,8 +3,7 @@ import { config, instanceUrl } from '@/config';
 import { currencyForCountry } from '@/features/landing/market';
 import { normalizeCountry } from '@/lib/countries';
 import { addDaysIso, addMonthsIso } from '@/lib/format';
-import { sleep } from '@/lib/sleep';
-import { ApiError, makeProblem, networkProblem } from '../problem';
+import { ApiError, makeProblem, networkProblem, sleep } from '../problem';
 import type { AapsDemoStage, CallOptions, GlucoApi } from '../ports';
 import type {
   AdminActivityDto,

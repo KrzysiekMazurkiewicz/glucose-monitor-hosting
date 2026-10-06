@@ -1,5 +1,5 @@
 import type { GlucoseDirection, GlucoseItemDto } from '@/api/types';
-import { MMOL_TO_MGDL_LEGACY } from '@/lib/instanceSettings';
+import { MGDL_PER_MMOL } from '@/api/medsRules';
 import { fill, type LiveText } from './text';
 
 /*
@@ -27,8 +27,8 @@ export const ARROW: Record<NonNullable<GlucoseDirection>, string> = {
   DoubleDown: '⇊',
 };
 
-/** mg/dL per mmol/L of these screens (lib/instanceSettings says why it is not MMOL_TO_MGDL yet) */
-export const MMOL = MMOL_TO_MGDL_LEGACY;
+/** mg/dL per mmol/L of these screens (api/medsRules says why it is not the Nightscout constant yet) */
+export const MMOL = MGDL_PER_MMOL;
 
 /** mg/dL → y in the 600×200 viewBox */
 export const yOf = (v: number) => 200 - ((Math.max(40, Math.min(300, v)) - 40) / 260) * 200;

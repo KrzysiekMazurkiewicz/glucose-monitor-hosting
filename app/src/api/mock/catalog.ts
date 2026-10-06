@@ -1,4 +1,4 @@
-import { NAV_GROUPS } from '@/features/dashboard/navGroups';
+import { NAV_GROUPS } from '@/features/dashboard/AccountNav';
 import { screenFeatureDto, screenRows } from '@/features/entitlements/screenCatalog';
 import type { BillingMode, Currency, LocalizedText, PaymentCapabilitiesDto, PaymentMethodInfoDto, PaymentMethodType, PlanDto, PlanFeatureDto, PlanTier, PlansCatalogDto } from '../types';
 import { KNOWN_FEATURES, PAYMENT_METHOD_TYPES } from '../types';

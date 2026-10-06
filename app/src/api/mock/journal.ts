@@ -4,7 +4,7 @@ import type {
 } from '../types';
 import { activityResponse, agp, basalByDay, CURVE_STEPS, dailyProfiles, dayPart, insights, localClock, mealCards, mealCurve, mealResponse, periodStats, type Pt } from './analysis';
 import { seedOf, sgvAt } from './glucose';
-import { MMOL_TO_MGDL_LEGACY } from '@/lib/instanceSettings';
+import { MGDL_PER_MMOL } from '../medsRules';
 
 /*
  * Journal, reports and visit questions for the mock adapter – the same shapes and rules as the backend
@@ -285,7 +285,7 @@ export function buildCsv(slot: Slot, own: JournalEntryDto[], days: number, now: 
     return /[",\n;]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
   };
   const rows: unknown[][] = [
-    ...readingsFor(slot, from, now).map(([at, v]) => [new Date(at).toISOString(), local.format(at), 'glucose', v, Math.round((v / MMOL_TO_MGDL_LEGACY) * 10) / 10, null, null, null, null, null, null, null]),
+    ...readingsFor(slot, from, now).map(([at, v]) => [new Date(at).toISOString(), local.format(at), 'glucose', v, Math.round((v / MGDL_PER_MMOL) * 10) / 10, null, null, null, null, null, null, null]),
     ...itemsFor(slot, own, from, now).map((i) => [i.at, local.format(Date.parse(i.at)), i.kind, null, null, i.carbs, i.insulin, i.minutes, i.value, i.title, i.tags.join(' '), i.source === 'nightscout' ? '[Nightscout]' : i.note]),
   ].sort((a, b) => String(a[0]).localeCompare(String(b[0])));
   const head = ['time_utc', `time_local (${tz})`, 'type', 'glucose_mgdl', 'glucose_mmol', 'carbs_g', 'insulin_u', 'minutes', 'hba1c_pct', 'title', 'tags', 'note'];

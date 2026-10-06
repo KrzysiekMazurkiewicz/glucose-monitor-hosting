@@ -12,14 +12,27 @@ import { ShowFirstStepsLink } from '@/features/account/onboarding/ShowFirstSteps
 import { useEntitlements } from '@/features/entitlements/useEntitlements';
 import { tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
-import { NAV_GROUPS } from './navGroups';
 
 /**
  * Side menu of the customer account – 1:1 the "Moje konto v4" mock-up: the "First steps" card on top (until the list is finished or
- * hidden; then a "Show first steps" link under Help brings it back), five groups (navGroups.ts), Help and Sign out at the bottom. Screens that do not work yet open a preview (/dashboard/:screen) and are greyed
+ * hidden; then a "Show first steps" link under Help brings it back), five groups, Help and Sign out at the bottom. Screens that do not work yet open a preview (/dashboard/:screen) and are greyed
  * with a clock icon ("soon"). A screen missing from the subscription snapshot stays in the menu, greyed, with the
  * name of the lowest plan that includes it. Nothing here decides which plan that is.
  */
+type Item = { k: string; to: string; soon?: boolean; beta?: boolean };
+export const NAV_GROUPS: { g: string; items: Item[] }[] = [
+  { g: 'monitoring', items: [{ k: 'start', to: '/dashboard' }, { k: 'today', to: '/dashboard/today' }, { k: 'journal', to: '/dashboard/journal' }, { k: 'reports', to: '/dashboard/reports' }, { k: 'meals', to: '/dashboard/meals' }] },
+  { g: 'care', items: [{ k: 'alerts', to: '/dashboard/alerts' }, { k: 'shifts', to: '/dashboard/shifts' }, { k: 'share', to: '/dashboard/share' }, { k: 'school', to: '/dashboard/school' }, { k: 'ice', to: '/dashboard/ice' }] },
+  { g: 'health', items: [{ k: 'therapy', to: '/dashboard/therapy' }, { k: 'meds', to: '/dashboard/meds' }, { k: 'modes', to: '/dashboard/modes' }] },
+  { g: 'config', items: [{ k: 'people', to: '/dashboard/people' }, { k: 'sources', to: '/dashboard/sources' }, { k: 'aaps', to: '/dashboard/aaps', beta: true }, { k: 'gear', to: '/dashboard/gear' }, { k: 'integrations', to: '/dashboard/integrations', soon: true }] },
+  { g: 'account', items: [{ k: 'billing', to: '/dashboard/billing' }] },
+];
+
+/** group of a menu item (the small grey kicker above a screen's title) */
+export function groupOf(k: string): string | undefined {
+  return NAV_GROUPS.find((g) => g.items.some((i) => i.k === k))?.g;
+}
+
 /** days left of the free trial of the account's main instance, null when it is not a running trial */
 export function trialDaysLeft(me: MeDto | null | undefined, now = Date.now()): number | null {
   // a grant limited to other people does not cover the main instance: for it the trial runs on (personSub drops the grant)
