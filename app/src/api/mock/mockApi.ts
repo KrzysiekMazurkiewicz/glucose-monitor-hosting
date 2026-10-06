@@ -8,7 +8,7 @@ import type { AapsDemoStage, CallOptions, GlucoApi } from '../ports';
 import type {
   AdminActivityDto,
   AdminBuildsDto,
-  AdminClientDto,
+  AdminAccountDeletionDto, AdminClientDto,
   AdminCustomerDto,
   AdminGrantDto,
   AdminGrantRequest,
@@ -3181,6 +3181,19 @@ export class MockApi implements GlucoApi {
     await this.gate();
     this.csrfCheck();
     this.setCustomer(subscriptionId, 'active', byAdmin);
+  }
+
+  /** POST /v1/admin/clients/{id}/delete-account: every row of the account (the same e-mail) leaves the console */
+  async deleteCustomerAccount(subscriptionId: string, confirmEmail: string): Promise<AdminAccountDeletionDto> {
+    await this.gate();
+    this.requireAdmin();
+    this.csrfCheck();
+    const c = this.adminRow(subscriptionId);
+    if (confirmEmail.trim().toLowerCase() !== c.email.toLowerCase()) fail('confirm_mismatch', 422, 'The e-mail does not match the account');
+    const people = this.db.adminCustomers.filter((r) => r.email === c.email).length;
+    this.db.adminCustomers = this.db.adminCustomers.filter((r) => r.email !== c.email);
+    this.persist(this.db);
+    return { accountId: `acc-${c.id}`, result: 'scheduled', deleteAfter: new Date().toISOString(), people };
   }
 
   /* ---------------------------------------------------- admin console */

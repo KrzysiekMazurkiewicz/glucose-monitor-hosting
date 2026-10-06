@@ -2685,6 +2685,37 @@ paths:
         '422': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /v1/admin/clients/{subscriptionId}/delete-account:
+    post:
+      tags: [admin]
+      summary: Usunięcie całego konta klienta (tylko właściciel panelu)
+      description: |
+        Usuwa konto, do którego należy subskrypcja: każda subskrypcja konta przechodzi do `scheduled_deletion` (powód `gdpr`, jak `DELETE /v1/me`) z `delete_after` = teraz, sesje klienta są unieważnione, subskrypcja u dostawcy anulowana. Kasuje wyłącznie purge orchestratora przy najbliższym ticku (kontener, baza Mongo, kopie, dane), a ostatni purge anonimizuje konto. Bez maila do klienta. Konto bez subskrypcji jest anonimizowane od razu (`result: erased`). Tylko rola `owner` panelu z 2FA (support i finance: 403 `forbidden`). Potwierdzenie: `confirmEmail` = e-mail konta (bez rozróżniania wielkości liter), inaczej 422 `confirm_mismatch`. Konto admina albo już usunięte: 409 `account_not_deletable` (`reason`). Audyt `account.deletion_requested_by_owner` / `account.deleted_by_owner` z identyfikatorem admina.
+      security: [{ bearer: [] }, { cookieAuth: [] }]
+      parameters: [{ name: subscriptionId, in: path, required: true, schema: { type: string, format: uuid } }, { $ref: '#/components/parameters/CsrfToken' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [confirmEmail], additionalProperties: false, properties: { confirmEmail: { type: string, minLength: 3, maxLength: 320 } } } } }
+      responses:
+        '202':
+          description: Usunięcie przyjęte
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accountId, result, deleteAfter, people]
+                properties:
+                  accountId: { type: string, format: uuid }
+                  result: { type: string, enum: [scheduled, erased] }
+                  deleteAfter: { type: [string, 'null'], format: date-time }
+                  people: { type: integer, minimum: 0 }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /v1/admin/clients/{subscriptionId}/note:
     put:
       tags: [admin]

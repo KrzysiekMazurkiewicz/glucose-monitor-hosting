@@ -183,6 +183,10 @@ export type ProblemCode =
   | 'builder_unavailable'
   | 'payment_not_found'
   | 'payment_not_received_on_admin_suspended'
+  /** 422 POST /v1/admin/clients/{id}/delete-account: `confirmEmail` is not the e-mail of the account */
+  | 'confirm_mismatch'
+  /** 409 POST /v1/admin/clients/{id}/delete-account: an admin account or one already deleted (`reason`) */
+  | 'account_not_deletable'
   | 'instance_not_found'
   | 'empty_body'
   | 'invalid_payload'
@@ -1776,6 +1780,9 @@ export interface AdminSettingsDto {
 }
 
 /** GET /v1/admin/clients/{subscriptionId} – the client drawer */
+/** POST /v1/admin/clients/{subscriptionId}/delete-account – 202. `erased` = an account without people, anonymised at once */
+export interface AdminAccountDeletionDto { accountId: string; result: 'scheduled' | 'erased'; deleteAfter: string | null; people: number }
+
 export interface AdminClientDto {
   subscriptionId: string;
   createdAt: Iso;

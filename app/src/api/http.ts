@@ -6,7 +6,7 @@ import type { CallOptions, GlucoApi } from './ports';
 import type {
   AdminActivityDto,
   AdminBuildsDto,
-  AdminClientDto,
+  AdminAccountDeletionDto, AdminClientDto,
   AdminGrantDto,
   AdminGrantRequest,
   AdminInstanceDto,
@@ -621,6 +621,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     suspendCustomer: async (sid) => {
       await post(`/admin/subscriptions/${enc(sid)}/suspend`, undefined);
     },
+    deleteCustomerAccount: (sid, confirmEmail) => post<AdminAccountDeletionDto>(`/admin/clients/${enc(sid)}/delete-account`, { confirmEmail }),
     resumeCustomer: async (sid, byAdmin) => {
       await post(`/admin/subscriptions/${enc(sid)}/${byAdmin ? 'unsuspend' : 'resume'}`, undefined);
     },
