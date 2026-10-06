@@ -10,7 +10,7 @@ exec 9>"$STATE/run.lock"
 if ! flock -n 9; then log "job w toku - zlecenia poczekają"; exit 0; fi
 export LOCK_HELD=1
 heal_stale_running || true
-: >"$PRIVATE/last.err"
+: >"$PRIVATE/requests.err"
 
 req_result() { # type id status msg
   manifest_set --arg ty "$1" --arg id "$2" --arg st "$3" --arg m "$4" --arg t "$(now_utc)" '
@@ -26,7 +26,7 @@ req_result() { # type id status msg
 do_delete() {
   local id=$1 A snap n fail
   gate || { req_result delete "$id" rejected "gate: $GATE_ERR"; return; }
-  A=$(ra snapshots --host "$HOSTTAG" --json 2>>"$PRIVATE/last.err") || { req_result delete "$id" error "nie można odczytać repozytorium dysku"; return; }
+  A=$(ra snapshots --host "$HOSTTAG" --json 2>>"$PRIVATE/requests.err") || { req_result delete "$id" error "nie można odczytać repozytorium dysku"; return; }
   snap=$(printf '%s' "$A" | jq -r --arg id "$id" 'map(select(.short_id==$id or .id==$id or (($id|length)>=8 and (.id|startswith($id))))) | if length==1 then .[0].id else "" end')
   if [ -z "$snap" ]; then req_result delete "$id" rejected "nie znaleziono jednoznacznego snapshotu"; return; fi
   # Ostatniej udanej kopii na dysku nie usuwamy (to samo założenie co API: last_ok_backup).
@@ -39,7 +39,7 @@ do_delete() {
   # Only the local disk (A). The off-site repository B is never touched here: its own retention is the only thing that removes snapshots
   # from it, so one mistaken click in the panel cannot delete the only off-site copy.
   fail=""
-  ra forget "$snap" >>"$PRIVATE/last.err" 2>&1 || fail="dysk zewnętrzny"
+  ra forget "$snap" >>"$PRIVATE/requests.err" 2>&1 || fail="dysk zewnętrzny"
   refresh_manifest || true
   if [ -n "$fail" ]; then
     req_result delete "$id" error "nie udało się usunąć: $fail"

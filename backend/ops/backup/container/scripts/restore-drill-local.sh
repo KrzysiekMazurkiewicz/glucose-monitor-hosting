@@ -9,7 +9,8 @@
 #   - Checks: row counts against pg_row_counts.tsv; reads the 10 newest entries of the restored instance (counts only, never values);
 #     decrypts sampled secrets (admin TOTP, the instance's Mongo password and API secret) with the ENCRYPTION_KEY of the restored .env.
 #   - Records the result in the manifest (drills[] for every attempt, last_restore_test and components.restore_test for conclusive ones) and
-#     pings the dead-man's switch only after an OK. Nothing but class words, counters and an 8-hex instance reference is ever logged or stored.
+#     pings the dead-man's switch: /start after the sandbox gate, the bare URL after OK, /fail after failed. Inconclusive does not send /fail.
+#     Nothing but class words, counters and an 8-hex instance reference is ever logged or stored.
 #
 # Outcomes: ok | failed (proof that the copy is bad or cannot be restored) | inconclusive (could not be checked: network, token, resources).
 # Usage: restore-drill-local.sh [--if-due]      exit: 0 ok, 1 failed, 2 inconclusive
@@ -82,7 +83,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 143' TERM INT
 
-# finish ok|failed|inconclusive [class]: writes the record, pings after an OK, exits 0 / 10 / 11 (the outer stage maps them to 0 / 1 / 2).
+# finish ok|failed|inconclusive [class]: writes the record, pings success or fail (inconclusive stays silent), exits 0 / 10 / 11 (the outer stage maps them to 0 / 1 / 2).
 finish() {
   local outcome=$1 class=${2:-} now dur status msg checks res
   now=$(now_utc)
@@ -104,7 +105,10 @@ finish() {
     if [ "$outcome" = ok ]; then component_set restore_test ok "restore drill passed (off-device copy)" || log "component not recorded"
     else component_set restore_test error "restore drill failed: $class" || log "component not recorded"; fi
   fi
-  [ "$outcome" = ok ] && hc_ping drill
+  case "$outcome" in
+    ok) hc_ping drill ;;
+    failed) hc_ping drill fail ;;
+  esac
   drill_note_attempt "$T0"
   log "RESULT outcome=$outcome class=${class:-none} duration_s=$dur"
   case "$outcome" in ok) exit 0 ;; failed) exit 10 ;; *) exit 11 ;; esac
@@ -142,6 +146,7 @@ mkdir -p "$R/out" "$R/vault" "$R/mongo/in" "$DRILL_CACHE" || finish inconclusive
 : >"$PRIVATE/last.err"
 cp "$SECRETS/rclone.conf" "$DRILL_RCLONE_CONF" && chmod 600 "$DRILL_RCLONE_CONF" || finish inconclusive tool_error
 export RCLONE_CONFIG="$DRILL_RCLONE_CONF"
+hc_ping drill start
 
 # ---- 2. the latest snapshot of the off-device copy -------------------------------------------------------------------------------
 log "phase snapshots: listing the off-device copy"

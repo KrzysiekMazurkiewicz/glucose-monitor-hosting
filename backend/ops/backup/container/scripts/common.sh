@@ -36,8 +36,10 @@ export RESTIC_CACHE_DIR=${RESTIC_CACHE_DIR:-$PRIVATE/restic-cache}
 export RCLONE_CONFIG=${RCLONE_CONFIG:-$PRIVATE/rclone.conf}
 export PGPASSFILE=${PGPASSFILE:-$SECRETS/pgpass}
 
-mkdir -p "$STATE" "$REQ" "$WORKROOT" "$PRIVATE" "$RESTIC_CACHE_DIR" "$PRIVATE/tmp" 2>/dev/null || true
+# umask before mkdir: otherwise private/tmp is 755 and restic packs are readable by anyone in the container.
 umask 077
+mkdir -p "$STATE" "$REQ" "$WORKROOT" "$PRIVATE" "$RESTIC_CACHE_DIR" "$PRIVATE/tmp" 2>/dev/null || true
+chmod 700 "$PRIVATE/tmp" 2>/dev/null || true
 
 log() { printf '%s [%s] %s\n' "$(date -u +%FT%TZ)" "${LOG_TAG:-backup}" "$*"; }
 now_utc() { date -u +%FT%TZ; }
@@ -64,16 +66,18 @@ KEEP_B_DAILY=$(offsite_cfg KEEP_B_DAILY 30)
 KEEP_B_WEEKLY=$(offsite_cfg KEEP_B_WEEKLY 0)
 KEEP_B_MONTHLY=$(offsite_cfg KEEP_B_MONTHLY 12)
 
-ra() { TZ=UTC restic -r "$REPO_A" --password-file "$RESTIC_PASSWORD_FILE" "$@"; }
+ra() { env TZ=UTC "TMPDIR=$PRIVATE/tmp" restic -r "$REPO_A" --password-file "$RESTIC_PASSWORD_FILE" "$@"; }
 
 # restic on the off-site repository B; $1 = timeout in seconds (0 = none), wrapped in `timeout -s INT -k 5m` so restic can stop cleanly.
 # Reads (snapshots, cat, ls, stats) take no lock: nothing else writes to B while this container holds run.lock, and on a Drive remote every
 # lock is a file that is created and then deleted (into the trash). Everything else is throttled with --limit-upload (KiB/s, default 2048,
 # 0 = unlimited) because the NAS also serves production traffic. The RCLONE_* values keep rclone inside the Drive API limits and make
 # "delete" mean "move to the trash"; they reach rclone because restic starts it as a child process. Each can be tuned in offsite.env.
-# TMPDIR: restic builds every pack (16 MiB) in a temp file before it uploads it, and with --limit-upload and several connections a queue of them
-# builds up. The root file system of the container is read-only and /tmp is a 64 MB tmpfs, which the first copy of a few hundred MB overflows
-# ("no space left on device", every hour), so the temp files go to private/tmp on the disk (offsite_clean_tmp removes leftovers of a killed run).
+# TMPDIR: the temp files of restic and rclone go to private/tmp on the disk for every call in this container (local repository A via ra,
+# off-site B via rb_run, and direct rclone), because /tmp is a 64 MB tmpfs. restic builds every pack (16 MiB) in a temp file before it uploads
+# it, and with --limit-upload and several connections a queue of them builds up. The root file system of the container is read-only, so the first
+# copy of a few hundred MB overflows ("no space left on device", every hour); offsite_clean_tmp removes leftovers of a killed run. No global
+# export of TMPDIR: the drill container sources this file and its /ctl/private is a 16 MB tmpfs, so only ra and rb_run pass it on the command.
 # OFFSITE_CONNECTIONS (default 2; restic's own default is 5) keeps the uploads, and so the temp packs and the memory of rclone (a Drive upload
 # buffers one chunk per connection), small next to the 768 MB of the container; the throttled upload gains nothing from more.
 rb_run() { # timeout_s restic-args...
@@ -457,9 +461,31 @@ write_mongo_list_js() {
   mv -f "$tmp" "$dest"
 }
 
+# Sender address for an alarm. Last MAIL_FROM= line of each file, in the env_file order of docker-compose.test-mode.yml (later wins, even when
+# the value is empty; a file without the key leaves the previous value). Grep only, never source (the files hold other secrets). A non-empty
+# first line of $SECRETS/mail.from then wins. Printed with printf, never logged.
+mail_from() {
+  local f line v=""
+  for f in "$SRC_GH/backend/deploy/staging/.env.staging" "$SRC_GH/backend/deploy/staging/.env.testmode"; do
+    line=$(grep -E '^MAIL_FROM=' "$f" 2>/dev/null | tail -n 1 || true)
+    if [ -n "$line" ]; then
+      v=${line#MAIL_FROM=}
+      v=$(printf '%s' "$v" | tr -d '\r' | sed -E \
+        -e 's/^[[:space:]]+//' -e 's/[[:space:]]+$//' \
+        -e 's/^"(.*)"$/\1/' -e "s/^'(.*)'\$/\\1/" \
+        -e 's/^[[:space:]]+//' -e 's/[[:space:]]+$//')
+    fi
+  done
+  if [ -f "$SECRETS/mail.from" ]; then
+    line=$(head -n 1 "$SECRETS/mail.from" 2>/dev/null | tr -d '\r' | sed -E -e 's/^[[:space:]]+//' -e 's/[[:space:]]+$//' || true)
+    [ -n "$line" ] && v=$line
+  fi
+  printf '%s' "$v"
+}
+
 # Alarm mailowy (Resend). Brak plików = tylko log, bez treści sekretów. Klucz nie trafia do argv curla (plik nagłówka).
 send_alarm() {
-  local kind=$1 subj=$2 body=$3 f="$STATE/alarm-$1.ts" now last to key from hf code
+  local kind=$1 subj=$2 body=$3 f="$STATE/alarm-$1.ts" now last to key from hf code missing=""
   now=$(date +%s)
   if [ -f "$f" ]; then
     last=$(cat "$f")
@@ -467,9 +493,12 @@ send_alarm() {
   fi
   to=$( [ -r "$SECRETS/alert.to" ] && tr -d '\r\n ' <"$SECRETS/alert.to" || true )
   key=$(tr -d '\r\n ' <"$SECRETS/resend.key" 2>/dev/null || true)
-  from=$(grep -E '^MAIL_FROM=' "$SRC_GH/backend/deploy/staging/.env.staging" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "\"'\r" || true)
+  from=$(mail_from)
   if [ -z "$to" ] || [ -z "$key" ] || [ -z "$from" ]; then
-    log "ALARM[$kind] bez wysyłki: brak alert.to, resend.key albo MAIL_FROM"
+    [ -z "$to" ] && missing="${missing:+$missing, }alert.to"
+    [ -z "$key" ] && missing="${missing:+$missing, }resend.key"
+    [ -z "$from" ] && missing="${missing:+$missing, }MAIL_FROM"
+    log "ALARM[$kind] bez wysyłki: brak $missing"
     return 1
   fi
   if [ -n "${ALARM_DRY_RUN:-}" ]; then
@@ -549,12 +578,13 @@ hc_url_files() { # name
 }
 
 # Dead-man's-switch ping (healthchecks.io style): a plain GET on the URL kept in $SECRETS/hc.<name>.url (name = copy or drill), or in the older
-# name of hc_url_files when that file is not there or holds no URL line.
+# name of hc_url_files when that file is not there or holds no URL line. Optional second argument is the signal (healthchecks.io: /start when
+# the job begins, the bare URL on success, /fail when it fails).
 # The URL is a secret (it embeds the check id), so it goes only into a curl config file (0600, removed right after the call) that curl reads
 # with -K: never into argv, the environment, the log or the manifest. No request body. A missing or empty file is a no-op. A failure is only
 # logged (curl's exit code, never curl's own text) and never changes the caller's result: always returns 0.
-hc_ping() { # name
-  local name=${1:-} f url="" cfg rc=0
+hc_ping() { # name [signal]
+  local name=${1:-} signal=${2:-} f url="" cfg rc=0
   case "$name" in ''|*[!a-z0-9_-]*) log "hc_ping: bad check name"; return 0 ;; esac
   while IFS= read -r f; do
     [ -s "$f" ] || continue
@@ -569,6 +599,11 @@ hc_ping() { # name
     *) log "hc_ping[$name]: the URL file does not hold an http(s) URL"; return 0 ;;
   esac
   case "$url" in *\"*|*\\*) log "hc_ping[$name]: the URL holds a quote or a backslash"; return 0 ;; esac
+  case "$signal" in
+    ''|success) ;;
+    start|fail) url="${url%/}/$signal" ;;
+    *) log "hc_ping[$name]: bad signal"; return 0 ;;
+  esac
   command -v curl >/dev/null 2>&1 || { log "hc_ping[$name]: no curl"; return 0; }
   cfg=$(mktemp "$PRIVATE/hc.XXXXXX") || { log "hc_ping[$name]: cannot create the curl config file"; return 0; }
   chmod 600 "$cfg" 2>/dev/null || true

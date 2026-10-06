@@ -87,6 +87,27 @@ describe('hc_ping: dead-man\'s-switch ping', () => {
     }
   });
 
+  it('start, fail and success build the ping URL from the base, and a bad signal does not call curl', () => {
+    const L = layout();
+    try {
+      writeFileSync(join(L.secrets, 'hc.copy.url'), `${HC_URL}\n`, { mode: 0o600 });
+      const res = sourceCommon(L, 'hc_ping copy start; hc_ping copy fail; hc_ping copy success; hc_ping copy bogus; echo "rc=$?"');
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(res.stdout).toContain('rc=0');
+      expect(res.stdout).toContain('bad signal');
+      expect(stubFile(L, 'curl.calls')).toBe('called\ncalled\ncalled\n');
+      expect(stubFile(L, 'curl.url-sha')?.trim().split('\n')).toEqual([
+        sha256(`${HC_URL}/start\n`),
+        sha256(`${HC_URL}/fail\n`),
+        sha256(`${HC_URL}\n`),
+      ]);
+      expect(`${res.stdout}\n${res.stderr}`, 'a bad signal does not echo the URL').not.toContain('example.test');
+      assertNoSecrets(`${res.stdout}\n${res.stderr}\n${stubLog(L)}`, 'hc_ping signals');
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
   it('does nothing without a usable URL file: missing, blank, not http(s), quote or backslash, bad check name', () => {
     const L = layout();
     try {
@@ -568,7 +589,7 @@ const sync = (L: Layout, extra: Record<string, string> = {}) => run(L, 'offsite.
 const snapId1 = snapId(1);
 
 describe('backup.sh: nightly copy to the off-site repository (B)', () => {
-  it('copies the new snapshot, records account, size and run, pings once, and calls B exactly as planned', () => {
+  it('copies the new snapshot, records account, size and run, pings start and success, and calls B exactly as planned', () => {
     withLayout((L) => {
       writeFileSync(join(L.secrets, 'hc.copy.url'), `${HC_URL}\n`, { mode: 0o600 });
       const res = run(L, 'backup.sh', ['scheduled']);
@@ -604,8 +625,8 @@ describe('backup.sh: nightly copy to the off-site repository (B)', () => {
       expect(resticCalls(L).filter((l) => l.includes('--dry-run'))).toEqual([]);
       expect(stubLog(L)).toContain('about gdrive: --json');
       expect(existsSync(join(L.stubState, 'rclone-cleanup-called'))).toBe(false);
-      expect(stubFile(L, 'curl.calls')).toBe('called\n');
-      expect(stubFile(L, 'curl.url-sha')?.trim()).toBe(sha256(`${HC_URL}\n`));
+      expect(stubFile(L, 'curl.calls')).toBe('called\ncalled\n');
+      expect(stubFile(L, 'curl.url-sha')?.trim().split('\n')).toEqual([sha256(`${HC_URL}/start\n`), sha256(`${HC_URL}\n`)]);
       expect(leftovers(L)).toEqual([]);
       expect(existsSync(join(L.ctl, 'state', 'offsite_first_ok'))).toBe(true);
       expect(existsSync(join(L.ctl, 'state', 'offsite_first_seen'))).toBe(true);
@@ -613,7 +634,7 @@ describe('backup.sh: nightly copy to the off-site repository (B)', () => {
     });
   });
 
-  it('a failed copy never fails the local backup: the run is partial, the class is recorded, no retention, no ping', () => {
+  it('a failed copy never fails the local backup: the run is partial, the class is recorded, no retention, start and fail pings', () => {
     const cases: [string, string][] = [['auth', 'auth_expired'], ['quota', 'quota_exceeded'], ['rate', 'rate_limited'], ['net', 'network']];
     for (const [mode, cls] of cases) {
       withLayout((L) => {
@@ -635,8 +656,10 @@ describe('backup.sh: nightly copy to the off-site repository (B)', () => {
         expect(m.storage, mode).toEqual({ external_disk: 'ok', offsite: 'ok' });
         expect(m.backups[0]!.targets, mode).toEqual({ external_disk: 'ok', offsite: 'missing' });
         expect(subsOnB(L), mode).not.toContain('forget');
-        expect(stubFile(L, 'curl.calls'), mode).toBeNull();
+        expect(stubFile(L, 'curl.calls'), mode).toBe('called\ncalled\n');
+        expect(stubFile(L, 'curl.url-sha')?.trim().split('\n'), mode).toEqual([sha256(`${HC_URL}/start\n`), sha256(`${HC_URL}/fail\n`)]);
         assertNoSecrets(`${res.stdout}\n${res.stderr}\n${stubLog(L)}\n${treeText(join(L.ctl, 'state'))}`, `failed copy ${mode}`);
+        expect(`${res.stdout}\n${treeText(join(L.ctl, 'state'))}`, mode).not.toContain('hc.example.test');
         expect(`${res.stdout}\n${treeText(join(L.ctl, 'state'))}`, mode).not.toMatch(/invalid_grant|googleapi|www\.googleapis/);
       });
     }
@@ -785,12 +808,12 @@ describe('backup.sh: nightly copy to the off-site repository (B)', () => {
 });
 
 describe('offsite.sh sync: hourly catch-up and token check', () => {
-  it('catches up after a failed night, pings once and leaves the night\'s own run entry alone', () => {
+  it('catches up after a failed night, pings start and fail then start and success, and leaves the night\'s own run entry alone', () => {
     withLayout((L) => {
       writeFileSync(join(L.secrets, 'hc.copy.url'), `${HC_URL}\n`, { mode: 0o600 });
       expect(run(L, 'backup.sh', ['scheduled'], { STUB_COPY_FAIL: 'net' }).status).toBe(0);
       expect(mf(L).components.offsite.status).toBe('error');
-      expect(stubFile(L, 'curl.calls')).toBeNull();
+      expect(stubFile(L, 'curl.calls')).toBe('called\ncalled\n');
       const night = mf(L).runs;
 
       const res = sync(L);
@@ -804,7 +827,7 @@ describe('offsite.sh sync: hourly catch-up and token check', () => {
       // what the night ended with stays what it was: that is what "partial two nights in a row" counts
       expect(m.runs).toEqual(night);
       expect(m.runs[0]).toMatchObject({ status: 'partial', offsite: 'error' });
-      expect(stubFile(L, 'curl.calls')).toBe('called\n');
+      expect(stubFile(L, 'curl.calls')).toBe('called\ncalled\ncalled\ncalled\n');
       expect(leftovers(L)).toEqual([]);
       assertNoSecrets(`${res.stdout}\n${res.stderr}\n${stubLog(L)}\n${treeText(join(L.ctl, 'state'))}`, 'catch-up');
     });
@@ -825,7 +848,7 @@ describe('offsite.sh sync: hourly catch-up and token check', () => {
       expect(m.offsite).toMatchObject({ snapshots: 5 });
       expect(m.components.offsite.status).toBe('ok');
       expect(m.runs).toEqual([]);
-      expect(stubFile(L, 'curl.calls')).toBe('called\n');
+      expect(stubFile(L, 'curl.calls')).toBe('called\ncalled\n');
       // no dry run on A, no retention logic of restic involved in the choice
       expect(resticCalls(L).filter((l) => l.includes('--dry-run'))).toEqual([]);
 
@@ -834,7 +857,8 @@ describe('offsite.sh sync: hourly catch-up and token check', () => {
       expect(second.status, `${second.stdout}\n${second.stderr}`).toBe(0);
       expect(subsOnB(L)).toEqual(['cat', 'snapshots', 'snapshots']);
       expect(stubLog(L)).toContain('about gdrive: --json');
-      expect(stubFile(L, 'curl.calls')).toBe('called\n');
+      // nothing to copy: the start/success pair from the first sync stays, and no third ping is added
+      expect(stubFile(L, 'curl.calls')).toBe('called\ncalled\n');
 
       // a new snapshot in A: only that one is copied (the others are in B, found by their original id)
       resetLog(L);
@@ -1218,16 +1242,27 @@ exec "$@"
 describe('offsite.sh: tuning of the transfer', () => {
   it('restic builds its temp packs on the disk of the container (private/tmp), not in the 64 MB /tmp tmpfs, and uploads over two connections', () => {
     withLayout((L) => {
-      wrapRestic(L, `if ${toB('copy')}; then printf '%s' "$TMPDIR" > "$STUB_STATE/tmpdir"; fi`);
+      const repoA = join(L.disk, 'restic');
+      wrapRestic(L, `if ${toB('copy')}; then printf '%s' "$TMPDIR" > "$STUB_STATE/tmpdir"; fi
+if [ "$2" = ${JSON.stringify(repoA)} ]; then printf '%s\\n' "$TMPDIR" >> "$STUB_STATE/tmpdir-a"; fi`);
+      renameSync(join(L.stubs, 'rclone'), join(L.stubs, 'rclone.real'));
+      writeExec(join(L.stubs, 'rclone'), `#!/bin/bash
+if [ "$1" = about ]; then printf '%s' "$TMPDIR" > "$STUB_STATE/rclone-tmpdir"; fi
+exec ${JSON.stringify(join(L.stubs, 'rclone.real'))} "$@"
+`);
       const res = run(L, 'backup.sh', ['scheduled']);
       expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
       const tmp = join(L.ctl, 'private', 'tmp');
       expect(stubFile(L, 'tmpdir')).toBe(tmp);
       expect(existsSync(tmp)).toBe(true);
+      const seenA = stubFile(L, 'tmpdir-a');
+      expect(seenA, 'a restic call to repository A').not.toBeNull();
+      for (const line of seenA!.replace(/\n$/, '').split('\n')) expect(line).toBe(tmp);
+      expect(stubFile(L, 'rclone-tmpdir')).toBe(tmp);
       for (const l of onB(L)) expect(l, l).toContain(' -o rclone.connections=2 ');
       expect(onB(L).find((l) => subOf(l) === 'copy')).toContain(' -o rclone.connections=2 --limit-upload 2048 copy ');
-      // calls to A keep restic's own temp directory: only the off-site repository needs the disk
-      for (const l of resticCalls(L).filter((x) => x.startsWith(`-r ${join(L.disk, 'restic')} `))) expect(l, l).not.toContain('rclone.connections');
+      // repository A uses the same private/tmp as the copy to B; it does not get the off-site connection setting
+      for (const l of resticCalls(L).filter((x) => x.startsWith(`-r ${repoA} `))) expect(l, l).not.toContain('rclone.connections');
 
       writeFileSync(join(L.secrets, 'offsite.env'), 'OFFSITE_CONNECTIONS=4\n');
       rmSync(join(L.stubState, 'snap-b.json'));
@@ -1768,5 +1803,138 @@ describe('container scripts: static checks of the off-site wiring', () => {
     for (const word of ['offsite.sh', 'offsite.env', 'hc.copy.url', 'hc.drill.url', 'runs[]', 'rclone cleanup', 'auth_expired', 'KEEP_B']) {
       expect(readme, word).toContain(word);
     }
+  });
+});
+
+describe('qa: pingi, TMPDIR i curl przy padzie healthchecks', () => {
+  const hashes = (L: Layout) => stubFile(L, 'curl.url-sha')?.trim().split('\n') ?? [];
+  const writeHc = (L: Layout) => writeFileSync(join(L.secrets, 'hc.copy.url'), `${HC_URL}\n`, { mode: 0o600 });
+
+  it('private/tmp jest tworzony, gdy go nie ma, i ma prawa 700', () => {
+    withLayout((L) => {
+      const tmp = join(L.ctl, 'private', 'tmp');
+      rmSync(tmp, { recursive: true, force: true });
+      const res = run(L, 'backup.sh', ['scheduled']);
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(existsSync(tmp)).toBe(true);
+      const mode = statSync(tmp).mode & 0o777;
+      expect(mode, `private/tmp mode is ${mode.toString(8)}`).toBe(0o700);
+    });
+  });
+
+  it('brak globalnego TMPDIR, a offsite_clean_tmp odtwarza skasowany private/tmp', () => {
+    withLayout((L) => {
+      const shell = sourceCommon(L, 'printf %s "${TMPDIR-unset}"');
+      expect(shell.status, shell.stderr).toBe(0);
+      expect(shell.stdout).toBe('unset');
+      const again = sourceOffsite(L, 'rm -rf "$PRIVATE/tmp"; offsite_clean_tmp; if [ -d "$PRIVATE/tmp" ]; then echo recreated; fi');
+      expect(again.status, again.stderr).toBe(0);
+      expect(again.stdout.trim()).toBe('recreated');
+    });
+  });
+
+  it('pad curla (także timeout 28) nie wywala kopii: sukces zostaje ok, porażka zostaje partial', () => {
+    withLayout((L) => {
+      writeHc(L);
+      const ok = run(L, 'backup.sh', ['scheduled'], { STUB_CURL_FAIL: '28' });
+      expect(ok.status, `${ok.stdout}\n${ok.stderr}`).toBe(0);
+      expect(ok.stdout).toContain('hc_ping[copy]: failed (curl exit 28)');
+      expect(mf(L).last_run).toMatchObject({ status: 'ok' });
+      expect(mf(L).components.offsite.status).toBe('ok');
+      expect(hashes(L)).toEqual([sha256(`${HC_URL}/start\n`), sha256(`${HC_URL}\n`)]);
+      expect(`${ok.stdout}\n${ok.stderr}`).not.toContain('example.test');
+    });
+    withLayout((L) => {
+      writeHc(L);
+      const bad = run(L, 'backup.sh', ['scheduled'], { STUB_COPY_FAIL: 'net', STUB_CURL_FAIL: '7' });
+      expect(bad.status, `${bad.stdout}\n${bad.stderr}`).toBe(0);
+      expect(bad.stdout).toContain('hc_ping[copy]: failed (curl exit 7)');
+      expect(mf(L).last_run).toMatchObject({ status: 'partial' });
+      expect(mf(L).offsite).toMatchObject({ failure_class: 'network' });
+      expect(hashes(L)).toEqual([sha256(`${HC_URL}/start\n`), sha256(`${HC_URL}/fail\n`)]);
+      expect(`${bad.stdout}\n${bad.stderr}`).not.toContain('example.test');
+    });
+  });
+
+  it('wyłączona kopia przy godzinnym dosyłaniu, z plikiem hc, nie pinguje i nie alarmuje', () => {
+    withLayout((L) => {
+      writeHc(L);
+      rmSync(join(L.secrets, 'rclone.conf'));
+      const res = sync(L);
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(mf(L).components.offsite).toMatchObject({ status: 'disabled' });
+      expect(stubFile(L, 'curl.calls')).toBeNull();
+      expect(`${res.stdout}\n${res.stderr}`).not.toMatch(/ALARM\[/);
+    });
+  });
+
+  it('s3 (nie wyłączone) wysyła samo /fail, bez /start i bez sukcesu', () => {
+    withLayout((L) => {
+      writeHc(L);
+      const res = run(L, 'backup.sh', ['scheduled'], { REPO_B: 's3:https://s3.example.test/bucket/restic' });
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(mf(L).offsite).toMatchObject({ failure_class: 'unsupported_kind' });
+      expect(hashes(L)).toEqual([sha256(`${HC_URL}/fail\n`)]);
+      expect(`${res.stdout}\n${res.stderr}`).not.toContain(HC_URL);
+    });
+  });
+
+  it('przy nic do skopiowania wygąsły token to samo /fail; odnowienie bez nowej migawki nie wysyła sukcesu', () => {
+    withLayout((L) => {
+      writeHc(L);
+      const snap = snapOf(1, 5);
+      setA(L, [snap]);
+      writeFileSync(join(L.stubState, 'snap-b.json'), JSON.stringify([snap]));
+      const expired = sync(L, { STUB_ABOUT: 'auth' });
+      expect(expired.status, `${expired.stdout}\n${expired.stderr}`).toBe(0);
+      expect(mf(L).offsite).toMatchObject({ failure_class: 'auth_expired' });
+      expect(subsOnB(L)).not.toContain('copy');
+      expect(hashes(L)).toEqual([sha256(`${HC_URL}/fail\n`)]);
+      const renewed = sync(L);
+      expect(renewed.status, `${renewed.stdout}\n${renewed.stderr}`).toBe(0);
+      expect(mf(L).components.offsite.status).toBe('ok');
+      expect(hashes(L)).toEqual([sha256(`${HC_URL}/fail\n`)]);
+      expect(`${expired.stdout}\n${renewed.stdout}`).not.toContain('example.test');
+    });
+  });
+
+  it('dwa godzinne dosyłania, które padają na copy, dają start+fail dwa razy, nie jedno /fail', () => {
+    withLayout((L) => {
+      writeHc(L);
+      setA(L, [snapOf(1, 5)]);
+      const first = sync(L, { STUB_COPY_FAIL: 'net' });
+      const second = sync(L, { STUB_COPY_FAIL: 'net' });
+      expect(first.status, first.stderr).toBe(0);
+      expect(second.status, second.stderr).toBe(0);
+      expect(hashes(L)).toEqual([
+        sha256(`${HC_URL}/start\n`),
+        sha256(`${HC_URL}/fail\n`),
+        sha256(`${HC_URL}/start\n`),
+        sha256(`${HC_URL}/fail\n`),
+      ]);
+    });
+  });
+
+  it('xtrace pokazuje curl tylko z -K: adres nie jest w argv curla', () => {
+    withLayout((L) => {
+      writeHc(L);
+      const res = spawnSync('bash', ['-x', '-c', '. "$1"\nhc_ping copy fail\necho rc=$?', 'probe', join(SCRIPTS, 'common.sh')], {
+        env: envOf(L),
+        encoding: 'utf8',
+      });
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(res.stdout).toContain('rc=0');
+      const curlLines = res.stderr.split('\n').filter((l) => /^\+ curl /.test(l));
+      expect(curlLines.length).toBeGreaterThan(0);
+      for (const line of curlLines) {
+        expect(line, line).toContain(' -K ');
+        expect(line, line).not.toContain('example.test');
+        expect(line, line).not.toContain(CANARY);
+      }
+      expect(stubLog(L)).toMatch(/^-fsS -m 15 --retry 2 -o \/dev\/null -K \S+$/m);
+      expect(stubLog(L)).not.toContain('://');
+      expect(hashes(L)).toEqual([sha256(`${HC_URL}/fail\n`)]);
+      expect(leftovers(L)).toEqual([]);
+    });
   });
 });
