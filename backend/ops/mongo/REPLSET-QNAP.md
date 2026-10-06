@@ -28,7 +28,8 @@ Samo wdrożenie `main` niczego tu nie przełącza: bez tego runbooka Mongo zosta
 
 What was tested before this runbook was written (Docker, `mongo:7.0.43` with the digest of the stack, `nightscout/cgm-remote-monitor:15.0.8`,
 the backend's mongodb driver): the keyfile requirement above; Nightscout without `replicaSet` in its `MONGODB_URI` keeps reading and writing
-after the switch without a restart (it reconnects by itself); the orchestrator's `MONGO_ADMIN_URI` (no `replicaSet` either) discovers the set,
+after the switch (in the test it reconnected by itself; on the QNAP every Nightscout process exited once and its restart policy brought it
+back within seconds – see step 6); the orchestrator's `MONGO_ADMIN_URI` (no `replicaSet` either) discovers the set,
 creates tenants and watches the whole deployment with the root user; `mongodump` like the backup container works; document counts before =
 after; the rollback (mongod without `--replSet` on the same volume) keeps every document and Nightscout writes again; a fresh volume
 (new server) starts with the overlay and initiates the same way.
@@ -54,6 +55,9 @@ export PATH=/share/CACHEDEV1_DATA/.qpkg/container-station/bin:$PATH
 export DOCKER_CONFIG=/share/Container/glucohost-test/deploy-state/dockercfg; mkdir -p "$DOCKER_CONFIG"
 ST=/share/Container/glucohost-staging/backend/deploy/staging
 DC="docker compose -f $ST/docker-compose.yml -f $ST/docker-compose.test-mode.yml -f $ST/docker-compose.stripe.yml -f /share/Container/glucohost-staging/docker-compose.aaps.yml --env-file $ST/.env.staging --profile real-deps"
+# Traefik as the only proxy (../../deploy/TRAEFIK-ONLY-QNAP.md): with the marker file the stack runs with this overlay too – without it,
+# recreating api in step 9 would drop it from the proxy-edge network (panel and API unreachable through the edge proxy)
+[ -f "$ST/traefik-only.enabled" ] && DC="$DC -f $ST/docker-compose.traefik-only.yml"
 MIMG=mongo:7.0.43@sha256:9854f7139445d766a9523571d6f047530c45547460ffcf8259eb2bf4264632ca
 # wait until a container is healthy, at most $2 seconds (never an endless loop while Nightscout cannot write)
 wait_healthy() {
@@ -177,6 +181,9 @@ docker inspect glucohost-staging-mongo-1 --format '{{json .Config.Cmd}}'
 
 Expected: `glucohost-staging-mongo-1 healthy` within about 30 s, the command now ends with
 `"--replSet","rs0","--keyFile","/etc/mongo-keyfile/keyfile","--oplogSize","1024"`. From now until step 7 Nightscout cannot write (HTTP 500 to uploads).
+On the QNAP (6.10.2026) mongo was healthy after 6 s and steps 6–7 together took about 10 s. Every Nightscout process exited once when its
+connection dropped (`TypeError … run-with-callback.js`) and Docker's restart policy started it again within seconds (`RestartCount` 1);
+they reconnected to the set without anything else to do. So right after step 7 the `ns-*` containers show `Up … seconds`: that is expected.
 `STOP: … not healthy after 90 s` (the container keeps restarting): `docker logs --tail 30 glucohost-staging-mongo-1`, see "Troubleshooting",
 or roll back right away (section R2) – every Nightscout is without writes until mongo is back.
 
@@ -222,7 +229,7 @@ docker ps --format '{{.Names}} {{.Status}}' | grep '^ns-'
 for c in $(docker ps --format '{{.Names}}' | grep '^ns-'); do echo "$c: $(docker logs --since 3m $c 2>&1 | grep -c 'not primary') 'not primary' lines in 3 min"; done
 ```
 
-Expected: the same `ns-*` as in step 1, `Up` and `healthy`. Lines with `not primary` may appear from the minute between steps 6 and 7;
+Expected: the same `ns-*` as in step 1, `Up` and `healthy` (freshly restarted, see step 6). Lines with `not primary` may appear from the minute between steps 6 and 7;
 run the loop again 3 minutes later: all 0.
 
 A real upload: ask one of the two users (or use the test instance) to open xDrip+ / AAPS and check that the newest reading reached

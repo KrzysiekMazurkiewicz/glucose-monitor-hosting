@@ -35,7 +35,7 @@ Poza wydaniem: #82 (dwa testy skryptowe czerwone, zmienia generowanie konfigurac
 
 ```
 git fetch origin
-git switch --detach origin/claude/release-candidate
+git switch --detach origin/main
 Q=krzymaz@192.168.68.140
 R=backend/deploy/release
 SHA=$(git rev-parse --short=7 HEAD)
@@ -61,7 +61,7 @@ Oczekiwane: plik `backups/glucohost-….sql.gz` o sensownym rozmiarze, `gzip -t:
 **3. Obrazy z gita.** Wgraj kopię commita (z weryfikacją SHA-256 każdego pliku) i zbuduj obrazy. Budowa trwa kilka minut. Jeśli Backend zbudował już obrazy `cand-$SHA` z tego samego commita, ten krok można pominąć (sprawdź: `ssh $Q "/share/CACHEDEV1_DATA/.qpkg/container-station/bin/docker images | grep cand-$SHA"`).
 
 ```
-QNAP=$Q $R/00-wgraj-kopie.sh
+QNAP=$Q $R/00-wgraj-kopie.sh $SHA
 ssh -o ServerAliveInterval=30 $Q \
   "SHA=$SHA COPY=/share/Container/glucohost-test/release-$SHA/backend sh -s" \
   < $R/03-budowa-obrazow.sh
@@ -96,7 +96,7 @@ Kryteria „dobrze": `api` i `orchestrator` w stanie `healthy`, `/healthz` i `/r
 **7. Front.** Buduje lokalnie (Node 24+) i wgrywa do istniejącego katalogu `web/` z kopią `web.bak-front-<znacznik>`, bez restartu nginx. Na końcu sprawdza SHA-256 KAŻDEGO pliku nowej budowy przez HTTP (nie tylko `index.html`) i kończy się błędem, gdy któryś plik jest niezgodny albo zwraca 404. Przestarzałe pliki z `assets/` kasuje dopiero po 3 dniach (zmienna `KEEP_DAYS`): karta przeglądarki otwarta przed wdrożeniem dociąga paczki starego frontu po ich nazwach, więc natychmiastowe skasowanie dawało jej 404.
 
 ```
-QNAP=$Q $R/07-front.sh staging
+QNAP=$Q $R/07-front.sh cutover
 ```
 
 Odśwież `http://192.168.68.140:8089/` z wyczyszczonym cache: tytuł karty to GlucareHub.

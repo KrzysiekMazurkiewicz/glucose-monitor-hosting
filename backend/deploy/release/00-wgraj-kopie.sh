@@ -3,12 +3,14 @@
 # Nic nie nadpisuje (mkdir bez -p). Na QNAP-ie powstaje $BASE/release-<sha>/ (backend/ w środku), z którego buduje 03-budowa-obrazow.sh.
 #
 # Użycie (z katalogu repo, ssh po kluczu bez hasła):
-#   QNAP=krzymaz@192.168.68.140 backend/deploy/release/00-wgraj-kopie.sh [ref]     # domyślnie origin/claude/release-candidate
+#   QNAP=krzymaz@192.168.68.140 backend/deploy/release/00-wgraj-kopie.sh <ref>     # np. origin/main albo SHA commita; bez refa: kod 2
+# Ref jest wymagany: dawny domyślny `origin/claude/release-candidate` wgrywał po cichu stary commit, gdy wdrażany był main.
 # Zmienne: QNAP (wymagana), BASE (katalog roboczy na QNAP-ie, domyślnie /share/Container/glucohost-test).
 set -euo pipefail
 
 QNAP="${QNAP:?ustaw QNAP=użytkownik@adres}"
-REF="${1:-origin/claude/release-candidate}"
+[ "$#" -ge 1 ] && [ -n "$1" ] || { echo "Podaj ref do wgrania, np.: QNAP=... $0 origin/main  (albo SHA commita)" >&2; exit 2; }
+REF="$1"
 BASE="${BASE:-/share/Container/glucohost-test}"
 git rev-parse --verify -q "$REF^{commit}" >/dev/null || { echo "Brak refa: $REF (zrób najpierw: git fetch origin)" >&2; exit 2; }
 SHA="$(git rev-parse --short=7 "$REF^{commit}")"
