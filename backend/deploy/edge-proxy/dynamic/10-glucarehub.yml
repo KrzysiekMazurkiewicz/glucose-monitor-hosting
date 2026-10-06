@@ -3,7 +3,7 @@
 # "Moving the stack") – the hosts migrated from NPM stay. Go template; the values come from the environment of `edge` (docker-compose.glucarehub.yml).
 # Without PLATFORM_DOMAIN the file defines nothing.
 #
-#   <domain>, app.<domain> (+ PLATFORM_EXTRA_HOSTS)  → GH_WEB_URL       nginx `web` of the stack (network glucohost-staging-front): SPA, security headers
+#   <domain>, app.<domain> (+ PLATFORM_EXTRA_HOSTS)  → GH_WEB_URL       nginx `web` of the stack at its fixed address in proxy-edge: SPA, security headers
 #   the same hosts, paths /v1/…                      → GH_API_URL       the API at its fixed address in proxy-edge (CF-Connecting-IP only from this proxy)
 #   api.<domain>                                     → GH_API_URL       Stripe/Twilio webhooks (PUBLIC_API_URL), monitoring of /healthz and /readyz
 #   instances (PLATFORM_INSTANCE_HOSTS)              → GH_INSTANCES_URL the stack's own Traefik at its fixed address in proxy-edge, which routes by

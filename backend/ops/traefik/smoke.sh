@@ -7,7 +7,7 @@
 #                   cloudflare-ips.yml, 10-glucarehub.yml) + smoke/docker-compose.smoke-proxy.yml (client networks, no ports, a home-service
 #                   stand-in), and hosts converted by npm-to-traefik.mjs from a fictional NPM export;
 #   <prefix>-stack  stand-ins for the GlucareHub stack as docker-compose.traefik-only.yml connects it: a stand-in API with the backend's real
-#                   client-address code (dist/) in proxy-edge at .3, the SPA nginx without /v1 in front, the stack's instance Traefik
+#                   client-address code (dist/) in proxy-edge at .3, the SPA nginx without /v1 at .5, the stack's instance Traefik
 #                   (traefik/traefik.behind-proxy.yml) in proxy-edge at .4 with only-npm (update-cloudflare-ips.sh) and instance files written by
 #                   the orchestrator's FileRouteWriter, two instances.
 # Clients are containers: one inside a real Cloudflare range (173.245.48.0/24), one outside (198.51.100.0/24), one next to nginx, one in proxy-edge,
@@ -50,20 +50,17 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/traefik-smoke.XXXXXX")"
 PROXY_DIR="$BACKEND/deploy/edge-proxy"
 DC_PROXY=(docker compose -p "$SMOKE_PREFIX-proxy" -f "$PROXY_DIR/docker-compose.yml" -f "$PROXY_DIR/docker-compose.glucarehub.yml" -f "$HERE/smoke/docker-compose.smoke-proxy.yml")
 DC_STACK=(docker compose -p "$SMOKE_PREFIX-stack" -f "$HERE/smoke/docker-compose.smoke-stack.yml")
-FRONT="$SMOKE_PREFIX-front"
 # the proxy project as on a server (its .env), with the test's directories, networks and GlucareHub values
 export EDGE_NET="$SMOKE_EDGE_NET" PROXY_EDGE_NETWORK="$SMOKE_PREFIX-proxy-edge" PROXY_ACME_VOLUME="$SMOKE_PREFIX-acme" \
   PROXY_DYNAMIC_DIR="$TMP/proxy-dynamic" PROXY_CERT_DIR="$TMP/certs" EDGE_TLS_CERT_NAMES=example,legacy EDGE_CERT_RESOLVER="" \
-  PLATFORM_DOMAIN=example.test PLATFORM_EXTRA_HOSTS="panel.legacy.test, " PLATFORM_NOINDEX="" PLATFORM_INSTANCE_HOSTS="-gh.legacy.test,.example.test" \
-  GH_FRONT_NETWORK="$FRONT" GH_WEB_URL="http://$SMOKE_PREFIX-stack-web-1:80"
+  PLATFORM_DOMAIN=example.test PLATFORM_EXTRA_HOSTS="panel.legacy.test, " PLATFORM_NOINDEX="" PLATFORM_INSTANCE_HOSTS="-gh.legacy.test,.example.test"
 export SMOKE_STACK_DYNAMIC="$TMP/stack-dynamic" SMOKE_STACK_TRAEFIK="$TMP/stack-traefik.yml" SMOKE_WEB="$TMP/web"
 down_all() {
   "${DC_STACK[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
   "${DC_PROXY[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
-  docker network rm "$FRONT" >/dev/null 2>&1 || true
 }
 cleanup() {
-  if [ "${SMOKE_KEEP:-}" = 1 ]; then echo "SMOKE_KEEP=1: left running (${DC_STACK[*]} down -v; ${DC_PROXY[*]} down -v; docker network rm $FRONT; rm -rf $TMP)"; return; fi
+  if [ "${SMOKE_KEEP:-}" = 1 ]; then echo "SMOKE_KEEP=1: left running (${DC_STACK[*]} down -v; ${DC_PROXY[*]} down -v; rm -rf $TMP)"; return; fi
   down_all
   rm -rf "$TMP"
 }
@@ -106,9 +103,8 @@ printf '<!doctype html><title>smoke</title><p>SMOKE-INDEX</p>\n' > "$TMP/web/ind
 printf 'console.log("smoke")\n' > "$TMP/web/assets/app-0000.js"
 chmod -R a+rX "$TMP"
 
-echo "== 4/6 start: the proxy project, then the stack (front exists first, as on a server where the stack runs)"
+echo "== 4/6 start: the proxy project (it needs nothing of the stack), then the stack (it joins the proxy's network)"
 down_all
-docker network create --internal "$FRONT" >/dev/null
 "${DC_PROXY[@]}" config --quiet
 "${DC_PROXY[@]}" up -d --quiet-pull
 "${DC_STACK[@]}" up -d --quiet-pull
@@ -155,6 +151,18 @@ logcheck 'no request path (tokens) in the access log' "! grep -q 'SMOKETOKEN' '$
 logcheck 'no ERR lines in the proxy log (configuration, certificates, routers)' "! grep -E '\\bERR\\b|level=error' '$TMP/edge.log' | grep -q ."
 logcheck 'no ERR lines in the instance Traefik log (traefik.behind-proxy.yml, only-npm, ns files)' "! grep -E '\\bERR\\b|level=error' '$TMP/stack-traefik.log' | grep -q ."
 if [ "$rc" -ne 0 ]; then echo "--- proxy log (last 40 lines)"; tail -40 "$TMP/edge.log"; echo "--- instance Traefik log (last 20 lines)"; tail -20 "$TMP/stack-traefik.log"; fi
+
+echo "== 7/7 the stack removed completely (containers and networks): the proxy of the server starts and serves the home hosts"
+"${DC_STACK[@]}" down -v --remove-orphans >/dev/null 2>&1
+left="$(docker network ls --format '{{.Name}}' | grep -E "^$SMOKE_PREFIX-(back|ns|npm)\$" || true)"
+"${DC_PROXY[@]}" down --remove-orphans >/dev/null 2>&1
+"${DC_PROXY[@]}" up -d --quiet-pull
+for i in $(seq 1 60); do h="$(docker inspect "$EDGE_C" --format '{{.State.Health.Status}}' 2>/dev/null || true)"; [ "$h" = healthy ] && break; sleep 1; done
+logcheck 'no network of the stack left (the scenario is real)' "[ -z '$left' ]"
+logcheck 'the proxy starts with no network and no container of the stack (healthy)' "[ '$h' = healthy ]"
+probe "$P-outside" "$SMOKE_OUT_NET.12" "$SMOKE_OUT_NET.2" home-only || rc=1
+docker logs "$EDGE_C" > "$TMP/edge-alone.log" 2>&1
+logcheck 'no ERR lines in the proxy log without the stack' "! grep -E '\\bERR\\b|level=error' '$TMP/edge-alone.log' | grep -q ."
 
 pass=$(cat "$TMP/cf.out" | grep -c '^PASS' || true)
 echo "smoke: $([ "$rc" -eq 0 ] && echo GREEN || echo RED) (prefix $SMOKE_PREFIX; Cloudflare-client checks passed: $pass)"

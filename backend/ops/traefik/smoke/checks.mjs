@@ -173,12 +173,22 @@ if (mode === 'cf') {
   } else {
     check('instance Traefik: another address in its network is refused (403)', r.status === 403, show(r));
   }
+} else if (mode === 'home-only') {
+  // after the GlucareHub stack has been removed completely: the proxy of the server alone, the home hosts as before
+  let r = await request('https://svc.home.test/hello');
+  check('stack removed: migrated proxy host still 200', r.status === 200 && r.body.includes('Host: svc.home.test'), show(r));
+  r = await request('http://plain.home.test/');
+  check('stack removed: plain-HTTP host still 200', r.status === 200 && r.body.includes('Host: plain.home.test'), show(r));
+  r = await request('https://secure.home.test/');
+  check('stack removed: access list still 401 without a password', r.status === 401, show(r));
+  r = await request('https://old.home.test/p');
+  check('stack removed: redirection host still 301', r.status === 301 && r.headers.location === 'https://svc.home.test/p', show(r) + r.headers.location);
 } else if (mode === 'edge-other') {
   let r = await request('http://api:3000/v1/echo', { headers: { 'cf-connecting-ip': '203.0.113.68' } });
   const j = json(r);
   check('direct to the API from another address of proxy-edge (gateway/host stand-in): CF-Connecting-IP is ignored', r.status === 200 && j.ip === j.peer && j.ip !== '203.0.113.68', show(r));
   r = await request(`http://${process.env.EDGE_NET ?? '10.213.67'}.4/`, { headers: { host: 'legacy-gh.legacy.test' } });
-  check('direct to the instance Traefik from another address of proxy-edge: refused (403, only the proxy and NPM)', r.status === 403, show(r));
+  check('direct to the instance Traefik from another address of proxy-edge: refused (403: only-npm = Cloudflare ranges + NPM + the proxy)', r.status === 403, show(r));
 } else if (mode === 'back') {
   let r = await request('http://api:3000/v1/echo', { headers: { 'cf-connecting-ip': '203.0.113.66' } });
   const self = json(r).peer;
@@ -186,7 +196,7 @@ if (mode === 'cf') {
   r = await request('http://api:3000/v1/echo', { headers: { 'cf-connecting-ip': '203.0.113.67', 'x-forwarded-for': '198.51.100.77' } });
   check('nginx path (back network, TRUST_PROXY): X-Forwarded-For set by nginx decides, as today', json(r).ip === '198.51.100.77', show(r));
 } else {
-  console.error('mode: cf | outside | back | edge-other | npm | npm-other');
+  console.error('mode: cf | outside | back | edge-other | npm | npm-other | migrated | home-only');
   process.exit(2);
 }
 process.exit(results.every(Boolean) ? 0 : 1);

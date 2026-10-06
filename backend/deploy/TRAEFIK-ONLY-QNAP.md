@@ -3,11 +3,11 @@
 ## Streszczenie po polsku
 
 - **Dziś (produkcja na QNAP-ie):** router (80/443) → Nginx Proxy Manager (osobny kontener, TLS) → GlucareHub (`web` z `/v1` → `api`, Traefik instancji → `ns-<sub>`) **oraz wszystkie inne usługi** w domenach właściciela (np. `xyz-365.com`). **Wdrożenie `main` niczego tu nie zmienia**: nowe pliki leżą obok, a skrypty `release/01`, `05` i `09` dokładają nakładkę stosu dopiero, gdy istnieje plik `traefik-only.enabled` (krok 2.3).
-- **Cel:** pozbyć się NPM (nginx) i mieć **jedno proxy na cały QNAP, niezależne od projektu GLUKO**: Cloudflare → router 443/80 → **Traefik – osobny projekt `proxy`** (własny katalog `/share/Container/proxy`, własny compose, własny restart) → aplikacje domowe i GlucareHub. Na końcu NPM zostaje wyłączony (sekcja 9). **GlucareHub to dla proxy zwykły backend**, jak dla NPM: `web` przez sieć `front` stosu, `api` i Traefik instancji przez sieć `proxy-edge` (stałe adresy `.3` i `.4`; API bierze adres klienta z `CF-Connecting-IP` tylko od proxy `.2`). Proxy nie czyta plików stosu (`ns-<sub>.yml`). Gdy stos przeniesie się na inny serwer, z proxy znikają tylko trasy GlucareHub (sekcja 12), a domowe aplikacje działają dalej.
-- **Wewnątrz GLUKO zostają `web` (pliki SPA) i Traefik stosu (instancje)** – to części aplikacji, nie proxy serwera; jadą razem ze stosem, gdy ten zmieni serwer. Stos dostaje tylko małą nakładkę (opt-in, plik-znacznik): `api` i Traefik instancji dołączają do sieci `proxy-edge`; bez znacznika wszystko bez zmian.
+- **Cel:** pozbyć się NPM (nginx) i mieć **jedno proxy na cały QNAP, niezależne od projektu GLUKO**: Cloudflare → router 443/80 → **Traefik – osobny projekt `proxy`** (własny katalog `/share/Container/proxy`, własny compose, własny restart) → aplikacje domowe i GlucareHub. Na końcu NPM zostaje wyłączony (sekcja 9). **GlucareHub to dla proxy zwykły backend**, jak dla NPM: `web`, `api` i Traefik instancji pod stałymi adresami `.5`, `.3`, `.4` w sieci proxy `proxy-edge` (API bierze adres klienta z `CF-Connecting-IP` tylko od proxy `.2`). **Zależność biegnie tylko w stronę stos → proxy:** proxy nie dołącza do żadnej sieci stosu i nie czyta jego plików (`ns-<sub>.yml`), więc wstaje także przy zatrzymanym, usuniętym albo przeniesionym stosie. Gdy stos przeniesie się na inny serwer, z proxy znikają tylko trasy GlucareHub (sekcja 12), a domowe aplikacje działają dalej.
+- **Wewnątrz GLUKO zostają `web` (pliki SPA) i Traefik stosu (instancje)** – to części aplikacji, nie proxy serwera; jadą razem ze stosem, gdy ten zmieni serwer. Stos dostaje tylko małą nakładkę (opt-in, plik-znacznik): `api`, Traefik instancji i `web` dołączają do sieci `proxy-edge`; bez znacznika wszystko bez zmian.
 - **Hosty z NPM:** eksport `/data/nginx` jednym poleceniem (2.1), konwerter `ops/traefik/npm-to-traefik.mjs` robi z nich `20-npm-migrated.yml`, raport z listą TODO (nic nie zgaduje) i skrypt `curl` sprawdzający każdy host (oczekiwany kod, certyfikat bez `-k`).
 - **Adres proxy – wariant A (zalecany na QNAP-ie):** własny adres w LAN-ie w tej samej sieci qnet co NPM, z MAC-iem zarezerwowanym w UniFi. W UniFi zmienia się tylko **adres docelowy** (Forward IP) dwóch reguł; cofnięcie = stary adres. **Wariant B:** porty 18443/18081 na adresie QNAP-a. Sekcja 2.0.
-- **Trasy:** proxy dostaje ten sam układ tras co NPM (domyślna przez mostek Dockera, sieć qnet wprost) – STOP, jeśli inny; test z danych komórkowych przed przełączeniem obowiązkowy.
+- **Trasy:** proxy (sieci `proxy-edge` + qnet) dostaje układ jak NPM: trasa domyślna przez mostek Dockera (`proxy-edge`), sieć qnet wprost – STOP, jeśli inny; test z danych komórkowych przed przełączeniem obowiązkowy, ponowny test trasy po przeprowadzce GLUKO.
 - **AdGuard / DNS w LAN-ie:** przepisania nazw hostów z NPM → adres proxy, przepisania nazw GlucareHub usunąć (sekcja 6.5, po polsku).
 - **Uprawnienia plików:** Traefik działa jako root bez `CAP_DAC_OVERRIDE` – pliki w `dynamic/` 644, `certs/` należy do roota (1.3); po każdym kopiowaniu sprawdzenie `permission denied` w logach.
 - **Kolejność:** katalog proxy (krok 1, bez wpływu na ruch) → start proxy i dołączenie stosu (krok 2, ok. 30–60 s przerwy panelu jak przy wdrożeniu i kilka sekund instancji) → test **każdego** hosta przez proxy, zanim cokolwiek się przełączy (krok 3) → **zmiana dwóch reguł w UniFi** (krok 4, sekcja 6) → obserwacja → dopiero potem `docker stop` NPM (sekcja 9).
@@ -33,7 +33,7 @@ Target:
 Internet → (Cloudflare) → router :443/:80 → proxy (project `proxy`, /share/Container/proxy): <EDGE_LAN_IP>:443/:80 (A) or NAS :18443/:18081 (B)
              ├─ hosts migrated from NPM (dynamic/20-npm-migrated.yml)          the same rules as in NPM (no Cloudflare requirement)
              ├─ GlucareHub (docker-compose.glucarehub.yml + dynamic/10-glucarehub.yml, Cloudflare only) – only while the stack runs here:
-             │     <domain>, app., extra hosts → web:80 via front · /v1/… and api.<domain> → api <EDGE_NET>.3:3000 via proxy-edge
+             │     <domain>, app., extra hosts → web <EDGE_NET>.5:80 · /v1/… and api.<domain> → api <EDGE_NET>.3:3000 (all via proxy-edge)
              │     instances → the stack's instance Traefik <EDGE_NET>.4:80 via proxy-edge → ns-<sub>:1337
              └─ :80 without a router → permanent redirect to https; Let's Encrypt HTTP-01 on :80
 ```
@@ -43,13 +43,13 @@ Files (all opt-in; nothing running reads them until this runbook):
 | File | Role |
 |---|---|
 | `edge-proxy/docker-compose.yml` | project `proxy`: service `edge` (Traefik, file provider only, hardened), its network `proxy-edge` (`EDGE_NET`.0/24, `ip_range` .128/25, proxy `.2`), volume `proxy-acme`, ports `EDGE_BIND`:18443/18081 |
-| `edge-proxy/docker-compose.glucarehub.yml` | overlay of the proxy while GlucareHub runs on the server: the stack's front network, `PLATFORM_*`, backend URLs |
+| `edge-proxy/docker-compose.glucarehub.yml` | overlay of the proxy while GlucareHub runs on the server: `PLATFORM_*` and the backend URLs (`<EDGE_NET>`.5/.3/.4); no network of the stack |
 | `edge-proxy/traefik.yml` | static Traefik config: entrypoints `web` (:443, TLS) and `http` (:80), `ping`; resolvers `le` (HTTP-01) and `cf` (DNS-01); no trusted forwarded headers; no dashboard; JSON access log without paths |
 | `edge-proxy/dynamic/00-edge.yml` | what every host shares: :80 → https catch-all, TLS defaults, certificate files (`EDGE_TLS_CERT_NAMES`) |
 | `edge-proxy/dynamic/cloudflare-ips.yml` | middleware `cloudflare-only` (generated) |
 | `edge-proxy/dynamic/10-glucarehub.yml` | GlucareHub routers and middlewares (`gh-protect`, `gh-instance`, nginx's `/v1` headers); nothing without `PLATFORM_DOMAIN` |
 | `edge-proxy/env.example`, `.gitignore` | template of the proxy's `.env`; `.env`, `certs/`, `dynamic/20-npm-migrated.yml`, `docker-compose.local.yml` stay on the server |
-| `staging/docker-compose.traefik-only.yml` | the stack's overlay: `api` joins `proxy-edge` at `.3` (`TRUST_PROXY` + `CLIENT_IP_HEADER*` = the proxy's `/32`), the instance Traefik at `.4` with `traefik/traefik.behind-proxy.yml`, optional nginx variant |
+| `staging/docker-compose.traefik-only.yml` | the stack's overlay: `api` joins `proxy-edge` at `.3` (`TRUST_PROXY` + `CLIENT_IP_HEADER*` = the proxy's `/32`), the instance Traefik at `.4` with `traefik/traefik.behind-proxy.yml`, `web` at `.5`, optional nginx variant |
 | `staging/traefik/traefik.behind-proxy.yml` | the instance Traefik's static file behind the proxy: trusts the proxy's X-Forwarded-*, no total read limit |
 | `staging/nginx.traefik-only.conf` | nginx without `/v1` (for a VPS; the QNAP keeps `nginx.conf` while LAN access uses `/v1`) |
 | `../ops/traefik/npm-to-traefik.mjs` | NPM export → `20-npm-migrated.yml` + report + curl checks (Node ≥ 18, no dependencies) |
@@ -59,11 +59,11 @@ Files (all opt-in; nothing running reads them until this runbook):
 Design decisions:
 
 - **The proxy is its own project, like NPM – and replaces it.** It belongs to the server, not to the GlucareHub (GLUKO) project: its own directory, compose project, restart and release rhythm; the stack can move to another server without touching the home services (section 12). The release scripts of the stack never start, stop or recreate it. Inside the stack stay `web` (the SPA files) and the stack's own Traefik (instances): parts of the application, not the server's proxy; they move with the stack.
-- **GlucareHub as an ordinary backend.** As NPM did: `web` through the stack's `front` network (by container name), the API and the instance Traefik through `proxy-edge` at fixed addresses. `front` has no user-configured subnet, so no fixed address can be pinned there (checked: Docker refuses `--ip` on such a network) – that is why the instance Traefik is reached through `proxy-edge` at `.4` (its `only-npm` allows `<EDGE_NET>.2/32`, its static file trusts it), not through `front`. The proxy reads no file of the stack; the orchestrator's `ns-<sub>.yml` stay with the instance Traefik.
+- **GlucareHub as an ordinary backend, dependency only stack → proxy.** `web` (`.5`), the API (`.3`) and the instance Traefik (`.4`) join the proxy's network `proxy-edge` at fixed addresses (stack overlay); the proxy joins no network of the stack and reads no file of it (the orchestrator's `ns-<sub>.yml` stay with the instance Traefik, whose `only-npm` allows the proxy and whose static file trusts it). So the proxy of the whole server starts with the stack stopped, removed or moved (smoke: stack removed with its networks → the proxy starts, home hosts answer); GlucareHub routes then answer 502. (Joining the stack's `front` network instead would make the proxy fail to start without the stack – "network … declared as external, but could not be found" – and `front` cannot give fixed addresses: no user-configured subnet, Docker refuses `--ip`.)
 - **No entrypoint-wide middlewares.** Hosts migrated from NPM keep NPM's behaviour (no Cloudflare requirement unless their NPM access list said so, HSTS only where NPM had it). GlucareHub routers carry their protection: panel/API `gh-protect` (Cloudflare only, HSTS, header hygiene, + `platform-noindex` with `PLATFORM_NOINDEX`), instances `gh-instance` (Cloudflare only, noindex, header hygiene, no HSTS – as NPM).
 - **:80 is real now.** Plain-HTTP hosts from NPM and Let's Encrypt HTTP-01 need it; everything without its own :80 router gets a permanent redirect to https (`edge-http-to-https`, priority 1, `00-edge.yml`).
 - **Client address.** The API reads `CF-Connecting-IP` itself, only when the TCP peer is the proxy (`<EDGE_NET>.2/32`, a fixed address – not the gateway `.1`, which is the NAS itself and every container with `network_mode: host`). The proxy trusts no forwarded headers (no `trustedIPs`, not even Cloudflare's – QA N4 W7): every upstream gets `X-Real-Ip`/`X-Forwarded-For` = the TCP peer, as NPM sent them; a visitor cannot inject an address. `cloudflare-only` (`ipAllowList` without `ipStrategy`) matches the TCP peer.
-- **Not on `back`.** The proxy, facing the internet, is not in the network of Postgres/Redis/Mongo; it reaches only `web` (front), the API and the instance Traefik (proxy-edge) and the networks of migrated containers you add (1.7).
+- **Not on `back`.** The proxy, facing the internet, is not in the network of Postgres/Redis/Mongo; it reaches only `web`, the API and the instance Traefik (proxy-edge) and the networks of migrated containers you add (1.7).
 - **Timeouts.** No total limit for reading a request (`readTimeout: 0s`, also on the instance Traefik behind the proxy): Traefik's limit covers the whole request with its body, nginx only limits pauses between reads, and any total limit would cut an upload that works through NPM today. Price: a client that sends very slowly or nothing keeps its connection until it closes (nginx: 60 s of silence); bounded by the proxy's `mem_limit`. GlucareHub's API: 5 s to connect, 30 s to answer, as nginx `web` gave it.
 - **`/v1/…` straight to the API with nginx's headers.** The edge adds the response headers nginx adds there today (server level, and the strict set for `/v1/school/`, `/v1/share/`, `/v1/ice/`; a test compares them with `nginx.conf`) and the same 5 s / 30 s. Not repeated: nginx's `client_max_body_size 128k` (the API has 64 KB itself, 413 either way) and its `/v1/webhooks…` method/path filter (the API answers 404/405 itself).
 - **HTTP/2.** Hosts with `http2 off` in NPM get the TLS option `npm-http1` (ALPN `http/1.1` only).
@@ -93,7 +93,7 @@ docker version --format '{{.Server.Version}}'; docker compose version
 ```
 
 - **A – own LAN address (NPM runs like this: its own address in the QNAP's `qnet` network, no published ports).** The proxy joins the same `qnet` network with a new static address `<EDGE_LAN_IP>` and a fixed MAC address (`mac_address`, reserved for it in UniFi: Settings → Client Devices / Networks → DHCP → fixed IP for that MAC), in `docker-compose.local.yml` (1.7), and listens on 443/80 there itself. Same network as NPM = the same upstreams reachable (containers with their own LAN addresses, also in other macvlan networks, which the NAS itself usually cannot reach); clients' real addresses without NAT; parallel tests before the switch with `curl --resolve <host>:443:<EDGE_LAN_IP>`; in UniFi only the **Forward IP** changes and rollback is the old address. `<EDGE_LAN_IP>`: same subnet as NPM's `qnet` address, **outside the DHCP range** of that LAN (or reserved for the proxy's MAC), no answer to `ping -c 3 <EDGE_LAN_IP>`, not used by a container (`docker network inspect <qnet network> --format '{{range .Containers}}{{.Name}} {{.IPv4Address}}{{"\n"}}{{end}}'`).
-  **Default route: the same layout as NPM (STOP criterion).** Answers to internet clients leave through the container's default route. On Docker up to 27 a container with several networks takes it from the network whose name sorts first (`priority:` in compose does not change it, nor does joining networks after start – measured on Docker 27.3). NPM on the QNAP (Docker 27.1, Compose 2.29) works exactly like that: default route through the Docker bridge `glucohost-staging-front` (172.29.32.1), its `qnet` subnet direct – the NAS forwards its answers. The proxy joins the same networks plus `proxy-edge`, and `glucohost-staging-front` still sorts first, so it gets **the same layout**: `docker exec proxy-edge-1 ip route` → `default via <gateway of glucohost-staging-front>` and `<qnet subnet> dev ethN … src <EDGE_LAN_IP>`; compare with NPM's (second command). **STOP** if the layout differs from NPM's, and **always** before the switch: check 3.4 through `<EDGE_LAN_IP>` from mobile data must get an answer – otherwise B. Only if NPM itself routes through the LAN router would the proxy need that too: `gw_priority: 1` on the LAN network (Docker 28+, Compose 2.33+), or – **not recommended** – an `edge-route` wrapper (`cap_add: [NET_ADMIN]`, `ip route replace default via <LAN router>` before Traefik starts; tested on Docker 27.3). Warning: it keeps `NET_ADMIN` in a container that faces the internet and sits in the LAN: whoever takes over Traefik can then give the container any IP or MAC address in the LAN (impersonate the router or another device, intercept traffic). Only after an explicit decision.
+  **Default route: the same layout as NPM (STOP criterion).** Answers to internet clients leave through the container's default route. On Docker up to 27 a container with several networks takes it from the network whose name sorts first (`priority:` in compose does not change it, nor does joining networks after start – measured on Docker 27.3). NPM on the QNAP (Docker 27.1, Compose 2.29) works exactly like that: default route through the Docker bridge `glucohost-staging-front` (172.29.32.1), its `qnet` subnet direct – the NAS forwards its answers. The proxy has two networks, `proxy-edge` and `qnet-…`; `proxy-edge` sorts first, so it gets **the same kind of layout**: `docker exec proxy-edge-1 ip route` → `default via <EDGE_NET>.1` (the `proxy-edge` bridge; the gateway is pinned to `.1` in the compose file) and `<qnet subnet> dev ethN … src <EDGE_LAN_IP>` (checked on stand-in networks, Docker 27.3); compare with NPM's (second command): both answer the internet through a Docker bridge of the NAS. The layout does not change when the stack goes (section 12 repeats the check). **STOP** if the layout differs from NPM's, and **always** before the switch: check 3.4 through `<EDGE_LAN_IP>` from mobile data must get an answer – otherwise B. Only if NPM itself routes through the LAN router would the proxy need that too: `gw_priority: 1` on the LAN network (Docker 28+, Compose 2.33+), or – **not recommended** – an `edge-route` wrapper (`cap_add: [NET_ADMIN]`, `ip route replace default via <LAN router>` before Traefik starts; tested on Docker 27.3). Warning: it keeps `NET_ADMIN` in a container that faces the internet and sits in the LAN: whoever takes over Traefik can then give the container any IP or MAC address in the LAN (impersonate the router or another device, intercept traffic). Only after an explicit decision.
 - **B – ports on the NAS** (`EDGE_BIND=<NAS LAN IP>`, 18443/18081 in the proxy's `.env`): no new address, UniFi changes the **Forward Port** (443 → 18443, 80 → 18081). Upstreams with their own LAN address in a macvlan/`qnet` network may be unreachable from a bridge container through the NAS – step 3.2 shows them as 502/504; and the client address check 3.1 is a STOP criterion.
 
 Write down the variant; the commands below show B's values where they differ (`EDGE=192.168.68.140`, ports 18443/18081), A uses `EDGE=<EDGE_LAN_IP>`, ports 443/80.
@@ -164,7 +164,7 @@ Fallback files (origin certificates from 2.3, NPM copies from the report: `docke
 
 **1.5 Migrated hosts:** `cp /path/to/20-npm-migrated.yml "$PX/dynamic/" && chmod 644 "$PX/dynamic/20-npm-migrated.yml"`. **644, never 600** in `dynamic/`: one unreadable file stops the whole file provider (tested: `Cannot start the provider *file.Provider … permission denied`). `ls -ln "$PX/dynamic"` – every file `-rw-r--r--`.
 
-**1.6 `only-npm` of the instance Traefik: NPM and the proxy.** The instance Traefik serves only sources in its `only-npm` (today: Cloudflare ranges + NPM). The proxy reaches it from `<EDGE_NET>.2`, so add that address – no change for the running NPM path. NPM's address is the one in `00-only-npm.yml` today:
+**1.6 `only-npm` of the instance Traefik: Cloudflare ranges + NPM + the proxy.** The instance Traefik serves only sources in its `only-npm`; `update-cloudflare-ips.sh` always writes the Cloudflare ranges into it (they never reach it directly – it has no published port) plus every `--extra`: today NPM, now also the proxy's `<EDGE_NET>.2/32` – no change for the running NPM path. NPM's address is the one in `00-only-npm.yml` today:
 
 ```
 grep sourceRange "$ST/traefik/dynamic/00-only-npm.yml"
@@ -216,28 +216,30 @@ From a LAN computer (variant A): `curl -sk -o /dev/null -w '%{http_code}\n' http
 ```
 $DC config --quiet && echo CONFIG_OK
 $DC config | grep -E 'TRUST_PROXY|CLIENT_IP_HEADER'
-$DC --dry-run up -d --no-deps api orchestrator traefik 2>&1 | sed -E 's/time="[^"]*" //' | sort -u
+$DC --dry-run up -d --no-deps api orchestrator traefik web 2>&1 | sed -E 's/time="[^"]*" //' | sort -u
 ```
 
-**STOP** unless `TRUST_PROXY` is a comma-separated list of IP/CIDR entries only, e.g. `172.29.28.0/22,10.213.66.2/32` (`false,…` or `true,…` makes the API refuse to start): fix `TRUST_PROXY` in `.env.staging` to the `back` subnet and repeat. `CLIENT_IP_HEADER: cf-connecting-ip`, `CLIENT_IP_HEADER_FROM: 10.213.66.2/32`. Expected dry run: `api`, `orchestrator` and `traefik` recreated; nothing else (no `web`, `postgres`, `mongo`, `docker-guard`, `ns-*`, NPM, proxy). The `traefik` image is the stack's pinned v3.7.13 (`docker pull` it first if the NAS does not have it).
+**STOP** unless `TRUST_PROXY` is a comma-separated list of IP/CIDR entries only, e.g. `172.29.28.0/22,10.213.66.2/32` (`false,…` or `true,…` makes the API refuse to start): fix `TRUST_PROXY` in `.env.staging` to the `back` subnet and repeat. `CLIENT_IP_HEADER: cf-connecting-ip`, `CLIENT_IP_HEADER_FROM: 10.213.66.2/32`. Expected dry run: `api`, `orchestrator`, `traefik` and `web` recreated; nothing else (no `web`, `postgres`, `mongo`, `docker-guard`, `ns-*`, NPM, proxy). The `traefik` image is the stack's pinned v3.7.13 (`docker pull` it first if the NAS does not have it).
 
 **2.3 Marker and connect.** The marker makes `release/01`, `05` and `09` use the stack overlay from now on (they print `compose: + docker-compose.traefik-only.yml`):
 
 ```
 touch "$ST/traefik-only.enabled"
-$DC up -d --no-deps api orchestrator traefik
+$DC up -d --no-deps api orchestrator traefik web
 # nginx keeps the old api address after a recreate (known 502), as in release/05:
 docker exec glucohost-staging-web-1 wget -q -O - http://127.0.0.1/healthz || docker exec glucohost-staging-web-1 nginx -s reload
 $DC --dry-run up -d --no-deps api orchestrator 2>&1 | grep Recreate || echo "no drift: release/05 will pass its check"
 ```
 
-The orchestrator restarts as in every release: right after a care tick and not during an active `urgent_low`/`no_data` episode (docs/DEPLOY.md, P15 (ii)). Instances through NPM are back as soon as the instance Traefik is up (seconds).
+The orchestrator restarts as in every release: right after a care tick and not during an active `urgent_low`/`no_data` episode (docs/DEPLOY.md, P15 (ii)). Instances and the panel through NPM are back as soon as the instance Traefik and `web` are up (seconds).
 
 **2.4 Checks.**
 
 ```
 docker inspect glucohost-staging-api-1 --format '{{.State.Health.Status}} {{range $n, $c := .NetworkSettings.Networks}}{{$n}}={{$c.IPAddress}} {{end}}'   # proxy-edge=10.213.66.3
 docker inspect glucohost-staging-traefik-1 --format '{{range $n, $c := .NetworkSettings.Networks}}{{$n}}={{$c.IPAddress}} {{end}}'                      # proxy-edge=10.213.66.4
+docker inspect glucohost-staging-web-1 --format '{{range $n, $c := .NetworkSettings.Networks}}{{$n}}={{$c.IPAddress}} {{end}}'                          # proxy-edge=10.213.66.5 (+ front, back)
+docker exec proxy-edge-1 wget -q -O - http://10.213.66.5/nginx-health                                      # ok
 docker inspect glucohost-staging-orchestrator-1 --format '{{.State.Health.Status}}'
 docker exec glucohost-staging-api-1 node -e "console.log(process.env.TRUST_PROXY, process.env.CLIENT_IP_HEADER, process.env.CLIENT_IP_HEADER_FROM)"
 docker exec proxy-edge-1 wget -q -O - http://10.213.66.3:3000/healthz                                      # {"ok":true…}
@@ -326,12 +328,12 @@ W obu wariantach:
 
 **7.1 Traffic back to NPM:** section 6.4 (UniFi, seconds). Remove temporary forwards from step 3 if any are left. The proxy may keep running.
 
-**7.2 Disconnect the stack as well (only if the API or the instance Traefik on `proxy-edge` is the problem):**
+**7.2 Disconnect the stack as well (only if the API, the instance Traefik or `web` on `proxy-edge` is the problem):**
 
 ```
 rm "$ST/traefik-only.enabled"
 DC_OLD="docker compose -f $ST/docker-compose.yml -f $ST/docker-compose.test-mode.yml -f $ST/docker-compose.stripe.yml -f /share/Container/glucohost-staging/docker-compose.aaps.yml --env-file $ST/.env.staging --profile real-deps"
-$DC_OLD up -d --no-deps api orchestrator traefik   # api and the instance Traefik back to their own networks and static file
+$DC_OLD up -d --no-deps api orchestrator traefik web   # api, the instance Traefik and web back to their own networks and files
 docker exec glucohost-staging-web-1 wget -q -O - http://127.0.0.1/healthz || docker exec glucohost-staging-web-1 nginx -s reload
 $DC_OLD --dry-run up -d --no-deps api orchestrator 2>&1 | grep Recreate || echo "no drift: release/05 will pass its check"
 ```
@@ -356,7 +358,7 @@ $DC_OLD --dry-run up -d --no-deps api orchestrator 2>&1 | grep Recreate || echo 
   docker stop "$NPM"
   ```
   Nothing is deleted: its data (`/data`, letsencrypt) stays in its volumes. Undo: `docker update --restart=unless-stopped "$NPM" && docker start "$NPM"`, then the router back (6.4). Keep the stopped container and its volumes for a few weeks; remove them only by an explicit decision later.
-- **Then:** `only-npm` of the instance Traefik without NPM's address, only the proxy: `sh $PX/tools/update-cloudflare-ips.sh --name only-npm --extra "<EDGE_NET>.2/32" --out $ST/traefik/dynamic/00-only-npm.yml` (log check of 1.6); move NPM certificate copies to resolvers (section 8).
+- **Then:** `only-npm` of the instance Traefik without NPM's address – the Cloudflare ranges (always written by the script; they never reach it directly) and the proxy: `sh $PX/tools/update-cloudflare-ips.sh --name only-npm --extra "<EDGE_NET>.2/32" --out $ST/traefik/dynamic/00-only-npm.yml` (log check of 1.6); move NPM certificate copies to resolvers (section 8).
 - **Cloudflare ranges** monthly (cron or by hand): `sh $PX/tools/update-cloudflare-ips.sh --out $PX/dynamic/cloudflare-ips.yml` (dynamic file: the proxy reloads it, no restart; nothing in its static file depends on the list). Keep the repo copy in sync.
 - `WEB_NGINX_CONF=./nginx.traefik-only.conf` only if LAN access to the panel on port 8089 is no longer needed.
 
@@ -413,10 +415,11 @@ The proxy and every other host stay; only GlucareHub's part of the proxy goes aw
    ```
    rm "$PX/dynamic/10-glucarehub.yml"                       # the GlucareHub routers disappear at once (file provider)
    DCP="docker compose -f $PX/docker-compose.yml -f $PX/docker-compose.local.yml"      # without docker-compose.glucarehub.yml from now on
-   cd "$PX" && $DCP up -d                                   # recreates `edge` without the stack's front network
+   cd "$PX" && $DCP up -d                                   # recreates `edge` without the GlucareHub variables
+   docker exec proxy-edge-1 ip route                        # unchanged: default via <EDGE_NET>.1 (proxy-edge), <qnet subnet> … src <EDGE_LAN_IP>
    ```
    Remove `PLATFORM_*` and `GH_*` from `$PX/.env` (unused now). `cloudflare-ips.yml` stays if a migrated host uses `cloudflare-only`; the home hosts (`20-npm-migrated.yml`) and `00-edge.yml` stay untouched. The certificates of GlucareHub in `proxy-acme` expire unused.
-4. **This server, the stack:** stopped there by its own procedure (data moved, backups); `rm "$ST/traefik-only.enabled"` before its compose files go. The network `proxy-edge` stays with the proxy (empty apart from it).
+4. **This server, the stack:** stopped there by its own procedure (data moved, backups); `rm "$ST/traefik-only.enabled"` before its compose files go. The network `proxy-edge` stays with the proxy (empty apart from it); the stack's going changes nothing for the proxy, which never depended on it. **Re-test after the move:** the proxy's route (above) and, from mobile data, a home host (`https://<home host>/`) – both as before.
 
 AdGuard: remove local rewrites of GlucareHub names, if any are left (6.5). Nothing on the router changes (the home hosts keep using this proxy).
 
@@ -444,7 +447,7 @@ TRAEFIK_TLS=false
 TRAEFIK_ROUTER_MIDDLEWARES=only-npm@file
 ```
 
-Proxy files as in 1.1 (no `20-npm-migrated.yml` unless other hosts live there), `docker-compose.local.yml` not needed; start it first (it creates `proxy-edge`), then the stack with `docker-compose.traefik-only.yml` (`traefik-only.enabled` only if the QNAP release scripts are reused). `only-npm` of the instance Traefik allows only the proxy: `update-cloudflare-ips.sh --name only-npm --extra "<EDGE_NET>.2/32" --out <stack>/traefik/dynamic/00-only-npm.yml`. Open 80/443 in the provider's firewall (Docker-published ports bypass `ufw`) and repeat checks 3.1/3.4.
+Proxy files as in 1.1 (no `20-npm-migrated.yml` unless other hosts live there), `docker-compose.local.yml` not needed; start it first (it creates `proxy-edge`), then the stack with `docker-compose.traefik-only.yml` (`traefik-only.enabled` only if the QNAP release scripts are reused). `only-npm` of the instance Traefik = the Cloudflare ranges (written by the script, never reaching it directly) + the proxy: `update-cloudflare-ips.sh --name only-npm --extra "<EDGE_NET>.2/32" --out <stack>/traefik/dynamic/00-only-npm.yml`. Open 80/443 in the provider's firewall (Docker-published ports bypass `ufw`) and repeat checks 3.1/3.4.
 
 ## 14. Smoke test (local Docker, no QNAP)
 

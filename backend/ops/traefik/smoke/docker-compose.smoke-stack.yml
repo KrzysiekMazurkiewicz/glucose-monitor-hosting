@@ -1,15 +1,12 @@
 # Traefik smoke test (../smoke.sh), project 2 of 2: stand-ins for the GlucareHub STACK behind the edge proxy (project 1 = the real
 # backend/deploy/edge-proxy files + docker-compose.smoke-proxy.yml). Mirrors deploy/staging/docker-compose.traefik-only.yml: the api joins the
 # proxy's network proxy-edge at <EDGE_NET>.3 with CLIENT_IP_HEADER*/TRUST_PROXY; the instance Traefik joins it at <EDGE_NET>.4 with
-# traefik/traefik.behind-proxy.yml (rendered for the test subnets by smoke.sh); web stays in front. test/unit/traefik-only-config.test.ts keeps
-# them in step. No host ports and no way out: every network of the test is `internal` (no gateway, no egress – nothing can reach the LAN or the
+# traefik/traefik.behind-proxy.yml (rendered for the test subnets by smoke.sh); web at <EDGE_NET>.5. The proxy joins no network of this project.
+# test/unit/traefik-only-config.test.ts keeps them in step. No host ports and no way out: every network of the test is `internal` (no gateway, no egress – nothing can reach the LAN or the
 # internet), and every upstream is a stand-in container.
 name: ${SMOKE_PREFIX:?run backend/ops/traefik/smoke.sh}-stack
 
 networks:
-  front:     # glucohost-staging-front: web (and NPM today); the proxy joins it to reach web. Created by smoke.sh (it exists before the proxy, as
-    name: ${SMOKE_PREFIX}-front  # on the server, where the stack already runs)
-    external: true
   back:      # nginx ⇄ api (like glucohost-staging-back): TRUST_PROXY, never CF-Connecting-IP
     name: ${SMOKE_PREFIX}-back
     internal: true
@@ -46,7 +43,9 @@ services:
     volumes:
       - ../../../deploy/staging/nginx.traefik-only.conf:/etc/nginx/conf.d/default.conf:ro
       - ${SMOKE_WEB:?}:/usr/share/nginx/html:ro
-    networks: [front, back]
+    networks:
+      proxy-edge: { ipv4_address: "${SMOKE_EDGE_NET:-10.213.67}.5" }
+      back: {}
 
   # The stack's instance Traefik (deploy/staging/traefik/traefik.behind-proxy.yml, rendered): reads the orchestrator's ns-<sub>.yml and only-npm;
   # the proxy reaches it at <EDGE_NET>.4, NPM at .4 of the npm network.

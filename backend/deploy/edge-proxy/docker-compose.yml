@@ -14,8 +14,8 @@
 #   docker compose -f docker-compose.yml -f docker-compose.glucarehub.yml -f docker-compose.local.yml up -d
 #
 # Variables (.env next to this file; compose interpolation – no secrets in it, the DNS token is a file):
-#   EDGE_NET              first three octets of proxy-edge (default 10.213.66 → 10.213.66.0/24: the proxy .2, the stack's api .3 and instance
-#                         Traefik .4; dynamic addresses only from .128). The SAME value in the stack's .env.staging. Must not overlap any network.
+#   EDGE_NET              first three octets of proxy-edge (default 10.213.66 → 10.213.66.0/24: the proxy .2, the stack's api .3, instance
+#                         Traefik .4 and web .5; dynamic addresses only from .128). The SAME value in the stack's .env.staging. Must not overlap any network.
 #   EDGE_BIND / EDGE_HTTPS_PORT / EDGE_HTTP_PORT   published ports (default 127.0.0.1:18443 / :18081 = nothing from outside). A VPS: 0.0.0.0, 443,
 #                         80. With its own LAN address (docker-compose.local.yml) the proxy listens on 443/80 there and needs no published port.
 #   EDGE_CERT_RESOLVER    `cf` – Let's Encrypt via Cloudflare DNS-01 for the GlucareHub routers (token: PROXY_CERT_DIR/cloudflare-dns-api-token)
@@ -24,16 +24,20 @@
 name: proxy
 
 networks:
-  # The proxy (.2) ⇄ backends of other compose projects that need a fixed address: the GlucareHub API (.3, takes CF-Connecting-IP only from .2/32)
-  # and the stack's instance Traefik (.4, allows and trusts only .2/32). Created here; the stack joins it as an external network.
+  # The proxy (.2) ⇄ backends of other compose projects at fixed addresses: the GlucareHub API (.3, takes CF-Connecting-IP only from .2/32), the
+  # stack's instance Traefik (.4, its only-npm = Cloudflare ranges + NPM + .2/32, its static file trusts it) and nginx web (.5). Created HERE; the stack joins it as an
+  # external network – never the other way round, so this project starts without any network of another project.
   proxy-edge:
     name: ${PROXY_EDGE_NETWORK:-proxy-edge}
     ipam:
       config:
         - subnet: ${EDGE_NET:-10.213.66}.0/24
-          # Docker hands out dynamic addresses (any other container joined to this network) only from .128–.255, so the fixed .2 / .3 / .4
+          # Docker hands out dynamic addresses (any other container joined to this network) only from .128–.255, so the fixed .2 / .3 / .4 / .5
           # can never be taken first – not even if one of them is recreated while something else is attached.
           ip_range: ${EDGE_NET:-10.213.66}.128/25
+          # Explicit: with ip_range alone Docker takes the first address of the range (.128) as the gateway (measured). The gateway is the host
+          # itself – never trusted anywhere (TRUST_PROXY and CLIENT_IP_HEADER_FROM name only .2/32).
+          gateway: ${EDGE_NET:-10.213.66}.1
 
 volumes:
   acme: { name: "${PROXY_ACME_VOLUME:-proxy-acme}" }   # Let's Encrypt account and certificates (/acme/acme.json)
