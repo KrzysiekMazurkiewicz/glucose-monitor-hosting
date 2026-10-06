@@ -7,10 +7,10 @@ name: ${SMOKE_PREFIX:?run backend/ops/traefik/smoke.sh}
 networks:
   cf:        # 173.245.48.0/24 lies in Cloudflare's 173.245.48.0/20: a client here is "a Cloudflare edge" for the allowlist
     name: ${SMOKE_PREFIX}-cf
-    ipam: { config: [{ subnet: 173.245.48.0/24 }] }
+    ipam: { config: [{ subnet: "${SMOKE_CF_NET:-173.245.48}.0/24" }] }
   outside:   # TEST-NET-2: not Cloudflare
     name: ${SMOKE_PREFIX}-outside
-    ipam: { config: [{ subnet: 198.51.100.0/24 }] }
+    ipam: { config: [{ subnet: "${SMOKE_OUT_NET:-198.51.100}.0/24" }] }
   edge:      # Traefik (.2) ⇄ api (.3), fixed addresses as EDGE_NET in the overlay; CLIENT_IP_HEADER_FROM = Traefik's /32 only
     name: ${SMOKE_PREFIX}-edge
     ipam: { config: [{ subnet: "${SMOKE_EDGE_NET:-10.213.67}.0/24" }] }
@@ -41,8 +41,8 @@ services:
       - ${SMOKE_CERTS:?}:/certs:ro
       - edge-acme:/acme
     networks:
-      cf: { ipv4_address: 173.245.48.2 }
-      outside: { ipv4_address: 198.51.100.2 }
+      cf: { ipv4_address: "${SMOKE_CF_NET:-173.245.48}.2" }
+      outside: { ipv4_address: "${SMOKE_OUT_NET:-198.51.100}.2" }
       edge: { ipv4_address: "${SMOKE_EDGE_NET:-10.213.67}.2" }
       front: {}
       ns: {}

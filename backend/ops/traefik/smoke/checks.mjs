@@ -1,6 +1,6 @@
 // Requests of the Traefik smoke test (../smoke.sh), run in a node:24 container attached to one of the test networks:
-//   cf       source 173.245.48.10 – inside a real Cloudflare range (173.245.48.0/20), like a Cloudflare edge talking to the origin
-//   outside  source 198.51.100.10 – anyone else on the internet (TEST-NET-2)
+//   cf       source 173.245.48.10 (CF_SRC) – inside a real Cloudflare range (173.245.48.0/20), like a Cloudflare edge talking to the origin
+//   outside  source 198.51.100.10 – anyone else on the internet (TEST-NET-2); the networks come from SMOKE_CF_NET / SMOKE_OUT_NET of smoke.sh
 //   migrated the same outside client against the hosts migrated from NPM (no Cloudflare-only there)
 //   back     a container in the `back` network next to nginx, talking to the API directly (not through Traefik)
 //   edge-other  another address in the edge network (stands for the Docker gateway / host), talking to the API directly
@@ -49,7 +49,8 @@ function websocketIdle(url, idleSec) {
 
 const APP = 'https://app.example.test', APEX = 'https://example.test', API = 'https://api.example.test';
 const LEGACY_PANEL = 'https://panel.legacy.test', NS_LEGACY = 'https://legacy-gh.legacy.test', NS_VPS = 'https://vps.example.test';
-const CF_SRC = '173.245.48.10';
+const CF_SRC = process.env.CF_SRC ?? '173.245.48.10';
+const OUT_SRC_RE = (process.env.OUT_SRC ?? '198.51.100.11').replace(/\./g, '\\.');
 
 if (mode === 'cf') {
   const IDLE = Number(process.env.WS_IDLE_SEC ?? 75);
@@ -97,7 +98,7 @@ if (mode === 'cf') {
   check('PLATFORM_EXTRA_HOSTS /v1/… → api', r.status === 200 && json(r).ip === '203.0.113.51', show(r));
 
   r = await request(`${NS_LEGACY}/`, { headers: { 'cf-connecting-ip': '203.0.113.52' } });
-  check('instance file as on the QNAP today (entrypoint web, only-npm@file) works on the edge', r.status === 200 && /X-Forwarded-For: .*173\.245\.48\.10/i.test(r.body), show(r));
+  check('instance file as on the QNAP today (entrypoint web, only-npm@file) works on the edge', r.status === 200 && new RegExp(`X-Forwarded-For: .*${CF_SRC.replace(/\./g, '\\.')}`, 'i').test(r.body), show(r));
   r = await request(`${NS_LEGACY}/`, { headers: { 'x-real-ip': '6.6.6.6', 'x-forwarded-host': 'evil.test', 'x-forwarded-proto': 'http' } });
   check('a visitor\'s X-Real-Ip and X-Forwarded-Host never reach an instance; X-Forwarded-Proto is https', r.status === 200 && !r.body.includes('6.6.6.6') && !r.body.includes('evil.test') && /X-Forwarded-Proto: https\r?\n/.test(r.body) && !/X-Forwarded-Proto: http\r?\n/.test(r.body), show(r));
   check('instance routers (only-npm chain) as NPM served them: X-Robots-Tag noindex, no HSTS', r.headers['x-robots-tag'] === 'noindex, nofollow' && r.headers['strict-transport-security'] === undefined, `${r.headers['x-robots-tag']} / ${r.headers['strict-transport-security']}`);
@@ -135,7 +136,7 @@ if (mode === 'cf') {
   const SVC = 'https://svc.home.test', SEC = 'https://secure.home.test';
   const ws = websocketIdle('wss://svc.home.test/echo', 5);
   let r = await request(`${SVC}/hello`, { headers: { 'x-real-ip': '6.6.6.6' } });
-  check('migrated proxy host answers anyone (no Cloudflare-only), upstream gets the client in X-Forwarded-For and X-Real-Ip from Traefik', r.status === 200 && r.body.includes('Host: svc.home.test') && /X-Forwarded-For: 198\.51\.100\.11\r?\n/.test(r.body) && /X-Real-Ip: 198\.51\.100\.11\r?\n/.test(r.body) && !r.body.includes('6.6.6.6'), show(r));
+  check('migrated proxy host answers anyone (no Cloudflare-only), upstream gets the client in X-Forwarded-For and X-Real-Ip from Traefik', r.status === 200 && r.body.includes('Host: svc.home.test') && new RegExp(`X-Forwarded-For: ${OUT_SRC_RE}\r?\n`).test(r.body) && new RegExp(`X-Real-Ip: ${OUT_SRC_RE}\r?\n`).test(r.body) && !r.body.includes('6.6.6.6'), show(r));
   check('migrated HSTS as in NPM (2 years, includeSubDomains, preload)', r.headers['strict-transport-security'] === 'max-age=63072000; includeSubDomains; preload', r.headers['strict-transport-security']);
   r = await request('http://svc.home.test/x?y=1');
   check('migrated force SSL: :80 → 301 https (same path and query)', r.status === 301 && r.headers.location === 'https://svc.home.test/x?y=1', show(r) + r.headers.location);

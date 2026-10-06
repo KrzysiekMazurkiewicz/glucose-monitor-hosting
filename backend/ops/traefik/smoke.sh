@@ -16,7 +16,8 @@
 #   backend/ops/traefik/smoke.sh                   # about 2 minutes; exit 0 = all green
 # Variables: SMOKE_PREFIX (names of containers/networks, default ghtraefik-smoke), WS_IDLE_SEC (75), SLOW_UPLOAD_SEC (70),
 #            SMOKE_EDGE_NET / SMOKE_BACK_SUBNET / SMOKE_NPM_SUBNET (10.213.67 / 10.213.68.0/24 / 10.213.69.0/24; change them if they overlap a
-#            network of this host),
+#            network of this host), SMOKE_CF_NET / SMOKE_OUT_NET (173.245.48 / 198.51.100: the client networks; the first must lie in a
+#            Cloudflare range of cloudflare-ips.yml, e.g. 103.21.244, the second in none – change both when another run uses them),
 #            SMOKE_KEEP=1 (leave the stack running for a look; remove later: docker compose -p <prefix> down -v).
 set -euo pipefail
 
@@ -25,6 +26,8 @@ BACKEND="$(cd "$HERE/../.." && pwd)"
 export SMOKE_PREFIX="${SMOKE_PREFIX:-ghtraefik-smoke}"
 case "$SMOKE_PREFIX" in *[!a-z0-9-]*|'') echo "SMOKE_PREFIX: only [a-z0-9-]" >&2; exit 2 ;; esac
 export SMOKE_EDGE_NET="${SMOKE_EDGE_NET:-10.213.67}" SMOKE_BACK_SUBNET="${SMOKE_BACK_SUBNET:-10.213.68.0/24}" SMOKE_NPM_SUBNET="${SMOKE_NPM_SUBNET:-10.213.69.0/24}"
+export SMOKE_CF_NET="${SMOKE_CF_NET:-173.245.48}" SMOKE_OUT_NET="${SMOKE_OUT_NET:-198.51.100}"
+for n in "$SMOKE_CF_NET" "$SMOKE_OUT_NET"; do case "$n" in *[!0-9.]*|*.*.*.*|'') echo "SMOKE_CF_NET / SMOKE_OUT_NET: three octets, e.g. 173.245.48" >&2; exit 2 ;; esac; done
 NPM_NET="${SMOKE_NPM_SUBNET%.*}"   # the "NPM container" is .4 of that network (glucohost-staging-front on the QNAP)
 WS_IDLE_SEC="${WS_IDLE_SEC:-75}"
 SLOW_UPLOAD_SEC="${SLOW_UPLOAD_SEC:-70}"
@@ -101,15 +104,16 @@ probe() { # probe <network> <ip-or-empty> <edge address for --add-host> <mode>
   [ -n "$ip" ] && args+=(--ip "$ip")
   docker run --rm --network "$SMOKE_PREFIX-$net" "${args[@]}" \
     -v "$HERE/smoke/checks.mjs:/checks.mjs:ro" -v "$TMP/certs/ca.pem:/ca.pem:ro" -e NODE_EXTRA_CA_CERTS=/ca.pem \
-    -e WS_IDLE_SEC="$WS_IDLE_SEC" -e SLOW_UPLOAD_SEC="$SLOW_UPLOAD_SEC" -e EDGE_NET="$SMOKE_EDGE_NET" -e EDGE_CF_IP=173.245.48.2 \
+    -e WS_IDLE_SEC="$WS_IDLE_SEC" -e SLOW_UPLOAD_SEC="$SLOW_UPLOAD_SEC" -e EDGE_NET="$SMOKE_EDGE_NET" -e EDGE_CF_IP="$SMOKE_CF_NET.2" \
+    -e CF_SRC="$SMOKE_CF_NET.10" -e OUT_SRC="$SMOKE_OUT_NET.11" \
     "$NODE_IMAGE" node /checks.mjs "$mode"
 }
 rc=0
-probe cf 173.245.48.10 173.245.48.2 cf > "$TMP/cf.out" 2>&1 & cfpid=$!
-probe outside 198.51.100.10 198.51.100.2 outside || rc=1
+probe cf "$SMOKE_CF_NET.10" "$SMOKE_CF_NET.2" cf > "$TMP/cf.out" 2>&1 & cfpid=$!
+probe outside "$SMOKE_OUT_NET.10" "$SMOKE_OUT_NET.2" outside || rc=1
 probe back "" 127.0.0.1 back || rc=1
 probe edge "$SMOKE_EDGE_NET.50" 127.0.0.1 edge-other || rc=1
-probe outside 198.51.100.11 198.51.100.2 migrated || rc=1
+probe outside "$SMOKE_OUT_NET.11" "$SMOKE_OUT_NET.2" migrated || rc=1
 probe npm "$NPM_NET.4" 127.0.0.1 npm || rc=1
 probe npm "$NPM_NET.5" 127.0.0.1 npm-other || rc=1
 wait "$cfpid" || rc=1
@@ -119,9 +123,9 @@ echo "== 6/6 edge logs"
 docker logs "$SMOKE_PREFIX-edge-1" > "$TMP/edge.log" 2>&1
 docker logs "$SMOKE_PREFIX-npm-traefik-1" > "$TMP/npm-traefik.log" 2>&1
 logcheck() { if eval "$2"; then echo "PASS [log] $1"; else echo "FAIL [log] $1"; rc=1; fi; }
-logcheck 'access log keeps the real TCP source: 403 for ClientAddr 198.51.100.10 (no NAT inside Docker networks)' \
-  "grep -q '\"ClientAddr\":\"198.51.100.10:[0-9]*\".*\"DownstreamStatus\":403' '$TMP/edge.log'"
-logcheck 'access log of a Cloudflare request carries ClientAddr 173.245.48.10' "grep -q '\"ClientAddr\":\"173.245.48.10:' '$TMP/edge.log'"
+logcheck "access log keeps the real TCP source: 403 for ClientAddr $SMOKE_OUT_NET.10 (no NAT inside Docker networks)" \
+  "grep -q '\"ClientAddr\":\"$SMOKE_OUT_NET.10:[0-9]*\".*\"DownstreamStatus\":403' '$TMP/edge.log'"
+logcheck "access log of a Cloudflare request carries ClientAddr $SMOKE_CF_NET.10" "grep -q '\"ClientAddr\":\"$SMOKE_CF_NET.10:' '$TMP/edge.log'"
 logcheck 'no request path (tokens) in the access log' "! grep -q 'SMOKETOKEN' '$TMP/edge.log' && ! grep -q '\"RequestPath\"' '$TMP/edge.log'"
 logcheck 'no ERR lines in the Traefik log (configuration, certificates, routers)' "! grep -E '\\bERR\\b|level=error' '$TMP/edge.log' | grep -q ."
 logcheck 'no ERR lines in the NPM-era Traefik log (it loads 10-platform.yml and cloudflare-ips.yml too)' "! grep -E '\\bERR\\b|level=error' '$TMP/npm-traefik.log' | grep -q ."
