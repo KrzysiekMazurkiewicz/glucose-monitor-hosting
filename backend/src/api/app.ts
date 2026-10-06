@@ -4,7 +4,7 @@ import Fastify, { LogController, type FastifyInstance, type FastifyRequest } fro
 import type { Redis } from 'ioredis';
 import type { Ctx } from '../ctx.js';
 import { registerProblemHandlers } from './problem.js';
-import { createApiLogger, genReqId, registerAccessLog } from './logging.js';
+import { createApiLogger, genReqId, pathOnly, registerAccessLog } from './logging.js';
 import { registerClientIpHeader } from './client-ip.js';
 import type { Principal } from '../services/auth.js';
 import { resolvePrincipal } from './session.js';
@@ -88,7 +88,7 @@ export async function buildApp(ctx: Ctx, opts: BuildAppOptions = {}): Promise<Fa
   const metrics = new RateLimitMetrics({ ...(opts.rateLimitRedis ? { redis: opts.rateLimitRedis } : {}) });
   app.decorate('rateLimitMetrics', metrics);
   app.addHook('onResponse', async (req, reply) => {
-    if (reply.statusCode === 429) metrics.record(req.method, req.routeOptions?.url ?? pathOnlyOf(req.url));
+    if (reply.statusCode === 429) metrics.record(req.method, req.routeOptions?.url ?? pathOnly(req.url));
   });
 
   // surowe ciało dla webhooka (podpis liczony na bajtach), JSON dla reszty
@@ -188,7 +188,3 @@ export function principalOf(req: FastifyRequest): Principal {
   return req.principal;
 }
 
-function pathOnlyOf(url: string): string {
-  const q = url.indexOf('?');
-  return q === -1 ? url : url.slice(0, q);
-}

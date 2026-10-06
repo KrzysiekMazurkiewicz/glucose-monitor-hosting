@@ -14,14 +14,7 @@ export const password = z.string().min(10).max(200);
  * `Accept-Language`, then from the country, then it is English (registrationLocale).
  */
 export const localeTag = z.string().max(35).refine(isSupportedLocaleTag, 'not a supported language tag: a language of the registry, with no region or one of its regions');
-const tz = z.string().max(64).default('UTC').refine((v) => {
-  try {
-    new Intl.DateTimeFormat('en', { timeZone: v });
-    return true;
-  } catch {
-    return false;
-  }
-}, 'invalid IANA timezone');
+const tz = z.string().max(64).default('UTC').refine(isValidZone, 'invalid IANA timezone');
 
 /**
  * Kraj zadeklarowany przez użytkownika (ISO 3166-1 alfa-2). `UK` jest czytane jako `GB`; wszystko, co nie jest krajem (`XX`, `T1`, `ZZ`, `EU`, ...),

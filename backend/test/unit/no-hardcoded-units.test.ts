@@ -24,14 +24,14 @@ const PERMANENT: Record<UnitRule, string[]> = {
 
 /** What is left to clean up, per file and rule. Only ever lower these numbers. */
 const TO_CLEAN: Record<string, Partial<Record<UnitRule, number>>> = {
-  'src/services/alerts.ts': { unitLabel: 6, unitsRead: 2 },
+  'src/services/alerts.ts': { unitLabel: 4, unitsRead: 2 },
   'src/services/customer.ts': { unitsRead: 4 },
   'src/services/glucose.ts': { factorSymbol: 2, unitsRead: 2 },
   'src/services/journal.ts': { unitsRead: 2 },
   'src/services/meds.ts': { factorSymbol: 2 },
   'src/services/school.ts': { unitsRead: 2 },
   'src/services/share.ts': { unitsRead: 2 },
-  'src/services/shifts.ts': { unitLabel: 2, unitsRead: 2 },
+  'src/services/shifts.ts': { unitsRead: 2 },
   'src/services/therapy.ts': { unitsRead: 2 },
 };
 

@@ -7,6 +7,7 @@ import { audit } from './audit.js';
 import { findLiveSub } from './customer.js';
 import { ProblemError } from './errors.js';
 import { assertScreenEntitled, hasEntitlement } from './plans.js';
+import { liveSubscriptionSql } from './live-subscriptions.js';
 
 /*
  * Karta ICE (Opieka › Karta ICE). Karta na wypadek, gdy osoba nie może sama powiedzieć, co jej pomaga: co robić, na co jest uczulona,
@@ -172,7 +173,7 @@ async function people(ctx: Ctx, accountId: string, subscriptionId?: string): Pro
   return (await ctx.db.query(
     `SELECT s.id AS sub_id, i.id AS instance_id, i.subdomain, s.status AS sub_status
        FROM subscriptions s JOIN instances i ON i.subscription_id = s.id AND i.status <> 'deleted'
-      WHERE s.account_id = $1 AND s.status <> 'deleted' AND NOT (s.status = 'scheduled_deletion' AND s.deletion_reason = 'gdpr')
+      WHERE s.account_id = $1 AND ${liveSubscriptionSql()}
         AND ($2::uuid IS NULL OR s.id = $2) ORDER BY s.created_at, s.id`,
     [accountId, subscriptionId ?? null],
   )).rows as PersonRow[];

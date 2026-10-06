@@ -37,3 +37,11 @@ export function toDisplay(mgdl: number, units: GlucoseUnit): number {
 export function fromDisplay(value: number, units: GlucoseUnit): number {
   return roundHalfAway(units === 'mmol' ? value * MGDL_PER_MMOL : value);
 }
+
+/**
+ * Wartość z jednostką do tekstów alarmów i raportów dyżurów: `5,6 mmol/L` (przecinek dziesiętny po polsku) albo `101 mg/dL`. Jedna funkcja
+ * zamiast kopii w alerts.ts i shifts.ts; pełne formatowanie wg języka (spacje, minus, separatory) to i18n/format.ts.
+ */
+export function formatGlucoseShort(mgdl: number, units: GlucoseUnit, decimalComma: boolean): string {
+  return units === 'mmol' ? `${toDisplay(mgdl, 'mmol').toFixed(1).replace('.', decimalComma ? ',' : '.')} mmol/L` : `${mgdl} mg/dL`;
+}

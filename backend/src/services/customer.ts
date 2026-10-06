@@ -26,6 +26,7 @@ import { assertValidInstanceSettings, disabledAlarmKeys, disablesLowAlarm, type 
 import { activeGrantOf } from './grants.js';
 import { eraseAccount } from './retention.js';
 import { serviceState } from './system-status.js';
+import { liveSubscriptionSql } from './live-subscriptions.js';
 
 export interface CheckoutInput {
   planId: string;
@@ -164,7 +165,7 @@ export async function findLiveSub(db: Pick<Ctx['db'], 'query'>, accountId: strin
   const r = subscriptionId
     ? await db.query(`SELECT * FROM subscriptions WHERE id=$1 AND account_id=$2 AND status <> 'deleted'${lock}`, [subscriptionId, accountId])
     : await db.query(
-        `SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' AND NOT (status = 'scheduled_deletion' AND deletion_reason = 'gdpr') ORDER BY (status = 'pending_payment'), created_at DESC, id DESC LIMIT 1${lock}`,
+        `SELECT * FROM subscriptions WHERE account_id=$1 AND ${liveSubscriptionSql('')} ORDER BY (status = 'pending_payment'), created_at DESC, id DESC LIMIT 1${lock}`,
         [accountId],
       );
   return r.rows[0] as SubRow | undefined;
@@ -467,7 +468,7 @@ export async function getMe(ctx: Ctx, accountId: string) {
 /** Wszystkie żywe instancje konta, od najstarszej: para subskrypcja + instancja (to samo, co GET /v1/me/subscription?subscriptionId=…). Osoba w trakcie usuwania (klient) nie jest na liście. */
 export async function listInstances(ctx: Ctx, accountId: string) {
   const subs = (await ctx.db.query(
-    `SELECT id FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' AND NOT (status = 'scheduled_deletion' AND deletion_reason = 'gdpr') ORDER BY created_at, id`,
+    `SELECT id FROM subscriptions WHERE account_id=$1 AND ${liveSubscriptionSql('')} ORDER BY created_at, id`,
     [accountId],
   )).rows;
   const out = [];
