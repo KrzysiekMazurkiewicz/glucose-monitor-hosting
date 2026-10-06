@@ -678,6 +678,28 @@ interface StateRow { rule: AlertRule; since: Date; last_sent_at: Date | null; la
 const URGENT = new Set<AlertRule>(['urgent_low', 'no_data']);
 
 /**
+ * „Brak danych” po pierwszej dobie epizodu: SMS najwyżej raz na dobę (decyzja właściciela 6.10.2026). Długa awaria sensora
+ * ponawia się co godzinę (repeatMin 60) także w nocy, aż ktoś kliknie „Zajmuję się”, a co godzinę SMS wyczerpywał miesięczny
+ * limit planu przed późniejszym „bardzo niskim cukrem”. Pierwsza doba bez zmian; Telegram, push i e-mail dalej co repeatMin;
+ * pierwszy alarm epizodu i eskalacja dyżuru bez zmian.
+ *
+ * Doba liczona od ostatniego wiersza tego epizodu, z którego SMS faktycznie wyszedł: doręczenie `sms` ze statusem `sent`,
+ * `delivered` albo `confirmed`. Nie liczą się `skipped` (limit planu, brak nadawcy – nic nie wyszło i nic nie kosztowało) ani
+ * `failed` (także „undelivered” ze statusu Twilio): przy awarii bramki albo numeru następne ponowienie znowu próbuje SMS, żeby
+ * rodzina, która ma tylko SMS, dostała w tej dobie choć jeden.
+ */
+async function noDataSmsDue(ctx: Ctx, instanceId: string, since: Date, nowMs: number): Promise<boolean> {
+  if (nowMs - new Date(since).getTime() < DAY) return true;
+  const last = (await ctx.db.query(
+    `SELECT max(l.at) AS at FROM alert_log l
+      WHERE l.instance_id=$1 AND l.rule='no_data' AND l.at >= $2
+        AND EXISTS (SELECT 1 FROM alert_deliveries d WHERE d.alert_id = l.id AND d.kind = 'sms' AND d.status IN ('sent','delivered','confirmed'))`,
+    [instanceId, since],
+  )).rows[0]?.at as Date | null | undefined;
+  return !last || nowMs - new Date(last).getTime() >= DAY;
+}
+
+/**
  * Osoba na dyżurze (shifts.ts), do której idzie alarm tej reguły, albo null = do wszystkich: dyżury wyłączone, nieobsadzone albo „pilne do wszystkich”, reguła bez
  * kanału odbiorców (sam e-mail) albo osoba nie ma pilnego kanału dla tej reguły: Telegram, SMS lub push włączony w regule i dostępny na serwerze. E-mail nie jest kanałem
  * pilnym (skrzynki nikt nie musi czytać na bieżąco), więc dyżurny tylko z e-mailem nie przejmuje alarmu: czekanie na eskalację tylko opóźniłoby resztę rodziny (QA Q8 i R2).
@@ -800,9 +822,11 @@ export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number }> {
       if (!fresh && (await ctx.db.query(`SELECT 1 FROM alert_log WHERE instance_id=$1 AND rule=$2 AND status='queued' AND at >= $3 LIMIT 1`, [r.instance_id, rule.rule, st!.since])).rowCount) continue;
       // epizod zostaje przy osobie z dyżuru, w którym się zaczął (do eskalacji); nowy epizod – nowy routing
       const only = fresh ? routedTo : (st!.escalated_at ? null : st!.routed_to);
+      // ponowienie „brak danych” po pierwszej dobie: SMS najwyżej raz na dobę (noDataSmsDue); reszta kanałów bez zmian
+      const sms = rule.sms && (fresh || rule.rule !== 'no_data' || (await noDataSmsDue(ctx, r.instance_id, st!.since, nowMs)));
       await ctx.db.query(
         `INSERT INTO alert_log(instance_id, rule, at, value, telegram, email, sms, push, status, only_recipient, mode_name, mode_until, mode_snooze_min) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'queued',$9,$10,$11,$12)`,
-        [r.instance_id, rule.rule, now, v.value, rule.telegram, rule.email, rule.sms, rule.push, only, ...snap(rule.rule)],
+        [r.instance_id, rule.rule, now, v.value, rule.telegram, rule.email, sms, rule.push, only, ...snap(rule.rule)],
       );
       await ctx.db.query('UPDATE alert_state SET last_queued_at=$3 WHERE instance_id=$1 AND rule=$2', [r.instance_id, rule.rule, now]);
       queued++;
