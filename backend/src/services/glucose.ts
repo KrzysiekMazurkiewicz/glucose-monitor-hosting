@@ -35,6 +35,8 @@ export interface GlucoseSnapshot {
   tempBasals?: TempBasal[];
   /** zdarzenia terapii z ostatnich 24 h: zmiana profilu, cel tymczasowy, pętla wyłączona (karta pętli w „Dziś”) */
   events?: TherapyEvent[];
+  /** zmiany profilu sprzed okna 24 h, które nadal obowiązują (profileBefore()): bez nich profil ustawiony dawniej niż dobę temu znikał */
+  profileBefore?: TherapyEvent[];
 }
 
 const DAY = 86_400_000;
@@ -192,6 +194,19 @@ export function buildEvents(raw: unknown): TherapyEvent[] {
     }
   }
   return out.sort((a, b) => a.at - b.at);
+}
+
+/**
+ * Zmiany profilu sprzed `since`, które nadal mogą obowiązywać – jak w Nightscoucie: działa ostatnia stała (bez minut), a czasowa do końca
+ * swoich minut. Zostaje ostatnia stała i późniejsze czasowe, które trwają jeszcze w chwili `since` (rosnąco, bez powtórzeń).
+ */
+export function profileBefore(list: TherapyEvent[], since: number): TherapyEvent[] {
+  const profiles = addMissing([], list.filter((e) => e.kind === 'profile' && e.at < since), eventKey);
+  let lastPermanent = 0;
+  profiles.forEach((e, i) => {
+    if (!e.minutes) lastPermanent = i;
+  });
+  return profiles.slice(lastPermanent).filter((e) => !e.minutes || e.at + e.minutes * 60_000 > since);
 }
 
 /** przedział profilu: od minuty doby, wartość */
@@ -418,6 +433,8 @@ export function buildStats(readings: Reading[], from: number, to: number, timeZo
 /** pełne okno 24 h: te same limity co przed pobieraniem przyrostowym */
 const FULL_ENTRIES_COUNT = 400;
 const FULL_TREATMENTS_COUNT = 300;
+/** zmiany profilu sprzed okna w jednym zapytaniu: ostatnia stała i czasowe po niej (profileBefore()) */
+const PROFILE_BEFORE_COUNT = 10;
 /** pobranie przyrostowe: tyle dokumentów albo więcej ⇒ mogło ich być więcej (luka) ⇒ pełne okno */
 export const INCREMENTAL_ENTRIES_COUNT = 60;
 /** wpisy: 3 h wstecz od granicy (Loop z bolusami automatycznymi ~70 dokumentów na 3 h); więcej ⇒ pełne okno */
@@ -896,11 +913,19 @@ async function pollOne(ctx: Ctx, row: PollRow, m: PollMetrics): Promise<void> {
   }
   // terapia (tylko odczyt, gdy osoba tego nie wyłączyła): profil co 30 min; błąd profilu nie psuje odczytów
   let profile: TherapyProfile | null | undefined;
+  // zmiany profilu sprzed okna: co 30 min z Nightscouta, w międzyczasie poprzednie plus te, które właśnie wyszły z okna
+  let before = row.read_therapy ? profileBefore([...(row.data?.profileBefore ?? []), ...(row.data?.events ?? [])], since24) : [];
   if (statsDue && row.read_therapy) {
     try {
       profile = buildProfile(await ns('/api/v1/profile.json?count=1'));
     } catch {
       profile = undefined;
+    }
+    try {
+      const raw = await ns(`/api/v1/treatments.json?count=${PROFILE_BEFORE_COUNT}&find[eventType]=${enc('Profile Switch')}&find[created_at][$lt]=${enc(new Date(since24).toISOString())}`);
+      before = profileBefore(buildEvents(raw), since24);
+    } catch {
+      // zostaje poprzednia lista
     }
   }
   const data: GlucoseSnapshot = {
@@ -911,6 +936,7 @@ async function pollOne(ctx: Ctx, row: PollRow, m: PollMetrics): Promise<void> {
     stats14,
     tempBasals: lists.tempBasals,
     events: lists.events,
+    profileBefore: before,
   };
   // archiwum (raporty, dziennik): odczyty nowsze niż ostatni zapisany, wpisy z 24 h; raz na dobę pełne 90 dni wstecz (luki)
   const lastAt = (await ctx.db.query('SELECT max(at) AS at FROM glucose_readings WHERE instance_id=$1', [row.id])).rows[0]?.at as Date | null;
@@ -1041,7 +1067,8 @@ export async function applyGlucoseChange(ctx: Ctx, c: GlucoseChange): Promise<'a
         };
       }
       const lists = trimWindow({ readings, treatments, tempBasals, events }, since);
-      const data: GlucoseSnapshot = { ...row.data, readings: lists.readings, treatments: lists.treatments, loop: loop ?? null, device, tempBasals: lists.tempBasals, events: lists.events };
+      const before = row.read_therapy ? profileBefore([...(row.data.profileBefore ?? []), ...events], since) : [];
+      const data: GlucoseSnapshot = { ...row.data, readings: lists.readings, treatments: lists.treatments, loop: loop ?? null, device, tempBasals: lists.tempBasals, events: lists.events, profileBefore: before };
       const now = new Date(nowMs);
       await tx.query('UPDATE glucose_snapshots SET data=$2, fetched_at=$3, updated_at=$3 WHERE instance_id=$1', [c.instanceId, jsonbText(data), now]);
       // pętla widziana w devicestatus: blokuje zapis węglowodanów i insuliny jako wartości do Nightscouta (jak w pollOne)
@@ -1158,8 +1185,8 @@ export async function getGlucoseView(ctx: Ctx, accountId: string) {
         stats14: data?.stats14 ?? null,
         alerts14: alerts14.get(r.instance_id as string) ?? { delivered: 0, acknowledged: 0 },
         basal: basalView(r.read_therapy, r.profile as TherapyProfile | null, data?.tempBasals ?? [], r.settings?.timezone),
-        /** zmiany profilu, cele tymczasowe, pętla wyłączona (24 h); puste, gdy osoba wyłączyła pobieranie terapii */
-        events: r.read_therapy ? (data?.events ?? []) : [],
+        /** zmiany profilu, cele tymczasowe, pętla wyłączona (24 h, na początku zmiany profilu sprzed okna, które nadal obowiązują); puste, gdy osoba wyłączyła pobieranie terapii */
+        events: r.read_therapy ? [...(data?.profileBefore ?? []), ...(data?.events ?? [])] : [],
       };
     }),
   };

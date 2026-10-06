@@ -844,7 +844,7 @@ export interface GlucoseItemDto {
   alerts14?: { delivered: number; acknowledged: number };
   /** basal for the chart: the profile's plan (minutes of the day in `timeZone`) and the loop's temp basals from 24 h; null without either. Older backends: missing */
   basal?: { timeZone: string; schedule: ProfileBlockDto[]; temps: { at: number; rate: number; minutes: number }[] } | null;
-  /** therapy events of 24 h (profile switch, temporary target, loop off); empty when reading the therapy is off. Older backends: missing */
+  /** therapy events of 24 h (profile switch, temporary target, loop off), led by the profile switches from before the window still in force; empty when reading the therapy is off. Older backends: missing */
   events?: GlucoseEventDto[];
 }
 
