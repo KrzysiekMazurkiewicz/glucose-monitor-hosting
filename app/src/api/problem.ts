@@ -144,6 +144,27 @@ export function isAbort(e: unknown): boolean {
   return e instanceof DOMException && e.name === 'AbortError';
 }
 
+/**
+ * A pause of `ms` that ends at once with the AbortError `isAbort` recognises when `signal` aborts (nobody waits for an answer the caller gave up
+ * on): the pause before the HTTP adapter's retry after 429 and the latency of the mock. It lives here, not in a module of its own, because this
+ * module is already shared by the HTTP adapter, the mock and lib/async: a new shared module changed how the build splits the mock build into
+ * chunks (38 files preloaded instead of 23), and lib/async would bring React into the adapter that qa/contract bundles. The abort listener is
+ * removed when the pause ends, so a long-lived signal does not collect one per pause.
+ */
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export function fieldProblem(p: ProblemDetails, field: string): FieldProblem | undefined {
   return p.errors?.find((e) => e.field === field);
 }

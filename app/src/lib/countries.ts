@@ -22,11 +22,21 @@ export const COUNTRY_CODES: readonly string[] = (
 ).split(' ');
 
 /**
- * Countries whose region does not take people yet (backend: `region_countries` rows of a `preparing` region, migration 037: US and CA). The order
- * form shows the waiting list for them at once. The server decides: it answers 409 `region_not_open` for any such country, also for one that is
- * not on this list, and the form follows that answer too (WizardContext `refusedCountries`).
+ * The data regions other than the default one (`eu-central`) and their countries: a front copy of the backend's `region_countries` (migration 037),
+ * the one place the front knows that the US and Canada are `us-east`. Every other country is in the default region. Read from the region profile
+ * once that reaches the front (IF6).
  */
-export const WAITLIST_COUNTRIES: readonly string[] = ['US', 'CA'];
+export const REGION_COUNTRIES: Readonly<Record<string, readonly string[]>> = { 'us-east': ['US', 'CA'] };
+
+/** regions that do not take people yet (backend: status `preparing`, migration 037) */
+export const CLOSED_REGIONS: readonly string[] = ['us-east'];
+
+/**
+ * Countries whose region does not take people yet (the countries of CLOSED_REGIONS: US and CA). The order form shows the waiting list for them at
+ * once. The server decides: it answers 409 `region_not_open` for any such country, also for one that is not on this list, and the form follows that
+ * answer too (WizardContext `refusedCountries`).
+ */
+export const WAITLIST_COUNTRIES: readonly string[] = CLOSED_REGIONS.flatMap((region) => REGION_COUNTRIES[region] ?? []);
 
 export function isCountryCode(value: string): boolean {
   return COUNTRY_CODES.includes(value);

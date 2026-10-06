@@ -92,18 +92,45 @@ export function parseTrustProxy(raw: string | undefined): TrustProxy {
   }
   const list = v.split(',').map((x) => x.trim());
   for (const item of list) {
-    const m = /^([^/]+)(?:\/(\d{1,3}))?$/.exec(item);
-    const ver = m ? isIP(m[1]!) : 0;
-    const max = ver === 4 ? 32 : 128;
-    if (!m || !ver || (m[2] !== undefined && Number(m[2]) > max)) {
-      throw new Error(`TRUST_PROXY must be false | true | comma-separated IP/CIDR list (invalid entry: "${item}")`);
-    }
+    if (!isIpOrCidr(item)) throw new Error(`TRUST_PROXY must be false | true | comma-separated IP/CIDR list (invalid entry: "${item}")`);
   }
   return list;
 }
 const trustProxy = z.string().optional().transform((v, ctx) => {
   try { return parseTrustProxy(v); } catch (e) { ctx.addIssue({ code: 'custom', message: (e as Error).message }); return z.NEVER; }
 });
+
+/** Adres IP albo CIDR (IPv4/IPv6) – jeden wpis listy TRUST_PROXY / CLIENT_IP_HEADER_FROM. */
+function isIpOrCidr(item: string): boolean {
+  const m = /^([^/]+)(?:\/(\d{1,3}))?$/.exec(item);
+  const ver = m ? isIP(m[1]!) : 0;
+  return !!m && ver !== 0 && (m[2] === undefined || Number(m[2]) <= (ver === 4 ? 32 : 128));
+}
+
+/**
+ * CLIENT_IP_HEADER + CLIENT_IP_HEADER_FROM: adres klienta z nagłówka krawędzi, np. `cf-connecting-ip` w układzie Cloudflare → Traefik → API
+ * (deploy/TRAEFIK-ONLY-QNAP.md). Traefik bez wtyczek nie przepisze tego nagłówka do X-Forwarded-For, a dopisuje do XFF adres krawędzi Cloudflare,
+ * więc samo TRUST_PROXY dałoby `req.ip` = adres Cloudflare (wspólny licznik limitu dla wszystkich klientów tej krawędzi).
+ * Nagłówek liczy się tylko od bezpośredniego rozmówcy z listy FROM (sieć Traefika) i tylko z jednym poprawnym adresem (src/api/client-ip.ts).
+ * FROM to osobna lista, a nie TRUST_PROXY: nginx `web` przekazuje nagłówki klienta bez zmian, więc ufanie mu w tym nagłówku pozwoliłoby podać dowolny adres.
+ * Obie zmienne razem albo żadna; puste (domyślnie) = wyłączone, `req.ip` jak dotąd.
+ */
+export interface ClientIpHeaderConfig { header: string; from: string[] }
+export function parseClientIpHeader(header: string | undefined, from: string | undefined): ClientIpHeaderConfig | null {
+  const name = (header ?? '').trim().toLowerCase();
+  const list = (from ?? '').trim();
+  if (name === '' && list === '') return null;
+  if (name === '' || list === '') {
+    throw new Error('CLIENT_IP_HEADER and CLIENT_IP_HEADER_FROM must be set together (header name + comma-separated IP/CIDR list of the proxies allowed to send it) or both left empty');
+  }
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) throw new Error(`CLIENT_IP_HEADER must be an HTTP header name such as cf-connecting-ip (got "${name}")`);
+  if (name === 'x-forwarded-for') throw new Error('CLIENT_IP_HEADER cannot be x-forwarded-for (that header is governed by TRUST_PROXY)');
+  const items = list.split(',').map((x) => x.trim());
+  for (const item of items) {
+    if (!isIpOrCidr(item)) throw new Error(`CLIENT_IP_HEADER_FROM must be a comma-separated IP/CIDR list (invalid entry: "${item}")`);
+  }
+  return { header: name, from: items };
+}
 
 /** Jeden adres. Puste = alarm wyłączony (bez błędu startu). Więcej niż jeden adres albo śmieci = błąd startu. */
 function optionalAlertEmail(name: string) {
@@ -334,6 +361,10 @@ const schema = z.object({
   DOCKER_HOST_URL: z.string().default('http://docker-socket-proxy:2375'),
   MONGO_ADMIN_URI: z.string().default('mongodb://mongo-saas:27017'),
   MONGO_INTERNAL_HOST: z.string().default('mongo-saas:27017'),
+  // Skąd orchestrator wie o nowych odczytach: poll (domyślnie) = odpytywanie Nightscoutów przez HTTP w pętli care; changestream = change streams Mongo
+  // na MONGO_ADMIN_URI (wymaga replica set: ops/mongo/REPLSET-QNAP.md) + kontrolne odpytywanie. FAIL-SAFE jak kanały opcjonalne (Q14): inna wartość = ostrzeżenie
+  // w logu i poll, Mongo bez replica set = ostrzeżenie i poll do czasu, aż strumień ruszy – nigdy błąd startu (resolveGlucoseSource, services/glucose-stream.ts).
+  GLUCOSE_SOURCE: z.string().optional(),
   TRAEFIK_CERT_RESOLVER: z.string().default('cf'),
   // Routing do instancji: labels = etykiety traefik.* na kontenerze (provider docker; Traefik czyta ENV kontenerów), file = orchestrator zapisuje pliki dynamicznej konfiguracji
   // Traefika (provider file; kontenery bez etykiet traefik.*, Traefik bez dostępu do Dockera). Tryb testowy/QNAP: file.
@@ -388,6 +419,9 @@ const schema = z.object({
   RATE_LIMIT_ACCOUNT_WINDOW: z.string().default('15 minutes'),
   // Zaufane proxy dla X-Forwarded-For (patrz parseTrustProxy). Domyślnie false = XFF ignorowany (limit nie do obejścia fałszywym nagłówkiem).
   TRUST_PROXY: trustProxy,
+  // Adres klienta z nagłówka zaufanej krawędzi (np. cf-connecting-ip za Traefikiem) – tylko od adresów z CLIENT_IP_HEADER_FROM; patrz parseClientIpHeader.
+  CLIENT_IP_HEADER: z.string().optional(),
+  CLIENT_IP_HEADER_FROM: z.string().optional(),
   // Poziom logów pino (API): fatal | error | warn | info | debug | trace | silent.
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   // ---- Budowanie APK AAPS (funkcja „Aplikacja AAPS”, patrz docs/AAPS-BUILDER.md) ----
@@ -541,6 +575,8 @@ export type AppConfig = {
   dockerHostUrl: string;
   mongoAdminUri: string;
   mongoInternalHost: string;
+  /** GLUCOSE_SOURCE po walidacji (błędna wartość = poll) */
+  glucoseSource: GlucoseSource;
   traefikCertResolver: string;
   s3: { endpoint: string; region: string; bucket: string; accessKeyId: string; secretAccessKey: string };
   backupPassphrase: string;
@@ -561,6 +597,8 @@ export type AppConfig = {
   };
   /** Zaufane proxy (X-Forwarded-For); domyślnie false. */
   trustProxy: TrustProxy;
+  /** Adres klienta z nagłówka krawędzi (CLIENT_IP_HEADER od CLIENT_IP_HEADER_FROM); domyślnie null = wyłączone. */
+  clientIpHeader: ClientIpHeaderConfig | null;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
   aaps: AapsConfig;
 };
@@ -676,6 +714,16 @@ export function resolveChannels(e: ChannelEnv, appBase: string): {
   return { push, sms, publicApiUrl, issues, apiUrlInvalid };
 }
 
+export type GlucoseSource = 'poll' | 'changestream';
+
+/** GLUCOSE_SOURCE: puste = poll; poll | changestream (bez względu na wielkość liter); inna wartość = poll z `rejected` (ostrzeżenie w logu, start trwa) */
+export function resolveGlucoseSource(raw: string | undefined): { source: GlucoseSource; rejected?: string } {
+  const v = (raw ?? '').trim().toLowerCase();
+  if (v === '' || v === 'poll') return { source: 'poll' };
+  if (v === 'changestream') return { source: 'changestream' };
+  return { source: 'poll', rejected: (raw ?? '').trim().slice(0, 40) };
+}
+
 export function loadConfig(
   env: Record<string, string | undefined> = process.env,
   warn?: (obj: unknown, msg?: string) => void,
@@ -695,6 +743,13 @@ export function loadConfig(
   // niepełna albo błędna konfiguracja kanału opcjonalnego: błąd w logu (SAME NAZWY zmiennych), start trwa, kanał jest niedostępny
   for (const [channel, issue] of Object.entries(channels.issues)) {
     (error ?? createConsoleLogger().error)({ channel, problem: issue.problem, variables: issue.variables }, `optional channel ${channel} is disabled: incomplete or invalid server configuration (the server keeps running)`);
+  }
+  const glucoseSource = resolveGlucoseSource(e.GLUCOSE_SOURCE);
+  if (glucoseSource.rejected !== undefined) {
+    (warn ?? createConsoleLogger().warn)(
+      { field: 'GLUCOSE_SOURCE', rejected: glucoseSource.rejected, fallback: 'poll', allowed: ['poll', 'changestream'] },
+      'GLUCOSE_SOURCE ignored: unknown value, the orchestrator polls Nightscout (poll)',
+    );
   }
   if (channels.apiUrlInvalid && !channels.issues.sms) {
     (error ?? createConsoleLogger().error)({ variables: ['PUBLIC_API_URL'], problem: 'invalid', fallback: 'APP_URL' }, 'PUBLIC_API_URL ignored: it must start with http:// or https:// (APP_URL is used)');
@@ -781,6 +836,7 @@ export function loadConfig(
     dockerHostUrl: e.DOCKER_HOST_URL,
     mongoAdminUri: e.MONGO_ADMIN_URI,
     mongoInternalHost: e.MONGO_INTERNAL_HOST,
+    glucoseSource: glucoseSource.source,
     traefikCertResolver: e.TRAEFIK_CERT_RESOLVER,
     s3: {
       endpoint: e.S3_ENDPOINT,
@@ -807,6 +863,7 @@ export function loadConfig(
       loginAccountMax: e.RATE_LIMIT_LOGIN_ACCOUNT_MAX, magicLinkAccountMax: e.RATE_LIMIT_MAGIC_LINK_ACCOUNT_MAX, accountWindow: e.RATE_LIMIT_ACCOUNT_WINDOW,
     },
     trustProxy: e.TRUST_PROXY,
+    clientIpHeader: parseClientIpHeader(e.CLIENT_IP_HEADER, e.CLIENT_IP_HEADER_FROM),
     logLevel: e.LOG_LEVEL,
     aaps: {
       enabled: e.AAPS_BUILDER_ENABLED,

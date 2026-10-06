@@ -24,11 +24,13 @@ export async function reconcileInstance(ctx: Ctx, instanceId: string): Promise<'
     await unpublishRoute(ctx, row.subdomain); // zawieszona instancja: adres przestaje odpowiadać (404), dane zostają
     await ctx.runtime.stop(name);
     await ctx.db.query(`UPDATE instances SET status='stopped', health_ok=false, updated_at=$2 WHERE id=$1`, [instanceId, now]);
+    ctx.glucoseFeed?.instancesChanged(); // change streams: mapa baz działających instancji
     return 'stopped';
   }
   await ctx.runtime.start(name);
   await publishRoute(ctx, row.subdomain);
   await ctx.db.query(`UPDATE instances SET status='running', updated_at=$2 WHERE id=$1`, [instanceId, now]);
+  ctx.glucoseFeed?.instancesChanged();
   return 'started';
 }
 

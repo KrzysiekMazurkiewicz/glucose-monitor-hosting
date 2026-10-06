@@ -14,7 +14,7 @@ import { accountPrefsOf } from '../i18n/locale-prefs.js';
 import { validateSubdomain } from '../domain/subdomain.js';
 import { PaymentProviderError, type BillingMode, type PaymentMethod } from '../ports.js';
 import { capacitySnapshot } from '../orchestrator/capacity.js';
-import { countryForCheckout } from './account-country.js';
+import { countryForCheckout, regionForNewPerson, regionNotOpen } from './account-country.js';
 import { audit } from './audit.js';
 import { ProblemError, problemType } from './errors.js';
 import { applyEvent, lockSub, type SubRow } from './subscriptions.js';
@@ -201,7 +201,7 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
     const all = (await tx.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at FOR UPDATE`, [accountId])).rows as SubRow[];
     if (all.some((x) => suspensionReasonOf(x) === 'admin')) throw suspendedByAdminProblem(ctx.config.errorTypeBaseUrl);
     // kraj konta: konto bez kraju dostaje ten z zamówienia; kraj z regionu, który jeszcze nie przyjmuje osób, to 409 `region_not_open` (przed jakimkolwiek zapisem)
-    await countryForCheckout(ctx, tx, accountId, input.country);
+    const country = await countryForCheckout(ctx, tx, accountId, input.country);
     // niezapłacona instancja (zaległość / zawieszenie / retencja) – najpierw ją uregulować, dopiero potem kolejna
     if (all.some((x) => ['past_due', 'suspended'].includes(x.status) || (x.status === 'scheduled_deletion' && x.deletion_reason === 'retention')))
       throw new ProblemError(409, 'outstanding_payment', 'Settle the unpaid Nightscout instance first');
@@ -211,6 +211,9 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
     if (!live && held >= ctx.config.maxInstancesPerAccount)
       throw new ProblemError(409, 'instance_limit_reached', `This account already has ${held} Nightscout instance(s) – the limit is ${ctx.config.maxInstancesPerAccount}`, { limit: ctx.config.maxInstancesPerAccount, current: held });
     if (!live && cap.free <= 0) throw new ProblemError(409, 'capacity_full', 'No free slots – join the waitlist', { waitlist: '/v1/waitlist' });
+    // region danych nowej osoby: region kraju zamówienia, zapisany jawnie (nie DEFAULT kolumny); host tego procesu musi być serwerem tego regionu,
+    // inaczej 409 `region_not_open` przed zapisem. Porzucony checkout (live) ma już swoją instancję i swój region.
+    const region = live ? null : await regionForNewPerson(ctx, tx, country);
     try {
       if (live) {
         const inst = (await tx.query('SELECT id FROM instances WHERE subscription_id=$1', [live.id])).rows[0];
@@ -236,9 +239,9 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
       await materializePlanFeatures(tx, s.id, plan.featureKeys, now);
       const iid = randomUUID();
       await tx.query(
-        `INSERT INTO instances(id, account_id, subscription_id, subdomain, canonical_host, status, api_secret_enc, settings, mem_limit_mb, host_id, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,$5,'requested',$6,$7,$8,$9,$10,$10)`,
-        [iid, accountId, s.id, sd.name, instanceHost(ctx.config, sd.name), ctx.secretBox.encrypt(input.apiSecret, `instances.api_secret:${iid}`), JSON.stringify(settings), ctx.config.capacity.instanceMemLimitMb, ctx.config.hostId, now],
+        `INSERT INTO instances(id, account_id, subscription_id, subdomain, canonical_host, status, api_secret_enc, settings, mem_limit_mb, host_id, data_region, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,'requested',$6,$7,$8,$9,$10,$11,$11)`,
+        [iid, accountId, s.id, sd.name, instanceHost(ctx.config, sd.name), ctx.secretBox.encrypt(input.apiSecret, `instances.api_secret:${iid}`), JSON.stringify(settings), ctx.config.capacity.instanceMemLimitMb, ctx.config.hostId, region, now],
       );
       await audit(tx, now, { actorType: 'customer', actorId: accountId, action: 'checkout.created', entityType: 'subscription', entityId: s.id, meta: { planId: plan.publicId, catalogId: plan.catalogId, planVersion: plan.planVersion, method: input.method, billingMode: mode } });
       await auditAlarmsDisabled(tx, now, accountId, iid, input.instanceSettings);
@@ -246,6 +249,8 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
       return { sub: s, instanceId: iid, freshPromo };
     } catch (e: any) {
       if (e.code === '23505' && String(e.constraint).includes('subdomain')) throw new ProblemError(409, 'subdomain_taken', 'Subdomain is already taken');
+      // FK regionu instancji (host + region → servers, region → regions): druga linia obrony za blokadą w regionForNewPerson, 409 zamiast 500
+      if (region && e.code === '23503' && /^instances_(host|data)_region_fk$/.test(String(e.constraint))) throw regionNotOpen(country, region);
       throw e;
     }
   });

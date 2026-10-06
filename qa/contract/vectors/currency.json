@@ -1,0 +1,30 @@
+{
+  "$comment": [
+    "Country -> the currency the storefront suggests (no GBP until P2). The app and the backend share this rule, so that the price block, the order wizard and the API hint cannot drift apart.",
+    "byCurrency: every country of the shared list (ISO 3166-1 alpha-2 plus XK, app/src/lib/countries.ts = backend/src/domain/country.ts) under exactly one currency.",
+    "The app checks it on currencyForCountry (app/src/features/landing/currencyVectors.test.ts); the backend on suggestCurrency with the country as CF-IPCountry (backend/test/unit/currency-vectors.test.ts).",
+    "marketKeys: the two catch-alls of the app picker (EU = somewhere in the EU, OTHER = a country the list does not name); app only, the backend takes no such key.",
+    "Written from what both sides did on 5 Oct 2026 (they agreed on every country). A change of the rule changes this file and both sides in one PR."
+  ],
+  "byCurrency": {
+    "PLN": ["PL"],
+    "EUR": [
+      "AD", "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "ES", "FI", "FR", "GR", "HR", "HU", "IE", "IT", "LT", "LU", "LV",
+      "MC", "ME", "MT", "NL", "PT", "RO", "SE", "SI", "SK", "SM", "VA", "XK"
+    ],
+    "USD": [
+      "AE", "AF", "AG", "AI", "AL", "AM", "AO", "AQ", "AR", "AS", "AU", "AW", "AX", "AZ", "BA", "BB", "BD", "BF", "BH", "BI",
+      "BJ", "BL", "BM", "BN", "BO", "BQ", "BR", "BS", "BT", "BV", "BW", "BY", "BZ", "CA", "CC", "CD", "CF", "CG", "CH", "CI",
+      "CK", "CL", "CM", "CN", "CO", "CR", "CU", "CV", "CW", "CX", "DJ", "DM", "DO", "DZ", "EC", "EG", "EH", "ER", "ET", "FJ",
+      "FK", "FM", "FO", "GA", "GB", "GD", "GE", "GF", "GG", "GH", "GI", "GL", "GM", "GN", "GP", "GQ", "GS", "GT", "GU", "GW",
+      "GY", "HK", "HM", "HN", "HT", "ID", "IL", "IM", "IN", "IO", "IQ", "IR", "IS", "JE", "JM", "JO", "JP", "KE", "KG", "KH",
+      "KI", "KM", "KN", "KP", "KR", "KW", "KY", "KZ", "LA", "LB", "LC", "LI", "LK", "LR", "LS", "LY", "MA", "MD", "MF", "MG",
+      "MH", "MK", "ML", "MM", "MN", "MO", "MP", "MQ", "MR", "MS", "MU", "MV", "MW", "MX", "MY", "MZ", "NA", "NC", "NE", "NF",
+      "NG", "NI", "NO", "NP", "NR", "NU", "NZ", "OM", "PA", "PE", "PF", "PG", "PH", "PK", "PM", "PN", "PR", "PS", "PW", "PY",
+      "QA", "RE", "RS", "RU", "RW", "SA", "SB", "SC", "SD", "SG", "SH", "SJ", "SL", "SN", "SO", "SR", "SS", "ST", "SV", "SX",
+      "SY", "SZ", "TC", "TD", "TF", "TG", "TH", "TJ", "TK", "TL", "TM", "TN", "TO", "TR", "TT", "TV", "TW", "TZ", "UA", "UG",
+      "UM", "US", "UY", "UZ", "VC", "VE", "VG", "VI", "VN", "VU", "WF", "WS", "YE", "YT", "ZA", "ZM", "ZW"
+    ]
+  },
+  "marketKeys": { "EU": "EUR", "OTHER": "USD" }
+}

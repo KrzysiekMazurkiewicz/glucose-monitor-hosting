@@ -1,9 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import { COUNTRY_CODES, normalizeCountry as isoCountry } from '@/lib/countries';
 import { MMOL_TO_MGDL } from '@/lib/instanceSettings';
-import { MGDL_PER_MMOL, addressMarket, currencyForCountry, exampleGlucose, exampleGlucoseWithUnit, marketFor, normalizeMarketKey, resolveCountry } from './market';
+import { MGDL_PER_MMOL, addressMarket, currencyForCountry, exampleGlucose, exampleGlucoseWithUnit, isEuropeanUnion, marketFor, normalizeMarketKey, resolveCountry } from './market';
 
 describe('market model of the landing page (P1)', () => {
+  it('EU members are the 27 member states: every one is an EU market of the currency rule, and the euro users outside the EU are not members', () => {
+    const members = COUNTRY_CODES.filter((cc) => isEuropeanUnion(cc));
+    expect(members).toHaveLength(27);
+    for (const cc of members) expect(currencyForCountry(cc), cc).toBe(cc === 'PL' ? 'PLN' : 'EUR');
+    for (const cc of ['AD', 'MC', 'SM', 'VA', 'ME', 'XK']) {
+      expect(isEuropeanUnion(cc), cc).toBe(false);
+      expect(currencyForCountry(cc), cc).toBe('EUR'); // the currency stays as it was
+    }
+    for (const cc of ['NO', 'IS', 'LI', 'CH', 'GB', 'UA', 'EU', 'OTHER']) expect(isEuropeanUnion(cc), cc).toBe(false);
+  });
+  it('the EU tax line is for the EU, the euro users outside it and the rest of the EEA – and for no other country', () => {
+    const members = COUNTRY_CODES.filter((cc) => isEuropeanUnion(cc));
+    const eu = COUNTRY_CODES.filter((cc) => marketFor(cc).taxRule === 'eu');
+    expect([...eu].sort()).toEqual([...members, 'AD', 'MC', 'SM', 'VA', 'ME', 'XK', 'NO', 'IS', 'LI'].sort());
+    expect(marketFor('EU').taxRule).toBe('eu');
+  });
   it('Poland: mg/dL, PLN, Telegram example, school pack, VAT included, EU disclaimer, Libre first', () => {
     const m = marketFor('PL');
     expect(m).toMatchObject({ country: 'PL', region: 'eu-central', units: 'mg/dl', currency: 'PLN', channel: 'telegram', schoolDoc: 'pl', taxRule: 'eu', disclaimer: 'eu' });

@@ -1,4 +1,5 @@
 import type { GlucoseDirection, GlucoseItemDto } from '@/api/types';
+import { MGDL_PER_MMOL } from '@/api/medsRules';
 import { fill, type LiveText } from './text';
 
 /*
@@ -26,7 +27,8 @@ export const ARROW: Record<NonNullable<GlucoseDirection>, string> = {
   DoubleDown: '⇊',
 };
 
-export const MMOL = 18.016;
+/** mg/dL per mmol/L of these screens (api/medsRules says why it is not the Nightscout constant yet) */
+export const MMOL = MGDL_PER_MMOL;
 
 /** mg/dL → y in the 600×200 viewBox */
 export const yOf = (v: number) => 200 - ((Math.max(40, Math.min(300, v)) - 40) / 260) * 200;
@@ -65,6 +67,19 @@ export function deltaPer5(g: Pick<GlucoseItemDto, 'readings'>): number | null {
     return ((last[1] - r[i]![1]) * MIN5) / dt;
   }
   return null;
+}
+
+/**
+ * "X ago" of the last reading in a screen's own words (`{n}` = whole minutes, hours under 48 h, then days; "just now" under a minute; '' without
+ * a time): Źródła danych and Pierwsze kroki say it the same way. Not `ago()` below, whose Intl wording differs ("this minute", "3 hr. ago").
+ */
+export function agoText(iso: string | null, now: number, words: { now: string; min: string; h: string; d: string }): string {
+  if (!iso) return '';
+  const m = Math.max(0, Math.round((now - Date.parse(iso)) / 60_000));
+  if (m < 1) return words.now;
+  if (m < 60) return fill(words.min, { n: m });
+  if (m < 48 * 60) return fill(words.h, { n: Math.round(m / 60) });
+  return fill(words.d, { n: Math.round(m / 1440) });
 }
 
 /** relative time ("2 min ago", "3 hours ago") */

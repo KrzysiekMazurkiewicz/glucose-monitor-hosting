@@ -5,11 +5,19 @@ import { createHandlers } from './handlers.js';
 import { createLoops, loopSettingsFromEnv, startHealthServer } from './loops.js';
 import { runBackups, MongodumpDumper } from '../backup/service.js';
 import { ensureLocalServer } from '../services/server-registry.js';
+import { applyGlucoseChange } from '../services/glucose.js';
+import { createGlucoseStream } from '../services/glucose-stream.js';
 
 const { ctx, config, redis } = buildFromEnv('orchestrator');
 const settings = loopSettingsFromEnv();
 await migrate(ctx.db);
 await ensureLocalServer(ctx);
+// GLUCOSE_SOURCE=changestream: zdarzenia z Mongo zamiast odpytywania co tick; bez replica set – ostrzeżenie i odpytywanie (nie błąd startu)
+const glucoseStream = createGlucoseStream(ctx, (c) => applyGlucoseChange(ctx, c));
+if (glucoseStream) {
+  ctx.glucoseFeed = glucoseStream;
+  glucoseStream.start();
+}
 const worker = startWorker(redis as any, createHandlers(ctx), Number(process.env.WORKER_CONCURRENCY ?? 4));
 worker.on('failed', (job, err) => ctx.log.error({ job: job?.name, attempt: job?.attemptsMade, err: err.message }, 'job failed'));
 
@@ -31,7 +39,7 @@ const backupTimer = setInterval(async () => {
 
 console.log(JSON.stringify({
   level: 'info', msg: 'orchestrator started', hostId: config.hostId, loops: loops.map((l) => ({ loop: l.name, intervalMs: l.state.intervalMs })),
-  healthPort: settings.healthPort || null, healthHost: settings.healthPort ? settings.healthHost : null,
+  healthPort: settings.healthPort || null, healthHost: settings.healthPort ? settings.healthHost : null, glucoseSource: glucoseStream ? 'changestream' : 'poll',
 }));
 
 let stopping = false;
@@ -42,6 +50,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     stop.abort();
     clearInterval(backupTimer);
     await Promise.all(loops.map((l) => l.stop()));
+    await glucoseStream?.stop();
     health?.close();
     await worker.close();
     await ctx.db.end();

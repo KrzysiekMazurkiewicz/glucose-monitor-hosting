@@ -74,7 +74,7 @@ function kindsFor(ctx: Ctx, r: { rule: string; telegram: boolean; email: boolean
 const MIN = 60_000;
 const DAY = 86_400_000;
 const FRESH_MS = 15 * MIN;
-const HIGH_FOR_MS = 30 * MIN;
+export const HIGH_FOR_MS = 30 * MIN;
 const LINK_TTL_MS = 60 * MIN;
 const TEST_GAP_MS = 60_000;
 const HISTORY_LIMIT = 40;
@@ -85,7 +85,11 @@ export interface Quiet { enabled: boolean; start: number; end: number; muteLow: 
 // ------------------------------------------------------------------------------------------------ ocena reguł (czysta)
 
 export type Verdict = { state: 'on'; value: number | null; key?: string } | { state: 'off' } | { state: 'hold' };
-export interface EvalInput { readings: Reading[]; loop: LoopState | null; device: DeviceState | null; sensorLifeDays: number }
+export interface EvalInput {
+  readings: Reading[]; loop: LoopState | null; device: DeviceState | null; sensorLifeDays: number;
+  /** czas ostatniego odczytu z archiwum (glucose_readings, 90 dni), gdy migawka (24 h) nie ma żadnego – tylko dla `no_data` */
+  lastReadingAt?: number | null;
+}
 
 /**
  * Stan reguły teraz: `on` (warunek spełniony), `off` (minął – epizod się kończy) albo `hold` (strefa histerezy lub
@@ -96,8 +100,11 @@ export function evaluateRule(rule: AlertRule, threshold: number, x: EvalInput, n
   const fresh = !!last && now - last[0] <= FRESH_MS;
   switch (rule) {
     case 'no_data': {
-      if (!last) return { state: 'off' }; // nigdy nie było odczytu – to sprawa Źródeł danych, nie alarmu
-      const age = Math.floor((now - last[0]) / MIN);
+      // po dobie ciszy migawka (okno 24 h) jest pusta, ale sensor nadal milczy: wiek liczony od ostatniego odczytu z archiwum, inaczej epizod
+      // kończył się fałszywym „koniec alarmu: odczyty znowu płyną”
+      const lastAt = last?.[0] ?? x.lastReadingAt ?? null;
+      if (lastAt === null) return { state: 'off' }; // nigdy nie było odczytu – to sprawa Źródeł danych, nie alarmu
+      const age = Math.floor((now - lastAt) / MIN);
       return age >= threshold ? { state: 'on', value: age } : { state: 'off' };
     }
     case 'urgent_low':
@@ -706,7 +713,10 @@ export async function evaluateAlerts(ctx: Ctx): Promise<{ queued: number }> {
     const states = (await ctx.db.query('SELECT * FROM alert_state WHERE instance_id=$1', [r.instance_id])).rows as StateRow[];
     const lc = localClock(tzOf(r.settings, r.account_tz))(nowMs);
     const quietNow = inQuiet(quiet, lc.hour * 60 + lc.minute);
-    const input: EvalInput = { readings: r.data?.readings ?? [], loop: r.data?.loop ?? null, device: r.data?.device ?? null, sensorLifeDays: r.sensor_life ?? 10 };
+    const readings = r.data?.readings ?? [];
+    // pusta migawka (np. doba bez odczytów): ostatni odczyt z archiwum, żeby „brak danych” trwał dalej (zapytanie tylko w tym przypadku, po kluczu głównym)
+    const lastReadingAt = readings.length ? null : (((await ctx.db.query('SELECT max(at) AS at FROM glucose_readings WHERE instance_id=$1', [r.instance_id])).rows[0]?.at as Date | null | undefined)?.getTime() ?? null);
+    const input: EvalInput = { readings, loop: r.data?.loop ?? null, device: r.data?.device ?? null, sensorLifeDays: r.sensor_life ?? 10, lastReadingAt };
     for (const rule of rules) {
       const st = states.find((s) => s.rule === rule.rule);
       if (!rule.enabled) {

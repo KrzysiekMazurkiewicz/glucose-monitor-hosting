@@ -6,12 +6,12 @@ import { Banner } from '@/components/Banner';
 import { buttonVariants } from '@/components/ui/button';
 import { config } from '@/config';
 import { legalReview } from '@/features/landing/legalReview';
-import { SELECTABLE_COUNTRIES, currencyForCountry, type Market } from '@/features/landing/market';
-import { useCapacity } from '@/features/landing/useCapacity';
+import { SELECTABLE_COUNTRIES, currencyForCountry, isEuropeanUnion, type Market } from '@/features/landing/market';
 import { PricingBoardView } from '@/features/plans/PlanCards';
 import { initialCurrency } from '@/features/plans/offer';
 import { useWizard } from '@/features/wizard/WizardContext';
 import type { AsyncState } from '@/lib/async';
+import { countryName } from '@/lib/countries';
 import { tl } from '@/lib/i18nHelpers';
 import { cn } from '@/lib/utils';
 import type { useCachedPlans } from './plansCache';
@@ -30,13 +30,16 @@ export function boardState(catalog: Catalog): AsyncState<PlansCatalogDto> & { re
 /**
  * Price block of the landing page (P1 §5): prices from the 5-minute cache, the last known prices when the API fails,
  * the tax line of the visitor's market, "test prices" only until LAUNCHED, and a country picker that also sets the currency.
+ * Until the visitor picks a currency the prices are in the currency of the market the page shows (`market.currency`), not in the
+ * API's guess from the IP (`suggestedCurrency`, which the order wizard keeps using): /pl read from a German IP is in PLN, like its VAT line.
+ * `full`: the beta seats are taken (the landing page's own `useCapacity`, so the page asks GET /v1/status once for both).
  */
-export function PricingSection({ catalog, market, chosen, onCountry }: { catalog: Catalog; market: Market; chosen: boolean; onCountry: (cc: string | null) => void }) {
-  const { t } = useTranslation();
-  const { full } = useCapacity();
+export function PricingSection({ catalog, market, chosen, onCountry, full }: { catalog: Catalog; market: Market; chosen: boolean; onCountry: (cc: string | null) => void; full: boolean }) {
+  const { t, i18n } = useTranslation();
   const { draft, update } = useWizard();
   const stale = catalog.result && (catalog.result.source === 'stale' || catalog.result.source === 'bundled');
-  const selectValue = (SELECTABLE_COUNTRIES as readonly string[]).includes(market.country) ? market.country : 'OTHER';
+  // a country the list does not name: 'EU' for a member state of the EU (its currency is EUR), 'OTHER' for the rest (euro users outside the EU included)
+  const selectValue = (SELECTABLE_COUNTRIES as readonly string[]).includes(market.country) ? market.country : isEuropeanUnion(market.country) ? 'EU' : 'OTHER';
   return (
     <>
       <div className="mb-6 flex flex-wrap items-center justify-center gap-3">
@@ -57,7 +60,8 @@ export function PricingSection({ catalog, market, chosen, onCountry }: { catalog
           }}
           className="min-h-[44px] rounded-[10px] border border-input-border bg-surface px-3 text-[0.95rem] font-semibold text-foreground"
         >
-          {SELECTABLE_COUNTRIES.map((cc) => <option key={cc} value={cc}>{tl(t, `cty_${cc}`)}</option>)}
+          {/* a country by the browser's own name for it, in the language of the page (as in the order form); the two catch-alls are our words */}
+          {SELECTABLE_COUNTRIES.map((cc) => <option key={cc} value={cc}>{cc === 'EU' || cc === 'OTHER' ? tl(t, `cty_${cc}`) : countryName(cc, i18n.language)}</option>)}
         </select>
       </div>
       {stale ? (
@@ -71,7 +75,7 @@ export function PricingSection({ catalog, market, chosen, onCountry }: { catalog
           </p>
         </Banner>
       ) : null}
-      <PricingBoardView plans={boardState(catalog)} full={full} />
+      <PricingBoardView plans={boardState(catalog)} full={full} currency={market.currency} />
       <Banner tone="info" role="note" title={t('beta_title')} className="mx-auto mt-7 max-w-[820px]">
         <p>
           {t('beta_pricing')} <Link to="/status">{t('nav_status')}</Link>

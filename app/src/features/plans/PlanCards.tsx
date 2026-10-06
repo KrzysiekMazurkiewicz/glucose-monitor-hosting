@@ -17,10 +17,13 @@ import { isScreenFeatureKey, navKeyFromFeature } from '@/features/entitlements/s
 import { currenciesOf, featureLabel, PANEL_FEATURES, featureRows, findPlan, initialCurrency, plusForSale, priceOf, unpurchasablePrice, yearSaving, type PlanOffer } from './offer';
 import { usePlans } from './usePlans';
 
-/** Apply the catalogue's `suggestedCurrency` to the order draft until the customer picks a currency. */
-export function useApplySuggestedCurrency(catalog: PlansCatalogDto | undefined) {
+/**
+ * Apply a suggested currency to the order draft until the customer picks one: `preferred` when the caller knows better (the landing page:
+ * the currency of the visitor's market), else the catalogue's `suggestedCurrency` (the API's hint from the IP, the order wizard).
+ */
+export function useApplySuggestedCurrency(catalog: PlansCatalogDto | undefined, preferred?: Currency) {
   const { draft, update } = useWizard();
-  const suggested = catalog?.suggestedCurrency;
+  const suggested = preferred ?? catalog?.suggestedCurrency;
   const items = catalog?.items;
   const period = draft.plan === 'plus' ? 'year' : draft.period;
   useEffect(() => {
@@ -288,23 +291,20 @@ function Included({ on, yes, no }: { on: boolean; yes: string; no: string }) {
   );
 }
 
-export function PricingBoard({ full }: { full?: boolean }) {
-  // the view applies suggestedCurrency itself, so plain usePlans() here (no double effect)
-  const plans = usePlans();
-  return <PricingBoardView plans={plans} full={full} />;
-}
-
-/** the public price block over any catalogue state – live (usePlans) or cached (features/pricing/plansCache) */
-export function PricingBoardView({ plans, full }: { plans: AsyncState<PlansCatalogDto> & { reload: () => void }; full?: boolean }) {
+/**
+ * the public price block over any catalogue state – live (usePlans) or cached (features/pricing/plansCache);
+ * `currency`: the currency to suggest instead of the catalogue's (the landing page passes its market's)
+ */
+export function PricingBoardView({ plans, full, currency }: { plans: AsyncState<PlansCatalogDto> & { reload: () => void }; full?: boolean; currency?: Currency }) {
   const { t } = useTranslation();
   const { draft, update } = useWizard();
-  useApplySuggestedCurrency(plans.data);
+  useApplySuggestedCurrency(plans.data, currency);
   const items = plans.data?.items;
   const save = yearSaving(items, draft.currency);
   const currencies = currenciesOf(items);
   return (
     <div id="pricing-box">
-      <PeriodBar save={save} currencies={currencies.length ? currencies : ['EUR']} suggested={plans.data?.suggestedCurrency} />
+      <PeriodBar save={save} currencies={currencies.length ? currencies : ['EUR']} suggested={plans.data ? (currency ?? plans.data.suggestedCurrency) : undefined} />
       {plans.status === 'error' ? <ProblemAlert problem={plans.error} onRetry={plans.reload} /> : null}
       {plans.status === 'loading' && !plans.data ? (
         <div className="grid gap-5 md:grid-cols-3" aria-busy="true">
@@ -318,7 +318,8 @@ export function PricingBoardView({ plans, full }: { plans: AsyncState<PlansCatal
           period={draft.period}
           currency={draft.currency}
           mode="marketing"
-          onSelect={(tier) => update({ plan: tier, ...(tier === 'plus' ? { period: 'year' as const } : {}) })}
+          // a card shown in the given currency keeps it: the wizard it opens must not swap in the API's suggestion for the price the visitor clicked
+          onSelect={(tier) => update({ plan: tier, ...(currency ? { currencyTouched: true } : {}), ...(tier === 'plus' ? { period: 'year' as const } : {}) })}
           onPeriod={(period) => update({ period })}
           orderTo={full ? '/waitlist' : '/order/1'}
         />

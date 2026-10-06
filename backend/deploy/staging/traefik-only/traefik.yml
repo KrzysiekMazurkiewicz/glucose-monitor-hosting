@@ -1,0 +1,92 @@
+# Traefik – STATIC configuration of the Traefik-only edge: the only proxy on the server (no Nginx Proxy Manager). GlucareHub (Cloudflare → api | web |
+# ns-<sub>, Cloudflare-only) and every other host migrated from NPM (traefik/dynamic/20-npm-migrated.yml, ops/traefik/npm-to-traefik.mjs).
+# Started only by docker-compose.traefik-only.yml (service `edge`); the stack running today (NPM → traefik/traefik.yml) does not read this file.
+# Runbook: ../../TRAEFIK-ONLY-QNAP.md. Smoke test of this file: ../../../ops/traefik/smoke.sh.
+# Only the file provider: Traefik has no access to Docker, so it never sees the environment (API_SECRET, MONGODB_URI) of customer containers.
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+
+entryPoints:
+  # :443. Named `web` on purpose: the orchestrator writes ns-<sub>.yml with `entryPoints: [TRAEFIK_ENTRYPOINT]` and the QNAP runs
+  # TRAEFIK_ENTRYPOINT=web, TRAEFIK_TLS=false. With TLS on the entrypoint those files work here unchanged, and the same files keep working for the
+  # NPM-era Traefik (its `web` is plain :80), so both proxies can run side by side until the router is switched.
+  # No entrypoint-wide middlewares: hosts migrated from NPM must not become Cloudflare-only or get HSTS they did not have. GlucareHub routers carry
+  # their protection themselves (gh-protect: cloudflare-only + HSTS + header hygiene; instances through only-npm / TRAEFIK_ROUTER_MIDDLEWARES).
+  web:
+    address: ":443"
+    http:
+      tls: {}                                     # every router on this entrypoint is HTTPS; certificates: 10-platform.yml, 20-npm-migrated.yml, ACME
+      aliasHeadersStrategy: delete                # drop X_Forwarded_For-style aliases of headers Traefik manages
+    # No forwardedHeaders.trustedIPs – nobody's X-Forwarded-* / X-Real-Ip is trusted, Cloudflare's neither (QA N4 W7): Traefik drops what arrives
+    # and sets X-Real-Ip and X-Forwarded-For to the TCP peer, X-Forwarded-Host/-Proto/-Port itself. That is what NPM sent the hosts migrated from it
+    # (X-Real-IP = $remote_addr): a Cloudflare edge for proxied hosts, the real client for DNS-only hosts and the LAN (Vaultwarden's IP_HEADER,
+    # fail2ban), and nobody can inject a value through Cloudflare. The cost: no client chain in X-Forwarded-For behind Cloudflare.
+    # GlucareHub does not depend on it: the API takes CF-Connecting-IP from this proxy only (CLIENT_IP_HEADER, docker-compose.traefik-only.yml),
+    # and cloudflare-only / ipAllowList match the TCP peer (no ipStrategy), not X-Forwarded-For.
+    transport:
+      respondingTimeouts:
+        # readTimeout limits the WHOLE request including the body (Traefik v3 default 60 s), not the pauses between reads as nginx does
+        # (client_header_timeout / client_body_timeout 60 s, no total limit). Any total limit cuts some upload that works through NPM today: slow
+        # xDrip/AAPS uploads, photo/video libraries, a recording host with client_max_body_size 2g. So none, as in nginx (0 = no limit).
+        # Price (slowloris): a client that sends its request very slowly, or nothing at all, keeps a connection until it closes or TCP keep-alive
+        # finds it dead; nginx would drop it after 60 s of silence. Traefik 3.7 has no per-read or header timeout, and a limit of hours would
+        # not stop such a client either. Bounded by mem_limit of the edge (restart); hosts behind Cloudflare are limited by Cloudflare as well.
+        # Upgraded connections (Nightscout websockets) are not bound by readTimeout anyway (checked with traefik v3.7.13).
+        readTimeout: 0s
+        idleTimeout: 300s                         # keep-alive between requests (Cloudflare reuses origin connections)
+  # :80 – Let's Encrypt HTTP-01 (resolver `le`), hosts that NPM served over plain HTTP, and a catch-all permanent redirect to https for everything
+  # else (router edge-http-to-https, priority 1, in 10-platform.yml). No entrypoint-wide redirect: it would break the plain-HTTP hosts.
+  http:
+    address: ":80"
+    http:
+      aliasHeadersStrategy: delete
+  # Health check only (`traefik healthcheck --ping` in the container); never published.
+  ping:
+    address: ":8082"
+    http:
+      aliasHeadersStrategy: delete
+
+providers:
+  file:
+    # Shared with the orchestrator (TRAEFIK_DYNAMIC_DIR): ns-<sub>.yml written by it, plus cloudflare-ips.yml and 10-platform.yml copied by the runbook.
+    directory: /etc/traefik/dynamic
+    watch: true
+
+# Let's Encrypt. Nothing contacts Let's Encrypt until a router asks for a resolver (by default every certificate is a file from EDGE_CERT_DIR).
+# Account and certificates in /acme/acme.json (volume glucohost-edge-acme, survives restarts and recreation); Traefik renews 30 days before expiry.
+#   le – HTTP-01 on :80 (the router must forward port 80 to the edge; single names only, no wildcards)
+#   cf – DNS-01 at Cloudflare (EDGE_CERT_RESOLVER=cf or --tls …=cf in the converter; token file CF_DNS_API_TOKEN_FILE; wildcards possible)
+# Limits and first issuance: runbook, section 8. Test against the staging CA first by adding `caServer: https://acme-staging-v02.api.letsencrypt.org/directory`.
+certificatesResolvers:
+  le:
+    acme:
+      storage: /acme/acme.json
+      httpChallenge:
+        entryPoint: http
+  cf:
+    acme:
+      storage: /acme/acme.json
+      dnsChallenge:
+        provider: cloudflare
+        resolvers: ["1.1.1.1:53", "8.8.8.8:53"]
+
+# Dashboard and API off. Enabling them (behind basicAuth + ipAllowList, or via an SSH tunnel): runbook, "Dashboard".
+api:
+  dashboard: false
+  insecure: false
+ping:
+  entryPoint: ping
+
+accessLog:
+  format: json
+  fields:
+    defaultMode: keep
+    names:
+      # Paths carry tokens (/s/<token>, /v1/share/<token>, /v1/ice/<token>, Nightscout ?token=…): never logged.
+      RequestPath: drop
+      # ClientAddr = the TCP peer (Cloudflare edge or the visitor; the address ipAllowList checks). ClientHost may come from X-Forwarded-For.
+    headers:
+      defaultMode: drop
+log:
+  level: INFO

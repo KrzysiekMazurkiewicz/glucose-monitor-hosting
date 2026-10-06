@@ -32,7 +32,7 @@ Zgodnie z `openapi.yaml` i `CONTRACT-DIFF.md` §6.6:
 
 | Metoda portu | Backend | Uwagi |
 |---|---|---|
-| `getPlans` | `GET /plans` → `{suggestedCurrency, items}` | jeden moduł (`trial`/`standard`/`plus`); `prices[interval][currency] = {priceMinor, purchasable}`; `suggestedCurrency` to podpowiedź (camelCase jak w openapi). Komórka `purchasable:false` jest w cenniku, ale nie do kupienia. Checkout/upgrade takiej komórki → 422 `price_not_purchasable`. Plus + `month` → 422 `plus_yearly_only`. Front nie interpretuje `CF-IPCountry`. |
+| `getPlans` | `GET /plans` → `{suggestedCurrency, items}` | jeden moduł (`trial`/`standard`/`plus`); `prices[interval][currency] = {priceMinor, purchasable}`; `suggestedCurrency` to podpowiedź (camelCase jak w openapi): stosuje ją kreator zamówienia, a blok cen strony głównej bierze walutę rynku strony (`market.currency`, np. /pl → PLN), dopóki klient sam nie wybierze waluty. Komórka `purchasable:false` jest w cenniku, ale nie do kupienia. Checkout/upgrade takiej komórki → 422 `price_not_purchasable`. Plus + `month` → 422 `plus_yearly_only`. Front nie interpretuje `CF-IPCountry`. |
 | `getStatus` | `GET /status` | pojemność (`capacity{total,taken,free}`); **nie ma `/capacity`** |
 | `getSystemVersion` | `GET /version` | publiczne, bez sesji i bez CSRF. `{version, commit, builtAt, env}`. `version` to semver. `commit` to 7–12 znaków hex albo `unknown`. `builtAt` to ISO 8601 albo `null` (puste `APP_BUILT_AT`). `env` to krótka etykieta `NODE_ENV` albo `unknown`. `Cache-Control: no-store`. Front trzyma odpowiedź w pamięci na czas wizyty (sidebar, ustawienia, stopka) |
 | `getPaymentMethods` | `GET /payment-methods[?currency=EUR]` → `{items:[{method,currencies,recurring,manualRenewal}]}` (publiczne) | **źródło listy metod w kreatorze i `PayDialog`** (§4): `card, blik, paypal, p24, sepa_debit`; `recurring`/`manualRenewal` = tryb odnowienia (dla `?currency=` – dla tej waluty) |
@@ -218,7 +218,7 @@ Backend rozróżnia przyczyny: 401 **`token_expired`** / **`token_used`** / **`i
 | 9 | kolejność walidacji w mocku ≠ backend | zgodna z backendem (§4) |
 | 10 | mock dawał rolę admina przez `/auth/login`; backend: zawsze 401; admin bez 2FA → 403; `/me*` dla admina → 403 | mock jak backend; scenariusz `admin-no-2fa` |
 | 11 | `POST /auth/logout` dla admina → 403 (stary openapi) | **od 2026-10-01 działa dla admina** i unieważnia wszystkie tokeny (`token_version`); adapter już nie połyka 403, tylko 401; UI admina wywołuje logout (§1) |
-| 12 | stała mmol→mg/dL: front 18.016, backend 18.01559 | ujednolicone |
+| 12 | stała mmol→mg/dL: front 18.016, backend 18.01559 | kreator i strona główna: `MMOL_TO_MGDL` = 18.01559; ekrany panelu (`live/model.ts` `MMOL`, `medsRules.ts`) i CSV atrapy nadal 18.016 (jedna definicja: `MGDL_PER_MMOL` w `api/medsRules.ts`), bo zmiana przesuwa część wartości (np. 345 mg/dL: 19,1 → 19,2 mmol/L) – czeka na decyzję właściciela; widok nauczyciela, alarmy i tryby dzielą przez 18 |
 | 13 | `ProblemCode` bez kodów backendu | rozszerzone |
 | 14 | domyślny `VITE_AUTH_MODE=cookie` nie działa z backendem | (historia) od 2026-10-01 backend ma cookie + CSRF → `VITE_AUTH_MODE` usunięte, front zawsze cookie (§0) |
 | 15 | capabilities bez `currencies`; front zaszywał „BLIK tylko PLN” | typ `PaymentCapabilitiesDto.currencies`, filtr `methodsFor` wg `currencies[metoda]`, mock zwraca `{card:[EUR,PLN], blik:[PLN]}` (§1, §4) |
