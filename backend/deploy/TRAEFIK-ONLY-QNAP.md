@@ -331,15 +331,17 @@ Nic innego na routerze się nie zmienia. Sama zmiana trwa ok. 5 minut, z testami
 Wariant A:
 1. Edytuj regułę portu WAN **443**: zmień tylko **Forward IP** (adres docelowy) z adresu NPM na **`<EDGE_LAN_IP>`**. Forward Port zostaje **443**, protokół TCP, port WAN 443. Zapisz (Apply/Save).
 2. Edytuj regułę portu WAN **80**: **Forward IP** → **`<EDGE_LAN_IP>`**, Forward Port zostaje **80**. Zapisz.
-3. Dalej punkty 4–6 poniżej.
+3. Strumienie z raportu (jeśli są): Forward IP → `<EDGE_LAN_IP>`, port bez zmian (krawędź słucha na nim na swoim adresie, entrypoint z raportu w `traefik.yml`).
 
 Wariant B:
 1. Edytuj regułę portu WAN **443**: zmień tylko **Forward Port** (port docelowy) na **18443** (wartość `EDGE_HTTPS_PORT`). Adres docelowy zostaje 192.168.68.140, protokół TCP, port WAN 443. Zapisz (Apply/Save).
 2. Edytuj regułę portu WAN **80**: **Forward Port** → **18081** (`EDGE_HTTP_PORT`). Zapisz.
 3. Strumienie z raportu (jeśli są): Forward Port → port z pliku `docker-compose.traefik-only.local.yml` (np. 2222 → 12222).
-4. UniFi stosuje zmianę po kilku sekundach. Otwarte połączenia mogą jeszcze chwilę iść do NPM – odśwież strony.
-5. Od razu na QNAP-ie (krok 4.2 poniżej): `only-npm` dostaje noindex i nagłówki GlucareHub (jak w NPM).
-6. Lokalny DNS: krok 6.5 (AdGuard).
+
+W obu wariantach:
+1. UniFi stosuje zmianę po kilku sekundach. Otwarte połączenia mogą jeszcze chwilę iść do NPM – odśwież strony.
+2. Od razu na QNAP-ie (krok 4.2 poniżej): `only-npm` dostaje noindex i nagłówki GlucareHub (jak w NPM).
+3. Lokalny DNS: krok 6.5 (AdGuard).
 
 **6.3 Sprawdzenie z zewnątrz (telefon na danych komórkowych, Wi-Fi wyłączone).**
 1. Otwórz kolejno: `https://glucarehub.com/`, `https://app.glucarehub.com/` (zaloguj się), `https://glucohost.xyz-365.com/`, jedną instancję (Nightscout, wykres na żywo przez kilka minut) i **każdy host z raportu konwersji** (`https://<host>/`; hosty po HTTP: `http://<host>/`). Oczekiwane odpowiedzi jak w kroku 3.2.
