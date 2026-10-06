@@ -81,6 +81,14 @@ Oczekiwane: `applied:` z migracjami 028, 029 i 030, liczby instancji i subskrypc
 ssh -o ServerAliveInterval=30 $Q "SHA=$SHA sh -s" < $R/05-wdrozenie.sh
 ```
 
+Gdy 05 kończy się `STOP: compose widzi dryf konfiguracji` tylko dla `orchestrator` (6.10.2026 zdarzyło się to dwa razy po jednorazowych `compose run orchestrator`, przyczyna jeszcze nieustalona – obserwacja trwa): najpierw porównaj, czy kontener ma te same zmienne, obraz, sieci i montowania co konfiguracja (różnice tylko w nazwach kluczy, bez wartości), a jeśli tak – odtwórz `orchestrator` na **tym samym** obrazie i uruchom 05 jeszcze raz:
+
+```
+ssh $Q 'cd /share/Container/glucohost-staging/backend/deploy/staging && <$DC jak w 05> up -d --no-deps orchestrator'
+```
+
+Nie rób tego, gdy różni się cokolwiek, czego nie umiesz wyjaśnić (np. zmieniony `.env` bez Twojej wiedzy).
+
 **6. Weryfikacja.**
 
 ```
