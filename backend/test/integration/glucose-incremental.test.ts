@@ -141,6 +141,28 @@ describe('glucose: incremental Nightscout fetch (GL1)', () => {
     expect(new Set(s2.readings.map((r: number[]) => r[0])).size).toBe(s2.readings.length);
   });
 
+  it('profile switches from before the window: fetched with the 30 min statistics and at once for a snapshot without them (written before this change), not every tick', async () => {
+    const { hh, ns, people: [a] } = await setup();
+    const t0 = hh.clock.now().getTime();
+    const phone = new Phone(ns, [a!.subdomain], t0);
+    const isBefore = (p: string) => p.includes(`find[eventType]=${encodeURIComponent('Profile Switch')}`);
+    const expected = [{ at: t0 - 30 * 60 * MIN, kind: 'profile', name: 'Dzień', percent: 100, minutes: 0 }];
+    await tick(hh, phone, [], 0);
+    expect(callsOf(ns, a!.subdomain).filter(isBefore)).toEqual([
+      `/api/v1/treatments.json?count=10&find[eventType]=${encodeURIComponent('Profile Switch')}&find[created_at][$lt]=${encodeURIComponent(iso(t0 - DAY))}`,
+    ]);
+    expect((await snapshot(hh, a!.instanceId)).profileBefore).toEqual(expected);
+    let mark = ns.calls.length;
+    await tick(hh, phone, []);
+    expect(callsOf(ns, a!.subdomain, mark).filter(isBefore)).toEqual([]);
+    await hh.ctx.db.query(`UPDATE glucose_snapshots SET data = data - 'profileBefore' WHERE instance_id=$1`, [a!.instanceId]);
+    mark = ns.calls.length;
+    await tick(hh, phone, []);
+    expect(callsOf(ns, a!.subdomain, mark).filter(isBefore)).toHaveLength(1);
+    expect(callsOf(ns, a!.subdomain, mark).map(kindOf)).toContain('incremental'); // the window itself stays incremental
+    expect((await snapshot(hh, a!.instanceId)).profileBefore).toEqual(expected);
+  });
+
   it('full window again: an hour after the last full one, after a failed fetch and after a restart (empty process memory)', async () => {
     const { hh, ns, people: [a] } = await setup();
     const phone = new Phone(ns, [a!.subdomain], hh.clock.now().getTime());
