@@ -2,8 +2,7 @@ import type { Ctx } from '../ctx.js';
 import { withTx } from '../db.js';
 import { audit } from './audit.js';
 import { ProblemError } from './errors.js';
-import { eraseAccount } from './retention.js';
-import { applyEvent, type SubRow } from './subscriptions.js';
+import { scheduleAccountDeletion } from './customer.js';
 
 /*
  * Usunięcie kont klientów na polecenie właściciela: skrypt delete-accounts i przycisk „Usuń konto” w panelu admina (adminDeleteAccount).
@@ -69,17 +68,11 @@ export async function deleteAccounts(ctx: Ctx, emails: string[], o: AccountDelet
       const why = refusal(a);
       if (why) return { email, accountId: a?.id ?? null, result: 'refused', reason: why, subscriptions: [] };
       const now = ctx.clock.now();
-      const subs = (await tx.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at, id FOR UPDATE`, [a!.id])).rows as SubRow[];
-      if (!subs.length) {
-        await eraseAccount(tx, a!.id, now);
+      const people = Number((await tx.query(`SELECT count(*)::int AS n FROM subscriptions WHERE account_id=$1 AND status <> 'deleted'`, [a!.id])).rows[0].n);
+      const { erased, mailKeys } = await scheduleAccountDeletion(ctx, tx, after, a!.id, { actor: { type: 'admin', id: o.adminId ?? null }, reason: 'owner_delete' });
+      if (erased) {
         await audit(tx, now, { actorType: 'admin', actorId: o.adminId ?? null, action: 'account.deleted_by_owner', entityType: 'account', entityId: a!.id, meta: { subscriptions: 0 } });
         return { email, accountId: a!.id, result: 'erased', subscriptions: [] };
-      }
-      const mailKeys: string[] = [];
-      for (const s of subs) {
-        const r = await applyEvent(ctx, tx, after, s, 'GDPR_DELETE_REQUESTED', { actor: { type: 'admin', id: o.adminId ?? null }, reason: 'owner_delete' });
-        if (!r.applied && !r.noop) throw new Error(`invariant violated: GDPR_DELETE_REQUESTED rejected in state ${s.status}`);
-        if (r.applied) mailKeys.push(`gdpr:${s.id}:${s.version}`);
       }
       if (o.now) {
         await tx.query(
@@ -88,9 +81,7 @@ export async function deleteAccounts(ctx: Ctx, emails: string[], o: AccountDelet
         );
       }
       if (!o.mail && mailKeys.length) await tx.query(`DELETE FROM email_outbox WHERE status='pending' AND dedupe_key = ANY($1::text[])`, [mailKeys]);
-      // jak RODO klienta: purge ostatniej subskrypcji anonimizuje konto; sesje unieważnione od razu
-      await tx.query('UPDATE accounts SET erase_on_last_purge=true, token_version=token_version+1 WHERE id=$1', [a!.id]);
-      await audit(tx, now, { actorType: 'admin', actorId: o.adminId ?? null, action: 'account.deletion_requested_by_owner', entityType: 'account', entityId: a!.id, meta: { subscriptions: subs.length, now: o.now, mail: o.mail } });
+      await audit(tx, now, { actorType: 'admin', actorId: o.adminId ?? null, action: 'account.deletion_requested_by_owner', entityType: 'account', entityId: a!.id, meta: { subscriptions: people, now: o.now, mail: o.mail } });
       const latest = (await tx.query(`SELECT max(delete_after) AS d FROM subscriptions WHERE account_id=$1 AND status='scheduled_deletion'`, [a!.id])).rows[0]?.d as Date | null;
       return { email, accountId: a!.id, result: 'scheduled', deleteAfter: iso(latest), subscriptions: [] };
     });
