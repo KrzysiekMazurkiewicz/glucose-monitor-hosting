@@ -32,8 +32,10 @@ main() {
   done
   echo "tag rollback zgodny z działającymi obrazami api i orchestrator"
   echo "=== bezpiecznik: symulacja przed zmianą obrazów (oczekiwane: oba kontenery Running, bez Recreate)"
-  out=$($DC --dry-run up -d --no-deps api orchestrator 2>&1)
+  out=$($DC --dry-run up -d --no-deps api orchestrator 2>&1); rc=$?
   echo "$out" | sed -E 's/time="[^"]*" //' | sort -u
+  # symulacja, która sama się nie udała (zły plik compose, brak obrazu, błąd demona), nie jest „brakiem dryfu”
+  [ "$rc" -eq 0 ] || { echo "STOP: symulacja compose zakończyła się kodem $rc (wynik wyżej). Nie wdrażam."; exit 1; }
   echo "$out" | grep -q 'Recreate' && { echo "STOP: compose widzi dryf konfiguracji jeszcze przed zmianą obrazów. Nie wdrażam."; exit 1; }
   docker tag glucohost-backend:cand-$SHA glucohost-backend:staging
   docker tag glucohost-orchestrator:cand-$SHA glucohost-orchestrator:testmode

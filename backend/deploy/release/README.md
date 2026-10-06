@@ -35,7 +35,7 @@ Poza wydaniem: #82 (dwa testy skryptowe czerwone, zmienia generowanie konfigurac
 
 ```
 git fetch origin
-git switch --detach origin/claude/release-candidate
+git switch --detach origin/main
 Q=krzymaz@192.168.68.140
 R=backend/deploy/release
 SHA=$(git rev-parse --short=7 HEAD)
@@ -61,7 +61,7 @@ Oczekiwane: plik `backups/glucohost-….sql.gz` o sensownym rozmiarze, `gzip -t:
 **3. Obrazy z gita.** Wgraj kopię commita (z weryfikacją SHA-256 każdego pliku) i zbuduj obrazy. Budowa trwa kilka minut. Jeśli Backend zbudował już obrazy `cand-$SHA` z tego samego commita, ten krok można pominąć (sprawdź: `ssh $Q "/share/CACHEDEV1_DATA/.qpkg/container-station/bin/docker images | grep cand-$SHA"`).
 
 ```
-QNAP=$Q $R/00-wgraj-kopie.sh
+QNAP=$Q $R/00-wgraj-kopie.sh $SHA
 ssh -o ServerAliveInterval=30 $Q \
   "SHA=$SHA COPY=/share/Container/glucohost-test/release-$SHA/backend sh -s" \
   < $R/03-budowa-obrazow.sh
@@ -81,6 +81,14 @@ Oczekiwane: `applied:` z migracjami 028, 029 i 030, liczby instancji i subskrypc
 ssh -o ServerAliveInterval=30 $Q "SHA=$SHA sh -s" < $R/05-wdrozenie.sh
 ```
 
+Gdy 05 kończy się `STOP: compose widzi dryf konfiguracji` tylko dla `orchestrator` (6.10.2026 zdarzyło się to dwa razy po jednorazowych `compose run orchestrator`, przyczyna jeszcze nieustalona – obserwacja trwa): najpierw porównaj, czy kontener ma te same zmienne, obraz, sieci i montowania co konfiguracja (różnice tylko w nazwach kluczy, bez wartości), a jeśli tak – odtwórz `orchestrator` na **tym samym** obrazie i uruchom 05 jeszcze raz:
+
+```
+ssh $Q 'cd /share/Container/glucohost-staging/backend/deploy/staging && <$DC jak w 05> up -d --no-deps orchestrator'
+```
+
+Nie rób tego, gdy różni się cokolwiek, czego nie umiesz wyjaśnić (np. zmieniony `.env` bez Twojej wiedzy).
+
 **6. Weryfikacja.**
 
 ```
@@ -96,7 +104,7 @@ Kryteria „dobrze": `api` i `orchestrator` w stanie `healthy`, `/healthz` i `/r
 **7. Front.** Buduje lokalnie (Node 24+) i wgrywa do istniejącego katalogu `web/` z kopią `web.bak-front-<znacznik>`, bez restartu nginx. Na końcu sprawdza SHA-256 KAŻDEGO pliku nowej budowy przez HTTP (nie tylko `index.html`) i kończy się błędem, gdy któryś plik jest niezgodny albo zwraca 404. Przestarzałe pliki z `assets/` kasuje dopiero po 3 dniach (zmienna `KEEP_DAYS`): karta przeglądarki otwarta przed wdrożeniem dociąga paczki starego frontu po ich nazwach, więc natychmiastowe skasowanie dawało jej 404.
 
 ```
-QNAP=$Q $R/07-front.sh staging
+QNAP=$Q $R/07-front.sh cutover
 ```
 
 Odśwież `http://192.168.68.140:8089/` z wyczyszczonym cache: tytuł karty to GlucareHub.

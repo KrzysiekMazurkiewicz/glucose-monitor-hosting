@@ -4,12 +4,14 @@
 # najpierw nowe pliki (assets/, favicon), index.html na końcu, potem usunięcie tylko przestarzałych plików z assets/.
 #
 # Użycie (z katalogu repo, ssh po kluczu bez hasła):
-#   QNAP=krzymaz@192.168.68.140 backend/deploy/release/07-front.sh staging    # adresy instancji <nazwa>-gh.xyz-365.com (dzisiejszy układ)
-#   QNAP=krzymaz@192.168.68.140 backend/deploy/release/07-front.sh cutover    # adresy instancji <nazwa>.glucarehub.com (dopiero przy cutoverze)
+#   QNAP=krzymaz@192.168.68.140 backend/deploy/release/07-front.sh cutover    # adresy instancji <nazwa>.glucarehub.com (stos po przeniesieniu domen, 6.10.2026)
+#   QNAP=krzymaz@192.168.68.140 backend/deploy/release/07-front.sh staging    # adresy instancji <nazwa>-gh.xyz-365.com (stos przed przeniesieniem)
+# Tryb jest wymagany i musi pasować do BASE_DOMAIN stosu (skrypt czyta z .env.testmode na QNAP-ie tylko tę jedną linię): inaczej kod 2,
+# bo kreator nowej osoby pokazywałby klientom zły adres.
 # Zmienne: QNAP (wymagana), STACK (katalog stosu na QNAP-ie), CHECK_URL (adres frontu stosu staging do sprawdzenia, domyślnie http://192.168.68.140:8089/; port 8088 to osobny kontener glucohost-preview).
 set -euo pipefail
 
-MODE="${1:-staging}"
+MODE="${1:-}"
 QNAP="${QNAP:?ustaw QNAP=użytkownik@adres}"
 STACK="${STACK:-/share/Container/glucohost-staging/backend/deploy/staging}"
 CHECK_URL="${CHECK_URL:-http://192.168.68.140:8089/}"
@@ -23,7 +25,13 @@ rssh() { ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 "$Q
 case "$MODE" in
   staging) BUILD_ENV=() ;;
   cutover) BUILD_ENV=(INSTANCE_BASE_DOMAIN=glucarehub.com INSTANCE_HOST_SUFFIX=) ;;
-  *) echo "Tryb: staging albo cutover" >&2; exit 2 ;;
+  *) echo "Podaj tryb: cutover (stos na glucarehub.com) albo staging (stos na xyz-365.com)" >&2; exit 2 ;;
+esac
+# tryb zgodny z domeną stosu: tylko klucz BASE_DOMAIN, żadnej innej linii pliku env
+STACK_DOMAIN="$(rssh "grep -E '^BASE_DOMAIN=' '$STACK/.env.testmode' | tail -n 1 | cut -d= -f2-" | tr -d '\r')"
+case "$MODE:$STACK_DOMAIN" in
+  cutover:glucarehub.com|staging:xyz-365.com) ;;
+  *) echo "STOP: tryb $MODE nie pasuje do BASE_DOMAIN stosu (${STACK_DOMAIN:-brak}). Front nie został zbudowany." >&2; exit 2 ;;
 esac
 
 echo "=== 1/7 budowa frontu (tryb $MODE) w $STAGING_DIR/web"
