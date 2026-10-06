@@ -5,6 +5,7 @@ import type { Redis } from 'ioredis';
 import type { Ctx } from '../ctx.js';
 import { registerProblemHandlers } from './problem.js';
 import { createApiLogger, genReqId, registerAccessLog } from './logging.js';
+import { registerClientIpHeader } from './client-ip.js';
 import type { Principal } from '../services/auth.js';
 import { resolvePrincipal } from './session.js';
 import { ProblemError } from '../services/errors.js';
@@ -52,6 +53,8 @@ export async function buildApp(ctx: Ctx, opts: BuildAppOptions = {}): Promise<Fa
     // TRUST_PROXY (domyślnie false): X-Forwarded-For jest honorowany tylko od wskazanych proxy (lista IP/CIDR; liczba skoków nie działa w Fastify 5 i jest odrzucana w config), inaczej req.ip = adres gniazda i limit żądań nie daje się ominąć.
     trustProxy: ctx.config.trustProxy,
   });
+  // CLIENT_IP_HEADER (np. cf-connecting-ip za Traefikiem): req.ip z nagłówka krawędzi, zanim policzą go limit żądań i access-log; domyślnie wyłączone.
+  registerClientIpHeader(app, ctx.config.clientIpHeader);
   registerAccessLog(app);
   const routes: Array<{ method: string; url: string }> = [];
   app.addHook('onRoute', (r) => {

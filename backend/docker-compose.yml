@@ -1,5 +1,7 @@
 # GlucareHub – stack produkcyjny/stagingowy. PRZENOŚNY: QNAP (Container Station) ⇄ VPS – różnią się tylko wartości w .env
 # (BASE_DOMAIN, HOST_ID, NODE_MEMORY_MB/RESERVE). PLIK NIE JEST URUCHAMIANY przez to repo; nie wdrażaj na QNAP bez przeglądu (docs/ORCHESTRATOR.md).
+# Wariant brzegu BEZ providera docker (Traefik tylko z plikami, wejście tylko z Cloudflare, bez NPM; ten sam na QNAP-ie i VPS, sprawdzony testem dymnym
+# ops/traefik/smoke.sh): nakładka deploy/staging/docker-compose.traefik-only.yml na stos z deploy/staging, runbook deploy/TRAEFIK-ONLY-QNAP.md.
 #
 # Sieci:
 #   edge     – Traefik ⇄ API (wejście publiczne przez Traefik)

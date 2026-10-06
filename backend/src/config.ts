@@ -92,18 +92,45 @@ export function parseTrustProxy(raw: string | undefined): TrustProxy {
   }
   const list = v.split(',').map((x) => x.trim());
   for (const item of list) {
-    const m = /^([^/]+)(?:\/(\d{1,3}))?$/.exec(item);
-    const ver = m ? isIP(m[1]!) : 0;
-    const max = ver === 4 ? 32 : 128;
-    if (!m || !ver || (m[2] !== undefined && Number(m[2]) > max)) {
-      throw new Error(`TRUST_PROXY must be false | true | comma-separated IP/CIDR list (invalid entry: "${item}")`);
-    }
+    if (!isIpOrCidr(item)) throw new Error(`TRUST_PROXY must be false | true | comma-separated IP/CIDR list (invalid entry: "${item}")`);
   }
   return list;
 }
 const trustProxy = z.string().optional().transform((v, ctx) => {
   try { return parseTrustProxy(v); } catch (e) { ctx.addIssue({ code: 'custom', message: (e as Error).message }); return z.NEVER; }
 });
+
+/** Adres IP albo CIDR (IPv4/IPv6) – jeden wpis listy TRUST_PROXY / CLIENT_IP_HEADER_FROM. */
+function isIpOrCidr(item: string): boolean {
+  const m = /^([^/]+)(?:\/(\d{1,3}))?$/.exec(item);
+  const ver = m ? isIP(m[1]!) : 0;
+  return !!m && ver !== 0 && (m[2] === undefined || Number(m[2]) <= (ver === 4 ? 32 : 128));
+}
+
+/**
+ * CLIENT_IP_HEADER + CLIENT_IP_HEADER_FROM: adres klienta z nagłówka krawędzi, np. `cf-connecting-ip` w układzie Cloudflare → Traefik → API
+ * (deploy/TRAEFIK-ONLY-QNAP.md). Traefik bez wtyczek nie przepisze tego nagłówka do X-Forwarded-For, a dopisuje do XFF adres krawędzi Cloudflare,
+ * więc samo TRUST_PROXY dałoby `req.ip` = adres Cloudflare (wspólny licznik limitu dla wszystkich klientów tej krawędzi).
+ * Nagłówek liczy się tylko od bezpośredniego rozmówcy z listy FROM (sieć Traefika) i tylko z jednym poprawnym adresem (src/api/client-ip.ts).
+ * FROM to osobna lista, a nie TRUST_PROXY: nginx `web` przekazuje nagłówki klienta bez zmian, więc ufanie mu w tym nagłówku pozwoliłoby podać dowolny adres.
+ * Obie zmienne razem albo żadna; puste (domyślnie) = wyłączone, `req.ip` jak dotąd.
+ */
+export interface ClientIpHeaderConfig { header: string; from: string[] }
+export function parseClientIpHeader(header: string | undefined, from: string | undefined): ClientIpHeaderConfig | null {
+  const name = (header ?? '').trim().toLowerCase();
+  const list = (from ?? '').trim();
+  if (name === '' && list === '') return null;
+  if (name === '' || list === '') {
+    throw new Error('CLIENT_IP_HEADER and CLIENT_IP_HEADER_FROM must be set together (header name + comma-separated IP/CIDR list of the proxies allowed to send it) or both left empty');
+  }
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) throw new Error(`CLIENT_IP_HEADER must be an HTTP header name such as cf-connecting-ip (got "${name}")`);
+  if (name === 'x-forwarded-for') throw new Error('CLIENT_IP_HEADER cannot be x-forwarded-for (that header is governed by TRUST_PROXY)');
+  const items = list.split(',').map((x) => x.trim());
+  for (const item of items) {
+    if (!isIpOrCidr(item)) throw new Error(`CLIENT_IP_HEADER_FROM must be a comma-separated IP/CIDR list (invalid entry: "${item}")`);
+  }
+  return { header: name, from: items };
+}
 
 /** Jeden adres. Puste = alarm wyłączony (bez błędu startu). Więcej niż jeden adres albo śmieci = błąd startu. */
 function optionalAlertEmail(name: string) {
@@ -392,6 +419,9 @@ const schema = z.object({
   RATE_LIMIT_ACCOUNT_WINDOW: z.string().default('15 minutes'),
   // Zaufane proxy dla X-Forwarded-For (patrz parseTrustProxy). Domyślnie false = XFF ignorowany (limit nie do obejścia fałszywym nagłówkiem).
   TRUST_PROXY: trustProxy,
+  // Adres klienta z nagłówka zaufanej krawędzi (np. cf-connecting-ip za Traefikiem) – tylko od adresów z CLIENT_IP_HEADER_FROM; patrz parseClientIpHeader.
+  CLIENT_IP_HEADER: z.string().optional(),
+  CLIENT_IP_HEADER_FROM: z.string().optional(),
   // Poziom logów pino (API): fatal | error | warn | info | debug | trace | silent.
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   // ---- Budowanie APK AAPS (funkcja „Aplikacja AAPS”, patrz docs/AAPS-BUILDER.md) ----
@@ -567,6 +597,8 @@ export type AppConfig = {
   };
   /** Zaufane proxy (X-Forwarded-For); domyślnie false. */
   trustProxy: TrustProxy;
+  /** Adres klienta z nagłówka krawędzi (CLIENT_IP_HEADER od CLIENT_IP_HEADER_FROM); domyślnie null = wyłączone. */
+  clientIpHeader: ClientIpHeaderConfig | null;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
   aaps: AapsConfig;
 };
@@ -831,6 +863,7 @@ export function loadConfig(
       loginAccountMax: e.RATE_LIMIT_LOGIN_ACCOUNT_MAX, magicLinkAccountMax: e.RATE_LIMIT_MAGIC_LINK_ACCOUNT_MAX, accountWindow: e.RATE_LIMIT_ACCOUNT_WINDOW,
     },
     trustProxy: e.TRUST_PROXY,
+    clientIpHeader: parseClientIpHeader(e.CLIENT_IP_HEADER, e.CLIENT_IP_HEADER_FROM),
     logLevel: e.LOG_LEVEL,
     aaps: {
       enabled: e.AAPS_BUILDER_ENABLED,
