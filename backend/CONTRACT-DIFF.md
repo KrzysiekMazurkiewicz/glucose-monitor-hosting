@@ -639,3 +639,8 @@ Bez migracji, bez nowych tras, kształt `items[].events` bez zmian. Testy: `test
 - Pusta przy wyłączonym pobieraniu terapii (`read_therapy`).
 - Front: profil (nazwa, %, przy czasowym „do HH:MM”) stale pod wartością cukru w „Dziś” (`profileNow`, `today-profile-now`); karta pętli / „Terapia” pokazuje już tylko cel tymczasowy i pętlę wyłączoną.
 
+### 6.50 Nazwa profilu bez dopisku AAPS i profil domyślny dopiero po sprawdzeniu (2026-10-06)
+Bez migracji, bez nowych tras. Testy: `glucose-events` (nazwy, `eventsView`), `glucose-incremental` (pobranie od razu dla migawki bez listy).
+- AAPS zapisuje w `profile` nazwę z dopiskiem „(90%)” / „(90%,1h)”, a czystą w `originalProfileName`: `name` zdarzenia `profile` to teraz czysta nazwa (panel pokazywał „patrycja_48 (90%) · 90%”). Zdarzenia już zapisane w migawce poprawią się przy najbliższym pełnym oknie (najpóźniej po godzinie).
+- `profileBefore` brak (= jeszcze nie pobrano, np. migawka sprzed 6.49) ⇒ pobranie w najbliższym ticku, bez czekania na statystyki; do tego czasu `eventsView` nie dokłada profilu domyślnego (mógłby mieć zły procent). Pusta lista = pobrano i nie ma zmian sprzed okna ⇒ profil domyślny jak w 6.49.
+

@@ -24,6 +24,15 @@ describe('buildEvents', () => {
     ]);
   });
 
+  it('takes the plain profile name: AAPS writes "name (90%)" / "name (90%,1h)" in `profile` and the plain one in `originalProfileName`', () => {
+    expect(buildEvents([
+      { eventType: 'Profile Switch', profile: 'patrycja_48 (90%)', percentage: 90, duration: 0, created_at: iso(T0) },
+      { eventType: 'Profile Switch', profile: 'Dzień (110%,-2h)', originalProfileName: 'Dzień', percentage: 110, duration: 60, created_at: iso(T0 + MIN) },
+      { eventType: 'Profile Switch', profile: 'Noc(80%,1.5h)', percentage: 80, created_at: iso(T0 + 2 * MIN) },
+      { eventType: 'Profile Switch', profile: 'Sport (jesień)', percentage: 100, created_at: iso(T0 + 3 * MIN) },
+    ]).map((e) => e.name)).toEqual(['patrycja_48', 'Dzień', 'Noc', 'Sport (jesień)']);
+  });
+
   it('skips what it cannot show and keeps text storable: no profile name, a target without a range, other event types; long and broken text', () => {
     expect(buildEvents([
       { eventType: 'Profile Switch', percentage: 120, created_at: iso(T0) },
@@ -93,9 +102,11 @@ describe('eventsView (GET /v1/me/glucose items[].events): the profile in use is 
   });
 
   it('no profile switch at all: the default profile of the Nightscout profile store at 100 %, like Nightscout shows it', () => {
-    expect(eventsView({ events: [target] }, store)).toEqual([{ at: store.startDate, kind: 'profile', name: 'Default', percent: 100, minutes: 0 }, target]);
-    expect(eventsView({ events: [target] }, { ...store, startDate: null })[0]).toMatchObject({ at: 0, name: 'Default' });
-    expect(eventsView({ events: [target] }, null)).toEqual([target]);
+    expect(eventsView({ profileBefore: [], events: [target] }, store)).toEqual([{ at: store.startDate, kind: 'profile', name: 'Default', percent: 100, minutes: 0 }, target]);
+    expect(eventsView({ profileBefore: [], events: [target] }, { ...store, startDate: null })[0]).toMatchObject({ at: 0, name: 'Default' });
+    expect(eventsView({ profileBefore: [], events: [target] }, null)).toEqual([target]);
+    // switches from before the window not fetched yet (snapshot from before the change): no guess – the default could have the wrong %
+    expect(eventsView({ events: [target] }, store)).toEqual([target]);
     expect(eventsView(null, null)).toEqual([]);
   });
 });

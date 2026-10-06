@@ -154,6 +154,17 @@ function therapyEvent(e: TherapyEvent): TherapyEvent {
   return out;
 }
 
+/**
+ * nazwa profilu ze zmiany profilu: AAPS zapisuje w `profile` nazwę z dopiskiem „(90%)” albo „(90%,1h)” (procent i przesunięcie są też
+ * w osobnych polach), a czystą nazwę w `originalProfileName` – bez tego panel pokazywał „patrycja_48 (90%) · 90%”
+ */
+function profileName(r: Record<string, unknown>): string | null {
+  const raw = typeof r.originalProfileName === 'string' && r.originalProfileName.trim() ? r.originalProfileName : r.profile;
+  if (typeof raw !== 'string') return null;
+  const name = raw.trim().replace(/\s*\(\s*\d+\s*%\s*(?:,\s*-?\d+(?:\.\d+)?\s*h\s*)?\)$/, '').trim();
+  return name ? clipText(name, 60) : null;
+}
+
 /** tekst powodu z Nightscouta (cel tymczasowy, pętla wyłączona) albo nic */
 const reasonOf = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? clipText(v.trim(), 40) : undefined);
 /** zakres celu w mg/dL: `units` mmol albo wartość, która nie może być w mg/dL (< 30), to mmol/L */
@@ -171,7 +182,7 @@ export function buildEvents(raw: unknown): TherapyEvent[] {
     const dur = num(r.duration);
     const minutes = dur !== null && dur >= 0 ? Math.min(100_000, Math.round(dur)) : undefined;
     if (/^profile switch$/i.test(type)) {
-      const name = typeof r.profile === 'string' && r.profile.trim() ? clipText(r.profile.trim(), 60) : null;
+      const name = profileName(r);
       if (!name) continue;
       const pct = num(r.percentage);
       out.push(therapyEvent({ at, kind: 'profile', name, percent: pct !== null && pct > 0 && pct <= 1000 ? Math.round(pct) : 100, minutes: minutes ?? 0 }));
@@ -913,14 +924,18 @@ async function pollOne(ctx: Ctx, row: PollRow, m: PollMetrics): Promise<void> {
   }
   // terapia (tylko odczyt, gdy osoba tego nie wyłączyła): profil co 30 min; błąd profilu nie psuje odczytów
   let profile: TherapyProfile | null | undefined;
-  // zmiany profilu sprzed okna: co 30 min z Nightscouta, w międzyczasie poprzednie plus te, które właśnie wyszły z okna
-  let before = row.read_therapy ? profileBefore([...(row.data?.profileBefore ?? []), ...(row.data?.events ?? [])], since24) : [];
   if (statsDue && row.read_therapy) {
     try {
       profile = buildProfile(await ns('/api/v1/profile.json?count=1'));
     } catch {
       profile = undefined;
     }
+  }
+  // zmiany profilu sprzed okna: z Nightscouta co 30 min i od razu, gdy jeszcze ich nie pobrano (undefined = nie wiadomo – panel nie zgaduje
+  // profilu domyślnego); w międzyczasie poprzednie plus te, które właśnie wyszły z okna
+  const carried = row.data?.profileBefore;
+  let before = !row.read_therapy ? [] : carried === undefined ? undefined : profileBefore([...carried, ...(row.data?.events ?? [])], since24);
+  if (row.read_therapy && (statsDue || before === undefined)) {
     try {
       const raw = await ns(`/api/v1/treatments.json?count=${PROFILE_BEFORE_COUNT}&find[eventType]=${enc('Profile Switch')}&find[created_at][$lt]=${enc(new Date(since24).toISOString())}`);
       before = profileBefore(buildEvents(raw), since24);
@@ -1067,7 +1082,8 @@ export async function applyGlucoseChange(ctx: Ctx, c: GlucoseChange): Promise<'a
         };
       }
       const lists = trimWindow({ readings, treatments, tempBasals, events }, since);
-      const before = row.read_therapy ? profileBefore([...(row.data.profileBefore ?? []), ...events], since) : [];
+      const carried = row.data.profileBefore;
+      const before = !row.read_therapy ? [] : carried === undefined ? undefined : profileBefore([...carried, ...events], since);
       const data: GlucoseSnapshot = { ...row.data, readings: lists.readings, treatments: lists.treatments, loop: loop ?? null, device, tempBasals: lists.tempBasals, events: lists.events, profileBefore: before };
       const now = new Date(nowMs);
       await tx.query('UPDATE glucose_snapshots SET data=$2, fetched_at=$3, updated_at=$3 WHERE instance_id=$1', [c.instanceId, jsonbText(data), now]);
@@ -1156,10 +1172,11 @@ async function alerts14Of(ctx: Ctx, instanceIds: string[], now: Date): Promise<M
 /**
  * Zdarzenia dla panelu: zmiany profilu sprzed okna, które nadal obowiązują, i zdarzenia z 24 h. Bez żadnej zmiany profilu – profil domyślny
  * z Nightscouta (`defaultProfile`, 100 %, `at` = jego startDate albo 0), tak jak pokazuje go sam Nightscout: profil ma być widoczny zawsze.
+ * Profil domyślny dopiero wtedy, gdy zmiany sprzed okna zostały pobrane (`profileBefore` jest) – inaczej panel mógłby pokazać zły procent.
  */
 export function eventsView(data: Partial<GlucoseSnapshot> | null, profile: TherapyProfile | null): TherapyEvent[] {
   const events = [...(data?.profileBefore ?? []), ...(data?.events ?? [])];
-  if (!profile?.name || events.some((e) => e.kind === 'profile')) return events;
+  if (!profile?.name || data?.profileBefore === undefined || events.some((e) => e.kind === 'profile')) return events;
   return [therapyEvent({ at: profile.startDate ?? 0, kind: 'profile', name: profile.name, percent: 100, minutes: 0 }), ...events];
 }
 
