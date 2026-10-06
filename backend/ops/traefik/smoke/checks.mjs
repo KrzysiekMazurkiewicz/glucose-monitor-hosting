@@ -77,11 +77,11 @@ if (mode === 'cf') {
   let j = json(r);
   check('app.<domain>/v1/… → api (same origin as the front)', r.status === 200 && j.host === 'app.example.test', show(r));
   check('API sees the client from CF-Connecting-IP, not the Cloudflare edge or a spoofed X-Forwarded-For', j.ip === '203.0.113.50', show(r));
-  check('Traefik keeps Cloudflare\'s X-Forwarded-For (trusted range) and appends the Cloudflare edge', typeof j.xff === 'string' && j.xff.endsWith(`, ${CF_SRC}`), j.xff);
+  check('QA W7: the edge trusts no forwarded headers – X-Forwarded-For is the TCP peer (the Cloudflare edge), a sent value is dropped', j.xff === CF_SRC, j.xff);
   check('API peer is the edge Traefik at its fixed address (<EDGE_NET>.2)', j.peer === `${process.env.EDGE_NET ?? '10.213.67'}.2` || j.peer === `::ffff:${process.env.EDGE_NET ?? '10.213.67'}.2`, j.peer);
   check('X-Forwarded-Proto https', j.proto === 'https', j.proto);
   r = await request('https://svc.home.test/hello', { headers: { 'x-real-ip': '6.6.6.6', 'x-forwarded-host': 'evil.test' } });
-  check('migrated host through Cloudflare: a visitor\'s X-Real-Ip / X-Forwarded-Host (kept by Traefik from trusted ranges) never reach the upstream', r.status === 200 && r.body.includes('Host: svc.home.test') && !r.body.includes('6.6.6.6') && !r.body.includes('evil.test'), show(r));
+  check('migrated host through Cloudflare: X-Real-Ip = the Cloudflare edge (TCP peer, as NPM); a visitor\'s X-Real-Ip / X-Forwarded-Host never reach the upstream', r.status === 200 && r.body.includes('Host: svc.home.test') && new RegExp(`X-Real-Ip: ${CF_SRC.replace(/\./g, '\\.')}\r?\n`).test(r.body) && !r.body.includes('6.6.6.6') && !r.body.includes('evil.test'), show(r));
   r = await request(`${APP}/v1/echo`);
   check('/v1/… gets the response headers nginx adds today (nosniff, strict-origin-when-cross-origin, DENY)', r.headers['x-content-type-options'] === 'nosniff' && r.headers['referrer-policy'] === 'strict-origin-when-cross-origin' && r.headers['x-frame-options'] === 'DENY', JSON.stringify(r.headers));
 
@@ -141,7 +141,7 @@ if (mode === 'cf') {
   const SVC = 'https://svc.home.test', SEC = 'https://secure.home.test';
   const ws = websocketIdle('wss://svc.home.test/echo', 5);
   let r = await request(`${SVC}/hello`, { headers: { 'x-real-ip': '6.6.6.6' } });
-  check('migrated proxy host answers anyone (no Cloudflare-only), upstream gets the client in X-Forwarded-For; no X-Real-Ip / X-Forwarded-Host (npm-edge-headers)', r.status === 200 && r.body.includes('Host: svc.home.test') && new RegExp(`X-Forwarded-For: ${OUT_SRC_RE}\r?\n`).test(r.body) && !/X-Real-Ip:/i.test(r.body) && !/X-Forwarded-Host:/i.test(r.body) && !r.body.includes('6.6.6.6'), show(r));
+  check('migrated proxy host answers anyone (no Cloudflare-only), upstream gets the client in X-Forwarded-For and X-Real-Ip (as NPM; a sent X-Real-Ip is replaced)', r.status === 200 && r.body.includes('Host: svc.home.test') && new RegExp(`X-Forwarded-For: ${OUT_SRC_RE}\r?\n`).test(r.body) && new RegExp(`X-Real-Ip: ${OUT_SRC_RE}\r?\n`).test(r.body) && !r.body.includes('6.6.6.6'), show(r));
   check('migrated HSTS as in NPM (2 years, includeSubDomains, preload)', r.headers['strict-transport-security'] === 'max-age=63072000; includeSubDomains; preload', r.headers['strict-transport-security']);
   r = await request('http://svc.home.test/x?y=1');
   check('migrated force SSL: :80 → 301 https (same path and query)', r.status === 301 && r.headers.location === 'https://svc.home.test/x?y=1', show(r) + r.headers.location);

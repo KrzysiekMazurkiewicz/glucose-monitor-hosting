@@ -473,11 +473,8 @@ export function convert(o) {
     }
 
     const routers = [];
-    const addRouters = (name, ruleStr, service, extraIn, prio) => {
+    const addRouters = (name, ruleStr, service, extra, prio) => {
       const base = { rule: ruleStr, service, ...(prio ? { priority: prio } : {}) };
-      // every router that forwards to an upstream drops X-Real-Ip and X-Forwarded-Host sent by the visitor (Traefik keeps them from trusted
-      // Cloudflare addresses, and Cloudflare passes them through); NPM sent no X-Forwarded-Host and its own X-Real-IP
-      const extra = service === 'noop@internal' ? extraIn : [ensure('npm-edge-headers', { headers: { customRequestHeaders: { 'X-Real-Ip': '', 'X-Forwarded-Host': '' } } }), ...extraIn];
       if (secure && tls) routers.push([name, { ...base, entryPoints: ['web'], ...(extra.length ? { middlewares: extra } : {}), tls }]);
       if (plain || !secure) {
         if (secure && tls && s.forceSsl) routers.push([`${name}-http`, { ...base, entryPoints: ['http'], middlewares: [ensure('npm-redirect-https', { redirectScheme: { scheme: 'https', permanent: true } })], service: 'noop@internal' }]);
@@ -761,7 +758,7 @@ function reportMd({ R }, o, counts) {
   }
   if (R.skipped.length) L.push('', 'Compare these with what the edge does for GlucareHub (gh-protect, PLATFORM_NOINDEX, the instance middlewares): the converter does not.');
   if (R.notes.length) L.push('', '## Notes', '', ...R.notes.map((n) => `- ${n}`));
-  L.push('', 'Not translated for any host: NPM "block exploits" and asset caching (no Traefik equivalent without plugins). Upstreams get the client in X-Forwarded-For from Traefik (for hosts behind Cloudflare the Cloudflare chain) and no X-Real-Ip / X-Forwarded-Host (npm-edge-headers: a visitor could send them through Cloudflare).', '');
+  L.push('', 'Not translated for any host: NPM "block exploits" and asset caching (no Traefik equivalent without plugins). Upstreams get X-Real-Ip and X-Forwarded-For = the TCP peer from Traefik, as NPM sent them (a Cloudflare edge for proxied hosts, the client otherwise); headers a visitor sends are dropped (the edge trusts no forwarded headers).', '');
   return L.join('\n');
 }
 
