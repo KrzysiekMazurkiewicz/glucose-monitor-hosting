@@ -207,6 +207,14 @@ describe('edge proxy: its own compose project; the stack only joins proxy-edge',
     expect(overlay).toMatch(/ {2}web:\n {4}networks:\n {6}proxy-edge: \{ ipv4_address: "\$\{EDGE_NET:-10\.213\.66\}\.5" \}\n {4}volumes:\n {6}- \$\{WEB_NGINX_CONF:-\.\/nginx\.conf\}:\/etc\/nginx\/conf\.d\/default\.conf:ro\n/);
     expect(read(`${STAGING}/docker-compose.yml`)).toContain('- ./nginx.conf:/etc/nginx/conf.d/default.conf:ro');
   });
+  it('QA r4: proxy-edge sorts after glucohost-staging-back, so Docker\'s DNS gives nginx the API address in back (trusted), not in proxy-edge', () => {
+    const back = /back:\n {4}name: ([a-z0-9-]+)/.exec(read(`${STAGING}/docker-compose.yml`))![1]!;
+    const edge = /\$\{PROXY_EDGE_NETWORK:-([a-z0-9-]+)\}/.exec(overlay)![1]!;
+    expect(back).toBe('glucohost-staging-back');
+    expect(edge).toBe(/\$\{PROXY_EDGE_NETWORK:-([a-z0-9-]+)\}/.exec(proxyCompose)![1]);
+    expect(edge > back).toBe(true);
+    for (const f of [overlay, proxyCompose]) expect(f).toMatch(/must sort\s+(?:#\s+)*AFTER glucohost-staging-back/);
+  });
   it('traefik.behind-proxy.yml = traefik.yml of the instance Traefik plus the proxy (<EDGE_NET>.2) in trustedIPs and no total read limit, nothing else', () => {
     const base = read(`${STAGING}/traefik/traefik.yml`);
     const strip = (t: string) => t.split('\n').filter((l) => !/^#( |$)/.test(l));

@@ -21,6 +21,10 @@
 #   EDGE_CERT_RESOLVER    `cf` – Let's Encrypt via Cloudflare DNS-01 for the GlucareHub routers (token: PROXY_CERT_DIR/cloudflare-dns-api-token)
 #   EDGE_TLS_CERT_NAMES   certificate files <name>.pem/.key in PROXY_CERT_DIR (00-edge.yml), comma-separated
 #   PROXY_CERT_DIR / PROXY_DYNAMIC_DIR   default ./certs and ./dynamic
+#   PROXY_EDGE_NETWORK    name of proxy-edge (default proxy-edge). If changed: the same value in the stack's .env.staging, and the name must sort
+#                         AFTER glucohost-staging-back (e.g. the default proxy-edge): web and api are in both networks, Docker's DNS answers with the address
+#                         of the alphabetically first one, and nginx must reach the API through back (TRUST_PROXY) – through proxy-edge it would
+#                         come from .5, which the API does not trust (one shared rate limit for the nginx path). Checked on Docker 27.3.
 name: proxy
 
 networks:

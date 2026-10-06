@@ -13,7 +13,9 @@
 #   EDGE_NET              first three octets of proxy-edge – the SAME value as in the proxy's .env (default 10.213.66: proxy .2, api .3, instance
 #                         Traefik .4, web .5)
 # The dependency runs only this way: the stack joins the proxy's network; the proxy joins no network of the stack.
-#   PROXY_EDGE_NETWORK    name of that network (default proxy-edge)
+#   PROXY_EDGE_NETWORK    name of that network (default proxy-edge); must sort AFTER glucohost-staging-back (e.g. the default proxy-edge): web and api are in both networks, Docker's DNS answers with the address
+#                         of the alphabetically first one, and nginx must reach the API through back (TRUST_PROXY) – through proxy-edge it would
+#                         come from .5, which the API does not trust (one shared rate limit for the nginx path). Checked on Docker 27.3.
 #   WEB_NGINX_CONF        nginx config of `web` (default ./nginx.conf, unchanged; ./nginx.traefik-only.conf = without /v1, for a VPS)
 name: glucohost-staging
 
