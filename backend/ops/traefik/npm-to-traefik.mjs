@@ -14,7 +14,7 @@
 // --users-file-dir /certs/access: basic auth reads the htpasswd file NPM keeps (/data/access/<id>) from that directory of the edge container
 // (`usersFile`), so neither the export nor the output holds the hashes; the report lists the files to copy. Without it the hashes are inlined.
 // Exit codes: 0 = written (read the TODO count), 2 = wrong usage or unreadable input.
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { isIP } from 'node:net';
 
@@ -354,7 +354,7 @@ export function convert(o) {
           // edge-http-to-https (10-platform.yml) does exactly this for every name without its own :80 router
           const names = list.flatMap((x) => x.names);
           R.hosts.push({ src, names, kind: 'http→https', upstream: '→ https://$host$request_uri (301)', entrypoints: ['http'], tls: '-', middlewares: ['edge-http-to-https (catch-all)'], notes: ['covered by the catch-all edge-http-to-https of 10-platform.yml'], todos: [] });
-          for (const n of names) if (/^[a-z0-9.-]+$/i.test(n)) R.checks.push({ host: n.toLowerCase(), https: false, http: true, forceSsl: true, kind: 'http→https', auth: false, websocket: false });
+          for (const n of names) if (/^[a-z0-9.-]+$/i.test(n)) R.checks.push({ host: n.toLowerCase(), https: false, http: true, forceSsl: true, kind: 'http→https', auth: false, allowOnly: false, websocket: false, tlsCheck: null, redirect: null });
           results.push('covered');
           continue;
         }
@@ -442,7 +442,7 @@ export function convert(o) {
     if (Object.keys(headers).length) mws.push(ensure(`${c.key}-headers`, { headers }));
 
     // TLS
-    let tls = null;
+    let tls = null, tlsCheck = null;
     if (secure) {
       const t = tlsModeFor(s.names, o);
       if (t.conflict) hostTodo(`names of this host fall under different --tls modes (${t.conflict}); "${t.mode}" used`);
@@ -453,16 +453,16 @@ export function convert(o) {
       if (mode === 'npm') {
         const cert = npmCert(s.certPath);
         if (!cert) hostTodo(s.certPath ? `certificate at \`${s.certPath}\` is not an NPM certificate: copy it by hand and use --tls ${s.names[0]}=file:<name>` : 'served on :443 without a certificate in NPM');
-        else { R.certs.set(cert.name, cert); tls = {}; host.tls = `file ${cert.name} (${cert.kind}, copy from NPM)`; }
-      } else if (mode === 'le') { tls = { certResolver: 'le' }; host.tls = "Let's Encrypt HTTP-01 (resolver le)"; }
-      else if (mode === 'cf') { tls = { certResolver: 'cf' }; host.tls = "Let's Encrypt DNS-01 Cloudflare (resolver cf)"; }
+        else { R.certs.set(cert.name, cert); tls = {}; tlsCheck = cert.name.startsWith('npm-le-') ? 'trusted' : 'file'; host.tls = `file ${cert.name} (${cert.kind}, copy from NPM)`; }
+      } else if (mode === 'le') { tls = { certResolver: 'le' }; tlsCheck = 'trusted'; host.tls = "Let's Encrypt HTTP-01 (resolver le)"; }
+      else if (mode === 'cf') { tls = { certResolver: 'cf' }; tlsCheck = 'trusted'; host.tls = "Let's Encrypt DNS-01 Cloudflare (resolver cf)"; }
       else if (mode === 'cf-wildcard') {
         if (!t.key) hostTodo('cf-wildcard needs a domain: --tls <domain>=cf-wildcard');
-        else { tls = { certResolver: 'cf', domains: [{ main: t.key, sans: [`*.${t.key}`] }] }; host.tls = `Let's Encrypt DNS-01 wildcard ${t.key} (resolver cf)`; }
+        else { tls = { certResolver: 'cf', domains: [{ main: t.key, sans: [`*.${t.key}`] }] }; tlsCheck = 'trusted'; host.tls = `Let's Encrypt DNS-01 wildcard ${t.key} (resolver cf)`; }
       } else {
         const name = mode.slice(mode.indexOf(':') + 1);
         R.certs.set(name, { name, cert: null, kind: mode.startsWith('origin:') ? 'Cloudflare origin certificate' : 'certificate file' });
-        tls = {}; host.tls = `file ${name} (${mode.startsWith('origin:') ? 'Cloudflare origin; only for proxied hosts' : 'certificate file'})`;
+        tls = {}; tlsCheck = mode.startsWith('origin:') ? 'origin' : 'file'; host.tls = `file ${name} (${mode.startsWith('origin:') ? 'Cloudflare origin; only for proxied hosts' : 'certificate file'})`;
       }
     } else addNote(host.notes, 'HTTP only in NPM (no certificate): served on :80 only');
     // `http2 off` in NPM: the same for this host's TLS (ALPN only http/1.1; Traefik picks TLS options per SNI, so every router of the host gets it)
@@ -544,7 +544,8 @@ export function convert(o) {
       for (const ep of r.entryPoints) if (!host.entrypoints.includes(ep)) host.entrypoints.push(ep);
     }
     host.middlewares = [...new Set(routers.flatMap(([, r]) => r.middlewares ?? []))];
-    for (const n of s.names) if (/^[a-z0-9.-]+$/i.test(n)) R.checks.push({ host: n.toLowerCase(), https: secure && !!tls, http: plain || !secure, forceSsl: s.forceSsl && secure && !!tls, kind: host.kind, auth: !!access?.userFile && !access?.authOff, websocket: s.websocket });
+    const allowOnly = !access?.userFile && (access?.allow ?? []).some((x) => x !== 'all') && !(access?.allow ?? []).includes('all');
+    for (const n of s.names) if (/^[a-z0-9.-]+$/i.test(n)) R.checks.push({ host: n.toLowerCase(), https: secure && !!tls, http: plain || !secure, forceSsl: s.forceSsl && secure && !!tls, kind: host.kind, auth: !!access?.userFile && !access?.authOff, allowOnly, websocket: s.websocket, tlsCheck, redirect: action?.redirect ?? null });
     return finish(host);
   }
 
@@ -572,6 +573,7 @@ export function convert(o) {
       const users = readFileSync(file, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean);
       const bad = users.filter((u) => !/^[^:\s]+:\$(apr1|2[aby]|5|6)\$\S+$|^[^:\s]+:\{SHA\}\S+$/.test(u));
       if (bad.length || !users.length) { host.todos.push(`htpasswd file access/${id}: ${users.length ? `${bad.length} line(s) in a format Traefik does not read` : 'empty'}: host not migrated`); return null; }
+      R.inlineHashes = true;
       out.push(ensure(`${key}-auth`, { basicAuth: { users, realm: access.realm ?? 'Authorization required', removeHeader: !!removeAuth } }));
       if (!removeAuth) host.notes.push('basic auth: the Authorization header is passed to the upstream (NPM "pass auth to host")');
     }
@@ -732,7 +734,11 @@ function reportMd({ R }, o, counts) {
   if (R.usersFiles.size) {
     L.push('', '### Access lists (htpasswd) to copy into the edge', '', 'Basic auth reads these files in the edge container (`usersFile`). On the NAS, with `EDGE_CERT_DIR` mounted at `/certs` (runbook, step 1.3); never into git:', '');
     for (const [id, f] of R.usersFiles) L.push(`- \`${id}\`: \`mkdir -p <EDGE_CERT_DIR>/${f.to.replace(/^\/certs\//, '').replace(/\/[^/]+$/, '')} && docker cp <npm container>:${f.from} <EDGE_CERT_DIR>/${f.to.replace(/^\/certs\//, '')} && chmod 600 <EDGE_CERT_DIR>/${f.to.replace(/^\/certs\//, '')}\` (container path \`${f.to}\`)`);
+    L.push('', 'Then `sudo chown -R 0:0 <EDGE_CERT_DIR>`: Traefik (root without CAP_DAC_OVERRIDE) reads a 600 file only as its owner.');
   }
+  L.push('', '### File permissions', '', R.inlineHashes
+    ? 'The YAML contains password hashes (no `--users-file-dir`): it was written with mode 600. Traefik runs as root without CAP_DAC_OVERRIDE, so on the NAS the file must be owned by root: `sudo chown 0:0 traefik/dynamic/20-npm-migrated.yml` (then check both Traefik logs for `permission denied`). Better: convert again with `--users-file-dir`.'
+    : 'No secrets in the YAML: keep it at mode 644 in `traefik/dynamic` (Traefik runs as root without CAP_DAC_OVERRIDE and reads files of the NAS user only through "others"). After copying, check both Traefik logs for `permission denied`.');
   L.push('', '### Streams: entrypoints and ports (static configuration, by hand)', '');
   if (!R.entrypoints.length) L.push('None.');
   else {
@@ -759,19 +765,46 @@ function reportMd({ R }, o, counts) {
   return L.join('\n');
 }
 
+/** Expected answer per host: a `case` pattern for the status and, for redirects, the start of Location. Nothing else passes (400, 403, 500 …). */
+function expectation(c, scheme) {
+  const target = (r) => r.url.replace(/^\$scheme/, scheme).replace(/\$request_uri$/, '');
+  if (scheme === 'http' && c.forceSsl) return { codes: '301|308', loc: `https://${c.host}`, text: '301 to https' };
+  if (c.kind === 'redirect' && c.redirect) return { codes: '301|302|307|308', loc: target(c.redirect), text: `${c.redirect.code} to ${target(c.redirect)}` };
+  if (c.auth) return { codes: '401', loc: '', text: '401 without a password' };
+  if (c.allowOnly) return { codes: '2??|3??|403', loc: '', text: 'the application, 403 if this computer is not on the access list' };
+  return { codes: '2??|3??', loc: '', text: 'the application (2xx/3xx)' };
+}
+
 function checksSh({ R }) {
   const L = ['#!/bin/sh', '# Generated by npm-to-traefik.mjs: every migrated host through the edge, BEFORE the router is switched (runbook, step 3.2).',
-    '# Run on a computer in the LAN:  EDGE=<LAN address of the NAS> sh checks.sh   (HTTPS_PORT / HTTP_PORT default 18443 / 18081)',
-    '# Prints the status and Location per host; FAIL = no router (404), upstream unreachable (502/503/504) or no connection/TLS (000).',
-    'EDGE="${EDGE:?set EDGE=<LAN address of the NAS>}"; HTTPS_PORT="${HTTPS_PORT:-18443}"; HTTP_PORT="${HTTP_PORT:-18081}"; fail=0',
-    'chk() { # host scheme port expectation',
+    '# Run on a computer in the LAN:  EDGE=<address of the edge> sh checks.sh   (HTTPS_PORT / HTTP_PORT default 18443 / 18081; own LAN address: 443 / 80)',
+    '# chk: the status (and Location) must be the expected one – anything else is FAIL (also 400/403/500: e.g. an application that trusts only NPM).',
+    '# cert: the certificate must be trusted WITHOUT -k (Let\'s Encrypt; never "TRAEFIK DEFAULT CERT") or, for origin certificates, issued by Cloudflare.',
+    'EDGE="${EDGE:?set EDGE=<address of the edge>}"; HTTPS_PORT="${HTTPS_PORT:-18443}"; HTTP_PORT="${HTTP_PORT:-18081}"; fail=0',
+    'chk() { # host scheme port codes(case pattern) [Location prefix] [text]',
     '  out=$(curl -sk -o /dev/null --max-time 15 -w \'%{http_code} %{redirect_url}\' --resolve "$1:$3:$EDGE" "$2://$1:$3/")',
-    '  code=${out%% *}',
-    '  case "$code" in 000|404|502|503|504) echo "FAIL $2://$1 -> $out (expected $4)"; fail=1 ;; *) echo "ok   $2://$1 -> $out (expected $4)" ;; esac',
+    '  code=${out%% *}; loc=${out#* }; ok=0',
+    '  eval "case \\"\\$code\\" in $4) ok=1 ;; esac"',
+    '  if [ "$ok" = 1 ] && [ -n "$5" ]; then case "$loc" in "$5"*) ;; *) ok=0 ;; esac; fi',
+    '  if [ "$ok" = 1 ]; then echo "ok   $2://$1 -> $out"; else echo "FAIL $2://$1 -> $out (expected $6)"; fail=1; fi',
+    '}',
+    'issuer() { openssl s_client -connect "$EDGE:$2" -servername "$1" </dev/null 2>/dev/null | openssl x509 -noout -issuer 2>/dev/null; }',
+    'cert() { # host port trusted|origin|file',
+    '  iss=$(issuer "$1" "$2")',
+    '  case "$iss" in *"TRAEFIK DEFAULT CERT"*|"") echo "FAIL cert $1 -> ${iss:-no certificate} (STOP: no certificate for this host yet)"; fail=1; return ;; esac',
+    '  case "$3" in',
+    '    trusted) if curl -s -o /dev/null --max-time 15 --resolve "$1:$2:$EDGE" "https://$1:$2/"; then echo "ok   cert $1 -> $iss"; else echo "FAIL cert $1 -> not trusted without -k ($iss)"; fail=1; fi ;;',
+    '    origin) case "$iss" in *CloudFlare*|*Cloudflare*) echo "ok   cert $1 -> $iss (origin certificate: trusted by Cloudflare only)" ;; *) echo "FAIL cert $1 -> $iss (expected a Cloudflare origin certificate)"; fail=1 ;; esac ;;',
+    '    *) echo "ok   cert $1 -> $iss (certificate file: check the issuer yourself)" ;;',
+    '  esac',
     '}'];
   for (const c of R.checks) {
-    if (c.https) L.push(`chk ${c.host} https "$HTTPS_PORT" ${JSON.stringify(c.kind === 'redirect' ? '301/302 to the target' : c.auth ? '401 without a password' : 'the application (2xx/3xx/401)')}`);
-    if (c.http) L.push(`chk ${c.host} http "$HTTP_PORT" ${JSON.stringify(c.forceSsl ? '301 to https' : c.kind === 'redirect' ? '301/302 to the target' : 'the application over plain HTTP')}`);
+    for (const scheme of ['https', 'http']) {
+      if (!c[scheme]) continue;
+      const e = expectation(c, scheme);
+      L.push(`chk ${c.host} ${scheme} "$${scheme === 'https' ? 'HTTPS_PORT' : 'HTTP_PORT'}" ${JSON.stringify(e.codes)} ${JSON.stringify(e.loc)} ${JSON.stringify(e.text)}`);
+    }
+    if (c.https && c.tlsCheck) L.push(`cert ${c.host} "$HTTPS_PORT" ${c.tlsCheck}`);
   }
   const ws = R.checks.filter((c) => c.websocket && c.https).map((c) => c.host);
   if (ws.length) L.push(`# websockets (manual): open the application of ${ws.join(', ')} in a browser with the hosts file pointing to the edge, or after the switch`);
@@ -796,10 +829,15 @@ function main() {
   }
   if (o.out) {
     const header = [`# Hosts migrated from Nginx Proxy Manager by backend/ops/traefik/npm-to-traefik.mjs on ${new Date().toISOString().slice(0, 16)}Z.`,
-      '# Review the conversion report (TODO list) before using it. Contains password hashes of NPM access lists: keep it on the server, never in git.',
+      R.inlineHashes
+        ? '# Review the conversion report (TODO list) before using it. Contains password hashes of NPM access lists: keep it on the server, never in git; owner root, mode 600 (report).'
+        : '# Review the conversion report (TODO list) before using it. No secrets (access lists are read from usersFile): mode 644, readable by Traefik.',
       '# Go template guard: only the edge (PLATFORM_DOMAIN set) loads it; the NPM-era Traefik reading the same directory gets nothing.',
       '{{- if env "PLATFORM_DOMAIN" }}'];
-    writeFileSync(o.out, `${header.join('\n')}${Object.keys(cfg).length ? toYaml(cfg) : '\n{}'}\n{{- end }}\n`, { mode: 0o600 });
+    writeFileSync(o.out, `${header.join('\n')}${Object.keys(cfg).length ? toYaml(cfg) : '\n{}'}\n{{- end }}\n`);
+    // Traefik runs as root WITHOUT CAP_DAC_OVERRIDE (cap_drop ALL): it reads a file of the NAS user only if "others" may read it. A 600 file of
+    // the user = no file provider at all (no routers, and the NPM-era Traefik reading the same directory loses the instances too).
+    chmodSync(o.out, R.inlineHashes ? 0o600 : 0o644);
   }
   if (o.report) writeFileSync(o.report, reportMd(res, o, counts));
   if (o.checks) writeFileSync(o.checks, checksSh(res), { mode: 0o755 });

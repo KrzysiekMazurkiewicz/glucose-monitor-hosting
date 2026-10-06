@@ -87,6 +87,16 @@ describe('update-cloudflare-ips.sh: writing the allowlist', () => {
     expect(statSync(L.out).mtimeMs).toBe(before);
   });
 
+  it('the file is 644 even with umask 077: Traefik (root without CAP_DAC_OVERRIDE) must read a file owned by the NAS user', () => {
+    const L = setup();
+    const r = spawnSync('sh', ['-c', 'umask 077; exec sh "$@"', 'sh', SCRIPT, '--out', L.out], {
+      encoding: 'utf8', timeout: 30_000,
+      env: { ...process.env, PATH: `${L.stubs}:${process.env.PATH ?? ''}`, STUB_LOG: L.log, STUB_V4: L.v4, STUB_V6: L.v6 },
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(statSync(L.out).mode & 0o777).toBe(0o644);
+  });
+
   it('a changed list rewrites the file; CRLF, blank lines and spaces around entries are accepted', () => {
     const L = setup();
     expect(run(L).code).toBe(0);

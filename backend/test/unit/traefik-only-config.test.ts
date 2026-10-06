@@ -304,14 +304,16 @@ describe('runbook and docs', () => {
   });
   it('variant A (own LAN address like NPM) next to B: free address outside DHCP, default route as NPM, Forward IP in UniFi, rollback to the NPM address', () => {
     expect(rb).toMatch(/\*\*2\.0 Where the edge listens: variant A \(own LAN address, recommended on the QNAP\) or B \(ports on the NAS\)\.\*\*/);
-    expect(rb).toContain('docker exec "$NPM" ip route show default');
+    expect(rb).toContain('docker exec "$NPM" ip route 2>/dev/null || docker exec "$NPM" cat /proc/net/route');
     expect(rb).toMatch(/\*\*outside the DHCP range\*\*/);
-    expect(rb).toMatch(/ipv4_address: <EDGE_LAN_IP>\n {8}gw_priority: 1/);
-    expect(rb).toContain('docker exec glucohost-staging-edge-1 ip route show default');
+    expect(rb).toMatch(/ {4}networks:\n {6}lan:\n {8}ipv4_address: <EDGE_LAN_IP>\n```/); // QNAP: Docker 27.1 / Compose 2.29 – no gw_priority
+    expect(rb).toContain('`docker exec glucohost-staging-edge-1 ip route` has the same layout as NPM\'s');
     // QA N4 r3 item 7: Docker ≤ 27 takes the default route from the alphabetically first network – STOP unless it is the LAN router; tested fix
-    expect(rb).toMatch(/\*\*Default route \(STOP criterion\)\.\*\*[\s\S]*`default via <LAN router>`[\s\S]*\*\*STOP\*\* if the route is not the LAN router, or if check 3\.4 through `<EDGE_LAN_IP>` from mobile data gets no answer: use B\./);
+    // lead (QNAP facts): NPM's default route is the bridge glucohost-staging-front – the edge must have the same layout, not the LAN router
+    expect(rb).toMatch(/\*\*Default route: the same layout as NPM \(STOP criterion\)\.\*\*[\s\S]*\*\*STOP\*\* if the layout differs from NPM's, and \*\*always\*\* before the switch: check 3\.4 through `<EDGE_LAN_IP>` from mobile data must get an answer – otherwise B\./);
+
     expect(rb).toContain('cap_add: [NET_ADMIN]\n    entrypoint: ["/bin/sh", "-c", "ip route replace default via \\"$$EDGE_LAN_GW\\" || exit 1; exec /entrypoint.sh \\"$$@\\"", "edge-route"]');
-    expect(rb).toContain('`docker exec glucohost-staging-edge-1 cat /proc/1/comm` → `traefik`');
+    expect(rb).toContain('`docker exec glucohost-staging-edge-1 cat /proc/1/comm` → `traefik`'); // with the wrapper
     expect(rb).toMatch(/NPM-era Traefik on the QNAP runs v3\.1\.7/);
     expect(rb).toContain('EDGE=<EDGE_LAN_IP> HTTPS_PORT=443 HTTP_PORT=80 sh npm-checks.sh');
     expect(rb).toMatch(/variant A: → `<EDGE_LAN_IP>:443`[\s\S]*no answer at all = STOP, use variant B/);
@@ -333,6 +335,22 @@ describe('runbook and docs', () => {
     expect(rb).toContain('docker cp "$NPM":/data/access/<id> traefik-only/certs/access/<id> && chmod 600 traefik-only/certs/access/<id>');
     expect(rb).toMatch(/PLATFORM_NOINDEX=1/);
     expect(rb).toMatch(/\*\*400 from an application that trusts only NPM as its proxy\*\* \(Home Assistant: `http: trusted_proxies`/);
+  });
+  it('QA N4 r3: files readable by Traefik without CAP_DAC_OVERRIDE (644 in traefik/dynamic, certs owned by root), log check after every copy', () => {
+    expect(rb).toContain('cp /path/to/20-npm-migrated.yml traefik/dynamic/20-npm-migrated.yml && chmod 644 traefik/dynamic/20-npm-migrated.yml');
+    expect(rb).not.toMatch(/chmod 600 traefik\/dynamic/);
+    expect(rb).toContain('sudo chown -R 0:0 traefik-only/certs');
+    expect(rb).toContain("grep -iE 'permission denied|Cannot start the provider'");
+    expect(read('ops/traefik/update-cloudflare-ips.sh')).toMatch(/chmod 644 "\$1\.tmp\.\$\$"/);
+  });
+  it('QA N4 r3: DNS-01 token with Zone Read, certificate STOP (TRAEFIK DEFAULT CERT, without -k), AdGuard removes GlucareHub rewrites, block exploits decision', () => {
+    expect(rb).toMatch(/`Zone` · `DNS` · `Edit` \*\*and\*\* \(\*\+ Add more\*\) `Zone` · `Zone` · `Read`/);
+    expect(rb).toMatch(/\*\*STOP\*\* before step 4 if any host shows `TRAEFIK DEFAULT CERT`/);
+    expect(rb).toMatch(/certificate without `-k`/);
+    const adg = rb.slice(rb.indexOf('**6.5 Lokalny DNS (AdGuard Home)'), rb.indexOf('**4.2 (on the NAS, right after 6.2)'));
+    expect(adg).toMatch(/\*\*Nazwy GlucareHub\*\*[\s\S]*\*\*usuń\*\* te wpisy/);
+    expect(adg).toMatch(/Świadomie nie dopuszczamy sieci LAN obok zakresów Cloudflare/);
+    expect(rb).toMatch(/\*\*Block exploits \(owner's decision\)\.\*\*/);
   });
   it('docs point to it and say that production still goes through NPM until the switch', () => {
     expect(read(`${STAGING}/README-STAGING.md`)).toMatch(/Produkcja na QNAP-ie \*\*nadal\*\* idzie przez Nginx Proxy Managera/);

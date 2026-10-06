@@ -161,8 +161,10 @@ while IFS= read -r f; do
 done < "$TMP/statics"
 
 # Everything is validated: replace files (copy next to the target, then rename: Traefik never sees half a file; .tmp is not a .yml it would load).
+# Mode 644 whatever the umask: Traefik runs as root WITHOUT CAP_DAC_OVERRIDE (cap_drop ALL), so a 600 file of the NAS user is unreadable for it
+# and the file provider would load nothing (no allowlist → every instance router broken). Nothing secret in these files.
 install_file() {
-  cp "$2" "$1.tmp.$$" && mv -f "$1.tmp.$$" "$1" || { rm -f "$1.tmp.$$"; die "could not write $1"; }
+  cp "$2" "$1.tmp.$$" && chmod 644 "$1.tmp.$$" && mv -f "$1.tmp.$$" "$1" || { rm -f "$1.tmp.$$"; die "could not write $1"; }
 }
 echo "$NAME: $N4 IPv4 + $N6 IPv6 Cloudflare ranges$([ "$NX" -gt 0 ] && echo " + $NX extra")"
 if same_dynamic "$OUT" "$TMP/dynamic.yml"; then echo "unchanged: $OUT"; else install_file "$OUT" "$TMP/dynamic.yml"; echo "written: $OUT"; fi

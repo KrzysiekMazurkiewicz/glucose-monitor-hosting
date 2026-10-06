@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -437,6 +437,13 @@ describe('npm-to-traefik: access lists without "Pass Auth to Host", path redirec
     expect(spawnSync(process.execPath, [SCRIPT, '--in', root, '--out', out, '--report', rep, '--users-file-dir', '/certs/access'], { encoding: 'utf8' }).status).toBe(0);
     expect(readFileSync(rep, 'utf8')).toContain('`desk`: `mkdir -p <EDGE_CERT_DIR>/access && docker cp <npm container>:/data/access/desk <EDGE_CERT_DIR>/access/desk && chmod 600 <EDGE_CERT_DIR>/access/desk` (container path `/certs/access/desk`)');
     expect(readFileSync(out, 'utf8')).toContain('usersFile: "/certs/access/desk"');
+    // QA N4 r3 B1: no secrets in the file → 644, readable by Traefik (root without CAP_DAC_OVERRIDE), also when it existed with 600 before
+    expect(statSync(out).mode & 0o777).toBe(0o644);
+    chmodSync(out, 0o600);
+    expect(spawnSync(process.execPath, [SCRIPT, '--in', root, '--out', out, '--users-file-dir', '/certs/access'], { encoding: 'utf8' }).status).toBe(0);
+    expect(statSync(out).mode & 0o777).toBe(0o644);
+    expect(readFileSync(rep, 'utf8')).toContain('sudo chown -R 0:0 <EDGE_CERT_DIR>');
+    expect(readFileSync(rep, 'utf8')).toContain('keep it at mode 644');
     expect(spawnSync(process.execPath, [SCRIPT, '--in', root, '--json', '--users-file-dir', 'relative/dir'], { encoding: 'utf8' }).status).toBe(2);
   });
 
@@ -538,6 +545,65 @@ describe('npm-to-traefik: certificates per host', () => {
   });
 });
 
+describe('npm-to-traefik: the generated curl checks (run with stub curl/openssl)', () => {
+  // stubs: curl prints "<code> <location>" from STUB_<host> (e.g. "200 ", "400 ", "301 https://x/"); without -k it fails for hosts in STUB_UNTRUSTED;
+  // openssl prints the issuer from STUB_ISSUER_<host>
+  function runChecks(script: string, env: Record<string, string>) {
+    const dir = mkdtempSync(join(tmpdir(), 'gh-npm-chk-'));
+    dirs.push(dir);
+    writeFileSync(join(dir, 'curl'), `#!/bin/sh
+k=0; url=""; for a in "$@"; do case "$a" in -sk) k=1 ;; http*://*) url="$a" ;; esac; done
+h=$(echo "$url" | sed -E 's#^https?://([^:/]+).*#\\1#' | tr '.-' '__')
+case "$url" in
+  https://*) if [ "$k" = 0 ]; then case " $STUB_UNTRUSTED " in *" $h "*) exit 60 ;; esac; exit 0; fi ;;
+esac
+eval "printf '%s' \\"\\$STUB_$h\\""
+`, { mode: 0o755 });
+    writeFileSync(join(dir, 'openssl'), `#!/bin/sh
+if [ "$1" = s_client ]; then for a in "$@"; do case "$prev" in -servername) echo "$a" > "$TMPDIR_STUB/sni" ;; esac; prev="$a"; done; cat >/dev/null; echo CERT; exit 0; fi
+h=$(tr '.-' '__' < "$TMPDIR_STUB/sni"); cat >/dev/null; eval "printf 'issuer=%s\\n' \\"\\$STUB_ISSUER_$h\\""
+`, { mode: 0o755 });
+    const sh = join(dir, 'checks.sh');
+    writeFileSync(sh, script);
+    const r = spawnSync('sh', [sh], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ''}`, TMPDIR_STUB: dir, EDGE: '192.0.2.1', ...env } });
+    return { code: r.status, out: r.stdout + r.stderr };
+  }
+  const script = (files: Record<string, string>, args: string[] = []) => {
+    const root = exportDir(files), chk = join(root, 'c.sh');
+    expect(spawnSync(process.execPath, [SCRIPT, '--in', root, '--out', join(root, 'o.yml'), '--checks', chk, '--users-file-dir', '/certs/access', '--tls-default', 'cf', ...args], { encoding: 'utf8' }).status).toBe(0);
+    return readFileSync(chk, 'utf8');
+  };
+  const LE = "C=US, O=Let's Encrypt, CN=R11";
+
+  it('expected answers pass; 400 from an application that trusts only NPM fails; 401 is right only for a password host', () => {
+    const sh = script({ 'nginx/proxy_host/21.conf': PROXY_DESK, 'nginx/proxy_host/22.conf': PROXY_FIXED_AUTH });
+    const env = { STUB_desk_home_test: '401 ', STUB_printer_home_test: '200 ', STUB_ISSUER_desk_home_test: LE };
+    // desk: https 401 (password), http 301 → https; printer: plain HTTP 200
+    let r = runChecks(sh, { ...env, STUB_desk_home_test: '401 ' });
+    expect(r.out).toMatch(/ok {3}https:\/\/desk\.home\.test -> 401/);
+    expect(r.out).toMatch(/FAIL http:\/\/desk\.home\.test -> 401 {2}\(expected 301 to https\)/); // the stub answers 401 on :80 too
+    r = runChecks(sh, { ...env, STUB_printer_home_test: '400 ' });
+    expect(r.out).toMatch(/FAIL http:\/\/printer\.home\.test -> 400/);
+    expect(r.code).toBe(1);
+    r = runChecks(sh, { ...env, STUB_desk_home_test: '200 ' });
+    expect(r.out).toMatch(/FAIL https:\/\/desk\.home\.test -> 200 {2}\(expected 401 without a password\)/);
+  });
+
+  it('certificates: Let\'s Encrypt trusted without -k passes; TRAEFIK DEFAULT CERT or an untrusted chain is a STOP', () => {
+    const sh = script({ 'nginx/proxy_host/1.conf': PROXY_LE });
+    const ok = { STUB_app_home_test: '200 ', STUB_www_home_test: '200 ', STUB_ISSUER_app_home_test: LE, STUB_ISSUER_www_home_test: LE };
+    // only the https and cert lines (the :80 redirects are covered above)
+    let r = runChecks(sh.replace(/^chk (\S+) http .*$/gm, ''), ok);
+    expect(r.out).toMatch(/ok {3}cert app\.home\.test -> issuer=C=US, O=Let's Encrypt, CN=R11/);
+    expect(r.code).toBe(0);
+    r = runChecks(sh.replace(/^chk (\S+) http .*$/gm, ''), { ...ok, STUB_ISSUER_www_home_test: 'CN=TRAEFIK DEFAULT CERT' });
+    expect(r.out).toMatch(/FAIL cert www\.home\.test -> issuer=CN=TRAEFIK DEFAULT CERT \(STOP/);
+    r = runChecks(sh.replace(/^chk (\S+) http .*$/gm, ''), { ...ok, STUB_UNTRUSTED: 'app_home_test' });
+    expect(r.out).toMatch(/FAIL cert app\.home\.test -> not trusted without -k/);
+    expect(r.code).toBe(1);
+  });
+});
+
 describe('npm-to-traefik: files for the runbook', () => {
   it('YAML behind the PLATFORM_DOMAIN guard (mode 600), report with TODO/actions, curl checks per host; deterministic', () => {
     const root = exportDir(FULL);
@@ -546,7 +612,8 @@ describe('npm-to-traefik: files for the runbook', () => {
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toMatch(/5 proxy, 3 redirection, 1 404, 2 streams; 2 skipped \(GlucareHub\); \d+ TODO – see /);
     const y = readFileSync(out, 'utf8');
-    expect(statSync(out).mode & 0o777).toBe(0o600);
+    expect(statSync(out).mode & 0o777).toBe(0o600); // FULL inlines htpasswd hashes (no --users-file-dir): root-owned 600 on the NAS (report)
+    expect(readFileSync(rep, 'utf8')).toMatch(/sudo chown 0:0 traefik\/dynamic\/20-npm-migrated\.yml/);
     expect(y).toMatch(/^\{\{- if env "PLATFORM_DOMAIN" \}\}$/m);
     expect(y.trimEnd().endsWith('{{- end }}')).toBe(true);
     expect(y.replace(/\{\{- (if env "PLATFORM_DOMAIN"|end) \}\}/g, '')).not.toContain('{{');
@@ -565,11 +632,15 @@ describe('npm-to-traefik: files for the runbook', () => {
     expect(md).not.toContain('$apr1$'); // hashes only in the YAML
     const sh = readFileSync(chk, 'utf8');
     expect(statSync(chk).mode & 0o111).not.toBe(0);
-    expect(sh).toContain('chk app.home.test https "$HTTPS_PORT" "the application (2xx/3xx/401)"');
-    expect(sh).toContain('chk app.home.test http "$HTTP_PORT" "301 to https"');
-    expect(sh).toContain('chk ha.home.test http "$HTTP_PORT" "the application over plain HTTP"');
-    expect(sh).toContain('chk old.home.test https "$HTTPS_PORT" "301/302 to the target"');
+    // QA N4 r3 W5: an expected status per host (and Location for redirects), nothing else passes; W3: certificate trusted without -k
+    expect(sh).toContain('chk app.home.test https "$HTTPS_PORT" "2??|3??" "" "the application (2xx/3xx)"');
+    expect(sh).toContain('chk app.home.test http "$HTTP_PORT" "301|308" "https://app.home.test" "301 to https"');
+    expect(sh).toContain('cert app.home.test "$HTTPS_PORT" trusted');
+    expect(sh).toContain('chk cloud.home.test https "$HTTPS_PORT" "401" "" "401 without a password"');
+    expect(sh).toContain('chk ha.home.test http "$HTTP_PORT" "2??|3??" "" "the application (2xx/3xx)"');
+    expect(sh).toContain('chk old.home.test https "$HTTPS_PORT" "301|302|307|308" "https://app.home.test" "301 to https://app.home.test"');
     expect(sh).not.toMatch(/glucarehub|npm\.home\.test|lab\.home\.test/);
+    expect(sh).not.toMatch(/^ {4}trusted\).*curl -sk/m);
     expect(spawnSync('sh', ['-n', chk]).status).toBe(0);
   });
 });
