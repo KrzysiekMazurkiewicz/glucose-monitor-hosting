@@ -2,7 +2,9 @@
 [ -n "${BASH_VERSION:-}" ] || { command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"; echo 'Ten skrypt wymaga bash (tablice). Uruchom: bash qnap-integration.sh' >&2; exit 1; }
 # Testy backendu (w tym integracyjne) na QNAP-ie, bez GitHub Actions i bez ruszania czegokolwiek poza własnymi zasobami.
 #
-# Co tworzy (i tylko to): sieć `ghtest-net`, kontener `ghtest-pg` (Postgres), kontener `ghtest-node` (Node, jednorazowy).
+# Co tworzy (i tylko to): kontener `ghtest-pg` (Postgres, w domyślnej sieci bridge) i kontener `ghtest-node` (Node, jednorazowy, w przestrzeni sieciowej
+# Postgresa: łączy się z nim przez 127.0.0.1, a internet dla npm ma przez domyślny bridge). Bez własnej sieci Dockera: na QNAP-ie każde
+# `docker network create/rm` przebudowuje Virtual Switch w QTS i restartuje kontener webtop (pulpit właściciela).
 # Wszystko jest sprzątane na końcu (trap). Nie dotyka innych kontenerów, sieci, wolumenów ani katalogów.
 # Kod bierze z katalogu SRC (rozpakowana kopia gałęzi, NIE katalog stagingu ani produkcji): tam zapisze node_modules.
 #
@@ -18,7 +20,7 @@
 # w testach change streams) i zostaje do ponownego użycia; usuń go, gdy niepotrzebny: docker rmi ghtest-node-tools:2 (dawny :1 bez libcurl4 też można usunąć). Całe repo (rodzic katalogu SRC) jest montowane jako /repo i dostaje `git init`,
 # bo test .gitignore woła `git check-ignore` względem katalogu głównego repo (kopia z `git archive` nie ma .git).
 # Na QNAP-ie nie ma nohup: w tle uruchamiaj tak: ( trap '' HUP; ALL=1 SRC=... bash ...qnap-integration.sh > log 2>&1 ) &
-# Zmienne: PG_IMAGE (domyślnie postgres:18-alpine), NODE_IMAGE (node:24-bookworm-slim), PG_MEM (512m), NODE_MEM (2g), GHTEST_PREFIX (ghtest: prefiks nazw sieci i kontenerów).
+# Zmienne: PG_IMAGE (domyślnie postgres:18-alpine), NODE_IMAGE (node:24-bookworm-slim), PG_MEM (512m), NODE_MEM (2g), GHTEST_PREFIX (ghtest: prefiks nazw kontenerów).
 # Działa też lokalnie (Docker Desktop): na kopii z `git archive`, np. GHTEST_PREFIX=ghlocal-x SRC=/tmp/kopia/backend bash qnap-integration.sh test/unit/x.test.ts
 set -euo pipefail
 
@@ -29,7 +31,6 @@ PG_MEM="${PG_MEM:-512m}"
 NODE_MEM="${NODE_MEM:-2g}"
 TOOLS_IMAGE="ghtest-node-tools:2"   # :2 = :1 + libcurl4 (mongod); nowy tag, żeby stary obraz bez biblioteki nie został użyty
 P="${GHTEST_PREFIX:-ghtest}"   # prefiks nazw zasobów; lokalnie kilka przebiegów naraz: GHTEST_PREFIX=ghlocal-<nazwa>
-NET="$P-net"
 PG="$P-pg"
 ND="$P-node"
 
@@ -47,7 +48,6 @@ done
 BUILD_CFG=""
 cleanup() {
   docker rm -fv "$ND" "$PG" >/dev/null 2>&1 || true   # -v: usuwa też anonimowy wolumen Postgresa
-  docker network rm "$NET" >/dev/null 2>&1 || true
   [ -z "$BUILD_CFG" ] || rm -rf "$BUILD_CFG"
 }
 trap cleanup EXIT
@@ -64,8 +64,7 @@ if ! docker image inspect "$TOOLS_IMAGE" >/dev/null 2>&1; then
   fi
 fi
 
-docker network inspect "$NET" >/dev/null 2>&1 || docker network create "$NET" >/dev/null
-docker run -d --name "$PG" --network "$NET" --memory "$PG_MEM" \
+docker run -d --name "$PG" --memory "$PG_MEM" \
   -e POSTGRES_PASSWORD=pw -e POSTGRES_USER=postgres \
   "$PG_IMAGE" -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=300 >/dev/null
 
@@ -84,10 +83,10 @@ fi
 set +e
 # GIT_CONFIG_*: safe.directory=* (właściciel zamontowanego /repo bywa inny niż użytkownik w kontenerze, np. Docker Desktop na Macu; bez tego
 # `git check-ignore` w teście .gitignore kończy się kodem 128 „dubious ownership"). Na QNAP-ie (zgodny UID) nic nie zmienia.
-docker run --rm --name "$ND" --network "$NET" --memory "$NODE_MEM" -u "$(id -u):$(id -g)" -v "$REPO_DIR":/repo -w /repo/backend \
+docker run --rm --name "$ND" --network "container:$PG" --memory "$NODE_MEM" -u "$(id -u):$(id -g)" -v "$REPO_DIR":/repo -w /repo/backend \
   -e HOME=/tmp -e npm_config_cache=/tmp/.npm \
   -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
-  -e TEST_DATABASE_URL="postgres://postgres:pw@$PG:5432/postgres" -e CI=true \
+  -e TEST_DATABASE_URL="postgres://postgres:pw@127.0.0.1:5432/postgres" -e CI=true \
   "$TOOLS_IMAGE" bash -c '[ -d /repo/.git ] || git init -q /repo; npm ci --no-audit --no-fund && npx tsc --noEmit && npx vitest run "$@"' _ ${FILES[@]+"${FILES[@]}"}
 code=$?
 set -e
