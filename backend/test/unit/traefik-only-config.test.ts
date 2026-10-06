@@ -287,7 +287,7 @@ describe('runbook and docs', () => {
   const rb = read('deploy/TRAEFIK-ONLY-QNAP.md');
   it('the runbook: Polish summary, the proxy as its own project in its own directory, NPM export and conversion, marker, moving the stack, VPS', () => {
     expect(rb).toContain('## Streszczenie po polsku');
-    expect(rb).toMatch(/\*\*jeden Traefik – osobny projekt `proxy`\*\* \(własny katalog `\/share\/Container\/proxy`/);
+    expect(rb).toMatch(/\*\*jedno proxy na cały QNAP, niezależne od projektu GLUKO\*\*[\s\S]*\*\*Traefik – osobny projekt `proxy`\*\* \(własny katalog `\/share\/Container\/proxy`/);
     expect(rb).toContain('PX=/share/Container/proxy');
     expect(rb).toContain('DCP="docker compose -f $PX/docker-compose.yml -f $PX/docker-compose.glucarehub.yml -f $PX/docker-compose.local.yml"');
     expect(rb).toContain('docker exec "$NPM" tar -C /data -czf - nginx > /share/Container/npm-export-$(date +%Y%m%d).tgz');
@@ -340,8 +340,12 @@ describe('runbook and docs', () => {
     expect(adg).toMatch(/Konfiguracji AdGuarda nie trzeba nikomu wysyłać/);
     expect(rb).toMatch(/\*\*Before stopping NPM, local name resolution:\*\*[\s\S]*AdGuard Home DNS rewrites[\s\S]*`hosts` files[\s\S]*\*\*Stop NPM \(after a week without rollback\):\*\*/);
     expect(rb).toMatch(/docker update --restart=no "\$NPM"\n {2}docker stop "\$NPM"/);
+    // owner: the runbook ends with NPM off (restart disabled, data kept, undo) and says what stays on the QNAP after GLUKO moves
+    expect(rb).toMatch(/## 9\. Step 5 – observation, then NPM off \(the end of the migration\)[\s\S]*\*\*End state – the migration is complete:\*\*[\s\S]*\*\*NPM is stopped with its restart policy off\*\*/);
+    expect(rb).toMatch(/\*\*What stays on the QNAP after GLUKO moves:\*\*[\s\S]*Gone: `docker-compose\.glucarehub\.yml`, `dynamic\/10-glucarehub\.yml`/);
+    expect(rb).toMatch(/\*\*Wewnątrz GLUKO zostają `web` \(pliki SPA\) i Traefik stosu \(instancje\)\*\* – to części aplikacji, nie proxy serwera/);
     expect(rb).toContain('Undo: `docker update --restart=unless-stopped "$NPM" && docker start "$NPM"`');
-    const certs = rb.slice(rb.indexOf("## 8. Certificates: Let's Encrypt in Traefik"), rb.indexOf('## 9. After the switch'));
+    const certs = rb.slice(rb.indexOf("## 8. Certificates: Let's Encrypt in Traefik"), rb.indexOf('## 9. Step 5'));
     expect(certs).toContain('50 certificates per domain per week');
     expect(certs).toContain('in the volume `proxy-acme` of the proxy project');
     expect(rb).toMatch(/## 10\. Cloudflare: what to change and what not[\s\S]*\*\*SSL\/TLS mode: do not change it\.\*\*/);
