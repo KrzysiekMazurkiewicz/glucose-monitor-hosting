@@ -1,5 +1,5 @@
 import { instanceUrl } from '@/config';
-import { NAV_GROUPS } from '@/features/dashboard/navGroups';
+import { NAV_GROUPS } from '@/features/dashboard/AccountNav';
 import { screenRows } from '@/features/entitlements/screenCatalog';
 import { MOCK_SEAT_MAX } from './adminConsole';
 import { addDaysIso } from '@/lib/format';

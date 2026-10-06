@@ -1,7 +1,7 @@
 import type { RouteObject } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import type { PlanDto } from '@/api/types';
-import { NAV_GROUPS } from '@/features/dashboard/navGroups';
+import { NAV_GROUPS } from '@/features/dashboard/AccountNav';
 import { LAST_KNOWN_PLANS } from '@/features/pricing/lastKnownPlans';
 import { screenFeatureKey } from '@/features/entitlements/screenCatalog';
 import { routes } from '@/router';

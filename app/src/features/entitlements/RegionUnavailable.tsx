@@ -2,8 +2,7 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import type { MeDto } from '@/api/types';
 import { PageHeading } from '@/components/PageHeading';
-import { AccountShell } from '@/features/dashboard/AccountNav';
-import { groupOf } from '@/features/dashboard/navGroups';
+import { AccountShell, groupOf } from '@/features/dashboard/AccountNav';
 import { tl } from '@/lib/i18nHelpers';
 
 /**
