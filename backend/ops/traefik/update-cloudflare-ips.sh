@@ -8,11 +8,11 @@
 #
 # Usage:
 #   update-cloudflare-ips.sh [--out FILE] [--name NAME] [--extra CIDR]... [--chain MW[,MW]] [--static FILE]... [--from DIR]
-#     --out FILE     dynamic file to write (default: backend/deploy/staging/traefik-only/dynamic/cloudflare-ips.yml next to this script)
-#     --name NAME    middleware name (default: cloudflare-only); e.g. only-npm for the switch period on the QNAP (runbook, step 2)
-#     --extra CIDR   one more allowed source range, not from Cloudflare (repeatable), e.g. the NPM container during the switch
+#     --out FILE     dynamic file to write (default: backend/deploy/edge-proxy/dynamic/cloudflare-ips.yml in the repo)
+#     --name NAME    middleware name (default: cloudflare-only); e.g. only-npm of the stack's instance Traefik (runbook, step 1.6)
+#     --extra CIDR   one more allowed source range, not from Cloudflare (repeatable), e.g. NPM and the edge proxy (<EDGE_NET>.2/32)
 #     --chain MWS    NAME becomes a chain: the allowlist (as NAME-ips) followed by these middlewares (comma-separated, defined elsewhere),
-#                    e.g. --name only-npm --chain platform-noindex,gh-headers gives the instance routers noindex and header hygiene (runbook, step 4.2)
+#                    e.g. --name only-npm --chain <middlewares> adds header middlewares after the allowlist
 #     --static FILE  also update trustedIPs in this static Traefik file (repeatable); Cloudflare ranges only, never --extra; restart Traefik afterwards
 #     --from DIR     read DIR/ips-v4 and DIR/ips-v6 instead of downloading (a host without internet access, tests)
 # Exit codes: 0 = written or unchanged, 1 = nothing changed because of an error, 2 = wrong usage.
@@ -23,7 +23,7 @@ LC_ALL=C
 export LC_ALL
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-OUT="$( (cd "$HERE/../../deploy/staging/traefik-only/dynamic" 2>/dev/null && pwd) || echo "$HERE/../../deploy/staging/traefik-only/dynamic")/cloudflare-ips.yml"
+OUT="$( (cd "$HERE/../../deploy/edge-proxy/dynamic" 2>/dev/null && pwd) || echo "$HERE/../../deploy/edge-proxy/dynamic")/cloudflare-ips.yml"
 NAME=cloudflare-only
 CHAIN=""
 EXTRA=""

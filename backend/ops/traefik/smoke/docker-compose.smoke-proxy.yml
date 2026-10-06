@@ -1,0 +1,35 @@
+# Traefik smoke test (../smoke.sh), project 1 of 2: OVERLAY on the REAL edge proxy files (backend/deploy/edge-proxy/docker-compose.yml +
+# docker-compose.glucarehub.yml) – the only differences are what the test needs instead of a server: no published ports, client networks whose
+# subnets stand for Cloudflare and for the rest of the internet, a faster health check, and a stand-in for a home service (the upstream of the
+# hosts converted from the fictional NPM export), in its own network like the networks docker-compose.local.yml adds on a server.
+# Every network `internal` (no gateway, no egress): the test cannot reach the LAN or the internet.
+networks:
+  proxy-edge:
+    internal: true
+  cf:        # 173.245.48.0/24 lies in Cloudflare's 173.245.48.0/20: a client here is "a Cloudflare edge" for the allowlist
+    name: ${SMOKE_PREFIX:?}-cf
+    internal: true
+    ipam: { config: [{ subnet: "${SMOKE_CF_NET:-173.245.48}.0/24" }] }
+  outside:   # TEST-NET-2: not Cloudflare
+    name: ${SMOKE_PREFIX}-outside
+    internal: true
+    ipam: { config: [{ subnet: "${SMOKE_OUT_NET:-198.51.100}.0/24" }] }
+  home:      # a home service of the server (stand-in)
+    name: ${SMOKE_PREFIX}-home
+    internal: true
+
+services:
+  edge:
+    ports: !reset []
+    networks:
+      cf: { ipv4_address: "${SMOKE_CF_NET:-173.245.48}.2" }
+      outside: { ipv4_address: "${SMOKE_OUT_NET:-198.51.100}.2" }
+      home: {}
+    healthcheck:
+      interval: 2s
+      retries: 15
+
+  home-app:    # websocket echo (/echo) and request dump on 1337
+    image: traefik/whoami:v1.11@sha256:200689790a0a0ea48ca45992e0450bc26ccab5307375b41c84dfc4f2475937ab
+    command: ["--port", "1337"]
+    networks: { home: { aliases: [home-app] } }

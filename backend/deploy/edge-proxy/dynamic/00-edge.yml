@@ -1,0 +1,39 @@
+# What every host of the edge proxy shares (backend/deploy/TRAEFIK-ONLY-QNAP.md): the :80 catch-all and the TLS defaults. Nothing GlucareHub-specific –
+# this file stays when the GlucareHub stack leaves the server. Go template (Traefik file provider); the values come from the environment of `edge`.
+#
+# TLS files (optional): EDGE_TLS_CERT_NAMES=name1,name2 → /certs/<name>.pem + /certs/<name>.key (PROXY_CERT_DIR); the first one is also the default
+# certificate (no SNI or an unknown name). Names: letters, digits, '.', '_' and '-'. Without it Traefik answers unknown names with its own
+# self-signed default certificate, and every host gets its certificate from its router (Let's Encrypt resolvers, 20-npm-migrated.yml).
+{{- $certs := list }}
+{{- range $c := splitList "," (env "EDGE_TLS_CERT_NAMES") }}{{ $c = trim $c }}{{ if $c }}{{ $certs = append $certs $c }}{{ end }}{{ end }}
+http:
+  middlewares:
+    edge-redirect-https:
+      redirectScheme:
+        scheme: https
+        permanent: true
+  routers:
+    # :80 – everything without its own router (GlucareHub, instances, unknown hosts) goes to https. Lowest priority, so plain-HTTP hosts migrated
+    # from NPM win; Traefik's own Let's Encrypt HTTP-01 router has the highest one.
+    edge-http-to-https:
+      rule: "HostRegexp(`.+`)"
+      entryPoints: ["http"]
+      middlewares: ["edge-redirect-https"]
+      service: noop@internal
+      priority: 1
+tls:
+  options:
+    default:
+      minVersion: VersionTLS12
+{{- if $certs }}
+  certificates:
+{{- range $c := $certs }}
+    - certFile: "/certs/{{ $c }}.pem"
+      keyFile: "/certs/{{ $c }}.key"
+{{- end }}
+  stores:
+    default:
+      defaultCertificate:
+        certFile: "/certs/{{ first $certs }}.pem"
+        keyFile: "/certs/{{ first $certs }}.key"
+{{- end }}

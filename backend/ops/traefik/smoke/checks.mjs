@@ -2,10 +2,11 @@
 //   cf       source 173.245.48.10 (CF_SRC) – inside a real Cloudflare range (173.245.48.0/20), like a Cloudflare edge talking to the origin
 //   outside  source 198.51.100.10 – anyone else on the internet (TEST-NET-2); the networks come from SMOKE_CF_NET / SMOKE_OUT_NET of smoke.sh
 //   migrated the same outside client against the hosts migrated from NPM (no Cloudflare-only there)
-//   back     a container in the `back` network next to nginx, talking to the API directly (not through Traefik)
-//   edge-other  another address in the edge network (stands for the Docker gateway / host), talking to the API directly
-//   npm      the Nginx Proxy Manager address (.4 of the npm network) talking to the NPM-era Traefik; npm-other: any other address there
-// Prints one PASS/FAIL line per check; exit code 1 when anything failed. Hostnames resolve to the edge through --add-host (smoke.sh).
+//   back     a container in the `back` network next to nginx, talking to the API directly (not through the proxy)
+//   edge-other  another address in proxy-edge (stands for the Docker gateway / host / another container), talking to the API and the instance
+//            Traefik directly
+//   npm      the Nginx Proxy Manager address (.4 of the npm network) talking to the stack's instance Traefik; npm-other: any other address there
+// Prints one PASS/FAIL line per check; exit code 1 when anything failed. Hostnames resolve to the proxy through --add-host (smoke.sh).
 import http from 'node:http';
 import https from 'node:https';
 
@@ -103,12 +104,12 @@ if (mode === 'cf') {
   check('PLATFORM_EXTRA_HOSTS /v1/… → api', r.status === 200 && json(r).ip === '203.0.113.51', show(r));
 
   r = await request(`${NS_LEGACY}/`, { headers: { 'cf-connecting-ip': '203.0.113.52' } });
-  check('instance file as on the QNAP today (entrypoint web, only-npm@file) works on the edge', r.status === 200 && new RegExp(`X-Forwarded-For: .*${CF_SRC.replace(/\./g, '\\.')}`, 'i').test(r.body), show(r));
+  check('instance <sub>-gh.<zone> through the proxy → the stack\'s instance Traefik (only-npm allows the proxy) → ns-<sub>; it trusts the proxy\'s X-Forwarded-For', r.status === 200 && new RegExp(`X-Forwarded-For: .*${CF_SRC.replace(/\./g, '\\.')}`, 'i').test(r.body), show(r));
   r = await request(`${NS_LEGACY}/`, { headers: { 'x-real-ip': '6.6.6.6', 'x-forwarded-host': 'evil.test', 'x-forwarded-proto': 'http' } });
   check('a visitor\'s X-Real-Ip and X-Forwarded-Host never reach an instance; X-Forwarded-Proto is https', r.status === 200 && !r.body.includes('6.6.6.6') && !r.body.includes('evil.test') && /X-Forwarded-Proto: https\r?\n/.test(r.body) && !/X-Forwarded-Proto: http\r?\n/.test(r.body), show(r));
-  check('instance routers (only-npm chain) as NPM served them: X-Robots-Tag noindex, no HSTS', r.headers['x-robots-tag'] === 'noindex, nofollow' && r.headers['strict-transport-security'] === undefined, `${r.headers['x-robots-tag']} / ${r.headers['strict-transport-security']}`);
+  check('instance router of the proxy (gh-instance) as NPM served it: X-Robots-Tag noindex, no HSTS', r.headers['x-robots-tag'] === 'noindex, nofollow' && r.headers['strict-transport-security'] === undefined, `${r.headers['x-robots-tag']} / ${r.headers['strict-transport-security']}`);
   r = await request(`${NS_VPS}/api/v1/status`);
-  check('instance file with gh-instance@file (VPS) works: noindex, no HSTS', r.status === 200 && json(r).method === 'GET' && r.headers['x-robots-tag'] === 'noindex, nofollow' && r.headers['strict-transport-security'] === undefined, show(r));
+  check('instance without suffix (<sub>.<domain>, after the domain cutover / VPS) through the proxy: noindex, no HSTS', r.status === 200 && json(r).method === 'GET' && r.headers['x-robots-tag'] === 'noindex, nofollow' && r.headers['strict-transport-security'] === undefined, show(r));
   r = await request(`${NS_VPS}/api/v1/entries`, { method: 'POST', body: Buffer.alloc(8 * 1024 * 1024, 0x62) });
   check('8 MB upload to an instance passes (no body limit on the edge)', r.status === 200 && json(r).bytes === 8 * 1024 * 1024, show(r));
   r = await request('https://unknown.example.test/');
@@ -128,8 +129,8 @@ if (mode === 'cf') {
     ['api.<domain> with a forged CF-Connecting-IP', `${API}/v1/echo`, { 'cf-connecting-ip': '203.0.113.99' }],
     ['/v1 on app.<domain>', `${APP}/v1/echo`, {}],
     ['extra panel host', `${LEGACY_PANEL}/`, {}],
-    ['instance (only-npm@file)', `${NS_LEGACY}/`, {}],
-    ['instance (gh-instance@file)', `${NS_VPS}/`, {}],
+    ['instance <sub>-gh.<zone>', `${NS_LEGACY}/`, {}],
+    ['instance <sub>.<domain>', `${NS_VPS}/`, {}],
   ]) {
     const r = await request(url, { headers });
     check(`not from Cloudflare → 403: ${name}`, r.status === 403, show(r));
@@ -162,20 +163,22 @@ if (mode === 'cf') {
   const w = await ws;
   check('websocket through a migrated host', w.ok === true, JSON.stringify(w));
 } else if (mode === 'npm' || mode === 'npm-other') {
-  // NPM-era Traefik (plain :80 behind Nginx Proxy Manager) with the same dynamic directory as the edge
-  const asHost = (host, path = '/') => request(`http://npm-traefik${path}`, { headers: { host } });
+  // the stack's instance Traefik (plain :80) as NPM reaches it during the switch
+  const asHost = (host, path = '/') => request(`http://traefik${path}`, { headers: { host } });
   let r = await asHost('legacy-gh.legacy.test');
   if (mode === 'npm') {
-    check('NPM-era Traefik: instance still served to NPM after only-npm got the Cloudflare ranges', r.status === 200 && r.body.includes('Host: legacy-gh.legacy.test'), show(r));
+    check('instance Traefik: still serves NPM (only-npm keeps NPM\'s address until it is retired)', r.status === 200 && r.body.includes('Host: legacy-gh.legacy.test'), show(r));
     r = await asHost('app.example.test', '/v1/echo');
-    check('NPM-era Traefik: 10-platform.yml defines nothing there (no PLATFORM_DOMAIN) → 404', r.status === 404, show(r));
+    check('instance Traefik: no platform routes there (they live in the proxy) → 404', r.status === 404, show(r));
   } else {
-    check('NPM-era Traefik: another address in its network is still refused (403)', r.status === 403, show(r));
+    check('instance Traefik: another address in its network is refused (403)', r.status === 403, show(r));
   }
 } else if (mode === 'edge-other') {
-  const r = await request('http://api:3000/v1/echo', { headers: { 'cf-connecting-ip': '203.0.113.68' } });
+  let r = await request('http://api:3000/v1/echo', { headers: { 'cf-connecting-ip': '203.0.113.68' } });
   const j = json(r);
-  check('direct to the API from another address of the edge network (gateway/host stand-in): CF-Connecting-IP is ignored', r.status === 200 && j.ip === j.peer && j.ip !== '203.0.113.68', show(r));
+  check('direct to the API from another address of proxy-edge (gateway/host stand-in): CF-Connecting-IP is ignored', r.status === 200 && j.ip === j.peer && j.ip !== '203.0.113.68', show(r));
+  r = await request(`http://${process.env.EDGE_NET ?? '10.213.67'}.4/`, { headers: { host: 'legacy-gh.legacy.test' } });
+  check('direct to the instance Traefik from another address of proxy-edge: refused (403, only the proxy and NPM)', r.status === 403, show(r));
 } else if (mode === 'back') {
   let r = await request('http://api:3000/v1/echo', { headers: { 'cf-connecting-ip': '203.0.113.66' } });
   const self = json(r).peer;

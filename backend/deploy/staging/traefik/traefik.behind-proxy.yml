@@ -1,0 +1,30 @@
+# Traefik instancji ZA osobnym proxy krawędzi (deploy/edge-proxy, ../../TRAEFIK-ONLY-QNAP.md) – ten sam plik co traefik.yml, dwie różnice:
+# 1) trustedIPs: ufa też proxy (<EDGE_NET>.2/32 w sieci proxy-edge; przy innym EDGE_NET zmień adres tutaj), więc instancje dostają od niego
+#    X-Forwarded-Proto https i X-Forwarded-For jak od NPM;
+# 2) readTimeout 0s: proxy przekazuje treść żądania strumieniowo (NPM ją buforował), więc domyślne 60 s na całe żądanie ucięłoby wolne uploady
+#    xDrip/AAPS (sprawdzone w smoke: 504 po 60 s).
+# Montuje go tylko nakładka docker-compose.traefik-only.yml (plik-znacznik traefik-only.enabled); bez niej działa traefik.yml.
+# Traefik – konfiguracja STATYCZNA dla trybu testowego GlucoHost (TEST-MODE-QNAP.md).
+# PRZYKŁAD; uruchomiony w kontenerze traefik:v3.7.13 (poza QNAP-em). Kluczowe: TYLKO file provider (brak providers.docker => Traefik nie ma dostępu do Dockera
+# i nie widzi zmiennych środowiskowych kontenerów klientów), brak dashboardu, brak opublikowanych portów (wchodzi wyłącznie NPM przez sieć Dockera).
+# TLS kończy Nginx Proxy Manager (certyfikat origin wildcard, patrz TEST-MODE-QNAP.md 4.2), więc tu jest tylko entrypoint HTTP `web`.
+entryPoints:
+  web:
+    address: ":80"
+    forwardedHeaders:
+      trustedIPs: ["172.29.32.4/32", "10.213.66.2/32"]   # NPM (sieć front, PRZYKŁAD) i proxy krawędzi (<EDGE_NET>.2 w proxy-edge); inni nie podszyją się pod X-Forwarded-*
+    transport:
+      respondingTimeouts:
+        readTimeout: 0s                # bez limitu całego żądania (proxy nie buforuje uploadów); jak proxy krawędzi
+providers:
+  file:
+    directory: /etc/traefik/dynamic    # orchestrator zapisuje tu ns-<sub>.yml (TRAEFIK_DYNAMIC_DIR); ręcznie tylko 00-only-npm.yml
+    watch: true
+api:
+  dashboard: false
+  insecure: false
+ping:
+  entryPoint: web
+accessLog: {}                          # bez nagłówków i query w logu (domyślnie Traefik nie loguje nagłówków)
+log:
+  level: INFO
