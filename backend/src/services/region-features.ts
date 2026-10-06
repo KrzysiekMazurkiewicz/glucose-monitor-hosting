@@ -6,6 +6,7 @@
 import type { Queryable } from '../db.js';
 import { featureEnabled, type GatedFeature } from '../domain/region-rules.js';
 import { ProblemError } from './errors.js';
+import { liveSubscriptionSql } from './live-subscriptions.js';
 
 /** 403 `feature_not_in_region`: the region that holds the person's data does not offer `feature`. Nothing is created or changed. */
 export function assertFeatureInRegion(region: string, feature: GatedFeature): void {
@@ -23,7 +24,7 @@ export async function assertRegionFeature(q: Queryable, accountId: string, featu
   const people = (await q.query(
     `SELECT i.data_region FROM subscriptions s
        JOIN instances i ON i.subscription_id = s.id AND i.account_id = s.account_id AND i.status <> 'deleted'
-      WHERE s.account_id=$1 AND s.status <> 'deleted' AND NOT (s.status = 'scheduled_deletion' AND s.deletion_reason = 'gdpr')${subscriptionId ? ' AND s.id=$2' : ''}
+      WHERE s.account_id=$1 AND ${liveSubscriptionSql()}${subscriptionId ? ' AND s.id=$2' : ''}
       ORDER BY s.created_at DESC, s.id DESC`,
     subscriptionId ? [accountId, subscriptionId] : [accountId],
   )).rows as { data_region: string }[];

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
 import type { Redis } from 'ioredis';
+import { pathOnly } from './logging.js';
 import { SESSION_COOKIE, parseCookies } from './session.js';
 
 /**
@@ -30,10 +31,6 @@ export const PUBLIC_CACHED_PATHS = new Set(['/v1/plans', '/v1/billing/capabiliti
 
 const SAFE = new Set(['GET', 'HEAD']);
 
-export function pathOf(url: string): string {
-  const q = url.indexOf('?');
-  return q === -1 ? url : url.slice(0, q);
-}
 
 /** Token sesji z nagłówka Authorization (Bearer) albo z cookie gh_session; null = brak sesji. Nie sprawdza ważności – to robi trasa. */
 export function sessionTokenOf(req: Pick<FastifyRequest, 'headers'>): string | null {
@@ -45,7 +42,7 @@ export function sessionTokenOf(req: Pick<FastifyRequest, 'headers'>): string | n
 
 export function classify(req: Pick<FastifyRequest, 'method' | 'url' | 'headers'>): BudgetClass {
   const method = req.method.toUpperCase();
-  if (SAFE.has(method) && PUBLIC_CACHED_PATHS.has(pathOf(req.url))) return 'public';
+  if (SAFE.has(method) && PUBLIC_CACHED_PATHS.has(pathOnly(req.url))) return 'public';
   if (!sessionTokenOf(req)) return 'anon';
   return SAFE.has(method) ? 'read' : 'write';
 }

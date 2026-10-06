@@ -7,6 +7,7 @@ import { listDataSources } from './data-sources.js';
 import { ProblemError } from './errors.js';
 import { countPushDevices, pushAvailable } from './push.js';
 import { liveChannelSql, pushCanSend, reachableRecipients, smsAvailable } from './alert-channels.js';
+import { liveSubscriptionSql } from './live-subscriptions.js';
 
 /*
  * Pierwsze kroki (ekran Start › Pierwsze kroki i pigułka z postępem w menu konta). Warunki „gotowe” (P3, 5.10.2026; kanały P15):
@@ -123,7 +124,7 @@ async function personsOf(ctx: Ctx, accountId: string, now: Date): Promise<Person
             ${ent('screen_shifts')} AS ent_shifts,
             (SELECT max(r.at) FROM glucose_readings r WHERE r.instance_id = i.id) AS last_reading_at
        FROM subscriptions s JOIN instances i ON i.subscription_id = s.id AND i.status <> 'deleted'
-      WHERE s.account_id = $1 AND s.status <> 'deleted' AND NOT (s.status = 'scheduled_deletion' AND s.deletion_reason = 'gdpr')
+      WHERE s.account_id = $1 AND ${liveSubscriptionSql()}
       ORDER BY s.created_at, s.id`,
     [accountId, now],
   )).rows as PersonRow[];
