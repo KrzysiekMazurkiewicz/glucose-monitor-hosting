@@ -1,7 +1,9 @@
-import { ArrowLeft, Moon, Sun } from 'lucide-react';
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
+import { ArrowLeft, LogOut, Moon, Sun } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { config } from '@/config';
+import { useLive } from '@/components/Live';
 import { useAuth } from '@/features/auth/AuthContext';
 import { useTheme } from '@/lib/theme';
 import { cn } from '@/lib/utils';
@@ -20,13 +22,22 @@ export function initialsOf(email: string): string {
 /**
  * Header of the customer account (mock-up "Moje konto v4"): logo, "Customer panel", a way back to the home page and the
  * account's initials. Language and theme stay reachable here too (the mock-up has no switcher, the product needs one).
+ * The initials open the account menu: who is signed in and "Sign out" (the same sign-out as at the bottom of the side menu).
  */
 export function PanelHeader() {
   const { t } = useTranslation();
   const { theme, toggle } = useTheme();
-  const { session } = useAuth();
+  const { session, signOut } = useAuth();
+  const { toast } = useLive();
+  const nav = useNavigate();
   const dark = theme === 'dark';
   const email = session?.authenticated ? (session.email ?? '') : '';
+  // POST /auth/logout revokes the tokens of the account on ALL devices (token_version) – the toast says so honestly
+  async function doSignOut() {
+    const revoked = await signOut();
+    toast(revoked ? t('signout_done') : t('signout_failed'));
+    nav('/login', { replace: true });
+  }
   return (
     <header className="sticky top-0 z-40 border-b border-border bg-background/85 backdrop-blur-md supports-[not(backdrop-filter:blur(1px))]:bg-background/95" data-testid="panel-header">
       <div className="mx-auto flex h-16 w-full max-w-[1320px] items-center gap-2 px-4 sm:gap-3.5 sm:px-7">
@@ -60,15 +71,42 @@ export function PanelHeader() {
           {dark ? <Sun aria-hidden="true" className="h-5 w-5" /> : <Moon aria-hidden="true" className="h-5 w-5" />}
         </button>
         {email ? (
-          <span
-            role="img"
-            aria-label={t('panel_signed_in', { email })}
-            title={email}
-            data-testid="panel-avatar"
-            className={cn('grid h-[34px] w-[34px] shrink-0 place-items-center rounded-full bg-primary-soft text-[0.8rem] font-bold text-primary')}
-          >
-            <span aria-hidden="true">{initialsOf(email)}</span>
-          </span>
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger
+              aria-label={t('panel_account_menu', { email })}
+              title={email}
+              data-testid="panel-avatar"
+              className={cn(
+                'grid h-[34px] w-[34px] shrink-0 place-items-center rounded-full bg-primary-soft text-[0.8rem] font-bold text-primary',
+                'hover:ring-2 hover:ring-primary/30 data-[state=open]:ring-2 data-[state=open]:ring-primary/40',
+              )}
+            >
+              <span aria-hidden="true">{initialsOf(email)}</span>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content
+                align="end"
+                sideOffset={8}
+                collisionPadding={8}
+                data-testid="panel-account-menu"
+                className="z-90 min-w-[220px] max-w-[calc(100vw-16px)] rounded-lg border border-border bg-surface p-1.5 text-foreground shadow-card"
+              >
+                <DropdownMenu.Label className="px-3 py-1.5 text-[0.8rem] text-muted">
+                  <span className="block truncate" title={email}>{t('panel_signed_in', { email })}</span>
+                </DropdownMenu.Label>
+                <DropdownMenu.Separator className="my-1 h-px bg-border" />
+                <DropdownMenu.Item
+                  onSelect={() => void doSignOut()}
+                  title={t('signout_hint')}
+                  data-testid="panel-signout"
+                  className="flex min-h-[44px] cursor-pointer select-none items-center gap-2.5 rounded-lg px-3 text-[0.95rem] font-semibold outline-hidden data-highlighted:bg-surface2 data-highlighted:text-accent"
+                >
+                  <LogOut aria-hidden="true" className="h-4 w-4" />
+                  {t('signout')}
+                </DropdownMenu.Item>
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
         ) : null}
       </div>
     </header>

@@ -875,6 +875,7 @@
   "p_trial": "Testphase",
   "p_trial_d": "Nightscout-Hosting unverbindlich ausprobieren.",
   "paid": "Bezahlt",
+  "panel_account_menu": "Kontomenü für {{email}}",
   "panel_h": "Kundenbereich",
   "panel_signed_in": "Angemeldet als {{email}}",
   "password_label_hint": "Verwenden Sie eine lange Passphrase, am besten mit Passwortmanager.",

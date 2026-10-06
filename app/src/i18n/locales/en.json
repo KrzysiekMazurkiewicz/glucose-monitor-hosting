@@ -875,6 +875,7 @@
   "p_trial": "Free trial",
   "p_trial_d": "Try Nightscout hosting with no commitment.",
   "paid": "Paid",
+  "panel_account_menu": "Account menu for {{email}}",
   "panel_h": "Customer panel",
   "panel_signed_in": "Signed in as {{email}}",
   "password_label_hint": "Use a long passphrase; a password manager is best.",

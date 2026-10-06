@@ -875,6 +875,7 @@
   "p_trial": "Okres próbny",
   "p_trial_d": "Wypróbuj hosting Nightscout bez zobowiązań.",
   "paid": "Zapłacono",
+  "panel_account_menu": "Menu konta {{email}}",
   "panel_h": "Panel klienta",
   "panel_signed_in": "Zalogowano jako {{email}}",
   "password_label_hint": "Użyj długiego hasła; najlepiej menedżera haseł.",
