@@ -604,3 +604,12 @@ Testy: `test/integration/client-ip-header.test.ts`, `test/unit/traefik-only-conf
 - Nowe zmienne `CLIENT_IP_HEADER` i `CLIENT_IP_HEADER_FROM` (obie albo żadna; domyślnie puste = zachowanie jak dotąd). Gdy są ustawione, `req.ip` – klucz limitów żądań per IP i pole `ip` access-logu – to wartość nagłówka (np. `cf-connecting-ip`), ale tylko gdy bezpośredni rozmówca API (adres gniazda) jest na liście `CLIENT_IP_HEADER_FROM` i nagłówek niesie jeden poprawny adres IP; w każdym innym wypadku jak dotąd (`TRUST_PROXY` + `X-Forwarded-For`). Zła nazwa, `x-forwarded-for` jako nazwa, zła lista albo tylko jedna z dwóch zmiennych = odmowa startu.
 - Po co: Traefik bez wtyczek dopisuje do `X-Forwarded-For` adres krawędzi Cloudflare i nie przepisze `CF-Connecting-IP`, więc samo `TRUST_PROXY` dawałoby wspólny licznik limitu dla wszystkich klientów jednej krawędzi Cloudflare, a zaufanie zakresom Cloudflare w `TRUST_PROXY` pozwalałoby podawać adres przez łańcuch `X-Forwarded-For` (np. z Workera).
 - Ustawia je wyłącznie nakładka `deploy/staging/docker-compose.traefik-only.yml` (`cf-connecting-ip`, stały adres proxy krawędzi w sieci `proxy-edge` = `<EDGE_NET>.2/32`, ta sama wartość dopisana do `TRUST_PROXY`; proxy to osobny projekt `deploy/edge-proxy`); dzisiejszy stos za Nginx Proxy Managerem ich nie ma. Przełączenie i cofnięcie: `deploy/TRAEFIK-ONLY-QNAP.md`.
+
+### 6.46 „Brak danych” po pierwszej dobie: SMS najwyżej raz na dobę (decyzja właściciela, 2026-10-06)
+Bez migracji, bez nowych tras i pól; openapi bez zmian. Testy: `test/integration/alerts-no-data-sms-daily.test.ts`.
+- Ponowienie alarmu `no_data` (nie pierwszy alarm epizodu i nie eskalacja dyżuru) dostaje `sms = true` tylko wtedy, gdy epizod trwa
+  krócej niż 24 h albo od wiersza tego epizodu, z którego SMS faktycznie wyszedł (doręczenie `sms` w stanie `sent` / `delivered` /
+  `confirmed`), minęły co najmniej 24 h. `skipped` i `failed` się nie liczą – następne ponowienie znowu próbuje SMS.
+- Widać to w `GET /v1/me/alerts` w historii: wiersze `no_data` po pierwszej dobie mają `sms: false`, z wyjątkiem jednego na dobę
+  (i ich `deliveries` nie mają SMS). Telegram, push i e-mail co godzinę jak dotąd. Reguły (`rules[].sms`, `RULE_DEFS`), pozostałe
+  reguły, eskalacja i „koniec alarmu” bez zmian.

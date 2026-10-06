@@ -42,6 +42,15 @@ highest limit of the account's live plans, `SMS_MONTHLY_LIMITS` (default `trial=
 When it is used up, SMS is skipped (`skipped` / `sms_limit`), the alarm still goes by the free channels and the panel shows the limit and
 the reset date (`channels.sms` in `GET /v1/me/alerts`).
 
+**"No readings" (`no_data`) after the first day: SMS at most once a day** (owner's decision, 6 Oct 2026). The alarm repeats every hour
+until someone taps "On it", so a sensor that is off for days used to send an SMS every hour, also at night, and could use up the monthly
+limit before a later "very low". In the first 24 h of an episode nothing changes. After that, a repeat row carries SMS only when no SMS of
+this episode went out in the last 24 h: "went out" = a delivery `sms` with status `sent`, `delivered` or `confirmed` (counted from the time
+of its alarm row); `skipped` (limit, no sender) and `failed` (also Twilio's "undelivered") do not count, so the next hourly repeat tries
+SMS again. Telegram, push and e-mail keep repeating every hour; the first alarm of an episode, the on-call escalation and the
+"alarm over" message (never by SMS) are unchanged; other rules are unchanged. Replies by SMS still work for 12 h after the SMS
+(`SMS_REPLY_WINDOW_MS`); after that "On it" is the Telegram / push button or the e-mail link.
+
 **An SMS never carries the glucose value** (unencrypted transport, visible on the lock screen): only the person, the kind of alarm and how
 to reply.
 
