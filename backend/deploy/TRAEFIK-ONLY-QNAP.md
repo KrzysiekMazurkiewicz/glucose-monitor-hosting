@@ -65,7 +65,7 @@ Design decisions:
 ```
 docker inspect "$NPM" --format '{{.HostConfig.NetworkMode}} | {{range $k, $v := .NetworkSettings.Networks}}{{$k}}={{$v.IPAddress}} gw={{$v.Gateway}} {{end}}'
 docker exec "$NPM" ip route show default
-docker version --format '{{.Server.Version}}'
+docker version --format '{{.Server.Version}}'; docker compose version
 ```
 
 - **A – own LAN address (NPM runs like this: its own address in the QNAP's `qnet` network, no published ports).** The edge joins the same `qnet` network with a new static address `<EDGE_LAN_IP>` (step 1.8) and listens on 443/80 there itself. Same network as NPM = the same upstreams reachable (containers with their own LAN addresses, also in other macvlan networks, which the NAS itself usually cannot reach); clients' real addresses without NAT; parallel tests before the switch with `curl --resolve <host>:443:<EDGE_LAN_IP>`; in UniFi only the **Forward IP** changes (NPM's address → `<EDGE_LAN_IP>`, ports unchanged) and rollback is the old address. `<EDGE_LAN_IP>`: same subnet as NPM's `qnet` address, **outside the DHCP range** of that LAN in UniFi (Settings → Networks → <LAN> → DHCP range), not in UniFi's client list, no answer to `ping -c 3 <EDGE_LAN_IP>` from a LAN computer, and not used by a container (`docker network inspect <qnet network> --format '{{range .Containers}}{{.Name}} {{.IPv4Address}}{{"\n"}}{{end}}'`).
@@ -220,6 +220,8 @@ services:
         ipv4_address: <EDGE_LAN_IP>
         gw_priority: 1                 # only with Docker 28+ and only if NPM's default route is the LAN router (2.0); otherwise delete this line
 ```
+
+An older Compose stops at `$DC config` with `Additional property gw_priority is not allowed` (needs Compose 2.33+, `docker compose version`): delete the line; the edge then answers internet clients through a Docker bridge of the NAS, and check 3.4 decides (no answer = variant B).
 
 After step 2.3: `docker exec glucohost-staging-edge-1 ip route show default` must match NPM's (2.0). From a LAN computer `curl -sk -o /dev/null -w '%{http_code}\n' https://<EDGE_LAN_IP>/` answers (404: no router for a bare address = the edge is listening). Services on the NAS itself: through the LAN address of the NAS (the service must listen on it) or `host.docker.internal` (the Docker bridge of the host; already in the overlay).
 
