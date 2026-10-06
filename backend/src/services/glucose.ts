@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { DEFAULT_BRAND } from '../config.js';
 import type { Ctx } from '../ctx.js';
 import { withTx } from '../db.js';
-import { MGDL_PER_MMOL } from '../domain/glucose-units.js';
+import { fromDisplay, MGDL_PER_MMOL } from '../domain/glucose-units.js';
 import { isValidZone } from '../i18n/zone.js';
 import type { GlucoseChange } from './glucose-stream.js';
 import { liveSubscriptionSql } from './live-subscriptions.js';
@@ -155,7 +155,7 @@ function therapyEvent(e: TherapyEvent): TherapyEvent {
 /** tekst powodu z Nightscouta (cel tymczasowy, pętla wyłączona) albo nic */
 const reasonOf = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? clipText(v.trim(), 40) : undefined);
 /** zakres celu w mg/dL: `units` mmol albo wartość, która nie może być w mg/dL (< 30), to mmol/L */
-const targetMgdl = (v: number, mmol: boolean): number => Math.round(mmol || v < 30 ? v * MGDL_PER_MMOL : v);
+const targetMgdl = (v: number, mmol: boolean): number => fromDisplay(v, mmol || v < 30 ? 'mmol' : 'mg/dl');
 
 /** zmiany profilu, cele tymczasowe i wyłączenia pętli z treatments (rosnąco); dokument bez wymaganych pól jest pomijany */
 export function buildEvents(raw: unknown): TherapyEvent[] {
