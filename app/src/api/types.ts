@@ -820,6 +820,13 @@ export interface GlucoseStatsDto {
   nights: { total: number; calm: number };
 }
 
+/**
+ * A therapy event from Nightscout (GET /v1/me/glucose, 24 h, oldest first): `profile` – profile switch (`name`, `percent`, `minutes`;
+ * 0 = until changed), `target` – temporary target (`low`/`high` mg/dL, `minutes`, `reason`; 0 minutes without a range = cancelled),
+ * `loop_off` – the loop disabled or suspended (`minutes`, `reason`).
+ */
+export interface GlucoseEventDto { at: number; kind: 'profile' | 'target' | 'loop_off'; name?: string; percent?: number; minutes?: number; low?: number; high?: number; reason?: string }
+
 /** one Nightscout instance in GET /v1/me/glucose (values always mg/dL; `units` = how the instance shows them) */
 export interface GlucoseItemDto {
   subscriptionId: string;
@@ -837,6 +844,8 @@ export interface GlucoseItemDto {
   alerts14?: { delivered: number; acknowledged: number };
   /** basal for the chart: the profile's plan (minutes of the day in `timeZone`) and the loop's temp basals from 24 h; null without either. Older backends: missing */
   basal?: { timeZone: string; schedule: ProfileBlockDto[]; temps: { at: number; rate: number; minutes: number }[] } | null;
+  /** therapy events of 24 h (profile switch, temporary target, loop off); empty when reading the therapy is off. Older backends: missing */
+  events?: GlucoseEventDto[];
 }
 
 /* ------------------------------------------------------------- journal */

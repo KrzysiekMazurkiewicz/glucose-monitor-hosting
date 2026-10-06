@@ -2,14 +2,15 @@ import { useState } from 'react';
 import type { GlucoseItemDto, GlucoseTreatmentDto } from '@/api/types';
 import { cn } from '@/lib/utils';
 import { KIND_COLOR } from './EntryDialog';
-import { chartModel, fmtValue, STALE_MS, yOf } from './model';
+import { chartModel, fmtValue, STALE_MS, therapySpans, yOf } from './model';
 import { fill, type LiveText } from './text';
 
 /*
  * The "Dziś" chart: glucose coloured by range (low / in range / high), the target band, the loop forecast, a clear
  * "no data" stretch when readings stop, and an events lane under it – insulin as bars sized by the dose, meals as
  * dots with the grams, activity as a bar over its duration – so many small loop doses never hide the glucose line.
- * Hovering (or tapping) shows the value and the events at that moment.
+ * Therapy from Nightscout sits on the glucose part: a temporary target as a band, a profile switch as a dashed line with
+ * its %, the loop being off as a strip along the top. Hovering (or tapping) shows the value and the events at that moment.
  */
 
 const H = 200; // glucose viewBox height (yOf scale)
@@ -17,6 +18,7 @@ const LANE = 64; // events lane height in px
 const BASAL_H = 46; // basal strip height in px
 const BASAL_COLOR = '#9DB3E3';
 const MIN = 60_000;
+export const THERAPY_COLOR = { target: '#8E6BD1', profile: 'var(--muted)', loopOff: '#E39A2E' };
 
 const TEXT = {
   pl: { gap: 'brak danych · {m} min', insulin: 'Insulina', meal: 'Posiłek', activity: 'Ruch', today: 'Dziś do teraz', insulinSum: 'insulina {u} j', doses: { one: '{n} dawka', few: '{n} dawki', many: '{n} dawek', other: '{n} dawki' }, carbsSum: 'węglowodany {g} g', activitySum: 'ruch {m} min', none: 'Brak wpisów dziś', lane: 'Insulina, posiłki i ruch', basal: 'Baza', basalRate: 'baza {r} j/h', basalPlan: 'plan z profilu', basalAlt: 'Baza: baza {r} j/h' },
@@ -46,6 +48,13 @@ export function todayTotals(g: GlucoseItemDto, now: number, timeZone?: string) {
   };
 }
 
+/** temporary targets, loop-off stretches and profile switches inside the chart window */
+export function chartTherapy(g: GlucoseItemDto, now: number, hours: number) {
+  const from = now - hours * 3_600_000;
+  const t = therapySpans(g.events, g.loop?.at ?? null, now);
+  return { targets: t.targets.filter((x) => x.to > from), loopOff: t.loopOff.filter((x) => x.to > from), profiles: t.profiles.filter((x) => x.at >= from) };
+}
+
 function tickStep(hours: number): number {
   return hours <= 3 ? 30 : hours <= 6 ? 60 : hours <= 12 ? 120 : 240;
 }
@@ -62,6 +71,10 @@ export function TodayChart({ g, now, hours, lang, L, alt }: { g: GlucoseItemDto;
   const clock = new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit' });
   const unit = g.units === 'mmol' ? 'mmol/L' : 'mg/dL';
   const [hover, setHover] = useState<number | null>(null);
+  const therapy = chartTherapy(g, now, hours);
+  const T = L.today.therapy;
+  const range = (low: number, high: number) => fill(T.range, { low: fmtValue(low, g.units, lang), high: fmtValue(high, g.units, lang), u: unit });
+  const profileLabel = (p: { name: string; percent: number }) => (p.percent === 100 ? p.name : fill(T.profilePct, { name: p.name, p: p.percent }));
 
   // events in the window
   const ev = g.treatments.filter((t) => t.at >= from && t.at <= now && t.kind !== 'note');
@@ -147,6 +160,8 @@ export function TodayChart({ g, now, hours, lang, L, alt }: { g: GlucoseItemDto;
     t.kind === 'meal' ? fill(L.today.mark.meal, { g: t.carbs ?? 0 }) : t.kind === 'insulin' ? fill(L.today.mark.insulin, { u: num.format(t.insulin ?? 0) }) : t.minutes ? fill(L.today.mark.activity, { m: t.minutes }) : L.today.mark.activityPlain;
   const nearIns = nearEv.filter((t) => t.kind === 'insulin').reduce((a, t) => a + (t.insulin ?? 0), 0);
   const nearOther = nearEv.filter((t) => t.kind !== 'insulin');
+  const hoverTarget = hoverAt !== null ? therapy.targets.find((t) => t.from <= hoverAt && hoverAt < t.to) : undefined;
+  const hoverOff = hoverAt !== null && therapy.loopOff.some((t) => t.from <= hoverAt && hoverAt < t.to);
 
   function onMove(e: React.PointerEvent<HTMLDivElement>) {
     const r = e.currentTarget.getBoundingClientRect();
@@ -180,6 +195,9 @@ export function TodayChart({ g, now, hours, lang, L, alt }: { g: GlucoseItemDto;
             {[250, 180, 70].map((v) => <line key={v} x1="0" y1={yOf(v)} x2="600" y2={yOf(v)} stroke="var(--border)" strokeDasharray="3 6" vectorEffect="non-scaling-stroke" />)}
             {ticks.map((t) => <line key={t} x1={xOf(t)} y1="0" x2={xOf(t)} y2={H} stroke="var(--border)" strokeOpacity=".55" vectorEffect="non-scaling-stroke" />)}
             {gap ? <rect x={gap.x} y="0" width={Math.max(0, W - gap.x)} height={H} fill="url(#gh-gap)" opacity=".7" /> : null}
+            {therapy.targets.map((t) => <rect key={`tt${t.from}`} data-testid="today-target" x={xOf(t.from)} y={yOf(t.high)} width={Math.max(2, xOf(t.to) - xOf(t.from))} height={Math.max(2, yOf(t.low) - yOf(t.high))} fill={THERAPY_COLOR.target} fillOpacity=".3" stroke={THERAPY_COLOR.target} strokeOpacity=".8" vectorEffect="non-scaling-stroke" />)}
+            {therapy.loopOff.map((t) => <rect key={`lo${t.from}`} data-testid="today-loop-off" x={xOf(t.from)} y="0" width={Math.max(2, xOf(t.to) - xOf(t.from))} height="5" fill={THERAPY_COLOR.loopOff} />)}
+            {therapy.profiles.map((p) => <line key={`ps${p.at}`} x1={xOf(p.at)} y1="0" x2={xOf(p.at)} y2={H} stroke={THERAPY_COLOR.profile} strokeWidth="1.5" strokeDasharray="4 4" vectorEffect="non-scaling-stroke" />)}
             {m.area ? <path d={m.area} fill="url(#gh-today-area)" /> : null}
             <path data-testid="today-line" d={m.line} fill="none" stroke="url(#gh-line)" strokeWidth="3" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
             {m.forecast ? <path data-testid="today-forecast" d={m.forecast} fill="none" stroke="var(--chart-line)" strokeWidth="2.5" strokeDasharray="2 6" strokeLinecap="round" vectorEffect="non-scaling-stroke" /> : null}
@@ -193,6 +211,11 @@ export function TodayChart({ g, now, hours, lang, L, alt }: { g: GlucoseItemDto;
               {fill(C.gap, { m: gap.m })}
             </span>
           ) : null}
+          {therapy.profiles.map((p) => (
+            <span key={`pc${p.at}`} data-testid="today-profile" title={`${T.switch}: ${profileLabel(p)}`} className="absolute bottom-1 max-w-[9em] -translate-x-1/2 truncate whitespace-nowrap rounded-full bg-surface px-1.5 py-px text-[0.65rem] font-bold text-muted shadow-[0_0_0_1px_var(--border)]" style={{ left: pct(xOf(p.at)) }}>
+              {p.percent === 100 ? p.name : `${p.percent}%`}
+            </span>
+          ))}
           {m.last ? (
             <span className="absolute ml-[-7px] mt-[-7px] h-3.5 w-3.5 rounded-full bg-(--chart-line) shadow-[0_0_0_3px_var(--surface),0_2px_6px_rgba(14,107,94,0.35)]" style={{ left: pct(m.last.x), top: `${(m.last.y / H) * 100}%` }} />
           ) : null}
@@ -254,7 +277,7 @@ export function TodayChart({ g, now, hours, lang, L, alt }: { g: GlucoseItemDto;
         </div>
 
         {/* tooltip */}
-        {hover !== null && (near || nearEv.length || basal) ? (
+        {hover !== null && (near || nearEv.length || basal || hoverTarget || hoverOff) ? (
           <div
             className={cn('pointer-events-none absolute top-2 z-10 flex min-w-[150px] flex-col gap-0.5 rounded-xl border border-border bg-surface px-3 py-2 text-[0.78rem] shadow-[0_8px_24px_-12px_rgba(20,32,30,0.35)]', hover > 380 ? '-translate-x-[calc(100%+12px)]' : 'translate-x-3')}
             style={{ left: pct(hover) }}
@@ -265,6 +288,8 @@ export function TodayChart({ g, now, hours, lang, L, alt }: { g: GlucoseItemDto;
             {basal && hoverAt !== null && rateAt(hoverAt) !== null ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2 w-2 rounded-xs" style={{ background: BASAL_COLOR }} />{fill(C.basalRate, { r: num.format(rateAt(hoverAt)!) })}</span> : null}
             {nearIns ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2 w-2 rounded-xs" style={{ background: KIND_COLOR.insulin.bg }} />{C.insulin} {fill(L.today.iob, { n: num.format(nearIns) })}</span> : null}
             {nearOther.map((t, i) => <span key={i} className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2 w-2 rounded-full" style={{ background: KIND_COLOR[t.kind === 'meal' ? 'meal' : 'activity'].bg }} />{evLabel(t)}</span>)}
+            {hoverTarget ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2 w-2 rounded-xs" style={{ background: THERAPY_COLOR.target }} />{T.target} {range(hoverTarget.low, hoverTarget.high)}</span> : null}
+            {hoverOff ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2 w-2 rounded-xs" style={{ background: THERAPY_COLOR.loopOff }} />{T.loopOff}</span> : null}
           </div>
         ) : null}
       </div>

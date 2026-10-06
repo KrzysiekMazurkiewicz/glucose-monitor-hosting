@@ -98,6 +98,13 @@ export function mockGlucose(slots: { subscription: SubscriptionDto; instance: In
         },
         stats14: stats(readings(from14, lastAt, seed), from14, now),
         basal: idx === 0 ? mockBasal(now) : null,
+        events: idx === 0
+          ? [
+              { at: at(20), kind: 'profile' as const, name: 'Dzień', percent: 100, minutes: 0 },
+              { at: at(1), kind: 'profile' as const, name: 'Dzień', percent: 120, minutes: 120 },
+              { at: at(0.75), kind: 'target' as const, minutes: 60, low: 140, high: 160, reason: 'Activity' },
+            ]
+          : [],
       };
     });
 }

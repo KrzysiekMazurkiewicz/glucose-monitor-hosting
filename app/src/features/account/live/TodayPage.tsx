@@ -12,9 +12,9 @@ import { AccountShell } from '@/features/dashboard/AccountNav';
 import { cn } from '@/lib/utils';
 import { EntryDialog } from './EntryDialog';
 import { ModeBanner } from './ModeBanner';
-import { dosesLabel, TodayChart, todayChartText, todayTotals } from './TodayChart';
+import { chartTherapy, dosesLabel, THERAPY_COLOR, TodayChart, todayChartText, todayTotals } from './TodayChart';
 import { useAccountMe, useGlucose, useNow } from './hooks';
-import { ARROW, ago, chartModel, deltaPer5, fmtDelta, fmtValue, gearRows, personName, statusOf, type GlucoseStatus } from './model';
+import { ARROW, ago, chartModel, deltaPer5, fmtDelta, fmtValue, gearRows, personName, statusOf, therapyRows, therapyState, type GlucoseStatus, type TherapyRow } from './model';
 import { freshnessOf, PersonCard, personTone, type Freshness } from './PersonCard';
 import { fill, liveText, type LiveText } from './text';
 
@@ -208,6 +208,21 @@ function cardProps(q: Person, L: LiveText) {
   };
 }
 
+/** profile / temporary target / loop off from Nightscout; in the dark loop card or in a card of its own */
+function TherapyList({ rows, dark = false }: { rows: TherapyRow[]; dark?: boolean }) {
+  return (
+    <div className={cn('flex flex-col gap-3', dark && 'border-t border-white/10 pt-3.5')}>
+      {rows.map((r) => (
+        <div key={r.key} className="flex flex-col gap-0.5" data-testid={`today-therapy-${r.key}`}>
+          <span className={cn('text-[0.75rem]', r.warn ? (dark ? 'font-semibold text-[#F2B45A]' : 'font-semibold text-g-high') : dark ? 'text-[#8FA09C]' : 'text-muted')}>{r.label}</span>
+          <span className="text-[0.95rem] font-semibold">{r.value}</span>
+          {r.note ? <span className={cn('text-[0.75rem]', dark ? 'text-[#8FA09C]' : 'text-muted')}>{r.note}</span> : null}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Desktop({ people, p, setPick, range, setRange, now, lang, L, me, onAdd }: { people: Person[]; p: Person; setPick: (id: string) => void; range: number; setRange: (r: (typeof RANGES)[number]) => void; now: number; lang: string; L: LiveText; me: MeDto | null; onAdd: (k: JournalKind) => void }) {
   const s = previewText(lang).today;
   const g = p.g;
@@ -224,6 +239,8 @@ function Desktop({ people, p, setPick, range, setRange, now, lang, L, me, onAdd 
   const notRunning = instance && instance.state !== 'online' && instance.state !== 'provisioning';
   const C = todayChartText(lang);
   const totals = todayTotals(g, now);
+  const therapy = therapyRows(therapyState(g.events, g.loop?.at ?? null, now), g.units, lang, L);
+  const onChart = chartTherapy(g, now, range);
 
   return (
     <>
@@ -285,6 +302,9 @@ function Desktop({ people, p, setPick, range, setRange, now, lang, L, me, onAdd 
                 {g.basal ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2.5 w-4 rounded-xs border-t-2 border-[#4F72B8] bg-[#9DB3E3]/60" />{C.basal}</span> : null}
                 {g.basal?.temps.length && g.basal.schedule.length ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="w-4 border-t-2 border-dashed border-muted" />{C.basalPlan}</span> : null}
                 {chart.forecast && loop ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="w-4 border-t-2 border-dotted border-(--chart-line)" />{s.forecast.replace('AAPS', loop.app)}</span> : null}
+                {onChart.targets.length ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-2.5 w-4 rounded-xs" style={{ background: THERAPY_COLOR.target, opacity: 0.45 }} />{L.today.therapy.target}</span> : null}
+                {onChart.profiles.length ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-3.5 border-l-2 border-dashed" style={{ borderColor: THERAPY_COLOR.profile }} />{L.today.therapy.switch}</span> : null}
+                {onChart.loopOff.length ? <span className="flex items-center gap-1.5"><span aria-hidden="true" className="h-1.5 w-4 rounded-full" style={{ background: THERAPY_COLOR.loopOff }} />{L.today.therapy.loopOff}</span> : null}
               </div>
             </>
           )}
@@ -329,6 +349,12 @@ function Desktop({ people, p, setPick, range, setRange, now, lang, L, me, onAdd 
                 <span className="text-[0.75rem] text-[#8FA09C]">{s.loop[2]}</span>
                 <span className="text-[0.95rem] font-semibold">{loop.basalRate !== null && loop.basalMinutesLeft ? fill(L.today.basal, { r: num.format(loop.basalRate), m: loop.basalMinutesLeft }) : L.today.basalNone}</span>
               </div>
+              {therapy.length ? <TherapyList rows={therapy} dark /> : null}
+            </div>
+          ) : therapy.length ? (
+            <div className="flex flex-col gap-3.5 rounded-2xl border border-border bg-surface p-[18px]" data-testid="today-therapy">
+              <span className="text-[0.69rem] font-bold uppercase tracking-[0.08em] text-muted">{L.today.therapy.h}</span>
+              <TherapyList rows={therapy} />
             </div>
           ) : null}
           {lastIns ? (
