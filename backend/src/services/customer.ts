@@ -5,7 +5,7 @@ import { accessOf,
 } from './plans.js';
 import { randomUUID } from 'node:crypto';
 import type { Ctx } from '../ctx.js';
-import { withTx, type Tx } from '../db.js';
+import { withTx, type AfterCommit, type Tx } from '../db.js';
 import { suspensionReasonOf, toClientStatus } from '../domain/client-status.js';
 import { computeMaxInstances } from '../domain/capacity.js';
 import { regionFeaturesOf } from '../domain/region-rules.js';
@@ -552,26 +552,44 @@ export async function cancelSubscription(ctx: Ctx, accountId: string, cancel: bo
 export async function requestAccountDeletion(ctx: Ctx, accountId: string) {
   return withTx(ctx.db, async (tx, after) => {
     await tx.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
-    const subs = (await tx.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at FOR UPDATE`, [accountId])).rows as SubRow[];
-    const now = ctx.clock.now();
-    if (!subs.length) {
-      await eraseAccount(tx, accountId, now);
-      await audit(tx, now, { actorType: 'customer', actorId: accountId, action: 'account.deleted_no_subscription', entityType: 'account', entityId: accountId });
+    const r = await scheduleAccountDeletion(ctx, tx, after, accountId, { actor: { type: 'customer', id: accountId }, reason: 'gdpr_request' });
+    if (r.erased) {
+      await audit(tx, ctx.clock.now(), { actorType: 'customer', actorId: accountId, action: 'account.deleted_no_subscription', entityType: 'account', entityId: accountId });
       return { deleted: true as const, deleteAfter: null };
     }
-    // RODO dotyczy całego konta: każda instancja (subskrypcja) przechodzi do scheduled_deletion; konto anonimizuje purge ostatniej z nich
-    let deleteAfter: Date | null = null;
-    for (const s of subs) {
-      const r = await applyEvent(ctx, tx, after, s, 'GDPR_DELETE_REQUESTED', { actor: { type: 'customer', id: accountId }, reason: 'gdpr_request' });
-      // Niezmiennik: GDPR_DELETE_REQUESTED jest dozwolone z każdego stanu poza `deleted` (a tych tu nie ma) – patrz test qa-v3. Dlatego brak kodu 409 w API/openapi.
-      if (!r.applied && !r.noop) throw new Error(`invariant violated: GDPR_DELETE_REQUESTED rejected in state ${s.status}`);
-      const cur = r.applied ? r.sub : s;
-      if (cur.delete_after && (!deleteAfter || cur.delete_after.getTime() > deleteAfter.getTime())) deleteAfter = cur.delete_after;
-    }
-    // flaga: purge ostatniej subskrypcji RODO anonimizuje konto. Usunięcie jednej osoby jej nie ustawia.
-    await tx.query('UPDATE accounts SET erase_on_last_purge=true, token_version=token_version+1 WHERE id=$1', [accountId]);
-    return { deleted: false as const, deleteAfter };
+    return { deleted: false as const, deleteAfter: r.deleteAfter };
   });
+}
+
+/**
+ * Rdzeń usunięcia całego konta (RODO), w transakcji wywołującego, który trzyma blokadę konta. Konto bez osób jest anonimizowane od razu
+ * (`erased`). Inaczej każda subskrypcja dostaje GDPR_DELETE_REQUESTED (`scheduled_deletion`), konto `erase_on_last_purge` i nowe
+ * `token_version` (sesje unieważnione); kasuje dopiero purge, a purge ostatniej subskrypcji anonimizuje konto. Jedno miejsce dla
+ * `DELETE /v1/me` (klient) i usunięcia konta przez właściciela (panel admina, skrypt delete-accounts).
+ * `mailKeys`: klucze deduplikacji maili `gdpr_deletion_scheduled` zakolejkowanych przez applyEvent (właściciel może je wycofać).
+ */
+export async function scheduleAccountDeletion(
+  ctx: Ctx, tx: Tx, after: AfterCommit, accountId: string, o: { actor: { type: 'customer' | 'admin'; id: string | null }; reason: string },
+): Promise<{ erased: boolean; deleteAfter: Date | null; mailKeys: string[] }> {
+  const subs = (await tx.query(`SELECT * FROM subscriptions WHERE account_id=$1 AND status <> 'deleted' ORDER BY created_at, id FOR UPDATE`, [accountId])).rows as SubRow[];
+  if (!subs.length) {
+    await eraseAccount(tx, accountId, ctx.clock.now());
+    return { erased: true, deleteAfter: null, mailKeys: [] };
+  }
+  // RODO dotyczy całego konta: każda instancja (subskrypcja) przechodzi do scheduled_deletion; konto anonimizuje purge ostatniej z nich
+  let deleteAfter: Date | null = null;
+  const mailKeys: string[] = [];
+  for (const s of subs) {
+    const r = await applyEvent(ctx, tx, after, s, 'GDPR_DELETE_REQUESTED', { actor: o.actor, reason: o.reason });
+    // Niezmiennik: GDPR_DELETE_REQUESTED jest dozwolone z każdego stanu poza `deleted` (a tych tu nie ma) – patrz test qa-v3. Dlatego brak kodu 409 w API/openapi.
+    if (!r.applied && !r.noop) throw new Error(`invariant violated: GDPR_DELETE_REQUESTED rejected in state ${s.status}`);
+    const cur = r.applied ? r.sub : s;
+    if (cur.delete_after && (!deleteAfter || cur.delete_after.getTime() > deleteAfter.getTime())) deleteAfter = cur.delete_after;
+    if (r.applied) mailKeys.push(`gdpr:${s.id}:${s.version}`); // ten sam klucz co mail w applyEvent (set_gdpr_deadline)
+  }
+  // flaga: purge ostatniej subskrypcji RODO anonimizuje konto. Usunięcie jednej osoby jej nie ustawia.
+  await tx.query('UPDATE accounts SET erase_on_last_purge=true, token_version=token_version+1 WHERE id=$1', [accountId]);
+  return { erased: false, deleteAfter, mailKeys };
 }
 
 /**
