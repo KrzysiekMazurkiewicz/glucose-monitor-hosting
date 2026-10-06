@@ -79,6 +79,7 @@ export class FakeNightscoutReader implements NightscoutReader {
       if (ev === 'Sensor Start') return [{ eventType: ev, created_at: ago(8.5 * 24) }];
       if (ev === 'Site Change') return [{ eventType: ev, created_at: ago(36) }];
       if (ev === 'Insulin Change') return [{ eventType: ev, created_at: ago(48) }];
+      if (ev === 'Profile Switch') return [{ eventType: ev, created_at: ago(30), profile: 'Dzień', percentage: 100, duration: 0 }];
       if (ev) return [];
       const from = Date.parse(q.get('find[created_at][$gte]') ?? new Date(now - 86_400_000).toISOString());
       const out: Record<string, unknown>[] = (this.written.get(i.subdomain) ?? []).filter((x) => Date.parse(String(x.created_at)) >= from);

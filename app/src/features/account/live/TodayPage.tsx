@@ -14,7 +14,7 @@ import { EntryDialog } from './EntryDialog';
 import { ModeBanner } from './ModeBanner';
 import { chartTherapy, dosesLabel, THERAPY_COLOR, TodayChart, todayChartText, todayTotals } from './TodayChart';
 import { useAccountMe, useGlucose, useNow } from './hooks';
-import { ARROW, ago, chartModel, deltaPer5, fmtDelta, fmtValue, gearRows, personName, statusOf, therapyRows, therapyState, type GlucoseStatus, type TherapyRow } from './model';
+import { ARROW, ago, chartModel, deltaPer5, fmtDelta, fmtValue, gearRows, personName, statusOf, profileNow, therapyRows, therapyState, type GlucoseStatus, type TherapyRow } from './model';
 import { freshnessOf, PersonCard, personTone, type Freshness } from './PersonCard';
 import { fill, liveText, type LiveText } from './text';
 
@@ -208,7 +208,7 @@ function cardProps(q: Person, L: LiveText) {
   };
 }
 
-/** profile / temporary target / loop off from Nightscout; in the dark loop card or in a card of its own */
+/** temporary target / loop off from Nightscout; in the dark loop card or in a card of its own (the profile sits under the value) */
 function TherapyList({ rows, dark = false }: { rows: TherapyRow[]; dark?: boolean }) {
   return (
     <div className={cn('flex flex-col gap-3', dark && 'border-t border-white/10 pt-3.5')}>
@@ -239,7 +239,9 @@ function Desktop({ people, p, setPick, range, setRange, now, lang, L, me, onAdd 
   const notRunning = instance && instance.state !== 'online' && instance.state !== 'provisioning';
   const C = todayChartText(lang);
   const totals = todayTotals(g, now);
-  const therapy = therapyRows(therapyState(g.events, g.loop?.at ?? null, now), g.units, lang, L);
+  const therapyNow = therapyState(g.events, g.loop?.at ?? null, now);
+  const therapy = therapyRows(therapyNow, g.units, lang, L);
+  const profile = profileNow(therapyNow, lang, L);
   const onChart = chartTherapy(g, now, range);
 
   return (
@@ -286,6 +288,12 @@ function Desktop({ people, p, setPick, range, setRange, now, lang, L, me, onAdd 
                     <span className={cn('self-start whitespace-nowrap rounded-full px-[9px] py-[3px] text-[0.75rem] font-bold', tone.fg, tone.soft)}>{p.statusLabel}</span>
                     <span className="text-[1.125rem] font-bold sm:whitespace-nowrap">{p.arrow} {p.delta}</span>
                     <span className="text-[0.8rem] text-muted sm:whitespace-nowrap">{p.unit} · {p.trend} · {p.ago}</span>
+                    {profile ? (
+                      <span data-testid="today-profile-now" className="mt-0.5 self-start rounded-full bg-surface2 px-2.5 py-1 text-[0.85rem] sm:whitespace-nowrap">
+                        <span className="text-muted">{L.today.therapy.profile}:</span> <span className="font-bold">{profile.value}</span>
+                        {profile.note ? <span className="text-muted"> · {profile.note}</span> : null}
+                      </span>
+                    ) : null}
                   </div>
                 </div>
                 <Seg label={s.rangeLabel} items={RANGES} value={range as (typeof RANGES)[number]} onChange={setRange} format={(v) => `${v} h`} />

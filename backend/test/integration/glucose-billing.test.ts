@@ -54,6 +54,8 @@ describe('glukoza: orchestrator pobiera skróty z Nightscouta, GET /v1/me/glucos
     expect(it0.loop).toMatchObject({ app: 'AAPS', iob: 1.2, cob: 20 });
     expect(it0.device).toMatchObject({ uploaderBattery: 64, pumpReservoir: 87 });
     expect(typeof it0.device.sensorStartedAt).toBe('number');
+    // zmiana profilu sprzed doby (atrapa: 30 h temu) na początku zdarzeń – profil ustawiony dawno nie znika z karty pętli
+    expect(it0.events[0]).toEqual({ at: h.clock.now().getTime() - 30 * 3_600_000, kind: 'profile', name: 'Dzień', percent: 100, minutes: 0 });
     expect(it0.stats14.readings).toBeGreaterThan(500); // od założenia instancji (2 dni)
     expect(it0.stats14.bands.reduce((s: number, x: number) => s + x, 0)).toBeCloseTo(100, 0);
     expect(it0.stats14.gmi).toBeGreaterThan(5);

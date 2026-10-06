@@ -630,3 +630,12 @@ Bez migracji, bez nowych tras. Nowe pole `items[].events` (openapi). Testy: `tes
 - W migawce obok baz tymczasowych, tymi samymi drogami: pełne okno, pobieranie przyrostowe (porównanie i scalanie przedziałem), change streams (N3). Migawka zapisana przed tą zmianą nie ma `events` – pierwszy tick po wdrożeniu bierze pełne okno.
 - Puste przy wyłączonym pobieraniu terapii (`read_therapy`), jak `basal`.
 - Front (`/dashboard/today`): stan teraz (`therapyState`) w karcie pętli albo we własnej karcie „Terapia” (pętla wyłączona jako ostrzeżenie, profil z %, cel tymczasowy w jednostkach instancji); na wykresie cel tymczasowy jako pas, zmiana profilu jako przerywana linia z %, pętla wyłączona jako pasek u góry (`therapySpans`). Testy: `therapyModel.test.ts`, `live.test.tsx`.
+
+### 6.49 Profil sprzed doby w `GET /v1/me/glucose` (pełne dane z Nightscouta, 2026-10-06)
+Bez migracji, bez nowych tras, kształt `items[].events` bez zmian. Testy: `test/unit/glucose-events.test.ts` (`profileBefore`), `glucose-incremental` (przyrostowe = pełne także dla profilu sprzed okna; liczba zapytań `stats` +1 na 30 min), `glucose-billing` (atrapa Nightscouta).
+- Zmiana profilu ustawiona dawniej niż dobę temu (np. AAPS: profil 120% od tygodnia) wypadała z okna 24 h i karta pętli nie pokazywała profilu. Teraz `items[].events` zaczyna się od zmian profilu sprzed okna, które nadal obowiązują: ostatniej stałej i trwających po niej czasowych (`at` starsze niż 24 h).
+- Migawka: pole `profileBefore`. Co 30 min (razem ze statystykami) jedno zapytanie `treatments?find[eventType]=Profile Switch&find[created_at][$lt]=<początek okna>&count=10`; w międzyczasie poprzednia lista plus zmiany, które właśnie wyszły z okna (odpytywanie i change streams). Błąd zapytania zostawia poprzednią listę.
+- Bez żadnej zmiany profilu w Nightscoucie (np. Loop, świeża instancja) `eventsView` dokłada na początku profil domyślny z magazynu profili (`defaultProfile`, 100 %, `at` = startDate albo 0) – tak pokazuje go sam Nightscout. Profil ma być widoczny zawsze (decyzja właściciela 6.10).
+- Pusta przy wyłączonym pobieraniu terapii (`read_therapy`).
+- Front: profil (nazwa, %, przy czasowym „do HH:MM”) stale pod wartością cukru w „Dziś” (`profileNow`, `today-profile-now`); karta pętli / „Terapia” pokazuje już tylko cel tymczasowy i pętlę wyłączoną.
+

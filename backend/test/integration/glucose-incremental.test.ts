@@ -44,7 +44,10 @@ class Phone {
   next: number;
   paused = false;
   value: (t: number) => number = curve;
+  /** a permanent profile switch that leaves the 24 h window 30 min after the start (it must stay as the profile from before the window) */
+  edgeProfileAt: number;
   constructor(private ns: ScriptedNightscout, private subs: string[], now: number) {
+    this.edgeProfileAt = now - DAY + 30 * MIN;
     const first = Math.floor((now - DAY - 60 * MIN) / (5 * MIN)) * 5 * MIN;
     for (const s of subs) this.ns.addReadings(s, first, now - MIN, curve);
     this.next = Math.floor((now - MIN) / (5 * MIN)) * 5 * MIN + 5 * MIN;
@@ -59,6 +62,9 @@ class Phone {
       // therapy events (karta pętli): a profile switch with a percentage and a temporary target in the window
       this.ns.addTreatment(s, { eventType: 'Profile Switch', profile: 'zosia_k_60_35', percentage: 120, duration: 0, created_at: iso(now - 3 * 60 * MIN) });
       this.ns.addTreatment(s, { eventType: 'Temporary Target', targetBottom: 140, targetTop: 140, units: 'mg/dl', duration: 60, reason: 'Activity', created_at: iso(now - 70 * MIN) });
+      // profile switches older than the window: Nightscout keeps the last permanent one until a newer one
+      this.ns.addTreatment(s, { eventType: 'Profile Switch', profile: 'Dzień', percentage: 100, duration: 0, created_at: iso(now - 30 * 60 * MIN) });
+      this.ns.addTreatment(s, { eventType: 'Profile Switch', profile: 'Noc', percentage: 90, duration: 0, created_at: iso(this.edgeProfileAt) });
     }
   }
   upload(now: number) {
@@ -216,6 +222,8 @@ describe('glucose: incremental Nightscout fetch (GL1)', () => {
     }
     // the comparison is not vacuous: A really went incremental (except the hourly full and 30 min after the data gap closed), and the alarms fired
     expect(incrementalTicks).toBeGreaterThan(40);
+    // the switch that left the window during the run is the profile from before the window (rolled over, then fetched again)
+    expect((await snapshot(hh, a!.instanceId)).profileBefore).toEqual([{ at: phone.edgeProfileAt, kind: 'profile', name: 'Noc', percent: 90, minutes: 0 }]);
     const rules = (await alerts(hh, a!.instanceId)).log.map((r: { rule: string }) => r.rule);
     expect(rules).toEqual(expect.arrayContaining(['low', 'urgent_low', 'no_data']));
   });
@@ -574,7 +582,7 @@ describe('glucose: incremental Nightscout fetch (GL1)', () => {
     await tick(hh, phone, []);
     expect(lines).toHaveLength(2);
     // first tick: 2 full + devicestatus + 14-day stats (1 entries + 4 device ages) + profile + 90-day archive (2)
-    expect(lines[0]).toMatchObject({ task: 'glucose', instances: 1, polled: 1, failed: 0, requests: 11, full: 2, incremental: 0, devicestatus: 1, stats: 6, backfill: 2, fallbacks: {} });
+    expect(lines[0]).toMatchObject({ task: 'glucose', instances: 1, polled: 1, failed: 0, requests: 12, full: 2, incremental: 0, devicestatus: 1, stats: 7, backfill: 2, fallbacks: {} });
     expect(lines[1]).toMatchObject({ requests: 3, full: 0, incremental: 2, devicestatus: 1, stats: 0, backfill: 0 });
     // readings of the last 30 min (lookback, ~7 at a 5-min CGM) + treatments of 3 h before the newest one + devicestatus – instead of ~300
     expect(lines[1]!.docs).toBeLessThan(15);
@@ -608,8 +616,8 @@ describe('glucose: incremental Nightscout fetch (GL1)', () => {
     const after = await run(true);
     console.log('GL1 acceptance (10 instances × 60 ticks)', JSON.stringify({ before, after }));
     // 3 requests per instance per tick stay (entries, treatments, devicestatus every tick – alarm latency unchanged) …
-    expect(before).toMatchObject({ full: 1200, incremental: 0, devicestatus: 600, stats: 120, backfill: 20 });
-    expect(after).toMatchObject({ full: 10 * 2, incremental: 1180, devicestatus: 600, stats: 120, backfill: 20, fallbacks: 0 });
+    expect(before).toMatchObject({ full: 1200, incremental: 0, devicestatus: 600, stats: 140, backfill: 20 });
+    expect(after).toMatchObject({ full: 10 * 2, incremental: 1180, devicestatus: 600, stats: 140, backfill: 20, fallbacks: 0 });
     expect(after.requests).toBe(before.requests);
     // … but the full window (the expensive part) runs once instead of 60 times per instance, and Nightscout returns far fewer documents
     expect(after.docs).toBeLessThan(before.docs / 5);
