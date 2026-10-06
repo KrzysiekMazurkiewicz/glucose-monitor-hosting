@@ -1,0 +1,83 @@
+# Edge proxy of the SERVER – its own compose project `proxy`, its own directory, its own restart, like Nginx Proxy Manager today (a container of its
+# own). One Traefik for every host of the server: the hosts migrated from NPM (dynamic/20-npm-migrated.yml from ../../ops/traefik/npm-to-traefik.mjs)
+# and, while the GlucareHub stack runs here, GlucareHub as an ordinary backend (docker-compose.glucarehub.yml + dynamic/10-glucarehub.yml).
+# The stack can leave the server; the proxy and the other hosts stay (runbook ../TRAEFIK-ONLY-QNAP.md, "Moving the stack").
+#
+# On the server: a directory of its own (QNAP: /share/Container/proxy) with a copy of this directory:
+#   docker-compose.yml, traefik.yml, dynamic/{00-edge.yml,cloudflare-ips.yml}   from the repo (dynamic/20-npm-migrated.yml: converter output)
+#   docker-compose.glucarehub.yml, dynamic/10-glucarehub.yml                    only while the GlucareHub stack runs on this server
+#   docker-compose.local.yml                                                    yours, never in git: the LAN network with the proxy's own address,
+#                                                                               networks of migrated upstream containers, stream ports
+#   .env (from env.example)  certs/ (root-owned, 700/600: token, access lists, certificate files)
+# Usage there:
+#   docker compose -f docker-compose.yml -f docker-compose.glucarehub.yml -f docker-compose.local.yml config --quiet && \
+#   docker compose -f docker-compose.yml -f docker-compose.glucarehub.yml -f docker-compose.local.yml up -d
+#
+# Variables (.env next to this file; compose interpolation – no secrets in it, the DNS token is a file):
+#   EDGE_NET              first three octets of proxy-edge (default 10.213.66 → 10.213.66.0/24: the proxy .2, the stack's api .3, instance
+#                         Traefik .4 and web .5; dynamic addresses only from .128). The SAME value in the stack's .env.staging. Must not overlap any network.
+#   EDGE_BIND / EDGE_HTTPS_PORT / EDGE_HTTP_PORT   published ports (default 127.0.0.1:18443 / :18081 = nothing from outside). A VPS: 0.0.0.0, 443,
+#                         80. With its own LAN address (docker-compose.local.yml) the proxy listens on 443/80 there and needs no published port.
+#   EDGE_CERT_RESOLVER    `cf` – Let's Encrypt via Cloudflare DNS-01 for the GlucareHub routers (token: PROXY_CERT_DIR/cloudflare-dns-api-token)
+#   EDGE_TLS_CERT_NAMES   certificate files <name>.pem/.key in PROXY_CERT_DIR (00-edge.yml), comma-separated
+#   PROXY_CERT_DIR / PROXY_DYNAMIC_DIR   default ./certs and ./dynamic
+#   PROXY_EDGE_NETWORK    name of proxy-edge (default proxy-edge). If changed: the same value in the stack's .env.staging, and the name must sort
+#                         AFTER glucohost-staging-back (e.g. the default proxy-edge): web and api are in both networks, Docker's DNS answers with the address
+#                         of the alphabetically first one, and nginx must reach the API through back (TRUST_PROXY) – through proxy-edge it would
+#                         come from .5, which the API does not trust (one shared rate limit for the nginx path). Checked on Docker 27.3.
+name: proxy
+
+networks:
+  # The proxy (.2) ⇄ backends of other compose projects at fixed addresses: the GlucareHub API (.3, takes CF-Connecting-IP only from .2/32), the
+  # stack's instance Traefik (.4, its only-npm = Cloudflare ranges + NPM + .2/32, its static file trusts it) and nginx web (.5). Created HERE; the stack joins it as an
+  # external network – never the other way round, so this project starts without any network of another project.
+  proxy-edge:
+    name: ${PROXY_EDGE_NETWORK:-proxy-edge}
+    ipam:
+      config:
+        - subnet: ${EDGE_NET:-10.213.66}.0/24
+          # Docker hands out dynamic addresses (any other container joined to this network) only from .128–.255, so the fixed .2 / .3 / .4 / .5
+          # can never be taken first – not even if one of them is recreated while something else is attached.
+          ip_range: ${EDGE_NET:-10.213.66}.128/25
+          # Explicit: with ip_range alone Docker takes the first address of the range (.128) as the gateway (measured). The gateway is the host
+          # itself – never trusted anywhere (TRUST_PROXY and CLIENT_IP_HEADER_FROM name only .2/32).
+          gateway: ${EDGE_NET:-10.213.66}.1
+
+volumes:
+  acme: { name: "${PROXY_ACME_VOLUME:-proxy-acme}" }   # Let's Encrypt account and certificates (/acme/acme.json)
+
+services:
+  # File provider only (no Docker socket, no environment of other containers), dashboard off.
+  edge:
+    image: traefik:v3.7.13@sha256:24841fe2de7304c149343d877d2923b4c8800a38ba015dea9174c23b20e344a0
+    restart: unless-stopped
+    command: ["--configFile=/etc/traefik/traefik.yml"]
+    environment:
+      EDGE_TLS_CERT_NAMES: ${EDGE_TLS_CERT_NAMES:-}
+      EDGE_CERT_RESOLVER: ${EDGE_CERT_RESOLVER:-}
+      # Read by the Cloudflare DNS provider only when a router asks the `cf` resolver for a certificate. A file, not a variable.
+      CF_DNS_API_TOKEN_FILE: /certs/cloudflare-dns-api-token
+    ports:
+      - "${EDGE_BIND:-127.0.0.1}:${EDGE_HTTPS_PORT:-18443}:443"
+      - "${EDGE_BIND:-127.0.0.1}:${EDGE_HTTP_PORT:-18081}:80"
+    volumes:
+      - ./traefik.yml:/etc/traefik/traefik.yml:ro
+      - ${PROXY_DYNAMIC_DIR:-./dynamic}:/etc/traefik/dynamic:ro
+      - ${PROXY_CERT_DIR:-./certs}:/certs:ro
+      - acme:/acme
+    # Services on the server itself (migrated NPM hosts): through its LAN address, or host.docker.internal = the Docker bridge of the host.
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    networks:
+      proxy-edge: { ipv4_address: "${EDGE_NET:-10.213.66}.2" }
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 192m
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }

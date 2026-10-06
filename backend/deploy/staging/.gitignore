@@ -9,7 +9,5 @@ backups/
 .env.testmode
 !.env.testmode.example
 host-backup/
-# Traefik jako jedyne proxy (../TRAEFIK-ONLY-QNAP.md): certyfikaty i klucze origin oraz plik-znacznik przełączenia są tylko na serwerze
-traefik-only/certs/
+# Stos za osobnym proxy krawędzi (../TRAEFIK-ONLY-QNAP.md, ../edge-proxy): plik-znacznik przełączenia jest tylko na serwerze
 traefik-only.enabled
-docker-compose.traefik-only.local.yml

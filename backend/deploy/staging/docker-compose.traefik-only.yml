@@ -1,107 +1,56 @@
-# GlucareHub – Traefik as the ONLY proxy on the server: Cloudflare → Traefik (`edge`) → api | web | ns-<sub>, plus every other host migrated from
-# Nginx Proxy Manager (traefik/dynamic/20-npm-migrated.yml from ../../ops/traefik/npm-to-traefik.mjs). NPM can be stopped afterwards.
+# GlucareHub stack BEHIND the server's edge proxy (../edge-proxy: its own compose project `proxy`, a Traefik for every host of the server, like
+# Nginx Proxy Manager today). This overlay only connects the stack to the proxy; the proxy itself is not part of this project.
 # OVERLAY on docker-compose.yml + docker-compose.test-mode.yml (+ docker-compose.stripe.yml / the local aaps overlay when used), profile real-deps.
 # OPT-IN: until the switch nothing uses this file. The release scripts (../release/0*.sh) add it to their compose command only when the file
-# `traefik-only.enabled` exists next to it – the runbook creates that file in the step that moves `api` onto the edge network, not earlier.
-# Runbook (QNAP switch, rollback, VPS): ../TRAEFIK-ONLY-QNAP.md. Smoke test of this layout in Docker: ../../ops/traefik/smoke.sh.
-# The same files serve a VPS; only values in .env.staging differ (EDGE_BIND, ports, PLATFORM_DOMAIN, certificates, WEB_NGINX_CONF).
+# `traefik-only.enabled` exists next to it – the runbook creates that file in the step that moves `api` onto proxy-edge, not earlier.
+# Needs the network proxy-edge, created by the proxy project (start the proxy first). Runbook: ../TRAEFIK-ONLY-QNAP.md.
 #
 # Usage (from deploy/staging/), the same file list in EVERY compose command once the switch is done:
 #   docker compose -f docker-compose.yml -f docker-compose.test-mode.yml -f docker-compose.stripe.yml -f docker-compose.traefik-only.yml \
 #     --env-file .env.staging --profile real-deps config --quiet
 #
 # Variables (.env.staging; compose interpolation):
-#   PLATFORM_DOMAIN       required, e.g. glucarehub.com: routers for <domain>, app.<domain> (→ web, /v1 → api) and api.<domain> (→ api)
-#   PLATFORM_EXTRA_HOSTS  optional, comma-separated extra panel hosts served like app.<domain>, with noindex (e.g. glucohost.xyz-365.com)
-#   PLATFORM_NOINDEX      optional, any value: X-Robots-Tag noindex on <domain>, app. and api. too (a staging server, as NPM did on the QNAP)
-#   EDGE_TLS_CERT_NAMES   certificate files <name>.pem + <name>.key in EDGE_CERT_DIR (Cloudflare origin certificates), comma-separated – OR –
-#   EDGE_CERT_RESOLVER    `cf` for Let's Encrypt via Cloudflare DNS-01 (token limited to Zone:DNS:Edit of that zone, in EDGE_CERT_DIR/cloudflare-dns-api-token)
-#   EDGE_CERT_DIR         host directory with the certificate files (default ./traefik-only/certs, git-ignored; chmod 600 for keys and token)
-#   EDGE_BIND             host address of the published ports (default 127.0.0.1 = nothing reachable from outside; QNAP: its LAN address; VPS: 0.0.0.0)
-#   EDGE_HTTPS_PORT / EDGE_HTTP_PORT   host ports for :443 / :80 (default 18443 / 18081; the router forwards 443 / 80 to them; a VPS uses 443 / 80)
-#   EDGE_NET              first three octets of the edge network (default 10.213.66 → 10.213.66.0/24, Traefik .2, api .3); must not overlap any
-#                         other network or route of the host
+#   EDGE_NET              first three octets of proxy-edge – the SAME value as in the proxy's .env (default 10.213.66: proxy .2, api .3, instance
+#                         Traefik .4, web .5)
+# The dependency runs only this way: the stack joins the proxy's network; the proxy joins no network of the stack.
+#   PROXY_EDGE_NETWORK    name of that network (default proxy-edge); must sort AFTER glucohost-staging-back (e.g. the default proxy-edge): web and api are in both networks, Docker's DNS answers with the address
+#                         of the alphabetically first one, and nginx must reach the API through back (TRUST_PROXY) – through proxy-edge it would
+#                         come from .5, which the API does not trust (one shared rate limit for the nginx path). Checked on Docker 27.3.
 #   WEB_NGINX_CONF        nginx config of `web` (default ./nginx.conf, unchanged; ./nginx.traefik-only.conf = without /v1, for a VPS)
-# Server-specific additions for migrated NPM hosts (Docker networks of their containers, stream ports) go to docker-compose.traefik-only.local.yml
-# (git-ignored, runbook step 1.8); add `-f docker-compose.traefik-only.local.yml` to the edge commands when it exists.
 name: glucohost-staging
 
 networks:
-  # Traefik ⇄ api, fixed addresses: Traefik <EDGE_NET>.2, api <EDGE_NET>.3. The API takes CF-Connecting-IP only from <EDGE_NET>.2/32
-  # (CLIENT_IP_HEADER_FROM) and trusts X-Forwarded-For from that one address (TRUST_PROXY below) – not the whole subnet, whose .1 is the
-  # Docker gateway, i.e. the host itself and every container with network_mode: host. All three values come from EDGE_NET, so they cannot
-  # drift apart. nginx `web` is NOT in this network (Traefik reaches web through `front`). Check after start:
-  #   docker network inspect glucohost-edge --format '{{(index .IPAM.Config 0).Subnet}} {{range .Containers}}{{.Name}}={{.IPv4Address}} {{end}}'
-  edge:
-    name: glucohost-edge
-    ipam:
-      config:
-        - subnet: ${EDGE_NET:-10.213.66}.0/24
-          # Docker hands out dynamic addresses (any other container joined to this network) only from .128–.255, so the fixed .2 / .3
-          # can never be taken first – not even if api or the edge is recreated while something else is attached.
-          ip_range: ${EDGE_NET:-10.213.66}.128/25
-
-volumes:
-  edge-acme: { name: glucohost-edge-acme }   # Let's Encrypt account and certificates (only with EDGE_CERT_RESOLVER=cf)
+  proxy-edge:
+    name: ${PROXY_EDGE_NETWORK:-proxy-edge}
+    external: true
 
 services:
-  # The edge proxy. File provider only (no Docker socket, no environment of customer containers), dashboard off, only Cloudflare gets in.
-  # Runs NEXT TO the NPM-era `traefik` service (docker-compose.test-mode.yml), reading the same traefik/dynamic directory: switching back is a
-  # router / Cloudflare setting, not a file change (runbook, "Rollback").
-  edge:
-    profiles: ["real-deps"]
-    image: traefik:v3.7.13@sha256:24841fe2de7304c149343d877d2923b4c8800a38ba015dea9174c23b20e344a0
-    restart: unless-stopped
-    command: ["--configFile=/etc/traefik/traefik.yml"]
-    environment:
-      PLATFORM_DOMAIN: ${PLATFORM_DOMAIN:?set PLATFORM_DOMAIN (e.g. glucarehub.com) in .env.staging – see TRAEFIK-ONLY-QNAP.md}
-      PLATFORM_EXTRA_HOSTS: ${PLATFORM_EXTRA_HOSTS:-}
-      PLATFORM_NOINDEX: ${PLATFORM_NOINDEX:-}
-      EDGE_TLS_CERT_NAMES: ${EDGE_TLS_CERT_NAMES:-}
-      EDGE_CERT_RESOLVER: ${EDGE_CERT_RESOLVER:-}
-      # Read by the Cloudflare DNS provider only when EDGE_CERT_RESOLVER=cf asks for a certificate. A file, not a variable: .env.staging is also
-      # the env_file of `api`, which must not get a DNS token.
-      CF_DNS_API_TOKEN_FILE: /certs/cloudflare-dns-api-token
-    ports:
-      - "${EDGE_BIND:-127.0.0.1}:${EDGE_HTTPS_PORT:-18443}:443"
-      - "${EDGE_BIND:-127.0.0.1}:${EDGE_HTTP_PORT:-18081}:80"
-    volumes:
-      - ./traefik-only/traefik.yml:/etc/traefik/traefik.yml:ro
-      - ./traefik/dynamic:/etc/traefik/dynamic:ro          # written by the orchestrator (ns-<sub>.yml) + cloudflare-ips.yml and 10-platform.yml
-      - ${EDGE_CERT_DIR:-./traefik-only/certs}:/certs:ro
-      - edge-acme:/acme
-    # Services on the NAS itself (migrated NPM hosts): through its LAN address, or host.docker.internal = the Docker bridge of the host.
-    extra_hosts: ["host.docker.internal:host-gateway"]
-    networks:                                              # edge: api; front: web (nginx); glucohost-ns: ns-<sub>:1337
-      edge: { ipv4_address: "${EDGE_NET:-10.213.66}.2" }
-      front: {}
-      glucohost-ns: {}
-    healthcheck:
-      test: ["CMD", "traefik", "healthcheck", "--ping"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    mem_limit: 192m
-    logging:
-      driver: json-file
-      options: { max-size: "10m", max-file: "5" }
-
-  # The API joins the edge network and takes the client address from CF-Connecting-IP, but only from the edge Traefik (src/api/client-ip.ts).
-  # TRUST_PROXY keeps the `back` subnet of nginx (LAN access and NPM until it is retired) and adds the edge Traefik. It must be an IP/CIDR
-  # list in .env.staging: `false`/`true` joined with an address stops the API at start (runbook, step 2.2 checks it before anything restarts).
+  # The API joins proxy-edge at a fixed address and takes the client address from CF-Connecting-IP, but only from the proxy (src/api/client-ip.ts).
+  # TRUST_PROXY keeps the `back` subnet of nginx (LAN access and NPM until it is retired) and adds the proxy. It must be an IP/CIDR list in
+  # .env.staging: `false`/`true` joined with an address stops the API at start (runbook, step 2.2 checks it before anything restarts).
+  # Not the whole subnet: its .1 is the Docker gateway, i.e. the host itself and every container with network_mode: host.
   api:
     networks:
       back: {}
-      edge: { ipv4_address: "${EDGE_NET:-10.213.66}.3" }
+      proxy-edge: { ipv4_address: "${EDGE_NET:-10.213.66}.3" }
     environment:
       TRUST_PROXY: ${TRUST_PROXY:-172.29.28.0/22},${EDGE_NET:-10.213.66}.2/32
       CLIENT_IP_HEADER: cf-connecting-ip
       CLIENT_IP_HEADER_FROM: ${EDGE_NET:-10.213.66}.2/32
 
-  # Same volume target as docker-compose.yml, so the default changes nothing; a VPS sets WEB_NGINX_CONF=./nginx.traefik-only.conf.
+  # The instance Traefik (it routes <sub>… to ns-<sub> by the orchestrator's ns-<sub>.yml) at a fixed address for the proxy: the proxy sends it
+  # instance traffic like NPM did; its only-npm = the Cloudflare ranges + NPM (until it is retired) + <EDGE_NET>.2/32 (runbook 1.6), and
+  # traefik.behind-proxy.yml trusts X-Forwarded-* from the proxy.
+  traefik:
+    networks:
+      proxy-edge: { ipv4_address: "${EDGE_NET:-10.213.66}.4" }
+    volumes:
+      - ./traefik/traefik.behind-proxy.yml:/etc/traefik/traefik.yml:ro
+
+  # nginx (SPA files) at a fixed address for the proxy; it stays in front and back as before (NPM, LAN port). Same volume target as
+  # docker-compose.yml, so the default changes nothing; a VPS sets WEB_NGINX_CONF=./nginx.traefik-only.conf.
   web:
+    networks:
+      proxy-edge: { ipv4_address: "${EDGE_NET:-10.213.66}.5" }
     volumes:
       - ${WEB_NGINX_CONF:-./nginx.conf}:/etc/nginx/conf.d/default.conf:ro

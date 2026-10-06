@@ -435,14 +435,14 @@ describe('npm-to-traefik: access lists without "Pass Auth to Host", path redirec
     // the report tells the human what to copy on the NAS
     const root = exportDir({ 'nginx/proxy_host/21.conf': PROXY_DESK }), rep = join(root, 'r.md'), out = join(root, 'o.yml');
     expect(spawnSync(process.execPath, [SCRIPT, '--in', root, '--out', out, '--report', rep, '--users-file-dir', '/certs/access'], { encoding: 'utf8' }).status).toBe(0);
-    expect(readFileSync(rep, 'utf8')).toContain('`desk`: `mkdir -p <EDGE_CERT_DIR>/access && docker cp <npm container>:/data/access/desk <EDGE_CERT_DIR>/access/desk && chmod 600 <EDGE_CERT_DIR>/access/desk` (container path `/certs/access/desk`)');
+    expect(readFileSync(rep, 'utf8')).toContain('`desk`: `mkdir -p <proxy certs>/access && docker cp <npm container>:/data/access/desk <proxy certs>/access/desk && chmod 600 <proxy certs>/access/desk` (container path `/certs/access/desk`)');
     expect(readFileSync(out, 'utf8')).toContain('usersFile: "/certs/access/desk"');
     // QA N4 r3 B1: no secrets in the file → 644, readable by Traefik (root without CAP_DAC_OVERRIDE), also when it existed with 600 before
     expect(statSync(out).mode & 0o777).toBe(0o644);
     chmodSync(out, 0o600);
     expect(spawnSync(process.execPath, [SCRIPT, '--in', root, '--out', out, '--users-file-dir', '/certs/access'], { encoding: 'utf8' }).status).toBe(0);
     expect(statSync(out).mode & 0o777).toBe(0o644);
-    expect(readFileSync(rep, 'utf8')).toContain('sudo chown -R 0:0 <EDGE_CERT_DIR>');
+    expect(readFileSync(rep, 'utf8')).toContain('sudo chown -R 0:0 <proxy certs>');
     expect(readFileSync(rep, 'utf8')).toContain('keep it at mode 644');
     expect(spawnSync(process.execPath, [SCRIPT, '--in', root, '--json', '--users-file-dir', 'relative/dir'], { encoding: 'utf8' }).status).toBe(2);
   });
@@ -605,7 +605,7 @@ h=$(tr '.-' '__' < "$TMPDIR_STUB/sni"); cat >/dev/null; eval "printf 'issuer=%s\
 });
 
 describe('npm-to-traefik: files for the runbook', () => {
-  it('YAML behind the PLATFORM_DOMAIN guard (mode 600), report with TODO/actions, curl checks per host; deterministic', () => {
+  it('plain YAML for the proxy\'s dynamic/ (no template guard: the home hosts do not depend on GlucareHub), report with TODO/actions, curl checks per host; deterministic', () => {
     const root = exportDir(FULL);
     const out = join(root, '20-npm-migrated.yml'), rep = join(root, 'report.md'), chk = join(root, 'checks.sh');
     const r = spawnSync(process.execPath, [SCRIPT, '--in', root, '--out', out, '--report', rep, '--checks', chk], { encoding: 'utf8' });
@@ -613,10 +613,9 @@ describe('npm-to-traefik: files for the runbook', () => {
     expect(r.stdout).toMatch(/5 proxy, 3 redirection, 1 404, 2 streams; 2 skipped \(GlucareHub\); \d+ TODO – see /);
     const y = readFileSync(out, 'utf8');
     expect(statSync(out).mode & 0o777).toBe(0o600); // FULL inlines htpasswd hashes (no --users-file-dir): root-owned 600 on the NAS (report)
-    expect(readFileSync(rep, 'utf8')).toMatch(/sudo chown 0:0 traefik\/dynamic\/20-npm-migrated\.yml/);
-    expect(y).toMatch(/^\{\{- if env "PLATFORM_DOMAIN" \}\}$/m);
-    expect(y.trimEnd().endsWith('{{- end }}')).toBe(true);
-    expect(y.replace(/\{\{- (if env "PLATFORM_DOMAIN"|end) \}\}/g, '')).not.toContain('{{');
+    expect(readFileSync(rep, 'utf8')).toMatch(/sudo chown 0:0 dynamic\/20-npm-migrated\.yml/);
+    expect(y).not.toContain('{{'); // Traefik still reads every dynamic file as a Go template: nothing in it may look like one
+    expect(y).not.toContain('PLATFORM_DOMAIN');
     expect(y).toContain('    npm-proxy-1:\n      rule: "Host(`app.home.test`) || Host(`www.home.test`)"\n      service: "npm-proxy-1"\n      entryPoints: ["web"]\n      middlewares: ["npm-proxy-1-headers"]\n      tls: {}\n');
     expect(y).toContain('        servers:\n          - url: "http://192.168.1.20:8080"\n');
     const again = join(root, 'again.yml');

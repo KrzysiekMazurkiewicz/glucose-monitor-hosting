@@ -1,0 +1,167 @@
+# GlucareHub on the edge proxy (backend/deploy/TRAEFIK-ONLY-QNAP.md): the stack is an ordinary backend of the proxy, as it was for Nginx Proxy
+# Manager. Only while the stack runs on this server: when it moves, delete this file and docker-compose.glucarehub.yml from the proxy (runbook,
+# "Moving the stack") – the hosts migrated from NPM stay. Go template; the values come from the environment of `edge` (docker-compose.glucarehub.yml).
+# Without PLATFORM_DOMAIN the file defines nothing.
+#
+#   <domain>, app.<domain> (+ PLATFORM_EXTRA_HOSTS)  → GH_WEB_URL       nginx `web` of the stack at its fixed address in proxy-edge: SPA, security headers
+#   the same hosts, paths /v1/…                      → GH_API_URL       the API at its fixed address in proxy-edge (CF-Connecting-IP only from this proxy)
+#   api.<domain>                                     → GH_API_URL       Stripe/Twilio webhooks (PUBLIC_API_URL), monitoring of /healthz and /readyz
+#   instances (PLATFORM_INSTANCE_HOSTS)              → GH_INSTANCES_URL the stack's own Traefik at its fixed address in proxy-edge, which routes by
+#                                                                       host to ns-<sub> (it reads the orchestrator's ns-<sub>.yml – this proxy does not)
+# PLATFORM_INSTANCE_HOSTS: comma-separated host suffixes of instances, e.g. "-gh.xyz-365.com,.glucarehub.com" = <sub>-gh.xyz-365.com, <sub>.glucarehub.com.
+# Panel and API carry gh-protect (Cloudflare only, HSTS, header hygiene); instances gh-instance (Cloudflare only, X-Robots-Tag noindex, header
+# hygiene, no HSTS – as NPM served them). PLATFORM_EXTRA_HOSTS: other panel addresses served like app.<domain>, with noindex (e.g. the old panel
+# host). PLATFORM_NOINDEX (any value): noindex on <domain>, app. and api. too – a staging server, as NPM did on the QNAP. Unset in production.
+# Certificates: EDGE_CERT_RESOLVER=cf → Let's Encrypt wildcards <domain> + *.<domain> and <zone> + *.<zone> of every instance suffix (DNS-01;
+# token: PROXY_CERT_DIR/cloudflare-dns-api-token); or files through EDGE_TLS_CERT_NAMES (00-edge.yml).
+{{- $d := env "PLATFORM_DOMAIN" | trim | lower }}
+{{- if $d }}
+{{- $extra := list }}
+{{- range $h := splitList "," (env "PLATFORM_EXTRA_HOSTS") }}{{ $h = $h | trim | lower }}{{ if $h }}{{ $extra = append $extra $h }}{{ end }}{{ end }}
+{{- $inst := list }}
+{{- range $h := splitList "," (env "PLATFORM_INSTANCE_HOSTS") }}{{ $h = $h | trim | lower }}{{ if regexMatch "^[a-z0-9-]*\\.[a-z0-9.-]+$" $h }}{{ $inst = append $inst $h }}{{ end }}{{ end }}
+{{- $resolver := env "EDGE_CERT_RESOLVER" | trim }}
+{{- $mw := "\"gh-protect\"" }}{{ if env "PLATFORM_NOINDEX" | trim }}{{ $mw = "\"gh-protect\", \"platform-noindex\"" }}{{ end }}
+{{- $private := "PathPrefix(`/v1/school/`) || PathPrefix(`/v1/share/`) || PathPrefix(`/v1/ice/`)" }}
+http:
+  middlewares:
+    # HSTS for one year WITHOUT includeSubDomains – other services live under the same zones (nginx.conf, note 3).
+    gh-hsts:
+      headers:
+        stsSeconds: 31536000
+        stsIncludeSubdomains: false
+        stsPreload: false
+    # Request headers: GlucareHub upstreams (nginx, API, the instances) get no X-Real-Ip and no X-Forwarded-Host (empty = removed; Host is the
+    # real host), and X-Forwarded-Proto is always https. The client address is CF-Connecting-IP (API).
+    gh-headers:
+      headers:
+        customRequestHeaders:
+          X-Real-Ip: ""
+          X-Forwarded-Host: ""
+          X-Forwarded-Proto: "https"
+    gh-protect:
+      chain:
+        middlewares: ["cloudflare-only", "gh-hsts", "gh-headers"]
+    gh-instance:
+      chain:
+        middlewares: ["cloudflare-only", "platform-noindex", "gh-headers"]
+    platform-noindex:
+      headers:
+        customResponseHeaders:
+          X-Robots-Tag: "noindex, nofollow"
+    # /v1/… goes straight to the API (client address from CF-Connecting-IP), so the edge adds what nginx `web` adds to /v1/… today (nginx.conf):
+    # the server-level headers, and for the token links /v1/school/, /v1/share/, /v1/ice/ the stricter set. Set, not added: exactly one value,
+    # as nginx's proxy_hide_header + add_header. test/unit/traefik-only-config.test.ts compares both with nginx.conf.
+    platform-api-headers:
+      headers:
+        customResponseHeaders:
+          X-Content-Type-Options: "nosniff"
+          Referrer-Policy: "strict-origin-when-cross-origin"
+          X-Frame-Options: "DENY"
+    platform-api-private:
+      headers:
+        customResponseHeaders:
+          Cache-Control: "no-store"
+          X-Robots-Tag: "noindex"
+          X-Content-Type-Options: "nosniff"
+          Referrer-Policy: "no-referrer"
+          X-Frame-Options: "DENY"
+  routers:
+    platform-web:
+      rule: "Host(`{{ $d }}`) || Host(`app.{{ $d }}`)"
+      entryPoints: ["web"]
+      service: platform-web
+      middlewares: [{{ $mw }}]
+      priority: 10
+{{- if $resolver }}
+      tls:
+        certResolver: "{{ $resolver }}"
+        domains:
+          - main: "{{ $d }}"
+            sans: ["*.{{ $d }}"]
+{{- end }}
+    platform-v1:
+      rule: "(Host(`{{ $d }}`) || Host(`app.{{ $d }}`)) && PathPrefix(`/v1/`)"
+      entryPoints: ["web"]
+      service: platform-api
+      middlewares: [{{ $mw }}, "platform-api-headers"]
+      priority: 20
+    platform-api:
+      rule: "Host(`api.{{ $d }}`)"
+      entryPoints: ["web"]
+      service: platform-api
+      middlewares: [{{ $mw }}, "platform-api-headers"]
+      priority: 20
+    platform-v1-private:
+      rule: "(Host(`{{ $d }}`) || Host(`app.{{ $d }}`) || Host(`api.{{ $d }}`)) && ({{ $private }})"
+      entryPoints: ["web"]
+      service: platform-api
+      middlewares: [{{ $mw }}, "platform-api-private"]
+      priority: 30
+{{- if $extra }}
+    platform-extra-web:
+      rule: "{{ range $i, $h := $extra }}{{ if $i }} || {{ end }}Host(`{{ $h }}`){{ end }}"
+      entryPoints: ["web"]
+      service: platform-web
+      middlewares: ["gh-protect", "platform-noindex"]
+      priority: 10
+    platform-extra-v1:
+      rule: "({{ range $i, $h := $extra }}{{ if $i }} || {{ end }}Host(`{{ $h }}`){{ end }}) && PathPrefix(`/v1/`)"
+      entryPoints: ["web"]
+      service: platform-api
+      middlewares: ["gh-protect", "platform-noindex", "platform-api-headers"]
+      priority: 20
+    platform-extra-v1-private:
+      rule: "({{ range $i, $h := $extra }}{{ if $i }} || {{ end }}Host(`{{ $h }}`){{ end }}) && ({{ $private }})"
+      entryPoints: ["web"]
+      service: platform-api
+      middlewares: ["gh-protect", "platform-noindex", "platform-api-private"]
+      priority: 30
+{{- end }}
+{{- if $inst }}
+    glucarehub-instances:
+      rule: '{{ range $i, $h := $inst }}{{ if $i }} || {{ end }}HostRegexp(`^[a-z0-9-]+{{ $h | replace "." "\\." }}$`){{ end }}'
+      entryPoints: ["web"]
+      service: glucarehub-instances
+      middlewares: ["gh-instance"]
+      priority: 5
+{{- if $resolver }}
+      tls:
+        certResolver: "{{ $resolver }}"
+        domains:
+{{- range $h := $inst }}{{ $z := regexReplaceAll "^[^.]*\\." $h "" }}
+          - main: "{{ $z }}"
+            sans: ["*.{{ $z }}"]
+{{- end }}
+{{- end }}
+{{- end }}
+  services:
+    platform-web:
+      loadBalancer:
+        servers:
+          - url: "{{ env "GH_WEB_URL" }}"
+        serversTransport: glucarehub-dial
+    platform-api:
+      loadBalancer:
+        servers:
+          - url: "{{ env "GH_API_URL" }}"
+        serversTransport: platform-api
+{{- if $inst }}
+    glucarehub-instances:
+      loadBalancer:
+        servers:
+          - url: "{{ env "GH_INSTANCES_URL" }}"
+        serversTransport: glucarehub-dial
+{{- end }}
+  serversTransports:
+    # nginx gave the API 5 s to accept a connection and 30 s to answer (proxy_connect_timeout / proxy_read_timeout); the same, 504 after that.
+    platform-api:
+      forwardingTimeouts:
+        dialTimeout: 5s
+        responseHeaderTimeout: 30s
+    # web and the instance Traefik: 5 s to accept a connection (502 at once when the stack is stopped, instead of Traefik's 30 s default); no limit
+    # on the answer – instances hold long requests (websockets upgrade, socket.io polling, uploads).
+    glucarehub-dial:
+      forwardingTimeouts:
+        dialTimeout: 5s
+{{- end }}

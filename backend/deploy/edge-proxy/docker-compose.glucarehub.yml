@@ -1,0 +1,18 @@
+# GlucareHub on the edge proxy – OVERLAY on docker-compose.yml, only while the GlucareHub stack (backend/deploy/staging) runs on this server.
+# Together with dynamic/10-glucarehub.yml; both go away when the stack moves (runbook ../TRAEFIK-ONLY-QNAP.md, "Moving the stack").
+# The stack is an ordinary backend, as it was for Nginx Proxy Manager, reached ONLY through the proxy's own network proxy-edge, which the stack
+# joins (docker-compose.traefik-only.yml there). The proxy joins no network of the stack: the dependency runs only stack → proxy, so the proxy of
+# the whole server starts with the stack stopped, removed or moved away (GlucareHub routes then answer 502, every other host as usual).
+#   web (nginx, SPA)            <EDGE_NET>.5:80     GH_WEB_URL
+#   api                         <EDGE_NET>.3:3000   GH_API_URL        – it takes CF-Connecting-IP only from the proxy (.2)
+#   the instance Traefik        <EDGE_NET>.4:80     GH_INSTANCES_URL  – its only-npm (Cloudflare ranges + NPM + the proxy .2) lets it in, its static file trusts it
+services:
+  edge:
+    environment:
+      PLATFORM_DOMAIN: ${PLATFORM_DOMAIN:?set PLATFORM_DOMAIN (e.g. glucarehub.com) in .env – see TRAEFIK-ONLY-QNAP.md}
+      PLATFORM_EXTRA_HOSTS: ${PLATFORM_EXTRA_HOSTS:-}
+      PLATFORM_NOINDEX: ${PLATFORM_NOINDEX:-}
+      PLATFORM_INSTANCE_HOSTS: ${PLATFORM_INSTANCE_HOSTS:-}
+      GH_WEB_URL: ${GH_WEB_URL:-http://${EDGE_NET:-10.213.66}.5:80}
+      GH_API_URL: ${GH_API_URL:-http://${EDGE_NET:-10.213.66}.3:3000}
+      GH_INSTANCES_URL: ${GH_INSTANCES_URL:-http://${EDGE_NET:-10.213.66}.4:80}

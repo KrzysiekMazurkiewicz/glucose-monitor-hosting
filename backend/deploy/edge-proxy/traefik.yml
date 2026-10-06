@@ -1,28 +1,25 @@
-# Traefik – STATIC configuration of the Traefik-only edge: the only proxy on the server (no Nginx Proxy Manager). GlucareHub (Cloudflare → api | web |
-# ns-<sub>, Cloudflare-only) and every other host migrated from NPM (traefik/dynamic/20-npm-migrated.yml, ops/traefik/npm-to-traefik.mjs).
-# Started only by docker-compose.traefik-only.yml (service `edge`); the stack running today (NPM → traefik/traefik.yml) does not read this file.
-# Runbook: ../../TRAEFIK-ONLY-QNAP.md. Smoke test of this file: ../../../ops/traefik/smoke.sh.
-# Only the file provider: Traefik has no access to Docker, so it never sees the environment (API_SECRET, MONGODB_URI) of customer containers.
+# Traefik – STATIC configuration of the edge proxy: the only proxy of the SERVER, its own compose project `proxy` (docker-compose.yml here), like
+# Nginx Proxy Manager today (a container of its own). Every host of the server: the ones migrated from NPM (dynamic/20-npm-migrated.yml, made by
+# ops/traefik/npm-to-traefik.mjs) and, while the GlucareHub stack runs on this server, GlucareHub as an ordinary backend (dynamic/10-glucarehub.yml:
+# web, api, the stack's instance Traefik). Runbook: ../TRAEFIK-ONLY-QNAP.md. Smoke test: ../../ops/traefik/smoke.sh.
+# Only the file provider, only its own directory: Traefik has no access to Docker and reads no file of the GlucareHub stack.
 global:
   checkNewVersion: false
   sendAnonymousUsage: false
 
 entryPoints:
-  # :443. Named `web` on purpose: the orchestrator writes ns-<sub>.yml with `entryPoints: [TRAEFIK_ENTRYPOINT]` and the QNAP runs
-  # TRAEFIK_ENTRYPOINT=web, TRAEFIK_TLS=false. With TLS on the entrypoint those files work here unchanged, and the same files keep working for the
-  # NPM-era Traefik (its `web` is plain :80), so both proxies can run side by side until the router is switched.
-  # No entrypoint-wide middlewares: hosts migrated from NPM must not become Cloudflare-only or get HSTS they did not have. GlucareHub routers carry
-  # their protection themselves (gh-protect: cloudflare-only + HSTS + header hygiene; instances through only-npm / TRAEFIK_ROUTER_MIDDLEWARES).
+  # :443. No entrypoint-wide middlewares: hosts migrated from NPM must not become Cloudflare-only or get HSTS they did not have. GlucareHub routers
+  # carry their protection themselves (10-glucarehub.yml: gh-protect for the panel and API, gh-instance for instances).
   web:
     address: ":443"
     http:
-      tls: {}                                     # every router on this entrypoint is HTTPS; certificates: 10-platform.yml, 20-npm-migrated.yml, ACME
+      tls: {}                                     # every router on this entrypoint is HTTPS; certificates: 00-edge.yml, ACME (resolvers below)
       aliasHeadersStrategy: delete                # drop X_Forwarded_For-style aliases of headers Traefik manages
     # No forwardedHeaders.trustedIPs – nobody's X-Forwarded-* / X-Real-Ip is trusted, Cloudflare's neither (QA N4 W7): Traefik drops what arrives
     # and sets X-Real-Ip and X-Forwarded-For to the TCP peer, X-Forwarded-Host/-Proto/-Port itself. That is what NPM sent the hosts migrated from it
     # (X-Real-IP = $remote_addr): a Cloudflare edge for proxied hosts, the real client for DNS-only hosts and the LAN (Vaultwarden's IP_HEADER,
     # fail2ban), and nobody can inject a value through Cloudflare. The cost: no client chain in X-Forwarded-For behind Cloudflare.
-    # GlucareHub does not depend on it: the API takes CF-Connecting-IP from this proxy only (CLIENT_IP_HEADER, docker-compose.traefik-only.yml),
+    # GlucareHub does not depend on it: the API takes CF-Connecting-IP from this proxy only (CLIENT_IP_HEADER, staging/docker-compose.traefik-only.yml),
     # and cloudflare-only / ipAllowList match the TCP peer (no ipStrategy), not X-Forwarded-For.
     transport:
       respondingTimeouts:
@@ -36,7 +33,7 @@ entryPoints:
         readTimeout: 0s
         idleTimeout: 300s                         # keep-alive between requests (Cloudflare reuses origin connections)
   # :80 – Let's Encrypt HTTP-01 (resolver `le`), hosts that NPM served over plain HTTP, and a catch-all permanent redirect to https for everything
-  # else (router edge-http-to-https, priority 1, in 10-platform.yml). No entrypoint-wide redirect: it would break the plain-HTTP hosts.
+  # else (router edge-http-to-https, priority 1, in dynamic/00-edge.yml). No entrypoint-wide redirect: it would break the plain-HTTP hosts.
   http:
     address: ":80"
     http:
@@ -49,12 +46,13 @@ entryPoints:
 
 providers:
   file:
-    # Shared with the orchestrator (TRAEFIK_DYNAMIC_DIR): ns-<sub>.yml written by it, plus cloudflare-ips.yml and 10-platform.yml copied by the runbook.
+    # The proxy's own dynamic/ (PROXY_DYNAMIC_DIR): 00-edge.yml, cloudflare-ips.yml, 20-npm-migrated.yml, 10-glucarehub.yml while the stack is here.
+    # Every file mode 644 (Traefik runs as root without CAP_DAC_OVERRIDE; one unreadable file stops the whole provider).
     directory: /etc/traefik/dynamic
     watch: true
 
 # Let's Encrypt. Nothing contacts Let's Encrypt until a router asks for a resolver (by default every certificate is a file from EDGE_CERT_DIR).
-# Account and certificates in /acme/acme.json (volume glucohost-edge-acme, survives restarts and recreation); Traefik renews 30 days before expiry.
+# Account and certificates in /acme/acme.json (volume proxy-acme of the proxy project, survives restarts and recreation); renewed 30 days before expiry.
 #   le – HTTP-01 on :80 (the router must forward port 80 to the edge; single names only, no wildcards)
 #   cf – DNS-01 at Cloudflare (EDGE_CERT_RESOLVER=cf or --tls …=cf in the converter; token file CF_DNS_API_TOKEN_FILE; wildcards possible)
 # Limits and first issuance: runbook, section 8. Test against the staging CA first by adding `caServer: https://acme-staging-v02.api.letsencrypt.org/directory`.
@@ -71,7 +69,7 @@ certificatesResolvers:
         provider: cloudflare
         resolvers: ["1.1.1.1:53", "8.8.8.8:53"]
 
-# Dashboard and API off. Enabling them (behind basicAuth + ipAllowList, or via an SSH tunnel): runbook, "Dashboard".
+# Dashboard and API off. Enabling them (SSH tunnel, or through Cloudflare with your address checked there): runbook, "Dashboard".
 api:
   dashboard: false
   insecure: false

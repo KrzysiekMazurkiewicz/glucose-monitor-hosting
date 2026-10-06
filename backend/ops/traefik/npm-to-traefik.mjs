@@ -351,9 +351,9 @@ export function convert(o) {
         const halves = list.filter(isForceSslHalf), rest = list.filter((x) => !isForceSslHalf(x));
         if (!rest.length) {
           // a hand-written ":80 → https" block whose names differ from its :443 block (e.g. it also lists a regex): the edge's catch-all router
-          // edge-http-to-https (10-platform.yml) does exactly this for every name without its own :80 router
+          // edge-http-to-https (the proxy's 00-edge.yml) does exactly this for every name without its own :80 router
           const names = list.flatMap((x) => x.names);
-          R.hosts.push({ src, names, kind: 'http→https', upstream: '→ https://$host$request_uri (301)', entrypoints: ['http'], tls: '-', middlewares: ['edge-http-to-https (catch-all)'], notes: ['covered by the catch-all edge-http-to-https of 10-platform.yml'], todos: [] });
+          R.hosts.push({ src, names, kind: 'http→https', upstream: '→ https://$host$request_uri (301)', entrypoints: ['http'], tls: '-', middlewares: ['edge-http-to-https (catch-all)'], notes: ['covered by the catch-all edge-http-to-https of the proxy (00-edge.yml)'], todos: [] });
           for (const n of names) if (/^[a-z0-9.-]+$/i.test(n)) R.checks.push({ host: n.toLowerCase(), https: false, http: true, forceSsl: true, kind: 'http→https', auth: false, allowOnly: false, websocket: false, tlsCheck: null, redirect: null });
           results.push('covered');
           continue;
@@ -414,7 +414,7 @@ export function convert(o) {
     }
     if (rule.error) return finish(host);
 
-    // skip GlucareHub: served by 10-platform.yml and ns-<sub>.yml
+    // skip GlucareHub: served by the proxy's 10-glucarehub.yml (and the stack's instance Traefik)
     const upHost = action?.up?.host ?? '';
     if ((upHost && skipUp.test(upHost)) || s.names.some((n) => o.skipHost.some((h) => (h.startsWith('~') ? new RegExp(h.slice(1)).test(n) : h.toLowerCase() === n.toLowerCase())))) {
       const respH = { ...(s.hsts ? { 'Strict-Transport-Security': s.hsts === '$hsts_header' ? c.hstsMap ?? s.hsts : s.hsts } : {}), ...s.respHeaders, ...def?.respHeaders };
@@ -718,28 +718,28 @@ function reportMd({ R }, o, counts) {
   L.push('', '## Actions', '', '### Docker networks the edge must join', '');
   if (!R.networks.size) L.push('None: every upstream is an address.');
   else {
-    L.push('Upstreams given as container names. On the NAS, for each name: `docker inspect <name> --format \'{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}\'`, then add those networks to the `edge` service in `docker-compose.traefik-only.local.yml` (runbook, step 1.8).', '');
+    L.push('Upstreams given as container names. On the NAS, for each name: `docker inspect <name> --format \'{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}\'`, then add those networks to the `edge` service in the proxy\'s `docker-compose.local.yml` (runbook, step 1.8).', '');
     for (const [h, users] of [...R.networks.entries()].sort()) L.push(`- \`${h}\` (used by: ${[...new Set(users)].join('; ')})`);
   }
-  L.push('', '### Certificates to place in EDGE_CERT_DIR', '');
+  L.push('', '### Certificates to place in the proxy\'s certs/ (PROXY_CERT_DIR)', '');
   const certs = [...R.certs.values()];
   if (!certs.length) L.push('None.');
   for (const c of certs) {
     if (c.cert) L.push(`- \`${c.name}\` – ${c.kind}: \`docker cp -L <npm container>:${c.cert} certs/${c.name}.pem\` and \`docker cp -L <npm container>:${c.key} certs/${c.name}.key\` (chmod 600 the key). NPM no longer renews it once stopped: move the host to \`le\`/\`cf\` before it expires (runbook, section 8).`);
-    else L.push(`- \`${c.name}\` – ${c.kind}: put \`${c.name}.pem\` and \`${c.name}.key\` into EDGE_CERT_DIR.`);
+    else L.push(`- \`${c.name}\` – ${c.kind}: put \`${c.name}.pem\` and \`${c.name}.key\` into the proxy's certs/.`);
   }
   if (R.usersFiles.size) {
-    L.push('', '### Access lists (htpasswd) to copy into the edge', '', 'Basic auth reads these files in the edge container (`usersFile`). On the NAS, with `EDGE_CERT_DIR` mounted at `/certs` (runbook, step 1.3); never into git:', '');
-    for (const [id, f] of R.usersFiles) L.push(`- \`${id}\`: \`mkdir -p <EDGE_CERT_DIR>/${f.to.replace(/^\/certs\//, '').replace(/\/[^/]+$/, '')} && docker cp <npm container>:${f.from} <EDGE_CERT_DIR>/${f.to.replace(/^\/certs\//, '')} && chmod 600 <EDGE_CERT_DIR>/${f.to.replace(/^\/certs\//, '')}\` (container path \`${f.to}\`)`);
-    L.push('', 'Then `sudo chown -R 0:0 <EDGE_CERT_DIR>`: Traefik (root without CAP_DAC_OVERRIDE) reads a 600 file only as its owner.');
+    L.push('', '### Access lists (htpasswd) to copy into the edge', '', 'Basic auth reads these files in the edge container (`usersFile`). On the NAS, with the proxy\'s `certs/` mounted at `/certs` (runbook, step 1.3); never into git:', '');
+    for (const [id, f] of R.usersFiles) L.push(`- \`${id}\`: \`mkdir -p <proxy certs>/${f.to.replace(/^\/certs\//, '').replace(/\/[^/]+$/, '')} && docker cp <npm container>:${f.from} <proxy certs>/${f.to.replace(/^\/certs\//, '')} && chmod 600 <proxy certs>/${f.to.replace(/^\/certs\//, '')}\` (container path \`${f.to}\`)`);
+    L.push('', 'Then `sudo chown -R 0:0 <proxy certs>`: Traefik (root without CAP_DAC_OVERRIDE) reads a 600 file only as its owner.');
   }
   L.push('', '### File permissions', '', R.inlineHashes
-    ? 'The YAML contains password hashes (no `--users-file-dir`): it was written with mode 600. Traefik runs as root without CAP_DAC_OVERRIDE, so on the NAS the file must be owned by root: `sudo chown 0:0 traefik/dynamic/20-npm-migrated.yml` (then check both Traefik logs for `permission denied`). Better: convert again with `--users-file-dir`.'
-    : 'No secrets in the YAML: keep it at mode 644 in `traefik/dynamic` (Traefik runs as root without CAP_DAC_OVERRIDE and reads files of the NAS user only through "others"). After copying, check both Traefik logs for `permission denied`.');
+    ? 'The YAML contains password hashes (no `--users-file-dir`): it was written with mode 600. Traefik runs as root without CAP_DAC_OVERRIDE, so on the NAS the file must be owned by root: `sudo chown 0:0 dynamic/20-npm-migrated.yml` in the proxy directory (then check the proxy log for `permission denied`). Better: convert again with `--users-file-dir`.'
+    : 'No secrets in the YAML: keep it at mode 644 in the proxy\'s `dynamic/` (Traefik runs as root without CAP_DAC_OVERRIDE and reads files of the NAS user only through "others"). After copying, check the proxy log for `permission denied`.');
   L.push('', '### Streams: entrypoints and ports (static configuration, by hand)', '');
   if (!R.entrypoints.length) L.push('None.');
   else {
-    L.push('Add to `traefik-only/traefik.yml` under `entryPoints:` and publish the ports in `docker-compose.traefik-only.local.yml` (`ports:` of `edge`), then forward them on the router:', '', '```yaml');
+    L.push('Add to the proxy\'s `traefik.yml` under `entryPoints:` and publish the ports in its `docker-compose.local.yml` (`ports:` of `edge`), then forward them on the router:', '', '```yaml');
     for (const e of R.entrypoints) L.push(`  ${e.name}:`, `    address: ":${e.port}${e.proto === 'udp' ? '/udp' : ''}"`);
     L.push('```', '', '```yaml');
     for (const e of R.entrypoints) L.push(`      - "\${EDGE_BIND:-127.0.0.1}:${e.port}:${e.port}${e.proto === 'udp' ? '/udp' : ''}"`);
@@ -747,7 +747,7 @@ function reportMd({ R }, o, counts) {
   }
   L.push('', '## Hosts', '', '| Source | Names | Kind | Upstream / target | Entrypoints | TLS | Middlewares | Notes |', '|---|---|---|---|---|---|---|---|');
   for (const h of R.hosts) L.push(`| ${h.src} | ${h.names.join(' ')} | ${h.kind}${h.todos.length ? ' (TODO)' : ''} | ${h.upstream} | ${h.entrypoints.join(', ') || '-'} | ${h.tls} | ${h.middlewares.join(', ') || '-'} | ${h.notes.join('; ') || '-'} |`);
-  L.push('', '## Skipped: GlucareHub (served by 10-platform.yml and the orchestrator\'s ns-<sub>.yml)', '');
+  L.push('', '## Skipped: GlucareHub (served by the proxy\'s 10-glucarehub.yml and the stack\'s instance Traefik)', '');
   if (!R.skipped.length) L.push('None.');
   for (const s of R.skipped) {
     L.push(`- ${s.src}: ${s.names.join(' ')} → ${s.upstream}`);
@@ -829,11 +829,10 @@ function main() {
       R.inlineHashes
         ? '# Review the conversion report (TODO list) before using it. Contains password hashes of NPM access lists: keep it on the server, never in git; owner root, mode 600 (report).'
         : '# Review the conversion report (TODO list) before using it. No secrets (access lists are read from usersFile): mode 644, readable by Traefik.',
-      '# Go template guard: only the edge (PLATFORM_DOMAIN set) loads it; the NPM-era Traefik reading the same directory gets nothing.',
-      '{{- if env "PLATFORM_DOMAIN" }}'];
-    writeFileSync(o.out, `${header.join('\n')}${Object.keys(cfg).length ? toYaml(cfg) : '\n{}'}\n{{- end }}\n`);
+      '# For the dynamic/ directory of the edge proxy (backend/deploy/edge-proxy). No template guard: these hosts do not depend on GlucareHub settings.'];
+    writeFileSync(o.out, `${header.join('\n')}${Object.keys(cfg).length ? toYaml(cfg) : '\n{}'}\n`);
     // Traefik runs as root WITHOUT CAP_DAC_OVERRIDE (cap_drop ALL): it reads a file of the NAS user only if "others" may read it. A 600 file of
-    // the user = no file provider at all (no routers, and the NPM-era Traefik reading the same directory loses the instances too).
+    // the user = no file provider at all (no router of any host).
     chmodSync(o.out, R.inlineHashes ? 0o600 : 0o644);
   }
   if (o.report) writeFileSync(o.report, reportMd(res, o, counts));

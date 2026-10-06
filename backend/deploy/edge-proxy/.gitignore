@@ -1,0 +1,5 @@
+# Only on the server, never in git: settings, keys/tokens/htpasswd, the converter output (server-specific), the local override.
+.env
+certs/
+dynamic/20-npm-migrated.yml
+docker-compose.local.yml
