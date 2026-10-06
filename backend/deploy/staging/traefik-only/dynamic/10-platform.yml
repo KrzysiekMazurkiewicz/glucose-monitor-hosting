@@ -1,18 +1,49 @@
 # Platform routers of the Traefik-only edge (backend/deploy/TRAEFIK-ONLY-QNAP.md). The runbook copies this file into traefik/dynamic/, next to the
-# orchestrator's ns-<sub>.yml files and cloudflare-ips.yml. Go template (Traefik file provider): the values come from the environment of the `edge`
-# container (docker-compose.traefik-only.yml). Without PLATFORM_DOMAIN the file defines NOTHING – which is what the NPM-era Traefik, reading the
-# same directory without that variable, gets.
+# orchestrator's ns-<sub>.yml files, cloudflare-ips.yml and 20-npm-migrated.yml. Go template (Traefik file provider): the values come from the
+# environment of the `edge` container (docker-compose.traefik-only.yml). Without PLATFORM_DOMAIN – the NPM-era Traefik reading the same directory –
+# only the shared middlewares at the top exist, no routers.
 #
 #   <domain>, app.<domain> (+ PLATFORM_EXTRA_HOSTS)  → web:80   nginx: SPA files, fallback and security headers (nginx.conf / nginx.traefik-only.conf)
 #   the same hosts, paths /v1/…                      → api:3000 same origin as today (the front is built with an empty VITE_API_BASE_URL)
 #   api.<domain>                                     → api:3000 Stripe/Twilio webhooks (PUBLIC_API_URL), monitoring of /healthz and /readyz
-# Every router sits on the entrypoint `web` (:443), which adds cloudflare-only and edge-headers to each of them (traefik-only/traefik.yml).
+#   anything on :80 without its own router           → permanent redirect to https (hosts migrated from NPM may serve :80 themselves)
+# GlucareHub routers carry gh-protect (Cloudflare only, HSTS, header hygiene); there are no entrypoint-wide middlewares, so hosts migrated from NPM
+# keep their own rules. Instance routers get the same through only-npm (QNAP, runbook step 4.2) or TRAEFIK_ROUTER_MIDDLEWARES=gh-protect@file (VPS).
 # PLATFORM_EXTRA_HOSTS (comma-separated): other panel addresses served like app.<domain>, with X-Robots-Tag noindex (e.g. the old panel host).
 #
 # TLS – one of the two (runbook, "Certificates"):
 #   EDGE_TLS_CERT_NAMES=glucarehub,xyz-365  files /certs/<name>.pem + /certs/<name>.key (Cloudflare origin certificates, EDGE_CERT_DIR); the first is
 #                                           also the default certificate (no SNI or an unknown name). Names: letters, digits, '.', '_' and '-'.
 #   EDGE_CERT_RESOLVER=cf                   Let's Encrypt wildcard <domain> + *.<domain> through the `cf` resolver (DNS-01; token: EDGE_CERT_DIR/cloudflare-dns-api-token).
+http:
+  middlewares:
+    # Shared definitions (also loaded by the NPM-era Traefik, which uses none of them before the switch).
+    # HSTS for one year WITHOUT includeSubDomains – other services live under the same zones (nginx.conf, note 3).
+    gh-hsts:
+      headers:
+        stsSeconds: 31536000
+        stsIncludeSubdomains: false
+        stsPreload: false
+    # Request headers: Traefik keeps X-Forwarded-* and X-Real-Ip from trusted Cloudflare addresses, and Cloudflare passes those a visitor sends.
+    # GlucareHub upstreams (nginx, API, Nightscout) therefore get no X-Real-Ip and no X-Forwarded-Host (empty = removed; Host is the real host), and
+    # X-Forwarded-Proto is always https. The client address is CF-Connecting-IP (API) / X-Forwarded-For. Hosts migrated from NPM keep these headers.
+    gh-headers:
+      headers:
+        customRequestHeaders:
+          X-Real-Ip: ""
+          X-Forwarded-Host: ""
+          X-Forwarded-Proto: "https"
+    gh-protect:
+      chain:
+        middlewares: ["cloudflare-only", "gh-hsts", "gh-headers"]
+    platform-noindex:
+      headers:
+        customResponseHeaders:
+          X-Robots-Tag: "noindex, nofollow"
+    edge-redirect-https:
+      redirectScheme:
+        scheme: https
+        permanent: true
 {{- $d := env "PLATFORM_DOMAIN" | trim | lower }}
 {{- if $d }}
 {{- $extra := list }}
@@ -20,12 +51,12 @@
 {{- $certs := list }}
 {{- range $c := splitList "," (env "EDGE_TLS_CERT_NAMES") }}{{ $c = trim $c }}{{ if $c }}{{ $certs = append $certs $c }}{{ end }}{{ end }}
 {{- $resolver := env "EDGE_CERT_RESOLVER" | trim }}
-http:
   routers:
     platform-web:
       rule: "Host(`{{ $d }}`) || Host(`app.{{ $d }}`)"
       entryPoints: ["web"]
       service: platform-web
+      middlewares: ["gh-protect"]
       priority: 10
 {{- if $resolver }}
       tls:
@@ -38,44 +69,36 @@ http:
       rule: "(Host(`{{ $d }}`) || Host(`app.{{ $d }}`)) && PathPrefix(`/v1/`)"
       entryPoints: ["web"]
       service: platform-api
+      middlewares: ["gh-protect"]
       priority: 20
     platform-api:
       rule: "Host(`api.{{ $d }}`)"
       entryPoints: ["web"]
       service: platform-api
+      middlewares: ["gh-protect"]
       priority: 20
 {{- if $extra }}
     platform-extra-web:
       rule: "{{ range $i, $h := $extra }}{{ if $i }} || {{ end }}Host(`{{ $h }}`){{ end }}"
       entryPoints: ["web"]
       service: platform-web
-      middlewares: ["platform-noindex"]
+      middlewares: ["gh-protect", "platform-noindex"]
       priority: 10
     platform-extra-v1:
       rule: "({{ range $i, $h := $extra }}{{ if $i }} || {{ end }}Host(`{{ $h }}`){{ end }}) && PathPrefix(`/v1/`)"
       entryPoints: ["web"]
       service: platform-api
-      middlewares: ["platform-noindex"]
+      middlewares: ["gh-protect", "platform-noindex"]
       priority: 20
 {{- end }}
-  middlewares:
-    # Entrypoint-wide (with cloudflare-only): HSTS for one year WITHOUT includeSubDomains – other services live under the same zones (nginx.conf, note 3).
-    # Request headers: Traefik keeps X-Forwarded-* and X-Real-Ip from trusted Cloudflare addresses, and Cloudflare passes those a visitor sends.
-    # Upstreams (Nightscout, nginx, API) therefore get no X-Real-Ip and no X-Forwarded-Host (empty = removed; Host is the real host), and
-    # X-Forwarded-Proto is always https (this entrypoint is TLS only). The client address is CF-Connecting-IP (API) / X-Forwarded-For.
-    edge-headers:
-      headers:
-        stsSeconds: 31536000
-        stsIncludeSubdomains: false
-        stsPreload: false
-        customRequestHeaders:
-          X-Real-Ip: ""
-          X-Forwarded-Host: ""
-          X-Forwarded-Proto: "https"
-    platform-noindex:
-      headers:
-        customResponseHeaders:
-          X-Robots-Tag: "noindex, nofollow"
+    # :80 – everything without its own router (GlucareHub, instances, unknown hosts) goes to https. Lowest priority, so plain-HTTP hosts migrated
+    # from NPM win; Traefik's own Let's Encrypt HTTP-01 router has the highest one.
+    edge-http-to-https:
+      rule: "HostRegexp(`.+`)"
+      entryPoints: ["http"]
+      middlewares: ["edge-redirect-https"]
+      service: noop@internal
+      priority: 1
   services:
     platform-web:
       loadBalancer:

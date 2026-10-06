@@ -1,6 +1,7 @@
 // Requests of the Traefik smoke test (../smoke.sh), run in a node:24 container attached to one of the test networks:
 //   cf       source 173.245.48.10 – inside a real Cloudflare range (173.245.48.0/20), like a Cloudflare edge talking to the origin
 //   outside  source 198.51.100.10 – anyone else on the internet (TEST-NET-2)
+//   migrated the same outside client against the hosts migrated from NPM (no Cloudflare-only there)
 //   back     a container in the `back` network next to nginx, talking to the API directly (not through Traefik)
 //   edge-other  another address in the edge network (stands for the Docker gateway / host), talking to the API directly
 //   npm      the Nginx Proxy Manager address (.4 of the npm network) talking to the NPM-era Traefik; npm-other: any other address there
@@ -99,8 +100,9 @@ if (mode === 'cf') {
   check('instance file as on the QNAP today (entrypoint web, only-npm@file) works on the edge', r.status === 200 && /X-Forwarded-For: .*173\.245\.48\.10/i.test(r.body), show(r));
   r = await request(`${NS_LEGACY}/`, { headers: { 'x-real-ip': '6.6.6.6', 'x-forwarded-host': 'evil.test', 'x-forwarded-proto': 'http' } });
   check('a visitor\'s X-Real-Ip and X-Forwarded-Host never reach an instance; X-Forwarded-Proto is https', r.status === 200 && !r.body.includes('6.6.6.6') && !r.body.includes('evil.test') && /X-Forwarded-Proto: https\r?\n/.test(r.body) && !/X-Forwarded-Proto: http\r?\n/.test(r.body), show(r));
+  check('instance routers (only-npm chain) get HSTS', r.headers['strict-transport-security'] === 'max-age=31536000', r.headers['strict-transport-security']);
   r = await request(`${NS_VPS}/api/v1/status`);
-  check('instance file with cloudflare-only@file (VPS) works', r.status === 200 && json(r).method === 'GET', show(r));
+  check('instance file with gh-protect@file (VPS) works, with HSTS', r.status === 200 && json(r).method === 'GET' && r.headers['strict-transport-security'] === 'max-age=31536000', show(r));
   r = await request(`${NS_VPS}/api/v1/entries`, { method: 'POST', body: Buffer.alloc(8 * 1024 * 1024, 0x62) });
   check('8 MB upload to an instance passes (no body limit on the edge)', r.status === 200 && json(r).bytes === 8 * 1024 * 1024, show(r));
   r = await request('https://unknown.example.test/');
@@ -121,13 +123,38 @@ if (mode === 'cf') {
     ['/v1 on app.<domain>', `${APP}/v1/echo`, {}],
     ['extra panel host', `${LEGACY_PANEL}/`, {}],
     ['instance (only-npm@file)', `${NS_LEGACY}/`, {}],
-    ['instance (cloudflare-only@file)', `${NS_VPS}/`, {}],
+    ['instance (gh-protect@file)', `${NS_VPS}/`, {}],
   ]) {
     const r = await request(url, { headers });
     check(`not from Cloudflare → 403: ${name}`, r.status === 403, show(r));
   }
   const r = await request('http://app.example.test/');
   check('plain :80 only redirects (no content) for anyone', [301, 308].includes(r.status), show(r));
+} else if (mode === 'migrated') {
+  // hosts from the fictional NPM export (smoke/npm-export), converted by npm-to-traefik.mjs; reached by a client that is NOT Cloudflare
+  const SVC = 'https://svc.home.test', SEC = 'https://secure.home.test';
+  const ws = websocketIdle('wss://svc.home.test/echo', 5);
+  let r = await request(`${SVC}/hello`, { headers: { 'x-real-ip': '6.6.6.6' } });
+  check('migrated proxy host answers anyone (no Cloudflare-only), upstream gets the client in X-Forwarded-For and X-Real-Ip from Traefik', r.status === 200 && r.body.includes('Host: svc.home.test') && /X-Forwarded-For: 198\.51\.100\.11\r?\n/.test(r.body) && /X-Real-Ip: 198\.51\.100\.11\r?\n/.test(r.body) && !r.body.includes('6.6.6.6'), show(r));
+  check('migrated HSTS as in NPM (2 years, includeSubDomains, preload)', r.headers['strict-transport-security'] === 'max-age=63072000; includeSubDomains; preload', r.headers['strict-transport-security']);
+  r = await request('http://svc.home.test/x?y=1');
+  check('migrated force SSL: :80 → 301 https (same path and query)', r.status === 301 && r.headers.location === 'https://svc.home.test/x?y=1', show(r) + r.headers.location);
+  r = await request(`${SVC}/api/test?q=1`);
+  check('migrated custom location /api/ → upstream /v2/ (prefix replaced as nginx does)', r.status === 200 && /GET \/v2\/test\?q=1 HTTP/.test(r.body), show(r));
+  r = await request(`${SEC}/`);
+  check('migrated access list: 401 without a password', r.status === 401 && /Basic realm="Authorization required"/.test(r.headers['www-authenticate'] ?? ''), show(r));
+  r = await request(`${SEC}/`, { headers: { authorization: `Basic ${Buffer.from('smoke:wrong').toString('base64')}` } });
+  check('migrated access list: 401 with a wrong password', r.status === 401, show(r));
+  r = await request(`${SEC}/`, { headers: { authorization: `Basic ${Buffer.from('smoke:smoke-pass').toString('base64')}` } });
+  check('migrated access list: 200 with the password from the htpasswd hash; Authorization not passed on; no HSTS (none in NPM)', r.status === 200 && !/Authorization:/i.test(r.body) && r.headers['strict-transport-security'] === undefined, show(r));
+  r = await request('http://plain.home.test/');
+  check('migrated plain-HTTP host served on :80 (no redirect, as in NPM)', r.status === 200 && r.body.includes('Host: plain.home.test'), show(r));
+  r = await request('https://old.home.test/p/q?z=1');
+  check('migrated redirection host: 301 to the target, path and query kept', r.status === 301 && r.headers.location === 'https://svc.home.test/p/q?z=1', show(r) + r.headers.location);
+  r = await request('http://old.home.test/p');
+  check('migrated redirection host on :80: force SSL first (as in NPM)', r.status === 301 && r.headers.location === 'https://old.home.test/p', show(r) + r.headers.location);
+  const w = await ws;
+  check('websocket through a migrated host', w.ok === true, JSON.stringify(w));
 } else if (mode === 'npm' || mode === 'npm-other') {
   // NPM-era Traefik (plain :80 behind Nginx Proxy Manager) with the same dynamic directory as the edge
   const asHost = (host, path = '/') => request(`http://npm-traefik${path}`, { headers: { host } });

@@ -114,6 +114,17 @@ describe('update-cloudflare-ips.sh: writing the allowlist', () => {
     expect(ranges(yml)).toEqual([...V4, ...V6, '172.29.32.4/32', 'fd00:6e70::4/128']);
   });
 
+  it('--chain: NAME becomes a chain of NAME-ips (the allowlist) and the given middlewares – only-npm after the switch gets HSTS and header hygiene', () => {
+    const L = setup();
+    const r = run(L, ['--name', 'only-npm', '--extra', '172.29.32.4/32', '--chain', 'gh-hsts,gh-headers']);
+    expect(r.code, r.err).toBe(0);
+    const yml = readFileSync(L.out, 'utf8');
+    expect(yml).toContain('http:\n  middlewares:\n    only-npm:\n      chain:\n        middlewares: ["only-npm-ips", "gh-hsts", "gh-headers"]\n    only-npm-ips:\n      ipAllowList:\n        sourceRange:\n');
+    expect(yml).toMatch(/middleware `only-npm` \(chain: allowlist only-npm-ips, then gh-hsts,gh-headers\)/);
+    expect(ranges(yml)).toEqual([...V4, ...V6, '172.29.32.4/32']);
+    for (const bad of ['gh hsts', 'a,,b', ',x']) expect(run(L, ['--chain', bad]).code, bad).toBe(2);
+  });
+
   it('--static rewrites only the marked trustedIPs block (Cloudflare ranges, never --extra) and keeps every other line', () => {
     const L = setup();
     writeFileSync(L.static, STATIC);

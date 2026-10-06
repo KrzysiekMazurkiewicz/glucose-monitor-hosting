@@ -29,7 +29,8 @@ NPM_NET="${SMOKE_NPM_SUBNET%.*}"   # the "NPM container" is .4 of that network (
 WS_IDLE_SEC="${WS_IDLE_SEC:-75}"
 SLOW_UPLOAD_SEC="${SLOW_UPLOAD_SEC:-70}"
 NODE_IMAGE=node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
-HOSTS=(app.example.test example.test api.example.test panel.legacy.test legacy-gh.legacy.test vps.example.test unknown.example.test)
+HOSTS=(app.example.test example.test api.example.test panel.legacy.test legacy-gh.legacy.test vps.example.test unknown.example.test
+  svc.home.test secure.home.test plain.home.test old.home.test)
 
 die() { echo "smoke: $*" >&2; exit 2; }
 command -v docker >/dev/null || die "docker not found"
@@ -52,20 +53,29 @@ trap 'echo "smoke: command failed at line $LINENO" >&2' ERR
 echo "== 1/6 test certificates (CA + example.test and legacy.test, valid 2 days, in $TMP only)"
 mkdir -p "$TMP/certs" "$TMP/dynamic" "$TMP/web/assets" "$TMP/cf"
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=traefik smoke CA" -keyout "$TMP/certs/ca.key" -out "$TMP/certs/ca.pem" 2>/dev/null
-for n in example legacy; do
+for n in example legacy home; do
   openssl req -newkey rsa:2048 -nodes -subj "/CN=$n.test" -keyout "$TMP/certs/$n.key" -out "$TMP/certs/$n.csr" 2>/dev/null
   printf 'subjectAltName=DNS:%s.test,DNS:*.%s.test\nextendedKeyUsage=serverAuth\n' "$n" "$n" > "$TMP/certs/$n.ext"
   openssl x509 -req -in "$TMP/certs/$n.csr" -CA "$TMP/certs/ca.pem" -CAkey "$TMP/certs/ca.key" -CAcreateserial -days 2 -extfile "$TMP/certs/$n.ext" -out "$TMP/certs/$n.pem" 2>/dev/null
 done
 chmod 644 "$TMP"/certs/*
 
-echo "== 2/6 dynamic directory: repo files + transition only-npm (update-cloudflare-ips.sh) + instance routes (FileRouteWriter)"
+echo "== 2/6 dynamic directory: repo files + only-npm (update-cloudflare-ips.sh) + instance routes (FileRouteWriter) + migrated NPM hosts (npm-to-traefik.mjs)"
 cp "$BACKEND/deploy/staging/traefik-only/dynamic/cloudflare-ips.yml" "$BACKEND/deploy/staging/traefik-only/dynamic/10-platform.yml" "$TMP/dynamic/"
 # the ranges of the committed cloudflare-ips.yml as the two published lists, so the step runs offline
 sed -n 's/^ *- "\(.*\)"$/\1/p' "$TMP/dynamic/cloudflare-ips.yml" | grep -v ':' > "$TMP/cf/ips-v4"
 sed -n 's/^ *- "\(.*\)"$/\1/p' "$TMP/dynamic/cloudflare-ips.yml" | grep ':' > "$TMP/cf/ips-v6"
-"$HERE/update-cloudflare-ips.sh" --from "$TMP/cf" --name only-npm --extra "$NPM_NET.4/32" --out "$TMP/dynamic/00-only-npm.yml"
-docker run --rm -v "$BACKEND:/backend:ro" -v "$TMP/dynamic:/dynamic" "$NODE_IMAGE" node /backend/ops/traefik/smoke/render-routes.mjs /dynamic
+# state after the router switch (runbook 4.2): only-npm = Cloudflare + NPM, then HSTS and header hygiene for the instance routers
+"$HERE/update-cloudflare-ips.sh" --from "$TMP/cf" --name only-npm --extra "$NPM_NET.4/32" --chain gh-hsts,gh-headers --out "$TMP/dynamic/00-only-npm.yml"
+docker run --rm --user "$(id -u):$(id -g)" -v "$BACKEND:/backend:ro" -v "$TMP/dynamic:/dynamic" "$NODE_IMAGE" node /backend/ops/traefik/smoke/render-routes.mjs /dynamic
+# hosts migrated from a (fictional) NPM export by the converter, with a throw-away password for its access list
+cp -R "$HERE/smoke/npm-export" "$TMP/npm-export"
+mkdir -p "$TMP/npm-export/access"
+printf 'smoke:%s\n' "$(openssl passwd -apr1 smoke-pass)" > "$TMP/npm-export/access/1"
+docker run --rm --user "$(id -u):$(id -g)" -v "$HERE:/t:ro" -v "$TMP:/w" "$NODE_IMAGE" node /t/npm-to-traefik.mjs --in /w/npm-export \
+  --out /w/dynamic/20-npm-migrated.yml --report /w/npm-report.md --tls home.test=file:home | tee "$TMP/npm-convert.out"
+grep -q ' 0 TODO' "$TMP/npm-convert.out" || { cat "$TMP/npm-report.md"; die "converter reported TODO items for the smoke export"; }
+grep -q 'proxy_host/4.conf: panel.example.test' "$TMP/npm-report.md" || die "converter did not skip the GlucareHub entry"
 chmod 644 "$TMP"/dynamic/*
 
 echo "== 3/6 front files (stand-in for the SPA build)"
@@ -99,6 +109,7 @@ probe cf 173.245.48.10 173.245.48.2 cf > "$TMP/cf.out" 2>&1 & cfpid=$!
 probe outside 198.51.100.10 198.51.100.2 outside || rc=1
 probe back "" 127.0.0.1 back || rc=1
 probe edge "$SMOKE_EDGE_NET.50" 127.0.0.1 edge-other || rc=1
+probe outside 198.51.100.11 198.51.100.2 migrated || rc=1
 probe npm "$NPM_NET.4" 127.0.0.1 npm || rc=1
 probe npm "$NPM_NET.5" 127.0.0.1 npm-other || rc=1
 wait "$cfpid" || rc=1

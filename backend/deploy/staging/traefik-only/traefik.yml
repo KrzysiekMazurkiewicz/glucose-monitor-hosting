@@ -1,4 +1,5 @@
-# Traefik – STATIC configuration of the Traefik-only edge: Cloudflare → Traefik → api | web | ns-<sub> (no Nginx Proxy Manager).
+# Traefik – STATIC configuration of the Traefik-only edge: the only proxy on the server (no Nginx Proxy Manager). GlucareHub (Cloudflare → api | web |
+# ns-<sub>, Cloudflare-only) and every other host migrated from NPM (traefik/dynamic/20-npm-migrated.yml, ops/traefik/npm-to-traefik.mjs).
 # Started only by docker-compose.traefik-only.yml (service `edge`); the stack running today (NPM → traefik/traefik.yml) does not read this file.
 # Runbook: ../../TRAEFIK-ONLY-QNAP.md. Smoke test of this file: ../../../ops/traefik/smoke.sh.
 # Only the file provider: Traefik has no access to Docker, so it never sees the environment (API_SECRET, MONGODB_URI) of customer containers.
@@ -7,15 +8,15 @@ global:
   sendAnonymousUsage: false
 
 entryPoints:
-  # :443 – the only entrypoint that routes. Named `web` on purpose: the orchestrator writes ns-<sub>.yml with `entryPoints: [TRAEFIK_ENTRYPOINT]`
-  # and the QNAP runs TRAEFIK_ENTRYPOINT=web, TRAEFIK_TLS=false. With TLS on the entrypoint those files work here unchanged, and the same files keep
-  # working for the NPM-era Traefik (its `web` is plain :80), so both proxies can run side by side and the switch is reversible at the router/Cloudflare.
+  # :443. Named `web` on purpose: the orchestrator writes ns-<sub>.yml with `entryPoints: [TRAEFIK_ENTRYPOINT]` and the QNAP runs
+  # TRAEFIK_ENTRYPOINT=web, TRAEFIK_TLS=false. With TLS on the entrypoint those files work here unchanged, and the same files keep working for the
+  # NPM-era Traefik (its `web` is plain :80), so both proxies can run side by side until the router is switched.
+  # No entrypoint-wide middlewares: hosts migrated from NPM must not become Cloudflare-only or get HSTS they did not have. GlucareHub routers carry
+  # their protection themselves (gh-protect: cloudflare-only + HSTS + header hygiene; instances through only-npm / TRAEFIK_ROUTER_MIDDLEWARES).
   web:
     address: ":443"
     http:
-      tls: {}                                     # every router on this entrypoint is HTTPS; certificates: dynamic/10-platform.yml
-      # Applied to EVERY router of the entrypoint (platform, ns-<sub>, anything added later): only Cloudflare gets in (403 for anyone else), HSTS.
-      middlewares: ["cloudflare-only@file", "edge-headers@file"]
+      tls: {}                                     # every router on this entrypoint is HTTPS; certificates: 10-platform.yml, 20-npm-migrated.yml, ACME
       aliasHeadersStrategy: delete                # drop X_Forwarded_For-style aliases of headers Traefik manages
     forwardedHeaders:
       # Keep Cloudflare's X-Forwarded-For (real client first, Cloudflare edge appended by Traefik) only from Cloudflare addresses.
@@ -51,15 +52,11 @@ entryPoints:
         # Upgraded connections (Nightscout websockets) are not bound by it (checked with traefik v3.7.13: idle 30 s with readTimeout 20 s survives).
         readTimeout: 300s
         idleTimeout: 300s                         # keep-alive between requests (Cloudflare reuses origin connections)
-  # :80 – nothing but a permanent redirect to https (Cloudflare talks to the origin over :443; this is for direct visitors on a VPS).
+  # :80 – Let's Encrypt HTTP-01 (resolver `le`), hosts that NPM served over plain HTTP, and a catch-all permanent redirect to https for everything
+  # else (router edge-http-to-https, priority 1, in 10-platform.yml). No entrypoint-wide redirect: it would break the plain-HTTP hosts.
   http:
     address: ":80"
     http:
-      redirections:
-        entryPoint:
-          to: web
-          scheme: https
-          permanent: true
       aliasHeadersStrategy: delete
   # Health check only (`traefik healthcheck --ping` in the container); never published.
   ping:
@@ -73,9 +70,17 @@ providers:
     directory: /etc/traefik/dynamic
     watch: true
 
-# ACME resolver for the alternative TLS variant (EDGE_CERT_RESOLVER=cf, Let's Encrypt, Cloudflare DNS-01; token file CF_DNS_API_TOKEN_FILE).
-# Unused by default (certificate files from EDGE_CERT_DIR): nothing contacts Let's Encrypt until a router asks for this resolver.
+# Let's Encrypt. Nothing contacts Let's Encrypt until a router asks for a resolver (by default every certificate is a file from EDGE_CERT_DIR).
+# Account and certificates in /acme/acme.json (volume glucohost-edge-acme, survives restarts and recreation); Traefik renews 30 days before expiry.
+#   le – HTTP-01 on :80 (the router must forward port 80 to the edge; single names only, no wildcards)
+#   cf – DNS-01 at Cloudflare (EDGE_CERT_RESOLVER=cf or --tls …=cf in the converter; token file CF_DNS_API_TOKEN_FILE; wildcards possible)
+# Limits and first issuance: runbook, section 8. Test against the staging CA first by adding `caServer: https://acme-staging-v02.api.letsencrypt.org/directory`.
 certificatesResolvers:
+  le:
+    acme:
+      storage: /acme/acme.json
+      httpChallenge:
+        entryPoint: http
   cf:
     acme:
       storage: /acme/acme.json
@@ -97,7 +102,7 @@ accessLog:
     names:
       # Paths carry tokens (/s/<token>, /v1/share/<token>, /v1/ice/<token>, Nightscout ?token=…): never logged.
       RequestPath: drop
-      # ClientAddr = the TCP peer (Cloudflare edge; the address the allowlist checks). ClientHost may come from X-Forwarded-For.
+      # ClientAddr = the TCP peer (Cloudflare edge or the visitor; the address ipAllowList checks). ClientHost may come from X-Forwarded-For.
     headers:
       defaultMode: drop
 log:

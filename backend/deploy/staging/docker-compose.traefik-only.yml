@@ -1,4 +1,5 @@
-# GlucareHub – Traefik as the ONLY proxy on the server: Cloudflare → Traefik (`edge`) → api | web | ns-<sub>, no Nginx Proxy Manager.
+# GlucareHub – Traefik as the ONLY proxy on the server: Cloudflare → Traefik (`edge`) → api | web | ns-<sub>, plus every other host migrated from
+# Nginx Proxy Manager (traefik/dynamic/20-npm-migrated.yml from ../../ops/traefik/npm-to-traefik.mjs). NPM can be stopped afterwards.
 # OVERLAY on docker-compose.yml + docker-compose.test-mode.yml (+ docker-compose.stripe.yml / the local aaps overlay when used), profile real-deps.
 # OPT-IN: until the switch nothing uses this file. The release scripts (../release/0*.sh) add it to their compose command only when the file
 # `traefik-only.enabled` exists next to it – the runbook creates that file in the step that moves `api` onto the edge network, not earlier.
@@ -16,10 +17,12 @@
 #   EDGE_CERT_RESOLVER    `cf` for Let's Encrypt via Cloudflare DNS-01 (token limited to Zone:DNS:Edit of that zone, in EDGE_CERT_DIR/cloudflare-dns-api-token)
 #   EDGE_CERT_DIR         host directory with the certificate files (default ./traefik-only/certs, git-ignored; chmod 600 for keys and token)
 #   EDGE_BIND             host address of the published ports (default 127.0.0.1 = nothing reachable from outside; QNAP: its LAN address; VPS: 0.0.0.0)
-#   EDGE_HTTPS_PORT / EDGE_HTTP_PORT   host ports for :443 / :80 (default 8443 / 18081 – 8080/8081 are often taken on a QNAP; a VPS uses 443 / 80)
+#   EDGE_HTTPS_PORT / EDGE_HTTP_PORT   host ports for :443 / :80 (default 18443 / 18081; the router forwards 443 / 80 to them; a VPS uses 443 / 80)
 #   EDGE_NET              first three octets of the edge network (default 10.213.66 → 10.213.66.0/24, Traefik .2, api .3); must not overlap any
 #                         other network or route of the host
 #   WEB_NGINX_CONF        nginx config of `web` (default ./nginx.conf, unchanged; ./nginx.traefik-only.conf = without /v1, for a VPS)
+# Server-specific additions for migrated NPM hosts (Docker networks of their containers, stream ports) go to docker-compose.traefik-only.local.yml
+# (git-ignored, runbook step 1.8); add `-f docker-compose.traefik-only.local.yml` to the edge commands when it exists.
 name: glucohost-staging
 
 networks:
@@ -55,13 +58,15 @@ services:
       # the env_file of `api`, which must not get a DNS token.
       CF_DNS_API_TOKEN_FILE: /certs/cloudflare-dns-api-token
     ports:
-      - "${EDGE_BIND:-127.0.0.1}:${EDGE_HTTPS_PORT:-8443}:443"
+      - "${EDGE_BIND:-127.0.0.1}:${EDGE_HTTPS_PORT:-18443}:443"
       - "${EDGE_BIND:-127.0.0.1}:${EDGE_HTTP_PORT:-18081}:80"
     volumes:
       - ./traefik-only/traefik.yml:/etc/traefik/traefik.yml:ro
       - ./traefik/dynamic:/etc/traefik/dynamic:ro          # written by the orchestrator (ns-<sub>.yml) + cloudflare-ips.yml and 10-platform.yml
       - ${EDGE_CERT_DIR:-./traefik-only/certs}:/certs:ro
       - edge-acme:/acme
+    # Services on the NAS itself (migrated NPM hosts): through its LAN address, or host.docker.internal = the Docker bridge of the host.
+    extra_hosts: ["host.docker.internal:host-gateway"]
     networks:                                              # edge: api; front: web (nginx); glucohost-ns: ns-<sub>:1337
       edge: { ipv4_address: "${EDGE_NET:-10.213.66}.2" }
       front: {}

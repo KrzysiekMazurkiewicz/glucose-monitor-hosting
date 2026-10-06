@@ -31,11 +31,17 @@ describe('Traefik-only edge: static configuration', () => {
     expect(staticCfg).toMatch(/^api:\n {2}dashboard: false\n {2}insecure: false$/m);
     expect(staticCfg).toMatch(/checkNewVersion: false\n {2}sendAnonymousUsage: false/);
   });
-  it('one routing entrypoint `web` on :443 with TLS and the Cloudflare allowlist + headers for every router; :80 only redirects', () => {
-    expect(staticCfg).toMatch(/^ {2}web:\n {4}address: ":443"\n {4}http:\n {6}tls: \{\}.*\n(?: {6}#.*\n)* {6}middlewares: \["cloudflare-only@file", "edge-headers@file"\]$/m);
-    expect(staticCfg).toMatch(/^ {2}http:\n {4}address: ":80"\n {4}http:\n {6}redirections:\n {8}entryPoint:\n {10}to: web\n {10}scheme: https\n {10}permanent: true$/m);
+  it('`web` :443 with TLS and `http` :80, no entrypoint-wide middlewares or redirect (migrated NPM hosts keep their own rules); ping not published', () => {
+    expect(staticCfg).toMatch(/^ {2}web:\n {4}address: ":443"\n {4}http:\n {6}tls: \{\}.*\n {6}aliasHeadersStrategy: delete.*\n {4}forwardedHeaders:/m);
+    expect(staticCfg).toMatch(/^ {2}http:\n {4}address: ":80"\n {4}http:\n {6}aliasHeadersStrategy: delete\n/m);
+    expect(staticCfg).not.toMatch(/^\s*(middlewares|redirections):/m);
     expect(staticCfg).toMatch(/^ {2}ping:\n {4}address: ":8082"$/m);
     expect((staticCfg.match(/aliasHeadersStrategy: delete/g) ?? []).length).toBe(3);
+  });
+  it("Let's Encrypt: HTTP-01 resolver `le` on :80 and DNS-01 resolver `cf`, both in /acme/acme.json (volume)", () => {
+    expect(staticCfg).toMatch(/certificatesResolvers:\n {2}le:\n {4}acme:\n {6}storage: \/acme\/acme\.json\n {6}httpChallenge:\n {8}entryPoint: http\n {2}cf:\n {4}acme:\n {6}storage: \/acme\/acme\.json\n {6}dnsChallenge:\n {8}provider: cloudflare\n/);
+    expect(overlay).toContain('- edge-acme:/acme');
+    expect(overlay).toMatch(/edge-acme: \{ name: glucohost-edge-acme \}/);
   });
   it('timeouts: 300 s for reading a request (slow uploads) and for idle keep-alive', () => {
     expect(staticCfg).toMatch(/respondingTimeouts:\n(?: {8}#.*\n)* {8}readTimeout: 300s\n {8}idleTimeout: 300s/);
@@ -66,11 +72,13 @@ describe('Traefik-only edge: Cloudflare ranges', () => {
 });
 
 describe('Traefik-only edge: platform routers (10-platform.yml)', () => {
-  it('everything is inside the PLATFORM_DOMAIN guard (the NPM-era Traefik in the same directory gets nothing)', () => {
-    const body = platform.split('\n').filter((l) => !l.startsWith('#'));
-    expect(body[0]).toBe('{{- $d := env "PLATFORM_DOMAIN" | trim | lower }}');
-    expect(body[1]).toBe('{{- if $d }}');
-    expect(body.filter(Boolean).at(-1)).toBe('{{- end }}');
+  it('only shared middlewares outside the PLATFORM_DOMAIN guard; routers, services and TLS inside (the NPM-era Traefik gets no routers)', () => {
+    const guard = platform.indexOf('{{- if $d }}');
+    expect(guard).toBeGreaterThan(0);
+    const before = platform.slice(0, guard);
+    expect(before).not.toMatch(/routers:|services:|^tls:/m);
+    expect([...before.matchAll(/^ {4}([a-z-]+):$/gm)].map((m) => m[1])).toEqual(['gh-hsts', 'gh-headers', 'gh-protect', 'platform-noindex', 'edge-redirect-https']);
+    expect(platform.trimEnd().endsWith('{{- end }}')).toBe(true);
   });
   it('web:80 for the panel hosts, api:3000 for /v1/ on them and for api.<domain>; all on the entrypoint `web`; no hard-coded domain', () => {
     expect(platform).toContain('rule: "Host(`{{ $d }}`) || Host(`app.{{ $d }}`)"');
@@ -79,15 +87,23 @@ describe('Traefik-only edge: platform routers (10-platform.yml)', () => {
     expect(platform).toContain('- url: "http://web:80"');
     expect(platform).toContain('- url: "http://api:3000"');
     const entry = [...platform.matchAll(/entryPoints: (.*)/g)].map((m) => m[1]);
-    expect(entry.length).toBeGreaterThanOrEqual(5);
-    expect(new Set(entry)).toEqual(new Set(['["web"]']));
+    expect(entry.length).toBeGreaterThanOrEqual(6);
+    expect(new Set(entry)).toEqual(new Set(['["web"]', '["http"]']));
+    // every GlucareHub router is Cloudflare-only through gh-protect (no entrypoint-wide allowlist any more)
+    const routers = platform.slice(platform.indexOf('  routers:'), platform.indexOf('  services:'));
+    const names = [...routers.matchAll(/^ {4}([a-z0-9-]+):$/gm)].map((m) => m[1]);
+    expect(names).toEqual(['platform-web', 'platform-v1', 'platform-api', 'platform-extra-web', 'platform-extra-v1', 'edge-http-to-https']);
+    for (const n of names.filter((x) => x !== 'edge-http-to-https')) expect(routers.slice(routers.indexOf(`    ${n}:`)).split(/\n {4}[a-z]/)[0], n).toMatch(/middlewares: \["gh-protect"/);
+    expect(platform).toMatch(/edge-http-to-https:\n {6}rule: "HostRegexp\(`\.\+`\)"\n {6}entryPoints: \["http"\]\n {6}middlewares: \["edge-redirect-https"\]\n {6}service: noop@internal\n {6}priority: 1\n/);
     const rules = [...platform.matchAll(/rule: "(.*)"/g)].map((m) => m[1]!);
     for (const r of rules) expect(r.replace(/\{\{[^}]*\}\}/g, ''), r).not.toMatch(/glucarehub|xyz-365|example/);
   });
-  it('HSTS for one year without includeSubDomains; visitor X-Real-Ip / X-Forwarded-Host removed, X-Forwarded-Proto https; extra hosts get noindex', () => {
-    expect(platform).toMatch(/edge-headers:\n {6}headers:\n {8}stsSeconds: 31536000\n {8}stsIncludeSubdomains: false\n {8}stsPreload: false\n {8}customRequestHeaders:\n {10}X-Real-Ip: ""\n {10}X-Forwarded-Host: ""\n {10}X-Forwarded-Proto: "https"\n/);
+  it('gh-protect = Cloudflare only + HSTS (1 year, no includeSubDomains) + header hygiene (X-Real-Ip / X-Forwarded-Host removed, proto https); noindex for extra hosts', () => {
+    expect(platform).toMatch(/gh-hsts:\n {6}headers:\n {8}stsSeconds: 31536000\n {8}stsIncludeSubdomains: false\n {8}stsPreload: false\n/);
+    expect(platform).toMatch(/gh-headers:\n {6}headers:\n {8}customRequestHeaders:\n {10}X-Real-Ip: ""\n {10}X-Forwarded-Host: ""\n {10}X-Forwarded-Proto: "https"\n/);
+    expect(platform).toMatch(/gh-protect:\n {6}chain:\n {8}middlewares: \["cloudflare-only", "gh-hsts", "gh-headers"\]\n/);
     expect(platform).toMatch(/platform-noindex:\n {6}headers:\n {8}customResponseHeaders:\n {10}X-Robots-Tag: "noindex, nofollow"/);
-    expect(platform).toMatch(/platform-extra-web:[\s\S]*?middlewares: \["platform-noindex"\]/);
+    expect(platform).toMatch(/platform-extra-web:[\s\S]*?middlewares: \["gh-protect", "platform-noindex"\]/);
   });
   it('certificates only as paths under /certs (no key material in the repo)', () => {
     for (const f of [platform, staticCfg, cfIps, overlay, smoke]) expect(f).not.toMatch(/BEGIN [A-Z ]*PRIVATE KEY|BEGIN CERTIFICATE/);
@@ -123,7 +139,8 @@ describe('Traefik-only edge: compose overlay', () => {
     expect(overlay).toContain('- ./traefik-only/traefik.yml:/etc/traefik/traefik.yml:ro');
     expect(overlay).toContain('- ./traefik/dynamic:/etc/traefik/dynamic:ro');
     expect(overlay).not.toMatch(/docker\.sock|providers\.docker/);
-    expect(overlay).toContain('- "${EDGE_BIND:-127.0.0.1}:${EDGE_HTTPS_PORT:-8443}:443"');
+    expect(overlay).toContain('- "${EDGE_BIND:-127.0.0.1}:${EDGE_HTTPS_PORT:-18443}:443"');
+    expect(overlay).toContain('extra_hosts: ["host.docker.internal:host-gateway"]');
     expect(overlay).toContain('- "${EDGE_BIND:-127.0.0.1}:${EDGE_HTTP_PORT:-18081}:80"');
     expect(overlay).toMatch(/PLATFORM_DOMAIN: \$\{PLATFORM_DOMAIN:\?/);
     for (const h of ['read_only: true', 'cap_drop: [ALL]', 'security_opt: ["no-new-privileges:true"]', 'profiles: ["real-deps"]']) expect(overlay).toContain(h);
@@ -201,17 +218,40 @@ describe('nginx.traefik-only.conf: the front of nginx.conf without /v1', () => {
 
 describe('runbook and docs', () => {
   const rb = read('deploy/TRAEFIK-ONLY-QNAP.md');
-  it('the runbook: Polish summary, source-address check before the switch with STOP, rollback without file changes, marker, VPS values', () => {
+  it('the runbook: Polish summary, NPM export and conversion, test of every host before the router, source-address STOP, marker, VPS values', () => {
     expect(rb).toContain('## Streszczenie po polsku');
+    expect(rb).toContain('docker exec "$NPM" tar -C /data -czf - nginx access > /share/Container/npm-export-$(date +%Y%m%d).tgz');
+    expect(rb).toContain('node backend/ops/traefik/npm-to-traefik.mjs --in npm-export --out 20-npm-migrated.yml --report npm-report.md --checks npm-checks.sh');
+    expect(rb).toMatch(/Every \*\*TODO\*\* must be resolved or consciously accepted before step 4/);
+    expect(rb).toContain('EDGE=192.168.68.140 HTTPS_PORT=18443 HTTP_PORT=18081 sh npm-checks.sh');
     expect(rb).toMatch(/3\.1 Source address from the LAN[\s\S]*ClientAddr[\s\S]*\*\*STOP\*\*/);
-    expect(rb).toMatch(/Never allow the gateway address in `cloudflare-only` or `only-npm`/);
-    expect(rb).toMatch(/## 7\. Rollback[\s\S]*7\.1 Traffic back to NPM \(seconds, no file changes\)/);
+    expect(rb).toMatch(/Never allow the gateway address in `cloudflare-only`, `only-npm` or an access list/);
     expect(rb).toContain('touch "$ST/traefik-only.enabled"');
     expect(rb).toContain('rm "$ST/traefik-only.enabled"');
-    expect(rb).toMatch(/## 11\. Same layout on a VPS[\s\S]*TRAEFIK_ROUTER_MIDDLEWARES=cloudflare-only@file/);
-    expect(rb).toMatch(/## 10\. Dashboard \(off by default\)[\s\S]*basicAuth[\s\S]*ipAllowList/);
+    expect(rb).toMatch(/## 12\. Same layout on a VPS[\s\S]*TRAEFIK_ROUTER_MIDDLEWARES=gh-protect@file/);
+    expect(rb).toMatch(/## 11\. Dashboard \(off by default\)[\s\S]*basicAuth[\s\S]*ipAllowList/);
   });
-  it('QA N4: orchestrator recreated with api (same env_file), TRUST_PROXY checked before, SSL mode of the zone untouched, NPM hosts compared, 8443 closed on rollback, dashboard not on 8080', () => {
+  it('UniFi step by step in Polish: note the rules, 443 → 18443 and 80 → 18081 on the NAS, test from mobile data, rollback to the noted values', () => {
+    const unifi = rb.slice(rb.indexOf('## 6. Step 4 – przełączenie na routerze UniFi'), rb.indexOf('## 7. Rollback'));
+    expect(unifi).toMatch(/Settings \(Ustawienia\) → Routing → Port Forwarding/);
+    expect(unifi).toMatch(/Settings → Firewall & Security → Port Forwarding/);
+    expect(unifi).toMatch(/\*\*6\.1 Zanotuj obecne reguły[\s\S]*Te wartości to Twoje cofnięcie/);
+    expect(unifi).toMatch(/Forward Port\*\* \(port docelowy\) na \*\*18443\*\*/);
+    expect(unifi).toMatch(/\*\*Forward Port\*\* → \*\*18081\*\*/);
+    expect(unifi).toMatch(/danych komórkowych/);
+    expect(unifi).toMatch(/\*\*6\.4 Cofnięcie \(sekundy\)\.\*\* W tych samych regułach wpisz z powrotem zanotowane w 6\.1 porty docelowe/);
+    expect(unifi).toContain('--name only-npm --extra "$NPM_IP/32" --chain gh-hsts,gh-headers --out traefik/dynamic/00-only-npm.yml');
+  });
+  it('NPM stopped only after observation, without deleting data, with an undo; certificates and Cloudflare sections', () => {
+    expect(rb).toMatch(/\*\*Stop NPM \(after a week without rollback\):\*\*[\s\S]*docker update --restart=no "\$NPM"\n {2}docker stop "\$NPM"/);
+    expect(rb).toContain('Undo: `docker update --restart=unless-stopped "$NPM" && docker start "$NPM"`');
+    const certs = rb.slice(rb.indexOf("## 8. Certificates: Let's Encrypt in Traefik"), rb.indexOf('## 9. After the switch'));
+    expect(certs).toContain('50 certificates per domain per week');
+    expect(certs).toContain('NPM no longer renews them once it is stopped');
+    expect(certs).toContain('/acme/acme.json');
+    expect(rb).toMatch(/## 10\. Cloudflare: what to change and what not[\s\S]*\*\*SSL\/TLS mode: do not change it\.\*\*[\s\S]*\*\*DNS records: unchanged\*\*/);
+  });
+  it('QA N4: orchestrator recreated with api (same env_file), TRUST_PROXY checked before, zone SSL mode untouched, temporary forwards removed, dashboard not on 8080', () => {
     // W1: .env.staging is the env_file of api AND orchestrator – recreating only api leaves drift that stops release/05
     expect(read(`${STAGING}/docker-compose.test-mode.yml`)).toMatch(/orchestrator:[\s\S]*?env_file: \[\.env\.staging, \.env\.testmode\]/);
     expect(rb).toContain('$DC --dry-run up -d --no-deps api orchestrator edge');
@@ -223,12 +263,10 @@ describe('runbook and docs', () => {
     expect(rb).toMatch(/\*\*STOP\*\* unless `TRUST_PROXY` is a comma-separated list of IP\/CIDR entries only/);
     // W2
     expect(rb).not.toMatch(/SSL\/TLS mode of both zones: \*\*Full \(strict\)\*\*/);
-    expect(rb).toMatch(/do not change the zone mode\*\* if it already is Full or Full \(strict\)/);
-    expect(rb).toContain('Configuration Rule');
+    expect(rb).toMatch(/Changing the mode of a whole zone affects every host in it – never as part of this switch/);
     // D5
-    expect(rb).toMatch(/\*\*Which hosts does NPM serve\?\*\*/);
-    expect(rb).toMatch(/\*\*Before enabling it\*\* compare the expression with the NPM host list/);
-    expect(rb).toMatch(/close the router forward of the external port 8443/);
+    expect(rb).toMatch(/Remove the temporary forward\./);
+    expect(rb).toMatch(/Afterwards delete the rule, the record, `15-canary\.yml` and the 8443 forward/);
     expect(rb).not.toMatch(/127\.0\.0\.1:8080|address: ":8080"/);
   });
   it('docs point to it and say that production still goes through NPM until the switch', () => {
