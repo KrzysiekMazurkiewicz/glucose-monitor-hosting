@@ -456,3 +456,41 @@ describe('runbook odtwarzania (Google Drive, faza 1)', () => {
     for (const [name, re] of SECRET_PATTERNS) expect(text, name).not.toMatch(re);
   });
 });
+
+describe('README: przejście z ręcznego backup-ctl', () => {
+  const sectionOf = () => {
+    const readme = read(join(CONTAINER, 'README.md'));
+    const start = readme.indexOf('## Przejście z ręcznego eksportu backup-ctl');
+    const end = readme.indexOf('## Odtworzenie');
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    return readme.slice(start, end);
+  };
+
+  it('komendy nie wypisują sekretów i są zgodne z compose', () => {
+    const section = sectionOf();
+    const compose = read(join(CONTAINER, 'docker-compose.yml'));
+    expect(compose).toMatch(/^    image: glucohost-backup:restic-0\.19\.1$/m);
+    expect(section).toContain('glucohost-backup:restic-0.19.1');
+    expect(section).toContain('docker compose build');
+    expect(section).toContain('docker compose up -d');
+    expect(section).toContain('env_file: [.env.staging, .env.testmode]');
+    expect(section).toContain("grep -c '^MAIL_FROM='");
+    expect(section).toContain('test -s "$BACKUP_HOST_DIR/secrets/alert.to"');
+    expect(section).not.toMatch(/\bcat\b/);
+    expect(section).not.toMatch(/echo\s+\$MAIL_FROM|printenv\s+MAIL_FROM/);
+    expect(section).toContain('nigdy z adresem ani kluczem');
+    for (const [name, re] of SECRET_PATTERNS) expect(section, name).not.toMatch(re);
+  });
+
+  it('compose montuje stos tylko do odczytu, a bez alert.to mail nie wyjdzie', () => {
+    const section = sectionOf();
+    const compose = read(join(CONTAINER, 'docker-compose.yml'));
+    expect(compose).toMatch(/source: \$\{STAGING_DIR:-\.\/staging\}\n\s+target: \/src\/gh\n\s+read_only: true/);
+    expect(section).toContain('nie montował `.env.staging`');
+    expect(section).toContain('montuje `$STAGING_DIR` tylko do odczytu jako `/src/gh`');
+    expect(section).toContain('Bez pliku `secrets/alert.to` maile nie wyjdą');
+    expect(section).toContain('Adres odbiorcy poda Krzysiek');
+    for (const [name, re] of SECRET_PATTERNS) expect(section, name).not.toMatch(re);
+  });
+});

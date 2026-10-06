@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -1054,6 +1054,174 @@ describe('send_alarm: MAIL_FROM ze staging, z .env.testmode i z secrets/mail.fro
         assertNoSecrets(`${res.stdout}\n${res.stderr}`, c.name);
       }
     } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('pusta linia MAIL_FROM= w .env.testmode kasuje wartość ze stagingu i nie wywala set -u', () => {
+    const L = layout();
+    try {
+      writeFileSync(testmodePath(L), 'TESTMODE=1\nMAIL_FROM=\n');
+      rmSync(mailFromPath(L), { force: true });
+      writeAlert(L, true, true);
+      const res = alarm(L);
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      const line = missingLine(res.stdout);
+      expect(line).toMatch(/ALARM\[probe\] bez wysyłki: brak MAIL_FROM$/);
+      expect(line).not.toContain('alert.to');
+      expect(line).not.toContain('resend.key');
+      expect(res.stdout).toContain('rc=1');
+      noPlanted(res.stdout, res.stderr);
+      expect(stubLog(L)).not.toContain(FROM_STAGING);
+      noCurl(L);
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('cudzysłowy i CRLF w plikach env dają sam adres, a sam newline albo same spacje w mail.from nie zasłaniają .env.testmode', () => {
+    const L = layout();
+    try {
+      writeAlert(L, true, true);
+      writeFileSync(testmodePath(L), 'TESTMODE=1\r\nMAIL_FROM="from-testmode@example.test"\r\n');
+      const quoted = alarm(L);
+      expect(quoted.status, `${quoted.stdout}\n${quoted.stderr}`).toBe(0);
+      const fromField = (log: string) => /"from":\s*"((?:\\.|[^"\\])*)"/.exec(log)?.[1];
+      expect(fromField(stubLog(L))).toBe(FROM_TESTMODE);
+      expect(`${quoted.stdout}\n${quoted.stderr}`).not.toContain(FROM_TESTMODE);
+
+      writeFileSync(join(L.stubState, 'log'), '');
+      rmSync(join(L.ctl, 'state', 'alarm-probe.ts'), { force: true });
+      writeFileSync(testmodePath(L), `TESTMODE=1\nMAIL_FROM=${FROM_TESTMODE}\n`);
+      writeFileSync(mailFromPath(L), '\n', { mode: 0o600 });
+      const nl = alarm(L);
+      expect(nl.status, `${nl.stdout}\n${nl.stderr}`).toBe(0);
+      expect(stubLog(L)).toContain(FROM_TESTMODE);
+      expect(`${nl.stdout}\n${nl.stderr}`).not.toContain(FROM_TESTMODE);
+
+      writeFileSync(join(L.stubState, 'log'), '');
+      rmSync(join(L.ctl, 'state', 'alarm-probe.ts'), { force: true });
+      writeFileSync(mailFromPath(L), '   \t  \r\n', { mode: 0o600 });
+      const spaces = alarm(L);
+      expect(spaces.status, `${spaces.stdout}\n${spaces.stderr}`).toBe(0);
+      expect(stubLog(L)).toContain(FROM_TESTMODE);
+
+      writeFileSync(join(L.stubState, 'log'), '');
+      rmSync(join(L.ctl, 'state', 'alarm-probe.ts'), { force: true });
+      writeFileSync(mailFromPath(L), `  ${FROM_FILE}  \r\n`, { mode: 0o600 });
+      const file = alarm(L);
+      expect(file.status, `${file.stdout}\n${file.stderr}`).toBe(0);
+      expect(fromField(stubLog(L))).toBe(FROM_FILE);
+      expect(stubLog(L)).not.toContain(FROM_TESTMODE);
+      expect(`${file.stdout}\n${file.stderr}`).not.toContain(FROM_FILE);
+      noPlanted(quoted.stdout, quoted.stderr);
+      noPlanted(file.stdout, file.stderr);
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('brak plików env i sekretów nie jest unbound variable', () => {
+    const L = layout();
+    try {
+      rmSync(stagingPath(L), { force: true });
+      rmSync(testmodePath(L), { force: true });
+      writeAlert(L, false, false);
+      rmSync(mailFromPath(L), { force: true });
+      const res = alarm(L);
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(missingLine(res.stdout)).toMatch(/brak alert\.to, resend\.key, MAIL_FROM$/);
+      expect(res.stdout).toContain('rc=1');
+      expect(res.stderr).not.toMatch(/unbound variable|MAIL_FROM/);
+      noCurl(L);
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('requests.err: obcięcie, rozmiar i blokada run.lock', () => {
+  const NIGHT = 'nocny blad: marker last.err';
+
+  it('każdy przebieg obcina requests.err do zera i nie rusza last.err', () => {
+    const L = layout();
+    try {
+      const lastErr = join(L.ctl, 'private', 'last.err');
+      const reqErr = join(L.ctl, 'private', 'requests.err');
+      writeFileSync(lastErr, `${NIGHT}\n`);
+      writeFileSync(reqErr, 'x'.repeat(200_000));
+      const res = run(L, 'requests.sh');
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(statSync(reqErr).size).toBe(0);
+      expect(readFileSync(lastErr, 'utf8')).toContain(NIGHT);
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('błąd restic przy usuwaniu trafia do requests.err, nie do last.err', () => {
+    const L = layout();
+    try {
+      const lastErr = join(L.ctl, 'private', 'last.err');
+      const older = SNAP_B;
+      const newer = SNAP_A;
+      writeFileSync(join(L.stubState, 'snap-a.json'), JSON.stringify([
+        { id: newer, short_id: newer.slice(0, 8), time: '2026-10-04T01:00:00.123456789+00:00', tags: ['daily'], summary: { total_bytes_processed: 10 } },
+        { id: older, short_id: older.slice(0, 8), time: '2026-10-03T01:00:00.123456789+00:00', tags: ['daily'], summary: { total_bytes_processed: 11 } },
+      ]));
+      writeFileSync(lastErr, `${NIGHT}\n`);
+      renameSync(join(L.stubs, 'restic'), join(L.stubs, 'restic.real'));
+      writeExec(join(L.stubs, 'restic'), `#!/bin/bash
+if [[ " \$* " == *" forget "* ]]; then echo 'REQERR-MARKER forget failed' >&2; exit 1; fi
+exec ${JSON.stringify(join(L.stubs, 'restic.real'))} "$@"
+`);
+      writeFileSync(join(L.ctl, 'requests', `delete-${older.slice(0, 8)}.json`), '{}\n');
+      const res = run(L, 'requests.sh');
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      const reqErr = readFileSync(join(L.ctl, 'private', 'requests.err'), 'utf8');
+      expect(reqErr).toContain('REQERR-MARKER');
+      expect(readFileSync(lastErr, 'utf8')).toBe(`${NIGHT}\n`);
+      expect(`${res.stdout}\n${res.stderr}`).not.toContain('REQERR-MARKER');
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('backup.sh na starcie czyści last.err z poprzedniej nocy', () => {
+    const L = layout();
+    try {
+      const lastErr = join(L.ctl, 'private', 'last.err');
+      writeFileSync(lastErr, `${NIGHT}\n`);
+      const res = run(L, 'backup.sh', ['scheduled']);
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(readFileSync(lastErr, 'utf8')).not.toContain(NIGHT);
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('gdy run.lock jest zajęty, requests kończy się zerem i nie rusza last.err ani requests.err', () => {
+    const L = layout();
+    const lock = join(L.ctl, 'state', 'run.lock');
+    const holder = spawn('flock', ['-n', lock, 'sleep', '30'], { stdio: 'ignore' });
+    try {
+      const lastErr = join(L.ctl, 'private', 'last.err');
+      const reqErr = join(L.ctl, 'private', 'requests.err');
+      writeFileSync(lastErr, `${NIGHT}\n`);
+      writeFileSync(reqErr, 'OLD-REQUESTS\n');
+      let held = false;
+      for (let i = 0; i < 40; i++) {
+        if (spawnSync('flock', ['-n', '-E', '86', lock, 'true']).status === 86) { held = true; break; }
+        spawnSync('sleep', ['0.05']);
+      }
+      expect(held).toBe(true);
+      const res = run(L, 'requests.sh');
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(res.stdout).toContain('job w toku');
+      expect(readFileSync(lastErr, 'utf8')).toBe(`${NIGHT}\n`);
+      expect(readFileSync(reqErr, 'utf8')).toBe('OLD-REQUESTS\n');
+    } finally {
+      holder.kill('SIGTERM');
       rmSync(L.root, { recursive: true, force: true });
     }
   });

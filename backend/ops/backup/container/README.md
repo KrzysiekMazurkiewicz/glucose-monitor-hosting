@@ -175,6 +175,10 @@ Ręczny eksport nie jest aktualizowany przez git. Zastępuje go obraz z tego kat
 
 `MAIL_FROM` kontener czyta tak jak compose test-mode (`env_file: [.env.staging, .env.testmode]`, późniejszy wygrywa), ze ścieżek w kontenerze `/src/gh/backend/deploy/staging/.env.staging` i `.env.testmode` (na hoście to `$STAGING_DIR/backend/deploy/staging/...`). Potem opcjonalny `secrets/mail.from`, jeśli plik jest niepusty. Na QNAP-ie `MAIL_FROM` często jest tylko w `.env.testmode`. Log alarmu wymienia z nazwy dokładnie to, czego brakuje (`alert.to`, `resend.key`, `MAIL_FROM`), bez wartości.
 
+Stary kontener z ręcznego eksportu nie montował `.env.staging`. Obraz z repo w `docker-compose.yml` montuje `$STAGING_DIR` tylko do odczytu jako `/src/gh` (katalog główny stosu, nie sam plik env). `MAIL_FROM` jest widoczny w kontenerze tylko wtedy, gdy `STAGING_DIR` to absolutna ścieżka tego katalogu, w którym leży `backend/deploy/staging/` z `.env.staging` i `.env.testmode`. Domyślne `./staging` obok tego compose nie wystarczy, jeśli tam nie ma całego stosu: w logu będzie brak `MAIL_FROM`, choć linie są na dysku NAS-a.
+
+Bez pliku `secrets/alert.to` maile nie wyjdą, nawet gdy `resend.key` jest i `MAIL_FROM` da się odczytać. Adres odbiorcy poda Krzysiek (jedna linia, `chmod 600`). Sam `resend.key` nie wystarcza.
+
 Z katalogu `backend/ops/backup/container`, przy zmiennych, które ten README już opisuje (`BACKUP_HOST_DIR`, `BACKUP_DISK_DIR`, `STAGING_DIR`, `VAULT_DIR`):
 
 ```sh

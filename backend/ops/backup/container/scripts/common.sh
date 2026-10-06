@@ -36,8 +36,10 @@ export RESTIC_CACHE_DIR=${RESTIC_CACHE_DIR:-$PRIVATE/restic-cache}
 export RCLONE_CONFIG=${RCLONE_CONFIG:-$PRIVATE/rclone.conf}
 export PGPASSFILE=${PGPASSFILE:-$SECRETS/pgpass}
 
-mkdir -p "$STATE" "$REQ" "$WORKROOT" "$PRIVATE" "$RESTIC_CACHE_DIR" "$PRIVATE/tmp" 2>/dev/null || true
+# umask before mkdir: otherwise private/tmp is 755 and restic packs are readable by anyone in the container.
 umask 077
+mkdir -p "$STATE" "$REQ" "$WORKROOT" "$PRIVATE" "$RESTIC_CACHE_DIR" "$PRIVATE/tmp" 2>/dev/null || true
+chmod 700 "$PRIVATE/tmp" 2>/dev/null || true
 
 log() { printf '%s [%s] %s\n' "$(date -u +%FT%TZ)" "${LOG_TAG:-backup}" "$*"; }
 now_utc() { date -u +%FT%TZ; }

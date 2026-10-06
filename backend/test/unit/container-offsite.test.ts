@@ -1805,3 +1805,136 @@ describe('container scripts: static checks of the off-site wiring', () => {
     }
   });
 });
+
+describe('qa: pingi, TMPDIR i curl przy padzie healthchecks', () => {
+  const hashes = (L: Layout) => stubFile(L, 'curl.url-sha')?.trim().split('\n') ?? [];
+  const writeHc = (L: Layout) => writeFileSync(join(L.secrets, 'hc.copy.url'), `${HC_URL}\n`, { mode: 0o600 });
+
+  it('private/tmp jest tworzony, gdy go nie ma, i ma prawa 700', () => {
+    withLayout((L) => {
+      const tmp = join(L.ctl, 'private', 'tmp');
+      rmSync(tmp, { recursive: true, force: true });
+      const res = run(L, 'backup.sh', ['scheduled']);
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(existsSync(tmp)).toBe(true);
+      const mode = statSync(tmp).mode & 0o777;
+      expect(mode, `private/tmp mode is ${mode.toString(8)}`).toBe(0o700);
+    });
+  });
+
+  it('brak globalnego TMPDIR, a offsite_clean_tmp odtwarza skasowany private/tmp', () => {
+    withLayout((L) => {
+      const shell = sourceCommon(L, 'printf %s "${TMPDIR-unset}"');
+      expect(shell.status, shell.stderr).toBe(0);
+      expect(shell.stdout).toBe('unset');
+      const again = sourceOffsite(L, 'rm -rf "$PRIVATE/tmp"; offsite_clean_tmp; if [ -d "$PRIVATE/tmp" ]; then echo recreated; fi');
+      expect(again.status, again.stderr).toBe(0);
+      expect(again.stdout.trim()).toBe('recreated');
+    });
+  });
+
+  it('pad curla (także timeout 28) nie wywala kopii: sukces zostaje ok, porażka zostaje partial', () => {
+    withLayout((L) => {
+      writeHc(L);
+      const ok = run(L, 'backup.sh', ['scheduled'], { STUB_CURL_FAIL: '28' });
+      expect(ok.status, `${ok.stdout}\n${ok.stderr}`).toBe(0);
+      expect(ok.stdout).toContain('hc_ping[copy]: failed (curl exit 28)');
+      expect(mf(L).last_run).toMatchObject({ status: 'ok' });
+      expect(mf(L).components.offsite.status).toBe('ok');
+      expect(hashes(L)).toEqual([sha256(`${HC_URL}/start\n`), sha256(`${HC_URL}\n`)]);
+      expect(`${ok.stdout}\n${ok.stderr}`).not.toContain('example.test');
+    });
+    withLayout((L) => {
+      writeHc(L);
+      const bad = run(L, 'backup.sh', ['scheduled'], { STUB_COPY_FAIL: 'net', STUB_CURL_FAIL: '7' });
+      expect(bad.status, `${bad.stdout}\n${bad.stderr}`).toBe(0);
+      expect(bad.stdout).toContain('hc_ping[copy]: failed (curl exit 7)');
+      expect(mf(L).last_run).toMatchObject({ status: 'partial' });
+      expect(mf(L).offsite).toMatchObject({ failure_class: 'network' });
+      expect(hashes(L)).toEqual([sha256(`${HC_URL}/start\n`), sha256(`${HC_URL}/fail\n`)]);
+      expect(`${bad.stdout}\n${bad.stderr}`).not.toContain('example.test');
+    });
+  });
+
+  it('wyłączona kopia przy godzinnym dosyłaniu, z plikiem hc, nie pinguje i nie alarmuje', () => {
+    withLayout((L) => {
+      writeHc(L);
+      rmSync(join(L.secrets, 'rclone.conf'));
+      const res = sync(L);
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(mf(L).components.offsite).toMatchObject({ status: 'disabled' });
+      expect(stubFile(L, 'curl.calls')).toBeNull();
+      expect(`${res.stdout}\n${res.stderr}`).not.toMatch(/ALARM\[/);
+    });
+  });
+
+  it('s3 (nie wyłączone) wysyła samo /fail, bez /start i bez sukcesu', () => {
+    withLayout((L) => {
+      writeHc(L);
+      const res = run(L, 'backup.sh', ['scheduled'], { REPO_B: 's3:https://s3.example.test/bucket/restic' });
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(mf(L).offsite).toMatchObject({ failure_class: 'unsupported_kind' });
+      expect(hashes(L)).toEqual([sha256(`${HC_URL}/fail\n`)]);
+      expect(`${res.stdout}\n${res.stderr}`).not.toContain(HC_URL);
+    });
+  });
+
+  it('przy nic do skopiowania wygąsły token to samo /fail; odnowienie bez nowej migawki nie wysyła sukcesu', () => {
+    withLayout((L) => {
+      writeHc(L);
+      const snap = snapOf(1, 5);
+      setA(L, [snap]);
+      writeFileSync(join(L.stubState, 'snap-b.json'), JSON.stringify([snap]));
+      const expired = sync(L, { STUB_ABOUT: 'auth' });
+      expect(expired.status, `${expired.stdout}\n${expired.stderr}`).toBe(0);
+      expect(mf(L).offsite).toMatchObject({ failure_class: 'auth_expired' });
+      expect(subsOnB(L)).not.toContain('copy');
+      expect(hashes(L)).toEqual([sha256(`${HC_URL}/fail\n`)]);
+      const renewed = sync(L);
+      expect(renewed.status, `${renewed.stdout}\n${renewed.stderr}`).toBe(0);
+      expect(mf(L).components.offsite.status).toBe('ok');
+      expect(hashes(L)).toEqual([sha256(`${HC_URL}/fail\n`)]);
+      expect(`${expired.stdout}\n${renewed.stdout}`).not.toContain('example.test');
+    });
+  });
+
+  it('dwa godzinne dosyłania, które padają na copy, dają start+fail dwa razy, nie jedno /fail', () => {
+    withLayout((L) => {
+      writeHc(L);
+      setA(L, [snapOf(1, 5)]);
+      const first = sync(L, { STUB_COPY_FAIL: 'net' });
+      const second = sync(L, { STUB_COPY_FAIL: 'net' });
+      expect(first.status, first.stderr).toBe(0);
+      expect(second.status, second.stderr).toBe(0);
+      expect(hashes(L)).toEqual([
+        sha256(`${HC_URL}/start\n`),
+        sha256(`${HC_URL}/fail\n`),
+        sha256(`${HC_URL}/start\n`),
+        sha256(`${HC_URL}/fail\n`),
+      ]);
+    });
+  });
+
+  it('xtrace pokazuje curl tylko z -K: adres nie jest w argv curla', () => {
+    withLayout((L) => {
+      writeHc(L);
+      const res = spawnSync('bash', ['-x', '-c', '. "$1"\nhc_ping copy fail\necho rc=$?', 'probe', join(SCRIPTS, 'common.sh')], {
+        env: envOf(L),
+        encoding: 'utf8',
+      });
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(res.stdout).toContain('rc=0');
+      const curlLines = res.stderr.split('\n').filter((l) => /^\+ curl /.test(l));
+      expect(curlLines.length).toBeGreaterThan(0);
+      for (const line of curlLines) {
+        expect(line, line).toContain(' -K ');
+        expect(line, line).not.toContain('example.test');
+        expect(line, line).not.toContain(CANARY);
+      }
+      expect(stubLog(L)).toMatch(/^-fsS -m 15 --retry 2 -o \/dev\/null -K \S+$/m);
+      expect(stubLog(L)).not.toContain('://');
+      expect(hashes(L)).toEqual([sha256(`${HC_URL}/fail\n`)]);
+      expect(leftovers(L)).toEqual([]);
+    });
+  });
+});

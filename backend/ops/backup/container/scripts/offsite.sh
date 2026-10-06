@@ -197,7 +197,10 @@ offsite_init_timeout() {
 # Removes the temp packs a killed copy or prune left in private/tmp (restic deletes its own when it ends normally). Only files older than two
 # hours: a run that is still writing never has one that old. The directory is created here too, in case the host directory was cleaned.
 offsite_clean_tmp() {
+  # Same order as common.sh: umask before mkdir, then chmod, so a deleted private/tmp comes back as 700.
+  umask 077
   mkdir -p "$PRIVATE/tmp" 2>/dev/null || true
+  chmod 700 "$PRIVATE/tmp" 2>/dev/null || true
   find "$PRIVATE/tmp" -maxdepth 1 -type f -name 'restic-temp-pack-*' -mmin +120 -delete 2>/dev/null || true
 }
 

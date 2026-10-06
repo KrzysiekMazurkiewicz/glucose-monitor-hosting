@@ -53,6 +53,7 @@ rd() {
   # Temp files live under DRILL_RUN, which the EXIT trap removes. DRILL_ROOT/tmp would survive that and fail the empty-sandbox check;
   # /tmp is a 64 MB tmpfs and /ctl/private is 16 MB. env, because a quoted assignment word is a command name.
   mkdir -p "$DRILL_RUN/tmp" 2>/dev/null || true
+  chmod 700 "$DRILL_RUN/tmp" 2>/dev/null || true
   env TZ=UTC "TMPDIR=$DRILL_RUN/tmp" RCLONE_CONFIG="$DRILL_RCLONE_CONF" \
     RCLONE_TPSLIMIT="${RCLONE_TPSLIMIT:-8}" RCLONE_FAST_LIST="${RCLONE_FAST_LIST:-true}" \
     RCLONE_DRIVE_STOP_ON_DOWNLOAD_LIMIT="${RCLONE_DRIVE_STOP_ON_DOWNLOAD_LIMIT:-true}" RCLONE_DRIVE_USE_TRASH=true \
