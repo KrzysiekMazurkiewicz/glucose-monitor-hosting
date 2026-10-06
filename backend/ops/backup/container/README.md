@@ -18,7 +18,7 @@ Domyślnie `./host-backup` **względem tego pliku compose**. W stagingu domyśln
 | `$BACKUP_DISK_DIR` (domyślnie `./host-backup/disk`) | `/backup` | repozytorium restic na dysku |
 | `$STAGING_DIR` | `/src/gh` (`:ro`) | katalog główny stosu (z `backend/deploy/staging` i `docker-compose.aaps.yml`): pliki `.env*`, compose, traefik, nginx, front — tylko odczyt, w snapshocie w całości |
 | `$VAULT_DIR` | `/src/vault` (`:ro`) | vault — tylko odczyt |
-| `$EXTRA_NPM_DIR` (opcjonalnie, `docker-compose.extra.yml`) | `/src/extra/npm` (`:ro`) | dane Nginx Proxy Manager — każdy podkatalog `/src/extra/*` trafia do snapshotu |
+| `$EXTRA_NPM_DIR` (opcjonalnie, `docker-compose.extra.yml`) | `/src/extra/npm` (`:ro`) | dodatkowy katalog do kopii (dawniej dane Nginx Proxy Manager; od 6.10.2026 sensowny jest katalog projektu `proxy`) — każdy podkatalog `/src/extra/*` trafia do snapshotu |
 
 ## Co obejmuje kopia (całe środowisko)
 
@@ -36,7 +36,7 @@ Jeden snapshot restic (`--host glucohost-backup`) zawiera wszystko, czego trzeba
 | Klucze AAPS w `/dev/shm` (pamięć RAM) | **nie**, ulotne z założenia | — |
 | Redis (kolejki BullMQ) | **nie**: stan jest w Postgresie, osierocone zadania nadrabia sweeper | — |
 | Obrazy Docker (api, orchestrator, Nightscout) | **nie**: budujesz z repo i `docker pull $NS_IMAGE` | — |
-| Nginx Proxy Manager (hosty proxy, certyfikaty) | opcjonalnie (`docker-compose.extra.yml`) | `/src/extra/npm/...` |
+| Proxy krawędzi (od 6.10.2026 projekt `proxy`; dawniej Nginx Proxy Manager) | opcjonalnie (`docker-compose.extra.yml`) | `/src/extra/...` |
 | Hasło restic, `rclone.conf` (token Google Drive) | **nie, celowo**: trzymaj poza NAS-em | — |
 
 Katalog stosu wraca jednym poleceniem: `restic restore <id>:/src/gh --target <nowy katalog stosu>`. Wykluczenia stosu są zakotwiczone w `$SRC_GH` (nie dotykają zrzutów ani vaultu): `node_modules`, `.git`, `dist`, `coverage`, `backups`, `host-backup`, `backup-ctl` (katalog kontenera kopii: u operatora na QNAP-ie nazywa się `backup-ctl`, a nie `host-backup`; w nim leżą `work`, `private` z kopią `rclone.conf`, `state` i logi), `secrets`, `*.log`, `web.step*`, a globalnie `*.bak-*`. `BACKUP_STACK_TREE=0` wyłącza kopię katalogu stosu. Test odtworzenia sprawdza, że katalog stosu jest w snapshocie (`stack_tree` w `last_restore_test`) i że odtworzony `.env` ma `ENCRYPTION_KEY` oraz hasła baz. Snapshot sprzed tej zmiany nie ma katalogu stosu, więc po aktualizacji obrazu (skrypty są kopiowane do obrazu: `docker compose up -d --build`) pierwszy test odtworzenia przejdzie dopiero po nowej kopii (`docker exec glucohost-backup /app/backup.sh manual`).

@@ -1,5 +1,8 @@
 # Traefik as the only proxy (TR1): the server's edge proxy as its own project, NPM migrated to it, GlucareHub behind it
 
+> **Wykonane na QNAP-ie 6.10.2026:** projekt `proxy` działa, router przełączony na niego o 09:11, NPM zatrzymany o 09:21 (kontener i dane zostają jako zapas; usunięcie po tygodniu spokoju, sekcja 9). Opis niżej to procedura i stan sprzed przełączenia – zostaje jako instrukcja dla nowego serwera.
+
+
 ## Streszczenie po polsku
 
 - **Dziś (produkcja na QNAP-ie):** router (80/443) → Nginx Proxy Manager (osobny kontener, TLS) → GlucareHub (`web` z `/v1` → `api`, Traefik instancji → `ns-<sub>`) **oraz wszystkie inne usługi** w domenach właściciela (np. `xyz-365.com`). **Wdrożenie `main` niczego tu nie zmienia**: nowe pliki leżą obok, a skrypty `release/01`, `05` i `09` dokładają nakładkę stosu dopiero, gdy istnieje plik `traefik-only.enabled` (krok 2.3).

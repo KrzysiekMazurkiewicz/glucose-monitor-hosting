@@ -1,5 +1,8 @@
 # Cutover na glucarehub.com: instrukcja dla osoby wykonującej (QNAP)
 
+> **Stan na 6.10.2026:** przeniesienie **instancji** zrobione (wszystkie aktywne mają `<nazwa>.glucarehub.com` i stary adres do 5.12.2026, maile `domain_moved` wysłane). Panel, poczta i Stripe nadal na dawnych adresach (`APP_URL`, `MAIL_FROM`, webhook) – to osobny krok. **Kroki NPM (A4, cofnięcie vhostów) są nieaktualne:** TLS i hosty `glucarehub.com` obsługuje projekt `proxy` (`deploy/edge-proxy`, `deploy/TRAEFIK-ONLY-QNAP.md`). Polecenia `$DC` uzupełnij o `-f $ST/docker-compose.traefik-only.yml`, gdy istnieje plik `traefik-only.enabled`.
+
+
 Kolejność i komendy dla stagingu na QNAP-ie. Źródłem prawdy o mechanizmie, zmiennych i cofnięciu jest `DOMENA-GLUCAREHUB.md` z tego samego commita. Ta ściągawka zawiera te same kroki jako gotowe komendy i jest z nim zgodna. Ten plik nie zawiera sekretów. Format jest celowo prosty (bez tabel, komendy w krótkich liniach), żeby przeżył kopiowanie z terminala i czatu. Ta sama treść jest w wersji z przyciskami „Kopiuj" na stronie przygotowanej przez zespół.
 
 ## Kto co robi

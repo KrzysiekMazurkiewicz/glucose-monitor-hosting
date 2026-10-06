@@ -1,5 +1,8 @@
 # GlucoHost – pakiet stagingu (QNAP 192.168.68.140; w LAN po HTTP albo za Nginx Proxy Manager na HTTPS)
 
+> **Stan na 6.10.2026:** Nginx Proxy Manager już nie obsługuje ruchu. Router (443/80) kieruje go do osobnego projektu `proxy` (Traefik, `deploy/edge-proxy`, instrukcja `deploy/TRAEFIK-ONLY-QNAP.md`); stos działa z plikiem-znacznikiem `traefik-only.enabled`. Instancje Nightscout mają adresy `<nazwa>.glucarehub.com` (stare `<nazwa>-gh.xyz-365.com` działają do 5.12.2026). Ten dokument opisuje pierwotny pakiet stagingu i jest historyczny tam, gdzie mówi o NPM.
+
+
 **Status: pakiet przygotowany, NIE uruchomiony na QNAP-ie i NIE wdrożony.** Start dopiero po zgodzie Krzysztofa. Nic z tego katalogu nie wysyła niczego poza maszynę, na której go uruchomisz.
 
 ## Gdzie to leży i dlaczego

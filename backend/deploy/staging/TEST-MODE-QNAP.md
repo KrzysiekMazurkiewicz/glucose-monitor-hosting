@@ -1,5 +1,8 @@
 # GlucoHost – TRYB TESTOWY na QNAP (prawdziwe Nightscouty tylko dla planu darmowego)
 
+> **Stan na 6.10.2026:** Nginx Proxy Manager już nie obsługuje ruchu. Router (443/80) kieruje go do osobnego projektu `proxy` (Traefik, `deploy/edge-proxy`, instrukcja `deploy/TRAEFIK-ONLY-QNAP.md`); stos działa z plikiem-znacznikiem `traefik-only.enabled`. Instancje Nightscout mają adresy `<nazwa>.glucarehub.com` (stare `<nazwa>-gh.xyz-365.com` działają do 5.12.2026). Ten dokument jest historyczny tam, gdzie mówi o NPM i o statusie „nie wdrożone”.
+
+
 **Status: kod i pakiet przygotowane lokalnie (gałąź `feat/test-mode-free-plan`), NIE wdrożone, NIE uruchomione na QNAP-ie, NIE sprawdzone z prawdziwym Dockerem, Mongo, Traefikiem ani Resend.**
 Nic z tego dokumentu nie wolno wykonać na QNAP-ie bez zgody Krzysztofa. **Nightscouty Zosi są nietykalne** – patrz rozdział 5.
 

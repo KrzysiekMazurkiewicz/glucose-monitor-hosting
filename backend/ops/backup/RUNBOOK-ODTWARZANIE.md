@@ -89,8 +89,8 @@ ID=<id snapshotu>
 $RX -r $REPO --no-lock restore $ID:/ctl/work/staging --target /out/dump    # postgres.dump, mongo-ns_*.archive, config/
 $RX -r $REPO --no-lock restore $ID:/src/gh --target /out/stack             # cały katalog stosu: .env*, compose, traefik, nginx, web
 $RX -r $REPO --no-lock restore $ID:/src/vault --target /out/vault          # vault APK
-# opcjonalnie, jeśli kopia obejmowała Nginx Proxy Manager (docker-compose.extra.yml):
-$RX -r $REPO --no-lock restore $ID:/src/extra/npm --target /out/npm
+# opcjonalnie, dodatkowe katalogi z docker-compose.extra.yml (każdy podkatalog /src/extra/*; dawniej NPM, od 6.10.2026 projekt proxy):
+$RX -r $REPO --no-lock restore $ID:/src/extra --target /out/extra
 ```
 
 Starsze snapshoty (sprzed kopii katalogu stosu) nie mają `/src/gh`. Wtedy pliki konfiguracyjne są w `dump/config/` (`deploy-staging/.env.staging`, `.env.testmode`, pliki compose, `glucohost-staging/docker-compose.aaps.yml`), a resztę stosu (traefik, nginx, `web/`) bierzesz z repozytorium (`backend/deploy/staging`) i budujesz front skryptem `build-front.sh`.
@@ -110,7 +110,7 @@ Przejrzyj w edytorze (bez wypisywania na ekran) to, co zależy od starego sprzę
 - `.env.staging`: `STAGING_BIND` (adres IP LAN nowej maszyny; w kopii jest adres starej), `TRUST_PROXY` (podsieć sieci `glucohost-staging-back`: po starcie `docker network inspect glucohost-staging-back`), `BACKUP_HOST_DIR`.
 - `docker-compose.aaps.yml`: ścieżka vaulta (zobacz krok 5) i katalog kluczy w `/dev/shm` (`mkdir -p /dev/shm/glucohost-aaps-keys && chown 1000:100 /dev/shm/glucohost-aaps-keys`; po restarcie maszyny katalog znika, to założenie, klucze AAPS są ulotne).
 - `docker-compose.test-mode.yml`: ścieżka socketu Dockera dla `docker-guard` (domyślnie `/var/run/docker.sock`).
-- `traefik/dynamic/00-only-npm.yml` i `forwardedHeaders.trustedIPs` w `traefik/traefik.yml`: adres Nginx Proxy Manager w sieci `glucohost-staging-front` (`docker network inspect glucohost-staging-front` po starcie).
+- `traefik/dynamic/00-only-npm.yml` i `forwardedHeaders.trustedIPs` w `traefik/traefik.yml`: adres proxy krawędzi, które stoi przed Traefikiem instancji – od 6.10.2026 projekt `proxy` w sieci `proxy-edge` (`10.213.66.2`, plik-znacznik `traefik-only.enabled`, `deploy/TRAEFIK-ONLY-QNAP.md`); w starszych kopiach: adres Nginx Proxy Manager w sieci `glucohost-staging-front`.
 
 ## 5. Vault
 
@@ -170,7 +170,7 @@ $DC exec orchestrator node dist/scripts/restore-instances.js --apply
 
 ## 9. Sieć zewnętrzna
 
-- **Nginx Proxy Manager**: odtwórz hosty proxy (panel → `web`, adresy instancji → `traefik`), z `$W/out/npm` jeśli kopia go obejmowała, albo według `backend/deploy/staging/npm-glucohost.conf`. Certyfikat wildcard wystaw ponownie (DNS-01 przez Cloudflare).
+- **Proxy krawędzi** (od 6.10.2026): postaw projekt `proxy` według `backend/deploy/TRAEFIK-ONLY-QNAP.md` i `backend/deploy/edge-proxy` (routery GlucareHub w repo; trasy usług domowych z kopii katalogu projektu, jeśli `docker-compose.extra.yml` go obejmuje, inaczej z prywatnych notatek właściciela). Certyfikaty wystawia sam (DNS-01 przez Cloudflare, token tylko do strefy). Kopia sprzed 6.10.2026: Nginx Proxy Manager z `$W/out/extra/npm` albo według `backend/deploy/staging/npm-glucohost.conf`.
 - **DNS (Cloudflare)**: rekordy wskazują na nowy adres lub tunel.
 - **Stripe, Resend, Telegram**: sprawdź adres webhooka i dozwolone adresy; Telegram działa przez long polling, bez publicznego adresu.
 
