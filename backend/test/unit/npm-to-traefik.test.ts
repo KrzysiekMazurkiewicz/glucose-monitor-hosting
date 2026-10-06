@@ -426,6 +426,12 @@ describe('npm-to-traefik: access lists without "Pass Auth to Host", path redirec
     // timeouts and body size are notes (Traefik: readTimeout of the entrypoint), not TODO
     expect(todosOf(j, 'desk.home.test')).toBe('');
     expect(j.hosts[0].notes.join(' ')).toMatch(/up to 3600 s/);
+    // the report tells the human what to copy on the NAS
+    const root = exportDir({ 'nginx/proxy_host/21.conf': PROXY_DESK }), rep = join(root, 'r.md'), out = join(root, 'o.yml');
+    expect(spawnSync(process.execPath, [SCRIPT, '--in', root, '--out', out, '--report', rep, '--users-file-dir', '/certs/access'], { encoding: 'utf8' }).status).toBe(0);
+    expect(readFileSync(rep, 'utf8')).toContain('`desk`: `mkdir -p <EDGE_CERT_DIR>/access && docker cp <npm container>:/data/access/desk <EDGE_CERT_DIR>/access/desk && chmod 600 <EDGE_CERT_DIR>/access/desk` (container path `/certs/access/desk`)');
+    expect(readFileSync(out, 'utf8')).toContain('usersFile: "/certs/access/desk"');
+    expect(spawnSync(process.execPath, [SCRIPT, '--in', root, '--json', '--users-file-dir', 'relative/dir'], { encoding: 'utf8' }).status).toBe(2);
   });
 
   it('location with `return 301 /path` → redirect router for that path (scheme and host kept), :80 still goes to https first', () => {
