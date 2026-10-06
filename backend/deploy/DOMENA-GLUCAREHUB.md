@@ -1,5 +1,8 @@
 # Przejście na glucarehub.com (QNAP)
 
+> **Stan na 6.10.2026:** instancje przeniesione (`CUTOVER-KROK-PO-KROKU.md`, nagłówek). Fragmenty o NPM (certyfikat i vhosty w sekcji 1, cofnięcie vhostów w sekcji 4) są nieaktualne: ruch obsługuje projekt `proxy` (`deploy/TRAEFIK-ONLY-QNAP.md`).
+
+
 Jedno wdrożenie: nowe instancje od razu na `glucarehub.com`, istniejące Nightscouty dostają nowy adres i **zostawiają stary** na czas przejściowy. Kontenery i dane Mongo nie są ruszane. Ten plik nie przełącza ruchu i nie zawiera sekretów.
 
 Domena jest kupiona w Cloudflare. Dzisiejszy staging, który migracja zostawia jako drugi Host, to `xyz-365.com` (instancje `<sub>-gh.xyz-365.com`, panel `glucohost.xyz-365.com`). Pliki w `deploy/staging/` opisują ten układ i ten dokument ich nie przepisuje.
