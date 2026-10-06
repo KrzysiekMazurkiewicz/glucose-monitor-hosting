@@ -9,7 +9,7 @@ import type {
   PaymentMethodType,
   AdminActivityDto,
   AdminBuildsDto,
-  AdminClientDto,
+  AdminAccountDeletionDto, AdminClientDto,
   AdminCustomerDto,
   AdminGrantDto,
   AdminGrantRequest,
@@ -508,6 +508,8 @@ export interface GlucoApi {
   suspendCustomer(subscriptionId: string): Promise<void>;
   /** POST /v1/admin/subscriptions/{id}/unsuspend (admin suspension) or /resume (payment suspension) */
   resumeCustomer(subscriptionId: string, byAdmin: boolean): Promise<void>;
+  /** POST /v1/admin/clients/{subscriptionId}/delete-account { confirmEmail }: the whole account of this subscription (every person, every Nightscout, the data) at the next orchestrator tick, no mail to the customer. Owner of the panel only (403 forbidden for support / finance), 422 confirm_mismatch, 409 account_not_deletable */
+  deleteCustomerAccount(subscriptionId: string, confirmEmail: string): Promise<AdminAccountDeletionDto>;
   /** POST /v1/admin/payments/{id}/mark-refunded (id = unrefundedPayments[].id). Idempotent (alreadyMarked). 404 payment_not_found, 409 payment_not_received_on_admin_suspended, 403 without a 2FA session */
   markPaymentRefunded(paymentId: string): Promise<MarkRefundedResultDto>;
 

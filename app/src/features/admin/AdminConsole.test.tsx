@@ -68,6 +68,49 @@ describe('admin console – shell', () => {
   });
 });
 
+describe('admin console – delete account', () => {
+  it('"Delete account" asks for the account e-mail, then the whole account leaves the console', async () => {
+    const user = userEvent.setup();
+    const api = adminApi();
+    const del = vi.spyOn(api, 'deleteCustomerAccount');
+    const { router } = renderApp('/admin/clients', api);
+    await user.click(await screen.findByTestId('client-anna'));
+    const drawer = await screen.findByTestId('admin-client');
+    await user.click(within(drawer).getByTestId('adm-delete-account'));
+    const dlg = await screen.findByTestId('adm-delete-dialog');
+    expect(dlg).toHaveAccessibleName('Delete the account anna.k@example.de?');
+    expect(dlg).toHaveTextContent('This cannot be undone.');
+    const confirm = within(dlg).getByTestId('adm-delete-confirm');
+    expect(confirm).toBeDisabled();
+    await user.type(within(dlg).getByTestId('adm-delete-email'), 'anna.k@example.com');
+    expect(confirm).toBeDisabled(); // a different e-mail
+    await user.clear(within(dlg).getByTestId('adm-delete-email'));
+    await user.type(within(dlg).getByTestId('adm-delete-email'), 'Anna.K@example.de');
+    expect(confirm).toBeEnabled();
+    await user.click(confirm);
+    await waitFor(() => expect(del).toHaveBeenCalledWith(expect.any(String), 'Anna.K@example.de'));
+    await waitFor(() => expect(screen.getByTestId('live-region')).toHaveTextContent('Account anna.k@example.de deleted.'));
+    await waitFor(() => expect(router.state.location.search).not.toMatch(/client=/));
+    expect(api.getDb().adminCustomers.some((c) => c.email === 'anna.k@example.de')).toBe(false);
+    await waitFor(() => expect(screen.queryByTestId('client-anna')).not.toBeInTheDocument());
+  });
+
+  it('a refusal of the server (e.g. support role: 403) stays in the dialog', async () => {
+    const user = userEvent.setup();
+    const api = adminApi();
+    vi.spyOn(api, 'deleteCustomerAccount').mockRejectedValue(new ApiError(makeProblem('forbidden', 403, 'Only the owner of the panel can delete accounts')));
+    renderApp('/admin/clients', api);
+    await user.click(await screen.findByTestId('client-anna'));
+    await user.click(within(await screen.findByTestId('admin-client')).getByTestId('adm-delete-account'));
+    const dlg = await screen.findByTestId('adm-delete-dialog');
+    await user.type(within(dlg).getByTestId('adm-delete-email'), 'anna.k@example.de');
+    await user.click(within(dlg).getByTestId('adm-delete-confirm'));
+    expect(await within(dlg).findByRole('alert')).toBeInTheDocument();
+    expect(screen.getByTestId('adm-delete-dialog')).toBeInTheDocument();
+    expect(api.getDb().adminCustomers.some((c) => c.email === 'anna.k@example.de')).toBe(true);
+  });
+});
+
 describe('admin console – client drawer and grants', () => {
   it('a client row opens the drawer (?client=), the admin note is saved', async () => {
     const user = userEvent.setup();

@@ -1,4 +1,4 @@
-import { Mail, Pause, Play } from 'lucide-react';
+import { Loader2, Mail, Pause, Play, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '@/api/context';
@@ -7,7 +7,8 @@ import type { AdminClientDto, ProblemDetails } from '@/api/types';
 import { useLive } from '@/components/Live';
 import { ProblemAlert } from '@/components/ProblemAlert';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { Dialog, DialogClose, DialogContent } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 import { useAsync } from '@/lib/async';
 import { countryName } from '@/lib/countries';
 import { formatDate } from '@/lib/format';
@@ -33,6 +34,10 @@ export function ClientDrawer({ subscriptionId, onClose }: { subscriptionId: stri
   const a = activity.data?.perSubscription[subscriptionId];
   const grant = grants.data?.find((g) => g.subscriptionId === subscriptionId);
   const [now] = useState(() => Date.now());
+  // "Delete account": the dialog is open for this subscription; the typed e-mail must match the account
+  const [del, setDel] = useState<{ sub: string; typed: string } | null>(null);
+  const [delBusy, setDelBusy] = useState(false);
+  const [delProblem, setDelProblem] = useState<ProblemDetails | null>(null);
 
   async function act(fn: () => Promise<unknown>, msg: string) {
     setBusy(true);
@@ -46,6 +51,22 @@ export function ClientDrawer({ subscriptionId, onClose }: { subscriptionId: stri
       setProblem(toProblem(e));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function deleteAccount(email: string, typed: string) {
+    setDelBusy(true);
+    setDelProblem(null);
+    try {
+      await api.deleteCustomerAccount(subscriptionId, typed);
+      toast(fill(T.del.done, { email }));
+      setDel(null);
+      reloadAll();
+      onClose();
+    } catch (e) {
+      setDelProblem(toProblem(e));
+    } finally {
+      setDelBusy(false);
     }
   }
 
@@ -115,7 +136,35 @@ export function ClientDrawer({ subscriptionId, onClose }: { subscriptionId: stri
                   {susp ? <Play aria-hidden="true" className="h-4 w-4" /> : <Pause aria-hidden="true" className="h-4 w-4" />}
                   {susp ? t('a_resume') : t('a_suspend')}
                 </Button>
+                <Button size="sm" variant="outlineDanger" disabled={busy || delBusy} onClick={() => { setDelProblem(null); setDel({ sub: c.id, typed: '' }); }} data-testid="adm-delete-account">
+                  <Trash2 aria-hidden="true" className="h-4 w-4" />
+                  {T.del.btn}
+                </Button>
               </div>
+              {(() => {
+                const typed = del?.sub === c.id ? del.typed : '';
+                const matches = typed.trim().toLowerCase() === c.email.toLowerCase();
+                const people = customers.data?.filter((x) => x.email === c.email).length ?? 1;
+                return (
+                  <Dialog open={del?.sub === c.id} onOpenChange={(o) => { if (!o && !delBusy) setDel(null); }}>
+                    <DialogContent title={fill(T.del.h, { email: c.email })} data-testid="adm-delete-dialog">
+                      <p className="m-0 text-[0.875rem]">{fill(T.del.p, { people: String(people) })}</p>
+                      <label className="flex flex-col gap-1.5 text-[0.8rem] font-semibold">
+                        {T.del.type}
+                        <Input value={typed} autoComplete="off" spellCheck={false} placeholder={c.email} onChange={(e) => setDel({ sub: c.id, typed: e.target.value })} data-testid="adm-delete-email" />
+                      </label>
+                      {delProblem ? <ProblemAlert problem={delProblem} title={t('a_action_failed')} className="mb-0!" /> : null}
+                      <div className="flex flex-wrap justify-end gap-3">
+                        <DialogClose asChild><Button variant="secondary" disabled={delBusy}>{t('cancel')}</Button></DialogClose>
+                        <Button variant="danger" disabled={!matches || delBusy} onClick={() => void deleteAccount(c.email, typed)} data-testid="adm-delete-confirm">
+                          {delBusy ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> : null}
+                          {T.del.confirm}
+                        </Button>
+                      </div>
+                    </DialogContent>
+                  </Dialog>
+                );
+              })()}
               {problem ? <ProblemAlert problem={problem} title={t('a_action_failed')} className="mb-0!" /> : null}
               <section aria-labelledby="adm-c-people" className="flex flex-col gap-2">
                 <h3 id="adm-c-people" className="m-0 text-[0.875rem] font-extrabold">{T.peopleH}</h3>

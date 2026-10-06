@@ -1,4 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
+import { hashPassword } from '../../src/crypto/password.js';
+import { generateTotpSecret, totpCode } from '../../src/crypto/totp.js';
 import { runSchedulerTick } from '../../src/orchestrator/scheduler.js';
 import { deleteAccounts } from '../../src/services/admin-account-deletion.js';
 import { createHarness, subRow, type Harness } from '../helpers/harness.js';
@@ -108,5 +111,69 @@ describe('owner deletes customer accounts (delete-accounts script)', () => {
     await h.queue.drain();
     expect((await runSchedulerTick(h.ctx)).purged).toBe(0);
     expect((await subRow(h, t.subscriptionId)).status).toBe('scheduled_deletion');
+  });
+});
+
+async function makeAdmin(hh: Harness, panelRole: 'owner' | 'support' | 'finance' | null = null) {
+  const secret = generateTotpSecret();
+  const email = `admin-${randomUUID().slice(0, 6)}@example.test`;
+  const id = (await hh.ctx.db.query(`INSERT INTO accounts(email, password_hash, role, totp_enabled, panel_role) VALUES ($1,$2,'admin',true,$3) RETURNING id`, [email, await hashPassword('admin-password-123'), panelRole])).rows[0].id as string;
+  await hh.ctx.db.query('UPDATE accounts SET totp_secret_enc=$2 WHERE id=$1', [id, hh.ctx.secretBox.encrypt(secret, `accounts.totp:${id}`)]);
+  const res = await hh.api('POST', '/v1/admin/login', { body: { email, password: 'admin-password-123', totp: totpCode(secret, hh.clock.now()) } });
+  if (res.status !== 200) throw new Error(`admin login failed ${JSON.stringify(res.json)}`);
+  return { id, token: res.json.session.token as string };
+}
+
+describe('admin panel: POST /v1/admin/clients/{subscriptionId}/delete-account', () => {
+  const del = (hh: Harness, token: string, sub: string, confirmEmail: unknown) =>
+    hh.api('POST', `/v1/admin/clients/${sub}/delete-account`, { token, body: { confirmEmail } });
+
+  it('only the owner of the panel with the e-mail typed in; the whole account goes at the next tick, no mail to the customer', async () => {
+    h = await createHarness();
+    const u = await h.signup('panel-del@example.com');
+    const t1 = await trial(h, u.token, 'del-panel1');
+    h.clock.advance(1000);
+    const t2 = await trial(h, u.token, 'del-panel2');
+    const keep = await h.signup('panel-keep@example.com');
+    const k = await trial(h, keep.token, 'del-panelkeep');
+    const owner = await makeAdmin(h);
+    const support = await makeAdmin(h, 'support');
+    const finance = await makeAdmin(h, 'finance');
+
+    expect((await del(h, u.token, t1.subscriptionId, 'panel-del@example.com')).status).toBe(403); // klient
+    for (const staff of [support, finance]) {
+      const r = await del(h, staff.token, t1.subscriptionId, 'panel-del@example.com');
+      expect(r.status).toBe(403);
+      expect(r.json.code).toBe('forbidden');
+    }
+    const wrong = await del(h, owner.token, t1.subscriptionId, 'panel-keep@example.com');
+    expect(wrong.status).toBe(422);
+    expect(wrong.json.code).toBe('confirm_mismatch');
+    expect((await del(h, owner.token, randomUUID(), 'panel-del@example.com')).status).toBe(404);
+    expect((await del(h, owner.token, t1.subscriptionId, '')).status).toBe(422);
+    expect((await subRow(h, t1.subscriptionId)).status).toBe('active'); // nic się nie zmieniło
+
+    const ok = await del(h, owner.token, t2.subscriptionId, ' Panel-Del@Example.com ');
+    expect(ok.status).toBe(202);
+    expect(ok.json).toMatchObject({ result: 'scheduled', people: 2 });
+    expect(new Date(ok.json.deleteAfter).getTime()).toBe(h.clock.now().getTime());
+    expect(await pendingMails(h, 'panel-del@example.com')).not.toContain('gdpr_deletion_scheduled');
+    expect((await h.api('GET', '/v1/me', { token: u.token })).status).toBe(401);
+    const aud = (await h.ctx.db.query(`SELECT actor_id FROM audit_log WHERE action='account.deletion_requested_by_owner'`)).rows;
+    expect(aud).toEqual([{ actor_id: owner.id }]);
+
+    await h.queue.drain();
+    expect((await runSchedulerTick(h.ctx)).purged).toBe(2);
+    for (const id of [t1.subscriptionId, t2.subscriptionId]) expect((await subRow(h, id)).status).toBe('deleted');
+    expect([...h.mongo.dropped].sort()).toEqual(['ns_del_panel1', 'ns_del_panel2']);
+    expect((await h.ctx.db.query('SELECT email FROM accounts WHERE id=$1', [u.accountId])).rows[0].email).toMatch(/^deleted\+/);
+    expect((await subRow(h, k.subscriptionId)).status).toBe('active');
+
+    // drugi raz: konto już usunięte
+    const again = await del(h, owner.token, t1.subscriptionId, 'panel-del@example.com');
+    expect(again.status).toBe(422); // e-mail konta jest już zanonimizowany
+    const gone = await del(h, owner.token, t1.subscriptionId, `deleted+${u.accountId}@invalid.local`);
+    expect(gone.status).toBe(409);
+    expect(gone.json).toMatchObject({ code: 'account_not_deletable', reason: 'already_deleted' });
   });
 });

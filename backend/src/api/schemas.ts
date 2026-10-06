@@ -119,6 +119,7 @@ export const adminGrantExtendBody = z.object({ months: z.number().int().min(1).m
 /** total: miejsca w becie (zakres techniczny sprawdza serwis: 0..1000, tu tylko ochrona przed absurdem); version: opcjonalna kontrola współbieżnej edycji. */
 export const adminSeatsBody = z.object({ total: z.number().int().min(0).max(10000), version: z.number().int().min(0).optional() }).strict();
 export const adminNoteBody = z.object({ note: z.string().max(2000) }).strict();
+export const adminDeleteAccountBody = z.object({ confirmEmail: z.string().trim().min(3).max(320) }).strict();
 export const adminLogsQuery = z.object({ who: z.enum(['all', 'admin', 'customer', 'system', 'billing']).default('all') });
 
 /** ?subscriptionId= – wybór jednej z instancji konta (wiele instancji na konto); brak = najnowsza. Zawsze zawężane do konta z sesji. */
