@@ -1153,6 +1153,16 @@ async function alerts14Of(ctx: Ctx, instanceIds: string[], now: Date): Promise<M
   return new Map(rows.map((r) => [r.instance_id, { delivered: r.delivered, acknowledged: r.acknowledged }]));
 }
 
+/**
+ * Zdarzenia dla panelu: zmiany profilu sprzed okna, które nadal obowiązują, i zdarzenia z 24 h. Bez żadnej zmiany profilu – profil domyślny
+ * z Nightscouta (`defaultProfile`, 100 %, `at` = jego startDate albo 0), tak jak pokazuje go sam Nightscout: profil ma być widoczny zawsze.
+ */
+export function eventsView(data: Partial<GlucoseSnapshot> | null, profile: TherapyProfile | null): TherapyEvent[] {
+  const events = [...(data?.profileBefore ?? []), ...(data?.events ?? [])];
+  if (!profile?.name || events.some((e) => e.kind === 'profile')) return events;
+  return [therapyEvent({ at: profile.startDate ?? 0, kind: 'profile', name: profile.name, percent: 100, minutes: 0 }), ...events];
+}
+
 export async function getGlucoseView(ctx: Ctx, accountId: string) {
   const rows = (await ctx.db.query(
     `SELECT s.id AS subscription_id, i.id AS instance_id, i.subdomain, i.status AS instance_status, i.settings,
@@ -1185,8 +1195,8 @@ export async function getGlucoseView(ctx: Ctx, accountId: string) {
         stats14: data?.stats14 ?? null,
         alerts14: alerts14.get(r.instance_id as string) ?? { delivered: 0, acknowledged: 0 },
         basal: basalView(r.read_therapy, r.profile as TherapyProfile | null, data?.tempBasals ?? [], r.settings?.timezone),
-        /** zmiany profilu, cele tymczasowe, pętla wyłączona (24 h, na początku zmiany profilu sprzed okna, które nadal obowiązują); puste, gdy osoba wyłączyła pobieranie terapii */
-        events: r.read_therapy ? [...(data?.profileBefore ?? []), ...(data?.events ?? [])] : [],
+        /** zmiany profilu, cele tymczasowe, pętla wyłączona (24 h, na początku profil, który nadal obowiązuje); puste, gdy osoba wyłączyła pobieranie terapii */
+        events: r.read_therapy ? eventsView(data, r.profile as TherapyProfile | null) : [],
       };
     }),
   };

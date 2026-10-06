@@ -304,19 +304,24 @@ export function therapyState(events: GlucoseEventDto[] | undefined, loopAt: numb
   };
 }
 
-export interface TherapyRow { key: 'loopOff' | 'profile' | 'target'; label: string; value: string; note: string | null; warn: boolean }
+export interface TherapyRow { key: 'loopOff' | 'target'; label: string; value: string; note: string | null; warn: boolean }
 
-/** the therapy state as card rows: the loop being off first (a warning), then the profile and the temporary target */
+const untilText = (at: number | null, lang: string, t: LiveText) =>
+  at === null ? t.today.therapy.open : fill(t.today.therapy.until, { time: new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit' }).format(at) });
+
+/** the profile in use, always shown under the value: "Dzień · 120%" (a temporary one with its end); null when Nightscout has none */
+export function profileNow(st: TherapyState, lang: string, t: LiveText): { value: string; note: string | null } | null {
+  if (!st.profile) return null;
+  const value = st.profile.percent === 100 ? st.profile.name : fill(t.today.therapy.profilePct, { name: st.profile.name, p: st.profile.percent });
+  return { value, note: st.profile.until !== null ? untilText(st.profile.until, lang, t) : null };
+}
+
+/** the rest of the therapy state as card rows: the loop being off first (a warning), then the temporary target */
 export function therapyRows(st: TherapyState, units: 'mg/dl' | 'mmol', lang: string, t: LiveText): TherapyRow[] {
   const T = t.today.therapy;
-  const time = new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit' });
-  const until = (at: number | null) => (at === null ? T.open : fill(T.until, { time: time.format(at) }));
+  const until = (at: number | null) => untilText(at, lang, t);
   const rows: TherapyRow[] = [];
   if (st.loopOff) rows.push({ key: 'loopOff', label: T.loopOff, value: until(st.loopOff.until), note: st.loopOff.reason, warn: true });
-  if (st.profile) {
-    const value = st.profile.percent === 100 ? st.profile.name : fill(T.profilePct, { name: st.profile.name, p: st.profile.percent });
-    rows.push({ key: 'profile', label: T.profile, value, note: st.profile.until !== null ? until(st.profile.until) : null, warn: false });
-  }
   if (st.target) {
     const value = fill(T.range, { low: fmtValue(st.target.low, units, lang), high: fmtValue(st.target.high, units, lang), u: units === 'mmol' ? t.today.units.mmol : t.today.units.mgdl });
     rows.push({ key: 'target', label: T.target, value, note: [until(st.target.until), st.target.reason].filter(Boolean).join(' · '), warn: false });

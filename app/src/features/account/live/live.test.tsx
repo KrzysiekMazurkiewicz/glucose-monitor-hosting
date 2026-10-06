@@ -99,7 +99,7 @@ describe('Today (/dashboard/today) on real data', () => {
     expect(screen.getByTestId('today-loop')).toHaveTextContent('AAPS');
     expect(screen.getByTestId('today-loop')).toHaveTextContent('1.2 U');
     // therapy from Nightscout: the temporary profile with its %, the temporary target in the instance units
-    expect(screen.getByTestId('today-therapy-profile')).toHaveTextContent(/ProfileDzień · 120%until \d{2}:\d{2}/);
+    expect(screen.getByTestId('today-profile-now')).toHaveTextContent(/^Profile: Dzień · 120% · until \d{2}:\d{2}/);
     expect(screen.getByTestId('today-therapy-target')).toHaveTextContent(/Temporary target140–160 mg\/dLuntil \d{2}:\d{2}.* · Activity/);
     expect(screen.queryByTestId('today-therapy-loopOff')).toBeNull();
     expect(screen.getAllByTestId('today-target')).toHaveLength(1);

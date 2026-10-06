@@ -3732,7 +3732,7 @@ components:
                   temps: { type: array, items: { type: object, required: [at, rate, minutes], properties: { at: { type: integer }, rate: { type: number }, minutes: { type: number } } } }
               events:
                 type: array
-                description: 'zdarzenia terapii z Nightscouta z 24 h, rosnąco; na początku mogą stać zmiany profilu sprzed okna, które nadal obowiązują (ostatnia stała i trwające po niej czasowe), więc `at` bywa starsze niż 24 h: `profile` – zmiana profilu (Profile Switch: `name`, `percent`, `minutes`; 0 minut = do odwołania), `target` – cel tymczasowy (Temporary Target: `low`/`high` w mg/dL, `minutes`, `reason`; 0 minut bez zakresu = odwołanie celu), `loop_off` – pętla wyłączona (OpenAPS Offline: `minutes`, `reason`). Pusta przy wyłączonym pobieraniu terapii. Pole może nie istnieć w odpowiedziach sprzed 6.10.2026 (front traktuje brak jak pustą listę).'
+                description: 'zdarzenia terapii z Nightscouta z 24 h, rosnąco; na początku stoi profil, który obowiązuje: zmiany profilu sprzed okna (ostatnia stała i trwające po niej czasowe), a bez żadnej zmiany profilu – profil domyślny z Nightscouta (100 %, `at` = jego startDate albo 0), więc `at` bywa starsze niż 24 h: `profile` – zmiana profilu (Profile Switch: `name`, `percent`, `minutes`; 0 minut = do odwołania), `target` – cel tymczasowy (Temporary Target: `low`/`high` w mg/dL, `minutes`, `reason`; 0 minut bez zakresu = odwołanie celu), `loop_off` – pętla wyłączona (OpenAPS Offline: `minutes`, `reason`). Pusta przy wyłączonym pobieraniu terapii. Pole może nie istnieć w odpowiedziach sprzed 6.10.2026 (front traktuje brak jak pustą listę).'
                 items:
                   type: object
                   required: [at, kind]

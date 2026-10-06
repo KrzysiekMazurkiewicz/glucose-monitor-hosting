@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { GlucoseEventDto } from '@/api/types';
-import { therapyRows, therapySpans, therapyState } from './model';
+import { profileNow, therapyRows, therapySpans, therapyState } from './model';
 import { liveText } from './text';
 
 const NOW = Date.UTC(2026, 9, 6, 12, 0);
@@ -48,7 +48,7 @@ describe('therapy state from the Nightscout events', () => {
     expect(therapySpans(ev, null, NOW)).toEqual({ targets: [{ from: ago(10), to: NOW, low: 100, high: 120, reason: null }], loopOff: [], profiles: [] });
   });
 
-  it('rows: the loop off first as a warning, the profile with its %, the target in the instance units', () => {
+  it('rows: the loop off first as a warning, then the target in the instance units; the profile with its % on its own line', () => {
     const L = liveText('en');
     const st = therapyState(
       [
@@ -60,14 +60,15 @@ describe('therapy state from the Nightscout events', () => {
       NOW,
     );
     const rows = therapyRows(st, 'mmol', 'en', L);
-    expect(rows.map((r) => r.key)).toEqual(['loopOff', 'profile', 'target']);
+    expect(rows.map((r) => r.key)).toEqual(['loopOff', 'target']);
     expect(rows[0]).toMatchObject({ label: 'Loop off', value: 'no end time', warn: true });
-    expect(rows[1]).toMatchObject({ label: 'Profile', value: 'Day · 120%' });
-    expect(rows[1]!.note).toMatch(/^until \d{2}:\d{2}/);
-    expect(rows[2]).toMatchObject({ label: 'Temporary target', value: '8.0–9.0 mmol/L' });
-    expect(rows[2]!.note).toMatch(/^until \d{2}:\d{2}.* · Eating Soon$/);
-    expect(therapyRows(therapyState([{ at: ago(60), kind: 'profile', name: 'Day', percent: 100, minutes: 0 }], null, NOW), 'mg/dl', 'pl', liveText('pl'))).toEqual([
-      { key: 'profile', label: 'Profil', value: 'Day', note: null, warn: false },
-    ]);
+    expect(rows[1]).toMatchObject({ label: 'Temporary target', value: '8.0–9.0 mmol/L' });
+    expect(rows[1]!.note).toMatch(/^until \d{2}:\d{2}.* · Eating Soon$/);
+    expect(profileNow(st, 'en', L)).toMatchObject({ value: 'Day · 120%', note: expect.stringMatching(/^until \d{2}:\d{2}/) });
+    // a permanent profile set long ago (the API puts it first, older than 24 h): just its name at 100 %
+    const old = therapyState([{ at: ago(7 * 24 * 60), kind: 'profile', name: 'Day', percent: 100, minutes: 0 }], null, NOW);
+    expect(profileNow(old, 'pl', liveText('pl'))).toEqual({ value: 'Day', note: null });
+    expect(therapyRows(old, 'mg/dl', 'pl', liveText('pl'))).toEqual([]);
+    expect(profileNow(therapyState([], null, NOW), 'pl', liveText('pl'))).toBeNull();
   });
 });
