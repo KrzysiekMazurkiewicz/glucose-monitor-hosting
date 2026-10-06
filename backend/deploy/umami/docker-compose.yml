@@ -1,0 +1,77 @@
+# Umami (statystyki odwiedzin bez cookies) – OSOBNY projekt Compose obok stosu. Nie dotyka bazy ani sieci aplikacji.
+# Własny Postgres (osobny wolumen, osobne hasło), żadnych danych zdrowotnych: Umami dostaje tylko ścieżkę, referer i zdarzenia.
+#
+# Połączenie z aplikacją: przez Twój Traefik `proxy` (edge). Umami dołącza do sieci `proxy-edge` pod stałym adresem 10.213.66.6 (.2 proxy, .3 api, .4 Traefik instancji,
+# .5 web), a trasa jest w proxy/dynamic/40-umami.yml (szablon: traefik-40-umami.yml obok): na hostach aplikacji tylko /gh-stats.js (GET) i /gh-stats/collect (POST)
+# idą do Umami. To ten sam origin co aplikacja, więc CSP zostaje bez zmian i nginx `web` nie jest zaangażowany.
+# Panel (logowanie, wykresy) jest na osobnym porcie w LAN (UMAMI_BIND:UMAMI_PORT); na świat dopiero osobną trasą, jeśli zechcesz.
+#
+# Użycie (z katalogu z tym plikiem; najpierw ma działać proxy, bo tworzy sieć proxy-edge):
+#   ./init-env.sh && docker compose --env-file .env.umami up -d
+#   docker compose --env-file .env.umami down            # wyłączenie (dane zostają w wolumenie)
+name: glucohost-umami
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+networks:
+  # Sieć krawędzi tworzona przez projekt proxy; Umami dołącza do niej jako zewnętrznej (zależność tylko Umami → proxy).
+  edge:
+    name: ${PROXY_EDGE_NETWORK:-proxy-edge}
+    external: true
+  db:
+    name: glucohost-umami-db
+    internal: true
+
+volumes:
+  umami-pgdata: { name: glucohost-umami-pgdata }
+
+services:
+  umami-db:
+    image: postgres:16.14-alpine3.23@sha256:42b8b8b29c8a4e933d88943e5b03001a78794905cf786e6e7634e9f2abd5a0d3
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: umami
+      POSTGRES_PASSWORD: ${UMAMI_DB_PASSWORD:?ustaw UMAMI_DB_PASSWORD w .env.umami (./init-env.sh)}
+      POSTGRES_DB: umami
+    volumes: [umami-pgdata:/var/lib/postgresql/data]
+    networks: [db]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U umami -d umami"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    mem_limit: 256m
+    logging: *logging
+
+  umami:
+    # Po pierwszym pobraniu przypnij digest (docker image inspect --format '{{index .RepoDigests 0}}' <obraz>) i wpisz go po @, tak jak przy pozostałych obrazach.
+    image: ghcr.io/umami-software/umami:postgresql-latest
+    restart: unless-stopped
+    depends_on:
+      umami-db: { condition: service_healthy }
+    environment:
+      DATABASE_URL: postgresql://umami:${UMAMI_DB_PASSWORD}@umami-db:5432/umami
+      APP_SECRET: ${UMAMI_APP_SECRET:?ustaw UMAMI_APP_SECRET w .env.umami (./init-env.sh)}
+      # Własne nazwy zamiast domyślnych /script.js i /api/send: nie są na listach blokerów reklam, a Traefik wystawia tylko te dwa adresy.
+      TRACKER_SCRIPT_NAME: gh-stats.js
+      COLLECT_API_ENDPOINT: /gh-stats/collect
+      DISABLE_TELEMETRY: "1"
+    ports:
+      - "${UMAMI_BIND:-192.168.68.140}:${UMAMI_PORT:-3015}:3000"
+    networks:
+      edge:
+        ipv4_address: ${UMAMI_EDGE_IP:-10.213.66.6}
+      db: {}
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:3000/api/heartbeat',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+    mem_limit: 512m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging

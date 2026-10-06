@@ -1,0 +1,30 @@
+# Umami na krawędzi (Traefik `proxy`): plik jest w dynamic/ (docker-compose.yml montuje ten katalog; watch: true, restart niepotrzebny). Na QNAP-ie: /share/Container/proxy/dynamic/40-umami.yml.
+# Tylko skrypt i endpoint zbierania na hostach APLIKACJI (te same co w 10-glucarehub.yml), ten sam origin => CSP aplikacji bez zmian.
+# Panel Umami NIE jest tu wystawiony (LAN: UMAMI_BIND:UMAMI_PORT). Middleware gh-protect (tylko Cloudflare, HSTS, higiena nagłówków) pochodzi z 10-glucarehub.yml.
+# Adres Umami: UMAMI_URL (domyślnie http://10.213.66.6:3000 = stały adres w proxy-edge, patrz deploy/umami/docker-compose.yml). Go template jak 10-glucarehub.yml:
+# wartości z środowiska kontenera `edge`; bez PLATFORM_DOMAIN plik niczego nie definiuje.
+{{- $d := env "PLATFORM_DOMAIN" | trim | lower }}
+{{- if $d }}
+{{- $hosts := list (printf "Host(`%s`)" $d) (printf "Host(`app.%s`)" $d) }}
+{{- range $h := splitList "," (env "PLATFORM_EXTRA_HOSTS") }}{{ $h = $h | trim | lower }}{{ if $h }}{{ $hosts = append $hosts (printf "Host(`%s`)" $h) }}{{ end }}{{ end }}
+{{- $url := env "UMAMI_URL" | trim }}
+http:
+  routers:
+    umami-collect:
+      rule: "({{ join " || " $hosts }}) && ((Path(`/gh-stats.js`) && Method(`GET`)) || (Path(`/gh-stats/collect`) && Method(`POST`)))"
+      entryPoints: ["web"]
+      service: umami
+      middlewares: ["gh-protect"]
+      priority: 25   # nad platform-web (10); ścieżki nie pokrywają się z /v1/ (20, 30)
+  services:
+    umami:
+      loadBalancer:
+        servers:
+          - url: "{{ if $url }}{{ $url }}{{ else }}http://10.213.66.6:3000{{ end }}"
+        serversTransport: umami-dial
+  serversTransports:
+    umami-dial:
+      forwardingTimeouts:
+        dialTimeout: 3s
+        responseHeaderTimeout: 10s
+{{- end }}

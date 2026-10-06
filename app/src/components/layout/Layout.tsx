@@ -2,6 +2,7 @@ import { Suspense, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Outlet, useLocation } from 'react-router';
 import { useAuth } from '@/features/auth/AuthContext';
+import { trackPageView } from '@/lib/analytics';
 import { MarketHint } from '@/features/landing/MarketHint';
 import { Skeleton } from '../ui/skeleton';
 import { DraftBar } from './DraftBar';
@@ -48,6 +49,10 @@ export function Layout() {
     const active = document.activeElement;
     if (main.current && active && active !== main.current && main.current.contains(active)) return;
     main.current?.focus({ preventScroll: true });
+  }, [loc.pathname]);
+
+  useEffect(() => {
+    trackPageView(loc.pathname);
   }, [loc.pathname]);
 
   useEffect(() => {
