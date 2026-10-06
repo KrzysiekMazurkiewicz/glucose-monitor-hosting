@@ -161,6 +161,7 @@ for i in $(seq 1 60); do h="$(docker inspect "$EDGE_C" --format '{{.State.Health
 logcheck 'no network of the stack left (the scenario is real)' "[ -z '$left' ]"
 logcheck 'the proxy starts with no network and no container of the stack (healthy)' "[ '$h' = healthy ]"
 probe "$P-outside" "$SMOKE_OUT_NET.12" "$SMOKE_OUT_NET.2" home-only || rc=1
+probe "$P-cf" "$SMOKE_CF_NET.12" "$SMOKE_CF_NET.2" gh-gone || rc=1
 docker logs "$EDGE_C" > "$TMP/edge-alone.log" 2>&1
 logcheck 'no ERR lines in the proxy log without the stack' "! grep -E '\\bERR\\b|level=error' '$TMP/edge-alone.log' | grep -q ."
 

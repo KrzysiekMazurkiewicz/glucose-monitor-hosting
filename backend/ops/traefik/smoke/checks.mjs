@@ -183,6 +183,14 @@ if (mode === 'cf') {
   check('stack removed: access list still 401 without a password', r.status === 401, show(r));
   r = await request('https://old.home.test/p');
   check('stack removed: redirection host still 301', r.status === 301 && r.headers.location === 'https://svc.home.test/p', show(r) + r.headers.location);
+} else if (mode === 'gh-gone') {
+  // after the GlucareHub stack has been removed: its routes fail fast (dialTimeout 5 s), not after Traefik's 30 s default
+  for (const url of ['https://app.example.test/', 'https://legacy-gh.legacy.test/']) {
+    const t0 = Date.now();
+    const r = await request(url);
+    const s = (Date.now() - t0) / 1000;
+    check(`stack removed: ${url} → 502/504 within 10 s (${s.toFixed(1)} s)`, [502, 504].includes(r.status) && s < 10, show(r));
+  }
 } else if (mode === 'edge-other') {
   let r = await request('http://api:3000/v1/echo', { headers: { 'cf-connecting-ip': '203.0.113.68' } });
   const j = json(r);
@@ -196,7 +204,7 @@ if (mode === 'cf') {
   r = await request('http://api:3000/v1/echo', { headers: { 'cf-connecting-ip': '203.0.113.67', 'x-forwarded-for': '198.51.100.77' } });
   check('nginx path (back network, TRUST_PROXY): X-Forwarded-For set by nginx decides, as today', json(r).ip === '198.51.100.77', show(r));
 } else {
-  console.error('mode: cf | outside | back | edge-other | npm | npm-other | migrated | home-only');
+  console.error('mode: cf | outside | back | edge-other | npm | npm-other | migrated | home-only | gh-gone');
   process.exit(2);
 }
 process.exit(results.every(Boolean) ? 0 : 1);

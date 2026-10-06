@@ -148,7 +148,10 @@ describe('edge proxy: shared part (00-edge.yml) and GlucareHub as a backend (10-
     expect(platform).toMatch(/platform-v1:\n(?: {6}.*\n)*? {6}middlewares: \[\{\{ \$mw \}\}, "platform-api-headers"\]/);
     expect(platform).toMatch(/platform-api:\n {6}rule: "Host\(`api\.\{\{ \$d \}\}`\)"\n(?: {6}.*\n)*? {6}middlewares: \[\{\{ \$mw \}\}, "platform-api-headers"\]/);
     expect(loc('/v1/')).toMatch(/proxy_connect_timeout 5s;\n {4}proxy_read_timeout 30s;/);
-    expect(platform).toMatch(/serversTransports:\n {4}platform-api:\n {6}forwardingTimeouts:\n {8}dialTimeout: 5s\n {8}responseHeaderTimeout: 30s\n/);
+    expect(platform).toMatch(/serversTransports:\n(?: {4}#.*\n)* {4}platform-api:\n {6}forwardingTimeouts:\n {8}dialTimeout: 5s\n {8}responseHeaderTimeout: 30s\n/);
+    // QA r4: web and the instance Traefik fail fast (5 s) when the stack is stopped, without a limit on the answer
+    expect(platform).toMatch(/ {4}glucarehub-dial:\n {6}forwardingTimeouts:\n {8}dialTimeout: 5s\n/);
+    expect([...platform.matchAll(/serversTransport: glucarehub-dial/g)].length).toBe(2);
   });
   it('no key material in the repo; certificates, tokens and the converter output only on the server', () => {
     for (const f of [platform, edgeDyn, staticCfg, cfIps, proxyCompose, proxyGh, overlay, smokeProxy, smokeStack]) expect(f).not.toMatch(/BEGIN [A-Z ]*PRIVATE KEY|BEGIN CERTIFICATE/);

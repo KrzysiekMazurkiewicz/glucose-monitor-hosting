@@ -140,6 +140,7 @@ http:
       loadBalancer:
         servers:
           - url: "{{ env "GH_WEB_URL" }}"
+        serversTransport: glucarehub-dial
     platform-api:
       loadBalancer:
         servers:
@@ -150,11 +151,17 @@ http:
       loadBalancer:
         servers:
           - url: "{{ env "GH_INSTANCES_URL" }}"
+        serversTransport: glucarehub-dial
 {{- end }}
-  # nginx gave the API 5 s to accept a connection and 30 s to answer (proxy_connect_timeout / proxy_read_timeout); the same, 504 after that.
   serversTransports:
+    # nginx gave the API 5 s to accept a connection and 30 s to answer (proxy_connect_timeout / proxy_read_timeout); the same, 504 after that.
     platform-api:
       forwardingTimeouts:
         dialTimeout: 5s
         responseHeaderTimeout: 30s
+    # web and the instance Traefik: 5 s to accept a connection (502 at once when the stack is stopped, instead of Traefik's 30 s default); no limit
+    # on the answer – instances hold long requests (websockets upgrade, socket.io polling, uploads).
+    glucarehub-dial:
+      forwardingTimeouts:
+        dialTimeout: 5s
 {{- end }}
