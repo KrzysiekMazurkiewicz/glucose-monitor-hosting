@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { HIGH_FOR_MS } from '../../src/services/alerts.js';
 import {
   ENTRIES_LOOKBACK_MS, HOLE_MS, HOLE_WATCH_MS, TREATMENTS_LOOKBACK_MS, buildReadings, buildTempBasals, buildTreatments, incrementReadings, incrementTreatments,
-  incrementalFrom, mergeReadings, mergeTreatments, newestDocTime, readWindowLists, recentHole, treatmentTime, trimWindow, windowDigest, type Reading, type WindowLists,
+  buildEvents, incrementalFrom, mergeReadings, mergeTreatments, newestDocTime, readWindowLists, recentHole, treatmentTime, trimWindow, windowDigest, type Reading, type WindowLists,
 } from '../../src/services/glucose.js';
 
 const MIN = 60_000;
@@ -24,6 +24,7 @@ function fullWindow(entries: Doc[], treatments: Doc[], since: number, readTherap
     readings: buildReadings(e).filter(([x]) => x >= since),
     treatments: buildTreatments(t).filter((x) => x.at >= since),
     tempBasals: readTherapy ? buildTempBasals(t).filter((x) => x.at + x.minutes * MIN >= since) : [],
+    events: readTherapy ? buildEvents(t).filter((x) => x.at >= since) : [],
   };
 }
 /** Nightscout's answer to `$gte from` (newest first) */
@@ -57,8 +58,12 @@ describe('incremental glucose fetch: pure merge functions', () => {
       readings: [[since - 1, 100, null], [since, 101, null]],
       treatments: [{ at: since - 1, kind: 'note', text: 'old' }, { at: since, kind: 'meal', carbs: 10 }],
       tempBasals: [{ at: since - 10 * MIN, rate: 1, minutes: 60 }, { at: since, rate: 0.5, minutes: 30 }],
+      events: [{ at: since - 1, kind: 'target', minutes: 0 }, { at: since, kind: 'profile', name: 'Zosia', percent: 120, minutes: 0 }],
     };
-    expect(trimWindow(l, since)).toEqual({ readings: [[since, 101, null]], treatments: [{ at: since, kind: 'meal', carbs: 10 }], tempBasals: [{ at: since, rate: 0.5, minutes: 30 }] });
+    expect(trimWindow(l, since)).toEqual({
+      readings: [[since, 101, null]], treatments: [{ at: since, kind: 'meal', carbs: 10 }], tempBasals: [{ at: since, rate: 0.5, minutes: 30 }],
+      events: [{ at: since, kind: 'profile', name: 'Zosia', percent: 120, minutes: 0 }],
+    });
   });
 
   it('incrementalFrom: newest known document, never later than the previous fetch, never before the window', () => {
@@ -123,10 +128,10 @@ describe('incremental glucose fetch: pure merge functions', () => {
   it('incrementTreatments: a second document of the same millisecond arriving later is caught ($gte), not duplicated', () => {
     const since = T0 - DAY;
     const meal = { eventType: 'Meal Bolus', carbs: 30, insulin: 3, created_at: iso(T0) };
-    const prev = { treatments: buildTreatments([meal]), tempBasals: [] };
+    const prev = { treatments: buildTreatments([meal]), tempBasals: [], events: [] };
     const second = { eventType: 'Note', notes: 'pizza', created_at: iso(T0) };
     const r = incrementTreatments(prev, [second, meal], { from: T0, since, count: 100, readTherapy: true });
-    expect(r).toEqual({ ok: true, value: { treatments: buildTreatments([second, meal]), tempBasals: [] } });
+    expect(r).toEqual({ ok: true, value: { treatments: buildTreatments([second, meal]), tempBasals: [], events: [] } });
     // the known marker is gone (deleted in Careportal) ⇒ full window
     expect(incrementTreatments(prev, [second], { from: T0, since, count: 100, readTherapy: true })).toEqual({ ok: false, reason: 'changed' });
   });
@@ -134,10 +139,10 @@ describe('incremental glucose fetch: pure merge functions', () => {
   it('incrementTreatments: temp basals only with readTherapy, like the full fetch', () => {
     const since = T0 - DAY;
     const tb = { eventType: 'Temp Basal', absolute: 0.4, duration: 30, created_at: iso(T0) };
-    const off = incrementTreatments({ treatments: [], tempBasals: [] }, [tb], { from: T0 - MIN, since, count: 100, readTherapy: false });
-    expect(off).toEqual({ ok: true, value: { treatments: [], tempBasals: [] } });
-    const on = incrementTreatments({ treatments: [], tempBasals: [] }, [tb], { from: T0 - MIN, since, count: 100, readTherapy: true });
-    expect(on).toEqual({ ok: true, value: { treatments: [], tempBasals: [{ at: T0, rate: 0.4, minutes: 30 }] } });
+    const off = incrementTreatments({ treatments: [], tempBasals: [], events: [] }, [tb], { from: T0 - MIN, since, count: 100, readTherapy: false });
+    expect(off).toEqual({ ok: true, value: { treatments: [], tempBasals: [], events: [] } });
+    const on = incrementTreatments({ treatments: [], tempBasals: [], events: [] }, [tb], { from: T0 - MIN, since, count: 100, readTherapy: true });
+    expect(on).toEqual({ ok: true, value: { treatments: [], tempBasals: [{ at: T0, rate: 0.4, minutes: 30 }], events: [] } });
   });
 
   it('newestDocTime: the newest document of an answer, markers or not (the treatments boundary in process memory)', () => {
@@ -155,6 +160,10 @@ describe('incremental glucose fetch: pure merge functions', () => {
         { eventType: 'Note', notes: 'school', created_at: iso(T0 + 2 * MIN) },
       ]),
       tempBasals: [{ at: T0, rate: 0.333, minutes: 30 }],
+      events: buildEvents([
+        { eventType: 'Profile Switch', profile: 'Zosia', percentage: 120, duration: 0, created_at: iso(T0) },
+        { eventType: 'Temporary Target', targetBottom: 140, targetTop: 160, units: 'mg/dl', duration: 60, reason: 'Activity', created_at: iso(T0 + MIN) },
+      ]),
     };
     // jsonb reorders object keys (shorter first, then bytes); reverse them here so that nothing may depend on key order
     const sortKeys = (x: unknown): unknown => (Array.isArray(x) ? x.map(sortKeys) : x && typeof x === 'object'
@@ -168,10 +177,14 @@ describe('incremental glucose fetch: pure merge functions', () => {
   });
 
   it('readWindowLists: anything a builder would not have written ⇒ null (full window)', () => {
-    const ok = { readings: [[T0, 100, 'Flat']], treatments: [], tempBasals: [] };
+    const ok = { readings: [[T0, 100, 'Flat']], treatments: [], tempBasals: [], events: [] };
     expect(readWindowLists(ok)).not.toBeNull();
     expect(readWindowLists(null)).toBeNull();
     expect(readWindowLists({ readings: [], treatments: [] })).toBeNull(); // no tempBasals (older snapshot shape)
+    expect(readWindowLists({ readings: [], treatments: [], tempBasals: [] })).toBeNull(); // no events (snapshot from before therapy events)
+    expect(readWindowLists({ ...ok, events: [{ at: T0, kind: 'override' }] })).toBeNull();
+    expect(readWindowLists({ ...ok, events: [{ at: T0, kind: 'profile', name: 'A', extra: 1 }] })).toBeNull();
+    expect(readWindowLists({ ...ok, events: [{ at: T0 + 1, kind: 'target', minutes: 0 }, { at: T0, kind: 'target', minutes: 0 }] })).toBeNull();
     expect(readWindowLists({ ...ok, readings: [[T0, 100, 'Sideways']] })).toBeNull();
     expect(readWindowLists({ ...ok, readings: [[T0, 100.5, 'Flat']] })).toBeNull();
     expect(readWindowLists({ ...ok, readings: [[T0, 100, 'Flat'], [T0, 101, 'Flat']] })).toBeNull();

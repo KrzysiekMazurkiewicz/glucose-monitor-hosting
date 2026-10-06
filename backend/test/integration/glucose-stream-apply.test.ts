@@ -289,6 +289,31 @@ describe('applyGlucoseChange: guards', () => {
     expect(d.readings.at(-1)).toEqual([now, 52, 'Flat']);
   });
 
+  it('therapy events from the stream (profile switch, temporary target, loop off) land in the snapshot like polling puts them there', async () => {
+    const { hh } = await setup();
+    const a = await instance(hh);
+    const now = hh.clock.now().getTime();
+    await seedDay(a.db, now);
+    await pollGlucose(hh.ctx);
+    const docs = [
+      { eventType: 'Profile Switch', profile: 'zosia_k_60_35', percentage: 120, duration: 0, created_at: iso(now - 3 * MIN) },
+      { eventType: 'Temporary Target', targetBottom: 140, targetTop: 160, units: 'mg/dl', duration: 60, reason: 'Activity', created_at: iso(now - 2 * MIN) },
+      { eventType: 'OpenAPS Offline', duration: 15, created_at: iso(now - MIN) },
+    ];
+    for (const doc of docs) expect(await applyGlucoseChange(hh.ctx, { instanceId: a.id, collection: 'treatments', op: 'insert', doc })).toBe('applied');
+    const streamed = (await snapshot(hh, a.id)).events;
+    expect(streamed).toEqual([
+      { at: now - 3 * MIN, kind: 'profile', name: 'zosia_k_60_35', percent: 120, minutes: 0 },
+      { at: now - 2 * MIN, kind: 'target', minutes: 60, low: 140, high: 160, reason: 'Activity' },
+      { at: now - MIN, kind: 'loop_off', minutes: 15 },
+    ]);
+    // the same documents fetched by polling give the same list
+    await a.db.collection('treatments').insertMany(docs.map((d) => ({ ...d })));
+    forgetPollMemory();
+    await pollGlucose(hh.ctx);
+    expect((await snapshot(hh, a.id)).events).toEqual(streamed);
+  });
+
   it('dense CGM (more than the 400 readings of a full window): the stream keeps the newest 400, like a full fetch', async () => {
     const { hh } = await setup();
     const a = await instance(hh);

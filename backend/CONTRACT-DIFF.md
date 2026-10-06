@@ -623,3 +623,9 @@ Testy: `test/integration/admin-account-deletion.test.ts`.
 - Tylko właściciel panelu (`panel_role` inna niż `support` / `finance`) z 2FA: inne role 403 `forbidden`. Zły e-mail: 422 `confirm_mismatch`.
   Konto admina albo już usunięte: 409 `account_not_deletable` z `reason` (`admin`, `already_deleted`). Nieznana subskrypcja: 404 `subscription_not_found`.
 - Front: przycisk „Usuń konto” w karcie klienta (`ClientDrawer`), okno z przepisaniem e-maila; port `deleteCustomerAccount`.
+
+### 6.48 Zdarzenia terapii z Nightscouta w `GET /v1/me/glucose` (pełne dane z Nightscouta, część 1, 2026-10-06)
+Bez migracji, bez nowych tras. Nowe pole `items[].events` (openapi). Testy: `test/unit/glucose-events.test.ts`, `glucose-incremental` (unit i integracja: przyrostowe = pełne także dla zdarzeń), `glucose-stream-apply` (strumień = odpytywanie).
+- Z treatments: `Profile Switch` → `{ kind: 'profile', name, percent, minutes }`, `Temporary Target` → `{ kind: 'target', low, high (mg/dL; mmol przeliczane), minutes, reason? }` (0 minut = odwołanie, bez zakresu), `OpenAPS Offline` → `{ kind: 'loop_off', minutes?, reason? }`. Teksty przez `clipText` (60 / 40 znaków).
+- W migawce obok baz tymczasowych, tymi samymi drogami: pełne okno, pobieranie przyrostowe (porównanie i scalanie przedziałem), change streams (N3). Migawka zapisana przed tą zmianą nie ma `events` – pierwszy tick po wdrożeniu bierze pełne okno.
+- Puste przy wyłączonym pobieraniu terapii (`read_therapy`), jak `basal`.
