@@ -351,6 +351,11 @@ describe('runbook and docs', () => {
     expect(adg).toMatch(/\*\*Nazwy GlucareHub\*\*[\s\S]*\*\*usuń\*\* te wpisy/);
     expect(adg).toMatch(/Świadomie nie dopuszczamy sieci LAN obok zakresów Cloudflare/);
     expect(rb).toMatch(/\*\*Block exploits \(owner's decision\)\.\*\*/);
+    // lead: the QNAP default is the NPM layout; NET_ADMIN only as a warned alternative; DNS/hosts checked before NPM stops
+    expect(rb).toMatch(/The default for the QNAP is this NPM layout, without any wrapper\./);
+    expect(rb).toMatch(/\*\*not recommended\*\* – the `edge-route` wrapper\. Warning: it keeps `NET_ADMIN`[\s\S]*any IP or MAC address in the LAN/);
+    expect(rb).not.toMatch(/it can change the edge's routes, not the NAS's/);
+    expect(rb).toMatch(/\*\*Before stopping NPM, local name resolution:\*\*[\s\S]*AdGuard Home DNS rewrites[\s\S]*`hosts` files[\s\S]*\*\*Stop NPM \(after a week without rollback\):\*\*/);
   });
   it('docs point to it and say that production still goes through NPM until the switch', () => {
     expect(read(`${STAGING}/README-STAGING.md`)).toMatch(/Produkcja na QNAP-ie \*\*nadal\*\* idzie przez Nginx Proxy Managera/);
