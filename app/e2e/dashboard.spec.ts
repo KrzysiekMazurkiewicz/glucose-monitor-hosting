@@ -44,7 +44,9 @@ test.describe('dashboard states', () => {
   });
 
   test('suspended (payment) → pay and resume: ONE redirect to Stripe → "Confirming your payment" (not the old suspended state) → active', async ({ page }) => {
-    await page.goto('/dashboard/people?mock=suspended');
+    // the mock's "Stripe webhook" is held (confirm-hold), so "Confirming your payment" stays on screen until the test lets it land: with the
+    // webhook 600 ms after the payment the screen could be gone before the check saw it (it is revealed after the page's loading fallback)
+    await page.goto('/dashboard/people?mock=suspended,confirm-hold');
     await page.getByTestId('pay-resume').click();
     const dialog = page.getByTestId('pay-dialog');
     await expect(dialog).toBeVisible();
@@ -58,6 +60,15 @@ test.describe('dashboard states', () => {
     await page.getByTestId('mc-approve').click();
     await expect(page).toHaveURL(/\/payment\/return\?ctx=renewal/);
     await expect(page.getByTestId('confirming')).toBeVisible();
+    await expect(page.getByTestId('suspended-banner')).toHaveCount(0);
+    // the webhook arrives (the hold is lifted in the demo database, as in the "confirmation never arrives" test below) and the return page,
+    // loaded again with the same session_id, goes on to the paid state by itself
+    await page.evaluate(() => {
+      const db = JSON.parse(window.sessionStorage.getItem('gh-mock-db-v3') ?? '{}');
+      db.flags.confirmHold = false;
+      window.sessionStorage.setItem('gh-mock-db-v3', JSON.stringify(db));
+    });
+    await page.reload();
     await expect(page.getByTestId('suspended-banner')).toHaveCount(0);
     await expect(page).toHaveURL(/\/dashboard\/billing$/);
     await expect(page.getByTestId('billing-status').first()).toContainText(/renews|paid until/i);
