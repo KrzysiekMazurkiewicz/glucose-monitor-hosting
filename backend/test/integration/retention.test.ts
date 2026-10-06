@@ -12,7 +12,6 @@ import { SUB_EVENTS, TRANSITIONS } from '../../src/domain/state-machine.js';
 let h: Harness;
 afterEach(async () => { const x = h; (h as unknown) = undefined; await x?.close(); });
 const spec = parse(readFileSync(new URL('../../openapi.yaml', import.meta.url), 'utf8'));
-const idem = () => ({ 'idempotency-key': randomUUID() });
 
 async function makeAdmin() {
   const secret = generateTotpSecret();
@@ -123,6 +122,3 @@ describe('retencja: zawieszenie przez admina ma ten sam zegar co brak płatnośc
 });
 
 // ------------------------------------------------------------------------------------------------ metody płatności
-const pm = async (q = '') => h.api('GET', `/v1/payment-methods${q}`);
-const names = (r: any) => r.json.items.map((m: any) => m.method);
-const cbody = (o: Record<string, unknown> = {}) => ({ planId: 'standard-month-pln', subdomain: `pm${Math.random().toString(36).slice(2, 8)}`, apiSecret: 'my-very-secret-api-123', method: 'card', ...o });

@@ -4,7 +4,6 @@ import { PageHeading } from '@/components/PageHeading';
 import { AccountShell, groupOf } from '@/features/dashboard/AccountNav';
 import { tl } from '@/lib/i18nHelpers';
 import { useAccountMe } from '@/features/account/live/hooks';
-import { navKeyFromFeature } from './screenCatalog';
 import { useEntitlements } from './useEntitlements';
 
 /**
@@ -59,8 +58,4 @@ export function UpgradePrompt({ navKey }: { navKey: string }) {
       </div>
     </AccountShell>
   );
-}
-
-export function upgradeNavKey(featureKey: string): string | null {
-  return navKeyFromFeature(featureKey);
 }

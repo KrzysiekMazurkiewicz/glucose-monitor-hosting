@@ -355,7 +355,6 @@ export async function adminRevenue(ctx: Ctx) {
 export async function adminActivity(ctx: Ctx) {
   const now = ctx.clock.now();
   const from30 = new Date(now.getTime() - 30 * DAY);
-  const from14 = new Date(now.getTime() - 14 * DAY);
   const from7 = new Date(now.getTime() - 7 * DAY);
   const from1 = new Date(now.getTime() - DAY);
   const subs = (await ctx.db.query(

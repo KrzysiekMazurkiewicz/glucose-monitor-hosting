@@ -165,10 +165,6 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-export function fieldProblem(p: ProblemDetails, field: string): FieldProblem | undefined {
-  return p.errors?.find((e) => e.field === field);
-}
-
 export type ValidationFailedText =
   | { key: 'problem_validation_failed_total_max'; values: { max: number } }
   | { key: 'problem_validation_failed_total_min'; values: { taken: number } }
@@ -206,11 +202,6 @@ export function isSuspendedByAdmin(p: ProblemDetails): boolean {
  */
 export function isSessionLost(p: ProblemDetails): boolean {
   return p.status === 401 && (p.code === 'invalid_token' || p.code === 'unauthorized');
-}
-
-/** 403 csrf_invalid that survived the single automatic retry (the adapter refreshed the token once already) */
-export function isCsrfFailure(p: ProblemDetails): boolean {
-  return p.status === 403 && p.code === 'csrf_invalid';
 }
 
 /** 5xx the customer cannot fix: our own `internal_error` (500) or an error from a proxy/gateway in front of the API (`server_error`). Retrying with the SAME Idempotency-Key is safe. */

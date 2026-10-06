@@ -13,7 +13,6 @@ export interface Logger {
   /** szczegóły tylko do diagnostyki; logger produkcyjny ich nie wypisuje (brak metody = pominięte) */
   debug?(obj: unknown, msg?: string): void;
 }
-export const silentLogger: Logger = { info() {}, warn() {}, error() {} };
 
 /** Kontekst zależności wstrzykiwany do usług (produkcja: prawdziwe implementacje, testy: fake). */
 export interface Ctx {

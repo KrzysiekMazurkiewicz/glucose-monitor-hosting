@@ -66,8 +66,3 @@ export function addMonthsIso(months: number, from: number = Date.now()): Iso {
   d.setMonth(d.getMonth() + months);
   return d.toISOString();
 }
-
-/** yearly saving in percent vs. 12 × monthly (0 when free). */
-export function savingPct(month: number, year: number): number {
-  return month > 0 ? Math.round((1 - year / (month * 12)) * 100) : 0;
-}

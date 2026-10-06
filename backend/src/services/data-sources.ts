@@ -94,7 +94,6 @@ function view(ctx: Ctx, r: Row) {
     verifying: kind !== 'uploader' && r.status === 'pending' && !!r.password_enc && (!r.checked_at || (!!r.updated_at && new Date(r.updated_at).getTime() > new Date(r.checked_at).getTime())),
   };
 }
-export type DataSourceView = ReturnType<typeof view>;
 
 async function rowsOf(ctx: Ctx, accountId: string, subscriptionId?: string): Promise<Row[]> {
   return (await ctx.db.query(

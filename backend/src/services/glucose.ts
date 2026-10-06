@@ -492,18 +492,15 @@ export function mergeReadings(prev: Reading[], fresh: Reading[], o: { from?: num
 }
 
 /**
- * Znaczniki wpisów poprzedniej migawki sprzed `from` + świeże z [from, ∞), rosnąco (sortowanie stabilne: znaczniki tej samej chwili
- * w kolejności z Nightscouta, jak w buildTreatments). Znaczniki nie mają identyfikatora (jeden dokument daje posiłek i insulinę,
- * dwa dokumenty mogą mieć tę samą chwilę), więc scalanie działa tylko przedziałami – `from` jest wymagane.
+ * Elementy poprzedniej migawki sprzed `from` + świeże z [from, ∞), rosnąco (sortowanie stabilne: elementy tej samej chwili w kolejności
+ * z Nightscouta, jak w buildTreatments). Znaczniki wpisów i bazy tymczasowe nie mają identyfikatora (jeden dokument daje posiłek
+ * i insulinę, dwa dokumenty mogą mieć tę samą chwilę), więc scalanie działa tylko przedziałami – `from` jest wymagane.
  */
-export function mergeTreatments(prev: Treatment[], fresh: Treatment[], o: { from: number }): Treatment[] {
+function mergeFrom<T extends { at: number }>(prev: T[], fresh: T[], o: { from: number }): T[] {
   return [...prev.filter((x) => x.at < o.from), ...fresh.filter((x) => x.at >= o.from)].sort((a, b) => a.at - b.at);
 }
-
-/** bazy tymczasowe – jak mergeTreatments (przedziałami od `from`) */
-export function mergeTempBasals(prev: TempBasal[], fresh: TempBasal[], o: { from: number }): TempBasal[] {
-  return [...prev.filter((x) => x.at < o.from), ...fresh.filter((x) => x.at >= o.from)].sort((a, b) => a.at - b.at);
-}
+export const mergeTreatments: (prev: Treatment[], fresh: Treatment[], o: { from: number }) => Treatment[] = mergeFrom;
+export const mergeTempBasals: (prev: TempBasal[], fresh: TempBasal[], o: { from: number }) => TempBasal[] = mergeFrom;
 
 /**
  * Przycięcie list do okna od `since` dokładnie tak, jak wychodzi z pełnego pobrania: pełne pobiera dokumenty z `date` / `created_at`

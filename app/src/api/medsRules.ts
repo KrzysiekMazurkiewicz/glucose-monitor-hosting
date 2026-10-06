@@ -84,5 +84,3 @@ export const glucoseMgdl = (value: number, unit: GlucoseUnit): number => (unit =
 /** HbA1c: % (NGSP) ↔ mmol/mol (IFCC): mmol/mol = (% − 2.15) × 10.929 */
 export const hba1cToMmolMol = (pct: number): number => Math.round((pct - 2.15) * 10.929);
 export const hba1cFromMmolMol = (mmolMol: number): number => Math.round((mmolMol / 10.929 + 2.15) * 10) / 10;
-/** the Journal accepts HbA1c in % between 3 and 20 with one decimal */
-export const HBA1C_RANGE = { min: 3, max: 20, decimals: 1 } satisfies Rule;
