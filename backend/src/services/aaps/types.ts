@@ -26,4 +26,3 @@ export interface AapsBuildDto {
 export interface AapsDownloadDto { url: string; expiresAt: string; qrPng: string | null }
 
 export const ACTIVE = `('queued','building')`;
-export const FINISHED = `('done','error','canceled')`;

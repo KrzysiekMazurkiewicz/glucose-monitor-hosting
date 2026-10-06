@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { createHarness, type Harness } from '../helpers/harness.js';
-import { MIGRATIONS_DIR } from '../../src/db.js';
 import { registerHost } from '../helpers/servers.js';
 
 let h: Harness;

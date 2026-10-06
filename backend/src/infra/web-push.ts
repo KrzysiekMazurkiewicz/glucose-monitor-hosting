@@ -129,7 +129,3 @@ export class WebPushSender implements PushSender {
   }
 }
 
-/** skrót endpointu do logów i etykiet (bez tokenu subskrypcji) */
-export const endpointHint = (endpoint: string): string => {
-  try { return new URL(endpoint).host; } catch { return 'push'; }
-};

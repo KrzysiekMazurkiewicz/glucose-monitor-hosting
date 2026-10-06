@@ -35,7 +35,6 @@ export const MEDS_FILTER_KINDS = ['intake', ...READING_TYPES, 'hba1c'] as const;
 export type MedKind = (typeof MED_KINDS)[number];
 export type MedUnit = (typeof MED_UNITS)[number];
 export type ReadingType = (typeof READING_TYPES)[number];
-type GlucoseUnit = (typeof GLUCOSE_UNITS)[number];
 
 /** największa dawka jednorazowa per jednostka (sufit rozsądku, nie zalecenie) */
 const DOSE_MAX: Record<MedUnit, number> = { u: 300, mg: 10_000, ml: 500, tab: 100 };

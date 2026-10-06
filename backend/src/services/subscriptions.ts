@@ -4,7 +4,7 @@ import { addDays } from '../domain/time.js';
 import { transition, type SubEvent, type SubStatus, type Effect } from '../domain/state-machine.js';
 import { audit } from './audit.js';
 import { effectiveAdminLimits } from './admin-limits.js';
-import { dropRetained, resolveOffer } from './plans.js';
+import { dropRetained } from './plans.js';
 import { enqueueEmail } from './outbox.js';
 
 export interface SubRow {
@@ -172,14 +172,3 @@ export async function applyEvent(ctx: Ctx, tx: Tx, after: AfterCommit, sub: SubR
   return { applied: true, sub: next, from: sub.status, to: res.to };
 }
 
-/** Stare id ceny albo id katalogu z jednoznacznym okresem (trial). Płatny katalog bez okresu → undefined. */
-export async function getPlan(tx: Tx | Ctx['db'], id: string) {
-  const o = await resolveOffer(tx, { planId: id });
-  if (!o || o.plusMonthly) return undefined;
-  if (o.catalogId !== 'trial' && o.publicId === o.catalogId && !o.legacyId && o.interval !== 'day') return undefined;
-  return {
-    id: o.catalogId, name: o.name, price_minor: o.priceMinor, currency: o.currency,
-    interval: o.interval, interval_count: o.intervalCount, max_instances: o.maxInstances,
-    stripe_price_id: o.stripePriceId, active: o.active,
-  };
-}

@@ -21,10 +21,6 @@ export function toClientStatus(s: SubStatus): ClientStatus {
   }
 }
 
-export function blikModeFor(billingMode: 'recurring' | 'manual_renewal'): 'recurring' | 'manual_renewal' {
-  return billingMode;
-}
-
 export type SuspensionReason = 'payment' | 'admin';
 
 /**

@@ -1,6 +1,5 @@
-import type { PlanFeatureDto } from '@/api/types';
 import { NAV_GROUPS } from '@/features/dashboard/AccountNav';
-import { screenFeatureDto, screenRows } from '@/features/entitlements/screenCatalog';
+import { screenRows } from '@/features/entitlements/screenCatalog';
 
 /**
  * The matrix is the account menu (toggleable screens only). Module keys
@@ -10,10 +9,6 @@ import { screenFeatureDto, screenRows } from '@/features/entitlements/screenCata
 export const MATRIX_FEATURE_KEYS: readonly string[] = screenRows(NAV_GROUPS).filter((r) => !r.locked).map((r) => r.featureKey);
 
 const MATRIX_SET = new Set<string>(MATRIX_FEATURE_KEYS);
-
-export function matrixRows(): PlanFeatureDto[] {
-  return screenRows(NAV_GROUPS).filter((r) => !r.locked).map((r) => screenFeatureDto(r.navKey));
-}
 
 export function draftFrom(plans: { id: string; features: { key: string }[] }[]): Record<string, string[]> {
   const out: Record<string, string[]> = {};
@@ -61,10 +56,6 @@ export function cellChanges(before: readonly string[], after: readonly string[])
   let n = 0;
   for (const k of MATRIX_FEATURE_KEYS) if (a.has(k) !== b.has(k)) n += 1;
   return n;
-}
-
-export function changeCount(plans: { id: string; features: { key: string }[] }[], draft: Record<string, string[]>): number {
-  return plans.reduce((n, p) => n + cellChanges(p.features.map((f) => f.key), draft[p.id] ?? []), 0);
 }
 
 /**

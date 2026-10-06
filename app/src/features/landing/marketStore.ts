@@ -45,10 +45,6 @@ function read(): string | null {
   return override;
 }
 
-export function getCountryOverride(): string | null {
-  return read();
-}
-
 export function setCountryOverride(country: string | null): void {
   override = normalizeMarketKey(country);
   try {

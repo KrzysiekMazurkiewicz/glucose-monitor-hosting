@@ -98,11 +98,6 @@ export function usePaymentMethods(currency: string | undefined) {
   return { offered, all, reload };
 }
 
-/** method ids in the order the server sent them */
-export function methodIds(list: PaymentMethodInfoDto[] | undefined): PaymentMethodType[] {
-  return (list ?? []).map((m) => m.method);
-}
-
 export function findMethod(list: PaymentMethodInfoDto[] | undefined, method: PaymentMethodType): PaymentMethodInfoDto | undefined {
   return list?.find((m) => m.method === method);
 }

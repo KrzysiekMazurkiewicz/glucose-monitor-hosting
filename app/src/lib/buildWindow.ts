@@ -2,7 +2,6 @@ import type { AapsBuildWindowDto, FieldProblem } from '@/api/types';
 
 /** the decision: night window 02:00–05:00 Warsaw time, every day; the admin can change it */
 export const DEFAULT_BUILD_WINDOW: AapsBuildWindowDto = { enabled: true, start: '02:00', end: '05:00', timezone: 'Europe/Warsaw', days: [1, 2, 3, 4, 5, 6, 7] };
-export const DEFAULT_TIMEZONE = 'Europe/Warsaw';
 export const ALL_DAYS: readonly number[] = [1, 2, 3, 4, 5, 6, 7];
 
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;

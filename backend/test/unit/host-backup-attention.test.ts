@@ -29,7 +29,6 @@ function base(over: Record<string, unknown> = {}): DiskManifest {
 }
 const withComponents = (over: Record<string, unknown>) => ({ components: { ...(base().components as object), ...over } });
 const codes = (a: HostAlert[]) => a.map((x) => x.code);
-const alertOf = (a: HostAlert[], code: string) => a.find((x) => x.code === code);
 const run = (status: 'ok' | 'partial' | 'error', kind = 'daily', ago = H) => ({ kind, started_utc: iso(ago), finished_utc: iso(ago), status, offsite: status === 'ok' ? 'ok' : 'error' });
 const drill = (outcome: 'ok' | 'failed' | 'inconclusive', failure_class: string | null = null, ago = H) => ({ started_utc: iso(ago), finished_utc: iso(ago), outcome, failure_class, duration_s: 60, source: 'offsite', password_source: 'shared' });
 

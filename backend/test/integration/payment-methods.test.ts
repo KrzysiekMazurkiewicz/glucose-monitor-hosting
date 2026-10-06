@@ -2,14 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
-import { StripeFixtures, createHarness, payRecurring, placeOrder, stripeEvent, subRow, type Harness, type OrderResult } from '../helpers/harness.js';
-import { hashPassword } from '../../src/crypto/password.js';
-import { generateTotpSecret, totpCode } from '../../src/crypto/totp.js';
-import { DAY_MS } from '../../src/domain/time.js';
+import { StripeFixtures, createHarness, payRecurring, placeOrder, stripeEvent, subRow, type Harness } from '../helpers/harness.js';
 import { PAYMENT_METHODS } from '../../src/ports.js';
 import { loadConfig, parsePaymentMethods } from '../../src/config.js';
 import { generateKeyB64 } from '../../src/crypto/secretbox.js';
-import { SUB_EVENTS, TRANSITIONS } from '../../src/domain/state-machine.js';
 import { checkoutBody as zCheckout, renewBody } from '../../src/api/schemas.js';
 
 let h: Harness;
@@ -17,26 +13,6 @@ afterEach(async () => { const x = h; (h as unknown) = undefined; await x?.close(
 const spec = parse(readFileSync(new URL('../../openapi.yaml', import.meta.url), 'utf8'));
 const idem = () => ({ 'idempotency-key': randomUUID() });
 
-async function makeAdmin() {
-  const secret = generateTotpSecret();
-  const id = (await h.ctx.db.query(`INSERT INTO accounts(email, password_hash, role, totp_enabled) VALUES ($1,$2,'admin',true) RETURNING id`, [`a-${randomUUID().slice(0, 6)}@example.test`, await hashPassword('admin-password-123')])).rows[0].id;
-  await h.ctx.db.query('UPDATE accounts SET totp_secret_enc=$2 WHERE id=$1', [id, h.ctx.secretBox.encrypt(secret, `accounts.totp:${id}`)]);
-  const email = (await h.ctx.db.query('SELECT email FROM accounts WHERE id=$1', [id])).rows[0].email;
-  const res = await h.api('POST', '/v1/admin/login', { body: { email, password: 'admin-password-123', totp: totpCode(secret, h.clock.now()) } });
-  return { id, token: res.json.session.token as string };
-}
-async function activeOrder(): Promise<OrderResult> {
-  const o = await placeOrder(h);
-  await payRecurring(h, o, { providerSubId: `sub_${o.subdomain}` });
-  await h.queue.drain();
-  return o;
-}
-const suspend = async (o: OrderResult) => {
-  const a = await makeAdmin();
-  expect((await h.api('POST', `/v1/admin/subscriptions/${o.subscriptionId}/suspend`, { token: a.token })).status).toBe(200);
-  await h.queue.drain();
-};
-const me = async (o: OrderResult) => (await h.api('GET', '/v1/me', { token: await h.tokenFor(o.accountId) })).json;
 
 const pm = async (q = '') => h.api('GET', `/v1/payment-methods${q}`);
 const names = (r: any) => r.json.items.map((m: any) => m.method);

@@ -2,7 +2,6 @@ import { createHmac } from 'node:crypto';
 import type { Ctx } from '../ctx.js';
 import { ProblemError } from './errors.js';
 
-export const ANON_SCOPE = '00000000-0000-0000-0000-000000000000';
 
 function stable(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`;

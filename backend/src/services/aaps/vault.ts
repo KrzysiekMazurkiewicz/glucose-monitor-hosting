@@ -10,7 +10,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { createReadStream, type ReadStream } from 'node:fs';
-import { mkdir, readFile, realpath, rename, rm, stat, statfs, writeFile, readdir, lstat } from 'node:fs/promises';
+import { mkdir, readFile, realpath, rename, rm, statfs, writeFile, readdir, lstat } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

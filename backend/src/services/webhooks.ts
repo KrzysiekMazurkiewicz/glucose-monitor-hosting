@@ -12,22 +12,6 @@ import { minimizeStripeEvent } from './webhook-payload.js';
 
 export type WebhookOutcome = 'processed' | 'ignored' | 'skipped_stale' | 'manual_review';
 
-/** Zdarzenia Stripe obsługiwane przez system (reszta: zapis + status `ignored`). Opis w docs/WEBHOOKS.md. */
-export const HANDLED_EVENT_TYPES = [
-  'checkout.session.completed',
-  'invoice.paid',
-  'invoice.payment_failed',
-  'customer.subscription.updated',
-  'customer.subscription.deleted',
-  'payment_intent.succeeded',
-  'payment_intent.payment_failed',
-  'charge.refunded',
-  'refund.updated',
-  'refund.failed',
-  'charge.dispute.created',
-  'charge.dispute.closed',
-] as const;
-
 // ------------------------------------------------------------------------------------------------
 // 1) Przyjęcie (ścieżka HTTP): podpis -> zapis -> kolejka. Bez przetwarzania.
 // ------------------------------------------------------------------------------------------------

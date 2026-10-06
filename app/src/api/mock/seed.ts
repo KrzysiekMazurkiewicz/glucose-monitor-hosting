@@ -146,13 +146,6 @@ export function makeBackups(): Db['backups'] {
   }));
 }
 
-/** Backend plan id for a tier / period / currency (trial is always `trial-14d`). */
-export function planIdFor(tier: 'trial' | 'standard' | 'plus', period: 'month' | 'year', currency: 'EUR' | 'PLN' | 'USD'): string {
-  if (tier === 'trial') return 'trial-14d';
-  if (tier === 'plus') return 'plus';
-  return `standard-${period}-${currency.toLowerCase()}`;
-}
-
 export function subscriptionPlan(p: ResolvedOffer): SubscriptionDto['plan'] {
   return { id: p.publicId, name: p.name, priceMinor: p.priceMinor, currency: p.currency, interval: p.interval, intervalCount: p.intervalCount, tier: p.tier };
 }

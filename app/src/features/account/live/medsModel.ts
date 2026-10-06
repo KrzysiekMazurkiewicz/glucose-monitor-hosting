@@ -1,4 +1,4 @@
-import type { GlucoseUnit, MedsItemDto, MedsReadingItemDto, MedUnit } from '@/api/types';
+import type { GlucoseUnit, MedsReadingItemDto, MedUnit } from '@/api/types';
 import { MGDL_PER_MMOL, glucoseMgdl, hba1cToMmolMol } from '@/api/medsRules';
 
 /*
@@ -173,6 +173,3 @@ export function fmtWhen(iso: string, nowMs: number, timeZone: string, lang: stri
   if (diffMin < 48 * 60) return `${rtf.format(-Math.round(diffMin / 60), 'hour')} (${clock})`;
   return `${fmtDay(dayKey(iso, timeZone), lang)}, ${clock}`;
 }
-
-/** the filter token of an item (`intake`, a reading type or `hba1c`) */
-export const filterKindOf = (it: MedsItemDto): string => (it.kind === 'reading' ? it.type : it.kind);

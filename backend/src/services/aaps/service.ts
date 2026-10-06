@@ -82,7 +82,7 @@ async function dayBounds(q: Queryable, accountId: string, now: Date): Promise<{ 
   return { start: localToUtc(l.y, l.m, l.d, 0, 0, tz), resetsAt: localToUtc(l.y, l.m, l.d + 1, 0, 0, tz) };
 }
 
-async function usage(ctx: Ctx, q: Queryable, accountId: string, now: Date) {
+async function usage(q: Queryable, accountId: string, now: Date) {
   const day = await dayBounds(q, accountId, now);
   const u = (await q.query(
     `SELECT
@@ -165,7 +165,7 @@ export async function getState(ctx: Ctx, accountId: string, subscriptionId?: str
   const files: AapsFileDto[] = rows
     .filter((r) => r.status === 'done' && r.file_name && !r.file_deleted_at && r.file_expires_at && r.file_expires_at > now)
     .map((r) => ({ buildId: r.id, version: r.version, variant: r.variant, sizeMb: mb(r.file_size_bytes), createdAt: (r.finished_at ?? r.created_at).toISOString(), expiresAt: r.file_expires_at!.toISOString() }));
-  const u = await usage(ctx, ctx.db, accountId, now);
+  const u = await usage(ctx.db, accountId, now);
   let latest = null;
   try { latest = (await listVersions(ctx, aapsOf(ctx).versions)).versions.find((v) => v.channel === 'stable') ?? null; } catch { /* lista wersji chwilowo niedostępna – ekran pokaże brak */ }
   const el = eligibility(p);
@@ -322,7 +322,7 @@ export async function createBuild(ctx: Ctx, accountId: string, input: CreateBuil
       await tx.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [accountId]); // serializacja limitów konta
       const active = (await tx.query(`SELECT 1 FROM aaps_builds WHERE subscription_id=$1 AND status IN ${ACTIVE}`, [p.sub.id])).rowCount;
       if (active) throw new ProblemError(409, 'aaps_build_active', 'This person already has a build in progress');
-      const u = await usage(ctx, tx, accountId, now);
+      const u = await usage(tx, accountId, now);
       const eff = await effectiveAdminLimits(ctx);
       if (u.buildsToday >= eff.buildsPerDay)
         throw new ProblemError(409, 'aaps_limit_reached', `Daily build limit (${eff.buildsPerDay}) reached`, { limit: eff.buildsPerDay, resetsAt: u.resetsAt.toISOString() });
