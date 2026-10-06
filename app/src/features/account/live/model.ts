@@ -1,4 +1,4 @@
-import type { GlucoseDirection, GlucoseItemDto } from '@/api/types';
+import type { GlucoseDirection, GlucoseEventDto, GlucoseItemDto } from '@/api/types';
 import { MGDL_PER_MMOL } from '@/api/medsRules';
 import { fill, type LiveText } from './text';
 
@@ -226,4 +226,100 @@ export function gearRows(g: GlucoseItemDto, now: number, lang: string, t: LiveTe
 /** the person's name on the account screens: there are no person names yet, so the instance's subdomain */
 export function personName(subdomain: string): string {
   return subdomain.charAt(0).toUpperCase() + subdomain.slice(1);
+}
+
+const MIN = 60_000;
+/** a loop-off or target end further away than this is shown as "no end time" (AAPS disables the loop for a year) */
+const OPEN_MS = 24 * 3_600_000;
+
+/** what the therapy events of 24 h say now: the profile in use (with its %), an active temporary target, the loop being off */
+export interface TherapyState {
+  profile: { name: string; percent: number; until: number | null } | null;
+  target: { low: number; high: number; until: number | null; reason: string | null } | null;
+  loopOff: { until: number | null; reason: string | null } | null;
+}
+
+/** the events drawn on the chart: target and loop-off stretches (cut at `now`) and the profile switches */
+export interface TherapySpans {
+  targets: { from: number; to: number; low: number; high: number; reason: string | null }[];
+  loopOff: { from: number; to: number; reason: string | null }[];
+  profiles: { at: number; name: string; percent: number }[];
+}
+
+/**
+ * Walks the events up to `now` (oldest first). A target lasts its minutes or until the next target (0 minutes = cancel).
+ * The loop is off for its minutes (0 = switched back on); without minutes until the loop reports again (`loopAt`), else
+ * open-ended. `target` / `off` are the stretches nothing later ended, with their uncut end.
+ */
+function walkTherapy(events: GlucoseEventDto[] | undefined, loopAt: number | null, now: number) {
+  const spans: TherapySpans = { targets: [], loopOff: [], profiles: [] };
+  let target: TherapySpans['targets'][number] | null = null;
+  let off: TherapySpans['loopOff'][number] | null = null;
+  for (const e of events ?? []) {
+    if (e.at > now) break;
+    if (e.kind === 'profile' && e.name) spans.profiles.push({ at: e.at, name: e.name, percent: e.percent ?? 100 });
+    else if (e.kind === 'target') {
+      if (target) target.to = Math.min(target.to, e.at);
+      target = e.minutes && e.low !== undefined && e.high !== undefined ? { from: e.at, to: e.at + e.minutes * MIN, low: e.low, high: e.high, reason: e.reason ?? null } : null;
+      if (target) spans.targets.push(target);
+    } else if (e.kind === 'loop_off') {
+      if (off) off.to = Math.min(off.to, e.at);
+      const to = e.minutes === undefined ? (loopAt !== null && loopAt > e.at + MIN ? loopAt : Infinity) : e.at + e.minutes * MIN;
+      off = e.minutes === 0 ? null : { from: e.at, to, reason: e.reason ?? null };
+      if (off) spans.loopOff.push(off);
+    }
+  }
+  return { spans, target, off };
+}
+
+/** the stretches cut at `now`, for the chart */
+export function therapySpans(events: GlucoseEventDto[] | undefined, loopAt: number | null, now: number): TherapySpans {
+  const { spans } = walkTherapy(events, loopAt, now);
+  const cut = <T extends { from: number; to: number }>(list: T[]) => list.map((x) => ({ ...x, to: Math.min(x.to, now) })).filter((x) => x.to > x.from);
+  return { targets: cut(spans.targets), loopOff: cut(spans.loopOff), profiles: spans.profiles };
+}
+
+/**
+ * The state now. A profile switch with minutes is temporary: when it ends the last permanent one is back. A target or a
+ * loop-off counts while its stretch runs; an end more than a day away (AAPS disables the loop for a year) shows as none.
+ */
+export function therapyState(events: GlucoseEventDto[] | undefined, loopAt: number | null, now: number): TherapyState {
+  let permanent: TherapyState['profile'] = null;
+  let temporary: TherapyState['profile'] = null;
+  for (const e of events ?? []) {
+    if (e.at > now) break;
+    if (e.kind !== 'profile' || !e.name) continue;
+    const p = { name: e.name, percent: e.percent ?? 100, until: e.minutes ? e.at + e.minutes * MIN : null };
+    if (p.until === null) {
+      permanent = p;
+      temporary = null;
+    } else temporary = p;
+  }
+  const { target, off } = walkTherapy(events, loopAt, now);
+  const until = (to: number) => (to - now > OPEN_MS ? null : to);
+  return {
+    profile: temporary && temporary.until! > now ? temporary : permanent,
+    target: target && target.to > now ? { low: target.low, high: target.high, until: until(target.to), reason: target.reason } : null,
+    loopOff: off && off.to > now ? { until: until(off.to), reason: off.reason } : null,
+  };
+}
+
+export interface TherapyRow { key: 'loopOff' | 'profile' | 'target'; label: string; value: string; note: string | null; warn: boolean }
+
+/** the therapy state as card rows: the loop being off first (a warning), then the profile and the temporary target */
+export function therapyRows(st: TherapyState, units: 'mg/dl' | 'mmol', lang: string, t: LiveText): TherapyRow[] {
+  const T = t.today.therapy;
+  const time = new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit' });
+  const until = (at: number | null) => (at === null ? T.open : fill(T.until, { time: time.format(at) }));
+  const rows: TherapyRow[] = [];
+  if (st.loopOff) rows.push({ key: 'loopOff', label: T.loopOff, value: until(st.loopOff.until), note: st.loopOff.reason, warn: true });
+  if (st.profile) {
+    const value = st.profile.percent === 100 ? st.profile.name : fill(T.profilePct, { name: st.profile.name, p: st.profile.percent });
+    rows.push({ key: 'profile', label: T.profile, value, note: st.profile.until !== null ? until(st.profile.until) : null, warn: false });
+  }
+  if (st.target) {
+    const value = fill(T.range, { low: fmtValue(st.target.low, units, lang), high: fmtValue(st.target.high, units, lang), u: units === 'mmol' ? t.today.units.mmol : t.today.units.mgdl });
+    rows.push({ key: 'target', label: T.target, value, note: [until(st.target.until), st.target.reason].filter(Boolean).join(' · '), warn: false });
+  }
+  return rows;
 }

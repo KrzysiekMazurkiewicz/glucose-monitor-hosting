@@ -56,6 +56,9 @@ class Phone {
       this.ns.addTreatment(s, { eventType: 'Temp Basal', absolute: 0.3, duration: 120, created_at: iso(now - DAY + 20 * MIN) }); // leaves the window
       this.ns.addTreatment(s, { eventType: 'Exercise', duration: 40, created_at: iso(now - 5 * 60 * MIN) });
       this.ns.addTreatment(s, { eventType: 'Temp Basal', absolute: 1.2, duration: 30, created_at: iso(now - 40 * MIN) });
+      // therapy events (karta pętli): a profile switch with a percentage and a temporary target in the window
+      this.ns.addTreatment(s, { eventType: 'Profile Switch', profile: 'zosia_k_60_35', percentage: 120, duration: 0, created_at: iso(now - 3 * 60 * MIN) });
+      this.ns.addTreatment(s, { eventType: 'Temporary Target', targetBottom: 140, targetTop: 140, units: 'mg/dl', duration: 60, reason: 'Activity', created_at: iso(now - 70 * MIN) });
     }
   }
   upload(now: number) {
@@ -199,6 +202,9 @@ describe('glucose: incremental Nightscout fetch (GL1)', () => {
       if (i === 30) phone.paused = true;
       if (i === 55) phone.paused = false;
       if (i === 50) phone.treatment({ eventType: 'Temp Basal', absolute: 0, duration: 60, created_at: iso(hh.clock.now().getTime()) });
+      if (i === 20) phone.treatment({ eventType: 'Temporary Target', targetBottom: 7, targetTop: 8, units: 'mmol', duration: 30, reason: 'Eating Soon', created_at: iso(hh.clock.now().getTime()) });
+      if (i === 40) phone.treatment({ eventType: 'OpenAPS Offline', duration: 15, reason: 'pump disconnected', created_at: iso(hh.clock.now().getTime()) });
+      if (i === 45) phone.treatment({ eventType: 'Profile Switch', profile: 'zosia_k_60_35', percentage: 90, duration: 120, created_at: iso(hh.clock.now().getTime()) });
       await tick(hh, phone, [b!.instanceId], i === 0 ? 0 : 1);
       if (callsOf(ns, a!.subdomain, mark).filter((k) => kindOf(k) === 'incremental').length === 2) incrementalTicks++;
       await evaluateAlerts(hh.ctx);

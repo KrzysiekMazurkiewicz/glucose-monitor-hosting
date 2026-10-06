@@ -3730,6 +3730,21 @@ components:
                   timeZone: { type: string }
                   schedule: { $ref: '#/components/schemas/ProfileBlocks' }
                   temps: { type: array, items: { type: object, required: [at, rate, minutes], properties: { at: { type: integer }, rate: { type: number }, minutes: { type: number } } } }
+              events:
+                type: array
+                description: 'zdarzenia terapii z Nightscouta z 24 h, rosnąco: `profile` – zmiana profilu (Profile Switch: `name`, `percent`, `minutes`; 0 minut = do odwołania), `target` – cel tymczasowy (Temporary Target: `low`/`high` w mg/dL, `minutes`, `reason`; 0 minut bez zakresu = odwołanie celu), `loop_off` – pętla wyłączona (OpenAPS Offline: `minutes`, `reason`). Pusta przy wyłączonym pobieraniu terapii. Pole może nie istnieć w odpowiedziach sprzed 6.10.2026 (front traktuje brak jak pustą listę).'
+                items:
+                  type: object
+                  required: [at, kind]
+                  properties:
+                    at: { type: integer }
+                    kind: { enum: [profile, target, loop_off] }
+                    name: { type: string, maxLength: 60 }
+                    percent: { type: integer, minimum: 1, maximum: 1000 }
+                    minutes: { type: integer, minimum: 0 }
+                    low: { type: integer }
+                    high: { type: integer }
+                    reason: { type: string, maxLength: 40 }
     JournalEntryInput:
       type: object
       additionalProperties: false

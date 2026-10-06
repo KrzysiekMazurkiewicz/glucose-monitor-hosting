@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { DEFAULT_BRAND } from '../config.js';
 import type { Ctx } from '../ctx.js';
 import { withTx } from '../db.js';
-import { MGDL_PER_MMOL } from '../domain/glucose-units.js';
+import { fromDisplay, MGDL_PER_MMOL } from '../domain/glucose-units.js';
 import { isValidZone } from '../i18n/zone.js';
 import type { GlucoseChange } from './glucose-stream.js';
 import { liveSubscriptionSql } from './live-subscriptions.js';
@@ -33,6 +33,8 @@ export interface GlucoseSnapshot {
   stats14: Stats14 | null;
   /** bazy tymczasowe pętli z ostatnich 24 h (wykres „Dziś”) */
   tempBasals?: TempBasal[];
+  /** zdarzenia terapii z ostatnich 24 h: zmiana profilu, cel tymczasowy, pętla wyłączona (karta pętli w „Dziś”) */
+  events?: TherapyEvent[];
 }
 
 const DAY = 86_400_000;
@@ -132,6 +134,62 @@ export function buildTempBasals(raw: unknown): TempBasal[] {
     const minutes = num(r.duration) ?? (ms !== null ? ms / 60_000 : null);
     if (at === null || rate === null || rate < 0 || rate > 50 || minutes === null || minutes < 0) continue;
     out.push({ at, rate: Math.round(rate * 1000) / 1000, minutes: Math.min(1440, Math.round(minutes * 100) / 100) });
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+/**
+ * Zdarzenie terapii z treatments: `profile` – zmiana profilu („Profile Switch”: nazwa, procent, minuty; 0 minut = do odwołania),
+ * `target` – cel tymczasowy („Temporary Target”: zakres w mg/dL, minuty, powód; 0 minut = odwołanie celu, bez zakresu),
+ * `loop_off` – pętla wyłączona albo wstrzymana („OpenAPS Offline”: minuty, powód). Pola tylko te, które dany rodzaj ma.
+ */
+export interface TherapyEvent { at: number; kind: 'profile' | 'target' | 'loop_off'; name?: string; percent?: number; minutes?: number; low?: number; high?: number; reason?: string }
+
+/** zdarzenie z polami w stałej kolejności (buildEvents i readWindowLists składają je tak samo); pola undefined pomijane */
+function therapyEvent(e: TherapyEvent): TherapyEvent {
+  const out: TherapyEvent = { at: e.at, kind: e.kind };
+  for (const k of ['name', 'percent', 'minutes', 'low', 'high', 'reason'] as const) if (e[k] !== undefined) (out as unknown as Record<string, unknown>)[k] = e[k];
+  return out;
+}
+
+/** tekst powodu z Nightscouta (cel tymczasowy, pętla wyłączona) albo nic */
+const reasonOf = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? clipText(v.trim(), 40) : undefined);
+/** zakres celu w mg/dL: `units` mmol albo wartość, która nie może być w mg/dL (< 30), to mmol/L */
+const targetMgdl = (v: number, mmol: boolean): number => fromDisplay(v, mmol || v < 30 ? 'mmol' : 'mg/dl');
+
+/** zmiany profilu, cele tymczasowe i wyłączenia pętli z treatments (rosnąco); dokument bez wymaganych pól jest pomijany */
+export function buildEvents(raw: unknown): TherapyEvent[] {
+  if (!Array.isArray(raw)) return [];
+  const out: TherapyEvent[] = [];
+  for (const r of raw as Record<string, unknown>[]) {
+    if (!r) continue;
+    const type = String(r.eventType ?? '');
+    const at = time(r.created_at) ?? time(r.date) ?? time(r.mills);
+    if (at === null) continue;
+    const dur = num(r.duration);
+    const minutes = dur !== null && dur >= 0 ? Math.min(100_000, Math.round(dur)) : undefined;
+    if (/^profile switch$/i.test(type)) {
+      const name = typeof r.profile === 'string' && r.profile.trim() ? clipText(r.profile.trim(), 60) : null;
+      if (!name) continue;
+      const pct = num(r.percentage);
+      out.push(therapyEvent({ at, kind: 'profile', name, percent: pct !== null && pct > 0 && pct <= 1000 ? Math.round(pct) : 100, minutes: minutes ?? 0 }));
+    } else if (/^temporary target$/i.test(type)) {
+      if (minutes === undefined) continue;
+      if (minutes === 0) {
+        out.push(therapyEvent({ at, kind: 'target', minutes: 0 }));
+        continue;
+      }
+      const lo = num(r.targetBottom), hi = num(r.targetTop);
+      if (lo === null || hi === null || lo <= 0 || hi < lo) continue;
+      const mmol = String(r.units ?? '').toLowerCase().startsWith('mmol');
+      const low = targetMgdl(lo, mmol), high = targetMgdl(hi, mmol);
+      if (low < 40 || high > 400) continue;
+      const reason = reasonOf(r.reason);
+      out.push(therapyEvent({ at, kind: 'target', minutes, low, high, reason }));
+    } else if (/^openaps offline$/i.test(type)) {
+      const reason = reasonOf(r.reason) ?? reasonOf(r.notes);
+      out.push(therapyEvent({ at, kind: 'loop_off', minutes, reason }));
+    }
   }
   return out.sort((a, b) => a.at - b.at);
 }
@@ -402,11 +460,13 @@ export function treatmentTime(doc: unknown): number | null {
 }
 
 /** listy migawki zależne od okna 24 h (pętla, sprzęt i statystyki liczą się co tick od nowa albo osobno) */
-export interface WindowLists { readings: Reading[]; treatments: Treatment[]; tempBasals: TempBasal[] }
+export interface WindowLists { readings: Reading[]; treatments: Treatment[]; tempBasals: TempBasal[]; events: TherapyEvent[] }
 
 const TREATMENT_KINDS = new Set(['meal', 'insulin', 'activity', 'note']);
 const TREATMENT_KEYS = new Set(['at', 'kind', 'carbs', 'insulin', 'minutes', 'text']);
 const TEMP_BASAL_KEYS = new Set(['at', 'rate', 'minutes']);
+const EVENT_KINDS = new Set(['profile', 'target', 'loop_off']);
+const EVENT_KEYS = new Set(['at', 'kind', 'name', 'percent', 'minutes', 'low', 'high', 'reason']);
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
 /**
@@ -417,7 +477,8 @@ const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFi
 export function readWindowLists(data: unknown): WindowLists | null {
   if (!data || typeof data !== 'object') return null;
   const d = data as Record<string, unknown>;
-  if (!Array.isArray(d.readings) || !Array.isArray(d.treatments) || !Array.isArray(d.tempBasals)) return null;
+  // migawka sprzed zdarzeń terapii (bez `events`) ⇒ null ⇒ jedno pełne pobranie
+  if (!Array.isArray(d.readings) || !Array.isArray(d.treatments) || !Array.isArray(d.tempBasals) || !Array.isArray(d.events)) return null;
   const readings: Reading[] = [];
   for (const r of d.readings) {
     if (!Array.isArray(r) || r.length !== 3) return null;
@@ -450,7 +511,17 @@ export function readWindowLists(data: unknown): WindowLists | null {
     if (tempBasals.length && o.at < tempBasals.at(-1)!.at) return null;
     tempBasals.push({ at: o.at, rate: o.rate, minutes: o.minutes });
   }
-  return { readings, treatments, tempBasals };
+  const events: TherapyEvent[] = [];
+  for (const x of d.events) {
+    if (!x || typeof x !== 'object' || Array.isArray(x)) return null;
+    const o = x as Record<string, unknown>;
+    if (Object.keys(o).some((k) => !EVENT_KEYS.has(k)) || !finite(o.at) || typeof o.kind !== 'string' || !EVENT_KINDS.has(o.kind)) return null;
+    if ((o.name !== undefined && typeof o.name !== 'string') || (o.reason !== undefined && typeof o.reason !== 'string')) return null;
+    if (['percent', 'minutes', 'low', 'high'].some((k) => o[k] !== undefined && !finite(o[k]))) return null;
+    if (events.length && o.at < events.at(-1)!.at) return null;
+    events.push(therapyEvent(o as unknown as TherapyEvent));
+  }
+  return { readings, treatments, tempBasals, events };
 }
 
 /** odcisk list okna: pobieranie przyrostowe tylko na migawce identycznej z tą, którą ten proces zapisał (niezależny od kolejności kluczy jsonb) */
@@ -459,6 +530,7 @@ export function windowDigest(l: WindowLists): string {
     l.readings,
     l.treatments.map((x) => [x.at, x.kind, x.carbs ?? null, x.insulin ?? null, x.minutes ?? null, x.text ?? null]),
     l.tempBasals.map((x) => [x.at, x.rate, x.minutes]),
+    l.events.map(eventFields),
   ];
   return createHash('sha1').update(JSON.stringify(canonical)).digest('hex');
 }
@@ -502,6 +574,7 @@ function mergeFrom<T extends { at: number }>(prev: T[], fresh: T[], o: { from: n
 }
 export const mergeTreatments: (prev: Treatment[], fresh: Treatment[], o: { from: number }) => Treatment[] = mergeFrom;
 export const mergeTempBasals: (prev: TempBasal[], fresh: TempBasal[], o: { from: number }) => TempBasal[] = mergeFrom;
+export const mergeEvents: (prev: TherapyEvent[], fresh: TherapyEvent[], o: { from: number }) => TherapyEvent[] = mergeFrom;
 
 /**
  * Przycięcie list do okna od `since` dokładnie tak, jak wychodzi z pełnego pobrania: pełne pobiera dokumenty z `date` / `created_at`
@@ -513,6 +586,7 @@ export function trimWindow(l: WindowLists, since: number): WindowLists {
     readings: l.readings.filter(([t]) => t >= since),
     treatments: l.treatments.filter((x) => x.at >= since),
     tempBasals: l.tempBasals.filter((x) => x.at >= since && x.at + x.minutes * 60_000 >= since),
+    events: l.events.filter((x) => x.at >= since),
   };
 }
 
@@ -561,6 +635,9 @@ function containsAll<T>(have: T[], need: T[], key: (x: T) => string): boolean {
 const readingKey = (r: Reading) => JSON.stringify(r);
 const treatmentKey = (x: Treatment) => JSON.stringify([x.at, x.kind, x.carbs ?? null, x.insulin ?? null, x.minutes ?? null, x.text ?? null]);
 const tempBasalKey = (x: TempBasal) => JSON.stringify([x.at, x.rate, x.minutes]);
+/** pola zdarzenia w stałej kolejności (odcisk okna i porównanie przy pobraniu przyrostowym) */
+const eventFields = (x: TherapyEvent) => [x.at, x.kind, x.name ?? null, x.percent ?? null, x.minutes ?? null, x.low ?? null, x.high ?? null, x.reason ?? null];
+const eventKey = (x: TherapyEvent) => JSON.stringify(eventFields(x));
 
 /**
  * Granica w zapytaniu o odczyty: `from − 1`. Nightscout trzyma `date` tak, jak przysłał uploader (także z ułamkiem ms), a time()
@@ -590,22 +667,30 @@ export function incrementReadings(prev: Reading[], raw: unknown, o: { from: numb
   return { ok: true, value };
 }
 
+/** listy okna z treatments: znaczniki wpisów, bazy tymczasowe i zdarzenia terapii */
+export type TreatmentLists = Pick<WindowLists, 'treatments' | 'tempBasals' | 'events'>;
+
 /**
- * Znaczniki wpisów i bazy tymczasowe po pobraniu przyrostowym treatments (`find[created_at][$gte]=from&count=count`) – jak
- * incrementReadings. `readTherapy` false ⇒ bazy tymczasowe puste (jak w pełnym pobraniu).
+ * Znaczniki wpisów, bazy tymczasowe i zdarzenia terapii po pobraniu przyrostowym treatments (`find[created_at][$gte]=from&count=count`)
+ * – jak incrementReadings. `readTherapy` false ⇒ bazy tymczasowe i zdarzenia terapii puste (jak w pełnym pobraniu).
  */
 export function incrementTreatments(
-  prev: Pick<WindowLists, 'treatments' | 'tempBasals'>, raw: unknown, o: { from: number; since: number; count: number; readTherapy: boolean },
-): IncrementResult<Pick<WindowLists, 'treatments' | 'tempBasals'>> {
+  prev: TreatmentLists, raw: unknown, o: { from: number; since: number; count: number; readTherapy: boolean },
+): IncrementResult<TreatmentLists> {
   const problem = rawProblem(raw, o.count, o.from, treatmentTime);
   if (problem) return { ok: false, reason: problem };
   const fresh = buildTreatments(raw);
   const freshTemps = o.readTherapy ? buildTempBasals(raw) : [];
   const prevTemps = o.readTherapy ? prev.tempBasals : [];
+  const freshEvents = o.readTherapy ? buildEvents(raw) : [];
+  const prevEvents = o.readTherapy ? prev.events : [];
   if (!containsAll(fresh, prev.treatments.filter((x) => x.at >= o.from), treatmentKey)) return { ok: false, reason: 'changed' };
   if (!containsAll(freshTemps, prevTemps.filter((x) => x.at >= o.from), tempBasalKey)) return { ok: false, reason: 'changed' };
-  const merged = trimWindow({ readings: [], treatments: mergeTreatments(prev.treatments, fresh, o), tempBasals: mergeTempBasals(prevTemps, freshTemps, o) }, o.since);
-  return { ok: true, value: { treatments: merged.treatments, tempBasals: merged.tempBasals } };
+  if (!containsAll(freshEvents, prevEvents.filter((x) => x.at >= o.from), eventKey)) return { ok: false, reason: 'changed' };
+  const merged = trimWindow({
+    readings: [], treatments: mergeTreatments(prev.treatments, fresh, o), tempBasals: mergeTempBasals(prevTemps, freshTemps, o), events: mergeEvents(prevEvents, freshEvents, o),
+  }, o.since);
+  return { ok: true, value: { treatments: merged.treatments, tempBasals: merged.tempBasals, events: merged.events } };
 }
 
 // ------------------------------------------------------------------------------------------------ zadanie orchestratora
@@ -667,7 +752,7 @@ function planFetch(row: PollRow, nowMs: number, since: number): { base: WindowLi
   if (!base || windowDigest(base) !== mem.digest) return full;
   const fresh = (s: StreamMemory) => !s.dense && nowMs >= s.fullAt && nowMs - s.fullAt < FULL_EVERY_MS;
   // granica wpisów = najnowszy znacznik z migawki albo najnowszy surowy dokument z ostatniej odpowiedzi (rawNewest), co późniejsze
-  const newestTreatment = Math.max(base.treatments.at(-1)?.at ?? -Infinity, base.tempBasals.at(-1)?.at ?? -Infinity, mem.treatments.rawNewest ?? -Infinity);
+  const newestTreatment = Math.max(base.treatments.at(-1)?.at ?? -Infinity, base.tempBasals.at(-1)?.at ?? -Infinity, base.events.at(-1)?.at ?? -Infinity, mem.treatments.rawNewest ?? -Infinity);
   return {
     base,
     // świeżo zamknięta dziura w odczytach: brakujące odczyty sprzed okna patrzenia wstecz zobaczy tylko pełne okno
@@ -773,7 +858,7 @@ async function pollOne(ctx: Ctx, row: PollRow, m: PollMetrics): Promise<void> {
   }
 
   // wpisy i bazy tymczasowe – tak samo
-  let lists: Pick<WindowLists, 'treatments' | 'tempBasals'> | null = null;
+  let lists: TreatmentLists | null = null;
   let treatmentsMem: StreamMemory = mem?.treatments ?? { fullAt: nowMs, dense: false };
   if (plan.base && plan.treatmentsFrom !== null) {
     const inc = incrementTreatments(plan.base, treatments, { from: plan.treatmentsFrom, since: since24, count: INCREMENTAL_TREATMENTS_COUNT, readTherapy: row.read_therapy });
@@ -787,6 +872,7 @@ async function pollOne(ctx: Ctx, row: PollRow, m: PollMetrics): Promise<void> {
     lists = {
       treatments: buildTreatments(raw).filter((x) => x.at >= since24),
       tempBasals: row.read_therapy ? buildTempBasals(raw).filter((x) => x.at + x.minutes * 60_000 >= since24) : [],
+      events: row.read_therapy ? buildEvents(raw).filter((x) => x.at >= since24) : [],
     };
     treatmentsMem = { fullAt: nowMs, dense: Array.isArray(raw) && raw.length >= FULL_TREATMENTS_COUNT, rawNewest: newestDocTime(raw, treatmentTime) };
   }
@@ -824,6 +910,7 @@ async function pollOne(ctx: Ctx, row: PollRow, m: PollMetrics): Promise<void> {
     device: buildDevice(devicestatus, ages, row.data?.device ?? null),
     stats14,
     tempBasals: lists.tempBasals,
+    events: lists.events,
   };
   // archiwum (raporty, dziennik): odczyty nowsze niż ostatni zapisany, wpisy z 24 h; raz na dobę pełne 90 dni wstecz (luki)
   const lastAt = (await ctx.db.query('SELECT max(at) AS at FROM glucose_readings WHERE instance_id=$1', [row.id])).rows[0]?.at as Date | null;
@@ -927,9 +1014,9 @@ export async function applyGlucoseChange(ctx: Ctx, c: GlucoseChange): Promise<'a
       if (!base) return { result: 'full' as const };
       const nowMs = ctx.clock.now().getTime();
       const since = nowMs - DAY;
-      let { readings, treatments, tempBasals } = base;
+      let { readings, treatments, tempBasals, events } = base;
       let { loop, device } = row.data;
-      const fresh: WindowLists = { readings: [], treatments: [], tempBasals: [] };
+      const fresh: WindowLists = { readings: [], treatments: [], tempBasals: [], events: [] };
       if (c.collection === 'entries') {
         fresh.readings = buildReadings([doc]);
         // jak pełne okno: najwyżej FULL_ENTRIES_COUNT najnowszych odczytów (strumień „gęsty”, np. CGM co minutę)
@@ -939,6 +1026,8 @@ export async function applyGlucoseChange(ctx: Ctx, c: GlucoseChange): Promise<'a
         fresh.tempBasals = row.read_therapy ? buildTempBasals([doc]) : [];
         treatments = addMissing(treatments, fresh.treatments, treatmentKey);
         tempBasals = addMissing(tempBasals, fresh.tempBasals, tempBasalKey);
+        fresh.events = row.read_therapy ? buildEvents([doc]) : [];
+        events = addMissing(events, fresh.events, eventKey);
       } else {
         const at = time(doc.created_at);
         if (at === null || (loop && at < loop.at)) return { result: 'skipped' as const };
@@ -951,8 +1040,8 @@ export async function applyGlucoseChange(ctx: Ctx, c: GlucoseChange): Promise<'a
           pumpReservoir: d.pumpReservoir ?? device?.pumpReservoir ?? null,
         };
       }
-      const lists = trimWindow({ readings, treatments, tempBasals }, since);
-      const data: GlucoseSnapshot = { ...row.data, readings: lists.readings, treatments: lists.treatments, loop: loop ?? null, device, tempBasals: lists.tempBasals };
+      const lists = trimWindow({ readings, treatments, tempBasals, events }, since);
+      const data: GlucoseSnapshot = { ...row.data, readings: lists.readings, treatments: lists.treatments, loop: loop ?? null, device, tempBasals: lists.tempBasals, events: lists.events };
       const now = new Date(nowMs);
       await tx.query('UPDATE glucose_snapshots SET data=$2, fetched_at=$3, updated_at=$3 WHERE instance_id=$1', [c.instanceId, jsonbText(data), now]);
       // pętla widziana w devicestatus: blokuje zapis węglowodanów i insuliny jako wartości do Nightscouta (jak w pollOne)
@@ -1069,6 +1158,8 @@ export async function getGlucoseView(ctx: Ctx, accountId: string) {
         stats14: data?.stats14 ?? null,
         alerts14: alerts14.get(r.instance_id as string) ?? { delivered: 0, acknowledged: 0 },
         basal: basalView(r.read_therapy, r.profile as TherapyProfile | null, data?.tempBasals ?? [], r.settings?.timezone),
+        /** zmiany profilu, cele tymczasowe, pętla wyłączona (24 h); puste, gdy osoba wyłączyła pobieranie terapii */
+        events: r.read_therapy ? (data?.events ?? []) : [],
       };
     }),
   };
