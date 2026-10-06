@@ -10,6 +10,7 @@ import { PricingSection } from '@/features/pricing/PricingSection';
 import { trialDaysOf, useCachedPlans } from '@/features/pricing/plansCache';
 import { useWizard } from '@/features/wizard/WizardContext';
 import { formatNumber } from '@/lib/format';
+import { trackEvent } from '@/lib/analytics';
 import { tl } from '@/lib/i18nHelpers';
 import { loadWizard, prefetchWhenIdle } from '@/lib/prefetch';
 import { cn } from '@/lib/utils';
@@ -271,7 +272,10 @@ export function Landing() {
   const ctaPrimary = (extra?: string) => (
     <Link
       to={ctaTo}
-      onClick={() => update({ plan: 'trial' })}
+      onClick={() => {
+        update({ plan: 'trial' });
+        trackEvent('cta_click', { place: 'hero' });
+      }}
       className={cn(buttonVariants({ size: 'lg' }), 'group h-[54px] rounded-lg px-6 text-base no-underline shadow-[0_10px_26px_-10px_var(--primary)]', extra)}
     >
       {full ? t('cta_waitlist') : t('l2_cta_trial')}
@@ -539,7 +543,10 @@ export function Landing() {
           </div>
           <Link
             to={ctaTo}
-            onClick={() => update({ plan: 'trial' })}
+            onClick={() => {
+              update({ plan: 'trial' });
+              trackEvent('cta_click', { place: 'bottom' });
+            }}
             className="group inline-flex h-14 items-center gap-2 whitespace-nowrap rounded-lg bg-white px-7 text-base font-extrabold text-[#0a5a4f] no-underline hover:bg-[#F6F4EF] hover:text-[#0a5a4f]"
           >
             {full ? t('cta_waitlist') : t('l2_cta_trial')}

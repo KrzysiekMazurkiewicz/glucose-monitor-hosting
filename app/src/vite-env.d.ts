@@ -28,6 +28,8 @@ interface ImportMetaEnv {
   readonly VITE_CSRF_HEADER?: string;
   readonly VITE_CONFIRM_TIMEOUT_MS?: string;
   readonly VITE_MOCK_CONFIRM_MS?: string;
+  /** Umami website id (UUID); unset = no statistics */
+  readonly VITE_UMAMI_WEBSITE_ID?: string;
 }
 
 interface ImportMeta {
