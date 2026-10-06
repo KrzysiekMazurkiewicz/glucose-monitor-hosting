@@ -596,30 +596,52 @@ describe('drill: --if-due (harmonogram bez ludzi)', () => {
   });
 });
 
-describe('drill: ping healthchecks (martwy przełącznik) tylko po OK i poza argv', () => {
+describe('drill: ping healthchecks (martwy przełącznik) poza argv', () => {
   const pingFile = (L: DrillLayout) => writeFileSync(join(L.secrets, 'hc.drill.url'), `${DRILL_HC_URL}\n`, { mode: 0o600 });
 
-  it('po OK jeden ping z pliku konfiguracyjnego curl (-K, tryb 600): adres nie trafia do argv, env, logu ani manifestu', () => {
+  it('po OK ping start i sukces z pliku konfiguracyjnego curl (-K, tryb 600): adres nie trafia do argv, env, logu ani manifestu', () => {
     const L = drillLayout();
     pingFile(L);
     const res = runDrill(L);
     expectDrill(L, res, 'ok', null);
-    expect(stubFile(L, 'curl.calls')).toBe('called\n');
-    expect(stubFile(L, 'curl.k')).toBe('K\n');
+    expect(stubFile(L, 'curl.calls')).toBe('called\ncalled\n');
+    expect(stubFile(L, 'curl.k')).toBe('K\nK\n');
     expect(stubFile(L, 'curl.cfg-mode')?.trim()).toBe('600');
     expect(stubFile(L, 'curl.cfg-has-url')?.trim()).toBe('1');
-    expect(stubFile(L, 'curl.url-sha')?.trim()).toBe(sha256(`${DRILL_HC_URL}\n`));
+    expect(stubFile(L, 'curl.url-sha')?.trim().split('\n')).toEqual([
+      sha256(`${DRILL_HC_URL}/start\n`),
+      sha256(`${DRILL_HC_URL}\n`),
+    ]);
     expect(`${out(res)}\n${stubLog(L)}\n${leftovers(L)}`).not.toContain(CANARY);
   });
 
-  it.each([
-    ['failed', { STUB_FAIL: 'pw' }],
-    ['inconclusive', { STUB_FAIL: 'auth' }],
-  ])('po wyniku %s nie ma pingu (brak sygnału = alarm martwego przełącznika)', (_o, extra) => {
+  it('po wyniku failed ping start i fail; adres nie trafia do stdout, logu ani manifestu', () => {
     const L = drillLayout();
     pingFile(L);
-    expect(runDrill(L, [], extra).status).not.toBe(0);
-    expect(stubFile(L, 'curl.calls')).toBeNull();
+    const res = runDrill(L, [], { STUB_FAIL: 'pw' });
+    expect(res.status, out(res)).not.toBe(0);
+    expect(res.stdout).toContain('RESULT outcome=failed');
+    expect(stubFile(L, 'curl.calls')).toBe('called\ncalled\n');
+    expect(stubFile(L, 'curl.url-sha')?.trim().split('\n')).toEqual([
+      sha256(`${DRILL_HC_URL}/start\n`),
+      sha256(`${DRILL_HC_URL}/fail\n`),
+    ]);
+    const manifest = readFileSync(join(L.ctl, 'state', 'manifest.json'), 'utf8');
+    expect(`${out(res)}\n${stubLog(L)}\n${manifest}`).not.toContain(DRILL_HC_URL);
+    expect(`${out(res)}\n${stubLog(L)}\n${manifest}`).not.toContain('hc.example.test');
+    expect(`${out(res)}\n${stubLog(L)}\n${manifest}`).not.toContain(CANARY);
+  });
+
+  it('po wyniku inconclusive tylko ping start (bramka przeszła, bez /fail)', () => {
+    const L = drillLayout();
+    pingFile(L);
+    const res = runDrill(L, [], { STUB_FAIL: 'auth' });
+    expect(res.status, out(res)).not.toBe(0);
+    expect(res.stdout).toContain('RESULT outcome=inconclusive');
+    expect(stubFile(L, 'curl.calls')).toBe('called\n');
+    expect(stubFile(L, 'curl.url-sha')?.trim()).toBe(sha256(`${DRILL_HC_URL}/start\n`));
+    expect(`${out(res)}\n${stubLog(L)}`).not.toContain(CANARY);
+    expect(`${out(res)}\n${stubLog(L)}`).not.toContain('hc.example.test');
   });
 
   it('bez pliku hc.drill.url drill działa i nie pinguje', () => {

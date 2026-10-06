@@ -11,7 +11,7 @@ Panel pokazuje „Gotowe do odtworzenia” dopiero po udanym drillu, który czyt
 3. Konfigurację i vault bez plików APK, oraz obecność katalogu stosu w migawce.
 4. Odszyfrowanie próbek sekretów (TOTP adminów, hasło Mongo i sekret API wybranej instancji) kluczem `ENCRYPTION_KEY` z **odtworzonego** `.env` (`scripts/drill-verify.mjs`, tylko `node:crypto`; klucz nie trafia do argv, logu ani manifestu).
 
-Wynik trafia do manifestu (`state/manifest.json`): wpis w `drills[]` (każda próba, do 14), a przy wyniku rozstrzygającym także `last_restore_test` i `components.restore_test`. Ping do healthchecks idzie wyłącznie po `ok` (`secrets/hc.drill.url`, kontrola 7 dni + 1 dzień tolerancji).
+Wynik trafia do manifestu (`state/manifest.json`): wpis w `drills[]` (każda próba, do 14), a przy wyniku rozstrzygającym także `last_restore_test` i `components.restore_test`. Ping do healthchecks: `/start` po przejściu bramki piaskownicy, ping sukcesu przy wyniku `ok`, `/fail` przy wyniku `failed`; `inconclusive` nie wysyła `/fail` (`secrets/hc.drill.url`, kontrola 7 dni + 1 dzień tolerancji).
 
 ### Wyniki
 

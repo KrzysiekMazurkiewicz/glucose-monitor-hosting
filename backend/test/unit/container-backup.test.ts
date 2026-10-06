@@ -24,6 +24,7 @@ import {
   layout,
   linkBins,
   run,
+  sourceCommon,
   stubLog,
   treeText,
   writeExec,
@@ -836,6 +837,222 @@ printf 200
       expect(payload.text).toContain('To nie jest test odtworzenia');
       expect(payload.text).not.toContain('Test odtworzenia zakończył się błędem');
       assertNoSecrets(`${out}\n${payload.text}`, 'alarm kontroli integralności');
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('requests.sh nie kasuje last.err nocnej kopii', () => {
+  const NIGHT = 'nocny blad: no space left on device marker';
+
+  it('pusta kolejka zleceń zostawia wpisany błąd w last.err', () => {
+    const L = layout();
+    try {
+      const lastErr = join(L.ctl, 'private', 'last.err');
+      writeFileSync(lastErr, `${NIGHT}\n`);
+      const res = run(L, 'requests.sh');
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(readFileSync(lastErr, 'utf8')).toContain(NIGHT);
+      assertNoSecrets(`${res.stdout}\n${res.stderr}`, 'requests bez zleceń');
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('usunięcie starszej migawki zostawia wpisany błąd nocny w last.err', () => {
+    const L = layout();
+    try {
+      const lastErr = join(L.ctl, 'private', 'last.err');
+      const older = SNAP_B;
+      const newer = SNAP_A;
+      writeFileSync(join(L.stubState, 'snap-a.json'), JSON.stringify([
+        { id: newer, short_id: newer.slice(0, 8), time: '2026-10-04T01:00:00.123456789+00:00', tags: ['daily'], summary: { total_bytes_processed: 10 } },
+        { id: older, short_id: older.slice(0, 8), time: '2026-10-03T01:00:00.123456789+00:00', tags: ['daily'], summary: { total_bytes_processed: 11 } },
+      ]));
+      writeFileSync(lastErr, `${NIGHT}\n`);
+      writeFileSync(join(L.ctl, 'requests', `delete-${older.slice(0, 8)}.json`), '{}\n');
+      const res = run(L, 'requests.sh');
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(readFileSync(lastErr, 'utf8')).toContain(NIGHT);
+      assertNoSecrets(`${res.stdout}\n${res.stderr}`, 'requests delete');
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('send_alarm: MAIL_FROM ze staging, z .env.testmode i z secrets/mail.from', () => {
+  const FROM_STAGING = 'backup@example.test';
+  const FROM_TESTMODE = 'from-testmode@example.test';
+  const FROM_FILE = 'from-file@example.test';
+  const PLANTED = [FROM_STAGING, FROM_TESTMODE, FROM_FILE];
+  const stagingPath = (L: Layout) => join(L.src, 'backend/deploy/staging/.env.staging');
+  const testmodePath = (L: Layout) => join(L.src, 'backend/deploy/staging/.env.testmode');
+  const mailFromPath = (L: Layout) => join(L.secrets, 'mail.from');
+  const alarm = (L: Layout, extra: Record<string, string> = {}) =>
+    sourceCommon(L, 'send_alarm probe subj body; echo rc=$?', extra);
+
+  const writeAlert = (L: Layout, to: boolean, key: boolean) => {
+    const alert = join(L.secrets, 'alert.to');
+    const resend = join(L.secrets, 'resend.key');
+    if (to) writeFileSync(alert, 'ops@example.test\n', { mode: 0o600 });
+    else rmSync(alert, { force: true });
+    if (key) writeFileSync(resend, 're_test_not_a_secret\n', { mode: 0o600 });
+    else rmSync(resend, { force: true });
+  };
+
+  const missingLine = (stdout: string) => {
+    const lines = stdout.split('\n').filter((l) => l.includes('ALARM[probe] bez wysyłki:'));
+    expect(lines, stdout).toHaveLength(1);
+    return lines[0] ?? '';
+  };
+
+  const noPlanted = (stdout: string, stderr: string) => {
+    for (const addr of PLANTED) {
+      expect(stdout, addr).not.toContain(addr);
+      expect(stderr, addr).not.toContain(addr);
+    }
+  };
+
+  const noCurl = (L: Layout) => {
+    expect(existsSync(join(L.stubState, 'curl.calls'))).toBe(false);
+  };
+
+  it('czyta MAIL_FROM z .env.staging, gdy .env.testmode nie ma tej linii (dry-run)', () => {
+    const L = layout();
+    try {
+      expect(readFileSync(testmodePath(L), 'utf8')).not.toContain('MAIL_FROM=');
+      expect(readFileSync(stagingPath(L), 'utf8')).toContain(`MAIL_FROM=${FROM_STAGING}`);
+      writeAlert(L, true, true);
+      const res = alarm(L, { ALARM_DRY_RUN: '1' });
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(res.stdout).toContain('rc=0');
+      expect(res.stdout).toContain('ALARM[probe] dry-run');
+      noPlanted(res.stdout, res.stderr);
+      noCurl(L);
+      assertNoSecrets(`${res.stdout}\n${res.stderr}\n${stubLog(L)}`, 'dry-run staging');
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('QNAP: samo MAIL_FROM w .env.testmode wygrywa i nie pojawia się w stdout ani stderr', () => {
+    const L = layout();
+    try {
+      writeFileSync(stagingPath(L), ENV_STAGING_OK.replace(/^MAIL_FROM=.*\n/m, '# MAIL_FROM is set in .env.testmode\n'));
+      expect(readFileSync(stagingPath(L), 'utf8')).not.toContain('MAIL_FROM=');
+      writeFileSync(testmodePath(L), `TESTMODE=1\nMAIL_FROM=${FROM_TESTMODE}\n`);
+      writeAlert(L, true, true);
+      const res = alarm(L);
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(stubLog(L)).toContain(FROM_TESTMODE);
+      expect(stubLog(L)).not.toContain(FROM_STAGING);
+      expect(`${res.stdout}\n${res.stderr}`).not.toContain(FROM_TESTMODE);
+      noPlanted(res.stdout, res.stderr);
+      assertNoSecrets(`${res.stdout}\n${res.stderr}\n${stubLog(L)}`, 'from testmode');
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('gdy oba pliki env mają MAIL_FROM, wygrywa późniejszy (.env.testmode)', () => {
+    const L = layout();
+    try {
+      expect(readFileSync(stagingPath(L), 'utf8')).toContain(`MAIL_FROM=${FROM_STAGING}`);
+      writeFileSync(testmodePath(L), `TESTMODE=1\nMAIL_FROM=${FROM_TESTMODE}\n`);
+      writeAlert(L, true, true);
+      const res = alarm(L);
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(stubLog(L)).toContain(FROM_TESTMODE);
+      expect(stubLog(L)).not.toContain(FROM_STAGING);
+      noPlanted(res.stdout, res.stderr);
+      assertNoSecrets(`${res.stdout}\n${res.stderr}\n${stubLog(L)}`, 'later env file');
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('secrets/mail.from wygrywa, gdy ma adres; pusty plik nie zasłania .env.testmode', () => {
+    const L = layout();
+    try {
+      expect(readFileSync(stagingPath(L), 'utf8')).toContain(`MAIL_FROM=${FROM_STAGING}`);
+      writeFileSync(testmodePath(L), `TESTMODE=1\nMAIL_FROM=${FROM_TESTMODE}\n`);
+      writeFileSync(mailFromPath(L), `${FROM_FILE}\n`, { mode: 0o600 });
+      writeAlert(L, true, true);
+      const won = alarm(L);
+      expect(won.status, `${won.stdout}\n${won.stderr}`).toBe(0);
+      expect(stubLog(L)).toContain(FROM_FILE);
+      expect(stubLog(L)).not.toContain(FROM_STAGING);
+      expect(stubLog(L)).not.toContain(FROM_TESTMODE);
+      noPlanted(won.stdout, won.stderr);
+
+      writeFileSync(join(L.stubState, 'log'), '');
+      rmSync(join(L.ctl, 'state', 'alarm-probe.ts'), { force: true });
+      writeFileSync(mailFromPath(L), '', { mode: 0o600 });
+      const empty = alarm(L);
+      expect(empty.status, `${empty.stdout}\n${empty.stderr}`).toBe(0);
+      expect(stubLog(L)).toContain(FROM_TESTMODE);
+      expect(stubLog(L)).not.toContain(FROM_FILE);
+      expect(stubLog(L)).not.toContain(FROM_STAGING);
+      noPlanted(empty.stdout, empty.stderr);
+      assertNoSecrets(`${won.stdout}\n${won.stderr}\n${empty.stdout}\n${empty.stderr}\n${stubLog(L)}`, 'mail.from');
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('w logu braku wymienia tylko brakujące składniki i nie woła curl', () => {
+    const L = layout();
+    try {
+      const stagingWithout = ENV_STAGING_OK.replace(/^MAIL_FROM=.*\n/m, '');
+      const cases: { name: string; to: boolean; key: boolean; mail: boolean; line: string; absent: string[] }[] = [
+        {
+          name: 'niczego',
+          to: false, key: false, mail: false,
+          line: 'ALARM[probe] bez wysyłki: brak alert.to, resend.key, MAIL_FROM',
+          absent: [],
+        },
+        {
+          name: 'tylko alert.to',
+          to: false, key: true, mail: true,
+          line: 'ALARM[probe] bez wysyłki: brak alert.to',
+          absent: ['resend.key', 'MAIL_FROM'],
+        },
+        {
+          name: 'tylko resend.key',
+          to: true, key: false, mail: true,
+          line: 'ALARM[probe] bez wysyłki: brak resend.key',
+          absent: ['alert.to', 'MAIL_FROM'],
+        },
+        {
+          name: 'tylko MAIL_FROM',
+          to: true, key: true, mail: false,
+          line: 'ALARM[probe] bez wysyłki: brak MAIL_FROM',
+          absent: ['alert.to', 'resend.key'],
+        },
+        {
+          name: 'alert.to i MAIL_FROM',
+          to: false, key: true, mail: false,
+          line: 'ALARM[probe] bez wysyłki: brak alert.to, MAIL_FROM',
+          absent: ['resend.key'],
+        },
+      ];
+      for (const c of cases) {
+        writeFileSync(stagingPath(L), c.mail ? ENV_STAGING_OK : stagingWithout);
+        writeFileSync(testmodePath(L), 'TESTMODE=1\n');
+        rmSync(mailFromPath(L), { force: true });
+        rmSync(join(L.stubState, 'curl.calls'), { force: true });
+        writeAlert(L, c.to, c.key);
+        const res = alarm(L);
+        const line = missingLine(res.stdout);
+        expect(line, c.name).toMatch(new RegExp(`${c.line.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`));
+        for (const word of c.absent) expect(line, `${c.name}: ${word}`).not.toContain(word);
+        expect(res.stdout, c.name).toContain('rc=1');
+        noPlanted(res.stdout, res.stderr);
+        noCurl(L);
+        assertNoSecrets(`${res.stdout}\n${res.stderr}`, c.name);
+      }
     } finally {
       rmSync(L.root, { recursive: true, force: true });
     }

@@ -76,7 +76,7 @@ Hasła baz nie są w `pg.env` ani w `mongo.env`. Te dwa pliki to parametry poł�
 | `mongo.env` | `mongo.env.example` | `MONGO_HOST=mongo` i reszta bez hasła. |
 | `rclone.conf` | `rclone.conf.example` | remote `gdrive` (Google Drive; instrukcja: [`../../../docs/OFFSITE-GOOGLE-DRIVE.md`](../../../docs/OFFSITE-GOOGLE-DRIVE.md)). Bez tego pliku kopia poza urządzeniem jest wyłączona (`offsite` = `disabled`, `storage.offsite` = `not_configured`); kopia na dysk i tak powstaje. |
 | `offsite.env` | `offsite.env.example` | opcjonalne ustawienia kopii poza urządzeniem BEZ sekretów (rodzaj, etykieta, retencja B, limit wysyłania, limit czasu). Czytany przez `sed`, nigdy nie `source`. Plik wygrywa ze zmienną środowiska o tej samej nazwie. |
-| `hc.copy.url`, `hc.drill.url` | `hc.copy.url.example`, `hc.drill.url.example` | opcjonalny adres pingu (healthchecks.io): po udanej kopii poza urządzeniem (okres 24 h + 2 h) i po udanym teście odtworzenia (7 dni + 1 dzień). Adres to sekret: trafia tylko do pliku konfiguracyjnego `curl -K` (0600, kasowanego od razu), nigdy do argv, logu ani manifestu. Brak pliku = brak pingu. Starsze nazwy `healthchecks.daily.url` (kopia) i `healthchecks.restore.url` (drill) są czytane, gdy nowej nazwy nie ma albo plik nie ma linii z adresem; przy obu wygrywa `hc.*.url`. Nic nie trzeba przemianowywać w `secrets/`. |
+| `hc.copy.url`, `hc.drill.url` | `hc.copy.url.example`, `hc.drill.url.example` | opcjonalny adres pingu (healthchecks.io): po udanej kopii poza urządzeniem (okres 24 h + 2 h) i po udanym teście odtworzenia (7 dni + 1 dzień). Te same kontrole dostają też `/start`, gdy to zadanie się zaczyna, i `/fail`, gdy się nie uda (wyłączona kopia poza urządzeniem oraz wynik drilla `inconclusive` nie wysyłają `/fail`). Adres to sekret: trafia tylko do pliku konfiguracyjnego `curl -K` (0600, kasowanego od razu), nigdy do argv, logu ani manifestu. Brak pliku = brak pingu. Starsze nazwy `healthchecks.daily.url` (kopia) i `healthchecks.restore.url` (drill) są czytane, gdy nowej nazwy nie ma albo plik nie ma linii z adresem; przy obu wygrywa `hc.*.url`. Nic nie trzeba przemianowywać w `secrets/`. |
 | `alert.to`, `resend.key` | — | opcjonalny mail z kontenera. Brak plików = alarm tylko w `alarms` manifestu i w panelu (`BACKUP_ALERT_EMAIL`). |
 
 `pg_dump` i `mongodump` łączą się po sieci compose (`postgres` / `mongo` na `glucohost-staging-back`). Hasło nie wchodzi do argumentów tych programów: Postgres przez `PGPASSFILE`, Mongo przez plik konfiguracyjny pisany z `mongo.pass`.
@@ -110,7 +110,7 @@ Skrypt `scripts/offsite.sh` (biblioteka dla `backup.sh` i polecenia `sync`, `pru
 
 - **Kopiowane jest wszystko, czego B jeszcze nie ma**: zwykły `restic copy` migawek z A, których `id` nie ma w B ani jako `id`, ani jako `original`. Retencja B (`KEEP_B_*`, domyślnie 30 dziennych i 12 miesięcznych, bez tygodniowych; można ją zmienić w `secrets/offsite.env`) jest SZERSZA niż dysku (7/4/6), więc `forget` na B nigdy nie kasuje migawki, którą dysk jeszcze trzyma, i nic nie jest wysyłane dwa razy. Każda migawka A ma w manifeście `targets.offsite`: `ok`, `missing` albo `error`.
 - **Retencja B węższa niż A** (mniej dziennych niż A, mniej miesięcznych niż A, albo dzienne i tygodniowe B nie sięgają tak daleko wstecz jak tygodniowe A: przy domyślnym A `KEEP_B_DAILY` poniżej 28 bez tygodniowych) nie jest błędem. Przy każdym kopiowaniu (nocnym, ręcznym i godzinnym dosyłaniu) kontener zapisuje wtedy w logu jedną linię `WARNING offsite: the off-site retention (KEEP_B_*) is narrower than the local one ...`. Powód: `copy` wysyłałby ponownie migawki, które `forget` na B zdążył usunąć (ruch, kosz Drive liczony do kwoty). Ostrzeżenie nie zmienia statusu kopii.
-- **Sukces** to `copy`, po którym B ma najnowszą migawkę A. Dopiero wtedy `components.offsite` = `ok` i `last_ok_utc` = teraz, i dopiero wtedy ping `hc.copy.url`. Błąd samego `forget` albo `prune` na B nie cofa `last_ok_utc` (jest tylko `offsite.retention` = `error`).
+- **Sukces** to `copy`, po którym B ma najnowszą migawkę A. Dopiero wtedy `components.offsite` = `ok` i `last_ok_utc` = teraz. Ping `hc.copy.url`: `/start` przed kopiowaniem, `/fail` gdy kopiowanie się nie uda, a ping sukcesu zostaje tylko wtedy, gdy migawka naprawdę poszła (`OFFSITE_COPIED`). Błąd samego `forget` albo `prune` na B nie cofa `last_ok_utc` (jest tylko `offsite.retention` = `error`).
 - **Błąd** nie psuje kopii lokalnej: przebieg kończy się `partial`, `components.offsite` = `error` (z poprzednim `last_ok_utc`), a `offsite.failure_class` mówi dlaczego: `auth_expired` (token wygasł albo cofnięto dostęp: instrukcja odnowienia w `backend/docs/OFFSITE-GOOGLE-DRIVE.md`), `quota_exceeded`, `rate_limited`, `network`, `timeout`, `repo_password`, `repo_missing` (B istniało i zniknęło: kontener niczego nie zakłada ani nie wysyła, patrz niżej), `unsupported_kind`, `unknown`. Klasa pochodzi z dopasowania wzorców w logu narzędzia; sam tekst błędu nigdy nie trafia do manifestu. Dosyłanie ponawia się co godzinę.
 - `OFFSITE_KIND`: `rclone` (domyślnie, z prefiksu `REPO_B`) albo `s3`. `s3` jest rozpoznawany, ale jeszcze nieobsługiwany: `components.offsite` = `error`, klasa `unsupported_kind`, żadne wywołanie restica na B.
 - **Kwota** z `rclone about --json`: `quota_total_bytes` = `total`, `quota_used_bytes` = `total - free` (z koszem i innymi usługami konta; brak `total` = `null`, bez alarmu). Rozmiar repozytorium (`repo_bytes`, bajty) po pierwszym udanym `copy` i co niedzielę.
@@ -155,6 +155,55 @@ docker compose up -d --build
 ```
 
 Sieć `glucohost-staging-back` musi już istnieć (compose stagingu). Kontener dostaje drugą sieć z wyjściem na internet, bo rclone i opcjonalny Resend nie przejdą przez sieć `internal`.
+
+## Przejście z ręcznego eksportu backup-ctl
+
+Na hoście stagingu (QNAP) działa kontener `glucohost-backup` z obrazu `glucohost-backup:restic-0.19.1` zbudowanego z ręcznego eksportu poza repozytorium. Katalog eksportu nazywa się `backup-ctl`; są w nim skrypty `backup.sh`, `restore-test.sh`, `requests.sh`, `common.sh`, `alarm.sh`, a `/tmp` to tmpfs 64 MB. W repozytorium ten kontener jest w `backend/ops/backup/container`. Poniżej jest przejście tego hosta na obraz budowany stąd.
+
+Ręczny eksport nie jest aktualizowany przez git. Zastępuje go obraz z tego katalogu. Sekrety zostają na hoście w `$BACKUP_HOST_DIR/secrets` (`chmod 600`). Nic z tego katalogu nie trafia do commita.
+
+| plik na hoście | jak czyta obraz z repo | uwaga |
+|---|---|---|
+| `healthchecks.daily.url` | nadal czytany jako zapas adresu pingu kopii, gdy nie ma `hc.copy.url` (albo `hc.copy.url` ma same komentarze) | Można skopiować treść do `hc.copy.url`; nie trzeba przemianowywać. |
+| `healthchecks.restore.url` | zapas dla drilla, gdy nie ma `hc.drill.url` | Docelowa nazwa: `hc.drill.url`. |
+| `hc.copy.url`, `hc.drill.url` | właściwe nazwy | Ping: `/start` na początku kopiowania poza urządzeniem albo drilla, sam adres po sukcesie, `/fail` po porażce. Adres nie trafia do logu. |
+| `alert.to` | jedna linia, adres odbiorcy alarmu | Bez pliku mail nie wyjdzie. |
+| `resend.key` | jedna linia, klucz API Resend | Bez pliku mail nie wyjdzie. |
+| `mail.from` | opcjonalny; jedna linia, nadawca | Gdy plik jest niepusty, wygrywa z `MAIL_FROM` ze środowiska. |
+| `rclone.conf` | bez zmian nazwy; remote `gdrive` | Bez tego pliku kopia poza urządzeniem jest wyłączona, kopia na dysk i tak powstaje. |
+| `restic.pass` | bez zmian | Nie ma wzoru w repo. |
+
+`MAIL_FROM` kontener czyta tak jak compose test-mode (`env_file: [.env.staging, .env.testmode]`, późniejszy wygrywa), ze ścieżek w kontenerze `/src/gh/backend/deploy/staging/.env.staging` i `.env.testmode` (na hoście to `$STAGING_DIR/backend/deploy/staging/...`). Potem opcjonalny `secrets/mail.from`, jeśli plik jest niepusty. Na QNAP-ie `MAIL_FROM` często jest tylko w `.env.testmode`. Log alarmu wymienia z nazwy dokładnie to, czego brakuje (`alert.to`, `resend.key`, `MAIL_FROM`), bez wartości.
+
+Z katalogu `backend/ops/backup/container`, przy zmiennych, które ten README już opisuje (`BACKUP_HOST_DIR`, `BACKUP_DISK_DIR`, `STAGING_DIR`, `VAULT_DIR`):
+
+```sh
+cd backend/ops/backup/container
+docker compose build
+docker compose up -d
+```
+
+Obraz nazywa się `glucohost-backup:restic-0.19.1` (jak w `docker-compose.yml`). Stary kontener z ręcznego eksportu trzeba zatrzymać przed `up`, jeśli zajmuje tę samą nazwę `glucohost-backup` (`docker stop glucohost-backup && docker rm glucohost-backup`). Tylko gdy operator świadomie wymienia obraz. Nie kasować wolumenów ani `$BACKUP_HOST_DIR`.
+
+Po wdrożeniu:
+
+- Ręczny przebieg kopii: `docker exec glucohost-backup /app/backup.sh manual`. W healthchecks.io check kopii powinien dostać ping `/start`, a po udanym kopiowaniu poza urządzeniem ping sukcesu. Gdy nic nie trzeba było kopiować, pingu sukcesu nie ma — to nie jest awaria.
+- Suchy przebieg alarmu, bez wysyłania maila i bez treści sekretów: `docker exec -e ALARM_DRY_RUN=1 glucohost-backup bash -lc '. /app/common.sh; send_alarm probe "[test]" "probe"'`. W logu ma być albo `dry-run`, albo linia `brak` z nazwą brakującego pliku, nigdy z adresem ani kluczem. Ten sam suchy przebieg przez skrypt alarmu: `docker exec -e ALARM_DRY_RUN=1 glucohost-backup /app/alarm.sh`. Gdy pliki są kompletne i operator chce realny mail, jednorazowo `docker exec glucohost-backup bash -lc 'ALARM_THROTTLE_S=0 /app/alarm.sh'`, tylko jeśli znacznik dysku albo wiek kopii naprawdę wywoła alarm.
+
+Czego brakuje na hoście, bez wypisywania wartości:
+
+```sh
+test -s "$BACKUP_HOST_DIR/secrets/alert.to" && echo 'alert.to: jest' || echo 'alert.to: brak'
+test -s "$BACKUP_HOST_DIR/secrets/resend.key" && echo 'resend.key: jest' || echo 'resend.key: brak'
+test -s "$BACKUP_HOST_DIR/secrets/mail.from" && echo 'mail.from: jest' || echo 'mail.from: brak (opcjonalny)'
+test -s "$BACKUP_HOST_DIR/secrets/rclone.conf" && echo 'rclone.conf: jest' || echo 'rclone.conf: brak'
+test -s "$BACKUP_HOST_DIR/secrets/hc.copy.url" && echo 'hc.copy.url: jest' || echo 'hc.copy.url: brak (zostaje healthchecks.daily.url)'
+test -s "$BACKUP_HOST_DIR/secrets/healthchecks.daily.url" && echo 'healthchecks.daily.url: jest' || echo 'healthchecks.daily.url: brak'
+grep -c '^MAIL_FROM=' "$STAGING_DIR/backend/deploy/staging/.env.staging" || true
+grep -c '^MAIL_FROM=' "$STAGING_DIR/backend/deploy/staging/.env.testmode" || true
+```
+
+`grep -c` wypisuje liczbę linii, nie wartość: zero albo błąd braku pliku znaczy, że w tym pliku nie ma klucza, a późniejszy plik (`.env.testmode`) wygrywa, gdy licznik jest większy od zera; `test -s` mówi tylko, czy plik istnieje i nie jest pusty.
 
 ## Odtworzenie
 

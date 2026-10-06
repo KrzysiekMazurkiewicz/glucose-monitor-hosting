@@ -97,6 +97,7 @@ offsite_fail() { # class
   log "offsite: failed (class=$cls)"
   component_set offsite error "$(offsite_class_detail "$cls")" || log "offsite: component not written"
   offsite_obj_merge "$(offsite_base_patch | jq -c --arg c "$cls" '. + {failure_class: $c}')" || true
+  hc_ping copy fail
   return 1
 }
 
@@ -163,7 +164,7 @@ offsite_quota_probe() {
   OFFSITE_Q_TRASHED=null
   remote=$(offsite_remote)
   [ -n "$remote" ] || return 1
-  j=$(timeout -k 10 120 rclone about "$remote": --json 2>>"$PRIVATE/last.err") || return 1
+  j=$(env "TMPDIR=$PRIVATE/tmp" timeout -k 10 120 rclone about "$remote": --json 2>>"$PRIVATE/last.err") || return 1
   line=$(jq -r '[(.total // null), (if (.total != null and .free != null) then (.total - .free) else null end), (.trashed // null)] | map(tostring) | join(" ")' <<<"$j" 2>/dev/null) || return 1
   read -r total used trashed <<<"$line"
   case "$total" in ''|*[!0-9]*) total=null ;; esac
@@ -297,6 +298,7 @@ offsite_sync() { # mode
   fi
   rb unlock >/dev/null 2>&1 || true   # restic removes only stale locks (left by a copy that was killed mid-way)
   : >"$PRIVATE/last.err"
+  hc_ping copy start
   rb_timed "$limit" copy --from-repo "$REPO_A" --from-password-file "$RESTIC_PASSWORD_FILE" "${missing[@]}" >>"$PRIVATE/last.err" 2>&1
   rc=$?
   if [ "$rc" -ne 0 ]; then

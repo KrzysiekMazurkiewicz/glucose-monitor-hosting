@@ -115,7 +115,7 @@ exec ${REAL_TIMEOUT} -s INT -k 2 2 "$@"
 `);
 
 describe('a good night', () => {
-  it('leaves a manifest the API accepts: the off-device copy is ok, one ping, nothing on the attention list', async () => {
+  it('leaves a manifest the API accepts: the off-device copy is ok, start and success pings, nothing on the attention list', async () => {
     await withLayout(async (L) => {
       writeHc(L);
       const res = nightly(L);
@@ -147,14 +147,14 @@ describe('a good night', () => {
       expect(gaps(p)).toEqual(['restore_test_never_run']);
       expect(p.disasterRecovery.ready).toBe(false);
       expect(p.alerts).toEqual([]);
-      expect(pings(L)).toBe(1);
+      expect(pings(L)).toBe(2);
       noSecretsIn(L, res, 'good night');
     });
   });
 });
 
 describe('a night without the off-device copy', () => {
-  it('expired Drive login: partial run, its own class, gap and critical alert, and no ping', async () => {
+  it('expired Drive login: partial run, its own class, gap and critical alert, start and fail pings', async () => {
     await withLayout(async (L) => {
       writeHc(L);
       const res = nightly(L, { STUB_COPY_FAIL: 'auth' });
@@ -172,7 +172,7 @@ describe('a night without the off-device copy', () => {
       expect(offsiteTarget(p)).toBe('missing');
       const runs = runsOf(L);
       expect(runs[runs.length - 1]).toMatchObject({ status: 'partial', offsite: 'error' });
-      expect(pings(L)).toBe(0);
+      expect(pings(L)).toBe(2);
       noSecretsIn(L, res, 'expired login');
     });
   });
@@ -247,12 +247,12 @@ describe('a night without the off-device copy', () => {
     });
   });
 
-  it('the hourly catch-up repairs it: component ok again with a new last_ok_utc, the night keeps its own record, one ping', async () => {
+  it('the hourly catch-up repairs it: component ok again with a new last_ok_utc, the night keeps its own record, start and fail then start and success', async () => {
     await withLayout(async (L) => {
       writeHc(L);
       nightly(L, { STUB_COPY_FAIL: 'net' });
       const before = readManifest<{ runs: unknown[] }>(L).runs;
-      expect(pings(L)).toBe(0);
+      expect(pings(L)).toBe(2);
 
       const res = sync(L);
       const p = await panelOf(L);
@@ -266,7 +266,7 @@ describe('a night without the off-device copy', () => {
       // what the night ended with is history ("partial" counts for the two-nights rule): the catch-up must not rewrite it
       expect(readManifest<{ runs: unknown[] }>(L).runs).toEqual(before);
       expect(p.last_run).toMatchObject({ status: 'partial' });
-      expect(pings(L)).toBe(1);
+      expect(pings(L)).toBe(4);
       noSecretsIn(L, res, 'catch-up');
     });
   });
