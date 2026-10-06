@@ -105,6 +105,36 @@ describe('HTTP adapter – paths and DTO shapes from openapi.yaml', () => {
     expect(waits2).toEqual([3000]); // Retry-After 30 s capped at 3 s
   });
 
+  it('a GET that meets a passing outage (gateway 502 without our problem body, dropped connection) is repeated after 1.5 s and 4 s', async () => {
+    const waits: number[] = [];
+    let n = 0;
+    const { fetchImpl, calls } = fakeFetch(() => {
+      n++;
+      if (n === 1) return new Response('Bad Gateway', { status: 502, headers: { 'content-type': 'text/plain' } }); // API restarting behind the edge proxy
+      if (n === 2) throw new TypeError('Failed to fetch'); // connection dropped
+      return json({ suggestedCurrency: 'PLN', items: [] });
+    });
+    await expect(createHttpApi('', { fetchImpl, sleep: async (ms) => { waits.push(ms); } }).getPlans()).resolves.toEqual({ suggestedCurrency: 'PLN', items: [] });
+    expect(real(calls)).toHaveLength(3);
+    expect(waits).toEqual([1500, 4000]);
+  });
+
+  it('after two repeats the outage is the error; our own 5xx (problem+json with a code) and writes are never repeated', async () => {
+    const down = fakeFetch(() => new Response('<html>origin unreachable</html>', { status: 522, headers: { 'content-type': 'text/html' } }));
+    await expect(createHttpApi('', { fetchImpl: down.fetchImpl, sleep: async () => {} }).getPlans()).rejects.toMatchObject({ problem: { status: 522 } });
+    expect(real(down.calls)).toHaveLength(3);
+
+    const waits: number[] = [];
+    const ours = fakeFetch(() => json({ code: 'backup_not_configured', status: 503 }, 503, 'application/problem+json'));
+    await expect(createHttpApi('', { fetchImpl: ours.fetchImpl, sleep: async (ms) => { waits.push(ms); } }).getPlans()).rejects.toMatchObject({ problem: { status: 503 } }); // our 503 with a code: a state, not an outage
+    expect(real(ours.calls)).toHaveLength(1);
+
+    const write = fakeFetch(() => new Response('Bad Gateway', { status: 502, headers: { 'content-type': 'text/plain' } }));
+    await expect(createHttpApi('', { fetchImpl: write.fetchImpl, sleep: async (ms) => { waits.push(ms); } }).suspendCustomer('sub 1')).rejects.toMatchObject({ problem: { status: 502 } });
+    expect(real(write.calls)).toHaveLength(1);
+    expect(waits).toEqual([]);
+  });
+
   it('a GET aborted during the Retry-After pause ends at once with an AbortError, without the retry', async () => {
     const ctl = new AbortController();
     const { fetchImpl, calls } = fakeFetch(() => {

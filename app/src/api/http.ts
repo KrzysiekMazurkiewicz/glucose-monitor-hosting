@@ -119,6 +119,8 @@ interface RequestInitEx extends CallOptions {
   headers?: Record<string, string>;
   /** set on the one retry of a GET after 429 */
   retried?: boolean;
+  /** how many times this GET was already repeated after a passing outage (gateway 5xx, network error) */
+  outageRetries?: number;
 }
 
 /** sessionStorage key of the old Bearer-in-JS session – removed on start, never written again */
@@ -193,18 +195,37 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
 
   /** longest pause before the single GET retry after 429 (the server's Retry-After is honoured up to this) */
   const RETRY_AFTER_CAP_MS = 3000;
+  /**
+   * Pauses before repeating a GET that hit a passing outage: an API restart during a deployment (the edge proxy answers 502 for a few
+   * seconds), Cloudflare's 52x while the origin is unreachable, a dropped connection. Without them a screen that loads during those
+   * seconds stays on its skeleton until the page is reloaded. Only reads: a write is never repeated on its own.
+   */
+  const OUTAGE_RETRY_MS = [1500, 4000];
+  /** gateway answers, not ours: our own 5xx carry problem+json with a `code` (e.g. 503 backup_not_configured is a state, not an outage) */
+  const GATEWAY_STATUSES = new Set([502, 503, 504, 520, 521, 522, 523, 524]);
 
-  /** one network call; the only retry is a GET answered with 429, repeated once after Retry-After. Resolves to the parsed body or throws ApiError (RFC 7807) / network_error */
+  /**
+   * one network call. Retries only reads: a GET answered with 429 once after Retry-After, and a GET that met a passing outage (gateway
+   * 5xx without our problem body, network error) up to OUTAGE_RETRY_MS.length times. Resolves to the parsed body or throws ApiError (RFC 7807) / network_error
+   */
   async function send(method: string, path: string, headers: Record<string, string>, init: RequestInitEx): Promise<{ status: number; body: unknown }> {
     const req: RequestInit = { method, headers, credentials: 'include' };
     if (init.form) req.body = init.form;
     else if (init.body !== undefined) req.body = JSON.stringify(init.body);
     if (init.signal) req.signal = init.signal;
+    const attempt = init.outageRetries ?? 0;
+    const outageRetry = method === 'GET' && attempt < OUTAGE_RETRY_MS.length
+      ? async () => {
+          await sleep(OUTAGE_RETRY_MS[attempt]!, init.signal);
+          return send(method, path, headers, { ...init, outageRetries: attempt + 1 });
+        }
+      : null;
     let res: Response;
     try {
       res = await fetchImpl(`${baseUrl}${PREFIX}${path}`, req);
     } catch (e) {
       if (e instanceof DOMException && e.name === 'AbortError') throw e;
+      if (outageRetry) return outageRetry();
       throw new ApiError(networkProblem());
     }
     if (res.status === 204) return { status: 204, body: undefined };
@@ -218,6 +239,7 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     const text = await res.text();
     // a file download (CSV): the text as it is; errors are problem+json like everywhere else
     const body = init.raw && res.ok ? text : parseBody(text);
+    if (outageRetry && GATEWAY_STATUSES.has(res.status) && !(typeof body === 'object' && body !== null && typeof (body as { code?: unknown }).code === 'string')) return outageRetry();
     if (!res.ok) throw new ApiError(problemFromResponse(res.status, body, res.headers?.get?.('x-request-id') ?? null, res.headers?.get?.('retry-after') ?? null));
     return { status: res.status, body };
   }
