@@ -11,7 +11,8 @@ function setup(at: string, s3 = { bucket: 'glucohost-backups' }, backupPassphras
   const log = { warn: vi.fn(), info: vi.fn(), error: vi.fn() };
   const ctx = { clock: { now: () => now }, log } as unknown as Parameters<typeof startNightlyBackups>[0]; // tylko clock i log
   const run = vi.fn(async () => report);
-  return { ctx, log, run, config: { s3, backupPassphrase } as Parameters<typeof startNightlyBackups>[1], set: (t: string) => { now = new Date(t); } };
+  const config: Parameters<typeof startNightlyBackups>[1] = { s3: { ...s3, region: '', endpoint: '', accessKeyId: '', secretAccessKey: '' }, backupPassphrase, backupLocalDir: null };
+  return { ctx, log, run, config, set: (t: string) => { now = new Date(t); } };
 }
 
 describe('startNightlyBackups', () => {
@@ -22,9 +23,14 @@ describe('startNightlyBackups', () => {
     vi.advanceTimersByTime(3 * 3_600_000);
     expect(s.run).not.toHaveBeenCalled();
     expect(s.log.warn).toHaveBeenCalledTimes(1);
-    expect(s.log.warn.mock.calls[0]![1]).toMatch(/S3_BUCKET or BACKUP_PASSPHRASE is empty/);
+    expect(s.log.warn.mock.calls[0]![1]).toMatch(/no target \(S3_BUCKET or BACKUP_LOCAL_DIR\) or BACKUP_PASSPHRASE is empty/);
     const noPass = setup('2026-10-07T02:10:00Z', { bucket: 'b' }, '  ');
     expect(startNightlyBackups(noPass.ctx, noPass.config, noPass.run)).toBeNull();
+    // BACKUP_LOCAL_DIR (wolumen) zamiast S3 – też cel zapisu (AUD-217)
+    const local = setup('2026-10-07T02:10:00Z', { bucket: '' });
+    const t = startNightlyBackups(local.ctx, { ...local.config, backupLocalDir: '/var/backups/instances' }, local.run);
+    expect(t).not.toBeNull();
+    clearInterval(t!);
   });
 
   it('z S3 i hasłem: raz na dobę o BACKUP_HOUR_UTC; porażka = error, sukces = info; zła godzina = 2 z ostrzeżeniem', async () => {

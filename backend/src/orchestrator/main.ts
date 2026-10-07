@@ -7,6 +7,7 @@ import { latestQueueHealth } from './queue-health.js';
 import { heartbeatStartupWarning } from './heartbeat-ping.js';
 import { checkTelegramBot } from './telegram-check.js';
 import { startNightlyBackups } from './nightly-backup.js';
+import { assertHostIdKnown } from './host-id-check.js';
 import { runBackups, MongodumpDumper } from '../backup/service.js';
 import { ensureLocalServer } from '../services/server-registry.js';
 import { applyGlucoseChange } from '../services/glucose.js';
@@ -17,6 +18,8 @@ const settings = loopSettingsFromEnv();
 const heartbeatWarning = heartbeatStartupWarning(config);
 if (heartbeatWarning) ctx.log.warn({ check: 'alerts-heartbeat' }, heartbeatWarning);
 await migrate(ctx.db);
+// HOST_ID spoza rejestru przy osieroconych instancjach innego hosta = odmowa startu (AUD-092), przed rejestracją tego HOST_ID
+await assertHostIdKnown(ctx);
 await ensureLocalServer(ctx);
 // token bota przy starcie (AUD-008): cofnięty = log error; bez czekania na wynik – start pętli nie zależy od Telegrama
 void checkTelegramBot(ctx).catch(() => undefined);

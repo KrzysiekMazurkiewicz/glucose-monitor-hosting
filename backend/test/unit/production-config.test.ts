@@ -6,9 +6,14 @@ import { assertProductionConfig, checkProductionConfig, isPinnedImage } from '..
 
 const secrets = { DATABASE_URL: 'postgres://x', JWT_SECRET: 'j'.repeat(48), ENCRYPTION_KEY: generateKeyB64() };
 /** Poprawna produkcja: płatne plany z kluczami Stripe, przypięty obraz, cookie Secure (domyślnie przy production). */
+/** dane, które w produkcji podaje .env serwera albo Compose (sekrety i adresy): poczta, hasła Mongo i Redis, cel kopii instancji (AUD-114, AUD-217) */
+const deployed = {
+  RESEND_API_KEY: 're_TOPSECRETVALUE3', MONGO_ADMIN_URI: 'mongodb://root:TOPSECRETVALUE4@mongo-saas:27017', REDIS_URL: 'redis://:TOPSECRETVALUE5@redis:6379',
+  BACKUP_LOCAL_DIR: '/var/backups/instances', BACKUP_PASSPHRASE: 'p'.repeat(32),
+};
 const prod = {
-  ...secrets, NODE_ENV: 'production', APP_URL: 'https://app.example.com', CORS_ORIGIN: 'https://app.example.com',
-  STRIPE_SECRET_KEY: 'sk_live_TOPSECRETVALUE1', STRIPE_WEBHOOK_SECRET: 'whsec_TOPSECRETVALUE2', NS_IMAGE: 'nightscout/cgm-remote-monitor:15.0.8',
+  ...secrets, ...deployed, NODE_ENV: 'production', APP_URL: 'https://app.example.com', CORS_ORIGIN: 'https://app.example.com', BASE_DOMAIN: 'ns.example.com',
+  TRAEFIK_MODE: 'file', STRIPE_SECRET_KEY: 'sk_live_TOPSECRETVALUE1', STRIPE_WEBHOOK_SECRET: 'whsec_TOPSECRETVALUE2', NS_IMAGE: 'nightscout/cgm-remote-monitor:15.0.8',
 };
 const check = (env: Record<string, string>, fakes = false) => checkProductionConfig(loadConfig(env), { fakes });
 const errors = (env: Record<string, string>, fakes = false) => check(env, fakes).errors;
@@ -16,7 +21,7 @@ const errors = (env: Record<string, string>, fakes = false) => check(env, fakes)
 describe('production config guard (NODE_ENV=production)', () => {
   it('poprawna konfiguracja produkcyjna: bez błędów i ostrzeżeń; poza production reguły nie obowiązują', () => {
     expect(check(prod)).toEqual({ errors: [], warnings: [] });
-    const bad = { ...prod, STRIPE_SECRET_KEY: '', STRIPE_WEBHOOK_SECRET: '', S3_BUCKET: 'b', NS_IMAGE: 'nightscout/cgm-remote-monitor', COOKIE_SECURE: 'false', SESSION_BEARER_ENABLED: 'true' };
+    const bad = { ...prod, STRIPE_SECRET_KEY: '', STRIPE_WEBHOOK_SECRET: '', S3_BUCKET: 'b', BACKUP_PASSPHRASE: '', NS_IMAGE: 'nightscout/cgm-remote-monitor', COOKIE_SECURE: 'false', SESSION_BEARER_ENABLED: 'true' };
     expect(check({ ...bad, NODE_ENV: 'development' })).toEqual({ errors: [], warnings: [] });
     expect(check({ ...bad, NODE_ENV: 'staging' })).toEqual({ errors: [], warnings: [] });
     expect(errors(bad)).toHaveLength(5);
@@ -36,10 +41,47 @@ describe('production config guard (NODE_ENV=production)', () => {
     expect(errors({ ...prod })).toEqual([]);
   });
 
+  it('produkcja bez fake\'ów (AUD-114, AUD-217): każda reguła osobno daje jeden błąd z nazwą zmiennej; fake\'i ich nie wymagają', () => {
+    const one = (over: Record<string, string>, name: RegExp) => {
+      expect(errors({ ...prod, ...over }), JSON.stringify(over)).toEqual([expect.stringMatching(name)]);
+      expect(errors({ ...prod, ...over }, true), `fakes ${JSON.stringify(over)}`).toEqual([]);
+    };
+    one({ RESEND_API_KEY: '' }, /^RESEND_API_KEY is empty/);
+    one({ BASE_DOMAIN: 'ns.example.test' }, /^BASE_DOMAIN is the default ns\.example\.test/);
+    one({ APP_URL: 'http://localhost:5173', CORS_ORIGIN: 'http://localhost:5173' }, /^APP_URL is the default/);
+    one({ TRAEFIK_MODE: 'labels' }, /^TRAEFIK_MODE=labels/);
+    one({ MONGO_ADMIN_URI: 'mongodb://mongo-saas:27017' }, /^MONGO_ADMIN_URI has no user and password/);
+    one({ MONGO_ADMIN_URI: 'mongodb://root@mongo-saas:27017' }, /^MONGO_ADMIN_URI/);
+    one({ REDIS_URL: 'redis://redis:6379' }, /^REDIS_URL has no password/);
+    one({ BACKUP_LOCAL_DIR: '' }, /^S3_BUCKET and BACKUP_LOCAL_DIR are both empty/);
+    // poprawne odpowiedniki
+    expect(errors({ ...prod, TRAEFIK_MODE: 'labels', ALLOW_TRAEFIK_LABELS: 'true' })).toEqual([]);
+    expect(errors({ ...prod, BACKUP_LOCAL_DIR: '', S3_BUCKET: 'glucohost-backups' })).toEqual([]);
+    expect(errors({ ...prod, REDIS_URL: 'rediss://default:pw@redis.example.com:6380' })).toEqual([]);
+    // BACKUP_LOCAL_DIR bez hasła kopii: kopie nie dałyby się zaszyfrować (także na fake'ach)
+    expect(errors({ ...prod, BACKUP_PASSPHRASE: '' })).toEqual([expect.stringMatching(/^BACKUP_PASSPHRASE is empty while BACKUP_LOCAL_DIR is set/)]);
+  });
+
+  it('terminy nieodwracalnych kroków mają dolne i górne granice (AUD-115): DELETION_WARNING_DAYS=0 → błąd startu z nazwą zmiennej', () => {
+    const fails = (env: Record<string, string>) => expect(() => loadConfig({ ...secrets, ...env }), JSON.stringify(env)).toThrow(new RegExp(Object.keys(env)[0]!));
+    fails({ DELETION_WARNING_DAYS: '0' });
+    fails({ DELETION_WARNING_DAYS: '6' });
+    fails({ DELETION_WARNING_DAYS: '-14' });
+    fails({ GDPR_DELETE_DELAY_HOURS: '0' });
+    fails({ GDPR_DELETE_DELAY_HOURS: '23' });
+    fails({ GRACE_DAYS: '0' });
+    fails({ CHECKOUT_TTL_HOURS: '0' });
+    fails({ BACKUP_RETENTION_DAYS: '0' });
+    const ok = loadConfig({ ...secrets, DELETION_WARNING_DAYS: '7', GDPR_DELETE_DELAY_HOURS: '24', GRACE_DAYS: '1', CHECKOUT_TTL_HOURS: '1', BACKUP_RETENTION_DAYS: '1' });
+    expect(ok).toMatchObject({ deletionWarningDays: 7, gdprDeleteDelayHours: 24, graceDays: 1, checkoutTtlHours: 1, backupRetentionDays: 1 });
+    // domyślne mieszczą się w granicach
+    expect(loadConfig(secrets)).toMatchObject({ deletionWarningDays: 14, gdprDeleteDelayHours: 72, graceDays: 7, checkoutTtlHours: 24, backupRetentionDays: 14 });
+  });
+
   it('S3_BUCKET bez BACKUP_PASSPHRASE blokuje start (także na fake\'ach); bez bucketu passphrase niewymagany', () => {
-    expect(errors({ ...prod, S3_BUCKET: 'glucohost-backups' })).toEqual([expect.stringMatching(/^BACKUP_PASSPHRASE is empty while S3_BUCKET is set/)]);
+    expect(errors({ ...prod, S3_BUCKET: 'glucohost-backups', BACKUP_PASSPHRASE: '' })).toEqual([expect.stringMatching(/^BACKUP_PASSPHRASE is empty while S3_BUCKET is set/)]);
     expect(errors({ ...prod, S3_BUCKET: 'glucohost-backups', BACKUP_PASSPHRASE: '  ' })).toHaveLength(1);
-    expect(errors({ ...prod, S3_BUCKET: 'glucohost-backups' }, true)).toHaveLength(1);
+    expect(errors({ ...prod, S3_BUCKET: 'glucohost-backups', BACKUP_PASSPHRASE: '' }, true)).toHaveLength(1);
     expect(errors({ ...prod, S3_BUCKET: 'glucohost-backups', BACKUP_PASSPHRASE: 'p'.repeat(32) })).toEqual([]);
     expect(errors({ ...prod, S3_BUCKET: '' })).toEqual([]);
   });
@@ -83,7 +125,7 @@ describe('production config guard (NODE_ENV=production)', () => {
   });
 
   it('assertProductionConfig: jeden wyjątek ze wszystkimi naruszeniami, bez wartości sekretów', () => {
-    const env = { ...prod, STRIPE_WEBHOOK_SECRET: '', S3_BUCKET: 'bucket-name-1', S3_SECRET_ACCESS_KEY: 'S3TOPSECRETVALUE3', NS_IMAGE: 'nightscout/cgm-remote-monitor:latest', COOKIE_SECURE: 'false' };
+    const env = { ...prod, STRIPE_WEBHOOK_SECRET: '', S3_BUCKET: 'bucket-name-1', S3_SECRET_ACCESS_KEY: 'S3TOPSECRETVALUE3', BACKUP_PASSPHRASE: '', NS_IMAGE: 'nightscout/cgm-remote-monitor:latest', COOKIE_SECURE: 'false' };
     let message = '';
     try { assertProductionConfig(loadConfig(env), { fakes: false }, vi.fn()); } catch (e) { message = (e as Error).message; }
     expect(message).toMatch(/^Refusing to start with NODE_ENV=production:/);
@@ -135,14 +177,17 @@ describe('wzory env przechodzą guard produkcyjny', () => {
 
   it('.env.staging + .env.testmode (prawdziwe instancje, tylko plan darmowy, HTTPS przez NPM)', () => {
     const https = { APP_URL: 'https://glucohost.xyz-365.com', CORS_ORIGIN: 'https://glucohost.xyz-365.com' };
-    const cfg = loadConfig({ ...envFile('deploy/staging/.env.staging.example'), ...envFile('deploy/staging/.env.testmode.example'), ...https, ...secrets });
+    // AUD-114 / AUD-217: klucz Resend, hasła w URI Mongo i Redis oraz cel kopii instancji podaje .env serwera (wzory ich nie mają – PR opisuje krok)
+    const cfg = loadConfig({ ...envFile('deploy/staging/.env.staging.example'), ...envFile('deploy/staging/.env.testmode.example'), ...https, ...secrets, ...deployed });
     expect(cfg).toMatchObject({ devFakes: false, freePlanOnlyTestMode: true, cookieSecure: true, instanceRuntime: 'docker' });
     expect(checkProductionConfig(cfg, { fakes: false })).toEqual({ errors: [], warnings: [] });
   });
 
   it('.env.example: po wpisaniu kluczy Stripe przechodzi; puste klucze to jedyne błędy wzoru', () => {
+    // AUD-114 / AUD-217: poza kluczami Stripe .env serwera podaje klucz Resend, hasło Redisa i cel kopii; wzór ma Traefika w trybie labels –
+    // to świadomy wybór właściciela (ALLOW_TRAEFIK_LABELS=true) albo TRAEFIK_MODE=file
     const env = { ...envFile('.env.example'), ...secrets };
-    expect(errors(env)).toEqual([expect.stringMatching(/^STRIPE_SECRET_KEY/), expect.stringMatching(/^STRIPE_WEBHOOK_SECRET/)]);
-    expect(check({ ...env, STRIPE_SECRET_KEY: 'sk_live_x', STRIPE_WEBHOOK_SECRET: 'whsec_x' })).toEqual({ errors: [], warnings: [] });
+    expect(errors(env).map((e) => e.split(' ')[0])).toEqual(['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'RESEND_API_KEY', 'TRAEFIK_MODE=labels:', 'REDIS_URL', 'S3_BUCKET']);
+    expect(check({ ...env, ...deployed, STRIPE_SECRET_KEY: 'sk_live_x', STRIPE_WEBHOOK_SECRET: 'whsec_x', ALLOW_TRAEFIK_LABELS: 'true' })).toEqual({ errors: [], warnings: [] });
   });
 });

@@ -3,19 +3,19 @@ import type { Ctx } from '../ctx.js';
 import type { BackupReport } from '../backup/service.js';
 
 /**
- * Nocny backup per instancja do S3 (runBackups) w procesie orchestratora. Startuje tylko z S3_BUCKET i BACKUP_PASSPHRASE: bez nich i tak nic by
+ * Nocny backup per instancja (runBackups) w procesie orchestratora. Startuje tylko z celem zapisu (S3_BUCKET albo BACKUP_LOCAL_DIR na wolumenie) i BACKUP_PASSPHRASE: bez nich i tak nic by
  * nie zapisał (szyfrowanie odrzuca puste hasło), a co noc zrzucałby bazy do pamięci procesu, który wysyła alarmy (AUD-120). Wtedy jeden `warn`
  * przy starcie; dane klientów obejmuje nocna kopia hosta (kontener restic). Godzina z BACKUP_HOUR_UTC (0–23, domyślnie 2; zła wartość = 2
  * z ostrzeżeniem, dawniej NaN po cichu wyłączał backup). Wynik z błędami – `error`, bez błędów – `info`.
  */
 export function startNightlyBackups(
   ctx: Pick<Ctx, 'clock' | 'log'>,
-  config: Pick<AppConfig, 's3' | 'backupPassphrase'>,
+  config: Pick<AppConfig, 's3' | 'backupPassphrase' | 'backupLocalDir'>,
   run: () => Promise<BackupReport>,
   env: NodeJS.ProcessEnv = process.env,
 ): ReturnType<typeof setInterval> | null {
-  if (!config.s3.bucket.trim() || !config.backupPassphrase.trim()) {
-    ctx.log.warn({ check: 'tenant-backup' }, 'per-instance backup to S3 is off: S3_BUCKET or BACKUP_PASSPHRASE is empty (nothing is dumped; the host backup container covers the data)');
+  if ((!config.s3.bucket.trim() && !config.backupLocalDir) || !config.backupPassphrase.trim()) {
+    ctx.log.warn({ check: 'tenant-backup' }, 'per-instance backup is off: no target (S3_BUCKET or BACKUP_LOCAL_DIR) or BACKUP_PASSPHRASE is empty (nothing is dumped; the host backup container covers the data)');
     return null;
   }
   const raw = env.BACKUP_HOUR_UTC ?? '2';
