@@ -34,6 +34,8 @@ export interface CheckoutRequest {
   successUrl: string;
   cancelUrl: string;
   idempotencyKey: string;
+  /** sesja przestaje przyjmować płatność o tej porze (Stripe: 30 min – 24 h od utworzenia); brak = domyślne dostawcy */
+  expiresAt?: Date;
 }
 export interface CheckoutSession {
   sessionId: string;
@@ -73,6 +75,8 @@ export interface PaymentProvider {
   createCheckout(i: CheckoutRequest): Promise<CheckoutSession>;
   cancelSubscription(i: { providerSubId: string; atPeriodEnd: boolean }): Promise<void>;
   resumeSubscription(i: { providerSubId: string }): Promise<void>;
+  /** Zamyka otwartą sesję Checkout (nie da się jej już opłacić). Sesja już zakończona albo wygasła = sukces. */
+  expireCheckout(i: { sessionId: string }): Promise<void>;
   /** Weryfikuje podpis NA SUROWYM CIELE. Rzuca WebhookSignatureError. Nic nie zapisuje. */
   parseWebhook(rawBody: Buffer, signatureHeader: string | undefined): ProviderEvent;
   /**

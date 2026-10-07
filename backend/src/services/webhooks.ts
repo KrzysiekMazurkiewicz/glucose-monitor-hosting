@@ -262,7 +262,12 @@ async function onCheckoutCompleted(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Ob
   }
   if (obj.mode !== 'subscription' || !providerSub) return { status: 'ignored', reason: 'not_subscription_mode' };
   // SEPA (i inne metody rozliczane później): sesja kończy się przed obciążeniem; nieudana próba nie może zostać przypięta, więc wiąże dopiero invoice.paid
-  if (obj.payment_status === 'unpaid') return { status: 'ignored', reason: 'payment_pending', subVersionAfter: sub.version };
+  if (obj.payment_status === 'unpaid') {
+    // Zamówienie zapamiętuje tylko, że wpłata jest w drodze (nie wygasa po CHECKOUT_TTL_HOURS, najwyżej PENDING_PAYMENT_MAX_DAYS) i której subskrypcji
+    // u dostawcy dotyczy – do anulowania, gdy wpłata nie dojdzie (AUD-004). Przypięcie (provider_sub_id) dalej robi dopiero wpłata.
+    if (sub.status === 'pending_payment') await setCols(tx, sub.id, { payment_pending_at: created, pending_provider_sub_id: providerSub, updated_at: ctx.clock.now() });
+    return { status: 'ignored', reason: 'payment_pending', subVersionAfter: sub.version };
+  }
   // sesja subskrypcji odpiętej przejściem na płatność jednorazową (np. ponowione zdarzenie) nie przypina jej z powrotem
   if (replacedProviderSub(sub, providerSub)) return { status: 'ignored', reason: 'replaced_provider_subscription', subVersionAfter: sub.version };
   let replaces: string | null = null;
@@ -367,12 +372,13 @@ async function recordPaymentAndApply(
 
   if (stale) {
     // Starsze zdarzenie: wpłatę i przedłużenie okresu zapisujemy zawsze (fakty). Status zmieniamy WYŁĄCZNIE w jednym przypadku:
-    // konto jest past_due/suspended, a okres po tej wpłacie kończy się w przyszłości (klient zapłacił, tylko zdarzenie dotarło spóźnione
-    // – np. po invoice.payment_failed). Wtedy zwykłe przejście PAYMENT_SUCCEEDED (active + wznowienie kontenera przez reconcile).
+    // konto jest past_due/suspended albo zamówienie czeka na wpłatę (pending_payment), a okres po tej wpłacie kończy się w przyszłości
+    // (klient zapłacił, tylko zdarzenie dotarło spóźnione – np. po invoice.payment_failed albo po customer.subscription.updated zamówienia).
+    // Wtedy zwykłe przejście PAYMENT_SUCCEEDED (active + wznowienie kontenera przez reconcile; zamówienie: zakładanie instancji, AUD-012).
     // scheduled_deletion/deleted/failed/RODO są tu nieosiągalne: odrzucone wyżej (manual_review) albo poza whitelistą statusów.
     // `last_event_at` NIE jest ruszany (zdarzenie starsze nie cofa ani nie przesuwa znacznika).
     // suspended_by_admin=true: ręczne zawieszenie jest odporne na płatności – tylko fakty (wpłata + okres), status i kontener bez zmian.
-    const revive = (sub.status === 'past_due' || sub.status === 'suspended') && !sub.suspended_by_admin && newEnd.getTime() > now.getTime();
+    const revive = (sub.status === 'past_due' || sub.status === 'suspended' || sub.status === 'pending_payment') && !sub.suspended_by_admin && newEnd.getTime() > now.getTime();
     if (revive) {
       const r = await applyEvent(ctx, tx, after, sub, 'PAYMENT_SUCCEEDED', { set, actor: { type: 'provider' }, reason: `payment:${p.paymentId}:late_event` });
       if (r.applied) {
@@ -508,6 +514,8 @@ async function onInvoiceFailed(ctx: Ctx, tx: Tx, after: AfterCommit, obj: Obj, c
   // pierwsza faktura subskrypcji, która nie jest (jeszcze) przypięta: nieudane zamówienie albo przejście na plan, a nie zaległość obecnej instancji
   if (obj.billing_reason === 'subscription_create' && providerSub && providerSub !== sub.provider_sub_id) {
     await audit(tx, ctx.clock.now(), { actorType: 'provider', action: 'invoice.initial_payment_failed', entityType: 'subscription', entityId: sub.id, meta: { invoiceId: String(obj.id), providerSubId: providerSub } });
+    // pierwsza wpłata zamówienia (SEPA) się nie udała: nie jest już w drodze, zamówienie wygasa zwykłym TTL (subskrypcję u dostawcy anuluje wygaśnięcie)
+    if (sub.payment_pending_at && providerSub === sub.pending_provider_sub_id) await setCols(tx, sub.id, { payment_pending_at: null, updated_at: ctx.clock.now() });
     return { status: 'ignored', reason: 'initial_payment_failed', subVersionAfter: sub.version };
   }
   if (isStale(sub, created)) return { status: 'skipped_stale', subVersionAfter: sub.version };
@@ -526,7 +534,9 @@ async function onSubscriptionUpdated(ctx: Ctx, tx: Tx, after: AfterCommit, obj: 
   // nie może zająć provider_sub_id: invoice.payment_failed uznałby to za zaległość obecnej instancji i zablokował ponowienie.
   if (!sub.provider_sub_id) return { status: 'ignored', reason: 'unbound_provider_subscription', subVersionAfter: sub.version };
   if (isStale(sub, created)) return { status: 'skipped_stale', subVersionAfter: sub.version };
-  const set: Record<string, unknown> = { last_event_at: maxDate(sub.last_event_at, created) };
+  // Zamówienie (pending_payment) nie dostaje znacznika z customer.subscription.updated: Stripe nie gwarantuje kolejności, a invoice.paid
+  // z wcześniejszym `created` uznany za starszy zostawiłby opłacone zamówienie bez instancji (AUD-012).
+  const set: Record<string, unknown> = sub.status === 'pending_payment' ? {} : { last_event_at: maxDate(sub.last_event_at, created) };
   if (typeof obj.cancel_at_period_end === 'boolean') set.cancel_at_period_end = obj.cancel_at_period_end;
   // Koniec opłaconego okresu ustawia wyłącznie wpłata (invoice.paid / payment_intent.succeeded).
   // Stripe przesuwa items.data[].current_period_end już przy otwarciu faktury odnowienia, także gdy status to past_due

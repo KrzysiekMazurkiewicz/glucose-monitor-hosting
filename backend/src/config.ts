@@ -350,6 +350,8 @@ const schema = z.object({
   DELETION_WARNING_DAYS: z.coerce.number().int().default(14),
   GDPR_DELETE_DELAY_HOURS: z.coerce.number().int().default(72),
   CHECKOUT_TTL_HOURS: z.coerce.number().int().default(24),
+  // zamówienie z wpłatą w drodze (sesja zakończona przed obciążeniem, np. SEPA) czeka na wpłatę najwyżej tyle dni (AUD-004)
+  PENDING_PAYMENT_MAX_DAYS: z.coerce.number().int().min(1).default(14),
   IDEMPOTENCY_TTL_HOURS: z.coerce.number().int().positive().default(24),
   IDEMPOTENCY_STALE_SECONDS: z.coerce.number().int().positive().default(300),
   REMINDER_DAYS: z.string().default('7,3,1'),
@@ -564,6 +566,8 @@ export type AppConfig = {
   deletionWarningDays: number;
   gdprDeleteDelayHours: number;
   checkoutTtlHours: number;
+  /** zamówienie, za które wpłata jest w drodze (SEPA), czeka na nią najwyżej tyle dni, potem wygasa jak porzucone */
+  pendingPaymentMaxDays: number;
   /** po tylu godzinach klucz Idempotency-Key jest usuwany przez scheduler (jak w Stripe: 24 h) */
   idempotencyTtlHours: number;
   /** klucz „w trakcie” starszy niż tyle sekund = porzucony (crash procesu); powtórka może go przejąć zamiast wiecznego 409 */
@@ -827,6 +831,7 @@ export function loadConfig(
     deletionWarningDays: e.DELETION_WARNING_DAYS,
     gdprDeleteDelayHours: e.GDPR_DELETE_DELAY_HOURS,
     checkoutTtlHours: e.CHECKOUT_TTL_HOURS,
+    pendingPaymentMaxDays: e.PENDING_PAYMENT_MAX_DAYS,
     idempotencyTtlHours: e.IDEMPOTENCY_TTL_HOURS,
     idempotencyStaleSeconds: e.IDEMPOTENCY_STALE_SECONDS,
     reminderDays: e.REMINDER_DAYS.split(',').map((x) => Number(x.trim())).filter((n) => n > 0).sort((a, b) => b - a),

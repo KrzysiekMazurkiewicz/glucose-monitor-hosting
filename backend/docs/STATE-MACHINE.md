@@ -110,4 +110,4 @@ Strefa konta (`accounts.timezone`) służy wyłącznie do formatowania dat w mai
 | `DELETION_DUE` | scheduler po `delete_after` (przez `purgeSubscription`) |
 | `GDPR_DELETE_REQUESTED` | `DELETE /v1/me` |
 | `PROVISION_OK` / `PROVISION_FAILED` / `PROVISION_RETRY` | saga / admin |
-| `CHECKOUT_EXPIRED` | scheduler: `pending_payment` starsze niż `CHECKOUT_TTL_HOURS` |
+| `CHECKOUT_EXPIRED` | scheduler: `pending_payment` bez nowej sesji przez `CHECKOUT_TTL_HOURS` (od `checkout_session_at`, dla starszych wierszy od `created_at`), a przy wpłacie w drodze (`payment_pending_at`, SEPA) dopiero po `PENDING_PAYMENT_MAX_DAYS`; po commicie sesja u dostawcy zamknięta, subskrypcja u dostawcy anulowana |

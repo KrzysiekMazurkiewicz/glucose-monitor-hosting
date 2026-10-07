@@ -44,7 +44,10 @@ export class StripePaymentProvider implements PaymentProvider {
 
   async createCheckout(i: CheckoutRequest): Promise<CheckoutSession> {
     const meta = { ...(i.discount ? { gh_promo: i.discount.code } : {}), gh_subscription_id: i.subscriptionId, gh_account_id: i.accountId, gh_billing_mode: i.billingMode, gh_method: i.method, gh_kind: i.kind, ...(i.targetPlanId ? { gh_plan_id: i.targetPlanId } : {}) };
-    const common: any = { customer: i.customerId, success_url: i.successUrl, cancel_url: i.cancelUrl, client_reference_id: i.subscriptionId, metadata: meta };
+    const common: any = {
+      customer: i.customerId, success_url: i.successUrl, cancel_url: i.cancelUrl, client_reference_id: i.subscriptionId, metadata: meta,
+      ...(i.expiresAt ? { expires_at: Math.floor(i.expiresAt.getTime() / 1000) } : {}),
+    };
     // allowed_payment_method_types (API endive usunęło payment_method_types): metoda wyłączona w Dashboardzie albo niezgodna z walutą lub trybem
     // daje 400 całej sesji, więc wysyłamy wyłącznie metodę zgodną z walutą i trybem (API odrzuca resztę wcześniej jako 422)
     type Allowed = Stripe.Checkout.SessionCreateParams.AllowedPaymentMethodType[];
@@ -97,6 +100,12 @@ export class StripePaymentProvider implements PaymentProvider {
   }
   async resumeSubscription(i: { providerSubId: string }) {
     await this.call(() => this.stripe.subscriptions.update(i.providerSubId, { cancel_at_period_end: false }));
+  }
+  async expireCheckout(i: { sessionId: string }) {
+    // sesja już opłacona albo wygasła (400 „not in an expirable state”) albo nieznana (404): nic do zamknięcia
+    await this.call(() => this.stripe.checkout.sessions.expire(i.sessionId).then(() => undefined).catch((e) => {
+      if (e?.statusCode !== 404 && e?.code !== 'resource_missing' && !(e?.statusCode === 400 && /expirable|expired|complete/i.test(String(e?.message)))) throw e;
+    }));
   }
 
   async createPortalSession(i: { customerId: string; returnUrl: string }): Promise<{ url: string }> {
