@@ -102,8 +102,11 @@ export interface PaymentProvider {
 // ------------------------------------------------------------------ odczyty z Nightscouta (orchestrator)
 /** Czytanie API instancji Nightscout po sieci instancji (`ns-<subdomain>:1337`) – tylko w orchestratorze. */
 export interface NightscoutReader {
-  /** GET `path` (np. `/api/v1/entries/sgv.json?count=10`) z nagłówkiem api-secret. Zwraca JSON albo rzuca. */
-  get(i: { subdomain: string; apiSecret: string }, path: string): Promise<unknown>;
+  /**
+   * GET `path` (np. `/api/v1/entries/sgv.json?count=10`) z nagłówkiem api-secret. Zwraca JSON albo rzuca (timeout: błąd ze ścieżką bez
+   * zapytania). `timeoutMs` – własny limit czasu tego żądania (np. backfill 90 dni), domyślnie limit czytnika.
+   */
+  get(i: { subdomain: string; apiSecret: string }, path: string, opts?: { timeoutMs?: number }): Promise<unknown>;
   /**
    * POST / PUT / DELETE (zapis dziennika do Nightscouta: `/api/v1/treatments`). Zwraca JSON odpowiedzi (albo null dla
    * pustej). HTTP 404 przy DELETE => `{ notFound: true }` (wpis już usunięty w Nightscoucie); inne błędy rzucają.

@@ -105,6 +105,26 @@ describe('alertMessage', () => {
   });
 });
 
+describe('„Brak odczytów” przy awarii pobierania z Nightscouta (AUD-030)', () => {
+  const last: Reading = [NOW - 25 * MIN, 120, 'Flat'];
+  it('wariant awarii serwisu we wszystkich treściach (PL i EN), bez rady o telefonie i sensorze', () => {
+    const tg = { person: 'Zosia', units: 'mg/dl' as const, now: NOW, timeZone: 'Europe/Warsaw', value: 25, last, fetchFailed: true };
+    expect(telegramAlert('no_data', { ...tg, locale: 'pl' }).split('\n')).toEqual([
+      '<b>⚠️ Zosia · brak odczytów od 25 min</b>', 'Ostatni: 120 mg/dL o 04:47', 'Nie możemy pobrać danych z Nightscouta (problem po stronie serwisu). Sprawdź cukier w aplikacji CGM.',
+    ]);
+    expect(telegramAlert('no_data', { ...tg, locale: 'en' })).toContain("We can't fetch data from Nightscout (a problem on the service side). Check glucose in the CGM app.");
+    const pl = alertMessage('no_data', { person: 'Zosia', value: 25, units: 'mg/dl', locale: 'pl', fetchFailed: true });
+    expect(pl).toEqual({ title: '⚠️ Zosia: brak odczytów od 25 min', detail: 'Nie możemy pobrać danych z Nightscouta (problem po stronie serwisu). Sprawdź cukier w aplikacji CGM.' });
+    expect(alertMessage('no_data', { person: 'Zoe', value: 25, units: 'mg/dl', locale: 'en', fetchFailed: true }).detail).toBe("We can't fetch data from Nightscout (a problem on the service side). Check glucose in the CGM app.");
+    for (const loc of ['pl', 'en']) {
+      expect(telegramAlert('no_data', { ...tg, locale: loc })).not.toMatch(/sensor \(|telefon i sensor|phone and the sensor/);
+      expect(alertMessage('no_data', { person: 'Zosia', value: 25, units: 'mg/dl', locale: loc, fetchFailed: true }).detail).not.toMatch(/sensor \(|phone and the sensor/);
+    }
+    // inne reguły bez zmian
+    expect(alertMessage('low', { person: 'Zosia', value: 63, units: 'mg/dl', locale: 'pl', fetchFailed: true })).toEqual(alertMessage('low', { person: 'Zosia', value: 63, units: 'mg/dl', locale: 'pl' }));
+  });
+});
+
 describe('telegramAlert (HTML)', () => {
   const base = { person: 'Patrycja', units: 'mg/dl' as const, locale: 'pl', now: NOW, timeZone: 'Europe/Warsaw' };
   it('niski cukier: kto i co pogrubione, wartość ze strzałką i zmianą, kiedy był odczyt', () => {
@@ -114,6 +134,7 @@ describe('telegramAlert (HTML)', () => {
   it('koniec alarmu, brak danych, test; imię escapowane', () => {
     expect(telegramAlert('resolved', { ...base, value: 92, ofRule: 'low', last: [NOW, 92, 'Flat'] })).toBe('<b>✅ Patrycja · koniec alarmu: niski cukier</b>\nTeraz <b>92 mg/dL →</b>');
     expect(telegramAlert('no_data', { ...base, value: 25, last: [NOW - 25 * MIN, 120, 'Flat'] })).toContain('brak odczytów od 25 min</b>\nOstatni: 120 mg/dL o 04:47');
+    expect(telegramAlert('no_data', { ...base, value: 25, last: [NOW - 25 * MIN, 120, 'Flat'] })).toContain('Sprawdź telefon i sensor');
     expect(telegramAlert('test', { ...base, value: null })).toContain('<i>Test');
     expect(telegramAlert('low', { ...base, person: '<Ola>', value: 60 })).toContain('&lt;Ola&gt;');
   });

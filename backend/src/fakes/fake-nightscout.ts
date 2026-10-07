@@ -17,6 +17,10 @@ export class FakeNightscoutReader implements NightscoutReader {
   readonly noLoop = new Set<string>();
   /** własna krzywa odczytów (czas ms → mg/dL) zamiast sinusoid – testy ze znanym przebiegiem, np. reakcją na posiłek */
   readonly curves = new Map<string, (t: number) => number>();
+  /** ścieżki (wyrażenie per subdomena), na których Nightscout nie odpowiada w limicie czasu – błąd jak z czytnika HTTP, np. `/count=4500/` = statystyki 14 dni */
+  readonly slowPaths = new Map<string, RegExp>();
+  /** wywołania z własnym limitem czasu (`opts.timeoutMs`) – np. backfill 90 dni */
+  readonly timeouts: { subdomain: string; path: string; timeoutMs: number }[] = [];
   private seq = 0;
   constructor(private clock: Clock) {}
 
@@ -50,9 +54,11 @@ export class FakeNightscoutReader implements NightscoutReader {
     return null;
   }
 
-  async get(i: { subdomain: string; apiSecret: string }, path: string): Promise<unknown> {
+  async get(i: { subdomain: string; apiSecret: string }, path: string, opts?: { timeoutMs?: number }): Promise<unknown> {
     this.calls.push(`${i.subdomain} ${path}`);
+    if (opts?.timeoutMs !== undefined) this.timeouts.push({ subdomain: i.subdomain, path, timeoutMs: opts.timeoutMs });
     if (this.failing.has(i.subdomain)) throw new Error('fake nightscout: unreachable');
+    if (this.slowPaths.get(i.subdomain)?.test(path)) throw new Error(`nightscout ${path.split('?')[0]}: timeout after ${opts?.timeoutMs ?? 5000} ms`);
     const url = new URL(path, 'http://ns.invalid');
     const q = url.searchParams;
     const now = this.clock.now().getTime();
