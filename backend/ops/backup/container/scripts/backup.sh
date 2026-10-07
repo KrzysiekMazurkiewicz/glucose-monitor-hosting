@@ -1,6 +1,7 @@
 #!/bin/bash
-# Użycie: backup.sh [scheduled|manual]
+# Użycie: backup.sh [scheduled|manual|catchup]
 # Kopia Postgres + Mongo (ns_*) + konfiguracja, restic na dysk i (gdy jest rclone.conf) kopia poza urządzeniem (offsite.sh).
+# catchup (cron co godzinę): kopia jak nocna, ale tylko gdy ostatnia udana jest starsza niż CATCHUP_AGE_S (25 h) – nadrabia pominiętą albo nieudaną noc.
 APP_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export APP_DIR
 # shellcheck source=common.sh
@@ -10,21 +11,40 @@ export APP_DIR
 export LOG_TAG=backup
 MODE=${1:-scheduled}
 case "$MODE" in
-  scheduled|manual) ;;
+  scheduled|manual|catchup) ;;
   *) log "nieznany tryb"; exit 2 ;;
 esac
 
 need jq
 if [ -z "${LOCK_HELD:-}" ]; then
   export LOCK_HELD=1
-  # flock --close: proces potomny i wnuk nie dziedziczą deskryptora blokady.
-  flock -n -E 86 -o "$STATE/run.lock" "$APP_DIR/backup.sh" "$@"
+  # Czekamy na blokadę do BACKUP_LOCK_WAIT_S (900 s): requests.sh trzyma ją co minutę, przy odświeżaniu manifestu do 300 s, a offsite.sh na czas
+  # kopii poza urządzeniem. Dawniej flock -n przy zajętej blokadzie pomijał całą noc bez nadrobienia (AUD-019).
+  # Wewnętrzny przebieg ma limit czasu BACKUP_TIMEOUT_S (4 h; po nim TERM, po kolejnych BACKUP_TIMEOUT_KILL_S – KILL): zawieszony pg_dump, mongodump
+  # albo restic nie trzyma blokady bez końca (AUD-124). flock --close: proces potomny i wnuk nie dziedziczą deskryptora blokady.
+  T_OUTER=$(date +%s)
+  flock -w "${BACKUP_LOCK_WAIT_S:-900}" -E 86 -o "$STATE/run.lock" \
+    timeout -k "${BACKUP_TIMEOUT_KILL_S:-300}" "${BACKUP_TIMEOUT_S:-14400}" "$APP_DIR/backup.sh" "$@"
   rc=$?
   if [ "$rc" -eq 86 ]; then
     log "inny job w toku - pomijam"
     exit 0
   fi
+  if backup_hit_timeout "$rc" "$T_OUTER"; then
+    backup_timed_out "$(kind_for "$MODE")"
+    exit 1
+  fi
   exit "$rc"
+fi
+
+# Nadrabianie: dopiero pod blokadą (nocna kopia mogła właśnie skończyć) sprawdzamy, czy ostatnia udana kopia jest za stara.
+if [ "$MODE" = catchup ]; then
+  if ! backup_catchup_due; then
+    log "nadrabianie niepotrzebne (ostatnia udana kopia jest świeża)"
+    exit 0
+  fi
+  log "nadrabianie: ostatnia udana kopia starsza niż ${CATCHUP_AGE_S:-90000} s"
+  MODE=scheduled
 fi
 
 cleanup() { rm -rf "$WORK" "$PRIVATE"/mongo.* "$PRIVATE"/list-ns.js "$PRIVATE"/backup.json "$PRIVATE"/hc.*; }

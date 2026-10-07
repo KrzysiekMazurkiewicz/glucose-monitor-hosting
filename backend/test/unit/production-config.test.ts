@@ -30,6 +30,12 @@ describe('production config guard (NODE_ENV=production)', () => {
     expect(errors({ ...prod, STRIPE_SECRET_KEY: '', STRIPE_WEBHOOK_SECRET: '' }, true)).toEqual([]);
   });
 
+  it('BACKUP_MANIFEST_PATH bez BACKUP_ALERT_EMAIL blokuje start (AUD-123); z adresem albo bez manifestu przechodzi', () => {
+    expect(errors({ ...prod, BACKUP_MANIFEST_PATH: '/backup/state/manifest.json' })).toEqual([expect.stringMatching(/^BACKUP_ALERT_EMAIL is empty while BACKUP_MANIFEST_PATH is set/)]);
+    expect(errors({ ...prod, BACKUP_MANIFEST_PATH: '/backup/state/manifest.json', BACKUP_ALERT_EMAIL: 'ops@example.com' })).toEqual([]);
+    expect(errors({ ...prod })).toEqual([]);
+  });
+
   it('S3_BUCKET bez BACKUP_PASSPHRASE blokuje start (także na fake\'ach); bez bucketu passphrase niewymagany', () => {
     expect(errors({ ...prod, S3_BUCKET: 'glucohost-backups' })).toEqual([expect.stringMatching(/^BACKUP_PASSPHRASE is empty while S3_BUCKET is set/)]);
     expect(errors({ ...prod, S3_BUCKET: 'glucohost-backups', BACKUP_PASSPHRASE: '  ' })).toHaveLength(1);

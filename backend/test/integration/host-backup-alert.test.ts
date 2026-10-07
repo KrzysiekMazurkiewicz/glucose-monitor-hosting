@@ -83,13 +83,20 @@ describe('alarm backupów hosta w schedulerze', () => {
     expect(JSON.stringify(fresh.errors)).not.toContain(marker);
     expect(JSON.stringify(fresh.errors)).not.toContain(manifestPath);
 
+    // ZMIANA (AUD-123): nieczytelny manifest to krytyczny kod manifest_unreadable – mail raz na cooldown, a nie sam warn w logu
     writeFileSync(manifestPath, '{');
     h!.clock.advance(HOST_BACKUP_CHECK_MS);
     const bad = await runSchedulerTick(h!.ctx);
-    expect(bad.hostBackup).toMatchObject({ reason: 'invalid', sent: 0 });
-    expect(mails()).toEqual([]);
+    expect(bad.hostBackup).toMatchObject({ reason: 'sent', sent: 1 });
+    expect(mails()).toHaveLength(1);
+    expect(mails()[0]!.payload).toMatchObject({ stale: false, restoreFailed: false, codes: ['manifest_unreadable'] });
+    expect(JSON.stringify(mails()[0])).not.toContain(manifestPath);
     expect(bad.errors.join('')).not.toContain(marker);
     expect(bad.errors.join('')).not.toContain(manifestPath);
+    rmSync(manifestPath);
+    h!.clock.advance(HOST_BACKUP_CHECK_MS);
+    expect((await runSchedulerTick(h!.ctx)).hostBackup).toMatchObject({ reason: 'cooldown', sent: 0 }); // brak pliku – ten sam kod, ten sam cooldown
+    expect(mails()).toHaveLength(1);
   });
 
   it('stale albo nieudany test odtworzenia: jeden mail na 24 h, stan w bazie, bez treści błędów i ścieżek', async () => {

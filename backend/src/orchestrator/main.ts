@@ -6,6 +6,7 @@ import { createLoops, HEALTH_SERVER_LIMITS, loopSettingsFromEnv, startHealthServ
 import { latestQueueHealth } from './queue-health.js';
 import { heartbeatStartupWarning } from './heartbeat-ping.js';
 import { checkTelegramBot } from './telegram-check.js';
+import { startNightlyBackups } from './nightly-backup.js';
 import { runBackups, MongodumpDumper } from '../backup/service.js';
 import { ensureLocalServer } from '../services/server-registry.js';
 import { applyGlucoseChange } from '../services/glucose.js';
@@ -33,16 +34,8 @@ const loops = createLoops(ctx, settings);
 for (const l of loops) l.start(stop.signal);
 const health = settings.healthPort ? await startHealthServer(settings.healthPort, loops, () => ctx.clock.now().getTime(), settings.healthHost, HEALTH_SERVER_LIMITS, latestQueueHealth) : null;
 
-// nocny backup (godz. wg BACKUP_HOUR_UTC, domyślnie 02:xx UTC); wiele kopii orchestratora nie zaszkodzi (klucz obiektu zawiera czas, ale zalecany jest jeden orchestrator na węzeł)
-let lastBackupDay = '';
-const backupTimer = setInterval(async () => {
-  const n = ctx.clock.now();
-  const day = n.toISOString().slice(0, 10);
-  if (n.getUTCHours() !== Number(process.env.BACKUP_HOUR_UTC ?? 2) || lastBackupDay === day) return;
-  lastBackupDay = day;
-  const rep = await runBackups(ctx, new MongodumpDumper(config.mongoInternalHost)).catch((e) => ({ error: (e as Error).message }));
-  ctx.log.info(rep, 'backup run');
-}, 60_000);
+// nocny backup per instancja do S3 (godz. wg BACKUP_HOUR_UTC, domyślnie 02:xx UTC) – tylko z S3_BUCKET i BACKUP_PASSPHRASE (AUD-120)
+const backupTimer = startNightlyBackups(ctx, config, () => runBackups(ctx, new MongodumpDumper(config.mongoInternalHost)));
 
 console.log(JSON.stringify({
   level: 'info', msg: 'orchestrator started', hostId: config.hostId, loops: loops.map((l) => ({ loop: l.name, intervalMs: l.state.intervalMs })),
@@ -55,7 +48,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     if (stopping) return;
     stopping = true;
     stop.abort();
-    clearInterval(backupTimer);
+    if (backupTimer) clearInterval(backupTimer);
     await Promise.all(loops.map((l) => l.stop()));
     await glucoseStream?.stop();
     health?.close();

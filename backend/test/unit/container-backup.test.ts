@@ -28,6 +28,7 @@ import {
   stubLog,
   treeText,
   writeExec,
+  writeStubs,
   type Layout,
 } from '../helpers/backup-container.js';
 
@@ -430,13 +431,119 @@ describe('kontener backupu: QA #70 — hasło, jq, przerwany flock', () => {
         if (!held) spawnSync('sleep', ['0.05']);
       }
       expect(held).toBe(true);
-      const busy = run(L, 'backup.sh', ['scheduled'], {}, 10000);
+      // nocna kopia czeka na blokadę (AUD-019): tu tylko 1 s zamiast 900 s, potem rezygnuje bez błędu
+      const busy = run(L, 'backup.sh', ['scheduled'], { BACKUP_LOCK_WAIT_S: '1' }, 10000);
       expect(busy.status, `${busy.stdout}\n${busy.stderr}`).toBe(0);
       expect(`${busy.stdout}\n${busy.stderr}`).toContain('inny job w toku');
     } finally {
       hold.kill('SIGKILL');
       rmSync(L.root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('kontener backupu: czekanie na blokadę, limit czasu i nadrabianie (AUD-019, AUD-124)', () => {
+  /** trzyma run.lock przez `seconds` (jak requests.sh przy odświeżaniu manifestu) i wraca, gdy blokada naprawdę jest zajęta */
+  const holdLock = (L: Layout, seconds: number) => {
+    const lock = join(L.ctl, 'state', 'run.lock');
+    const child = spawn('flock', ['-n', lock, 'sleep', String(seconds)], { stdio: 'ignore' });
+    for (let i = 0; i < 60; i++) {
+      if (spawnSync('flock', ['-n', '-E', '86', lock, 'true']).status === 86) break;
+      spawnSync('sleep', ['0.05']);
+    }
+    return child;
+  };
+  const lockFree = (L: Layout) => spawnSync('flock', ['-n', join(L.ctl, 'state', 'run.lock'), 'true']).status === 0;
+  const lastRun = (L: Layout) => (JSON.parse(readFileSync(join(L.ctl, 'state', 'manifest.json'), 'utf8')) as { last_run?: { status?: string; stage?: string; kind?: string; error?: string } }).last_run;
+  const alarmSecrets = (L: Layout) => {
+    writeFileSync(join(L.secrets, 'alert.to'), 'ops@example.test\n', { mode: 0o600 });
+    writeFileSync(join(L.secrets, 'resend.key'), 're_test_not_a_secret\n', { mode: 0o600 });
+  };
+
+  it('requests.sh trzyma blokadę (tu 3 s) – backup.sh scheduled czeka i robi kopię zamiast pominąć noc', () => {
+    const L = layout();
+    const holder = holdLock(L, 3);
+    try {
+      const t0 = Date.now();
+      const r = run(L, 'backup.sh', ['scheduled'], {}, 30000);
+      expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+      expect(Date.now() - t0).toBeGreaterThanOrEqual(2000);
+      expect(`${r.stdout}\n${r.stderr}`).not.toContain('inny job w toku');
+      expect(lastRun(L)).toMatchObject({ status: 'ok', stage: 'done' });
+      expect(readFileSync(join(L.ctl, 'state', 'last_success'), 'utf8').trim()).toMatch(/^\d+$/);
+    } finally {
+      holder.kill('SIGKILL');
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('przebieg dłuższy niż BACKUP_TIMEOUT_S – status error (etap timeout), alarm, wolna blokada i pusty katalog roboczy', () => {
+    const L = layout();
+    try {
+      alarmSecrets(L);
+      writeExec(join(L.stubs, 'pg_dump'), '#!/bin/bash\nif [[ "$*" == *--version* ]]; then echo "pg_dump (PostgreSQL) 16.14"; exit 0; fi\nsleep 60\n');
+      const t0 = Date.now();
+      const r = run(L, 'backup.sh', ['scheduled'], { BACKUP_TIMEOUT_S: '2', BACKUP_TIMEOUT_KILL_S: '2', ALARM_DRY_RUN: '1' }, 30000);
+      expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(1);
+      expect(Date.now() - t0).toBeLessThan(15000);
+      expect(lastRun(L)).toMatchObject({ status: 'error', stage: 'timeout' });
+      expect(lastRun(L)?.kind).toMatch(/^(daily|weekly|monthly)$/);
+      expect(`${r.stdout}\n${r.stderr}`).toMatch(/ALARM\[backup_timeout\] dry-run/);
+      expect(lockFree(L)).toBe(true);
+      expect(existsSync(join(L.ctl, 'work', 'staging'))).toBe(false);
+      // kolejna noc idzie normalnie
+      rmSync(join(L.stubs, 'pg_dump'));
+      writeStubs(L.stubs);
+      const again = run(L, 'backup.sh', ['scheduled'], {}, 30000);
+      expect(again.status, `${again.stdout}\n${again.stderr}`).toBe(0);
+      expect(lastRun(L)).toMatchObject({ status: 'ok' });
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('zlecenie „Zrób kopię teraz” dłuższe niż BACKUP_TIMEOUT_S – last_run error (timeout), last_request error, blokada wolna', async () => {
+    const L = layout();
+    try {
+      writeExec(join(L.stubs, 'pg_dump'), '#!/bin/bash\nif [[ "$*" == *--version* ]]; then echo "pg_dump (PostgreSQL) 16.14"; exit 0; fi\nsleep 60\n');
+      writeFileSync(join(L.ctl, 'requests', 'run-now.json'), '{}\n');
+      const r = run(L, 'requests.sh', [], { BACKUP_TIMEOUT_S: '2', BACKUP_TIMEOUT_KILL_S: '2' }, 30000);
+      expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+      expect(lastRun(L)).toMatchObject({ status: 'error', stage: 'timeout', kind: 'manual' });
+      const m = await readHostManifest(join(L.ctl, 'state', 'manifest.json'));
+      expect(mapLastRequest(m.last_request)).toMatchObject({ type: 'run_now', status: 'error' });
+      expect(lockFree(L)).toBe(true);
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('ostatnia kopia sprzed 26 h – nadrabianie startuje; świeża kopia – nadrabianie nic nie robi', () => {
+    const L = layout();
+    try {
+      const now = Math.floor(Date.now() / 1000);
+      writeFileSync(join(L.ctl, 'state', 'last_success'), `${now - 26 * 3600}\n`);
+      const due = run(L, 'backup.sh', ['catchup'], {}, 30000);
+      expect(due.status, `${due.stdout}\n${due.stderr}`).toBe(0);
+      expect(`${due.stdout}\n${due.stderr}`).toContain('nadrabianie');
+      expect(lastRun(L)).toMatchObject({ status: 'ok', stage: 'done' });
+      expect(lastRun(L)?.kind).toMatch(/^(daily|weekly|monthly)$/);
+      const fresh = Number(readFileSync(join(L.ctl, 'state', 'last_success'), 'utf8').trim());
+      expect(fresh).toBeGreaterThanOrEqual(now);
+
+      const before = stubLog(L);
+      const idle = run(L, 'backup.sh', ['catchup'], {}, 30000);
+      expect(idle.status, `${idle.stdout}\n${idle.stderr}`).toBe(0);
+      expect(`${idle.stdout}\n${idle.stderr}`).toContain('nadrabianie niepotrzebne');
+      expect(stubLog(L)).toBe(before); // ani pg_dump, ani restic
+    } finally {
+      rmSync(L.root, { recursive: true, force: true });
+    }
+  });
+
+  it('crontab: nadrabianie co godzinę o :15 poza oknem nocnej kopii', () => {
+    const lines = readFileSync(join(SCRIPTS, 'crontab'), 'utf8').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+    expect(lines).toContain('15 2-23 * * * /app/backup.sh catchup');
   });
 });
 

@@ -569,6 +569,8 @@ const failWhen = (cond: string, code: number, text: string) =>
   `if ${cond}; then printf '%s\\n' "$*" >> "$STUB_LOG"; echo ${JSON.stringify(text)} >&2; exit ${code}; fi`;
 /** Every `timeout` of the scripts lasts 2 s here (the real ones last minutes to hours). */
 const shortTimeouts = (L: Layout) => writeExec(join(L.stubs, 'timeout'), `#!/bin/bash
+# the limit of the whole backup run (backup.sh around itself, AUD-124) keeps its real length; only the calls inside get 2 s
+for a in "$@"; do case "$a" in */backup.sh) exec ${REAL_TIMEOUT} "$@" ;; esac; done
 while [ "$#" -gt 0 ]; do case "$1" in -s|-k) shift 2 ;; -*) shift ;; *) break ;; esac; done
 shift
 exec ${REAL_TIMEOUT} -s INT -k 2 2 "$@"

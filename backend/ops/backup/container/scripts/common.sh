@@ -395,6 +395,44 @@ runs_append() { # kind started_utc finished_utc status offsite
 offsite_runs_state() { if b_enabled; then echo error; else echo disabled; fi; }
 
 # Przerwany przebieg zostawia status running. Kolejny start: błąd, alarm i sprzątanie work/.
+# Limit czasu kopii (AUD-124). `timeout` kończy się kodem 124 po TERM, a 137, gdy po BACKUP_TIMEOUT_KILL_S trzeba było KILL – ale 137 daje też
+# zabicie przebiegu z zewnątrz (restart kontenera, OOM): wtedy liczy się czas od startu ($2, epoch), a przerwany przebieg sprząta heal_stale_running.
+backup_hit_timeout() { # rc started_epoch
+  [ "$1" -eq 124 ] && return 0
+  [ "$1" -eq 137 ] && [ $(( $(date +%s) - $2 )) -ge "${BACKUP_TIMEOUT_S:-14400}" ]
+}
+
+# Przebieg kopii przerwany limitem czasu: wewnętrzny proces nie zapisał wyniku, robi to proces nadrzędny (backup.sh poza blokadą, requests.sh
+# pod nią). last_run = error z etapem timeout, wpis w runs[], pusty katalog roboczy, alarm. $1 = rodzaj, gdy przebieg nie zdążył zapisać swojego.
+backup_timed_out() { # kind
+  local k=$1 started="" t msg
+  if [ -s "$MANIFEST" ] && [ "$(jq -r '.last_run.status // empty' "$MANIFEST" 2>/dev/null || true)" = running ]; then
+    k=$(jq -r '.last_run.kind // empty' "$MANIFEST" 2>/dev/null || echo "$1")
+    started=$(jq -r '.last_run.started_utc // empty' "$MANIFEST" 2>/dev/null || true)
+  fi
+  case "$k" in daily|weekly|monthly|manual) ;; *) k=unknown ;; esac
+  t=$(now_utc)
+  msg="przekroczony limit czasu kopii (${BACKUP_TIMEOUT_S:-14400} s)"
+  log "FAIL stage=timeout: $msg"
+  manifest_init
+  manifest_set --arg t "$t" --arg k "$k" --arg st "$started" --arg m "$msg" '
+    .generated_at = null
+    | .last_run = {kind:$k, started_utc:(if $st=="" then null else $st end), finished_utc:$t, status:"error", stage:"timeout", error:$m}
+    | .errors = (((.errors // []) + [{time_utc:$t, stage:"timeout", error:$m}]) | .[-20:])
+  ' || log "nie udało się zapisać manifestu błędu"
+  runs_append "$k" "${started:-$t}" "$t" error "$(offsite_runs_state)" || log "runs: the timed-out run was not recorded"
+  rm -rf "$WORK"
+  send_alarm "backup_timeout" "[$BRAND backup] kopia przerwana po limicie czasu" "Kopia trwała dłużej niż ${BACKUP_TIMEOUT_S:-14400} s i została przerwana; blokada jest wolna, kolejna kopia pójdzie normalnie. Panel pokaże awarię. Szczegóły: log kontenera." || true
+}
+
+# Nadrabianie (backup.sh catchup, cron co godzinę): ostatnia udana kopia starsza niż CATCHUP_AGE_S (25 h) albo jeszcze żadnej.
+backup_catchup_due() {
+  local last
+  last=$(cat "$STATE/last_success" 2>/dev/null || true)
+  case "$last" in ''|*[!0-9]*) return 0 ;; esac
+  [ $(( $(date +%s) - last )) -gt "${CATCHUP_AGE_S:-90000}" ]
+}
+
 heal_stale_running() {
   [ -s "$MANIFEST" ] || return 0
   [ "$(jq -r '.last_run.status // empty' "$MANIFEST" 2>/dev/null || true)" = running ] || return 0
