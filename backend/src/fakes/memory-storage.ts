@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import type { ObjectStorage } from '../ports.js';
 
 export class MemoryStorage implements ObjectStorage {
@@ -5,6 +6,9 @@ export class MemoryStorage implements ObjectStorage {
   constructor(private now: () => Date = () => new Date()) {}
   async put(key: string, body: Buffer) {
     this.objects.set(key, { body: Buffer.from(body), lastModified: this.now() });
+  }
+  async putFile(key: string, path: string) {
+    this.objects.set(key, { body: await readFile(path), lastModified: this.now() });
   }
   async get(key: string) {
     const o = this.objects.get(key);
