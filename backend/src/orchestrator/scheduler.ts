@@ -22,6 +22,9 @@ import { aapsDispatcherTick, type TickResult as AapsTick } from '../services/aap
 import { aapsHousekeeping, type HousekeepingReport } from '../services/aaps/cleanup.js';
 import { containerNameFor } from '../services/instance-spec.js';
 import { checkHostBackupAlerts, type HostBackupAlertReport } from '../backup/host-alert.js';
+import { randomUUID } from 'node:crypto';
+import { pingAlertsHeartbeat } from './heartbeat-ping.js';
+import { checkQueueHealth } from './queue-health.js';
 
 export interface TickReport {
   overdue: number;
@@ -119,6 +122,11 @@ export async function runMaintenanceTick(ctx: Ctx): Promise<MaintenanceReport> {
   await safe('health', async () => { rep.health = await healthCheck(ctx); });
   await safe('webhookSweep', async () => { rep.webhooksSwept = await sweepUnprocessedWebhooks(ctx); });
   await safe('jobSweep', async () => { rep.recovered = await sweepLostJobs(ctx); });
+  // kolejka zadań stoi (webhooki nieprzetworzone, saga bez postępu): zadanie z błędem w heartbeat i /healthz 503 (AUD-119); sam pomiar, bez naprawy
+  await safe('queueHealth', async () => {
+    const q = await checkQueueHealth(ctx);
+    if (q.problems.length) throw new Error(`stalled: ${q.problems.join(', ')} (oldest received webhook ${q.oldestReceivedWebhookMin ?? '-'} min, provisioning without progress ${q.stuckProvisioningMin ?? '-'} min)`);
+  });
   await safe('idempotencyPurge', async () => { rep.idempotencyPurged = await purgeExpiredIdempotencyKeys(ctx); });
   await safe('retention', async () => { await runRetention(ctx); });
   // przed opróżnieniem outboxu, żeby mail o backupie wyszedł w tym samym ticku
@@ -150,8 +158,10 @@ export async function runCareTick(ctx: Ctx, opts: { telegram?: boolean } = {}): 
   const tg = opts.telegram ? await runTelegramTick(ctx) : undefined;
   if (tg?.errors.length) rep.errors.push(...tg.errors);
   const ev = { queued: 0, standby: false };
+  /** id ticku w logach decyzji silnika i wyników wysyłki (AUD-032) – łączy ocenę z wysyłką tego samego przebiegu */
+  const tickId = randomUUID().slice(0, 8);
   await safe('alertsEvaluate', async () => {
-    const r = await withAdvisoryLock(ctx.db, ALERTS_LOCK, () => evaluateAlerts(ctx));
+    const r = await withAdvisoryLock(ctx.db, ALERTS_LOCK, () => evaluateAlerts(ctx, { tickId }));
     ev.queued = r.value?.queued ?? 0;
     ev.standby = !r.acquired;
     // błąd pojedynczej instancji: reszta oceniona, w heartbeat zadanie z błędem (failed_tasks)
@@ -159,7 +169,7 @@ export async function runCareTick(ctx: Ctx, opts: { telegram?: boolean } = {}): 
   });
   // wysyłka zawsze, także po błędzie oceny: alarmy już w kolejce (ponowienia, inne konta) nie mogą czekać na naprawę oceny (AUD-014)
   await safe('alertsFlush', async () => {
-    const fl = await flushAlerts(ctx);
+    const fl = await flushAlerts(ctx, { tickId });
     for (const e of fl.errors ?? []) rep.errors.push(`alertsFlush: ${e}`);
     rep.alerts = { telegram: tg?.updates ?? 0, queued: ev.queued, sent: fl.sent, failed: fl.failed, retrying: fl.retrying, ...(ev.standby ? { standby: true as const } : {}) };
     // e-mail alarmu od razu, także gdy Telegram czeka na ponowienie – wtedy e-mail jest jedynym kanałem, który doszedł. Tylko e-maile alarmów
@@ -169,6 +179,9 @@ export async function runCareTick(ctx: Ctx, opts: { telegram?: boolean } = {}): 
       rep.emails = { sent: rep.emails.sent + e.sent, failed: rep.emails.failed + e.failed };
     }
   });
+  // zewnętrzny strażnik (AUD-018): ping, gdy ten węzeł ocenił i wysłał alarmy bez błędu; błąd oceny albo wysyłki = `/fail`; standby (ocenia inny
+  // węzeł) – bez pingu. Wiszący ping kończy się po HEARTBEAT_PING_TIMEOUT_MS i niczego nie przerywa.
+  if (!ev.standby) await pingAlertsHeartbeat(ctx, !rep.errors.some((e) => e.startsWith('alertsEvaluate') || e.startsWith('alertsFlush')));
   // następstwa akcji przyjętych przez API (SMS, push, link w e-mailu): edycje kopii w Telegramie i notki dla rodziny; osobny krok, żeby błąd nie dotknął wysyłki alarmów
   await safe('followups', async () => { await flushFollowups(ctx); });
   await safe('supplies', async () => { rep.supplies = await syncSupplies(ctx); });
