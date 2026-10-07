@@ -78,7 +78,10 @@ describe('Bot Telegrama: błędy widoczne dla operatora (AUD-008)', () => {
     const fails = warn.mock.calls.filter(([, msg]) => msg === 'alerts: delivery');
     expect(fails).toHaveLength(2); // Kamil i Ola
     expect(fails[0]![0]).toMatchObject({ rule: 'low', channel: 'telegram', outcome: 'failed', error: 'telegram_unauthorized' });
-    expect(JSON.stringify(fails)).not.toMatch(/65|mg\/dL|niski/);
+    // bez wartości glikemii i treści alarmu; identyfikatory (alert_id, instance_id, channel_id, tick) to losowe liczby i UUID-y – nie przeszukujemy ich,
+    // bo „65” trafiało się w UUID-zie (test niestabilny)
+    const logged = fails.map(([o]) => Object.fromEntries(Object.entries(o as Record<string, unknown>).filter(([k]) => !/_id$|^tick$/.test(k))));
+    expect(JSON.stringify(logged)).not.toMatch(/\b65\b|mg\/dL|niski/);
     const row = (await h.ctx.db.query(`SELECT last_error, status FROM alert_log WHERE instance_id=$1 AND rule='low'`, [a.instanceId])).rows[0];
     expect(row).toEqual({ last_error: 'telegram_unauthorized', status: 'queued' }); // ponowienia jak dotąd (limit prób bez zmian)
   });
