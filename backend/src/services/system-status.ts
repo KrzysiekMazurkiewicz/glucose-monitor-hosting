@@ -4,7 +4,7 @@ export type ComponentState = 'operational' | 'degraded' | 'outage';
 export type StatusComponent = { code: 'web' | 'instances' | 'alerts' | 'background'; state: ComponentState };
 
 /** zadania pętli opieki, których błąd znaczy „alarmy / odczyty w panelu nie działają w pełni” (`alerts` = heartbeat sprzed podziału na ocenę i wysyłkę) */
-const CARE_CRITICAL = ['glucose', 'alerts', 'alertsEvaluate', 'alertsFlush'];
+const CARE_CRITICAL = ['glucose', 'glucoseOutage', 'alerts', 'alertsEvaluate', 'alertsFlush']; // glucoseOutage: masowa awaria pobierania z Nightscoutów (AUD-030)
 
 interface Beat { loop: string; finished_at: Date; stale_after_ms: number; failed_tasks: string[] }
 

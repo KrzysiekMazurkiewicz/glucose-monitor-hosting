@@ -22,6 +22,7 @@ import { aapsDispatcherTick, type TickResult as AapsTick } from '../services/aap
 import { aapsHousekeeping, type HousekeepingReport } from '../services/aaps/cleanup.js';
 import { containerNameFor } from '../services/instance-spec.js';
 import { checkHostBackupAlerts, type HostBackupAlertReport } from '../backup/host-alert.js';
+import { checkGlucoseOutage } from '../services/glucose-outage.js';
 import { randomUUID } from 'node:crypto';
 import { pingAlertsHeartbeat } from './heartbeat-ping.js';
 import { checkQueueHealth } from './queue-health.js';
@@ -155,6 +156,13 @@ export async function runCareTick(ctx: Ctx, opts: { telegram?: boolean } = {}): 
   const rep: CareReport = { emails: { sent: 0, failed: 0 }, errors: [] };
   const safe = safeRunner(ctx, rep.errors);
   await safe('glucose', async () => { rep.glucose = await pollGlucose(ctx); });
+  // masowa awaria pobierania (AUD-030): jeden sygnał dla operatora – log error i mail z odstępem (checkGlucoseOutage) oraz zadanie z błędem
+  // w heartbeat i `/v1/status`; alarmy rodzin (także SMS) idą bez zmian
+  await safe('glucoseOutage', async () => {
+    if (!rep.glucose) return;
+    const o = await checkGlucoseOutage(ctx, rep.glucose);
+    if (o.mass) rep.errors.push(`glucoseOutage: mass fetch failure: ${o.failed} of ${o.attempted} instances`);
+  });
   const tg = opts.telegram ? await runTelegramTick(ctx) : undefined;
   if (tg?.errors.length) rep.errors.push(...tg.errors);
   const ev = { queued: 0, standby: false };
