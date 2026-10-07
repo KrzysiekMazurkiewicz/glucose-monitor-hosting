@@ -63,7 +63,7 @@ export interface TickReport {
 
 export type MaintenanceReport = Omit<TickReport, 'glucose' | 'journalSync' | 'sources' | 'supplies' | 'nightReports' | 'alerts'>;
 export type CareReport = Pick<TickReport, 'glucose' | 'journalSync' | 'sources' | 'supplies' | 'nightReports' | 'alerts' | 'emails' | 'errors'>;
-export interface TelegramReport { updates: number; linked: number; standby: boolean; errors: string[] }
+export interface TelegramReport { updates: number; linked: number; standby: boolean; errors: string[]; /** 429 z getUpdates: następne odpytanie nie wcześniej */ retryAfterMs?: number }
 
 /** jeden orchestrator naraz ocenia reguły i czyta bota (dwa getUpdates = 409 z Telegrama, dwie oceny = podwójne alarmy) */
 export const ALERTS_LOCK = 'orchestrator:alerts';

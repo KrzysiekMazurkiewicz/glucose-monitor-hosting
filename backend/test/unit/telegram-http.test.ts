@@ -65,8 +65,8 @@ describe('HttpTelegramBot: long polling getUpdates', () => {
     const { f } = slowFetch(120, { ok: true, result: [{ update_id: 1, message: { chat: { id: 1 }, from: { first_name: 'A' }, text: 'x' } }] });
     const bot = new HttpTelegramBot('T', f, 50);
     expect(await bot.updates(0, { timeoutSec: 1 })).toHaveLength(1);
-    // bez long pollingu ten sam czas = timeout (50 ms) → pusta lista, bez wyjątku
-    expect(await bot.updates(0)).toEqual([]);
+    // bez long pollingu ten sam czas = własny limit czasu (50 ms): błąd chwilowy `transient` (dawniej pusta lista – nie do odróżnienia od „brak wiadomości”, AUD-008)
+    await expect(bot.updates(0)).rejects.toMatchObject({ code: 'transient' });
   });
 
   it('sygnał zatrzymania przerywa czekanie od razu', async () => {
@@ -78,5 +78,44 @@ describe('HttpTelegramBot: long polling getUpdates', () => {
     setTimeout(() => ac.abort(), 30);
     expect(await p).toEqual([]);
     expect(Date.now() - t0).toBeLessThan(1000);
+  });
+});
+
+describe('HttpTelegramBot: kody błędów Bot API (AUD-008)', () => {
+  const token = '123456789:AAHsecret-token-value-not-for-logs';
+  /** odpowiedź Bot API z danym kodem HTTP */
+  const answer = (status: number, json: unknown) => (async () => new Response(JSON.stringify(json), { status, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
+
+  it('getUpdates 409 → conflict, nie pusta lista; opis Telegrama bez tokenu', async () => {
+    const bot = new HttpTelegramBot(token, answer(409, { ok: false, error_code: 409, description: `Conflict: terminated by other getUpdates request; bot${token}` }), 50);
+    const err = await bot.updates(0).then(() => null, (e: unknown) => e);
+    expect(err).toMatchObject({ name: 'TelegramApiError', code: 'conflict', method: 'getUpdates' });
+    expect(String((err as Error).message)).toContain('Conflict: terminated by other getUpdates request');
+    expect(String((err as Error).message)).not.toContain('AAHsecret');
+  });
+
+  it('401 → unauthorized: getUpdates rzuca, wysyłka zwraca kod, getMe – błąd', async () => {
+    const f = answer(401, { ok: false, error_code: 401, description: 'Unauthorized' });
+    const bot = new HttpTelegramBot(token, f, 50);
+    await expect(bot.updates(0)).rejects.toMatchObject({ code: 'unauthorized' });
+    expect(await bot.send('1', 'alarm')).toEqual({ ok: false, error: 'unauthorized' });
+    expect(await bot.check()).toEqual({ ok: false, error: 'unauthorized' });
+    expect(await new HttpTelegramBot(token, answer(200, { ok: true, result: { username: 'GlucareHubBot' } }), 50).check()).toEqual({ ok: true, username: 'GlucareHubBot' });
+  });
+
+  it('429 z retry_after: getUpdates rzuca rate_limited z retryAfterSec, wysyłka zwraca kod i retryAfterSec', async () => {
+    const f = answer(429, { ok: false, error_code: 429, description: 'Too Many Requests: retry after 37', parameters: { retry_after: 37 } });
+    const bot = new HttpTelegramBot(token, f, 50);
+    await expect(bot.updates(0)).rejects.toMatchObject({ code: 'rate_limited', retryAfterSec: 37 });
+    expect(await bot.send('1', 'alarm')).toEqual({ ok: false, error: 'rate_limited', retryAfterSec: 37 });
+  });
+
+  it('sieć leży / 502 → transient (z tokenem w URL wyjątku – nie wycieka); 403 przy wysyłce to dalej zablokowany czat', async () => {
+    const boom = (async (url: string) => { throw new Error(`connect ECONNREFUSED ${url}`); }) as unknown as typeof fetch;
+    const err = await new HttpTelegramBot(token, boom, 50).updates(0).then(() => null, (e: unknown) => e);
+    expect(err).toMatchObject({ code: 'transient' });
+    expect(String((err as Error).message)).not.toContain('AAHsecret');
+    await expect(new HttpTelegramBot(token, answer(502, { ok: false }), 50).updates(0)).rejects.toMatchObject({ code: 'transient' });
+    expect(await new HttpTelegramBot(token, answer(403, { ok: false, description: 'Forbidden: bot was blocked by the user' }), 50).send('1', 'x')).toEqual({ ok: false, error: 'blocked' });
   });
 });

@@ -152,7 +152,8 @@ export function createLoops(ctx: Ctx, s: LoopSettings): Loop[] {
         const t0 = performance.now();
         const r = await runTelegramTick(ctx, { timeoutSec: s.telegramTimeoutSec, signal });
         const instant = !r.updates && performance.now() - t0 < 1000;
-        return { errors: r.errors, nextInMs: r.standby ? TELEGRAM_IDLE_MS : r.errors.length || instant ? TELEGRAM_ERROR_MS : 0 };
+        // 429 z getUpdates: czekamy tyle, ile kazał Telegram (retry_after)
+        return { errors: r.errors, nextInMs: r.standby ? TELEGRAM_IDLE_MS : r.retryAfterMs ?? (r.errors.length || instant ? TELEGRAM_ERROR_MS : 0) };
       },
     }));
   }

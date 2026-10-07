@@ -11,7 +11,7 @@ import type { DeviceState, GlucoseSnapshot, LoopState, Reading } from './glucose
 import { enqueueEmail, flushOutbox } from './outbox.js';
 import { alertRouting } from './shifts.js';
 import { applyModeToRules, closeStaleActivations, DEFAULT_SNOOZE_MIN, loadActiveMode, MODE_TUNABLE_RULES } from './mode-rules.js';
-import type { TelegramButton, TelegramUpdate } from '../ports.js';
+import { TelegramApiError, type TelegramButton, type TelegramUpdate } from '../ports.js';
 import {
   actBody, actionToken, CHANNEL_KINDS, channelBody, channelPatch, confirmDelivery, dropPushDevice, loadRecipients, nextCreatedAt, normalizeAddress, parseActionToken, pushCanSend,
   recipientBody, recordDelivery, smsAvailable, smsSenderFor, smsUsage, targetsOf, updateDeliveryByProvider,
@@ -1126,7 +1126,7 @@ export async function flushAlerts(ctx: Ctx, opts: { budgetMs?: number; tickId?: 
     const now = ctx.clock.now();
     const r = await claimNext(ctx, now);
     if (!r) break;
-    let out: { outcome: FlushOutcome; email: boolean };
+    let out: { outcome: FlushOutcome; email: boolean; botError?: 'unauthorized' };
     try {
       out = await deliverOne(ctx, r, now, opts.tickId);
     } catch (e) {
@@ -1137,6 +1137,8 @@ export async function flushAlerts(ctx: Ctx, opts: { budgetMs?: number; tickId?: 
       out = { outcome: await deliveryCrashed(ctx, r, now), email: false };
     }
     if (out.email) emails++;
+    // cofnięty token bota: zadanie alertsFlush z błędem (heartbeat, status, ping /fail) – raz na przebieg, nie per wiersz
+    if (out.botError && !errors.includes(`telegram ${out.botError}`)) errors.push(`telegram ${out.botError}`);
     if (out.outcome === 'sent' || out.outcome === 'partial') sent++;
     else if (out.outcome === 'failed') failed++;
     else if (out.outcome === 'retry') retrying++;
@@ -1205,7 +1207,7 @@ async function disableChannel(q: Queryable, ch: ChannelRow, now: Date): Promise<
   );
 }
 
-async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): Promise<{ outcome: FlushOutcome; email: boolean }> {
+async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): Promise<{ outcome: FlushOutcome; email: boolean; botError?: 'unauthorized' }> {
   const x = (await ctx.db.query(
     `SELECT i.subdomain, i.settings, i.account_id, a.email AS account_email, (a.email_verified_at IS NOT NULL) AS account_verified, a.locale, a.timezone AS account_tz, g.data,
             COALESCE(g.error_at > g.fetched_at, false) AS fetch_failed, (SELECT s.since FROM alert_state s WHERE s.instance_id = i.id AND s.rule = $2) AS since
@@ -1242,6 +1244,10 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
   const fresh: { recipient: RecipientRow | null; channel: ChannelRow | null; kind: ChannelKind; name: string; status: 'sent' | 'delivered' | 'failed' | 'skipped'; error?: string; providerRef?: string | null }[] = [];
   let pending = false;
   let lastError: string | null = null;
+  /** token bota odrzucony przy wysyłce: błąd zadania alertsFlush (heartbeat, ping /fail), nie tylko nieudany kanał (AUD-008) */
+  let botError: 'unauthorized' | undefined;
+  /** 429 z Telegrama: następna próba nie wcześniej niż retry_after */
+  let retryAfterMs = 0;
   let sends = 0;
   const order: string[] = [];
   /** klucz wyniku w `delivery.ch`: kanał, a przy push także urządzenie (kanał push właściciela rozwija się na jego urządzenia) */
@@ -1309,7 +1315,9 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
             d.tg[t.recipient.id] = 'failed';
             d.ch[keyOf(t)] = 'failed';
             pending = true;
-            lastError = 'telegram_send_failed';
+            lastError = res.error === 'unauthorized' ? 'telegram_unauthorized' : res.error === 'rate_limited' ? 'telegram_rate_limited' : 'telegram_send_failed';
+            if (res.error === 'unauthorized') botError = 'unauthorized';
+            if (res.error === 'rate_limited' && res.retryAfterSec) retryAfterMs = Math.max(retryAfterMs, res.retryAfterSec * 1000);
           }
           break;
         }
@@ -1370,9 +1378,9 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
           break;
         }
       }
-      // wynik per kanał (AUD-032): kanał, odbiorca jako id, kod błędu; bez nazw, adresów i wartości glikemii
+      // wynik per kanał (AUD-032): kanał, odbiorca jako id, kod błędu; bez nazw, adresów i wartości glikemii. Nieudana wysyłka – `warn` (AUD-008)
       const chOut = d.ch[keyOf(t)];
-      ctx.log.info({ tick: tickId, alert_id: String(r.id), instance_id: r.instance_id, rule: r.rule, channel: t.channel.kind, channel_id: t.channel.id, outcome: chOut ?? null, ...(chOut === 'failed' ? { error: lastError } : chOut === 'skipped' ? { error: fresh.at(-1)?.error ?? null } : {}) }, 'alerts: delivery');
+      ctx.log[chOut === 'failed' || chOut === 'blocked' ? 'warn' : 'info']({ tick: tickId, alert_id: String(r.id), instance_id: r.instance_id, rule: r.rule, channel: t.channel.kind, channel_id: t.channel.id, outcome: chOut ?? null, ...(chOut === 'failed' ? { error: lastError } : chOut === 'skipped' ? { error: fresh.at(-1)?.error ?? null } : {}) }, 'alerts: delivery');
     }
     // ten sam adres co właściciela ma już list od odbiorcy (z linkiem „Zajmuję się”: właściciel dodaje siebie właśnie po to) – drugiego na ten adres nie wysyłamy (QA Q9)
     const ownerCovered = targets.some((t) => t.channel.kind === 'email' && sameMailbox(t.channel.address, x.account_email) && d.ch[keyOf(t)] === 'ok');
@@ -1415,11 +1423,11 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
     await withTx(ctx.db, async (tx) => {
       await tx.query(
         `UPDATE alert_log SET attempts=$2, next_attempt_at=$3, claimed_until=NULL, delivery=$4::jsonb, delivered=$5, last_error=$6 WHERE id=$1`,
-        [r.id, attempt, new Date(now.getTime() + RETRY_BASE_MS * 2 ** (attempt - 1)), JSON.stringify(d), delivered, lastError],
+        [r.id, attempt, new Date(now.getTime() + Math.max(RETRY_BASE_MS * 2 ** (attempt - 1), retryAfterMs)), JSON.stringify(d), delivered, lastError],
       );
       await recordFresh(tx);
     });
-    return { outcome: 'retry', email: emailQueued };
+    return { outcome: 'retry', email: emailQueued, ...(botError ? { botError } : {}) };
   }
   const notOk = Object.values(d.ch).filter((s) => s !== 'ok' && s !== 'skipped').length + Object.entries(d.tg).filter(([id, s]) => s !== 'ok' && !Object.keys(d.ch).length && !d.kinds[id]).length;
   const status: Exclude<FlushOutcome, 'retry'> = okNow === 0 ? (notOk === 0 ? 'skipped' : 'failed') : notOk > 0 ? 'partial' : 'sent';
@@ -1430,7 +1438,7 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date, tickId?: string): 
     );
     await recordFresh(tx);
   });
-  return { outcome: status, email: emailQueued };
+  return { outcome: status, email: emailQueued, ...(botError ? { botError } : {}) };
 }
 
 const sameMailbox = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -1517,11 +1525,23 @@ async function saveTelegramOffset(ctx: Ctx, next: number, now: Date): Promise<vo
 }
 
 /** Scheduler: wiadomości do bota – /start <kod> (dołączenie odbiorcy), /stop, przyciski „Zajmuję się” / „Drzemka 15 min” */
-export async function pollTelegram(ctx: Ctx, opts: { timeoutSec?: number; signal?: AbortSignal } = {}): Promise<{ updates: number; linked: number }> {
+export async function pollTelegram(ctx: Ctx, opts: { timeoutSec?: number; signal?: AbortSignal } = {}): Promise<{ updates: number; linked: number; retryAfterMs?: number }> {
   if (!ctx.telegram) return { updates: 0, linked: 0 };
   const row = (await ctx.db.query(`SELECT value FROM admin_settings WHERE key=$1`, [OFFSET_KEY])).rows[0] as { value?: { offset?: number } } | undefined;
   const offset = Number(row?.value?.offset ?? 0);
-  const updates = await ctx.telegram.updates(offset, opts);
+  let updates: TelegramUpdate[];
+  try {
+    updates = await ctx.telegram.updates(offset, opts);
+  } catch (e) {
+    // limit (429) i chwilowy błąd: przerwa (retry_after) bez błędu pętli. Cofnięty token (401) i drugi konsument getUpdates (409) – błąd pętli
+    // Telegrama: heartbeat (failed_tasks), /v1/status i log error. Dawniej oba wyglądały jak „brak wiadomości” (AUD-008).
+    if (e instanceof TelegramApiError && (e.code === 'rate_limited' || e.code === 'transient')) {
+      ctx.log.warn({ code: e.code, retry_after: e.retryAfterSec ?? null }, 'telegram getUpdates failed, polling again later');
+      return { updates: 0, linked: 0, ...(e.retryAfterSec ? { retryAfterMs: e.retryAfterSec * 1000 } : {}) };
+    }
+    if (e instanceof TelegramApiError) ctx.log.error({ code: e.code, err: e.message }, 'telegram getUpdates refused: bot buttons and /start do not work');
+    throw e;
+  }
   if (!updates.length) return { updates: 0, linked: 0 };
   const now = ctx.clock.now();
   const failures = updateFailures.get(ctx) ?? updateFailures.set(ctx, new Map()).get(ctx)!;
@@ -1754,11 +1774,42 @@ function telegramEdits(ctx: Ctx, log: ButtonLog, who: string, now: Date, actorCh
 }
 
 /**
- * Rdzeń „Zajmuję się” / „Drzemka” / „Cofnij” – wspólny dla Telegrama, SMS, push i e-maila. Zapis pod blokadą wiersza alarmu (i epizodu),
- * zdarzenie w alert_events z kanałem (`via`), edycje kopii w Telegramie wewnątrz transakcji (równoległe Cofnij czeka na blokadzie i nie
- * nadpisze świeższego stanu). Test nie ma alert_state: potwierdzenie i drzemka żyją tylko na wierszu alert_log.
+ * Edycje kopii alarmu w Telegramie PO zapisie akcji (AUD-070): poza transakcją, więc wolne API Telegrama (do 10 s na kopię) nie trzyma blokad
+ * alert_log / alert_state – ocena i wysyłka alarmów innych kont nie czekają. W tym procesie jedna seria edycji naraz na alarm (pętla Telegrama
+ * i następstwa akcji z API chodzą równolegle), a każda bierze AKTUALNY stan: późniejsze Cofnij nie zostaje nadpisane starszą edycją
+ * „zajmuje się”, a edycja akcji, którą coś już zastąpiło, nic nie robi. Błąd edycji tylko w logu – akcja jest już zapisana.
  */
-async function applyAction(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | 'undo', who: string, now: Date, via: ActionVia, edits: ReturnType<typeof telegramEdits>): Promise<PressOut> {
+const copyEdits = new Map<string, Promise<void>>();
+async function editCopies(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | 'undo', edits: ReturnType<typeof telegramEdits>): Promise<void> {
+  const key = String(log.id);
+  const run = (copyEdits.get(key) ?? Promise.resolve()).then(async () => {
+    const cur = (await ctx.db.query(
+      `SELECT l.acked_at, CASE WHEN l.rule = 'test' THEN l.snooze_until ELSE s.snooze_until END AS snooze_until
+         FROM alert_log l LEFT JOIN alert_state s ON s.instance_id = l.instance_id AND s.rule = l.rule WHERE l.id = $1`,
+      [log.id],
+    )).rows[0] as { acked_at: Date | null; snooze_until: Date | null } | undefined;
+    if (!cur) return;
+    const snoozed = !!cur.snooze_until && new Date(cur.snooze_until).getTime() > ctx.clock.now().getTime();
+    if (action === 'ack' && cur.acked_at) await edits.claimAll();
+    else if (action === 'snooze' && snoozed) await edits.snooze(new Date(cur.snooze_until!));
+    else if (action === 'undo' && !cur.acked_at && !snoozed) await edits.restored();
+  }).catch((e: unknown) => {
+    ctx.log.warn({ alert_id: key, action, err: (e as Error).message }, 'alert copies not edited');
+  });
+  copyEdits.set(key, run);
+  try {
+    await run;
+  } finally {
+    if (copyEdits.get(key) === run) copyEdits.delete(key);
+  }
+}
+
+/**
+ * Rdzeń „Zajmuję się” / „Drzemka” / „Cofnij” – wspólny dla Telegrama, SMS, push i e-maila. Zapis pod blokadą wiersza alarmu (i epizodu) i
+ * zdarzenie w alert_events z kanałem (`via`) w krótkiej transakcji; edycje kopii w Telegramie robi po commicie `editCopies` (AUD-070).
+ * Test nie ma alert_state: potwierdzenie i drzemka żyją tylko na wierszu alert_log.
+ */
+async function applyAction(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | 'undo', who: string, now: Date, via: ActionVia): Promise<PressOut> {
   const snoozeMin = log.mode_snooze_min ?? DEFAULT_SNOOZE_MIN;
   if (log.rule === 'test') {
     return withTx(ctx.db, async (tx) => {
@@ -1781,7 +1832,6 @@ async function applyAction(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | 
         );
         if (!cleared.rowCount) return { result: 'rejected', reason: 'already' } satisfies PressOut;
         await recordAlertEvent(tx, log.id, 'undo', who, now, via);
-        await edits.restored();
         return { result: 'ok', reason: 'undone', notify: !!row.acked_at && !row.only_recipient } satisfies PressOut;
       }
       if (action === 'ack') {
@@ -1792,7 +1842,6 @@ async function applyAction(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | 
         );
         if (!first.rowCount) return { result: 'rejected', reason: 'already' } satisfies PressOut;
         await recordAlertEvent(tx, log.id, 'ack', who, now, via);
-        await edits.claimAll();
         return { result: 'ok', reason: 'acked', notify: !row.only_recipient } satisfies PressOut;
       }
       if (snoozeOn) return { result: 'rejected', reason: 'already' } satisfies PressOut;
@@ -1803,7 +1852,6 @@ async function applyAction(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | 
       );
       if (!won.rowCount) return { result: 'rejected', reason: 'already' } satisfies PressOut;
       await recordAlertEvent(tx, log.id, 'snooze', who, now, via);
-      await edits.snooze(until);
       return { result: 'ok', reason: 'snoozed' } satisfies PressOut;
     });
   }
@@ -1836,7 +1884,6 @@ async function applyAction(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | 
         [log.id, now, who],
       );
       await recordAlertEvent(tx, log.id, 'undo', who, now, via);
-      await edits.restored();
       return { result: 'ok', reason: 'undone', notify: !!undid.rowCount && !row.only_recipient } satisfies PressOut;
     }
     if (!st || !current) return { result: 'rejected', reason: 'over' } satisfies PressOut;
@@ -1855,7 +1902,6 @@ async function applyAction(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | 
         [log.id, now, who, expired],
       );
       await recordAlertEvent(tx, log.id, 'ack', who, now, via);
-      await edits.claimAll();
       return { result: 'ok', reason: 'acked', notify: !!first.rowCount && !row.only_recipient } satisfies PressOut;
     }
     if (st.snooze_until && new Date(st.snooze_until).getTime() > now.getTime()) return { result: 'rejected', reason: 'already' } satisfies PressOut;
@@ -1866,7 +1912,6 @@ async function applyAction(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | 
     );
     if (!won.rowCount) return { result: 'rejected', reason: 'already' } satisfies PressOut;
     await recordAlertEvent(tx, log.id, 'snooze', who, now, via);
-    await edits.snooze(until);
     return { result: 'ok', reason: 'snoozed' } satisfies PressOut;
   });
 }
@@ -1929,8 +1974,9 @@ async function handleButton(ctx: Ctx, chatId: string, name: string, cb: { id: st
     `SELECT c.id, c.recipient_id FROM alert_channels c JOIN alert_recipients r ON r.id = c.recipient_id WHERE r.account_id=$1 AND c.kind='telegram' AND c.address=$2 LIMIT 1`,
     [log.account_id, chatId],
   )).rows[0] as { id: string; recipient_id: string } | undefined;
-  const out = await applyAction(ctx, log, action, who, now, 'telegram', telegramEdits(ctx, log, who, now, { chatId, messageId: cb.messageId }));
+  const out = await applyAction(ctx, log, action, who, now, 'telegram');
   logPress(ctx, { user: name, chatId, alertId: String(log.id), action, result: out.result, reason: out.reason });
+  if (out.result === 'ok') await editCopies(ctx, log, action, telegramEdits(ctx, log, who, now, { chatId, messageId: cb.messageId }));
   if (out.result === 'ok' && out.reason === 'acked') await confirmDelivery(ctx.db, log.id, ch?.id ?? null, 'telegram', now);
   await afterAction(ctx, log, out, who, { chatId, channelId: ch?.id ?? null, recipientId: ch?.recipient_id ?? null }, now);
   await ctx.telegram!.answer(cb.id, toastOf(out, pl, snoozeMin, ackMinOf(log.rule)));
@@ -1954,13 +2000,14 @@ export async function actOnAlert(ctx: Ctx, o: { alertId: string; channelId: stri
   }
   const pl = !!log.locale?.startsWith('pl');
   const who = ch.name.slice(0, 60);
-  const out = await applyAction(ctx, log, o.action, who, now, ch.kind, telegramEdits(ctx, log, who, now, null));
+  const out = await applyAction(ctx, log, o.action, who, now, ch.kind);
   logPress(ctx, { user: who, chatId: null, alertId: String(log.id), action: o.action, result: out.result, reason: out.reason, via: ch.kind });
   if (out.result === 'ok' && out.reason === 'acked') await confirmDelivery(ctx.db, log.id, ch.id, ch.kind, now);
   if (out.result === 'ok' && !canSendHere(ctx)) {
     // API (webhook Twilio, przycisk push, link w e-mailu) nie ma nadawców: edycje kopii w Telegramie i notki do rodziny zostają orchestratorowi
     await queueFollowup(ctx, log, o.action, who, ch.id, !!out.notify, now);
   } else {
+    if (out.result === 'ok') await editCopies(ctx, log, o.action, telegramEdits(ctx, log, who, now, null));
     await afterAction(ctx, log, out, who, { channelId: ch.id, recipientId: ch.recipient_id }, now);
   }
   return { result: out.result, reason: out.reason, toast: toastOf(out, pl, log.mode_snooze_min ?? DEFAULT_SNOOZE_MIN, ackMinOf(log.rule)), by: who };
@@ -2009,16 +2056,7 @@ export async function flushFollowups(ctx: Ctx, opts: { max?: number } = {}): Pro
 async function runFollowup(ctx: Ctx, f: FollowupRow, now: Date): Promise<void> {
   const log = (await ctx.db.query(`${BUTTON_LOG_SQL} WHERE l.id=$1`, [f.alert_id])).rows[0] as ButtonLog | undefined;
   if (!log) return;
-  const edits = telegramEdits(ctx, log, f.actor_name, new Date(f.at), null);
-  const until = (await ctx.db.query(
-    log.rule === 'test' ? 'SELECT snooze_until FROM alert_log WHERE id=$1' : 'SELECT snooze_until FROM alert_state WHERE instance_id=$1 AND rule=$2',
-    log.rule === 'test' ? [log.id] : [log.instance_id, log.rule],
-  )).rows[0]?.snooze_until as Date | null | undefined;
-  const snoozed = !!until && new Date(until).getTime() > now.getTime();
-  const acked = !!log.acked_at;
-  if (f.action === 'ack' && acked) await edits.claimAll();
-  else if (f.action === 'snooze' && snoozed) await edits.snooze(new Date(until!));
-  else if (f.action === 'undo' && !acked && !snoozed) await edits.restored();
+  await editCopies(ctx, log, f.action, telegramEdits(ctx, log, f.actor_name, new Date(f.at), null));
   if (f.action !== 'snooze') await afterAction(ctx, log, { result: 'ok', reason: f.action === 'ack' ? 'acked' : 'undone', notify: f.notify }, f.actor_name, { channelId: f.actor_channel_id }, now);
 }
 
