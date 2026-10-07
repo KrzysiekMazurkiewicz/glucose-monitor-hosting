@@ -14,6 +14,8 @@ export interface SubRow {
   status: SubStatus;
   provider: string;
   provider_sub_id: string | null;
+  /** subskrypcja u dostawcy odpięta przejściem na płatność jednorazową (AUD-003, migracja 046) */
+  previous_provider_sub_id: string | null;
   billing_mode: 'recurring' | 'manual_renewal';
   cancel_at_period_end: boolean;
   anchor_day: number | null;
