@@ -297,12 +297,21 @@ const personOf = (subdomain: string) => subdomain.charAt(0).toUpperCase() + subd
 const unitsOf = (settings: Record<string, any> | null): 'mg/dl' | 'mmol' => ((settings?.instanceSettings?.units ?? settings?.units) === 'mmol' ? 'mmol' : 'mg/dl');
 /** raport najpóźniej 3 h po początku dyżuru dziennego (włączony w południe – pierwszy raport następnego ranka) */
 const REPORT_WINDOW_MIN = 180;
+/** raporty w jednym ticku opieki: najwyżej tyle kont i tyle czasu (reszta w kolejnych tickach 3-godzinnego okna) */
+const REPORTS_PER_TICK = 20;
+const REPORTS_BUDGET_MS = 10_000;
 
 /**
  * Scheduler (pętla opieki): raport z nocy kont z włączonym raportem – raz na dobę, po początku dyżuru dziennego.
  * Dzień zajmowany przed wysyłką (co najwyżej raz). Do osób z dyżuru nocnego i dziennego, a bez dyżurów – do wszystkich.
+ * Najwyżej `maxAccounts` kont i `budgetMs` na przebieg (co najmniej jedno konto): przy setkach kont o 7:00 jeden tick nie opóźnia
+ * ocen alarmów o minuty; pozostałe konta dostają raport w kolejnych tickach okna (AUD-046).
  */
-export async function sendNightReports(ctx: Ctx): Promise<{ reports: number }> {
+export async function sendNightReports(ctx: Ctx, opts: { maxAccounts?: number; budgetMs?: number } = {}): Promise<{ reports: number }> {
+  const maxAccounts = opts.maxAccounts ?? REPORTS_PER_TICK;
+  const budget = opts.budgetMs ?? REPORTS_BUDGET_MS;
+  const started = Date.now();
+  let handled = 0;
   const now = ctx.clock.now();
   const rows = (await ctx.db.query(
     `SELECT s.*, a.timezone, a.locale FROM shift_settings s JOIN accounts a ON a.id = s.account_id WHERE s.night_report`,
@@ -313,11 +322,13 @@ export async function sendNightReports(ctx: Ctx): Promise<{ reports: number }> {
     const lc = localClock(tz)(now.getTime());
     const m = lc.hour * 60 + lc.minute;
     if (m < s.day_start || m >= s.day_start + REPORT_WINDOW_MIN) continue;
+    if (handled > 0 && (handled >= maxAccounts || Date.now() - started >= budget)) break;
     const claimed = (await ctx.db.query(
       `UPDATE shift_settings SET last_report_day=$2 WHERE account_id=$1 AND last_report_day IS DISTINCT FROM $2::date RETURNING account_id`,
       [s.account_id, lc.day],
     )).rowCount;
     if (!claimed) continue;
+    handled++;
     const night = addDays(lc.day, -1);
     const from = zonedTime(night, s.night_start, tz);
     const to = zonedTime(lc.day, s.day_start, tz);
