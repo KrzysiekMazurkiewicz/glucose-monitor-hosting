@@ -853,6 +853,13 @@ export async function evaluateAlerts(ctx: Ctx, opts: { tickId?: string } = {}): 
                 `INSERT INTO alert_log(instance_id, rule, of_rule, at, value, telegram, email, sms, push, status, only_recipient) VALUES ($1,'resolved',$2,$3,$4,$5,false,false,$6,'queued',(SELECT id FROM alert_recipients WHERE id = $7::uuid))`,
                 [r.instance_id, rule.rule, now, input.readings.at(-1)?.[1] ?? null, rule.telegram, rule.push, st.escalated_at ? null : st.routed_to],
               );
+              // kopie alarmów tego epizodu w Telegramie: bez „Zajmuję się” i „Drzemki”, z godziną końca (AUD-065). Edytuje krok następstw po wysyłce,
+              // nie ocena – wolny Telegram nie opóźnia ani oceny, ani „koniec alarmu”; wiersze powstają raz na epizod, więc ponowienia wysyłki ich nie dublują
+              await ctx.db.query(
+                `INSERT INTO alert_followups(alert_id, action, actor_name, notify, at)
+                   SELECT id, 'resolved', '', false, $3 FROM alert_log WHERE instance_id=$1 AND rule=$2 AND at >= $4 AND telegram ORDER BY id`,
+                [r.instance_id, rule.rule, now, st.since],
+              );
               queued++;
             }
           }
@@ -1649,11 +1656,11 @@ async function linkTelegramChat(ctx: Ctx, accountId: string, recipientId: string
 
 interface ButtonLog {
   id: string; instance_id: string; rule: AlertRule | 'test' | 'resolved'; of_rule: AlertRule | null; at: Date; value: number | null;
-  only_recipient: string | null; escalated: boolean; delivery: Delivery | null; acked_at: Date | null; account_id: string; subdomain: string;
+  only_recipient: string | null; escalated: boolean; delivery: Delivery | null; acked_at: Date | null; acked_by: string | null; account_id: string; subdomain: string;
   settings: Record<string, any> | null; locale: string; account_tz: string | null; data: GlucoseSnapshot | null; fetch_failed: boolean;
   mode_name: string | null; mode_until: Date | null; mode_snooze_min: number | null;
 }
-const BUTTON_LOG_SQL = `SELECT l.id, l.instance_id, l.rule, l.of_rule, l.at, l.value, l.only_recipient, l.escalated, l.delivery, l.acked_at, l.mode_name, l.mode_until, l.mode_snooze_min,
+const BUTTON_LOG_SQL = `SELECT l.id, l.instance_id, l.rule, l.of_rule, l.at, l.value, l.only_recipient, l.escalated, l.delivery, l.acked_at, l.acked_by, l.mode_name, l.mode_until, l.mode_snooze_min,
             i.account_id, i.subdomain, i.settings, a.locale, a.timezone AS account_tz, g.data, COALESCE(g.error_at > g.fetched_at, false) AS fetch_failed
        FROM alert_log l JOIN instances i ON i.id = l.instance_id JOIN accounts a ON a.id = i.account_id
        LEFT JOIN glucose_snapshots g ON g.instance_id = i.id`;
@@ -1747,11 +1754,11 @@ function telegramEdits(ctx: Ctx, log: ButtonLog, who: string, now: Date, actorCh
       return { mid, dest };
     }).filter((c): c is { mid: number; dest: string } => !!c.dest);
   };
+  const claimLine = (by: string, at: Date) => (pl ? `✋ ${esc(by)} zajmuje się od ${formatHm(at, zone)}` : `✋ ${esc(by)} is on it since ${formatHm(at, zone)}`);
   return {
     // Każda kopia z delivery.messages/chats. „Cofnij” tylko u osoby, która potwierdziła; reszta bez przycisków albo z samym „Otwórz wykres”.
     claimAll: async () => {
-      const hm = formatHm(now, zone);
-      const line = pl ? `✋ ${esc(who)} zajmuje się od ${hm}` : `✋ ${esc(who)} is on it since ${hm}`;
+      const line = claimLine(who, now);
       const chart = alarmButtons(ctx, log, loc).filter((b) => b.url);
       for (const c of copies()) await safeEdit(ctx, c.dest, c.mid, `${await originalText(c.mid)}\n${line}`, actorChat && c.dest === actorChat.chatId ? undoButton() : chart);
     },
@@ -1770,6 +1777,13 @@ function telegramEdits(ctx: Ctx, log: ButtonLog, who: string, now: Date, actorCh
       const buttons = alarmButtons(ctx, log, loc);
       for (const c of copies()) await safeEdit(ctx, c.dest, c.mid, await originalText(c.mid), buttons);
     },
+    // koniec epizodu (`now` = koniec, AUD-065): każda kopia bez „Zajmuję się”, „Drzemki” i „Cofnij”, zostaje „Otwórz wykres”; kto się zajmował – zostaje
+    ended: async () => {
+      const claim = log.acked_at && log.acked_by ? `\n${claimLine(log.acked_by, new Date(log.acked_at))}` : '';
+      const line = pl ? `✅ Alarm minął o ${formatHm(now, zone)}` : `✅ Alarm over at ${formatHm(now, zone)}`;
+      const chart = alarmButtons(ctx, log, loc).filter((b) => b.url);
+      for (const c of copies()) await safeEdit(ctx, c.dest, c.mid, `${await originalText(c.mid)}${claim}\n${line}`, chart);
+    },
   };
 }
 
@@ -1778,9 +1792,10 @@ function telegramEdits(ctx: Ctx, log: ButtonLog, who: string, now: Date, actorCh
  * alert_log / alert_state – ocena i wysyłka alarmów innych kont nie czekają. W tym procesie jedna seria edycji naraz na alarm (pętla Telegrama
  * i następstwa akcji z API chodzą równolegle), a każda bierze AKTUALNY stan: późniejsze Cofnij nie zostaje nadpisane starszą edycją
  * „zajmuje się”, a edycja akcji, którą coś już zastąpiło, nic nie robi. Błąd edycji tylko w logu – akcja jest już zapisana.
+ * `resolved` = koniec epizodu tego alarmu (AUD-065): ostateczny, bez sprawdzania stanu.
  */
 const copyEdits = new Map<string, Promise<void>>();
-async function editCopies(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | 'undo', edits: ReturnType<typeof telegramEdits>): Promise<void> {
+async function editCopies(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | 'undo' | 'resolved', edits: ReturnType<typeof telegramEdits>): Promise<void> {
   const key = String(log.id);
   const run = (copyEdits.get(key) ?? Promise.resolve()).then(async () => {
     const cur = (await ctx.db.query(
@@ -1790,7 +1805,8 @@ async function editCopies(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' | '
     )).rows[0] as { acked_at: Date | null; snooze_until: Date | null } | undefined;
     if (!cur) return;
     const snoozed = !!cur.snooze_until && new Date(cur.snooze_until).getTime() > ctx.clock.now().getTime();
-    if (action === 'ack' && cur.acked_at) await edits.claimAll();
+    if (action === 'resolved') await edits.ended();
+    else if (action === 'ack' && cur.acked_at) await edits.claimAll();
     else if (action === 'snooze' && snoozed) await edits.snooze(new Date(cur.snooze_until!));
     else if (action === 'undo' && !cur.acked_at && !snoozed) await edits.restored();
   }).catch((e: unknown) => {
@@ -2023,21 +2039,26 @@ async function queueFollowup(ctx: Ctx, log: ButtonLog, action: 'ack' | 'snooze' 
   );
 }
 
-interface FollowupRow { id: string; alert_id: string; action: 'ack' | 'snooze' | 'undo'; actor_name: string; actor_channel_id: string | null; notify: boolean; at: Date }
+/** `resolved` = koniec epizodu alarmu `alert_id` (AUD-065): wstawia ocena, `at` = koniec epizodu, bez osoby i bez notki */
+interface FollowupRow { id: string; alert_id: string; action: 'ack' | 'snooze' | 'undo' | 'resolved'; actor_name: string; actor_channel_id: string | null; notify: boolean; at: Date }
+/** czas kroku następstw w ticku (co najmniej jedno następstwo): koniec długiego epizodu to dziesiątki edycji – reszta w następnym ticku, a ocena alarmów nie czeka */
+const FOLLOWUP_BUDGET_MS = 15_000;
 
 /**
  * Scheduler (tick opieki): następstwa akcji przyjętych przez API – edycje kopii alarmu w Telegramie i notki „X zajmuje się” / „X cofa” dla reszty
  * rodziny (Telegram, push, SMS), czyli to, co przy akcji z Telegrama dzieje się od razu w procesie z botem. Liczone z AKTUALNEGO stanu alarmu
  * (akcja, po której przyszła inna, nie zostawia nieaktualnej linii), w kolejności zapisu; błąd jednego następstwa nie rusza reszty ani samej akcji.
+ * Edycje po końcu epizodu (`resolved`) idą po następstwach akcji: notka „X zajmuje się” nie czeka za kopiami długiego epizodu.
  */
-export async function flushFollowups(ctx: Ctx, opts: { max?: number } = {}): Promise<{ done: number }> {
+export async function flushFollowups(ctx: Ctx, opts: { max?: number; budgetMs?: number } = {}): Promise<{ done: number }> {
   if (!canSendHere(ctx)) return { done: 0 };
+  const started = Date.now();
   let done = 0;
-  for (let n = 0; n < (opts.max ?? 50); n++) {
+  for (let n = 0; n < (opts.max ?? 50) && (n === 0 || Date.now() - started < (opts.budgetMs ?? FOLLOWUP_BUDGET_MS)); n++) {
     const now = ctx.clock.now();
     const f = (await ctx.db.query(
       `UPDATE alert_followups SET claimed_until = $2
-        WHERE id = (SELECT id FROM alert_followups WHERE done_at IS NULL AND (claimed_until IS NULL OR claimed_until <= $1) ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
+        WHERE id = (SELECT id FROM alert_followups WHERE done_at IS NULL AND (claimed_until IS NULL OR claimed_until <= $1) ORDER BY action = 'resolved', id LIMIT 1 FOR UPDATE SKIP LOCKED)
         RETURNING id, alert_id, action, actor_name, actor_channel_id, notify, at`,
       [now, new Date(now.getTime() + CLAIM_MS)],
     )).rows[0] as FollowupRow | undefined;
@@ -2057,7 +2078,7 @@ async function runFollowup(ctx: Ctx, f: FollowupRow, now: Date): Promise<void> {
   const log = (await ctx.db.query(`${BUTTON_LOG_SQL} WHERE l.id=$1`, [f.alert_id])).rows[0] as ButtonLog | undefined;
   if (!log) return;
   await editCopies(ctx, log, f.action, telegramEdits(ctx, log, f.actor_name, new Date(f.at), null));
-  if (f.action !== 'snooze') await afterAction(ctx, log, { result: 'ok', reason: f.action === 'ack' ? 'acked' : 'undone', notify: f.notify }, f.actor_name, { channelId: f.actor_channel_id }, now);
+  if (f.action === 'ack' || f.action === 'undo') await afterAction(ctx, log, { result: 'ok', reason: f.action === 'ack' ? 'acked' : 'undone', notify: f.notify }, f.actor_name, { channelId: f.actor_channel_id }, now);
 }
 
 /** POST /v1/alerts/act – token z push / e-maila (bez logowania: odbiorca nie musi mieć konta) */

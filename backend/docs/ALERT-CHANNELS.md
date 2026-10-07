@@ -89,6 +89,12 @@ staging no internet). Two consequences:
   stop at once, but the API cannot edit the Telegram copies or send "X is on it" to the rest of the family. It writes one row to `alert_followups`
   and the orchestrator does that in the care tick (`flushFollowups`), from the **current** state of the alarm (an action overtaken by a later one
   leaves no stale line). Telegram buttons are handled by the orchestrator itself and do it immediately.
+- When an episode ends with "alarm over", the evaluation queues one `resolved` row per alarm of that episode in `alert_followups` (migration 052),
+  and `flushFollowups` edits the Telegram copies of those alarms for everyone who got one (on-call person and escalation included): the original
+  text, "✋ X is on it since HH:MM" if someone took it, and "✅ Alarm over at HH:MM" (PL „✅ Alarm minął o HH:MM”), with only "Open the chart" left
+  – no "On it", "Snooze" or "Undo". Once per episode (a retried "alarm over" does not repeat it), an edit error is only logged, and an old button
+  still answers "This alarm is already over". Follow-ups of actions go first and the step has a 15 s budget per tick (the rest waits for the next).
+  Push notifications and SMS cannot be edited; the test alarm has no episode.
 
 ## Permanent failures
 
@@ -137,7 +143,7 @@ No new dependencies: Twilio is a `fetch` to the REST API (`src/infra/twilio.ts`)
 - `alert_events`: `channel` also `sms` / `push`, `+via`.
 - `alert_deliveries`, `sms_inbound` (dedupe of Twilio inbound webhooks by `MessageSid`).
 - `telegram_link_codes.+recipient_id` (a link that attaches Telegram to an existing person).
-- `alert_followups` (alert_id, action, actor_name, actor_channel_id, notify, at, done_at): the queue above.
+- `alert_followups` (alert_id, action, actor_name, actor_channel_id, notify, at, done_at): the queue above. Migration 052 adds `action = 'resolved'` (end of episode, `actor_name` empty).
 
 Down steps are in the comment at the end of the migration file.
 
@@ -181,7 +187,8 @@ kont próbnych idą na koszt firmy); po wyczerpaniu alarm idzie kanałami bezpł
 `PUSH_VAPID_*`, `PUBLIC_API_URL` (tabela wyżej; niepełny albo błędny zestaw nie zatrzymuje startu: kanał jest niedostępny, błąd w logu zawiera same nazwy zmiennych, a panel pokazuje „Kanał X: niepełna konfiguracja serwera”); webhook Twilio dla numeru: `POST <PUBLIC_API_URL>/v1/webhooks/twilio/sms`. Push z PWA nie
 przebija na iPhonie „Nie przeszkadzać” – panel to pokazuje i kieruje do SMS / eskalacji (P6).
 Wysyła wyłącznie orchestrator (bot, Twilio, klucz VAPID); API zapisuje akcje z SMS, push i e-maila oraz test z panelu, a edycje kopii w Telegramie, notki
-„X zajmuje się” i sam test wysyła orchestrator z kolejki w najbliższym ticku (`alert_followups`, `flushFollowups`).
+„X zajmuje się” i sam test wysyła orchestrator z kolejki w najbliższym ticku (`alert_followups`, `flushFollowups`). Po „koniec alarmu” kopie alarmów epizodu
+w Telegramie tracą „Zajmuję się” i „Drzemkę” (zostaje „Otwórz wykres”) i dostają dopisek „✅ Alarm minął o HH:MM” – raz na epizod, z tej samej kolejki (AUD-065).
 
 ---
 
@@ -199,7 +206,7 @@ Ustalenia przeglądu QA (qa-p15) świadomie niepoprawiane przed scaleniem. Czę�
 - **Kolejka dostarcza „co najmniej raz”.** `delivery` zapisuje się dopiero na końcu wiersza, więc po padzie procesu albo po przekroczeniu dzierżawy (2 min) każdy kanał może pójść drugi raz (SMS = koszt).
   Wysyłka jest sekwencyjna: wolny dostawca (Twilio, usługa push) wydłuża tik dla wszystkich kont (budżet 30 s liczy się tylko między wierszami). Restart orchestratora: `docs/DEPLOY.md`.
 - **Przyciski push na iPhonie i stare powiadomienia (Q16).** „Zajmuję się” / „Drzemka” w powiadomieniu push na iOS mogą nie działać (Web Push na iOS prawdopodobnie bez przycisków akcji, niezweryfikowane
-  na prawdziwym iPhonie; zostaje link w e-mailu i SMS). Stare powiadomienie push z przyciskami zostaje na ekranie po „koniec alarmu”. Podpowiedź `almost` w Pierwszych krokach nadal mówi
+  na prawdziwym iPhonie; zostaje link w e-mailu i SMS). Stare powiadomienie push z przyciskami zostaje na ekranie po „koniec alarmu” (kopie w Telegramie tracą wtedy przyciski – AUD-065; stary przycisk push odpowiada „Ten alarm już minął”). Podpowiedź `almost` w Pierwszych krokach nadal mówi
   „dodaj odbiorcę (Telegram, SMS, push)”, a push dostaje tylko właściciel. Telegram: `delivery.messages` i `delivery.chats` są kluczowane samym `message_id` (unikalnym tylko w obrębie czatu; zachowanie
   sprzed P15, atrapa w testach ma globalne id), do sprawdzenia na prawdziwym Telegramie.
 - **Przycisk Telegrama czeka na wysyłkę notek (Q13).** `answerCallbackQuery` idzie po `tellFamily`, które wysyła SMS i push (do 10 s każdy), a `pollTelegram` jest sekwencyjny, więc awaria Twilio spowalnia
