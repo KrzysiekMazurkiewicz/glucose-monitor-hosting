@@ -171,8 +171,8 @@ Push is turned on per device in Notifications → *Push on this device* or in *F
 
 Odbiorca alarmów to teraz osoba z listą kanałów: Telegram, SMS (Twilio), push (PWA) i e-mail – Telegram jest jednym z kanałów, nie
 jedynym. Alarm idzie na każdy włączony kanał każdego odbiorcy, w jego języku i jednostce. „Zajmuję się” / „Drzemka” działa z każdego
-kanału (przyciski w Telegramie i push, odpowiedź „1”/„2” na SMS, link w e-mailu) i jedno potwierdzenie zatrzymuje ponowienia na
-wszystkich; reszta rodziny dostaje „X zajmuje się”. Link w e-mailu otwiera stronę z jednym przyciskiem „Potwierdź: zajmuję się”: samo otwarcie
+kanału (przyciski w Telegramie i push, odpowiedź „1”/„2” na SMS, link w e-mailu) i jedno potwierdzenie wstrzymuje ponowienia na
+wszystkich (na 30 min przy bardzo niskim i braku danych, na 60 min przy reszcie – potem, gdy warunek trwa, wracają); reszta rodziny dostaje „X zajmuje się”. Link w e-mailu otwiera stronę z jednym przyciskiem „Potwierdź: zajmuję się”: samo otwarcie
 niczego nie zapisuje (skaner linków wykonujący JS nie potwierdzi alarmu), zapis idzie dopiero po kliknięciu. Token z linku (ważny 48 h) front od razu przenosi z zapytania do
 fragmentu adresu (`#token=…`), więc nie trafia do access-logów ani do Referera, a nginx `location = /alerts/act` (bez access-loga, `no-referrer`) chroni wariant ścieżkowy. Dyżury układa się z odbiorców, ale alarm idzie najpierw tylko do osoby na dyżurze, gdy ma ona pilny kanał dla tej reguły (Telegram, SMS, push); osoba tylko z e-mailem nie przejmuje alarmu (idzie od razu do wszystkich), bo skrzynki nikt nie musi czytać na bieżąco. Doręczenia są liczone per kanał
 (`alert_deliveries`) – widać je w historii i na kafelku Start. SMS nie niesie wartości glikemii, kosztuje i ma limit miesięczny z planu

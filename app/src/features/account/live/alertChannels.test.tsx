@@ -238,7 +238,8 @@ describe('Notifications – channels (/dashboard/alerts)', () => {
 
     await user.click(confirm);
     const res = await screen.findByTestId('alert-act-result');
-    expect(res).toHaveTextContent(/Zapisano: zajmujesz się tym\.|Saved: you are on it\./); // the message comes in the ACCOUNT's language (the mock account is en)
+    // the message comes in the ACCOUNT's language (the mock account is en) and says how long "On it" holds (low: 60 min, AUD-007)
+    expect(res).toHaveTextContent(/Zapisano: zajmujesz się tym\. Ponowienia wstrzymane na 60 min\.|Saved: you are on it\. Repeats paused for 60 min\./);
     expect(act).toHaveBeenCalledTimes(1);
     expect(act).toHaveBeenCalledWith({ token: 'demo.h1', action: 'ack' });
     expect((await api.getAlerts()).history[0]!.ackedAt).not.toBeNull();
@@ -246,6 +247,34 @@ describe('Notifications – channels (/dashboard/alerts)', () => {
     await user.click(screen.getByTestId('alert-act-undo'));
     await waitFor(() => expect(screen.getByTestId('alert-act-result')).toHaveTextContent(/Cofnięto\.|Undone\./));
     expect((await api.getAlerts()).history[0]!.ackedAt).toBeNull();
+  });
+
+  it('/alerts/act: "On it" from an alarm that is already over (a newer alarm of the rule came) answers "already over", changes nothing and offers no buttons (AUD-065)', async () => {
+    await setupI18n('pl');
+    const user = userEvent.setup();
+    const api = makeApi((db) => {
+      withAlarm(db);
+      const old = db.alerts!.history[0]!;
+      db.alerts!.history.unshift({ ...old, id: 'h2', at: new Date(Date.parse(old.at) + 3_600_000).toISOString(), events: [] });
+    });
+    renderApp('/alerts/act?token=demo.h1&action=ack', api);
+    expect(await screen.findByTestId('alert-act-ask')).toHaveTextContent('ponowienia ucichną na 30–60 min');
+    await user.click(screen.getByTestId('alert-act-confirm'));
+    const res = await screen.findByTestId('alert-act-result');
+    expect(res).toHaveAttribute('data-ok', 'false');
+    expect(res).toHaveTextContent(/Ten alarm już minął\.|This alarm is already over\./);
+    expect(screen.getByTestId('alert-act-over')).toHaveTextContent('Jeśli trwa nowy alarm, potwierdź go z jego własnej wiadomości.');
+    expect(screen.queryByTestId('alert-act-undo')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('alert-act-ack')).not.toBeInTheDocument();
+    expect((await api.getAlerts()).history.find((x) => x.id === 'h1')!.ackedAt).toBeNull();
+  });
+
+  it('/alerts/act in German: the question, the button and the hint come from the page copy (EN/PL/DE)', async () => {
+    await setupI18n('de');
+    renderApp('/alerts/act?token=demo.h1&action=ack', makeApi(withAlarm));
+    expect(await screen.findByTestId('alert-act-confirm')).toHaveTextContent('Bestätigen: Ich kümmere mich');
+    expect(screen.getByTestId('alert-act-ask')).toHaveTextContent('die Wiederholungen pausieren 30–60 Min.');
+    expect(screen.getByTestId('alert-act-nosave')).toHaveTextContent('Das Öffnen dieser Seite allein speichert nichts.');
   });
 
   it('/alerts/act: the token travels in the URL fragment (kept out of the query, so out of Referer and access logs) and the page works from it (QA Q11)', async () => {

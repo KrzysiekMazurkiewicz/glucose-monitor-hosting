@@ -2125,7 +2125,8 @@ export interface AlertChannelInput {
 /** POST /v1/alerts/act – the answer of "On it" / "Snooze" / "Undo" from a push button or an e-mail link */
 export interface AlertActResult {
   ok: boolean;
-  reason: 'acked' | 'snoozed' | 'undone' | 'already' | 'cannot';
+  /** `over` = “On it” / snooze from an alarm that is already over (its episode ended or a new one started); nothing changed */
+  reason: 'acked' | 'snoozed' | 'undone' | 'already' | 'cannot' | 'over';
   message: string;
 }
 

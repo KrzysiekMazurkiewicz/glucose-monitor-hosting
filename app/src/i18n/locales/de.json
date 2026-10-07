@@ -573,7 +573,7 @@
   "la_p": "Die Grenzen sind Ihre. Alle, die Sie einladen, bekommen die Nachricht; wer zuerst „On it“ tippt, stoppt die Wiederholungen für die anderen.",
   "la_p_email": "Die Grenzen sind Ihre. Der Alarm kommt per E-Mail als zusätzliche Benachrichtigung, mit Link zu den Benachrichtigungseinstellungen.",
   "la_snooze": "Snooze 15 min",
-  "la_taken": "{{who}} is on it – the others see it and the alarm stops repeating.",
+  "la_taken": "{{who}} is on it – the others see it and the repeats pause for 30–60 min (if the problem lasts, the alarm comes back).",
   "lang_menu_hint": "Sprache wählen",
   "language": "Sprache",
   "last_data": "Letzter Wert",

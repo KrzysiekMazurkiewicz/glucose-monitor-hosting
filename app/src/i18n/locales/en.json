@@ -573,7 +573,7 @@
   "la_p": "The thresholds are yours. Everyone you invite gets the message; the first person who taps “On it” stops the repeats for the others.",
   "la_p_email": "The thresholds are yours. The alarm reaches you by e-mail as an extra notification, with a link to your notification settings.",
   "la_snooze": "Snooze 15 min",
-  "la_taken": "{{who}} is on it – the others see it and the alarm stops repeating.",
+  "la_taken": "{{who}} is on it – the others see it and the repeats pause for 30–60 min (if the problem lasts, the alarm comes back).",
   "lang_menu_hint": "Choose language",
   "language": "Language",
   "last_data": "Last reading",

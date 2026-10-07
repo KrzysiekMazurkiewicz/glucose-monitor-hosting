@@ -34,7 +34,9 @@ export async function registerWebhookRoutes(app: FastifyInstance, ctx: Ctx) {
     const p = await twilio(req, '/v1/webhooks/twilio/sms');
     const r = await handleSmsInbound(ctx, { sid: p.MessageSid ?? p.SmsSid ?? '', from: p.From ?? '', body: p.Body ?? '' });
     req.log.info({ handled: r.handled }, 'twilio inbound sms');
-    return reply.status(200).type('text/xml').send('<?xml version="1.0" encoding="UTF-8"?><Response></Response>');
+    // odpowiedź SMS-em tylko gdy jest co powiedzieć (np. „Ten alarm już minął”); Twilio wysyła <Message> na numer nadawcy
+    const message = r.reply ? `<Message>${r.reply.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</Message>` : '';
+    return reply.status(200).type('text/xml').send(`<?xml version="1.0" encoding="UTF-8"?><Response>${message}</Response>`);
   });
   app.post('/v1/webhooks/twilio/status', { config: { rateLimit: false } }, async (req, reply) => {
     const p = await twilio(req, '/v1/webhooks/twilio/status');

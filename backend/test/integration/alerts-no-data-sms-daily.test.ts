@@ -72,7 +72,7 @@ const noDataRows = async (hh: Harness, instanceId: string) =>
     { id: string; value: number; sms: boolean; telegram: boolean; push: boolean; status: string }[];
 
 describe('no_data: after the first day of an episode, SMS at most once a day', () => {
-  it('50 h without readings: SMS every hour on day 1, then once per 24 h; Telegram and push every hour; the age grows; "1" stops everything; "alarm over" without SMS', async () => {
+  it('50 h without readings: SMS every hour on day 1, then once per 24 h; Telegram and push every hour; the age grows; "1" pauses the repeats for 30 min; "alarm over" without SMS', async () => {
     const { hh, instanceId, resume } = await setup();
     const perHour: { sms: number; tg: number; push: number; smsText: string | null }[] = [];
     for (let k = 1; k <= 50; k++) {
@@ -95,10 +95,12 @@ describe('no_data: after the first day of an episode, SMS at most once a day', (
     expect(age(perHour[47]!.smsText)).toBe(rows[47]!.value);
     expect(age(perHour[47]!.smsText)).toBeGreaterThan(age(perHour[23]!.smsText) + 23 * 60);
 
-    // "1" in reply to the daily SMS: the episode is taken care of – no more repeats on any channel
-    expect((await handleSmsInbound(hh.ctx, { sid: 'SMack', from: SMS_NUMBER, body: '1' })).handled).toMatch(/^ack:/);
-    for (let k = 0; k < 3; k++) expect(await hour(hh)).toEqual({ sms: [], tg: 0, push: 0 });
-    expect(await noDataRows(hh, instanceId)).toHaveLength(50);
+    // "1" in reply to the daily SMS: the repeats pause for 30 min (AUD-007 – the acknowledgement expires while the condition lasts), so the
+    // next hourly check sends again on Telegram and push; SMS stays at once a day
+    expect((await handleSmsInbound(hh.ctx, { sid: 'SMack', from: SMS_NUMBER, body: '1' })).handled).toMatch(/^ack:ok:acked/);
+    expect((await hh.ctx.db.query(`SELECT acked_by FROM alert_state WHERE instance_id=$1 AND rule='no_data'`, [instanceId])).rows[0].acked_by).not.toBeNull();
+    for (let k = 0; k < 3; k++) expect(await hour(hh)).toEqual({ sms: [], tg: 1, push: 1 });
+    expect(await noDataRows(hh, instanceId)).toHaveLength(53);
 
     // readings come back: "alarm over" on Telegram and push, without SMS (as before)
     resume();
