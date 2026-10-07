@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, makeProblem } from '@/api/problem';
 import { redirect } from '@/lib/redirect';
-import { makeApi, renderApp, setupI18n } from '@/test/render';
+import { confirmEmailInWizard, makeApi, renderApp, setupI18n } from '@/test/render';
 
 /**
  * Stale wizard session: the draft (sessionStorage) says `accountCreated` (= signedUp) but the session cookie is gone / the account was deleted.
@@ -158,6 +158,7 @@ describe.each(LANGS)('stale wizard session [%s]', (lang) => {
     await waitFor(() => expect(screen.getByTestId('due-today')).toHaveTextContent(/^\D*0\D*$/));
     await user.click(document.getElementById('c-renew')!);
     await user.click(screen.getByTestId('pay-submit'));
+    await confirmEmailInWizard(user, api);
     await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/provision\/ins_/));
     expect(api.getDb().counters.signups).toBe(1);
     expect(draftOf().accountCreated).toBe(EMAIL);

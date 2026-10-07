@@ -910,7 +910,7 @@ const FINAL_CH = new Set<ChOutcome>(['ok', 'blocked', 'gone', 'invalid', 'skippe
  */
 interface Delivery { tg?: Record<string, TgOutcome>; ch?: Record<string, ChOutcome>; kinds?: Record<string, ChannelKind[]>; names?: string[]; email?: 'ok'; messages?: Record<string, string>; chats?: Record<string, string> }
 interface ClaimedRow { id: string; instance_id: string; rule: AlertRule | 'test' | 'resolved'; of_rule: AlertRule | null; at: Date; value: number | null; telegram: boolean; email: boolean; sms: boolean; push: boolean; attempts: number; delivery: Delivery | null; acked_at: Date | null; only_recipient: string | null; escalated: boolean; mode_name: string | null; mode_until: Date | null; mode_snooze_min: number | null }
-interface TargetRow { subdomain: string; settings: Record<string, any> | null; account_id: string; account_email: string; locale: string; account_tz: string | null; data: GlucoseSnapshot | null; since: Date | null }
+interface TargetRow { subdomain: string; settings: Record<string, any> | null; account_id: string; account_email: string; account_verified: boolean; locale: string; account_tz: string | null; data: GlucoseSnapshot | null; since: Date | null }
 type FlushOutcome = 'sent' | 'partial' | 'failed' | 'skipped' | 'retry';
 const CLAIM_COLUMNS = 'id, instance_id, rule, of_rule, at, value, telegram, email, sms, push, attempts, delivery, acked_at, only_recipient, escalated, mode_name, mode_until, mode_snooze_min';
 
@@ -1127,7 +1127,7 @@ async function disableChannel(q: Queryable, ch: ChannelRow, now: Date): Promise<
 
 async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome: FlushOutcome; email: boolean }> {
   const x = (await ctx.db.query(
-    `SELECT i.subdomain, i.settings, i.account_id, a.email AS account_email, a.locale, a.timezone AS account_tz, g.data,
+    `SELECT i.subdomain, i.settings, i.account_id, a.email AS account_email, (a.email_verified_at IS NOT NULL) AS account_verified, a.locale, a.timezone AS account_tz, g.data,
             (SELECT s.since FROM alert_state s WHERE s.instance_id = i.id AND s.rule = $2) AS since
        FROM instances i JOIN accounts a ON a.id = i.account_id LEFT JOIN glucose_snapshots g ON g.instance_id = i.id
       WHERE i.id = $1`,
@@ -1293,7 +1293,8 @@ async function deliverOne(ctx: Ctx, r: ClaimedRow, now: Date): Promise<{ outcome
     }
     // ten sam adres co właściciela ma już list od odbiorcy (z linkiem „Zajmuję się”: właściciel dodaje siebie właśnie po to) – drugiego na ten adres nie wysyłamy (QA Q9)
     const ownerCovered = targets.some((t) => t.channel.kind === 'email' && sameMailbox(t.channel.address, x.account_email) && d.ch[keyOf(t)] === 'ok');
-    const wantEmail = r.email && r.rule !== 'resolved' && !d.email && !ownerCovered && !r.escalated; // eskalacja: e-mail konta już wyszedł z pierwszym alarmem
+    // eskalacja: e-mail konta już wyszedł z pierwszym alarmem; niepotwierdzony adres konta nie dostaje alarmu z imieniem i wartością (AUD-001)
+    const wantEmail = r.email && r.rule !== 'resolved' && !d.email && !ownerCovered && !r.escalated && x.account_verified;
     if (wantEmail && !over && sends > 0 && (await endedNow())) over = true;
     if (wantEmail && !over) {
       const link = `${ctx.config.appUrl.replace(/\/$/, '')}/dashboard/alerts`;

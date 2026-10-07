@@ -110,7 +110,9 @@ describe('cookie session + CSRF (double submit)', () => {
   it('happy path with cookie only (no Authorization): GET works without CSRF; POST with matching X-CSRF-Token works', async () => {
     h = await createHarness();
     const b = browser();
-    await b.call('POST', '/v1/signup', { body: signupBody() });
+    const body = signupBody();
+    await b.call('POST', '/v1/signup', { body });
+    await h.confirmEmail(body.email); // płatność dopiero po potwierdzeniu adresu (AUD-001)
     const { csrfToken } = (await b.call('GET', '/v1/auth/csrf')).json;
     expect((await b.call('GET', '/v1/me')).status).toBe(200);
     expect((await b.call('GET', '/v1/me')).json.role).toBe('customer');
@@ -209,6 +211,7 @@ describe('cookie session + CSRF (double submit)', () => {
     const b = browser();
     const email = 'login@example.test';
     await h.api('POST', '/v1/signup', { body: signupBody(email) });
+    await h.confirmEmail(email); // logowanie hasłem dopiero po potwierdzeniu adresu (AUD-001)
     const li = await b.call('POST', '/v1/auth/login', { body: { email, password: 'correct horse battery' } });
     expect(li.status).toBe(200);
     expect(li.setCookie.some((c) => c.startsWith('gh_session='))).toBe(true);
@@ -271,6 +274,7 @@ describe('cookie session + CSRF (double submit)', () => {
     expect(su.status).toBe(201);
     expect(su.json.session).toEqual({ tokenType: 'cookie', expiresAt: expect.any(String) });
     expect(JSON.stringify(su.json)).not.toMatch(/eyJ/);
+    await h.confirmEmail(body.email); // logowanie hasłem dopiero po potwierdzeniu adresu (AUD-001)
     const li = await h.api('POST', '/v1/auth/login', { body: { email: body.email, password: body.password } });
     expect(li.status).toBe(200);
     expect(li.json.session).toEqual({ tokenType: 'cookie', expiresAt: expect.any(String) });

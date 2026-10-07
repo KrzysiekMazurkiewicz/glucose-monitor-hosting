@@ -30,11 +30,14 @@ import { F, validatePayment, type FieldErrors } from '../validate';
 import { rememberPendingPayment } from '@/features/payments/pendingPayment';
 import { useExistingAccount } from '../useExistingAccount';
 import { useWizard } from '../WizardContext';
+import { EmailCheck } from '../EmailCheck';
 
 /**
  * Step 4 = order summary + hand-over to payment. There is NO card/BLIK entry in the app: "Pay" creates the account
  * (POST /v1/signup, once), then POST /v1/checkout (Idempotency-Key) and performs ONE redirect to `payment.checkoutUrl`
  * (Stripe Checkout). A free plan is provisioned straight away (no redirect).
+ * A new account has an unconfirmed address (AUD-001): after the sign-up the step shows "Check your inbox" (EmailCheck) and the same button
+ * continues to payment once the link from the e-mail was clicked (409 `email_not_verified` until then).
  */
 export function StepPayment() {
   const { t, i18n } = useTranslation();
@@ -54,6 +57,8 @@ export function StepPayment() {
   const [notice, setNotice] = useState<string | null>(null);
   const [promoState, setPromo] = useState<PromoQuoteDto | null>(null);
   const [promoErr, setPromoErr] = useState<string | null>(null);
+  /** the address waits for the link from the e-mail: `sent` right after the sign-up, `not_yet` when continuing was refused (409 email_not_verified) */
+  const [emailCheck, setEmailCheck] = useState<'sent' | 'not_yet' | null>(null);
 
   const period = draft.plan === 'plus' ? 'year' : draft.period;
   const plan = findPlan(plans.data?.items, draft.plan, period, draft.currency);
@@ -98,8 +103,15 @@ export function StepPayment() {
       const email = draft.email.trim().toLowerCase();
       // a signed-in customer adds another instance to the account: no signup
       if (!existing && signedUp !== email) {
-        await api.signup(buildSignup(draft, secrets, lang));
+        const su = await api.signup(buildSignup(draft, secrets, lang));
         setSignedUp(email);
+        // the address is not confirmed yet: no payment until the link from the e-mail is clicked
+        if (su.emailVerified === false) {
+          setEmailCheck('sent');
+          announce(t('email_check_h'));
+          setBusy(false);
+          return;
+        }
       }
       const base = buildCheckout({ ...draft, pay: method ?? draft.pay, period }, secrets, plan);
       const req = promo && !free ? { ...base, promoCode: promo.code } : base;
@@ -133,6 +145,12 @@ export function StepPayment() {
         return;
       }
       if (p.code !== 'network_error' && !isServerFault(p)) key.settle();
+      if (p.code === 'email_not_verified') {
+        setEmailCheck('not_yet');
+        announce(t('email_check_not_yet'));
+        setBusy(false);
+        return;
+      }
       if (isSessionLost(p)) {
         // 401 from POST /v1/checkout: the session died (or the account was deleted) although the draft says `signedUp`.
         // Forget the sign-up and send the customer back to step 2 – not a "sign-in link" error, the customer never clicked a link.
@@ -316,6 +334,8 @@ export function StepPayment() {
           />
         </>
       )}
+
+      {emailCheck ? <EmailCheck email={draft.email.trim()} notYet={emailCheck === 'not_yet'} onDemoConfirmed={() => void submit()} /> : null}
 
       <p className="sr-only" role="status" aria-live="polite" data-testid="pay-status">
         {busy ? t('pay_creating') : ''}

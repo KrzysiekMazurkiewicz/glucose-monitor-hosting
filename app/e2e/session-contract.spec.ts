@@ -1,6 +1,6 @@
 import { AxeBuilder } from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
-import { fillWizardToPayment, mockDb, noHorizontalOverflow } from './helpers';
+import { confirmEmailDemo, fillWizardToPayment, mockDb, noHorizontalOverflow } from './helpers';
 
 test.describe('suspended account – countdown to data deletion (GET /me suspendedAt / dataDeletionAt)', () => {
   test('payment suspension: 69 days (60 + 14 − 5) in a polite labelled region, deadline as <time>, banner untouched', async ({ page }) => {
@@ -105,6 +105,7 @@ test.describe('wizard step 4 – payment methods from GET /v1/payment-methods', 
     await page.locator('#pay-blik').click();
     await page.locator('#c-renew').click();
     await page.getByTestId('pay-submit').click();
+    await confirmEmailDemo(page);
     await expect(page.getByTestId('problem-alert')).toHaveAttribute('data-problem-code', 'currency_not_supported_for_method');
     await expect(page.getByTestId('currency-error-text')).toContainText('BLIK is available only in PLN');
     await expect(page.locator('#pay-blik')).toHaveCount(0); // dropped from the reloaded list

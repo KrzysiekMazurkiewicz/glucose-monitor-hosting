@@ -17,6 +17,12 @@ describe('normalizeHashRoute', () => {
     expect(calls).toEqual([{ state: null, url: '/auth/verify?token=abc123XYZ' }]);
   });
 
+  it('rewrites the address confirmation link /#/auth/verify-email?token=… the same way (AUD-001)', () => {
+    const { w, calls } = fakeWindow('', '#/auth/verify-email?token=abc123XYZ');
+    expect(normalizeHashRoute(w)).toBe(true);
+    expect(calls).toEqual([{ state: null, url: '/auth/verify-email?token=abc123XYZ' }]);
+  });
+
   it('keeps a hash route without token (→ "missing token" screen) and merges a pre-existing query', () => {
     expect(fakeWindow('', '#/auth/verify').calls).toEqual([]);
     const a = fakeWindow('', '#/auth/verify');

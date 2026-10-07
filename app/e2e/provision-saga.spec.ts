@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { fillWizardToPayment } from './helpers';
+import { confirmEmailDemo, fillWizardToPayment } from './helpers';
 
 test.describe('provisioning saga (backend: capacity → mongo → container → probe → done | rolling_back → rolled_back)', () => {
   test('failed run ends in the rolled-back banner (via rolling_back); the step list never resets to all-waiting', async ({ page }) => {
@@ -7,6 +7,7 @@ test.describe('provisioning saga (backend: capacity → mongo → container → 
     await fillWizardToPayment(page, { plan: 'trial' });
     await page.locator('#c-renew').click();
     await page.getByTestId('pay-submit').click();
+    await confirmEmailDemo(page);
     await expect(page).toHaveURL(/\/provision\/ins_/);
     // record every state of the list from now on
     await page.evaluate(() => {

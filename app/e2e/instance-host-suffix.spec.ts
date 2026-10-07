@@ -3,7 +3,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fillWizardToPayment } from './helpers';
+import { confirmEmailDemo, fillWizardToPayment } from './helpers';
 
 /**
  * Builds with VITE_INSTANCE_HOST_SUFFIX / VITE_INSTANCE_BASE_DOMAIN (as the staging build does: `-gh` + xyz-365.com) in the fast e2e mock mode and serves each build on
@@ -66,6 +66,7 @@ test.describe('suffix -gh, base domain xyz-365.com', () => {
     await expect(page.getByTestId('summary')).toContainText('abc-gh.xyz-365.com');
     await page.locator('#c-renew').click();
     await page.getByTestId('pay-submit').click();
+    await confirmEmailDemo(page);
     await expect(page.getByTestId('prov-ready')).toBeVisible();
     await expect(page.getByTestId('instance-url')).toHaveText('https://abc-gh.xyz-365.com');
     await page.getByRole('link', { name: /go to my account|my account/i }).first().click();

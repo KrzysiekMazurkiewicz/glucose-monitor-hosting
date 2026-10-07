@@ -24,6 +24,13 @@ type Builder = (p: Record<string, unknown>, loc: 'pl' | 'en', brand: string) => 
 const t = (loc: 'pl' | 'en', pl: string, en: string) => (loc === 'pl' ? pl : en);
 
 const TEMPLATES: Record<string, Builder> = {
+  // AUD-001: tylko link (bez danych osoby i glikemii); konto bez potwierdzenia nie płaci i nie dostaje alarmów
+  email_verification: (p, l, brand) => ({
+    subject: t(l, `Potwierdź adres e-mail w ${brand}`, `Confirm your e-mail address for ${brand}`),
+    lines: [t(l, `Kliknij, aby potwierdzić adres i dokończyć zamówienie. Link jest ważny ${str(p.expiresInHours) || '48'} h i działa jednorazowo.`, `Click to confirm your address and finish your order. The link is valid for ${str(p.expiresInHours) || '48'} hours and works once.`),
+      t(l, `Jeśli nie zakładasz konta w ${brand}, zignoruj tę wiadomość – bez potwierdzenia nic się nie stanie.`, `If you are not creating a ${brand} account, ignore this message – nothing happens without the confirmation.`)],
+    link: safeUrl(p.link) ? { url: safeUrl(p.link), label: t(l, 'Potwierdź adres', 'Confirm address') } : undefined,
+  }),
   magic_link: (p, l, brand) => ({
     subject: t(l, `Twój link do logowania w ${brand}`, `Your ${brand} sign-in link`),
     lines: [t(l, `Kliknij, aby się zalogować. Link jest ważny ${str(p.expiresInMinutes) || '15'} min i działa jednorazowo.`, `Click to sign in. The link is valid for ${str(p.expiresInMinutes) || '15'} minutes and works once.`),

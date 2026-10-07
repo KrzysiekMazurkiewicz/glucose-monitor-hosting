@@ -5,7 +5,7 @@ import { ApiError, makeProblem } from '@/api/problem';
 import type { CheckoutRequest } from '@/api/types';
 import i18n from '@/i18n';
 import { redirect } from '@/lib/redirect';
-import { renderApp, setupI18n } from '@/test/render';
+import { confirmEmailInWizard, renderApp, setupI18n } from '@/test/render';
 
 type User = ReturnType<typeof userEvent.setup>;
 const SECRET = 'correct-horse-battery';
@@ -86,6 +86,7 @@ describe('instance settings (step 3)', () => {
     await screen.findByRole('heading', { name: 'Payment' });
     await user.click(screen.getByRole('checkbox', { name: /authorize automatic renewal/i }));
     await user.click(screen.getByTestId('pay-submit'));
+    await confirmEmailInWizard(user, api);
     await waitFor(() => expect(seen.length).toBe(1));
     const is = seen[0]!.instanceSettings!;
     expect(seen[0]!.settings?.units).toBe('mmol');
@@ -250,6 +251,7 @@ describe.each(LANGS)('the four invalid_instance_settings codes – %s', (lang) =
     };
     await setLang(lang);
     await user.click(screen.getByTestId('pay-submit'));
+    await confirmEmailInWizard(user, api);
     await waitFor(() => expect(router.state.location.pathname).toBe('/order/3'));
     await screen.findByTestId('is-panel');
     expect(calls).toBe(1);
@@ -275,6 +277,7 @@ describe.each(LANGS)('the four invalid_instance_settings codes – %s', (lang) =
     };
     await setLang(lang);
     await user.click(screen.getByTestId('pay-submit'));
+    await confirmEmailInWizard(user, api);
     const alert = await screen.findByTestId('problem-alert');
     expect(alert).toHaveAttribute('data-problem-code', 'invalid_instance_settings');
     expect(router.state.location.pathname).toBe('/order/4');

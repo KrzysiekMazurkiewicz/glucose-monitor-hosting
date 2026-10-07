@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { ApiError, makeProblem } from '@/api/problem';
 import type { PlanDto, PlansCatalogDto } from '@/api/types';
-import { makeApi, renderApp, setupI18n } from '@/test/render';
+import { confirmEmailInWizard, makeApi, renderApp, setupI18n } from '@/test/render';
 import { alternateCurrency, initialCurrency, labelForKey, periodHasPrice, plusYearCurrency, upgradeOffer } from './offer';
 
 const feature = (key: string, labelEn: string, labelPl: string) => ({ key, labelEn, labelPl });
@@ -145,6 +145,7 @@ describe('checkout when the provider has no price for a listed currency', () => 
     await screen.findByRole('heading', { name: 'Payment' });
     await user.click(screen.getByRole('checkbox', { name: /automatic renewal/i }));
     await user.click(screen.getByTestId('pay-submit'));
+    await confirmEmailInWizard(user, api);
     const alert = await screen.findByTestId('checkout-currency-fail');
     expect(alert).toHaveTextContent('We could not start the payment in EUR.');
     expect(alert).toHaveTextContent('Choose another currency');

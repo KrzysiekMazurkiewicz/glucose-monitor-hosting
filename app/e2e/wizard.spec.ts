@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { SECRET, fillWizardToPayment, mockDb, noHorizontalOverflow } from './helpers';
+import { confirmEmailDemo, fillWizardToPayment, mockDb, noHorizontalOverflow, SECRET } from './helpers';
 
 test.describe('wizard', () => {
   test('happy path, free trial (price 0): wizard → provisioning progress → instance ready on the custom domain', async ({ page }) => {
@@ -10,6 +10,7 @@ test.describe('wizard', () => {
 
     await page.locator('#c-renew').click();
     await page.getByTestId('pay-submit').click();
+    await confirmEmailDemo(page);
 
     await expect(page).toHaveURL(/\/provision\/ins_/);
     await expect(page.getByTestId('prov-progress')).toBeVisible();
@@ -36,6 +37,7 @@ test.describe('wizard', () => {
     await expect(page.getByRole('radio', { name: /paypal/i })).toHaveCount(0);
     await page.locator('#c-renew').click();
     await page.getByTestId('pay-submit').click();
+    await confirmEmailDemo(page);
     await expect(page).toHaveURL(/\/mock\/checkout\/cs_/);
     await page.getByTestId('mc-approve').click();
     // the redirect proves nothing: the screen confirms first (webhook in the mock lands a moment later)
@@ -60,6 +62,7 @@ test.describe('wizard', () => {
     await expect(page.getByRole('checkbox', { name: /BLIK is a one-time payment/i })).toBeVisible();
     await page.locator('#c-renew').click();
     await page.getByTestId('pay-submit').click();
+    await confirmEmailDemo(page);
     await expect(page).toHaveURL(/\/mock\/checkout\/cs_/);
     await page.getByTestId('mc-approve').click();
     await expect(page).toHaveURL(/\/provision\/ins_/);
@@ -77,6 +80,7 @@ test.describe('wizard', () => {
     await fillWizardToPayment(page, { plan: 'standard' });
     await page.locator('#c-renew').click();
     await page.getByTestId('pay-submit').click();
+    await confirmEmailDemo(page);
     await expect(page).toHaveURL(/\/mock\/checkout\/cs_/);
     const polled: string[] = [];
     await page.getByTestId('mc-cancel').click();
@@ -135,6 +139,7 @@ test.describe('wizard', () => {
     await page.locator('#pay-blik').click();
     await page.locator('#c-renew').click();
     await page.getByTestId('pay-submit').click();
+    await confirmEmailDemo(page);
     const alert = page.getByTestId('problem-alert');
     await expect(alert).toHaveAttribute('data-problem-code', 'currency_not_supported_for_method');
     await expect(alert).toHaveAttribute('role', 'alert');
@@ -165,6 +170,7 @@ test.describe('wizard', () => {
     await page.locator('#pay-blik').click();
     await page.locator('#c-renew').click();
     await page.getByTestId('pay-submit').click();
+    await confirmEmailDemo(page);
     await expect(page.getByTestId('currency-error-text')).toBeVisible();
     await page.getByTestId('lang-switch').click();
     await page.getByTestId('lang-option-pl').click();

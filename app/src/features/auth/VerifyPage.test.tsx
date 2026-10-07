@@ -206,3 +206,46 @@ describe('magic-link verify screen', () => {
     expect(failureOf(p('server_error'))).toBe('server');
   });
 });
+
+describe('address confirmation screen (/auth/verify-email, AUD-001)', () => {
+  beforeEach(async () => {
+    await setupI18n('en');
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('success: one POST verify-email, URL cleaned, the account is confirmed and signed in; the screen stays and points back to the order', async () => {
+    const api = makeApi();
+    await api.signup({ email: 'confirm.me@example.com', locale: 'en', timezone: 'UTC', consents: { terms: true, privacy: true, healthData: true, termsVersion: 'v' } });
+    const spy = vi.spyOn(api, 'verifyEmail');
+    const magic = vi.spyOn(api, 'verifyMagicLink');
+    const { router } = renderApp(`/auth/verify-email?token=${TOKEN}`, api);
+    const ok = await screen.findByTestId('verify-email-success');
+    expect(ok).toHaveTextContent('Your address is confirmed');
+    expect(ok).toHaveTextContent('Go back to the tab with your order');
+    expect(within(ok).getByTestId('verify-email-account')).toHaveAttribute('href', '/dashboard');
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith(TOKEN);
+    expect(magic).not.toHaveBeenCalled();
+    expect(router.state.location.pathname).toBe('/auth/verify-email');
+    expect(router.state.location.search).toBe('');
+    expect(await api.getMe()).toMatchObject({ emailVerified: true });
+  });
+
+  it('an expired or used link explains the confirmation link (not the sign-in link) and offers a sign-in link instead', async () => {
+    const api = makeApi();
+    api.verifyEmail = () => Promise.reject(new ApiError(makeProblem('token_expired', 401, 'expired')));
+    renderApp(`/auth/verify-email?token=${TOKEN}`, api);
+    const box = await expectFailure('expired');
+    expect(box).toHaveTextContent('Confirmation links are valid for 48 hours');
+    expect(within(box).getByTestId('verify-new-link')).toHaveAttribute('href', '/login');
+  });
+
+  it('pl: the heading and the success text are translated', async () => {
+    await setupI18n('pl');
+    const api = makeApi();
+    await api.signup({ email: 'pl.confirm@example.com', locale: 'pl', timezone: 'UTC', consents: { terms: true, privacy: true, healthData: true, termsVersion: 'v' } });
+    renderApp(`/auth/verify-email?token=${TOKEN}`, api);
+    expect(await screen.findByTestId('verify-email-success')).toHaveTextContent('Adres potwierdzony');
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Potwierdzanie adresu e-mail');
+  });
+});

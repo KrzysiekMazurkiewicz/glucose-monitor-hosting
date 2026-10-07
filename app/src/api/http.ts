@@ -127,7 +127,7 @@ interface RequestInitEx extends CallOptions {
 export const LEGACY_TOKEN_KEY = 'gh-session-token';
 const PREFIX = '/v1';
 /** endpoints that work without a session: no CSRF token is needed (and none is fetched just for them) */
-const PUBLIC_POST = ['/signup', '/auth/login', '/auth/magic-link', '/auth/magic-link/verify', '/admin/login', '/waitlist', '/alerts/act'];
+const PUBLIC_POST = ['/signup', '/auth/login', '/auth/magic-link', '/auth/magic-link/verify', '/auth/verify-email', '/admin/login', '/waitlist', '/alerts/act'];
 /** a failed sign-in attempt (wrong password / TOTP, dead magic link), a logout or a dead alarm link (401 invalid_token of a signed-in owner) is not "your session expired" */
 const NOT_A_SESSION_LOSS = ['/auth/login', '/auth/magic-link/verify', '/admin/login', '/auth/logout', '/alerts/act'];
 const AUTHENTICATED_PATH = /^\/(me|admin)(\/|$|\?)/;
@@ -351,8 +351,8 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
     joinWaitlist: (req) => post<WaitlistResultDto>('/waitlist', req),
 
     signup: async (req) => {
-      const r = await post<{ accountId: string; session: SessionTokenDto }>('/signup', req);
-      return { accountId: r.accountId, session: await afterSignIn(r.session) };
+      const r = await post<{ accountId: string; emailVerified?: boolean; session: SessionTokenDto }>('/signup', req);
+      return { accountId: r.accountId, ...(r.emailVerified !== undefined ? { emailVerified: r.emailVerified } : {}), session: await afterSignIn(r.session) };
     },
     login: async (req) => afterSignIn((await post<{ session: SessionTokenDto }>('/auth/login', req)).session),
     adminLogin: async (req: AdminLoginRequest) => afterSignIn((await post<{ session: SessionTokenDto }>('/admin/login', req)).session),
@@ -360,6 +360,10 @@ export function createHttpApi(baseUrl: string, opts: HttpOptions = {}): GlucoApi
       await post('/auth/magic-link', { email });
     },
     verifyMagicLink: async (t) => afterSignIn((await post<{ session: SessionTokenDto }>('/auth/magic-link/verify', { token: t })).session),
+    verifyEmail: async (t) => afterSignIn((await post<{ session: SessionTokenDto }>('/auth/verify-email', { token: t })).session),
+    resendEmailVerification: async () => {
+      await post('/auth/verify-email/resend', {});
+    },
     logout: async () => {
       try {
         // customer AND admin (a 2FA-less admin session too): bumps accounts.token_version → every token of the account is revoked server-side;

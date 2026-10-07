@@ -56,6 +56,8 @@ export interface Harness {
   /** Świeży token dla konta (po przesunięciu zegara stary JWT wygasa – to poprawne zachowanie). */
   tokenFor(accountId: string): Promise<string>;
   signup(email?: string): Promise<{ accountId: string; token: string; email: string }>;
+  /** konto założone surowym POST /v1/signup dostaje potwierdzony adres z zachowanym hasłem (jak konta sprzed migracji 048, AUD-001) */
+  confirmEmail(email: string): Promise<void>;
   api(method: string, url: string, o?: { token?: string; body?: unknown; headers?: Record<string, string> }): Promise<{ status: number; json: any; headers: Record<string, any> }>;
 }
 
@@ -136,6 +138,14 @@ export async function createHarness(o: { env?: Record<string, string | undefined
     return { status: res.statusCode, json, headers: res.headers };
   };
 
+  /** jak konto sprzed migracji 048: potwierdzone, z hasłem i bez maila „potwierdź adres” w kolejce (testy liczące maile w outboxie go nie widzą) */
+  const confirmEmail = async (email: string): Promise<void> => {
+    const a = (await db.query('UPDATE accounts SET email_verified_at=$2 WHERE lower(email)=lower($1) AND email_verified_at IS NULL RETURNING id', [email, clock.now()])).rows[0];
+    if (!a) return;
+    await db.query('DELETE FROM email_verifications WHERE account_id=$1', [a.id]);
+    await db.query(`DELETE FROM email_outbox WHERE lower(to_email)=lower($1) AND template='email_verification'`, [email]);
+  };
+
   let n = 0;
   return {
     ctx, app, clock, payments, runtime, mongo, nightscout, cgmCloud, telegram, sms, push, mailer, routes, queue, storage, config, api,
@@ -172,8 +182,12 @@ export async function createHarness(o: { env?: Record<string, string | undefined
         body: { email: e, password: 'correct horse battery', locale: 'pl', timezone: 'Europe/Warsaw', consents: { terms: true, privacy: true, healthData: true } },
       });
       if (r.status !== 201) throw new Error(`signup failed: ${r.status} ${JSON.stringify(r.json)}`);
+      // konto z potwierdzonym adresem i hasłem, jak konta sprzed migracji 048 (AUD-001, decyzja D1); sam przepływ potwierdzenia (link, skasowane hasło,
+      // nowa sesja) ma osobne testy w email-verification.test.ts – tu reszta testów dostaje klienta, który może płacić i logować się hasłem
+      await confirmEmail(e);
       return { accountId: r.json.accountId, token: r.json.session.token, email: e };
     },
+    confirmEmail,
   };
 }
 

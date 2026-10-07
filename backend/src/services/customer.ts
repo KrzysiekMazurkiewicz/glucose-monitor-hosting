@@ -193,7 +193,8 @@ export async function checkout(ctx: Ctx, accountId: string, input: CheckoutInput
   const snap = snapshotParams(plan);
   const now = ctx.clock.now();
 
-  const acc = (await ctx.db.query('SELECT id, email, provider_customer_id FROM accounts WHERE id=$1', [accountId])).rows[0];
+  const acc = (await ctx.db.query('SELECT id, email, provider_customer_id, email_verified_at FROM accounts WHERE id=$1', [accountId])).rows[0];
+  if (!acc.email_verified_at) throw emailNotVerified();
 
   // 1) wiersze pending (subskrypcja + instancja) – pod FOR UPDATE na koncie (serializacja równoległych checkoutów tego samego konta);
   //    w tej samej transakcji rezerwacja kodu promocyjnego (limit użyć pod blokadą kodu, przed sesją u dostawcy)
@@ -402,7 +403,8 @@ export async function upgrade(ctx: Ctx, accountId: string, planId: string, metho
   assertCurrencySupported(method, plan.currency);
   const mode = billingModeFor(ctx, method, plan.currency, plan.priceMinor);
   const quote = promoCode ? await quotePromo(ctx.db, ctx.clock.now(), accountId, promoCode, promoPlan(plan), promoHoldMs(ctx)) : null;
-  const acc = (await ctx.db.query('SELECT email, provider_customer_id FROM accounts WHERE id=$1', [accountId])).rows[0];
+  const acc = (await ctx.db.query('SELECT email, provider_customer_id, email_verified_at FROM accounts WHERE id=$1', [accountId])).rows[0];
+  if (!acc.email_verified_at) throw emailNotVerified();
   const freshPromo = quote ? await withTx(ctx.db, (tx) => reservePromo(tx, ctx.clock.now(), accountId, sub.id, quote, promoHoldMs(ctx))) : false;
   const session = await withPromoReleased(ctx, freshPromo, accountId, sub.id, quote, async () => {
     const { customerId } = await ctx.payments.ensureCustomer({ accountId, email: acc.email, existingCustomerId: acc.provider_customer_id });
@@ -455,8 +457,11 @@ export async function listPayments(ctx: Ctx, accountId: string) {
 }
 
 // ------------------------------------------------------------------------------------------------ odczyt (WSZYSTKO zawężone do account_id)
+/** 409 przed płatnością na koncie z niepotwierdzonym adresem (AUD-001): literówka w adresie nie może prowadzić do usługi z danymi wysyłanymi obcej osobie */
+const emailNotVerified = () => new ProblemError(409, 'email_not_verified', 'Confirm your e-mail address first – open the link we sent');
+
 export async function getMe(ctx: Ctx, accountId: string) {
-  const a = (await ctx.db.query('SELECT id, email, locale, locale_format, locale_source, timezone, role, country, created_at FROM accounts WHERE id=$1', [accountId])).rows[0];
+  const a = (await ctx.db.query('SELECT id, email, locale, locale_format, locale_source, timezone, role, country, created_at, email_verified_at FROM accounts WHERE id=$1', [accountId])).rows[0];
   const sub = await getSubscriptionView(ctx, accountId);
   const inst = await getInstanceView(ctx, accountId);
   const instances = await listInstances(ctx, accountId);
@@ -468,7 +473,7 @@ export async function getMe(ctx: Ctx, accountId: string) {
   const cap = await capacitySnapshot(ctx);
   const instancesLimit = Math.max(used, Math.min(ctx.config.maxInstancesPerAccount, used + cap.free));
   return {
-    id: a.id, email: a.email, role: a.role as 'customer' | 'admin', locale: a.locale, localePrefs: accountPrefsOf(a), timezone: a.timezone, country: (a.country as string | null) ?? null, createdAt: a.created_at, status: sub?.status ?? null,
+    id: a.id, email: a.email, emailVerified: a.email_verified_at !== null, role: a.role as 'customer' | 'admin', locale: a.locale, localePrefs: accountPrefsOf(a), timezone: a.timezone, country: (a.country as string | null) ?? null, createdAt: a.created_at, status: sub?.status ?? null,
     suspendedAt: suspended ? ((sub!.suspendedAt as Date | null) ?? null) : null, dataDeletionAt: suspended ? ((sub!.dataRetainedUntil as Date | null) ?? null) : null,
     subscription: sub, instance: inst,
     instancesUsed: used, instancesLimit,

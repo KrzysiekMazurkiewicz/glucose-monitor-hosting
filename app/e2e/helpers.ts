@@ -64,3 +64,8 @@ export async function fillWizardToPayment(page: Page, o: WizardOptions = {}): Pr
   await expect(page.getByTestId('step-heading')).toBeFocused();
   return sub;
 }
+
+/** a new account waits in the payment step for the e-mail confirmation (AUD-001): the demo build "clicks" the link from the e-mail and the step continues to payment */
+export async function confirmEmailDemo(page: Page): Promise<void> {
+  await page.getByTestId('email-check-demo').click();
+}

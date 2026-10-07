@@ -147,6 +147,7 @@ describe('one trial Nightscout can be removed; the login stays', () => {
       payload: JSON.stringify({ email, password: 'correct horse battery', locale: 'pl', timezone: 'Europe/Warsaw', consents: { terms: true, privacy: true, healthData: true } }),
     });
     expect(signup.statusCode).toBe(201);
+    await h.confirmEmail(email); // płatność dopiero po potwierdzeniu adresu (AUD-001)
     const setCookie = ([] as string[]).concat(signup.headers['set-cookie'] as string | string[]);
     const session = setCookie.find((c) => c.startsWith('gh_session='))!.split(';')[0]!;
     const csrfRes = await h.app.inject({ method: 'GET', url: '/v1/auth/csrf', headers: { cookie: session } });

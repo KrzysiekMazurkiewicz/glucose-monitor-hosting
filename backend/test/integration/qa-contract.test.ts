@@ -97,8 +97,11 @@ describe('QA R2: statuses 403/422 declared in openapi match real behaviour', () 
     const u = await h.signup();
     const r = await h.api('GET', '/v1/admin/accounts', { token: u.token });
     expect(r.status).toBe(403);
-    // operacje, które NIGDY nie dają 403 (publiczne, auth, webhook), nie deklarują go
-    for (const [m, p] of ops((p) => !p.startsWith('/v1/me') && !p.startsWith('/v1/admin/') && p !== '/v1/checkout' && p !== '/v1/auth/logout')) expect(Object.keys(spec.paths[p][m].responses), `${m} ${p}`).not.toContain('403');
+    // operacje, które NIGDY nie dają 403 (publiczne, auth, webhook), nie deklarują go; logowanie hasłem daje 403 `email_not_verified` (AUD-001),
+    // a ponowne wysłanie linku jest akcją sesji (403 csrf_invalid) – obie deklarują 403
+    const may403 = ['/v1/auth/logout', '/v1/auth/login', '/v1/auth/verify-email/resend'];
+    for (const p of may403.slice(1)) expect(Object.keys(spec.paths[p].post.responses), p).toContain('403');
+    for (const [m, p] of ops((p) => !p.startsWith('/v1/me') && !p.startsWith('/v1/admin/') && p !== '/v1/checkout' && !may403.includes(p))) expect(Object.keys(spec.paths[p][m].responses), `${m} ${p}`).not.toContain('403');
   });
   it('422 validation_error for non-uuid :id on suspend/resume/unsuspend/retry-provisioning/mark-refunded; non-numeric id on webhooks resolve; all declared', async () => {
     h = await createHarness();

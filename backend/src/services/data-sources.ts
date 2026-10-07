@@ -269,8 +269,9 @@ export async function checkStaleSources(ctx: Ctx): Promise<{ checked: number; er
       await ctx.queue.enqueue('instance.restart', { instanceId: r.instance_id }, { jobId: `restart-${r.instance_id}-${Math.floor(now.getTime() / 10_000)}` });
     } else if (p.error !== 'unreachable') {
       errors++;
-      const acc = (await ctx.db.query('SELECT a.email, a.locale FROM accounts a JOIN instances i ON i.account_id=a.id WHERE i.id=$1', [r.instance_id])).rows[0];
-      if (acc) {
+      const acc = (await ctx.db.query('SELECT a.email, a.locale, a.email_verified_at FROM accounts a JOIN instances i ON i.account_id=a.id WHERE i.id=$1', [r.instance_id])).rows[0];
+      // niepotwierdzony adres nie dostaje maila z imieniem osoby (AUD-001)
+      if (acc?.email_verified_at) {
         await enqueueEmail(ctx.db, now, {
           to: acc.email, template: 'data_source_error',
           payload: { locale: acc.locale, person: r.subdomain, source: r.kind, error: p.error, link: `${ctx.config.appUrl.replace(/\/$/, '')}/dashboard/sources` },
